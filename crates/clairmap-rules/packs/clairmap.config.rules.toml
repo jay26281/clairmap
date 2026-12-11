@@ -1613,8 +1613,15 @@ value = "session_cookie"
 text = "JSESSIONID = demo0123456789"
 expect = "demo0123456789"
 
+[[rules.examples.positive]]
+text = "PHPSESSID = demo%3Acode_842"
+expect = "demo%3Acode_842"
+
 [[rules.examples.negative]]
 text = "session_cookie = theme=light; Path=/"
+
+[[rules.examples.negative]]
+text = 'PHPSESSID = ${SESSION_VALUE}'
 
 [[rules]]
 id = "cfg.otp-seed"
