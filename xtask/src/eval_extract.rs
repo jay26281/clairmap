@@ -27,7 +27,7 @@
 //!
 //! 本机排查：`--dump-misses` 写漏检、`--dump-mentions` 写提及（可按 `--dump-types` 过滤），都带语料里的值，
 //! 只能写到 `target/` 下。
-//! `--diagnostics` 只报告仓库虚构语料的标注位置、命中状态、IR 结构与凭据和账号的规则归因。
+//! `--diagnostics` 只报告仓库虚构语料的标注位置、命中状态、IR 结构与每条提及的规则归因。
 //!
 //! # 噪声集
 //!
@@ -94,7 +94,7 @@ pub const USAGE: &str = "用法：cargo xtask eval-extract --worker <clairmap-wo
   --dump-mentions <文件> 把每条提及的类型、规则、所在文件、块种类、原文与文本片段写进文件（排查误报用；
                        可用 --dump-types 限定类型）。同样的限制：只能在 target/ 下，不要提交、不要贴进报告
   --dump-types <列表>  --dump-mentions 只写这些类型（逗号分隔）；不给时写全部类型
-  --diagnostics <文件> 按文件写 JSONL：埋入项位置和命中状态、凭据和账号提及的规则及结构位置。
+  --diagnostics <文件> 按文件写 JSONL：埋入项位置和命中状态、提及的规则及结构位置。
                        只对仓库虚构语料使用，IR 只输出结构和定位信息
   --check              与基线比较，合计召回或精确率下降超过 1 个百分点、或埋入数 ≥ 30 的类型
                        下降超过 3 个百分点时失败（门槛不达标不失败）
@@ -1422,14 +1422,18 @@ fn diagnostic_file(
         })
     }).collect();
     let mentions: Vec<_> = out.mentions.iter()
-        .zip(out.diagnostic_blocks.iter().flatten())
-        .filter(|(mention, _)| matches!(mention.entity_type.as_str(), "credential" | "account"))
-        .map(|(mention, index)| {
-            let block = index.map(|index| &out.debug_blocks[index]);
+        .zip(out.diagnostic_mentions.iter().flatten())
+        .map(|(mention, diagnostic)| {
+            let block = diagnostic.block.map(|index| &out.debug_blocks[index]);
+            let matching: Vec<_> = scoring.expected.iter().enumerate()
+                .filter(|(_, value)| match_expected(mention, value).is_some())
+                .map(|(index, _)| index + 1)
+                .collect();
             json!({
                 "type": mention.entity_type, "rule": mention.rule, "site": block.map(site),
                 "start": mention.start, "nested": mention.nested, "example": mention.example,
-                "matched": scoring.expected.iter().any(|value| match_expected(mention, value).is_some()),
+                "matched": !matching.is_empty(), "matched_indices": matching,
+                "record_group": diagnostic.group, "record_role": diagnostic.role,
                 "scored": !unscored_types.contains(&mention.entity_type)
                     && !scoring.unscored_values.iter().any(|value| match_expected(mention, value).is_some()),
             })
@@ -1439,6 +1443,13 @@ fn diagnostic_file(
         "password_required": out.password_required, "unsupported": out.unsupported,
         "failures": out.failures.len(),
     })
+}
+
+#[derive(Default)]
+struct DiagnosticMention {
+    block: Option<usize>,
+    group: Option<String>,
+    role: Option<String>,
 }
 
 /// 一次文件评测（含它的容器成员）收集到的东西。
@@ -1471,7 +1482,7 @@ struct FileEval {
     /// 排查用的块（含语料里的值；只在本机排查时收集）。
     debug_blocks: Vec<DebugBlock>,
     /// 每条提及对应的调试块下标；每个子文档的块序号从头开始。
-    diagnostic_blocks: Option<Vec<Option<usize>>>,
+    diagnostic_mentions: Option<Vec<DiagnosticMention>>,
     /// 候选只留到顶层条目核对结束。默认评测不运行放宽层。
     relaxed: Option<RelaxedFile>,
 }
@@ -1699,7 +1710,7 @@ fn eval_document(
             let block_id = format!("blk_{seq:032x}");
             session.feed(&engine_block(*seq, &block_id, block))?;
             out.ir_bytes = out.ir_bytes.saturating_add(block.text.len() as u64);
-            if collect_blocks && out.diagnostic_blocks.is_none() {
+            if collect_blocks && out.diagnostic_mentions.is_none() {
                 out.debug_blocks.push(DebugBlock {
                     block_id: block_id.clone(),
                     rel: rel.to_string(),
@@ -1721,7 +1732,7 @@ fn eval_document(
     })();
     let extraction = fed.and_then(|()| session.finish());
     out.extract_time += extract_start.elapsed();
-    if out.diagnostic_blocks.is_some() {
+    if out.diagnostic_mentions.is_some() {
         // 结构排查的开销不计入抽取时间，也不挤占引擎的文档时限。
         out.debug_blocks
             .extend(parsed.blocks.iter().map(|(seq, block)| DebugBlock {
@@ -1755,18 +1766,26 @@ fn eval_document(
         }
     }
     out.add_stats(&extraction.stats);
-    if let Some(indices) = &mut out.diagnostic_blocks {
+    if let Some(indices) = &mut out.diagnostic_mentions {
         let local_blocks: HashMap<_, _> = out.debug_blocks[first_debug_block..]
             .iter()
             .enumerate()
             .map(|(index, block)| (block.block_id.as_str(), first_debug_block + index))
             .collect();
-        indices.extend(
-            extraction
-                .mentions
-                .iter()
-                .map(|mention| local_blocks.get(mention.block_id.as_str()).copied()),
-        );
+        indices.extend(extraction.mentions.iter().map(|mention| {
+            let attribute = |name| {
+                mention
+                    .attributes
+                    .iter()
+                    .find(|attribute| attribute.name == name)
+                    .map(|attribute| attribute.value.clone())
+            };
+            DiagnosticMention {
+                block: local_blocks.get(mention.block_id.as_str()).copied(),
+                group: attribute("_record_group"),
+                role: attribute("_record_role"),
+            }
+        }));
     }
     // 块 ID → 行号信息：块文本与解析时喂给引擎的相同。行号只对顶层文件有意义（子文件的标注不按行）。
     let block_lines: HashMap<String, BlockLines> = if want_lines {
@@ -2742,7 +2761,7 @@ fn run(options: &Options) -> Result<Report> {
             }
         };
         let mut out = FileEval {
-            diagnostic_blocks: options.diagnostics.as_ref().map(|_| Vec::new()),
+            diagnostic_mentions: options.diagnostics.as_ref().map(|_| Vec::new()),
             ..FileEval::default()
         };
         eval_document(
@@ -4565,7 +4584,14 @@ mod tests {
             confidence: None,
         };
         let out = FileEval {
-            diagnostic_blocks: Some(vec![Some(0), Some(0)]),
+            diagnostic_mentions: Some(
+                (0..2)
+                    .map(|_| DiagnosticMention {
+                        block: Some(0),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ),
             debug_blocks: vec![DebugBlock {
                 block_id: "b".into(),
                 rel: format!("{rel}（容器成员 #1）"),
