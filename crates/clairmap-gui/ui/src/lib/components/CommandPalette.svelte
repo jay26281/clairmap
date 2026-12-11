@@ -6,7 +6,8 @@
   import type { DocList } from "../commands";
   import { t } from "../i18n";
   import { DOCUMENT_TYPE, visibleActions, type ActionDef } from "../registry";
-  import { available, call, closeOverlay, navigate, withProject } from "../state.svelte";
+  import { askWith, qaReady } from "../qa-state.svelte";
+  import { available, call, closeOverlay, navigate, projectArchived, withProject } from "../state.svelte";
   import Icon from "./Icon.svelte";
   import Overlay from "./Overlay.svelte";
   import SafeText from "./SafeText.svelte";
@@ -30,14 +31,18 @@
   type Entry =
     | { kind: "action"; action: ActionDef }
     | { kind: "search"; query: string }
+    | { kind: "ask"; query: string }
     | { kind: "doc"; doc: DocList["documents"][number] };
   // “在资料里检索”（第 6.6 节，G3）：有输入、核心有检索命令时出现；没有匹配的动作时排第一，回车直接检索。
   const searchEntry = $derived<Entry[]>(
     query.trim() !== "" && available("search.text") ? [{ kind: "search", query: query.trim() }] : [],
   );
+  // “问模型：……”（第 6.18 节）：有输入、问答可用、项目没归档时出现，选了就把这句放进问答的输入框。
+  const askEntry = $derived<Entry[]>(query.trim() !== "" && qaReady() && !projectArchived() ? [{ kind: "ask", query: query.trim() }] : []);
   const entries = $derived<Entry[]>([
     ...actions.map((action) => ({ kind: "action" as const, action })),
     ...searchEntry,
+    ...askEntry,
     ...docs.map((doc) => ({ kind: "doc" as const, doc })),
   ]);
 
@@ -67,6 +72,11 @@
     }
     if (entry.kind === "search") {
       navigate({ page: "search", query: entry.query });
+      return;
+    }
+    if (entry.kind === "ask") {
+      closeOverlay();
+      askWith({ question: entry.query });
       return;
     }
     const reason = entry.action.blocked?.();
@@ -108,6 +118,10 @@
         {:else if entry.kind === "search"}
           <Icon name="search" size={16} />
           <span>{t("palette.search")}</span>
+          <SafeText value={entry.query} />
+        {:else if entry.kind === "ask"}
+          <Icon name="spark" size={16} />
+          <span>{t("palette.ask")}</span>
           <SafeText value={entry.query} />
         {:else}
           <Icon name="docs" size={16} />

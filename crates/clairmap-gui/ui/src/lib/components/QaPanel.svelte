@@ -4,10 +4,12 @@
   // 不是模态：可以一边开着面板，一边点引用去阅读器核对。
   import { untrack } from "svelte";
 
-  import { t } from "../i18n";
-  import type { QaAbout } from "../qa";
+  import type { DocDetail, EntityShow, RelationShow } from "../commands";
+  import { label, t } from "../i18n";
+  import { shortName, type QaAbout } from "../qa";
+  import { DOCUMENT_TYPE } from "../registry";
   import { loadConversations, newConversation, openConversation, qa, toggleQaPanel } from "../qa-state.svelte";
-  import { app, navigate, projectArchived } from "../state.svelte";
+  import { app, available, call, entityType, navigate, projectArchived, withProject } from "../state.svelte";
   import Icon from "./Icon.svelte";
   import QaChat from "./QaChat.svelte";
   import SafeText from "./SafeText.svelte";
@@ -26,7 +28,62 @@
     return null;
   }
 
-  let about = $state(untrack(currentObject));
+  let about = $state(untrack(() => (qa.pendingAbout ? $state.snapshot(qa.pendingAbout) : currentObject())));
+
+  /**
+   * “关于”写上对象的名字（资料名或文件名、实体的类型与值、关系的类型），截断到 24 个字，经 SafeText 显示。
+   * 取不到时保留“当前资料”这类通用说法。名字来自资料，只作文本。
+   */
+  async function nameOf(value: QaAbout): Promise<string | null> {
+    if (value.type === "document" && available("doc.show")) {
+      const shown = await call<DocDetail>("doc.show", withProject({ document: value.id }));
+      const doc = shown.data?.document;
+      return doc ? t("qa.about.named.document", { name: shortName(DOCUMENT_TYPE.name(doc) || t("docs.note.untitled")) }) : null;
+    }
+    if (value.type === "entity" && available("entity.show")) {
+      const shown = await call<EntityShow>("entity.show", withProject({ id: value.id, limit: 1 }));
+      const entity = shown.data?.entity;
+      return entity ? `${entityType(entity.type).name}：${shortName(entity.label)}` : null;
+    }
+    if (value.type === "relation" && available("relation.show")) {
+      const shown = await call<RelationShow>("relation.show", withProject({ id: value.id, limit: 1 }));
+      const relation = shown.data?.relation;
+      return relation ? t("qa.about.named.relation", { name: label("relation.type", relation.type) }) : null;
+    }
+    return null;
+  }
+
+  function keyOf(value: QaAbout): string {
+    return value.type === "source_location" ? "" : `${value.type}:${value.id}`;
+  }
+
+  /** 换上对象的名字（等名字期间换了“关于”或去掉了就不改）。 */
+  function name(start: { value: QaAbout; text: string }): void {
+    void nameOf(start.value).then((found) => {
+      if (found && about && keyOf(about.value) === keyOf(start.value)) {
+        about = { value: start.value, text: found };
+      }
+    });
+  }
+
+  untrack(() => {
+    qa.pendingAbout = null;
+    if (about) {
+      name(about);
+    }
+  });
+
+  // 面板已经开着时又从别处点了“问这份资料”“问模型”：换成新的“关于”。
+  $effect(() => {
+    const pending = qa.pendingAbout ? $state.snapshot(qa.pendingAbout) : null;
+    if (pending) {
+      untrack(() => {
+        qa.pendingAbout = null;
+        about = pending;
+        name(pending);
+      });
+    }
+  });
 
   untrack(() => {
     void loadConversations().then(() => {

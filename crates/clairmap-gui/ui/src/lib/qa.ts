@@ -252,3 +252,36 @@ export function mergeTurns(existing: readonly QaTurn[], page: readonly QaTurn[])
   }
   return [...byId.values()].sort((a, b) => (a.turn_id < b.turn_id ? -1 : a.turn_id > b.turn_id ? 1 : 0));
 }
+
+/** 查询工具的中文名：工具名由规范名派生（`search.project-text` → `search_project-text`），认不出的照原样显示。 */
+const TOOL_NAMES: Record<string, string> = {
+  search_project_text: "检索项目资料",
+  search_text: "检索资料",
+  entity_list: "列出实体",
+  entity_show: "查看实体",
+  entity_stats: "实体统计",
+  relation_list: "列出关系",
+  relation_show: "查看关系",
+  graph_neighbors: "查看图谱邻居",
+  graph_summary: "图谱概况",
+  doc_list: "列出资料",
+  doc_show: "查看资料",
+  doc_locate: "定位原文",
+  doc_provenance: "查看出处",
+  note_show: "查看笔记",
+};
+
+export function toolName(tool: string): string {
+  return TOOL_NAMES[tool.replace(/[.-]/g, "_")] ?? tool;
+}
+
+/** 要列出的范围缺口：答“证据不足”时上面已有整句说明，缺口里不再重复“证据不足”。 */
+export function shownGaps(answer: { kind: QaAnswerKind; gaps: QaGap[] }): QaGap[] {
+  return answer.kind === "insufficient" ? answer.gaps.filter((gap) => gap !== "insufficient_evidence") : answer.gaps;
+}
+
+/** “关于”标签里的名字：去掉换行与多余空白，超过 `max` 个字符时截断加省略号（按 Unicode 字符计）。 */
+export function shortName(text: string, max = 24): string {
+  const chars = [...text.replace(/\s+/g, " ").trim()];
+  return chars.length > max ? `${chars.slice(0, max).join("")}…` : chars.join("");
+}

@@ -179,3 +179,23 @@ describe("问答（gui.md 第 6.18 节）", () => {
     });
   });
 });
+
+describe("问答的就地入口（gui.md 第 6.18 节）", () => {
+  it("在别的页面打开问答面板并带上“关于”或题目；在问答页上不开面板，题目交给页里的输入框", async () => {
+    await startWith(["project.list", "project.use", ...QA_COMMANDS]);
+    state.app.currentId = "p1";
+    qaState.toggleQaPanel(false);
+    state.navigate({ page: "docs", filters: {}, doc: "doc_1" });
+    qaState.askWith({ about: { value: { type: "document", id: "doc_1" }, text: "当前资料" } });
+    expect(qaState.qa.panel).toBe(true);
+    expect(qaState.qa.pendingAbout?.value).toEqual({ type: "document", id: "doc_1" });
+    expect(qaState.qa.pendingQuestion).toBeNull();
+
+    qaState.toggleQaPanel(false);
+    state.navigate({ page: "qa" });
+    qaState.askWith({ question: "哪些主机对外开放？" });
+    expect(qaState.qa.panel).toBe(false);
+    expect(qaState.qa.pendingQuestion).toBe("哪些主机对外开放？");
+    expect(qaState.qa.pendingAbout).toBeNull();
+  });
+});
