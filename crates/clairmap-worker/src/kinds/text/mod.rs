@@ -80,10 +80,11 @@ use source::Source;
 pub(crate) fn run_session<R: std::io::Read, W: std::io::Write>(
     conn: &mut Conn<R, W>,
     hello: &clairmap_contracts::worker::Hello,
+    structure: bool,
 ) -> Result<(), ConnError> {
     crate::session::send_hello(conn, hello)?;
     let task = crate::session::recv_task(conn)?;
-    let done = run_text(conn, &task)?;
+    let done = run_text(conn, &task, structure)?;
     send_done(conn, &done)
 }
 
@@ -92,13 +93,15 @@ pub(crate) fn run_session<R: std::io::Read, W: std::io::Write>(
 pub(crate) fn run_text<R: std::io::Read, W: std::io::Write>(
     conn: &mut Conn<R, W>,
     task: &Task,
+    structure: bool,
 ) -> Result<Done, ConnError> {
     let source = source::ConnSource::new(conn, task);
     let handle = source.handle();
     let mut sink = handle.sink();
     let mut emitter = IrEmitter::new(&task.limits);
     let outcome = {
-        let mut blocks = blocks::BlockEmitter::new(&mut emitter);
+        let mut blocks = blocks::BlockEmitter::new(&mut emitter)
+            .with_structure(structure.then_some(task.limits.max_string as usize));
         run_with(
             || Ok(handle.source(task)),
             &mut blocks,
@@ -473,6 +476,10 @@ mod tests {
 
     /// 同 [`run_fake`]，另外给出外部引用与帧序。
     pub(crate) fn run_fake_full(input: &[u8], task: &Task, chunk: usize) -> FakeRun {
+        run_fake_mode(input, task, chunk, false)
+    }
+
+    fn run_fake_mode(input: &[u8], task: &Task, chunk: usize, structure: bool) -> FakeRun {
         let data = input.to_vec();
         let mut sink = MemorySink {
             max_frame: task.limits.max_frame as usize,
@@ -481,7 +488,8 @@ mod tests {
         let heads = RefCell::new(Vec::new());
         let mut emitter = IrEmitter::new(&task.limits);
         let outcome = {
-            let mut blocks = blocks::BlockEmitter::new(&mut emitter);
+            let mut blocks = blocks::BlockEmitter::new(&mut emitter)
+                .with_structure(structure.then_some(task.limits.max_string as usize));
             run_with(
                 || {
                     Ok(source::tests::VecSource::for_task(
@@ -524,6 +532,23 @@ mod tests {
             blocks: decode_blocks(&sink.frames),
             refs,
             kinds: sink.frames.iter().map(|(kind, _)| *kind).collect(),
+        }
+    }
+
+    #[test]
+    fn sbx_006_structure_wire_falls_back_to_the_original_shape_for_old_core() {
+        let input = br#"[{"username":"demo","password":"Example#264"}]"#;
+        let task = task_for(input, Some("json"));
+        let old = run_fake_mode(input, &task, 64, false);
+        let new = run_fake_mode(input, &task, 64, true);
+        assert_eq!(old.done.status, DoneStatus::Ok);
+        assert_eq!(new.done.status, DoneStatus::Ok);
+        assert_eq!(old.blocks.len(), 2);
+        assert_eq!(new.blocks.len(), old.blocks.len());
+        for (legacy, mut block) in old.blocks.into_iter().zip(new.blocks) {
+            assert!(legacy.locator.structure.is_none());
+            assert!(block.locator.structure.take().is_some());
+            assert!(legacy == block, "新版输出只增加协商的结构字段");
         }
     }
 
@@ -1169,7 +1194,7 @@ mod tests {
         let mut out = Vec::new();
         {
             let mut conn = Conn::new(Cursor::new(core), &mut out, crate::protocol::Role::Task);
-            run_session(&mut conn, &hello).expect("session");
+            run_session(&mut conn, &hello, false).expect("session");
         }
         let frames = split(&out);
         let kinds: Vec<FrameKind> = frames.iter().map(|(k, _)| *k).collect();

@@ -92,9 +92,16 @@ fn classify(error: serde_json::Error) -> DecodeError {
 /// - 嵌套不超过 [`JSON_MAX_DEPTH`] 层，单个对象不超过 [`JSON_MAX_KEYS`] 个键；
 /// - 字符串没有闭合为语法错误。其余语法问题留给随后的严格反序列化。
 pub(crate) fn prescan(bytes: &[u8]) -> Result<(), DecodeError> {
+    prescan_shape(bytes, false)
+}
+
+/// 结构选项只拓宽块定位下的两个已知位置。其他帧和块字段维持原深度与数组限制。
+fn prescan_shape(bytes: &[u8], structure: bool) -> Result<(), DecodeError> {
+    const STRUCTURED_DEPTH: usize = JSON_MAX_DEPTH + 2;
     let mut depth = 0usize;
-    let mut is_object = [false; JSON_MAX_DEPTH + 1];
-    let mut keys = [0u32; JSON_MAX_DEPTH + 1];
+    let mut is_object = [false; STRUCTURED_DEPTH + 1];
+    let mut keys = [0u32; STRUCTURED_DEPTH + 1];
+    let mut field = [&[][..]; STRUCTURED_DEPTH + 1];
     let mut expect_key = false;
     let mut i = 0usize;
     while i < bytes.len() {
@@ -102,6 +109,7 @@ pub(crate) fn prescan(bytes: &[u8]) -> Result<(), DecodeError> {
             b'"' => {
                 let is_key = depth > 0 && is_object[depth] && expect_key;
                 i += 1;
+                let start = i;
                 loop {
                     match bytes.get(i) {
                         None => return Err(DecodeError::Syntax),
@@ -111,6 +119,7 @@ pub(crate) fn prescan(bytes: &[u8]) -> Result<(), DecodeError> {
                     }
                 }
                 if is_key {
+                    field[depth] = &bytes[start..i];
                     keys[depth] += 1;
                     if keys[depth] > JSON_MAX_KEYS {
                         return Err(DecodeError::Contract);
@@ -120,15 +129,34 @@ pub(crate) fn prescan(bytes: &[u8]) -> Result<(), DecodeError> {
             }
             open @ (b'{' | b'[') => {
                 let object = open == b'{';
-                if (depth == 0 && !object) || (!object && depth != 1) {
+                let field_structure = structure
+                    && depth >= 5
+                    && field[1] == b"blocks"
+                    && !is_object[2]
+                    && is_object[3]
+                    && field[3] == b"locator"
+                    && is_object[4]
+                    && field[4] == b"structure"
+                    && is_object[5];
+                let nested_structure = field_structure
+                    && match (depth, object, field[5]) {
+                        (5, false, b"path") | (5, true, b"record") => true,
+                        (6, true, b"path") if !is_object[6] => {
+                            keys[6] += 1;
+                            keys[6] as usize <= clairmap_contracts::ir::FIELD_PATH_MAX_SEGMENTS
+                        }
+                        _ => false,
+                    };
+                if (depth == 0 && !object) || (!object && depth != 1 && !nested_structure) {
                     return Err(DecodeError::Contract);
                 }
                 depth += 1;
-                if depth > JSON_MAX_DEPTH {
+                if depth > JSON_MAX_DEPTH && !nested_structure {
                     return Err(DecodeError::Contract);
                 }
                 is_object[depth] = object;
                 keys[depth] = 0;
+                field[depth] = &[];
                 expect_key = object;
             }
             b'}' | b']' => {
@@ -732,10 +760,26 @@ impl IrSink for StagingIrSink {
 }
 
 fn locator_strings(locator: &Locator) -> usize {
-    [&locator.sheet, &locator.cell, &locator.member]
+    let position: usize = [&locator.sheet, &locator.cell, &locator.member]
         .iter()
         .map(|text| text.as_ref().map_or(0, String::len))
-        .sum()
+        .sum();
+    position
+        + locator.structure.as_ref().map_or(0, |field| {
+            use clairmap_contracts::ir::FieldPathSegment;
+            field.path.capacity() * mem::size_of::<FieldPathSegment>()
+                + field.label.as_ref().map_or(0, String::capacity)
+                + field
+                    .path
+                    .iter()
+                    .map(|part| match part {
+                        FieldPathSegment::Key { name }
+                        | FieldPathSegment::Element { name, .. }
+                        | FieldPathSegment::Attribute { name } => name.capacity(),
+                        FieldPathSegment::Index { .. } => 0,
+                    })
+                    .sum::<usize>()
+        })
 }
 
 fn kind_strings(kind: &BlockKind) -> usize {
@@ -847,6 +891,7 @@ pub(crate) struct ChildDigest {
 pub(crate) struct IrChecker<'a> {
     identity: Identity<'a>,
     limits: TaskLimits,
+    structure: bool,
     /// `ir-head` 通过之后：核心登记里匹配的解析器。
     parser: Option<ParserInfo>,
     /// 块 ID 公式里的“解析器 ID@版本”。
@@ -869,6 +914,7 @@ impl<'a> IrChecker<'a> {
             sha_hex: hex_lower(&identity.sha256),
             identity,
             limits,
+            structure: false,
             parser: None,
             parser_tag: String::new(),
             blocks: 0,
@@ -877,6 +923,11 @@ impl<'a> IrChecker<'a> {
             child_refs: 0,
             external_refs: 0,
         }
+    }
+
+    pub(crate) fn with_structure(mut self, allowed: bool) -> Self {
+        self.structure = allowed;
+        self
     }
 
     /// 已接受的块数（测试用）。
@@ -960,7 +1011,7 @@ impl<'a> IrChecker<'a> {
         payload: &[u8],
         sink: &mut S,
     ) -> Result<(), Reason> {
-        prescan(payload).map_err(ir_decode_reason)?;
+        prescan_shape(payload, self.structure).map_err(ir_decode_reason)?;
         let start = self.blocks;
         let mut frame = BlocksFrame {
             checker: self,
@@ -1068,6 +1119,11 @@ impl<'a> IrChecker<'a> {
         if !numbers_ok {
             return Err(Reason::SchemaInvalid);
         }
+        if let Some(field) = &wire.locator.structure
+            && !self.valid_structure(&wire, field)
+        {
+            return Err(Reason::SchemaInvalid);
+        }
         let depth = match wire.parent {
             None => 1u32,
             Some(parent) if parent < index => self
@@ -1104,6 +1160,42 @@ impl<'a> IrChecker<'a> {
             origin: wire.origin,
             confidence: wire.confidence,
         })
+    }
+
+    fn valid_structure(
+        &self,
+        wire: &WireBlock,
+        field: &clairmap_contracts::ir::FieldStructure,
+    ) -> bool {
+        use clairmap_contracts::ir::{FieldPathSegment as Part, FieldRecordKind as Record};
+        let decoded_limit = self.identity.size.saturating_mul(4);
+        let xml = matches!(field.record.kind, Record::Element | Record::Dictionary);
+        self.structure
+            && self
+                .parser
+                .as_ref()
+                .is_some_and(|parser| parser.id == "clairmap.config")
+            && matches!(wire.kind, BlockKind::KeyValue { .. })
+            && wire.parent.is_none()
+            && wire.origin == TextOrigin::Native
+            && field.bounded(self.limits.max_string as usize)
+            && wire.locator.source_span.is_some_and(|span| {
+                field.record.start <= span.start && u64::from(span.end) <= decoded_limit
+            })
+            && field.label.as_ref().is_none_or(|label| {
+                let paired_value = field.record.kind == Record::Object
+                    && matches!(field.path.last(), Some(Part::Key { name }) if name == "value");
+                (xml || paired_value)
+                    && label.len() <= 256
+                    && !label.contains(['\r', '\n'])
+                    && !label.trim().is_empty()
+            })
+            && field.path.iter().enumerate().all(|(i, part)| match part {
+                Part::Key { .. } => !xml,
+                Part::Index { index } => !xml && u64::from(*index) <= decoded_limit,
+                Part::Element { occurrence, .. } => xml && u64::from(*occurrence) <= decoded_limit,
+                Part::Attribute { .. } => xml && i != 0 && i + 1 == field.path.len(),
+            })
     }
 
     fn accept_child_ref(

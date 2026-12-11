@@ -6,9 +6,12 @@ use clairmap_contracts::entity::{ProjectionReason, ProjectionState, ProjectionSt
 use clairmap_contracts::ontology::{
     AttributePair, EntityCategory, OntologyPhase, RelationType, Source, Status,
 };
-use clairmap_contracts::relation::{RelationEndpoint, RelationShow, RelationSummary};
+use clairmap_contracts::relation::{
+    RelationEndpoint, RelationRecord, RelationShow, RelationSummary,
+};
 
 use super::{
+    derive::{CONFIDENCE_ATTRIBUTE, RECORD_ATTRIBUTE},
     maintenance, rule_version,
     store::{self, Edge},
 };
@@ -122,9 +125,30 @@ fn attributes(edge: &Edge) -> ReadResult<Vec<AttributePair>> {
         return Err(SqlError::row_shape(7).into());
     }
     let mut values = edge.identity.clone();
-    values.extend(edge.attributes.iter().cloned());
+    values.extend(
+        edge.attributes
+            .iter()
+            .filter(|a| !matches!(a.name.as_str(), RECORD_ATTRIBUTE | CONFIDENCE_ATTRIBUTE))
+            .cloned(),
+    );
     values.sort_by(|a, b| (&a.name, &a.value).cmp(&(&b.name, &b.value)));
     Ok(values)
+}
+
+fn metadata<T: serde::de::DeserializeOwned>(edge: &Edge, name: &str) -> ReadResult<Option<T>> {
+    let mut values = edge
+        .attributes
+        .iter()
+        .filter(|attribute| attribute.name == name);
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if first.value.len() > 2048 || values.next().is_some() {
+        return Err(SqlError::row_shape(7).into());
+    }
+    serde_json::from_str(&first.value)
+        .map(Some)
+        .map_err(|_| SqlError::row_shape(7).into())
 }
 
 fn summary(
@@ -186,6 +210,10 @@ fn summary(
         state: edge.state,
         sources: edge.sources.clone(),
         confidence: edge.confidence,
+        confidence_evidence: metadata(edge, CONFIDENCE_ATTRIBUTE)?,
+        records: metadata::<RelationRecord>(edge, RECORD_ATTRIBUTE)?
+            .into_iter()
+            .collect(),
         evidence_count,
         base_edge_count: None,
         retired,
@@ -258,7 +286,17 @@ impl Group {
         }
         self.members.push(item.id);
         let all = &mut self.item;
-        all.confidence = all.confidence.max(item.confidence);
+        if item.confidence > all.confidence
+            || (item.confidence == all.confidence && all.confidence_evidence.is_none())
+        {
+            all.confidence = item.confidence;
+            all.confidence_evidence = item.confidence_evidence;
+        }
+        for record in item.records {
+            if !all.records.contains(&record) {
+                all.records.push(record);
+            }
+        }
         all.evidence_count += item.evidence_count;
         if status_rank(item.state) > status_rank(all.state) {
             all.state = item.state;

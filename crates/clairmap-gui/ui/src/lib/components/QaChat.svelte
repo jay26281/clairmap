@@ -7,7 +7,7 @@
 
   import type { LlmConfigList } from "../commands";
   import { label, t } from "../i18n";
-  import { answerText, canCopy, citationNumbers, conditionsText, shownGaps, toolName, type QaAbout, type QaTurn } from "../qa";
+  import { answerText, canCopy, citationNumbers, conditionsText, answerLabel, toolName, type QaAbout, type QaTurn } from "../qa";
   import { ask, goneKey, goToSource, loadEarlier, openCitation, qa, retry, stop } from "../qa-state.svelte";
   import { windowParts } from "../graph";
   import { available, call, navigate, projectArchived, pushNotice } from "../state.svelte";
@@ -149,11 +149,13 @@
 {#snippet answerBox(turn: QaTurn)}
   {@const segments = turn.answer?.segments ?? []}
   {@const numbers = citationNumbers(segments)}
+  {@const verdict = turn.status === "completed" && turn.answer ? answerLabel(turn.answer) : null}
   <div class="qa-answer">
     <div class="qa-answer-head">
       <Icon name="spark" size={14} />
       <span>{t("qa.answer.title")}</span>
       <span class="muted">{t("qa.answer.caution")}</span>
+      {#if verdict}<span class="spacer"></span><span class="tag warn">{label("qa.label", verdict.label)}</span>{/if}
     </div>
     {#if turn.status === "completed" && turn.answer}
       {#if turn.answer.kind === "insufficient"}
@@ -162,9 +164,8 @@
       {#each segments as segment, index (index)}
         <p class="qa-seg"><SafeText value={segment.text} mode="content" />{@render citations(turn, segment.citation_ids, numbers)}</p>
       {/each}
-      {@const gaps = shownGaps(turn.answer)}
-      {#if gaps.length > 0}
-        <div class="muted qa-gaps">{t("qa.gaps")}{gaps.map((gap) => label("qa.gap", gap)).join("、")}</div>
+      {#if verdict && verdict.gaps.length > 0}
+        <div class="muted qa-gaps">{t("qa.gaps")}{verdict.gaps.map((gap) => label("qa.gap", gap)).join("、")}</div>
       {/if}
     {:else}
       <div class="box warn">{statusText(turn)}</div>
@@ -203,6 +204,7 @@
           <div class="qa-preview">
             <div class="qa-preview-head">
               <span class="muted">{t("qa.cite.preview", { number: citationNumbers(turn.answer?.segments ?? []).get(preview.citation) ?? "" })}</span>
+              {#if preview.source}<span class="ell qa-preview-source"><SafeText value={preview.source} /></span>{/if}
               <span class="spacer"></span>
               <button type="button" class="link" onclick={() => goToSource(preview.location, preview.citation)}>{t("qa.cite.reader")}</button>
               <button type="button" class="icon-button" title={t("qa.cite.close")} onclick={() => (qa.preview = null)}><Icon name="close" size={12} /></button>

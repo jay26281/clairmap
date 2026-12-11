@@ -9,6 +9,7 @@
 //! 键路径：键名里的点当作路径分隔（`spring.datasource.url` → 三段）——显示成同一个字符串，但与别的格式一致地分层。
 
 use super::common::{self, Collected, LineIndex};
+use clairmap_contracts::ir::FieldRecordKind;
 
 pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool {
     let bytes = text.as_bytes();
@@ -64,13 +65,17 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         };
         let key = unescape(key_raw);
         let value = unescape(value_raw);
-        let path = key.split('.').map(|s| s.to_owned()).collect::<Vec<_>>();
+        let mut path = common::KeyPath::default();
+        path.set_record(FieldRecordKind::Section, 0);
+        for segment in key.split('.') {
+            path.push(segment);
+        }
         // 值的起点：逻辑行起点加值的偏移（续行的值跨多行时 end 用逻辑行结束处）
         let value_start = i + value_offset;
         common::emit_leaf(
             out,
             lines,
-            &common::KeyPath::from_segments(&path),
+            &path,
             &value,
             value_start,
             logical_end.max(value_start),

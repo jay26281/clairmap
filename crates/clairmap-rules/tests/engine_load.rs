@@ -848,7 +848,7 @@ fn ext_005_fingerprint_covers_dictionaries_and_engine_revision() {
         .0
         .fingerprint()
     );
-    assert_eq!(clairmap_rules::ENGINE_REVISION, 5);
+    assert_eq!(clairmap_rules::ENGINE_REVISION, 9);
     assert_eq!(
         clairmap_rules::ids::engine_extractor(),
         format!(

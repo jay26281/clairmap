@@ -25,6 +25,8 @@ export interface QaSegment {
 }
 
 export type QaAnswerKind = "answered" | "insufficient" | "limited";
+/** 只有已知具体缺口时核心才给的标签（#79 起）；没有就不显示任何结论标签。 */
+export type QaAnswerLabel = "insufficient" | "limited";
 /** 范围缺口的代码（command-api.md 第 17 节）：每个都要有中文说明（`qa.gap.<代码>`），测试核对。 */
 export const QA_GAPS = [
   "insufficient_evidence",
@@ -127,7 +129,7 @@ export interface QaTurn {
   reason?: QaReason;
   elapsed_ms: number;
   counts: QaCounts;
-  answer?: { kind: QaAnswerKind; segments: QaSegment[]; gaps: QaGap[] };
+  answer?: { kind: QaAnswerKind; label?: QaAnswerLabel; segments: QaSegment[]; gaps: QaGap[] };
   citations: QaCitation[];
   queries: QaQuerySummary[];
 }
@@ -286,7 +288,7 @@ const TOOL_NAMES: Record<string, string> = {
   graph_neighbors: "查看图谱邻居",
   graph_summary: "图谱概况",
   doc_list: "列出资料",
-  doc_show: "查看资料",
+  doc_show: "读资料正文",
   doc_locate: "定位原文",
   doc_provenance: "查看出处",
   note_show: "查看笔记",
@@ -296,9 +298,16 @@ export function toolName(tool: string): string {
   return TOOL_NAMES[tool.replace(/[.-]/g, "_")] ?? tool;
 }
 
-/** 要列出的范围缺口：答“证据不足”时上面已有整句说明，缺口里不再重复“证据不足”。 */
-export function shownGaps(answer: { kind: QaAnswerKind; gaps: QaGap[] }): QaGap[] {
-  return answer.kind === "insufficient" ? answer.gaps.filter((gap) => gap !== "insufficient_evidence") : answer.gaps;
+/**
+ * 答案的结论标签与原因（#79 起）：只看核心给的 `label`，没有就什么都不显示（不再有“完整”之类的结论）；
+ * 有标签时用 `gaps` 写出原因。答“证据不足”时上面已有整句说明，原因里不再重复“证据不足”。
+ */
+export function answerLabel(answer: { kind: QaAnswerKind; label?: QaAnswerLabel; gaps: QaGap[] }): { label: QaAnswerLabel; gaps: QaGap[] } | null {
+  if (!answer.label) {
+    return null;
+  }
+  const gaps = answer.kind === "insufficient" ? answer.gaps.filter((gap) => gap !== "insufficient_evidence") : answer.gaps;
+  return { label: answer.label, gaps };
 }
 
 /** “关于”标签里的名字：去掉换行与多余空白，超过 `max` 个字符时截断加省略号（按 Unicode 字符计）。 */

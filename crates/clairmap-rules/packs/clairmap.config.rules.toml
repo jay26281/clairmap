@@ -1546,11 +1546,11 @@ produces = "credential"
 confidence = 0.6
 exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^<[^>]+>$', '^%[A-Za-z_]+%$']
 
-# HTTP 客户端配置里的 `Cookie`、`session_cookie`、`JSESSIONID`：会话 Cookie 的值。
+# Cookie 和 Set-Cookie 按分号分段，只有明确的会话或令牌名称才提供候选值。
 [rules.matcher]
 type = "key_value"
-key_pattern = '(?:^|[^0-9A-Za-z])(?:(?i-u:[0-9A-Za-z_.@\[\]:/-]*(?:session[_-]?cookie|jsessionid|phpsessid|aspnetsessionid|asp\.net[_-]?sessionid|auth[_-]?cookie|set[_-]?cookie|cookie[_-]?jar|cookie|cookies)))(?:\[[0-9]{1,4}\])?$'
-value_pattern = '^(?P<value>[^ \t\r\n][^\r\n]{2,511})$'
+key_pattern = '(?i-u:(?:^|[._@\[\]:/-])(?:session[_-]?cookie|auth[_-]?cookie|set[_-]?cookie|cookie[_-]?jar|cookie|cookies))(?:\[[0-9]{1,4}\])?$'
+value_pattern = '''(?i-u:(?:^|;)[ \t]*(?:sid|session(?:[_-]?(?:id|token))?|[a-z0-9_]{1,32}(?:session(?:[_-]?(?:id|token))?|sessid|[_-](?:sid|token|ticket))|asp\.net[_-]?sessionid|connect\.sid|(?:access|refresh|auth|csrf|xsrf|id)[_-]?token|token|jwt|auth)[ \t]*=[ \t]*)"?(?P<value>[!#-+\x2D-\x3A<-\x5B\x5D-~]{3,512})'''
 value_group = "value"
 
 [[rules.attributes]]
@@ -1559,19 +1559,24 @@ value = "session_cookie"
 
 [[rules.examples.positive]]
 text = "headers.cookie = JSESSIONID=abc123def456; path=/"
-expect = "JSESSIONID=abc123def456; path=/"
-expect_normalized = "JSESSIONID=abc123def456; path=/"
+expect = "abc123def456"
+expect_normalized = "abc123def456"
 expect_attributes = [{ name = "credential_kind", value = "session_cookie" }]
 
 [[rules.examples.positive]]
 text = "session_cookie = sid=demo0123456789"
-expect = "sid=demo0123456789"
-expect_normalized = "sid=demo0123456789"
+expect = "demo0123456789"
+expect_normalized = "demo0123456789"
 
 [[rules.examples.positive]]
 text = "Cookie = theme=light; sid=demo0123456789"
-expect = "theme=light; sid=demo0123456789"
-expect_normalized = "theme=light; sid=demo0123456789"
+expect = "demo0123456789"
+expect_normalized = "demo0123456789"
+
+[[rules.examples.positive]]
+text = "Set-Cookie = PortalSession=demo0123456789; Path=/; HttpOnly"
+expect = "demo0123456789"
+expect_normalized = "demo0123456789"
 
 [[rules.examples.negative]]
 text = "cookie_domain = .example.com"
@@ -1581,6 +1586,42 @@ text = "cookie_secure = true"
 
 [[rules.examples.negative]]
 text = "cookies_enabled = true"
+
+[[rules.examples.negative]]
+text = "Set-Cookie = theme=blue; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Secure"
+
+[[rules]]
+id = "cfg.session-cookie-token"
+name = "独立的会话 Cookie 字段"
+category = "credential"
+severity = "high"
+produces = "credential"
+confidence = 0.6
+exclude = ['^(?i:true|false|null|none|undefined|changeme|example|your|xxx+|todo)$', '\$\{', '^%[A-Za-z_]+%$']
+
+[rules.matcher]
+type = "key_value"
+key_pattern = '(?i-u:(?:^|[._@\[\]:/-])(?:jsessionid|phpsessid|aspnetsessionid|asp\.net[_-]?sessionid|connect\.sid|session[_-]?cookie|auth[_-]?cookie))$'
+value_pattern = '^(?P<value>[A-Za-z0-9_.%+/:!~@-]{3,510}={0,2})$'
+value_group = "value"
+
+[[rules.attributes]]
+name = "credential_kind"
+value = "session_cookie"
+
+[[rules.examples.positive]]
+text = "JSESSIONID = demo0123456789"
+expect = "demo0123456789"
+
+[[rules.examples.positive]]
+text = "PHPSESSID = demo%3Acode_842"
+expect = "demo%3Acode_842"
+
+[[rules.examples.negative]]
+text = "session_cookie = theme=light; Path=/"
+
+[[rules.examples.negative]]
+text = 'PHPSESSID = ${SESSION_VALUE}'
 
 [[rules]]
 id = "cfg.otp-seed"

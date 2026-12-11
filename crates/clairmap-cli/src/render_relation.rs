@@ -81,6 +81,17 @@ pub(super) fn relation_summary(out: &mut String, relation: &RelationSummary) {
         relation.confidence,
         relation.evidence_count,
     );
+    super::extract::write_confidence(out, relation.confidence_evidence.as_ref());
+    for record in &relation.records {
+        let _ = writeln!(
+            out,
+            "  记录 {}（文档 {}，块 {} → {}）",
+            safe_display(&record.group),
+            safe_display(&record.document_id),
+            safe_display(&record.from_block_id),
+            safe_display(&record.to_block_id),
+        );
+    }
 }
 
 fn endpoint(endpoint: &RelationEndpoint) -> String {

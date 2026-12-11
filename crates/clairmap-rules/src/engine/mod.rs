@@ -24,6 +24,7 @@
 
 pub mod arbitration;
 mod compile;
+pub mod confidence;
 mod draft;
 mod examples;
 mod fingerprint;
@@ -34,6 +35,7 @@ mod prefilter;
 pub(crate) mod qr;
 pub(crate) mod rule;
 pub(crate) mod session;
+mod structure;
 pub mod support;
 mod util;
 

@@ -89,6 +89,8 @@ static LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
         CATEGORY.choices(type_choices(&EntityCategory::ALL)),
         DOC,
         STATE,
+        ArgSpec::option("band", "置信度档位", "按最终实体置信度档位筛选")
+            .choices(&["high", "medium", "low"]),
         RETIRED,
         LIMIT,
         CURSOR,
@@ -307,6 +309,9 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
     let selected = selected_types(p.entity_type, &EntityType::ALL);
     let mut scope =
         json!({"type":type_scope(&selected), "state":p.state, "include_retired":p.include_retired});
+    if let Some(band) = p.band {
+        scope["band"] = json!(band);
+    }
     let types = if let Some(category) = p.category {
         scope["category"] = json!(category);
         EntityType::ALL
@@ -329,6 +334,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
         let filter = EntityFilter {
             types: &types,
             state: p.state,
+            band: p.band,
             include_retired: p.include_retired,
             evidence: EvidenceFilter {
                 documents: docs,

@@ -7,16 +7,17 @@
 //!   是一条 `paragraph`（文本去掉 `#` 与两侧空白）；
 //! - 空表（没有键）不产出。
 
+use clairmap_contracts::ir::FieldRecordKind;
 use toml_edit::{Document, Item, Value};
 
 use super::CONFIG_MAX_DEPTH;
-use super::common::{self, Collected, LineIndex};
+use super::common::{self, Collected, KeyPath, LineIndex};
 
 /// 工作栈的一项：路径段与要处理的节点。
 enum Task<'a> {
-    Table(Vec<String>, &'a toml_edit::Table),
-    ArrayOfTables(Vec<String>, &'a toml_edit::ArrayOfTables),
-    Value(Vec<String>, &'a Value),
+    Table(KeyPath, &'a toml_edit::Table),
+    ArrayOfTables(KeyPath, &'a toml_edit::ArrayOfTables),
+    Value(KeyPath, &'a Value),
 }
 
 struct Walker<'a> {
@@ -36,7 +37,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         out,
         failed: false,
     };
-    let mut stack: Vec<Task<'_>> = vec![Task::Table(Vec::new(), document.as_table())];
+    let mut stack: Vec<Task<'_>> = vec![Task::Table(KeyPath::default(), document.as_table())];
     while let Some(task) = stack.pop() {
         if walker.failed {
             return false;
@@ -54,27 +55,29 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
     true
 }
 
-fn push_key(path: &[String], key: &str) -> Vec<String> {
-    let mut next = path.to_vec();
-    next.push(key.to_owned());
+fn push_key(path: &KeyPath, key: &str) -> KeyPath {
+    let mut next = path.clone();
+    next.push(key);
     next
 }
 
-fn push_index(path: &[String], index: usize) -> Vec<String> {
-    let mut next = path.to_vec();
-    next.push(format!("[{index}]"));
+fn push_index(path: &KeyPath, index: usize) -> KeyPath {
+    let mut next = path.clone();
+    next.push_index(index);
     next
-}
-
-/// 路径段数就是嵌套深度；数组下标也算一层（和 JSON / YAML 的数法一致）。
-fn depth_of(path: &[String]) -> usize {
-    path.len()
 }
 
 impl<'a> Walker<'a> {
     fn run(&mut self, task: Task<'a>, stack: &mut Vec<Task<'a>>) {
         match task {
-            Task::Table(path, table) => {
+            Task::Table(mut path, table) => {
+                if path.is_empty() {
+                    path.set_record(FieldRecordKind::Section, 0);
+                } else if let Some(span) = table.span() {
+                    path.set_record(FieldRecordKind::Section, span.start);
+                } else {
+                    path.restore_record(None);
+                }
                 // 反着压，弹出来的顺序才与源文件一致（indexmap 保插入序）
                 for (key, item) in table.iter().collect::<Vec<_>>().into_iter().rev() {
                     let next = push_key(&path, key);
@@ -94,13 +97,16 @@ impl<'a> Walker<'a> {
                     stack.push(Task::Table(next, item));
                 }
             }
-            Task::Value(path, value) => {
-                if depth_of(&path) > CONFIG_MAX_DEPTH {
+            Task::Value(mut path, value) => {
+                if path.len() > CONFIG_MAX_DEPTH {
                     self.failed = true;
                     return;
                 }
                 match value {
                     Value::InlineTable(inline) => {
+                        if let Some(span) = inline.span() {
+                            path.set_record(FieldRecordKind::Object, span.start);
+                        }
                         for (key, inner) in inline.iter().collect::<Vec<_>>().into_iter().rev() {
                             stack.push(Task::Value(push_key(&path, key), inner));
                         }
@@ -108,7 +114,11 @@ impl<'a> Walker<'a> {
                     Value::Array(array) => {
                         let items: Vec<_> = array.iter().collect();
                         for (i, inner) in items.into_iter().enumerate().rev() {
-                            stack.push(Task::Value(push_index(&path, i), inner));
+                            let mut next = push_index(&path, i);
+                            if let Some(span) = inner.span() {
+                                next.set_record(FieldRecordKind::ArrayElement, span.start);
+                            }
+                            stack.push(Task::Value(next, inner));
                         }
                     }
                     _ => self.emit_value(&path, value),
@@ -117,8 +127,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn emit_value(&mut self, path: &[String], value: &Value) {
-        let key_path = common::KeyPath::from_segments(path);
+    fn emit_value(&mut self, path: &KeyPath, value: &Value) {
         let (start, end) = match value.span() {
             Some(span) => (span.start, span.end),
             None => (0, 0),
@@ -128,7 +137,7 @@ impl<'a> Walker<'a> {
             Some(decoded) => decoded.to_owned(),
             None => self.text.get(start..end).unwrap_or("").to_owned(),
         };
-        common::emit_leaf(self.out, self.lines, &key_path, &text, start, end);
+        common::emit_leaf(self.out, self.lines, path, &text, start, end);
     }
 }
 

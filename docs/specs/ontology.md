@@ -275,6 +275,7 @@
 | 文档标签 | `dtg_` + hex(SHA-256(文档 ID ‖ 来源 ‖ 规则 ‖ 标签))[0..32]，分隔规则同上。来源是 `rule`（只打标签的关键词 / 正则规则）、`external_ref`（解析器记录的外部引用，规则为空串，标签形如 `external_ref:<种类>`）或 `yara`（切片 8b）；规则是 `<包 ID>/<规则 ID>`，标签是规则声明的 `tags`（切片 8） |
 | 确定性实体 | `ent_` + hex(HMAC-SHA256(项目 ID 密钥, "entity" ‖ 类型 ‖ canon_v ‖ 规范值))[0..32] |
 | 锚定软实体 | `ent_` + hex(HMAC-SHA256(项目 ID 密钥, "soft" ‖ 类型 ‖ canon_v ‖ 锚点规范值))[0..32]：规则凭强标识从结构化来源创建软实体时使用（2.1 第 7 条） |
+| 记录范围主机 | `ent_` + hex(HMAC-SHA256(项目 ID 密钥, "record-host" ‖ 主机提及 ID))[0..32]：D172 中以明确主机名字段作为记录边端点。同名的其他位置保持各自的身份，IP、Domain、URL 仍用各自类型 |
 | 其他软实体 | `ent_` + UUIDv7 的 32 位十六进制：人工与模型创建 |
 | 手工拆分身份 | `ent_` + UUIDv7 的 32 位十六进制，随 `split` 一次分配；不改变原实体的确定性身份算法，也不改变未被分配的新证据的默认归属 |
 | 抽取得到的关系 | `rel_` + hex(SHA-256(关系类型 ‖ 起点提及 ID ‖ 终点提及 ID ‖ 身份属性))[0..32]。身份属性按属性名排序，每项写作 `名=值`；没有身份属性时这一段为空。对称关系（第 4 节标 `↔`）的两个提及 ID 先按字典序排列 |
@@ -301,7 +302,7 @@
 | `has_endpoint` | business_system、host、mobile_app、mini_program、official_account、object_bucket、code_repo、k8s_cluster、wifi → ip、domain、url、service、cidr | — | 对外访问点 | M1 |
 | `resolves_to` | domain → ip | — | 解析到（A 与 AAAA 记录） | M1 |
 | `contains` | cidr → ip、cidr；network_zone → cidr、host、business_system、network_zone；service → database；cloud_account → cloud_resource、object_bucket、k8s_cluster；ad_domain → user_group | — | 结构从属 | M1 |
-| `has_account` | business_system、host、service、database、ad_domain、mobile_app、mini_program、official_account、code_repo、cloud_account、k8s_cluster、file_share → account | — | 系统上的账号 | M1 |
+| `has_account` | business_system、host、service、database、ad_domain、mobile_app、mini_program、official_account、code_repo、cloud_account、k8s_cluster、file_share、ip、domain、url → account | — | 系统或明确登录目标上的账号 | M1 |
 | `uses_credential` | account、mobile_app、mini_program、official_account、business_system、host、cloud_resource → credential、private_key、access_key、connection_string、password_hash、webhook | — | 主体持有或使用的秘密 | M1 |
 | `member_of` | person、social_account → department、organization、chat_group；department → organization；organization → organization；account → user_group、ad_domain；user_group → user_group；host → ad_domain | — | 隶属 | M1 |
 | `responsible_for` | person、social_account → business_system、host、mobile_app、mini_program、official_account、cloud_account、k8s_cluster、file_share、code_repo、chat_group | — | 负责人、管理员、运营者 | M1 |
@@ -372,7 +373,7 @@
 - **词典与匹配键不进确定性 ID**（切片 8b，ADR-0039 D97 第 4 点）：产品别名、公共后缀、平台自有域名、平台注册表这些词典只用来给提及补属性（`provider`、`platform`、`id_kind`、`scope = platform_owned`）与算**匹配键**（`clairmap_rules::dict::match_keys`：产品键、平台代码、可注册域名等，给切片 9 的合并建议用）。规范值与提及、实体的确定性 ID 只取决于类型与原始值，不读任何词典；换了或删了词典，已有的 ID 不变。排除表里的公共 DNS 地址标 `scope = special`，也是属性而不是 ID 的一部分。
 - **候选与仲裁**（ADR-0045 D148/D149）：先排除不可晋级的候选（如 `partial`、未绑定裸端口、低熵短码），生效候选按主区间竞争、按完整有序区间存证。先用匹配同一解释的人工决定；自动按可信结构与键名、上下文、置信度及稳定平手键排序，不把已计入置信度的上下文重复加权。只认可显式嵌套及明确双写等本体例外；有独立支持的事实不因父候选失效而退役。父子、并列键与同形不同角色的证据须先验证，不因共现或候选标签就建边。人工锁不改提及；暂缺原解释则标“人工选择待恢复”，不自动换类型，重现后恢复，用户可清除。
 - **证据**：指向文档、块、字节区间与提及时的载荷修订；复合提及的每段保留定位。实体/关系必须至少可追溯到一条证据；过期、被驳回或退役的结论不能当成活跃记录。驳回结论不删除提及、证据或出处；旧解析块不在时标不可用，不拿当前块或新版载荷冒充旧证据。显式删资料的可见性另按文档生命周期处理（ADR-0045 D150/D152/D155）。
-- **实体 / 关系**：带状态（`candidate` / `confirmed` / `rejected`）、来源（`rule` / `plugin` / `model` / `human`）与置信度（0–1）。人工确认置信度为 1；派生关系按证据中的最低置信度计，并受推导上限约束；实体聚合取有效证据最大值。实体/关系查询并记各来源，旧本体契约的单来源字段不变。关系另有可选的 `attributes`（轻量键值，不带来源与证据，关系本身已有证据），其中身份属性进入关系 ID（第 3、4 节）。
+- **实体 / 关系**：带状态（`candidate` / `confirmed` / `rejected`）、来源（`rule` / `plugin` / `model` / `human`）与置信度（0–1）。人工确认置信度为 1。派生关系受端点最低置信度及推导上限约束，记录关系另计证据与角色贡献（[D172 关系评分](structured-extraction.md#关系端口与账号作用域)）。实体聚合取有效证据最大值。实体/关系查询并记各来源，旧本体契约的单来源字段不变。关系另有可选的 `attributes`（轻量键值，不带来源与证据，关系本身已有证据），其中身份属性进入关系 ID（第 3、4 节）。
 - **属性**：情报类属性多值并存，各自带证据；单值属性（如资产重要性 1–5、`credential_kind`）按 HLC 最后写入者胜（SYN-004）。属性名与取值词表（2.4）是规则包数据，不进 Schema 枚举。
 - **秘密值**：秘密类型（2.2 的「秘」列）的规范值只保存在加密库中；运行日志中一律不出现（LOG-004）；按 D156，实体与关系的命令、界面和导出均按原值，不再扩展遮挡或披露。已有遮挡命令仍按其约定处理复合值区间与整值秘密（见 command-api.md）。
 - **模型产出的范围**：模型只产出软实体与自然语言里的提及；确定性格式类（app_id、filing_number、service、vulnerability、certificate 等）与全部秘密类型只由规则与校验器产出（LLM-004）。

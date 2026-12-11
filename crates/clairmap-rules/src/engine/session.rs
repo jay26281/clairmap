@@ -18,6 +18,7 @@ use clairmap_contracts::rulepack::RelaxLevel;
 
 use super::draft::{Draft, MentionKey, Neighbors, PendingKey, Role, ScopeChoice, is_scoped};
 use super::matching::{TagHit, UnitRun};
+use super::structure::{ConfigField, Field, Tables};
 use super::util::{external_ref_kind_name, key_prefix};
 use super::{
     BlockInput, Budget, CandidateMention, Compiled, DocTagHit, ExternalRefInput, ExtractError,
@@ -46,10 +47,13 @@ pub(crate) struct FedBlock {
     pub kind: BlockKind,
     /// `key_value` / `metadata` 块的键（完整键路径）；其他块为空。
     pub key: Option<String>,
+    pub(super) field: Option<Field>,
+    pub(super) config: Option<ConfigField>,
     pub text: String,
     /// 源文本里的字节区间（判断两块是不是直接相接）。
     pub source_span: Option<Span>,
     pub hidden: Option<HiddenReason>,
+    pub(super) password_sheet: bool,
     pub origin: TextOrigin,
     pub confidence: Option<f32>,
 }
@@ -69,6 +73,7 @@ enum UnitKey {
     Single,
     Row { parent: Option<u32>, row: u32 },
     Keys { parent: Option<u32>, prefix: String },
+    Config(clairmap_contracts::ir::FieldRecord),
 }
 
 struct Unit {
@@ -143,6 +148,7 @@ pub struct ExtractSession<'r> {
     /// 只打标签的规则的命中（样例与 `rule test` 用，带原文，所以有上限）。
     pub(crate) tag_hits: Vec<TagHit>,
     keep_tag_hits: bool,
+    tables: Tables,
 }
 
 impl<'r> ExtractSession<'r> {
@@ -183,6 +189,7 @@ impl<'r> ExtractSession<'r> {
             tag_seen: HashSet::new(),
             tag_hits: Vec::new(),
             keep_tag_hits,
+            tables: Tables::default(),
         }
     }
 
@@ -212,18 +219,64 @@ impl<'r> ExtractSession<'r> {
     /// 喂一块。
     pub fn feed(&mut self, block: &BlockInput<'_>) -> Result<(), ExtractError> {
         self.check_deadline()?;
-        if self.stopped != Stop::Running {
-            // 已经停了（候选数到上限）：后面的块只计数，不再缓冲。
-            self.stats.blocks += 1;
-            self.stats.bytes += block.text.len() as u64;
-            return Ok(());
-        }
-        let parent_id = block
-            .parent_seq
-            .and_then(|seq| self.block_ids.get(&seq).cloned());
         self.stats.blocks += 1;
         self.stats.bytes += block.text.len() as u64;
-        self.remember_id(block.seq, block.block_id);
+        if self.stopped != Stop::Running {
+            // 已经停了（候选数到上限）：后面的块只计数，不再缓冲。
+            return Ok(());
+        }
+        let legacy_key = key_of(block.kind);
+        let config = match (block.kind, &block.locator.structure) {
+            (BlockKind::KeyValue { key }, Some(field)) if field.bounded(4096) => {
+                Some(ConfigField::new(field, key, &self.document_id))
+            }
+            _ => None,
+        };
+        let key = match &config {
+            Some(field) => field.keys().next().map(str::to_owned),
+            None => legacy_key,
+        };
+        let block = FedBlock {
+            seq: block.seq,
+            block_id: block.block_id.to_string(),
+            parent_seq: block.parent_seq,
+            parent_id: None,
+            kind: block.kind.clone(),
+            key,
+            field: None,
+            config,
+            text: block.text.to_string(),
+            source_span: block.locator.source_span,
+            hidden: block.hidden,
+            password_sheet: block.locator.sheet.as_deref().is_some_and(|name| {
+                matches!(
+                    name.trim(),
+                    "运维口令" | "口令" | "当前口令" | "特权口令" | "密码"
+                ) || name.trim().eq_ignore_ascii_case("passwords")
+                    || name.trim().eq_ignore_ascii_case("credentials")
+            }),
+            origin: block.origin,
+            confidence: block.confidence,
+        };
+        if !self.tables.handles(&block) {
+            return self.feed_ready(block);
+        }
+        let mut ready = Vec::new();
+        self.tables.feed(block, &self.document_id, &mut ready);
+        for block in ready {
+            self.feed_ready(block)?;
+        }
+        Ok(())
+    }
+
+    fn feed_ready(&mut self, mut block: FedBlock) -> Result<(), ExtractError> {
+        if self.stopped != Stop::Running {
+            return Ok(());
+        }
+        block.parent_id = block
+            .parent_seq
+            .and_then(|seq| self.block_ids.get(&seq).cloned());
+        self.remember_id(block.seq, &block.block_id);
         if let (BlockKind::Metadata { name }, Some(parent)) = (&block.kind, block.parent_seq)
             && let Some(name) = fingerprint_block_name(name)
         {
@@ -232,7 +285,10 @@ impl<'r> ExtractSession<'r> {
         }
         // 先处理上一单元，再把新块放进缓冲：处理上一单元可能压缩缓冲（丢掉已处理的前缀），
         // 压缩之后才取新块的下标。否则新单元会记着压缩前的下标，处理它时越界。
-        let key = unit_key(block.kind, block.parent_seq);
+        let key = block.config.as_ref().map_or_else(
+            || unit_key(&block.kind, block.parent_seq),
+            |field| UnitKey::Config(field.record),
+        );
         let neighbors = neighbors_of(&key);
         let extends = self
             .open
@@ -243,23 +299,12 @@ impl<'r> ExtractSession<'r> {
         }
         let at = self.buffer.len();
         self.by_seq.insert(block.seq, at);
-        self.buffer.push(FedBlock {
-            seq: block.seq,
-            block_id: block.block_id.to_string(),
-            parent_seq: block.parent_seq,
-            parent_id,
-            kind: block.kind.clone(),
-            key: key_of(block.kind),
-            text: block.text.to_string(),
-            source_span: block.locator.source_span,
-            hidden: block.hidden,
-            origin: block.origin,
-            confidence: block.confidence,
-        });
+        let bytes = block.text.len();
+        self.buffer.push(block);
         match self.open.as_mut() {
             Some(open) if extends => {
                 open.range.end = at + 1;
-                open.bytes += block.text.len();
+                open.bytes += bytes;
                 if open.range.len() >= UNIT_MAX_BLOCKS || open.bytes >= UNIT_MAX_BYTES {
                     open.sealed = true;
                 }
@@ -270,7 +315,7 @@ impl<'r> ExtractSession<'r> {
                     range: at..at + 1,
                     neighbors,
                     sealed: false,
-                    bytes: block.text.len(),
+                    bytes,
                 });
             }
         }
@@ -281,6 +326,7 @@ impl<'r> ExtractSession<'r> {
     /// 否则是文档标签 `external_ref:<种类>`。
     pub fn feed_external_ref(&mut self, r: &ExternalRefInput<'_>) -> Result<(), ExtractError> {
         self.check_deadline()?;
+        self.finish_table()?;
         let found = r
             .block_seq
             .and_then(|seq| self.by_seq.get(&seq).copied())
@@ -356,6 +402,7 @@ impl<'r> ExtractSession<'r> {
             return Err(ExtractError::Timeout);
         }
         self.check_deadline()?;
+        self.finish_table()?;
         if let Some(open) = self.open.take() {
             self.process_unit(&open)?;
         }
@@ -369,6 +416,15 @@ impl<'r> ExtractSession<'r> {
             },
             self.tag_hits,
         ))
+    }
+
+    fn finish_table(&mut self) -> Result<(), ExtractError> {
+        let mut ready = Vec::new();
+        self.tables.finish(&self.document_id, &mut ready);
+        for block in ready {
+            self.feed_ready(block)?;
+        }
+        Ok(())
     }
 
     /// 处理一个封口的单元：匹配、文档标签、收尾。
@@ -600,6 +656,6 @@ fn neighbors_of(key: &UnitKey) -> Neighbors {
     match key {
         UnitKey::Single => Neighbors::None,
         UnitKey::Row { .. } => Neighbors::Row,
-        UnitKey::Keys { .. } => Neighbors::Keys,
+        UnitKey::Keys { .. } | UnitKey::Config(_) => Neighbors::Keys,
     }
 }

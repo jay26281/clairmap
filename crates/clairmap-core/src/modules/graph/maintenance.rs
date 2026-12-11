@@ -20,7 +20,7 @@ use crate::infra::ids::is_uuid_v7;
 use crate::infra::jobs::{self, JobKind, TaskState};
 use crate::modules::{extract, ingest, parse, resolve::full_id};
 
-const POLICY_REVISION: u32 = 1;
+const POLICY_REVISION: u32 = 2;
 const SCAN_PAGE: u32 = 32;
 const PUBLISH_PAGE: u32 = 8;
 const RUN_BUDGET: Duration = Duration::from_secs(15);

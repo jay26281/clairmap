@@ -256,7 +256,7 @@ export function mockSource(options: MockOptions): QaSource {
           ...running,
           status: "completed",
           counts: counts({ tool_attempts: 2, read_bytes: 2048 }),
-          answer: { kind: "insufficient", segments: [], gaps: ["insufficient_evidence", "index_incomplete"] },
+          answer: { kind: "insufficient", label: "insufficient", segments: [], gaps: ["insufficient_evidence", "index_incomplete"] },
           queries,
         });
       }
@@ -314,7 +314,10 @@ export function mockSource(options: MockOptions): QaSource {
         ...running,
         status: "completed",
         counts: counts({ tool_attempts: 2, read_bytes: 2048, admitted_bytes: 1024, citation_count: 3 }),
-        answer: { kind: question.includes("范围") ? "limited" : "answered", segments, gaps: question.includes("范围") ? ["results_truncated"] : [] },
+        // 与核心相同：只有已知缺口时才给结论标签。
+        answer: question.includes("范围")
+          ? { kind: "limited", label: "limited", segments, gaps: ["results_truncated"] }
+          : { kind: "answered", segments, gaps: [] },
         citations,
         queries,
       });
