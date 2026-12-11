@@ -10,6 +10,7 @@ use super::util::shannon_entropy;
 pub(super) const ATTRIBUTE: &str = "_clairmap_confidence_v1";
 const VERSION: u32 = 1;
 pub const MODEL_CONFIDENCE_VERSION: u32 = 2;
+const MODEL_COLUMN_CONFIDENCE_VERSION: u32 = 4;
 
 pub fn is_internal(name: &str) -> bool {
     name == ATTRIBUTE
@@ -411,7 +412,7 @@ pub fn model_column(
         0.35,
         contributions,
         example.then_some(0.30),
-        MODEL_CONFIDENCE_VERSION,
+        MODEL_COLUMN_CONFIDENCE_VERSION,
         attributes,
     )
 }

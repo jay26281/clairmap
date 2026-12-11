@@ -724,9 +724,13 @@ fn llm_006_unknown_headers_publish_grounded_access_columns_and_allow_revocation(
     {
         let detail: MentionDetail = ok(&engine, "mention.show", json!({"id":row.id}));
         let evidence = detail.confidence_evidence.expect("结构化明细");
-        assert_eq!(evidence.version, 2);
+        assert_eq!(evidence.version, 4);
+        assert!(evidence.contributions.iter().all(|c| {
+            c.signal != clairmap_contracts::extract_cmd::ConfidenceSignal::RecordRole
+        }));
         let expected = if row.raw.starts_with("Fixture") {
-            ConfidenceBand::High
+            // 词表和模型各给出一个可用账号。同一角色竞争时不加同行证据。
+            ConfidenceBand::Medium
         } else {
             ConfidenceBand::Low
         };
@@ -917,6 +921,29 @@ fn llm_006_grf_001_model_columns_reuse_and_link_physical_rows() {
         json!({"doc":doc,"entity_type":"host"}),
     );
     assert_eq!(hosts.items.len(), 3);
+    for kind in ["account", "credential"] {
+        let mentions: MentionList = ok(
+            &engine,
+            "mention.list",
+            json!({"doc":doc,"entity_type":kind}),
+        );
+        assert_eq!(mentions.items.len(), 3);
+        for mention in mentions.items {
+            use clairmap_contracts::extract_cmd::{
+                ConfidenceBand, ConfidenceSignal, MentionDetail,
+            };
+            let detail: MentionDetail = ok(&engine, "mention.show", json!({"id":mention.id}));
+            let evidence = detail.confidence_evidence.unwrap();
+            assert_eq!(evidence.version, 4);
+            assert_eq!(evidence.band, ConfidenceBand::High);
+            assert!(
+                evidence
+                    .contributions
+                    .iter()
+                    .any(|c| c.signal == ConfidenceSignal::RecordRole)
+            );
+        }
+    }
     let edges: Value = ok(
         &engine,
         "relation.list",
@@ -939,6 +966,144 @@ fn llm_006_grf_001_model_columns_reuse_and_link_physical_rows() {
         json!({"doc":doc,"type":["has_account","uses_credential"]}),
     );
     assert_eq!(edges["items"].as_array().unwrap().len(), 6);
+}
+
+#[test]
+fn llm_006_ext_012_grf_001_alternating_documents_refresh_and_retry_judgement() {
+    use clairmap_contracts::{
+        extract_cmd::{ExtractSummary, MentionDetail, MentionList},
+        ir::BlockKind,
+    };
+    let server = FakeServer::start(|request, _| {
+        if request.task() == "header_map" {
+            openai_stream(r#"{"columns":[{"index":3,"type":"person"}]}"#)
+        } else {
+            assert_eq!(request.body["max_tokens"], 8);
+            openai_stream(r#"{"j":"t"}"#)
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "map", &server.base_url(), json!({"tier":"1A"}));
+    let rt = engine.runtime().expect("运行环境");
+    let session = project::open_session_for_write(&rt.project_env(), &rt.default_project_id)
+        .expect("项目会话");
+    let document =
+        |name, host, account, credential, person, body| {
+            let doc = ok::<Value>(&engine, "note.add", json!({"text":name,"no_parse":true}))
+            ["document_id"].as_str().expect("资料 ID").to_owned();
+            let mut blocks = vec![(
+                None,
+                BlockKind::Table {
+                    rows: 2,
+                    columns: 4,
+                },
+                "",
+            )];
+            for (row, values) in [
+                ["主机名", "账号", "口令", "值班人员"],
+                [host, account, credential, person],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for (column, value) in values.into_iter().enumerate() {
+                    blocks.push((
+                        Some(0),
+                        BlockKind::TableCell {
+                            row: row as u32,
+                            column: column as u32,
+                            row_span: 1,
+                            col_span: 1,
+                        },
+                        value,
+                    ));
+                }
+            }
+            blocks.push((None, BlockKind::Paragraph, body));
+            crate::modules::graph::stage_model_blocks(&session, &doc, 0, false, &blocks);
+            doc
+        };
+    let a = document(
+        "夹具甲",
+        "fixture-host-a",
+        "fixture-a",
+        "FixtureA#81",
+        "袁乐文",
+        "这次口令我觉得应继续沿用旧值 FixtureWide81，随后轮换。",
+    );
+    let b = document(
+        "夹具乙",
+        "fixture-host-b",
+        "fixture-b",
+        "FixtureB#82",
+        "陶晓松",
+        "这次口令我觉得应继续沿用旧值 FixtureWide82，随后轮换。",
+    );
+    let _: ExtractSummary = ok(&engine, "extract.run", json!({}));
+    let run = |doc: &str, task: &str| {
+        ok::<LlmRunReport>(
+            &engine,
+            "llm.run",
+            json!({"document":doc,"task":task,"config":"map"}),
+        )
+    };
+    assert_eq!(run(&a, "header_map").results[0].job.state, "done");
+    let queued: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({
+            "document":b, "task":"header_map", "config":"map", "priority":"high", "enqueue_only":true
+        }),
+    );
+    assert_eq!(queued.enqueued, 1);
+    let mixed = run(&a, "hit_judge");
+    assert_eq!(mixed.remaining, 0);
+    assert!(mixed.results.iter().any(|r| {
+        r.job.document_id == a && r.job.error.as_deref() == Some("stale_extract") && r.calls == 0
+    }));
+    assert!(
+        mixed
+            .results
+            .iter()
+            .any(|r| { r.job.document_id == a && r.job.state == "done" && r.accepted > 1 })
+    );
+    assert_eq!(run(&b, "hit_judge").results[0].job.state, "done");
+    let repaired: ExtractSummary = ok(&engine, "extract.run", json!({"stale":true}));
+    assert_eq!(repaired.documents, 0);
+    for doc in [&a, &b] {
+        let edges: clairmap_contracts::relation::RelationList = ok(
+            &engine,
+            "relation.list",
+            json!({"doc":doc,"type":["has_account","uses_credential"]}),
+        );
+        assert_eq!(edges.items.len(), 2);
+        assert_eq!(
+            edges.projection.state,
+            clairmap_contracts::entity::ProjectionState::Current
+        );
+        let mentions: MentionList = ok(
+            &engine,
+            "mention.list",
+            json!({"doc":doc,"entity_type":"credential"}),
+        );
+        assert_eq!(mentions.items.len(), 2);
+        for mention in mentions.items {
+            let detail: MentionDetail = ok(&engine, "mention.show", json!({"id":mention.id}));
+            assert!(
+                detail
+                    .confidence_evidence
+                    .unwrap()
+                    .contributions
+                    .iter()
+                    .any(|c| {
+                        c.signal == clairmap_contracts::extract_cmd::ConfidenceSignal::Model
+                            && c.delta > 0.0
+                    })
+            );
+        }
+        let replay = run(doc, "hit_judge");
+        assert_eq!(replay.enqueued, 0);
+    }
 }
 
 #[test]

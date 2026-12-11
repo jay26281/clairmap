@@ -121,7 +121,8 @@ pub(crate) use self::column::{
 pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
 pub(crate) use self::judgement::{
     apply_strict as apply_strict_judgements, cached_strict_ids as cached_strict_judgements,
-    model_revision as judgement_model_revision, rule_task as judgement_rule_task,
+    model_revision as judgement_model_revision, request_refresh as request_judgement_refresh,
+    rule_task as judgement_rule_task,
 };
 pub(crate) use self::relaxed::{
     RELAXED_LIMIT, RelaxGrouping, RelaxSnapshot, RelaxVerdict, apply as apply_relaxed_judgements,

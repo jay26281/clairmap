@@ -2597,8 +2597,10 @@ fn rule_show(detail: &RuleDetail) -> String {
             code_of!(rule.category),
             code_of!(rule.severity),
             rule.produces.map_or("—", |kind| kind.name_zh()),
-            rule.confidence
-                .map_or("缺省".to_string(), |value| format!("{value}")),
+            rule.confidence.map_or_else(
+                || "缺省".to_string(),
+                |value| extract::score_text(value as f32)
+            ),
             rule.max_len
                 .map_or("缺省".to_string(), |value| value.to_string())
         ));
@@ -2779,7 +2781,7 @@ fn rule_test(result: &RuleTestResult) -> String {
             facts.push(format!("块 {}", safe_display(block)));
         }
         facts.push(format!("区间 {}..{}", hit.span.start, hit.span.end));
-        facts.push(format!("置信度 {:.2}", hit.confidence));
+        facts.push(format!("置信度 {}", extract::score_text(hit.confidence)));
         if !hit.tags.is_empty() {
             facts.push(format!(
                 "标签 {}",
@@ -4682,8 +4684,8 @@ mod tests {
         let shown = text("mention.list", &data);
         assert_eq!(
             shown,
-            "共列出 2 条提及：\n  类型  值  规则  置信度  标记\n  IP 地址  192.0.2.1  example.a4-e2e/ipv4  0.50  示例值\n  \
-             口令、令牌与其他静态秘密  ******  —  0.80  已退役\n  还有下一页：clairmap mention list --cursor cursor-1\n"
+            "共列出 2 条提及：\n  类型  值  规则  置信度  标记\n  IP 地址  192.0.2.1  example.a4-e2e/ipv4  0.500  示例值\n  \
+             口令、令牌与其他静态秘密  ******  —  0.800  已退役\n  还有下一页：clairmap mention list --cursor cursor-1\n"
         );
         // 遮挡模式：开头多一行说明；控制字符仍按显示约定转义。
         let mut masked = data;

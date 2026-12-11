@@ -62,7 +62,7 @@ const EXTRACT_RUN_ARGS: &[ArgSpec] = &[
     ),
     ArgSpec::flag(
         "stale",
-        "只为上次抽取所用规则集指纹与当前指纹不同的文档排新代次，再消费（规则包或词典变化后用）",
+        "为规则集指纹过期或抽取修订不一致的文档排新代次，再消费",
     ),
     ArgSpec::option(
         "doc",

@@ -774,6 +774,12 @@ impl Run<'_> {
             .db
             .read(|view| jobs::queued_count_of(view, &[JobKind::Extract]))
             .unwrap_or(0);
+        if self.total == 0
+            && let Some(proof) = &self.context.proof
+        {
+            // 配置修订可变化而有效指纹相同。空运行也登记已复验的装配输入。
+            self.write(|tx| save_extraction(tx, proof))?;
+        }
         let threads = thread_count(self.request.threads);
         // 匹配线程借用的都是共享引用：先拷出来，`self` 才能在协调循环里可变借用。
         let session: &ProjectSession = self.session;
@@ -965,40 +971,37 @@ impl Run<'_> {
             }
             ExtractScope::Stale => {
                 let mut after: Option<String> = None;
-                loop {
-                    let page = self.session.db.read(|view| {
-                        store::stale_documents(
-                            view,
-                            &self.context.fingerprint,
-                            after.as_deref(),
-                            ENQUEUE_PAGE,
-                        )
-                    })?;
-                    if page.is_empty() {
-                        break;
-                    }
-                    let last = page.last().cloned();
-                    let full = page.len() as u32 >= ENQUEUE_PAGE;
-                    // 只排仍有当前 IR 的文档（状态行在、但当前 IR 已被取代的不排）。
-                    let candidates: Vec<String> = self.session.db.read(|view| {
+                while !self.interrupted() {
+                    let (last, candidates) = self.session.db.read(|view| {
+                        let page = store::rule_states_page(view, after.as_deref(), ENQUEUE_PAGE)?;
+                        let last = page
+                            .last()
+                            .filter(|_| page.len() as u32 == ENQUEUE_PAGE)
+                            .map(|(doc, _, _)| doc.clone());
                         let mut out = Vec::new();
-                        for document_id in &page {
-                            if parse::current_ir(view, document_id)?.is_some() {
-                                out.push(document_id.clone());
+                        for (doc, fingerprint, revision) in page {
+                            let stale = fingerprint != self.context.fingerprint
+                                || super::commit::revisions(view, &doc)?
+                                    .get(&FactProducer::Rules)
+                                    .is_some_and(|stamp| stamp.revision != revision);
+                            if stale && parse::current_ir(view, &doc)?.is_some() {
+                                out.push(doc);
                             }
                         }
-                        Ok(out)
+                        Ok((last, out))
                     })?;
-                    self.write(|tx| {
-                        for document_id in &candidates {
-                            jobs::enqueue_next(tx, JobKind::Extract, document_id)?;
-                        }
-                        Ok(())
-                    })?;
-                    after = last;
-                    if !full {
+                    if !candidates.is_empty() {
+                        self.write(|tx| {
+                            for document_id in &candidates {
+                                jobs::enqueue_next(tx, JobKind::Extract, document_id)?;
+                            }
+                            Ok(())
+                        })?;
+                    }
+                    if last.is_none() {
                         break;
                     }
+                    after = last;
                 }
             }
             ExtractScope::RetryFailed => {
@@ -1271,6 +1274,9 @@ fn commit_batch(
         )?;
         if publish_replayed {
             relaxed::publish_true(tx, &scan, on_commit)?;
+        }
+        if complete {
+            crate::modules::llm::run::retry_stale_judgement(tx, document_id, generation)?;
         }
         outcome.totals.storage_dropped += mentions.dropped;
         outcome.totals.candidates_rejected += rejected;
@@ -1924,6 +1930,47 @@ mod tests {
             &[document_id.into()],
             |row| row.get_i64(0),
         )
+    }
+
+    #[test]
+    fn ext_012_grf_001_stale_repairs_legacy_rule_revision_with_the_same_fingerprint() {
+        let project = TestProject::new();
+        let session = &project.session;
+        commit_ir(
+            session,
+            DOC_A,
+            0,
+            blocks(DOC_A, &["192.0.2.42"]),
+            Vec::new(),
+        );
+        let scan = |scope| {
+            run_extract(session, &project.runtime.global, &request(scope), None).expect("抽取")
+        };
+        let original = scan(ExtractScope::Queued);
+        assert_eq!(original.done, 1);
+        write_tx(session, |tx| {
+            // 模拟旧版只更新生产者修订的提交。
+            let mut stamps = super::super::commit::revisions(&tx.query_view(), DOC_A)?;
+            stamps.get_mut(&FactProducer::Rules).unwrap().revision = tx.hlc_packed();
+            super::super::commit::store_revisions(tx, DOC_A, &stamps)
+        });
+        assert!(
+            !session
+                .db
+                .read(|view| super::super::graph_input(view, DOC_A, 0))
+                .unwrap()
+                .latest_done
+        );
+        let repaired = scan(ExtractScope::Stale);
+        assert_eq!((repaired.done, repaired.ruleset), (1, original.ruleset));
+        assert!(
+            session
+                .db
+                .read(|view| super::super::graph_input(view, DOC_A, 0))
+                .unwrap()
+                .latest_done
+        );
+        assert_eq!(scan(ExtractScope::Stale).documents, 0);
     }
 
     #[test]

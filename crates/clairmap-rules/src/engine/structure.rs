@@ -199,8 +199,14 @@ pub(super) fn known_header(text: &str) -> bool {
         .is_some()
 }
 
-pub(super) fn is_account_header(text: &str) -> bool {
-    Label::spelling(text).as_deref().and_then(Label::of) == Some(Label::Account)
+pub(super) fn access_header_type(text: &str) -> Option<clairmap_contracts::ontology::EntityType> {
+    use clairmap_contracts::ontology::EntityType as E;
+    Some(match Label::of(&Label::spelling(text)?)? {
+        Label::Host => E::Host,
+        Label::Account => E::Account,
+        Label::Password => E::Credential,
+        _ => return None,
+    })
 }
 
 #[derive(Clone)]

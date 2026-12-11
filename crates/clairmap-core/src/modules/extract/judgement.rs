@@ -201,7 +201,16 @@ pub(crate) fn rule_task(
     doc: &str,
     generation: u32,
 ) -> Result<Option<String>, SqlError> {
-    Ok(super::graph_read::complete_rule_input(view, doc, generation)?.map(|(task, _)| task))
+    let Some((task, fp)) = super::graph_read::complete_rule_input(view, doc, generation)? else {
+        return Ok(None);
+    };
+    Ok(super::rule_version::extraction_project_current(view, &fp)?.then_some(task))
+}
+
+pub(crate) fn request_refresh(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
+    use crate::infra::jobs::{self, JobKind};
+    jobs::enqueue_next(tx, JobKind::Extract, doc)?;
+    Ok(())
 }
 
 pub(crate) fn cached_strict_ids(

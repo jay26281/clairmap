@@ -185,6 +185,7 @@ pub(super) fn refresh_rules(
     let Some(rules) = stamps.get_mut(&FactProducer::Rules) else {
         return Ok(());
     };
+    super::store::refresh_rule_revision(tx, doc, generation)?;
     rules.revision = revision;
     let (storage_dropped, candidates_rejected) = (rules.storage_dropped, rules.candidates_rejected);
     store_revisions(tx, doc, &stamps)?;

@@ -16,6 +16,7 @@
 mod dict;
 mod mention;
 pub(super) mod relaxed;
+pub(super) use state::{refresh_rule_revision, rule_states_page};
 mod rules;
 mod state;
 
@@ -43,6 +44,5 @@ pub(super) use self::rules::{
 };
 pub(super) use self::state::{
     Classification, DocState, classification_of, count_doc_states, count_stale_states,
-    ensure_ruleset, retire_doc_state, stale_documents, state_of, upsert_classification,
-    upsert_doc_state,
+    ensure_ruleset, retire_doc_state, state_of, upsert_classification, upsert_doc_state,
 };

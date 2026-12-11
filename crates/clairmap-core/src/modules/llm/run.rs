@@ -866,9 +866,20 @@ fn enqueue(
                 ));
                 continue;
             }
-            let works = session
+            let (works, needs_extraction) = session
                 .db
                 .read(|view| {
+                    if task == LlmTask::HitJudge
+                        && document.complete
+                        && extract::judgement_rule_task(
+                            view,
+                            &document.id,
+                            document.input.generation,
+                        )?
+                        .is_none()
+                    {
+                        return Ok((Vec::new(), true));
+                    }
                     let mut works = plan(
                         view,
                         task,
@@ -882,10 +893,10 @@ fn enqueue(
                     {
                         works.extend(relaxed);
                     }
-                    Ok(works)
+                    Ok((works, false))
                 })
                 .map_err(db_error)?;
-            if works.is_empty() {
+            if works.is_empty() && !needs_extraction {
                 let advice = match task {
                     LlmTask::BlockExtract if !(params.relation_eval || params.compact_eval) => {
                         document.empty_block_advice()
@@ -997,6 +1008,53 @@ pub(crate) struct Models<'a> {
     relaxation_admitted: bool,
     // 9b 接入图谱时只需在命令编排层提供回调。
     pub(crate) on_extract_commit: Option<&'a ExtractCommit<'a>>,
+    pub(crate) refresh_extraction: Option<&'a (dyn Fn() -> bool + Sync)>,
+}
+
+/// 抽取成功的事务内恢复最近一次因旧快照跳过的判断，原任务与调用留在审计历史。
+pub(crate) fn retry_stale_judgement(
+    tx: &mut crate::infra::db::Tx<'_>,
+    doc: &str,
+    generation: u32,
+) -> Result<(), SqlError> {
+    let view = tx.query_view();
+    let Some(job) =
+        store::latest_job_for(&view, doc, LlmTask::HitJudge, None, false)?.filter(|job| {
+            job.state == store::FAILED && job.error_class.as_deref() == Some("stale_extract")
+        })
+    else {
+        return Ok(());
+    };
+    let Some(input) =
+        Input::of_job(&view, &job.job_id)?.filter(|input| input.generation == generation)
+    else {
+        return Ok(());
+    };
+    if input.stale_reason(&view, doc)?.is_some()
+        || extract::judgement_rule_task(&view, doc, generation)?.is_none()
+    {
+        return Ok(());
+    }
+    let next = uuid_v7().map_err(|_| SqlError::row_shape(0))?;
+    store::insert_job(
+        tx,
+        &next,
+        job.task,
+        doc,
+        job.priority,
+        job.pinned_config.as_deref(),
+    )?;
+    input.save(tx, &next)?;
+    store::set_work_value(
+        tx,
+        &next,
+        0,
+        job.relation_eval,
+        job.bulk_scope,
+        job.compact_eval,
+    )?;
+    store::estimate_job(tx, &next, job.chunks_total, job.est_tokens)?;
+    Ok(())
 }
 
 impl<'g> Models<'g> {
@@ -1006,6 +1064,7 @@ impl<'g> Models<'g> {
             global,
             escalation: std::sync::Mutex::new(()),
             relaxation_admitted: super::RELAXATION_ADMITTED,
+            refresh_extraction: None,
             on_extract_commit: None,
             configs: global.read(super::store::global::list).map_err(db_error)?,
         })
@@ -1208,6 +1267,39 @@ pub(crate) fn consume(
     })
 }
 
+/// 先处理一轮模型任务，再更新规则事实，最多追加消费一轮恢复任务。
+fn consume_with_refresh(
+    session: &ProjectSession,
+    models: &Models<'_>,
+    budget: Option<Duration>,
+    progress: &(dyn Fn(Progress) + Sync),
+) -> Result<Consumed, LlmError> {
+    let started = Instant::now();
+    let mut consumed = consume(session, models, budget, progress)?;
+    if let Some(refresh) = models.refresh_extraction
+        && consumed.results.iter().any(|result| {
+            result.job.error.as_deref() == Some("stale_extract")
+                || (result.job.state == store::DONE
+                    && matches!(
+                        result.job.task,
+                        LlmTask::HeaderMap | LlmTask::BlockExtract | LlmTask::NoteExtract
+                    ))
+        })
+        && refresh()
+        && session
+            .db
+            .read(|view| Ok(!store::paused(view)? && !store::next_queued(view)?.is_empty()))
+            .map_err(db_error)?
+    {
+        let remaining = budget.map(|limit| limit.saturating_sub(started.elapsed()));
+        let mut next = consume(session, models, remaining, progress)?;
+        consumed.results.append(&mut next.results);
+        consumed.busy |= next.busy;
+        consumed.budget_exhausted |= next.budget_exhausted;
+    }
+    Ok(consumed)
+}
+
 /// 任务状态有没有被改成取消（每秒至多查一次库）。
 struct CancelWatch<'s> {
     db: &'s Db,
@@ -1258,7 +1350,11 @@ fn process(
 ) -> Result<LlmJobResult, LlmError> {
     let fail = |class: &'static str| -> Result<LlmJobResult, LlmError> {
         op.write(|tx| -> Result<(), LlmError> {
-            store::end_job(tx, &job.job_id, store::FAILED, Some(class))?;
+            if store::end_job(tx, &job.job_id, store::FAILED, Some(class))?
+                && class == "stale_extract"
+            {
+                extract::request_judgement_refresh(tx, &job.document_id)?;
+            }
             Ok(())
         })?;
         job_result(session, &job.job_id, models)
@@ -1295,6 +1391,14 @@ fn process(
             else {
                 return Ok(None);
             };
+            let rule_task = if job.task == LlmTask::HitJudge {
+                extract::judgement_rule_task(view, &document.id, document.input.generation)?
+            } else {
+                None
+            };
+            if job.task == LlmTask::HitJudge && rule_task.is_none() {
+                return Ok(Some((document, Vec::new(), None, 0, None)));
+            }
             let profile = route::config_profile(&config);
             let mut works = plan(
                 view,
@@ -1316,11 +1420,6 @@ fn process(
                 works.extend(relaxed);
                 snapshot
             });
-            let rule_task = if job.task == LlmTask::HitJudge {
-                extract::judgement_rule_task(view, &document.id, document.input.generation)?
-            } else {
-                None
-            };
             Ok(Some((
                 document,
                 works,
@@ -1337,6 +1436,9 @@ fn process(
             .map_err(db_error)?;
         return fail(reason.unwrap_or("not_parsed"));
     };
+    if job.task == LlmTask::HitJudge && rule_task.is_none() {
+        return fail("stale_extract");
+    }
     if works.is_empty()
         && job.task == LlmTask::BlockExtract
         && document.complete
@@ -1681,6 +1783,17 @@ fn process(
         }
         let mut state = state;
         let mut class = class;
+        if publish
+            && job.task == LlmTask::HitJudge
+            && extract::judgement_rule_task(
+                &tx.query_view(),
+                &job.document_id,
+                document.input.generation,
+            )? != rule_task
+        {
+            state = store::FAILED;
+            class = Some("stale_extract");
+        }
         // 非完整结果不能退役已有提及。评测、错分区任务与非实体任务仍只保存候选。
         if publish
             && let Some(partition) = partition
@@ -1709,6 +1822,7 @@ fn process(
             class = Some("stale_ir");
         }
         if publish
+            && state == store::DONE
             && !strict_decisions.is_empty()
             && let Some(task) = &rule_task
             && !extract::apply_strict_judgements(
@@ -1819,12 +1933,18 @@ fn process(
                 table.cache(tx, &revision, &template.version(), &labels)?;
             }
         }
-        store::end_job(
+        if class == Some("stale_extract") {
+            tx.set_detail(relaxed_judgement_detail(job).label("state", "skipped"));
+        }
+        let ended = store::end_job(
             tx,
             &job.job_id,
             state,
             class.filter(|_| state == store::FAILED),
         )?;
+        if ended && class == Some("stale_extract") {
+            extract::request_judgement_refresh(tx, &job.document_id)?;
+        }
         Ok(())
     };
     if publish && (!strict_decisions.is_empty() || !relaxed_decisions.is_empty()) {
@@ -1909,6 +2029,24 @@ struct MappedColumn {
 }
 
 fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceMention> {
+    use clairmap_contracts::ontology::EntityType as E;
+    #[derive(Default)]
+    struct RowRoles {
+        host: u32,
+        account: u32,
+        credential: u32,
+    }
+    impl RowRoles {
+        fn paired(&self, kind: E) -> bool {
+            self.account == 1
+                && match kind {
+                    E::Account => self.host == 1 || self.credential == 1,
+                    E::Credential => self.credential == 1,
+                    _ => false,
+                }
+        }
+    }
+
     let wanted: HashMap<_, _> = columns.iter().map(|c| (c.header_id.as_str(), c)).collect();
     let physical: HashMap<_, _> = document
         .blocks
@@ -1920,7 +2058,7 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
             Some(((b.parent_seq?, column), *wanted.get(b.block_id.as_str())?))
         })
         .collect();
-    let account_columns: HashSet<_> = document
+    let role_columns: HashMap<_, _> = document
         .blocks
         .iter()
         .filter_map(|b| {
@@ -1933,10 +2071,13 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
             else {
                 return None;
             };
-            clairmap_rules::engine::is_account_header(&b.text).then_some((b.parent_seq?, column))
+            let slot = (b.parent_seq?, column);
+            let role = clairmap_rules::engine::access_header_type(&b.text)
+                .or_else(|| extract::column_candidate_type(&physical.get(&slot)?.label))?;
+            matches!(role, E::Host | E::Account | E::Credential).then_some((slot, role))
         })
         .collect();
-    let mut account_rows = HashMap::<_, u32>::new();
+    let mut roles = HashMap::<_, RowRoles>::new();
     let mut samples = HashMap::<_, Vec<(u32, bool)>>::new();
     for b in &document.blocks {
         let BlockKind::TableCell {
@@ -1950,10 +2091,19 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
         };
         let Some(table) = b.parent_seq else { continue };
         let value = b.text.trim();
-        if account_columns.contains(&(table, column))
-            && model_shape_fits(clairmap_contracts::ontology::EntityType::Account, value)
-        {
-            *account_rows.entry((table, row)).or_default() += 1;
+        if let Some(&role) = role_columns.get(&(table, column)) {
+            match role {
+                E::Host if extract::column_value_fits("host", value) => {
+                    roles.entry((table, row)).or_default().host += 1;
+                }
+                E::Account if model_shape_fits(role, value) => {
+                    roles.entry((table, row)).or_default().account += 1;
+                }
+                E::Credential if model_shape_fits(role, value) => {
+                    roles.entry((table, row)).or_default().credential += 1;
+                }
+                _ => {}
+            }
         }
         if !value.is_empty()
             && let Some(kind) = physical
@@ -2008,8 +2158,9 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
                     label: mapping.label.clone(),
                     signals: ModelColumnSignals {
                         consistency,
-                        paired: mapping.label == "credential"
-                            && account_rows.get(&(table, row)) == Some(&1),
+                        paired: roles
+                            .get(&(table, row))
+                            .is_some_and(|roles| roles.paired(kind)),
                         classified: matches!(
                             document.category.as_deref(),
                             Some("inventory" | "configuration")
@@ -2790,7 +2941,7 @@ pub(crate) fn run(
     let mut busy = false;
     let mut budget_exhausted = false;
     if !params.enqueue_only && !paused && !models.configs.is_empty() {
-        let consumed = consume(session, models, budget, progress)?;
+        let consumed = consume_with_refresh(session, models, budget, progress)?;
         results = consumed.results;
         busy = consumed.busy;
         budget_exhausted = consumed.budget_exhausted;
@@ -2930,7 +3081,7 @@ pub(crate) fn resume(
 ) -> Result<LlmQueueReport, LlmError> {
     let changed = set_paused(session, false)?;
     if !models.configs.is_empty() {
-        consume(session, models, None, progress)?;
+        consume_with_refresh(session, models, None, progress)?;
     }
     queue_report(session, models, false, u32::from(changed))
 }
