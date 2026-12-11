@@ -1313,15 +1313,6 @@ pub(crate) fn latest_tasks(
     Ok(out)
 }
 
-/// 全部主体各自的最新一代解析任务，按主体 ID 排序（项目统计与 `doc list --status` 用，ADR-0043 D136）。
-pub(crate) fn all_latest_tasks(view: &Query<'_>) -> Result<Vec<LatestTask>, SqlError> {
-    view.query_all(
-        "SELECT t.task_id, t.subject_id, t.generation, t.state, t.attempts, t.error_class          FROM job_task t JOIN (SELECT subject_id, MAX(generation) AS g FROM job_task                                WHERE kind = 'parse' GROUP BY subject_id) m                ON m.subject_id = t.subject_id AND m.g = t.generation          WHERE t.kind = 'parse' ORDER BY t.subject_id",
-        &[],
-        latest_task_from_row,
-    )
-}
-
 fn latest_task_from_row(row: &crate::infra::db::Row<'_>) -> Result<LatestTask, SqlError> {
     let state = row.get_text(3)?;
     Ok(LatestTask {
@@ -1405,13 +1396,13 @@ pub(crate) fn attempts_for_subject(
     })
 }
 
-/// 各状态的任务数（`parse status`）：按 [`codes::task::ALL`] 的顺序列出非零项。`running` 里有本机存活的消费运行时，
-/// 调用方另用 `Db::live_op_targets` 判断（这里不读锁文件）。
+/// 各代次的解析任务数，用于验证迁移前后保留的任务。
+#[cfg(test)]
 pub(crate) fn state_counts(view: &Query<'_>) -> Result<Vec<(TaskState, u64)>, SqlError> {
     state_counts_of(view, &[JobKind::Parse])
 }
 
-/// 同 [`state_counts`]，按任务种类（`extract status` 数抽取与分类任务；切片 8，ADR-0039 D99 第 1 点）。
+/// 按种类统计各代次的任务（`extract status`，ADR-0039 D99 第 1 点）。
 pub(crate) fn state_counts_of(
     view: &Query<'_>,
     kinds: &[JobKind],
@@ -1446,12 +1437,7 @@ pub(crate) fn state_counts_of(
     Ok(out)
 }
 
-/// `failed` 任务按最近一次原因的任务数（`parse status`）。只有 `error_class` 非空的行计入。
-pub(crate) fn failure_counts(view: &Query<'_>) -> Result<Vec<(Reason, u64)>, SqlError> {
-    failure_counts_of(view, &[JobKind::Parse])
-}
-
-/// 同 [`failure_counts`]，按任务种类（`extract status` 数抽取与分类任务的失败原因）。
+/// 各任务种类的失败原因计数（`extract status`）。只有 `error_class` 非空的失败行计入。
 pub(crate) fn failure_counts_of(
     view: &Query<'_>,
     kinds: &[JobKind],
@@ -1476,55 +1462,6 @@ pub(crate) fn failure_counts_of(
         }
     }
     Ok(counts.into_iter().collect())
-}
-
-/// 一行清单（`parse status --failed`）：最新一代任务的状态是 `failed`、`unsupported`、`blocked` 或 `held`（切片 5 起）的主体。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FailedRow {
-    pub(crate) subject_id: String,
-    pub(crate) generation: u32,
-    pub(crate) state: TaskState,
-    pub(crate) error_class: Option<Reason>,
-    pub(crate) attempts: u32,
-}
-
-/// 失败清单的一页：按主体 ID 排序，`offset` 起 `limit` 行；同时给出符合条件的总数。
-pub(crate) fn failed_page(
-    view: &Query<'_>,
-    offset: u32,
-    limit: u32,
-) -> Result<(Vec<FailedRow>, u64), SqlError> {
-    let rows = view.query_all(
-        "SELECT t.subject_id, t.generation, t.state, t.error_class, t.attempts \
-         FROM job_task t JOIN (SELECT subject_id, MAX(generation) AS g FROM job_task \
-                               WHERE kind = 'parse' GROUP BY subject_id) m \
-                   ON m.subject_id = t.subject_id AND m.g = t.generation \
-         WHERE t.kind = 'parse' AND t.state IN ('failed', 'unsupported', 'blocked', 'held') \
-         ORDER BY t.subject_id LIMIT ?1 OFFSET ?2",
-        &[
-            Param::from(i64::from(limit)),
-            Param::from(i64::from(offset)),
-        ],
-        |row| {
-            let state = row.get_text(2)?;
-            Ok(FailedRow {
-                subject_id: row.get_text(0)?,
-                generation: from_sql_u32(row.get_i64(1)?),
-                state: TaskState::from_db(&state).unwrap_or(TaskState::Failed),
-                error_class: row
-                    .get_opt_text(3)?
-                    .and_then(|text| serde_json::from_value(serde_json::Value::String(text)).ok()),
-                attempts: from_sql_u32(row.get_i64(4)?),
-            })
-        },
-    )?;
-    let total = view.query_i64(
-        "SELECT count(*) FROM job_task t JOIN (SELECT subject_id, MAX(generation) AS g FROM job_task \
-         WHERE kind = 'parse' GROUP BY subject_id) m ON m.subject_id = t.subject_id AND m.g = t.generation \
-         WHERE t.kind = 'parse' AND t.state IN ('failed', 'unsupported', 'blocked', 'held')",
-        &[],
-    )?;
-    Ok((rows, from_sql_int(total)))
 }
 
 /// 一次成功尝试的耗时样本（[`recent_successful_attempts`]）。
@@ -1753,13 +1690,17 @@ pub(crate) fn requeue(
     enqueue_once(tx, JobKind::Parse, subject_id, generation)
 }
 
-/// 把全部 `failed` 的任务改为 `queued`、尝试次数清零（`parse run --retry-failed`；规范第 12.3 节 `failed → queued` 那一行）。
-/// 同一主体的旧代次也一起重试：它们是各自代次的失败记录，不与新一代冲突。返回改到的任务数。
-pub(crate) fn requeue_failed(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
-    requeue_failed_of(tx, JobKind::Parse)
+/// 把解析模块在同一写事务里选定的失败任务放回队列，重置尝试次数。
+pub(crate) fn retry_failed_parse_task(tx: &mut Tx<'_>, task_id: &str) -> Result<bool, SqlError> {
+    let hlc = tx.hlc_packed();
+    Ok(tx.execute(
+        "UPDATE job_task SET state = 'queued', attempts = 0, op_id = NULL, updated_hlc = ?2 \
+         WHERE task_id = ?1 AND kind = 'parse' AND state = 'failed'",
+        &[task_id.into(), hlc.into()],
+    )? == 1)
 }
 
-/// 同 [`requeue_failed`]，按任务种类（`extract run --retry-failed` 重新入队失败的抽取任务；ADR-0039 D93 第 7 点）。
+/// 按种类把失败的任务放回队列（`extract run --retry-failed`，ADR-0039 D93 第 7 点）。
 pub(crate) fn requeue_failed_of(tx: &mut Tx<'_>, kind: JobKind) -> Result<u64, SqlError> {
     let hlc = tx.hlc_packed();
     let changed = tx.execute(

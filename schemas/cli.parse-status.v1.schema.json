@@ -181,7 +181,7 @@
       "description": "失败、暂不支持、被阻塞或已暂缓的文档清单（`--failed` 时才有）。"
     },
     "failures": {
-      "description": "失败原因的分类计数（`failed` 任务的最近一次原因，按任务数）；没有失败任务为空。",
+      "description": "最新一代有效 `failed` 任务按最近一次原因计数；没有失败任务为空。",
       "items": {
         "$ref": "#/$defs/ReasonCount"
       },
@@ -206,7 +206,7 @@
       "type": "boolean"
     },
     "tasks": {
-      "description": "各状态的任务数（最新一代与旧代次都算，因为旧代次的 `done` 行保留）；没列出的状态为 0。",
+      "description": "可见文档各状态的任务数，每份文档只计最新一代的有效任务；没列出的状态为 0。",
       "items": {
         "$ref": "#/$defs/TaskCount"
       },

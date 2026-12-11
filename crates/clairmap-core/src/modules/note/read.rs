@@ -1,8 +1,9 @@
-//! 显式读取笔记原文与版本元数据（NTE-003，ADR-0048 D162）。不供普通文档、检索或模型上下文使用。
+//! 笔记版本读取（ADR-0048 D162）。只有显式的笔记入口可读历史原文。
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clairmap_contracts::common::Hlc;
+use clairmap_contracts::ingest::DocumentNote;
 use clairmap_contracts::note::{
     NoteHistory, NoteVersion, NoteVersionInfo, NoteVersionState, NoteWindow,
 };
@@ -104,54 +105,84 @@ fn current(view: &Query<'_>, note: &str) -> Result<store::VersionFacts, ReadErro
 }
 
 /// 笔记和版本行先证明版本归属，再访问对应文档及其确切的笔记出处；不使用普通文档的可见性或代表出处。
-fn facts(
+fn verified_facts(
     view: &Query<'_>,
     ids: &HmacIds,
     note: &str,
     version: store::VersionFacts,
     current_id: &str,
-) -> Result<(NoteVersionInfo, ingest::ParseInput), ReadError> {
+) -> Result<Option<(NoteVersionInfo, ingest::ParseInput)>, SqlError> {
+    let Ok(created_hlc) = Hlc::unpack(version.created_hlc) else {
+        return Ok(None);
+    };
     if !is_uuid_v7(&version.version_id)
         || !is_uuid_v7(&version.created_by)
         || version.created_hlc <= 0
     {
-        return Err(ReadError::Integrity);
+        return Ok(None);
     }
-    let input = ingest::retained_input(view, &version.document_id)?.ok_or(ReadError::Integrity)?;
-    let batch =
+    let Some(input) = ingest::retained_input(view, &version.document_id)? else {
+        return Ok(None);
+    };
+    let Some(batch) =
         ingest::retained_note_provenance(view, &version.document_id, &version.provenance_id)?
-            .ok_or(ReadError::Integrity)?;
-    let provenance = ingest::note_item_ids(ids, &batch, note).map_err(|_| ReadError::Integrity)?;
+    else {
+        return Ok(None);
+    };
+    let Ok(provenance) = ingest::note_item_ids(ids, &batch, note) else {
+        return Ok(None);
+    };
     if input.plain_len == 0
         || input.plain_len > NOTE_MAX_BYTES as u64
         || ids.object_id(&input.sha256) != input.object_id
         || ingest::document_id_of(&input.object_id) != version.document_id
         || provenance.provenance_id != version.provenance_id
     {
-        return Err(ReadError::Integrity);
+        return Ok(None);
     }
     let state = if current_id == version.version_id {
         if !ingest::search_document(view, &version.document_id)?
             || ingest::search_provenance(view, &version.document_id, &version.provenance_id)?
                 .is_none_or(|origin| !origin.note)
         {
-            return Err(ReadError::Integrity);
+            return Ok(None);
         }
         NoteVersionState::Current
     } else {
         NoteVersionState::Superseded
     };
-    Ok((
+    Ok(Some((
         NoteVersionInfo {
             note_id: note.to_owned(),
             version_id: version.version_id,
             document_id: version.document_id,
             content_sha256: ingest::sha256_hex(&input.sha256),
-            created_hlc: Hlc::unpack(version.created_hlc).map_err(|_| ReadError::Integrity)?,
+            created_hlc,
             state,
         },
         input,
-    ))
+    )))
+}
+
+/// 在文档已通过普通读入口可见性检查的同一快照里，核对各版本及其确切出处。
+pub(crate) fn document_notes(
+    view: &Query<'_>,
+    ids: &HmacIds,
+    document: &str,
+) -> Result<Vec<DocumentNote>, SqlError> {
+    let mut notes = Vec::new();
+    for (note, version, current_id) in store::versions_for_document(view, document)? {
+        if is_uuid_v7(&note)
+            && let Some((info, _)) = verified_facts(view, ids, &note, version, &current_id)?
+        {
+            notes.push(DocumentNote {
+                note_id: info.note_id,
+                version_id: info.version_id,
+                state: info.state,
+            });
+        }
+    }
+    Ok(notes)
 }
 
 /// 全局链绑定项目权限变动，项目链绑定版本及其引用的事实变动。
@@ -198,7 +229,11 @@ pub(crate) fn history(
     };
     let versions = page
         .into_iter()
-        .map(|row| facts(view, ids, note, row, &current_id).map(|(info, _)| info))
+        .map(|row| {
+            verified_facts(view, ids, note, row, &current_id)?
+                .map(|(info, _)| info)
+                .ok_or(ReadError::Integrity)
+        })
         .collect::<Result<_, _>>()?;
     Ok(NoteHistory {
         project_id: project.to_owned(),
@@ -230,7 +265,8 @@ pub(crate) fn show(
         current
     };
     let ids = HmacIds::new(keys.id_key());
-    let (version, input) = facts(view, &ids, note, selected, &current_id)?;
+    let (version, input) =
+        verified_facts(view, &ids, note, selected, &current_id)?.ok_or(ReadError::Integrity)?;
     if u64::from(offset) > input.plain_len {
         return Err(ReadError::Usage("原文字节偏移超出正文"));
     }

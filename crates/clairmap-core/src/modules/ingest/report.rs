@@ -36,6 +36,8 @@ use super::error::IngestError;
 use super::store::{self, BatchRow, Counts, DocumentRow, ItemRow, ProvenanceRow};
 use super::{DEFAULT_MAX_ITEMS, MAX_ITEMS_CAP};
 use crate::infra::db::{LiveTargets, Query, SqlError, rfc3339_utc_ms};
+use crate::infra::ids::HmacIds;
+use crate::modules::note;
 use crate::modules::project::ProjectSession;
 
 /// `batch list` 缺省列出的批次数。
@@ -498,12 +500,14 @@ pub(super) fn document_list(
     session: &ProjectSession,
     params: &DocListParams,
 ) -> Result<DocumentList, IngestError> {
-    document_list_with(session, params, None)
+    session
+        .db
+        .read(|view| Ok(document_list_with(view, params, None)))?
 }
 
 /// 同 [`document_list`]，另带命令层给的额外条件 `keep`。
 pub(super) fn document_list_with(
-    session: &ProjectSession,
+    view: &Query<'_>,
     params: &DocListParams,
     keep: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<DocumentList, IngestError> {
@@ -540,109 +544,89 @@ pub(super) fn document_list_with(
             .map(str::to_string)
     };
     let (source, name) = (non_empty(&params.source), non_empty(&params.name));
-    session.db.read(|view| {
-        // `--parent`（某个容器的直接子文件，D61 第 7 点）：出处指向它的文档，按各自最早一条这种出处的先后。
-        if let Some(parent) = params.parent.as_deref() {
-            let row = match resolve_document(view, parent) {
-                Ok(row) => row,
-                Err(error) => return Ok(Err(error)),
-            };
-            let (rows, total) =
-                super::children::list_children(view, &row.document_id, limit, offset)
-                    .map_err(children_sql_error)?;
-            let mut documents = Vec::with_capacity(rows.len());
-            for row in &rows {
-                match document_summary(view, row) {
-                    Ok(summary) => documents.push(summary),
-                    Err(error) => return Ok(Err(error)),
-                }
-            }
-            return Ok(Ok(DocumentList {
-                documents,
-                page: PageInfo {
-                    offset,
-                    limit,
-                    total,
-                },
-            }));
-        }
-        let batch = match params
-            .batch
-            .as_deref()
-            .map(|text| resolve_batch(view, text))
-        {
-            None => None,
-            Some(Ok(id)) => Some(id),
-            Some(Err(error)) => return Ok(Err(error)),
-        };
-        let query = store::DocQuery {
-            batch: batch.as_deref(),
-            notes: params.kind.map(|kind| kind == DocKindFilter::Note),
-            types: &types,
-            source: source.as_deref(),
-            name: name.as_deref(),
-            sort: match params.sort.unwrap_or_default() {
-                DocSort::Imported => store::DocOrder::Imported,
-                DocSort::Name => store::DocOrder::Name,
-                DocSort::Size => store::DocOrder::Size,
-                DocSort::Type => store::DocOrder::Type,
-            },
-            desc: params.desc,
-        };
-        let (rows, total) = match keep {
-            None => (
-                store::query_documents(view, &query, limit, offset)?,
-                store::count_query_documents(view, &query)?,
-            ),
-            Some(keep) => {
-                let ids: Vec<String> = store::query_document_ids(view, &query)?
-                    .into_iter()
-                    .filter(|id| keep(id))
-                    .collect();
-                let mut rows = Vec::new();
-                for id in ids.iter().skip(offset as usize).take(limit as usize) {
-                    if let Some(row) = store::find_document(view, id)? {
-                        rows.push(row);
-                    }
-                }
-                (rows, ids.len() as u64)
-            }
-        };
+    // `--parent`（某个容器的直接子文件，D61 第 7 点）：出处指向它的文档，按各自最早一条这种出处的先后。
+    if let Some(parent) = params.parent.as_deref() {
+        let row = resolve_document(view, parent)?;
+        let (rows, total) = super::children::list_children(view, &row.document_id, limit, offset)
+            .map_err(children_sql_error)?;
         let mut documents = Vec::with_capacity(rows.len());
         for row in &rows {
-            match document_summary(view, row) {
-                Ok(summary) => documents.push(summary),
-                Err(error) => return Ok(Err(error)),
-            }
+            documents.push(document_summary(view, row)?);
         }
-        Ok(Ok(DocumentList {
+        return Ok(DocumentList {
             documents,
             page: PageInfo {
                 offset,
                 limit,
                 total,
             },
-        }))
-    })?
+        });
+    }
+    let batch = params
+        .batch
+        .as_deref()
+        .map(|text| resolve_batch(view, text))
+        .transpose()?;
+    let query = store::DocQuery {
+        batch: batch.as_deref(),
+        notes: params.kind.map(|kind| kind == DocKindFilter::Note),
+        types: &types,
+        source: source.as_deref(),
+        name: name.as_deref(),
+        sort: match params.sort.unwrap_or_default() {
+            DocSort::Imported => store::DocOrder::Imported,
+            DocSort::Name => store::DocOrder::Name,
+            DocSort::Size => store::DocOrder::Size,
+            DocSort::Type => store::DocOrder::Type,
+        },
+        desc: params.desc,
+    };
+    let (rows, total) = match keep {
+        None => (
+            store::query_documents(view, &query, limit, offset)?,
+            store::count_query_documents(view, &query)?,
+        ),
+        Some(keep) => {
+            let ids: Vec<String> = store::query_document_ids(view, &query)?
+                .into_iter()
+                .filter(|id| keep(id))
+                .collect();
+            let mut rows = Vec::new();
+            for id in ids.iter().skip(offset as usize).take(limit as usize) {
+                if let Some(row) = store::find_document(view, id)? {
+                    rows.push(row);
+                }
+            }
+            (rows, ids.len() as u64)
+        }
+    };
+    let mut documents = Vec::with_capacity(rows.len());
+    for row in &rows {
+        documents.push(document_summary(view, row)?);
+    }
+    Ok(DocumentList {
+        documents,
+        page: PageInfo {
+            offset,
+            limit,
+            total,
+        },
+    })
 }
 
 /// 项目统计里导入一侧的数（ADR-0043 D136）：文件数、随手记数、明文大小之和、导入批次数（同 `batch list` 的缺省口径）。
-pub(super) fn document_totals(
-    session: &ProjectSession,
-) -> Result<super::DocumentTotals, IngestError> {
-    Ok(session.db.read(|view| {
-        let (files, notes, total_size) = store::document_totals(view)?;
-        let batches = store::count_batches(view, Some(codes::kind::IMPORT))?;
-        Ok(super::DocumentTotals {
-            files,
-            notes,
-            total_size,
-            batches,
-        })
-    })?)
+pub(super) fn document_totals(view: &Query<'_>) -> Result<super::DocumentTotals, SqlError> {
+    let (files, notes, total_size) = store::document_totals(view)?;
+    let batches = store::count_batches(view, Some(codes::kind::IMPORT))?;
+    Ok(super::DocumentTotals {
+        files,
+        notes,
+        total_size,
+        batches,
+    })
 }
 
-/// `doc show`：摘要、加密对象信息与首次出处。
+/// `doc show`：摘要、加密对象信息、首次出处与可见笔记版本。
 pub(super) fn document_detail(
     session: &ProjectSession,
     params: &DocShowParams,
@@ -666,6 +650,8 @@ pub(super) fn document_detail(
         // 提示（等待口令、已暂缓）由命令层经 `modules::parse::document_hints` 填（它读任务表，不读 `prs_` 以外的表）。
         let location = super::children::document_location(view, &row.document_id)
             .map_err(children_sql_error)?;
+        let ids = HmacIds::new(session.keys.id_key());
+        let notes = note::document_notes(view, &ids, &row.document_id)?;
         let hints = None;
         Ok(Ok(DocumentDetail {
             document,
@@ -679,6 +665,7 @@ pub(super) fn document_detail(
             hints,
             // 抽取一节由命令层经 `modules::extract::document_extraction` 填（s8-a4）。
             extraction: None,
+            notes: (!notes.is_empty()).then_some(notes),
         }))
     })?
 }

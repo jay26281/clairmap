@@ -99,6 +99,22 @@ pub(super) fn version_by_id(
     )
 }
 
+/// 取文档对应的存活版本及各自笔记的当前版本 ID，后者可能指向另一份文档。
+pub(super) fn versions_for_document(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Vec<(String, VersionFacts, String)>, SqlError> {
+    view.query_all(
+        "SELECT v.version_id, v.document_id, v.provenance_id, v.created_hlc, v.created_by, v.note_id, \
+         (SELECT c.version_id FROM nte_note_version c WHERE c.note_id = v.note_id AND c.deleted = 0 \
+          ORDER BY c.created_hlc DESC, c.created_by DESC, c.version_id DESC LIMIT 1) \
+         FROM nte_note_version v JOIN nte_note n ON n.note_id = v.note_id AND n.deleted = 0 \
+         WHERE v.document_id = ?1 AND v.deleted = 0 ORDER BY v.note_id, v.version_id",
+        &[document.into()],
+        |row| Ok((row.get_text(5)?, version_facts(row)?, row.get_text(6)?)),
+    )
+}
+
 /// 在三元组之后继续（降序、排除该三元组）。由调用方设置页上限。
 pub(super) fn version_page(
     view: &Query<'_>,
