@@ -400,6 +400,138 @@ pub struct Locator {
     /// 核心计算块 ID 时 locator 按 JCS 序列化，键的次序是字典序，与本结构体里字段的先后无关。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<u64>,
+    /// 解析得到的字段与记录证据。块 ID 的定位摘要不包含结构证据。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structure: Option<FieldStructure>,
+}
+
+pub const FIELD_STRUCTURE_VERSION: u8 = 1;
+pub const FIELD_PATH_MAX_SEGMENTS: usize = 64;
+pub const FIELD_PATH_MAX_BYTES: usize = 4096;
+
+/// 字段的原始结构。键里的点或方括号属于该键本身。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FieldStructure {
+    #[schemars(range(min = 1, max = 1))]
+    pub version: u8,
+    #[schemars(length(min = 1, max = 64))]
+    pub path: Vec<FieldPathSegment>,
+    /// 配对模式从原文确定的标签。普通字段直接取路径末段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 256))]
+    pub label: Option<String>,
+    pub record: FieldRecord,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FieldPathSegment {
+    Key {
+        #[schemars(length(min = 1, max = 4096))]
+        name: String,
+    },
+    Index {
+        index: u32,
+    },
+    Element {
+        #[schemars(length(min = 1, max = 4096))]
+        name: String,
+        occurrence: u32,
+    },
+    Attribute {
+        #[schemars(length(min = 1, max = 4096))]
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FieldRecord {
+    pub kind: FieldRecordKind,
+    /// 记录起点在解码后的 UTF-8 文本中的字节偏移。
+    pub start: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldRecordKind {
+    Object,
+    ArrayElement,
+    Section,
+    Element,
+    Dictionary,
+}
+
+impl FieldStructure {
+    pub fn field_label(&self) -> Option<&str> {
+        self.label.as_deref().or_else(|| match self.path.last()? {
+            FieldPathSegment::Key { name }
+            | FieldPathSegment::Element { name, .. }
+            | FieldPathSegment::Attribute { name } => Some(name),
+            FieldPathSegment::Index { .. } => None,
+        })
+    }
+
+    /// 供规则尝试具有确定分段的键路径。含有路径分隔符的字面键只能整段匹配。
+    pub fn rule_path(&self) -> Option<String> {
+        let mut path = String::new();
+        for (i, part) in self.path.iter().enumerate() {
+            match part {
+                FieldPathSegment::Key { name }
+                | FieldPathSegment::Element { name, .. }
+                | FieldPathSegment::Attribute { name } => {
+                    let name = if i + 1 == self.path.len() {
+                        self.label.as_deref().unwrap_or(name)
+                    } else {
+                        name
+                    };
+                    if name.is_empty() || name.contains(['.', '[', ']', '@', '/', ':', '\\']) {
+                        return None;
+                    }
+                    if !path.is_empty() {
+                        path.push('.');
+                    }
+                    path.push_str(name);
+                }
+                FieldPathSegment::Index { index } => {
+                    use std::fmt::Write;
+                    let _ = write!(path, "[{index}]");
+                }
+            }
+        }
+        Some(path)
+    }
+
+    /// 仅校验证据自身的上限与字符串形状，记录锚点由帧校验器核对。
+    pub fn bounded(&self, max_string: usize) -> bool {
+        let valid =
+            |name: &str| !name.is_empty() && name.len() <= max_string && !name.contains('\0');
+        self.version == FIELD_STRUCTURE_VERSION
+            && self.path.len() <= FIELD_PATH_MAX_SEGMENTS
+            && !self.path.is_empty()
+            && self.label.as_ref().is_none_or(|label| label.len() <= 256)
+            && self.label.as_deref().is_none_or(valid)
+            && self.path.iter().all(|part| match part {
+                FieldPathSegment::Key { name }
+                | FieldPathSegment::Element { name, .. }
+                | FieldPathSegment::Attribute { name } => valid(name),
+                FieldPathSegment::Index { .. } => true,
+            })
+            && self
+                .path
+                .iter()
+                .fold(self.label.as_ref().map_or(0, String::len), |sum, part| {
+                    sum.saturating_add(match part {
+                        FieldPathSegment::Key { name } | FieldPathSegment::Attribute { name } => {
+                            name.len() + 2
+                        }
+                        FieldPathSegment::Element { name, .. } => name.len() + 13,
+                        FieldPathSegment::Index { .. } => 12,
+                    })
+                })
+                <= FIELD_PATH_MAX_BYTES
+    }
 }
 
 /// 坐标框，原点在左上角。

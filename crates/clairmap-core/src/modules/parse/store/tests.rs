@@ -1816,6 +1816,31 @@ fn prs_001_kind_columns_round_trip_every_variant() {
 }
 
 #[test]
+fn prs_001_structure_survives_parse_storage_with_legacy_attrs() {
+    let kind = BlockKind::KeyValue {
+        key: "account".into(),
+    };
+    let field = clairmap_contracts::ir::FieldStructure {
+        version: clairmap_contracts::ir::FIELD_STRUCTURE_VERSION,
+        path: vec![clairmap_contracts::ir::FieldPathSegment::Key {
+            name: "account".into(),
+        }],
+        label: None,
+        record: clairmap_contracts::ir::FieldRecord {
+            kind: clairmap_contracts::ir::FieldRecordKind::Object,
+            start: 4,
+        },
+    };
+    let (tag, attrs) = block_columns(&kind, Some(&field));
+    let (stored_kind, stored_field) = block_kind_from_columns(&tag, attrs.as_deref()).unwrap();
+    assert!(kind == stored_kind);
+    assert!(stored_field == Some(field));
+    let (tag, attrs) = block_columns(&kind, None);
+    let (stored_kind, stored_field) = block_kind_from_columns(&tag, attrs.as_deref()).unwrap();
+    assert!(kind == stored_kind && stored_field.is_none());
+}
+
+#[test]
 fn prs_001_enum_text_is_plain_and_reads_back_both_forms() {
     assert_eq!(enum_text(&TextOrigin::Strings), "strings");
     assert_eq!(

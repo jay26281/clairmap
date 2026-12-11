@@ -14,6 +14,7 @@ use saphyr_parser::{Event, Parser, ScalarStyle, Span, SpannedEventReceiver};
 
 use super::CONFIG_MAX_DEPTH;
 use super::common::{self, Collected, LineIndex};
+use clairmap_contracts::ir::{FieldRecord, FieldRecordKind};
 
 /// 栈的一层。
 enum Level {
@@ -35,6 +36,7 @@ struct Collector<'a> {
     out: &'a mut Collected,
     path: common::KeyPath,
     stack: Vec<Level>,
+    records: Vec<Option<FieldRecord>>,
     failed: bool,
 }
 
@@ -59,6 +61,7 @@ impl<'a> Collector<'a> {
             out,
             path: common::KeyPath::default(),
             stack: Vec::with_capacity(16),
+            records: Vec::with_capacity(16),
             failed: false,
         }
     }
@@ -91,6 +94,7 @@ impl<'a> Collector<'a> {
     /// 容器关闭：弹一层，路径跟着弹；父映射里等着的键到此有了值（就是刚关的容器），不再等。
     fn leave(&mut self) {
         self.stack.pop();
+        self.path.restore_record(self.records.pop().flatten());
         if !self.path.is_empty() {
             self.path.pop();
         }
@@ -128,9 +132,11 @@ impl<'a> Collector<'a> {
                 *key_span = None;
             }
             Some(Level::Seq { next }) => {
+                let previous = self.path.set_record(FieldRecordKind::ArrayElement, start);
                 self.path.push_index(*next);
                 common::emit_leaf(self.out, self.lines, &self.path, value, start, end);
                 self.path.pop();
+                self.path.restore_record(previous);
                 *next += 1;
             }
             None => {
@@ -154,6 +160,7 @@ impl SpannedEventReceiver<'_> for Collector<'_> {
             | Event::DocumentEnd => {
                 self.close_pending_key();
                 self.stack.clear();
+                self.records.clear();
                 self.path = common::KeyPath::default();
             }
             Event::Alias(id) => {
@@ -174,6 +181,15 @@ impl SpannedEventReceiver<'_> for Collector<'_> {
                     return;
                 }
                 let map = matches!(event, Event::MappingStart(_, _));
+                let previous = self.path.set_record(
+                    if map {
+                        FieldRecordKind::Object
+                    } else {
+                        FieldRecordKind::ArrayElement
+                    },
+                    start,
+                );
+                self.records.push(previous);
                 self.stack.push(if map {
                     Level::Map {
                         at_key: true,

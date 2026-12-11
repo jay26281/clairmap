@@ -798,12 +798,13 @@ impl<'a> UnitRun<'a> {
             .as_deref()
             .into_iter()
             .chain(block.field.iter().flat_map(|field| field.keys()))
+            .chain(block.config.iter().flat_map(|field| field.keys()))
             .find_map(|key| Some((key, key_matches(key_value, key)?)))
         else {
             return Ok(());
         };
         // 结构标签只供键值匹配及其上下文使用。正文匹配始终读取原块。
-        let field_context = (block.key.is_none() && rule.context.is_some())
+        let field_context = (block.key.as_deref() != Some(key) && rule.context.is_some())
             .then(|| format!("{key}={}", block.text));
         let (ctx_text, shift) = match &field_context {
             Some(context) => (context.as_str(), key.len() + 1),
@@ -1077,10 +1078,17 @@ impl<'a> UnitRun<'a> {
             .flatten()
             .map(|key| {
                 (
-                    bind_group_id(
-                        self.document_id,
-                        block.parent_id.as_deref(),
-                        key_prefix(key),
+                    block.config.as_ref().map_or_else(
+                        || {
+                            bind_group_id(
+                                self.document_id,
+                                block.parent_id.as_deref(),
+                                key_prefix(key),
+                            )
+                        },
+                        |field| {
+                            bind_group_id(self.document_id, Some(&field.group), key_prefix(key))
+                        },
                     ),
                     key_last_segment(key).to_string(),
                 )

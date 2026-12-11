@@ -18,7 +18,7 @@ use clairmap_contracts::rulepack::RelaxLevel;
 
 use super::draft::{Draft, MentionKey, Neighbors, PendingKey, Role, ScopeChoice, is_scoped};
 use super::matching::{TagHit, UnitRun};
-use super::structure::{Field, Tables};
+use super::structure::{ConfigField, Field, Tables};
 use super::util::{external_ref_kind_name, key_prefix};
 use super::{
     BlockInput, Budget, CandidateMention, Compiled, DocTagHit, ExternalRefInput, ExtractError,
@@ -48,6 +48,7 @@ pub(crate) struct FedBlock {
     /// `key_value` / `metadata` 块的键（完整键路径）；其他块为空。
     pub key: Option<String>,
     pub(super) field: Option<Field>,
+    pub(super) config: Option<ConfigField>,
     pub text: String,
     /// 源文本里的字节区间（判断两块是不是直接相接）。
     pub source_span: Option<Span>,
@@ -72,6 +73,7 @@ enum UnitKey {
     Single,
     Row { parent: Option<u32>, row: u32 },
     Keys { parent: Option<u32>, prefix: String },
+    Config(clairmap_contracts::ir::FieldRecord),
 }
 
 struct Unit {
@@ -223,14 +225,26 @@ impl<'r> ExtractSession<'r> {
             // 已经停了（候选数到上限）：后面的块只计数，不再缓冲。
             return Ok(());
         }
+        let legacy_key = key_of(block.kind);
+        let config = match (block.kind, &block.locator.structure) {
+            (BlockKind::KeyValue { key }, Some(field)) if field.bounded(4096) => {
+                Some(ConfigField::new(field, key, &self.document_id))
+            }
+            _ => None,
+        };
+        let key = match &config {
+            Some(field) => field.keys().next().map(str::to_owned),
+            None => legacy_key,
+        };
         let block = FedBlock {
             seq: block.seq,
             block_id: block.block_id.to_string(),
             parent_seq: block.parent_seq,
             parent_id: None,
             kind: block.kind.clone(),
-            key: key_of(block.kind),
+            key,
             field: None,
+            config,
             text: block.text.to_string(),
             source_span: block.locator.source_span,
             hidden: block.hidden,
@@ -271,7 +285,10 @@ impl<'r> ExtractSession<'r> {
         }
         // 先处理上一单元，再把新块放进缓冲：处理上一单元可能压缩缓冲（丢掉已处理的前缀），
         // 压缩之后才取新块的下标。否则新单元会记着压缩前的下标，处理它时越界。
-        let key = unit_key(&block.kind, block.parent_seq);
+        let key = block.config.as_ref().map_or_else(
+            || unit_key(&block.kind, block.parent_seq),
+            |field| UnitKey::Config(field.record),
+        );
         let neighbors = neighbors_of(&key);
         let extends = self
             .open
@@ -639,6 +656,6 @@ fn neighbors_of(key: &UnitKey) -> Neighbors {
     match key {
         UnitKey::Single => Neighbors::None,
         UnitKey::Row { .. } => Neighbors::Row,
-        UnitKey::Keys { .. } => Neighbors::Keys,
+        UnitKey::Keys { .. } | UnitKey::Config(_) => Neighbors::Keys,
     }
 }

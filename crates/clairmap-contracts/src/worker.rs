@@ -28,6 +28,9 @@ use crate::ir::{
 /// 协议主版本，也是十二个 `worker.*` 契约的主版本（规范第 8.10 节；切片 7 起加了 `ocr-plan`、`ocr-cache`）。
 pub const WORKER_PROTOCOL_VERSION: u32 = 1;
 
+/// text worker 的固定启动选项。带此项才可传输结构字段。
+pub const STRUCTURE_V1_ARG: &str = "structure-v1";
+
 /// 单帧载荷上限：8 MiB（规范第 6.2 节）。读取方先检查长度不超过它再分配内存。
 pub const MAX_FRAME_BYTES: u32 = 8 * 1024 * 1024;
 

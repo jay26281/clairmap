@@ -27,7 +27,8 @@ pub(super) use self::passwords::{
 use std::sync::LazyLock;
 
 use clairmap_contracts::ir::{
-    BlockKind, ExternalRefKind, HiddenReason, Locator, QualityFlag, RevisionChange, TextOrigin,
+    BlockKind, ExternalRefKind, FieldStructure, HiddenReason, Locator, QualityFlag, RevisionChange,
+    TextOrigin,
 };
 
 use crate::infra::db::{Param, Query, Row, SqlError, Tx};
@@ -454,7 +455,7 @@ impl OwnedParam {
 /// （`bbox`、`source_span` 存 JSON 文本；`record` 是切片 5 加的列）；置信度以百万为单位的整数存（`Param` 没有浮点变体；
 /// 0–1 的 f32 乘 1e6 后取整，读回时再除）。
 fn block_params(block: &NewBlock<'_>) -> [OwnedParam; BLOCK_COLUMN_COUNT] {
-    let (kind, attrs) = kind_columns(block.kind);
+    let (kind, attrs) = block_columns(block.kind, block.locator.structure.as_ref());
     let hidden = block.hidden.map(|hidden| enum_text(&hidden));
     let origin = enum_text(&block.origin);
     let confidence = block
@@ -573,6 +574,10 @@ pub(crate) fn insert_external_ref(
 /// `BlockKind` 是内部标签枚举（`tag = "type"`），序列化后形如 `{"type":"key_value","key":"…"}`；这里按它的字段拆开，
 /// 读回时由 [`kind_from_columns`] 重组。两个函数互逆（单元测试断言全部变体）。
 pub(crate) fn kind_columns(kind: &BlockKind) -> (String, Option<String>) {
+    block_columns(kind, None)
+}
+
+fn block_columns(kind: &BlockKind, structure: Option<&FieldStructure>) -> (String, Option<String>) {
     let mut value = serde_json::to_value(kind).expect("BlockKind 可序列化");
     let Some(object) = value.as_object_mut() else {
         return (String::new(), None);
@@ -581,6 +586,13 @@ pub(crate) fn kind_columns(kind: &BlockKind) -> (String, Option<String>) {
         .remove("type")
         .and_then(|tag| tag.as_str().map(str::to_string))
         .unwrap_or_default();
+    if let Some(structure) = structure {
+        object.insert(
+            "_structure".into(),
+            serde_json::to_value(structure).expect("结构证据可序列化"),
+        );
+        object.sort_keys();
+    }
     let attrs = if object.is_empty() {
         None
     } else {
@@ -591,7 +603,16 @@ pub(crate) fn kind_columns(kind: &BlockKind) -> (String, Option<String>) {
 
 /// [`kind_columns`] 的逆：`kind` 是 `type` 标签，`attrs` 是其余属性的 JSON 对象文本（或空）。
 /// 不合契约（未知变体、缺字段、未知字段）返回 `None`，调用方按完整性问题处理。
+#[cfg(test)]
 pub(crate) fn kind_from_columns(kind: &str, attrs: Option<&str>) -> Option<BlockKind> {
+    let (kind, structure) = block_kind_from_columns(kind, attrs)?;
+    structure.is_none().then_some(kind)
+}
+
+fn block_kind_from_columns(
+    kind: &str,
+    attrs: Option<&str>,
+) -> Option<(BlockKind, Option<FieldStructure>)> {
     let mut object = serde_json::Map::new();
     object.insert("type".into(), serde_json::Value::String(kind.to_string()));
     if let Some(attrs) = attrs
@@ -603,7 +624,19 @@ pub(crate) fn kind_from_columns(kind: &str, attrs: Option<&str>) -> Option<Block
             object.insert(key, value);
         }
     }
-    serde_json::from_value(serde_json::Value::Object(object)).ok()
+    let structure: Option<FieldStructure> = object
+        .remove("_structure")
+        .map(serde_json::from_value)
+        .transpose()
+        .ok()?;
+    let kind = serde_json::from_value(serde_json::Value::Object(object)).ok()?;
+    if structure.as_ref().is_some_and(|field| {
+        !matches!(kind, BlockKind::KeyValue { .. })
+            || !field.bounded(clairmap_contracts::ir::FIELD_PATH_MAX_BYTES)
+    }) {
+        return None;
+    }
+    Some((kind, structure))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -789,7 +822,8 @@ fn block_row(row: &Row<'_>) -> Result<BlockRow, SqlError> {
     let kind_text = row.get_text(3)?;
     let attrs = row.get_opt_text(4)?;
     // 列里的文本不合契约（库被改过或程序有缺陷）：按“列类型不符”报错，只带列号，不带行内容。
-    let kind = kind_from_columns(&kind_text, attrs.as_deref()).ok_or_else(|| corrupt(3))?;
+    let (kind, structure) =
+        block_kind_from_columns(&kind_text, attrs.as_deref()).ok_or_else(|| corrupt(3))?;
     let bbox = row
         .get_opt_text(13)?
         .map(|text| serde_json::from_str(&text))
@@ -825,6 +859,7 @@ fn block_row(row: &Row<'_>) -> Result<BlockRow, SqlError> {
             record: row
                 .get_opt_i64(18)?
                 .and_then(|record| u64::try_from(record).ok()),
+            structure,
         },
         hidden,
         origin,

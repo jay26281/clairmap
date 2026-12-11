@@ -543,6 +543,68 @@ fn sbx_006_accepted_head_takes_identity_from_the_core() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn sbx_006_structure_refs_are_bounded_and_versioned() {
+    let parsers = [ParserInfo {
+        id: "clairmap.config".into(),
+        version: "1.0.0".into(),
+    }];
+    let mut head = head_json();
+    head["parser"]["id"] = json!("clairmap.config");
+    let mut frame = json!({
+        "kind": {"type": "key_value", "key": "account"},
+        "locator": {
+            "source_span": {"start": 10, "end": 20},
+            "structure": {
+                "version": 1,
+                "path": [{"kind": "key", "name": "account"}],
+                "record": {"kind": "object", "start": 4},
+            }
+        }
+    });
+    let run = |frame: &Value, enabled| {
+        let mut sink = recorder();
+        let mut check = checker(&parsers).with_structure(enabled);
+        check.head(&bytes(&head), &mut sink).expect("配置文档头");
+        check.blocks_frame(&blocks_payload(0, json!([frame])), &mut sink)?;
+        Ok(sink.blocks.pop().expect("块").1)
+    };
+    let structured_id = run(&frame, true).expect("启用后接收合法结构");
+    assert_eq!(run(&frame, false), Err(Reason::SchemaInvalid));
+    let mut legacy = frame.clone();
+    legacy["locator"]
+        .as_object_mut()
+        .unwrap()
+        .remove("structure");
+    assert_eq!(run(&legacy, false), Ok(structured_id.clone()));
+    assert_eq!(run(&legacy, true), Ok(structured_id));
+    for (pointer, bad) in [
+        ("/locator/structure/version", json!(2)),
+        ("/locator/structure/record/start", json!(11)),
+        ("/locator/source_span/end", json!(169)),
+        ("/locator/structure/path/0/name", json!("a".repeat(17))),
+        ("/locator/structure/path/0/name", json!("bad\u{0000}name")),
+        (
+            "/locator/structure/path",
+            json!(vec![json!({"kind": "index", "index": 0}); 65]),
+        ),
+        (
+            "/locator/structure/path",
+            json!([{"kind": "index", "index": 169}]),
+        ),
+        (
+            "/locator/structure/record",
+            json!({"kind": "object", "start": 1, "extra": 1}),
+        ),
+    ] {
+        let mut invalid = frame.clone();
+        *invalid.pointer_mut(pointer).unwrap() = bad;
+        assert_eq!(run(&invalid, true), Err(Reason::SchemaInvalid));
+    }
+    frame["locator"]["structure"]["label"] = json!("username");
+    assert_eq!(run(&frame, true), Err(Reason::SchemaInvalid));
+}
+
+#[test]
 fn sbx_006_blocks_use_arrival_order_and_reject_forward_parents() {
     let parsers = parsers();
     let mut sink = recorder();
@@ -1166,6 +1228,7 @@ fn prs_001_locator_jcs_sorts_keys_and_formats_numbers_like_ecmascript() {
         member: Some("a/\u{1}b".into()),
         source_span: Some(clairmap_contracts::common::Span { start: 4, end: 9 }),
         record: Some(7),
+        structure: None,
     };
     assert_eq!(
         locator_jcs(&locator),

@@ -530,6 +530,7 @@ enum SlotState<'v> {
 struct Slot<'v> {
     kind: WorkerKind,
     handle: WorkerHandle,
+    structure: bool,
     state: SlotState<'v>,
 }
 
@@ -550,6 +551,7 @@ pub(crate) struct Broker<'s, 'v> {
     /// 运行收尾：暂存线程不再等块。
     cancel: Arc<AtomicBool>,
     slots: BTreeMap<u64, Slot<'v>>,
+    legacy_text: bool,
     next_slot: u64,
     next_ticket: u64,
     workers: u32,
@@ -586,6 +588,7 @@ impl<'s, 'v> Broker<'s, 'v> {
             staging: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             slots: BTreeMap::new(),
+            legacy_text: false,
             next_slot: 1,
             next_ticket: 1,
             workers: 1,
@@ -622,6 +625,7 @@ impl<'s, 'v> Broker<'s, 'v> {
         };
         let slot = self.next_slot;
         self.next_slot += 1;
+        let structure = !self.legacy_text && *kind == WorkerKind::Text;
         match worker::spawn_worker(
             shared,
             launcher,
@@ -629,6 +633,7 @@ impl<'s, 'v> Broker<'s, 'v> {
                 slot,
                 kind,
                 events: self.events_tx.clone(),
+                structure,
                 reject_below_minimum: true,
             },
         ) {
@@ -638,6 +643,7 @@ impl<'s, 'v> Broker<'s, 'v> {
                     Slot {
                         kind: kind.clone(),
                         handle,
+                        structure,
                         state: SlotState::Starting(assigned),
                     },
                 );
@@ -968,11 +974,32 @@ impl<'s, 'v> Broker<'s, 'v> {
             return;
         };
         let kind = entry.kind.clone();
+        let offered_structure = entry.structure;
         let state = self.retire(slot);
         if *failure == StartFailure::Stopped {
             return;
         }
-        let reason = failure.reason();
+        let (state, reason) = match state {
+            Some(SlotState::Starting(assigned))
+                if offered_structure
+                    && matches!(
+                        failure,
+                        StartFailure::Hello(worker::HelloProblem::SelfCheck(
+                            clairmap_contracts::worker::exit_code::ARGS_INVALID
+                        ))
+                    ) =>
+            {
+                // 旧 worker 在接触资料之前明确拒绝新增选项。用同样的沙箱及旧参数重启。
+                self.legacy_text = true;
+                match self.launch(&kind, assigned) {
+                    Ok(()) => return,
+                    Err((failure, assigned)) => {
+                        (Some(SlotState::Starting(assigned)), failure.reason())
+                    }
+                }
+            }
+            state => (state, failure.reason()),
+        };
         match state {
             Some(SlotState::Starting(Some(assigned)) | SlotState::Busy(assigned)) => {
                 self.run_level(assigned.task_id.clone(), &kind, reason);
