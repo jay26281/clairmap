@@ -122,6 +122,13 @@ pub(crate) fn verified(
     global: &Query<'_>,
     project: &Query<'_>,
 ) -> Result<Option<RuleProof>, SqlError> {
+    let Some(proof) = read(key, project)? else {
+        return Ok(None);
+    };
+    Ok(proof.matches(global, project)?.then_some(proof))
+}
+
+fn read(key: &str, project: &Query<'_>) -> Result<Option<RuleProof>, SqlError> {
     let Some(encoded) = meta_get(project, key)? else {
         return Ok(None);
     };
@@ -137,11 +144,22 @@ pub(crate) fn verified(
             return Err(SqlError::row_shape(0));
         }
     }
-    Ok(proof.matches(global, project)?.then_some(proof))
+    Ok(Some(proof))
 }
 
 fn extraction_key(fingerprint: &str) -> String {
     format!("ext_rule_proof_v1:{fingerprint}")
+}
+
+/// 规则判断在项目事务里复核词典等装配输入。旧版只有任务证明时沿用原核对口径。
+pub(super) fn extraction_project_current(
+    project: &Query<'_>,
+    fingerprint: &str,
+) -> Result<bool, SqlError> {
+    let Some(proof) = read(&extraction_key(fingerprint), project)? else {
+        return Ok(true);
+    };
+    Ok(proof.project == revision(project, true)?)
 }
 
 /// 与实际用到它的抽取事实同事务登记。按指纹保留各装配选项的结果。

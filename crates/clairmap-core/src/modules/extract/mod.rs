@@ -51,6 +51,7 @@ mod commit;
 mod dict;
 mod graph_read;
 mod hit;
+mod judgement;
 mod projection;
 mod relaxed;
 mod retirement;
@@ -118,9 +119,15 @@ pub(crate) use self::column::{
     column_value_fits,
 };
 pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
+pub(crate) use self::judgement::{
+    apply_strict as apply_strict_judgements, cached_strict_ids as cached_strict_judgements,
+    model_revision as judgement_model_revision, request_refresh as request_judgement_refresh,
+    rule_task as judgement_rule_task,
+};
 pub(crate) use self::relaxed::{
     RELAXED_LIMIT, RelaxGrouping, RelaxSnapshot, RelaxVerdict, apply as apply_relaxed_judgements,
-    false_history as relaxed_false_history, list as list_relaxed, samples as relaxed_samples,
+    cache_applied as cache_relaxed_judgements, false_history as relaxed_false_history,
+    list as list_relaxed, samples as relaxed_samples,
 };
 #[allow(unused_imports, reason = "资料生命周期编排接入时调用")]
 pub(crate) use self::retirement::{

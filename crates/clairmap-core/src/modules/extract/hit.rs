@@ -6,7 +6,6 @@ use clairmap_contracts::ontology::EntityType;
 
 use super::store;
 use crate::infra::db::{Query, SqlError, parse_enum};
-use crate::infra::jobs::{self, JobKind, TaskState};
 
 pub(crate) struct RuleHitSample {
     pub(crate) id: String,
@@ -20,14 +19,7 @@ pub(crate) struct RuleHitSample {
 }
 
 fn is_complete(view: &Query<'_>, doc: &str, generation: u32) -> Result<bool, SqlError> {
-    let Some(state) = store::state_of(view, doc)? else {
-        return Ok(false);
-    };
-    Ok(state.parse_generation == generation
-        && !state.truncated
-        && state.dropped == 0
-        && jobs::latest_task_of(view, JobKind::Extract, doc)?
-            .is_some_and(|task| task.state == TaskState::Done && task.task_id == state.task_id))
+    Ok(super::graph_read::complete_rule_input(view, doc, generation)?.is_some())
 }
 
 pub(crate) fn rule_hit_counts(

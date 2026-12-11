@@ -470,8 +470,7 @@ fn supported_structure(m: &GraphMention) -> bool {
 }
 
 fn record_role(m: &GraphMention) -> Option<(&str, &str)> {
-    (m.source == Source::Rule).then_some(())?;
-    support::record_role(&m.attributes)
+    m.record_role()
 }
 
 #[derive(Default)]

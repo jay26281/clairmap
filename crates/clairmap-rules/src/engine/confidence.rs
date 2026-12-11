@@ -10,6 +10,7 @@ use super::util::shannon_entropy;
 pub(super) const ATTRIBUTE: &str = "_clairmap_confidence_v1";
 const VERSION: u32 = 1;
 pub const MODEL_CONFIDENCE_VERSION: u32 = 2;
+const MODEL_COLUMN_CONFIDENCE_VERSION: u32 = 4;
 
 pub fn is_internal(name: &str) -> bool {
     name == ATTRIBUTE
@@ -411,7 +412,7 @@ pub fn model_column(
         0.35,
         contributions,
         example.then_some(0.30),
-        MODEL_CONFIDENCE_VERSION,
+        MODEL_COLUMN_CONFIDENCE_VERSION,
         attributes,
     )
 }
@@ -438,6 +439,77 @@ pub fn context_judgement(
         MODEL_CONFIDENCE_VERSION,
         attributes,
     )
+}
+
+/// 同格同型的列支持写在已有规则提及上。已有确定性标签时只记录支持，不叠加同一列线索。
+pub fn column_corroboration(
+    base: f32,
+    supported: bool,
+    attributes: &mut Vec<AttributePair>,
+) -> f32 {
+    let mut evidence = explain(attributes, base);
+    evidence
+        .contributions
+        .retain(|c| c.signal != Signal::ColumnModel);
+    let delta = if supported && !is_fused(attributes) {
+        0.40
+    } else {
+        0.0
+    };
+    if supported {
+        evidence.contributions.push(ConfidenceContribution {
+            signal: Signal::ColumnModel,
+            delta,
+        });
+    }
+    let score = if delta == 0.0 {
+        base
+    } else {
+        log_odds_score(base, delta)
+    };
+    evidence.version = 3;
+    evidence.band = ConfidenceBand::of(score);
+    write(attributes, &evidence);
+    score
+}
+
+/// 严格命中的模型复核。保留规则先验和原有贡献，重复判断替换上一轮分量。
+pub fn strict_judgement(
+    score: f32,
+    verdict: Option<bool>,
+    attributes: &mut Vec<AttributePair>,
+) -> f32 {
+    let mut evidence = explain(attributes, score);
+    let mut base = score;
+    if evidence.version == 3
+        && let Some(previous) = evidence
+            .contributions
+            .iter()
+            .find(|c| c.signal == Signal::Model)
+    {
+        base = log_odds_score(score, -previous.delta);
+    }
+    evidence.contributions.retain(|c| c.signal != Signal::Model);
+    let delta = match verdict {
+        Some(true) => 0.55,
+        Some(false) => -0.55,
+        None => 0.0,
+    };
+    if verdict.is_some() {
+        evidence.contributions.push(ConfidenceContribution {
+            signal: Signal::Model,
+            delta,
+        });
+    }
+    let next = if verdict.is_some() {
+        log_odds_score(base, delta)
+    } else {
+        base
+    };
+    evidence.version = 3;
+    evidence.band = ConfidenceBand::of(next);
+    write(attributes, &evidence);
+    next
 }
 
 #[cfg(test)]
@@ -521,6 +593,17 @@ mod tests {
                 &mut attrs
             ) < fit
         );
+    }
+
+    #[test]
+    fn ext_012_strict_model_judgement_replaces_its_contribution() {
+        let mut attrs = Vec::new();
+        let up = strict_judgement(0.72, Some(true), &mut attrs);
+        assert!(up > 0.80);
+        assert!((strict_judgement(up, Some(true), &mut attrs) - up).abs() < 0.0001);
+        let down = strict_judgement(up, Some(false), &mut attrs);
+        assert!(down < 0.72);
+        assert!((strict_judgement(down, None, &mut attrs) - 0.72).abs() < 0.0001);
     }
 
     #[test]

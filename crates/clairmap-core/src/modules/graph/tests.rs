@@ -57,7 +57,25 @@ pub(crate) fn stage_paragraphs(
     truncated: bool,
     paragraphs: &[&str],
 ) {
-    let body = paragraphs.join("\n");
+    let blocks: Vec<_> = paragraphs
+        .iter()
+        .map(|text| (None, BlockKind::Paragraph, *text))
+        .collect();
+    stage_model_blocks(session, doc, generation, truncated, &blocks);
+}
+
+pub(crate) fn stage_model_blocks(
+    session: &crate::modules::project::ProjectSession,
+    doc: &str,
+    generation: u32,
+    truncated: bool,
+    blocks: &[(Option<u32>, BlockKind, &str)],
+) {
+    let body = blocks
+        .iter()
+        .map(|(_, _, text)| *text)
+        .collect::<Vec<_>>()
+        .join("\n");
     let sha = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(body.as_bytes()));
     let mut ir = StagedIr {
         head: AcceptedHead {
@@ -78,14 +96,14 @@ pub(crate) fn stage_paragraphs(
             Vec::new()
         },
         stats: DoneStats {
-            blocks: paragraphs.len() as u32,
+            blocks: blocks.len() as u32,
             ..Default::default()
         },
         blocks: StagedBlocks::Memory(
-            paragraphs
+            blocks
                 .iter()
                 .enumerate()
-                .map(|(index, text)| {
+                .map(|(index, (parent, kind, text))| {
                     let locator = Locator {
                         line_start: Some(index as u32 + 1),
                         line_end: Some(index as u32 + 1),
@@ -94,8 +112,8 @@ pub(crate) fn stage_paragraphs(
                     AcceptedBlock {
                         index: index as u32,
                         id: block_id(&sha, "clairmap.text@1", &locator_jcs(&locator), 0),
-                        parent: None,
-                        kind: BlockKind::Paragraph,
+                        parent: *parent,
+                        kind: kind.clone(),
                         text: (*text).into(),
                         locator,
                         hidden: None,

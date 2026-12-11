@@ -775,6 +775,10 @@ fn llm_run(engine: &Engine, params: &LlmRunParams) -> Result<LlmRunReport, Comma
     )?;
     let mut models = Models::load(&runtime.global)?;
     let options = super::extract::model_ruleset_options(&models);
+    let refresh = || refresh_model_extraction(engine, &session, &runtime, options);
+    if !params.relation_eval && !params.compact_eval {
+        models.refresh_extraction = Some(&refresh);
+    }
     models.on_extract_commit = Some(&graph::invalidate_document);
     let sink = progress_sink(engine);
     let report = run::run(&session, &models, params, &sink)?;
@@ -790,6 +794,24 @@ fn llm_run(engine: &Engine, params: &LlmRunParams) -> Result<LlmRunReport, Comma
         );
     }
     Ok(report)
+}
+
+fn refresh_model_extraction(
+    engine: &Engine,
+    session: &crate::modules::project::ProjectSession,
+    runtime: &crate::runtime::Runtime,
+    options: crate::modules::extract::RulesetOptions,
+) -> bool {
+    super::extract::run_extract(
+        engine,
+        session,
+        runtime,
+        clairmap_contracts::extract_cmd::ExtractTrigger::Auto,
+        crate::modules::extract::ExtractScope::Stale,
+        None,
+        options,
+    )
+    .is_ok_and(|summary| !summary.interrupted)
 }
 
 fn llm_queue(engine: &Engine, params: &LlmQueueParams) -> Result<LlmQueueReport, CommandError> {
@@ -828,6 +850,8 @@ fn queue_resume(
     )?;
     let mut models = Models::load(&runtime.global)?;
     let options = super::extract::model_ruleset_options(&models);
+    let refresh = || refresh_model_extraction(engine, &session, &runtime, options);
+    models.refresh_extraction = Some(&refresh);
     models.on_extract_commit = Some(&graph::invalidate_document);
     let sink = progress_sink(engine);
     let report = run::resume(&session, &models, &sink)?;

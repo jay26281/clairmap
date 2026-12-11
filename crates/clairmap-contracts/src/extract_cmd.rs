@@ -416,6 +416,7 @@ pub enum ConfidenceSignal {
     RecordStructure,
     LegacySiblingBinding,
     UniqueRecordRoles,
+    ColumnModel,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
