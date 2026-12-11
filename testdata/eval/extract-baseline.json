@@ -1,12 +1,12 @@
 {
   "no_ocr": true,
   "overall": {
-    "hits": 8244,
-    "matched": 13907,
-    "mentions": 101336,
+    "hits": 8356,
+    "matched": 14021,
+    "mentions": 101490,
     "planted": 13774,
-    "precision": 13.723652009157654,
-    "recall": 59.85189487440105
+    "precision": 13.815154202384472,
+    "recall": 60.665021054160015
   },
   "types": [
     {
@@ -19,22 +19,13 @@
       "type": "access_key"
     },
     {
-      "hits": 616,
-      "matched": 943,
-      "mentions": 2049,
+      "hits": 694,
+      "matched": 1023,
+      "mentions": 2154,
       "planted": 1525,
-      "precision": 46.02244997559785,
-      "recall": 40.39344262295082,
+      "precision": 47.49303621169916,
+      "recall": 45.50819672131148,
       "type": "account"
-    },
-    {
-      "hits": 0,
-      "matched": 0,
-      "mentions": 1,
-      "planted": 0,
-      "precision": 0.0,
-      "recall": 0.0,
-      "type": "app_id"
     },
     {
       "hits": 164,
@@ -82,12 +73,12 @@
       "type": "connection_string"
     },
     {
-      "hits": 1437,
-      "matched": 1627,
-      "mentions": 1948,
+      "hits": 1470,
+      "matched": 1660,
+      "mentions": 1996,
       "planted": 2149,
-      "precision": 83.52156057494867,
-      "recall": 66.86831084225221,
+      "precision": 83.16633266533066,
+      "recall": 68.40390879478828,
       "type": "credential"
     },
     {
@@ -102,9 +93,9 @@
     {
       "hits": 76,
       "matched": 316,
-      "mentions": 527,
+      "mentions": 528,
       "planted": 187,
-      "precision": 59.96204933586338,
+      "precision": 59.84848484848485,
       "recall": 40.64171122994652,
       "type": "department"
     },
@@ -127,12 +118,12 @@
       "type": "email"
     },
     {
-      "hits": 187,
-      "matched": 658,
-      "mentions": 1899,
+      "hits": 188,
+      "matched": 659,
+      "mentions": 1900,
       "planted": 729,
-      "precision": 34.64981569246972,
-      "recall": 25.651577503429355,
+      "precision": 34.68421052631579,
+      "recall": 25.78875171467764,
       "type": "host"
     },
     {

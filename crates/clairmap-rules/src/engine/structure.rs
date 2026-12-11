@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use clairmap_contracts::ir::{BlockKind, TextOrigin};
+use clairmap_contracts::ir::{BlockKind, FieldRecord, FieldStructure, TextOrigin};
 use clairmap_contracts::ontology::EntityType;
 
 use super::confidence::{Shape, Signals};
@@ -196,6 +196,91 @@ pub(super) struct Field {
     header: Header,
     pub group: String,
     pub signals: Signals,
+}
+
+/// 配置字段拥有显式的记录起点和键的分段。
+pub(super) struct ConfigField {
+    pub record: FieldRecord,
+    pub group: String,
+    keys: Vec<String>,
+    label: Option<(Label, bool)>,
+}
+
+impl ConfigField {
+    pub fn new(field: &FieldStructure, legacy_key: &str, doc: &str) -> Self {
+        let mut keys = Vec::new();
+        let push = |keys: &mut Vec<String>, key: &str| {
+            if !key.is_empty() && !keys.iter().any(|existing| existing == key) {
+                keys.push(key.to_owned());
+            }
+        };
+        let label = field
+            .field_label()
+            .filter(|key| !key.contains(['.', '[', ']', '/', ':', '\\', '@']));
+        let declared = label.and_then(Label::spelling).and_then(|spelling| {
+            let label = Label::of(&spelling).or_else(|| {
+                Some(match spelling.as_str() {
+                    "defaultusername" | "defaultaccount" | "localadminuser" | "login_user"
+                    | "sasl_user" | "ops_user" | "if_user" | "test_user" | "gw_admin_user"
+                    | "admin_user" => Label::Account,
+                    "admin_pass" | "ops_pass" | "if_pass" | "defaultpassword"
+                    | "admin_password" => Label::Password,
+                    "pinnedhost" | "server_name" => Label::Host,
+                    _ => return None,
+                })
+            })?;
+            Some((label, label.exact(&spelling)))
+        });
+        if field.label.is_some()
+            && let Some(label) = label
+        {
+            push(&mut keys, label);
+        }
+        if let Some(path) = field.rule_path() {
+            push(&mut keys, &path);
+            if field.label.is_none() {
+                push(&mut keys, legacy_key);
+            }
+        }
+        if let Some(label) = label {
+            push(&mut keys, label);
+        }
+        if let Some((label, _)) = declared
+            && let Some(alias) = label.key()
+        {
+            push(&mut keys, alias);
+        }
+        Self {
+            record: field.record,
+            group: bind_group_id(
+                doc,
+                None,
+                &format!("config:{:?}:{}", field.record.kind, field.record.start),
+            ),
+            keys,
+            label: declared,
+        }
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.keys.iter().map(String::as_str)
+    }
+
+    pub fn role(&self, kind: EntityType) -> Option<&'static str> {
+        self.label?.0.role(kind)
+    }
+
+    pub fn signals(&self, value: &str) -> Option<Signals> {
+        let (label, exact) = self.label?;
+        Some(Signals {
+            exact,
+            shape: label.shape(value),
+            column: 0.0,
+            paired: false,
+            sheet: false,
+            hidden: false,
+        })
+    }
 }
 
 impl Field {

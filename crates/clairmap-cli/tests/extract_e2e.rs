@@ -122,6 +122,38 @@ fn ext_002_import_text_then_mentions_listed() {
 }
 
 #[test]
+fn ext_006_production_plist_field_structure_reaches_credential_matching() {
+    let Some(worker) = std::env::var_os(PROD_WORKER_ENV)
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    else {
+        eprintln!("跳过：没有设置 {PROD_WORKER_ENV}（生产构建的 worker）");
+        return;
+    };
+    let sandbox = Sandbox::with_worker("plist-field-structure", &worker);
+    sandbox.init();
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/finance-bank/配置/应用/mbank-ios/LCBConfig.plist");
+    let report = sandbox.json_data(&["import", &path_arg(&sample)]);
+    assert_eq!(report["parse"]["done"], 1, "配置块必须通过协议校验");
+    let document = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    let listed = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        document,
+        "--entity-type",
+        "credential",
+    ]);
+    assert!(
+        items(&listed)
+            .iter()
+            .any(|row| rule_of(row).ends_with("/cred.config-app-secret")),
+        "落库的 plist 字段标签必须参与键值匹配"
+    );
+}
+
+#[test]
 fn grf_001_first_parse_generation_publishes_on_auto_and_manual_extract() {
     let Some(worker) = std::env::var_os(PROD_WORKER_ENV)
         .map(PathBuf::from)

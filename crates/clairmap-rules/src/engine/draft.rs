@@ -559,6 +559,18 @@ impl ExtractSession<'_> {
         let block = &self.buffer[draft.block];
         let text = block.text.as_str();
         let (line_start, line_end) = line_range(text, (draft.span.start as usize).min(text.len()));
+        if draft.entity_type == EntityType::Credential
+            && matches!(block.kind, BlockKind::Code { .. })
+            && draft.attributes.iter().any(|attribute| {
+                attribute.name == "credential_kind" && attribute.value == "password"
+            })
+            && text
+                .get(line_start..draft.span.start as usize)
+                .is_some_and(code_password_example)
+        {
+            self.stats.suppressed += 1;
+            return Ok(false);
+        }
         // 降噪过滤器（EXT-008）：排除表的条目来自生效的词典，其余过滤器只看类型、原文、行与块的种类。
         let mut example = false;
         let mut annotations: Vec<AttributePair> = Vec::new();
@@ -639,16 +651,21 @@ impl ExtractSession<'_> {
             !matches!(a.name.as_str(), RECORD_GROUP | RECORD_ROLE | RECORD_LABEL)
                 && !super::confidence::is_internal(&a.name)
         });
-        let field = block.field.as_ref().filter(|_| {
-            draft.parent_id.is_none()
-                && draft.parts.is_empty()
-                && text.get(draft.span.start as usize..draft.span.end as usize) == Some(text.trim())
-        });
+        let whole_field = draft.parent_id.is_none()
+            && draft.parts.is_empty()
+            && text.get(draft.span.start as usize..draft.span.end as usize) == Some(text.trim());
+        let field = block.field.as_ref().filter(|_| whole_field);
+        let config = block.config.as_ref().filter(|_| whole_field);
         let record = field.and_then(|field| field.evidence(draft.entity_type));
+        let config_role = config.and_then(|field| Some((field, field.role(draft.entity_type)?)));
         if let Some(record) = record {
             for (name, value) in record {
                 push_attribute(&mut attributes, name, value);
             }
+        }
+        if let Some((field, role)) = config_role {
+            push_attribute(&mut attributes, RECORD_GROUP, &field.group);
+            push_attribute(&mut attributes, RECORD_ROLE, role);
         }
         for annotation in annotations {
             // 排除表是明示的数据：它给的标注覆盖规则给的同类属性（公共 DNS 的 scope = special 覆盖通用规则的 public）。
@@ -683,10 +700,13 @@ impl ExtractSession<'_> {
             push_attribute(&mut attributes, "origin", "ocr");
         }
         let cap = example.then_some(EXAMPLE_CONFIDENCE_CAP);
-        let mut confidence = if record.is_some()
-            && !partial
+        let signals = field
+            .filter(|_| record.is_some())
+            .map(|field| field.signals)
+            .or_else(|| config_role.and_then(|(field, _)| field.signals(&draft.value)));
+        let mut confidence = if !partial
             && !draft.unbound
-            && let Some(field) = field
+            && let Some(signals) = signals
         {
             let already_weighted = draft.rule.is_some_and(|index| {
                 let rule = &self.rs.rules[index];
@@ -694,9 +714,7 @@ impl ExtractSession<'_> {
                     || rule.min_entropy.is_some()
                     || draft.entity_type == EntityType::Account
             });
-            field
-                .signals
-                .fuse(draft.confidence, already_weighted, cap, &mut attributes)
+            signals.fuse(draft.confidence, already_weighted, cap, &mut attributes)
         } else {
             cap.map_or(draft.confidence, |limit| draft.confidence.min(limit))
         };
@@ -736,8 +754,10 @@ impl ExtractSession<'_> {
             draft.rule.map(|index| &self.rs.rules[index]),
         );
         // 父链或角色标记也须证明来自当前引擎，而不是旧的混合载荷。
-        hint.structure |=
-            draft.parent_id.is_some() || draft.bind_group.is_some() || record.is_some();
+        hint.structure |= draft.parent_id.is_some()
+            || draft.bind_group.is_some()
+            || record.is_some()
+            || config_role.is_some();
         if draft.entity_type == EntityType::WebPath && matches!(draft.scope, ScopeChoice::Unknown) {
             hint.unsupported |= !hint.structure && draft.parent_id.is_none();
         }
@@ -851,6 +871,43 @@ impl ExtractSession<'_> {
             }
         }
     }
+}
+
+/// 函数声明的默认入参与明确命名的测试夹具不作为披露语句。
+fn code_password_example(prefix: &str) -> bool {
+    let prefix = prefix.trim_start();
+    if [
+        "def ",
+        "async def ",
+        "fn ",
+        "pub fn ",
+        "func ",
+        "function ",
+        "async function ",
+    ]
+    .iter()
+    .any(|declaration| prefix.starts_with(declaration))
+        && prefix
+            .rsplit_once('(')
+            .is_some_and(|(_, parameters)| !parameters.contains(')'))
+    {
+        return true;
+    }
+    let lhs = prefix.split_once('=').map_or(prefix, |(lhs, _)| lhs);
+    lhs.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|token| {
+            let token = token.to_ascii_lowercase();
+            token == "fixture"
+                || [
+                    "fixture_",
+                    "mock_",
+                    "example_",
+                    "test_password",
+                    "test_passwd",
+                ]
+                .iter()
+                .any(|part| token.starts_with(part))
+        })
 }
 
 /// 去重的键：提及 ID 的输入（块 ID、主区间、按顺序的附加区间、类型）。先按它查，重复的候选不算 SHA-256。
