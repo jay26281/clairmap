@@ -108,6 +108,20 @@ fn ext_002_import_text_then_mentions_listed() {
         .expect("AWS 官方文档示例密钥");
     // 示例值与文档保留段的 `example` 标记由 8b 的 `clairmap.examples` 包提供，本轮不断言。
     let secret_rule = rule_of(secret);
+    let detail = sandbox.json_data(&["mention", "show", ips[0]["id"].as_str().unwrap()]);
+    let evidence = &detail["confidence_evidence"];
+    assert!(evidence["prior"].is_number());
+    assert!(evidence["band"].is_string());
+    assert!(
+        evidence["contributions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(
+                c["signal"].as_str(),
+                Some("validator_passed" | "validator_not_configured")
+            ))
+    );
 
     // 过滤：按类型与按命中的规则都能缩小到一页。
     let ips = sandbox.json_data(&["mention", "list", "--entity-type", "ip", "--limit", "10"]);
@@ -119,6 +133,156 @@ fn ext_002_import_text_then_mentions_listed() {
         items(&by_rule).iter().all(|row| row["rule"] == secret_rule),
         "{by_rule}"
     );
+}
+
+#[test]
+fn ext_012_record_support_survives_reextract_and_manual_lock() {
+    let Some(worker) = worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("record-support", &worker);
+    sandbox.init();
+    let path = write_file(&sandbox.src(), "record.csv", "主机名,账号,口令\nlogin-a.sample.test,fixture_a,Sample#781\nlogin-b.sample.test,fixture_b,Sample#782\n".as_bytes());
+    let report = sandbox.json_data(&["import", &path_arg(&path)]);
+    let doc = report["items"][0]["document_id"].as_str().unwrap();
+    let list = |kind| sandbox.json_data(&["relation", "list", "--type", kind, "--doc", doc]);
+    let targets = list("has_account");
+    let secrets = list("uses_credential");
+    assert_eq!(items(&targets).len(), 2);
+    assert_eq!(items(&secrets).len(), 2);
+    assert!(
+        items(&targets)
+            .iter()
+            .all(|edge| edge["confidence_evidence"].is_object()
+                && edge["records"].as_array().is_some_and(|r| r.len() == 1))
+    );
+    let edge = &items(&targets)[0];
+    let id = edge["id"].as_str().unwrap();
+    let first = sandbox.json_data(&["relation", "show", id]);
+    let login = first["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["role"] == "to")
+        .unwrap();
+    let mention = login["mention_id"].as_str().unwrap();
+    sandbox.json_data(&["entity", "select-mention", mention]);
+    sandbox.json_data(&["extract", "run", "--doc", doc]);
+    assert_eq!(items(&list("has_account")).len(), 2);
+    assert_eq!(
+        sandbox.json_data(&["relation", "show", id])["relation"]["records"],
+        edge["records"]
+    );
+    sandbox.json_data(&["doc", "reparse", doc]);
+    assert_eq!(items(&list("has_account")).len(), 2);
+    assert_eq!(items(&list("uses_credential")).len(), 2);
+    let account = edge["to"]["id"].as_str().unwrap();
+    sandbox.json_data(&["entity", "reject", account]);
+    assert_eq!(items(&list("has_account")).len(), 1);
+    assert_eq!(items(&list("uses_credential")).len(), 1);
+    sandbox.json_data(&["doc", "delete", doc, "--yes"]);
+    let remaining = sandbox.json_data(&[
+        "relation",
+        "list",
+        "--type",
+        "has_account",
+        "--type",
+        "uses_credential",
+    ]);
+    assert!(items(&remaining).is_empty());
+}
+
+#[test]
+fn grf_001_hidden_airline_ledger_has_account_and_credential_edges() {
+    let Some(worker) = worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("hidden-airline-ledger", &worker);
+    sandbox.init();
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../../testdata/corpus/civil-aviation/信息技术部/离港订座机务等系统管理账号台账.xlsx",
+    );
+    let report = sandbox.json_data(&["import", "--no-ocr", &path_arg(&sample)]);
+    let doc = report["items"][0]["document_id"].as_str().unwrap();
+    let edges = sandbox.json_data(&[
+        "relation",
+        "list",
+        "--doc",
+        doc,
+        "--type",
+        "has_account",
+        "--type",
+        "uses_credential",
+        "--limit",
+        "100",
+    ]);
+    let content = sandbox.json_data(&["doc", "show", doc, "--content", "--limit", "500"]);
+    let positions: std::collections::BTreeMap<_, _> = content["content"]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|block| block["locator"]["sheet"] == "运维口令")
+        .filter_map(|block| Some((block["id"].as_str()?, block["locator"]["cell"].as_str()?)))
+        .collect();
+    let mut groups = std::collections::BTreeMap::<_, (bool, bool)>::new();
+    for edge in items(&edges) {
+        let is_target = edge["type"] == "has_account" && edge["from"]["type"] == "host";
+        let is_secret = edge["type"] == "uses_credential" && edge["to"]["type"] == "credential";
+        for record in edge["records"].as_array().unwrap() {
+            let Some(from) = record["from_block_id"]
+                .as_str()
+                .and_then(|k| positions.get(k))
+            else {
+                continue;
+            };
+            let Some(to) = record["to_block_id"]
+                .as_str()
+                .and_then(|k| positions.get(k))
+            else {
+                continue;
+            };
+            let Some(row) = to
+                .get(1..)
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|r| (2..=16).contains(r))
+            else {
+                continue;
+            };
+            assert_eq!(from.get(1..), to.get(1..));
+            let support = groups.entry(record["group"].as_str().unwrap()).or_default();
+            support.0 |= is_target && *from == format!("A{row}") && *to == format!("B{row}");
+            support.1 |= is_secret && *from == format!("B{row}") && *to == format!("C{row}");
+        }
+    }
+    assert_eq!(groups.values().filter(|&&(a, b)| a && b).count(), 15);
+}
+
+#[test]
+fn grf_001_record_port_field_binds_only_to_its_address() {
+    let Some(worker) = worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("record-port", &worker);
+    sandbox.init();
+    let path = write_file(
+        &sandbox.src(),
+        "ports.csv",
+        "IP地址,端口\n10.91.23.46,8443\n10.91.23.47,9443\n".as_bytes(),
+    );
+    sandbox.json_data(&["import", &path_arg(&path)]);
+    let edges = sandbox.json_data(&["relation", "list", "--type", "has_service"]);
+    assert_eq!(items(&edges).len(), 2);
+    for edge in items(&edges) {
+        let detail = sandbox.json_data(&["relation", "show", edge["id"].as_str().unwrap()]);
+        assert!(
+            detail["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["name"] == "state" && a["value"] == "unverified")
+        );
+        assert_eq!(edge["records"][0]["basis"], "structure");
+    }
 }
 
 #[test]

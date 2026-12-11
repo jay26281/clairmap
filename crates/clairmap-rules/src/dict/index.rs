@@ -1210,7 +1210,13 @@ text = "nothing here"
             .iter()
             .find(|mention| mention.raw == "img.cdn.example")
             .expect("cdn 提及");
-        assert!(before_cdn.attributes.is_empty(), "换词典前没有平台属性");
+        assert!(
+            before_cdn
+                .attributes
+                .iter()
+                .all(|a| !matches!(a.name.as_str(), "scope" | "platform")),
+            "换词典前没有平台属性"
+        );
         let scope = after_cdn
             .attributes
             .iter()
@@ -1272,8 +1278,11 @@ text = "nothing here"
         );
         assert_eq!(after_host.id, before_host.id);
         assert!(
-            after_host.attributes.is_empty(),
-            "这个主机不在平台自有域名表里：没有属性"
+            after_host
+                .attributes
+                .iter()
+                .all(|a| !matches!(a.name.as_str(), "scope" | "platform")),
+            "这个主机不在平台自有域名表里"
         );
     }
 }

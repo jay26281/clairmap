@@ -223,9 +223,7 @@ fn score_in(attrs: &[AttributePair]) -> Option<ColumnScore> {
 }
 
 fn has_fused_confidence(attrs: &[AttributePair]) -> bool {
-    attrs
-        .iter()
-        .any(|a| clairmap_rules::engine::confidence::is_internal(&a.name))
+    clairmap_rules::engine::confidence::is_fused(attrs)
 }
 
 fn encode_attributes(attrs: &[AttributePair]) -> Result<String, SqlError> {

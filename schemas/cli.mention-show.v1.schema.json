@@ -93,7 +93,16 @@
         "sheet_context",
         "hidden",
         "document_classification",
-        "independent_exact_match"
+        "independent_exact_match",
+        "validator_passed",
+        "validator_not_configured",
+        "validator_skipped",
+        "rule_context",
+        "ocr_confidence",
+        "stored_score",
+        "record_structure",
+        "legacy_sibling_binding",
+        "unique_record_roles"
       ],
       "type": "string"
     },

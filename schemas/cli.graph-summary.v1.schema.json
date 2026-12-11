@@ -512,7 +512,7 @@
         },
         {
           "const": "has_account",
-          "description": "系统上的账号。",
+          "description": "系统或明确登录目标上的账号。记录支持可直接引用 IP、域名和 URL。",
           "type": "string"
         },
         {

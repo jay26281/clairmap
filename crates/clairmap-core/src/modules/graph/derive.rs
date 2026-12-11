@@ -2,9 +2,13 @@
 
 use std::collections::{BTreeMap, btree_map::Entry};
 
+use clairmap_contracts::extract_cmd::{
+    ConfidenceBand, ConfidenceContribution, ConfidenceEvidence, ConfidenceSignal,
+};
 use clairmap_contracts::ontology::{
     AttributePair, EntityType, OntologyPhase, RelationType, Source,
 };
+use clairmap_contracts::relation::{RelationRecord, RelationRecordBasis};
 use clairmap_rules::{canon, engine::support};
 use sha2::{Digest, Sha256};
 
@@ -23,6 +27,8 @@ pub(super) fn publish(
 
 const MAX_EDGES: usize = 20_000;
 const DERIVED_CONFIDENCE_CAP: f32 = 0.8;
+pub(super) const RECORD_ATTRIBUTE: &str = "_clairmap_relation_record_v1";
+pub(super) const CONFIDENCE_ATTRIBUTE: &str = "_clairmap_relation_confidence_v1";
 
 fn budget() -> SqlError {
     SqlError::invalid_input("关系投影超出单文档预算")
@@ -194,9 +200,20 @@ impl Deriver {
     fn add<'a>(
         &mut self,
         ty: RelationType,
+        from: Endpoint<'a>,
+        to: Endpoint<'a>,
+        identity: Vec<AttributePair>,
+    ) -> Result<(), SqlError> {
+        self.add_supported(ty, from, to, identity, None)
+    }
+
+    fn add_supported<'a>(
+        &mut self,
+        ty: RelationType,
         mut from: Endpoint<'a>,
         mut to: Endpoint<'a>,
         mut identity: Vec<AttributePair>,
+        record: Option<(&str, RelationRecordBasis)>,
     ) -> Result<(), SqlError> {
         let (ft, tt) = (from.assignment.entity_type, to.assignment.entity_type);
         if ty.phase() != OntologyPhase::M1
@@ -215,18 +232,16 @@ impl Deriver {
         let Some(id) = relation_id(ty, &from.mention.id, &to.mention.id, &mut identity) else {
             return Ok(());
         };
+        let (mut record_attributes, confidence) = record_support(from, to, record)?;
         match self.edges.entry(id.clone()) {
             Entry::Vacant(slot) => {
-                let attributes = if matches!(ty, RelationType::ServedBy | RelationType::HasService)
-                {
+                if matches!(ty, RelationType::ServedBy | RelationType::HasService) {
                     // 推导的服务关系不作独立开放端口证据；扫描状态仍保留在提及上。
-                    vec![AttributePair {
+                    record_attributes.push(AttributePair {
                         name: "state".into(),
                         value: "unverified".into(),
-                    }]
-                } else {
-                    Vec::new()
-                };
+                    });
+                }
                 slot.insert(Some(DerivedEdge {
                     id,
                     ty,
@@ -235,10 +250,8 @@ impl Deriver {
                     from: from.assignment.effective_id.clone(),
                     to: to.assignment.effective_id.clone(),
                     identity,
-                    attributes,
-                    confidence: confidence(from.mention)
-                        .min(confidence(to.mention))
-                        .min(DERIVED_CONFIDENCE_CAP),
+                    attributes: record_attributes,
+                    confidence,
                     generation: self.generation,
                     evidence: [from.mention.into(), to.mention.into()],
                 }));
@@ -252,6 +265,12 @@ impl Deriver {
                 }) {
                     // 同一 rel_ 却有两组基础端点：绝不按到达顺序或当前规范 ID 选一组。
                     slot.insert(None);
+                } else if !record_attributes.is_empty()
+                    && let Some(edge) = slot.get_mut()
+                    && !edge.attributes.iter().any(|a| a.name == RECORD_ATTRIBUTE)
+                {
+                    edge.attributes.extend(record_attributes);
+                    edge.confidence = confidence;
                 }
             }
         }
@@ -260,6 +279,59 @@ impl Deriver {
         }
         Ok(())
     }
+}
+
+fn record_support(
+    from: Endpoint<'_>,
+    to: Endpoint<'_>,
+    record: Option<(&str, RelationRecordBasis)>,
+) -> Result<(Vec<AttributePair>, f32), SqlError> {
+    let endpoints = confidence(from.mention).min(confidence(to.mention));
+    let ceiling = endpoints.min(DERIVED_CONFIDENCE_CAP);
+    let Some((group, basis)) = record else {
+        return Ok((Vec::new(), ceiling));
+    };
+    use ConfidenceSignal as S;
+    let (prior, score, signal, uniqueness) = match basis {
+        RelationRecordBasis::Structure => {
+            // 以较弱的端点为上限。记录与唯一角色可以增强关联证据，不能代替端点证据。
+            let prior = ceiling * 0.8;
+            let odds = prior / (1.0 - prior) * 0.22_f32.exp();
+            (prior, odds / (1.0 + odds), (S::RecordStructure, 0.14), 0.08)
+        }
+        RelationRecordBasis::SiblingKeys => (ceiling, ceiling, (S::LegacySiblingBinding, 0.0), 0.0),
+    };
+    let evidence = ConfidenceEvidence {
+        version: 1,
+        prior,
+        band: ConfidenceBand::of(score),
+        contributions: [signal, (S::UniqueRecordRoles, uniqueness)]
+            .into_iter()
+            .map(|(signal, delta)| ConfidenceContribution { signal, delta })
+            .collect(),
+        example_capped: endpoints < from.mention.confidence.min(to.mention.confidence),
+    };
+    let record = RelationRecord {
+        group: group.to_owned(),
+        document_id: from.mention.document_id.clone(),
+        from_block_id: from.mention.block_id.clone(),
+        to_block_id: to.mention.block_id.clone(),
+        basis,
+    };
+    let attributes = [
+        record_attr(RECORD_ATTRIBUTE, &record)?,
+        record_attr(CONFIDENCE_ATTRIBUTE, &evidence)?,
+    ];
+    Ok((attributes.into(), score))
+}
+
+fn record_attr(name: &str, data: &impl serde::Serialize) -> Result<AttributePair, SqlError> {
+    let mut value = serde_json::to_value(data).map_err(|_| SqlError::row_shape(7))?;
+    value.sort_all_objects();
+    Ok(AttributePair {
+        name: name.into(),
+        value: value.to_string(),
+    })
 }
 
 fn anchored<'a>(
@@ -354,6 +426,10 @@ fn compound_services(direct: &Direct<'_>, out: &mut Deriver) -> Result<(), SqlEr
         {
             continue;
         }
+        if record_role(m).is_some_and(|(_, role)| role == "port") {
+            // 显式端口由记录投影核对目标与附加区间。
+            continue;
+        }
         let Some((host, _)) = endpoint.rsplit_once(':') else {
             continue;
         };
@@ -375,6 +451,130 @@ fn compound_services(direct: &Direct<'_>, out: &mut Deriver) -> Result<(), SqlEr
     Ok(())
 }
 
+fn group_id(group: &str) -> bool {
+    group.len() == 32
+        && group
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn supported_structure(m: &GraphMention) -> bool {
+    m.source == Source::Rule
+        && support::read(&m.attributes).is_some_and(|h| h.structure && !h.ambiguous)
+}
+
+fn record_role(m: &GraphMention) -> Option<(&str, &str)> {
+    (m.source == Source::Rule).then_some(())?;
+    support::record_role(&m.attributes)
+}
+
+#[derive(Default)]
+struct Record<'a> {
+    target: Option<Unique<Endpoint<'a>>>,
+    account: Option<Unique<Endpoint<'a>>>,
+    credential: Option<Unique<Endpoint<'a>>>,
+    port: Option<Unique<Endpoint<'a>>>,
+}
+
+impl<'a> Record<'a> {
+    fn slot(&mut self, role: &str, kind: EntityType) -> Option<&mut Option<Unique<Endpoint<'a>>>> {
+        use EntityType as E;
+        Some(match (role, kind) {
+            ("host", E::Host)
+            | ("ip", E::Ip)
+            | ("domain", E::Domain)
+            | ("url", E::Url)
+            | ("service", E::Service) => &mut self.target,
+            ("account", E::Account) => &mut self.account,
+            ("credential", E::Credential) | ("password_hash", E::PasswordHash) => {
+                &mut self.credential
+            }
+            ("port", E::Service) => &mut self.port,
+            _ => return None,
+        })
+    }
+
+    fn unique(slot: Option<Unique<Endpoint<'a>>>) -> Option<Endpoint<'a>> {
+        slot.and_then(Unique::get).filter(|e| !e.mention.example)
+    }
+}
+
+type Records<'a> = BTreeMap<(&'a str, &'a str), Record<'a>>;
+
+fn put<'a>(slot: &mut Option<Unique<Endpoint<'a>>>, endpoint: Endpoint<'a>) {
+    *slot = Some(if slot.is_some() {
+        Unique::Ambiguous
+    } else {
+        Unique::One(endpoint)
+    });
+}
+
+fn collect_records<'a>(direct: &Direct<'a>) -> Records<'a> {
+    let mut records = Records::new();
+    for &endpoint in direct.values() {
+        let m = endpoint.mention;
+        if let Some((group, role)) = record_role(m)
+            && let Some(slot) = records
+                .entry((m.document_id.as_str(), group))
+                .or_default()
+                .slot(role, m.entity_type)
+        {
+            put(slot, endpoint);
+        }
+    }
+    records
+}
+
+fn same_service_target(target: Endpoint<'_>, port: Endpoint<'_>) -> bool {
+    let (target, port) = (target.mention, port.mention);
+    let [part] = port.parts.as_slice() else {
+        return false;
+    };
+    if part.block_id != target.block_id || part.span != target.span {
+        return false;
+    }
+    let Some((endpoint, _)) = normalized(port).and_then(|p| p.split_once('/')) else {
+        return false;
+    };
+    let Some((host, _)) = endpoint.rsplit_once(':') else {
+        return false;
+    };
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    if target.entity_type == EntityType::Host {
+        return canon::host_key(&target.raw).is_ok_and(|key| key == host);
+    }
+    normalized(target) == Some(host)
+}
+
+fn record_edges(records: &Records<'_>, out: &mut Deriver) -> Result<(), SqlError> {
+    for (&(_, group), record) in records {
+        let proof = Some((group, RelationRecordBasis::Structure));
+        let target = Record::unique(record.target);
+        let account = Record::unique(record.account);
+        if let Some((target, account)) = target.zip(account) {
+            out.add_supported(RelationType::HasAccount, target, account, Vec::new(), proof)?;
+        }
+        if let Some((account, credential)) = account.zip(Record::unique(record.credential)) {
+            out.add_supported(
+                RelationType::UsesCredential,
+                account,
+                credential,
+                Vec::new(),
+                proof,
+            )?;
+        }
+        if let Some((target, port)) = target.zip(Record::unique(record.port))
+            && same_service_target(target, port)
+        {
+            out.add_supported(RelationType::HasService, target, port, Vec::new(), proof)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Siblings<'a> {
     account: Option<Unique<Endpoint<'a>>>,
@@ -389,6 +589,9 @@ fn bound_pair(a: Endpoint<'_>, b: Endpoint<'_>) -> bool {
     // 不能仅因两个主提及声明了同一组，就把它们当成同一个结构实例。
     let (a, b) = (a.mention, b.mention);
     a.block_id != b.block_id
+        && record_role(a)
+            .zip(record_role(b))
+            .is_none_or(|((a, _), (b, _))| a == b)
         && (a.parent_id.as_deref() == Some(b.id.as_str())
             || b.parent_id.as_deref() == Some(a.id.as_str())
             || a.parent_id
@@ -396,25 +599,40 @@ fn bound_pair(a: Endpoint<'_>, b: Endpoint<'_>) -> bool {
                 .is_some_and(|parent| b.parent_id.as_ref() == Some(parent)))
 }
 
+fn record_competes(records: &Records<'_>, endpoint: Endpoint<'_>, role: &str) -> bool {
+    let m = endpoint.mention;
+    let Some((group, _)) = record_role(m) else {
+        return false;
+    };
+    let Some(record) = records.get(&(m.document_id.as_str(), group)) else {
+        return false;
+    };
+    let slot = match role {
+        "target" => record.target,
+        "account" => record.account,
+        "credential" => record.credential,
+        _ => return false,
+    };
+    matches!(slot, Some(Unique::Ambiguous))
+}
+
 /// 同级键只认固定的角色及类型配对；一个组内多路命中不以置信度、顺序或距离挑选。
-fn sibling_edges(direct: &Direct<'_>, out: &mut Deriver) -> Result<(), SqlError> {
+fn sibling_edges(
+    direct: &Direct<'_>,
+    records: &Records<'_>,
+    out: &mut Deriver,
+) -> Result<(), SqlError> {
     use EntityType as E;
     let mut groups: BTreeMap<_, Siblings<'_>> = BTreeMap::new();
     for &e in direct.values() {
         let m = e.mention;
-        if m.source != Source::Rule
-            || !support::read(&m.attributes).is_some_and(|h| h.structure && !h.ambiguous)
-        {
+        if !supported_structure(m) {
             continue;
         }
         let Some((group, role)) = attribute(m, "bind_group").zip(attribute(m, "bind_role")) else {
             continue;
         };
-        if group.len() != 32
-            || !group
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !group_id(group) {
             continue;
         }
         let group = groups.entry((m.document_id.as_str(), group)).or_default();
@@ -426,23 +644,36 @@ fn sibling_edges(direct: &Direct<'_>, out: &mut Deriver) -> Result<(), SqlError>
             ("site" | "url" | "host", E::Domain | E::Ip | E::Url | E::Service) => &mut group.site,
             _ => continue,
         };
-        *slot = Some(if slot.is_some() {
-            Unique::Ambiguous
-        } else {
-            Unique::One(e)
-        });
+        put(slot, e);
     }
-    for group in groups.values() {
-        if let Some(account) = group.account.and_then(Unique::get) {
+    for ((_, key), group) in groups {
+        let proof = Some((key, RelationRecordBasis::SiblingKeys));
+        if let Some(account) = group.account.and_then(Unique::get)
+            && !record_competes(records, account, "account")
+        {
             if let Some(service) = group.service.and_then(Unique::get)
                 && bound_pair(service, account)
+                && !record_competes(records, service, "target")
             {
-                out.add(RelationType::HasAccount, service, account, Vec::new())?;
+                out.add_supported(
+                    RelationType::HasAccount,
+                    service,
+                    account,
+                    Vec::new(),
+                    proof,
+                )?;
             }
             if let Some(password) = group.password.and_then(Unique::get)
                 && bound_pair(account, password)
+                && !record_competes(records, password, "credential")
             {
-                out.add(RelationType::UsesCredential, account, password, Vec::new())?;
+                out.add_supported(
+                    RelationType::UsesCredential,
+                    account,
+                    password,
+                    Vec::new(),
+                    proof,
+                )?;
             }
         }
         if let Some((at, path)) = group
@@ -453,7 +684,7 @@ fn sibling_edges(direct: &Direct<'_>, out: &mut Deriver) -> Result<(), SqlError>
             && let Some((site_key, _)) = normalized(path.mention).and_then(|s| s.split_once('#'))
             && site(at.mention).as_deref() == Some(site_key)
         {
-            out.add(RelationType::HasPath, at, path, Vec::new())?;
+            out.add_supported(RelationType::HasPath, at, path, Vec::new(), proof)?;
         }
     }
     Ok(())
@@ -507,7 +738,9 @@ pub(super) fn derive(
     from_arbitration(arbitration_edges, &direct, &mut out)?;
     anchored(&winners, &direct, assignments, &mut out)?;
     compound_services(&direct, &mut out)?;
-    sibling_edges(&direct, &mut out)?;
+    let records = collect_records(&direct);
+    record_edges(&records, &mut out)?;
+    sibling_edges(&direct, &records, &mut out)?;
     Ok(out.edges.into_values().flatten().collect())
 }
 
@@ -666,6 +899,114 @@ mod tests {
             value("bind_role", role),
             value("_clairmap_arbitration_v1", r#"{"structure":true}"#),
         ];
+    }
+
+    fn in_record(m: &mut GraphMention, group: &str, role: &str) {
+        m.attributes.extend([
+            value("_record_group", group),
+            value("_record_role", role),
+            value("_clairmap_arbitration_v1", r#"{"structure":true}"#),
+        ]);
+    }
+
+    #[test]
+    fn grf_001_unique_roles_link_without_crossing_records() {
+        let other = "55555555555555555555555555555555";
+        for (kind, role, label) in [
+            (E::Host, "host", "server-a"),
+            (E::Ip, "ip", "192.0.2.1"),
+            (E::Domain, "domain", "example.test"),
+            (E::Url, "url", "https://example.test/login"),
+            (E::Service, "service", "example.test:8443/tcp"),
+        ] {
+            let mut mentions = [
+                mention(1, kind, label),
+                mention(2, E::Account, "fixture"),
+                mention(3, E::Credential, "Sample#121"),
+                mention(4, E::Account, "fixture"),
+            ];
+            in_record(&mut mentions[0], GROUP, role);
+            in_record(&mut mentions[1], GROUP, "account");
+            in_record(&mut mentions[2], GROUP, "credential");
+            in_record(&mut mentions[3], other, "account");
+            let assignments = assigned(&mentions);
+            let edges = derive(&[], &mentions, &assignments, 1).unwrap();
+            assert_eq!(edges.len(), 2);
+            assert_eq!(edges.iter().filter(|e| e.ty == R::HasAccount).count(), 1);
+            assert!(
+                edges
+                    .iter()
+                    .all(|e| e.attributes.iter().any(|a| a.name == RECORD_ATTRIBUTE))
+            );
+            // 相同值换到同一记录也会竞争，不能按值、置信度或顺序挑选。
+            mentions[3].attributes[0].value = GROUP.into();
+            assert!(derive(&[], &mentions, &assignments, 1).unwrap().is_empty());
+            // 相同局部记录号可以出现在另一份文档。
+            mentions[3].document_id = "doc_22222222222222222222222222222222".into();
+            assert_eq!(derive(&[], &mentions, &assignments, 1).unwrap().len(), 2);
+            mentions[0].attributes.pop();
+            assert_eq!(
+                derive(&[], &mentions, &assignments, 1).unwrap()[0].ty,
+                R::UsesCredential
+            );
+        }
+    }
+
+    #[test]
+    fn grf_001_records_do_not_mean_open_port() {
+        let mut target = mention(1, E::Ip, "198.51.100.42");
+        let mut port = mention(2, E::Service, "198.51.100.42:8443/tcp");
+        in_record(&mut target, GROUP, "ip");
+        in_record(&mut port, GROUP, "port");
+        port.parts.push(MentionPart {
+            block_id: target.block_id.clone(),
+            span: target.span,
+        });
+        let mut mentions = [target, port];
+        let assignments = assigned(&mentions);
+        let edges = derive(&[], &mentions, &assignments, 1).unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].ty, R::HasService);
+        assert!(edges[0].attributes.contains(&value("state", "unverified")));
+        mentions[1].parts[0].span.start += 1;
+        assert!(derive(&[], &mentions, &assignments, 1).unwrap().is_empty());
+        mentions[1].parts[0].span.start -= 1;
+        mentions[1].attributes[0].value = "55555555555555555555555555555555".into();
+        assert!(derive(&[], &mentions, &assignments, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn grf_001_record_edges_obey_projection_budget() {
+        let mut target = mention(1, E::Ip, "198.51.100.42");
+        let mut account = mention(2, E::Account, "fixture");
+        in_record(&mut target, GROUP, "ip");
+        in_record(&mut account, GROUP, "account");
+        let a = assign(&target, 1);
+        let b = assign(&account, 2);
+        let direct = Direct::from([
+            (
+                target.id.as_str(),
+                Endpoint {
+                    mention: &target,
+                    assignment: &a,
+                },
+            ),
+            (
+                account.id.as_str(),
+                Endpoint {
+                    mention: &account,
+                    assignment: &b,
+                },
+            ),
+        ]);
+        let mut out = Deriver {
+            generation: 0,
+            edges: (0..MAX_EDGES).map(|n| (n.to_string(), None)).collect(),
+        };
+        assert!(
+            record_edges(&collect_records(&direct), &mut out)
+                .is_err_and(|e| projection_budget_exceeded(&e))
+        );
     }
 
     #[test]

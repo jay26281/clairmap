@@ -243,6 +243,23 @@ fn grf_001_entity_relation_read_verified_evidence_and_reject_cursor_reuse() {
             .run_command("entity.list", json!({"type":"ip", "cursor":cursor}))
             .is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::Usage)
     );
+    assert!(
+        engine
+            .run_command("entity.list", json!({"band":"low", "cursor":cursor}))
+            .is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::Usage)
+    );
+    let band = clairmap_contracts::extract_cmd::ConfidenceBand::of(first.items[0].confidence);
+    let filtered = ok(&engine, "entity.list", json!({"band":band, "limit":1}));
+    assert_eq!(filtered["items"][0]["id"], first.items[0].id);
+    if let Some(cursor) = filtered["next_cursor"].as_str() {
+        let next = ok(&engine, "entity.list", json!({"band":band,"cursor":cursor}));
+        assert_ne!(next["items"][0]["id"], filtered["items"][0]["id"]);
+        assert!(
+            engine
+                .run_command("entity.list", json!({"cursor":cursor}))
+                .is_err()
+        );
+    }
     let mut args = json!({"id":LEGACY});
     let mut segments = [0; 3];
     loop {

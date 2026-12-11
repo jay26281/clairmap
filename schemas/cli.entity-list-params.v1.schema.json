@@ -1,5 +1,14 @@
 {
   "$defs": {
+    "ConfidenceBand": {
+      "description": "提及置信度的档位。数值仍以提及的 confidence 为准。",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "type": "string"
+    },
     "EntityCategory": {
       "description": "实体类型的大类，对应 ontology.md 2.2 的 `####` 小节，供界面分组使用。",
       "oneOf": [
@@ -415,6 +424,17 @@
   "additionalProperties": false,
   "description": "`entity list` 的参数。",
   "properties": {
+    "band": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConfidenceBand"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "按最终实体置信度所在档位筛选。"
+    },
     "category": {
       "anyOf": [
         {

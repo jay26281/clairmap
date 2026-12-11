@@ -385,6 +385,37 @@ text = "端口范围 8000-8080 已放行"
 text = "Transport layer ports 22 and 443 are well known"
 
 [[rules]]
+id = "svc.port-field"
+name = "明确的端口字段"
+category = "web"
+severity = "info"
+produces = "service"
+confidence = 0.55
+
+# 复用裸端口和协议的规范化，同行存在唯一地址证据时才形成服务关系。
+[rules.matcher]
+type = "key_value"
+keys = ["port", "service_port", "listen_port", "端口", "端口号", "服务端口"]
+value_pattern = '^(?P<value>(?:6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3})(?:/(?:tcp|udp))?)$'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "port = 8443"
+expect = "8443"
+expect_normalized = "?doc:doc_sample#8443/tcp"
+
+[[rules.examples.positive]]
+text = "服务端口 = 53/udp"
+expect = "53/udp"
+expect_normalized = "?doc:doc_sample#53/udp"
+
+[[rules.examples.negative]]
+text = "port = 65536"
+
+[[rules.examples.negative]]
+text = "port = 443-8443"
+
+[[rules]]
 id = "svc.wildcard-v6-port"
 name = "IPv6 通配地址上的监听端口"
 category = "web"
