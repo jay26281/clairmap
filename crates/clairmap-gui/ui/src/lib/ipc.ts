@@ -1,8 +1,9 @@
 // 与 Rust 一侧通信的唯一出口：整个前端只有这个文件调用 invoke 与 listen。
 // 界面登记的进程内命令只有六个：通用命令入口、带口令的通用入口、命令清单（能力发现）、显示规则、系统的文件选择框、
 // 取消一次进行中的调用（crates/clairmap-gui/src/app.rs）。
+// 问答的流式事件走通用入口这次调用专属的通道（ADR-0050 第 2 节）：不是新的进程内命令，也不是全局事件。
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import type { ProjectionStatus } from "./commands";
@@ -59,6 +60,16 @@ interface DropPayload {
 
 export function runCommand<T>(name: string, params: object, token?: string): Promise<Outcome<T>> {
   return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null });
+}
+
+/**
+ * 带输出流执行（ADR-0050 第 2 节）：给这次调用建一条专属通道，Rust 一侧只对注册表声明了问答流的命令接受它，
+ * 事件只回送给发起调用的主窗口。事件只是预览，终态以返回的结果为准。
+ */
+export function runCommandStreaming<T, E>(name: string, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
+  const stream = new Channel<E>();
+  stream.onmessage = onEvent;
+  return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null, stream });
 }
 
 /** 带口令执行（PRS-006）：口令只经这一个调用交给 Rust 一侧，调用方不得把它存进任何状态。只有命令清单里标着要口令的命令接受。 */

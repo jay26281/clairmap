@@ -33,7 +33,7 @@ use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
 use clairmap_contracts::config::{Config, ImportConfig};
 use clairmap_contracts::ingest::{
-    BatchInfo, BatchList, BatchListParams, BatchShowParams, DocListDisplayParams,
+    BatchInfo, BatchList, BatchListParams, BatchShowParams, DocListDisplayParams, DocListParams,
     DocProvenanceDisplayParams, DocShowDisplayParams, DocumentDetail, DocumentList,
     DocumentProvenance, DocumentSummary, DuplicateInfo, ImportParams, ImportReport,
     ProvenanceEntry,
@@ -53,7 +53,7 @@ use super::{
 use crate::Engine;
 use crate::config::{self, ConfigError};
 use crate::display::{MASK, Projected, Projection};
-use crate::infra::db::{DbError, SqlErrorKind};
+use crate::infra::db::{DbError, Query, SqlErrorKind};
 use crate::infra::ids::HmacIds;
 use crate::infra::vault::VaultError;
 use crate::modules::ingest::{
@@ -1026,36 +1026,53 @@ fn doc_list(engine: &Engine, params: DocListDisplayParams) -> Result<DocumentLis
     let (params, force_mask) = params.into_parts();
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
     let masked = display_mask(engine, &runtime, &session, force_mask)?;
-    // `--status`（ADR-0043 D136）：解析状态归 parse 模块，先一次取全部文档的状态，导入模块按它过滤后再分页。
-    let mut list = if params.status.is_empty() {
-        ingest::document_list(&session, &params)
-    } else {
-        let states = super::parse::all_parse_states(engine, &session)?;
-        let wanted = |id: &str| {
-            let state = states.get(id).copied();
-            params
-                .status
-                .iter()
-                .any(|filter| filter.as_status() == state)
-        };
-        ingest::document_list_where(&session, &params, &wanted)
-    }
-    .map_err(ingest_error)?;
-    // 解析状态（D55 第 6 点）：parse 模块按最新一代的任务状态与结果行算出，这里按文档 ID 填回每行；没有任务的文档为空。
-    let document_ids: Vec<String> = list
-        .documents
-        .iter()
-        .map(|document| document.document_id.clone())
-        .collect();
-    let states: std::collections::HashMap<String, String> =
-        super::parse::fill_parse_states(engine, &session, &document_ids)?
-            .into_iter()
-            .collect();
-    for document in &mut list.documents {
-        document.parse_status = states.get(&document.document_id).cloned();
-        if masked {
+    let mut list = session
+        .db
+        .read(|view| Ok(doc_list_snapshot(view, &params)))
+        .map_err(|error| ingest_error(error.into()))?
+        .map_err(ingest_error)?;
+    if masked {
+        for document in &mut list.documents {
             mask_document_summary(document);
         }
+    }
+    Ok(list)
+}
+
+fn doc_list_snapshot(
+    view: &Query<'_>,
+    params: &DocListParams,
+) -> Result<DocumentList, IngestError> {
+    if params.status.is_empty() {
+        let mut list = ingest::document_list_with(view, params, None)?;
+        let document_ids: Vec<String> = list
+            .documents
+            .iter()
+            .map(|document| document.document_id.clone())
+            .collect();
+        let states: std::collections::HashMap<_, _> =
+            parse::document_parse_states(view, &document_ids)?
+                .into_iter()
+                .collect();
+        for document in &mut list.documents {
+            document.parse_status = states.get(&document.document_id).cloned();
+        }
+        return Ok(list);
+    }
+    // `--status` 先过滤再分页，回填每行时使用同一份状态。
+    let states = parse::all_document_parse_states(view)?;
+    let wanted = |id: &str| {
+        let state = states.get(id).copied();
+        params
+            .status
+            .iter()
+            .any(|filter| filter.as_status() == state)
+    };
+    let mut list = ingest::document_list_with(view, params, Some(&wanted))?;
+    for document in &mut list.documents {
+        document.parse_status = states
+            .get(&document.document_id)
+            .map(|value| (*value).to_string());
     }
     Ok(list)
 }
@@ -1067,8 +1084,15 @@ pub(super) fn project_stats(
 ) -> Result<ProjectStats, CommandError> {
     use clairmap_contracts::parse_cmd::codes::doc_parse;
     let (_runtime, session) = read_session(engine, params.project.as_deref())?;
-    let totals = ingest::document_totals(&session).map_err(ingest_error)?;
-    let states = super::parse::all_parse_states(engine, &session)?;
+    let (totals, states) = session
+        .db
+        .read(|view| {
+            Ok((
+                ingest::document_totals(view)?,
+                parse::all_document_parse_states(view)?,
+            ))
+        })
+        .map_err(|error| ingest_error(error.into()))?;
     let documents = totals.files + totals.notes;
     let count = |state: &str| states.values().filter(|value| **value == state).count() as u64;
     let mut parse: Vec<StateCount> = [

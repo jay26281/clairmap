@@ -3987,6 +3987,7 @@ mod tests {
             location: None,
             hints: None,
             extraction: None,
+            notes: None,
         };
         let shown = render::text("doc.show", &serde_json::to_value(&detail).expect("序列化"));
         assert_no_raw_control(&shown, "doc.show");
@@ -4754,6 +4755,7 @@ mod tests {
                 location: None,
                 hints: None,
                 extraction: None,
+                notes: None,
             };
             render::text("doc.show", &serde_json::to_value(&detail).expect("序列化"))
         };

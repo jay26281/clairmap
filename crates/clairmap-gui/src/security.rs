@@ -406,6 +406,38 @@ mod tests {
         );
     }
 
+    // REQ: LLM-007
+    #[test]
+    fn llm_007_gui_qa_stream_is_bound_to_the_calling_main_window_only() {
+        // ADR-0050 第 2 节：问答流走 `run_command` 这次调用专属的 Tauri 通道，只回送给发起调用的主窗口；
+        // 不借全局事件广播明文（`emit` 只用于只有计数的进度事件，且只发给主窗口），通道标识先按普通值校验。
+        let app = read("src/app.rs");
+        assert!(
+            app.contains("bridge::valid_stream_id(&id)"),
+            "通道标识要先按普通值校验"
+        );
+        assert!(
+            app.contains("window.label() == MAIN_WINDOW && webview.label() == MAIN_WINDOW"),
+            "通道只绑定到主窗口"
+        );
+        assert!(
+            app.contains(".channel_on::<_, Value>(webview)"),
+            "通道绑定到发起调用的 WebView"
+        );
+        assert!(app.contains("StreamPump::start"), "事件经有界队列转发");
+        for forbidden in [".emit(", ".emit_filter(", "emit_str("] {
+            assert!(!app.contains(forbidden), "不得用全局事件：{forbidden}");
+        }
+        assert_eq!(
+            app.matches(".emit_to(").count(),
+            1,
+            "只有进度事件发给主窗口"
+        );
+        // 前端：只有 lib/ipc.ts 建通道（别的文件连 @tauri-apps 都不许引，见 arc_007 的测试）。
+        let ipc = read("ui/src/lib/ipc.ts");
+        assert!(ipc.contains("new Channel<"), "lib/ipc.ts 建调用专属的通道");
+    }
+
     #[test]
     fn prs_006_gui_password_inputs_are_never_bound_to_frontend_state() {
         // 口令输入框（LLM-001、PRS-006）：不绑定到任何状态（`bind:value`），值在提交时读出、立刻清空，只经

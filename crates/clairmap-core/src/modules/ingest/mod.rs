@@ -89,7 +89,7 @@ use clairmap_contracts::ingest::{
     DocumentDetail, DocumentList, DocumentProvenance, ImportParams, ImportReport,
 };
 
-use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
+use crate::infra::db::{Migration, ModuleMigrations, Query, SqlError, TableClass, TableSpec};
 use crate::modules::project::{ProjectError, ProjectSession, ProjectState};
 
 /// 状态、原因码等字符串取值的常量（契约里这些字段是字符串，核心用这里的常量产生与比较，不手写字面量）。
@@ -424,14 +424,13 @@ pub(crate) fn document_list(
     report::document_list(session, params)
 }
 
-/// 同 [`document_list`]，另带调用方按别的模块的数据给的条件（`doc list --status` 的解析状态，ADR-0043 D136）：
-/// 先按它过滤，再分页。
-pub(crate) fn document_list_where(
-    session: &ProjectSession,
+/// 在调用方的读快照内列文档。若调用方给出筛选条件，先过滤再分页（ADR-0043 D136）。
+pub(crate) fn document_list_with(
+    view: &Query<'_>,
     params: &DocListParams,
-    keep: &dyn Fn(&str) -> bool,
+    keep: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<DocumentList, IngestError> {
-    report::document_list_with(session, params, Some(keep))
+    report::document_list_with(view, params, keep)
 }
 
 /// 项目统计里导入一侧的数（ADR-0043 D136）。
@@ -448,8 +447,8 @@ pub(crate) struct DocumentTotals {
 }
 
 /// 项目统计里导入一侧的数（只读）。
-pub(crate) fn document_totals(session: &ProjectSession) -> Result<DocumentTotals, IngestError> {
-    report::document_totals(session)
+pub(crate) fn document_totals(view: &Query<'_>) -> Result<DocumentTotals, SqlError> {
+    report::document_totals(view)
 }
 
 /// 一个文档的详情（只读）：摘要、对象信息与首次出处。

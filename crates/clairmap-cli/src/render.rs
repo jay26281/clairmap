@@ -1676,6 +1676,16 @@ fn doc_show(detail: &DocumentDetail, content_requested: bool) -> String {
         text.push_str("首次出处：\n");
         text.push_str(&provenance_lines(first, "  "));
     }
+    if let Some(notes) = &detail.notes {
+        for entry in notes {
+            text.push_str(&format!(
+                "笔记 {}，版本 {}（{}）\n",
+                safe_display(&entry.note_id),
+                safe_display(&entry.version_id),
+                note::version_state(entry.state),
+            ));
+        }
+    }
     // 所在位置（D61 第 7 点）：从容器里展开出来的子文件才有。
     if let Some(location) = &detail.location {
         text.push_str(&format!("所在位置：{}\n", location_text(location)));

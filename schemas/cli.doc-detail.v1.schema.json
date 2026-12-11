@@ -957,6 +957,29 @@
       ],
       "type": "object"
     },
+    "DocumentNote": {
+      "description": "`doc show` 中引用此文档的一个笔记版本。",
+      "properties": {
+        "note_id": {
+          "description": "完整笔记 UUID。",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/NoteVersionState",
+          "description": "此版本相对于所属笔记当前版本的状态。"
+        },
+        "version_id": {
+          "description": "完整版本 UUID。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "note_id",
+        "version_id",
+        "state"
+      ],
+      "type": "object"
+    },
     "DocumentSummary": {
       "description": "文档的摘要（`doc list`、`doc show`）。文档是内容级的：同一内容只有一个文档，每次导入是它的一条出处。",
       "properties": {
@@ -1905,6 +1928,14 @@
         }
       ]
     },
+    "NoteVersionState": {
+      "description": "版本相对于该笔记当前版本的状态。",
+      "enum": [
+        "current",
+        "superseded"
+      ],
+      "type": "string"
+    },
     "ObjectInfo": {
       "description": "文档的加密对象信息（本机事实，不同步）。",
       "properties": {
@@ -2529,6 +2560,17 @@
         }
       ],
       "description": "所在位置（ADR-0036 D61 第 7 点，切片 5 新增）：本文档是从容器里展开出来的子文件时才有；磁盘上导入的文件与随手记没有。"
+    },
+    "notes": {
+      "description": "仍可见、引用此文档的笔记版本，按笔记 ID、版本 ID 升序排列。没有时省略。",
+      "items": {
+        "$ref": "#/$defs/DocumentNote"
+      },
+      "minItems": 1,
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "object": {
       "anyOf": [

@@ -111,6 +111,21 @@ export interface QaTurn {
   queries: QaQuerySummary[];
 }
 
+/** 失败、超时、中断时 `qa.ask` 的回包：错误加这一轮的终态摘要（`cli.qa-terminal`），整轮从 `qa.show` 读。 */
+export interface QaTerminal {
+  project_id: string;
+  conversation_id: string;
+  turn_id: string;
+  status: QaTerminalStatus;
+  reason?: QaReason;
+  counts: QaCounts;
+}
+
+/** 回包是不是整轮（终态摘要没有题目与模型）。 */
+export function isTurn(data: QaTurn | QaTerminal | undefined): data is QaTurn {
+  return data !== undefined && "question" in data && "model" in data;
+}
+
 export interface QaShow {
   conversation: QaConversation;
   /** 核心按时间倒序给最近一页；界面按正序显示。 */

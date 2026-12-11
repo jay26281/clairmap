@@ -2,7 +2,7 @@
 // crates/clairmap-gui/src/security.rs 的测试核对这份清单里的每一项都在注册表里；
 // run 的参数类型是 CommandName，清单之外的名字过不了类型检查。
 
-import { runCommand, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
+import { runCommand, runCommandStreaming, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
 export const COMMANDS = [
   "project.list",
@@ -93,6 +93,11 @@ export type CommandName = (typeof COMMANDS)[number];
 
 export function run<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
   return runCommand<T>(name, params, token);
+}
+
+/** 带输出流执行（问答）：事件经这次调用专属的通道送来，只是预览。 */
+export function runStreaming<T, E>(name: CommandName, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
+  return runCommandStreaming<T, E>(name, params, onEvent, token);
 }
 
 /** 带口令执行：口令只经这里交给 Rust 一侧（lib/ipc.ts），调用方用完即丢，不存进任何状态。 */

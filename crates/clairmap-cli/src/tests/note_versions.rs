@@ -159,3 +159,114 @@ fn nte_003_sec_011_edit_reads_stdin_and_delete_requires_confirmation() {
     assert_eq!(confirmed.code, 0, "{}", confirmed.stderr);
     assert_eq!(data_of(&confirmed)["versions"], 2);
 }
+
+#[test]
+fn nte_003_doc_show_lists_shared_note_versions_and_omits_deleted_notes() {
+    let temp = TempDir::new("doc-show-notes");
+    let body = "笔记共有的内容";
+    let run = |command: &[&str]| {
+        let out = plain(&temp, command);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        out
+    };
+    let add = || {
+        let data = data_of(&run(&[
+            "clairmap",
+            "note",
+            "add",
+            "--text",
+            body,
+            "--no-parse",
+            "--json",
+        ]));
+        let added: NoteAddResult = serde_json::from_value(data).expect("添加契约");
+        let note = added.note_id.expect("笔记 ID");
+        let history = data_of(&run(&["clairmap", "note", "history", &note, "--json"]));
+        let version = history["versions"][0]["version_id"]
+            .as_str()
+            .expect("版本 ID");
+        (added.document_id, note, version.to_owned())
+    };
+
+    let (document, first, original) = add();
+    let show = || {
+        data_of(&run(&[
+            "clairmap", "doc", "show", &document, "--mask", "--json",
+        ]))
+    };
+    assert_eq!(
+        show()["notes"],
+        serde_json::json!([{ "note_id": first, "version_id": original, "state": "current" }]),
+    );
+    let shown = run(&["clairmap", "doc", "show", &document, "--mask"]);
+    assert!(
+        shown
+            .stdout
+            .contains(&format!("笔记 {first}，版本 {original}（当前）"))
+    );
+
+    let (shared, second, second_version) = add();
+    assert_eq!(shared, document);
+    assert_ne!(first, second);
+    let second_entry = serde_json::json!({
+        "note_id": second, "version_id": second_version, "state": "current"
+    });
+    let expect = |mut entries: Vec<Value>| {
+        entries.sort_by(|a, b| {
+            (a["note_id"].as_str(), a["version_id"].as_str())
+                .cmp(&(b["note_id"].as_str(), b["version_id"].as_str()))
+        });
+        assert_eq!(show()["notes"], Value::Array(entries));
+    };
+    expect(vec![
+        serde_json::json!({ "note_id": first, "version_id": original, "state": "current" }),
+        second_entry.clone(),
+    ]);
+
+    let edit = |base: &str, text: &str| {
+        data_of(&run(&[
+            "clairmap",
+            "note",
+            "edit",
+            &first,
+            "--base-version",
+            base,
+            "--text",
+            text,
+            "--no-parse",
+            "--json",
+        ]))
+    };
+    let edited = edit(&original, "编辑后的独立内容");
+    assert_ne!(edited["document_id"], document);
+    let historical = serde_json::json!({
+        "note_id": first, "version_id": original, "state": "superseded"
+    });
+    expect(vec![historical.clone(), second_entry.clone()]);
+    let returned = edit(edited["current_version_id"].as_str().unwrap(), body);
+    assert_eq!(returned["document_id"], document);
+    expect(vec![
+        historical,
+        second_entry.clone(),
+        serde_json::json!({
+            "note_id": first, "version_id": returned["current_version_id"], "state": "current"
+        }),
+    ]);
+
+    let delete = |note: &str| run(&["clairmap", "note", "delete", note, "--yes", "--json"]);
+    delete(&first);
+    expect(vec![second_entry]);
+
+    // 文件内容与笔记相同。删除最后一条笔记后，文件出处仍使这份文档可见。
+    let path = temp.0.join("shared.txt");
+    write_file(&path, body);
+    run(&[
+        "clairmap",
+        "import",
+        path.to_str().expect("路径"),
+        "--no-parse",
+        "--json",
+    ]);
+    delete(&second);
+    assert!(show().get("notes").is_none());
+}
