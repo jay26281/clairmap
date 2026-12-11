@@ -280,6 +280,12 @@ export function mockSource(options: MockOptions): QaSource {
               citation_id: ids[0]!,
               source_type: "source_location",
               object_id: sample.document_id,
+              // 与核心 #77 起相同：打开时给原文窗口（这里整段就是片段，区间是开头那几个字）。
+              window: {
+                excerpt: { text: sample.text, start: 0, end: sample.bytes, cut_before: false, cut_after: true },
+                ranges: [{ start: 0, end: Math.min(sample.bytes, 6) }],
+                range_truncated: false,
+              },
               location: {
                 type: "block",
                 project_id: project,

@@ -2,7 +2,8 @@
 
 import { describe, expect, it } from "vitest";
 
-import { answerText, applyEvent, canCopy, isTurn, shortName, shownGaps, toolName, citationNumbers, conditionsText, liveTurn, mergeTurns, type QaCounts, type QaStreamEvent, type QaTurn } from "./qa";
+import { zhCN as messages } from "./messages/zh-CN";
+import { QA_GAPS, answerText, applyEvent, canCopy, isTurn, shortName, shownGaps, toolName, citationNumbers, conditionsText, liveTurn, mergeTurns, type QaCounts, type QaStreamEvent, type QaTurn } from "./qa";
 
 const COUNTS: QaCounts = { model_attempts: 1, tool_attempts: 1, read_bytes: 10, admitted_bytes: 5, truncated: false, citation_count: 0 };
 const BASE = { project_id: "p1", conversation_id: "c1", turn_id: "t1" };
@@ -85,6 +86,12 @@ describe("引用与复制", () => {
     expect(isTurn(turn())).toBe(true);
     expect(isTurn({ project_id: "p1", conversation_id: "c1", turn_id: "t1", status: "failed", reason: "model_failed", counts: COUNTS })).toBe(false);
     expect(isTurn(undefined)).toBe(false);
+  });
+
+  it("每个范围缺口代码都有中文说明", () => {
+    for (const gap of QA_GAPS) {
+      expect(`qa.gap.${gap}` in messages, gap).toBe(true);
+    }
   });
 
   it("答“证据不足”时缺口里不再重复“证据不足”", () => {
