@@ -50,6 +50,8 @@ export interface DocTarget {
     generation: number;
     pieces: { block_id: string; span: { start: number; end: number } }[];
   };
+  /** 只知道块 ID 时（如关系的记录与两端）：滚到这一块并短暂标出。 */
+  block?: string;
   /** 模型候选的原文位置（G6）：块内的字符偏移与长度（按 Unicode 标量值计）；`step` 让再点同一条也重新定位。 */
   candidate?: { id: string; block_id: string; offset: number; length: number; step: number };
 }
@@ -82,6 +84,8 @@ export type Route =
       type?: string;
       /** 状态筛选；缺省为候选与已确认（核心的缺省）。 */
       state?: "candidate" | "confirmed" | "rejected";
+      /** 实体的置信度档位筛选（核心 `entity list --band`）；缺省为全部。 */
+      band?: "high" | "medium" | "low";
       /** 选中的实体或关系 ID。 */
       selected?: string;
     }

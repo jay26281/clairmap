@@ -570,7 +570,7 @@
     if (key === landed) {
       return;
     }
-    const wantedBlock = target.evidence?.pieces[0]?.block_id ?? target.candidate?.block_id;
+    const wantedBlock = target.evidence?.pieces[0]?.block_id ?? target.candidate?.block_id ?? target.block;
     if (wantedBlock !== undefined && !blockById.has(wantedBlock) && count < total) {
       // 证据只给块 ID：读到它为止（超过一次读取的上限也读下去）。
       if (!busy) {
@@ -610,6 +610,23 @@
       const entry = blockById.get(block_id);
       const span = entry ? charSpanToBytes(entry.block.text, offset, length) : null;
       await landEvidence({ mention: candidateId, generation: entry && span ? generation : -1, pieces: span ? [{ block_id, span }] : [] });
+      return;
+    }
+    if (target.block) {
+      // 关系的记录与两端：只有块 ID。块不在当前这一代里就说明原文已变，不拿别的块冒充。
+      const entry = blockById.get(target.block);
+      evidenceGone = !entry;
+      if (entry) {
+        const sheetOf = entry.block.locator.sheet ?? null;
+        if (view === "reading" && sheetOf !== null && sheetOf !== sheet) {
+          activeSheet = sheetOf;
+        }
+        await tick();
+        const element = root?.querySelector(`[data-block="${CSS.escape(entry.block.id)}"]`);
+        element?.scrollIntoView({ block: "center" });
+        element?.classList.add("block-flash");
+        setTimeout(() => element?.classList.remove("block-flash"), 2000);
+      }
       return;
     }
     const block = target.seq !== undefined && target.generation === generation ? blocks[target.seq] : undefined;
