@@ -5,8 +5,11 @@ import type { ExcerptParts } from "./search";
 import { excerptParts } from "./search";
 import type { DocTarget } from "./state.svelte";
 
-/** 证据在阅读器里的定位：主区间在前、附加区间按原顺序在后。原证据不可核对或没有位置时没有入口（返回 null）。 */
-export function evidenceTarget(item: GraphEvidence): DocTarget | null {
+/**
+ * 证据在阅读器里的定位：主区间在前、附加区间按原顺序在后。原证据不可核对或没有位置时没有入口（返回 null）。
+ * `step` 每次点击递增：同一条证据再点一次也重新定位、重新钉住（与引用一样，gui.md 第 13.23 节）。
+ */
+export function evidenceTarget(item: GraphEvidence, step?: number): DocTarget | null {
   if (item.unavailable || !item.block_id || !item.span) {
     return null;
   }
@@ -17,6 +20,7 @@ export function evidenceTarget(item: GraphEvidence): DocTarget | null {
       generation: item.evidence_generation,
       pieces: [{ block_id: item.block_id, span: item.span }, ...(item.parts ?? [])],
     },
+    ...(step !== undefined ? { step } : {}),
   };
 }
 
