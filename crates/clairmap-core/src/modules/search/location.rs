@@ -321,9 +321,20 @@ pub(crate) fn verified_block(
             field,
         ));
     }
+    let scope = Scope {
+        project: project_id,
+        document: document_id,
+        epoch,
+    };
     Ok(field_text(&block, *field)
         .filter(|text| range.is_none_or(|range| valid_range(text, range)))
-        .map(|text| window(location.clone(), text, *range)))
+        .map(|text| {
+            window(
+                scope.block(*generation, block_id, *field, *range, Some(&block)),
+                text,
+                *range,
+            )
+        }))
 }
 
 fn origin_text(origin: &ingest::SearchProvenance, field: LocationField) -> Option<&str> {

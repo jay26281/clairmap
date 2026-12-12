@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use clairmap_contracts::search::{LocatedTextHit, SearchProjectText, SearchProjectTextParams};
 
-use crate::infra::db::{Query, ReadBudget};
+use crate::infra::db::{Query, ReadBudget, ScanDeadline};
 use crate::infra::ids::HmacIds;
 use crate::modules::{ingest, parse, resolve::Position};
 
@@ -20,6 +20,14 @@ pub(crate) const MATCH_VERSION: &str = "document-v1";
 pub(crate) const SYNONYM_VERSION: &str = "synonyms-v1";
 const MAX_CANDIDATES: u32 = 192;
 const MAX_WINDOWS: usize = 96;
+
+pub(crate) enum ReadLimit<'a> {
+    Command(&'a ScanDeadline),
+    Tool {
+        deadline: Option<Instant>,
+        budget: &'a ReadBudget,
+    },
+}
 
 pub(crate) fn validate(params: &SearchProjectTextParams) -> Result<(), QueryError> {
     if !literal::valid_words(&params.query)
@@ -37,8 +45,7 @@ pub(crate) fn page(
     ids: &HmacIds,
     project: &str,
     params: &SearchProjectTextParams,
-    deadline: Instant,
-    read_budget: Option<&ReadBudget>,
+    limit: ReadLimit<'_>,
 ) -> Result<SearchProjectText, QueryError> {
     validate(params)?;
     let words = literal::Words::new(&params.query).ok_or(QueryError::Usage("关键词无效"))?;
@@ -85,51 +92,62 @@ pub(crate) fn page(
     let mut output = ResultPage::new(&request, index, no_ir);
     let mut documents = BTreeMap::<String, Vec<Witness>>::new();
     let mut missing = false;
-    let mut failure = None;
     let mut count = 0;
-    let search = query::visit_matching(
-        view,
-        &request,
-        &mut output,
-        &mut WorkBudget::new(deadline).with_row_limit(MAX_CANDIDATES),
-        &mut query::Unfiltered,
-        Some(&words),
-        |hit, block, _, groups| {
-            if count == MAX_WINDOWS {
-                return false;
-            }
-            match location::from_search_hit(view, &hit, block) {
-                Ok(Some(location)) => {
-                    if let Some(excerpt) = hit.excerpt {
-                        documents.entry(hit.document_id).or_default().push(Witness {
-                            hit: LocatedTextHit {
-                                kind: hit.kind,
-                                location,
-                                excerpt,
-                            },
-                            groups,
-                        });
-                        count += 1;
-                    }
-                }
-                Ok(None) => missing = true,
-                Err(error) => {
-                    failure = Some(error);
+    // 直接命令只给索引扫描计时。问答工具在外层安装自己的中断回调。
+    let (deadline, read_budget) = match limit {
+        ReadLimit::Command(_) => (WorkBudget::index_deadline(), None),
+        ReadLimit::Tool { deadline, budget } => (deadline, Some(budget)),
+    };
+    let mut work = WorkBudget::new(deadline).with_row_limit(MAX_CANDIDATES);
+    let mut scan = || {
+        let mut failure = None;
+        query::visit_matching(
+            view,
+            &request,
+            &mut output,
+            &mut work,
+            &mut query::Unfiltered,
+            Some(&words),
+            |hit, block, _, groups| {
+                if count == MAX_WINDOWS {
                     return false;
                 }
-            }
-            true
-        },
-    );
-    if read_budget.is_some_and(ReadBudget::exhausted) {
+                match location::from_search_hit(view, &hit, block) {
+                    Ok(Some(location)) => {
+                        if let Some(excerpt) = hit.excerpt {
+                            documents.entry(hit.document_id).or_default().push(Witness {
+                                hit: LocatedTextHit {
+                                    kind: hit.kind,
+                                    location,
+                                    excerpt,
+                                },
+                                groups,
+                            });
+                            count += 1;
+                        }
+                    }
+                    Ok(None) => missing = true,
+                    Err(error) => {
+                        failure = Some(error);
+                        return false;
+                    }
+                }
+                true
+            },
+        )?;
+        failure.map_or(Ok(()), Err)
+    };
+    let search = match (limit, deadline) {
+        (ReadLimit::Command(timing), Some(at)) => timing.run(at, scan),
+        _ => scan().map(|()| false),
+    };
+    let timed_out = if read_budget.is_some_and(ReadBudget::exhausted) {
         output.truncate();
+        false
     } else {
-        search?;
-        if let Some(error) = failure {
-            return Err(error.into());
-        }
-    }
-    if output.data.more == Some(true) {
+        search? || (read_budget.is_none() && output.data.truncated && work.timed_out())
+    };
+    if timed_out || output.data.more == Some(true) {
         output.truncate();
     }
     let (ranked, per_document_truncated) = ranking::flatten(documents, words.mask());
@@ -150,11 +168,13 @@ pub(crate) fn page(
             .ok()
             .filter(|n| *n > 0 && *n < ranked.len())
             .ok_or(QueryError::Usage("全文游标无效"))?,
+        // 本次未扫完时，候选集的指纹变化不能证明游标失效，也不能从旧位置续读。
+        _ if timed_out => ranked.len(),
         _ => return Err(QueryError::StaleCursor),
     };
     let take = params.limit.unwrap_or(20) as usize;
     let has_next = start + take < ranked.len();
-    let next_cursor = has_next
+    let next_cursor = (has_next && !timed_out)
         .then(|| {
             structured::encode(
                 ids,

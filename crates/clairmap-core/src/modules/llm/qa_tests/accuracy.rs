@@ -11,6 +11,7 @@ use crate::infra::jobs::{self, JobKind, TreeBudget};
 use crate::infra::sandbox::validate::{AcceptedBlock, AcceptedHead, block_id, locator_jcs};
 use crate::infra::sandbox::{AttemptOutcome, StagedBlocks, StagedIr};
 use crate::modules::{ingest::test_support::write_tx, parse, project::ProjectSession};
+use crate::test_support::ReadDeadline;
 
 use super::*;
 
@@ -365,11 +366,13 @@ fn llm_007_llm_010_qa_accuracy_first_four_acceptance_questions() {
         assert_eq!(state["state"], "ready");
         assert_eq!(state["pending"], 0);
     }
-    let other_result = command(
-        &engine,
-        "search.project-text",
-        json!({"project":other_project,"query":"生产环境运维手册"}),
-    );
+    let other_result = ReadDeadline::Unbounded.with(|| {
+        command(
+            &engine,
+            "search.project-text",
+            json!({"project":other_project,"query":"生产环境运维手册"}),
+        )
+    });
     assert_eq!(other_result["hits"][0]["location"]["document_id"], bank);
     let server = fixed_protocol(bank);
     add_config(
@@ -392,7 +395,7 @@ fn llm_007_llm_010_qa_accuracy_first_four_acceptance_questions() {
                 json!({"conversation_id":conversation,"question":question}),
             );
             assert_eq!(turn["status"], "completed");
-            assert_eq!(turn["model"]["template_version"], "qa-4");
+            assert_eq!(turn["model"]["template_version"], "qa-5");
             assert_eq!(turn["model"]["retrieval"]["synonym_version"], "synonyms-v1");
             assert_eq!(
                 turn["answer"]["kind"],
@@ -584,4 +587,146 @@ fn llm_007_qa_document_about_can_read_and_cite_body() {
     assert_eq!(turn["status"], "completed");
     assert_eq!(turn["counts"]["tool_attempts"], 1);
     assert!(opened(&engine, &turn, 0, 0, &doc).contains("从老机房"));
+}
+
+#[test]
+fn llm_007_qa_first_question_reports_planning_budget_without_history_gap() {
+    use crate::commands::qa_tools::Tools;
+    use crate::modules::llm::qa::Model;
+
+    let project = TestProject::new();
+    let server = FakeServer::start(|request, index| match index {
+        0 => tool_call(false),
+        1 => {
+            assert_eq!(request.body["stream"], true);
+            answer(false, citation(&request.body, false).as_deref())
+        }
+        _ => panic!("第二次规划应受上下文预算约束"),
+    });
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    let model = Model::load(&project.runtime.global, Some("qa-fixture")).unwrap();
+    let tools = Tools::new(&engine, &project.project_id).unwrap();
+    let schemas: Vec<_> = tools.advertised().map(|tool| json!(tool)).collect();
+    let model_size = model
+        .request(&[json!({"role":"user","content":""})], &schemas, false)
+        .to_string()
+        .len();
+    let params = model.snapshot().parameters;
+    let budget = ((params.context_tokens - params.max_output_tokens) as usize * 2).min(96 * 1024);
+    // 首次规划刚好能发送。加入工具报文后，预算只够进行不用工具的回答。
+    let question = "问".repeat((budget - model_size - 64) / 3);
+    let turn = command(
+        &engine,
+        "qa.ask",
+        json!({"conversation_id":conversation,"question":question}),
+    );
+    assert_eq!(turn["counts"]["tool_attempts"], 1);
+    assert_eq!(turn["answer"]["segments"].as_array().unwrap().len(), 1);
+    assert_eq!(turn["answer"]["gaps"], json!(["budget_exceeded"]));
+    assert_eq!(server.seen().len(), 2);
+}
+
+#[test]
+fn llm_007_qa_unfinished_turns_do_not_create_a_history_gap() {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let project = TestProject::new();
+    let server = model(false);
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    let stopped = project
+        .env
+        .engine()
+        .with_interrupt(Arc::new(AtomicBool::new(true)));
+    for _ in 0..9 {
+        let turn = command(
+            &stopped,
+            "qa.ask",
+            json!({"conversation_id":conversation,"question":QUESTION}),
+        );
+        assert_eq!(turn["status"], "cancelled");
+    }
+    assert!(server.seen().is_empty());
+    let turn = ask(&engine, &conversation, &mut Vec::new());
+    assert_eq!(turn["answer"]["gaps"], json!([]));
+    assert!(turn["answer"].get("label").is_none());
+}
+
+#[test]
+fn llm_007_qa_block_selection_reads_only_exact_live_utf8_range() {
+    const SELECTION: &str = "虚拟化平台";
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let doc = import_paragraphs(&engine, &project.session, &corpus().join(MIGRATION));
+    command(&engine, "search.index-run", json!({}));
+    let hits = ReadDeadline::Unbounded.with(|| {
+        command(
+            &engine,
+            "search.project-text",
+            json!({"query":SELECTION,"document":doc}),
+        )
+    });
+    let location = hits["hits"][0]["location"].clone();
+    let server = FakeServer::start(|request, index| {
+        let about = request.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|msg| {
+                let message: Value = serde_json::from_str(msg["content"].as_str()?).ok()?;
+                message["about"]["selection"]
+                    .is_object()
+                    .then(|| message["about"]["selection"].clone())
+            })
+            .expect("经核心复核的选区");
+        assert_eq!(about["untrusted"], true);
+        assert!(about["text"] == SELECTION);
+        assert!(about["citation_id"].is_string());
+        match index {
+            0 => no_calls(false),
+            1 => stream(&[
+                segment("选区提到虚拟化平台。", &[about]),
+                json!({"type":"end","kind":"answered"}),
+            ]),
+            _ => panic!("选区可直接引用"),
+        }
+    });
+    add_config(&engine, "qa-selection", &server.base_url(), json!({}));
+    let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
+    let submit = |location| {
+        engine.run_command(
+            "qa.ask",
+            json!({
+                "conversation_id":conversation,"question":"解释选中的文字",
+                "about":{"type":"source_location","location":location}
+            }),
+        )
+    };
+    let mut stale = location.clone();
+    stale["generation"] = json!(location["generation"].as_u64().unwrap() + 1);
+    let mut stale_epoch = location.clone();
+    stale_epoch["doc_epoch"]["hlc"]["wall_ms"] =
+        json!(location["doc_epoch"]["hlc"]["wall_ms"].as_u64().unwrap() + 1);
+    let mut partial = location.clone();
+    partial["range"]["start"] = json!(location["range"]["start"].as_u64().unwrap() + 1);
+    let mut foreign = location.clone();
+    foreign["project_id"] = json!("其他项目");
+    for selection in [stale, stale_epoch, partial, foreign] {
+        let Err(error) = submit(selection) else {
+            panic!("无效锚点应在开轮前拒绝");
+        };
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(error.message == "问答选区已变化或不可用，请重新选择");
+    }
+    let mut oversized = location.clone();
+    oversized["range"]["end"] = json!(location["range"]["start"].as_u64().unwrap() + 1025);
+    assert!(matches!(submit(oversized), Err(error) if error.code == ErrorCode::Usage));
+    assert!(server.seen().is_empty());
+    let reply = submit(location.clone()).unwrap();
+    assert!(reply.error.is_none());
+    assert_eq!(reply.data["counts"]["tool_attempts"], 0);
+    assert!(opened(&engine, &reply.data, 0, 0, &doc).contains(SELECTION));
+    assert_eq!(
+        reply.data["citations"][0]["location"]["range"],
+        location["range"]
+    );
 }

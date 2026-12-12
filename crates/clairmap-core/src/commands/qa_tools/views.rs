@@ -8,7 +8,7 @@ use clairmap_contracts::location::{
     DocLocate, DocLocateParams, EvidenceRevision, LocateState, LocationField, SourceLocation,
 };
 use clairmap_contracts::ontology::{EntityType, RelationType};
-use clairmap_contracts::qa_cmd::{QaAbout, QaGap, QaSourceKind};
+use clairmap_contracts::qa_cmd::{QaAbout, QaGap, QaSourceKind, SELECTION_MAX_BYTES};
 use clairmap_contracts::relation::{RelationListParams, RelationShowParams};
 use clairmap_contracts::search::{ByteRange, IndexState, SearchProjectTextParams};
 use clairmap_contracts::search_query::{SearchQueryGap, SearchQueryParams};
@@ -21,7 +21,10 @@ use search::{location, project_text, structured};
 
 use super::super::entity::{check_id, read_error, selected_types};
 use super::super::search::{fixed_error, structured_error};
-use super::{CommandError, Evidence, MentionProof, Page, Proof, ReadView, Snapshot, invalid_input};
+use super::{
+    CommandError, Evidence, MentionProof, Page, PreparedAbout, Proof, ReadView, Snapshot,
+    invalid_input,
+};
 use crate::infra::db::DbError;
 
 pub(in crate::commands) const PROJECT_TEXT: ReadView = ReadView {
@@ -104,8 +107,10 @@ fn text(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
         snap.ids,
         snap.project,
         &params,
-        snap.deadline,
-        snap.read_budget,
+        project_text::ReadLimit::Tool {
+            deadline: snap.deadline,
+            budget: snap.read_budget,
+        },
     )
     .map_err(structured_error)?;
     let mut rows = Vec::new();
@@ -117,11 +122,7 @@ fn text(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
         let value = if params.field == Some(LocationField::KeyValueKey) {
             match location::verified_block(snap.view, &hit.location, Some(LocationField::Text)) {
                 Ok(value) => value,
-                Err(_)
-                    if snap
-                        .read_budget
-                        .is_some_and(crate::infra::db::ReadBudget::exhausted) =>
-                {
+                Err(_) if snap.read_budget.exhausted() => {
                     truncated = true;
                     None
                 }
@@ -730,11 +731,15 @@ pub(super) fn verified_windows(
     .map_err(read_error)
 }
 
-pub(super) fn about(snap: &Snapshot<'_>, about: &QaAbout) -> Result<Option<Proof>, CommandError> {
-    match about {
+pub(super) fn about(
+    snap: &Snapshot<'_>,
+    about: &QaAbout,
+) -> Result<Option<PreparedAbout>, CommandError> {
+    let mut selected_text = None;
+    let proof = match about {
         QaAbout::Document { id } => {
             check_id(id, "doc_")?;
-            Ok(ingest::location_document(snap.view, id)
+            ingest::location_document(snap.view, id)
                 .map_err(|e| fixed_error(DbError::Sql(e)))?
                 .map(|epoch| Proof {
                     source_type: QaSourceKind::Document,
@@ -743,7 +748,7 @@ pub(super) fn about(snap: &Snapshot<'_>, about: &QaAbout) -> Result<Option<Proof
                     mention: None,
                     document_epoch: Some(epoch),
                     data_revision: None,
-                }))
+                })
         }
         QaAbout::Mention { id } => {
             check_id(id, "men_")?;
@@ -759,15 +764,15 @@ pub(super) fn about(snap: &Snapshot<'_>, about: &QaAbout) -> Result<Option<Proof
                 snap,
                 json!({"document":mention.mention.document_id,"mention":id,"limit":1}),
             )?;
-            Ok(page.rows.first().map(Evidence::proof))
+            page.rows.first().map(Evidence::proof)
         }
         QaAbout::Entity { id } => {
             let page = entity(snap, json!({"id":id,"limit":1}))?;
-            Ok(page.rows.first().map(Evidence::proof))
+            page.rows.first().map(Evidence::proof)
         }
         QaAbout::Relation { id } => {
             let page = relation(snap, json!({"id":id,"limit":1}))?;
-            Ok(page.rows.first().map(Evidence::proof))
+            page.rows.first().map(Evidence::proof)
         }
         QaAbout::SourceLocation { location } => {
             let Some(params) = DocLocateParams::from_location(location) else {
@@ -776,7 +781,7 @@ pub(super) fn about(snap: &Snapshot<'_>, about: &QaAbout) -> Result<Option<Proof
             if params.project.as_deref() != Some(snap.project) {
                 return Ok(None);
             }
-            let proof = Proof {
+            let mut proof = Proof {
                 source_type: QaSourceKind::SourceLocation,
                 object_id: params.document,
                 location: Some((**location).clone()),
@@ -784,7 +789,34 @@ pub(super) fn about(snap: &Snapshot<'_>, about: &QaAbout) -> Result<Option<Proof
                 document_epoch: None,
                 data_revision: None,
             };
-            Ok(still_available(snap, &proof)?.then_some(proof))
+            if let SourceLocation::Block {
+                range: Some(range), ..
+            } = location.as_ref()
+            {
+                if range.end - range.start > SELECTION_MAX_BYTES {
+                    return Err(CommandError::usage("问答选区最多 1024 个 UTF-8 字节"));
+                }
+                // 区间复核使用授权快照中的原字段。只向模型交付选区，窗口上下文不随之出机。
+                let Some(window) =
+                    location::verified_block(snap.view, location, None).map_err(read_error)?
+                else {
+                    return Ok(None);
+                };
+                let start = range.start - window.excerpt.start;
+                let end = range.end - window.excerpt.start;
+                let Some(text) = window.excerpt.text.get(start..end) else {
+                    return Ok(None);
+                };
+                selected_text = Some(text.to_owned());
+                proof.location = Some(window.location);
+                Some(proof)
+            } else {
+                still_available(snap, &proof)?.then_some(proof)
+            }
         }
-    }
+    };
+    Ok(proof.map(|proof| PreparedAbout {
+        proof,
+        selected_text,
+    }))
 }
