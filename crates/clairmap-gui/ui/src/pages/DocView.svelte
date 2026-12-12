@@ -34,15 +34,16 @@
   import { displayValue, nthIndex, occurrencesBefore, spanIndices } from "../lib/mention-marks";
   import { inFocus, mentions, setFocus } from "../lib/mentions.svelte";
   import { charSpanToBytes } from "../lib/llm";
-  import { app, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
+  import { app, available, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
   import { SELECTION_MAX_BYTES, selectionAnchor, selectionPreview } from "../lib/selection";
+  import { CHECK_INTERVAL_MS, docFingerprint } from "../lib/doc-change";
   import type { DocLocate } from "../lib/commands";
   import { pushNotice } from "../lib/state.svelte";
 
   // 资料页的详情区（gui.md 第 6.4、6.5 节）：`onClose` 给了时（窄窗口里详情盖住列表）显示“返回列表”。
   // `at` 给了时（从检索结果打开，G3）：读到那一块后打开查找条、填上检索词，跳到那一块里的匹配。
-  let { id, onClose, at }: { id: string; onClose?: () => void; at?: DocTarget } = $props();
+  let { id, onClose, at, onReload }: { id: string; onClose?: () => void; at?: DocTarget; onReload?: () => void } = $props();
 
   /** 第一批读多少块（尽快显示），之后每批多少块，一次最多读到多少块（再多要用户点“继续加载”）。 */
   const FIRST = 200;
@@ -152,6 +153,42 @@
   const HL_ALL = "cm-mention";
   const HL_FOCUS = "cm-mention-focus";
   const HL_CURRENT = "cm-mention-current";
+  /** 从证据或引用跳进来时钉住的原文：与选区、提及都不同的样式，几秒后变淡再消失，用户开始选文字时立即清掉。 */
+  const HL_PIN = "cm-evidence";
+  const HL_PIN_FADING = "cm-evidence-fading";
+  const PIN_SHOW_MS = 3000;
+  const PIN_FADE_MS = 1500;
+  let pinFading = $state(false);
+  let pinTimers: ReturnType<typeof setTimeout>[] = [];
+
+  function clearPinTimers(): void {
+    for (const timer of pinTimers) {
+      clearTimeout(timer);
+    }
+    pinTimers = [];
+  }
+
+  /** 钉住之后：先正常显示，再变淡，最后清掉。 */
+  function schedulePinFade(): void {
+    clearPinTimers();
+    pinFading = false;
+    pinTimers = [
+      setTimeout(() => (pinFading = true), PIN_SHOW_MS),
+      setTimeout(() => {
+        pinned = [];
+        pinFading = false;
+      }, PIN_SHOW_MS + PIN_FADE_MS),
+    ];
+  }
+
+  /** 用户开始选文字：钉住的高亮立即清掉，免得和选区混在一起。 */
+  function onSelectStart(): void {
+    if (pinned.length > 0) {
+      clearPinTimers();
+      pinned = [];
+      pinFading = false;
+    }
+  }
   /** 从实体、关系的证据打开时钉住的区间（G4），与提及叠加层的“当前一处”同样上色。 */
   let pinned = $state.raw<{ block_id: string; span: { start: number; end: number } }[]>([]);
   let pinnedRanges: Range[] = [];
@@ -266,16 +303,17 @@
       }
     }
     pinnedRanges = pins;
-    currentRanges.push(...pins);
     CSS.highlights.set(HL_ALL, new Highlight(...all));
     CSS.highlights.set(HL_FOCUS, new Highlight(...inFocusRanges));
     CSS.highlights.set(HL_CURRENT, new Highlight(...currentRanges));
+    CSS.highlights.set(HL_PIN, new Highlight(...(pinFading ? [] : pins)));
+    CSS.highlights.set(HL_PIN_FADING, new Highlight(...(pinFading ? pins : [])));
     painted = placed;
   }
 
   // 内容、视图、工作表、查找与提及任何一样变了都重画（等页面更新完再画）。
   $effect(() => {
-    void [shown, view, sheet, find, blocks, pinned, mentions.located, mentions.rows, mentions.focus, mentions.step, overlayOn, focusTarget];
+    void [shown, view, sheet, find, blocks, pinned, pinFading, mentions.located, mentions.rows, mentions.focus, mentions.step, overlayOn, focusTarget];
     void tick().then(paint);
   });
 
@@ -360,6 +398,72 @@
     error = outcome.ok ? null : (outcome.error ?? null);
     loading = false;
     void loadRest();
+    // 记下打开时的指纹，窗口重新获得焦点时拿来比（资料在别处被改过就提示重新载入）。
+    if (outcome.data) {
+      void fingerprintNow().then((fingerprint) => {
+        if (alive && typeof fingerprint === "string" && fingerprint !== "deleted") {
+          baseline = fingerprint;
+        }
+      });
+    }
+  }
+
+  // —— 资料在别处被改过（gui.md 第 13.22 节） ——
+  let baseline: string | null = null;
+  let changed = $state<"updated" | "deleted" | null>(null);
+  let lastCheck = 0;
+
+  /** 现在的指纹；资料已不存在时为 "deleted"，取不到时为 null。 */
+  async function fingerprintNow(): Promise<string | null> {
+    const shown = await call<DocDetail>("doc.show", withProject({ document: id }));
+    if (!shown.data) {
+      return shown.error?.code === "NOT_FOUND" ? "deleted" : null;
+    }
+    let epoch: { hlc: { wall_ms: number; counter: number }; client_id: string } | null = null;
+    const first = blocks[0];
+    if (first && available("doc.locate")) {
+      const located = await call<DocLocate>("doc.locate", withProject({ document: id, block: first.id, generation, field: "text" }));
+      epoch =
+        located.data?.state === "exact" && located.data.location?.type === "block"
+          ? (located.data.location.doc_epoch ?? null)
+          : { hlc: { wall_ms: -1, counter: -1 }, client_id: "gone" };
+    }
+    return docFingerprint(shown.data, epoch);
+  }
+
+  async function checkChanged(): Promise<void> {
+    const now = Date.now();
+    if (baseline === null || changed !== null || loading || now - lastCheck < CHECK_INTERVAL_MS) {
+      return;
+    }
+    lastCheck = now;
+    const fingerprint = await fingerprintNow();
+    if (!alive || fingerprint === null) {
+      return;
+    }
+    if (fingerprint === "deleted") {
+      changed = "deleted";
+    } else if (fingerprint !== baseline) {
+      changed = "updated";
+    }
+  }
+
+  function onVisibility(): void {
+    if (document.visibilityState === "visible") {
+      void checkChanged();
+    }
+  }
+
+  function reload(): void {
+    if (onReload) {
+      onReload();
+      return;
+    }
+    changed = null;
+    baseline = null;
+    blocks = [];
+    detail = null;
+    void loadFirst();
   }
 
   /** 后台接着读，直到读完或到上限。中途解析结果换了一代（重新解析过），就从头再读。 */
@@ -553,6 +657,9 @@
       CSS.highlights.delete(HL_ALL);
       CSS.highlights.delete(HL_FOCUS);
       CSS.highlights.delete(HL_CURRENT);
+      CSS.highlights.delete(HL_PIN);
+      CSS.highlights.delete(HL_PIN_FADING);
+      clearPinTimers();
     }
     if (findTimer !== null) {
       clearTimeout(findTimer);
@@ -666,6 +773,7 @@
       activeSheet = sheetOf;
     }
     pinned = evidence.pieces.filter((piece) => blockById.has(piece.block_id));
+    schedulePinFade();
     await tick();
     paint();
     const element = pinnedRanges[0]?.startContainer.parentElement;
@@ -795,7 +903,8 @@
   void loadFirst();
 </script>
 
-<svelte:window onkeydown={onWindowKey} />
+<svelte:window onkeydown={onWindowKey} onfocus={() => void checkChanged()} />
+<svelte:document onvisibilitychange={onVisibility} />
 
 <!-- 详情头（原型的 .dhead，44 px）：文件名与一排图标按钮；滚动时停在顶上 -->
 <div class="dhead">
@@ -862,6 +971,14 @@
   </div>
 {/if}
 <ErrorBox {error} />
+{#if changed === "updated"}
+  <div class="box notice doc-changed">
+    <span>{t("doc.changed")}</span>
+    <button type="button" class="sm" onclick={reload}>{t("doc.changed.reload")}</button>
+  </div>
+{:else if changed === "deleted"}
+  <div class="box warn">{t("doc.changed.deleted")}</div>
+{/if}
 {#if evidenceGone}
   <div class="box warn">{t("doc.evidence.gone")}</div>
 {/if}
@@ -881,7 +998,7 @@
 
 {#if detail}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="doc-page" bind:this={root} onclick={onContentClick} onmouseup={() => setTimeout(onSelectionEnd, 0)} onkeyup={() => setTimeout(onSelectionEnd, 0)}>
+  <div class="doc-page" bind:this={root} onclick={onContentClick} onselectstart={onSelectStart} onmouseup={() => setTimeout(onSelectionEnd, 0)} onkeyup={() => setTimeout(onSelectionEnd, 0)}>
   <div class="doc-meta">
     <span>{bytesText(detail.document.size)}</span>
     <span class="muted">·</span>

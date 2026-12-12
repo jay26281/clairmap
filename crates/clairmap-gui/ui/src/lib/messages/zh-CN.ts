@@ -196,6 +196,9 @@ export const zhCN = {
   "method.member": "容器成员",
   "method.stream": "数据流",
 
+  "doc.changed": "这份资料在别处更新过（重新导入、重新解析或追加了出处），正在看的是旧内容。",
+  "doc.changed.reload": "重新载入",
+  "doc.changed.deleted": "这份资料已在别处删除，正在看的是删除前的内容。",
   "doc.back": "返回",
   "doc.superseded": "不是最新一代的结果",
   "doc.id": "文档 ID",

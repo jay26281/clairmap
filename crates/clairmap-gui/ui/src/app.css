@@ -2192,6 +2192,18 @@ th.expanded .cell-text {
   color: var(--on-accent);
 }
 
+/* 从证据或引用跳进来时钉住的原文：暖色底加下划线，与选区（系统的蓝底）和提及（蓝色系）明显不同；几秒后变淡再消失 */
+::highlight(cm-evidence) {
+  background-color: color-mix(in srgb, var(--warn) 32%, transparent);
+  text-decoration: underline;
+  text-decoration-color: var(--warn);
+  text-decoration-thickness: 2px;
+}
+
+::highlight(cm-evidence-fading) {
+  background-color: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+
 .ent-group {
   margin-bottom: 8px;
 }
@@ -4322,4 +4334,11 @@ button.cand-main:not(:disabled):hover {
   position: fixed;
   z-index: 12;
   box-shadow: var(--shadow);
+}
+
+/* 资料在别处更新过：提示与“重新载入” */
+.doc-changed {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
