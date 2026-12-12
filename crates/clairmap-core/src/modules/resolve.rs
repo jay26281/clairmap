@@ -17,7 +17,7 @@ pub(super) use decision::{DecisionError, append_local};
 pub(crate) use intent::{EntityDecisionError, EntityIntent};
 pub(super) use manual::{load_replay, prepare, selection, with_manual_selections};
 pub(super) use publish::{
-    Assignment, DocProjectionInput, current_identities, project_document,
+    Assignment, DocProjectionInput, VerifiedAnchor, current_identities, project_document,
     projection_budget_exceeded, refresh_replay,
 };
 pub(crate) use read::entities_at_mention;

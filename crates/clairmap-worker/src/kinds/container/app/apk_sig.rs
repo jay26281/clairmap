@@ -33,6 +33,7 @@ pub(crate) struct BlockCertificate {
     pub(crate) scheme: &'static str,
     /// 证书 DER。
     pub(crate) der: Vec<u8>,
+    pub(crate) signer: bool,
 }
 
 /// 扫描 EOCD 之前的 APK 签名块，返回 v2 / v3 的证书与 v3.1 是否存在。找不到签名块返回空。
@@ -154,10 +155,10 @@ fn parse_block_value(value: &[u8], scheme: &'static str, v3: bool, out: &mut Blo
                 break;
             }
         }
-        let Some(_signatures) = signer.length_prefixed() else {
+        let Some(signatures) = signer.length_prefixed() else {
             break;
         };
-        let Some(_public_key) = signer.length_prefixed() else {
+        let Some(public_key) = signer.length_prefixed() else {
             break;
         };
         let Some(mut signed) = Reader::new(signed_data) else {
@@ -172,14 +173,19 @@ fn parse_block_value(value: &[u8], scheme: &'static str, v3: bool, out: &mut Blo
         let Some(mut certificates_reader) = Reader::new(certificates) else {
             continue;
         };
+        let mut leaf = true;
         while let Some(cert) = certificates_reader.length_prefixed() {
             out.certificates.push(BlockCertificate {
                 scheme,
                 der: cert.to_vec(),
+                signer: leaf
+                    && !signatures.is_empty()
+                    && super::cert::has_public_key(cert, public_key),
             });
+            leaf = false;
         }
         // 签名算法 ID（Signatures: 长度前缀的 [u32 算法 ID + 签名]）
-        if let Some(mut signatures) = Reader::new(_signatures) {
+        if let Some(mut signatures) = Reader::new(signatures) {
             while let Some(signature) = signatures.length_prefixed() {
                 if let Some(id) = read_u32(signature, 0)
                     && !out.algorithms.contains(&id)
@@ -193,6 +199,17 @@ fn parse_block_value(value: &[u8], scheme: &'static str, v3: bool, out: &mut Blo
 
 /// 读取 v1 签名文件（`META-INF/*.RSA|DSA|EC`）里的证书。由调用方给出文件内容与成员名。
 pub(crate) fn v1_certificates(data: &[u8]) -> Vec<Vec<u8>> {
+    super::der::signed_data(data).map_or_else(Vec::new, |signed| {
+        signed
+            .certificates
+            .into_iter()
+            .filter(|der| super::cert::fields(der).is_some())
+            .map(<[u8]>::to_vec)
+            .collect()
+    })
+}
+
+pub(crate) fn v1_signers(data: &[u8]) -> Vec<(&[u8], bool)> {
     super::cert::pkcs7_certificates(data)
 }
 
@@ -202,9 +219,10 @@ pub(crate) fn emit_certificate<Sink: IrSink>(
     sink: &mut Sink,
     acc: &mut Acc,
     scheme: &str,
-    der: &[u8],
+    certificate: (&[u8], bool),
     member: &str,
 ) -> Result<(), ConnError> {
+    let (der, signer) = certificate;
     let Some(fields) = super::cert::fields(der) else {
         acc.partial();
         return Ok(());
@@ -242,11 +260,12 @@ pub(crate) fn emit_certificate<Sink: IrSink>(
         fields.validity,
         member,
     )?;
+    let role = if signer { ".signer" } else { "" };
     emit_meta(
         emitter,
         sink,
         acc,
-        format!("{prefix}.sha256_fingerprint"),
+        format!("android.signature.{scheme}{role}.certificate.sha256_fingerprint"),
         fields.sha256,
         member,
     )
@@ -349,9 +368,12 @@ mod tests {
         out
     }
 
-    /// 构造一个 v2 签名块（一个签名者、一张证书）与一个空 ZIP 的 EOCD。
+    /// 构造一个 v2 签名块（一个签名者，两张同公钥证书）与空 ZIP 的 EOCD。
     fn v2_apk(cert: &[u8]) -> Vec<u8> {
-        let certificates = length_prefixed(cert);
+        use x509_parser::prelude::{FromDer, X509Certificate};
+        let (_, parsed) = X509Certificate::from_der(cert).expect("证书");
+        let mut certificates = length_prefixed(cert);
+        certificates.extend(length_prefixed(cert));
         let mut signed_data = Vec::new();
         signed_data.extend_from_slice(&0_u32.to_le_bytes()); // digests 为空
         signed_data.extend_from_slice(&length_prefixed(&certificates));
@@ -363,7 +385,7 @@ mod tests {
             let mut signer = Vec::new();
             signer.extend_from_slice(&length_prefixed(&signed_data));
             signer.extend_from_slice(&length_prefixed(&length_prefixed(&signature)));
-            signer.extend_from_slice(&length_prefixed(b"public key"));
+            signer.extend_from_slice(&length_prefixed(parsed.public_key().raw));
             signer
         };
         let signers = length_prefixed(&signer);
@@ -405,7 +427,9 @@ mod tests {
             1 << 20,
         );
         let found = signing_block_certificates(&mut source).expect("签名块");
-        assert_eq!(found.certificates.len(), 1);
+        assert_eq!(found.certificates.len(), 2);
+        assert!(found.certificates[0].signer);
+        assert!(!found.certificates[1].signer);
         assert_eq!(found.certificates[0].scheme, "v2");
         assert_eq!(found.certificates[0].der, cert);
         assert_eq!(found.algorithms, vec![0x0103]);
@@ -434,7 +458,7 @@ mod tests {
                 &mut sink,
                 &mut acc,
                 "v2",
-                &found.certificates[0].der,
+                (&found.certificates[0].der, found.certificates[0].signer),
                 "APK Signing Block",
             )
             .expect("certificate");
@@ -447,7 +471,7 @@ mod tests {
         )));
         assert!(blocks.iter().any(|block| matches!(
             &block.kind,
-            BlockKind::Metadata { name } if name.ends_with("sha256_fingerprint") && block.text.len() == 64
+            BlockKind::Metadata { name } if name == "android.signature.v2.signer.certificate.sha256_fingerprint" && block.text.len() == 64
         )));
     }
 

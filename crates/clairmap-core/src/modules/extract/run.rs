@@ -1417,6 +1417,7 @@ fn match_document(
     };
     let mut doc = backend.begin(
         document_id,
+        head.parser_id.as_deref(),
         Budget {
             deadline: Some(deadline),
             max_mentions: request.max_mentions,
@@ -2076,8 +2077,13 @@ mod tests {
         fn composition(&self) -> &RulesetComposition {
             self.strict.composition()
         }
-        fn begin(&self, doc: &str, budget: Budget) -> Box<dyn DocMatch + '_> {
-            self.strict.begin(doc, budget)
+        fn begin(
+            &self,
+            doc: &str,
+            parser_id: Option<&str>,
+            budget: Budget,
+        ) -> Box<dyn DocMatch + '_> {
+            self.strict.begin(doc, parser_id, budget)
         }
         fn begin_relaxed(&self, _: &str, budget: Budget) -> Option<Box<dyn RelaxedDocMatch + '_>> {
             assert_eq!(budget.max_mentions, RELAXED_LIMIT);

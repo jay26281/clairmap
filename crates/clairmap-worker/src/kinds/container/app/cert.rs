@@ -1,7 +1,10 @@
 //! 证书元数据的提取（ADR-0036 D70 第 3、4 点、D66 第 4 点）：签名证书的主题、颁发者、序列号、有效期与 SHA-256 指纹，
 //! 与 `clairmap.keys` 的写法一致（`x509_parser` 解析、指纹只算 SHA-256、十六进制小写）。只取元数据，**不验签**。
 
+use std::collections::BTreeMap;
+
 use sha2::{Digest, Sha256};
+use x509_parser::extensions::ParsedExtension;
 use x509_parser::prelude::{FromDer, X509Certificate};
 
 use crate::input::hex;
@@ -37,17 +40,74 @@ pub(crate) fn fields(der: &[u8]) -> Option<CertFields> {
     })
 }
 
-/// 从 PKCS#7 SignedData 里取出全部证书的 DER（apk v1 签名文件）。不是 PKCS#7 时返回空。
-pub(crate) fn pkcs7_certificates(der: &[u8]) -> Vec<Vec<u8>> {
+/// 从 APK v1 的 SignedData 读取证书，并标记可唯一回指的签署者。
+pub(crate) fn pkcs7_certificates(der: &[u8]) -> Vec<(&[u8], bool)> {
+    use super::der::SignerId;
+
     let Some(signed) = super::der::signed_data(der) else {
         return Vec::new();
     };
-    signed
-        .certificates
+    let mut counts = BTreeMap::new();
+    let mut certificates = Vec::new();
+    for bytes in signed.certificates {
+        let Ok(([], cert)) = X509Certificate::from_der(bytes) else {
+            continue;
+        };
+        let mut key_ids = cert
+            .extensions()
+            .iter()
+            .filter_map(|ext| match ext.parsed_extension() {
+                ParsedExtension::SubjectKeyIdentifier(id) => Some(id.0),
+                _ => None,
+            });
+        let serial_id = issuer_and_serial(bytes);
+        let key_id = key_ids
+            .next()
+            .filter(|_| key_ids.next().is_none())
+            .map(SignerId::SubjectKeyIdentifier);
+        let ids =
+            [serial_id, key_id].map(|id| id.and_then(|id| signed.signer_ids.get(&id).copied()));
+        for id in ids.iter().flatten() {
+            *counts.entry(*id).or_insert(0_usize) += 1;
+        }
+        certificates.push((bytes, ids));
+    }
+    certificates
         .into_iter()
-        .filter(|cert| fields(cert).is_some())
-        .map(<[u8]>::to_vec)
+        .map(|(bytes, ids)| {
+            let signer = ids
+                .into_iter()
+                .flatten()
+                .any(|id| counts.get(&id) == Some(&1));
+            (bytes, signer)
+        })
         .collect()
+}
+
+/// 证书已经过 X.509 结构校验。这里直接从 DER 借出颁发者和序列号。
+fn issuer_and_serial(der: &[u8]) -> Option<super::der::SignerId<'_>> {
+    use super::der::{Children, SignerId, read_tlv};
+    let (cert, _) = read_tlv(der)?;
+    let (tbs, _) = read_tlv(cert.content)?;
+    let mut fields = Children::new(tbs.content);
+    let first = fields.next()?;
+    let serial = if first.is_context(0) {
+        fields.next()?
+    } else {
+        first
+    };
+    let _algorithm = fields.next()?;
+    let issuer = fields.next()?;
+    Some(SignerId::IssuerAndSerial {
+        issuer: issuer.raw,
+        serial: serial.content,
+    })
+}
+
+/// v2/v3 的叶证书应与同一个 Signer 记录携带的公钥一致。
+pub(crate) fn has_public_key(der: &[u8], key: &[u8]) -> bool {
+    X509Certificate::from_der(der)
+        .is_ok_and(|(rest, cert)| rest.is_empty() && cert.public_key().raw == key)
 }
 
 #[cfg(test)]

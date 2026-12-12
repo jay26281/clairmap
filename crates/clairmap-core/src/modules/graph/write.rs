@@ -111,14 +111,14 @@ fn publish_document(
     let winners = arbitration
         .as_ref()
         .map_or(&[][..], |a| a.winners.as_slice());
-    // 只有结构化来源能提交经验证的产品锚点；目前抽取接口未产出该证据，不能以同段共现代替。
+    let anchor = derive::apk_anchor(&mentions, winners);
     let mut input = DocProjectionInput {
         document_id: doc,
         generation,
         ids,
         mentions: &mentions,
         winners,
-        anchors: &[],
+        anchors: anchor.as_slice(),
         replay: None,
     };
     let identities = resolve::current_identities(&input)?;
@@ -176,13 +176,14 @@ fn document_identities(
     if a.parse_generation != generation {
         return Err(EntityDecisionError::Conflict);
     }
+    let anchor = derive::apk_anchor(&mentions, &a.winners);
     Ok(resolve::current_identities(&DocProjectionInput {
         document_id: doc,
         generation,
         ids,
         mentions: &mentions,
         winners: &a.winners,
-        anchors: &[],
+        anchors: anchor.as_slice(),
         replay: None,
     })?)
 }

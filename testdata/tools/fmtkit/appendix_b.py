@@ -172,7 +172,7 @@ ITEMS: Tuple[Item, ...] = (
     _i("bz2", "压缩包", "bz2", ["bz2"], SUPPORTED, "archive.bz2_file"),
     _i("xz", "压缩包", "xz", ["xz"], SUPPORTED, "archive.xz_file"),
     # ---- 密钥与证书
-    _i("key_pem", "密钥与证书", "私钥 PEM", ["key_pem"], SUPPORTED, "pki.private_key",
+    _i("key_pem", "密钥与证书", "私钥 PEM / PKCS#8", ["key_pem", "p8"], SUPPORTED, "pki.private_key / m1_parse_formats.pkcs8",
        "RSA / EC；PKCS#1、SEC1、PKCS#8；可选口令加密（传统 DEK-Info 或 PKCS#8 PBES2）；已用 openssl 交叉验证"),
     _i("key_openssh", "密钥与证书", "私钥 OpenSSH", ["key_openssh"], SUPPORTED, "sshkeys.openssh_private_key",
        "ed25519 / rsa / ecdsa；可选口令（bcrypt_pbkdf + aes256-ctr）；云端没有 ssh-keygen，未交叉验证"),
@@ -288,7 +288,8 @@ for _c, _it, _e, _k in [
     ("tar", "tar", [".tar"], ("tar",)), ("gz", "gz/tgz", [".gz"], ("gzip", "tgz")),
     ("tgz", "gz/tgz", [".tgz", ".tar.gz"], ("tgz",)), ("bz2", "bz2", [".bz2", ".tar.bz2", ".tbz2"], ("bz2", "tbz2")),
     ("xz", "xz", [".xz", ".tar.xz", ".txz"], ("xz", "txz")),
-    ("key_pem", "key_pem", [".pem", ".key", ""], ("pem", "der")), ("key_openssh", "key_openssh", ["", ".key", ".pem"], ("pem",)),
+    ("key_pem", "key_pem", [".pem", ".key", ""], ("pem", "der")), ("p8", "key_pem", [".p8"], ("der",)),
+    ("key_openssh", "key_openssh", ["", ".key", ".pem"], ("pem",)),
     ("ppk", "ppk", [".ppk"], ("ppk",)), ("crt", "crt", [".crt"], ("pem", "der")), ("cer", "cer", [".cer"], ("pem", "der")),
     ("pem", "pem", [".pem"], ("pem",)), ("der", "der", [".der"], ("der",)),
     ("p12", "p12", [".p12"], ("pkcs12", "der")), ("pfx", "pfx", [".pfx"], ("pkcs12", "der")),

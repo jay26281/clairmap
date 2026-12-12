@@ -11,7 +11,7 @@
 //! - 标注不符与未标注的观察（编码、扩展名不符、声明为可解析格式却改派、解析失败）。
 //!
 //! 分派与核心一致（ADR-0036 D60 第 4 点）：扩展名在 [`CONTAINER_EXTENSIONS`] 里就起 `container` 种类；否则先起 `text`，
-//! 它以 `redirect` 改派到 zip、ole、7z、rar、tar、gzip、bzip2、xz、wxapkg 这些容器类魔数族时再起一次 `container`。
+//! 首次尝试以 `redirect` 给出受支持的魔数族时，按目标种类再起一次，包括 PDF 改派到 ZIP。
 //! 这样改名成 `.dat` 的压缩包也按核心的路径评测到。
 //!
 //! `--passwords <文件>` 给容器类与 PDF 任务带候选口令（每行一个，每个至多 256 字节；只是候选，内容不进任何输出）。
@@ -571,6 +571,11 @@ impl Tally {
         Some(self.success_rate()? >= 90.0 && self.non_failure_rate()? >= 99.0 && self.judged() >= 1)
     }
 
+    fn format_has_no_failures(&self) -> Option<bool> {
+        let judged = self.judged();
+        (judged > 0).then_some(self.success + self.partial == judged)
+    }
+
     fn encoding_cell(&self) -> String {
         if self.encoding_checked + self.encoding_undecided == 0 {
             return "—".to_string();
@@ -1074,7 +1079,7 @@ pub(crate) struct ParseRequest<'a> {
     pub(crate) no_ocr: bool,
 }
 
-/// 跑一个文件：按扩展名选起始种类；`text` 以 `redirect` 改派到容器类魔数族时，按核心的路径再起一次 `container`。
+/// 跑一个文件：按扩展名选起始种类，然后和核心一样至多跟进一次受支持的魔数改派。
 /// `no_ocr` 时图片直接跳过、PDF 不带 OCR 设置（扫描页没有文字）。
 pub(crate) fn parse_file(request: ParseRequest<'_>) -> Result<ParsedIr> {
     let start = Instant::now();
@@ -1098,25 +1103,31 @@ pub(crate) fn parse_file(request: ParseRequest<'_>) -> Result<ParsedIr> {
         ));
     }
     let first = runner.run(initial.clone(), hint.clone(), start)?;
-    if initial == WorkerKind::Text && first.status == DoneStatus::Redirect {
-        let next = if first.family.is_some_and(is_container_family) {
-            Some(WorkerKind::Container)
-        } else if first.family.is_some_and(is_image_family) {
-            Some(WorkerKind::Image)
-        } else if first.family == Some(MagicFamily::Pdf) {
-            Some(WorkerKind::Pdf)
-        } else {
-            None
-        };
-        if let Some(kind) = next {
-            if request.no_ocr && kind == WorkerKind::Image {
-                return Ok(ir_of(first));
-            }
-            let second = runner.run(kind, hint, start)?;
-            return Ok(ir_of(second));
-        }
+    if first.status == DoneStatus::Redirect
+        && let Some(kind) = redirect_kind(&initial, first.family, request.no_ocr)
+    {
+        let second = runner.run(kind, hint, start)?;
+        return Ok(ir_of(second));
     }
     Ok(ir_of(first))
+}
+
+fn redirect_kind(
+    initial: &WorkerKind,
+    family: Option<MagicFamily>,
+    no_ocr: bool,
+) -> Option<WorkerKind> {
+    let family = family?;
+    let target = if is_container_family(family) {
+        WorkerKind::Container
+    } else if is_image_family(family) && !no_ocr {
+        WorkerKind::Image
+    } else if family == MagicFamily::Pdf {
+        WorkerKind::Pdf
+    } else {
+        return None;
+    };
+    (&target != initial).then_some(target)
 }
 
 /// 一次运行的结局转成对外的解析结果。
@@ -2396,7 +2407,7 @@ impl Report {
 
         out.push_str("## 按格式\n\n");
         out.push_str(
-            "| 格式 | 文件数 | 成功 | partial | 需要口令 | archive_limit | failed | unsupported | 子文件 | 块数 | 完全成功率 | 不失败率 | 达标 | 编码符合/核对 | GBK 成员名 |\n",
+            "| 格式 | 文件数 | 成功 | partial | 需要口令 | archive_limit | failed | unsupported | 子文件 | 块数 | 完全成功率 | 不失败率 | 不失败率达 100% | 编码符合/核对 | GBK 成员名 |\n",
         );
         out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|\n");
         for (format, tally) in &by_format {
@@ -2414,7 +2425,7 @@ impl Report {
                 tally.blocks,
                 rate_cell(tally.success_rate()),
                 rate_cell(tally.non_failure_rate()),
-                target_cell(tally.reaches_target()),
+                target_cell(tally.format_has_no_failures()),
                 tally.encoding_cell(),
                 tally.gbk_cell()
             ));
@@ -2459,19 +2470,18 @@ impl Report {
             ));
         }
 
-        // 未达标的格式：按原因归类，列出前几类（成功之外都算，unsupported 不在分母里，单列）。
-        let mut below_target: Vec<(&str, &Tally)> = by_format
+        // 部分成功也保留原因，但不扣格式的不失败率。
+        let incomplete: Vec<&str> = by_format
             .iter()
-            .filter(|(_, tally)| tally.reaches_target() == Some(false))
-            .map(|(format, tally)| (*format, tally))
+            .filter(|(_, tally)| tally.judged() > tally.success)
+            .map(|(format, _)| *format)
             .collect();
-        below_target.sort_by(|a, b| a.0.cmp(b.0));
         out.push_str(&self.describe_ocr());
-        out.push_str("\n## 未达标格式的原因\n\n");
-        if below_target.is_empty() {
+        out.push_str("\n## 部分成功或失败的格式原因\n\n");
+        if incomplete.is_empty() {
             out.push_str("没有。\n");
         } else {
-            for (format, _) in below_target {
+            for format in incomplete {
                 let mut reasons: BTreeMap<String, u64> = BTreeMap::new();
                 let mut unsupported = 0_u64;
                 for case in &self.cases {
@@ -2728,6 +2738,42 @@ mod tests {
             .join("kinds.rs");
         std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("读 {} 失败：{error}", path.display()))
+    }
+
+    #[test]
+    fn prs_002_eval_follows_pdf_to_zip_and_skips_unsupported_redirects() {
+        for initial in [WorkerKind::Pdf, WorkerKind::Text, WorkerKind::Image] {
+            assert_eq!(
+                redirect_kind(&initial, Some(MagicFamily::Zip), false),
+                Some(WorkerKind::Container)
+            );
+        }
+        assert_eq!(
+            redirect_kind(&WorkerKind::Container, Some(MagicFamily::Zip), false),
+            None
+        );
+        assert_eq!(
+            redirect_kind(&WorkerKind::Pdf, Some(MagicFamily::Png), true),
+            None
+        );
+        assert_eq!(redirect_kind(&WorkerKind::Pdf, None, false), None);
+    }
+
+    #[test]
+    fn prs_003_format_non_failure_counts_partial_and_excludes_unsupported() {
+        let tally = Tally {
+            partial: 3,
+            unsupported: 1,
+            ..Tally::default()
+        };
+        assert_eq!(tally.format_has_no_failures(), Some(true));
+        assert_eq!(tally.reaches_target(), Some(false));
+        let tally = Tally {
+            password_required: 1,
+            ..tally
+        };
+        assert_eq!(tally.format_has_no_failures(), Some(false));
+        assert_eq!(Tally::default().format_has_no_failures(), None);
     }
 
     /// D59 的口径：`ocr_applied` 不扣分；没解出来、截断、加密、OCR 被跳过等都让结果算 partial，文档带不带

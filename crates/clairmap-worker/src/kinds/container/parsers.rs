@@ -23,7 +23,7 @@ pub(crate) const OFD_ID: &str = "clairmap.ofd";
 pub(crate) const OFD_VERSION: &str = "1";
 /// `clairmap.app`：apk、aab、xapk / apks、ipa、hap、wxapkg（D70）。
 pub(crate) const APP_ID: &str = "clairmap.app";
-pub(crate) const APP_VERSION: &str = "1";
+pub(crate) const APP_VERSION: &str = "2";
 /// `clairmap.identify`：只识别不解析——整体加密的 Office 文档（OLE 里的 `EncryptedPackage` 流，D66 第 9 点）。
 pub(crate) const IDENTIFY_ID: &str = "clairmap.identify";
 pub(crate) const IDENTIFY_VERSION: &str = "1";

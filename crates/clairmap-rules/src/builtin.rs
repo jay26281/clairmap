@@ -141,7 +141,11 @@ mod tests {
             assert!(pack.id.starts_with("clairmap."), "{}", pack.id);
             assert!(ids.insert(pack.id.clone()), "包 ID 重复：{}", pack.id);
             assert_eq!(pack.format_version, RULE_PACK_VERSION, "{file}");
-            assert_eq!(pack.version, "1.0.0", "{file}");
+            let version = match pack.id.as_str() {
+                "clairmap.mobile" => "1.1.0",
+                _ => "1.0.0",
+            };
+            assert_eq!(pack.version, version, "{file}");
             assert!(pack.signature.is_none(), "内置包不需要签名：{file}");
             // 加载入口（s8-a2 扩展）同样能解析它，且不超内置限额。
             let again = parse_pack(text, &LoadLimits::BUILTIN)

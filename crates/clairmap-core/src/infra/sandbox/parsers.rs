@@ -82,7 +82,7 @@ pub(crate) const PARSER_OFD_ID: &str = "clairmap.ofd";
 pub(crate) const PARSER_OFD_VERSION: &str = "1";
 /// `clairmap.app`：apk、aab、xapk / apks、ipa、hap、wxapkg（D70）。
 pub(crate) const PARSER_APP_ID: &str = "clairmap.app";
-pub(crate) const PARSER_APP_VERSION: &str = "1";
+pub(crate) const PARSER_APP_VERSION: &str = "2";
 
 // ---- container 种类：切片 7（ADR-0038 D81 第 3 点）----
 
