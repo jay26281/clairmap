@@ -466,6 +466,8 @@ def c12(c: Ctx):
     c.add("C12", art, [
         P("credential", ih.db_pw, "stringData.DB_PASSWORD"),
         P("credential", PF.PW_IH_REDIS, "stringData.REDIS_PASSWORD"),
+        P("app_id", obj["stringData"]["WECHATPAY_MCH_ID"], "stringData.WECHATPAY_MCH_ID",
+          normalized="wxpay_mch:" + obj["stringData"]["WECHATPAY_MCH_ID"]),
         P("access_key", mch, "stringData.WECHATPAY_API_V3_KEY"),
         P("access_key", obj["stringData"]["HIS_API_TOKEN"], "stringData.HIS_API_TOKEN"),
         P("connection_string", obj["stringData"]["DB_URL"], "stringData.DB_URL"),

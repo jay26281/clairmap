@@ -49,6 +49,7 @@ pub(crate) struct FedBlock {
     pub key: Option<String>,
     pub(super) field: Option<Field>,
     pub(super) config: Option<ConfigField>,
+    pub(super) apk_role: Option<(EntityType, &'static str)>,
     pub text: String,
     /// 源文本里的字节区间（判断两块是不是直接相接）。
     pub source_span: Option<Span>,
@@ -116,6 +117,37 @@ fn key_of(kind: &BlockKind) -> Option<String> {
     }
 }
 
+fn apk_role(block: &BlockInput<'_>) -> Option<(EntityType, &'static str)> {
+    use EntityType as E;
+    let BlockKind::Metadata { name } = block.kind else {
+        return None;
+    };
+    if block.origin != TextOrigin::Native {
+        return None;
+    }
+    let member = block.locator.member.as_deref()?;
+    match name.as_str() {
+        "android.package" if member == "AndroidManifest.xml" => Some((E::AppId, "apk_package")),
+        "android.application_label" if member == "AndroidManifest.xml" => {
+            Some((E::MobileApp, "apk_application"))
+        }
+        "android.signature.v1.signer.certificate.sha256_fingerprint"
+            if member
+                .get(..9)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("META-INF/")) =>
+        {
+            Some((E::Certificate, "apk_signer"))
+        }
+        "android.signature.v2.signer.certificate.sha256_fingerprint"
+        | "android.signature.v3.signer.certificate.sha256_fingerprint"
+            if member == "APK Signing Block" =>
+        {
+            Some((E::Certificate, "apk_signer"))
+        }
+        _ => None,
+    }
+}
+
 /// 一个文档的抽取会话。
 pub struct ExtractSession<'r> {
     pub(crate) rs: &'r Compiled,
@@ -151,6 +183,7 @@ pub struct ExtractSession<'r> {
     pub(crate) tag_hits: Vec<TagHit>,
     keep_tag_hits: bool,
     tables: Tables,
+    apk_metadata: bool,
 }
 
 impl<'r> ExtractSession<'r> {
@@ -192,6 +225,7 @@ impl<'r> ExtractSession<'r> {
             tag_hits: Vec::new(),
             keep_tag_hits,
             tables: Tables::default(),
+            apk_metadata: false,
         }
     }
 
@@ -216,6 +250,12 @@ impl<'r> ExtractSession<'r> {
                 self.block_ids.remove(&old);
             }
         }
+    }
+
+    /// 用解析头提供来源。只有应用包解析器产生的固定元数据能带 APK 角色。
+    pub fn with_parser_id(mut self, parser_id: Option<&str>) -> Self {
+        self.apk_metadata = parser_id == Some("clairmap.app");
+        self
     }
 
     /// 喂一块。
@@ -247,6 +287,7 @@ impl<'r> ExtractSession<'r> {
             key,
             field: None,
             config,
+            apk_role: self.apk_metadata.then(|| apk_role(block)).flatten(),
             text: block.text.to_string(),
             source_span: block.locator.source_span,
             source_line: block.locator.line_start,

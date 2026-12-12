@@ -591,15 +591,28 @@ where
         if truncated {
             acc.truncated();
         }
-        let certificates = apk_sig::v1_certificates(&bytes);
+        let certificates = apk_sig::v1_signers(&bytes);
         if certificates.is_empty() {
             acc.partial();
             continue;
         }
         found = true;
         apk_sig::emit_scheme_summary(emitter, sink, acc, "v1", certificates.len(), &[], &name)?;
-        for certificate in &certificates {
-            apk_sig::emit_certificate(emitter, sink, acc, "v1", certificate, &name)?;
+        let signed_entry = name.rsplit_once('.').map(|(stem, _)| format!("{stem}.SF"));
+        let has_signature_file = signed_entry.as_ref().is_some_and(|signed_entry| {
+            archive
+                .file_names_raw()
+                .any(|member| member.eq_ignore_ascii_case(signed_entry.as_bytes()))
+        });
+        for (der, signer) in certificates {
+            apk_sig::emit_certificate(
+                emitter,
+                sink,
+                acc,
+                "v1",
+                (der, signer && has_signature_file),
+                &name,
+            )?;
         }
     }
     if let Some(block) = block {
@@ -628,7 +641,7 @@ where
                     sink,
                     acc,
                     scheme,
-                    &certificate.der,
+                    (&certificate.der, certificate.signer),
                     "APK Signing Block",
                 )?;
             }

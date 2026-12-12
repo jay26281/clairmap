@@ -1,6 +1,6 @@
 //! D152：用已胜出的证据与类型化归属推导有向断言，不把关系输入实体消解。
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use clairmap_contracts::extract_cmd::{
     ConfidenceBand, ConfidenceContribution, ConfidenceEvidence, ConfidenceSignal,
@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::infra::db::{SqlError, enum_text, hex_lower};
 use crate::modules::extract::GraphMention;
-use crate::modules::resolve::{Assignment, full_id};
+use crate::modules::resolve::{Assignment, VerifiedAnchor, full_id};
 
 /// 持久化在同一份已核验的文档发布事务内执行，不暴露存储模块。
 pub(super) fn publish(
@@ -473,12 +473,55 @@ fn record_role(m: &GraphMention) -> Option<(&str, &str)> {
     m.record_role()
 }
 
+/// APK 自有包名提供身份，签名标记只证明这一组来自 APK 签名解析。
+pub(super) fn apk_anchor<'a>(
+    mentions: &'a [GraphMention],
+    winners: &[String],
+) -> Option<VerifiedAnchor<'a>> {
+    let winners: BTreeSet<_> = winners.iter().map(String::as_str).collect();
+    let roles = mentions.iter().filter_map(|m| {
+        if m.example || !eligible(m) || !winners.contains(m.id.as_str()) {
+            return None;
+        }
+        let (group, role) = record_role(m)?;
+        Some((m, group, role))
+    });
+    let unique = |role, kind| {
+        let mut matches = roles
+            .clone()
+            .filter(|(m, _, name)| *name == role && m.entity_type == kind);
+        let (m, group, _) = matches.next()?;
+        matches.next().is_none().then_some((m, group))
+    };
+    let (app, group) = unique("apk_application", EntityType::MobileApp)?;
+    let (package, package_group) = unique("apk_package", EntityType::AppId)?;
+    if group != package_group
+        || !normalized(package).is_some_and(|key| key.starts_with("android:"))
+        || !roles.clone().any(|(m, key, role)| {
+            key == group && role == "apk_signer" && m.entity_type == EntityType::Certificate
+        })
+    {
+        return None;
+    }
+    Some(VerifiedAnchor {
+        product_mention: &app.id,
+        app_id_mention: &package.id,
+    })
+}
+
 #[derive(Default)]
 struct Record<'a> {
     target: Option<Unique<Endpoint<'a>>>,
     account: Option<Unique<Endpoint<'a>>>,
     credential: Option<Unique<Endpoint<'a>>>,
     port: Option<Unique<Endpoint<'a>>>,
+    system: Option<Unique<Endpoint<'a>>>,
+    listener: Option<Unique<Endpoint<'a>>>,
+    upstream: Option<Unique<Endpoint<'a>>>,
+    merchant: Option<Unique<Endpoint<'a>>>,
+    apk_package: Option<Unique<Endpoint<'a>>>,
+    apk_application: Option<Unique<Endpoint<'a>>>,
+    apk_signers: BTreeMap<&'a str, Endpoint<'a>>,
 }
 
 impl<'a> Record<'a> {
@@ -495,6 +538,12 @@ impl<'a> Record<'a> {
                 &mut self.credential
             }
             ("port", E::Service) => &mut self.port,
+            ("system", E::BusinessSystem) => &mut self.system,
+            ("proxy_listener", E::Ip | E::Service | E::Domain | E::Url) => &mut self.listener,
+            ("proxy_upstream", E::Ip | E::Service | E::Domain | E::Url) => &mut self.upstream,
+            ("wxpay_merchant", E::AppId) => &mut self.merchant,
+            ("apk_package", E::AppId) => &mut self.apk_package,
+            ("apk_application", E::MobileApp) => &mut self.apk_application,
             _ => return None,
         })
     }
@@ -518,12 +567,17 @@ fn collect_records<'a>(direct: &Direct<'a>) -> Records<'a> {
     let mut records = Records::new();
     for &endpoint in direct.values() {
         let m = endpoint.mention;
-        if let Some((group, role)) = record_role(m)
-            && let Some(slot) = records
-                .entry((m.document_id.as_str(), group))
-                .or_default()
-                .slot(role, m.entity_type)
-        {
+        let Some((group, role)) = record_role(m) else {
+            continue;
+        };
+        let record = records.entry((m.document_id.as_str(), group)).or_default();
+        if role == "apk_signer" && m.entity_type == EntityType::Certificate && !m.example {
+            // 同一证书可能出现在 APK 的多种签名方案里。基础证书身份只取一份证据。
+            record
+                .apk_signers
+                .entry(&endpoint.assignment.basis_id)
+                .or_insert(endpoint);
+        } else if let Some(slot) = record.slot(role, m.entity_type) {
             put(slot, endpoint);
         }
     }
@@ -554,7 +608,45 @@ fn same_service_target(target: Endpoint<'_>, port: Endpoint<'_>) -> bool {
     normalized(target) == Some(host)
 }
 
-fn record_edges(records: &Records<'_>, out: &mut Deriver) -> Result<(), SqlError> {
+type UrlServices<'a> = BTreeMap<&'a str, Option<Unique<Endpoint<'a>>>>;
+
+/// URL 的显式端口沿已仲裁的 served_by 找到同字段的服务端点。
+fn url_services<'a>(
+    arbitration_edges: &[(RelationType, String, String)],
+    direct: &Direct<'a>,
+) -> UrlServices<'a> {
+    let mut services = UrlServices::new();
+    for (kind, from, to) in arbitration_edges {
+        if *kind == RelationType::ServedBy
+            && let Some((&url, &service)) = direct.get(from.as_str()).zip(direct.get(to.as_str()))
+            && url.mention.entity_type == EntityType::Url
+            && service.mention.entity_type == EntityType::Service
+            && url.mention.document_id == service.mention.document_id
+            && url.mention.block_id == service.mention.block_id
+        {
+            put(services.entry(&url.mention.id).or_default(), service);
+        }
+    }
+    services
+}
+
+fn proxy_endpoint<'a>(endpoint: Endpoint<'a>, services: &UrlServices<'a>) -> Option<Endpoint<'a>> {
+    match endpoint.mention.entity_type {
+        EntityType::Ip | EntityType::Service => Some(endpoint),
+        EntityType::Url => services
+            .get(endpoint.mention.id.as_str())
+            .copied()
+            .flatten()?
+            .get(),
+        _ => None,
+    }
+}
+
+fn record_edges(
+    records: &Records<'_>,
+    services: &UrlServices<'_>,
+    out: &mut Deriver,
+) -> Result<(), SqlError> {
     for (&(_, group), record) in records {
         let proof = Some((group, RelationRecordBasis::Structure));
         let target = Record::unique(record.target);
@@ -575,6 +667,56 @@ fn record_edges(records: &Records<'_>, out: &mut Deriver) -> Result<(), SqlError
             && same_service_target(target, port)
         {
             out.add_supported(RelationType::HasService, target, port, Vec::new(), proof)?;
+        }
+        if let Some(system) = Record::unique(record.system) {
+            if let Some((listener, upstream)) =
+                Record::unique(record.listener).zip(Record::unique(record.upstream))
+            {
+                out.add_supported(
+                    RelationType::HasEndpoint,
+                    system,
+                    listener,
+                    Vec::new(),
+                    proof,
+                )?;
+                if let Some((listener, upstream)) =
+                    proxy_endpoint(listener, services).zip(proxy_endpoint(upstream, services))
+                {
+                    out.add_supported(
+                        RelationType::MapsTo,
+                        listener,
+                        upstream,
+                        vec![AttributePair {
+                            name: "kind".into(),
+                            value: "reverse_proxy".into(),
+                        }],
+                        proof,
+                    )?;
+                }
+            }
+            if let Some(merchant) = Record::unique(record.merchant)
+                .filter(|m| normalized(m.mention).is_some_and(|key| key.starts_with("wxpay_mch:")))
+            {
+                out.add_supported(
+                    RelationType::IntegratesWith,
+                    system,
+                    merchant,
+                    Vec::new(),
+                    proof,
+                )?;
+            }
+        }
+        if let Some(package) = Record::unique(record.apk_package)
+            .filter(|m| normalized(m.mention).is_some_and(|key| key.starts_with("android:")))
+        {
+            let app = Record::unique(record.apk_application)
+                .filter(|app| {
+                    app.assignment.anchor_basis_id.as_deref() == Some(&package.assignment.basis_id)
+                })
+                .unwrap_or(package);
+            for &signer in record.apk_signers.values() {
+                out.add_supported(RelationType::SignedBy, app, signer, Vec::new(), proof)?;
+            }
         }
     }
     Ok(())
@@ -713,7 +855,11 @@ pub(super) fn derive(
         let Some(&mention) = winners.get(assignment.mention_id.as_str()) else {
             continue;
         };
-        if assignment.entity_type != mention.entity_type {
+        if assignment.entity_type != mention.entity_type
+            // 手工登记的旧身份保留，但 APK 关系归到自己包名所锚定的应用。
+            || (assignment.anchor_basis_id.is_none()
+                && record_role(mention).is_some_and(|(_, role)| role == "apk_application"))
+        {
             continue;
         }
         let e = Endpoint {
@@ -744,7 +890,11 @@ pub(super) fn derive(
     anchored(&winners, &direct, assignments, &mut out)?;
     compound_services(&direct, &mut out)?;
     let records = collect_records(&direct);
-    record_edges(&records, &mut out)?;
+    record_edges(
+        &records,
+        &url_services(arbitration_edges, &direct),
+        &mut out,
+    )?;
     sibling_edges(&direct, &records, &mut out)?;
     Ok(out.edges.into_values().flatten().collect())
 }
@@ -1044,7 +1194,7 @@ mod tests {
             edges: (0..MAX_EDGES).map(|n| (n.to_string(), None)).collect(),
         };
         assert!(
-            record_edges(&collect_records(&direct), &mut out)
+            record_edges(&collect_records(&direct), &UrlServices::new(), &mut out)
                 .is_err_and(|e| projection_budget_exceeded(&e))
         );
     }

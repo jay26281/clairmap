@@ -1,12 +1,12 @@
 {
   "no_ocr": true,
   "overall": {
-    "hits": 8364,
-    "matched": 14031,
-    "mentions": 102085,
-    "planted": 13774,
-    "precision": 13.744428662389186,
-    "recall": 60.72310149557136
+    "hits": 8370,
+    "matched": 14037,
+    "mentions": 102122,
+    "planted": 13775,
+    "precision": 13.745324220050527,
+    "recall": 60.76225045372051
   },
   "types": [
     {
@@ -26,6 +26,15 @@
       "precision": 47.49303621169916,
       "recall": 45.50819672131148,
       "type": "account"
+    },
+    {
+      "hits": 1,
+      "matched": 1,
+      "mentions": 1,
+      "planted": 1,
+      "precision": 100.0,
+      "recall": 100.0,
+      "type": "app_id"
     },
     {
       "hits": 164,
@@ -73,12 +82,12 @@
       "type": "connection_string"
     },
     {
-      "hits": 1478,
-      "matched": 1670,
-      "mentions": 1992,
+      "hits": 1479,
+      "matched": 1671,
+      "mentions": 1993,
       "planted": 2149,
-      "precision": 83.83534136546184,
-      "recall": 68.77617496510004,
+      "precision": 83.84345208228801,
+      "recall": 68.82270823638902,
       "type": "credential"
     },
     {
@@ -102,9 +111,9 @@
     {
       "hits": 92,
       "matched": 257,
-      "mentions": 8580,
+      "mentions": 8582,
       "planted": 110,
-      "precision": 2.9953379953379953,
+      "precision": 2.9946399440689815,
       "recall": 83.63636363636364,
       "type": "domain"
     },
@@ -156,9 +165,9 @@
     {
       "hits": 79,
       "matched": 163,
-      "mentions": 1308,
+      "mentions": 1309,
       "planted": 355,
-      "precision": 12.46177370030581,
+      "precision": 12.452253628724216,
       "recall": 22.253521126760564,
       "type": "organization"
     },
@@ -174,19 +183,19 @@
     {
       "hits": 712,
       "matched": 1031,
-      "mentions": 6745,
+      "mentions": 6747,
       "planted": 2300,
-      "precision": 15.285396590066716,
+      "precision": 15.280865569882911,
       "recall": 30.956521739130434,
       "type": "person"
     },
     {
-      "hits": 1569,
-      "matched": 2139,
-      "mentions": 22798,
+      "hits": 1573,
+      "matched": 2143,
+      "mentions": 22828,
       "planted": 2001,
-      "precision": 9.382401965084657,
-      "recall": 78.41079460269864,
+      "precision": 9.387594182582793,
+      "recall": 78.61069465267366,
       "type": "phone"
     },
     {

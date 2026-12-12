@@ -36,7 +36,12 @@ pub(crate) trait MatchBackend: Send + Sync {
     }
 
     /// 开一份文档的匹配会话。`budget` 是这份文档的时限与候选上限（D101 第 4 点）。
-    fn begin(&self, document_id: &str, budget: Budget) -> Box<dyn DocMatch + '_>;
+    fn begin(
+        &self,
+        document_id: &str,
+        parser_id: Option<&str>,
+        budget: Budget,
+    ) -> Box<dyn DocMatch + '_>;
 
     /// 开独立的放宽会话；没有启用放宽规则时不做第二遍扫描（D122）。
     fn begin_relaxed(
@@ -170,14 +175,22 @@ impl MatchBackend for RulesetBackend {
         self.ruleset.yara_rules()
     }
 
-    fn begin(&self, document_id: &str, budget: Budget) -> Box<dyn DocMatch + '_> {
+    fn begin(
+        &self,
+        document_id: &str,
+        parser_id: Option<&str>,
+        budget: Budget,
+    ) -> Box<dyn DocMatch + '_> {
         Box::new(RulesetDoc {
-            session: self.ruleset.begin(
-                DocInput {
-                    document_id: document_id.to_string(),
-                },
-                budget,
-            ),
+            session: self
+                .ruleset
+                .begin(
+                    DocInput {
+                        document_id: document_id.to_string(),
+                    },
+                    budget,
+                )
+                .with_parser_id(parser_id),
         })
     }
 
@@ -337,7 +350,12 @@ pub(crate) mod fake {
             &self.composition
         }
 
-        fn begin(&self, document_id: &str, budget: Budget) -> Box<dyn DocMatch + '_> {
+        fn begin(
+            &self,
+            document_id: &str,
+            _parser_id: Option<&str>,
+            budget: Budget,
+        ) -> Box<dyn DocMatch + '_> {
             Box::new(FakeDoc {
                 backend: self,
                 document_id: document_id.to_string(),

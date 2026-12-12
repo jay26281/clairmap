@@ -17,7 +17,7 @@
 format_version = 1
 id = "clairmap.mobile"
 name = "内置规则：移动应用、小程序、公众号与应用标识"
-version = "1.0.0"
+version = "1.1.0"
 description = "安卓包名、iOS bundle id、鸿蒙包名、微信 AppID 与原始 ID、企业微信 CorpID、支付宝 AppID 与 PID、QQ AppID、微信支付商户号、Apple Team ID、DCloud AppID、友盟 / 极光 / 高德 SDK key；应用、小程序、公众号的名称。"
 
 # ---------------------------------------------------------------------------
@@ -703,6 +703,43 @@ text = "商户号 1900001234（渠道不明）"
 
 [[rules.examples.negative]]
 text = "mch_id = 19000012345"
+
+[[rules]]
+id = "mob.appid-wxpay-mch-field"
+name = "微信支付配置的商户号"
+category = "mobile"
+severity = "info"
+produces = "app_id"
+confidence = 0.55
+
+[rules.matcher]
+type = "key_value"
+keys = ["wxpay_mch_id", "wxpay_mchid", "wechatpay_mch_id", "wechatpay_mchid"]
+value_pattern = '^(?P<value>[0-9]{8,10})$'
+
+[[rules.attributes]]
+name = "namespace"
+value = "wxpay_mch"
+
+[[rules.attributes]]
+name = "id_kind"
+value = "merchant"
+
+[[rules.examples.positive]]
+text = "wxpay_mch_id=1600000000"
+expect = "1600000000"
+expect_normalized = "wxpay_mch:1600000000"
+
+[[rules.examples.positive]]
+text = "wechatpay_mchid=1600000001"
+expect = "1600000001"
+expect_normalized = "wxpay_mch:1600000001"
+
+[[rules.examples.negative]]
+text = "mch_id=1600000000"
+
+[[rules.examples.negative]]
+text = "wechatpay_mchid=1600000"
 
 [[rules]]
 id = "mob.appid-dingtalk"

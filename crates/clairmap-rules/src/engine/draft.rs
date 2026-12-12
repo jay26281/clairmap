@@ -669,6 +669,29 @@ impl ExtractSession<'_> {
             push_attribute(&mut attributes, RECORD_GROUP, &field.group);
             push_attribute(&mut attributes, RECORD_ROLE, role);
         }
+        let proxy_url_service = block.config.as_ref().filter(|field| {
+            draft.entity_type == EntityType::Service
+                && draft.parent_id.is_some()
+                && matches!(
+                    field.role(EntityType::Service),
+                    Some("proxy_listener" | "proxy_upstream")
+                )
+                && attributes
+                    .iter()
+                    .any(|a| a.name == "nested_rel" && a.value == "served_by")
+        });
+        if let Some(field) = proxy_url_service {
+            push_attribute(&mut attributes, RECORD_GROUP, &field.group);
+            push_attribute(&mut attributes, RECORD_ROLE, "proxy_url_service");
+        }
+        let apk_role = block
+            .apk_role
+            .filter(|(kind, _)| whole_field && *kind == draft.entity_type);
+        if let Some((_, role)) = apk_role {
+            let group = super::matching::bind_group_id(&self.document_id, None, "android-apk");
+            push_attribute(&mut attributes, RECORD_GROUP, &group);
+            push_attribute(&mut attributes, RECORD_ROLE, role);
+        }
         for annotation in annotations {
             // 排除表是明示的数据：它给的标注覆盖规则给的同类属性（公共 DNS 的 scope = special 覆盖通用规则的 public）。
             attributes.retain(|attribute| attribute.name != annotation.name);
@@ -773,7 +796,8 @@ impl ExtractSession<'_> {
         hint.structure |= draft.parent_id.is_some()
             || draft.bind_group.is_some()
             || record.is_some()
-            || config_role.is_some();
+            || config_role.is_some()
+            || apk_role.is_some();
         if draft.entity_type == EntityType::WebPath && matches!(draft.scope, ScopeChoice::Unknown) {
             hint.unsupported |= !hint.structure && draft.parent_id.is_none();
         }
@@ -783,7 +807,7 @@ impl ExtractSession<'_> {
             confidence,
             rule,
             (bind_group.as_deref(), bind_role.as_deref()),
-            (hint, draft.parent_id.clone()),
+            (hint, draft.parent_id.clone(), proxy_url_service.is_some()),
             move |id, rule| CandidateMention {
                 id,
                 block_id,
@@ -831,18 +855,13 @@ impl ExtractSession<'_> {
         confidence: f32,
         rule: String,
         binding: (Option<&str>, Option<&str>),
-        evidence: (support::Hint, Option<String>),
+        evidence: (support::Hint, Option<String>, bool),
         build: impl FnOnce(String, String) -> CandidateMention,
     ) -> Option<usize> {
-        let (hint, parent) = evidence;
+        let (hint, parent, proxy_url_service) = evidence;
         match self.index.get(&key) {
             Some(&at) => {
                 self.stats.duplicates += 1;
-                let keep_new = match confidence.partial_cmp(&self.mentions[at].confidence) {
-                    Some(Ordering::Greater) => true,
-                    Some(Ordering::Equal) => rule < self.mentions[at].rule,
-                    _ => false,
-                };
                 let old = &self.mentions[at];
                 let binding_of = |name| {
                     old.attributes
@@ -850,10 +869,29 @@ impl ExtractSession<'_> {
                         .find(|a| a.name == name)
                         .map(|a| a.value.as_str())
                 };
+                let old_binding = (binding_of("bind_group"), binding_of("bind_role"));
+                let old_proxy_url =
+                    binding_of(super::structure::RECORD_ROLE) == Some("proxy_url_service");
+                // 同一字段里，普通主机端口命中可能与 URL 下的服务同区间。
+                // 只在可信反代字段中合并这两种解释，保留已知父链接。
+                let prefer_nested = match (old_proxy_url, proxy_url_service) {
+                    (true, false) if parent.is_none() && binding == (None, None) => Some(false),
+                    (false, true) if old.parent.is_none() && old_binding == (None, None) => {
+                        Some(true)
+                    }
+                    _ => None,
+                };
+                let keep_new = prefer_nested.unwrap_or_else(|| {
+                    match confidence.partial_cmp(&old.confidence) {
+                        Some(Ordering::Greater) => true,
+                        Some(Ordering::Equal) => rule < old.rule,
+                        _ => false,
+                    }
+                });
                 let ambiguous = support::read(&old.attributes)
                     .is_some_and(|old_hint| old_hint.ambiguous)
-                    || old.parent != parent
-                    || (binding_of("bind_group"), binding_of("bind_role")) != binding;
+                    || (prefer_nested.is_none()
+                        && (old.parent != parent || old_binding != binding));
                 if keep_new {
                     let id = self.mentions[at].id.clone();
                     let mention = build(id, rule);

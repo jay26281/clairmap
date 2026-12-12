@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use clairmap_contracts::ir::{BlockKind, FieldRecord, FieldStructure, TextOrigin};
+use clairmap_contracts::ir::{
+    BlockKind, FieldPathSegment, FieldRecord, FieldStructure, TextOrigin,
+};
 use clairmap_contracts::ontology::EntityType;
 
 use super::confidence::{Shape, Signals};
@@ -229,6 +231,43 @@ pub(super) struct ConfigField {
     pub group: String,
     keys: Vec<String>,
     label: Option<(Label, bool)>,
+    relation_role: Option<ConfigRelationRole>,
+}
+
+#[derive(Clone, Copy)]
+enum ConfigRelationRole {
+    Listener,
+    Upstream,
+    WxPayMerchant,
+}
+
+impl ConfigRelationRole {
+    fn of(field: &FieldStructure, label: &str) -> Option<Self> {
+        // 渠道来自真实路径分段或完整结构键。字面键中的点不能冒充父级。
+        let provider = field.path.iter().rev().nth(1);
+        let wxpay = matches!(provider,
+            Some(FieldPathSegment::Key { name } | FieldPathSegment::Element { name, .. })
+                if name.eq_ignore_ascii_case("wxpay") || name.eq_ignore_ascii_case("wechatpay"));
+        match label.to_ascii_lowercase().as_str() {
+            "listener" => Some(Self::Listener),
+            "proxy_pass" => Some(Self::Upstream),
+            "wxpay_mch_id" | "wxpay_mchid" | "wechatpay_mch_id" | "wechatpay_mchid" => {
+                Some(Self::WxPayMerchant)
+            }
+            "mch_id" | "mchid" if wxpay => Some(Self::WxPayMerchant),
+            _ => None,
+        }
+    }
+
+    fn role(self, kind: EntityType) -> Option<&'static str> {
+        use EntityType as E;
+        match (self, kind) {
+            (Self::Listener, E::Ip | E::Service | E::Domain | E::Url) => Some("proxy_listener"),
+            (Self::Upstream, E::Ip | E::Service | E::Domain | E::Url) => Some("proxy_upstream"),
+            (Self::WxPayMerchant, E::AppId) => Some("wxpay_merchant"),
+            _ => None,
+        }
+    }
 }
 
 impl ConfigField {
@@ -275,6 +314,10 @@ impl ConfigField {
         {
             push(&mut keys, alias);
         }
+        let relation_role = label.and_then(|label| ConfigRelationRole::of(field, label));
+        if matches!(relation_role, Some(ConfigRelationRole::WxPayMerchant)) {
+            push(&mut keys, "wxpay_mch_id");
+        }
         Self {
             record: field.record,
             group: bind_group_id(
@@ -284,6 +327,7 @@ impl ConfigField {
             ),
             keys,
             label: declared,
+            relation_role,
         }
     }
 
@@ -292,7 +336,9 @@ impl ConfigField {
     }
 
     pub fn role(&self, kind: EntityType) -> Option<&'static str> {
-        self.label?.0.role(kind)
+        self.relation_role
+            .and_then(|role| role.role(kind))
+            .or_else(|| self.label?.0.role(kind))
     }
 
     pub fn signals(&self, value: &str) -> Option<Signals> {

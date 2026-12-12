@@ -5,6 +5,8 @@
 //!
 //! 所有读取都按输入长度核对；畸形输入返回 `None`，不 panic。
 
+use std::collections::BTreeSet;
+
 /// 一个 DER TLV。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Tlv<'a> {
@@ -77,6 +79,7 @@ pub(crate) fn read_tlv(input: &[u8]) -> Option<(Tlv<'_>, &[u8])> {
 }
 
 /// 一个 DER 内容的子 TLV 迭代器。
+#[derive(Clone)]
 pub(crate) struct Children<'a> {
     rest: &'a [u8],
 }
@@ -140,6 +143,33 @@ pub(crate) fn oid_string(content: &[u8]) -> Option<String> {
     )
 }
 
+/// CMS SignerInfo 中可回指证书的身份。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SignerId<'a> {
+    IssuerAndSerial { issuer: &'a [u8], serial: &'a [u8] },
+    SubjectKeyIdentifier(&'a [u8]),
+}
+
+impl<'a> SignerId<'a> {
+    fn read(sid: Tlv<'a>) -> Option<Self> {
+        if sid.is_universal(0x30) {
+            let (issuer, rest) = read_tlv(sid.content)?;
+            let (serial, rest) = read_tlv(rest)?;
+            (issuer.is_universal(0x30)
+                && serial.is_universal(0x02)
+                && !serial.content.is_empty()
+                && rest.is_empty())
+            .then_some(Self::IssuerAndSerial {
+                issuer: issuer.raw,
+                serial: serial.content,
+            })
+        } else {
+            (sid.is_context(0) && !sid.constructed && !sid.content.is_empty())
+                .then_some(Self::SubjectKeyIdentifier(sid.content))
+        }
+    }
+}
+
 /// CMS SignedData 的要点（只读取结构，不验签）。
 pub(crate) struct SignedData<'a> {
     /// eContent 的字节（mobileprovision 里是 XML plist）。
@@ -148,6 +178,7 @@ pub(crate) struct SignedData<'a> {
     pub(crate) certificates: Vec<&'a [u8]>,
     /// `SignerInfo` 的个数。
     pub(crate) signer_count: usize,
+    pub(crate) signer_ids: BTreeSet<SignerId<'a>>,
     /// 摘要算法的 OID（点分）。
     pub(crate) digest_algorithms: Vec<String>,
 }
@@ -179,6 +210,7 @@ pub(crate) fn signed_data(der: &[u8]) -> Option<SignedData<'_>> {
     let mut content = None;
     let mut certificates = Vec::new();
     let mut signer_count = 0;
+    let mut signer_ids = BTreeSet::new();
     let mut digest_algorithms = Vec::new();
     let mut children = Children::new(signed_data.content);
     // version、digestAlgorithms、encapContentInfo，之后是可选的 [0] / [1]
@@ -231,8 +263,27 @@ pub(crate) fn signed_data(der: &[u8]) -> Option<SignedData<'_>> {
                 }
                 // SignerInfo: version INTEGER, sid, digestAlgorithm SEQUENCE
                 let mut parts = Children::new(signer.content);
-                let _version = parts.next();
-                let _sid = parts.next();
+                let version = parts.next();
+                let sid = parts.next();
+                // 签署身份只来自具有签名算法和签名值的完整 SignerInfo。
+                let mut signature = parts.clone();
+                let _digest = signature.next();
+                let algorithm = signature.next().and_then(|value| {
+                    if value.is_context(0) {
+                        signature.next()
+                    } else {
+                        Some(value)
+                    }
+                });
+                if version.is_some_and(|v| v.is_universal(0x02))
+                    && algorithm.is_some_and(|a| a.is_universal(0x30))
+                    && signature
+                        .next()
+                        .is_some_and(|value| value.is_universal(0x04) && !value.content.is_empty())
+                    && let Some(id) = sid.and_then(SignerId::read)
+                {
+                    signer_ids.insert(id);
+                }
                 if let Some(algorithm) = parts.next()
                     && algorithm.is_universal(0x30)
                     && let Some(first) = Children::new(algorithm.content).next()
@@ -248,6 +299,7 @@ pub(crate) fn signed_data(der: &[u8]) -> Option<SignedData<'_>> {
         content,
         certificates,
         signer_count,
+        signer_ids,
         digest_algorithms,
     })
 }

@@ -86,7 +86,11 @@ fn ext_005_builtin_packs_parse_by_contract() {
             .unwrap_or_else(|| panic!("{file} 的文件名应以 .rules.toml 结尾"));
         assert_eq!(pack.id, expected_id, "{file} 的包 ID 与文件名不一致");
         assert_eq!(pack.format_version, RULE_PACK_VERSION, "{file}");
-        assert_eq!(pack.version, "1.0.0", "{file}");
+        let version = match pack.id.as_str() {
+            "clairmap.mobile" => "1.1.0",
+            _ => "1.0.0",
+        };
+        assert_eq!(pack.version, version, "{file}");
         assert!(ids.insert(pack.id.clone()), "包 ID 重复：{}", pack.id);
 
         let mut rule_ids = BTreeSet::new();
