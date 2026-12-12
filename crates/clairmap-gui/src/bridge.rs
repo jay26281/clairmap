@@ -516,6 +516,25 @@ impl Drop for StreamPump {
     }
 }
 
+/// WebView 用户数据目录在应用本地数据目录下的子目录名：默认数据目录用 `webview`（与以前相同，已有的不迁移）；
+/// 用环境变量或参数指到别的数据目录时，用 `webview-` 加数据目录路径的 FNV-1a 散列（12 位十六进制，跨版本稳定、
+/// 不在目录名里露出路径），让不同数据目录的实例各用各的 WebView 进程与数据，互不挂到一起。
+pub(crate) fn webview_subdir(locations: Option<&clairmap_core::Locations>) -> String {
+    use clairmap_contracts::system::PathSource;
+    match locations {
+        Some(locations) if locations.data_dir.source != PathSource::Default => {
+            let text = locations.data_dir.path.to_string_lossy();
+            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            for byte in text.as_bytes() {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+            format!("webview-{:012x}", hash & 0xffff_ffff_ffff)
+        }
+        _ => "webview".to_string(),
+    }
+}
+
 /// 前端给的通道标识先按普通值校验（ADR-0050 第 2 节）：`__CHANNEL__:` 加十位以内的数字。
 pub(crate) fn valid_stream_id(text: &str) -> bool {
     text.strip_prefix("__CHANNEL__:").is_some_and(|id| {
@@ -1003,6 +1022,39 @@ mod tests {
         assert!(!seqs.is_empty());
         assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]), "{seqs:?}");
         assert!(delivered.iter().all(|event| event["type"] == "started"));
+    }
+
+    #[test]
+    fn plt_015_gui_webview_folder_follows_the_product_data_dir() {
+        use clairmap_contracts::system::PathSource;
+        use clairmap_core::paths::ResolvedDir;
+        let at = |path: &str, source: PathSource| clairmap_core::Locations {
+            key_dir: ResolvedDir {
+                path: std::path::PathBuf::from("k"),
+                source,
+            },
+            data_dir: ResolvedDir {
+                path: std::path::PathBuf::from(path),
+                source,
+            },
+        };
+        // 默认数据目录与以前相同，取不到位置时也一样。
+        assert_eq!(
+            super::webview_subdir(Some(&at("d1", PathSource::Default))),
+            "webview"
+        );
+        assert_eq!(super::webview_subdir(None), "webview");
+        // 指到别的数据目录：每个目录各自一份，同一目录每次相同，目录名里没有路径。
+        let one = super::webview_subdir(Some(&at("D:/cases/a", PathSource::Environment)));
+        let same = super::webview_subdir(Some(&at("D:/cases/a", PathSource::Argument)));
+        let other = super::webview_subdir(Some(&at("D:/cases/b", PathSource::Environment)));
+        assert_eq!(one, same);
+        assert_ne!(one, other);
+        assert!(
+            one.starts_with("webview-") && one.len() == "webview-".len() + 12,
+            "{one}"
+        );
+        assert!(!one.contains("cases"));
     }
 
     #[test]

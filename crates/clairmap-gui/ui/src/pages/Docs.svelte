@@ -60,6 +60,15 @@
   let inspectorError = $state<{ code: string; message: string; hint?: string } | null>(null);
   let reparseBusy = $state(false);
   let deleteBusy = $state(false);
+  /** 资料在别处被改过、用户点了“重新载入”：重建阅读器并重取提及、出处与列表。 */
+  let reloadTick = $state(0);
+  function reloadDoc(): void {
+    reloadTick += 1;
+    if (selected) {
+      void loadMentions(selected);
+    }
+    void load(offset);
+  }
   /** 检视器的标签页（原型的 .ihead）：本文的实体、出处。 */
   let inspTab = $state<"entities" | "provenance" | "llm" | "note">("entities");
   /** 选中的资料是哪条笔记：路由带着就用它，否则看 `doc show` 的 notes（取当前版本那一条）。 */
@@ -448,8 +457,8 @@
 
   <section class="detail-pane">
     {#if selected}
-      {#key selected}
-        <DocView id={selected} onClose={stacked ? closeDoc : undefined} at={route?.at} />
+      {#key `${selected}|${reloadTick}`}
+        <DocView id={selected} onClose={stacked ? closeDoc : undefined} at={route?.at} onReload={reloadDoc} />
       {/key}
     {:else}
       <div class="empty center">{t("docs.select")}</div>

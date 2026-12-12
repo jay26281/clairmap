@@ -308,6 +308,8 @@ async fn pick_paths(window: WebviewWindow, kind: String) -> Vec<String> {
 }
 
 /// WebView 的用户数据目录：`<本机应用数据>/clairmap.gui/webview`，上一级建成只有当前用户能访问的私有目录。
+/// 数据目录不是默认位置时（`CLAIRMAP_DATA_DIR` 或参数），按数据目录分开（[`bridge::webview_subdir`]），
+/// 不同数据目录的实例不会挂到同一个 WebView 浏览器进程上。
 /// 建不成私有目录（如所在卷不能限制访问）时照常使用：窗口是无痕模式，内容不落盘。
 fn webview_data_dir(app: &AppHandle) -> Option<PathBuf> {
     let base = app.path().app_local_data_dir().ok()?;
@@ -318,7 +320,8 @@ fn webview_data_dir(app: &AppHandle) -> Option<PathBuf> {
             eprintln!("界面的数据目录没能建成私有目录，照常继续（窗口是无痕模式，内容不落盘）。")
         }
     }
-    Some(base.join("webview"))
+    let locations = Engine::new().locations().ok();
+    Some(base.join(bridge::webview_subdir(locations.as_ref())))
 }
 
 /// 建主窗口。
