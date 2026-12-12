@@ -201,10 +201,19 @@ pub(crate) fn rule_task(
     doc: &str,
     generation: u32,
 ) -> Result<Option<String>, SqlError> {
+    verified_rule_task(view, doc, generation, None)
+}
+
+pub(crate) fn verified_rule_task(
+    view: &Query<'_>,
+    doc: &str,
+    generation: u32,
+    active: Option<(&str, super::RulesetOptions)>,
+) -> Result<Option<String>, SqlError> {
     let Some((task, fp)) = super::graph_read::complete_rule_input(view, doc, generation)? else {
         return Ok(None);
     };
-    Ok(super::rule_version::extraction_project_current(view, &fp)?.then_some(task))
+    Ok(super::rule_version::extraction_project_current(view, &fp, active)?.then_some(task))
 }
 
 pub(crate) fn request_refresh(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {

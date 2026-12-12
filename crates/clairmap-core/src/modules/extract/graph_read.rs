@@ -115,7 +115,7 @@ pub(crate) fn evidence_at_block(
 }
 
 /// 已成功且完整提交的规则输入。未完成的新任务或截断不能冒充完整输入。无效候选的拒绝不等于截断。
-pub(super) fn complete_rule_input(
+pub(crate) fn complete_rule_input(
     view: &Query<'_>,
     document: &str,
     generation: u32,
