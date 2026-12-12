@@ -33,6 +33,59 @@ pub fn read(attributes: &[AttributePair]) -> Option<Hint> {
     serde_json::from_str(&record.value).ok()
 }
 
+/// 只接受匹配器发出的唯一结构分组与角色。调用方还须核对来源和仲裁结果。
+pub fn record_role(attributes: &[AttributePair]) -> Option<(&str, &str)> {
+    let unique = |name: &str| {
+        let mut values = attributes.iter().filter(|a| a.name == name);
+        let value = values.next()?.value.as_str();
+        values.next().is_none().then_some(value)
+    };
+    let group = unique("_record_group").filter(|group| {
+        group.len() == 32
+            && group
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })?;
+    let role = unique("_record_role")?;
+    read(attributes).filter(|hint| hint.structure && !hint.unsupported && !hint.ambiguous)?;
+    Some((group, role))
+}
+
+/// 已按单格核对的模型列，与物理第 0 行的确定性表头共享记录编号。
+pub fn model_table_record(
+    attrs: &mut Vec<AttributePair>,
+    document: &str,
+    table: &str,
+    row: u32,
+    kind: EntityType,
+) {
+    let role = match kind {
+        EntityType::Host => "host",
+        EntityType::Account => "account",
+        EntityType::Credential => "credential",
+        _ => return,
+    };
+    let group =
+        super::matching::bind_group_id(document, Some(table), &format!("table:row:0:{row}"));
+    attrs.extend([
+        AttributePair {
+            name: "_record_group".into(),
+            value: group,
+        },
+        AttributePair {
+            name: "_record_role".into(),
+            value: role.into(),
+        },
+    ]);
+    write(
+        attrs,
+        Hint {
+            structure: true,
+            ..Hint::default()
+        },
+    );
+}
+
 pub(super) fn write(attributes: &mut Vec<AttributePair>, hint: Hint) {
     attributes.retain(|a| !is_internal(&a.name));
     if hint != Hint::default()

@@ -128,3 +128,7 @@ worker 输出受限（SBX-005、SBX-006）：块数 5,000,000（暂定，切片 
 | 图片（png、jpg / jpeg、bmp、gif、tif / tiff、webp，解析器 `clairmap.image`） | 元数据各为一个 `metadata`（`exif.datetime_original`、`exif.make`、`exif.gps_latitude` 等，PNG 文本块为 `png.text.<关键字>`）；每帧 / 每页一个 `image` 块（`width`、`height`、`ocr`、`ocr_profile`；gif 的帧与 tiff 的页带 `locator.page`），其下 OCR 的每一行一个 `text_line` 子块（`origin = ocr`、`confidence` 为行内字符概率的均值、`locator.bbox` 用 `px` 原图坐标，按阅读顺序），再是二维码的 `qr_code` 子块；GIF 中与之前某帧像素完全相同的帧记 `done`、没有子块（ADR-0037 D76） |
 | 只识别不解析（kdbx、没有口令时整体加密的 Office、老式 RC4 加密的 doc / ppt / xls、PGP） | 只有 `ir-head` 与 `metadata`（类型、版本、算法），标 `encrypted`；SQLite、mdb 仍走 `clairmap.strings`，`format.detected` 写识别结果（ADR-0036 D66 第 9 点） |
 | 未识别格式 | 提取的字符串为 `paragraph`（`origin = strings`，凑成至多 4 KiB 的块），标记 `unparsed_format`（`clairmap.strings`）。认得出、但这一版还没有对应解析器的二进制族（切片 7 起是 RTF、odt / odp 与分卷以外的其余容器细分；此前还有 PDF、各图片格式与 docx / pptx / doc / ppt）**不做字符串兜底**：任务记 `unsupported`，结果行只有族名与“扩展名不符”标志，没有块（ADR-0035 D51 第 5 点） |
+
+## 配置字段扩展
+
+配置值块可以携带可选的 `locator.structure`，分段键路径及记录锚点的含义见[第 2 段的配置字段与记录](structured-extraction.md#第-2-段的配置字段与记录)。结构证据独立于原定位，不进入第 5 节的块 ID 摘要。没有字段证据的旧代次继续使用旧键。解析库在现有加密块属性中保存结构证据。

@@ -24,6 +24,19 @@ pub(crate) fn soft_type(label: &str) -> Option<EntityType> {
     }
 }
 
+/// D173 扩展只用于表头，正文抽取的类型白名单保持独立。
+pub(crate) fn access_type(label: &str) -> Option<EntityType> {
+    match label {
+        "account" => Some(EntityType::Account),
+        "credential" => Some(EntityType::Credential),
+        _ => None,
+    }
+}
+
+pub(crate) fn candidate_type(label: &str) -> Option<EntityType> {
+    access_type(label).or_else(|| soft_type(label))
+}
+
 fn loose_name(value: &str) -> bool {
     (2..=80).contains(&value.chars().count())
         && value.chars().any(char::is_alphabetic)
@@ -87,6 +100,14 @@ pub(crate) fn column_value_fits(label: &str, raw: &str) -> bool {
         return false;
     }
     match label {
+        "account" => {
+            clairmap_rules::engine::confidence::model_shape_fits(EntityType::Account, value)
+        }
+        "credential" => {
+            (2..=128).contains(&value.chars().count())
+                && !value.chars().any(char::is_control)
+                && !value.contains(['\r', '\n'])
+        }
         "person" => loose_name(value) && person(value),
         "department" => {
             loose_name(value)
@@ -191,7 +212,7 @@ pub(super) fn on_rule_replace(
         .filter(|a| a.name != SCORE_ATTRIBUTE)
         .cloned()
         .collect();
-    let old = if eligible {
+    let old = if eligible && (kind == EntityType::Host || !has_fused_confidence(&attrs)) {
         prior.map(read_score).transpose()?.flatten()
     } else {
         None
@@ -199,6 +220,15 @@ pub(super) fn on_rule_replace(
     let score = if let Some(mut old) = old
         && let Some(confidence) = adjusted(base, &old.label, kind)
     {
+        let confidence = if kind == EntityType::Host && old.label == "host" {
+            f64::from(clairmap_rules::engine::confidence::column_corroboration(
+                base as f32,
+                true,
+                &mut attrs,
+            ))
+        } else {
+            confidence
+        };
         old.base = base;
         put_score(&mut attrs, old)?;
         confidence
@@ -208,14 +238,67 @@ pub(super) fn on_rule_replace(
     Ok((score, encode_attributes(&attrs)?))
 }
 
+pub(super) fn attach_host_support(
+    tx: &mut Tx<'_>,
+    rule: &str,
+    header: &str,
+) -> Result<(), SqlError> {
+    let Some(row) = store::mention_by_id(&tx.query_view(), rule)? else {
+        return Ok(());
+    };
+    let mut attrs: Vec<AttributePair> =
+        serde_json::from_str(&row.attributes).map_err(|_| SqlError::row_shape(0))?;
+    let base = score_in(&attrs).map_or(row.confidence, |current| current.base);
+    let confidence =
+        clairmap_rules::engine::confidence::column_corroboration(base as f32, true, &mut attrs);
+    put_score(
+        &mut attrs,
+        ColumnScore {
+            base,
+            header: header.into(),
+            label: "host".into(),
+        },
+    )?;
+    store::set_column_score(tx, rule, f64::from(confidence), &encode_attributes(&attrs)?)?;
+    Ok(())
+}
+
+pub(super) fn review_rule_score(
+    score: f64,
+    kind: EntityType,
+    verdict: Option<bool>,
+    attrs: &mut Vec<AttributePair>,
+) -> Result<f64, SqlError> {
+    use clairmap_rules::engine::confidence::{column_corroboration, strict_judgement};
+    let Some(mut column) = score_in(attrs) else {
+        return Ok(f64::from(strict_judgement(score as f32, verdict, attrs)));
+    };
+    column.base = f64::from(strict_judgement(column.base as f32, verdict, attrs));
+    let score = if kind == EntityType::Host && column.label == "host" {
+        f64::from(column_corroboration(column.base as f32, true, attrs))
+    } else {
+        adjusted(column.base, &column.label, kind).unwrap_or(column.base)
+    };
+    put_score(attrs, column)?;
+    Ok(score)
+}
+
 fn read_score(attrs: &str) -> Result<Option<ColumnScore>, SqlError> {
     let attrs: Vec<AttributePair> =
         serde_json::from_str(attrs).map_err(|_| SqlError::row_shape(0))?;
-    Ok(attrs
-        .into_iter()
+    Ok(score_in(&attrs))
+}
+
+fn score_in(attrs: &[AttributePair]) -> Option<ColumnScore> {
+    attrs
+        .iter()
         .find(|a| a.name == SCORE_ATTRIBUTE)
         .and_then(|a| serde_json::from_str::<ColumnScore>(&a.value).ok())
-        .filter(|score| (0.0..=1.0).contains(&score.base)))
+        .filter(|score| (0.0..=1.0).contains(&score.base))
+}
+
+fn has_fused_confidence(attrs: &[AttributePair]) -> bool {
+    clairmap_rules::engine::confidence::is_fused(attrs)
 }
 
 fn encode_attributes(attrs: &[AttributePair]) -> Result<String, SqlError> {
@@ -227,6 +310,7 @@ fn encode_attributes(attrs: &[AttributePair]) -> Result<String, SqlError> {
 fn put_score(attrs: &mut Vec<AttributePair>, score: ColumnScore) -> Result<(), SqlError> {
     let mut value = serde_json::to_value(score).map_err(|_| SqlError::row_shape(0))?;
     value.sort_all_objects();
+    attrs.retain(|attr| attr.name != SCORE_ATTRIBUTE);
     attrs.push(AttributePair {
         name: SCORE_ATTRIBUTE.into(),
         value: value.to_string(),
@@ -336,13 +420,18 @@ pub(super) fn update_scores(
         };
     let mut changed = 0;
     for row in rows {
-        let old = read_score(&row.attributes)?;
+        let mut attrs: Vec<AttributePair> =
+            serde_json::from_str(&row.attributes).map_err(|_| SqlError::row_shape(0))?;
+        let old = score_in(&attrs);
         if revoke.is_some_and(|header| old.as_ref().is_none_or(|old| old.header != header)) {
             continue;
         }
         let base = old.as_ref().map_or(row.confidence, |old| old.base);
         let kind: EntityType =
             parse_enum(&row.entity_type).ok_or_else(|| SqlError::row_shape(0))?;
+        if kind != EntityType::Host && has_fused_confidence(&attrs) {
+            continue;
+        }
         let update = cells.get(&row.block_id).and_then(|(header, label)| {
             (!row.deleted
                 && !row.example
@@ -363,15 +452,21 @@ pub(super) fn update_scores(
                 )
             })
         });
-        let (score, next) = update.map_or((base, None), |(score, next)| (score, Some(next)));
+        let (mut score, next) = update.map_or((base, None), |(score, next)| (score, Some(next)));
+        if kind == EntityType::Host && (next.is_some() || old.is_some()) {
+            score = f64::from(clairmap_rules::engine::confidence::column_corroboration(
+                base as f32,
+                next.is_some(),
+                &mut attrs,
+            ));
+        }
         if old == next && (score - row.confidence).abs() < f64::EPSILON {
             continue;
         }
-        let mut attrs: Vec<AttributePair> =
-            serde_json::from_str(&row.attributes).map_err(|_| SqlError::row_shape(0))?;
-        attrs.retain(|a| a.name != SCORE_ATTRIBUTE);
         if let Some(next) = next {
             put_score(&mut attrs, next)?;
+        } else {
+            attrs.retain(|a| a.name != SCORE_ATTRIBUTE);
         }
         changed += store::set_column_score(tx, &row.id, score, &encode_attributes(&attrs)?)?;
     }
@@ -388,6 +483,37 @@ mod tests {
         ModelPartition, SourceReplacement, replace_source_mentions, revoke_model_column,
     };
     use crate::modules::ingest::test_support::{TestProject, write_tx};
+
+    #[test]
+    fn ext_006_rule_replacement_discards_an_old_column_adjustment_for_fused_scores() {
+        let mut previous = Vec::new();
+        put_score(
+            &mut previous,
+            ColumnScore {
+                base: 0.5,
+                header: "blk_fixture".into(),
+                label: "person_name".into(),
+            },
+        )
+        .expect("旧列评分");
+        let prior = encode_attributes(&previous).expect("旧提及属性");
+        let evidence = AttributePair {
+            name: "_clairmap_confidence_v1".into(),
+            value: serde_json::json!({
+                "version": 1,
+                "prior": 0.5,
+                "band": "high",
+                "contributions": [{"signal": "value_shape", "delta": 1.5}],
+                "example_capped": false
+            })
+            .to_string(),
+        };
+        let (score, attrs) =
+            on_rule_replace(EntityType::Person, true, 0.82, &[evidence], Some(&prior))
+                .expect("重抽保留融合分数");
+        assert!((score - 0.82).abs() < f64::EPSILON);
+        assert!(read_score(&attrs).expect("读取属性").is_none());
+    }
 
     #[test]
     fn plg_004_llm_006_scores_follow_physical_columns_and_are_reversible() {

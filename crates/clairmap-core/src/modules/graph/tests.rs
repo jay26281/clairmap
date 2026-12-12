@@ -57,7 +57,25 @@ pub(crate) fn stage_paragraphs(
     truncated: bool,
     paragraphs: &[&str],
 ) {
-    let body = paragraphs.join("\n");
+    let blocks: Vec<_> = paragraphs
+        .iter()
+        .map(|text| (None, BlockKind::Paragraph, *text))
+        .collect();
+    stage_model_blocks(session, doc, generation, truncated, &blocks);
+}
+
+pub(crate) fn stage_model_blocks(
+    session: &crate::modules::project::ProjectSession,
+    doc: &str,
+    generation: u32,
+    truncated: bool,
+    blocks: &[(Option<u32>, BlockKind, &str)],
+) {
+    let body = blocks
+        .iter()
+        .map(|(_, _, text)| *text)
+        .collect::<Vec<_>>()
+        .join("\n");
     let sha = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(body.as_bytes()));
     let mut ir = StagedIr {
         head: AcceptedHead {
@@ -78,14 +96,14 @@ pub(crate) fn stage_paragraphs(
             Vec::new()
         },
         stats: DoneStats {
-            blocks: paragraphs.len() as u32,
+            blocks: blocks.len() as u32,
             ..Default::default()
         },
         blocks: StagedBlocks::Memory(
-            paragraphs
+            blocks
                 .iter()
                 .enumerate()
-                .map(|(index, text)| {
+                .map(|(index, (parent, kind, text))| {
                     let locator = Locator {
                         line_start: Some(index as u32 + 1),
                         line_end: Some(index as u32 + 1),
@@ -94,8 +112,8 @@ pub(crate) fn stage_paragraphs(
                     AcceptedBlock {
                         index: index as u32,
                         id: block_id(&sha, "clairmap.text@1", &locator_jcs(&locator), 0),
-                        parent: None,
-                        kind: BlockKind::Paragraph,
+                        parent: *parent,
+                        kind: kind.clone(),
                         text: (*text).into(),
                         locator,
                         hidden: None,
@@ -243,6 +261,23 @@ fn grf_001_entity_relation_read_verified_evidence_and_reject_cursor_reuse() {
             .run_command("entity.list", json!({"type":"ip", "cursor":cursor}))
             .is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::Usage)
     );
+    assert!(
+        engine
+            .run_command("entity.list", json!({"band":"low", "cursor":cursor}))
+            .is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::Usage)
+    );
+    let band = clairmap_contracts::extract_cmd::ConfidenceBand::of(first.items[0].confidence);
+    let filtered = ok(&engine, "entity.list", json!({"band":band, "limit":1}));
+    assert_eq!(filtered["items"][0]["id"], first.items[0].id);
+    if let Some(cursor) = filtered["next_cursor"].as_str() {
+        let next = ok(&engine, "entity.list", json!({"band":band,"cursor":cursor}));
+        assert_ne!(next["items"][0]["id"], filtered["items"][0]["id"]);
+        assert!(
+            engine
+                .run_command("entity.list", json!({"cursor":cursor}))
+                .is_err()
+        );
+    }
     let mut args = json!({"id":LEGACY});
     let mut segments = [0; 3];
     loop {

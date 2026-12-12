@@ -1,6 +1,6 @@
 //! D117：单行表头的物理位置、样例复核与用户确认后的项目模板。
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::ir::BlockKind;
@@ -11,7 +11,7 @@ use super::config::LlmError;
 use super::ground::{self, Grounded};
 use super::store::project as store;
 use super::template;
-use crate::infra::db::{AuditDetail, OpSpec, Query, SqlError};
+use crate::infra::db::{AuditDetail, OpSpec, Query, SqlError, hex_lower, meta_get, meta_set};
 use crate::infra::ids::is_uuid_v7;
 use crate::modules::extract;
 use crate::modules::parse::{self, TextBlock};
@@ -36,6 +36,7 @@ pub(super) struct Table {
     width: u32,
     samples: BTreeMap<(u32, u32), String>,
     pub(super) reused: Option<Vec<Grounded>>,
+    pub(super) reused_model: bool,
 }
 
 /// 表头仅取物理第 0 行。任何重叠坐标或非 1×1 块都使整张表不适用。
@@ -99,6 +100,7 @@ impl Table {
             width,
             samples,
             reused: None,
+            reused_model: false,
         })
     }
 
@@ -147,12 +149,55 @@ impl Table {
         if !template::COLUMN_TYPES.contains(&label) || label == "other" {
             return Err("uncertain_type");
         }
+        let novel = extract::column_access_type(label).is_some();
+        if novel && clairmap_rules::engine::known_header(&header.text) {
+            return Err("known_header");
+        }
         let mut samples = self.samples_of(header.column).peekable();
-        if samples.peek().is_none()
-            || !samples.all(|value| extract::column_value_fits(label, value))
-        {
+        let valid = if novel {
+            // 列内可能混有异形值。发布时另行核对每个单元格。
+            samples.any(|value| extract::column_value_fits(label, value))
+        } else {
+            samples.peek().is_some()
+                && samples.all(|value| extract::column_value_fits(label, value))
+        };
+        if !valid {
             return Err("sample_mismatch");
         }
+        Ok(())
+    }
+
+    pub(super) fn cache_key(&self, revision: &str, template: &str) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update(b"clairmap/header-map-cache/v1\0");
+        digest.update(self.fingerprint());
+        digest.update(revision.as_bytes());
+        digest.update([0]);
+        digest.update(template.as_bytes());
+        digest.finalize().into()
+    }
+
+    pub(super) fn cache(
+        &self,
+        tx: &mut crate::infra::db::Tx<'_>,
+        revision: &str,
+        template: &str,
+        labels: &HashMap<&str, &str>,
+    ) -> Result<(), SqlError> {
+        if self.reused.is_some() {
+            return Ok(());
+        }
+        let mapping: Mapping = self
+            .header
+            .iter()
+            .filter_map(|h| Some((h.column, labels.get(h.block_id.as_str())?.to_string())))
+            .collect();
+        let value = serde_json::to_string(&mapping).map_err(|_| SqlError::row_shape(0))?;
+        meta_set(
+            tx,
+            &auto_cache_key(&self.cache_key(revision, template)),
+            &value,
+        )?;
         Ok(())
     }
 
@@ -183,8 +228,22 @@ impl Table {
     }
 
     /// 命中同一物理表头；本地路径重新生成当前表头的候选，样例和列归属仍走同一校验。
-    pub(super) fn load_reuse(&mut self, view: &Query<'_>) -> Result<(), SqlError> {
-        let Some(mapping) = store::header_template(view, &self.fingerprint())? else {
+    pub(super) fn load_reuse(
+        &mut self,
+        view: &Query<'_>,
+        automatic: Option<&[u8]>,
+    ) -> Result<(), SqlError> {
+        let explicit = store::header_template(view, &self.fingerprint())?;
+        let mapping = if explicit.is_some() {
+            explicit
+        } else if let Some(key) = automatic {
+            self.reused_model = true;
+            meta_get(view, &auto_cache_key(key))?
+        } else {
+            None
+        };
+        let Some(mapping) = mapping else {
+            self.reused_model = false;
             return Ok(());
         };
         let mapping: Mapping =
@@ -205,6 +264,10 @@ impl Table {
         self.reused = Some(mapped);
         Ok(())
     }
+}
+
+fn auto_cache_key(key: &[u8]) -> String {
+    format!("llm:auto_header_cache_v1:{}", hex_lower(key))
 }
 
 struct ConfirmationMapping {

@@ -3,7 +3,10 @@
 //! 每种格式都把结果攒进 [`Collected`]，由入口在整份文档解析成功之后统一发射（见 `config.rs` 的“两阶段”）。
 
 use clairmap_contracts::common::Span;
-use clairmap_contracts::ir::{BlockKind, ExternalRefKind, Locator, QualityFlag, TextEncoding};
+use clairmap_contracts::ir::{
+    BlockKind, ExternalRefKind, FIELD_STRUCTURE_VERSION, FieldPathSegment, FieldRecord,
+    FieldRecordKind, FieldStructure, Locator, QualityFlag, TextEncoding,
+};
 use clairmap_contracts::worker::WireExternalRef;
 
 use super::super::blocks::BlockSpec;
@@ -170,6 +173,7 @@ pub(crate) struct Collected {
     pub(crate) blocks: Vec<Pending>,
     pub(crate) external_refs: Vec<WireExternalRef>,
     pub(crate) quality: Vec<QualityFlag>,
+    pub(crate) structure: bool,
     /// 被截断的文本数（入口并入发射器的计数）。
     pub(crate) truncated: u32,
     /// 上限：块数与文本总字节（来自 `task.limits`）。
@@ -184,6 +188,34 @@ pub(crate) struct Collected {
 }
 
 impl Collected {
+    /// 单一记录里的确定性兄弟键配对。标签只改变值块的结构证据。
+    pub(crate) fn pair(&mut self, label: usize, value: usize) {
+        if !self.structure {
+            return;
+        }
+        let Some(label) = self
+            .blocks
+            .get(label)
+            .and_then(|block| pair_label(&block.spec.text))
+        else {
+            return;
+        };
+        let Some(field) = self
+            .blocks
+            .get_mut(value)
+            .and_then(|block| block.spec.locator.structure.as_mut())
+        else {
+            return;
+        };
+        let bytes = label.len();
+        field.label = Some(label);
+        if field.bounded(MAX_KEY_BYTES) {
+            self.account(bytes);
+        } else {
+            field.label = None;
+        }
+    }
+
     /// 记一个键值；`[start, end)` 是值（或整个键值对）在源文件里的字节区间。
     pub(crate) fn key_value(
         &mut self,
@@ -267,30 +299,70 @@ impl Collected {
     }
 }
 
+pub(crate) fn pair_label(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty() && text.len() <= 256 && !text.contains(['\r', '\n', '\0']))
+        .then(|| text.to_owned())
+}
+
 /// 键路径：对象用 `.` 连接，数组下标 `[i]`，XML 属性 `@名字`，XML 同名兄弟元素带下标。
 ///
 /// 每一段单独保存，拼接时再决定要不要点：下标段直接接在前面。
 #[derive(Default, Clone)]
 pub(crate) struct KeyPath {
-    segments: Vec<String>,
+    segments: Vec<FieldPathSegment>,
+    record: Option<FieldRecord>,
 }
 
 impl KeyPath {
-    /// 由已有的段构造（TOML 的工作栈里路径随任务携带）。
     pub(crate) fn from_segments(segments: &[String]) -> Self {
-        Self {
-            segments: segments.to_vec(),
+        let mut path = Self::default();
+        for segment in segments {
+            path.push(segment);
         }
+        path
     }
 
     /// 加一段键名（点分隔）。
     pub(crate) fn push(&mut self, segment: &str) {
-        self.segments.push(segment.to_owned());
+        self.segments.push(FieldPathSegment::Key {
+            name: segment.to_owned(),
+        });
     }
 
     /// 加一段数组下标 `[i]`（直接接在前面，不加点）。
     pub(crate) fn push_index(&mut self, index: usize) {
-        self.segments.push(format!("[{index}]"));
+        self.segments.push(FieldPathSegment::Index {
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+        });
+    }
+
+    pub(crate) fn push_attribute(&mut self, name: &str) {
+        self.segments.push(FieldPathSegment::Attribute {
+            name: name.to_owned(),
+        });
+    }
+
+    pub(crate) fn push_element(&mut self, name: &str, index: usize) {
+        self.segments.push(FieldPathSegment::Element {
+            name: name.to_owned(),
+            occurrence: u32::try_from(index).unwrap_or(u32::MAX),
+        });
+    }
+
+    pub(crate) fn set_record(
+        &mut self,
+        kind: FieldRecordKind,
+        offset: usize,
+    ) -> Option<FieldRecord> {
+        self.record.replace(FieldRecord {
+            kind,
+            start: u32::try_from(offset).unwrap_or(u32::MAX),
+        })
+    }
+
+    pub(crate) fn restore_record(&mut self, record: Option<FieldRecord>) {
+        self.record = record;
     }
 
     pub(crate) fn pop(&mut self) {
@@ -307,17 +379,7 @@ impl KeyPath {
 
     /// 当前路径文本；超过 `max_total` 字节时返回 `None`（调用方改用 [`Self::to_text_truncated`] 并记一次截断）。
     pub(crate) fn to_text(&self, max_total: usize) -> Option<String> {
-        let mut out = String::new();
-        for (i, seg) in self.segments.iter().enumerate() {
-            if i > 0 && !seg.starts_with('[') {
-                out.push('.');
-            }
-            if out.len() + seg.len() > max_total {
-                return None;
-            }
-            out.push_str(seg);
-        }
-        Some(out)
+        (self.text_len() <= max_total).then(|| self.to_text_truncated(max_total))
     }
 
     /// 完整路径文本的字节数（各段加点）。
@@ -325,24 +387,65 @@ impl KeyPath {
         self.segments
             .iter()
             .enumerate()
-            .map(|(i, seg)| seg.len() + usize::from(i > 0 && !seg.starts_with('[')))
+            .map(|(i, segment)| legacy_segment_len(segment, i != 0))
             .sum()
     }
 
     /// 截断后的路径文本：整段整段地留，放不下的段不要（不劈开一段，避免把多字节字符切成半个）。
     pub(crate) fn to_text_truncated(&self, max_total: usize) -> String {
         let mut out = String::new();
-        for (i, seg) in self.segments.iter().enumerate() {
-            let dot = usize::from(i > 0 && !seg.starts_with('['));
-            if out.len() + dot + seg.len() > max_total {
+        for (i, segment) in self.segments.iter().enumerate() {
+            if out
+                .len()
+                .saturating_add(legacy_segment_len(segment, i != 0))
+                > max_total
+            {
                 break;
             }
-            if dot == 1 {
-                out.push('.');
+            match segment {
+                FieldPathSegment::Index { index } => {
+                    use std::fmt::Write;
+                    let _ = write!(out, "[{index}]");
+                }
+                FieldPathSegment::Key { name } => {
+                    if i != 0 && !name.starts_with('[') {
+                        out.push('.');
+                    }
+                    out.push_str(name);
+                }
+                FieldPathSegment::Attribute { name } => {
+                    if i != 0 {
+                        out.push('.');
+                    }
+                    out.push('@');
+                    out.push_str(name);
+                }
+                FieldPathSegment::Element { name, occurrence } => {
+                    use std::fmt::Write;
+                    if i != 0 {
+                        out.push('.');
+                    }
+                    let _ = write!(out, "{name}[{occurrence}]");
+                }
             }
-            out.push_str(seg);
         }
         out
+    }
+}
+
+fn legacy_segment_len(segment: &FieldPathSegment, after_first: bool) -> usize {
+    match segment {
+        FieldPathSegment::Key { name } => {
+            name.len() + usize::from(after_first && !name.starts_with('['))
+        }
+        FieldPathSegment::Attribute { name } => name.len() + 1 + usize::from(after_first),
+        FieldPathSegment::Element { name, occurrence } => {
+            name.len()
+                + usize::from(after_first)
+                + 3
+                + occurrence.checked_ilog10().unwrap_or(0) as usize
+        }
+        FieldPathSegment::Index { index } => 3 + index.checked_ilog10().unwrap_or(0) as usize,
     }
 }
 
@@ -354,6 +457,18 @@ pub(crate) fn emit_leaf(
     value: &str,
     start: usize,
     end: usize,
+) {
+    emit_labeled_leaf(out, lines, path, None, value, start..end);
+}
+
+/// 配对语法用标签覆盖末段。源定位与旧键路径仍来自值所在的块。
+pub(crate) fn emit_labeled_leaf(
+    out: &mut Collected,
+    lines: &LineIndex,
+    path: &KeyPath,
+    label: Option<String>,
+    value: &str,
+    range: std::ops::Range<usize>,
 ) {
     if out.full() {
         out.note_omitted(value.len());
@@ -370,7 +485,26 @@ pub(crate) fn emit_leaf(
             kept
         }
     };
-    out.key_value(&key, value, start, end, lines);
+    out.key_value(&key, value, range.start, range.end, lines);
+    if out.structure
+        && let Some(record) = path.record
+    {
+        let structure = FieldStructure {
+            version: FIELD_STRUCTURE_VERSION,
+            path: path.segments.clone(),
+            label,
+            record,
+        };
+        if structure.bounded(MAX_KEY_BYTES) && record.start as usize <= range.start {
+            out.account(path.text_len() + structure.label.as_ref().map_or(0, String::len));
+            out.blocks
+                .last_mut()
+                .expect("值块刚已加入")
+                .spec
+                .locator
+                .structure = Some(structure);
+        }
+    }
 }
 
 /// 行首缩进之后第一个非空白字节的位置（只按 ASCII 空白：空格与制表）。

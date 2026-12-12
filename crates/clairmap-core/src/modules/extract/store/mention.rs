@@ -18,6 +18,32 @@ use crate::infra::db::{Param, Query, Row, SqlError, Tx};
 /// 免得一条超长值让整个写事务因约束冲突回滚。
 pub(crate) const MENTION_RAW_MAX_BYTES: usize = 16 * 1024;
 
+/// 只看同项目的严格命中，按规范值索引查不同资料，并核对当前可读状态。
+pub(crate) fn independent_credential(
+    view: &Query<'_>,
+    doc: &str,
+    canonical: &str,
+) -> Result<bool, SqlError> {
+    let docs = view.query_all(
+        "SELECT DISTINCT document_id FROM ext_mention INDEXED BY ext_mention_value
+         WHERE entity_type='credential' AND normalized=?1 AND document_id<>?2 AND deleted=0
+           AND extractor_id='clairmap.rules' AND example=0 AND partial=0 AND unbound=0
+           AND confidence>=0.80 ORDER BY document_id LIMIT 8",
+        &[canonical.into(), doc.into()],
+        |row| row.get_text(0),
+    )?;
+    for other in docs {
+        if crate::modules::ingest::search_document(view, &other)?
+            && let Some(head) = crate::modules::parse::current_ir(view, &other)?
+            && super::super::graph_read::complete_rule_input(view, &other, head.generation)?
+                .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// 提及的列清单（读回时按这个顺序取）。
 const MENTION_COLUMNS: &str = "mention_id, document_id, block_id, span_start, span_end, parts, \
      entity_type, raw, normalized, canon_v, extractor_id, extractor_version, rule, pack_version, \
@@ -663,6 +689,35 @@ pub(crate) fn rule_hit_rows(view: &Query<'_>, doc: &str) -> Result<Vec<StoredMen
         &format!("SELECT {MENTION_COLUMNS} FROM ext_mention WHERE document_id = ?1 AND deleted = 0 AND extractor_id = ?2 AND rule IS NOT NULL AND example = 0 AND partial = 0 ORDER BY rule, block_id, span_start, mention_id LIMIT 20000"),
         &[Param::from(doc), Param::from(clairmap_rules::ENGINE_ID)], mention_from_row,
     )
+}
+
+pub(crate) fn duplicate_model_hosts(
+    view: &Query<'_>,
+    doc: &str,
+) -> Result<Vec<(String, String, String)>, SqlError> {
+    view.query_all(
+        "SELECT r.mention_id, m.mention_id, c.value ->> '$.value' \
+         FROM ext_mention m INDEXED BY ext_mention_doc \
+         JOIN ext_mention r INDEXED BY ext_mention_block ON r.block_id=m.block_id AND r.document_id=m.document_id \
+           AND r.span_start=m.span_start AND r.span_end=m.span_end AND r.raw=m.raw \
+         JOIN json_each(m.attributes) p JOIN json_each(m.attributes) c \
+         WHERE m.document_id=?1 AND m.extractor_id='clairmap.llm' AND m.entity_type='host' AND m.deleted=0 \
+           AND p.value ->> '$.name'='source_partition' AND p.value ->> '$.value'='header_map' \
+           AND c.value ->> '$.name'='model_column' AND m.parts IS NULL \
+           AND r.extractor_id='clairmap.rules' AND r.entity_type='host' AND r.deleted=0 \
+           AND r.parts IS NULL AND r.example=0 AND r.partial=0 AND r.unbound=0",
+        &[doc.into()],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_text(2)?)),
+    )
+}
+
+pub(crate) fn retire_duplicate_host(tx: &mut Tx<'_>, id: &str) -> Result<(), SqlError> {
+    let client = tx.client_id().to_owned();
+    tx.execute(
+        TOMBSTONE_MENTION,
+        &[id.into(), client.as_str().into(), tx.hlc_packed().into()],
+    )?;
+    Ok(())
 }
 
 /// 当前规则提及，或只取需要还原基础置信度的提及。

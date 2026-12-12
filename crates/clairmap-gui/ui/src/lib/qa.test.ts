@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import { zhCN as messages } from "./messages/zh-CN";
-import { QA_GAPS, answerText, applyEvent, canCopy, isTurn, shortName, shownGaps, toolName, citationNumbers, conditionsText, liveTurn, mergeTurns, type QaCounts, type QaStreamEvent, type QaTurn } from "./qa";
+import { QA_GAPS, answerText, applyEvent, canCopy, isTurn, shortName, answerLabel, toolName, citationNumbers, conditionsText, liveTurn, mergeTurns, type QaCounts, type QaStreamEvent, type QaTurn } from "./qa";
 
 const COUNTS: QaCounts = { model_attempts: 1, tool_attempts: 1, read_bytes: 10, admitted_bytes: 5, truncated: false, citation_count: 0 };
 const BASE = { project_id: "p1", conversation_id: "c1", turn_id: "t1" };
@@ -94,9 +94,18 @@ describe("引用与复制", () => {
     }
   });
 
-  it("答“证据不足”时缺口里不再重复“证据不足”", () => {
-    expect(shownGaps({ kind: "insufficient", gaps: ["index_incomplete", "insufficient_evidence"] })).toEqual(["index_incomplete"]);
-    expect(shownGaps({ kind: "limited", gaps: ["insufficient_evidence"] })).toEqual(["insufficient_evidence"]);
+  // REQ: LLM-007
+  it("结论标签只看核心给的 label：没有就不显示；有标签时写出原因，证据不足时原因里不重复“证据不足”", () => {
+    expect(answerLabel({ kind: "answered", gaps: [] })).toBeNull();
+    expect(answerLabel({ kind: "answered", gaps: ["index_incomplete"] })).toBeNull();
+    expect(answerLabel({ kind: "limited", label: "limited", gaps: ["results_truncated", "projection_incomplete"] })).toEqual({
+      label: "limited",
+      gaps: ["results_truncated", "projection_incomplete"],
+    });
+    expect(answerLabel({ kind: "insufficient", label: "insufficient", gaps: ["index_incomplete", "insufficient_evidence"] })).toEqual({
+      label: "insufficient",
+      gaps: ["index_incomplete"],
+    });
   });
 
   it("“关于”的名字合并空白、按字符截断", () => {
@@ -109,6 +118,8 @@ describe("引用与复制", () => {
   it("查询工具显示中文名，认不出的照原样", () => {
     expect(toolName("search_project-text")).toBe("检索项目资料");
     expect(toolName("entity.list")).toBe("列出实体");
+    expect(toolName("entity_list")).toBe("列出实体");
+    expect(toolName("doc_show")).toBe("读资料正文");
     expect(toolName("future_tool")).toBe("future_tool");
   });
 

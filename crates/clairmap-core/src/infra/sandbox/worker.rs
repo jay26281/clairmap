@@ -430,6 +430,7 @@ fn test_kind_spec(_name: &str) -> Option<KindSpec> {
 struct LaunchJob {
     shared: Arc<RunShared>,
     kind: WorkerKind,
+    structure: bool,
     reply: SyncSender<Result<Sandboxed, LaunchError>>,
 }
 
@@ -447,7 +448,7 @@ impl Launcher {
             .name("clairmap-sandbox-launcher".into())
             .spawn(move || {
                 for job in rx {
-                    let result = launch_now(&job.shared, &job.kind);
+                    let result = launch_now(&job.shared, &job.kind, job.structure);
                     // 调用方已不在（不会发生）：丢掉即强杀回收。
                     let _ = job.reply.send(result);
                 }
@@ -463,6 +464,7 @@ impl Launcher {
         &self,
         shared: &Arc<RunShared>,
         kind: &WorkerKind,
+        structure: bool,
     ) -> Result<Sandboxed, LaunchError> {
         let lost = || LaunchError::Spawn {
             step: "launcher_thread",
@@ -472,6 +474,7 @@ impl Launcher {
         let job = LaunchJob {
             shared: Arc::clone(shared),
             kind: kind.clone(),
+            structure,
             reply,
         };
         self.jobs
@@ -493,7 +496,11 @@ impl Drop for Launcher {
 }
 
 /// 在当前线程（启动线程）上启动。命令行只有固定参数：种类标识与协议版本（测试的不施加沙箱方式另加 `unconfined`）。
-fn launch_now(shared: &RunShared, kind: &WorkerKind) -> Result<Sandboxed, LaunchError> {
+fn launch_now(
+    shared: &RunShared,
+    kind: &WorkerKind,
+    structure: bool,
+) -> Result<Sandboxed, LaunchError> {
     let setup = &shared.setup;
     let protocol = WORKER_PROTOCOL_VERSION.to_string();
     let env: Vec<(&str, &std::ffi::OsStr)> = setup
@@ -511,6 +518,7 @@ fn launch_now(shared: &RunShared, kind: &WorkerKind) -> Result<Sandboxed, Launch
     };
     let args: Vec<&str> = [kind.as_str(), protocol.as_str()]
         .into_iter()
+        .chain(structure.then_some(clairmap_contracts::worker::STRUCTURE_V1_ARG))
         .chain(extra.iter().copied())
         .collect();
     let spec = LaunchSpec {
@@ -1758,6 +1766,7 @@ pub(crate) struct SpawnArgs<'a> {
     pub(crate) slot: u64,
     pub(crate) kind: &'a WorkerKind,
     pub(crate) events: Sender<Event>,
+    pub(crate) structure: bool,
     /// 实际等级低于最低等级时终止它（消费运行）；试启动只报告等级，不拒绝。
     pub(crate) reject_below_minimum: bool,
 }
@@ -1817,7 +1826,7 @@ pub(crate) fn spawn_worker(
         return Err(StartFailure::Missing);
     }
     let mut process = launcher
-        .launch(shared, args.kind)
+        .launch(shared, args.kind, args.structure)
         .map_err(StartFailure::Launch)?;
     let thread_failed = |step: &'static str| {
         StartFailure::Launch(LaunchError::Spawn {
@@ -1886,6 +1895,7 @@ pub(crate) fn spawn_worker(
         stderr: Some(stderr),
         watchdog: Some(dog),
         reject_below_minimum: args.reject_below_minimum,
+        structure: args.structure,
         phase: Phase::Starting,
         level: None,
         ended: false,
@@ -1920,6 +1930,7 @@ struct Session {
     stderr: Option<JoinHandle<()>>,
     watchdog: Option<JoinHandle<()>>,
     reject_below_minimum: bool,
+    structure: bool,
     /// 走到了哪一步：`Drop` 守卫据此选结束事件。
     phase: Phase,
     /// `hello` 与读回通过后的实际等级。
@@ -2163,6 +2174,7 @@ impl Session {
             format_hint: order.format_hint.as_deref(),
             limits: order.limits,
             container: spec.container,
+            structure: self.structure,
             parsers: &spec.parsers,
             // 组装点：会话按下标核对 done.password_index，并把口令写进 task 控制帧。
             passwords: &order.passwords,
@@ -2595,6 +2607,7 @@ pub(crate) fn run_compile_only(
             slot: 0,
             kind: &kind,
             events,
+            structure: false,
             reject_below_minimum: true,
         },
     )
@@ -2769,6 +2782,7 @@ pub(crate) fn run_selfcheck(
             slot: 0,
             kind,
             events,
+            structure: false,
             reject_below_minimum,
         },
     )

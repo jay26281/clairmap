@@ -1157,8 +1157,10 @@ pub(in crate::modules) fn prepare(
                     .registrations
                     .contains_key(&(m.id.clone(), "direct".into()))
             }) || replay.identities.values().any(|basis| {
-                basis.identity_kind == EntityIdentityKind::AnchoredSoft
-                    && basis.entity_type == fact.entity_type
+                matches!(
+                    basis.identity_kind,
+                    EntityIdentityKind::AnchoredSoft | EntityIdentityKind::RecordScoped
+                ) && basis.entity_type == fact.entity_type
                     && basis.supports.iter().any(|s| {
                         matches!(s.role, DecisionSupportRole::Direct {})
                             && group_ids.contains(&s.evidence.mention_id)

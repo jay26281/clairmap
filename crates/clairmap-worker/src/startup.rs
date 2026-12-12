@@ -129,6 +129,7 @@ pub(crate) const UNCONFINED_ARG: &str = "unconfined";
 pub(crate) struct Launch {
     pub(crate) kind: WorkerKind,
     pub(crate) confinement: Confinement,
+    pub(crate) structure: bool,
 }
 
 /// 固定参数不合格。不带任何参数内容：参数来自核心，但错误信息一律不回显输入。
@@ -142,11 +143,17 @@ pub(crate) struct ArgsInvalid;
 /// - 协议版本：十进制文本，必须与本构建的 [`WORKER_PROTOCOL_VERSION`] 逐字相同（不接受前导零、正号、空白）；
 /// - 只在 `test-kinds` 构建里、只对测试种类：可以有第三项 `unconfined`（[`Confinement::Unconfined`]）。
 pub(crate) fn parse_args(args: &[OsString]) -> Result<Launch, ArgsInvalid> {
-    let (kind, version, confinement) = match args {
-        [kind, version] => (kind, version, Confinement::Applied),
+    let (kind, version, confinement, structure) = match args {
+        [kind, version] => (kind, version, Confinement::Applied, false),
+        [kind, version, extra]
+            if kind.to_str() == Some("text")
+                && extra.to_str() == Some(clairmap_contracts::worker::STRUCTURE_V1_ARG) =>
+        {
+            (kind, version, Confinement::Applied, true)
+        }
         #[cfg(feature = "test-kinds")]
         [kind, version, extra] if extra.to_str() == Some(UNCONFINED_ARG) => {
-            (kind, version, Confinement::Unconfined)
+            (kind, version, Confinement::Unconfined, false)
         }
         _ => return Err(ArgsInvalid),
     };
@@ -160,7 +167,11 @@ pub(crate) fn parse_args(args: &[OsString]) -> Result<Launch, ArgsInvalid> {
     if confinement == Confinement::Unconfined && !matches!(kind, WorkerKind::Test(_)) {
         return Err(ArgsInvalid);
     }
-    Ok(Launch { kind, confinement })
+    Ok(Launch {
+        kind,
+        confinement,
+        structure,
+    })
 }
 
 fn parse_kind(kind: &str) -> Result<WorkerKind, ArgsInvalid> {
@@ -280,6 +291,7 @@ mod tests {
         Ok(Launch {
             kind,
             confinement: Confinement::Applied,
+            structure: false,
         })
     }
 

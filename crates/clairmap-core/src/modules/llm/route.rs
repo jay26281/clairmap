@@ -30,6 +30,14 @@ pub(super) fn relaxation(
     }
 }
 
+/// 账号及秘密列只使用通过完整能力探针的本机或自托管配置。
+pub(super) fn access_columns_admitted(config: &ConfigRow) -> bool {
+    config.kind != LlmKind::Online
+        && config.tier.is_some_and(|tier| tier >= 2)
+        && config.access_columns_admitted
+        && config.structured.is_some()
+}
+
 /// 一个档位的处理参数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Profile {
@@ -311,6 +319,7 @@ mod tests {
             tier_source: None,
             resource_level: None,
             relations_admitted: None,
+            access_columns_admitted: false,
             concurrency: None,
             prefix_cache: None,
             thinking: None,

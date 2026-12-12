@@ -280,6 +280,7 @@ pub(crate) struct TaskContext<'a> {
     /// 该 worker 种类是否是容器类（可以回传子文件）。非容器类发 `child` 是协议违规，容器类超过 `limits.max_children` 是
     /// `archive_limit`（规范第 8.7、10 节）。
     pub(crate) container: bool,
+    pub(crate) structure: bool,
     /// 核心登记里该种类的解析器及其版本：`ir-head.parser` 必须是其中之一。
     pub(crate) parsers: &'a [ParserInfo],
     /// 候选口令（`task.passwords`，ADR-0036 D63 第 1 点）：本项目口令本里的条目，按列表顺序，至多 32 个；空切片时 `task` 不带
@@ -509,7 +510,7 @@ impl<'a, C> TaskSession<'a, C> {
         Self {
             ctx,
             phase: Phase::Working,
-            ir: IrChecker::new(identity, ctx.limits),
+            ir: IrChecker::new(identity, ctx.limits).with_structure(ctx.structure),
             output: 0,
             reads: ReadReplies {
                 reply: Vec::new(),

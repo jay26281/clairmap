@@ -789,10 +789,12 @@ fn spawn_worker(
     worker: &Path,
     runtime: &Path,
     kind: &WorkerKind,
+    structure: bool,
 ) -> std::result::Result<Spawned, String> {
     let version = WORKER_PROTOCOL_VERSION.to_string();
     let mut child = Command::new(worker)
         .args([kind.as_str(), &version])
+        .args(structure.then_some(clairmap_contracts::worker::STRUCTURE_V1_ARG))
         .env_clear()
         .current_dir(runtime)
         .stdin(Stdio::piped())
@@ -853,6 +855,7 @@ fn spawn_worker(
     worker: &Path,
     runtime: &Path,
     kind: &WorkerKind,
+    structure: bool,
 ) -> std::result::Result<Spawned, String> {
     use clairmap_platform::sandbox::{LaunchSpec, launch};
 
@@ -862,7 +865,10 @@ fn spawn_worker(
         .iter()
         .map(|(name, value)| (*name, value.as_os_str()))
         .collect();
-    let args = [kind.as_str(), version.as_str()];
+    let args: Vec<_> = [kind.as_str(), version.as_str()]
+        .into_iter()
+        .chain(structure.then_some(clairmap_contracts::worker::STRUCTURE_V1_ARG))
+        .collect();
     let memory_mb = clairmap_contracts::config::SandboxConfig::MEMORY_MB.default;
     let spec = LaunchSpec {
         exe: worker,
@@ -1445,6 +1451,12 @@ struct RawRun {
     ir: Collected,
 }
 
+#[derive(Clone, Copy)]
+struct OutputMode {
+    collect: bool,
+    structure: bool,
+}
+
 /// 起 worker、送任务、按协议答复取数与子文件数据，收到 `done` 后等进程结束。
 fn worker_call(
     worker: &Path,
@@ -1455,12 +1467,34 @@ fn worker_call(
     deadline: Duration,
     collect: bool,
 ) -> std::result::Result<RawRun, String> {
+    let structure = collect && kind == WorkerKind::Text;
+    worker_call_with_mode(
+        worker,
+        runtime,
+        kind,
+        task,
+        input,
+        deadline,
+        OutputMode { collect, structure },
+    )
+}
+
+fn worker_call_with_mode(
+    worker: &Path,
+    runtime: &Path,
+    kind: WorkerKind,
+    task: &Task,
+    input: &[u8],
+    deadline: Duration,
+    mode: OutputMode,
+) -> std::result::Result<RawRun, String> {
+    let collect = mode.collect;
     let Spawned {
         mut stdin,
         mut stdout,
         mut stderr,
         process,
-    } = spawn_worker(worker, runtime, &kind)?;
+    } = spawn_worker(worker, runtime, &kind, mode.structure)?;
     let stderr = std::thread::spawn(move || {
         let mut sink = Vec::new();
         stderr.read_to_end(&mut sink).unwrap_or(usize::MAX)
@@ -1746,6 +1780,23 @@ fn worker_call(
     };
     watchdog.join().expect("看门狗");
     let killed = *killed.lock().expect("锁");
+    if mode.structure
+        && hello.is_none()
+        && code == Some(clairmap_contracts::worker::exit_code::ARGS_INVALID)
+    {
+        return worker_call_with_mode(
+            worker,
+            runtime,
+            kind,
+            task,
+            input,
+            deadline,
+            OutputMode {
+                collect,
+                structure: false,
+            },
+        );
+    }
     // 子文件名来自 `ir-refs`，与 `child` 帧按顺序一一对应（协议保证）；给收集到的子文件补上名字。
     for child in &mut collected.children {
         if let Some(reference) = collected.child_refs.get(child.index as usize) {

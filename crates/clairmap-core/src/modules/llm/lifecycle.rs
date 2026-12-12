@@ -67,7 +67,7 @@ fn input_key(job: &str) -> String {
 /// 老版完成的任务只有调用记录里的代次。仅在当前 epoch 不晚于它的入队修订时保留其读兼容性；
 /// 未绑定证明的旧队列任务不准运行，由用户重新排队。
 pub(super) fn readable(view: &Query<'_>, job: &JobRow, current: &Input) -> Result<bool, SqlError> {
-    if job.state == store::CANCELLED {
+    if job.state == store::CANCELLED || job.error_class.as_deref() == Some("stale_extract") {
         return Ok(false);
     }
     if let Some(input) = Input::of_job(view, &job.job_id)? {

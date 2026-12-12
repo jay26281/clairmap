@@ -8,7 +8,9 @@ use clairmap_contracts::entity::{
     DecisionEvidenceRef, DecisionIdentity, DecisionPayload, DecisionSupportRole, DecisionTarget,
     EntityIdentityKind,
 };
-use clairmap_contracts::ontology::{IdScheme, ONTOLOGY_REVISION, ONTOLOGY_VERSION, Source};
+use clairmap_contracts::ontology::{
+    EntityType, IdScheme, ONTOLOGY_REVISION, ONTOLOGY_VERSION, Source,
+};
 use clairmap_rules::engine::arbitration::{MAX_DEPENDENCY_DEPTH, MAX_PARTS};
 use serde::Deserialize;
 use serde_json::Value;
@@ -463,6 +465,13 @@ pub(super) fn validate_identity(i: &DecisionIdentity) -> Result<(), DecisionErro
             i.canon_v.is_none() && uuid_v7() && i.entity_type.id_scheme() == IdScheme::Random
         }
         EntityIdentityKind::ManualPartition => i.canon_v.is_none() && uuid_v7(),
+        EntityIdentityKind::RecordScoped => {
+            i.canon_v.is_none()
+                && i.entity_type == EntityType::Host
+                && i.supports
+                    .iter()
+                    .all(|s| matches!(s.role, DecisionSupportRole::Direct {}))
+        }
     })?;
     for s in &i.supports {
         validate_role(&s.role)?;
