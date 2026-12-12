@@ -29,6 +29,7 @@ mod qa;
 pub(crate) mod qa_tools;
 mod relation;
 mod rule;
+mod runtime_log;
 mod search;
 mod system;
 
@@ -1266,7 +1267,18 @@ fn run_stream(
     };
     spec.check_entry(engine.via)?;
     match &spec.handler {
-        Handler::Engine(handler) => (handler.dispatch)(spec, engine, params, consent, sink),
+        Handler::Engine(handler) => {
+            let started = std::time::Instant::now();
+            let log = runtime_log::for_command(engine, spec);
+            if let Some(log) = &log {
+                log.begin(engine, spec);
+            }
+            let result = (handler.dispatch)(spec, engine, params, consent, sink);
+            if let Some(log) = log.or_else(|| runtime_log::for_command(engine, spec)) {
+                log.finish(engine, spec, started.elapsed(), &result);
+            }
+            result
+        }
         Handler::Adapter => Err(CommandError::usage(format!(
             "命令 {name} 由适配层自己处理，不能经核心引擎调用"
         ))),

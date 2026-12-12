@@ -318,6 +318,54 @@ fn ext_006_production_plist_field_structure_reaches_credential_matching() {
 }
 
 #[test]
+fn prs_014_signed_apk_extracts_the_manifest_certificate_and_embedded_domain() {
+    let Some(worker) = std::env::var_os(PROD_WORKER_ENV)
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    else {
+        eprintln!("跳过：没有设置 {PROD_WORKER_ENV}（生产构建的 worker）");
+        return;
+    };
+    let sandbox = Sandbox::with_worker("signed-apk", &worker);
+    sandbox.init();
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/extract-samples/m1-apk");
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(fixture.join("manifest.json")).unwrap()).unwrap();
+    let entry = &manifest["files"][0];
+    let path = fixture.join(entry["path"].as_str().unwrap());
+    let report = sandbox.import_ok(&[&path], &[]);
+    assert_eq!(report["counts"]["imported"], 1);
+    let doc = report["items"][0]["document_id"].as_str().unwrap();
+    let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+    assert_eq!(detail["parse"]["state"], "current");
+    let listed = sandbox.json_data(&["mention", "list", "--doc", doc, "--limit", "200"]);
+    for planted in entry["planted"].as_array().unwrap() {
+        assert!(
+            items(&listed).iter().any(|row| {
+                row["type"] == planted["type"]
+                    && row["raw"] == planted["value"]
+                    && planted
+                        .get("normalized")
+                        .is_none_or(|value| row["normalized"] == *value)
+            }),
+            "APK 中缺少标注类型 {}",
+            planted["type"]
+        );
+    }
+
+    let apk = std::fs::read(path).unwrap();
+    let broken = write_file(&sandbox.src(), "truncated.apk", &apk[..64]);
+    let report = sandbox.import_ok(&[&broken], &[]);
+    let parse = &report["parse"];
+    assert_eq!(parse["taken"], 1);
+    assert_eq!(parse["done"], 0, "截断的应用包不得当成有效 APK");
+    let doc = report["items"][0]["document_id"].as_str().unwrap();
+    let listed = sandbox.json_data(&["mention", "list", "--doc", doc]);
+    assert!(items(&listed).is_empty());
+}
+
+#[test]
 fn grf_001_first_parse_generation_publishes_on_auto_and_manual_extract() {
     let Some(worker) = std::env::var_os(PROD_WORKER_ENV)
         .map(PathBuf::from)

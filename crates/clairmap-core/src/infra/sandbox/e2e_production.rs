@@ -117,6 +117,129 @@ fn named_children(
         .collect()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn slow_ci_sec_006_kill_after_marker_reaches_the_encrypted_ir_spill() {
+    use crate::infra::sandbox::{StagedBlocks, StagedIr};
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "CLAIRMAP_SEC_006_PARSE_CRASH_CHILD";
+    const MARK: &str = "M1-SEC006-虚构解析中止正文-V73K";
+    const FILE: &str = "M1-SEC006-虚构解析中止文件-K73V.txt";
+    const READY: &str = "SEC006_PARSE_MARKER_READ";
+    const TEST: &str = concat!(
+        module_path!(),
+        "::slow_ci_sec_006_kill_after_marker_reaches_the_encrypted_ir_spill"
+    );
+
+    let exe = need_prod_worker!();
+    if std::env::var_os(CHILD).is_some() {
+        let bench = Bench::new(&exe, true, 1, 180);
+        let session = &bench.project.session;
+        let text = format!(
+            "{MARK}\n{}",
+            "虚构列表 ScanFixtureV73K row source payload.\n".repeat(280_000)
+        );
+        import_files(session, &[(FILE, text)]);
+        let vault = vault_of(session);
+        let ids = ids_of(session);
+        let inputs = crate::modules::parse::SessionInputs::new(&session.db);
+        let mut fault = ParseFault::new();
+        fault.before_commit = Some(|ir: &mut StagedIr<'_>| {
+            assert!(
+                matches!(ir.blocks, StagedBlocks::Spilled(_)),
+                "夹具必须进入加密暂存"
+            );
+            let block = ir.iter_blocks().unwrap().next().unwrap().unwrap();
+            assert!(block.text.contains(MARK), "暂存首块必须含已读取的标记");
+            println!("{READY}");
+            loop {
+                thread::park();
+            }
+        });
+        thread::scope(|scope| {
+            let mut broker = Broker::with_options(scope, production_options());
+            let _ = run_parse(
+                session,
+                &request(&bench, Some(Arc::new(fault))),
+                &vault,
+                &ids,
+                &inputs,
+                &mut broker,
+            );
+        });
+        panic!("必须在提交 IR 前停住");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST, "--nocapture"])
+        .env(CHILD, "1")
+        .env("TMPDIR", root.path())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("启动解析消费子进程");
+    let output = child.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        let ready = BufReader::new(output)
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.trim() == READY);
+        let _ = send.send(ready);
+    });
+    let ready = receive.recv_timeout(Duration::from_secs(180));
+    let killed = child.kill();
+    let status = child.wait().expect("回收解析消费子进程");
+    reader.join().unwrap();
+    assert!(
+        matches!(ready, Ok(true)),
+        "强杀前须证明解析标记已进入暂存 IR"
+    );
+    killed.expect("强杀读取完标记、尚未提交结果的进程");
+    assert!(!status.success());
+
+    fn scan(dir: &Path, needles: &[Vec<u8>], saw: &mut [bool; 4]) {
+        for entry in dir.read_dir().unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let kind = entry.file_type().unwrap();
+            assert!(!name.to_string_lossy().contains("M1-SEC006-虚构解析中止"));
+            if kind.is_dir() {
+                scan(&entry.path(), needles, saw);
+            } else if kind.is_file() {
+                saw[0] |= name == "global.db";
+                saw[1] |= name == "master.key";
+                saw[2] |= name.to_string_lossy().ends_with("-wal");
+                saw[3] |= entry
+                    .path()
+                    .ancestors()
+                    .any(|path| path.file_name().is_some_and(|part| part == "staging"));
+                let bytes = std::fs::read(entry.path()).expect("扫描文件");
+                assert!(
+                    needles
+                        .iter()
+                        .all(|needle| !bytes.windows(needle.len()).any(|part| part == needle)),
+                    "强杀后有明文标记落盘"
+                );
+            }
+        }
+    }
+    let mut needles = Vec::new();
+    for marker in [MARK, FILE] {
+        needles.push(marker.as_bytes().to_vec());
+        needles.push(marker.encode_utf16().flat_map(u16::to_le_bytes).collect());
+        needles.push(marker.encode_utf16().flat_map(u16::to_be_bytes).collect());
+    }
+    let mut saw = [false; 4];
+    scan(root.path(), &needles, &mut saw);
+    assert_eq!(
+        saw, [true; 4],
+        "必须实际扫描数据、密钥、WAL 与强杀遗留的暂存文件"
+    );
+}
+
 /// 文档最新一代解析摘要里的质量标记与成员数。
 fn parse_detail(
     session: &crate::modules::project::ProjectSession,

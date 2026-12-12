@@ -1,0 +1,41 @@
+{
+  "industry": "m1-acceptance",
+  "files": [
+    {
+      "path": "fictional-inspection.apk",
+      "format": "apk",
+      "appendix_b": "移动应用包",
+      "scenario": "测试样本·虚拟数据。仅含二进制清单、无可执行方法的 DEX 字符串表、说明与 v1 自签证书。",
+      "planted": [
+        {
+          "type": "mobile_app",
+          "value": "星原巡检",
+          "where": "AXML 的 application@android:label",
+          "fictional_grade": "A"
+        },
+        {
+          "type": "app_id",
+          "value": "com.example.clairmapfixture",
+          "where": "AXML 的 manifest@package",
+          "fictional_grade": "A",
+          "normalized": "android:com.example.clairmapfixture"
+        },
+        {
+          "type": "certificate",
+          "value": "0a0866835c0015a936c80d10b55967110a861b7afbe1b629a7c6c736fac3c973",
+          "where": "META-INF/FIXTURE.RSA 的自签证书 SHA-256",
+          "fictional_grade": "A",
+          "normalized": "sha256:0a0866835c0015a936c80d10b55967110a861b7afbe1b629a7c6c736fac3c973"
+        },
+        {
+          "type": "domain",
+          "value": "m1-apk-api.example",
+          "where": "classes.dex 字符串表的 URL",
+          "fictional_grade": "A",
+          "normalized": "m1-apk-api.example"
+        }
+      ],
+      "risks": []
+    }
+  ]
+}

@@ -1086,6 +1086,7 @@ fn grf_001_aggregate_identity_and_symmetric_orientation_are_distinct() {
     assert_eq!(row["from"]["id"], f.ip.min(f.service));
 }
 
+// REQ: ERS-002
 #[test]
 fn grf_001_confirmation_remains_historical_but_deleted_evidence_is_hidden() {
     let p = TestProject::new();
@@ -1150,6 +1151,132 @@ fn grf_001_confirmation_remains_historical_but_deleted_evidence_is_hidden() {
             .is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::NotFound)
     );
     assert!(signed_bytes() == original);
+}
+
+#[test]
+fn ers_002_rejected_and_retired_entity_keeps_evidence_until_document_delete() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let source = p.env.root().join("fixture.txt");
+    let body = "节点 198.51.100.42 端口 8443/tcp";
+    std::fs::write(&source, body).expect("写入虚构资料");
+    let imported = ok(&engine, "import", json!({"paths":[source],"no_parse":true}));
+    let doc = imported["items"][0]["document_id"].as_str().unwrap();
+    stage_body(&p, doc, 1, false, body);
+    assert_eq!(ok(&engine, "extract.run", json!({}))["done"], 1);
+    let listed = ok(&engine, "entity.list", json!({"doc":doc,"type":"ip"}));
+    let id = listed["items"][0]["id"].as_str().unwrap();
+    let edge = ok(&engine, "relation.list", json!({"doc":doc}))["items"][0]["id"].clone();
+    let detail = ok(&engine, "entity.show", json!({"id":id}));
+    let evidence = &detail["evidence"][0];
+    let mention_id = evidence["mention_id"].as_str().unwrap();
+    let mention = || ok(&engine, "mention.show", json!({"id":mention_id}));
+    let original = mention();
+    assert!(!original["evidence"].as_array().unwrap().is_empty());
+
+    ok(&engine, "entity.reject", json!({"id":id}));
+    let rejected = ok(&engine, "entity.show", json!({"id":id}));
+    assert_eq!(rejected["entity"]["state"], "rejected");
+    assert!(rejected["evidence"][0] == *evidence);
+    let kept = mention();
+    assert!(kept["mention"] == original["mention"] && kept["evidence"] == original["evidence"]);
+
+    ok(
+        &engine,
+        "rule.disable",
+        json!({"target":"clairmap.network"}),
+    );
+    ok(&engine, "extract.run", json!({"all":true}));
+    let retired = ok(&engine, "entity.show", json!({"id":id}));
+    assert_eq!(retired["entity"]["retired"], true);
+    assert_eq!(retired["evidence"][0]["retired"], true);
+    assert_eq!(retired["evidence"][0]["unavailable"], false);
+    assert_eq!(retired["evidence"][0]["block_id"], evidence["block_id"]);
+    assert_eq!(retired["evidence"][0]["span"], evidence["span"]);
+    let kept = mention();
+    assert_eq!(kept["retired"], true);
+    assert!(kept["mention"] == original["mention"] && kept["evidence"] == original["evidence"]);
+
+    ok(&engine, "doc.delete", json!({"document":doc,"yes":true}));
+    for (name, id) in [
+        ("entity.show", json!(id)),
+        ("relation.show", edge),
+        ("mention.show", json!(mention_id)),
+    ] {
+        assert!(
+            engine
+                .run_command(name, json!({"id":id}))
+                .is_err_and(|error| { error.code == clairmap_contracts::cli::ErrorCode::NotFound }),
+            "{name} 不得返回已删资料的派生证据"
+        );
+    }
+}
+
+#[test]
+fn ers_010_document_scoped_entities_merge_and_old_ids_resolve() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let docs: Vec<_> = ["甲", "乙"]
+        .into_iter()
+        .map(|label| {
+            let source = [
+                label,
+                "端口 8443/tcp",
+                "USER=fixture_reader",
+                "后台入口 /admin/login.php",
+            ];
+            let note = ok(
+                &engine,
+                "note.add",
+                json!({"text":source.join("\n"),"no_parse":true}),
+            );
+            let doc = note["document_id"].as_str().unwrap().to_owned();
+            stage_paragraphs(&p.session, &doc, 1, false, &source);
+            doc
+        })
+        .collect();
+    assert_eq!(ok(&engine, "extract.run", json!({}))["done"], 2);
+
+    for (kind, value) in [
+        ("service", "8443/tcp"),
+        ("account", "fixture_reader"),
+        ("web_path", "/admin/login.php"),
+    ] {
+        let ids: Vec<_> = docs
+            .iter()
+            .map(|doc| {
+                let listed = ok(&engine, "entity.list", json!({"type":kind,"doc":doc}));
+                let items = listed["items"].as_array().unwrap();
+                assert_eq!(items.len(), 1, "{kind} 每份资料一个实体");
+                assert_eq!(items[0]["normalized"], format!("?doc:{doc}#{value}"));
+                items[0]["id"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_ne!(ids[0], ids[1]);
+        let merged = ok(&engine, "entity.merge", json!({"a":ids[0],"b":ids[1]}));
+        let canonical = &merged["canonical_entity_ids"][0];
+        let listed = ok(&engine, "entity.list", json!({"type":kind}));
+        assert_eq!(
+            listed["items"].as_array().unwrap().len(),
+            1,
+            "{kind} 收敛为一个实体"
+        );
+        assert_eq!(&listed["items"][0]["id"], canonical);
+        for id in &ids {
+            let detail = ok(&engine, "entity.show", json!({"id":id}));
+            assert_eq!(&detail["entity"]["id"], canonical);
+            if canonical != id {
+                assert_eq!(&detail["requested_id"], id);
+            }
+            let documents: std::collections::BTreeSet<_> = detail["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["document_id"].as_str().unwrap())
+                .collect();
+            assert_eq!(documents, docs.iter().map(String::as_str).collect());
+        }
+    }
 }
 
 #[test]
