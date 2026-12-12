@@ -1058,9 +1058,15 @@ fn llm_006_ext_012_grf_001_alternating_documents_refresh_and_retry_judgement() {
     assert_eq!(queued.enqueued, 1);
     let mixed = run(&a, "hit_judge");
     assert_eq!(mixed.remaining, 0);
-    assert!(mixed.results.iter().any(|r| {
-        r.job.document_id == a && r.job.error.as_deref() == Some("stale_extract") && r.calls == 0
-    }));
+    assert_eq!(
+        mixed
+            .results
+            .iter()
+            .filter(|r| r.job.task == LlmTask::HitJudge)
+            .count(),
+        1
+    );
+    assert!(mixed.results.iter().all(|r| r.job.state == "done"));
     assert!(
         mixed
             .results
@@ -1104,6 +1110,79 @@ fn llm_006_ext_012_grf_001_alternating_documents_refresh_and_retry_judgement() {
         let replay = run(doc, "hit_judge");
         assert_eq!(replay.enqueued, 0);
     }
+}
+
+#[test]
+fn llm_006_ext_012_first_judgement_refreshes_global_rule_snapshot_before_its_only_call() {
+    use clairmap_contracts::extract_cmd::{ExtractStatus, ExtractSummary};
+    let server = FakeServer::start(|request, _| {
+        assert_eq!(request.body["max_tokens"], 8);
+        openai_stream(r#"{"j":"t"}"#)
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier":"2A"}));
+    let doc = ok::<Value>(
+        &engine,
+        "note.add",
+        json!({"text":"合成夹具","no_parse":true}),
+    )["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    crate::modules::graph::stage_paragraphs(
+        &session,
+        &doc,
+        0,
+        false,
+        &["这次口令我觉得应继续沿用旧值 FixtureOnly81，随后轮换。"],
+    );
+    let initial: ExtractSummary = ok(&engine, "extract.run", json!({}));
+    assert_eq!(initial.done, 1);
+    crate::modules::extract::import_dict(
+        &runtime.global,
+        Via::Cli,
+        r#"
+format_version = 1
+id = "example.judgement-preflight"
+name = "判断前刷新夹具"
+version = "1.0.0"
+kind = "keywords"
+produces = "person"
+[[entries]]
+key = "FictionalUnmatchedPerson"
+"#,
+        false,
+    )
+    .unwrap();
+    let stale: ExtractStatus = ok(&engine, "extract.status", json!({}));
+    assert_eq!(stale.documents_stale, 1);
+    assert_ne!(stale.ruleset, initial.ruleset);
+    let run = || {
+        ok::<LlmRunReport>(
+            &engine,
+            "llm.run",
+            json!({"document":doc,"task":"hit_judge","config":"judge"}),
+        )
+    };
+    let first = run();
+    assert_eq!(
+        (first.enqueued, first.results.len(), first.remaining),
+        (1, 1, 0)
+    );
+    let result = &first.results[0];
+    assert_eq!(
+        (result.job.state.as_str(), result.calls, result.accepted),
+        ("done", 1, 1)
+    );
+    assert_eq!(server.seen().len(), 1);
+    let fresh: ExtractStatus = ok(&engine, "extract.status", json!({}));
+    assert_eq!((fresh.ruleset, fresh.documents_stale), (stale.ruleset, 0));
+    assert_eq!(run().enqueued, 0);
+    assert_eq!(server.seen().len(), 1);
 }
 
 #[test]
