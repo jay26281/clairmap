@@ -10,7 +10,8 @@
 mod common;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use common::{Sandbox, path_arg, write_file};
 use serde_json::Value;
@@ -108,6 +109,145 @@ fn ing_001_import_and_parse_run_with_a_real_worker_return_in_time_and_parse_the_
     for state in ["queued", "running", "failed", "held"] {
         assert_eq!(tasks_in(&status, state), 0, "{state}：{status}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sbx_003_landlock_trial_parse_attempt_and_notice_agree() {
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("landlock-parse", &worker);
+    sandbox.init();
+    let doctor = sandbox.run_within(&["doctor", "--json"], LIMIT).data();
+    let assessment = &doctor["sandbox"];
+    if assessment["linux"]["landlock_abi"] == 0 {
+        eprintln!("跳过：当前 Linux 环境没有 Landlock");
+        return;
+    }
+    assert!(
+        assessment["linux"]["landlock_abi"].is_u64(),
+        "doctor 应报告 Landlock ABI"
+    );
+    assert_eq!(assessment["basis"], "trial");
+    assert_eq!(assessment["trial"]["level"], "L2");
+    let file = write_file(&sandbox.src(), "沙箱验证.txt", b"Landlock test document\n");
+    sandbox.import_ok(&[&file], &["--no-parse"]);
+
+    let output = sandbox
+        .run_within(&["parse", "run", "--json"], LIMIT)
+        .success();
+    let run = output.data();
+    assert_eq!(run["sandbox_level"], assessment["trial"]["level"]);
+    assert_eq!(run["degraded"], false);
+    assert_eq!(
+        (
+            count(&run, "taken"),
+            count(&run, "done"),
+            count(&run, "failed")
+        ),
+        (1, 1, 0)
+    );
+    assert!(
+        !output.stderr.contains("本次解析的沙箱等级"),
+        "L2 不应显示沙箱降级提示"
+    );
+    let listed = sandbox.json_data(&["doc", "list"]);
+    let document = listed["documents"][0]["document_id"]
+        .as_str()
+        .expect("文档 ID");
+    let shown = sandbox.json_data(&["doc", "show", document]);
+    let attempt = &shown["chain"]["attempts"][0];
+    assert_eq!(attempt["stage"], "parse");
+    assert_eq!(attempt["result"], "done");
+    assert_eq!(attempt["sandbox_level"], run["sandbox_level"]);
+}
+
+#[test]
+fn slow_ci_nfr_005_killed_parse_run_requeues_and_records_one_failure() {
+    let Some(worker) = prod_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("parse-kill", &worker);
+    sandbox.init();
+    sandbox
+        .run(&["config", "set", "sandbox.workers", "1"])
+        .success();
+    // 留出足够长的消费窗口，看到已领取的任务再强杀。
+    let root = sandbox.src();
+    let text = "Synthetic content for the parse recovery test.\n".repeat(2000);
+    let documents = 96;
+    for index in 0..documents {
+        let body = format!("Document {index}\n{text}");
+        write_file(&root, &format!("{index:03}.txt"), body.as_bytes());
+    }
+    sandbox.import_ok(&[&root], &["--no-parse"]);
+    let mut child = sandbox.spawn_detached(&["parse", "run", "--json"]);
+    let until = Instant::now() + LIMIT;
+    let running = loop {
+        let status = sandbox.run_within(&["parse", "status", "--json"], LIMIT);
+        if status.code == 0 && tasks_in(&status.data(), "running") > 0 {
+            break true;
+        }
+        if child.try_wait().expect("查看解析进程").is_some() || Instant::now() >= until {
+            break false;
+        }
+        thread::sleep(Duration::from_millis(30));
+    };
+    child.kill().expect("强杀解析进程");
+    assert!(!child.wait().expect("等待解析进程退出").success());
+    assert!(running, "强杀前应观察到实际领取的解析任务");
+
+    let mut interrupted = 0;
+    let status = sandbox.json_data(&["parse", "status"]);
+    assert_eq!(tasks_in(&status, "running"), 0);
+    assert!(tasks_in(&status, "queued") > 0);
+    assert_eq!(
+        tasks_in(&status, "queued") + tasks_in(&status, "done"),
+        documents
+    );
+    let listed = sandbox.json_data(&["doc", "list", "--limit", "1000"]);
+    for document in listed["documents"].as_array().expect("文档清单") {
+        let id = document["document_id"].as_str().expect("文档 ID");
+        let shown = sandbox.json_data(&["doc", "show", id]);
+        let attempts = shown["chain"]["attempts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|attempt| attempt["stage"] == "parse" && attempt["result"] == "interrupted")
+            .count();
+        if attempts > 0 {
+            assert_eq!(document["parse_status"], "pending");
+            interrupted += attempts;
+        }
+    }
+    assert!(interrupted > 0, "处理链应保留被打断的尝试");
+
+    let audit_args = ["log", "query", "--action", "parse"];
+    let audit = sandbox.json_data(&audit_args);
+    let events = audit["events"].as_array().expect("解析审计事件");
+    let begin = events
+        .iter()
+        .find(|event| event["detail"]["phase"] == "begin")
+        .expect("解析开始事件");
+    let op_id = begin["detail"]["op_id"].as_str().expect("操作 ID");
+    let assert_recovered_once = |audit: &Value| {
+        let events = audit["events"].as_array().expect("解析审计事件");
+        let matching: Vec<_> = events
+            .iter()
+            .filter(|event| event["detail"]["op_id"] == op_id)
+            .collect();
+        assert_eq!(matching.len(), 2, "同一次运行应只有开始和失败两条事件");
+        let failure = matching
+            .iter()
+            .find(|event| event["outcome"] == "failure")
+            .expect("补记的失败事件");
+        assert_eq!(failure["detail"]["error_class"], "interrupted");
+        assert_eq!(failure["detail"]["reason_interrupted"], interrupted);
+    };
+    assert_recovered_once(&audit);
+    sandbox.json_data(&["parse", "status"]);
+    assert_recovered_once(&sandbox.json_data(&audit_args));
 }
 
 /// 质量标记里有没有某一项（`doc show` 的 `parse.quality`）。
@@ -244,6 +384,28 @@ fn content_blocks(sandbox: &Sandbox, document: &str) -> Vec<Value> {
         .clone()
 }
 
+/// 以正文块命中作为 OCR 行进入全文索引的证据。
+fn has_body_hit(sandbox: &Sandbox, query: &str, document: &str) -> bool {
+    let result = sandbox.json_data(&["search", "text", query, "--doc", document]);
+    result["hits"]
+        .as_array()
+        .expect("全文命中列表")
+        .iter()
+        .any(|hit| {
+            hit["document_id"] == document
+                && hit["kind"] == "body"
+                && hit["field"] == "text"
+                && hit["location"]["type"] == "block"
+        })
+}
+
+/// 自动索引有时间预算，显式续跑后再查，避免把机器负载误判为 OCR 行缺失。
+fn complete_search_index(sandbox: &Sandbox) {
+    let run = sandbox.json_data(&["search", "index-run"]);
+    assert_eq!(run["failed"], 0, "全文索引不能有失败项");
+    assert_eq!(run["remaining"], 0, "全文索引应已追平");
+}
+
 /// OCR 缓存（ADR-0038 D86）：识别过的图片在重新解析时取自缓存，识别出的文字不变；`image` 块带 `ocr_cached`。真实的
 /// `clairmap` 加真实的 `image` 种类 worker，需要 `CLAIRMAP_OCR_MODELS`（没设时跳过：没有模型就没有可缓存的结果）。
 #[test]
@@ -362,6 +524,7 @@ fn minimal_pdf(line: &str) -> Vec<u8> {
 /// 的同一份 PDF 由 `text` 种类验魔数后改派过去。文本层成为内容块，URI 动作只记外部引用，嵌入文件作为子文件入库并解析。
 #[test]
 fn prs_003_pdf_text_layer_actions_and_attachments_with_a_real_worker() {
+    // REQ: PRS-002
     // REQ: PRS-005
     let Some(worker) = prod_worker() else {
         return;
@@ -396,6 +559,19 @@ fn prs_003_pdf_text_layer_actions_and_attachments_with_a_real_worker() {
         let detail = sandbox.json_data(&["doc", "show", id]);
         if detail["parse"]["parser_id"] != "clairmap.pdf" {
             continue;
+        }
+        let parse = &detail["parse"];
+        assert_eq!(parse["detected"], "pdf");
+        match document["first_file_name"].as_str() {
+            Some("其实是 PDF.txt") => {
+                assert_eq!(parse["declared_extension"], "txt");
+                assert_eq!(parse["extension_mismatch"], true);
+            }
+            Some("报告.pdf") => {
+                assert_eq!(parse["declared_extension"], "pdf");
+                assert!(parse.get("extension_mismatch").is_none());
+            }
+            _ => panic!("PDF 样例应有预期的文件名"),
         }
         let blocks = content_blocks(&sandbox, id);
         let text: Vec<String> = blocks
@@ -505,6 +681,19 @@ fn prs_009_scanned_pdf_from_the_corpus_is_recognized_and_cached() {
     for planted in ["白若曦", "潘晓雯"] {
         assert!(text.contains(planted), "OCR 行里应有埋入值");
     }
+    let query = "白若曦";
+    assert!(
+        !first.iter().any(|block| block["origin"] != "ocr"
+            && block["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(query))),
+        "检索词只在扫描页的 OCR 行里"
+    );
+    complete_search_index(&sandbox);
+    assert!(
+        has_body_hit(&sandbox, query, &document),
+        "全文索引应命中扫描页的 OCR 行"
+    );
     let images = page_images(&first);
     assert_eq!(images.len(), 2, "两页扫描页各一个 image 块：{images:?}");
     // 整页渲染的 image 块框住整页（A4，pt），页码是两页扫描页。
@@ -550,20 +739,22 @@ fn prs_010_screenshots_inside_office_documents_are_recognized() {
     }
     sandbox.init();
     let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/corpus");
-    // （语料里的文件，写进沙盒用的名字，只在截图里的埋入值）
-    let cases: [(&str, &str, &[&str]); 2] = [
+    // （语料文件，写进沙盒用的名字，截图里的检索词，只在截图里的埋入值）
+    let cases: [(&str, &str, &str, &[&str]); 2] = [
         (
             "education/网络中心/校园网认证系统交接说明（周博文→陈思远）.docx",
             "认证系统交接说明.docx",
+            "202631010007",
             &["Lut@0007", "202631010007"],
         ),
         (
             "finance-bank/办公室/2026年信息科技工作汇报.pptx",
             "信息科技工作汇报.pptx",
+            "LCB-FW-DMZ01",
             &["10.12.0.1", "10.12.31.11", "LCB-FW-DMZ01", "10.12.64.0/24"],
         ),
     ];
-    for (source, name, _) in &cases {
+    for (source, name, _, _) in &cases {
         let bytes = std::fs::read(corpus.join(source)).expect("语料里的文档");
         write_file(&sandbox.src(), name, &bytes);
     }
@@ -574,13 +765,14 @@ fn prs_010_screenshots_inside_office_documents_are_recognized() {
     let parse = &imported["parse"];
     assert_eq!(count(parse, "failed"), 0, "{parse}");
     assert_eq!(count(parse, "done"), count(parse, "taken"), "{parse}");
+    complete_search_index(&sandbox);
 
     let listed = sandbox.json_data(&["doc", "list", "--limit", "1000"]);
     let documents = listed["documents"].as_array().expect("documents");
-    for (_, name, planted) in &cases {
+    for (_, name, query, planted) in cases {
         let parent = documents
             .iter()
-            .find(|document| document["first_file_name"] == *name)
+            .find(|document| document["first_file_name"] == name)
             .and_then(|document| document["document_id"].as_str())
             .unwrap_or_else(|| panic!("没有 {name}：{listed}"))
             .to_string();
@@ -608,6 +800,7 @@ fn prs_010_screenshots_inside_office_documents_are_recognized() {
         let children = sandbox.json_data(&["doc", "list", "--parent", &parent, "--limit", "1000"]);
         let mut ocr = String::new();
         let mut images = 0;
+        let mut query_image = None;
         for child in children["documents"].as_array().expect("documents") {
             let id = child["document_id"].as_str().expect("文档 ID");
             let blocks = content_blocks(&sandbox, id);
@@ -616,20 +809,23 @@ fn prs_010_screenshots_inside_office_documents_are_recognized() {
             }
             images += 1;
             for block in blocks.iter().filter(|block| block["origin"] == "ocr") {
-                ocr.extend(
-                    block["text"]
-                        .as_str()
-                        .expect("文本")
-                        .chars()
-                        .filter(|ch| !ch.is_whitespace()),
-                );
+                let line = block["text"].as_str().expect("文本");
+                if line.contains(query) {
+                    query_image = Some(id);
+                }
+                ocr.extend(line.chars().filter(|ch| !ch.is_whitespace()));
             }
         }
         assert!(images > 0, "{name} 的内嵌图片展开成了子文件：{children}");
-        for value in *planted {
+        for value in planted {
             assert!(!native.contains(value), "{name}：埋入值只在截图里");
             assert!(ocr.contains(value), "{name}：截图里的埋入值应在 OCR 行里");
         }
+        let image = query_image.expect("检索词应完整出现在某个图片子文档的 OCR 行里");
+        assert!(
+            has_body_hit(&sandbox, query, image),
+            "全文索引应命中内嵌截图的 OCR 行"
+        );
     }
 }
 
