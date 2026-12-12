@@ -83,7 +83,8 @@ pub(crate) use self::dict::{
     revoke_model_dictionary,
 };
 pub(crate) use self::graph_read::{
-    EvidenceLocation, GraphMention, complete_graph_input, evidence_at_block, evidence_location,
+    EvidenceLocation, GraphMention, complete_graph_input,
+    complete_rule_input as complete_rule_snapshot, evidence_at_block, evidence_location,
     graph_input, graph_mention, graph_mention_budget_exceeded, graph_mentions, has_mentions,
 };
 
@@ -94,7 +95,7 @@ pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::projection::document_spans;
 pub(crate) use self::rule_version::{
-    RuleProof, verified as verified_rule_proof, verified_extraction,
+    RuleProof, global_rule_revision, verified as verified_rule_proof, verified_extraction,
 };
 #[cfg(test)]
 pub(crate) use self::ruleset::assembly_count;
@@ -122,7 +123,7 @@ pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
 pub(crate) use self::judgement::{
     apply_strict as apply_strict_judgements, cached_strict_ids as cached_strict_judgements,
     model_revision as judgement_model_revision, request_refresh as request_judgement_refresh,
-    rule_task as judgement_rule_task,
+    rule_task as judgement_rule_task, verified_rule_task as verified_judgement_rule_task,
 };
 pub(crate) use self::relaxed::{
     RELAXED_LIMIT, RelaxGrouping, RelaxSnapshot, RelaxVerdict, apply as apply_relaxed_judgements,
