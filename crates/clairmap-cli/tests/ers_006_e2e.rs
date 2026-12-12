@@ -1,5 +1,5 @@
 //! 用虚构夹具从真实 CLI 导入、解析、抽取并查询图谱（ADR-0045 D152）。
-//! 需要 CLAIRMAP_TEST_PROD_WORKER_EXE 指向生产 worker。正例可单独运行以复现待验收缺口。
+//! 需要 CLAIRMAP_TEST_PROD_WORKER_EXE 指向生产 worker。用结构化正例验证明确绑定会建立对应的关系。
 
 mod common;
 
@@ -11,18 +11,23 @@ use serde_json::Value;
 
 const PROXY_COOCCURRENCE: &str = r#"{
   "note": "【测试样本·虚拟数据】",
-  "catalog": [{"system_name": "潮桥摆渡"}, {"system_name": "青汀港务"}],
-  "listener": "10.23.17.41"
+  "routes": [
+    {"system_name": "潮桥摆渡", "listener": "10.23.17.41"},
+    {"system_name": "青汀港务", "listener": "10.23.17.41"},
+    {"proxy_pass": "10.23.17.51"}
+  ]
 }"#;
 const PROXY_BOUND: &str = r#"{
   "note": "【测试样本·虚拟数据】",
   "routes": [
     {"system_name": "潮桥摆渡", "listener": "10.23.17.41", "location": "/booking/", "proxy_pass": "10.23.17.51"},
-    {"system_name": "青汀港务", "listener": "10.23.17.41", "location": "/dispatch/", "proxy_pass": "10.23.17.52"}
+    {"system_name": "青汀港务", "listener": "10.23.17.41", "location": "/dispatch/", "proxy_pass": "http://10.23.17.52:8443/backend"}
   ]
 }"#;
 
-const MERCHANT_COOCCURRENCE: &str = "【测试样本·虚拟数据】\n系统名称：潮桥摆渡\n    系统名称：青汀港务\n待归属的微信支付商户号：0000000123\n";
+const MERCHANT_COOCCURRENCE: &str = "; 【测试样本·虚拟数据】\n[system_a]\nsystem_name=潮桥摆渡\n\
+    [system_b]\nsystem_name=青汀港务\n[wechatpay]\nmch_id=0000000123\n\
+    [review]\nmch_id=0000000432\n";
 const MERCHANT_FERRY: &str =
     "; 【测试样本·虚拟数据】\n[wechatpay]\nsystem_name=潮桥摆渡\nmch_id=0000000123\n";
 const MERCHANT_HARBOR: &str =
@@ -119,7 +124,7 @@ fn ers_006_shared_proxy_cooccurrence_does_not_link_or_merge() {
     let doc = import(&sandbox, "catalog.json", PROXY_COOCCURRENCE.as_bytes());
     register_soft_entities(&sandbox, &doc, "business_system", 2);
     assert_eq!(entity_ids(&sandbox, "business_system", None).len(), 2);
-    one_entity(&sandbox, "ip", Some(&doc));
+    assert_eq!(entity_ids(&sandbox, "ip", Some(&doc)).len(), 2);
     let edges = relations(
         &sandbox,
         &[
@@ -134,7 +139,6 @@ fn ers_006_shared_proxy_cooccurrence_does_not_link_or_merge() {
 }
 
 #[test]
-#[ignore = "待接入反代路由的结构角色，见 ERS-006 验收记录"]
 fn ers_006_explicit_proxy_routes_link_to_shared_ingress() {
     let Some(sandbox) = sandbox("explicit-proxy-routes") else {
         return;
@@ -152,15 +156,17 @@ fn ers_006_explicit_proxy_routes_link_to_shared_ingress() {
     assert_each_links_to(&sandbox, "has_endpoint", &systems, ingress);
     let routes = relations(&sandbox, &["maps_to"]);
     assert_eq!(items(&routes).len(), 2, "两条显式路由各产生一条映射");
+    let services = sandbox.json_data(&["entity", "list", "--doc", &doc, "--type", "service"]);
     let upstreams: BTreeSet<_> = items(&ips)
         .iter()
-        .filter(|ip| {
+        .chain(items(&services))
+        .filter(|endpoint| {
             matches!(
-                ip["normalized"].as_str(),
-                Some("10.23.17.51" | "10.23.17.52")
+                endpoint["normalized"].as_str(),
+                Some("10.23.17.51" | "10.23.17.52:8443/tcp")
             )
         })
-        .map(|ip| ip["id"].as_str().expect("需要上游实体 ID"))
+        .map(|endpoint| endpoint["id"].as_str().expect("需要上游实体 ID"))
         .collect();
     let mapped: BTreeSet<_> = items(&routes)
         .iter()
@@ -184,7 +190,7 @@ fn shared_signer(sandbox: &Sandbox) -> (BTreeSet<String>, String) {
     let ferry = import(sandbox, "ferry-alpha.apk", FERRY_APK);
     let harbor = import(sandbox, "harbor-beta.apk", HARBOR_APK);
     for apk in [&ferry, &harbor] {
-        register_soft_entities(sandbox, apk, "mobile_app", 1);
+        one_entity(sandbox, "mobile_app", Some(apk));
         one_entity(sandbox, "app_id", Some(apk));
     }
     assert_eq!(entity_ids(sandbox, "app_id", None).len(), 2);
@@ -215,7 +221,6 @@ fn ers_006_shared_apk_certificate_does_not_merge_or_link_bag_certificate() {
 }
 
 #[test]
-#[ignore = "待接入 APK 同包签署者角色，见 ERS-006 验收记录"]
 fn ers_006_two_apks_link_to_their_explicit_shared_signer() {
     let Some(sandbox) = sandbox("explicit-apk-signer") else {
         return;
@@ -231,7 +236,7 @@ fn ers_006_merchant_cooccurrence_does_not_link_or_merge() {
     };
     let doc = import(
         &sandbox,
-        "merchant-review.txt",
+        "merchant-review.ini",
         MERCHANT_COOCCURRENCE.as_bytes(),
     );
     register_soft_entities(&sandbox, &doc, "business_system", 2);
@@ -242,7 +247,6 @@ fn ers_006_merchant_cooccurrence_does_not_link_or_merge() {
 }
 
 #[test]
-#[ignore = "待接入渠道结构键与商户关系，见 ERS-006 验收记录"]
 fn ers_006_explicit_merchant_binding_links_two_systems() {
     let Some(sandbox) = sandbox("explicit-merchant-binding") else {
         return;

@@ -1706,15 +1706,17 @@ fn eval_document(
     out.documents += 1;
     let document_id = format!("eval-{}", *documents);
     let extract_start = Instant::now();
-    let mut session = ruleset.begin(
-        DocInput {
-            document_id: document_id.clone(),
-        },
-        Budget {
-            deadline: Some(Instant::now() + Duration::from_secs(DOC_TIMEOUT_SECS)),
-            max_mentions: MAX_MENTIONS_PER_DOC,
-        },
-    );
+    let mut session = ruleset
+        .begin(
+            DocInput {
+                document_id: document_id.clone(),
+            },
+            Budget {
+                deadline: Some(Instant::now() + Duration::from_secs(DOC_TIMEOUT_SECS)),
+                max_mentions: MAX_MENTIONS_PER_DOC,
+            },
+        )
+        .with_parser_id(Some(&parsed.case.parser));
     let first_debug_block = out.debug_blocks.len();
     let fed = (|| -> std::result::Result<(), ExtractError> {
         for (seq, block) in &parsed.blocks {

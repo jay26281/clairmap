@@ -1,0 +1,328 @@
+{
+  "industry": "finance-bank",
+  "organization": {
+    "full_name": "澜川商业银行股份有限公司",
+    "short_name": "澜川银行",
+    "english_name": "Lanchuan Commercial Bank Co., Ltd.",
+    "uscc": "91440305L72FXTH62L"
+  },
+  "generator": "testdata/generators/m1_parse_formats.py",
+  "files": [
+    {
+      "path": "workbook-1.xlsb",
+      "appendix_b": "Office 新格式",
+      "format": "xlsb",
+      "scenario": "清算对账演练工作簿",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "sheet-1.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "slides-1.ppt",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "ppt",
+      "scenario": "清算对账演练交接提纲",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "slides-1.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "handover-1.wps",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "wps",
+      "scenario": "清算对账演练交接单",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "handover-1.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "review-1.dps",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "dps",
+      "scenario": "清算对账演练复核记录",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "review-1.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "event-1.evtx",
+      "appendix_b": "Windows 日志与注册表",
+      "format": "evtx",
+      "scenario": "清算对账演练的合成事件记录",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "events-1.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "catalog-1.mdb",
+      "appendix_b": "只识别不解析",
+      "format": "mdb",
+      "scenario": "清算对账演练的 Access 归档索引",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "catalog-1.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "signing-1.p8",
+      "appendix_b": "密钥与证书",
+      "format": "p8",
+      "scenario": "清算对账演练的虚构 Ed25519 密钥",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "signing-1.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "workbook-2.xlsb",
+      "appendix_b": "Office 新格式",
+      "format": "xlsb",
+      "scenario": "柜面切换核对工作簿",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "sheet-2.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "slides-2.ppt",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "ppt",
+      "scenario": "柜面切换核对交接提纲",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "slides-2.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "handover-2.wps",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "wps",
+      "scenario": "柜面切换核对交接单",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "handover-2.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "review-2.dps",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "dps",
+      "scenario": "柜面切换核对复核记录",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "review-2.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "event-2.evtx",
+      "appendix_b": "Windows 日志与注册表",
+      "format": "evtx",
+      "scenario": "柜面切换核对的合成事件记录",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "events-2.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "catalog-2.mdb",
+      "appendix_b": "只识别不解析",
+      "format": "mdb",
+      "scenario": "柜面切换核对的 Access 归档索引",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "catalog-2.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "signing-2.p8",
+      "appendix_b": "密钥与证书",
+      "format": "p8",
+      "scenario": "柜面切换核对的虚构 Ed25519 密钥",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "signing-2.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "workbook-3.xlsb",
+      "appendix_b": "Office 新格式",
+      "format": "xlsb",
+      "scenario": "报表归档抽查工作簿",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "sheet-3.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "slides-3.ppt",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "ppt",
+      "scenario": "报表归档抽查交接提纲",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "slides-3.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "handover-3.wps",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "wps",
+      "scenario": "报表归档抽查交接单",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "handover-3.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "review-3.dps",
+      "appendix_b": "Office 老格式与 WPS",
+      "format": "dps",
+      "scenario": "报表归档抽查复核记录",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "review-3.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "event-3.evtx",
+      "appendix_b": "Windows 日志与注册表",
+      "format": "evtx",
+      "scenario": "报表归档抽查的合成事件记录",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "events-3.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "catalog-3.mdb",
+      "appendix_b": "只识别不解析",
+      "format": "mdb",
+      "scenario": "报表归档抽查的 Access 归档索引",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "catalog-3.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    },
+    {
+      "path": "signing-3.p8",
+      "appendix_b": "密钥与证书",
+      "format": "p8",
+      "scenario": "报表归档抽查的虚构 Ed25519 密钥",
+      "features": [],
+      "planted": [
+        {
+          "type": "domain",
+          "value": "signing-3.lanchuan.example",
+          "where": "虚构资产登记"
+        }
+      ],
+      "risks": []
+    }
+  ],
+  "gaps": []
+}

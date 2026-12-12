@@ -4608,6 +4608,12 @@
           "where": "stringData.REDIS_PASSWORD"
         },
         {
+          "type": "app_id",
+          "value": "1632214507",
+          "where": "stringData.WECHATPAY_MCH_ID",
+          "normalized": "wxpay_mch:1632214507"
+        },
+        {
           "type": "credential",
           "value": "YNVQRYQCS1L6FCFJ7A8EU18UC2JVPLHT",
           "where": "stringData.WECHATPAY_API_V3_KEY"
