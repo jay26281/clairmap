@@ -61,6 +61,74 @@ export function nthIndex(text: string, needle: string, occurrence: number): numb
   return at === -1 ? first : at;
 }
 
+// 行首不显示的标记（与 markdown.ts 的列表、引用、标题一致）：列表的“- ”“1. ”、引用的“> ”、标题的“# ”，以及缩进。
+const HIDDEN_LIST = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+/;
+const HIDDEN_QUOTE = /^ {0,3}>[ \t]?/;
+const HIDDEN_HEADING = /^ {0,3}#{1,6}[ \t]+/;
+
+/** 一行原文开头有多少字符在阅读视图里不显示。 */
+export function hiddenPrefix(line: string): number {
+  const match = HIDDEN_LIST.exec(line) ?? HIDDEN_QUOTE.exec(line) ?? HIDDEN_HEADING.exec(line);
+  if (match) {
+    return match[0].length;
+  }
+  return line.length - line.trimStart().length;
+}
+
+/**
+ * 块原文里的区间 [start, end)（UTF-16 下标）在阅读视图显示文字 `shown` 里的位置 [起, 止)；找不到时为 null。
+ * 先整段找（单行、表格格子）；整段找不到（区间跨过了行首不显示的标记，如清单两行之间的“- [ ] ”里的“- ”），
+ * 就按行切开：每行去掉行首不显示的部分、去掉首尾空白后依次找，位置从第一段的起点到最后一段的终点。
+ * 区间的开头或结尾落在标记里时，标记那部分不显示，只取标记之后的文字。
+ */
+export function displaySpan(raw: string, start: number, end: number, shown: string): [number, number] | null {
+  if (end <= start) {
+    return null;
+  }
+  const needle = raw.slice(start, end);
+  const whole = nthIndex(shown, needle, occurrencesBefore(raw, needle, start));
+  if (whole !== -1) {
+    return [whole, whole + needle.length];
+  }
+  const pieces: { text: string; at: number }[] = [];
+  let lineStart = raw.lastIndexOf("\n", start - 1) + 1;
+  while (lineStart < end) {
+    const newline = raw.indexOf("\n", lineStart);
+    const lineEnd = newline === -1 ? raw.length : newline;
+    const line = raw.slice(lineStart, lineEnd).replace(/\r$/, "");
+    const from = Math.max(start, lineStart + hiddenPrefix(line));
+    const to = Math.min(end, lineStart + line.length);
+    if (to > from) {
+      const slice = raw.slice(from, to);
+      const text = slice.trim();
+      if (text !== "") {
+        pieces.push({ text, at: from + (slice.length - slice.trimStart().length) });
+      }
+    }
+    if (newline === -1) {
+      break;
+    }
+    lineStart = newline + 1;
+  }
+  const first = pieces[0];
+  if (first === undefined) {
+    return null;
+  }
+  const at = nthIndex(shown, first.text, occurrencesBefore(raw, first.text, first.at));
+  if (at === -1) {
+    return null;
+  }
+  let cursor = at + first.text.length;
+  for (const piece of pieces.slice(1)) {
+    const next = shown.indexOf(piece.text, cursor);
+    if (next === -1) {
+      return null;
+    }
+    cursor = next + piece.text.length;
+  }
+  return [at, cursor];
+}
+
 /** 提及在检视器里显示的值：有规范值用规范值，否则用原文。 */
 export function displayValue(row: { raw: string; normalized?: string | null }): string {
   return row.normalized != null && row.normalized !== "" ? row.normalized : row.raw;
