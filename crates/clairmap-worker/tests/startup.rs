@@ -30,13 +30,11 @@ fn sbx_001_worker_outside_a_sandbox_never_says_hello_unless_it_locked_itself() {
         output.stderr.len()
     );
     let code = output.status.code().expect("以退出码结束，不是被信号终止");
+    #[cfg(not(target_os = "linux"))]
+    assert!(output.stdout.is_empty(), "这个平台不在沙箱里时不该发 hello");
     if output.stdout.is_empty() {
         assert!(exit_code::is_self_check(code), "自检退出码 {code}");
     } else {
-        assert!(
-            cfg!(target_os = "linux"),
-            "这个平台不在沙箱里时不该发 hello"
-        );
         let (header, payload) = output
             .stdout
             .split_at_checked(FrameHeader::LEN)
