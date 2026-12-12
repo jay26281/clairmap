@@ -40,3 +40,39 @@ pub fn without_cross_project_search_deadline<T>(run: impl FnOnce() -> T) -> T {
 pub(crate) fn cross_project_search_deadline_enabled() -> bool {
     CROSS_PROJECT_SEARCH_DEADLINE.get()
 }
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) enum ReadDeadline {
+    Unbounded,
+    Expired,
+}
+
+#[cfg(test)]
+thread_local! {
+    static READ_DEADLINE: std::cell::Cell<Option<ReadDeadline>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+impl ReadDeadline {
+    /// 仅在当前线程覆盖索引扫描和问答快照的时间期限。
+    pub(crate) fn with<T>(self, run: impl FnOnce() -> T) -> T {
+        struct Reset(Option<ReadDeadline>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                READ_DEADLINE.set(self.0);
+            }
+        }
+        let _reset = Reset(READ_DEADLINE.replace(Some(self)));
+        run()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn read_deadline(deadline: std::time::Instant) -> Option<std::time::Instant> {
+    match READ_DEADLINE.get() {
+        None => Some(deadline),
+        Some(ReadDeadline::Unbounded) => None,
+        Some(ReadDeadline::Expired) => Some(std::time::Instant::now()),
+    }
+}

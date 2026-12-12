@@ -107,6 +107,14 @@ pub(crate) fn turn(
     store::turn(view, project, id)
 }
 
+pub(crate) fn completed_context(
+    view: &Query<'_>,
+    conversation: &str,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    store::completed_context(view, conversation, limit)
+}
+
 pub(crate) fn start(
     tx: &mut Tx<'_>,
     op: &str,

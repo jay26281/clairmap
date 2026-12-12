@@ -2,6 +2,8 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -39,13 +41,12 @@ fn error() -> LlmError {
 }
 
 fn file(path: &Path) -> Result<File, LlmError> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|_| error())
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    // 另一请求可同时读回私有目录。锁文件从创建时就只授属主读写权限。
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path).map_err(|_| error())
 }
 
 fn lock(file: &File, shared: bool) -> Result<bool, LlmError> {
@@ -303,6 +304,29 @@ fn streak(gate: &mut File) -> Result<u8, LlmError> {
 mod tests {
     use super::*;
     use crate::modules::ingest::test_support::TestProject;
+
+    #[cfg(unix)]
+    #[test]
+    fn llm_009_new_lock_is_private_during_dispatch_directory_readback() {
+        let test = TestProject::new();
+        let id = uuid_v7().unwrap();
+        let dispatch = Dispatch::new(&test.runtime.global, &id, Some(2), Via::Cli).unwrap();
+        let check = || clairmap_platform::check_private_dir(&dispatch.dir).unwrap();
+        // 固定复现另一请求在目录初查与最终读回之间创建首把锁的顺序。
+        assert!(check().is_ok());
+        let gate = file(&dispatch.dir.join("select.lock")).unwrap();
+        assert!(lock(&gate, false).unwrap());
+        let readback = check();
+        assert!(
+            readback.is_ok(),
+            "调度目录读回发现 {:?}",
+            readback
+                .findings
+                .iter()
+                .map(|finding| finding.code)
+                .collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn llm_009_qa_and_queue_share_model_admission() {

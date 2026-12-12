@@ -632,6 +632,66 @@ fn new_search_project(engine: &Engine, name: &str) -> String {
 }
 
 #[test]
+fn prj_010_sch_002_equal_content_ids_keep_each_projects_search_and_graph_evidence() {
+    use crate::modules::graph;
+    use crate::test_support::without_cross_project_search_deadline;
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let projects = ["同内容甲项目", "同内容乙项目"].map(|name| new_search_project(&engine, name));
+    let path = env.root().join("同内容夹具.txt");
+    let body = "跨库同内容定位节点 192.0.2.42";
+    std::fs::write(&path, body).unwrap();
+    let fixture = projects.each_ref().map(|id| {
+        let imported = ok(&engine, "import", json!({"project":id,"paths":[path],"no_parse":true}));
+        let doc = imported["items"][0]["document_id"].as_str().unwrap().to_owned();
+        let session = project::open_session_for_write(&runtime.project_env(), id).unwrap();
+        graph::stage_paragraphs(&session, &doc, 0, false, &[body]);
+        graph::with_test_run_budget(Duration::from_secs(600), || {
+            ok(&engine, "extract.run", json!({"project":id}));
+        });
+        complete_index(&engine, json!({"project":id}));
+        let mentions = ok(&engine, "mention.list", json!({"project":id,"doc":doc,"entity_type":"ip"}));
+        assert_eq!(mentions["items"].as_array().unwrap().len(), 1);
+        let mention = &mentions["items"][0];
+        let located = ok(&engine, "doc.locate", json!({
+            "project":id,"document":doc,"generation":0,"block":mention["block_id"],"field":"text"
+        }));
+        assert_eq!(located["state"], "exact");
+        assert_eq!(located["location"]["project_id"], *id);
+        assert_eq!(located["location"]["block_id"], mention["block_id"]);
+        assert_eq!(located["mentions"][0]["mention_id"], mention["id"]);
+        assert_eq!(located["entities"].as_array().unwrap().len(), 1);
+        (doc, mention["block_id"].clone(), mention["id"].clone(), located["entities"][0]["id"].clone())
+    });
+    assert_eq!(fixture[0].1, fixture[1].1);
+    assert_eq!(fixture[0].2, fixture[1].2);
+    assert_ne!(fixture[0].3, fixture[1].3);
+
+    for command in ["search.text", "search.filter"] {
+        let reply = without_cross_project_search_deadline(|| {
+            ok(
+                &engine,
+                command,
+                json!({"query":"跨库同内容定位节点","all_projects":true}),
+            )
+        });
+        let hits = reply["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 2);
+        for (project, (doc, _, _, _)) in projects.iter().zip(&fixture) {
+            assert_eq!(
+                hits.iter()
+                    .filter(|hit| hit["project_id"] == *project
+                        && hit["document_id"] == *doc
+                        && hit["location"]["type"] == "block")
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
 fn prj_010_sch_001_search_all_merges_project_ranks_and_checks_each_mask() {
     use crate::modules::audit::list_events;
     use clairmap_contracts::audit::Via;

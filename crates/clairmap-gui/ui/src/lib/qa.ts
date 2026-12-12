@@ -72,6 +72,8 @@ export type SourceLocation =
       type: "block";
       project_id: string;
       document_id: string;
+      /** 资料修订（选区问答的锚点照 doc locate 的结果原样带回）。 */
+      doc_epoch?: { hlc: { wall_ms: number; counter: number }; client_id: string };
       generation: number;
       block_id: string;
       block_seq?: number;

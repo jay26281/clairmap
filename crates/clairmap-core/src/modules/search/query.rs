@@ -26,12 +26,24 @@ pub(crate) struct WorkBudget {
 }
 
 impl WorkBudget {
-    pub(crate) fn new(deadline: Instant) -> Self {
+    pub(crate) fn new(deadline: impl Into<Option<Instant>>) -> Self {
         Self {
-            deadline: Some(deadline),
+            deadline: deadline.into(),
             rows: 0,
             row_limit: MAX_ROWS,
             decoded: 0,
+        }
+    }
+
+    pub(crate) fn index_deadline() -> Option<Instant> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        #[cfg(test)]
+        {
+            crate::test_support::read_deadline(deadline)
+        }
+        #[cfg(not(test))]
+        {
+            Some(deadline)
         }
     }
 
@@ -53,7 +65,7 @@ impl WorkBudget {
         self
     }
 
-    fn timed_out(&self) -> bool {
+    pub(super) fn timed_out(&self) -> bool {
         deadline_reached(self.deadline)
     }
 

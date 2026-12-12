@@ -34,12 +34,16 @@
   import { displayValue, nthIndex, occurrencesBefore, spanIndices } from "../lib/mention-marks";
   import { inFocus, mentions, setFocus } from "../lib/mentions.svelte";
   import { charSpanToBytes } from "../lib/llm";
-  import { app, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
+  import { app, available, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
+  import { SELECTION_MAX_BYTES, selectionAnchor, selectionPreview } from "../lib/selection";
+  import { CHECK_INTERVAL_MS, docFingerprint } from "../lib/doc-change";
+  import type { DocLocate } from "../lib/commands";
+  import { pushNotice } from "../lib/state.svelte";
 
   // 资料页的详情区（gui.md 第 6.4、6.5 节）：`onClose` 给了时（窄窗口里详情盖住列表）显示“返回列表”。
   // `at` 给了时（从检索结果打开，G3）：读到那一块后打开查找条、填上检索词，跳到那一块里的匹配。
-  let { id, onClose, at }: { id: string; onClose?: () => void; at?: DocTarget } = $props();
+  let { id, onClose, at, onReload }: { id: string; onClose?: () => void; at?: DocTarget; onReload?: () => void } = $props();
 
   /** 第一批读多少块（尽快显示），之后每批多少块，一次最多读到多少块（再多要用户点“继续加载”）。 */
   const FIRST = 200;
@@ -149,6 +153,42 @@
   const HL_ALL = "cm-mention";
   const HL_FOCUS = "cm-mention-focus";
   const HL_CURRENT = "cm-mention-current";
+  /** 从证据或引用跳进来时钉住的原文：与选区、提及都不同的样式，几秒后变淡再消失，用户开始选文字时立即清掉。 */
+  const HL_PIN = "cm-evidence";
+  const HL_PIN_FADING = "cm-evidence-fading";
+  const PIN_SHOW_MS = 3000;
+  const PIN_FADE_MS = 1500;
+  let pinFading = $state(false);
+  let pinTimers: ReturnType<typeof setTimeout>[] = [];
+
+  function clearPinTimers(): void {
+    for (const timer of pinTimers) {
+      clearTimeout(timer);
+    }
+    pinTimers = [];
+  }
+
+  /** 钉住之后：先正常显示，再变淡，最后清掉。 */
+  function schedulePinFade(): void {
+    clearPinTimers();
+    pinFading = false;
+    pinTimers = [
+      setTimeout(() => (pinFading = true), PIN_SHOW_MS),
+      setTimeout(() => {
+        pinned = [];
+        pinFading = false;
+      }, PIN_SHOW_MS + PIN_FADE_MS),
+    ];
+  }
+
+  /** 用户开始选文字：钉住的高亮立即清掉，免得和选区混在一起。 */
+  function onSelectStart(): void {
+    if (pinned.length > 0) {
+      clearPinTimers();
+      pinned = [];
+      pinFading = false;
+    }
+  }
   /** 从实体、关系的证据打开时钉住的区间（G4），与提及叠加层的“当前一处”同样上色。 */
   let pinned = $state.raw<{ block_id: string; span: { start: number; end: number } }[]>([]);
   let pinnedRanges: Range[] = [];
@@ -263,16 +303,17 @@
       }
     }
     pinnedRanges = pins;
-    currentRanges.push(...pins);
     CSS.highlights.set(HL_ALL, new Highlight(...all));
     CSS.highlights.set(HL_FOCUS, new Highlight(...inFocusRanges));
     CSS.highlights.set(HL_CURRENT, new Highlight(...currentRanges));
+    CSS.highlights.set(HL_PIN, new Highlight(...(pinFading ? [] : pins)));
+    CSS.highlights.set(HL_PIN_FADING, new Highlight(...(pinFading ? pins : [])));
     painted = placed;
   }
 
   // 内容、视图、工作表、查找与提及任何一样变了都重画（等页面更新完再画）。
   $effect(() => {
-    void [shown, view, sheet, find, blocks, pinned, mentions.located, mentions.rows, mentions.focus, mentions.step, overlayOn, focusTarget];
+    void [shown, view, sheet, find, blocks, pinned, pinFading, mentions.located, mentions.rows, mentions.focus, mentions.step, overlayOn, focusTarget];
     void tick().then(paint);
   });
 
@@ -357,6 +398,72 @@
     error = outcome.ok ? null : (outcome.error ?? null);
     loading = false;
     void loadRest();
+    // 记下打开时的指纹，窗口重新获得焦点时拿来比（资料在别处被改过就提示重新载入）。
+    if (outcome.data) {
+      void fingerprintNow().then((fingerprint) => {
+        if (alive && typeof fingerprint === "string" && fingerprint !== "deleted") {
+          baseline = fingerprint;
+        }
+      });
+    }
+  }
+
+  // —— 资料在别处被改过（gui.md 第 13.22 节） ——
+  let baseline: string | null = null;
+  let changed = $state<"updated" | "deleted" | null>(null);
+  let lastCheck = 0;
+
+  /** 现在的指纹；资料已不存在时为 "deleted"，取不到时为 null。 */
+  async function fingerprintNow(): Promise<string | null> {
+    const shown = await call<DocDetail>("doc.show", withProject({ document: id }));
+    if (!shown.data) {
+      return shown.error?.code === "NOT_FOUND" ? "deleted" : null;
+    }
+    let epoch: { hlc: { wall_ms: number; counter: number }; client_id: string } | null = null;
+    const first = blocks[0];
+    if (first && available("doc.locate")) {
+      const located = await call<DocLocate>("doc.locate", withProject({ document: id, block: first.id, generation, field: "text" }));
+      epoch =
+        located.data?.state === "exact" && located.data.location?.type === "block"
+          ? (located.data.location.doc_epoch ?? null)
+          : { hlc: { wall_ms: -1, counter: -1 }, client_id: "gone" };
+    }
+    return docFingerprint(shown.data, epoch);
+  }
+
+  async function checkChanged(): Promise<void> {
+    const now = Date.now();
+    if (baseline === null || changed !== null || loading || now - lastCheck < CHECK_INTERVAL_MS) {
+      return;
+    }
+    lastCheck = now;
+    const fingerprint = await fingerprintNow();
+    if (!alive || fingerprint === null) {
+      return;
+    }
+    if (fingerprint === "deleted") {
+      changed = "deleted";
+    } else if (fingerprint !== baseline) {
+      changed = "updated";
+    }
+  }
+
+  function onVisibility(): void {
+    if (document.visibilityState === "visible") {
+      void checkChanged();
+    }
+  }
+
+  function reload(): void {
+    if (onReload) {
+      onReload();
+      return;
+    }
+    changed = null;
+    baseline = null;
+    blocks = [];
+    detail = null;
+    void loadFirst();
   }
 
   /** 后台接着读，直到读完或到上限。中途解析结果换了一代（重新解析过），就从头再读。 */
@@ -550,6 +657,9 @@
       CSS.highlights.delete(HL_ALL);
       CSS.highlights.delete(HL_FOCUS);
       CSS.highlights.delete(HL_CURRENT);
+      CSS.highlights.delete(HL_PIN);
+      CSS.highlights.delete(HL_PIN_FADING);
+      clearPinTimers();
     }
     if (findTimer !== null) {
       clearTimeout(findTimer);
@@ -570,7 +680,7 @@
     if (key === landed) {
       return;
     }
-    const wantedBlock = target.evidence?.pieces[0]?.block_id ?? target.candidate?.block_id;
+    const wantedBlock = target.evidence?.pieces[0]?.block_id ?? target.candidate?.block_id ?? target.block;
     if (wantedBlock !== undefined && !blockById.has(wantedBlock) && count < total) {
       // 证据只给块 ID：读到它为止（超过一次读取的上限也读下去）。
       if (!busy) {
@@ -612,6 +722,23 @@
       await landEvidence({ mention: candidateId, generation: entry && span ? generation : -1, pieces: span ? [{ block_id, span }] : [] });
       return;
     }
+    if (target.block) {
+      // 关系的记录与两端：只有块 ID。块不在当前这一代里就说明原文已变，不拿别的块冒充。
+      const entry = blockById.get(target.block);
+      evidenceGone = !entry;
+      if (entry) {
+        const sheetOf = entry.block.locator.sheet ?? null;
+        if (view === "reading" && sheetOf !== null && sheetOf !== sheet) {
+          activeSheet = sheetOf;
+        }
+        await tick();
+        const element = root?.querySelector(`[data-block="${CSS.escape(entry.block.id)}"]`);
+        element?.scrollIntoView({ block: "center" });
+        element?.classList.add("block-flash");
+        setTimeout(() => element?.classList.remove("block-flash"), 2000);
+      }
+      return;
+    }
     const block = target.seq !== undefined && target.generation === generation ? blocks[target.seq] : undefined;
     if (target.query !== "") {
       findOpen = true;
@@ -646,6 +773,7 @@
       activeSheet = sheetOf;
     }
     pinned = evidence.pieces.filter((piece) => blockById.has(piece.block_id));
+    schedulePinFade();
     await tick();
     paint();
     const element = pinnedRanges[0]?.startContainer.parentElement;
@@ -658,6 +786,103 @@
   }
 
   let evidenceGone = $state(false);
+
+  // —— 选中文字问模型（gui.md 第 6.18 节，command-api.md 第 17 节） ——
+  // 在一个块里选中文字，选区旁出现“问模型”。点了把选区换成原字段的字节区间，经 doc locate 取到同一生效块的锚点
+  // （含资料修订），作为“关于”交给问答面板；只交锚点，不交选中的原文。超过 1024 字节先提醒，不提交。
+  let pick = $state<{ x: number; y: number; block: string; before: string; selected: string } | null>(null);
+  let pickBusy = $state(false);
+
+  function onSelectionEnd(): void {
+    if (!qaReady() || !detail?.content) {
+      pick = null;
+      return;
+    }
+    const selection = window.getSelection();
+    const text = selection?.toString() ?? "";
+    if (!selection || selection.rangeCount === 0 || text.trim() === "") {
+      pick = null;
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    const hostOf = (node: Node): Element | null => (node instanceof Element ? node : node.parentElement)?.closest("[data-block]") ?? null;
+    const host = hostOf(range.startContainer);
+    const rect = range.getBoundingClientRect();
+    if (!host || !root?.contains(host)) {
+      pick = null;
+      return;
+    }
+    if (hostOf(range.endContainer) !== host) {
+      // 选区跨了几块：一个锚点只对应一块，提示在一段里选。
+      pick = { x: rect.right, y: rect.bottom, block: "", before: "", selected: "" };
+      return;
+    }
+    const prefix = document.createRange();
+    prefix.setStart(host, 0);
+    prefix.setEnd(range.startContainer, range.startOffset);
+    pick = { x: rect.right, y: rect.bottom, block: host.getAttribute("data-block") ?? "", before: prefix.toString(), selected: text };
+  }
+
+  // 滚动时收起“问模型”（它按选区当时的位置固定显示，滚走了就对不上）。
+  $effect(() => {
+    if (!pick) {
+      return;
+    }
+    const close = (): void => {
+      pick = null;
+    };
+    document.addEventListener("scroll", close, { capture: true, once: true });
+    return () => document.removeEventListener("scroll", close, { capture: true });
+  });
+
+  async function askSelection(): Promise<void> {
+    const current = pick;
+    if (!current || pickBusy) {
+      return;
+    }
+    if (current.block === "") {
+      pushNotice(t("qa.selection.cross"), { sticky: false });
+      return;
+    }
+    const entry = blockById.get(current.block);
+    if (!entry) {
+      pushNotice(t("qa.selection.lost"), { sticky: false });
+      return;
+    }
+    const anchor = selectionAnchor(entry.block.text, current.before, current.selected);
+    if (!anchor.ok) {
+      pushNotice(
+        anchor.reason === "too_long"
+          ? t("qa.selection.too.long", { bytes: anchor.bytes ?? 0, max: SELECTION_MAX_BYTES })
+          : t("qa.selection.not.found"),
+        { sticky: false },
+      );
+      return;
+    }
+    pickBusy = true;
+    const located = await call<DocLocate>(
+      "doc.locate",
+      withProject({ document: id, block: current.block, generation, field: "text", start: anchor.start, end: anchor.end }),
+    );
+    pickBusy = false;
+    const location = located.data?.state === "exact" ? located.data.location : undefined;
+    if (!location || location.type !== "block") {
+      pushNotice(t("qa.selection.lost"), { sticky: false });
+      return;
+    }
+    // 显示用的块序与定位可以省；区间用这次选的。
+    const { block_seq: _seq, locator: _locator, ...anchored } = location as typeof location & { locator?: unknown };
+    void _seq;
+    void _locator;
+    pick = null;
+    window.getSelection()?.removeAllRanges();
+    askWith({
+      about: {
+        value: { type: "source_location", location: { ...anchored, range: { start: anchor.start, end: anchor.end } } },
+        text: t("qa.about.selection", { text: selectionPreview(current.selected) }),
+      },
+    });
+  }
 
   /** 标题：文件名；随手记没有文件名，取正文开头 20 个字，还没读到正文时写“随手记”。 */
   function titleOf(doc: DocDetail): string {
@@ -678,7 +903,8 @@
   void loadFirst();
 </script>
 
-<svelte:window onkeydown={onWindowKey} />
+<svelte:window onkeydown={onWindowKey} onfocus={() => void checkChanged()} />
+<svelte:document onvisibilitychange={onVisibility} />
 
 <!-- 详情头（原型的 .dhead，44 px）：文件名与一排图标按钮；滚动时停在顶上 -->
 <div class="dhead">
@@ -745,13 +971,34 @@
   </div>
 {/if}
 <ErrorBox {error} />
+{#if changed === "updated"}
+  <div class="box notice doc-changed">
+    <span>{t("doc.changed")}</span>
+    <button type="button" class="sm" onclick={reload}>{t("doc.changed.reload")}</button>
+  </div>
+{:else if changed === "deleted"}
+  <div class="box warn">{t("doc.changed.deleted")}</div>
+{/if}
 {#if evidenceGone}
   <div class="box warn">{t("doc.evidence.gone")}</div>
 {/if}
 
+{#if pick}
+  <button
+    type="button"
+    class="sm qa-pick"
+    style:left="{Math.min(pick.x, window.innerWidth - 120)}px"
+    style:top="{Math.min(pick.y + 6, window.innerHeight - 40)}px"
+    disabled={pickBusy}
+    title={t("qa.selection.title")}
+    onmousedown={(event) => event.preventDefault()}
+    onclick={askSelection}><Icon name="spark" size={14} /> {t("qa.ask.model")}</button
+  >
+{/if}
+
 {#if detail}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="doc-page" bind:this={root} onclick={onContentClick}>
+  <div class="doc-page" bind:this={root} onclick={onContentClick} onselectstart={onSelectStart} onmouseup={() => setTimeout(onSelectionEnd, 0)} onkeyup={() => setTimeout(onSelectionEnd, 0)}>
   <div class="doc-meta">
     <span>{bytesText(detail.document.size)}</span>
     <span class="muted">·</span>

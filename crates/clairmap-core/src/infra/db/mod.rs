@@ -63,7 +63,7 @@ pub(crate) use error::{
     WriteError,
 };
 #[allow(unused_imports)]
-pub(crate) use inspect::{MigrationStatus, ModuleVersion, ReadOnlyDb};
+pub(crate) use inspect::{MigrationStatus, ModuleVersion, ReadOnlyDb, ScanDeadline};
 #[allow(unused_imports)]
 pub(crate) use meta::{meta_get, meta_set};
 #[allow(unused_imports)]

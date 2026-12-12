@@ -456,6 +456,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "块选区使用带资料修订、解析代次、块 ID、字段和非空 UTF-8 字节区间的锚点。\n核心复核后读取至多 1024 字节的选区原文。",
           "properties": {
             "location": {
               "$ref": "#/$defs/SourceLocation"

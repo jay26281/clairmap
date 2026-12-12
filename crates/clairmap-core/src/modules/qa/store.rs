@@ -198,6 +198,21 @@ pub(crate) fn turn_page(
     )
 }
 
+/// 提示上下文只从有提交答案的轮选择，未完成的轮不占历史限额。
+pub(super) fn completed_context(
+    view: &Query<'_>,
+    conversation: &str,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT turn_id FROM qa_turn
+         WHERE conversation_id = ?1 AND deleted = 0 AND status = 'completed'
+         ORDER BY created_hlc DESC, turn_id DESC LIMIT ?2",
+        &[conversation.into(), i64::from(limit).into()],
+        |row| row.get_text(0),
+    )
+}
+
 pub(crate) fn turn(
     view: &Query<'_>,
     project: &str,

@@ -5,9 +5,8 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use clairmap_contracts::search::{SearchProjectText, SearchProjectTextParams};
 use clairmap_contracts::{cli::ErrorCode, qa_cmd::QaGap};
 use serde::Serialize;
 
@@ -15,13 +14,11 @@ use crate::Engine;
 use crate::infra::crypto::keystore::ProjectKeys;
 use crate::infra::db::{Query, ReadBudget};
 use crate::infra::ids::HmacIds;
-use crate::modules::{project, search::project_text};
+use crate::modules::project;
 use crate::paths::Locations;
 
-use super::super::search::{
-    ReadTarget, fixed_error, fixed_read_target, read_target, structured_error,
-};
-use super::super::{CommandError, Reply};
+use super::super::CommandError;
+use super::super::search::{ReadTarget, fixed_error, fixed_read_target};
 use super::{Delivery, Evidence, Page, invalid_registry};
 
 pub(in crate::commands) struct Snapshot<'a> {
@@ -31,8 +28,8 @@ pub(in crate::commands) struct Snapshot<'a> {
     pub(in crate::commands) ids: &'a HmacIds,
     pub(in crate::commands) dir: &'a Path,
     pub(in crate::commands) keys: &'a ProjectKeys,
-    pub(in crate::commands) deadline: Instant,
-    pub(super) read_budget: Option<&'a ReadBudget>,
+    pub(super) deadline: Option<Instant>,
+    pub(super) read_budget: &'a ReadBudget,
 }
 
 pub(super) struct Target {
@@ -61,7 +58,7 @@ impl Target {
     ) -> Result<Page, CommandError> {
         let budget = ReadBudget::new(rows, bytes);
         let target = fixed_read_target(&self.locations, &self.project)?;
-        let page = snapshots(target, deadline, cancelled, Some(&budget), query);
+        let page = snapshots(target, deadline, cancelled, &budget, query);
         if budget.exhausted() {
             // 有界全文检索可以先交付已核对的资料，硬限额后的候选不参与排序。
             let page = page
@@ -83,7 +80,7 @@ impl Target {
     ) -> Result<Option<R>, CommandError> {
         let budget = ReadBudget::new(rows, bytes);
         let target = fixed_read_target(&self.locations, &self.project)?;
-        let result = snapshots(target, deadline, cancelled, Some(&budget), read);
+        let result = snapshots(target, deadline, cancelled, &budget, read);
         if budget.exhausted() {
             return Err(CommandError::new(
                 ErrorCode::QaLimit,
@@ -106,7 +103,7 @@ fn snapshots<R>(
     mut target: ReadTarget,
     deadline: Instant,
     cancelled: Arc<AtomicBool>,
-    budget: Option<&ReadBudget>,
+    budget: &ReadBudget,
     query: impl FnOnce(&Snapshot<'_>) -> Result<R, CommandError>,
 ) -> Result<R, CommandError> {
     let mut db = target.open()?;
@@ -114,6 +111,10 @@ fn snapshots<R>(
     let keys = target.keys()?;
     let ids = HmacIds::new(keys.id_key());
     let dir = target.dir();
+    #[cfg(test)]
+    let deadline = crate::test_support::read_deadline(deadline);
+    #[cfg(not(test))]
+    let deadline = Some(deadline);
     db.interruptible_read(deadline, Arc::clone(&cancelled))
         .map_err(fixed_error)?;
     target
@@ -126,29 +127,23 @@ fn snapshots<R>(
         }
         Ok(db
             .read(|view| {
-                let read = |view, global| {
-                    query(&Snapshot {
-                        project: &target.project,
-                        view,
-                        global,
-                        ids: &ids,
-                        dir: &dir,
-                        keys: &keys,
-                        deadline,
-                        read_budget: budget,
-                    })
-                };
-                Ok(match budget {
-                    Some(budget) => read(&view.bounded(budget), &global.bounded(budget)),
-                    None => read(view, global),
-                })
+                Ok(query(&Snapshot {
+                    project: &target.project,
+                    view: &view.bounded(budget),
+                    global: &global.bounded(budget),
+                    ids: &ids,
+                    dir: &dir,
+                    keys: &keys,
+                    deadline,
+                    read_budget: budget,
+                }))
             })
             .map_err(fixed_error)
             .flatten())
     });
     target.registry.clear_deadline().map_err(fixed_error)?;
     target.recheck()?;
-    if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
+    if cancelled.load(Ordering::Relaxed) || deadline.is_some_and(|at| Instant::now() >= at) {
         return Err(CommandError::new(
             ErrorCode::QaTimeout,
             "问答读取超过工作期限或已停止",
@@ -159,42 +154,6 @@ fn snapshots<R>(
 
 fn not_found() -> CommandError {
     CommandError::new(ErrorCode::NotFound, "项目不可读")
-}
-
-pub(in crate::commands) fn project_text_command(
-    engine: &Engine,
-    params: SearchProjectTextParams,
-) -> Result<Reply<SearchProjectText>, CommandError> {
-    if !matches!(
-        engine.via,
-        clairmap_contracts::audit::Via::Cli | clairmap_contracts::audit::Via::Gui
-    ) {
-        return Err(CommandError::new(
-            ErrorCode::Denied,
-            "此入口未开放项目资料原值",
-        ));
-    }
-    project_text::validate(&params).map_err(structured_error)?;
-    let target = read_target(engine, params.project.as_deref())?;
-    snapshots(
-        target,
-        Instant::now() + Duration::from_secs(2),
-        Arc::new(AtomicBool::new(false)),
-        None,
-        |snap| {
-            project_text::page(
-                snap.view,
-                snap.global,
-                snap.ids,
-                snap.project,
-                &params,
-                snap.deadline,
-                snap.read_budget,
-            )
-            .map(Reply::ok)
-            .map_err(structured_error)
-        },
-    )
 }
 
 #[derive(Serialize)]

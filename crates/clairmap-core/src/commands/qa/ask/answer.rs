@@ -274,7 +274,7 @@ impl Run<'_> {
             .collect::<Result<_, _>>()?;
         super::check(self.tools, &selected, self.deadline, &self.cancelled)?;
         self.checkpoint()?;
-        events.segment(segment)
+        events.segment(segment, &self.session.db, &self.cancelled)
     }
 }
 
@@ -304,5 +304,77 @@ mod tests {
             .unwrap();
         assert_eq!(frames.seal(&mut unexpected), Ok(QaAnswerKind::Insufficient));
         assert!(frames.insufficient && frames.segments.is_empty());
+    }
+
+    #[test]
+    fn llm_007_qa_persisted_cancel_blocks_the_next_preview_without_watcher() {
+        use crate::modules::ingest::test_support::{TestProject, write_tx};
+        use crate::modules::qa;
+        use clairmap_contracts::llm_cmd::{LlmKind, LlmProtocol, StructuredMode};
+        use std::sync::atomic::AtomicBool;
+
+        let project = TestProject::new();
+        let engine = project.env.engine();
+        let turn = QaTurn {
+            project_id: project.project_id.clone(),
+            conversation_id: super::super::new_id().unwrap(),
+            turn_id: super::super::new_id().unwrap(),
+            retry_of: None,
+            question: "虚构问题".into(),
+            about: None,
+            status: QaTurnStatus::Running,
+            model: QaModel {
+                config_id: "fixture".into(),
+                config_name: "fixture".into(),
+                protocol: LlmProtocol::Openai,
+                model: "fixture".into(),
+                destination: LlmKind::Local,
+                structured: StructuredMode::StrictParse,
+                template_version: "qa-5".into(),
+                retrieval: None,
+                parameters: QaModelParameters {
+                    temperature: None,
+                    top_p: None,
+                    seed: None,
+                    context_tokens: 8192,
+                    max_output_tokens: 1024,
+                },
+            },
+            egress_attempted: false,
+            reason: None,
+            elapsed_ms: 0,
+            counts: QaCounts::default(),
+            answer: None,
+            citations: Vec::new(),
+            queries: Vec::new(),
+        };
+        write_tx(&project.session, |tx| {
+            qa::create(tx, &turn.conversation_id, "虚构对话")?;
+            qa::start(tx, "fixture-op", &turn, 0, &[])
+        });
+        let segment = QaSegment {
+            text: "虚构事实".into(),
+            citation_ids: vec![QaCitationId("r_fixture".into())],
+        };
+        let mut emitted = Vec::new();
+        let mut sink = |event| {
+            emitted.push(event);
+            let reply = engine
+                .run_command("qa.cancel", serde_json::json!({"turn_id":turn.turn_id}))
+                .unwrap();
+            assert_eq!(reply.data["state"], "requested");
+        };
+        let mut events = Events::new(&turn, &mut sink);
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(
+            events.segment(&segment, &project.session.db, &cancelled),
+            Ok(())
+        );
+        assert_eq!(
+            events.segment(&segment, &project.session.db, &cancelled),
+            Err(QaReason::Cancelled)
+        );
+        assert_eq!(events.seq, 1);
+        assert_eq!(emitted.len(), 1);
     }
 }
