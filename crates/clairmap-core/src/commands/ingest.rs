@@ -926,12 +926,15 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
     let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::Import)?;
     let config = write_config(engine, &runtime, &session.id)?;
     let masked = config.display.mask_secrets;
+    let log =
+        super::runtime_log::RuntimeLog::new(runtime.locations.data_dir.path.clone(), config.log);
     let no_parse = params.no_parse;
     let no_ocr = params.no_ocr;
     let request = import_request(&runtime, &session, params, config.import);
     let progress = |progress: Progress| engine.emit_progress(event_of(progress));
     match ingest::run_import(&session, &request, &progress) {
         Ok(outcome) => {
+            log.import(engine, &session, &outcome.report);
             // 批次提交之后接着消费本项目的解析队列（ADR-0035 D55 第 1 点；sandbox.md 第 14.3 节）。没有新入队的任务时也消费
             // 队列里已有的；遇到冲突或被沙箱拒绝只给一条提示，导入照常成功，任务留在 `queued`（`--no-parse` 跳过）。
             let parse_progress = |progress: parse::ParseProgress| {

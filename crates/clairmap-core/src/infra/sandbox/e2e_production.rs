@@ -117,6 +117,133 @@ fn named_children(
         .collect()
 }
 
+/// 解析中途、尚未提交时的落盘状态（SEC-006）：worker 已交回含标记的 IR、核心已校验并写进加密暂存，消费线程停在提交之前，
+/// 这时扫描这次运行用到的全部目录（数据目录、密钥目录、程序与运行时目录）。进程在这一刻被杀留下的就是这些文件——被杀的进程
+/// 不会再写任何东西；核心里不能起子进程（`cargo xtask arch` 的 R13），真实的强杀在 `clairmap-cli` 的
+/// `tests/m1_privacy_e2e.rs`（`slow_ci_sec_006_parse_killed_after_the_marker_reaches_ir_staging_leaves_no_plaintext`）。
+/// 放行之后照常提交，再扫一遍。
+#[test]
+fn slow_ci_sec_006_parse_paused_before_commit_has_only_ciphertext_on_disk() {
+    use crate::infra::sandbox::{StagedBlocks, StagedIr};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const MARK: &str = "M1-SEC006-虚构解析中止正文-V73K";
+    const FILE: &str = "M1-SEC006-虚构解析中止文件-K73V.txt";
+    static REACHED: AtomicBool = AtomicBool::new(false);
+    static RELEASE: AtomicBool = AtomicBool::new(false);
+
+    fn scan(dir: &Path, needles: &[Vec<u8>], saw: &mut [bool; 4]) {
+        for entry in dir.read_dir().unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let kind = entry.file_type().unwrap();
+            assert!(!name.to_string_lossy().contains("M1-SEC006-虚构解析中止"));
+            if kind.is_dir() {
+                scan(&entry.path(), needles, saw);
+            } else if kind.is_file() {
+                saw[0] |= name == "global.db";
+                saw[1] |= name == "master.key";
+                saw[2] |= name.to_string_lossy().ends_with("-wal");
+                saw[3] |= name.to_string_lossy().starts_with("ir-")
+                    && entry
+                        .path()
+                        .ancestors()
+                        .any(|path| path.file_name().is_some_and(|part| part == "staging"));
+                let bytes = match std::fs::read(entry.path()) {
+                    Ok(bytes) => bytes,
+                    // 运行中的进程按字节区间锁住的锁文件（Windows 上读被锁的区间会失败）；锁文件不存放内容。
+                    Err(error) if name.to_string_lossy().ends_with("lock") => {
+                        eprintln!("锁文件读不了（{:?}），跳过", error.kind());
+                        continue;
+                    }
+                    Err(error) => panic!("扫描文件失败：{:?}", error.kind()),
+                };
+                assert!(
+                    needles
+                        .iter()
+                        .all(|needle| !bytes.windows(needle.len()).any(|part| part == needle)),
+                    "有明文标记落盘"
+                );
+            }
+        }
+    }
+    /// 扫描中途断言失败时也要放行消费线程，否则 `thread::scope` 等它结束会永远等下去。
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            RELEASE.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let exe = need_prod_worker!();
+    let bench = Bench::new(&exe, true, 1, 180);
+    let session = &bench.project.session;
+    let text = format!(
+        "{MARK}\n{}",
+        "虚构列表 ScanFixtureV73K row source payload.\n".repeat(280_000)
+    );
+    import_files(session, &[(FILE, text)]);
+    let vault = vault_of(session);
+    let ids = ids_of(session);
+    let inputs = crate::modules::parse::SessionInputs::new(&session.db);
+    let mut fault = ParseFault::new();
+    fault.before_commit = Some(|ir: &mut StagedIr<'_>| {
+        assert!(
+            matches!(ir.blocks, StagedBlocks::Spilled(_)),
+            "夹具必须进入加密暂存"
+        );
+        let block = ir.iter_blocks().unwrap().next().unwrap().unwrap();
+        assert!(block.text.contains(MARK), "暂存首块必须含已读取的标记");
+        REACHED.store(true, Ordering::SeqCst);
+        while !RELEASE.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let mut needles = Vec::new();
+    for marker in [MARK, FILE] {
+        needles.push(marker.as_bytes().to_vec());
+        needles.push(marker.encode_utf16().flat_map(u16::to_le_bytes).collect());
+        needles.push(marker.encode_utf16().flat_map(u16::to_be_bytes).collect());
+    }
+    let roots = [
+        bench.project.env.root(),
+        bench.install.dir.path().to_path_buf(),
+        bench.install.keys.path().to_path_buf(),
+    ];
+    let request = request(&bench, Some(Arc::new(fault)));
+    let outcome = thread::scope(|scope| {
+        let consumer = scope.spawn(|| {
+            let mut broker = Broker::with_options(scope, production_options());
+            run_parse(session, &request, &vault, &ids, &inputs, &mut broker)
+        });
+        let release = Release;
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while !REACHED.load(Ordering::SeqCst) {
+            assert!(
+                !consumer.is_finished() && Instant::now() < deadline,
+                "消费运行没有停在提交之前"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let mut saw = [false; 4];
+        for root in &roots {
+            scan(root, &needles, &mut saw);
+        }
+        drop(release);
+        assert_eq!(
+            saw, [true; 4],
+            "必须实际扫描全局库、主密钥、WAL 与 IR 暂存文件"
+        );
+        consumer.join().expect("消费线程")
+    })
+    .expect("运行");
+    assert_eq!(outcome.counts.done, 1);
+    let mut saw = [false; 4];
+    for root in &roots {
+        scan(root, &needles, &mut saw);
+    }
+}
+
 /// 文档最新一代解析摘要里的质量标记与成员数。
 fn parse_detail(
     session: &crate::modules::project::ProjectSession,

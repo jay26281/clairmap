@@ -359,6 +359,107 @@ fn sec_006_qa_plaintext_stays_out_of_logs_and_tempfiles() {
     scan(&project.env.data_dir());
 }
 
+/// 问答一段的运行日志与明文落盘检查（LOG-004、SEC-006）。导入、解析、预览与检索的一段在
+/// `crates/clairmap-cli/tests/m1_privacy_e2e.rs`；网络类型只能出现在本模块，回环上的虚构模型端点因此放在这里。
+#[test]
+fn log_004_sec_006_qa_run_leaves_no_plaintext_in_runtime_log_data_or_key_dir() {
+    const KEY: &str = "fixture-api-key-qa-log-K43G";
+    const ANSWER: &str = "虚构事实标记甲";
+    const TITLE: &str = "虚构问答夹具";
+    let project = TestProject::new();
+    let server = model(false);
+    let engine = project.env.engine();
+    command(
+        &engine,
+        "config.set",
+        json!({"key":"log.level","value":"trace"}),
+    );
+    {
+        let engine = project
+            .env
+            .engine()
+            .with_password_input(zeroize::Zeroizing::new(KEY.to_string()));
+        command(
+            &engine,
+            "llm.config-add",
+            json!({"name":"qa-fixture","protocol":"openai","base_url":server.base_url(),
+                   "model":"fake-4b","tier":1,"api_key_stdin":true}),
+        );
+    }
+    command(&engine, "note.add", json!({"text":KEYWORD,"no_parse":true}));
+    command(&engine, "search.index-run", json!({}));
+    let conversation = command(&engine, "qa.create", json!({"title":TITLE}));
+    let conversation = conversation["conversation_id"].as_str().unwrap();
+    let asked = ask(&engine, conversation, &mut Vec::new());
+    assert_eq!(asked["status"], "completed");
+    assert!(asked.to_string().contains(ANSWER));
+    assert!(
+        server
+            .seen()
+            .iter()
+            .any(|request| request.header("authorization") == Some(format!("Bearer {KEY}"))),
+        "虚构 API Key 须真的发给模型"
+    );
+
+    let log = std::fs::read_to_string(project.env.data_dir().join("logs").join("runtime.log"))
+        .expect("运行日志");
+    let rows: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("每行一条 JSON"))
+        .collect();
+    for name in [
+        "llm.config-add",
+        "note.add",
+        "search.index-run",
+        "qa.create",
+        "qa.ask",
+    ] {
+        assert!(
+            rows.iter().any(|row| row["event"] == "command.finish"
+                && row["fields"]["command"] == name
+                && row["fields"]["error_class"].is_null()),
+            "缺少命令运行日志 {name}"
+        );
+    }
+    assert!(rows.iter().any(|row| row["event"] == "command.begin"
+        && row["fields"]["command"] == "qa.ask"
+        && row["level"] == "trace"));
+
+    let url = server.base_url();
+    let markers = [KEYWORD, QUESTION, ANSWER, TITLE, KEY, url.as_str()];
+    let needles: Vec<Vec<u8>> = markers
+        .iter()
+        .flat_map(|marker| {
+            [
+                marker.as_bytes().to_vec(),
+                marker.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            ]
+        })
+        .collect();
+    fn scan(dir: &std::path::Path, needles: &[Vec<u8>], files: &mut usize) {
+        for item in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = item.path();
+            if path.is_dir() {
+                scan(&path, needles, files);
+            } else if item.file_type().is_ok_and(|ty| ty.is_file()) {
+                *files += 1;
+                let bytes = std::fs::read(&path).unwrap();
+                assert!(
+                    needles
+                        .iter()
+                        .all(|needle| !bytes.windows(needle.len()).any(|part| part == needle)),
+                    "落盘文件残留明文标记"
+                );
+            }
+        }
+    }
+    for dir in [project.env.data_dir(), project.env.key_dir()] {
+        let mut files = 0;
+        scan(&dir, &needles, &mut files);
+        assert!(files > 0, "待扫描目录里应有文件");
+    }
+}
+
 #[test]
 fn llm_007_qa_cancel_stops_model_read_and_fences_completion() {
     let project = TestProject::new();

@@ -46,6 +46,8 @@ impl BusyPolicy {
 pub(crate) struct ParseFault {
     /// 处理完这么多个结果之后模拟进程被杀。
     pub(crate) crash_after: Option<u64>,
+    /// 测试可以在收到已校验的 IR、尚未提交时阻塞消费线程。
+    pub(crate) before_commit: Option<fn(&mut crate::infra::sandbox::StagedIr<'_>)>,
     /// 从第几个写事务起（从 1 数）一律报数据库忙。
     pub(crate) busy_from: Option<u64>,
     /// 数据库忙重试的策略（测试不必等 5 分钟）。
@@ -59,6 +61,7 @@ impl ParseFault {
     pub(crate) fn new() -> Self {
         Self {
             crash_after: None,
+            before_commit: None,
             busy_from: None,
             busy: None,
             writes: AtomicU64::new(0),
@@ -1085,6 +1088,14 @@ impl<L: Lane> Run<'_, '_, L> {
                     continue;
                 }
                 return Ok(());
+            };
+            #[cfg(test)]
+            let done = {
+                let mut done = done;
+                if let Some(hook) = self.fault.and_then(|fault| fault.before_commit) {
+                    L::before_commit(&mut done.staged, hook);
+                }
+                done
             };
             self.complete(done)?;
             #[cfg(test)]
