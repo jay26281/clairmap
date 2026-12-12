@@ -400,11 +400,19 @@ async function sourceName(document: string): Promise<string | null> {
 }
 
 /** 到阅读器里看原文（出处打开检视器）。 */
+let sourceStep = 0;
+
 export function goToSource(location: SourceLocation, citation: string): void {
   if (location.type === "provenance") {
     setInspectorOpen(true);
   }
-  navigate(routeOf(location, citation));
+  const route = routeOf(location, citation);
+  if (route.page === "docs" && route.at) {
+    // 同一条引用再点一次也重新定位、重新钉住（阅读器按目标判断是否已经定位过）。
+    sourceStep += 1;
+    route.at = { ...route.at, step: sourceStep };
+  }
+  navigate(route);
 }
 
 export function toggleQaPanel(open = !qa.panel): void {
