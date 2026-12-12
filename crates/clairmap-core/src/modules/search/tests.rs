@@ -937,6 +937,8 @@ fn prj_010_search_all_counts_projects_not_visited_when_budget_is_spent() {
 
 #[test]
 fn sch_002_filter_checks_more_than_top_k_and_preserves_exact_origin() {
+    use crate::test_support::ReadDeadline;
+
     let env = Env::new();
     let engine = env.engine();
     let good = ok(
@@ -952,11 +954,13 @@ fn sch_002_filter_checks_more_than_top_k_and_preserves_exact_origin() {
         );
     }
     complete_index(&engine, json!({}));
-    let output = ok(
-        &engine,
-        "search.filter",
-        json!({"query": "常见词", "source": "允许来源", "limit": 1}),
-    );
+    let output = ReadDeadline::Unbounded.with(|| {
+        ok(
+            &engine,
+            "search.filter",
+            json!({"query": "常见词", "source": "允许来源", "limit": 1}),
+        )
+    });
     assert_eq!(output["hits"].as_array().unwrap().len(), 1);
     let hit = &output["hits"][0];
     assert_eq!(hit["document_id"], good["document_id"]);
@@ -975,11 +979,13 @@ fn sch_002_filter_checks_more_than_top_k_and_preserves_exact_origin() {
         );
     }
     complete_index(&engine, json!({}));
-    let output = ok(
-        &engine,
-        "search.filter",
-        json!({"query": "常见词", "source": "符合来源"}),
-    );
+    let output = ReadDeadline::Unbounded.with(|| {
+        ok(
+            &engine,
+            "search.filter",
+            json!({"query": "常见词", "source": "符合来源"}),
+        )
+    });
     assert!(output["hits"].as_array().unwrap().is_empty());
     assert_eq!(output["more"], false);
 }

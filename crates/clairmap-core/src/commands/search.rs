@@ -726,15 +726,17 @@ fn filter_search(
         None
     };
     let writing = query.is_none() && target.live_operation();
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = search::WorkBudget::index_deadline();
     let mut work = search::WorkBudget::new(deadline);
     let cancelled = Arc::new(AtomicBool::new(false));
-    db.deadline(deadline, Arc::clone(&cancelled))
-        .map_err(fixed_error)?;
-    target
-        .registry
-        .deadline(deadline, Arc::clone(&cancelled))
-        .map_err(fixed_error)?;
+    if let Some(deadline) = deadline {
+        db.deadline(deadline, Arc::clone(&cancelled))
+            .map_err(fixed_error)?;
+        target
+            .registry
+            .deadline(deadline, Arc::clone(&cancelled))
+            .map_err(fixed_error)?;
+    }
     let mut text_result = None;
     let read = target.registry.read(|global| {
         Ok(db.read(|view| {
