@@ -249,6 +249,12 @@ fn llm_007_qa_retired_source_is_unavailable_and_not_reused() {
         json!({"conversation_id":conversation,"question":"本轮新的独立测试"}),
     );
     assert_eq!(second["answer"]["kind"], "insufficient");
+    assert!(
+        second["answer"]["gaps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("context_truncated"))
+    );
     for request in server.seen().into_iter().skip(3) {
         let body = request.body.to_string();
         assert!(!body.contains(QUESTION) && !body.contains(KEYWORD));

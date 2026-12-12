@@ -7,7 +7,8 @@
 //! 注意：WAL 模式的库即使只读打开，SQLite 也可能在库旁创建 `-wal` 与 `-shm` 辅助文件；它们不改变库的内容。
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
@@ -19,6 +20,45 @@ use super::sql::Query;
 
 /// 等待其他连接释放锁的最长时间。检查是临时的，不必像写连接那样久等。
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 给只读快照内的一段扫描单独计时。查询准备和事务收尾时中断回调不生效。
+#[derive(Default)]
+pub(crate) struct ScanDeadline(Mutex<Option<ActiveScan>>);
+
+struct ActiveScan {
+    deadline: Instant,
+    interrupted: bool,
+}
+
+impl ScanDeadline {
+    fn interrupt(&self) -> bool {
+        let mut active = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(scan) = active.as_mut() else {
+            return false;
+        };
+        scan.interrupted = Instant::now() >= scan.deadline;
+        scan.interrupted
+    }
+
+    /// 为真表示 SQLite 因扫描期限中断，调用方可交付已校验的部分结果。
+    pub(crate) fn run(
+        &self,
+        deadline: Instant,
+        scan: impl FnOnce() -> Result<(), SqlError>,
+    ) -> Result<bool, SqlError> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(ActiveScan {
+            deadline,
+            interrupted: false,
+        });
+        let result = scan();
+        let active = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if active.is_some_and(|scan| scan.interrupted) {
+            Ok(true)
+        } else {
+            result.map(|()| false)
+        }
+    }
+}
 
 /// 一个模块在库里的版本与程序所知的版本。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,7 +144,7 @@ impl ReadOnlyDb {
             .progress_handler(
                 1000,
                 Some(move || {
-                    if std::time::Instant::now() < deadline {
+                    if Instant::now() < deadline {
                         return false;
                     }
                     budget.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -118,7 +158,7 @@ impl ReadOnlyDb {
     /// 调用专属取消标记与截止时间都可以中断 SQLite 的当前读语句。
     pub(crate) fn interruptible_read(
         &mut self,
-        deadline: std::time::Instant,
+        deadline: Option<std::time::Instant>,
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Result<(), DbError> {
         self.conn
@@ -126,7 +166,7 @@ impl ReadOnlyDb {
                 1000,
                 Some(move || {
                     cancelled.load(std::sync::atomic::Ordering::Relaxed)
-                        || std::time::Instant::now() >= deadline
+                        || deadline.is_some_and(|at| std::time::Instant::now() >= at)
                 }),
             )
             .map_err(SqlError::from)?;
@@ -146,6 +186,20 @@ impl ReadOnlyDb {
         f: impl FnOnce(&Query<'_>) -> Result<R, SqlError>,
     ) -> Result<R, DbError> {
         Ok(Core::read_snapshot(&self.conn, f)?)
+    }
+
+    pub(crate) fn read_with_scan_deadline<R>(
+        &mut self,
+        f: impl FnOnce(&Query<'_>, &ScanDeadline) -> Result<R, SqlError>,
+    ) -> Result<R, DbError> {
+        let scan = Arc::new(ScanDeadline::default());
+        let progress = Arc::clone(&scan);
+        self.conn
+            .progress_handler(1000, Some(move || progress.interrupt()))
+            .map_err(SqlError::from)?;
+        let result = self.read(|view| f(view, &scan));
+        self.clear_deadline()?;
+        result
     }
 
     fn check_identity(&self) -> Result<(), DbError> {

@@ -22,7 +22,7 @@ use super::{CommandError, CommandSpec, Handler, registry};
 use crate::Engine;
 use crate::infra::ids::uuid_v7;
 
-pub(super) use project::{Snapshot, project_text_command};
+pub(super) use project::Snapshot;
 pub(super) use views::{
     DOC_LOCATE, DOC_SHOW, ENTITY_LIST, ENTITY_SHOW, PROJECT_TEXT, RELATION_LIST, RELATION_SHOW,
     SEARCH_QUERY,
@@ -75,6 +75,11 @@ pub(crate) struct Proof {
     pub(crate) document_epoch: Option<clairmap_contracts::location::EvidenceRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) data_revision: Option<u64>,
+}
+
+pub(crate) struct PreparedAbout {
+    pub(crate) proof: Proof,
+    pub(crate) selected_text: Option<String>,
 }
 
 impl Evidence {
@@ -224,7 +229,7 @@ impl Tools {
         about: &QaAbout,
         deadline: Instant,
         cancelled: Arc<AtomicBool>,
-    ) -> Result<Option<Proof>, CommandError> {
+    ) -> Result<Option<PreparedAbout>, CommandError> {
         self.scope.inspect(
             deadline.min(Instant::now() + TIME_LIMIT),
             cancelled,

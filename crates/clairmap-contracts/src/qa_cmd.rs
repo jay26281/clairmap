@@ -11,6 +11,8 @@ use crate::location::{LocateWindow, SourceLocation};
 
 /// 流事件的序列化上限，调用方在发送前按 UTF-8 字节数检查。
 pub const STREAM_EVENT_MAX_BYTES: usize = 4 * 1024;
+/// 问答开轮时直接交付的解析块选区原文上限。
+pub const SELECTION_MAX_BYTES: usize = 1024;
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -117,11 +119,23 @@ fn ask_choices(schema: &mut Schema) {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QaAbout {
-    Document { id: String },
-    Mention { id: String },
-    Entity { id: String },
-    Relation { id: String },
-    SourceLocation { location: Box<SourceLocation> },
+    Document {
+        id: String,
+    },
+    Mention {
+        id: String,
+    },
+    Entity {
+        id: String,
+    },
+    Relation {
+        id: String,
+    },
+    /// 块选区使用带资料修订、解析代次、块 ID、字段和非空 UTF-8 字节区间的锚点。
+    /// 核心复核后读取至多 1024 字节的选区原文。
+    SourceLocation {
+        location: Box<SourceLocation>,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]

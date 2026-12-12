@@ -39,7 +39,7 @@ impl Run<'_> {
             self.checkpoint()?;
             let request = self.model.request(messages, &tools, false).to_string();
             if request.len() > context_bytes(&turn.model) {
-                push_gap(&mut self.gaps, QaGap::ContextTruncated);
+                push_gap(&mut self.gaps, QaGap::BudgetExceeded);
                 return Ok(());
             }
             turn.counts.model_attempts += 1;

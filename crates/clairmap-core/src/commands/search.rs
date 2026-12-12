@@ -18,7 +18,7 @@ use crate::infra::crypto::keystore::{ProjectKeys, open_project_keys};
 use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlErrorKind};
 use crate::infra::ids::HmacIds;
 use crate::modules::search::{
-    filter,
+    filter, project_text,
     structured::{self, QueryError},
 };
 use crate::modules::{ingest, parse, project, search};
@@ -168,7 +168,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::engine(
             "search.project-text",
             "在当前项目检索活资料，空白分隔的多个词按组查询。口令同义词自动扩展，同一份资料须命中全部组，返回各词的原值窗口及来源",
-            super::qa_tools::project_text_command,
+            project_text_command,
         )
         .scope(Scope::Project)
         .needs_state()
@@ -485,14 +485,16 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
     let masked = params.mask || config.config.display.mask_secrets;
     let mut db = target.open()?;
     // 预算从打开项目库之后才计：初始化、迁移与解锁不占检索的时间。
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = search::WorkBudget::index_deadline();
     let mut work = search::WorkBudget::new(deadline);
     let budget = Arc::new(AtomicBool::new(false));
     let mut output = None;
     let mut selection_error = None;
     // 同一快照中解析文档前缀、查覆盖、查候选并校验原文。
-    db.deadline(deadline, Arc::clone(&budget))
-        .map_err(fixed_error)?;
+    if let Some(deadline) = deadline {
+        db.deadline(deadline, Arc::clone(&budget))
+            .map_err(fixed_error)?;
+    }
     let read = db.read(|view| {
         let doc = match params
             .doc
@@ -548,6 +550,43 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
         return Err(CommandError::new(ErrorCode::Conflict, "项目状态已变化"));
     }
     Ok(Reply::ok(output))
+}
+
+fn project_text_command(
+    engine: &Engine,
+    params: SearchProjectTextParams,
+) -> Result<Reply<SearchProjectText>, CommandError> {
+    if !matches!(engine.via, Via::Cli | Via::Gui) {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "此入口未开放项目资料原值",
+        ));
+    }
+    project_text::validate(&params).map_err(structured_error)?;
+    let target = read_target(engine, params.project.as_deref())?;
+    let mut db = target.open()?;
+    target.check_migrations(&db)?;
+    let ids = HmacIds::new(target.keys()?.id_key());
+    let result = target.registry.read(|global| {
+        if !project::search_readable_in(global, &target.project)? {
+            return Ok(Err(CommandError::new(ErrorCode::NotFound, "项目不可读")));
+        }
+        Ok(db
+            .read_with_scan_deadline(|view, deadline| {
+                Ok(project_text::page(
+                    view,
+                    global,
+                    &ids,
+                    &target.project,
+                    &params,
+                    project_text::ReadLimit::Command(deadline),
+                ))
+            })
+            .map_err(fixed_error)
+            .and_then(|page| page.map_err(structured_error)))
+    });
+    target.recheck()?;
+    result.map_err(fixed_error)?.map(Reply::ok)
 }
 
 pub(super) fn structured_error(error: QueryError) -> CommandError {

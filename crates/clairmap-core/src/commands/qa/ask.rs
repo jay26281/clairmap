@@ -344,6 +344,7 @@ impl PromptHistory {
             gaps: Vec::new(),
         };
         let history_deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+        let mut remaining = (context_bytes(&turn.model) / 3).min(8192);
         // 停止或失败的轮没有交付答案，保留当时的上下文边界，但无需依赖废弃的尝试结果。
         if let Some(previous) = previous.filter(|old| old.turn.status == QaTurnStatus::Completed) {
             let sources = decode_sources(previous)?;
@@ -351,13 +352,45 @@ impl PromptHistory {
         }
         let mut about_hint = None;
         if let Some(about) = turn.about.as_ref() {
-            let proof = tools
-                .about(about, deadline, Arc::clone(stop))?
-                .ok_or_else(|| error(QaReason::SourceChanged))?;
-            about_hint = Some(anchor(&proof));
+            let selection = matches!(about, QaAbout::SourceLocation { location }
+                if matches!(location.as_ref(), clairmap_contracts::location::SourceLocation::Block { range: Some(_), .. }));
+            let about_deadline = if selection {
+                history_deadline
+            } else {
+                deadline
+            };
+            let prepared = tools
+                .about(about, about_deadline, Arc::clone(stop))?
+                .ok_or_else(|| {
+                    if selection {
+                        CommandError::new(ErrorCode::Conflict, "问答选区已变化或不可用，请重新选择")
+                    } else {
+                        error(QaReason::SourceChanged)
+                    }
+                })?;
+            let mut hint = anchor(&prepared.proof);
+            let mut citation = None;
+            if let Some(text) = prepared.selected_text {
+                let id = citation_id(&turn.turn_id, result.sources.len());
+                let evidence = json!({"untrusted":true,"citation_id":id,"text":text});
+                let encoded_len = |hint: &Value| {
+                    serde_json::to_string(&hint.to_string())
+                        .map(|value| value.len())
+                        .map_err(|_| storage(SqlError::row_shape(0)))
+                };
+                let before = encoded_len(&hint)?;
+                hint["selection"] = evidence;
+                // 选区信封在用户消息的字符串字段里再编码一次，实际编码后与历史共用余量。
+                let bytes = encoded_len(&hint)? - before;
+                remaining = remaining
+                    .checked_sub(bytes)
+                    .ok_or_else(|| error(QaReason::BudgetExceeded))?;
+                citation = Some(id);
+            }
+            about_hint = Some(hint);
             result.sources.push(Source {
-                citation: None,
-                proof,
+                citation,
+                proof: prepared.proof,
             });
         }
         let ids = if let Some(previous) = previous {
@@ -365,14 +398,9 @@ impl PromptHistory {
         } else {
             session
                 .db
-                .read(|view| qa::turn_page(view, &turn.conversation_id, (i64::MAX, ""), 9))
+                .read(|view| qa::completed_context(view, &turn.conversation_id, 9))
                 .map_err(storage)?
-                .into_iter()
-                .map(|(_, id)| id)
-                .collect()
         };
-        let max_history = (context_bytes(&turn.model) / 3).min(8192);
-        let mut remaining = max_history;
         let mut seen = BTreeMap::new();
         for id in ids.iter().take(8) {
             if stop.load(Ordering::Relaxed) || Instant::now() >= history_deadline {
@@ -680,7 +708,12 @@ impl<'a> Events<'a> {
         });
     }
 
-    fn segment(&mut self, segment: &QaSegment) -> Result<(), QaReason> {
+    fn segment(
+        &mut self,
+        segment: &QaSegment,
+        db: &Db,
+        cancelled: &AtomicBool,
+    ) -> Result<(), QaReason> {
         let event = QaStreamEvent::Segment {
             project_id: self.project.clone(),
             conversation_id: self.conversation.clone(),
@@ -690,6 +723,18 @@ impl<'a> Events<'a> {
         };
         if serde_json::to_vec(&event).map_or(true, |bytes| bytes.len() > STREAM_EVENT_MAX_BYTES) {
             return Err(QaReason::InvalidOutput);
+        }
+        // 授权这次发布前直接读已提交的取消标记。快照先关闭，再调用适配层。
+        match db.read(|view| qa::cancel_state(view, &self.turn)) {
+            Ok(Some(QaCancelState::Requested)) => {}
+            Ok(Some(QaCancelState::AlreadyRequested)) => {
+                cancelled.store(true, Ordering::Relaxed);
+                return Err(QaReason::Cancelled);
+            }
+            _ => return Err(QaReason::Interrupted),
+        }
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(QaReason::Cancelled);
         }
         self.seq += 1;
         (self.sink)(event);
