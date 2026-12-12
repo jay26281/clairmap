@@ -4260,3 +4260,59 @@ button.cand-main:not(:disabled):hover {
   min-width: 0;
   color: var(--text-2);
 }
+
+/* 置信度档位（ADR-0051 D173）：高、中、低三档用不同底色，一眼看出信息的价值 */
+.tag.band-high {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.tag.band-medium {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.tag.band-low {
+  background: var(--bg-0);
+  color: var(--text-3);
+}
+
+.conf-signals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+.conf-signals .tag.up {
+  color: var(--ok);
+}
+
+.conf-signals .tag.down {
+  color: var(--danger);
+}
+
+.conf-record {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line-1);
+}
+
+/* 关系的记录：所在资料、依据，以及看起点、看终点 */
+.rel-record {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-1);
+}
+
+/* 从关系的记录跳进来时，短暂标出那一块 */
+.block-flash {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  transition: outline-color 0.6s;
+}
