@@ -1,121 +1,21 @@
-//! M1 的运行日志与明文落盘检查。问答只连本机的虚构模型端点。
+//! M1 的运行日志与明文落盘检查（LOG-004、SEC-006）。
+//!
+//! 适配层的测试里不能出现网络类型（`cargo xtask arch` 的 R15），问答一段放在核心语义分析模块的测试里：
+//! `crates/clairmap-core/src/modules/llm/qa_tests.rs` 的 `log_004_sec_006_qa_run_leaves_no_plaintext_in_runtime_log_data_or_key_dir`。
 
 mod common;
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{Sandbox, write_file};
-use serde_json::{Value, json};
+use common::{Sandbox, sha256_hex, write_file};
+use serde_json::Value;
 
 const BODY: &str = "M1虚构正文标记V42K";
 const NAME: &str = "M1虚构文件标记W72J.txt";
 const DIRECTORY: &str = "M1虚构目录标记U12P";
-const QUESTION: &str = "M1虚构问题标记X58D";
-const ANSWER: &str = "M1虚构答案标记Z36F";
-const KEY: &str = "fixture-api-key-scan-K43G";
 const SECRET: &str = "AKIAIOSFODNN7EXAMPLE";
-
-fn model_request(stream: &mut TcpStream) -> Value {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(15)))
-        .unwrap();
-    let mut reader = BufReader::new(stream);
-    let mut length = None;
-    let mut has_key = false;
-    loop {
-        let mut line = String::new();
-        assert_ne!(reader.read_line(&mut line).expect("读取 HTTP 头"), 0);
-        let line = line.trim();
-        if line.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse::<usize>().ok();
-            }
-            if name.eq_ignore_ascii_case("authorization") {
-                has_key = value.trim().strip_prefix("Bearer ") == Some(KEY);
-            }
-        }
-    }
-    assert!(has_key, "虚构 API Key 必须实际发给测试模型");
-    let mut body = vec![
-        0;
-        length
-            .filter(|len| *len <= 1024 * 1024)
-            .expect("HTTP 正文长度")
-    ];
-    reader.read_exact(&mut body).expect("读取模型请求");
-    serde_json::from_slice(&body).expect("模型请求是 JSON")
-}
-
-fn response(request: &Value) -> (&'static str, String) {
-    let citation = request["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|message| message["role"] == "tool")
-        .filter_map(|message| serde_json::from_str::<Value>(message["content"].as_str()?).ok())
-        .find_map(|packet| {
-            let record = packet["records"]
-                .as_array()?
-                .iter()
-                .find(|r| r.to_string().contains(BODY))?;
-            record["citation_id"].as_str().map(str::to_owned)
-        });
-    if request["stream"] == true {
-        let citation = citation.expect("最终模型请求应包含检索正文的引用");
-        let text = format!(
-            "{}\n{}\n",
-            json!({"type":"segment","text":ANSWER,"citation_ids":[citation]}),
-            json!({"type":"end","kind":"answered"})
-        );
-        let payload =
-            json!({"choices":[{"index":0,"delta":{"content":text},"finish_reason":null}]});
-        let stop = json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
-        return (
-            "text/event-stream",
-            format!("data: {payload}\n\ndata: {stop}\n\ndata: [DONE]\n\n"),
-        );
-    }
-    let message = if citation.is_some() {
-        json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"完成规划"}}]})
-    } else {
-        let args = json!({"query":BODY}).to_string();
-        json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
-            {"type":"function","id":"call_fixture","function":{"name":"search_project-text","arguments":args}}
-        ]}}]})
-    };
-    ("application/json", message.to_string())
-}
-
-fn run_model(listener: TcpListener) {
-    listener.set_nonblocking(true).unwrap();
-    let until = Instant::now() + Duration::from_secs(45);
-    loop {
-        let mut stream = match listener.accept() {
-            Ok((stream, _)) => stream,
-            Err(error)
-                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < until =>
-            {
-                thread::sleep(Duration::from_millis(5));
-                continue;
-            }
-            Err(_) => panic!("没有收到完整的模型调用"),
-        };
-        let request = model_request(&mut stream);
-        let (kind, body) = response(&request);
-        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
-            .expect("写入虚构模型响应");
-        if request["stream"] == true {
-            break;
-        }
-    }
-}
 
 fn logs(sandbox: &Sandbox) -> Vec<Value> {
     let log = std::fs::read_to_string(sandbox.data().join("logs/runtime.log")).expect("运行日志");
@@ -160,7 +60,7 @@ fn assert_no_plaintext(dir: &Path, markers: &[&str]) {
 }
 
 #[test]
-fn log_004_sec_006_import_parse_preview_search_and_qa_leave_no_plaintext() {
+fn log_004_sec_006_import_parse_preview_and_search_leave_no_plaintext() {
     let Some(worker) = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE")
         .map(PathBuf::from)
         .filter(|path| path.is_file())
@@ -211,57 +111,6 @@ fn log_004_sec_006_import_parse_preview_search_and_qa_leave_no_plaintext() {
             .any(|hit| hit["document_id"] == doc && hit["field"] == "text")
     );
 
-    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("启动回环模型");
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let model = thread::spawn(move || run_model(listener));
-    sandbox
-        .run_stdin(
-            &[
-                "llm",
-                "config-add",
-                "fixture",
-                "--protocol",
-                "openai",
-                "--base-url",
-                &url,
-                "--model",
-                "fixture-model",
-                "--tier",
-                "1",
-                "--api-key-stdin",
-                "--json",
-            ],
-            KEY.as_bytes(),
-        )
-        .success();
-    let conversation = sandbox.json_data(&["qa", "create"]);
-    let conversation = conversation["conversation_id"].as_str().unwrap();
-    let asked = sandbox
-        .run_stdin(
-            &[
-                "qa",
-                "ask",
-                conversation,
-                "--stdin",
-                "--config",
-                "fixture",
-                "--json",
-            ],
-            QUESTION.as_bytes(),
-        )
-        .success()
-        .data();
-    model.join().unwrap();
-    assert_eq!(asked["status"], "completed");
-    assert!(asked["answer"].to_string().contains(ANSWER));
-    assert!(
-        asked["citations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|cite| cite["document_id"] == doc)
-    );
-
     let entries = logs(&sandbox);
     for command in [
         "import",
@@ -269,7 +118,6 @@ fn log_004_sec_006_import_parse_preview_search_and_qa_leave_no_plaintext() {
         "extract.run",
         "doc.show",
         "search.text",
-        "qa.ask",
     ] {
         assert!(
             entries.iter().any(|row| row["event"] == "command.finish"
@@ -294,7 +142,9 @@ fn log_004_sec_006_import_parse_preview_search_and_qa_leave_no_plaintext() {
             |hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
         )
     );
-    let markers = [BODY, NAME, DIRECTORY, QUESTION, ANSWER, KEY, SECRET, &url];
+    // 按项目密钥做 HMAC：不是名称的普通 SHA-256，换不出名称。
+    assert_ne!(hashes[0], sha256_hex(NAME.as_bytes()).as_str());
+    let markers = [BODY, NAME, DIRECTORY, SECRET];
     assert_no_plaintext(&sandbox.data().join("logs"), &markers);
     for dir in [sandbox.data(), sandbox.keys(), sandbox.tmp()] {
         assert_no_plaintext(&dir, &markers);
@@ -310,7 +160,7 @@ fn log_004_level_filters_events_and_failures_only_include_an_error_class() {
     sandbox.json_data(&["client", "info"]);
     assert_eq!(logs(&sandbox).len(), count);
     let missing = sandbox.src().join(NAME);
-    let result = sandbox.import(&[&missing], &[]);
+    let result = sandbox.import(&[&missing], &["--json"]);
     assert_eq!(result.error_code(), "NOT_FOUND");
     let entries = logs(&sandbox);
     assert_eq!(entries.len(), count + 1);
@@ -320,7 +170,104 @@ fn log_004_level_filters_events_and_failures_only_include_an_error_class() {
     assert_no_plaintext(&sandbox.data().join("logs"), &[NAME]);
 
     sandbox.json_data(&["config", "set", "log.level", "error"]);
-    let result = sandbox.import(&[&missing], &[]);
+    let result = sandbox.import(&[&missing], &["--json"]);
     assert_eq!(result.error_code(), "NOT_FOUND");
     assert_eq!(logs(&sandbox).len(), entries.len());
+}
+
+#[test]
+fn log_004_write_failure_only_warns_and_keeps_the_command_and_audit() {
+    let sandbox = Sandbox::new("runtime-log-failure");
+    sandbox.init();
+    // 让日志目录的位置被一个普通文件占住：之后的每次写入都会失败。
+    let logs = sandbox.data().join("logs");
+    if logs.is_dir() {
+        std::fs::remove_dir_all(&logs).unwrap();
+    }
+    std::fs::write(&logs, b"").unwrap();
+    let added = sandbox
+        .run_stdin(
+            &["note", "add", "--text", "-", "--no-parse", "--json"],
+            BODY.as_bytes(),
+        )
+        .success();
+    assert!(added.data()["document_id"].is_string());
+    assert!(
+        added.stderr.contains("运行日志写入失败"),
+        "{}",
+        added.stderr
+    );
+    assert!(!added.combined().contains(BODY));
+    let audit = sandbox.json_data(&["log", "query", "--action", "note_add"]);
+    assert_eq!(audit["events"].as_array().unwrap().len(), 1, "审计照常记录");
+    assert_eq!(std::fs::read(&logs).unwrap(), b"");
+}
+
+/// 解析中途真实强杀（SEC-006）：`parse run` 子进程在 IR 暂存文件（`staging/ir-*.tmp`）出现时被杀——worker 已交回含标记的
+/// 首块、核心正在把结果写进加密暂存、尚未提交（Windows 是 `TerminateProcess`，Unix 是 `SIGKILL`）。之后扫描数据目录、
+/// 密钥目录与专设的临时目录；再跑一次 `parse run` 把遗留的暂存清掉、照常提交，再扫一遍。
+#[test]
+fn slow_ci_sec_006_parse_killed_after_the_marker_reaches_ir_staging_leaves_no_plaintext() {
+    const MARK: &str = "M1-SEC006-虚构强杀正文-Q81M";
+    const FILE: &str = "M1-SEC006-虚构强杀文件-M18Q.txt";
+    let Some(worker) = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    else {
+        eprintln!("跳过：没有设置 CLAIRMAP_TEST_PROD_WORKER_EXE（生产构建的 worker）");
+        return;
+    };
+    let sandbox = Sandbox::with_worker("m1-parse-kill", &worker);
+    sandbox.init();
+    // 结果大到要写进加密暂存（与核心的 `slow_ci_sec_006_parse_paused_before_commit_has_only_ciphertext_on_disk` 同一规模）。
+    let text = format!(
+        "{MARK}\n{}",
+        "虚构列表 ScanFixtureQ81M row source payload.\n".repeat(280_000)
+    );
+    let fixture = write_file(&sandbox.src(), FILE, text.as_bytes());
+    let imported = sandbox.import_ok(&[&fixture], &["--no-parse"]);
+    let doc = imported["items"][0]["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let staging = sandbox.project_dir().join("staging");
+    let spilled = || {
+        staging.read_dir().is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().starts_with("ir-"))
+        })
+    };
+
+    let mut child = sandbox.spawn_detached(&["parse", "run"]);
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let mut seen = false;
+    while Instant::now() < deadline {
+        if spilled() {
+            seen = true;
+            break;
+        }
+        if child.try_wait().expect("查询子进程").is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    let running = child.try_wait().expect("查询子进程").is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(seen && running, "须在 IR 暂存之后、提交之前杀掉解析进程");
+    assert!(spilled(), "被杀的进程没有机会清掉 IR 暂存");
+    let markers = [MARK, FILE];
+    for dir in [sandbox.data(), sandbox.keys(), sandbox.tmp()] {
+        assert_no_plaintext(&dir, &markers);
+    }
+
+    let parse = sandbox.json_data(&["parse", "run"]);
+    assert_eq!(parse["done"], 1);
+    assert!(!spilled(), "下一次运行清掉遗留的 IR 暂存");
+    let preview = sandbox.json_data(&["doc", "show", &doc, "--content"]);
+    assert!(preview["content"].to_string().contains(MARK));
+    for dir in [sandbox.data(), sandbox.keys(), sandbox.tmp()] {
+        assert_no_plaintext(&dir, &markers);
+    }
 }

@@ -1197,6 +1197,16 @@ fn ers_002_rejected_and_retired_entity_keeps_evidence_until_document_delete() {
     assert_eq!(kept["retired"], true);
     assert!(kept["mention"] == original["mention"] && kept["evidence"] == original["evidence"]);
 
+    // 重新解析出新一代 IR 之后，证据所在的旧 IR 不再可核对：明确标记 `unavailable`，不拿当前块冒充原证据。
+    stage_body(&p, doc, 2, false, "改版后的正文");
+    let missing = ok(&engine, "entity.show", json!({"id":id}));
+    assert_eq!(missing["entity"]["state"], "rejected");
+    assert_eq!(missing["evidence"][0]["retired"], true);
+    assert_eq!(missing["evidence"][0]["unavailable"], true);
+    assert!(missing["evidence"][0].get("span").is_none());
+    assert!(missing["evidence"][0].get("block_id").is_none());
+    assert_eq!(mention()["mention"], original["mention"]);
+
     ok(&engine, "doc.delete", json!({"document":doc,"yes":true}));
     for (name, id) in [
         ("entity.show", json!(id)),
@@ -1219,11 +1229,12 @@ fn ers_010_document_scoped_entities_merge_and_old_ids_resolve() {
     let docs: Vec<_> = ["甲", "乙"]
         .into_iter()
         .map(|label| {
+            // 三类值旁边都没有主机、系统或站点：作用域只能是文档内未知（`?doc:<文档 ID>#`）。
             let source = [
                 label,
-                "端口 8443/tcp",
+                "本地调试 localhost:8443 即可访问",
                 "USER=fixture_reader",
-                "后台入口 /admin/login.php",
+                "url_path = /admin/panel",
             ];
             let note = ok(
                 &engine,
@@ -1240,7 +1251,7 @@ fn ers_010_document_scoped_entities_merge_and_old_ids_resolve() {
     for (kind, value) in [
         ("service", "8443/tcp"),
         ("account", "fixture_reader"),
-        ("web_path", "/admin/login.php"),
+        ("web_path", "/admin/panel"),
     ] {
         let ids: Vec<_> = docs
             .iter()

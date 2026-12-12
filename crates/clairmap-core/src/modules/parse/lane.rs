@@ -157,6 +157,14 @@ pub(crate) trait Lane {
     /// 按文档 ID 查输入长度与种类（耗时估算用，ADR-0036 D62 第 3 点）。文档不存在或查询失败为 `None`（估算不计入它）。
     /// 在调用方给出的读快照 `view` 里查，不另开读快照：估算都在 `Db::read` 的闭包里进行，而读连接的锁不可重入。
     fn doc_meta(&self, view: &Query<'_>, subject_id: &str) -> Option<DocMeta>;
+    /// 测试钩子（[`super::ParseFault::before_commit`]）：结果已校验、已暂存、尚未提交时把暂存的 IR 交给钩子。缺省什么也不做。
+    #[cfg(test)]
+    fn before_commit(
+        staged: &mut Self::Staged,
+        hook: fn(&mut crate::infra::sandbox::StagedIr<'_>),
+    ) {
+        let _ = (staged, hook);
+    }
 
     /// 在把任务记 `done` 的**同一个写事务**里提交暂存的结果（D54 第 4 点）：先 `jobs::finish_with_budget` 的条件提交
     /// 已成功，这里把暂存的 IR 写进 `prs_result` / `prs_block` / `prs_external_ref`、把上一代改成 `superseded` 并删它的块，
@@ -528,6 +536,16 @@ pub(crate) fn does_ocr(kind: &WorkerKind) -> bool {
 impl<'v, D: Dispatcher<'v>> Lane for DispatcherLane<'v, '_, D> {
     type Job = Dispatch<'v>;
     type Staged = StagedResult<'v>;
+
+    #[cfg(test)]
+    fn before_commit(
+        staged: &mut Self::Staged,
+        hook: fn(&mut crate::infra::sandbox::StagedIr<'_>),
+    ) {
+        if let Some(ir) = staged.ir.as_mut() {
+            hook(ir);
+        }
+    }
 
     fn prepare(&mut self) -> Result<Prepared, RunAbort> {
         self.dispatcher.prepare(self.run)

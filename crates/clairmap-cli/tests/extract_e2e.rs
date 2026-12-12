@@ -339,6 +339,8 @@ fn prs_014_signed_apk_extracts_the_manifest_certificate_and_embedded_domain() {
     let doc = report["items"][0]["document_id"].as_str().unwrap();
     let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
     assert_eq!(detail["parse"]["state"], "current");
+    let app_parser = detail["parse"]["parser_id"].clone();
+    assert_eq!(app_parser, "clairmap.app");
     let listed = sandbox.json_data(&["mention", "list", "--doc", doc, "--limit", "200"]);
     for planted in entry["planted"].as_array().unwrap() {
         assert!(
@@ -357,10 +359,20 @@ fn prs_014_signed_apk_extracts_the_manifest_certificate_and_embedded_domain() {
     let apk = std::fs::read(path).unwrap();
     let broken = write_file(&sandbox.src(), "truncated.apk", &apk[..64]);
     let report = sandbox.import_ok(&[&broken], &[]);
-    let parse = &report["parse"];
-    assert_eq!(parse["taken"], 1);
-    assert_eq!(parse["done"], 0, "截断的应用包不得当成有效 APK");
+    assert_eq!(report["parse"]["taken"], 1);
+    // 截断的包只剩 ZIP 头：按普通压缩包处理并带质量标记，不当成有效 APK，也不产出应用类提及。
     let doc = report["items"][0]["document_id"].as_str().unwrap();
+    let detail = sandbox.json_data(&["doc", "show", doc]);
+    assert_ne!(
+        detail["parse"]["parser_id"], app_parser,
+        "截断的应用包不得当成有效 APK"
+    );
+    assert!(
+        detail["parse"]["quality"]
+            .as_array()
+            .is_some_and(|flags| !flags.is_empty()),
+        "截断的应用包应带质量标记"
+    );
     let listed = sandbox.json_data(&["mention", "list", "--doc", doc]);
     assert!(items(&listed).is_empty());
 }

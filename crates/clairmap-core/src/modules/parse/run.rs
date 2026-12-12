@@ -1092,10 +1092,8 @@ impl<L: Lane> Run<'_, '_, L> {
             #[cfg(test)]
             let done = {
                 let mut done = done;
-                if let Some(hook) = self.fault.and_then(|fault| fault.before_commit)
-                    && let Some(ir) = done.staged.ir.as_mut()
-                {
-                    hook(ir);
+                if let Some(hook) = self.fault.and_then(|fault| fault.before_commit) {
+                    L::before_commit(&mut done.staged, hook);
                 }
                 done
             };

@@ -1,5 +1,6 @@
 {
   "industry": "m1-acceptance",
+  "generator": "一次性手工构造，没有入库的生成脚本：二进制 AXML 清单（manifest@package 与 application@android:label）、只有字符串表的 classes.dex、assets/TEST-DATA.txt（测试标记），以及 v1 签名（META-INF/MANIFEST.MF、FIXTURE.SF 与 FIXTURE.RSA；PKCS#7 里是现场生成的 RSA-2048 自签证书，CN=Clairmap M1 Fictional APK Fixture，私钥未保存）。供 clairmap-cli 的 tests/extract_e2e.rs 端到端用例（PRS-014）读取。",
   "files": [
     {
       "path": "fictional-inspection.apk",
@@ -11,7 +12,7 @@
           "type": "mobile_app",
           "value": "星原巡检",
           "where": "AXML 的 application@android:label",
-          "fictional_grade": "A"
+          "fictional_grade": "N"
         },
         {
           "type": "app_id",
