@@ -39,6 +39,17 @@ describe("evidenceTarget", () => {
     expect(evidenceTarget({ ...base, block_id: undefined })).toBeNull();
     expect(evidenceTarget({ ...base, span: undefined })).toBeNull();
   });
+
+  it("carries the click step so the same evidence clicked again is a different target and lands again", () => {
+    const first = evidenceTarget(base, 1);
+    const again = evidenceTarget(base, 2);
+    expect(first?.step).toBe(1);
+    expect(again?.step).toBe(2);
+    expect(again?.evidence).toEqual(first?.evidence);
+    // 阅读器按整个目标的 JSON 判断是否已经定位过：步数不同就不相同
+    expect(JSON.stringify(again)).not.toBe(JSON.stringify(first));
+    expect(evidenceTarget(base)).not.toHaveProperty("step");
+  });
 });
 
 // REQ: ERS-002

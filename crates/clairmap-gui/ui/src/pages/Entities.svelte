@@ -448,12 +448,17 @@
   }
 
   /** 关系的记录与两端：只有块 ID，到阅读器里滚到那一块并标出。 */
+  /** 每次跳转递增：再点同一条证据或同一端也重新定位（阅读器按整个目标判断是否已经定位过）。 */
+  let jumpStep = 0;
+
   function openBlock(document: string, block: string): void {
-    navigate({ page: "docs", filters: {}, doc: document, at: { query: "", block } });
+    jumpStep += 1;
+    navigate({ page: "docs", filters: {}, doc: document, at: { query: "", block, step: jumpStep } });
   }
 
   function openEvidence(item: GraphEvidence): void {
-    const at = evidenceTarget(item);
+    jumpStep += 1;
+    const at = evidenceTarget(item, jumpStep);
     if (at) {
       navigate({ page: "docs", filters: {}, doc: item.document_id, at });
     }

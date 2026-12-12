@@ -54,6 +54,8 @@ export interface DocTarget {
   block?: string;
   /** 模型候选的原文位置（G6）：块内的字符偏移与长度（按 Unicode 标量值计）；`step` 让再点同一条也重新定位。 */
   candidate?: { id: string; block_id: string; offset: number; length: number; step: number };
+  /** 再点同一处（如同一条引用）时加一，让阅读器重新定位并重新钉住（钉住的高亮几秒后会淡出）。 */
+  step?: number;
 }
 
 export type SettingsSection = "display" | "import" | "sandbox" | "rules" | "models" | "keys" | "about";

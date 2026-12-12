@@ -31,7 +31,7 @@
     type FindHit,
     type OutlineEntry,
   } from "../lib/reading";
-  import { displayValue, nthIndex, occurrencesBefore, spanIndices } from "../lib/mention-marks";
+  import { displaySpan, displayValue, spanIndices } from "../lib/mention-marks";
   import { inFocus, mentions, setFocus } from "../lib/mentions.svelte";
   import { charSpanToBytes } from "../lib/llm";
   import { app, available, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
@@ -197,7 +197,8 @@
   const overlayOn = $derived(mentions.overlay && mentions.doc === id && mentions.rows.length > 0);
 
   /** 在元素的文字里找到 needle 的第 occurrence 处，返回对应的区间。 */
-  function rangeIn(host: Element, needle: string, occurrence: number): Range | null {
+  /** 块原文里的区间 [start, end)（UTF-16 下标）在页面上的 Range；跨过行首不显示的标记时按行对上（displaySpan）。 */
+  function rangeIn(host: Element, raw: string, rawStart: number, rawEnd: number): Range | null {
     const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
     const nodes: Text[] = [];
     const starts: number[] = [];
@@ -207,10 +208,11 @@
       starts.push(flat.length);
       flat += node.textContent ?? "";
     }
-    const at = nthIndex(flat, needle, occurrence);
-    if (at < 0) {
+    const span = displaySpan(raw, rawStart, rawEnd, flat);
+    if (!span) {
       return null;
     }
+    const [at, stop] = span;
     const locate = (position: number, end: boolean): [Text, number] | null => {
       for (let index = 0; index < nodes.length; index += 1) {
         const node = nodes[index];
@@ -223,7 +225,7 @@
       return null;
     };
     const from = locate(at, false);
-    const to = locate(at + needle.length, true);
+    const to = locate(stop, true);
     if (!from || !to) {
       return null;
     }
@@ -270,8 +272,7 @@
           if (!block || !host || !indices) {
             continue;
           }
-          const needle = block.text.slice(indices[0], indices[1]);
-          const range = rangeIn(host, needle, occurrencesBefore(block.text, needle, indices[0]));
+          const range = rangeIn(host, block.text, indices[0], indices[1]);
           if (!range) {
             continue;
           }
@@ -295,8 +296,7 @@
         if (!block || !host || !indices) {
           continue;
         }
-        const needle = block.text.slice(indices[0], indices[1]);
-        const range = rangeIn(host, needle, occurrencesBefore(block.text, needle, indices[0]));
+        const range = rangeIn(host, block.text, indices[0], indices[1]);
         if (range) {
           pins.push(range);
         }
