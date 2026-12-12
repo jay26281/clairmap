@@ -730,8 +730,16 @@ text = "wxpay_mch_id=1600000000"
 expect = "1600000000"
 expect_normalized = "wxpay_mch:1600000000"
 
+[[rules.examples.positive]]
+text = "wechatpay_mchid=1600000001"
+expect = "1600000001"
+expect_normalized = "wxpay_mch:1600000001"
+
 [[rules.examples.negative]]
 text = "mch_id=1600000000"
+
+[[rules.examples.negative]]
+text = "wechatpay_mchid=1600000"
 
 [[rules]]
 id = "mob.appid-dingtalk"
