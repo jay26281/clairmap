@@ -36,6 +36,9 @@
   import { charSpanToBytes } from "../lib/llm";
   import { app, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
+  import { SELECTION_MAX_BYTES, selectionAnchor, selectionPreview } from "../lib/selection";
+  import type { DocLocate } from "../lib/commands";
+  import { pushNotice } from "../lib/state.svelte";
 
   // 资料页的详情区（gui.md 第 6.4、6.5 节）：`onClose` 给了时（窄窗口里详情盖住列表）显示“返回列表”。
   // `at` 给了时（从检索结果打开，G3）：读到那一块后打开查找条、填上检索词，跳到那一块里的匹配。
@@ -676,6 +679,103 @@
 
   let evidenceGone = $state(false);
 
+  // —— 选中文字问模型（gui.md 第 6.18 节，command-api.md 第 17 节） ——
+  // 在一个块里选中文字，选区旁出现“问模型”。点了把选区换成原字段的字节区间，经 doc locate 取到同一生效块的锚点
+  // （含资料修订），作为“关于”交给问答面板；只交锚点，不交选中的原文。超过 1024 字节先提醒，不提交。
+  let pick = $state<{ x: number; y: number; block: string; before: string; selected: string } | null>(null);
+  let pickBusy = $state(false);
+
+  function onSelectionEnd(): void {
+    if (!qaReady() || !detail?.content) {
+      pick = null;
+      return;
+    }
+    const selection = window.getSelection();
+    const text = selection?.toString() ?? "";
+    if (!selection || selection.rangeCount === 0 || text.trim() === "") {
+      pick = null;
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    const hostOf = (node: Node): Element | null => (node instanceof Element ? node : node.parentElement)?.closest("[data-block]") ?? null;
+    const host = hostOf(range.startContainer);
+    const rect = range.getBoundingClientRect();
+    if (!host || !root?.contains(host)) {
+      pick = null;
+      return;
+    }
+    if (hostOf(range.endContainer) !== host) {
+      // 选区跨了几块：一个锚点只对应一块，提示在一段里选。
+      pick = { x: rect.right, y: rect.bottom, block: "", before: "", selected: "" };
+      return;
+    }
+    const prefix = document.createRange();
+    prefix.setStart(host, 0);
+    prefix.setEnd(range.startContainer, range.startOffset);
+    pick = { x: rect.right, y: rect.bottom, block: host.getAttribute("data-block") ?? "", before: prefix.toString(), selected: text };
+  }
+
+  // 滚动时收起“问模型”（它按选区当时的位置固定显示，滚走了就对不上）。
+  $effect(() => {
+    if (!pick) {
+      return;
+    }
+    const close = (): void => {
+      pick = null;
+    };
+    document.addEventListener("scroll", close, { capture: true, once: true });
+    return () => document.removeEventListener("scroll", close, { capture: true });
+  });
+
+  async function askSelection(): Promise<void> {
+    const current = pick;
+    if (!current || pickBusy) {
+      return;
+    }
+    if (current.block === "") {
+      pushNotice(t("qa.selection.cross"), { sticky: false });
+      return;
+    }
+    const entry = blockById.get(current.block);
+    if (!entry) {
+      pushNotice(t("qa.selection.lost"), { sticky: false });
+      return;
+    }
+    const anchor = selectionAnchor(entry.block.text, current.before, current.selected);
+    if (!anchor.ok) {
+      pushNotice(
+        anchor.reason === "too_long"
+          ? t("qa.selection.too.long", { bytes: anchor.bytes ?? 0, max: SELECTION_MAX_BYTES })
+          : t("qa.selection.not.found"),
+        { sticky: false },
+      );
+      return;
+    }
+    pickBusy = true;
+    const located = await call<DocLocate>(
+      "doc.locate",
+      withProject({ document: id, block: current.block, generation, field: "text", start: anchor.start, end: anchor.end }),
+    );
+    pickBusy = false;
+    const location = located.data?.state === "exact" ? located.data.location : undefined;
+    if (!location || location.type !== "block") {
+      pushNotice(t("qa.selection.lost"), { sticky: false });
+      return;
+    }
+    // 显示用的块序与定位可以省；区间用这次选的。
+    const { block_seq: _seq, locator: _locator, ...anchored } = location as typeof location & { locator?: unknown };
+    void _seq;
+    void _locator;
+    pick = null;
+    window.getSelection()?.removeAllRanges();
+    askWith({
+      about: {
+        value: { type: "source_location", location: { ...anchored, range: { start: anchor.start, end: anchor.end } } },
+        text: t("qa.about.selection", { text: selectionPreview(current.selected) }),
+      },
+    });
+  }
+
   /** 标题：文件名；随手记没有文件名，取正文开头 20 个字，还没读到正文时写“随手记”。 */
   function titleOf(doc: DocDetail): string {
     if (doc.document.first_file_name) {
@@ -766,9 +866,22 @@
   <div class="box warn">{t("doc.evidence.gone")}</div>
 {/if}
 
+{#if pick}
+  <button
+    type="button"
+    class="sm qa-pick"
+    style:left="{Math.min(pick.x, window.innerWidth - 120)}px"
+    style:top="{Math.min(pick.y + 6, window.innerHeight - 40)}px"
+    disabled={pickBusy}
+    title={t("qa.selection.title")}
+    onmousedown={(event) => event.preventDefault()}
+    onclick={askSelection}><Icon name="spark" size={14} /> {t("qa.ask.model")}</button
+  >
+{/if}
+
 {#if detail}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="doc-page" bind:this={root} onclick={onContentClick}>
+  <div class="doc-page" bind:this={root} onclick={onContentClick} onmouseup={() => setTimeout(onSelectionEnd, 0)} onkeyup={() => setTimeout(onSelectionEnd, 0)}>
   <div class="doc-meta">
     <span>{bytesText(detail.document.size)}</span>
     <span class="muted">·</span>

@@ -4316,3 +4316,10 @@ button.cand-main:not(:disabled):hover {
   outline-offset: 2px;
   transition: outline-color 0.6s;
 }
+
+/* 阅读器里选中文字后出现的“问模型”（选区旁边） */
+.qa-pick {
+  position: fixed;
+  z-index: 12;
+  box-shadow: var(--shadow);
+}
