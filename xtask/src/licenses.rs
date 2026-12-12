@@ -340,6 +340,70 @@ allow = ["blessing", "WTFPL"]
     }
 
     #[test]
+    fn arc_010_cargo_deny_rejects_a_fixture_agpl_dependency() {
+        use std::fs;
+        use std::io::ErrorKind;
+        use std::process::Command;
+
+        let tool = "cargo-deny";
+        match Command::new(tool).arg("--version").output() {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                eprintln!("跳过：未安装 cargo-deny");
+                return;
+            }
+            result => assert!(result.expect("启动 cargo-deny").status.success()),
+        }
+
+        let root = std::env::temp_dir().join(format!("clairmap-xtask-agpl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dependency = root.join("dependency");
+        for package in [&root, &dependency] {
+            fs::create_dir_all(package.join("src")).expect("创建夹具目录");
+            fs::write(package.join("src/lib.rs"), "").expect("写空的夹具源文件");
+        }
+        fs::write(
+            root.join("Cargo.toml"),
+            r#"[package]
+name = "fixture-root"
+version = "0.1.0"
+license = "MIT"
+
+[workspace]
+exclude = ["dependency"]
+
+[dependencies]
+fixture-dependency = { path = "dependency" }
+"#,
+        )
+        .expect("写夹具清单");
+
+        let check = |license| {
+            fs::write(
+                dependency.join("Cargo.toml"),
+                format!("[package]\nname = \"fixture-dependency\"\nversion = \"0.1.0\"\nlicense = \"{license}\"\n"),
+            )
+            .expect("写虚构依赖的清单");
+            Command::new(tool)
+                .current_dir(&root)
+                .args(["--offline", "--color", "never", "--config"])
+                .arg(repo_root().join("deny.toml"))
+                .args(["check", "licenses"])
+                .output()
+        };
+        let permissive = check("MIT");
+        let copyleft = check("AGPL-3.0-only");
+        fs::remove_dir_all(&root).expect("清理夹具");
+
+        assert!(permissive.expect("检查 MIT 对照").status.success());
+        let rejected = copyleft.expect("检查 AGPL 夹具");
+        assert!(!rejected.status.success());
+        let diagnostic = String::from_utf8_lossy(&rejected.stderr);
+        assert!(diagnostic.contains("rejected: license is not explicitly allowed"));
+        assert!(diagnostic.contains("AGPL-3.0-only"));
+        assert!(diagnostic.contains("fixture-dependency"));
+    }
+
+    #[test]
     fn arc_010_new_or_widened_license_exceptions_fail_the_check() {
         // 没有记录过的 crate
         let extra = format!(
