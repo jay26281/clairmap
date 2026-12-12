@@ -893,6 +893,8 @@ export interface LocateWindow {
 /** `doc locate`：exact 是原文仍是证据当时的那一版；superseded 是资料已换了代或载荷；unavailable 是找不到了。 */
 export interface DocLocate {
   state: "exact" | "superseded" | "unavailable";
+  /** 核对过的原文锚点（选区问答把它原样交给 qa.ask 的 about）。 */
+  location?: import("./qa").SourceLocation;
   windows: LocateWindow[];
   projection: ProjectionStatus;
   next_cursor?: string;
