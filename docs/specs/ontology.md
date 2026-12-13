@@ -187,7 +187,7 @@
 | address 与 facility | 街道地址是 `address`（个人信息语境）；机房、机柜、园区是 `facility`（资产语境） |
 | network_zone 与 cidr | 区域是命名的安全域，含多个网段与设备；网段是地址范围；等保基础网络对象是 `network_zone`，应用类对象是 `business_system` |
 | vulnerability 与 reported_issue 与 GRF 发现 | 公开编号标识的漏洞是 `vulnerability`；某份资料里某个对象上的一条问题或事件记录是 `reported_issue`；工具规则推导的结论是 GRF 的发现；三者不混用 |
-| 平台自有域名与攻击源 | `weixin.qq.com` 等标 `scope=platform_owned`，不当作客户资产（切片 8b 起由引擎写入：域名、URL、服务、邮箱的主机，后缀落在内置词典 `clairmap.platform-owned` 或平台注册表的自有域名里（取最长后缀），或主机的某一段等于注册表的主机标签词时；rule-pack.md 第 11 节）；攻击源与测试方地址标 `party`；暴露面统计只计 party 为 client 与 unknown 的值 |
+| 平台自有域名与攻击源 | `weixin.qq.com` 等标 `scope=platform_owned`，不当作客户资产（切片 8b 起由引擎写入：域名、URL、服务、邮箱的主机，后缀落在内置词典 `clairmap.platform-owned` 或平台注册表的自有域名里（取最长后缀），或主机的某一段等于注册表的主机标签词时；rule-pack.md 第 11 节）；攻击源与测试方地址标 `party`；暴露面统计只计 party 为 client 与 unknown 的值，没有 `party` 属性的按 unknown（findings.md 第 3.3 节） |
 
 ### 2.4 属性词表
 
@@ -224,7 +224,7 @@
 | `vulnerability` | `cvss`、`severity`、`status`、`cwe`、`exploitable` |
 | `filing_number` | `filing_kind`、`base`（不含后缀的主体号） |
 
-`credential_kind` 封闭词表（单值）：`password`、`default_password`、`device_local`（网络设备配置里的本地账号口令）、`passphrase`、`pin`、`otp`、`token`、`jwt`、`session_cookie`、`api_secret`、`app_secret`、`callback_token`、`encoding_aes_key`、`signing_key`、`encryption_key`、`snmp_community`、`psk`（Wi-Fi、IPsec）、`shared_secret`（TACACS+、RADIUS、BGP、OSPF、NTP）、`stream_key`、`otp_seed`、`recovery_code`、`license_key`、`keystore_password`、`deploy_key`、`invite_token`、`webhook_secret`、`mnemonic`、`security_answer`、`file_password`、`cvv`。GRF-002 的「默认 / 弱口令」只对 `password` 与 `otp` 适用，口令复用只统计 `password`、`passphrase`、`default_password`，其余随机型密钥适用「明文凭据暴露」。
+`credential_kind` 封闭词表（单值）：`password`、`default_password`、`device_local`（网络设备配置里的本地账号口令）、`passphrase`、`pin`、`otp`、`token`、`jwt`、`session_cookie`、`api_secret`、`app_secret`、`callback_token`、`encoding_aes_key`、`signing_key`、`encryption_key`、`snmp_community`、`psk`（Wi-Fi、IPsec）、`shared_secret`（TACACS+、RADIUS、BGP、OSPF、NTP）、`stream_key`、`otp_seed`、`recovery_code`、`license_key`、`keystore_password`、`deploy_key`、`invite_token`、`webhook_secret`、`mnemonic`、`security_answer`、`file_password`、`cvv`。GRF-002 的「默认 / 弱口令」只对 `password` 与 `otp` 适用，口令复用只统计 `password`、`passphrase`、`default_password`，其余随机型密钥适用「明文凭据暴露」。ADR-0053 D182 把两者各自的口令细分也算进来：弱口令另加 `default_password`、`device_local`，复用另加 `device_local`（RK2，协调方建议，待用户确认）；九类发现的完整口径见 findings.md 第 5 节。
 
 ### 2.5 测试数据的取值规则
 
@@ -280,11 +280,12 @@
 | 手工拆分身份 | `ent_` + UUIDv7 的 32 位十六进制，随 `split` 一次分配；不改变原实体的确定性身份算法，也不改变未被分配的新证据的默认归属 |
 | 抽取得到的关系 | `rel_` + hex(SHA-256(关系类型 ‖ 起点提及 ID ‖ 终点提及 ID ‖ 身份属性))[0..32]。身份属性按属性名排序，每项写作 `名=值`；没有身份属性时这一段为空。对称关系（第 4 节标 `↔`）的两个提及 ID 先按字典序排列 |
 | 人工添加的关系 | `rel_` + UUIDv7 的 32 位十六进制 |
+| 发现 | `fnd_` + hex(HMAC-SHA256(项目 ID 密钥, "finding" ‖ 发现类型 ‖ 锚点种类 ‖ 锚点))[0..32]（ADR-0053 D180，findings.md 第 4 节）：锚点是基础实体 ID、提及 ID、文档 ID、项目或外部主机键的 HMAC；不含规则版本、严重度与置信度，规则修订与重算后不变 |
 | 别名 | `als_` + 项目密钥派生的 32 位十六进制，输入为基础实体 ID、别名种类与来源提及 ID（旧 ID 别名用 `legacy_id`），不哈希别名值；具体计算随写入实现 |
 | 决定（操作） | UUIDv7 |
 
 - 字段之间用 `0x00` 分隔；整数按十进制文本参与计算。**带标签的 ID 一律经 `HmacIds::labelled` 计算，标签或任何一个部分含 `0x00` 就返回错误**（拒绝，不静默拼接）：否则 `["a\0b"]` 与 `["a", "b"]` 会得到同一个输入串，已冻结的公式就不再能区分不同的输入。路径取 `OsStr::as_encoded_bytes()`（Unix 是原始字节，Windows 是 WTF-8），都不含 `0x00`。已知答案测试含“不同切分得到不同 ID”的反例。
-- **标签表**（冻结，只追加）：`entity`、`soft`（实体，第 2.1 节）、`prov`（出处）、`req`（导入请求键）；对象 ID 没有标签（ADR-0025）。新增标签不改变任何既有 ID。
+- **标签表**（冻结，只追加）：`entity`、`soft`（实体，第 2.1 节）、`prov`（出处）、`req`（导入请求键）、`finding`（发现，ADR-0053）；对象 ID 没有标签（ADR-0025）。新增标签不改变任何既有 ID。
 - 所有确定性实体 ID 都带项目 ID 密钥：手机号、身份证号等取值空间小，不带密钥的哈希可被穷举。项目 ID 密钥随项目共享，相同规范化输入生成相同规范值；共享项目的各端用相同密钥、类型、版本与规范值算出相同的 ID（SEC-001、ERS-003、ERS-010）。不同项目 ID 密钥不共用实体 ID。无明示作用域时文档前缀属于规范化输入，不与其它文档的未知作用域混为同一身份。
 - **canon_v**：规范化版本号，现为 `1`（`clairmap-contracts` 的 `CANON_VERSION`）。已冻结的规范值规则、2.6 的冻结小表与共享函数一旦修改，就必须升 canon_v，旧 ID 经 `alias_add` 与 `merge` 迁移。追加类型、关系与命名空间前缀不改变任何既有 ID，不升 canon_v（ERS-010）。
 - **黄金样例**（切片 8）：提及 ID 在 `crates/clairmap-rules/golden/mention-id-v1.jsonl`（由独立于实现的脚本按公式算出），实体 ID 与锚定软实体 ID 在 `crates/clairmap-core/src/infra/golden/`，规范值在 `crates/clairmap-rules/golden/canon-v1.jsonl`（文件头一行 `{"canon_v": 1}`，每行一个 `{type, raw, canonical | error}`）。程序的 `CANON_VERSION` 等于黄金文件的版本时输出必须逐行一致：改了已冻结的规则而没升 canon_v，测试失败；升了 canon_v 必须新增对应版本的黄金文件。项目库在第一次提交抽取结果时把 `canon_v` 与 `ontology_revision` 记进 `sys_meta`（storage.md 第 6.3 节）；库里的值比程序的大时抽取拒绝运行、其余功能照常（ERS-010 的〔I〕验收）。
