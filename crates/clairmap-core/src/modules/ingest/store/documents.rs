@@ -150,8 +150,6 @@ pub(crate) fn find_object(
 /// `doc list` 的筛选与排序（ADR-0043 D136）。筛选都按文档的首次出处（与摘要里的文件名、来源、方式同一行）判断。
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DocQuery<'a> {
-    /// 调用方在同一快照中选出的资料 ID，编码为 JSON 数组。未给出时不限制。
-    pub(crate) candidates: Option<&'a str>,
     /// 只看在这个批次里有出处的文档。
     pub(crate) batch: Option<&'a str>,
     /// `Some(true)` 只看随手记，`Some(false)` 只看文件。
@@ -198,23 +196,10 @@ fn push<'a>(params: &mut Vec<Param<'a>>, value: Param<'a>) -> String {
 fn query_clause<'a>(
     view: &Query<'_>,
     query: &DocQuery<'a>,
-    ordered: bool,
 ) -> Result<(String, Vec<Param<'a>>), SqlError> {
     let current = super::super::lifecycle::current_clause(view)?;
-    let needs_origin = query.notes.is_some()
-        || !query.types.is_empty()
-        || query.source.is_some()
-        || query.name.is_some()
-        || (ordered && matches!(query.sort, DocOrder::Name | DocOrder::Type));
-    let origin = if needs_origin { FIRST_JOIN } else { "" };
-    let mut sql = format!("FROM ing_document d {origin} WHERE d.deleted = 0 {current}");
+    let mut sql = format!("FROM ing_document d {FIRST_JOIN} WHERE d.deleted = 0 {current}");
     let mut params: Vec<Param<'a>> = Vec::new();
-    if let Some(candidates) = query.candidates {
-        let at = push(&mut params, candidates.into());
-        sql.push_str(&format!(
-            " AND d.document_id IN (SELECT value FROM json_each({at}))"
-        ));
-    }
     if let Some(batch) = query.batch {
         let at = push(&mut params, Param::from(batch));
         sql.push_str(&format!(
@@ -267,7 +252,7 @@ pub(crate) fn query_documents(
     limit: u32,
     offset: u32,
 ) -> Result<Vec<DocumentRow>, SqlError> {
-    let (from, mut params) = query_clause(view, query, true)?;
+    let (from, mut params) = query_clause(view, query)?;
     params.push(Param::from(limit));
     let at_limit = params.len();
     params.push(Param::from(offset));
@@ -285,7 +270,7 @@ pub(crate) fn query_document_ids(
     view: &Query<'_>,
     query: &DocQuery<'_>,
 ) -> Result<Vec<String>, SqlError> {
-    let (from, params) = query_clause(view, query, true)?;
+    let (from, params) = query_clause(view, query)?;
     let sql = format!("SELECT d.document_id {from} {}", order_clause(query));
     view.query_all(&sql, &params, |row| row.get_text(0))
 }
@@ -295,7 +280,7 @@ pub(crate) fn count_query_documents(
     view: &Query<'_>,
     query: &DocQuery<'_>,
 ) -> Result<u64, SqlError> {
-    let (from, params) = query_clause(view, query, false)?;
+    let (from, params) = query_clause(view, query)?;
     Ok(to_u64(
         view.query_i64(&format!("SELECT count(*) {from}"), &params)?,
     ))

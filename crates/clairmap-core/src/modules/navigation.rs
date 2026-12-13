@@ -2,9 +2,9 @@
 
 mod store;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use clairmap_contracts::ingest::DocListParams;
+use clairmap_contracts::ingest::{DocListParams, DocumentList};
 use clairmap_contracts::navigation::{DocFacets, DocFacetsParams, FormatGroup};
 
 use crate::infra::db::{Migration, ModuleMigrations, Query, SqlError, TableClass, TableSpec, Tx};
@@ -133,9 +133,9 @@ pub(crate) fn refresh(tx: &mut Tx<'_>, doc: &str, classify_rules: bool) -> Resul
     if !available(&view)? {
         return Ok(());
     }
-    if !ingest::search_document(&view, doc)? {
+    let Some((created_hlc, size)) = ingest::navigation_order(&view, doc)? else {
         return store::delete(tx, doc);
-    }
+    };
     if store::pristine(&view)? && ingest::search_document_ids(&view, "", 2)?.len() == 1 {
         store::advance(tx, "", true)?;
     }
@@ -167,6 +167,8 @@ pub(crate) fn refresh(tx: &mut Tx<'_>, doc: &str, classify_rules: bool) -> Resul
     store::write_doc(
         tx,
         doc,
+        created_hlc,
+        size,
         [
             kind,
             &code(format),
@@ -262,13 +264,25 @@ pub(crate) fn filtered(params: &DocListParams) -> bool {
         || !params.sensitivity.is_empty()
 }
 
-pub(crate) fn matching(
+pub(crate) fn document_list(
     view: &Query<'_>,
     params: &DocListParams,
-) -> Result<BTreeSet<String>, SqlError> {
-    store::matching(
+) -> Result<DocumentList, ingest::IngestError> {
+    let mut page = ingest::document_page_info(params)?;
+    let batch = params
+        .batch
+        .as_deref()
+        .map(|batch| ingest::resolve_navigation_batch(view, batch))
+        .transpose()?;
+    let (ids, total) = store::document_ids(
         view,
         &DocFacetsParams {
+            batch,
+            kind: params.kind,
+            status: params.status.clone(),
+            r#type: params.r#type.clone(),
+            source: params.source.clone(),
+            name: params.name.clone(),
             format_group: params.format_group.clone(),
             dir: params.dir.clone(),
             dir_direct: params.dir_direct,
@@ -277,10 +291,14 @@ pub(crate) fn matching(
             tag: params.tag.clone(),
             category: params.category.clone(),
             sensitivity: params.sensitivity.clone(),
-            status: params.status.clone(),
             ..Default::default()
         },
-    )
+        params.sort.unwrap_or_default(),
+        params.desc,
+        &page,
+    )?;
+    page.total = total;
+    ingest::document_list_page(view, &ids, page)
 }
 
 pub(crate) fn facets(view: &Query<'_>, params: &DocFacetsParams) -> Result<DocFacets, SqlError> {

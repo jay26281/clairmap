@@ -65,7 +65,7 @@ fn rfc3339_ms(ms: i64) -> Option<String> {
 }
 
 /// 分页的条数：缺省取 `default`，0 与超过上限是 `USAGE`。
-fn page_limit(limit: Option<u32>, default: u32) -> Result<u32, IngestError> {
+pub(super) fn page_limit(limit: Option<u32>, default: u32) -> Result<u32, IngestError> {
     match limit {
         None => Ok(default),
         Some(0) => Err(IngestError::Usage {
@@ -509,18 +509,16 @@ pub(super) fn document_list(
 ) -> Result<DocumentList, IngestError> {
     session
         .db
-        .read(|view| Ok(document_list_with(view, params, None, None)))?
+        .read(|view| Ok(document_list_with(view, params, None)))?
 }
 
 /// 同 [`document_list`]，另带命令层给的额外条件 `keep`。
 pub(super) fn document_list_with(
     view: &Query<'_>,
     params: &DocListParams,
-    candidates: Option<&std::collections::BTreeSet<String>>,
     keep: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<DocumentList, IngestError> {
-    let limit = page_limit(params.limit, DEFAULT_MAX_ITEMS)?;
-    let offset = params.offset.unwrap_or(0);
+    let PageInfo { limit, offset, .. } = super::document_page_info(params)?;
     let filtered = params.kind.is_some()
         || !params.status.is_empty()
         || !params.r#type.is_empty()
@@ -575,14 +573,7 @@ pub(super) fn document_list_with(
         .as_deref()
         .map(|text| resolve_batch(view, text))
         .transpose()?;
-    let candidates = candidates
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(|_| IngestError::Integrity {
-            reason: "资料选择器无法序列化",
-        })?;
     let query = store::DocQuery {
-        candidates: candidates.as_deref(),
         batch: batch.as_deref(),
         notes: params.kind.map(|kind| kind == DocKindFilter::Note),
         types: &types,
@@ -627,6 +618,20 @@ pub(super) fn document_list_with(
             total,
         },
     })
+}
+
+pub(super) fn document_list_page(
+    view: &Query<'_>,
+    ids: &[String],
+    page: PageInfo,
+) -> Result<DocumentList, IngestError> {
+    let mut documents = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(row) = store::find_document(view, id)? {
+            documents.push(document_summary(view, &row)?);
+        }
+    }
+    Ok(DocumentList { documents, page })
 }
 
 /// 项目统计里导入一侧的数（ADR-0043 D136）：文件数、随手记数、明文大小之和、导入批次数（同 `batch list` 的缺省口径）。

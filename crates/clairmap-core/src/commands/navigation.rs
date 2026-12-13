@@ -222,6 +222,55 @@ mod tests {
     }
 
     #[test]
+    fn sch_004_entity_facets_use_live_extraction_and_union_category_with_type() {
+        let env = crate::runtime::test_support::Env::new();
+        let engine = env.engine();
+        let text = "虚构资产记录：测试服务器 IP 为 10.4.2.170。";
+        let note = run(&engine, "note.add", json!({"text":text,"no_parse":true}));
+        let doc = note["document_id"].as_str().unwrap();
+        let (_, session) = super::super::ingest::read_session(&engine, None).unwrap();
+        session
+            .db
+            .write(
+                crate::infra::db::OpSpec::new(
+                    clairmap_contracts::audit::AuditAction::Parse,
+                    session.via,
+                ),
+                |tx| {
+                    crate::modules::parse::seed_current_text(
+                        tx,
+                        doc,
+                        &[("paragraph", None, text, None)],
+                    )
+                },
+            )
+            .unwrap();
+        run(&engine, "extract.run", json!({"all":true}));
+
+        let matches = run(
+            &engine,
+            "doc.list",
+            json!({"entity_category":["identity"],"entity_type":["ip"]}),
+        );
+        assert_eq!(matches["page"]["total"], 1);
+        assert_eq!(matches["documents"][0]["document_id"], doc);
+        let facets = run(&engine, "doc.facets", json!({"facet":["entity"]}));
+        let groups = facets["facets"][0]["values"].as_array().unwrap();
+        let network = groups
+            .iter()
+            .find(|group| group["value"] == "network")
+            .unwrap();
+        assert_eq!(network["count"], 1);
+        assert!(
+            network["types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|kind| { kind["value"] == "ip" && kind["count"] == 1 })
+        );
+    }
+
+    #[test]
     fn ing_017_classification_merges_human_rules_and_removable_tags() {
         let env = crate::runtime::test_support::Env::new();
         let engine = env.engine();

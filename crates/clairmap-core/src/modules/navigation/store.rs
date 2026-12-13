@@ -1,10 +1,11 @@
 //! 摘要与分面倒排索引。动态 SQL 只拼接本模块声明的列名，筛选值一律绑定。
 
+use clairmap_contracts::ingest::{DocSort, PageInfo};
 use clairmap_contracts::navigation::{
     DocFacetKind as Kind, DocFacets, DocFacetsParams, Facet, FacetValue,
 };
 use clairmap_contracts::ontology::{EntityCategory, EntityType};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use super::{Directory, code};
 use crate::infra::db::{Param, Query, SqlError, Tx};
@@ -23,15 +24,22 @@ pub(super) fn status(tx: &mut Tx<'_>, doc: &str, status: &str) -> Result<(), Sql
     Ok(())
 }
 
-pub(super) fn write_doc(tx: &mut Tx<'_>, doc: &str, values: [&str; 8]) -> Result<(), SqlError> {
-    let mut params = vec![doc.into()];
+pub(super) fn write_doc(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    created_hlc: i64,
+    size: i64,
+    values: [&str; 8],
+) -> Result<(), SqlError> {
+    let mut params = vec![doc.into(), created_hlc.into(), size.into()];
     params.extend(values.into_iter().map(Param::from));
-    tx.execute("INSERT INTO nav_doc(document_id,kind,format,ext,name,first_source,status,category,sensitivity)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(document_id) DO UPDATE SET
+    tx.execute("INSERT INTO nav_doc(document_id,created_hlc,size,kind,format,ext,name,first_source,status,category,sensitivity)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(document_id) DO UPDATE SET
+        created_hlc=excluded.created_hlc, size=excluded.size,
         kind=excluded.kind, format=excluded.format, ext=excluded.ext, name=excluded.name, first_source=excluded.first_source,
         status=excluded.status, category=excluded.category, sensitivity=excluded.sensitivity
-        WHERE (kind,format,ext,name,first_source,status,category,sensitivity) IS NOT
-          (excluded.kind,excluded.format,excluded.ext,excluded.name,excluded.first_source,excluded.status,excluded.category,excluded.sensitivity)", &params)?;
+        WHERE (created_hlc,size,kind,format,ext,name,first_source,status,category,sensitivity) IS NOT
+          (excluded.created_hlc,excluded.size,excluded.kind,excluded.format,excluded.ext,excluded.name,excluded.first_source,excluded.status,excluded.category,excluded.sensitivity)", &params)?;
     Ok(())
 }
 
@@ -243,20 +251,45 @@ fn filter(params: &DocFacetsParams) -> Filter {
     f
 }
 
-pub(super) fn matching(
+pub(super) fn document_ids(
     view: &Query<'_>,
     params: &DocFacetsParams,
-) -> Result<BTreeSet<String>, SqlError> {
+    sort: DocSort,
+    desc: bool,
+    page: &PageInfo,
+) -> Result<(Vec<String>, u64), SqlError> {
     let f = filter(params);
-    let matches = view.query_all(
+    let clause = f.clause(f.terms.iter().map(|(_, term)| term.as_str()));
+    let direction = if desc { "DESC" } else { "ASC" };
+    let prefix = match sort {
+        DocSort::Name => format!("lower(NULLIF(d.name,'')) {direction}, "),
+        DocSort::Size => format!("d.size {direction}, "),
+        DocSort::Type => format!("d.ext {direction}, lower(NULLIF(d.name,'')) {direction}, "),
+        _ => String::new(),
+    };
+    let mut values = f.parameters();
+    let filter_args = values.len();
+    values.extend([Param::from(page.limit), Param::from(page.offset)]);
+    let rows = view.query_all(
         &format!(
-            "SELECT d.document_id FROM nav_doc d WHERE {}",
-            f.clause(f.terms.iter().map(|(_, term)| term.as_str()))
+            "SELECT d.document_id,count(*) OVER () FROM nav_doc d WHERE {clause}
+            ORDER BY {prefix}d.created_hlc {direction},d.document_id {direction}
+            LIMIT ?{} OFFSET ?{}",
+            filter_args + 1,
+            filter_args + 2
         ),
-        &f.parameters(),
-        |r| r.get_text(0),
+        &values,
+        |row| Ok((row.get_text(0)?, row.get_i64(1)? as u64)),
     )?;
-    Ok(matches.into_iter().collect())
+    let total = match rows.first() {
+        Some((_, total)) => *total,
+        None if page.offset == 0 => 0,
+        None => view.query_i64(
+            &format!("SELECT count(*) FROM nav_doc d WHERE {clause}"),
+            &values[..filter_args],
+        )? as u64,
+    };
+    Ok((rows.into_iter().map(|(id, _)| id).collect(), total))
 }
 
 const ALL: [Kind; 9] = [

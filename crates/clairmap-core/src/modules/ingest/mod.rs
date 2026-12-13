@@ -428,10 +428,27 @@ pub(crate) fn document_list(
 pub(crate) fn document_list_with(
     view: &Query<'_>,
     params: &DocListParams,
-    candidates: Option<&std::collections::BTreeSet<String>>,
     keep: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<DocumentList, IngestError> {
-    report::document_list_with(view, params, candidates, keep)
+    report::document_list_with(view, params, keep)
+}
+
+pub(crate) fn document_page_info(
+    params: &DocListParams,
+) -> Result<clairmap_contracts::ingest::PageInfo, IngestError> {
+    Ok(clairmap_contracts::ingest::PageInfo {
+        offset: params.offset.unwrap_or(0),
+        limit: report::page_limit(params.limit, DEFAULT_MAX_ITEMS)?,
+        total: 0,
+    })
+}
+
+pub(crate) fn document_list_page(
+    view: &Query<'_>,
+    ids: &[String],
+    page: clairmap_contracts::ingest::PageInfo,
+) -> Result<DocumentList, IngestError> {
+    report::document_list_page(view, ids, page)
 }
 
 /// 项目统计里导入一侧的数（ADR-0043 D136）。

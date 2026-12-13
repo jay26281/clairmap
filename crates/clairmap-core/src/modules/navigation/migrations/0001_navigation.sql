@@ -1,5 +1,7 @@
 CREATE TABLE nav_doc (
   document_id TEXT PRIMARY KEY,
+  created_hlc INTEGER NOT NULL,
+  size INTEGER NOT NULL,
   kind TEXT NOT NULL,
   format TEXT NOT NULL,
   ext TEXT NOT NULL,
@@ -9,6 +11,7 @@ CREATE TABLE nav_doc (
   category TEXT NOT NULL,
   sensitivity TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX nav_doc_created ON nav_doc(created_hlc,document_id);
 CREATE INDEX nav_doc_format ON nav_doc(format);
 CREATE INDEX nav_doc_status ON nav_doc(status);
 CREATE INDEX nav_doc_category ON nav_doc(category);

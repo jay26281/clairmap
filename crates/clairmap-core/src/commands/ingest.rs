@@ -1072,7 +1072,8 @@ fn doc_list_snapshot(
     view: &Query<'_>,
     params: &DocListParams,
 ) -> Result<DocumentList, IngestError> {
-    let extra = if crate::modules::navigation::filtered(params) {
+    let navigation = crate::modules::navigation::filtered(params);
+    if navigation {
         if params.parent.is_some() || (params.dir_direct && params.dir.is_none()) {
             return Err(IngestError::Usage {
                 reason: "目录筛选须给 --dir，且不能与 --parent 同用",
@@ -1087,12 +1088,13 @@ fn doc_list_snapshot(
                 reason: "须给出 doc facets 返回的目录 ID",
             });
         }
-        Some(crate::modules::navigation::matching(view, params)?)
-    } else {
-        None
-    };
-    if params.status.is_empty() || extra.is_some() {
-        let mut list = ingest::document_list_with(view, params, extra.as_ref(), None)?;
+    }
+    if navigation || params.status.is_empty() {
+        let mut list = if navigation {
+            crate::modules::navigation::document_list(view, params)?
+        } else {
+            ingest::document_list_with(view, params, None)?
+        };
         let document_ids: Vec<String> = list
             .documents
             .iter()
@@ -1116,7 +1118,7 @@ fn doc_list_snapshot(
             .iter()
             .any(|filter| filter.as_status() == state)
     };
-    let mut list = ingest::document_list_with(view, params, extra.as_ref(), Some(&wanted))?;
+    let mut list = ingest::document_list_with(view, params, Some(&wanted))?;
     for document in &mut list.documents {
         document.parse_status = states
             .get(&document.document_id)

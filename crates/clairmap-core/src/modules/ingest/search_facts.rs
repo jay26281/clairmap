@@ -181,6 +181,19 @@ pub(crate) struct NavigationOrigin {
     pub(crate) batch: String,
 }
 
+/// 活资料的首次登记时间与对象大小，供导航分页复用导入侧的排序口径。
+pub(crate) fn navigation_order(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Option<(i64, i64)>, SqlError> {
+    let current = super::lifecycle::current_clause(view)?;
+    view.query_opt(
+        &format!("SELECT d.created_hlc,d.size FROM ing_document d WHERE d.document_id=?1 AND d.deleted=0 {current}"),
+        &[document.into()],
+        |row| Ok((row.get_i64(0)?, row.get_i64(1)?)),
+    )
+}
+
 pub(crate) fn navigation_origins(
     view: &Query<'_>,
     doc: &str,
