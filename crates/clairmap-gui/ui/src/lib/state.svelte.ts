@@ -387,13 +387,14 @@ function channelError<T>(): Outcome<T> {
 export const throughput = $state({ active: null as boolean | null });
 
 function pushCoreNotices(outcome: Outcome<unknown>): void {
-  // 高吞吐模式的状态说明不进提示区（每条状态命令都会带），改为顶栏的持续标识。
+  // 高吞吐模式的状态说明不进提示区（核心给每条命令都带上），改为顶栏的持续标识。
   const advice = (outcome.advice ?? []).filter((entry) => {
     if (entry.code === "HIGH_THROUGHPUT_ON") {
       throughput.active = true;
       return false;
     }
-    return true;
+    // 环境变量不生效的提醒也随每条命令带回：只在设置的“性能”分区里显示（取自自检），不进提示区。
+    return entry.code !== "HIGH_THROUGHPUT_ENV";
   });
   // 先放带代码的提示，再放普通文字提示；下一步建议只放界面有按钮的（只有说明的不打扰）
   const shown: PresentedNotice[] = [
