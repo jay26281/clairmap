@@ -239,7 +239,7 @@ fn slow_ci_sec_006_parse_killed_after_the_marker_reaches_ir_staging_leaves_no_pl
         })
     };
 
-    let mut child = sandbox.spawn_detached(&["parse", "run"]);
+    let mut child = sandbox.spawn_detached(&["parse", "run", "--until", "parse"]);
     let deadline = Instant::now() + Duration::from_secs(180);
     let mut seen = false;
     while Instant::now() < deadline {
@@ -262,7 +262,7 @@ fn slow_ci_sec_006_parse_killed_after_the_marker_reaches_ir_staging_leaves_no_pl
         assert_no_plaintext(&dir, &markers);
     }
 
-    let parse = sandbox.json_data(&["parse", "run"]);
+    let parse = sandbox.json_data(&["parse", "run", "--until", "parse"]);
     assert_eq!(parse["done"], 1);
     assert!(!spilled(), "下一次运行清掉遗留的 IR 暂存");
     let preview = sandbox.json_data(&["doc", "show", &doc, "--content"]);

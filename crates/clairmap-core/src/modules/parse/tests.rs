@@ -373,6 +373,7 @@ fn request<'a>(project: &'a TestProject, fault: Option<Arc<ParseFault>>) -> Pars
     ParseRequest {
         trigger: Trigger::Manual,
         limit: None,
+        batch_time: None,
         run: run_context(project),
         min_level_source: MinLevelSource::Default,
         state_probe: None,

@@ -565,6 +565,17 @@ fn decode_cursor(text: &str) -> Result<(String, String, i64, String), SqlError> 
     ))
 }
 
+pub(crate) fn has_stale_pipeline_input(
+    view: &Query<'_>,
+    global: &Query<'_>,
+) -> Result<bool, SqlError> {
+    if store::count_doc_states(view)? == 0 {
+        return Ok(false);
+    }
+    let active = active_ruleset_with_options(global, Some(view), RulesetOptions::default())?;
+    Ok(store::count_stale_states(view, &hex_lower(&active.ruleset.fingerprint()))? != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

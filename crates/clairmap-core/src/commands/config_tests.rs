@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use clairmap_contracts::audit::Via;
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::config::{Config, ParseConfig, SandboxConfig};
 use clairmap_contracts::config_cmd::{
@@ -103,6 +104,7 @@ fn arc_013_the_key_catalog_is_derived_from_the_config_contract() {
             "ocr.threads",
             "parse.confirm_minutes",
             "parse.on_long_tree",
+            "performance.high_throughput",
             "sandbox.max_output_mb",
             "sandbox.memory_mb",
             "sandbox.min_level",
@@ -245,7 +247,7 @@ fn arc_013_defaults_apply_until_the_global_file_overrides_them() {
     let list: ConfigList = ok(&engine, "config.list", json!({}));
     assert!(!list.exists);
     assert!(list.path.ends_with("config.toml"));
-    assert_eq!(list.entries.len(), 26);
+    assert_eq!(list.entries.len(), 27);
     assert!(list.entries.iter().all(|entry| !entry.is_set));
     assert!(!env.data_dir().exists(), "只读的配置命令不得创建数据目录");
     let ocr = get(&engine, "ocr.enabled");
@@ -2026,4 +2028,68 @@ fn sbx_005_sandbox_numeric_keys_through_the_config_commands() {
         source_of("sandbox.workers"),
         (json!(0), ConfigSource::Default, false)
     );
+}
+
+#[test]
+fn sec_007_high_throughput_is_local_audited_and_requires_human_confirmation() {
+    let env = Env::new();
+    let key = config::HIGH_THROUGHPUT_KEY;
+    let params = json!({"key": key, "value": "true"});
+    let engine = env.engine().with_env(config::EnvSource::fixed([(
+        config::HIGH_THROUGHPUT_ENV,
+        "true",
+    )]));
+    let entry = get(&engine, key);
+    assert_eq!(entry.value, false);
+    assert_eq!(entry.env_var, None);
+    assert!(
+        engine
+            .doctor()
+            .unwrap()
+            .findings
+            .iter()
+            .any(|finding| finding.code == "HIGH_THROUGHPUT_ENV")
+    );
+    assert_eq!(
+        fail(&engine, "config.set", params.clone()).code,
+        ErrorCode::Usage
+    );
+    for via in [Via::Api, Via::Mcp] {
+        assert_eq!(
+            fail(&env.engine().with_via(via), "config.set", params.clone()).code,
+            ErrorCode::Denied
+        );
+    }
+    let prompt = engine
+        .human_confirmation("config.set", &params)
+        .unwrap()
+        .unwrap();
+    assert!(prompt.text.contains("BitLocker"));
+    engine
+        .run_command_confirmed_by_human("config.set", prompt.params)
+        .unwrap();
+    assert!(
+        engine
+            .human_confirmation("config.set", &params)
+            .unwrap()
+            .is_some(),
+        "已经为真仍需确认"
+    );
+    assert_eq!(get(&engine, key).value, true);
+    assert!(
+        !crate::infra::db::high_throughput_active(),
+        "当前进程继续使用原模式"
+    );
+    assert_eq!(
+        fail(&engine, "project.config-set", params).code,
+        ErrorCode::Usage
+    );
+    let _: ConfigChangeResult = ok(&engine, "config.unset", json!({"key":key}));
+    let changes = events(&engine, "config_change");
+    let details = changes
+        .into_iter()
+        .filter_map(|e| e.detail)
+        .collect::<Vec<_>>();
+    assert!(details.contains(&json!({"key":key, "old":"unset", "new":true})));
+    assert!(details.contains(&json!({"key":key, "old":true, "new":"unset"})));
 }

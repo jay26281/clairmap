@@ -202,6 +202,8 @@ pub(crate) struct ParseRequest<'a> {
     pub(crate) trigger: Trigger,
     /// 至多认领多少个不同的任务（`parse run` 的数量限制）；`None` 为直到队列空。本次运行里的重试不另算。
     pub(crate) limit: Option<u64>,
+    /// 流水线消费预算，从沙箱准备与长操作登记完成后计时。
+    pub(crate) batch_time: Option<std::time::Duration>,
     /// 交给 broker 的运行上下文（产品位置、项目目录、生效的沙箱配置）。
     pub(crate) run: RunContext<'a>,
     /// `sandbox.min_level` 来自哪一层（审计的 `min_level_source`）。
@@ -1246,9 +1248,9 @@ pub(crate) fn documents_with_ir(
 ) -> Result<Vec<String>, SqlError> {
     view.query_all(
         "SELECT DISTINCT document_id FROM prs_result WHERE state = 'current' \
-         AND (?1 IS NULL OR document_id > ?1) ORDER BY document_id LIMIT ?2",
+         AND document_id > ?1 ORDER BY document_id LIMIT ?2",
         &[
-            crate::infra::db::Param::from(after),
+            crate::infra::db::Param::from(after.unwrap_or("")),
             crate::infra::db::Param::from(i64::from(limit)),
         ],
         |row| row.get_text(0),

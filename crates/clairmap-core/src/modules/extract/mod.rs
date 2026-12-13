@@ -111,8 +111,8 @@ pub(crate) use self::run::{
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
-    MENTION_MASK, document_extraction, mention_cursor_is_valid, mention_detail, mention_page,
-    mention_show_output, status, status_configured,
+    MENTION_MASK, document_extraction, has_stale_pipeline_input, mention_cursor_is_valid,
+    mention_detail, mention_page, mention_show_output, status, status_configured,
 };
 
 pub(crate) use self::column::{

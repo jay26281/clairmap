@@ -100,6 +100,9 @@ pub struct IndexStatus {
     pub index_version: Option<u32>,
     pub pending: u64,
     pub failed: u64,
+    /// 当前 epoch 的失败目标按固定原因代码计数。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_by_reason: Vec<crate::parse_cmd::ReasonCount>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]

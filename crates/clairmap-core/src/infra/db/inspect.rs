@@ -121,6 +121,7 @@ impl ReadOnlyDb {
     pub(crate) fn open(path: &Path, key: &[u8; 32], kind: DbKind) -> Result<Self, DbError> {
         #[cfg(test)]
         let live = super::live::LiveHandle::enter(&kind);
+        super::open::choose_memory_protection(path, &kind);
         let conn = open_reader(path, key, BUSY_TIMEOUT)?;
         let db = Self {
             conn,

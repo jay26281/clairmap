@@ -43,6 +43,18 @@ pub struct Config {
     /// 抽取（切片 8：匹配线程、每份文档的时限与候选上限、YARA 扫描的大小上限，ADR-0039 D101）。
     #[serde(default)]
     pub extract: ExtractConfig,
+    /// 本机性能设置（D178）。
+    #[serde(default)]
+    pub performance: PerformanceConfig,
+}
+
+/// 只从本机配置文件读取的性能设置。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PerformanceConfig {
+    /// 高吞吐模式。设为真后，下一个进程不主动开启 SQLCipher 内存保护（D178）。
+    #[serde(default)]
+    pub high_throughput: bool,
 }
 
 /// 敏感值显示配置（SEC-012、D17）。

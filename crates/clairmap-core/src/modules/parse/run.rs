@@ -162,6 +162,7 @@ struct Run<'a, 'db, L: Lane> {
     #[cfg(test)]
     fault: Option<&'a super::ParseFault>,
     limit: Option<u64>,
+    batch: Option<(Instant, u64)>,
     inflight: HashMap<String, Inflight>,
     /// 本次运行认领各任务的时刻（任务 ID → 时刻）：提交结果时算这个任务占用并发槽位的时间（`job_attempt.slot_ms`，耗时估算的
     /// 样本）。改派不重置；任务离开进行中时删去。
@@ -532,9 +533,11 @@ impl<L: Lane> Run<'_, '_, L> {
     /// 认领下一个任务：先按取任务顺序取新任务（未达数量限制时），再取本次运行待重试的。
     fn claim(&mut self) -> Result<Option<Claimed>, Halt> {
         let op_id = self.op.id().to_string();
-        let may_take_new = self
-            .limit
-            .is_none_or(|limit| (self.seen.len() as u64) < limit);
+        let taken = self.seen.len() as u64;
+        let may_take_new = self.limit.is_none_or(|limit| taken < limit)
+            && self
+                .batch
+                .is_none_or(|(deadline, slots)| taken < slots || Instant::now() < deadline);
         if may_take_new {
             let skip = self.retry_set.clone();
             // 提醒在等回答的树先不取（别的树照常）。
@@ -1265,6 +1268,10 @@ pub(super) fn execute<L: Lane>(
         #[cfg(test)]
         fault,
         limit: request.limit,
+        // 至少给每个并发槽一次派发机会，避免冷启动起停开销把批次压成串行。
+        batch: request
+            .batch_time
+            .map(|time| (Instant::now() + time, u64::from(prepared.workers))),
         inflight: HashMap::new(),
         claimed_at: HashMap::new(),
         pending: VecDeque::new(),

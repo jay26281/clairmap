@@ -251,6 +251,7 @@ pub(crate) fn current(global: &Db, explicit: Option<&str>) -> Result<Current, Pr
 pub(crate) struct SearchProjectConfig {
     pub(crate) id: String,
     pub(crate) values: Vec<(String, String)>,
+    pub(crate) state: ProjectState,
 }
 
 pub(crate) fn search_current(
@@ -280,6 +281,7 @@ pub(crate) fn search_current(
             Ok(record) => Ok(SearchProjectConfig {
                 id: record.id.clone(),
                 values: store::config_values(view, &record.id)?,
+                state: record.state,
             }),
             Err(error) => Err(error),
         })
@@ -822,6 +824,26 @@ pub(crate) fn reserve_search_index(
             id,
             || ProjectError::Db(DbError::OpConflict),
         )),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// 流水线跳过忙锁。段消费开始前的锁竞争没有发生实际索引写操作。
+pub(crate) fn try_reserve_pipeline_index(
+    env: &ProjectEnv<'_>,
+    id: &str,
+) -> Result<Option<(ProjectState, crate::infra::db::IndexReservation)>, ProjectError> {
+    let Some(_lock) = LifecycleLock::try_acquire(env.data_dir)? else {
+        return Ok(None);
+    };
+    let state = registry_state(env, id)?;
+    if !matches!(state, ProjectState::Active | ProjectState::Archived) {
+        return Err(ProjectError::StateChanged);
+    }
+    let path = project_dir(env.data_dir, id).join(super::PROJECT_DB_FILE);
+    match crate::infra::db::IndexReservation::acquire(&path) {
+        Ok(token) => Ok(Some((state, token))),
+        Err(crate::infra::db::DbError::OpConflict) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }

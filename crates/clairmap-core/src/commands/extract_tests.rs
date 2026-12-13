@@ -526,6 +526,17 @@ fn ext_002_extract_status_counts_and_stale_documents() {
     );
     let status: ExtractStatus = ok(&fixture.engine, "extract.status", json!({}));
     assert_eq!(status.documents_stale, 1);
+    // REQ: PLT-019
+    let pipeline: clairmap_contracts::pipeline::PipelineStatus =
+        ok(&fixture.engine, "pipeline.status", json!({}));
+    assert!(pipeline.segments[1].waiting.iter().any(|wait|
+        wait.condition == clairmap_contracts::pipeline::WaitCondition::RulesChanged));
+    let _: clairmap_contracts::pipeline::PipelineRun = ok(
+        &fixture.engine,
+        "pipeline.run",
+        json!({"segment":["extract","graph"]}),
+    );
+
     let summary: ExtractSummary = ok(&fixture.engine, "extract.run", json!({ "stale": true }));
     assert_eq!(summary.documents, 1);
     let status: ExtractStatus = ok(&fixture.engine, "extract.status", json!({}));

@@ -167,7 +167,7 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
     } else if let Some(document) = &params.doc {
         ExtractScope::Document(super::parse::resolve_document(&session, document)?)
     } else {
-        ExtractScope::Stale
+        ExtractScope::Queued
     };
     let sandbox = super::parse::sandbox_env(engine, &runtime);
     match run_extract(
@@ -201,7 +201,8 @@ pub(super) fn run_extract(
     sandbox: Option<SandboxEnv>,
     options: RulesetOptions,
 ) -> Result<ExtractSummary, ExtractRunError> {
-    let backfill = scope == ExtractScope::All;
+    let backfill = matches!(scope, ExtractScope::All | ExtractScope::Stale);
+    let pipeline_batch = matches!(scope, ExtractScope::Batch(_));
     let config = extract_config(engine, runtime, session);
     let request = ExtractRequest {
         trigger,
@@ -232,7 +233,7 @@ pub(super) fn run_extract(
         Some(&graph::invalidate_document),
         options,
     )?;
-    if !summary.interrupted {
+    if !pipeline_batch && !summary.interrupted {
         // 即使没有抽取任务，也可继续处理已登记的图谱待办。
         maintain_graph(
             engine,

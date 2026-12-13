@@ -37,14 +37,13 @@ use super::ingest::{ingest_error, mask_duplicate, write_config, write_session};
 use super::project::command_error as project_command_error;
 use super::search::{fixed_error, read_target};
 use super::{
-    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, ProgressEvent, Reply,
-    Scope, YES_ARG, id_text,
+    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope, YES_ARG,
+    id_text,
 };
 use crate::Engine;
 use crate::infra::db::{DbError, ReadOnlyDb};
 use crate::infra::ids::{HmacIds, is_uuid_v7};
 use crate::modules::note::{self, NoteError, NoteOptions, ReadError};
-use crate::modules::parse::{self, Trigger};
 use crate::modules::project::ProjectError;
 use crate::text::Zeroizing;
 
@@ -464,22 +463,10 @@ fn edit(engine: &Engine, params: NoteEditParams) -> Result<Reply<NoteEditResult>
     .map_err(note_error)?;
     drop(lock);
     if !result.unchanged {
-        super::extract::maintain_graph(engine, &session, &runtime, false, None, None);
-        let progress = |update: parse::ParseProgress| {
-            engine.emit_progress(ProgressEvent::parsing(
-                update.completed,
-                Some(update.total),
-                update.remaining_secs,
-            ));
-        };
-        result.parse = super::parse::auto_parse(
-            engine,
-            &session,
-            Trigger::Note,
-            params.no_parse,
-            false,
-            Some(&progress),
-        )?;
+        if params.no_parse {
+            super::extract::maintain_graph(engine, &session, &runtime, false, None, None);
+        }
+        result.parse = super::pipeline::note_follow(engine, &runtime, &session, params.no_parse);
     }
     Ok(Reply::ok(result))
 }
@@ -513,21 +500,7 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         .map_err(note_error)?;
     // 记下之后接着消费本项目的解析队列（ADR-0035 D55 第 1 点；sandbox.md 第 14.3 节）：没有新入队的任务时也消费队列里
     // 已有的；遇到冲突或被沙箱拒绝只给一条提示，笔记照常保存，任务留在 `queued`（`--no-parse` 跳过）。
-    let progress = |progress: parse::ParseProgress| {
-        engine.emit_progress(ProgressEvent::parsing(
-            progress.completed,
-            Some(progress.total),
-            progress.remaining_secs,
-        ))
-    };
-    result.parse = super::parse::auto_parse(
-        engine,
-        &session,
-        Trigger::Note,
-        no_parse,
-        false,
-        Some(&progress),
-    )?;
+    result.parse = super::pipeline::note_follow(engine, &runtime, &session, no_parse);
     if config.display.mask_secrets
         && let Some(duplicate) = &mut result.duplicate
     {

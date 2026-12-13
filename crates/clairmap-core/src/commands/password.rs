@@ -3,15 +3,15 @@
 //!
 //! # 口令怎么进来
 //!
-//! `password add` **没有接收口令的参数**（红线 8、LLM-001）：参数只有 `--stdin` 开关与 `--project`。适配层读入口令（交互终端里
+//! `password add` **没有接收口令的参数**（红线 8、LLM-001）。适配层读入口令（交互终端里
 //! 无回显读入，或 `--stdin` 读一行）后经 [`crate::Engine::with_password_input`] 把它交给引擎，命令体用
 //! `Engine::take_password_input` 取出（`Zeroizing`，取一次即清），经 `modules::parse::passwords::add_password` 加进口令本。
 //! 口令不进命令行、参数 JSON、审计细节（只有序号与个数）、日志、错误信息与临时文件。
 //!
 //! # 加入之后
 //!
-//! `password add` 成功后核心把本项目 `blocked` 的任务以新代次重新入队并接着消费（触发方式 `password`，`audit` 另声明
-//! [`AuditAction::Parse`]），结果里带可选的 `parse`；下一步建议据此给出。
+//! `password add` 成功后核心把本项目 `blocked` 的任务以新代次重新入队（触发方式 `password`），并按 `--until` 推进流水线。
+//! 结果带可选的 `pipeline` 和 `parse`，下一步建议参考解析结果。
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::cli::ErrorCode;
@@ -22,11 +22,11 @@ use clairmap_contracts::password_cmd::{
 use serde_json::{Value, json};
 
 use super::ingest::{read_session, write_session};
-use super::parse::{auto_parse, parse_next_steps};
+use super::parse::parse_next_steps;
 use super::project::{command_error as project_command_error, target};
 use super::{
-    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, MASK_ARG, PROJECT_ARG,
-    ProgressEvent, REVEAL_ARG, Reply, Scope, WriteWhen, validate_display_flags,
+    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, MASK_ARG, PROJECT_ARG, REVEAL_ARG,
+    Reply, Scope, WriteWhen, validate_display_flags,
 };
 use crate::Engine;
 use crate::infra::db::{AuditDetail, DbError, OpSpec, WriteError};
@@ -40,6 +40,7 @@ pub(super) const GROUPS: &[Group] = &[Group {
 }];
 
 const ADD_ARGS: &[ArgSpec] = &[
+    super::pipeline::UNTIL_ARG,
     PROJECT_ARG,
     ArgSpec::flag(
         "stdin",
@@ -68,8 +69,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             |engine, params: PasswordAddParams| password_add(engine, params),
         )
         .args(ADD_ARGS)
-        // ADR-0052 的契约先行：这些字段待核心线实现后开放。
-        .pending_fields(&["until"])
         .examples(&[
             Example {
                 note: "在交互终端里加一条口令（按提示输入，不回显）",
@@ -82,7 +81,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ])
         .effect(Effect::Write)
         .scope(Scope::Project)
-        .audit(&[AuditAction::PasswordAdd, AuditAction::Parse])
+        .audit(&[AuditAction::PasswordAdd, AuditAction::Parse, AuditAction::Extract, AuditAction::GraphProject, AuditAction::SearchIndex])
         .needs_state()
         .password_input()
         .sample(sample_add)
@@ -236,36 +235,33 @@ fn password_add(
             "在交互终端里直接运行 clairmap password add（无回显读入），或加 --stdin 从标准输入读一行",
         )
     })?;
-    let (_runtime, session) =
+    let (runtime, session) =
         write_session(engine, params.project.as_deref(), AuditAction::PasswordAdd)?;
     let added = add_to_book(&session, &secret)?;
     drop(secret);
     // 加入之后接着消费（触发方式 `password`）：与 `import` / `note add` 的自动消费同一套入口与错误策略
     // （沙箱不可用、已有存活的消费运行时只给提示，本命令照常成功）。
-    let parse = if added.added {
-        let progress = |progress: parse::ParseProgress| {
-            engine.emit_progress(ProgressEvent::parsing(
-                progress.completed,
-                Some(progress.total),
-                progress.remaining_secs,
-            ));
-        };
-        auto_parse(
+    let (parse, pipeline) = if added.added {
+        super::pipeline::auto_follow(
             engine,
+            &runtime,
             &session,
-            Trigger::Password,
-            false,
-            false,
-            Some(&progress),
-        )?
+            super::pipeline::Followup {
+                until: params.until.unwrap_or_default(),
+                trigger: Trigger::Password,
+                no_ocr: false,
+                parse_limit: None,
+            },
+        )
     } else {
-        None
+        (None, None)
     };
     Ok(Reply::ok(PasswordAddResult {
         index: added.index,
         added: added.added,
         requeued: added.requeued,
         parse,
+        pipeline,
     }))
 }
 

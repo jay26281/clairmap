@@ -4,7 +4,7 @@
 //!
 //! 写连接的序列（在首次触页前设置密钥）：
 //!
-//! 1. `PRAGMA cipher_memory_security = ON`，读回必须为 1（锁页并在释放前清零）；
+//! 1. 读回 `cipher_memory_security`。初始化时缺省执行 `ON` 并要求读回 1。高吞吐模式跳过 `ON`，允许读回 0 或 1（D178）；
 //! 2. `PRAGMA key = "x'<64 位十六进制>'"`（raw key，不经过口令派生）。十六进制文本与拼好的 SQL 放在 `Zeroizing`
 //!    里，用后清零；不进日志与错误信息；不用 `prepare_cached`，不进语句缓存；
 //! 3. `PRAGMA temp_store = MEMORY`，读回必须为 2（临时表与排序不落盘）；
@@ -415,6 +415,25 @@ pub(super) fn open_reader(
 }
 
 /// 在访问文件库前确认 SQLCipher 已装入；编译探针，不执行导出函数。
+static HIGH_THROUGHPUT: OnceLock<bool> = OnceLock::new();
+static PROTECTION_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// 所有产品入口都先打开全局库。首个打开者从本机文件定下模式，后续库和连接共用。
+pub(super) fn choose_memory_protection(path: &Path, kind: &DbKind) {
+    HIGH_THROUGHPUT.get_or_init(|| {
+        *kind == DbKind::Global
+            && path
+                .parent()
+                .and_then(|dir| crate::config::load(dir).ok())
+                .is_some_and(|file| file.config.performance.high_throughput)
+    });
+}
+
+pub(crate) fn high_throughput_active() -> bool {
+    HIGH_THROUGHPUT.get() == Some(&true)
+        && !PROTECTION_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn probe_engine() -> rusqlite::Result<bool> {
     let conn = Connection::open_in_memory()?;
     // 保持库引擎的日志静默；探针不需要真实密钥，也不执行查询中的导出函数。
@@ -423,6 +442,9 @@ fn probe_engine() -> rusqlite::Result<bool> {
         return Ok(false);
     }
     conn.prepare("SELECT sqlcipher_export('main')")?;
+    if HIGH_THROUGHPUT.get() != Some(&true) {
+        pragma_rows(&conn, "PRAGMA cipher_memory_security = ON")?;
+    }
     Ok(true)
 }
 
@@ -524,9 +546,13 @@ fn open_keyed(conn: &Connection, key: &[u8; 32], exclusive: bool) -> Result<(), 
     // 这条 PRAGMA 与密钥、数据都无关，设置失败也不影响安全，所以忽略结果。
     let _ = pragma_rows(conn, "PRAGMA cipher_log_level = NONE");
 
-    // 内存安全：锁页并在释放前清零；须在设置密钥之前开启。
-    pragma_rows(conn, "PRAGMA cipher_memory_security = ON")?;
-    expect(conn, "PRAGMA cipher_memory_security", "1")?;
+    // 在设置密钥前读回。期望关闭时也接受更安全的结果。
+    let protected = match pragma_first(conn, "PRAGMA cipher_memory_security")?.as_str() {
+        "1" => true,
+        "0" if HIGH_THROUGHPUT.get() == Some(&true) => false,
+        _ => return Err(Failure::Mismatch("cipher_memory_security")),
+    };
+    PROTECTION_ACTIVE.store(protected, std::sync::atomic::Ordering::Relaxed);
 
     {
         let sql = key_pragma(key);
@@ -712,5 +738,110 @@ mod tests {
         );
         assert!(!project.secure_delete);
         assert_eq!(project.via, Via::Cli);
+    }
+}
+
+#[cfg(test)]
+mod memory_protection_tests {
+    use super::*;
+
+    const CHILD: &str = "CLAIRMAP_SQLCIPHER_TEST_CHILD";
+
+    #[test]
+    fn sec_007_high_throughput_has_process_scope() {
+        for value in ["false", "true"] {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "infra::db::open::memory_protection_tests::sec_007_high_throughput_child",
+                ])
+                .env(CHILD, value)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "独立进程的内存保护断言失败（模式 {value}）：{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+        }
+    }
+
+    #[test]
+    fn sec_007_high_throughput_child() {
+        let Ok(value) = std::env::var(CHILD) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        std::fs::write(
+            &config,
+            format!("[performance]\nhigh_throughput = {value}\n"),
+        )
+        .unwrap();
+        let path = dir.path().join("global.db");
+        let engine = Connection::open_in_memory().unwrap();
+        let mode = |conn: &Connection| pragma_first(conn, "PRAGMA cipher_memory_security").unwrap();
+        assert_eq!(mode(&engine), "0");
+
+        choose_memory_protection(&path, &DbKind::Global);
+        let first = open_writer(&path, &[0x61; 32], true, Duration::ZERO, false, false).unwrap();
+        let desired = if value == "true" { "0" } else { "1" };
+        assert_eq!(mode(&first), desired);
+        assert_eq!(mode(&engine), desired, "读回跨连接一致");
+        assert_eq!(high_throughput_active(), value == "true");
+        authorizer::migration(|| first.execute_batch("CREATE TABLE sample (v INTEGER)")).unwrap();
+        authorizer::internal(|| first.execute("INSERT INTO sample VALUES (1)", [])).unwrap();
+
+        // 改文件只有下一个进程才生效。
+        std::fs::write(
+            &config,
+            format!("[performance]\nhigh_throughput = {}\n", value != "true"),
+        )
+        .unwrap();
+        choose_memory_protection(&path, &DbKind::Global);
+        let reader = open_reader(&path, &[0x61; 32], Duration::ZERO).unwrap();
+        assert_eq!(mode(&reader), desired);
+        assert_eq!(pragma_first(&reader, "SELECT v FROM sample").unwrap(), "1");
+
+        // SQLCipher 自己使用的锁页与一般分配器的开关独立。锁页由操作系统尽力执行。
+        #[cfg(target_os = "linux")]
+        if value == "true" {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let locked: u64 = status
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("VmLck:")?
+                        .split_whitespace()
+                        .next()?
+                        .parse()
+                        .ok()
+                })
+                .unwrap();
+            let limits = std::fs::read_to_string("/proc/self/limits").unwrap();
+            let can_lock = limits
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("Max locked memory")?
+                        .split_whitespace()
+                        .next()
+                })
+                .is_some_and(|limit| {
+                    limit == "unlimited" || limit.parse::<u64>().is_ok_and(|n| n >= 65536)
+                });
+            if can_lock {
+                assert!(locked > 0, "一般内存保护关闭时 SQLCipher 仍尝试锁住私有堆");
+            }
+        }
+
+        pragma_rows(&engine, "PRAGMA cipher_memory_security = ON").unwrap();
+        engine
+            .execute_batch("CREATE TABLE probe (v INTEGER)")
+            .unwrap();
+        assert_eq!(mode(&reader), "1", "先执行过分配器才读回为 1");
+        pragma_rows(&engine, "PRAGMA cipher_memory_security = OFF").unwrap();
+        assert_eq!(mode(&reader), "1", "OFF 无法撤销同一进程里的 ON");
+        let protected = open_reader(&path, &[0x61; 32], Duration::ZERO).unwrap();
+        assert_eq!(mode(&protected), "1", "期望关闭时接受实际仍开启保护");
+        assert!(!high_throughput_active());
     }
 }

@@ -87,6 +87,30 @@
       ],
       "type": "object"
     },
+    "DoctorHighThroughput": {
+      "additionalProperties": false,
+      "description": "高吞吐模式的设置与生效状态。",
+      "properties": {
+        "active": {
+          "description": "本进程的数据库内存保护实际已关闭。",
+          "type": "boolean"
+        },
+        "configured": {
+          "description": "本机文件中的设置（未设置时为假）。",
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/MinLevelSource",
+          "description": "本机文件或缺省。"
+        }
+      },
+      "required": [
+        "configured",
+        "source",
+        "active"
+      ],
+      "type": "object"
+    },
     "DoctorOcr": {
       "description": "`doctor` 的本地 OCR 检查结果（PRS-009；ADR-0037）。只含产品自己的文件名、枚举与布尔，不含任何资料内容。\n发现项（`OCR_*`）另在 `findings` 里。",
       "properties": {
@@ -1050,6 +1074,17 @@
         "$ref": "#/$defs/DoctorFinding"
       },
       "type": "array"
+    },
+    "high_throughput": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DoctorHighThroughput"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "本机高吞吐设置和本进程生效状态（D178）。"
     },
     "key_dir": {
       "$ref": "#/$defs/LocationInfo",

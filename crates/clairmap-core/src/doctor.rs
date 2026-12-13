@@ -118,6 +118,8 @@ pub mod codes {
     /// 某项必备能力拿不到，每项一条（错误）。
     pub const SANDBOX_REQUIRED_MISSING: &str = "SANDBOX_REQUIRED_MISSING";
     /// 存在不生效的环境变量 `CLAIRMAP_SANDBOX_MIN_LEVEL`（警告）。
+    pub const HIGH_THROUGHPUT_ON: &str = "HIGH_THROUGHPUT_ON";
+    pub const HIGH_THROUGHPUT_ENV: &str = "HIGH_THROUGHPUT_ENV";
     pub const SANDBOX_MIN_LEVEL_ENV: &str = "SANDBOX_MIN_LEVEL_ENV";
     /// worker 可执行文件或 `runtime` 子目录缺失（错误）。
     pub const SANDBOX_WORKER_MISSING: &str = "SANDBOX_WORKER_MISSING";
@@ -193,6 +195,8 @@ pub mod codes {
         SANDBOX_BELOW_L2,
         SANDBOX_REQUIRED_MISSING,
         SANDBOX_MIN_LEVEL_ENV,
+        HIGH_THROUGHPUT_ON,
+        HIGH_THROUGHPUT_ENV,
         SANDBOX_WORKER_MISSING,
         SANDBOX_RUNTIME_ACL,
         SANDBOX_WHITELIST_OVERLAP,
@@ -484,6 +488,36 @@ pub(crate) fn diagnose(locations: &Locations, probes: &SystemProbes<'_>) -> Doct
         sandbox,
         ocr: ocr_report,
         ocr_cache,
+        high_throughput: None,
+    }
+}
+
+pub(crate) fn add_high_throughput(report: &mut DoctorReport, data_dir: &Path) {
+    use clairmap_contracts::system::DoctorHighThroughput;
+    let explicit = crate::config::load(data_dir).ok().and_then(|file| {
+        file.table
+            .get("performance")?
+            .get("high_throughput")?
+            .as_bool()
+    });
+    let active = crate::infra::db::high_throughput_active();
+    report.high_throughput = Some(DoctorHighThroughput {
+        configured: explicit.unwrap_or(false),
+        source: if explicit.is_some() {
+            MinLevelSource::File
+        } else {
+            MinLevelSource::Default
+        },
+        active,
+    });
+    if active {
+        report.findings.push(DoctorFinding {
+            code: codes::HIGH_THROUGHPUT_ON.to_string(),
+            level: FindingLevel::Warning,
+            message: crate::config::HIGH_THROUGHPUT_MESSAGE.to_string(),
+            fix: Some("clairmap config unset performance.high_throughput".to_string()),
+            path: None,
+        });
     }
 }
 
@@ -503,6 +537,18 @@ pub(crate) fn add_env_findings(report: &mut DoctorReport, names: &[String]) {
             level: FindingLevel::Warning,
             message: crate::config::MIN_LEVEL_ENV_FINDING_MESSAGE.to_string(),
             fix: Some(crate::config::MIN_LEVEL_ENV_FINDING_FIX.to_string()),
+            path: None,
+        });
+    }
+    if names
+        .iter()
+        .any(|name| classify_env_var(name) == EnvVarStatus::HighThroughputIgnored)
+    {
+        report.findings.push(DoctorFinding {
+            code: codes::HIGH_THROUGHPUT_ENV.to_string(),
+            level: FindingLevel::Warning,
+            message: crate::config::HIGH_THROUGHPUT_ENV_MESSAGE.to_string(),
+            fix: Some("删除环境变量 CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT".to_string()),
             path: None,
         });
     }
