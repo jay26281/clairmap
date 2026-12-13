@@ -1,0 +1,45 @@
+{
+  "$defs": {
+    "FindingExportFormat": {
+      "enum": [
+        "csv",
+        "json"
+      ],
+      "type": "string"
+    },
+    "FindingExportRows": {
+      "enum": [
+        "finding",
+        "evidence"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.finding-export-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "$ref": "#/$defs/FindingExportFormat"
+    },
+    "items": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "rows": {
+      "$ref": "#/$defs/FindingExportRows"
+    },
+    "with_values": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "items",
+    "format",
+    "rows",
+    "with_values"
+  ],
+  "title": "FindingExportResult",
+  "type": "object"
+}
