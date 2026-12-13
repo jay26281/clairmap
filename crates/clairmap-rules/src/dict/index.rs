@@ -131,6 +131,43 @@ impl Multimap {
     }
 }
 
+impl crate::risk::RiskDictionaries for Dictionaries {
+    fn weak_tier(&self, value: &str) -> Option<crate::risk::WeakTier> {
+        use crate::risk::WeakTier;
+        let hits = self.weak_passwords.get(value);
+        if hits
+            .iter()
+            .any(|hit| hit.value.as_deref() == Some("vendor_default"))
+        {
+            Some(WeakTier::VendorDefault)
+        } else {
+            (!hits.is_empty()).then_some(WeakTier::Dictionary)
+        }
+    }
+
+    fn internal_domain(&self, host: &str) -> bool {
+        self.suffixes
+            .match_host(host)
+            .is_some_and(|found| found.source == super::suffix::SuffixSource::Internal)
+    }
+
+    fn platform_owned(&self, host: &str) -> bool {
+        let Some(host) = normalize_host(host) else {
+            return false;
+        };
+        let mut suffix = host.as_str();
+        loop {
+            if self.platform_domains.contains_key(suffix) {
+                return true;
+            }
+            match suffix.split_once('.') {
+                Some((_, rest)) => suffix = rest,
+                None => return self.registry.owned_domain(&host).is_some(),
+            }
+        }
+    }
+}
+
 impl Dictionaries {
     /// 空的词典集（没有注册表）。
     pub fn empty() -> Self {
