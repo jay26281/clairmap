@@ -179,6 +179,9 @@ pub struct ParseSummary {
     /// 解析阶段之后自动接续的抽取阶段的结果（ADR-0039 D93 第 4 点，切片 8 新增）；没有接续抽取时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extract: Option<crate::extract_cmd::ExtractSummary>,
+    /// 本次命令接续流水线的各段摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<crate::pipeline::PipelineRun>,
 }
 
 /// 一次消费运行的耗时估算（[`ParseSummary::estimate`]，ADR-0036 D62 第 3 点）。只有有界整数与枚举。
@@ -664,6 +667,7 @@ mod tests {
             children_published: 0,
             estimate: None,
             extract: None,
+            pipeline: None,
         }
     }
 

@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::pipeline::IndexFailureReason;
 use clairmap_contracts::search::{IndexMode, IndexRun, IndexState, SearchField};
 
 use crate::infra::db::{AuditDetail, DbError, OpHandle, OpSpec, SqlError, Tx};
@@ -387,7 +388,16 @@ fn process(
         };
         let proof = match session.db.read(|view| source::proof(view, &target)) {
             Ok(proof) => proof,
-            Err(_) => return fail_target(op, task, &target, counts),
+            Err(error) => {
+                return fail_result(
+                    error,
+                    op,
+                    task,
+                    &target,
+                    IndexFailureReason::SourceUnavailable,
+                    counts,
+                );
+            }
         };
         if note_text
             .as_ref()
@@ -413,7 +423,16 @@ fn process(
             });
             match input {
                 Ok((version, bytes)) => note_text = Some((progress.proof.clone(), version, bytes)),
-                Err(_) => return fail_target(op, task, &target, counts),
+                Err(error) => {
+                    return fail_result(
+                        error,
+                        op,
+                        task,
+                        &target,
+                        IndexFailureReason::SourceUnavailable,
+                        counts,
+                    );
+                }
             }
         }
         let batch = if let Some((_, version, bytes)) = note_text
@@ -445,7 +464,20 @@ fn process(
                 .read(|view| prepare_fields(view, &target, progress, cancelled))
             {
                 Ok(batch) => batch,
-                Err(_) => return fail_target(op, task, &target, counts),
+                Err(error) => {
+                    return fail_result(
+                        error,
+                        op,
+                        task,
+                        &target,
+                        if target.channel == Channel::Ir {
+                            IndexFailureReason::IrUnreadable
+                        } else {
+                            IndexFailureReason::SourceUnavailable
+                        },
+                        counts,
+                    );
+                }
             }
         };
         if !batch.complete && batch.windows.is_empty() && cancelled() && start == batch.progress {
@@ -700,10 +732,33 @@ fn finish_publication(tx: &mut Tx<'_>, item: &Prepared<'_>) -> Result<(), SqlErr
     store::settle(tx, item.task, false)
 }
 
+fn fail_result(
+    error: DbError,
+    op: &OpHandle<'_>,
+    task: &Claimed,
+    target: &Target,
+    fallback: IndexFailureReason,
+    counts: &mut Counts,
+) -> Result<(), DbError> {
+    use crate::infra::db::SqlErrorKind;
+    let reason = match &error {
+        DbError::Sql(sql) if sql.kind() == SqlErrorKind::Busy || sql.is_disk_full() => {
+            return Err(error);
+        }
+        DbError::Integrity { .. } => IndexFailureReason::Integrity,
+        DbError::Sql(sql) if sql.is_integrity() => IndexFailureReason::Integrity,
+        DbError::Sql(sql) if sql.is_too_large() => IndexFailureReason::TargetTooLarge,
+        DbError::Sql(_) => fallback,
+        _ => IndexFailureReason::Internal,
+    };
+    fail_target(op, task, target, reason, counts)
+}
+
 fn fail_target(
     op: &OpHandle<'_>,
     task: &Claimed,
     target: &Target,
+    reason: IndexFailureReason,
     counts: &mut Counts,
 ) -> Result<(), DbError> {
     let failed = op.write(|tx| {
@@ -713,7 +768,7 @@ fn fail_target(
         }
         let current = store::target(&view, task)?.is_some_and(|t| t.revision == target.revision);
         if current {
-            store::update(tx, target, None, None, "failed")?;
+            store::record_failure(tx, target, reason)?;
         }
         store::handoff(tx, target, task)?;
         store::settle(tx, task, current)?;

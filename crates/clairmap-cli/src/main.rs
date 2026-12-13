@@ -278,7 +278,13 @@ struct Context<'a> {
 /// `import`、`note.add`、`parse.run`、`doc.reparse` 的导入与解析
 /// 还没有中断机制，给它们装上处理的话第一次 Ctrl-C 什么也停不下、要按两次才退出，反而更糟；所以不装，Ctrl-C 仍直接
 /// 结束进程（崩溃路径：导入重跑即续导，解析与抽取的任务由下次启动的恢复放回队列）。
-const INTERRUPTIBLE: &[&str] = &["extract.run", "search.index-run", "llm.test", "qa.ask"];
+const INTERRUPTIBLE: &[&str] = &[
+    "extract.run",
+    "search.index-run",
+    "llm.test",
+    "qa.ask",
+    "pipeline.run",
+];
 
 /// 第一次 Ctrl-C 之后在 stderr 提示一次（信号处理函数里不能打印，由 [`watch_interrupt`] 的轮询线程打印）。
 const INTERRUPT_NOTICE: &str =
@@ -294,6 +300,7 @@ fn watch_interrupt<T>(context: &Context<'_>, command: &str, run: impl FnOnce() -
     };
     let notice = match command {
         "llm.test" => LLM_TEST_INTERRUPT_NOTICE,
+        "pipeline.run" => "收到中断：当前批结束后停止；再按一次 Ctrl-C 立即退出。",
         "qa.ask" => "收到中断：正在结束本轮问答；再按一次 Ctrl-C 立即退出。",
         _ => INTERRUPT_NOTICE,
     };
@@ -479,6 +486,12 @@ fn engine_command(
     }
     let notice_advice = engine.take_advice();
     let notices = engine.take_notices();
+    let status = spec.effect == clairmap_core::commands::Effect::ReadOnly
+        && (spec.name.ends_with(".status")
+            || matches!(
+                spec.name,
+                "project.stats" | "client.info" | "search.index-status"
+            ));
     let mut output = match result {
         Ok(reply) => {
             let qa_cancelled = spec.name == "qa.ask" && reply.data["status"] == "cancelled";
@@ -514,8 +527,17 @@ fn engine_command(
     stderr.extend(
         notice_advice
             .iter()
+            .filter(|item| item.code != "HIGH_THROUGHPUT_ON" || (!status && !context.quiet))
             .map(|item| format!("{}\n", advice::text(item))),
     );
+    if status && !context.json {
+        for item in notice_advice
+            .iter()
+            .filter(|item| item.code == "HIGH_THROUGHPUT_ON")
+        {
+            output.stdout.push_str(&format!("{}\n", item.message));
+        }
+    }
     if !context.quiet {
         stderr.extend(hints.iter().map(|hint| format!("{hint}\n")));
     }
@@ -3924,6 +3946,7 @@ mod tests {
             repaired_objects: 0,
             limits_hit: vec![HOSTILE.to_string()],
             parse: None,
+            pipeline: None,
         };
         let value = serde_json::to_value(&report).expect("序列化");
         for command in ["import", "batch.show"] {
@@ -4175,6 +4198,8 @@ mod tests {
             "  project list",
             "  doctor",
             "  help",
+            "  pipeline status",
+            "  pipeline run",
         ] {
             assert!(
                 overview.contains(expected),
@@ -4187,7 +4212,7 @@ mod tests {
             .skip(1)
             .take_while(|line| line.starts_with("  "))
             .collect();
-        assert_eq!(common.len(), 7, "{common:?}");
+        assert_eq!(common.len(), 9, "{common:?}");
         assert!(
             !common
                 .iter()
@@ -4709,6 +4734,7 @@ mod tests {
             repaired_objects: 0,
             limits_hit: Vec::new(),
             parse: None,
+            pipeline: None,
         };
         let shown = render::text(
             "batch.show",
@@ -4822,6 +4848,7 @@ mod tests {
                 repaired_objects: 0,
                 limits_hit: Vec::new(),
                 parse: None,
+                pipeline: None,
             };
             render::text("import", &serde_json::to_value(&report).expect("序列化"))
         };
@@ -5162,7 +5189,13 @@ mod tests {
         }
         assert_eq!(
             INTERRUPTIBLE,
-            ["extract.run", "search.index-run", "llm.test", "qa.ask"]
+            [
+                "extract.run",
+                "search.index-run",
+                "llm.test",
+                "qa.ask",
+                "pipeline.run"
+            ]
         );
     }
 

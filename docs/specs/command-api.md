@@ -140,7 +140,7 @@ M1 切片 2 的 `import` 在命令内**同步**完成：进度事件经 `Engine:
 
 目标：第一次用的人看一屏帮助就能上手，想做什么都能找到一条可以照抄修改的示例。
 
-- `clairmap -h` 与不带参数的 `clairmap` 显示**简要帮助**：常用命令（不超过 8 个）与几条典型用法，不超过 40 行。
+- `clairmap -h` 与不带参数的 `clairmap` 显示**简要帮助**：常用命令（不超过 9 个）与几条典型用法，不超过 40 行。
 - `clairmap --help`（或 `clairmap help --all`）显示**完整帮助**：全部命令与通用选项。
 - `clairmap <命令> -h`、`clairmap <命令> --help` 与 `clairmap help <命令>` 都显示该命令的**完整帮助**。
 - 所有帮助都把**示例放在最后**，这样输出结束时最先看到的就是示例。
@@ -183,7 +183,7 @@ clairmap —— 本地加密资料库与风险分析工具
   clairmap finding list --json
 ```
 
-切片 2 起简要帮助的常用命令是 `init`、`project create`、`import`、`note add`、`project list`、`doctor`、`help`（7 个，`arc_007` 强制不超过 8 个，输出不超过 40 行）；`key path` 与 `version` 退出简要帮助（仍在完整帮助里）；`search`、`doc show`、`finding list` 随各自的命令加入。
+切片 2 起简要帮助的常用命令是 `init`、`project create`、`import`、`note add`、`project list`、`doctor`、`help`（D174 加入 `pipeline status` 与 `pipeline run` 后为 9 个，`arc_007` 强制不超过 9 个，输出不超过 40 行）；`key path` 与 `version` 退出简要帮助（仍在完整帮助里）；`search`、`doc show`、`finding list` 随各自的命令加入。
 
 笔记正文的示例一律走 stdin 或剪贴板，不写 `--text "<正文>"`：正文放进 argv 会进 shell 历史、进程列表、Windows 事件 4688 与脚本块日志（第 12.4 节）。
 
@@ -222,7 +222,7 @@ $ clairmap project create --short-name 临澜科技
 - 编码稳定，新增只能追加，改名等同于破坏性变更。平台层编码见 `clairmap-platform` 的 `finding::code`；核心引擎自己的编码：`NOT_INITIALIZED`（info）、`INIT_INCOMPLETE`（info）、`DEEP_CHECK_SKIPPED`（info）、`MIGRATIONS_PENDING`、`PROJECT_CREATING`、`PROJECT_DELETING`、`PROJECT_STATE_UNKNOWN`（warning）、`GLOBAL_DB_EMPTY`、`PROJECT_ORPHAN_DIR`（error）、`MASTER_KEY_LOST`、`MASTER_KEY_INVALID`、`MASTER_KEY_UNREADABLE`、`KEY_DIR_UNREADABLE`、`CLIENT_RECORD_INVALID`、`CLIENT_RECORD_MISSING`、`GLOBAL_DB_INTEGRITY`、`GLOBAL_DB_UNREADABLE`、`GLOBAL_DB_MISSING`、`DB_TOO_NEW`、`DB_MIGRATION_MISMATCH`、`PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING`、`PROJECT_ID_INVALID`（error）；规则包与抽取（切片 8）：`RULE_PACK_INVALID`、`EXTRACT_STALE`（warning）、`RULE_PACK_UNSIGNED`（info）、`EXTRACT_META_NEWER`（error）。
 - 主密钥导入的待补记标记（SEC-014，第 8.1 节）：`KEY_IMPORT_PENDING`（info，有一条待补记的导入记录）、`KEY_IMPORT_PENDING_MISMATCH`（warning，标记属于另一把主密钥或读不出）、`KEY_IMPORT_INTERRUPTED`（warning，有标记而没有 `master.key`）。doctor 只报告，不补记。
 - 配置的环境变量层（ARC-013，第 11.7 节）：`CONFIG_ENV_UNKNOWN`（warning，以 `CLAIRMAP_` 开头、本程序不认识的环境变量，多半是拼错的配置键；只给变量名、不读值）。
-- 高吞吐模式（D178，第 11.2 节，待实现）：`HIGH_THROUGHPUT_ON`（warning，全局配置文件打开了高吞吐模式，说明固定为“高吞吐模式：开（数据库内存保护已关闭）”，修复建议 `clairmap config unset performance.high_throughput`）；`HIGH_THROUGHPUT_ENV`（warning，存在环境变量 `CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT`，不生效）。
+- 高吞吐模式（D178，第 11.2 节）：`HIGH_THROUGHPUT_ON`（warning，全局配置文件打开了高吞吐模式，说明固定为“高吞吐模式：开（数据库内存保护已关闭）”，修复建议 `clairmap config unset performance.high_throughput`）；`HIGH_THROUGHPUT_ENV`（warning，存在环境变量 `CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT`，不生效）。
 - 沙箱的发现项（sandbox.md 第 15.2 节；下表与它逐项一致）：
 
 | 编码 | 级别 | 条件 |
@@ -471,7 +471,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 
 ### 11.2 键与值
 
-键是点号连接的路径，如 `display.mask_secrets`。**键的清单不手写，从 `config` 契约的 JSON Schema 推出**：契约加一个字段，命令自动认识它；测试把现有的 26 个键（含两个保留键）写死比对，契约改了而这里没跟上时测试失败。
+键是点号连接的路径，如 `display.mask_secrets`。**键的清单不手写，从 `config` 契约的 JSON Schema 推出**：契约加一个字段，命令自动认识它；测试把现有的 27 个键（含两个保留键）写死比对，契约改了而这里没跟上时测试失败。
 
 当前的键：
 
@@ -496,7 +496,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 - `extract.doc_timeout_secs`：整数，缺省 `300`，范围 30–3600；每份文档的抽取时限，超时整份不提交、任务记 `timeout`、不自动重试（`extract run --retry-failed` 重新入队）；
 - `extract.max_mentions_per_doc`：整数，缺省 `200000`，范围 1000–5000000；每份文档的候选提及数上限，到了就停、标截断、照常提交；
 - `extract.yara_max_mb`：整数，缺省 `256`，范围 1–4096；做 YARA 分类的文档大小上限（MiB），超过的文档不扫描（切片 8 起）。后三个决定抽取结果（同一项目在各设备上应得到一致的结果，ERS-003），所以可以在项目层设置；
-- `performance.high_throughput`（高吞吐模式，D178，待实现；落地时上面写死的键数加一）：布尔，缺省 `false`。为 `true` 时，下一个进程起本进程的加密库不开启 SQLCipher 的内存保护（`cipher_memory_security`，storage.md 第 2 节）。只认全局配置文件：不走环境变量层（11.7）、不进项目层（11.8）、没有命令参数；写入 `true` 要人确认（第 4 节，`--yes` 不能代答），确认文本固定，说明解密后的内容与密钥可能被系统写进交换文件、休眠文件或崩溃转储，建议开启系统盘加密并关闭休眠；设为 `false` 或 `unset` 不需要确认。打开期间 `doctor`（`HIGH_THROUGHPUT_ON`）、状态类命令与界面持续显示“高吞吐模式：开（数据库内存保护已关闭）”。直接编辑文件不经确认，由持续显示覆盖。
+- `performance.high_throughput`（高吞吐模式，D178）：布尔，缺省 `false`。为 `true` 时，下一个进程起本进程的加密库不开启 SQLCipher 的内存保护（`cipher_memory_security`，storage.md 第 2 节）。只认全局配置文件：不走环境变量层（11.7）、不进项目层（11.8）、没有命令参数；写入 `true` 要人确认（第 4 节，`--yes` 不能代答），确认文本固定，说明解密后的内容与密钥可能被系统写进交换文件、休眠文件或崩溃转储，建议开启系统盘加密并关闭休眠；设为 `false` 或 `unset` 不需要确认。打开期间 `doctor`（`HIGH_THROUGHPUT_ON`）、状态类命令与界面持续显示“高吞吐模式：开（数据库内存保护已关闭）”。直接编辑文件不经确认，由持续显示覆盖。
 
 `import.max_files = 0`、`import.max_file_size_mb` 乘 1 MiB 溢出可以写进配置（只按类型校验，不校验取值范围，保持“导入时才拒绝”）：
 
@@ -1402,7 +1402,7 @@ clairmap pipeline retry --segment parse --all
   - `waiting` 的条件：`awaiting_password`（等口令）、`held`（暂缓的长树）、`sandbox_unavailable`、`llm_disabled`（自动模型分析未开启）、`llm_unavailable`（没有可用的缺省配置，或类别为 `online`）、`llm_untested`（配置未通过 `llm test`）、`backfill_required`（升级后需要回填，D155，用户启动）、`rules_changed`（规则已变待重抽，用户启动）。等待的项不计入失败。
   - `rate_per_min` 与 `eta_secs` 按本进程最近 5 分钟的完成数估算；没有样本（新开的进程、刚开始）时省略，不猜。模型段可用 LLM-009 已有的测速估算。
   - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。暂停是界面一侧的会话状态，不在这里。
-  - 只读：不写库、不触发补建、迁移或抽取；计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending`。
+  - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending`。
 - **失败的记法**：每一段的失败项记“原因代码 + 固定措辞的中文说明”。原因代码是各段稳定的枚举（解析、抽取、模型沿用已有的失败原因与 `error_class`，图谱沿用 `grf_doc_projection.reason`，索引新增，至少区分 `source_unavailable`、`ir_unreadable`、`target_too_large`、`integrity`、`internal`）；说明由核心按代码取自固定文案表，不拼接资料内容、文件名、路径或底层错误文本（SEC-006、LOG-004）。数据库忙、锁等待不是失败，项留在待办里。
 - **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
 

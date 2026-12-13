@@ -1772,6 +1772,116 @@ pub(crate) fn index_queued(view: &Query<'_>, document: &str) -> Result<Option<St
     view.query_opt("SELECT task_id FROM job_task WHERE kind = 'index' AND subject_id = ?1 AND state = 'queued' ORDER BY generation DESC LIMIT 1", &[document.into()], |r| r.get_text(0))
 }
 
+/// 已登记目标的失败事实。时间使用最近一次失败写入的 HLC。
+pub(crate) struct FailureRow {
+    pub document: String,
+    pub id: String,
+    pub reason: String,
+    pub stamp: i64,
+    pub attempts: u32,
+    pub channel: Option<String>,
+}
+
+const CURRENT_GENERATION: &str = "NOT EXISTS (SELECT 1 FROM job_task newer
+    WHERE newer.kind=t.kind AND newer.subject_id=t.subject_id AND newer.generation>t.generation)";
+
+/// 流水线按当前代次计数，退役代次不计入。
+pub(crate) fn pipeline_counts(
+    view: &Query<'_>,
+    kinds: &[JobKind],
+) -> Result<Vec<(String, Option<String>, u64)>, SqlError> {
+    let Some(kinds) = kinds_sql(kinds) else {
+        return Ok(Vec::new());
+    };
+    let rows = format!(
+        "SELECT subject_id, kind, state, error_class FROM job_task t
+                         WHERE {kinds} AND state<>'retired' AND {CURRENT_GENERATION}"
+    );
+    // 分类与抽取共享资料单位，先取每份资料中最需要关注的状态。
+    let rows = if kinds.contains("'classify'") {
+        format!(
+            "SELECT state, error_class FROM (SELECT state, error_class,
+                   row_number() OVER (PARTITION BY subject_id ORDER BY
+                     CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1
+                       WHEN 'failed' THEN 2 WHEN 'blocked' THEN 3 WHEN 'held' THEN 4 ELSE 5 END,
+                     kind DESC) AS rank FROM ({rows})) WHERE rank=1"
+        )
+    } else {
+        rows
+    };
+    view.query_all(
+        &format!(
+            "SELECT state, CASE WHEN state='failed' THEN error_class END, count(*)
+                  FROM ({rows}) GROUP BY 1, 2"
+        ),
+        &[],
+        |r| {
+            Ok((
+                r.get_text(0)?,
+                r.get_opt_text(1)?,
+                from_sql_int(r.get_i64(2)?),
+            ))
+        },
+    )
+}
+
+pub(crate) fn pipeline_failures(
+    view: &Query<'_>,
+    kinds: &[JobKind],
+) -> Result<Vec<FailureRow>, SqlError> {
+    let Some(kinds) = kinds_sql(kinds) else {
+        return Ok(Vec::new());
+    };
+    view.query_all(
+        &format!(
+            "SELECT subject_id, task_id, coalesce(error_class, 'internal'), updated_hlc, attempts
+                  FROM job_task t WHERE {kinds} AND state='failed' AND {CURRENT_GENERATION}"
+        ),
+        &[],
+        |r| {
+            Ok(FailureRow {
+                document: r.get_text(0)?,
+                id: r.get_text(1)?,
+                reason: r.get_text(2)?,
+                stamp: r.get_i64(3)?,
+                attempts: u32::try_from(r.get_i64(4)?).map_err(|_| SqlError::row_shape(4))?,
+                channel: None,
+            })
+        },
+    )
+}
+
+pub(crate) fn retry_pipeline_task(tx: &mut Tx<'_>, task: &str) -> Result<bool, SqlError> {
+    Ok(tx.execute(
+        "UPDATE job_task AS t SET state='queued', attempts=0, op_id=NULL, updated_hlc=?2
+         WHERE task_id=?1 AND state='failed' AND NOT EXISTS (
+             SELECT 1 FROM job_task newer WHERE newer.kind=t.kind
+               AND newer.subject_id=t.subject_id AND newer.generation>t.generation)",
+        &[task.into(), tx.hlc_packed().into()],
+    )? == 1)
+}
+
+pub(crate) fn attempt_stamp(view: &Query<'_>, task: &str) -> Result<Option<(i64, u32)>, SqlError> {
+    view.query_opt(
+        "SELECT updated_hlc, attempts FROM job_task WHERE task_id=?1",
+        &[task.into()],
+        |r| {
+            Ok((
+                r.get_i64(0)?,
+                u32::try_from(r.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?,
+            ))
+        },
+    )
+}
+
+pub(crate) fn running_tasks(view: &Query<'_>, kind: JobKind) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT task_id FROM job_task WHERE state='running' AND kind=?1",
+        &[kind.as_str().into()],
+        |r| r.get_text(0),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

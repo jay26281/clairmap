@@ -110,7 +110,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .audit(&[AuditAction::ConfigChange, AuditAction::MaskModeChange])
         .needs_state()
         // 把 sandbox.min_level 设为 L0 必须由人亲自确认（sandbox.md 第 5.5 节）；其余设置不需要。
-        .human_confirm(confirm_min_level_l0)
+        .human_confirm(confirm_protection_change)
         .sample(sample_set),
         CommandSpec::engine(
             "config.unset",
@@ -161,7 +161,9 @@ pub(crate) const MIN_LEVEL_L0_CONFIRM_TEXT: &str = "将把最低沙箱等级 san
 
 /// `config set` 的“适配层不得代为确认”判断：只有把 `sandbox.min_level` 设为 `L0` 需要人确认；设为 L1–L3、`unset`
 /// 与其他键都不需要。参数不合规时返回 `None`，交给命令本身报 `USAGE`（判断与执行用同一套解析，结论一致）。
-fn confirm_min_level_l0(
+const HIGH_THROUGHPUT_CONFIRM_TEXT: &str = "打开高吞吐模式后，数据库不再锁定并清除它在内存里用过的数据。解密后的资料内容和密钥可能被系统写进交换文件、休眠文件或崩溃转储，拿到这台机器磁盘的人可能从中恢复明文。建议同时开启系统盘加密（BitLocker、LUKS 等）并关闭休眠。数据库文件仍然加密存放。设置在下一条命令或重启界面后生效。";
+
+fn confirm_protection_change(
     _engine: &Engine,
     params: &Value,
 ) -> Result<Option<Confirmation>, CommandError> {
@@ -171,14 +173,17 @@ fn confirm_min_level_l0(
     let Ok(info) = config::find_key(&params.key) else {
         return Ok(None);
     };
-    if info.path != MIN_LEVEL_KEY {
-        return Ok(None);
-    }
-    match config::parse_value(info, &params.value) {
-        Ok(toml::Value::String(level)) if level == "L0" => Ok(Some(Confirmation {
-            text: MIN_LEVEL_L0_CONFIRM_TEXT.to_string(),
-            params: json!({ "key": MIN_LEVEL_KEY, "value": "L0" }),
+    match (info.path.as_str(), config::parse_value(info, &params.value)) {
+        (config::HIGH_THROUGHPUT_KEY, Ok(toml::Value::Boolean(true))) => Ok(Some(Confirmation {
+            text: HIGH_THROUGHPUT_CONFIRM_TEXT.to_string(),
+            params: json!({ "key": config::HIGH_THROUGHPUT_KEY, "value": "true" }),
         })),
+        (MIN_LEVEL_KEY, Ok(toml::Value::String(level))) if level == "L0" => {
+            Ok(Some(Confirmation {
+                text: MIN_LEVEL_L0_CONFIRM_TEXT.to_string(),
+                params: json!({ "key": MIN_LEVEL_KEY, "value": "L0" }),
+            }))
+        }
         _ => Ok(None),
     }
 }
@@ -313,6 +318,21 @@ fn set(engine: &Engine, params: &ConfigSetParams) -> Result<ConfigChangeResult, 
     change(engine, info, &Change::Set(value))
 }
 
+fn check_local_human_entry(engine: &Engine, info: &KeyInfo) -> Result<(), CommandError> {
+    if info.path == config::HIGH_THROUGHPUT_KEY
+        && matches!(
+            engine.via,
+            clairmap_contracts::audit::Via::Mcp | clairmap_contracts::audit::Via::Api
+        )
+    {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "高吞吐模式只能在本机设置中修改",
+        ));
+    }
+    Ok(())
+}
+
 fn unset(engine: &Engine, params: &ConfigUnsetParams) -> Result<ConfigChangeResult, CommandError> {
     let info = config::find_key(&params.key).map_err(|error| command_error(&error))?;
     change(engine, info, &Change::Unset)
@@ -326,6 +346,18 @@ fn level_text(table: &toml::Table, info: &KeyInfo) -> String {
 }
 
 /// 把修改应用到表上，返回表是否变化。
+fn high_throughput_detail(
+    detail: AuditDetail,
+    key: &'static str,
+    table: &toml::Table,
+    info: &KeyInfo,
+) -> AuditDetail {
+    match config::layer_value(table, info).and_then(|value| value.as_bool()) {
+        Some(value) => detail.flag(key, value),
+        None => detail.label(key, "unset"),
+    }
+}
+
 fn apply(table: &mut toml::Table, info: &KeyInfo, change: &Change) -> bool {
     match change {
         Change::Set(value) => config::apply_set(table, info, value.clone()),
@@ -352,6 +384,7 @@ fn change(
     info: &KeyInfo,
     change: &Change,
 ) -> Result<ConfigChangeResult, CommandError> {
+    check_local_human_entry(engine, info)?;
     let runtime = engine.runtime()?;
     let data_dir = &runtime.locations.data_dir.path;
 
@@ -402,6 +435,10 @@ fn change(
             detail = detail
                 .id("old", &level_text(&current.table, info))
                 .id("new", &level_text(&table, info));
+        }
+        if info.path == config::HIGH_THROUGHPUT_KEY {
+            detail = high_throughput_detail(detail, "old", &current.table, info);
+            detail = high_throughput_detail(detail, "new", &table, info);
         }
         tx.set_detail(detail);
         Ok::<(), ConfigError>(())

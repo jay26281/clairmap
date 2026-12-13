@@ -60,6 +60,8 @@ use crate::modules::project::ProjectSession;
 pub(crate) enum ExtractScope {
     /// 只消费队列里已排着的抽取任务（自动接续与不带选项的 `extract run`）。
     Queued,
+    /// 流水线只在期限内认领新任务，已认领的结果照常提交。
+    Batch(Duration),
     /// 为这一份文档排新代次，再消费（`--doc <ID>`）。文档没有当前 IR 时不排。
     Document(String),
     /// 为全部有当前 IR 的文档排新代次，再消费（`--all`）。
@@ -74,7 +76,7 @@ impl ExtractScope {
     /// 审计 detail 里的枚举值。
     const fn as_str(&self) -> &'static str {
         match self {
-            Self::Queued => "queued",
+            Self::Queued | Self::Batch(_) => "queued",
             Self::Document(_) => "document",
             Self::All => "all",
             Self::Stale => "stale",
@@ -279,10 +281,16 @@ fn run_extract_with_commit(
             .exclusive()
             .detail(begin_detail(request)),
     )?;
+    // 装配与登记完成后才开始计算消费期限。一次冷启动也必须能认领实际待办。
+    let batch_deadline = match request.scope {
+        ExtractScope::Batch(budget) => Some(Instant::now() + budget),
+        _ => None,
+    };
     let mut run = Run {
         session,
         op: &op,
         request,
+        batch_deadline,
         backend,
         on_commit,
         context: CommitContext {
@@ -319,10 +327,14 @@ fn run_extract_with_commit(
             .count() as u64
     };
 
-    let by_type = session
-        .db
-        .read(|view| store::count_mentions_by_type(view, None))
-        .unwrap_or_default();
+    let by_type = if matches!(request.scope, ExtractScope::Batch(_)) {
+        Vec::new()
+    } else {
+        session
+            .db
+            .read(|view| store::count_mentions_by_type(view, None))
+            .unwrap_or_default()
+    };
     // 还排着的抽取任务：队列里的，加上本次运行名下仍 `running`、收尾时由 `recover_op` 放回队列的。
     let remaining = remaining_count(session, op.id());
     let summary = ExtractSummary {
@@ -359,7 +371,7 @@ fn run_extract_with_commit(
         Ok(()) if !interrupted => {
             // 运行结束前消费本项目的分类任务：命中的规则写 `yara` 标签，分类的计数进 done 事件。
             let mut summary = summary;
-            summary.classify = classify::drain(session, &op, request, backend);
+            summary.classify = classify::drain(session, &op, request, backend, batch_deadline);
             // 中断落在分类阶段（抽取阶段结束之后才置起）：进行中的分类照常提交，drain 不再认领新任务；
             // 运行同样以 `interrupted` 收尾（退出码 130），还排着的分类任务下次再消费（D93 第 8 点）。
             if request
@@ -664,6 +676,7 @@ struct Run<'a> {
     session: &'a ProjectSession,
     op: &'a OpHandle<'a>,
     request: &'a ExtractRequest,
+    batch_deadline: Option<Instant>,
     backend: &'a dyn MatchBackend,
     context: CommitContext,
     on_commit: Option<&'a ExtractCommit<'a>>,
@@ -767,6 +780,11 @@ impl Run<'_> {
     }
 
     /// 按范围排队（`--doc` / `--all` / `--stale` / `--retry-failed`），然后消费队列。
+    fn batch_expired(&self) -> bool {
+        self.batch_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
     fn drive(&mut self) -> Result<(), ExtractRunError> {
         self.enqueue_scope()?;
         self.total = self
@@ -843,7 +861,11 @@ impl Run<'_> {
         let mut inflight = 0_usize;
         let mut draining = false;
         loop {
-            while inflight < workers.len() && !draining && !self.interrupted() {
+            while inflight < workers.len()
+                && !draining
+                && !self.interrupted()
+                && (self.seen.is_empty() || !self.batch_expired())
+            {
                 match self.claim_next()? {
                     Some(claimed) => {
                         self.dispatch(job_tx, claimed)?;
@@ -857,7 +879,7 @@ impl Run<'_> {
                     self.commit(pending)?;
                     *pending_rows = 0;
                 }
-                if draining && !self.interrupted() {
+                if draining && !self.interrupted() && !self.batch_expired() {
                     // 队列取完：本次运行待重试的任务排在最后。
                     match self.claim_retry()? {
                         Some(claimed) => {
@@ -933,7 +955,7 @@ impl Run<'_> {
     fn enqueue_scope(&mut self) -> Result<(), ExtractRunError> {
         let scope = self.request.scope.clone();
         match scope {
-            ExtractScope::Queued => {}
+            ExtractScope::Queued | ExtractScope::Batch(_) => {}
             ExtractScope::Document(document_id) => {
                 let has_ir = self
                     .session

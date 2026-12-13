@@ -239,7 +239,13 @@ pub(crate) const ENV_PREFIX: &str = "CLAIRMAP_";
 /// 不能让一个继承来的环境变量悄悄放宽。环境变量 `CLAIRMAP_SANDBOX_MIN_LEVEL` 因此不生效：发现它时不认它的值、照常按
 /// 全局文件执行，并提醒（[`Resolved::min_level_env_notice`]；`doctor` 报 `SANDBOX_MIN_LEVEL_ENV`，判定用
 /// [`classify_env_var`]）；设为 L0 要人确认（命令定义的“适配层不得代为确认”标记，见 `commands/config.rs`）。
-pub(crate) const GLOBAL_FILE_ONLY_KEYS: &[&str] = &[MIN_LEVEL_KEY];
+pub(crate) const GLOBAL_FILE_ONLY_KEYS: &[&str] = &[MIN_LEVEL_KEY, HIGH_THROUGHPUT_KEY];
+
+pub(crate) const HIGH_THROUGHPUT_KEY: &str = "performance.high_throughput";
+pub(crate) const HIGH_THROUGHPUT_ENV: &str = "CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT";
+pub(crate) const HIGH_THROUGHPUT_MESSAGE: &str = "高吞吐模式：开（数据库内存保护已关闭）";
+pub(crate) const HIGH_THROUGHPUT_ENV_MESSAGE: &str =
+    "环境变量 CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT 已忽略，高吞吐模式只认本机配置文件";
 
 /// 最低沙箱等级的键。
 pub(crate) const MIN_LEVEL_KEY: &str = "sandbox.min_level";
@@ -275,6 +281,7 @@ pub(crate) enum EnvVarStatus {
     Effective,
     /// `CLAIRMAP_SANDBOX_MIN_LEVEL`：认识，但按规定不生效（报 `SANDBOX_MIN_LEVEL_ENV`，不报 `CONFIG_ENV_UNKNOWN`）。
     MinLevelIgnored,
+    HighThroughputIgnored,
     /// 不认识（多半是拼错的键，报 `CONFIG_ENV_UNKNOWN`）。
     Unknown,
 }
@@ -285,6 +292,8 @@ pub(crate) fn classify_env_var(name: &str) -> EnvVarStatus {
         EnvVarStatus::Effective
     } else if env_names_equal(MIN_LEVEL_ENV, name) {
         EnvVarStatus::MinLevelIgnored
+    } else if env_names_equal(HIGH_THROUGHPUT_ENV, name) {
+        EnvVarStatus::HighThroughputIgnored
     } else {
         EnvVarStatus::Unknown
     }

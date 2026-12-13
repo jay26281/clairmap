@@ -23,6 +23,7 @@ mod mention;
 mod note;
 mod parse;
 mod password;
+pub(crate) mod pipeline;
 mod project;
 mod prompts;
 mod qa;
@@ -1109,6 +1110,7 @@ const MODULES: &[Module] = &[
     Module::new(relation::GROUPS, relation::specs),
     Module::new(graph::GROUPS, graph::specs),
     Module::new(search::GROUPS, search::specs),
+    Module::new(pipeline::GROUPS, pipeline::specs),
     Module::new(rule::GROUPS, rule::specs),
     Module::new(dict::GROUPS, dict::specs),
     Module::new(password::GROUPS, password::specs),
@@ -1300,6 +1302,23 @@ fn run_stream(
                 log.begin(engine, spec);
             }
             let result = (handler.dispatch)(spec, engine, params, consent, sink);
+            if name != "doctor" {
+                if crate::infra::db::high_throughput_active() {
+                    engine.push_advice(CommandAdvice::new(
+                        "HIGH_THROUGHPUT_ON",
+                        crate::config::HIGH_THROUGHPUT_MESSAGE,
+                    ));
+                }
+                if engine.env().clairmap_names().iter().any(|name| {
+                    crate::config::classify_env_var(name)
+                        == crate::config::EnvVarStatus::HighThroughputIgnored
+                }) {
+                    engine.push_advice(CommandAdvice::new(
+                        "HIGH_THROUGHPUT_ENV",
+                        crate::config::HIGH_THROUGHPUT_ENV_MESSAGE,
+                    ));
+                }
+            }
             if let Some(log) = log.or_else(|| runtime_log::for_command(engine, spec)) {
                 log.finish(engine, spec, started.elapsed(), &result);
             }
@@ -1993,8 +2012,8 @@ mod tests {
         let mut ranks: Vec<u8> = registry().iter().filter_map(|spec| spec.overview).collect();
         let count = ranks.len();
         assert!(
-            (1..=8).contains(&count),
-            "常用命令 {count} 个，应为 1 至 8 个"
+            (1..=9).contains(&count),
+            "常用命令 {count} 个，应为 1 至 9 个"
         );
         ranks.sort_unstable();
         ranks.dedup();
@@ -2536,7 +2555,15 @@ mod tests {
     /// 新增的命令若想不自动初始化，必须同时改这份清单与需求文档里的说明，不能悄悄漏过。
     #[test]
     fn slow_ci_plt_005_only_commands_declaring_needs_state_create_state() {
-        let documented_diagnostics = ["doctor", "key.path", "version", "config.get", "config.list"];
+        let documented_diagnostics = [
+            "doctor",
+            "key.path",
+            "version",
+            "config.get",
+            "config.list",
+            "pipeline.status",
+            "pipeline.failures",
+        ];
         let mut declared: Vec<&str> = registry()
             .iter()
             .filter(|spec| spec.is_engine() && !spec.needs_state && spec.effect == Effect::ReadOnly)
@@ -2625,7 +2652,11 @@ mod tests {
                 );
             } else {
                 diagnostics += 1;
-                assert!(result.is_ok(), "{} 应有结果", spec.name);
+                if matches!(spec.name, "pipeline.status" | "pipeline.failures") {
+                    assert!(result.is_err(), "{} 须报告项目尚未初始化", spec.name);
+                } else {
+                    assert!(result.is_ok(), "{} 应有结果", spec.name);
+                }
                 assert!(
                     !env.key_dir().exists() && !env.data_dir().exists(),
                     "只读的诊断命令 {} 不得创建任何目录或文件（PLT-005）",

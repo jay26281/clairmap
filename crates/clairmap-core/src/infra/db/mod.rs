@@ -135,6 +135,7 @@ impl Db {
         migrations: &[&ModuleMigrations],
     ) -> Result<Db, DbError> {
         validate_options(&opts)?;
+        open::choose_memory_protection(path, &opts.kind);
         // 测试：从写连接打开的那一刻起计数（迁移与启动恢复期间也算开着），打开失败时随之减去。
         #[cfg(test)]
         let live = live::LiveHandle::enter(&opts.kind);
@@ -447,4 +448,18 @@ pub(crate) fn default_backup_dir(db_path: &Path) -> PathBuf {
     db_path
         .parent()
         .map_or_else(|| PathBuf::from("backups"), |parent| parent.join("backups"))
+}
+
+pub(crate) use open::high_throughput_active;
+
+/// 在现有快照核对某一步迁移，既不运行迁移，也不要求连接支持检查类 PRAGMA。
+pub(crate) fn has_migration(
+    view: &Query<'_>,
+    module: &str,
+    version: u32,
+) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM sys_migration WHERE module=?1 AND version=?2)",
+        &[module.into(), version.into()],
+    )? != 0)
 }

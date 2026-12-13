@@ -363,7 +363,9 @@ fn write_document(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT(document_id) DO UPDATE SET \
             published_input=excluded.published_input, pending_input=excluded.pending_input, \
             state=excluded.state, reason=excluded.reason, published_generation=excluded.published_generation, \
-            published_ruleset=excluded.published_ruleset, published_extract_task=excluded.published_extract_task",
+            published_ruleset=excluded.published_ruleset, published_extract_task=excluded.published_extract_task,
+            attempt_hlc=CASE WHEN pending_input=excluded.pending_input THEN attempt_hlc ELSE 0 END,
+            attempts=CASE WHEN pending_input=excluded.pending_input THEN attempts ELSE 0 END",
         &[doc.into(), published.as_ref().into(), pending.as_ref().into(), next.state.text().into(), reason.into(),
           next.published.as_ref().map(|p| i64::from(p.parse_generation)).into(),
           next.published.as_ref().map(|p| &p.ruleset_fp).into(), next.published.as_ref().map(|p| &p.task_id).into()],
@@ -710,11 +712,16 @@ struct Work {
     observed: Observed,
 }
 
-fn plan(view: &Query<'_>, after: &str, fp: &str) -> Result<(Checkpoint, Vec<Work>), SqlError> {
+fn plan(
+    view: &Query<'_>,
+    after: &str,
+    fp: &str,
+    pipeline: bool,
+) -> Result<(Checkpoint, Vec<Work>), SqlError> {
     let cp = checkpoint(view)?;
     let docs = view.query_all(
-        "SELECT document_id FROM grf_doc_projection WHERE state='pending' AND document_id>?1 ORDER BY document_id LIMIT ?2",
-        &[after.into(), PUBLISH_PAGE.into()], |r| r.get_text(0),
+        "SELECT document_id FROM grf_doc_projection WHERE state='pending' AND document_id>?1 AND (?3=0 OR reason='queued') ORDER BY document_id LIMIT ?2",
+        &[after.into(), PUBLISH_PAGE.into(), i64::from(pipeline).into()], |r| r.get_text(0),
     )?;
     let mut work = Vec::with_capacity(docs.len());
     for doc in docs {
@@ -921,11 +928,18 @@ fn busy(error: &DbError) -> bool {
 }
 
 /// 抽取与投影分开收尾；读命令不走此入口。回填扫描和消费都可在下一次显式写命令继续。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MaintenanceMode {
+    Queued,
+    Backfill,
+    Pipeline,
+}
+
 pub(crate) fn maintain(
     project: &Db,
     global: &Db,
     via: Via,
-    backfill: bool,
+    mode: MaintenanceMode,
     options: Option<extract::RulesetOptions>,
     cancelled: impl Fn() -> bool,
     mut publish: impl FnMut(
@@ -946,7 +960,7 @@ pub(crate) fn maintain(
         failed: 0,
     };
     let cp = project.read(checkpoint)?;
-    if !backfill
+    if mode != MaintenanceMode::Backfill
         && (result.projection.pending.unwrap_or(0) == 0
             && (cp.scan_complete || cp.phase == ProjectionState::BackfillRequired))
     {
@@ -963,7 +977,11 @@ pub(crate) fn maintain(
             return Ok(result);
         }
     }
-    let time = RUN_BUDGET;
+    let time = if mode == MaintenanceMode::Pipeline {
+        Duration::from_secs(1)
+    } else {
+        RUN_BUDGET
+    };
     #[cfg(any(test, feature = "test-support"))]
     let time = TEST_RUN_BUDGET.get().unwrap_or(time);
     let started = Instant::now();
@@ -974,7 +992,7 @@ pub(crate) fn maintain(
         global,
         via,
         id,
-        backfill,
+        mode,
         options,
         &stopped,
         &mut publish,
@@ -1015,7 +1033,7 @@ fn consume(
     global: &Db,
     via: Via,
     id: &str,
-    backfill: bool,
+    mode: MaintenanceMode,
     options: Option<extract::RulesetOptions>,
     stopped: &impl Fn() -> bool,
     publish: &mut impl FnMut(
@@ -1058,8 +1076,7 @@ fn consume(
         })??;
     }
     let mut cp = project.read(checkpoint)?;
-    let changed_target = cp.target.as_deref().is_some_and(|previous| previous != fp);
-    if (backfill || changed_target)
+    if mode == MaintenanceMode::Backfill
         && (cp.scan_complete
             || cp.phase == ProjectionState::BackfillRequired
             || cp.target.as_deref() != Some(fp)
@@ -1087,7 +1104,8 @@ fn consume(
     let mut after = String::new();
     let mut conflicts = 0;
     while !stopped() {
-        let (cp, work) = project.read(|view| plan(view, &after, fp))?;
+        let (cp, work) =
+            project.read(|view| plan(view, &after, fp, mode == MaintenanceMode::Pipeline))?;
         let Some(last) = work.last().map(|item| item.doc.clone()) else {
             break;
         };
@@ -1185,6 +1203,10 @@ fn set_rejected(
                         ..observed
                     },
                 )?;
+                tx.execute(
+                    "UPDATE grf_doc_projection SET attempt_hlc=?2, attempts=attempts+1 WHERE document_id=?1",
+                    &[(&item.doc).into(), tx.hlc_packed().into()],
+                )?;
             }
         }
         Ok::<_, SqlError>(())
@@ -1247,6 +1269,89 @@ fn retry_other(
         }
     }
     Ok(())
+}
+
+pub(crate) fn pipeline_due(view: &Query<'_>) -> Result<bool, SqlError> {
+    let has_table = view.query_i64(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='grf_projection_state')",
+        &[],
+    )? != 0;
+    if !has_table {
+        return Ok(false);
+    }
+    let cp = checkpoint(view)?;
+    Ok(cp.phase != ProjectionState::BackfillRequired && (!cp.scan_complete || view.query_i64(
+        "SELECT EXISTS (SELECT 1 FROM grf_doc_projection WHERE state='pending' AND reason='queued')",
+        &[],
+    )? != 0))
+}
+
+const FAILED_PROJECTION: &str = "'partial_parse','truncated_extraction','budget_exceeded','failed'";
+
+pub(crate) struct PipelineCounts {
+    pub(crate) projection: ProjectionStatus,
+    pub(crate) done: u64,
+    pub(crate) pending: u64,
+    pub(crate) failed: Vec<clairmap_contracts::parse_cmd::ReasonCount>,
+}
+
+pub(crate) fn pipeline_counts(view: &Query<'_>) -> Result<PipelineCounts, SqlError> {
+    let projection = store::coverage(view)?.1;
+    let count = |sql| -> Result<u64, SqlError> {
+        u64::try_from(view.query_i64(sql, &[])?).map_err(|_| SqlError::row_shape(0))
+    };
+    let (mut pending, done) = (
+        count("SELECT count(*) FROM grf_doc_projection WHERE state='pending' AND reason='queued'")?,
+        count("SELECT published_documents FROM grf_projection_state WHERE key='project'")?,
+    );
+    let cp = checkpoint(view)?;
+    if cp.phase == ProjectionState::BackfillRequired {
+        pending = 0;
+    } else if !cp.scan_complete {
+        pending = pending.max(1);
+    }
+    let failed = view.query_all(
+        &format!("SELECT reason, count(*) FROM grf_doc_projection WHERE state='pending' AND reason IN ({FAILED_PROJECTION}) GROUP BY reason"),
+        &[],
+        |r| Ok(clairmap_contracts::parse_cmd::ReasonCount { reason: r.get_text(0)?, count: u64::try_from(r.get_i64(1)?).map_err(|_| SqlError::row_shape(1))? }),
+    )?;
+    Ok(PipelineCounts {
+        projection,
+        done,
+        pending,
+        failed,
+    })
+}
+
+pub(crate) fn pipeline_failures(view: &Query<'_>) -> Result<Vec<jobs::FailureRow>, SqlError> {
+    let migrated = crate::infra::db::has_migration(view, "grf", 2)?;
+    let attempt_columns = if migrated {
+        "attempt_hlc, attempts"
+    } else {
+        "0, 0"
+    };
+    view.query_all(
+        &format!("SELECT document_id, reason, {attempt_columns} FROM grf_doc_projection WHERE state='pending' AND reason IN ({FAILED_PROJECTION})"),
+        &[],
+        |r| {
+            let document = r.get_text(0)?;
+            Ok(jobs::FailureRow {
+                id: document.clone(), document, reason: r.get_text(1)?, stamp: r.get_i64(2)?,
+                attempts: u32::try_from(r.get_i64(3)?).map_err(|_| SqlError::row_shape(3))?,
+                channel: None,
+            })
+        },
+    )
+}
+
+pub(crate) fn retry_pipeline_document(tx: &mut Tx<'_>, document: &str) -> Result<bool, SqlError> {
+    Ok(tx.execute(
+        &format!(
+            "UPDATE grf_doc_projection SET reason='queued'
+                  WHERE document_id=?1 AND state='pending' AND reason IN ({FAILED_PROJECTION})"
+        ),
+        &[document.into()],
+    )? == 1)
 }
 
 #[cfg(test)]
@@ -1324,7 +1429,7 @@ mod tests {
             db,
             global,
             Via::Cli,
-            false,
+            MaintenanceMode::Queued,
             Default::default(),
             || false,
             |_, _, _| Err(ProjectionFailure::BudgetExceeded),
@@ -1341,7 +1446,7 @@ mod tests {
             db,
             global,
             Via::Cli,
-            false,
+            MaintenanceMode::Queued,
             Default::default(),
             || false,
             |_, id, version| {
@@ -1361,7 +1466,7 @@ mod tests {
             db,
             global,
             Via::Cli,
-            false,
+            MaintenanceMode::Queued,
             Default::default(),
             || false,
             |_, _, _| panic!("已发布输入不得重复消费"),
@@ -1405,7 +1510,7 @@ mod tests {
                     &p.session.db,
                     &p.runtime.global,
                     Via::Cli,
-                    false,
+                    MaintenanceMode::Queued,
                     Default::default(),
                     || false,
                     |_, _, _| Err(error.borrow_mut().take().expect("每次只尝试一份")),
@@ -1440,7 +1545,7 @@ mod tests {
             db,
             global,
             Via::Cli,
-            false,
+            MaintenanceMode::Queued,
             Default::default(),
             || false,
             |_, _, _| Ok(ProjectionChanges::default()),
@@ -1470,7 +1575,7 @@ mod tests {
             db,
             global,
             Via::Cli,
-            false,
+            MaintenanceMode::Queued,
             Default::default(),
             || false,
             |_, _, _| panic!("解析不完整不得退役旧证据"),

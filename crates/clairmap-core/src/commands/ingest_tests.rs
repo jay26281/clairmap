@@ -904,17 +904,21 @@ fn plt_018_the_engine_forwards_progress_events_without_names() {
     let first = &events[0];
     assert_eq!(first.phase, ProgressPhase::Scanning);
     assert_eq!(first.completed, 0);
-    let last = events.last().expect("有事件");
+    let imported: Vec<_> = events
+        .iter()
+        .filter(|event| !event.batch_id.is_empty())
+        .collect();
+    let last = imported.last().expect("有导入事件");
     assert_eq!(last.phase, ProgressPhase::Finishing);
     assert_eq!(last.files_seen, 3);
     assert_eq!(last.completed, 3);
     assert!(
-        events
+        imported
             .iter()
             .all(|event| event.batch_id == report.batch.batch_id)
     );
     assert!(
-        events
+        imported
             .windows(2)
             .all(|pair| pair[0].completed <= pair[1].completed),
         "已处理数单调不减"
@@ -1027,7 +1031,17 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "{group}"
         );
     }
-    assert_eq!(find("import").expect("已登记").audit, [AuditAction::Import]);
+    assert_eq!(
+        find("import").expect("已登记").audit,
+        [
+            AuditAction::Import,
+            AuditAction::Parse,
+            AuditAction::Extract,
+            AuditAction::GraphProject,
+            AuditAction::SearchIndex,
+            AuditAction::PasswordAdd,
+        ]
+    );
     assert_eq!(
         find("note.add").expect("已登记").audit,
         [AuditAction::NoteAdd]
@@ -1088,6 +1102,8 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "parse.run.limit",
             "parse.status.limit",
             "parse.status.offset",
+            "pipeline.failures.limit",
+            "pipeline.run.budget_secs",
             "qa.list.limit",
             "qa.show.limit",
             "relation.list.limit",
@@ -1193,7 +1209,7 @@ fn arc_007_the_registry_orders_the_new_groups_between_projects_and_config() {
 }
 
 #[test]
-fn arc_007_the_overview_lists_the_seven_common_commands_in_order() {
+fn arc_007_the_overview_lists_the_common_commands_in_order() {
     let mut common: Vec<&CommandSpec> = registry()
         .iter()
         .filter(|spec| spec.overview.is_some())
@@ -1209,7 +1225,9 @@ fn arc_007_the_overview_lists_the_seven_common_commands_in_order() {
             "note.add",
             "project.list",
             "doctor",
-            "help"
+            "help",
+            "pipeline.status",
+            "pipeline.run",
         ]
     );
 }

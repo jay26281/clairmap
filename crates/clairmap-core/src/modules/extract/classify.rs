@@ -146,10 +146,11 @@ pub(crate) fn drain(
     op: &OpHandle<'_>,
     request: &ExtractRequest,
     backend: &dyn MatchBackend,
+    batch_deadline: Option<Instant>,
 ) -> Option<ClassifySummary> {
     let rules = backend.yara_rules();
     if rules.is_empty() {
-        retire_queued(session, op, request);
+        retire_queued(session, op, request, batch_deadline);
         return None;
     }
     let sandbox = request.sandbox.as_ref()?;
@@ -199,6 +200,7 @@ pub(crate) fn drain(
         session,
         op,
         request,
+        batch_deadline,
         rules: &rules,
         digest: &digest,
         max_bytes: u64::from(request.yara_max_mb) * MIB,
@@ -230,7 +232,12 @@ const RETIRE_BATCH: u32 = 256;
 /// 任务状态机里没有“取消”，按与“没有当前 IR 的文档”相同的方式记完成（`done`，一条不起 worker 的尝试记录）；不写分类状态
 /// 与标签——文档的旧 `yara` 标签按“规则停用后标签保留”的缺省不动（见模块文档）。之后重新启用规则时，文档的分类状态
 /// 仍是旧摘要，下次抽取提交时照常重排。都在 `op` 名下，长操作照常收尾、照常记审计。中断标志置起后停下，留下的下次再收。
-fn retire_queued(session: &ProjectSession, op: &OpHandle<'_>, request: &ExtractRequest) -> u64 {
+fn retire_queued(
+    session: &ProjectSession,
+    op: &OpHandle<'_>,
+    request: &ExtractRequest,
+    batch_deadline: Option<Instant>,
+) -> u64 {
     let queued = session
         .db
         .read(|view| jobs::queued_count_of(view, &[JobKind::Classify]))
@@ -242,10 +249,11 @@ fn retire_queued(session: &ProjectSession, op: &OpHandle<'_>, request: &ExtractR
     let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
     let mut retired = 0_u64;
     loop {
-        if request
-            .interrupt
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        if batch_deadline.is_some_and(|deadline| Instant::now() >= deadline)
+            || request
+                .interrupt
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::SeqCst))
         {
             break;
         }
@@ -333,6 +341,7 @@ struct Drain<'a> {
     session: &'a ProjectSession,
     op: &'a OpHandle<'a>,
     request: &'a ExtractRequest,
+    batch_deadline: Option<Instant>,
     /// 启用的 YARA 规则（下标与 `task.yara.sources` 一致）。
     rules: &'a [YaraRuleRef],
     /// 本次 YARA 规则集的摘要（64 位小写十六进制）。
@@ -363,7 +372,12 @@ impl Drain<'_> {
 
     /// 不再认领新任务。
     fn claiming_stopped(&self) -> bool {
-        self.stopped || self.broken || self.interrupted()
+        self.stopped
+            || self.broken
+            || self.interrupted()
+            || self
+                .batch_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     /// 一个写事务，数据库忙时带退避重试到期限（与抽取相同）。

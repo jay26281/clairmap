@@ -104,6 +104,19 @@ impl SqlError {
         self.kind == SqlErrorKind::Other && (self.code & 0xff) == rusqlite::ffi::SQLITE_FULL
     }
 
+    /// 是否超出 SQLite 对单个值或结果行的上限。
+    pub(crate) fn is_too_large(&self) -> bool {
+        self.code & 0xff == rusqlite::ffi::SQLITE_TOOBIG
+    }
+
+    /// 是否为数据库页损坏或验密失败。
+    pub(crate) fn is_integrity(&self) -> bool {
+        matches!(
+            self.code & 0xff,
+            rusqlite::ffi::SQLITE_CORRUPT | rusqlite::ffi::SQLITE_NOTADB
+        )
+    }
+
     /// 是否为约束冲突（含触发器拒绝）。
     // 只有测试使用
     #[cfg_attr(not(test), allow(dead_code))]
