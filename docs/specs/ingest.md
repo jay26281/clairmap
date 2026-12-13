@@ -280,7 +280,7 @@
 
 - **只读**：只请求读权限；不修改、不移动、不删除源文件。Unix 用 `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`，尽力 `O_NOATIME`（非属主得到 `EPERM` 时降级重试），避免改动证据的访问时间；Windows 用 `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN`。
 - **Windows 路径**一律转 `\\?\`（UNC 为 `\\?\UNC\…`），保留名、末尾的点与空格、260 字符限制因此都不存在。`list_dir` 取自 `FindNextFile`（不额外 `lstat`）；重解析标签只对带 `REPARSE_POINT` 属性的条目额外打开读取（OneDrive 目录里每个文件都有，单次打开不触发下载）；透明类重解析文件打开时**不**带 `OPEN_REPARSE_POINT`（否则读到存根）。
-- **打开后复核**（`open_regular`）：句柄无重解析标志（或标签在透明白名单内）；`GetFileType` 为磁盘文件 / `fstat` 为普通文件；Unix 核对 `(dev, ino)` 与 `lstat` 一致；**最终路径等于期望路径**（Windows `GetFinalPathNameByHandle` 去 `\\?\` 前缀并不区分大小写；Linux `readlink /proc/self/fd/N`），不等记 `failed(path_changed)`。这堵住“检查之后被换成链接”与中间目录被换成链接的竞态；macOS 的 `F_GETPATH` 复核随 M2。
+- **打开后复核**（`open_regular`）：句柄无重解析标志（或标签在透明白名单内）；`GetFileType` 为磁盘文件 / `fstat` 为普通文件；Unix 核对 `(dev, ino)` 与 `lstat` 一致；**最终路径等于期望路径**（Windows `GetFinalPathNameByHandle` 去 `\\?\` 前缀并不区分大小写；Linux `readlink /proc/self/fd/N`），不等记 `failed(path_changed)`。这堵住“检查之后被换成链接”与中间目录被换成链接的竞态；macOS 的 `F_GETPATH` 复核随 macOS 支持（推迟到 M4，D179）。
 - **展示形式**：UTF-8 有损转换并去掉 `\\?\`；有损时同时返回无损字节存进 `path_raw`。
 - **残余风险**：第 1.3 节。云占位在“枚举之后、打开之前被置为离线”的窗口里理论上可能触发系统下载，窗口已缩小未消除；透明重解析点与云占位的实际行为需要 Windows 实机〔D〕验收（docs/acceptance/M1.md）。
 - 本文件与 `win.rs`、`unix.rs` 之外不出现 `unsafe`（`cargo xtask arch` 的白名单扫描）；错误类型与 `Debug` 不输出路径、文件名、URL。
@@ -536,6 +536,6 @@ SEC-006：明文只在内存；暂存文件是密文；缓冲 `Zeroizing`；导�
 - `storage_io` 的提示文字写“对象存储连续读写失败”；随手记遇到 `VaultError::Io` 只是单次失败，建议的处理（检查数据目录的权限与磁盘）仍然适用，文字只对导入准确。
 - 契约里带不可信文本的类型（`ProvenanceEntry`、`DuplicateInfo`、`ImportItem` 等）仍 `derive(Debug)`：现在没有非测试代码会格式化它们，但与第 13 节手写 `Debug` 的出处类型同类，后续可在契约里给带 `untrusted` 字段的类型手写 `Debug`。
 - 不保留 ACL 与属主。NTFS 备用数据流从切片 5 起作为文档收入（第 9.1 节），已知限制：目录上的流与 Linux 的扩展属性不收；枚举失败（权限、流的个数超过 10,000）时当作没有流，不记条目；哪一条条目是流只能从条目路径（`宿主:流名`）看出（`counts.streams` 只给个数）；对象存储连续读写失败的升级计数（第 8.2 节）只数宿主条目，不数流。
-- Linux 与 macOS 分支（`O_NOFOLLOW`、父目录 fsync、`(dev, ino)`、`statfs` 类型）按平台规则编写，CI 的 Linux 任务首次运行才能验证；macOS 的 `F_GETPATH` 复核随 M2。
+- Linux 与 macOS 分支（`O_NOFOLLOW`、父目录 fsync、`(dev, ino)`、`statfs` 类型）按平台规则编写，CI 的 Linux 任务首次运行才能验证；macOS 的 `F_GETPATH` 复核随 macOS 支持（推迟到 M4，D179）。
 - Windows 透明重解析点（云、WOF、重复数据删除）与云占位的行为需要实机〔D〕验收；单文件大小上限默认不设（D34）。
 - 同步：`ing_document` 的四个内容字段合并时必须一致，不一致告警（M4）；批次 S 类只带身份与来源。
