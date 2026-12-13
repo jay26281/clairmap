@@ -23,6 +23,8 @@ severity = "info"
 produces = "ip"
 confidence = 0.5
 validators = ["ipv4"]
+# 255 起头的是子网掩码（`255.255.255.0`）或广播地址，不是一台机器的地址。
+exclude = ['^255\.']
 
 [rules.matcher]
 type = "regex"
@@ -43,6 +45,9 @@ expect_attributes = [{ name = "scope", value = "public" }]
 text = "探测到 198.51.100.23，端口未开放"
 expect = "198.51.100.23"
 expect_normalized = "198.51.100.23"
+
+[[rules.examples.negative]]
+text = "掩码 255.255.255.0"
 
 [[rules.examples.negative]]
 text = "版本号 v1.2.3.4 已发布"

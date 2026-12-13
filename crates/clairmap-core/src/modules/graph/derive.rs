@@ -1016,17 +1016,21 @@ fn near_edges(direct: &Direct<'_>, out: &mut Deriver) -> Result<(), SqlError> {
         let near =
             |a: &Endpoint<'_>, b: &Endpoint<'_>, limit: u32| gap(a.mention, b.mention) <= limit;
         let mut paired = BTreeSet::new();
+        // 成对只看写在口令前面的账号（“账号 X …口令 Y”“user=X&password=Y”“X/"Y"@…”），
+        // 免得把下一行的账号当成上一行口令的主人。
+        let before =
+            |a: &Endpoint<'_>, c: &Endpoint<'_>| a.mention.span.end <= c.mention.span.start;
         for credential in &block.credentials {
             let nearby = block
                 .accounts
                 .iter()
-                .filter(|a| near(a, credential, NEAR_PAIR_BYTES));
+                .filter(|a| before(a, credential) && near(a, credential, NEAR_PAIR_BYTES));
             if let Some(account) = single(nearby, credential.mention)
                 && single(
                     block
                         .credentials
                         .iter()
-                        .filter(|c| near(&account, c, NEAR_PAIR_BYTES)),
+                        .filter(|c| before(&account, c) && near(&account, c, NEAR_PAIR_BYTES)),
                     account.mention,
                 )
                 .is_some_and(|c| c.mention.id == credential.mention.id)
@@ -1424,9 +1428,30 @@ mod tests {
         );
         // 第二个主机名：不挂账号与地址；口令附近又多一个账号：不配对。
         mentions.push(at(mention(5, E::Host, "demoapp52"), 1, 80, 89));
-        mentions.push(at(mention(6, E::Account, "?doc:x#admin"), 1, 70, 75));
+        mentions.push(at(mention(6, E::Account, "?doc:x#admin"), 1, 47, 52));
         let assignments = assigned(&mentions);
         assert!(derive(&[], &mentions, &assignments, 1).unwrap().is_empty());
+        // 两行各写一对：按写在前面的账号配对，不把下一行的账号配给上一行的口令。
+        let mentions = [
+            at(mention(1, E::Account, "?doc:x#fixture_app"), 4, 9, 20),
+            at(mention(2, E::Credential, "Fixture_app123"), 4, 50, 64),
+            at(mention(3, E::Account, "?doc:x#root"), 4, 75, 79),
+            at(mention(4, E::Credential, "Fixt#Root2026"), 4, 109, 122),
+        ];
+        let assignments = assigned(&mentions);
+        let edges = derive(&[], &mentions, &assignments, 1).unwrap();
+        let mut pairs: Vec<_> = edges
+            .iter()
+            .map(|e| (e.evidence[0].mention.clone(), e.evidence[1].mention.clone()))
+            .collect();
+        pairs.sort();
+        assert_eq!(
+            pairs,
+            [
+                (mentions[0].id.clone(), mentions[1].id.clone()),
+                (mentions[2].id.clone(), mentions[3].id.clone()),
+            ]
+        );
         // 不同块不配对；结构记录里的提及不按邻近处理。
         let apart = || {
             [
@@ -1467,8 +1492,8 @@ mod tests {
         let assignments = assigned(&mentions);
         let edges = derive(&[], &mentions, &assignments, 1).unwrap();
         assert_eq!(edges.len(), 1);
-        // 取离口令最近的那处。
-        assert_eq!(edges[0].evidence[0].mention, mentions[2].id);
+        // 取写在口令前面的那处。
+        assert_eq!(edges[0].evidence[0].mention, mentions[0].id);
     }
 
     #[test]
