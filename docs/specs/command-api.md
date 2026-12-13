@@ -616,7 +616,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 | `import` | 项目 | 写入 | 位置 `paths…`（必填，可多个）；`--project`、`--source`、`--source-for`（可重复）、`--recursive`、`--depth`、`--include`（可重复）、`--exclude`（可重复）、`--max-size`、`--max-files`、`--skip-hidden`、`--cross-mounts`、`--on-duplicate`、`--fresh`、`--max-items`、`--no-parse`、`--no-streams`；`--until`、`--category`、`--tag`（可重复）（ADR-0052） | `cli.import-report` | `import`（begin、done 两条；接着的自动解析记 `parse`） |
 | `batch list` | 项目 | 只读 | `--project`、`--kind`（`import` / `note` / `expand` / `all`）、`--limit` | `cli.batch-list` | — |
 | `batch show` | 项目 | 只读 | 位置 `batch`（必填）；`--project`、`--status`、`--limit`、`--offset` | `cli.import-report` | — |
-| `doc list` | 项目 | 只读 | `--project`、`--batch`、`--parent`、`--limit`、`--offset`；`--kind`、`--status`（可重复）、`--type`（可重复）、`--source`、`--name`、`--sort`、`--desc`（ADR-0043 D136）；`--format-group`（可重复）、`--dir`、`--dir-direct`、`--has-entity`（可重复）、`--tag`（可重复）、`--category`（可重复）、`--sensitivity`（可重复）（ADR-0052 D177）；`--mask` | `cli.doc-list` | — |
+| `doc list` | 项目 | 只读 | `--project`、`--batch`、`--parent`、`--limit`、`--offset`；`--kind`、`--status`（可重复）、`--type`（可重复）、`--source`、`--name`、`--sort`、`--desc`（ADR-0043 D136）；`--format-group`（可重复）、`--dir`、`--dir-direct`、`--entity-category`（可重复）、`--entity-type`（可重复）、`--tag`（可重复）、`--category`（可重复）、`--sensitivity`（可重复）（ADR-0052 D177）；`--mask` | `cli.doc-list` | — |
 | `doc facets` | 项目 | 只读 | `--project`、`--facet`（可重复）、`--dir`，以及与 `doc list` 相同的筛选（不含 `--parent`、排序与分页）（ADR-0052 D177） | `cli.doc-facets` | — |
 | `doc classify` | 项目 | 写入 | 位置 `documents…`（与 `--batch` 二选一）、`--batch`、`--category` 或 `--clear-category`、`--sensitivity` 或 `--clear-sensitivity`、`--tag`（可重复）、`--untag`（可重复）、`--project`（ING-017，ADR-0052 D177） | `cli.doc-classify-result` | `doc_classify`（单事务事件） |
 | `class list` | 项目 | 只读 | `--project`（ING-017） | `cli.class-list` | — |
@@ -638,6 +638,8 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 - **配置**：`import.on_duplicate`、`import.skip_hidden`、`import.exclude`、`import.allow_extensions`、`import.deny_extensions`、`import.max_file_size_mb`、`import.max_files`、`import.io_threads`（第 11.2 节）。
 - **`--until`（ADR-0052 D174）**：`import`、`parse run`、`doc reparse`、`password add` 接着跑流水线跑到哪一段为止（含该段）：`none`（只做命令本身的登记）、`parse`、`extract`、`graph`、`index`（缺省）、`all`（再加模型段，只在开启了自动模型分析且模型可用时，第 18.4 节）。`import` 的 `--no-parse` 保留原义（只导入，加 ADR-0044 D142 对名字、来源、笔记的有界索引），与 `--until` 同用是 `USAGE`；`--limit`（`parse run`）只限解析段。界面调用这几条命令时传 `until = none`，处理交给后台推进。
 - **`--category`、`--tag`（ING-017，ADR-0052 D177）**：`import` 与 `note add` 按批次给人工分类：类别 ID 取自 `class list`，标签是短文字（去首尾空白后 1–64 个字符，不含控制字符与换行，可重复）；整批适用，压缩包展开出来的子文件继承这一批的人工类别与标签；来源记为人工（入口：导入或随手记）。类别 ID 不存在是 `USAGE`，不回显传入的标签文字。
+
+- **契约里尚未开放的字段（ADR-0052 契约先行）**：`import` 的 `until`、`category`、`tag`，`parse run`、`doc reparse`、`password add` 的 `until`，`note add` 的 `category`、`tag`，`doc list` 的 `format_group`、`dir`、`dir_direct`、`entity_category`、`entity_type`、`tag`、`category`、`sensitivity` 已在契约与 Schema 里，但在核心的命令定义里登记为尚未开放（`pending_fields`）：命令行没有对应参数，注册表一致性检查不要求它们，经 JSON 调用时给了非缺省值以 `USAGE` 拒绝（只报字段名，不回显值）。核心线实现某个字段时，把它从 `pending_fields` 里去掉、加上对应的命令行参数，随之开放。本节与第 12.3、18 节描述的是开放之后的行为。
 
 ### 12.2 `import`
 
@@ -689,7 +691,9 @@ clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
     | 其他 | `other` | 以上都不是：未识别格式、数据库文件（sqlite、mdb）、没有扩展名且未识别的文件 |
 
   - `--dir <目录 ID>` 只列在该目录下（含子目录；加 `--dir-direct` 只列直接位于该目录的）有活出处的资料。目录树按**全部活出处**的导入根与相对路径（`rel_path`）构成：第一级是导入根（同一绝对路径的多次导入合并为一个节点，显示根目录的最后一段名字，完整路径在详情里），往下按 `rel_path` 一段一段展开；同一份资料在多个位置出现就在多处列出。容器的成员不展开成目录，仍用 `--parent` 浏览；随手记没有路径，归虚拟节点“没有路径”。目录 ID 是核心给的不透明标识（`doc facets --facet dir` 返回），不接受原始路径字符串，避免非 UTF-8 名称与大小写、分隔符的歧义。
-  - `--has-entity <大类或类型>`（可重复，取并集）：含有该本体大类或类型的活提及的资料（当前抽取代、未被驳回；按本体规范 2.2 的标识）。依据是提及，不依赖图谱投影是否追平。
+  - `--entity-category <大类>`（可重复，取并集）：含有该本体大类（本体规范 2.2 的 11 个大类，如 `credential`、`network`）任一类型的活提及的资料。
+  - `--entity-type <类型>`（可重复，取并集）：含有该实体类型（如 `ip`、`private_key`）的活提及的资料；与 `--entity-category` 同给时两者取并集。
+  - 两者都按当前抽取代、未被驳回的提及判断，不依赖图谱投影是否追平。大类与类型分成两个参数，是因为两者的标识可能同名（契约 `DocListParams` 的 `entity_category`、`entity_type`，与 `search filter --entity-type` 写法一致）。
   - `--tag <标签>`（可重复，取并集）：文档标签按文字匹配，含规则与 YARA 的标签（`ext_doc_tag`）和 ING-017 的人工标签。`--category`、`--sensitivity`（可重复，取并集）在 ING-017 接通后可用，取值见 `class list`，`uncategorized`、`unjudged` 分别选未分类、未判断；分类能力没有接通时显式使用是 `CONFLICT`（与 `search filter --category` 同一口径，ADR-0048 D160）。
   - 新筛选与已有筛选取交集，可与 `--batch` 同用，与 `--parent` 同用是 `USAGE`；排序与分页规则不变。新筛选的依据与已有筛选不同：已有的 `--kind`、`--type`、`--source`、`--name` 仍按首次出处，目录按全部活出处。
   - **`doc facets`**：只读，给出各分面的取值与计数，参数是与 `doc list` 相同的筛选，加 `--facet`（可重复：`format`、`dir`、`source`、`batch`、`entity`、`tag`、`status`、`category`、`sensitivity`，缺省为当前可用的全部）。每个分面的计数按“除本分面以外的全部条件”计算，单位是资料（去重）。`dir` 分面给出 `--dir` 的直接子目录（不给 `--dir` 时是导入根）及其下的资料数；`entity` 分面按大类给出，并带各类型的计数。每个分面至多 200 个取值，多出时 `more` 为真。输出 `cli.doc-facets`：`total`（满足全部条件的资料数）、`facets`（分面、取值、显示名、计数、`more`），以及旧项目的导航摘要尚未补齐时的 `summary_incomplete`（计数标“统计中”，不当作完整）。目录名、来源、标签是资料或用户写的文字，Schema 标 `x-untrusted: true`，文本输出经 `safe_display`。按 D156 不做遮挡。

@@ -3098,6 +3098,16 @@ pub(crate) fn progress_line(event: &ProgressEvent) -> String {
     if let ProgressPhase::Extracting { total } = event.phase {
         return format!("正在抽取：已处理 {} / {} 个文档", event.completed, total);
     }
+    // 图谱投影与检索索引（ADR-0052 D175 第 5 点）：已完成数与已知总数。
+    if let ProgressPhase::Projecting { total } = event.phase {
+        return format!(
+            "正在整理图谱：已处理 {} / {} 个文档",
+            event.completed, total
+        );
+    }
+    if let ProgressPhase::Indexing { total } = event.phase {
+        return format!("正在编入索引：已完成 {} / {} 项", event.completed, total);
+    }
     let action = match event.phase {
         ProgressPhase::Scanning => "正在扫描与读取",
         ProgressPhase::Resuming { .. } => "续导中",
@@ -3105,7 +3115,9 @@ pub(crate) fn progress_line(event: &ProgressEvent) -> String {
         ProgressPhase::Finishing => "正在收尾",
         ProgressPhase::Parsing { .. }
         | ProgressPhase::Extracting { .. }
-        | ProgressPhase::Analyzing { .. } => {
+        | ProgressPhase::Analyzing { .. }
+        | ProgressPhase::Projecting { .. }
+        | ProgressPhase::Indexing { .. } => {
             unreachable!("上面已处理")
         }
     };

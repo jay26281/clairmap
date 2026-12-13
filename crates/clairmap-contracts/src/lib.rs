@@ -11,6 +11,7 @@
 //! 防止被意外打印到日志或错误信息中（LOG-004）。
 
 pub mod audit;
+pub mod classify;
 pub mod cli;
 pub mod common;
 pub mod config;
@@ -25,11 +26,13 @@ pub mod keystore;
 pub mod llm_cmd;
 pub mod location;
 pub mod log_cmd;
+pub mod navigation;
 pub mod note;
 pub mod ocr;
 pub mod ontology;
 pub mod parse_cmd;
 pub mod password_cmd;
+pub mod pipeline;
 pub mod plugin;
 pub mod project;
 pub mod qa_cmd;
@@ -84,6 +87,7 @@ pub fn registry() -> Vec<Contract> {
     // 新增文件在这里加一行（一行一项，位置由字母顺序定，两条开发线各加一个文件不会改到同一处）。
     let mut contracts = Vec::new();
     contracts.extend(audit::contracts());
+    contracts.extend(classify::contracts());
     contracts.extend(cli::contracts());
     contracts.extend(config::contracts());
     contracts.extend(config_cmd::contracts());
@@ -97,10 +101,12 @@ pub fn registry() -> Vec<Contract> {
     contracts.extend(llm_cmd::contracts());
     contracts.extend(location::contracts());
     contracts.extend(log_cmd::contracts());
+    contracts.extend(navigation::contracts());
     contracts.extend(note::contracts());
     contracts.extend(ontology::contracts());
     contracts.extend(parse_cmd::contracts());
     contracts.extend(password_cmd::contracts());
+    contracts.extend(pipeline::contracts());
     contracts.extend(plugin::contracts());
     contracts.extend(project::contracts());
     contracts.extend(qa_cmd::contracts());

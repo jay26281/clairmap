@@ -386,6 +386,18 @@ pub struct ImportParams {
     /// 数据流，除 `Zone.Identifier` 外每个流成为一个文档（出处 `method = stream`）。非 Windows 上恒无数据流，开关无效果。
     #[serde(default)]
     pub no_streams: bool,
+    /// 导入之后接着推进流水线跑到哪一段为止（含该段；ADR-0052 D174 第 7 点）：`none` 只登记不消费，缺省 `index`，`all` 再加模型段。
+    /// 与 `no_parse` 同用是用法错误；界面调用时传 `none`，处理交给后台推进。
+    #[serde(default)]
+    pub until: Option<crate::pipeline::PipelineUntil>,
+    /// 按批次给的人工类别（ING-017，ADR-0052 D177）：分类表里的 ID（`class list`）；压缩包展开出来的子文件继承。
+    #[serde(default)]
+    #[schemars(pattern(r"^[a-z][a-z0-9_]{0,63}$"))]
+    pub category: Option<String>,
+    /// 按批次给的人工标签（可重复）：去首尾空白后 1–64 个字符，不含控制字符与换行；子文件继承。
+    #[serde(default)]
+    #[schemars(length(max = 32), inner(length(min = 1, max = 64)))]
+    pub tag: Vec<String>,
 }
 
 /// `batch list` 的参数。
@@ -502,6 +514,31 @@ DocListParams, DocListDisplayParams {
     /// 倒序（D136）：如按导入时间从新到旧。
     #[serde(default)]
     pub desc: bool,
+    /// 只列这些格式大类的资料（ADR-0052 D177，可重复，取并集）：依据是识别出的格式，没有解析结果时按首次文件名的扩展名；
+    /// `note` 选随手记。
+    #[serde(default)]
+    pub format_group: Vec<crate::navigation::FormatGroup>,
+    /// 只列在这个目录下有活出处的资料（D177）：目录 ID 由 `doc facets` 给出，不接受原始路径；含子目录。
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// 与 `dir` 同用：只列直接位于该目录的资料。
+    #[serde(default)]
+    pub dir_direct: bool,
+    /// 只列含这些本体大类的活提及的资料（D177，可重复，取并集）；依据是提及，不依赖图谱投影。
+    #[serde(default)]
+    pub entity_category: Vec<crate::ontology::EntityCategory>,
+    /// 只列含这些实体类型的活提及的资料（D177，可重复，取并集）；与 `entity_category` 同给时取并集。
+    #[serde(default)]
+    pub entity_type: Vec<crate::ontology::EntityType>,
+    /// 只列带这些标签的资料（D177，可重复，取并集）：按文字匹配，含规则、YARA 与人工标签。
+    #[serde(default)]
+    pub tag: Vec<String>,
+    /// 只列这些类别的资料（ING-017，可重复，取并集）：类别 ID，`uncategorized` 选未分类；分类能力没接通时显式使用是 `CONFLICT`。
+    #[serde(default)]
+    pub category: Vec<String>,
+    /// 只列这些敏感级别的资料（ING-017，可重复，取并集）；规则同 `category`。
+    #[serde(default)]
+    pub sensitivity: Vec<crate::classify::SensitivityFilter>,
 }
 }
 

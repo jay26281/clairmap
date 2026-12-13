@@ -1,0 +1,133 @@
+{
+  "$defs": {
+    "PipelineFailure": {
+      "additionalProperties": false,
+      "description": "一个失败项。",
+      "properties": {
+        "attempts": {
+          "description": "已计入的尝试次数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "channel": {
+          "description": "索引段：通道（`metadata`、`note`、`ir`）。",
+          "examples": [
+            "metadata",
+            "note",
+            "ir"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "document_id": {
+          "description": "文档 ID（`doc_` 加 32 位十六进制）。",
+          "type": "string"
+        },
+        "file_name": {
+          "description": "首次出处的文件名（资料里的文字，不可信）；随手记没有。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "job_id": {
+          "description": "模型段：任务 ID。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "last_attempt_at": {
+          "description": "最近一次尝试的时间（RFC 3339 UTC）。",
+          "type": "string"
+        },
+        "reason": {
+          "description": "原因代码：本段稳定的蛇形小写文本。",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "reason_text": {
+          "description": "原因说明：核心按代码取自固定文案表的中文，不含资料内容、文件名与路径。",
+          "type": "string"
+        },
+        "retryable": {
+          "description": "能否重试（`pipeline retry`）。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "document_id",
+        "reason",
+        "reason_text",
+        "last_attempt_at",
+        "attempts",
+        "retryable"
+      ],
+      "type": "object"
+    },
+    "PipelineSegment": {
+      "description": "流水线的一段（command-api.md 第 18.1 节）。顺序即推进顺序。",
+      "oneOf": [
+        {
+          "const": "parse",
+          "description": "解析：识别、解析、展开容器、OCR。",
+          "type": "string"
+        },
+        {
+          "const": "extract",
+          "description": "抽取：L0 规则抽取与 YARA 分类；ING-017 的规则分类与资料导航摘要随抽取提交维护。",
+          "type": "string"
+        },
+        {
+          "const": "graph",
+          "description": "图谱：从提及投影实体与关系（ADR-0045 D155 的待办）。",
+          "type": "string"
+        },
+        {
+          "const": "index",
+          "description": "索引：当前 epoch 的全文索引目标，含初扫与格式不兼容时的重建（ADR-0052 D176）。",
+          "type": "string"
+        },
+        {
+          "const": "llm",
+          "description": "模型：语义分析队列；只在开启了自动模型分析且模型可用时推进（第 18.4 节）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.pipeline-failures:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`pipeline failures` 的输出。",
+  "properties": {
+    "items": {
+      "description": "失败项，按最近一次尝试从新到旧。",
+      "items": {
+        "$ref": "#/$defs/PipelineFailure"
+      },
+      "type": "array"
+    },
+    "next_cursor": {
+      "description": "下一页的游标；没有下一页时省略。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "segment": {
+      "$ref": "#/$defs/PipelineSegment",
+      "description": "段。"
+    }
+  },
+  "required": [
+    "segment",
+    "items"
+  ],
+  "title": "PipelineFailures",
+  "type": "object"
+}

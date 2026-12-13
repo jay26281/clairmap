@@ -1,0 +1,297 @@
+{
+  "$defs": {
+    "PipelineSegment": {
+      "description": "流水线的一段（command-api.md 第 18.1 节）。顺序即推进顺序。",
+      "oneOf": [
+        {
+          "const": "parse",
+          "description": "解析：识别、解析、展开容器、OCR。",
+          "type": "string"
+        },
+        {
+          "const": "extract",
+          "description": "抽取：L0 规则抽取与 YARA 分类；ING-017 的规则分类与资料导航摘要随抽取提交维护。",
+          "type": "string"
+        },
+        {
+          "const": "graph",
+          "description": "图谱：从提及投影实体与关系（ADR-0045 D155 的待办）。",
+          "type": "string"
+        },
+        {
+          "const": "index",
+          "description": "索引：当前 epoch 的全文索引目标，含初扫与格式不兼容时的重建（ADR-0052 D176）。",
+          "type": "string"
+        },
+        {
+          "const": "llm",
+          "description": "模型：语义分析队列；只在开启了自动模型分析且模型可用时推进（第 18.4 节）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ReasonCount": {
+      "description": "一种失败原因的任务数。",
+      "properties": {
+        "count": {
+          "description": "任务数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "原因（`Reason` 的序列化文本）。",
+          "examples": [
+            "parse_error",
+            "timeout",
+            "schema_invalid",
+            "crashed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "count"
+      ],
+      "type": "object"
+    },
+    "SegmentState": {
+      "description": "一段的当前状态（第 18.3 节）。暂停是界面一侧的会话状态，不在这里。",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "本进程或别的进程正在推进这一段。",
+          "type": "string"
+        },
+        {
+          "const": "waiting_lock",
+          "description": "这一段的锁被别的进程占着，本进程没在推进。",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "只剩等待条件（见 [`WaitCondition`]），没有可做的待办。",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "已追平。",
+          "type": "string"
+        },
+        {
+          "const": "disabled",
+          "description": "不适用：归档项目的非索引段，或模型段不适用。",
+          "type": "string"
+        }
+      ]
+    },
+    "SegmentStatus": {
+      "additionalProperties": false,
+      "description": "一段的进度、失败与等待条件。",
+      "properties": {
+        "done": {
+          "description": "当前代已完成的。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eta_secs": {
+          "description": "预计剩余秒数（待办 / 速率；模型段可用测速估算）；估不出时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failed": {
+          "description": "当前失败的项数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed_by_reason": {
+          "description": "按原因代码分别计数的失败；原因代码是本段稳定的蛇形小写文本。",
+          "items": {
+            "$ref": "#/$defs/ReasonCount"
+          },
+          "type": "array"
+        },
+        "pending": {
+          "description": "待办（不含进行中、失败与等待）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rate_per_min": {
+          "description": "近期速率（每分钟完成的项数），按本进程最近 5 分钟的完成数估算；没有样本时省略，不猜。",
+          "format": "double",
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "running": {
+          "description": "进行中的。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "segment": {
+          "$ref": "#/$defs/PipelineSegment",
+          "description": "段。"
+        },
+        "state": {
+          "$ref": "#/$defs/SegmentState",
+          "description": "当前状态。"
+        },
+        "summary_pending": {
+          "description": "只在抽取段：旧项目的资料导航摘要还没补齐（分面计数标“统计中”）。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "total": {
+          "description": "本段当前范围内的目标数（已完成、进行中、待办、失败、等待之和）；推进过程中随上游产出只增不减。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unit": {
+          "$ref": "#/$defs/SegmentUnit",
+          "description": "计数单位。"
+        },
+        "waiting": {
+          "description": "按条件分别计数的等待项。",
+          "items": {
+            "$ref": "#/$defs/WaitCount"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "segment",
+        "unit",
+        "state",
+        "total",
+        "done",
+        "running",
+        "pending",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "SegmentUnit": {
+      "description": "一段的计数单位。",
+      "oneOf": [
+        {
+          "const": "document",
+          "description": "资料（解析、抽取、图谱）。",
+          "type": "string"
+        },
+        {
+          "const": "index_target",
+          "description": "索引目标（一份资料的一个通道：元数据、笔记原文或正文）。",
+          "type": "string"
+        },
+        {
+          "const": "llm_job",
+          "description": "模型任务。",
+          "type": "string"
+        }
+      ]
+    },
+    "WaitCondition": {
+      "description": "等待条件：不算失败，等人或等环境（第 18.3 节）。",
+      "oneOf": [
+        {
+          "const": "awaiting_password",
+          "description": "加密文件等口令（解析的 `blocked`）。",
+          "type": "string"
+        },
+        {
+          "const": "held",
+          "description": "暂缓的长树（解析的 `held`）。",
+          "type": "string"
+        },
+        {
+          "const": "sandbox_unavailable",
+          "description": "沙箱不可用。",
+          "type": "string"
+        },
+        {
+          "const": "llm_disabled",
+          "description": "自动模型分析未开启（配置 `pipeline.llm_auto`）。",
+          "type": "string"
+        },
+        {
+          "const": "llm_unavailable",
+          "description": "没有可用的缺省模型配置，或其类别为 `online`（LLM-002）。",
+          "type": "string"
+        },
+        {
+          "const": "llm_untested",
+          "description": "缺省模型配置还没有通过 `llm test`。",
+          "type": "string"
+        },
+        {
+          "const": "backfill_required",
+          "description": "升级后图谱需要回填（ADR-0045 D155）：由用户启动 `extract run --all`。",
+          "type": "string"
+        },
+        {
+          "const": "rules_changed",
+          "description": "规则已变，待重抽：由用户启动 `extract run --stale`。",
+          "type": "string"
+        }
+      ]
+    },
+    "WaitCount": {
+      "additionalProperties": false,
+      "description": "一种等待条件的项数。",
+      "properties": {
+        "condition": {
+          "$ref": "#/$defs/WaitCondition",
+          "description": "等待条件。"
+        },
+        "count": {
+          "description": "项数；`backfill_required`、`rules_changed` 这类项目级条件可为 0（只表示条件成立）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "condition",
+        "count"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.pipeline-status:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`pipeline status` 的输出。",
+  "properties": {
+    "caught_up": {
+      "description": "各段都没有可做的待办（等待条件与失败不算待办）。",
+      "type": "boolean"
+    },
+    "segments": {
+      "description": "各段的状态，按推进顺序。",
+      "items": {
+        "$ref": "#/$defs/SegmentStatus"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "caught_up",
+    "segments"
+  ],
+  "title": "PipelineStatus",
+  "type": "object"
+}
