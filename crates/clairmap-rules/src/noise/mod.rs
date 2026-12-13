@@ -45,10 +45,10 @@ use crate::dict::ExclusionEntry;
 
 pub(crate) use code_reference::CODE_REFERENCE;
 pub(crate) use exclusion::EXCLUSION_TABLE;
-pub(crate) use filename_like_domain::FILENAME_LIKE_DOMAIN;
+pub(crate) use filename_like_domain::{FILENAME_LIKE_DOMAIN, is_filename_like_domain};
 pub(crate) use fs_path_like_web_path::FS_PATH_LIKE_WEB_PATH;
 pub(crate) use hash_like_commit::HASH_LIKE_COMMIT;
-pub(crate) use hash_like_identifier::HASH_LIKE_IDENTIFIER;
+pub(crate) use hash_like_identifier::{HASH_LIKE_IDENTIFIER, is_signing_fingerprint_label};
 pub(crate) use java_package::JAVA_PACKAGE;
 pub(crate) use lockfile_hash::LOCKFILE_HASH;
 pub(crate) use openapi_example::OPENAPI_EXAMPLE;

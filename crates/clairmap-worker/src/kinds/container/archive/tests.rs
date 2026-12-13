@@ -1034,10 +1034,30 @@ fn ing_009_zip_multipart_is_flagged() {
 
     // 只有本地头的一卷（`.z01`）：没有 EOCD，照样能列出名字
     let fragment = zip_fragment(&ZipEntry::stored(b"part.txt", b"x"));
-    let run = run_default(&fragment, ArchiveFormat::Zip);
+    let task = task_for(&fragment, Some("z01"), &[], 100, 64 << 20);
+    let run = run_with(&fragment, ArchiveFormat::Zip, &task);
     assert_eq!(run.status, DoneStatus::Ok);
     assert!(run.has(QualityFlag::MultiVolume));
     assert_eq!(run.member_names(), ["part.txt"]);
+
+    // 卷首签名可在没有扩展名提示时认出分卷；签名之后的本地头仍可列出。
+    let signed = [b"PK\x07\x08".as_slice(), &fragment].concat();
+    let run = run_default(&signed, ArchiveFormat::Zip);
+    assert_eq!(run.status, DoneStatus::Ok);
+    assert!(run.has(QualityFlag::MultiVolume));
+    assert_eq!(run.member_names(), ["part.txt"]);
+}
+
+#[test]
+fn ing_009_zip_missing_eocd_without_split_marker_is_truncated() {
+    let zip = build_zip(&[ZipEntry::stored(b"report.txt", &[0; 128])], b"", false);
+    let fragment = &zip[..64];
+    let task = task_for(fragment, Some("zip"), &[], 100, 64 << 20);
+    let run = run_with(fragment, ArchiveFormat::Zip, &task);
+    assert!(!run.has(QualityFlag::MultiVolume));
+    assert!(run.has(QualityFlag::Truncated));
+    assert_eq!(run.member_names(), ["report.txt"]);
+    assert!(run.children.is_empty());
 }
 
 // REQ: SBX-005（截断与损坏的 ZIP 不 panic）

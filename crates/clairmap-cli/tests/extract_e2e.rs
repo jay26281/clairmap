@@ -354,7 +354,19 @@ fn prs_014_signed_apk_extracts_the_manifest_certificate_and_embedded_domain() {
             "APK 中缺少标注类型 {}",
             planted["type"]
         );
+        if planted["type"] == "certificate" {
+            assert!(
+                !items(&listed).iter().any(|row| {
+                    row["type"] == "password_hash" && row["raw"] == planted["value"]
+                })
+            );
+        }
     }
+    assert!(
+        !items(&listed)
+            .iter()
+            .any(|row| { row["type"] == "domain" && row["raw"] == "classes.dex" })
+    );
 
     let apk = std::fs::read(path).unwrap();
     let broken = write_file(&sandbox.src(), "truncated.apk", &apk[..64]);
@@ -370,8 +382,9 @@ fn prs_014_signed_apk_extracts_the_manifest_certificate_and_embedded_domain() {
     assert!(
         detail["parse"]["quality"]
             .as_array()
-            .is_some_and(|flags| !flags.is_empty()),
-        "截断的应用包应带质量标记"
+            .is_some_and(|flags| flags.iter().any(|flag| flag == "truncated")
+                && flags.iter().all(|flag| flag != "multi_volume")),
+        "截断的应用包应标为截断"
     );
     let listed = sandbox.json_data(&["mention", "list", "--doc", doc]);
     assert!(items(&listed).is_empty());

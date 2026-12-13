@@ -147,11 +147,7 @@ where
 {
     let mut source = open()?;
     let head = source.prefix(encoding::SNIFF_BYTES).map_err(broken)?;
-    let decision = dispatch::choose(
-        &head[..head.len().min(magic::SNIFF_LEN)],
-        head,
-        task.format_hint.as_deref(),
-    );
+    let decision = dispatch::choose(head, task.format_hint.as_deref(), task.input_len);
     let dispatch::Decision::Parse {
         parser,
         detected,
@@ -571,7 +567,7 @@ mod tests {
         );
         assert_eq!(magic::sniff(b"%PDF-1.7"), Some(MagicFamily::Pdf));
         assert!(matches!(
-            dispatch::choose(b"%PDF-1.7", b"%PDF-1.7", Some("pdf")),
+            dispatch::choose(b"%PDF-1.7", Some("pdf"), b"%PDF-1.7".len() as u64),
             dispatch::Decision::Redirect(MagicFamily::Pdf)
         ));
     }
@@ -597,6 +593,25 @@ mod tests {
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[1].text, "第二段\n");
         assert_eq!(done.stats.omitted_bytes, 0);
+    }
+
+    #[test]
+    fn prs_003_pkcs8_with_long_bmp_friendly_name_is_binary() {
+        // OpenSSL 生成的 Ed25519 测试密钥，含 PKCS#9 friendlyName（BMPString）。
+        let input = include_bytes!("keys/fixtures/long-friendly-name.p8");
+        assert!(keys::looks_like_pkcs8(&input[..64], input.len() as u64));
+        assert!(!keys::looks_like_pkcs8(&input[..64], 64));
+        let task = task_for(input, Some("p8"));
+        let (head, done, blocks) = run_fake(input, &task, 0);
+        let head = head.expect("ir-head");
+        assert_eq!(head.parser.id, "clairmap.keys");
+        assert_eq!(head.format.encoding, None);
+        assert_eq!(done.status, DoneStatus::Ok);
+        assert!(done.quality.is_empty());
+        assert!(blocks.iter().any(|block| {
+            matches!(&block.kind, clairmap_contracts::ir::BlockKind::Metadata { name } if name == "private_key.type")
+                && block.text == "ed25519"
+        }));
     }
 
     // REQ: ING-010

@@ -37,6 +37,8 @@ mod der;
 mod jks;
 mod ssh;
 
+pub(super) use der::looks_like_pkcs8;
+
 /// 一次读入内存的输入上限：超出部分不读，由调用方计为略去并标 `truncated`。
 pub(crate) const MAX_INPUT_BYTES: usize = 64 << 20;
 
@@ -1615,7 +1617,7 @@ pub(crate) mod tests {
             ),
         ];
         for (input, hint, parser, detected) in cases {
-            let decision = choose(input, input, hint);
+            let decision = choose(input, hint, input.len() as u64);
             match decision {
                 Decision::Parse {
                     parser: actual,
@@ -1631,7 +1633,7 @@ pub(crate) mod tests {
         // `.conf` 里不是 WireGuard 的仍走 clairmap.config
         let plain = b"[main]\nkey = value\n";
         assert!(matches!(
-            choose(plain, plain, Some("conf")),
+            choose(plain, Some("conf"), plain.len() as u64),
             Decision::Parse {
                 parser: TextParser::Config,
                 detected,
@@ -1639,11 +1641,10 @@ pub(crate) mod tests {
             } if detected == "ini"
         ));
         // 编码随分派给出（文本类有，二进制类没有）
-        if let Decision::Parse { encoding, .. } = choose(
-            b"[Interface]\nPrivateKey = x\n",
-            b"[Interface]\nPrivateKey = x\n",
-            Some("conf"),
-        ) {
+        let wireguard = b"[Interface]\nPrivateKey = x\n";
+        if let Decision::Parse { encoding, .. } =
+            choose(wireguard, Some("conf"), wireguard.len() as u64)
+        {
             assert_eq!(encoding, Some(TextEncoding::Utf8));
         }
         assert_eq!(

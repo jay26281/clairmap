@@ -31,55 +31,47 @@ impl NoiseFilter for FilenameLikeDomain {
     }
 
     fn judge(&self, ctx: &NoiseContext<'_>) -> NoiseVerdict {
-        if ctx.entity_type == EntityType::Email {
-            return if email_lookalike(ctx) {
-                suppress(NAME)
-            } else {
-                NoiseVerdict::Keep
-            };
-        }
-        if ctx.entity_type != EntityType::Domain {
-            return NoiseVerdict::Keep;
-        }
-        let Some(last) = ascii_last_label(ctx.value) else {
-            // `*.yml`：通配符加扩展名，是文件的通配符
-            return match ctx.value.strip_prefix("*.") {
-                Some(name) if ascii_labels(name, 1, 1).is_some() => {
-                    let last = name.to_ascii_lowercase();
-                    if EXTENSIONS.binary_search(&last.as_str()).is_ok() {
-                        suppress(NAME)
-                    } else {
-                        NoiseVerdict::Keep
-                    }
-                }
-                _ => NoiseVerdict::Keep,
-            };
+        let file = match ctx.entity_type {
+            EntityType::Email => email_lookalike(ctx),
+            EntityType::Domain => is_filename_like_domain(ctx.value, ctx.line),
+            _ => false,
         };
-        let extension = EXTENSIONS.binary_search(&last.as_str()).is_ok();
-        let path_only = !extension && PATH_ONLY_EXTENSIONS.contains(&last.as_str());
-        if !extension && !path_only {
-            return NoiseVerdict::Keep;
-        }
-        if ctx.value.starts_with("www.") || ctx.value.starts_with("WWW.") {
-            return NoiseVerdict::Keep;
-        }
-        // `getty@tty1.service`：`@` 后面、末段是单元后缀的域名部分是模板单元名，不是邮箱的主机。
-        let unit_suffix = UNIT_SUFFIXES.contains(&last.as_str());
-        if any_occurrence(ctx.line, ctx.value, |at| {
-            (is_url_context(at.before) && !(at.before.ends_with('@') && unit_suffix))
-                || at.before.ends_with("www.")
-        }) {
-            return NoiseVerdict::Keep;
-        }
-        if extension {
-            return suppress(NAME);
-        }
-        if any_occurrence(ctx.line, ctx.value, |at| is_path_component(at.before)) {
+        if file {
             suppress(NAME)
         } else {
             NoiseVerdict::Keep
         }
     }
+}
+
+/// 文件名候选不能提供站点作用域；查作用域时只做形态判断，不计降噪次数。
+pub(crate) fn is_filename_like_domain(value: &str, line: &str) -> bool {
+    let Some(last) = ascii_last_label(value) else {
+        // `*.yml`：通配符加扩展名，是文件的通配符
+        return value.strip_prefix("*.").is_some_and(|name| {
+            ascii_labels(name, 1, 1).is_some()
+                && EXTENSIONS
+                    .binary_search(&name.to_ascii_lowercase().as_str())
+                    .is_ok()
+        });
+    };
+    let extension = EXTENSIONS.binary_search(&last.as_str()).is_ok();
+    let path_only = !extension && PATH_ONLY_EXTENSIONS.contains(&last.as_str());
+    if !extension && !path_only {
+        return false;
+    }
+    if value.starts_with("www.") || value.starts_with("WWW.") {
+        return false;
+    }
+    // `getty@tty1.service`：`@` 后面、末段是单元后缀的域名部分是模板单元名，不是邮箱的主机。
+    let unit_suffix = UNIT_SUFFIXES.contains(&last.as_str());
+    if any_occurrence(line, value, |at| {
+        (is_url_context(at.before) && !(at.before.ends_with('@') && unit_suffix))
+            || at.before.ends_with("www.")
+    }) {
+        return false;
+    }
+    extension || any_occurrence(line, value, |at| is_path_component(at.before))
 }
 
 /// 版本管理工具的 scp 写法里的用户名：`git@host:path`、`ssh@host:path`。

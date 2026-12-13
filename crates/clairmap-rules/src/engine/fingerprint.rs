@@ -233,7 +233,7 @@ pattern = "192[.]0[.]2[.]1"
         assert!(report.errors.is_empty(), "金标准规则必须加载");
         assert_eq!(
             hex(&ruleset.fingerprint()),
-            "5ee619bc0560c1de30babe08d94dc1e90dfcdfce11e3eb2feb94ad12ffa660b3"
+            "df23cf4a3c04c9166948602be3386a5167af9f160caaca173c56923d3c03c7da"
         );
 
         let mut old_empty = pack.clone();

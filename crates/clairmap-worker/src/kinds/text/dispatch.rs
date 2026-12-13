@@ -74,14 +74,14 @@ pub(crate) enum Decision {
     },
 }
 
-/// 分派。`prefix` 是输入开头至多 `SNIFF_LEN` 个字节（魔数判定）；`head` 是开头至多 `SNIFF_BYTES` 个字节（编码判定）；
+/// 分派。`head` 是输入开头至多 `SNIFF_BYTES` 个字节，`input_len` 是完整输入的字节数。
 /// `hint` 是声明的扩展名（小写、不含点；笔记为 `md`）。
-pub(crate) fn choose(prefix: &[u8], head: &[u8], hint: Option<&str>) -> Decision {
+pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decision {
     let hint = hint.map(str::to_ascii_lowercase);
     let hint = hint.as_deref();
 
     // 1–2：有魔数
-    if let Some(family) = magic::sniff(prefix) {
+    if let Some(family) = magic::sniff(&head[..head.len().min(magic::SNIFF_LEN)]) {
         if magic::has_parser_later(family) {
             return Decision::Redirect(family);
         }
@@ -103,9 +103,18 @@ pub(crate) fn choose(prefix: &[u8], head: &[u8], hint: Option<&str>) -> Decision
     }
 
     // 3：没有魔数——文本还是二进制
-    let Some(encoding) = super::encoding::detect(head) else {
+    let binary_parser = hint.and_then(binary_named_parser);
+    // 密钥文件的 BMPString 属性会集中出现偶数或奇数位的 NUL。先核对 PKCS#8 结构，再猜文本编码。
+    let encoding = if matches!(binary_parser, Some((TextParser::Keys, _)))
+        && keys::looks_like_pkcs8(head, input_len)
+    {
+        None
+    } else {
+        super::encoding::detect(head)
+    };
+    let Some(encoding) = encoding else {
         // 切片 5：声明成二进制密钥 / 事件日志扩展名而内容认不出时，仍交给对应的解析器（它们自己再判结构）。
-        if let Some((parser, detected)) = hint.and_then(binary_named_parser) {
+        if let Some((parser, detected)) = binary_parser {
             return Decision::Parse {
                 parser,
                 detected: detected.to_string(),
@@ -469,12 +478,15 @@ pub(crate) fn family_name(family: MagicFamily) -> &'static str {
 mod tests {
     use super::*;
 
+    fn choose(head: &[u8], hint: Option<&str>) -> Decision {
+        super::choose(head, hint, head.len() as u64)
+    }
+
     fn parse_of(
-        prefix: &[u8],
         head: &[u8],
         hint: Option<&str>,
     ) -> (TextParser, String, Option<TextEncoding>, bool) {
-        match choose(prefix, head, hint) {
+        match choose(head, hint) {
             Decision::Parse {
                 parser,
                 detected,
@@ -491,15 +503,15 @@ mod tests {
     fn prs_002_dispatch_by_magic_extension_and_content() {
         // 魔数：以后有专门解析器的族 → redirect
         assert_eq!(
-            choose(b"%PDF-1.7\n", b"%PDF-1.7\n", Some("pdf")),
+            choose(b"%PDF-1.7\n", Some("pdf")),
             Decision::Redirect(MagicFamily::Pdf)
         );
         assert_eq!(
-            choose(b"PK\x03\x04", b"PK\x03\x04", Some("docx")),
+            choose(b"PK\x03\x04", Some("docx")),
             Decision::Redirect(MagicFamily::Zip)
         );
         // 魔数：没有专门解析器的族 → 字符串兜底，detected 是族名；声明成文本（.txt）而实为二进制族 → 扩展名不符
-        let sqlite = choose(b"SQLite format 3\x00", b"SQLite format 3\x00", Some("txt"));
+        let sqlite = choose(b"SQLite format 3\x00", Some("txt"));
         assert_eq!(
             sqlite,
             Decision::Parse {
@@ -514,7 +526,7 @@ mod tests {
         // 二进制认不出 → unknown
         let binary = [0xFF; 64];
         assert!(matches!(
-            choose(&binary, &binary, None),
+            choose(&binary, None),
             Decision::Parse {
                 parser: TextParser::Strings,
                 detected: _,
@@ -524,11 +536,11 @@ mod tests {
             }
         ));
         // 文本：按扩展名
-        let (parser, detected, encoding, _) = parse_of(b"hello\n", b"hello\n", Some("txt"));
+        let (parser, detected, encoding, _) = parse_of(b"hello\n", Some("txt"));
         assert_eq!((parser, detected.as_str()), (TextParser::Text, "text"));
         assert_eq!(encoding, Some(TextEncoding::Utf8));
         assert!(matches!(
-            choose(b"a,b\n1,2\n", b"a,b\n1,2\n", Some("csv")),
+            choose(b"a,b\n1,2\n", Some("csv")),
             Decision::Parse {
                 parser: TextParser::Table,
                 table: Some(TableFormat::Csv),
@@ -536,7 +548,7 @@ mod tests {
             }
         ));
         assert!(matches!(
-            choose(b"{}", b"{}", Some("json")),
+            choose(b"{}", Some("json")),
             Decision::Parse {
                 parser: TextParser::Config,
                 format: Some(ConfigFormat::Json),
@@ -553,23 +565,22 @@ mod tests {
     #[test]
     fn prs_002_extension_mismatch_between_text_and_binary_families() {
         // `.pdf` 实为文本：不符；`.txt` 实为文本：不算；没有扩展名：不算
-        let (_, _, _, mismatch) = parse_of(b"just text\n", b"just text\n", Some("pdf"));
+        let (_, _, _, mismatch) = parse_of(b"just text\n", Some("pdf"));
         assert!(mismatch);
-        let (_, _, _, mismatch) = parse_of(b"just text\n", b"just text\n", Some("txt"));
+        let (_, _, _, mismatch) = parse_of(b"just text\n", Some("txt"));
         assert!(!mismatch);
-        let (_, _, _, mismatch) = parse_of(b"just text\n", b"just text\n", None);
+        let (_, _, _, mismatch) = parse_of(b"just text\n", None);
         assert!(!mismatch);
         // `.exe` 实为文本：不符；`.conf` 里是 JSON：按 JSON 解析，不标记
-        let (parser, _, _, mismatch) = parse_of(b"just text\n", b"just text\n", Some("exe"));
+        let (parser, _, _, mismatch) = parse_of(b"just text\n", Some("exe"));
         assert!(mismatch && parser == TextParser::Text);
-        let (parser, detected, _, mismatch) =
-            parse_of(b"{\"a\": 1}\n", b"{\"a\": 1}\n", Some("conf"));
+        let (parser, detected, _, mismatch) = parse_of(b"{\"a\": 1}\n", Some("conf"));
         assert_eq!(
             (parser, detected.as_str(), mismatch),
             (TextParser::Config, "json", false)
         );
         // 文本类之间不算不符：`.conf` 实为 yaml / csv 实为文本等
-        let (_, _, _, mismatch) = parse_of(b"a: 1\n", b"a: 1\n", Some("conf"));
+        let (_, _, _, mismatch) = parse_of(b"a: 1\n", Some("conf"));
         assert!(!mismatch);
     }
 
@@ -593,7 +604,7 @@ mod tests {
         ];
         for (head, format) in cases {
             for hint in [None, Some("conf"), Some("cfg"), Some("cnf")] {
-                let (parser, detected, _, mismatch) = parse_of(head, head, hint);
+                let (parser, detected, _, mismatch) = parse_of(head, hint);
                 assert_eq!(
                     (parser, detected.as_str()),
                     (TextParser::Config, format.as_str()),
@@ -609,7 +620,7 @@ mod tests {
             b"",
             b"a < b and c > d\n",
         ] {
-            let (parser, detected, _, _) = parse_of(head, head, None);
+            let (parser, detected, _, _) = parse_of(head, None);
             assert_eq!(
                 (parser, detected.as_str()),
                 (TextParser::Text, "text"),
@@ -617,7 +628,7 @@ mod tests {
                 String::from_utf8_lossy(head)
             );
         }
-        let (parser, detected, _, _) = parse_of(b"{\"a\": 1}\n", b"{\"a\": 1}\n", Some("txt"));
+        let (parser, detected, _, _) = parse_of(b"{\"a\": 1}\n", Some("txt"));
         assert_eq!(
             (parser, detected.as_str()),
             (TextParser::Text, "text"),
@@ -625,7 +636,7 @@ mod tests {
         );
         // 非 UTF-8 的开头也能看：GBK 的 ini
         let gbk_ini = b"[db]\r\npass = \xC3\xDC\xC2\xEB\r\n";
-        let (parser, detected, encoding, _) = parse_of(gbk_ini, gbk_ini, Some("conf"));
+        let (parser, detected, encoding, _) = parse_of(gbk_ini, Some("conf"));
         assert_eq!((parser, detected.as_str()), (TextParser::Config, "ini"));
         assert_eq!(encoding, Some(TextEncoding::Gb18030));
     }
@@ -638,13 +649,13 @@ mod tests {
         let mut html = String::from("<a>");
         html.push_str(&"中".repeat(400));
         assert!(!html.is_char_boundary(1024), "前提：1024 落在字符中间");
-        let (parser, detected, _, _) = parse_of(html.as_bytes(), html.as_bytes(), None);
+        let (parser, detected, _, _) = parse_of(html.as_bytes(), None);
         assert_eq!((parser, detected.as_str()), (TextParser::Config, "xml"));
         // plist 同样：`<plist >` 8 字节 + 400 个“中”，1024 落在字符中间
         let mut plist = String::from("<plist >");
         plist.push_str(&"中".repeat(400));
         assert!(!plist.is_char_boundary(1024), "前提：1024 落在字符中间");
-        let (parser, detected, _, _) = parse_of(plist.as_bytes(), plist.as_bytes(), Some("conf"));
+        let (parser, detected, _, _) = parse_of(plist.as_bytes(), Some("conf"));
         assert_eq!((parser, detected.as_str()), (TextParser::Config, "plist"));
     }
 
@@ -652,22 +663,20 @@ mod tests {
     #[test]
     fn prs_002_log_lines_without_extension_are_detected_as_log() {
         let log = b"2026-12-02 10:00:00 INFO started\n2026-12-02 10:00:01 WARN x\n2026-12-02 10:00:02 ERROR y\n";
-        let (parser, detected, _, _) = parse_of(log, log, None);
+        let (parser, detected, _, _) = parse_of(log, None);
         assert_eq!((parser, detected.as_str()), (TextParser::Text, "log"));
-        let (parser, detected, _, _) =
-            parse_of(b"first\nsecond\n", b"first\nsecond\n", Some("log"));
+        let (parser, detected, _, _) = parse_of(b"first\nsecond\n", Some("log"));
         assert_eq!(
             (parser, detected.as_str()),
             (TextParser::Text, "log"),
             "`log` 扩展名不看内容"
         );
-        let (parser, detected, _, _) =
-            parse_of(b"first\nsecond\n", b"first\nsecond\n", Some("txt"));
+        let (parser, detected, _, _) = parse_of(b"first\nsecond\n", Some("txt"));
         assert_eq!((parser, detected.as_str()), (TextParser::Text, "text"));
-        let (parser, detected, _, _) = parse_of(b"fn main() {}\n", b"fn main() {}\n", Some("rs"));
+        let (parser, detected, _, _) = parse_of(b"fn main() {}\n", Some("rs"));
         assert_eq!((parser, detected.as_str()), (TextParser::Text, "rust"));
         let md = "# 标题\n".as_bytes();
-        let (parser, detected, _, _) = parse_of(md, md, Some("md"));
+        let (parser, detected, _, _) = parse_of(md, Some("md"));
         assert_eq!((parser, detected.as_str()), (TextParser::Text, "md"));
     }
 
@@ -730,8 +739,7 @@ mod tests {
             ("har", "{\"log\":{\"version\":\"1.2\",\"entries\":[]}}"),
             ("tfstate", "{\"version\":4,\"resources\":[]}"),
         ] {
-            let (parser, detected, encoding, _) =
-                parse_of(input.as_bytes(), input.as_bytes(), Some(hint));
+            let (parser, detected, encoding, _) = parse_of(input.as_bytes(), Some(hint));
             assert_eq!(
                 (parser, detected.as_str()),
                 (TextParser::Config, "json"),
@@ -741,17 +749,14 @@ mod tests {
         }
         // Postman 与 OpenAPI 走已有扩展名
         let postman = "{\"info\":{\"name\":\"x\"},\"item\":[]}";
-        let (parser, detected, _, _) =
-            parse_of(postman.as_bytes(), postman.as_bytes(), Some("json"));
+        let (parser, detected, _, _) = parse_of(postman.as_bytes(), Some("json"));
         assert_eq!((parser, detected.as_str()), (TextParser::Config, "json"));
         let openapi = "openapi: 3.0.0\npaths: {}\n";
-        let (parser, detected, _, _) =
-            parse_of(openapi.as_bytes(), openapi.as_bytes(), Some("yaml"));
+        let (parser, detected, _, _) = parse_of(openapi.as_bytes(), Some("yaml"));
         assert_eq!((parser, detected.as_str()), (TextParser::Config, "yaml"));
         // Terraform 的 .tf / .tfvars 是 HCL 文本：走 clairmap.text，不按配置解析
         for hint in ["tf", "tfvars"] {
-            let (parser, _, encoding, _) =
-                parse_of(b"variable \"x\" {}\n", b"variable \"x\" {}\n", Some(hint));
+            let (parser, _, encoding, _) = parse_of(b"variable \"x\" {}\n", Some(hint));
             assert_eq!(parser, TextParser::Text, "{hint}");
             assert_eq!(encoding, Some(TextEncoding::Utf8), "{hint}");
         }

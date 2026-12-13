@@ -8,7 +8,7 @@
 //! - **成员名的编码**（D64）：库只做 UTF-8 / CP437 两档。这里按 D64 的顺序判定：UTF-8 标志位 → 校验过 CRC 的
 //!   Unicode Path 扩展字段 → 严格 UTF-8 → 严格 GB18030 → CP437（[`name::decode_zip`]）。
 //! - **分卷**（D65 第 5 点）：库直接拒绝多卷。这里先用 EOCD 的磁盘字段认出分卷；有中央目录的本卷照常列出成员、
-//!   不回传子文件；只有本地头的一卷（`.z01`）走 [`spanned_fragment`] 按本地头列出名字。
+//!   不回传子文件；没有 EOCD 时，以跨卷签名或 `.z01` 等扩展名判分卷，否则标截断，两者都尽力列出本地头中的名字。
 //! - **炸弹特征**（D62 第 2 点）：单成员声明长度超过 64 MiB 且超过压缩后字节的 1,000 倍；条目区间重叠（库不做）。
 //!   两种都让整份容器失败，报告里标 `archive_limit`。
 //! - **调用前的分配上限**：库按 EOCD 声明的条目数一次性 `with_capacity`，伪造的中央目录可以逼它分配与文件大小
@@ -88,7 +88,7 @@ where
     let quota = source.quota_handle();
     let Some(eocd) = find_eocd(source)? else {
         // 没有 EOCD：分卷的一卷（`.z01`）或被截断的文件。按本地头能列多少列多少。
-        return spanned_fragment(source, emit);
+        return list_fragment(source, emit, context.task.format_hint.as_deref());
     };
     let multipart = eocd.multipart();
 
@@ -833,21 +833,33 @@ fn zip64_sizes(
     (uncompressed, compressed, offset)
 }
 
-/// 分卷的一卷（没有 EOCD）：按本地文件头能列出多少列多少。数据可能不在本卷，所以只列清单。
-fn spanned_fragment<S, Sink, Children>(
+/// 没有 EOCD 时按本地文件头列清单。跨卷签名只看卷首，成员后的同值签名也可用于数据描述符。
+fn list_fragment<S, Sink, Children>(
     source: &mut SeekableInput<S>,
     emit: &mut Emit<'_, '_, Sink, Children>,
+    hint: Option<&str>,
 ) -> Result<Parsed, ReadError>
 where
     S: BlockSource,
     Sink: crate::frame::IrSink,
     Children: super::super::emit::ChildSink,
 {
-    source
-        .seek(SeekFrom::Start(0))
-        .map_err(|_| read_error(source))?;
-    let mut offset = 0_u64;
     let len = source.len();
+    let mut signature = [0; 4];
+    if len >= signature.len() as u64 {
+        source
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| read_error(source))?;
+        source
+            .read_exact(&mut signature)
+            .map_err(|_| read_error(source))?;
+    }
+    let signed = u32::from_le_bytes(signature) == SPANNED_SIG;
+    let volume_extension = matches!(
+        hint.map(str::as_bytes),
+        Some([b'z', b'0', b'1'..=b'9'] | [b'z', b'1'..=b'9', b'0'..=b'9'])
+    );
+    let mut offset = if signed { signature.len() as u64 } else { 0 };
     let mut listed = 0_u32;
     while offset + 30 <= len && listed < MAX_ENTRIES as u32 {
         source
@@ -858,9 +870,6 @@ where
             break;
         }
         let sig = u32_at(&fixed, 0).unwrap_or(0);
-        if sig == SPANNED_SIG {
-            break;
-        }
         if sig != LOCAL_SIG {
             break;
         }
@@ -901,7 +910,16 @@ where
         }
         offset = offset.saturating_add(header).saturating_add(compressed);
     }
-    Ok(multipart_parsed())
+    if signed || volume_extension {
+        Ok(multipart_parsed())
+    } else {
+        Ok(parsed(
+            DoneStatus::Ok,
+            vec![QualityFlag::Truncated],
+            ArchiveReport::default(),
+            DoneStats::default(),
+        ))
+    }
 }
 
 // ---------------------------------------------------------------------------

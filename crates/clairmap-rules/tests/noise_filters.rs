@@ -12,7 +12,9 @@ use clairmap_contracts::dictionary::PlatformRegistry;
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::ontology::EntityType;
 use clairmap_rules::builtin;
-use clairmap_rules::engine::{CandidateMention, Extraction, Ruleset, RulesetInput, compile};
+use clairmap_rules::engine::{
+    Budget, CandidateMention, DocInput, Extraction, Ruleset, RulesetInput, compile,
+};
 use clairmap_rules::noise::{NoiseContext, NoiseVerdict, filters};
 use clairmap_rules::pack::{LoadLimits, PackOrigin, parse_pack};
 
@@ -319,6 +321,107 @@ fn ext_008_filename_like_domain_keeps_true_value() {
         mentions_of(&extraction, EntityType::Domain, "node.sh").len(),
         1,
         "网址里的主机不压"
+    );
+}
+
+#[test]
+fn ext_008_compiled_artifact_names_are_not_domains() {
+    let extraction = lines(
+        builtin_ruleset(),
+        &[
+            "classes.dex",
+            "resources.arsc",
+            "libexample.so",
+            "AndroidManifest.xml",
+            "下载 https://example.so/releases",
+        ],
+    );
+    for name in [
+        "classes.dex",
+        "resources.arsc",
+        "libexample.so",
+        "AndroidManifest.xml",
+    ] {
+        assert!(mentions_of(&extraction, EntityType::Domain, name).is_empty());
+    }
+    assert_eq!(
+        mentions_of(&extraction, EntityType::Domain, "example.so").len(),
+        1
+    );
+}
+
+#[test]
+fn ers_010_web_path_site_is_independent_of_its_filename() {
+    let ruleset = builtin_ruleset();
+    for path in ["/admin/login.php", "/druid/index.html", "/wp-login.php"] {
+        for document_id in ["doc_a", "doc_b"] {
+            let mut session = ruleset.begin(
+                DocInput {
+                    document_id: document_id.into(),
+                },
+                Budget {
+                    deadline: None,
+                    max_mentions: 100,
+                },
+            );
+            let text = format!("config.json {path}");
+            session
+                .feed(&InputBlock::paragraph("blk_path", &text).block_input(0))
+                .expect("喂块");
+            let unknown = session.finish().expect("结束");
+            assert_eq!(
+                mentions_of(&unknown, EntityType::WebPath, path)
+                    .first()
+                    .and_then(|mention| mention.normalized.as_deref()),
+                Some(format!("?doc:{document_id}#{path}").as_str())
+            );
+        }
+        for site in ["one.example.test", "two.example.test:8443"] {
+            for separator in [" ", ""] {
+                let known = lines(ruleset, &[&format!("https://{site}{separator}{path}")]);
+                assert_eq!(
+                    mentions_of(&known, EntityType::WebPath, path)
+                        .first()
+                        .and_then(|mention| mention.normalized.as_deref()),
+                    Some(format!("{site}#{path}").as_str())
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ext_008_signer_fingerprint_is_not_a_password_hash() {
+    const FINGERPRINT: &str = "25f42ffd7e01ddfba1d4e704bf4c7d48e26d28f256fddf3b94ebce66e5dd3af4";
+    const PASSWORD_HASH: &str = "234dd9f3d90742cf95e63c760f623431839c62b1e7e2323c96742b9e8975ec38";
+    let extraction = run(
+        builtin_ruleset(),
+        &[
+            InputBlock::paragraph("blk_apk", "APK signature"),
+            InputBlock::metadata(
+                "blk_sig",
+                "android.signature.v2.signer.certificate.sha256_fingerprint",
+                FINGERPRINT,
+                0,
+            ),
+            InputBlock::paragraph(
+                "blk_report",
+                &format!("证书 SHA-256 指纹：{FINGERPRINT}；口令哈希 {PASSWORD_HASH}"),
+            ),
+            InputBlock::paragraph(
+                "blk_signature",
+                &format!("Signature SHA-256 fingerprint: {FINGERPRINT}"),
+            ),
+        ],
+    );
+    assert_eq!(
+        mentions_of(&extraction, EntityType::Certificate, FINGERPRINT).len(),
+        2
+    );
+    assert!(mentions_of(&extraction, EntityType::PasswordHash, FINGERPRINT).is_empty());
+    assert_eq!(
+        mentions_of(&extraction, EntityType::PasswordHash, PASSWORD_HASH).len(),
+        1
     );
 }
 

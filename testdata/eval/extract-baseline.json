@@ -3,9 +3,9 @@
   "overall": {
     "hits": 8370,
     "matched": 14037,
-    "mentions": 102122,
+    "mentions": 101993,
     "planted": 13775,
-    "precision": 13.745324220050527,
+    "precision": 13.762709205533714,
     "recall": 60.76225045372051
   },
   "types": [
@@ -174,9 +174,9 @@
     {
       "hits": 135,
       "matched": 137,
-      "mentions": 498,
+      "mentions": 369,
       "planted": 154,
-      "precision": 27.51004016064257,
+      "precision": 37.12737127371274,
       "recall": 87.66233766233766,
       "type": "password_hash"
     },
