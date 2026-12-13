@@ -4,6 +4,8 @@
   // 结果按文档分组，每条带上下文片段（命中处高亮）与定位，点开在阅读器里定位到那一块并查找检索词。
   // 遮挡模式下核心不给片段，照它的输出省略（ADR-0046：检索不做 --reveal、不做点击查看明文）。
   // 索引没建好或落后时给出状态与“补建索引”（search index-run）。跨项目开关只在核心的 search.text 有 all_projects 参数时出现（PRJ-010）。
+  import { indexPercent } from "../lib/pipeline";
+  import { currentStatus, pipelineSource } from "../lib/pipeline-state.svelte";
   import { untrack } from "svelte";
 
   import type { DocDetail, IndexRun, IndexStatus, SearchHit, SearchProject, SearchText } from "../lib/commands";
@@ -85,6 +87,9 @@
   const searchedAny = $derived((result?.projects ?? []).length === 0 || (result?.projects ?? []).some((project) => project.state !== "unbuilt" && project.state !== "incompatible"));
   const masked = $derived((result?.projects ?? []).some((project) => project.masked));
   const noIr = $derived((result?.projects ?? []).some((project) => project.no_effective_ir === true));
+  // 后台流水线（D176）：有数据来源时，索引由后台自动建完，这里只显示进度；“补建”“重建”“重试失败的”降为“更多”里的诊断入口。
+  const pipelineOn = pipelineSource() !== null;
+  const indexProgress = $derived(pipelineOn ? indexPercent(currentStatus()) : null);
   const indexAttention = $derived(index !== null && (index.state !== "ready" || index.pending > 0 || index.failed > 0));
 
   // 路由里带着检索词进来（命令框“在资料里检索”、从阅读器后退回来）：直接检索。
@@ -316,28 +321,52 @@
   </form>
   <div class="search-hint">{t("search.syntax")}</div>
 
-  {#if indexAttention && index}
-    <div class="banner-box search-index">
-      <div>
-        {#if index.state !== "ready" || index.pending > 0}{label("search.index.state", index.state)}{/if}{#if index.pending > 0}{t("search.index.pending", { count: index.pending })}{/if}{#if index.failed > 0}{t("search.index.failed", { count: index.failed })}{/if}
+  {#if pipelineOn}
+    {#if indexProgress !== null}
+      <div class="banner-box search-index">
+        <div>{t("search.index.progress", { percent: indexProgress })}</div>
+        <div class="muted small">{t("search.index.background")}</div>
       </div>
-      {#if available("search.index-run")}
+    {/if}
+    {#if indexAttention && index && available("search.index-run")}
+      {@const incompatible = index.state === "incompatible"}
+      {@const failedTargets = index.failed}
+      <!-- 诊断入口（D176）：平时不用，后台会自动建完 -->
+      <details class="search-index-more">
+        <summary>{t("search.index.more")}</summary>
         <div class="row">
-          {#if index.state === "incompatible"}
-            <button type="button" disabled={indexBusy} onclick={() => runIndex("rebuild")}>{t("search.index.rebuild")}</button>
-          {:else}
-            {#if index.state !== "ready" || index.pending > 0}
-              <button type="button" disabled={indexBusy} onclick={() => runIndex("continue")}>{t("search.index.run")}</button>
-            {/if}
-            {#if index.failed > 0}
-              <button type="button" disabled={indexBusy} onclick={() => runIndex("retry_failed")}>{t("search.index.retry")}</button>
-            {/if}
+          <button type="button" disabled={indexBusy} onclick={() => runIndex(incompatible ? "rebuild" : "continue")}>{t(incompatible ? "search.index.rebuild" : "search.index.run")}</button>
+          {#if failedTargets > 0}
+            <button type="button" disabled={indexBusy} onclick={() => runIndex("retry_failed")}>{t("search.index.retry")}</button>
           {/if}
           {#if indexBusy}<span class="muted">{t("search.index.running")}</span>{/if}
         </div>
-        {#if projectArchived()}<div class="muted">{t("search.index.archived")}</div>{/if}
-      {/if}
-    </div>
+      </details>
+    {/if}
+  {:else}
+    {#if indexAttention && index}
+      <div class="banner-box search-index">
+        <div>
+          {#if index.state !== "ready" || index.pending > 0}{label("search.index.state", index.state)}{/if}{#if index.pending > 0}{t("search.index.pending", { count: index.pending })}{/if}{#if index.failed > 0}{t("search.index.failed", { count: index.failed })}{/if}
+        </div>
+        {#if available("search.index-run")}
+          <div class="row">
+            {#if index.state === "incompatible"}
+              <button type="button" disabled={indexBusy} onclick={() => runIndex("rebuild")}>{t("search.index.rebuild")}</button>
+            {:else}
+              {#if index.state !== "ready" || index.pending > 0}
+                <button type="button" disabled={indexBusy} onclick={() => runIndex("continue")}>{t("search.index.run")}</button>
+              {/if}
+              {#if index.failed > 0}
+                <button type="button" disabled={indexBusy} onclick={() => runIndex("retry_failed")}>{t("search.index.retry")}</button>
+              {/if}
+            {/if}
+            {#if indexBusy}<span class="muted">{t("search.index.running")}</span>{/if}
+          </div>
+          {#if projectArchived()}<div class="muted">{t("search.index.archived")}</div>{/if}
+        {/if}
+      </div>
+    {/if}
   {/if}
   {#if indexNote}<div class="muted">{indexNote}</div>{/if}
   <ErrorBox error={indexError} />

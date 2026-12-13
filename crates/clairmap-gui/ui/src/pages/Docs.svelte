@@ -26,6 +26,7 @@
     projectArchived,
     pushNotice,
     refreshStats,
+    registerOnly,
     replaceRoute,
     setInspectorOpen,
     startExtract,
@@ -298,7 +299,7 @@
 
   async function reparse(id: string): Promise<void> {
     reparseBusy = true;
-    const outcome = await call("doc.reparse", withProject({ document: id }));
+    const outcome = await call("doc.reparse", withProject({ document: id, ...registerOnly("doc.reparse") }));
     reparseBusy = false;
     if (outcome.ok) {
       pushNotice(t("docs.reparse.queued"), { sticky: false });
