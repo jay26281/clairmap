@@ -237,6 +237,46 @@ impl GraphMention {
         (self.source == Source::Rule || admitted_model).then_some(())?;
         clairmap_rules::engine::support::record_role(&self.attributes)
     }
+
+    /// 能作邻近关系端点的规则提及：不在结构记录里、不是示例、不是部分值。
+    pub(crate) fn near_endpoint(&self) -> bool {
+        self.source == Source::Rule
+            && !self.example
+            && !self.partial
+            && !self.retired
+            && self.record_role().is_none()
+    }
+}
+
+/// 一块文字（段落、配置片段、单元格）里写出的唯一主机名，同一块里还有账号或地址时作邻近关系的落点
+/// （“主机 ebankdb51；地址 …；账号 root”“sysname BJ-RTR01 … local-user admin”）。
+/// 同一块写了两个以上主机名的不选。返回这些主机提及的 ID。
+pub(crate) fn near_hosts<'a>(
+    mentions: impl IntoIterator<Item = &'a GraphMention>,
+) -> std::collections::BTreeSet<&'a str> {
+    #[derive(Default)]
+    struct Block<'a> {
+        hosts: Vec<&'a str>,
+        partners: bool,
+    }
+    let mut blocks = std::collections::BTreeMap::<(&str, &str), Block<'a>>::new();
+    for m in mentions.into_iter().filter(|m| m.near_endpoint()) {
+        let block = blocks
+            .entry((m.document_id.as_str(), m.block_id.as_str()))
+            .or_default();
+        match m.entity_type {
+            EntityType::Host => block.hosts.push(m.id.as_str()),
+            EntityType::Account | EntityType::Ip => block.partners = true,
+            _ => {}
+        }
+    }
+    blocks
+        .into_values()
+        .filter_map(|block| match block.hosts.as_slice() {
+            [host] if block.partners => Some(*host),
+            _ => None,
+        })
+        .collect()
 }
 
 fn graph_mention_row(r: &Row<'_>) -> Result<GraphMention, SqlError> {

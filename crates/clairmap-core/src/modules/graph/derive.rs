@@ -511,8 +511,16 @@ pub(super) fn apk_anchor<'a>(
 
 #[derive(Default)]
 struct Record<'a> {
-    target: Option<Unique<Endpoint<'a>>>,
+    /// 主机名字段。同一记录里另有地址时，主机是账号的落点，地址是主机的端点。
+    host: Option<Unique<Endpoint<'a>>>,
+    /// IP、域名、URL、服务端点字段。
+    address: Option<Unique<Endpoint<'a>>>,
     account: Option<Unique<Endpoint<'a>>>,
+    person: Option<Unique<Endpoint<'a>>>,
+    phone: Option<Unique<Endpoint<'a>>>,
+    email: Option<Unique<Endpoint<'a>>>,
+    id_card: Option<Unique<Endpoint<'a>>>,
+    bank_card: Option<Unique<Endpoint<'a>>>,
     credential: Option<Unique<Endpoint<'a>>>,
     port: Option<Unique<Endpoint<'a>>>,
     system: Option<Unique<Endpoint<'a>>>,
@@ -528,12 +536,16 @@ impl<'a> Record<'a> {
     fn slot(&mut self, role: &str, kind: EntityType) -> Option<&mut Option<Unique<Endpoint<'a>>>> {
         use EntityType as E;
         Some(match (role, kind) {
-            ("host", E::Host)
-            | ("ip", E::Ip)
-            | ("domain", E::Domain)
-            | ("url", E::Url)
-            | ("service", E::Service) => &mut self.target,
+            ("host", E::Host) => &mut self.host,
+            ("ip", E::Ip) | ("domain", E::Domain) | ("url", E::Url) | ("service", E::Service) => {
+                &mut self.address
+            }
             ("account", E::Account) => &mut self.account,
+            ("person", E::Person) => &mut self.person,
+            ("phone", E::Phone) => &mut self.phone,
+            ("email", E::Email) => &mut self.email,
+            ("id_card", E::IdCard) => &mut self.id_card,
+            ("bank_card", E::BankCard) => &mut self.bank_card,
             ("credential", E::Credential) | ("password_hash", E::PasswordHash) => {
                 &mut self.credential
             }
@@ -550,6 +562,11 @@ impl<'a> Record<'a> {
 
     fn unique(slot: Option<Unique<Endpoint<'a>>>) -> Option<Endpoint<'a>> {
         slot.and_then(Unique::get).filter(|e| !e.mention.example)
+    }
+
+    /// 账号与端口的落点：有主机字段时只认主机（主机有歧义就不落），没有时才用地址字段。
+    fn target(&self) -> Option<Unique<Endpoint<'a>>> {
+        self.host.or(self.address)
     }
 }
 
@@ -649,8 +666,25 @@ fn record_edges(
 ) -> Result<(), SqlError> {
     for (&(_, group), record) in records {
         let proof = Some((group, RelationRecordBasis::Structure));
-        let target = Record::unique(record.target);
+        let target = Record::unique(record.target());
         let account = Record::unique(record.account);
+        if let Some((host, address)) =
+            Record::unique(record.host).zip(Record::unique(record.address))
+        {
+            out.add_supported(RelationType::HasEndpoint, host, address, Vec::new(), proof)?;
+        }
+        if let Some(person) = Record::unique(record.person) {
+            for (ty, slot) in [
+                (RelationType::Owns, record.phone),
+                (RelationType::Owns, record.email),
+                (RelationType::Owns, record.bank_card),
+                (RelationType::IdentifiedBy, record.id_card),
+            ] {
+                if let Some(value) = Record::unique(slot) {
+                    out.add_supported(ty, person, value, Vec::new(), proof)?;
+                }
+            }
+        }
         if let Some((target, account)) = target.zip(account) {
             out.add_supported(RelationType::HasAccount, target, account, Vec::new(), proof)?;
         }
@@ -755,7 +789,7 @@ fn record_competes(records: &Records<'_>, endpoint: Endpoint<'_>, role: &str) ->
         return false;
     };
     let slot = match role {
-        "target" => record.target,
+        "target" => record.target(),
         "account" => record.account,
         "credential" => record.credential,
         _ => return false,
@@ -837,6 +871,167 @@ fn sibling_edges(
     Ok(())
 }
 
+/// 紧挨着（中间不超过这么多字节）的账号与口令按一对看：“账号 root；口令 X”“user=a&password=X”
+/// “local-user admin password cipher X”“etl_user/"X"@//…”。
+const NEAR_PAIR_BYTES: u32 = 48;
+/// 同一块里唯一的一个账号与唯一的一个口令，相隔不超过这么多字节时也按一对看（更弱）。
+const NEAR_BLOCK_BYTES: u32 = 160;
+
+fn gap(a: &GraphMention, b: &GraphMention) -> u32 {
+    if a.span.end <= b.span.start {
+        b.span.start - a.span.end
+    } else if b.span.end <= a.span.start {
+        a.span.start - b.span.end
+    } else {
+        0
+    }
+}
+
+/// 邻近关系的置信度：以较弱端点为先验，扣结构不确定性后按邻近程度加减（D173 的对数几率融合），
+/// 越远越低。不写记录证据（没有表格或表单的记录边界），只写分数解释。
+fn near_support(
+    from: Endpoint<'_>,
+    to: Endpoint<'_>,
+    nearness: f32,
+) -> Result<(Vec<AttributePair>, f32), SqlError> {
+    use ConfidenceSignal as S;
+    use clairmap_rules::engine::confidence::log_odds_score;
+    let endpoints = confidence(from.mention).min(confidence(to.mention));
+    // 邻近边以封顶后的端点分为先验，再按邻近程度增减：结构记录以外的证据不越过 0.80。
+    let prior = log_odds_score(endpoints.min(DERIVED_CONFIDENCE_CAP), -0.32);
+    let unique = 0.16;
+    let score = log_odds_score(prior, nearness + unique).min(DERIVED_CONFIDENCE_CAP);
+    let evidence = ConfidenceEvidence {
+        version: clairmap_rules::engine::confidence::MODEL_CONFIDENCE_VERSION,
+        prior,
+        band: ConfidenceBand::of(score),
+        contributions: [
+            (S::RecordStructure, nearness),
+            (S::UniqueRecordRoles, unique),
+        ]
+        .into_iter()
+        .map(|(signal, delta)| ConfidenceContribution { signal, delta })
+        .collect(),
+        example_capped: false,
+    };
+    Ok((vec![record_attr(CONFIDENCE_ATTRIBUTE, &evidence)?], score))
+}
+
+impl Deriver {
+    fn add_near<'a>(
+        &mut self,
+        ty: RelationType,
+        from: Endpoint<'a>,
+        to: Endpoint<'a>,
+        nearness: f32,
+    ) -> Result<(), SqlError> {
+        let (ft, tt) = (from.assignment.entity_type, to.assignment.entity_type);
+        if !ty.allows(ft, tt)
+            || !full_id(&from.assignment.basis_id, "ent_")
+            || !full_id(&to.assignment.basis_id, "ent_")
+            || from.mention.document_id != to.mention.document_id
+        {
+            return Ok(());
+        }
+        let Some(id) = relation_id(ty, &from.mention.id, &to.mention.id, &mut []) else {
+            return Ok(());
+        };
+        if self.edges.contains_key(&id) {
+            // 结构记录、同级键或仲裁已经给了这条边：保留更强的依据。
+            return Ok(());
+        }
+        let (attributes, confidence) = near_support(from, to, nearness)?;
+        self.edges.insert(
+            id.clone(),
+            Some(DerivedEdge {
+                id,
+                ty,
+                from_basis: from.assignment.basis_id.clone(),
+                to_basis: to.assignment.basis_id.clone(),
+                from: from.assignment.effective_id.clone(),
+                to: to.assignment.effective_id.clone(),
+                identity: Vec::new(),
+                attributes,
+                confidence,
+                generation: self.generation,
+                evidence: [from.mention.into(), to.mention.into()],
+            }),
+        );
+        if self.edges.len() > MAX_EDGES {
+            return Err(budget());
+        }
+        Ok(())
+    }
+}
+
+/// 同一块文字里没有结构记录的账号、口令、主机与地址，按邻近程度推导关系（B2 的正文、配置、群聊写法）。
+/// 角色仍须唯一：一个口令附近只有一个账号、这个账号附近也只有这一个口令才配对；一块里只有一个主机名时，
+/// 才把同块的账号与唯一的地址挂到它上面。越远置信度越低。
+fn near_edges(direct: &Direct<'_>, out: &mut Deriver) -> Result<(), SqlError> {
+    use EntityType as E;
+    #[derive(Default)]
+    struct Block<'a> {
+        hosts: Vec<Endpoint<'a>>,
+        ips: Vec<Endpoint<'a>>,
+        accounts: Vec<Endpoint<'a>>,
+        credentials: Vec<Endpoint<'a>>,
+    }
+    let mut blocks = BTreeMap::<(&str, &str), Block<'_>>::new();
+    for &e in direct.values() {
+        let m = e.mention;
+        if !m.near_endpoint() {
+            continue;
+        }
+        let block = blocks
+            .entry((m.document_id.as_str(), m.block_id.as_str()))
+            .or_default();
+        match m.entity_type {
+            E::Host => block.hosts.push(e),
+            E::Ip => block.ips.push(e),
+            E::Account => block.accounts.push(e),
+            E::Credential => block.credentials.push(e),
+            _ => {}
+        }
+    }
+    for block in blocks.values() {
+        let near =
+            |a: &Endpoint<'_>, b: &Endpoint<'_>, limit: u32| gap(a.mention, b.mention) <= limit;
+        let mut paired = BTreeSet::new();
+        for credential in &block.credentials {
+            let mut accounts = block
+                .accounts
+                .iter()
+                .filter(|a| near(a, credential, NEAR_PAIR_BYTES));
+            if let (Some(account), None) = (accounts.next(), accounts.next())
+                && block
+                    .credentials
+                    .iter()
+                    .filter(|c| near(account, c, NEAR_PAIR_BYTES))
+                    .count()
+                    == 1
+            {
+                out.add_near(RelationType::UsesCredential, *account, *credential, 0.0)?;
+                paired.insert(credential.mention.id.as_str());
+            }
+        }
+        if let ([account], [credential]) = (block.accounts.as_slice(), block.credentials.as_slice())
+            && !paired.contains(credential.mention.id.as_str())
+            && near(account, credential, NEAR_BLOCK_BYTES)
+        {
+            out.add_near(RelationType::UsesCredential, *account, *credential, -0.35)?;
+        }
+        if let [host] = block.hosts.as_slice() {
+            for account in &block.accounts {
+                out.add_near(RelationType::HasAccount, *host, *account, -0.35)?;
+            }
+            if let [ip] = block.ips.as_slice() {
+                out.add_near(RelationType::HasEndpoint, *host, *ip, -0.35)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `mentions` 只含本次 9a 仲裁赢家；`assignments` 是本次解算结果，不回读旧图补齐归属。
 pub(super) fn derive(
     arbitration_edges: &[(RelationType, String, String)],
@@ -896,6 +1091,7 @@ pub(super) fn derive(
         &mut out,
     )?;
     sibling_edges(&direct, &records, &mut out)?;
+    near_edges(&direct, &mut out)?;
     Ok(out.edges.into_values().flatten().collect())
 }
 
@@ -1105,6 +1301,112 @@ mod tests {
                 R::UsesCredential
             );
         }
+    }
+
+    // 测试样本·虚拟数据：“主机名 | 账号 | 地址”与“客户姓名 | 证件号码 | 手机号 | 卡号”两类记录。
+    #[test]
+    fn grf_001_host_address_and_person_fields_link_by_unique_roles() {
+        let mut host = mention(1, E::Host, "fixture-app01");
+        let mut ip = mention(2, E::Ip, "192.0.2.14");
+        let mut account = mention(3, E::Account, "fixture@fixture-app01");
+        in_record(&mut host, GROUP, "host");
+        in_record(&mut ip, GROUP, "ip");
+        in_record(&mut account, GROUP, "account");
+        let mut mentions = vec![host, ip, account];
+        let assignments = assigned(&mentions);
+        let edges = derive(&[], &mentions, &assignments, 1).unwrap();
+        assert_eq!(edges.len(), 2);
+        assert!(edges.iter().any(|e| e.ty == R::HasEndpoint));
+        let has_account = edges.iter().find(|e| e.ty == R::HasAccount).unwrap();
+        assert_eq!(has_account.evidence[0].mention, mentions[0].id);
+        // 主机有歧义时不改用地址作账号的落点，也不建端点关系。
+        let mut second = mention(4, E::Host, "fixture-app02");
+        in_record(&mut second, GROUP, "host");
+        mentions.push(second);
+        let assignments = assigned(&mentions);
+        assert!(derive(&[], &mentions, &assignments, 1).unwrap().is_empty());
+
+        let mut person = mention(1, E::Person, "测试甲");
+        let mut id_card = mention(2, E::IdCard, "11010519491231002X");
+        let mut phone = mention(3, E::Phone, "+8613800000000");
+        let mut card = mention(4, E::BankCard, "6222020000000000000");
+        for (m, role) in [
+            (&mut person, "person"),
+            (&mut id_card, "id_card"),
+            (&mut phone, "phone"),
+            (&mut card, "bank_card"),
+        ] {
+            in_record(m, GROUP, role);
+        }
+        let mut mentions = vec![person, id_card, phone, card];
+        let assignments = assigned(&mentions);
+        let edges = derive(&[], &mentions, &assignments, 1).unwrap();
+        assert_eq!(edges.len(), 3);
+        assert_eq!(edges.iter().filter(|e| e.ty == R::Owns).count(), 2);
+        assert_eq!(edges.iter().filter(|e| e.ty == R::IdentifiedBy).count(), 1);
+        assert!(
+            edges
+                .iter()
+                .all(|e| e.evidence[0].mention == mentions[0].id)
+        );
+        // 一行两个姓名：不猜归属。
+        let mut other = mention(5, E::Person, "测试乙");
+        in_record(&mut other, GROUP, "person");
+        mentions.push(other);
+        let assignments = assigned(&mentions);
+        assert!(derive(&[], &mentions, &assignments, 1).unwrap().is_empty());
+    }
+
+    fn at(mut m: GraphMention, block: u8, start: u32, end: u32) -> GraphMention {
+        m.block_id = format!("blk_{block:032x}");
+        m.span = Span { start, end };
+        m
+    }
+
+    // 测试样本·虚拟数据：“主机 demoapp51；地址 192.0.2.13；账号 root；口令 Smp@2023Q2”与连接串里的账号、口令。
+    #[test]
+    fn grf_001_prose_neighbours_link_only_unique_roles_with_lower_confidence() {
+        let host = at(mention(1, E::Host, "demoapp51"), 1, 3, 12);
+        let ip = at(mention(2, E::Ip, "192.0.2.13"), 1, 22, 32);
+        let account = at(mention(3, E::Account, "?doc:x#root"), 1, 42, 46);
+        let password = at(mention(4, E::Credential, "Smp@2023Q2"), 1, 56, 66);
+        let mut mentions = vec![host, ip, account, password];
+        let assignments = assigned(&mentions);
+        let edges = derive(&[], &mentions, &assignments, 1).unwrap();
+        let ty = |t| edges.iter().filter(|e| e.ty == t).count();
+        assert_eq!(
+            (ty(R::UsesCredential), ty(R::HasAccount), ty(R::HasEndpoint)),
+            (1, 1, 1)
+        );
+        let pair = edges.iter().find(|e| e.ty == R::UsesCredential).unwrap();
+        let hosted = edges.iter().find(|e| e.ty == R::HasAccount).unwrap();
+        assert!(pair.confidence > hosted.confidence);
+        assert!(pair.confidence <= DERIVED_CONFIDENCE_CAP);
+        assert!(
+            edges
+                .iter()
+                .all(|e| !e.attributes.iter().any(|a| a.name == RECORD_ATTRIBUTE))
+        );
+        // 第二个主机名：不挂账号与地址；口令附近又多一个账号：不配对。
+        mentions.push(at(mention(5, E::Host, "demoapp52"), 1, 80, 89));
+        mentions.push(at(mention(6, E::Account, "?doc:x#admin"), 1, 70, 75));
+        let assignments = assigned(&mentions);
+        assert!(derive(&[], &mentions, &assignments, 1).unwrap().is_empty());
+        // 不同块不配对；结构记录里的提及不按邻近处理。
+        let apart = || {
+            [
+                at(mention(3, E::Account, "?doc:x#root"), 2, 0, 4),
+                at(mention(4, E::Credential, "Smp@2023Q2"), 3, 0, 10),
+            ]
+        };
+        let mentions = apart();
+        let assignments = assigned(&mentions);
+        assert!(derive(&[], &mentions, &assignments, 1).unwrap().is_empty());
+        let mut mentions = apart();
+        mentions[0].block_id = mentions[1].block_id.clone();
+        in_record(&mut mentions[0], GROUP, "account");
+        let assignments = assigned(&mentions);
+        assert!(derive(&[], &mentions, &assignments, 1).unwrap().is_empty());
     }
 
     #[test]
