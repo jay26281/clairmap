@@ -111,10 +111,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             note: "查看解析失败",
             command: "clairmap pipeline failures --segment parse",
         }])
-        .sample(|engine, _| {
-            engine.run_command("init", json!({})).expect("初始化示例库");
-            json!({"segment":"parse"})
-        }),
+        .sample(|_, _| json!({"segment":"parse"})),
         CommandSpec::engine(
             "pipeline.retry",
             "重排失败项，立即返回",
