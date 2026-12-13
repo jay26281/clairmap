@@ -3,3 +3,6 @@ declare module "*.css";
 
 /** 构建时常量：`vite build --mode qa-mock` 时为 true（只用于开发机上走查问答界面，见 vite.config.ts）。 */
 declare const __QA_MOCK__: boolean;
+
+/** 构建时常量：`vite build --mode pipeline-mock` 时为 true（只用于开发机上走查后台任务面板，见 vite.config.ts）。 */
+declare const __PIPELINE_MOCK__: boolean;

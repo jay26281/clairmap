@@ -1,7 +1,7 @@
 # 命令与 API 规范 v1（初稿）
 
-> 对应需求：PLT-001、PLT-005、PLT-006、PLT-007、PLT-009、PLT-011、PLT-018、ARC-007、ARC-013、LOG-001、LOG-002、LOG-007、LOG-008、MCP-002、MCP-007、LLM-001、PRJ-001–PRJ-006、SEC-011、SEC-012、SEC-014、ING-001–008、ING-010–012、ING-017、NTE-001、NTE-002、PLT-019、SCH-004。
-> Schema：`cli.envelope`、`cli.version-info`、`cli.doctor-report`、`cli.key-path-info`、`cli.key-export-*`、`cli.key-import-*`（主密钥导出与导入）、`cli.init-report`、`cli.client-info`、`cli.help-text`、`cli.project-*`（项目命令）、`cli.destroyed-project`、`cli.config-*`（配置命令）、`cli.import-*`、`cli.batch-*`、`cli.doc-*`、`cli.note-add-*`（导入、批次、文档、笔记命令）、`cli.log-query-*`、`cli.log-verify-*`（日志命令）、`cli.extract-*`、`cli.mention-*`、`cli.rule-*`（规则与抽取命令，第 14 节），以及各命令的参数类型 `cli.*-params`。
+> 对应需求：PLT-001、PLT-005、PLT-006、PLT-007、PLT-009、PLT-011、PLT-018、ARC-007、ARC-013、LOG-001、LOG-002、LOG-007、LOG-008、MCP-002、MCP-007、LLM-001、PRJ-001–PRJ-006、SEC-011、SEC-012、SEC-014、ING-001–008、ING-010–012、ING-017、NTE-001、NTE-002、PLT-019、SCH-004、GRF-002、GRF-003、GRF-007、GRF-008、RPT-001、RPT-002。
+> Schema：`cli.envelope`、`cli.version-info`、`cli.doctor-report`、`cli.key-path-info`、`cli.key-export-*`、`cli.key-import-*`（主密钥导出与导入）、`cli.init-report`、`cli.client-info`、`cli.help-text`、`cli.project-*`（项目命令）、`cli.destroyed-project`、`cli.config-*`（配置命令）、`cli.import-*`、`cli.batch-*`、`cli.doc-*`、`cli.note-add-*`（导入、批次、文档、笔记命令）、`cli.log-query-*`、`cli.log-verify-*`（日志命令）、`cli.extract-*`、`cli.mention-*`、`cli.rule-*`（规则与抽取命令，第 14 节），以及各命令的参数类型 `cli.*-params`、`cli.finding-*`（风险发现命令，第 19 节）。
 
 ## 1. 命令模型（ARC-007）
 
@@ -88,7 +88,7 @@
 
 退出码一经发布不再改变含义，新增错误码只能追加。
 
-`extract run`、`search index-run`、`pipeline run`（第 18.5 节）和 `llm test` 被 Ctrl-C 中断并优雅收尾时以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。优雅收尾时命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
+`extract run`、`search index-run`、`pipeline run`（第 18.5 节）、`finding run`（第 19.5 节）和 `llm test` 被 Ctrl-C 中断并优雅收尾时以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。优雅收尾时命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
 
 问答提议沿用 130/143 约定，终态在第 17 节的 `status` 字段里。
 
@@ -129,7 +129,7 @@ M1 切片 2 的 `import` 在命令内**同步**完成：进度事件经 `Engine:
 
 抽取（切片 8）同样在命令内同步完成：驱动解析的命令（`import`、`note add`、`parse run`、`doc reparse`、`password add`）在解析阶段之后接着在同一次调用里消费抽取队列，结果里多一段 `extract`；`extract run` 手动消费（第 14 节）。抽取是核心里的 CPU 计算，不起 worker。
 
-**修订（D174，ADR-0052）**：导入之后的各段（解析、抽取、图谱投影、检索索引、模型分析）合称流水线，由 `pipeline` 命令组统一推进与查询（第 18 节）。`import`、`parse run`、`doc reparse`、`password add` 缺省把解析、抽取、图谱、索引四段跑到追平，`--until` 选到哪一段为止；界面在项目打开期间由 Rust 一侧的后台线程持续调用 `pipeline.run`，前台命令只登记。上面几段说的“同一次调用里接着消费”在 CLI 上仍然成立，只是范围扩大到四段；`note add` 等小写命令保留原有的接续方式。
+**修订（D174，ADR-0052）**：导入之后的各段（解析、抽取、图谱投影、检索索引、模型分析）合称流水线，由 `pipeline` 命令组统一推进与查询（第 18 节）。`import`、`parse run`、`doc reparse`、`password add` 缺省把解析、抽取、图谱、索引四段跑到追平，`--until` 选到哪一段为止；界面在项目打开期间由 Rust 一侧的后台线程持续调用 `pipeline.run`，前台命令只登记。上面几段说的“同一次调用里接着消费”在 CLI 上仍然成立，只是范围扩大到四段；`note add` 等小写命令保留原有的接续方式。**修订（D184，ADR-0053）**：图谱之后加风险分析段，缺省跑到追平的范围变为解析、抽取、图谱、风险、索引五段，`--until` 增加 `risk`。
 
 ## 6. 本地 API 与 MCP
 
@@ -1369,10 +1369,11 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 | 解析 | `parse` | 资料 | 解析队列：识别、解析、展开容器、OCR |
 | 抽取 | `extract` | 资料 | 抽取与 YARA 分类队列；ING-017 的规则分类与资料导航摘要随抽取提交一起维护 |
 | 图谱 | `graph` | 资料 | 图谱投影的待办（ADR-0045 D155） |
+| 风险 | `risk` | 资料 | 风险分析的待办：图谱发布、资料失效、ERS 决定登记的资料（findings.md 第 8 节；D184 加入） |
 | 索引 | `index` | 索引目标 | 当前 epoch 的索引目标，含初扫与格式不兼容时的重建 |
 | 模型 | `llm` | 模型任务 | 模型队列；只在第 18.4 节的条件满足时推进 |
 
-段的顺序就是上表的顺序。下游只消费上游已提交的结果。归档项目只推进索引段，其余段为 `disabled`。
+段的顺序就是上表的顺序。下游只消费上游已提交的结果。归档项目只推进索引段，其余段为 `disabled`。风险段的等待条件只有 `backfill_required`（升级后的首次风险分析）与 `rules_changed`（风险规则集指纹变了），由 `finding run --all`、`finding run --stale` 或界面的“开始”启动（第 19.5 节）；失败原因代码为 `input_unreadable`、`integrity`、`internal`。
 
 ### 18.2 命令
 
@@ -1423,7 +1424,7 @@ clairmap pipeline retry --segment parse --all
 - **回填与重抽**：`backfill_required`、`rules_changed` 是等待条件，`pipeline run` 不自动开始它们；用户用 `extract run --all`、`extract run --stale`（或界面的一键“开始”）启动之后，产生的待办由 `pipeline run` 推进（ADR-0045 D155 不变）。
 - **审计**：每段沿用自己的长操作 begin / done（或 failure）与计数；`pipeline run` 不另设动作，注册表里声明各段动作的并集。没有待办的段不开长操作、不写审计；全部没有待办时不写库。
 - **`cli.pipeline-run`**：`segments`（每段本次的处理数、失败数、剩余待办、状态）、`caught_up`、可选 `budget_reached`、`yielded`、`interrupted`。文本输出每段一行摘要；有新失败时建议 `clairmap pipeline failures --segment <段>`，有等待条件时给对应建议（`password add`、`parse run --resume-held`、`doctor`、`extract run --all` 等）。
-- **进度**：进度事件依次给出各段的阶段（`Parsing`、`Extracting`、图谱投影、索引、`Analyzing`），只含计数；CLI 在 stderr 是终端且没有 `--quiet` 时刷新一行分阶段的进度。
+- **进度**：进度事件依次给出各段的阶段（`Parsing`、`Extracting`、图谱投影、风险分析、索引、`Analyzing`），只含计数；CLI 在 stderr 是终端且没有 `--quiet` 时刷新一行分阶段的进度。
 - **Ctrl+C（CLI）**：第一次在当前批结束后收尾，记各段的 done（标被中断）并输出到目前的结果，退出码 130；第二次立即结束（崩溃路径，未收尾的长操作下次打开项目库时补记 `interrupted`）。重跑同一条命令接着做。
 - 退出码：处理中有失败项不算命令失败（失败已记录、可重试），退出码 0；项目不存在、参数错误等按第 3 节。
 
@@ -1436,3 +1437,92 @@ clairmap pipeline retry --segment parse --all
 ### 18.7 界面的后台推进
 
 界面一侧的节奏、让行、暂停与关闭规则见 gui.md 第 6.16 节与 ADR-0052 D174 第 4 点。要点：只用本章的命令与已有命令，不为后台推进另登记进程内命令；空闲检查只调 `pipeline status`；前台的导入、记一条、重新解析、填口令只登记（`until = none` 或 `no_parse`），处理交给后台。
+
+## 19. 风险发现（GRF-002、GRF-003、GRF-007、GRF-008、RPT-001、RPT-002、MCP-002，ADR-0053 D180–D188）
+
+发现的概念、九类判定口径、身份、生命周期、风险规则包与计算写在 [findings.md](findings.md)；本章规定命令。参数与输出契约为 `cli.finding-<动作>-params` 与 `cli.finding-<动作>`（`finding run` 的输出为 `cli.finding-run`，`finding decide` 为 `cli.finding-decide-result`，`finding export` 为 `cli.finding-export-result`），字段级定义以 Schema 为准。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。实现在 `crates/clairmap-core/src/commands/finding.rs` 与 `modules/risk/`，文字渲染在 `crates/clairmap-cli/src/render_finding.rs`。命令先登记为未开放，接通后公开；界面按能力发现。
+
+### 19.1 命令
+
+| 命令 | 副作用 | 位置参数与选项（不含通用选项） | 输出类型 | 审计动作 |
+|---|---|---|---|---|
+| `finding list` | 读 | `--type <发现类型>`（可重复）、`--severity critical\|high\|medium\|low\|info`（可重复）、`--band high\|medium\|low`（可重复）、`--state new\|confirmed\|fixed\|recurred\|false-positive\|accepted\|gone`（可重复）、`--doc <文档 ID>`、`--entity <实体 ID>`、`--rule <规则>`、`--model-only`、`--include-gone`、`--sort severity\|score\|recent`、`--limit`、`--cursor` | `cli.finding-list` | — |
+| `finding stats` | 读 | `--doc <文档 ID>`、`--entity <实体 ID>`、`--include-gone` | `cli.finding-stats` | — |
+| `finding show <发现 ID>` | 读 | `id` 必填；`--limit`、`--cursor`（证据分页） | `cli.finding-show` | — |
+| `finding marks` | 读 | `--entity <实体 ID>`（可重复）或 `--doc <文档 ID>`（可重复），二者选一，至多 500 个 | `cli.finding-marks` | — |
+| `finding decide <发现 ID…>` | 写 | `id` 1 至 1000 个；`--as confirmed\|fixed\|false-positive\|accepted\|reopen` 必填；`--reason <原因代码>`（`fixed`、`false-positive`、`accepted` 必填）；`--note <备注>`（至多 1 KiB）；`--until <日期>`（只与 `accepted` 一起） | `cli.finding-decide-result` | `finding_decision` |
+| `finding export` | 写 | `--out <文件>` 必填；`--format csv\|json`（缺省 `csv`）；`--rows finding\|evidence`（缺省 `finding`）；`--without-values`；与 `finding list` 相同的筛选（不含 `--limit`、`--cursor`、`--sort`） | `cli.finding-export-result` | `export` |
+| `finding run` | 写（长操作） | 其一：`--all`、`--stale`、`--retry-failed`；`--budget-secs <秒>`（缺省不限） | `cli.finding-run` | `risk_analyze` |
+
+```text
+# 列出严重与高的发现
+clairmap finding list --severity critical --severity high
+# 看某份资料牵涉的发现
+clairmap finding list --doc doc_0123456789abcdef0123456789abcdef
+# 查看一条发现的证据与处置建议
+clairmap finding show fnd_0123456789abcdef0123456789abcdef
+# 标为已处置（已更换口令）
+clairmap finding decide fnd_0123456789abcdef0123456789abcdef --as fixed --reason rotated
+# 导出发现清单（含原值）
+clairmap finding export --out findings.csv
+# 风险规则更新之后，按新规则重算
+clairmap finding run --stale
+```
+
+- 命令组 `finding` 在核心 `commands/mod.rs` 的 `MODULES` 里登记一行。`finding list`、`finding show` 进简要帮助的“常用命令”，其余只在完整帮助里。
+- 可重复的筛选同一项内取并集、不同项之间取交集，与第 15.1 节相同。`--type` 取 findings.md 第 2 节的九个代码。
+
+### 19.2 读命令
+
+- **`cli.finding-list`**：`items` 与可选 `next_cursor`、`coverage`。每项：`id`（规范发现 ID）、`type`、`subkind`、`title`（固定模板，只含计数）、`severity`、`score`、`confidence`、`band`、`state`、可选 `disposition`（处置与原因代码）、`subject`（锚点种类，实体时带实体 ID、类型与原值标签，资料时带文档 ID 与首次出处的文件名）、`evidence_count`、`document_count`、`impact_count`、`first_seen`、`last_seen`、`model_only`、`stale`、可选 `new_evidence_since_decision`。缺省不含 `gone`；排序缺省按严重度、评分、ID 倒序。
+- **`coverage`**：图谱的投影状态（`current`、`pending`、`backfill_required`，同第 15.3 节）、风险段的状态（`current`、`pending`、`backfill_required`、`rules_changed`）、待处理的资料数、按旧规则计算的发现数。没有追平时列表照常返回已算出的发现，不声称完整；界面据此提示。
+- **游标**按排序键加 ID 的位置续读，用项目 ID 密钥作 HMAC 认证，绑定项目、命令与筛选，**不绑定代次**：后台在推进时翻页不报 `CONFLICT`，页与页之间可能因为新的计算出现少量重复或遗漏；要一致的快照用 `finding export`。分页缺省 50、上限 1000。
+- **`cli.finding-stats`**：按类型、严重度、档位、显示状态的计数；按原因的排除计数（findings.md 第 5.0 节）；`coverage`。全部取自风险模块维护的计数，不扫描证据。
+- **`cli.finding-show`**：`finding`（列表项的全部字段，加上严重度的基础值与调整因子、置信度的先验与主要信号、评分的因子与来源、处置建议、风险规则集指纹）；`impact`（规范实体 ID、类型、标签、角色、是否客户资产，非客户资产单列）；`evidence` 一页（角色、引用种类、文档 ID、可用时的块 ID 与区间、隐藏原因与块种类、来源、档位、首次出现、`retired` / `unavailable`；不复制原文窗口，跳转原文用 `doc locate`）；`decisions`（处置历史：操作 ID、处置、原因代码、备注、到期日、客户端与时间）；`related`（同一主体的其他发现）；可选 `requested_id`（请求的是被合并的基础发现 ID 时）与 `next_cursor`。
+- **`cli.finding-marks`**：每个请求的 ID 一项：最高严重度、按严重度的计数（不含 `gone`、`false_positive`）。未知 ID 返回空计数，不报错。
+- 原值按 D156 显示，不提供 `--mask`、`--reveal`。CLI 列表为排版把超过 48 个字符的值截短并标“…”，`finding show` 给完整值。来自资料的文字（值、文件名、外部引用目标、账号名）在 Schema 里标 `x-untrusted`，文本输出经 `safe_display`。
+- 读命令固定只读，不记审计；归档项目可浏览；不触发计算、回填或迁移（物理迁移尚未应用时返回 `CONFLICT`，同第 15.4 节）。
+
+### 19.3 `finding decide`
+
+- 每个 ID 解析到当时的规范发现，决定挂在请求所指的基础发现 ID 上（findings.md 第 4 节）；全部校验通过才写入，同一事务里写操作日志（`rsk_decision`）、更新显示状态并记审计。批量里任一 ID 不存在时整批 `NOT_FOUND`，不部分写入。
+- `--as reopen` 清除处置，回到计算出的状态。处置与原因的组合按 findings.md 第 6.2 节校验，不合法为 `USAGE`。
+- 不是破坏性命令（保留历史），不接受 `--yes`、不弹确认。归档项目 `DENIED`。
+- 输出 `cli.finding-decide-result`：每个 ID 的 `operation_id`、规范发现 ID、处置后的显示状态；不回显备注。
+- 审计 `finding_decision`：项目链，`target` 为发现 ID（批量时为项目 ID），`detail = {op, disposition, reason, count, operation_ids}`，不记备注。
+
+### 19.4 `finding export`
+
+- 只写 `--out` 指定的文件，不写标准输出；目标已存在即拒绝（`CONFLICT`），与 `key export` 相同；直接写目标文件（以新建方式打开），失败时删掉写了一半的文件；不在系统临时目录写任何东西。目标所在的目录不可写为 `USAGE`。
+- 内容按同一个读快照生成，与筛选条件一致；`--rows evidence` 每处证据一行（文档 ID、首次出处的文件名、块的定位、隐藏原因），给清理资料的人用。
+- 缺省含原值（RPT-001、D156）；`--without-values` 不导出值这一列（不是遮挡成星号），结果的 `with_values` 为假（ADR-0053 RK5）。
+- CSV 的单元格以 `=`、`+`、`-`、`@`、制表符或回车开头时加前缀 `'`，防止在表格软件里被当成公式执行；JSON 原样输出，资料文字字段在 Schema 里标 `x-untrusted`。
+- 输出 `cli.finding-export-result`：条数、格式、行粒度、`with_values`；不回显路径。
+- 审计 `export`（RPT-002）：项目链，`detail = {scope: "findings", format, rows, items, with_values, filters}`，`filters` 只有筛选项的代码与个数，不记路径、文件名与值。归档项目可以导出。
+- MCP 不开放这条命令（MCP 的导出由 MCP 那条线按 MCP-003 的允许根目录另定）。
+
+### 19.5 `finding run`
+
+- `--all`：按全部资料重算（升级后的首次风险分析、诊断）；`--stale`：只重算按旧风险规则集指纹算出的发现（findings.md 第 7.4 节）；`--retry-failed`：重排风险段失败的资料。三者都只登记待办并在本次调用里推进风险段，直到追平或预算用完；没做完的由界面后台或 `pipeline run` 接着做。
+- 回填与规则变更后的重算不会自动开始：`pipeline status` 的风险段报等待条件 `backfill_required`、`rules_changed`，用户用这条命令或界面的“开始”按钮启动（D155）。
+- Ctrl+C、预算、让行与第 18.5 节相同；被中断时退出码 130，结果的 `interrupted` 为真。
+- 输出 `cli.finding-run`：处理的资料数、新增 / 变化 / 消失的发现数、剩余待办、失败数、是否追平。
+- 审计 `risk_analyze`：项目链长操作，begin / done 各一条，`detail = {mode, documents, findings_new, findings_changed, findings_gone, pending}`，失败只记固定 `error_class`；没有待办时不开长操作、不记审计。归档项目 `DENIED`。
+
+### 19.6 MCP
+
+- MCP-002 的 `get_findings` 是 `finding.list` 的显式工具名；`finding.show`、`finding.stats`、`finding.marks` 按第 1 节派生（`finding_show` 等）。返回原值（MCP-004），资料文字标不可信（MCP-006），每次调用由入口记 `mcp_call`（MCP-008）。
+- `finding decide`、`finding export`、`finding run` 不派生 MCP 工具，等 MCP 那条线按写入口的规则另定。
+
+### 19.7 错误码
+
+| 情形 | 错误码（退出码） |
+|---|---|
+| 参数缺失、枚举非法、坏游标、处置与原因不配、`--until` 不与 `accepted` 一起、`--entity` 与 `--doc` 同时给 | `USAGE`（2） |
+| 发现 ID 格式正确但不存在（含批量里的任一个） | `NOT_FOUND`（3） |
+| 导出目标已存在；写事务繁忙；物理迁移尚未应用 | `CONFLICT`（4） |
+| 归档项目的处置与重算 | `DENIED`（5） |
+| 签名的处置操作或证据校验失败 | `INTEGRITY`（6） |
+| 审计无法持久化、其他数据库或程序故障 | `INTERNAL`（1） |
+
+不新增通用错误码。错误消息、提示与审计都不带值、文件名、路径与备注。

@@ -21,6 +21,7 @@
     projectArchived,
     pushActivity,
     refreshStats,
+    registerOnly,
     startParse,
     withProject,
   } from "../lib/state.svelte";
@@ -82,7 +83,7 @@
     input.value = "";
     passwordFilled = false;
     busy = true;
-    const outcome = await callWithPassword<PasswordAddResult>("password.add", withProject({}), secret);
+    const outcome = await callWithPassword<PasswordAddResult>("password.add", withProject({ ...registerOnly("password.add") }), secret);
     busy = false;
     error = outcome.ok ? null : (outcome.error ?? null);
     passwordResult = outcome.data ?? null;

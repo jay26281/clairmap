@@ -405,6 +405,18 @@ impl Interrupts {
         Some(flag)
     }
 
+    /// 用调用方建好的标志登记（后台推进：取消与让行共用一面标志）；标记不合规时不登记，原样交回标志由调用方直接用。
+    pub(crate) fn adopt(
+        &self,
+        token: &str,
+        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+        if valid_token(token) {
+            self.lock().insert(token.to_string(), flag.clone());
+        }
+        Some(flag)
+    }
+
     /// 调用结束：注销。
     pub(crate) fn finish(&self, token: &str) {
         self.lock().remove(token);
@@ -516,6 +528,133 @@ impl Drop for StreamPump {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// 后台推进用的命令（ADR-0052 D174）：本窗口的后台推进只调它，前台写命令之前让它在批边界收尾。
+pub(crate) const BACKGROUND_COMMAND: &str = "pipeline.run";
+
+/// 前台写命令之前等后台让行的上限（gui.md 第 6.16 节）：超过就照常执行前台命令，冲突按原错误报告。
+pub(crate) const FOREGROUND_WAIT: Duration = Duration::from_secs(5);
+
+/// 关闭窗口时等后台收尾的上限：还没退出就随进程结束（已提交的批都在，下次打开接着做）。
+pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(2);
+
+/// 后台推进与前台命令的让行（ADR-0052 D174 第 4 点“前台优先”）。
+///
+/// 后台的 `pipeline.run` 调用登记一面中断标志（经 [`clairmap_core::Engine::with_interrupt`] 交给核心，核心在批边界收尾、
+/// 结果标出让行）；前台写命令开始前置起所有登记的标志，等它们退出（至多 [`FOREGROUND_WAIT`]），前台命令进行期间
+/// 新登记的后台调用一开始就带着让行标志。这里只置标志、不执行任何命令，也不登记新的进程内命令。
+#[derive(Debug, Default)]
+pub(crate) struct Background {
+    inner: Mutex<BackgroundInner>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Debug, Default)]
+struct BackgroundInner {
+    running: std::collections::HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    next: u64,
+    foreground: usize,
+}
+
+/// 一次登记的后台调用；放下时注销。
+pub(crate) struct BackgroundCall<'a> {
+    owner: &'a Background,
+    id: u64,
+}
+
+impl Drop for BackgroundCall<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.owner.lock();
+        inner.running.remove(&self.id);
+        drop(inner);
+        self.owner.changed.notify_all();
+    }
+}
+
+/// 一次前台写命令；放下时前台计数减一（后台随后由前端或线程重新唤醒）。
+pub(crate) struct ForegroundCall<'a> {
+    owner: &'a Background,
+}
+
+impl Drop for ForegroundCall<'_> {
+    fn drop(&mut self) {
+        let mut inner = self.owner.lock();
+        inner.foreground = inner.foreground.saturating_sub(1);
+        drop(inner);
+        self.owner.changed.notify_all();
+    }
+}
+
+impl Background {
+    /// 登记一次后台调用的中断标志；正有前台命令时立即置起（一开始就让行）。
+    pub(crate) fn begin(
+        &self,
+        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> BackgroundCall<'_> {
+        let mut inner = self.lock();
+        if inner.foreground > 0 {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let id = inner.next;
+        inner.next += 1;
+        inner.running.insert(id, flag);
+        BackgroundCall { owner: self, id }
+    }
+
+    /// 前台写命令开始：置起所有后台调用的标志，等它们退出，至多 `wait`。返回的值放下时前台结束。
+    pub(crate) fn foreground(&self, wait: Duration) -> ForegroundCall<'_> {
+        let mut inner = self.lock();
+        inner.foreground += 1;
+        for flag in inner.running.values() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let deadline = Instant::now() + wait;
+        while !inner.running.is_empty() {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            inner = match self.changed.wait_timeout(inner, deadline - now) {
+                Ok((guard, _)) => guard,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+        drop(inner);
+        ForegroundCall { owner: self }
+    }
+
+    /// 关闭窗口：置起所有后台调用的标志，等它们退出，至多 `wait`；返回是否都已退出。
+    pub(crate) fn stop_all(&self, wait: Duration) -> bool {
+        let mut inner = self.lock();
+        for flag in inner.running.values() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let deadline = Instant::now() + wait;
+        while !inner.running.is_empty() {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            inner = match self.changed.wait_timeout(inner, deadline - now) {
+                Ok((guard, _)) => guard,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+        true
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BackgroundInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// 这条命令要不要让后台先让行：写命令与破坏性命令（后台推进本身除外）。只读命令照常与后台并行。
+pub(crate) fn needs_foreground(name: &str) -> bool {
+    name != BACKGROUND_COMMAND
+        && commands::find(name).is_some_and(|spec| !matches!(spec.effect, Effect::ReadOnly))
 }
 
 /// WebView 用户数据目录在应用本地数据目录下的子目录名：默认数据目录用 `webview`（与以前相同，已有的不迁移）；
@@ -1024,6 +1163,73 @@ mod tests {
         assert!(!seqs.is_empty());
         assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]), "{seqs:?}");
         assert!(delivered.iter().all(|event| event["type"] == "started"));
+    }
+
+    #[test]
+    fn plt_019_gui_foreground_writes_make_the_background_yield() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let background = Arc::new(super::Background::default());
+        // 一次后台调用：看到让行标志后，像核心那样在“批边界”收尾
+        let flag = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let background = background.clone();
+            let flag = flag.clone();
+            std::thread::spawn(move || {
+                let _call = background.begin(flag.clone());
+                while !flag.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let started = std::time::Instant::now();
+        {
+            let _front = background.foreground(std::time::Duration::from_secs(5));
+            assert!(flag.load(Ordering::SeqCst), "前台开始时置起后台的标志");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(2),
+                "后台退出后前台立即开始"
+            );
+            // 前台进行期间新登记的后台调用一开始就让行
+            let late = Arc::new(AtomicBool::new(false));
+            drop(background.begin(late.clone()));
+            assert!(late.load(Ordering::SeqCst));
+        }
+        worker.join().expect("worker");
+        // 前台结束后再登记的不带让行
+        let after = Arc::new(AtomicBool::new(false));
+        drop(background.begin(after.clone()));
+        assert!(!after.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn plt_019_gui_foreground_waits_at_most_the_limit_and_close_reports_leftovers() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        let background = super::Background::default();
+        // 后台调用不收尾（核心卡住）：前台至多等上限，照常执行
+        let stuck = background.begin(Arc::new(AtomicBool::new(false)));
+        let started = std::time::Instant::now();
+        drop(background.foreground(std::time::Duration::from_millis(200)));
+        let waited = started.elapsed();
+        assert!(
+            waited >= std::time::Duration::from_millis(200)
+                && waited < std::time::Duration::from_secs(2),
+            "{waited:?}"
+        );
+        assert!(!background.stop_all(std::time::Duration::from_millis(50)));
+        drop(stuck);
+        assert!(background.stop_all(std::time::Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn plt_019_gui_only_writes_other_than_the_background_run_need_the_foreground() {
+        assert!(!super::needs_foreground(super::BACKGROUND_COMMAND));
+        assert!(!super::needs_foreground("doc.list"));
+        assert!(super::needs_foreground("note.add"));
+        assert!(!super::needs_foreground("没有这条命令"));
     }
 
     #[test]
