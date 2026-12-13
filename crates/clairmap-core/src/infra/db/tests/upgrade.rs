@@ -1985,6 +1985,14 @@ fn run_point_with(name: &str, extra: Option<fn(&Upgraded)>) {
             point.seed_project,
             &project_id,
         );
+        if point.name == "slice_10b_lifecycle" {
+            let engine = env.engine();
+            let status = engine
+                .run_command("pipeline.status", serde_json::json!({}))
+                .expect("流水线状态只读兼容待办计数迁移之前的项目");
+            assert!(status.error.is_none());
+            assert_eq!(status.data["segments"][0]["segment"], "parse");
+        }
         if point.name == "pipeline_failure" {
             project_db
                 .read(|view| {

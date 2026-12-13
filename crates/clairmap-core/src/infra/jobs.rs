@@ -1790,6 +1790,9 @@ pub(crate) fn pipeline_counts(
     view: &Query<'_>,
     kinds: &[JobKind],
 ) -> Result<Vec<(String, Option<String>, u64)>, SqlError> {
+    if !crate::infra::db::has_migration(view, "job", 1)? {
+        return Ok(Vec::new());
+    }
     let Some(kinds) = kinds_sql(kinds) else {
         return Ok(Vec::new());
     };
@@ -1829,6 +1832,9 @@ pub(crate) fn pipeline_failures(
     view: &Query<'_>,
     kinds: &[JobKind],
 ) -> Result<Vec<FailureRow>, SqlError> {
+    if !crate::infra::db::has_migration(view, "job", 1)? {
+        return Ok(Vec::new());
+    }
     let Some(kinds) = kinds_sql(kinds) else {
         return Ok(Vec::new());
     };

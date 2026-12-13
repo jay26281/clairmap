@@ -83,14 +83,21 @@ pub(super) fn describe(
                     .into_iter()
                     .map(|(reason, count)| ReasonCount { reason, count })
                     .collect();
-                let need_worker = if segment == PipelineSegment::Parse {
-                    row.pending
-                } else {
-                    jobs::queued_count_of(view, &[JobKind::Classify])?.min(row.pending)
-                };
-                if need_worker != 0 && !worker {
-                    row.pending -= need_worker;
-                    wait(&mut row, WaitCondition::SandboxUnavailable, need_worker);
+                if !worker && row.pending != 0 {
+                    let need_worker = if segment == PipelineSegment::Parse {
+                        row.pending
+                    } else {
+                        jobs::pipeline_counts(view, &[JobKind::Classify])?
+                            .iter()
+                            .filter(|(state, _, _)| state == "queued")
+                            .map(|(_, _, count)| *count)
+                            .sum::<u64>()
+                            .min(row.pending)
+                    };
+                    if need_worker != 0 {
+                        row.pending -= need_worker;
+                        wait(&mut row, WaitCondition::SandboxUnavailable, need_worker);
+                    }
                 }
                 if segment == PipelineSegment::Extract && stale {
                     wait(&mut row, WaitCondition::RulesChanged, 0);
