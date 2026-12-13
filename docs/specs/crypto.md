@@ -313,7 +313,7 @@ HKDF-SHA256（RFC 5869）：`ikm` = 父密钥（32 字节随机数，已是均�
 ## 7. 数据库加密（SEC-005）
 
 - SQLCipher 4，使用 raw key（密钥直接来自 HKDF，跳过口令派生）；每个项目一个库；WAL 与日志文件同样加密（`-shm` 只含索引信息，不含页内容）。
-- 打开序列固定，步骤与先后以 storage.md 第 2 节为准（ADR-0029 第 3 条），这里只列与加密相关的要求：进程首次打开文件库之前先完成 SQLCipher 的进程级初始化；`cipher_memory_security = ON` 并读回 1（锁页并在释放前清零；不为导入吞吐关闭，D35、ADR-0029 的补充）；`PRAGMA key` 的十六进制文本用后清零，不进日志、错误与语句缓存；`temp_store = MEMORY`（临时表与排序不落盘）；读 `sqlite_master` 验证密钥；global.db 开 `secure_delete`。任何一步失败都拒绝打开。
+- 打开序列固定，步骤与先后以 storage.md 第 2 节为准（ADR-0029 第 3 条）。进程首次打开文件库之前完成 SQLCipher 的进程级初始化。缺省执行 `cipher_memory_security = ON` 并要求读回 1（尝试锁页，释放前覆写）。用户在本机设置里明确打开高吞吐模式（`performance.high_throughput`，经提醒与人确认，下一个进程生效）时，本进程跳过 `ON`，允许读回 0 或 1。读回 0 时，SQLite 的页缓存与一般缓冲不再锁页、释放前不再覆写。SQLCipher 的私有分配器与产品自身的密钥清零（第 8 节）独立于该开关，库继续加密存放。`PRAGMA key` 的十六进制文本用后清零，不进日志、错误与语句缓存。`temp_store = MEMORY`（临时表与排序不落盘）。读 `sqlite_master` 验证密钥，global.db 开 `secure_delete`。打开序列任何一步失败都拒绝打开。
 - 密钥错与文件损坏对 SQLCipher 是同一个结果（`NOTADB`），统一报完整性错误、不区分；数据库被占用与磁盘、权限问题是另外的错误类别，不建议用户换密钥或恢复备份（storage.md 第 2 节）。
 - 库关闭时检查点并截断 WAL；删除敏感数据后用 `Db::checkpoint_truncate` 清掉 WAL 里的旧帧，否则已删除的页（如项目名称）还留在 `-wal` 的旧帧里（`secure_delete` 不处理 WAL 历史）。
 - 全文索引（FTS5 字符位置短语，ADR-0044 D140/D143）位于各项目加密库内（SCH-001）；显式跨项目检索逐库用本项目密钥读取，不建立合并索引（PRJ-010）。

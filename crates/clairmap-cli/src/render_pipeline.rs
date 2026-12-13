@@ -1,0 +1,167 @@
+//! 后台流水线的终端输出。
+
+use std::fmt::Write;
+
+use clairmap_contracts::pipeline::{
+    PipelineFailures, PipelineRetryResult, PipelineRun, PipelineSegment, PipelineStatus,
+    SegmentState, WaitCondition, WaitCount,
+};
+use clairmap_core::text::safe_display;
+use serde_json::Value;
+
+pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
+    ("pipeline.status", render_status),
+    ("pipeline.run", render_run),
+    ("pipeline.failures", render_failures),
+    ("pipeline.retry", render_retry),
+];
+
+fn stage(segment: PipelineSegment) -> &'static str {
+    match segment {
+        PipelineSegment::Parse => "解析",
+        PipelineSegment::Extract => "抽取",
+        PipelineSegment::Graph => "图谱",
+        PipelineSegment::Index => "索引",
+        PipelineSegment::Llm => "模型",
+        _ => segment.as_str(),
+    }
+}
+
+fn state(state: SegmentState) -> &'static str {
+    match state {
+        SegmentState::Idle => "空闲",
+        SegmentState::Running => "进行中",
+        SegmentState::WaitingLock => "等待其他进程",
+        SegmentState::Waiting => "等待条件",
+        SegmentState::Disabled => "未启用",
+        _ => "未知",
+    }
+}
+
+fn waiting(out: &mut String, items: &[WaitCount]) {
+    for item in items {
+        let (description, advice) = match item.condition {
+            WaitCondition::AwaitingPassword => ("等待口令", "clairmap password add"),
+            WaitCondition::Held => ("长树已暂缓", "clairmap parse run --resume-held"),
+            WaitCondition::SandboxUnavailable => ("沙箱不可用", "clairmap doctor"),
+            WaitCondition::BackfillRequired => ("等待确认回填", "clairmap extract run --all"),
+            WaitCondition::RulesChanged => ("等待确认重抽", "clairmap extract run --stale"),
+            WaitCondition::LlmDisabled => ("自动模型分析未开启", ""),
+            WaitCondition::LlmUnavailable => ("没有可用的本地模型", ""),
+            WaitCondition::LlmUntested => ("模型尚未通过测试", "clairmap llm test"),
+            _ => ("等待条件", ""),
+        };
+        let _ = write!(out, "  {description}");
+        if item.count != 0 {
+            let _ = write!(out, " {} 项", item.count);
+        }
+        if !advice.is_empty() {
+            let _ = write!(out, " · {advice}");
+        }
+        out.push('\n');
+    }
+}
+
+fn render_status(data: &Value) -> Option<String> {
+    let result: PipelineStatus = serde_json::from_value(data.clone()).ok()?;
+    let mut out = String::new();
+    for row in result.segments {
+        let _ = writeln!(
+            out,
+            "{} · {} · 总数 {}，完成 {}，进行中 {}，待办 {}，失败 {}",
+            stage(row.segment),
+            state(row.state),
+            row.total,
+            row.done,
+            row.running,
+            row.pending,
+            row.failed
+        );
+        for reason in row.failed_by_reason {
+            let _ = writeln!(out, "  {} × {}", safe_display(&reason.reason), reason.count);
+        }
+        if let Some(rate) = row.rate_per_min {
+            let _ = write!(out, "  每分钟完成 {rate:.1} 项");
+            if let Some(seconds) = row.eta_secs {
+                let _ = write!(out, "，预计剩余 {seconds} 秒");
+            }
+            out.push('\n');
+        }
+        waiting(&mut out, &row.waiting);
+    }
+    Some(out)
+}
+
+fn render_run(data: &Value) -> Option<String> {
+    let run: PipelineRun = serde_json::from_value(data.clone()).ok()?;
+    Some(summary(&run))
+}
+
+pub(super) fn summary(run: &PipelineRun) -> String {
+    let mut out = String::new();
+    for row in &run.segments {
+        let _ = writeln!(
+            out,
+            "{} · {} · 本次处理 {}，失败 {}，剩余 {}",
+            stage(row.segment),
+            state(row.state),
+            row.processed,
+            row.failed,
+            row.remaining
+        );
+        if row.failed != 0 {
+            let _ = writeln!(
+                out,
+                "  clairmap pipeline failures --segment {}",
+                row.segment.as_str()
+            );
+        }
+        waiting(&mut out, &row.waiting);
+    }
+    for (flag, text) in [
+        (run.budget_reached, "本次运行预算已到"),
+        (run.yielded, "本次运行已让行"),
+        (run.interrupted, "本次运行已中断"),
+    ] {
+        if flag {
+            let _ = writeln!(out, "{text}，可用 clairmap pipeline run 继续。");
+        }
+    }
+    out
+}
+
+fn render_failures(data: &Value) -> Option<String> {
+    let result: PipelineFailures = serde_json::from_value(data.clone()).ok()?;
+    let mut out = String::new();
+    for item in &result.items {
+        let _ = writeln!(
+            out,
+            "{} · {}",
+            safe_display(item.file_name.as_deref().unwrap_or(&item.document_id)),
+            item.reason_text
+        );
+    }
+    if let Some(cursor) = result.next_cursor {
+        let _ = writeln!(out, "下一页游标：{}", safe_display(&cursor));
+    }
+    if result.items.iter().any(|item| item.retryable) {
+        let _ = writeln!(
+            out,
+            "重排失败项：clairmap pipeline retry --segment {} --all",
+            result.segment.as_str()
+        );
+    }
+    if result.items.is_empty() {
+        out.push_str("没有匹配的失败项。\n");
+    }
+    Some(out)
+}
+
+fn render_retry(data: &Value) -> Option<String> {
+    let result: PipelineRetryResult = serde_json::from_value(data.clone()).ok()?;
+    Some(format!(
+        "{}：已重排 {} 项。\n",
+        stage(result.segment),
+        result.requeued
+    ))
+}

@@ -73,72 +73,88 @@ pub(super) enum Step {
     Field(Field),
 }
 
-pub(super) fn next(view: &Query<'_>, target: &Target, p: &mut Progress) -> Result<Step, SqlError> {
+pub(super) enum Fields {
+    Metadata([(SearchField, Option<String>); 5]),
+    Ir(BlockFields),
+}
+
+pub(super) fn next(
+    view: &Query<'_>,
+    target: &Target,
+    p: &mut Progress,
+    cached: &mut Option<Fields>,
+) -> Result<Step, SqlError> {
     let doc = &target.document;
     if matches!(p.proof.as_str(), "deleted" | "empty") {
         return Ok(Step::End);
     }
-    match target.channel {
-        Channel::Metadata => {
-            let origin = if p.slot == 0 && p.offset == 0 {
-                ingest::search_provenance_after(view, doc, &p.source, 1)?.pop()
-            } else {
-                Some(
-                    ingest::search_provenance(view, doc, &p.source)?
-                        .ok_or_else(|| SqlError::row_shape(0))?,
-                )
-            };
-            let Some(origin) = origin else {
-                return Ok(Step::End);
-            };
-            p.source.clone_from(&origin.id);
-            if origin.note && note::search_version(view, doc, Some(&origin.id))?.is_none() {
-                let mut skip = p.clone();
-                skip.slot = 0;
-                skip.offset = 0;
-                return Ok(Step::Skip(skip));
+    // 只在换出处、换块或从已持久化的偏移恢复时读库。
+    let next_source = p.slot == 0 && p.offset == 0;
+    if next_source || cached.is_none() {
+        *cached = Some(match target.channel {
+            Channel::Metadata => {
+                let origin = if next_source {
+                    ingest::search_provenance_after(view, doc, &p.source, 1)?.pop()
+                } else {
+                    Some(
+                        ingest::search_provenance(view, doc, &p.source)?
+                            .ok_or_else(|| SqlError::row_shape(0))?,
+                    )
+                };
+                let Some(origin) = origin else {
+                    return Ok(Step::End);
+                };
+                p.source.clone_from(&origin.id);
+                if origin.note && note::search_version(view, doc, Some(&origin.id))?.is_none() {
+                    let mut skip = p.clone();
+                    skip.slot = 0;
+                    skip.offset = 0;
+                    return Ok(Step::Skip(skip));
+                }
+                Fields::Metadata(provenance_fields(origin))
             }
-            let id = origin.id.clone();
-            let (field, text) = provenance_fields(origin)
-                .into_iter()
-                .nth(p.slot)
-                .ok_or_else(|| SqlError::row_shape(0))?;
-            Ok(Step::Field(Field {
-                field,
-                text: text.unwrap_or_default(),
-                id,
-                version: String::new(),
-            }))
-        }
-        Channel::Ir => {
-            let generation = p.proof.parse().map_err(|_| SqlError::row_shape(0))?;
-            let after = if p.source.is_empty() {
-                None
-            } else if p.slot == 0 && p.offset == 0 {
-                Some(p.ordinal)
-            } else {
-                p.ordinal.checked_sub(1)
-            };
-            let Some(block) = parse::ir_blocks_after(view, doc, generation, after, 1)?.pop() else {
-                return Ok(Step::End);
-            };
-            p.ordinal = block.seq;
-            p.source.clone_from(&block.block_id);
-            let (fields, _) = block_fields(view, doc, block)?;
-            let (field, text) = fields
-                .into_iter()
-                .nth(p.slot)
-                .flatten()
-                .unwrap_or((Text, String::new()));
-            Ok(Step::Field(Field {
-                field,
-                text,
-                id: p.source.clone(),
-                version: p.proof.clone(),
-            }))
-        }
-        Channel::Note => Ok(Step::End),
+            Channel::Ir => {
+                let generation = p.proof.parse().map_err(|_| SqlError::row_shape(0))?;
+                let after = if p.source.is_empty() {
+                    None
+                } else if next_source {
+                    Some(p.ordinal)
+                } else {
+                    p.ordinal.checked_sub(1)
+                };
+                let Some(block) = parse::ir_blocks_after(view, doc, generation, after, 1)?.pop()
+                else {
+                    return Ok(Step::End);
+                };
+                p.ordinal = block.seq;
+                p.source.clone_from(&block.block_id);
+                let (fields, _) = block_fields(view, doc, block)?;
+                Fields::Ir(fields)
+            }
+            Channel::Note => return Ok(Step::End),
+        });
     }
+    let (field, text, version) = match cached.as_mut().expect("已加载字段") {
+        Fields::Metadata(fields) => {
+            let (field, text) = fields
+                .get_mut(p.slot)
+                .ok_or_else(|| SqlError::row_shape(0))?;
+            (*field, text.take().unwrap_or_default(), String::new())
+        }
+        Fields::Ir(fields) => {
+            let (field, text) = fields
+                .get_mut(p.slot)
+                .and_then(Option::take)
+                .unwrap_or((Text, String::new()));
+            (field, text, p.proof.clone())
+        }
+    };
+    Ok(Step::Field(Field {
+        field,
+        text,
+        id: p.source.clone(),
+        version,
+    }))
 }
 
 pub(super) fn slots(channel: Channel) -> usize {

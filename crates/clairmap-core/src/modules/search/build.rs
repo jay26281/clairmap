@@ -4,9 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::pipeline::IndexFailureReason;
 use clairmap_contracts::search::{IndexMode, IndexRun, IndexState, SearchField};
 
-use crate::infra::db::{AuditDetail, DbError, OpHandle, OpSpec, SqlError};
+use crate::infra::db::{AuditDetail, DbError, OpHandle, OpSpec, SqlError, Tx};
 use crate::infra::jobs::{self, Claimed, JobKind};
 use crate::modules::{ingest, note, project::ProjectSession};
 
@@ -48,6 +49,8 @@ fn run_with_budget<B: Fn() -> bool>(
     interrupt: Option<&AtomicBool>,
     start_budget: impl FnOnce() -> B,
 ) -> Result<IndexRun, DbError> {
+    // 认领、复核来源、发布与结清任务共用同一连接，写侧热路径超过 rusqlite 缺省的 16 条缓存。
+    session.db.set_statement_cache_capacity(64);
     let label = match mode {
         IndexMode::Auto => "auto",
         IndexMode::Continue => "continue",
@@ -164,16 +167,207 @@ fn consume(
             }
         }
         let cleanup = op.write(|tx| store::clean(tx, &state.epoch))?;
-        let task = op.write(|tx| {
-            jobs::claim_next_excluding(tx, op.id(), &[JobKind::Index], &Default::default(), &[])
+        let tasks = op.write(|tx| {
+            let deadline = Instant::now() + BATCH_TIME;
+            let mut tasks = Vec::new();
+            while tasks.len() < WORK_PAGE as usize
+                && (tasks.is_empty() || Instant::now() < deadline)
+                && !cancelled()
+            {
+                let Some(task) = jobs::claim_next_excluding(
+                    tx,
+                    op.id(),
+                    &[JobKind::Index],
+                    &Default::default(),
+                    &[],
+                )?
+                else {
+                    break;
+                };
+                tasks.push(task);
+            }
+            Ok::<_, SqlError>(tasks)
         })?;
-        if let Some(task) = task {
-            process(session, op, &task, expired, cancelled, counts)?;
+        if !tasks.is_empty() {
+            process_page(session, op, &tasks, expired, cancelled, counts)?;
         } else if state.phase == IndexState::Ready && !cleanup {
             return Ok(());
         }
         attempted = true;
     }
+}
+
+struct Prepared<'a> {
+    task: &'a Claimed,
+    target: Target,
+    build: String,
+    batch: Batch,
+}
+
+#[derive(Default)]
+struct PreparedJob<'a> {
+    targets: Vec<Prepared<'a>>,
+    windows: usize,
+    bytes: usize,
+}
+
+fn progress_for(target: &Target, proof: String) -> Result<(Progress, String), SqlError> {
+    match target.progress.as_ref().filter(|p| p.proof == proof) {
+        Some(progress) => Ok((
+            progress.clone(),
+            target.build.clone().ok_or_else(|| SqlError::row_shape(0))?,
+        )),
+        None => Ok((
+            Progress {
+                proof,
+                ..Progress::default()
+            },
+            store::id()?,
+        )),
+    }
+}
+
+/// 小目标在同一短事务发布。长目标沿自己的持久游标推进；准备与编码都在写锁外。
+fn process_page(
+    session: &ProjectSession,
+    op: &OpHandle<'_>,
+    tasks: &[Claimed],
+    expired: &impl Fn() -> bool,
+    cancelled: &impl Fn() -> bool,
+    counts: &mut Counts,
+) -> Result<(), DbError> {
+    let mut ready = Vec::new();
+    let mut windows = 0;
+    let mut bytes = 0;
+    for (i, task) in tasks.iter().enumerate() {
+        if cancelled() || (i != 0 && expired()) {
+            break;
+        }
+        let prepared = session.db.read(|view| {
+            let mut job = PreparedJob::default();
+            for target in store::targets(view, task, 3)? {
+                if target.channel == Channel::Note {
+                    break;
+                }
+                let (progress, build) = progress_for(&target, source::proof(view, &target)?)?;
+                let batch = prepare_fields(view, &target, progress, cancelled)?;
+                if !batch.complete
+                    || job.windows + batch.windows.len() > BATCH_ITEMS
+                    || job.bytes + batch.bytes > BATCH_BYTES
+                {
+                    break;
+                }
+                job.windows += batch.windows.len();
+                job.bytes += batch.bytes;
+                job.targets.push(Prepared {
+                    task,
+                    target,
+                    build,
+                    batch,
+                });
+            }
+            Ok((!job.targets.is_empty()).then_some(job))
+        });
+        if let Ok(Some(job)) = prepared {
+            if windows + job.windows > BATCH_ITEMS || bytes + job.bytes > BATCH_BYTES {
+                publish_page(session, op, &ready, expired, cancelled, counts)?;
+                ready.clear();
+                windows = 0;
+                bytes = 0;
+            }
+            windows += job.windows;
+            bytes += job.bytes;
+            ready.push(job);
+        } else {
+            publish_page(session, op, &ready, expired, cancelled, counts)?;
+            ready.clear();
+            windows = 0;
+            bytes = 0;
+            process(session, op, task, expired, cancelled, counts)?;
+        }
+    }
+    publish_page(session, op, &ready, expired, cancelled, counts)
+}
+
+fn publish_page(
+    session: &ProjectSession,
+    op: &OpHandle<'_>,
+    mut ready: &[PreparedJob<'_>],
+    expired: &impl Fn() -> bool,
+    cancelled: &impl Fn() -> bool,
+    counts: &mut Counts,
+) -> Result<(), DbError> {
+    while !ready.is_empty() && !cancelled() {
+        reserve_space(session, ready.iter().map(|job| job.bytes).sum())?;
+        let saved = op.write(|tx| {
+            let deadline = Instant::now() + BATCH_TIME;
+            let mut saved = Vec::new();
+            for job in ready {
+                if !saved.is_empty() && (cancelled() || Instant::now() >= deadline) {
+                    break;
+                }
+                saved.push(save_job(tx, job, deadline)?);
+            }
+            Ok::<_, SqlError>(saved)
+        })?;
+        for (job, result) in ready.iter().zip(&saved) {
+            counts.indexed += result.indexed;
+            counts.empty += result.empty;
+            if let Some(state) = result.resume
+                && !expired()
+                && !cancelled()
+            {
+                if state == Saved::Superseded {
+                    counts.superseded += 1;
+                }
+                process(session, op, job.targets[0].task, expired, cancelled, counts)?;
+            }
+        }
+        ready = &ready[saved.len()..];
+        if expired() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct JobSave {
+    indexed: u64,
+    empty: u64,
+    resume: Option<Saved>,
+}
+
+/// 一个任务可同时覆盖同一文档的多条通道。逐通道核验后同批发布，剩余目标交给下一次唤醒。
+fn save_job(
+    tx: &mut Tx<'_>,
+    job: &PreparedJob<'_>,
+    deadline: Instant,
+) -> Result<JobSave, SqlError> {
+    let mut result = JobSave::default();
+    if !verify_targets(tx, &job.targets)? {
+        result.resume = Some(Saved::Superseded);
+        return Ok(result);
+    }
+    for item in &job.targets {
+        if result.indexed + result.empty != 0 && Instant::now() >= deadline {
+            break;
+        }
+        if !write_target(tx, item, deadline)? {
+            result.resume = Some(Saved::Pending);
+            break;
+        }
+        if item.batch.progress.wrote {
+            result.indexed += 1;
+        } else {
+            result.empty += 1;
+        }
+    }
+    if result.indexed + result.empty != 0 {
+        finish_publication(tx, &job.targets[0])?;
+        result.resume = None;
+    }
+    Ok(result)
 }
 
 fn process(
@@ -194,7 +388,16 @@ fn process(
         };
         let proof = match session.db.read(|view| source::proof(view, &target)) {
             Ok(proof) => proof,
-            Err(_) => return fail_target(op, task, &target, counts),
+            Err(error) => {
+                return fail_result(
+                    error,
+                    op,
+                    task,
+                    &target,
+                    IndexFailureReason::SourceUnavailable,
+                    counts,
+                );
+            }
         };
         if note_text
             .as_ref()
@@ -202,24 +405,8 @@ fn process(
         {
             note_text = None;
         }
-        let progress = target
-            .progress
-            .clone()
-            .filter(|p| p.proof == proof)
-            .unwrap_or_else(|| Progress {
-                proof,
-                ..Progress::default()
-            });
+        let (progress, build) = progress_for(&target, proof)?;
         let start = progress.clone();
-        let build = if target
-            .progress
-            .as_ref()
-            .is_some_and(|p| p.proof == progress.proof)
-        {
-            target.build.clone().ok_or_else(|| SqlError::row_shape(0))?
-        } else {
-            store::id()?
-        };
         if target.channel == Channel::Note
             && progress.proof != "empty"
             && progress.proof != "deleted"
@@ -236,7 +423,16 @@ fn process(
             });
             match input {
                 Ok((version, bytes)) => note_text = Some((progress.proof.clone(), version, bytes)),
-                Err(_) => return fail_target(op, task, &target, counts),
+                Err(error) => {
+                    return fail_result(
+                        error,
+                        op,
+                        task,
+                        &target,
+                        IndexFailureReason::SourceUnavailable,
+                        counts,
+                    );
+                }
             }
         }
         let batch = if let Some((_, version, bytes)) = note_text
@@ -268,14 +464,44 @@ fn process(
                 .read(|view| prepare_fields(view, &target, progress, cancelled))
             {
                 Ok(batch) => batch,
-                Err(_) => return fail_target(op, task, &target, counts),
+                Err(error) => {
+                    return fail_result(
+                        error,
+                        op,
+                        task,
+                        &target,
+                        if target.channel == Channel::Ir {
+                            IndexFailureReason::IrUnreadable
+                        } else {
+                            IndexFailureReason::SourceUnavailable
+                        },
+                        counts,
+                    );
+                }
             }
         };
         if !batch.complete && batch.windows.is_empty() && cancelled() && start == batch.progress {
             return Ok(());
         }
-        match save(session, op, task, &target, &build, &batch)? {
-            Saved::Published if batch.progress.wrote => {
+        let wrote = batch.progress.wrote;
+        reserve_space(session, batch.bytes)?;
+        let item = Prepared {
+            task,
+            target,
+            build,
+            batch,
+        };
+        match op.write(|tx| {
+            if !verify_targets(tx, std::slice::from_ref(&item))? {
+                return Ok::<_, SqlError>(Saved::Superseded);
+            }
+            if !write_target(tx, &item, Instant::now() + BATCH_TIME)? {
+                return Ok(Saved::Pending);
+            }
+            finish_publication(tx, &item)?;
+            Ok(Saved::Published)
+        })? {
+            Saved::Published if wrote => {
                 counts.indexed += 1;
                 return Ok(());
             }
@@ -401,12 +627,13 @@ fn prepare_fields(
     stop: &impl Fn() -> bool,
 ) -> Result<Batch, SqlError> {
     let mut batch = Batch::new(progress);
+    let mut fields = None;
     let deadline = Instant::now() + BATCH_TIME;
     let yield_batch = || stop() || Instant::now() >= deadline;
     // 进程被调度器挂起也给首个字段一次机会；否则反复抢不到 100 ms 时间片会毫无进展。
     while !stop() && (batch.steps == 0 || !batch.full(&yield_batch)) {
         let checkpoint = batch.progress.clone();
-        match source::next(view, target, &mut batch.progress)? {
+        match source::next(view, target, &mut batch.progress, &mut fields)? {
             source::Step::End => {
                 batch.complete = true;
                 break;
@@ -438,74 +665,100 @@ fn prepare_fields(
     Ok(batch)
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Saved {
     Pending,
     Published,
     Superseded,
 }
 
-fn save(
-    session: &ProjectSession,
-    op: &OpHandle<'_>,
-    task: &Claimed,
-    target: &Target,
-    build: &str,
-    batch: &Batch,
-) -> Result<Saved, DbError> {
+fn reserve_space(session: &ProjectSession, bytes: usize) -> Result<(), DbError> {
     // 可用空间已经扣除仍在磁盘上的旧页与 WAL；再预留新页、WAL 和检查点余量。
-    if !batch.windows.is_empty()
+    if bytes != 0
         && clairmap_platform::source::free_space(&session.dir).unwrap_or(0)
-            < RESERVE_BYTES + batch.bytes as u64 * 4
+            < RESERVE_BYTES + bytes as u64 * 4
     {
         return Err(DbError::InvalidOptions("索引空间不足"));
     }
-    Ok(op.write(|tx| {
-        let deadline = Instant::now() + BATCH_TIME;
-        let view = tx.query_view();
-        if !jobs::owns_attempt(&view, task)?
-            || !store::target(&view, task)?.is_some_and(|t| {
-                t.epoch == target.epoch
-                    && t.revision == target.revision
-                    && t.progress == target.progress
-                    && t.build == target.build
-            })
-            || source::proof(&view, target)? != batch.progress.proof
-        {
-            return Ok(Saved::Superseded);
+    Ok(())
+}
+
+fn verify_targets(tx: &Tx<'_>, items: &[Prepared<'_>]) -> Result<bool, SqlError> {
+    let task = items[0].task;
+    let view = tx.query_view();
+    if !jobs::owns_attempt(&view, task)? {
+        return Ok(false);
+    }
+    let current = store::targets(&view, task, items.len() as u32)?;
+    if current.len() != items.len() {
+        return Ok(false);
+    }
+    for (actual, item) in current.iter().zip(items) {
+        if actual != &item.target || source::proof(&view, actual)? != item.batch.progress.proof {
+            return Ok(false);
         }
-        let mut inserted = 0;
-        for (_, window) in &batch.windows {
-            if inserted > 0 && Instant::now() >= deadline {
-                break;
-            }
-            store::insert(tx, target, build, window)?;
-            inserted += 1;
+    }
+    Ok(true)
+}
+
+fn write_target(tx: &mut Tx<'_>, item: &Prepared<'_>, deadline: Instant) -> Result<bool, SqlError> {
+    let Prepared {
+        target,
+        build,
+        batch,
+        ..
+    } = item;
+    let mut inserted = 0;
+    for (_, window) in &batch.windows {
+        if inserted > 0 && Instant::now() >= deadline {
+            break;
         }
-        let (progress, publish) = batch.write_progress(inserted);
-        store::update(
-            tx,
-            target,
-            Some(build),
-            (!publish).then_some(progress),
-            if publish { "published" } else { "pending" },
-        )?;
-        if publish {
-            store::handoff(tx, target, task)?;
-            store::settle(tx, task, false)?;
+        store::insert(tx, target, build, window)?;
+        inserted += 1;
+    }
+    let (progress, publish) = batch.write_progress(inserted);
+    store::update(
+        tx,
+        target,
+        Some(build),
+        (!publish).then_some(progress),
+        if publish { "published" } else { "pending" },
+    )?;
+    Ok(publish)
+}
+
+fn finish_publication(tx: &mut Tx<'_>, item: &Prepared<'_>) -> Result<(), SqlError> {
+    store::handoff(tx, &item.target, item.task)?;
+    store::settle(tx, item.task, false)
+}
+
+fn fail_result(
+    error: DbError,
+    op: &OpHandle<'_>,
+    task: &Claimed,
+    target: &Target,
+    fallback: IndexFailureReason,
+    counts: &mut Counts,
+) -> Result<(), DbError> {
+    use crate::infra::db::SqlErrorKind;
+    let reason = match &error {
+        DbError::Sql(sql) if sql.kind() == SqlErrorKind::Busy || sql.is_disk_full() => {
+            return Err(error);
         }
-        Ok::<_, SqlError>(if publish {
-            Saved::Published
-        } else {
-            Saved::Pending
-        })
-    })?)
+        DbError::Integrity { .. } => IndexFailureReason::Integrity,
+        DbError::Sql(sql) if sql.is_integrity() => IndexFailureReason::Integrity,
+        DbError::Sql(sql) if sql.is_too_large() => IndexFailureReason::TargetTooLarge,
+        DbError::Sql(_) => fallback,
+        _ => IndexFailureReason::Internal,
+    };
+    fail_target(op, task, target, reason, counts)
 }
 
 fn fail_target(
     op: &OpHandle<'_>,
     task: &Claimed,
     target: &Target,
+    reason: IndexFailureReason,
     counts: &mut Counts,
 ) -> Result<(), DbError> {
     let failed = op.write(|tx| {
@@ -515,7 +768,7 @@ fn fail_target(
         }
         let current = store::target(&view, task)?.is_some_and(|t| t.revision == target.revision);
         if current {
-            store::update(tx, target, None, None, "failed")?;
+            store::record_failure(tx, target, reason)?;
         }
         store::handoff(tx, target, task)?;
         store::settle(tx, task, current)?;
@@ -532,6 +785,95 @@ fn fail_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sch_001_one_claim_publishes_two_channels_and_hands_off_the_third() {
+        let project = ingest::test_support::TestProject::new();
+        let session = &project.session;
+        let note = note::add_note(session, "索引通道样本", &Default::default()).unwrap();
+        session
+            .db
+            .write(OpSpec::new(AuditAction::NoteAdd, session.via), |tx| {
+                super::super::invalidate(tx, &note.document_id, &[Channel::Ir])
+            })
+            .unwrap();
+        let op = session
+            .db
+            .begin_op(
+                OpSpec::new(AuditAction::SearchIndex, session.via)
+                    .target(&session.id)
+                    .exclusive(),
+            )
+            .unwrap();
+        let task = op
+            .write(|tx| {
+                jobs::claim_next_excluding(tx, op.id(), &[JobKind::Index], &Default::default(), &[])
+            })
+            .unwrap()
+            .unwrap();
+        let targets = session
+            .db
+            .read(|view| {
+                store::targets(view, &task, 2)?
+                    .into_iter()
+                    .map(|target| {
+                        let (progress, build) =
+                            progress_for(&target, source::proof(view, &target)?)?;
+                        let mut batch = Batch::new(progress);
+                        batch.complete = true;
+                        Ok(Prepared {
+                            task: &task,
+                            target,
+                            build,
+                            batch,
+                        })
+                    })
+                    .collect::<Result<_, _>>()
+            })
+            .unwrap();
+        let job = PreparedJob {
+            targets,
+            ..Default::default()
+        };
+        let saved = op
+            .write(|tx| save_job(tx, &job, Instant::now() + Duration::from_secs(60)))
+            .unwrap();
+        assert_eq!(saved.empty, 2);
+        assert!(saved.resume.is_none());
+        op.finish(AuditDetail::new()).unwrap();
+        assert_eq!(session.db.read(store::status).unwrap().pending, 1);
+        assert_eq!(
+            session.db.read(|v| jobs::count(v, JobKind::Index)).unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn sch_001_page_publishes_all_targets_and_settles_their_tasks() {
+        let project = ingest::test_support::TestProject::new();
+        let session = &project.session;
+        let docs = u64::from(WORK_PAGE) + 1;
+        for index in 0..docs {
+            note::add_note(
+                session,
+                &format!("索引批次样本 {index}"),
+                &Default::default(),
+            )
+            .unwrap();
+        }
+        let result =
+            run_with_budget(session, IndexMode::Continue, false, None, || || false).unwrap();
+        assert_eq!(result.indexed + result.empty, docs * 2);
+        assert_eq!(result.failed, 0);
+        assert_eq!(result.remaining, 0);
+        assert_eq!(
+            session
+                .db
+                .read(|v| jobs::queued_count_of(v, &[JobKind::Index]))
+                .unwrap(),
+            0
+        );
+    }
 
     #[test]
     fn sch_001_gui_budget_commits_a_batch_and_resumes_until_complete() {

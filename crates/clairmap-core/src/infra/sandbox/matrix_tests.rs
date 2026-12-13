@@ -64,6 +64,7 @@ fn parse_run(
     let request = ParseRequest {
         trigger: Trigger::Manual,
         limit: None,
+        batch_time: None,
         run: RunContext {
             paths: paths.unwrap_or_else(|| bench.install.paths(&bench.data_dir)),
             project_dir: &session.dir,

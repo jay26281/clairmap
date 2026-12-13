@@ -87,6 +87,9 @@ mod rule;
 #[path = "render_search.rs"]
 pub(super) mod search;
 
+#[path = "render_pipeline.rs"]
+mod pipeline;
+
 /// 渲染函数：数据不符合预期结构时返回 `None`，由调用方回退为 JSON。
 type Renderer = fn(&Value) -> Option<String>;
 
@@ -109,6 +112,7 @@ const TABLES: &[&[(&str, Renderer)]] = &[
     llm::RENDERERS,
     // 随手记版本读取
     note::RENDERERS,
+    pipeline::RENDERERS,
     // `project` 组此后新增的命令
     project::RENDERERS,
     qa::RENDERERS,
@@ -540,13 +544,20 @@ pub(crate) fn text_for(command: &str, data: &Value, invocation: Invocation) -> S
     {
         return doc_show(&detail, true);
     }
-    renderer(command)
+    let mut text = renderer(command)
         .and_then(|render| render(data))
         .unwrap_or_else(|| {
             let mut json = serde_json::to_string_pretty(data).unwrap_or_default();
             json.push('\n');
             json
-        })
+        });
+    if let Some(summary) = data
+        .get("pipeline")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+    {
+        text.push_str(&pipeline::summary(&summary));
+    }
+    text
 }
 
 /// 版本：`detailed` 时附各契约的主版本。
@@ -3327,6 +3338,7 @@ mod tests {
             sandbox: None,
             ocr: None,
             ocr_cache: None,
+            high_throughput: None,
         }
     }
 

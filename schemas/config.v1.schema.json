@@ -237,6 +237,18 @@
       },
       "type": "object"
     },
+    "PerformanceConfig": {
+      "additionalProperties": false,
+      "description": "只从本机配置文件读取的性能设置。",
+      "properties": {
+        "high_throughput": {
+          "default": false,
+          "description": "高吞吐模式。设为真后，下一个进程不主动开启 SQLCipher 内存保护（D178）。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "SandboxConfig": {
       "additionalProperties": false,
       "description": "沙箱配置（SBX-004、SBX-005、SBX-007；规范 sandbox.md 第 6.1 节）。\n\n`min_level` 只认全局配置文件（不走环境变量层，不进项目层，没有命令参数）；其余四个键只在本机层面生效\n（缺省 → 全局文件 → 环境变量），不进项目层。缺省值与范围见各字段；代码里用 `SandboxConfig::WORKERS` 等常量。",
@@ -374,6 +386,13 @@
         "on_long_tree": "continue"
       },
       "description": "解析（切片 5：长树展开的提醒，ADR-0036 D62 第 3 点）。"
+    },
+    "performance": {
+      "$ref": "#/$defs/PerformanceConfig",
+      "default": {
+        "high_throughput": false
+      },
+      "description": "本机性能设置（D178）。"
     },
     "sandbox": {
       "$ref": "#/$defs/SandboxConfig",

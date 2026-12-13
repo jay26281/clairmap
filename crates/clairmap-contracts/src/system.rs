@@ -351,6 +351,21 @@ pub struct DoctorReport {
     /// 还没有缓存表时不出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_cache: Option<DoctorOcrCache>,
+    /// 本机高吞吐设置和本进程生效状态（D178）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high_throughput: Option<DoctorHighThroughput>,
+}
+
+/// 高吞吐模式的设置与生效状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DoctorHighThroughput {
+    /// 本机文件中的设置（未设置时为假）。
+    pub configured: bool,
+    /// 本机文件或缺省。
+    pub source: MinLevelSource,
+    /// 本进程的数据库内存保护实际已关闭。
+    pub active: bool,
 }
 
 /// 等级的判定依据（`SANDBOX_LEVEL` 发现项的“判定依据”）。
@@ -904,6 +919,7 @@ mod tests {
             sandbox,
             ocr: None,
             ocr_cache: None,
+            high_throughput: None,
         }
     }
 

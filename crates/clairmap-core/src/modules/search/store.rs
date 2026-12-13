@@ -1,5 +1,7 @@
 //! 只访问本模块派生表。作业与权威源由调用方并入同一事务。
 
+use clairmap_contracts::parse_cmd::ReasonCount;
+use clairmap_contracts::pipeline::IndexFailureReason;
 use clairmap_contracts::search::{IndexState, IndexStatus, SearchField};
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +74,7 @@ pub(super) fn status(view: &Query<'_>) -> Result<IndexStatus, SqlError> {
             index_version: None,
             pending: 0,
             failed: 0,
+            failed_by_reason: Vec::new(),
         });
     };
     let count = |status: &str| -> Result<u64, SqlError> {
@@ -80,12 +83,47 @@ pub(super) fn status(view: &Query<'_>) -> Result<IndexStatus, SqlError> {
             &[(&state.epoch).into(), status.into()],
         )?)
     };
+    let failed = count("failed")?;
+    let failed_by_reason = if failed == 0 {
+        Vec::new()
+    } else {
+        let reason = failure_column(view)?;
+        view.query_all(
+            &format!("SELECT {reason}, count(*) FROM sch_doc_state WHERE epoch = ?1 AND status = 'failed' GROUP BY 1"),
+            &[(&state.epoch).into()],
+            |r| Ok(ReasonCount { reason: r.get_text(0)?, count: number(r.get_i64(1)?)? }),
+        )?
+    };
     Ok(IndexStatus {
         state: state.phase,
         index_version: Some(state.version),
         pending: count("pending")?,
-        failed: count("failed")?,
+        failed,
+        failed_by_reason,
     })
+}
+
+pub(super) fn failure_column(view: &Query<'_>) -> Result<&'static str, SqlError> {
+    let migrated = crate::infra::db::has_migration(view, "sch", 2)?;
+    Ok(if migrated {
+        "coalesce(failure_reason, 'internal')"
+    } else {
+        "'internal'"
+    })
+}
+
+pub(super) fn pipeline_due(view: &Query<'_>) -> Result<Option<IndexState>, SqlError> {
+    let Some(state) = state(view)? else {
+        return Ok(Some(IndexState::Unbuilt));
+    };
+    if state.phase != IndexState::Ready {
+        return Ok(Some(state.phase));
+    }
+    let pending = view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM sch_doc_state WHERE epoch=?1 AND status='pending')",
+        &[(&state.epoch).into()],
+    )?;
+    Ok((pending != 0).then_some(state.phase))
 }
 
 pub(super) fn id() -> Result<String, SqlError> {
@@ -128,7 +166,7 @@ pub(super) fn mark(
             &[epoch.into(), document.into(), channel.label().into()])?;
         tx.execute("INSERT INTO sch_doc_state (epoch, document_id, channel, revision, task_id, status) \
                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending') ON CONFLICT(epoch, document_id, channel) DO UPDATE SET \
-                    revision = excluded.revision, task_id = excluded.task_id, status = 'pending', build_id = NULL, progress = NULL",
+                    revision = excluded.revision, task_id = excluded.task_id, status = 'pending', build_id = NULL, progress = NULL, failure_reason = NULL",
             &[epoch.into(), document.into(), channel.label().into(), (&id()?).into(), (&task).into()])?;
     }
     Ok(())
@@ -159,6 +197,7 @@ pub(super) struct Progress {
     pub wrote: bool,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Target {
     pub epoch: String,
     pub document: String,
@@ -168,13 +207,22 @@ pub(super) struct Target {
     pub progress: Option<Progress>,
 }
 
-pub(super) fn target(view: &Query<'_>, task: &jobs::Claimed) -> Result<Option<Target>, SqlError> {
-    view.query_opt("SELECT d.epoch, d.channel, d.revision, d.build_id, d.progress FROM sch_doc_state d \
-                    JOIN sch_state s ON s.epoch = d.epoch WHERE s.version = ?2 AND d.task_id = ?1 AND d.status = 'pending' AND d.document_id = ?3 \
-                    ORDER BY d.channel LIMIT 1", &[(&task.task_id).into(), VERSION.into(), (&task.subject_id).into()], |r| {
+pub(super) fn targets(
+    view: &Query<'_>,
+    task: &jobs::Claimed,
+    limit: u32,
+) -> Result<Vec<Target>, SqlError> {
+    view.query_all("SELECT d.epoch, d.channel, d.revision, d.build_id, d.progress FROM sch_doc_state d \
+                    WHERE d.epoch = (SELECT epoch FROM sch_state WHERE key = 'index' AND version = ?2) \
+                      AND d.task_id = ?1 AND d.status = 'pending' AND d.document_id = ?3 \
+                    ORDER BY d.channel LIMIT ?4", &[(&task.task_id).into(), VERSION.into(), (&task.subject_id).into(), limit.into()], |r| {
         let progress = r.get_opt_text(4)?.map(|s| serde_json::from_str(&s).map_err(|_| SqlError::row_shape(4))).transpose()?;
         Ok(Target { epoch: r.get_text(0)?, document: task.subject_id.clone(), channel: Channel::from_label(&r.get_text(1)?)?, revision: r.get_text(2)?, build: r.get_opt_text(3)?, progress })
     })
+}
+
+pub(super) fn target(view: &Query<'_>, task: &jobs::Claimed) -> Result<Option<Target>, SqlError> {
+    Ok(targets(view, task, 1)?.pop())
 }
 
 pub(super) fn update(
@@ -202,6 +250,19 @@ pub(super) fn update(
     if n != 1 {
         return Err(SqlError::row_shape(0));
     }
+    Ok(())
+}
+
+pub(super) fn record_failure(
+    tx: &mut Tx<'_>,
+    target: &Target,
+    reason: IndexFailureReason,
+) -> Result<(), SqlError> {
+    update(tx, target, None, None, "failed")?;
+    tx.execute(
+        "UPDATE sch_doc_state SET failure_reason = ?1 WHERE epoch = ?2 AND document_id = ?3 AND channel = ?4",
+        &[reason.as_str().into(), (&target.epoch).into(), (&target.document).into(), target.channel.label().into()],
+    )?;
     Ok(())
 }
 
@@ -344,9 +405,103 @@ pub(super) fn handoff(
     task: &jobs::Claimed,
 ) -> Result<(), SqlError> {
     let params = [(&target.epoch).into(), (&task.task_id).into()];
-    if tx.query_view().query_i64("SELECT count(*) FROM sch_doc_state WHERE epoch = ?1 AND task_id = ?2 AND status = 'pending'", &params)? > 0 {
+    if tx.query_view().query_i64(
+        "SELECT EXISTS (SELECT 1 FROM sch_doc_state INDEXED BY sch_doc_state_task \
+        WHERE epoch = ?1 AND task_id = ?2 AND status = 'pending')",
+        &params,
+    )? != 0
+    {
         let next = wake(tx, &target.document)?;
-        tx.execute("UPDATE sch_doc_state SET task_id = ?3 WHERE epoch = ?1 AND task_id = ?2 AND status = 'pending'", &[params[0], params[1], (&next).into()])?;
+        tx.execute(
+            "UPDATE sch_doc_state INDEXED BY sch_doc_state_task SET task_id = ?3 \
+                    WHERE epoch = ?1 AND task_id = ?2 AND status = 'pending'",
+            &[params[0], params[1], (&next).into()],
+        )?;
     }
     Ok(())
+}
+
+pub(super) fn pipeline_counts(view: &Query<'_>) -> Result<(u64, u64, u64), SqlError> {
+    let available = |after| {
+        crate::modules::ingest::search_document_count_after(view, after)
+            .map(|n| n.saturating_mul(Channel::ALL.len() as u64))
+    };
+    let Some(state) = state(view)? else {
+        return Ok((0, 0, available("")?));
+    };
+    if state.phase == IndexState::Incompatible || state.phase == IndexState::Unbuilt {
+        return Ok((0, 0, available("")?));
+    }
+    // 索引目标和其唤醒任务不同：一次认领取得同一资料的多个通道。
+    let params = [(&state.epoch).into()];
+    let done = view.query_i64(
+        "SELECT count(*) FROM sch_doc_state WHERE epoch=?1 AND status='published'",
+        &params,
+    )?;
+    let mut running = 0;
+    for task in jobs::running_tasks(view, JobKind::Index)? {
+        running += view.query_i64(
+            "SELECT count(*) FROM sch_doc_state WHERE task_id=?1 AND epoch=?2 AND status='pending'",
+            &[(&task).into(), (&state.epoch).into()],
+        )?;
+    }
+    let unregistered = if state.phase == IndexState::Building {
+        let past_cursor: u64 = number(view.query_i64(
+            "SELECT count(*) FROM sch_doc_state WHERE epoch=?1 AND document_id>?2",
+            &[(&state.epoch).into(), (&state.cursor).into()],
+        )?)?;
+        available(&state.cursor)?.saturating_sub(past_cursor)
+    } else {
+        0
+    };
+    Ok((number(done)?, number(running)?, unregistered))
+}
+
+pub(super) fn pipeline_failures(view: &Query<'_>) -> Result<Vec<jobs::FailureRow>, SqlError> {
+    let Some(state) = state(view)? else {
+        return Ok(Vec::new());
+    };
+    let reason = failure_column(view)?;
+    // job 模块提供最近一次尝试的事实。目标的 task_id 是这轮失败对应的唤醒。
+    let rows = view.query_all(
+        &format!(
+            "SELECT document_id, channel, {reason}, task_id
+                  FROM sch_doc_state WHERE epoch=?1 AND status='failed'"
+        ),
+        &[(&state.epoch).into()],
+        |r| {
+            Ok((
+                r.get_text(0)?,
+                r.get_text(1)?,
+                r.get_text(2)?,
+                r.get_text(3)?,
+            ))
+        },
+    )?;
+    rows.into_iter()
+        .map(|(document, channel, reason, task)| {
+            let (stamp, attempts) = jobs::attempt_stamp(view, &task)?.unwrap_or_default();
+            Ok(jobs::FailureRow {
+                id: format!("{document}/{channel}"),
+                document,
+                reason,
+                stamp,
+                attempts,
+                channel: Some(channel),
+            })
+        })
+        .collect()
+}
+
+pub(super) fn retry_target(tx: &mut Tx<'_>, item: &jobs::FailureRow) -> Result<bool, SqlError> {
+    let Some(state) = state(&tx.query_view())? else {
+        return Ok(false);
+    };
+    let channel = Channel::from_label(
+        item.channel
+            .as_deref()
+            .ok_or_else(|| SqlError::row_shape(0))?,
+    )?;
+    mark(tx, &state.epoch, &item.document, &[channel], false)?;
+    Ok(true)
 }

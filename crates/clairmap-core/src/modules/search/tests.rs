@@ -300,6 +300,7 @@ fn real_worker(worker: std::path::PathBuf, models: Option<&std::path::Path>) {
     let request = parse::ParseRequest {
         trigger: parse::Trigger::Manual,
         limit: None,
+        batch_time: None,
         run: sandbox::RunContext {
             paths: dirs.paths(&data_dir, &key_dir),
             project_dir: &session.dir,

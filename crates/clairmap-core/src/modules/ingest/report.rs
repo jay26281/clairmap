@@ -396,6 +396,7 @@ pub(super) fn import_report(
             limits_hit: extras.limits_hit,
             // 自动消费的结果由命令层（轨道 C）填；导入模块自己不解析
             parse: None,
+            pipeline: None,
         }))
     })?
 }
@@ -443,6 +444,7 @@ pub(super) fn batch_report(
             repaired_objects: 0,
             limits_hit: Vec::new(),
             parse: None,
+            pipeline: None,
         }))
     })?
 }

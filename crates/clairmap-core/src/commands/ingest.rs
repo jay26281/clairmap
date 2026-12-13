@@ -84,6 +84,7 @@ const DEFAULT_LIMIT_HELP: &str = "缺省 100，上限 10000";
 const DOC_MASK_ARG: ArgSpec = ArgSpec::flag("mask", "仅本次开启遮挡");
 
 const IMPORT_ARGS: &[ArgSpec] = &[
+    super::pipeline::UNTIL_ARG,
     ArgSpec::positional(
         "paths",
         "路径",
@@ -377,7 +378,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         )
         .args(IMPORT_ARGS)
         // ADR-0052 的契约先行：这些字段待核心线实现后开放。
-        .pending_fields(&["until", "category", "tag"])
+        .pending_fields(&["category", "tag"])
         .examples(&[
             Example {
                 note: "导入客户提供的文件夹（递归），记录来源；中断（Ctrl-C、断电）后重跑同一条命令即从中断处续导",
@@ -406,7 +407,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         ])
         .effect(Effect::Write)
         .scope(Scope::Project)
-        .audit(&[AuditAction::Import])
+        .audit(&[AuditAction::Import, AuditAction::Parse, AuditAction::Extract, AuditAction::GraphProject, AuditAction::SearchIndex, AuditAction::PasswordAdd])
         .needs_state()
         .sample(sample_import)
         .next_steps(import_next_steps)
@@ -936,6 +937,10 @@ pub(super) fn import_request(
 }
 
 fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, CommandError> {
+    if params.no_parse && params.until.is_some() {
+        return Err(CommandError::usage("--no-parse 与 --until 不能同用"));
+    }
+    let until = params.until.unwrap_or_default();
     let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::Import)?;
     let config = write_config(engine, &runtime, &session.id)?;
     let masked = config.display.mask_secrets;
@@ -948,24 +953,27 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
     match ingest::run_import(&session, &request, &progress) {
         Ok(outcome) => {
             log.import(engine, &session, &outcome.report);
-            // 批次提交之后接着消费本项目的解析队列（ADR-0035 D55 第 1 点；sandbox.md 第 14.3 节）。没有新入队的任务时也消费
-            // 队列里已有的；遇到冲突或被沙箱拒绝只给一条提示，导入照常成功，任务留在 `queued`（`--no-parse` 跳过）。
-            let parse_progress = |progress: parse::ParseProgress| {
-                engine.emit_progress(ProgressEvent::parsing(
-                    progress.completed,
-                    Some(progress.total),
-                    progress.remaining_secs,
-                ))
+            let (parsed, pipeline) = if no_parse {
+                super::search::auto(engine, &session);
+                (None, None)
+            } else {
+                super::pipeline::auto_follow(
+                    engine,
+                    &runtime,
+                    &session,
+                    super::pipeline::Followup {
+                        until,
+                        trigger: Trigger::Import,
+                        no_ocr,
+                        parse_limit: None,
+                    },
+                )
             };
-            let parsed = super::parse::auto_parse(
-                engine,
-                &session,
-                Trigger::Import,
-                no_parse,
-                no_ocr,
-                Some(&parse_progress),
-            )?;
-            Ok(import_reply(outcome, parsed, masked))
+            let mut reply = import_reply(outcome, parsed, masked);
+            if let Some(report) = &mut reply.data {
+                report.pipeline = pipeline;
+            }
+            Ok(reply)
         }
         Err(IngestError::Denied { error_class }) => {
             Err(own_data_denied(&runtime, &session, error_class))

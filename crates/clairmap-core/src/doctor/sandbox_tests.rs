@@ -1328,6 +1328,7 @@ fn sbx_004_the_min_level_environment_variable_has_its_own_finding() {
         sandbox: None,
         ocr: None,
         ocr_cache: None,
+        high_throughput: None,
     };
     super::super::add_env_findings(
         &mut report,

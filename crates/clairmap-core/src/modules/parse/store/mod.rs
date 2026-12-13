@@ -903,12 +903,12 @@ pub(crate) fn blocks_after(
     view.query_all(
         &format!(
             "SELECT {BLOCK_COLUMNS} FROM prs_block WHERE document_id = ?1 AND generation = ?2 \
-             AND (?3 IS NULL OR seq > ?3) ORDER BY seq LIMIT ?4"
+             AND seq > ?3 ORDER BY seq LIMIT ?4"
         ),
         &[
             Param::from(document_id),
             Param::from(i64::from(generation)),
-            Param::from(after_seq.map(i64::from)),
+            Param::from(after_seq.map_or(-1, i64::from)),
             Param::from(i64::from(limit)),
         ],
         block_row,

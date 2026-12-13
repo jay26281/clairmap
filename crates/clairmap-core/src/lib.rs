@@ -67,6 +67,8 @@ pub struct Engine {
     prompts: Option<Arc<dyn commands::ParsePrompts>>,
     /// 中断标志（[`Engine::with_interrupt`]）：适配层在 Ctrl-C 等时置起，支持中断的长操作看到后优雅收尾。
     interrupt: Option<Arc<AtomicBool>>,
+    pipeline_yield: Option<Arc<AtomicBool>>,
+    pipeline_rates: commands::pipeline::Rates,
 }
 
 /// 手写 `Debug`：进度回调与交互钩子是闭包，只说有没有；全局状态里有密钥，口令槽里可能有口令，都不经 `{:?}` 输出。
@@ -112,6 +114,8 @@ impl Engine {
             password_call: Mutex::new(()),
             prompts: None,
             interrupt: None,
+            pipeline_yield: None,
+            pipeline_rates: Default::default(),
         }
     }
 
@@ -177,6 +181,19 @@ impl Engine {
     pub fn with_interrupt(mut self, flag: Arc<AtomicBool>) -> Self {
         self.interrupt = Some(flag);
         self
+    }
+
+    /// 适配层在有前台工作时置起信号，流水线在批间让行。
+    #[must_use]
+    pub fn with_pipeline_yield(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.pipeline_yield = Some(flag);
+        self
+    }
+
+    pub(crate) fn pipeline_should_yield(&self) -> bool {
+        self.pipeline_yield
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// 适配层接上的中断标志（没有接时为 `None`）。
@@ -387,7 +404,9 @@ impl Engine {
 
     /// `doctor`：只读自检（PLT-011）。有错误级发现时由命令层转为 `CHECK_FAILED`。
     pub fn doctor(&self) -> Result<DoctorReport, CommandError> {
-        let mut report = doctor::diagnose_system(&self.locations()?);
+        let locations = self.locations()?;
+        let mut report = doctor::diagnose_system(&locations);
+        doctor::add_high_throughput(&mut report, &locations.data_dir.path);
         doctor::add_env_findings(&mut report, &self.env.clairmap_names());
         Ok(report)
     }

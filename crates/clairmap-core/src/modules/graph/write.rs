@@ -34,13 +34,46 @@ pub(crate) fn maintain_session(
     options: impl Into<Option<extract::RulesetOptions>>,
     interrupt: Option<&AtomicBool>,
 ) -> Result<GraphMaintenance, DbError> {
+    maintain_with_mode(
+        session,
+        runtime,
+        options.into(),
+        interrupt,
+        if backfill {
+            maintenance::MaintenanceMode::Backfill
+        } else {
+            maintenance::MaintenanceMode::Queued
+        },
+    )
+}
+
+pub(crate) fn maintain_batch(
+    session: &ProjectSession,
+    runtime: &Runtime,
+) -> Result<GraphMaintenance, DbError> {
+    maintain_with_mode(
+        session,
+        runtime,
+        Some(extract::RulesetOptions::default()),
+        None,
+        maintenance::MaintenanceMode::Pipeline,
+    )
+}
+
+fn maintain_with_mode(
+    session: &ProjectSession,
+    runtime: &Runtime,
+    options: Option<extract::RulesetOptions>,
+    interrupt: Option<&AtomicBool>,
+    mode: maintenance::MaintenanceMode,
+) -> Result<GraphMaintenance, DbError> {
     let ids = HmacIds::new(session.keys.id_key());
     let run = maintenance::maintain(
         &session.db,
         &runtime.global,
         session.via,
-        backfill,
-        options.into(),
+        mode,
+        options,
         || interrupt.is_some_and(|flag| flag.load(Ordering::Relaxed)),
         |tx, document, input| match publish_document(
             tx,

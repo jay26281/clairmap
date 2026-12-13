@@ -282,6 +282,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "failed_by_reason": {
+          "description": "当前 epoch 的失败目标按固定原因代码计数。",
+          "items": {
+            "$ref": "#/$defs/ReasonCount"
+          },
+          "type": "array"
+        },
         "index_version": {
           "format": "uint32",
           "minimum": 0,
@@ -443,6 +450,32 @@
           "description": "解析得到的字段与记录证据。块 ID 的定位摘要不包含结构证据。"
         }
       },
+      "type": "object"
+    },
+    "ReasonCount": {
+      "description": "一种失败原因的任务数。",
+      "properties": {
+        "count": {
+          "description": "任务数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "原因（`Reason` 的序列化文本）。",
+          "examples": [
+            "parse_error",
+            "timeout",
+            "schema_invalid",
+            "crashed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "count"
+      ],
       "type": "object"
     },
     "SearchExcerpt": {
