@@ -14,6 +14,7 @@
 | [plugin.md](plugin.md) | 插件类型、清单、协议、生命周期、隔离 | PLG-001–006 | `plugin.*` |
 | [rule-pack.md](rule-pack.md) | 规则包格式、匹配器、校验器、样例、加载检查与限额、签名、内置包与写法约束 | EXT-001–006、EXT-011、EXT-012、EXT-013 | `rules.pack` |
 | [log-events.md](log-events.md) | 审计事件、哈希链、检查点、脱敏、处理记录 | LOG-001–008 | `log.audit-event` |
+| [findings.md](findings.md) | 风险发现：九类发现的判定口径、数据模型与稳定 ID、置信度与评分、生命周期与人工处置、风险规则包、增量计算、导出与评测 | GRF-002/003/007/008、RPT-001/002 | `cli.finding-*`、`risk.pack`、`rsk.decision-envelope` |
 | [command-api.md](command-api.md) | 命令模型、JSON 输出、错误码与退出码、交互规则 | PLT-009、ARC-007、MCP-002 | `cli.*` |
 | [gui.md](gui.md) | 桌面界面：信息架构、页面、交互、安全相关的呈现、视觉系统、扩展机制、分期（v1 初稿，2026-12-07） | PLT-004、PLT-017、PRV-*、ING-015/016、NTE-006/007、GRF-005、ERS-008、LOG-007、SEC-008/012 | — |
 | [sync.md](sync.md) | 可同步数据设计（M1 起遵守）；同步协议提纲（M4 前定稿） | ARC-009、SYN-* | `ontology.decision-op` |
@@ -23,7 +24,7 @@
 - **编码**：UTF-8，无 BOM；行尾 LF。
 - **时间**：RFC 3339、UTC、毫秒精度，如 `2026-11-28T08:30:00.000Z`。需要跨端排序的地方另带 HLC 时间戳（见 sync.md）。
 - **哈希与签名的输入**：JSON 先按 RFC 8785（JCS）规范化再计算；字段拼接用 `0x00` 分隔。
-- **ID 前缀**：文档 `doc_`、出处 `prv_`、块 `blk_`、提及 `men_`、文档标签 `dtg_`、实体 `ent_`、关系 `rel_`，后接 32 位小写十六进制（128 位）。项目、客户端、操作、批次、笔记、任务、审计事件使用 UUIDv7 的标准文本形式。
+- **ID 前缀**：文档 `doc_`、出处 `prv_`、块 `blk_`、提及 `men_`、文档标签 `dtg_`、实体 `ent_`、关系 `rel_`、发现 `fnd_`，后接 32 位小写十六进制（128 位）。项目、客户端、操作、批次、笔记、任务、审计事件使用 UUIDv7 的标准文本形式。
 - **版本**：每个契约有主版本号，Schema 文件名为 `<名称>.v<主版本>.schema.json`，`$id` 为 `urn:clairmap:schema:<名称>:v<主版本>`。
   - 新增可选字段：不升主版本。
   - 删除字段、改变类型或含义：升主版本，保留旧版 Schema，并提供数据迁移（NFR-006）。

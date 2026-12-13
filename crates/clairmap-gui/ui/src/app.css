@@ -375,6 +375,16 @@ button.primary kbd {
   filter: brightness(0.97);
 }
 
+.activity-pill.failed {
+  background: var(--warn-bg);
+  color: var(--text-1);
+}
+
+.pill-failed {
+  color: var(--warn);
+  font-weight: 600;
+}
+
 .mini-bar {
   width: 46px;
   height: 4px;
@@ -2125,11 +2135,37 @@ table.r-table td.ocr {
   font-style: italic;
 }
 
+/* 只在词与词之间折行：主机名、IP、口令这类不带空格的词不被拆开（列宽按最长的词定，放不下时表格横向滚动）；
+   单个词超过单元格的上限宽度时才在词中间断开。 */
 .cell-text {
   max-height: 6em;
   overflow: hidden;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+}
+
+/* 列宽：列头右边的把手，拖动调宽或调窄；调过之后单元格不再受默认的上限宽度约束 */
+table.r-table th {
+  position: relative;
+}
+
+.col-grip {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  z-index: 2;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+}
+
+.col-grip:hover {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+table.r-table.sized th,
+table.r-table.sized td {
+  max-width: none;
 }
 
 td.expanded .cell-text,
@@ -4341,4 +4377,144 @@ button.cand-main:not(:disabled):hover {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+/* —— 后台任务面板的流水线各段（gui.md 第 6.16 节）—— */
+.pipe-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pipe-seg {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line-1);
+}
+
+.pipe-seg.off {
+  opacity: 0.7;
+}
+
+.pipe-seg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pipe-seg progress {
+  width: 100%;
+  margin: 6px 0 2px;
+}
+
+.pipe-seg-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.pipe-state-running,
+.pipe-state-queued {
+  color: var(--accent);
+}
+
+.pipe-state-waiting_lock,
+.pipe-state-waiting,
+.pipe-state-paused {
+  color: var(--warn);
+}
+
+.pipe-wait {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.warn-text {
+  color: var(--warn);
+}
+
+.pipe-failures {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--bg-2);
+}
+
+.pipe-failure {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-1);
+}
+
+.pipe-failure:last-of-type {
+  border-bottom: none;
+}
+
+.pipe-failure-name {
+  overflow-wrap: anywhere;
+}
+
+/* 检索页：索引的诊断入口（D176），平时收起 */
+.search-index-more {
+  margin: 4px 0 8px;
+  font-size: 13px;
+}
+
+.search-index-more summary {
+  cursor: pointer;
+  color: var(--text-2);
+}
+
+/* 阅读器的块窗口（PRV-004）：窗口两头的提示，滚近时接着读 */
+.doc-window {
+  margin: 0 0 6px;
+}
+
+.doc-edge {
+  margin: 10px 0;
+  padding: 10px;
+  border: 1px dashed var(--line-2);
+  border-radius: 6px;
+  color: var(--text-2);
+  text-align: center;
+  font-size: 13px;
+}
+
+/* 容器的“子件里的实体”（试用评测第 4 节第 4 条） */
+.child-entities {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-1);
+}
+
+.child-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0;
+}
+
+.child-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-1);
+  text-align: left;
+}
+
+.child-row:hover {
+  background: var(--hover);
+}
+
+.child-row .count {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 12px;
 }

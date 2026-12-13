@@ -7,7 +7,7 @@
   import { timeText } from "../format";
   import { t } from "../i18n";
   import type { Outcome } from "../ipc";
-  import { app, call, closeOverlay, navigate, pushActivity, pushNotice, refreshStats, withProject } from "../state.svelte";
+  import { app, call, closeOverlay, navigate, noteRegisterOnly, pushActivity, pushNotice, refreshStats, withProject } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Overlay from "./Overlay.svelte";
   import SafeText from "./SafeText.svelte";
@@ -34,6 +34,7 @@
       withProject({
         ...(fromClipboard ? { from_clipboard: true } : { text }),
         ...(from === "" ? {} : { source: from }),
+        ...noteRegisterOnly(),
       }),
     );
     busy = false;

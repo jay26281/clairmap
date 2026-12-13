@@ -132,6 +132,11 @@ impl ResultPage {
         }
     }
 
+    pub(super) fn start_scan(&mut self) {
+        self.seen.clear();
+        self.data.more = None;
+    }
+
     pub(crate) fn truncate(&mut self) {
         self.data.truncated = true;
         let status = &mut self.data.projects[0];
@@ -229,13 +234,19 @@ pub(super) fn visit_filtered(
     )
 }
 
+pub(super) struct WordScan<'a> {
+    pub(super) words: &'a literal::Words,
+    pub(super) expression: &'a str,
+    pub(super) candidate_limit: u32,
+}
+
 pub(super) fn visit_matching(
     view: &Query<'_>,
     r: &Request<'_>,
     output: &mut ResultPage,
     budget: &mut WorkBudget,
     filter: &mut impl CandidateFilter,
-    words: Option<&literal::Words>,
+    words: Option<WordScan<'_>>,
     mut accept: impl FnMut(SearchHit, Option<&str>, usize, u16) -> bool,
 ) -> Result<(), SqlError> {
     let Some(state) = store::state(view)? else {
@@ -244,8 +255,30 @@ pub(super) fn visit_matching(
     if !matches!(state.phase, IndexState::Ready | IndexState::Building) {
         return Ok(());
     }
-    let expression = words.map_or_else(|| literal::phrase(r.query), literal::Words::expression);
-    let mut before = output.before;
+    let phrase;
+    let expression = if let Some(scan) = &words {
+        scan.expression
+    } else {
+        phrase = literal::phrase(r.query);
+        &phrase
+    };
+    let doc = words.as_ref().and(r.doc);
+    let (first, last) = match doc {
+        Some(doc) => {
+            let Some(bounds) = store::candidate_bounds(view, &state.epoch, doc)? else {
+                output.data.more = Some(false);
+                return Ok(());
+            };
+            bounds
+        }
+        None => (i64::MIN, i64::MAX - 1),
+    };
+    let mut before = output.before.min(last.saturating_add(1));
+    let end_rows = words.as_ref().map_or(budget.row_limit, |scan| {
+        budget
+            .row_limit
+            .min(budget.rows.saturating_add(scan.candidate_limit))
+    });
     let mut alive = HashMap::new();
     let mut generations = HashMap::new();
     if r.limit == 0 && !r.probe_more {
@@ -256,13 +289,17 @@ pub(super) fn visit_matching(
             output.truncate();
             return Ok(());
         }
+        if budget.rows == end_rows {
+            output.truncate();
+            return Ok(());
+        }
         let page = store::candidates(
             view,
             &state.epoch,
-            &expression,
-            before,
-            PAGE.min(budget.row_limit - budget.rows),
-            words.and(r.doc),
+            expression,
+            (first, before),
+            PAGE.min(end_rows - budget.rows),
+            doc,
         )?;
         if page.is_empty() {
             if matches!(output.data.projects[0].state, SearchProjectState::Searched) {
@@ -339,7 +376,7 @@ pub(super) fn visit_matching(
                             .ok_or_else(|| SqlError::row_shape(0))?,
                 )
                 .ok_or_else(|| SqlError::row_shape(0))?;
-            let matches = if let Some(words) = words {
+            let matches = if let Some(scan) = &words {
                 if let Some(generation) = generation {
                     checked.key = Identity::Window(
                         m.document.clone(),
@@ -351,7 +388,7 @@ pub(super) fn visit_matching(
                 } else if m.field == SearchField::NoteText {
                     checked.key = Identity::NoteWindow(m.document.clone(), m.start);
                 }
-                words.locations(raw)
+                scan.words.locations(raw)
             } else {
                 literal::find(raw, r.query)
                     .map(|span| vec![(span, 1)])

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { graphBehind } from "../lib/pipeline";
+  import { currentStatus, pipelineSource } from "../lib/pipeline-state.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
   import { BANDS, bandOfScore, confidenceText, onlyStoredScore, relationBand, strongestEvidence, topSignals, type ConfidenceEvidence } from "../lib/confidence";
   // 实体与关系（gui.md 第 6.7 节，G4 第一部分；GRF-001，切片 9b 的 entity / relation 命令）：只读的列表、详情与证据。
@@ -168,6 +170,8 @@
    * 抽取任务失败的先重新入队（`retry_failed`），输入已变化的为过期文档排新代次（`stale`），其余只消费队列。
    */
   const retryRunnable = $derived(available("extract.run"));
+  /** 后台流水线可用时，图谱由后台推进，未追平只显示进度（gui.md 第 6.16 节）。 */
+  const graphPipelineOn = pipelineSource() !== null;
   function retryParams(status: ProjectionStatus): { retry_failed?: boolean; stale?: boolean } {
     if (status.reason === "failed" && hasArg("extract.run", "retry_failed")) {
       return { retry_failed: true };
@@ -556,6 +560,14 @@
       {:else}
         <div class="muted">{t("graph.backfill.cli")}</div>
       {/if}
+    </div>
+  {:else if p.state === "pending" && graphPipelineOn && p.reason !== "failed" && p.reason !== "partial_parse"}
+    <!-- 后台流水线在推进图谱（D175 第 6 点）：只显示进度，不再需要点“重试”；“重试”只留给失败项 -->
+    {@const behind = graphBehind(currentStatus())}
+    <div class="box notice">
+      <div>{behind ? t("graph.behind", { count: behind.left.toLocaleString() }) : projectionText(p)}</div>
+      {#if behind && behind.total > 0}<progress max={behind.total} value={behind.done}></progress>{/if}
+      <div class="muted small">{t("graph.behind.background")}</div>
     </div>
   {:else if p.state === "pending"}
     {@const next = nextStep(p)}

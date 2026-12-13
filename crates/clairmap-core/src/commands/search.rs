@@ -731,12 +731,31 @@ fn filter_search(
     {
         target.check_migrations(&db)?;
     }
-    let ids = if query.is_none() {
-        Some(HmacIds::new(target.keys()?.id_key()))
-    } else {
-        None
-    };
-    let writing = query.is_none() && target.live_operation();
+    if query.is_none() {
+        let ids = HmacIds::new(target.keys()?.id_key());
+        let output = target
+            .registry
+            .read(|global| {
+                Ok(db.read_with_scan_deadline(|view, timing| {
+                    Ok(filter::documents(
+                        view,
+                        global,
+                        &ids,
+                        &target.project,
+                        params.doc.as_deref(),
+                        &selectors,
+                        timing,
+                    ))
+                }))
+            })
+            .map_err(fixed_error)?
+            .map_err(fixed_error)?
+            .map_err(structured_error)?;
+        // 仅以读快照的修订和图谱代次约束续页。运行锁本身不证明有写入。
+        target.recheck()?;
+        return Ok(Reply::ok(output));
+    }
+    let query = query.as_deref().ok_or_else(query_usage)?;
     let deadline = search::WorkBudget::index_deadline();
     let mut work = search::WorkBudget::new(deadline);
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -751,77 +770,48 @@ fn filter_search(
     let mut text_result = None;
     let read = target.registry.read(|global| {
         Ok(db.read(|view| {
-            let result = if let Some(query) = query.as_ref() {
-                let doc = match params
-                    .doc
-                    .as_deref()
-                    .map(|doc| ingest::search_resolve_document(view, doc))
-                    .transpose()
-                {
-                    Ok(doc) => doc,
-                    Err(error) => return Ok(Err(QueryError::Document(error))),
-                };
-                let request = search::Request {
-                    project: &target.project,
-                    doc: doc.as_deref(),
-                    query,
-                    limit,
-                    masked: false,
-                    probe_more: true,
-                };
-                filter::text(
-                    view,
-                    global,
-                    &request,
-                    &selectors,
-                    &mut work,
-                    &mut text_result,
-                )?;
-                Ok(None)
-            } else if let Some(ids) = ids.as_ref() {
-                filter::documents(
-                    view,
-                    global,
-                    ids,
-                    &target.project,
-                    params.doc.as_deref(),
-                    &selectors,
-                    &mut work,
-                )
-                .map(Some)
-            } else {
-                Err(QueryError::Internal)
+            let doc = match params
+                .doc
+                .as_deref()
+                .map(|doc| ingest::search_resolve_document(view, doc))
+                .transpose()
+            {
+                Ok(doc) => doc,
+                Err(error) => return Ok(Err(QueryError::Document(error))),
             };
-            Ok(result)
+            let request = search::Request {
+                project: &target.project,
+                doc: doc.as_deref(),
+                query,
+                limit,
+                masked: false,
+                probe_more: true,
+            };
+            filter::text(
+                view,
+                global,
+                &request,
+                &selectors,
+                &mut work,
+                &mut text_result,
+            )?;
+            Ok(Ok(()))
         }))
     });
     target.registry.clear_deadline().map_err(fixed_error)?;
     db.clear_deadline().map_err(fixed_error)?;
-    let documents = if cancelled.load(Ordering::Relaxed) {
-        filter::truncated(
-            text_result
-                .as_mut()
-                .ok_or_else(|| structured_error(QueryError::Budget))?,
-        );
-        None
+    if cancelled.load(Ordering::Relaxed) {
+        filter::truncated(&mut text_result, &target.project);
     } else {
         read.map_err(fixed_error)?
             .map_err(fixed_error)?
-            .map_err(structured_error)?
-    };
-    let output = documents
-        .or(text_result)
-        .ok_or_else(|| structured_error(QueryError::Internal))?;
-    match &output {
-        SearchFilter::Text { projects, .. }
-            if projects[0].state == SearchProjectState::Incompatible =>
-        {
-            return Err(incompatible());
-        }
-        SearchFilter::Documents { next_cursor, .. } => {
-            target.check_paging(writing, params.cursor.is_some() || next_cursor.is_some())?
-        }
-        _ => {}
+            .map_err(structured_error)?;
+    }
+    let output = text_result.ok_or_else(|| structured_error(QueryError::Internal))?;
+    if matches!(&output, SearchFilter::Text {projects, ..}
+        if projects[0].state == SearchProjectState::Incompatible)
+    {
+        return Err(incompatible());
     }
     target.recheck()?;
     Ok(Reply::ok(output))

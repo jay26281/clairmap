@@ -11,8 +11,8 @@ use clairmap_contracts::pipeline::*;
 use clairmap_contracts::search::IndexState;
 
 use super::{
-    CommandError, Engine, ProjectState, Query, SqlError, db_error, enabled, ext, graph, jobs,
-    kinds, sch, search, table,
+    CommandError, Engine, IMPLEMENTED_SEGMENTS, ProjectState, Query, SqlError, db_error, enabled,
+    ext, graph, jobs, kinds, sch, search, table,
 };
 
 fn unit(segment: PipelineSegment) -> SegmentUnit {
@@ -41,7 +41,7 @@ pub(super) fn describe(
 ) -> Result<Snapshot, SqlError> {
     let mut index_scanning = false;
     let mut segments = Vec::new();
-    for segment in PipelineSegment::ALL {
+    for segment in IMPLEMENTED_SEGMENTS {
         let mut row = SegmentStatus {
             segment,
             unit: unit(segment),

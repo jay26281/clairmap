@@ -306,12 +306,63 @@ pub(super) fn insert(
     Ok(())
 }
 
+/// 有界估计词频。只取 FTS 行键，常见词到达上限即停止。
+pub(super) fn sample_frequency(
+    view: &Query<'_>,
+    phrase: &str,
+    limit: u32,
+) -> Result<i64, SqlError> {
+    view.query_i64(
+        "SELECT count(*) FROM (SELECT rowid FROM sch_fts WHERE sch_fts MATCH ?1 LIMIT ?2)",
+        &[phrase.into(), limit.into()],
+    )
+}
+
+/// 用在职构建的行键范围约束 FTS 查询。索引末尾的隐式 rowid 允许直接取两个端点。
+pub(super) fn candidate_bounds(
+    view: &Query<'_>,
+    epoch: &str,
+    document: &str,
+) -> Result<Option<(i64, i64)>, SqlError> {
+    let bounds = view.query_all(
+        "SELECT
+          (SELECT rid FROM sch_block_map WHERE epoch=d.epoch AND document_id=d.document_id
+           AND channel=d.channel AND build_id=d.build_id ORDER BY rid LIMIT 1),
+          (SELECT rid FROM sch_block_map WHERE epoch=d.epoch AND document_id=d.document_id
+           AND channel=d.channel AND build_id=d.build_id ORDER BY rid DESC LIMIT 1)
+         FROM sch_doc_state d WHERE epoch=?1 AND document_id=?2 AND status='published'",
+        &[epoch.into(), document.into()],
+        |row| Ok((row.get_opt_i64(0)?, row.get_opt_i64(1)?)),
+    )?;
+    Ok(bounds
+        .into_iter()
+        .filter_map(|(lo, hi)| lo.zip(hi))
+        .reduce(|(lo, hi), (next_lo, next_hi)| (lo.min(next_lo), hi.max(next_hi))))
+}
+
+pub(super) fn seed_documents(
+    view: &Query<'_>,
+    epoch: &str,
+    phrase: &str,
+    limit: u32,
+) -> Result<Vec<Option<String>>, SqlError> {
+    view.query_all(
+        "SELECT m.document_id,
+                coalesce(m.epoch=?2 AND d.status='published' AND d.build_id=m.build_id, 0)
+         FROM sch_fts f LEFT JOIN sch_block_map m ON m.rid=f.rowid
+         LEFT JOIN sch_doc_state d ON d.epoch=m.epoch AND d.document_id=m.document_id AND d.channel=m.channel
+         WHERE sch_fts MATCH ?1 ORDER BY f.rowid DESC LIMIT ?3",
+        &[phrase.into(), epoch.into(), limit.into()],
+        |row| Ok((row.get_text(0)?, row.get_i64(1)? != 0)),
+    ).map(|seeds| seeds.into_iter().map(|(document, live)| live.then_some(document)).collect())
+}
+
 /// 先按 FTS 行键推进，连未发布的候选也计入预算。左连接发现孤立词元时不伪报空结果。
 pub(super) fn candidates(
     view: &Query<'_>,
     epoch: &str,
     phrase: &str,
-    before: i64,
+    bounds: (i64, i64),
     limit: u32,
     document: Option<&str>,
 ) -> Result<Vec<Mapping>, SqlError> {
@@ -319,8 +370,8 @@ pub(super) fn candidates(
           coalesce(d.status = 'published' AND m.epoch = ?2 AND d.build_id = m.build_id, 0) \
           FROM sch_fts f LEFT JOIN sch_block_map m ON m.rid = f.rowid \
           LEFT JOIN sch_doc_state d ON d.epoch = m.epoch AND d.document_id = m.document_id AND d.channel = m.channel \
-          WHERE sch_fts MATCH ?1 AND f.rowid < ?3 AND (?5 IS NULL OR m.document_id = ?5) ORDER BY f.rowid DESC LIMIT ?4",
-        &[phrase.into(), epoch.into(), before.into(), limit.into(), document.into()], |r| Ok(Mapping {
+          WHERE sch_fts MATCH ?1 AND f.rowid < ?3 AND f.rowid >= ?6 AND (?5 IS NULL OR m.document_id = ?5) ORDER BY f.rowid DESC LIMIT ?4",
+        &[phrase.into(), epoch.into(), bounds.1.into(), limit.into(), document.into(), bounds.0.into()], |r| Ok(Mapping {
             rid: r.get_i64(0)?, document: r.get_text(1)?, field: parse_enum(&r.get_text(2)?).ok_or_else(|| SqlError::row_shape(2))?, source: r.get_text(3)?, version: r.get_text(4)?, ordinal: number(r.get_i64(5)?)?, start: number(r.get_i64(6)?)?, end: number(r.get_i64(7)?)?, note: r.get_opt_text(8)?, visible: r.get_i64(9)? != 0,
         }))
 }

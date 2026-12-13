@@ -445,6 +445,13 @@ impl<'c> Query<'c> {
         }
     }
 
+    /// 本快照最近一次已提交写事务的 HLC。长操作的中间事务也推进它。
+    pub(crate) fn write_revision(&self) -> Result<u64, SqlError> {
+        let revision =
+            self.query_i64("SELECT last_hlc FROM sys_hlc_state WHERE name='main'", &[])?;
+        u64::try_from(revision).map_err(|_| SqlError::row_shape(0))
+    }
+
     pub(crate) fn bounded<'a>(&'a self, budget: &'a ReadBudget) -> Query<'a> {
         Query {
             conn: self.conn,

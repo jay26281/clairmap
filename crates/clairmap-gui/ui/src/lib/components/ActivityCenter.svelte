@@ -1,6 +1,7 @@
 <script lang="ts">
-  // 活动中心（gui.md 第 6.16 节）：进行中的长任务（导入、解析、抽取、语义分析）与刚完成的结果；点结果进对应页面。
-  // 文字只有计数，不含文件名与内容。
+  // 后台任务面板（gui.md 第 6.16 节，原“活动中心”）：上面是本窗口发起的前台长任务，接着是流水线各段（PipelineSection），
+  // 再是刚完成的结果与最近的批次。核心还没有 pipeline.* 时退回原来的写法，加一句“待核心更新”。
+  // 文字只有计数，不含文件名与内容（失败项的资料名经 SafeText）。
   import type { BatchList, LlmQueueReport } from "../commands";
   import { queueProgress } from "../llm";
   import { timeText } from "../format";
@@ -9,10 +10,13 @@
   import { app, navigate, projectById, projectTitle, startParse } from "../state.svelte";
   import Icon from "./Icon.svelte";
   import Overlay from "./Overlay.svelte";
+  import PipelineSection from "./PipelineSection.svelte";
   import ProgressView from "./ProgressView.svelte";
+  import { pipelineSource } from "../pipeline-state.svelte";
   import SafeText from "./SafeText.svelte";
   import { available, call, withProject } from "../state.svelte";
 
+  const source = pipelineSource();
   const jobProject = $derived(app.job ? projectById(app.job.projectId) : null);
 
   // 模型任务的进度事件只是当前这个任务的块数：另取整个队列的进度，任务在跑时每 3 秒刷新一次。
@@ -39,7 +43,7 @@
 </script>
 
 <Overlay title={t("activity.title")} side>
-  <h3>{t("activity.running")}</h3>
+  <h3>{t("pipeline.foreground")}</h3>
   {#if app.job}
     {#if jobProject && jobProject.id !== app.currentId}
       <div class="muted">{t("activity.project")} <SafeText value={projectTitle(jobProject)} /></div>
@@ -63,11 +67,18 @@
     {/if}
   {:else}
     <div class="muted">{t("activity.idle")}</div>
-    {#if available("parse.run")}
+    {#if available("parse.run") && !source}
       <div class="row">
         <button type="button" onclick={() => startParse()}><Icon name="parse" size={16} /> {t("action.parse")}</button>
       </div>
     {/if}
+  {/if}
+
+  <h3>{t("pipeline.title")}</h3>
+  {#if source}
+    <PipelineSection {source} />
+  {:else}
+    <div class="muted">{t("pipeline.pending.core")}</div>
   {/if}
 
   <h3>{t("activity.recent")}</h3>
