@@ -1,0 +1,1436 @@
+use std::collections::BTreeSet;
+use std::convert::Infallible;
+use std::sync::{LazyLock, OnceLock};
+
+use clairmap_contracts::classify::Sensitivity;
+use clairmap_contracts::common::{Hlc, Span};
+use clairmap_contracts::ir::{ExternalRefKind as K, HiddenReason, TextOrigin};
+use clairmap_contracts::location::EvidenceRevision;
+use clairmap_contracts::ontology::{AttributePair, EntityType as E, RelationType as R, Source};
+use sha2::{Digest, Sha256};
+
+use super::*;
+use crate::pack::PackOrigin;
+
+static PACK: LazyLock<LoadedRiskPack> = LazyLock::new(|| {
+    let pack = load_risk_pack(BUILTIN_RISK_PACK, PackOrigin::Builtin).unwrap();
+    assert!(pack.issues.is_empty(), "{:?}", pack.issues);
+    pack
+});
+
+fn fake_hmac(label: &str, parts: &[&[u8]]) -> Result<[u8; 32], Infallible> {
+    // 只在测试中使用的确定性回调；核心另用真实项目密钥验证。
+    Ok(Sha256::digest([label.as_bytes(), &parts.join(&0u8)].join(&0u8)).into())
+}
+
+fn detect_type(kind: FindingType, facts: Facts<'_>) -> Vec<FindingDraft> {
+    detect(&PACK, facts, &Default::default(), &fake_hmac)
+        .unwrap()
+        .findings
+        .into_iter()
+        .filter(|f| f.finding_type == kind)
+        .collect()
+}
+
+fn one(kind: FindingType, facts: Facts<'_>, subkind: &str) -> FindingDraft {
+    let mut findings = detect_type(kind, facts);
+    assert_eq!(findings.len(), 1, "{kind:?}, {subkind}");
+    let finding = findings.pop().unwrap();
+    assert_eq!(finding.subkind, subkind);
+    assert!(finding.evidence_count > 0);
+    assert!(!finding.evidence.is_empty());
+    finding
+}
+
+fn none(kind: FindingType, facts: Facts<'_>, case: usize) {
+    assert!(detect_type(kind, facts).is_empty(), "{kind:?}, 反例 {case}");
+}
+
+fn attrs(data: &[(&str, &str)]) -> Vec<AttributePair> {
+    data.iter()
+        .map(|(name, value)| AttributePair {
+            name: (*name).into(),
+            value: (*value).into(),
+        })
+        .collect()
+}
+
+fn entity(id: &str, kind: E) -> EntityFact<'_> {
+    EntityFact {
+        basis_id: id,
+        canonical_id: id,
+        kind,
+        value: None,
+        attributes: &[],
+        rejected: false,
+    }
+}
+
+fn mention<'a>(id: &'a str, doc: &'a str, entity: &'a str, kind: E) -> MentionFact<'a> {
+    static REVISION: OnceLock<EvidenceRevision> = OnceLock::new();
+    MentionFact {
+        id,
+        document: doc,
+        block: "b",
+        span: Span { start: 0, end: 3 },
+        revision: REVISION.get_or_init(|| EvidenceRevision {
+            hlc: Hlc {
+                wall_ms: 1,
+                counter: 0,
+            },
+            client_id: "fixture".into(),
+        }),
+        basis_entity: Some(entity),
+        connection_has_password: None,
+        value: None,
+        kind,
+        confidence: 0.90,
+        source: Source::Rule,
+        origin: TextOrigin::Native,
+        attributes: &[],
+        live: true,
+        rejected: false,
+        strict: true,
+        hidden: None,
+        block_kind: EvidenceBlock::Body,
+        parent: None,
+        record: None,
+        record_role: None,
+    }
+}
+
+fn relation<'a>(id: &'a str, kind: R, from: &'a str, to: &'a str) -> RelationFact<'a> {
+    RelationFact {
+        id,
+        kind,
+        from,
+        to,
+        documents: &["d"],
+        attributes: &[],
+        rejected: false,
+    }
+}
+
+#[test]
+fn grf_002_plaintext_credential_positive_and_negative() {
+    let kind = FindingType::PlaintextCredential;
+    for (ty, credential_kind, expected) in [
+        (E::Credential, "password", "password"),
+        (E::Credential, "file_password", "file_password"),
+        (E::Credential, "otp", "session_or_invite"),
+        (E::Credential, "mnemonic", "mnemonic"),
+        (E::PrivateKey, "", "private_key"),
+        (E::Webhook, "", "webhook"),
+        (E::AccessKey, "", "access_key_id"),
+        (E::ConnectionString, "", "connection_string"),
+        (E::Credential, "", "api_secret"),
+    ] {
+        let properties = attrs(&[("credential_kind", credential_kind)]);
+        let entities = [entity("x", ty)];
+        let mut m = mention("m", "d", "x", ty);
+        m.attributes = &properties;
+        m.connection_has_password = (ty == E::ConnectionString).then_some(true);
+        if ty == E::PrivateKey {
+            m.basis_entity = None;
+        }
+        let finding = one(
+            kind,
+            Facts {
+                entities: &entities,
+                mentions: &[m],
+                ..Default::default()
+            },
+            expected,
+        );
+        assert_eq!(
+            finding.anchor.kind,
+            if ty == E::PrivateKey {
+                AnchorKind::Mention
+            } else {
+                AnchorKind::Entity
+            }
+        );
+    }
+    for (case, (ty, property)) in [
+        (E::Credential, ("example", "true")),
+        (E::Credential, ("partial", "true")),
+        (E::Credential, ("credential_kind", "pin")),
+        (E::Credential, ("credential_kind", "cvv")),
+        (E::ConnectionString, ("", "")),
+        (E::PasswordHash, ("hash_algo", "bcrypt")),
+        (E::Credential, ("", "")),
+        (E::Credential, ("", "")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let properties = attrs(&[property]);
+        let entities = [entity("x", ty)];
+        let mut m = mention("m", "d", "x", ty);
+        m.attributes = &properties;
+        m.live = case != 6;
+        m.rejected = case == 7;
+        none(
+            kind,
+            Facts {
+                entities: &entities,
+                mentions: &[m],
+                ..Default::default()
+            },
+            case,
+        );
+    }
+
+    let entities = [
+        entity("parent", E::ConnectionString),
+        entity("x", E::Credential),
+        entity("ak", E::AccessKey),
+    ];
+    let parent = mention("p", "d", "parent", E::ConnectionString);
+    let child = MentionFact {
+        parent: Some("p"),
+        ..mention("c", "d", "x", E::Credential)
+    };
+    let finding = one(
+        kind,
+        Facts {
+            entities: &entities,
+            mentions: &[parent, child],
+            ..Default::default()
+        },
+        "connection_string",
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|m| m.role == EvidenceRole::Component)
+    );
+    let ak = mention("a", "d", "ak", E::AccessKey);
+    let relations = [relation("pair", R::PairsWith, "ak", "x")];
+    let finding = one(
+        kind,
+        Facts {
+            entities: &entities,
+            mentions: &[
+                ak,
+                MentionFact {
+                    parent: None,
+                    ..child
+                },
+            ],
+            relations: &relations,
+            ..Default::default()
+        },
+        "cloud_key",
+    );
+    assert!(finding.anchor.key == "x");
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|m| m.role == EvidenceRole::Component)
+    );
+}
+
+#[test]
+fn grf_002_password_reuse_positive_and_negative() {
+    let kind = FindingType::PasswordReuse;
+    let entities = [
+        entity("x", E::Credential),
+        entity("a", E::Account),
+        entity("b", E::Account),
+        entity("t1", E::Host),
+        entity("t2", E::Service),
+    ];
+    for (credential, bindings, expected) in [
+        ("password", &[][..], "suspected"),
+        ("passphrase", &[][..], "suspected"),
+        ("default_password", &[][..], "suspected"),
+        ("device_local", &[][..], "suspected"),
+        (
+            "password",
+            &[
+                relation("r1", R::UsesCredential, "a", "x"),
+                relation("r2", R::UsesCredential, "b", "x"),
+            ],
+            "cross_account",
+        ),
+        (
+            "password",
+            &[
+                relation("r1", R::AuthenticatesTo, "x", "t1"),
+                relation("r2", R::AuthenticatesTo, "x", "t2"),
+            ],
+            "cross_account",
+        ),
+    ] {
+        let properties = attrs(&[("credential_kind", credential)]);
+        let m = MentionFact {
+            attributes: &properties,
+            ..mention("m", "d", "x", E::Credential)
+        };
+        let next = MentionFact {
+            id: "m2",
+            document: "d2",
+            ..m
+        };
+        let facts = Facts {
+            entities: &entities,
+            mentions: &[m, next],
+            relations: bindings,
+            ..Default::default()
+        };
+        let finding = one(kind, facts, expected);
+        assert_eq!(
+            finding.confidence.score >= 0.80,
+            expected == "cross_account"
+        );
+    }
+    for (case, (credential, doc, account)) in [
+        ("otp", "d2", false),
+        ("pin", "d2", false),
+        ("cvv", "d2", false),
+        ("token", "d2", false),
+        ("password", "d", false),
+        ("password", "d2", true),
+        ("password", "d2", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let properties = attrs(&[("credential_kind", credential)]);
+        let relations = [RelationFact {
+            documents: &["d", "d2"],
+            ..relation("same", R::UsesCredential, "a", "x")
+        }];
+        let m = MentionFact {
+            attributes: &properties,
+            rejected: case == 6,
+            ..mention("m", "d", "x", E::Credential)
+        };
+        let next = MentionFact {
+            id: "m2",
+            document: doc,
+            ..m
+        };
+        none(
+            kind,
+            Facts {
+                entities: &entities,
+                mentions: &[m, next],
+                relations: if account { &relations } else { &[] },
+                ..Default::default()
+            },
+            case,
+        );
+    }
+    // 复用仅按 ID，在没有弱口令检测时不会读取凭据值。
+    let properties = attrs(&[("credential_kind", "password")]);
+    let m = MentionFact {
+        attributes: &properties,
+        ..mention("m", "d", "x", E::Credential)
+    };
+    let next = MentionFact {
+        id: "m2",
+        document: "d2",
+        ..m
+    };
+    let disabled = ["clairmap.risk/default-or-weak-password".to_owned()].into();
+    struct UnexpectedLookup;
+    impl PasswordValues for UnexpectedLookup {
+        fn password(&self, _: &str) -> Option<&str> {
+            panic!("复用不应读取值");
+        }
+    }
+    let no_value = UnexpectedLookup;
+    let result = detect(
+        &PACK,
+        Facts {
+            entities: &entities,
+            mentions: &[m, next],
+            password: Some(&no_value),
+            ..Default::default()
+        },
+        &disabled,
+        &fake_hmac,
+    )
+    .unwrap();
+    assert!(result.findings.iter().any(|f| f.finding_type == kind));
+}
+
+#[test]
+fn grf_002_privileged_account_positive_and_negative() {
+    let kind = FindingType::PrivilegedAccountExposure;
+    for (case, (name, expected)) in [
+        ("DEMO\\Administrator", "name_only"),
+        ("oracle", "name_only"),
+        ("opsadmin", "name_only"),
+        ("normal", "name_only"),
+        ("member", "name_only"),
+        ("owner-user", "with_target"),
+        ("root2", "name_only"),
+        ("admin@example.invalid", "with_secret"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let privileged = attrs(&[("privileged", "true")]);
+        let permission = attrs(&[("permission", "owner")]);
+        let entities = [
+            EntityFact {
+                value: Some(name),
+                attributes: if case == 3 { &privileged } else { &[] },
+                ..entity("a", E::Account)
+            },
+            EntityFact {
+                value: Some("wheel"),
+                ..entity("g", E::UserGroup)
+            },
+            entity("t", E::Host),
+            entity("c", E::Credential),
+        ];
+        let relations = [
+            relation("group", R::MemberOf, "a", "g"),
+            RelationFact {
+                attributes: &permission,
+                ..relation("perm", R::HasPermission, "a", "t")
+            },
+            relation("target", R::HasAccount, "t", "a"),
+            relation("binding", R::UsesCredential, "a", "c"),
+        ];
+        let evidence = [
+            mention("m", "d", "a", E::Account),
+            mention("s", "d", "c", E::Credential),
+        ];
+        let relations = match case {
+            4 => &relations[..1],
+            5 => &relations[1..3],
+            7 => &relations[3..],
+            _ => &[],
+        };
+        one(
+            kind,
+            Facts {
+                entities: &entities,
+                mentions: &evidence,
+                relations,
+                ..Default::default()
+            },
+            expected,
+        );
+    }
+    for (case, name) in [
+        "editor",
+        "administration",
+        "admin",
+        "root",
+        "administrator",
+        "sa",
+        "sys",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let example = attrs(&[("example", "true")]);
+        let partial = attrs(&[("partial", "true")]);
+        let party = attrs(&[("party", "third_party")]);
+        let entities = [
+            EntityFact {
+                value: Some(name),
+                rejected: case == 4,
+                ..entity("a", E::Account)
+            },
+            EntityFact {
+                attributes: &party,
+                ..entity("t", E::Host)
+            },
+        ];
+        let relations = [relation("target", R::HasAccount, "t", "a")];
+        let m = MentionFact {
+            attributes: match case {
+                2 => &example,
+                3 => &partial,
+                _ => &[],
+            },
+            live: case != 5,
+            ..mention("m", "d", "a", E::Account)
+        };
+        none(
+            kind,
+            Facts {
+                entities: &entities,
+                mentions: &[m],
+                relations: if case == 6 { &relations } else { &[] },
+                ..Default::default()
+            },
+            case,
+        );
+    }
+}
+
+struct PasswordFixture<'a>(&'a str);
+
+impl PasswordValues for PasswordFixture<'_> {
+    fn password(&self, _: &str) -> Option<&str> {
+        Some(self.0)
+    }
+}
+
+struct DictionaryFixture;
+
+impl RiskDictionaries for DictionaryFixture {
+    fn weak_tier(&self, value: &str) -> Option<WeakTier> {
+        match value {
+            "fictional-factory-value" => Some(WeakTier::VendorDefault),
+            "fictional-common-value" => Some(WeakTier::Dictionary),
+            _ => None,
+        }
+    }
+    fn internal_domain(&self, host: &str) -> bool {
+        host.ends_with(".office.invalid")
+    }
+    fn platform_owned(&self, host: &str) -> bool {
+        host == "platform.invalid"
+    }
+}
+
+#[test]
+fn grf_002_weak_password_positive_and_negative() {
+    let kind = FindingType::DefaultOrWeakPassword;
+    for (case, (credential, value, expected)) in [
+        ("password", "fictional-factory-value", "vendor_default"),
+        ("default_password", "S7u!4seJ#t2", "documented_default"),
+        ("device_local", "DEMOUSER@123", "equals_account"),
+        ("password", "fictional-common-value", "dictionary"),
+        ("password", "Fictional!234", "org_name"),
+        ("otp", "234567", "fixed_otp"),
+        ("password", "Zf2!", "weak_pattern"),
+        ("password", "qwertyZZ!", "weak_pattern"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let properties = attrs(&[("credential_kind", credential)]);
+        let entities = [
+            entity("x", E::Credential),
+            EntityFact {
+                value: Some("demouser"),
+                ..entity("a", E::Account)
+            },
+        ];
+        let m = MentionFact {
+            attributes: &properties,
+            ..mention("m", "d", "x", E::Credential)
+        };
+        let relations = [relation("bind", R::UsesCredential, "a", "x")];
+        let get = PasswordFixture(value);
+        let facts = Facts {
+            entities: &entities,
+            mentions: &[m],
+            password: Some(&get),
+            dictionaries: Some(&DictionaryFixture),
+            relations: if case == 2 { &relations } else { &[] },
+            organization_names: &["Fictional"],
+            ..Default::default()
+        };
+        let finding = one(kind, facts, expected);
+        if expected == "weak_pattern" {
+            assert_eq!(finding.confidence.band, ConfidenceBand::Medium);
+        }
+    }
+    let long = "A".repeat(65);
+    for (case, (credential, value, attr)) in [
+        ("password", "S7u!4seJ#t2", ("", "")),
+        ("token", "123456", ("", "")),
+        ("passphrase", "Zf2!", ("", "")),
+        ("password", "123456", ("example", "true")),
+        ("password", "123456", ("storage", "obfuscated")),
+        ("default_password", long.as_str(), ("", "")),
+        ("pin", "123456", ("", "")),
+        ("cvv", "123", ("", "")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let properties = attrs(&[("credential_kind", credential), attr]);
+        let entities = [entity("x", E::Credential)];
+        let m = MentionFact {
+            attributes: &properties,
+            ..mention("m", "d", "x", E::Credential)
+        };
+        let get = PasswordFixture(value);
+        none(
+            kind,
+            Facts {
+                entities: &entities,
+                mentions: &[m],
+                password: Some(&get),
+                ..Default::default()
+            },
+            case,
+        );
+    }
+}
+
+struct BatchCase<'a> {
+    count: usize,
+    kind: E,
+    confidence: f32,
+    properties: &'a [AttributePair],
+    separate_documents: bool,
+    unique: usize,
+    live: bool,
+}
+
+impl Default for BatchCase<'_> {
+    fn default() -> Self {
+        Self {
+            count: 10,
+            kind: E::Email,
+            confidence: 0.9,
+            properties: &[],
+            separate_documents: false,
+            unique: usize::MAX,
+            live: true,
+        }
+    }
+}
+
+impl BatchCase<'_> {
+    fn run(&self, finding: FindingType) -> Vec<FindingDraft> {
+        let ids: Vec<_> = (0..self.count).map(|i| format!("fixture-{i}")).collect();
+        let entities: Vec<_> = ids.iter().map(|id| entity(id, self.kind)).collect();
+        let mentions: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| MentionFact {
+                attributes: self.properties,
+                connection_has_password: (self.kind == E::ConnectionString).then_some(true),
+                confidence: self.confidence,
+                live: self.live,
+                ..mention(
+                    id,
+                    if self.separate_documents { id } else { "d" },
+                    &ids[i % self.unique],
+                    self.kind,
+                )
+            })
+            .collect();
+        let documents = [DocumentFact {
+            id: "d",
+            sensitivity: Some(Sensitivity::Core),
+        }];
+        detect_type(
+            finding,
+            Facts {
+                entities: &entities,
+                mentions: &mentions,
+                documents: &documents,
+                ..Default::default()
+            },
+        )
+    }
+}
+
+#[test]
+fn grf_002_bulk_pii_positive_and_negative() {
+    let kind = FindingType::BulkPiiExposure;
+    let mobile = attrs(&[("line_kind", "mobile")]);
+    for (count, ty, confidence, properties, separate, expected, level, prior) in [
+        (
+            10,
+            E::Email,
+            0.9,
+            &[][..],
+            false,
+            "low",
+            Severity::Low,
+            0.90,
+        ),
+        (
+            10,
+            E::Phone,
+            0.70,
+            &mobile,
+            false,
+            "low",
+            Severity::Low,
+            0.70,
+        ),
+        (
+            10,
+            E::IdCard,
+            0.9,
+            &[],
+            false,
+            "medium",
+            Severity::Medium,
+            0.9,
+        ),
+        (
+            100,
+            E::BankCard,
+            0.9,
+            &[],
+            false,
+            "high",
+            Severity::High,
+            0.9,
+        ),
+        (
+            1000,
+            E::IdCard,
+            0.9,
+            &[],
+            false,
+            "critical",
+            Severity::Critical,
+            0.9,
+        ),
+        (
+            100,
+            E::SocialAccount,
+            0.9,
+            &[],
+            true,
+            "low",
+            Severity::Low,
+            0.9,
+        ),
+        (
+            10,
+            E::IdDocument,
+            0.81,
+            &[],
+            false,
+            "medium",
+            Severity::Medium,
+            0.9,
+        ),
+    ] {
+        let result = BatchCase {
+            count,
+            kind: ty,
+            confidence,
+            properties,
+            separate_documents: separate,
+            ..Default::default()
+        }
+        .run(kind);
+        let anchor = if separate {
+            AnchorKind::Project
+        } else {
+            AnchorKind::Document
+        };
+        let finding = result
+            .iter()
+            .find(|f| f.anchor.kind == anchor)
+            .expect("应有相应锚点的发现");
+        assert_eq!(finding.subkind, expected);
+        assert_eq!(finding.severity.level, level);
+        assert_eq!(finding.confidence.prior, prior);
+        if separate {
+            assert_eq!(result.len(), 1);
+            assert_eq!(finding.document_count, 100);
+        } else {
+            assert_eq!(
+                finding.score.importance_source,
+                ImportanceSource::DocumentSensitivity
+            );
+            assert_eq!(finding.score.importance, 5);
+            assert!(finding.evidence.len() <= MAX_SAMPLES_PER_CATEGORY);
+        }
+    }
+    let role = attrs(&[("role_mailbox", "true")]);
+    let landline = attrs(&[("line_kind", "landline")]);
+    let partial = attrs(&[("partial", "true")]);
+    let example = attrs(&[("example", "true")]);
+    for candidate in [
+        BatchCase {
+            count: 9,
+            ..Default::default()
+        },
+        BatchCase {
+            unique: 1,
+            ..Default::default()
+        },
+        BatchCase {
+            confidence: 0.49,
+            ..Default::default()
+        },
+        BatchCase {
+            properties: &role,
+            ..Default::default()
+        },
+        BatchCase {
+            kind: E::Phone,
+            properties: &landline,
+            ..Default::default()
+        },
+        BatchCase {
+            properties: &partial,
+            ..Default::default()
+        },
+        BatchCase {
+            properties: &example,
+            ..Default::default()
+        },
+        BatchCase {
+            kind: E::Person,
+            ..Default::default()
+        },
+        BatchCase {
+            count: 99,
+            separate_documents: true,
+            ..Default::default()
+        },
+    ] {
+        assert!(candidate.run(kind).is_empty());
+    }
+}
+
+#[test]
+fn grf_002_hidden_sensitive_positive_and_negative() {
+    let kind = FindingType::SensitiveHiddenContent;
+    for (ty, hidden, block, expected) in [
+        (
+            E::Credential,
+            Some(HiddenReason::VeryHiddenSheet),
+            EvidenceBlock::Body,
+            "hidden_secret",
+        ),
+        (
+            E::PasswordHash,
+            Some(HiddenReason::Revision),
+            EvidenceBlock::Revision,
+            "hidden_secret",
+        ),
+        (E::Webhook, None, EvidenceBlock::Notes, "hidden_secret"),
+        (
+            E::BankCard,
+            Some(HiddenReason::Column),
+            EvidenceBlock::Body,
+            "hidden_pii_sensitive",
+        ),
+        (E::Email, None, EvidenceBlock::Comment, "hidden_pii_general"),
+        (E::Email, None, EvidenceBlock::Metadata, "metadata_only"),
+        (
+            E::Account,
+            Some(HiddenReason::Text),
+            EvidenceBlock::Body,
+            "hidden_pii_general",
+        ),
+        (
+            E::PrivateKey,
+            None,
+            EvidenceBlock::Metadata,
+            "hidden_secret",
+        ),
+    ] {
+        let entities = [EntityFact {
+            value: Some("admin"),
+            ..entity("x", ty)
+        }];
+        let m = MentionFact {
+            hidden,
+            block_kind: block,
+            ..mention("m", "d", "x", ty)
+        };
+        let finding = one(
+            kind,
+            Facts {
+                entities: &entities,
+                mentions: &[m],
+                ..Default::default()
+            },
+            expected,
+        );
+        assert_eq!(finding.evidence[0].role, EvidenceRole::Location);
+        assert_eq!(finding.evidence[0].hidden, hidden);
+    }
+    for (case, (ty, block, property)) in [
+        (E::Credential, EvidenceBlock::Body, ("", "")),
+        (E::Credential, EvidenceBlock::Notes, ("example", "true")),
+        (E::Credential, EvidenceBlock::Notes, ("partial", "true")),
+        (E::Email, EvidenceBlock::Metadata, ("role_mailbox", "true")),
+        (E::Phone, EvidenceBlock::Metadata, ("line_kind", "landline")),
+        (E::Account, EvidenceBlock::Notes, ("", "")),
+        (E::Ip, EvidenceBlock::Comment, ("", "")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let properties = attrs(&[property]);
+        let entities = [EntityFact {
+            value: Some("editor"),
+            ..entity("x", ty)
+        }];
+        let m = MentionFact {
+            block_kind: block,
+            attributes: &properties,
+            ..mention("m", "d", "x", ty)
+        };
+        none(
+            kind,
+            Facts {
+                entities: &entities,
+                mentions: &[m],
+                ..Default::default()
+            },
+            case,
+        );
+    }
+}
+
+#[test]
+fn grf_002_external_reference_positive_and_negative() {
+    let kind = FindingType::ExternalReferenceHoneytoken;
+    for (structural, target, party, expected, severity) in [
+        (
+            K::RemoteTemplate,
+            "https://fixture.invalid/template",
+            "",
+            "remote_template",
+            Severity::High,
+        ),
+        (
+            K::UncPath,
+            r"\\fixture.invalid\share\file",
+            "",
+            "unc_path",
+            Severity::High,
+        ),
+        (
+            K::UncPath,
+            r"\\OFFICE\share\file",
+            "",
+            "unc_path_internal",
+            Severity::Medium,
+        ),
+        (
+            K::UncPath,
+            r"\\srv.office.invalid\share\file",
+            "",
+            "unc_path_internal",
+            Severity::Medium,
+        ),
+        (
+            K::PdfLaunch,
+            "local-unknown-target",
+            "",
+            "pdf_launch",
+            Severity::High,
+        ),
+        (
+            K::PdfUri,
+            "https://fixture.invalid/path",
+            "attacker",
+            "pdf_uri",
+            Severity::Medium,
+        ),
+        (
+            K::Hyperlink,
+            "https://tracking.example.invalid/open",
+            "",
+            "honeytoken_known",
+            Severity::High,
+        ),
+        (
+            K::ExternalImage,
+            "https://fixture.invalid/pixel",
+            "",
+            "honeytoken_heuristic",
+            Severity::Medium,
+        ),
+        (
+            K::ExternalImage,
+            "https://fixture.invalid/test",
+            "tester",
+            "external_image",
+            Severity::Info,
+        ),
+    ] {
+        let properties = attrs(&[("party", party)]);
+        let entities = [EntityFact {
+            attributes: &properties,
+            ..entity("x", E::Url)
+        }];
+        let refs = [ExternalFact {
+            block_id: Some("b"),
+            document: "d",
+            kind: structural,
+            target,
+            entity_id: Some("x"),
+        }];
+        let facts = Facts {
+            entities: &entities,
+            external_refs: &refs,
+            dictionaries: Some(&DictionaryFixture),
+            ..Default::default()
+        };
+        let result = one(kind, facts, expected);
+        assert_eq!(result.severity.level, severity);
+        if expected == "honeytoken_heuristic" {
+            assert_eq!(result.confidence.band, ConfidenceBand::Medium);
+        }
+        let EvidenceRef::ExternalReference { target_key, .. } = &result.evidence[0].reference
+        else {
+            panic!("应有外部引用定位");
+        };
+        assert_eq!(target_key.len(), 32);
+    }
+    for (case, (structural, value, properties)) in [
+        (
+            Some(K::ExternalImage),
+            "https://platform.invalid/pixel",
+            &[][..],
+        ),
+        (Some(K::Hyperlink), "https://platform.invalid/", &[]),
+        (Some(K::Hyperlink), "https://fixture.invalid/page", &[]),
+        (None, "https://fixture.invalid/pixel", &[]),
+        (None, "https://not-oast.fixture.invalid/", &[]),
+        (None, "https://fixture.invalid/", &[]),
+        (None, "https://dnslog.cn.fixture.invalid/", &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let refs: Vec<_> = structural
+            .into_iter()
+            .map(|kind| ExternalFact {
+                block_id: Some("b"),
+                document: "d",
+                kind,
+                target: value,
+                entity_id: None,
+            })
+            .collect();
+        let entities = [EntityFact {
+            value: Some(value),
+            ..entity("x", E::Url)
+        }];
+        let m = MentionFact {
+            attributes: properties,
+            ..mention("m", "d", "x", E::Url)
+        };
+        none(
+            kind,
+            Facts {
+                entities: &entities,
+                mentions: &[m],
+                external_refs: &refs,
+                dictionaries: Some(&DictionaryFixture),
+                ..Default::default()
+            },
+            case,
+        );
+    }
+    let entities = [EntityFact {
+        value: Some("oast.fixture.invalid"),
+        ..entity("x", E::Domain)
+    }];
+    let m = mention("m", "d", "x", E::Domain);
+    one(
+        kind,
+        Facts {
+            entities: &entities,
+            mentions: &[m],
+            ..Default::default()
+        },
+        "oast_callback",
+    );
+    let example = attrs(&[("example", "true")]);
+    none(
+        kind,
+        Facts {
+            entities: &entities,
+            mentions: &[MentionFact {
+                attributes: &example,
+                ..m
+            }],
+            ..Default::default()
+        },
+        7,
+    );
+    let refs = [
+        ExternalFact {
+            block_id: Some("b"),
+            target: "https://fixture.invalid/file",
+            document: "d",
+            kind: K::PdfUri,
+            entity_id: None,
+        },
+        ExternalFact {
+            block_id: Some("b"),
+            target: "https://FIXTURE.invalid:8080/other",
+            document: "e",
+            kind: K::RemoteTemplate,
+            entity_id: None,
+        },
+    ];
+    let result = one(
+        kind,
+        Facts {
+            external_refs: &refs,
+            ..Default::default()
+        },
+        "remote_template",
+    );
+    assert_eq!(result.document_count, 2);
+    assert_eq!(result.evidence_count, 2);
+    let local = [
+        ExternalFact {
+            document: "d",
+            kind: K::PdfLaunch,
+            target: "fixture.bin",
+            block_id: None,
+            entity_id: None,
+        },
+        ExternalFact {
+            document: "other",
+            kind: K::PdfLaunch,
+            target: "fixture.bin",
+            block_id: None,
+            entity_id: None,
+        },
+    ];
+    assert_eq!(
+        detect_type(
+            kind,
+            Facts {
+                external_refs: &local,
+                ..Default::default()
+            }
+        )
+        .len(),
+        2
+    );
+}
+
+#[test]
+fn grf_002_password_hash_positive_and_negative() {
+    let kind = FindingType::PasswordHashExposure;
+    for (algo, expected) in [
+        ("NTLM", "pass_the_hash"),
+        ("LM", "pass_the_hash"),
+        ("MD5", "fast_hash"),
+        ("SHA-256", "fast_hash"),
+        ("bcrypt", "slow_hash"),
+        ("argon2id", "slow_hash"),
+        ("", "unknown_hash"),
+    ] {
+        let properties = attrs(&[("hash_algo", algo), ("salted", "true")]);
+        let entities = [entity("x", E::PasswordHash)];
+        let m = MentionFact {
+            attributes: &properties,
+            ..mention("m", "d", "x", E::PasswordHash)
+        };
+        one(
+            kind,
+            Facts {
+                entities: &entities,
+                mentions: &[m],
+                ..Default::default()
+            },
+            expected,
+        );
+    }
+    for (case, (ty, property)) in [
+        (E::Credential, ("hash_algo", "MD5")),
+        (E::FileHash, ("hash_algo", "MD5")),
+        (E::PasswordHash, ("example", "true")),
+        (E::PasswordHash, ("partial", "true")),
+        (E::PasswordHash, ("", "")),
+        (E::PasswordHash, ("", "")),
+        (E::PasswordHash, ("", "")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let properties = attrs(&[property]);
+        let entities = [EntityFact {
+            rejected: case == 6,
+            ..entity("x", ty)
+        }];
+        let m = MentionFact {
+            live: case != 4,
+            basis_entity: (case != 5).then_some("x"),
+            attributes: &properties,
+            ..mention("m", "d", "x", ty)
+        };
+        none(
+            kind,
+            Facts {
+                entities: &entities,
+                mentions: &[m],
+                ..Default::default()
+            },
+            case,
+        );
+    }
+}
+
+#[test]
+fn grf_002_bulk_credential_positive_and_negative() {
+    let kind = FindingType::BulkCredentialExposure;
+    for (ty, count, confidence, expected) in [
+        (E::Credential, 5, 0.9, "bulk"),
+        (E::PrivateKey, 5, 0.6, "bulk"),
+        (E::AccessKey, 5, 0.9, "bulk"),
+        (E::ConnectionString, 5, 0.9, "bulk"),
+        (E::Webhook, 5, 0.9, "bulk"),
+        (E::PasswordHash, 49, 0.9, "bulk"),
+        (E::PasswordHash, 50, 0.9, "critical"),
+    ] {
+        let mut results = BatchCase {
+            kind: ty,
+            count,
+            confidence,
+            ..Default::default()
+        }
+        .run(kind);
+        assert_eq!(results.len(), 1);
+        let finding = results.pop().unwrap();
+        assert_eq!(finding.subkind, expected);
+        assert_eq!(
+            finding.confidence.prior,
+            if confidence >= 0.8 { 0.9 } else { 0.7 }
+        );
+        assert_eq!(finding.evidence_counts[0].count as usize, count);
+        assert_eq!(finding.evidence.len(), count.min(MAX_SAMPLES_PER_CATEGORY));
+    }
+    let example = attrs(&[("example", "true")]);
+    let partial = attrs(&[("partial", "true")]);
+    let pin = attrs(&[("credential_kind", "pin")]);
+    let cases = [
+        BatchCase {
+            kind: E::Credential,
+            count: 4,
+            ..Default::default()
+        },
+        BatchCase {
+            kind: E::Credential,
+            unique: 4,
+            ..Default::default()
+        },
+        BatchCase {
+            kind: E::Credential,
+            confidence: 0.49,
+            ..Default::default()
+        },
+        BatchCase {
+            kind: E::Credential,
+            properties: &example,
+            ..Default::default()
+        },
+        BatchCase {
+            kind: E::Credential,
+            properties: &partial,
+            ..Default::default()
+        },
+        BatchCase {
+            kind: E::Credential,
+            properties: &pin,
+            ..Default::default()
+        },
+        BatchCase {
+            kind: E::Credential,
+            live: false,
+            ..Default::default()
+        },
+        BatchCase {
+            kind: E::Credential,
+            separate_documents: true,
+            ..Default::default()
+        },
+    ];
+    for candidate in cases {
+        assert!(candidate.run(kind).is_empty());
+    }
+}
+
+#[test]
+fn grf_008_risk_pack_validates_scope_and_fingerprints_changes() {
+    let disabled = BTreeSet::new();
+    let fingerprint =
+        |pack, disabled, dicts: &[_]| risk_ruleset_fingerprint(&[pack], disabled, dicts);
+    assert_eq!(PACK.rules().len(), 9);
+    let base = fingerprint(&PACK, &disabled, &[]);
+    let malformed = BUILTIN_RISK_PACK.replacen("secret_exposure", "unknown_detector", 1);
+    let partial = load_risk_pack(&malformed, PackOrigin::Builtin).unwrap();
+    assert_eq!(partial.rules().len(), 8);
+    assert_eq!(
+        partial.issues,
+        [RiskPackIssue {
+            code: PackProblem::Detector,
+            rule_index: Some(0)
+        }]
+    );
+    for (from, to, code) in [
+        (
+            "document_threshold = 10",
+            "document_threshold = 0",
+            PackProblem::Parameters,
+        ),
+        (
+            "strong_names = \"privileged-names-strong\"",
+            "strong_names = \"unknown\"",
+            PackProblem::ListReference,
+        ),
+        (
+            "subkind = \"file_password\"",
+            "subkind = \"password\"",
+            PackProblem::Subkinds,
+        ),
+        (
+            "更换文档或压缩包口令",
+            "更换 {value}",
+            PackProblem::Remediation,
+        ),
+    ] {
+        let invalid = BUILTIN_RISK_PACK.replacen(from, to, 1);
+        let parsed = load_risk_pack(&invalid, PackOrigin::Builtin).unwrap();
+        assert_eq!(parsed.rules().len(), 8);
+        assert_eq!(parsed.issues[0].code, code);
+    }
+    assert!(matches!(
+        load_risk_pack(BUILTIN_RISK_PACK, PackOrigin::Imported { signed: false }),
+        Err(RiskPackIssue {
+            code: PackProblem::ReservedId,
+            ..
+        })
+    ));
+    let format = BUILTIN_RISK_PACK.replacen("format_version = 1", "format_version = 2", 1);
+    assert!(matches!(
+        load_risk_pack(&format, PackOrigin::Builtin),
+        Err(RiskPackIssue {
+            code: PackProblem::Schema,
+            ..
+        })
+    ));
+    let version = BUILTIN_RISK_PACK.replacen("1.0.0", "1.0.1", 1);
+    let version = load_risk_pack(&version, PackOrigin::Builtin).unwrap();
+    assert_ne!(base, fingerprint(&version, &disabled, &[]));
+    let disabled_rule = ["clairmap.risk/password-reuse".into()].into();
+    assert_ne!(base, fingerprint(&PACK, &disabled_rule, &[]));
+    let a = RiskDictionaryDigest {
+        kind: RiskDictionary::WeakPassword,
+        layer: "project".into(),
+        id: "fixture.weak".into(),
+        digest: [1; 32],
+    };
+    let b = RiskDictionaryDigest {
+        kind: RiskDictionary::InternalSuffix,
+        layer: "global".into(),
+        id: "fixture.internal".into(),
+        digest: [2; 32],
+    };
+    assert_ne!(
+        base,
+        fingerprint(&PACK, &disabled, std::slice::from_ref(&a))
+    );
+    assert_eq!(
+        fingerprint(&PACK, &disabled, &[a.clone(), b.clone()]),
+        fingerprint(&PACK, &disabled, &[b, a])
+    );
+}
+
+#[test]
+fn grf_008_finding_identity_ignores_rule_revision_and_input_order() {
+    let kind = FindingType::PlaintextCredential;
+    let entities = [
+        entity("a", E::Credential),
+        EntityFact {
+            canonical_id: "a",
+            ..entity("b", E::Credential)
+        },
+    ];
+    let mentions = [
+        mention("m1", "d", "a", E::Credential),
+        mention("m2", "d2", "b", E::Credential),
+    ];
+    let facts = Facts {
+        entities: &entities,
+        mentions: &mentions,
+        ..Default::default()
+    };
+    let base = one(kind, facts, "api_secret");
+    assert_eq!(base.aliases.len(), 1);
+    assert!(base.id < base.aliases[0]);
+    let altered = BUILTIN_RISK_PACK.replacen("version = \"1.0.0\"", "version = \"1.0.1\"", 1);
+    let pack = load_risk_pack(&altered, PackOrigin::Builtin).unwrap();
+    let reordered = [mentions[1], mentions[0]];
+    let out = detect(
+        &pack,
+        Facts {
+            mentions: &reordered,
+            ..facts
+        },
+        &Default::default(),
+        &fake_hmac,
+    )
+    .unwrap();
+    assert!(base.id == out.findings[0].id);
+    assert!(base.evidence == out.findings[0].evidence);
+}
+
+#[test]
+fn grf_003_risk_factors_and_confidence_explain_the_score() {
+    let flags = attrs(&[("credential_kind", "password")]);
+    let test = attrs(&[("environment", "dev"), ("importance", "5")]);
+    let entities = [
+        entity("s", E::Credential),
+        EntityFact {
+            value: Some("admin"),
+            ..entity("a", E::Account)
+        },
+        EntityFact {
+            attributes: &test,
+            ..entity("t", E::BusinessSystem)
+        },
+    ];
+    let m = MentionFact {
+        record: Some("row"),
+        attributes: &flags,
+        ..mention("m", "d", "s", E::Credential)
+    };
+    let a = MentionFact {
+        record: Some("row"),
+        record_role: Some(RecordRole::Account),
+        ..mention("a", "d", "a", E::Account)
+    };
+    let t = MentionFact {
+        record: Some("row"),
+        record_role: Some(RecordRole::Target),
+        ..mention("target", "d", "t", E::BusinessSystem)
+    };
+    let get = PasswordFixture("weak");
+    let facts = Facts {
+        entities: &entities,
+        mentions: &[m, a, t],
+        password: Some(&get),
+        ..Default::default()
+    };
+    let finding = one(FindingType::PlaintextCredential, facts, "password");
+    assert_eq!(finding.severity.base, Severity::High);
+    assert_eq!(finding.severity.level, Severity::Critical);
+    assert_eq!(
+        finding
+            .severity
+            .factors
+            .iter()
+            .map(|f| f.factor)
+            .collect::<Vec<_>>(),
+        [
+            SeverityFactor::PrivilegedAccount,
+            SeverityFactor::ExploitableRecord,
+            SeverityFactor::WeakSecret,
+            SeverityFactor::TestEnvironment
+        ]
+    );
+    assert!((finding.confidence.score - log_odds_score(0.9, 0.45)).abs() < 0.001);
+    assert_eq!(finding.score.importance, 5);
+    assert_eq!(finding.score.score, 10.0);
+    assert_eq!(finding.impact_count, 2);
+}

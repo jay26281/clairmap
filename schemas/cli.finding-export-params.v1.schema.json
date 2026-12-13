@@ -1,0 +1,168 @@
+{
+  "$defs": {
+    "ConfidenceBand": {
+      "description": "提及置信度的档位。数值仍以提及的 confidence 为准。",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "type": "string"
+    },
+    "FindingExportFormat": {
+      "enum": [
+        "csv",
+        "json"
+      ],
+      "type": "string"
+    },
+    "FindingExportRows": {
+      "enum": [
+        "finding",
+        "evidence"
+      ],
+      "type": "string"
+    },
+    "FindingState": {
+      "enum": [
+        "new",
+        "confirmed",
+        "fixed",
+        "recurred",
+        "false_positive",
+        "accepted",
+        "gone"
+      ],
+      "type": "string"
+    },
+    "FindingType": {
+      "enum": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure",
+        "default_or_weak_password",
+        "bulk_pii_exposure",
+        "sensitive_hidden_content",
+        "external_reference_honeytoken",
+        "password_hash_exposure",
+        "bulk_credential_exposure"
+      ],
+      "type": "string"
+    },
+    "Severity": {
+      "description": "严重度。",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "提示。",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "低。",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "中。",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "高。",
+          "type": "string"
+        },
+        {
+          "const": "critical",
+          "description": "严重。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.finding-export-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "band": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ConfidenceBand"
+      },
+      "type": "array"
+    },
+    "doc": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entity": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "format": {
+      "$ref": "#/$defs/FindingExportFormat",
+      "default": "csv"
+    },
+    "include_gone": {
+      "default": false,
+      "type": "boolean"
+    },
+    "model_only": {
+      "default": false,
+      "type": "boolean"
+    },
+    "out": {
+      "type": "string"
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rows": {
+      "$ref": "#/$defs/FindingExportRows",
+      "default": "finding"
+    },
+    "rule": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "severity": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Severity"
+      },
+      "type": "array"
+    },
+    "state": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/FindingState"
+      },
+      "type": "array"
+    },
+    "type": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/FindingType"
+      },
+      "type": "array"
+    },
+    "without_values": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "out"
+  ],
+  "title": "FindingExportParams",
+  "type": "object"
+}
