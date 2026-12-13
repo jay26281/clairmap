@@ -285,6 +285,8 @@ fn citations(view: &Query<'_>, id: &str) -> Result<Vec<QaCitation>, SqlError> {
                 object_id: row.get_text(2)?,
                 location: decode(row, 3)?,
                 window: None,
+                row_locations: Vec::new(),
+                row_windows: Vec::new(),
             })
         },
     )

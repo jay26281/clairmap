@@ -613,6 +613,20 @@
             "object_id": {
               "type": "string"
             },
+            "row_locations": {
+              "description": "表格行的所有单元格锚点，按原文顺序排列。",
+              "items": {
+                "$ref": "#/$defs/SourceLocation"
+              },
+              "type": "array"
+            },
+            "row_windows": {
+              "description": "打开表格行引用时，在同一活快照核实的一整行窗口。",
+              "items": {
+                "$ref": "#/$defs/LocateWindow"
+              },
+              "type": "array"
+            },
             "source_type": {
               "$ref": "#/$defs/QaSourceKind"
             },
