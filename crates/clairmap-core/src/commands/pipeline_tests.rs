@@ -228,6 +228,49 @@ fn plt_019_bounded_round_gives_index_a_slice_before_parse_and_honors_yield() {
 }
 
 #[test]
+fn plt_019_cooperative_resume_takes_the_next_stage_after_yield() {
+    let env = Env::new();
+    let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let yield_now = signal.clone();
+    let engine = env.engine().with_pipeline_yield(yield_now).with_progress({
+        let signal = signal.clone();
+        move |event| {
+            if matches!(
+                event.phase,
+                ProgressPhase::Indexing { .. } | ProgressPhase::Projecting { .. }
+            ) && event.completed > 0
+            {
+                signal.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    let source = env.root().join("first.txt");
+    let body = "测试样本·虚拟资料。节点 192.0.2.23 端口 8443/tcp";
+    std::fs::write(&source, body).unwrap();
+    let imported = command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let document = imported["items"][0]["document_id"].as_str().unwrap();
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    graph::stage_paragraphs(&session, document, 0, false, &[body]);
+    command(&engine, "pipeline.run", json!({"segment":["extract"]}));
+
+    let selected = json!({"segment":["graph","index"]});
+    let first = command(&engine, "pipeline.run", selected.clone());
+    assert_eq!(first["yielded"], true);
+    assert_eq!(first["segments"][2]["processed"], 0);
+    assert!(first["segments"][3]["processed"].as_u64().unwrap() > 0);
+
+    let source = env.root().join("second.txt");
+    std::fs::write(&source, "测试样本·另有索引待办").unwrap();
+    command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    signal.store(false, Ordering::Relaxed);
+    let second = command(&engine, "pipeline.run", selected);
+    assert_eq!(second["yielded"], true);
+    assert_eq!(second["segments"][2]["processed"], 1);
+    assert_eq!(second["segments"][3]["processed"], 0);
+    assert!(second["segments"][3]["remaining"].as_u64().unwrap() > 0);
+}
+
+#[test]
 fn plt_019_budgeted_pipeline_yields_to_a_database_writer() {
     let env = Env::new();
     let engine = env.engine();

@@ -2,7 +2,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::modules::project::ProjectState;
@@ -210,6 +210,7 @@ pub(crate) struct Rates {
     samples: MutexRates,
     preparation: preparation::Cache,
     active: std::sync::Mutex<BTreeMap<(String, PipelineSegment), usize>>,
+    next_batch: AtomicUsize,
 }
 
 struct ActiveBatch<'a> {
@@ -846,17 +847,22 @@ fn drive(
     let budget_now = || deadline.is_some_and(|t| Instant::now() >= t);
     let stop = || interrupted_now() || engine.pipeline_should_yield() || budget_now();
     let mut order = [0, 1, 2, 3, 4];
-    // 元数据索引无需等待解析。协作调用先给它一个时间片，避免每次都在慢文档后耗尽预算。
-    if bounded {
+    let rotate = bounded && selected.len() > 1;
+    // 元数据索引无需等待解析。首次协作调用先给它一个时间片，之后从上次让行处继续。
+    let first = if rotate {
         order[..4].rotate_right(1);
-    }
+        engine.pipeline_rates.next_batch.load(Ordering::Relaxed)
+    } else {
+        0
+    };
     'rounds: loop {
         let mut progress = false;
         let mut preparing = false;
-        for i in order {
+        for position in (first..order.len()).chain(0..first) {
             if stop() {
                 break 'rounds;
             }
+            let i = order[position];
             let row = &mut results[i];
             let segment = row.segment;
             let remaining = params.parse_limit.unwrap_or(u64::MAX).saturating_sub(taken);
@@ -877,6 +883,12 @@ fn drive(
                 time: Duration::from_secs(1),
                 stop: stoppable.then_some(&stop as &(dyn Fn() -> bool + Sync)),
             });
+            if rotate {
+                engine
+                    .pipeline_rates
+                    .next_batch
+                    .store((position + 1) % order.len(), Ordering::Relaxed);
+            }
             let _active = engine.start_pipeline_batch(&session.id, segment);
             let work = batch(
                 &context,
