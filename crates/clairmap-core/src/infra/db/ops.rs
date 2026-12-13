@@ -646,7 +646,11 @@ impl Db {
                         .and_then(|modified| SystemTime::now().duration_since(modified).ok())
                         .is_some_and(|age| age >= ORPHAN_LOCK_MIN_AGE)
             });
-            if op_id == IndexReservation::NAME || registered.contains(op_id) || !old_enough {
+            // 固定名称的保留锁一直复用同一个文件，避免两个推进者各自锁住不同的文件。
+            if matches!(op_id, IndexReservation::NAME | GraphReservation::NAME)
+                || registered.contains(op_id)
+                || !old_enough
+            {
                 continue;
             }
             match claim_lock(&self.core.path, op_id) {
