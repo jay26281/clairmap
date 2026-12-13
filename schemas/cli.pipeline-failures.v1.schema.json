@@ -70,7 +70,7 @@
       "type": "object"
     },
     "PipelineSegment": {
-      "description": "流水线的一段（command-api.md 第 18.1 节）。顺序即推进顺序。",
+      "description": "流水线的一段（command-api.md 第 18.1 节）。推进顺序见 `ALL`。",
       "oneOf": [
         {
           "const": "parse",
@@ -95,6 +95,11 @@
         {
           "const": "llm",
           "description": "模型：语义分析队列；只在开启了自动模型分析且模型可用时推进（第 18.4 节）。",
+          "type": "string"
+        },
+        {
+          "const": "risk",
+          "description": "风险：从事实快照推导发现（ADR-0053 D184）。",
           "type": "string"
         }
       ]

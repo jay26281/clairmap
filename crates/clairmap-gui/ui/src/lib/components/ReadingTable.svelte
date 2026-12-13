@@ -27,6 +27,28 @@
     }
   }
 
+  // 列宽（试用评测第 4 节第 7 条）：缺省按内容自适应，主机名、IP 这类不带空格的词不在中间折行，表格放不下就横向滚动；
+  // 拖列头右边的把手可以手动调宽或调窄（本次打开有效）。
+  let widths = $state<Record<number, number>>({});
+  const sized = $derived(Object.keys(widths).length > 0);
+
+  function startResize(event: PointerEvent, column: number): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const th = (event.currentTarget as HTMLElement).closest("th");
+    const startX = event.clientX;
+    const startWidth = th?.getBoundingClientRect().width ?? 120;
+    const move = (next: PointerEvent): void => {
+      widths = { ...widths, [column]: Math.max(48, Math.round(startWidth + next.clientX - startX)) };
+    };
+    const up = (): void => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+
   function cellTitle(hidden: string | null | undefined): string {
     return hidden ? `${label("hidden", hidden)} · ${t("doc.cell.toggle")}` : t("doc.cell.toggle");
   }
@@ -43,25 +65,33 @@
     <!-- 展开单元格只是方便鼠标阅读；键盘用户在结构视图里能看到完整内容。 -->
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="r-table-wrap" onclick={toggle}>
-      <table class="r-table" class:sheet>
+      <table class="r-table" class:sheet class:sized>
+        <colgroup>
+          {#if sheet}<col />{/if}
+          {#each columns as column}<col style:width={widths[column] !== undefined ? `${widths[column]}px` : undefined} />{/each}
+        </colgroup>
         {#if sheet || head}
           <thead>
             {#if sheet}
               <tr class="letters">
                 <th class="corner"></th>
-                {#each columns as column}<th>{columnName(column)}</th>{/each}
+                {#each columns as column}
+                  <th>{columnName(column)}<!-- svelte-ignore a11y_no_static_element_interactions --><span class="col-grip" title={t("doc.table.resize")} onpointerdown={(event) => startResize(event, column)} onclick={(event) => event.stopPropagation()}></span></th>
+                {/each}
               </tr>
             {/if}
             {#if head}
               <tr class="head-row">
                 {#if sheet}<th class="num">{item.firstRow + 1}</th>{/if}
-                {#each head as cell}
+                {#each head as cell, column}
                   <th
                     class:hidden-cell={cell?.block.hidden != null}
                     data-block={cell?.block.id}
                     title={cell ? cellTitle(cell.block.hidden) : undefined}
                   >
                     {#if cell}<div class="cell-text"><SafeText value={cell.block.text} mode="content" {find} /></div>{/if}
+                    <!-- svelte-ignore a11y_no_static_element_interactions -->
+                    {#if !sheet}<span class="col-grip" title={t("doc.table.resize")} onpointerdown={(event) => startResize(event, column)} onclick={(event) => event.stopPropagation()}></span>{/if}
                   </th>
                 {/each}
               </tr>

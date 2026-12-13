@@ -1,0 +1,63 @@
+{
+  "$id": "urn:clairmap:schema:cli.finding-run:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "budget_reached": {
+      "type": "boolean"
+    },
+    "caught_up": {
+      "type": "boolean"
+    },
+    "documents": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "failed": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "findings_changed": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "findings_gone": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "findings_new": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "interrupted": {
+      "type": "boolean"
+    },
+    "pending": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "yielded": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "documents",
+    "findings_new",
+    "findings_changed",
+    "findings_gone",
+    "pending",
+    "failed",
+    "caught_up",
+    "interrupted",
+    "budget_reached",
+    "yielded"
+  ],
+  "title": "FindingRun",
+  "type": "object"
+}
