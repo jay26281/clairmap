@@ -311,6 +311,26 @@ export function goForward(): void {
   }
 }
 
+/**
+ * 资料页离开时记下的位置（试用评测第 4 节第 6 条）：筛选、视图与打开的资料（路由），列表的页码与滚动位置。
+ * 从左栏回到资料页时接着上次的样子，不从头开始。只在本窗口这次打开期间有效。
+ */
+export const docsMemory = {
+  /** 记下时的项目：换了项目就不恢复。 */
+  project: null as string | null,
+  route: null as Extract<Route, { page: "docs" }> | null,
+  /** 记下页码与滚动位置时的筛选与视图（对得上才恢复）。 */
+  key: "",
+  offset: 0,
+  scroll: 0,
+};
+
+/** 左栏“资料”的去处：上次离开时的筛选、视图与打开的资料；没有记下时是全部资料。 */
+export function lastDocsRoute(): Route {
+  const last = docsMemory.project === app.currentId ? docsMemory.route : null;
+  return last ? { page: "docs", filters: { ...last.filters }, ...(last.view ? { view: last.view } : {}), ...(last.doc ? { doc: last.doc } : {}) } : { page: "docs", filters: {} };
+}
+
 export function openOverlay(overlay: Overlay): void {
   app.overlay = overlay;
 }
