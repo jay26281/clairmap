@@ -821,9 +821,9 @@ impl ImportSpec {
             };
             let outcome = match source::resolve_root(given) {
                 Ok(resolved) => {
-                    if allowed
-                        .is_some_and(|dirs| !dirs.iter().any(|dir| resolved.path.starts_with(dir)))
-                    {
+                    if allowed.is_some_and(|dirs| {
+                        !dirs.iter().any(|dir| root_contains(dir, &resolved.path))
+                    }) {
                         return Err(root_denied());
                     }
                     if protected.root_hit(&resolved.path, resolved.id) {
@@ -1103,12 +1103,24 @@ fn is_local_absolute(path: &Path) -> bool {
 }
 
 /// 在受理异步请求之前拒绝越界根；执行时再按实际规范路径复核。
+///
+/// 允许的根由 [`allowed_roots`] 取成最终路径（Windows 上是长名、带 `\\?\` 前缀、磁盘上的大小写），给的路径也先取同一种
+/// 形式再比较：直接拿用户写的文本比，8.3 短名（如 `RUNNER~1`）、没有前缀的写法都会把根之内的路径误判为越界。
 pub(crate) fn check_allowed_roots(
     paths: &[String],
     allowed: &[PathBuf],
     locations: &crate::Locations,
 ) -> Result<(), IngestError> {
     let protected = ProtectedSet::discover(&locations.data_dir.path, &locations.key_dir.path);
+    check_scoped_paths(paths, allowed, &protected)
+}
+
+/// [`check_allowed_roots`] 的主体，受保护集合由调用方给（测试直接构造）。
+pub(crate) fn check_scoped_paths(
+    paths: &[String],
+    allowed: &[PathBuf],
+    protected: &ProtectedSet,
+) -> Result<(), IngestError> {
     for text in paths {
         let path = Path::new(text);
         if !is_local_absolute(path)
@@ -1119,19 +1131,39 @@ pub(crate) fn check_allowed_roots(
             return Err(root_denied());
         }
         source::validate_root_text(path.as_os_str()).map_err(|_| root_denied())?;
-        let key = path_key_with(path, false);
-        if !allowed
-            .iter()
-            .any(|dir| key_is_inside(&key, &path_key_with(dir, false)))
-        {
+        let resolved = source::resolve_root(path).ok();
+        let effective = match &resolved {
+            Some(resolved) => resolved.path.clone(),
+            None => final_form_of_missing(path),
+        };
+        if !allowed.iter().any(|dir| root_contains(dir, &effective)) {
             return Err(root_denied());
         }
-        if let Ok(resolved) = source::resolve_root(path)
-            && (!allowed.iter().any(|dir| resolved.path.starts_with(dir))
-                || protected.root_hit(&resolved.path, resolved.id))
+        if let Some(resolved) = resolved
+            && protected.root_hit(&resolved.path, resolved.id)
         {
             return Err(root_denied());
         }
     }
     Ok(())
+}
+
+/// 不存在（或打不开）的路径的最终形式：最近一个能解析的祖先取最终路径，再接上其余的段；没有能解析的祖先时原样返回。
+/// 只用于受理前的预检，执行时这样的根解析失败，不会读到任何东西。
+fn final_form_of_missing(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors().skip(1) {
+        if let Ok(resolved) = source::resolve_root(ancestor)
+            && let Ok(rest) = path.strip_prefix(ancestor)
+        {
+            return resolved.path.join(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// 最终路径 `path` 是否就是允许的根 `dir` 或在它之内：去掉 `\\?\` 前缀后按路径组件比较（`C:\ab` 不在 `C:\a` 之内）。
+/// 两边都是同一个系统调用给出的最终路径（磁盘上的大小写），所以逐字比较；不放宽大小写，
+/// 免得在区分大小写的目录里把只差大小写的另一个目录当成根之内。
+pub(crate) fn root_contains(dir: &Path, path: &Path) -> bool {
+    key_is_inside(&path_key_with(path, false), &path_key_with(dir, false))
 }

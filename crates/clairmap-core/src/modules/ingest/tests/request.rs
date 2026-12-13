@@ -13,8 +13,8 @@ use super::fixture::{Tree, make_dir_link, params, plan_for, recursive, skip};
 use crate::modules::ingest::error::IngestError;
 use crate::modules::ingest::request::{
     CASE_INSENSITIVE_FS, ImportSpec, Limits, PatternSet, ProtectedSet, RootOutcome,
-    absolutize_root, effective_io_threads, extension_of, key_is_inside, match_source_for,
-    normalize_source, parse_size, path_key_with, prepare,
+    absolutize_root, check_scoped_paths, effective_io_threads, extension_of, key_is_inside,
+    match_source_for, normalize_source, parse_size, path_key_with, prepare, root_contains,
 };
 use crate::modules::ingest::test_support::{TestProject, ids_of};
 use crate::modules::ingest::{
@@ -1075,4 +1075,62 @@ fn log_004_request_debug_output_and_errors_never_contain_paths_or_sources() {
         .expect_err("全部不可用");
     assert!(!error.to_string().contains("SECRET"));
     let _ = PathBuf::new();
+}
+
+// ---------- MCP 的允许根 ----------
+
+/// 允许根之内的路径无论写成 8.3 短名、带不带 `\\?\` 前缀、大小写不同都受理；根本身受理；
+/// 名字以根为前缀的兄弟目录（`C:\a` 与 `C:\ab`）与根外的路径一律拒绝。允许根按 MCP 配置的处理取最终路径。
+#[cfg(windows)]
+#[test]
+fn mcp_003_allowed_root_check_uses_final_paths_on_windows() {
+    use crate::modules::ingest::request::{ProtectedSet, allowed_roots};
+
+    let tree = Tree::new();
+    // 名字足够长，打开 8.3 短名的卷上一定有短名 `MCP003~1`。
+    let parent = tree.plain().join("mcp003-long-directory-name");
+    let root = parent.join("allowed");
+    let sibling = parent.join("allowedX");
+    std::fs::create_dir_all(&root).expect("允许根");
+    std::fs::create_dir_all(&sibling).expect("兄弟目录");
+    std::fs::write(root.join("inside.txt"), b"x").expect("根内文件");
+    std::fs::write(sibling.join("outside.txt"), b"x").expect("根外文件");
+
+    let text = |path: &Path| path.to_str().expect("测试路径是 UTF-8").to_owned();
+    let allowed = allowed_roots(&[text(&root)]).expect("允许根取最终路径");
+    let protected = ProtectedSet::empty();
+    let ok = |path: &Path| check_scoped_paths(&[text(path)], &allowed, &protected).is_ok();
+
+    assert!(ok(&root), "根本身");
+    assert!(ok(&root.join("inside.txt")));
+    assert!(ok(&root.join("not-yet.txt")), "根内还不存在的路径");
+    let verbatim = PathBuf::from(format!(r"\\?\{}", text(&root.join("inside.txt"))));
+    assert!(ok(&verbatim), "带 \\\\?\\ 前缀");
+    let upper = PathBuf::from(text(&root.join("inside.txt")).to_uppercase());
+    assert!(ok(&upper), "大小写不同");
+    assert!(!ok(&sibling), "C:\\a 不包含 C:\\ab");
+    assert!(!ok(&sibling.join("outside.txt")));
+    assert!(!ok(&sibling.join("missing.txt")));
+    assert!(!ok(&parent));
+
+    let short = tree.plain().join("MCP003~1");
+    if short.is_dir() {
+        assert!(ok(&short.join("allowed").join("inside.txt")), "8.3 短名");
+        assert!(
+            ok(&short.join("allowed").join("not-yet.txt")),
+            "8.3 短名下还不存在的路径"
+        );
+        assert!(!ok(&short.join("allowedX").join("outside.txt")));
+        // 配置里写短名，取最终路径之后同样生效。
+        let by_short = allowed_roots(&[text(&short.join("allowed"))]).expect("短名的允许根");
+        assert_eq!(by_short, allowed);
+    } else {
+        eprintln!("这个卷没有 8.3 短名，跳过短名的部分");
+    }
+
+    let key = |dir: &str, path: &str| root_contains(Path::new(dir), Path::new(path));
+    assert!(key(r"\\?\C:\a", r"C:\a\b"));
+    assert!(key(r"C:\a", r"\\?\C:\a"));
+    assert!(!key(r"\\?\C:\a", r"\\?\C:\ab"));
+    assert!(key(r"\\?\C:\", r"\\?\C:\x"));
 }
