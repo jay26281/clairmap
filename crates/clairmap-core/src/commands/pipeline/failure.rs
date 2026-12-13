@@ -40,7 +40,8 @@ fn encode_cursor(ids: &HmacIds, cursor: Cursor) -> Result<String, CommandError> 
 }
 
 fn decode_cursor(ids: &HmacIds, text: &str) -> Result<Cursor, CommandError> {
-    if text.len() > 1536 {
+    // 容纳 32 个最长的原因代码以及项目、段与排序键的签名信封。
+    if text.len() > 4096 {
         return Err(cursor_error());
     }
     let bytes = URL_SAFE_NO_PAD.decode(text).map_err(|_| cursor_error())?;
