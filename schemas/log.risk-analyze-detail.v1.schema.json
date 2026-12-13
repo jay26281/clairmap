@@ -1,0 +1,91 @@
+{
+  "$defs": {
+    "RiskRunMode": {
+      "enum": [
+        "incremental",
+        "all",
+        "stale",
+        "retry_failed"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:log.risk-analyze-detail:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "风险分析成功路径的长操作明细，失败由审计层写固定错误类别。",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/RiskRunMode"
+        },
+        "op_id": {
+          "type": "string"
+        },
+        "phase": {
+          "const": "begin",
+          "type": "string"
+        }
+      },
+      "required": [
+        "phase",
+        "op_id",
+        "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "documents": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "findings_changed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "findings_gone": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "findings_new": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "$ref": "#/$defs/RiskRunMode"
+        },
+        "op_id": {
+          "type": "string"
+        },
+        "pending": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "phase": {
+          "const": "done",
+          "type": "string"
+        }
+      },
+      "required": [
+        "phase",
+        "op_id",
+        "mode",
+        "documents",
+        "findings_new",
+        "findings_changed",
+        "findings_gone",
+        "pending"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "RiskAnalyzeDetail"
+}

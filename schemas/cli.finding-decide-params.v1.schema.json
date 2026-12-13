@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "DispositionReason": {
+      "enum": [
+        "rotated",
+        "removed",
+        "access_restricted",
+        "not_secret",
+        "example_or_placeholder",
+        "test_data",
+        "wrong_attribution",
+        "duplicate",
+        "business_need",
+        "compensating_control",
+        "out_of_scope",
+        "other"
+      ],
+      "type": "string"
+    },
+    "FindingDecisionAction": {
+      "enum": [
+        "confirmed",
+        "fixed",
+        "false_positive",
+        "accepted",
+        "reopen"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.finding-decide-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "as": {
+      "$ref": "#/$defs/FindingDecisionAction"
+    },
+    "id": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 1000,
+      "minItems": 1,
+      "type": "array"
+    },
+    "note": {
+      "maxLength": 1024,
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-untrusted": true
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DispositionReason"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "until": {
+      "format": "date",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "as"
+  ],
+  "title": "FindingDecideParams",
+  "type": "object"
+}
