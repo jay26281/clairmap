@@ -622,13 +622,15 @@ pub(super) fn document_list_with(
 
 pub(super) fn document_list_page(
     view: &Query<'_>,
-    ids: &[String],
+    states: Vec<(String, Option<String>)>,
     page: PageInfo,
 ) -> Result<DocumentList, IngestError> {
-    let mut documents = Vec::with_capacity(ids.len());
-    for id in ids {
-        if let Some(row) = store::find_document(view, id)? {
-            documents.push(document_summary(view, &row)?);
+    let mut documents = Vec::with_capacity(states.len());
+    for (id, status) in states {
+        if let Some(row) = store::find_document(view, &id)? {
+            let mut summary = document_summary(view, &row)?;
+            summary.parse_status = status;
+            documents.push(summary);
         }
     }
     Ok(DocumentList { documents, page })

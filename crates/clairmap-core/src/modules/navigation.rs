@@ -274,7 +274,7 @@ pub(crate) fn document_list(
         .as_deref()
         .map(|batch| ingest::resolve_navigation_batch(view, batch))
         .transpose()?;
-    let (ids, total) = store::document_ids(
+    let (states, total) = store::document_states(
         view,
         &DocFacetsParams {
             batch,
@@ -298,7 +298,7 @@ pub(crate) fn document_list(
         &page,
     )?;
     page.total = total;
-    ingest::document_list_page(view, &ids, page)
+    ingest::document_list_page(view, states, page)
 }
 
 pub(crate) fn facets(view: &Query<'_>, params: &DocFacetsParams) -> Result<DocFacets, SqlError> {

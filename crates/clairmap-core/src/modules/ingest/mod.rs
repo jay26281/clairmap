@@ -445,10 +445,10 @@ pub(crate) fn document_page_info(
 
 pub(crate) fn document_list_page(
     view: &Query<'_>,
-    ids: &[String],
+    states: Vec<(String, Option<String>)>,
     page: clairmap_contracts::ingest::PageInfo,
 ) -> Result<DocumentList, IngestError> {
-    report::document_list_page(view, ids, page)
+    report::document_list_page(view, states, page)
 }
 
 /// 项目统计里导入一侧的数（ADR-0043 D136）。

@@ -251,13 +251,15 @@ fn filter(params: &DocFacetsParams) -> Filter {
     f
 }
 
-pub(super) fn document_ids(
+type DocumentStates = Vec<(String, Option<String>)>;
+
+pub(super) fn document_states(
     view: &Query<'_>,
     params: &DocFacetsParams,
     sort: DocSort,
     desc: bool,
     page: &PageInfo,
-) -> Result<(Vec<String>, u64), SqlError> {
+) -> Result<(DocumentStates, u64), SqlError> {
     let f = filter(params);
     let clause = f.clause(f.terms.iter().map(|(_, term)| term.as_str()));
     let direction = if desc { "DESC" } else { "ASC" };
@@ -272,14 +274,14 @@ pub(super) fn document_ids(
     values.extend([Param::from(page.limit), Param::from(page.offset)]);
     let rows = view.query_all(
         &format!(
-            "SELECT d.document_id,count(*) OVER () FROM nav_doc d WHERE {clause}
+            "SELECT d.document_id,NULLIF(d.status,'none'),count(*) OVER () FROM nav_doc d WHERE {clause}
             ORDER BY {prefix}d.created_hlc {direction},d.document_id {direction}
             LIMIT ?{} OFFSET ?{}",
             filter_args + 1,
             filter_args + 2
         ),
         &values,
-        |row| Ok((row.get_text(0)?, row.get_i64(1)? as u64)),
+        |row| Ok(((row.get_text(0)?, row.get_opt_text(1)?), row.get_i64(2)? as u64)),
     )?;
     let total = match rows.first() {
         Some((_, total)) => *total,
@@ -289,7 +291,7 @@ pub(super) fn document_ids(
             &values[..filter_args],
         )? as u64,
     };
-    Ok((rows.into_iter().map(|(id, _)| id).collect(), total))
+    Ok((rows.into_iter().map(|(state, _)| state).collect(), total))
 }
 
 const ALL: [Kind; 9] = [

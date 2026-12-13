@@ -207,6 +207,7 @@ mod tests {
         );
         assert_eq!(page["page"]["total"], 2);
         assert_eq!(page["documents"][0]["first_file_name"], "c.log");
+        assert_eq!(page["documents"][0]["parse_status"], "pending");
 
         let deleted = run(&engine, "doc.delete", json!({"document":doc,"yes":true}));
         assert!(deleted.is_object());

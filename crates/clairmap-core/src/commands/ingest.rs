@@ -1088,13 +1088,10 @@ fn doc_list_snapshot(
                 reason: "须给出 doc facets 返回的目录 ID",
             });
         }
+        return crate::modules::navigation::document_list(view, params);
     }
-    if navigation || params.status.is_empty() {
-        let mut list = if navigation {
-            crate::modules::navigation::document_list(view, params)?
-        } else {
-            ingest::document_list_with(view, params, None)?
-        };
+    if params.status.is_empty() {
+        let mut list = ingest::document_list_with(view, params, None)?;
         let document_ids: Vec<String> = list
             .documents
             .iter()
