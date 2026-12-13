@@ -1103,6 +1103,8 @@ fn consume(
     }
     let mut after = String::new();
     let mut conflicts = 0;
+    // 流水线的时间片在事务之间生效。撤销已经完成的投影会使大文档在每一轮重复耗尽时间片。
+    let stop_write = || mode != MaintenanceMode::Pipeline && stopped();
     while !stopped() {
         let (cp, work) =
             project.read(|view| plan(view, &after, fp, mode == MaintenanceMode::Pipeline))?;
@@ -1117,7 +1119,7 @@ fn consume(
             let nested = global.read(|g| {
                 Ok(project.write(
                     OpSpec::new(AuditAction::GraphProject, via).target(id),
-                    |tx| apply_batch(tx, &cp, g, &target, &ready, stopped, publish),
+                    |tx| apply_batch(tx, &cp, g, &target, &ready, &stop_write, publish),
                 ))
             })?;
             match nested {
@@ -1144,7 +1146,17 @@ fn consume(
                     set_rejected(project, via, id, item, reason)?;
                     result.failed += 1;
                     retry_other(
-                        project, global, via, id, &target, &ready, index, stopped, publish, result,
+                        project,
+                        global,
+                        via,
+                        id,
+                        &target,
+                        &ready,
+                        index,
+                        stopped,
+                        &stop_write,
+                        publish,
+                        result,
                     )?;
                 }
                 Err(error) => return Err(error.into()),
@@ -1223,6 +1235,7 @@ fn retry_other(
     work: &[Work],
     rejected: usize,
     stopped: &impl Fn() -> bool,
+    stop_write: &impl Fn() -> bool,
     publish: &mut impl FnMut(
         &mut Tx<'_>,
         &str,
@@ -1245,7 +1258,7 @@ fn retry_other(
                         g,
                         target,
                         std::slice::from_ref(item),
-                        stopped,
+                        stop_write,
                         publish,
                     )
                 },
@@ -1414,6 +1427,40 @@ mod tests {
                 )
             })
             .expect("查询投影审计")
+    }
+
+    #[test]
+    fn plt_019_graph_commits_the_batch_when_the_slice_expires_mid_write() {
+        let _budget = test_run_budget(Duration::MAX);
+        let project = TestProject::new();
+        let doc = insert_document(&project, "测试样本·虚拟数据");
+        stage(&project, &doc, 1, false);
+        let fp = extract_documents(&project);
+        let expired = std::cell::Cell::new(false);
+        let run = maintain(
+            &project.session.db,
+            &project.runtime.global,
+            Via::Cli,
+            MaintenanceMode::Pipeline,
+            Default::default(),
+            || expired.get(),
+            |_, _, _| {
+                expired.set(true);
+                Ok(ProjectionChanges::default())
+            },
+        )
+        .unwrap();
+        assert!(expired.get());
+        assert_eq!(run.documents, 1);
+        assert_eq!(successful_publications(&project), 1);
+        assert_eq!(
+            project
+                .session
+                .db
+                .read(|v| document_current(v, &doc, &fp))
+                .unwrap(),
+            Some(1)
+        );
     }
 
     #[test]
