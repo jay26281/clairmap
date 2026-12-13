@@ -5,6 +5,7 @@
   import { onDestroy, onMount } from "svelte";
 
   import ActivityCenter from "./lib/components/ActivityCenter.svelte";
+  import ClassifyDialog from "./lib/components/ClassifyDialog.svelte";
   import CommandPalette from "./lib/components/CommandPalette.svelte";
   import Icon from "./lib/components/Icon.svelte";
   import ImportPanel from "./lib/components/ImportPanel.svelte";
@@ -28,6 +29,7 @@
     goBack,
     goForward,
     navigate,
+    throughput,
     openNote,
     openOverlay,
     pendingTotal,
@@ -61,6 +63,8 @@
   const importVisible = $derived(available("import"));
   const settingsVisible = $derived(available("config.get"));
   const qaVisible = $derived(qaReady());
+
+  let htOpen = $state(false);
 
   onMount(async () => {
     unlisten.push(await onProgress(applyProgress));
@@ -175,6 +179,18 @@
         <kbd>Ctrl K</kbd>
       </button>
       <div class="top-actions">
+        {#if throughput.active}
+          <!-- 高吞吐模式（D178）：本进程实际关闭了数据库内存保护时持续显示，点开是说明与“去设置” -->
+          <div class="ht-badge-wrap">
+            <button type="button" class="ht-badge" aria-expanded={htOpen} onclick={() => (htOpen = !htOpen)}>{t("ht.badge")}</button>
+            {#if htOpen}
+              <div class="ht-pop" role="dialog" aria-label={t("ht.badge")}>
+                <div>{t("ht.actual.on.long")}</div>
+                <button type="button" class="link" onclick={() => { htOpen = false; navigate({ page: "settings", section: "performance" }); }}>{t("ht.go.settings")}</button>
+              </div>
+            {/if}
+          </div>
+        {/if}
         {#if app.job}
           {@const progress = app.job.progress}
           {@const total = progress ? Math.max(progress.files_seen, progress.completed) : 0}
@@ -286,6 +302,7 @@
     {#if app.overlay === "palette"}<CommandPalette />{/if}
     {#if app.overlay === "activity"}<ActivityCenter />{/if}
     {#if app.overlay === "switcher"}<ProjectSwitcher />{/if}
+    {#if app.overlay === "classify"}<ClassifyDialog />{/if}
 
     <div class="toasts" aria-live="polite">
       {#each app.notices as notice (notice.id)}

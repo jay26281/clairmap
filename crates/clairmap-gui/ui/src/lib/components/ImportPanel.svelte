@@ -4,7 +4,9 @@
   // 选项都是 import 命令的参数（ARC-007），界面不另加。
   import { t } from "../i18n";
   import { pickPaths } from "../ipc";
-  import { app, projectArchived, stage, startImport } from "../state.svelte";
+  import { app, hasArg, projectArchived, stage, startImport } from "../state.svelte";
+  import type { ClassList } from "../navigation";
+  import { classList, navigationSource } from "../navigation-state.svelte";
   import Overlay from "./Overlay.svelte";
   import SafeText from "./SafeText.svelte";
 
@@ -17,6 +19,15 @@
   let maxSize = $state("");
   let skipHidden = $state(false);
   let noOcr = $state(false);
+  // 按批次的人工类别与标签（gui.md 第 6.4、6.17 节，ING-017）：分类表来自核心，`import` 接受这两个参数时才传。
+  const classifyOn = navigationSource() !== null;
+  const importTakesClass = hasArg("import", "category");
+  let classes = $state<ClassList | null>(null);
+  if (classifyOn) {
+    void classList().then((list) => (classes = list));
+  }
+  let category = $state("");
+  let tagText = $state("");
 
   const archived = $derived(projectArchived());
   const depthValue = $derived(depth.trim() === "" ? null : Number(depth));
@@ -47,6 +58,8 @@
       maxSize,
       skipHidden,
       noOcr,
+      ...(importTakesClass && category !== "" ? { category } : {}),
+      ...(importTakesClass ? { tags: [...new Set(tagText.split(/[,，、]/).map((tag) => tag.trim()).filter((tag) => tag !== ""))] } : {}),
     });
   }
 </script>
@@ -74,6 +87,22 @@
   {/if}
 
   <div class="form">
+    {#if classifyOn}
+      <label>
+        <span>{t("import.category")}</span>
+        <select bind:value={category}>
+          <option value="">{t("import.category.auto")}</option>
+          {#each classes?.categories ?? [] as entry (entry.id)}
+            <option value={entry.id}>{entry.name}</option>
+          {/each}
+        </select>
+      </label>
+      <label>
+        <span>{t("import.tags")}</span>
+        <input type="text" bind:value={tagText} maxlength="400" />
+      </label>
+      {#if !importTakesClass}<div class="muted small">{t("import.class.pending")}</div>{/if}
+    {/if}
     <label>
       <span>{t("import.source")}</span>
       <input type="text" bind:value={source} maxlength="200" placeholder={t("import.source.placeholder")} />

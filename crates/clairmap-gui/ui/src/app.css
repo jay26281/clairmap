@@ -4342,3 +4342,159 @@ button.cand-main:not(:disabled):hover {
   align-items: center;
   gap: 10px;
 }
+
+/* —— 资料导航（gui.md 第 6.4 节，D177）：列表左侧一栏 —— */
+.list-detail.with-nav {
+  grid-template-columns: 220px minmax(260px, 340px) minmax(0, 1fr);
+}
+
+.list-detail.with-nav.with-inspector {
+  grid-template-columns: 200px minmax(240px, 300px) minmax(0, 1fr) 280px;
+}
+
+.list-detail.with-nav.with-inspector.inspector-side {
+  grid-template-columns: 200px minmax(240px, 320px) minmax(0, 1fr) 320px;
+}
+
+.nav-pane {
+  min-height: 0;
+  overflow: auto;
+  border-right: 1px solid var(--line-1);
+  background: var(--bg-1);
+}
+
+.doc-nav {
+  padding: 10px 8px;
+  font-size: 13px;
+}
+
+.doc-nav-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.doc-nav-group {
+  margin-top: 10px;
+}
+
+.doc-nav-title {
+  color: var(--text-2);
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+
+.doc-nav-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  margin-bottom: 4px;
+}
+
+.doc-nav-trail .on {
+  font-weight: 600;
+}
+
+.doc-nav-direct {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.doc-nav-row {
+  display: flex;
+  align-items: center;
+}
+
+.doc-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-1);
+  text-align: left;
+}
+
+.doc-nav-item:hover {
+  background: var(--hover);
+}
+
+.doc-nav-item.on {
+  background: var(--sel);
+  color: var(--accent);
+}
+
+.doc-nav-item.sub {
+  padding-left: 20px;
+}
+
+.doc-nav-item .count {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+/* 资料列表的多选（“设置分类…”） */
+.pick-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.pick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-1);
+}
+
+/* —— 高吞吐模式（D178）：设置页的状态与顶栏的持续标识 —— */
+.ht-state {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 8px 0;
+}
+
+.ht-badge-wrap {
+  position: relative;
+}
+
+.ht-badge {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--warn);
+  border-radius: 13px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.ht-pop {
+  position: absolute;
+  top: 32px;
+  right: 0;
+  z-index: 30;
+  width: 260px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--bg-0);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+
+.nav-skipped {
+  padding: 4px 12px;
+}

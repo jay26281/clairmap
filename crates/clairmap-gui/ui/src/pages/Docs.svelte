@@ -7,6 +7,9 @@
   import type { BatchList, DeleteResult, DocDetail, DocList, DocumentSummary, LlmCandidate, ProvenanceList } from "../lib/commands";
   import DocAnalysis from "../lib/components/DocAnalysis.svelte";
   import DocEntities from "../lib/components/DocEntities.svelte";
+  import DocNav from "../lib/components/DocNav.svelte";
+  import { navParams, type NavFilters } from "../lib/navigation";
+  import { navigationSource } from "../lib/navigation-state.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import NotePanel from "../lib/components/NotePanel.svelte";
@@ -21,7 +24,10 @@
     app,
     available,
     call,
+    classifyTarget,
+    hasArg,
     navigate,
+    openClassify,
     openNote,
     projectArchived,
     pushNotice,
@@ -43,6 +49,57 @@
   const filters = $derived<DocFilters>(route?.filters ?? {});
   const selected = $derived(route?.doc ?? null);
   const view = $derived(route?.view ?? "docs");
+
+  // —— 资料导航与分类（gui.md 第 6.4、6.17 节） ——
+  const navSource = navigationSource();
+  /** 导航栏开着（本窗口的会话状态；没有数据来源时不出现）。 */
+  let navOpen = $state(navSource !== null);
+  /** 多选（“设置分类…”可批量做）。 */
+  let picking = $state(false);
+  let picked = $state<string[]>([]);
+  const navSupported = (field: string): boolean => hasArg("doc.list", field);
+  /** 导航里选了、但核心的 doc.list 还不接受的筛选：列表没按它们过滤，提示一句。 */
+  const navSkipped = $derived(navParams(filters, navSupported).skipped);
+  const navFilters = $derived<NavFilters>({
+    format_group: filters.format_group,
+    dir: filters.dir,
+    dir_direct: filters.dir_direct,
+    entity_category: filters.entity_category,
+    entity_type: filters.entity_type,
+    tag: filters.tag,
+    category: filters.category,
+    sensitivity: filters.sensitivity,
+    source: filters.source,
+    batch: filters.batch,
+    status: filters.status,
+  });
+  /** doc.facets 要的其余条件（种类、类型、名称）；分类改动后递增 done 让计数重取。 */
+  const navBase = $derived<Record<string, unknown>>({
+    ...(filters.kind ? { kind: filters.kind } : {}),
+    ...(filters.type?.length ? { type: filters.type } : {}),
+    ...(filters.name ? { name: filters.name } : {}),
+    _done: classifyTarget.done,
+  });
+
+  function setNav(next: NavFilters): void {
+    setFilters({ ...filters, ...Object.fromEntries(Object.keys(navFilters).map((key) => [key, undefined])), ...next });
+  }
+
+  function togglePick(document: string): void {
+    picked = picked.includes(document) ? picked.filter((id) => id !== document) : [...picked, document];
+  }
+
+  function stopPicking(): void {
+    picking = false;
+    picked = [];
+  }
+
+  // 分类改了：重取当前页。
+  $effect(() => {
+    if (classifyTarget.done > 0) {
+      void untrack(() => load(offset));
+    }
+  });
 
   let offset = $state(0);
   let list = $state<DocList | null>(null);
@@ -98,6 +155,7 @@
   const inspectorSide = $derived(width >= 1440);
   // < 1180 打开文档后列表收起、阅读区占满（阅读器上有“返回”）：走查时 960 上下三栏并排把正文挤到一行三四个字。
   const stacked = $derived(selected !== null && width < 1180);
+  const navShown = $derived(navOpen && navSource !== null && view === "docs" && !filters.parent && !stacked);
   const ISSUES = [...ABNORMAL];
   const KINDS = [
     ["all", "docs.kind.all"],
@@ -160,6 +218,7 @@
       ...(f.name ? { name: f.name } : {}),
       ...(f.sort ? { sort: f.sort } : {}),
       ...(f.desc ? { desc: true } : {}),
+      ...navParams(f, navSupported).params,
     });
   }
 
@@ -340,7 +399,12 @@
 
 <svelte:window bind:innerWidth={width} />
 
-<div class="list-detail" class:with-inspector={selected !== null && app.inspectorOpen} class:inspector-side={inspectorSide} class:stacked>
+<div class="list-detail" class:with-inspector={selected !== null && app.inspectorOpen} class:inspector-side={inspectorSide} class:stacked class:with-nav={navShown}>
+  {#if navShown && navSource}
+    <section class="nav-pane">
+      <DocNav source={navSource} filters={navFilters} base={navBase} supported={navSupported} onChange={setNav} />
+    </section>
+  {/if}
   <section class="list-pane" hidden={stacked}>
     <div class="list-head">
       <h2>{t("docs.title")}{#if view === "docs" && list}<span class="count">{list.page.total}</span>{/if}</h2>
@@ -354,6 +418,10 @@
         <button type="button" class="chip" class:on={view === "batches"} onclick={() => navigate({ page: "docs", filters: {}, view: "batches" })}>{t("docs.view.batches")}</button>
       {/if}
       <span class="spacer"></span>
+      {#if view === "docs" && !filters.parent && navSource}
+        <button type="button" class="icon-button" class:on={navOpen} aria-pressed={navOpen} title={t("nav.toggle")} onclick={() => (navOpen = !navOpen)}><Icon name="folder" /></button>
+        <button type="button" class="icon-button" class:on={picking} aria-pressed={picking} title={t("docs.pick")} onclick={() => (picking ? stopPicking() : (picking = true))}><Icon name="check" /></button>
+      {/if}
       {#if view === "docs" && !filters.parent}
         <button type="button" class="icon-button" class:on={morePanel} title={t("docs.filter.more")} onclick={() => (moreOpen = !moreOpen)}><Icon name="filter" /></button>
       {/if}
@@ -411,9 +479,26 @@
           {#if filtered}<button type="button" class="link small" onclick={clearFilters}>{t("docs.filter.clear")}</button>{/if}
         </div>
       {/if}
+      {#if navSkipped.length > 0}
+        <div class="muted small nav-skipped">{t("nav.skipped")}</div>
+      {/if}
+      {#if picking}
+        <div class="pick-bar">
+          <span>{t("docs.picked", { count: picked.length })}</span>
+          <span class="spacer"></span>
+          <button type="button" class="sm" disabled={picked.length === 0 || projectArchived()} onclick={() => openClassify(picked)}>{t("classify.open")}</button>
+          <button type="button" class="link" onclick={stopPicking}>{t("docs.pick.cancel")}</button>
+        </div>
+      {/if}
       <ErrorBox {error} />
       <div class="rows">
         {#each list?.documents ?? [] as doc (doc.document_id)}
+          {#if picking}
+            <label class="pick-row">
+              <input type="checkbox" checked={picked.includes(doc.document_id)} onchange={() => togglePick(doc.document_id)} />
+              <span class="ell"><SafeText value={DOCUMENT_TYPE.name(doc) || t("docs.note.untitled")} /></span>
+            </label>
+          {:else}
           <button type="button" class="item" class:on={doc.document_id === selected} onclick={() => open(doc)}>
             <span class="item-icon"><Icon name={doc.first_method === "note" ? "note" : "file"} /></span>
             <span class="item-main">
@@ -424,6 +509,7 @@
               {/if}
             </span>
           </button>
+          {/if}
         {:else}
           {#if loading}
             <div class="muted">{t("app.loading")}</div>
@@ -477,6 +563,9 @@
           <button type="button" class="itab" class:on={inspTab === "llm"} onclick={() => (inspTab = "llm")}>{t("inspector.tab.llm")}</button>
         {/if}
         <span class="spacer"></span>
+        {#if navSource}
+          <button type="button" class="link small" disabled={projectArchived()} onclick={() => selected && openClassify([selected])}>{t("classify.open")}</button>
+        {/if}
         <button type="button" class="icon-button" title={t("action.inspector")} onclick={() => setInspectorOpen(false)}><Icon name="close" size={14} /></button>
       </div>
       <div class="ibody">
