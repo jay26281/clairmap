@@ -162,6 +162,7 @@
 - **安全**：主要防线是沙箱，Python worker 与 Rust worker 进同一个沙箱、输出同一 IR、同样严格校验。Python 的 C 扩展与 Rust 调用的 PDFium、ONNX Runtime 一样含原生代码，两者在解析层的安全差别不大。
 - **代价**：安装包增加约 60–100 MB（运行时与依赖）；Python worker 每份文档启动一次（一文一进程，D45）；预启动只能隐藏延迟、省不掉 CPU（估计每份 0.3–1 秒，未实测）；吞吐代价在切片 4 实测后请用户确认是否启用缓解方案（Linux 上预热后派生、高频格式优先 Rust 解析器）；多一套依赖治理（ARC-014）。Docling 一类基于深度学习的方案效果更好，但体积以 GB 计，只作为可选增强评估。
 - **许可证**：PyMuPDF、MinerU（AGPL）与 marker、extract-msg（GPL）不可用。
+- **暂缓内置 Python（D179，用户 2026-12-13）**：现有与已规划的格式（含顺延到 M2 的 rtf、odt、odp）都用 Rust，内置 Python 运行时（PRS-013）改为 P2、M4，需要时再议；按格式择优的机制与扩展点保留，上面的比较留作以后重新评估的依据。
 
 ### D19 平台矩阵
 
@@ -176,6 +177,8 @@
 | Linux x86_64（glibc 2.28+） | 支持 | 不变 |
 | macOS 14 及以上（Apple Silicon / Intel） | 支持：CLI 在 M2，GUI 在 M3 | 沙箱用 Seatbelt（Apple 已不推荐，但 Chromium 等仍在使用）；发布要签名与公证，需要 Apple 开发者账号 |
 | Linux ARM64、信创 | 暂不支持 | 不变（D5） |
+
+- **修订（D179，用户 2026-12-13）**：支持范围不变，验证与交付的时间调整：macOS 的 CLI、沙箱与 GUI 推迟到 M4；Windows 的 M1 验收以 Windows 10 22H2 与 Windows Server 2022 两格为准，Windows 11、Windows 10 LTSC 2019 / 2021、Windows Server 2019 / 2025 推迟到发布前实测。
 
 ### D28 的取舍
 
@@ -549,3 +552,18 @@ M1 验收收口时盘点验收记录（`docs/acceptance/M1.md`），把仍为“
 
 - 核心（一条线）：契约 `Config` 加 `performance.high_throughput`（`cargo xtask schema`；command-api.md 第 11.2 节写死的键数随之加一）；进程级初始化读全局配置文件定下本进程的模式，`infra/db/open.rs` 据此决定是否执行 `cipher_memory_security = ON`，读回按本进程模式核对（期望开启而读回为 0 时照旧拒绝打开；期望关闭而读回为 1 是安全方向，不拒绝）；`config set` 写入 `true` 时的人确认标记与固定确认文本；环境变量不认并提示；`doctor` 的 `HIGH_THROUGHPUT_ON`、`HIGH_THROUGHPUT_ENV` 与状态类输出的说明；`config_change` 的 `{key, old, new}`。建议 `cargo xtask arch` 加一条：`cipher_memory_security` 只允许出现在打开序列那一处，别处不得另行设置。测试：两种模式下读回值、确认被拒与非人工入口 `DENIED`、环境变量不生效、审计的新旧值、项目层拒绝。
 - 界面（一条线，等核心接口）：应用设置的“性能”分区与开关、设置值与本进程实际状态的区分和“重启后生效”提示、Rust 一侧的确认框、顶栏“状态”旁的常驻标识。
+
+## 暂缓 Python 运行时、macOS 与部分 Windows 版本的验证（D179，用户 2026-12-13 定）
+
+用户 2026-12-13 的原话：“Python 运行时暂时不用，macOS 相关、Windows 11 相关也先推迟。”下表的落地方式由协调方按这句话细化。只改阶段、优先级与验收口径，不改支持范围与已有设计，不新开 ADR。设计与实现都不需要变动。
+
+| 编号 | 决定 | 做法 | 需求 |
+|---|---|---|---|
+| D179 | 暂缓三项：内置 Python 运行时、macOS、Windows 11 及暂无机器的 Windows 版本的验证 | ① **内置 Python 运行时暂不做**：PRS-013 由 P0、M2 改为 P2、M4，注明“暂缓，需要时再议”。附录 B 的格式已全部用 Rust 实现（D81），顺延到 M2 的 rtf、odt、odp（D168）也按 Rust 规划；PRS-012 的按格式择优机制、ADR-0021 与 sandbox.md 里为 Python worker 预留的设计都保留，只在需求与规范里注明“现阶段全部为 Rust”。② **macOS 推迟到 M4**：SBX-008（macOS 沙箱）、PLT-016（macOS CLI）由 M2 改为 M4，PLT-017（macOS GUI）由 M3 改为 M4；优先级不变（优先级相对于所在阶段，SBX-008 是 M4 的 P0，M4 之前不算缺口）；NFR-004、ARC-010 的 macOS 部分改为推迟，第 1 节的阶段说明随之改。③ **部分 Windows 版本推迟到发布前实测**：PLT-002、NFR-004 的 M1 验收以 Windows 10 22H2 与 Windows Server 2022 两格为准（2026-12-12 已跑通，见 M1 验收记录）；Windows 11、Windows 10 LTSC 2019 / 2021、Windows Server 2019 / 2025 仍在支持范围内，推迟到发布前在本地测试机上实测，届时验收标准不变。需求清单升 v0.26 | PRS-012、PRS-013、SBX-008、PLT-002、PLT-016、PLT-017、NFR-004、ARC-010 |
+
+### D179 的说明
+
+- **与既有决定的关系**：① 延续 D81（用户 2026-12-06 同意切片 7 全部用 Rust，PRS-013 由 M1 移到 M2）与 D168（rtf、odt、odp 顺延到 M2）；这次把 PRS-013 再移到 M4 并降为 P2，是因为 M2 也没有格式需要 Python。② 修订 D19 的时间安排（macOS 的 CLI 在 M2、GUI 在 M3），不改 D19 的平台范围。③ 第 3 项与用户 2026-12-08 定的 CI 精简取舍一致：当时去掉 `windows-2022-checks` 里的 FAT32 基线与“四种转储配置”两步，接受风险，“产品完成后在本地 Windows 测试环境补测”（那次取舍没有单独编号，记在 CHANGELOG `[Unreleased]` 的“CI 提速”一条）。两者口径相同：托管 CI 与现有机器覆盖不到的格，到发布前在本地测试机上统一补测。
+- **对 M1 验收的影响**：PLT-002、NFR-004 在 M1 的验收只看 Windows 10 22H2 与 Windows Server 2022 两格（以及 NFR-004 的 Linux 部分，含 glibc 2.28 发布基线）；推迟的格不在 M1 验收范围内，但发布前仍要实测。两条的结论由协调方另行判断，本稿不改验收记录的结果。PRS-013、SBX-008、PLT-016、PLT-017 本来就不在 M1，不影响 `cargo xtask trace --phase M1 --strict`。
+- **恢复的条件**：哪种格式的评测显示 Python 明显更好，或有了 macOS 的用户与机器，再按需求清单第 1 节的变更流程把对应条目提前。
+- **同步修订的文本**：需求清单第 1 节的阶段说明、第 4 节统计、PRS-012、PRS-013、SBX-008、PLT-002、PLT-016、PLT-017、NFR-004、ARC-010 与附录 C；本文件 D18、D19 两节加修订注记；ir.md 第 1 段、sandbox.md 的术语表与 macOS 的阶段标注、ingest.md 的 macOS 分支说明；M1 验收记录的 PLT-002、NFR-004、PRS-013 行补注。
