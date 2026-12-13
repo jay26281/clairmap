@@ -80,7 +80,7 @@ pub(crate) static SYS: ModuleMigrations = ModuleMigrations {
 };
 
 /// 任务队列的表与迁移（`job` 模块，基础设施）：项目库聚合时排在审计之后、`ing` 之前（`modules::project_db_modules`）。
-/// `job_task` 与 `job_attempt` 都是 L 类表（本机状态，不同步，不随项目导出）；队列与尝试记录的读写接口在 `infra::jobs`。
+/// 任务、尝试与待办计数都是 L 类表（本机状态，不同步，不随项目导出）；读写接口在 `infra::jobs`。
 ///
 /// 第 2 步 `attempt`（切片 3，docs/specs/sandbox.md 第 12.2、13 节）：重建 `job_task` 加入 `op_id`、`root_task_id`、`depth`、
 /// `tree_children`、`tree_child_bytes`（旧行的 `root_task_id` 回填为自身），新建尝试记录表 `job_attempt`。
@@ -92,6 +92,7 @@ pub(crate) static JOB: ModuleMigrations = ModuleMigrations {
     tables: &[
         TableSpec::table("job_task", TableClass::L),
         TableSpec::table("job_attempt", TableClass::L),
+        TableSpec::table("job_queue_count", TableClass::L),
     ],
     steps: &[
         Migration {
@@ -108,6 +109,11 @@ pub(crate) static JOB: ModuleMigrations = ModuleMigrations {
             version: 3,
             name: "slot",
             sql: include_str!("migrations/job_0003_slot.sql"),
+        },
+        Migration {
+            version: 4,
+            name: "queue",
+            sql: include_str!("migrations/job_0004_queue.sql"),
         },
     ],
 };

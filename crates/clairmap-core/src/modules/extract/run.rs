@@ -1575,6 +1575,9 @@ fn feed_document_blocks(
                 break;
             }
         }
+        if page.len() < PAGE_BLOCKS as usize && bytes < PAGE_BYTES {
+            return Ok(());
+        }
     }
 }
 

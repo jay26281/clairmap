@@ -565,27 +565,50 @@ pub(crate) fn claim_next_excluding(
     skip: &BTreeSet<String>,
     roots: &[String],
 ) -> Result<Option<Claimed>, SqlError> {
-    let Some(kinds_sql) = kinds_sql(kinds) else {
-        return Ok(None);
-    };
-    let mut after: Option<(i64, i64, String)> = None;
-    // `root_task_id NOT IN (?6, ?7, …)`：参数编号接在前五个之后（没有根的任务——别的种类的任务——不受影响）。
+    // 每种只取队首，再按原顺序比较。索引可同时满足种类与排序，不必读取其他队列或排序整段优先级。
     let exclude_sql = if roots.is_empty() {
         String::new()
     } else {
-        let marks = (6..6 + roots.len())
+        let marks = (7..7 + roots.len())
             .map(|index| format!("?{index}"))
             .collect::<Vec<_>>()
             .join(", ");
         format!(" AND (root_task_id IS NULL OR root_task_id NOT IN ({marks}))")
     };
-    let exclude: Vec<Param> = roots
-        .iter()
-        .map(|root| Param::from(root.as_str()))
-        .collect();
+    let sql = format!(
+        "SELECT task_id, priority, created_hlc FROM job_task INDEXED BY job_task_queued_kind \
+         WHERE state = 'queued' AND kind = ?6{exclude_sql} \
+           AND (?1 = 0 OR priority < ?2 OR (priority = ?2 AND (created_hlc, task_id) > (?3, ?4))) \
+         ORDER BY priority DESC, created_hlc, task_id LIMIT ?5"
+    );
+    let mut head = None;
+    for kind in kinds {
+        if let Some(next) = claim_candidate(tx, *kind, skip, roots, &sql)?
+            && head.as_ref().is_none_or(|old| &next < old)
+        {
+            head = Some(next);
+        }
+    }
+    match head {
+        Some((_, _, task_id)) => claim(tx, &task_id, op_id),
+        None => Ok(None),
+    }
+}
+
+type QueueEntry = (std::cmp::Reverse<i64>, i64, String);
+
+fn claim_candidate(
+    tx: &Tx<'_>,
+    kind: JobKind,
+    skip: &BTreeSet<String>,
+    roots: &[String],
+    sql: &str,
+) -> Result<Option<QueueEntry>, SqlError> {
+    let mut after: Option<QueueEntry> = None;
+    let limit = if skip.is_empty() { 1 } else { CLAIM_PAGE };
     loop {
         let (has_after, priority, created, last_id) = match &after {
-            Some((priority, created, id)) => (1_i64, *priority, *created, id.as_str()),
+            Some((priority, created, id)) => (1_i64, priority.0, *created, id.as_str()),
             None => (0, 0, 0, ""),
         };
         let mut params = vec![
@@ -593,32 +616,24 @@ pub(crate) fn claim_next_excluding(
             Param::from(priority),
             Param::from(created),
             Param::from(last_id),
-            Param::from(CLAIM_PAGE),
+            Param::from(limit),
+            Param::from(kind.as_str()),
         ];
-        params.extend(exclude.iter().cloned());
-        let page = tx.query_all(
-            &format!(
-                "SELECT task_id, priority, created_hlc FROM job_task \
-                 WHERE state = 'queued' AND {kinds_sql}{exclude_sql} \
-                   AND (?1 = 0 OR priority < ?2 OR (priority = ?2 AND (created_hlc > ?3 \
-                        OR (created_hlc = ?3 AND task_id > ?4)))) \
-                 ORDER BY priority DESC, created_hlc, task_id LIMIT ?5"
-            ),
-            &params,
-            |row| Ok((row.get_text(0)?, row.get_i64(1)?, row.get_i64(2)?)),
-        )?;
-        let Some(last) = page.last().cloned() else {
+        params.extend(roots.iter().map(Param::from));
+        let page = tx.query_all(sql, &params, |row| {
+            Ok((
+                std::cmp::Reverse(row.get_i64(1)?),
+                row.get_i64(2)?,
+                row.get_text(0)?,
+            ))
+        })?;
+        let Some(last) = page.last() else {
             return Ok(None);
         };
-        for (task_id, _, _) in &page {
-            if skip.contains(task_id) {
-                continue;
-            }
-            if let Some(claimed) = claim(tx, task_id, op_id)? {
-                return Ok(Some(claimed));
-            }
+        after = Some(last.clone());
+        if let Some(entry) = page.into_iter().find(|entry| !skip.contains(&entry.2)) {
+            return Ok(Some(entry));
         }
-        after = Some((last.1, last.2, last.0));
     }
 }
 
@@ -1569,12 +1584,18 @@ pub(crate) fn held_count(view: &Query<'_>, root_task_id: Option<&str>) -> Result
 /// 还排着的任务数（`queued` 与 `held`；耗时估算先用它做便宜的判定，ADR-0036 D62 第 3 点）：`root_task_id` 为 `Some` 时
 /// 只数那一棵树，为 `None` 时数本项目的全部。
 pub(crate) fn pending_count(view: &Query<'_>, root_task_id: Option<&str>) -> Result<u64, SqlError> {
-    view.query_i64(
-        "SELECT count(*) FROM job_task WHERE kind = 'parse' AND state IN ('queued', 'held') \
-         AND (?1 IS NULL OR root_task_id = ?1)",
-        &[Param::from(root_task_id)],
-    )
-    .map(from_sql_int)
+    let count = match root_task_id {
+        Some(root) => view.query_i64(
+            "SELECT count(*) FROM job_task INDEXED BY job_task_root WHERE root_task_id = ?1 \
+             AND kind = 'parse' AND state IN ('queued', 'held')",
+            &[root.into()],
+        ),
+        None => view.query_i64(
+            "SELECT count(*) FROM job_task WHERE kind = 'parse' AND state IN ('queued', 'held')",
+            &[],
+        ),
+    }?;
+    Ok(from_sql_int(count))
 }
 
 /// 还排着的任务（`queued` 与 `held`，同 [`pending_count`]）的总数与主体 ID：按入队顺序至多 `limit` 个，超过的总数由第一项给出
@@ -1585,12 +1606,24 @@ pub(crate) fn pending_subjects(
     limit: u32,
 ) -> Result<(u64, Vec<String>), SqlError> {
     let total = pending_count(view, root_task_id)?;
-    let subjects = view.query_all(
-        "SELECT subject_id FROM job_task WHERE kind = 'parse' AND state IN ('queued', 'held') \
-         AND (?1 IS NULL OR root_task_id = ?1) ORDER BY created_hlc, task_id LIMIT ?2",
-        &[Param::from(root_task_id), Param::from(i64::from(limit))],
-        |row| row.get_text(0),
-    )?;
+    if total == 0 {
+        return Ok((0, Vec::new()));
+    }
+    let read = |row: &crate::infra::db::Row<'_>| row.get_text(0);
+    let subjects = match root_task_id {
+        Some(root) => view.query_all(
+            "SELECT subject_id FROM job_task INDEXED BY job_task_root WHERE root_task_id = ?1 \
+             AND kind = 'parse' AND state IN ('queued', 'held') ORDER BY created_hlc, task_id LIMIT ?2",
+            &[root.into(), limit.into()],
+            read,
+        ),
+        None => view.query_all(
+            "SELECT subject_id FROM job_task WHERE kind = 'parse' AND state IN ('queued', 'held') \
+             ORDER BY created_hlc, task_id LIMIT ?1",
+            &[limit.into()],
+            read,
+        ),
+    }?;
     Ok((total, subjects))
 }
 
@@ -1631,7 +1664,7 @@ pub(crate) fn queued_count_of(view: &Query<'_>, kinds: &[JobKind]) -> Result<u64
         return Ok(0);
     };
     view.query_i64(
-        &format!("SELECT count(*) FROM job_task WHERE {kinds_sql} AND state = 'queued'"),
+        &format!("SELECT coalesce(sum(queued), 0) FROM job_queue_count WHERE {kinds_sql}"),
         &[],
     )
     .map(from_sql_int)

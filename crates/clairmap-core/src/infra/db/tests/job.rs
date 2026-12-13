@@ -94,16 +94,18 @@ fn arc_005_job_table_passes_the_schema_lint_and_is_registered_as_a_local_table()
     let problems = db.read(|view| lint_schema(view, &modules)).unwrap();
     assert!(problems.is_empty(), "{problems:?}");
 
-    // 模块键 job、三步迁移（task、attempt、slot）；两张表都是 L 类（不带五列元数据、不同步）
     assert_eq!(JOB.module, "job");
-    assert_eq!(JOB.steps.len(), 3);
     assert_eq!(
         JOB.steps.iter().map(|step| step.name).collect::<Vec<_>>(),
-        ["task", "attempt", "slot"]
+        ["task", "attempt", "slot", "queue"]
     );
-    assert_eq!(JOB.tables.len(), 2);
-    assert_eq!(JOB.tables[0].name, "job_task");
-    assert_eq!(JOB.tables[1].name, "job_attempt");
+    assert_eq!(
+        JOB.tables
+            .iter()
+            .map(|table| table.name)
+            .collect::<Vec<_>>(),
+        ["job_task", "job_attempt", "job_queue_count"]
+    );
     assert!(JOB.tables.iter().all(|table| table.class == TableClass::L));
     assert_eq!(
         indexes_of(&db, "job_task"),
@@ -111,6 +113,7 @@ fn arc_005_job_table_passes_the_schema_lint_and_is_registered_as_a_local_table()
             [
                 "job_task_op",
                 "job_task_queue",
+                "job_task_queued_kind",
                 "job_task_root",
                 "job_task_subject"
             ]
@@ -128,13 +131,14 @@ fn arc_005_job_table_passes_the_schema_lint_and_is_registered_as_a_local_table()
         ("job".to_string(), 0, 1),
         ("job".to_string(), 1, 2),
         ("job".to_string(), 2, 3),
+        ("job".to_string(), 3, 4),
     ] {
         assert!(migrated.contains(&step), "{migrated:?}");
     }
     assert_eq!(
         count(&db, "sys_migration"),
-        6,
-        "sys 一步、aud 两步、job 三步"
+        7,
+        "sys 一步、aud 两步、job 四步"
     );
     // 重新打开不再迁移，也不再记事件
     let events_before = events(&db).len();
@@ -161,6 +165,7 @@ fn ing_005_enqueue_once_creates_one_task_per_kind_subject_and_generation() {
     );
     assert_eq!(second, [false, true, false, true]);
     assert_eq!(parse_count(&db), 4);
+    assert_eq!(db.read(jobs::queued_count).unwrap(), 4);
 
     // 行内容：缺省值、状态、HLC 与 UUIDv7 的任务 ID
     #[allow(clippy::type_complexity)]
@@ -1783,6 +1788,10 @@ fn ext_001_claim_next_excluding_only_takes_the_requested_kinds() {
         jobs::enqueue_once(tx, JobKind::Parse, "doc_a", 0)?;
         jobs::enqueue_once(tx, JobKind::Extract, "doc_a", 0)?;
         jobs::enqueue_once(tx, JobKind::Classify, "doc_a", 0)?;
+        tx.execute(
+            "UPDATE job_task SET priority = 2 WHERE kind = 'classify'",
+            &[],
+        )?;
         Ok::<_, SqlError>(())
     });
     let claim = |kinds: &[JobKind]| {
@@ -1797,10 +1806,19 @@ fn ext_001_claim_next_excluding_only_takes_the_requested_kinds() {
     // 抽取的循环认 extract 与 classify，两个都取得到，取完即止。
     let first = claim(&[JobKind::Extract, JobKind::Classify]).expect("抽取或分类");
     let second = claim(&[JobKind::Extract, JobKind::Classify]).expect("另一个");
-    let mut kinds = [first.kind, second.kind];
-    kinds.sort_by_key(|kind| kind.as_str());
-    assert_eq!(kinds, [JobKind::Classify, JobKind::Extract]);
+    assert_eq!(
+        [first.kind, second.kind],
+        [JobKind::Classify, JobKind::Extract]
+    );
     assert!(claim(&[JobKind::Extract, JobKind::Classify]).is_none());
+    assert_eq!(
+        db.read(|v| jobs::queued_count_of(
+            v,
+            &[JobKind::Parse, JobKind::Extract, JobKind::Classify]
+        ))
+        .unwrap(),
+        0
+    );
     // 解析任务仍是本次运行名下的 running。
     assert_eq!(
         task_row(&db, &parse.task_id),

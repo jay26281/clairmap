@@ -1246,9 +1246,9 @@ pub(crate) fn documents_with_ir(
 ) -> Result<Vec<String>, SqlError> {
     view.query_all(
         "SELECT DISTINCT document_id FROM prs_result WHERE state = 'current' \
-         AND (?1 IS NULL OR document_id > ?1) ORDER BY document_id LIMIT ?2",
+         AND document_id > ?1 ORDER BY document_id LIMIT ?2",
         &[
-            crate::infra::db::Param::from(after),
+            crate::infra::db::Param::from(after.unwrap_or("")),
             crate::infra::db::Param::from(i64::from(limit)),
         ],
         |row| row.get_text(0),
