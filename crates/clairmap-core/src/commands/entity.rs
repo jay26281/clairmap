@@ -839,17 +839,12 @@ pub(super) fn read<T>(
     } = open_read(engine, request.project)?;
     let writing = live_operation(&project_path, &global_path);
     let previous = request.cursor.map(|text| decode(&ids, text)).transpose()?;
-    let time = GRAPH_READ_TIME;
+    let deadline = Some(Instant::now() + GRAPH_READ_TIME);
     #[cfg(test)]
     let injected = TEST_READ_BUDGET.get();
     #[cfg(test)]
-    let time = if injected.is_some() {
-        Duration::from_secs(600)
-    } else {
-        time
-    };
-    let deadline = Instant::now() + time;
-    let soft_deadline = deadline - PAGE_RESERVE;
+    let deadline = deadline.filter(|_| injected.is_none());
+    let soft_deadline = deadline.map(|at| at - PAGE_RESERVE);
     let budget = Arc::new(AtomicBool::new(false));
     let exhausted = || {
         #[cfg(test)]
@@ -857,18 +852,20 @@ pub(super) fn read<T>(
             TEST_READ_BUDGET.set(Some(Some(rows.saturating_sub(1))));
             return rows == 0;
         }
-        Instant::now() >= soft_deadline
+        soft_deadline.is_some_and(|at| Instant::now() >= at)
     };
     let sql_interrupted = || budget.load(Ordering::Relaxed);
     let page_budget = resolve::PageBudget {
         exhausted: &exhausted,
         sql_interrupted: &sql_interrupted,
     };
-    db.deadline(deadline, Arc::clone(&budget))
-        .map_err(fixed_error)?;
-    global
-        .deadline(deadline, Arc::clone(&budget))
-        .map_err(fixed_error)?;
+    if let Some(deadline) = deadline {
+        db.deadline(deadline, Arc::clone(&budget))
+            .map_err(fixed_error)?;
+        global
+            .deadline(deadline, Arc::clone(&budget))
+            .map_err(fixed_error)?;
+    }
     let result = global.read(|global_view| {
         let global_revision = revision(global_view)?;
         Ok(db.read(|view| {
@@ -944,7 +941,9 @@ pub(super) fn read<T>(
     #[cfg(not(test))]
     let force_show_timeout = false;
     if !completed_list
-        && (force_show_timeout || budget.load(Ordering::Relaxed) || Instant::now() > deadline)
+        && (force_show_timeout
+            || budget.load(Ordering::Relaxed)
+            || deadline.is_some_and(|at| Instant::now() > at))
     {
         return Err(CommandError::new(
             ErrorCode::Conflict,

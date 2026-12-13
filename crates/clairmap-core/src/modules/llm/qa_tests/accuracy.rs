@@ -395,7 +395,7 @@ fn llm_007_llm_010_qa_accuracy_first_four_acceptance_questions() {
                 json!({"conversation_id":conversation,"question":question}),
             );
             assert_eq!(turn["status"], "completed");
-            assert_eq!(turn["model"]["template_version"], "qa-5");
+            assert_eq!(turn["model"]["template_version"], "qa-6");
             assert_eq!(turn["model"]["retrieval"]["synonym_version"], "synonyms-v1");
             assert_eq!(
                 turn["answer"]["kind"],
@@ -665,26 +665,47 @@ fn llm_007_qa_block_selection_reads_only_exact_live_utf8_range() {
             json!({"query":SELECTION,"document":doc}),
         )
     });
-    let location = hits["hits"][0]["location"].clone();
+    let hit = &hits["hits"][0]["location"];
+    let located = command(
+        &engine,
+        "doc.locate",
+        json!({
+            "document":doc,"generation":hit["generation"],"block":hit["block_id"],
+            "field":"text","start":hit["range"]["start"],"end":hit["range"]["end"]
+        }),
+    );
+    assert_eq!(located["state"], "exact");
+    assert_eq!(located["projection"]["state"], "pending");
+    let mut location = located["location"].clone();
+    location.as_object_mut().unwrap().remove("block_seq");
+    location.as_object_mut().unwrap().remove("locator");
+    let expected_range = location["range"].clone();
     let server = FakeServer::start(|request, index| {
-        let about = request.body["messages"]
-            .as_array()
-            .unwrap()
+        let messages = request.body["messages"].as_array().unwrap();
+        let about = messages
             .iter()
             .find_map(|msg| {
                 let message: Value = serde_json::from_str(msg["content"].as_str()?).ok()?;
                 message["about"]["selection"]
                     .is_object()
-                    .then(|| message["about"]["selection"].clone())
+                    .then(|| message["about"].clone())
             })
             .expect("经核心复核的选区");
-        assert_eq!(about["untrusted"], true);
-        assert!(about["text"] == SELECTION);
-        assert!(about["citation_id"].is_string());
+        assert_eq!(about["selection"]["untrusted"], true);
+        assert!(about["selection"]["text"] == SELECTION);
+        assert!(about["selection"]["citation_id"].is_string());
         match index {
-            0 => no_calls(false),
-            1 => stream(&[
-                segment("选区提到虚拟化平台。", &[about]),
+            0 => {
+                let system = messages[0]["content"].as_str().unwrap();
+                assert!(system.contains("把 about.anchor 原样作为整个参数对象"));
+                calls(&[call("selection", "doc_locate", about["anchor"].clone())])
+            }
+            1 => no_calls(false),
+            2 => stream(&[
+                segment(
+                    "选区提到虚拟化平台。",
+                    &[row(&request.body, "selection", "text", SELECTION)],
+                ),
                 json!({"type":"end","kind":"answered"}),
             ]),
             _ => panic!("选区可直接引用"),
@@ -710,6 +731,7 @@ fn llm_007_qa_block_selection_reads_only_exact_live_utf8_range() {
     partial["range"]["start"] = json!(location["range"]["start"].as_u64().unwrap() + 1);
     let mut foreign = location.clone();
     foreign["project_id"] = json!("其他项目");
+    let before = list_events(&project.session.db).unwrap().len();
     for selection in [stale, stale_epoch, partial, foreign] {
         let Err(error) = submit(selection) else {
             panic!("无效锚点应在开轮前拒绝");
@@ -721,12 +743,27 @@ fn llm_007_qa_block_selection_reads_only_exact_live_utf8_range() {
     oversized["range"]["end"] = json!(location["range"]["start"].as_u64().unwrap() + 1025);
     assert!(matches!(submit(oversized), Err(error) if error.code == ErrorCode::Usage));
     assert!(server.seen().is_empty());
-    let reply = submit(location.clone()).unwrap();
+    assert_eq!(list_events(&project.session.db).unwrap().len(), before);
+    let reply = ReadDeadline::Unbounded.with(|| submit(location)).unwrap();
     assert!(reply.error.is_none());
-    assert_eq!(reply.data["counts"]["tool_attempts"], 0);
+    assert_eq!(reply.data["counts"]["tool_attempts"], 1);
+    assert_eq!(reply.data["answer"]["gaps"], json!([]));
+    assert!(reply.data["answer"].get("label").is_none());
+    let events = list_events(&project.session.db).unwrap();
+    let locate_events: Vec<_> = events[before..]
+        .iter()
+        .filter(|event| event.action == "qa_tool")
+        .map(|event| event.detail.as_ref().unwrap())
+        .collect();
+    assert_eq!(locate_events.len(), 2);
+    for (detail, status) in locate_events.into_iter().zip(["reserve", "delivered"]) {
+        assert_eq!(detail["ordinal"], 1);
+        assert_eq!(detail["tool"], "doc.locate");
+        assert_eq!(detail["status"], status);
+    }
     assert!(opened(&engine, &reply.data, 0, 0, &doc).contains(SELECTION));
     assert_eq!(
         reply.data["citations"][0]["location"]["range"],
-        location["range"]
+        expected_range
     );
 }
