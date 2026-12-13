@@ -2135,11 +2135,37 @@ table.r-table td.ocr {
   font-style: italic;
 }
 
+/* 只在词与词之间折行：主机名、IP、口令这类不带空格的词不被拆开（列宽按最长的词定，放不下时表格横向滚动）；
+   单个词超过单元格的上限宽度时才在词中间断开。 */
 .cell-text {
   max-height: 6em;
   overflow: hidden;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+}
+
+/* 列宽：列头右边的把手，拖动调宽或调窄；调过之后单元格不再受默认的上限宽度约束 */
+table.r-table th {
+  position: relative;
+}
+
+.col-grip {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  z-index: 2;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+}
+
+.col-grip:hover {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+table.r-table.sized th,
+table.r-table.sized td {
+  max-width: none;
 }
 
 td.expanded .cell-text,
@@ -4453,6 +4479,44 @@ button.cand-main:not(:disabled):hover {
   color: var(--text-2);
   text-align: center;
   font-size: 13px;
+}
+
+/* 容器的“子件里的实体”（试用评测第 4 节第 4 条） */
+.child-entities {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-1);
+}
+
+.child-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0;
+}
+
+.child-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-1);
+  text-align: left;
+}
+
+.child-row:hover {
+  background: var(--hover);
+}
+
+.child-row .count {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 12px;
 }
 
 /* 问答面板：带着“关于”来问时缺省开新会话，可以改为接在上一个会话后（试用评测第 4 节第 8 条） */
