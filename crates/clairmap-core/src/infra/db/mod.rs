@@ -303,6 +303,18 @@ impl Db {
         Core::read_snapshot(&conn, f).map_err(|err| self.core.db_error(err))
     }
 
+    /// 批量操作可给一轮反复执行的语句留出足够位置。归还语句到缓存时，rusqlite 会清空绑定值。
+    pub(crate) fn set_statement_cache_capacity(&self, capacity: usize) {
+        self.core
+            .lock_writer()
+            .conn
+            .set_prepared_statement_cache_capacity(capacity);
+        self.reader
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_prepared_statement_cache_capacity(capacity);
+    }
+
     /// 把 WAL 并入主库文件并截断 `-wal` 文件。
     ///
     /// 用在删除敏感数据（销毁项目等）的事务提交之后：删除前的旧页还留在 WAL 的旧帧里，`secure_delete` 只清零当前页，

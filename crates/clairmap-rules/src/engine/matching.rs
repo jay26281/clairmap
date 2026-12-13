@@ -179,17 +179,29 @@ fn validator_ok(validators: &[Validator], value: &str) -> bool {
 
 /// 键值匹配器的键对不对得上：`keys` 与 `key_pattern` 都填了时都要对上。
 /// 对上时返回键路径正则的捕获（没有 `key_pattern` 时里面是 `None`）；对不上时返回 `None`。
-fn key_matches<'r>(key_value: &'r CompiledKeyValue, key: &'r str) -> Option<Option<Captures>> {
-    if !key_value.keys.is_empty() {
-        let last = key_last_segment(key).to_lowercase();
-        if !key_value.keys.contains(&last) {
-            return None;
-        }
+fn key_matches(key_value: &CompiledKeyValue, key: &Key<'_>) -> Option<Option<Captures>> {
+    if !key_value.keys.is_empty() && !key_value.keys.contains(&key.last) {
+        return None;
     }
     Some(match &key_value.key_pattern {
-        Some(regex) => Some(first_captures(regex, key)?),
+        Some(regex) => Some(first_captures(regex, key.path)?),
         None => None,
     })
+}
+
+/// 同一块的键路径在各条键值规则之间共用末段，捕获仍以原始路径为准。
+struct Key<'a> {
+    path: &'a str,
+    last: String,
+}
+
+impl<'a> Key<'a> {
+    fn new(path: &'a str) -> Self {
+        Self {
+            path,
+            last: key_last_segment(path).to_lowercase(),
+        }
+    }
 }
 
 /// 键路径正则的捕获组（区间相对 `key`，取文本也用 `key`：键路径不是块文本的一部分）。
@@ -552,18 +564,27 @@ impl<'a> UnitRun<'a> {
                 self.run_rule(rule, k, &ctx_text, shift, normalized.as_ref())?;
             }
             if block.key.is_some() || block.field.as_ref().and_then(|field| field.key()).is_some() {
+                let keys: Vec<_> = block
+                    .key
+                    .as_deref()
+                    .into_iter()
+                    .chain(block.field.iter().flat_map(|field| field.keys()))
+                    .chain(block.config.iter().flat_map(|field| field.keys()))
+                    .map(Key::new)
+                    .collect();
                 for &rule in &self.rs.key_value {
                     if self.selected(rule) {
-                        self.run_key_value(rule, k, &ctx_text, shift)?;
+                        self.run_key_value(rule, k, &keys, &ctx_text, shift)?;
                     }
                 }
             } else if !self.rs.key_value.is_empty() && matches!(block.kind, BlockKind::QrCode) {
                 // 二维码内容认得出的键值形态（WIFI、MECARD、vCard、otpauth）拆成键值对走键值规则（D98 第 6 点）；
                 // 它的文本本身已经按普通块跑过正则与关键词。
                 for pair in qr::split(&block.text) {
+                    let key = Key::new(&pair.key);
                     for &rule in &self.rs.key_value {
                         if self.selected(rule) {
-                            self.run_key_value_pair(rule, k, &pair)?;
+                            self.run_key_value_pair(rule, k, &pair, &key)?;
                         }
                     }
                 }
@@ -793,6 +814,7 @@ impl<'a> UnitRun<'a> {
         &mut self,
         index: usize,
         k: usize,
+        keys: &[Key<'_>],
         ctx_text: &str,
         shift: usize,
     ) -> Result<(), ExtractError> {
@@ -803,13 +825,9 @@ impl<'a> UnitRun<'a> {
             return Ok(());
         };
         let block = &self.buffer[k];
-        let Some((key, key_captures)) = block
-            .key
-            .as_deref()
-            .into_iter()
-            .chain(block.field.iter().flat_map(|field| field.keys()))
-            .chain(block.config.iter().flat_map(|field| field.keys()))
-            .find_map(|key| Some((key, key_matches(key_value, key)?)))
+        let Some((key, key_captures)) = keys
+            .iter()
+            .find_map(|key| Some((key.path, key_matches(key_value, key)?)))
         else {
             return Ok(());
         };
@@ -926,6 +944,7 @@ impl<'a> UnitRun<'a> {
         index: usize,
         k: usize,
         pair: &QrPair,
+        key: &Key<'_>,
     ) -> Result<(), ExtractError> {
         self.check_deadline()?;
         let rs = self.rs;
@@ -933,7 +952,7 @@ impl<'a> UnitRun<'a> {
         let Matcher::KeyValue(key_value) = &rule.matcher else {
             return Ok(());
         };
-        let Some(key_captures) = key_matches(key_value, &pair.key) else {
+        let Some(key_captures) = key_matches(key_value, key) else {
             return Ok(());
         };
         let block = &self.buffer[k];
