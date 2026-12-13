@@ -272,6 +272,16 @@
           "const": "llm_dispatch",
           "description": "全局链上的模型启动名额或退避更新。",
           "type": "string"
+        },
+        {
+          "const": "finding_decision",
+          "description": "风险发现的人工处置，只记录操作与计数（D181）。",
+          "type": "string"
+        },
+        {
+          "const": "risk_analyze",
+          "description": "项目风险分析的有界批次，只记录阶段与计数（D184）。",
+          "type": "string"
         }
       ]
     },

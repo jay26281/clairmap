@@ -1,0 +1,35 @@
+{
+  "$id": "urn:clairmap:schema:cli.finding-run-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "all": {
+      "default": false,
+      "type": "boolean"
+    },
+    "budget_secs": {
+      "format": "uint64",
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "retry_failed": {
+      "default": false,
+      "type": "boolean"
+    },
+    "stale": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "title": "FindingRunParams",
+  "type": "object"
+}

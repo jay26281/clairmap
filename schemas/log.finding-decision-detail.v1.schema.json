@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "Disposition": {
+      "enum": [
+        "confirmed",
+        "fixed",
+        "false_positive",
+        "accepted"
+      ],
+      "type": "string"
+    },
+    "DispositionReason": {
+      "enum": [
+        "rotated",
+        "removed",
+        "access_restricted",
+        "not_secret",
+        "example_or_placeholder",
+        "test_data",
+        "wrong_attribution",
+        "duplicate",
+        "business_need",
+        "compensating_control",
+        "out_of_scope",
+        "other"
+      ],
+      "type": "string"
+    },
+    "FindingDecisionOp": {
+      "description": "处置审计的固定操作。",
+      "enum": [
+        "set",
+        "clear"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "urn:clairmap:schema:log.finding-decision-detail:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "项目链上的处置明细。操作 ID 与签名处置日志对应。",
+  "properties": {
+    "count": {
+      "format": "uint32",
+      "maximum": 1000,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "disposition": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Disposition"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "op": {
+      "$ref": "#/$defs/FindingDecisionOp"
+    },
+    "operation_ids": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 1000,
+      "minItems": 1,
+      "type": "array"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DispositionReason"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "op",
+    "count",
+    "operation_ids"
+  ],
+  "title": "FindingDecisionDetail",
+  "type": "object"
+}
