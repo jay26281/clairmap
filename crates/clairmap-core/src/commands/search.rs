@@ -288,7 +288,7 @@ pub(super) struct ReadTarget {
     master: crate::infra::crypto::keystore::MasterKey,
     pub(super) registry: ReadOnlyDb,
     pub(super) project: String,
-    config: Vec<(String, String)>,
+    pub(super) config: Vec<(String, String)>,
     pub(super) state: Option<ProjectState>,
 }
 

@@ -80,6 +80,7 @@ fn canonical_reasons(mut reasons: Vec<String>) -> Result<Vec<String>, CommandErr
 fn failure_rows(view: &Query<'_>, segment: PipelineSegment) -> Result<Vec<FailureRow>, SqlError> {
     match segment {
         PipelineSegment::Index => sch::pipeline_failures(view),
+        PipelineSegment::Llm => super::llm::run::pipeline_failures(view),
         PipelineSegment::Graph if table(view, "grf_doc_projection")? => {
             graph::pipeline_failures(view)
         }
@@ -108,6 +109,14 @@ fn reason_text(reason: &str) -> &'static str {
         }
         "parse_error" => "资料解析失败",
         "yara_compile" => "分类规则无法编译",
+        "gate_online" => "在线模型不能处理项目资料",
+        "configuration_changed" => "模型配置在处理期间变化",
+        "no_config" => "模型配置不可用",
+        "needs_tier" => "模型能力或资源不足以处理该任务",
+        "not_parsed" => "资料还没有有效的解析结果",
+        "stale_document" | "stale_extract" => "资料或抽取结果已更新",
+        "no_eligible_blocks" => "资料没有可交给模型的内容块",
+        "partial_output" => "部分模型调用未生成合格结果",
         "partial_parse" => "解析结果不完整，图谱无法发布",
         "truncated_extraction" => "抽取结果已截断，图谱无法发布",
         "budget_exceeded" => "超出图谱投影预算",
@@ -118,9 +127,8 @@ fn reason_text(reason: &str) -> &'static str {
 }
 
 fn retryable(segment: PipelineSegment, reason: &str) -> bool {
-    segment != PipelineSegment::Llm
-        && !(segment == PipelineSegment::Graph
-            && matches!(reason, "partial_parse" | "truncated_extraction"))
+    !(segment == PipelineSegment::Graph
+        && matches!(reason, "partial_parse" | "truncated_extraction"))
 }
 
 pub(super) fn failures(
@@ -172,7 +180,7 @@ pub(super) fn failures(
                         retryable: retryable(segment, &r.reason),
                         reason_text: reason_text(&r.reason).to_string(),
                         reason: r.reason,
-                        job_id: None,
+                        job_id: (segment == PipelineSegment::Llm).then_some(r.id),
                         channel: r.channel,
                     })
                 })
@@ -265,11 +273,17 @@ pub(super) fn retry(
                 .filter(&matches)
             {
                 changed += u64::from(match segment {
-                    PipelineSegment::Parse | PipelineSegment::Extract => {
-                        jobs::retry_pipeline_task(tx, &row.id)?
+                    PipelineSegment::Parse => {
+                        let requeued = jobs::retry_pipeline_task(tx, &row.id)?;
+                        if requeued {
+                            crate::modules::navigation::refresh(tx, &row.document, false)?;
+                        }
+                        requeued
                     }
+                    PipelineSegment::Extract => jobs::retry_pipeline_task(tx, &row.id)?,
                     PipelineSegment::Graph => graph::retry_pipeline_document(tx, &row.document)?,
                     PipelineSegment::Index => sch::retry_target(tx, &row)?,
+                    PipelineSegment::Llm => super::llm::run::retry_pipeline(tx, &row.id)?,
                     _ => false,
                 });
             }

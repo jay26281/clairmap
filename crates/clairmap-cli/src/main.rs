@@ -3987,6 +3987,9 @@ mod tests {
             first_source_auto: true,
             first_method: Some("file".to_string()),
             parse_status: None,
+            category: None,
+            sensitivity: None,
+            tags: Vec::new(),
         };
         let docs = DocumentList {
             documents: vec![summary.clone()],
@@ -4761,6 +4764,9 @@ mod tests {
             first_source_auto: auto,
             first_method: Some("file".to_string()),
             parse_status: None,
+            category: None,
+            sensitivity: None,
+            tags: Vec::new(),
         };
         let list_text = |summary: DocumentSummary| {
             let list = DocumentList {
@@ -5204,6 +5210,7 @@ mod tests {
     // 此后新增的测试按命令组放进各自的文件（`src/tests/<组>.rs`），不往本模块的末尾追加：
     // 末尾是每条开发线都会去追加的同一个位置。文件里 `use super::*;` 就能用到上面的辅助函数。
     // 一行一个文件，按字母顺序。
+    mod classify;
     mod doc_locate;
     mod entity;
     mod graph;

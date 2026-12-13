@@ -27,7 +27,7 @@
 //! 错误信息与建议里没有路径、文件名、来源（它们是资料里的不可信文本）；下一步建议只插值批次 ID 与文档 ID。
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
@@ -85,6 +85,8 @@ const DOC_MASK_ARG: ArgSpec = ArgSpec::flag("mask", "仅本次开启遮挡");
 
 const IMPORT_ARGS: &[ArgSpec] = &[
     super::pipeline::UNTIL_ARG,
+    super::classify::CATEGORY_ARG,
+    super::classify::TAG_ARG,
     ArgSpec::positional(
         "paths",
         "路径",
@@ -205,8 +207,12 @@ const BATCH_SHOW_ARGS: &[ArgSpec] = &[
     ArgSpec::option("offset", "条数", "跳过前面的若干条（分页）；条目按遍历顺序排列").integer(),
 ];
 
-const DOC_LIST_ARGS: &[ArgSpec] = &[
+static DOC_LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
+    vec![
     PROJECT_ARG,
+    super::navigation::FORMAT, super::navigation::DIR, super::navigation::DIRECT,
+    *super::navigation::ENTITY_CATEGORY, super::navigation::ENTITY_TYPE, super::classify::TAG_ARG,
+    super::navigation::CATEGORY, super::navigation::SENSITIVITY,
     ArgSpec::option(
         "batch",
         "批次",
@@ -265,7 +271,8 @@ const DOC_LIST_ARGS: &[ArgSpec] = &[
     .choices(&["imported", "name", "size", "type"]),
     ArgSpec::flag("desc", "倒序，如按导入时间从新到旧"),
     DOC_MASK_ARG,
-];
+]
+});
 
 const DOC_SHOW_ARGS: &[ArgSpec] = &[
     ArgSpec::positional(
@@ -377,8 +384,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             |engine, params: ImportParams| import(engine, params),
         )
         .args(IMPORT_ARGS)
-        // ADR-0052 的契约先行：这些字段待核心线实现后开放。
-        .pending_fields(&["category", "tag"])
         .examples(&[
             Example {
                 note: "导入客户提供的文件夹（递归），记录来源；中断（Ctrl-C、断电）后重跑同一条命令即从中断处续导",
@@ -464,18 +469,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "列出项目里的文档（内容级：同一内容只有一个文档），可只看某个批次出现过的",
             |engine, params: DocListDisplayParams| doc_list(engine, params).map(Reply::ok),
         )
-        .args(DOC_LIST_ARGS)
-        // ADR-0052 的契约先行：这些字段待核心线实现后开放。
-        .pending_fields(&[
-            "format_group",
-            "dir",
-            "dir_direct",
-            "entity_category",
-            "entity_type",
-            "tag",
-            "category",
-            "sensitivity",
-        ])
+        .args(&DOC_LIST_ARGS)
         .examples(&[
             Example {
                 note: "列出文档",
@@ -647,6 +641,16 @@ fn import_next_steps(data: &Value) -> Vec<String> {
             .unwrap_or(0)
     };
     let mut steps = Vec::new();
+    if data
+        .pointer("/pipeline/segments")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["segment"] == "llm" && row["remaining"].as_u64().unwrap_or(0) > 0)
+        })
+    {
+        steps.push("clairmap pipeline run  # 处理已登记的模型任务".into());
+    }
     if count("failed") > 0 {
         steps.push(format!(
             "clairmap batch show {id} --status failed  # 查看失败的条目与原因；修好后重新导入这些路径"
@@ -1068,8 +1072,29 @@ fn doc_list_snapshot(
     view: &Query<'_>,
     params: &DocListParams,
 ) -> Result<DocumentList, IngestError> {
+    let extra = if crate::modules::navigation::filtered(params) {
+        if params.parent.is_some() || (params.dir_direct && params.dir.is_none()) {
+            return Err(IngestError::Usage {
+                reason: "目录筛选须给 --dir，且不能与 --parent 同用",
+            });
+        }
+        if params
+            .dir
+            .as_deref()
+            .is_some_and(|id| !crate::modules::navigation::valid_directory(id))
+        {
+            return Err(IngestError::Usage {
+                reason: "须给出 doc facets 返回的目录 ID",
+            });
+        }
+        Some(crate::modules::navigation::matching(view, params)?)
+    } else {
+        None
+    };
+    let keep = |id: &str| extra.as_ref().is_none_or(|ids| ids.contains(id));
     if params.status.is_empty() {
-        let mut list = ingest::document_list_with(view, params, None)?;
+        let selected: Option<&dyn Fn(&str) -> bool> = extra.as_ref().map(|_| &keep as _);
+        let mut list = ingest::document_list_with(view, params, selected)?;
         let document_ids: Vec<String> = list
             .documents
             .iter()
@@ -1088,10 +1113,11 @@ fn doc_list_snapshot(
     let states = parse::all_document_parse_states(view)?;
     let wanted = |id: &str| {
         let state = states.get(id).copied();
-        params
-            .status
-            .iter()
-            .any(|filter| filter.as_status() == state)
+        keep(id)
+            && params
+                .status
+                .iter()
+                .any(|filter| filter.as_status() == state)
     };
     let mut list = ingest::document_list_with(view, params, Some(&wanted))?;
     for document in &mut list.documents {

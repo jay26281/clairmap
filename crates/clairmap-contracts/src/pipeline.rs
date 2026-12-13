@@ -134,6 +134,8 @@ pub enum WaitCondition {
     BackfillRequired,
     /// 规则已变，待重抽：由用户启动 `extract run --stale`。
     RulesChanged,
+    /// 模型队列已持久暂停。
+    LlmPaused,
 }
 
 /// 索引目标的失败原因（ADR-0052 D175 第 2 点；索引新补记原因）。数据库忙与锁等待不是失败，项留在待办里。

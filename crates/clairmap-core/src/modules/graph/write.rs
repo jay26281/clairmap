@@ -294,6 +294,7 @@ pub(crate) fn apply_entity_decision(
                 resolve::refresh_replay(tx, &after)?;
                 for (doc, generation) in docs {
                     publish_document(tx, &ids, key, doc, generation, false)?;
+                    crate::modules::navigation::refresh(tx, doc, false)?;
                 }
                 maintenance::advance_graph_generation(tx)?;
                 let mut detail = AuditDetail::new()

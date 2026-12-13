@@ -272,6 +272,11 @@
           "const": "llm_dispatch",
           "description": "全局链上的模型启动名额或退避更新。",
           "type": "string"
+        },
+        {
+          "const": "doc_classify",
+          "description": "人工设置资料分类，审计只记录分类代码、标签 ID 与计数。",
+          "type": "string"
         }
       ]
     },

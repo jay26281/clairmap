@@ -216,12 +216,14 @@ impl KeyInfo {
     /// 保留键不走环境变量层，为 `None`（它们的 `CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR` 由目录解析处理，见 `paths`）；
     /// 只认全局文件的键（[`GLOBAL_FILE_ONLY_KEYS`]）同样为 `None`。
     pub(crate) fn env_var(&self) -> Option<String> {
-        (!self.is_reserved() && !self.is_global_file_only()).then(|| {
-            format!(
-                "{ENV_PREFIX}{}",
-                self.path.to_ascii_uppercase().replace('.', "_")
-            )
-        })
+        (!self.is_reserved() && !self.is_global_file_only() && self.path != LLM_AUTO_KEY).then(
+            || {
+                format!(
+                    "{ENV_PREFIX}{}",
+                    self.path.to_ascii_uppercase().replace('.', "_")
+                )
+            },
+        )
     }
 
     /// 是否允许在项目层设置（[`PROJECT_KEYS`]）。
@@ -240,6 +242,7 @@ pub(crate) const ENV_PREFIX: &str = "CLAIRMAP_";
 /// 全局文件执行，并提醒（[`Resolved::min_level_env_notice`]；`doctor` 报 `SANDBOX_MIN_LEVEL_ENV`，判定用
 /// [`classify_env_var`]）；设为 L0 要人确认（命令定义的“适配层不得代为确认”标记，见 `commands/config.rs`）。
 pub(crate) const GLOBAL_FILE_ONLY_KEYS: &[&str] = &[MIN_LEVEL_KEY, HIGH_THROUGHPUT_KEY];
+const LLM_AUTO_KEY: &str = "pipeline.llm_auto";
 
 pub(crate) const HIGH_THROUGHPUT_KEY: &str = "performance.high_throughput";
 pub(crate) const HIGH_THROUGHPUT_ENV: &str = "CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT";
@@ -325,6 +328,7 @@ pub(crate) const PROJECT_KEYS: &[&str] = &[
     "import.skip_hidden",
     "parse.confirm_minutes",
     "parse.on_long_tree",
+    LLM_AUTO_KEY,
 ];
 
 /// 顺着 `$ref` 与 `anyOf`（`Option<T>` 的写法）找到字段真正的 Schema。
@@ -966,7 +970,8 @@ impl Resolved {
                 toml::Value::Boolean(local_mask.0 || project_mask),
             );
         }
-        let config = validate(&file.path, &merged)?;
+        let mut config = validate(&file.path, &merged)?;
+        config.pipeline.llm_auto &= file.config.pipeline.llm_auto;
         Ok(Self {
             file,
             env,
@@ -1007,6 +1012,16 @@ impl Resolved {
                 ConfigSource::Project
             } else {
                 self.local_mask.1
+            };
+        }
+        if info.path == LLM_AUTO_KEY {
+            if self.file.config.pipeline.llm_auto && !self.config.pipeline.llm_auto {
+                return ConfigSource::Project;
+            }
+            return if self.file.is_set(info) {
+                ConfigSource::Global
+            } else {
+                ConfigSource::Default
             };
         }
         if lookup(&self.env, info).is_some() {
@@ -1300,8 +1315,8 @@ mod tests {
         let names: Vec<String> = catalog().iter().filter_map(KeyInfo::env_var).collect();
         assert_eq!(
             names.len(),
-            catalog().len() - RESERVED_KEYS.len() - GLOBAL_FILE_ONLY_KEYS.len(),
-            "保留键与只认全局文件的键没有变量"
+            catalog().len() - RESERVED_KEYS.len() - GLOBAL_FILE_ONLY_KEYS.len() - 1,
+            "保留键、只认全局文件的键与自动模型设置没有变量"
         );
         let unique: BTreeSet<&String> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "各键的变量名互不相同：{names:?}");
@@ -1327,6 +1342,10 @@ mod tests {
         );
         assert!(key("data_dir").env_var().is_none() && key("key_dir").env_var().is_none());
         assert!(key("sandbox.min_level").env_var().is_none(), "只认全局文件");
+        assert!(
+            key(LLM_AUTO_KEY).env_var().is_none(),
+            "自动模型不由环境变量打开"
+        );
         let known = known_env_vars();
         assert!(
             known.contains(&KEY_DIR_ENV.to_string()) && known.contains(&DATA_DIR_ENV.to_string())
@@ -1608,6 +1627,7 @@ mod tests {
                 "import.skip_hidden",
                 "parse.confirm_minutes",
                 "parse.on_long_tree",
+                LLM_AUTO_KEY,
             ]
         );
         for info in catalog() {

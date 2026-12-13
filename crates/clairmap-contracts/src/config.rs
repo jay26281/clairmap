@@ -46,6 +46,18 @@ pub struct Config {
     /// 本机性能设置（D178）。
     #[serde(default)]
     pub performance: PerformanceConfig,
+    /// 后台流水线（D174）。
+    #[serde(default)]
+    pub pipeline: PipelineConfig,
+}
+
+/// 后台流水线设置。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PipelineConfig {
+    /// 允许已测试的本机或自托管模型自动分析资料。项目层只能关。
+    #[serde(default)]
+    pub llm_auto: bool,
 }
 
 /// 只从本机配置文件读取的性能设置。

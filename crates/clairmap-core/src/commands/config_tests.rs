@@ -105,6 +105,7 @@ fn arc_013_the_key_catalog_is_derived_from_the_config_contract() {
             "parse.confirm_minutes",
             "parse.on_long_tree",
             "performance.high_throughput",
+            "pipeline.llm_auto",
             "sandbox.max_output_mb",
             "sandbox.memory_mb",
             "sandbox.min_level",
@@ -120,6 +121,7 @@ fn arc_013_the_key_catalog_is_derived_from_the_config_contract() {
     };
     assert_eq!(kind("display.mask_secrets"), Some(Kind::Boolean));
     assert_eq!(kind("ocr.enabled"), Some(Kind::Boolean));
+    assert_eq!(kind("pipeline.llm_auto"), Some(Kind::Boolean));
     // 切片 8（ADR-0039 D101）：抽取的四个整数键，范围取自契约 Schema。
     assert_eq!(
         kind("extract.threads"),
@@ -247,11 +249,13 @@ fn arc_013_defaults_apply_until_the_global_file_overrides_them() {
     let list: ConfigList = ok(&engine, "config.list", json!({}));
     assert!(!list.exists);
     assert!(list.path.ends_with("config.toml"));
-    assert_eq!(list.entries.len(), 27);
+    assert_eq!(list.entries.len(), 28);
     assert!(list.entries.iter().all(|entry| !entry.is_set));
     assert!(!env.data_dir().exists(), "只读的配置命令不得创建数据目录");
     let ocr = get(&engine, "ocr.enabled");
     assert_eq!((ocr.value, ocr.is_set), (json!(true), false));
+    let llm_auto = get(&engine, "pipeline.llm_auto");
+    assert_eq!((llm_auto.value, llm_auto.env_var), (json!(false), None));
     let level = get(&engine, "sandbox.min_level");
     assert_eq!((level.value, level.is_set), (json!("L1"), false), "缺省 L1");
     assert_eq!(level.value_type, ConfigValueType::Choice);

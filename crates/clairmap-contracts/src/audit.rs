@@ -181,6 +181,8 @@ pub enum AuditAction {
     QaSend,
     /// 全局链上的模型启动名额或退避更新。
     LlmDispatch,
+    /// 人工设置资料分类，审计只记录分类代码、标签 ID 与计数。
+    DocClassify,
 }
 
 /// 结果。

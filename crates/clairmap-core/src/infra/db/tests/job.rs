@@ -1512,7 +1512,10 @@ fn ing_009_held_and_blocked_tasks_are_counted_resumed_and_skipped_by_the_queue()
     assert!(claim_one(&db, &running, OP).is_some());
 
     // 暂缓这一棵树：只动还排着的两个子任务（根已 done、别的树与运行中的不动）。
-    assert_eq!(job_tx(&db, |tx| jobs::hold_tree(tx, &root)), 2);
+    assert_eq!(
+        job_tx(&db, |tx| jobs::hold_tree(tx, &root).map(|docs| docs.len())),
+        2
+    );
     assert_eq!(task_row(&db, &child_a).state, "held");
     assert_eq!(task_row(&db, &child_b).state, "held");
     assert_eq!(task_row(&db, &root).state, "done");
@@ -1579,25 +1582,39 @@ fn ing_009_held_and_blocked_tasks_are_counted_resumed_and_skipped_by_the_queue()
 
     // 放回：按树放回两棵子树里的一棵；全部放回时两个都回到队列，代次与尝试次数不变。
     assert_eq!(
-        job_tx(&db, |tx| jobs::resume_held(tx, Some(&other))),
+        job_tx(&db, |tx| jobs::resume_held(tx, Some(&other))
+            .map(|docs| docs.len())),
         0,
         "别的树没有 held"
     );
-    assert_eq!(job_tx(&db, |tx| jobs::resume_held(tx, Some(&root))), 2);
+    assert_eq!(
+        job_tx(&db, |tx| jobs::resume_held(tx, Some(&root))
+            .map(|docs| docs.len())),
+        2
+    );
     assert_eq!(task_row(&db, &child_a), row("queued", None, 0, None));
     assert_eq!(
         db.read(|view| jobs::held_count(view, None)).expect("查询"),
         0
     );
-    assert_eq!(job_tx(&db, |tx| jobs::hold_tree(tx, &root)), 2);
-    assert_eq!(job_tx(&db, |tx| jobs::resume_held(tx, None)), 2);
+    assert_eq!(
+        job_tx(&db, |tx| jobs::hold_tree(tx, &root).map(|docs| docs.len())),
+        2
+    );
+    assert_eq!(
+        job_tx(&db, |tx| jobs::resume_held(tx, None).map(|docs| docs.len())),
+        2
+    );
     assert_eq!(task_row(&db, &child_b), row("queued", None, 0, None));
 
     // 暂缓期间被重新解析的文档：旧一代的 `held` 行不再放回（它的最新一代已是别的任务）。
-    assert_eq!(job_tx(&db, |tx| jobs::hold_tree(tx, &root)), 2);
+    assert_eq!(
+        job_tx(&db, |tx| jobs::hold_tree(tx, &root).map(|docs| docs.len())),
+        2
+    );
     assert!(job_tx(&db, |tx| jobs::requeue(tx, "child_a", 1)));
     assert_eq!(
-        job_tx(&db, |tx| jobs::resume_held(tx, None)),
+        job_tx(&db, |tx| jobs::resume_held(tx, None).map(|docs| docs.len())),
         1,
         "只放回 child_b 的那一代"
     );

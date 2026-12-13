@@ -1061,7 +1061,7 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
                 0
             };
             let resumed = if params.resume_held {
-                jobs::resume_held(tx, resume_root.as_deref())?
+                parse::resume_held(tx, resume_root.as_deref())?
             } else {
                 0
             };
@@ -2398,7 +2398,7 @@ mod tests {
             .db
             .write(
                 OpSpec::new(AuditAction::Parse, session.via),
-                |tx| -> Result<u64, SqlError> { jobs::hold_tree(tx, &root) },
+                |tx| -> Result<u64, SqlError> { parse::hold_tree(tx, &root) },
             )
             .expect("暂缓");
     }

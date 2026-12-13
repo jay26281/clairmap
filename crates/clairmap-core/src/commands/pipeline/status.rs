@@ -35,6 +35,7 @@ pub(super) fn describe(
     archived: bool,
     worker: bool,
     stale: bool,
+    model: Result<&str, WaitCondition>,
 ) -> Result<Snapshot, SqlError> {
     let mut index_scanning = false;
     let mut segments = Vec::new();
@@ -55,9 +56,6 @@ pub(super) fn describe(
             summary_pending: None,
         };
         if !enabled(segment, archived) {
-            if segment == PipelineSegment::Llm && !archived {
-                wait(&mut row, WaitCondition::LlmDisabled, 0);
-            }
             segments.push(row);
             continue;
         }
@@ -99,8 +97,12 @@ pub(super) fn describe(
                         wait(&mut row, WaitCondition::SandboxUnavailable, need_worker);
                     }
                 }
-                if segment == PipelineSegment::Extract && stale {
-                    wait(&mut row, WaitCondition::RulesChanged, 0);
+                if segment == PipelineSegment::Extract {
+                    row.summary_pending =
+                        crate::modules::navigation::incomplete(view)?.then_some(true);
+                    if stale {
+                        wait(&mut row, WaitCondition::RulesChanged, 0);
+                    }
                 }
             }
             PipelineSegment::Graph => {
@@ -134,6 +136,27 @@ pub(super) fn describe(
                 };
                 row.failed_by_reason = index.failed_by_reason;
             }
+            PipelineSegment::Llm => {
+                let (paused, counts) = super::llm::run::pipeline_status(view, model.ok())?;
+                for (state, reason, count) in counts {
+                    match state.as_str() {
+                        "done" => row.done += count,
+                        "queued" => row.pending += count,
+                        "running" => row.running += count,
+                        "unavailable" => wait(&mut row, WaitCondition::LlmUnavailable, count),
+                        "failed" => row.failed_by_reason.push(ReasonCount {
+                            reason: reason.unwrap_or_else(|| "internal".into()),
+                            count,
+                        }),
+                        _ => {}
+                    }
+                }
+                if let Some(condition) = model.err().or(paused.then_some(WaitCondition::LlmPaused))
+                {
+                    let count = std::mem::take(&mut row.pending);
+                    wait(&mut row, condition, count);
+                }
+            }
             _ => {}
         }
         row.failed = row.failed_by_reason.iter().map(|r| r.count).sum();
@@ -142,7 +165,9 @@ pub(super) fn describe(
             + row.pending
             + row.failed
             + row.waiting.iter().map(|w| w.count).sum::<u64>();
-        row.state = if row.running != 0 {
+        row.state = if segment == PipelineSegment::Llm && model == Err(WaitCondition::LlmDisabled) {
+            SegmentState::Disabled
+        } else if row.running != 0 {
             SegmentState::Running
         } else if row.pending == 0 && !row.waiting.is_empty() {
             SegmentState::Waiting
@@ -153,7 +178,10 @@ pub(super) fn describe(
     }
     Ok(Snapshot {
         status: PipelineStatus {
-            caught_up: !index_scanning && segments.iter().all(|s| s.pending + s.running == 0),
+            caught_up: !index_scanning
+                && segments
+                    .iter()
+                    .all(|s| s.pending + s.running == 0 && s.summary_pending != Some(true)),
             segments,
         },
         index_scanning,
@@ -176,14 +204,27 @@ pub(super) fn snapshot(engine: &Engine, project: Option<&str>) -> Result<Snapsho
     let target = search::read_target_with_init(engine, project, false)?;
     let db = target.open()?;
     let archived = target.state == Some(ProjectState::Archived);
+    let local = crate::config::resolve(
+        &target.locations.data_dir.path,
+        engine.env(),
+        Some(&target.config),
+    )
+    .map_err(|_| CommandError::usage("无法读取流水线配置"))?;
     let mut result = target
         .registry
         .read(|global| {
+            let model = super::llm::run::pipeline_model(global, local.config.pipeline.llm_auto)?;
             Ok(db.read(|view| {
                 let stale = !archived
                     && table(view, "ext_doc_state")?
                     && ext::has_stale_pipeline_input(view, global).unwrap_or(false);
-                describe(view, archived, worker_available(), stale)
+                describe(
+                    view,
+                    archived,
+                    worker_available(),
+                    stale,
+                    model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
+                )
             }))
         })
         .map_err(db_error)?

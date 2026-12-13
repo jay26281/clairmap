@@ -325,7 +325,7 @@ fn document_summary(view: &Query<'_>, row: &DocumentRow) -> Result<DocumentSumma
     let (first_source, first_source_auto) = first.as_ref().map_or((None, false), |first| {
         effective_source(first.source.as_deref(), first.origin_url.as_deref())
     });
-    Ok(DocumentSummary {
+    let mut summary = DocumentSummary {
         document_id: row.document_id.clone(),
         sha256: row.sha256.clone(),
         size: row.size,
@@ -338,7 +338,12 @@ fn document_summary(view: &Query<'_>, row: &DocumentRow) -> Result<DocumentSumma
         first_method: first.as_ref().map(|first| first.method.clone()),
         // 解析状态由命令层经 `modules::parse::document_parse_states` 填（D55 第 6 点）；这里不读 `prs_` / `job_` 表。
         parse_status: None,
-    })
+        category: None,
+        sensitivity: None,
+        tags: Vec::new(),
+    };
+    crate::modules::classify::fill(view, &mut summary)?;
+    Ok(summary)
 }
 
 // ---------------------------------------------------------------------------------------------

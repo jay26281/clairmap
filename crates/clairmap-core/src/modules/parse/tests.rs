@@ -1916,7 +1916,7 @@ fn ing_009_document_hints_count_blocked_tasks_in_the_subtree_and_held_tasks_in_t
         .expect("读")
         .expect("任务")
         .task_id;
-    assert_eq!(write_tx(session, |tx| jobs::hold_tree(tx, &root)), 1);
+    assert_eq!(write_tx(session, |tx| super::hold_tree(tx, &root)), 1);
     let hints = session
         .db
         .read(|view| document_hints(view, "held_root"))
@@ -2148,7 +2148,7 @@ fn ing_009_estimate_tree_sums_pending_tasks_and_divides_by_workers() {
     assert!(!all.exceeds(), "阈值 30 分钟：不到");
     assert_eq!(all.confirm_minutes, 30);
     // 暂缓的任务照样算在“还排着的”里面。
-    write_tx(session, |tx| jobs::hold_tree(tx, &root));
+    write_tx(session, |tx| super::hold_tree(tx, &root));
     assert_eq!(estimate_of(session, &lane, Some(&root), 2, 1).documents, 2);
     // 阈值 0：从不提醒。
     let never = estimate_of(session, &lane, Some(&root), 2, 0);
@@ -2536,7 +2536,7 @@ fn ing_009_hold_keeps_the_trees_queued_tasks_held_and_resume_held_puts_them_back
     // 按树放回：三个子文件回到队列，接着处理；另一棵树不受影响。
     let root = root_of(session, "zip");
     assert_eq!(
-        write_tx(session, |tx| jobs::resume_held(tx, Some(&root))),
+        write_tx(session, |tx| super::resume_held(tx, Some(&root))),
         3
     );
     let mut lane = tree_lane(0, 0);
@@ -2625,7 +2625,7 @@ fn ing_009_children_of_an_inflight_container_join_the_held_tree() {
         (Some(5), Some(7))
     );
     // 放回全部：五个子文件回到队列。
-    assert_eq!(write_tx(session, |tx| jobs::resume_held(tx, None)), 5);
+    assert_eq!(write_tx(session, |tx| super::resume_held(tx, None)), 5);
 }
 
 /// 等放行的长树钩子：问到时发信号，然后阻塞到测试放行并给出决定。
@@ -2714,18 +2714,18 @@ fn ing_009_resume_held_resumes_all_latest_generation_held_tasks_only() {
     let session = &project.session;
     enqueue(session, &["a", "b"]);
     let (root_a, root_b) = (root_of(session, "a"), root_of(session, "b"));
-    assert_eq!(write_tx(session, |tx| jobs::hold_tree(tx, &root_a)), 1);
-    assert_eq!(write_tx(session, |tx| jobs::hold_tree(tx, &root_b)), 1);
+    assert_eq!(write_tx(session, |tx| super::hold_tree(tx, &root_a)), 1);
+    assert_eq!(write_tx(session, |tx| super::hold_tree(tx, &root_b)), 1);
     // a 在暂缓期间被重新解析（代次加一，模拟 `doc reparse`）。
     assert!(write_tx(session, |tx| jobs::requeue(tx, "a", 1)));
     // 全部放回：只有 b 的；a 的第 0 代不是最新一代，留在 held。
-    assert_eq!(write_tx(session, |tx| jobs::resume_held(tx, None)), 1);
+    assert_eq!(write_tx(session, |tx| super::resume_held(tx, None)), 1);
     let rows = states(session);
     assert!(rows.contains(&state("a", "held", 0, None)), "{rows:?}");
     assert!(rows.contains(&state("a", "queued", 0, None)), "{rows:?}");
     assert!(rows.contains(&state("b", "queued", 0, None)));
     assert_eq!(
-        write_tx(session, |tx| jobs::resume_held(tx, Some(&root_a))),
+        write_tx(session, |tx| super::resume_held(tx, Some(&root_a))),
         0
     );
     assert_eq!(

@@ -830,6 +830,15 @@ pub struct DocumentSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("examples" = ["pending", "parsed", "failed", "unsupported", "blocked", "held"]))]
     pub parse_status: Option<String>,
+    /// 生效类别及来源（ING-017）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<crate::classify::Classified<String>>,
+    /// 生效敏感级别及来源（ING-017）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitivity: Option<crate::classify::Classified<crate::classify::Sensitivity>>,
+    /// 生效标签及来源（ING-017）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<crate::classify::Classified<String>>,
 }
 
 /// 文档的加密对象信息（本机事实，不同步）。
@@ -1755,6 +1764,9 @@ mod tests {
             first_source_auto: false,
             first_method: Some(codes::method::FILE.into()),
             parse_status: None,
+            category: None,
+            sensitivity: None,
+            tags: Vec::new(),
         };
         let list = DocumentList {
             documents: vec![summary.clone()],

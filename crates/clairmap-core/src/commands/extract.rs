@@ -225,12 +225,28 @@ pub(super) fn run_extract(
             progress.total,
         ));
     };
+    let model = super::pipeline::configured_model(engine, runtime, session)
+        .ok()
+        .and_then(Result::ok);
+
+    let publish = |tx: &mut crate::infra::db::Tx<'_>, event: extract::FactCommit<'_>| {
+        let (document, producer, coverage) = (event.document, event.producer, event.coverage);
+        graph::invalidate_document(tx, event)?;
+        crate::modules::navigation::refresh(tx, document, true)?;
+        if let Some(config) = &model
+            && producer == extract::FactProducer::Rules
+            && coverage == extract::FactCoverage::Complete
+        {
+            crate::modules::llm::run::enqueue_automatic(tx, document, config)?;
+        }
+        Ok(())
+    };
     let mut summary = extract::run_extract_configured(
         session,
         &runtime.global,
         &request,
         Some(&progress),
-        Some(&graph::invalidate_document),
+        Some(&publish),
         options,
     )?;
     if !pipeline_batch && !summary.interrupted {

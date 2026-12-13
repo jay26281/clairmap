@@ -934,6 +934,51 @@ fn prs_006_encrypted_docx_waits_for_a_password_and_parses_after_password_add() {
 }
 
 #[test]
+fn ing_017_container_members_inherit_import_classification() {
+    let Some(worker) = prod_worker() else { return };
+    let sandbox = Sandbox::with_worker("container-classification", &worker);
+    sandbox.init();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/insurance/备份/配置备份/sms01-etc-20261010.tar");
+    let archive = write_file(
+        &sandbox.src(),
+        "synthetic.tar",
+        &std::fs::read(fixture).unwrap(),
+    );
+    let imported = sandbox
+        .run_within(
+            &[
+                "import",
+                &path_arg(&archive),
+                "--category",
+                "plans_designs",
+                "--tag",
+                "虚构资料",
+                "--until",
+                "parse",
+                "--json",
+            ],
+            LIMIT,
+        )
+        .success()
+        .data();
+    let batch = imported["batch"]["batch_id"].as_str().unwrap();
+    let original = sandbox.json_data(&["doc", "list", "--batch", batch]);
+    let parent = original["documents"][0]["document_id"].as_str().unwrap();
+    let children = sandbox.json_data(&["doc", "list", "--parent", parent]);
+    let children = children["documents"].as_array().unwrap();
+    assert!(!children.is_empty());
+    for doc in children {
+        assert_eq!(doc["category"]["value"], "plans_designs");
+        assert_eq!(doc["category"]["source"], "human");
+        assert_eq!(doc["tags"][0]["value"], "虚构资料");
+    }
+    let changed =
+        sandbox.json_data(&["doc", "classify", "--batch", batch, "--sensitivity", "core"]);
+    assert!(changed["sensitivity_changed"].as_u64().unwrap() > 1);
+}
+
+#[test]
 fn slow_ci_plt_019_one_import_catches_up_all_four_segments() {
     let Some(worker) = prod_worker() else { return };
     let sandbox = Sandbox::with_worker("pipeline-import", &worker);

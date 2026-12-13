@@ -23,7 +23,9 @@ use super::{
 use crate::Engine;
 use crate::infra::db::{DbError, Query, SqlError, SqlErrorKind};
 use crate::infra::jobs::{self, JobKind};
-use crate::modules::{extract as ext, graph, parse as prs, project, search as sch};
+use crate::modules::{
+    extract as ext, graph, llm, navigation, parse as prs, project, search as sch,
+};
 use crate::runtime::Runtime;
 
 mod failure;
@@ -48,6 +50,9 @@ pub(super) const ACTIONS: &[AuditAction] = &[
     AuditAction::Extract,
     AuditAction::GraphProject,
     AuditAction::SearchIndex,
+    AuditAction::LlmQueueChange,
+    AuditAction::LlmCall,
+    AuditAction::LlmDispatch,
 ];
 const PROJECT_ARGS: &[ArgSpec] = &[PROJECT_ARG];
 const RUN_ARGS: &[ArgSpec] = &[
@@ -175,6 +180,7 @@ fn action(segment: PipelineSegment) -> AuditAction {
         PipelineSegment::Parse => AuditAction::Parse,
         PipelineSegment::Graph => AuditAction::GraphProject,
         PipelineSegment::Index => AuditAction::SearchIndex,
+        PipelineSegment::Llm => AuditAction::LlmQueueChange,
         _ => AuditAction::Extract,
     }
 }
@@ -188,12 +194,7 @@ fn kinds(segment: PipelineSegment) -> &'static [JobKind] {
 }
 
 fn enabled(segment: PipelineSegment, archived: bool) -> bool {
-    segment == PipelineSegment::Index
-        || (!archived
-            && matches!(
-                segment,
-                PipelineSegment::Parse | PipelineSegment::Extract | PipelineSegment::Graph
-            ))
+    segment == PipelineSegment::Index || !archived
 }
 
 fn table(view: &Query<'_>, name: &str) -> Result<bool, SqlError> {
@@ -266,6 +267,7 @@ impl Followup {
             PipelineUntil::Parse => &[Parse],
             PipelineUntil::Extract => &[Parse, Extract],
             PipelineUntil::Graph => &[Parse, Extract, Graph],
+            PipelineUntil::All => &PipelineSegment::ALL,
             _ => &[Parse, Extract, Graph, Index],
         }
     }
@@ -312,12 +314,10 @@ fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, Comman
         params.segment.as_slice()
     };
     let initial = snapshot(engine, params.project.as_deref())?;
-    let can_work = initial
-        .status
-        .segments
-        .iter()
-        .any(|s| selected.contains(&s.segment) && (s.pending != 0 || s.running != 0))
-        || (initial.index_scanning && selected.contains(&PipelineSegment::Index));
+    let can_work = initial.status.segments.iter().any(|s| {
+        selected.contains(&s.segment)
+            && (s.pending != 0 || s.running != 0 || s.summary_pending == Some(true))
+    }) || (initial.index_scanning && selected.contains(&PipelineSegment::Index));
     if !can_work {
         let mut result = result_of(initial.status);
         result.interrupted = engine
@@ -414,6 +414,8 @@ enum Batch {
     Locked,
     Waiting,
     Parsed(prs::ParseOutcome),
+    Summarized(u64),
+    Analyzed(u64, u64),
     ParseError(prs::ParseError),
     Extracted(ExtractSummary, u64),
     Projected(graph::GraphMaintenance),
@@ -446,6 +448,63 @@ fn active_guard(
     let state = project::registry_state(&runtime.project_env(), &context.session.id)
         .map_err(super::project::command_error)?;
     Ok((state == ProjectState::Active).then_some(lock))
+}
+
+pub(super) fn configured_model(
+    engine: &Engine,
+    runtime: &Runtime,
+    session: &project::ProjectSession,
+) -> Result<Result<llm::run::PipelineModel, WaitCondition>, CommandError> {
+    let enabled = crate::commands::ingest::write_config(engine, runtime, &session.id)?
+        .pipeline
+        .llm_auto;
+    runtime
+        .global
+        .read(|v| llm::run::pipeline_model(v, enabled))
+        .map_err(db_error)
+}
+
+pub(super) fn publish_model(
+    tx: &mut crate::infra::db::Tx<'_>,
+    event: ext::FactCommit<'_>,
+) -> Result<(), SqlError> {
+    let document = event.document;
+    graph::invalidate_document(tx, event)?;
+    navigation::refresh(tx, document, false)
+}
+
+fn backfill_navigation(context: &DriveContext<'_>) -> Result<Batch, CommandError> {
+    let session = context.session;
+    if !session.db.read(navigation::incomplete).map_err(db_error)? {
+        return Ok(Batch::Empty);
+    }
+    if !session
+        .db
+        .live_op_targets(AuditAction::Extract)
+        .map_err(db_error)?
+        .is_empty()
+    {
+        return Ok(Batch::Locked);
+    }
+    let Some(_lock) = active_guard(context)? else {
+        return Ok(Batch::Locked);
+    };
+    match session.db.write(
+        crate::infra::db::OpSpec::new(AuditAction::Extract, session.via)
+            .target(&session.id)
+            .detail(crate::infra::db::AuditDetail::new().label("op", "navigation_summary")),
+        navigation::backfill,
+    ) {
+        Ok(count) => Ok(Batch::Summarized(count)),
+        Err(error) => {
+            let error = DbError::from(error);
+            if busy(&error) {
+                Ok(Batch::Locked)
+            } else {
+                Err(db_error(error))
+            }
+        }
+    }
 }
 
 fn batch(
@@ -503,7 +562,7 @@ fn batch(
                 .map_err(db_error)?
                 == 0
             {
-                return Ok(Batch::Empty);
+                return backfill_navigation(context);
             }
             let sandbox = parse::sandbox_env_with(runtime, context.sandbox_config().0.clone());
             let with_sandbox = sandbox.is_some();
@@ -512,7 +571,7 @@ fn batch(
                 .read(|v| parse::auto_extract_due(v, with_sandbox))
                 .map_err(db_error)?;
             if queued == 0 {
-                return Ok(Batch::Empty);
+                return backfill_navigation(context);
             }
             if !session
                 .db
@@ -591,6 +650,54 @@ fn batch(
                 Ok(r) => Ok(Batch::Indexed(r)),
                 Err(e) => failure(e),
             }
+        }
+        PipelineSegment::Llm => {
+            let Ok(model) = configured_model(engine, runtime, session)? else {
+                return Ok(Batch::Waiting);
+            };
+            let (paused, counts) = session
+                .db
+                .read(|view| llm::run::pipeline_status(view, Some(model.name())))
+                .map_err(db_error)?;
+            if paused
+                || !counts
+                    .iter()
+                    .any(|(state, _, n)| *n != 0 && matches!(state.as_str(), "queued" | "running"))
+            {
+                return Ok(Batch::Empty);
+            }
+            for action in [AuditAction::QaTurn, AuditAction::LlmQueueChange] {
+                if !session
+                    .db
+                    .live_op_targets(action)
+                    .map_err(db_error)?
+                    .is_empty()
+                {
+                    return Ok(Batch::Locked);
+                }
+            }
+            let Some(_lock) = active_guard(context)? else {
+                return Ok(Batch::Locked);
+            };
+            let progress = |p: llm::run::Progress| {
+                engine.emit_progress(ProgressEvent::analyzing(
+                    p.done,
+                    p.total,
+                    p.remaining_secs.unwrap_or(0),
+                ));
+            };
+            let (done, failed, busy) = llm::run::pipeline_batch(
+                session,
+                &runtime.global,
+                model,
+                &progress,
+                &publish_model,
+            )?;
+            Ok(if busy {
+                Batch::Locked
+            } else {
+                Batch::Analyzed(done, failed)
+            })
         }
         _ => Ok(Batch::Waiting),
     }
@@ -714,6 +821,11 @@ fn drive(
                     extracted = parse::merge_extract(extracted.take(), Some(summary));
                     (done, failed)
                 }
+                Batch::Summarized(count) => {
+                    progress |= count != 0;
+                    continue;
+                }
+                Batch::Analyzed(done, failed) => (done, failed),
                 Batch::Projected(result) => {
                     row.remaining = result.projection.pending.unwrap_or_default();
                     progress |= result.projection.reason == Some(ProjectionReason::BudgetExceeded)
@@ -767,12 +879,19 @@ fn drive(
     let archived = project::registry_state(&env, &session.id)
         .map_err(super::project::command_error)?
         == ProjectState::Archived;
+    let model = configured_model(engine, runtime, session)?;
     let end = runtime
         .global
         .read(|global| {
             Ok(session.db.read(|v| {
                 let stale = !archived && ext::has_stale_pipeline_input(v, global).unwrap_or(false);
-                describe(v, archived, worker, stale)
+                describe(
+                    v,
+                    archived,
+                    worker,
+                    stale,
+                    model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
+                )
             }))
         })
         .map_err(db_error)?

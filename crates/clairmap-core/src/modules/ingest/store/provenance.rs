@@ -203,6 +203,13 @@ pub(crate) fn insert_provenance(
 
         use crate::modules::search::{self, Channel};
         search::invalidate(tx, new.document_id, &[Channel::Metadata])?;
+        crate::modules::classify::apply_batch(
+            tx,
+            new.document_id,
+            new.batch_id,
+            new.parent_document_id,
+        )?;
+        crate::modules::navigation::refresh(tx, new.document_id, false)?;
         if new.method == "member"
             && let Some(parent) = new.parent_document_id
         {

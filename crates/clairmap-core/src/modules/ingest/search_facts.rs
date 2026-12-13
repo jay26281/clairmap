@@ -170,3 +170,82 @@ pub(crate) fn search_document_count_after(view: &Query<'_>, after: &str) -> Resu
     )?;
     u64::try_from(count).map_err(|_| SqlError::row_shape(0))
 }
+
+/// 导航只取所有活出处的路径分量和筛选所需元数据。
+pub(crate) struct NavigationOrigin {
+    pub(crate) method: String,
+    pub(crate) name: Option<String>,
+    pub(crate) path: Vec<u8>,
+    pub(crate) relative: Option<String>,
+    pub(crate) source: Option<String>,
+    pub(crate) batch: String,
+}
+
+pub(crate) fn navigation_origins(
+    view: &Query<'_>,
+    doc: &str,
+) -> Result<Vec<NavigationOrigin>, SqlError> {
+    view.query_all(
+        "SELECT method,file_name,coalesce(path_raw,cast(abs_path AS blob),x''),rel_path,
+                coalesce(source,origin_url),batch_id
+        FROM ing_provenance WHERE document_id=?1 AND deleted=0
+        ORDER BY created_hlc,created_by,ordinal,provenance_id",
+        &[doc.into()],
+        |r| {
+            Ok(NavigationOrigin {
+                method: r.get_text(0)?,
+                name: r.get_opt_text(1)?,
+                path: r.get_blob(2)?,
+                relative: r.get_opt_text(3)?,
+                source: r.get_opt_text(4)?,
+                batch: r.get_text(5)?,
+            })
+        },
+    )
+}
+
+/// 追溯容器的原始批次，优先取同一份内容最早的活外部出处。
+pub(crate) fn classification_batch(
+    view: &Query<'_>,
+    parent: &str,
+) -> Result<Option<String>, SqlError> {
+    let mut next = parent.to_owned();
+    let mut visited = std::collections::BTreeSet::new();
+    while visited.insert(next.clone()) {
+        let Some((batch, ancestor)) = view.query_opt(
+            "SELECT batch_id,parent_document_id FROM ing_provenance
+             WHERE document_id=?1 AND deleted=0
+             ORDER BY (parent_document_id IS NOT NULL),created_hlc,ordinal,provenance_id LIMIT 1",
+            &[(&next).into()],
+            |r| Ok((r.get_text(0)?, r.get_opt_text(1)?)),
+        )?
+        else {
+            return Ok(None);
+        };
+        match ancestor {
+            Some(ancestor) => next = ancestor,
+            None => return Ok(Some(batch)),
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn resolve_navigation_batch(
+    view: &Query<'_>,
+    text: &str,
+) -> Result<String, IngestError> {
+    super::report::resolve_batch(view, text)
+}
+
+/// 批次的当前资料及嵌套成员。同内容的多个出处只返回一次。
+pub(crate) fn classification_documents(
+    view: &Query<'_>,
+    batch: &str,
+) -> Result<Vec<String>, SqlError> {
+    let current = super::lifecycle::current_clause(view)?;
+    view.query_all(&format!("WITH RECURSIVE members(document_id) AS (
+        SELECT document_id FROM ing_provenance WHERE batch_id=?1 AND deleted=0
+        UNION SELECT p.document_id FROM ing_provenance p JOIN members m ON p.parent_document_id=m.document_id WHERE p.deleted=0
+        ) SELECT d.document_id FROM members JOIN ing_document d USING(document_id)
+          WHERE d.deleted=0 {current} ORDER BY d.document_id"), &[batch.into()], |r| r.get_text(0))
+}

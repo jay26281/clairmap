@@ -679,7 +679,7 @@ impl<L: Lane> Run<'_, '_, L> {
                             .commit(tx, &claimed, &outcome, staged)
                             .map_err(StepError::Publish)?;
                         if held_tree {
-                            held_here = jobs::hold_tree(tx, &claimed.root_task_id)?;
+                            held_here = super::hold_tree(tx, &claimed.root_task_id)?;
                         }
                     }
                 }
@@ -702,6 +702,9 @@ impl<L: Lane> Run<'_, '_, L> {
                 }
                 _ => {}
             }
+            if matches!(finished, Finished::Committed { .. }) {
+                crate::modules::navigation::refresh(tx, &claimed.subject_id, false)?;
+            }
             record_slot(tx, &claimed, &finished, claimed_at)?;
             Ok(finished)
         })?;
@@ -716,6 +719,9 @@ impl<L: Lane> Run<'_, '_, L> {
                 failed.reason = Some(reason);
                 match self.write(|tx, _| {
                     let finished = jobs::finish_with_budget(tx, &claimed, &failed, budget)?;
+                    if matches!(finished, Finished::Committed { .. }) {
+                        crate::modules::navigation::refresh(tx, &claimed.subject_id, false)?;
+                    }
                     record_slot(tx, &claimed, &finished, claimed_at)?;
                     Ok(finished)
                 })? {
@@ -931,7 +937,7 @@ impl<L: Lane> Run<'_, '_, L> {
                 self.waiting.clear();
             }
             LongTreeDecision::Hold => {
-                let Ok(Wrote::Ok(held)) = self.write(|tx, _| Ok(jobs::hold_tree(tx, &root)?))
+                let Ok(Wrote::Ok(held)) = self.write(|tx, _| Ok(super::hold_tree(tx, &root)?))
                 else {
                     return Ok(());
                 };

@@ -48,6 +48,7 @@ fn waiting(out: &mut String, items: &[WaitCount]) {
             WaitCondition::RulesChanged => ("等待确认重抽", "clairmap extract run --stale"),
             WaitCondition::LlmDisabled => ("自动模型分析未开启", ""),
             WaitCondition::LlmUnavailable => ("没有可用的本地模型", ""),
+            WaitCondition::LlmPaused => ("模型队列已暂停", "clairmap llm queue-resume"),
             WaitCondition::LlmUntested => ("模型尚未通过测试", "clairmap llm test"),
             _ => ("等待条件", ""),
         };
