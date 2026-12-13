@@ -30,6 +30,7 @@
     goBack,
     goForward,
     navigate,
+    pushNotice,
     openNote,
     openOverlay,
     pendingTotal,
@@ -79,8 +80,15 @@
         leave: () => (dragging = false),
         drop: (paths) => {
           dragging = false;
-          if (paths.length > 0 && importVisible) {
+          if (paths.length === 0) {
+            return;
+          }
+          if (importVisible) {
+            // 落点不限：拖进窗口任意处都打开导入面板、预填路径（ING-015、D131）；路径由核心按导入规则校验。
             stage(paths);
+          } else {
+            // 不能导入时（核心不提供 import）说出来，不悄悄丢掉。
+            pushNotice(t("import.drop.unavailable"));
           }
         },
       })),
