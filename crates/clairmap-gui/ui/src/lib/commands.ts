@@ -6,6 +6,10 @@ import type { ConfidenceEvidence } from "./confidence";
 import { runCommand, runCommandStreaming, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
 export const COMMANDS = [
+  "pipeline.status",
+  "pipeline.run",
+  "pipeline.failures",
+  "pipeline.retry",
   "project.list",
   "project.show",
   "project.stats",

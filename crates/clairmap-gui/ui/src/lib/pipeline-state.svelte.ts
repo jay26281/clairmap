@@ -1,17 +1,23 @@
 // 后台流水线在界面里的共享状态（gui.md 第 6.16 节）：当前项目的 `pipeline.status`、本窗口的暂停，以及刷新节奏。
 // 面板开着时每 2 秒刷新，关着时随顶栏每 5 秒；切换项目立即重取。暂停是本窗口这次打开期间的会话状态，不持久化。
 
-import { app, cancelCall, onWriteDone, withProject } from "./state.svelte";
-import { hasWork, mockSource, nextBackoff, SEGMENTS, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
+import { app, availableAll, call, cancelCall, onWriteDone, withProject } from "./state.svelte";
+import { coreSource, hasWork, mockSource, PIPELINE_COMMANDS, nextBackoff, SEGMENTS, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
 import type { Outcome } from "./ipc";
 
 let mock: PipelineSource | null = null;
 
 /**
- * 流水线的数据来源：走查构建（--mode pipeline-mock）用模拟；核心开放 pipeline.* 后在这里换成 `coreSource`
- * （同时把四条命令登记进 `COMMANDS`）。都没有时为 null：面板退回原来的写法，顶栏、检索与实体页不显示进度。
+ * 流水线的数据来源：核心有全部 pipeline.* 时用核心；走查构建（--mode pipeline-mock）用模拟；
+ * 都没有时为 null：面板退回原来的写法，顶栏、检索与实体页不显示进度。
  */
+let core: PipelineSource | null = null;
+
 export function pipelineSource(): PipelineSource | null {
+  if (availableAll(PIPELINE_COMMANDS)) {
+    core ??= coreSource(call, withProject);
+    return core;
+  }
   if (__PIPELINE_MOCK__) {
     mock ??= mockSource();
     return mock;
