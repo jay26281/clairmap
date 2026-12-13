@@ -336,7 +336,10 @@ fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, Comman
     let deadline = params
         .budget_secs
         .map(|n| Instant::now() + Duration::from_secs(u64::from(n)));
-    Ok(drive(engine, &runtime, &session, selected, &follow, deadline)?.run)
+    Ok(drive(
+        engine, &runtime, &session, selected, &follow, deadline, true,
+    )?
+    .run)
 }
 
 pub(super) fn follow(
@@ -345,7 +348,15 @@ pub(super) fn follow(
     session: &project::ProjectSession,
     params: &Followup,
 ) -> Result<ResultData, CommandError> {
-    let mut result = drive(engine, runtime, session, params.segments(), params, None)?;
+    let mut result = drive(
+        engine,
+        runtime,
+        session,
+        params.segments(),
+        params,
+        None,
+        false,
+    )?;
     let mut notices = Vec::new();
     let resume = Followup {
         trigger: prs::Trigger::Password,
@@ -362,7 +373,15 @@ pub(super) fn follow(
         {
             break;
         }
-        let later = drive(engine, runtime, session, resume.segments(), &resume, None)?;
+        let later = drive(
+            engine,
+            runtime,
+            session,
+            resume.segments(),
+            &resume,
+            None,
+            false,
+        )?;
         let mut combined = later.run;
         for (row, previous) in combined.segments.iter_mut().zip(result.run.segments) {
             row.processed += previous.processed;
@@ -584,6 +603,7 @@ fn drive(
     selected: &[PipelineSegment],
     params: &Followup,
     deadline: Option<Instant>,
+    time_parse: bool,
 ) -> Result<ResultData, CommandError> {
     let context = DriveContext {
         engine,
@@ -640,10 +660,10 @@ fn drive(
                 d.saturating_duration_since(start)
                     .min(Duration::from_secs(1))
             });
-            // 有界后台调用按时钟让行。不限时的 CLI 接续用条数上限，
+            // 独立流水线与有界调用按时钟让行。不限时的前台接续用条数上限，
             // 摊销准备与回收沙箱的固定开销，并保持各段轮流推进。
-            let parse_time =
-                (deadline.is_some() || engine.pipeline_yield.is_some()).then_some(slice);
+            let parse_time = (time_parse || deadline.is_some() || engine.pipeline_yield.is_some())
+                .then_some(slice);
             let work = batch(
                 &context,
                 segment,
@@ -871,6 +891,7 @@ pub(super) fn note_follow(
         params.segments(),
         &params,
         Some(deadline),
+        true,
     ) {
         Ok(result) => auto_result(engine, result, params.trigger).0,
         Err(_) => {

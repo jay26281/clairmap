@@ -4,7 +4,7 @@
 //!
 //! 写连接的序列（在首次触页前设置密钥）：
 //!
-//! 1. `PRAGMA cipher_memory_security = ON`，读回必须为 1（锁页并在释放前清零）；
+//! 1. 读回 `cipher_memory_security`。初始化时缺省执行 `ON` 并要求读回 1。高吞吐模式跳过 `ON`，允许读回 0 或 1（D178）；
 //! 2. `PRAGMA key = "x'<64 位十六进制>'"`（raw key，不经过口令派生）。十六进制文本与拼好的 SQL 放在 `Zeroizing`
 //!    里，用后清零；不进日志与错误信息；不用 `prepare_cached`，不进语句缓存；
 //! 3. `PRAGMA temp_store = MEMORY`，读回必须为 2（临时表与排序不落盘）；
@@ -801,6 +801,7 @@ mod memory_protection_tests {
         choose_memory_protection(&path, &DbKind::Global);
         let reader = open_reader(&path, &[0x61; 32], Duration::ZERO).unwrap();
         assert_eq!(mode(&reader), desired);
+        assert_eq!(pragma_first(&reader, "SELECT v FROM sample").unwrap(), "1");
 
         // SQLCipher 自己使用的锁页与一般分配器的开关独立。锁页由操作系统尽力执行。
         #[cfg(target_os = "linux")]

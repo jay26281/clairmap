@@ -208,8 +208,7 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
     let quiet = matches.get_flag("quiet");
     match &spec.handler {
         Handler::Engine(_) => {
-            // 进度：只有长操作有（`import`；切片 4 的解析命令 `parse run`、`doc reparse`；提交之后接着解析的 `note add`），
-            // 且 stderr 是终端、没有 --quiet 时才刷屏。
+            // 长操作在 stderr 是终端且没有 --quiet 时显示进度。
             let long_operation = matches!(
                 spec.name,
                 "import"
@@ -218,6 +217,7 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
                     | "parse.run"
                     | "doc.reparse"
                     | "password.add"
+                    | "pipeline.run"
                     | "extract.run"
                     | "llm.test"
                     | "llm.run"
@@ -271,8 +271,8 @@ struct Context<'a> {
     interrupt: Option<Interrupt>,
 }
 
-/// 安装 Ctrl-C 处理的命令（ADR-0039 D93 第 8 点）：第一次 Ctrl-C 只置中断标志（经 `Engine::with_interrupt` 交给核心），
-/// 核心不再认领新任务、进行中的不提交，以 `interrupted` 收尾，结果照常输出，退出码 130（见 [`engine_command`]）；
+/// 安装 Ctrl-C 处理的命令：第一次 Ctrl-C 只置中断标志（经 `Engine::with_interrupt` 交给核心）。流水线在批间停，
+/// 其他命令各按自己的提交边界收尾。结果照常输出，退出码 130（见 [`engine_command`]）。
 /// 第二次 Ctrl-C 立即以 130 结束进程（`clairmap_platform::interrupt`）。
 ///
 /// `import`、`note.add`、`parse.run`、`doc.reparse` 的导入与解析
@@ -339,6 +339,7 @@ fn progress_start_hint(command: &str) -> &'static str {
     match command {
         "import" => render::PROGRESS_START_HINT,
         "extract.run" => render::EXTRACT_START_HINT,
+        "pipeline.run" => "流水线已开始。按 Ctrl-C 会在当前批结束后停止，可用同一命令续跑。",
         "llm.test" => "模型测试已开始。可以随时中断（Ctrl-C）。",
         "llm.run" | "llm.queue-resume" => render::LLM_START_HINT,
         _ => render::PARSE_START_HINT,
@@ -3291,8 +3292,8 @@ mod tests {
         assert!(!refreshed.is_empty(), "{events:?}");
         assert!(
             refreshed
-                .last()
-                .is_some_and(|line| line.contains("已发现 3 个文件")),
+                .iter()
+                .any(|line| line.contains("已发现 3 个文件")),
             "{refreshed:?}"
         );
         assert_eq!(
@@ -3344,6 +3345,7 @@ mod tests {
         let processed: Vec<u64> = painter
             .texts("refresh")
             .iter()
+            .filter(|line| line.contains("已发现 "))
             .map(|line| {
                 let tail = line.split("已处理 ").nth(1).expect("有已处理计数");
                 let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
@@ -5101,11 +5103,11 @@ mod tests {
             );
             assert!(!output.stdout.contains(&long) && !output.stderr.contains(&long));
         }
-        // 帮助里写着口令从终端或标准输入读入；参数只有 --project 与 --stdin（LLM-001）。
+        // 帮助里写着口令从终端或标准输入读入，命令没有接收口令的参数（LLM-001）。
         let spec = clairmap_core::commands::find("password.add").expect("已登记");
         assert_eq!(
             spec.args.iter().map(|arg| arg.name).collect::<Vec<_>>(),
-            ["project", "stdin"]
+            ["until", "project", "stdin"]
         );
         let help = plain(&temp, &["clairmap", "password", "add", "--help"]);
         assert_eq!(help.code, 0, "{}", help.stderr);
@@ -5207,6 +5209,7 @@ mod tests {
     mod graph;
     mod llm;
     mod note_versions;
+    mod pipeline;
     mod qa;
     mod relation;
     mod search;

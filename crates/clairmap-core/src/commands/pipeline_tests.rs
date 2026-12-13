@@ -33,6 +33,28 @@ fn plt_019_idle_run_and_yield_do_not_start_an_operation() {
 }
 
 #[test]
+fn plt_019_pipeline_skips_an_index_reservation_without_auditing() {
+    let env = Env::new();
+    let engine = env.engine();
+    let source = env.root().join("synthetic.txt");
+    std::fs::write(&source, "测试样本·虚拟数据").unwrap();
+    command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let (runtime, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    let before = list_events(&session.db).unwrap().len();
+    let reservation = project::try_reserve_pipeline_index(&runtime.project_env(), &session.id)
+        .unwrap()
+        .unwrap();
+    let busy = command(&engine, "pipeline.run", json!({"segment":["index"]}));
+    assert_eq!(busy["segments"][3]["state"], "waiting_lock");
+    assert_eq!(busy["segments"][3]["remaining"], 1);
+    assert_eq!(list_events(&session.db).unwrap().len(), before);
+
+    drop(reservation);
+    let resumed = command(&engine, "pipeline.run", json!({"segment":["index"]}));
+    assert_eq!(resumed["segments"][3]["processed"], 1);
+}
+
+#[test]
 fn sch_001_pipeline_lists_and_requeues_only_selected_index_failures() {
     let env = Env::new();
     let engine = env.engine();

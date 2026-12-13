@@ -3,15 +3,15 @@
 //!
 //! # 口令怎么进来
 //!
-//! `password add` **没有接收口令的参数**（红线 8、LLM-001）：参数只有 `--stdin` 开关与 `--project`。适配层读入口令（交互终端里
+//! `password add` **没有接收口令的参数**（红线 8、LLM-001）。适配层读入口令（交互终端里
 //! 无回显读入，或 `--stdin` 读一行）后经 [`crate::Engine::with_password_input`] 把它交给引擎，命令体用
 //! `Engine::take_password_input` 取出（`Zeroizing`，取一次即清），经 `modules::parse::passwords::add_password` 加进口令本。
 //! 口令不进命令行、参数 JSON、审计细节（只有序号与个数）、日志、错误信息与临时文件。
 //!
 //! # 加入之后
 //!
-//! `password add` 成功后核心把本项目 `blocked` 的任务以新代次重新入队并接着消费（触发方式 `password`，`audit` 另声明
-//! [`AuditAction::Parse`]），结果里带可选的 `parse`；下一步建议据此给出。
+//! `password add` 成功后核心把本项目 `blocked` 的任务以新代次重新入队（触发方式 `password`），并按 `--until` 推进流水线。
+//! 结果带可选的 `pipeline` 和 `parse`，下一步建议参考解析结果。
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::cli::ErrorCode;
