@@ -194,10 +194,9 @@ impl Label {
             (Self::Email, E::Email) => "email",
             (Self::IdCard, E::IdCard) => "id_card",
             (Self::BankCard, E::BankCard) => "bank_card",
-            (Self::Address, E::Ip) => "ip",
-            (Self::Address, E::Domain) => "domain",
-            (Self::Address, E::Url) => "url",
-            (Self::Address, E::Service) => "service",
+            // “地址”“连接地址”列只说明记录在哪个地址上，不作账号的落点（账号作用域已经带着地址）；
+            // 同一记录有主机名时记为主机的端点。
+            (Self::Address, E::Ip | E::Domain | E::Url | E::Service) => "endpoint",
             _ => return None,
         })
     }

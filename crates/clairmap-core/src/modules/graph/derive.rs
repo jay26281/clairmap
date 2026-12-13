@@ -515,6 +515,8 @@ struct Record<'a> {
     host: Option<Unique<Endpoint<'a>>>,
     /// IP、域名、URL、服务端点字段。
     address: Option<Unique<Endpoint<'a>>>,
+    /// “地址”“连接地址”列：只作主机的端点，不作账号的落点。
+    endpoint: Option<Unique<Endpoint<'a>>>,
     account: Option<Unique<Endpoint<'a>>>,
     person: Option<Unique<Endpoint<'a>>>,
     phone: Option<Unique<Endpoint<'a>>>,
@@ -540,6 +542,7 @@ impl<'a> Record<'a> {
             ("ip", E::Ip) | ("domain", E::Domain) | ("url", E::Url) | ("service", E::Service) => {
                 &mut self.address
             }
+            ("endpoint", E::Ip | E::Domain | E::Url | E::Service) => &mut self.endpoint,
             ("account", E::Account) => &mut self.account,
             ("person", E::Person) => &mut self.person,
             ("phone", E::Phone) => &mut self.phone,
@@ -669,7 +672,7 @@ fn record_edges(
         let target = Record::unique(record.target());
         let account = Record::unique(record.account);
         if let Some((host, address)) =
-            Record::unique(record.host).zip(Record::unique(record.address))
+            Record::unique(record.host).zip(Record::unique(record.address.or(record.endpoint)))
         {
             out.add_supported(RelationType::HasEndpoint, host, address, Vec::new(), proof)?;
         }
@@ -894,7 +897,6 @@ fn near_support(
     to: Endpoint<'_>,
     nearness: f32,
 ) -> Result<(Vec<AttributePair>, f32), SqlError> {
-    use ConfidenceSignal as S;
     use clairmap_rules::engine::confidence::log_odds_score;
     let endpoints = confidence(from.mention).min(confidence(to.mention));
     // 邻近边以封顶后的端点分为先验，再按邻近程度增减：结构记录以外的证据不越过 0.80。
@@ -905,13 +907,8 @@ fn near_support(
         version: clairmap_rules::engine::confidence::MODEL_CONFIDENCE_VERSION,
         prior,
         band: ConfidenceBand::of(score),
-        contributions: [
-            (S::RecordStructure, nearness),
-            (S::UniqueRecordRoles, unique),
-        ]
-        .into_iter()
-        .map(|(signal, delta)| ConfidenceContribution { signal, delta })
-        .collect(),
+        // 现有信号都指结构记录，邻近程度没有对应的信号枚举：只给先验与档位，不列分量，免得误导。
+        contributions: Vec::new(),
         example_capped: false,
     };
     Ok((vec![record_attr(CONFIDENCE_ATTRIBUTE, &evidence)?], score))
@@ -993,39 +990,79 @@ fn near_edges(direct: &Direct<'_>, out: &mut Deriver) -> Result<(), SqlError> {
             _ => {}
         }
     }
+    // 同一个值在一块里写了几遍（“local-user admin password …”“local-user admin service-type …”）
+    // 按一个角色看：附近只有这一个值时取最近的那处。
+    fn key<'a>(e: &Endpoint<'a>) -> &'a str {
+        e.mention.normalized.as_deref().unwrap_or(&e.mention.raw)
+    }
+    fn single<'a, 'b>(
+        mut found: impl Iterator<Item = &'b Endpoint<'a>>,
+        anchor: &GraphMention,
+    ) -> Option<Endpoint<'a>>
+    where
+        'a: 'b,
+    {
+        let first = *found.next()?;
+        let mut best = first;
+        for e in found {
+            if key(e) != key(&first) {
+                return None;
+            }
+            if gap(e.mention, anchor) < gap(best.mention, anchor) {
+                best = *e;
+            }
+        }
+        Some(best)
+    }
     for block in blocks.values() {
         let near =
             |a: &Endpoint<'_>, b: &Endpoint<'_>, limit: u32| gap(a.mention, b.mention) <= limit;
         let mut paired = BTreeSet::new();
         for credential in &block.credentials {
-            let mut accounts = block
+            let nearby = block
                 .accounts
                 .iter()
                 .filter(|a| near(a, credential, NEAR_PAIR_BYTES));
-            if let (Some(account), None) = (accounts.next(), accounts.next())
-                && block
-                    .credentials
-                    .iter()
-                    .filter(|c| near(account, c, NEAR_PAIR_BYTES))
-                    .count()
-                    == 1
+            if let Some(account) = single(nearby, credential.mention)
+                && single(
+                    block
+                        .credentials
+                        .iter()
+                        .filter(|c| near(&account, c, NEAR_PAIR_BYTES)),
+                    account.mention,
+                )
+                .is_some_and(|c| c.mention.id == credential.mention.id)
             {
-                out.add_near(RelationType::UsesCredential, *account, *credential, 0.0)?;
+                out.add_near(RelationType::UsesCredential, account, *credential, 0.0)?;
                 paired.insert(credential.mention.id.as_str());
             }
         }
-        if let ([account], [credential]) = (block.accounts.as_slice(), block.credentials.as_slice())
+        if let Some(credential) = block
+            .credentials
+            .first()
+            .and_then(|first| single(block.credentials.iter(), first.mention))
             && !paired.contains(credential.mention.id.as_str())
-            && near(account, credential, NEAR_BLOCK_BYTES)
+            && let Some(account) = single(block.accounts.iter(), credential.mention)
+            && near(&account, &credential, NEAR_BLOCK_BYTES)
         {
-            out.add_near(RelationType::UsesCredential, *account, *credential, -0.35)?;
+            out.add_near(RelationType::UsesCredential, account, credential, -0.35)?;
         }
-        if let [host] = block.hosts.as_slice() {
+        // 同名主机写了几遍时取最靠前的一处，与 `extract::near_hosts` 建身份的那处一致。
+        if let Some(host) = block
+            .hosts
+            .iter()
+            .min_by_key(|h| (h.mention.span.start, h.mention.id.as_str()))
+            .and_then(|first| single(block.hosts.iter(), first.mention))
+        {
             for account in &block.accounts {
-                out.add_near(RelationType::HasAccount, *host, *account, -0.35)?;
+                out.add_near(RelationType::HasAccount, host, *account, -0.35)?;
             }
-            if let [ip] = block.ips.as_slice() {
-                out.add_near(RelationType::HasEndpoint, *host, *ip, -0.35)?;
+            if let Some(ip) = block
+                .ips
+                .first()
+                .and_then(|first| single(block.ips.iter(), first.mention))
+            {
+                out.add_near(RelationType::HasEndpoint, host, ip, -0.35)?;
             }
         }
     }
@@ -1407,6 +1444,33 @@ mod tests {
         in_record(&mut mentions[0], GROUP, "account");
         let assignments = assigned(&mentions);
         assert!(derive(&[], &mentions, &assignments, 1).unwrap().is_empty());
+    }
+
+    // 测试样本·虚拟数据：“账号 | 所属/连接地址 | 口令”的地址列不作账号落点；配置里同一账号写了几行仍按一个账号配对。
+    #[test]
+    fn grf_001_address_columns_are_endpoints_and_repeated_accounts_count_once() {
+        let mut address = mention(1, E::Service, "192.0.2.14:5432/tcp");
+        let mut account = mention(2, E::Account, "fixture@192.0.2.14:5432/tcp");
+        let mut password = mention(3, E::Credential, "Fixt#Ure2026x");
+        in_record(&mut address, GROUP, "endpoint");
+        in_record(&mut account, GROUP, "account");
+        in_record(&mut password, GROUP, "credential");
+        let mentions = [address, account, password];
+        let assignments = assigned(&mentions);
+        let edges = derive(&[], &mentions, &assignments, 1).unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].ty, R::UsesCredential);
+
+        let mentions = [
+            at(mention(1, E::Account, "?doc:x#admin"), 1, 11, 16),
+            at(mention(2, E::Credential, "Fixt#Ure2026x"), 1, 41, 54),
+            at(mention(3, E::Account, "?doc:x#admin"), 1, 66, 71),
+        ];
+        let assignments = assigned(&mentions);
+        let edges = derive(&[], &mentions, &assignments, 1).unwrap();
+        assert_eq!(edges.len(), 1);
+        // 取离口令最近的那处。
+        assert_eq!(edges[0].evidence[0].mention, mentions[2].id);
     }
 
     #[test]

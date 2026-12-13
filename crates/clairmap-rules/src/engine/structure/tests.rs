@@ -909,3 +909,24 @@ fn ext_006_revised_value_after_a_password_label_is_read_as_its_value() {
     );
     assert_eq!(of_type(&mentions, EntityType::Credential), ["block_1"]);
 }
+
+// 测试样本·虚拟数据：隐藏表“对应账号或主机”列写成“账号@地址:端口”。
+#[test]
+fn ext_012_account_at_address_and_port_cells_pair_with_their_password() {
+    let mentions = extract(
+        &rules(),
+        &[
+            (table(), ""),
+            (cell(0, 0), "对应账号或主机"),
+            (cell(0, 1), "口令"),
+            (cell(1, 0), "fixture_pg@192.0.2.14:5432"),
+            (cell(1, 1), "Fixt#Ure2026x"),
+        ],
+    );
+    let account = get(&mentions, "block_3", EntityType::Account);
+    let password = get(&mentions, "block_4", EntityType::Credential);
+    assert_eq!(
+        attribute(account, RECORD_GROUP),
+        attribute(password, RECORD_GROUP)
+    );
+}

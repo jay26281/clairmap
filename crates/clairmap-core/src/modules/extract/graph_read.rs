@@ -256,7 +256,7 @@ pub(crate) fn near_hosts<'a>(
 ) -> std::collections::BTreeSet<&'a str> {
     #[derive(Default)]
     struct Block<'a> {
-        hosts: Vec<&'a str>,
+        hosts: Vec<&'a GraphMention>,
         partners: bool,
     }
     let mut blocks = std::collections::BTreeMap::<(&str, &str), Block<'a>>::new();
@@ -265,16 +265,26 @@ pub(crate) fn near_hosts<'a>(
             .entry((m.document_id.as_str(), m.block_id.as_str()))
             .or_default();
         match m.entity_type {
-            EntityType::Host => block.hosts.push(m.id.as_str()),
+            EntityType::Host => block.hosts.push(m),
             EntityType::Account | EntityType::Ip => block.partners = true,
             _ => {}
         }
     }
+    // 同一个主机名写了几遍按一个看，取最靠前的一处；写了两个不同的主机名就不选。
+    let value = |m: &GraphMention| m.normalized.as_deref().unwrap_or(&m.raw).to_owned();
     blocks
         .into_values()
-        .filter_map(|block| match block.hosts.as_slice() {
-            [host] if block.partners => Some(*host),
-            _ => None,
+        .filter(|block| block.partners)
+        .filter_map(|block| {
+            let first = *block
+                .hosts
+                .iter()
+                .min_by_key(|h| (h.span.start, h.id.as_str()))?;
+            block
+                .hosts
+                .iter()
+                .all(|h| value(h) == value(first))
+                .then_some(first.id.as_str())
         })
         .collect()
 }
