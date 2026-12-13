@@ -129,6 +129,26 @@
   function seconds(ms: number): string {
     return (ms / 1000).toFixed(1);
   }
+
+  // 进行中的一轮：界面自己计时（核心的用时要到结束才有），每 0.5 秒刷新（试用评测第 4 节第 8 条）。
+  let liveStart = $state(0);
+  let now = $state(Date.now());
+  let liveKey = "";
+  $effect(() => {
+    const live = qa.live;
+    const key = live ? `${live.conversation_id}|${live.question}|${live.seq === 0 ? "new" : ""}` : "";
+    if (!live) {
+      liveKey = "";
+      return;
+    }
+    if (liveKey === "" || (key !== liveKey && live.seq === 0)) {
+      liveKey = key;
+      liveStart = Date.now();
+    }
+    now = Date.now();
+    const timer = setInterval(() => (now = Date.now()), 500);
+    return () => clearInterval(timer);
+  });
 </script>
 
 {#snippet citations(turn: QaTurn | null, ids: string[], numbers: Map<string, number>)}
@@ -233,7 +253,8 @@
           <SafeText value={turn.model.config_name} />
           {#if turn.model.destination !== "local"}<span class="tag warn">{t("qa.egress")}</span>{/if}
           {#if turn.egress_attempted}<span>{t("qa.egress.attempted")}</span>{/if}
-          <span>{t("qa.elapsed", { seconds: seconds(turn.elapsed_ms) })}</span>
+          <!-- 还在进行（别的窗口或上次没收尾）的一轮，核心还没有用时：写“进行中”，不写 0.0 秒 -->
+          <span>{turn.status === "running" && turn.elapsed_ms === 0 ? t("qa.running") : t("qa.elapsed", { seconds: seconds(turn.elapsed_ms) })}</span>
           <span class="spacer"></span>
           {#if canCopy(turn)}
             <button type="button" class="link" onclick={() => copy(turn)}>{t("qa.copy")}</button>
@@ -255,7 +276,9 @@
             <span class="spin"><Icon name="loader" size={14} /></span>
             <span>{live.phase ? label("qa.phase", live.phase) : t("qa.phase.start")}</span>
             {#if live.counts && live.counts.tool_attempts > 0}<span class="muted">{t("qa.live.tools", { count: live.counts.tool_attempts })}</span>{/if}
+            <span class="muted">{t("qa.elapsed", { seconds: seconds(Math.max(0, now - liveStart)) })}</span>
           </div>
+          {#if live.phase === "waiting"}<div class="muted small">{t("qa.phase.waiting.why", { attempt: live.counts?.model_attempts ?? 1 })}</div>{/if}
           {#each live.segments as segment, index (index)}
             <p class="qa-seg"><SafeText value={segment.text} mode="content" />{@render citations(null, segment.citation_ids, numbers)}</p>
           {/each}

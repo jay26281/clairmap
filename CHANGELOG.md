@@ -6,6 +6,7 @@
 
 ### Added
 
+- 界面：问答从别处带着“关于”来问时缺省开新会话（可改为接在上一个会话后），等待阶段改称“等待模型回应”并说明原因，进行中的用时正常计时（试用评测第 4 节第 8 条；gui.md 第 13.30 节）。
 - 界面：阅读器对大文档按块窗口读取与渲染（至多 3000 块、约 150 万字），滚动时向两头接着读，跳到检索命中、证据与引用时直接读目标附近（PRV-004）；拖入的文件在不能导入时给出提示（ING-015；gui.md 第 13.26 节）。
 - 界面：后台任务面板（流水线各段的进度、等待条件与失败项）、顶栏的总进度、检索页的索引进度与实体页的图谱进度提示，以及后台推进与前台写命令的让行；核心的 `pipeline.*` 开放前用走查构建的模拟来源（gui.md 第 13.24 节）。
 - ADR-0052 的契约（契约先行，命令待核心线实现）：新契约文件 `pipeline.rs`（`cli.pipeline-status / run / failures / retry` 的参数与输出，段、状态、计数单位、等待条件、索引失败原因的枚举，`until` 参数的取值）、`navigation.rs`（`cli.doc-facets*`、格式大类与扩展名的映射表）、`classify.rs`（`cli.class-list*`、`cli.doc-classify*`、内置 12 类分类表与敏感级别）；`import` 加 `until`、`category`、`tag`，`parse run`、`doc reparse`、`password add` 加 `until`，`note add` 加 `category`、`tag`，`doc list` 加格式大类、目录、所含实体、标签、类别、敏感级别的筛选，Schema 随之更新。核心里这些字段登记为“尚未开放”：命令行没有对应参数，调用时给了以 `USAGE` 拒绝；`ProgressPhase` 增加图谱投影与检索索引两个阶段（CLI 与界面补了显示分支）。
