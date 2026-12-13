@@ -1,6 +1,7 @@
 <script lang="ts">
   // 概览（gui.md 第 6.3 节）：项目头、待处理摘要、数量、解析健康、最近导入。空项目时是一个大拖放区与“导入…”“记一条”。
   // 数量与待处理来自 project.stats（D136）；抽取的提及数来自 extract.status（G2）；实体、发现、资料构成等到对应模块落地后按能力发现出现。
+  import { byValue } from "../lib/value-order";
   import { untrack } from "svelte";
 
   import type { BatchList, ExtractStatus, LlmConfigList, LlmQueueReport, ProjectDetail } from "../lib/commands";
@@ -34,7 +35,8 @@
   let extract = $state<ExtractStatus | null>(null);
   // extract.status 在调试构建下要几秒：这期间先放一张占位卡片（走查时卡片迟迟不出现）。
   let extractLoading = $state(false);
-  const mentionCounts = $derived([...(extract?.mentions ?? [])].filter((entry) => entry.count > 0).sort((a, b) => b.count - a.count));
+  // 高价值的类型（口令、密钥、账号、主机）排在前面，同档再按数量（试用评测第 4 节第 11 条）。
+  const mentionCounts = $derived(byValue([...(extract?.mentions ?? [])].filter((entry) => entry.count > 0), (type) => entityType(type).secret));
   const extractFailed = $derived(extract?.tasks.find((task) => task.state === "failed")?.count ?? 0);
 
   async function loadExtract(): Promise<void> {

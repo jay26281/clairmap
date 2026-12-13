@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { excerptParts } from "./search";
+import { excerptParts, lineBreaks } from "./search";
 
 // REQ: SCH-001
 describe("检索片段", () => {
@@ -21,5 +21,12 @@ describe("检索片段", () => {
     expect(
       excerptParts({ excerpt: { text: "原文", start: 0, end: 6, cut_before: false, cut_after: false }, match: null }),
     ).toEqual({ before: "原文", match: "", after: "" });
+  });
+
+  it("摘录里的回车换成换行，不显示成 \\x0D", () => {
+    const text = "口令：abc\r\n主机：db01\r备注";
+    const parts = excerptParts({ excerpt: { text, start: 0, end: 30, cut_before: false, cut_after: false }, match: { start: 10, end: 13 } })!;
+    expect(parts.before + parts.match + parts.after).not.toContain("\r");
+    expect(lineBreaks("a\r\nb\rc\nd")).toBe("a\nb\nc\nd");
   });
 });

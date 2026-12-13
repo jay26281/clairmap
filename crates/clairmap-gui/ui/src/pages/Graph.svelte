@@ -140,7 +140,13 @@
         shown += node.kind === "entity" ? 1 : node.count;
       }
     }
-    return { nodes: entityCount(view) + folded, shown, edges: [...view.edges.values()].filter((edge) => edge.type !== null).length };
+    // 关系数：画布上的单条关系各算一条；总览与收起时的汇总边（没有类型）按它代表的关系数算，
+    // 不然总览按大类显示时标题写“0 条关系”，画布上却有边（试用评测第 4 节第 10 条）。
+    let edges = 0;
+    for (const edge of view.edges.values()) {
+      edges += edge.type === null ? (edge.count ?? 0) : 1;
+    }
+    return { nodes: entityCount(view) + folded, shown, edges };
   });
   // 视图里的对象是原地改的：交出副本，界面才知道它变了（如“展开邻居”之后 expanded 为真）
   const selectedNode = $derived.by((): ViewNode | null => {
