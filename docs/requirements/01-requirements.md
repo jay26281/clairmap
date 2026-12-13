@@ -479,7 +479,7 @@
 # 查看与检索
 <cli> doc list [--batch <批次ID>] [--limit <条数>] [--offset <条数>] | show <文档ID> [--block <块ID>] | provenance <文档ID> [--limit <条数>] [--offset <条数>] | reparse <文档ID>
                                               # M1 切片 2：show 只给元数据（摘要、对象信息、首次出处），--block 与内容预览随解析、预览加入；reparse 随解析加入
-<cli> doc list [--format-group <大类>]... [--dir <目录>] [--has-entity <大类或类型>]... [--tag <标签>]... [--category <类别>]... [--sensitivity <级别>]...   # 资料导航（SCH-004，D177）
+<cli> doc list [--format-group <大类>]... [--dir <目录>] [--entity-category <大类>]... [--entity-type <类型>]... [--tag <标签>]... [--category <类别>]... [--sensitivity <级别>]...   # 资料导航（SCH-004，D177）
 <cli> doc facets [--facet format|dir|source|batch|entity|tag|status|category|sensitivity]... [--dir <目录>] [与 doc list 相同的筛选]   # 分面计数（SCH-004，D177）
 <cli> doc classify <文档ID...> | --batch <批次ID> [--category <类别> | --clear-category] [--sensitivity normal|important|core | --clear-sensitivity] [--tag <标签>]... [--untag <标签>]...   # 人工分类（ING-017）
 <cli> class list                              # 分类表与敏感级别（ING-017）

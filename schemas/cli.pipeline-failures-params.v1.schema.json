@@ -1,0 +1,87 @@
+{
+  "$defs": {
+    "PipelineSegment": {
+      "description": "流水线的一段（command-api.md 第 18.1 节）。顺序即推进顺序。",
+      "oneOf": [
+        {
+          "const": "parse",
+          "description": "解析：识别、解析、展开容器、OCR。",
+          "type": "string"
+        },
+        {
+          "const": "extract",
+          "description": "抽取：L0 规则抽取与 YARA 分类；ING-017 的规则分类与资料导航摘要随抽取提交维护。",
+          "type": "string"
+        },
+        {
+          "const": "graph",
+          "description": "图谱：从提及投影实体与关系（ADR-0045 D155 的待办）。",
+          "type": "string"
+        },
+        {
+          "const": "index",
+          "description": "索引：当前 epoch 的全文索引目标，含初扫与格式不兼容时的重建（ADR-0052 D176）。",
+          "type": "string"
+        },
+        {
+          "const": "llm",
+          "description": "模型：语义分析队列；只在开启了自动模型分析且模型可用时推进（第 18.4 节）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.pipeline-failures-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`pipeline failures` 的参数（第 18.3 节）。只读。",
+  "properties": {
+    "cursor": {
+      "default": null,
+      "description": "上一页给的游标（绑定项目与段）。",
+      "maxLength": 1536,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "default": null,
+      "description": "每页条数；缺省 50，1–500。",
+      "format": "uint32",
+      "maximum": 500,
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "default": [],
+      "description": "只列这些原因代码（可重复，取并集）。",
+      "items": {
+        "pattern": "^[a-z][a-z0-9_]{0,63}$",
+        "type": "string"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
+    "segment": {
+      "$ref": "#/$defs/PipelineSegment",
+      "description": "段（必填）。"
+    }
+  },
+  "required": [
+    "segment"
+  ],
+  "title": "PipelineFailuresParams",
+  "type": "object"
+}

@@ -36,6 +36,14 @@ pub struct NoteAddParams {
     /// 记下之后不接着解析（ADR-0035 D55 第 1 点）。缺省接着消费本项目的解析队列，结果数据带 `parse`。
     #[serde(default)]
     pub no_parse: bool,
+    /// 记下时给的人工类别（ING-017，ADR-0052 D177）：分类表里的 ID（`class list`）。
+    #[serde(default)]
+    #[schemars(pattern(r"^[a-z][a-z0-9_]{0,63}$"))]
+    pub category: Option<String>,
+    /// 记下时给的人工标签（可重复）：去首尾空白后 1–64 个字符，不含控制字符与换行。
+    #[serde(default)]
+    #[schemars(length(max = 32), inner(length(min = 1, max = 64)))]
+    pub tag: Vec<String>,
 }
 
 /// `note add` 的输出。

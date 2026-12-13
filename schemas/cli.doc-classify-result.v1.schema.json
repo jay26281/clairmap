@@ -1,0 +1,47 @@
+{
+  "$id": "urn:clairmap:schema:cli.doc-classify-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`doc classify` 的输出：各维度实际改动的资料数。",
+  "properties": {
+    "category_changed": {
+      "description": "类别有变化的资料数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "documents": {
+      "description": "涉及的资料数（去重）。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sensitivity_changed": {
+      "description": "敏感级别有变化的资料数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "tags_added": {
+      "description": "加上了至少一个标签的资料数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "tags_removed": {
+      "description": "去掉了至少一个标签的资料数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "documents",
+    "category_changed",
+    "sensitivity_changed",
+    "tags_added",
+    "tags_removed"
+  ],
+  "title": "DocClassifyResult",
+  "type": "object"
+}

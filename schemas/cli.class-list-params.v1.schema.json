@@ -1,0 +1,18 @@
+{
+  "$id": "urn:clairmap:schema:cli.class-list-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`class list` 的参数。只读。",
+  "properties": {
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目（项目层的自定义类别随它）。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "ClassListParams",
+  "type": "object"
+}

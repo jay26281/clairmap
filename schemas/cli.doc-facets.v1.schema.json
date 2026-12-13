@@ -1,0 +1,165 @@
+{
+  "$defs": {
+    "DocFacetKind": {
+      "description": "`doc facets` 的分面。",
+      "oneOf": [
+        {
+          "const": "format",
+          "description": "格式大类。",
+          "type": "string"
+        },
+        {
+          "const": "dir",
+          "description": "原始目录（`dir` 的直接子目录，不给 `dir` 时是导入根）。",
+          "type": "string"
+        },
+        {
+          "const": "source",
+          "description": "来源。",
+          "type": "string"
+        },
+        {
+          "const": "batch",
+          "description": "批次。",
+          "type": "string"
+        },
+        {
+          "const": "entity",
+          "description": "所含实体：按大类给出，带各类型的计数。",
+          "type": "string"
+        },
+        {
+          "const": "tag",
+          "description": "标签（规则、YARA 与人工）。",
+          "type": "string"
+        },
+        {
+          "const": "status",
+          "description": "解析状态。",
+          "type": "string"
+        },
+        {
+          "const": "category",
+          "description": "类别（ING-017 接通后）。",
+          "type": "string"
+        },
+        {
+          "const": "sensitivity",
+          "description": "敏感级别（ING-017 接通后）。",
+          "type": "string"
+        }
+      ]
+    },
+    "Facet": {
+      "additionalProperties": false,
+      "description": "一个分面的取值与计数。",
+      "properties": {
+        "facet": {
+          "$ref": "#/$defs/DocFacetKind",
+          "description": "分面。"
+        },
+        "more": {
+          "description": "还有更多取值没列出。",
+          "type": "boolean"
+        },
+        "unavailable": {
+          "description": "这个分面现在不可用（如分类能力尚未接通）；为真时 `values` 为空，不代表没有资料。",
+          "type": "boolean"
+        },
+        "values": {
+          "description": "取值，按计数从多到少（目录按名称）；至多 200 个。",
+          "items": {
+            "$ref": "#/$defs/FacetValue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "facet",
+        "values"
+      ],
+      "type": "object"
+    },
+    "FacetValue": {
+      "additionalProperties": false,
+      "description": "分面的一个取值。",
+      "properties": {
+        "count": {
+          "description": "满足其他分面条件、取这个值的资料数（去重）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "has_children": {
+          "description": "目录分面：下面还有子目录。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "显示名：目录名、批次时间、类别名等；与 `value` 相同时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "path": {
+          "description": "目录分面的导入根：完整路径（展示形式）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "types": {
+          "description": "实体分面：这个大类下各类型的取值与计数。",
+          "items": {
+            "$ref": "#/$defs/FacetValue"
+          },
+          "type": "array"
+        },
+        "value": {
+          "description": "筛选用的值：格式大类、大类、解析状态、级别的蛇形文本，目录 ID、批次 ID、类别 ID，或来源与标签的原文。",
+          "type": "string",
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "value",
+        "count"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.doc-facets:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`doc facets` 的输出。",
+  "properties": {
+    "facets": {
+      "description": "各分面，按请求的顺序（缺省按 [`DocFacetKind`] 的顺序）。",
+      "items": {
+        "$ref": "#/$defs/Facet"
+      },
+      "type": "array"
+    },
+    "summary_incomplete": {
+      "description": "旧项目的导航摘要还没补齐：计数只是已统计的部分，界面标“统计中”，不当作完整。",
+      "type": "boolean"
+    },
+    "total": {
+      "description": "满足全部条件的资料数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "total",
+    "facets"
+  ],
+  "title": "DocFacets",
+  "type": "object"
+}

@@ -21,6 +21,15 @@
   "additionalProperties": false,
   "description": "`note add` 的参数。`text` 与 `from_clipboard` 互斥；都没有给时由命令行适配层在终端里交互输入，\n非终端而又没有给任何来源则以 `USAGE` 失败。没有任何可见字符的正文按空处理（拒绝），最大 16 MiB。",
   "properties": {
+    "category": {
+      "default": null,
+      "description": "记下时给的人工类别（ING-017，ADR-0052 D177）：分类表里的 ID（`class list`）。",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "from_clipboard": {
       "default": false,
       "description": "读取系统剪贴板里的文本作为正文。",
@@ -58,6 +67,17 @@
         "string",
         "null"
       ]
+    },
+    "tag": {
+      "default": [],
+      "description": "记下时给的人工标签（可重复）：去首尾空白后 1–64 个字符，不含控制字符与换行。",
+      "items": {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 32,
+      "type": "array"
     },
     "text": {
       "default": null,
