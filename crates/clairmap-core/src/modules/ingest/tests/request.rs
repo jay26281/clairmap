@@ -13,9 +13,11 @@ use super::fixture::{Tree, make_dir_link, params, plan_for, recursive, skip};
 use crate::modules::ingest::error::IngestError;
 use crate::modules::ingest::request::{
     CASE_INSENSITIVE_FS, ImportSpec, Limits, PatternSet, ProtectedSet, RootOutcome,
-    absolutize_root, check_scoped_paths, effective_io_threads, extension_of, key_is_inside,
-    match_source_for, normalize_source, parse_size, path_key_with, prepare, root_contains,
+    absolutize_root, effective_io_threads, extension_of, key_is_inside, match_source_for,
+    normalize_source, parse_size, path_key_with, prepare,
 };
+#[cfg(windows)]
+use crate::modules::ingest::request::{check_scoped_paths, root_contains};
 use crate::modules::ingest::test_support::{TestProject, ids_of};
 use crate::modules::ingest::{
     DEFAULT_IO_THREADS_MAX, DEFAULT_MAX_ITEMS, ImportRequest, MAX_DEPTH, MAX_DIR_ENTRIES,
