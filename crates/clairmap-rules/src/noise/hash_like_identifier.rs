@@ -43,6 +43,38 @@ const SECRET_MARKERS: [&str; 9] = [
 
 pub(crate) struct HashLikeIdentifier;
 
+/// 证书或签名的指纹标签，可来自键路径或值之前的行内字段。
+pub(crate) fn is_signing_fingerprint_label(label: &str) -> bool {
+    let label = trim_gap(tail(label, 96));
+    let label = label
+        .rsplit([';', '；', ',', '，', '='])
+        .next()
+        .unwrap_or(label);
+    let words = || {
+        label
+            .rsplit(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+    };
+    let last_is_fingerprint = label.ends_with("指纹")
+        || words()
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("fingerprint"));
+    let ends_with_algorithm = ends_with_label(label, &["sha256", "sha-256"]).is_some();
+    let has_fingerprint = last_is_fingerprint
+        || ends_with_algorithm
+            && (label.contains("指纹")
+                || words().any(|word| word.eq_ignore_ascii_case("fingerprint")));
+    has_fingerprint
+        && (label.contains("证书")
+            || label.contains("签名")
+            || words().any(|word| {
+                ["cert", "certificate", "signer", "signature", "signing"]
+                    .iter()
+                    .any(|marker| word.eq_ignore_ascii_case(marker))
+            }))
+        && !has_word(label, PASSWORD_WORDS)
+}
+
 impl NoiseFilter for HashLikeIdentifier {
     fn name(&self) -> &'static str {
         NAME

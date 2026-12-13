@@ -31,6 +31,28 @@ pub(crate) struct Tlv<'a> {
 
 /// 解析一个定长 DER 元素；返回（元素，剩余字节）。不定长、长度超过 4 字节或超界都是 `None`。
 pub(crate) fn read_tlv(input: &[u8]) -> Option<(Tlv<'_>, &[u8])> {
+    let header = read_tlv_header(input)?;
+    let (raw, rest) = input.split_at_checked(header.end)?;
+    let tlv = Tlv {
+        class: header.class,
+        constructed: header.constructed,
+        number: header.number,
+        content: &raw[header.content_start..],
+        raw,
+    };
+    Some((tlv, rest))
+}
+
+struct TlvHeader {
+    class: u8,
+    constructed: bool,
+    number: u32,
+    content_start: usize,
+    end: usize,
+}
+
+/// 只读标签和长度，容器主体可以延伸到嗅探窗口之外。
+fn read_tlv_header(input: &[u8]) -> Option<TlvHeader> {
     let first = *input.first()?;
     let class = first >> 6;
     let constructed = first & 0x20 != 0;
@@ -71,18 +93,13 @@ pub(crate) fn read_tlv(input: &[u8]) -> Option<(Tlv<'_>, &[u8])> {
         }
         length
     };
-    let end = offset.checked_add(length)?;
-    if end > input.len() {
-        return None;
-    }
-    let tlv = Tlv {
+    Some(TlvHeader {
         class,
         constructed,
         number,
-        content: &input[offset..end],
-        raw: &input[..end],
-    };
-    Some((tlv, &input[end..]))
+        content_start: offset,
+        end: offset.checked_add(length)?,
+    })
 }
 
 /// 一层的全部子元素（至多 [`MAX_CHILDREN`] 个）。
@@ -254,6 +271,27 @@ pub(crate) struct KeyDesc {
 /// 输入是不是一个 DER 容器（SEQUENCE）。
 pub(crate) fn is_der(data: &[u8]) -> bool {
     data.first() == Some(&0x30) && read_tlv(data).is_some()
+}
+
+/// 嗅探 PKCS#8 的前三个字段，尾部属性可以跨过嗅探窗口。
+pub(crate) fn looks_like_pkcs8(prefix: &[u8], input_len: u64) -> bool {
+    let Some(header) = read_tlv_header(prefix)
+        .filter(|header| prefix.first() == Some(&0x30) && header.end as u64 == input_len)
+    else {
+        return false;
+    };
+    let Some((version, rest)) = read_tlv(&prefix[header.content_start..]) else {
+        return false;
+    };
+    let Some((algorithm, rest)) = read_tlv(rest) else {
+        return false;
+    };
+    matches!(version.raw, [0x02, 0x01, 0 | 1])
+        && algorithm.raw.first() == Some(&0x30)
+        && read_tlv(algorithm.content)
+            .is_some_and(|(oid, _)| oid.raw.first() == Some(&0x06) && !oid.content.is_empty())
+        && read_tlv(rest)
+            .is_some_and(|(key, _)| key.raw.first() == Some(&0x04) && !key.content.is_empty())
 }
 
 // ---------------------------------------------------------------------------

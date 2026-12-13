@@ -1086,7 +1086,8 @@ mod tests {
         use crate::kinds::text::dispatch::{Decision, choose};
         use crate::kinds::text::parsers::TextParser;
         use clairmap_contracts::worker::MagicFamily;
-        let sqlite = choose(b"SQLite format 3\x00", b"SQLite format 3\x00", Some("db"));
+        let sqlite = b"SQLite format 3\x00";
+        let sqlite = choose(sqlite, Some("db"), sqlite.len() as u64);
         assert!(matches!(
             sqlite,
             Decision::Parse {
@@ -1096,7 +1097,7 @@ mod tests {
             } if detected == "sqlite"
         ));
         let mdb = b"\x00\x01\x00\x00Standard Jet DB";
-        let decision = choose(mdb, mdb, Some("mdb"));
+        let decision = choose(mdb, Some("mdb"), mdb.len() as u64);
         assert!(matches!(
             decision,
             Decision::Parse {

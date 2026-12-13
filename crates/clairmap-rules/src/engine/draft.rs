@@ -393,16 +393,26 @@ impl ExtractSession<'_> {
                 },
                 _ => None,
             };
+            let block = &self.buffer[draft.block];
+            let line = line_range(&block.text, draft.span.start as usize);
             let site = match draft.entity_type {
-                EntityType::Ip | EntityType::Domain if need_site && !need_system => host_key(),
-                EntityType::Ip | EntityType::Domain => system_id.clone(),
+                EntityType::Domain
+                    if need_site
+                        && !noise::is_filename_like_domain(
+                            &draft.value,
+                            &block.text[line.0..line.1],
+                        ) =>
+                {
+                    system_id.clone()
+                }
+                EntityType::Ip if need_site => system_id.clone(),
                 EntityType::Url if need_site => canon::site_key(&draft.value).ok(),
                 _ => None,
             };
             anchors.push(Anchor {
                 draft: index,
                 block: draft.block,
-                line: line_range(&self.buffer[draft.block].text, draft.span.start as usize),
+                line,
                 span: draft.span,
                 entity_type: draft.entity_type,
                 system_id,
@@ -443,7 +453,12 @@ impl ExtractSession<'_> {
                 },
                 EntityType::WebPath => {
                     match nearest_anchor(draft, &anchors, unit, neighbors, &self.buffer, |anchor| {
+                        // 完整 URL 可以提供其路径的站点。路径内拆出的域名或 IP 不能提供站点。
                         anchor.site.is_some()
+                            && (anchor.entity_type == EntityType::Url
+                                || anchor.block != draft.block
+                                || anchor.span.end <= draft.span.start
+                                || draft.span.end <= anchor.span.start)
                     }) {
                         Some(anchor) => match anchors[anchor].site.clone() {
                             Some(site) => ScopeChoice::Known(site),
@@ -559,6 +574,18 @@ impl ExtractSession<'_> {
         let block = &self.buffer[draft.block];
         let text = block.text.as_str();
         let (line_start, line_end) = line_range(text, (draft.span.start as usize).min(text.len()));
+        if draft.entity_type == EntityType::PasswordHash
+            && (block
+                .key
+                .as_deref()
+                .is_some_and(noise::is_signing_fingerprint_label)
+                || text
+                    .get(line_start..draft.span.start as usize)
+                    .is_some_and(noise::is_signing_fingerprint_label))
+        {
+            self.stats.suppressed += 1;
+            return Ok(false);
+        }
         if draft.entity_type == EntityType::Credential
             && matches!(block.kind, BlockKind::Code { .. })
             && draft.attributes.iter().any(|attribute| {
