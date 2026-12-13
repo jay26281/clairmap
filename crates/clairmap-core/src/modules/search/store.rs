@@ -159,6 +159,7 @@ pub(super) struct Progress {
     pub wrote: bool,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Target {
     pub epoch: String,
     pub document: String,
@@ -168,13 +169,22 @@ pub(super) struct Target {
     pub progress: Option<Progress>,
 }
 
-pub(super) fn target(view: &Query<'_>, task: &jobs::Claimed) -> Result<Option<Target>, SqlError> {
-    view.query_opt("SELECT d.epoch, d.channel, d.revision, d.build_id, d.progress FROM sch_doc_state d \
-                    JOIN sch_state s ON s.epoch = d.epoch WHERE s.version = ?2 AND d.task_id = ?1 AND d.status = 'pending' AND d.document_id = ?3 \
-                    ORDER BY d.channel LIMIT 1", &[(&task.task_id).into(), VERSION.into(), (&task.subject_id).into()], |r| {
+pub(super) fn targets(
+    view: &Query<'_>,
+    task: &jobs::Claimed,
+    limit: u32,
+) -> Result<Vec<Target>, SqlError> {
+    view.query_all("SELECT d.epoch, d.channel, d.revision, d.build_id, d.progress FROM sch_doc_state d \
+                    WHERE d.epoch = (SELECT epoch FROM sch_state WHERE key = 'index' AND version = ?2) \
+                      AND d.task_id = ?1 AND d.status = 'pending' AND d.document_id = ?3 \
+                    ORDER BY d.channel LIMIT ?4", &[(&task.task_id).into(), VERSION.into(), (&task.subject_id).into(), limit.into()], |r| {
         let progress = r.get_opt_text(4)?.map(|s| serde_json::from_str(&s).map_err(|_| SqlError::row_shape(4))).transpose()?;
         Ok(Target { epoch: r.get_text(0)?, document: task.subject_id.clone(), channel: Channel::from_label(&r.get_text(1)?)?, revision: r.get_text(2)?, build: r.get_opt_text(3)?, progress })
     })
+}
+
+pub(super) fn target(view: &Query<'_>, task: &jobs::Claimed) -> Result<Option<Target>, SqlError> {
+    Ok(targets(view, task, 1)?.pop())
 }
 
 pub(super) fn update(
@@ -344,9 +354,18 @@ pub(super) fn handoff(
     task: &jobs::Claimed,
 ) -> Result<(), SqlError> {
     let params = [(&target.epoch).into(), (&task.task_id).into()];
-    if tx.query_view().query_i64("SELECT count(*) FROM sch_doc_state WHERE epoch = ?1 AND task_id = ?2 AND status = 'pending'", &params)? > 0 {
+    if tx.query_view().query_i64(
+        "SELECT EXISTS (SELECT 1 FROM sch_doc_state INDEXED BY sch_doc_state_task \
+        WHERE epoch = ?1 AND task_id = ?2 AND status = 'pending')",
+        &params,
+    )? != 0
+    {
         let next = wake(tx, &target.document)?;
-        tx.execute("UPDATE sch_doc_state SET task_id = ?3 WHERE epoch = ?1 AND task_id = ?2 AND status = 'pending'", &[params[0], params[1], (&next).into()])?;
+        tx.execute(
+            "UPDATE sch_doc_state INDEXED BY sch_doc_state_task SET task_id = ?3 \
+                    WHERE epoch = ?1 AND task_id = ?2 AND status = 'pending'",
+            &[params[0], params[1], (&next).into()],
+        )?;
     }
     Ok(())
 }

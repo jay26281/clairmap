@@ -362,6 +362,27 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_QA_1A,
         check: check_qa_1a,
     },
+    FreezePoint {
+        name: "job_queue",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
+            ("qa", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PROJECT_SEED_SLICE_8,
+        check: check_job_queue,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -599,6 +620,25 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("qa", 1),
         ],
         0x2d4c_c82a_090d_9ace,
+    ),
+    (
+        "job_queue",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
+            ("qa", 1),
+        ],
+        0x58ca_471b_9764_3b5b,
     ),
 ];
 
@@ -2440,6 +2480,34 @@ fn nfr_006_upgrade_from_before_qa() {
 #[test]
 fn nfr_006_upgrade_from_qa_1a_preserves_history_and_dispatch_state() {
     run_point("qa_1a");
+}
+
+fn check_job_queue(upgraded: &Upgraded) {
+    upgraded.session.db.read(|view| {
+        let counts = view.query_all(
+            "SELECT kind, count(*) FROM job_task WHERE state = 'queued' GROUP BY kind ORDER BY kind",
+            &[],
+            |row| Ok((row.get_text(0)?, row.get_i64(1)?)),
+        )?;
+        assert!(counts.iter().any(|(kind, count)| kind == "parse" && *count == 1));
+        let stored = view.query_all(
+            "SELECT kind, queued FROM job_queue_count WHERE queued > 0 ORDER BY kind",
+            &[],
+            |row| Ok((row.get_text(0)?, row.get_i64(1)?)),
+        )?;
+        assert_eq!(stored, counts);
+        Ok(())
+    }).expect("逐种类保留待办计数");
+}
+
+#[test]
+fn nfr_006_job_queue_backfills_counts_from_existing_tasks() {
+    run_point_with("slice_10b_lifecycle", Some(check_job_queue));
+}
+
+#[test]
+fn nfr_006_upgrade_from_job_queue_preserves_counts() {
+    run_point("job_queue");
 }
 
 #[test]
