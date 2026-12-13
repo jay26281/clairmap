@@ -569,11 +569,20 @@ pub(crate) fn has_stale_pipeline_input(
     view: &Query<'_>,
     global: &Query<'_>,
 ) -> Result<bool, SqlError> {
-    if store::count_doc_states(view)? == 0 {
+    let Some((_, fingerprint, _)) = store::rule_states_page(view, None, 1)?.pop() else {
         return Ok(false);
-    }
-    let active = active_ruleset_with_options(global, Some(view), RulesetOptions::default())?;
-    Ok(store::count_stale_states(view, &hex_lower(&active.ruleset.fingerprint()))? != 0)
+    };
+    let options = RulesetOptions::default();
+    let current = match super::extraction_proof(global, view, &fingerprint)? {
+        Some(proof) if proof.options == options => fingerprint,
+        // 旧库没有证明，或者装配输入确实变了。沿用精确判断，不把证明缺失当成规则变化。
+        _ => hex_lower(
+            &active_ruleset_with_options(global, Some(view), options)?
+                .ruleset
+                .fingerprint(),
+        ),
+    };
+    Ok(store::count_stale_states(view, &current)? != 0)
 }
 
 #[cfg(test)]

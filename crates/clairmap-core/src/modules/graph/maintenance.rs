@@ -1497,6 +1497,11 @@ mod tests {
         stage(&project, &doc, 1, false);
         let fp = extract_documents(&project);
         let assemblies = extract::assembly_count();
+        let engine = project.env.engine();
+        let status = engine.run_command("pipeline.status", json!({})).unwrap();
+        assert!(status.error.is_none());
+        assert_eq!(status.data["segments"][2]["state"], "queued");
+        assert_eq!(extract::assembly_count(), assemblies);
         let expired = std::cell::Cell::new(false);
         let run = maintain(
             &project.session.db,
