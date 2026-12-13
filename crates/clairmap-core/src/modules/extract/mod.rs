@@ -95,7 +95,8 @@ pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::projection::document_spans;
 pub(crate) use self::rule_version::{
-    RuleProof, global_rule_revision, verified as verified_rule_proof, verified_extraction,
+    RuleProof, extraction_proof, global_rule_revision, verified as verified_rule_proof,
+    verified_extraction,
 };
 #[cfg(test)]
 pub(crate) use self::ruleset::assembly_count;
@@ -106,7 +107,7 @@ pub(crate) use self::ruleset::{
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::run::{
-    ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, run_extract,
+    ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, PreparedRules, run_extract,
     run_extract_committing, run_extract_configured, run_extract_with,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]

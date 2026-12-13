@@ -163,6 +163,7 @@ struct Run<'a, 'db, L: Lane> {
     fault: Option<&'a super::ParseFault>,
     limit: Option<u64>,
     batch: Option<(Instant, u64)>,
+    stop_batch: Option<&'a (dyn Fn() -> bool + Sync)>,
     inflight: HashMap<String, Inflight>,
     /// 本次运行认领各任务的时刻（任务 ID → 时刻）：提交结果时算这个任务占用并发槽位的时间（`job_attempt.slot_ms`，耗时估算的
     /// 样本）。改派不重置；任务离开进行中时删去。
@@ -532,6 +533,10 @@ impl<L: Lane> Run<'_, '_, L> {
 
     /// 认领下一个任务：先按取任务顺序取新任务（未达数量限制时），再取本次运行待重试的。
     fn claim(&mut self) -> Result<Option<Claimed>, Halt> {
+        if self.stop_batch.is_some_and(|stop| stop()) {
+            self.stop.get_or_insert(Stop::Limit);
+            return Ok(None);
+        }
         let op_id = self.op.id().to_string();
         let taken = self.seen.len() as u64;
         let may_take_new = self.limit.is_none_or(|limit| taken < limit)
@@ -580,6 +585,11 @@ impl<L: Lane> Run<'_, '_, L> {
                 while let Some((task_id, _job)) = self.pending.pop_front() {
                     self.release(&task_id, reason)?;
                 }
+                return Ok(());
+            }
+            // broker 可能把刚认领的任务退回；让行时由收尾事务归还认领，不再启动它。
+            if self.stop_batch.is_some_and(|stop| stop()) {
+                self.stop.get_or_insert(Stop::Limit);
                 return Ok(());
             }
             if let Some((task_id, job)) = self.pending.pop_front() {
@@ -906,8 +916,12 @@ impl<L: Lane> Run<'_, '_, L> {
         Ok(true)
     }
 
-    /// 等当前提醒的回答（队列空了、只剩等回答的树时）：阻塞到回答为止。
+    /// 队列只剩需要确认的树时等回答。协作调用继续检查预算与让行。
     fn wait_prompt(&mut self) -> Result<(), Halt> {
+        if self.stop_batch.is_some() {
+            thread::sleep(PROMPT_POLL);
+            return Ok(());
+        }
         let Some(prompt) = self.prompt.take() else {
             return Ok(());
         };
@@ -1067,7 +1081,7 @@ impl<L: Lane> Run<'_, '_, L> {
             self.poll_prompt()?;
             self.fill()?;
             if self.submitted == 0 {
-                if self.prompt.is_some() {
+                if self.prompt.is_some() && !self.stop_batch.is_some_and(|stop| stop()) {
                     // 只剩等回答的那棵树：阻塞到回答为止（回答之后它的任务才可能被取）。
                     self.wait_prompt()?;
                     continue;
@@ -1092,7 +1106,7 @@ impl<L: Lane> Run<'_, '_, L> {
             self.flush_ocr()?;
             let Some(done) = done else {
                 // broker 说没有进行中的任务而我们以为有：不再等；它们由收尾事务放回队列。
-                if self.prompt.is_some() {
+                if self.prompt.is_some() && !self.stop_batch.is_some_and(|stop| stop()) {
                     self.wait_prompt()?;
                     continue;
                 }
@@ -1215,6 +1229,19 @@ pub(super) fn execute<L: Lane>(
         .unwrap_or(BusyPolicy::DEFAULT);
     #[cfg(not(test))]
     let policy = BusyPolicy::DEFAULT;
+    // 小批的写锁由调度器负责退避；不要在消费运行里按整场解析的策略重试。
+    let policy = if request
+        .batch_time
+        .as_ref()
+        .is_some_and(|slice| slice.stop.is_some())
+    {
+        BusyPolicy {
+            deadline: Duration::ZERO,
+            ..policy
+        }
+    } else {
+        policy
+    };
     let min = MinLevel {
         level: request.run.config.min_level,
         source: request.min_level_source,
@@ -1275,9 +1302,15 @@ pub(super) fn execute<L: Lane>(
         fault,
         limit: request.limit,
         // 至少给每个并发槽一次派发机会，避免冷启动起停开销把批次压成串行。
-        batch: request
-            .batch_time
-            .map(|time| (Instant::now() + time, u64::from(prepared.workers))),
+        batch: request.batch_time.as_ref().map(|slice| {
+            let warmup_slots = if slice.stop.is_some() {
+                0
+            } else {
+                prepared.workers
+            };
+            (Instant::now() + slice.time, u64::from(warmup_slots))
+        }),
+        stop_batch: request.batch_time.as_ref().and_then(|slice| slice.stop),
         inflight: HashMap::new(),
         claimed_at: HashMap::new(),
         pending: VecDeque::new(),
@@ -1316,7 +1349,7 @@ pub(super) fn execute<L: Lane>(
     let held = run.held;
     let children_published = run.children_published;
     // 耗时估算（D62 第 3 点）：本次运行有容器任务提交过子文件时，结果数据带整个队列里还排着的任务（含暂缓的）的预计耗时。
-    let estimate = if run.children_published > 0 && run.cost.enabled {
+    let estimate = if run.children_published > 0 && run.cost.enabled && run.stop_batch.is_none() {
         let _ = session.db.read(|view| -> Result<(), SqlError> {
             run.cost.fit(view, &*run.lane);
             Ok(())

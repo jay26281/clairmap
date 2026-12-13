@@ -29,7 +29,8 @@ fn stage(segment: PipelineSegment) -> &'static str {
 
 fn state(state: SegmentState) -> &'static str {
     match state {
-        SegmentState::Idle => "空闲",
+        SegmentState::Idle => "已追平",
+        SegmentState::Queued => "排队中",
         SegmentState::Running => "进行中",
         SegmentState::WaitingLock => "等待其他进程",
         SegmentState::Waiting => "等待条件",

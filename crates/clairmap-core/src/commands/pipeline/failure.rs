@@ -173,10 +173,11 @@ pub(super) fn failures(
                     Ok(PipelineFailure {
                         file_name: ingest::pipeline_file_name(view, &r.document)?,
                         document_id: r.document,
-                        last_attempt_at: rfc3339_utc_ms(
-                            u64::try_from(r.stamp >> 16).unwrap_or_default(),
-                        ),
-                        attempts: r.attempts,
+                        last_attempt_at: u64::try_from(r.stamp >> 16)
+                            .ok()
+                            .filter(|millis| *millis != 0)
+                            .map(rfc3339_utc_ms),
+                        attempts: (r.attempts != 0).then_some(r.attempts),
                         retryable: retryable(segment, &r.reason),
                         reason_text: reason_text(&r.reason).to_string(),
                         reason: r.reason,

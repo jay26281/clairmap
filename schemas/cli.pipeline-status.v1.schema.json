@@ -75,6 +75,11 @@
           "type": "string"
         },
         {
+          "const": "queued",
+          "description": "有可做的待办，当前没有推进者。",
+          "type": "string"
+        },
+        {
           "const": "idle",
           "description": "已追平。",
           "type": "string"

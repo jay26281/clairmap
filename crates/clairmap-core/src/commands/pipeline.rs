@@ -29,6 +29,7 @@ use crate::modules::{
 use crate::runtime::Runtime;
 
 mod failure;
+mod preparation;
 mod status;
 
 use failure::{failures, retry};
@@ -205,11 +206,58 @@ fn table(view: &Query<'_>, name: &str) -> Result<bool, SqlError> {
 }
 
 #[derive(Default)]
-pub(crate) struct Rates(MutexRates);
+pub(crate) struct Rates {
+    samples: MutexRates,
+    preparation: preparation::Cache,
+    active: std::sync::Mutex<BTreeMap<(String, PipelineSegment), usize>>,
+}
+
+struct ActiveBatch<'a> {
+    rates: &'a Rates,
+    key: (String, PipelineSegment),
+}
+
+impl Drop for ActiveBatch<'_> {
+    fn drop(&mut self) {
+        let mut active = self
+            .rates
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let std::collections::btree_map::Entry::Occupied(mut entry) =
+            active.entry(self.key.clone())
+        {
+            *entry.get_mut() -= 1;
+            if *entry.get() == 0 {
+                entry.remove();
+            }
+        }
+    }
+}
 type MutexRates =
     std::sync::Mutex<BTreeMap<(String, PipelineSegment), VecDeque<(Instant, Duration, u64)>>>;
 
 impl Engine {
+    fn start_pipeline_batch(&self, project: &str, segment: PipelineSegment) -> ActiveBatch<'_> {
+        let rates = &self.pipeline_rates;
+        let key = (project.to_owned(), segment);
+        *rates
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key.clone())
+            .or_default() += 1;
+        ActiveBatch { rates, key }
+    }
+
+    fn pipeline_active(&self, project: &str, segment: PipelineSegment) -> bool {
+        self.pipeline_rates
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&(project.to_owned(), segment))
+    }
+
     fn record_pipeline_rate(
         &self,
         project: &str,
@@ -219,7 +267,7 @@ impl Engine {
     ) {
         let mut rates = self
             .pipeline_rates
-            .0
+            .samples
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         rates.retain(|_, samples| {
@@ -237,7 +285,7 @@ impl Engine {
     fn pipeline_rate(&self, project: &str, segment: PipelineSegment) -> Option<f64> {
         let rates = self
             .pipeline_rates
-            .0
+            .samples
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (count, elapsed) = rates
@@ -302,6 +350,7 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
 }
 
 fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, CommandError> {
+    let started = Instant::now();
     if params.budget_secs == Some(0) || params.segment.len() > 5 {
         return Err(CommandError::usage("预算须为正数，最多选 5 个段"));
     }
@@ -313,29 +362,58 @@ fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, Comman
     } else {
         params.segment.as_slice()
     };
-    let initial = snapshot(engine, params.project.as_deref())?;
+    let (project_id, initial) = snapshot(engine, params.project.as_deref())?;
     let can_work = initial.status.segments.iter().any(|s| {
         selected.contains(&s.segment)
             && (s.pending != 0 || s.running != 0 || s.summary_pending == Some(true))
     }) || (initial.index_scanning && selected.contains(&PipelineSegment::Index));
-    if !can_work {
-        let mut result = result_of(initial.status);
-        result.interrupted = engine
+    let deadline = params
+        .budget_secs
+        .map(|n| started + Duration::from_secs(u64::from(n)));
+    let interrupted = || {
+        engine
             .interrupt()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed));
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    };
+    let budget_reached = || deadline.is_some_and(|at| Instant::now() >= at);
+    if !can_work || interrupted() || engine.pipeline_should_yield() || budget_reached() {
+        let mut result = result_of(initial.status);
+        result.interrupted = interrupted();
         result.yielded = engine.pipeline_should_yield();
+        result.budget_reached = can_work && budget_reached();
         return Ok(result);
     }
-    let (runtime, session) = super::ingest::read_session(engine, params.project.as_deref())?;
+    let runtime = engine.runtime()?;
+    let env = runtime.project_env();
+    let session = if deadline.is_some() || engine.pipeline_yield.is_some() {
+        project::open_session_for_pipeline(&env, &project_id)
+    } else {
+        project::open_session_for_read(&env, &project_id)
+    };
+    let session = match session {
+        Ok(session) => session,
+        Err(project::ProjectError::Db(error)) if busy(&error) => {
+            let mut result = result_of(initial.status);
+            for row in &mut result.segments {
+                if selected.contains(&row.segment)
+                    && matches!(row.state, SegmentState::Queued | SegmentState::Running)
+                {
+                    row.state = SegmentState::WaitingLock;
+                }
+            }
+            result.interrupted = interrupted();
+            result.yielded = engine.pipeline_should_yield();
+            result.budget_reached = budget_reached();
+            return Ok(result);
+        }
+        Err(error) => return Err(super::project::command_error(error)),
+    };
     let follow = Followup {
         until: PipelineUntil::Index,
         trigger: prs::Trigger::Manual,
         no_ocr: false,
         parse_limit: None,
     };
-    let deadline = params
-        .budget_secs
-        .map(|n| Instant::now() + Duration::from_secs(u64::from(n)));
     Ok(drive(
         engine, &runtime, &session, selected, &follow, deadline, true,
     )?
@@ -413,6 +491,7 @@ enum Batch {
     Empty,
     Locked,
     Waiting,
+    Preparing,
     Parsed(prs::ParseOutcome),
     Summarized(u64),
     Analyzed(u64, u64),
@@ -427,6 +506,7 @@ struct DriveContext<'a> {
     runtime: &'a Runtime,
     session: &'a project::ProjectSession,
     sandbox: OnceCell<(SandboxConfig, MinLevelSource)>,
+    cooperative: bool,
 }
 
 impl DriveContext<'_> {
@@ -512,8 +592,9 @@ fn batch(
     segment: PipelineSegment,
     params: &Followup,
     parse_limit: u64,
-    parse_time: Option<Duration>,
-    slice: Duration,
+    parse_batch: Option<prs::ParseSlice<'_>>,
+    slice_end: Instant,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Batch, CommandError> {
     let DriveContext {
         engine,
@@ -548,7 +629,7 @@ fn batch(
                 Some(parse_limit),
                 params.no_ocr,
                 (&context.sandbox_config().0, context.sandbox_config().1),
-                parse_time,
+                parse_batch,
             ) {
                 Ok(result) => Ok(Batch::Parsed(result)),
                 Err(prs::ParseError::Conflict | prs::ParseError::Busy) => Ok(Batch::Locked),
@@ -581,17 +662,32 @@ fn batch(
             {
                 return Ok(Batch::Locked);
             }
+            let prepared = if context.cooperative {
+                let Some(rules) = engine.pipeline_rates.preparation.ready(context)? else {
+                    return Ok(Batch::Preparing);
+                };
+                if stop() {
+                    return Ok(Batch::Waiting);
+                }
+                Some(rules)
+            } else {
+                None
+            };
             let Some(_lock) = active_guard(context)? else {
                 return Ok(Batch::Locked);
             };
+            let rules = prepared.as_deref().map_or_else(
+                || extract::RuleInput::Options(Default::default()),
+                extract::RuleInput::Prepared,
+            );
             match extract::run_extract(
                 engine,
                 session,
                 runtime,
                 ExtractTrigger::Auto,
-                ext::ExtractScope::Batch(slice),
+                ext::ExtractScope::Batch(slice_end.saturating_duration_since(Instant::now())),
                 sandbox,
-                Default::default(),
+                rules,
             ) {
                 Ok(result) => {
                     let remaining = session
@@ -619,7 +715,7 @@ fn batch(
             let Some(_lock) = active_guard(context)? else {
                 return Ok(Batch::Locked);
             };
-            match graph::maintain_batch(session, runtime) {
+            match graph::maintain_batch(session, runtime, slice_end, stop) {
                 Ok(r) if r.projection.reason == Some(ProjectionReason::Busy) => Ok(Batch::Locked),
                 Ok(r) => Ok(Batch::Projected(r)),
                 Err(e) => failure(e),
@@ -640,12 +736,12 @@ fn batch(
             } else {
                 IndexMode::Continue
             };
-            match sch::index_run(
+            match sch::index_pipeline_batch(
                 session,
                 mode,
                 state_of_project == ProjectState::Archived,
-                slice,
-                None,
+                slice_end,
+                stop,
             ) {
                 Ok(r) => Ok(Batch::Indexed(r)),
                 Err(e) => failure(e),
@@ -712,11 +808,14 @@ fn drive(
     deadline: Option<Instant>,
     time_parse: bool,
 ) -> Result<ResultData, CommandError> {
+    let bounded = deadline.is_some() || engine.pipeline_yield.is_some();
+    let stoppable = bounded || engine.interrupt().is_some();
     let context = DriveContext {
         engine,
         runtime,
         session,
         sandbox: OnceCell::new(),
+        cooperative: stoppable,
     };
     let env = runtime.project_env();
     let archived = project::registry_state(&env, &session.id)
@@ -739,20 +838,26 @@ fn drive(
     let mut skipped = BTreeSet::new();
     let mut warned = false;
 
-    let mut interrupted = false;
-    let mut yielded = false;
-    let mut budget_reached = false;
+    let interrupted_now = || {
+        engine
+            .interrupt()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    };
+    let budget_now = || deadline.is_some_and(|t| Instant::now() >= t);
+    let stop = || interrupted_now() || engine.pipeline_should_yield() || budget_now();
+    let mut order = [0, 1, 2, 3, 4];
+    // 元数据索引无需等待解析。协作调用先给它一个时间片，避免每次都在慢文档后耗尽预算。
+    if bounded {
+        order[..4].rotate_right(1);
+    }
     'rounds: loop {
         let mut progress = false;
-        for row in &mut results {
-            interrupted = engine
-                .interrupt()
-                .is_some_and(|flag| flag.load(Ordering::Relaxed));
-            yielded = engine.pipeline_should_yield();
-            budget_reached = deadline.is_some_and(|t| Instant::now() >= t);
-            if interrupted || yielded || budget_reached {
+        let mut preparing = false;
+        for i in order {
+            if stop() {
                 break 'rounds;
             }
+            let row = &mut results[i];
             let segment = row.segment;
             let remaining = params.parse_limit.unwrap_or(u64::MAX).saturating_sub(taken);
             if !selected.contains(&segment)
@@ -763,24 +868,32 @@ fn drive(
                 continue;
             }
             let start = Instant::now();
-            let slice = deadline.map_or(Duration::from_secs(1), |d| {
-                d.saturating_duration_since(start)
-                    .min(Duration::from_secs(1))
+            let slice_end = deadline.map_or(start + Duration::from_secs(1), |d| {
+                d.min(start + Duration::from_secs(1))
             });
             // 独立流水线与有界调用按时钟让行。不限时的前台接续用条数上限，
             // 摊销准备与回收沙箱的固定开销，并保持各段轮流推进。
-            let parse_time = (time_parse || deadline.is_some() || engine.pipeline_yield.is_some())
-                .then_some(slice);
+            let parse_slice = (time_parse || stoppable).then_some(prs::ParseSlice {
+                time: Duration::from_secs(1),
+                stop: stoppable.then_some(&stop as &(dyn Fn() -> bool + Sync)),
+            });
+            let _active = engine.start_pipeline_batch(&session.id, segment);
             let work = batch(
                 &context,
                 segment,
                 params,
-                remaining.min(64),
-                parse_time,
-                slice,
+                remaining.min(if bounded { 4 } else { 64 }),
+                parse_slice,
+                slice_end,
+                &stop,
             )?;
             let (done, failed) = match work {
                 Batch::Empty | Batch::Waiting => continue,
+                Batch::Preparing => {
+                    preparing = true;
+                    continue;
+                }
+
                 Batch::Locked => {
                     skipped.insert(segment);
                     row.state = SegmentState::WaitingLock;
@@ -871,7 +984,11 @@ fn drive(
             });
         }
         if !progress {
-            break;
+            if !preparing || stop() {
+                break;
+            }
+            // 只在其它段也没有可做的待办时等装配；期间继续检查预算与让行。
+            std::thread::sleep(Duration::from_millis(25));
         }
     }
     let worker =
@@ -913,9 +1030,9 @@ fn drive(
         run: PipelineRun {
             segments: results.into(),
             caught_up: end.status.caught_up,
-            budget_reached,
-            yielded,
-            interrupted,
+            budget_reached: budget_now(),
+            yielded: engine.pipeline_should_yield(),
+            interrupted: interrupted_now(),
         },
         parse: parsed,
         parse_error,
@@ -985,39 +1102,58 @@ pub(super) fn auto_follow(
 #[path = "pipeline_tests.rs"]
 mod tests;
 
-/// 随手记只做有界接续，剩余工作由独立的流水线命令推进。
+/// CLI 新笔记至少接续到抽取；其余接续有界，由独立的流水线命令继续。
 pub(super) fn note_follow(
     engine: &Engine,
     runtime: &Runtime,
     session: &project::ProjectSession,
     no_parse: bool,
+    through_extract: bool,
 ) -> Option<ParseSummary> {
     if no_parse {
         search::auto(engine, session);
         return None;
     }
     let params = Followup {
-        until: PipelineUntil::Index,
+        until: if through_extract {
+            PipelineUntil::Extract
+        } else {
+            PipelineUntil::Index
+        },
         trigger: prs::Trigger::Note,
         no_ocr: false,
         parse_limit: None,
     };
-    let deadline = Instant::now() + Duration::from_secs(2);
-    match drive(
+    let deadline = || Instant::now() + Duration::from_secs(2);
+    let parse = drive(
         engine,
         runtime,
         session,
         params.segments(),
         &params,
-        Some(deadline),
-        true,
-    ) {
-        Ok(result) => auto_result(engine, result, params.trigger).0,
-        Err(_) => {
-            engine.push_notices(vec![
-                "流水线未追平，可用 clairmap pipeline run 继续。".into(),
-            ]);
-            None
-        }
+        (!through_extract).then(deadline),
+        !through_extract,
+    );
+    let tail = if through_extract {
+        drive(
+            engine,
+            runtime,
+            session,
+            &[PipelineSegment::Graph, PipelineSegment::Index],
+            &params,
+            Some(deadline()),
+            true,
+        )
+        .map(|_| ())
+    } else {
+        Ok(())
+    };
+    if parse.is_err() || tail.is_err() {
+        engine.push_notices(vec![
+            "流水线未追平，可用 clairmap pipeline run 继续。".into(),
+        ]);
     }
+    parse
+        .ok()
+        .and_then(|result| auto_result(engine, result, params.trigger).0)
 }

@@ -380,3 +380,46 @@ fn slow_ci_grf_005_neighbor_cap_reports_exact_degree_on_thousands_of_nodes() {
     assert_eq!(graph["nodes"][0]["degree"], EXTRA + 1);
     assert_eq!(graph["nodes"][0]["remaining_neighbors"], EXTRA + 1 - 1999);
 }
+
+#[test]
+fn grf_005_summary_first_page_counts_visible_aggregated_edges() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    let start = ok(&engine, "graph.summary", json!({"limit":1}));
+    assert_eq!(start["by_relation"][0]["count"], 1);
+    assert_eq!(start["by_type"][0]["count"], 1);
+    let resumed = ok(
+        &engine,
+        "graph.summary",
+        json!({"limit":1,"cursor":start["next_cursor"]}),
+    );
+    assert_eq!(resumed["by_type"][0]["count"], 1);
+    assert_eq!(resumed["by_relation"], json!([]));
+}
+
+#[test]
+fn grf_005_graph_paging_works_while_index_and_qa_hold_locks() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    let doc = document(&f.p, &engine, "另一节点 198.51.100.77 端口 443/tcp");
+    ok(&engine, "extract.run", json!({"doc":doc}));
+    for name in ["entity.list", "relation.list", "graph.summary"] {
+        let first = ok(&engine, name, json!({"limit":1}));
+        let cursor = first["next_cursor"].as_str().unwrap();
+        for action in [AuditAction::SearchIndex, AuditAction::QaTurn] {
+            let op =
+                f.p.session
+                    .db
+                    .begin_op(
+                        OpSpec::new(action, Via::Cli)
+                            .target(&f.p.session.id)
+                            .exclusive(),
+                    )
+                    .unwrap();
+            assert_eq!(ok(&engine, name, json!({"limit":1})), first);
+            let next = ok(&engine, name, json!({"limit":1,"cursor":cursor}));
+            assert_ne!(next, first);
+            op.finish(crate::infra::db::AuditDetail::new()).unwrap();
+        }
+    }
+}

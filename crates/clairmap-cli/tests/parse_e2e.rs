@@ -1046,3 +1046,50 @@ fn plt_019_import_until_parse_leaves_downstream_pending() {
         .data();
     assert_eq!(resumed["caught_up"], true);
 }
+
+#[test]
+fn plt_019_cli_note_add_completes_extraction_without_a_second_command() {
+    let Some(worker) = prod_worker() else { return };
+    let sandbox = Sandbox::with_worker("pipeline-note", &worker);
+    sandbox.init();
+    let note = sandbox
+        .run_stdin(
+            &["note", "add", "--text", "-", "--json"],
+            "测试样本·虚拟资料。节点 192.0.2.23 端口 8443/tcp".as_bytes(),
+        )
+        .success()
+        .data();
+    assert_eq!(note["parse"]["done"], 1);
+    assert_eq!(note["parse"]["extract"]["done"], 1);
+    let status = sandbox.json_data(&["pipeline", "status"]);
+    assert_eq!(status["segments"][1]["pending"], 0);
+}
+
+#[test]
+fn sch_001_budgeted_pipeline_builds_metadata_while_parse_has_a_backlog() {
+    let Some(worker) = prod_worker() else { return };
+    let sandbox = Sandbox::with_worker("pipeline-fairness", &worker);
+    sandbox.init();
+    for i in 0..48 {
+        write_file(
+            &sandbox.src(),
+            &format!("sample-{i}.txt"),
+            format!("测试样本·虚拟资料 {i}").as_bytes(),
+        );
+    }
+    sandbox.json_data(&[
+        "import",
+        &path_arg(&sandbox.src()),
+        "--recursive",
+        "--until",
+        "none",
+    ]);
+    let before = Instant::now();
+    let run = sandbox
+        .run_within(&["pipeline", "run", "--budget-secs", "2", "--json"], LIMIT)
+        .success()
+        .data();
+    let elapsed = before.elapsed();
+    assert!(elapsed <= Duration::from_secs(7), "{elapsed:?}");
+    assert!(run["segments"][3]["processed"].as_u64().unwrap() > 0);
+}

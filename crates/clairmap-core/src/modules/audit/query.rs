@@ -38,6 +38,10 @@ pub(crate) struct PageSpec<'a> {
     pub(crate) offset: u64,
 }
 
+pub(crate) fn graph_data_revision(view: &Query<'_>) -> Result<u64, SqlError> {
+    store::graph_data_revision(view)
+}
+
 /// 符合条件的事件数。
 pub(crate) fn count_events(view: &Query<'_>, filter: &EventFilter<'_>) -> Result<u64, SqlError> {
     store::count_events(view, filter)

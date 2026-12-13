@@ -226,6 +226,44 @@ pub(crate) fn run_extract_committing(
     )
 }
 
+pub(crate) struct PreparedRules {
+    backend: RulesetBackend,
+    pub(crate) proof: RuleProof,
+}
+
+impl PreparedRules {
+    /// 只在同一对读快照里装配，不认领任务，也不写库。
+    pub(crate) fn prepare(
+        global: &Query<'_>,
+        project: &Query<'_>,
+        options: RulesetOptions,
+    ) -> Result<Self, SqlError> {
+        let (active, proof) = assemble_in(global, project, options)?;
+        let backend = RulesetBackend::new(active.ruleset, active.composition, options.relax_level);
+        Ok(Self { backend, proof })
+    }
+
+    pub(crate) fn run(
+        &self,
+        session: &ProjectSession,
+        global: &Db,
+        request: &ExtractRequest,
+        progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
+        on_commit: Option<&ExtractCommit<'_>>,
+    ) -> Result<ExtractSummary, ExtractRunError> {
+        let revisions = global.read(crate::modules::llm::judgement_revisions)?;
+        run_extract_with_commit(
+            session,
+            request,
+            &self.backend,
+            progress,
+            on_commit,
+            Some(self.proof.clone()),
+            revisions,
+        )
+    }
+}
+
 pub(crate) fn run_extract_configured(
     session: &ProjectSession,
     global: &Db,
@@ -234,18 +272,10 @@ pub(crate) fn run_extract_configured(
     on_commit: Option<&ExtractCommit<'_>>,
     options: RulesetOptions,
 ) -> Result<ExtractSummary, ExtractRunError> {
-    let (active, proof) = assemble(session, global, options)?;
-    let backend = RulesetBackend::new(active.ruleset, active.composition, options.relax_level);
-    let revisions = global.read(crate::modules::llm::judgement_revisions)?;
-    run_extract_with_commit(
-        session,
-        request,
-        &backend,
-        progress,
-        on_commit,
-        Some(proof),
-        revisions,
-    )
+    let prepared = session.db.read(|project| {
+        Ok(global.read(|global| PreparedRules::prepare(global, project, options)))
+    })??;
+    prepared.run(session, global, request, progress, on_commit)
 }
 
 /// 同 [`run_extract`]，匹配后端由调用方给（测试用假后端；D91 的接缝）。
@@ -423,24 +453,27 @@ fn remaining_with_classify(session: &ProjectSession, op_id: &str) -> u64 {
     remaining_count(session, op_id).saturating_add(queued_classify)
 }
 
-/// 装配当前生效的规则集（全局库 + 项目库）。
+/// 在同一对快照里装配当前生效的规则集（全局库 + 项目库）。
+fn assemble_in(
+    global: &Query<'_>,
+    project: &Query<'_>,
+    options: RulesetOptions,
+) -> Result<(ActiveRuleset, RuleProof), SqlError> {
+    let active = active_ruleset_with_options(global, Some(project), options)?;
+    let fingerprint = hex_lower(&active.ruleset.fingerprint());
+    let proof = RuleProof::certify(global, project, fingerprint, options)?;
+    Ok((active, proof))
+}
+
+#[cfg(test)]
 fn assemble(
     session: &ProjectSession,
     global: &Db,
     options: RulesetOptions,
 ) -> Result<(ActiveRuleset, RuleProof), ExtractRunError> {
-    let nested = session.db.read(|project| {
-        Ok(global.read(|global| {
-            let active = active_ruleset_with_options(global, Some(project), options)?;
-            let fingerprint = hex_lower(&active.ruleset.fingerprint());
-            let proof = RuleProof::certify(global, project, fingerprint, options)?;
-            Ok((active, proof))
-        }))
-    });
-    match nested {
-        Ok(Ok(active)) => Ok(active),
-        Ok(Err(db)) | Err(db) => Err(ExtractRunError::Store(db)),
-    }
+    Ok(session
+        .db
+        .read(|project| Ok(global.read(|global| assemble_in(global, project, options))))??)
 }
 
 /// 库里的 `canon_v` / `ontology_revision` 不比程序的大才继续（D94 第 6 点）。
@@ -767,7 +800,11 @@ impl Run<'_> {
         loop {
             match self.op.write(&mut body) {
                 Ok(value) => return Ok(value),
-                Err(error) if is_busy(&error) && started.elapsed() < BUSY_RETRY_DEADLINE => {
+                Err(error)
+                    if is_busy(&error)
+                        && !self.batch_expired()
+                        && started.elapsed() < BUSY_RETRY_DEADLINE =>
+                {
                     thread::sleep(
                         Duration::from_millis(step)
                             .min(BUSY_RETRY_DEADLINE.saturating_sub(started.elapsed())),

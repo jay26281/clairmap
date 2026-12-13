@@ -196,14 +196,22 @@ impl Trigger {
     }
 }
 
+/// 解析小批的计时及协作信号。
+pub(crate) struct ParseSlice<'a> {
+    /// 从沙箱准备与长操作登记完成后计时。
+    pub(crate) time: std::time::Duration,
+    /// 让行或总预算到期时停止认领，收尾已派发的任务。
+    pub(crate) stop: Option<&'a (dyn Fn() -> bool + Sync)>,
+}
+
 /// 一次消费运行的请求（命令层构造）。
 pub(crate) struct ParseRequest<'a> {
     /// 触发方式。
     pub(crate) trigger: Trigger,
     /// 至多认领多少个不同的任务（`parse run` 的数量限制）；`None` 为直到队列空。本次运行里的重试不另算。
     pub(crate) limit: Option<u64>,
-    /// 流水线消费预算，从沙箱准备与长操作登记完成后计时。
-    pub(crate) batch_time: Option<std::time::Duration>,
+    /// 流水线时间片；普通解析消费没有此限制。
+    pub(crate) batch_time: Option<ParseSlice<'a>>,
     /// 交给 broker 的运行上下文（产品位置、项目目录、生效的沙箱配置）。
     pub(crate) run: RunContext<'a>,
     /// `sandbox.min_level` 来自哪一层（审计的 `min_level_source`）。

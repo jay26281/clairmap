@@ -132,12 +132,13 @@ pub(super) fn stats_candidates(
     view: &Query<'_>,
     after: &str,
     state: Option<&str>,
+    scan: u32,
 ) -> Result<Vec<(String, Option<EntityType>)>, SqlError> {
     // 先截原始键窗口：即使整库都是不计数的成员或墓碑，本次也不遍历余下主键。
     view.query_all(
         "SELECT id, CASE WHEN id=canonical_id AND deleted=0 AND state!='rejected' AND (?3 IS NULL OR state=?3) THEN entity_type END, state FROM ers_entity \
          WHERE id > ?1 ORDER BY id LIMIT ?2",
-        &[after.into(), (MAX_SCAN + 1).into(), state.into()],
+        &[after.into(), (scan + 1).into(), state.into()],
         |row| {
             let id = row.get_text(0)?;
             if !full_id(&id, "ent_") { return Err(SqlError::row_shape(0)); }
@@ -150,9 +151,20 @@ pub(super) fn stats_candidates(
     )
 }
 
+// 历史支持沿最后分区或基础身份查，避免为每个实体扫一遍全库的空归属行。
 pub(super) fn supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Support>, SqlError> {
     view.query_all(
-        &format!("SELECT {SUPPORT} FROM ers_entity_mention s WHERE {SUPPORT_CLASS} LIMIT ?2"),
+        &format!(
+            "SELECT {SUPPORT} FROM ers_entity_mention s WHERE s.effective_entity_id=?1
+          UNION ALL
+          SELECT {SUPPORT} FROM ers_entity_mention s INDEXED BY ers_entity_mention_partition
+            WHERE s.partition_entity_id IS NOT NULL AND s.effective_entity_id IS NULL
+            AND s.partition_entity_id IN (SELECT id FROM ers_entity WHERE canonical_id=?1)
+          UNION ALL
+          SELECT {SUPPORT} FROM ers_entity e JOIN ers_entity_mention s ON s.basis_entity_id=e.id
+            WHERE e.canonical_id=?1 AND s.partition_entity_id IS NULL AND +s.effective_entity_id IS NULL
+          LIMIT ?2"
+        ),
         &[canonical.into(), (MAX_SUPPORTS + 1).into()],
         support,
     )

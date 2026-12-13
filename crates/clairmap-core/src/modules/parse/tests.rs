@@ -2817,3 +2817,27 @@ fn ing_009_progress_total_grows_with_expansion_and_remaining_time_shrinks() {
         [remaining(2), remaining(1), 0]
     );
 }
+
+#[test]
+fn plt_019_parse_yields_between_documents_and_settles_the_current_one() {
+    let project = TestProject::new();
+    let session = &project.session;
+    enqueue(session, &["a", "b", "c", "d", "e", "f", "g", "h"]);
+    let signal = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let yield_now = Arc::clone(&signal);
+    let mut lane = FakeLane::new(&[]);
+    lane.capacity = 1;
+    lane.on_next = Some(Box::new(move |_| {
+        yield_now.store(true, std::sync::atomic::Ordering::Relaxed);
+    }));
+    let stop = || signal.load(std::sync::atomic::Ordering::Relaxed);
+    let mut request = request(&project, None);
+    request.batch_time = Some(super::ParseSlice {
+        time: std::time::Duration::from_secs(1),
+        stop: Some(&stop),
+    });
+    super::run::execute(session, &request, &mut lane).unwrap();
+    let rows = states(session);
+    assert_eq!(rows.iter().filter(|row| row.1 == "done").count(), 1);
+    assert_eq!(rows.iter().filter(|row| row.1 == "queued").count(), 7);
+}

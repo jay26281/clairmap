@@ -330,6 +330,7 @@ fn aggregate(
     edge: &Edge,
     key: &GroupKey,
     filter: &RelationFilter<'_>,
+    mut verified: Option<RelationSummary>,
 ) -> ReadResult<(RelationSummary, Vec<String>)> {
     let rows = store::parallel_edges(snap.view, edge, MAX_GROUP_EDGES + 1)?;
     if rows.len() > MAX_GROUP_EDGES as usize {
@@ -340,7 +341,12 @@ fn aggregate(
         if !matching_state(row.state, filter.state) || &GroupKey::of(&row)? != key {
             continue;
         }
-        let Some(item) = summary(snap, &row, &filter.evidence, false)? else {
+        // 列表已在同一读快照核对过当前基础边，可以复用活证据统计。
+        let item = match verified.take_if(|item| item.id == row.id) {
+            Some(item) => Some(item),
+            None => summary(snap, &row, &filter.evidence, false)?,
+        };
+        let Some(item) = item else {
             continue;
         };
         if let Some(group) = &mut combined {
@@ -358,7 +364,7 @@ pub(crate) fn relation_page(
     start: &Position,
     limit: u32,
 ) -> ReadResult<Page<RelationSummary>> {
-    relation_page_with(snap, filter, start, limit, |item| item)
+    relation_page_with(snap, filter, start, limit, MAX_SCAN, |item| item)
 }
 
 pub(super) fn relation_page_with<T: serde::Serialize>(
@@ -366,6 +372,7 @@ pub(super) fn relation_page_with<T: serde::Serialize>(
     filter: &RelationFilter<'_>,
     start: &Position,
     limit: u32,
+    scan: u32,
     mut map: impl FnMut(RelationSummary) -> T,
 ) -> ReadResult<Page<T>> {
     filter.evidence.validate()?;
@@ -403,15 +410,15 @@ pub(super) fn relation_page_with<T: serde::Serialize>(
     let state = filter.state.as_ref().and_then(enum_text);
     let mut rows = store::edges(
         snap.view,
-        start.key.first().map_or("", String::as_str),
+        (start.key.first().map_or("", String::as_str), scan),
         types,
         state.as_deref(),
         filter.include_retired,
         entity.as_deref(),
         filter.evidence.documents,
     )?;
-    let more = rows.len() > MAX_SCAN as usize;
-    rows.truncate(MAX_SCAN as usize);
+    let more = rows.len() > scan as usize;
+    rows.truncate(scan as usize);
     collect_page(
         snap,
         rows,
@@ -445,7 +452,8 @@ pub(super) fn relation_page_with<T: serde::Serialize>(
             if !seen.insert(group.clone()) {
                 return Ok((key, None));
             }
-            let (combined, _) = aggregate(snap, &edge, &group, filter)?;
+            let verified = (!filter.include_retired).then_some(item);
+            let (combined, _) = aggregate(snap, &edge, &group, filter, verified)?;
             // 只在最小有效基础 ID 的位置输出；跨页遇到余下证据边不会再输出。
             Ok((key, (combined.id == edge.id).then(|| map(combined))))
         },
@@ -577,6 +585,7 @@ pub(crate) fn relation_detail(
             &edge,
             &GroupKey::of(&edge)?,
             &RelationFilter::default(),
+            None,
         )?
     };
     // 详情游标绑定用户请求的基础 ID，后续调用可直接沿用响应中同一个 ID。

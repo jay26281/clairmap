@@ -38,7 +38,7 @@ pub(crate) fn maintain_session(
         session,
         runtime,
         options.into(),
-        interrupt,
+        || interrupt.is_some_and(|flag| flag.load(Ordering::Relaxed)),
         if backfill {
             maintenance::MaintenanceMode::Backfill
         } else {
@@ -50,13 +50,15 @@ pub(crate) fn maintain_session(
 pub(crate) fn maintain_batch(
     session: &ProjectSession,
     runtime: &Runtime,
+    deadline: std::time::Instant,
+    stopped: impl Fn() -> bool,
 ) -> Result<GraphMaintenance, DbError> {
     maintain_with_mode(
         session,
         runtime,
         Some(extract::RulesetOptions::default()),
-        None,
-        maintenance::MaintenanceMode::Pipeline,
+        stopped,
+        maintenance::MaintenanceMode::Pipeline { deadline },
     )
 }
 
@@ -64,9 +66,10 @@ fn maintain_with_mode(
     session: &ProjectSession,
     runtime: &Runtime,
     options: Option<extract::RulesetOptions>,
-    interrupt: Option<&AtomicBool>,
+    stopped: impl Fn() -> bool,
     mode: maintenance::MaintenanceMode,
 ) -> Result<GraphMaintenance, DbError> {
+    let _reservation = crate::infra::db::GraphReservation::acquire(session.db.path())?;
     let ids = HmacIds::new(session.keys.id_key());
     let run = maintenance::maintain(
         &session.db,
@@ -74,7 +77,7 @@ fn maintain_with_mode(
         session.via,
         mode,
         options,
-        || interrupt.is_some_and(|flag| flag.load(Ordering::Relaxed)),
+        stopped,
         |tx, document, input| match publish_document(
             tx,
             &ids,

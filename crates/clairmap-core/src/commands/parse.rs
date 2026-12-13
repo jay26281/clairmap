@@ -407,7 +407,7 @@ pub(super) fn parse_batch(
     limit: Option<u64>,
     no_ocr: bool,
     sandbox: (&SandboxConfig, MinLevelSource),
-    batch_time: Option<std::time::Duration>,
+    batch_time: Option<parse::ParseSlice<'_>>,
 ) -> Result<ParseOutcome, ParseError> {
     let runtime = engine.runtime().map_err(|error| {
         // 运行时加载失败（初始化、主密钥）：按原命令的错误码报，这里只能把它包成数据库层的“参数不合法”

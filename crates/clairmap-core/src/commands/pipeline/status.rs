@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::infra::db::{GraphReservation, IndexReservation};
 use crate::infra::jobs::JobKind;
+use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::entity::ProjectionState;
 use clairmap_contracts::parse_cmd::ReasonCount;
 use clairmap_contracts::pipeline::*;
@@ -167,9 +169,13 @@ pub(super) fn describe(
             + row.waiting.iter().map(|w| w.count).sum::<u64>();
         row.state = if segment == PipelineSegment::Llm && model == Err(WaitCondition::LlmDisabled) {
             SegmentState::Disabled
-        } else if row.running != 0 {
-            SegmentState::Running
-        } else if row.pending == 0 && !row.waiting.is_empty() {
+        } else if row.pending != 0
+            || row.running != 0
+            || row.summary_pending == Some(true)
+            || (segment == PipelineSegment::Index && index_scanning)
+        {
+            SegmentState::Queued
+        } else if !row.waiting.is_empty() {
             SegmentState::Waiting
         } else {
             SegmentState::Idle
@@ -197,10 +203,13 @@ pub(super) fn status(
     engine: &Engine,
     params: PipelineStatusParams,
 ) -> Result<PipelineStatus, CommandError> {
-    snapshot(engine, params.project.as_deref()).map(|snapshot| snapshot.status)
+    snapshot(engine, params.project.as_deref()).map(|(_, snapshot)| snapshot.status)
 }
 
-pub(super) fn snapshot(engine: &Engine, project: Option<&str>) -> Result<Snapshot, CommandError> {
+pub(super) fn snapshot(
+    engine: &Engine,
+    project: Option<&str>,
+) -> Result<(String, Snapshot), CommandError> {
     let target = search::read_target_with_init(engine, project, false)?;
     let db = target.open()?;
     let archived = target.state == Some(ProjectState::Archived);
@@ -229,11 +238,31 @@ pub(super) fn snapshot(engine: &Engine, project: Option<&str>) -> Result<Snapsho
         })
         .map_err(db_error)?
         .map_err(db_error)?;
+    let actions = db.live_actions().map_err(db_error)?;
+    let path = target.dir().join(crate::modules::project::PROJECT_DB_FILE);
     for row in &mut result.status.segments {
+        let live = match row.segment {
+            PipelineSegment::Parse => actions.contains(&AuditAction::Parse),
+            PipelineSegment::Extract => actions.contains(&AuditAction::Extract),
+            PipelineSegment::Graph => GraphReservation::live(&path).unwrap_or(false),
+            PipelineSegment::Index => {
+                actions.contains(&AuditAction::SearchIndex)
+                    || IndexReservation::live(&path).unwrap_or(false)
+            }
+            PipelineSegment::Llm => actions.contains(&AuditAction::LlmQueueChange),
+            _ => false,
+        };
+        if live || engine.pipeline_active(&target.project, row.segment) {
+            row.state = SegmentState::Running;
+            result.status.caught_up = false;
+        } else if row.running != 0 {
+            // 进程崩溃后，下一次正常打开先把遗留认领放回队列。
+            row.pending += std::mem::take(&mut row.running);
+        }
         if let Some(rate) = engine.pipeline_rate(&target.project, row.segment) {
             row.rate_per_min = Some(rate);
             row.eta_secs = Some((60.0 * row.pending as f64 / rate).ceil() as u64);
         }
     }
-    Ok(result)
+    Ok((target.project, result))
 }

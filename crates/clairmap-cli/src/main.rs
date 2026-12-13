@@ -523,12 +523,29 @@ fn engine_command(
         }
         Err(error) => error_output_with_advice(&error, context.json, &notice_advice),
     };
-    // stderr 的次序：引擎的一次性提示、输入提示（`--quiet` 时丢掉）、命令自己的错误与下一步建议。
-    let mut stderr: String = notices.iter().map(|notice| format!("{notice}\n")).collect();
+    // JSON 保留结构化警告。文本模式下把高吞吐警告集中到状态和交互终端。
+    let mut stderr = String::new();
+    if !context.json && !context.quiet && (status || context.terminal.io.stderr_is_terminal()) {
+        stderr.extend(
+            notice_advice
+                .iter()
+                .filter(|item| {
+                    item.code == "HIGH_THROUGHPUT_ENV"
+                        || (!status && item.code == "HIGH_THROUGHPUT_ON")
+                })
+                .map(|item| format!("{}\n", advice::text(item))),
+        );
+    }
+    stderr.extend(notices.iter().map(|notice| format!("{notice}\n")));
     stderr.extend(
         notice_advice
             .iter()
-            .filter(|item| item.code != "HIGH_THROUGHPUT_ON" || (!status && !context.quiet))
+            .filter(|item| {
+                !matches!(
+                    item.code.as_str(),
+                    "HIGH_THROUGHPUT_ON" | "HIGH_THROUGHPUT_ENV"
+                )
+            })
             .map(|item| format!("{}\n", advice::text(item))),
     );
     if status && !context.json {

@@ -142,29 +142,65 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
             return Ok((Some(data), None));
         }
 
-        let start = match start.segment {
-            0 => {
-                let page = resolve::entity_stats_page(snap, start, limit, &evidence, p.state)?;
-                if !page.items.is_empty() || page.next.is_some() {
-                    (data.by_type, data.by_category) = entity_counts(page.items);
-                    data.projection = snap.projection();
-                    let next = page.next.unwrap_or_else(|| Position::new(1, Vec::new()));
-                    return Ok((Some(data), Some(next)));
-                }
-                Position::default()
-            }
-            1 => Position::new(0, start.key.clone()),
+        // 两条键集都在同一个读快照内向前推进，首页即可同时给节点和边的统计。
+        // 空串表示该键集从头开始，短横线表示已读完。
+        let (nodes, edges) = match (start.segment, start.key.as_slice()) {
+            (0, []) => ("", ""),
+            (0, [nodes]) => (nodes.as_str(), ""),
+            (1, []) => ("-", ""),
+            (1, [edges]) => ("-", edges.as_str()),
+            (2 | 3, [nodes, edges]) => (nodes.as_str(), edges.as_str()),
             _ => return Err(ReadError::Usage),
         };
-        let filter = RelationFilter {
-            state: p.state,
-            evidence,
-            ..Default::default()
+        let position = |id: &str| {
+            Position::new(
+                0,
+                if id.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![id.to_owned()]
+                },
+            )
         };
-        let page = graph::relation_counts(snap, &filter, &start, limit)?;
-        data.by_relation = page.items;
+        let next_key = |next: Option<Position>| {
+            next.map_or_else(
+                || "-".to_owned(),
+                |p| p.key.into_iter().next().unwrap_or_default(),
+            )
+        };
+        let edges_first = start.segment == 3;
+        let mut node_key = nodes.to_owned();
+        let mut edge_key = edges.to_owned();
+        for relations in [edges_first, !edges_first] {
+            if snap.page_yielded() {
+                break;
+            }
+            if relations {
+                if edges == "-" {
+                    continue;
+                }
+                let filter = RelationFilter {
+                    state: p.state,
+                    evidence: EvidenceFilter {
+                        documents: docs,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let page = graph::relation_counts(snap, &filter, &position(edges), limit)?;
+                data.by_relation = page.items;
+                edge_key = next_key(page.next);
+            } else if nodes != "-" {
+                let page =
+                    resolve::entity_stats_page(snap, &position(nodes), limit, &evidence, p.state)?;
+                (data.by_type, data.by_category) = entity_counts(page.items);
+                node_key = next_key(page.next);
+            }
+        }
         data.projection = snap.projection();
-        Ok((Some(data), page.next.map(|pos| Position::new(1, pos.key))))
+        let next = (node_key != "-" || edge_key != "-")
+            .then(|| Position::new(if edges_first { 2 } else { 3 }, vec![node_key, edge_key]));
+        Ok((Some(data), next))
     })
     .map(|(mut data, cursor, _)| {
         data.next_cursor = cursor;

@@ -470,7 +470,8 @@ fn edit(engine: &Engine, params: NoteEditParams) -> Result<Reply<NoteEditResult>
         if params.no_parse {
             super::extract::maintain_graph(engine, &session, &runtime, false, None, None);
         }
-        result.parse = super::pipeline::note_follow(engine, &runtime, &session, params.no_parse);
+        result.parse =
+            super::pipeline::note_follow(engine, &runtime, &session, params.no_parse, false);
     }
     Ok(Reply::ok(result))
 }
@@ -507,7 +508,13 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         .map_err(note_error)?;
     // 记下之后接着消费本项目的解析队列（ADR-0035 D55 第 1 点；sandbox.md 第 14.3 节）：没有新入队的任务时也消费队列里
     // 已有的；遇到冲突或被沙箱拒绝只给一条提示，笔记照常保存，任务留在 `queued`（`--no-parse` 跳过）。
-    result.parse = super::pipeline::note_follow(engine, &runtime, &session, no_parse);
+    result.parse = super::pipeline::note_follow(
+        engine,
+        &runtime,
+        &session,
+        no_parse,
+        engine.via == clairmap_contracts::audit::Via::Cli,
+    );
     if config.display.mask_secrets
         && let Some(duplicate) = &mut result.duplicate
     {

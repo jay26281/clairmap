@@ -71,7 +71,9 @@ pub(crate) use migrate::{JOB, Migration, ModuleMigrations, SYS};
 #[allow(unused_imports)]
 pub(crate) use open::{DbKind, OpenOptions};
 #[allow(unused_imports)]
-pub(crate) use ops::{IndexReservation, LiveTargets, OpHandle, project_has_live_ops};
+pub(crate) use ops::{
+    GraphReservation, IndexReservation, LiveTargets, OpHandle, project_has_live_ops,
+};
 #[allow(unused_imports)]
 pub(crate) use registry::{META_COLUMNS, TableClass, TableSpec, lint_schema};
 #[allow(unused_imports)]
