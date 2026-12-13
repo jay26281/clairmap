@@ -247,6 +247,7 @@ fn cite(value: &Value) -> Option<String> {
             object_id,
             location,
             window,
+            row_windows,
             ..
         } => {
             let mut out = format!(
@@ -256,8 +257,14 @@ fn cite(value: &Value) -> Option<String> {
             );
             let (_, label) = super::doc::location_label(&location);
             let _ = writeln!(out, "  {label}");
-            if let Some(window) = window {
-                super::doc::render_locate_window(&mut out, &window)?;
+            if row_windows.is_empty() {
+                if let Some(window) = window {
+                    super::doc::render_locate_window(&mut out, &window)?;
+                }
+            } else {
+                for cell in row_windows {
+                    super::doc::render_locate_window(&mut out, &cell)?;
+                }
             }
             Some(out)
         }
