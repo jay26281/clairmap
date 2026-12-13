@@ -432,6 +432,37 @@ function noticeAction(action: NoticeAction): Notice["action"] {
 }
 
 /** 调用一条命令；核心的一次性提示进提示栏。通道本身出错时给固定文案，不带任何细节。 */
+/**
+ * 前台只登记（ADR-0052 D174 第 4 点）：有后台推进时，导入、重新解析、填口令只登记（`until = none`），处理交给后台；
+ * 核心不接受这个参数或没有后台推进时不加，命令照旧接着跑完。
+ */
+export function registerOnly(name: CommandName): { until?: "none" } {
+  return availableAll(["pipeline.run", "pipeline.status"]) && hasArg(name, "until") ? { until: "none" } : {};
+}
+
+/** 记一条的“只登记”：有后台推进且核心接受 `no_parse` 时不在前台解析。 */
+export function noteRegisterOnly(): { no_parse?: true } {
+  return availableAll(["pipeline.run", "pipeline.status"]) && hasArg("note.add", "no_parse") ? { no_parse: true } : {};
+}
+
+// 本窗口的写命令完成后唤醒后台推进（ADR-0052 D174 第 4 点）：只按命令清单里的副作用判断，不看结果。
+const writeListeners = new Set<() => void>();
+
+/** 登记“写命令完成”的监听；返回注销函数。 */
+export function onWriteDone(listener: () => void): () => void {
+  writeListeners.add(listener);
+  return () => writeListeners.delete(listener);
+}
+
+function afterCommand(name: string): void {
+  const effect = manifest.get(name)?.effect;
+  if (effect !== undefined && effect !== "read_only" && name !== "pipeline.run") {
+    for (const listener of writeListeners) {
+      listener();
+    }
+  }
+}
+
 export async function call<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
   let outcome: Outcome<T>;
   try {
@@ -440,6 +471,7 @@ export async function call<T>(name: CommandName, params: object, token?: string)
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome);
+  afterCommand(name);
   return outcome;
 }
 
@@ -464,6 +496,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome);
+  afterCommand(name);
   return outcome;
 }
 
@@ -652,6 +685,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
       ...(options.noOcr ? { no_ocr: true } : {}),
       ...(options.category ? { category: options.category } : {}),
       ...(options.tags?.length ? { tag: options.tags } : {}),
+      ...registerOnly("import"),
     }),
   );
   const report = outcome.data;

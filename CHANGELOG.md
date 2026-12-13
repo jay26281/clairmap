@@ -7,6 +7,7 @@
 ### Added
 
 - 界面：资料页的导航栏（原始目录树与分面计数）、多选与“设置分类…”、导入面板的批次类别与标签，以及设置页“性能”分区的高吞吐模式开关与顶栏标识；核心的 `doc.facets` 等开放前用走查构建的模拟来源（gui.md 第 13.24 节）。
+- 界面：后台任务面板（流水线各段的进度、等待条件与失败项）、顶栏的总进度、检索页的索引进度与实体页的图谱进度提示，以及后台推进与前台写命令的让行；核心的 `pipeline.*` 开放前用走查构建的模拟来源（gui.md 第 13.24 节）。
 - ADR-0052 的契约（契约先行，命令待核心线实现）：新契约文件 `pipeline.rs`（`cli.pipeline-status / run / failures / retry` 的参数与输出，段、状态、计数单位、等待条件、索引失败原因的枚举，`until` 参数的取值）、`navigation.rs`（`cli.doc-facets*`、格式大类与扩展名的映射表）、`classify.rs`（`cli.class-list*`、`cli.doc-classify*`、内置 12 类分类表与敏感级别）；`import` 加 `until`、`category`、`tag`，`parse run`、`doc reparse`、`password add` 加 `until`，`note add` 加 `category`、`tag`，`doc list` 加格式大类、目录、所含实体、标签、类别、敏感级别的筛选，Schema 随之更新。核心里这些字段登记为“尚未开放”：命令行没有对应参数，调用时给了以 `USAGE` 拒绝；`ProgressPhase` 增加图谱投影与检索索引两个阶段（CLI 与界面补了显示分支）。
 - 阅读器：跨过清单等行首标记的引用与证据区间也能高亮（按行对上显示文字），同一条引用或实体证据再点一次也重新钉住（gui.md 第 13.23 节）。
 - M1 平台验收记录：Windows 10 22H2、Windows Server 2022、Ubuntu 22.04 / 24.04 的冒烟结果，以及 Linux 全量离线测试（`cargo xtask ci --full` 在只开回环的网络命名空间里离线跑）；PLT-003 与 PLT-012 的 Linux 行改为通过，Windows 离线另起待验收行。
