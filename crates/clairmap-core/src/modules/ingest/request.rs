@@ -804,6 +804,14 @@ impl ImportSpec {
     /// - 没有任何可用的根：`Err(NotFound)`；
     /// - 其余不可用的根保留为 [`RootOutcome::Unavailable`]，遍历时记为 `failed(not_found | permission_denied | …)`。
     pub(crate) fn resolve(self, protected: ProtectedSet) -> Result<ImportPlan, IngestError> {
+        self.resolve_scoped(protected, None)
+    }
+
+    fn resolve_scoped(
+        self,
+        protected: ProtectedSet,
+        allowed: Option<&[PathBuf]>,
+    ) -> Result<ImportPlan, IngestError> {
         let mut seen: HashSet<FileId> = HashSet::new();
         let mut roots: Vec<Root> = Vec::new();
         for (index, given) in self.roots.iter().enumerate() {
@@ -813,6 +821,11 @@ impl ImportSpec {
             };
             let outcome = match source::resolve_root(given) {
                 Ok(resolved) => {
+                    if allowed
+                        .is_some_and(|dirs| !dirs.iter().any(|dir| resolved.path.starts_with(dir)))
+                    {
+                        return Err(root_denied());
+                    }
                     if protected.root_hit(&resolved.path, resolved.id) {
                         return Err(IngestError::Denied {
                             error_class: codes::reason::OWN_DATA,
@@ -854,7 +867,8 @@ impl ImportSpec {
             on_duplicate: self.on_duplicate,
             batch_source: self.batch_source,
             fresh: self.fresh,
-            streams: self.streams,
+            streams: self.streams && allowed.is_none(),
+            scoped: allowed.is_some(),
             max_items: self.max_items,
             io_threads: self.io_threads,
             limits: self.limits,
@@ -995,6 +1009,8 @@ pub(crate) struct ImportPlan {
     pub(crate) fresh: bool,
     /// 收入 NTFS 备用数据流（没有 `--no-streams`，ADR-0036 D67；非 Windows 上没有流，开关无效果）。
     pub(crate) streams: bool,
+    /// 对 MCP 逐次验证源路径，不读取备用数据流。
+    pub(crate) scoped: bool,
     /// 报告里每种状态最多列出的条目数。
     pub(crate) max_items: u32,
     /// 并行读取线程数。
@@ -1041,5 +1057,81 @@ pub(crate) fn prepare(
     request: &ImportRequest,
     protected: ProtectedSet,
 ) -> Result<ImportPlan, IngestError> {
-    ImportSpec::parse(&request.params, &request.config)?.resolve(protected)
+    let spec = ImportSpec::parse(&request.params, &request.config)?;
+    match &request.allowed_roots {
+        Some(roots) => spec.resolve_scoped(protected, Some(roots)),
+        None => spec.resolve(protected),
+    }
+}
+
+fn root_denied() -> IngestError {
+    IngestError::Denied {
+        error_class: "mcp_root_denied",
+    }
+}
+
+/// 配置根使用绝对目录，保存实际的规范路径供后续打开时检查。
+pub(crate) fn allowed_roots(paths: &[String]) -> Result<Vec<PathBuf>, IngestError> {
+    paths
+        .iter()
+        .map(|text| {
+            let path = Path::new(text);
+            if !is_local_absolute(path) || source::validate_root_text(path.as_os_str()).is_err() {
+                return Err(root_denied());
+            }
+            let dir = source::resolve_root(path).map_err(|_| root_denied())?;
+            if dir.kind != source::EntryKind::Dir || !is_local_absolute(&dir.path) {
+                return Err(root_denied());
+            }
+            Ok(dir.path)
+        })
+        .collect()
+}
+
+fn is_local_absolute(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        path.is_absolute()
+            && matches!(
+                path.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            )
+    }
+    #[cfg(not(windows))]
+    path.is_absolute()
+}
+
+/// 在受理异步请求之前拒绝越界根；执行时再按实际规范路径复核。
+pub(crate) fn check_allowed_roots(
+    paths: &[String],
+    allowed: &[PathBuf],
+    locations: &crate::Locations,
+) -> Result<(), IngestError> {
+    let protected = ProtectedSet::discover(&locations.data_dir.path, &locations.key_dir.path);
+    for text in paths {
+        let path = Path::new(text);
+        if !is_local_absolute(path)
+            || path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(root_denied());
+        }
+        source::validate_root_text(path.as_os_str()).map_err(|_| root_denied())?;
+        let key = path_key_with(path, false);
+        if !allowed
+            .iter()
+            .any(|dir| key_is_inside(&key, &path_key_with(dir, false)))
+        {
+            return Err(root_denied());
+        }
+        if let Ok(resolved) = source::resolve_root(path)
+            && (!allowed.iter().any(|dir| resolved.path.starts_with(dir))
+                || protected.root_hit(&resolved.path, resolved.id))
+        {
+            return Err(root_denied());
+        }
+    }
+    Ok(())
 }

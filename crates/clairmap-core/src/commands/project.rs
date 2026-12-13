@@ -180,6 +180,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "列出本机的全部项目，标出当前项目",
             |engine, params: ProjectListParams| list(engine, &params).map(Reply::ok),
         )
+        .mcp("list_projects")
         .args(LIST_ARGS)
         .examples(&[
             Example {
@@ -603,6 +604,7 @@ pub(super) fn target(
 ) -> Result<(Arc<Runtime>, project::Current), CommandError> {
     let runtime = engine.runtime()?;
     let current = project::current(&runtime.global, explicit).map_err(command_error)?;
+    engine.check_mcp_project(explicit, &current.record.id)?;
     Ok((runtime, current))
 }
 
@@ -660,9 +662,17 @@ fn create(engine: &Engine, params: ProjectCreateParams) -> Result<ProjectDetail,
 fn list(engine: &Engine, params: &ProjectListParams) -> Result<ProjectList, CommandError> {
     let runtime = engine.runtime()?;
     let records = project::list_records(&runtime.global).map_err(command_error)?;
-    let current = project::current(&runtime.global, None).ok();
+    let permitted = |id: &String| {
+        engine
+            .mcp_access
+            .as_ref()
+            .is_none_or(|access| access.projects.contains(id))
+    };
+    let current = project::current(&runtime.global, None)
+        .ok()
+        .filter(|current| permitted(&current.record.id));
     let current_id = current.as_ref().map(|current| current.record.id.clone());
-    let destroyed = if params.destroyed {
+    let destroyed = if params.destroyed && engine.mcp_access.is_none() {
         project::destroyed_records(&runtime.global)
             .map_err(command_error)?
             .iter()
@@ -680,6 +690,7 @@ fn list(engine: &Engine, params: &ProjectListParams) -> Result<ProjectList, Comm
         }),
         projects: records
             .iter()
+            .filter(|record| permitted(&record.id))
             .map(|record| summary_of(record, current_id.as_deref()))
             .collect(),
         destroyed,

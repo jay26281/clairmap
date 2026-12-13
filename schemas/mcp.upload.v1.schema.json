@@ -1,0 +1,112 @@
+{
+  "$defs": {
+    "DuplicatePolicy": {
+      "description": "内容已在库里时的处理（ING-005）。",
+      "oneOf": [
+        {
+          "const": "append",
+          "description": "不重复存储、不重复解析，追加一条出处（默认）。",
+          "type": "string"
+        },
+        {
+          "const": "remind",
+          "description": "不追加出处，只在报告里提醒。",
+          "type": "string"
+        }
+      ]
+    },
+    "PipelineUntil": {
+      "description": "写命令接着推进流水线时跑到哪一段为止（含该段；ADR-0052 D174 第 7 点）。\n\n`import`、`parse run`、`doc reparse`、`password add` 的参数；缺省为 [`PipelineUntil::Index`]。",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "只做命令本身的登记（入队、改队列），不消费；界面调用这几条命令时用它，处理交给后台推进。",
+          "type": "string"
+        },
+        {
+          "const": "parse",
+          "description": "跑完解析。",
+          "type": "string"
+        },
+        {
+          "const": "extract",
+          "description": "跑完解析与抽取。",
+          "type": "string"
+        },
+        {
+          "const": "graph",
+          "description": "再加图谱投影。",
+          "type": "string"
+        },
+        {
+          "const": "index",
+          "description": "再加检索索引（缺省）。",
+          "type": "string"
+        },
+        {
+          "const": "all",
+          "description": "再加模型段（只在开启了自动模型分析且模型可用时；否则同 `index`）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:mcp.upload:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "内存文件提交，作为 `ingest_path` 的另一种输入。",
+  "properties": {
+    "content_base64": {
+      "description": "标准 base64，解码后的大小至多 1 MiB。",
+      "maxLength": 1398104,
+      "type": "string"
+    },
+    "file_name": {
+      "maxLength": 255,
+      "minLength": 1,
+      "type": "string"
+    },
+    "no_ocr": {
+      "default": false,
+      "type": "boolean"
+    },
+    "on_duplicate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DuplicatePolicy"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "until": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PipelineUntil"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "file_name",
+    "content_base64"
+  ],
+  "title": "McpUpload",
+  "type": "object"
+}

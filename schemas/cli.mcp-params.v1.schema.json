@@ -1,0 +1,20 @@
+{
+  "$id": "urn:clairmap:schema:cli.mcp-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`clairmap mcp` 的 CLI 参数。",
+  "properties": {
+    "client": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "title": "McpStdioParams",
+  "type": "object"
+}
