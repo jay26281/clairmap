@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  attemptTime,
   coreSource,
   etaParts,
   graphBehind,
@@ -58,6 +59,9 @@ describe("后台流水线的换算", () => {
     expect(shownState(seg({ segment: "parse", state: "waiting_lock" }), true)).toBe("waiting_lock");
     expect(shownState(seg({ segment: "llm", state: "disabled" }), true)).toBe("disabled");
     expect(shownState(seg({ segment: "parse" }), false)).toBe("running");
+    // 核心的 idle 只是“没在推进”：还有待办时是排队中，没有待办才是已追平
+    expect(shownState(seg({ segment: "index", state: "idle", pending: 182 }), false)).toBe("queued");
+    expect(shownState(seg({ segment: "index", state: "idle", total: 9, done: 9 }), false)).toBe("idle");
   });
 
   it("等待条件对应的动作：回填与重抽要用户点“开始”", () => {
@@ -68,6 +72,12 @@ describe("后台流水线的换算", () => {
     expect(waitAction("sandbox_unavailable")).toBe("doctor");
     expect(waitAction("llm_disabled")).toBe("llm_settings");
     expect(waitAction("llm_untested")).toBe("llm_settings");
+  });
+
+  it("失败项的时间：纪元零点（核心没记下）不显示", () => {
+    expect(attemptTime("1970-01-01T00:00:00.000Z")).toBeNull();
+    expect(attemptTime("坏的时间")).toBeNull();
+    expect(attemptTime("2026-12-13T15:27:49.868Z")).toBe("2026-12-13T15:27:49.868Z");
   });
 
   it("预计剩余：核心没给就不显示，不猜", () => {

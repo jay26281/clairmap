@@ -174,13 +174,26 @@ export function graphBehind(status: PipelineStatus | null): { left: number; done
 }
 
 /** 一段在面板上的状态：本窗口暂停了、且核心那边不是“等锁”“不适用”时显示为已暂停。 */
-export type ShownState = SegmentState | "paused";
+export type ShownState = SegmentState | "paused" | "queued";
 
+/**
+ * 一段在面板上的状态。核心的 `idle` 表示“本进程现在没在推进这一段”，还有待办时也是 `idle`；
+ * 所以有待办而不在运行时显示“排队中”，只有没有待办时才是“已追平”。
+ */
 export function shownState(segment: SegmentStatus, paused: boolean): ShownState {
   if (paused && segment.state !== "disabled" && segment.state !== "waiting_lock") {
     return "paused";
   }
+  if (segment.state === "idle" && remainingOf(segment) > 0) {
+    return "queued";
+  }
   return segment.state;
+}
+
+/** 失败项的最近一次尝试时间：核心没有记下（给出纪元零点）时为 null，不显示。 */
+export function attemptTime(value: string): string | null {
+  const at = Date.parse(value);
+  return Number.isFinite(at) && at > 86_400_000 ? value : null;
 }
 
 /** 等待条件对应的动作（gui.md 第 6.16 节“等待条件”）。 */

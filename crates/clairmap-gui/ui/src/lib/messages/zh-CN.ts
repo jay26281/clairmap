@@ -405,6 +405,7 @@ export const zhCN = {
   "pipeline.state.idle": "已追平",
   "pipeline.state.disabled": "不适用",
   "pipeline.state.paused": "已暂停",
+  "pipeline.state.queued": "排队中",
   "pipeline.unit.document": "份资料",
   "pipeline.unit.index_target": "个索引目标",
   "pipeline.unit.llm_job": "个模型任务",

@@ -4,6 +4,7 @@
   import { label, t } from "../i18n";
   import { timeText } from "../format";
   import {
+    attemptTime,
     etaParts,
     overall,
     remainingOf,
@@ -217,7 +218,7 @@
               <div class="pipe-failure-name">
                 {#if item.file_name}<SafeText value={item.file_name} />{:else}<span class="muted">{t("pipeline.failures.note")}</span>{/if}
               </div>
-              <div class="muted small">{item.reason_text} · {timeText(item.last_attempt_at)} · {t("pipeline.failures.attempts", { count: item.attempts })}</div>
+              <div class="muted small">{item.reason_text}{#if attemptTime(item.last_attempt_at)} · {timeText(item.last_attempt_at)}{/if}{#if item.attempts > 0} · {t("pipeline.failures.attempts", { count: item.attempts })}{/if}</div>
               <div class="row">
                 {#if item.retryable}
                   <button type="button" class="link" onclick={() => retry(segment.segment, { doc: [item.document_id] })}>{t("pipeline.retry")}</button>
