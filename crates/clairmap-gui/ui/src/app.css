@@ -4439,3 +4439,18 @@ button.cand-main:not(:disabled):hover {
   cursor: pointer;
   color: var(--text-2);
 }
+
+/* 阅读器的块窗口（PRV-004）：窗口两头的提示，滚近时接着读 */
+.doc-window {
+  margin: 0 0 6px;
+}
+
+.doc-edge {
+  margin: 10px 0;
+  padding: 10px;
+  border: 1px dashed var(--line-2);
+  border-radius: 6px;
+  color: var(--text-2);
+  text-align: center;
+  font-size: 13px;
+}
