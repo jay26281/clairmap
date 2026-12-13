@@ -6,6 +6,7 @@
 
   import type { BatchList, DeleteResult, DocDetail, DocList, DocumentSummary, LlmCandidate, ProvenanceList } from "../lib/commands";
   import DocAnalysis from "../lib/components/DocAnalysis.svelte";
+  import ChildEntities from "../lib/components/ChildEntities.svelte";
   import DocEntities from "../lib/components/DocEntities.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
@@ -515,6 +516,7 @@
           {#key selected}<DocAnalysis doc={selected} onLocate={locateCandidate} />{/key}
         {:else if inspTab === "entities"}
           <DocEntities onExtract={() => reextract(selected)} extractBusy={app.job !== null || projectArchived()} />
+          {#key selected}<ChildEntities doc={selected} />{/key}
         {:else}
           {#if provenance}
             <div class="section-title">{t("inspector.provenance", { count: provenance.page.total })}</div>

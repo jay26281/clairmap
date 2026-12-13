@@ -1,0 +1,266 @@
+{
+  "$defs": {
+    "ConfidenceBand": {
+      "description": "提及置信度的档位。数值仍以提及的 confidence 为准。",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "type": "string"
+    },
+    "ExclusionReason": {
+      "enum": [
+        "example_only",
+        "rejected",
+        "non_client_target",
+        "platform_owned",
+        "below_threshold",
+        "kind_out_of_scope",
+        "obfuscated",
+        "too_long",
+        "nested_only"
+      ],
+      "type": "string"
+    },
+    "FindingCount": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/FindingType"
+        },
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "count"
+      ],
+      "type": "object"
+    },
+    "FindingCount2": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Severity"
+        },
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "count"
+      ],
+      "type": "object"
+    },
+    "FindingCount3": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ConfidenceBand"
+        },
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "count"
+      ],
+      "type": "object"
+    },
+    "FindingCount4": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/FindingState"
+        },
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "count"
+      ],
+      "type": "object"
+    },
+    "FindingCount5": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ExclusionReason"
+        },
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "count"
+      ],
+      "type": "object"
+    },
+    "FindingCoverage": {
+      "additionalProperties": false,
+      "properties": {
+        "pending_documents": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projection": {
+          "$ref": "#/$defs/ProjectionState"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskCoverage"
+        },
+        "stale_findings": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "projection",
+        "risk",
+        "pending_documents",
+        "stale_findings"
+      ],
+      "type": "object"
+    },
+    "FindingState": {
+      "enum": [
+        "new",
+        "confirmed",
+        "fixed",
+        "recurred",
+        "false_positive",
+        "accepted",
+        "gone"
+      ],
+      "type": "string"
+    },
+    "FindingType": {
+      "enum": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure",
+        "default_or_weak_password",
+        "bulk_pii_exposure",
+        "sensitive_hidden_content",
+        "external_reference_honeytoken",
+        "password_hash_exposure",
+        "bulk_credential_exposure"
+      ],
+      "type": "string"
+    },
+    "ProjectionState": {
+      "enum": [
+        "current",
+        "backfill_required",
+        "pending"
+      ],
+      "type": "string"
+    },
+    "RiskCoverage": {
+      "enum": [
+        "current",
+        "pending",
+        "backfill_required",
+        "rules_changed"
+      ],
+      "type": "string"
+    },
+    "Severity": {
+      "description": "严重度。",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "提示。",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "低。",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "中。",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "高。",
+          "type": "string"
+        },
+        {
+          "const": "critical",
+          "description": "严重。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.finding-stats:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "by_band": {
+      "items": {
+        "$ref": "#/$defs/FindingCount3"
+      },
+      "type": "array"
+    },
+    "by_severity": {
+      "items": {
+        "$ref": "#/$defs/FindingCount2"
+      },
+      "type": "array"
+    },
+    "by_state": {
+      "items": {
+        "$ref": "#/$defs/FindingCount4"
+      },
+      "type": "array"
+    },
+    "by_type": {
+      "items": {
+        "$ref": "#/$defs/FindingCount"
+      },
+      "type": "array"
+    },
+    "coverage": {
+      "$ref": "#/$defs/FindingCoverage"
+    },
+    "excluded": {
+      "items": {
+        "$ref": "#/$defs/FindingCount5"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "by_type",
+    "by_severity",
+    "by_band",
+    "by_state",
+    "excluded",
+    "coverage"
+  ],
+  "title": "FindingStats",
+  "type": "object"
+}

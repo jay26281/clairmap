@@ -37,12 +37,21 @@ pub(super) const GROUPS: &[Group] = &[Group {
     summary: "后台流水线：查看进度、推进、检查和重排失败项",
 }];
 
-const SEGMENTS: &[&str] = &["parse", "extract", "graph", "index", "llm"];
+// 风险段进入契约之后，运行器仍按现有队列的五段运行。接入风险队列时改用 PipelineSegment::ALL。
+const IMPLEMENTED_SEGMENTS: [PipelineSegment; 5] = [
+    PipelineSegment::Parse,
+    PipelineSegment::Extract,
+    PipelineSegment::Graph,
+    PipelineSegment::Index,
+    PipelineSegment::Llm,
+];
+
+const SEGMENTS: &[&str] = &["parse", "extract", "graph", "risk", "index", "llm"];
 const SEGMENT: ArgSpec = ArgSpec::option("segment", "段", "流水线段").choices(SEGMENTS);
 const REASON: ArgSpec = ArgSpec::option("reason", "代码", "只选指定的失败原因，可重复").many();
 pub(super) const UNTIL_ARG: ArgSpec =
     ArgSpec::option("until", "段", "推进到指定段为止（缺省 index），none 只登记")
-        .choices(&["none", "parse", "extract", "graph", "index", "all"]);
+        .choices(&["none", "parse", "extract", "graph", "risk", "index", "all"]);
 pub(super) const ACTIONS: &[AuditAction] = &[
     AuditAction::Parse,
     AuditAction::Extract,
@@ -265,7 +274,7 @@ impl Followup {
             PipelineUntil::None => &[],
             PipelineUntil::Parse => &[Parse],
             PipelineUntil::Extract => &[Parse, Extract],
-            PipelineUntil::Graph => &[Parse, Extract, Graph],
+            PipelineUntil::Graph | PipelineUntil::Risk => &[Parse, Extract, Graph],
             _ => &[Parse, Extract, Graph, Index],
         }
     }
@@ -300,14 +309,14 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
 }
 
 fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, CommandError> {
-    if params.budget_secs == Some(0) || params.segment.len() > 5 {
-        return Err(CommandError::usage("预算须为正数，最多选 5 个段"));
+    if params.budget_secs == Some(0) || params.segment.len() > PipelineSegment::ALL.len() {
+        return Err(CommandError::usage("预算须为正数，最多选 6 个段"));
     }
     if !crate::runtime::data_present(&engine.locations()?.data_dir.path) {
         engine.runtime()?;
     }
     let selected = if params.segment.is_empty() {
-        &PipelineSegment::ALL
+        &IMPLEMENTED_SEGMENTS
     } else {
         params.segment.as_slice()
     };
@@ -615,7 +624,7 @@ fn drive(
     let archived = project::registry_state(&env, &session.id)
         .map_err(super::project::command_error)?
         == ProjectState::Archived;
-    let mut results = PipelineSegment::ALL.map(|s| SegmentRun {
+    let mut results = IMPLEMENTED_SEGMENTS.map(|s| SegmentRun {
         segment: s,
         processed: 0,
         failed: 0,

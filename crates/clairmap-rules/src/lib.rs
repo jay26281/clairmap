@@ -41,6 +41,7 @@ pub mod engine;
 pub mod ids;
 pub mod noise;
 pub mod pack;
+pub mod risk;
 pub mod samples;
 pub mod validate;
 pub mod vocab;

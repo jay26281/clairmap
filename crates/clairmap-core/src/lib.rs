@@ -17,6 +17,7 @@ mod infra;
 pub mod modules;
 pub mod paths;
 pub mod product;
+pub mod risk_read;
 mod runtime;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

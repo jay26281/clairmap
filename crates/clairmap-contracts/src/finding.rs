@@ -1,0 +1,681 @@
+//! 风险发现、处置与命令契约（ADR-0053）。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::common::{Hlc, Severity, Span};
+use crate::entity::ProjectionState;
+use crate::extract_cmd::ConfidenceBand;
+use crate::ir::{ExternalRefKind, HiddenReason, TextOrigin};
+use crate::location::EvidenceRevision;
+use crate::ontology::{EntityType, Source};
+
+macro_rules! codes {
+    ($name:ident { $($variant:ident => $code:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+        pub enum $name { $(#[serde(rename = $code)] $variant),+ }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $code),+ }
+            }
+        }
+    };
+}
+
+codes!(FindingType {
+    PlaintextCredential => "plaintext_credential",
+    PasswordReuse => "password_reuse",
+    PrivilegedAccountExposure => "privileged_account_exposure",
+    DefaultOrWeakPassword => "default_or_weak_password",
+    BulkPiiExposure => "bulk_pii_exposure",
+    SensitiveHiddenContent => "sensitive_hidden_content",
+    ExternalReferenceHoneytoken => "external_reference_honeytoken",
+    PasswordHashExposure => "password_hash_exposure",
+    BulkCredentialExposure => "bulk_credential_exposure",
+});
+
+codes!(AnchorKind {
+    Entity => "entity", Mention => "mention", Document => "document", Project => "project",
+    Target => "target",
+});
+
+codes!(FindingState {
+    New => "new", Confirmed => "confirmed", Fixed => "fixed", Recurred => "recurred",
+    FalsePositive => "false_positive", Accepted => "accepted", Gone => "gone",
+});
+
+codes!(Disposition {
+    Confirmed => "confirmed", Fixed => "fixed", FalsePositive => "false_positive", Accepted => "accepted",
+});
+
+codes!(DispositionReason {
+    Rotated => "rotated", Removed => "removed", AccessRestricted => "access_restricted",
+    NotSecret => "not_secret", ExampleOrPlaceholder => "example_or_placeholder", TestData => "test_data",
+    WrongAttribution => "wrong_attribution", Duplicate => "duplicate", BusinessNeed => "business_need",
+    CompensatingControl => "compensating_control", OutOfScope => "out_of_scope", Other => "other",
+});
+
+impl Disposition {
+    /// 原因与处置配套，确认可省略原因。
+    pub fn allows_reason(self, reason: Option<DispositionReason>) -> bool {
+        use DispositionReason::*;
+        match self {
+            Self::Confirmed => matches!(reason, None | Some(Other)),
+            Self::Fixed => matches!(reason, Some(Rotated | Removed | AccessRestricted | Other)),
+            Self::FalsePositive => matches!(
+                reason,
+                Some(
+                    NotSecret
+                        | ExampleOrPlaceholder
+                        | TestData
+                        | WrongAttribution
+                        | Duplicate
+                        | Other
+                )
+            ),
+            Self::Accepted => matches!(
+                reason,
+                Some(BusinessNeed | CompensatingControl | OutOfScope | Other)
+            ),
+        }
+    }
+}
+
+codes!(ExclusionReason {
+    ExampleOnly => "example_only", Rejected => "rejected", NonClientTarget => "non_client_target",
+    PlatformOwned => "platform_owned", BelowThreshold => "below_threshold", KindOutOfScope => "kind_out_of_scope",
+    Obfuscated => "obfuscated", TooLong => "too_long", NestedOnly => "nested_only",
+});
+
+codes!(SeverityFactor {
+    PrivilegedAccount => "privileged_account", ExploitableRecord => "exploitable_record",
+    WeakSecret => "weak_secret", IdentityTriple => "identity_triple", AttackerParty => "attacker_party",
+    TestEnvironment => "test_environment", EncryptedKey => "encrypted_key", TesterParty => "tester_party",
+    HiddenSensitiveCount => "hidden_sensitive_count",
+});
+
+codes!(FindingSignal {
+    BoundAccount => "bound_account", RecordTarget => "record_target", MultiDocument => "multi_document",
+    NameStrong => "name_strong", NameProduct => "name_product", NamePattern => "name_pattern",
+    PrivilegedAttr => "privileged_attr", AdminGroup => "admin_group", BoundSecret => "bound_secret",
+    ReuseCrossAccount => "reuse_cross_account", ReuseSuspected => "reuse_suspected",
+    VendorDefault => "vendor_default", DocumentedDefault => "documented_default", EqualsAccount => "equals_account",
+    Dictionary => "dictionary", OrgName => "org_name", FixedOtp => "fixed_otp",
+    WeakPattern => "weak_pattern", IndicatorHeuristic => "indicator_heuristic",
+});
+
+codes!(EvidenceRole {
+    Subject => "subject", Component => "component", Support => "support", Location => "location",
+});
+
+codes!(EvidenceBlock {
+    Body => "body", Comment => "comment", Notes => "notes", Metadata => "metadata", Revision => "revision",
+});
+
+codes!(ImpactRole {
+    Account => "account", Target => "target", Secret => "secret", Document => "document",
+});
+
+codes!(RiskRunMode {
+    Incremental => "incremental", All => "all", Stale => "stale", RetryFailed => "retry_failed",
+});
+
+macro_rules! structure {
+    ($(#[$meta:meta])* $name:ident { $($fields:tt)* }) => {
+        $(#[$meta])*
+        #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name { $($fields)* }
+    };
+}
+
+structure!(FindingAnchor {
+    pub kind: AnchorKind,
+    pub key: String,
+});
+
+structure!(SeverityDetails {
+    pub base: Severity,
+    pub level: Severity,
+    pub factors: Vec<SeverityAdjustment>,
+});
+
+structure!(SeverityAdjustment {
+    pub factor: SeverityFactor,
+    /// 应用该因子时提议调整的级数，最终级别还受合并上限约束。
+    pub delta: i8,
+});
+
+structure!(SignalContribution {
+    pub signal: FindingSignal,
+    pub delta: f32,
+});
+
+structure!(FindingConfidence {
+    pub version: String,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub prior: f32,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub score: f32,
+    pub band: ConfidenceBand,
+    pub signals: Vec<SignalContribution>,
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportanceSource {
+    BusinessSystem,
+    DocumentSensitivity,
+    Default,
+}
+
+structure!(RiskScore {
+    pub version: String,
+    #[schemars(range(min = 0.0, max = 10.0))]
+    pub score: f32,
+    pub severity_weight: f32,
+    pub confidence: f32,
+    #[schemars(range(min = 1, max = 5))]
+    pub importance: u8,
+    pub importance_factor: f32,
+    pub importance_source: ImportanceSource,
+});
+
+structure!(ImpactRef {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_type: Option<EntityType>,
+    pub role: ImpactRole,
+    pub client_asset: bool,
+});
+
+structure!(ImpactItem {
+    pub reference: ImpactRef,
+    #[schemars(extend("x-untrusted" = true))]
+    pub label: String,
+});
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EvidenceRef {
+    Mention {
+        mention_id: String,
+        document_id: String,
+        block_id: String,
+        span: Span,
+        revision: EvidenceRevision,
+    },
+    Relation {
+        relation_id: String,
+    },
+    ExternalReference {
+        document_id: String,
+        ref_kind: ExternalRefKind,
+        target_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block_id: Option<String>,
+    },
+    Document {
+        document_id: String,
+    },
+}
+
+structure!(FindingTime {
+    pub hlc: Hlc,
+    pub time: String,
+});
+
+structure!(FindingEvidence {
+    pub role: EvidenceRole,
+    pub reference: EvidenceRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<HiddenReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_kind: Option<EvidenceBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subkind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<TextOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<ConfidenceBand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_seen: Option<FindingTime>,
+    #[serde(default)]
+    pub retired: bool,
+    #[serde(default)]
+    pub unavailable: bool,
+});
+
+codes!(EvidenceCategory {
+    SensitivePii => "sensitive_pii", GeneralPii => "general_pii", Credential => "credential",
+    PrivateKey => "private_key", AccessKey => "access_key", ConnectionString => "connection_string",
+    Webhook => "webhook", PasswordHash => "password_hash",
+});
+
+structure!(EvidenceCount {
+    pub document_id: String,
+    pub category: EvidenceCategory,
+    pub count: u64,
+    #[serde(default)]
+    pub low_confidence_count: u64,
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CalculationState {
+    Active,
+    Gone,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FindingSubject {
+    Entity {
+        entity_id: String,
+        entity_type: EntityType,
+        #[schemars(extend("x-untrusted" = true))]
+        label: String,
+    },
+    Document {
+        document_id: String,
+        #[schemars(extend("x-untrusted" = true))]
+        filename: String,
+    },
+    Mention {
+        mention_id: String,
+    },
+    Project,
+    Target {
+        target_key: String,
+        #[schemars(extend("x-untrusted" = true))]
+        label: String,
+    },
+}
+
+structure!(DispositionSummary {
+    pub disposition: Disposition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<DispositionReason>,
+});
+
+structure!(FindingItem {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub finding_type: FindingType,
+    pub subkind: String,
+    pub rule: String,
+    pub title: String,
+    pub severity: Severity,
+    pub score: f32,
+    pub confidence: f32,
+    pub band: ConfidenceBand,
+    pub state: FindingState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<DispositionSummary>,
+    pub subject: FindingSubject,
+    pub evidence_count: u64,
+    pub document_count: u64,
+    pub impact_count: u64,
+    pub first_seen: FindingTime,
+    pub last_seen: FindingTime,
+    pub model_only: bool,
+    pub stale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_evidence_since_decision: Option<u64>,
+    #[serde(default)]
+    pub acceptance_expired: bool,
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskCoverage {
+    Current,
+    Pending,
+    BackfillRequired,
+    RulesChanged,
+}
+
+structure!(FindingCoverage {
+    pub projection: ProjectionState,
+    pub risk: RiskCoverage,
+    pub pending_documents: u64,
+    pub stale_findings: u64,
+});
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingSort {
+    #[default]
+    Severity,
+    Score,
+    Recent,
+}
+
+macro_rules! filter_params {
+    ($name:ident { $($extra:tt)* }) => {
+        structure!($name {
+            pub project: Option<String>,
+            #[serde(default, rename = "type")]
+            pub finding_type: Vec<FindingType>,
+            #[serde(default)]
+            pub severity: Vec<Severity>,
+            #[serde(default)]
+            pub band: Vec<ConfidenceBand>,
+            #[serde(default)]
+            pub state: Vec<FindingState>,
+            pub doc: Option<String>,
+            pub entity: Option<String>,
+            pub rule: Option<String>,
+            #[serde(default)]
+            pub model_only: bool,
+            #[serde(default)]
+            pub include_gone: bool,
+            $($extra)*
+        });
+    };
+}
+
+filter_params!(FindingListParams {
+    #[serde(default)]
+    pub sort: FindingSort,
+    #[schemars(range(min = 1, max = 1000))]
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+});
+
+structure!(FindingList {
+    pub items: Vec<FindingItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<FindingCoverage>,
+});
+
+structure!(FindingStatsParams {
+    pub project: Option<String>,
+    pub doc: Option<String>,
+    pub entity: Option<String>,
+    #[serde(default)]
+    pub include_gone: bool,
+});
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindingCount<K> {
+    pub code: K,
+    pub count: u64,
+}
+
+structure!(FindingStats {
+    pub by_type: Vec<FindingCount<FindingType>>,
+    pub by_severity: Vec<FindingCount<Severity>>,
+    pub by_band: Vec<FindingCount<ConfidenceBand>>,
+    pub by_state: Vec<FindingCount<FindingState>>,
+    pub excluded: Vec<FindingCount<ExclusionReason>>,
+    pub coverage: FindingCoverage,
+});
+
+structure!(FindingShowParams {
+    pub project: Option<String>,
+    pub id: String,
+    #[schemars(range(min = 1, max = 1000))]
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+});
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FindingDetails {
+    #[serde(flatten)]
+    pub summary: FindingItem,
+    pub anchor: FindingAnchor,
+    pub calculation_state: CalculationState,
+    pub severity_details: SeverityDetails,
+    pub confidence_details: FindingConfidence,
+    pub score_details: RiskScore,
+    pub remediation: String,
+    pub ruleset_fingerprint: String,
+    pub truncated: bool,
+}
+
+structure!(FindingShow {
+    pub finding: FindingDetails,
+    pub impact: Vec<ImpactItem>,
+    pub non_client_impact: Vec<ImpactItem>,
+    pub evidence: Vec<FindingEvidence>,
+    pub evidence_counts: Vec<EvidenceCount>,
+    pub decisions: Vec<FindingDecisionHistory>,
+    pub related: Vec<FindingItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+});
+
+structure!(FindingMarksParams {
+    pub project: Option<String>,
+    #[serde(default)]
+    #[schemars(length(max = 500))]
+    pub entity: Vec<String>,
+    #[serde(default)]
+    #[schemars(length(max = 500))]
+    pub doc: Vec<String>,
+});
+
+structure!(FindingMark {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highest: Option<Severity>,
+    pub by_severity: Vec<FindingCount<Severity>>,
+});
+
+structure!(FindingMarks {
+    pub items: Vec<FindingMark>,
+});
+
+codes!(FindingDecisionAction {
+    Confirmed => "confirmed", Fixed => "fixed", FalsePositive => "false_positive",
+    Accepted => "accepted", Reopen => "reopen",
+});
+
+pub const MAX_DECISION_NOTE_BYTES: usize = 1024;
+pub const DECISION_ENVELOPE_VERSION: u32 = 1;
+
+structure!(FindingDecideParams {
+    pub project: Option<String>,
+    #[schemars(length(min = 1, max = 1000))]
+    pub id: Vec<String>,
+    #[serde(rename = "as")]
+    pub action: FindingDecisionAction,
+    pub reason: Option<DispositionReason>,
+    #[schemars(length(max = 1024), extend("x-untrusted" = true))]
+    pub note: Option<String>,
+    #[schemars(extend("format" = "date"))]
+    pub until: Option<String>,
+});
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FindingDecisionPayload {
+    SetDisposition {
+        finding_id: String,
+        disposition: Disposition,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<DispositionReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(length(max = 1024), extend("x-untrusted" = true))]
+        note: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("format" = "date"))]
+        until: Option<String>,
+    },
+    ClearDisposition {
+        finding_id: String,
+    },
+}
+
+structure!(
+    /// 签名载荷为去掉 signature 字段的 JCS，由核心验证签名、序号与项目作用域。
+    FindingDecisionEnvelope {
+        #[schemars(extend("const" = DECISION_ENVELOPE_VERSION))]
+        pub schema_version: u32,
+        pub id: String,
+        pub project_id: String,
+        pub client_id: String,
+        #[schemars(range(min = 1, max = 9_007_199_254_740_991u64))]
+        pub seq: u64,
+        pub hlc: Hlc,
+        pub payload: FindingDecisionPayload,
+        pub signature: String,
+    }
+);
+
+structure!(FindingDecisionHistory {
+    pub operation_id: String,
+    pub client_id: String,
+    pub time: FindingTime,
+    pub payload: FindingDecisionPayload,
+});
+
+structure!(FindingDecisionResult {
+    pub operation_id: String,
+    pub id: String,
+    pub state: FindingState,
+});
+
+structure!(FindingDecideResult {
+    pub items: Vec<FindingDecisionResult>,
+});
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingExportFormat {
+    #[default]
+    Csv,
+    Json,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingExportRows {
+    #[default]
+    Finding,
+    Evidence,
+}
+
+filter_params!(FindingExportParams {
+    pub out: String,
+    #[serde(default)]
+    pub format: FindingExportFormat,
+    #[serde(default)]
+    pub rows: FindingExportRows,
+    #[serde(default)]
+    pub without_values: bool,
+});
+
+structure!(FindingExportResult {
+    pub items: u64,
+    pub format: FindingExportFormat,
+    pub rows: FindingExportRows,
+    pub with_values: bool,
+});
+
+structure!(FindingRunParams {
+    pub project: Option<String>,
+    #[serde(default)]
+    pub all: bool,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub retry_failed: bool,
+    #[schemars(range(min = 1))]
+    pub budget_secs: Option<u64>,
+});
+
+structure!(FindingRun {
+    pub documents: u64,
+    pub findings_new: u64,
+    pub findings_changed: u64,
+    pub findings_gone: u64,
+    pub pending: u64,
+    pub failed: u64,
+    pub caught_up: bool,
+    pub interrupted: bool,
+    pub budget_reached: bool,
+    pub yielded: bool,
+});
+
+pub(crate) fn contracts() -> Vec<crate::Contract> {
+    use crate::contract;
+    vec![
+        contract::<FindingListParams>("cli.finding-list-params", 1),
+        contract::<FindingList>("cli.finding-list", 1),
+        contract::<FindingStatsParams>("cli.finding-stats-params", 1),
+        contract::<FindingStats>("cli.finding-stats", 1),
+        contract::<FindingShowParams>("cli.finding-show-params", 1),
+        contract::<FindingShow>("cli.finding-show", 1),
+        contract::<FindingMarksParams>("cli.finding-marks-params", 1),
+        contract::<FindingMarks>("cli.finding-marks", 1),
+        contract::<FindingDecideParams>("cli.finding-decide-params", 1),
+        contract::<FindingDecideResult>("cli.finding-decide-result", 1),
+        contract::<FindingExportParams>("cli.finding-export-params", 1),
+        contract::<FindingExportResult>("cli.finding-export-result", 1),
+        contract::<FindingRunParams>("cli.finding-run-params", 1),
+        contract::<FindingRun>("cli.finding-run", 1),
+        contract::<FindingDecisionEnvelope>("rsk.decision-envelope", DECISION_ENVELOPE_VERSION),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn grf_007_decision_contract_keeps_reason_and_note_out_of_the_result() {
+        let params: FindingDecideParams = serde_json::from_value(json!({
+            "id": ["fnd_fixture"],
+            "as": "fixed",
+            "reason": "rotated",
+            "note": "夹具"
+        }))
+        .unwrap();
+        assert_eq!(params.action, FindingDecisionAction::Fixed);
+        assert_eq!(params.reason, Some(DispositionReason::Rotated));
+        assert!(Disposition::Fixed.allows_reason(params.reason));
+        assert!(!Disposition::Accepted.allows_reason(params.reason));
+        assert!(!Disposition::FalsePositive.allows_reason(None));
+        assert!(Disposition::Confirmed.allows_reason(None));
+        let schema = crate::find_contract("cli.finding-decide-result")
+            .unwrap()
+            .schema();
+        assert!(
+            schema["$defs"]["FindingDecisionResult"]["properties"]
+                .get("note")
+                .is_none()
+        );
+        assert_eq!(schema["$defs"]["FindingState"]["enum"][3], "recurred");
+    }
+
+    #[test]
+    fn arc_007_finding_parameters_are_registered_and_reject_unknown_fields() {
+        for action in ["list", "stats", "show", "marks", "decide", "export", "run"] {
+            let name = format!("cli.finding-{action}-params");
+            let schema = crate::find_contract(&name).unwrap().schema();
+            assert_eq!(schema["additionalProperties"], false, "{action}");
+        }
+        let invalid = json!({ "type": ["password_reuse"], "mask": true });
+        assert!(serde_json::from_value::<FindingListParams>(invalid).is_err());
+        let params: FindingListParams = serde_json::from_value(json!({
+            "type": ["password_reuse"], "severity": ["critical", "high"]
+        }))
+        .unwrap();
+        assert_eq!(params.finding_type, [FindingType::PasswordReuse]);
+        assert_eq!(params.sort, FindingSort::Severity);
+    }
+}
