@@ -1,0 +1,166 @@
+use super::*;
+use crate::infra::db::OpSpec;
+use crate::modules::audit::list_events;
+use crate::runtime::test_support::Env;
+
+fn command(engine: &Engine, name: &str, params: serde_json::Value) -> serde_json::Value {
+    let reply = engine.run_command(name, params).unwrap();
+    assert!(reply.error.is_none());
+    reply.data
+}
+
+#[test]
+fn plt_019_idle_run_and_yield_do_not_start_an_operation() {
+    let env = Env::new();
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let engine = env.engine().with_pipeline_yield(flag.clone());
+    command(&engine, "init", json!({}));
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    let before = list_events(&session.db).unwrap().len();
+    let idle = command(&engine, "pipeline.run", json!({}));
+    assert_eq!(idle["caught_up"], true);
+    assert_eq!(list_events(&session.db).unwrap().len(), before);
+
+    let source = env.root().join("synthetic.txt");
+    std::fs::write(&source, "测试样本·虚拟数据").unwrap();
+    command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let before = list_events(&session.db).unwrap().len();
+    flag.store(true, Ordering::Relaxed);
+    let yielded = command(&engine, "pipeline.run", json!({"segment":["index"]}));
+    assert_eq!(yielded["yielded"], true);
+    assert_eq!(yielded["caught_up"], false);
+    assert_eq!(list_events(&session.db).unwrap().len(), before);
+}
+
+#[test]
+fn plt_019_pipeline_skips_an_index_reservation_without_auditing() {
+    let env = Env::new();
+    let engine = env.engine();
+    let source = env.root().join("synthetic.txt");
+    std::fs::write(&source, "测试样本·虚拟数据").unwrap();
+    command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let (runtime, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    let before = list_events(&session.db).unwrap().len();
+    let reservation = project::try_reserve_pipeline_index(&runtime.project_env(), &session.id)
+        .unwrap()
+        .unwrap();
+    let busy = command(&engine, "pipeline.run", json!({"segment":["index"]}));
+    assert_eq!(busy["segments"][3]["state"], "waiting_lock");
+    assert_eq!(busy["segments"][3]["remaining"], 1);
+    assert_eq!(list_events(&session.db).unwrap().len(), before);
+
+    drop(reservation);
+    let resumed = command(&engine, "pipeline.run", json!({"segment":["index"]}));
+    assert_eq!(resumed["segments"][3]["processed"], 1);
+}
+
+#[test]
+fn sch_001_pipeline_lists_and_requeues_only_selected_index_failures() {
+    let env = Env::new();
+    let engine = env.engine();
+    let source = env.root().join("synthetic.txt");
+    std::fs::write(&source, "测试样本·虚拟数据").unwrap();
+    let imported = command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let document = imported["items"][0]["document_id"].as_str().unwrap();
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    session
+        .db
+        .write(OpSpec::new(AuditAction::SearchIndex, session.via), |tx| {
+            sch::fail_pipeline_fixture(tx, document)
+        })
+        .unwrap();
+    let result = command(
+        &engine,
+        "pipeline.failures",
+        json!({"segment":"index", "limit":1}),
+    );
+    assert_eq!(result["items"][0]["reason"], "source_unavailable");
+    assert_eq!(result["items"][0]["file_name"], "synthetic.txt");
+    let retry = command(
+        &engine,
+        "pipeline.retry",
+        json!({"segment":"index","doc":[document]}),
+    );
+    assert_eq!(retry["requeued"], 1);
+    let after = command(&engine, "search.index-status", json!({}));
+    assert_eq!(after["pending"], 1);
+    assert_eq!(after["failed"], 0);
+    assert_eq!(
+        command(
+            &engine,
+            "pipeline.retry",
+            json!({"segment":"index","all":true})
+        )["requeued"],
+        0
+    );
+}
+
+#[test]
+fn plt_019_backfill_waits_for_explicit_user_action() {
+    let env = Env::new();
+    let engine = env.engine();
+    command(&engine, "init", json!({}));
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    session
+        .db
+        .write(OpSpec::new(AuditAction::GraphProject, session.via), |tx| {
+            graph::backfill_pipeline_fixture(tx)
+        })
+        .unwrap();
+    let before = list_events(&session.db).unwrap().len();
+    let output = command(&engine, "pipeline.run", json!({"segment":["graph"]}));
+    assert_eq!(output["segments"][2]["state"], "waiting");
+    assert_eq!(
+        output["segments"][2]["waiting"][0]["condition"],
+        "backfill_required"
+    );
+    assert_eq!(list_events(&session.db).unwrap().len(), before);
+}
+
+#[test]
+fn sch_001_pipeline_keeps_the_index_batch_committed_when_interrupted() {
+    let env = Env::new();
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let signal = flag.clone();
+    let engine = env
+        .engine()
+        .with_interrupt(flag)
+        .with_progress(move |event| {
+            if matches!(event.phase, ProgressPhase::Indexing { .. }) && event.completed != 0 {
+                signal.store(true, Ordering::Relaxed);
+            }
+        });
+    let source = env.root().join("synthetic.txt");
+    std::fs::write(&source, "测试样本·虚拟数据").unwrap();
+    command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let result = command(&engine, "pipeline.run", json!({"segment":["index"]}));
+    assert_eq!(result["interrupted"], true);
+    assert_eq!(result["segments"][3]["processed"], 1);
+    let status = command(&engine, "search.index-status", json!({}));
+    assert_eq!(status["pending"], 0);
+    assert_eq!(status["failed"], 0);
+}
+
+#[test]
+fn sch_001_pipeline_finishes_an_index_scan_with_no_unregistered_targets() {
+    let env = Env::new();
+    let engine = env.engine();
+    command(&engine, "init", json!({}));
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::SearchIndex, session.via),
+            sch::begin_empty_index_scan,
+        )
+        .unwrap();
+    let before = command(&engine, "pipeline.status", json!({}));
+    assert_eq!(before["segments"][3]["pending"], 0);
+    assert_eq!(before["caught_up"], false);
+    let run = command(&engine, "pipeline.run", json!({"segment":["index"]}));
+    assert_eq!(run["caught_up"], true);
+    assert_eq!(
+        command(&engine, "search.index-status", json!({}))["state"],
+        "ready"
+    );
+}

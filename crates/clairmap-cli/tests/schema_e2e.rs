@@ -12,7 +12,7 @@ mod common;
 
 use std::fs;
 
-use clairmap_core::commands::{self, ArgKind, CommandSpec, Scope};
+use clairmap_core::commands::{self, ArgKind, CommandSpec, Effect, Scope};
 use common::{Sandbox, assert_matches_schema, write_file};
 use serde_json::{Value, json};
 
@@ -116,6 +116,13 @@ fn slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema(
         let sandbox = Sandbox::new("schema-all");
         let params = match spec.sample {
             Some(sample) => {
+                // 只读且不自动初始化的项目命令仍需要已有项目才能输出成功信封。
+                if spec.scope == Scope::Project
+                    && spec.effect == Effect::ReadOnly
+                    && !spec.needs_state
+                {
+                    sandbox.init();
+                }
                 let scratch = sandbox.root().join("scratch");
                 fs::create_dir_all(&scratch).expect("建示例目录");
                 let engine = sandbox.engine();

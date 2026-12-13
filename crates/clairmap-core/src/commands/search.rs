@@ -289,15 +289,24 @@ pub(super) struct ReadTarget {
     pub(super) registry: ReadOnlyDb,
     pub(super) project: String,
     config: Vec<(String, String)>,
+    pub(super) state: Option<ProjectState>,
 }
 
 pub(super) fn read_target(
     engine: &Engine,
     explicit: Option<&str>,
 ) -> Result<ReadTarget, CommandError> {
+    read_target_with_init(engine, explicit, true)
+}
+
+pub(super) fn read_target_with_init(
+    engine: &Engine,
+    explicit: Option<&str>,
+    init: bool,
+) -> Result<ReadTarget, CommandError> {
     let locations = engine.locations()?;
     // 全新环境仍遵循 PLT-005；已经存在的库走真只读路径。
-    if !crate::runtime::data_present(&locations.data_dir.path) {
+    if init && !crate::runtime::data_present(&locations.data_dir.path) {
         engine.runtime()?;
     }
     let (master, registry) =
@@ -312,6 +321,7 @@ pub(super) fn read_target(
         registry,
         project: selected.id,
         config: selected.values,
+        state: Some(selected.state),
     })
 }
 
@@ -333,6 +343,7 @@ pub(super) fn fixed_read_target(
         registry,
         project: id.to_owned(),
         config: Vec::new(),
+        state: None,
     })
 }
 

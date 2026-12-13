@@ -18,7 +18,9 @@ pub(crate) use maintenance::with_test_run_budget;
 pub(crate) use tests::{stage_model_blocks, stage_paragraphs};
 mod write;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
-pub(crate) use maintenance::invalidate_document;
+pub(crate) use maintenance::{
+    invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, retry_pipeline_document,
+};
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::{
     invalidate_historical_document, invalidate_removed_document, invalidate_source_change,
@@ -31,7 +33,9 @@ pub(crate) use read::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::sample_graph_command;
-pub(crate) use write::{apply_entity_decision, entity_selection, maintain_session};
+pub(crate) use write::{
+    GraphMaintenance, apply_entity_decision, entity_selection, maintain_batch, maintain_session,
+};
 
 #[allow(unused_imports, reason = "D154 读接口，由升级测试及 10b 消费")]
 pub(crate) use read::{IdentityPredicate, projection_status, with_snapshot};
@@ -44,9 +48,26 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         TableSpec::table("grf_doc_projection", TableClass::L),
         TableSpec::table("grf_projection_state", TableClass::L).initialize_at(1, store::initialize),
     ],
-    steps: &[Migration {
-        version: 1,
-        name: "projection",
-        sql: include_str!("graph/migrations/0001_grf.sql"),
-    }],
+    steps: &[
+        Migration {
+            version: 1,
+            name: "projection",
+            sql: include_str!("graph/migrations/0001_grf.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "attempt",
+            sql: include_str!("graph/migrations/0002_attempt.sql"),
+        },
+    ],
 };
+
+#[cfg(test)]
+pub(crate) fn backfill_pipeline_fixture(
+    tx: &mut crate::infra::db::Tx<'_>,
+) -> Result<usize, crate::infra::db::SqlError> {
+    tx.execute(
+        "UPDATE grf_projection_state SET phase='backfill_required', scan_complete=0 WHERE key='project'",
+        &[],
+    )
+}

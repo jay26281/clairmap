@@ -383,6 +383,48 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PROJECT_SEED_SLICE_8,
         check: check_job_queue,
     },
+    FreezePoint {
+        name: "pipeline_failure",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
+            ("qa", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_pipeline_failure,
+    },
+    FreezePoint {
+        name: "pipeline_current",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 2),
+            ("qa", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_pipeline_failure,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -639,6 +681,44 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("qa", 1),
         ],
         0x58ca_471b_9764_3b5b,
+    ),
+    (
+        "pipeline_failure",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 1),
+            ("ers", 1),
+            ("grf", 1),
+            ("qa", 1),
+        ],
+        0xd423_eb4f_d828_3f80,
+    ),
+    (
+        "pipeline_current",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 2),
+            ("qa", 1),
+        ],
+        0xd423_eb4f_d828_3f80,
     ),
 ];
 
@@ -1905,6 +1985,26 @@ fn run_point_with(name: &str, extra: Option<fn(&Upgraded)>) {
             point.seed_project,
             &project_id,
         );
+        if point.name == "slice_10b_lifecycle" {
+            let engine = env.engine();
+            let status = engine
+                .run_command(
+                    "pipeline.status",
+                    serde_json::json!({"project": project_id}),
+                )
+                .expect("流水线状态只读兼容待办计数迁移之前的项目");
+            assert!(status.error.is_none());
+            assert_eq!(status.data["segments"][0]["segment"], "parse");
+        }
+        if point.name == "pipeline_failure" {
+            project_db
+                .read(|view| {
+                    let status = crate::modules::search::status(view)?;
+                    assert_eq!(status.failed_by_reason[0].reason, "internal");
+                    Ok(())
+                })
+                .expect("索引状态可只读查询旧失败目标");
+        }
         if point.name == "m2b_relaxed" {
             // ing@3 尚无物化表；真正只读的搜索路径仍应接受原有事实。
             use crate::modules::ingest;
@@ -2480,6 +2580,40 @@ fn nfr_006_upgrade_from_before_qa() {
 #[test]
 fn nfr_006_upgrade_from_qa_1a_preserves_history_and_dispatch_state() {
     run_point("qa_1a");
+}
+
+const PIPELINE_FAILURE_SEED: &[&str] = &[
+    "INSERT INTO sch_doc_state (epoch, document_id, channel, revision, task_id, status)
+     VALUES ('initial', 'doc_11111111111111111111111111111111', 'metadata', 'legacy', 'legacy', 'failed')",
+    "INSERT INTO sch_doc_state (epoch, document_id, channel, revision, task_id, status)
+     VALUES ('initial', 'doc_11111111111111111111111111111111', 'ir', 'legacy', 'legacy', 'pending')",
+    "INSERT INTO grf_doc_projection (document_id, state, reason)
+     VALUES ('doc_11111111111111111111111111111111', 'pending', 'failed')",
+];
+
+fn check_pipeline_failure(upgraded: &Upgraded) {
+    upgraded.session.db.read(|view| {
+        let status = crate::modules::search::status(view)?;
+        assert_eq!(status.pending, 1);
+        assert_eq!(status.failed, 1);
+        assert_eq!(status.failed_by_reason[0].reason, "internal");
+        assert_eq!(status.failed_by_reason[0].count, 1);
+        assert_eq!(view.query_i64(
+            "SELECT count(*) FROM grf_doc_projection WHERE attempts=0 AND attempt_hlc=0 AND reason='failed'",
+            &[],
+        )?, 1);
+        Ok(())
+    }).expect("升级保留旧索引目标及图谱失败");
+}
+
+#[test]
+fn nfr_006_upgrade_from_pipeline_failure_preserves_old_targets() {
+    run_point("pipeline_failure");
+}
+
+#[test]
+fn nfr_006_upgrade_from_pipeline_current_keeps_project_data() {
+    run_point("pipeline_current");
 }
 
 fn check_job_queue(upgraded: &Upgraded) {

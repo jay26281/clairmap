@@ -1027,6 +1027,7 @@ pub(super) fn request<'a>(bench: &'a Bench, fault: Option<Arc<ParseFault>>) -> P
     ParseRequest {
         trigger: Trigger::Manual,
         limit: None,
+        batch_time: None,
         run: bench.run_context(),
         min_level_source: MinLevelSource::Default,
         state_probe: None,

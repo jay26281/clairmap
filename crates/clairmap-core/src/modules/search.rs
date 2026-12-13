@@ -1,6 +1,7 @@
 //! 项目内加密字面检索（SCH-001，ADR-0044）。派生索引不替代资料、出处或解析事实。
 
-use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
+use crate::infra::db::{Migration, ModuleMigrations, Query, SqlError, TableClass, TableSpec, Tx};
+use crate::infra::jobs::FailureRow;
 
 mod literal;
 #[cfg(test)]
@@ -15,11 +16,18 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         TableSpec::table("sch_retired", TableClass::X),
         TableSpec::virtual_table("sch_fts", TableClass::X),
     ],
-    steps: &[Migration {
-        version: 1,
-        name: "literal",
-        sql: include_str!("search/migrations/0001_literal.sql"),
-    }],
+    steps: &[
+        Migration {
+            version: 1,
+            name: "literal",
+            sql: include_str!("search/migrations/0001_literal.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "failure",
+            sql: include_str!("search/migrations/0002_failure.sql"),
+        },
+    ],
 };
 
 #[cfg(test)]
@@ -88,4 +96,35 @@ pub(crate) fn status(
     view: &crate::infra::db::Query<'_>,
 ) -> Result<clairmap_contracts::search::IndexStatus, crate::infra::db::SqlError> {
     store::status(view)
+}
+
+pub(crate) fn pipeline_counts(view: &Query<'_>) -> Result<(u64, u64, u64), SqlError> {
+    store::pipeline_counts(view)
+}
+
+pub(crate) fn pipeline_due(
+    view: &Query<'_>,
+) -> Result<Option<clairmap_contracts::search::IndexState>, SqlError> {
+    store::pipeline_due(view)
+}
+
+pub(crate) fn pipeline_failures(view: &Query<'_>) -> Result<Vec<FailureRow>, SqlError> {
+    store::pipeline_failures(view)
+}
+
+pub(crate) fn retry_target(tx: &mut Tx<'_>, target: &FailureRow) -> Result<bool, SqlError> {
+    store::retry_target(tx, target)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn fail_pipeline_fixture(tx: &mut Tx<'_>, document: &str) -> Result<usize, SqlError> {
+    tx.execute(
+        "UPDATE sch_doc_state SET status='failed', failure_reason='source_unavailable' WHERE document_id=?1",
+        &[document.into()],
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn begin_empty_index_scan(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    store::start_epoch(tx)
 }

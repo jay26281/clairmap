@@ -151,3 +151,22 @@ pub(crate) fn retained_note_provenance(
         |row| row.get_text(0),
     )
 }
+
+/// 流水线只显示首个活出处的文件名。
+pub(crate) fn pipeline_file_name(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Option<String>, SqlError> {
+    Ok(super::store::first_provenance(view, document, None)?.and_then(|row| row.file_name))
+}
+
+pub(crate) fn search_document_count_after(view: &Query<'_>, after: &str) -> Result<u64, SqlError> {
+    let current = super::lifecycle::current_clause(view)?;
+    let count = view.query_i64(
+        &format!(
+            "SELECT count(*) FROM ing_document d WHERE d.document_id>?1 AND d.deleted=0 {current}"
+        ),
+        &[after.into()],
+    )?;
+    u64::try_from(count).map_err(|_| SqlError::row_shape(0))
+}

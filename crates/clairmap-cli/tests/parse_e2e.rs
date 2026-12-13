@@ -932,3 +932,72 @@ fn prs_006_encrypted_docx_waits_for_a_password_and_parses_after_password_add() {
     assert_eq!(successes(right_secret), 1, "{book}");
     assert_eq!(successes("not-the-password"), 0, "{book}");
 }
+
+#[test]
+fn slow_ci_plt_019_one_import_catches_up_all_four_segments() {
+    let Some(worker) = prod_worker() else { return };
+    let sandbox = Sandbox::with_worker("pipeline-import", &worker);
+    sandbox.init();
+    for i in 0..2000 {
+        write_file(
+            &sandbox.src(),
+            &format!("sample-{i:04}.txt"),
+            format!("测试样本·虚拟数据 {i}\n巡检记录。地址 192.0.2.123，无异常。\n").as_bytes(),
+        );
+    }
+    let result = sandbox
+        .run_within(
+            &["import", &path_arg(&sandbox.src()), "--recursive", "--json"],
+            Duration::from_secs(1200),
+        )
+        .success()
+        .data();
+    assert_eq!(result["parse"]["done"], 2000);
+    assert_eq!(result["pipeline"]["caught_up"], true);
+    let status = sandbox
+        .run_within(&["pipeline", "status", "--json"], LIMIT)
+        .success()
+        .data();
+    for row in status["segments"].as_array().unwrap().iter().take(4) {
+        assert_eq!(row["pending"], 0, "{row}");
+        assert_eq!(row["running"], 0, "{row}");
+        assert_eq!(row["failed"], 0, "{row}");
+        assert!(row["done"].as_u64().unwrap() >= 2000, "{row}");
+    }
+    assert_eq!(status["caught_up"], true);
+}
+
+#[test]
+fn plt_019_import_until_parse_leaves_downstream_pending() {
+    let Some(worker) = prod_worker() else { return };
+    let sandbox = Sandbox::with_worker("pipeline-parse-only", &worker);
+    sandbox.init();
+    let doc = write_file(
+        &sandbox.src(),
+        "sample.txt",
+        "测试样本·虚拟数据。地址 192.0.2.18。".as_bytes(),
+    );
+    let result = sandbox
+        .run_within(
+            &["import", &path_arg(&doc), "--until", "parse", "--json"],
+            LIMIT,
+        )
+        .success()
+        .data();
+    assert_eq!(result["parse"]["done"], 1);
+    assert!(result["parse"]["extract"].is_null());
+    assert_eq!(result["pipeline"]["caught_up"], false);
+    let status = sandbox
+        .run_within(&["pipeline", "status", "--json"], LIMIT)
+        .success()
+        .data();
+    let segments = status["segments"].as_array().unwrap();
+    assert_eq!(segments[0]["pending"], 0);
+    assert!(segments[1]["pending"].as_u64().unwrap() > 0);
+    assert!(segments[3]["pending"].as_u64().unwrap() > 0);
+    let resumed = sandbox
+        .run_within(&["pipeline", "run", "--json"], LIMIT)
+        .success()
+        .data();
+    assert_eq!(resumed["caught_up"], true);
+}

@@ -957,6 +957,9 @@ pub struct ImportReport {
     /// 仍有，对应的标志为真、计数为 0。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parse: Option<ParseSummary>,
+    /// 本次命令接续流水线的各段摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<crate::pipeline::PipelineRun>,
 }
 
 /// 批次列表里的一行：批次与它的计数。
@@ -1623,6 +1626,7 @@ mod tests {
             repaired_objects: 0,
             limits_hit: Vec::new(),
             parse: None,
+            pipeline: None,
         };
         let value = serde_json::to_value(&report).expect("序列化");
         let object = value.as_object().expect("对象");

@@ -57,6 +57,9 @@ pub struct PasswordAddResult {
     /// 或解析因其他错误没有完成时没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parse: Option<ParseSummary>,
+    /// 本次命令接续流水线的各段摘要。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<crate::pipeline::PipelineRun>,
 }
 
 /// `password list` 的参数。
@@ -185,6 +188,7 @@ mod tests {
             added: true,
             requeued: 4,
             parse: None,
+            pipeline: None,
         };
         let value = serde_json::to_value(&result).expect("序列化");
         assert!(value.get("parse").is_none());
