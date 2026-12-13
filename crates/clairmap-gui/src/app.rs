@@ -27,7 +27,7 @@ use tauri::{
     WindowEvent,
 };
 
-use crate::bridge::{self, Dialogs, Interrupts, Outcome, ProgressThrottle, StreamPump};
+use crate::bridge::{self, Background, Dialogs, Interrupts, Outcome, ProgressThrottle, StreamPump};
 use crate::display::{self, DisplayRules};
 use crate::security;
 
@@ -144,17 +144,32 @@ impl ParsePrompts for GuiPrompts {
 }
 
 /// 一次调用用的引擎：入口 `gui`，接上进度事件与解析的交互钩子。目录位置按环境变量与默认位置解析，与 CLI 相同。
-fn engine_for(app: &AppHandle, window: &WebviewWindow, token: Option<String>) -> Engine {
+///
+/// `interrupt` 是调用方预先建好的中断标志（后台推进用来让行）：给了就用它，并在有进度标记时登记到同一个标记下，
+/// 让取消与让行共用一面标志（核心只接一面）。
+fn engine_for(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    token: Option<String>,
+    interrupt: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Engine {
     let engine = Engine::new()
         .with_via(Via::Gui)
         .with_parse_prompts(Arc::new(GuiPrompts {
             window: window.clone(),
         }));
     let Some(token) = token.filter(|token| bridge::valid_token(token)) else {
-        return engine;
+        return match interrupt {
+            Some(flag) => engine.with_interrupt(flag),
+            None => engine,
+        };
     };
     // 带进度标记的调用都可以取消：登记中断标志，命令结束时在 [`finish_call`] 里注销。
-    let engine = match app.state::<Interrupts>().register(&token) {
+    let registered = match interrupt {
+        Some(flag) => app.state::<Interrupts>().adopt(&token, flag),
+        None => app.state::<Interrupts>().register(&token),
+    };
+    let engine = match registered {
         Some(flag) => engine.with_interrupt(flag),
         None => engine,
     };
@@ -208,7 +223,15 @@ async fn run_command(
     };
     // 命令可能运行很久（导入、解析），放到阻塞线程上，界面保持响应。
     let task = tauri::async_runtime::spawn_blocking(move || {
-        let engine = engine_for(&app, &window, token.clone());
+        let background = app.state::<Background>();
+        // 前台优先（ADR-0052 D174 第 4 点）：写命令之前让后台推进在批边界收尾，至多等 5 秒。
+        let _front =
+            bridge::needs_foreground(&name).then(|| background.foreground(bridge::FOREGROUND_WAIT));
+        // 后台推进：登记它的中断标志，前台写命令与关闭窗口时置起（核心在批边界收尾）。
+        let yield_flag = (name == bridge::BACKGROUND_COMMAND)
+            .then(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let _bg = yield_flag.clone().map(|flag| background.begin(flag));
+        let engine = engine_for(&app, &window, token.clone(), yield_flag);
         let dialogs = NativeDialogs { window };
         let outcome = match channel {
             None => bridge::execute(&engine, &name, params, &dialogs),
@@ -245,7 +268,10 @@ async fn run_command_with_password(
 ) -> Outcome {
     let password = Zeroizing::new(password);
     let task = tauri::async_runtime::spawn_blocking(move || {
-        let engine = engine_for(&app, &window, token.clone());
+        let background = app.state::<Background>();
+        let _front =
+            bridge::needs_foreground(&name).then(|| background.foreground(bridge::FOREGROUND_WAIT));
+        let engine = engine_for(&app, &window, token.clone(), None);
         let outcome = bridge::execute_with_password(
             &engine,
             &name,
@@ -350,6 +376,7 @@ pub(crate) fn run() -> ExitCode {
     clairmap_core::harden_process();
     let result = tauri::Builder::default()
         .manage(Interrupts::default())
+        .manage(Background::default())
         .invoke_handler(tauri::generate_handler![
             run_command,
             run_command_with_password,
@@ -366,6 +393,11 @@ pub(crate) fn run() -> ExitCode {
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
                 window.app_handle().state::<Interrupts>().cancel_all();
+                // 后台推进在批边界收尾，等至多 2 秒；还没退出就随进程结束，下次打开从待办接着做。
+                window
+                    .app_handle()
+                    .state::<Background>()
+                    .stop_all(bridge::CLOSE_WAIT);
             }
         })
         .run(tauri::generate_context!());

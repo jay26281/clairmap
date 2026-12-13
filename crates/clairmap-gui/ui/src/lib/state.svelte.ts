@@ -403,6 +403,24 @@ function noticeAction(action: NoticeAction): Notice["action"] {
 }
 
 /** 调用一条命令；核心的一次性提示进提示栏。通道本身出错时给固定文案，不带任何细节。 */
+// 本窗口的写命令完成后唤醒后台推进（ADR-0052 D174 第 4 点）：只按命令清单里的副作用判断，不看结果。
+const writeListeners = new Set<() => void>();
+
+/** 登记“写命令完成”的监听；返回注销函数。 */
+export function onWriteDone(listener: () => void): () => void {
+  writeListeners.add(listener);
+  return () => writeListeners.delete(listener);
+}
+
+function afterCommand(name: string): void {
+  const effect = manifest.get(name)?.effect;
+  if (effect !== undefined && effect !== "read_only" && name !== "pipeline.run") {
+    for (const listener of writeListeners) {
+      listener();
+    }
+  }
+}
+
 export async function call<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
   let outcome: Outcome<T>;
   try {
@@ -411,6 +429,7 @@ export async function call<T>(name: CommandName, params: object, token?: string)
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome);
+  afterCommand(name);
   return outcome;
 }
 
@@ -435,6 +454,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome);
+  afterCommand(name);
   return outcome;
 }
 

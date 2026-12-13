@@ -1,0 +1,145 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  coreSource,
+  etaParts,
+  graphBehind,
+  hasWork,
+  indexPercent,
+  mockSource,
+  nextBackoff,
+  overall,
+  shownState,
+  waitAction,
+  type PipelineStatus,
+  type SegmentStatus,
+} from "./pipeline";
+
+function seg(partial: Partial<SegmentStatus> & Pick<SegmentStatus, "segment">): SegmentStatus {
+  return { unit: "document", state: "running", total: 0, done: 0, running: 0, pending: 0, failed: 0, ...partial };
+}
+
+const status: PipelineStatus = {
+  caught_up: false,
+  segments: [
+    seg({ segment: "parse", total: 3600, done: 3600, failed: 4, state: "idle" }),
+    seg({ segment: "extract", total: 3600, done: 3000, running: 10, pending: 590 }),
+    seg({ segment: "graph", total: 3600, done: 2400, running: 0, pending: 1200 }),
+    seg({ segment: "index", unit: "index_target", total: 9000, done: 6000, running: 20, pending: 2980, failed: 2 }),
+    seg({ segment: "llm", unit: "llm_job", state: "disabled", total: 50, done: 10, pending: 40 }),
+  ],
+};
+
+describe("后台流水线的换算", () => {
+  it("总进度不算不适用的段，失败相加，是否还有待办看 caught_up", () => {
+    expect(overall(status)).toEqual({ done: 15000, total: 19800, failed: 6, active: true });
+    expect(overall({ ...status, caught_up: true }).active).toBe(false);
+  });
+
+  it("索引进度 = 已发布 /（已发布 + 待办 + 进行中），向下取整，追平或不适用时不提示", () => {
+    expect(indexPercent(status)).toBe(66);
+    // 只差一点时也不显示 100%
+    const almost = { caught_up: false, segments: [seg({ segment: "index", total: 1000, done: 999, pending: 1 })] };
+    expect(indexPercent(almost)).toBe(99);
+    const done = { caught_up: true, segments: [seg({ segment: "index", total: 1000, done: 998, failed: 2, state: "idle" })] };
+    expect(indexPercent(done)).toBeNull();
+    expect(indexPercent({ caught_up: false, segments: [seg({ segment: "index", state: "disabled", pending: 3 })] })).toBeNull();
+    expect(indexPercent(null)).toBeNull();
+  });
+
+  it("图谱未追平时给出还剩多少份资料，追平时为 null", () => {
+    expect(graphBehind(status)).toEqual({ left: 1200, done: 2400, total: 3600 });
+    expect(graphBehind({ caught_up: true, segments: [seg({ segment: "graph", total: 10, done: 10, state: "idle" })] })).toBeNull();
+  });
+
+  it("本窗口暂停的段显示为已暂停；等锁与不适用照实显示", () => {
+    expect(shownState(seg({ segment: "parse" }), true)).toBe("paused");
+    expect(shownState(seg({ segment: "parse", state: "idle" }), true)).toBe("paused");
+    expect(shownState(seg({ segment: "parse", state: "waiting_lock" }), true)).toBe("waiting_lock");
+    expect(shownState(seg({ segment: "llm", state: "disabled" }), true)).toBe("disabled");
+    expect(shownState(seg({ segment: "parse" }), false)).toBe("running");
+  });
+
+  it("等待条件对应的动作：回填与重抽要用户点“开始”", () => {
+    expect(waitAction("backfill_required")).toBe("backfill");
+    expect(waitAction("rules_changed")).toBe("restale");
+    expect(waitAction("awaiting_password")).toBe("password");
+    expect(waitAction("held")).toBe("held");
+    expect(waitAction("sandbox_unavailable")).toBe("doctor");
+    expect(waitAction("llm_disabled")).toBe("llm_settings");
+    expect(waitAction("llm_untested")).toBe("llm_settings");
+  });
+
+  it("预计剩余：核心没给就不显示，不猜", () => {
+    expect(etaParts(undefined)).toBeNull();
+    expect(etaParts(30)).toEqual({ unit: "lt_minute", value: 0 });
+    expect(etaParts(600)).toEqual({ unit: "minutes", value: 10 });
+    expect(etaParts(5400)).toEqual({ unit: "hours", value: 1.5 });
+  });
+});
+
+describe("后台推进的节奏", () => {
+  it("没暂停的段里还有待办才推进；等锁、不适用、已暂停的段不算", () => {
+    const none = (): boolean => false;
+    expect(hasWork(status, none)).toBe(true);
+    const onlyGraphLeft: PipelineStatus = { caught_up: false, segments: [seg({ segment: "parse", state: "idle" }), seg({ segment: "graph", pending: 3 })] };
+    expect(hasWork(onlyGraphLeft, (segment) => segment === "graph")).toBe(false);
+    expect(hasWork({ caught_up: false, segments: [seg({ segment: "index", state: "waiting_lock", pending: 9 })] }, none)).toBe(false);
+    expect(hasWork({ caught_up: false, segments: [seg({ segment: "llm", state: "disabled", pending: 9 })] }, none)).toBe(false);
+    expect(hasWork(null, none)).toBe(false);
+  });
+
+  it("退避 5 秒起，翻倍，至多 60 秒", () => {
+    const steps = [nextBackoff(0)];
+    for (let index = 0; index < 6; index += 1) {
+      steps.push(nextBackoff(steps[steps.length - 1]!));
+    }
+    expect(steps).toEqual([5000, 10000, 20000, 40000, 60000, 60000, 60000]);
+  });
+});
+
+describe("流水线的数据来源", () => {
+  it("核心来源按契约的参数调用 pipeline.*，并带上项目", async () => {
+    const calls: [string, object, string | undefined][] = [];
+    const call = async <T,>(name: string, params: object, token?: string) => {
+      calls.push([name, params, token]);
+      return { ok: true, notices: [], suggestions: [] } as { ok: boolean; data?: T; notices: string[]; suggestions: string[] };
+    };
+    const source = coreSource(call, (params) => ({ ...params, project: "p1" }));
+    await source.status();
+    await source.run({ budget_secs: 30, segment: ["parse", "index"] }, "tok");
+    await source.failures({ segment: "graph", reason: ["failed"], limit: 50 });
+    await source.retry({ segment: "index", doc: ["doc_1"] });
+    expect(calls).toEqual([
+      ["pipeline.status", { project: "p1" }, undefined],
+      ["pipeline.run", { budget_secs: 30, segment: ["parse", "index"], project: "p1" }, "tok"],
+      ["pipeline.failures", { segment: "graph", reason: ["failed"], limit: 50, project: "p1" }, undefined],
+      ["pipeline.retry", { segment: "index", doc: ["doc_1"], project: "p1" }, undefined],
+    ]);
+  });
+
+  it("模拟来源逐步推进到追平，暂停的段不动，失败项可以重试", async () => {
+    const source = mockSource(0);
+    const first = (await source.status()).data!;
+    expect(first.caught_up).toBe(false);
+    // 只推进索引：解析不动
+    const parseBefore = first.segments.find((entry) => entry.segment === "parse")!.done;
+    await source.run({ segment: ["index"] });
+    const afterIndexOnly = (await source.status()).data!;
+    expect(afterIndexOnly.segments.find((entry) => entry.segment === "parse")!.done).toBe(parseBefore);
+    expect(afterIndexOnly.segments.find((entry) => entry.segment === "index")!.done).toBeGreaterThan(
+      first.segments.find((entry) => entry.segment === "index")!.done,
+    );
+    // 失败项：名字里有不可信的文字（界面只经 SafeText 显示）；重试一项后少一项
+    const failures = (await source.failures({ segment: "parse" })).data!;
+    expect(failures.items.some((item) => item.file_name?.includes("<script>"))).toBe(true);
+    const retried = (await source.retry({ segment: "parse", doc: [failures.items[0]!.document_id] })).data!;
+    expect(retried.requeued).toBe(1);
+    expect((await source.failures({ segment: "parse" })).data!.items.length).toBe(failures.items.length - 1);
+    // 一直推进，最后追平
+    for (let round = 0; round < 40 && !(await source.status()).data!.caught_up; round += 1) {
+      await source.run({});
+    }
+    expect((await source.status()).data!.caught_up).toBe(true);
+  });
+});
