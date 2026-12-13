@@ -1,6 +1,6 @@
 # 命令与 API 规范 v1（初稿）
 
-> 对应需求：PLT-001、PLT-005、PLT-006、PLT-007、PLT-009、PLT-011、PLT-018、ARC-007、ARC-013、LOG-001、LOG-002、LOG-007、LOG-008、MCP-002、MCP-007、LLM-001、PRJ-001–PRJ-006、SEC-011、SEC-012、SEC-014、ING-001–008、ING-010–012、NTE-001、NTE-002。
+> 对应需求：PLT-001、PLT-005、PLT-006、PLT-007、PLT-009、PLT-011、PLT-018、ARC-007、ARC-013、LOG-001、LOG-002、LOG-007、LOG-008、MCP-002、MCP-007、LLM-001、PRJ-001–PRJ-006、SEC-011、SEC-012、SEC-014、ING-001–008、ING-010–012、ING-017、NTE-001、NTE-002、PLT-019、SCH-004。
 > Schema：`cli.envelope`、`cli.version-info`、`cli.doctor-report`、`cli.key-path-info`、`cli.key-export-*`、`cli.key-import-*`（主密钥导出与导入）、`cli.init-report`、`cli.client-info`、`cli.help-text`、`cli.project-*`（项目命令）、`cli.destroyed-project`、`cli.config-*`（配置命令）、`cli.import-*`、`cli.batch-*`、`cli.doc-*`、`cli.note-add-*`（导入、批次、文档、笔记命令）、`cli.log-query-*`、`cli.log-verify-*`（日志命令）、`cli.extract-*`、`cli.mention-*`、`cli.rule-*`（规则与抽取命令，第 14 节），以及各命令的参数类型 `cli.*-params`。
 
 ## 1. 命令模型（ARC-007）
@@ -88,7 +88,7 @@
 
 退出码一经发布不再改变含义，新增错误码只能追加。
 
-`extract run`、`search index-run` 和 `llm test` 被 Ctrl-C 中断并优雅收尾时以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。优雅收尾时命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
+`extract run`、`search index-run`、`pipeline run`（第 18.5 节）和 `llm test` 被 Ctrl-C 中断并优雅收尾时以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。优雅收尾时命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
 
 问答提议沿用 130/143 约定，终态在第 17 节的 `status` 字段里。
 
@@ -128,6 +128,8 @@ M1 切片 2 的 `import` 在命令内**同步**完成：进度事件经 `Engine:
 解析的消费与 `import` 一样在命令内同步完成（切片 4）。结果数据带 `sandbox_level`、`degraded`、`missing`、`net_basis`、`exposed_volumes`；被位置规则拒绝时带 `parse_unavailable` 与 `unprotected_locations`。自动消费被沙箱拒绝时，原命令照常成功，只给提示（sandbox.md 第 14.3、14.6 节）。
 
 抽取（切片 8）同样在命令内同步完成：驱动解析的命令（`import`、`note add`、`parse run`、`doc reparse`、`password add`）在解析阶段之后接着在同一次调用里消费抽取队列，结果里多一段 `extract`；`extract run` 手动消费（第 14 节）。抽取是核心里的 CPU 计算，不起 worker。
+
+**修订（D174，ADR-0052）**：导入之后的各段（解析、抽取、图谱投影、检索索引、模型分析）合称流水线，由 `pipeline` 命令组统一推进与查询（第 18 节）。`import`、`parse run`、`doc reparse`、`password add` 缺省把解析、抽取、图谱、索引四段跑到追平，`--until` 选到哪一段为止；界面在项目打开期间由 Rust 一侧的后台线程持续调用 `pipeline.run`，前台命令只登记。上面几段说的“同一次调用里接着消费”在 CLI 上仍然成立，只是范围扩大到四段；`note add` 等小写命令保留原有的接续方式。
 
 ## 6. 本地 API 与 MCP
 
@@ -611,18 +613,21 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 
 | 命令 | 作用域 | 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
 |---|---|---|---|---|---|
-| `import` | 项目 | 写入 | 位置 `paths…`（必填，可多个）；`--project`、`--source`、`--source-for`（可重复）、`--recursive`、`--depth`、`--include`（可重复）、`--exclude`（可重复）、`--max-size`、`--max-files`、`--skip-hidden`、`--cross-mounts`、`--on-duplicate`、`--fresh`、`--max-items`、`--no-parse`、`--no-streams` | `cli.import-report` | `import`（begin、done 两条；接着的自动解析记 `parse`） |
+| `import` | 项目 | 写入 | 位置 `paths…`（必填，可多个）；`--project`、`--source`、`--source-for`（可重复）、`--recursive`、`--depth`、`--include`（可重复）、`--exclude`（可重复）、`--max-size`、`--max-files`、`--skip-hidden`、`--cross-mounts`、`--on-duplicate`、`--fresh`、`--max-items`、`--no-parse`、`--no-streams`；`--until`、`--category`、`--tag`（可重复）（ADR-0052） | `cli.import-report` | `import`（begin、done 两条；接着的自动解析记 `parse`） |
 | `batch list` | 项目 | 只读 | `--project`、`--kind`（`import` / `note` / `expand` / `all`）、`--limit` | `cli.batch-list` | — |
 | `batch show` | 项目 | 只读 | 位置 `batch`（必填）；`--project`、`--status`、`--limit`、`--offset` | `cli.import-report` | — |
-| `doc list` | 项目 | 只读 | `--project`、`--batch`、`--parent`、`--limit`、`--offset`；`--kind`、`--status`（可重复）、`--type`（可重复）、`--source`、`--name`、`--sort`、`--desc`（ADR-0043 D136）；`--mask` | `cli.doc-list` | — |
+| `doc list` | 项目 | 只读 | `--project`、`--batch`、`--parent`、`--limit`、`--offset`；`--kind`、`--status`（可重复）、`--type`（可重复）、`--source`、`--name`、`--sort`、`--desc`（ADR-0043 D136）；`--format-group`（可重复）、`--dir`、`--dir-direct`、`--has-entity`（可重复）、`--tag`（可重复）、`--category`（可重复）、`--sensitivity`（可重复）（ADR-0052 D177）；`--mask` | `cli.doc-list` | — |
+| `doc facets` | 项目 | 只读 | `--project`、`--facet`（可重复）、`--dir`，以及与 `doc list` 相同的筛选（不含 `--parent`、排序与分页）（ADR-0052 D177） | `cli.doc-facets` | — |
+| `doc classify` | 项目 | 写入 | 位置 `documents…`（与 `--batch` 二选一）、`--batch`、`--category` 或 `--clear-category`、`--sensitivity` 或 `--clear-sensitivity`、`--tag`（可重复）、`--untag`（可重复）、`--project`（ING-017，ADR-0052 D177） | `cli.doc-classify-result` | `doc_classify`（单事务事件） |
+| `class list` | 项目 | 只读 | `--project`（ING-017） | `cli.class-list` | — |
 | `doc show` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--content`、`--limit`、`--offset`、`--mask` | `cli.doc-detail` | — |
 | `doc provenance` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--limit`、`--offset`、`--mask` | `cli.doc-provenance` | — |
-| `doc reparse` | 项目 | 写入 | 位置 `document`（必填）；`--project` | `cli.parse-run` | `parse`（第 12.7 节） |
-| `note add` | 项目 | 写入 | `--text`（`-` 读 stdin）、`--from-clipboard`、`--source`、`--on-duplicate`、`--no-parse`、`--project` | `cli.note-add-result` | `note_add`（单事务事件；接着的自动解析记 `parse`） |
-| `parse run` | 项目 | 写入 | `--project`、`--limit`、`--retry-failed`、`--resume-held`（可带位置 `document`）、位置 `document` | `cli.parse-run` | `parse`（第 12.7 节） |
+| `doc reparse` | 项目 | 写入 | 位置 `document`（必填）；`--project`、`--until` | `cli.parse-run` | `parse`（第 12.7 节） |
+| `note add` | 项目 | 写入 | `--text`（`-` 读 stdin）、`--from-clipboard`、`--source`、`--on-duplicate`、`--no-parse`、`--project`；`--category`、`--tag`（可重复）（ING-017） | `cli.note-add-result` | `note_add`（单事务事件；接着的自动解析记 `parse`） |
+| `parse run` | 项目 | 写入 | `--project`、`--limit`、`--retry-failed`、`--resume-held`（可带位置 `document`）、位置 `document`、`--until` | `cli.parse-run` | `parse`（第 12.7 节） |
 | `parse status` | 项目 | 只读 | `--project`、`--failed`、`--limit`、`--offset` | `cli.parse-status` | — |
 | `parse clear-cache` | 项目 | 写入 | `--project` | `cli.parse-clear-cache-result` | `ocr_cache_clear`（单事务事件，细节只有删掉的项数） |
-| `password add` | 项目 | 写入 | `--stdin`、`--project` | `cli.password-add-result` | `password_add`（单事务事件，细节只有序号与个数；接着的消费记 `parse`） |
+| `password add` | 项目 | 写入 | `--stdin`、`--project`、`--until` | `cli.password-add-result` | `password_add`（单事务事件，细节只有序号与个数；接着的消费记 `parse`） |
 | `password list` | 项目 | 缺省只读；`--reveal` 写入 | `--project`、`--mask` 或 `--reveal` | `cli.password-list` | `reveal`（仅显式披露） |
 | `password remove` | 项目 | 写入 | 位置 `target`（序号或条目 ID，与 `--all` 二选一）、`--all`、`--project` | `cli.password-remove-result` | `password_remove`（单事务事件，细节只有序号与个数） |
 
@@ -631,6 +636,8 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 - 选项的含义、与配置 `import.*` 的合并规则（`--exclude` 取并集、`--skip-hidden` 取“或”、`--max-size` 缺省不设上限）见 ingest.md 第 5 节；每条命令至少有一条以命令名开头的示例，写命令声明审计动作并提供 `sample`，所以既有的注册表一致性测试（`arc_007_`）与“每个写命令都增加审计事件”（`log_001_`）自动覆盖它们。
 - **`--no-ocr`（切片 6，ADR-0037 D77 第 2 点）**：`import` 与 `parse run` 都有：本次接着解析时不识别图片里的文字（与配置 `ocr.enabled` 取“且”），图片照常解析（尺寸、元数据、二维码），图片块记 `ocr = skipped_disabled`、文档带 `ocr_skipped`；与 `--no-parse` 同用时不起作用。
 - **配置**：`import.on_duplicate`、`import.skip_hidden`、`import.exclude`、`import.allow_extensions`、`import.deny_extensions`、`import.max_file_size_mb`、`import.max_files`、`import.io_threads`（第 11.2 节）。
+- **`--until`（ADR-0052 D174）**：`import`、`parse run`、`doc reparse`、`password add` 接着跑流水线跑到哪一段为止（含该段）：`none`（只做命令本身的登记）、`parse`、`extract`、`graph`、`index`（缺省）、`all`（再加模型段，只在开启了自动模型分析且模型可用时，第 18.4 节）。`import` 的 `--no-parse` 保留原义（只导入，加 ADR-0044 D142 对名字、来源、笔记的有界索引），与 `--until` 同用是 `USAGE`；`--limit`（`parse run`）只限解析段。界面调用这几条命令时传 `until = none`，处理交给后台推进。
+- **`--category`、`--tag`（ING-017，ADR-0052 D177）**：`import` 与 `note add` 按批次给人工分类：类别 ID 取自 `class list`，标签是短文字（去首尾空白后 1–64 个字符，不含控制字符与换行，可重复）；整批适用，压缩包展开出来的子文件继承这一批的人工类别与标签；来源记为人工（入口：导入或随手记）。类别 ID 不存在是 `USAGE`，不回显传入的标签文字。
 
 ### 12.2 `import`
 
@@ -653,7 +660,7 @@ clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
 - **成功与部分失败**：没有 `failed` 条目、没有命中限额时 `ok`，退出码 0；有失败或命中 `too_many_files` 时结果集为 `PARTIAL`（退出码 10），信封 `ok = false`，`error = {code: "PARTIAL", message: "N 个条目失败", hint: "clairmap batch show <批次ID> --status failed"}`，**`data` 仍是完整报告**。被跳过的条目不算失败（原因码见 ingest.md 第 6.3 节）；重复也不算失败，不打断导入，提示在批次结束后随报告给出（ING-004）。
 - **所有根都不存在或不可读**：`NOT_FOUND`，不建批次；部分根不可用时记为 `failed` 条目，其余照常导入。根落在本机自己的数据目录或密钥目录里：`DENIED`（全局链记 `denied`，ingest.md 第 5.3 节）。
 - **文本呈现**（`render.rs`）：先一行摘要，如“批次 `<批次ID>`，扫描 N 个文件：新增 a、重复 b、跳过 c、失败 d；新增数据 X”，再按状态分段列条目，每段不超过 `--max-items`，余下提示“另有 n 项，见 `clairmap batch show <批次ID>`”；重复项一行写明“与文档 `<文档ID>` 相同（首次导入时间、原文件名、批次、来源或‘无’）”，自动取得的来源（下载地址）同样标注“（自动）”；续导时先提示“继续上次中断的批次”。所有来自资料的文本都经 `safe_display` 转义（第 12.5 节）。措辞以实现与 Schema 为准，这里只固定要点。 结果带 `parse` 时，报告末尾（空一行）是接着解析的摘要：“解析完成（导入之后）：处理 N 个任务，成功 a，失败 b，暂不支持 c，等待条件 d；沙箱等级 L2；操作 <操作 ID>”（有截断、降级、失败原因、`--limit` 提醒时各加一段）；没有开始的运行写“解析没有开始（导入之后）：沙箱不可用，任务留在队列里（运行 clairmap doctor 查看原因与修复建议）”或“…已有解析运行在进行…”，不写“解析完成”。
-- **进度**：核心每 250 ms 与每组提交后发一个事件（阶段 `Scanning`、`Resuming{done}`、`Importing`、`Finishing`，加 `files_seen`、`completed`、`bytes_done`、`stalled`），**不含路径或名称**。CLI 仅在 stderr 是终端且未加 `--quiet` 时写单行刷新，并在开始时提示“可随时中断，重跑同一条命令即可续导”。`stalled` 是超过 60 秒没读到字节的在读文件数（网络盘或 FUSE 卡住时提示）。Ctrl-C 不特殊处理：进程直接结束就是崩溃路径（审计里一条 `interrupted`，要到下次打开项目库才补记，ingest.md 第 18 节）。
+- **进度**：核心每 250 ms 与每组提交后发一个事件（阶段 `Scanning`、`Resuming{done}`、`Importing`、`Finishing`，加 `files_seen`、`completed`、`bytes_done`、`stalled`），**不含路径或名称**。CLI 仅在 stderr 是终端且未加 `--quiet` 时写单行刷新，并在开始时提示“可随时中断，重跑同一条命令即可续导”。`stalled` 是超过 60 秒没读到字节的在读文件数（网络盘或 FUSE 卡住时提示）。Ctrl-C 不特殊处理：进程直接结束就是崩溃路径（审计里一条 `interrupted`，要到下次打开项目库才补记，ingest.md 第 18 节）。**修订（D174、D175，ADR-0052）**：导入之后接着推进流水线时，进度事件依次给出各段的阶段（`Parsing`、`Extracting`、新增的图谱投影与索引两个阶段、`Analyzing`），CLI 刷新一行分阶段的进度，如“解析 120 / 340 · 抽取 80 / 120 · 图谱 60 / 80 · 索引 200 / 800”；结果数据另有可选的 `pipeline`（各段本次推进的摘要，与 `pipeline run` 的结果同形），原有的 `parse` 摘要（含 `extract`）保留。导入本身的 Ctrl-C 规则不变；推进流水线期间的 Ctrl-C 按第 18.5 节。
 - **备用数据流（切片 5，ADR-0036 D67）**：Windows 上缺省把导入读到的每个文件的命名数据流各收成一个文档（文件管理器里看不到的隐藏内容，PRS-004），`--no-streams` 关掉（只在规范化请求里多一项 `no_streams`，所以与不加时的批次不是同一个请求；非 Windows 上没有流，开关无效果）。无名的主数据流、`Zone.Identifier`（仍是宿主的下载来源，ingest.md 第 9 节）与不是 `$DATA` 类型的系统流不成为条目。每条流是一个 `entry = file` 的条目，状态、原因码与计数与普通文件一致，路径写成 `宿主:流名`（`host.txt:hidden.txt`），文本输出里方式与关系标“备用数据流（隐藏内容）”，`doc list --parent <宿主文档>` 列出它；报告里 `counts.streams` 给个数，文本输出在“重复内容”之后多一行“其中备用数据流（隐藏内容）N 个”。流名按不可信文本处理（不合格的记 `skipped(invalid_name)`、不打开）。规则全文在 ingest.md 第 9.1 节。
 - **续导**：重跑同一条命令（规范化请求相同）即续导上次中断的批次，已完成的条目不重复处理（ING-012）；`--fresh` 总是新建批次；已完成的批次不续导，重跑同一请求是新批次（全部重复，追加出处，不增解析任务）。详见 ingest.md 第 10 节。
 - **下一步建议**：见第 7 节（有失败建议 `batch show <批次ID> --status failed`，有重复建议 `--status duplicate`，`counts.dirs_not_recursive` 大于 0 建议加 `--recursive`，这个批次有出处记录时才建议 `doc list --batch <批次ID>`；接着解析的结果里有失败或等待条件的文档时建议 `parse status --failed`，沙箱不可用时建议 `doctor`，因 `--limit` 停下时建议 `parse run`，第 12.7 节）。
@@ -665,6 +672,32 @@ clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
 - **`batch show <批次>`**：输出同 `import`（`cli.import-report`，没有 `resumed`、`repaired_objects`、`limits_hit`）。`<批次>` 写完整 ID、ID 前缀、**随机后缀（至少 8 个字符）**或 `@last`（本项目最近一次导入）；不区分大小写、去首尾空白；能匹配多个批次时 `CONFLICT` 并列出候选（至多 10 个；错误信息写“共 N 个匹配，列出前 10 个”，N 是真实总数，建议提示写“共 N 个匹配，只列出了前 M 个：用更长的 ID 缩小范围”），找不到 `NOT_FOUND`。`--status imported|duplicate|skipped|failed` 只列这种状态；`--limit`（缺省 100，上限 10000）与 `--offset` 分页，条目按遍历序 `(seq, item_key)` 排列，`page.total` 是满足条件的总数，`omitted = total − 本页条数`。批次 ID 的前缀只有约 65 秒的时间精度，所以另给后缀与 `@last`。
 - **`doc list`**：缺省列本项目的全部文档，`--batch` 只列某个批次出现过的文档（批次的写法同上），`--parent <容器文档>` 只列某个容器的直接子文件（`doc show` 的“所在位置”反向查：压缩包成员、邮件附件、嵌入对象或图片，以及 NTFS 备用数据流；容器的写法同 `doc show`，只给直接子文件，不再往下展开；`page.total` 是直接子文档的个数，同一内容只算一个文档）；按首次导入时间排列，`--limit`、`--offset` 同上；每行是文档摘要（`document_id`、`sha256`、`size`、`created_at`、`provenance_count`、首次出现的批次、文件名、来源与方式，以及可选的 `first_source_auto`、`parse_status`：`pending`（没有结果——没入过队，或最新一代在排队 / 运行中）、`parsed`（最新一代成功）、`failed`、`unsupported`，由最新一代的任务状态与结果行算出）。文本输出每行有“解析 <状态>”，末尾有“；来源 X”（没有首次来源则不列）：首次出处没有用户填的来源而有下载地址（Zone.Identifier 的 `HostUrl`）时，摘要里的 `first_source` 取下载地址并标注“（自动）”，`--json` 里 `first_source_auto = true`，规则与出处里的 `source` 与 `source_auto` 相同；用户填的来源不标注。
 - **`doc list` 的筛选与排序（ADR-0043 D136，界面的资料页要的能力，CLI 同样得到）**：筛选都按文档的**首次出处**判断（与摘要里的文件名、来源、方式是同一条）。`--kind file|note`：随手记是首次出处为 `note add` 的文档，其余（导入的文件、展开出来的子文件、备用数据流）是文件。`--status`（可重复，取并集）：取值同 `parse_status`，另有 `none`（当前没有有效解析任务）；状态归解析模块，命令层先取可见文档的状态、导入模块按它过滤之后再分页，`page.total` 是过滤后的数。`--type`（可重复，取并集）：首次文件名最后一个点之后的扩展名，不分大小写、可带点，`-` 表示没有扩展名（含随手记）；它按文件名判断，不是解析识别出的格式。`--source`、`--name`：子串，不分大小写，按字面匹配（`%`、`_` 不是通配符）；`--source` 匹配的是摘要里的 `first_source`（用户填的，没有时取下载地址），`--name` 匹配首次文件名（随手记没有文件名，不会被它列出）。各条件之间取交集，可与 `--batch` 同用；`--parent` 列的是容器的直接子文件，与这些筛选、排序同时给出时以 `USAGE` 失败。`--sort imported|name|size|type`（缺省 `imported`），`--desc` 倒序；键相同的按首次入库时间与文档 ID 排，方向一致，翻页稳定。带筛选而没有结果时文本输出写“没有符合筛选条件的文档”。
+- **资料导航：`doc list` 的新筛选与 `doc facets`（SCH-004，ADR-0052 D177）**：
+  - `--format-group`（可重复，取并集）按下表的格式大类筛选。依据是当前有效解析代识别出的格式，没有解析结果时按首次文件名的扩展名（规则同 `--type`）；两者不一致时以识别出的格式为准。随手记不归格式大类，筛选值 `note` 单列它们。表随格式支持增减（需求清单附录 B、PRS-014），新格式登记进某一类，没有登记的归“其他”。
+
+    | 大类 | 标识 | 格式 |
+    |---|---|---|
+    | 办公文档 | `document` | doc、docx、docm、wps、rtf、odt、pdf、ofd、ppt、pptx、pptm、dps、odp、html、htm、mht、mhtml、vsdx、drawio、txt、md、rst、adoc |
+    | 表格 | `spreadsheet` | xls、xlsx、xlsm、xlsb、et、ods、csv、tsv |
+    | 配置 | `config` | json、yaml、yml、toml、xml、ini、cfg、conf、properties、.env、plist、reg；运维连接配置（rdp、ovpn、WireGuard、ssh_config、tnsnames.ora、odbc.ini）；远程工具会话导出；开发工具导出（har、Postman 集合、OpenAPI） |
+    | 代码 | `code` | java、py、js、ts、go、c、cpp、h、cs、php、rb、rs、kt、vue、jsx、tsx、sql、sh、ps1、bat、cmd、vbs、ipynb、tf、tfvars |
+    | 日志 | `log` | log、evtx |
+    | 图片 | `image` | png、jpg、jpeg、bmp、gif、tif、tiff、webp |
+    | 压缩包 | `archive` | zip、7z、rar、tar、gz、tgz、bz2、xz；移动应用包 apk、aab、xapk、ipa、hap、wxapkg（PRS-014） |
+    | 邮件 | `email` | eml、msg |
+    | 密钥与证书 | `key_cert` | pem、key、ppk、p8、crt、cer、der、p12、pfx、jks、known_hosts、authorized_keys、kdbx、mobileprovision |
+    | 其他 | `other` | 以上都不是：未识别格式、数据库文件（sqlite、mdb）、没有扩展名且未识别的文件 |
+
+  - `--dir <目录 ID>` 只列在该目录下（含子目录；加 `--dir-direct` 只列直接位于该目录的）有活出处的资料。目录树按**全部活出处**的导入根与相对路径（`rel_path`）构成：第一级是导入根（同一绝对路径的多次导入合并为一个节点，显示根目录的最后一段名字，完整路径在详情里），往下按 `rel_path` 一段一段展开；同一份资料在多个位置出现就在多处列出。容器的成员不展开成目录，仍用 `--parent` 浏览；随手记没有路径，归虚拟节点“没有路径”。目录 ID 是核心给的不透明标识（`doc facets --facet dir` 返回），不接受原始路径字符串，避免非 UTF-8 名称与大小写、分隔符的歧义。
+  - `--has-entity <大类或类型>`（可重复，取并集）：含有该本体大类或类型的活提及的资料（当前抽取代、未被驳回；按本体规范 2.2 的标识）。依据是提及，不依赖图谱投影是否追平。
+  - `--tag <标签>`（可重复，取并集）：文档标签按文字匹配，含规则与 YARA 的标签（`ext_doc_tag`）和 ING-017 的人工标签。`--category`、`--sensitivity`（可重复，取并集）在 ING-017 接通后可用，取值见 `class list`，`uncategorized`、`unjudged` 分别选未分类、未判断；分类能力没有接通时显式使用是 `CONFLICT`（与 `search filter --category` 同一口径，ADR-0048 D160）。
+  - 新筛选与已有筛选取交集，可与 `--batch` 同用，与 `--parent` 同用是 `USAGE`；排序与分页规则不变。新筛选的依据与已有筛选不同：已有的 `--kind`、`--type`、`--source`、`--name` 仍按首次出处，目录按全部活出处。
+  - **`doc facets`**：只读，给出各分面的取值与计数，参数是与 `doc list` 相同的筛选，加 `--facet`（可重复：`format`、`dir`、`source`、`batch`、`entity`、`tag`、`status`、`category`、`sensitivity`，缺省为当前可用的全部）。每个分面的计数按“除本分面以外的全部条件”计算，单位是资料（去重）。`dir` 分面给出 `--dir` 的直接子目录（不给 `--dir` 时是导入根）及其下的资料数；`entity` 分面按大类给出，并带各类型的计数。每个分面至多 200 个取值，多出时 `more` 为真。输出 `cli.doc-facets`：`total`（满足全部条件的资料数）、`facets`（分面、取值、显示名、计数、`more`），以及旧项目的导航摘要尚未补齐时的 `summary_incomplete`（计数标“统计中”，不当作完整）。目录名、来源、标签是资料或用户写的文字，Schema 标 `x-untrusted: true`，文本输出经 `safe_display`。按 D156 不做遮挡。
+  - **性能**：筛选与分面计数靠预聚合的导航摘要（每份资料一行：格式大类、所在目录、含哪些实体类型、标签），在出处、解析结果、抽取结果提交的同一事务里维护，属于可重算的派生数据；5 万份资料的项目上 `doc list` 带任意筛选与 `doc facets` 的 p95 不超过 1 秒（热库、发布构建），10 万份时可用（NFR-001）。旧项目的摘要由流水线在抽取段之后补齐（第 18 节）。
+- **资料分类：`class list` 与 `doc classify`（ING-017，ADR-0052 D177 第 2 点）**：
+  - `class list`：分类表（内置 12 类，以后加应用层与项目层的自定义类别）与三档敏感级别（`normal` 一般、`important` 重要、`core` 核心），各有 ID、显示名与说明；界面的筛选、分组与分类选择都按它生成（gui.md 第 10.12 节）。
+  - `doc classify`：给一份或多份资料（位置参数，写法同 `doc show`），或 `--batch` 整批（含展开出来的子文件），设或清类别与敏感级别、加或去标签；每次调用至少改一项。人工设的值来源记为人工（入口：`cli`、`gui` 等），不被规则或模型的重新分类覆盖（D138）；清除人工值之后回落到规则或模型的值。一个写事务，记一条 `doc_classify`（`detail`：资料数、改了哪几个维度、旧值与新值的类别 ID 或级别、标签 ID；不记标签文字与资料内容）；归档项目 `DENIED`。输出 `cli.doc-classify-result`：各维度实际改动的资料数。
+  - 规则分类在流水线的抽取段里随抽取与 YARA 分类的提交重算（来源记为规则，依据是规则表版本与规则 ID），不另设命令；模型分类随后续一步。`doc show` 与 `doc list` 的摘要带三个维度的当前值与来源（可选字段）。
 - **`doc show <文档>`**：文档摘要（文本输出里有“首次来源：X”，自动取得的同样标注“（自动）”，没有来源则不列）、加密对象信息（`stored_size`、`key_id`；**不含对象 ID**）与首次出处。重复项（`duplicate_of`，即 `DuplicateInfo`）同样有可选的 `first_source_auto`：首次出处没有用户填的来源而有下载地址时，`first_source` 取下载地址并置为 `true`（`false` 时不输出），规则与出处条目、文档摘要相同；文本输出里重复项的“来源 X”同样标注“（自动）”（导入与随手记的重复提醒都是）。`<文档>` 写完整 ID，或含 `doc_` 至少 8 个字符的前缀；含糊时 `CONFLICT` 并列出候选。切片 4 起还带解析摘要（`parse`：状态、解析器与版本、识别出的格式与编码、是否与扩展名不符、质量标记、块数；没有结果时说明原因——没入过队、仍排队、失败或“识别为 X，当前版本还不能解析”；切片 5 起容器类文档另有 `members`（列出与已展开的成员数），质量标记多了 `multi_volume`（分卷压缩包，只列出了本卷）等，`doc show` 对它有一行提示；切片 7 起另有可选的按格式统计 `stats`（ADR-0038 D89 第 1 点，从存下的 IR 计数、字段都可选：PDF 的 `pages`、`scanned_pages`、`ocr_lines`、`actions`、`attachments`；docx / doc 的 `paragraphs`、`tables`、`comments`、`revisions_inserted`、`revisions_deleted`、`hidden_text`；pptx / ppt 的 `slides`、`hidden_slides`、`notes`），文本输出是一行“统计：…”）与处理链（`chain`：LOG-005，按代次列出每次尝试的时间、耗时、种类、解析器、沙箱等级与缺失项、结果与原因；切片 8 起每次尝试带阶段 `stage`——`parse`、`extract`，切片 8b 起还有 `classify`，缺省视为 `parse`，抽取的尝试 `parser_id` 是 `clairmap.rules`、没有沙箱等级；另带抽取一节 `extraction`，第 14.3 节）。`--content` 按 IR 渲染一页内容块（PRV-001）：`--limit` 缺省 200 块、上限 10000，`--offset` 按块翻页（都只与 `--content` 一起有意义）；有页、工作表、幻灯片时按它们分组，每块前面是定位（如 `L12-18`），表格画成网格（行列数为 0 时以单元格为准，表示流式解析时未知），过宽的单元格截断并标省略号，`key_value` 写成“键 = 值”，隐藏内容与字符串兜底的块有标注；全部经 `safe_display_content` 转义（保留换行，其余控制字符与格式字符转成可见代号，PRV-002），不解释任何标记。块文本是资料内容，`--json` 里同样保持原值（第 12.5 节）；遮挡随 SEC-012（切片 9）。
   - `doc show` 在核对文档可见性的同一项目读快照里，查找引用该文档且仍可见的笔记版本。`cli.doc-detail` 的可选字段 `notes` 为 `[{note_id, version_id, state}]`，两个 ID 均为完整 UUID，按 `note_id`、`version_id` 升序排列。`state` 沿用 `note history` 的 `current`（当前）和 `superseded`（已被替代）。可以为同一文档列出多条笔记的版本，已删除的笔记和版本不列，没有可列的版本则省略字段。文本输出也列出这些 ID 和状态，遮挡时 ID 保持原值。仅有历史版本引用的文档仍须用 `note show --version` 读取（第 12.11 节）。
 - **`doc provenance <文档>`**：全部出处，按导入时间排列（首次在前），`--limit`、`--offset` 分页；每条有 `path`、`rel_path`、`file_name`、`size`、`file_modified_at`、`file_created_at`、`source`、`client_id`、`imported_at`，`appended_duplicate` 标出“内容重复时追加的出处”，随手记的出处没有路径。Windows 上有 Zone.Identifier 的信息（ING-008，D31）：`zone_id`（安全区域数字）、`origin_url`（下载地址，`HostUrl`）、`referrer_url`（引用页）与 `zone_raw_b64`（原始字节，至多 4096 字节，原样保存作为证据）。核心导入时按 ingest.md 第 9 节的边界解析，格式异常时解析字段为空而 `zone_raw_b64` 仍在；用户没填 `source` 而有下载地址时，输出里的 `source` 取 `origin_url` 且 `source_auto` 为 `true`（库里的 `source` 仍是 `NULL`）。文本输出显示下载地址、引用页与安全区域（数字加含义：0 本机、1 本地 Intranet、2 受信任的站点、3 Internet、4 受限制的站点），原始数据只显示字节数，内容在 `--json` 的 `zone_raw_b64`。URL 常带令牌，不渲染成可点击的链接，遮挡随 SEC-012（切片 9）。路径不是合法 Unicode 时 `path_lossy` 为真，无损字节在 `path_raw_b64`。
@@ -724,7 +757,7 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 
 ### 12.7 解析命令（PRS-001、PRS-007、LOG-005，ADR-0035 D55）
 
-- **自动解析是常态**：`import`、`note add` 在自己的批次提交之后接着消费本项目的解析队列（`--no-parse` 跳过）；所以 `parse run` 不进简要帮助（第 7 节），只在完整帮助里。
+- **自动解析是常态**：`import`、`note add` 在自己的批次提交之后接着消费本项目的解析队列（`--no-parse` 跳过）；所以 `parse run` 不进简要帮助（第 7 节），只在完整帮助里。**修订（D174，ADR-0052）**：`import`、`parse run`、`doc reparse`、`password add` 消费解析队列之后缺省接着把抽取、图谱、索引跑到追平，`--until` 可提前停；界面里这些命令只登记、由后台推进（第 18 节）。
 - **`parse run [--limit N] [--retry-failed] [--resume-held [文档]]`**：手动消费本项目的队列，直到队列空或处理了 `--limit` 个任务（本次运行里的重试不另算；停下来时 `limit_reached` 为真）。`--resume-held` 先把暂缓（`held`）的任务放回队列再消费，缺省放回本项目的全部，带位置参数 `文档` 时只放回那一棵树（该压缩包或树里任一成员的文档，写法同 `doc show`，不存在 `NOT_FOUND`、含糊 `CONFLICT`；必须与 `--resume-held` 同用，否则 `USAGE`）。只放回“最新一代仍是 `held`”的任务（暂缓期间被 `doc reparse` 重新解析过的文档，旧一代的 `held` 行留着），代次与尝试次数不变；没有可放回的也照常消费（`requeued` 记 0）。放回与随后的消费是两件事：放回与 `--retry-failed` 的重新入队、unsupported 的自动重排在同一个写事务里，记一条 `parse` 事件（`detail = {requeued}`，个数是三者之和）；消费运行的 `trigger` 是 `resume`（没有 `--resume-held` 时是 `manual`）。`--retry-failed` 先把普通读取可见且最新一代仍为 `failed` 的任务重新入队（代次不变，尝试次数清零）；“认得出、但这一版不能解析”（`unsupported`）而所识别的族现在已有登记种类的文档也在同一件事里自动重新入队（D51 第 6 点；本切片没有任何族登记种类，所以不带 `--retry-failed` 时不开这个事务，切片 5、7 登记种类后自动生效）。重新入队与随后的消费运行是两件事：重新入队是消费运行**之前**的一个写事务，自己记一条 `parse` 事件（`detail = {requeued}`，log-events.md 第 3 节）。输出 `cli.parse-run`：`op_id`、`trigger`、`taken` 与各结果的尝试数（`done`、`failed`、`unsupported`、`blocked`、`retried`、`redirected`、`truncated`）、`failures`（各失败原因的尝试数）、`warnings`、沙箱信息（`sandbox_level`、`degraded`、`missing`、`net_basis`、`exposed_volumes`，sandbox.md 第 14.6 节）、`limit_reached`，切片 5 起另有 `held`（本次暂缓的任务数）、`children_published`（本次展开并发布为文档的子文件数）与可选的 `estimate`（见下面“长树提醒”）、可选的 `extract`（解析之后自动接续的抽取，第 14.2 节；`doc reparse` 与 `password add` 的结果数据同样有它）。同一项目同时只有一个消费运行。
 - **`parse run --ocr-pending`（切片 6，ADR-0037 D77 第 2 点）**：先把带质量标记 `ocr_skipped` 的文档（OCR 被关闭或模型不可用时解析的）以新代次重新入队，再消费；用途是关过 OCR 或补齐模型之后补做。文档 ID 不变，已有的块 ID 按定位计算不变，只是多了 OCR 的 `text_line`。与 `--no-ocr` 同用是 `USAGE`。重新入队记一条单事务的 `parse` 事件，同 `--retry-failed`。
 - **`parse status [--failed] [--limit N] [--offset N]`**：只读。各状态的任务数与失败原因的分类计数，另按“等待口令”（`awaiting_credentials`：`blocked` 的任务数）、“超出安全上限”（`over_limit`：以 `archive_limit` 失败的任务数）、“已暂缓”（`held`：`held` 的任务数，`parse run --resume-held` 接着处理）三个计数分开给出（D68 第 4 点）；`--failed` 列出失败与待处理的文档与原因——最新一代是 `failed`、`unsupported`、`blocked` 或 `held` 的，各带自己的状态与原因（等待口令与已暂缓的没有原因）（分页，`--limit` 缺省 100、上限 10000）。文本输出里三类分开成行；下一步建议：等口令 → `clairmap password add`，已暂缓 → `clairmap parse run --resume-held`。输出 `cli.parse-status`。
@@ -1228,6 +1261,7 @@ clairmap search text --stdin < keywords.txt
 
 - `cli.search-index-status`：`state=unbuilt|building|ready|incompatible`、可选 `index_version`、当前 epoch 登记的目标 `pending`（含运行中）与 `failed`，可按通道计数；`ready` 仅表示初扫结束，不能据此忽略失败、待处理或资料未解析。状态/普通查询不隐式补建或迁移，旧库安全读版本后报 `unbuilt`，不把缺表当正常空搜索。新建或补建含活元数据、笔记和已发布 IR，不启动 worker。
 - `search index-run`（单项目，允许归档）：缺省补建或续跑；`--rebuild` 换索引 epoch（同版已有未完成的初扫就续本轮），`--retry-failed` 只重排当前失败目标，两者互斥；新格式不兼容须重建。`--budget-secs` 缺省 30，范围 1–300，项目预约、打开数据库及开始审计后起算消费预算，批间检查并提交续建进度。单批完成后让出，打开库和单批的不可中断步骤可能使总耗时超过预算。`cli.search-index-run`：`op_id`、`mode`、`indexed`、`empty`、`superseded`、`failed`、`remaining`、`index`，必要时 `budget_reached` 或 `interrupted`。`indexed` 计已发布的非空索引目标，不计窗口；大目标可分批处理，尚未发布时仍在 `remaining` 中。遇预算或优雅中断可重跑，按第 3 节的长操作约定收尾。不得并发维护同一项目；与归档状态改变及删除互斥，详见 ADR-0044 D142。自动运行是写命令的有限接续，失败只报固定提示、不撤已提交资料、不更改原命令的成功退出。
+- **修订（D174、D176，ADR-0052）**：索引是流水线的一段。初扫（原“补建”）、当前 epoch 的待办与格式不兼容时的重建都由后台推进完成（界面在项目打开期间，CLI 的 `import` 等缺省跑到追平，`pipeline run` 任何时候），用户不需要手动补建；失败的目标等 `pipeline retry --segment index` 或 `search index-run --retry-failed`。`search index-run` 保留为诊断与脚本入口，参数与语义不变。普通搜索与 `search index-status` 仍不隐式补建。索引目标补记失败原因（原因代码与固定说明，第 18.3 节），`cli.search-index-status` 增加可选的按原因计数。
 
 ### 16.5 错误码
 
@@ -1313,3 +1347,82 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 - `USAGE` 用于参数约束，`NOT_FOUND` 用于不可访问的项目、会话、轮或配置不存在（包含没有缺省配置），`DENIED` 用于归档写入、在线闸门与入口策略。同会话已有活轮、来源并发失效或原模板／配置修订不可重用为 `CONFLICT`。已知引用失效时 `qa cite` 返回 `state=unavailable` 和固定提示，不带原文。未知引用 ID 则为 `NOT_FOUND`。
 - 服务调用、超时与预算用第 3 节的三个问答错误码。答出了有依据的有限陈述或证据不足是成功终态，返回范围及缺口。审计、完整性与数据库错误沿用 `INTERNAL`、`INTEGRITY` 或已有库忙映射。
 - 已接受且终止状态已提交时，失败信封可带 `cli.qa-terminal`（项目、会话与轮 ID、固定状态与原因、计数），需授权后经 `qa show` 读取历史。取消属正常终态 `status=cancelled`。CLI 收到 Ctrl-C 或另一调用的停止请求并以取消收尾时退出 130，收到 SIGTERM 时退出 143。`qa cancel` 成功登记请求照常退出 0。未能审计收尾时按内部错误返回。说明和提示使用固定类别与文案，禁止回显问题、资料值、完整配置内容、工具参数及模型原始错误。
+
+## 18. 后台流水线（PLT-019，ADR-0052 D174–D176）
+
+导入之后对一个项目的派生处理合称流水线。本章规定统一推进与查询它的命令；各段的队列、状态、互斥与审计仍按各自的章节（解析第 12.7 节与 sandbox.md 第 12 节，抽取第 14.2 节，图谱第 15.7 节与 ADR-0045 D155，索引第 16.4 节与 ADR-0044 D142，模型第 12.9 节与 llm.md）。参数与输出契约为 `cli.pipeline-<动作>-params` 与 `cli.pipeline-<动作>`，字段级定义以 Schema 为准。
+
+### 18.1 段
+
+| 段 | 标识 | 单位 | 内容 |
+|---|---|---|---|
+| 解析 | `parse` | 资料 | 解析队列：识别、解析、展开容器、OCR |
+| 抽取 | `extract` | 资料 | 抽取与 YARA 分类队列；ING-017 的规则分类与资料导航摘要随抽取提交一起维护 |
+| 图谱 | `graph` | 资料 | 图谱投影的待办（ADR-0045 D155） |
+| 索引 | `index` | 索引目标 | 当前 epoch 的索引目标，含初扫与格式不兼容时的重建 |
+| 模型 | `llm` | 模型任务 | 模型队列；只在第 18.4 节的条件满足时推进 |
+
+段的顺序就是上表的顺序。下游只消费上游已提交的结果。归档项目只推进索引段，其余段为 `disabled`。
+
+### 18.2 命令
+
+| 命令 | 作用域 / 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
+|---|---|---|---|---|
+| `pipeline status` | 项目 / 只读 | `--project` | `cli.pipeline-status` | — |
+| `pipeline run` | 项目 / 写入（长操作） | `--project`、`--segment`（可重复，缺省全部）、`--budget-secs <秒>`（缺省不限） | `cli.pipeline-run` | 各段自己的动作（`parse`、抽取长操作、`graph_project`、`search_index`、`llm_call` 等）；没有待办的段不记 |
+| `pipeline failures` | 项目 / 只读 | `--project`、`--segment`（必填）、`--reason`（可重复）、`--limit`（缺省 50，1–500）、`--cursor` | `cli.pipeline-failures` | — |
+| `pipeline retry` | 项目 / 写入 | `--project`、`--segment`（必填）、`--reason`（可重复）或 `--doc`（可重复）或 `--all`，三者选一 | `cli.pipeline-retry-result` | 各段自己的重新入队事件 |
+
+```text
+# 看各段进度
+clairmap pipeline status
+# 把当前项目跑到追平（Ctrl+C 在当前批结束后收尾，重跑接着做）
+clairmap pipeline run
+# 只推进索引，最多跑 10 分钟
+clairmap pipeline run --segment index --budget-secs 600
+# 看解析失败的资料与原因，再全部重试
+clairmap pipeline failures --segment parse
+clairmap pipeline retry --segment parse --all
+```
+
+- 命令组 `pipeline` 在核心 `commands/mod.rs` 的 `MODULES` 里登记一行；同一份定义驱动 CLI、MCP、界面（ARC-007）。`pipeline status` 与 `pipeline run` 进简要帮助的“常用命令”，`pipeline failures`、`pipeline retry` 只在完整帮助里（第 7 节）。
+
+### 18.3 `pipeline status` 与 `pipeline failures`
+
+- **`cli.pipeline-status`**：整体的 `caught_up`（各段都没有可做的待办），以及每一段的：`segment`、`unit`、`total`、`done`、`running`、`pending`、`failed` 与按原因代码的 `failed_by_reason`、按条件的 `waiting`、可选的 `rate_per_min` 与 `eta_secs`、`state`。
+  - `total` 是本段当前范围内的目标数（完成、进行中、待办、失败、等待之和），推进过程中随上游产出只增不减；`done` 只计当前代已完成的。
+  - `waiting` 的条件：`awaiting_password`（等口令）、`held`（暂缓的长树）、`sandbox_unavailable`、`llm_disabled`（自动模型分析未开启）、`llm_unavailable`（没有可用的缺省配置，或类别为 `online`）、`llm_untested`（配置未通过 `llm test`）、`backfill_required`（升级后需要回填，D155，用户启动）、`rules_changed`（规则已变待重抽，用户启动）。等待的项不计入失败。
+  - `rate_per_min` 与 `eta_secs` 按本进程最近 5 分钟的完成数估算；没有样本（新开的进程、刚开始）时省略，不猜。模型段可用 LLM-009 已有的测速估算。
+  - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。暂停是界面一侧的会话状态，不在这里。
+  - 只读：不写库、不触发补建、迁移或抽取；计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending`。
+- **失败的记法**：每一段的失败项记“原因代码 + 固定措辞的中文说明”。原因代码是各段稳定的枚举（解析、抽取、模型沿用已有的失败原因与 `error_class`，图谱沿用 `grf_doc_projection.reason`，索引新增，至少区分 `source_unavailable`、`ir_unreadable`、`target_too_large`、`integrity`、`internal`）；说明由核心按代码取自固定文案表，不拼接资料内容、文件名、路径或底层错误文本（SEC-006、LOG-004）。数据库忙、锁等待不是失败，项留在待办里。
+- **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
+
+### 18.4 模型段的条件
+
+- 同时满足才推进：配置键 `pipeline.llm_auto` 为真（应用层，缺省 `false`；项目层可以设为 `false` 关掉，应用层为 `false` 时项目层不能单独打开）；有缺省模型配置；配置类别为 `local` 或 `self-hosted`（`online` 按 LLM-002 不处理项目数据）；配置已通过 `llm test`。不满足时报对应的等待条件。
+- 开启后，抽取提交时按 LLM-009 的缺省策略为新的或换了解析代的文档排模型任务；模型结果进提及层、出机闸门、落地校验与审计都按 llm.md 与 D116，不变。与项目问答共用模型调度，问答有活动轮时模型段让行（ADR-0050）。
+- 模型段的暂停与恢复就是模型队列的暂停与恢复（`llm queue-pause`、`llm queue-resume`，持久）。
+
+### 18.5 `pipeline run`
+
+- **轮与批**：每一轮按段的顺序各做一批（约 1 秒或各段的条数上限，批内提交），所有段都没有可做的待办时结束。每段每轮都有一批，索引不会被长时间的解析饿住。
+- **预算与让行**：`--budget-secs` 缺省不限（跑到追平）；预算到了在批边界收尾。适配层可经 `Engine` 给一个协作让行信号，每批之间检查，见到就在批边界收尾（结果 `yielded` 为真）。界面后台每次调用给约 30 秒预算。
+- **锁**：每段沿用自己的长操作与项目生命周期保留；某段的锁被别的进程占着就跳过这一段，结果里这一段为 `waiting_lock`，不等待、不报错。全部段都被占时照常成功返回。
+- **幂等与续跑**：只消费已登记的待办；重跑不重复处理已完成的工作。失败项不自动重试（各段原有的一次性重试除外），等 `pipeline retry`。
+- **回填与重抽**：`backfill_required`、`rules_changed` 是等待条件，`pipeline run` 不自动开始它们；用户用 `extract run --all`、`extract run --stale`（或界面的一键“开始”）启动之后，产生的待办由 `pipeline run` 推进（ADR-0045 D155 不变）。
+- **审计**：每段沿用自己的长操作 begin / done（或 failure）与计数；`pipeline run` 不另设动作，注册表里声明各段动作的并集。没有待办的段不开长操作、不写审计；全部没有待办时不写库。
+- **`cli.pipeline-run`**：`segments`（每段本次的处理数、失败数、剩余待办、状态）、`caught_up`、可选 `budget_reached`、`yielded`、`interrupted`。文本输出每段一行摘要；有新失败时建议 `clairmap pipeline failures --segment <段>`，有等待条件时给对应建议（`password add`、`parse run --resume-held`、`doctor`、`extract run --all` 等）。
+- **进度**：进度事件依次给出各段的阶段（`Parsing`、`Extracting`、图谱投影、索引、`Analyzing`），只含计数；CLI 在 stderr 是终端且没有 `--quiet` 时刷新一行分阶段的进度。
+- **Ctrl+C（CLI）**：第一次在当前批结束后收尾，记各段的 done（标被中断）并输出到目前的结果，退出码 130；第二次立即结束（崩溃路径，未收尾的长操作下次打开项目库时补记 `interrupted`）。重跑同一条命令接着做。
+- 退出码：处理中有失败项不算命令失败（失败已记录、可重试），退出码 0；项目不存在、参数错误等按第 3 节。
+
+### 18.6 `pipeline retry`
+
+- 按各段原有的重试接口重新排队：解析同 `parse run --retry-failed`（按 `--doc` 时只重排这些资料最新一代的失败任务），抽取同 `extract run --retry-failed`，图谱重排未发布的投影，索引同 `search index-run --retry-failed`，模型重排失败的任务。只登记、不消费；之后由界面后台或 `pipeline run` 处理。
+- 审计沿用各模块的重新入队事件（如解析的单事务 `parse` 事件 `detail = {requeued}`）。没有可重排的项照常成功、计数为 0。归档项目只允许 `--segment index`，其余段 `DENIED`。
+- 输出 `cli.pipeline-retry-result`：`requeued`。
+
+### 18.7 界面的后台推进
+
+界面一侧的节奏、让行、暂停与关闭规则见 gui.md 第 6.16 节与 ADR-0052 D174 第 4 点。要点：只用本章的命令与已有命令，不为后台推进另登记进程内命令；空闲检查只调 `pipeline status`；前台的导入、记一条、重新解析、填口令只登记（`until = none` 或 `no_parse`），处理交给后台。
