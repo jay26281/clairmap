@@ -614,7 +614,7 @@ fn all_rules() -> Ruleset {
     rules
 }
 
-fn of_type<'a>(mentions: &'a [CandidateMention], kind: EntityType) -> Vec<&'a str> {
+fn of_type(mentions: &[CandidateMention], kind: EntityType) -> Vec<&str> {
     let mut blocks: Vec<_> = mentions
         .iter()
         .filter(|m| m.entity_type == kind)
@@ -919,7 +919,7 @@ fn ext_012_account_at_address_and_port_cells_pair_with_their_password() {
             (table(), ""),
             (cell(0, 0), "对应账号或主机"),
             (cell(0, 1), "口令"),
-            (cell(1, 0), "fixture_pg@192.0.2.14:5432"),
+            (cell(1, 0), "fixture_pg@192.0.2.14:5432/tcp"),
             (cell(1, 1), "Fixt#Ure2026x"),
         ],
     );

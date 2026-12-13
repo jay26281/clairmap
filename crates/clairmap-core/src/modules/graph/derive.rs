@@ -880,14 +880,12 @@ const NEAR_PAIR_BYTES: u32 = 48;
 /// 同一块里唯一的一个账号与唯一的一个口令，相隔不超过这么多字节时也按一对看（更弱）。
 const NEAR_BLOCK_BYTES: u32 = 160;
 
+/// 两段区间之间的字节数；重叠时为 0。
 fn gap(a: &GraphMention, b: &GraphMention) -> u32 {
-    if a.span.end <= b.span.start {
-        b.span.start - a.span.end
-    } else if b.span.end <= a.span.start {
-        a.span.start - b.span.end
-    } else {
-        0
-    }
+    b.span
+        .start
+        .saturating_sub(a.span.end)
+        .max(a.span.start.saturating_sub(b.span.end))
 }
 
 /// 邻近关系的置信度：以较弱端点为先验，扣结构不确定性后按邻近程度加减（D173 的对数几率融合），

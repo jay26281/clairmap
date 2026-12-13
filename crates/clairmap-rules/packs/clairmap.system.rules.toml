@@ -459,11 +459,11 @@ confidence = 0.6
 exclude = ['^(?i:true|false|none|null|nil|yes|no|on|off|unknown|default|required|optional|empty|masked|hidden|disabled|enabled)$', '^[0-9]+$', '^[a-z][a-z0-9+.-]*://', '^\$[\{（(]?[A-Za-z_]', '^%[A-Za-z_]+%$', '^<[^>]+>$', '^\{\{[^}]+\}\}$', '^\$env:', '^[A-Za-z]:\\', '^/[^/ ]+$', '^[a-z0-9_.-]+\.(?:pem|key|pub|crt|ppk)$']
 
 # 账号类键名（末段，不分大小写）：`username`、`user`、`login`、`account`、`user_name`、`db_user`、`ftp_user` …
-# 值是单个词（字母、数字 ._ @ \\ -），或“账号@地址:端口”（台账的“对应账号或主机”列）；占位符、数字 ID、URL、路径与开关值不算。
+# 值是单个词（字母、数字 ._ @ \\ -），或“账号@地址:端口[/协议]”（台账的“对应账号或主机”列）；占位符、数字 ID、URL、路径与开关值不算。
 [rules.matcher]
 type = "key_value"
 keys = ["username", "user", "user_name", "login", "login_name", "account", "account_name", "acct", "db_user", "dbuser", "db_username", "ftp_user", "ftpuser", "smtp_user", "mail_user", "imap_user", "bind_user", "sap_user", "oracle_user", "app_user", "web_user", "admin_user", "run_as_user", "service_user", "defaultusername", "defaultaccount", "localadminuser", "login_user", "sasl_user", "ops_user", "if_user", "test_user", "gw_admin_user"]
-value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.\\-]{0,63}@[A-Za-z0-9_.-]{1,253}:[0-9]{1,5}|[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.\\-]{0,63}@[A-Za-z0-9_.-]{1,253}:[0-9]{1,5}(?:/(?:tcp|udp))?|[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
 
 [[rules.examples.positive]]
 text = "username = app_ro"
@@ -473,6 +473,10 @@ expect_normalized = "?doc:doc_sample#app_ro"
 [[rules.examples.positive]]
 text = "username = app_ro@192.0.2.14:5432"
 expect = "app_ro@192.0.2.14:5432"
+
+[[rules.examples.positive]]
+text = "username = app_ro@192.0.2.14:5432/tcp"
+expect = "app_ro@192.0.2.14:5432/tcp"
 
 [[rules.examples.positive]]
 text = "datasource.user = svc_report"
