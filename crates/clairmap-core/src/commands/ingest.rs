@@ -360,7 +360,12 @@ const DOC_LOCATE_ARGS: &[ArgSpec] = &[
         "预期出处的 wall_ms:counter，与 --expect-provenance-by 同用",
     ),
     ArgSpec::option("expect_provenance_by", "客户端 ID", "预期出处的写入客户端"),
-    ArgSpec::option("limit", "条数", "一页最多检查的关联提及（缺省和上限为 8）").integer(),
+    ArgSpec::option(
+        "limit",
+        "条数",
+        "按整个块定位时加此项可反查提及；每页最多核对 1–8 条提及，区间定位缺省 8",
+    )
+    .integer(),
     ArgSpec::option("cursor", "游标", "继续检查同一位置的关联提及"),
 ];
 
@@ -1472,6 +1477,27 @@ fn doc_locate(engine: &Engine, params: DocLocateParams) -> Result<Reply<DocLocat
     let mut target = read_target(engine, params.project.as_deref())?;
     let mut db = target.open()?;
     target.check_migrations(&db)?;
+    if params.block.is_some()
+        && params.start.is_none()
+        && params.limit.is_none()
+        && params.cursor.is_none()
+    {
+        let result = db
+            .read(|view| {
+                Ok((|| {
+                    let document = ingest::search_resolve_document(view, &params.document)
+                        .map_err(ingest_error)?;
+                    location::block_position(view, &target.project, &document, &request)
+                        .map_err(locate_read_error)?
+                        .ok_or_else(|| {
+                            CommandError::new(ErrorCode::NotFound, "此文档或所选位置不可见")
+                        })
+                })())
+            })
+            .map_err(fixed_error)??;
+        target.recheck()?;
+        return Ok(Reply::ok(result));
+    }
     let keys = target.keys()?;
     let ids = HmacIds::new(keys.id_key());
     let dir = target.dir();

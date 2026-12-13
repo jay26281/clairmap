@@ -186,7 +186,7 @@ pub(crate) fn entity_type_code(entity_type: EntityType) -> &'static str {
 }
 
 /// 摘要的前 16 字节写成 32 个小写十六进制字符。
-fn hex_prefix(digest: &[u8; 32]) -> String {
+pub(crate) fn hex_prefix(digest: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(32);
     for byte in &digest[..16] {

@@ -1,0 +1,167 @@
+{
+  "$defs": {
+    "Disposition": {
+      "enum": [
+        "confirmed",
+        "fixed",
+        "false_positive",
+        "accepted"
+      ],
+      "type": "string"
+    },
+    "DispositionReason": {
+      "enum": [
+        "rotated",
+        "removed",
+        "access_restricted",
+        "not_secret",
+        "example_or_placeholder",
+        "test_data",
+        "wrong_attribution",
+        "duplicate",
+        "business_need",
+        "compensating_control",
+        "out_of_scope",
+        "other"
+      ],
+      "type": "string"
+    },
+    "FindingDecisionPayload": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "disposition": {
+              "$ref": "#/$defs/Disposition"
+            },
+            "finding_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "set_disposition",
+              "type": "string"
+            },
+            "note": {
+              "maxLength": 1024,
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-untrusted": true
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DispositionReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "until": {
+              "format": "date",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "finding_id",
+            "disposition"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "finding_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "clear_disposition",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "finding_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Hlc": {
+      "description": "混合逻辑时钟（HLC）时间戳，用于跨端排序（见 docs/specs/sync.md 第 3 节）。",
+      "properties": {
+        "counter": {
+          "description": "同一毫秒内的逻辑计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "description": "Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_ms",
+        "counter"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:rsk.decision-envelope:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "签名载荷为去掉 signature 字段的 JCS，由核心验证签名、序号与项目作用域。",
+  "properties": {
+    "client_id": {
+      "type": "string"
+    },
+    "hlc": {
+      "$ref": "#/$defs/Hlc"
+    },
+    "id": {
+      "type": "string"
+    },
+    "payload": {
+      "$ref": "#/$defs/FindingDecisionPayload"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "seq": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "signature": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "project_id",
+    "client_id",
+    "seq",
+    "hlc",
+    "payload",
+    "signature"
+  ],
+  "title": "FindingDecisionEnvelope",
+  "type": "object"
+}

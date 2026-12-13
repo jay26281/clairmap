@@ -222,7 +222,7 @@ pub(super) fn encode(
                     "工具结果信封超出剩余预算",
                 ));
             }
-            [first] if !first.excerpt.text.is_empty() => {
+            [first] if first.row_locations.is_empty() && !first.excerpt.text.is_empty() => {
                 let text = &mut first.excerpt.text;
                 let mut end = text.len() / 2;
                 while !text.is_char_boundary(end) {
