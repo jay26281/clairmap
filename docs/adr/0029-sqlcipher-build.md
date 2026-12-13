@@ -2,8 +2,8 @@
 
 - 状态：已接受（有条件）：Windows 上的验证项全部通过（见“验证结果”）；P1 的 Linux 构建、P6 的 `ldd`、P7 的锁页失败行为与 P10 的 CI 运行，
   须在 CI 首次运行时补验。任一项不通过时，按第 9 条备选路线另写 ADR
-- 日期：2026-11-29（D35 的补充：2026-11-30）
-- 决策编号：D26、D35（D35 见“补充（2026-11-30，D35：导入吞吐不以关闭内存保护为代价）”）
+- 日期：2026-11-29（D35 的补充：2026-11-30；D178 的修订：2026-12-13）
+- 决策编号：D26、D35（D35 见“补充（2026-11-30，D35：导入吞吐不以关闭内存保护为代价）”）、D178（见“修订（2026-12-13，D178：可选的高吞吐模式）”）
 - 相关需求：SEC-005、SEC-006、SEC-007、SEC-009、SEC-010、SCH-001、PLT-002、PLT-003、ARC-010、NFR-002
 
 ## 背景
@@ -30,7 +30,7 @@ crypto.md 第 7 节规定项目库使用 SQLCipher 4 的 raw key，每个项目�
 
 1. 项目库与全局库使用 **SQLCipher 4 社区版**，经 rusqlite 的 `bundled-sqlcipher-vendored-openssl` 特性静态链接；加密后端为 openssl-src 从源码构建的 OpenSSL。只有 `clairmap-core/src/infra/` 依赖 rusqlite，适配层不得依赖（PLT-001）。
 2. 工作区 `rust-version` 上调到不低于 rusqlite 要求的版本（当前为 1.89），避免 resolver 3 回退到旧的 rusqlite 与旧的 SQLCipher 源码。
-3. 打开库的固定序列：开启 `cipher_memory_security` → `PRAGMA key = "x'<64 位十六进制>'"`（密钥来自 `HKDF(DEK, "clairmap/v1/project-db")`，十六进制文本与 SQL 文本用 zeroize 清零，不进入日志与错误信息）→ `PRAGMA temp_store = MEMORY` 并读回必须为 2 → 读取 `sqlite_master` 验证密钥 → `journal_mode = WAL`。任何一步失败都拒绝继续，错误统一映射为 `INTEGRITY`。不得启用会回调 SQL 文本的 rusqlite 特性（`trace`、`log`）。
+3. 打开库的固定序列：开启 `cipher_memory_security`（**修订（D178）**：缺省开启；用户在本机设置里打开高吞吐模式的进程不执行这一步，见文末修订）→ `PRAGMA key = "x'<64 位十六进制>'"`（密钥来自 `HKDF(DEK, "clairmap/v1/project-db")`，十六进制文本与 SQL 文本用 zeroize 清零，不进入日志与错误信息）→ `PRAGMA temp_store = MEMORY` 并读回必须为 2 → 读取 `sqlite_master` 验证密钥 → `journal_mode = WAL`。任何一步失败都拒绝继续，错误统一映射为 `INTEGRITY`。不得启用会回调 SQL 文本的 rusqlite 特性（`trace`、`log`）。
 4. `project.key` 记录库的引擎、主版本与套件 ID（SEC-009）；DEK 轮换用 `PRAGMA rekey` 或导出到新库（SEC-010）。
 5. 构建前提：Windows 需要 MSVC 生成工具与**原生 Windows Perl**（Strawberry Perl，显式设 `OPENSSL_SRC_PERL`），NASM 可选，发布构建安装 NASM 并以 `OPENSSL_RUST_USE_NASM=1` 强制启用，缺失时让构建失败；Linux 需要 gcc、make 与完整 perl，发布构建在 glibc 2.28 的容器中进行。CI 缓存 `target/`；增加 Windows perl 检查（xtask）。
 6. `deny.toml` 增加例外：`[[licenses.exceptions]] crate = "sqlcipher-src"，allow = ["blessing", "WTFPL"]`。理由：该 crate 的 SPDX 为 "MIT AND BSD-3-Clause AND blessing AND WTFPL"，其中 blessing 是 SQLite 的公有领域声明，WTFPL 来自随包附带的 libtomcrypt 源码（公有领域或 WTFPL），使用 OpenSSL 后端时 libtomcrypt 不被编译进产物。其余依赖不得新增例外。
@@ -81,6 +81,8 @@ crypto.md 第 7 节规定项目库使用 SQLCipher 4 的 raw key，每个项目�
 
 ### 补充（2026-11-30，D35：导入吞吐不以关闭内存保护为代价）
 
+> **修订（D178，2026-12-13）**：下面的“保持开启”改为“缺省开启”。用户可在本机设置里明确打开高吞吐模式，经提醒与人确认后关闭内存保护，见文末“修订（2026-12-13，D178：可选的高吞吐模式）”。
+
 M1 切片 2 的导入基准让验证项 P7（`cipher_memory_security = ON` 的性能影响）有了实测数字。用户 2026-11-30 对“导入吞吐要不要关掉 SQLCipher 内存保护”答复：这个不关闭（D35）。
 
 - **实测参考**（Windows 10 虚拟机、Microsoft Defender 实时保护开启、release 版）：全部重复的重新导入约 330 个文件/秒，关掉内存保护约 1950 个文件/秒，相差约 6 倍；新内容随导入线程数约 150–300 个文件/秒。关掉保护的对照只在重复导入上测过。
@@ -102,8 +104,20 @@ M1 切片 2 的导入基准让验证项 P7（`cipher_memory_security = ON` 的�
 - openssl-sys 只允许 OpenSSL 3.x 线，而 3.6 已不在官方支持表中；漏洞跟踪要靠自建流程，之后可能要迁移到 OpenSSL 4 或固定到 3.5 LTS，并确认 SQLCipher 对其兼容。
 - `sqlcipher-src` 是单人维护的 crate，且被 rusqlite 精确钉死；每次升级要核对上游版本，必要时引入 cargo-vet。
 - deny.toml 多一条例外；产品须随附第三方声明（SQLCipher 的署名义务）。
-- `cipher_memory_security` 保持开启有吞吐代价（实测重复导入约 330 个文件/秒，关掉约 1950；D35）：已接受，NFR-002 的目标值在切片 11 按开启保护时的实测重估。
+- `cipher_memory_security` 保持开启有吞吐代价（实测重复导入约 330 个文件/秒，关掉约 1950；D35）：已接受，NFR-002 的目标值在切片 11 按开启保护时的实测重估。**修订（D178）**：缺省仍开启；需要吞吐的用户可以打开高吞吐模式，自行承担提醒里写明的代价。
 - SQLCipher 的页加密固定为 AES，`gm-v1` 的数据库层尚无方案，须在 M4 前另行决定。
 - -shm 文件不加密（不含页内容，属于 SQLCipher 文档所说的瞬态文件）；`temp_store` 靠运行时序列保证而非编译时禁用，需要测试守住。
 
 后续工作：把 sqlcipher-src 例外与第三方声明写入 `deny.toml` 与文档；上调 `rust-version`；在 xtask 增加 Windows perl 检查；更新 crypto.md 第 3、7、11 节；在 `docs/acceptance/M1.md` 记录验证结果。
+
+## 修订（2026-12-13，D178：可选的高吞吐模式）
+
+用户 2026-12-13 看过内存保护开、关的对比实测（同一台 2 核 Linux 机器，release：解析加抽取 1000 份 113 → 38 秒，检索约 200 → 50 毫秒，各段快一倍到数倍；明细见决策记录 D178）后定：“目前就直接加上去这个‘高吞吐模式’就行，让用户可以多个选择。”
+
+- **缺省不变**：`cipher_memory_security` 缺省开启，第 3 条的打开序列与读回检查不变。
+- **高吞吐模式**：本机层配置键 `performance.high_throughput`（布尔，缺省 `false`）。为 `true` 时，进程级初始化定下本进程不开启内存保护：打开序列跳过 `PRAGMA cipher_memory_security = ON`，读回应为 0。期望开启而读回为 0 照旧拒绝打开；期望关闭而读回为 1 是安全的方向，不拒绝。只认全局配置文件，不进项目层、没有命令参数、环境变量不认；下一个进程才生效。
+- **提醒与确认**：设为 `true` 要人确认（交互终端或界面的 Rust 一侧确认框，`--yes` 不能代答，非人工入口拒绝），确认文本固定，说明解密后的内容与密钥可能进交换文件、休眠文件或崩溃转储，建议开启系统盘加密并关闭休眠；打开期间 `doctor`（`HIGH_THROUGHPUT_ON`）、状态类输出与界面持续显示；打开、关闭记 `config_change` 的新旧值。
+- **不受影响**：产品自身对密钥、秘密值的处理（包装类型、清零），数据库的加密存放，核心进程的转储防护。
+- **SQLCipher 的行为**（读 4.20.0 源码所得，实现时用测试核实）：这个开关是进程级的全局开关，PRAGMA 只能打开、不能关上，所以“关闭”就是本进程从不打开它；关闭后 SQLite 的一般分配（页缓存、语句缓冲、内存临时表）不锁页、释放前不覆写；SQLCipher 自己的密钥材料与编解码缓冲在私有堆里，看起来不受这个开关影响，以文档与实测为准。
+- **验证项 P7** 的锁页失败行为仍按原计划补验，只针对缺省（开启）的情形。
+- 详细做法、实现分工与依据见决策记录“高吞吐模式（D178）”。

@@ -37,6 +37,10 @@ pub struct PasswordAddParams {
     /// 空行等于没有口令，以 `USAGE` 失败；超过 256 字节（UTF-8）的以 `USAGE` 失败，错误信息不含口令。
     #[serde(default)]
     pub stdin: bool,
+    /// 重新入队之后接着推进流水线跑到哪一段为止（含该段；ADR-0052 D174 第 7 点）：`none` 只登记不消费，缺省 `index`，`all` 再加模型段。
+    /// 界面调用时传 `none`，处理交给后台推进。
+    #[serde(default)]
+    pub until: Option<crate::pipeline::PipelineUntil>,
 }
 
 /// `password add` 的输出。
@@ -172,7 +176,8 @@ mod tests {
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(names, ["project", "stdin"]);
+        // 没有接收口令的字段；`until` 是 ADR-0052 的流水线参数。
+        assert_eq!(names, ["project", "stdin", "until"]);
 
         // 输出往返；空的可选字段不输出。
         let result = PasswordAddResult {

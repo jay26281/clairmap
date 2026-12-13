@@ -353,6 +353,9 @@ pub struct EngineFn {
     stream_output: Option<&'static str>,
     cli_schema: Option<fn(&mut Value)>,
     qa_view: Option<qa_tools::ReadView>,
+    /// 契约里已有、命令还没开放的参数字段（契约先行，如 ADR-0052 的 `until`）：命令行没有对应的参数，
+    /// 一致性检查不要求它们；调用时给了非缺省值以 `USAGE` 拒绝，不悄悄忽略。
+    pending_fields: &'static [&'static str],
 }
 
 /// 一条命令的完整定义。
@@ -479,6 +482,9 @@ impl CommandSpec {
                     object @ Value::Object(_) => object,
                     _ => return Err(CommandError::usage("参数无效：参数须为 JSON 对象")),
                 };
+                if let Handler::Engine(handler) = &spec.handler {
+                    reject_pending_fields(&params, handler.pending_fields)?;
+                }
                 let typed = P::deserialize(&params).map_err(|error| {
                     // 不展开 serde 的原始信息：类型不符时它会带出传入的值，参数里将来可能有敏感内容。
                     CommandError::usage(format!(
@@ -525,6 +531,7 @@ impl CommandSpec {
                 stream_output: None,
                 cli_schema: None,
                 qa_view: None,
+                pending_fields: &[],
             }),
         )
     }
@@ -635,6 +642,14 @@ impl CommandSpec {
     /// 声明命令完成后的下一步建议。
     fn next_steps(mut self, next_steps: NextStepsFn) -> Self {
         self.next_steps = Some(next_steps);
+        self
+    }
+
+    /// 登记契约里已有、命令还没开放的参数字段（见 [`EngineFn`] 的 `pending_fields`）。
+    pub(crate) fn pending_fields(mut self, fields: &'static [&'static str]) -> Self {
+        if let Handler::Engine(handler) = &mut self.handler {
+            handler.pending_fields = fields;
+        }
         self
     }
 
@@ -892,6 +907,17 @@ pub enum ProgressPhase {
         total: u64,
         /// 估算的剩余时间（秒）；没有估算为 0。
         remaining_secs: u64,
+    },
+    /// 图谱投影（ADR-0052 D175 第 5 点；后台流水线新增的变体，现有字段的含义不变）：`completed` 是已投影的资料数，
+    /// `files_seen` 是已知总数（`total`）。
+    Projecting {
+        /// 已知总数。
+        total: u64,
+    },
+    /// 检索索引（ADR-0052 D175 第 5 点；后台流水线新增的变体）：`completed` 是已发布的索引目标数，`files_seen` 是已知总数。
+    Indexing {
+        /// 已知总数。
+        total: u64,
     },
 }
 
@@ -1396,6 +1422,24 @@ impl Engine {
 ///
 /// 检查命名、示例、派生名称冲突、参数类型与输出类型的登记，以及命令行参数与参数类型 Schema 的一致性。
 /// 注册表本身与测试里构造的反例都用它。
+/// 拒绝还没开放的参数字段：缺省值（`null`、`false`、空数组、空串）等于没给；其余以 `USAGE` 失败，只报字段名、不回显值。
+fn reject_pending_fields(params: &Value, fields: &[&str]) -> Result<(), CommandError> {
+    for field in fields {
+        let given = match params.get(*field) {
+            None | Some(Value::Null | Value::Bool(false)) => false,
+            Some(Value::Array(items)) => !items.is_empty(),
+            Some(Value::String(text)) => !text.is_empty(),
+            Some(_) => true,
+        };
+        if given {
+            return Err(CommandError::usage(format!(
+                "参数 {field} 尚未开放（契约已定，命令待实现）"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate(specs: &[CommandSpec], groups: &[Group]) -> Vec<String> {
     let mut problems = Vec::new();
     for spec in specs {
@@ -1594,6 +1638,13 @@ fn check_args(spec: &CommandSpec, problems: &mut Vec<String>) {
         && let Some(project_cli) = handler.cli_schema
     {
         project_cli(&mut schema);
+    }
+    if let Handler::Engine(handler) = &spec.handler
+        && let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut)
+    {
+        for field in handler.pending_fields {
+            properties.remove(*field);
+        }
     }
     let empty = Map::new();
     let properties = schema
@@ -1865,6 +1916,26 @@ mod tests {
         // 当前的定义与契约一致。
         let current = log::specs();
         assert!(validate(&current, log::GROUPS).is_empty());
+    }
+
+    #[test]
+    fn arc_007_pending_fields_reject_given_values_but_allow_defaults() {
+        let fields = &["until", "tag"];
+        for absent in [
+            serde_json::json!({}),
+            serde_json::json!({"until": null, "tag": []}),
+            serde_json::json!({"until": false, "tag": ""}),
+        ] {
+            assert!(reject_pending_fields(&absent, fields).is_ok(), "{absent}");
+        }
+        for given in [
+            serde_json::json!({"until": "none"}),
+            serde_json::json!({"tag": ["含口令"]}),
+        ] {
+            let error = reject_pending_fields(&given, fields).expect_err("尚未开放");
+            assert_eq!(error.code, ErrorCode::Usage);
+            assert!(!error.message.contains("含口令"), "不回显值");
+        }
     }
 
     #[test]

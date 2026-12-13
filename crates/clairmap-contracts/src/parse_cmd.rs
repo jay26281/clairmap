@@ -242,6 +242,10 @@ pub struct ParseRunParams {
     /// 与 `no_ocr` 同用是用法错误。
     #[serde(default)]
     pub ocr_pending: bool,
+    /// 消费解析队列之后接着推进流水线跑到哪一段为止（含该段，`limit` 只限解析段；ADR-0052 D174 第 7 点）：`none` 只登记不消费，缺省 `index`，`all` 再加模型段。
+    /// 界面调用时传 `none`，处理交给后台推进。
+    #[serde(default)]
+    pub until: Option<crate::pipeline::PipelineUntil>,
 }
 
 /// `parse status` 的参数（D55 第 3 点）。只读。
@@ -271,6 +275,10 @@ pub struct DocReparseParams {
     /// 命令级项目覆盖；缺省为当前项目。
     #[serde(default)]
     pub project: Option<String>,
+    /// 入队之后接着推进流水线跑到哪一段为止（含该段；ADR-0052 D174 第 7 点）：`none` 只登记不消费，缺省 `index`，`all` 再加模型段。
+    /// 界面调用时传 `none`，处理交给后台推进。
+    #[serde(default)]
+    pub until: Option<crate::pipeline::PipelineUntil>,
 }
 
 /// `parse clear-cache` 的参数（ADR-0038 D86 第 4 点，切片 7 新增）：清空本项目的 OCR 缓存。

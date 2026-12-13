@@ -1,0 +1,123 @@
+{
+  "$defs": {
+    "ClassCategory": {
+      "additionalProperties": false,
+      "description": "分类表里的一个类别。",
+      "properties": {
+        "description": {
+          "description": "说明；没有时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "id": {
+          "description": "类别 ID：蛇形小写文本。",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "layer": {
+          "$ref": "#/$defs/ClassLayer",
+          "description": "出自哪一层。"
+        },
+        "name": {
+          "description": "显示名；自定义类别的名字是用户写的文字。",
+          "type": "string",
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "layer"
+      ],
+      "type": "object"
+    },
+    "ClassLayer": {
+      "description": "类别出自哪一层分类表。",
+      "oneOf": [
+        {
+          "const": "builtin",
+          "description": "内置（[`BUILTIN_CATEGORIES`]）。",
+          "type": "string"
+        },
+        {
+          "const": "app",
+          "description": "应用层的自定义类别（后续一步）。",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "项目层的自定义类别（后续一步）。",
+          "type": "string"
+        }
+      ]
+    },
+    "Sensitivity": {
+      "description": "敏感级别（对齐 GB/T 43697-2024 的分级）。",
+      "oneOf": [
+        {
+          "const": "normal",
+          "description": "一般。",
+          "type": "string"
+        },
+        {
+          "const": "important",
+          "description": "重要。首版规则只给这一级（含秘密类实体的资料）。",
+          "type": "string"
+        },
+        {
+          "const": "core",
+          "description": "核心。只由人工设。",
+          "type": "string"
+        }
+      ]
+    },
+    "SensitivityLevel": {
+      "additionalProperties": false,
+      "description": "一个敏感级别。",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Sensitivity",
+          "description": "级别。"
+        },
+        "name": {
+          "description": "显示名（一般、重要、核心）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.class-list:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`class list` 的输出：分类表与敏感级别。界面的筛选、分组与分类选择都按它生成，不写死。",
+  "properties": {
+    "categories": {
+      "description": "类别：内置在前，之后是应用层、项目层。",
+      "items": {
+        "$ref": "#/$defs/ClassCategory"
+      },
+      "type": "array"
+    },
+    "sensitivities": {
+      "description": "敏感级别，从低到高。",
+      "items": {
+        "$ref": "#/$defs/SensitivityLevel"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "categories",
+    "sensitivities"
+  ],
+  "title": "ClassList",
+  "type": "object"
+}
