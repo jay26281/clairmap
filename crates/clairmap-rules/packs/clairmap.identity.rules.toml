@@ -474,6 +474,9 @@ severity = "medium"
 produces = "email"
 confidence = 0.7
 validators = ["email"]
+# 不是邮箱的 `x@y`：内部主机上的系统账号（`root@dcoregw01.example.internal`，是“账号@主机”）与邮件的
+# Message-ID（`EADDC7E9CFAB357D.13288335@mail.example`，本地部分是十六进制串）。
+exclude = ['^(?i:root|administrator|admin|oracle|postgres|mysql|sa|sys|system|ubuntu|centos|ec2-user|nobody|daemon|www-data|nginx|tomcat|weblogic|grid|db2inst1)@(?:[^@]*\.)?(?i:internal|local|lan|localdomain|intranet|corp|home|localhost)$', '^[0-9A-Fa-f]{8,}(?:[.$-][0-9A-Fa-f]{4,}){1,4}@', '^[0-9A-Fa-f]{20,}@']
 
 [rules.matcher]
 type = "regex"
@@ -516,6 +519,12 @@ text = "写成 alice at example.com 不是邮箱"
 
 [[rules.examples.negative]]
 text = "IP 形式的 alice@1.2.3.4 不是邮箱"
+
+[[rules.examples.negative]]
+text = "交接给 root@demoapp01.example.internal 的口令"
+
+[[rules.examples.negative]]
+text = "Message-ID: <AB12CD34EF56AB78.12345678@mail.example.com>"
 
 # ---------------------------------------------------------------------------
 # vCard 二维码（`qr_code` 块按属性行拆成键值对，键路径是 `vcard.<属性名>`，参数不进键路径；见 rule-pack.md 第 4、6 节）

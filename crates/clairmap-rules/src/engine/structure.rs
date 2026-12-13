@@ -31,6 +31,8 @@ enum Label {
     Service,
     Port,
     Account,
+    /// “对应账号或主机”：只在值是“账号@主机”写法时按账号用（D171 的字段标签，不为主机名造账号）。
+    AccountOrHost,
     Password,
     AccessKeyId,
     AccessKeySecret,
@@ -41,6 +43,9 @@ enum Label {
     Phone,
     Email,
     IdCard,
+    BankCard,
+    /// “地址”“连接地址”：值可以是 IP、域名、URL 或“地址:端口”，类型由格式规则定，标签只给记录角色。
+    Address,
     Order,
     Note,
     Date,
@@ -70,22 +75,35 @@ impl Label {
 
     fn of(spelling: &str) -> Option<Self> {
         Some(match spelling {
-            "主机" | "主机名" | "服务器名" | "设备名" | "hostname" | "host name" | "host_name"
-            | "host" | "computername" => Self::Host,
+            "主机" | "主机名" | "主机名称" | "服务器" | "服务器名" | "服务器名称" | "设备名"
+            | "设备名称" | "节点名" | "节点名称" | "hostname" | "host name" | "host_name"
+            | "host" | "server" | "server name" | "servername" | "computername" => Self::Host,
             "ip" | "ip地址" | "ip 地址" | "ipv4" | "ipv6" | "ip_address" => Self::Ip,
             "域名" | "domain" | "fqdn" => Self::Domain,
             "url" | "登录地址" | "控制台地址" | "服务地址" | "登录入口" => {
                 Self::Url
             }
+            "地址"
+            | "连接地址"
+            | "所属/连接地址"
+            | "所属地址"
+            | "访问地址"
+            | "管理地址"
+            | "数据库地址"
+            | "地址/端口"
+            | "address"
+            | "addr" => Self::Address,
             "服务端点" | "service_endpoint" | "service" => Self::Service,
             "端口" | "端口号" | "服务端口" | "port" | "service_port" | "listen_port" => {
                 Self::Port
             }
             "账号" | "帐号" | "用户名" | "登录账号" | "登录名" | "管理账号" | "管理员账号"
-            | "维护账号" | "默认账号" | "数据库账号" | "应用账号" | "临时账号" | "username"
+            | "维护账号" | "默认账号" | "数据库账号" | "应用账号" | "临时账号" | "对应账号"
+            | "账号名" | "系统账号" | "运维账号" | "登录用户" | "数据库用户" | "username"
             | "user name" | "user_name" | "samaccountname" | "user" | "account" | "login" => {
                 Self::Account
             }
+            "对应账号或主机" | "账号或主机" | "账号@主机" => Self::AccountOrHost,
             "密码" | "口令" | "当前口令" | "管理口令" | "初始口令" | "初始密码" | "默认口令"
             | "默认密码" | "登录口令" | "登录密码" | "数据库口令" | "数据库密码" | "password"
             | "passwd" | "pwd" | "passphrase" => Self::Password,
@@ -93,7 +111,8 @@ impl Label {
             "accesskey secret" | "access key secret" | "access_key_secret" | "accesskeysecret"
             | "secret access key" => Self::AccessKeySecret,
             "姓名" | "联系人" | "负责人" | "经办人" | "申请人" | "审核人" | "客户经理" | "签字"
-            | "签名" | "displayname" | "contact_person" => Self::Person,
+            | "签名" | "客户姓名" | "持卡人" | "持卡人姓名" | "值班人" | "员工姓名"
+            | "用户姓名" | "displayname" | "contact_person" => Self::Person,
             "部门" | "所属部门" | "责任部门" | "department" => Self::Department,
             "单位名称" | "申请单位" | "接收单位" | "合作单位" | "建设单位" | "使用单位"
             | "所属单位" | "供应商" | "组织机构名称" | "organization" => {
@@ -105,8 +124,11 @@ impl Label {
             "电话" | "手机号" | "手机" | "手机号码" | "联系电话" | "联系方式" | "mobile"
             | "phone" => Self::Phone,
             "邮箱" | "电子邮箱" | "邮件地址" | "email" | "mail" => Self::Email,
-            "身份证号" | "身份证号码" | "证件号码" | "证件号" | "id_card" => {
+            "身份证号" | "身份证号码" | "身份证" | "证件号码" | "证件号" | "id_card" => {
                 Self::IdCard
+            }
+            "卡号" | "银行卡号" | "银行卡" | "借记卡号" | "信用卡号" | "card_no" | "bank_card" => {
+                Self::BankCard
             }
             "编号" | "单号" | "订单号" | "流水号" | "柜员号" | "order_id" => {
                 Self::Order
@@ -127,7 +149,7 @@ impl Label {
             Self::Url => "url",
             Self::Service => "service",
             Self::Port => "port",
-            Self::Account => "username",
+            Self::Account | Self::AccountOrHost => "username",
             Self::Password => "口令",
             Self::AccessKeyId => "access_key_id",
             Self::AccessKeySecret => "access_key_secret",
@@ -138,7 +160,14 @@ impl Label {
             Self::Phone => "phone",
             Self::Email => "email",
             Self::IdCard => "id_card",
-            Self::Order | Self::Note | Self::Date | Self::Index => return None,
+            Self::BankCard
+            | Self::Address
+            | Self::Order
+            | Self::Note
+            | Self::Date
+            | Self::Index => {
+                return None;
+            }
         })
     }
 
@@ -152,7 +181,7 @@ impl Label {
             (Self::Url, E::Url) => "url",
             (Self::Service, E::Service) => "service",
             (Self::Port, E::Service) => "port",
-            (Self::Account, E::Account) => "account",
+            (Self::Account | Self::AccountOrHost, E::Account) => "account",
             (Self::Password, E::Credential) => "credential",
             (Self::Password, E::PasswordHash) => "password_hash",
             (Self::AccessKeyId, E::AccessKey) => "access_key_id",
@@ -164,6 +193,11 @@ impl Label {
             (Self::Phone, E::Phone) => "phone",
             (Self::Email, E::Email) => "email",
             (Self::IdCard, E::IdCard) => "id_card",
+            (Self::BankCard, E::BankCard) => "bank_card",
+            (Self::Address, E::Ip) => "ip",
+            (Self::Address, E::Domain) => "domain",
+            (Self::Address, E::Url) => "url",
+            (Self::Address, E::Service) => "service",
             _ => return None,
         })
     }
@@ -172,11 +206,19 @@ impl Label {
         let value = value.trim();
         match self {
             Self::Password => Shape::password(value),
-            Self::Account => Shape::account(value),
+            Self::Account | Self::AccountOrHost => Shape::account(value),
             Self::System => Shape::system(value),
             Self::Person => Shape::person(value),
             _ => Shape::Unknown,
         }
+    }
+
+    /// 单独成列也足以说明列义的标签（只有“主机名”一列的清单、只有口令列的隐藏表）。
+    fn standalone(self) -> bool {
+        matches!(
+            self,
+            Self::Host | Self::Ip | Self::Account | Self::AccountOrHost | Self::Password
+        )
     }
 
     fn exact(self, spelling: &str) -> bool {
@@ -209,6 +251,54 @@ pub(super) fn access_header_type(text: &str) -> Option<clairmap_contracts::ontol
         Label::Password => E::Credential,
         _ => return None,
     })
+}
+
+/// 规则按表头能给类型的列（物理列号）：对表格前若干行做与抽取相同的布局推断，只认按行排的表头。
+/// 模型的表头映射用它判断“规则已经认出、不必再由模型产出”的列；规则没认出的已知表头（布局推断失败）
+/// 仍可由模型补上（D173）。`cells` 是（行、列、文本），跨格的单元格不给。
+pub(super) fn rule_typed_columns(cells: &[(u32, u32, &str)]) -> BTreeSet<u32> {
+    let mut cells: Vec<_> = cells
+        .iter()
+        .filter(|(row, _, _)| (*row as usize) < PROBE_ROWS)
+        .collect();
+    cells.sort_unstable_by_key(|(row, column, _)| (*row, *column));
+    cells.dedup_by_key(|(row, column, _)| (*row, *column));
+    let blocks: Vec<FedBlock> = cells
+        .into_iter()
+        .enumerate()
+        .map(|(index, (row, column, text))| FedBlock {
+            seq: u32::try_from(index).unwrap_or(u32::MAX),
+            block_id: String::new(),
+            parent_seq: None,
+            parent_id: None,
+            kind: BlockKind::TableCell {
+                row: *row,
+                column: *column,
+                row_span: 1,
+                col_span: 1,
+            },
+            key: None,
+            field: None,
+            config: None,
+            apk_role: None,
+            text: (*text).to_owned(),
+            source_span: None,
+            source_line: None,
+            password_continuation: false,
+            hidden: None,
+            password_sheet: false,
+            origin: TextOrigin::Native,
+            confidence: None,
+        })
+        .collect();
+    if blocks.is_empty() {
+        return BTreeSet::new();
+    }
+    match Layout::infer(&blocks, true) {
+        // 备注、地址这类不产出秘密的标签也算“规则已认出”：模型不能把备注列改判成口令列。
+        Layout::Rows { fields, .. } => fields.into_keys().collect(),
+        _ => BTreeSet::new(),
+    }
 }
 
 #[derive(Clone)]
@@ -439,6 +529,7 @@ fn nonempty_native_cells(row: &[FedBlock]) -> impl Iterator<Item = &FedBlock> {
 
 fn unique_headers<'a>(
     headers: impl Iterator<Item = (u32, &'a FedBlock)>,
+    single: bool,
 ) -> Option<BTreeMap<u32, Header>> {
     let mut keys = BTreeSet::new();
     let mut result = BTreeMap::new();
@@ -450,25 +541,75 @@ fn unique_headers<'a>(
             }
         }
     }
-    (keys.len() >= 2 && keys.iter().any(|label| label.key().is_some())).then_some(result)
+    let enough = keys.len() >= 2 || (single && keys.iter().any(|label| label.standalone()));
+    (enough && keys.iter().any(|label| label.key().is_some())).then_some(result)
 }
 
 fn row_headers(row: &[FedBlock]) -> Option<BTreeMap<u32, Header>> {
+    // 只有一个已知标签的表头行（只有“主机名”一列的清单、只有口令列的隐藏表）要求这一行别的格都空着，
+    // 免得把“账号 | fixture_user”这类表单行或数据行当成表头。
+    let single = nonempty_native_cells(row).take(2).count() == 1;
     unique_headers(
         nonempty_native_cells(row)
             .filter(|cell| span(cell) == (1, 1))
             .map(|cell| (col_of(cell), cell)),
+        single,
     )
 }
 
-fn supports_row(row: &[FedBlock], fields: &BTreeMap<u32, Header>) -> bool {
+/// 一行里落在字段列、本身不是标签的值所在的列。
+fn field_values(row: &[FedBlock], fields: &BTreeMap<u32, Header>) -> BTreeSet<u32> {
     nonempty_native_cells(row)
         .filter(|cell| {
             fields.contains_key(&col_of(cell)) && label(cell).is_none() && span(cell) == (1, 1)
         })
-        .take(2)
-        .count()
-        == 2
+        .map(col_of)
+        .collect()
+}
+
+/// 表头之后的数据行支撑字段列。列的判断按全列取样（至多 [`START_ROWS`] 个连续数据行），
+/// 不只看首行：台账首行的口令常留空（口令写在别处），不能因此整表不认。
+/// 首行仍须紧接表头、且在字段列里有值；遇到再次出现的表头或空行就停。
+fn supports_rows(rows: &[&[FedBlock]], boundary: u32, fields: &BTreeMap<u32, Header>) -> bool {
+    let Some(first) = rows.first() else {
+        return false;
+    };
+    if row_of(&first[0]) != boundary.saturating_add(1) {
+        return false;
+    }
+    let mut seen = field_values(first, fields);
+    if seen.is_empty() {
+        return false;
+    }
+    // 只有一列的清单里再出现标签（“账号 / 值 / 口令 / 值”），是上下排的表单，不按列清单处理。
+    if fields.len() == 1
+        && rows
+            .iter()
+            .take(START_ROWS)
+            .any(|row| nonempty_native_cells(row).any(|cell| label(cell).is_some()))
+    {
+        return false;
+    }
+    let need = fields.len().min(2);
+    let mut expected = boundary.saturating_add(1);
+    for row in rows.iter().skip(1).take(START_ROWS - 1) {
+        if seen.len() >= need {
+            break;
+        }
+        expected = expected.saturating_add(1);
+        if row_of(&row[0]) != expected
+            || nonempty_native_cells(row)
+                .any(|cell| fields.contains_key(&col_of(cell)) && label(cell).is_some())
+        {
+            break;
+        }
+        let values = field_values(row, fields);
+        if values.is_empty() {
+            break;
+        }
+        seen.extend(values);
+    }
+    seen.len() >= need
 }
 
 fn title_row(row: &[FedBlock]) -> bool {
@@ -562,8 +703,7 @@ impl Layout {
                     }
                 }
             }
-            let next = *rows.get(index + 1)?;
-            (row_of(&next[0]) == boundary.saturating_add(1) && supports_row(next, &fields))
+            supports_rows(&rows[index + 1..], boundary, &fields)
                 .then_some(Self::Rows { boundary, fields })
         });
         let choice = choices.next()?;
@@ -615,11 +755,14 @@ impl Layout {
         }) {
             return None;
         }
-        let fields = unique_headers(group.iter().filter_map(|row| {
-            nonempty_native_cells(row)
-                .next()
-                .map(|cell| (row_of(cell), cell))
-        }))?;
+        let fields = unique_headers(
+            group.iter().filter_map(|row| {
+                nonempty_native_cells(row)
+                    .next()
+                    .map(|cell| (row_of(cell), cell))
+            }),
+            false,
+        )?;
         Some(Self::Columns {
             boundary: row_of(&first_row[0]),
             fields,
@@ -751,6 +894,12 @@ impl Layout {
     }
 
     fn field(&self, block: &FedBlock) -> Option<(&Header, u32, u32, &'static str)> {
+        let found = self.located(block)?;
+        // “对应账号或主机”列里只有“账号@主机”写法才是账号；单写的主机名不按账号字段匹配。
+        (found.0.label != Label::AccountOrHost || block.text.contains('@')).then_some(found)
+    }
+
+    fn located(&self, block: &FedBlock) -> Option<(&Header, u32, u32, &'static str)> {
         if block.origin != TextOrigin::Native || block.text.trim().is_empty() {
             return None;
         }
@@ -821,7 +970,7 @@ struct Record {
 impl Record {
     fn observe(&mut self, label: Label, shape: Shape) {
         let slot = match label {
-            Label::Account => &mut self.account,
+            Label::Account | Label::AccountOrHost => &mut self.account,
             Label::Password => &mut self.password,
             _ => return,
         };
@@ -831,7 +980,9 @@ impl Record {
 
     fn paired(&self, label: Label, shape: Shape) -> bool {
         match label {
-            Label::Account => self.account == Some(shape) && self.password == Some(Shape::Fits),
+            Label::Account | Label::AccountOrHost => {
+                self.account == Some(shape) && self.password == Some(Shape::Fits)
+            }
             Label::Password => self.password == Some(shape) && self.account == Some(Shape::Fits),
             _ => false,
         }
@@ -927,7 +1078,10 @@ impl Table {
                         samples.insert(header.block_id.clone(), sample);
                     }
                 }
-                if matches!(header.label, Label::Password | Label::Account) {
+                if matches!(
+                    header.label,
+                    Label::Password | Label::Account | Label::AccountOrHost
+                ) {
                     records
                         .entry(record)
                         .or_default()
@@ -947,7 +1101,10 @@ impl Table {
                     )
                 });
                 let shape = shape.unwrap_or(Shape::Unknown);
-                let access = matches!(header.label, Label::Password | Label::Account);
+                let access = matches!(
+                    header.label,
+                    Label::Password | Label::Account | Label::AccountOrHost
+                );
                 block.field = Some(Field {
                     header: header.clone(),
                     group: group.clone(),

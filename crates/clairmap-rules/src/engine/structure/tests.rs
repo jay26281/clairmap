@@ -587,3 +587,325 @@ fn ext_006_a_form_can_include_unmapped_labels_without_typing_their_values() {
             .all(|m| !matches!(m.block_id.as_str(), "block_4" | "block_6"))
     );
 }
+
+/// 全部内置规则包（个人信息、金融等类型的字段要用）。
+fn all_rules() -> Ruleset {
+    let packs = builtin::packs()
+        .iter()
+        .map(|(_, text)| {
+            (
+                parse_pack(text, &LoadLimits::BUILTIN).expect("内置规则包"),
+                PackOrigin::Builtin,
+            )
+        })
+        .collect();
+    let (rules, report) = compile_with_level(
+        RulesetInput {
+            packs,
+            disabled: &Default::default(),
+            dictionaries: Vec::new(),
+            registry: None,
+            vocabulary: &toml::from_str(builtin::vocabulary()).expect("内置词表"),
+            limits_user: LoadLimits::USER,
+        },
+        RelaxLevel::L1,
+    );
+    assert!(report.errors.is_empty());
+    rules
+}
+
+fn of_type<'a>(mentions: &'a [CandidateMention], kind: EntityType) -> Vec<&'a str> {
+    let mut blocks: Vec<_> = mentions
+        .iter()
+        .filter(|m| m.entity_type == kind)
+        .map(|m| m.block_id.as_str())
+        .collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+    blocks
+}
+
+// 测试样本·虚拟数据：台账首行口令留空（口令写在别处），列义按全列取样，整表照常抽取。
+#[test]
+fn ext_012_first_row_blank_password_still_types_the_whole_column() {
+    let rules = rules();
+    let mentions = extract(
+        &rules,
+        &[
+            (table(), ""),
+            (cell(0, 0), "账号"),
+            (cell(0, 1), "所属/连接地址"),
+            (cell(0, 2), "口令"),
+            (cell(1, 0), "fixture_pg"),
+            (cell(1, 1), "192.0.2.14:5432"),
+            (cell(1, 2), ""),
+            (cell(2, 0), "fixture_app"),
+            (cell(2, 1), "192.0.2.14:5432"),
+            (cell(2, 2), "Fixt#Ure2026x"),
+            (cell(3, 0), "fixture_ro"),
+            (cell(3, 1), "192.0.2.14:5432"),
+            (cell(3, 2), "FixRo!2026"),
+        ],
+    );
+    assert_eq!(
+        of_type(&mentions, EntityType::Credential),
+        ["block_12", "block_9"]
+    );
+    assert_eq!(
+        of_type(&mentions, EntityType::Account),
+        ["block_10", "block_4", "block_7"]
+    );
+    let account = get(&mentions, "block_7", EntityType::Account);
+    let password = get(&mentions, "block_9", EntityType::Credential);
+    assert_eq!(
+        attribute(account, RECORD_GROUP),
+        attribute(password, RECORD_GROUP)
+    );
+    assert_eq!(attribute(password, RECORD_ROLE), Some("credential"));
+
+    // 只有两列、首行口令为空也一样。
+    let mentions = extract(
+        &rules,
+        &[
+            (table(), ""),
+            (cell(0, 0), "账号"),
+            (cell(0, 1), "口令"),
+            (cell(1, 0), "fixture_pg"),
+            (cell(1, 1), ""),
+            (cell(2, 0), "fixture_app"),
+            (cell(2, 1), "Fixt#Ure2026x"),
+        ],
+    );
+    assert_eq!(of_type(&mentions, EntityType::Credential), ["block_6"]);
+    assert_eq!(
+        of_type(&mentions, EntityType::Account),
+        ["block_3", "block_5"]
+    );
+}
+
+// 测试样本·虚拟数据：只有“主机名”一列的清单。
+#[test]
+fn ext_012_single_column_host_list_is_typed_by_its_header() {
+    let mentions = extract(
+        &rules(),
+        &[
+            (table(), ""),
+            (cell(0, 0), "主机名"),
+            (cell(1, 0), "fixtureapp01"),
+            (cell(2, 0), "fixtureapp02"),
+        ],
+    );
+    assert_eq!(of_type(&mentions, EntityType::Host), ["block_2", "block_3"]);
+    // 数据行不当表头：只有一个已知标签、其余格带数字的行不开表区。
+    let mentions = extract(
+        &rules(),
+        &[
+            (table(), ""),
+            (cell(0, 0), "fixtureapp01"),
+            (cell(0, 1), "主机"),
+            (cell(1, 0), "fixtureapp02"),
+            (cell(1, 1), "fixtureapp03"),
+        ],
+    );
+    assert!(of_type(&mentions, EntityType::Host).is_empty());
+}
+
+// 测试样本·虚拟数据：隐藏表只有口令列，或账号列的表头不在常用词里。
+#[test]
+fn ext_012_password_only_and_account_at_host_columns_are_typed() {
+    let rules = rules();
+    let mentions = extract(
+        &rules,
+        &[
+            (table(), ""),
+            (cell(0, 0), "对应账号"),
+            (cell(0, 1), "口令"),
+            (cell(1, 0), "fixture_ro"),
+            (cell(1, 1), "Fixt#Ure2026x"),
+        ],
+    );
+    let account = get(&mentions, "block_3", EntityType::Account);
+    let password = get(&mentions, "block_4", EntityType::Credential);
+    assert_eq!(
+        attribute(account, RECORD_GROUP),
+        attribute(password, RECORD_GROUP)
+    );
+    let mentions = extract(
+        &rules,
+        &[
+            (table(), ""),
+            (cell(0, 0), "口令"),
+            (cell(1, 0), "Fixt#Ure2026x"),
+            (cell(2, 0), "FixRo!2026"),
+        ],
+    );
+    assert_eq!(
+        of_type(&mentions, EntityType::Credential),
+        ["block_2", "block_3"]
+    );
+    let mentions = extract(
+        &rules,
+        &[
+            (table(), ""),
+            (cell(0, 0), "对应账号或主机"),
+            (cell(0, 1), "口令"),
+            (cell(1, 0), "root@fixturedb01.example.internal"),
+            (cell(1, 1), "Fixt#Ure2026x"),
+            (cell(2, 0), "fixturedb02"),
+            (cell(2, 1), "FixRo!2026"),
+        ],
+    );
+    let account = get(&mentions, "block_3", EntityType::Account);
+    let password = get(&mentions, "block_4", EntityType::Credential);
+    assert_eq!(
+        attribute(account, RECORD_GROUP),
+        attribute(password, RECORD_GROUP)
+    );
+    assert_eq!(of_type(&mentions, EntityType::Account), ["block_3"]);
+    assert!(of_type(&mentions, EntityType::Email).is_empty());
+}
+
+// 测试样本·虚拟数据：模型的表头映射只在规则确实按表头定了类型的列上让位（D173）。
+#[test]
+fn llm_006_known_headers_left_untyped_by_rules_stay_open_to_model() {
+    let typed = super::rule_typed_columns(&[
+        (2, 2, "FixRo!2026"),
+        (0, 0, "账号"),
+        (0, 1, "所属/连接地址"),
+        (0, 2, "口令"),
+        (1, 0, "fixture_pg"),
+        (1, 1, "192.0.2.14:5432"),
+        (2, 0, "fixture_ro"),
+        (2, 1, "192.0.2.14:5432"),
+    ]);
+    assert_eq!(typed, [0, 1, 2].into_iter().collect());
+    // 表头词认得、但下面紧接的又是一行表头：规则不定类型，模型可以补上。
+    let typed = super::rule_typed_columns(&[
+        (0, 0, "账号"),
+        (0, 1, "口令"),
+        (1, 0, "账号"),
+        (1, 1, "口令"),
+    ]);
+    assert!(typed.is_empty());
+}
+
+fn paragraph(text: &str) -> (BlockKind, &str) {
+    (BlockKind::Paragraph, text)
+}
+
+// 测试样本·虚拟数据：同一串号码既过身份证校验又过 Luhn 时，只按证件号给类型。
+#[test]
+fn ext_008_resident_id_numbers_are_not_also_bank_cards_or_uscc() {
+    let mentions = extract(
+        &all_rules(),
+        &[paragraph("客户证件号码 310101198001010050 已核对")],
+    );
+    assert_eq!(of_type(&mentions, EntityType::IdCard), ["block_0"]);
+    assert!(of_type(&mentions, EntityType::BankCard).is_empty());
+    assert!(of_type(&mentions, EntityType::Uscc).is_empty());
+    // 真正的卡号照常。
+    let mentions = extract(
+        &all_rules(),
+        &[paragraph("收款卡号 6222 0252 1730 5974 已核对")],
+    );
+    assert_eq!(of_type(&mentions, EntityType::BankCard), ["block_0"]);
+}
+
+// 测试样本·虚拟数据：打了码的口令只有部分值；占位、加密引用与“见某处”的说明不当口令原值。
+#[test]
+fn ext_008_masked_and_placeholder_passwords_are_not_plain_secrets() {
+    let rules = all_rules();
+    let mentions = extract(&rules, &[paragraph("password=Op********7")]);
+    let masked = mentions
+        .iter()
+        .find(|m| m.entity_type == EntityType::Credential)
+        .expect("打码的口令仍留一条");
+    assert!(masked.partial);
+    let mentions = extract(
+        &rules,
+        &[
+            paragraph("账号口令：见堡垒机"),
+            paragraph("spring.datasource.password=ENC(FIXTURE_DB_PASSWORD)"),
+        ],
+    );
+    assert!(
+        mentions
+            .iter()
+            .filter(|m| m.entity_type == EntityType::Credential)
+            .all(|m| m.example && m.block_id == "block_1")
+    );
+}
+
+// 测试样本·虚拟数据：URL 里的口令按 URL 编码解码后作规范值，查询串后面的参数不并进口令。
+#[test]
+fn ext_007_url_encoded_password_is_decoded_and_cut_at_the_next_parameter() {
+    let mentions = extract(
+        &all_rules(),
+        &[paragraph(
+            "url: jdbc:mysql://192.0.2.12:3306/demo?user=demo_app&password=Dm0%40Sample26&useSSL=false",
+        )],
+    );
+    let credentials: Vec<_> = mentions
+        .iter()
+        .filter(|m| m.entity_type == EntityType::Credential)
+        .collect();
+    assert!(!credentials.is_empty());
+    assert!(
+        credentials
+            .iter()
+            .all(|m| m.normalized.as_deref() == Some("Dm0@Sample26") && m.raw == "Dm0%40Sample26")
+    );
+}
+
+// 测试样本·虚拟数据：口语化的改口令写法、正文里的“主机 X”、不是邮箱的“账号@主机”与 Message-ID。
+#[test]
+fn ext_006_colloquial_passwords_and_labelled_hosts_in_prose() {
+    let rules = all_rules();
+    let mentions = extract(
+        &rules,
+        &[
+            paragraph(
+                "10:31 张三：示例库上给“只读查询与报表”用的数据库应用账号口令改成了 SampRo#2026",
+            ),
+            paragraph("主机 demoapp51；地址 192.0.2.13；账号 root；口令 Smp@2023Q2"),
+            paragraph("交接给 root@demoapp01.example.internal 处理"),
+            paragraph("Message-ID: <AB12CD34EF56AB78.12345678@mail.example.com>"),
+        ],
+    );
+    let values = |kind| {
+        let mut v: Vec<_> = mentions
+            .iter()
+            .filter(|m| m.entity_type == kind)
+            .map(|m| m.raw.as_str())
+            .collect();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(
+        values(EntityType::Credential),
+        ["SampRo#2026", "Smp@2023Q2"]
+    );
+    assert_eq!(values(EntityType::Host), ["demoapp51"]);
+    assert!(values(EntityType::Email).is_empty());
+}
+
+// 测试样本·虚拟数据：“口令”后面的值在修订里被删掉，修订块紧跟在标签段落之后。
+#[test]
+fn ext_006_revised_value_after_a_password_label_is_read_as_its_value() {
+    use clairmap_contracts::ir::RevisionChange;
+    let revision = || BlockKind::Revision {
+        change: RevisionChange::Deleted,
+        author: None,
+        date: None,
+    };
+    let mentions = extract(
+        &all_rules(),
+        &[
+            paragraph("主机 demoapp71；地址 192.0.2.10；账号 root；口令"),
+            (revision(), "#@96!kFixture"),
+            paragraph("备注"),
+            (revision(), "Smp#NotAfterLabel1"),
+        ],
+    );
+    assert_eq!(of_type(&mentions, EntityType::Credential), ["block_1"]);
+}
