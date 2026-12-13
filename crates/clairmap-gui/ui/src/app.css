@@ -4454,3 +4454,21 @@ button.cand-main:not(:disabled):hover {
   text-align: center;
   font-size: 13px;
 }
+
+/* 实体页：按值找与排序；口令一行下面给出所属的主机与账号（试用评测第 4 节第 5 条） */
+.entity-find {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.entity-find input {
+  flex: 1;
+  min-width: 0;
+}
+
+.related-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
