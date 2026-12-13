@@ -116,6 +116,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             |engine, params: NoteAddParams| add(engine, params).map(Reply::ok),
         )
         .args(ADD_ARGS)
+        // ADR-0052 的契约先行：这些字段待核心线实现后开放。
+        .pending_fields(&["category", "tag"])
         .examples(&[
             Example {
                 note: "从标准输入读取正文（推荐，正文不留在命令行上）；PowerShell 先设 $OutputEncoding = [System.Text.UTF8Encoding]::new()，再 '内容' | clairmap note add --text -",
@@ -490,6 +492,9 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         on_duplicate,
         project,
         no_parse,
+        // 尚未开放（ADR-0052），调用时给了就已在注册表一层被拒绝。
+        category: _,
+        tag: _,
     } = params;
     validate_input(text.as_deref(), from_clipboard)?;
     let (runtime, session) = write_session(engine, project.as_deref(), AuditAction::NoteAdd)?;

@@ -1,0 +1,110 @@
+{
+  "$defs": {
+    "Sensitivity": {
+      "description": "敏感级别（对齐 GB/T 43697-2024 的分级）。",
+      "oneOf": [
+        {
+          "const": "normal",
+          "description": "一般。",
+          "type": "string"
+        },
+        {
+          "const": "important",
+          "description": "重要。首版规则只给这一级（含秘密类实体的资料）。",
+          "type": "string"
+        },
+        {
+          "const": "core",
+          "description": "核心。只由人工设。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.doc-classify-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`doc classify` 的参数：人工设或清类别与敏感级别、加或去标签。\n\n`documents` 与 `batch` 恰好给一种；每次至少改一项；`category` 与 `clear_category`、`sensitivity` 与\n`clear_sensitivity` 互斥。人工设的值来源记为人工，清除之后回落到规则或模型的值。审计 `doc_classify` 不记标签文字。",
+  "properties": {
+    "batch": {
+      "default": null,
+      "description": "整批：批次的写法同 `batch show`，含解析时展开出来的子文件。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "category": {
+      "default": null,
+      "description": "设类别：分类表里的 ID（`class list`）；`uncategorized` 不能设，用 `clear_category`。",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "clear_category": {
+      "default": false,
+      "description": "清除人工设的类别。",
+      "type": "boolean"
+    },
+    "clear_sensitivity": {
+      "default": false,
+      "description": "清除人工设的敏感级别。",
+      "type": "boolean"
+    },
+    "documents": {
+      "default": [],
+      "description": "文档 ID 或前缀（可多个），规则同 `doc show`。",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 10000,
+      "type": "array"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sensitivity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Sensitivity"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "设敏感级别。"
+    },
+    "tag": {
+      "default": [],
+      "description": "加标签（可重复）：去首尾空白后 1–64 个字符，不含控制字符与换行。",
+      "items": {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
+    "untag": {
+      "default": [],
+      "description": "去掉人工加的标签（可重复）；规则与 YARA 的标签不受影响。",
+      "items": {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 32,
+      "type": "array"
+    }
+  },
+  "title": "DocClassifyParams",
+  "type": "object"
+}

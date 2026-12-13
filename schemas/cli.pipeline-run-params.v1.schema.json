@@ -1,0 +1,69 @@
+{
+  "$defs": {
+    "PipelineSegment": {
+      "description": "流水线的一段（command-api.md 第 18.1 节）。顺序即推进顺序。",
+      "oneOf": [
+        {
+          "const": "parse",
+          "description": "解析：识别、解析、展开容器、OCR。",
+          "type": "string"
+        },
+        {
+          "const": "extract",
+          "description": "抽取：L0 规则抽取与 YARA 分类；ING-017 的规则分类与资料导航摘要随抽取提交维护。",
+          "type": "string"
+        },
+        {
+          "const": "graph",
+          "description": "图谱：从提及投影实体与关系（ADR-0045 D155 的待办）。",
+          "type": "string"
+        },
+        {
+          "const": "index",
+          "description": "索引：当前 epoch 的全文索引目标，含初扫与格式不兼容时的重建（ADR-0052 D176）。",
+          "type": "string"
+        },
+        {
+          "const": "llm",
+          "description": "模型：语义分析队列；只在开启了自动模型分析且模型可用时推进（第 18.4 节）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.pipeline-run-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`pipeline run` 的参数（第 18.5 节）：按预算推进全部待办，可续跑、幂等。",
+  "properties": {
+    "budget_secs": {
+      "default": null,
+      "description": "本次调用的预算（秒），到了在批边界收尾；缺省不限，跑到追平。界面后台每次给约 30 秒。",
+      "format": "uint32",
+      "minimum": 1,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "segment": {
+      "default": [],
+      "description": "只推进这些段（可重复，取并集）；缺省全部（模型段只在条件满足时）。",
+      "items": {
+        "$ref": "#/$defs/PipelineSegment"
+      },
+      "maxItems": 5,
+      "type": "array"
+    }
+  },
+  "title": "PipelineRunParams",
+  "type": "object"
+}

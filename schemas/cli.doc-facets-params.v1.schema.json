@@ -1,0 +1,708 @@
+{
+  "$defs": {
+    "DocFacetKind": {
+      "description": "`doc facets` 的分面。",
+      "oneOf": [
+        {
+          "const": "format",
+          "description": "格式大类。",
+          "type": "string"
+        },
+        {
+          "const": "dir",
+          "description": "原始目录（`dir` 的直接子目录，不给 `dir` 时是导入根）。",
+          "type": "string"
+        },
+        {
+          "const": "source",
+          "description": "来源。",
+          "type": "string"
+        },
+        {
+          "const": "batch",
+          "description": "批次。",
+          "type": "string"
+        },
+        {
+          "const": "entity",
+          "description": "所含实体：按大类给出，带各类型的计数。",
+          "type": "string"
+        },
+        {
+          "const": "tag",
+          "description": "标签（规则、YARA 与人工）。",
+          "type": "string"
+        },
+        {
+          "const": "status",
+          "description": "解析状态。",
+          "type": "string"
+        },
+        {
+          "const": "category",
+          "description": "类别（ING-017 接通后）。",
+          "type": "string"
+        },
+        {
+          "const": "sensitivity",
+          "description": "敏感级别（ING-017 接通后）。",
+          "type": "string"
+        }
+      ]
+    },
+    "DocKindFilter": {
+      "description": "`doc list` 按种类筛选（ADR-0043 D136）。",
+      "oneOf": [
+        {
+          "const": "file",
+          "description": "文件：首次出处是导入的文件、文件夹里的文件、展开出来的子文件或备用数据流。",
+          "type": "string"
+        },
+        {
+          "const": "note",
+          "description": "随手记：首次出处是 `note add`。",
+          "type": "string"
+        }
+      ]
+    },
+    "DocParseStateFilter": {
+      "description": "`doc list` 按解析状态筛选（ADR-0043 D136）：与摘要的 `parse_status` 一一对应，另加 `none`。",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "没有结果：没入过队，或最新一代在排队、运行中。",
+          "type": "string"
+        },
+        {
+          "const": "parsed",
+          "description": "最新一代成功。",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "最新一代失败。",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "暂不支持的格式。",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "被阻塞（如等待口令）。",
+          "type": "string"
+        },
+        {
+          "const": "held",
+          "description": "已暂缓（等 `parse run --resume-held`）。",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "还没有解析任务（摘要里没有 `parse_status`）。",
+          "type": "string"
+        }
+      ]
+    },
+    "EntityCategory": {
+      "description": "实体类型的大类，对应 ontology.md 2.2 的 `####` 小节，供界面分组使用。",
+      "oneOf": [
+        {
+          "const": "network",
+          "description": "网络与 Web 资产：IP、网段、域名、URL、端口服务、网站目录等。",
+          "type": "string"
+        },
+        {
+          "const": "application",
+          "description": "移动与互联网应用：APP、小程序、公众号及其平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "device",
+          "description": "主机、设备与场所：主机、设备标识、机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "software",
+          "description": "系统与软件：业务系统、产品、数据库、文件共享、代码仓库等。",
+          "type": "string"
+        },
+        {
+          "const": "cloud",
+          "description": "云与基础设施：云账号、云资源、对象存储桶、Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "identity",
+          "description": "身份与权限：账号、用户组、目录域。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "凭据与密钥：口令、私钥、公钥、访问密钥、连接串、证书、Webhook。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织与人员：人员、组织、部门、统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "pii",
+          "description": "个人身份信息：电话、邮箱、证件号、社交账号、机构内编号等。",
+          "type": "string"
+        },
+        {
+          "const": "finance",
+          "description": "金融：银行卡号与金融账户号。",
+          "type": "string"
+        },
+        {
+          "const": "compliance",
+          "description": "漏洞、事件与合规：漏洞编号、已报告问题、威胁对象、备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
+    "EntityType": {
+      "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
+      "oneOf": [
+        {
+          "const": "ip",
+          "description": "IP 地址。",
+          "type": "string"
+        },
+        {
+          "const": "cidr",
+          "description": "网段 / IP 范围。",
+          "type": "string"
+        },
+        {
+          "const": "domain",
+          "description": "域名。",
+          "type": "string"
+        },
+        {
+          "const": "url",
+          "description": "URL。",
+          "type": "string"
+        },
+        {
+          "const": "mac",
+          "description": "MAC 地址。",
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "邮箱。",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "电话号码。",
+          "type": "string"
+        },
+        {
+          "const": "id_card",
+          "description": "公民身份号码。",
+          "type": "string"
+        },
+        {
+          "const": "bank_card",
+          "description": "银行卡号。",
+          "type": "string"
+        },
+        {
+          "const": "uscc",
+          "description": "统一社会信用代码。",
+          "type": "string"
+        },
+        {
+          "const": "account",
+          "description": "账号。",
+          "type": "string"
+        },
+        {
+          "const": "credential",
+          "description": "口令、令牌与其他静态秘密。",
+          "type": "string"
+        },
+        {
+          "const": "private_key",
+          "description": "私钥。",
+          "type": "string"
+        },
+        {
+          "const": "access_key",
+          "description": "访问密钥（云 AK 与第三方 API Key）。",
+          "type": "string"
+        },
+        {
+          "const": "connection_string",
+          "description": "连接串。",
+          "type": "string"
+        },
+        {
+          "const": "password_hash",
+          "description": "口令哈希。",
+          "type": "string"
+        },
+        {
+          "const": "certificate",
+          "description": "证书。",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "主机。",
+          "type": "string"
+        },
+        {
+          "const": "business_system",
+          "description": "业务系统。",
+          "type": "string"
+        },
+        {
+          "const": "person",
+          "description": "人员。",
+          "type": "string"
+        },
+        {
+          "const": "organization",
+          "description": "组织。",
+          "type": "string"
+        },
+        {
+          "const": "department",
+          "description": "部门。",
+          "type": "string"
+        },
+        {
+          "const": "service",
+          "description": "端口服务。",
+          "type": "string"
+        },
+        {
+          "const": "web_path",
+          "description": "网站目录 / Web 路径（含 API）。",
+          "type": "string"
+        },
+        {
+          "const": "asn",
+          "description": "自治系统号。",
+          "type": "string"
+        },
+        {
+          "const": "wifi",
+          "description": "无线网络（SSID）。",
+          "type": "string"
+        },
+        {
+          "const": "network_zone",
+          "description": "网络区域 / 安全域。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_app",
+          "description": "APP。",
+          "type": "string"
+        },
+        {
+          "const": "mini_program",
+          "description": "小程序（含快应用、元服务、平台内应用）。",
+          "type": "string"
+        },
+        {
+          "const": "official_account",
+          "description": "公众号（含各平台官方号）。",
+          "type": "string"
+        },
+        {
+          "const": "app_id",
+          "description": "应用与开放平台标识。",
+          "type": "string"
+        },
+        {
+          "const": "chat_group",
+          "description": "群聊。",
+          "type": "string"
+        },
+        {
+          "const": "device_serial",
+          "description": "设备序列号与资产编号。",
+          "type": "string"
+        },
+        {
+          "const": "remote_access_id",
+          "description": "远程控制设备标识。",
+          "type": "string"
+        },
+        {
+          "const": "mobile_device_id",
+          "description": "移动终端与 SIM 标识。",
+          "type": "string"
+        },
+        {
+          "const": "facility",
+          "description": "机房与场所。",
+          "type": "string"
+        },
+        {
+          "const": "product",
+          "description": "产品与版本。",
+          "type": "string"
+        },
+        {
+          "const": "database",
+          "description": "数据库与库名。",
+          "type": "string"
+        },
+        {
+          "const": "file_share",
+          "description": "文件共享。",
+          "type": "string"
+        },
+        {
+          "const": "file_path",
+          "description": "服务器文件路径。",
+          "type": "string"
+        },
+        {
+          "const": "code_repo",
+          "description": "代码仓库。",
+          "type": "string"
+        },
+        {
+          "const": "container_image",
+          "description": "容器镜像。",
+          "type": "string"
+        },
+        {
+          "const": "file_hash",
+          "description": "文件哈希。",
+          "type": "string"
+        },
+        {
+          "const": "data_asset",
+          "description": "数据资产 / 数据集。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_account",
+          "description": "云账号与租户。",
+          "type": "string"
+        },
+        {
+          "const": "cloud_resource",
+          "description": "云资源标识 / ARN。",
+          "type": "string"
+        },
+        {
+          "const": "object_bucket",
+          "description": "对象存储桶。",
+          "type": "string"
+        },
+        {
+          "const": "k8s_cluster",
+          "description": "Kubernetes 集群。",
+          "type": "string"
+        },
+        {
+          "const": "user_group",
+          "description": "用户组与角色。",
+          "type": "string"
+        },
+        {
+          "const": "ad_domain",
+          "description": "目录域与工作组。",
+          "type": "string"
+        },
+        {
+          "const": "public_key",
+          "description": "公钥 / 主机密钥。",
+          "type": "string"
+        },
+        {
+          "const": "webhook",
+          "description": "机器人 Webhook 地址。",
+          "type": "string"
+        },
+        {
+          "const": "id_document",
+          "description": "其他证件号（护照、通行证、军警证件）。",
+          "type": "string"
+        },
+        {
+          "const": "social_account",
+          "description": "社交与即时通讯账号。",
+          "type": "string"
+        },
+        {
+          "const": "member_no",
+          "description": "机构内编号（工号、学号、病历号、客户号、社保与公积金号、单据号）。",
+          "type": "string"
+        },
+        {
+          "const": "vehicle_id",
+          "description": "车辆标识（车牌、车架号）。",
+          "type": "string"
+        },
+        {
+          "const": "address",
+          "description": "地址。",
+          "type": "string"
+        },
+        {
+          "const": "financial_account",
+          "description": "金融账户号（银行账号、证券账户、钱包地址）。",
+          "type": "string"
+        },
+        {
+          "const": "vulnerability",
+          "description": "漏洞编号。",
+          "type": "string"
+        },
+        {
+          "const": "reported_issue",
+          "description": "已报告的安全问题与事件。",
+          "type": "string"
+        },
+        {
+          "const": "threat_entity",
+          "description": "威胁对象（恶意软件、攻击工具、威胁组织）。",
+          "type": "string"
+        },
+        {
+          "const": "filing_number",
+          "description": "备案与许可编号。",
+          "type": "string"
+        }
+      ]
+    },
+    "FormatGroup": {
+      "description": "格式大类（command-api.md 第 12.3 节的表）。随手记不归格式大类，单列为 [`FormatGroup::Note`]。",
+      "oneOf": [
+        {
+          "const": "document",
+          "description": "办公文档（含网页、图示与纯文本文档）。",
+          "type": "string"
+        },
+        {
+          "const": "spreadsheet",
+          "description": "表格。",
+          "type": "string"
+        },
+        {
+          "const": "config",
+          "description": "配置（含运维连接配置、远程工具会话导出、开发工具导出）。",
+          "type": "string"
+        },
+        {
+          "const": "code",
+          "description": "代码。",
+          "type": "string"
+        },
+        {
+          "const": "log",
+          "description": "日志。",
+          "type": "string"
+        },
+        {
+          "const": "image",
+          "description": "图片。",
+          "type": "string"
+        },
+        {
+          "const": "archive",
+          "description": "压缩包与移动应用包。",
+          "type": "string"
+        },
+        {
+          "const": "email",
+          "description": "邮件。",
+          "type": "string"
+        },
+        {
+          "const": "key_cert",
+          "description": "密钥与证书。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "其他：未识别格式、数据库文件、没有扩展名且未识别的文件。",
+          "type": "string"
+        },
+        {
+          "const": "note",
+          "description": "随手记（不是格式大类，只在筛选与分面里单列）。",
+          "type": "string"
+        }
+      ]
+    },
+    "SensitivityFilter": {
+      "description": "按敏感级别筛选：三档之外另有“未判断”。",
+      "oneOf": [
+        {
+          "const": "normal",
+          "description": "一般。",
+          "type": "string"
+        },
+        {
+          "const": "important",
+          "description": "重要。",
+          "type": "string"
+        },
+        {
+          "const": "core",
+          "description": "核心。",
+          "type": "string"
+        },
+        {
+          "const": "unjudged",
+          "description": "未判断：人工、规则、模型都没有给出级别。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.doc-facets-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`doc facets` 的参数：与 `doc list` 相同的筛选（不含 `parent`、排序与分页），加要算的分面。\n\n每个分面的计数按“除本分面以外的全部条件”计算，单位是资料（去重）。",
+  "properties": {
+    "batch": {
+      "default": null,
+      "description": "同 `doc list`。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "category": {
+      "default": [],
+      "description": "同 `doc list`。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "dir": {
+      "default": null,
+      "description": "目录 ID（上一次 `doc facets` 给的）：既是筛选（只算该目录下的资料），也决定 `dir` 分面展开哪一级。",
+      "maxLength": 256,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "dir_direct": {
+      "default": false,
+      "description": "只算直接位于 `dir` 的资料（不含子目录）。",
+      "type": "boolean"
+    },
+    "entity_category": {
+      "default": [],
+      "description": "同 `doc list`。",
+      "items": {
+        "$ref": "#/$defs/EntityCategory"
+      },
+      "type": "array"
+    },
+    "entity_type": {
+      "default": [],
+      "description": "同 `doc list`。",
+      "items": {
+        "$ref": "#/$defs/EntityType"
+      },
+      "type": "array"
+    },
+    "facet": {
+      "default": [],
+      "description": "要算的分面（可重复）；缺省为当前可用的全部。",
+      "items": {
+        "$ref": "#/$defs/DocFacetKind"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "format_group": {
+      "default": [],
+      "description": "同 `doc list`。",
+      "items": {
+        "$ref": "#/$defs/FormatGroup"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DocKindFilter"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "同 `doc list`。"
+    },
+    "name": {
+      "default": null,
+      "description": "同 `doc list`。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sensitivity": {
+      "default": [],
+      "description": "同 `doc list`。",
+      "items": {
+        "$ref": "#/$defs/SensitivityFilter"
+      },
+      "type": "array"
+    },
+    "source": {
+      "default": null,
+      "description": "同 `doc list`。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "default": [],
+      "description": "同 `doc list`。",
+      "items": {
+        "$ref": "#/$defs/DocParseStateFilter"
+      },
+      "type": "array"
+    },
+    "tag": {
+      "default": [],
+      "description": "同 `doc list`。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "type": {
+      "default": [],
+      "description": "同 `doc list`。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "title": "DocFacetsParams",
+  "type": "object"
+}

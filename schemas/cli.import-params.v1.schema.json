@@ -14,6 +14,41 @@
           "type": "string"
         }
       ]
+    },
+    "PipelineUntil": {
+      "description": "写命令接着推进流水线时跑到哪一段为止（含该段；ADR-0052 D174 第 7 点）。\n\n`import`、`parse run`、`doc reparse`、`password add` 的参数；缺省为 [`PipelineUntil::Index`]。",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "只做命令本身的登记（入队、改队列），不消费；界面调用这几条命令时用它，处理交给后台推进。",
+          "type": "string"
+        },
+        {
+          "const": "parse",
+          "description": "跑完解析。",
+          "type": "string"
+        },
+        {
+          "const": "extract",
+          "description": "跑完解析与抽取。",
+          "type": "string"
+        },
+        {
+          "const": "graph",
+          "description": "再加图谱投影。",
+          "type": "string"
+        },
+        {
+          "const": "index",
+          "description": "再加检索索引（缺省）。",
+          "type": "string"
+        },
+        {
+          "const": "all",
+          "description": "再加模型段（只在开启了自动模型分析且模型可用时；否则同 `index`）。",
+          "type": "string"
+        }
+      ]
     }
   },
   "$id": "urn:clairmap:schema:cli.import-params:v1",
@@ -21,6 +56,15 @@
   "additionalProperties": false,
   "description": "`import` 的参数（ING-001、002、005、006、007、011、012）。\n\n请求的“身份”由根路径、过滤条件、来源与策略决定：重跑同一个请求会续导上次中断的批次，`fresh` 则另起一个批次。\n路径只接受合法 Unicode 文本（命令行与 JSON 的限制）；文件系统里的非 UTF-8 名称无损保存，见 `path_raw_b64`。",
   "properties": {
+    "category": {
+      "default": null,
+      "description": "按批次给的人工类别（ING-017，ADR-0052 D177）：分类表里的 ID（`class list`）；压缩包展开出来的子文件继承。",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "cross_mounts": {
       "default": false,
       "description": "允许跨文件系统（Unix）。默认不跨；伪文件系统（procfs、sysfs 等）无论如何都不进入。",
@@ -152,6 +196,29 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "tag": {
+      "default": [],
+      "description": "按批次给的人工标签（可重复）：去首尾空白后 1–64 个字符，不含控制字符与换行；子文件继承。",
+      "items": {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
+    "until": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PipelineUntil"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "导入之后接着推进流水线跑到哪一段为止（含该段；ADR-0052 D174 第 7 点）：`none` 只登记不消费，缺省 `index`，`all` 再加模型段。\n与 `no_parse` 同用是用法错误；界面调用时传 `none`，处理交给后台推进。"
     }
   },
   "required": [

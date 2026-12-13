@@ -376,6 +376,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             |engine, params: ImportParams| import(engine, params),
         )
         .args(IMPORT_ARGS)
+        // ADR-0052 的契约先行：这些字段待核心线实现后开放。
+        .pending_fields(&["until", "category", "tag"])
         .examples(&[
             Example {
                 note: "导入客户提供的文件夹（递归），记录来源；中断（Ctrl-C、断电）后重跑同一条命令即从中断处续导",
@@ -462,6 +464,17 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             |engine, params: DocListDisplayParams| doc_list(engine, params).map(Reply::ok),
         )
         .args(DOC_LIST_ARGS)
+        // ADR-0052 的契约先行：这些字段待核心线实现后开放。
+        .pending_fields(&[
+            "format_group",
+            "dir",
+            "dir_direct",
+            "entity_category",
+            "entity_type",
+            "tag",
+            "category",
+            "sensitivity",
+        ])
         .examples(&[
             Example {
                 note: "列出文档",

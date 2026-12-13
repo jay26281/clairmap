@@ -68,6 +68,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             |engine, params: PasswordAddParams| password_add(engine, params),
         )
         .args(ADD_ARGS)
+        // ADR-0052 的契约先行：这些字段待核心线实现后开放。
+        .pending_fields(&["until"])
         .examples(&[
             Example {
                 note: "在交互终端里加一条口令（按提示输入，不回显）",

@@ -1,0 +1,81 @@
+{
+  "$defs": {
+    "PipelineSegment": {
+      "description": "流水线的一段（command-api.md 第 18.1 节）。顺序即推进顺序。",
+      "oneOf": [
+        {
+          "const": "parse",
+          "description": "解析：识别、解析、展开容器、OCR。",
+          "type": "string"
+        },
+        {
+          "const": "extract",
+          "description": "抽取：L0 规则抽取与 YARA 分类；ING-017 的规则分类与资料导航摘要随抽取提交维护。",
+          "type": "string"
+        },
+        {
+          "const": "graph",
+          "description": "图谱：从提及投影实体与关系（ADR-0045 D155 的待办）。",
+          "type": "string"
+        },
+        {
+          "const": "index",
+          "description": "索引：当前 epoch 的全文索引目标，含初扫与格式不兼容时的重建（ADR-0052 D176）。",
+          "type": "string"
+        },
+        {
+          "const": "llm",
+          "description": "模型：语义分析队列；只在开启了自动模型分析且模型可用时推进（第 18.4 节）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.pipeline-retry-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`pipeline retry` 的参数（第 18.6 节）：把某一段的失败项重新排进待办，只登记、不消费。\n`reason`、`doc` 与 `all` 三者恰好选一种；都不给或同给是用法错误。",
+  "properties": {
+    "all": {
+      "default": false,
+      "description": "重排本段的全部失败项。",
+      "type": "boolean"
+    },
+    "doc": {
+      "default": [],
+      "description": "只重排这些资料的失败项（可重复）：文档 ID 或前缀，规则同 `doc show`。",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 1000,
+      "type": "array"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "default": [],
+      "description": "只重排这些原因代码的失败项（可重复）。",
+      "items": {
+        "pattern": "^[a-z][a-z0-9_]{0,63}$",
+        "type": "string"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
+    "segment": {
+      "$ref": "#/$defs/PipelineSegment",
+      "description": "段（必填）。归档项目只允许 `index`。"
+    }
+  },
+  "required": [
+    "segment"
+  ],
+  "title": "PipelineRetryParams",
+  "type": "object"
+}

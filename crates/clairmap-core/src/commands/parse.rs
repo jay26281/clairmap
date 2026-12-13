@@ -132,6 +132,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             |engine, params: ParseRunParams| parse_run(engine, params),
         )
         .args(RUN_ARGS)
+        // ADR-0052 的契约先行：这些字段待核心线实现后开放。
+        .pending_fields(&["until"])
         .examples(&[
             Example {
                 note: "处理队列里全部待解析的文档",
@@ -207,6 +209,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             |engine, params: DocReparseParams| doc_reparse(engine, params),
         )
         .args(REPARSE_ARGS)
+        // ADR-0052 的契约先行：这些字段待核心线实现后开放。
+        .pending_fields(&["until"])
         .examples(&[
             Example {
                 note: "重新解析一个文档",

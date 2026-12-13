@@ -1,4 +1,41 @@
 {
+  "$defs": {
+    "PipelineUntil": {
+      "description": "写命令接着推进流水线时跑到哪一段为止（含该段；ADR-0052 D174 第 7 点）。\n\n`import`、`parse run`、`doc reparse`、`password add` 的参数；缺省为 [`PipelineUntil::Index`]。",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "只做命令本身的登记（入队、改队列），不消费；界面调用这几条命令时用它，处理交给后台推进。",
+          "type": "string"
+        },
+        {
+          "const": "parse",
+          "description": "跑完解析。",
+          "type": "string"
+        },
+        {
+          "const": "extract",
+          "description": "跑完解析与抽取。",
+          "type": "string"
+        },
+        {
+          "const": "graph",
+          "description": "再加图谱投影。",
+          "type": "string"
+        },
+        {
+          "const": "index",
+          "description": "再加检索索引（缺省）。",
+          "type": "string"
+        },
+        {
+          "const": "all",
+          "description": "再加模型段（只在开启了自动模型分析且模型可用时；否则同 `index`）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
   "$id": "urn:clairmap:schema:cli.parse-run-params:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
@@ -49,6 +86,18 @@
       "default": false,
       "description": "先把 `failed` 的任务重新入队（代次加一），再消费。",
       "type": "boolean"
+    },
+    "until": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PipelineUntil"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "消费解析队列之后接着推进流水线跑到哪一段为止（含该段，`limit` 只限解析段；ADR-0052 D174 第 7 点）：`none` 只登记不消费，缺省 `index`，`all` 再加模型段。\n界面调用时传 `none`，处理交给后台推进。"
     }
   },
   "title": "ParseRunParams",
