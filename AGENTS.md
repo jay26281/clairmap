@@ -61,7 +61,7 @@ testdata/                虚构的行业测试资料、格式工具包与标注�
 1. 明文内容、凭据、密钥不得进入日志、错误信息、panic 信息或临时文件（SEC-006、LOG-004）；敏感值默认按明文显示；遮挡模式只覆盖已经做好的那几条 CLI 命令，之后新增的命令、界面与导出不再做遮挡与 `--reveal`（SEC-012、RPT-001，D156）。
 2. 不可信文件只能在沙箱 worker 中识别、解析、展开；worker 与插件只能读取白名单（随包运行时目录与操作系统库），其余一律不可读；任何位置不可写；无网络、无子进程；不继承父进程的环境、句柄与工作目录；输出一律按 Schema 严格校验（SBX-001、SBX-006、ADR-0034）。Windows 上没有访问控制的卷（FAT32、exFAT）是沙箱的已知缺口：产品自己的位置在这类卷上时禁用文件解析，其余情形只提醒（D41）。唯一例外：Windows 上对已成功打开的普通文件，核心读取并解析其 `Zone.Identifier` 备用数据流（至多 4096 字节，只取 `ZoneId`、`ReferrerUrl`、`HostUrl`；解析函数在 `clairmap-platform`，只有 `ingest/file.rs` 一个调用点，R11 对 `crates/` 下全部非测试代码把关；D31、ADR-0032 第 2 条）。
 3. 解析器绝不访问外部资源（远程模板、外链图片、UNC 路径、PDF 动作），只识别并报告（PRS-005）。
-4. 密码学只用 `docs/specs/crypto.md` 列出的算法与成熟实现，不自造构造（SEC-004）；SQLCipher 的 `cipher_memory_security` 保持开启，不为吞吐关闭（D35、ADR-0029 的补充）。
+4. 密码学只用 `docs/specs/crypto.md` 列出的算法与成熟实现，不自造构造（SEC-004）；SQLCipher 的 `cipher_memory_security` 缺省开启；只有用户在本机设置里明确打开高吞吐模式（`performance.high_throughput`）时关闭（D178，修订 D35、ADR-0029）；代码里不得另行关闭或绕过提醒与确认。
 5. 审计日志不可关闭，不得留任何跳过审计的代码路径（LOG-003）。
 6. 不用自增整数做跨表引用；记录带创建客户端与 HLC 时间戳，删除用墓碑（ARC-009）。
 7. 不引入 AGPL / GPL 等强 copyleft 依赖，Rust 与 Python 依赖都一样；新依赖须通过许可证审计（ARC-010、ARC-014）。

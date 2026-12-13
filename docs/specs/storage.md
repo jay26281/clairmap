@@ -32,7 +32,7 @@
 
 `Db::open` 的固定序列（细节与理由见 ADR-0029 第 3 条与 `infra/db/open.rs` 的文档）。进程首次打开文件库之前，先用一个内存连接完成 SQLCipher 的进程级初始化；同时到达的线程等待同一结果。探针检查 `cipher_version` 非空，并确认初始化末尾注册的 SQLCipher 函数可编译，不执行该函数，不接触库文件或密钥。之后写连接与读连接各自走第 1–6 步，再分别配置：
 
-1. 关闭 SQLCipher 自己写到 stderr 的日志；`PRAGMA cipher_memory_security = ON` 并读回为 1（锁页并在释放前清零；不为导入吞吐关闭，D35）；
+1. 关闭 SQLCipher 自己写到 stderr 的日志；`PRAGMA cipher_memory_security = ON` 并读回为 1（锁页并在释放前清零；不为导入吞吐关闭，D35）。**修订（D178）**：进程级初始化读一次全局配置文件的 `performance.high_throughput`，为 `true` 的进程跳过这条 PRAGMA、读回应为 0（SQLCipher 的这个开关是进程级的，只能打开、不能关上，所以由进程级初始化定下、本进程的全部连接一致）；期望开启而读回为 0 拒绝打开，期望关闭而读回为 1 是安全方向、不拒绝；
 2. `PRAGMA key = "x'<64 位十六进制>'"`：十六进制文本与拼好的 SQL 放在 `Zeroizing` 里，用后清零，不进日志与错误信息，不进语句缓存；
 3. `PRAGMA temp_store = MEMORY` 并读回为 2（临时表与排序不落盘）；
 4. `PRAGMA recursive_triggers = ON` 并读回为 1：`REPLACE` 冲突解决删除旧行时也要触发 `DELETE` 触发器，审计表的“只追加”才挡得住 `INSERT OR REPLACE`（log-events.md 第 4.4 节）；
