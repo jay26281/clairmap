@@ -188,3 +188,9 @@ Windows 上沙箱挡不住解析进程读写这类卷（Server 2016 与 Windows 
 - 发现环境变量 `CLAIRMAP_SANDBOX_MIN_LEVEL` 时不认它的值，解析照常按全局配置文件的值执行，并给一条提醒；`doctor` 报警告级发现。
 - 设为 L0 要人确认：只在交互终端或 GUI 的确认框里接受，`--yes` 不能代答，MCP 与本地 API 拒绝。
 - 依据：ADR-0034 第 3.5 节（R10，按取舍原则改写）。
+
+## 补充（2026-12-13，D178：`performance.high_throughput` 的例外）
+
+- 高吞吐模式的开关 `performance.high_throughput` 与 `sandbox.min_level` 同样只认全局配置文件：不走环境变量层与项目层，没有命令参数，是 D40 一般规则的又一个例外。
+- 发现环境变量 `CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT` 时不认它的值、按全局配置文件执行并提醒；`doctor` 报 `HIGH_THROUGHPUT_ENV`（警告）。
+- 设为 `true` 要人确认，规则同上一条的 L0。依据：决策记录 D178、ADR-0029 的修订（2026-12-13）。

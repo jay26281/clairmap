@@ -1,7 +1,7 @@
 # 导入与加密对象存储规范 v1（初稿）
 
 > 对应需求：ING-001–008、ING-010–012、NTE-001、NTE-002、SEC-004、SEC-006、SEC-011、LOG-001、LOG-004、NFR-001、NFR-002、NFR-005、NFR-006、ARC-005、ARC-007、ARC-009、PLT-018、PRJ-006、SBX-001、PRS-005。
-> 决策：D29–D34（ADR-0032；D31 于 2026-11-30 获用户批准，Zone.Identifier 是红线 2 的唯一例外，见第 9 节）；第 17 节的性能目标另受 D35 约束（SQLCipher 的内存保护不为导入吞吐关闭，ADR-0029 的补充）；NTFS 备用数据流的收入见 ADR-0036 D67（第 9.1 节）。Schema：`cli.import-params`、`cli.import-report`、`cli.batch-list-params`、`cli.batch-list`、`cli.batch-show-params`、`cli.doc-list-params`、`cli.doc-list`、`cli.doc-show-params`、`cli.doc-detail`、`cli.doc-provenance-params`、`cli.doc-provenance`、`cli.note-add-params`、`cli.note-add-result`。
+> 决策：D29–D34（ADR-0032；D31 于 2026-11-30 获用户批准，Zone.Identifier 是红线 2 的唯一例外，见第 9 节）；第 17 节的性能目标另受 D35 约束（SQLCipher 的内存保护不为导入吞吐关闭，ADR-0029 的补充；修订（D178）：缺省开启，用户可在本机设置里打开高吞吐模式关闭，目标值仍按开启时的实测定）；NTFS 备用数据流的收入见 ADR-0036 D67（第 9.1 节）。Schema：`cli.import-params`、`cli.import-report`、`cli.batch-list-params`、`cli.batch-list`、`cli.batch-show-params`、`cli.doc-list-params`、`cli.doc-list`、`cli.doc-show-params`、`cli.doc-detail`、`cli.doc-provenance-params`、`cli.doc-provenance`、`cli.note-add-params`、`cli.note-add-result`。
 > 本文描述概念与规则，字段级定义以 `schemas/` 为准，二者冲突时修正文档。命令与输出的形态见 command-api.md 第 12 节，表见 storage.md 第 6.3.2–6.3.4 节，对象文件格式见 crypto.md 第 6 节与 ADR-0025，审计事件见 log-events.md。
 > 实现：`crates/clairmap-core/src/modules/ingest/`、`modules/note/`、`infra/vault/`、`infra/jobs.rs`；源文件的访问在 `crates/clairmap-platform/src/source.rs`（unsafe 封装在 `win.rs`、`unix.rs`）。
 
@@ -518,7 +518,7 @@ SEC-006：明文只在内存；暂存文件是密文；缓冲 `Zeroizing`；导�
 - 内存恒定（第 8.2 节；重排缓冲按估算字节限界，与路径长度无关）；数据库约 100 MB / 10 万文件（每个文件约 1 KB 的元数据）；`objects/` 两级目录 65536 个桶；组提交使 10 万文件约 400 次 WAL fsync。
 - I/O：小文件读 1 次写 1 次；大文件读 2 次写 1 次；全部重复的重新导入只读第 1 遍（加每个重复项一次 `check_cheap`：一次元数据加 39 字节头部）。主要成本是新对象的 `fsync`，由多线程隐藏；杀毒软件扫描新文件是 Windows 上的主要不确定因素。
 - **提议目标**（供基准确认后经需求变更写入 NFR-002，**不是本切片的通过门槛**；要按开启 SQLCipher 内存保护时的实测重估，见下一条）：固态盘、4 核上，平均 100 KiB 的小文件不低于 300 个/秒；大文件连续导入不低于 150 MiB/秒；全部重复的重新导入不低于 2000 个/秒；10 万文件导入过程中 RSS 不超过 200 MiB。
-- **D35：不为导入吞吐关闭 SQLCipher 的内存保护**（用户 2026-11-30 决定，ADR-0029 的补充）：`cipher_memory_security` 保持开启（锁页并在释放前清零，SEC-006、SEC-007 的一部分），任何吞吐优化都不得以关闭它为代价。切片 2 的实测参考（Windows 10 虚拟机、Defender 开启、release 版）：全部重复的重新导入约 330 个文件/秒，关掉内存保护约 1950；新内容随导入线程数约 150–300 个文件/秒。上面的提议目标（尤其“重新导入不低于 2000 个/秒”）是在没有这条约束时定的，只供参考；NFR-002 的目标值在**切片 11 的性能收尾里按开启保护时的实测重估**，再经需求变更写入，需求清单里 NFR-002 的“目标值待定”保持原文。
+- **D35：不为导入吞吐关闭 SQLCipher 的内存保护**（用户 2026-11-30 决定，ADR-0029 的补充）：`cipher_memory_security` 保持开启（锁页并在释放前清零，SEC-006、SEC-007 的一部分），任何吞吐优化都不得以关闭它为代价。**修订（D178，用户 2026-12-13）**：这是缺省；只有用户在本机设置里明确打开高吞吐模式时关闭，代码里的优化仍不得另行关闭它。NFR-002 的目标值按开启时的实测定，高吞吐模式的数字只作参考。切片 2 的实测参考（Windows 10 虚拟机、Defender 开启、release 版）：全部重复的重新导入约 330 个文件/秒，关掉内存保护约 1950；新内容随导入线程数约 150–300 个文件/秒。上面的提议目标（尤其“重新导入不低于 2000 个/秒”）是在没有这条约束时定的，只供参考；NFR-002 的目标值在**切片 11 的性能收尾里按开启保护时的实测重估**，再经需求变更写入，需求清单里 NFR-002 的“目标值待定”保持原文。
 - **切片 11 的候选优化**（不动任何安全选项）：工作线程侧每个文件的 3 条读语句；全部重复的重新导入里 `check_cheap` 只看元数据；发布时“硬链接再删除暂存名”两步改为一次不覆盖的改名（落地前要核对各平台“目标存在则失败”的改名语义，仍须保持第 3.2 节的“永不覆盖”与崩溃一致性）；Windows 上 `import.io_threads` 的缺省值（现为 `min(4, CPU 核数)`）。每一项落地时在 docs/acceptance/M1.md 补测试与实测。
 - 基准：`cargo xtask bench-import --files <n> --size-mb <m> [--workers <w>] [--mixed]`（`--files` 上限 5,000,000，与 `import.max_files` 缺省一致，超过会在开始前被拒绝）合成文件树，驱动 release 版 `clairmap import`，输出吞吐与峰值内存；CI 只跑缩小规模冒烟，10 万文件 / 100 GB 为手工验收（开启 Defender 的机器上），结果记入 docs/acceptance/M1.md。
 
