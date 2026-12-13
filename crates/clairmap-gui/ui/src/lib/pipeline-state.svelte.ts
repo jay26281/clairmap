@@ -102,12 +102,16 @@ export function watchPipeline(): () => void {
   };
 }
 
-// —— 后台推进（gui.md 第 6.16 节“后台推进”，ADR-0052 D174 第 4 点） ——
+// —— 后台推进（gui.md 第 6.16 节“后台推进”，ADR-0052 D174 第 4 点；协调方 2026-12-13 定：前端循环 + Rust 侧让行） ——
 //
-// 推进的循环在这里：每次经 `run_command` 调 `pipeline.run`（约 30 秒预算，只给没暂停的段），追平后转入空闲；
-// 空闲时每 5 秒看一次状态（只读的 `pipeline.status`，与上面的刷新同一份），本窗口的写命令完成后立即唤醒。
-// 让行在 Rust 一侧：写命令开始前，Rust 置起进行中的 `pipeline.run` 的中断标志，核心在批边界收尾，至多等 5 秒；
-// 关闭窗口时同样置起并等至多 2 秒。暂停是本窗口的会话状态：暂停某段时取消进行中的那次调用，再按新的段重新开始。
+// - 有待办时不经过定时器：上一次 `pipeline.run` 返回、还有待办，就在返回后直接发下一次（每次约 30 秒预算，只给没暂停的段），
+//   窗口在后台时 WebView 的定时器降频不影响推进速度。
+// - 没有可做的事时每 5 秒看一次状态（只读的 `pipeline.status`）；本窗口的写命令完成、窗口重新获得焦点、页面重新可见时立即看一次。
+//   定时器降频只影响这一步。
+// - 让行在 Rust 一侧：写命令开始前，Rust 置起进行中的 `pipeline.run` 的中断标志，核心在批边界收尾，至多等 5 秒；
+//   超时照常执行前台命令。关闭窗口时同样置起（`cancel_all`），并等至多 2 秒。
+// - 暂停是本窗口的会话状态：整体暂停就不再发起 `pipeline.run`；每段的暂停用 `segment` 参数排除那一段。
+//   正在跑的那一次不强行中断，在预算或批边界收尾；切换项目时取消它，改跟新项目。
 
 /** 每次调用的预算（秒）。 */
 export const RUN_BUDGET_SECS = 30;
@@ -119,7 +123,7 @@ let runSeq = 0;
 export function startRunner(): () => void {
   let stopped = false;
   let wakeUp: (() => void) | null = null;
-  let current: { token: string; project: string; segments: string } | null = null;
+  let current: { token: string; project: string } | null = null;
   const wake = (): void => {
     wakeUp?.();
   };
@@ -136,13 +140,22 @@ export function startRunner(): () => void {
       };
     });
   const offWrite = onWriteDone(wake);
+  // 窗口重新获得焦点、页面重新可见：立即看一次状态。
+  const onFocus = (): void => wake();
+  const onVisible = (): void => {
+    if (document.visibilityState === "visible") {
+      wake();
+    }
+  };
+  window.addEventListener("focus", onFocus);
+  document.addEventListener("visibilitychange", onVisible);
 
-  // 切换项目或改了暂停：取消进行中的那次调用（核心在批边界收尾），循环按新的项目与段重新开始。
+  // 切换项目：取消进行中的那次调用（核心在批边界收尾），改跟新项目。改了暂停只唤醒，不中断正在跑的那一次。
   const watcher = $effect.root(() => {
     $effect(() => {
       const project = app.currentId;
-      const segments = JSON.stringify(SEGMENTS.filter((segment) => pipeline.paused[segment] !== true));
-      if (current && (current.project !== project || current.segments !== segments)) {
+      void JSON.stringify(pipeline.paused);
+      if (current && current.project !== project) {
         void cancelCall(current.token);
       }
       wake();
@@ -168,7 +181,7 @@ export function startRunner(): () => void {
       runSeq += 1;
       const token = `pipeline-${runSeq}`;
       const segments = activeSegments();
-      current = { token, project, segments: JSON.stringify(SEGMENTS.filter((segment) => !isPaused(segment))) };
+      current = { token, project };
       const outcome = await source.run({ budget_secs: RUN_BUDGET_SECS, ...(segments.length > 0 ? { segment: segments } : {}) }, token);
       current = null;
       if (stopped) {
@@ -185,15 +198,18 @@ export function startRunner(): () => void {
       }
       backoff = 0;
       if (run.yielded) {
-        // 让给前台命令：等它结束（写命令完成会唤醒），至多一个空闲间隔。
+        // 让给了前台命令：等它结束（写命令完成会立即唤醒），至多一个空闲间隔。
         await sleep(IDLE_MS);
       }
+      // 还有待办：不经过定时器，直接回到循环开头发下一次。
     }
   };
   void loop();
   return () => {
     stopped = true;
     offWrite();
+    window.removeEventListener("focus", onFocus);
+    document.removeEventListener("visibilitychange", onVisible);
     watcher();
     if (current) {
       void cancelCall(current.token);
