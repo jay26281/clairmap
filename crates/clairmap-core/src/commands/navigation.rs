@@ -198,6 +198,16 @@ mod tests {
         assert_eq!(combined["facets"][1]["values"], json!([]));
         assert_eq!(combined["facets"][2]["values"], json!([]));
 
+        let page = run(
+            &engine,
+            "doc.list",
+            json!({
+                "format_group":["config","log"],"status":["pending"],"sort":"name","limit":1,"offset":1
+            }),
+        );
+        assert_eq!(page["page"]["total"], 2);
+        assert_eq!(page["documents"][0]["first_file_name"], "c.log");
+
         let deleted = run(&engine, "doc.delete", json!({"document":doc,"yes":true}));
         assert!(deleted.is_object());
         let live = run(

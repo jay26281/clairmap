@@ -428,9 +428,10 @@ pub(crate) fn document_list(
 pub(crate) fn document_list_with(
     view: &Query<'_>,
     params: &DocListParams,
+    candidates: Option<&std::collections::BTreeSet<String>>,
     keep: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<DocumentList, IngestError> {
-    report::document_list_with(view, params, keep)
+    report::document_list_with(view, params, candidates, keep)
 }
 
 /// 项目统计里导入一侧的数（ADR-0043 D136）。

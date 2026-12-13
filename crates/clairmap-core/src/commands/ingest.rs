@@ -1091,10 +1091,8 @@ fn doc_list_snapshot(
     } else {
         None
     };
-    let keep = |id: &str| extra.as_ref().is_none_or(|ids| ids.contains(id));
-    if params.status.is_empty() {
-        let selected: Option<&dyn Fn(&str) -> bool> = extra.as_ref().map(|_| &keep as _);
-        let mut list = ingest::document_list_with(view, params, selected)?;
+    if params.status.is_empty() || extra.is_some() {
+        let mut list = ingest::document_list_with(view, params, extra.as_ref(), None)?;
         let document_ids: Vec<String> = list
             .documents
             .iter()
@@ -1113,13 +1111,12 @@ fn doc_list_snapshot(
     let states = parse::all_document_parse_states(view)?;
     let wanted = |id: &str| {
         let state = states.get(id).copied();
-        keep(id)
-            && params
-                .status
-                .iter()
-                .any(|filter| filter.as_status() == state)
+        params
+            .status
+            .iter()
+            .any(|filter| filter.as_status() == state)
     };
-    let mut list = ingest::document_list_with(view, params, Some(&wanted))?;
+    let mut list = ingest::document_list_with(view, params, extra.as_ref(), Some(&wanted))?;
     for document in &mut list.documents {
         document.parse_status = states
             .get(&document.document_id)

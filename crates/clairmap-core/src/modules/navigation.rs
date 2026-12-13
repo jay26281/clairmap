@@ -277,6 +277,7 @@ pub(crate) fn matching(
             tag: params.tag.clone(),
             category: params.category.clone(),
             sensitivity: params.sensitivity.clone(),
+            status: params.status.clone(),
             ..Default::default()
         },
     )

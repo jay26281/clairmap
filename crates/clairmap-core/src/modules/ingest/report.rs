@@ -509,13 +509,14 @@ pub(super) fn document_list(
 ) -> Result<DocumentList, IngestError> {
     session
         .db
-        .read(|view| Ok(document_list_with(view, params, None)))?
+        .read(|view| Ok(document_list_with(view, params, None, None)))?
 }
 
 /// 同 [`document_list`]，另带命令层给的额外条件 `keep`。
 pub(super) fn document_list_with(
     view: &Query<'_>,
     params: &DocListParams,
+    candidates: Option<&std::collections::BTreeSet<String>>,
     keep: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<DocumentList, IngestError> {
     let limit = page_limit(params.limit, DEFAULT_MAX_ITEMS)?;
@@ -574,7 +575,14 @@ pub(super) fn document_list_with(
         .as_deref()
         .map(|text| resolve_batch(view, text))
         .transpose()?;
+    let candidates = candidates
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| IngestError::Integrity {
+            reason: "资料选择器无法序列化",
+        })?;
     let query = store::DocQuery {
+        candidates: candidates.as_deref(),
         batch: batch.as_deref(),
         notes: params.kind.map(|kind| kind == DocKindFilter::Note),
         types: &types,
