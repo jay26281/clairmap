@@ -130,21 +130,36 @@ pub(super) fn incident_for_list(
     ids: &[&str],
     after: &str,
 ) -> Result<Vec<Edge>, SqlError> {
+    incident_for_nodes(view, ids, after, None, MAX_SCAN)
+}
+
+pub(super) fn incident_for_nodes(
+    view: &Query<'_>,
+    ids: &[&str],
+    after: &str,
+    state: Option<&str>,
+    scan: u32,
+) -> Result<Vec<Edge>, SqlError> {
     let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(
         &format!(
             "WITH candidates(id) AS (
             SELECT r.id FROM json_each(?1) j
               CROSS JOIN grf_relation r INDEXED BY grf_relation_from ON r.from_entity_id=j.value
-              WHERE r.id>?2 AND r.deleted=0 AND r.state!='rejected'
+              WHERE r.id>?2 AND r.deleted=0 AND ((?4 IS NULL AND r.state!='rejected') OR r.state=?4)
             UNION
             SELECT r.id FROM json_each(?1) j
               CROSS JOIN grf_relation r INDEXED BY grf_relation_to ON r.to_entity_id=j.value
-              WHERE r.id>?2 AND r.deleted=0 AND r.state!='rejected'
+              WHERE r.id>?2 AND r.deleted=0 AND ((?4 IS NULL AND r.state!='rejected') OR r.state=?4)
          ) SELECT {COLS} FROM candidates c JOIN grf_relation r ON c.id=r.id
            ORDER BY r.id LIMIT ?3"
         ),
-        &[ids.as_str().into(), after.into(), (MAX_SCAN + 1).into()],
+        &[
+            ids.as_str().into(),
+            after.into(),
+            (scan + 1).into(),
+            state.into(),
+        ],
         edge,
     )
 }
@@ -159,16 +174,22 @@ pub(super) fn parallel_edges(
         return Ok(Vec::new());
     };
     let ty = enum_text(&edge.ty).ok_or_else(|| SqlError::row_shape(1))?;
-    let direction = if edge.ty.is_symmetric() {
-        "((r.from_entity_id=?1 AND r.to_entity_id=?2) OR (r.from_entity_id=?2 AND r.to_entity_id=?1))"
-    } else {
-        "r.from_entity_id=?1 AND r.to_entity_id=?2"
+    let direction = |first, second| {
+        format!(
+            "SELECT {COLS} FROM grf_relation r INDEXED BY grf_relation_from
+         WHERE r.from_entity_id=?{first} AND r.to_entity_id=?{second}
+           AND r.deleted=0 AND r.relation_type=?3"
+        )
     };
+    // 同类型的边通常遍布全项目，沿端点索引缩小范围再核对另一端和类型。
+    let mut sql = direction(1, 2);
+    if edge.ty.is_symmetric() && from != to {
+        sql.push_str(" UNION ALL ");
+        sql.push_str(&direction(2, 1));
+    }
+    sql.push_str(" ORDER BY 1 LIMIT ?4");
     view.query_all(
-        &format!(
-            "SELECT {COLS} FROM grf_relation r WHERE {direction} \
-            AND r.deleted=0 AND r.relation_type=?3 ORDER BY r.id LIMIT ?4"
-        ),
+        &sql,
         &[from.into(), to.into(), ty.as_str().into(), limit.into()],
         self::edge,
     )

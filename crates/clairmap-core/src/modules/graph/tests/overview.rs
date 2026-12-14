@@ -574,6 +574,121 @@ fn grf_005_summary_first_page_counts_visible_aggregated_edges() {
 }
 
 #[test]
+fn grf_005_pipeline_backfills_exact_overview_totals_and_preserves_read_cursors() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    write_tx(&f.p.session, |tx| {
+        // 夹具直接发布了第 1 代，结束从未被 worker 消费的第 0 代任务。
+        let initial =
+            jobs::claim_next(tx, "fixture-old-parse", &std::collections::BTreeSet::new())?
+                .expect("待办的初始代");
+        assert_eq!(initial.generation, 0);
+        jobs::finish(
+            tx,
+            &initial,
+            &AttemptOutcome::bare(AttemptResult::Unsupported, None),
+        )?;
+        clone_relation(
+            tx,
+            "rel_ffffffffffffffffffffffffffffffff",
+            EDGE,
+            "has_service",
+            &f.ip,
+            &f.service,
+        )
+    });
+    let first = ok(&engine, "graph.summary", json!({"limit":1}));
+    assert!(first["total_entities"].is_null());
+    let status = ok(&engine, "pipeline.status", json!({}));
+    let graph = status["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["segment"] == "graph")
+        .unwrap();
+    assert_eq!(graph["summary_pending"], true, "图谱段 {graph}");
+    assert_eq!(graph["pending"], 0);
+    ok(&engine, "pipeline.run", json!({"segment":["graph"]}));
+    let summary = ok(&engine, "graph.summary", json!({"limit":1}));
+    let relations = ok(&engine, "relation.list", json!({}));
+    assert_eq!(summary["total_entities"], 2);
+    assert_eq!(relations["items"][0]["base_edge_count"], 2);
+    assert_eq!(
+        summary["total_relations"],
+        relations["items"].as_array().unwrap().len()
+    );
+    let resumed = ok(
+        &engine,
+        "graph.summary",
+        json!({"limit":1,"cursor":first["next_cursor"]}),
+    );
+    assert!(resumed["total_entities"].is_null());
+    assert!(ok(&engine, "graph.summary", json!({"doc":f.doc}))["total_relations"].is_null());
+
+    let text = "另一节点 198.51.100.77 端口 443/tcp";
+    let note = ok(&engine, "note.add", json!({"text":text,"no_parse":true}));
+    let next_doc = note["document_id"].as_str().unwrap();
+    stage_body(&f.p, next_doc, 0, false, text);
+    ok(&engine, "extract.run", json!({"doc":next_doc}));
+    assert!(ok(&engine, "graph.summary", json!({}))["total_relations"].is_null());
+    ok(&engine, "pipeline.run", json!({"segment":["graph"]}));
+    let refreshed = ok(&engine, "graph.summary", json!({}));
+    assert_eq!(refreshed["total_entities"], 4);
+    assert_eq!(refreshed["total_relations"], 2);
+}
+
+#[test]
+fn grf_005_neighbors_batches_roots_with_shared_neighbors_and_parallel_evidence() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    let other = "ent_ffffffffffffffffffffffffffffffff";
+    write_tx(&f.p.session, |tx| {
+        resolve::seed_read_peer(tx, &f.service, other)?;
+        clone_relation(
+            tx,
+            "rel_ffffffffffffffffffffffffffffffff",
+            EDGE,
+            "has_service",
+            &f.ip,
+            &f.service,
+        )?;
+        clone_relation(
+            tx,
+            "rel_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            EDGE,
+            "has_service",
+            &f.ip,
+            other,
+        )
+    });
+    let roots = json!([other, f.service]);
+    let result = ok(
+        &engine,
+        "graph.neighbors",
+        json!({"entity":roots,"max_nodes":3}),
+    );
+    assert_eq!(result["nodes"].as_array().unwrap().len(), 3);
+    assert_eq!(result["nodes"][2]["id"], f.ip);
+    assert_eq!(result["nodes"][2]["degree"], 2);
+    let relation = result["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["to"]["id"] == f.service)
+        .unwrap();
+    assert_eq!(relation["base_edge_count"], 2);
+    let limited = ok(
+        &engine,
+        "graph.neighbors",
+        json!({"entity":roots,"max_nodes":2}),
+    );
+    assert_eq!(limited["truncated"], true);
+    assert_eq!(limited["nodes"][0]["remaining_neighbors"], 1);
+    assert_eq!(limited["nodes"][1]["remaining_neighbors"], 1);
+    assert_eq!(limited["edges"], json!([]));
+}
+
+#[test]
 fn grf_005_summary_bounds_initial_verification_and_counts_the_rest_on_resume() {
     let f = fixture();
     let engine = f.p.env.engine();

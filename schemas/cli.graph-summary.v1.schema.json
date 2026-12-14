@@ -806,6 +806,24 @@
     },
     "projection": {
       "$ref": "#/$defs/ProjectionStatus"
+    },
+    "total_entities": {
+      "description": "无筛选首页上，与当前发布一致的全项目活跃规范实体数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "total_relations": {
+      "description": "无筛选首页上，与关系列表同口径的全项目活跃聚合边数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     }
   },
   "required": [

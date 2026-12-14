@@ -135,6 +135,14 @@ fn render_list(data: &Value) -> Option<String> {
     let result: EntityList = serde_json::from_value(data.clone()).ok()?;
     let mut out = projection_header(result.projection);
     let _ = writeln!(out, "本页列出 {} 个实体：", result.items.len());
+    if let Some((document, descendants_only)) =
+        result.document_count.zip(result.descendants_only_count)
+    {
+        let _ = writeln!(
+            out,
+            "本件有证据 {document} 个，仅在子件有证据 {descendants_only} 个。"
+        );
+    }
     for entity in &result.items {
         entity_summary(&mut out, entity);
     }

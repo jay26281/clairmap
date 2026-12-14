@@ -233,7 +233,7 @@ pub struct SegmentStatus {
     /// 预计剩余秒数（待办 / 速率；模型段可用测速估算）；估不出时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eta_secs: Option<u64>,
-    /// 只在抽取段：旧项目的导航摘要待自动补齐，独立于抽取任务计数（分面计数标“统计中”）。
+    /// 导航摘要（抽取段）或项目总览统计（图谱段）等待后台补齐，独立于资料任务计数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_pending: Option<bool>,
 }

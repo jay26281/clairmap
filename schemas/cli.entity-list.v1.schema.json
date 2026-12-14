@@ -105,6 +105,13 @@
         "identity_kind": {
           "$ref": "#/$defs/EntityIdentityKind"
         },
+        "in_document": {
+          "description": "`--descendants` 时，本条实体是否由根资料提供证据。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "label": {
           "description": "显示标签，可能含明文凭据；仅按不可信文本显示。",
           "type": "string",
@@ -627,6 +634,24 @@
   "additionalProperties": false,
   "description": "每个规范实体最多一行的有界列表。",
   "properties": {
+    "descendants_only_count": {
+      "description": "`--descendants` 时，本页中仅在子件有证据的实体数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "document_count": {
+      "description": "`--descendants` 时，本页中由根资料提供证据的实体数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "items": {
       "items": {
         "$ref": "#/$defs/EntitySummary"

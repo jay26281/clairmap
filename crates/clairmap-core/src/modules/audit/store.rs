@@ -112,7 +112,8 @@ pub(super) fn graph_data_revision(view: &Query<'_>) -> Result<u64, SqlError> {
          WHERE action NOT IN (
              'search_index', 'qa_conversation_change', 'qa_turn', 'qa_cancel', 'qa_tool',
              'qa_send', 'llm_dispatch'
-         ) AND (action <> 'llm_call' OR (CASE WHEN json_valid(detail) THEN json_extract(detail, '$.exchange_id') END) IS NULL)",
+         ) AND (action <> 'llm_call' OR (CASE WHEN json_valid(detail) THEN json_extract(detail, '$.exchange_id') END) IS NULL)
+           AND (action <> 'graph_project' OR (CASE WHEN json_valid(detail) THEN json_extract(detail, '$.op') END) IS NOT 'overview_summary')",
         &[],
     )?;
     u64::try_from(revision).map_err(|_| SqlError::row_shape(0))

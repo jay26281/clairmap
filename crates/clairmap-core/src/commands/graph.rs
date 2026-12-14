@@ -141,6 +141,8 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
             by_type: Vec::new(),
             by_category: Vec::new(),
             by_relation: Vec::new(),
+            total_entities: None,
+            total_relations: None,
             next_cursor: None,
             projection: snap.projection(),
         };
@@ -204,6 +206,14 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
             }
         }
         data.projection = snap.projection();
+        if p.cursor.is_none()
+            && p.doc.is_none()
+            && p.state.is_none()
+            && let Some((entities, relations)) = graph::totals(snap)?
+        {
+            data.total_entities = Some(entities);
+            data.total_relations = Some(relations);
+        }
         let next = (node_key != "-" || edge_key != "-")
             .then(|| Position::new(if edges_first { 2 } else { 3 }, vec![node_key, edge_key]));
         Ok((Some(data), next))
