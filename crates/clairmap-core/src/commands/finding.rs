@@ -241,13 +241,13 @@ fn snapshot<T>(
     signer: &crate::infra::crypto::keystore::ClientIdentity,
     apply: impl FnOnce(&ReadContext<'_, '_, '_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let rules = RiskRules::load(global, view)?;
+    let fingerprint = RiskRules::fingerprint(global, view)?;
     graph::with_snapshot(view, global, |graph| {
         Ok(apply(&ReadContext::new(
             graph,
             ids,
             id,
-            &rules.fingerprint,
+            &fingerprint,
             signer,
         )))
     })

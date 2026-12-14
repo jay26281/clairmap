@@ -66,6 +66,27 @@ mod tests {
             .unwrap())
         );
     }
+
+    #[test]
+    fn grf_008_builtin_risk_fingerprint_matches_assembled_rules() {
+        let project = crate::modules::ingest::test_support::TestProject::new();
+        let runtime = project.env.engine().runtime().unwrap();
+        assert!(
+            runtime
+                .global
+                .read(|global| {
+                    Ok(project
+                        .session
+                        .db
+                        .read(|local| {
+                            let current = RiskRules::fingerprint(global, local)?;
+                            Ok(current == RiskRules::assemble(global, local)?.fingerprint)
+                        })
+                        .unwrap())
+                })
+                .unwrap()
+        );
+    }
 }
 
 use std::{
@@ -115,6 +136,41 @@ pub(crate) struct RiskRules {
 }
 
 impl RiskRules {
+    /// 读命令只需要指纹。内置资料的摘要直接从内嵌文本计算。
+    pub fn fingerprint(global: &Query<'_>, project: &Query<'_>) -> Result<String, SqlError> {
+        static BUILTIN: OnceLock<String> = OnceLock::new();
+        if extract::has_user_dictionaries(global, project)? {
+            return Ok(Self::assemble(global, project)?.fingerprint);
+        }
+        if let Some(fingerprint) = BUILTIN.get() {
+            return Ok(fingerprint.clone());
+        }
+        let pack = load_risk_pack(BUILTIN_RISK_PACK, PackOrigin::Builtin)
+            .map_err(|_| SqlError::row_shape(0))?;
+        let digests = clairmap_rules::builtin::dictionaries()
+            .iter()
+            .filter_map(|(file, text)| {
+                let id = file.strip_suffix(".dict.toml")?;
+                let kind = match id {
+                    "clairmap.weak-password" => RiskDictionary::WeakPassword,
+                    "clairmap.public-suffix" | "clairmap.internal-suffix" => {
+                        RiskDictionary::InternalSuffix
+                    }
+                    "clairmap.platform-owned" => RiskDictionary::PlatformOwned,
+                    _ => return None,
+                };
+                Some(RiskDictionaryDigest {
+                    kind,
+                    id: id.into(),
+                    layer: "effective".into(),
+                    digest: Sha256::digest(text).into(),
+                })
+            })
+            .collect();
+        let fingerprint = fingerprint_of(&pack, &BTreeSet::new(), digests);
+        Ok(BUILTIN.get_or_init(|| fingerprint).clone())
+    }
+
     pub fn load(global: &Query<'_>, project: &Query<'_>) -> Result<Arc<Self>, SqlError> {
         // 只有内嵌材料可以跨项目、跨快照复用。用户词典始终在当前快照生效。
         static BUILTIN: OnceLock<Arc<RiskRules>> = OnceLock::new();
@@ -142,7 +198,7 @@ impl RiskRules {
             &registry,
             &clairmap_rules::vocab::Vocab::from_contract(&vocabulary),
         );
-        let mut digests = input
+        let digests = input
             .info
             .iter()
             .filter_map(|entry| {
@@ -160,14 +216,8 @@ impl RiskRules {
                 })
             })
             .collect::<Vec<_>>();
-        digests.push(RiskDictionaryDigest {
-            kind: RiskDictionary::PlatformOwned,
-            id: "clairmap.platform-registry".into(),
-            layer: "builtin".into(),
-            digest: Sha256::digest(clairmap_rules::builtin::registry()).into(),
-        });
         let disabled = BTreeSet::new();
-        let fingerprint = hex_lower(&risk_ruleset_fingerprint(&[&pack], &disabled, &digests));
+        let fingerprint = fingerprint_of(&pack, &disabled, digests);
         Ok(Self {
             pack,
             fingerprint,
@@ -189,6 +239,20 @@ impl RiskRules {
     pub fn dictionaries(&self) -> &Dictionaries {
         &self.dictionaries
     }
+}
+
+fn fingerprint_of(
+    pack: &LoadedRiskPack,
+    disabled: &BTreeSet<String>,
+    mut digests: Vec<RiskDictionaryDigest>,
+) -> String {
+    digests.push(RiskDictionaryDigest {
+        kind: RiskDictionary::PlatformOwned,
+        id: "clairmap.platform-registry".into(),
+        layer: "builtin".into(),
+        digest: Sha256::digest(clairmap_rules::builtin::registry()).into(),
+    });
+    hex_lower(&risk_ruleset_fingerprint(&[pack], disabled, &digests))
 }
 
 struct Entity {

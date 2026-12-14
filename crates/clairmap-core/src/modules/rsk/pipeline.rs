@@ -25,8 +25,7 @@ pub(crate) struct PipelineStatus {
 }
 
 pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<PipelineStatus, SqlError> {
-    let rules = RiskRules::load(global, view)?;
-    status_for(view, &rules.fingerprint)
+    status_for(view, &RiskRules::fingerprint(global, view)?)
 }
 
 pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<PipelineStatus, SqlError> {

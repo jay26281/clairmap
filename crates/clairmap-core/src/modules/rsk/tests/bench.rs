@@ -10,11 +10,18 @@ use crate::modules::{
     ingest::test_support::{TestProject, seed_document, write_tx},
 };
 
-fn stage(project: &TestProject, first: usize, end: usize, rows: usize) -> Vec<String> {
-    let documents = (first..end)
-        .map(|n| format!("doc_{n:032x}"))
-        .collect::<Vec<_>>();
-    write_tx(&project.session, |tx| {
+fn document_ids(first: usize, end: usize) -> Vec<String> {
+    (first..end).map(|n| format!("doc_{n:032x}")).collect()
+}
+
+fn stage(
+    session: &crate::modules::project::ProjectSession,
+    first: usize,
+    end: usize,
+    rows: usize,
+) -> Vec<String> {
+    let documents = document_ids(first, end);
+    write_tx(session, |tx| {
         for doc in &documents {
             seed_document(tx, doc)?;
         }
@@ -32,7 +39,7 @@ fn stage(project: &TestProject, first: usize, end: usize, rows: usize) -> Vec<St
             })
             .collect::<Vec<_>>();
         let blocks = blocks.iter().map(String::as_str).collect::<Vec<_>>();
-        graph::stage_paragraphs(&project.session, id, 1, false, &blocks);
+        graph::stage_paragraphs(session, id, 1, false, &blocks);
     }
     documents
 }
@@ -61,24 +68,63 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
         catchup(files, rows);
         return;
     }
-    let project = TestProject::new();
-    let engine = project.env.engine();
+    let fixture = std::env::var_os("CLAIRMAP_BENCH_RISK_FIXTURE").map(std::path::PathBuf::from);
+    let project = fixture.is_none().then(TestProject::new);
+    let engine = match (&project, fixture.as_ref()) {
+        (Some(project), _) => project.env.engine(),
+        (_, Some(root)) => {
+            assert!(root.join("data").is_dir() && root.join("keys").is_dir());
+            crate::Engine::with_overrides(crate::paths::PathOverrides {
+                data_dir: Some(root.join("data")),
+                key_dir: Some(root.join("keys")),
+            })
+            .without_clairmap_env()
+        }
+        _ => unreachable!(),
+    };
+    let runtime = engine.runtime().unwrap();
+    let owned_session;
+    let session = if let Some(project) = &project {
+        &project.session
+    } else {
+        owned_session = crate::modules::project::open_session_for_write(
+            &runtime.project_env(),
+            &runtime.default_project_id,
+        )
+        .unwrap();
+        &owned_session
+    };
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     println!("{cores} 核，合成资料 {files} 份，每份 {rows} 条记录，采样 {samples} 次");
-    let ids = stage(&project, 0, files, rows);
+    let ids = if fixture.is_some() {
+        let ids = document_ids(0, files);
+        session
+            .db
+            .read(|view| {
+                for id in &ids {
+                    assert!(
+                        crate::modules::ingest::search_document(view, id)?,
+                        "合成资料身份不完整"
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        ids
+    } else {
+        stage(session, 0, files, rows)
+    };
     let publish = || {
         graph::with_test_run_budget(Duration::MAX, || {
             // 准备阶段使用普通抽取与图谱发布；风险计时从所有资料就绪才开始。
             command(&engine, "extract.run", json!({}));
-            let runtime = engine.runtime().unwrap();
-            let result =
-                graph::maintain_session(&project.session, &runtime, false, None, None).unwrap();
+            let result = graph::maintain_session(session, &runtime, false, None, None).unwrap();
             assert_eq!(result.failed, 0);
         })
     };
     println!("正在从合成 IR 发布图谱");
     publish();
-    assert_eq!(risk_row(&engine)["pending"], files);
+    assert_eq!(risk_row(&engine)["total"], files);
     let full_start = Instant::now();
     let full = command(&engine, "finding.run", json!({"all":true}));
     let full_time = full_start.elapsed();
@@ -115,7 +161,7 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
     let mut marks = Vec::new();
     let mut decide = Vec::new();
     for n in 0..samples {
-        stage(&project, files + n, files + n + 1, rows);
+        stage(session, files + n, files + n + 1, rows);
         publish();
         assert_eq!(risk_row(&engine)["pending"], 1);
         let start = Instant::now();
@@ -223,7 +269,7 @@ fn catchup(files: usize, rows: usize) {
     let run = |with_risk: bool| {
         let project = TestProject::new();
         let engine = project.env.engine();
-        stage(&project, 0, files, rows);
+        stage(&project.session, 0, files, rows);
         let mut segments = vec!["parse", "extract", "graph"];
         if with_risk {
             segments.push("risk");
