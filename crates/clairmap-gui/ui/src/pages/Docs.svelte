@@ -16,6 +16,9 @@
   import Icon from "../lib/components/Icon.svelte";
   import NotePanel from "../lib/components/NotePanel.svelte";
   import Pager from "../lib/components/Pager.svelte";
+  import RelatedFindings from "../lib/components/RelatedFindings.svelte";
+  import RiskMark from "../lib/components/RiskMark.svelte";
+  import { FindingMarks } from "../lib/finding-marks.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
@@ -60,6 +63,8 @@
   let navOpen = $state(navSource !== null);
   /** 多选（“设置分类…”可批量做）。 */
   let picking = $state(false);
+  /** 行尾的发现标识（finding marks，异步补上）。 */
+  const marks = new FindingMarks("doc");
   let picked = $state<string[]>([]);
   const navSupported = (field: string): boolean => hasArg("doc.list", field);
   /** 导航里选了、但核心的 doc.list 还不接受的筛选：列表没按它们过滤，提示一句。 */
@@ -161,7 +166,12 @@
   const inspectorSide = $derived(width >= 1440);
   // < 1180 打开文档后列表收起、阅读区占满（阅读器上有“返回”）：走查时 960 上下三栏并排把正文挤到一行三四个字。
   const stacked = $derived(selected !== null && width < 1180);
-  const navShown = $derived(navOpen && navSource !== null && view === "docs" && !filters.parent && !stacked);
+  /**
+   * 打开了资料、检视器也开着、窗口又不够宽（< 1440）时先收起导航栏：导航、列表、检视器各占一栏后阅读器只剩两百来像素（银行试用复测）。
+   * 关掉资料或窗口够宽时导航栏回来。
+   */
+  const navRoom = $derived(!(selected !== null && app.inspectorOpen && width < 1440));
+  const navShown = $derived(navOpen && navSource !== null && view === "docs" && !filters.parent && !stacked && navRoom);
   const ISSUES = [...ABNORMAL];
   const KINDS = [
     ["all", "docs.kind.all"],
@@ -228,12 +238,21 @@
     });
   }
 
+  /** 每次取列表递增：筛选连着变时，先发出、后回来的旧结果（读取可能要几秒）不覆盖新的。 */
+  let loadSeq = 0;
   async function load(next: number): Promise<void> {
+    loadSeq += 1;
+    const mine = loadSeq;
     loading = true;
     const outcome = await call<DocList>("doc.list", params(next));
+    if (mine !== loadSeq) {
+      return;
+    }
     if (outcome.data) {
       list = outcome.data;
       offset = next;
+      // 发现标识不挡列表：先显示行，标识取到再补上
+      void marks.load(outcome.data.documents.map((doc) => doc.document_id));
     }
     error = outcome.ok ? null : (outcome.error ?? null);
     loading = false;
@@ -534,7 +553,7 @@
           <button type="button" class="item" class:on={doc.document_id === selected} onclick={() => open(doc)}>
             <span class="item-icon"><Icon name={doc.first_method === "note" ? "note" : "file"} /></span>
             <span class="item-main">
-              <span class="item-name ell"><SafeText value={DOCUMENT_TYPE.name(doc) || t("docs.note.untitled")} /></span>
+              <span class="item-head"><span class="item-name ell"><SafeText value={DOCUMENT_TYPE.name(doc) || t("docs.note.untitled")} /></span><RiskMark mark={marks.of(doc.document_id)} /></span>
               <span class="item-sub"><span class="ell">{rowSummary(doc)}</span><span class="spacer"></span><span class="nowrap"><SafeText value={timeText(doc.created_at)} /></span></span>
               {#if doc.parse_status && ABNORMAL.has(doc.parse_status)}
                 <span class="item-tags"><span class={`tag state-${doc.parse_status}`}>{label("parse.state", doc.parse_status)}</span></span>
@@ -607,6 +626,7 @@
         {:else if inspTab === "llm"}
           {#key selected}<DocAnalysis doc={selected} onLocate={locateCandidate} />{/key}
         {:else if inspTab === "entities"}
+          {#if selected}<RelatedFindings kind="doc" id={selected} {marks} />{/if}
           <DocEntities onExtract={() => reextract(selected)} extractBusy={app.job !== null || projectArchived()} />
           {#key selected}<ChildEntities doc={selected} />{/key}
         {:else}

@@ -10,6 +10,7 @@
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
   import { countText, type EntityTotals } from "../lib/graph";
+  import { SEVERITIES, type FindingStats } from "../lib/findings";
   import { label, t } from "../lib/i18n";
   import { etaText, queueProgress, tierText } from "../lib/llm";
   import { pickPaths } from "../lib/ipc";
@@ -77,9 +78,27 @@
   };
   const archived = $derived(projectArchived());
 
+  /** 风险发现的计数（finding stats，D186）：异步取，不挡首页；取到之前写“统计中”。 */
+  const findingsShown = $derived(availableAll(["finding.stats", "finding.list", "finding.show"]));
+  let findings = $state<FindingStats | null>(null);
+  let findingsLoading = $state(untrack(() => findingsShown));
+  async function loadFindings(): Promise<void> {
+    if (!findingsShown) {
+      return;
+    }
+    try {
+      findings = (await call<FindingStats>("finding.stats", withProject({}))).data ?? null;
+    } finally {
+      findingsLoading = false;
+    }
+  }
+  const findingTotal = $derived(findings ? findings.by_severity.reduce((sum, entry) => sum + entry.count, 0) : 0);
+  const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
+
   async function load(): Promise<void> {
     // 实体计数与下面几项同时取：不等抽取统计取完再开始，卡片也先占位（走查时指标卡从 3 张跳成 4 张）
     const totals = loadEntities();
+    void loadFindings();
     const shown = await call<ProjectDetail>("project.show", withProject({}));
     detail = shown.data ?? null;
     error = shown.ok ? null : (shown.error ?? null);
@@ -210,6 +229,34 @@
         </button>
       {/if}
     </section>
+
+    {#if findingsShown && (findings || findingsLoading)}
+      <section class="card findings-card">
+        <div class="card-head">
+          <h2>{t("overview.findings")}</h2>
+          <button type="button" class="link" onclick={() => navigate({ page: "findings", filters: {} })}>{t("overview.findings.open")}</button>
+        </div>
+        {#if !findings}
+          <div class="muted">{t("overview.findings.loading")}</div>
+        {:else if findingTotal === 0}
+          <div class="muted">{t("overview.findings.none")}</div>
+        {:else}
+          <div class="severity-counts">
+            {#each SEVERITIES as severity (severity)}
+              {@const count = findings.by_severity.find((entry) => entry.code === severity)?.count ?? 0}
+              {#if count > 0}
+                <button type="button" class="chip" onclick={() => navigate({ page: "findings", filters: { severity } })}>
+                  <span class={`risk-dot risk-${severity}`}></span>{label("finding.severity", severity)} {count}
+                </button>
+              {/if}
+            {/each}
+            {#if recurred > 0}
+              <button type="button" class="chip" onclick={() => navigate({ page: "findings", filters: { state: "recurred" } })}>{t("overview.findings.recurred", { count: recurred })}</button>
+            {/if}
+          </div>
+        {/if}
+      </section>
+    {/if}
 
     <div class="two-col">
       <section class="card">

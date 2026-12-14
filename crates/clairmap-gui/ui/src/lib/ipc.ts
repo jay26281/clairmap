@@ -102,7 +102,8 @@ export function displayRules(): Promise<DisplayRules> {
   return invoke<DisplayRules>("display_rules");
 }
 
-export function pickPaths(kind: "files" | "folders"): Promise<string[]> {
+/** 系统的文件选择框；`save-*` 是“另存为”框（至多一个路径，取消时为空）。 */
+export function pickPaths(kind: "files" | "folders" | "save-csv" | "save-json"): Promise<string[]> {
   return invoke<string[]>("pick_paths", { kind });
 }
 

@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { GraphSummary } from "./commands";
-import { connect, loadCategory, loadSummary, sumSummary, wantedCounts } from "./graph-overview";
+import { connect, fullCounts, loadCategory, loadSummary, streamSummary, sumSummary, wantedCounts } from "./graph-overview";
 import type { Caller } from "./graph-source";
 
 const projection = { state: "current" } as GraphSummary["projection"];
@@ -72,5 +72,53 @@ describe("graph overview", () => {
     expect([...wantedCounts(totals, ["pii"], [], categoryOf)]).toEqual([["pii", 5]]);
     expect([...wantedCounts(totals, ["pii"], ["password"], categoryOf)]).toEqual([]);
     expect([...wantedCounts(totals, [], [], categoryOf)]).toEqual([["credential", 67], ["pii", 5]]);
+  });
+});
+
+describe("progressive overview", () => {
+  const pages = (n: number): Caller =>
+    (async <T,>(_name: string, params: object) => {
+      const cursor = (params as { cursor?: string }).cursor;
+      const index = cursor ? Number(cursor) : 0;
+      const data = page({ by_category: [{ category: "pii", count: 1 }], ...(index + 1 < n ? { next_cursor: String(index + 1) } : {}) });
+      return { ok: true, data: data as T, notices: [], suggestions: [] };
+    }) as Caller;
+
+  it("reports every page with the running totals and whether more is coming", async () => {
+    const seen: [number, number, boolean][] = [];
+    const result = await streamSummary(pages(3), scope, (totals, _page, count, more) => {
+      seen.push([count, totals.entities, more]);
+    }, () => true);
+    expect(seen).toEqual([
+      [1, 1, true],
+      [2, 2, true],
+      [3, 3, false],
+    ]);
+    expect(result.complete).toBe(true);
+    expect(result.cancelled).toBe(false);
+  });
+
+  it("stops asking for more pages once cancelled", async () => {
+    let calls = 0;
+    const inner = pages(10);
+    const counting: Caller = (async (...args: Parameters<Caller>) => {
+      calls += 1;
+      return inner(...args);
+    }) as Caller;
+    let live = true;
+    const result = await streamSummary(counting, scope, (_totals, _page, count) => {
+      if (count === 2) {
+        live = false;
+      }
+    }, () => live);
+    expect(calls).toBe(2);
+    expect(result.cancelled).toBe(true);
+    expect(result.totals?.entities).toBe(2);
+  });
+
+  it("uses the full counts only when the core gives both", () => {
+    expect(fullCounts(page({ total_entities: 573, total_relations: 101 }))).toEqual({ entities: 573, relations: 101 });
+    expect(fullCounts(page({ total_entities: 573 }))).toBeNull();
+    expect(fullCounts(page({}))).toBeNull();
   });
 });

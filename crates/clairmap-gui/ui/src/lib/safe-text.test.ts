@@ -90,3 +90,14 @@ describe("画布上的纯文本标签", () => {
     expect(plainText("a\u200Bb", NAMES)).toBe("a\\u{200B}b");
   });
 });
+
+describe("内容块里的 Windows 换行", () => {
+  it("CRLF 的 CR 不显示，单独的 CR 仍是转义", async () => {
+    const { contentText, segments } = await import("./safe-text");
+    expect(contentText("第一行\r\n第二行\r\n")).toBe("第一行\n第二行\n");
+    expect(contentText("无换行")).toBe("无换行");
+    const parts = segments(contentText("a\rb\r\nc"), [[0x0d, 0x0d]]);
+    expect(parts.filter((part) => part.escaped).map((part) => part.text)).toEqual(["\\x0D"]);
+    expect(parts.map((part) => part.text).join("")).toBe("a\\x0Db\nc");
+  });
+});

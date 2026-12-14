@@ -2035,7 +2035,8 @@ hr.r-rule {
   text-decoration: line-through;
 }
 
-.r-member {
+/* 容器成员一行（外层的块带着 r-member 这个种类类名，行本身另起类名，免得两层都成了 flex 把名字挤成一列） */
+.r-member-row {
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -4835,4 +4836,30 @@ button.cand-main:not(:disabled):hover {
 .tag.finding-fixed {
   color: var(--ok);
   border-color: var(--ok);
+}
+
+.related-findings {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+}
+
+.findings-card .severity-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.findings-card .severity-counts button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.graph-fill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }

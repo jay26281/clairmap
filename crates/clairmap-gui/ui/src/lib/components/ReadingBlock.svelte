@@ -151,7 +151,7 @@
       <span class={kind.change === "deleted" ? "r-del" : "r-ins"}><SafeText value={block.text} mode="content" {find} /></span>
     </p>
   {:else if kind.type === "member"}
-    <div class="r-member">
+    <div class="r-member-row">
       <span class="tag">{label("doc.entry", kind.entry)}</span>
       <span class="r-member-name"><SafeText value={block.text} mode="content" {find} /></span>
       {#if kind.size != null}<span class="muted">{bytesText(kind.size)}</span>{/if}
