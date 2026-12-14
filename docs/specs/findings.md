@@ -517,7 +517,7 @@ remediation = "立即更换该口令……"
 - 新命令与界面按 D156 不做遮挡、不提供 `--mask` / `--reveal`：发现的主体值（口令、密钥、连接串）按原值显示。CLI 列表为排版把超过 48 个字符的值截短并标出（不是遮挡），`finding show` 给完整值。
 - 来自资料的文字（值、文件名、外部引用的目标、账号名）是不可信文本：`--json` 保持原值并在 Schema 里标 `x-untrusted`，CLI 文本经 `safe_display` 转义，界面经 `SafeText` 渲染（command-api.md 第 2 节、gui.md 第 8.1 节）。
 - 由于不遮挡，显示与导出天然一致（RPT-001）。
-- **示例值单独标出**（D190）：`example_only` 为真的发现在列表、详情与导出里像 `model_only` 一样单独标“示例值”；`finding list` 与 `finding export` 用 `--examples include|exclude|only` 筛选，缺省 `include`（照常列出，按严重度、评分排序自然靠后）。
+- **示例值单独标出**（D190）：`example_only` 为真的发现在列表、详情与导出里像 `model_only` 一样单独标“示例值”；`finding list` 与 `finding export` 用 `--examples include|exclude|only` 筛选，缺省 `include`（照常列出，按严重度、评分排序自然靠后）；`finding stats` 的计数与 `finding marks` 的资料标识照常计入示例发现，不另分开。
 
 ### 9.2 按资料、按实体看
 
