@@ -37,6 +37,15 @@ export interface DocFilters {
   parent?: string;
   sort?: "imported" | "name" | "size" | "type";
   desc?: boolean;
+  // 资料导航（D177，gui.md 第 6.4 节）：核心开放了的才传给 doc.list（参数级能力发现）。
+  format_group?: string[];
+  dir?: string;
+  dir_direct?: boolean;
+  entity_category?: string[];
+  entity_type?: string[];
+  tag?: string[];
+  category?: string[];
+  sensitivity?: string[];
 }
 
 /** 阅读器要定位的位置：检索命中（G3，按块序与检索词），或实体与关系的证据（G4，按块 ID 与字节区间）。 */
@@ -58,7 +67,7 @@ export interface DocTarget {
   step?: number;
 }
 
-export type SettingsSection = "display" | "import" | "sandbox" | "rules" | "models" | "keys" | "about";
+export type SettingsSection = "display" | "import" | "sandbox" | "performance" | "rules" | "models" | "keys" | "about";
 
 /** 项目设置的分区（gui.md 第 6.13 节）；其余分区等对应命令。 */
 export type ProjectSettingsSection = "basic" | "storage" | "danger";
@@ -113,7 +122,7 @@ export type Route =
 export type PageId = Route["page"];
 
 /** 浮层：同时只开一个（gui.md 第 4.1 节：最多两层，第二层是系统对话框）。 */
-export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | null;
+export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | null;
 
 export interface Job {
   kind: "import" | "parse" | "extract" | "llm";
@@ -339,6 +348,14 @@ export function openOverlay(overlay: Overlay): void {
   app.overlay = overlay;
 }
 
+/** 要设置分类的资料（“设置分类…”浮层，gui.md 第 6.17 节）。 */
+export const classifyTarget = $state({ documents: [] as string[], done: 0 });
+
+export function openClassify(documents: string[]): void {
+  classifyTarget.documents = [...documents];
+  app.overlay = "classify";
+}
+
 export function closeOverlay(): void {
   app.overlay = null;
 }
@@ -390,10 +407,22 @@ function channelError<T>(): Outcome<T> {
 }
 
 /** 核心的一次性提示进提示栏：认得的换成界面的写法（lib/notices.ts）。 */
+/** 高吞吐模式（D178）：本进程实际关闭了内存保护时为真；没见到状态时为 null。顶栏据此持续显示标识。 */
+export const throughput = $state({ active: null as boolean | null });
+
 function pushCoreNotices(outcome: Outcome<unknown>): void {
+  // 高吞吐模式的状态说明不进提示区（核心给每条命令都带上），改为顶栏的持续标识。
+  const advice = (outcome.advice ?? []).filter((entry) => {
+    if (entry.code === "HIGH_THROUGHPUT_ON") {
+      throughput.active = true;
+      return false;
+    }
+    // 环境变量不生效的提醒也随每条命令带回：只在设置的“性能”分区里显示（取自自检），不进提示区。
+    return entry.code !== "HIGH_THROUGHPUT_ENV";
+  });
   // 先放带代码的提示，再放普通文字提示；下一步建议只放界面有按钮的（只有说明的不打扰）
   const shown: PresentedNotice[] = [
-    ...(outcome.advice ?? []).map(presentAdvice),
+    ...advice.map(presentAdvice),
     ...outcome.notices.map(presentNotice),
     // 下一步建议是顺带一提：过一会儿自己消失
     ...(outcome.next_advice ?? [])
@@ -650,6 +679,9 @@ export interface ImportOptions {
   maxSize?: string;
   skipHidden?: boolean;
   noOcr?: boolean;
+  /** 按批次的人工类别（分类表里的 ID）与标签（ING-017）；核心的 import 接受这两个参数时才给。 */
+  category?: string;
+  tags?: string[];
 }
 
 /** 导入待导入列表里的路径（ING-001）；完成后提示计数，点提示把资料筛到这一批。 */
@@ -675,6 +707,8 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
       ...(maxSize === "" ? {} : { max_size: maxSize }),
       ...(options.skipHidden ? { skip_hidden: true } : {}),
       ...(options.noOcr ? { no_ocr: true } : {}),
+      ...(options.category ? { category: options.category } : {}),
+      ...(options.tags?.length ? { tag: options.tags } : {}),
       ...registerOnly("import"),
     }),
   );
