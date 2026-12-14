@@ -75,7 +75,7 @@ fn revision(view: &Query<'_>, project: bool) -> Result<String, SqlError> {
     Ok(hex_lower(&hash.finalize()))
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuleProof {
     pub(crate) fingerprint: String,
@@ -175,11 +175,19 @@ pub(super) fn save_extraction(tx: &mut Tx<'_>, proof: &RuleProof) -> Result<(), 
     proof.save(tx, &extraction_key(&proof.fingerprint))
 }
 
+pub(crate) fn extraction_proof(
+    global: &Query<'_>,
+    project: &Query<'_>,
+    fingerprint: &str,
+) -> Result<Option<RuleProof>, SqlError> {
+    Ok(verified(&extraction_key(fingerprint), global, project)?
+        .filter(|proof| proof.fingerprint == fingerprint))
+}
+
 pub(crate) fn verified_extraction(
     global: &Query<'_>,
     project: &Query<'_>,
     fingerprint: &str,
 ) -> Result<bool, SqlError> {
-    Ok(verified(&extraction_key(fingerprint), global, project)?
-        .is_some_and(|proof| proof.fingerprint == fingerprint))
+    Ok(extraction_proof(global, project, fingerprint)?.is_some())
 }

@@ -357,18 +357,32 @@ fn write_document(
         .map(ProjectionInput::encode)
         .transpose()?;
     let reason = next.reason.map(reason_code);
+    // 复核发现输入不能发布时也是一次失败。相同输入与原因的重复登记在上方直接返回。
+    let failed_at = next
+        .reason
+        .filter(|reason| {
+            matches!(
+                reason,
+                ProjectionReason::PartialParse
+                    | ProjectionReason::TruncatedExtraction
+                    | ProjectionReason::BudgetExceeded
+                    | ProjectionReason::Failed
+            )
+        })
+        .map(|_| tx.hlc_packed());
     tx.execute(
         "INSERT INTO grf_doc_projection(document_id, published_input, pending_input, state, reason, \
-                    published_generation, published_ruleset, published_extract_task) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) ON CONFLICT(document_id) DO UPDATE SET \
+                    published_generation, published_ruleset, published_extract_task, attempt_hlc, attempts) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, coalesce(?9, 0), (?9 IS NOT NULL)) \
+         ON CONFLICT(document_id) DO UPDATE SET \
             published_input=excluded.published_input, pending_input=excluded.pending_input, \
             state=excluded.state, reason=excluded.reason, published_generation=excluded.published_generation, \
             published_ruleset=excluded.published_ruleset, published_extract_task=excluded.published_extract_task,
-            attempt_hlc=CASE WHEN pending_input=excluded.pending_input THEN attempt_hlc ELSE 0 END,
-            attempts=CASE WHEN pending_input=excluded.pending_input THEN attempts ELSE 0 END",
+            attempt_hlc=coalesce(?9, CASE WHEN pending_input IS excluded.pending_input THEN attempt_hlc ELSE 0 END),
+            attempts=(CASE WHEN pending_input IS excluded.pending_input THEN attempts ELSE 0 END) + excluded.attempts",
         &[doc.into(), published.as_ref().into(), pending.as_ref().into(), next.state.text().into(), reason.into(),
           next.published.as_ref().map(|p| i64::from(p.parse_generation)).into(),
-          next.published.as_ref().map(|p| &p.ruleset_fp).into(), next.published.as_ref().map(|p| &p.task_id).into()],
+          next.published.as_ref().map(|p| &p.ruleset_fp).into(), next.published.as_ref().map(|p| &p.task_id).into(), failed_at.into()],
     )?;
     let old = previous.map(|d| d.state);
     let new = Some(next.state);
@@ -721,7 +735,7 @@ fn plan(
     let cp = checkpoint(view)?;
     let docs = view.query_all(
         "SELECT document_id FROM grf_doc_projection WHERE state='pending' AND document_id>?1 AND (?3=0 OR reason='queued') ORDER BY document_id LIMIT ?2",
-        &[after.into(), PUBLISH_PAGE.into(), i64::from(pipeline).into()], |r| r.get_text(0),
+        &[after.into(), (if pipeline { 4 } else { PUBLISH_PAGE }).into(), i64::from(pipeline).into()], |r| r.get_text(0),
     )?;
     let mut work = Vec::with_capacity(docs.len());
     for doc in docs {
@@ -932,7 +946,7 @@ fn busy(error: &DbError) -> bool {
 pub(crate) enum MaintenanceMode {
     Queued,
     Backfill,
-    Pipeline,
+    Pipeline { deadline: Instant },
 }
 
 pub(crate) fn maintain(
@@ -977,10 +991,11 @@ pub(crate) fn maintain(
             return Ok(result);
         }
     }
-    let time = if mode == MaintenanceMode::Pipeline {
-        Duration::from_secs(1)
-    } else {
-        RUN_BUDGET
+    let time = match mode {
+        MaintenanceMode::Pipeline { deadline } => {
+            deadline.saturating_duration_since(Instant::now())
+        }
+        _ => RUN_BUDGET,
     };
     #[cfg(any(test, feature = "test-support"))]
     let time = TEST_RUN_BUDGET.get().unwrap_or(time);
@@ -1056,6 +1071,17 @@ fn consume(
                 return Ok(proof);
             }
             let options = options.unwrap_or_default();
+            if let Some(input) = local.query_opt(
+                "SELECT pending_input FROM grf_doc_projection
+                 WHERE state='pending' AND reason='queued' ORDER BY document_id LIMIT 1",
+                &[],
+                |row| ProjectionInput::decode(&row.get_text(0)?),
+            )? && let Some(proof) = extract::extraction_proof(g, local, &input.ruleset_fp)?
+                && proof.options == options
+            {
+                // 首次投影可以复用抽取提交的编译证明，仍在发布事务里复核规则输入。
+                return Ok(proof);
+            }
             RuleProof::certify(g, local, active_fingerprint(g, local, options)?, options)
         }))
     })??;
@@ -1104,10 +1130,10 @@ fn consume(
     let mut after = String::new();
     let mut conflicts = 0;
     // 流水线的时间片在事务之间生效。撤销已经完成的投影会使大文档在每一轮重复耗尽时间片。
-    let stop_write = || mode != MaintenanceMode::Pipeline && stopped();
+    let pipeline = matches!(mode, MaintenanceMode::Pipeline { .. });
+    let stop_write = || !pipeline && stopped();
     while !stopped() {
-        let (cp, work) =
-            project.read(|view| plan(view, &after, fp, mode == MaintenanceMode::Pipeline))?;
+        let (cp, work) = project.read(|view| plan(view, &after, fp, pipeline))?;
         let Some(last) = work.last().map(|item| item.doc.clone()) else {
             break;
         };
@@ -1214,10 +1240,6 @@ fn set_rejected(
                         blocked: Some(reason),
                         ..observed
                     },
-                )?;
-                tx.execute(
-                    "UPDATE grf_doc_projection SET attempt_hlc=?2, attempts=attempts+1 WHERE document_id=?1",
-                    &[(&item.doc).into(), tx.hlc_packed().into()],
                 )?;
             }
         }
@@ -1430,18 +1452,64 @@ mod tests {
     }
 
     #[test]
+    fn plt_019_graph_partial_parse_records_real_attempt_and_omits_legacy_zero() {
+        let project = TestProject::new();
+        let doc = insert_document(&project, "测试样本·虚拟数据");
+        stage(&project, &doc, 1, true);
+        extract_documents(&project);
+        let engine = project.env.engine();
+        let failures = || {
+            engine
+                .run_command("pipeline.failures", json!({"segment":"graph"}))
+                .unwrap()
+                .data
+        };
+        let before = failures();
+        let row = &before["items"][0];
+        assert_eq!(row["document_id"], doc);
+        assert_eq!(row["reason"], "partial_parse");
+        assert_eq!(row["attempts"], 1);
+        assert!(
+            row["last_attempt_at"]
+                .as_str()
+                .is_some_and(|stamp| !stamp.starts_with("1970"))
+        );
+        write_tx(&project.session, |tx| invalidate_source_change(tx, &doc));
+        assert_eq!(failures(), before);
+
+        // 旧版已经落下失败，但没有记录尝试。读接口不能用纪元零点填补。
+        write_tx(&project.session, |tx| {
+            tx.execute(
+                "UPDATE grf_doc_projection SET attempt_hlc=0, attempts=0 WHERE document_id=?1",
+                &[(&doc).into()],
+            )
+        });
+        let legacy = failures();
+        assert!(legacy["items"][0].get("last_attempt_at").is_none());
+        assert!(legacy["items"][0].get("attempts").is_none());
+    }
+
+    #[test]
     fn plt_019_graph_commits_the_batch_when_the_slice_expires_mid_write() {
         let _budget = test_run_budget(Duration::MAX);
         let project = TestProject::new();
         let doc = insert_document(&project, "测试样本·虚拟数据");
         stage(&project, &doc, 1, false);
         let fp = extract_documents(&project);
+        let assemblies = extract::assembly_count();
+        let engine = project.env.engine();
+        let status = engine.run_command("pipeline.status", json!({})).unwrap();
+        assert!(status.error.is_none());
+        assert_eq!(status.data["segments"][2]["state"], "queued");
+        assert_eq!(extract::assembly_count(), assemblies);
         let expired = std::cell::Cell::new(false);
         let run = maintain(
             &project.session.db,
             &project.runtime.global,
             Via::Cli,
-            MaintenanceMode::Pipeline,
+            MaintenanceMode::Pipeline {
+                deadline: Instant::now() + RUN_BUDGET,
+            },
             Default::default(),
             || expired.get(),
             |_, _, _| {
@@ -1451,6 +1519,7 @@ mod tests {
         )
         .unwrap();
         assert!(expired.get());
+        assert_eq!(extract::assembly_count(), assemblies);
         assert_eq!(run.documents, 1);
         assert_eq!(successful_publications(&project), 1);
         assert_eq!(

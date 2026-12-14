@@ -151,6 +151,7 @@ fn log_004_note_errors_and_debug_output_never_echo_the_text_or_the_source() {
         &NoteOptions {
             on_duplicate: DuplicatePolicy::Append,
             source: Some(&bad_source),
+            ..NoteOptions::default()
         },
     )
     .expect_err("应被拒");
@@ -166,6 +167,7 @@ fn log_004_note_errors_and_debug_output_never_echo_the_text_or_the_source() {
     let options = NoteOptions {
         on_duplicate: DuplicatePolicy::Append,
         source: Some(SOURCE_MARKER),
+        ..NoteOptions::default()
     };
     assert!(!format!("{options:?}").contains(SOURCE_MARKER));
 

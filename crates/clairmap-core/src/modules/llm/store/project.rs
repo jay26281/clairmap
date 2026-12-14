@@ -664,3 +664,64 @@ pub(crate) fn save_header_template(
         ],
     )? > 0)
 }
+
+pub(in crate::modules::llm) fn automatic_queued(
+    view: &Query<'_>,
+    model: &str,
+) -> Result<Vec<JobRow>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {JOB_COLUMNS} FROM llm_job WHERE state='queued'
+        AND (pinned_config IS NULL OR pinned_config=?1)
+        ORDER BY priority DESC,work_value DESC,created_hlc,run_id LIMIT 1"
+        ),
+        &[model.into()],
+        job_row,
+    )
+}
+
+pub(in crate::modules::llm) fn pipeline_counts(
+    view: &Query<'_>,
+    model: Option<&str>,
+) -> Result<Vec<(String, Option<String>, u64)>, SqlError> {
+    view.query_all(
+        "SELECT CASE WHEN state='queued' AND pinned_config IS NOT NULL AND ?1 IS NOT NULL
+        AND pinned_config<>?1 THEN 'unavailable' ELSE state END,
+        CASE WHEN state='failed' THEN error_class END,count(*)
+        FROM llm_job GROUP BY 1,2",
+        &[model.into()],
+        |r| Ok((r.get_text(0)?, r.get_opt_text(1)?, r.get_i64(2)? as u64)),
+    )
+}
+
+pub(in crate::modules::llm) fn pipeline_failures(
+    view: &Query<'_>,
+) -> Result<Vec<crate::infra::jobs::FailureRow>, SqlError> {
+    view.query_all(
+        "SELECT document_id,run_id,coalesce(error_class,'internal'),updated_hlc
+        FROM llm_job WHERE state='failed'",
+        &[],
+        |r| {
+            Ok(crate::infra::jobs::FailureRow {
+                document: r.get_text(0)?,
+                id: r.get_text(1)?,
+                reason: r.get_text(2)?,
+                stamp: r.get_i64(3)?,
+                attempts: 1,
+                channel: None,
+            })
+        },
+    )
+}
+
+pub(in crate::modules::llm) fn retry_pipeline(
+    tx: &mut Tx<'_>,
+    job: &str,
+) -> Result<bool, SqlError> {
+    let stamp = tx.hlc_packed();
+    Ok(tx.execute(
+        "UPDATE llm_job SET state='queued',error_class=NULL,chunks_done=0,updated_hlc=?2
+        WHERE run_id=?1 AND state='failed'",
+        &[job.into(), stamp.into()],
+    )? == 1)
+}

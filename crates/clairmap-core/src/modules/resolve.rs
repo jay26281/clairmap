@@ -28,8 +28,8 @@ pub(crate) use read::{
     entity_page_with, fold_entity_query, live_entity_page, ranked_entity_page,
 };
 pub(super) use read::{
-    MAX_SCAN, MAX_SUPPORTS, Support, collect_page, endpoint, full_id, inspect_supports,
-    live_relation_endpoint, prime_live_relation_endpoints, sources, valid_role,
+    MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, Support, collect_page, endpoint, full_id,
+    inspect_supports, live_relation_endpoint, prime_live_relation_endpoints, sources, valid_role,
 };
 #[allow(unused_imports, reason = "D154 读接口，10b 接续")]
 pub(crate) use read::{TimeRange, evidence_page};
@@ -98,4 +98,26 @@ pub(crate) fn signed_decision_for_test(
         &[operation.into()],
         |row| row.get_blob(0),
     )
+}
+
+/// 导航只排除已有明确人工驳回的提及。图谱还没有发布时，其余活提及仍可导航。
+pub(crate) fn rejected_mentions(
+    view: &crate::infra::db::Query<'_>,
+    doc: &str,
+) -> Result<std::collections::BTreeSet<String>, crate::infra::db::SqlError> {
+    if !crate::infra::db::has_migration(view, "ers", 1)? {
+        return Ok(Default::default());
+    }
+    Ok(view
+        .query_all(
+            "SELECT DISTINCT m.mention_id FROM ers_entity_mention m
+        JOIN ers_entity e ON e.id=coalesce(m.effective_entity_id,m.basis_entity_id)
+        WHERE m.document_id=?1 AND m.deleted=0 AND e.state='rejected'
+        UNION SELECT mention_id FROM ers_arbitration
+        WHERE document_id=?1 AND deleted=0 AND won=0 AND decision_id IS NOT NULL",
+            &[doc.into()],
+            |r| r.get_text(0),
+        )?
+        .into_iter()
+        .collect())
 }

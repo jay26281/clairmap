@@ -1,7 +1,7 @@
 //! 实体查询与人工决定。关系命令共用项目定位、游标认证及错误映射。
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{
     Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
@@ -25,7 +25,7 @@ use super::{
 };
 use crate::Engine;
 use crate::infra::crypto::keystore::{MasterKey, Secret32, load_client, open_project_keys};
-use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlError, SqlErrorKind, project_has_live_ops};
+use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlErrorKind};
 use crate::infra::ids::{HmacIds, is_uuid_v7};
 use crate::modules::{
     self, audit, graph,
@@ -772,13 +772,6 @@ struct ReadTarget {
     global: ReadOnlyDb,
     project: String,
     ids: HmacIds,
-    project_path: PathBuf,
-    global_path: PathBuf,
-}
-
-fn live_operation(project: &std::path::Path, global: &std::path::Path) -> bool {
-    // 无法证明没有进行中的长操作时，不发跨请求游标；单快照查询仍可完成。
-    project_has_live_ops(project).unwrap_or(true) || project_has_live_ops(global).unwrap_or(true)
 }
 
 fn open_read(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, CommandError> {
@@ -837,14 +830,7 @@ fn inspect_target(
         global,
         project,
         ids: HmacIds::new(keys.id_key()),
-        project_path: dir.join(project::PROJECT_DB_FILE),
-        global_path: loc.data_dir.path.join(crate::runtime::GLOBAL_DB_FILE),
     })
-}
-
-fn revision(view: &crate::infra::db::Query<'_>) -> Result<u64, SqlError> {
-    // 正常提交或长操作的首尾都会推进审计链。中间批次不逐批记账，下面在有存活操作时不发或接受游标。
-    audit::count_events(view, &audit::EventFilter::default())
 }
 
 const GRAPH_READ_TIME: Duration = Duration::from_secs(15);
@@ -896,10 +882,7 @@ fn read_with_documents<T>(
         mut global,
         project,
         ids,
-        project_path,
-        global_path,
     } = open_read(engine, request.project)?;
-    let writing = live_operation(&project_path, &global_path);
     let previous = request.cursor.map(|text| decode(&ids, text)).transpose()?;
     let deadline = Some(Instant::now() + GRAPH_READ_TIME);
     #[cfg(test)]
@@ -929,9 +912,9 @@ fn read_with_documents<T>(
             .map_err(fixed_error)?;
     }
     let result = global.read(|global_view| {
-        let global_revision = revision(global_view)?;
+        let global_revision = audit::graph_data_revision(global_view)?;
         Ok(db.read(|view| {
-            let project_revision = revision(view)?;
+            let project_revision = audit::graph_data_revision(view)?;
             let docs = match doc
                 .map(|d| ingest::search_resolve_document(view, d))
                 .transpose()
@@ -1021,14 +1004,6 @@ fn read_with_documents<T>(
         ));
     }
     let output = result.map_err(fixed_error)?.map_err(fixed_error)??;
-    if (previous.is_some() || output.1.is_some())
-        && (writing || live_operation(&project_path, &global_path))
-    {
-        return Err(CommandError::new(
-            ErrorCode::Conflict,
-            "有长操作尚未收尾；结束后从图谱首页开始",
-        ));
-    }
     if !project::search_readable(&global, &project).map_err(project_error)? {
         return Err(CommandError::new(ErrorCode::Conflict, "项目状态已变化"));
     }

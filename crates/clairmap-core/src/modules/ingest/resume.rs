@@ -78,6 +78,7 @@ pub(super) fn run_import(
         session,
         &plan,
         &key,
+        &ids,
         &Begin {
             faults,
             probe: request.state_probe.as_ref(),
@@ -171,13 +172,26 @@ struct Begun<'db> {
     resumed: bool,
 }
 
-/// 长操作开始时的审计 detail：只有计数、布尔与枚举。
-fn begin_detail(plan: &ImportPlan, resumed: bool) -> AuditDetail {
-    AuditDetail::new()
+/// 长操作开始时记录计数、枚举与分类标识。
+fn begin_detail(
+    plan: &ImportPlan,
+    resumed: bool,
+    ids: &HmacIds,
+) -> Result<AuditDetail, IngestError> {
+    let mut detail = AuditDetail::new()
         .flag("resumed", resumed)
         .count("roots", plan.given.len() as u64)
         .flag("recursive", plan.filter.recursive)
-        .label("on_duplicate", duplicate_policy_text(plan.on_duplicate))
+        .label("on_duplicate", duplicate_policy_text(plan.on_duplicate));
+    if let Some(category) = &plan.category {
+        detail = detail.id("category", category);
+    }
+    if !plan.tags.is_empty() {
+        detail = detail.count("classification_tags", plan.tags.len() as u64);
+    }
+    Ok(crate::modules::classify::audit_tags(
+        detail, ids, &plan.tags,
+    )?)
 }
 
 /// 同请求里要续导的批次。
@@ -261,6 +275,7 @@ fn begin<'db>(
     session: &'db ProjectSession,
     plan: &ImportPlan,
     key: &str,
+    ids: &HmacIds,
     side: &Begin<'_>,
 ) -> Result<Begun<'db>, IngestError> {
     let faults = side.faults;
@@ -294,7 +309,7 @@ fn begin<'db>(
                 let spec = OpSpec::new(AuditAction::Import, session.via)
                     .target(batch_id.clone())
                     .exclusive()
-                    .detail(begin_detail(plan, resumed));
+                    .detail(begin_detail(plan, resumed, ids)?);
                 match session.db.begin_op(spec) {
                     Ok(op) => Ok(op),
                     // 同一个批次正在另一个进程里运行（要么本来就存活，要么刚被抢先续了）：互斥拒绝并记了失败事件。
@@ -335,6 +350,12 @@ fn begin<'db>(
                             source: plan.batch_source.as_deref(),
                             on_duplicate: duplicate_policy_text(plan.on_duplicate),
                         },
+                    )?;
+                    crate::modules::classify::save_batch(
+                        tx,
+                        &batch_id,
+                        plan.category.as_deref(),
+                        &plan.tags,
                     )?;
                     store::insert_run(
                         tx,

@@ -1081,6 +1081,41 @@ fn log_004_request_debug_output_and_errors_never_contain_paths_or_sources() {
 
 // ---------- MCP 的允许根 ----------
 
+#[test]
+fn mcp_003_ing_017_scoped_import_preserves_classification_and_checks_the_root() {
+    let tree = Tree::new();
+    tree.write("allowed/sample.txt", b"synthetic sample");
+    tree.write("outside/sample.txt", b"another synthetic sample");
+    let allowed = tree.plain().join("allowed");
+    let roots = crate::modules::ingest::allowed_roots(&[allowed.to_str().unwrap().to_owned()])
+        .expect("解析允许根");
+    let classify_request = |file: &Path| {
+        let mut params = params(&[file]);
+        params.category = Some("network_assets".into());
+        params.tag = strings(&["虚拟标签"]);
+        let mut request = ImportRequest::new(params, ImportConfig::default());
+        request.allowed_roots = Some(roots.clone());
+        request
+    };
+    let plan = prepare(
+        &classify_request(&allowed.join("sample.txt")),
+        ProtectedSet::empty(),
+    )
+    .expect("根内导入保留分类");
+    assert!(plan.scoped);
+    assert_eq!(plan.category.as_deref(), Some("network_assets"));
+    assert_eq!(plan.tags, strings(&["虚拟标签"]));
+    assert!(matches!(
+        prepare(
+            &classify_request(&tree.plain().join("outside/sample.txt")),
+            ProtectedSet::empty(),
+        ),
+        Err(IngestError::Denied {
+            error_class: "mcp_root_denied",
+        })
+    ));
+}
+
 /// 允许根之内的路径无论写成 8.3 短名、带不带 `\\?\` 前缀、大小写不同都受理；根本身受理；
 /// 名字以根为前缀的兄弟目录（`C:\a` 与 `C:\ab`）与根外的路径一律拒绝。允许根按 MCP 配置的处理取最终路径。
 #[cfg(windows)]

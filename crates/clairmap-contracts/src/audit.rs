@@ -187,6 +187,8 @@ pub enum AuditAction {
     FindingDecision,
     /// 项目风险分析的有界批次，只记录阶段与计数（D184）。
     RiskAnalyze,
+    /// 人工设置资料分类，审计只记录分类代码、标签 ID 与计数。
+    DocClassify,
 }
 
 /// 处置审计的固定操作。

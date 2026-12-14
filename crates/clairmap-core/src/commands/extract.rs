@@ -192,14 +192,25 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
 }
 
 /// 手工和自动抽取共用的编排：与提及同事务登记，抽取结束后再尝试发布图谱（D155）。
-pub(super) fn run_extract(
+pub(super) enum RuleInput<'a> {
+    Options(RulesetOptions),
+    Prepared(&'a extract::PreparedRules),
+}
+
+impl From<RulesetOptions> for RuleInput<'_> {
+    fn from(options: RulesetOptions) -> Self {
+        Self::Options(options)
+    }
+}
+
+pub(super) fn run_extract<'a>(
     engine: &Engine,
     session: &ProjectSession,
     runtime: &Runtime,
     trigger: ExtractTrigger,
     scope: ExtractScope,
     sandbox: Option<SandboxEnv>,
-    options: RulesetOptions,
+    rules: impl Into<RuleInput<'a>>,
 ) -> Result<ExtractSummary, ExtractRunError> {
     let backfill = matches!(scope, ExtractScope::All | ExtractScope::Stale);
     let pipeline_batch = matches!(scope, ExtractScope::Batch(_));
@@ -225,14 +236,45 @@ pub(super) fn run_extract(
             progress.total,
         ));
     };
-    let mut summary = extract::run_extract_configured(
-        session,
-        &runtime.global,
-        &request,
-        Some(&progress),
-        Some(&graph::invalidate_document),
-        options,
-    )?;
+    let model = super::pipeline::configured_model(engine, runtime, session)
+        .ok()
+        .and_then(Result::ok);
+
+    let publish = |tx: &mut crate::infra::db::Tx<'_>, event: extract::FactCommit<'_>| {
+        let (document, producer, coverage) = (event.document, event.producer, event.coverage);
+        graph::invalidate_document(tx, event)?;
+        crate::modules::navigation::refresh(tx, document, true)?;
+        if let Some(config) = &model
+            && producer == extract::FactProducer::Rules
+            && coverage == extract::FactCoverage::Complete
+        {
+            crate::modules::llm::run::enqueue_automatic(tx, document, config)?;
+        }
+        Ok(())
+    };
+    let (mut summary, options) = match rules.into() {
+        RuleInput::Options(options) => (
+            extract::run_extract_configured(
+                session,
+                &runtime.global,
+                &request,
+                Some(&progress),
+                Some(&publish),
+                options,
+            )?,
+            options,
+        ),
+        RuleInput::Prepared(prepared) => (
+            prepared.run(
+                session,
+                &runtime.global,
+                &request,
+                Some(&progress),
+                Some(&publish),
+            )?,
+            prepared.proof.options,
+        ),
+    };
     if !pipeline_batch && !summary.interrupted {
         // 即使没有抽取任务，也可继续处理已登记的图谱待办。
         maintain_graph(

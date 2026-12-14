@@ -113,6 +113,8 @@ pub enum SegmentState {
     WaitingLock,
     /// 只剩等待条件（见 [`WaitCondition`]），没有可做的待办。
     Waiting,
+    /// 有可做的待办，当前没有推进者。
+    Queued,
     /// 已追平。
     Idle,
     /// 不适用：归档项目的非索引段，或模型段不适用。
@@ -140,6 +142,8 @@ pub enum WaitCondition {
     BackfillRequired,
     /// 规则已变，待重抽：由用户启动 `extract run --stale`。
     RulesChanged,
+    /// 模型队列已持久暂停。
+    LlmPaused,
 }
 
 /// 索引目标的失败原因（ADR-0052 D175 第 2 点；索引新补记原因）。数据库忙与锁等待不是失败，项留在待办里。
@@ -361,10 +365,12 @@ pub struct PipelineFailure {
     pub reason: String,
     /// 原因说明：核心按代码取自固定文案表的中文，不含资料内容、文件名与路径。
     pub reason_text: String,
-    /// 最近一次尝试的时间（RFC 3339 UTC）。
-    pub last_attempt_at: String,
-    /// 已计入的尝试次数。
-    pub attempts: u32,
+    /// 最近一次尝试的时间（RFC 3339 UTC）；旧记录没有时间时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<String>,
+    /// 已计入的尝试次数；旧记录没有次数时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<u32>,
     /// 能否重试（`pipeline retry`）。
     pub retryable: bool,
     /// 模型段：任务 ID。

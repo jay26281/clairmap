@@ -7,7 +7,9 @@ use clairmap_contracts::ontology::{EntityCategory, RelationType, Status};
 
 use super::read::{MAX_GRAPH_BYTES, RelationFilter, adjacency, relation_page_with};
 use crate::infra::db::SqlError;
-use crate::modules::resolve::{self, Page, Position, ReadError, ReadResult, Snapshot};
+use crate::modules::resolve::{
+    self, MAX_SCAN, MAX_SUMMARY_SCAN, Page, Position, ReadError, ReadResult, Snapshot,
+};
 
 pub(crate) fn neighbors(
     snap: &Snapshot<'_, '_>,
@@ -116,7 +118,8 @@ pub(crate) fn relation_counts(
     start: &Position,
     limit: u32,
 ) -> ReadResult<Page<GraphRelationCount>> {
-    let page = relation_page_with(snap, filter, start, limit, |relation| {
+    let scan = limit.clamp(MAX_SCAN, MAX_SUMMARY_SCAN);
+    let page = relation_page_with(snap, filter, start, limit, scan, |relation| {
         (
             relation.from.entity_type.category(),
             relation.relation_type,

@@ -10,6 +10,19 @@ fn command(engine: &Engine, name: &str, params: serde_json::Value) -> serde_json
 }
 
 #[test]
+fn plt_019_until_all_only_selects_steps_with_a_runner() {
+    let followup = Followup {
+        until: PipelineUntil::All,
+        trigger: prs::Trigger::Manual,
+        no_ocr: false,
+        parse_limit: None,
+    };
+    assert_eq!(followup.segments(), &IMPLEMENTED_SEGMENTS);
+    assert!(!followup.segments().contains(&PipelineSegment::Risk));
+    assert!(followup.segments().contains(&PipelineSegment::Llm));
+}
+
+#[test]
 fn plt_019_idle_run_and_yield_do_not_start_an_operation() {
     let env = Env::new();
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -163,4 +176,147 @@ fn sch_001_pipeline_finishes_an_index_scan_with_no_unregistered_targets() {
         command(&engine, "search.index-status", json!({}))["state"],
         "ready"
     );
+}
+
+#[test]
+fn plt_019_status_distinguishes_queued_and_live_index_work() {
+    let env = Env::new();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let engine = std::sync::Arc::new_cyclic(|weak: &std::sync::Weak<Engine>| {
+        let weak = weak.clone();
+        let seen = seen.clone();
+        env.engine().with_progress(move |progress| {
+            if matches!(progress.phase, ProgressPhase::Indexing { .. }) && progress.completed != 0 {
+                let engine = weak.upgrade().unwrap();
+                let status = command(&engine, "pipeline.status", json!({}));
+                *seen.lock().unwrap() = Some(status["segments"][3]["state"].clone());
+            }
+        })
+    });
+    let source = env.root().join("synthetic.txt");
+    std::fs::write(&source, "测试样本·虚拟资料").unwrap();
+    command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    let index_state =
+        || command(&engine, "pipeline.status", json!({}))["segments"][3]["state"].clone();
+    assert_eq!(index_state(), "queued");
+
+    let op = session
+        .db
+        .begin_op(
+            OpSpec::new(AuditAction::SearchIndex, session.via)
+                .target(&session.id)
+                .exclusive(),
+        )
+        .unwrap();
+    assert_eq!(index_state(), "running");
+    op.finish(crate::infra::db::AuditDetail::new()).unwrap();
+
+    assert_eq!(index_state(), "queued");
+    command(&engine, "pipeline.run", json!({"segment":["index"]}));
+    assert_eq!(*seen.lock().unwrap(), Some(json!("running")));
+    assert_eq!(index_state(), "idle");
+}
+
+#[test]
+fn plt_019_bounded_round_gives_index_a_slice_before_parse_and_honors_yield() {
+    let env = Env::new();
+    let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let yield_now = signal.clone();
+    let engine = env
+        .engine()
+        .with_pipeline_yield(signal)
+        .with_progress(move |event| {
+            if matches!(event.phase, ProgressPhase::Indexing { .. }) && event.completed > 0 {
+                yield_now.store(true, Ordering::Relaxed);
+            }
+        });
+    let source = env.root().join("synthetic.txt");
+    std::fs::write(&source, "测试样本·虚拟资料").unwrap();
+    command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let result = command(&engine, "pipeline.run", json!({"budget_secs":5}));
+    assert_eq!(result["segments"][3]["processed"], 1);
+    assert_eq!(result["segments"][0]["processed"], 0);
+    assert_eq!(result["yielded"], true);
+}
+
+#[test]
+fn plt_019_cooperative_resume_takes_the_next_stage_after_yield() {
+    let env = Env::new();
+    let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let yield_now = signal.clone();
+    let engine = env.engine().with_pipeline_yield(yield_now).with_progress({
+        let signal = signal.clone();
+        move |event| {
+            if matches!(
+                event.phase,
+                ProgressPhase::Indexing { .. } | ProgressPhase::Projecting { .. }
+            ) && event.completed > 0
+            {
+                signal.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    let source = env.root().join("first.txt");
+    let body = "测试样本·虚拟资料。节点 192.0.2.23 端口 8443/tcp";
+    std::fs::write(&source, body).unwrap();
+    let imported = command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let document = imported["items"][0]["document_id"].as_str().unwrap();
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    graph::stage_paragraphs(&session, document, 0, false, &[body]);
+    command(&engine, "pipeline.run", json!({"segment":["extract"]}));
+
+    let selected = json!({"segment":["graph","index"]});
+    let first = command(&engine, "pipeline.run", selected.clone());
+    assert_eq!(first["yielded"], true);
+    assert_eq!(first["segments"][2]["processed"], 0);
+    assert!(first["segments"][3]["processed"].as_u64().unwrap() > 0);
+
+    let source = env.root().join("second.txt");
+    std::fs::write(&source, "测试样本·另有索引待办").unwrap();
+    command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    signal.store(false, Ordering::Relaxed);
+    let second = command(&engine, "pipeline.run", selected);
+    assert_eq!(second["yielded"], true);
+    assert_eq!(second["segments"][2]["processed"], 1);
+    assert_eq!(second["segments"][3]["processed"], 0);
+    assert!(second["segments"][3]["remaining"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn plt_019_budgeted_pipeline_yields_to_a_database_writer() {
+    let env = Env::new();
+    let engine = env.engine();
+    let source = env.root().join("synthetic.txt");
+    std::fs::write(&source, "测试样本·虚拟资料").unwrap();
+    command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    let (locked, wait) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let (result, took) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            session
+                .db
+                .write(
+                    OpSpec::new(AuditAction::SearchIndex, session.via),
+                    move |_| {
+                        locked.send(()).unwrap();
+                        let _ = released.recv_timeout(Duration::from_secs(10));
+                        Ok::<_, SqlError>(())
+                    },
+                )
+                .unwrap();
+        });
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        let started = Instant::now();
+        let result =
+            engine.run_command("pipeline.run", json!({"segment":["index"],"budget_secs":3}));
+        let took = started.elapsed();
+        let _ = release.send(());
+        (result, took)
+    });
+    let result = result.unwrap().data;
+    assert_eq!(result["segments"][3]["state"], "waiting_lock");
+    assert_eq!(result["segments"][3]["processed"], 0);
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }

@@ -425,6 +425,29 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PIPELINE_FAILURE_SEED,
         check: check_pipeline_failure,
     },
+    FreezePoint {
+        name: "navigation_classify",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 2),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_pipeline_failure,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -717,6 +740,27 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("ers", 1),
             ("grf", 2),
             ("qa", 1),
+        ],
+        0xd423_eb4f_d828_3f80,
+    ),
+    (
+        "navigation_classify",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 2),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
         ],
         0xd423_eb4f_d828_3f80,
     ),
@@ -2953,4 +2997,40 @@ fn log_003_qa_recovery_seals_only_open_calls_and_audits_once() {
             ChainVerdict::Intact { .. }
         ));
     }
+}
+
+#[test]
+fn nfr_006_upgrade_from_navigation_classify_preserves_projects() {
+    run_point("navigation_classify");
+}
+
+#[test]
+fn sch_004_nfr_006_upgrade_backfills_navigation_through_the_pipeline() {
+    run_point_with(
+        "slice_5c",
+        Some(|upgraded| {
+            let engine = upgraded.env.engine();
+            let params = serde_json::json!({"project":upgraded.project_id});
+            let facets = || {
+                engine
+                    .run_command("doc.facets", params.clone())
+                    .unwrap()
+                    .data
+            };
+            let before = facets();
+            assert_eq!(before["total"], 0);
+            assert_eq!(before["summary_incomplete"], true);
+            let reply = engine
+                .run_command(
+                    "pipeline.run",
+                    serde_json::json!({
+                        "project":upgraded.project_id,"segment":["extract"]
+                    }),
+                )
+                .unwrap();
+            assert!(reply.error.is_none());
+            assert_eq!(facets()["total"], 2);
+            assert_ne!(facets()["summary_incomplete"], true);
+        }),
+    );
 }
