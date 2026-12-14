@@ -957,6 +957,8 @@ fn drive(
                     (done, failed)
                 }
                 Batch::Summarized(count) => {
+                    // 汇报已提交的摘要，避免调度方把回填当成等锁。抽取速率只用抽取任务估算。
+                    row.processed += count;
                     progress |= count != 0;
                     continue;
                 }

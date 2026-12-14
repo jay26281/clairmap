@@ -21,6 +21,8 @@
 //! 重复项的 `duplicate_of` 取这份内容首次出现的出处（`(created_hlc, created_by, ordinal, provenance_id)` 最小者，
 //! 排除这个条目自己的出处），所以报告里能看到首次导入时间、原文件名、批次与来源（ING-004）。
 
+use std::collections::HashMap;
+
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::ingest::codes::{self, status};
@@ -62,6 +64,23 @@ pub(crate) fn rfc3339_hlc(packed: i64) -> String {
 /// 毫秒时间戳（可能为负或不存在）转 RFC 3339。
 fn rfc3339_ms(ms: i64) -> Option<String> {
     u64::try_from(ms).ok().map(rfc3339_utc_ms)
+}
+
+/// 分面使用首次开始时间；同步而来的批次没有本机运行记录时，沿用批次的创建时间。
+pub(crate) fn navigation_batch_starts(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<HashMap<String, String>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    Ok(store::batch_timestamps(view, &ids)?
+        .into_iter()
+        .map(|(id, started, created)| {
+            let time = started
+                .and_then(rfc3339_ms)
+                .unwrap_or_else(|| rfc3339_hlc(created));
+            (id, time)
+        })
+        .collect())
 }
 
 /// 分页的条数：缺省取 `default`，0 与超过上限是 `USAGE`。

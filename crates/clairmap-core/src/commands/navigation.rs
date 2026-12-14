@@ -141,6 +141,9 @@ mod tests {
 
     #[test]
     fn sch_004_doc_list_orders_import_time_ties_by_filename_before_paging() {
+        use crate::modules::ingest::test_support::{seed_document_import_hlc, write_tx};
+        use clairmap_contracts::common::Hlc;
+
         let env = crate::runtime::test_support::Env::new();
         let engine = env.engine();
         let files = ["f.txt", "C.txt", "a.txt", "e.txt", "d.txt", "b.txt"];
@@ -150,6 +153,20 @@ mod tests {
             path
         });
         run(&engine, "import", json!({"paths":paths,"until":"none"}));
+        let documents = run(&engine, "doc.list", json!({}));
+        let (_, session) = super::super::ingest::read_session(&engine, None).unwrap();
+        write_tx(&session, |tx| {
+            let wall_ms = tx.hlc().wall_ms;
+            for row in documents["documents"].as_array().unwrap() {
+                let id = row["document_id"].as_str().unwrap();
+                let name = row["first_file_name"].as_str().unwrap();
+                // 时间戳的计数器按输入顺序，文件名顺序与它不同。
+                let counter = files.iter().position(|file| *file == name).unwrap() as u32;
+                seed_document_import_hlc(tx, id, Hlc { wall_ms, counter })?;
+                navigation::refresh(tx, id, false)?;
+            }
+            Ok::<(), crate::infra::db::SqlError>(())
+        });
 
         for filter in [json!([]), json!(["document"])] {
             let list = |desc, limit, offset| {
@@ -264,6 +281,63 @@ mod tests {
         assert_eq!(live["facets"][0]["values"][0]["value"], "log");
         assert_eq!(live["facets"][1]["values"], json!([]));
         assert_eq!(live["facets"][2]["values"][0]["count"], 1);
+    }
+
+    #[test]
+    fn sch_004_facet_labels_share_classification_names_and_batch_time() {
+        let env = crate::runtime::test_support::Env::new();
+        let engine = env.engine();
+        let paths = [0, 1, 2, 3].map(|index| {
+            let path = env.root().join(format!("sample-{index}.txt"));
+            fs::write(&path, format!("测试样本·虚拟资料 {index}")).unwrap();
+            path
+        });
+        let imported = run(&engine, "import", json!({"paths":paths,"until":"none"}));
+        let classes = run(&engine, "class.list", json!({}));
+        for (item, level) in imported["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(classes["sensitivities"].as_array().unwrap())
+        {
+            run(
+                &engine,
+                "doc.classify",
+                json!({"documents":[item["document_id"]],
+                "category":"plans_designs", "sensitivity":level["id"]}),
+            );
+        }
+        let facets = run(
+            &engine,
+            "doc.facets",
+            json!({"facet":["category","sensitivity","batch"]}),
+        );
+        let label = |facet: usize, id: &Value| {
+            facets["facets"][facet]["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|value| value["value"] == *id)
+                .unwrap()["label"]
+                .clone()
+        };
+        assert_eq!(label(0, &json!("uncategorized")), "未分类");
+        let category = classes["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|category| category["id"] == "plans_designs")
+            .unwrap();
+        assert_eq!(label(0, &category["id"]), category["name"]);
+        assert_eq!(label(1, &json!("unjudged")), "未判断");
+        for level in classes["sensitivities"].as_array().unwrap() {
+            assert_eq!(label(1, &level["id"]), level["name"]);
+        }
+        let started = imported["batch"]["created_at"].as_str().unwrap();
+        assert_eq!(
+            label(2, &imported["batch"]["batch_id"]),
+            format!("导入于 {started}")
+        );
     }
 
     #[test]

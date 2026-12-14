@@ -31,6 +31,12 @@ pub(crate) fn available(view: &Query<'_>) -> Result<bool, SqlError> {
     crate::infra::db::has_migration(view, "cls", 1)
 }
 
+pub(crate) const SENSITIVITY_NAMES: &[(Sensitivity, &str)] = &[
+    (Sensitivity::Normal, "一般"),
+    (Sensitivity::Important, "重要"),
+    (Sensitivity::Core, "核心"),
+];
+
 pub(crate) fn list() -> ClassList {
     ClassList {
         categories: BUILTIN_CATEGORIES
@@ -42,17 +48,13 @@ pub(crate) fn list() -> ClassList {
                 layer: ClassLayer::Builtin,
             })
             .collect(),
-        sensitivities: [
-            (Sensitivity::Normal, "一般"),
-            (Sensitivity::Important, "重要"),
-            (Sensitivity::Core, "核心"),
-        ]
-        .into_iter()
-        .map(|(id, name)| SensitivityLevel {
-            id,
-            name: name.into(),
-        })
-        .collect(),
+        sensitivities: SENSITIVITY_NAMES
+            .iter()
+            .map(|&(id, name)| SensitivityLevel {
+                id,
+                name: name.into(),
+            })
+            .collect(),
     }
 }
 

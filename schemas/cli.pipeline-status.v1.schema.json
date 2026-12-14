@@ -158,7 +158,7 @@
           "description": "当前状态。"
         },
         "summary_pending": {
-          "description": "只在抽取段：旧项目的资料导航摘要还没补齐（分面计数标“统计中”）。",
+          "description": "只在抽取段：旧项目的导航摘要待自动补齐，独立于抽取任务计数（分面计数标“统计中”）。",
           "type": [
             "boolean",
             "null"

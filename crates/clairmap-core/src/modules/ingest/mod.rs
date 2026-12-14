@@ -120,7 +120,7 @@ pub(crate) use self::parse_input::{
 };
 /// HLC → RFC 3339 文本（处理链与导入报告同一写法；解析模块用）。
 #[allow(unused_imports)]
-pub(crate) use self::report::rfc3339_hlc;
+pub(crate) use self::report::{navigation_batch_starts, rfc3339_hlc};
 /// 来源说明的统一规则（ING-006）：导入的 `--source` 与随手记的 `--source` 共用同一个函数，规则只有一份。
 #[allow(unused_imports)]
 pub(crate) use self::request::{SOURCE_MAX_CHARS, normalize_source};
