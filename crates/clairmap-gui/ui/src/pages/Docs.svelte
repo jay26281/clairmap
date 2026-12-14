@@ -166,7 +166,12 @@
   const inspectorSide = $derived(width >= 1440);
   // < 1180 打开文档后列表收起、阅读区占满（阅读器上有“返回”）：走查时 960 上下三栏并排把正文挤到一行三四个字。
   const stacked = $derived(selected !== null && width < 1180);
-  const navShown = $derived(navOpen && navSource !== null && view === "docs" && !filters.parent && !stacked);
+  /**
+   * 打开了资料、检视器也开着、窗口又不够宽（< 1440）时先收起导航栏：导航、列表、检视器各占一栏后阅读器只剩两百来像素（银行试用复测）。
+   * 关掉资料或窗口够宽时导航栏回来。
+   */
+  const navRoom = $derived(!(selected !== null && app.inspectorOpen && width < 1440));
+  const navShown = $derived(navOpen && navSource !== null && view === "docs" && !filters.parent && !stacked && navRoom);
   const ISSUES = [...ABNORMAL];
   const KINDS = [
     ["all", "docs.kind.all"],
@@ -233,9 +238,16 @@
     });
   }
 
+  /** 每次取列表递增：筛选连着变时，先发出、后回来的旧结果（读取可能要几秒）不覆盖新的。 */
+  let loadSeq = 0;
   async function load(next: number): Promise<void> {
+    loadSeq += 1;
+    const mine = loadSeq;
     loading = true;
     const outcome = await call<DocList>("doc.list", params(next));
+    if (mine !== loadSeq) {
+      return;
+    }
     if (outcome.data) {
       list = outcome.data;
       offset = next;

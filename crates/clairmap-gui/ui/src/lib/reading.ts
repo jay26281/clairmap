@@ -4,7 +4,7 @@
 import type { ContentBlock, Locator } from "./commands";
 import { layout, type GroupKey, type LayoutItem, type TableItem } from "./doc-layout";
 import { headingText, markdownPieces, newMdState, pieceTexts, type MdPiece } from "./markdown";
-import { segments, type Range } from "./safe-text";
+import { contentText, segments, type Range } from "./safe-text";
 
 /** 一段：同一页、同一张幻灯片、同一个工作表或同一个容器成员里的排版项（不含分组项）。 */
 export interface Section {
@@ -294,7 +294,8 @@ export function countMatches(text: string, query: string, rules: readonly Range[
     return 0;
   }
   let count = 0;
-  for (const part of segments(text, rules)) {
+  // 与 SafeText 的内容模式一致：CRLF 的 CR 不显示，也就不把两边隔开
+  for (const part of segments(contentText(text), rules)) {
     if (!part.escaped) {
       count += plainMatches(part.text, query).length;
     }
