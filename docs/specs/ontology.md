@@ -1,6 +1,6 @@
 # 实体本体规范 v1（初稿）
 
-> 对应需求：ERS-001–ERS-006、ERS-010、EXT-005–EXT-008、EXT-012、EXT-013、GRF-001、GRF-002、LLM-004；决策：Q3（ADR-0019）、D27（ADR-0030）、D28（ADR-0031）。Schema：`ontology.mention`、`ontology.entity`、`ontology.relation`、`ontology.decision-op`。
+> 对应需求：ERS-001–ERS-006、ERS-010、EXT-005–EXT-008、EXT-012、EXT-013、GRF-001、GRF-002、GRF-009、LLM-004；决策：Q3（ADR-0019）、D27（ADR-0030）、D28（ADR-0031）、D191–D196（ADR-0054，跨文件关联账号与口令）。Schema：`ontology.mention`、`ontology.entity`、`ontology.relation`、`ontology.decision-op`。
 
 ## 1. 三层数据
 
@@ -286,7 +286,7 @@
 | 决定（操作） | UUIDv7 |
 
 - 字段之间用 `0x00` 分隔；整数按十进制文本参与计算。**带标签的 ID 一律经 `HmacIds::labelled` 计算，标签或任何一个部分含 `0x00` 就返回错误**（拒绝，不静默拼接）：否则 `["a\0b"]` 与 `["a", "b"]` 会得到同一个输入串，已冻结的公式就不再能区分不同的输入。路径取 `OsStr::as_encoded_bytes()`（Unix 是原始字节，Windows 是 WTF-8），都不含 `0x00`。已知答案测试含“不同切分得到不同 ID”的反例。
-- **标签表**（冻结，只追加）：`entity`、`soft`（实体，第 2.1 节）、`prov`（出处）、`req`（导入请求键）、`finding`（发现，ADR-0053）；对象 ID 没有标签（ADR-0025）。新增标签不改变任何既有 ID。
+- **标签表**（冻结，只追加）：`entity`、`soft`（实体，第 2.1 节）、`prov`（出处）、`req`（导入请求键）、`finding`（发现，ADR-0053）、`xref`（跨文件匹配键，ADR-0054 D191：输入为键种类与 `xref_norm` 归一后的名称或用途；只用于相等比较，不是任何对象的 ID）；对象 ID 没有标签（ADR-0025）。新增标签不改变任何既有 ID。
 - 所有确定性实体 ID 都带项目 ID 密钥：手机号、身份证号等取值空间小，不带密钥的哈希可被穷举。项目 ID 密钥随项目共享，相同规范化输入生成相同规范值；共享项目的各端用相同密钥、类型、版本与规范值算出相同的 ID（SEC-001、ERS-003、ERS-010）。不同项目 ID 密钥不共用实体 ID。无明示作用域时文档前缀属于规范化输入，不与其它文档的未知作用域混为同一身份。
 - **canon_v**：规范化版本号，现为 `1`（`clairmap-contracts` 的 `CANON_VERSION`）。已冻结的规范值规则、2.6 的冻结小表与共享函数一旦修改，就必须升 canon_v，旧 ID 经 `alias_add` 与 `merge` 迁移。追加类型、关系与命名空间前缀不改变任何既有 ID，不升 canon_v（ERS-010）。
 - **黄金样例**（切片 8）：提及 ID 在 `crates/clairmap-rules/golden/mention-id-v1.jsonl`（由独立于实现的脚本按公式算出），实体 ID 与锚定软实体 ID 在 `crates/clairmap-core/src/infra/golden/`，规范值在 `crates/clairmap-rules/golden/canon-v1.jsonl`（文件头一行 `{"canon_v": 1}`，每行一个 `{type, raw, canonical | error}`）。程序的 `CANON_VERSION` 等于黄金文件的版本时输出必须逐行一致：改了已冻结的规则而没升 canon_v，测试失败；升了 canon_v 必须新增对应版本的黄金文件。项目库在第一次提交抽取结果时把 `canon_v` 与 `ontology_revision` 记进 `sys_meta`（storage.md 第 6.3 节）；库里的值比程序的大时抽取拒绝运行、其余功能照常（ERS-010 的〔I〕验收）。
@@ -365,6 +365,7 @@
 - `has_endpoint`（被访问的入口）、`connects_to`（谁访问谁，含防火墙放行）、`maps_to`（公网到内网的转发）、`has_client`（系统的客户端）、`integrates_with`（对接的第三方）、`allows_domain`（平台配置允许）是六种方向与来源都不同的边，不要互相替代。
 - `uses_credential`（主体持有秘密）与 `authenticates_to`（秘密能认证到哪里）方向相反，路径分析两者都需要。
 - `has_service`、`served_by`、`maps_to`、`version_of` 可由规范值或结构推导，推导出的关系状态为 `candidate`，由人工确认或后续证据提升。
+- **跨文件推断的 `uses_credential`**（ADR-0054 D192–D194）：账号在一份资料、口令在另一份资料，口令一侧只写了目标、账号类型与用途时，按二者的账号描述（第 5 节）在项目内精确且唯一地对应，产出候选 `uses_credential`。不新增关系类型；关系属性 `_clairmap_relation_xref_v1` 标明是跨文件推断（层、锚点种类、候选数、互斥组号与评分版本，不含名称、用途或值），证据角色为 `account`、`credential` 与可选的 `xref_binding`，关系 ID 仍按第 3 节的公式（两端提及在不同文档）。跨文件推断不是合并依据，也不改变任何实体的作用域。
 - `part_of` 用于复合值里的秘密与个人信息；URL 里的主机端口用 `served_by`，不用 `part_of`；连接串里的目标用 `points_to`。
 - 本版不设 `administered_by`、`links_to`、`mounts`、`runs_as`、`in_tenant`、`subdomain_of`、`mx_of`、`delegated_to`：前几项分别并入 `responsible_for`、`connects_to`、`contains`、`bound_to`；子域名与 DNS 记录类型靠名称层级与关系属性表达。
 
@@ -374,6 +375,7 @@
 - **保留属性与引擎写入的属性**（切片 8）：`example`（示例值与占位符，置信度封顶 0.3）、`partial`（掩码值，号码类的值里含 `*`、`•`、`×`；规范值为空）、`unbound`（没有绑定到主机的裸端口）三项是保留属性：既在 `attributes` 里（值为 `true`），也在 `ext_mention` 的同名列里便于筛选（storage.md 第 6.3.6 节）。引擎另写入：`nested_rel`（嵌套提及与父提及的关系，取值 `part_of`、`points_to`、`served_by`，规则 `nested` 与 `bind_siblings` 的子提及都带）、`bind_group` 与 `bind_role`（同级键绑定：组号是父块 ID 或文档 ID 与键路径前缀的哈希，角色是自己的键名）、`hidden`（块的隐藏原因，PRS-004）、`origin`（`ocr`：OCR 来源的块，置信度已乘该块的 OCR 置信度）、`ref_kind`（由解析器记录的外部引用找到目标原文后产出的 url / file_share 提及，值是外部引用的种类）、`canon_pending`（`worker`：规范值要等 worker 算出的指纹，见 2.2 的细则）。`scope = platform_owned`、`scope = special`、`derived` 等是普通属性；属性名与取值词表登记在 `crates/clairmap-rules/data/vocab.toml`（rule-pack.md 第 9.2 节）。
 - **词典与匹配键不进确定性 ID**（切片 8b，ADR-0039 D97 第 4 点）：产品别名、公共后缀、平台自有域名、平台注册表这些词典只用来给提及补属性（`provider`、`platform`、`id_kind`、`scope = platform_owned`）与算**匹配键**（`clairmap_rules::dict::match_keys`：产品键、平台代码、可注册域名等，给切片 9 的合并建议用）。规范值与提及、实体的确定性 ID 只取决于类型与原始值，不读任何词典；换了或删了词典，已有的 ID 不变。排除表里的公共 DNS 地址标 `scope = special`，也是属性而不是 ID 的一部分。
 - **候选与仲裁**（ADR-0045 D148/D149）：先排除不可晋级的候选（如 `partial`、未绑定裸端口、低熵短码），生效候选按主区间竞争、按完整有序区间存证。先用匹配同一解释的人工决定；自动按可信结构与键名、上下文、置信度及稳定平手键排序，不把已计入置信度的上下文重复加权。只认可显式嵌套及明确双写等本体例外；有独立支持的事实不因父候选失效而退役。父子、并列键与同形不同角色的证据须先验证，不因共现或候选标签就建边。人工锁不改提及；暂缺原解释则标“人工选择待恢复”，不自动换类型，重现后恢复，用户可清除。
+- **账号描述**（ADR-0054 D191）：一个账号或一条口令说的是哪个目标上的哪类账号、做什么用。口令一侧由规则的 `describes`（rule-pack.md 第 7.5 节，只限严格层）给出，台账一侧由记录里的目标名、账号类型、用途三种字段标签给出（structured-extraction.md“跨文件的账号描述”）。抽取提交层读这些区间后只在提及上存引擎字段：`_xref_target`（目标：能按 `service` 规范化的记服务实体 ID，否则记 `xref` 名称键）、`_xref_class`（账号类型枚举：`app_connection`、`db_application`、`db_admin`、`app_admin`、`os`）、`_xref_purpose`（用途键），以及三处的区间引用（块 ID 与字节区间）；不存原文。通用名称与纯数字不产生名称键。引擎字段不进提及 ID。账号类型同时按 D191 第 7 点写已有属性 `privileged`、`account_kind`。
 - **证据**：指向文档、块、字节区间与提及时的载荷修订；复合提及的每段保留定位。实体/关系必须至少可追溯到一条证据；过期、被驳回或退役的结论不能当成活跃记录。驳回结论不删除提及、证据或出处；旧解析块不在时标不可用，不拿当前块或新版载荷冒充旧证据。显式删资料的可见性另按文档生命周期处理（ADR-0045 D150/D152/D155）。
 - **实体 / 关系**：带状态（`candidate` / `confirmed` / `rejected`）、来源（`rule` / `plugin` / `model` / `human`）与置信度（0–1）。人工确认置信度为 1。派生关系受端点最低置信度及推导上限约束，记录关系另计证据与角色贡献（[D172 关系评分](structured-extraction.md#关系端口与账号作用域)）。实体聚合取有效证据最大值。实体/关系查询并记各来源，旧本体契约的单来源字段不变。关系另有可选的 `attributes`（轻量键值，不带来源与证据，关系本身已有证据），其中身份属性进入关系 ID（第 3、4 节）。
 - **属性**：情报类属性多值并存，各自带证据；单值属性（如资产重要性 1–5、`credential_kind`）按 HLC 最后写入者胜（SYN-004）。属性名与取值词表（2.4）是规则包数据，不进 Schema 枚举。
@@ -391,7 +393,7 @@
 | `alias_add` / `alias_remove` | 增删别名 |
 | `attribute_set` | 设置单值属性 |
 
-切片 9 另有 `create_soft`、`select_candidate`、`clear_candidate_selection`（有证软实体登记、人工锁定及清除）。M1 提供单条人工维护，不做自动消解、批量建议、审核队列或人工画边；关系/属性写功能不因类型在上表有登记而在 M1 开放。名称别名按实体基础身份、种类和来源提及 ID 标识，增删保留出处；旧 ID 迁移别名只记 `legacy_id`，不复制秘密值。
+切片 9 另有 `create_soft`、`select_candidate`、`clear_candidate_selection`（有证软实体登记、人工锁定及清除）。M1 提供单条人工维护，不做自动消解、批量建议、审核队列或人工画边；关系/属性写功能不因类型在上表有登记而在 M1 开放。关系的 `confirm` / `reject` 命令随 ADR-0054 D196 补入（实施第 S4 步）：跨文件推断的边被驳回后，重算时排除该描述与该账号实体的组合，其余候选按剩余个数重判；被确认后同一描述的其他候选不再生成。名称别名按实体基础身份、种类和来源提及 ID 标识，增删保留出处；旧 ID 迁移别名只记 `legacy_id`，不复制秘密值。
 
 收敛规则（ADR-0045 D151）：同一组可验证事实、版本、项目密钥与操作，在任意到达顺序下重放相同。人工优先，再按 `(HLC, client_id, op_id)`；同一个初始支持槽的拆分只沿有效的前序胜支，不把失败祖先的后续操作当有效转移。按固定顺序用并查集归并，规范 ID 为等价类的最小基础 ID；与标签、规范值选择区分。拆分分隔按组件检查，只有明确覆盖两侧且较新的人工合并成功时才原子解除；`cannot_link` 阻止自动合并和推荐，人工合并遇已有决定提示。词典与平台注册表的建议在 ERS-008 审核，不自动产生 `merge`。
 
