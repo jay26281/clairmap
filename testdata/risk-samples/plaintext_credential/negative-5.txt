@@ -1,3 +1,2 @@
 # 测试样本·虚拟数据 negative-5
-aws_access_key_id = AKIAIOSFODNN7EXAMPLE
-password = ${PASSWORD}
+列名：账号、口令、访问密钥。记录值单独存放。

@@ -2313,7 +2313,7 @@ fn nfr_006_freeze_points_are_well_formed_and_in_order() {
         let later = &pair[1];
         // 两条线都冻结了独立的项目库。分别从共同父点升级，再汇入合并后的冻结点。
         let parents = match later.name {
-            "risk_1" => vec![point("pipeline_failure")],
+            "risk_1" => vec![point("pipeline_current")],
             "navigation_classify_risk" => vec![&pair[0], point("navigation_classify")],
             _ => vec![&pair[0]],
         };

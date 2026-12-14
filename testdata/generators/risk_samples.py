@@ -18,7 +18,6 @@ MARKER = "测试样本·虚拟数据"
 RNG = random.Random("clairmap-d187-risk-v1")
 FILES = {}
 PROJECTS = {}
-SEVERITY = {"critical": "critical", "high": "high", "medium": "medium", "low": "low"}
 
 
 def write(group, stem, extension, content):
@@ -35,17 +34,21 @@ def write(group, stem, extension, content):
     return key
 
 
-def expectation(path, group, subkind=None, evidence=None, minimum="low", *, absent=False, project=False):
+def expectation(path, group, subkind=None, evidence=None, minimum="low", *,
+                absent=False, project=False, example_severity=None):
     entry = {
         "type": group,
         "present": not absent,
-        "minimum_severity": SEVERITY[minimum],
+        "minimum_severity": example_severity or minimum,
         "anchor": "project" if project else None,
     }
     if subkind is not None:
         entry["subkind"] = subkind
     if evidence is not None:
         entry["key_evidence"] = evidence
+    if example_severity is not None:
+        entry["example_only"] = True
+        entry["severity"] = example_severity
     FILES[path]["findings"].append(entry)
 
 
@@ -67,7 +70,12 @@ def main():
         secret = strong_password(RNG, 18)
         path = structured(kind, f"positive-{i}", {"password": secret})
         expectation(path, kind, "password", secret, "high")
-        path = text(kind, f"negative-{i}", "aws_access_key_id = AKIAIOSFODNN7EXAMPLE\npassword = ${PASSWORD}")
+        path = text(kind, f"example-key-{i}", "aws_access_key_id = AKIAIOSFODNN7EXAMPLE")
+        if i == 0:
+            expectation(path, kind, "access_key_id", "AKIAIOSFODNN7EXAMPLE", example_severity="info")
+        else:
+            FILES[path]["supports"] = f"{kind}/example-key-0.txt"
+        path = text(kind, f"negative-{i}", "列名：账号、口令、访问密钥。记录值单独存放。")
         expectation(path, kind, absent=True)
 
         kind = "password_reuse"
@@ -166,6 +174,22 @@ def main():
         body["entries"] = body["entries"][:4]
         path = structured(kind, f"negative-{i}", body)
         expectation(path, kind, absent=True)
+
+    kind = "plaintext_credential"
+    path = structured(kind, "example-password", {"password": "xxx"})
+    expectation(path, kind, "password", "xxx", example_severity="medium")
+
+    kind = "password_hash_exposure"
+    example_md5 = "123456789abcdef0" * 2
+    example_lm = "abcd" * 8
+    example_nt = "a1b2" * 8
+    path = text(kind, "example-md5", f"md5 password hash {example_md5}")
+    expectation(path, kind, "fast_hash", example_md5, example_severity="low")
+    # 标记行不含哈希格式名，避免上下文摘要规则误取同一条记录。
+    path = write(kind, "example-ntlm", "txt",
+                 f"# {MARKER}\nsample:1001:{example_lm}:{example_nt}:::\n")
+    expectation(path, kind, "pass_the_hash", example_lm, example_severity="medium")
+    expectation(path, kind, "pass_the_hash", example_nt, example_severity="medium")
 
     kind = "bulk_pii_exposure"
     for i in range(30):

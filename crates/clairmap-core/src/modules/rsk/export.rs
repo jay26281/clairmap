@@ -31,6 +31,7 @@ pub(crate) fn write(
             "anchor_key",
             "evidence_count",
             "document_count",
+            "example_only",
             "filename",
         ];
         if params.rows == FindingExportRows::Evidence {
@@ -79,6 +80,7 @@ pub(crate) fn write(
                 anchor: finding.anchor,
                 evidence_count: summary.evidence_count,
                 document_count: summary.document_count,
+                example_only: summary.example_only,
                 value,
                 filename,
                 evidence: None,
@@ -141,6 +143,7 @@ fn write_row(
             row.anchor.key.clone(),
             row.evidence_count.to_string(),
             row.document_count.to_string(),
+            row.example_only.to_string(),
             row.filename.clone().unwrap_or_default(),
         ];
         if let Some(evidence) = &row.evidence {

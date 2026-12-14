@@ -151,6 +151,7 @@ pub(crate) fn seed_sample(
         impact_count: 0,
         truncated: false,
         model_only: false,
+        example_only: false,
     };
     session.db.write(
         OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),

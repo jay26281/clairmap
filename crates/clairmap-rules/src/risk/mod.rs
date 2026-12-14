@@ -70,6 +70,7 @@ pub struct FindingDraft {
     pub impact_count: u64,
     pub truncated: bool,
     pub model_only: bool,
+    pub example_only: bool,
 }
 
 #[derive(Default)]
@@ -94,6 +95,7 @@ struct Candidate<'a> {
     signals: Vec<FindingSignal>,
     factors: Vec<SeverityFactor>,
     model_only: Option<bool>,
+    example_only: bool,
 }
 
 impl<'a> Candidate<'a> {
@@ -104,6 +106,12 @@ impl<'a> Candidate<'a> {
             mentions,
             ..Self::default()
         }
+    }
+
+    fn exposure(subkind: &'static str, mentions: Vec<Mention<'a>>, example_only: bool) -> Self {
+        let mut candidate = Self::new(subkind, mentions);
+        candidate.example_only = example_only;
+        candidate
     }
 }
 
@@ -194,6 +202,26 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
             }
         }
         eligible
+    }
+
+    fn exposure_support(&mut self, mentions: &[Mention<'a>]) -> (Vec<Mention<'a>>, bool) {
+        let qualified = mentions
+            .iter()
+            .copied()
+            .filter(|m| self.index.qualified(m))
+            .collect::<Vec<_>>();
+        if !qualified.is_empty() {
+            return (qualified, false);
+        }
+        let examples = mentions
+            .iter()
+            .copied()
+            .filter(|m| m.example() && self.index.usable(m))
+            .collect::<Vec<_>>();
+        if examples.is_empty() && mentions.iter().all(|m| !self.index.state_allows(m)) {
+            self.exclude_mentions(ExclusionReason::Rejected, mentions);
+        }
+        (examples, true)
     }
 
     fn subkind(&self, name: &str) -> Option<&RiskSubkind> {
@@ -288,6 +316,11 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
             .iter()
             .filter(|i| i.client_asset && i.role == ImpactRole::Account)
             .count();
+        if candidate.example_only {
+            candidate.factors.push(SeverityFactor::ExampleValue);
+            candidate.prior = candidate.prior.min(0.30);
+            candidate.signals.clear();
+        }
         let severity = severity_details(kind, subkind.severity, candidate.factors);
         let confidence = confidence_details(candidate.prior, candidate.signals);
         let score = score(
@@ -331,6 +364,7 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
             impact_count,
             truncated: evidence_count > MAX_EVIDENCE as u64,
             model_only,
+            example_only: candidate.example_only,
         });
         Ok(())
     }
@@ -417,10 +451,11 @@ fn severity_details(
     let mut up = 0;
     let mut down = 0;
     let tester = codes.contains(&TesterParty);
+    let example = codes.contains(&ExampleValue);
     let mut factors = Vec::with_capacity(codes.len());
     for factor in codes {
         let delta = match factor {
-            TestEnvironment | EncryptedKey => -1,
+            TestEnvironment | EncryptedKey | ExampleValue => -1,
             TesterParty => continue,
             PrivilegedAccount
                 if kind == FindingType::DefaultOrWeakPassword && base == Severity::Medium =>
@@ -429,6 +464,9 @@ fn severity_details(
             }
             _ => 1,
         };
+        if example && delta > 0 {
+            continue;
+        }
         up += delta.max(0);
         down += delta.min(0);
         factors.push(SeverityAdjustment { factor, delta });

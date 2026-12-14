@@ -50,6 +50,7 @@ fn draft() -> FindingDraft {
         impact_count: 0,
         truncated: false,
         model_only: false,
+        example_only: false,
     }
 }
 

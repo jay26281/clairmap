@@ -434,6 +434,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "example_only": {
+          "default": false,
+          "type": "boolean"
+        },
         "first_seen": {
           "$ref": "#/$defs/FindingTime"
         },

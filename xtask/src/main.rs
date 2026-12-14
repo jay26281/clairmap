@@ -98,7 +98,7 @@ const USAGE: &str = "用法：cargo xtask <命令>
   ci [--full] [--test-shard 1/2|2/2]
                         缺省为 PR 快档，跳过函数名以 slow_ci_ 开头的测试。--full 跑这些测试及额外的 clippy 与 worker 构建组合
                         先检查工具链与 Perl，再跑 checks；Windows 与 macOS 还构建桌面界面前端；然后 clippy、构建两种 worker、
-                        eval-extract --check --no-ocr、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
+                        eval-extract 与 eval-findings 样本回归、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
                         两档都跑完整抽取语料与基线；快档的 worker 测试只跑一次（Linux 用 musl，Windows 用 MSVC，均带 test-kinds）
                         --test-shard 按名称拆分工作区测试，两片合起来等于不分片；快档的 clippy、评测、worker 测试等共用步骤由第一片负责
                         Linux 需安装 musl Rust 目标并用 Zig 0.17 构建 UnRAR（CLAIRMAP_ZIG 或 PATH）；CI 环境下构建带 --locked";
@@ -360,7 +360,7 @@ fn ci(root: &Path, rest: &[String]) -> Result<()> {
         println!("CI 快档：跳过 {SLOW_TEST_PREFIX} 标记的慢测试，libtest 计为 filtered out");
     }
     if !shared_checks {
-        println!("CI 快档第二片：clippy、全量抽取评测及其他共用检查由第一片运行");
+        println!("CI 快档第二片：clippy、抽取与风险评测及其他共用检查由第一片运行");
     }
     check_host_toolchain()?;
     // openssl-src 需要可用的 perl（Windows：原生 Windows Perl；Linux 与 macOS：完整 perl），
@@ -407,11 +407,17 @@ fn ci(root: &Path, rest: &[String]) -> Result<()> {
     match &prod_worker {
         Some(worker) => {
             sandbox_matrix::check_production_worker(worker)?;
+            let cli = first_or_unsharded
+                .then(|| eval_findings::build_cli(root, locked))
+                .transpose()?;
             if shared_checks {
                 eval_extract::run_ci(root, worker)?;
             }
+            if let Some(cli) = cli {
+                eval_findings::run_ci(root, &cli, worker)?;
+            }
         }
-        None => println!("本平台没有生产形态的 worker，跳过 eval-extract 的 CI 回归"),
+        None => println!("本平台没有生产形态的 worker，跳过抽取与风险发现的 CI 回归"),
     }
     let mut test = workspace_test_args(locked, full, os);
     append_test_filters(&mut test, full, os, shard);
@@ -668,6 +674,26 @@ mod tests {
             "eval-extract 的 CI 步骤应带 --check 与 --no-ocr"
         );
         assert!(super::USAGE.contains("eval-extract"));
+    }
+
+    #[test]
+    fn arc_012_ci_runs_finding_samples_after_extraction_on_the_first_shard() {
+        let root = super::workspace_root();
+        let source = std::fs::read_to_string(root.join("xtask/src/main.rs")).expect("读取 main.rs");
+        let body = source
+            .split("fn ci(root: &Path, rest: &[String])")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("找到 fn ci");
+        let build = body.find(".then(|| eval_findings::build_cli").unwrap();
+        let extract = body.find("eval_extract::run_ci").unwrap();
+        let findings = body.find("eval_findings::run_ci").unwrap();
+        assert!(build < extract && extract < findings);
+        assert!(
+            body[..build]
+                .trim_end()
+                .ends_with("let cli = first_or_unsharded")
+        );
     }
 
     #[test]

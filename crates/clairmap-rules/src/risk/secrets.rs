@@ -92,7 +92,7 @@ fn add_secret_signals(impact: &Impact<'_>, candidate: &mut Candidate<'_>) {
 fn parent<'a>(index: &Index<'a>, m: Mention<'a>) -> Option<Mention<'a>> {
     m.parent
         .and_then(|id| index.mentions.get(id).copied())
-        .filter(|m| index.qualified(m))
+        .filter(|p| index.usable(p) && (m.example() || !p.example()))
 }
 
 fn components<'a>(
@@ -108,7 +108,10 @@ fn components<'a>(
                     .iter()
                     .copied()
                     .filter(|m| {
-                        index.qualified(m) && eligible_secret(index, m) && types.contains(&m.kind)
+                        index.usable(m)
+                            && m.example() == candidate.example_only
+                            && eligible_secret(index, m)
+                            && types.contains(&m.kind)
                     })
                     .map(|m| m.evidence(EvidenceRole::Component)),
             );
@@ -154,14 +157,21 @@ fn put_pair<'a>(
     from: &'a str,
     to: &'a str,
     pair_id: &'a str,
+    example: bool,
     pairs: &mut BTreeMap<&'a str, Vec<(&'a str, &'a str)>>,
 ) {
+    if example
+        && (!index.supported(E::AccessKey, from).is_empty()
+            || !index.supported(E::Credential, to).is_empty())
+    {
+        return;
+    }
     let is_access_id = index
-        .supported(E::AccessKey, from)
+        .supported_in(E::AccessKey, from, example)
         .iter()
         .any(|m| secret_subkind(index, m, false) == "access_key_id");
     let has_secret = index
-        .supported(E::Credential, to)
+        .supported_in(E::Credential, to, example)
         .iter()
         .any(|m| eligible_secret(index, m));
     if is_access_id && has_secret {
@@ -180,6 +190,7 @@ pub(super) fn secret_exposure<'a, Error>(
     let index = context.index;
     let types = context.rule.params.types.as_deref().unwrap_or_default();
     let mut pairs = BTreeMap::new();
+    let mut example_pairs = BTreeMap::new();
     if types.contains(&E::AccessKey) && types.contains(&E::Credential) {
         for relation in index
             .facts
@@ -187,16 +198,37 @@ pub(super) fn secret_exposure<'a, Error>(
             .iter()
             .filter(|r| r.kind == R::PairsWith && !r.rejected)
         {
-            put_pair(index, relation.from, relation.to, relation.id, &mut pairs);
-            put_pair(index, relation.to, relation.from, relation.id, &mut pairs);
+            for (example, pairs) in [(false, &mut pairs), (true, &mut example_pairs)] {
+                put_pair(
+                    index,
+                    relation.from,
+                    relation.to,
+                    relation.id,
+                    example,
+                    pairs,
+                );
+                put_pair(
+                    index,
+                    relation.to,
+                    relation.from,
+                    relation.id,
+                    example,
+                    pairs,
+                );
+            }
         }
     }
     let paired_keys: BTreeSet<_> = pairs.values().flatten().map(|(id, _)| *id).collect();
+    let example_keys: BTreeSet<_> = example_pairs
+        .values()
+        .flatten()
+        .map(|(id, _)| *id)
+        .collect();
     for (&(kind, id), all) in &index.grouped {
         if !types.contains(&kind) {
             continue;
         }
-        let mut mentions = context.eligible(all);
+        let (mut mentions, example) = context.exposure_support(all);
         if mentions.is_empty() {
             continue;
         }
@@ -205,6 +237,11 @@ pub(super) fn secret_exposure<'a, Error>(
             context.exclude_mentions(X::KindOutOfScope, all);
             continue;
         }
+        let (pairs, paired_keys) = if example {
+            (&example_pairs, &example_keys)
+        } else {
+            (&pairs, &paired_keys)
+        };
         if paired_keys.contains(id) {
             continue;
         }
@@ -234,7 +271,7 @@ pub(super) fn secret_exposure<'a, Error>(
             })
             .expect("已有合格支持");
         let anchor = key(index, &mentions);
-        let mut candidate = Candidate::new(subkind, mentions.clone());
+        let mut candidate = Candidate::exposure(subkind, mentions.clone(), example);
         if kind == E::PrivateKey && mentions.iter().all(|m| encrypted(index, m)) {
             candidate.factors.push(F::EncryptedKey);
         }
@@ -252,7 +289,7 @@ pub(super) fn secret_exposure<'a, Error>(
             for &(id, relation) in pairs {
                 candidate.evidence.extend(
                     index
-                        .supported(E::AccessKey, id)
+                        .supported_in(E::AccessKey, id, example)
                         .iter()
                         .map(|m| m.evidence(EvidenceRole::Component)),
                 );
@@ -637,7 +674,7 @@ pub(super) fn hash_exposure<'a, Error>(
         if kind != E::PasswordHash {
             continue;
         }
-        let mut mentions = context.eligible(all);
+        let (mut mentions, example) = context.exposure_support(all);
         mentions.retain(|m| m.basis_entity.is_some());
         if mentions.is_empty() {
             continue;
@@ -692,7 +729,7 @@ pub(super) fn hash_exposure<'a, Error>(
             .expect("已有合格支持");
         let impact = bind(index, id, &mentions);
         let anchor = key(index, &mentions);
-        let mut candidate = Candidate::new(subkind, mentions);
+        let mut candidate = Candidate::exposure(subkind, mentions, example);
         inherited(&impact, privileged, index, false, &mut candidate);
         attach(&impact, index, &mut candidate);
         context.emit(anchor, candidate)?;

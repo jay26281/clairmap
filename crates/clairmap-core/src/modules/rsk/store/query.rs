@@ -68,6 +68,10 @@ const FILTER: &str = "f.id=f.canonical_id AND f.deleted=0
     AND (json_array_length(?1,'$.band')=0 OR f.band IN (SELECT value FROM json_each(?1,'$.band')))
     AND (json_extract(?1,'$.rule') IS NULL OR f.rule=json_extract(?1,'$.rule'))
     AND (json_extract(?1,'$.model_only')=0 OR f.model_only=1)
+    AND CASE json_extract(?1,'$.examples')
+        WHEN 'exclude' THEN coalesce(json_extract(f.payload,'$.example_only'),0)=0
+        WHEN 'only' THEN coalesce(json_extract(f.payload,'$.example_only'),0)=1
+        ELSE 1 END
     AND (json_extract(?1,'$.doc') IS NULL OR
          (f.anchor_kind='document' AND f.anchor_key=json_extract(?1,'$.doc')) OR
          EXISTS(SELECT 1 FROM rsk_finding_evidence e WHERE e.finding_id=f.id

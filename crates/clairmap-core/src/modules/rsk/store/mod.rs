@@ -39,6 +39,8 @@ pub(super) struct Payload {
     pub document_count: u64,
     pub impact_count: u64,
     pub truncated: bool,
+    #[serde(default)]
+    pub example_only: bool,
 }
 
 impl From<&FindingDraft> for Payload {
@@ -56,6 +58,7 @@ impl From<&FindingDraft> for Payload {
             document_count: draft.document_count,
             impact_count: draft.impact_count,
             truncated: draft.truncated,
+            example_only: draft.example_only,
         }
     }
 }

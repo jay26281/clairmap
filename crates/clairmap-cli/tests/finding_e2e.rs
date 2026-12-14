@@ -129,6 +129,95 @@ fn import_note(sandbox: &Sandbox, name: &str, secret: &str) -> String {
         .to_owned()
 }
 
+#[test]
+fn grf_002_rpt_001_example_findings_can_be_listed_filtered_and_exported() {
+    let Some(sandbox) = production("finding-example") else {
+        return;
+    };
+    let example_document = import_note(&sandbox, "example.json", "xxx");
+    import_note(&sandbox, "normal.json", "Fict!9v4p2-kNgt8");
+    assert_eq!(
+        sandbox.json_data(&["finding", "run", "--all"])["caught_up"],
+        true
+    );
+
+    let list = |examples: &[&str]| {
+        let mut args = vec!["finding", "list", "--type", "plaintext_credential"];
+        args.extend(examples);
+        sandbox.json_data(&args)["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(list(&[]).len(), 2);
+    let examples = list(&["--examples", "only"]);
+    assert_eq!(examples.len(), 1);
+    assert_eq!(examples[0]["example_only"], true);
+    assert_eq!(examples[0]["severity"], "medium");
+    assert_eq!(examples[0]["band"], "low");
+    let normal = list(&["--examples", "exclude"]);
+    assert_eq!(normal.len(), 1);
+    assert_eq!(normal[0]["example_only"], false);
+    assert_eq!(normal[0]["severity"], "high");
+
+    let id = examples[0]["id"].as_str().unwrap();
+    let show = sandbox.json_data(&["finding", "show", id]);
+    assert_eq!(
+        show["finding"]["severity_details"]["factors"][0]["factor"],
+        "example_value"
+    );
+    assert_eq!(
+        show["finding"]["confidence_details"]["signals"],
+        serde_json::json!([])
+    );
+    assert!(
+        sandbox
+            .run(&["finding", "show", id])
+            .success()
+            .stdout
+            .contains("示例值")
+    );
+    let marks = sandbox.json_data(&["finding", "marks", "--doc", &example_document]);
+    assert_eq!(marks["items"][0]["highest"], "medium");
+
+    for (format, mode, name) in [
+        ("json", "only", "examples.json"),
+        ("csv", "exclude", "normal.csv"),
+    ] {
+        let path = sandbox.root().join(name);
+        let export = sandbox.json_data(&[
+            "finding",
+            "export",
+            "--format",
+            format,
+            "--examples",
+            mode,
+            "--type",
+            "plaintext_credential",
+            "--without-values",
+            "--out",
+            &path_arg(&path),
+        ]);
+        assert_eq!(export["items"], 1);
+        let output = std::fs::read_to_string(path).unwrap();
+        if format == "json" {
+            let rows: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(rows[0]["example_only"], true);
+            assert!(rows[0].get("value").is_none());
+        } else {
+            assert!(
+                output
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .split(',')
+                    .any(|name| name == "\"example_only\"")
+            );
+            assert!(output.lines().nth(1).unwrap().contains(",\"false\","));
+        }
+    }
+}
+
 // REQ: RPT-002
 #[test]
 fn grf_007_grf_008_decision_recurrence_incremental_and_atomic_export() {

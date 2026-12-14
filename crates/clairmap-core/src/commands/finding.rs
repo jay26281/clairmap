@@ -70,6 +70,12 @@ static FILTER: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
             .choice_aliases(&[("false-positive", "false_positive")]),
         ArgSpec::option("rule", "风险规则", "按规则标识筛选"),
         ArgSpec::flag("model_only", "只列出仅有模型证据的发现"),
+        ArgSpec::option(
+            "examples",
+            "示例值",
+            "包含、排除或只列出示例发现（缺省包含）",
+        )
+        .choices(&["include", "exclude", "only"]),
     ]
 });
 static LIST: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
@@ -204,6 +210,7 @@ impl From<&FindingListParams> for Filter {
             entity: p.entity.clone(),
             rule: p.rule.clone(),
             model_only: p.model_only,
+            examples: p.examples,
             include_gone: p.include_gone,
         }
     }
@@ -220,6 +227,7 @@ impl From<&FindingExportParams> for Filter {
             entity: p.entity.clone(),
             rule: p.rule.clone(),
             model_only: p.model_only,
+            examples: p.examples,
             include_gone: p.include_gone,
         }
     }
@@ -492,6 +500,10 @@ fn export(
                 ("entity", usize::from(p.entity.is_some())),
                 ("rule", usize::from(p.rule.is_some())),
                 ("model_only", usize::from(p.model_only)),
+                (
+                    "examples",
+                    usize::from(p.examples != FindingExamples::Include),
+                ),
                 ("include_gone", usize::from(p.include_gone)),
             ],
         );

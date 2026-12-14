@@ -89,7 +89,9 @@
         "password_hash_exposure/positive-4.txt",
         "password_hash_exposure/negative-4.txt",
         "password_hash_exposure/positive-5.txt",
-        "password_hash_exposure/negative-5.txt"
+        "password_hash_exposure/negative-5.txt",
+        "password_hash_exposure/example-md5.txt",
+        "password_hash_exposure/example-ntlm.txt"
       ]
     },
     {
@@ -139,17 +141,24 @@
       "type": "plaintext_credential",
       "files": [
         "plaintext_credential/positive-0.json",
+        "plaintext_credential/example-key-0.txt",
         "plaintext_credential/negative-0.txt",
         "plaintext_credential/positive-1.json",
+        "plaintext_credential/example-key-1.txt",
         "plaintext_credential/negative-1.txt",
         "plaintext_credential/positive-2.json",
+        "plaintext_credential/example-key-2.txt",
         "plaintext_credential/negative-2.txt",
         "plaintext_credential/positive-3.json",
+        "plaintext_credential/example-key-3.txt",
         "plaintext_credential/negative-3.txt",
         "plaintext_credential/positive-4.json",
+        "plaintext_credential/example-key-4.txt",
         "plaintext_credential/negative-4.txt",
         "plaintext_credential/positive-5.json",
-        "plaintext_credential/negative-5.txt"
+        "plaintext_credential/example-key-5.txt",
+        "plaintext_credential/negative-5.txt",
+        "plaintext_credential/example-password.json"
       ]
     },
     {
@@ -1002,6 +1011,46 @@
       ]
     },
     {
+      "path": "password_hash_exposure/example-md5.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "fast_hash",
+          "key_evidence": "123456789abcdef0123456789abcdef0",
+          "example_only": true,
+          "severity": "low"
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/example-ntlm.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "abcdabcdabcdabcdabcdabcdabcdabcd",
+          "example_only": true,
+          "severity": "medium"
+        },
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "a1b2a1b2a1b2a1b2a1b2a1b2a1b2a1b2",
+          "example_only": true,
+          "severity": "medium"
+        }
+      ]
+    },
+    {
       "path": "password_hash_exposure/negative-0.txt",
       "findings": [
         {
@@ -1540,6 +1589,61 @@
       "path": "password_reuse/suspected-5-b.json",
       "findings": [],
       "supports": "password_reuse/suspected-5-a.json"
+    },
+    {
+      "path": "plaintext_credential/example-key-0.txt",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": true,
+          "minimum_severity": "info",
+          "anchor": null,
+          "subkind": "access_key_id",
+          "key_evidence": "AKIAIOSFODNN7EXAMPLE",
+          "example_only": true,
+          "severity": "info"
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/example-key-1.txt",
+      "findings": [],
+      "supports": "plaintext_credential/example-key-0.txt"
+    },
+    {
+      "path": "plaintext_credential/example-key-2.txt",
+      "findings": [],
+      "supports": "plaintext_credential/example-key-0.txt"
+    },
+    {
+      "path": "plaintext_credential/example-key-3.txt",
+      "findings": [],
+      "supports": "plaintext_credential/example-key-0.txt"
+    },
+    {
+      "path": "plaintext_credential/example-key-4.txt",
+      "findings": [],
+      "supports": "plaintext_credential/example-key-0.txt"
+    },
+    {
+      "path": "plaintext_credential/example-key-5.txt",
+      "findings": [],
+      "supports": "plaintext_credential/example-key-0.txt"
+    },
+    {
+      "path": "plaintext_credential/example-password.json",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "password",
+          "key_evidence": "xxx",
+          "example_only": true,
+          "severity": "medium"
+        }
+      ]
     },
     {
       "path": "plaintext_credential/negative-0.txt",

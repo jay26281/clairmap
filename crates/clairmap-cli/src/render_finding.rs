@@ -45,6 +45,12 @@ fn row(out: &mut String, item: &FindingItem, truncate: bool) {
         item.state.as_str(),
         safe_display(value)
     );
+    if item.model_only {
+        let _ = writeln!(out, "  仅模型证据");
+    }
+    if item.example_only {
+        let _ = writeln!(out, "  示例值");
+    }
     if let Some(count) = item.new_evidence_since_decision {
         let _ = writeln!(out, "  处置后新增证据 {count} 处");
     }

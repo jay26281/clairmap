@@ -326,6 +326,7 @@ struct Measure {
     expected: u64,
     predicted: u64,
     matched: u64,
+    example_only: u64,
 }
 
 impl Measure {
@@ -338,6 +339,7 @@ impl Measure {
             }
         };
         json!({"expected":self.expected,"predicted":self.predicted,"matched":self.matched,
+            "example_only":self.example_only,
             "recall":ratio(self.expected),"precision":ratio(self.predicted)})
     }
 }
@@ -359,6 +361,7 @@ impl Report {
                 total.expected += measure.expected;
                 total.predicted += measure.predicted;
                 total.matched += measure.matched;
+                total.example_only += measure.example_only;
                 (kind.as_str(), measure.json())
             })
             .collect();
@@ -395,13 +398,20 @@ impl Expectation<'_> {
                 && !e.retired
                 && (anchor == Some("project") || document(&e.reference) == Some(self.doc))
         });
+        let example = self.label["example_only"]
+            .as_bool()
+            .or((self.label["present"] == true).then_some(false));
         located
             && project == (anchor == Some("project"))
+            && example.is_none_or(|example| row.example_only == example)
             && self.label["subkind"]
                 .as_str()
                 .is_none_or(|subkind| subkind == row.subkind)
             && serde_json::from_value::<Severity>(self.label["minimum_severity"].clone())
                 .is_ok_and(|severity| row.severity >= severity)
+            && (self.label["severity"].is_null()
+                || serde_json::from_value::<Severity>(self.label["severity"].clone())
+                    .is_ok_and(|severity| row.severity == severity))
     }
 }
 
@@ -571,6 +581,10 @@ fn samples(install: &Installation, root: &Path) -> Result<Report> {
         measure.expected += expected;
         measure.predicted += findings.len() as u64;
         measure.matched += matched;
+        measure.example_only += findings
+            .values()
+            .filter(|rows| rows[0].example_only)
+            .count() as u64;
     }
     Ok(report)
 }
@@ -606,6 +620,7 @@ fn corpus(install: &Installation, root: &Path, options: &Options) -> Result<Repo
         let docs = install.import(&project, &paths, options.no_ocr, false)?;
         let rows = install.findings(&project, "--all")?;
         let mut predicted = BTreeSet::new();
+        let mut examples = BTreeSet::new();
         for row in rows.iter().filter(|r| r.anchor.kind != AnchorKind::Project) {
             if let Some(doc) = row
                 .evidence
@@ -613,8 +628,15 @@ fn corpus(install: &Installation, root: &Path, options: &Options) -> Result<Repo
                 .filter(|e| !e.unavailable && !e.retired)
                 .and_then(|e| document(&e.reference))
             {
-                predicted.insert((row.finding_type, doc));
+                if row.example_only {
+                    examples.insert((row.finding_type, row.id.as_str()));
+                } else {
+                    predicted.insert((row.finding_type, doc));
+                }
             }
+        }
+        for (kind, _) in examples {
+            report.types.entry(kind).or_default().example_only += 1;
         }
         for (file, path) in files.iter().zip(paths) {
             let doc = docs.get(path.to_string_lossy().as_ref());
@@ -659,10 +681,18 @@ fn noise(install: &Installation, root: &Path, options: &Options) -> Result<Repor
     let project = install.project("噪声")?;
     install.import(&project, &files, true, false)?;
     let rows = install.findings(&project, "--all")?;
-    let findings: BTreeSet<_> = rows.into_iter().map(|r| (r.finding_type, r.id)).collect();
+    let findings: BTreeSet<_> = rows
+        .into_iter()
+        .map(|r| (r.finding_type, r.id, r.example_only))
+        .collect();
     let mut report = Report::default();
-    for (kind, _) in findings {
-        report.types.entry(kind).or_default().predicted += 1;
+    for (kind, _, example) in findings {
+        let measure = report.types.entry(kind).or_default();
+        if example {
+            measure.example_only += 1;
+        } else {
+            measure.predicted += 1;
+        }
     }
     report.material_bytes = files
         .iter()
@@ -715,6 +745,49 @@ fn regression(set: &str, current: &Value, baseline: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn build_cli(root: &Path, locked: bool) -> Result<PathBuf> {
+    use crate::crt_static::{executables_from_build_messages, run_cargo_capture};
+
+    let mut build = vec![
+        "build",
+        "--message-format=json-render-diagnostics",
+        "-p",
+        "clairmap-cli",
+        "--bin",
+        "clairmap",
+    ];
+    if locked {
+        build.push("--locked");
+    }
+    let messages = run_cargo_capture(root, &build)?;
+    let executables = executables_from_build_messages(&messages, &[("clairmap-cli", "clairmap")])?;
+    let (_, cli) = executables
+        .into_iter()
+        .next()
+        .context("没有 clairmap 的构建产物")?;
+    Ok(cli)
+}
+
+/// 与抽取回归共用刚构建的生产 worker。CI 只评测已登记的风险样本。
+pub(crate) fn run_ci(root: &Path, cli: &Path, worker: &Path) -> Result<()> {
+    println!(
+        "> cargo xtask eval-findings --cli <CLI> --worker <生产 worker> --set samples --no-ocr --check"
+    );
+    run_command(
+        root,
+        &[
+            "--cli".into(),
+            cli.to_str().context("CLI 路径不是 UTF-8")?.into(),
+            "--worker".into(),
+            worker.to_str().context("worker 路径不是 UTF-8")?.into(),
+            "--set".into(),
+            "samples".into(),
+            "--no-ocr".into(),
+            "--check".into(),
+        ],
+    )
+}
+
 pub fn run_command(root: &Path, args: &[String]) -> Result<()> {
     let options = parse(args)?;
     let install = Installation::create(root, &options)?;
@@ -733,11 +806,12 @@ pub fn run_command(root: &Path, args: &[String]) -> Result<()> {
         for (kind, m) in &report.types {
             let row = m.json();
             println!(
-                "{set:7} {:32}  标注 {:5}  预测 {:5}  命中 {:5}  召回 {:6.2}%  精确率 {:6.2}%",
+                "{set:7} {:32}  标注 {:5}  预测 {:5}  命中 {:5}  示例 {:5}  召回 {:6.2}%  精确率 {:6.2}%",
                 kind.as_str(),
                 m.expected,
                 m.predicted,
                 m.matched,
+                m.example_only,
                 row["recall"].as_f64().unwrap_or_default() * 100.0,
                 row["precision"].as_f64().unwrap_or_default() * 100.0
             );

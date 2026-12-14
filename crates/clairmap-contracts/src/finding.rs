@@ -94,7 +94,7 @@ codes!(SeverityFactor {
     PrivilegedAccount => "privileged_account", ExploitableRecord => "exploitable_record",
     WeakSecret => "weak_secret", IdentityTriple => "identity_triple", AttackerParty => "attacker_party",
     TestEnvironment => "test_environment", EncryptedKey => "encrypted_key", TesterParty => "tester_party",
-    HiddenSensitiveCount => "hidden_sensitive_count",
+    HiddenSensitiveCount => "hidden_sensitive_count", ExampleValue => "example_value",
 });
 
 codes!(FindingSignal {
@@ -327,6 +327,8 @@ structure!(FindingItem {
     pub first_seen: FindingTime,
     pub last_seen: FindingTime,
     pub model_only: bool,
+    #[serde(default)]
+    pub example_only: bool,
     pub stale: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_evidence_since_decision: Option<u64>,
@@ -359,6 +361,15 @@ pub enum FindingSort {
     Recent,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingExamples {
+    #[default]
+    Include,
+    Exclude,
+    Only,
+}
+
 macro_rules! filter_params {
     ($name:ident { $($extra:tt)* }) => {
         structure!($name {
@@ -376,6 +387,8 @@ macro_rules! filter_params {
             pub rule: Option<String>,
             #[serde(default)]
             pub model_only: bool,
+            #[serde(default)]
+            pub examples: FindingExamples,
             #[serde(default)]
             pub include_gone: bool,
             $($extra)*
@@ -594,6 +607,8 @@ structure!(
         pub anchor: FindingAnchor,
         pub evidence_count: u64,
         pub document_count: u64,
+        #[serde(default)]
+        pub example_only: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("x-untrusted" = true))]
         pub value: Option<String>,

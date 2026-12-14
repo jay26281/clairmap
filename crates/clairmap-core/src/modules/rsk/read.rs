@@ -27,6 +27,7 @@ pub(crate) struct Filter {
     pub entity: Option<String>,
     pub rule: Option<String>,
     pub model_only: bool,
+    pub examples: FindingExamples,
     pub include_gone: bool,
 }
 
@@ -290,6 +291,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             first_seen: decision::time(row.first)?,
             last_seen: decision::time(row.last)?,
             model_only: row.model_only,
+            example_only: payload.example_only,
             stale: row.fingerprint != self.fingerprint,
             new_evidence_since_decision: states.new_evidence,
             acceptance_expired: states.expired,
