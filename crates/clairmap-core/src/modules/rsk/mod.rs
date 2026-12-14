@@ -54,6 +54,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             name: "publication",
             sql: include_str!("migrations/0003_publication.sql"),
         },
+        Migration {
+            version: 4,
+            name: "active_evidence",
+            sql: include_str!("migrations/0004_active_evidence.sql"),
+        },
     ],
 };
 

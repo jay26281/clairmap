@@ -19,7 +19,7 @@ use super::{
 use crate::{
     Engine,
     infra::{
-        crypto::keystore::{load_client, open_project_keys},
+        crypto::keystore::{MasterKey, ProjectKeys, load_client},
         db::{AuditDetail, DbKind, OpSpec, Query},
         ids::HmacIds,
     },
@@ -259,21 +259,25 @@ fn read<T>(
     explicit: Option<&str>,
     apply: impl FnOnce(&ReadContext<'_, '_, '_>) -> Result<T, Error>,
 ) -> Result<Reply<T>, CommandError> {
-    read_project(engine, explicit, |view, global, project, ids, signer| {
-        snapshot(view, global, project, ids, signer, apply)
-    })
+    read_project(
+        engine,
+        explicit,
+        |keys, master, data_dir| {
+            let signer = load_client(data_dir, master)
+                .map_err(|e| super::project::command_error(e.into()))?;
+            Ok((HmacIds::new(keys.id_key()), signer))
+        },
+        |view, global, project, (ids, signer)| {
+            snapshot(view, global, project, &ids, &signer, apply)
+        },
+    )
 }
 
-fn read_project<T>(
+fn read_project<T, Prepared>(
     engine: &Engine,
     explicit: Option<&str>,
-    apply: impl FnOnce(
-        &Query<'_>,
-        &Query<'_>,
-        &str,
-        &HmacIds,
-        &crate::infra::crypto::keystore::ClientIdentity,
-    ) -> Result<T, Error>,
+    prepare: impl FnOnce(&ProjectKeys, &MasterKey, &Path) -> Result<Prepared, CommandError>,
+    apply: impl FnOnce(&Query<'_>, &Query<'_>, &str, Prepared) -> Result<T, Error>,
 ) -> Result<Reply<T>, CommandError> {
     if !super::human_entry(engine.via) && engine.mcp_access.is_none() {
         return Err(CommandError::new(
@@ -290,8 +294,9 @@ fn read_project<T>(
         .map_err(super::project::command_error)?
         .id;
     engine.check_mcp_project(explicit, &project)?;
-    let db = project::open_project_db_inspect(&master, &loc.data_dir.path, &project)
-        .map_err(super::project::command_error)?;
+    let (db, keys) =
+        project::open_project_db_inspect_with_keys(&master, &loc.data_dir.path, &project)
+            .map_err(super::project::command_error)?;
     let modules = modules::project_db_modules(&DbKind::Project {
         project_id: project.clone(),
     });
@@ -305,14 +310,9 @@ fn read_project<T>(
             "项目库版本不匹配，请先升级项目库",
         ));
     }
-    let dir = project::project_dir(&loc.data_dir.path, &project);
-    let keys = open_project_keys(&master, &dir, &project)
-        .map_err(|e| super::project::command_error(e.into()))?;
-    let signer = load_client(&loc.data_dir.path, &master)
-        .map_err(|e| super::project::command_error(e.into()))?;
-    let ids = HmacIds::new(keys.id_key());
+    let prepared = prepare(&keys, &master, &loc.data_dir.path)?;
     let result = global
-        .read(|g| Ok(db.read(|v| Ok(apply(v, g, &project, &ids, &signer)))))
+        .read(|g| Ok(db.read(|v| Ok(apply(v, g, &project, prepared)))))
         .map_err(|e| error(e.into()))?
         .map_err(|e| error(e.into()))?;
     if !project::search_readable(&global, &project).map_err(super::project::command_error)? {
@@ -375,9 +375,12 @@ fn marks(engine: &Engine, p: FindingMarksParams) -> Result<Reply<FindingMarks>, 
     }
     let ids = if document { &p.doc } else { &p.entity };
     if document {
-        return read_project(engine, p.project.as_deref(), |view, _, _, _, _| {
-            ReadContext::marks(view, ids, true)
-        });
+        return read_project(
+            engine,
+            p.project.as_deref(),
+            |_, _, _| Ok(()),
+            |view, _, _, ()| ReadContext::marks(view, ids, true),
+        );
     }
     read(engine, p.project.as_deref(), |ctx| {
         let canonical = ids

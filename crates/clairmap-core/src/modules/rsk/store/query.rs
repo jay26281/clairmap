@@ -255,6 +255,24 @@ pub(in crate::modules::rsk) fn since(
         &[id.into(), time.into()])? as u64)
 }
 
+pub(in crate::modules::rsk) fn with_new_evidence(
+    view: &Query<'_>,
+    ids: &[&str],
+    time: i64,
+) -> Result<std::collections::BTreeSet<String>, SqlError> {
+    let json = encode(&ids)?;
+    Ok(view
+        .query_all(
+            "SELECT j.value FROM json_each(?1) j WHERE EXISTS (
+            SELECT 1 FROM rsk_finding_evidence e
+            WHERE e.finding_id=j.value AND e.deleted=0 AND e.created_hlc>?2)",
+            &[json.as_str().into(), time.into()],
+            |row| row.get_text(0),
+        )?
+        .into_iter()
+        .collect())
+}
+
 pub(in crate::modules::rsk) struct Envelope {
     pub id: String,
     pub client: String,
@@ -292,10 +310,11 @@ pub(in crate::modules::rsk) fn related(
     row: &Finding,
 ) -> Result<Vec<Finding>, SqlError> {
     view.query_all(&format!("SELECT {FIELDS} FROM rsk_finding f WHERE f.id=f.canonical_id AND f.id<>?1
-        AND f.active=1 AND f.anchor_kind=?2 AND (f.anchor_key=?3 OR EXISTS (
-            SELECT 1 FROM rsk_finding_subject source JOIN rsk_finding_subject other
-            ON other.entity_id=source.entity_id WHERE source.finding_id=?1 AND other.finding_id=f.id
-            AND source.role='subject' AND other.role='subject' AND source.deleted=0 AND other.deleted=0))
+        AND f.active=1 AND f.anchor_kind=?2 AND f.id IN (
+            SELECT a.id FROM rsk_finding a WHERE a.anchor_kind=?2 AND a.anchor_key=?3
+            UNION SELECT other.finding_id FROM rsk_finding_subject source JOIN rsk_finding_subject other
+            ON other.entity_id=source.entity_id WHERE source.finding_id=?1
+            AND source.role='subject' AND other.role='subject' AND source.deleted=0 AND other.deleted=0)
         ORDER BY f.severity DESC,f.id LIMIT 50"),
         &[row.id.as_str().into(), row.anchor.kind.as_str().into(), row.anchor.key.as_str().into()], parse_row)
 }

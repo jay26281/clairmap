@@ -3,7 +3,7 @@
 mod query;
 pub(super) use query::{
     Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,
-    identities, marks, page, related, since, stale, stale_documents,
+    identities, marks, page, related, since, stale, stale_documents, with_new_evidence,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -763,6 +763,32 @@ pub(super) fn set_display(
     Ok(())
 }
 
+pub(super) fn set_displays(
+    tx: &mut Tx<'_>,
+    states: &BTreeMap<&str, FindingState>,
+    until: Option<&str>,
+) -> Result<(), SqlError> {
+    let states: Vec<_> = states
+        .iter()
+        .map(|(id, state)| (id, state.as_str()))
+        .collect();
+    let json = encode(&states)?;
+    let client = tx.client_id().to_owned();
+    tx.execute(
+        "UPDATE rsk_finding AS f SET display_state=json_extract(j.value,'$[1]'),
+        accepted_until=?2,updated_by=?3,updated_hlc=?4 FROM json_each(?1) j
+        WHERE f.canonical_id=json_extract(j.value,'$[0]')
+        AND (f.display_state<>json_extract(j.value,'$[1]') OR f.accepted_until IS NOT ?2)",
+        &[
+            json.as_str().into(),
+            until.into(),
+            client.as_str().into(),
+            tx.hlc_packed().into(),
+        ],
+    )?;
+    Ok(())
+}
+
 pub(super) fn sequence(view: &Query<'_>, client: &str) -> Result<u64, SqlError> {
     let (count, max) = view.query_row(
         "SELECT count(*),coalesce(max(seq),0) FROM rsk_decision WHERE client_id=?1",
@@ -775,14 +801,30 @@ pub(super) fn sequence(view: &Query<'_>, client: &str) -> Result<u64, SqlError> 
     Ok(max as u64)
 }
 
-pub(super) fn append_decision(
+pub(super) fn append_decisions(
     tx: &mut Tx<'_>,
-    decision: &FindingDecisionEnvelope,
-    target: &str,
+    client: &str,
+    decisions: &[FindingDecisionEnvelope],
 ) -> Result<(), SqlError> {
-    let envelope = encode(decision)?;
-    tx.execute("INSERT INTO rsk_decision(id,finding_id,client_id,seq,hlc,envelope) VALUES (?1,?2,?3,?4,?5,?6)",
-        &[decision.id.as_str().into(), target.into(), decision.client_id.as_str().into(),
-          (decision.seq as i64).into(), tx.hlc_packed().into(), envelope.as_str().into()])?;
+    for decisions in decisions.chunks(128) {
+        let rows: Vec<_> = decisions
+            .iter()
+            .map(|envelope| {
+                (
+                    &envelope.id,
+                    super::decision::target(&envelope.payload),
+                    envelope.seq,
+                    envelope,
+                )
+            })
+            .collect();
+        let json = encode(&rows)?;
+        tx.execute(
+            "INSERT INTO rsk_decision(id,finding_id,client_id,seq,hlc,envelope)
+            SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),?1,
+              json_extract(j.value,'$[2]'),?2,json_extract(j.value,'$[3]') FROM json_each(?3) j",
+            &[client.into(), tx.hlc_packed().into(), json.as_str().into()],
+        )?;
+    }
     Ok(())
 }

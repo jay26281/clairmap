@@ -181,6 +181,55 @@ fn grf_007_signed_disposition_survives_recalculation_and_merge_and_detects_tampe
 }
 
 #[test]
+fn grf_007_bulk_disposition_preserves_signed_order_and_canonical_ids() {
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let mut finding = draft();
+    let alias = "fnd_f0000000000000000000000000000001";
+    finding.aliases.push(alias.into());
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            store::persist(tx, &finding, "current")
+        })
+        .unwrap();
+
+    let mut request = params(alias, FindingDecisionAction::Confirmed, None);
+    request.id.resize(128, alias.into());
+    request.id.push(finding.id.clone());
+    let result = decide(&session, &runtime.client, request).unwrap();
+    assert_eq!(result.items.len(), 129);
+    assert!(
+        result
+            .items
+            .iter()
+            .all(|item| { item.id == finding.id && item.state == FindingState::Confirmed })
+    );
+    let history = session
+        .db
+        .read(|view| {
+            Ok(decision::history(view, &session.id, &finding.id, &runtime.client).unwrap())
+        })
+        .unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|item| &item.operation_id)
+            .collect::<Vec<_>>(),
+        result
+            .items
+            .iter()
+            .rev()
+            .map(|item| &item.operation_id)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn grf_003_grf_008_migration_profiles_and_stale_counts_use_derived_metadata() {
     let env = Env::new();
     let engine = env.engine();
