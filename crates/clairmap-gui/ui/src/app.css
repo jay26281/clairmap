@@ -4544,3 +4544,16 @@ button.cand-main:not(:disabled):hover {
   gap: 8px;
   padding: 4px 12px;
 }
+
+/* 检索命中的上下文：相邻块或同一行的其他格，淡色显示，与摘录隔开（试用评测第 4 节第 9 条） */
+.search-context {
+  color: var(--text-3);
+}
+
+.search-context:first-child {
+  margin-right: 0.6em;
+}
+
+.search-context:last-child {
+  margin-left: 0.6em;
+}

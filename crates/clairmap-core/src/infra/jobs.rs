@@ -1529,32 +1529,36 @@ pub(crate) fn record_slot(
 }
 
 /// 把一棵树里还排着的任务改成 `held`（`queued → held`；ADR-0036 D62 第 3 点）。`root_task_id` 是树根任务的 ID
-/// （[`Claimed::root_task_id`]）。正在运行的任务不动（它们照常结束）；已经终态的不动。返回改到的任务数。
-pub(crate) fn hold_tree(tx: &mut Tx<'_>, root_task_id: &str) -> Result<u64, SqlError> {
+/// （[`Claimed::root_task_id`]）。正在运行的任务不动（它们照常结束）；已经终态的不动。返回改到的文档 ID。
+pub(crate) fn hold_tree(tx: &mut Tx<'_>, root_task_id: &str) -> Result<Vec<String>, SqlError> {
     let hlc = tx.hlc_packed();
-    let changed = tx.execute(
+    tx.query_all(
         "UPDATE job_task SET state = 'held', updated_hlc = ?2 \
-         WHERE kind = 'parse' AND root_task_id = ?1 AND state = 'queued'",
+         WHERE kind = 'parse' AND root_task_id = ?1 AND state = 'queued' RETURNING subject_id",
         &[Param::from(root_task_id), Param::from(hlc)],
-    )?;
-    Ok(changed as u64)
+        |row| row.get_text(0),
+    )
 }
 
 /// 把 `held` 的任务放回 `queued`（`parse run --resume-held [<文档>]`）：`root_task_id` 为 `Some` 时只放回那一棵树，
-/// 为 `None` 时放回本项目的全部。代次与尝试次数不变。返回放回的任务数。
+/// 为 `None` 时放回本项目的全部。代次与尝试次数不变。返回放回的文档 ID。
 ///
 /// 只放回“最新一代仍是 `held`”的任务：暂缓期间被 `doc reparse` 重新解析过的文档，旧的那一代 `held` 行留着但不再放回
 /// （它的最新一代已是别的任务，由那条任务负责）。
-pub(crate) fn resume_held(tx: &mut Tx<'_>, root_task_id: Option<&str>) -> Result<u64, SqlError> {
+pub(crate) fn resume_held(
+    tx: &mut Tx<'_>,
+    root_task_id: Option<&str>,
+) -> Result<Vec<String>, SqlError> {
     let hlc = tx.hlc_packed();
-    let changed = tx.execute(
+    tx.query_all(
         "UPDATE job_task SET state = 'queued', updated_hlc = ?2 \
          WHERE kind = 'parse' AND state = 'held' AND (?1 IS NULL OR root_task_id = ?1) \
            AND NOT EXISTS (SELECT 1 FROM job_task newer WHERE newer.kind = 'parse' \
-                AND newer.subject_id = job_task.subject_id AND newer.generation > job_task.generation)",
+                AND newer.subject_id = job_task.subject_id AND newer.generation > job_task.generation)
+         RETURNING subject_id",
         &[Param::from(root_task_id), Param::from(hlc)],
-    )?;
-    Ok(changed as u64)
+        |row| row.get_text(0),
+    )
 }
 
 /// 文档所在树的根任务 ID（`--resume-held <文档>`：树根的容器或树里任一成员的文档都行）：取该文档最新一代任务的

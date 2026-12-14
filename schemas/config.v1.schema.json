@@ -292,6 +292,18 @@
       },
       "type": "object"
     },
+    "PipelineConfig": {
+      "additionalProperties": false,
+      "description": "后台流水线设置。",
+      "properties": {
+        "llm_auto": {
+          "default": false,
+          "description": "允许已测试的本机或自托管模型自动分析资料。项目层只能关。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "SandboxConfig": {
       "additionalProperties": false,
       "description": "沙箱配置（SBX-004、SBX-005、SBX-007；规范 sandbox.md 第 6.1 节）。\n\n`min_level` 只认全局配置文件（不走环境变量层，不进项目层，没有命令参数）；其余四个键只在本机层面生效\n（缺省 → 全局文件 → 环境变量），不进项目层。缺省值与范围见各字段；代码里用 `SandboxConfig::WORKERS` 等常量。",
@@ -444,6 +456,13 @@
         "high_throughput": false
       },
       "description": "本机性能设置（D178）。"
+    },
+    "pipeline": {
+      "$ref": "#/$defs/PipelineConfig",
+      "default": {
+        "llm_auto": false
+      },
+      "description": "后台流水线（D174）。"
     },
     "sandbox": {
       "$ref": "#/$defs/SandboxConfig",

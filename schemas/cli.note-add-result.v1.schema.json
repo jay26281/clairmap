@@ -892,6 +892,11 @@
           "type": "string"
         },
         {
+          "const": "queued",
+          "description": "有可做的待办，当前没有推进者。",
+          "type": "string"
+        },
+        {
           "const": "idle",
           "description": "已追平。",
           "type": "string"
@@ -944,6 +949,11 @@
         {
           "const": "rules_changed",
           "description": "规则已变，待重抽：由用户启动 `extract run --stale`。",
+          "type": "string"
+        },
+        {
+          "const": "llm_paused",
+          "description": "模型队列已持久暂停。",
           "type": "string"
         }
       ]

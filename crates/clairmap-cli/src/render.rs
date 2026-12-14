@@ -90,6 +90,9 @@ mod rule;
 #[path = "render_search.rs"]
 pub(super) mod search;
 
+#[path = "render_classify.rs"]
+mod classify;
+
 #[path = "render_pipeline.rs"]
 mod pipeline;
 
@@ -104,6 +107,7 @@ type Renderer = fn(&Value) -> Option<String>;
 const TABLES: &[&[(&str, Renderer)]] = &[
     // 切片 1–8 与 M2 第一包的命令（本文件）
     RENDERERS,
+    classify::RENDERERS,
     // `doc` 组此后新增的命令
     doc::RENDERERS,
     // `entity` 组（预留，M1 切片 9）
@@ -1560,9 +1564,15 @@ fn doc_list(list: &DocumentList, batch_filter: bool) -> String {
                     origin_text(Some(source), document.first_source_auto)
                 )
             });
+        let class = classify::summary(document);
+        let class = if class.is_empty() {
+            String::new()
+        } else {
+            format!("；{class}")
+        };
         // 解析状态（D55 第 6 点）：由最新一代的任务状态与结果行算出；没有任务时说明没入过队。
         text.push_str(&format!(
-            "  {}  {}  出处 {}  解析 {}  首次：{name}{source}\n",
+            "  {}  {}  出处 {}  解析 {}  首次：{name}{source}{class}\n",
             document.document_id,
             bytes_text(document.size),
             document.provenance_count,
@@ -1675,6 +1685,10 @@ fn doc_show(detail: &DocumentDetail, content_requested: bool) -> String {
         document.created_at,
         document.provenance_count
     );
+    let class = classify::summary(document);
+    if !class.is_empty() {
+        text.push_str(&format!("{class}\n"));
+    }
     if let Some(source) = &document.first_source {
         text.push_str(&format!(
             "首次来源：{}\n",

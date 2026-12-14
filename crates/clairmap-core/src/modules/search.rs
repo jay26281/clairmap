@@ -88,7 +88,7 @@ mod query;
 mod source;
 pub(crate) mod structured;
 pub(crate) use all::{filter_all, run as search_all};
-pub(crate) use build::run as index_run;
+pub(crate) use build::{pipeline_batch as index_pipeline_batch, run as index_run};
 pub(crate) use literal::valid as valid_query;
 pub(crate) use query::{Request, ResultPage, WorkBudget, run as search_snapshot};
 

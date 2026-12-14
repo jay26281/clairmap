@@ -12,6 +12,7 @@ mod dict;
 mod entity;
 #[cfg(test)]
 pub(crate) use entity::with_test_read_budget;
+mod classify;
 mod extract;
 mod finding;
 mod graph;
@@ -24,6 +25,7 @@ mod llm;
 mod log;
 mod mcp;
 mod mention;
+mod navigation;
 mod note;
 mod parse;
 mod password;
@@ -686,6 +688,7 @@ impl CommandSpec {
     }
 
     /// 登记契约里已有、命令还没开放的参数字段（见 [`EngineFn`] 的 `pending_fields`）。
+    #[allow(dead_code, reason = "先登记契约的后续切片继续使用")]
     pub(crate) fn pending_fields(mut self, fields: &'static [&'static str]) -> Self {
         if let Handler::Engine(handler) = &mut self.handler {
             handler.pending_fields = fields;
@@ -1145,6 +1148,8 @@ impl Module {
 const MODULES: &[Module] = &[
     Module::new(project::GROUPS, project::specs),
     Module::new(ingest::GROUPS, ingest::specs),
+    Module::new(classify::GROUPS, classify::specs),
+    Module::new(navigation::GROUPS, navigation::specs),
     Module::new(note::GROUPS, note::specs),
     Module::new(parse::GROUPS, parse::specs),
     Module::new(extract::GROUPS, extract::specs),

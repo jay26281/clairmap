@@ -36,9 +36,22 @@ pub(crate) fn run(
     budget: Duration,
     interrupt: Option<&AtomicBool>,
 ) -> Result<IndexRun, DbError> {
-    run_with_budget(session, mode, archived, interrupt, || {
+    run_with_budget(session, mode, archived, interrupt, &|| false, || {
         let started = Instant::now();
         move || started.elapsed() >= budget
+    })
+}
+
+/// 流水线共用整次调用的截止时刻，在索引的小批之间检查让行。
+pub(crate) fn pipeline_batch(
+    session: &ProjectSession,
+    mode: IndexMode,
+    archived: bool,
+    deadline: Instant,
+    stop: &dyn Fn() -> bool,
+) -> Result<IndexRun, DbError> {
+    run_with_budget(session, mode, archived, None, stop, || {
+        move || Instant::now() >= deadline
     })
 }
 
@@ -47,6 +60,7 @@ fn run_with_budget<B: Fn() -> bool>(
     mode: IndexMode,
     archived: bool,
     interrupt: Option<&AtomicBool>,
+    stop: &dyn Fn() -> bool,
     start_budget: impl FnOnce() -> B,
 ) -> Result<IndexRun, DbError> {
     // 认领、复核来源、发布与结清任务共用同一连接，写侧热路径超过 rusqlite 缺省的 16 条缓存。
@@ -70,7 +84,7 @@ fn run_with_budget<B: Fn() -> bool>(
     )?;
     // 预约、打开库及登记审计不属于索引的消费预算。
     let expired = start_budget();
-    let cancelled = || interrupt.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    let cancelled = || stop() || interrupt.is_some_and(|flag| flag.load(Ordering::Relaxed));
     let mut counts = Counts::default();
     let result = consume(session, &op, mode, &expired, &cancelled, &mut counts);
     if let Err(error) = result {
@@ -861,8 +875,10 @@ mod tests {
             )
             .unwrap();
         }
-        let result =
-            run_with_budget(session, IndexMode::Continue, false, None, || || false).unwrap();
+        let result = run_with_budget(session, IndexMode::Continue, false, None, &|| false, || {
+            || false
+        })
+        .unwrap();
         assert_eq!(result.indexed + result.empty, docs * 2);
         assert_eq!(result.failed, 0);
         assert_eq!(result.remaining, 0);
@@ -880,8 +896,12 @@ mod tests {
         let project = ingest::test_support::TestProject::new();
         let session = &project.session;
         note::add_note(session, &"测试索引窗口".repeat(30_000), &Default::default()).unwrap();
-        let run =
-            || run_with_budget(session, IndexMode::Continue, false, None, || || true).unwrap();
+        let run = || {
+            run_with_budget(session, IndexMode::Continue, false, None, &|| false, || {
+                || true
+            })
+            .unwrap()
+        };
         let first = run();
         assert!(first.budget_reached);
         let committed = session

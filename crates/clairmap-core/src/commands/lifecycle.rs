@@ -358,10 +358,12 @@ fn apply(
                 &[search::Channel::Metadata][..]
             };
             search::invalidate(tx, document, channels)?;
+            crate::modules::navigation::refresh(tx, document, false)?;
             continue;
         }
         let was = ingest::document_visibility(&tx.query_view(), document)?;
         result.gc_pending += ingest::retire_visibility(tx, document, visibility)?;
+        crate::modules::navigation::refresh(tx, document, false)?;
         if was == Some(DocumentVisibility::Current) {
             parse::retire_document(tx, document)?;
             search::invalidate(tx, document, &search::Channel::ALL)?;

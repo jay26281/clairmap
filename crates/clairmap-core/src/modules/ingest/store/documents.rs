@@ -233,11 +233,14 @@ fn query_clause<'a>(
     Ok((sql, params))
 }
 
-/// 排序子句：先按键，键相同的按首次入库时间与文档 ID（翻页稳定），方向一致。
+/// 首次导入按展示的毫秒时间和文件名排序，HLC 与文档 ID 保证同名资料翻页稳定。
 fn order_clause(query: &DocQuery<'_>) -> String {
     let dir = if query.desc { "DESC" } else { "ASC" };
     let key = match query.sort {
-        DocOrder::Imported => String::new(),
+        DocOrder::Imported => format!(
+            "(d.created_hlc >> {}) {dir}, lower(NULLIF(p.file_name,'')) {dir}, ",
+            clairmap_contracts::common::Hlc::COUNTER_BITS
+        ),
         DocOrder::Name => format!("lower(p.file_name) {dir}, "),
         DocOrder::Size => format!("d.size {dir}, "),
         DocOrder::Type => format!("({EXT_SQL}) {dir}, lower(p.file_name) {dir}, "),

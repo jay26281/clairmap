@@ -98,6 +98,7 @@ fn log_001_input_rejected_before_any_write_records_no_event() {
             &NoteOptions {
                 on_duplicate: DuplicatePolicy::Append,
                 source: Some("含控制字符\u{1b}"),
+                ..NoteOptions::default()
             },
         ),
     ];

@@ -70,6 +70,19 @@ pub enum ClassSource {
     Model,
 }
 
+/// 资料的生效判断及其来源。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Classified<T> {
+    /// 当前值。
+    #[schemars(extend("x-untrusted" = true))]
+    pub value: T,
+    /// 产生该值的方式。
+    pub source: ClassSource,
+    /// 人工入口或规则表版本与规则 ID。
+    #[schemars(extend("x-untrusted" = true))]
+    pub basis: String,
+}
+
 /// 类别出自哪一层分类表。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

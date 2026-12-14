@@ -90,7 +90,7 @@ pub(super) fn by_id(view: &Query<'_>, id: &str) -> Result<Option<Edge>, SqlError
 
 pub(super) fn edges(
     view: &Query<'_>,
-    after: &str,
+    (after, scan): (&str, u32),
     types: &[RelationType],
     state: Option<&str>,
     historical: bool,
@@ -105,7 +105,7 @@ pub(super) fn edges(
         AND (?6 = '[]' OR r.id IN (SELECT relation_id FROM grf_relation_evidence \
             WHERE document_id IN (SELECT value FROM json_each(?6)) AND (?4 OR deleted = 0))) \
         ORDER BY r.id LIMIT ?7"),
-        &[after.into(), types.as_str().into(), state.into(), historical.into(), entity.into(), docs.as_str().into(), (MAX_SCAN + 1).into()], edge)
+        &[after.into(), types.as_str().into(), state.into(), historical.into(), entity.into(), docs.as_str().into(), (scan + 1).into()], edge)
 }
 
 /// 两个方向分别沿端点索引取有界窗口，再去重、按基础 ID 合并。

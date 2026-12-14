@@ -426,6 +426,29 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         check: check_pipeline_failure,
     },
     FreezePoint {
+        name: "navigation_classify",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 2),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_pipeline_failure,
+    },
+    FreezePoint {
         name: "risk_1",
         global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         project: &[
@@ -441,6 +464,30 @@ const FREEZE_POINTS: &[FreezePoint] = &[
             ("ers", 1),
             ("grf", 2),
             ("qa", 1),
+            ("rsk", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_risk_1,
+    },
+    FreezePoint {
+        name: "navigation_classify_risk",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 2),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
             ("rsk", 1),
         ],
         seed_global: GLOBAL_SEED_SLICE_8,
@@ -743,6 +790,27 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
         0xd423_eb4f_d828_3f80,
     ),
     (
+        "navigation_classify",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 2),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+        ],
+        0xd423_eb4f_d828_3f80,
+    ),
+    (
         "risk_1",
         &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         &[
@@ -758,6 +826,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("ers", 1),
             ("grf", 2),
             ("qa", 1),
+            ("rsk", 1),
+        ],
+        0xd423_eb4f_d828_3f80,
+    ),
+    (
+        "navigation_classify_risk",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 2),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
             ("rsk", 1),
         ],
         0xd423_eb4f_d828_3f80,
@@ -2213,17 +2303,33 @@ fn nfr_006_freeze_points_are_well_formed_and_in_order() {
         frozen_modules(&current_global(), point.global);
         frozen_modules(&current_project(&kind), point.project);
     }
+    let point = |name| {
+        FREEZE_POINTS
+            .iter()
+            .find(|point| point.name == name)
+            .unwrap()
+    };
     for pair in FREEZE_POINTS.windows(2) {
-        for (earlier, later) in [
-            (pair[0].global, pair[1].global),
-            (pair[0].project, pair[1].project),
-        ] {
-            for (module, version) in earlier {
-                assert!(
-                    version_in(later, module) >= *version,
-                    "{} 之后 {module} 的版本变小了",
-                    pair[0].name
-                );
+        let later = &pair[1];
+        // 两条线都冻结了独立的项目库。分别从共同父点升级，再汇入合并后的冻结点。
+        let parents = match later.name {
+            "risk_1" => vec![point("pipeline_failure")],
+            "navigation_classify_risk" => vec![&pair[0], point("navigation_classify")],
+            _ => vec![&pair[0]],
+        };
+        for parent in parents {
+            for (old, new) in [
+                (parent.global, later.global),
+                (parent.project, later.project),
+            ] {
+                for (module, version) in old {
+                    assert!(
+                        version_in(new, module) >= *version,
+                        "{} 到 {} 的 {module} 版本变小了",
+                        parent.name,
+                        later.name
+                    );
+                }
             }
         }
     }
@@ -3014,4 +3120,45 @@ fn log_003_qa_recovery_seals_only_open_calls_and_audits_once() {
             ChainVerdict::Intact { .. }
         ));
     }
+}
+
+#[test]
+fn nfr_006_upgrade_from_navigation_classify_preserves_projects() {
+    run_point("navigation_classify");
+}
+
+#[test]
+fn sch_004_nfr_006_upgrade_backfills_navigation_through_the_pipeline() {
+    run_point_with(
+        "slice_5c",
+        Some(|upgraded| {
+            let engine = upgraded.env.engine();
+            let params = serde_json::json!({"project":upgraded.project_id});
+            let facets = || {
+                engine
+                    .run_command("doc.facets", params.clone())
+                    .unwrap()
+                    .data
+            };
+            let before = facets();
+            assert_eq!(before["total"], 0);
+            assert_eq!(before["summary_incomplete"], true);
+            let reply = engine
+                .run_command(
+                    "pipeline.run",
+                    serde_json::json!({
+                        "project":upgraded.project_id,"segment":["extract"]
+                    }),
+                )
+                .unwrap();
+            assert!(reply.error.is_none());
+            assert_eq!(facets()["total"], 2);
+            assert_ne!(facets()["summary_incomplete"], true);
+        }),
+    );
+}
+
+#[test]
+fn nfr_006_upgrade_from_navigation_classify_risk_preserves_projects() {
+    run_point("navigation_classify_risk");
 }

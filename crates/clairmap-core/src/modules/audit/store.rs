@@ -105,6 +105,19 @@ pub(super) fn qa_data_revision(view: &Query<'_>) -> Result<u64, SqlError> {
     u64::try_from(revision).map_err(|_| SqlError::row_shape(0))
 }
 
+/// 图谱游标只关心可能触及图谱、证据和规则配置的事件；搜索维护和问答审计不改变这些输入。
+pub(super) fn graph_data_revision(view: &Query<'_>) -> Result<u64, SqlError> {
+    let revision = view.query_i64(
+        "SELECT COALESCE(MAX(seq), 0) FROM aud_event
+         WHERE action NOT IN (
+             'search_index', 'qa_conversation_change', 'qa_turn', 'qa_cancel', 'qa_tool',
+             'qa_send', 'llm_dispatch'
+         ) AND (action <> 'llm_call' OR (CASE WHEN json_valid(detail) THEN json_extract(detail, '$.exchange_id') END) IS NULL)",
+        &[],
+    )?;
+    u64::try_from(revision).map_err(|_| SqlError::row_shape(0))
+}
+
 /// 符合条件的事件数。
 pub(super) fn count_events(view: &Query<'_>, filter: &EventFilter<'_>) -> Result<u64, SqlError> {
     let (clause, params) = filter_clause(filter);

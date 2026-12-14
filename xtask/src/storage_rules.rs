@@ -230,6 +230,14 @@ const MODULES: &[Module] = &[
         key: Some("qa"),
     },
     Module {
+        dir: "navigation",
+        key: Some("nav"),
+    },
+    Module {
+        dir: "classify",
+        key: Some("cls"),
+    },
+    Module {
         dir: "rsk",
         key: Some("rsk"),
     },

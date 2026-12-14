@@ -37,7 +37,7 @@
   import { charSpanToBytes } from "../lib/llm";
   import { app, available, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
-  import { SELECTION_MAX_BYTES, selectionAnchor, selectionPreview } from "../lib/selection";
+  import { SELECTION_MAX_BYTES, selectionAnchor, selectionPreview, utf8Length } from "../lib/selection";
   import { CHECK_INTERVAL_MS, docFingerprint } from "../lib/doc-change";
   import type { DocLocate } from "../lib/commands";
   import { pushNotice } from "../lib/state.svelte";
@@ -967,7 +967,10 @@
   // —— 选中文字问模型（gui.md 第 6.18 节，command-api.md 第 17 节） ——
   // 在一个块里选中文字，选区旁出现“问模型”。点了把选区换成原字段的字节区间，经 doc locate 取到同一生效块的锚点
   // （含资料修订），作为“关于”交给问答面板；只交锚点，不交选中的原文。超过 1024 字节先提醒，不提交。
-  let pick = $state<{ x: number; y: number; block: string; before: string; selected: string } | null>(null);
+  // 选区跨了几块（如表格的一整行）：把这几块整块作为几个位置交上去（about 的 source_locations，核心 #120），
+  // 至多 MULTI_MAX 块、合计 SELECTION_MAX_BYTES 字节；`blocks` 是按文档顺序的块 ID。
+  let pick = $state<{ x: number; y: number; block: string; before: string; selected: string; blocks?: string[] } | null>(null);
+  const MULTI_MAX = 24;
   let pickBusy = $state(false);
 
   function onSelectionEnd(): void {
@@ -990,8 +993,15 @@
       return;
     }
     if (hostOf(range.endContainer) !== host) {
-      // 选区跨了几块：一个锚点只对应一块，提示在一段里选。
-      pick = { x: rect.right, y: rect.bottom, block: "", before: "", selected: "" };
+      // 选区跨了几块：记下碰到的每一块（按文档顺序，同一块只记一次）。
+      const blocks: string[] = [];
+      for (const element of root.querySelectorAll("[data-block]")) {
+        const blockId = element.getAttribute("data-block");
+        if (blockId && range.intersectsNode(element) && !blocks.includes(blockId) && (element.textContent ?? "").trim() !== "") {
+          blocks.push(blockId);
+        }
+      }
+      pick = { x: rect.right, y: rect.bottom, block: "", before: "", selected: text, blocks };
       return;
     }
     const prefix = document.createRange();
@@ -1018,7 +1028,7 @@
       return;
     }
     if (current.block === "") {
-      pushNotice(t("qa.selection.cross"), { sticky: false });
+      await askBlocks(current.blocks ?? [], current.selected);
       return;
     }
     const entry = blockById.get(current.block);
@@ -1057,6 +1067,56 @@
       about: {
         value: { type: "source_location", location: { ...anchored, range: { start: anchor.start, end: anchor.end } } },
         text: t("qa.about.selection", { text: selectionPreview(current.selected) }),
+      },
+    });
+  }
+
+  /** 选区跨了几块：每块整块作为一个位置交上去（核心按传入顺序读，任一块失效整组拒绝）。块太多或太长时提示。 */
+  async function askBlocks(ids: string[], selected: string): Promise<void> {
+    if (ids.length < 2) {
+      pushNotice(t("qa.selection.cross"), { sticky: false });
+      return;
+    }
+    if (ids.length > MULTI_MAX) {
+      pushNotice(t("qa.selection.too.many", { count: ids.length, max: MULTI_MAX }), { sticky: false });
+      return;
+    }
+    const entries = ids.map((blockId) => blockById.get(blockId));
+    if (entries.some((entry) => !entry)) {
+      pushNotice(t("qa.selection.lost"), { sticky: false });
+      return;
+    }
+    const lengths = entries.map((entry) => utf8Length(entry?.block.text ?? ""));
+    const bytes = lengths.reduce((sum, length) => sum + length, 0);
+    if (bytes > SELECTION_MAX_BYTES) {
+      pushNotice(t("qa.selection.too.long", { bytes, max: SELECTION_MAX_BYTES }), { sticky: false });
+      return;
+    }
+    pickBusy = true;
+    const located = await Promise.all(
+      ids.map((blockId, index) =>
+        call<DocLocate>("doc.locate", withProject({ document: id, block: blockId, generation, field: "text", start: 0, end: lengths[index] })),
+      ),
+    );
+    pickBusy = false;
+    const locations = [];
+    for (const [index, outcome] of located.entries()) {
+      const location = outcome.data?.state === "exact" ? outcome.data.location : undefined;
+      if (!location || location.type !== "block") {
+        pushNotice(t("qa.selection.lost"), { sticky: false });
+        return;
+      }
+      const { block_seq: _seq, locator: _locator, ...anchored } = location as typeof location & { locator?: unknown };
+      void _seq;
+      void _locator;
+      locations.push({ ...anchored, range: { start: 0, end: lengths[index] ?? 0 } });
+    }
+    pick = null;
+    window.getSelection()?.removeAllRanges();
+    askWith({
+      about: {
+        value: { type: "source_locations", locations },
+        text: t("qa.about.selection.blocks", { count: locations.length, text: selectionPreview(selected) }),
       },
     });
   }

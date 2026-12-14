@@ -129,8 +129,6 @@ impl OpenOptions {
     }
 
     /// 设置等待写锁的最长时间。
-    // 只有测试使用（生产代码用缺省的 5 秒）
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn busy_timeout(mut self, timeout: Duration) -> Self {
         self.busy_timeout = timeout;
         self

@@ -166,7 +166,8 @@ impl AuditDetail {
     }
 
     /// 签名操作的 ID 清单。每项沿用单个 ID 的安全字符集。
-    pub(crate) fn ids(self, key: &'static str, values: &[String]) -> Self {
+    pub(crate) fn ids(self, key: &'static str, values: impl AsRef<[String]>) -> Self {
+        let values = values.as_ref();
         let value = if values.len() <= 1000 && values.iter().all(|id| is_safe_token(id)) {
             Ok(Value::Array(
                 values.iter().cloned().map(Value::String).collect(),
@@ -279,6 +280,7 @@ mod tests {
             .flag("plaintext", false)
             .label("phase", "begin")
             .id("batch", "0190aaaa-0000-7000-8000-000000000001")
+            .ids("tag_ids", vec!["cl_001".into(), "cl_002".into()])
             .hash("manifest", &"ab".repeat(32))
             .base64("signature", "q83vEjRWeJA+/w==")
             .into_value()
@@ -287,7 +289,14 @@ mod tests {
         assert_eq!(detail["files"], 12);
         assert_eq!(detail["phase"], "begin");
         assert_eq!(detail["plaintext"], false);
-        assert_eq!(detail.as_object().map(Map::len), Some(6));
+        assert_eq!(detail["tag_ids"], serde_json::json!(["cl_001", "cl_002"]));
+        assert_eq!(detail.as_object().map(Map::len), Some(7));
+        assert_eq!(
+            AuditDetail::new()
+                .ids("tag_ids", vec!["标签文字".into()])
+                .into_value(),
+            Err(DetailError::InvalidValue { key: "tag_ids" })
+        );
     }
 
     #[test]

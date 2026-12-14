@@ -5,10 +5,13 @@
       "description": "一个失败项。",
       "properties": {
         "attempts": {
-          "description": "已计入的尝试次数。",
+          "description": "已计入的尝试次数；旧记录没有次数时省略。",
           "format": "uint32",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "channel": {
           "description": "索引段：通道（`metadata`、`note`、`ir`）。",
@@ -42,8 +45,11 @@
           ]
         },
         "last_attempt_at": {
-          "description": "最近一次尝试的时间（RFC 3339 UTC）。",
-          "type": "string"
+          "description": "最近一次尝试的时间（RFC 3339 UTC）；旧记录没有时间时省略。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "reason": {
           "description": "原因代码：本段稳定的蛇形小写文本。",
@@ -63,8 +69,6 @@
         "document_id",
         "reason",
         "reason_text",
-        "last_attempt_at",
-        "attempts",
         "retryable"
       ],
       "type": "object"

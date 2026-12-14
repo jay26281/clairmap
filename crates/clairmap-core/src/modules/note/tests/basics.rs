@@ -312,6 +312,7 @@ fn nte_001_source_text_follows_the_rules_and_a_blank_source_means_none() {
             &NoteOptions {
                 on_duplicate: DuplicatePolicy::Append,
                 source: Some(bad),
+                ..NoteOptions::default()
             },
         )
         .expect_err("应被拒");

@@ -443,6 +443,7 @@ fn make_lock_file(path: &Path, age: std::time::Duration) {
 
 #[test]
 fn log_003_orphan_lock_files_are_removed_but_registered_young_and_foreign_ones_are_kept() {
+    // REQ: PLT-019
     // begin_op 先锁文件后登记、close 先提交后删锁：两个窗口里崩溃会留下没有登记的锁文件
     let env = Env::new();
     let first = env.open_project();
@@ -453,9 +454,11 @@ fn log_003_orphan_lock_files_are_removed_but_registered_young_and_foreign_ones_a
     let old_orphan = lock_file_path(&env, "0190aaaa-0000-7000-8000-00000000dead");
     let young_orphan = lock_file_path(&env, "0190aaaa-0000-7000-8000-00000000beef");
     let other_database = env.path("global.db.op-0190aaaa-0000-7000-8000-00000000f00d.lock");
+    let graph_reservation = lock_file_path(&env, "graph-projection-reservation");
     make_lock_file(&old_orphan, hour);
     make_lock_file(&young_orphan, std::time::Duration::ZERO);
     make_lock_file(&other_database, hour);
+    make_lock_file(&graph_reservation, hour);
 
     let second = env.open_project(); // 打开时顺带清理
     assert!(second.warnings().is_empty(), "{:?}", second.warnings());
@@ -466,6 +469,7 @@ fn log_003_orphan_lock_files_are_removed_but_registered_young_and_foreign_ones_a
     );
     assert!(live_lock.exists(), "仍在运行的操作的锁文件不动");
     assert!(other_database.exists(), "别的库的锁文件不动");
+    assert!(graph_reservation.exists(), "保留锁在批次间复用");
     assert_eq!(open_op_count(&second), 1, "仍在运行的操作没有被误判");
 
     live.finish(details::batch_counts(0, 0, 0)).expect("收尾");
