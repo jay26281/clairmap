@@ -22,9 +22,14 @@ fn stage(project: &TestProject, first: usize, end: usize, rows: usize) -> Vec<St
     });
     for (n, id) in (first..end).zip(&documents) {
         let blocks = (0..rows)
-            .map(|row| format!(
-                "测试样本·虚拟数据 {n}-{row}\nusername=bench-{n}-{row}\npassword=Bench-Only-{n}-{row}-zY91!"
-            ))
+            .map(|row| {
+                if row.is_multiple_of(5) {
+                    format!("测试样本·虚拟数据 {n}-{row}\nusername=bench-{n}-{row}\npassword=Bench-Only-{n}-{row}-zY91!")
+                } else {
+                    let address = (n + row) % 254 + 1;
+                    format!("测试样本·虚拟数据：巡检节点 192.0.2.{address}:8443/tcp，域名 audit-{n}-{row}.example")
+                }
+            })
             .collect::<Vec<_>>();
         let blocks = blocks.iter().map(String::as_str).collect::<Vec<_>>();
         graph::stage_paragraphs(&project.session, id, 1, false, &blocks);
@@ -50,6 +55,8 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
     assert!(files != 0 && samples != 0 && rows != 0);
     let project = TestProject::new();
     let engine = project.env.engine();
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    println!("{cores} 核，合成资料 {files} 份，每份 {rows} 条记录，采样 {samples} 次");
     let ids = stage(&project, 0, files, rows);
     let publish = || {
         graph::with_test_run_budget(Duration::from_secs(60), || {
@@ -60,10 +67,9 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
             )
         })
     };
+    println!("正在从合成 IR 发布图谱");
     publish();
     assert_eq!(risk_row(&engine)["pending"], files);
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    println!("{cores} 核，合成资料 {files} 份，每份 {rows} 条账号口令记录，采样 {samples} 次");
     let full_start = Instant::now();
     let full = command(&engine, "finding.run", json!({"all":true}));
     let full_time = full_start.elapsed();
