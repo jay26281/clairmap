@@ -96,12 +96,11 @@ use std::{
 
 use clairmap_contracts::{
     common::Hlc,
-    entity::EntitySummary,
     finding::EvidenceBlock,
     ir::{BlockKind, ExternalRefKind, HiddenReason, TextOrigin},
     location::EvidenceRevision,
     ontology::{AttributePair, EntityType, Source, Status},
-    relation::RelationSummary,
+    relation::{RelationEndpoint, RelationSummary},
 };
 use clairmap_rules::{
     dict::Dictionaries,
@@ -686,6 +685,6 @@ impl RiskSnapshot {
 pub(crate) fn entity_label(
     graph: &Snapshot<'_, '_>,
     id: &str,
-) -> Result<Option<EntitySummary>, ReadError> {
+) -> Result<Option<RelationEndpoint>, ReadError> {
     resolve::risk_label(graph, id)
 }

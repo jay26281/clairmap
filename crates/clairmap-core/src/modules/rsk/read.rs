@@ -160,6 +160,12 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         let scope = store::encode(&("finding.list", filter, sort))?;
         let start = self.cursor(&scope, cursor)?;
         let (rows, next) = self.page(filter, sort, start.as_ref(), limit)?;
+        let ids = rows
+            .iter()
+            .filter(|row| row.anchor.kind == AnchorKind::Entity)
+            .map(|row| row.anchor.key.as_str())
+            .collect::<Vec<_>>();
+        crate::modules::resolve::prime_risk_labels(self.graph, &ids).map_err(snapshot_error)?;
         let items = rows
             .iter()
             .map(|row| self.summary(row, None))
@@ -201,7 +207,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
     fn entity_label(
         &self,
         id: &str,
-    ) -> Result<Option<clairmap_contracts::entity::EntitySummary>, Error> {
+    ) -> Result<Option<clairmap_contracts::relation::RelationEndpoint>, Error> {
         risk_read::entity_label(self.graph, id).map_err(snapshot_error)
     }
 
@@ -213,10 +219,11 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         let owned;
         let latest = match history {
             Some(history) => history.first(),
-            None => {
+            None if row.has_decision => {
                 owned = decision::latest(self.graph.view, self.project, &row.id, self.signer)?;
                 owned.as_ref()
             }
+            None => None,
         };
         let states = decision::display(self.graph.view, &row.id, row.active, latest, &self.today)?;
         let payload = row.payload()?;

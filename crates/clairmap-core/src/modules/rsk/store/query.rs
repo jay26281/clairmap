@@ -17,6 +17,7 @@ pub(in crate::modules::rsk) struct Finding {
     pub raw: String,
     pub first: i64,
     pub last: i64,
+    pub has_decision: bool,
 }
 
 impl Finding {
@@ -27,7 +28,8 @@ impl Finding {
 
 const FIELDS: &str = "f.id,f.canonical_id,f.anchor_kind,f.anchor_key,f.finding_type,f.rule,
     f.active,f.model_only,f.fingerprint,f.payload,
-    (SELECT min(b.created_hlc) FROM rsk_finding b WHERE b.canonical_id=f.id),f.last_seen";
+    (SELECT min(b.created_hlc) FROM rsk_finding b WHERE b.canonical_id=f.id),f.last_seen,
+    EXISTS(SELECT 1 FROM rsk_finding b CROSS JOIN rsk_decision d ON d.finding_id=b.id WHERE b.canonical_id=f.id)";
 
 fn parse_row(row: &Row<'_>) -> Result<Finding, SqlError> {
     let code = |col| row.get_text(col).and_then(|v| encode(&v));
@@ -46,6 +48,7 @@ fn parse_row(row: &Row<'_>) -> Result<Finding, SqlError> {
         raw: row.get_text(9)?,
         first: row.get_opt_i64(10)?.unwrap_or_default(),
         last: row.get_i64(11)?,
+        has_decision: row.get_i64(12)? != 0,
     })
 }
 

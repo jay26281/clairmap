@@ -583,8 +583,25 @@ pub(crate) fn risk_members(
     }))
 }
 
-pub(crate) fn risk_label(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<Option<EntitySummary>> {
-    endpoint(snap, id)
+pub(crate) fn prime_risk_labels(snap: &Snapshot<'_, '_>, ids: &[&str]) -> ReadResult<()> {
+    prime_live_relation_endpoints(snap, ids.iter().copied())
+}
+
+pub(crate) fn risk_label(
+    snap: &Snapshot<'_, '_>,
+    id: &str,
+) -> ReadResult<Option<RelationEndpoint>> {
+    if let Some((label, _)) = live_relation_endpoint(snap, id)? {
+        return Ok(Some(label));
+    }
+    // 未通过活证据检查的实体仍沿正式的历史可见性口径读取。
+    let Some(basis) = known_basis(snap, id)? else {
+        return Ok(None);
+    };
+    if summary_evidence(snap, &basis, &EvidenceFilter::default(), true)?.is_some() {
+        return Ok(Some(relation_endpoint(basis)?.0));
+    }
+    Ok(None)
 }
 
 pub(crate) fn risk_rejected(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<bool> {
