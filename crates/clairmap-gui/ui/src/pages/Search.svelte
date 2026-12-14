@@ -14,7 +14,7 @@
   import SafeText from "../lib/components/SafeText.svelte";
   import { label, t } from "../lib/i18n";
   import { DOCUMENT_TYPE } from "../lib/registry";
-  import { excerptParts } from "../lib/search";
+  import { excerptParts, lineBreaks } from "../lib/search";
   import {
     app,
     available,
@@ -415,10 +415,11 @@
               <span class="tag">{label("search.kind", hit.kind)}</span>
               {#if hit.field !== "text" && hit.field !== "note_text" && hit.field !== "file_name"}<span>{label("search.field", hit.field)}</span>{/if}
               <span>{locationText(hit)}</span>
+              {#if hit.hidden === "revision"}<span class="tag warn-tag">{t("search.hit.revision")}</span>{:else if hit.hidden}<span class="tag warn-tag">{label("hidden", hit.hidden)}</span>{/if}
             </span>
             {#if parts}
               <span class="search-excerpt reading">
-                {#if hit.excerpt?.cut_before}…{/if}<SafeText value={parts.before} mode="content" />{#if parts.match !== ""}<mark class="find"><SafeText value={parts.match} mode="content" /></mark>{/if}<SafeText value={parts.after} mode="content" />{#if hit.excerpt?.cut_after}…{/if}
+                {#if hit.context?.before}<span class="search-context"><SafeText value={lineBreaks(hit.context.before)} mode="content" /></span>{/if}{#if hit.excerpt?.cut_before}…{/if}<SafeText value={parts.before} mode="content" />{#if parts.match !== ""}<mark class="find"><SafeText value={parts.match} mode="content" /></mark>{/if}<SafeText value={parts.after} mode="content" />{#if hit.excerpt?.cut_after}…{/if}{#if hit.context?.after}<span class="search-context"><SafeText value={lineBreaks(hit.context.after)} mode="content" /></span>{/if}
               </span>
             {:else if hit.masked}
               <span class="muted">{t("search.hit.masked")}</span>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ENTITY_SORTS, filterByValue, relatedOf, sortEntities, type EntitySort, type Related } from "../lib/entity-find";
+  import { ENTITY_SORTS, coreSortKey, relatedOf, type EntitySort } from "../lib/entity-find";
   import { graphBehind } from "../lib/pipeline";
   import { currentStatus, pipelineSource } from "../lib/pipeline-state.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
@@ -80,12 +80,10 @@
   const bandFilter = $derived(view !== "relations" && hasArg("entity.list", "band"));
 
   // —— 按值找、排序、口令落在哪（试用评测第 4 节第 5 条，lib/entity-find.ts） ——
-  /** 核心能整个项目里按值找、排序时交给核心；不能时只在已列出的这一页里做，界面写明。 */
+  // 都由核心在整个项目里做（entity.list 的 query、sort、include_related，核心 #120）；核心不提供时不显示查找框与排序。
   const coreQuery = hasArg("entity.list", "query");
   const coreSort = hasArg("entity.list", "sort");
-  /** 核心不能按值找时，界面连着取几页再找：至多取这么多个。 */
-  const SCAN_MAX = 2000;
-  let scanCapped = $state(false);
+  const coreRelated = hasArg("entity.list", "include_related");
   // 从命令框带着查找词进来：输入框跟上路由。
   $effect(() => {
     const wanted = route.q ?? "";
@@ -103,42 +101,6 @@
     }
     queryTimer = setTimeout(() => setRoute({ q: queryInput.trim() === "" ? undefined : queryInput.trim(), selected: undefined }, false), 300);
   }
-  const shownEntities = $derived.by((): EntitySummary[] => {
-    let items = entities?.items ?? [];
-    if (!coreQuery && route.q) {
-      items = filterByValue(items, route.q);
-    }
-    if (!coreSort && route.sort) {
-      items = sortEntities(items, route.sort);
-    }
-    return items;
-  });
-  /** 秘密值（口令、密钥）所属的主机与账号：按需逐行取相连关系，结果按实体缓存。 */
-  let related = $state<Record<string, Related | "loading">>({});
-  $effect(() => {
-    const wanted = shownEntities.filter((item) => secret(item.type) && related[item.id] === undefined).slice(0, 50);
-    if (wanted.length === 0 || !available("relation.list")) {
-      return;
-    }
-    untrack(() => {
-      const marks: Record<string, Related | "loading"> = { ...related };
-      for (const item of wanted) {
-        marks[item.id] = "loading";
-      }
-      related = marks;
-      void (async () => {
-        for (let index = 0; index < wanted.length; index += 3) {
-          const batch = wanted.slice(index, index + 3);
-          const results = await Promise.all(batch.map((item) => call<RelationList>("relation.list", withProject({ entity: item.id, limit: 50 }))));
-          const next = { ...related };
-          batch.forEach((item, position) => {
-            next[item.id] = relatedOf(results[position]?.data?.items ?? [], item.id);
-          });
-          related = next;
-        }
-      })();
-    });
-  });
   const backfillRunnable = $derived(available("extract.run") && hasArg("extract.run", "all"));
 
   async function loadList(cursor?: string): Promise<void> {
@@ -151,7 +113,8 @@
       ...(route.state ? { state: route.state } : {}),
       ...(route.band && view !== "relations" && hasArg("entity.list", "band") ? { band: route.band } : {}),
       ...(view !== "relations" && route.q && coreQuery ? { query: route.q } : {}),
-      ...(view !== "relations" && route.sort && coreSort ? { sort: route.sort } : {}),
+      ...(view !== "relations" && coreSort ? { sort: coreSortKey(route.sort ?? "evidence") } : {}),
+      ...(view !== "relations" && coreRelated ? { include_related: true } : {}),
       limit: PAGE,
       ...(cursor ? { cursor } : {}),
     };
@@ -162,32 +125,11 @@
       }
       relations = outcome.data ?? null;
       listError = outcome.ok ? null : (outcome.error ?? null);
-    } else if (route.q && !coreQuery && !cursor) {
-      // 核心还不能按值找：连着取几页（至多 SCAN_MAX 个），在这些里找。
-      let items: EntitySummary[] = [];
-      let next: string | undefined;
-      let last: EntityList | null = null;
-      do {
-        const outcome = await call<EntityList>("entity.list", withProject({ ...params, ...(next ? { cursor: next } : {}) }));
-        if (mine !== listSeq) {
-          return;
-        }
-        listError = outcome.ok ? null : (outcome.error ?? null);
-        if (!outcome.data) {
-          break;
-        }
-        last = outcome.data;
-        items = [...items, ...outcome.data.items];
-        next = outcome.data.next_cursor;
-      } while (next && items.length < SCAN_MAX);
-      scanCapped = next !== undefined;
-      entities = last ? { ...last, items, next_cursor: undefined } : null;
     } else {
       const outcome = await call<EntityList>("entity.list", withProject(params));
       if (mine !== listSeq) {
         return;
       }
-      scanCapped = false;
       entities = outcome.data ?? null;
       listError = outcome.ok ? null : (outcome.error ?? null);
     }
@@ -217,7 +159,7 @@
   $effect(() => {
     // 换档位时游标作废：从第一页重取（loadList 不带游标）。
     // 按值找在核心里做时查找词与排序也要重取；在界面里做时查找词变了要重新逐页取。
-    void [view, route.type, route.state, route.band, route.q, coreSort ? route.sort : undefined];
+    void [view, route.type, route.state, route.band, route.q, route.sort];
     untrack(() => void loadList());
   });
 
@@ -783,18 +725,17 @@
         {#if view === "relations"}{t("graph.view.relations")}{:else if route.type}{entityType(route.type).name}{:else}{t("graph.nav.all")}{/if}
       </h2>
     </div>
-    {#if view === "entities"}
+    {#if view === "entities" && (coreQuery || coreSort)}
       <div class="entity-find">
-        <input type="search" bind:value={queryInput} oninput={onQueryInput} placeholder={t("entities.find.placeholder")} aria-label={t("entities.find")} />
-        <select aria-label={t("entities.sort")} value={route.sort ?? "evidence"} onchange={(event) => setRoute({ sort: event.currentTarget.value as EntitySort, selected: undefined }, false)}>
-          {#each ENTITY_SORTS as key (key)}<option value={key}>{label("entities.sort", key)}</option>{/each}
-        </select>
+        {#if coreQuery}
+          <input type="search" bind:value={queryInput} oninput={onQueryInput} placeholder={t("entities.find.placeholder")} aria-label={t("entities.find")} />
+        {/if}
+        {#if coreSort}
+          <select aria-label={t("entities.sort")} value={route.sort ?? "evidence"} onchange={(event) => setRoute({ sort: event.currentTarget.value as EntitySort, selected: undefined }, false)}>
+            {#each ENTITY_SORTS as key (key)}<option value={key}>{label("entities.sort", key)}</option>{/each}
+          </select>
+        {/if}
       </div>
-      {#if route.q && !coreQuery}
-        <div class="muted small">{scanCapped ? t("entities.find.capped", { count: SCAN_MAX }) : t("entities.find.scan")}</div>
-      {:else if route.sort && !coreSort}
-        <div class="muted small">{t("entities.find.page")}</div>
-      {/if}
     {/if}
     <div class="chip-row wrap list-chips" role="group" aria-label={t("graph.filter.state")}>
       <button type="button" class="chip" class:on={!route.state} title={t("graph.filter.state.default")} onclick={() => setRoute({ state: undefined, selected: undefined }, false)}>{t("graph.filter.state.default")}</button>
@@ -833,7 +774,7 @@
 
     <div class="rows">
       {#if view === "entities"}
-        {#each shownEntities as item (item.id)}
+        {#each (entities?.items ?? []) as item (item.id)}
           {@render entityRow(item)}
         {:else}
           {@render emptyList()}
@@ -1051,7 +992,7 @@
 </div>
 
 {#snippet entityRow(item: EntitySummary)}
-  {@const where = secret(item.type) ? related[item.id] : undefined}
+  {@const where = secret(item.type) && item.related ? relatedOf(item.related) : undefined}
   <button type="button" class="item" class:on={item.id === selected} onclick={() => select(item.id)}>
     <span class="item-icon"><Icon name={categoryIcon(entityType(item.type).category)} /></span>
     <span class="item-main">
@@ -1067,13 +1008,11 @@
       >
       {#if where !== undefined}
         <span class="item-sub related-line">
-          {#if where === "loading"}
-            <span class="muted">…</span>
-          {:else if where.hosts.length === 0 && where.accounts.length === 0}
+          {#if where.hosts.length === 0 && where.accounts.length === 0}
             <span class="tag">{t("entities.related.none")}</span>
           {:else}
-            {#if where.hosts.length > 0}<span class="ell">{t("entities.related.host")} <SafeText value={where.hosts.slice(0, 3).join("、")} />{#if where.hosts.length > 3} …{/if}</span>{/if}
-            {#if where.accounts.length > 0}<span class="ell">{t("entities.related.account")} <SafeText value={where.accounts.slice(0, 3).join("、")} />{#if where.accounts.length > 3} …{/if}</span>{/if}
+            {#if where.hosts.length > 0}<span class="ell">{t("entities.related.host")} <SafeText value={where.hosts.join("、")} />{#if where.moreHosts > 0} {t("entities.related.more", { count: where.moreHosts })}{/if}</span>{/if}
+            {#if where.accounts.length > 0}<span class="ell">{t("entities.related.account")} <SafeText value={where.accounts.join("、")} />{#if where.moreAccounts > 0} {t("entities.related.more", { count: where.moreAccounts })}{/if}</span>{/if}
           {/if}
         </span>
       {/if}

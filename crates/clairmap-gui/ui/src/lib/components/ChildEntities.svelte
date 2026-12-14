@@ -1,12 +1,13 @@
 <script lang="ts">
   // 压缩包、邮件这类容器的“子件里的实体”（试用评测第 4 节第 4 条）：容器本身往往没有实体，实体都在展开出来的子件里。
-  // 列出直接子件（doc.list --parent），逐个取它的实体（entity.list --doc，每份至多 CAP 个），汇总成“子件里有 N 个实体”
-  // 与按类型的计数，每个子件可以点进去。只看直接子件；子件里再套的容器要点进去再看。
-  // 子件名是资料里的文字，只经 SafeText。核心以后若能一次给出“含子孙”的实体，就换成那一次调用。
+  // 汇总：核心能一次给出“本件加全部子孙”的实体时（entity.list --doc --descendants，核心 #120，已去重），用它数合计与按类型的计数，
+  // 套在里面的容器也算在内；不能时退回把直接子件的实体并起来。
+  // 列表：直接子件（doc.list --parent），每个子件数到 CAP 个为止（能带子孙时也带上），可以点进去。
+  // 子件名是资料里的文字，只经 SafeText。
   import type { DocList, DocumentSummary, EntityList } from "../commands";
   import { t } from "../i18n";
   import { DOCUMENT_TYPE } from "../registry";
-  import { available, call, entityType, navigate, withProject } from "../state.svelte";
+  import { available, call, entityType, hasArg, navigate, withProject } from "../state.svelte";
   import SafeText from "./SafeText.svelte";
 
   let { doc }: { doc: string } = $props();
@@ -14,20 +15,43 @@
   /** 列多少个子件、每个子件数到多少个实体为止。 */
   const CHILD_LIMIT = 100;
   const CAP = 200;
+  /** 汇总时至多数这么多个实体，免得一个巨大的压缩包拖住检视器。 */
+  const SUMMARY_MAX = 5000;
 
   let children = $state<DocumentSummary[]>([]);
   let moreChildren = $state(false);
   let counts = $state<Record<string, number>>({});
   let types = $state<Record<string, Set<string>>>({});
   let loading = $state(false);
+  /** 核心给出的汇总（含全部子孙、已去重）；null 表示核心不能，退回按直接子件并起来。 */
+  let summary = $state<{ total: number; capped: boolean; byType: Record<string, number> } | null>(null);
+  const descendants = hasArg("entity.list", "descendants");
 
   const ready = available("doc.list") && available("entity.list");
-  const total = $derived(Object.values(counts).reduce((sum, count) => sum + count, 0));
+  const total = $derived(summary ? summary.total : Object.values(counts).reduce((sum, count) => sum + count, 0));
   const byType = $derived(
-    Object.entries(types)
-      .map(([type, ids]) => ({ type, count: ids.size }))
+    (summary ? Object.entries(summary.byType) : Object.entries(types).map(([type, ids]): [string, number] => [type, ids.size]))
+      .map(([type, count]) => ({ type, count }))
       .sort((a, b) => b.count - a.count),
   );
+
+  async function loadSummary(id: string): Promise<void> {
+    const byType: Record<string, number> = {};
+    let seen = 0;
+    let cursor: string | undefined;
+    do {
+      const outcome = await call<EntityList>("entity.list", withProject({ doc: id, descendants: true, limit: 1000, ...(cursor ? { cursor } : {}) }));
+      if (id !== doc || !outcome.data) {
+        return;
+      }
+      for (const item of outcome.data.items) {
+        byType[item.type] = (byType[item.type] ?? 0) + 1;
+      }
+      seen += outcome.data.items.length;
+      cursor = outcome.data.next_cursor;
+    } while (cursor && seen < SUMMARY_MAX);
+    summary = { total: seen, capped: cursor !== undefined, byType };
+  }
 
   async function load(id: string): Promise<void> {
     if (!ready) {
@@ -42,11 +66,15 @@
     moreChildren = (listed.data?.page.total ?? 0) > children.length;
     counts = {};
     types = {};
+    summary = null;
+    if (descendants) {
+      void loadSummary(id);
+    }
     // 三个一批地取，免得一下子压上几十个调用
     for (let index = 0; index < children.length; index += 3) {
       const batch = children.slice(index, index + 3);
       const results = await Promise.all(
-        batch.map((child) => call<EntityList>("entity.list", withProject({ doc: child.document_id, limit: CAP }))),
+        batch.map((child) => call<EntityList>("entity.list", withProject({ doc: child.document_id, ...(descendants ? { descendants: true } : {}), limit: CAP }))),
       );
       if (id !== doc) {
         return;
@@ -83,7 +111,7 @@
   <section class="child-entities">
     <h3>{t("children.entities.title")}</h3>
     <div class="muted small">
-      {loading ? t("children.entities.loading", { done: Object.keys(counts).length, total: children.length }) : t("children.entities.total", { count: total, children: children.length })}
+      {loading ? t("children.entities.loading", { done: Object.keys(counts).length, total: children.length }) : summary ? t(summary.capped ? "children.entities.summary.capped" : "children.entities.summary", { count: total }) : t("children.entities.total", { count: total, children: children.length })}
     </div>
     {#if byType.length > 0}
       <div class="child-types">
