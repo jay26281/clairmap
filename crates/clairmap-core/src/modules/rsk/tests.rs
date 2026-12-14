@@ -620,3 +620,37 @@ fn grf_008_interleaved_publication_deletion_and_history_match_full_detection() {
     assert_eq!(full["findings_changed"], 0);
     assert_eq!(full["caught_up"], true);
 }
+
+#[test]
+fn grf_008_risk_and_disposition_keep_graph_totals_current() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    stage_risk_document(&engine, &session, 8);
+    let due = || {
+        runtime
+            .global
+            .read(|global| {
+                Ok(session
+                    .db
+                    .read(|view| crate::modules::graph::summary_due(view, global))
+                    .unwrap())
+            })
+            .unwrap()
+    };
+    assert!(!due());
+    command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    assert!(!due());
+    let items = command(&engine, "finding.list", json!({}));
+    command(
+        &engine,
+        "finding.decide",
+        json!({"id":[items["items"][0]["id"]],"as":"confirmed"}),
+    );
+    assert!(!due());
+}

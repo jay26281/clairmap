@@ -369,6 +369,10 @@ pub(super) fn profiles(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
 }
 
 pub(super) fn indexed_profiles(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    // pipeline status 可在升级前以只读方式打开旧项目。
+    if !crate::infra::db::has_migration(view, "rsk", 2)? {
+        return Ok(Vec::new());
+    }
     view.query_all(
         "SELECT document_id FROM rsk_doc_profile WHERE indexed=1 ORDER BY document_id",
         &[],
