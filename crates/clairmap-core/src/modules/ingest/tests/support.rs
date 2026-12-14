@@ -1,8 +1,9 @@
 //! 测试辅助：开好的临时项目与项目会话。随手记、流水线与命令层的测试复用（`ingest::test_support`）。
 
 use clairmap_contracts::audit::{AuditAction, Via};
+use clairmap_contracts::common::Hlc;
 
-use crate::infra::db::{OpError, OpSpec, Tx};
+use crate::infra::db::{OpError, OpSpec, SqlError, Tx};
 use crate::infra::ids::HmacIds;
 use crate::infra::vault::Vault;
 use crate::modules::project::{
@@ -87,6 +88,20 @@ pub(crate) fn write_tx<R, E: OpError + std::fmt::Debug>(
         .db
         .write(OpSpec::new(AuditAction::Import, Via::Cli), body)
         .expect("写事务")
+}
+
+/// 给排序夹具指定导入时间，使同毫秒的样本不受实际提交节奏影响。
+pub(crate) fn seed_document_import_hlc(
+    tx: &mut Tx<'_>,
+    document: &str,
+    hlc: Hlc,
+) -> Result<(), SqlError> {
+    let packed = hlc.pack().map_err(|_| SqlError::row_shape(0))?;
+    tx.execute(
+        "UPDATE ing_document SET created_hlc=?2 WHERE document_id=?1",
+        &[document.into(), packed.into()],
+    )?;
+    Ok(())
 }
 
 /// 只为合成的 IR 或提及登记资料身份。此夹具不提供可读取的对象。

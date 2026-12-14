@@ -712,8 +712,8 @@ clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
   - 两者都按当前抽取代、未被驳回的提及判断，不依赖图谱投影是否追平。大类与类型分成两个参数，是因为两者的标识可能同名（契约 `DocListParams` 的 `entity_category`、`entity_type`，与 `search filter --entity-type` 写法一致）。
   - `--tag <标签>`（可重复，取并集）：文档标签按文字匹配，含规则与 YARA 的标签（`ext_doc_tag`）和 ING-017 的人工标签。`--category`、`--sensitivity`（可重复，取并集）在 ING-017 接通后可用，取值见 `class list`，`uncategorized`、`unjudged` 分别选未分类、未判断；分类能力没有接通时显式使用是 `CONFLICT`（与 `search filter --category` 同一口径，ADR-0048 D160）。
   - 新筛选与已有筛选取交集，可与 `--batch` 同用，与 `--parent` 同用是 `USAGE`；排序与分页规则不变。新筛选的依据与已有筛选不同：已有的 `--kind`、`--type`、`--source`、`--name` 仍按首次出处，目录按全部活出处。
-  - **`doc facets`**：只读，给出各分面的取值与计数，参数是与 `doc list` 相同的筛选，加 `--facet`（可重复：`format`、`dir`、`source`、`batch`、`entity`、`tag`、`status`、`category`、`sensitivity`，缺省为当前可用的全部）。每个分面的计数按“除本分面以外的全部条件”计算，单位是资料（去重）。`dir` 分面给出 `--dir` 的直接子目录（不给 `--dir` 时是导入根）及其下的资料数；`entity` 分面按大类给出，并带各类型的计数。每个分面至多 200 个取值，多出时 `more` 为真。输出 `cli.doc-facets`：`total`（满足全部条件的资料数）、`facets`（分面、取值、显示名、计数、`more`），以及旧项目的导航摘要尚未补齐时的 `summary_incomplete`（计数标“统计中”，不当作完整）。目录名、来源、标签是资料或用户写的文字，Schema 标 `x-untrusted: true`，文本输出经 `safe_display`。按 D156 不做遮挡。
-  - **性能**：筛选与分面计数靠预聚合的导航摘要（每份资料一行：格式大类、所在目录、含哪些实体类型、标签），在出处、解析结果、抽取结果提交的同一事务里维护，属于可重算的派生数据；5 万份资料的项目上 `doc list` 带任意筛选与 `doc facets` 的 p95 不超过 1 秒（热库、发布构建），10 万份时可用（NFR-001）。旧项目的摘要由流水线在抽取段之后补齐（第 18 节）。
+  - **`doc facets`**：只读，给出各分面的取值与计数，参数是与 `doc list` 相同的筛选，加 `--facet`（可重复：`format`、`dir`、`source`、`batch`、`entity`、`tag`、`status`、`category`、`sensitivity`，缺省为当前可用的全部）。每个分面的计数按“除本分面以外的全部条件”计算，单位是资料（去重）。`dir` 分面给出 `--dir` 的直接子目录（不给 `--dir` 时是导入根）及其下的资料数；`entity` 分面按大类给出，并带各类型的计数。每个分面至多 200 个取值，多出时 `more` 为真。输出 `cli.doc-facets`：`total`（满足全部条件的资料数）、`facets`（分面、取值、显示名、计数、`more`），以及旧项目的导航摘要尚未补齐时的 `summary_incomplete`（计数标“统计中”，不当作完整）。目录名、来源、标签是资料或用户写的文字，Schema 标 `x-untrusted: true`，文本输出经 `safe_display`。按 D156 不做遮挡。类别和敏感级别沿用 `class list` 的显示名，空值分别显示“未分类”和“未判断”。批次显示“导入于 <时间>”，用首次开始时间（RFC 3339，UTC），缺本机运行记录时用批次创建时间。
+  - **性能**：筛选与分面计数靠预聚合的导航摘要（每份资料一行：格式大类、所在目录、含哪些实体类型、标签），在出处、解析结果、抽取结果提交的同一事务里维护，属于可重算的派生数据；5 万份资料的项目上 `doc list` 带任意筛选与 `doc facets` 的 p95 不超过 1 秒（热库、发布构建），10 万份时可用（NFR-001）。旧项目的摘要由抽取段自动补齐（第 18 节）。
 - **资料分类：`class list` 与 `doc classify`（ING-017，ADR-0052 D177 第 2 点）**：
   - `class list`：分类表（内置 12 类，以后加应用层与项目层的自定义类别）与三档敏感级别（`normal` 一般、`important` 重要、`core` 核心），各有 ID、显示名与说明；界面的筛选、分组与分类选择都按它生成（gui.md 第 10.12 节）。
   - `doc classify`：给一份或多份资料（位置参数，写法同 `doc show`），或 `--batch` 整批（含展开出来的子文件），设或清类别与敏感级别、加或去标签；每次调用至少改一项。人工设的值来源记为人工（入口：`cli`、`gui` 等），不被规则或模型的重新分类覆盖（D138）；清除人工值之后回落到规则或模型的值。一个写事务，记一条 `doc_classify`（`detail`：资料数、改了哪几个维度、旧值与新值的类别 ID 或级别、标签 ID；不记标签文字与资料内容）；归档项目 `DENIED`。输出 `cli.doc-classify-result`：各维度实际改动的资料数。
@@ -1419,7 +1419,7 @@ clairmap pipeline retry --segment parse --all
   - 抽取段的 `rules_changed.count` 统计已抽取、仍使用旧规则且尚待用户启动重抽的资料，包含零命中资料。每份资料只计入一个状态。
   - `rate_per_min` 与 `eta_secs` 按本进程最近 5 分钟的完成数估算；没有样本（新开的进程、刚开始）时省略，不猜。模型段可用 LLM-009 已有的测速估算。
   - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`queued`（有可做的待办且当前没有推进者）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。界面的会话暂停由界面维护。模型队列的持久暂停用 `llm_paused` 表示。
-  - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending`。
+  - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending: true`。后台调度也用它识别可自动推进的工作，抽取任务数可以同时为零。
 - **失败的记法**：每一段的失败项记“原因代码 + 固定措辞的中文说明”。原因代码是各段稳定的枚举（解析、抽取、模型沿用已有的失败原因与 `error_class`，图谱沿用 `grf_doc_projection.reason`，索引新增，至少区分 `source_unavailable`、`ir_unreadable`、`target_too_large`、`integrity`、`internal`）；说明由核心按代码取自固定文案表，不拼接资料内容、文件名、路径或底层错误文本（SEC-006、LOG-004）。数据库忙、锁等待不是失败，项留在待办里。
 - **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
 
@@ -1435,7 +1435,7 @@ clairmap pipeline retry --segment parse --all
 - **预算与让行**：`--budget-secs` 缺省不限（跑到追平）；预算到了在批边界收尾。解析逐份检查总预算与让行；已经派发的任务在小批内收尾。索引与图谱在小事务之间检查。协作调用在独立只读快照装配抽取规则，等待期间继续调度其他段。抽取只采用通过当前输入版本核对的装配结果。适配层可经 `Engine` 给一个协作让行信号，每批之间检查，见到就在批边界收尾（结果 `yielded` 为真）。界面后台每次调用给约 30 秒预算。
 - **锁**：每段沿用自己的长操作与项目生命周期保留；某段的锁被别的进程占着就跳过这一段，结果里这一段为 `waiting_lock`，不等待、不报错。全部段都被占时照常成功返回。
 - **幂等与续跑**：只消费已登记的待办；重跑不重复处理已完成的工作。失败项不自动重试（各段原有的一次性重试除外），等 `pipeline retry`。
-- **回填与重抽**：`backfill_required`、`rules_changed` 是等待条件，`pipeline run` 不自动开始它们；用户用 `extract run --all`、`extract run --stale`（或界面的一键“开始”）启动之后，产生的待办由 `pipeline run` 推进（ADR-0045 D155 不变）。
+- **回填与重抽**：`backfill_required`、`rules_changed` 是等待条件，`pipeline run` 不自动开始它们；用户用 `extract run --all`、`extract run --stale`（或界面的一键“开始”）启动之后，产生的待办由 `pipeline run` 推进（ADR-0045 D155 不变）。导航摘要补齐属于可自动推进的派生维护，抽取段累计已提交的摘要到 `processed`。
 - **审计**：每段沿用自己的长操作 begin / done（或 failure）与计数；`pipeline run` 不另设动作，注册表里声明各段动作的并集。没有待办的段不开长操作、不写审计；全部没有待办时不写库。
 - **`cli.pipeline-run`**：`segments`（每段本次的处理数、失败数、剩余待办、状态）、`caught_up`、可选 `budget_reached`、`yielded`、`interrupted`。文本输出每段一行摘要；有新失败时建议 `clairmap pipeline failures --segment <段>`，有等待条件时给对应建议（`password add`、`parse run --resume-held`、`doctor`、`extract run --all` 等）。
 - **进度**：进度事件依次给出各段的阶段（`Parsing`、`Extracting`、图谱投影、风险分析、索引、`Analyzing`），只含计数；CLI 在 stderr 是终端且没有 `--quiet` 时刷新一行分阶段的进度。

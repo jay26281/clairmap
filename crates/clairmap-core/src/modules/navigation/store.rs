@@ -602,14 +602,6 @@ pub(super) fn facets(
             };
             entity_labels(&mut values, &types);
         }
-        if facet == Kind::Category {
-            for item in &mut values {
-                item.label = clairmap_contracts::classify::BUILTIN_CATEGORIES
-                    .iter()
-                    .find(|(id, _)| *id == item.value)
-                    .map(|(_, name)| (*name).to_owned());
-            }
-        }
         let more = values.len() > 200;
         values.truncate(200);
         facets.push(Facet {
