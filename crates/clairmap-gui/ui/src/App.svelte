@@ -51,6 +51,7 @@
   import ProjectSettings from "./pages/ProjectSettings.svelte";
   import Entities from "./pages/Entities.svelte";
   import Graph from "./pages/Graph.svelte";
+  import Findings from "./pages/Findings.svelte";
   import Search from "./pages/Search.svelte";
   import Settings from "./pages/Settings.svelte";
 
@@ -301,6 +302,8 @@
         {#key app.currentId}<Entities />{/key}
       {:else if app.route.page === "graph"}
         {#key app.currentId}<Graph />{/key}
+      {:else if app.route.page === "findings"}
+        {#key app.currentId}<Findings />{/key}
       {:else if app.route.page === "analysis"}
         {#key app.currentId}<Analysis />{/key}
       {:else if app.route.page === "qa"}
