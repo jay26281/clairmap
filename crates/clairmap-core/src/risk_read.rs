@@ -272,6 +272,12 @@ struct Mention {
     eligible: bool,
 }
 
+struct PendingMention {
+    mention: Mention,
+    assignment: Option<String>,
+    natural: Option<String>,
+}
+
 struct External {
     document: String,
     kind: ExternalRefKind,
@@ -353,6 +359,9 @@ impl RiskSnapshot {
             documents: inputs.iter().map(|(doc, _)| doc.clone()).collect(),
             ..Self::default()
         };
+        let mut pending = Vec::new();
+        let mut canonicals = BTreeSet::new();
+        let mut unmatched = BTreeSet::new();
         for (document, generation) in &inputs {
             check()?;
             let rows = extract::graph_mentions(view, document, 100_001)?;
@@ -360,18 +369,24 @@ impl RiskSnapshot {
                 .into_iter()
                 .map(|(mention, kind, canonical)| ((mention, kind), canonical))
                 .collect();
-            for canonical in assignments.values() {
-                snapshot.entity(graph, canonical)?;
-            }
+            canonicals.extend(assignments.values().cloned());
             // 已分配的支持已经过图谱仲裁。仅无实体的候选需要按旧口径复核胜者。
             let winners: BTreeSet<_> = if rows.iter().any(|row| {
                 !row.retired
                     && !row.partial
                     && !assignments.contains_key(&(row.id.clone(), row.entity_type))
             }) {
-                extract::arbitrate_document(view, document, ids, &ManualSelections::default())?
+                match crate::modules::rsk::publication_winners(view, document)? {
+                    Some(winners) => winners,
+                    None => extract::arbitrate_document(
+                        view,
+                        document,
+                        ids,
+                        &ManualSelections::default(),
+                    )?
                     .map(|result| result.winners.into_iter().collect())
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                }
             } else {
                 BTreeSet::new()
             };
@@ -428,44 +443,86 @@ impl RiskSnapshot {
                     .canon_v
                     .zip(row.normalized.as_deref())
                     .and_then(|(v, value)| ids.entity_id(row.entity_type, v, value).ok());
-                if assignment.is_none()
-                    && let Some(id) = natural.as_deref()
-                {
-                    snapshot.rejected_entity(graph, id)?;
+                if assignment.is_none() {
+                    unmatched.extend(natural.iter().cloned());
                 }
-                let entity = if let Some(canonical) = assignment {
-                    natural
-                        .filter(|basis| {
-                            snapshot
-                                .entities
-                                .get(basis)
-                                .is_some_and(|e| e.canonical == *canonical)
-                        })
-                        .or_else(|| Some(canonical.clone()))
-                } else {
-                    natural.filter(|basis| snapshot.entities.get(basis).is_some_and(|e| e.rejected))
-                };
                 let eligible = assignment.is_some() || winners.contains(&row.id);
-                snapshot.mentions.push(Mention {
-                    row,
-                    entity,
-                    revision,
-                    hidden,
-                    block,
-                    origin,
-                    eligible,
+                pending.push(PendingMention {
+                    assignment: assignment.cloned(),
+                    natural,
+                    mention: Mention {
+                        row,
+                        entity: None,
+                        revision,
+                        hidden,
+                        block,
+                        origin,
+                        eligible,
+                    },
                 });
             }
         }
         let relations = graph::risk_relations(graph, &snapshot.documents, stopped)?;
         for relation in relations {
-            snapshot.entity(graph, &relation.relation.from.id)?;
-            snapshot.entity(graph, &relation.relation.to.id)?;
+            canonicals.extend([
+                relation.relation.from.id.clone(),
+                relation.relation.to.id.clone(),
+            ]);
             snapshot.relations.push(Relation {
                 row: relation.relation,
                 documents: relation.documents,
                 attributes: relation.attributes,
             });
+        }
+        let members = resolve::risk_members(graph, &canonicals, &unmatched)?;
+        for row in members.members {
+            snapshot.entities.insert(
+                row.member.id,
+                Entity {
+                    canonical: row.canonical,
+                    kind: row.member.entity_type,
+                    value: if row.member.retired {
+                        None
+                    } else {
+                        row.member.normalized
+                    },
+                    attributes: Vec::new(),
+                    rejected: row.state == Status::Rejected,
+                },
+            );
+        }
+        for (canonical, alias) in members.legacy {
+            snapshot.legacy.entry(canonical).or_default().push(alias);
+        }
+        for PendingMention {
+            mut mention,
+            assignment,
+            natural,
+        } in pending
+        {
+            mention.entity = if let Some(canonical) = assignment {
+                natural
+                    .filter(|id| {
+                        snapshot
+                            .entities
+                            .get(id)
+                            .is_some_and(|member| member.canonical == canonical)
+                    })
+                    .or_else(|| {
+                        snapshot
+                            .entities
+                            .contains_key(&canonical)
+                            .then_some(canonical)
+                    })
+            } else {
+                natural.filter(|id| {
+                    snapshot
+                        .entities
+                        .get(id)
+                        .is_some_and(|member| member.rejected)
+                })
+            };
+            snapshot.mentions.push(mention);
         }
         snapshot.collect_attributes();
         Ok(snapshot)
@@ -511,42 +568,6 @@ impl RiskSnapshot {
                 }
             }
         }
-    }
-
-    fn entity(&mut self, graph: &Snapshot<'_, '_>, id: &str) -> Result<(), ReadError> {
-        if self.entities.contains_key(id) {
-            return Ok(());
-        }
-        let Some(group) = resolve::risk_members(graph, id)? else {
-            return Ok(());
-        };
-        for member in group.members {
-            self.entities.insert(
-                member.id,
-                Entity {
-                    canonical: group.canonical.clone(),
-                    kind: member.entity_type,
-                    value: if member.retired {
-                        None
-                    } else {
-                        member.normalized
-                    },
-                    attributes: Vec::new(),
-                    rejected: group.state == Status::Rejected,
-                },
-            );
-        }
-        if !group.legacy.is_empty() {
-            self.legacy.insert(group.canonical, group.legacy);
-        }
-        Ok(())
-    }
-
-    fn rejected_entity(&mut self, graph: &Snapshot<'_, '_>, id: &str) -> Result<(), ReadError> {
-        if resolve::risk_rejected(graph, id)? {
-            self.entity(graph, id)?;
-        }
-        Ok(())
     }
 
     pub fn with_facts<T>(

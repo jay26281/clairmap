@@ -179,7 +179,7 @@ fn publish_document(
         generation,
     )?;
     let relations_changed = derive::publish(tx, doc, &edges)?;
-    crate::modules::rsk::enqueue_document(tx, doc, "projection")?;
+    crate::modules::rsk::enqueue_projection(tx, doc, winners)?;
     Ok((
         ProjectionChanges {
             entities_changed: (delta.changed + aliases) as u64,

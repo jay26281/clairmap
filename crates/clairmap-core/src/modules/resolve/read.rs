@@ -561,26 +561,25 @@ pub(crate) fn risk_assignments(
 }
 
 pub(crate) struct RiskMembers {
-    pub(crate) canonical: String,
-    pub(crate) state: Status,
-    pub(crate) members: Vec<clairmap_contracts::entity::EntityMember>,
-    pub(crate) legacy: Vec<String>,
+    pub(crate) members: Vec<store::RiskMember>,
+    pub(crate) legacy: Vec<(String, String)>,
 }
 
 pub(crate) fn risk_members(
     snap: &Snapshot<'_, '_>,
-    canonical: &str,
-) -> ReadResult<Option<RiskMembers>> {
-    let Some(basis) = known_basis(snap, canonical)? else {
-        return Ok(None);
-    };
-    let canonical = &basis.member.id;
-    Ok(Some(RiskMembers {
-        canonical: canonical.clone(),
-        state: basis.state,
-        members: store::risk_members(snap.view, canonical)?,
-        legacy: store::risk_legacy(snap.view, canonical)?,
-    }))
+    canonicals: &BTreeSet<String>,
+    unmatched: &BTreeSet<String>,
+) -> ReadResult<RiskMembers> {
+    let mut canonicals = canonicals.clone();
+    if !unmatched.is_empty() {
+        let ids = serde_json::to_string(unmatched).map_err(|_| SqlError::row_shape(0))?;
+        canonicals.extend(store::risk_rejected(snap.view, &ids)?);
+    }
+    let ids = serde_json::to_string(&canonicals).map_err(|_| SqlError::row_shape(0))?;
+    Ok(RiskMembers {
+        members: store::risk_members(snap.view, &ids)?,
+        legacy: store::risk_legacy(snap.view, &ids)?,
+    })
 }
 
 pub(crate) fn prime_risk_labels(snap: &Snapshot<'_, '_>, ids: &[&str]) -> ReadResult<()> {
@@ -602,10 +601,6 @@ pub(crate) fn risk_label(
         return Ok(Some(relation_endpoint(basis)?.0));
     }
     Ok(None)
-}
-
-pub(crate) fn risk_rejected(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<bool> {
-    Ok(store::basis(snap.view, id)?.is_some_and(|row| row.state == Status::Rejected))
 }
 
 fn known_basis(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<Option<Basis>> {

@@ -368,6 +368,32 @@ pub(super) fn profiles(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
     )
 }
 
+pub(super) fn save_publication(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    winners: &[String],
+) -> Result<(), SqlError> {
+    let winners = encode(&winners)?;
+    tx.execute(
+        "INSERT INTO rsk_doc_profile(document_id,input_revision,counters,exclusions,published_winners)
+         VALUES (?1,'','{}','{}',?2) ON CONFLICT(document_id) DO UPDATE
+         SET published_winners=excluded.published_winners",
+        &[doc.into(), winners.as_str().into()],
+    )?;
+    Ok(())
+}
+
+pub(super) fn publication_winners(
+    view: &Query<'_>,
+    doc: &str,
+) -> Result<Option<BTreeSet<String>>, SqlError> {
+    view.query_opt(
+        "SELECT published_winners FROM rsk_doc_profile WHERE document_id=?1 AND published_winners IS NOT NULL",
+        &[doc.into()],
+        |r| decode(&r.get_text(0)?),
+    )
+}
+
 pub(super) fn indexed_profiles(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
     // pipeline status 可在升级前以只读方式打开旧项目。
     if !crate::infra::db::has_migration(view, "rsk", 2)? {

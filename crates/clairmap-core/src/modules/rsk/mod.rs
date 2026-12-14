@@ -49,6 +49,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             name: "input_scope",
             sql: include_str!("migrations/0002_input_scope.sql"),
         },
+        Migration {
+            version: 3,
+            name: "publication",
+            sql: include_str!("migrations/0003_publication.sql"),
+        },
     ],
 };
 
@@ -201,4 +206,21 @@ pub(crate) fn enqueue_document(
     reason: &'static str,
 ) -> Result<(), SqlError> {
     store::enqueue(tx, "document", document, reason)
+}
+
+/// 同一次发布直接交付已仲裁的引用，风险段无须为它重读块正文。
+pub(crate) fn enqueue_projection(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    winners: &[String],
+) -> Result<(), SqlError> {
+    store::save_publication(tx, document, winners)?;
+    enqueue_document(tx, document, "projection")
+}
+
+pub(crate) fn publication_winners(
+    view: &crate::infra::db::Query<'_>,
+    document: &str,
+) -> Result<Option<std::collections::BTreeSet<String>>, SqlError> {
+    store::publication_winners(view, document)
 }

@@ -528,6 +528,13 @@ fn grf_008_interleaved_publication_deletion_and_history_match_full_detection() {
             .unwrap();
     let run = || command(&engine, "pipeline.run", json!({"segment":["risk"]}));
     let deleted = stage_risk_document(&engine, &session, 10);
+    assert!(
+        session
+            .db
+            .read(|view| super::publication_winners(view, &deleted))
+            .unwrap()
+            .is_some_and(|winners| !winners.is_empty())
+    );
     run();
     let history = stage_risk_document(&engine, &session, 13);
     run();

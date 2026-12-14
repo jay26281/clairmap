@@ -398,7 +398,7 @@ ADR-0050 D167 增加项目库独立模块 `qa` v1，迁移位于 `modules/qa/mig
 
 ### 6.3.12 `rsk` 模块的表（project.db，ADR-0053 D184）
 
-风险发现（GRF-002、GRF-007、GRF-008）的业务模块 `rsk`（代码在 `modules/rsk/`）。迁移与索引定义见 `migrations/0001_rsk.sql` 和 `migrations/0002_input_scope.sql`，升级测试登记了两个冻结点。表的用途见 findings.md 第 8.3 节。
+风险发现（GRF-002、GRF-007、GRF-008）的业务模块 `rsk`（代码在 `modules/rsk/`）。迁移与索引定义见该模块的 `migrations/`，升级测试登记了各版冻结点。表的用途见 findings.md 第 8.3 节。
 
 | 表 | 类别 | 内容 |
 |---|---|---|

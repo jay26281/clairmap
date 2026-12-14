@@ -200,23 +200,38 @@ pub(super) fn risk_supports(
     )
 }
 
-pub(super) fn risk_members(
-    view: &Query<'_>,
-    canonical: &str,
-) -> Result<Vec<EntityMember>, SqlError> {
+pub(crate) struct RiskMember {
+    pub(crate) canonical: String,
+    pub(crate) state: Status,
+    pub(crate) member: EntityMember,
+}
+
+pub(super) fn risk_members(view: &Query<'_>, ids: &str) -> Result<Vec<RiskMember>, SqlError> {
     view.query_all(
-        &format!("SELECT {BASIS} FROM ers_entity e WHERE e.canonical_id=?1 ORDER BY e.id"),
-        &[canonical.into()],
-        member,
+        "SELECT e.id,e.entity_type,e.identity_kind,e.canon_v,e.label,e.normalized,e.deleted,c.id,c.state
+         FROM json_each(?1) j CROSS JOIN ers_entity c ON c.id=j.value AND c.canonical_id=c.id
+         CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=c.id",
+        &[ids.into()],
+        |r| Ok(RiskMember { canonical: r.get_text(7)?, state: code(r, 8)?, member: member(r)? }),
     )
 }
 
-pub(super) fn risk_legacy(view: &Query<'_>, canonical: &str) -> Result<Vec<String>, SqlError> {
+pub(super) fn risk_legacy(view: &Query<'_>, ids: &str) -> Result<Vec<(String, String)>, SqlError> {
     view.query_all(
-        "SELECT DISTINCT a.legacy_id FROM ers_entity e JOIN ers_alias a ON a.basis_entity_id=e.id
-         WHERE e.canonical_id=?1 AND a.deleted=0 AND a.legacy_id IS NOT NULL ORDER BY a.legacy_id",
-        &[canonical.into()],
-        |r| r.get_text(0),
+        "SELECT DISTINCT e.canonical_id,a.legacy_id
+         FROM json_each(?1) j CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=j.value
+         CROSS JOIN ers_alias a ON a.basis_entity_id=e.id
+         WHERE a.deleted=0 AND a.legacy_id IS NOT NULL ORDER BY e.canonical_id,a.legacy_id",
+        &[ids.into()],
+        |r| Ok((r.get_text(0)?,r.get_text(1)?)),
+    )
+}
+
+pub(super) fn risk_rejected(view: &Query<'_>, ids: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT e.canonical_id FROM json_each(?1) j CROSS JOIN ers_entity e ON e.id=j.value
+         WHERE e.state='rejected'",
+        &[ids.into()], |r| r.get_text(0),
     )
 }
 
