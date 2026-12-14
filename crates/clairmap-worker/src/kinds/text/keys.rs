@@ -984,7 +984,23 @@ fn emit_der_private_key<Sink: IrSink>(
         _ => None,
     };
     match desc {
-        Some(desc) => emit_key_desc(&desc, locator.clone(), parent, emitter, sink, acc),
+        Some(desc) => {
+            emit_key_desc(&desc, locator.clone(), parent, emitter, sink, acc)?;
+            if hint == "ec"
+                && let Some(fingerprint) = der::sec1_public_fingerprint(der)
+            {
+                emit_metadata(
+                    emitter,
+                    sink,
+                    "private_key.public_key_fingerprint",
+                    fingerprint,
+                    locator,
+                    parent,
+                    acc,
+                )?;
+            }
+            Ok(())
+        }
         None => {
             emit_metadata(
                 emitter,
@@ -1380,6 +1396,25 @@ pub(crate) mod tests {
 
     fn texts(blocks: &[WireBlock]) -> Vec<&str> {
         blocks.iter().map(|block| block.text.as_str()).collect()
+    }
+
+    #[test]
+    fn prs_007_sec1_fingerprint_hashes_the_embedded_public_key_as_spki() {
+        // 测试样本·虚拟数据：标量固定为 1，公钥是公开的 P-256 生成元。
+        let input = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/sec1-fixture.pem"
+        ));
+        let (blocks, _) = run(input, None);
+        assert_eq!(
+            metadata(&blocks, "private_key.public_key_fingerprint"),
+            Some("5cd252fb0ce8932436faf8ccd1040981b89ee4ad6b9fe9e2a2b7e71aacb27cd3")
+        );
+        // 定长 SEC1 结构只带版本和私钥字段，不能据私钥字节的哈希猜指纹。
+        assert_eq!(
+            der::sec1_public_fingerprint(&[0x30, 6, 2, 1, 1, 4, 1, 1]),
+            None
+        );
     }
 
     /// 测试用的自签证书（DER）：由测试现生成的固定样本，主题 CN=test.example。

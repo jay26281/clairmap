@@ -25,7 +25,7 @@ pub(crate) const DRAWIO_ID: &str = "clairmap.drawio";
 pub(crate) const DRAWIO_VERSION: &str = "1";
 /// `clairmap.keys`：PEM、DER、PKCS#8、PKCS#12、JKS / JCEKS、OpenSSH 私钥、PuTTY ppk、known_hosts、authorized_keys（D66 第 4 点）。
 pub(crate) const KEYS_ID: &str = "clairmap.keys";
-pub(crate) const KEYS_VERSION: &str = "1";
+pub(crate) const KEYS_VERSION: &str = "2";
 /// `clairmap.connection`：rdp、ovpn、WireGuard 配置、ssh_config、tnsnames.ora（D66 第 5 点）。
 pub(crate) const CONNECTION_ID: &str = "clairmap.connection";
 pub(crate) const CONNECTION_VERSION: &str = "1";

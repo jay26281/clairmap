@@ -117,6 +117,54 @@ fn named_children(
         .collect()
 }
 
+#[test]
+fn ext_012_grf_001_expanded_sec1_key_publishes_fingerprinted_entity() {
+    let exe = need_prod_worker!();
+    let bench = Bench::new(&exe, true, 2, 120);
+    let session = &bench.project.session;
+    // 测试样本·虚拟数据：私钥标量为 1，公钥是公开的 P-256 生成元。
+    let pem = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../clairmap-worker/tests/fixtures/sec1-fixture.pem"
+    ));
+    let archive = samples::tar_ustar(&[("fixture.key", pem)]);
+    let docs = import_files(session, &[("fixture.tar", archive)]);
+    assert_eq!(run_production(&bench).counts.done, 2);
+    let children = named_children(session, &docs[0]);
+    let [(name, child)] = children.as_slice() else {
+        panic!("归档应只展开一份资料");
+    };
+    assert_eq!(name, "fixture.key");
+
+    let engine = bench.project.env.engine();
+    let command = |name, params| {
+        let reply = engine.run_command(name, params).expect("命令已登记");
+        assert!(reply.error.is_none(), "命令失败：{name}");
+        reply.data
+    };
+    command(
+        "pipeline.run",
+        serde_json::json!({"segment": ["extract", "graph"]}),
+    );
+    let expected = "SHA256:XNJS+wzokyQ2+vjM0QQJgbie5K1rn+niorfnGqyyfNM";
+    let mentions = command(
+        "mention.list",
+        serde_json::json!({"doc": child, "entity_type": "private_key"}),
+    );
+    let [mention] = mentions["items"].as_array().unwrap().as_slice() else {
+        panic!("展开件应有一条私钥提及");
+    };
+    assert!(mention["normalized"] == expected, "私钥提及指纹错误");
+    let entities = command(
+        "entity.list",
+        serde_json::json!({"doc": child, "type": "private_key"}),
+    );
+    let [entity] = entities["items"].as_array().unwrap().as_slice() else {
+        panic!("展开件应有一个可见私钥实体");
+    };
+    assert!(entity["normalized"] == expected, "私钥实体指纹错误");
+}
+
 /// 解析中途、尚未提交时的落盘状态（SEC-006）：worker 已交回含标记的 IR、核心已校验并写进加密暂存，消费线程停在提交之前，
 /// 这时扫描这次运行用到的全部目录（数据目录、密钥目录、程序与运行时目录）。进程在这一刻被杀留下的就是这些文件——被杀的进程
 /// 不会再写任何东西；核心里不能起子进程（`cargo xtask arch` 的 R13），真实的强杀在 `clairmap-cli` 的

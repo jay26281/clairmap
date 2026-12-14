@@ -129,9 +129,17 @@ export function displaySpan(raw: string, start: number, end: number, shown: stri
   return [at, cursor];
 }
 
-/** 提及在检视器里显示的值：有规范值用规范值，否则用原文。 */
+/**
+ * 提及在检视器里显示的值：有规范值用规范值，否则用原文。
+ * 作用域没定下来的账号，规范值是 `?doc:<文档 ID>#用户名`：作用域就是这份资料本身，只写用户名（银行试用复测）。
+ */
 export function displayValue(row: { raw: string; normalized?: string | null }): string {
-  return row.normalized != null && row.normalized !== "" ? row.normalized : row.raw;
+  const normalized = row.normalized ?? "";
+  if (normalized.startsWith("?doc:")) {
+    const hash = normalized.indexOf("#");
+    return hash >= 0 && hash < normalized.length - 1 ? normalized.slice(hash + 1) : row.raw;
+  }
+  return normalized !== "" ? normalized : row.raw;
 }
 
 export interface Group<T> {
