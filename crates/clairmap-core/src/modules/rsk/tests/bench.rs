@@ -60,11 +60,9 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
     let ids = stage(&project, 0, files, rows);
     let publish = || {
         graph::with_test_run_budget(Duration::from_secs(60), || {
-            command(
-                &engine,
-                "pipeline.run",
-                json!({"segment":["extract","graph"]}),
-            )
+            // 准备阶段一次装配抽取规则；风险计时从图谱发布完才开始。
+            command(&engine, "extract.run", json!({}));
+            command(&engine, "pipeline.run", json!({"segment":["graph"]}));
         })
     };
     println!("正在从合成 IR 发布图谱");
