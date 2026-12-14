@@ -4,9 +4,8 @@
   import { label, t } from "../i18n";
   import {
     FACET_ORDER,
-    batchTime,
+    batchLabelTime,
     facetText,
-    type ClassList,
     isPicked,
     navParams,
     toggleEntityType,
@@ -22,7 +21,8 @@
   import Icon from "./Icon.svelte";
   import SafeText from "./SafeText.svelte";
   import type { Failure } from "../graph-source";
-  import { classList } from "../navigation-state.svelte";
+  import { summaryPending } from "../pipeline";
+  import { currentStatus } from "../pipeline-state.svelte";
   import { timeText } from "../format";
 
   let {
@@ -48,12 +48,11 @@
   /** 目录的面包屑：本次会话里走过的目录与名字（路由里只有目录 ID）。 */
   let trail = $state<{ id: string; text: string }[]>([]);
   let openEntity = $state<string | null>(null);
-  let classes = $state<ClassList | null>(null);
-  void classList().then((list) => (classes = list));
 
   let seq = 0;
   $effect(() => {
-    const key = JSON.stringify([filters, base]);
+    // 老项目的导航摘要补齐（summary_pending 变化）后重取一次分面，不用等用户再点。
+    const key = JSON.stringify([filters, base, summaryPending(currentStatus())]);
     void key;
     const mine = ++seq;
     const timer = setTimeout(() => {
@@ -122,20 +121,10 @@
         return { text: categoryName(value.value), trusted: true };
       case "status":
         return { text: label("parse.state", value.value), trusted: true };
-      // 核心只给部分取值带显示名：没带的按分类表、固定文案或批次 ID 里的时间补上。
-      case "category":
-        if (value.value === "uncategorized") {
-          return { text: t("nav.category.none"), trusted: true };
-        }
-        return { text: value.label ?? classes?.categories.find((entry) => entry.id === value.value)?.name ?? value.value, trusted: false };
-      case "sensitivity":
-        if (value.value === "unjudged") {
-          return { text: t("nav.sensitivity.none"), trusted: true };
-        }
-        return { text: value.label ?? classes?.sensitivities.find((entry) => entry.id === value.value)?.name ?? value.value, trusted: false };
+      // 类别、敏感级别的显示名（含“未分类”“未判断”）由核心给，照用；批次的导入时间换成本地时间。
       case "batch": {
-        const at = value.label ? null : batchTime(value.value);
-        return at === null ? { text: facetText(value), trusted: false } : { text: t("nav.batch.at", { time: timeText(new Date(at).toISOString()) }), trusted: true };
+        const at = batchLabelTime(value.label);
+        return at === null ? { text: facetText(value), trusted: false } : { text: t("nav.batch.at", { time: timeText(at) }), trusted: true };
       }
       default:
         return { text: facetText(value), trusted: false };
