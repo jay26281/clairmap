@@ -43,7 +43,11 @@ const ASK_ARGS: &[ArgSpec] = &[
     ArgSpec::flag("stdin", "从标准输入读取 UTF-8 问题"),
     ArgSpec::option("retry", "轮ID", "使用原轮的问题与上下文边界"),
     ArgSpec::option("config", "名称", "模型配置名"),
-    ArgSpec::option("about", "类型:ID", "本项目内的对象"),
+    ArgSpec::option(
+        "about",
+        "对象或选区",
+        "本项目内的类型:ID，或原文选区的 JSON 锚点",
+    ),
 ];
 
 pub(super) fn specs() -> Vec<CommandSpec> {

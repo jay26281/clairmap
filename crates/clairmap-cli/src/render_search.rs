@@ -1,8 +1,9 @@
 //! 检索的终端呈现：资料字符串一律安全转义。
 
+use super::doc::hidden_label;
 use clairmap_contracts::search::{
-    IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchLocation, SearchProjectReason,
-    SearchProjectText, SearchText,
+    IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchContext, SearchLocation,
+    SearchProjectReason, SearchProjectText, SearchText,
 };
 use clairmap_core::text::Zeroizing;
 use clairmap_core::{commands::CommandError, text::safe_display};
@@ -71,12 +72,13 @@ fn render_project_text(data: &Value) -> Option<String> {
             | SourceLocation::Provenance { document_id, .. }
             | SourceLocation::Note { document_id, .. } => document_id,
         };
-        let _ = writeln!(
-            out,
-            "{}  {}",
-            safe_display(&document),
-            safe_display(&hit.excerpt.text)
-        );
+        let _ = write!(out, "{}", safe_display(&document));
+        if let Some(hidden) = hit.hidden {
+            let _ = write!(out, "（{}）", hidden_label(hidden));
+        }
+        let _ = writeln!(out, "  {}", safe_display(&hit.excerpt.text));
+        context_side(&mut out, hit.context.as_ref(), true);
+        context_side(&mut out, hit.context.as_ref(), false);
     }
     if result.coverage.budget {
         out.push_str("预算不足，结果不全。\n");
@@ -193,10 +195,14 @@ fn render_text(data: &Value) -> Option<String> {
         if hit.masked {
             out.push_str("（遮挡）");
         }
+        if let Some(hidden) = hit.hidden {
+            let _ = write!(out, "（{}）", hidden_label(hidden));
+        }
         if let Some(found) = hit.matched {
             let _ = write!(out, " 字节 {}..{}", found.start, found.end);
         }
         out.push('\n');
+        context_side(&mut out, hit.context.as_ref(), true);
         if let Some(excerpt) = hit.excerpt {
             let _ = writeln!(
                 out,
@@ -206,6 +212,7 @@ fn render_text(data: &Value) -> Option<String> {
                 if excerpt.cut_after { "…" } else { "" }
             );
         }
+        context_side(&mut out, hit.context.as_ref(), false);
     }
     if result.truncated {
         out.push_str("已达检索预算，结果不全。\n");
@@ -214,6 +221,18 @@ fn render_text(data: &Value) -> Option<String> {
         out.push_str("还有其它可见命中。\n");
     }
     Some(out)
+}
+
+fn context_side(out: &mut String, context: Option<&SearchContext>, before: bool) {
+    let Some(context) = context else { return };
+    let (label, text) = if before {
+        ("上文", &context.before)
+    } else {
+        ("下文", &context.after)
+    };
+    if !text.is_empty() {
+        let _ = writeln!(out, "  {label} {}", safe_display(text));
+    }
 }
 
 fn render_query(data: &Value) -> Option<String> {

@@ -23,13 +23,13 @@ pub(super) use publish::{
 pub(crate) use read::entities_at_mention;
 pub(crate) use read::entity_stats_page;
 pub(crate) use read::{
-    EntityFilter, EntityPredicate, EvidenceFilter, LiveEntityFilter, Page, PageBudget, Position,
-    ReadError, ReadResult, Snapshot, canonical_id, entity_detail, entity_page_with,
-    live_entity_page,
+    EntityFilter, EntityPredicate, EntityRanking, EvidenceFilter, LiveEntityFilter, Page,
+    PageBudget, Position, ReadError, ReadResult, Snapshot, canonical_id, entity_detail,
+    entity_page_with, fold_entity_query, live_entity_page, ranked_entity_page,
 };
 pub(super) use read::{
-    MAX_SCAN, MAX_SUPPORTS, Support, collect_page, endpoint, full_id, inspect_supports, sources,
-    valid_role,
+    MAX_SCAN, MAX_SUPPORTS, Support, collect_page, endpoint, full_id, inspect_supports,
+    live_relation_endpoint, prime_live_relation_endpoints, sources, valid_role,
 };
 #[allow(unused_imports, reason = "D154 读接口，10b 接续")]
 pub(crate) use read::{TimeRange, evidence_page};
@@ -37,7 +37,7 @@ pub(crate) use read::{TimeRange, evidence_page};
 pub(crate) use read::{entities_for_documents, entity_page};
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 #[cfg(test)]
-pub(crate) use test_support::{FIXTURE_LEGACY, seed_read_fixture, seed_read_peer};
+pub(crate) use test_support::{FIXTURE_LEGACY, seed_named_peer, seed_read_fixture, seed_read_peer};
 
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "ers",

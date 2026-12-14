@@ -503,10 +503,19 @@ enum Role {
     Pre,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChatFlow {
+    Ordinary,
+    Message,
+    Inline,
+    Separator,
+}
+
 /// 一个打开的元素。
 struct Open {
     name: String,
     role: Role,
+    chat: ChatFlow,
     /// 子树是否隐藏（最近的祖先隐藏原因）。
     hidden: Option<HiddenReason>,
     /// `td` / `th` 的跨列、跨行。
@@ -690,12 +699,43 @@ impl Extractor {
         let name: &str = &tag.name;
         let own_hidden = element_hidden(tag, name);
         self.scan_refs(name, tag);
-        if is_block_boundary(name) {
-            self.flush_text(line);
-        }
         if name == "br" {
             self.push_text("\n", line);
             return TokenSinkResult::Continue;
+        }
+        let inside_message = self
+            .stack
+            .last()
+            .is_some_and(|open| open.chat != ChatFlow::Ordinary);
+        let classes = attribute(tag, "class").unwrap_or("");
+        let has_class = |names: &[&str]| {
+            classes
+                .split_ascii_whitespace()
+                .any(|class| names.contains(&class))
+        };
+        let boundary = is_block_boundary(name);
+        let wrapper = matches!(name, "div" | "p" | "section" | "article");
+        let chat = if self.table_depth == 0
+            && !self.in_pre()
+            && (wrapper || name == "li")
+            && has_class(&["msg", "message"])
+        {
+            ChatFlow::Message
+        } else if inside_message && !own_hidden && (!boundary || wrapper) {
+            if wrapper || name == "time" || has_class(&["who", "from_name", "time", "date"]) {
+                ChatFlow::Separator
+            } else {
+                ChatFlow::Inline
+            }
+        } else {
+            ChatFlow::Ordinary
+        };
+        match chat {
+            ChatFlow::Inline => {}
+            ChatFlow::Separator => self.chat_space(line),
+            ChatFlow::Message => self.flush_text(line),
+            ChatFlow::Ordinary if boundary || inside_message => self.flush_text(line),
+            ChatFlow::Ordinary => {}
         }
         if is_void(name) {
             if name == "input"
@@ -761,7 +801,7 @@ impl Extractor {
         if name == "ul" || name == "ol" {
             self.list_depth = self.list_depth.saturating_add(1);
         }
-        self.push_open(name, role, own_hidden);
+        self.push_open(name, role, chat, own_hidden);
         if name == "script" {
             self.start_capture(CaptureKind::Script, tag, own_hidden, line);
             return TokenSinkResult::RawData(RawKind::ScriptData);
@@ -794,7 +834,19 @@ impl Extractor {
             self.pop_to(name);
             return;
         }
-        self.flush_text(line);
+        let closing = self.stack.iter().rposition(|open| open.name == name);
+        match closing.map(|pos| &self.stack[pos..]) {
+            Some(open)
+                if open
+                    .iter()
+                    .all(|item| matches!(item.chat, ChatFlow::Inline | ChatFlow::Separator)) =>
+            {
+                if open.iter().any(|item| item.chat == ChatFlow::Separator) {
+                    self.chat_space(line);
+                }
+            }
+            _ => self.flush_text(line),
+        }
         if (name == "td" || name == "th" || name == "tr" || name == "table")
             && self.table_depth == 1
         {
@@ -806,7 +858,13 @@ impl Extractor {
         }
     }
 
-    fn push_open(&mut self, name: &str, role: Role, own_hidden: bool) {
+    fn chat_space(&mut self, line: u64) {
+        if self.buffer.text.ends_with(|c: char| !c.is_whitespace()) {
+            self.push_text(" ", line);
+        }
+    }
+
+    fn push_open(&mut self, name: &str, role: Role, chat: ChatFlow, own_hidden: bool) {
         let hidden = self
             .current_hidden()
             .or(own_hidden.then_some(HiddenReason::Other));
@@ -820,6 +878,7 @@ impl Extractor {
         self.stack.push(Open {
             name: name.to_string(),
             role,
+            chat,
             hidden,
             col_span: 1,
             row_span: 1,
