@@ -1144,7 +1144,7 @@ clairmap dict remove example.customer-words --from-project
 | 抽取线程异常结束；审计写入失败；项目库读写错误；读取规则包文件失败 | `INTERNAL`（1） |
 | `dict import` 的词典加载失败；`rule check` 发现加载或编译错误（`data` 完整）；`rule import` 的包加载失败；`rule show` / `rule test` / 启停一个加载失败的包；启用样例没有全部通过的导入包 | `CHECK_FAILED`（11） |
 
-## 15. 实体、关系与图谱命令（GRF-001、GRF-005、EXT-012、ERS-002、ERS-004–ERS-006、ERS-010、SEC-012）
+## 15. 实体、关系与图谱命令（GRF-001、GRF-005、GRF-009、EXT-012、ERS-002、ERS-004–ERS-006、ERS-010、SEC-012）
 
 实现在 `crates/clairmap-core/src/commands/{entity,relation,graph}.rs` 与 `modules/{resolve,graph}/`，文字渲染在 `crates/clairmap-cli/src/render_{entity,relation,graph}.rs`。字段级定义以生成的 `schemas/cli.entity-*`、`cli.relation-*`、`cli.graph-*` 为准。实体身份与关系聚合沿用 ADR-0045，显示规则见第 15.5 节。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。显示数据由核心投影；输出含资料文本的类型不实现 `Debug`，文本经安全转义，GUI 用 SafeText。
 
@@ -1155,7 +1155,7 @@ clairmap dict remove example.customer-words --from-project
 | `entity list` | 读 | `--type <实体类型>`（可重复）、`--category <大类>`、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--band high\|medium\|low`、`--include-retired`、`--limit`、`--cursor` | `cli.entity-list` | — |
 | `entity stats` | 读 | `--limit`、`--cursor` | `cli.entity-stats` | — |
 | `entity show <实体 ID>` | 读 | `id` 必填；`--limit`、`--cursor` | `cli.entity-show` | — |
-| `relation list` | 读 | `--type <关系类型>`（可重复）、`--category <端点大类>`（任一端）、`--entity <实体 ID>`（任一端）、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--include-retired`、`--limit`、`--cursor` | `cli.relation-list` | — |
+| `relation list` | 读 | `--type <关系类型>`（可重复）、`--category <端点大类>`（任一端）、`--entity <实体 ID>`（任一端）、`--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--basis local\|cross_document`（ADR-0054 D194；缺省两者都列）、`--include-retired`、`--limit`、`--cursor` | `cli.relation-list` | — |
 | `relation show <关系 ID>` | 读 | `id` 必填；`--limit`、`--cursor` | `cli.relation-show` | — |
 | `graph neighbors <实体 ID…>` | 读 | `entity` 为 1 至 50 个起点；`--depth 1\|2`、`--type <关系类型>`（可重复）、`--state candidate\|confirmed\|rejected`、`--max-nodes <节点数>` | `cli.graph-neighbors` | — |
 | `graph summary` | 读 | `--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--limit`、`--cursor` | `cli.graph-summary` | — |
@@ -1171,7 +1171,7 @@ clairmap dict remove example.customer-words --from-project
 
 参数契约登记在 `cli.entity-*-params`、`cli.relation-*-params` 和 `cli.graph-*-params`。可重复的 `--type` 每次取一个值，同一筛选中给出多个类型时取并集；JSON 键 `type` 接受一个类型字符串或字符串数组，空数组等同缺省。类型次序和重复值对筛选及游标等效。其它筛选项与类型筛选取交集。`--category` 取本体第 2.2 节的大类代码；关系的任一端点符合即可。类型、大类和状态的取值来自对应契约枚举。
 
-实体和关系的 `list/show` 与两条图谱命令均开放给可信 CLI / GUI 入口。`selection` 不改提及或决定。`alias-add`/`alias-remove` 为单层动词（注册表不支持三段规范名），需求附录 A 的 `alias add` 是示意。上述写操作保留历史，不标为破坏性命令，不接受 `--yes`。拆分是在旧类留下旧 ID、把指定支持分到新 ID，**不是撤销整条合并决定**；不能用它假装恢复被并方旧 ID 和以后新证据的归属，整条撤销未纳入本期。确认/驳回仅实体；关系人工变更、自动消解、审核队列与清单文件导出不在本章。项目实际需投影时由已有抽取/恢复写路径记 `graph_project`，读命令不启动回填。
+实体和关系的 `list/show` 与两条图谱命令均开放给可信 CLI / GUI 入口。`selection` 不改提及或决定。`alias-add`/`alias-remove` 为单层动词（注册表不支持三段规范名），需求附录 A 的 `alias add` 是示意。上述写操作保留历史，不标为破坏性命令，不接受 `--yes`。拆分是在旧类留下旧 ID、把指定支持分到新 ID，**不是撤销整条合并决定**；不能用它假装恢复被并方旧 ID 和以后新证据的归属，整条撤销未纳入本期。确认/驳回仅实体；关系人工变更、自动消解、审核队列与清单文件导出不在本章。例外：跨文件推断的关系需要人工确认与驳回（ADR-0054 D196），`relation confirm <关系 ID>`、`relation reject <关系 ID>` 随实施第 S4 步补入本表，审计动作与 log-events.md 的登记随该步定；在那之前跨文件推断的关系只读。项目实际需投影时由已有抽取/恢复写路径记 `graph_project`，读命令不启动回填。
 
 ```text
 clairmap entity list --type service
@@ -1189,8 +1189,8 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 ### 15.3 关系与共用分页
 
-- **列表** `cli.relation-list`：`items: RelationSummary[]`、可选 `next_cursor`、`projection`。每行 `id`、`type`、`from`/`to`（规范 ID、端点类型、原值标签）、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认活跃候选/确认；历史筛选同实体。`--entity` 解析旧 ID/合并跳转后匹配任一端，`--doc` 匹配边的证据而不是端点所有文档。默认按（规范主体、关系类型、规范客体、规范身份属性）聚合；对称边先排序规范端点。以筛选后最小的有效基础 `rel_` ID 作为列表入口，`base_edge_count` 给有效基础边数，置信度取支持值最大，来源取并集；基础边 ID 不变。退役边保留独立历史行。
-- **详情** `cli.relation-show`：`relation`、允许展示的 `attributes`、`evidence`、可选 `next_cursor`、`projection`；可用任一当前基础边 ID 查询其聚合；`relation.id` 沿用请求 ID，供详情游标续读。详情展示同组有效基础边，每条证据带 `base_relation_id`，分页先按基础 ID 再按证据键。聚合只给共同身份属性，单边可给普通属性。退役或驳回的基础边单独查看；已删除资料不返回。超出单组预算返回 `CONFLICT`，不交付半组冒充完整统计。推断边不充当开放端口事实（ADR-0045 D152）。
+- **列表** `cli.relation-list`：`items: RelationSummary[]`、可选 `next_cursor`、`projection`。每行 `id`、`type`、`from`/`to`（规范 ID、端点类型、原值标签）、`state`、`sources`、`confidence`、`evidence_count`、`retired`，以及可选的 `cross_document`（ADR-0054 D194：跨文件推断的边才有，给两端证据所在的文档 ID、层 `purpose_match`/`purpose_absent`/`purpose_unrecorded`、锚点种类 `service`/`app`/`name_direct`/`name_bound`、候选数、互斥组号与评分版本，不含名称、用途或值）。`--basis local` 只列没有跨文件推断支持的边，`cross_document` 只列有的；聚合组里两种基础边都有时按组内任一基础边匹配。默认活跃候选/确认；历史筛选同实体。`--entity` 解析旧 ID/合并跳转后匹配任一端，`--doc` 匹配边的证据而不是端点所有文档。默认按（规范主体、关系类型、规范客体、规范身份属性）聚合；对称边先排序规范端点。以筛选后最小的有效基础 `rel_` ID 作为列表入口，`base_edge_count` 给有效基础边数，置信度取支持值最大，来源取并集；基础边 ID 不变。退役边保留独立历史行。
+- **详情** `cli.relation-show`：`relation`、允许展示的 `attributes`、`evidence`、可选 `next_cursor`、`projection`；可用任一当前基础边 ID 查询其聚合；`relation.id` 沿用请求 ID，供详情游标续读。详情展示同组有效基础边，每条证据带 `base_relation_id`，分页先按基础 ID 再按证据键。聚合只给共同身份属性，单边可给普通属性。退役或驳回的基础边单独查看；已删除资料不返回。超出单组预算返回 `CONFLICT`，不交付半组冒充完整统计。推断边不充当开放端口事实（ADR-0045 D152）。跨文件推断的基础边在详情里带 `cross_document` 与主要信号（D173 的枚举与分量，评分版本 `xref-relation-v1`）；证据角色另有 `xref_binding`（提供名称绑定的账号提及），目标、账号类型与用途三处原文按证据提及的区间引用经同一投影读出，详情不另复制。
 - **证据定位**：`GraphEvidence` 含提及 ID、文档 ID、可用时的原块与 UTF-8 字节区间及有序附加区间、证据角色、来源、输入代次、载荷修订及 `retired` / `unavailable`。载荷修订和入库 HLC 用分量而非打包整数传输。可信观测毫秒与入库 HLC 是不同字段，范围半开、缺值不匹配；与文档及来源必须在同一支持上满足。首段不复制原文窗口；出处经已有 `doc provenance` 按文档查，名称别名可另带其出处 ID。显式删除资料后旧派生摘要也不返回。
 - **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（文档 ID、提及 ID、证据角色；实体再以基础身份破同分）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，图代次或影响图谱输入的审计版本变更为 `CONFLICT`，从首页开始。索引维护与问答可与快照读取并行，相关审计事件不使游标失效。查询有独立字节、行数和工作预算。页可能少于请求条数，甚至为空而仍有游标。列表达到工作时限且已推进稳定键时，交付已完整校验的条目和续读游标，覆盖以 `pending` / `budget_exceeded` 表示（若尚未回填则保留 `backfill_required`）；不跳过未校验条目。仍未推进稳定键或详情达到时限时，返回可重试 `CONFLICT`。详情一页一个段，不跨段混排。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required`、`pending` 或 `failed`，以及可选原因、待处理数和失败数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配。实体或关系详情暂无法确认该 ID 时，JSON 信封返回 `ok=true` 和顶层 `projection`，省略 `data`。终端显示投影状态。投影完成后确认不存在才返回 `NOT_FOUND`。各页不承诺跨命令快照。
 
