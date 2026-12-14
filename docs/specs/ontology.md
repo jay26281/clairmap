@@ -224,7 +224,7 @@
 | `vulnerability` | `cvss`、`severity`、`status`、`cwe`、`exploitable` |
 | `filing_number` | `filing_kind`、`base`（不含后缀的主体号） |
 
-`credential_kind` 封闭词表（单值）：`password`、`default_password`、`device_local`（网络设备配置里的本地账号口令）、`passphrase`、`pin`、`otp`、`token`、`jwt`、`session_cookie`、`api_secret`、`app_secret`、`callback_token`、`encoding_aes_key`、`signing_key`、`encryption_key`、`snmp_community`、`psk`（Wi-Fi、IPsec）、`shared_secret`（TACACS+、RADIUS、BGP、OSPF、NTP）、`stream_key`、`otp_seed`、`recovery_code`、`license_key`、`keystore_password`、`deploy_key`、`invite_token`、`webhook_secret`、`mnemonic`、`security_answer`、`file_password`、`cvv`。GRF-002 的「默认 / 弱口令」只对 `password` 与 `otp` 适用，口令复用只统计 `password`、`passphrase`、`default_password`，其余随机型密钥适用「明文凭据暴露」。ADR-0053 D182 把两者各自的口令细分也算进来：弱口令另加 `default_password`、`device_local`，复用另加 `device_local`（RK2，协调方建议，待用户确认）；九类发现的完整口径见 findings.md 第 5 节。
+`credential_kind` 封闭词表（单值）：`password`、`default_password`、`device_local`（网络设备配置里的本地账号口令）、`passphrase`、`pin`、`otp`、`token`、`jwt`、`session_cookie`、`api_secret`、`app_secret`、`callback_token`、`encoding_aes_key`、`signing_key`、`encryption_key`、`snmp_community`、`psk`（Wi-Fi、IPsec）、`shared_secret`（TACACS+、RADIUS、BGP、OSPF、NTP）、`stream_key`、`otp_seed`、`recovery_code`、`license_key`、`keystore_password`、`deploy_key`、`invite_token`、`webhook_secret`、`mnemonic`、`security_answer`、`file_password`、`cvv`。GRF-002 的「默认 / 弱口令」只对 `password` 与 `otp` 适用，口令复用只统计 `password`、`passphrase`、`default_password`，其余随机型密钥适用「明文凭据暴露」。ADR-0053 D182 把两者各自的口令细分也算进来：弱口令另加 `default_password`、`device_local`，复用另加 `device_local`（RK2，用户 2026-12-14 确认）；九类发现的完整口径见 findings.md 第 5 节。
 
 ### 2.5 测试数据的取值规则
 
