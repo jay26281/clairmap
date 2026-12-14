@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decideParams, evidenceLocateParams, listParams, REASONS_FOR, reasonRequired, shortValue, subjectText, type FindingEvidence } from "./findings";
+import { decideParams, evidenceLocateParams, exportParams, listParams, REASONS_FOR, reasonRequired, shortValue, subjectText, type FindingEvidence } from "./findings";
 
 describe("finding list params", () => {
   const all = () => true;
@@ -85,5 +85,24 @@ describe("finding evidence and subject", () => {
     expect(subjectText({ kind: "project" })).toBeNull();
     expect(shortValue("x".repeat(60))).toBe(`${"x".repeat(48)}…`);
     expect(shortValue("😀".repeat(49))).toBe(`${"😀".repeat(48)}…`);
+  });
+});
+
+describe("finding export params", () => {
+  const all = () => true;
+  it("keeps the list filters, drops paging and sort, values included by default", () => {
+    expect(exportParams({ severity: "high", examples: "exclude", sort: "score" }, all, "D:/out/f.csv", { format: "csv", rows: "finding", withValues: true })).toEqual({
+      out: "D:/out/f.csv",
+      severity: ["high"],
+      examples: "exclude",
+    });
+  });
+  it("evidence rows, json and without values", () => {
+    expect(exportParams({}, all, "f.json", { format: "json", rows: "evidence", withValues: false })).toEqual({
+      out: "f.json",
+      format: "json",
+      rows: "evidence",
+      without_values: true,
+    });
   });
 });
