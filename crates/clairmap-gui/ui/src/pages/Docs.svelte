@@ -16,6 +16,9 @@
   import Icon from "../lib/components/Icon.svelte";
   import NotePanel from "../lib/components/NotePanel.svelte";
   import Pager from "../lib/components/Pager.svelte";
+  import RelatedFindings from "../lib/components/RelatedFindings.svelte";
+  import RiskMark from "../lib/components/RiskMark.svelte";
+  import { FindingMarks } from "../lib/finding-marks.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
@@ -60,6 +63,8 @@
   let navOpen = $state(navSource !== null);
   /** 多选（“设置分类…”可批量做）。 */
   let picking = $state(false);
+  /** 行尾的发现标识（finding marks，异步补上）。 */
+  const marks = new FindingMarks("doc");
   let picked = $state<string[]>([]);
   const navSupported = (field: string): boolean => hasArg("doc.list", field);
   /** 导航里选了、但核心的 doc.list 还不接受的筛选：列表没按它们过滤，提示一句。 */
@@ -234,6 +239,8 @@
     if (outcome.data) {
       list = outcome.data;
       offset = next;
+      // 发现标识不挡列表：先显示行，标识取到再补上
+      void marks.load(outcome.data.documents.map((doc) => doc.document_id));
     }
     error = outcome.ok ? null : (outcome.error ?? null);
     loading = false;
@@ -534,7 +541,7 @@
           <button type="button" class="item" class:on={doc.document_id === selected} onclick={() => open(doc)}>
             <span class="item-icon"><Icon name={doc.first_method === "note" ? "note" : "file"} /></span>
             <span class="item-main">
-              <span class="item-name ell"><SafeText value={DOCUMENT_TYPE.name(doc) || t("docs.note.untitled")} /></span>
+              <span class="item-head"><span class="item-name ell"><SafeText value={DOCUMENT_TYPE.name(doc) || t("docs.note.untitled")} /></span><RiskMark mark={marks.of(doc.document_id)} /></span>
               <span class="item-sub"><span class="ell">{rowSummary(doc)}</span><span class="spacer"></span><span class="nowrap"><SafeText value={timeText(doc.created_at)} /></span></span>
               {#if doc.parse_status && ABNORMAL.has(doc.parse_status)}
                 <span class="item-tags"><span class={`tag state-${doc.parse_status}`}>{label("parse.state", doc.parse_status)}</span></span>
@@ -607,6 +614,7 @@
         {:else if inspTab === "llm"}
           {#key selected}<DocAnalysis doc={selected} onLocate={locateCandidate} />{/key}
         {:else if inspTab === "entities"}
+          {#if selected}<RelatedFindings kind="doc" id={selected} {marks} />{/if}
           <DocEntities onExtract={() => reextract(selected)} extractBusy={app.job !== null || projectArchived()} />
           {#key selected}<ChildEntities doc={selected} />{/key}
         {:else}

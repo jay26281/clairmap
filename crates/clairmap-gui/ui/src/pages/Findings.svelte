@@ -1,0 +1,858 @@
+<script lang="ts">
+  // 风险发现（gui.md 第 6.9 节，ADR-0053 D186、D190）：左边按严重度与类型分（计数取自 finding.stats），中间是列表，右边是详情与处置。
+  // 发现算出来就可见，处置只覆盖与沉淀（不设“待确认”）；处置不弹确认框（保留历史、可恢复，command-api.md 第 19.3 节）。
+  // 主体值按原值显示（D156），资料里的文字一律经 SafeText；证据跳原文先经 doc locate 核对（旧锚点不可用时只说明，不猜位置）。
+  import { untrack } from "svelte";
+  import ErrorBox from "../lib/components/ErrorBox.svelte";
+  import Icon from "../lib/components/Icon.svelte";
+  import SafeText from "../lib/components/SafeText.svelte";
+  import type { DocDetail, DocLocate } from "../lib/commands";
+  import { confidenceText } from "../lib/confidence";
+  import {
+    decideParams,
+    decisionDisposition,
+    evidenceDocument,
+    exportParams,
+    evidenceLocateParams,
+    FINDING_BANDS,
+    FINDING_STATES,
+    FINDING_TYPES,
+    REASONS_FOR,
+    reasonRequired,
+    SEVERITIES,
+    scoreText,
+    shortValue,
+    subjectText,
+    type DecideAction,
+    type DispositionReason,
+    type ExportFormat,
+    type ExportRows,
+    type FindingExportResult,
+    type FindingDecideResult,
+    type FindingEvidence,
+    type FindingFilters,
+    type FindingItem,
+    type FindingList,
+    type FindingRunResult,
+    type FindingShow,
+    type FindingStats,
+    type ImpactItem,
+    listParams,
+  } from "../lib/findings";
+  import { timeText } from "../lib/format";
+  import { pickPaths } from "../lib/ipc";
+  import { windowParts } from "../lib/graph";
+  import { label, t } from "../lib/i18n";
+  import { DOCUMENT_TYPE } from "../lib/registry";
+  import { app, available, call, entityType, hasArg, navigate, openOverlay, projectArchived, pushNotice, replaceRoute, withProject } from "../lib/state.svelte";
+
+  type Failure = { code: string; message: string; hint?: string } | null;
+  type FindingsRoute = Extract<typeof app.route, { page: "findings" }>;
+
+  const PAGE = 50;
+  const ACTIONS: DecideAction[] = ["confirmed", "fixed", "false_positive", "accepted", "reopen"];
+  const SORTS = ["severity", "score", "recent"] as const;
+  const EXAMPLES = ["include", "exclude", "only"] as const;
+
+  const route = $derived<FindingsRoute>(app.route.page === "findings" ? app.route : { page: "findings", filters: {} });
+  const filters = $derived<FindingFilters>(route.filters ?? {});
+  const selected = $derived(route.selected ?? null);
+
+  let width = $state(1200);
+  const stacked = $derived(selected !== null && width < 1180);
+
+  const decideOn = $derived(available("finding.decide"));
+  const examplesOn = $derived(hasArg("finding.list", "examples"));
+
+  function setRoute(patch: Partial<FindingsRoute>, push = true): void {
+    const next: FindingsRoute = { ...route, ...patch };
+    if (next.selected === undefined) {
+      delete next.selected;
+    }
+    if (push) {
+      navigate(next);
+    } else {
+      replaceRoute(next);
+    }
+  }
+
+  function setFilter(patch: Partial<FindingFilters>): void {
+    const next: FindingFilters = { ...filters, ...patch };
+    for (const key of Object.keys(next) as (keyof FindingFilters)[]) {
+      if (next[key] === undefined || next[key] === false) {
+        delete next[key];
+      }
+    }
+    picked = [];
+    setRoute({ filters: next, selected: undefined }, false);
+  }
+
+  // —— 计数（finding stats） ——
+  let stats = $state<FindingStats | null>(null);
+  async function loadStats(): Promise<void> {
+    if (!available("finding.stats")) {
+      return;
+    }
+    const outcome = await call<FindingStats>("finding.stats", withProject({}));
+    stats = outcome.data ?? null;
+  }
+  function statCount(list: { code: string; count: number }[] | undefined, code: string): number {
+    return list?.find((entry) => entry.code === code)?.count ?? 0;
+  }
+  const statTotal = $derived(stats ? stats.by_severity.reduce((sum, entry) => sum + entry.count, 0) : null);
+
+  // —— 列表 ——
+  let list = $state<FindingList | null>(null);
+  let pageCursor = $state<string | undefined>(undefined);
+  let listError = $state<Failure>(null);
+  let listLoading = $state(false);
+  let listSeq = 0;
+
+  async function loadList(cursor?: string): Promise<void> {
+    listSeq += 1;
+    const mine = listSeq;
+    listLoading = true;
+    const outcome = await call<FindingList>("finding.list", withProject(listParams(filters, (arg) => hasArg("finding.list", arg), PAGE, cursor)));
+    if (mine !== listSeq) {
+      return;
+    }
+    list = outcome.data ?? null;
+    listError = outcome.ok ? null : (outcome.error ?? null);
+    pageCursor = cursor;
+    listLoading = false;
+  }
+
+  $effect(() => {
+    void JSON.stringify(filters);
+    untrack(() => void loadList());
+  });
+  void loadStats();
+
+  const coverage = $derived(list?.coverage ?? stats?.coverage ?? null);
+
+  // —— 风险分析（finding run）：首次分析与重算都是用户点了才开始（D155） ——
+  let running = $state(false);
+  async function run(mode: "all" | "stale"): Promise<void> {
+    running = true;
+    const outcome = await call<FindingRunResult>("finding.run", withProject(mode === "all" ? { all: true } : { stale: true }));
+    running = false;
+    const data = outcome.data;
+    if (data) {
+      const text = t("findings.run.done", {
+        documents: data.documents,
+        new: data.findings_new,
+        changed: data.findings_changed,
+        gone: data.findings_gone,
+        pending: data.pending,
+      });
+      pushNotice(data.caught_up ? text : `${text}${t("findings.run.more")}`, { sticky: false, key: "findings.run" });
+    }
+    await Promise.all([loadList(), loadStats()]);
+    if (selected) {
+      await loadDetail(selected);
+    }
+  }
+  const runAll = $derived(available("finding.run") && hasArg("finding.run", "all"));
+  const runStale = $derived(available("finding.run") && hasArg("finding.run", "stale"));
+
+  // —— 多选与批量处置 ——
+  let picked = $state<string[]>([]);
+  function togglePick(id: string): void {
+    picked = picked.includes(id) ? picked.filter((entry) => entry !== id) : [...picked, id];
+  }
+
+  // —— 详情 ——
+  let detail = $state<FindingShow | null>(null);
+  let detailError = $state<Failure>(null);
+  let detailSeq = 0;
+  let moreLoading = $state(false);
+
+  async function loadDetail(id: string): Promise<void> {
+    detailSeq += 1;
+    const mine = detailSeq;
+    const outcome = await call<FindingShow>("finding.show", withProject({ id }));
+    if (mine !== detailSeq) {
+      return;
+    }
+    detail = outcome.data ?? null;
+    detailError = outcome.ok ? null : (outcome.error ?? null);
+    if (detail) {
+      void loadEvidence(detail.evidence, detail.evidence_counts);
+    }
+  }
+
+  async function moreEvidence(): Promise<void> {
+    if (!detail?.next_cursor || !selected) {
+      return;
+    }
+    moreLoading = true;
+    const mine = detailSeq;
+    const outcome = await call<FindingShow>("finding.show", withProject({ id: selected, cursor: detail.next_cursor }));
+    moreLoading = false;
+    if (mine !== detailSeq || !outcome.data || !detail) {
+      return;
+    }
+    detail.evidence = [...detail.evidence, ...outcome.data.evidence];
+    detail.next_cursor = outcome.data.next_cursor;
+    void loadEvidence(outcome.data.evidence, []);
+  }
+
+  $effect(() => {
+    const id = selected;
+    untrack(() => {
+      form = { action: "confirmed", reason: "", note: "", until: "" };
+      if (id) {
+        void loadDetail(id);
+      } else {
+        detail = null;
+        detailError = null;
+      }
+    });
+  });
+
+  function select(id: string): void {
+    setRoute({ selected: id });
+  }
+
+  // —— 证据：文件名与原文片段 ——
+  let names = $state<Record<string, string>>({});
+  type Snippet = { state: "loading" } | { state: "exact"; located: DocLocate } | { state: "superseded" } | { state: "none" };
+  let snippets = $state<Record<string, Snippet>>({});
+
+  function evidenceKey(item: FindingEvidence, index: number): string {
+    const ref = item.reference;
+    switch (ref.kind) {
+      case "mention":
+        return `m:${ref.mention_id}:${item.role}`;
+      case "relation":
+        return `r:${ref.relation_id}:${item.role}`;
+      case "external_reference":
+        return `x:${ref.document_id}:${ref.target_key}:${index}`;
+      case "document":
+        return `d:${ref.document_id}:${item.role}`;
+    }
+  }
+
+  async function loadEvidence(evidence: FindingEvidence[], counts: { document_id: string }[]): Promise<void> {
+    const docs = [...new Set([...evidence.flatMap((item) => evidenceDocument(item) ?? []), ...counts.map((entry) => entry.document_id)])];
+    const wanted = docs.filter((doc) => names[doc] === undefined);
+    let next = 0;
+    const nameWorker = async (): Promise<void> => {
+      while (next < wanted.length) {
+        const doc = wanted[next];
+        next += 1;
+        if (doc === undefined) {
+          continue;
+        }
+        names[doc] = "";
+        const outcome = await call<DocDetail>("doc.show", withProject({ document: doc }));
+        const found = outcome.data?.document;
+        names[doc] = found ? DOCUMENT_TYPE.name(found) || t("docs.note.untitled") : doc;
+      }
+    };
+    const located = available("doc.locate") ? evidence.map((item, index) => ({ item, key: evidenceKey(item, index) })).filter((entry) => snippets[entry.key] === undefined) : [];
+    for (const entry of located) {
+      snippets[entry.key] = evidenceLocateParams(entry.item, app.currentId) ? { state: "loading" } : { state: "none" };
+    }
+    let nextLocate = 0;
+    const locateWorker = async (): Promise<void> => {
+      while (nextLocate < located.length) {
+        const entry = located[nextLocate];
+        nextLocate += 1;
+        const params = entry ? evidenceLocateParams(entry.item, app.currentId) : null;
+        if (!entry || !params) {
+          continue;
+        }
+        const outcome = await call<DocLocate>("doc.locate", params);
+        const data = outcome.data;
+        snippets[entry.key] =
+          data?.state === "exact" ? { state: "exact", located: data } : data?.state === "superseded" ? { state: "superseded" } : { state: "none" };
+      }
+    };
+    await Promise.all([...Array.from({ length: 4 }, nameWorker), ...Array.from({ length: 4 }, locateWorker)]);
+  }
+
+  let jumpStep = 0;
+  /**
+   * 跳到原文：提及证据用 doc locate 核对过的锚点（解析代、块、区间）在阅读器里高亮；片段还没取到时先取一次。
+   * 资料已换代或找不到时只打开资料，不猜位置。其余证据打开资料（有块时滚到那一块）。
+   */
+  async function openEvidence(item: FindingEvidence, key: string): Promise<void> {
+    const ref = item.reference;
+    jumpStep += 1;
+    if (ref.kind === "mention") {
+      let snippet = snippets[key];
+      const params = evidenceLocateParams(item, app.currentId);
+      if (snippet?.state !== "exact" && snippet?.state !== "superseded" && params && available("doc.locate")) {
+        const outcome = await call<DocLocate>("doc.locate", params);
+        const data = outcome.data;
+        snippet = data?.state === "exact" ? { state: "exact", located: data } : data?.state === "superseded" ? { state: "superseded" } : { state: "none" };
+        snippets[key] = snippet;
+      }
+      const location = snippet?.state === "exact" ? snippet.located.location : undefined;
+      if (location?.type === "block") {
+        navigate({
+          page: "docs",
+          filters: {},
+          doc: ref.document_id,
+          at: { query: "", evidence: { mention: ref.mention_id, generation: location.generation, pieces: [{ block_id: ref.block_id, span: ref.span }] }, step: jumpStep },
+        });
+        return;
+      }
+      navigate({ page: "docs", filters: {}, doc: ref.document_id });
+      return;
+    }
+    if (ref.kind === "external_reference") {
+      navigate({ page: "docs", filters: {}, doc: ref.document_id, ...(ref.block_id ? { at: { query: "", block: ref.block_id, step: jumpStep } } : {}) });
+      return;
+    }
+    if (ref.kind === "document") {
+      navigate({ page: "docs", filters: {}, doc: ref.document_id });
+    }
+  }
+
+  function openSubject(item: FindingItem): void {
+    const subject = item.subject;
+    if (subject.kind === "entity") {
+      navigate({ page: "entities", selected: subject.entity_id });
+    } else if (subject.kind === "document") {
+      navigate({ page: "docs", filters: {}, doc: subject.document_id });
+    }
+  }
+
+  function openImpact(entry: ImpactItem): void {
+    if (entry.reference.role === "document") {
+      navigate({ page: "docs", filters: {}, doc: entry.reference.id });
+    } else {
+      navigate({ page: "entities", selected: entry.reference.id });
+    }
+  }
+
+  const impactGroups = $derived.by(() => {
+    const groups = new Map<string, ImpactItem[]>();
+    for (const entry of detail?.impact ?? []) {
+      groups.set(entry.reference.role, [...(groups.get(entry.reference.role) ?? []), entry]);
+    }
+    return [...groups];
+  });
+
+  // —— 处置（finding decide）：不弹确认框，保留历史，可恢复 ——
+  let form = $state<{ action: DecideAction; reason: DispositionReason | ""; note: string; until: string }>({ action: "confirmed", reason: "", note: "", until: "" });
+  let deciding = $state(false);
+  let decideError = $state<Failure>(null);
+  function formParams(ids: string[]): Record<string, unknown> | null {
+    return decideParams(ids, form.action, form);
+  }
+
+  /** 换处置时原因清空（各处置可选的原因不同），备注保留；到期日只对接受风险。 */
+  function pickAction(action: DecideAction): void {
+    form = { action, reason: "", note: form.note, until: action === "accepted" ? form.until : "" };
+  }
+
+  async function decide(ids: string[]): Promise<void> {
+    const params = formParams(ids);
+    if (!params) {
+      decideError = { code: "USAGE", message: t("findings.decide.invalid") };
+      return;
+    }
+    deciding = true;
+    const outcome = await call<FindingDecideResult>("finding.decide", withProject(params));
+    deciding = false;
+    decideError = outcome.ok ? null : (outcome.error ?? null);
+    if (!outcome.ok) {
+      return;
+    }
+    const count = outcome.data?.items.length ?? ids.length;
+    // 核心给出了处置后的显示状态：先改在列表与详情上，再在后台重取（读取可能要几秒）
+    const states = new Map((outcome.data?.items ?? []).map((entry) => [entry.id, entry.state]));
+    for (const item of list?.items ?? []) {
+      const state = states.get(item.id);
+      if (state) {
+        item.state = state;
+      }
+    }
+    const shownState = detail ? states.get(detail.finding.id) : undefined;
+    if (detail && shownState) {
+      detail.finding.state = shownState;
+    }
+    pushNotice(t(form.action === "reopen" ? "findings.decide.reopened" : "findings.decide.done", { count }), { sticky: false });
+    form = { action: form.action, reason: "", note: "", until: "" };
+    if (ids.length > 1 || picked.length > 0) {
+      picked = [];
+    }
+    void Promise.all([loadList(pageCursor), loadStats(), ...(selected ? [loadDetail(selected)] : [])]);
+  }
+
+  // —— 导出（finding export）：沿用当前筛选；缺省含原值，可选不含（不导出值这一列） ——
+  const exportOn = $derived(available("finding.export"));
+  let exportOpen = $state(false);
+  let exportForm = $state<{ format: ExportFormat; rows: ExportRows; withValues: boolean }>({ format: "csv", rows: "finding", withValues: true });
+  let exporting = $state(false);
+  let exportError = $state<Failure>(null);
+
+  async function runExport(): Promise<void> {
+    exportError = null;
+    const [out] = await pickPaths(exportForm.format === "csv" ? "save-csv" : "save-json");
+    if (!out) {
+      return;
+    }
+    exporting = true;
+    const outcome = await call<FindingExportResult>("finding.export", withProject(exportParams(filters, (arg) => hasArg("finding.export", arg), out, exportForm)));
+    exporting = false;
+    exportError = outcome.ok ? null : (outcome.error ?? null);
+    const data = outcome.data;
+    if (outcome.ok && data) {
+      pushNotice(t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items }), { sticky: false });
+      exportOpen = false;
+    }
+  }
+
+  function filterChip(kind: "doc" | "entity" | "rule"): string | null {
+    const value = filters[kind];
+    if (!value) {
+      return null;
+    }
+    if (kind === "doc") {
+      return t("findings.filter.doc", { name: names[value] || value });
+    }
+    if (kind === "entity") {
+      return t("findings.filter.entity", { name: entityNames[value] || value });
+    }
+    return t("findings.filter.rule", { name: value });
+  }
+  /** 实体筛选的条件上写实体的值（从实体页带进来时路由里只有 ID）。 */
+  let entityNames = $state<Record<string, string>>({});
+  $effect(() => {
+    const id = filters.entity;
+    if (id && entityNames[id] === undefined && available("entity.show")) {
+      untrack(() => {
+        entityNames[id] = "";
+        void call<{ entity: { label: string } }>("entity.show", withProject({ id })).then((outcome) => {
+          entityNames[id] = outcome.data?.entity.label ?? "";
+        });
+      });
+    }
+  });
+  $effect(() => {
+    const doc = filters.doc;
+    if (doc && names[doc] === undefined) {
+      untrack(() => void loadEvidence([], [{ document_id: doc }]));
+    }
+  });
+</script>
+
+<svelte:window bind:innerWidth={width} />
+
+{#snippet severityTag(severity: string)}
+  <span class={`tag risk-${severity}`}>{label("finding.severity", severity)}</span>
+{/snippet}
+
+{#snippet markers(item: FindingItem)}
+  {#if item.model_only}<span class="tag" title={t("findings.tag.model.title")}>{t("findings.tag.model")}</span>{/if}
+  {#if item.example_only}<span class="tag example-tag" title={t("findings.tag.example.title")}>{t("findings.tag.example")}</span>{/if}
+  {#if item.stale}<span class="tag" title={t("findings.tag.stale.title")}>{t("findings.tag.stale")}</span>{/if}
+  {#if item.new_evidence_since_decision}
+    <span class="tag warn-tag" title={t("findings.tag.new_evidence.title", { count: item.new_evidence_since_decision })}>{t("findings.tag.new_evidence", { count: item.new_evidence_since_decision })}</span>
+  {/if}
+  {#if item.acceptance_expired}<span class="tag warn-tag">{t("findings.tag.expired")}</span>{/if}
+{/snippet}
+
+{#snippet findingRow(item: FindingItem)}
+  {@const value = subjectText(item.subject)}
+  <div class="finding-row">
+    {#if decideOn}
+      <input type="checkbox" class="row-pick" aria-label={t("findings.select.row")} checked={picked.includes(item.id)} onchange={() => togglePick(item.id)} />
+    {/if}
+    <button type="button" class="item" class:on={item.id === selected} onclick={() => select(item.id)}>
+      <span class="item-main">
+        <span class="item-head">
+          {@render severityTag(item.severity)}
+          <span class="item-name ell">{item.title}</span>
+          <span class={`tag finding-${item.state}`}>{label("finding.state", item.state)}</span>
+        </span>
+        {#if value}
+          <span class="item-sub"><span class="ell mono"><SafeText value={shortValue(value)} mode="content" /></span></span>
+        {/if}
+        <span class="item-sub">
+          <span class="ell">{label("finding.type", item.type)} · {t("findings.counts", { evidence: item.evidence_count, documents: item.document_count, impact: item.impact_count })}</span>
+          <span class="spacer"></span>
+          {@render markers(item)}
+          <span class={`tag band-${item.band}`} title={confidenceText(item.confidence)}>{label("confidence.band", item.band)}</span>
+          <span class="muted small" title={t("findings.detail.score")}>{scoreText(item.score)}</span>
+        </span>
+      </span>
+    </button>
+  </div>
+{/snippet}
+
+{#snippet decideForm(ids: string[])}
+  {#if projectArchived()}
+    <div class="muted">{t("findings.decide.archived")}</div>
+  {:else}
+    <div class="form decide-form">
+      <div class="chip-row wrap" role="group" aria-label={t("findings.decide.action")}>
+        {#each ACTIONS as action (action)}
+          <button type="button" class="chip" class:on={form.action === action} onclick={() => pickAction(action)}>{label("finding.action", action)}</button>
+        {/each}
+      </div>
+      {#if form.action !== "reopen"}
+        <label>
+          <span>{t("findings.decide.reason")}</span>
+          <select bind:value={form.reason}>
+            <option value="">{reasonRequired(form.action) ? t("findings.decide.reason.pick") : t("findings.decide.reason.none")}</option>
+            {#each REASONS_FOR[form.action] as reason (reason)}<option value={reason}>{label("finding.reason", reason)}</option>{/each}
+          </select>
+        </label>
+        {#if form.action === "accepted"}
+          <label><span>{t("findings.decide.until")}</span><input type="date" bind:value={form.until} /></label>
+        {/if}
+        <label><span>{t("findings.decide.note")}</span><textarea rows="2" bind:value={form.note}></textarea></label>
+      {/if}
+      <div class="row">
+        <button type="button" class="primary" disabled={deciding || formParams(ids) === null} onclick={() => decide(ids)}>
+          {form.action === "reopen" ? t("findings.decide.reopen") : t("findings.decide.submit")}
+        </button>
+      </div>
+      <ErrorBox error={decideError} />
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet coverageBox()}
+  {#if coverage}
+    {#if coverage.risk === "backfill_required"}
+      <div class="box warn">
+        <div>{t("findings.coverage.backfill")}</div>
+        {#if runAll}<div class="row"><button type="button" disabled={running || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.all")}</button></div>{/if}
+      </div>
+    {:else if coverage.risk === "rules_changed" || coverage.stale_findings > 0}
+      <div class="box notice">
+        <div>{coverage.risk === "rules_changed" ? t("findings.coverage.rules_changed", { count: coverage.stale_findings }) : t("findings.coverage.stale", { count: coverage.stale_findings })}</div>
+        {#if runStale}<div class="row"><button type="button" disabled={running || projectArchived()} onclick={() => run("stale")}>{running ? t("findings.run.busy") : t("findings.run.stale")}</button></div>{/if}
+      </div>
+    {:else if coverage.risk === "pending"}
+      <div class="box notice">
+        {t("findings.coverage.pending", { count: coverage.pending_documents.toLocaleString() })}
+        <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+      </div>
+    {/if}
+    {#if coverage.projection !== "current"}
+      <div class="muted small">{t("findings.coverage.graph")}</div>
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet evidenceItem(item: FindingEvidence, index: number)}
+  {@const key = evidenceKey(item, index)}
+  {@const doc = evidenceDocument(item)}
+  {@const snippet = snippets[key]}
+  {@const ref = item.reference}
+  <button type="button" class="evid" disabled={ref.kind === "relation" || item.unavailable} title={t("findings.detail.evidence.open")} onclick={() => openEvidence(item, key)}>
+    <span class="evid-loc">
+      <Icon name="file" size={14} />
+      {#if doc}
+        {#if names[doc]}<span class="ell"><SafeText value={names[doc] ?? ""} /></span>{:else}<span class="ell muted">…</span>{/if}
+      {:else}
+        <span class="ell muted">{t("findings.detail.evidence.relation")}</span>
+      {/if}
+      {#if item.hidden}<span class="tag warn-tag">{label("hidden", item.hidden)}</span>{/if}
+      {#if item.block_kind && item.block_kind !== "body"}<span class="tag">{label("finding.block", item.block_kind)}</span>{/if}
+      {#if item.unavailable}<span class="tag warn-tag">{t("findings.detail.evidence.unavailable")}</span>{/if}
+      {#if item.retired}<span class="tag">{t("graph.retired")}</span>{/if}
+    </span>
+    {#if snippet?.state === "exact"}
+      {@const window = snippet.located.windows[0]}
+      {@const parts = window ? windowParts(window) : null}
+      {#if window && parts}
+        <span class="evid-excerpt reading">
+          {#if window.excerpt.cut_before}…{/if}<SafeText value={parts.before} mode="content" />{#if parts.match !== ""}<mark class="find"><SafeText value={parts.match} mode="content" /></mark>{/if}<SafeText value={parts.after} mode="content" />{#if window.excerpt.cut_after}…{/if}
+        </span>
+      {/if}
+    {:else if snippet?.state === "superseded"}
+      <span class="evid-excerpt muted">{t("findings.detail.evidence.superseded")}</span>
+    {:else if ref.kind === "external_reference"}
+      <span class="evid-excerpt">{label("finding.ref", ref.ref_kind)}</span>
+    {:else if ref.kind === "document"}
+      <span class="evid-excerpt muted">{t("findings.detail.evidence.document")}</span>
+    {/if}
+    <span class="evid-meta">
+      {label("finding.role", item.role)}{#if item.source} · {label("graph.source", item.source)}{/if}{#if item.origin && item.origin !== "native"} · {label("origin", item.origin)}{/if}{#if item.band} · {label("confidence.band", item.band)}{/if}{#if item.first_seen} · {timeText(item.first_seen.time)}{/if}
+    </span>
+  </button>
+{/snippet}
+
+<div class="list-detail findings-page" class:stacked>
+  <nav class="subnav" hidden={stacked} aria-label={t("findings.filter.severity")}>
+    <button type="button" class:on={!filters.severity && !filters.type} onclick={() => setFilter({ severity: undefined, type: undefined })}>
+      <Icon name="risk" /><span class="grow ell">{t("findings.filter.all")}</span>
+      {#if statTotal !== null}<span class="count">{statTotal}</span>{/if}
+    </button>
+    {#each SEVERITIES as severity (severity)}
+      <button type="button" class="sub" class:on={filters.severity === severity} onclick={() => setFilter({ severity: filters.severity === severity ? undefined : severity })}>
+        <span class={`risk-dot risk-${severity}`}></span><span class="grow ell">{label("finding.severity", severity)}</span>
+        {#if stats}<span class="count">{statCount(stats.by_severity, severity)}</span>{/if}
+      </button>
+    {/each}
+    <div class="subnav-sep"></div>
+    {#each FINDING_TYPES as type (type)}
+      {#if !stats || statCount(stats.by_type, type) > 0 || filters.type === type}
+        <button type="button" class="sub" class:on={filters.type === type} onclick={() => setFilter({ type: filters.type === type ? undefined : type })}>
+          <span class="grow ell">{label("finding.type", type)}</span>
+          {#if stats}<span class="count">{statCount(stats.by_type, type)}</span>{/if}
+        </button>
+      {/if}
+    {/each}
+  </nav>
+
+  <section class="list-pane" hidden={stacked}>
+    <div class="list-head">
+      <h2 class="ell">{filters.type ? label("finding.type", filters.type) : t("findings.title")}</h2>
+      <div class="row">
+        <select aria-label={t("findings.sort")} value={filters.sort ?? "severity"} onchange={(event) => setFilter({ sort: event.currentTarget.value === "severity" ? undefined : (event.currentTarget.value as FindingFilters["sort"]) })}>
+          {#each SORTS as sort (sort)}<option value={sort}>{label("findings.sort", sort)}</option>{/each}
+        </select>
+        {#if exportOn}
+          <button type="button" class="sm" aria-expanded={exportOpen} onclick={() => (exportOpen = !exportOpen)}>{t("findings.export")}</button>
+        {/if}
+        {#if examplesOn}
+          <select aria-label={t("findings.filter.examples")} value={filters.examples ?? "include"} onchange={(event) => setFilter({ examples: event.currentTarget.value === "include" ? undefined : (event.currentTarget.value as FindingFilters["examples"]) })}>
+            {#each EXAMPLES as mode (mode)}<option value={mode}>{label("findings.examples", mode)}</option>{/each}
+          </select>
+        {/if}
+      </div>
+    </div>
+    <div class="chip-row wrap list-chips" role="group" aria-label={t("findings.filter.state")}>
+      <button type="button" class="chip" class:on={!filters.state} onclick={() => setFilter({ state: undefined })}>{t("findings.filter.state.default")}</button>
+      {#each FINDING_STATES as state (state)}
+        <button type="button" class="chip" class:on={filters.state === state} onclick={() => setFilter({ state })}>{label("finding.state", state)}</button>
+      {/each}
+    </div>
+    <div class="chip-row wrap list-chips" role="group" aria-label={t("findings.filter.band")}>
+      <button type="button" class="chip" class:on={!filters.band} onclick={() => setFilter({ band: undefined })}>{t("confidence.all")}</button>
+      {#each FINDING_BANDS as band (band)}
+        <button type="button" class="chip" class:on={filters.band === band} onclick={() => setFilter({ band })}>{label("confidence.band", band)}</button>
+      {/each}
+      <label class="switch-row"><input type="checkbox" checked={filters.modelOnly === true} onchange={(event) => setFilter({ modelOnly: event.currentTarget.checked || undefined })} /> {t("findings.filter.model_only")}</label>
+    </div>
+    {#if filters.doc || filters.entity || filters.rule}
+      <div class="chip-row wrap list-chips">
+        {#each ["doc", "entity", "rule"] as const as kind (kind)}
+          {@const text = filterChip(kind)}
+          {#if text}
+            <button type="button" class="chip on" title={t("findings.filter.remove")} onclick={() => setFilter({ [kind]: undefined })}><SafeText value={text} /> <Icon name="close" size={12} /></button>
+          {/if}
+        {/each}
+      </div>
+    {/if}
+
+    {#if exportOpen}
+      <div class="box export-box">
+        <div class="form">
+          <div><strong>{t("findings.export.title")}</strong> <span class="muted small">{t("findings.export.scope")}</span></div>
+          <div class="chip-row wrap" role="group" aria-label={t("findings.export.format")}>
+            <span class="muted">{t("findings.export.format")}</span>
+            <button type="button" class="chip" class:on={exportForm.format === "csv"} onclick={() => (exportForm.format = "csv")}>CSV</button>
+            <button type="button" class="chip" class:on={exportForm.format === "json"} onclick={() => (exportForm.format = "json")}>JSON</button>
+          </div>
+          <div class="chip-row wrap" role="group" aria-label={t("findings.export.rows")}>
+            <span class="muted">{t("findings.export.rows")}</span>
+            <button type="button" class="chip" class:on={exportForm.rows === "finding"} onclick={() => (exportForm.rows = "finding")}>{t("findings.export.rows.finding")}</button>
+            <button type="button" class="chip" class:on={exportForm.rows === "evidence"} onclick={() => (exportForm.rows = "evidence")}>{t("findings.export.rows.evidence")}</button>
+          </div>
+          <label class="inline"><input type="checkbox" bind:checked={exportForm.withValues} /> {t("findings.export.values")}</label>
+          {#if !exportForm.withValues}<div class="muted small">{t("findings.export.values.off")}</div>{/if}
+          <div class="row">
+            <button type="button" class="primary" disabled={exporting} onclick={runExport}>{exporting ? t("findings.export.busy") : t("findings.export.run")}</button>
+            <button type="button" class="link" onclick={() => (exportOpen = false)}>{t("findings.export.cancel")}</button>
+          </div>
+          <ErrorBox error={exportError} />
+        </div>
+      </div>
+    {/if}
+    {@render coverageBox()}
+    <ErrorBox error={listError} />
+
+    {#if picked.length > 0}
+      <div class="box batch-bar">
+        <div class="row">
+          <strong>{t("findings.batch.count", { count: picked.length })}</strong>
+          <button type="button" class="link" onclick={() => (picked = [])}>{t("findings.batch.clear")}</button>
+        </div>
+        {#if picked.length > 1000}<div class="muted">{t("findings.batch.limit")}</div>{/if}
+        {@render decideForm(picked)}
+      </div>
+    {/if}
+
+    <div class="rows">
+      {#each list?.items ?? [] as item (item.id)}
+        {@render findingRow(item)}
+      {:else}
+        {#if !listLoading}
+          <div class="empty">{coverage && coverage.risk !== "current" ? t("findings.empty.partial") : t("findings.empty")}</div>
+        {/if}
+      {/each}
+    </div>
+    {#if list?.next_cursor || pageCursor}
+      <div class="pager">
+        <button type="button" class="sm" disabled={!pageCursor || listLoading} onclick={() => loadList()}>{t("findings.page.first")}</button>
+        <button type="button" class="sm" disabled={!list?.next_cursor || listLoading} onclick={() => loadList(list?.next_cursor)}>{t("findings.page.next")}</button>
+      </div>
+    {/if}
+  </section>
+
+  <section class="detail-pane">
+    {#if selected === null}
+      <div class="empty center">{t("findings.select")}</div>
+    {:else}
+      {@const summary = detail?.finding}
+      <div class="dhead">
+        {#if stacked}
+          <button type="button" class="icon-button" title={t("doc.back")} onclick={() => setRoute({ selected: undefined }, false)}><Icon name="back" /></button>
+        {/if}
+        <Icon name="risk" />
+        {#if summary}
+          {@render severityTag(summary.severity)}
+          <span class="dhead-title ell">{summary.title}</span>
+        {/if}
+      </div>
+      <div class="dbody graph-detail finding-detail">
+        <ErrorBox error={detailError} />
+        {#if detail && summary}
+          {@const fd = detail.finding}
+          {#if detail.requested_id}<div class="box notice">{t("findings.detail.requested")}</div>{/if}
+          {#if fd.calculation_state === "gone"}<div class="box notice">{t("findings.detail.gone")}</div>{/if}
+          <dl class="facts">
+            <dt>{t("findings.detail.type")}</dt>
+            <dd>{label("finding.type", summary.type)} · {label("finding.subkind", summary.subkind)}</dd>
+            <dt>{t("findings.detail.severity")}</dt>
+            <dd>
+              {label("finding.severity", fd.severity_details.level)}
+              {#if fd.severity_details.base !== fd.severity_details.level || fd.severity_details.factors.length > 0}
+                <span class="muted small">{t("findings.detail.severity.base", { base: label("finding.severity", fd.severity_details.base) })}</span>
+                {#each fd.severity_details.factors as factor (factor.factor)}
+                  <span class="tag">{label("finding.factor", factor.factor)} {factor.delta > 0 ? `+${factor.delta}` : factor.delta}</span>
+                {/each}
+              {/if}
+            </dd>
+            <dt>{t("findings.detail.score")}</dt>
+            <dd>
+              {scoreText(fd.score_details.score)}
+              <span class="muted small">{t("findings.detail.score.factors", {
+                weight: fd.score_details.severity_weight.toFixed(1),
+                confidence: confidenceText(fd.score_details.confidence),
+                factor: fd.score_details.importance_factor.toFixed(2),
+                importance: fd.score_details.importance,
+                source: label("finding.importance", fd.score_details.importance_source),
+              })}</span>
+            </dd>
+            <dt>{t("findings.detail.confidence")}</dt>
+            <dd>
+              <span class={`tag band-${fd.confidence_details.band}`}>{label("confidence.band", fd.confidence_details.band)}</span>
+              {confidenceText(fd.confidence_details.score)}
+              <span class="muted small">{t("findings.detail.confidence.prior", { prior: confidenceText(fd.confidence_details.prior) })}</span>
+              {#each fd.confidence_details.signals as signal (signal.signal)}
+                <span class="tag" class:up={signal.delta > 0} class:down={signal.delta < 0}>{label("finding.signal", signal.signal)} {signal.delta > 0 ? "↑" : "↓"}</span>
+              {/each}
+            </dd>
+            <dt>{t("findings.detail.state")}</dt>
+            <dd>
+              <span class={`tag finding-${summary.state}`}>{label("finding.state", summary.state)}</span>
+              {#if summary.disposition?.reason}<span class="muted">{label("finding.reason", summary.disposition.reason)}</span>{/if}
+              {@render markers(summary)}
+            </dd>
+          </dl>
+
+          <div class="section-title">{t("findings.detail.subject")}</div>
+          {#if summary.subject.kind === "project"}
+            <div class="muted">{t("findings.detail.subject.project")}</div>
+          {:else}
+            {@const value = subjectText(summary.subject)}
+            <div class="subject-line">
+              {#if summary.subject.kind === "entity"}<span class="muted">{entityType(summary.subject.entity_type).name}</span>{/if}
+              {#if value}<span class="mono subject-value"><SafeText value={value} mode="content" /></span>{/if}
+              {#if summary.subject.kind === "entity" || summary.subject.kind === "document"}
+                <button type="button" class="link" onclick={() => openSubject(summary)}>{t("findings.detail.subject.open")}</button>
+              {/if}
+            </div>
+          {/if}
+
+          <div class="section-title">{t("findings.detail.impact")}</div>
+          {#each impactGroups as [role, entries] (role)}
+            <div class="impact-group">
+              <span class="muted">{label("finding.impact", role)}</span>
+              {#each entries as entry (entry.reference.id)}
+                <button type="button" class="graph-ref" onclick={() => openImpact(entry)}><span class="graph-label"><SafeText value={entry.label} mode="content" /></span></button>
+              {/each}
+            </div>
+          {:else}
+            <div class="muted">{t("findings.detail.impact.none")}</div>
+          {/each}
+          {#if detail.non_client_impact.length > 0}
+            <div class="impact-group non-client">
+              <span class="muted">{t("findings.detail.impact.non_client")}</span>
+              {#each detail.non_client_impact as entry (entry.reference.id)}
+                <button type="button" class="graph-ref" onclick={() => openImpact(entry)}><span class="graph-label"><SafeText value={entry.label} mode="content" /></span></button>
+              {/each}
+            </div>
+          {/if}
+
+          <div class="section-title">{t("findings.detail.evidence")}</div>
+          {#if fd.truncated}<div class="muted small">{t("findings.detail.evidence.truncated")}</div>{/if}
+          {#each detail.evidence as item, index (evidenceKey(item, index))}
+            {@render evidenceItem(item, index)}
+          {/each}
+          {#if detail.next_cursor}
+            <button type="button" class="link" disabled={moreLoading} onclick={moreEvidence}>{t("findings.detail.evidence.more")}</button>
+          {/if}
+          {#if detail.evidence_counts.length > 0}
+            <div class="section-title">{t("findings.detail.counts")}</div>
+            {#each detail.evidence_counts as entry (`${entry.document_id}:${entry.category}`)}
+              <button type="button" class="evid" onclick={() => navigate({ page: "docs", filters: {}, doc: entry.document_id })}>
+                <span class="evid-loc">
+                  <Icon name="file" size={14} />
+                  <span class="ell"><SafeText value={names[entry.document_id] || "…"} /></span>
+                  <span class="spacer"></span>
+                  <span>{label("finding.category", entry.category)} × {entry.count}</span>
+                  {#if entry.low_confidence_count}<span class="muted small">{t("findings.detail.counts.low", { count: entry.low_confidence_count })}</span>{/if}
+                </span>
+              </button>
+            {/each}
+          {/if}
+
+          <div class="section-title">{t("findings.detail.remediation")}</div>
+          <div class="remediation">{fd.remediation}</div>
+
+          {#if decideOn}
+            <div class="section-title">{t("findings.detail.decide")}</div>
+            {@render decideForm([summary.id])}
+          {/if}
+
+          <div class="section-title">{t("findings.detail.history")}</div>
+          {#each detail.decisions as entry (entry.operation_id)}
+            {@const payload = entry.payload}
+            <div class="history-item">
+              <span>{label("finding.action", decisionDisposition(entry))}</span>
+              {#if payload.kind === "set_disposition"}
+                {#if payload.reason}<span class="muted">{label("finding.reason", payload.reason)}</span>{/if}
+                {#if payload.until}<span class="muted">{t("findings.detail.history.until", { date: payload.until })}</span>{/if}
+              {/if}
+              <span class="muted small">{timeText(entry.time.time)}</span>
+              {#if payload.kind === "set_disposition" && payload.note}<div class="history-note"><SafeText value={payload.note} mode="content" /></div>{/if}
+            </div>
+          {:else}
+            <div class="muted">{t("findings.detail.history.none")}</div>
+          {/each}
+
+          {#if detail.related.length > 0}
+            <div class="section-title">{t("findings.detail.related")}</div>
+            <div class="rows">
+              {#each detail.related as item (item.id)}
+                {@render findingRow(item)}
+              {/each}
+            </div>
+          {/if}
+        {/if}
+      </div>
+    {/if}
+  </section>
+</div>

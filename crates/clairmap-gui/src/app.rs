@@ -312,8 +312,10 @@ fn display_rules() -> DisplayRules {
     display::display_rules()
 }
 
-/// 系统的文件选择框：`kind` 为 `files` 选文件（可多选），为 `folders` 选文件夹（可多选）。返回用户选中的路径；取消时为空。
-/// 路径只交给 `import` 命令的 `paths` 参数，界面自己不读这些文件。
+/// 系统的文件选择框：`kind` 为 `files` 选文件（可多选），为 `folders` 选文件夹（可多选）；
+/// 为 `save-csv`、`save-json` 时是“另存为”框（导出发现清单，至多一个路径）。返回用户选中的路径；取消时为空。
+/// 选的路径只交给 `import` 命令的 `paths` 或 `finding export` 的 `out` 参数，界面自己不读写这些文件；
+/// 目标已存在时由核心拒绝（不覆盖，command-api.md 第 19.4 节）。
 #[tauri::command]
 async fn pick_paths(window: WebviewWindow, kind: String) -> Vec<String> {
     let task = tauri::async_runtime::spawn_blocking(move || {
@@ -321,6 +323,18 @@ async fn pick_paths(window: WebviewWindow, kind: String) -> Vec<String> {
         let picked: Option<Vec<PathBuf>> = match kind.as_str() {
             "files" => dialog.set_title("选择要导入的文件").pick_files(),
             "folders" => dialog.set_title("选择要导入的文件夹").pick_folders(),
+            "save-csv" => dialog
+                .set_title("导出发现清单")
+                .set_file_name("findings.csv")
+                .add_filter("CSV", &["csv"])
+                .save_file()
+                .map(|path| vec![path]),
+            "save-json" => dialog
+                .set_title("导出发现清单")
+                .set_file_name("findings.json")
+                .add_filter("JSON", &["json"])
+                .save_file()
+                .map(|path| vec![path]),
             _ => None,
         };
         picked
