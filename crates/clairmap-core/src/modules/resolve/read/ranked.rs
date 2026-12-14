@@ -5,7 +5,7 @@ use clairmap_contracts::extract_cmd::ConfidenceBand;
 
 use super::{
     EntityFilter, EntitySummary, OntologyPhase, Page, Position, ReadError, ReadResult, Snapshot,
-    SqlError, Status, collect_page, enum_text, full_id, store, summarize, summary_evidence,
+    SqlError, collect_page, enum_text, full_id, store, summarize, summary_evidence,
 };
 use crate::modules::graph;
 
@@ -90,21 +90,27 @@ pub(crate) fn ranked_entity_page(
             pending.push((basis, label));
         }
         if let Some(query) = ranking.query {
+            let value_matches = |value: &str| fold(value).contains(query);
+            let matches = |basis: &store::Basis, label: &str| {
+                label.contains(query)
+                    || basis
+                        .member
+                        .normalized
+                        .as_deref()
+                        .is_some_and(value_matches)
+            };
             let missing: Vec<_> = pending
                 .iter()
-                .filter(|(_, label)| !label.contains(query))
+                .filter(|(basis, label)| !matches(basis, label))
                 .map(|(basis, _)| basis.member.id.as_str())
                 .collect();
-            let values = if missing.is_empty() {
+            let alternate = if missing.is_empty() {
                 Default::default()
             } else {
-                store::ranking_values(snap.view, &missing)?
+                store::matching_member_values(snap.view, &missing, value_matches)?
             };
             pending.retain(|(basis, label)| {
-                label.contains(query)
-                    || values
-                        .get(&basis.member.id)
-                        .is_some_and(|value| fold(value).contains(query))
+                matches(basis, label) || alternate.contains(&basis.member.id)
             });
         }
         let ids: Vec<_> = pending
@@ -117,8 +123,8 @@ pub(crate) fn ranked_entity_page(
         } else {
             Default::default()
         };
-        let incident = if matches!(sort, Some(DegreeAsc | DegreeDesc)) {
-            graph::incident_candidates(snap, &ids)?
+        let degrees = if matches!(sort, Some(DegreeAsc | DegreeDesc)) {
+            graph::list_degrees(snap, &ids)?
         } else {
             Default::default()
         };
@@ -146,17 +152,7 @@ pub(crate) fn ranked_entity_page(
                     };
                     Key::Metric(count)
                 }
-                Some(DegreeAsc | DegreeDesc) => {
-                    let count = if !incident.contains(id)
-                        || basis.member.retired
-                        || basis.state == Status::Rejected
-                    {
-                        0
-                    } else {
-                        graph::degree_for_id(snap, id)?
-                    };
-                    Key::Metric(count)
-                }
+                Some(DegreeAsc | DegreeDesc) => Key::Metric(degrees.get(id).copied().unwrap_or(0)),
             };
             bytes += size_of::<Candidate>()
                 + id.len()
@@ -205,7 +201,16 @@ pub(crate) fn ranked_entity_page(
         limit,
         |row| {
             let basis = store::basis(snap.view, &row.id)?.ok_or_else(|| SqlError::row_shape(0))?;
-            let mut item = summarize(snap, &basis, &filter.evidence, filter.include_retired)?;
+            let mut item = summarize(snap, &basis, &filter.evidence, filter.include_retired)?
+                .filter(|item| {
+                    ranking.query.is_none_or(|query| {
+                        fold(&item.label).contains(query)
+                            || item
+                                .normalized
+                                .as_deref()
+                                .is_some_and(|value| fold(value).contains(query))
+                    })
+                });
             if let Some(item) = &mut item {
                 if matches!(sort, Some(DegreeAsc | DegreeDesc))
                     && let Key::Metric(count) = row.key

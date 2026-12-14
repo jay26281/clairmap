@@ -159,6 +159,62 @@ pub(super) fn supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Support>
     )
 }
 
+pub(super) fn live_supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Support>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {SUPPORT} FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
+                  WHERE s.effective_entity_id=?1 AND s.deleted=0 LIMIT ?2"
+        ),
+        &[canonical.into(), (MAX_SUPPORTS + 1).into()],
+        support,
+    )
+}
+
+/// 为一批关系端点预取身份和活跃支持。高扇出时由调用者逐点复核。
+pub(super) type EndpointInputs = (Basis, Vec<Support>);
+
+pub(super) fn live_endpoint_inputs(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<Option<Vec<EndpointInputs>>, SqlError> {
+    const LIMIT: usize = 8192;
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    let rows = view.query_all(
+        &format!(
+            "SELECT {SUPPORT}, s.effective_entity_id
+                  FROM json_each(?1) j
+                  CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_effective
+                    ON s.effective_entity_id=j.value AND s.deleted=0 LIMIT ?2"
+        ),
+        &[ids.as_str().into(), ((LIMIT + 1) as u32).into()],
+        |row| Ok((row.get_text(10)?, support(row)?)),
+    )?;
+    if rows.len() > LIMIT {
+        return Ok(None);
+    }
+    let mut supports = std::collections::HashMap::<String, Vec<_>>::new();
+    for (id, support) in rows {
+        supports.entry(id).or_default().push(support);
+    }
+    let bases = view.query_all(
+        &format!(
+            "SELECT {BASIS} FROM json_each(?1) j
+                  CROSS JOIN ers_entity e ON e.id=j.value AND e.canonical_id=e.id"
+        ),
+        &[ids.as_str().into()],
+        basis_row,
+    )?;
+    Ok(Some(
+        bases
+            .into_iter()
+            .map(|basis| {
+                let rows = supports.remove(&basis.member.id).unwrap_or_default();
+                (basis, rows)
+            })
+            .collect(),
+    ))
+}
+
 pub(super) fn values(view: &Query<'_>, canonical: &str) -> Result<Vec<(u32, String)>, SqlError> {
     view.query_all(
         "SELECT DISTINCT e.canon_v, e.normalized FROM ers_entity e WHERE e.canonical_id = ?1 \
@@ -182,26 +238,29 @@ pub(super) fn evidence_rows(
         |r| { let id = r.get_text(10)?; if !full_id(&id, "ent_") { return Err(SqlError::row_shape(10)); } Ok((id, support(r)?)) })
 }
 
-/// 批量取得存在唯一规范值的类，与详情使用相同的成员和支持条件。
-pub(super) fn ranking_values(
+/// 在规范类的其他成员中寻找候选。输出前仍从活跃支持核实规范值的唯一性。
+pub(super) fn matching_member_values(
     view: &Query<'_>,
     ids: &[&str],
-) -> Result<std::collections::HashMap<String, String>, SqlError> {
+    mut matches: impl FnMut(&str) -> bool,
+) -> Result<std::collections::HashSet<String>, SqlError> {
     let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
-    view.query_all(
-        "SELECT e.canonical_id, min(e.normalized)
+    let mut matched = std::collections::HashSet::new();
+    view.for_each(
+        "SELECT e.canonical_id, e.normalized
          FROM json_each(?1) j
          CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=j.value
-         WHERE e.deleted=0 AND e.normalized IS NOT NULL
-           AND EXISTS (SELECT 1 FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
-                       WHERE s.effective_entity_id=j.value AND s.deleted=0
-                         AND coalesce(s.partition_entity_id,s.basis_entity_id)=e.id)
-         GROUP BY e.canonical_id
-         HAVING min(e.canon_v)=max(e.canon_v) AND min(e.normalized)=max(e.normalized)",
+         WHERE e.id<>e.canonical_id AND e.deleted=0 AND e.normalized IS NOT NULL",
         &[ids.as_str().into()],
-        |r| Ok((r.get_text(0)?, r.get_text(1)?)),
-    )
-    .map(|rows| rows.into_iter().collect())
+        |r| {
+            let id = r.get_text(0)?;
+            if !matched.contains(&id) && matches(&r.get_text(1)?) {
+                matched.insert(id);
+            }
+            Ok(true)
+        },
+    )?;
+    Ok(matched)
 }
 
 /// 任何失效的活跃支持都会使整行退出普通列表。通过详情复核的条目，其排序键就是这个计数。

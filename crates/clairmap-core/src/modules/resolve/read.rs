@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 use clairmap_contracts::common::Hlc;
 use clairmap_contracts::entity::{
@@ -10,6 +11,7 @@ use clairmap_contracts::entity::{
     ProjectionReason, ProjectionState, ProjectionStatus,
 };
 use clairmap_contracts::ontology::{CANON_VERSION, EntityType, OntologyPhase, Source, Status};
+use clairmap_contracts::relation::RelationEndpoint;
 use serde::{Deserialize, Serialize};
 
 use super::store::{self, Basis};
@@ -42,6 +44,7 @@ impl From<SqlError> for ReadError {
 }
 
 type PublishedGeneration<'a> = dyn Fn(&str, Option<u32>) -> Result<Option<u32>, SqlError> + 'a;
+type LiveEndpoint = (RelationEndpoint, Status);
 
 /// 同一读事务内的有界证据检查。文档覆盖由拥有者 graph 提供，resolve 不访问 grf 表。
 pub(crate) struct Snapshot<'a, 'db> {
@@ -53,6 +56,9 @@ pub(crate) struct Snapshot<'a, 'db> {
     location_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
     docs: RefCell<HashMap<String, DocumentCheck>>,
     endpoints: RefCell<HashMap<String, Option<EntitySummary>>>,
+    live_endpoints: RefCell<HashMap<String, Option<LiveEndpoint>>>,
+    live_endpoint_bytes: Cell<usize>,
+    mentions: RefCell<HashMap<String, Option<Rc<extract::EvidenceLocation>>>>,
     stale: Cell<bool>,
     page_budget: Option<&'a PageBudget<'a>>,
     yielded: Cell<bool>,
@@ -84,6 +90,9 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             location_generation,
             docs: RefCell::default(),
             endpoints: RefCell::default(),
+            live_endpoints: RefCell::default(),
+            live_endpoint_bytes: Cell::new(0),
+            mentions: RefCell::default(),
             stale: Cell::new(false),
             page_budget,
             yielded: Cell::new(false),
@@ -118,6 +127,18 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             docs.insert(id.to_owned(), result);
         }
         Ok(result)
+    }
+
+    fn mention(&self, id: &str) -> ReadResult<Option<Rc<extract::EvidenceLocation>>> {
+        if let Some(hit) = self.mentions.borrow().get(id) {
+            return Ok(hit.clone());
+        }
+        let value = extract::evidence_location(self.view, id)?.map(Rc::new);
+        let mut mentions = self.mentions.borrow_mut();
+        if mentions.len() < 512 {
+            mentions.insert(id.to_owned(), value.clone());
+        }
+        Ok(value)
     }
 
     pub(in crate::modules) fn check_budget(&self) -> ReadResult<()> {
@@ -348,7 +369,7 @@ impl Support {
         if !exists {
             return Ok(None);
         }
-        let Some(loc) = extract::evidence_location(snap.view, &self.mention)? else {
+        let Some(loc) = snap.mention(&self.mention)? else {
             // 不用无证占位替代权威事实。
             return Ok(None);
         };
@@ -376,9 +397,13 @@ impl Support {
             base_relation_id: None,
             document_id: self.document.clone(),
             mention_id: self.mention.clone(),
-            block_id: locatable.then_some(loc.block_id),
+            block_id: locatable.then(|| loc.block_id.clone()),
             span: locatable.then_some(loc.span),
-            parts: if locatable { loc.parts } else { Vec::new() },
+            parts: if locatable {
+                loc.parts.clone()
+            } else {
+                Vec::new()
+            },
             role: self.role.clone(),
             source: self.source,
             evidence_generation: self.generation.into(),
@@ -461,6 +486,9 @@ fn known_basis(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<Option<Basis>> {
     let Some(basis) = store::lookup(snap.view, id)? else {
         return Ok(None);
     };
+    if basis.canonical_id == basis.member.id {
+        return Ok(Some(basis));
+    }
     let graph =
         store::basis(snap.view, &basis.canonical_id)?.ok_or_else(|| SqlError::row_shape(0))?;
     if graph.canonical_id != graph.member.id || graph.member.entity_type != basis.member.entity_type
@@ -490,12 +518,26 @@ fn summary_evidence(
     if basis.member.entity_type.phase() != OntologyPhase::M1 {
         return Ok(None);
     }
-    let supports = store::supports(snap.view, &basis.member.id)?;
-    let (matched, retired, evidence_count) = inspect_supports(snap, &supports, filter, historical)?;
+    let supports = if historical {
+        store::supports(snap.view, &basis.member.id)?
+    } else {
+        store::live_supports(snap.view, &basis.member.id)?
+    };
+    evidence_summary(snap, basis, &supports, filter, historical)
+}
+
+fn evidence_summary(
+    snap: &Snapshot<'_, '_>,
+    basis: &Basis,
+    supports: &[Support],
+    filter: &EvidenceFilter<'_>,
+    historical: bool,
+) -> ReadResult<Option<(u64, bool)>> {
+    let (matched, retired, evidence_count) = inspect_supports(snap, supports, filter, historical)?;
     let retired = retired || basis.member.retired;
     // 重聚合后若仍无活证，缓存标签可能来自某个已真删除的旧支持；不把剩余历史当成它的授权。
     if retired && historical {
-        for support in &supports {
+        for support in supports {
             if !snap.document(&support.document)?.exists {
                 return Ok(None);
             }
@@ -505,6 +547,80 @@ fn summary_evidence(
         return Ok(None);
     }
     Ok(Some((evidence_count, retired)))
+}
+
+/// 活边只需要已复核端点的身份、显示名和状态，不读取规范值或别名。
+pub(in crate::modules) fn live_relation_endpoint(
+    snap: &Snapshot<'_, '_>,
+    id: &str,
+) -> ReadResult<Option<LiveEndpoint>> {
+    if let Some(hit) = snap.live_endpoints.borrow().get(id) {
+        return Ok(hit.clone());
+    }
+    let value = (|| {
+        let Some(basis) = known_basis(snap, id)? else {
+            return Ok(None);
+        };
+        if summary_evidence(snap, &basis, &EvidenceFilter::default(), false)?.is_none() {
+            return Ok(None);
+        }
+        Ok::<_, ReadError>(Some(relation_endpoint(basis)?))
+    })()?;
+    cache_live_endpoint(snap, id.to_owned(), value.clone());
+    Ok(value)
+}
+
+fn relation_endpoint(basis: Basis) -> ReadResult<LiveEndpoint> {
+    let member = basis.member;
+    Ok((
+        RelationEndpoint {
+            id: member.id,
+            entity_type: member.entity_type,
+            label: member.label.ok_or_else(|| SqlError::row_shape(5))?,
+        },
+        basis.state,
+    ))
+}
+
+fn cache_live_endpoint(snap: &Snapshot<'_, '_>, id: String, value: Option<LiveEndpoint>) {
+    let mut cache = snap.live_endpoints.borrow_mut();
+    let bytes = snap.live_endpoint_bytes.get()
+        + value
+            .as_ref()
+            .map_or(0, |(endpoint, _)| endpoint.label.len());
+    if cache.len() < 4096 && bytes <= 4 * 1024 * 1024 {
+        cache.insert(id, value);
+        snap.live_endpoint_bytes.set(bytes);
+    }
+}
+
+pub(in crate::modules) fn prime_live_relation_endpoints<'a>(
+    snap: &Snapshot<'_, '_>,
+    ids: impl Iterator<Item = &'a str>,
+) -> ReadResult<()> {
+    let cache = snap.live_endpoints.borrow();
+    let missing: BTreeSet<_> = ids.filter(|id| !cache.contains_key(*id)).collect();
+    drop(cache);
+    if missing.len() <= 1 {
+        return Ok(());
+    }
+    let missing: Vec<_> = missing.into_iter().collect();
+    let Some(inputs) = store::live_endpoint_inputs(snap.view, &missing)? else {
+        return Ok(());
+    };
+    for (basis, supports) in inputs {
+        let id = basis.member.id.clone();
+        let evidence = EvidenceFilter::default();
+        let value = if basis.member.entity_type.phase() == OntologyPhase::M1
+            && evidence_summary(snap, &basis, &supports, &evidence, false)?.is_some()
+        {
+            Some(relation_endpoint(basis)?)
+        } else {
+            None
+        };
+        cache_live_endpoint(snap, id, value);
+    }
+    Ok(())
 }
 
 fn make_summary(

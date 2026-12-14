@@ -1111,6 +1111,29 @@ mod tests {
     }
 
     #[test]
+    fn ers_002_entity_list_rechecks_the_normalized_value_after_merging() {
+        let env = Env::new();
+        let engine = env.engine();
+        let sample = graph::sample_graph_command(&engine, "merge");
+        let merged = engine.run_command("entity.merge", sample).unwrap();
+        assert!(merged.error.is_none());
+        let all = engine
+            .run_command("entity.list", json!({"sort":"value_asc"}))
+            .unwrap();
+        let row = &all.data["items"][0];
+        assert!(row.get("normalized").is_none());
+        let label = row["label"].as_str().unwrap();
+        let alternate = ["198.51.100.23", "198.51.100.24"]
+            .into_iter()
+            .find(|value| *value != label)
+            .unwrap();
+        let found = engine
+            .run_command("entity.list", json!({"query":alternate}))
+            .unwrap();
+        assert_eq!(found.data["items"], json!([]));
+    }
+
+    #[test]
     fn ers_002_entity_stats_counts_canonical_classes_and_authenticates_pages() {
         let env = Env::new();
         let engine = env.engine();

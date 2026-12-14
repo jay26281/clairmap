@@ -124,22 +124,29 @@ pub(super) fn incident_edges(
     )
 }
 
-/// 先用端点索引排除必定没有活边的实体，其余仍走完整的关系复核。
-pub(super) fn incident_candidates(
+/// 批量沿两个端点索引读取基础边，每条基础边一行。
+pub(super) fn incident_for_list(
     view: &Query<'_>,
     ids: &[&str],
-) -> Result<std::collections::HashSet<String>, SqlError> {
+    after: &str,
+) -> Result<Vec<Edge>, SqlError> {
     let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(
-        "SELECT j.value FROM json_each(?1) j
-         WHERE EXISTS (SELECT 1 FROM grf_relation r INDEXED BY grf_relation_from
-                       WHERE r.from_entity_id=j.value AND r.deleted=0 AND r.state!='rejected')
-            OR EXISTS (SELECT 1 FROM grf_relation r INDEXED BY grf_relation_to
-                       WHERE r.to_entity_id=j.value AND r.deleted=0 AND r.state!='rejected')",
-        &[ids.as_str().into()],
-        |r| r.get_text(0),
+        &format!(
+            "WITH candidates(id) AS (
+            SELECT r.id FROM json_each(?1) j
+              CROSS JOIN grf_relation r INDEXED BY grf_relation_from ON r.from_entity_id=j.value
+              WHERE r.id>?2 AND r.deleted=0 AND r.state!='rejected'
+            UNION
+            SELECT r.id FROM json_each(?1) j
+              CROSS JOIN grf_relation r INDEXED BY grf_relation_to ON r.to_entity_id=j.value
+              WHERE r.id>?2 AND r.deleted=0 AND r.state!='rejected'
+         ) SELECT {COLS} FROM candidates c JOIN grf_relation r ON c.id=r.id
+           ORDER BY r.id LIMIT ?3"
+        ),
+        &[ids.as_str().into(), after.into(), (MAX_SCAN + 1).into()],
+        edge,
     )
-    .map(|rows| rows.into_iter().collect())
 }
 
 /// 只沿既有端点索引读这一对的活边；对称边可能以任一方向落库。
@@ -173,6 +180,30 @@ pub(super) fn supports(view: &Query<'_>, id: &str) -> Result<Vec<Support>, SqlEr
         &[id.into(), (MAX_SUPPORTS + 1).into()],
         support,
     )
+}
+
+pub(super) fn supports_for_edges(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<Option<std::collections::HashMap<String, Vec<Support>>>, SqlError> {
+    const LIMIT: u32 = 8192;
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    let rows = view.query_all(
+        &format!(
+            "SELECT {EVIDENCE}, relation_id FROM json_each(?1) j
+                  CROSS JOIN grf_relation_evidence ON relation_id=j.value LIMIT ?2"
+        ),
+        &[ids.as_str().into(), (LIMIT + 1).into()],
+        |row| Ok((row.get_text(10)?, support(row)?)),
+    )?;
+    if rows.len() > LIMIT as usize {
+        return Ok(None);
+    }
+    let mut supports = std::collections::HashMap::<String, Vec<_>>::new();
+    for (id, support) in rows {
+        supports.entry(id).or_default().push(support);
+    }
+    Ok(Some(supports))
 }
 
 pub(super) fn evidence_page(
