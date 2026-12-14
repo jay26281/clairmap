@@ -28,8 +28,9 @@ pub(crate) use maintenance::{
 };
 pub(crate) use overview::{neighbors, relation_counts};
 pub(crate) use read::{
-    RelationFilter, degree, incident_relations, relation_detail, relation_page,
-    relations_at_mention, relations_for_documents, with_page_budget,
+    RelationFilter, degree, degree_for_id, enrich_entity_list, incident_candidates,
+    incident_relations, relation_detail, relation_page, relations_at_mention,
+    relations_for_documents, with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::sample_graph_command;

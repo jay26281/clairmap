@@ -7,10 +7,13 @@ use clairmap_contracts::entity::{
 };
 use clairmap_contracts::ingest::DocShowParams;
 use clairmap_contracts::location::{
-    DocLocate, DocLocateParams, EvidenceRevision, LocateState, LocationField, SourceLocation,
+    DocLocate, DocLocateParams, EvidenceRevision, LocateState, LocateWindow, LocationField,
+    SourceLocation,
 };
 use clairmap_contracts::ontology::{EntityType, RelationType};
-use clairmap_contracts::qa_cmd::{QaAbout, QaGap, QaSourceKind, SELECTION_MAX_BYTES};
+use clairmap_contracts::qa_cmd::{
+    QaAbout, QaGap, QaSourceKind, SELECTION_MAX_BYTES, SELECTION_MAX_LOCATIONS,
+};
 use clairmap_contracts::relation::{RelationListParams, RelationShowParams};
 use clairmap_contracts::search::{ByteRange, IndexState, SearchProjectTextParams};
 use clairmap_contracts::search_query::{SearchQueryGap, SearchQueryParams};
@@ -749,9 +752,12 @@ pub(super) fn verified_windows(
     if !row.row_locations.is_empty() {
         let mut windows = Vec::new();
         for anchor in &row.row_locations {
-            let Some(window) =
+            let window = if row.source_type == QaSourceKind::SourceLocation {
+                selected_window(snap, anchor)?
+            } else {
                 location::verified_block(snap.view, anchor, None).map_err(read_error)?
-            else {
+            };
+            let Some(window) = window else {
                 return Ok(None);
             };
             windows.push(window);
@@ -804,6 +810,41 @@ pub(super) fn verified_windows(
         Ok(valid.then_some(result.windows))
     })
     .map_err(read_error)
+}
+
+fn selected_window(
+    snap: &Snapshot<'_>,
+    anchor: &SourceLocation,
+) -> Result<Option<LocateWindow>, CommandError> {
+    let SourceLocation::Block {
+        project_id,
+        doc_epoch: Some(_),
+        range: Some(range),
+        ..
+    } = anchor
+    else {
+        return Ok(None);
+    };
+    if project_id != snap.project || range.start >= range.end {
+        return Ok(None);
+    }
+    let Some(mut window) = location::verified_block(snap.view, anchor, None).map_err(read_error)?
+    else {
+        return Ok(None);
+    };
+    let excerpt = &mut window.excerpt;
+    let Some(text) = excerpt
+        .text
+        .get(range.start - excerpt.start..range.end - excerpt.start)
+    else {
+        return Ok(None);
+    };
+    excerpt.text = text.to_owned();
+    excerpt.cut_before |= excerpt.start < range.start;
+    excerpt.cut_after |= excerpt.end > range.end;
+    excerpt.start = range.start;
+    excerpt.end = range.end;
+    Ok(Some(window))
 }
 
 pub(super) fn about(
@@ -874,22 +915,57 @@ pub(super) fn about(
                     return Err(CommandError::usage("问答选区最多 1024 个 UTF-8 字节"));
                 }
                 // 区间复核使用授权快照中的原字段。只向模型交付选区，窗口上下文不随之出机。
-                let Some(window) =
-                    location::verified_block(snap.view, location, None).map_err(read_error)?
-                else {
+                let Some(window) = selected_window(snap, location)? else {
                     return Ok(None);
                 };
-                let start = range.start - window.excerpt.start;
-                let end = range.end - window.excerpt.start;
-                let Some(text) = window.excerpt.text.get(start..end) else {
-                    return Ok(None);
-                };
-                selected_text = Some(text.to_owned());
+                selected_text = Some(window.excerpt.text);
                 proof.location = Some(window.location);
                 Some(proof)
             } else {
                 still_available(snap, &proof)?.then_some(proof)
             }
+        }
+        QaAbout::SourceLocations { locations } => {
+            if !(1..=SELECTION_MAX_LOCATIONS).contains(&locations.len()) {
+                return Err(CommandError::usage("问答选区需要 1 至 24 个位置"));
+            }
+            let mut bytes = 0usize;
+            let mut anchors = Vec::with_capacity(locations.len());
+            let mut pieces = Vec::with_capacity(locations.len());
+            for anchor in locations {
+                let SourceLocation::Block {
+                    range: Some(range), ..
+                } = anchor
+                else {
+                    return Ok(None);
+                };
+                let Some(len) = range.end.checked_sub(range.start) else {
+                    return Ok(None);
+                };
+                bytes = bytes.saturating_add(len);
+                if bytes > SELECTION_MAX_BYTES {
+                    return Err(CommandError::usage("问答选区合计最多 1024 个 UTF-8 字节"));
+                }
+                let Some(window) = selected_window(snap, anchor)? else {
+                    return Ok(None);
+                };
+                anchors.push(window.location);
+                pieces.push(window.excerpt.text);
+            }
+            let primary = &anchors[0];
+            let Some(params) = DocLocateParams::from_location(primary) else {
+                return Ok(None);
+            };
+            selected_text = Some(pieces.join("\t"));
+            Some(Proof {
+                source_type: QaSourceKind::SourceLocation,
+                object_id: params.document,
+                location: Some(primary.clone()),
+                row_locations: anchors,
+                mention: None,
+                document_epoch: None,
+                data_revision: None,
+            })
         }
     };
     Ok(proof.map(|proof| PreparedAbout {

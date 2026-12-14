@@ -9,10 +9,11 @@ use crate::common::{Hlc, Span};
 use crate::extract_cmd::ConfidenceBand;
 use crate::graph::TypeFilter;
 use crate::ontology::{EntityCategory, EntityType, MentionPart, Source, Status};
+use crate::relation::RelationEndpoint;
 use crate::rulepack::NestedRelation;
 
 /// `entity list` 的参数。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EntityListParams {
     /// 命令级项目覆盖；缺省为当前项目。
@@ -27,6 +28,19 @@ pub struct EntityListParams {
     /// 仅列在指定文档有证据的实体；可用文档 ID 或前缀。
     #[serde(default)]
     pub doc: Option<String>,
+    /// 与 doc 一起用，纳入指定文档及其全部当前子件。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub descendants: bool,
+    /// 按显示值或唯一规范值做包含匹配，折叠大小写和全角 ASCII。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 1024), extend("x-untrusted" = true))]
+    pub query: Option<String>,
+    /// 显式排序，同分时按实体 ID 升序。缺省按实体 ID 升序。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<EntitySort>,
+    /// 为凭据类实体附上有关系证据的主机和账号摘要。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub include_related: bool,
     /// 仅列指定状态；缺省列候选与已确认。
     #[serde(default)]
     pub state: Option<Status>,
@@ -43,6 +57,36 @@ pub struct EntityListParams {
     /// 上一页的游标；缺省从头开始。
     #[serde(default)]
     pub cursor: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EntitySort {
+    EvidenceAsc,
+    EvidenceDesc,
+    ValueAsc,
+    ValueDesc,
+    ConfidenceAsc,
+    ConfidenceDesc,
+    DegreeAsc,
+    DegreeDesc,
+}
+
+impl EntitySort {
+    pub const ALL: [Self; 8] = [
+        Self::EvidenceAsc,
+        Self::EvidenceDesc,
+        Self::ValueAsc,
+        Self::ValueDesc,
+        Self::ConfidenceAsc,
+        Self::ConfidenceDesc,
+        Self::DegreeAsc,
+        Self::DegreeDesc,
+    ];
 }
 
 /// `entity stats` 的参数。
@@ -334,6 +378,20 @@ pub struct EntitySummary {
     /// 活跃候选与确认的相连聚合边数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub degree: Option<u64>,
+    /// 凭据类实体的关联主机和账号，按规范实体 ID 去重。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related: Option<EntityRelated>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntityRelated {
+    #[schemars(length(max = 3))]
+    pub hosts: Vec<RelationEndpoint>,
+    pub host_count: u64,
+    #[schemars(length(max = 3))]
+    pub accounts: Vec<RelationEndpoint>,
+    pub account_count: u64,
 }
 
 /// 基础实体 ID 的生成方式，不是实体状态。

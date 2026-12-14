@@ -124,6 +124,24 @@ pub(super) fn incident_edges(
     )
 }
 
+/// 先用端点索引排除必定没有活边的实体，其余仍走完整的关系复核。
+pub(super) fn incident_candidates(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<std::collections::HashSet<String>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT j.value FROM json_each(?1) j
+         WHERE EXISTS (SELECT 1 FROM grf_relation r INDEXED BY grf_relation_from
+                       WHERE r.from_entity_id=j.value AND r.deleted=0 AND r.state!='rejected')
+            OR EXISTS (SELECT 1 FROM grf_relation r INDEXED BY grf_relation_to
+                       WHERE r.to_entity_id=j.value AND r.deleted=0 AND r.state!='rejected')",
+        &[ids.as_str().into()],
+        |r| r.get_text(0),
+    )
+    .map(|rows| rows.into_iter().collect())
+}
+
 /// 只沿既有端点索引读这一对的活边；对称边可能以任一方向落库。
 pub(super) fn parallel_edges(
     view: &Query<'_>,

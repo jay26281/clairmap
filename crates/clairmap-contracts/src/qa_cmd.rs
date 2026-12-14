@@ -13,6 +13,7 @@ use crate::location::{LocateWindow, SourceLocation};
 pub const STREAM_EVENT_MAX_BYTES: usize = 4 * 1024;
 /// 问答开轮时直接交付的解析块选区原文上限。
 pub const SELECTION_MAX_BYTES: usize = 1024;
+pub const SELECTION_MAX_LOCATIONS: usize = 24;
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -135,6 +136,11 @@ pub enum QaAbout {
     /// 核心复核后读取至多 1024 字节的选区原文。
     SourceLocation {
         location: Box<SourceLocation>,
+    },
+    /// 同一项目的块选区（如表格同行的单元格），按传入顺序读取，合计最多 1024 字节。
+    SourceLocations {
+        #[schemars(length(min = 1, max = 24))]
+        locations: Vec<SourceLocation>,
     },
 }
 

@@ -471,6 +471,29 @@
             "location"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "同一项目的块选区（如表格同行的单元格），按传入顺序读取，合计最多 1024 字节。",
+          "properties": {
+            "locations": {
+              "items": {
+                "$ref": "#/$defs/SourceLocation"
+              },
+              "maxItems": 24,
+              "minItems": 1,
+              "type": "array"
+            },
+            "type": {
+              "const": "source_locations",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "locations"
+          ],
+          "type": "object"
         }
       ]
     },

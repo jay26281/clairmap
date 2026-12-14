@@ -28,6 +28,7 @@ use clairmap_contracts::ontology::{EntityType, IdScheme, OntologyPhase};
 pub use frozen::{host_key, normalize_path, site_key};
 pub use network::idna_to_ascii;
 pub use preview::company_key;
+pub use util::fold_width as fold_fullwidth_ascii;
 
 /// 规范化的作用域（D95 第 4 点）：需要作用域的类型（account、service、web_path、file_path、
 /// file_share、user_group、cloud_resource）由引擎从结构上下文定作用域；定不了时整体加

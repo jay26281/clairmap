@@ -477,6 +477,7 @@ pub(crate) fn run_query_with_evidence(
             documents: &documents,
             source: selectors.source,
             time: selectors.time.range(),
+            ..Default::default()
         },
         predicate: selectors.payload.predicate(),
     };
@@ -940,6 +941,7 @@ mod tests {
                             documents,
                             source,
                             time,
+                            ..Default::default()
                         },
                         predicate,
                     };

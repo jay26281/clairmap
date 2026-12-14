@@ -31,7 +31,7 @@ use crate::modules::{
     self, audit, graph,
     graph::{EntityDecisionError, EntityIntent},
     ingest, project,
-    resolve::{self, EntityFilter, EvidenceFilter, Position, ReadError, Snapshot},
+    resolve::{self, EntityFilter, EntityRanking, EvidenceFilter, Position, ReadError, Snapshot},
 };
 use crate::paths::Locations;
 
@@ -88,6 +88,15 @@ static LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
             .choices(type_choices(&EntityType::ALL)),
         CATEGORY.choices(type_choices(&EntityCategory::ALL)),
         DOC,
+        ArgSpec::flag("descendants", "同时纳入文档的全部子件，与 --doc 一起使用"),
+        ArgSpec::option(
+            "query",
+            "值片段",
+            "搜索显示值或规范值，按大小写和全半角折叠",
+        ),
+        ArgSpec::option("sort", "次序", "按证据数、显示值、置信度或连接数排序")
+            .choices(type_choices(&EntitySort::ALL)),
+        ArgSpec::flag("include_related", "附上凭据关联的主机与账号摘要"),
         STATE,
         ArgSpec::option("band", "置信度档位", "按最终实体置信度档位筛选")
             .choices(&["high", "medium", "low"]),
@@ -306,11 +315,35 @@ fn decision_sample(_engine: &Engine, _scratch: &Path, _operation: &str) -> Value
 
 fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, CommandError> {
     let limit = page_limit(p.limit)?;
+    if p.descendants && p.doc.is_none() {
+        return Err(CommandError::usage("子件汇总需要指定文档"));
+    }
+    if p.query
+        .as_ref()
+        .is_some_and(|q| q.trim().is_empty() || q.len() > 1024 || q.contains('\0'))
+    {
+        return Err(CommandError::usage(
+            "值搜索需要非空且不超过 1024 字节的查询",
+        ));
+    }
+    let query = p.query.as_deref().map(resolve::fold_entity_query);
     let selected = selected_types(p.entity_type, &EntityType::ALL);
     let mut scope =
         json!({"type":type_scope(&selected), "state":p.state, "include_retired":p.include_retired});
     if let Some(band) = p.band {
         scope["band"] = json!(band);
+    }
+    if let Some(query) = &query {
+        scope["query"] = json!(query);
+    }
+    if let Some(sort) = p.sort {
+        scope["sort"] = json!(sort);
+    }
+    if p.descendants {
+        scope["descendants"] = json!(true);
+    }
+    if p.include_related {
+        scope["include_related"] = json!(true);
     }
     let types = if let Some(category) = p.category {
         scope["category"] = json!(category);
@@ -330,38 +363,50 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
         cursor: p.cursor.as_deref(),
         scope,
     };
-    read(engine, request, p.doc.as_deref(), |snap, docs, start| {
-        let filter = EntityFilter {
-            types: &types,
-            state: p.state,
-            band: p.band,
-            include_retired: p.include_retired,
-            evidence: EvidenceFilter {
-                documents: docs,
+    read_with_documents(
+        engine,
+        request,
+        p.doc.as_deref(),
+        p.descendants,
+        |snap, docs, start| {
+            let filter = EntityFilter {
+                types: &types,
+                state: p.state,
+                band: p.band,
+                include_retired: p.include_retired,
+                evidence: EvidenceFilter {
+                    documents: docs,
+                    document_tree: p.descendants,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        };
-        let page = if p.category.is_some() && types.is_empty() {
-            resolve::Page {
-                items: Vec::new(),
-                next: None,
-            }
-        } else {
-            resolve::entity_page_with(snap, &filter, start, limit, |item| {
-                item.degree = Some(graph::degree(snap, item)?);
-                Ok(())
-            })?
-        };
-        Ok((
-            Some(EntityList {
-                items: page.items,
-                next_cursor: None,
-                projection: snap.projection(),
-            }),
-            page.next,
-        ))
-    })
+            };
+            let enrich =
+                |item: &mut EntitySummary| graph::enrich_entity_list(snap, item, p.include_related);
+            let page = if p.category.is_some() && types.is_empty() {
+                resolve::Page {
+                    items: Vec::new(),
+                    next: None,
+                }
+            } else if query.is_some() || p.sort.is_some() {
+                let ranking = EntityRanking {
+                    query: query.as_deref(),
+                    sort: p.sort,
+                };
+                resolve::ranked_entity_page(snap, &filter, ranking, start, limit, enrich)?
+            } else {
+                resolve::entity_page_with(snap, &filter, start, limit, enrich)?
+            };
+            Ok((
+                Some(EntityList {
+                    items: page.items,
+                    next_cursor: None,
+                    projection: snap.projection(),
+                }),
+                page.next,
+            ))
+        },
+    )
     .map(|(mut output, cursor, _)| {
         output.next_cursor = cursor;
         Reply::ok(output)
@@ -829,6 +874,20 @@ pub(super) fn read<T>(
         &Position,
     ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
 ) -> Result<(T, Option<String>, String), CommandError> {
+    read_with_documents(engine, request, doc, false, query)
+}
+
+fn read_with_documents<T>(
+    engine: &Engine,
+    request: ReadCommand<'_>,
+    doc: Option<&str>,
+    descendants: bool,
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        &[String],
+        &Position,
+    ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
+) -> Result<(T, Option<String>, String), CommandError> {
     let ReadTarget {
         mut db,
         mut global,
@@ -874,11 +933,19 @@ pub(super) fn read<T>(
                 .map(|d| ingest::search_resolve_document(view, d))
                 .transpose()
             {
+                Ok(Some(doc)) if descendants => ingest::document_tree(view, &doc)?,
                 Ok(doc) => doc.into_iter().collect::<Vec<_>>(),
                 Err(e) => return Ok(Err(super::ingest::ingest_error(e))),
             };
             let result = (|| {
-                let scope = scope_of(request.scope, request.name, &project, &docs)?;
+                let mut selector = request.scope;
+                if let Some(query) = selector.get("query").and_then(Value::as_str) {
+                    let binding = ids
+                        .labelled("entity-list-query-v1", &[query.as_bytes()])
+                        .map_err(|_| graph_error())?;
+                    selector["query"] = json!(crate::infra::db::hex_lower(&binding));
+                }
+                let scope = scope_of(selector, request.name, &project, &docs)?;
                 if previous.as_ref().is_some_and(|p| p.scope != scope) {
                     return Err(cursor_error());
                 }
@@ -1023,6 +1090,24 @@ mod tests {
             .expect("运行实体统计");
         assert!(reply.error.is_none());
         serde_json::from_value(reply.data).expect("实体统计契约")
+    }
+
+    #[test]
+    fn ers_002_entity_list_sorts_by_live_evidence_in_both_directions() {
+        let env = Env::new();
+        let engine = env.engine();
+        let sample = graph::sample_graph_command(&engine, "merge");
+        for (sort, id, count) in [
+            ("evidence_asc", &sample["b"], 1),
+            ("evidence_desc", &sample["a"], 2),
+        ] {
+            let reply = engine
+                .run_command("entity.list", json!({"sort":sort, "limit":1}))
+                .unwrap();
+            let item = &reply.data["items"][0];
+            assert_eq!(&item["id"], id);
+            assert_eq!(item["evidence_count"], count);
+        }
     }
 
     #[test]

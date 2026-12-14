@@ -1,10 +1,12 @@
 //! D154 关系查询：证据、端点与覆盖均在同一项目快照核对。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use clairmap_contracts::entity::{ProjectionReason, ProjectionState, ProjectionStatus};
+use clairmap_contracts::entity::{
+    EntityRelated, EntitySummary, ProjectionReason, ProjectionState, ProjectionStatus,
+};
 use clairmap_contracts::ontology::{
-    AttributePair, EntityCategory, OntologyPhase, RelationType, Source, Status,
+    AttributePair, EntityCategory, EntityType, OntologyPhase, RelationType, Source, Status,
 };
 use clairmap_contracts::relation::{
     RelationEndpoint, RelationRecord, RelationShow, RelationSummary,
@@ -517,14 +519,74 @@ pub(super) fn adjacency(
     Ok(edges)
 }
 
-pub(crate) fn degree(
-    snap: &Snapshot<'_, '_>,
-    entity: &clairmap_contracts::entity::EntitySummary,
-) -> ReadResult<u64> {
+pub(crate) fn degree(snap: &Snapshot<'_, '_>, entity: &EntitySummary) -> ReadResult<u64> {
     if entity.retired || entity.state == Status::Rejected {
         return Ok(0);
     }
     Ok(adjacency(snap, &entity.id, &[], None, || Ok(()))?.len() as u64)
+}
+
+pub(crate) fn degree_for_id(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<u64> {
+    Ok(adjacency(snap, id, &[], None, || snap.check_budget())?.len() as u64)
+}
+
+pub(crate) fn incident_candidates(
+    snap: &Snapshot<'_, '_>,
+    ids: &[&str],
+) -> ReadResult<HashSet<String>> {
+    Ok(store::incident_candidates(snap.view, ids)?)
+}
+
+pub(crate) fn enrich_entity_list(
+    snap: &Snapshot<'_, '_>,
+    item: &mut EntitySummary,
+    related: bool,
+) -> ReadResult<()> {
+    if !related || item.entity_type.category() != EntityCategory::Credential {
+        if item.degree.is_none() {
+            item.degree = Some(degree(snap, item)?);
+        }
+        return Ok(());
+    }
+    let edges = if item.retired || item.state == Status::Rejected {
+        Vec::new()
+    } else {
+        adjacency(snap, &item.id, &[], None, || snap.check_budget())?
+    };
+    item.degree = Some(edges.len() as u64);
+    let mut hosts = BTreeMap::new();
+    let mut accounts = BTreeMap::new();
+    for edge in edges {
+        if edge.relation_type == RelationType::UsesCredential && edge.to.id == item.id {
+            match edge.from.entity_type {
+                EntityType::Host => {
+                    hosts.insert(edge.from.id.clone(), edge.from);
+                }
+                EntityType::Account => {
+                    accounts.insert(edge.from.id.clone(), edge.from);
+                }
+                _ => {}
+            }
+        }
+    }
+    // 本体的 has_account 连接主机与账号。从已证实使用该凭据的账号向上找一跳。
+    for account in accounts.keys() {
+        let owners = adjacency(snap, account, &[RelationType::HasAccount], None, || {
+            snap.check_budget()
+        })?;
+        for edge in owners {
+            if edge.to.id == *account && edge.from.entity_type == EntityType::Host {
+                hosts.insert(edge.from.id.clone(), edge.from);
+            }
+        }
+    }
+    item.related = Some(EntityRelated {
+        host_count: hosts.len() as u64,
+        account_count: accounts.len() as u64,
+        hosts: hosts.into_values().take(3).collect(),
+        accounts: accounts.into_values().take(3).collect(),
+    });
+    Ok(())
 }
 
 #[allow(dead_code, reason = "D154 读接口，10b 接续")]

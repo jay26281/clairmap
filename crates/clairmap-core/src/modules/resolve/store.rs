@@ -109,6 +109,7 @@ pub(super) fn entities(
     state: Option<&str>,
     historical: bool,
     documents: &[String],
+    limit: u32,
 ) -> Result<Vec<Basis>, SqlError> {
     let types = serde_json::to_string(types).map_err(|_| SqlError::row_shape(0))?;
     let docs = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
@@ -123,7 +124,7 @@ pub(super) fn entities(
                 WHERE s.effective_entity_id IS NULL AND s.document_id IN (SELECT value FROM json_each(?5)))) \
               OR (?4 AND e.id IN (SELECT s.effective_entity_id FROM ers_entity_mention s WHERE s.document_id IN (SELECT value FROM json_each(?5))))) \
             ORDER BY e.id LIMIT ?6"),
-        &[after.into(), types.as_str().into(), state.into(), historical.into(), docs.as_str().into(), (super::read::page_scan(view) + 1).into()], basis_row,
+        &[after.into(), types.as_str().into(), state.into(), historical.into(), docs.as_str().into(), limit.into()], basis_row,
     )
 }
 
@@ -179,6 +180,43 @@ pub(super) fn evidence_rows(
             ORDER BY s.document_id, s.mention_id, s.support_role, s.basis_entity_id LIMIT ?6"),
         &[canonical.into(), key(0).into(), key(1).into(), key(2).into(), key(3).into(), (super::read::page_scan(view) + 1).into()],
         |r| { let id = r.get_text(10)?; if !full_id(&id, "ent_") { return Err(SqlError::row_shape(10)); } Ok((id, support(r)?)) })
+}
+
+/// 批量取得存在唯一规范值的类，与详情使用相同的成员和支持条件。
+pub(super) fn ranking_values(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<std::collections::HashMap<String, String>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT e.canonical_id, min(e.normalized)
+         FROM json_each(?1) j
+         CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=j.value
+         WHERE e.deleted=0 AND e.normalized IS NOT NULL
+           AND EXISTS (SELECT 1 FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
+                       WHERE s.effective_entity_id=j.value AND s.deleted=0
+                         AND coalesce(s.partition_entity_id,s.basis_entity_id)=e.id)
+         GROUP BY e.canonical_id
+         HAVING min(e.canon_v)=max(e.canon_v) AND min(e.normalized)=max(e.normalized)",
+        &[ids.as_str().into()],
+        |r| Ok((r.get_text(0)?, r.get_text(1)?)),
+    )
+    .map(|rows| rows.into_iter().collect())
+}
+
+/// 任何失效的活跃支持都会使整行退出普通列表。通过详情复核的条目，其排序键就是这个计数。
+pub(super) fn ranking_support_counts(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<std::collections::HashMap<String, u64>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT j.value, (SELECT count(*) FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
+                         WHERE s.effective_entity_id=j.value AND s.deleted=0)
+         FROM json_each(?1) j",
+        &[ids.as_str().into()],
+        |r| Ok((r.get_text(0)?, u64::try_from(r.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?)),
+    ).map(|rows| rows.into_iter().collect())
 }
 
 pub(super) fn aliases(

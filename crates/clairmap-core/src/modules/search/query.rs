@@ -86,6 +86,7 @@ pub(crate) struct Request<'a> {
     pub query: &'a str,
     pub limit: usize,
     pub masked: bool,
+    pub include_context: bool,
     pub probe_more: bool,
 }
 
@@ -352,7 +353,8 @@ pub(super) fn visit_matching(
             } else {
                 None
             };
-            let Some(mut checked) = check(view, &m, generation)? else {
+            let Some(mut checked) = check(view, &m, generation, r.include_context && !r.masked)?
+            else {
                 continue;
             };
             if m.field != SearchField::NoteText {
@@ -440,6 +442,8 @@ pub(super) fn visit_matching(
                         start: found.start,
                         end: found.end,
                     }),
+                    context: checked.context.clone(),
+                    hidden: checked.hidden,
                 };
                 let size = serde_json::to_vec(&hit)
                     .map_err(|_| SqlError::row_shape(0))?
@@ -466,12 +470,15 @@ struct Checked {
     text: String,
     locator: Option<clairmap_contracts::ir::Locator>,
     cut: bool,
+    context: Option<SearchContext>,
+    hidden: Option<clairmap_contracts::ir::HiddenReason>,
 }
 
 fn check(
     view: &Query<'_>,
     m: &store::Mapping,
     generation: Option<u32>,
+    include_context: bool,
 ) -> Result<Option<Checked>, SqlError> {
     use SearchField::*;
     if m.field == NoteText {
@@ -492,6 +499,8 @@ fn check(
             text: m.note.clone().ok_or_else(|| SqlError::row_shape(0))?,
             locator: None,
             cut,
+            context: None,
+            hidden: None,
         }));
     }
     if let Some(generation) = generation {
@@ -502,6 +511,12 @@ fn check(
         else {
             return Err(SqlError::row_shape(0));
         };
+        let context = if include_context && m.field != MemberPath {
+            block_context(view, &m.document, generation, &block)?
+        } else {
+            None
+        };
+        let hidden = block.hidden;
         let (fields, locator) = source::block_fields(view, &m.document, block)?;
         let Some((_, text)) = fields
             .into_iter()
@@ -529,6 +544,8 @@ fn check(
             text,
             locator: Some(locator),
             cut: false,
+            context,
+            hidden,
         }));
     }
     let Some(origin) = ingest::search_provenance(view, &m.document, &m.source)? else {
@@ -572,7 +589,33 @@ fn check(
         text,
         locator: None,
         cut: false,
+        context: None,
+        hidden: None,
     }))
+}
+
+fn block_context(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    block: &parse::IrBlock,
+) -> Result<Option<SearchContext>, SqlError> {
+    const SIDE_BYTES: usize = 256;
+    let mut previous = parse::search_neighbors(view, document, generation, block, true)?;
+    previous.reverse();
+    let mut before = previous.join("\n");
+    let mut start = before.len().saturating_sub(SIDE_BYTES);
+    while !before.is_char_boundary(start) {
+        start += 1;
+    }
+    drop(before.drain(..start));
+    let mut after = parse::search_neighbors(view, document, generation, block, false)?.join("\n");
+    let mut end = SIDE_BYTES.min(after.len());
+    while !after.is_char_boundary(end) {
+        end -= 1;
+    }
+    after.truncate(end);
+    Ok((!before.is_empty() || !after.is_empty()).then_some(SearchContext { before, after }))
 }
 
 /// 不把历史笔记出处当代表，也不在预算见底时随意换用更大的 ID。

@@ -84,6 +84,7 @@ pub(crate) fn page(
         query: &params.query,
         limit: MAX_WINDOWS,
         masked: false,
+        include_context: matches!(limit, ReadLimit::Command(_)),
         probe_more: true,
     };
     let index = status(view)?;
@@ -130,6 +131,8 @@ pub(crate) fn page(
                                     kind: hit.kind,
                                     location,
                                     excerpt,
+                                    context: hit.context,
+                                    hidden: hit.hidden,
                                 },
                                 groups,
                             });

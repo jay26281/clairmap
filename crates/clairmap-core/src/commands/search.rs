@@ -525,6 +525,7 @@ fn text(engine: &Engine, params: SearchTextParams) -> Result<Reply<SearchText>, 
             query: &query,
             limit,
             masked,
+            include_context: true,
             probe_more: true,
         };
         let index = search::status(view)?;
@@ -785,6 +786,7 @@ fn filter_search(
                 query,
                 limit,
                 masked: false,
+                include_context: false,
                 probe_more: true,
             };
             filter::text(

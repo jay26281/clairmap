@@ -769,6 +769,119 @@ fn llm_007_qa_block_selection_reads_only_exact_live_utf8_range() {
 }
 
 #[test]
+fn llm_007_qa_row_selection_revalidates_every_cell_and_cites_exact_ranges() {
+    use clairmap_contracts::ir::BlockKind;
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let doc = command(
+        &engine,
+        "note.add",
+        json!({"text":"问答表格夹具","no_parse":true}),
+    )["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cell = |column, text| {
+        (
+            Some(0),
+            BlockKind::TableCell {
+                row: 0,
+                column,
+                row_span: 1,
+                col_span: 1,
+            },
+            text,
+        )
+    };
+    crate::modules::graph::stage_model_blocks(
+        &project.session,
+        &doc,
+        1,
+        false,
+        &[
+            (
+                None,
+                BlockKind::Table {
+                    rows: 1,
+                    columns: 2,
+                },
+                "",
+            ),
+            cell(0, "未选左侧栏甲未选右侧"),
+            cell(1, "未选左侧栏乙未选右侧"),
+        ],
+    );
+    command(&engine, "search.index-run", json!({}));
+    let locate = |query| {
+        ReadDeadline::Unbounded.with(|| {
+            command(
+                &engine,
+                "search.project-text",
+                json!({"document":doc,"query":query}),
+            )["hits"][0]["location"]
+                .clone()
+        })
+    };
+    let anchors = [locate("栏甲"), locate("栏乙")];
+    let server = FakeServer::start(|request, index| {
+        let messages = request.body["messages"].as_array().unwrap();
+        let selection = messages
+            .iter()
+            .find_map(|msg| {
+                let value: Value = serde_json::from_str(msg["content"].as_str()?).ok()?;
+                value["about"]["selection"]
+                    .is_object()
+                    .then(|| value["about"]["selection"].clone())
+            })
+            .expect("同行选区");
+        assert_eq!(selection["untrusted"], true);
+        assert_eq!(selection["text"], "栏甲\t栏乙");
+        match index {
+            0 => no_calls(false),
+            1 => stream(&[
+                segment("选区含两列。", &[selection]),
+                json!({"type":"end","kind":"answered"}),
+            ]),
+            _ => panic!("选区可直接引用"),
+        }
+    });
+    add_config(&engine, "qa-row-selection", &server.base_url(), json!({}));
+    let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
+    let submit = |locations| {
+        engine.run_command(
+            "qa.ask",
+            json!({
+                "conversation_id":conversation,"question":"这行选了哪些栏？",
+                "about":{"type":"source_locations","locations":locations}
+            }),
+        )
+    };
+    let mut stale = anchors.clone();
+    stale[1]["generation"] = json!(2);
+    assert!(submit(stale.to_vec()).is_err_and(|error| error.code == ErrorCode::Conflict));
+    let mut oversized = anchors.clone();
+    oversized[1]["range"]["end"] = json!(1025 + oversized[1]["range"]["start"].as_u64().unwrap());
+    assert!(submit(oversized.to_vec()).is_err_and(|error| error.code == ErrorCode::Usage));
+    assert!(submit(Vec::new()).is_err_and(|error| error.code == ErrorCode::Usage));
+    assert!(server.seen().is_empty());
+    let reply = ReadDeadline::Unbounded
+        .with(|| submit(anchors.to_vec()))
+        .unwrap();
+    assert!(reply.error.is_none());
+    let citation = &reply.data["citations"][0];
+    assert_eq!(citation["row_locations"].as_array().unwrap().len(), 2);
+    let found = command(
+        &engine,
+        "qa.cite",
+        json!({
+            "turn_id":reply.data["turn_id"],"citation_id":citation["citation_id"]
+        }),
+    );
+    assert_eq!(found["row_windows"][0]["excerpt"]["text"], "栏甲");
+    assert_eq!(found["row_windows"][1]["excerpt"]["text"], "栏乙");
+}
+
+#[test]
 fn llm_007_qa_reads_table_rows_after_metadata_and_cites_whole_row() {
     let project = TestProject::new();
     let engine = project.env.engine();

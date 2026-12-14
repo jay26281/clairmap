@@ -16,6 +16,9 @@ use super::store::{self, Basis};
 use crate::infra::db::{Query, SqlError, enum_text};
 use crate::modules::{extract, ingest};
 
+mod ranked;
+pub(crate) use ranked::{EntityRanking, fold as fold_entity_query, ranked_entity_page};
+
 /// 只在条目边界让出；硬中断标志专用于 SQLite 在组装一条记录时触及期限。
 pub(crate) struct PageBudget<'a> {
     pub(crate) exhausted: &'a dyn Fn() -> bool,
@@ -91,9 +94,6 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         if let Some(result) = self.docs.borrow().get(id).copied() {
             return Ok(result);
         }
-        if self.docs.borrow().len() >= 4096 {
-            return Err(ReadError::Budget);
-        }
         let visibility = ingest::document_visibility(self.view, id)?;
         let exists = matches!(
             visibility,
@@ -113,7 +113,10 @@ impl<'a, 'db> Snapshot<'a, 'db> {
                 located: None,
             }
         };
-        self.docs.borrow_mut().insert(id.to_owned(), result);
+        let mut docs = self.docs.borrow_mut();
+        if docs.len() < 4096 {
+            docs.insert(id.to_owned(), result);
+        }
         Ok(result)
     }
 
@@ -166,13 +169,17 @@ pub(crate) enum TimeRange {
 #[derive(Default)]
 pub(crate) struct EvidenceFilter<'a> {
     pub(crate) documents: &'a [String],
+    /// 仅用于导入模块在当前快照解析的、已排序去重的子件集合。
+    pub(crate) document_tree: bool,
     pub(crate) source: Option<Source>,
     pub(crate) time: TimeRange,
 }
 
 impl EvidenceFilter<'_> {
     pub(in crate::modules) fn validate(&self) -> ReadResult<()> {
-        if self.documents.len() > 1000 || self.documents.iter().any(|id| !full_id(id, "doc_")) {
+        if (!self.document_tree && self.documents.len() > 1000)
+            || self.documents.iter().any(|id| !full_id(id, "doc_"))
+        {
             return Err(ReadError::Usage);
         }
         match self.time {
@@ -189,7 +196,12 @@ impl EvidenceFilter<'_> {
     }
 
     pub(in crate::modules) fn matches(&self, e: &GraphEvidence) -> bool {
-        (self.documents.is_empty() || self.documents.contains(&e.document_id))
+        (self.documents.is_empty()
+            || if self.document_tree {
+                self.documents.binary_search(&e.document_id).is_ok()
+            } else {
+                self.documents.contains(&e.document_id)
+            })
             && self.source.is_none_or(|source| e.source == source)
             && match self.time {
                 TimeRange::Any => true,
@@ -464,6 +476,17 @@ fn summarize(
     filter: &EvidenceFilter<'_>,
     historical: bool,
 ) -> ReadResult<Option<EntitySummary>> {
+    summary_evidence(snap, basis, filter, historical)?
+        .map(|(count, retired)| make_summary(snap, basis, count, retired))
+        .transpose()
+}
+
+fn summary_evidence(
+    snap: &Snapshot<'_, '_>,
+    basis: &Basis,
+    filter: &EvidenceFilter<'_>,
+    historical: bool,
+) -> ReadResult<Option<(u64, bool)>> {
     if basis.member.entity_type.phase() != OntologyPhase::M1 {
         return Ok(None);
     }
@@ -481,7 +504,7 @@ fn summarize(
     if !matched || evidence_count == 0 || (retired && !historical) {
         return Ok(None);
     }
-    make_summary(snap, basis, evidence_count, retired).map(Some)
+    Ok(Some((evidence_count, retired)))
 }
 
 fn make_summary(
@@ -510,6 +533,7 @@ fn make_summary(
         evidence_count,
         retired,
         degree: None,
+        related: None,
     })
 }
 
@@ -562,6 +586,7 @@ pub(crate) fn entity_page_with(
         state.as_deref(),
         filter.include_retired,
         filter.evidence.documents,
+        page_scan(snap.view) + 1,
     )?;
     let scan = page_scan(snap.view) as usize;
     let more = rows.len() > scan;
@@ -752,6 +777,7 @@ pub(crate) fn live_entity_page(
         state.as_deref(),
         false,
         filter.evidence.documents,
+        page_scan(snap.view) + 1,
     )?;
     let more = rows.len() > MAX_SCAN as usize;
     let mut page = Page {

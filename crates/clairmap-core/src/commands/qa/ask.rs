@@ -352,7 +352,8 @@ impl PromptHistory {
         }
         let mut about_hint = None;
         if let Some(about) = turn.about.as_ref() {
-            let selection = matches!(about, QaAbout::SourceLocation { location }
+            let selection = matches!(about, QaAbout::SourceLocations { .. })
+                || matches!(about, QaAbout::SourceLocation { location }
                 if matches!(location.as_ref(), clairmap_contracts::location::SourceLocation::Block { range: Some(_), .. }));
             let about_deadline = if selection {
                 history_deadline
