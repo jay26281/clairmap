@@ -24,7 +24,7 @@ use crate::Engine;
 use crate::infra::db::{DbError, Query, SqlError, SqlErrorKind};
 use crate::infra::jobs::{self, JobKind};
 use crate::modules::{
-    extract as ext, graph, llm, navigation, parse as prs, project, search as sch,
+    extract as ext, graph, llm, navigation, parse as prs, project, rsk, search as sch,
 };
 use crate::runtime::Runtime;
 
@@ -40,14 +40,7 @@ pub(super) const GROUPS: &[Group] = &[Group {
     summary: "后台流水线：查看进度、推进、检查和重排失败项",
 }];
 
-// 风险段进入契约之后，运行器仍按现有队列的五段运行。接入风险队列时改用 PipelineSegment::ALL。
-const IMPLEMENTED_SEGMENTS: [PipelineSegment; 5] = [
-    PipelineSegment::Parse,
-    PipelineSegment::Extract,
-    PipelineSegment::Graph,
-    PipelineSegment::Index,
-    PipelineSegment::Llm,
-];
+const IMPLEMENTED_SEGMENTS: [PipelineSegment; 6] = PipelineSegment::ALL;
 
 const SEGMENTS: &[&str] = &["parse", "extract", "graph", "risk", "index", "llm"];
 const SEGMENT: ArgSpec = ArgSpec::option("segment", "段", "流水线段").choices(SEGMENTS);
@@ -59,6 +52,7 @@ pub(super) const ACTIONS: &[AuditAction] = &[
     AuditAction::Parse,
     AuditAction::Extract,
     AuditAction::GraphProject,
+    AuditAction::RiskAnalyze,
     AuditAction::SearchIndex,
     AuditAction::LlmQueueChange,
     AuditAction::LlmCall,
@@ -190,6 +184,7 @@ fn action(segment: PipelineSegment) -> AuditAction {
     match segment {
         PipelineSegment::Parse => AuditAction::Parse,
         PipelineSegment::Graph => AuditAction::GraphProject,
+        PipelineSegment::Risk => AuditAction::RiskAnalyze,
         PipelineSegment::Index => AuditAction::SearchIndex,
         PipelineSegment::Llm => AuditAction::LlmQueueChange,
         _ => AuditAction::Extract,
@@ -325,9 +320,10 @@ impl Followup {
             PipelineUntil::None => &[],
             PipelineUntil::Parse => &[Parse],
             PipelineUntil::Extract => &[Parse, Extract],
-            PipelineUntil::Graph | PipelineUntil::Risk => &[Parse, Extract, Graph],
+            PipelineUntil::Graph => &[Parse, Extract, Graph],
+            PipelineUntil::Risk => &[Parse, Extract, Graph, Risk],
             PipelineUntil::All => &IMPLEMENTED_SEGMENTS,
-            _ => &[Parse, Extract, Graph, Index],
+            _ => &[Parse, Extract, Graph, Risk, Index],
         }
     }
 }
@@ -376,7 +372,10 @@ fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, Comman
     let (project_id, initial) = snapshot(engine, params.project.as_deref())?;
     let can_work = initial.status.segments.iter().any(|s| {
         selected.contains(&s.segment)
-            && (s.pending != 0 || s.running != 0 || s.summary_pending == Some(true))
+            && (s.pending != 0
+                || s.running != 0
+                || s.summary_pending == Some(true)
+                || (s.segment == PipelineSegment::Risk && s.state == SegmentState::Queued))
     }) || (initial.index_scanning && selected.contains(&PipelineSegment::Index));
     let deadline = params
         .budget_secs
@@ -509,6 +508,7 @@ enum Batch {
     ParseError(prs::ParseError),
     Extracted(ExtractSummary, u64),
     Projected(graph::GraphMaintenance),
+    Risk(clairmap_contracts::finding::FindingRun, u64),
     Indexed(clairmap_contracts::search::IndexRun),
 }
 
@@ -518,6 +518,8 @@ struct DriveContext<'a> {
     session: &'a project::ProjectSession,
     sandbox: OnceCell<(SandboxConfig, MinLevelSource)>,
     cooperative: bool,
+    graph_selected: bool,
+    risk_preparation: rsk::BatchPreparation,
 }
 
 impl DriveContext<'_> {
@@ -732,6 +734,42 @@ fn batch(
                 Err(e) => failure(e),
             }
         }
+        PipelineSegment::Risk => {
+            // 同一轮还在发布图谱时，合并连续登记的资料再装配风险读快照。
+            if context.graph_selected && session.db.read(graph::pipeline_due).map_err(db_error)? {
+                return Ok(Batch::Waiting);
+            }
+            let (pending, failed) = session.db.read(rsk::queued).map_err(db_error)?;
+            if pending == 0 {
+                return Ok(Batch::Empty);
+            }
+            let Some(lock) = active_guard(context)? else {
+                return Ok(Batch::Locked);
+            };
+            if stop() {
+                return Ok(Batch::Waiting);
+            }
+            let interrupt = engine.interrupt();
+            let result = rsk::run(
+                session,
+                &runtime.global,
+                &runtime.client,
+                rsk::RunOptions {
+                    mode: clairmap_contracts::finding::RiskRunMode::Incremental,
+                    budget: Some(slice_end.saturating_duration_since(Instant::now())),
+                    interrupt: interrupt.as_deref(),
+                    // 同一快照的首次读取可跨过时间片；完成一批后检查总预算。
+                    yield_now: &|| engine.pipeline_should_yield(),
+                    preparation: Some(&context.risk_preparation),
+                },
+                lock,
+            );
+            match result {
+                Ok(result) => Ok(Batch::Risk(result, failed)),
+                Err(rsk::Error::Busy) => Ok(Batch::Locked),
+                Err(error) => Err(super::finding::error(error)),
+            }
+        }
         PipelineSegment::Index => {
             let Some(state) = session.db.read(sch::pipeline_due).map_err(db_error)? else {
                 return Ok(Batch::Empty);
@@ -826,7 +864,9 @@ fn drive(
         runtime,
         session,
         sandbox: OnceCell::new(),
+        risk_preparation: rsk::BatchPreparation::default(),
         cooperative: stoppable,
+        graph_selected: selected.contains(&PipelineSegment::Graph),
     };
     let env = runtime.project_env();
     let archived = project::registry_state(&env, &session.id)
@@ -856,11 +896,11 @@ fn drive(
     };
     let budget_now = || deadline.is_some_and(|t| Instant::now() >= t);
     let stop = || interrupted_now() || engine.pipeline_should_yield() || budget_now();
-    let mut order = [0, 1, 2, 3, 4];
+    let mut order = [0, 1, 2, 3, 4, 5];
     let rotate = bounded && selected.len() > 1;
     // 元数据索引无需等待解析。首次协作调用先给它一个时间片，之后从上次让行处继续。
     let first = if rotate {
-        order[..4].rotate_right(1);
+        order[..5].rotate_right(1);
         engine.pipeline_rates.next_batch.load(Ordering::Relaxed)
     } else {
         0
@@ -970,6 +1010,16 @@ fn drive(
                     (result.published + result.failed, result.failed)
                 }
 
+                Batch::Risk(result, previous_failures) => {
+                    row.remaining = result.pending;
+                    if result.yielded && !stop() {
+                        skipped.insert(segment);
+                        row.state = SegmentState::WaitingLock;
+                        continue;
+                    }
+                    let failed = result.failed.saturating_sub(previous_failures);
+                    (result.documents + failed, failed)
+                }
                 Batch::Indexed(result) => {
                     row.op_id = Some(result.op_id);
                     row.remaining = result.remaining;
@@ -986,6 +1036,7 @@ fn drive(
             let total = completed + row.remaining;
             let phase = match segment {
                 PipelineSegment::Graph => ProgressPhase::Projecting { total },
+                PipelineSegment::Risk => ProgressPhase::AssessingRisk { total },
                 PipelineSegment::Index => ProgressPhase::Indexing { total },
                 PipelineSegment::Parse => {
                     let remaining = session.db.read(jobs::queued_count).map_err(db_error)?;
@@ -1025,12 +1076,11 @@ fn drive(
         .global
         .read(|global| {
             Ok(session.db.read(|v| {
-                let stale = status::stale_documents(v, global, archived)?;
                 describe(
                     v,
+                    global,
                     archived,
                     worker,
-                    stale,
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
                 )
             }))
@@ -1163,7 +1213,11 @@ pub(super) fn note_follow(
             engine,
             runtime,
             session,
-            &[PipelineSegment::Graph, PipelineSegment::Index],
+            &[
+                PipelineSegment::Graph,
+                PipelineSegment::Risk,
+                PipelineSegment::Index,
+            ],
             &params,
             Some(deadline()),
             true,

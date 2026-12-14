@@ -1,3 +1,5 @@
+mod bench;
+
 use clairmap_contracts::{
     audit::AuditAction, common::Severity, extract_cmd::ConfidenceBand, finding::*,
 };
@@ -45,6 +47,7 @@ fn draft() -> FindingDraft {
         impact: Vec::new(),
         evidence: Vec::new(),
         evidence_counts: Vec::new(),
+        documents: Default::default(),
         evidence_count: 0,
         document_count: 0,
         impact_count: 0,
@@ -271,7 +274,7 @@ fn grf_008_rules_changed_still_consumes_changed_documents_without_recalculating_
             OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
             |tx| {
                 store::persist(tx, &untouched, "old")?;
-                store::complete(tx, Some("old"), Some(0), &Default::default())?;
+                store::finish_batch(tx, Some("old"), Some(0), &Default::default(), true)?;
                 Ok::<_, Error>(())
             },
         )
@@ -295,4 +298,219 @@ fn grf_008_rules_changed_still_consumes_changed_documents_without_recalculating_
         .run_command("finding.run", serde_json::json!({"stale":true}))
         .unwrap();
     assert_eq!(stale.data["findings_gone"], 1);
+}
+
+fn command(engine: &crate::Engine, name: &str, args: serde_json::Value) -> serde_json::Value {
+    let reply = engine
+        .run_command(name, args)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert!(reply.error.is_none(), "{name}");
+    reply.data
+}
+
+fn risk_row(engine: &crate::Engine) -> serde_json::Value {
+    command(engine, "pipeline.status", serde_json::json!({}))["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["segment"] == "risk")
+        .unwrap()
+        .clone()
+}
+
+fn stage_risk_document(
+    engine: &crate::Engine,
+    session: &project::ProjectSession,
+    n: u32,
+) -> String {
+    use serde_json::json;
+    let value_key = if n >= 10 { n % 3 } else { n };
+    let body = format!(
+        "测试样本·虚拟数据 {n}\nusername=review-{n}\npassword=Synthetic-Review-{value_key}-u73!"
+    );
+    let note = command(engine, "note.add", json!({"text":body, "no_parse":true}));
+    let doc = note["document_id"].as_str().unwrap().to_owned();
+    crate::modules::graph::stage_paragraphs(session, &doc, 1, false, &[&body]);
+    crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+        command(
+            engine,
+            "pipeline.run",
+            json!({"segment":["extract","graph"]}),
+        )
+    });
+    doc
+}
+
+#[test]
+fn grf_008_pipeline_waits_for_backfill_and_stale_approval_but_processes_new_documents() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let old = stage_risk_document(&engine, &session, 1);
+    assert_eq!(risk_row(&engine)["pending"], 1);
+
+    // 模拟升级时图谱已发布、风险队列与资料摘要尚未建立。
+    let spec = || OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id);
+    session
+        .db
+        .write(spec(), |tx| {
+            tx.execute("DELETE FROM rsk_pending", &[])?;
+            Ok::<_, SqlError>(())
+        })
+        .unwrap();
+    assert_eq!(
+        risk_row(&engine)["waiting"],
+        json!([{"condition":"backfill_required","count":1}])
+    );
+    session
+        .db
+        .write(spec(), |tx| {
+            store::enqueue_plan(tx, &old, "all")?;
+            store::set_mode(tx, RiskRunMode::All, "previous", 0)
+        })
+        .unwrap();
+
+    stage_risk_document(&engine, &session, 2);
+    let progress = command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    assert_eq!(progress["segments"][3]["processed"], 1);
+    assert_eq!(
+        risk_row(&engine)["waiting"],
+        json!([{"condition":"backfill_required","count":1}])
+    );
+
+    // 显式授权后，即使当次中断，普通后台调用也能续跑。
+    let stopped =
+        env.engine()
+            .with_interrupt(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                true,
+            )));
+    assert_eq!(
+        command(&stopped, "finding.run", json!({"all":true}))["interrupted"],
+        true
+    );
+    command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    assert_eq!(risk_row(&engine)["done"], 2);
+
+    session
+        .db
+        .write(spec(), |tx| {
+            tx.execute(
+                "UPDATE rsk_finding SET fingerprint='old' WHERE anchor_kind='entity' AND id IN
+            (SELECT finding_id FROM rsk_finding_evidence WHERE document_id=?1)",
+                &[old.as_str().into()],
+            )?;
+            Ok::<_, SqlError>(())
+        })
+        .unwrap();
+    assert_eq!(
+        risk_row(&engine)["waiting"],
+        json!([{"condition":"rules_changed","count":1}])
+    );
+    stage_risk_document(&engine, &session, 3);
+    command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    assert_eq!(
+        risk_row(&engine)["waiting"],
+        json!([{"condition":"rules_changed","count":1}])
+    );
+    assert_eq!(
+        command(&stopped, "finding.run", json!({"stale":true}))["interrupted"],
+        true
+    );
+    command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    assert_eq!(risk_row(&engine)["done"], 3);
+    assert!(risk_row(&engine)["waiting"].is_null());
+}
+
+#[test]
+fn grf_008_pipeline_retries_a_risk_failure_with_no_file_name() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let doc = stage_risk_document(&engine, &session, 4);
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            let queued = store::pending(&tx.query_view(), true, 32)?;
+            store::fail(tx, &queued, "input_unreadable")
+        })
+        .unwrap();
+    let failures = command(&engine, "pipeline.failures", json!({"segment":"risk"}));
+    assert_eq!(failures["items"][0]["document_id"], doc);
+    assert_eq!(failures["items"][0]["reason"], "input_unreadable");
+    assert!(failures["items"][0]["file_name"].is_null());
+    assert_eq!(risk_row(&engine)["failed"], 1);
+    assert_eq!(
+        command(
+            &engine,
+            "pipeline.retry",
+            json!({"segment":"risk","doc":[doc]})
+        )["requeued"],
+        1
+    );
+    assert_eq!(risk_row(&engine)["pending"], 1);
+    command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    assert_eq!(risk_row(&engine)["failed"], 0);
+    assert_eq!(risk_row(&engine)["done"], 1);
+}
+
+#[test]
+fn grf_008_shuffled_pipeline_incremental_matches_full_findings_and_evidence() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    // 固定种子打乱顺序，让 CI 可重复；每份资料单独发布并消费待办。
+    let mut order: Vec<_> = (10..18).collect();
+    let mut seed = 0x0423_01adu32;
+    for n in (1..order.len()).rev() {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        order.swap(n, seed as usize % (n + 1));
+    }
+    for n in order {
+        stage_risk_document(&engine, &session, n);
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    }
+    let list = || {
+        command(&engine, "finding.list", json!({}))["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let details = || {
+        list()
+            .iter()
+            .map(|finding| {
+                let mut details = command(&engine, "finding.show", json!({"id":finding["id"]}));
+                // 重算时间不是检测结果的一部分。
+                details["finding"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("last_seen");
+                for related in details["related"].as_array_mut().unwrap() {
+                    related.as_object_mut().unwrap().remove("last_seen");
+                }
+                (finding["id"].as_str().unwrap().to_owned(), details)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let incremental = details();
+    assert!(incremental.len() >= 3);
+    let recomputed = command(&engine, "finding.run", json!({"all":true}));
+    assert_eq!(recomputed["documents"], 8);
+    assert_eq!(recomputed["findings_changed"], 0);
+    assert!(incremental == details(), "发现或证据存在差异");
 }

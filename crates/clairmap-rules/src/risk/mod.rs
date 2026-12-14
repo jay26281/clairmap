@@ -65,6 +65,8 @@ pub struct FindingDraft {
     pub impact: Vec<ImpactRef>,
     pub evidence: Vec<FindingEvidence>,
     pub evidence_counts: Vec<EvidenceCount>,
+    /// 截断展示证据前的全部资料归属，供增量排程定位锚点。
+    pub documents: BTreeSet<String>,
     pub evidence_count: u64,
     pub document_count: u64,
     pub impact_count: u64,
@@ -327,10 +329,11 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
             self.index,
             &candidate.impact,
             &anchor,
-            documents,
+            &documents,
             severity.level,
             confidence.score,
         );
+        let documents = documents.into_iter().map(str::to_owned).collect();
         let evidence_count = candidate.evidence.len() as u64;
         candidate.evidence.truncate(MAX_EVIDENCE);
         let remediation = subkind
@@ -359,6 +362,7 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
             impact: candidate.impact,
             evidence: candidate.evidence,
             evidence_counts: candidate.counts,
+            documents,
             evidence_count,
             document_count,
             impact_count,
@@ -537,7 +541,7 @@ fn score(
     index: &Index<'_>,
     impact: &[ImpactRef],
     anchor: &FindingAnchor,
-    documents: BTreeSet<&str>,
+    documents: &BTreeSet<&str>,
     severity: Severity,
     confidence: f32,
 ) -> RiskScore {

@@ -19,7 +19,8 @@ pub(crate) use tests::{stage_model_blocks, stage_paragraphs};
 mod write;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 pub(crate) use maintenance::{
-    invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, retry_pipeline_document,
+    invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
+    published_risk_inputs, retry_pipeline_document,
 };
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::{

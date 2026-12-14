@@ -12,7 +12,7 @@ use clairmap_contracts::search::IndexState;
 
 use super::{
     CommandError, Engine, IMPLEMENTED_SEGMENTS, ProjectState, Query, SqlError, db_error, enabled,
-    ext, graph, jobs, kinds, sch, search, table,
+    ext, graph, jobs, kinds, rsk, sch, search, table,
 };
 
 fn unit(segment: PipelineSegment) -> SegmentUnit {
@@ -34,14 +34,16 @@ pub(super) struct Snapshot {
 
 pub(super) fn describe(
     view: &Query<'_>,
+    global: &Query<'_>,
     archived: bool,
     worker: bool,
-    stale: u64,
     model: Result<&str, WaitCondition>,
 ) -> Result<Snapshot, SqlError> {
+    let stale = stale_documents(view, global, archived)?;
     let mut index_scanning = false;
     let mut segments = Vec::new();
     for segment in IMPLEMENTED_SEGMENTS {
+        let mut risk_runnable = false;
         let mut row = SegmentStatus {
             segment,
             unit: unit(segment),
@@ -124,6 +126,26 @@ pub(super) fn describe(
                     wait(&mut row, WaitCondition::BackfillRequired, 0);
                 }
             }
+            PipelineSegment::Risk => {
+                if table(view, "rsk_state")? {
+                    let risk = rsk::pipeline::status(view, global)?;
+                    risk_runnable = risk.runnable;
+                    row.done = risk.done;
+                    row.pending = risk.pending;
+                    row.failed_by_reason = risk.failures;
+                    if risk.backfill != 0 {
+                        wait(&mut row, WaitCondition::BackfillRequired, risk.backfill);
+                    }
+                    if risk.stale != 0 {
+                        wait(&mut row, WaitCondition::RulesChanged, risk.stale);
+                    }
+                } else if table(view, "grf_projection_state")? {
+                    let count = graph::pipeline_counts(view)?.done;
+                    if count != 0 {
+                        wait(&mut row, WaitCondition::BackfillRequired, count);
+                    }
+                }
+            }
             PipelineSegment::Index => {
                 let index = sch::status(view)?;
                 index_scanning = index.state == IndexState::Building;
@@ -171,6 +193,7 @@ pub(super) fn describe(
         row.state = if segment == PipelineSegment::Llm && model == Err(WaitCondition::LlmDisabled) {
             SegmentState::Disabled
         } else if row.pending != 0
+            || risk_runnable
             || row.running != 0
             || row.summary_pending == Some(true)
             || (segment == PipelineSegment::Index && index_scanning)
@@ -186,9 +209,11 @@ pub(super) fn describe(
     Ok(Snapshot {
         status: PipelineStatus {
             caught_up: !index_scanning
-                && segments
-                    .iter()
-                    .all(|s| s.pending + s.running == 0 && s.summary_pending != Some(true)),
+                && segments.iter().all(|s| {
+                    s.pending + s.running == 0
+                        && s.summary_pending != Some(true)
+                        && !(s.segment == PipelineSegment::Risk && s.state == SegmentState::Queued)
+                }),
             segments,
         },
         index_scanning,
@@ -225,12 +250,11 @@ pub(super) fn snapshot(
         .read(|global| {
             let model = super::llm::run::pipeline_model(global, local.config.pipeline.llm_auto)?;
             Ok(db.read(|view| {
-                let stale = stale_documents(view, global, archived)?;
                 describe(
                     view,
+                    global,
                     archived,
                     worker_available(),
-                    stale,
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
                 )
             }))
@@ -244,6 +268,7 @@ pub(super) fn snapshot(
             PipelineSegment::Parse => actions.contains(&AuditAction::Parse),
             PipelineSegment::Extract => actions.contains(&AuditAction::Extract),
             PipelineSegment::Graph => GraphReservation::live(&path).unwrap_or(false),
+            PipelineSegment::Risk => actions.contains(&AuditAction::RiskAnalyze),
             PipelineSegment::Index => {
                 actions.contains(&AuditAction::SearchIndex)
                     || IndexReservation::live(&path).unwrap_or(false)
@@ -251,6 +276,9 @@ pub(super) fn snapshot(
             PipelineSegment::Llm => actions.contains(&AuditAction::LlmQueueChange),
             _ => false,
         };
+        if row.segment == PipelineSegment::Risk && archived {
+            continue;
+        }
         if live || engine.pipeline_active(&target.project, row.segment) {
             row.state = SegmentState::Running;
             result.status.caught_up = false;

@@ -66,7 +66,12 @@ impl From<&FindingDraft> for Payload {
 pub(super) struct Pending {
     pub kind: String,
     pub id: String,
+    pub stale: bool,
+    pub stamp: i64,
 }
+
+// 授权的重算计划随规则指纹失效。上游提交登记的工作始终可以推进。
+const ELIGIBLE: &str = "(reason NOT IN ('all','stale') OR ?1)";
 
 pub(super) fn enqueue(tx: &mut Tx<'_>, kind: &str, id: &str, reason: &str) -> Result<(), SqlError> {
     tx.execute(
@@ -83,18 +88,67 @@ pub(super) fn enqueue(tx: &mut Tx<'_>, kind: &str, id: &str, reason: &str) -> Re
     Ok(())
 }
 
-pub(super) fn pending(view: &Query<'_>, limit: u32) -> Result<Vec<Pending>, SqlError> {
+pub(super) fn enqueue_plan(tx: &mut Tx<'_>, doc: &str, reason: &str) -> Result<(), SqlError> {
+    tx.execute(
+        "INSERT INTO rsk_pending(kind,scope_id,reason,queued_hlc) VALUES ('document',?1,?2,?3)
+         ON CONFLICT(kind,scope_id) DO UPDATE SET reason=excluded.reason,queued_hlc=excluded.queued_hlc,error_class=NULL
+         WHERE rsk_pending.reason IN ('all','stale') AND (rsk_pending.reason<>'all' OR excluded.reason='all')",
+        &[doc.into(), reason.into(), tx.hlc_packed().into()],
+    )?;
+    Ok(())
+}
+
+pub(super) fn pending(
+    view: &Query<'_>,
+    approved: bool,
+    limit: u32,
+) -> Result<Vec<Pending>, SqlError> {
     view.query_all(
-        "SELECT kind,scope_id FROM rsk_pending WHERE error_class IS NULL ORDER BY queued_hlc,kind,scope_id LIMIT ?1",
-        &[limit.into()],
-        |row| Ok(Pending { kind: row.get_text(0)?, id: row.get_text(1)? }),
+        &format!(
+            "SELECT kind,scope_id,reason='stale',queued_hlc FROM rsk_pending
+          WHERE {ELIGIBLE} AND error_class IS NULL ORDER BY queued_hlc,kind,scope_id LIMIT ?2"
+        ),
+        &[approved.into(), limit.into()],
+        |row| {
+            Ok(Pending {
+                kind: row.get_text(0)?,
+                id: row.get_text(1)?,
+                stale: row.get_i64(2)? != 0,
+                stamp: row.get_i64(3)?,
+            })
+        },
     )
+}
+
+pub(super) fn due(view: &Query<'_>, approved: bool) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM rsk_pending WHERE {ELIGIBLE} AND error_class IS NULL)"
+        ),
+        &[approved.into()],
+    )? != 0)
+}
+
+pub(super) fn discard_plan(tx: &mut Tx<'_>, reason: &str) -> Result<(), SqlError> {
+    tx.execute("DELETE FROM rsk_pending WHERE reason=?1", &[reason.into()])?;
+    Ok(())
+}
+
+pub(super) fn has_plan(view: &Query<'_>, mode: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM rsk_pending WHERE reason=?1)",
+        &[mode.into()],
+    )? != 0)
 }
 
 pub(super) fn remove_pending(tx: &mut Tx<'_>, pending: &Pending) -> Result<(), SqlError> {
     tx.execute(
-        "DELETE FROM rsk_pending WHERE kind=?1 AND scope_id=?2",
-        &[pending.kind.as_str().into(), pending.id.as_str().into()],
+        "DELETE FROM rsk_pending WHERE kind=?1 AND scope_id=?2 AND queued_hlc=?3",
+        &[
+            pending.kind.as_str().into(),
+            pending.id.as_str().into(),
+            pending.stamp.into(),
+        ],
     )?;
     Ok(())
 }
@@ -112,21 +166,23 @@ pub(super) struct State {
     pub fingerprint: Option<String>,
     pub mode: Option<String>,
     pub target_fingerprint: Option<String>,
-    pub graph_generation: Option<i64>,
-    pub target_graph_generation: Option<i64>,
+}
+
+impl State {
+    pub(super) fn approved(&self, fingerprint: &str) -> bool {
+        self.target_fingerprint.as_deref() == Some(fingerprint)
+    }
 }
 
 pub(super) fn state(view: &Query<'_>) -> Result<State, SqlError> {
     view.query_row(
-        "SELECT fingerprint,mode,graph_generation,target_fingerprint,target_graph_generation FROM rsk_state WHERE key='project'",
+        "SELECT fingerprint,mode,target_fingerprint FROM rsk_state WHERE key='project'",
         &[],
         |row| {
             Ok(State {
                 fingerprint: row.get_opt_text(0)?,
                 mode: row.get_opt_text(1)?,
-                graph_generation: row.get_opt_i64(2)?,
-                target_fingerprint: row.get_opt_text(3)?,
-                target_graph_generation: row.get_opt_i64(4)?,
+                target_fingerprint: row.get_opt_text(2)?,
             })
         },
     )
@@ -145,24 +201,59 @@ pub(super) fn set_mode(
     Ok(())
 }
 
-pub(super) fn complete(
+pub(super) fn finish_batch(
     tx: &mut Tx<'_>,
     fingerprint: Option<&str>,
     generation: Option<i64>,
     detection: &Detection,
+    clear_plan: bool,
 ) -> Result<(), SqlError> {
     tx.execute(
-        "UPDATE rsk_state SET fingerprint=coalesce(?1,fingerprint), mode=NULL, target_fingerprint=NULL,
-        target_graph_generation=NULL, graph_generation=coalesce(?2,graph_generation),
+        "UPDATE rsk_state SET fingerprint=coalesce(?1,fingerprint),
+        mode=CASE WHEN ?5 THEN NULL ELSE mode END,
+        target_fingerprint=CASE WHEN ?5 THEN NULL ELSE target_fingerprint END,
+        target_graph_generation=CASE WHEN ?5 THEN NULL ELSE target_graph_generation END,
+        graph_generation=coalesce(?2,graph_generation),
         exclusions=?3, entity_exclusions=?4, generation=generation+1 WHERE key='project'",
         &[
             fingerprint.into(),
             generation.into(),
             encode(&detection.exclusions)?.as_str().into(),
             encode(&detection.entity_exclusions)?.as_str().into(),
+            clear_plan.into(),
         ],
     )?;
     Ok(())
+}
+
+pub(super) struct QueueEntry {
+    pub document: String,
+    pub error: Option<String>,
+    pub stamp: i64,
+    pub authorized: bool,
+}
+
+pub(super) fn document_queue(
+    view: &Query<'_>,
+    approved: bool,
+) -> Result<Vec<QueueEntry>, SqlError> {
+    view.query_all(
+        &format!("SELECT scope_id,error_class,queued_hlc,{ELIGIBLE} FROM rsk_pending WHERE kind='document'"),
+        &[approved.into()],
+        |row| Ok(QueueEntry {
+            document: row.get_text(0)?,
+            error: row.get_opt_text(1)?,
+            stamp: row.get_i64(2)?,
+            authorized: row.get_i64(3)? != 0,
+        }),
+    )
+}
+
+pub(super) fn retry_document(tx: &mut Tx<'_>, doc: &str) -> Result<bool, SqlError> {
+    Ok(tx.execute(
+        "UPDATE rsk_pending SET error_class=NULL WHERE kind='document' AND scope_id=?1 AND error_class IS NOT NULL",
+        &[doc.into()],
+    )? != 0)
 }
 
 pub(super) fn exclusions(
@@ -189,12 +280,13 @@ pub(super) fn retry(tx: &mut Tx<'_>) -> Result<(), SqlError> {
     Ok(())
 }
 
-pub(super) fn fail(tx: &mut Tx<'_>, class: &str) -> Result<(), SqlError> {
-    tx.execute(
-        "UPDATE rsk_pending SET error_class=?1 WHERE error_class IS NULL",
-        &[class.into()],
-    )?;
-    tx.execute("UPDATE rsk_state SET mode=NULL WHERE key='project'", &[])?;
+pub(super) fn fail(tx: &mut Tx<'_>, ready: &[Pending], class: &str) -> Result<(), SqlError> {
+    for item in ready {
+        tx.execute(
+            "UPDATE rsk_pending SET error_class=?3,queued_hlc=?4 WHERE kind=?1 AND scope_id=?2 AND queued_hlc=?5 AND error_class IS NULL",
+            &[item.kind.as_str().into(), item.id.as_str().into(), class.into(), tx.hlc_packed().into(), item.stamp.into()],
+        )?;
+    }
     Ok(())
 }
 

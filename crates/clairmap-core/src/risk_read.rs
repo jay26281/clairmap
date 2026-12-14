@@ -72,7 +72,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::{
     common::Hlc,
-    entity::{EntityAliasValue, EntitySummary, ProjectionState},
+    entity::{EntityAliasValue, EntitySummary},
     finding::EvidenceBlock,
     ir::{BlockKind, ExternalRefKind, HiddenReason, TextOrigin},
     location::EvidenceRevision,
@@ -108,20 +108,29 @@ pub(crate) struct RiskRules {
     pub pack: LoadedRiskPack,
     pub fingerprint: String,
     pub disabled: BTreeSet<String>,
-    active: extract::ActiveRuleset,
+    dictionaries: Dictionaries,
 }
 
 impl RiskRules {
     pub fn load(global: &Query<'_>, project: &Query<'_>) -> Result<Self, SqlError> {
         let pack = load_risk_pack(BUILTIN_RISK_PACK, PackOrigin::Builtin)
             .map_err(|_| SqlError::row_shape(0))?;
-        let active = extract::active_ruleset(global, Some(project))?;
-        let mut dictionaries = active
-            .composition
-            .dictionaries
+        let input = extract::dictionary_input(global, Some(project), false)?;
+        let selected = clairmap_rules::dict::select_dictionaries(&input.dictionaries);
+        let vocabulary = toml::from_str(clairmap_rules::builtin::vocabulary())
+            .map_err(|_| SqlError::row_shape(0))?;
+        let registry = toml::from_str(clairmap_rules::builtin::registry())
+            .map_err(|_| SqlError::row_shape(0))?;
+        let dictionaries = Dictionaries::for_risk(
+            &selected,
+            &registry,
+            &clairmap_rules::vocab::Vocab::from_contract(&vocabulary),
+        );
+        let mut digests = input
+            .info
             .iter()
             .filter_map(|entry| {
-                let kind = active.ruleset.dictionaries().risk_kind(&entry.id)?;
+                let kind = dictionaries.risk_kind(&entry.id)?;
                 let mut digest = [0; 32];
                 for (index, slot) in digest.iter_mut().enumerate() {
                     *slot =
@@ -135,28 +144,24 @@ impl RiskRules {
                 })
             })
             .collect::<Vec<_>>();
-        dictionaries.push(RiskDictionaryDigest {
+        digests.push(RiskDictionaryDigest {
             kind: RiskDictionary::PlatformOwned,
             id: "clairmap.platform-registry".into(),
             layer: "builtin".into(),
             digest: Sha256::digest(clairmap_rules::builtin::registry()).into(),
         });
         let disabled = BTreeSet::new();
-        let fingerprint = hex_lower(&risk_ruleset_fingerprint(
-            &[&pack],
-            &disabled,
-            &dictionaries,
-        ));
+        let fingerprint = hex_lower(&risk_ruleset_fingerprint(&[&pack], &disabled, &digests));
         Ok(Self {
             pack,
             fingerprint,
             disabled,
-            active,
+            dictionaries,
         })
     }
 
     pub fn dictionaries(&self) -> &Dictionaries {
-        self.active.ruleset.dictionaries()
+        &self.dictionaries
     }
 }
 
@@ -218,18 +223,6 @@ fn block_kind(kind: &BlockKind) -> EvidenceBlock {
     }
 }
 
-pub(crate) fn documents(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
-    let mut all = Vec::new();
-    loop {
-        let after = all.last().map_or("", String::as_str);
-        let page = ingest::search_document_ids(view, after, 512)?;
-        if page.is_empty() {
-            return Ok(all);
-        }
-        all.extend(page);
-    }
-}
-
 impl RiskSnapshot {
     pub fn load(
         view: &Query<'_>,
@@ -245,12 +238,16 @@ impl RiskSnapshot {
             }
         };
         graph::with_snapshot(view, global, |graph| {
-            if graph.projection().state != ProjectionState::Current {
-                return Err(ReadError::Budget);
+            let mut inputs = Vec::new();
+            for (document, generation) in graph::published_risk_inputs(view)? {
+                check()?;
+                if ingest::search_document(view, &document)? {
+                    inputs.push((document, generation));
+                }
             }
             let mut snapshot = Self {
                 generation: graph.generation,
-                documents: documents(view)?,
+                documents: inputs.iter().map(|(doc, _)| doc.clone()).collect(),
                 ..Self::default()
             };
             let mut assignments = BTreeMap::new();
@@ -270,11 +267,8 @@ impl RiskSnapshot {
                     position = next;
                 }
             }
-            for document in &snapshot.documents {
+            for (document, generation) in &inputs {
                 check()?;
-                let Some(head) = parse::current_ir(view, document)? else {
-                    continue;
-                };
                 let winners: BTreeSet<_> =
                     extract::arbitrate_document(view, document, ids, &ManualSelections::default())?
                         .map(|result| result.winners.into_iter().collect())
@@ -283,7 +277,7 @@ impl RiskSnapshot {
                 let mut after = None;
                 loop {
                     check()?;
-                    let page = parse::ir_blocks_after(view, document, head.generation, after, 128)?;
+                    let page = parse::ir_blocks_after(view, document, *generation, after, 128)?;
                     if page.is_empty() {
                         break;
                     }
@@ -302,7 +296,7 @@ impl RiskSnapshot {
                 }
                 let block_ids: BTreeMap<_, _> =
                     blocks.iter().map(|(id, (seq, ..))| (*seq, id)).collect();
-                for reference in parse::ir_external_refs(view, document, head.generation)? {
+                for reference in parse::ir_external_refs(view, document, *generation)? {
                     snapshot.external.push(External {
                         document: document.clone(),
                         kind: reference.kind,

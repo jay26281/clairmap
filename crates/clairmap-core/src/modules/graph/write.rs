@@ -179,6 +179,7 @@ fn publish_document(
         generation,
     )?;
     let relations_changed = derive::publish(tx, doc, &edges)?;
+    crate::modules::rsk::enqueue_document(tx, doc, "projection")?;
     Ok((
         ProjectionChanges {
             entities_changed: (delta.changed + aliases) as u64,
@@ -312,6 +313,16 @@ pub(crate) fn apply_entity_decision(
                     .iter()
                     .map(|id| after.canonical.get(id).unwrap_or(id).clone())
                     .collect();
+                let risk_entities: Vec<_> = prepared
+                    .basis_entity_ids
+                    .iter()
+                    .flat_map(|id| [id, before.canonical.get(id).unwrap_or(id)])
+                    .chain(canonical_entity_ids.iter())
+                    .cloned()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                crate::modules::rsk::enqueue(tx, &[], &risk_entities, "entity_decision")?;
                 let selection_state = match &prepared.mention_id {
                     Some(_) if op == EntityDecisionOperation::ClearCandidateSelection => {
                         Some(EntitySelectionState::Automatic)

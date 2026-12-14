@@ -349,6 +349,7 @@ fn phase_name(phase: &ProgressPhase) -> &'static str {
         ProgressPhase::Extracting { .. } => "extracting",
         ProgressPhase::Analyzing { .. } => "analyzing",
         ProgressPhase::Projecting { .. } => "projecting",
+        ProgressPhase::AssessingRisk { .. } => "assessing_risk",
         ProgressPhase::Indexing { .. } => "indexing",
     }
 }

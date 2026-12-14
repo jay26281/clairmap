@@ -104,7 +104,7 @@ pub(crate) use self::ruleset::assembly_count;
 #[allow(unused_imports, reason = "切片 8：命令层接入入口")]
 pub(crate) use self::ruleset::{
     ActiveRuleset, OFFICIAL_RULE_KEYS, RulesetOptions, SignatureState, active_ruleset,
-    active_ruleset_with_options,
+    active_ruleset_with_options, dictionary_input,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::run::{

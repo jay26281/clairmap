@@ -321,7 +321,15 @@ fn grf_007_grf_008_decision_recurrence_incremental_and_atomic_export() {
 
     for name in ["fourth.json", "third.json"] {
         import_note(&sandbox, name, value);
-        assert_eq!(sandbox.json_data(&["finding", "run"])["caught_up"], true);
+        let run = sandbox.json_data(&["pipeline", "run", "--segment", "risk"]);
+        let risk = run["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["segment"] == "risk")
+            .unwrap();
+        assert_eq!(risk["processed"], 1);
+        assert_eq!(risk["remaining"], 0);
     }
     let export_all = |name| {
         let path = path_arg(&sandbox.root().join(name));

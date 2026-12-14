@@ -176,11 +176,11 @@ pub(in crate::modules::rsk) fn affected(
     stale: Option<&str>,
 ) -> Result<Vec<String>, SqlError> {
     view.query_all("SELECT id FROM rsk_finding WHERE id=canonical_id AND active=1
-          AND (?3 IS NULL OR fingerprint<>?3) AND (
-          (anchor_kind='project' AND json_array_length(?1)>0)
-          OR (anchor_kind='document' AND anchor_key IN (SELECT value FROM json_each(?1)))
-          OR id IN (SELECT e.finding_id FROM rsk_finding_evidence e WHERE e.deleted=0 AND e.document_id IN (SELECT value FROM json_each(?1)))
-          OR id IN (SELECT s.finding_id FROM rsk_finding_subject s WHERE s.deleted=0 AND s.entity_id IN (SELECT value FROM json_each(?2))))",
+          AND (?3 IS NULL OR fingerprint<>?3) AND id IN (
+              SELECT id FROM rsk_finding WHERE anchor_kind='project' AND json_array_length(?1)>0
+              UNION SELECT id FROM rsk_finding WHERE anchor_kind='document' AND anchor_key IN (SELECT value FROM json_each(?1))
+              UNION SELECT finding_id FROM rsk_finding_evidence WHERE deleted=0 AND document_id IN (SELECT value FROM json_each(?1))
+              UNION SELECT finding_id FROM rsk_finding_subject WHERE deleted=0 AND entity_id IN (SELECT value FROM json_each(?2)))",
         &[docs.into(), entities.into(), stale.into()], |r| r.get_text(0))
 }
 

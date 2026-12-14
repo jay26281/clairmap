@@ -610,6 +610,7 @@ fn corpus(install: &Installation, root: &Path, options: &Options) -> Result<Repo
             .file_name()
             .and_then(OsStr::to_str)
             .context("行业编码无效")?;
+        println!("正在评测行业 {name}");
         let manifest = parse_json(&base.join("manifest.json"))?;
         let files = array(&manifest["files"])?;
         let paths = files
@@ -679,13 +680,34 @@ fn noise(install: &Installation, root: &Path, options: &Options) -> Result<Repor
     }
     files.sort_unstable();
     let project = install.project("噪声")?;
-    install.import(&project, &files, true, false)?;
+    let docs = install.import(&project, &files, true, false)?;
     let rows = install.findings(&project, "--all")?;
+    let mut report = Report::default();
+    if let Some(path) = files
+        .iter()
+        .find(|path| path.ends_with("credential_controls.log"))
+    {
+        let doc = docs
+            .get(path.to_string_lossy().as_ref())
+            .context("凭据噪声夹具没有导入")?;
+        let controls: BTreeSet<_> = rows
+            .iter()
+            .filter(|row| {
+                row.evidence.as_ref().and_then(|e| document(&e.reference)) == Some(doc.as_str())
+            })
+            .map(|row| (&row.id, row.example_only))
+            .collect();
+        let examples = controls.iter().filter(|(_, example)| *example).count();
+        let normal = controls.len() - examples;
+        println!("凭据噪声夹具：非示例 {normal} 项，示例 {examples} 项");
+        if normal != 0 {
+            report.issues.push("凭据噪声夹具出现非示例发现".into());
+        }
+    }
     let findings: BTreeSet<_> = rows
         .into_iter()
         .map(|r| (r.finding_type, r.id, r.example_only))
         .collect();
-    let mut report = Report::default();
     for (kind, _, example) in findings {
         let measure = report.types.entry(kind).or_default();
         if example {
@@ -768,10 +790,11 @@ pub(crate) fn build_cli(root: &Path, locked: bool) -> Result<PathBuf> {
     Ok(cli)
 }
 
-/// 与抽取回归共用刚构建的生产 worker。CI 只评测已登记的风险样本。
-pub(crate) fn run_ci(root: &Path, cli: &Path, worker: &Path) -> Result<()> {
+/// 与抽取回归共用刚构建的生产 worker。快档跑样本集，全档加行业语料与噪声。
+pub(crate) fn run_ci(root: &Path, cli: &Path, worker: &Path, full: bool) -> Result<()> {
+    let set = if full { "all" } else { "samples" };
     println!(
-        "> cargo xtask eval-findings --cli <CLI> --worker <生产 worker> --set samples --no-ocr --check"
+        "> cargo xtask eval-findings --cli <CLI> --worker <生产 worker> --set {set} --no-ocr --check"
     );
     run_command(
         root,
@@ -781,7 +804,7 @@ pub(crate) fn run_ci(root: &Path, cli: &Path, worker: &Path) -> Result<()> {
             "--worker".into(),
             worker.to_str().context("worker 路径不是 UTF-8")?.into(),
             "--set".into(),
-            "samples".into(),
+            set.into(),
             "--no-ocr".into(),
             "--check".into(),
         ],

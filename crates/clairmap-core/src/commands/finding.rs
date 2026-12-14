@@ -148,7 +148,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn error(error: Error) -> CommandError {
+pub(super) fn error(error: Error) -> CommandError {
     let (code, message) = match error {
         Error::Usage => (ErrorCode::Usage, "风险发现参数、日期或游标无效"),
         Error::NotFound => (ErrorCode::NotFound, "找不到指定风险发现"),
@@ -420,6 +420,8 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
             mode,
             budget: p.budget_secs.map(Duration::from_secs),
             interrupt: interrupt.as_deref(),
+            yield_now: &|| engine.pipeline_should_yield(),
+            preparation: None,
         },
         lock,
     )

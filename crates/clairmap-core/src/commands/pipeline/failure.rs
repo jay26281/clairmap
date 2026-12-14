@@ -81,6 +81,9 @@ fn failure_rows(view: &Query<'_>, segment: PipelineSegment) -> Result<Vec<Failur
     match segment {
         PipelineSegment::Index => sch::pipeline_failures(view),
         PipelineSegment::Llm => super::llm::run::pipeline_failures(view),
+        PipelineSegment::Risk if table(view, "rsk_pending")? => {
+            super::rsk::pipeline::failures(view)
+        }
         PipelineSegment::Graph if table(view, "grf_doc_projection")? => {
             graph::pipeline_failures(view)
         }
@@ -90,6 +93,7 @@ fn failure_rows(view: &Query<'_>, segment: PipelineSegment) -> Result<Vec<Failur
 
 fn reason_text(reason: &str) -> &'static str {
     match reason {
+        "input_unreadable" => "风险分析的输入不可读",
         "source_unavailable" => "索引来源不可用",
         "ir_unreadable" => "解析结果不可读或不完整",
         "target_too_large" => "索引目标超过上限",
@@ -171,7 +175,11 @@ pub(super) fn failures(
                 .take(limit)
                 .map(|r| {
                     Ok(PipelineFailure {
-                        file_name: ingest::pipeline_file_name(view, &r.document)?,
+                        file_name: if segment == PipelineSegment::Risk {
+                            None
+                        } else {
+                            ingest::pipeline_file_name(view, &r.document)?
+                        },
                         document_id: r.document,
                         last_attempt_at: u64::try_from(r.stamp >> 16)
                             .ok()
@@ -262,7 +270,7 @@ pub(super) fn retry(
         None
     };
     let mut spec = OpSpec::new(action(segment), session.via).target(&session.id);
-    if segment == PipelineSegment::Index {
+    if matches!(segment, PipelineSegment::Index | PipelineSegment::Risk) {
         spec = spec.detail(AuditDetail::new().label("mode", "retry_failed"));
     }
     let requeued = session
@@ -283,13 +291,16 @@ pub(super) fn retry(
                     }
                     PipelineSegment::Extract => jobs::retry_pipeline_task(tx, &row.id)?,
                     PipelineSegment::Graph => graph::retry_pipeline_document(tx, &row.document)?,
+                    PipelineSegment::Risk => {
+                        super::rsk::pipeline::retry_document(tx, &row.document)?
+                    }
                     PipelineSegment::Index => sch::retry_target(tx, &row)?,
                     PipelineSegment::Llm => super::llm::run::retry_pipeline(tx, &row.id)?,
                     _ => false,
                 });
             }
             let mut detail = AuditDetail::new().count("requeued", changed);
-            if segment == PipelineSegment::Index {
+            if matches!(segment, PipelineSegment::Index | PipelineSegment::Risk) {
                 detail = detail.label("mode", "retry_failed");
             }
             tx.set_detail(detail);

@@ -2,6 +2,7 @@
 
 mod decision;
 mod export;
+pub(crate) mod pipeline;
 mod read;
 mod run;
 mod store;
@@ -12,12 +13,16 @@ mod tests;
 pub(crate) use decision::{decide, validate as validate_decision};
 pub(crate) use export::write as write_export;
 pub(crate) use read::{Filter, ReadContext};
-pub(crate) use run::{RunOptions, run, snapshot_error};
+pub(crate) use run::{BatchPreparation, RunOptions, run, snapshot_error};
 
 use crate::infra::db::{
     DbError, Migration, ModuleMigrations, OpError, SqlError, SqlErrorKind, TableClass, TableSpec,
     WriteError,
 };
+
+pub(crate) fn queued(view: &crate::infra::db::Query<'_>) -> Result<(u64, u64), SqlError> {
+    store::pending_counts(view)
+}
 
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "rsk",
@@ -146,6 +151,7 @@ pub(crate) fn seed_sample(
         impact: Vec::new(),
         evidence: Vec::new(),
         evidence_counts: Vec::new(),
+        documents: Default::default(),
         evidence_count: 0,
         document_count: 1,
         impact_count: 0,
@@ -172,10 +178,18 @@ pub(crate) fn enqueue(
     reason: &'static str,
 ) -> Result<(), SqlError> {
     for id in documents {
-        store::enqueue(tx, "document", id, reason)?;
+        enqueue_document(tx, id, reason)?;
     }
     for id in entities {
         store::enqueue(tx, "entity", id, reason)?;
     }
     Ok(())
+}
+
+pub(crate) fn enqueue_document(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    reason: &'static str,
+) -> Result<(), SqlError> {
+    store::enqueue(tx, "document", document, reason)
 }

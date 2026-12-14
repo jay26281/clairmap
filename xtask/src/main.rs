@@ -61,6 +61,8 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         表格、自由文本，按比例埋入虚构值），单线程跑全部内置包加一个 K 词的关键词词典，报 MiB/s、
                         候选数与（--by-pack 时）各包的耗时占比；目标单核 ≥ 10 MiB/s 只标注、不让命令失败；
                         --corpus 改用本机目录里的日志文件（按日志形态切块，每个文件一份文档），输出只有数量与耗时
+  bench-risk            风险段热库基准（D184）：合成 2 万份资料，测全量及增量、列表、标记、处置的 p95
+                        冒烟规模可经 CLAIRMAP_BENCH_RISK_FILES、CLAIRMAP_BENCH_RISK_ROWS、CLAIRMAP_BENCH_RISK_SAMPLES 调整
   sandbox-matrix [--disposable-runner-i-understand] [--group all|escape|crash|core] [--expect-core-pattern pipe|file]
                         只在一次性运行器上跑的沙箱用例（ADR-0034；规范第 16.2、16.3、16.6 节）：构建带 test-kinds 的 worker，
                         设 CLAIRMAP_DISPOSABLE_RUNNER=1 与 CLAIRMAP_TEST_WORKER_EXE，跑 clairmap-platform 的 test-support（escape）与
@@ -135,6 +137,21 @@ fn run() -> Result<()> {
         "arch" => arch::run(&root),
         "bench-import" => bench::run_command(&root, rest),
         "bench-extract" => bench_extract::run_command(&root, rest),
+        "bench-risk" if rest.is_empty() => cargo(
+            &root,
+            &[
+                "test",
+                "--release",
+                "-p",
+                "clairmap-core",
+                "--lib",
+                "slow_ci_nfr_002_grf_008_risk_pipeline_benchmark",
+                "--",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ],
+        ),
         "crt-static" => crt_static_command(&root),
         "gui-ui" => gui_ui::run(&root),
         "eval-parse" => eval_parse::run_command(&root, rest),
@@ -414,7 +431,7 @@ fn ci(root: &Path, rest: &[String]) -> Result<()> {
                 eval_extract::run_ci(root, worker)?;
             }
             if let Some(cli) = cli {
-                eval_findings::run_ci(root, &cli, worker)?;
+                eval_findings::run_ci(root, &cli, worker, full)?;
             }
         }
         None => println!("本平台没有生产形态的 worker，跳过抽取与风险发现的 CI 回归"),
@@ -677,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn arc_012_ci_runs_finding_samples_after_extraction_on_the_first_shard() {
+    fn arc_012_ci_runs_fast_and_full_findings_after_extraction_on_the_first_shard() {
         let root = super::workspace_root();
         let source = std::fs::read_to_string(root.join("xtask/src/main.rs")).expect("读取 main.rs");
         let body = source
@@ -689,6 +706,10 @@ mod tests {
         let extract = body.find("eval_extract::run_ci").unwrap();
         let findings = body.find("eval_findings::run_ci").unwrap();
         assert!(build < extract && extract < findings);
+        assert!(body[findings..].starts_with("eval_findings::run_ci(root, &cli, worker, full)"));
+        let evaluator = std::fs::read_to_string(root.join("xtask/src/eval_findings.rs"))
+            .expect("读取 eval_findings.rs");
+        assert!(evaluator.contains("if full { \"all\" } else { \"samples\" }"));
         assert!(
             body[..build]
                 .trim_end()

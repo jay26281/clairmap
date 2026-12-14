@@ -211,6 +211,7 @@ pub(crate) fn retire_visibility(
     visibility: DocumentVisibility,
 ) -> Result<u64, SqlError> {
     store::set_visibility(tx, document, visibility)?;
+    crate::modules::rsk::enqueue_document(tx, document, "visibility")?;
     if visibility == DocumentVisibility::Deleted {
         store::set_deleted(tx, document, true)?;
         return store::queue_gc(tx, document);

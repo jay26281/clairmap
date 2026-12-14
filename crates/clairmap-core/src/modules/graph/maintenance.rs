@@ -1472,6 +1472,28 @@ pub(crate) fn pipeline_counts(view: &Query<'_>) -> Result<PipelineCounts, SqlErr
     })
 }
 
+/// 已发布且仍可读的投影，带证据所属的解析代次。
+pub(crate) fn published_risk_inputs(view: &Query<'_>) -> Result<Vec<(String, u32)>, SqlError> {
+    view.query_all(
+        "SELECT document_id, published_generation FROM grf_doc_projection
+         WHERE state='current' ORDER BY document_id",
+        &[],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                u32::try_from(row.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?,
+            ))
+        },
+    )
+}
+
+pub(crate) fn publication_generation(view: &Query<'_>) -> Result<i64, SqlError> {
+    view.query_i64(
+        "SELECT generation FROM grf_projection_state WHERE key='project'",
+        &[],
+    )
+}
+
 pub(crate) fn pipeline_failures(view: &Query<'_>) -> Result<Vec<jobs::FailureRow>, SqlError> {
     let migrated = crate::infra::db::has_migration(view, "grf", 2)?;
     let attempt_columns = if migrated {

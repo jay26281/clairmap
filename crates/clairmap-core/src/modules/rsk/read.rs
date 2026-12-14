@@ -73,39 +73,21 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
 
     pub fn coverage(&self) -> Result<FindingCoverage, Error> {
         let view = self.graph.view;
-        let state = store::state(view)?;
+        let status = super::pipeline::status_for(view, self.fingerprint)?;
         let stale_findings = store::stale(view, self.fingerprint)?;
-        let (pending, failed) = store::pending_counts(view)?;
-        let risk = if state
-            .target_fingerprint
-            .as_deref()
-            .is_some_and(|fp| fp != self.fingerprint)
-        {
-            RiskCoverage::RulesChanged
-        } else if pending + failed > 0 {
+        let risk = if status.pending != 0 || !status.failures.is_empty() {
             RiskCoverage::Pending
+        } else if status.backfill != 0 {
+            RiskCoverage::BackfillRequired
+        } else if stale_findings > 0 {
+            RiskCoverage::RulesChanged
         } else {
-            match state.fingerprint {
-                None if ingest::search_document_count_after(view, "")? > 0 => {
-                    RiskCoverage::BackfillRequired
-                }
-                Some(fp) if fp != self.fingerprint || stale_findings > 0 => {
-                    RiskCoverage::RulesChanged
-                }
-                Some(_)
-                    if state.graph_generation != i64::try_from(self.graph.generation).ok()
-                        || self.graph.projection().state
-                            != clairmap_contracts::entity::ProjectionState::Current =>
-                {
-                    RiskCoverage::Pending
-                }
-                _ => RiskCoverage::Current,
-            }
+            RiskCoverage::Current
         };
         Ok(FindingCoverage {
             projection: self.graph.projection().state,
             risk,
-            pending_documents: pending,
+            pending_documents: status.pending,
             stale_findings,
         })
     }
