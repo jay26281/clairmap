@@ -508,6 +508,9 @@ pub struct ProjectionStatus {
     pub reason: Option<ProjectionReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<u64>,
+    /// 已登记的失败资料数。原因与重试见 `pipeline failures` 和 `pipeline retry` 的图谱段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -516,6 +519,8 @@ pub enum ProjectionState {
     Current,
     BackfillRequired,
     Pending,
+    /// 没有可消费的图谱待办，仍有失败资料。结果覆盖不完整。
+    Failed,
 }
 
 /// 未发布的固定原因，不携带原始错误或资料文本。

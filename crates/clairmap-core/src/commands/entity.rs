@@ -1046,6 +1046,10 @@ pub(super) fn read_detail<T>(
             "graph.republish_stale",
             "图谱投影待更新，暂不能确定条目是否存在。",
         ),
+        ProjectionState::Failed => (
+            "graph.projection_failed",
+            "图谱有资料处理失败，暂不能确定条目是否存在。可用 pipeline failures --segment graph 查看原因。",
+        ),
     };
     engine.push_advice(CommandAdvice::new(code, message).with_param("project", project));
     Ok(Reply::pending(projection))

@@ -807,9 +807,34 @@ fn plan(
     Ok((cp, work))
 }
 
-pub(super) fn status(view: &Query<'_>, fp: Option<&str>) -> Result<ProjectionStatus, SqlError> {
-    let mut status = store::coverage(view)?.1;
+pub(super) fn status(
+    view: &Query<'_>,
+    fp: Option<&str>,
+    report_failures: bool,
+) -> Result<(u64, ProjectionStatus), SqlError> {
+    let (generation, mut status) = store::coverage(view)?;
     let cp = checkpoint(view)?;
+    // 写批次沿用项目水位，避免每批重新扫描还没发布的大队列。
+    if report_failures && status.pending != Some(0) {
+        let (pending, reasons) = queued_and_failed(view)?;
+        let failed = reasons.iter().map(|reason| reason.count).sum();
+        status.failed = (failed != 0).then_some(failed);
+        if status.state == ProjectionState::Pending {
+            if pending == 0 && cp.scan_complete && failed != 0 {
+                status.state = ProjectionState::Failed;
+                status.pending = Some(0);
+                status.reason = Some(match reasons.as_slice() {
+                    [entry] => parse_enum(&entry.reason).ok_or_else(|| SqlError::row_shape(0))?,
+                    _ => ProjectionReason::Failed,
+                });
+            } else {
+                status.pending = (pending != 0).then_some(pending);
+                if pending != 0 || !cp.scan_complete {
+                    status.reason = Some(ProjectionReason::Queued);
+                }
+            }
+        }
+    }
     if cp
         .target
         .as_deref()
@@ -819,8 +844,10 @@ pub(super) fn status(view: &Query<'_>, fp: Option<&str>) -> Result<ProjectionSta
     {
         // 未逐份对齐旧指纹时总数未知；已登记、且已知更具体的失败原因仍要保留。
         status.pending = None;
-        if status.state == ProjectionState::Current
-            || status.reason == Some(ProjectionReason::Queued)
+        if matches!(
+            status.state,
+            ProjectionState::Current | ProjectionState::Failed
+        ) || status.reason == Some(ProjectionReason::Queued)
         {
             status.reason = Some(ProjectionReason::StaleInput);
         }
@@ -834,7 +861,7 @@ pub(super) fn status(view: &Query<'_>, fp: Option<&str>) -> Result<ProjectionSta
         status.reason = Some(ProjectionReason::StaleInput);
         status.pending = None;
     }
-    Ok(status)
+    Ok((generation, status))
 }
 
 fn settled(tx: &mut Tx<'_>, item: &Work) -> Result<(), SqlError> {
@@ -1026,8 +1053,9 @@ pub(crate) fn maintain(
         .kind()
         .project_id()
         .ok_or(DbError::InvalidOptions("图谱维护需要项目库"))?;
+    let report_failures = !matches!(mode, MaintenanceMode::Pipeline { .. });
     let mut result = ProjectionRun {
-        projection: project.read(|v| status(v, None))?,
+        projection: project.read(|v| status(v, None, false).map(|(_, status)| status))?,
         documents: 0,
         entities_changed: 0,
         relations_changed: 0,
@@ -1079,14 +1107,19 @@ pub(crate) fn maintain(
         Err(error) => return Err(error),
         Ok(()) => false,
     };
-    result.projection = match project.read(|v| status(v, fp.as_deref())) {
+    result.projection = match project
+        .read(|v| status(v, fp.as_deref(), report_failures).map(|(_, status)| status))
+    {
         Ok(status) => status,
         Err(error) if busy(&error) => result.projection,
         Err(error) => return Err(error),
     };
     let reason = if error {
         Some(ProjectionReason::Busy)
-    } else if result.projection.state == ProjectionState::Current {
+    } else if matches!(
+        result.projection.state,
+        ProjectionState::Current | ProjectionState::Failed
+    ) {
         None
     } else if cancelled() {
         Some(ProjectionReason::Interrupted)
@@ -1383,6 +1416,34 @@ pub(crate) fn pipeline_due(view: &Query<'_>) -> Result<bool, SqlError> {
 
 const FAILED_PROJECTION: &str = "'partial_parse','truncated_extraction','budget_exceeded','failed'";
 
+fn queued_and_failed(
+    view: &Query<'_>,
+) -> Result<(u64, Vec<clairmap_contracts::parse_cmd::ReasonCount>), SqlError> {
+    let counts = view.query_all(
+        &format!(
+            "SELECT reason, count(*) FROM grf_doc_projection WHERE state='pending'
+                  AND (reason='queued' OR reason IN ({FAILED_PROJECTION})) GROUP BY reason"
+        ),
+        &[],
+        |r| {
+            Ok(clairmap_contracts::parse_cmd::ReasonCount {
+                reason: r.get_text(0)?,
+                count: u64::try_from(r.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?,
+            })
+        },
+    )?;
+    let mut queued = 0;
+    let mut failed = Vec::new();
+    for count in counts {
+        if count.reason == "queued" {
+            queued = count.count;
+        } else {
+            failed.push(count);
+        }
+    }
+    Ok((queued, failed))
+}
+
 pub(crate) struct PipelineCounts {
     pub(crate) projection: ProjectionStatus,
     pub(crate) done: u64,
@@ -1395,21 +1456,14 @@ pub(crate) fn pipeline_counts(view: &Query<'_>) -> Result<PipelineCounts, SqlErr
     let count = |sql| -> Result<u64, SqlError> {
         u64::try_from(view.query_i64(sql, &[])?).map_err(|_| SqlError::row_shape(0))
     };
-    let (mut pending, done) = (
-        count("SELECT count(*) FROM grf_doc_projection WHERE state='pending' AND reason='queued'")?,
-        count("SELECT published_documents FROM grf_projection_state WHERE key='project'")?,
-    );
+    let (mut pending, failed) = queued_and_failed(view)?;
+    let done = count("SELECT published_documents FROM grf_projection_state WHERE key='project'")?;
     let cp = checkpoint(view)?;
     if cp.phase == ProjectionState::BackfillRequired {
         pending = 0;
     } else if !cp.scan_complete {
         pending = pending.max(1);
     }
-    let failed = view.query_all(
-        &format!("SELECT reason, count(*) FROM grf_doc_projection WHERE state='pending' AND reason IN ({FAILED_PROJECTION}) GROUP BY reason"),
-        &[],
-        |r| Ok(clairmap_contracts::parse_cmd::ReasonCount { reason: r.get_text(0)?, count: u64::try_from(r.get_i64(1)?).map_err(|_| SqlError::row_shape(1))? }),
-    )?;
     Ok(PipelineCounts {
         projection,
         done,
@@ -1454,7 +1508,7 @@ mod tests {
     use super::*;
     use crate::modules::audit::{EventFilter, count_events};
     use crate::modules::extract::{ExtractRequest, ExtractScope, run_extract_committing};
-    use crate::modules::graph::tests::stage;
+    use crate::modules::graph::tests::{stage, stage_paragraphs};
     use crate::modules::ingest::test_support::{TestProject, write_tx};
     use clairmap_contracts::extract_cmd::ExtractTrigger;
     use serde_json::json;
@@ -1509,6 +1563,60 @@ mod tests {
                 )
             })
             .expect("查询投影审计")
+    }
+
+    #[test]
+    fn plt_019_grf_001_projection_distinguishes_queued_and_failed_inputs() {
+        let project = TestProject::new();
+        let good = insert_document(&project, "测试样本·完整资料");
+        let bad = insert_document(&project, "测试样本·截断资料");
+        let blocked = insert_document(&project, "测试样本·等待解析");
+        stage_paragraphs(
+            &project.session,
+            &good,
+            1,
+            false,
+            &["合成节点 198.51.100.9:5432"],
+        );
+        stage(&project, &bad, 1, true);
+        extract_documents(&project);
+        write_tx(&project.session, |tx| {
+            invalidate_source_change(tx, &blocked)
+        });
+        let engine = project.env.engine();
+        let command = |name, params| engine.run_command(name, params).unwrap().data;
+        let projection = || {
+            crate::commands::with_test_read_budget(None, || {
+                command("entity.list", json!({}))["projection"].clone()
+            })
+        };
+        let mixed = projection();
+        assert_eq!(mixed["state"], "pending");
+        assert_eq!(mixed["pending"], 1);
+        assert_eq!(mixed["failed"], 1);
+        super::with_test_run_budget(Duration::from_secs(60), || {
+            command("pipeline.run", json!({"segment":["graph"]}));
+        });
+        let failed = projection();
+        assert_eq!(failed["state"], "failed");
+        assert_eq!(failed["pending"], 0);
+        assert_eq!(failed["failed"], 1);
+        let pipeline = command("pipeline.status", json!({}));
+        let graph = pipeline["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["segment"] == "graph")
+            .unwrap();
+        assert_eq!(graph["pending"], 0);
+        assert_eq!(graph["failed"], 1);
+        let failure = command("pipeline.failures", json!({"segment":"graph"}));
+        assert_eq!(failure["items"][0]["reason"], "partial_parse");
+        assert_eq!(failure["items"][0]["document_id"], bad);
+        assert_eq!(failure["items"][0]["retryable"], false);
+        let retry = command("pipeline.retry", json!({"segment":"graph","doc":[bad]}));
+        assert_eq!(retry["requeued"], 0);
+        assert_eq!(projection(), failed);
     }
 
     #[test]
@@ -1615,7 +1723,9 @@ mod tests {
             run.projection.reason,
             Some(ProjectionReason::BudgetExceeded)
         );
-        assert_eq!(run.projection.pending, Some(1));
+        assert_eq!(run.projection.state, ProjectionState::Failed);
+        assert_eq!(run.projection.pending, Some(0));
+        assert_eq!(run.projection.failed, Some(1));
         assert_eq!(run.failed, 1);
         assert_eq!(successful_publications(&p), 0);
         let run = maintain(

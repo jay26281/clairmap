@@ -810,6 +810,7 @@ fn mark_pending(out: &mut DocLocate) {
             state: ProjectionState::Pending,
             reason: Some(ProjectionReason::StaleInput),
             pending: None,
+            failed: None,
         };
     }
 }
@@ -1267,6 +1268,7 @@ mod tests {
                             state: ProjectionState::Current,
                             reason: None,
                             pending: Some(0),
+                            failed: None,
                         },
                         &published,
                         &proof,

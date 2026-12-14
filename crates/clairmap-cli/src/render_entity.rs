@@ -268,6 +268,7 @@ pub(crate) fn projection_header(projection: ProjectionStatus) -> String {
         ProjectionState::Current => "最新",
         ProjectionState::BackfillRequired => "待回填；运行 clairmap extract run --all 更新图谱",
         ProjectionState::Pending => "待更新",
+        ProjectionState::Failed => "处理未完成，有失败项",
     };
     let mut out = format!("图谱投影：{state}");
     if let Some(reason) = projection.reason {
@@ -285,6 +286,11 @@ pub(crate) fn projection_header(projection: ProjectionStatus) -> String {
     }
     if let Some(pending) = projection.pending {
         let _ = write!(out, "；待处理 {pending}");
+    }
+    if let Some(failed) = projection.failed {
+        let _ = write!(out, "；失败 {failed}");
+        out.push_str("\n查看失败：clairmap pipeline failures --segment graph");
+        out.push_str("\n登记可重试项：clairmap pipeline retry --segment graph --all");
     }
     out.push('\n');
     out

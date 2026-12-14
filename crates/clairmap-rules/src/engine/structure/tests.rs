@@ -101,6 +101,89 @@ fn extract(rules: &Ruleset, blocks: &[(BlockKind, &str)]) -> Vec<CandidateMentio
     session.finish().expect("完成抽取").mentions
 }
 
+fn strict_builtin_rules() -> &'static Ruleset {
+    static RULES: std::sync::LazyLock<Ruleset> = std::sync::LazyLock::new(|| {
+        let (rules, report) = crate::engine::compile(RulesetInput {
+            packs: builtin::packs()
+                .iter()
+                .map(|(_, source)| {
+                    (
+                        parse_pack(source, &LoadLimits::BUILTIN).expect("内置规则包"),
+                        PackOrigin::Builtin,
+                    )
+                })
+                .collect(),
+            disabled: &Default::default(),
+            dictionaries: Vec::new(),
+            registry: None,
+            vocabulary: &toml::from_str(builtin::vocabulary()).expect("内置词表"),
+            limits_user: LoadLimits::USER,
+        });
+        assert!(report.errors.is_empty());
+        rules
+    });
+    &RULES
+}
+
+#[test]
+fn ext_006_config_account_scope_uses_a_unique_sibling_endpoint() {
+    let account = "spring.datasource.username=sample_svc";
+    for (text, expected) in [
+        (account.to_owned(), "?doc:doc_fixture#sample_svc"),
+        (
+            format!("spring.datasource.url=jdbc:mysql://192.0.2.14:3306/demo\n{account}"),
+            "sample_svc@192.0.2.14",
+        ),
+        (
+            format!("report.datasource.url=jdbc:mysql://192.0.2.14:3306/demo\n{account}"),
+            "?doc:doc_fixture#sample_svc",
+        ),
+        (
+            format!(
+                "spring.datasource.host=192.0.2.16\nspring.datasource.url=jdbc:mysql://192.0.2.14:3306/demo\n{account}"
+            ),
+            "?doc:doc_fixture#sample_svc",
+        ),
+    ] {
+        let hits = extract(strict_builtin_rules(), &[paragraph(&text)]);
+        let matches = hits
+            .iter()
+            .filter(|mention| mention.entity_type == EntityType::Account)
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 1);
+        assert!(
+            matches[0].normalized.as_deref() == Some(expected),
+            "账号作用域不符"
+        );
+    }
+}
+
+#[test]
+fn ext_008_credential_controls_keeps_only_the_six_example_mentions() {
+    let sample = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/eval/noise/internet/ci/credential_controls.log"
+    ));
+    let hits = extract(strict_builtin_rules(), &[paragraph(sample)]);
+    for (kind, count) in [
+        (EntityType::AccessKey, 2),
+        (EntityType::Credential, 3),
+        (EntityType::PasswordHash, 1),
+    ] {
+        let typed = hits
+            .iter()
+            .filter(|mention| mention.entity_type == kind)
+            .collect::<Vec<_>>();
+        assert_eq!(typed.len(), count, "{kind:?}");
+        assert!(
+            typed
+                .iter()
+                .all(|mention| mention.example && mention.confidence <= 0.30),
+            "{kind:?}"
+        );
+    }
+}
+
 fn attribute<'a>(mention: &'a CandidateMention, name: &str) -> Option<&'a str> {
     mention
         .attributes
