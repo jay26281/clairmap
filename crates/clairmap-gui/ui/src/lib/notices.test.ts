@@ -18,6 +18,22 @@ describe("core advice", () => {
     expect(presentAdvice({ code: "graph.backfill", message: "首次发布需要对整个项目重新抽取。" }).action).toEqual({ kind: "backfill" });
   });
 
+  it("graph failures open the failure list instead of teaching the CLI", () => {
+    const failed = presentAdvice({
+      code: "graph.projection_failed",
+      message: "图谱投影：本次发布 0，失败 2，待处理 0。图谱有资料处理失败，可用 pipeline failures --segment graph 查看原因。",
+      params: { project: "prj_1", published: 0, failed: 2 },
+    });
+    expect(failed).toMatchObject({ key: "graph", sticky: true, action: { kind: "graph_failures" } });
+    expect(failed.text).toBe("图谱投影：本次发布 0，失败 2，待处理 0。图谱有资料处理失败。");
+    expect(actionLabel(failed.action!)).toBe("graph.failed.open");
+    const detail = presentAdvice({
+      code: "graph.projection_failed",
+      message: "图谱有资料处理失败，暂不能确定条目是否存在。可用 pipeline failures --segment graph 查看原因。",
+    });
+    expect(detail.text).toBe("图谱有资料处理失败，暂不能确定条目是否存在。");
+  });
+
   it("model advice points at the config it names", () => {
     const test = presentAdvice({ code: "llm.test_needed", message: "还没有档位。", params: { config: "team" } });
     expect(test.action).toEqual({ kind: "test", config: "team", quick: false });

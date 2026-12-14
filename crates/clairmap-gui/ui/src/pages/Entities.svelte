@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ENTITY_SORTS, coreSortKey, relatedOf, type EntitySort } from "../lib/entity-find";
   import { graphBehind, rulesChanged } from "../lib/pipeline";
-  import { currentStatus, pipelineSource } from "../lib/pipeline-state.svelte";
+  import { currentStatus, failuresViewable, pipelineSource } from "../lib/pipeline-state.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
   import { BANDS, bandOfScore, confidenceText, onlyStoredScore, relationBand, strongestEvidence, topSignals, type ConfidenceEvidence } from "../lib/confidence";
   // 实体与关系（gui.md 第 6.7 节，G4 第一部分；GRF-001，切片 9b 的 entity / relation 命令）：只读的列表、详情与证据。
@@ -43,6 +43,7 @@
     entityType,
     hasArg,
     navigate,
+    openGraphFailures,
     projectArchived,
     replaceRoute,
     startExtract,
@@ -202,7 +203,7 @@
   /** 后台流水线可用时，图谱由后台推进，未追平只显示进度（gui.md 第 6.16 节）。 */
   const graphPipelineOn = pipelineSource() !== null;
   function retryParams(status: ProjectionStatus): { retry_failed?: boolean; stale?: boolean } {
-    if (status.reason === "failed" && hasArg("extract.run", "retry_failed")) {
+    if ((status.state === "failed" || status.reason === "failed") && hasArg("extract.run", "retry_failed")) {
       return { retry_failed: true };
     }
     if (status.reason === "stale_input" && hasArg("extract.run", "stale")) {
@@ -224,7 +225,7 @@
    */
   type NextStep = { hint: MessageKey; retry: boolean; backfill: boolean };
   function nextStep(status: ProjectionStatus): NextStep {
-    switch (status.reason) {
+    switch (status.state === "failed" ? "failed" : status.reason) {
       case "partial_parse":
         return { hint: "graph.next.reparse", retry: false, backfill: false };
       case "failed":
@@ -568,7 +569,17 @@
     return generation <= 1 ? t("graph.evidence.generation.first") : t("graph.evidence.generation", { generation });
   }
 
+  /** “N 项处理失败”；核心没给失败数时不写数字。 */
+  function failedText(status: ProjectionStatus): string {
+    return status.failed !== undefined && status.failed > 0
+      ? t("graph.failed", { count: status.failed.toLocaleString() })
+      : t("graph.failed.some");
+  }
+
   function projectionText(status: ProjectionStatus): string {
+    if (status.state === "failed") {
+      return failedText(status);
+    }
     if (status.reason) {
       return t("graph.pending.reason", { reason: label("graph.reason", status.reason) });
     }
@@ -577,6 +588,15 @@
 </script>
 
 <svelte:window bind:innerWidth={width} />
+
+{#snippet failedBox(p: ProjectionStatus)}
+  <!-- 扫描完、只剩失败项（核心 #130 的 failed 状态）：后台不会自己补上，接到后台任务面板里图谱段的失败项（原因与重试） -->
+  <div class="box warn">
+    <div>{failedText(p)}</div>
+    <div class="muted">{t("graph.failed.hint")}</div>
+    <div class="row"><button type="button" onclick={() => openGraphFailures()}>{t("graph.failed.open")}</button></div>
+  </div>
+{/snippet}
 
 {#snippet projectionBox(p: ProjectionStatus)}
   {#if rulesChanged(currentStatus()) > 0}
@@ -593,6 +613,8 @@
         <div class="muted">{t("graph.backfill.cli")}</div>
       {/if}
     </div>
+  {:else if p.state === "failed" && failuresViewable()}
+    {@render failedBox(p)}
   {:else if p.state === "pending" && graphPipelineOn && p.reason !== "failed" && p.reason !== "partial_parse"}
     <!-- 后台流水线在推进图谱（D175 第 6 点）：只显示进度，不再需要点“重试”；“重试”只留给失败项 -->
     {@const behind = graphBehind(currentStatus())}
@@ -600,10 +622,14 @@
       <div>{behind ? t("graph.behind", { count: behind.left.toLocaleString() }) : projectionText(p)}</div>
       {#if behind && behind.total > 0}<progress max={behind.total} value={behind.done}></progress>{/if}
       <div class="muted small">{t("graph.behind.background")}</div>
+      {#if (p.failed ?? 0) > 0 && failuresViewable()}
+        <div class="muted small">{t("graph.failed.also", { count: (p.failed ?? 0).toLocaleString() })} <button type="button" class="link" onclick={() => openGraphFailures()}>{t("graph.failed.open")}</button></div>
+      {/if}
     </div>
-  {:else if p.state === "pending"}
+  {:else if p.state === "pending" || p.state === "failed"}
     {@const next = nextStep(p)}
-    <div class="box" class:warn={p.reason === "failed"} class:notice={p.reason !== "failed"}>
+    {@const failed = p.state === "failed" || p.reason === "failed"}
+    <div class="box" class:warn={failed} class:notice={!failed}>
       <div>{projectionText(p)}</div>
       <div class="muted">{t(next.hint)}</div>
       {#if (next.retry && retryRunnable) || (next.backfill && backfillRunnable)}
