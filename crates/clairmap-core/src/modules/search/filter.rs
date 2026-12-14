@@ -605,7 +605,25 @@ pub(crate) fn text(
     result.and(parse_coverage.map(|_| ()))
 }
 
-pub(crate) fn truncated(output: &mut SearchFilter) {
+pub(crate) fn truncated(output: &mut Option<SearchFilter>, project: &str) {
+    let output = output.get_or_insert_with(|| SearchFilter::Text {
+        scope: SearchScope::Project,
+        hits: Vec::new(),
+        projects: vec![SearchFilterProject {
+            project_id: project.to_owned(),
+            state: SearchProjectState::Budget,
+            index: None,
+            projection: None,
+            reason: None,
+            budget: true,
+            no_effective_ir: None,
+            parse_tasks_incomplete: None,
+            category_available: false,
+        }],
+        not_visited_projects: 0,
+        truncated: true,
+        more: None,
+    });
     if let SearchFilter::Text {
         projects,
         truncated,
@@ -628,6 +646,10 @@ struct DocumentPage {
     budget: bool,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "资料页须同时保留快照、筛选条件和续读预算"
+)]
 fn document_page(
     view: &Query<'_>,
     snapshot: Option<&Snapshot<'_, '_>>,
@@ -636,6 +658,7 @@ fn document_page(
     doc: Option<&str>,
     start: &str,
     budget: &mut WorkBudget,
+    timing: &crate::infra::db::ScanDeadline,
 ) -> Result<DocumentPage, ReadError> {
     let mut after = start.to_owned();
     let mut items = Vec::new();
@@ -649,43 +672,54 @@ fn document_page(
     let limit = selectors.input.limit.unwrap_or(50) as usize;
     // 每页至多扫 1024 个文档；保留上次已核完的位置，即使一个命中也没有。
     for _ in 0..16 {
-        let ids = match doc {
-            Some(id) => {
-                if after.is_empty() {
-                    vec![id.to_owned()]
+        let mut ids = Vec::new();
+        let deadline = budget.deadline;
+        let mut load = || {
+            ids = match doc {
+                Some(id) if after.is_empty() => vec![id.to_owned()],
+                Some(_) => Vec::new(),
+                None => ingest::search_document_ids(view, &after, PAGE)?,
+            };
+            if !budget.charge(ids.len() as u32, 128 * ids.len()) {
+                return Err(ReadError::Budget);
+            }
+            facts.load(ids.clone(), budget, true)
+        };
+        let result = match deadline {
+            Some(deadline) => {
+                let mut result = Ok(());
+                let interrupted = timing.run(deadline, || match load() {
+                    Err(ReadError::Sql(error)) => Err(error),
+                    other => {
+                        result = other;
+                        Ok(())
+                    }
+                })?;
+                if interrupted {
+                    Err(ReadError::Budget)
                 } else {
-                    Vec::new()
+                    result
                 }
             }
-            None => ingest::search_document_ids(view, &after, PAGE)?,
+            None => load(),
         };
+        match result {
+            Err(ReadError::Budget) => {
+                return Ok(DocumentPage {
+                    items,
+                    after: (!after.is_empty()).then_some(after),
+                    budget: true,
+                });
+            }
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
         if ids.is_empty() {
             return Ok(DocumentPage {
                 items,
                 after: None,
                 budget: false,
             });
-        }
-        if !budget.charge(ids.len() as u32, 128 * ids.len()) {
-            if after == start {
-                return Err(ReadError::Budget);
-            }
-            return Ok(DocumentPage {
-                items,
-                after: Some(after),
-                budget: true,
-            });
-        }
-        match facts.load(ids.clone(), budget, true) {
-            Err(ReadError::Budget) if after != start => {
-                return Ok(DocumentPage {
-                    items,
-                    after: Some(after),
-                    budget: true,
-                });
-            }
-            Err(error) => return Err(error),
-            Ok(()) => {}
         }
         let at_end = ids.len() < PAGE as usize;
         for id in ids {
@@ -736,7 +770,7 @@ pub(crate) fn documents(
     project: &str,
     doc: Option<&str>,
     selectors: &Selectors,
-    budget: &mut WorkBudget,
+    timing: &crate::infra::db::ScanDeadline,
 ) -> Result<SearchFilter, QueryError> {
     let p = &selectors.input;
     let previous = p
@@ -744,8 +778,8 @@ pub(crate) fn documents(
         .as_deref()
         .map(|text| structured::decode(ids, FILTER_COMMAND, text))
         .transpose()?;
-    let project_revision = structured::revision(view)?;
-    let global_revision = structured::revision(global)?;
+    let project_revision = view.write_revision()?;
+    let global_revision = global.write_revision()?;
     if previous.as_ref().is_some_and(|c| {
         c.project_revision != project_revision || c.global_revision != global_revision
     }) {
@@ -773,12 +807,13 @@ pub(crate) fn documents(
     }) {
         return Err(QueryError::Usage("游标无效或不属于此查询"));
     }
-    let run = |snapshot: Option<&Snapshot<'_, '_>>, budget: &mut WorkBudget| {
+    let run = |snapshot: Option<&Snapshot<'_, '_>>| {
         let graph = snapshot.map_or(0, |snap| snap.generation);
         if previous.as_ref().is_some_and(|c| c.graph != graph) {
             return Err(ReadError::StaleCursor);
         }
         let start = previous.as_ref().map_or("", |c| c.position.key[0].as_str());
+        let mut budget = WorkBudget::new(WorkBudget::index_deadline());
         let page = document_page(
             view,
             snapshot,
@@ -786,14 +821,15 @@ pub(crate) fn documents(
             project,
             doc.as_deref(),
             start,
-            budget,
+            &mut budget,
+            timing,
         )?;
         Ok((page, graph, snapshot.map(Snapshot::projection)))
     };
     let (page, graph, projection) = if selectors.graph() {
-        graph::with_snapshot(view, global, |snap| run(Some(snap), budget))
+        graph::with_snapshot(view, global, |snap| run(Some(snap)))
     } else {
-        run(None, budget)
+        run(None)
     }
     .map_err(|e| match e {
         ReadError::StaleCursor => QueryError::StaleCursor,

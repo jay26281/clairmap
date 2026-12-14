@@ -457,11 +457,17 @@ impl PromptHistory {
                 source.citation = window
                     .as_ref()
                     .map(|_| citation_id(&turn.turn_id, result.sources.len() + inherited.len()));
-                if let Some(window) = window {
-                    records.push(json!({
+                if let Some(windows) = window
+                    && let Some(first) = windows.first()
+                {
+                    let mut record = json!({
                         "citation_id":source.citation,"source_type":source.proof.source_type,
-                        "object_id":source.proof.object_id,"location":window.location,"excerpt":window.excerpt
-                    }));
+                        "object_id":source.proof.object_id,"location":first.location,"excerpt":first.excerpt
+                    });
+                    if !source.proof.row_locations.is_empty() {
+                        record["row_windows"] = json!(windows);
+                    }
+                    records.push(record);
                 }
                 inherited.push(source);
             }

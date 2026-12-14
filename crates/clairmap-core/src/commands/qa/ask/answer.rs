@@ -245,6 +245,8 @@ impl Run<'_> {
                                 object_id: source.proof.object_id.clone(),
                                 location: Box::new(source.proof.location.clone()?),
                                 window: None,
+                                row_locations: source.proof.row_locations.clone(),
+                                row_windows: Vec::new(),
                             })
                         })
                         .collect();

@@ -915,7 +915,71 @@ pub(crate) fn blocks_after(
     )
 }
 
-/// 一代的块数（与 `prs_result.blocks` 应一致；分页的 `total` 用它，不信任冗余列）。
+/// 问答正文按块序读取，属性和空表容器不占记录名额。
+pub(super) fn qa_body_after(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    after: i64,
+    limit: u32,
+) -> Result<Vec<BlockRow>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {BLOCK_COLUMNS} FROM prs_block WHERE document_id=?1 AND generation=?2
+                  AND seq>?3 AND kind NOT IN ('metadata', 'table') ORDER BY seq LIMIT ?4"
+        ),
+        &[
+            document.into(),
+            generation.into(),
+            after.into(),
+            limit.into(),
+        ],
+        block_row,
+    )
+}
+
+pub(super) fn qa_table_cell_key(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    block: &str,
+) -> Result<Option<(u32, u32)>, SqlError> {
+    view.query_opt(
+        "SELECT parent_seq, json_extract(attrs, '$.row') FROM prs_block
+         WHERE document_id=?1 AND generation=?2 AND block_id=?3 AND kind='table_cell'
+           AND parent_seq IS NOT NULL",
+        &[document.into(), generation.into(), block.into()],
+        |row| Ok((to_u32(row.get_i64(0)?), to_u32(row.get_i64(1)?))),
+    )
+}
+
+pub(super) fn qa_table_cells(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    table: u32,
+    row: u32,
+    limit: u32,
+) -> Result<Vec<BlockRow>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {BLOCK_COLUMNS} FROM prs_block WHERE document_id=?1 AND generation=?2
+                  AND seq>?3 AND parent_seq=?3 AND kind='table_cell'
+                  AND json_extract(attrs, '$.row')=?4 ORDER BY seq LIMIT ?5"
+        ),
+        &[
+            document.into(),
+            generation.into(),
+            table.into(),
+            row.into(),
+            limit.into(),
+        ],
+        block_row,
+    )
+}
+
+/// 测试核对事务写入的块数与摘要一致。
+#[cfg(test)]
 pub(crate) fn count_blocks(
     view: &Query<'_>,
     document_id: &str,

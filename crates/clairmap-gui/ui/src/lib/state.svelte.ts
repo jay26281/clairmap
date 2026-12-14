@@ -88,6 +88,10 @@ export type Route =
       state?: "candidate" | "confirmed" | "rejected";
       /** 实体的置信度档位筛选（核心 `entity list --band`）；缺省为全部。 */
       band?: "high" | "medium" | "low";
+      /** 按值找（实体）：核心接受 `query` 时整个项目里找，否则只在已列出的这一页里找。 */
+      q?: string;
+      /** 实体的排序：出现次数（缺省）、值、置信度、相连关系数。 */
+      sort?: "evidence" | "value" | "confidence" | "degree";
       /** 选中的实体或关系 ID。 */
       selected?: string;
     }

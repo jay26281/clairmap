@@ -246,6 +246,21 @@ impl Db {
         self.core.run_tx(Some(&plan), false, f)
     }
 
+    /// 追加已有结果的事件。只记录审计，不接受业务写入闭包。
+    pub(crate) fn record_event(
+        &self,
+        spec: OpSpec,
+        outcome: clairmap_contracts::audit::Outcome,
+    ) -> Result<(), DbError> {
+        let mut plan = engine::EventPlan::success(&spec);
+        plan.outcome = outcome;
+        self.core
+            .run_tx(Some(&plan), false, |_| {
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .map_err(DbError::from)
+    }
+
     /// 幂等补记：在一个写事务里先用 `recorded` 判断这条事件是否已经在链上，已在就什么也不写、返回 `false`；
     /// 不在就按 `spec` 追加一条 `success` 事件、返回 `true`。判断在写锁内进行，两个进程同时补记也只有一条。
     ///
