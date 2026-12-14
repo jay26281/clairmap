@@ -979,7 +979,7 @@ fn ing_017_container_members_inherit_import_classification() {
 }
 
 #[test]
-fn slow_ci_plt_019_one_import_catches_up_all_four_segments() {
+fn slow_ci_plt_019_one_import_catches_up_all_five_segments() {
     let Some(worker) = prod_worker() else { return };
     let sandbox = Sandbox::with_worker("pipeline-import", &worker);
     sandbox.init();
@@ -1003,7 +1003,7 @@ fn slow_ci_plt_019_one_import_catches_up_all_four_segments() {
         .run_within(&["pipeline", "status", "--json"], LIMIT)
         .success()
         .data();
-    for row in status["segments"].as_array().unwrap().iter().take(4) {
+    for row in status["segments"].as_array().unwrap().iter().take(5) {
         assert_eq!(row["pending"], 0, "{row}");
         assert_eq!(row["running"], 0, "{row}");
         assert_eq!(row["failed"], 0, "{row}");

@@ -1,5 +1,51 @@
 {
   "sets": {
+    "noise": {
+      "no_ocr": true,
+      "per_10_kib": 0.17768137945992843,
+      "total": {
+        "example_only": 13,
+        "expected": 0,
+        "matched": 0,
+        "precision": 0.0,
+        "predicted": 4,
+        "recall": 1.0
+      },
+      "types": {
+        "external_reference_honeytoken": {
+          "example_only": 0,
+          "expected": 0,
+          "matched": 0,
+          "precision": 0.0,
+          "predicted": 3,
+          "recall": 1.0
+        },
+        "password_hash_exposure": {
+          "example_only": 1,
+          "expected": 0,
+          "matched": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0
+        },
+        "plaintext_credential": {
+          "example_only": 12,
+          "expected": 0,
+          "matched": 0,
+          "precision": 1.0,
+          "predicted": 0,
+          "recall": 1.0
+        },
+        "privileged_account_exposure": {
+          "example_only": 0,
+          "expected": 0,
+          "matched": 0,
+          "precision": 0.0,
+          "predicted": 1,
+          "recall": 1.0
+        }
+      }
+    },
     "samples": {
       "no_ocr": true,
       "total": {
