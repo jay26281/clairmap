@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { batchTime, coreSource, facetText, isPicked, mockSource, navParams, toggleEntityType, toggleFacet } from "./navigation";
+import { batchLabelTime, coreSource, facetText, isPicked, mockSource, navParams, toggleEntityType, toggleFacet } from "./navigation";
 import { activeFromFindings, needsRestart, throughputSetting } from "./throughput";
 
 describe("资料导航的筛选", () => {
@@ -43,10 +43,11 @@ describe("资料导航的筛选", () => {
     expect(facetText({ value: "含口令", count: 3 })).toBe("含口令");
   });
 
-  it("批次 ID 是 UUIDv7 时取出导入时刻，否则为 null", () => {
-    expect(batchTime("01a2700e-a5a3-7fec-83de-21eca045fb0a")).toBe(0x01a2700ea5a3);
-    expect(batchTime("01a2700e-a5a3-4fec-83de-21eca045fb0a")).toBeNull();
-    expect(batchTime("batch-1")).toBeNull();
+  it("批次显示名里的 UTC 时间取出来换本地时间；别的写法照原样", () => {
+    expect(batchLabelTime("导入于 2026-12-13T15:27:43.826Z")).toBe("2026-12-13T15:27:43.826Z");
+    expect(batchLabelTime("导入于 不是时间")).toBeNull();
+    expect(batchLabelTime("第 3 批")).toBeNull();
+    expect(batchLabelTime(undefined)).toBeNull();
   });
 });
 

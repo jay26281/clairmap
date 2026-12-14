@@ -169,12 +169,12 @@ export function navParams(filters: NavFilters, supported: (field: string) => boo
 }
 
 /**
- * 批次 ID 里的导入时间（毫秒）：批次 ID 是 UUIDv7，前 48 位是创建时刻。不是 v7 的返回 null。
- * 核心的批次分面没带显示名时，界面用它显示“导入于 …”，比一串 ID 好认。
+ * 批次分面显示名里的导入时间：核心写“导入于 <UTC 的 RFC 3339 时间>”，界面换成本地时间显示。
+ * 不是这个写法、或时间读不出时返回 null，照原样显示核心的显示名。
  */
-export function batchTime(id: string): number | null {
-  const match = /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-/i.exec(id);
-  return match?.[1] && match[2] ? parseInt(match[1] + match[2], 16) : null;
+export function batchLabelTime(label: string | undefined): string | null {
+  const match = /^导入于 (\S+)$/.exec(label ?? "");
+  return match?.[1] && Number.isFinite(Date.parse(match[1])) ? match[1] : null;
 }
 
 /** 分面的取值显示什么：有显示名用显示名，否则用值。 */
