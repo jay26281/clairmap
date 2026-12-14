@@ -1,0 +1,90 @@
+{
+  "sets": {
+    "samples": {
+      "no_ocr": true,
+      "total": {
+        "example_only": 5,
+        "expected": 73,
+        "matched": 73,
+        "precision": 1.0,
+        "predicted": 73,
+        "recall": 1.0
+      },
+      "types": {
+        "bulk_credential_exposure": {
+          "example_only": 0,
+          "expected": 6,
+          "matched": 6,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0
+        },
+        "bulk_pii_exposure": {
+          "example_only": 0,
+          "expected": 8,
+          "matched": 8,
+          "precision": 1.0,
+          "predicted": 8,
+          "recall": 1.0
+        },
+        "default_or_weak_password": {
+          "example_only": 0,
+          "expected": 6,
+          "matched": 6,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0
+        },
+        "external_reference_honeytoken": {
+          "example_only": 0,
+          "expected": 6,
+          "matched": 6,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0
+        },
+        "password_hash_exposure": {
+          "example_only": 3,
+          "expected": 15,
+          "matched": 15,
+          "precision": 1.0,
+          "predicted": 15,
+          "recall": 1.0
+        },
+        "password_reuse": {
+          "example_only": 0,
+          "expected": 12,
+          "matched": 12,
+          "precision": 1.0,
+          "predicted": 12,
+          "recall": 1.0
+        },
+        "plaintext_credential": {
+          "example_only": 2,
+          "expected": 8,
+          "matched": 8,
+          "precision": 1.0,
+          "predicted": 8,
+          "recall": 1.0
+        },
+        "privileged_account_exposure": {
+          "example_only": 0,
+          "expected": 6,
+          "matched": 6,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0
+        },
+        "sensitive_hidden_content": {
+          "example_only": 0,
+          "expected": 6,
+          "matched": 6,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0
+        }
+      }
+    }
+  },
+  "version": 1
+}

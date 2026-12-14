@@ -152,7 +152,6 @@ fn grf_002_plaintext_credential_positive_and_negative() {
         );
     }
     for (case, (ty, property)) in [
-        (E::Credential, ("example", "true")),
         (E::Credential, ("partial", "true")),
         (E::Credential, ("credential_kind", "pin")),
         (E::Credential, ("credential_kind", "cvv")),
@@ -168,8 +167,8 @@ fn grf_002_plaintext_credential_positive_and_negative() {
         let entities = [entity("x", ty)];
         let mut m = mention("m", "d", "x", ty);
         m.attributes = &properties;
-        m.live = case != 6;
-        m.rejected = case == 7;
+        m.live = case != 5;
+        m.rejected = case == 6;
         none(
             kind,
             Facts {
@@ -238,8 +237,14 @@ fn grf_002_password_reuse_positive_and_negative() {
     let kind = FindingType::PasswordReuse;
     let entities = [
         entity("x", E::Credential),
-        entity("a", E::Account),
-        entity("b", E::Account),
+        EntityFact {
+            value: Some("alice@db1"),
+            ..entity("a", E::Account)
+        },
+        EntityFact {
+            value: Some("bob@db1"),
+            ..entity("b", E::Account)
+        },
         entity("t1", E::Host),
         entity("t2", E::Service),
     ];
@@ -357,6 +362,75 @@ fn grf_002_password_reuse_positive_and_negative() {
     )
     .unwrap();
     assert!(result.findings.iter().any(|f| f.finding_type == kind));
+}
+
+#[test]
+fn grf_002_password_reuse_requires_proof_that_account_scopes_differ() {
+    let properties = attrs(&[("credential_kind", "password")]);
+    for (case, left, right, distinct) in [
+        ("两端未定", "?doc:d#operator", "?doc:d2#operator", false),
+        ("一端未定", "operator@db1", "?doc:d2#operator", false),
+        ("两端已定", "operator@db1", "operator@db2", true),
+        ("用户名不同", "?doc:d#alice", "?doc:d2#bob", true),
+    ] {
+        let entities = [
+            entity("secret", E::Credential),
+            EntityFact {
+                value: Some(left),
+                ..entity("a", E::Account)
+            },
+            EntityFact {
+                value: Some(right),
+                ..entity("b", E::Account)
+            },
+        ];
+        let mention = MentionFact {
+            attributes: &properties,
+            ..mention("m1", "d", "secret", E::Credential)
+        };
+        let mentions = [
+            mention,
+            MentionFact {
+                id: "m2",
+                document: "d2",
+                ..mention
+            },
+            MentionFact {
+                id: "m3",
+                document: "d3",
+                ..mention
+            },
+        ];
+        let relations = [
+            relation("r1", R::UsesCredential, "a", "secret"),
+            RelationFact {
+                documents: &["d2"],
+                ..relation("r2", R::UsesCredential, "b", "secret")
+            },
+        ];
+        let facts = Facts {
+            entities: &entities,
+            mentions: &mentions[..2],
+            relations: &relations,
+            ..Default::default()
+        };
+        if distinct {
+            one(FindingType::PasswordReuse, facts, "cross_account");
+        } else {
+            assert!(
+                detect_type(FindingType::PasswordReuse, facts).is_empty(),
+                "{case}"
+            );
+            one(
+                FindingType::PasswordReuse,
+                Facts {
+                    mentions: &mentions,
+                    ..facts
+                },
+                "suspected",
+            );
+        }
+    }
 }
 
 #[test]
@@ -1139,7 +1213,6 @@ fn grf_002_password_hash_positive_and_negative() {
     for (case, (ty, property)) in [
         (E::Credential, ("hash_algo", "MD5")),
         (E::FileHash, ("hash_algo", "MD5")),
-        (E::PasswordHash, ("example", "true")),
         (E::PasswordHash, ("partial", "true")),
         (E::PasswordHash, ("", "")),
         (E::PasswordHash, ("", "")),
@@ -1150,12 +1223,12 @@ fn grf_002_password_hash_positive_and_negative() {
     {
         let properties = attrs(&[property]);
         let entities = [EntityFact {
-            rejected: case == 6,
+            rejected: case == 5,
             ..entity("x", ty)
         }];
         let m = MentionFact {
-            live: case != 4,
-            basis_entity: (case != 5).then_some("x"),
+            live: case != 3,
+            basis_entity: (case != 4).then_some("x"),
             attributes: &properties,
             ..mention("m", "d", "x", ty)
         };
@@ -1168,6 +1241,122 @@ fn grf_002_password_hash_positive_and_negative() {
             },
             case,
         );
+    }
+}
+
+#[test]
+fn grf_002_grf_003_example_exposures_drop_upgrades_and_keep_other_downgrades() {
+    let test = attrs(&[("environment", "test")]);
+    let admin = attrs(&[("privileged", "true")]);
+    let relations = [
+        relation("uses", R::UsesCredential, "account", "secret"),
+        relation("target", R::AuthenticatesTo, "secret", "service"),
+    ];
+    for (kind, ty, property, subkind, base, level) in [
+        (
+            FindingType::PlaintextCredential,
+            E::Credential,
+            ("credential_kind", "password"),
+            "password",
+            Severity::High,
+            Severity::Low,
+        ),
+        (
+            FindingType::PasswordHashExposure,
+            E::PasswordHash,
+            ("hash_algo", "NTLM"),
+            "pass_the_hash",
+            Severity::High,
+            Severity::Low,
+        ),
+        (
+            FindingType::PlaintextCredential,
+            E::AccessKey,
+            ("id_kind", "access_key"),
+            "access_key_id",
+            Severity::Low,
+            Severity::Info,
+        ),
+    ] {
+        let entities = [
+            entity("secret", ty),
+            EntityFact {
+                attributes: &admin,
+                ..entity("account", E::Account)
+            },
+            EntityFact {
+                attributes: &test,
+                ..entity("service", E::Service)
+            },
+        ];
+        let example = attrs(&[("example", "true"), property]);
+        let normal = attrs(&[property]);
+        let support = [
+            MentionFact {
+                confidence: 0.25,
+                attributes: &example,
+                ..mention("m1", "d", "secret", ty)
+            },
+            MentionFact {
+                confidence: 0.30,
+                attributes: &example,
+                ..mention("m2", "e", "secret", ty)
+            },
+            MentionFact {
+                confidence: 0.17,
+                attributes: &example,
+                ..mention("m3", "f", "secret", ty)
+            },
+            mention("account", "d", "account", E::Account),
+        ];
+        let with = |mentions| Facts {
+            entities: &entities,
+            relations: &relations,
+            mentions,
+            ..Default::default()
+        };
+        let example_finding = one(kind, with(&support), subkind);
+        assert!(example_finding.example_only);
+        assert_eq!(example_finding.severity.base, base);
+        assert_eq!(example_finding.severity.level, level);
+        assert_eq!(
+            example_finding
+                .severity
+                .factors
+                .iter()
+                .map(|f| (f.factor, f.delta))
+                .collect::<Vec<_>>(),
+            [
+                (SeverityFactor::TestEnvironment, -1),
+                (SeverityFactor::ExampleValue, -1)
+            ]
+        );
+        assert_eq!(example_finding.confidence.prior, 0.30);
+        assert_eq!(
+            example_finding.confidence.band,
+            clairmap_contracts::extract_cmd::ConfidenceBand::Low
+        );
+        assert!(example_finding.confidence.signals.is_empty());
+        let count = detect(&PACK, with(&support), &Default::default(), &fake_hmac).unwrap();
+        assert!(
+            count
+                .findings
+                .iter()
+                .filter(|f| f.example_only)
+                .all(|f| f.finding_type == kind)
+        );
+
+        let mut mixed_support = support;
+        mixed_support[0].attributes = &normal;
+        mixed_support[0].confidence = 0.84;
+        let mixed = one(kind, with(&mixed_support), subkind);
+        let normal = one(kind, with(&[mixed_support[0], mixed_support[3]]), subkind);
+        assert_eq!(mixed.id, example_finding.id);
+        assert!(!mixed.example_only);
+        assert!(mixed.severity == normal.severity);
+        assert!(mixed.confidence == normal.confidence);
+        assert!(mixed.evidence == normal.evidence);
+        assert_eq!(mixed.document_count, normal.document_count);
     }
 }
 

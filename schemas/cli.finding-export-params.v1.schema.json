@@ -9,6 +9,14 @@
       ],
       "type": "string"
     },
+    "FindingExamples": {
+      "enum": [
+        "include",
+        "exclude",
+        "only"
+      ],
+      "type": "string"
+    },
     "FindingExportFormat": {
       "enum": [
         "csv",
@@ -102,6 +110,10 @@
         "string",
         "null"
       ]
+    },
+    "examples": {
+      "$ref": "#/$defs/FindingExamples",
+      "default": "include"
     },
     "format": {
       "$ref": "#/$defs/FindingExportFormat",

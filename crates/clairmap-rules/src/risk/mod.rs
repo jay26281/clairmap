@@ -7,6 +7,7 @@ mod pack;
 mod secrets;
 mod summaries;
 
+pub use external::external_reference_key;
 pub use facts::*;
 pub use pack::*;
 
@@ -50,6 +51,8 @@ pub fn stable_finding_id<Error>(
 pub struct FindingDraft {
     pub id: String,
     pub aliases: Vec<String>,
+    pub alias_anchors: BTreeMap<String, String>,
+    pub canonical_entity: Option<String>,
     pub anchor: FindingAnchor,
     pub finding_type: FindingType,
     pub subkind: String,
@@ -67,14 +70,19 @@ pub struct FindingDraft {
     pub impact_count: u64,
     pub truncated: bool,
     pub model_only: bool,
+    pub example_only: bool,
 }
 
 #[derive(Default)]
 pub struct Detection {
     pub findings: Vec<FindingDraft>,
     /// 同一检测器每个被排除的候选锚点计一次。外链在归并前按结构引用计数。
-    pub exclusions: BTreeMap<ExclusionReason, u64>,
+    pub exclusions: ExclusionCounts,
+    pub document_exclusions: BTreeMap<String, ExclusionCounts>,
+    pub entity_exclusions: BTreeMap<String, ExclusionCounts>,
 }
+
+pub type ExclusionCounts = BTreeMap<ExclusionReason, u64>;
 
 #[derive(Default)]
 struct Candidate<'a> {
@@ -87,6 +95,7 @@ struct Candidate<'a> {
     signals: Vec<FindingSignal>,
     factors: Vec<SeverityFactor>,
     model_only: Option<bool>,
+    example_only: bool,
 }
 
 impl<'a> Candidate<'a> {
@@ -97,6 +106,12 @@ impl<'a> Candidate<'a> {
             mentions,
             ..Self::default()
         }
+    }
+
+    fn exposure(subkind: &'static str, mentions: Vec<Mention<'a>>, example_only: bool) -> Self {
+        let mut candidate = Self::new(subkind, mentions);
+        candidate.example_only = example_only;
+        candidate
     }
 }
 
@@ -121,6 +136,54 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
         *self.output.exclusions.entry(reason).or_default() += 1;
     }
 
+    fn exclude_at(&mut self, reason: ExclusionReason, document: &str, entity: Option<&str>) {
+        self.exclude(reason);
+        *self
+            .output
+            .document_exclusions
+            .entry(document.into())
+            .or_default()
+            .entry(reason)
+            .or_default() += 1;
+        if let Some(id) = entity {
+            *self
+                .output
+                .entity_exclusions
+                .entry(id.into())
+                .or_default()
+                .entry(reason)
+                .or_default() += 1;
+        }
+    }
+
+    fn exclude_mentions(&mut self, reason: ExclusionReason, mentions: &[Mention<'a>]) {
+        self.exclude(reason);
+        let docs: BTreeSet<_> = mentions.iter().map(|m| m.document).collect();
+        let entities: BTreeSet<_> = mentions
+            .iter()
+            .filter_map(|m| m.basis_entity)
+            .map(|id| self.index.canonical(id))
+            .collect();
+        for doc in docs {
+            *self
+                .output
+                .document_exclusions
+                .entry(doc.into())
+                .or_default()
+                .entry(reason)
+                .or_default() += 1;
+        }
+        for entity in entities {
+            *self
+                .output
+                .entity_exclusions
+                .entry(entity.into())
+                .or_default()
+                .entry(reason)
+                .or_default() += 1;
+        }
+    }
+
     fn eligible(&mut self, mentions: &[Mention<'a>]) -> Vec<Mention<'a>> {
         let eligible: Vec<_> = mentions
             .iter()
@@ -133,12 +196,32 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
                 .filter(|m| self.index.state_allows(m))
                 .collect();
             if !active.is_empty() && active.iter().all(|m| m.example()) {
-                self.exclude(ExclusionReason::ExampleOnly);
+                self.exclude_mentions(ExclusionReason::ExampleOnly, mentions);
             } else if active.is_empty() {
-                self.exclude(ExclusionReason::Rejected);
+                self.exclude_mentions(ExclusionReason::Rejected, mentions);
             }
         }
         eligible
+    }
+
+    fn exposure_support(&mut self, mentions: &[Mention<'a>]) -> (Vec<Mention<'a>>, bool) {
+        let qualified = mentions
+            .iter()
+            .copied()
+            .filter(|m| self.index.qualified(m))
+            .collect::<Vec<_>>();
+        if !qualified.is_empty() {
+            return (qualified, false);
+        }
+        let examples = mentions
+            .iter()
+            .copied()
+            .filter(|m| m.example() && self.index.usable(m))
+            .collect::<Vec<_>>();
+        if examples.is_empty() && mentions.iter().all(|m| !self.index.state_allows(m)) {
+            self.exclude_mentions(ExclusionReason::Rejected, mentions);
+        }
+        (examples, true)
     }
 
     fn subkind(&self, name: &str) -> Option<&RiskSubkind> {
@@ -172,7 +255,15 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
         let Some((id, key)) = ids.next() else {
             return Ok(());
         };
-        let aliases = ids.map(|(id, _)| id).collect();
+        let alias_anchors: BTreeMap<_, _> = ids.collect();
+        let aliases = alias_anchors.keys().cloned().collect();
+        let canonical_entity = (anchor_kind == AnchorKind::Entity)
+            .then(|| {
+                self.index
+                    .entity(&key)
+                    .map(|entity| entity.canonical_id.to_owned())
+            })
+            .flatten();
         let anchor = FindingAnchor {
             kind: anchor_kind,
             key,
@@ -225,6 +316,11 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
             .iter()
             .filter(|i| i.client_asset && i.role == ImpactRole::Account)
             .count();
+        if candidate.example_only {
+            candidate.factors.push(SeverityFactor::ExampleValue);
+            candidate.prior = candidate.prior.min(0.30);
+            candidate.signals.clear();
+        }
         let severity = severity_details(kind, subkind.severity, candidate.factors);
         let confidence = confidence_details(candidate.prior, candidate.signals);
         let score = score(
@@ -244,6 +340,8 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
         self.output.findings.push(FindingDraft {
             id,
             aliases,
+            alias_anchors,
+            canonical_entity,
             anchor,
             finding_type: kind,
             subkind: subkind.subkind.clone(),
@@ -266,6 +364,7 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
             impact_count,
             truncated: evidence_count > MAX_EVIDENCE as u64,
             model_only,
+            example_only: candidate.example_only,
         });
         Ok(())
     }
@@ -352,10 +451,11 @@ fn severity_details(
     let mut up = 0;
     let mut down = 0;
     let tester = codes.contains(&TesterParty);
+    let example = codes.contains(&ExampleValue);
     let mut factors = Vec::with_capacity(codes.len());
     for factor in codes {
         let delta = match factor {
-            TestEnvironment | EncryptedKey => -1,
+            TestEnvironment | EncryptedKey | ExampleValue => -1,
             TesterParty => continue,
             PrivilegedAccount
                 if kind == FindingType::DefaultOrWeakPassword && base == Severity::Medium =>
@@ -364,6 +464,9 @@ fn severity_details(
             }
             _ => 1,
         };
+        if example && delta > 0 {
+            continue;
+        }
         up += delta.max(0);
         down += delta.min(0);
         factors.push(SeverityAdjustment { factor, delta });

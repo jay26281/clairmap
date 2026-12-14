@@ -95,6 +95,13 @@ export const COMMANDS = [
   "llm.dictionary-resume",
   "llm.column-revoke",
   "llm.template-save",
+  "finding.list",
+  "finding.stats",
+  "finding.show",
+  "finding.marks",
+  "finding.decide",
+  "finding.export",
+  "finding.run",
 ] as const;
 
 export type CommandName = (typeof COMMANDS)[number];

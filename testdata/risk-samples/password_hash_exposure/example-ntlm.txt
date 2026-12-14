@@ -1,0 +1,2 @@
+# 测试样本·虚拟数据
+sample:1001:abcdabcdabcdabcdabcdabcdabcdabcd:a1b2a1b2a1b2a1b2a1b2a1b2a1b2a1b2:::

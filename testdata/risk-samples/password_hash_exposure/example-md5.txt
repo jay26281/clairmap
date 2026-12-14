@@ -1,0 +1,2 @@
+# 测试样本·虚拟数据 example-md5
+md5 password hash 123456789abcdef0123456789abcdef0

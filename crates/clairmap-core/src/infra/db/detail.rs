@@ -165,16 +165,31 @@ impl AuditDetail {
         self.put(key, value)
     }
 
-    /// 一组已去重的记录 ID。只接受与单个 ID 相同的字符集与长度。
-    pub(crate) fn ids(self, key: &'static str, values: Vec<String>) -> Self {
-        let value = if values.iter().all(|value| is_safe_token(value)) {
+    /// 签名操作的 ID 清单。每项沿用单个 ID 的安全字符集。
+    pub(crate) fn ids(self, key: &'static str, values: impl AsRef<[String]>) -> Self {
+        let values = values.as_ref();
+        let value = if values.len() <= 1000 && values.iter().all(|id| is_safe_token(id)) {
             Ok(Value::Array(
-                values.into_iter().map(Value::String).collect(),
+                values.iter().cloned().map(Value::String).collect(),
             ))
         } else {
             Err(DetailError::InvalidValue { key })
         };
         self.put(key, value)
+    }
+
+    /// 固定字段名的计数对象，用于记录查询筛选形态。
+    pub(crate) fn counts(self, key: &'static str, counts: &[(&'static str, usize)]) -> Self {
+        let mut fields = Map::new();
+        for &(name, count) in counts {
+            if !is_name(name)
+                || count as u64 > MAX_SAFE_INTEGER
+                || fields.insert(name.into(), Value::from(count)).is_some()
+            {
+                return self.put(key, Err(DetailError::InvalidValue { key }));
+            }
+        }
+        self.put(key, Ok(Value::Object(fields)))
     }
 
     /// 哈希：小写十六进制，16 至 128 个字符（检查点的 `key_id`，即签名公钥的 SHA-256 指纹，用它）。

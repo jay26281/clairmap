@@ -1,0 +1,2 @@
+# 测试样本·虚拟数据 negative-4
+仅登记字符串 https://text-only-4.invalid/path

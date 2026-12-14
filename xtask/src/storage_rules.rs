@@ -237,6 +237,10 @@ const MODULES: &[Module] = &[
         dir: "classify",
         key: Some("cls"),
     },
+    Module {
+        dir: "rsk",
+        key: Some("rsk"),
+    },
 ];
 
 /// infra 的表前缀：`sys_`（基础设施表）与 `job_`（任务表）。不再细分到 `infra/db` 与 `infra/jobs`，

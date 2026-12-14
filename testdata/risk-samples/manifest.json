@@ -1,0 +1,2448 @@
+{
+  "version": 1,
+  "marker": "测试样本·虚拟数据",
+  "projects": [
+    {
+      "id": "bulk_credential_exposure",
+      "type": "bulk_credential_exposure",
+      "files": [
+        "bulk_credential_exposure/positive-0.json",
+        "bulk_credential_exposure/negative-0.json",
+        "bulk_credential_exposure/positive-1.json",
+        "bulk_credential_exposure/negative-1.json",
+        "bulk_credential_exposure/positive-2.json",
+        "bulk_credential_exposure/negative-2.json",
+        "bulk_credential_exposure/positive-3.json",
+        "bulk_credential_exposure/negative-3.json",
+        "bulk_credential_exposure/positive-4.json",
+        "bulk_credential_exposure/negative-4.json",
+        "bulk_credential_exposure/positive-5.json",
+        "bulk_credential_exposure/negative-5.json"
+      ]
+    },
+    {
+      "id": "bulk_pii_exposure",
+      "type": "bulk_pii_exposure",
+      "files": [
+        "bulk_pii_exposure/positive-0.txt",
+        "bulk_pii_exposure/negative-0.txt",
+        "bulk_pii_exposure/positive-1.txt",
+        "bulk_pii_exposure/negative-1.txt",
+        "bulk_pii_exposure/positive-2.txt",
+        "bulk_pii_exposure/negative-2.txt",
+        "bulk_pii_exposure/positive-3.txt",
+        "bulk_pii_exposure/negative-3.txt",
+        "bulk_pii_exposure/positive-4.txt",
+        "bulk_pii_exposure/negative-4.txt",
+        "bulk_pii_exposure/positive-5.txt",
+        "bulk_pii_exposure/negative-5.txt"
+      ]
+    },
+    {
+      "id": "default_or_weak_password",
+      "type": "default_or_weak_password",
+      "files": [
+        "default_or_weak_password/positive-0.json",
+        "default_or_weak_password/negative-0.json",
+        "default_or_weak_password/positive-1.json",
+        "default_or_weak_password/negative-1.json",
+        "default_or_weak_password/positive-2.json",
+        "default_or_weak_password/negative-2.json",
+        "default_or_weak_password/positive-3.json",
+        "default_or_weak_password/negative-3.json",
+        "default_or_weak_password/positive-4.json",
+        "default_or_weak_password/negative-4.json",
+        "default_or_weak_password/positive-5.json",
+        "default_or_weak_password/negative-5.json"
+      ]
+    },
+    {
+      "id": "external_reference_honeytoken",
+      "type": "external_reference_honeytoken",
+      "files": [
+        "external_reference_honeytoken/positive-0.docx",
+        "external_reference_honeytoken/negative-0.txt",
+        "external_reference_honeytoken/positive-1.docx",
+        "external_reference_honeytoken/negative-1.txt",
+        "external_reference_honeytoken/positive-2.docx",
+        "external_reference_honeytoken/negative-2.txt",
+        "external_reference_honeytoken/positive-3.docx",
+        "external_reference_honeytoken/negative-3.txt",
+        "external_reference_honeytoken/positive-4.docx",
+        "external_reference_honeytoken/negative-4.txt",
+        "external_reference_honeytoken/positive-5.docx",
+        "external_reference_honeytoken/negative-5.txt"
+      ]
+    },
+    {
+      "id": "password_hash_exposure",
+      "type": "password_hash_exposure",
+      "files": [
+        "password_hash_exposure/positive-0.txt",
+        "password_hash_exposure/negative-0.txt",
+        "password_hash_exposure/positive-1.txt",
+        "password_hash_exposure/negative-1.txt",
+        "password_hash_exposure/positive-2.txt",
+        "password_hash_exposure/negative-2.txt",
+        "password_hash_exposure/positive-3.txt",
+        "password_hash_exposure/negative-3.txt",
+        "password_hash_exposure/positive-4.txt",
+        "password_hash_exposure/negative-4.txt",
+        "password_hash_exposure/positive-5.txt",
+        "password_hash_exposure/negative-5.txt",
+        "password_hash_exposure/example-md5.txt",
+        "password_hash_exposure/example-ntlm.txt"
+      ]
+    },
+    {
+      "id": "password_reuse",
+      "type": "password_reuse",
+      "files": [
+        "password_reuse/positive-0-a.json",
+        "password_reuse/positive-0-b.json",
+        "password_reuse/negative-0-a.json",
+        "password_reuse/negative-0-b.json",
+        "password_reuse/suspected-0-a.json",
+        "password_reuse/suspected-0-b.json",
+        "password_reuse/positive-1-a.json",
+        "password_reuse/positive-1-b.json",
+        "password_reuse/negative-1-a.json",
+        "password_reuse/negative-1-b.json",
+        "password_reuse/suspected-1-a.json",
+        "password_reuse/suspected-1-b.json",
+        "password_reuse/positive-2-a.json",
+        "password_reuse/positive-2-b.json",
+        "password_reuse/negative-2-a.json",
+        "password_reuse/negative-2-b.json",
+        "password_reuse/suspected-2-a.json",
+        "password_reuse/suspected-2-b.json",
+        "password_reuse/positive-3-a.json",
+        "password_reuse/positive-3-b.json",
+        "password_reuse/negative-3-a.json",
+        "password_reuse/negative-3-b.json",
+        "password_reuse/suspected-3-a.json",
+        "password_reuse/suspected-3-b.json",
+        "password_reuse/positive-4-a.json",
+        "password_reuse/positive-4-b.json",
+        "password_reuse/negative-4-a.json",
+        "password_reuse/negative-4-b.json",
+        "password_reuse/suspected-4-a.json",
+        "password_reuse/suspected-4-b.json",
+        "password_reuse/positive-5-a.json",
+        "password_reuse/positive-5-b.json",
+        "password_reuse/negative-5-a.json",
+        "password_reuse/negative-5-b.json",
+        "password_reuse/suspected-5-a.json",
+        "password_reuse/suspected-5-b.json"
+      ]
+    },
+    {
+      "id": "plaintext_credential",
+      "type": "plaintext_credential",
+      "files": [
+        "plaintext_credential/positive-0.json",
+        "plaintext_credential/example-key-0.txt",
+        "plaintext_credential/negative-0.txt",
+        "plaintext_credential/positive-1.json",
+        "plaintext_credential/example-key-1.txt",
+        "plaintext_credential/negative-1.txt",
+        "plaintext_credential/positive-2.json",
+        "plaintext_credential/example-key-2.txt",
+        "plaintext_credential/negative-2.txt",
+        "plaintext_credential/positive-3.json",
+        "plaintext_credential/example-key-3.txt",
+        "plaintext_credential/negative-3.txt",
+        "plaintext_credential/positive-4.json",
+        "plaintext_credential/example-key-4.txt",
+        "plaintext_credential/negative-4.txt",
+        "plaintext_credential/positive-5.json",
+        "plaintext_credential/example-key-5.txt",
+        "plaintext_credential/negative-5.txt",
+        "plaintext_credential/example-password.json"
+      ]
+    },
+    {
+      "id": "privileged_account_exposure",
+      "type": "privileged_account_exposure",
+      "files": [
+        "privileged_account_exposure/positive-0.json",
+        "privileged_account_exposure/negative-0.json",
+        "privileged_account_exposure/positive-1.json",
+        "privileged_account_exposure/negative-1.json",
+        "privileged_account_exposure/positive-2.json",
+        "privileged_account_exposure/negative-2.json",
+        "privileged_account_exposure/positive-3.json",
+        "privileged_account_exposure/negative-3.json",
+        "privileged_account_exposure/positive-4.json",
+        "privileged_account_exposure/negative-4.json",
+        "privileged_account_exposure/positive-5.json",
+        "privileged_account_exposure/negative-5.json"
+      ]
+    },
+    {
+      "id": "project-pii",
+      "type": "bulk_pii_exposure",
+      "files": [
+        "project-pii/fragment-00.txt",
+        "project-pii/fragment-01.txt",
+        "project-pii/fragment-02.txt",
+        "project-pii/fragment-03.txt",
+        "project-pii/fragment-04.txt",
+        "project-pii/fragment-05.txt",
+        "project-pii/fragment-06.txt",
+        "project-pii/fragment-07.txt",
+        "project-pii/fragment-08.txt",
+        "project-pii/fragment-09.txt",
+        "project-pii/fragment-10.txt",
+        "project-pii/fragment-11.txt",
+        "project-pii/fragment-12.txt",
+        "project-pii/fragment-13.txt",
+        "project-pii/fragment-14.txt",
+        "project-pii/fragment-15.txt",
+        "project-pii/fragment-16.txt",
+        "project-pii/fragment-17.txt",
+        "project-pii/fragment-18.txt",
+        "project-pii/fragment-19.txt",
+        "project-pii/fragment-20.txt",
+        "project-pii/fragment-21.txt",
+        "project-pii/fragment-22.txt",
+        "project-pii/fragment-23.txt",
+        "project-pii/fragment-24.txt",
+        "project-pii/fragment-25.txt",
+        "project-pii/fragment-26.txt",
+        "project-pii/fragment-27.txt",
+        "project-pii/fragment-28.txt",
+        "project-pii/fragment-29.txt"
+      ]
+    },
+    {
+      "id": "sensitive_hidden_content",
+      "type": "sensitive_hidden_content",
+      "files": [
+        "sensitive_hidden_content/positive-0.xlsx",
+        "sensitive_hidden_content/negative-0.xlsx",
+        "sensitive_hidden_content/positive-1.xlsx",
+        "sensitive_hidden_content/negative-1.xlsx",
+        "sensitive_hidden_content/positive-2.xlsx",
+        "sensitive_hidden_content/negative-2.xlsx",
+        "sensitive_hidden_content/positive-3.xlsx",
+        "sensitive_hidden_content/negative-3.xlsx",
+        "sensitive_hidden_content/positive-4.docx",
+        "sensitive_hidden_content/negative-4.xlsx",
+        "sensitive_hidden_content/positive-5.docx",
+        "sensitive_hidden_content/negative-5.xlsx"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "bulk_credential_exposure/negative-0.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_credential_exposure/negative-1.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_credential_exposure/negative-2.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_credential_exposure/negative-3.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_credential_exposure/negative-4.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_credential_exposure/negative-5.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_credential_exposure/positive-0.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "bulk",
+          "key_evidence": [
+            "_DREmWxVvHybh4nIkS",
+            "oMdq1Je0YTCfm15@JD",
+            "4afXI%Jb4J!ZS!1dgm",
+            "D2eKt-zzZ3A8xm-XyI",
+            "7BY07A112etGnp&A0N",
+            "cd97dax&XVhRP%fhOc",
+            "%dB8wm7hzNe*@f%OY7",
+            "wgjVx5K0KZ7afbK!5Z",
+            "8JoHCv&Y@kwP4Rtska",
+            "l0jHXhX%ks*C%&ekHf",
+            "!poupcMgba4hOVJ*p5",
+            "DMfxPzf#sFx3T8&&5E",
+            "J5J#0*J4LP-nnZ#JV8",
+            "1c6i@m9fiA4#n!PQtq",
+            "*8lf_7PtC0LR!SPynJ",
+            "Y14EHoOdHs1-z_Gvt&",
+            "ndW-eFDxAkh6oz2KCN",
+            "H#3kEhd6*HEDD9JyS#",
+            "9B!!eBT5bG*4B_0a9b",
+            "lBsZL_FM5y!ZDnjrBv"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "bulk_credential_exposure/positive-1.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "bulk",
+          "key_evidence": [
+            "h_g#k8pEF@26abSBA7",
+            "9HmIa5Aq2L5n0z2##d",
+            "AglKJdlJSJg*_J%4*V",
+            "YeYruOBIGwzIF-5ks&",
+            "%3NW!M3Fbn%JZ&DH5g",
+            "wR!i05b1@ecGL8IQ6L",
+            "J*Ah@E#HBvZ52HYo#r",
+            "H&uug!Kvn@5gvkbzkS",
+            "X1uk9%3RlF9c%&kpoS",
+            "%yK2kIDH#9Y&JP2w@u",
+            "*0zLAy06&TBFRK@Chg",
+            "p6AFhNlKCVp%cY9-s@",
+            "iS!Rp67BU81O&n269n",
+            "QZ4kFffI8s!ZiqmG4W",
+            "@XJitg!M1oCx*sYrK2",
+            "@ybCshOLpOf5Tz1QJc",
+            "7CzlFXtUi#M7&CGUZa",
+            "Mb&l60z5nSfgFOQ#l0",
+            "ZPDGCQsU-30cuSP511",
+            "z&qkjk_ejUdZAg4N38"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "bulk_credential_exposure/positive-2.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "bulk",
+          "key_evidence": [
+            "GWZ0@heV60&60tvqe!",
+            "F5DEDbwj4a!Hn7ErII",
+            "S&X#BbwRdHK!HT3Pt8",
+            "&M0zJkQ1kTy%U#9Zp5",
+            "g!LQMEOTf*jNJ1u&3_",
+            "Gkl*7EC6eBMB_DH1Wv",
+            "KSqQ73Ua&%K0oCzgXD",
+            "S*ddDqZhKq45#z@nMD",
+            "%2i2mN#Y7Qu9577-Z2",
+            "ji%4sovtm1s&_7KW2Z",
+            "37@SGLqViuBRI6@@&B",
+            "29wtZF8Hn2&i24wLFS",
+            "O_jeYif89eo%6ZiJcF",
+            "!al4LqX@q!bGGUHEdC",
+            "dEVsa9O7_EqWZ*wRPY",
+            "7iHZZ_wqBt@2Z%5-U3",
+            "q2KFodfq4KbL9X-ZLQ",
+            "7ZZaTr!bWx_XwQoSVI",
+            "wJ&-2Irf#8P7E%VUt%",
+            "8hWCF#WFdipVv5ivG*"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "bulk_credential_exposure/positive-3.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "bulk",
+          "key_evidence": [
+            "h5fX76%yWFibI%0826",
+            "AVIP!LcrSVXA7lyIxH",
+            "yV67zN%aVa5ptmAOE!",
+            "*toMcItivz06X&KcG6",
+            "GoH_5IE08_hUJMuPxN",
+            "XpZ0a1-uJhHfI5e_@P",
+            "cqF3lUnC_RAhi!e9R-",
+            "uA7RYOTt49qgJqFGx_",
+            "yk#uS3M%Idnz_js&A@",
+            "sP@83f1hMNp6v*6W&0",
+            "fK9U@gyn4_WNu&#bIB",
+            "X0qMwh%6#%UWOi@J%9",
+            "-J_5a-T9noWzSdpbtI",
+            "ddFZ!GoAIl3V0xNV*s",
+            "IX-eEz*b4ZEjvzF9Sa",
+            "!uP3ypWCQZI4K6!6vT",
+            "&H26_DvTRt2eo#at77",
+            "F!nBMw!MIavscRVJe6",
+            "-gyl2KCL89l3Dzew@l",
+            "dTfc&!5yW6FIlbps06"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "bulk_credential_exposure/positive-4.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "bulk",
+          "key_evidence": [
+            "K3_7esF%37pG9ljqzR",
+            "mJUiVB6tHFv@BXMeGp",
+            "5@QQP5JADfrZ*v9!%8",
+            "liQXi-j@B5JJZ@m3HI",
+            "qH-p7ZEGxQoAw%m*sA",
+            "@fyiV6x1Pgwzfo8z*Y",
+            "6xdnjy*pXm5UPyC69J",
+            "BG-7xWXr!0uGr&4ikx",
+            "5TFWHs80Qd7&pQ@Up0",
+            "wMXG-g7G&Zpurw4_cz",
+            "_B1-o6CMsu5N4D&Ov2",
+            "-Ymx!sdqG*H1%CX7w8",
+            "AK*jaj#1-87Ta&zGtk",
+            "GzDzFyg!6KfUjtwHFv",
+            "B-g0QC61XDHBeKQZTp",
+            "gXQL&rg7kYk1RCl&lz",
+            "HegN%kJh6Sa*1_cwrm",
+            "*E#xltdEWFSq3pLeO5",
+            "mB%H@BY!%j4EZaUKKG",
+            "4g9!x!k#N&brYr-myT"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "bulk_credential_exposure/positive-5.json",
+      "findings": [
+        {
+          "type": "bulk_credential_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "bulk",
+          "key_evidence": [
+            "I5M!oz_F@ayfdttI5Z",
+            "fuYUlbi%Q8qUXE*P9m",
+            "2DlighfRf79PP%t0TH",
+            "W%6Xx6OwE&#TqkDeGO",
+            "Sf3Eb1RqLcENjyt2&9",
+            "8meg_34js7lWTVjX1q",
+            "3OSsqhvV2kQqN-lyPq",
+            "o*JLO8#EHqzA6TPJ*5",
+            "5j0N#ingS3hDjxw*Qw",
+            "T2i1*wjielC1sMNxOu",
+            "5%CtDEwLRSF!sUjp1f",
+            "bh2N&3#PdxsDWwHO1h",
+            "lKu1D%qU5%J-5&TO92",
+            "R56q*dWlbm2q@uhCq%",
+            "K0N&a&_!HAZ&@tpH&a",
+            "9l5W_miEJ9@y*xGYLv",
+            "-L7IzGeVQvvHi@*tTw",
+            "fixtR5J0BAK!0C#p9!",
+            "ZozI4D-JWXp4NP3SHo",
+            "1*CN9Gc*a#_plGBQvH"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/negative-0.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/negative-1.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/negative-2.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/negative-3.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/negative-4.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/negative-5.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/positive-0.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low",
+          "key_evidence": [
+            "15875135901",
+            "18664182861",
+            "18667171590",
+            "15314456322",
+            "18946914009",
+            "13285000515",
+            "13054048040",
+            "19901930168",
+            "18336348682",
+            "18836832884"
+          ]
+        },
+        {
+          "type": "bulk_pii_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": "project",
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/positive-1.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low",
+          "key_evidence": [
+            "17832201450",
+            "18149943875",
+            "19963783996",
+            "15867595326",
+            "18973184757",
+            "13398601872",
+            "13163924721",
+            "13774121221",
+            "18575410742",
+            "18979002157"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/positive-2.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low",
+          "key_evidence": [
+            "18538039425",
+            "17354436973",
+            "18564782238",
+            "13247957049",
+            "18126550240",
+            "19846098453",
+            "13340382160",
+            "13545207748",
+            "18527257468",
+            "18365269115"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/positive-3.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low",
+          "key_evidence": [
+            "17884112408",
+            "13894726977",
+            "19978849138",
+            "13961103616",
+            "17882930067",
+            "15678510756",
+            "18741692609",
+            "13104561244",
+            "17770475412",
+            "13706153932"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/positive-4.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low",
+          "key_evidence": [
+            "13614916485",
+            "15019467918",
+            "15598554880",
+            "13760027308",
+            "13783468598",
+            "18233940656",
+            "18728581497",
+            "18254271200",
+            "13284325036",
+            "18831937595"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "bulk_pii_exposure/positive-5.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low",
+          "key_evidence": [
+            "18215630677",
+            "13257307701",
+            "18081048321",
+            "13009162241",
+            "18827728633",
+            "15656566780",
+            "13979676324",
+            "13501639210",
+            "15661243476",
+            "13346736431"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/negative-0.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/negative-1.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/negative-2.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/negative-3.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/negative-4.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/negative-5.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/positive-0.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "documented_default",
+          "key_evidence": "y3%A!%&oYPL&7#"
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/positive-1.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "documented_default",
+          "key_evidence": "Ly_JoRt4a@FwJG"
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/positive-2.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "documented_default",
+          "key_evidence": "PWD#z4id17@!g#"
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/positive-3.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "documented_default",
+          "key_evidence": "9JRnjKUvhe8*NK"
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/positive-4.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "documented_default",
+          "key_evidence": "NZQXa_g9PNbGx9"
+        }
+      ]
+    },
+    {
+      "path": "default_or_weak_password/positive-5.json",
+      "findings": [
+        {
+          "type": "default_or_weak_password",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "documented_default",
+          "key_evidence": "8sxp@d4g&Gez&f"
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/negative-0.txt",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/negative-1.txt",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/negative-2.txt",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/negative-3.txt",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/negative-4.txt",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/negative-5.txt",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/positive-0.docx",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "remote_template",
+          "key_evidence": "https://external-fixture-0.invalid/no-network.dotx"
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/positive-1.docx",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "remote_template",
+          "key_evidence": "https://external-fixture-1.invalid/no-network.dotx"
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/positive-2.docx",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "remote_template",
+          "key_evidence": "https://external-fixture-2.invalid/no-network.dotx"
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/positive-3.docx",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "remote_template",
+          "key_evidence": "https://external-fixture-3.invalid/no-network.dotx"
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/positive-4.docx",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "remote_template",
+          "key_evidence": "https://external-fixture-4.invalid/no-network.dotx"
+        }
+      ]
+    },
+    {
+      "path": "external_reference_honeytoken/positive-5.docx",
+      "findings": [
+        {
+          "type": "external_reference_honeytoken",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "remote_template",
+          "key_evidence": "https://external-fixture-5.invalid/no-network.dotx"
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/example-md5.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "fast_hash",
+          "key_evidence": "123456789abcdef0123456789abcdef0",
+          "example_only": true,
+          "severity": "low"
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/example-ntlm.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "abcdabcdabcdabcdabcdabcdabcdabcd",
+          "example_only": true,
+          "severity": "medium"
+        },
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "a1b2a1b2a1b2a1b2a1b2a1b2a1b2a1b2",
+          "example_only": true,
+          "severity": "medium"
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/negative-0.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/negative-1.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/negative-2.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/negative-3.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/negative-4.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/negative-5.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/positive-0.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "d7b23592a46241727c16fc22d5591525"
+        },
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "d1d986cf4ee257c7c816f1ee5a6c9bc9"
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/positive-1.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "02c956116a1b965a1fc89800d34858d6"
+        },
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "18130e7a23037abf7912b507986dbfa2"
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/positive-2.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "7138b5859910e5b89bbb2274c7540235"
+        },
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "6f16b2e8af42a3ab78b530f3c26c9a1b"
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/positive-3.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "81960f1aa784d2bb22faf37152a01d73"
+        },
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "103f7d8982aa0d636c00b7441c4ef012"
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/positive-4.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "68dfc84d473e108568c1dd9f021fdaca"
+        },
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "e36f11a9fe981b412e7d083caf741e1e"
+        }
+      ]
+    },
+    {
+      "path": "password_hash_exposure/positive-5.txt",
+      "findings": [
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "7950c6a0c45b6798456a6de71de81996"
+        },
+        {
+          "type": "password_hash_exposure",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "pass_the_hash",
+          "key_evidence": "72af03a4f859b7d95fdf1ded0b67ee48"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-0-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-0-b.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-1-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-1-b.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-2-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-2-b.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-3-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-3-b.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-4-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-4-b.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-5-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/negative-5-b.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/positive-0-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "cross_account",
+          "key_evidence": "l##IBCWD2!z49ov0O*"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/positive-0-b.json",
+      "findings": [],
+      "supports": "password_reuse/positive-0-a.json"
+    },
+    {
+      "path": "password_reuse/positive-1-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "cross_account",
+          "key_evidence": "9GzHy24mvDfuvQyq*G"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/positive-1-b.json",
+      "findings": [],
+      "supports": "password_reuse/positive-1-a.json"
+    },
+    {
+      "path": "password_reuse/positive-2-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "cross_account",
+          "key_evidence": "jN6guIbI8xNrHRm03!"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/positive-2-b.json",
+      "findings": [],
+      "supports": "password_reuse/positive-2-a.json"
+    },
+    {
+      "path": "password_reuse/positive-3-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "cross_account",
+          "key_evidence": "0PNU3T429_lpqU%3hq"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/positive-3-b.json",
+      "findings": [],
+      "supports": "password_reuse/positive-3-a.json"
+    },
+    {
+      "path": "password_reuse/positive-4-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "cross_account",
+          "key_evidence": "&sUM#7THaX7dSy#A8D"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/positive-4-b.json",
+      "findings": [],
+      "supports": "password_reuse/positive-4-a.json"
+    },
+    {
+      "path": "password_reuse/positive-5-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "cross_account",
+          "key_evidence": "8-YXLr0M1htA-rrZ&b"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/positive-5-b.json",
+      "findings": [],
+      "supports": "password_reuse/positive-5-a.json"
+    },
+    {
+      "path": "password_reuse/suspected-0-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "suspected",
+          "key_evidence": "uQ!%uG2Swv#JxyrzfV"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/suspected-0-b.json",
+      "findings": [],
+      "supports": "password_reuse/suspected-0-a.json"
+    },
+    {
+      "path": "password_reuse/suspected-1-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "suspected",
+          "key_evidence": "1ZNhJRD89WoGPQm!2m"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/suspected-1-b.json",
+      "findings": [],
+      "supports": "password_reuse/suspected-1-a.json"
+    },
+    {
+      "path": "password_reuse/suspected-2-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "suspected",
+          "key_evidence": "FjMiRgism4K8d3&rv@"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/suspected-2-b.json",
+      "findings": [],
+      "supports": "password_reuse/suspected-2-a.json"
+    },
+    {
+      "path": "password_reuse/suspected-3-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "suspected",
+          "key_evidence": "bKK7G#@iveeRXb3KYE"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/suspected-3-b.json",
+      "findings": [],
+      "supports": "password_reuse/suspected-3-a.json"
+    },
+    {
+      "path": "password_reuse/suspected-4-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "suspected",
+          "key_evidence": "VwjeNNe7&HhWQUj1CX"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/suspected-4-b.json",
+      "findings": [],
+      "supports": "password_reuse/suspected-4-a.json"
+    },
+    {
+      "path": "password_reuse/suspected-5-a.json",
+      "findings": [
+        {
+          "type": "password_reuse",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "suspected",
+          "key_evidence": "3xgT!DkqYcFaN6W2au"
+        }
+      ]
+    },
+    {
+      "path": "password_reuse/suspected-5-b.json",
+      "findings": [],
+      "supports": "password_reuse/suspected-5-a.json"
+    },
+    {
+      "path": "plaintext_credential/example-key-0.txt",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": true,
+          "minimum_severity": "info",
+          "anchor": null,
+          "subkind": "access_key_id",
+          "key_evidence": "AKIAIOSFODNN7EXAMPLE",
+          "example_only": true,
+          "severity": "info"
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/example-key-1.txt",
+      "findings": [],
+      "supports": "plaintext_credential/example-key-0.txt"
+    },
+    {
+      "path": "plaintext_credential/example-key-2.txt",
+      "findings": [],
+      "supports": "plaintext_credential/example-key-0.txt"
+    },
+    {
+      "path": "plaintext_credential/example-key-3.txt",
+      "findings": [],
+      "supports": "plaintext_credential/example-key-0.txt"
+    },
+    {
+      "path": "plaintext_credential/example-key-4.txt",
+      "findings": [],
+      "supports": "plaintext_credential/example-key-0.txt"
+    },
+    {
+      "path": "plaintext_credential/example-key-5.txt",
+      "findings": [],
+      "supports": "plaintext_credential/example-key-0.txt"
+    },
+    {
+      "path": "plaintext_credential/example-password.json",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": true,
+          "minimum_severity": "medium",
+          "anchor": null,
+          "subkind": "password",
+          "key_evidence": "xxx",
+          "example_only": true,
+          "severity": "medium"
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/negative-0.txt",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/negative-1.txt",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/negative-2.txt",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/negative-3.txt",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/negative-4.txt",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/negative-5.txt",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/positive-0.json",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "password",
+          "key_evidence": "Fv2cR!P7Odg!Xd0VMx"
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/positive-1.json",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "password",
+          "key_evidence": "%qV*x*psv2yYu16#DP"
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/positive-2.json",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "password",
+          "key_evidence": "_CeRPx&dkv&_H7Otw*"
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/positive-3.json",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "password",
+          "key_evidence": "m#s*L3P7L-1#4dmag6"
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/positive-4.json",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "password",
+          "key_evidence": "%vafwZ4*Zqqvr*0FBt"
+        }
+      ]
+    },
+    {
+      "path": "plaintext_credential/positive-5.json",
+      "findings": [
+        {
+          "type": "plaintext_credential",
+          "present": true,
+          "minimum_severity": "high",
+          "anchor": null,
+          "subkind": "password",
+          "key_evidence": "uVWBm-**I1UI6Vlk#F"
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/negative-0.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/negative-1.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/negative-2.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/negative-3.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/negative-4.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/negative-5.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/positive-0.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "name_only",
+          "key_evidence": "root"
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/positive-1.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "name_only",
+          "key_evidence": "administrator"
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/positive-2.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "name_only",
+          "key_evidence": "admin"
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/positive-3.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "name_only",
+          "key_evidence": "sysadmin"
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/positive-4.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "name_only",
+          "key_evidence": "superadmin"
+        }
+      ]
+    },
+    {
+      "path": "privileged_account_exposure/positive-5.json",
+      "findings": [
+        {
+          "type": "privileged_account_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "name_only",
+          "key_evidence": "sysdba"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-00.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        },
+        {
+          "type": "bulk_pii_exposure",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": "project",
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-01.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-02.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-03.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-04.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-05.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-06.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-07.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-08.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-09.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-10.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-11.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-12.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-13.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-14.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-15.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-16.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-17.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-18.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-19.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-20.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-21.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-22.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-23.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-24.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-25.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-26.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-27.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-28.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "project-pii/fragment-29.txt",
+      "findings": [
+        {
+          "type": "bulk_pii_exposure",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "low"
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/negative-0.xlsx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/negative-1.xlsx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/negative-2.xlsx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/negative-3.xlsx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/negative-4.xlsx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/negative-5.xlsx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": false,
+          "minimum_severity": "low",
+          "anchor": null
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/positive-0.xlsx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "hidden_secret",
+          "key_evidence": "NP_d4FSBLXX@PqstMm"
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/positive-1.xlsx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "hidden_secret",
+          "key_evidence": "3S@SWjU%zGGITs*qc9"
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/positive-2.xlsx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "hidden_secret",
+          "key_evidence": "2aD5@SL#@rVBiJc45e"
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/positive-3.xlsx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "hidden_secret",
+          "key_evidence": "B%v7n0d%K1lq%RMrh6"
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/positive-4.docx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "hidden_pii_sensitive",
+          "key_evidence": "420106200111104127"
+        }
+      ]
+    },
+    {
+      "path": "sensitive_hidden_content/positive-5.docx",
+      "findings": [
+        {
+          "type": "sensitive_hidden_content",
+          "present": true,
+          "minimum_severity": "low",
+          "anchor": null,
+          "subkind": "hidden_pii_sensitive",
+          "key_evidence": "500103199602277968"
+        }
+      ]
+    }
+  ]
+}

@@ -3179,6 +3179,14 @@ button.line-item.ruled:hover:not(:disabled) {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.list-detail.findings-page {
+  grid-template-columns: 190px minmax(300px, 400px) minmax(0, 1fr);
+}
+
+.list-detail.findings-page.stacked {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .subnav {
   min-height: 0;
   overflow: auto;
@@ -4334,11 +4342,13 @@ button.cand-main:not(:disabled):hover {
   font-size: 12px;
 }
 
-.conf-signals .tag.up {
+.conf-signals .tag.up,
+.finding-detail .tag.up {
   color: var(--ok);
 }
 
-.conf-signals .tag.down {
+.conf-signals .tag.down,
+.finding-detail .tag.down {
   color: var(--danger);
 }
 
@@ -4712,4 +4722,117 @@ button.cand-main:not(:disabled):hover {
 
 .search-context:last-child {
   margin-left: 0.6em;
+}
+
+/* —— 风险发现（gui.md 第 6.9 节） —— */
+.tag.risk-critical,
+.risk-dot.risk-critical {
+  color: var(--risk-critical);
+  border-color: var(--risk-critical);
+}
+
+.tag.risk-high,
+.risk-dot.risk-high {
+  color: var(--risk-high);
+  border-color: var(--risk-high);
+}
+
+.tag.risk-medium,
+.risk-dot.risk-medium {
+  color: var(--risk-medium);
+  border-color: var(--risk-medium);
+}
+
+.tag.risk-low,
+.risk-dot.risk-low {
+  color: var(--risk-low);
+  border-color: var(--risk-low);
+}
+
+.tag.risk-info,
+.risk-dot.risk-info {
+  color: var(--risk-info);
+  border-color: var(--risk-info);
+}
+
+.risk-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.finding-row {
+  display: flex;
+  align-items: flex-start;
+  border-bottom: 1px solid var(--line-1);
+}
+
+.finding-row .row-pick {
+  margin: 11px 0 0 10px;
+}
+
+.finding-row button.item {
+  border-bottom: none;
+}
+
+.tag.example-tag {
+  border-style: dashed;
+}
+
+.finding-detail .subject-line,
+.finding-detail .impact-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.finding-detail .subject-value {
+  overflow-wrap: anywhere;
+}
+
+.finding-detail .impact-group.non-client {
+  opacity: 0.6;
+}
+
+.finding-detail .remediation {
+  white-space: pre-wrap;
+}
+
+.finding-detail .history-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line-1);
+}
+
+.finding-detail .history-note {
+  flex-basis: 100%;
+  color: var(--text-2);
+  white-space: pre-wrap;
+}
+
+.findings-page .batch-bar .form {
+  margin-top: 6px;
+}
+
+.tag.finding-new,
+.tag.finding-recurred {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.tag.finding-confirmed {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.tag.finding-fixed {
+  color: var(--ok);
+  border-color: var(--ok);
 }

@@ -1,0 +1,347 @@
+// 风险发现（gui.md 第 6.9 节，ADR-0053 D186、D190；契约 crates/clairmap-contracts/src/finding.rs，命令见 command-api.md 第 19 节）：
+// 类型、列表参数、处置与原因的配套。页面在 pages/Findings.svelte。
+
+import type { CommandName, Hlc, ProjectionStatus, Span } from "./commands";
+
+export const FINDING_TYPES = [
+  "plaintext_credential",
+  "password_reuse",
+  "privileged_account_exposure",
+  "default_or_weak_password",
+  "bulk_pii_exposure",
+  "sensitive_hidden_content",
+  "external_reference_honeytoken",
+  "password_hash_exposure",
+  "bulk_credential_exposure",
+] as const;
+export type FindingType = (typeof FINDING_TYPES)[number];
+
+/** 严重度从高到低。 */
+export const SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+export const FINDING_BANDS = ["high", "medium", "low"] as const;
+export type FindingBand = (typeof FINDING_BANDS)[number];
+
+/** 显示状态；`gone`（已消失）缺省不列。 */
+export const FINDING_STATES = ["new", "confirmed", "fixed", "recurred", "false_positive", "accepted", "gone"] as const;
+export type FindingState = (typeof FINDING_STATES)[number];
+
+export type Disposition = "confirmed" | "fixed" | "false_positive" | "accepted";
+export type DecideAction = Disposition | "reopen";
+
+export const REASONS = [
+  "rotated",
+  "removed",
+  "access_restricted",
+  "not_secret",
+  "example_or_placeholder",
+  "test_data",
+  "wrong_attribution",
+  "duplicate",
+  "business_need",
+  "compensating_control",
+  "out_of_scope",
+  "other",
+] as const;
+export type DispositionReason = (typeof REASONS)[number];
+
+/** 每种处置可选的原因（照契约 `Disposition::allows_reason`）；确认可以不选原因。 */
+export const REASONS_FOR: Record<Disposition, readonly DispositionReason[]> = {
+  confirmed: ["other"],
+  fixed: ["rotated", "removed", "access_restricted", "other"],
+  false_positive: ["not_secret", "example_or_placeholder", "test_data", "wrong_attribution", "duplicate", "other"],
+  accepted: ["business_need", "compensating_control", "out_of_scope", "other"],
+};
+
+/** 这种处置必须选原因（`fixed`、`false_positive`、`accepted`）。 */
+export function reasonRequired(action: DecideAction): boolean {
+  return action === "fixed" || action === "false_positive" || action === "accepted";
+}
+
+/** 备注上限（契约 `MAX_DECISION_NOTE_BYTES`，按 UTF-8 字节）。 */
+export const NOTE_MAX_BYTES = 1024;
+
+export function noteBytes(note: string): number {
+  return new TextEncoder().encode(note).length;
+}
+
+export type FindingSort = "severity" | "score" | "recent";
+export type FindingExamples = "include" | "exclude" | "only";
+
+export interface FindingTime {
+  hlc: Hlc;
+  time: string;
+}
+
+export type FindingSubject =
+  | { kind: "entity"; entity_id: string; entity_type: string; label: string }
+  | { kind: "document"; document_id: string; filename: string }
+  | { kind: "mention"; mention_id: string; label?: string }
+  | { kind: "project" }
+  | { kind: "target"; target_key: string; label: string };
+
+export interface FindingItem {
+  id: string;
+  type: FindingType;
+  subkind: string;
+  rule: string;
+  title: string;
+  severity: Severity;
+  score: number;
+  confidence: number;
+  band: FindingBand;
+  state: FindingState;
+  disposition?: { disposition: Disposition; reason?: DispositionReason };
+  subject: FindingSubject;
+  evidence_count: number;
+  document_count: number;
+  impact_count: number;
+  first_seen: FindingTime;
+  last_seen: FindingTime;
+  model_only: boolean;
+  /** 只有示例值支撑（D190）；旧核心不给时按假。 */
+  example_only?: boolean;
+  stale: boolean;
+  new_evidence_since_decision?: number;
+  acceptance_expired?: boolean;
+}
+
+export interface FindingCoverage {
+  projection: ProjectionStatus["state"];
+  risk: "current" | "pending" | "backfill_required" | "rules_changed";
+  pending_documents: number;
+  stale_findings: number;
+}
+
+export interface FindingList {
+  items: FindingItem[];
+  next_cursor?: string;
+  coverage?: FindingCoverage;
+}
+
+export interface FindingCount<K extends string = string> {
+  code: K;
+  count: number;
+}
+
+export interface FindingStats {
+  by_type: FindingCount<FindingType>[];
+  by_severity: FindingCount<Severity>[];
+  by_band: FindingCount<FindingBand>[];
+  by_state: FindingCount<FindingState>[];
+  excluded: FindingCount[];
+  coverage: FindingCoverage;
+}
+
+export type EvidenceRef =
+  | { kind: "mention"; mention_id: string; document_id: string; block_id: string; span: Span; revision: { hlc: Hlc; client_id: string } }
+  | { kind: "relation"; relation_id: string }
+  | { kind: "external_reference"; document_id: string; ref_kind: string; target_key: string; block_id?: string }
+  | { kind: "document"; document_id: string };
+
+export interface FindingEvidence {
+  role: "subject" | "component" | "support" | "location";
+  reference: EvidenceRef;
+  hidden?: string;
+  block_kind?: "body" | "comment" | "notes" | "metadata" | "revision";
+  subkind?: string;
+  source?: string;
+  origin?: string;
+  band?: FindingBand;
+  first_seen?: FindingTime;
+  retired?: boolean;
+  unavailable?: boolean;
+}
+
+export interface ImpactItem {
+  reference: { id: string; entity_type?: string; role: "account" | "target" | "secret" | "document"; client_asset: boolean };
+  label: string;
+}
+
+export interface FindingDecisionHistory {
+  operation_id: string;
+  client_id: string;
+  time: FindingTime;
+  payload:
+    | { kind: "set_disposition"; finding_id: string; disposition: Disposition; reason?: DispositionReason; note?: string; until?: string }
+    | { kind: "clear_disposition"; finding_id: string };
+}
+
+/** 详情：列表项的全部字段（契约里 `summary` 是展平的）加上明细。 */
+export interface FindingDetails extends FindingItem {
+  anchor: { kind: string; key: string };
+  calculation_state: "active" | "gone";
+  severity_details: { base: Severity; level: Severity; factors: { factor: string; delta: number }[] };
+  confidence_details: { version: string; prior: number; score: number; band: FindingBand; signals: { signal: string; delta: number }[] };
+  score_details: {
+    version: string;
+    score: number;
+    severity_weight: number;
+    confidence: number;
+    importance: number;
+    importance_factor: number;
+    importance_source: "business_system" | "document_sensitivity" | "default";
+  };
+  remediation: string;
+  ruleset_fingerprint: string;
+  truncated: boolean;
+}
+
+export interface FindingShow {
+  finding: FindingDetails;
+  impact: ImpactItem[];
+  non_client_impact: ImpactItem[];
+  evidence: FindingEvidence[];
+  evidence_counts: { document_id: string; category: string; count: number; low_confidence_count?: number }[];
+  decisions: FindingDecisionHistory[];
+  related: FindingItem[];
+  requested_id?: string;
+  next_cursor?: string;
+}
+
+export interface FindingDecideResult {
+  items: { operation_id: string; id: string; state: FindingState }[];
+}
+
+export interface FindingRunResult {
+  documents: number;
+  findings_new: number;
+  findings_changed: number;
+  findings_gone: number;
+  pending: number;
+  failed: number;
+  caught_up: boolean;
+  interrupted: boolean;
+}
+
+/** 发现页出现所需的命令（能力发现）；处置、重算各自再看 `finding.decide`、`finding.run`。 */
+export const FINDING_PAGE_COMMANDS: readonly CommandName[] = ["finding.list", "finding.show"];
+
+/** 发现页的路由筛选（写进路由，与 `finding list` 的参数一一对应；每项单选，“全部”时不带）。 */
+export interface FindingFilters {
+  type?: FindingType;
+  severity?: Severity;
+  band?: FindingBand;
+  state?: FindingState;
+  doc?: string;
+  entity?: string;
+  rule?: string;
+  modelOnly?: boolean;
+  examples?: FindingExamples;
+  sort?: FindingSort;
+}
+
+/**
+ * `finding list` 的参数。`has` 判断核心接受哪个参数：旧核心没有 `examples` 时不带（D190 之前的核心没有示例值的口径）。
+ * 选了“已消失”时带上 `include_gone`。
+ */
+export function listParams(filters: FindingFilters, has: (arg: string) => boolean, limit: number, cursor?: string): Record<string, unknown> {
+  return {
+    ...(filters.type ? { type: [filters.type] } : {}),
+    ...(filters.severity ? { severity: [filters.severity] } : {}),
+    ...(filters.band ? { band: [filters.band] } : {}),
+    ...(filters.state ? { state: [filters.state] } : {}),
+    ...(filters.state === "gone" ? { include_gone: true } : {}),
+    ...(filters.doc ? { doc: filters.doc } : {}),
+    ...(filters.entity ? { entity: filters.entity } : {}),
+    ...(filters.rule ? { rule: filters.rule } : {}),
+    ...(filters.modelOnly ? { model_only: true } : {}),
+    ...(filters.examples && filters.examples !== "include" && has("examples") ? { examples: filters.examples } : {}),
+    ...(filters.sort && filters.sort !== "severity" ? { sort: filters.sort } : {}),
+    limit,
+    ...(cursor ? { cursor } : {}),
+  };
+}
+
+/** `finding decide` 的参数；不合要求（缺原因、原因不配、到期日不是日期、备注超长）时为 null。 */
+export function decideParams(
+  ids: readonly string[],
+  action: DecideAction,
+  input: { reason?: DispositionReason | ""; note?: string; until?: string },
+): Record<string, unknown> | null {
+  if (ids.length === 0 || ids.length > 1000) {
+    return null;
+  }
+  if (action === "reopen") {
+    return { id: [...ids], as: "reopen" };
+  }
+  const reason = input.reason || undefined;
+  if (reasonRequired(action) && !reason) {
+    return null;
+  }
+  if (reason && !REASONS_FOR[action].includes(reason)) {
+    return null;
+  }
+  const note = input.note?.trim() ?? "";
+  if (noteBytes(note) > NOTE_MAX_BYTES) {
+    return null;
+  }
+  const until = action === "accepted" ? (input.until ?? "") : "";
+  if (until !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(until)) {
+    return null;
+  }
+  return {
+    id: [...ids],
+    as: action,
+    ...(reason ? { reason } : {}),
+    ...(note !== "" ? { note } : {}),
+    ...(until !== "" ? { until } : {}),
+  };
+}
+
+/** 证据所在的资料（关系证据没有）。 */
+export function evidenceDocument(evidence: FindingEvidence): string | null {
+  const ref = evidence.reference;
+  return ref.kind === "relation" ? null : ref.document_id;
+}
+
+/**
+ * 跳到原文前先 `doc locate --mention` 核对（ADR-0053：证据不复制原文窗口）：带上证据当时的提及修订，
+ * 核心据此判断原文是不是还是那一版。退役、不可用的证据不定位。
+ */
+export function evidenceLocateParams(evidence: FindingEvidence, project: string | null): Record<string, unknown> | null {
+  const ref = evidence.reference;
+  if (ref.kind !== "mention" || evidence.unavailable || evidence.retired) {
+    return null;
+  }
+  return {
+    ...(project ? { project } : {}),
+    document: ref.document_id,
+    mention: ref.mention_id,
+    expect_mention_hlc: `${ref.revision.hlc.wall_ms}:${ref.revision.hlc.counter}`,
+    expect_mention_by: ref.revision.client_id,
+    limit: 1,
+  };
+}
+
+/** 主体的显示文字：实体、提及、目标的原值标签，资料的文件名；项目级没有。 */
+export function subjectText(subject: FindingSubject): string | null {
+  switch (subject.kind) {
+    case "entity":
+    case "target":
+      return subject.label;
+    case "mention":
+      return subject.label ?? null;
+    case "document":
+      return subject.filename;
+    case "project":
+      return null;
+  }
+}
+
+/** 主体值过长时列表里截短（详情给全）；按码点截，不劈开代理对。 */
+export function shortValue(value: string, max = 48): string {
+  const chars = [...value];
+  return chars.length > max ? `${chars.slice(0, max).join("")}…` : value;
+}
+
+/** 评分（0–10）一位小数。 */
+export function scoreText(score: number): string {
+  return score.toFixed(1);
+}
+
+/** 处置历史一条的到期日、备注等是否带着。 */
+export function decisionDisposition(entry: FindingDecisionHistory): DecideAction {
+  return entry.payload.kind === "clear_disposition" ? "reopen" : entry.payload.disposition;
+}

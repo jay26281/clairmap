@@ -3,7 +3,7 @@
 //! 命令、参数、说明全部来自 `clairmap_core::commands`，这里只做形态转换，不定义任何命令或参数。
 //! clap 自带的英文帮助、help 子命令与版本标志都已关闭，由 [`crate::help`] 接管。
 
-use clap::builder::PossibleValuesParser;
+use clap::builder::{PossibleValue, PossibleValuesParser};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::{Map, Value};
 
@@ -117,7 +117,16 @@ fn arg_of(spec: &ArgSpec) -> Arg {
         arg = arg.required(true);
     }
     if !spec.choices.is_empty() {
-        arg = arg.value_parser(PossibleValuesParser::new(spec.choices.iter().copied()));
+        let choices = spec.choices.iter().map(|&choice| {
+            let mut value = PossibleValue::new(choice);
+            for &(alias, canonical) in spec.choice_aliases {
+                if canonical == choice {
+                    value = value.alias(alias);
+                }
+            }
+            value
+        });
+        arg = arg.value_parser(PossibleValuesParser::new(choices));
     }
     arg
 }
@@ -148,7 +157,7 @@ pub(crate) fn params_of(spec: &CommandSpec, matches: &ArgMatches) -> Value {
                 if let Some(values) = matches.get_many::<String>(arg.name) {
                     object.insert(
                         arg.name.to_string(),
-                        Value::Array(values.cloned().map(Value::String).collect()),
+                        Value::Array(values.map(|value| choice_value(arg, value)).collect()),
                     );
                 }
             }
@@ -159,12 +168,21 @@ pub(crate) fn params_of(spec: &CommandSpec, matches: &ArgMatches) -> Value {
             }
             (_, false) => {
                 if let Some(value) = matches.get_one::<String>(arg.name) {
-                    object.insert(arg.name.to_string(), Value::String(value.clone()));
+                    object.insert(arg.name.to_string(), choice_value(arg, value));
                 }
             }
         }
     }
     Value::Object(object)
+}
+
+fn choice_value(arg: &ArgSpec, value: &str) -> Value {
+    let canonical = arg
+        .choice_aliases
+        .iter()
+        .find_map(|&(alias, canonical)| (alias == value).then_some(canonical))
+        .unwrap_or(value);
+    Value::String(canonical.to_owned())
 }
 
 #[cfg(test)]

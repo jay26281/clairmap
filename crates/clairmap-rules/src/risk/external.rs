@@ -192,7 +192,11 @@ fn classify(
                 .is_some_and(|d| d.platform_owned(host))
         });
     if platform_owned && matches!(reference.structural, Some(K::ExternalImage | K::Hyperlink)) {
-        context.exclude(X::PlatformOwned);
+        context.exclude_at(
+            X::PlatformOwned,
+            reference.document,
+            reference.entity.map(|e| e.canonical_id),
+        );
         return None;
     }
     let heuristic = matches!(
@@ -245,21 +249,37 @@ fn priority(subkind: &str) -> u8 {
     }
 }
 
-fn key_for<Error>(
-    context: &RuleContext<'_, '_, Error>,
-    reference: &Reference<'_>,
+/// 用原始结构引用复核已存证据；与归并用的主机锚点分域。
+pub fn external_reference_key<Error>(
+    hmac: &super::FindingHmac<'_, Error>,
+    kind: K,
+    target: &str,
+) -> Result<String, Error> {
+    // 使用可逆编码分段，原地址即使含 0x00 也不会破坏 HMAC 分隔规则。
+    let target = URL_SAFE_NO_PAD.encode(target.trim());
+    let digest = hmac(
+        FINDING_LABEL,
+        &[b"reference", ref_code(kind).as_bytes(), target.as_bytes()],
+    )?;
+    Ok(hex_prefix(&digest))
+}
+
+fn target_key<Error>(
+    hmac: &super::FindingHmac<'_, Error>,
+    document: &str,
+    structural: Option<K>,
     host: Option<&str>,
 ) -> Result<String, Error> {
     let digest = if let Some(host) = host {
-        (context.hmac)(FINDING_LABEL, &[b"target", host.as_bytes()])?
+        hmac(FINDING_LABEL, &[b"target", host.as_bytes()])?
     } else {
-        (context.hmac)(
+        hmac(
             FINDING_LABEL,
             &[
                 b"target",
                 b"document",
-                reference.document.as_bytes(),
-                reference.structural.map_or("other", ref_code).as_bytes(),
+                document.as_bytes(),
+                structural.map_or("other", ref_code).as_bytes(),
             ],
         )?
     };
@@ -277,7 +297,12 @@ fn collect<'a, Error>(
     let Some(value) = classify(context, &reference, host.as_deref()) else {
         return Ok(());
     };
-    let key = key_for(context, &reference, host.as_deref())?;
+    let key = target_key(
+        context.hmac,
+        reference.document,
+        reference.structural,
+        host.as_deref(),
+    )?;
     let (candidate, structure) = groups.entry(key).or_default();
     let order = |subkind: &str| {
         (
@@ -308,17 +333,11 @@ fn collect<'a, Error>(
     } else {
         *structure = true;
         let kind = reference.structural.unwrap_or(K::Other);
-        // 使用可逆编码分段，原地址即使含 0x00 也不会破坏 HMAC 分隔规则。
-        let target = URL_SAFE_NO_PAD.encode(reference.target.trim());
-        let digest = (context.hmac)(
-            FINDING_LABEL,
-            &[b"reference", ref_code(kind).as_bytes(), target.as_bytes()],
-        )?;
         evidence(
             EvidenceRef::ExternalReference {
                 document_id: reference.document.into(),
                 ref_kind: kind,
-                target_key: hex_prefix(&digest),
+                target_key: external_reference_key(context.hmac, kind, reference.target)?,
                 block_id: reference.block_id.map(str::to_owned),
             },
             EvidenceRole::Location,
