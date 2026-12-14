@@ -254,6 +254,36 @@ export function listParams(filters: FindingFilters, has: (arg: string) => boolea
   };
 }
 
+export type ExportFormat = "csv" | "json";
+export type ExportRows = "finding" | "evidence";
+
+export interface FindingExportResult {
+  items: number;
+  format: ExportFormat;
+  rows: ExportRows;
+  with_values: boolean;
+}
+
+/**
+ * `finding export` 的参数：沿用当前列表的筛选（不含分页与排序），缺省含原值（RPT-001、D156）；
+ * 不含原值时带 `without_values`（不导出值这一列，不是遮挡，ADR-0053 RK5）。
+ */
+export function exportParams(
+  filters: FindingFilters,
+  has: (arg: string) => boolean,
+  out: string,
+  options: { format: ExportFormat; rows: ExportRows; withValues: boolean },
+): Record<string, unknown> {
+  const { limit: _limit, cursor: _cursor, sort: _sort, ...scope } = listParams(filters, has, 1);
+  return {
+    out,
+    ...(options.format !== "csv" ? { format: options.format } : {}),
+    ...(options.rows !== "finding" ? { rows: options.rows } : {}),
+    ...(options.withValues ? {} : { without_values: true }),
+    ...scope,
+  };
+}
+
 /** `finding decide` 的参数；不合要求（缺原因、原因不配、到期日不是日期、备注超长）时为 null。 */
 export function decideParams(
   ids: readonly string[],

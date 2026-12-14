@@ -12,6 +12,7 @@
     decideParams,
     decisionDisposition,
     evidenceDocument,
+    exportParams,
     evidenceLocateParams,
     FINDING_BANDS,
     FINDING_STATES,
@@ -24,6 +25,9 @@
     subjectText,
     type DecideAction,
     type DispositionReason,
+    type ExportFormat,
+    type ExportRows,
+    type FindingExportResult,
     type FindingDecideResult,
     type FindingEvidence,
     type FindingFilters,
@@ -36,6 +40,7 @@
     listParams,
   } from "../lib/findings";
   import { timeText } from "../lib/format";
+  import { pickPaths } from "../lib/ipc";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
   import { DOCUMENT_TYPE } from "../lib/registry";
@@ -378,6 +383,30 @@
     void Promise.all([loadList(pageCursor), loadStats(), ...(selected ? [loadDetail(selected)] : [])]);
   }
 
+  // —— 导出（finding export）：沿用当前筛选；缺省含原值，可选不含（不导出值这一列） ——
+  const exportOn = $derived(available("finding.export"));
+  let exportOpen = $state(false);
+  let exportForm = $state<{ format: ExportFormat; rows: ExportRows; withValues: boolean }>({ format: "csv", rows: "finding", withValues: true });
+  let exporting = $state(false);
+  let exportError = $state<Failure>(null);
+
+  async function runExport(): Promise<void> {
+    exportError = null;
+    const [out] = await pickPaths(exportForm.format === "csv" ? "save-csv" : "save-json");
+    if (!out) {
+      return;
+    }
+    exporting = true;
+    const outcome = await call<FindingExportResult>("finding.export", withProject(exportParams(filters, (arg) => hasArg("finding.export", arg), out, exportForm)));
+    exporting = false;
+    exportError = outcome.ok ? null : (outcome.error ?? null);
+    const data = outcome.data;
+    if (outcome.ok && data) {
+      pushNotice(t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items }), { sticky: false });
+      exportOpen = false;
+    }
+  }
+
   function filterChip(kind: "doc" | "entity" | "rule"): string | null {
     const value = filters[kind];
     if (!value) {
@@ -386,8 +415,24 @@
     if (kind === "doc") {
       return t("findings.filter.doc", { name: names[value] || value });
     }
-    return t(kind === "entity" ? "findings.filter.entity" : "findings.filter.rule", { name: value });
+    if (kind === "entity") {
+      return t("findings.filter.entity", { name: entityNames[value] || value });
+    }
+    return t("findings.filter.rule", { name: value });
   }
+  /** 实体筛选的条件上写实体的值（从实体页带进来时路由里只有 ID）。 */
+  let entityNames = $state<Record<string, string>>({});
+  $effect(() => {
+    const id = filters.entity;
+    if (id && entityNames[id] === undefined && available("entity.show")) {
+      untrack(() => {
+        entityNames[id] = "";
+        void call<{ entity: { label: string } }>("entity.show", withProject({ id })).then((outcome) => {
+          entityNames[id] = outcome.data?.entity.label ?? "";
+        });
+      });
+    }
+  });
   $effect(() => {
     const doc = filters.doc;
     if (doc && names[doc] === undefined) {
@@ -566,6 +611,9 @@
         <select aria-label={t("findings.sort")} value={filters.sort ?? "severity"} onchange={(event) => setFilter({ sort: event.currentTarget.value === "severity" ? undefined : (event.currentTarget.value as FindingFilters["sort"]) })}>
           {#each SORTS as sort (sort)}<option value={sort}>{label("findings.sort", sort)}</option>{/each}
         </select>
+        {#if exportOn}
+          <button type="button" class="sm" aria-expanded={exportOpen} onclick={() => (exportOpen = !exportOpen)}>{t("findings.export")}</button>
+        {/if}
         {#if examplesOn}
           <select aria-label={t("findings.filter.examples")} value={filters.examples ?? "include"} onchange={(event) => setFilter({ examples: event.currentTarget.value === "include" ? undefined : (event.currentTarget.value as FindingFilters["examples"]) })}>
             {#each EXAMPLES as mode (mode)}<option value={mode}>{label("findings.examples", mode)}</option>{/each}
@@ -597,6 +645,30 @@
       </div>
     {/if}
 
+    {#if exportOpen}
+      <div class="box export-box">
+        <div class="form">
+          <div><strong>{t("findings.export.title")}</strong> <span class="muted small">{t("findings.export.scope")}</span></div>
+          <div class="chip-row wrap" role="group" aria-label={t("findings.export.format")}>
+            <span class="muted">{t("findings.export.format")}</span>
+            <button type="button" class="chip" class:on={exportForm.format === "csv"} onclick={() => (exportForm.format = "csv")}>CSV</button>
+            <button type="button" class="chip" class:on={exportForm.format === "json"} onclick={() => (exportForm.format = "json")}>JSON</button>
+          </div>
+          <div class="chip-row wrap" role="group" aria-label={t("findings.export.rows")}>
+            <span class="muted">{t("findings.export.rows")}</span>
+            <button type="button" class="chip" class:on={exportForm.rows === "finding"} onclick={() => (exportForm.rows = "finding")}>{t("findings.export.rows.finding")}</button>
+            <button type="button" class="chip" class:on={exportForm.rows === "evidence"} onclick={() => (exportForm.rows = "evidence")}>{t("findings.export.rows.evidence")}</button>
+          </div>
+          <label class="inline"><input type="checkbox" bind:checked={exportForm.withValues} /> {t("findings.export.values")}</label>
+          {#if !exportForm.withValues}<div class="muted small">{t("findings.export.values.off")}</div>{/if}
+          <div class="row">
+            <button type="button" class="primary" disabled={exporting} onclick={runExport}>{exporting ? t("findings.export.busy") : t("findings.export.run")}</button>
+            <button type="button" class="link" onclick={() => (exportOpen = false)}>{t("findings.export.cancel")}</button>
+          </div>
+          <ErrorBox error={exportError} />
+        </div>
+      </div>
+    {/if}
     {@render coverageBox()}
     <ErrorBox error={listError} />
 

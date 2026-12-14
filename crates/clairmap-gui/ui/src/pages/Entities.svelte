@@ -26,6 +26,9 @@
     RelationSummary,
   } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
+  import RelatedFindings from "../lib/components/RelatedFindings.svelte";
+  import RiskMark from "../lib/components/RiskMark.svelte";
+  import { FindingMarks } from "../lib/finding-marks.svelte";
   import RulesChangedBox from "../lib/components/RulesChangedBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import type { IconName } from "../lib/icons";
@@ -72,6 +75,8 @@
   let listError = $state<Failure>(null);
   let listLoading = $state(false);
   let listSeq = 0;
+  /** 实体行尾的发现标识（finding marks，异步补上）。 */
+  const marks = new FindingMarks("entity");
 
   const projection = $derived<ProjectionStatus | null>(
     (view === "relations" ? relations?.projection : entities?.projection) ?? null,
@@ -133,6 +138,7 @@
         return;
       }
       entities = outcome.data ?? null;
+      void marks.load((outcome.data?.items ?? []).map((item) => item.id));
       listError = outcome.ok ? null : (outcome.error ?? null);
     }
     pageCursor = cursor;
@@ -884,6 +890,7 @@
           {#if secret(summary.type)}
             <div class="secret-line"><span class="secret-value mono"><SafeText value={summary.label} mode="content" /></span></div>
           {/if}
+          <RelatedFindings kind="entity" id={summary.id} {marks} />
           <div class="section-title">{t("graph.detail.attributes")}</div>
           <dl class="facts">
             {#if summary.normalized !== undefined && summary.normalized !== summary.label}
@@ -1028,6 +1035,7 @@
     <span class="item-main">
       <span class="item-head">
         <span class="item-name ell" class:mono={secret(item.type)}><SafeText value={item.label} mode="content" /></span>
+        <RiskMark mark={marks.of(item.id)} />
         {@render stateTag(item.state, item.retired)}
       </span>
       <span class="item-sub"

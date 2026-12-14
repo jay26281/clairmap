@@ -4836,3 +4836,23 @@ button.cand-main:not(:disabled):hover {
   color: var(--ok);
   border-color: var(--ok);
 }
+
+.related-findings {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+}
+
+.findings-card .severity-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.findings-card .severity-counts button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
