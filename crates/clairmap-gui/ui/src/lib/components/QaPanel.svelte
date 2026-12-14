@@ -29,6 +29,26 @@
   }
 
   let about = $state(untrack(() => (qa.pendingAbout ? $state.snapshot(qa.pendingAbout) : currentObject())));
+  /**
+   * 从别处带着“关于”来问（选区问模型、问这份资料）：缺省开新会话，不接在上一个会话后面（试用评测第 4 节第 8 条）；
+   * 记下上一个会话，给一个“接在上一个会话后”的按钮。
+   */
+  const startedFresh = untrack(() => qa.pendingAbout !== null);
+  let previous = $state<string | null>(null);
+  async function freshFor(): Promise<void> {
+    if (qa.live !== null) {
+      return;
+    }
+    previous = qa.current ?? qa.conversations[0]?.conversation_id ?? null;
+    await newConversation();
+  }
+  async function continuePrevious(): Promise<void> {
+    const id = previous;
+    previous = null;
+    if (id) {
+      await openConversation(id);
+    }
+  }
 
   /**
    * “关于”写上对象的名字（资料名或文件名、实体的类型与值、关系的类型），截断到 24 个字，经 SafeText 显示。
@@ -81,12 +101,17 @@
         qa.pendingAbout = null;
         about = pending;
         name(pending);
+        void freshFor();
       });
     }
   });
 
   untrack(() => {
     void loadConversations().then(() => {
+      if (startedFresh) {
+        void freshFor();
+        return;
+      }
       if (qa.current === null && qa.conversations[0]) {
         void openConversation(qa.conversations[0].conversation_id);
       } else if (qa.current !== null && qa.turns.length === 0) {
@@ -110,5 +135,11 @@
     <button type="button" class="icon-button" title={t("qa.expand")} onclick={expand}><Icon name="out" size={14} /></button>
     <button type="button" class="icon-button" title={t("qa.panel.close")} onclick={() => toggleQaPanel(false)}><Icon name="close" size={14} /></button>
   </div>
+  {#if previous !== null && qa.current === null && qa.live === null}
+    <div class="qa-fresh muted small">
+      <span>{t("qa.fresh")}</span>
+      <button type="button" class="link" onclick={continuePrevious}>{t("qa.fresh.continue")}</button>
+    </div>
+  {/if}
   <QaChat compact {about} onClearAbout={() => (about = null)} />
 </aside>

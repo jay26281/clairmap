@@ -4536,3 +4536,11 @@ button.cand-main:not(:disabled):hover {
   flex-wrap: wrap;
   gap: 2px 10px;
 }
+
+/* 问答面板：带着“关于”来问时缺省开新会话，可以改为接在上一个会话后（试用评测第 4 节第 8 条） */
+.qa-fresh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+}
