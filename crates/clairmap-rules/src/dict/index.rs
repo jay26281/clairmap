@@ -70,6 +70,7 @@ pub struct DictHit {
 pub struct Dictionaries {
     /// 生效的词典：ID → 版本（按 ID 排序）。
     ids: BTreeMap<String, String>,
+    risk_kinds: BTreeMap<String, crate::risk::RiskDictionary>,
     suffixes: SuffixRules,
     /// 平台自有域名（词典）：域名 → 平台代码。
     platform_domains: BTreeMap<String, String>,
@@ -179,6 +180,11 @@ impl Dictionaries {
         self.ids
             .iter()
             .map(|(id, version)| (id.as_str(), version.as_str()))
+    }
+
+    /// 实际生效且影响风险检测的词典种类。
+    pub fn risk_kind(&self, id: &str) -> Option<crate::risk::RiskDictionary> {
+        self.risk_kinds.get(id).copied()
     }
 
     /// 各表的条目数（公共后缀与内部后缀、平台自有域名、产品别名、弱口令、敏感路径、地区、威胁对象、排除表）。
@@ -299,6 +305,17 @@ pub(crate) fn build(
         issues.errors.extend(found.errors);
         issues.warnings.extend(found.warnings);
         dicts.ids.insert(id.clone(), dictionary.version.clone());
+        let risk_kind = match dictionary.kind {
+            DictionaryKind::WeakPassword => Some(crate::risk::RiskDictionary::WeakPassword),
+            DictionaryKind::PublicSuffix | DictionaryKind::InternalSuffix => {
+                Some(crate::risk::RiskDictionary::InternalSuffix)
+            }
+            DictionaryKind::PlatformOwned => Some(crate::risk::RiskDictionary::PlatformOwned),
+            _ => None,
+        };
+        if let Some(kind) = risk_kind {
+            dicts.risk_kinds.insert(id.clone(), kind);
+        }
         if dictionary.kind == DictionaryKind::Keywords {
             continue;
         }

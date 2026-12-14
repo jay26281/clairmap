@@ -36,7 +36,8 @@ fn connection_has_password<'a>(index: &Index<'a>, mention: Mention<'a>) -> bool 
     let component = |child: Mention<'a>| {
         child.kind == E::Credential
             && child.document == mention.document
-            && index.qualified(child)
+            && index.usable(child)
+            && child.example() == mention.example()
             && eligible_secret(index, child)
     };
     if index
@@ -52,7 +53,7 @@ fn connection_has_password<'a>(index: &Index<'a>, mention: Mention<'a>) -> bool 
             && index.canonical(relation.to) == parent
             && (relation.documents.is_empty() || relation.documents.contains(&mention.document))
             && index
-                .supported(E::Credential, relation.from)
+                .supported_in(E::Credential, relation.from, mention.example())
                 .into_iter()
                 .any(component)
     })

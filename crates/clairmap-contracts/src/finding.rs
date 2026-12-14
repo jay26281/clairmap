@@ -94,7 +94,7 @@ codes!(SeverityFactor {
     PrivilegedAccount => "privileged_account", ExploitableRecord => "exploitable_record",
     WeakSecret => "weak_secret", IdentityTriple => "identity_triple", AttackerParty => "attacker_party",
     TestEnvironment => "test_environment", EncryptedKey => "encrypted_key", TesterParty => "tester_party",
-    HiddenSensitiveCount => "hidden_sensitive_count",
+    HiddenSensitiveCount => "hidden_sensitive_count", ExampleValue => "example_value",
 });
 
 codes!(FindingSignal {
@@ -288,6 +288,9 @@ pub enum FindingSubject {
     },
     Mention {
         mention_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("x-untrusted" = true))]
+        label: Option<String>,
     },
     Project,
     Target {
@@ -324,6 +327,8 @@ structure!(FindingItem {
     pub first_seen: FindingTime,
     pub last_seen: FindingTime,
     pub model_only: bool,
+    #[serde(default)]
+    pub example_only: bool,
     pub stale: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_evidence_since_decision: Option<u64>,
@@ -356,6 +361,15 @@ pub enum FindingSort {
     Recent,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingExamples {
+    #[default]
+    Include,
+    Exclude,
+    Only,
+}
+
 macro_rules! filter_params {
     ($name:ident { $($extra:tt)* }) => {
         structure!($name {
@@ -373,6 +387,8 @@ macro_rules! filter_params {
             pub rule: Option<String>,
             #[serde(default)]
             pub model_only: bool,
+            #[serde(default)]
+            pub examples: FindingExamples,
             #[serde(default)]
             pub include_gone: bool,
             $($extra)*
@@ -577,6 +593,33 @@ filter_params!(FindingExportParams {
     pub without_values: bool,
 });
 
+structure!(
+    /// 导出文件中的一行；JSON 文件为这些行组成的数组。
+    FindingExportRow {
+        pub id: String,
+        #[serde(rename = "type")]
+        pub finding_type: FindingType,
+        pub subkind: String,
+        pub severity: Severity,
+        pub score: f32,
+        pub confidence: f32,
+        pub state: FindingState,
+        pub anchor: FindingAnchor,
+        pub evidence_count: u64,
+        pub document_count: u64,
+        #[serde(default)]
+        pub example_only: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("x-untrusted" = true))]
+        pub value: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("x-untrusted" = true))]
+        pub filename: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub evidence: Option<FindingEvidence>,
+    }
+);
+
 structure!(FindingExportResult {
     pub items: u64,
     pub format: FindingExportFormat,
@@ -623,6 +666,7 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<FindingDecideParams>("cli.finding-decide-params", 1),
         contract::<FindingDecideResult>("cli.finding-decide-result", 1),
         contract::<FindingExportParams>("cli.finding-export-params", 1),
+        contract::<Vec<FindingExportRow>>("rsk.export-rows", 1),
         contract::<FindingExportResult>("cli.finding-export-result", 1),
         contract::<FindingRunParams>("cli.finding-run-params", 1),
         contract::<FindingRun>("cli.finding-run", 1),

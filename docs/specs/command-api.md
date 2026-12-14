@@ -148,7 +148,7 @@ MCP stdio 的 `ingest_path` 受理后立即返回 `job_id`。用 `job_status` �
 
 目标：第一次用的人看一屏帮助就能上手，想做什么都能找到一条可以照抄修改的示例。
 
-- `clairmap -h` 与不带参数的 `clairmap` 显示**简要帮助**：常用命令（不超过 9 个）与几条典型用法，不超过 40 行。
+- `clairmap -h` 与不带参数的 `clairmap` 显示**简要帮助**：常用命令（不超过 11 个）与几条典型用法，不超过 40 行。
 - `clairmap --help`（或 `clairmap help --all`）显示**完整帮助**：全部命令与通用选项。
 - `clairmap <命令> -h`、`clairmap <命令> --help` 与 `clairmap help <命令>` 都显示该命令的**完整帮助**。
 - 所有帮助都把**示例放在最后**，这样输出结束时最先看到的就是示例。
@@ -191,7 +191,7 @@ clairmap —— 本地加密资料库与风险分析工具
   clairmap finding list --json
 ```
 
-切片 2 起简要帮助的常用命令是 `init`、`project create`、`import`、`note add`、`project list`、`doctor`、`help`（D174 加入 `pipeline status` 与 `pipeline run` 后为 9 个，`arc_007` 强制不超过 9 个，输出不超过 40 行）；`key path` 与 `version` 退出简要帮助（仍在完整帮助里）；`search`、`doc show`、`finding list` 随各自的命令加入。
+切片 2 起简要帮助的常用命令是 `init`、`project create`、`import`、`note add`、`project list`、`doctor`、`help`（D174 加入 `pipeline status` 与 `pipeline run`，D185 加入 `finding list` 与 `finding show`，当前共 11 个，输出不超过 40 行）；`key path` 与 `version` 退出简要帮助（仍在完整帮助里）；`search`、`doc show`随各自的命令加入。
 
 笔记正文的示例一律走 stdin 或剪贴板，不写 `--text "<正文>"`：正文放进 argv 会进 shell 历史、进程列表、Windows 事件 4688 与脚本块日志（第 12.4 节）。
 
@@ -1456,7 +1456,7 @@ clairmap pipeline retry --segment parse --all
 
 ## 19. 风险发现（GRF-002、GRF-003、GRF-007、GRF-008、RPT-001、RPT-002、MCP-002，ADR-0053 D180–D188、D190）
 
-发现的概念、九类判定口径、身份、生命周期、风险规则包与计算写在 [findings.md](findings.md)；本章规定命令。参数与输出契约为 `cli.finding-<动作>-params` 与 `cli.finding-<动作>`（`finding run` 的输出为 `cli.finding-run`，`finding decide` 为 `cli.finding-decide-result`，`finding export` 为 `cli.finding-export-result`），字段级定义以 Schema 为准。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。实现在 `crates/clairmap-core/src/commands/finding.rs` 与 `modules/risk/`，文字渲染在 `crates/clairmap-cli/src/render_finding.rs`。命令先登记为未开放，接通后公开；界面按能力发现。
+发现的概念、九类判定口径、身份、生命周期、风险规则包与计算写在 [findings.md](findings.md)；本章规定命令。参数与输出契约为 `cli.finding-<动作>-params` 与 `cli.finding-<动作>`（`finding run` 的输出为 `cli.finding-run`，`finding decide` 为 `cli.finding-decide-result`，`finding export` 为 `cli.finding-export-result`），字段级定义以 Schema 为准。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。实现在 `crates/clairmap-core/src/commands/finding.rs` 与 `modules/rsk/`，文字渲染在 `crates/clairmap-cli/src/render_finding.rs`。命令已登记，界面按能力发现。
 
 ### 19.1 命令
 
@@ -1468,7 +1468,7 @@ clairmap pipeline retry --segment parse --all
 | `finding marks` | 读 | `--entity <实体 ID>`（可重复）或 `--doc <文档 ID>`（可重复），二者选一，至多 500 个 | `cli.finding-marks` | — |
 | `finding decide <发现 ID…>` | 写 | `id` 1 至 1000 个；`--as confirmed\|fixed\|false-positive\|accepted\|reopen` 必填；`--reason <原因代码>`（`fixed`、`false-positive`、`accepted` 必填）；`--note <备注>`（至多 1 KiB）；`--until <日期>`（只与 `accepted` 一起） | `cli.finding-decide-result` | `finding_decision` |
 | `finding export` | 写 | `--out <文件>` 必填；`--format csv\|json`（缺省 `csv`）；`--rows finding\|evidence`（缺省 `finding`）；`--without-values`；与 `finding list` 相同的筛选（不含 `--limit`、`--cursor`、`--sort`） | `cli.finding-export-result` | `export` |
-| `finding run` | 写（长操作） | 其一：`--all`、`--stale`、`--retry-failed`；`--budget-secs <秒>`（缺省不限） | `cli.finding-run` | `risk_analyze` |
+| `finding run` | 写（长操作） | 可选其一：`--all`、`--stale`、`--retry-failed`；`--budget-secs <秒>`（缺省不限） | `cli.finding-run` | `risk_analyze` |
 
 ```text
 # 列出严重与高的发现
@@ -1520,6 +1520,7 @@ clairmap finding run --stale
 
 ### 19.5 `finding run`
 
+- 无模式选项时推进增量待办；首次回填和风险规则变更仍由用户显式启动。
 - `--all`：按全部资料重算（升级后的首次风险分析、诊断）；`--stale`：只重算按旧风险规则集指纹算出的发现（findings.md 第 7.4 节）；`--retry-failed`：重排风险段失败的资料。三者都只登记待办并在本次调用里推进风险段，直到追平或预算用完；没做完的由界面后台或 `pipeline run` 接着做。
 - 回填与规则变更后的重算不会自动开始：`pipeline status` 的风险段报等待条件 `backfill_required`、`rules_changed`，用户用这条命令或界面的“开始”按钮启动（D155）。
 - Ctrl+C、预算、让行与第 18.5 节相同；被中断时退出码 130，结果的 `interrupted` 为真。

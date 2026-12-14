@@ -1,0 +1,2 @@
+# 测试样本·虚拟数据 example-key-1
+aws_access_key_id = AKIAIOSFODNN7EXAMPLE

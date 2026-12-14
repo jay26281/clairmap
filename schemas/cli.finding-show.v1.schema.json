@@ -794,6 +794,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "example_only": {
+          "default": false,
+          "type": "boolean"
+        },
         "first_seen": {
           "$ref": "#/$defs/FindingTime"
         },
@@ -1017,6 +1021,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "example_only": {
+          "default": false,
+          "type": "boolean"
+        },
         "first_seen": {
           "$ref": "#/$defs/FindingTime"
         },
@@ -1185,6 +1193,13 @@
             "kind": {
               "const": "mention",
               "type": "string"
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-untrusted": true
             },
             "mention_id": {
               "type": "string"
@@ -1522,7 +1537,8 @@
         "test_environment",
         "encrypted_key",
         "tester_party",
-        "hidden_sensitive_count"
+        "hidden_sensitive_count",
+        "example_value"
       ],
       "type": "string"
     },

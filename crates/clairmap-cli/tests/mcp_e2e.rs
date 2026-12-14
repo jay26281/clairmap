@@ -241,7 +241,11 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
         names,
         [
             "add_note",
+            "finding_marks",
+            "finding_show",
+            "finding_stats",
             "get_entities",
+            "get_findings",
             "get_relations",
             "ingest_path",
             "job_status",
@@ -285,7 +289,12 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
     assert_matches_schema("cli.doc-locate", &preview);
     let rel = client.data("get_relations", json!({"project":allowed}));
     assert_matches_schema("cli.relation-list", &rel);
-    let unknown = client.request("tools/call", json!({"name":"get_findings","arguments":{}}));
+    let findings = client.data("get_findings", json!({"project":allowed}));
+    assert_matches_schema("cli.finding-list", &findings);
+    let unknown = client.request(
+        "tools/call",
+        json!({"name":"finding_decide","arguments":{}}),
+    );
     assert_eq!(unknown["error"]["code"], -32602);
     client.finish();
 
@@ -300,7 +309,7 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
             .iter()
             .filter(|event| event["detail"]["stage"] == "finished")
             .count(),
-        8
+        9
     );
     assert!(
         events

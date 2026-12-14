@@ -63,6 +63,9 @@ pub(crate) use entity::projection_header;
 #[path = "render_extract.rs"]
 mod extract;
 
+#[path = "render_finding.rs"]
+mod finding;
+
 #[path = "render_graph.rs"]
 mod graph;
 
@@ -110,6 +113,8 @@ const TABLES: &[&[(&str, Renderer)]] = &[
     // `entity` 组（预留，M1 切片 9）
     entity::RENDERERS,
     extract::RENDERERS,
+    // 风险发现
+    finding::RENDERERS,
     // 图谱邻域与总览
     graph::RENDERERS,
     // `llm` 组此后新增的命令

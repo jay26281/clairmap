@@ -1,0 +1,627 @@
+//! 风险读命令共用同一资料与结论快照，显示时按引用读取原值。
+
+use std::collections::BTreeMap;
+
+use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
+use clairmap_contracts::{common::Severity, finding::*};
+use serde::{Serialize, de::DeserializeOwned};
+
+use super::{Error, decision, run::snapshot_error, store};
+use crate::{
+    infra::{
+        crypto::keystore::{ClientIdentity, Secret32},
+        db::Query,
+        ids::HmacIds,
+    },
+    modules::{extract, ingest, parse, resolve::Snapshot},
+    risk_read,
+};
+
+#[derive(Clone, Default, Serialize)]
+pub(crate) struct Filter {
+    pub types: Vec<FindingType>,
+    pub severity: Vec<i64>,
+    pub band: Vec<clairmap_contracts::extract_cmd::ConfidenceBand>,
+    pub state: Vec<FindingState>,
+    pub doc: Option<String>,
+    pub entity: Option<String>,
+    pub rule: Option<String>,
+    pub model_only: bool,
+    pub examples: FindingExamples,
+    pub include_gone: bool,
+}
+
+impl Filter {
+    pub fn normalize(&mut self) {
+        self.types.sort_unstable();
+        self.types.dedup();
+        self.severity.sort_unstable();
+        self.severity.dedup();
+        self.band.sort_unstable_by_key(|band| *band as u8);
+        self.band.dedup();
+        self.state.sort_unstable();
+        self.state.dedup();
+    }
+}
+
+pub(crate) struct ReadContext<'a, 'view, 'db> {
+    pub graph: &'a Snapshot<'view, 'db>,
+    pub ids: &'a HmacIds,
+    pub project: &'a str,
+    pub fingerprint: &'a str,
+    pub signer: &'a ClientIdentity,
+    today: String,
+}
+
+impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
+    pub fn new(
+        graph: &'a Snapshot<'view, 'db>,
+        ids: &'a HmacIds,
+        project: &'a str,
+        fingerprint: &'a str,
+        signer: &'a ClientIdentity,
+    ) -> Self {
+        Self {
+            graph,
+            ids,
+            project,
+            fingerprint,
+            signer,
+            today: decision::today(),
+        }
+    }
+
+    pub fn coverage(&self) -> Result<FindingCoverage, Error> {
+        let view = self.graph.view;
+        let state = store::state(view)?;
+        let stale_findings = store::stale(view, self.fingerprint)?;
+        let (pending, failed) = store::pending_counts(view)?;
+        let risk = if state
+            .target_fingerprint
+            .as_deref()
+            .is_some_and(|fp| fp != self.fingerprint)
+        {
+            RiskCoverage::RulesChanged
+        } else if pending + failed > 0 {
+            RiskCoverage::Pending
+        } else {
+            match state.fingerprint {
+                None if ingest::search_document_count_after(view, "")? > 0 => {
+                    RiskCoverage::BackfillRequired
+                }
+                Some(fp) if fp != self.fingerprint || stale_findings > 0 => {
+                    RiskCoverage::RulesChanged
+                }
+                Some(_)
+                    if state.graph_generation != i64::try_from(self.graph.generation).ok()
+                        || self.graph.projection().state
+                            != clairmap_contracts::entity::ProjectionState::Current =>
+                {
+                    RiskCoverage::Pending
+                }
+                _ => RiskCoverage::Current,
+            }
+        };
+        Ok(FindingCoverage {
+            projection: self.graph.projection().state,
+            risk,
+            pending_documents: pending,
+            stale_findings,
+        })
+    }
+
+    fn mac(&self, scope: &str, data: &[u8]) -> Result<[u8; 32], Error> {
+        // 编码后的 JSON 不含 NUL；标签与序列化形式固定，且不绑定图或风险代次。
+        self.ids
+            .labelled(
+                "finding",
+                &[
+                    b"cursor-v1",
+                    self.project.as_bytes(),
+                    scope.as_bytes(),
+                    data,
+                ],
+            )
+            .map_err(|_| Error::Usage)
+    }
+
+    fn cursor<T: DeserializeOwned>(
+        &self,
+        scope: &str,
+        cursor: Option<&str>,
+    ) -> Result<Option<T>, Error> {
+        let Some(cursor) = cursor else {
+            return Ok(None);
+        };
+        if cursor.len() > 2048 {
+            return Err(Error::Usage);
+        }
+        let raw = BASE64_URL_SAFE_NO_PAD
+            .decode(cursor)
+            .map_err(|_| Error::Usage)?;
+        let (data, tag) = raw
+            .split_at_checked(raw.len().saturating_sub(32))
+            .ok_or(Error::Usage)?;
+        let tag = Secret32::from_slice(tag).ok_or(Error::Usage)?;
+        if Secret32::new(self.mac(scope, data)?) != tag {
+            return Err(Error::Usage);
+        }
+        Ok(Some(
+            serde_json::from_slice(data).map_err(|_| Error::Usage)?,
+        ))
+    }
+
+    fn next(&self, scope: &str, data: &impl Serialize) -> Result<String, Error> {
+        let mut bytes = store::encode(data)?.into_bytes();
+        bytes.extend(self.mac(scope, &bytes)?);
+        Ok(BASE64_URL_SAFE_NO_PAD.encode(bytes))
+    }
+
+    pub fn list(
+        &self,
+        filter: &Filter,
+        sort: FindingSort,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<FindingList, Error> {
+        let scope = store::encode(&("finding.list", filter, sort))?;
+        let start = self.cursor(&scope, cursor)?;
+        let (rows, next) = self.page(filter, sort, start.as_ref(), limit)?;
+        let items = rows
+            .iter()
+            .map(|row| self.summary(row, None))
+            .collect::<Result<_, _>>()?;
+        Ok(FindingList {
+            items,
+            next_cursor: next.map(|bound| self.next(&scope, &bound)).transpose()?,
+            coverage: Some(self.coverage()?),
+        })
+    }
+
+    pub(super) fn page(
+        &self,
+        filter: &Filter,
+        sort: FindingSort,
+        start: Option<&store::Boundary>,
+        limit: u32,
+    ) -> Result<(Vec<store::Finding>, Option<store::Boundary>), Error> {
+        let mut rows = store::page(self.graph.view, filter, &self.today, sort, start, limit + 1)?;
+        let next = if rows.len() > limit as usize {
+            rows.pop();
+            rows.last()
+                .map(|row| {
+                    let payload = row.payload()?;
+                    Ok::<_, Error>(store::Boundary {
+                        severity: payload.severity.level as i64,
+                        score: f64::from(payload.score.score),
+                        id: row.id.clone(),
+                        last: row.last,
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        Ok((rows, next))
+    }
+
+    fn entity_label(
+        &self,
+        id: &str,
+    ) -> Result<Option<clairmap_contracts::entity::EntitySummary>, Error> {
+        risk_read::entity_label(self.graph, id).map_err(snapshot_error)
+    }
+
+    pub(super) fn summary(
+        &self,
+        row: &store::Finding,
+        history: Option<&[FindingDecisionHistory]>,
+    ) -> Result<FindingItem, Error> {
+        let owned;
+        let history = match history {
+            Some(history) => history,
+            None => {
+                owned = decision::history(self.graph.view, self.project, &row.id, self.signer)?;
+                &owned
+            }
+        };
+        let states = decision::display(
+            self.graph.view,
+            &row.id,
+            row.active,
+            history.first(),
+            &self.today,
+        )?;
+        let payload = row.payload()?;
+        let subject = match row.anchor.kind {
+            AnchorKind::Entity => {
+                let entity = self.entity_label(&row.anchor.key)?;
+                let kind = entity
+                    .as_ref()
+                    .map(|e| e.entity_type)
+                    .or_else(|| {
+                        payload
+                            .impact
+                            .iter()
+                            .find(|e| e.id == row.anchor.key)
+                            .and_then(|e| e.entity_type)
+                    })
+                    .or_else(|| subject_type(row.kind, &payload.subkind))
+                    .ok_or(Error::Integrity)?;
+                FindingSubject::Entity {
+                    entity_id: entity
+                        .as_ref()
+                        .map_or_else(|| row.anchor.key.clone(), |e| e.id.clone()),
+                    entity_type: kind,
+                    label: entity.map_or_else(String::new, |e| e.label),
+                }
+            }
+            AnchorKind::Document => FindingSubject::Document {
+                document_id: row.anchor.key.clone(),
+                filename: self.filename(&row.anchor.key)?,
+            },
+            AnchorKind::Mention => FindingSubject::Mention {
+                mention_id: row.anchor.key.clone(),
+                label: extract::graph_mention(self.graph.view, &row.anchor.key)?
+                    .filter(|m| !m.retired)
+                    .map(|m| m.raw),
+            },
+            AnchorKind::Project => FindingSubject::Project,
+            AnchorKind::Target => FindingSubject::Target {
+                target_key: row.anchor.key.clone(),
+                label: self.target_label(row)?,
+            },
+        };
+        Ok(FindingItem {
+            id: row.id.clone(),
+            finding_type: row.kind,
+            subkind: payload.subkind,
+            rule: row.rule.clone(),
+            title: payload.title,
+            severity: payload.severity.level,
+            score: payload.score.score,
+            confidence: payload.confidence.score,
+            band: payload.confidence.band,
+            state: states.state,
+            disposition: states.disposition,
+            subject,
+            evidence_count: payload.evidence_count,
+            document_count: payload.document_count,
+            impact_count: payload.impact_count,
+            first_seen: decision::time(row.first)?,
+            last_seen: decision::time(row.last)?,
+            model_only: row.model_only,
+            example_only: payload.example_only,
+            stale: row.fingerprint != self.fingerprint,
+            new_evidence_since_decision: states.new_evidence,
+            acceptance_expired: states.expired,
+        })
+    }
+
+    pub(super) fn filename(&self, doc: &str) -> Result<String, Error> {
+        Ok(ingest::pipeline_file_name(self.graph.view, doc)?.unwrap_or_default())
+    }
+
+    fn target_label(&self, row: &store::Finding) -> Result<String, Error> {
+        for (_, evidence, _) in store::evidence(self.graph.view, &row.id, "", 48, row.active)? {
+            if let Some(label) = self.reference_label(&evidence.reference)? {
+                return Ok(label);
+            }
+        }
+        Ok(String::new())
+    }
+
+    pub(super) fn reference_label(&self, reference: &EvidenceRef) -> Result<Option<String>, Error> {
+        let view = self.graph.view;
+        match reference {
+            EvidenceRef::Mention {
+                mention_id,
+                revision,
+                ..
+            } => {
+                let packed = revision.hlc.pack().map_err(|_| Error::Integrity)?;
+                Ok(extract::graph_mention(view, mention_id)?
+                    .filter(|m| {
+                        !m.retired && m.revision == packed && m.revision_by == revision.client_id
+                    })
+                    .map(|mention| mention.raw))
+            }
+            EvidenceRef::ExternalReference {
+                document_id,
+                ref_kind,
+                target_key,
+                block_id,
+            } => {
+                let Some(head) = parse::current_ir(view, document_id)? else {
+                    return Ok(None);
+                };
+                let block = block_id
+                    .as_ref()
+                    .map(|id| parse::location_block(view, document_id, head.generation, id))
+                    .transpose()?
+                    .flatten()
+                    .map(|block| block.seq);
+                let hmac = |label: &str, parts: &[&[u8]]| self.ids.labelled(label, parts);
+                for entry in parse::ir_external_refs(view, document_id, head.generation)? {
+                    if entry.kind == *ref_kind
+                        && entry.block_seq == block
+                        && clairmap_rules::risk::external_reference_key(
+                            &hmac,
+                            *ref_kind,
+                            &entry.target,
+                        )
+                        .map_err(|_| Error::Integrity)?
+                            == *target_key
+                    {
+                        return Ok(Some(entry.target));
+                    }
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub(super) fn verify_evidence(
+        &self,
+        evidence: &mut FindingEvidence,
+        created: i64,
+    ) -> Result<(), Error> {
+        evidence.first_seen = Some(decision::time(created)?);
+        let view = self.graph.view;
+        evidence.unavailable |= match &evidence.reference {
+            EvidenceRef::Mention {
+                mention_id,
+                document_id,
+                block_id,
+                span,
+                revision,
+            } => {
+                let packed = revision.hlc.pack().map_err(|_| Error::Integrity)?;
+                let location = extract::evidence_location(view, mention_id)?;
+                if let Some(loc) = location.as_ref().filter(|loc| {
+                    i64::try_from(loc.revision).ok() == Some(packed)
+                        && loc.revision_by == revision.client_id
+                }) {
+                    if loc.document_id != *document_id
+                        || loc.block_id != *block_id
+                        || loc.span != *span
+                    {
+                        return Err(Error::Integrity);
+                    }
+                    evidence.retired |= loc.retired;
+                    parse::current_ir(view, document_id)?.is_none_or(|_| evidence.retired)
+                } else {
+                    true
+                }
+            }
+            EvidenceRef::ExternalReference { .. } => {
+                self.reference_label(&evidence.reference)?.is_none()
+            }
+            EvidenceRef::Document { document_id } => !ingest::search_document(view, document_id)?,
+            EvidenceRef::Relation { .. } => false,
+        };
+        Ok(())
+    }
+
+    pub fn show(&self, id: &str, limit: u32, cursor: Option<&str>) -> Result<FindingShow, Error> {
+        let view = self.graph.view;
+        let row = store::finding(view, id)?.ok_or(Error::NotFound)?;
+        let requested_id = (row.canonical != row.id).then(|| row.id.clone());
+        let row = if requested_id.is_some() {
+            store::finding(view, &row.canonical)?.ok_or(Error::Integrity)?
+        } else {
+            row
+        };
+        let scope = store::encode(&("finding.show", id, &row.id))?;
+        let after: Option<String> = self.cursor(&scope, cursor)?;
+        let mut page = store::evidence(
+            view,
+            &row.id,
+            after.as_deref().unwrap_or(""),
+            limit + 1,
+            row.active,
+        )?;
+        let next_cursor = if page.len() > limit as usize {
+            page.pop();
+            page.last()
+                .map(|(key, ..)| self.next(&scope, key))
+                .transpose()?
+        } else {
+            None
+        };
+        let evidence = page
+            .into_iter()
+            .map(|(_, mut item, first)| {
+                self.verify_evidence(&mut item, first)?;
+                Ok(item)
+            })
+            .collect::<Result<_, Error>>()?;
+        let payload = row.payload()?;
+        let mut impact = Vec::new();
+        let mut non_client_impact = Vec::new();
+        for reference in payload.impact {
+            let label = if reference.entity_type.is_some() {
+                self.entity_label(&reference.id)?
+                    .map_or_else(String::new, |e| e.label)
+            } else {
+                self.filename(&reference.id)?
+            };
+            let items = if reference.client_asset {
+                &mut impact
+            } else {
+                &mut non_client_impact
+            };
+            items.push(ImpactItem { reference, label });
+        }
+        let decisions = decision::history(view, self.project, &row.id, self.signer)?;
+        let summary = self.summary(&row, Some(&decisions))?;
+        let related = store::related(view, &row)?
+            .iter()
+            .map(|r| self.summary(r, None))
+            .collect::<Result<_, _>>()?;
+        Ok(FindingShow {
+            finding: FindingDetails {
+                summary,
+                anchor: row.anchor,
+                calculation_state: if row.active {
+                    CalculationState::Active
+                } else {
+                    CalculationState::Gone
+                },
+                severity_details: payload.severity,
+                confidence_details: payload.confidence,
+                score_details: payload.score,
+                remediation: payload.remediation,
+                ruleset_fingerprint: row.fingerprint,
+                truncated: payload.truncated,
+            },
+            impact,
+            non_client_impact,
+            evidence,
+            evidence_counts: payload.evidence_counts,
+            decisions,
+            related,
+            requested_id,
+            next_cursor,
+        })
+    }
+
+    pub fn stats(&self, filter: &Filter) -> Result<FindingStats, Error> {
+        let counts = store::counts(self.graph.view, filter, &self.today)?;
+        let by_band = [
+            clairmap_contracts::extract_cmd::ConfidenceBand::High,
+            clairmap_contracts::extract_cmd::ConfidenceBand::Medium,
+            clairmap_contracts::extract_cmd::ConfidenceBand::Low,
+        ]
+        .into_iter()
+        .filter_map(|band| {
+            let count = counts
+                .iter()
+                .filter(|row| row.band == band)
+                .map(|row| row.count)
+                .sum();
+            (count > 0).then_some(FindingCount { code: band, count })
+        })
+        .collect();
+        let excluded = store::exclusions(
+            self.graph.view,
+            filter.doc.as_deref(),
+            filter.entity.as_deref(),
+        )?
+        .into_iter()
+        .map(|(code, count)| FindingCount { code, count })
+        .collect();
+        Ok(FindingStats {
+            by_type: group(&counts, |row| row.kind),
+            by_severity: group(&counts, |row| severity(row.severity)),
+            by_band,
+            by_state: group(&counts, |row| row.state),
+            excluded,
+            coverage: self.coverage()?,
+        })
+    }
+
+    pub fn marks(&self, ids: &[String], document: bool) -> Result<FindingMarks, Error> {
+        let all = store::marks(self.graph.view, ids, document)?;
+        let items = ids
+            .iter()
+            .map(|id| {
+                let by_severity: Vec<_> = all
+                    .iter()
+                    .filter(|(key, ..)| key == id)
+                    .map(|(_, level, count)| FindingCount {
+                        code: severity(*level),
+                        count: *count,
+                    })
+                    .collect();
+                FindingMark {
+                    id: id.clone(),
+                    highest: by_severity.iter().map(|row| row.code).max(),
+                    by_severity,
+                }
+            })
+            .collect();
+        Ok(FindingMarks { items })
+    }
+
+    pub fn document_id(&self, id: &str) -> Result<String, Error> {
+        if crate::modules::resolve::full_id(id, "doc_") {
+            return Ok(id.to_owned());
+        }
+        ingest::search_resolve_document(self.graph.view, id).map_err(|_| Error::NotFound)
+    }
+
+    pub fn canonical_entity(&self, id: &str) -> Result<String, Error> {
+        Ok(crate::modules::resolve::canonical_id(self.graph, id)
+            .map_err(snapshot_error)?
+            .unwrap_or_else(|| id.to_owned()))
+    }
+}
+
+fn group<K: Ord>(rows: &[store::Count], key: impl Fn(&store::Count) -> K) -> Vec<FindingCount<K>> {
+    let mut counts = BTreeMap::new();
+    for row in rows {
+        *counts.entry(key(row)).or_default() += row.count;
+    }
+    counts
+        .into_iter()
+        .map(|(code, count)| FindingCount { code, count })
+        .collect()
+}
+
+fn severity(level: i64) -> Severity {
+    match level {
+        4 => Severity::Critical,
+        3 => Severity::High,
+        2 => Severity::Medium,
+        1 => Severity::Low,
+        _ => Severity::Info,
+    }
+}
+
+fn subject_type(
+    kind: FindingType,
+    subkind: &str,
+) -> Option<clairmap_contracts::ontology::EntityType> {
+    use clairmap_contracts::ontology::EntityType::*;
+    Some(match kind {
+        FindingType::PrivilegedAccountExposure => Account,
+        FindingType::PasswordHashExposure => PasswordHash,
+        FindingType::PasswordReuse | FindingType::DefaultOrWeakPassword => Credential,
+        FindingType::PlaintextCredential => match subkind {
+            "private_key" => PrivateKey,
+            "access_key_pair" | "access_key_id" => AccessKey,
+            "connection_string" => ConnectionString,
+            "webhook" => Webhook,
+            _ => Credential,
+        },
+        _ => return None,
+    })
+}
+
+pub(super) enum SubjectValues {
+    Value(String),
+    Filename(String),
+    None,
+}
+
+impl ReadContext<'_, '_, '_> {
+    pub(super) fn values(&self, row: &store::Finding) -> Result<SubjectValues, Error> {
+        let view: &Query<'_> = self.graph.view;
+        Ok(match row.anchor.kind {
+            AnchorKind::Entity => SubjectValues::Value(
+                self.entity_label(&row.anchor.key)?
+                    .map_or_else(String::new, |e| e.label),
+            ),
+            AnchorKind::Document => SubjectValues::Filename(self.filename(&row.anchor.key)?),
+            AnchorKind::Mention => SubjectValues::Value(
+                extract::graph_mention(view, &row.anchor.key)?
+                    .filter(|mention| !mention.retired)
+                    .map_or_else(String::new, |mention| mention.raw),
+            ),
+            AnchorKind::Target => SubjectValues::Value(self.target_label(row)?),
+            AnchorKind::Project => SubjectValues::None,
+        })
+    }
+}

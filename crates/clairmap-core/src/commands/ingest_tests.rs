@@ -1009,6 +1009,13 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
         "extract.relaxed-list",
         "mention.list",
         "mention.show",
+        "finding.list",
+        "finding.stats",
+        "finding.show",
+        "finding.marks",
+        "finding.decide",
+        "finding.export",
+        "finding.run",
         "rule.list",
         "rule.show",
         "rule.test",
@@ -1025,7 +1032,7 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
         assert!(spec.args.iter().any(|arg| arg.name == "project"), "{name}");
         assert!(!spec.examples.is_empty(), "{name}");
     }
-    for group in ["batch", "doc", "note"] {
+    for group in ["batch", "doc", "note", "finding"] {
         assert!(
             group_summary(group).is_some_and(|text| !text.is_empty()),
             "{group}"
@@ -1082,6 +1089,9 @@ fn arc_007_new_commands_are_registered_with_groups_scope_audit_and_integer_optio
             "entity.show.limit",
             "entity.stats.limit",
             "extract.relaxed-list.limit",
+            "finding.list.limit",
+            "finding.run.budget_secs",
+            "finding.show.limit",
             "graph.neighbors.depth",
             "graph.neighbors.max_nodes",
             "graph.summary.limit",
@@ -1228,6 +1238,8 @@ fn arc_007_the_overview_lists_the_common_commands_in_order() {
             "help",
             "pipeline.status",
             "pipeline.run",
+            "finding.list",
+            "finding.show",
         ]
     );
 }

@@ -276,12 +276,15 @@ impl<'a> Index<'a> {
                 .is_some_and(|id| self.entities.get(id).is_none_or(|entity| entity.rejected))
     }
 
-    pub fn qualified(&self, item: Mention<'_>) -> bool {
+    pub fn usable(&self, item: Mention<'_>) -> bool {
         self.state_allows(item)
-            && !item.example()
             && attr(item.attributes, "partial") != Some("true")
             && item.confidence.is_finite()
             && (0.0..=1.0).contains(&item.confidence)
+    }
+
+    pub fn qualified(&self, item: Mention<'_>) -> bool {
+        self.usable(item) && !item.example()
     }
 
     pub fn property(&self, item: Mention<'a>, name: &str) -> Option<&'a str> {
@@ -309,12 +312,16 @@ impl<'a> Index<'a> {
     }
 
     pub fn supported(&self, kind: E, id: &'a str) -> Vec<Mention<'a>> {
+        self.supported_in(kind, id, false)
+    }
+
+    pub fn supported_in(&self, kind: E, id: &'a str, example: bool) -> Vec<Mention<'a>> {
         self.grouped
             .get(&(kind, self.canonical(id)))
             .into_iter()
             .flatten()
             .copied()
-            .filter(|m| self.qualified(m))
+            .filter(|m| self.usable(m) && m.example() == example)
             .collect()
     }
 

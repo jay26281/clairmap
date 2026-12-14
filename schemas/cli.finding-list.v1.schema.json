@@ -434,6 +434,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "example_only": {
+          "default": false,
+          "type": "boolean"
+        },
         "first_seen": {
           "$ref": "#/$defs/FindingTime"
         },
@@ -578,6 +582,13 @@
             "kind": {
               "const": "mention",
               "type": "string"
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-untrusted": true
             },
             "mention_id": {
               "type": "string"
