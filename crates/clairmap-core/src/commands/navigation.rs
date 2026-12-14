@@ -141,6 +141,9 @@ mod tests {
 
     #[test]
     fn sch_004_doc_list_orders_import_time_ties_by_filename_before_paging() {
+        use crate::modules::ingest::test_support::{seed_document_import_hlc, write_tx};
+        use clairmap_contracts::common::Hlc;
+
         let env = crate::runtime::test_support::Env::new();
         let engine = env.engine();
         let files = ["f.txt", "C.txt", "a.txt", "e.txt", "d.txt", "b.txt"];
@@ -150,6 +153,20 @@ mod tests {
             path
         });
         run(&engine, "import", json!({"paths":paths,"until":"none"}));
+        let documents = run(&engine, "doc.list", json!({}));
+        let (_, session) = super::super::ingest::read_session(&engine, None).unwrap();
+        write_tx(&session, |tx| {
+            let wall_ms = tx.hlc().wall_ms;
+            for row in documents["documents"].as_array().unwrap() {
+                let id = row["document_id"].as_str().unwrap();
+                let name = row["first_file_name"].as_str().unwrap();
+                // 时间戳的计数器按输入顺序，文件名顺序与它不同。
+                let counter = files.iter().position(|file| *file == name).unwrap() as u32;
+                seed_document_import_hlc(tx, id, Hlc { wall_ms, counter })?;
+                navigation::refresh(tx, id, false)?;
+            }
+            Ok::<(), crate::infra::db::SqlError>(())
+        });
 
         for filter in [json!([]), json!(["document"])] {
             let list = |desc, limit, offset| {
