@@ -15,7 +15,9 @@ export type NoticeAction =
   /** 测试一套模型配置（`quick` 只测连通）。 */
   | { kind: "test"; config?: string; quick: boolean }
   /** 重试抽取失败的资料。 */
-  | { kind: "retry_failed" };
+  | { kind: "retry_failed" }
+  /** 在后台任务面板里看图谱段的失败项（原因与重试）。 */
+  | { kind: "graph_failures" };
 
 export interface PresentedNotice {
   /** 归类键：同键的提示只保留最新一条。 */
@@ -42,6 +44,9 @@ export function presentAdvice(advice: CommandAdvice): PresentedNotice {
       return { key: "graph", text: advice.message, sticky: false, action: { kind: "extract", stale: false } };
     case "graph.backfill":
       return { key: "graph", text: advice.message, sticky: true, action: { kind: "backfill" } };
+    case "graph.projection_failed":
+      // 核心的说明末尾教的是命令行（pipeline failures …）；界面换成按钮
+      return { key: "graph", text: advice.message.replace(/。?[，,]?\s*可用 pipeline failures[^。]*。?$/, "。"), sticky: true, action: { kind: "graph_failures" } };
     case "llm.test_needed":
       return { key: `llm.test:${config ?? ""}`, text: advice.message, sticky: true, action: { kind: "test", config, quick: false } };
     case "llm.test_quick":
@@ -66,7 +71,7 @@ export function presentNotice(text: string): PresentedNotice {
 }
 
 /** 按钮上的字（文案键）。 */
-export function actionLabel(action: NoticeAction): "notice.extract" | "notice.backfill" | "notice.models" | "llm.warn.go.test" | "notice.test.quick" | "notice.retry" {
+export function actionLabel(action: NoticeAction): "notice.extract" | "notice.backfill" | "notice.models" | "llm.warn.go.test" | "notice.test.quick" | "notice.retry" | "graph.failed.open" {
   switch (action.kind) {
     case "extract":
       return "notice.extract";
@@ -78,5 +83,7 @@ export function actionLabel(action: NoticeAction): "notice.extract" | "notice.ba
       return action.quick ? "notice.test.quick" : "llm.warn.go.test";
     case "retry_failed":
       return "notice.retry";
+    case "graph_failures":
+      return "graph.failed.open";
   }
 }

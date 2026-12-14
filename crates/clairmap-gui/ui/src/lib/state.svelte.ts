@@ -348,6 +348,15 @@ export function openOverlay(overlay: Overlay): void {
   app.overlay = overlay;
 }
 
+/** 打开后台任务面板时要展开失败项的段（实体页、图谱页与提示条的“查看原因与重试”）；面板展开后清掉。 */
+export const failuresFocus = $state({ segment: null as "graph" | null });
+
+/** 打开后台任务面板，并展开图谱段的失败项。 */
+export function openGraphFailures(): void {
+  failuresFocus.segment = "graph";
+  app.overlay = "activity";
+}
+
 /** 要设置分类的资料（“设置分类…”浮层，gui.md 第 6.17 节）。 */
 export const classifyTarget = $state({ documents: [] as string[], done: 0 });
 
@@ -446,6 +455,8 @@ function noticeAction(action: NoticeAction): Notice["action"] {
       return available("extract.run") ? { label, run: () => void startExtract({ all: true }) } : undefined;
     case "retry_failed":
       return available("extract.run") ? { label, run: () => void startExtract({ retry_failed: true }) } : undefined;
+    case "graph_failures":
+      return availableAll(["pipeline.status", "pipeline.failures", "pipeline.retry"]) ? { label, run: () => openGraphFailures() } : undefined;
     case "models":
       return available("llm.config-list") ? { label, route: { page: "settings", section: "models", ...(action.config ? { target: action.config } : {}) } } : undefined;
     case "test":

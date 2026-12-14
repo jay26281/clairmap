@@ -761,9 +761,11 @@ export type GraphSource = "rule" | "plugin" | "model" | "human";
 
 /** 图谱投影的覆盖情况：`backfill_required` 是旧项目还没补建，`pending` 是有输入还没投影；空页不代表没有。 */
 export interface ProjectionStatus {
-  state: "current" | "backfill_required" | "pending";
+  state: "current" | "backfill_required" | "pending" | "failed";
   reason?: string;
   pending?: number;
+  /** 处理失败的资料数（核心 #130 起）；`failed` 状态时待处理数为 0，只剩这些。 */
+  failed?: number;
 }
 
 export interface EntitySummary {

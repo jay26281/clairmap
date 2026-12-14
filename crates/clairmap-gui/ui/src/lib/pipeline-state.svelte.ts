@@ -35,6 +35,12 @@ export const pipeline = $state({
   stamp: 0,
 });
 
+/** 能不能在后台任务面板里看某段的失败项（原因与重试）。 */
+export function failuresViewable(): boolean {
+  return pipelineSource() !== null;
+}
+
+
 /** 当前项目的状态；项目刚切换、还没取到时为 null。 */
 export function currentStatus(): PipelineStatus | null {
   return pipeline.projectId === app.currentId ? pipeline.status : null;

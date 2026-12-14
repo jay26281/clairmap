@@ -7,7 +7,7 @@
   // 标签来自资料：库只按纯文本画，交出去之前先按 SafeText 的规则把控制字符换成可见转义（plainText）；检视器里照旧经 SafeText。
   // 颜色取界面令牌（第 9.1 节），跟随明暗主题；候选的节点与边画虚线。没有风险数据之前不按风险着色。
   import { graphBehind, rulesChanged } from "../lib/pipeline";
-  import { currentStatus } from "../lib/pipeline-state.svelte";
+  import { currentStatus, failuresViewable } from "../lib/pipeline-state.svelte";
   import type cytoscape from "cytoscape";
   import { onDestroy, onMount, untrack } from "svelte";
 
@@ -50,6 +50,7 @@
     currentRules,
     entityType,
     navigate,
+    openGraphFailures,
     withProject,
   } from "../lib/state.svelte";
 
@@ -710,6 +711,12 @@
   {/if}
   {#if projection && projection.state !== "current" && rulesChanged(currentStatus()) > 0}
     <RulesChangedBox banner />
+  {:else if projection?.state === "failed"}
+    <!-- 只剩失败项：后台不会自己补上，不写“还在更新”；接到后台任务面板里图谱段的失败项 -->
+    <div class="box warn graph-banner">
+      {projection.failed !== undefined && projection.failed > 0 ? t("graph.failed", { count: projection.failed.toLocaleString() }) : t("graph.failed.some")}
+      {#if failuresViewable()}<button type="button" class="link" onclick={() => openGraphFailures()}>{t("graph.failed.open")}</button>{/if}
+    </div>
   {:else if projection && projection.state !== "current"}
     {@const behind = graphBehind(currentStatus())}
     <div class="box notice graph-banner">{behind ? t("graph.behind", { count: behind.left.toLocaleString() }) : t("graph.view.projection")}</div>
