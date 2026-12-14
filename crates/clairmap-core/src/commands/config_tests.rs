@@ -251,7 +251,16 @@ fn arc_013_defaults_apply_until_the_global_file_overrides_them() {
     let list: ConfigList = ok(&engine, "config.list", json!({}));
     assert!(!list.exists);
     assert!(list.path.ends_with("config.toml"));
-    assert_eq!(list.entries.len(), 28);
+    let listed_keys: Vec<_> = list
+        .entries
+        .iter()
+        .map(|entry| entry.key.as_str())
+        .collect();
+    let catalog_keys: Vec<_> = config::catalog()
+        .iter()
+        .map(|info| info.path.as_str())
+        .collect();
+    assert_eq!(listed_keys, catalog_keys);
     assert!(list.entries.iter().all(|entry| !entry.is_set));
     assert!(!env.data_dir().exists(), "只读的配置命令不得创建数据目录");
     let mcp = get(&engine, "mcp.plaintext_confirmed");
