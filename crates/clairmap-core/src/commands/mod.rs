@@ -13,6 +13,7 @@ mod entity;
 #[cfg(test)]
 pub(crate) use entity::with_test_read_budget;
 mod extract;
+mod finding;
 mod graph;
 mod ingest;
 pub(crate) use ingest::mcp_upload;
@@ -132,6 +133,8 @@ pub struct ArgSpec {
     pub many: bool,
     /// 可选值；为空表示不限。
     pub choices: &'static [&'static str],
+    /// 仅命令行拼写的别名，第二项是 Schema 的规范枚举值。
+    pub choice_aliases: &'static [(&'static str, &'static str)],
     /// 取值是整数（参数类型里对应 `integer` 字段，如 `u32`）：命令行解析为数字、`params_of` 输出 JSON 数字，
     /// 不是数字的输入以 `USAGE` 失败。只用于取单个值的选项。
     pub integer: bool,
@@ -150,6 +153,7 @@ impl ArgSpec {
             required: false,
             many: false,
             choices: &[],
+            choice_aliases: &[],
             integer: false,
             help,
         }
@@ -198,6 +202,15 @@ impl ArgSpec {
     /// 限定可选值。
     pub const fn choices(mut self, choices: &'static [&'static str]) -> Self {
         self.choices = choices;
+        self
+    }
+
+    /// 为 CLI 增加指定拼写并转回契约值。
+    pub const fn choice_aliases(
+        mut self,
+        aliases: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        self.choice_aliases = aliases;
         self
     }
 
@@ -354,6 +367,7 @@ pub struct EngineFn {
     conditional_audit: Vec<&'static [AuditAction]>,
     available: bool,
     local_only: bool,
+    mcp_derived: bool,
     stream_output: Option<&'static str>,
     cli_schema: Option<fn(&mut Value)>,
     qa_view: Option<qa_tools::ReadView>,
@@ -532,6 +546,7 @@ impl CommandSpec {
                 conditional_audit: conditions.iter().map(|branch| branch.audit).collect(),
                 available: true,
                 local_only: false,
+                mcp_derived: false,
                 stream_output: None,
                 cli_schema: None,
                 qa_view: None,
@@ -582,6 +597,22 @@ impl CommandSpec {
     fn mcp(mut self, name: &'static str) -> Self {
         self.mcp_name = Some(name);
         self
+    }
+
+    fn mcp_derived(mut self) -> Self {
+        if let Handler::Engine(handler) = &mut self.handler {
+            handler.mcp_derived = true;
+        }
+        self
+    }
+
+    fn publishes_mcp_tool(&self) -> bool {
+        self.mcp_name.is_some()
+            || matches!(&self.handler, Handler::Engine(handler) if handler.mcp_derived)
+    }
+
+    pub(crate) fn published_mcp_tool(&self) -> Option<String> {
+        self.publishes_mcp_tool().then(|| self.mcp_tool()).flatten()
     }
 
     /// 作用域：项目作用域的命令接受 `--project`（命令级项目覆盖，PRJ-004）。
@@ -1121,6 +1152,7 @@ const MODULES: &[Module] = &[
     Module::new(entity::GROUPS, entity::specs),
     Module::new(relation::GROUPS, relation::specs),
     Module::new(graph::GROUPS, graph::specs),
+    Module::new(finding::GROUPS, finding::specs),
     Module::new(search::GROUPS, search::specs),
     Module::new(pipeline::GROUPS, pipeline::specs),
     Module::new(rule::GROUPS, rule::specs),
@@ -1306,7 +1338,7 @@ fn run_stream(
     let Some(spec) = find(name) else {
         return Err(CommandError::usage(format!("未知命令：{name}")));
     };
-    if engine.via == Via::Mcp && spec.mcp_name.is_some() && engine.mcp_access.is_none() {
+    if engine.via == Via::Mcp && spec.publishes_mcp_tool() && engine.mcp_access.is_none() {
         return Err(CommandError::new(ErrorCode::Denied, "MCP 工具须经授权分派"));
     }
     spec.check_entry(engine.via)?;
@@ -2028,8 +2060,8 @@ mod tests {
         let mut ranks: Vec<u8> = registry().iter().filter_map(|spec| spec.overview).collect();
         let count = ranks.len();
         assert!(
-            (1..=9).contains(&count),
-            "常用命令 {count} 个，应为 1 至 9 个"
+            (1..=11).contains(&count),
+            "常用命令 {count} 个，应为 1 至 11 个"
         );
         ranks.sort_unstable();
         ranks.dedup();

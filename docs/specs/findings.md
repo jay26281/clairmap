@@ -545,7 +545,7 @@ remediation = "立即更换该口令……"
 | 集合 | 位置 | 用法 |
 |---|---|---|
 | 行业语料 | `testdata/corpus/<行业>/`（12 个行业、1,767 份），manifest 每个文件的 `risks[]` 已按 7 个风险代码标好，220 份为空（反例） | 资料级评测：七类的召回与精确率 |
-| 风险样本集（新增） | `testdata/risk-samples/<场景组>/` + `manifest.json` | 发现级评测：九类的正例与反例逐条核对，包括语料覆盖不到的口径 |
+| 风险样本集 | `testdata/risk-samples/<场景组>/` + `manifest.json` | 发现级评测：九类的正例与反例逐条核对，包括语料覆盖不到的口径 |
 | 噪声集 | `testdata/eval/noise/`（65 份） | 秘密类发现应为 0 |
 
 - **行业语料能复用的**：七类风险标签齐全（明文凭据 1,199 份、口令复用 844、高权限账号 522、默认 / 弱口令 347、大量个人信息 192、隐藏内容 141、外链 / 蜜标 124）；隐藏位置有特征代码（隐藏表、行、列、幻灯片、文字、批注、修订、备注、文档属性）；外链有远程模板、外链图片、UNC、PDF 动作；跟踪像素 18 处。口令复用标签由 `mark_password_reuse()` 按“同一行业内出现在两个以上文件”自动补，所以评测时**每个行业导入为一个项目**。
@@ -558,7 +558,7 @@ remediation = "立即更换该口令……"
 
 ### 10.2 命令与指标
 
-- `cargo xtask eval-findings --cli <clairmap> --worker <生产形态的 worker> [--set samples|corpus|noise|all] [--industry <行业>] [--no-ocr] [--check] [--write-baseline] [--out <文件>]`：在 `target/` 下的临时数据目录与密钥目录里，按集合建项目、导入、`pipeline run` 跑到风险段追平，再用 `finding export --format json` 取结果核对。不碰本机的缺省数据目录。
+- `cargo xtask eval-findings --cli <clairmap> --worker <生产形态的 worker> [--set samples|corpus|noise|all] [--industry <行业>] [--no-ocr] [--check] [--write-baseline] [--out <文件>]`：在 `target/` 下的临时数据目录与密钥目录里，按集合建项目、导入、`pipeline run` 推进图谱，再用 `finding run --all` 追平风险分析，最后用 `finding export --format json --rows evidence --without-values` 核对引用。风险段接入流水线后可直接推进到风险段。不碰本机的缺省数据目录。
 - **资料级**（行业语料，七类）：某文件标了风险 r 且有一条 r 类发现的证据落在这个文件里，算命中；召回 = 命中 / 标注数，精确率 = 有 r 类发现证据且标了 r 的文件 / 有 r 类发现证据的文件。项目级的个人信息发现不参与资料级计分。
 - **发现级**（风险样本集，九类）：期望的每条发现都产生且至少有一条可定位的证据、反例都不产生，逐条通过才算过——这是 GRF-002 的〔T〕验收，失败即失败，不看基线。
 - **噪声集**：每 10 KB 文本的发现数，秘密类（5.1、5.2、5.4、5.8、5.9）应为 0。

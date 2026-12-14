@@ -1,0 +1,545 @@
+//! 风险发现的统一命令注册和项目入口。
+
+use std::{
+    io::{BufWriter, Write},
+    path::Path,
+    sync::LazyLock,
+    time::Duration,
+};
+
+use clairmap_contracts::{
+    audit::{AuditAction, Outcome},
+    cli::ErrorCode,
+    finding::*,
+};
+
+use super::{
+    ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope, entity,
+};
+use crate::{
+    Engine,
+    infra::{
+        crypto::keystore::{load_client, open_project_keys},
+        db::{AuditDetail, DbKind, OpSpec, Query},
+        ids::HmacIds,
+    },
+    modules::{
+        self, graph, project,
+        rsk::{self, Error, Filter, ReadContext, RunOptions},
+    },
+    risk_read::RiskRules,
+};
+
+pub(super) const GROUPS: &[Group] = &[Group {
+    name: "finding",
+    summary: "查看、分析和处置项目的风险发现",
+}];
+
+const ID: ArgSpec = ArgSpec::positional("id", "发现 ID", "完整的发现 ID").required();
+const ENTITY: ArgSpec = ArgSpec::option("entity", "实体 ID", "按主体或影响范围筛选");
+const DOC: ArgSpec = entity::DOC;
+const GONE: ArgSpec = ArgSpec::flag("include_gone", "也列出已消失的发现");
+
+const MARKS: &[ArgSpec] = &[PROJECT_ARG, DOC.many(), ENTITY.many()];
+const RUN: &[ArgSpec] = &[
+    PROJECT_ARG,
+    ArgSpec::flag("all", "从全部资料重算"),
+    ArgSpec::flag("stale", "重算使用旧规则的发现"),
+    ArgSpec::flag("retry_failed", "重试失败待办"),
+    ArgSpec::option("budget_secs", "秒", "最多运行的时间").integer(),
+];
+
+static FILTER: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
+    vec![
+        PROJECT_ARG,
+        DOC,
+        ENTITY,
+        GONE,
+        ArgSpec::option("type", "发现类型", "按风险类型筛选")
+            .many()
+            .choices(entity::type_choices(FindingType::ALL)),
+        ArgSpec::option("severity", "严重度", "按严重度筛选")
+            .many()
+            .choices(&["critical", "high", "medium", "low", "info"]),
+        ArgSpec::option("band", "置信度档", "按置信度档筛选")
+            .many()
+            .choices(&["high", "medium", "low"]),
+        ArgSpec::option("state", "状态", "按发现状态筛选")
+            .many()
+            .choices(entity::type_choices(FindingState::ALL))
+            .choice_aliases(&[("false-positive", "false_positive")]),
+        ArgSpec::option("rule", "风险规则", "按规则标识筛选"),
+        ArgSpec::flag("model_only", "只列出仅有模型证据的发现"),
+    ]
+});
+static LIST: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
+    let mut args = FILTER.clone();
+    args.extend([
+        ArgSpec::option("sort", "排序", "选择严重度、评分或最近时间")
+            .choices(&["severity", "score", "recent"]),
+        entity::LIMIT,
+        entity::CURSOR,
+    ]);
+    args
+});
+static EXPORT: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
+    let mut args = FILTER.clone();
+    args.extend([
+        ArgSpec::option("out", "文件", "写入尚不存在的目标文件").required(),
+        ArgSpec::option("format", "格式", "输出 CSV 或 JSON").choices(&["csv", "json"]),
+        ArgSpec::option("rows", "行粒度", "每个发现或每处证据一行")
+            .choices(&["finding", "evidence"]),
+        ArgSpec::flag("without_values", "省略值字段"),
+    ]);
+    args
+});
+static DECIDE: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
+    vec![
+        PROJECT_ARG,
+        ID.many(),
+        ArgSpec::option("as", "处置", "设置或清除处置")
+            .required()
+            .choices(entity::type_choices(FindingDecisionAction::ALL))
+            .choice_aliases(&[("false-positive", "false_positive")]),
+        ArgSpec::option("reason", "原因", "使用与处置相配的原因")
+            .choices(entity::type_choices(DispositionReason::ALL)),
+        ArgSpec::option("note", "备注", "加密库中保存的备注，最多 1 KiB"),
+        ArgSpec::option("until", "日期", "接受风险到期日 YYYY-MM-DD"),
+    ]
+});
+
+pub(super) fn specs() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec::engine("finding.list", "列出风险发现及当前覆盖情况", list)
+            .needs_state().scope(Scope::Project).args(&LIST).mcp("get_findings").overview(10)
+            .examples(&[Example { note: "列出严重与高风险", command: "clairmap finding list --severity critical --severity high" }]),
+        CommandSpec::engine("finding.stats", "统计发现与排除原因", stats)
+            .needs_state().mcp_derived().scope(Scope::Project).args(&[PROJECT_ARG, DOC, ENTITY, GONE])
+            .examples(&[Example { note: "查看项目风险计数", command: "clairmap finding stats" }]),
+        CommandSpec::engine("finding.show", "查看证据、评分、影响范围和处置历史", show)
+            .needs_state().mcp_derived().scope(Scope::Project).args(&[PROJECT_ARG, ID, entity::LIMIT, entity::CURSOR]).overview(11)
+            .sample(|engine, _| serde_json::json!({"id": sample_finding(engine)}))
+            .examples(&[Example { note: "按完整 ID 查看风险发现", command: "clairmap finding show fnd_0123456789abcdef0123456789abcdef" }]),
+        CommandSpec::engine("finding.marks", "批量查询资料或实体的风险标识", marks)
+            .needs_state().mcp_derived().scope(Scope::Project).args(MARKS)
+            .sample(|_, _| serde_json::json!({"doc":["doc_0123456789abcdef0123456789abcdef"]}))
+            .examples(&[Example { note: "查询资料的最高严重度", command: "clairmap finding marks --doc doc_0123456789abcdef0123456789abcdef" }]),
+        CommandSpec::engine_checked("finding.decide", "记录风险处置决定", validate_decision, &[], decide)
+            .needs_state().scope(Scope::Project).effect(Effect::Write).local_only()
+            .args(&DECIDE).audit(&[AuditAction::FindingDecision])
+            .sample(|engine, _| serde_json::json!({"id":[sample_finding(engine)],"as":"confirmed"}))
+            .examples(&[Example { note: "记录已更换口令", command: "clairmap finding decide fnd_0123456789abcdef0123456789abcdef --as fixed --reason rotated" }]),
+        CommandSpec::engine_checked("finding.export", "将发现或证据导出到指定文件", validate_export, &[], export)
+            .needs_state().scope(Scope::Project).effect(Effect::Write).local_only()
+            .args(&EXPORT).audit(&[AuditAction::Export])
+            .sample(|_, scratch| serde_json::json!({"out":scratch.join("findings.csv"),"without_values":true}))
+            .examples(&[Example { note: "导出管理清单", command: "clairmap finding export --out findings.csv --without-values" }]),
+        CommandSpec::engine_checked("finding.run", "推进风险分析，可重算并续跑", validate_run, &[], run)
+            .needs_state().scope(Scope::Project).effect(Effect::Write).local_only().audit(&[AuditAction::RiskAnalyze])
+            .args(RUN)
+            .sample(|engine, _| { sample_finding(engine); serde_json::json!({"all":true}) })
+            .examples(&[Example { note: "首次分析全部资料", command: "clairmap finding run --all" }]),
+    ]
+}
+
+fn error(error: Error) -> CommandError {
+    let (code, message) = match error {
+        Error::Usage => (ErrorCode::Usage, "风险发现参数、日期或游标无效"),
+        Error::NotFound => (ErrorCode::NotFound, "找不到指定风险发现"),
+        Error::Integrity => (ErrorCode::Integrity, "风险证据或签名决定校验失败"),
+        Error::Busy => (ErrorCode::Conflict, "风险分析输入变化或项目库正忙"),
+        Error::Internal => (ErrorCode::Internal, "无法完成风险发现操作"),
+    };
+    CommandError::new(code, message)
+}
+
+fn validate_scope(doc: Option<&str>, entity: Option<&str>) -> Result<(), CommandError> {
+    if doc.is_some() && entity.is_some() {
+        return Err(CommandError::usage("--doc 与 --entity 只能给一种"));
+    }
+    Ok(())
+}
+
+fn validate_decision(params: &FindingDecideParams) -> Result<(), CommandError> {
+    rsk::validate_decision(params).map_err(error)?;
+    for id in &params.id {
+        check_id(id)?;
+    }
+    Ok(())
+}
+
+fn check_id(id: &str) -> Result<(), CommandError> {
+    entity::check_id(id, "fnd_").map_err(|_| CommandError::usage("请提供完整的发现 ID"))
+}
+
+fn validate_export(params: &FindingExportParams) -> Result<(), CommandError> {
+    validate_scope(params.doc.as_deref(), params.entity.as_deref())?;
+    if params.out.is_empty() {
+        return Err(CommandError::usage("请指定导出目标"));
+    }
+    Ok(())
+}
+
+fn validate_run(params: &FindingRunParams) -> Result<(), CommandError> {
+    if [params.all, params.stale, params.retry_failed]
+        .into_iter()
+        .filter(|flag| *flag)
+        .count()
+        > 1
+        || params.budget_secs == Some(0)
+    {
+        return Err(CommandError::usage("重算选项只能给一种，预算须为正整数"));
+    }
+    Ok(())
+}
+
+impl From<&FindingListParams> for Filter {
+    fn from(p: &FindingListParams) -> Self {
+        Self {
+            types: p.finding_type.clone(),
+            severity: p.severity.iter().map(|s| *s as i64).collect(),
+            band: p.band.clone(),
+            state: p.state.clone(),
+            doc: p.doc.clone(),
+            entity: p.entity.clone(),
+            rule: p.rule.clone(),
+            model_only: p.model_only,
+            include_gone: p.include_gone,
+        }
+    }
+}
+
+impl From<&FindingExportParams> for Filter {
+    fn from(p: &FindingExportParams) -> Self {
+        Self {
+            types: p.finding_type.clone(),
+            severity: p.severity.iter().map(|s| *s as i64).collect(),
+            band: p.band.clone(),
+            state: p.state.clone(),
+            doc: p.doc.clone(),
+            entity: p.entity.clone(),
+            rule: p.rule.clone(),
+            model_only: p.model_only,
+            include_gone: p.include_gone,
+        }
+    }
+}
+
+fn snapshot<T>(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    id: &str,
+    ids: &HmacIds,
+    signer: &crate::infra::crypto::keystore::ClientIdentity,
+    apply: impl FnOnce(&ReadContext<'_, '_, '_>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let rules = RiskRules::load(global, view)?;
+    graph::with_snapshot(view, global, |graph| {
+        Ok(apply(&ReadContext::new(
+            graph,
+            ids,
+            id,
+            &rules.fingerprint,
+            signer,
+        )))
+    })
+    .map_err(rsk::snapshot_error)?
+}
+
+fn read<T>(
+    engine: &Engine,
+    explicit: Option<&str>,
+    apply: impl FnOnce(&ReadContext<'_, '_, '_>) -> Result<T, Error>,
+) -> Result<Reply<T>, CommandError> {
+    if !super::human_entry(engine.via) && engine.mcp_access.is_none() {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "此入口未开放风险发现原值",
+        ));
+    }
+    let loc = engine.locations()?;
+    if !crate::runtime::data_present(&loc.data_dir.path) {
+        engine.runtime()?;
+    }
+    let (master, global) = crate::runtime::open_search_registry(&loc)?;
+    let project = project::search_current(&global, explicit)
+        .map_err(super::project::command_error)?
+        .id;
+    engine.check_mcp_project(explicit, &project)?;
+    let db = project::open_project_db_inspect(&master, &loc.data_dir.path, &project)
+        .map_err(super::project::command_error)?;
+    let modules = modules::project_db_modules(&DbKind::Project {
+        project_id: project.clone(),
+    });
+    let status = db.migration_status(&modules).map_err(|e| error(e.into()))?;
+    if !status.checksum_mismatch.is_empty() {
+        return Err(error(Error::Integrity));
+    }
+    if !status.is_clean() {
+        return Err(CommandError::new(
+            ErrorCode::Conflict,
+            "项目库版本不匹配，请先升级项目库",
+        ));
+    }
+    let dir = project::project_dir(&loc.data_dir.path, &project);
+    let keys = open_project_keys(&master, &dir, &project)
+        .map_err(|e| super::project::command_error(e.into()))?;
+    let signer = load_client(&loc.data_dir.path, &master)
+        .map_err(|e| super::project::command_error(e.into()))?;
+    let ids = HmacIds::new(keys.id_key());
+    let result = global
+        .read(|g| Ok(db.read(|v| Ok(snapshot(v, g, &project, &ids, &signer, apply)))))
+        .map_err(|e| error(e.into()))?
+        .map_err(|e| error(e.into()))?;
+    if !project::search_readable(&global, &project).map_err(super::project::command_error)? {
+        return Err(error(Error::Busy));
+    }
+    result.map(Reply::ok).map_err(error)
+}
+
+fn normalized(context: &ReadContext<'_, '_, '_>, mut filter: Filter) -> Result<Filter, Error> {
+    if let Some(id) = filter.doc.as_mut() {
+        *id = context.document_id(id)?;
+    }
+    if let Some(id) = filter.entity.as_mut() {
+        *id = context.canonical_entity(id)?;
+    }
+    filter.normalize();
+    Ok(filter)
+}
+
+fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, CommandError> {
+    validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
+    let limit = entity::page_limit(p.limit)?;
+    read(engine, p.project.as_deref(), |ctx| {
+        ctx.list(
+            &normalized(ctx, Filter::from(&p))?,
+            p.sort,
+            limit,
+            p.cursor.as_deref(),
+        )
+    })
+}
+
+fn stats(engine: &Engine, p: FindingStatsParams) -> Result<Reply<FindingStats>, CommandError> {
+    validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
+    read(engine, p.project.as_deref(), |ctx| {
+        ctx.stats(&normalized(
+            ctx,
+            Filter {
+                doc: p.doc.clone(),
+                entity: p.entity.clone(),
+                include_gone: p.include_gone,
+                ..Filter::default()
+            },
+        )?)
+    })
+}
+
+fn show(engine: &Engine, p: FindingShowParams) -> Result<Reply<FindingShow>, CommandError> {
+    check_id(&p.id)?;
+    let limit = entity::page_limit(p.limit)?;
+    read(engine, p.project.as_deref(), |ctx| {
+        ctx.show(&p.id, limit, p.cursor.as_deref())
+    })
+}
+
+fn marks(engine: &Engine, p: FindingMarksParams) -> Result<Reply<FindingMarks>, CommandError> {
+    let document = !p.doc.is_empty();
+    if document == !p.entity.is_empty() || p.doc.len().max(p.entity.len()) > 500 {
+        return Err(CommandError::usage("请给一至 500 个资料 ID 或实体 ID"));
+    }
+    let ids = if document { &p.doc } else { &p.entity };
+    read(engine, p.project.as_deref(), |ctx| {
+        if document {
+            return ctx.marks(ids, true);
+        }
+        let canonical = ids
+            .iter()
+            .map(|id| ctx.canonical_entity(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut marks = ctx.marks(&canonical, false)?;
+        for (mark, requested) in marks.items.iter_mut().zip(ids) {
+            mark.id.clone_from(requested);
+        }
+        Ok(marks)
+    })
+}
+
+fn decide(
+    engine: &Engine,
+    p: FindingDecideParams,
+) -> Result<Reply<FindingDecideResult>, CommandError> {
+    let runtime = engine.runtime()?;
+    let env = runtime.project_env();
+    let _lock = project::LifecycleLock::acquire(env.data_dir, Duration::from_secs(30))
+        .map_err(super::project::command_error)?;
+    let project = project::current(&runtime.global, p.project.as_deref())
+        .map_err(super::project::command_error)?;
+    let session =
+        project::open_session_for_write_as(&env, &project.record.id, AuditAction::FindingDecision)
+            .map_err(super::project::command_error)?;
+    rsk::decide(&session, &runtime.client, p)
+        .map(Reply::ok)
+        .map_err(error)
+}
+
+fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, CommandError> {
+    let runtime = engine.runtime()?;
+    let env = runtime.project_env();
+    let lock = project::LifecycleLock::acquire(env.data_dir, Duration::from_secs(30))
+        .map_err(super::project::command_error)?;
+    let project = project::current(&runtime.global, p.project.as_deref())
+        .map_err(super::project::command_error)?;
+    let session =
+        project::open_session_for_write_as(&env, &project.record.id, AuditAction::RiskAnalyze)
+            .map_err(super::project::command_error)?;
+    let mode = if p.all {
+        RiskRunMode::All
+    } else if p.stale {
+        RiskRunMode::Stale
+    } else if p.retry_failed {
+        RiskRunMode::RetryFailed
+    } else {
+        RiskRunMode::Incremental
+    };
+    let interrupt = engine.interrupt();
+    rsk::run(
+        &session,
+        &runtime.global,
+        &runtime.client,
+        RunOptions {
+            mode,
+            budget: p.budget_secs.map(Duration::from_secs),
+            interrupt: interrupt.as_deref(),
+        },
+        lock,
+    )
+    .map(Reply::ok)
+    .map_err(error)
+}
+
+fn export(
+    engine: &Engine,
+    p: FindingExportParams,
+) -> Result<Reply<FindingExportResult>, CommandError> {
+    let runtime = engine.runtime()?;
+    let env = runtime.project_env();
+    let _lock = project::LifecycleLock::acquire(env.data_dir, Duration::from_secs(30))
+        .map_err(super::project::command_error)?;
+    let selected = project::current(&runtime.global, p.project.as_deref())
+        .map_err(super::project::command_error)?;
+    let session = project::open_session_for_read(&env, &selected.record.id)
+        .map_err(super::project::command_error)?;
+    let path = Path::new(&p.out);
+    let ids = HmacIds::new(session.keys.id_key());
+    let mut created = false;
+    let rows = runtime
+        .global
+        .read(|g| {
+            Ok(session.db.read(|v| {
+                Ok(snapshot(v, g, &session.id, &ids, &runtime.client, |ctx| {
+                    let filter = normalized(ctx, Filter::from(&p))?;
+                    let file =
+                        clairmap_platform::create_private_file_best_effort(path).map_err(|e| {
+                            if e.is_already_exists() {
+                                Error::Busy
+                            } else {
+                                Error::Usage
+                            }
+                        })?;
+                    created = true;
+                    let mut writer = BufWriter::new(file);
+                    let count = rsk::write_export(ctx, &filter, &p, &mut writer)?;
+                    writer
+                        .flush()
+                        .and_then(|()| writer.get_ref().sync_all())
+                        .map_err(|_| Error::Internal)?;
+                    Ok(count)
+                }))
+            }))
+        })
+        .map_err(Error::from)
+        .and_then(|r| r.map_err(Error::from))
+        .and_then(|r| r);
+    let mut detail = AuditDetail::new()
+        .label("scope", "findings")
+        .label(
+            "format",
+            if p.format == FindingExportFormat::Csv {
+                "csv"
+            } else {
+                "json"
+            },
+        )
+        .label(
+            "rows",
+            if p.rows == FindingExportRows::Finding {
+                "finding"
+            } else {
+                "evidence"
+            },
+        )
+        .flag("with_values", !p.without_values)
+        .counts(
+            "filters",
+            &[
+                ("type", p.finding_type.len()),
+                ("severity", p.severity.len()),
+                ("band", p.band.len()),
+                ("state", p.state.len()),
+                ("doc", usize::from(p.doc.is_some())),
+                ("entity", usize::from(p.entity.is_some())),
+                ("rule", usize::from(p.rule.is_some())),
+                ("model_only", usize::from(p.model_only)),
+                ("include_gone", usize::from(p.include_gone)),
+            ],
+        );
+    let outcome = match &rows {
+        Ok(count) => {
+            detail = detail.count("items", *count);
+            Outcome::Success
+        }
+        Err(e) => {
+            detail = detail.label("error_class", crate::infra::db::OpError::error_class(e));
+            Outcome::Failure
+        }
+    };
+    let audit = session.db.record_event(
+        OpSpec::new(AuditAction::Export, engine.via)
+            .target(&session.id)
+            .detail(detail),
+        outcome,
+    );
+    let result = audit.map_err(Error::from).and(rows);
+    if result.is_err() && created {
+        std::fs::remove_file(path).map_err(|_| error(Error::Internal))?;
+    }
+    let items = result.map_err(|err| {
+        if matches!(err, Error::Busy) && !created {
+            CommandError::new(ErrorCode::Conflict, "导出目标已存在或库正忙")
+        } else {
+            error(err)
+        }
+    })?;
+    Ok(Reply::ok(FindingExportResult {
+        items,
+        format: p.format,
+        rows: p.rows,
+        with_values: !p.without_values,
+    }))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn sample_finding(engine: &Engine) -> String {
+    let runtime = engine.runtime().expect("初始化示例项目");
+    let env = runtime.project_env();
+    let project = project::current(&runtime.global, None).expect("示例项目");
+    let session = project::open_session_for_read(&env, &project.record.id).expect("示例项目库");
+    rsk::seed_sample(&session).expect("写入示例发现")
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn sample_finding(_engine: &Engine) -> String {
+    String::new()
+}

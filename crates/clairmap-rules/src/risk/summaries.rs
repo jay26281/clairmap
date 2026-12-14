@@ -231,7 +231,7 @@ pub(super) fn bulk_pii<Error>(context: &mut RuleContext<'_, '_, Error>) -> Resul
             counts.evidence(doc, &mut candidate);
             context.emit(Key::Document(doc), candidate)?;
         } else if !counts.present.is_empty() || !counts.low.is_empty() {
-            context.exclude(X::BelowThreshold);
+            context.exclude_at(X::BelowThreshold, doc, None);
         } else if !candidates.is_empty() {
             context.eligible(&candidates.iter().map(|(m, _)| *m).collect::<Vec<_>>());
         }
@@ -352,7 +352,7 @@ pub(super) fn bulk_credential<Error>(
             counts.evidence(doc, &mut candidate);
             context.emit(Key::Document(doc), candidate)?;
         } else if !counts.present.is_empty() || !counts.low.is_empty() {
-            context.exclude(X::BelowThreshold);
+            context.exclude_at(X::BelowThreshold, doc, None);
         } else if !candidates.is_empty() {
             context.eligible(&candidates.iter().map(|(m, _)| *m).collect::<Vec<_>>());
         }

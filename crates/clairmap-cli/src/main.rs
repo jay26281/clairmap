@@ -284,6 +284,7 @@ const INTERRUPTIBLE: &[&str] = &[
     "llm.test",
     "qa.ask",
     "pipeline.run",
+    "finding.run",
 ];
 
 /// 第一次 Ctrl-C 之后在 stderr 提示一次（信号处理函数里不能打印，由 [`watch_interrupt`] 的轮询线程打印）。
@@ -300,7 +301,7 @@ fn watch_interrupt<T>(context: &Context<'_>, command: &str, run: impl FnOnce() -
     };
     let notice = match command {
         "llm.test" => LLM_TEST_INTERRUPT_NOTICE,
-        "pipeline.run" => "收到中断：当前批结束后停止；再按一次 Ctrl-C 立即退出。",
+        "pipeline.run" | "finding.run" => "收到中断：当前批结束后停止；再按一次 Ctrl-C 立即退出。",
         "qa.ask" => "收到中断：正在结束本轮问答；再按一次 Ctrl-C 立即退出。",
         _ => INTERRUPT_NOTICE,
     };
@@ -4250,6 +4251,8 @@ mod tests {
             "  help",
             "  pipeline status",
             "  pipeline run",
+            "  finding list",
+            "  finding show",
         ] {
             assert!(
                 overview.contains(expected),
@@ -4262,7 +4265,7 @@ mod tests {
             .skip(1)
             .take_while(|line| line.starts_with("  "))
             .collect();
-        assert_eq!(common.len(), 9, "{common:?}");
+        assert_eq!(common.len(), 11, "{common:?}");
         assert!(
             !common
                 .iter()
@@ -5244,7 +5247,8 @@ mod tests {
                 "search.index-run",
                 "llm.test",
                 "qa.ask",
-                "pipeline.run"
+                "pipeline.run",
+                "finding.run"
             ]
         );
     }
@@ -5254,6 +5258,7 @@ mod tests {
     // 一行一个文件，按字母顺序。
     mod doc_locate;
     mod entity;
+    mod finding;
     mod graph;
     mod llm;
     mod note_versions;

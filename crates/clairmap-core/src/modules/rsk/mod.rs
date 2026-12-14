@@ -1,0 +1,180 @@
+//! 风险发现、局部重算和签名处置（ADR-0053）。
+
+mod decision;
+mod export;
+mod read;
+mod run;
+mod store;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) use decision::{decide, validate as validate_decision};
+pub(crate) use export::write as write_export;
+pub(crate) use read::{Filter, ReadContext};
+pub(crate) use run::{RunOptions, run, snapshot_error};
+
+use crate::infra::db::{
+    DbError, Migration, ModuleMigrations, OpError, SqlError, SqlErrorKind, TableClass, TableSpec,
+    WriteError,
+};
+
+pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
+    module: "rsk",
+    tables: &[
+        TableSpec::table("rsk_finding", TableClass::D),
+        TableSpec::table("rsk_finding_evidence", TableClass::D),
+        TableSpec::table("rsk_finding_subject", TableClass::D),
+        TableSpec::table("rsk_doc_profile", TableClass::X),
+        TableSpec::table("rsk_value_ref", TableClass::X),
+        TableSpec::table("rsk_decision", TableClass::O),
+        TableSpec::table("rsk_pending", TableClass::L),
+        TableSpec::table("rsk_state", TableClass::L),
+    ],
+    steps: &[Migration {
+        version: 1,
+        name: "findings",
+        sql: include_str!("migrations/0001_rsk.sql"),
+    }],
+};
+
+#[derive(Debug)]
+pub(crate) enum Error {
+    Usage,
+    NotFound,
+    Integrity,
+    Busy,
+    Internal,
+}
+
+impl OpError for Error {
+    fn error_class(&self) -> &'static str {
+        match self {
+            Self::Usage => "usage",
+            Self::NotFound => "not_found",
+            Self::Integrity => "integrity",
+            Self::Busy => "busy",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+impl From<SqlError> for Error {
+    fn from(error: SqlError) -> Self {
+        match error.kind() {
+            SqlErrorKind::Busy => Self::Busy,
+            _ => Self::Internal,
+        }
+    }
+}
+
+impl From<DbError> for Error {
+    fn from(error: DbError) -> Self {
+        match error {
+            DbError::Busy { .. } | DbError::OpConflict => Self::Busy,
+            DbError::Sql(error) => error.into(),
+            _ => Self::Internal,
+        }
+    }
+}
+
+impl From<WriteError<Self>> for Error {
+    fn from(error: WriteError<Self>) -> Self {
+        match error {
+            WriteError::Op(error) => error,
+            WriteError::Db(error) => error.into(),
+            _ => Self::Internal,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn seed_sample(
+    session: &crate::modules::project::ProjectSession,
+) -> Result<String, Error> {
+    use crate::infra::{db::OpSpec, ids::HmacIds};
+    use clairmap_contracts::{
+        audit::AuditAction, common::Severity, extract_cmd::ConfidenceBand, finding::*,
+    };
+    use clairmap_rules::risk::{FindingDraft, stable_finding_id};
+
+    let ids = HmacIds::new(session.keys.id_key());
+    let doc = "doc_0123456789abcdef0123456789abcdef".to_owned();
+    let kind = FindingType::BulkCredentialExposure;
+    let id = stable_finding_id(
+        &|label, parts| ids.labelled(label, parts),
+        kind,
+        AnchorKind::Document,
+        &doc,
+    )
+    .map_err(|_| Error::Internal)?;
+    let draft = FindingDraft {
+        id: id.clone(),
+        aliases: Vec::new(),
+        alias_anchors: Default::default(),
+        canonical_entity: None,
+        anchor: FindingAnchor {
+            kind: AnchorKind::Document,
+            key: doc.clone(),
+        },
+        finding_type: kind,
+        subkind: "credential_inventory".into(),
+        rule: "clairmap.risk/bulk-credential-exposure".into(),
+        severity: SeverityDetails {
+            base: Severity::Medium,
+            level: Severity::Medium,
+            factors: Vec::new(),
+        },
+        confidence: FindingConfidence {
+            version: "finding-confidence-v1".into(),
+            prior: 0.9,
+            score: 0.9,
+            band: ConfidenceBand::High,
+            signals: Vec::new(),
+        },
+        score: RiskScore {
+            version: "risk-score-v1".into(),
+            score: 4.5,
+            severity_weight: 5.0,
+            confidence: 0.9,
+            importance: 3,
+            importance_factor: 1.0,
+            importance_source: ImportanceSource::Default,
+        },
+        title: "凭据集中存放".into(),
+        remediation: "移至口令库".into(),
+        impact: Vec::new(),
+        evidence: Vec::new(),
+        evidence_counts: Vec::new(),
+        evidence_count: 0,
+        document_count: 1,
+        impact_count: 0,
+        truncated: false,
+        model_only: false,
+    };
+    session.db.write(
+        OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+        |tx| {
+            store::persist(tx, &draft, "sample")?;
+            store::enqueue(tx, "document", &doc, "sample")?;
+            Ok::<_, Error>(())
+        },
+    )?;
+    Ok(id)
+}
+
+/// 上游发布、失效或实体决定在自己的事务内登记受影响范围。
+pub(crate) fn enqueue(
+    tx: &mut crate::infra::db::Tx<'_>,
+    documents: &[String],
+    entities: &[String],
+    reason: &'static str,
+) -> Result<(), SqlError> {
+    for id in documents {
+        store::enqueue(tx, "document", id, reason)?;
+    }
+    for id in entities {
+        store::enqueue(tx, "entity", id, reason)?;
+    }
+    Ok(())
+}

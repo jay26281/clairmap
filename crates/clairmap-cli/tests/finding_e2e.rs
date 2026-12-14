@@ -1,0 +1,261 @@
+//! GRF-002：真实 worker 导入九类虚构样本，风险证据可经 CLI 定位。
+
+mod common;
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
+use common::{Sandbox, path_arg};
+use serde_json::Value;
+
+fn production(tag: &str) -> Option<Sandbox> {
+    let Some(worker) = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+    else {
+        eprintln!("跳过：没有设置 CLAIRMAP_TEST_PROD_WORKER_EXE");
+        return None;
+    };
+    let sandbox = Sandbox::with_worker(tag, &worker);
+    sandbox.init();
+    Some(sandbox)
+}
+
+#[test]
+fn grf_002_all_nine_types_have_locatable_evidence_from_real_worker() {
+    let Some(sandbox) = production("findings-nine") else {
+        return;
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/risk-samples");
+    let fixture = [
+        ("plaintext_credential", "positive-0.json"),
+        ("password_reuse", "positive-0-a.json"),
+        ("password_reuse", "positive-0-b.json"),
+        ("privileged_account_exposure", "positive-0.json"),
+        ("default_or_weak_password", "positive-0.json"),
+        ("bulk_pii_exposure", "positive-0.txt"),
+        ("sensitive_hidden_content", "positive-0.xlsx"),
+        ("external_reference_honeytoken", "positive-0.docx"),
+        ("password_hash_exposure", "positive-0.txt"),
+        ("bulk_credential_exposure", "positive-0.json"),
+    ];
+    let copies: Vec<_> = fixture
+        .iter()
+        .enumerate()
+        .map(|(index, (kind, source))| {
+            let output = sandbox.src().join(format!("{index}-{source}"));
+            std::fs::copy(root.join(kind).join(source), &output).expect("复制虚构风险样本");
+            output
+        })
+        .collect();
+    let paths: Vec<_> = copies.iter().map(|path| path_arg(path)).collect();
+    let mut args = vec!["import", "--no-ocr", "--until", "graph"];
+    args.extend(paths.iter().map(String::as_str));
+    let imported = sandbox.json_data(&args);
+    assert_eq!(
+        imported["parse"]["done"],
+        fixture.len(),
+        "生产 worker 必须解析全部所选样本"
+    );
+    let run = sandbox.json_data(&["finding", "run", "--all"]);
+    assert_eq!(run["caught_up"], true);
+    let list = sandbox.json_data(&["finding", "list", "--limit", "1000"]);
+    let items = list["items"].as_array().expect("发现列表");
+    for kind in fixture
+        .iter()
+        .map(|(kind, _)| *kind)
+        .collect::<BTreeSet<_>>()
+    {
+        let mut located = false;
+        for entry in items.iter().filter(|entry| entry["type"] == kind) {
+            let id = entry["id"].as_str().expect("风险发现 ID");
+            let details = sandbox.json_data(&["finding", "show", id]);
+            for evidence in details["evidence"].as_array().expect("发现证据") {
+                if evidence["unavailable"] != false || evidence["retired"] != false {
+                    continue;
+                }
+                let reference = &evidence["reference"];
+                if reference["kind"] == "external_reference"
+                    && kind == "external_reference_honeytoken"
+                {
+                    located = reference["target_key"].as_str().is_some();
+                    break;
+                }
+                if reference["kind"] != "mention" {
+                    continue;
+                }
+                let revision = &reference["revision"];
+                let stamp = format!(
+                    "{}:{}",
+                    revision["hlc"]["wall_ms"], revision["hlc"]["counter"]
+                );
+                let result = sandbox.json_data(&[
+                    "doc",
+                    "locate",
+                    reference["document_id"].as_str().unwrap(),
+                    "--mention",
+                    reference["mention_id"].as_str().unwrap(),
+                    "--expect-mention-hlc",
+                    &stamp,
+                    "--expect-mention-by",
+                    revision["client_id"].as_str().unwrap(),
+                ]);
+                if result["state"] == "exact" {
+                    located = true;
+                    break;
+                }
+            }
+            if located {
+                break;
+            }
+        }
+        assert!(located, "{kind} 必须给出可复核的证据");
+    }
+}
+
+fn import_note(sandbox: &Sandbox, name: &str, secret: &str) -> String {
+    let path = sandbox.src().join(name);
+    std::fs::write(
+        &path,
+        format!("{{\"note\":\"测试样本·虚拟数据 {name}\",\"password\":\"{secret}\"}}"),
+    )
+    .expect("写虚构测试资料");
+    let imported = sandbox.json_data(&["import", "--no-ocr", "--until", "graph", &path_arg(&path)]);
+    imported["items"][0]["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+// REQ: RPT-002
+#[test]
+fn grf_007_grf_008_decision_recurrence_incremental_and_atomic_export() {
+    let Some(sandbox) = production("findings-lifecycle") else {
+        return;
+    };
+    let value = "Fict!9v4p2-kNgt8";
+    let first = import_note(&sandbox, "first.json", value);
+    sandbox.json_data(&["finding", "run", "--all"]);
+    let list = sandbox.json_data(&["finding", "list", "--type", "plaintext_credential"]);
+    let id = list["items"][0]["id"].as_str().expect("明文凭据发现");
+    let absent = "fnd_0123456789abcdef0123456789abcdef";
+    let rejected = sandbox.run(&[
+        "finding", "decide", id, absent, "--as", "fixed", "--reason", "rotated", "--json",
+    ]);
+    assert_eq!(rejected.error_code(), "NOT_FOUND");
+    let show = sandbox.json_data(&["finding", "show", id]);
+    assert_eq!(show["decisions"].as_array().map(Vec::len), Some(0));
+
+    let fixed = sandbox.json_data(&[
+        "finding",
+        "decide",
+        id,
+        "--as",
+        "fixed",
+        "--reason",
+        "rotated",
+        "--note",
+        "虚构备注",
+    ]);
+    assert_eq!(fixed["items"][0]["state"], "fixed");
+    assert!(!fixed.to_string().contains("虚构备注"));
+    assert_eq!(
+        sandbox.json_data(&["finding", "run", "--all"])["findings_changed"],
+        0
+    );
+    assert_eq!(
+        sandbox.json_data(&["finding", "show", id])["finding"]["state"],
+        "fixed"
+    );
+
+    // 中断后上游又发布一份资料，续跑要重新核对计划的图谱代次。
+    let interrupted = sandbox
+        .engine()
+        .with_interrupt(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            true,
+        )))
+        .run_command("finding.run", serde_json::json!({"all":true}))
+        .unwrap();
+    assert_eq!(interrupted.data["interrupted"], true);
+    assert_eq!(interrupted.data["pending"], 1);
+    let second = import_note(&sandbox, "second.json", value);
+    assert_ne!(first, second);
+    let resumed = sandbox.json_data(&["finding", "run"]);
+    assert_eq!(resumed["caught_up"], true);
+    assert_eq!(resumed["documents"], 2);
+    let recurred = sandbox.json_data(&["finding", "show", id, "--limit", "1"]);
+    assert_eq!(recurred["finding"]["state"], "recurred");
+    assert_eq!(recurred["finding"]["new_evidence_since_decision"], 1);
+    assert_eq!(recurred["decisions"].as_array().map(Vec::len), Some(1));
+    let cursor = recurred["next_cursor"].as_str().expect("证据次页游标");
+    let other = sandbox.json_data(&["finding", "show", id, "--cursor", cursor, "--limit", "1"]);
+    assert_ne!(
+        recurred["evidence"][0]["reference"]["document_id"],
+        other["evidence"][0]["reference"]["document_id"]
+    );
+    assert_eq!(
+        sandbox.json_data(&["finding", "marks", "--doc", &second])["items"][0]["highest"],
+        "high"
+    );
+    let stats = sandbox.json_data(&["finding", "stats", "--doc", &second]);
+    assert!(!stats["by_type"].as_array().unwrap().is_empty());
+
+    let out = path_arg(&sandbox.root().join("findings.json"));
+    let args = [
+        "finding",
+        "export",
+        "--type",
+        "plaintext_credential",
+        "--format",
+        "json",
+        "--rows",
+        "evidence",
+        "--without-values",
+        "--out",
+        &out,
+    ];
+    let exported = sandbox.json_data(&args);
+    assert_eq!(exported["items"], 2);
+    let bytes = std::fs::read(&out).expect("导出文件");
+    let rows: Value = serde_json::from_slice(&bytes).expect("证据行");
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("value").is_none())
+    );
+    let repeated = sandbox.run(&[&args[..], &["--json"]].concat());
+    assert_eq!(repeated.error_code(), "CONFLICT");
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+
+    for name in ["fourth.json", "third.json"] {
+        import_note(&sandbox, name, value);
+        assert_eq!(sandbox.json_data(&["finding", "run"])["caught_up"], true);
+    }
+    let export_all = |name| {
+        let path = path_arg(&sandbox.root().join(name));
+        sandbox.json_data(&[
+            "finding",
+            "export",
+            "--format",
+            "json",
+            "--rows",
+            "evidence",
+            "--without-values",
+            "--out",
+            &path,
+        ]);
+        std::fs::read(path).unwrap()
+    };
+    let incremental = export_all("incremental.json");
+    let full = sandbox.json_data(&["finding", "run", "--all"]);
+    assert_eq!(full["findings_new"], 0);
+    assert_eq!(full["findings_changed"], 0);
+    assert_eq!(full["findings_gone"], 0);
+    assert_eq!(incremental, export_all("full.json"));
+
+    let log = sandbox.json_data(&["log", "query", "--action", "finding_decision"]);
+    assert!(!log.to_string().contains("虚构备注"));
+}

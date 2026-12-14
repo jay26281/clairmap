@@ -30,14 +30,13 @@ const MAX_UPLOAD: usize = 1024 * 1024;
 const MAX_REPORT_ITEMS: u32 = 100;
 const KEEP_JOBS: usize = 16;
 
-fn specs() -> impl Iterator<Item = (&'static str, &'static CommandSpec)> {
-    commands::registry().iter().filter_map(|spec| {
-        let name = spec.mcp_name?;
-        spec.mcp_tool().map(|_| (name, spec))
-    })
+fn specs() -> impl Iterator<Item = (String, &'static CommandSpec)> {
+    commands::registry()
+        .iter()
+        .filter_map(|spec| spec.published_mcp_tool().map(|name| (name, spec)))
 }
 
-fn registered(name: &str) -> Option<(&'static str, &'static CommandSpec)> {
+fn registered(name: &str) -> Option<(String, &'static CommandSpec)> {
     specs().find(|(registered, _)| *registered == name)
 }
 
@@ -94,7 +93,7 @@ pub(super) fn list() -> Value {
         if spec.scope == Scope::Project {
             require_project(&mut input);
         }
-        let (output, description) = match name {
+        let (output, description) = match name.as_str() {
             IMPORT => {
                 let mut upload = schema("mcp.upload");
                 require_project(&mut upload);
@@ -294,7 +293,11 @@ impl<'a> Service<'a> {
                     .filter(|name| super::profile_name(name))
                     .unwrap_or("unconfigured"),
             )
-            .id("tool", spec.map_or("unregistered", |(name, _)| name))
+            .id(
+                "tool",
+                spec.as_ref()
+                    .map_or("unregistered", |(name, _)| name.as_str()),
+            )
             .count(
                 "argument_fields",
                 arguments
@@ -360,7 +363,7 @@ impl<'a> Service<'a> {
 
     fn execute(
         &self,
-        spec: Option<(&'static str, &'static CommandSpec)>,
+        spec: Option<(String, &'static CommandSpec)>,
         arguments: Option<Value>,
         summary: &AuditDetail,
         cancelled: &AtomicBool,

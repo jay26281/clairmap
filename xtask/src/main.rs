@@ -5,6 +5,7 @@ mod bench;
 mod bench_extract;
 mod crt_static;
 mod eval_extract;
+mod eval_findings;
 mod eval_llm;
 mod eval_parse;
 mod gui_ui;
@@ -72,6 +73,9 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         解析评测（ADR-0035 D58；PRS-003、PRS-012）：用构建好的 clairmap-worker 逐个解析 testdata/corpus
                         里的文件，按 manifest.json 的标注核对编码与扩展名不符，按格式报成功 / partial / failed /
                         unsupported、块数与编码符合情况
+  eval-findings --cli <路径> --worker <路径> [--set samples|corpus|noise|all] [--industry <名>]
+                        [--no-ocr] [--check | --write-baseline] [--out <文件>]
+                        风险样本、行业语料与噪声评测（ADR-0053 D187，GRF-002）
   eval-extract --worker <路径> [--corpus <目录>] [--industry <名>] [--no-ocr | --ocr-models <目录>] [--types] [--out <文件>]
                         [--check] [--baseline <文件>] [--write-baseline]
                         抽取评测与 CI 回归（ADR-0039 D100；ARC-012、EXT-006、EXT-008）：复用 eval-parse 的语料遍历与
@@ -135,6 +139,7 @@ fn run() -> Result<()> {
         "gui-ui" => gui_ui::run(&root),
         "eval-parse" => eval_parse::run_command(&root, rest),
         "eval-extract" => eval_extract::run_command(&root, rest),
+        "eval-findings" => eval_findings::run_command(&root, rest),
         "eval-llm" => eval_llm::run_command(&root, rest),
         "sandbox-matrix" => sandbox_matrix::run(&root, rest),
         "checks" => quick_checks(&root),

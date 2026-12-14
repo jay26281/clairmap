@@ -1186,6 +1186,13 @@
               "const": "mention",
               "type": "string"
             },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-untrusted": true
+            },
             "mention_id": {
               "type": "string"
             }

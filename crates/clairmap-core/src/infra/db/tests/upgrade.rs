@@ -425,6 +425,28 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PIPELINE_FAILURE_SEED,
         check: check_pipeline_failure,
     },
+    FreezePoint {
+        name: "risk_1",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 2),
+            ("qa", 1),
+            ("rsk", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_risk_1,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -717,6 +739,26 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("ers", 1),
             ("grf", 2),
             ("qa", 1),
+        ],
+        0xd423_eb4f_d828_3f80,
+    ),
+    (
+        "risk_1",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 2),
+            ("qa", 1),
+            ("rsk", 1),
         ],
         0xd423_eb4f_d828_3f80,
     ),
@@ -2614,6 +2656,25 @@ fn nfr_006_upgrade_from_pipeline_failure_preserves_old_targets() {
 #[test]
 fn nfr_006_upgrade_from_pipeline_current_keeps_project_data() {
     run_point("pipeline_current");
+}
+
+#[test]
+fn nfr_006_upgrade_from_risk_1_keeps_project_data() {
+    run_point("risk_1");
+}
+
+fn check_risk_1(upgraded: &Upgraded) {
+    check_pipeline_failure(upgraded);
+    upgraded
+        .session
+        .db
+        .read(|view| {
+            assert_eq!(view.query_i64("SELECT count(*) FROM rsk_finding", &[])?, 0);
+            assert_eq!(view.query_i64("SELECT count(*) FROM rsk_decision", &[])?, 0);
+            assert_eq!(view.query_i64("SELECT count(*) FROM rsk_pending", &[])?, 0);
+            Ok(())
+        })
+        .expect("迁移不计算风险");
 }
 
 fn check_job_queue(upgraded: &Upgraded) {

@@ -1,0 +1,80 @@
+{
+  "sets": {
+    "samples": {
+      "no_ocr": true,
+      "total": {
+        "expected": 68,
+        "matched": 68,
+        "precision": 1.0,
+        "predicted": 68,
+        "recall": 1.0
+      },
+      "types": {
+        "bulk_credential_exposure": {
+          "expected": 6,
+          "matched": 6,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0
+        },
+        "bulk_pii_exposure": {
+          "expected": 8,
+          "matched": 8,
+          "precision": 1.0,
+          "predicted": 8,
+          "recall": 1.0
+        },
+        "default_or_weak_password": {
+          "expected": 6,
+          "matched": 6,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0
+        },
+        "external_reference_honeytoken": {
+          "expected": 6,
+          "matched": 6,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0
+        },
+        "password_hash_exposure": {
+          "expected": 12,
+          "matched": 12,
+          "precision": 1.0,
+          "predicted": 12,
+          "recall": 1.0
+        },
+        "password_reuse": {
+          "expected": 12,
+          "matched": 12,
+          "precision": 1.0,
+          "predicted": 12,
+          "recall": 1.0
+        },
+        "plaintext_credential": {
+          "expected": 6,
+          "matched": 6,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0
+        },
+        "privileged_account_exposure": {
+          "expected": 6,
+          "matched": 6,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0
+        },
+        "sensitive_hidden_content": {
+          "expected": 6,
+          "matched": 6,
+          "precision": 1.0,
+          "predicted": 6,
+          "recall": 1.0
+        }
+      }
+    }
+  },
+  "version": 1
+}

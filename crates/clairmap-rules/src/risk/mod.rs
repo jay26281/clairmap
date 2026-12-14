@@ -7,6 +7,7 @@ mod pack;
 mod secrets;
 mod summaries;
 
+pub use external::external_reference_key;
 pub use facts::*;
 pub use pack::*;
 
@@ -50,6 +51,8 @@ pub fn stable_finding_id<Error>(
 pub struct FindingDraft {
     pub id: String,
     pub aliases: Vec<String>,
+    pub alias_anchors: BTreeMap<String, String>,
+    pub canonical_entity: Option<String>,
     pub anchor: FindingAnchor,
     pub finding_type: FindingType,
     pub subkind: String,
@@ -73,8 +76,12 @@ pub struct FindingDraft {
 pub struct Detection {
     pub findings: Vec<FindingDraft>,
     /// 同一检测器每个被排除的候选锚点计一次。外链在归并前按结构引用计数。
-    pub exclusions: BTreeMap<ExclusionReason, u64>,
+    pub exclusions: ExclusionCounts,
+    pub document_exclusions: BTreeMap<String, ExclusionCounts>,
+    pub entity_exclusions: BTreeMap<String, ExclusionCounts>,
 }
+
+pub type ExclusionCounts = BTreeMap<ExclusionReason, u64>;
 
 #[derive(Default)]
 struct Candidate<'a> {
@@ -121,6 +128,54 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
         *self.output.exclusions.entry(reason).or_default() += 1;
     }
 
+    fn exclude_at(&mut self, reason: ExclusionReason, document: &str, entity: Option<&str>) {
+        self.exclude(reason);
+        *self
+            .output
+            .document_exclusions
+            .entry(document.into())
+            .or_default()
+            .entry(reason)
+            .or_default() += 1;
+        if let Some(id) = entity {
+            *self
+                .output
+                .entity_exclusions
+                .entry(id.into())
+                .or_default()
+                .entry(reason)
+                .or_default() += 1;
+        }
+    }
+
+    fn exclude_mentions(&mut self, reason: ExclusionReason, mentions: &[Mention<'a>]) {
+        self.exclude(reason);
+        let docs: BTreeSet<_> = mentions.iter().map(|m| m.document).collect();
+        let entities: BTreeSet<_> = mentions
+            .iter()
+            .filter_map(|m| m.basis_entity)
+            .map(|id| self.index.canonical(id))
+            .collect();
+        for doc in docs {
+            *self
+                .output
+                .document_exclusions
+                .entry(doc.into())
+                .or_default()
+                .entry(reason)
+                .or_default() += 1;
+        }
+        for entity in entities {
+            *self
+                .output
+                .entity_exclusions
+                .entry(entity.into())
+                .or_default()
+                .entry(reason)
+                .or_default() += 1;
+        }
+    }
+
     fn eligible(&mut self, mentions: &[Mention<'a>]) -> Vec<Mention<'a>> {
         let eligible: Vec<_> = mentions
             .iter()
@@ -133,9 +188,9 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
                 .filter(|m| self.index.state_allows(m))
                 .collect();
             if !active.is_empty() && active.iter().all(|m| m.example()) {
-                self.exclude(ExclusionReason::ExampleOnly);
+                self.exclude_mentions(ExclusionReason::ExampleOnly, mentions);
             } else if active.is_empty() {
-                self.exclude(ExclusionReason::Rejected);
+                self.exclude_mentions(ExclusionReason::Rejected, mentions);
             }
         }
         eligible
@@ -172,7 +227,15 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
         let Some((id, key)) = ids.next() else {
             return Ok(());
         };
-        let aliases = ids.map(|(id, _)| id).collect();
+        let alias_anchors: BTreeMap<_, _> = ids.collect();
+        let aliases = alias_anchors.keys().cloned().collect();
+        let canonical_entity = (anchor_kind == AnchorKind::Entity)
+            .then(|| {
+                self.index
+                    .entity(&key)
+                    .map(|entity| entity.canonical_id.to_owned())
+            })
+            .flatten();
         let anchor = FindingAnchor {
             kind: anchor_kind,
             key,
@@ -244,6 +307,8 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
         self.output.findings.push(FindingDraft {
             id,
             aliases,
+            alias_anchors,
+            canonical_entity,
             anchor,
             finding_type: kind,
             subkind: subkind.subkind.clone(),

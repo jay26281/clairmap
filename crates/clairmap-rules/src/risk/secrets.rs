@@ -202,7 +202,7 @@ pub(super) fn secret_exposure<'a, Error>(
         }
         mentions.retain(|m| eligible_secret(index, m));
         if mentions.is_empty() {
-            context.exclude(X::KindOutOfScope);
+            context.exclude_mentions(X::KindOutOfScope, all);
             continue;
         }
         if paired_keys.contains(id) {
@@ -214,13 +214,13 @@ pub(super) fn secret_exposure<'a, Error>(
                     .is_none_or(|p| !types.contains(&p.kind) || !eligible_secret(index, p))
             };
             if !mentions.iter().copied().any(standalone) && !pairs.contains_key(id) {
-                context.exclude(X::NestedOnly);
+                context.exclude_mentions(X::NestedOnly, all);
                 continue;
             }
         }
         let impact = bind(index, id, &mentions);
         if impact.non_client_only(true) {
-            context.exclude(X::NonClientTarget);
+            context.exclude_mentions(X::NonClientTarget, all);
             continue;
         }
         let subkind = mentions
@@ -286,7 +286,7 @@ pub(super) fn password_reuse<'a, Error>(
         }
         mentions.retain(|m| allowed_kind(context, m));
         if mentions.is_empty() {
-            context.exclude(X::KindOutOfScope);
+            context.exclude_mentions(X::KindOutOfScope, all);
             continue;
         }
         let impact = bind(index, id, &mentions);
@@ -302,7 +302,7 @@ pub(super) fn password_reuse<'a, Error>(
                         .any(|doc| !impact.accounts[id].contains(doc))
             });
         if !cross && !suspected {
-            context.exclude(X::BelowThreshold);
+            context.exclude_mentions(X::BelowThreshold, all);
             continue;
         }
         let anchor = key(index, &mentions);
@@ -346,7 +346,7 @@ pub(super) fn privileged_account<'a, Error>(
         }
         let impact = Impact::account(index, id, &mentions);
         if impact.non_client_only(false) {
-            context.exclude(X::NonClientTarget);
+            context.exclude_mentions(X::NonClientTarget, all);
             continue;
         }
         let anchor = key(index, &mentions);
@@ -578,12 +578,12 @@ pub(super) fn weak_password<'a, Error>(
         }
         mentions.retain(|m| allowed_kind(context, m));
         if mentions.is_empty() {
-            context.exclude(X::KindOutOfScope);
+            context.exclude_mentions(X::KindOutOfScope, all);
             continue;
         }
         mentions.retain(|m| index.property(m, "storage") != Some("obfuscated"));
         if mentions.is_empty() {
-            context.exclude(X::Obfuscated);
+            context.exclude_mentions(X::Obfuscated, all);
             continue;
         }
         let impact = bind(index, id, &mentions);
@@ -613,7 +613,7 @@ pub(super) fn weak_password<'a, Error>(
         }
         let Some(subkind) = order.into_iter().find(|s| signals.contains_key(s)) else {
             if too_long && !evaluated {
-                context.exclude(X::TooLong);
+                context.exclude_mentions(X::TooLong, all);
             }
             continue;
         };

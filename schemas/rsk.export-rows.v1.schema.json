@@ -1,0 +1,600 @@
+{
+  "$defs": {
+    "AnchorKind": {
+      "enum": [
+        "entity",
+        "mention",
+        "document",
+        "project",
+        "target"
+      ],
+      "type": "string"
+    },
+    "ConfidenceBand": {
+      "description": "提及置信度的档位。数值仍以提及的 confidence 为准。",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "type": "string"
+    },
+    "EvidenceBlock": {
+      "enum": [
+        "body",
+        "comment",
+        "notes",
+        "metadata",
+        "revision"
+      ],
+      "type": "string"
+    },
+    "EvidenceRef": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "block_id": {
+              "type": "string"
+            },
+            "document_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "mention",
+              "type": "string"
+            },
+            "mention_id": {
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/EvidenceRevision"
+            },
+            "span": {
+              "$ref": "#/$defs/Span"
+            }
+          },
+          "required": [
+            "kind",
+            "mention_id",
+            "document_id",
+            "block_id",
+            "span",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "relation",
+              "type": "string"
+            },
+            "relation_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "relation_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "block_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "document_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "external_reference",
+              "type": "string"
+            },
+            "ref_kind": {
+              "$ref": "#/$defs/ExternalRefKind"
+            },
+            "target_key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "document_id",
+            "ref_kind",
+            "target_key"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "document_id": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "document",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "document_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EvidenceRevision": {
+      "additionalProperties": false,
+      "description": "HLC 分量与提交客户端共同标识事实的修订。",
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "hlc": {
+          "$ref": "#/$defs/Hlc"
+        }
+      },
+      "required": [
+        "hlc",
+        "client_id"
+      ],
+      "type": "object"
+    },
+    "EvidenceRole": {
+      "enum": [
+        "subject",
+        "component",
+        "support",
+        "location"
+      ],
+      "type": "string"
+    },
+    "ExternalRefKind": {
+      "description": "外部引用类型。",
+      "oneOf": [
+        {
+          "const": "remote_template",
+          "description": "远程模板。",
+          "type": "string"
+        },
+        {
+          "const": "external_image",
+          "description": "外链图片。",
+          "type": "string"
+        },
+        {
+          "const": "unc_path",
+          "description": "UNC 路径。",
+          "type": "string"
+        },
+        {
+          "const": "hyperlink",
+          "description": "超链接。",
+          "type": "string"
+        },
+        {
+          "const": "pdf_uri",
+          "description": "PDF URI 动作。",
+          "type": "string"
+        },
+        {
+          "const": "pdf_launch",
+          "description": "PDF Launch 动作。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "其他。",
+          "type": "string"
+        }
+      ]
+    },
+    "FindingAnchor": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/AnchorKind"
+        }
+      },
+      "required": [
+        "kind",
+        "key"
+      ],
+      "type": "object"
+    },
+    "FindingEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "band": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConfidenceBand"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "block_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceBlock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "first_seen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FindingTime"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hidden": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HiddenReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reference": {
+          "$ref": "#/$defs/EvidenceRef"
+        },
+        "retired": {
+          "default": false,
+          "type": "boolean"
+        },
+        "role": {
+          "$ref": "#/$defs/EvidenceRole"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "subkind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unavailable": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "role",
+        "reference"
+      ],
+      "type": "object"
+    },
+    "FindingExportRow": {
+      "additionalProperties": false,
+      "description": "导出文件中的一行；JSON 文件为这些行组成的数组。",
+      "properties": {
+        "anchor": {
+          "$ref": "#/$defs/FindingAnchor"
+        },
+        "confidence": {
+          "format": "float",
+          "type": "number"
+        },
+        "document_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FindingEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "filename": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "id": {
+          "type": "string"
+        },
+        "score": {
+          "format": "float",
+          "type": "number"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "state": {
+          "$ref": "#/$defs/FindingState"
+        },
+        "subkind": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/FindingType"
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "subkind",
+        "severity",
+        "score",
+        "confidence",
+        "state",
+        "anchor",
+        "evidence_count",
+        "document_count"
+      ],
+      "type": "object"
+    },
+    "FindingState": {
+      "enum": [
+        "new",
+        "confirmed",
+        "fixed",
+        "recurred",
+        "false_positive",
+        "accepted",
+        "gone"
+      ],
+      "type": "string"
+    },
+    "FindingTime": {
+      "additionalProperties": false,
+      "properties": {
+        "hlc": {
+          "$ref": "#/$defs/Hlc"
+        },
+        "time": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hlc",
+        "time"
+      ],
+      "type": "object"
+    },
+    "FindingType": {
+      "enum": [
+        "plaintext_credential",
+        "password_reuse",
+        "privileged_account_exposure",
+        "default_or_weak_password",
+        "bulk_pii_exposure",
+        "sensitive_hidden_content",
+        "external_reference_honeytoken",
+        "password_hash_exposure",
+        "bulk_credential_exposure"
+      ],
+      "type": "string"
+    },
+    "HiddenReason": {
+      "description": "隐藏原因（PRS-004）。",
+      "oneOf": [
+        {
+          "const": "sheet",
+          "description": "隐藏的工作表。",
+          "type": "string"
+        },
+        {
+          "const": "very_hidden_sheet",
+          "description": "深度隐藏的工作表（界面中无法取消隐藏）。",
+          "type": "string"
+        },
+        {
+          "const": "row",
+          "description": "隐藏行。",
+          "type": "string"
+        },
+        {
+          "const": "column",
+          "description": "隐藏列。",
+          "type": "string"
+        },
+        {
+          "const": "slide",
+          "description": "隐藏的幻灯片。",
+          "type": "string"
+        },
+        {
+          "const": "text",
+          "description": "隐藏文字（如 Word 隐藏格式、白色或极小字号）。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "其他。",
+          "type": "string"
+        },
+        {
+          "const": "revision",
+          "description": "修订里被删除的文字（Word 的 `w:del` / `w:moveFrom`，ADR-0038 D83 第 1 点，切片 7 新增）：不在现行正文里，但仍是线索\n（如改掉的旧口令）。只追加，不改已有取值。",
+          "type": "string"
+        }
+      ]
+    },
+    "Hlc": {
+      "description": "混合逻辑时钟（HLC）时间戳，用于跨端排序（见 docs/specs/sync.md 第 3 节）。",
+      "properties": {
+        "counter": {
+          "description": "同一毫秒内的逻辑计数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wall_ms": {
+          "description": "Unix 毫秒时间。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "wall_ms",
+        "counter"
+      ],
+      "type": "object"
+    },
+    "Severity": {
+      "description": "严重度。",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "提示。",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "低。",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "中。",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "高。",
+          "type": "string"
+        },
+        {
+          "const": "critical",
+          "description": "严重。",
+          "type": "string"
+        }
+      ]
+    },
+    "Source": {
+      "description": "来源。人工来源的置信度最高，人工决定优先于自动决定。",
+      "oneOf": [
+        {
+          "const": "rule",
+          "description": "规则。",
+          "type": "string"
+        },
+        {
+          "const": "plugin",
+          "description": "插件。",
+          "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "模型。",
+          "type": "string"
+        },
+        {
+          "const": "human",
+          "description": "人工。",
+          "type": "string"
+        }
+      ]
+    },
+    "Span": {
+      "additionalProperties": false,
+      "description": "块文本内的区间：UTF-8 字节偏移，左闭右开（见 docs/specs/ir.md 第 6 节）。\n会出现在 worker 与插件的输出里，拒绝未知字段（SBX-006）。",
+      "properties": {
+        "end": {
+          "description": "结束字节偏移（不含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "description": "起始字节偏移（含）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "TextOrigin": {
+      "description": "文本来源。",
+      "oneOf": [
+        {
+          "const": "native",
+          "description": "文件自带的文本。",
+          "type": "string"
+        },
+        {
+          "const": "ocr",
+          "description": "OCR 识别结果。",
+          "type": "string"
+        },
+        {
+          "const": "strings",
+          "description": "从二进制中提取的可见字符串（PRS-011）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$id": "urn:clairmap:schema:rsk.export-rows:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "items": {
+    "$ref": "#/$defs/FindingExportRow"
+  },
+  "title": "Array_of_FindingExportRow",
+  "type": "array"
+}
