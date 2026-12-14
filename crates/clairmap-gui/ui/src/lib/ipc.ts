@@ -43,7 +43,10 @@ export interface Progress {
     | "finishing"
     | "parsing"
     | "extracting"
-    | "analyzing";
+    | "analyzing"
+    | "projecting"
+    | "assessing_risk"
+    | "indexing";
   batch_id: string;
   files_seen: number;
   completed: number;

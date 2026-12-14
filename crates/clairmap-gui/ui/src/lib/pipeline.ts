@@ -7,8 +7,9 @@
 
 import type { Outcome } from "./ipc";
 
-export type PipelineSegment = "parse" | "extract" | "graph" | "index" | "llm";
-export const SEGMENTS: readonly PipelineSegment[] = ["parse", "extract", "graph", "index", "llm"];
+export type PipelineSegment = "parse" | "extract" | "graph" | "risk" | "index" | "llm";
+/** 段的顺序与核心一致：风险段排在图谱与检索索引之间。旧核心不报风险段时面板就没有这一行。 */
+export const SEGMENTS: readonly PipelineSegment[] = ["parse", "extract", "graph", "risk", "index", "llm"];
 
 export type SegmentUnit = "document" | "index_target" | "llm_job";
 export type SegmentState = "running" | "waiting_lock" | "waiting" | "queued" | "idle" | "disabled";
@@ -141,7 +142,7 @@ export function overall(status: PipelineStatus): Overall {
   return { done, total, failed, active: !status.caught_up, consent };
 }
 
-/** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`。 */
+/** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`，风险段是 `finding run --stale` 与 `--all`。 */
 const CONSENT_WAITS: readonly WaitCondition[] = ["rules_changed", "backfill_required"];
 
 /** 规则变更后待重抽的资料数（抽取段的 `rules_changed`）；没有时为 0。实体页与图谱页据此说明浏览的是上次规则的结果。 */
@@ -208,10 +209,13 @@ export function attemptTime(value: string): string | null {
   return Number.isFinite(at) && at > 86_400_000 ? value : null;
 }
 
-/** 等待条件对应的动作（gui.md 第 6.16 节“等待条件”）。 */
-export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "llm_settings";
+/**
+ * 等待条件对应的动作（gui.md 第 6.16 节“等待条件”）。回填与重算按段区分：抽取段是 `extract run --all` / `--stale`，
+ * 风险段是 `finding run --all`（已有图谱还没做风险分析）与 `--stale`（风险规则已更新）。
+ */
+export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "risk_all" | "risk_stale" | "llm_settings";
 
-export function waitAction(condition: WaitCondition): WaitAction {
+export function waitAction(condition: WaitCondition, segment?: PipelineSegment): WaitAction {
   switch (condition) {
     case "awaiting_password":
       return "password";
@@ -220,12 +224,17 @@ export function waitAction(condition: WaitCondition): WaitAction {
     case "sandbox_unavailable":
       return "doctor";
     case "backfill_required":
-      return "backfill";
+      return segment === "risk" ? "risk_all" : "backfill";
     case "rules_changed":
-      return "restale";
+      return segment === "risk" ? "risk_stale" : "restale";
     default:
       return "llm_settings";
   }
+}
+
+/** 要用户点了才开始的动作（D155）：点按钮即同意，不再弹确认框；有长操作在跑时不可点。 */
+export function consentAction(action: WaitAction): boolean {
+  return action === "backfill" || action === "restale" || action === "risk_all" || action === "risk_stale";
 }
 
 /** 预计剩余的粗略写法：不到一分钟、约 N 分钟、约 N 小时；核心没给时为 null（不猜）。 */
@@ -251,7 +260,8 @@ export function nextBackoff(previous: number): number {
 
 /**
  * 没暂停的段里还有可做的事（等锁的段不算：别的程序在处理，靠退避再试）。
- * 只剩导航摘要待补齐（`summary_pending`，老项目升级后）时待办与进行中都是 0，也要调用 `pipeline.run` 才会补齐。
+ * 只剩导航摘要待补齐（`summary_pending`，老项目升级后）时待办与进行中都是 0，也要调用 `pipeline.run` 才会补齐；
+ * 风险段在用户同意之后、待办还没登记时也是 0，核心报 `queued`，同样要调用。
  */
 export function hasWork(status: PipelineStatus | null, paused: (segment: PipelineSegment) => boolean): boolean {
   return (status?.segments ?? []).some(
@@ -259,7 +269,7 @@ export function hasWork(status: PipelineStatus | null, paused: (segment: Pipelin
       !paused(segment.segment) &&
       segment.state !== "disabled" &&
       segment.state !== "waiting_lock" &&
-      (remainingOf(segment) > 0 || segment.summary_pending === true),
+      (remainingOf(segment) > 0 || segment.summary_pending === true || segment.state === "queued"),
   );
 }
 
@@ -359,6 +369,15 @@ export function mockSource(delayMs = 600): PipelineSource {
       step: 200,
       failures: mockFailures("graph", [["failed", "发布实体时出错"]], 2),
       waiting: [],
+    },
+    {
+      segment: "risk",
+      unit: "document",
+      total: 3600,
+      done: 300,
+      step: 160,
+      failures: mockFailures("risk", [["risk_failed", "风险分析时出错"]], 1),
+      waiting: [{ condition: "backfill_required", count: 420 }, { condition: "rules_changed", count: 37 }],
     },
     {
       segment: "index",

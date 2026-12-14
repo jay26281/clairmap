@@ -5,6 +5,7 @@
   import { timeText } from "../format";
   import {
     attemptTime,
+    consentAction,
     etaParts,
     overall,
     remainingOf,
@@ -18,7 +19,7 @@
     type WaitCount,
   } from "../pipeline";
   import { allPaused, currentStatus, isPaused, refreshPipeline, setAllPaused, setPaused } from "../pipeline-state.svelte";
-  import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract } from "../state.svelte";
+  import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract, startRisk } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
   import SafeText from "./SafeText.svelte";
@@ -116,6 +117,10 @@
         return available("extract.run") && hasArg("extract.run", "all") && !projectArchived();
       case "restale":
         return available("extract.run") && hasArg("extract.run", "stale") && !projectArchived();
+      case "risk_all":
+        return available("finding.run") && hasArg("finding.run", "all") && !projectArchived();
+      case "risk_stale":
+        return available("finding.run") && hasArg("finding.run", "stale") && !projectArchived();
       default:
         return true;
     }
@@ -140,11 +145,22 @@
       case "restale":
         void startExtract({ stale: true }).then(() => refreshPipeline());
         return;
+      case "risk_all":
+        // 风险分析的首次计算与重算同样点了才开始（D155），点按钮即同意，不再弹确认框。
+        void startRisk("all").then(() => refreshPipeline());
+        return;
+      case "risk_stale":
+        void startRisk("stale").then(() => refreshPipeline());
+        return;
     }
   }
 
-  function waitText(wait: WaitCount): string {
-    return t(`pipeline.wait.${wait.condition}` as "pipeline.wait.held", { count: wait.count });
+  function waitText(segment: PipelineSegment, wait: WaitCount): string {
+    const count = wait.count.toLocaleString();
+    if (segment === "risk" && (wait.condition === "backfill_required" || wait.condition === "rules_changed")) {
+      return t(`pipeline.wait.risk.${wait.condition}`, { count });
+    }
+    return t(`pipeline.wait.${wait.condition}` as "pipeline.wait.held", { count });
   }
 
   function etaText(segment: SegmentStatus): string {
@@ -202,12 +218,12 @@
         </div>
       {/if}
       {#each segment.waiting ?? [] as wait (wait.condition)}
-        {@const action = waitAction(wait.condition)}
+        {@const action = waitAction(wait.condition, segment.segment)}
         {#if shown !== "disabled" || wait.condition === "llm_disabled"}
           <div class="pipe-wait">
-            <span>{waitText(wait)}</span>
+            <span>{waitText(segment.segment, wait)}</span>
             {#if actionReady(action)}
-              <button type="button" class="sm" class:primary={action === "backfill" || action === "restale"} disabled={(action === "backfill" || action === "restale") && app.job !== null} onclick={() => runAction(action)}>
+              <button type="button" class="sm" class:primary={consentAction(action)} disabled={consentAction(action) && app.job !== null} onclick={() => runAction(action)}>
                 {t(`pipeline.action.${action}` as "pipeline.action.held")}
               </button>
             {/if}

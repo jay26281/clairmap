@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   attemptTime,
+  consentAction,
   coreSource,
   etaParts,
   graphBehind,
@@ -13,6 +14,7 @@ import {
   rulesChanged,
   shownState,
   summaryPending,
+  SEGMENTS,
   waitAction,
   type PipelineStatus,
   type SegmentStatus,
@@ -91,6 +93,37 @@ describe("后台流水线的换算", () => {
     expect(waitAction("llm_untested")).toBe("llm_settings");
   });
 
+  it("风险段的两种等待条件分别走 finding run --all 与 --stale，都是点了即同意", () => {
+    expect(waitAction("backfill_required", "risk")).toBe("risk_all");
+    expect(waitAction("rules_changed", "risk")).toBe("risk_stale");
+    expect(waitAction("backfill_required", "extract")).toBe("backfill");
+    expect(waitAction("rules_changed", "extract")).toBe("restale");
+    expect(waitAction("awaiting_password", "risk")).toBe("password");
+    for (const action of ["backfill", "restale", "risk_all", "risk_stale"] as const) {
+      expect(consentAction(action)).toBe(true);
+    }
+    expect(consentAction("password")).toBe(false);
+    expect(consentAction("llm_settings")).toBe(false);
+  });
+
+  it("风险段排在图谱与检索索引之间；它的同意等待计入“等你同意”", () => {
+    expect(SEGMENTS.indexOf("risk")).toBe(SEGMENTS.indexOf("graph") + 1);
+    expect(SEGMENTS.indexOf("index")).toBe(SEGMENTS.indexOf("risk") + 1);
+    const risk = seg({
+      segment: "risk",
+      state: "waiting",
+      total: 500,
+      done: 0,
+      waiting: [
+        { condition: "backfill_required", count: 420 },
+        { condition: "rules_changed", count: 37 },
+      ],
+    });
+    expect(overall({ caught_up: true, segments: [risk] }).consent).toBe(457);
+    // 归档项目：核心报不适用，不计入总进度
+    expect(overall({ caught_up: true, segments: [{ ...risk, state: "disabled" }] })).toEqual({ done: 0, total: 0, failed: 0, active: false, consent: 0 });
+  });
+
   it("失败项的时间：纪元零点（核心没记下）不显示", () => {
     expect(attemptTime("1970-01-01T00:00:00.000Z")).toBeNull();
     expect(attemptTime("坏的时间")).toBeNull();
@@ -119,6 +152,10 @@ describe("后台推进的节奏", () => {
     expect(hasWork({ caught_up: false, segments: [summary] }, none)).toBe(true);
     expect(hasWork({ caught_up: false, segments: [summary] }, (segment) => segment === "extract")).toBe(false);
     expect(hasWork({ caught_up: false, segments: [{ ...summary, state: "waiting_lock" }] }, none)).toBe(false);
+    // 风险段同意之后待办还没登记：核心报 queued，也要推进
+    const riskQueued = seg({ segment: "risk", state: "queued", total: 500, done: 0 });
+    expect(hasWork({ caught_up: false, segments: [riskQueued] }, none)).toBe(true);
+    expect(hasWork({ caught_up: false, segments: [riskQueued] }, (segment) => segment === "risk")).toBe(false);
     expect(summaryPending({ caught_up: false, segments: [summary] })).toBe(true);
     expect(summaryPending({ caught_up: true, segments: [{ ...summary, summary_pending: false }] })).toBe(false);
     expect(summaryPending(null)).toBe(false);

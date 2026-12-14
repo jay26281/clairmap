@@ -19,6 +19,7 @@ import {
   type ProjectStats,
   type ProjectSummary,
 } from "./commands";
+import type { FindingRunResult } from "./findings";
 import { newToken } from "./format";
 import { sumEntityStats, type EntityTotals } from "./graph";
 import { t } from "./i18n";
@@ -127,7 +128,7 @@ export type PageId = Route["page"];
 export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | null;
 
 export interface Job {
-  kind: "import" | "parse" | "extract" | "llm";
+  kind: "import" | "parse" | "extract" | "risk" | "llm";
   token: string;
   progress: Progress | null;
   /** 进行中的任务属于哪个项目（切换项目后仍在跑，活动中心显示项目名）。 */
@@ -137,7 +138,7 @@ export interface Job {
 /** 活动中心里“刚完成”的一项：只有计数与链接，不含文件名（第 8.6 节）。 */
 export interface ActivityItem {
   id: number;
-  kind: "import" | "parse" | "extract" | "note" | "password" | "llm";
+  kind: "import" | "parse" | "extract" | "risk" | "note" | "password" | "llm";
   ok: boolean;
   text: string;
   projectId: string | null;
@@ -779,6 +780,25 @@ export async function startExtract(params: object = {}): Promise<Outcome<Extract
     });
   } else {
     pushActivity({ kind: "extract", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+  }
+  return outcome;
+}
+
+/**
+ * 风险分析（finding.run）：`all` 从全部资料计算（已有图谱还没做风险分析时），`stale` 重算按旧规则得出的发现。
+ * 都是用户点了才开始（ADR-0045 D155），点按钮即同意；结束后记一条活动，点进去是发现页。
+ */
+export async function startRisk(mode: "all" | "stale"): Promise<Outcome<FindingRunResult> | null> {
+  if (app.job) {
+    return null;
+  }
+  const outcome = await runJob<FindingRunResult>("risk", "finding.run", withProject(mode === "all" ? { all: true } : { stale: true }));
+  const data = outcome.data;
+  if (data) {
+    const text = t("activity.risk.done", { documents: data.documents, new: data.findings_new, changed: data.findings_changed, gone: data.findings_gone, pending: data.pending });
+    pushActivity({ kind: "risk", ok: outcome.ok, text, route: { page: "findings", filters: {} } });
+  } else {
+    pushActivity({ kind: "risk", ok: false, text: outcome.error?.message ?? t("error.ipc") });
   }
   return outcome;
 }

@@ -318,7 +318,8 @@ pub(crate) fn manifest() -> Vec<ManifestEntry> {
 pub(crate) struct ProgressPayload {
     /// 前端发起调用时给的标记，用来把事件对到那一次调用上；只允许字母、数字、连字符与下划线。
     pub token: String,
-    /// 阶段：`scanning`、`resuming`、`importing`、`finishing`、`parsing`、`extracting`、`analyzing`。
+    /// 阶段：`scanning`、`resuming`、`importing`、`finishing`、`parsing`、`extracting`、`analyzing`，
+    /// 后台流水线另有 `projecting`、`assessing_risk`、`indexing`。
     pub phase: &'static str,
     /// 批次 ID；解析阶段为空串。
     pub batch_id: String,
@@ -1357,6 +1358,28 @@ mod tests {
             (analyzing.phase, analyzing.remaining_secs),
             ("analyzing", Some(9))
         );
+    }
+
+    #[test]
+    fn ing_004_gui_progress_payload_names_pipeline_phases() {
+        // 后台流水线的图谱、风险、检索索引三段：前端按阶段名选文案，载荷里同样只有计数
+        for (phase, name) in [
+            (ProgressPhase::Projecting { total: 10 }, "projecting"),
+            (ProgressPhase::AssessingRisk { total: 10 }, "assessing_risk"),
+            (ProgressPhase::Indexing { total: 10 }, "indexing"),
+        ] {
+            let payload = progress_payload("job-1", &event(phase, 4));
+            assert_eq!(
+                (payload.phase, payload.completed, payload.remaining_secs),
+                (name, 4, None)
+            );
+        }
+        // 节流按阶段名分：风险段紧接图谱段的第一条事件照常放行
+        let throttle = ProgressThrottle::default();
+        let start = Instant::now();
+        assert!(throttle.pass_at(&event(ProgressPhase::Projecting { total: 10 }, 1), start));
+        assert!(throttle.pass_at(&event(ProgressPhase::AssessingRisk { total: 10 }, 0), start));
+        assert!(!throttle.pass_at(&event(ProgressPhase::AssessingRisk { total: 10 }, 1), start));
     }
 
     #[test]
