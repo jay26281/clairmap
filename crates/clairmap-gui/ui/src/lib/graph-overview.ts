@@ -65,6 +65,44 @@ export async function loadSummary(call: Caller, scope: Scope, maxPages = SUMMARY
   return { totals: sumSummary(pages), complete: cursor === undefined, error: null };
 }
 
+/** 首页带着的全图计数（核心给了才有，名字见 `GraphSummary`）。 */
+export function fullCounts(page: GraphSummary): { entities: number; relations: number } | null {
+  return typeof page.total_entities === "number" && typeof page.total_relations === "number"
+    ? { entities: page.total_entities, relations: page.total_relations }
+    : null;
+}
+
+/**
+ * 逐页取 `graph summary`，每到一页回调一次（带上到目前为止的合计），让画布边到边补（渐进加载）。
+ * `live()` 为假时（用户重新载入、清空、切走页面）不再发后续请求。
+ */
+export async function streamSummary(
+  call: Caller,
+  scope: Scope,
+  onPage: (totals: SummaryTotals, page: GraphSummary, pages: number, more: boolean) => void | Promise<void>,
+  live: () => boolean,
+  maxPages = SUMMARY_PAGES,
+): Promise<{ totals: SummaryTotals | null; complete: boolean; error: Failure; cancelled: boolean }> {
+  const pages: GraphSummary[] = [];
+  let cursor: string | undefined;
+  do {
+    const outcome = await call<GraphSummary>("graph.summary", scope({ limit: 1000, ...(cursor ? { cursor } : {}) }));
+    if (!live()) {
+      return { totals: pages.length > 0 ? sumSummary(pages) : null, complete: false, error: null, cancelled: true };
+    }
+    if (!outcome.ok || !outcome.data) {
+      return { totals: pages.length > 0 ? sumSummary(pages) : null, complete: false, error: outcome.error ?? null, cancelled: false };
+    }
+    pages.push(outcome.data);
+    cursor = outcome.data.next_cursor;
+    await onPage(sumSummary(pages), outcome.data, pages.length, cursor !== undefined && pages.length < maxPages);
+    if (!live()) {
+      return { totals: sumSummary(pages), complete: false, error: null, cancelled: true };
+    }
+  } while (cursor && pages.length < maxPages);
+  return { totals: sumSummary(pages), complete: cursor === undefined, error: null, cancelled: false };
+}
+
 /** 一个大类的实体（可再按类型筛），最多 `limit` 个。 */
 export async function loadCategory(
   call: Caller,

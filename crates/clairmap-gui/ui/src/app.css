@@ -4857,3 +4857,9 @@ button.cand-main:not(:disabled):hover {
   align-items: center;
   gap: 6px;
 }
+
+.graph-fill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
