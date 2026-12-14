@@ -1194,7 +1194,7 @@ produces = "account"
 confidence = 0.55
 exclude = ['\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$']
 
-# `etl_user/"口令"@//10.12.20.18:1521/ECIFDB`（sqlplus、Spring 的 Oracle 数据源）：斜杠前是账号，
+# `etl_user/"口令"@//192.0.2.18:1521/DEMODB`（sqlplus、Spring 的 Oracle 数据源）：斜杠前是账号，
 # 账号的系统标识由引擎从同一行的地址端口绑定。
 [rules.matcher]
 type = "regex"
