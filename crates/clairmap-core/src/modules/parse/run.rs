@@ -368,6 +368,11 @@ impl Cost {
     /// 读库失败为 `None`（调用方当没有超过）。
     fn tree_millis<L: Lane>(&mut self, view: &Query<'_>, lane: &L, root: &str) -> Option<u64> {
         if !self.fitted {
+            // 普通文档和未展开子件的办公文件都有根任务，但没有剩余树可估。
+            // 先查当前树的水位，免得每个流水线短批重新读取全项目的历史样本。
+            if jobs::pending_count(view, Some(root)).ok()? == 0 {
+                return Some(0);
+            }
             self.fit(view, lane);
             self.recompute(view, lane);
         }
