@@ -10,6 +10,7 @@ import {
   mockSource,
   nextBackoff,
   overall,
+  overallMessage,
   rulesChanged,
   shownState,
   summaryPending,
@@ -35,7 +36,7 @@ const status: PipelineStatus = {
 
 describe("后台流水线的换算", () => {
   it("总进度不算不适用的段，失败相加，是否还有待办看 caught_up", () => {
-    expect(overall(status)).toEqual({ done: 15000, total: 19800, failed: 6, active: true, consent: 0 });
+    expect(overall(status)).toEqual({ done: 15000, total: 19800, failed: 6, active: true, consent: 0, upkeep: [] });
     expect(overall({ ...status, caught_up: true }).active).toBe(false);
   });
 
@@ -89,6 +90,33 @@ describe("后台流水线的换算", () => {
     expect(waitAction("sandbox_unavailable")).toBe("doctor");
     expect(waitAction("llm_disabled")).toBe("llm_settings");
     expect(waitAction("llm_untested")).toBe("llm_settings");
+  });
+
+  it("只剩摘要补齐或索引扫描时不写“处理中 N / N”，按段写在做什么", () => {
+    const graphSummary: PipelineStatus = {
+      caught_up: false,
+      segments: [
+        seg({ segment: "parse", state: "idle", total: 526, done: 526 }),
+        seg({ segment: "extract", state: "idle", total: 526, done: 526 }),
+        seg({ segment: "graph", state: "running", total: 526, done: 526, summary_pending: true }),
+        seg({ segment: "llm", state: "disabled" }),
+      ],
+    };
+    expect(overall(graphSummary).upkeep).toEqual(["graph"]);
+    expect(overallMessage(overall(graphSummary), false).key).toBe("pipeline.upkeep.graph");
+    // 暂停时照旧写“已暂停 N / N”
+    expect(overallMessage(overall(graphSummary), true).key).toBe("pipeline.overall.paused");
+    const navSummary: PipelineStatus = { caught_up: false, segments: [seg({ segment: "extract", state: "queued", total: 9, done: 9, summary_pending: true })] };
+    expect(overallMessage(overall(navSummary), false).key).toBe("pipeline.upkeep.extract");
+    const indexScan: PipelineStatus = { caught_up: false, segments: [seg({ segment: "index", unit: "index_target", state: "running", total: 10, done: 10 })] };
+    expect(overallMessage(overall(indexScan), false).key).toBe("pipeline.upkeep.index");
+    const both: PipelineStatus = { caught_up: false, segments: [...graphSummary.segments, seg({ segment: "index", state: "queued", total: 10, done: 10 })] };
+    expect(overallMessage(overall(both), false).key).toBe("pipeline.upkeep.many");
+    // 还有待办时照旧写进度
+    const busy: PipelineStatus = { caught_up: false, segments: [...graphSummary.segments, seg({ segment: "index", pending: 3, total: 10, done: 7 })] };
+    expect(overall(busy).upkeep).toEqual([]);
+    expect(overallMessage(overall(busy), false)).toEqual({ key: "pipeline.overall", vars: { done: (1578 + 7).toLocaleString(), total: (1578 + 10).toLocaleString() } });
+    expect(overallMessage(overall({ caught_up: true, segments: [] }), false).key).toBe("pipeline.caught_up");
   });
 
   it("失败项的时间：纪元零点（核心没记下）不显示", () => {
