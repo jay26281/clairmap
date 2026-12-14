@@ -1,9 +1,11 @@
 <script lang="ts">
   // 压缩包、邮件这类容器的“子件里的实体”（试用评测第 4 节第 4 条）：容器本身往往没有实体，实体都在展开出来的子件里。
   // 汇总：核心能一次给出“本件加全部子孙”的实体时（entity.list --doc --descendants，核心 #120，已去重），用它数合计与按类型的计数，
-  // 套在里面的容器也算在内；不能时退回把直接子件的实体并起来。
+  // 套在里面的容器也算在内；不能时退回把直接子件的实体并起来。核心 #139 起分出“本件”与“仅子件”（第 13.41 节），
+  // 这时按类型的计数只数仅在子件里的（本件的实体在上面已经列出）。
   // 列表：直接子件（doc.list --parent），每个子件数到 CAP 个为止（能带子孙时也带上），可以点进去。
   // 子件名是资料里的文字，只经 SafeText。
+  import { addPage, emptySummary, type ChildSummary } from "../child-entities";
   import type { DocList, DocumentSummary, EntityList } from "../commands";
   import { t } from "../i18n";
   import { DOCUMENT_TYPE } from "../registry";
@@ -24,7 +26,7 @@
   let types = $state<Record<string, Set<string>>>({});
   let loading = $state(false);
   /** 核心给出的汇总（含全部子孙、已去重）；null 表示核心不能，退回按直接子件并起来。 */
-  let summary = $state<{ total: number; capped: boolean; byType: Record<string, number> } | null>(null);
+  let summary = $state<(ChildSummary & { capped: boolean }) | null>(null);
   const descendants = hasArg("entity.list", "descendants");
 
   const ready = available("doc.list") && available("entity.list");
@@ -36,21 +38,19 @@
   );
 
   async function loadSummary(id: string): Promise<void> {
-    const byType: Record<string, number> = {};
-    let seen = 0;
+    let acc = emptySummary();
+    let first = true;
     let cursor: string | undefined;
     do {
       const outcome = await call<EntityList>("entity.list", withProject({ doc: id, descendants: true, limit: 1000, ...(cursor ? { cursor } : {}) }));
       if (id !== doc || !outcome.data) {
         return;
       }
-      for (const item of outcome.data.items) {
-        byType[item.type] = (byType[item.type] ?? 0) + 1;
-      }
-      seen += outcome.data.items.length;
+      acc = addPage(acc, outcome.data, first);
+      first = false;
       cursor = outcome.data.next_cursor;
-    } while (cursor && seen < SUMMARY_MAX);
-    summary = { total: seen, capped: cursor !== undefined, byType };
+    } while (cursor && acc.total < SUMMARY_MAX);
+    summary = { ...acc, capped: cursor !== undefined };
   }
 
   async function load(id: string): Promise<void> {
@@ -113,6 +113,10 @@
     <div class="muted small">
       {loading ? t("children.entities.loading", { done: Object.keys(counts).length, total: children.length }) : summary ? t(summary.capped ? "children.entities.summary.capped" : "children.entities.summary", { count: total }) : t("children.entities.total", { count: total, children: children.length })}
     </div>
+    {#if summary?.split}
+      <div class="muted small">{t(summary.capped ? "children.entities.split.capped" : "children.entities.split", { own: summary.own ?? 0, only: summary.onlyChildren ?? 0 })}</div>
+      {#if byType.length > 0}<div class="muted small">{t("children.entities.only.types")}</div>{/if}
+    {/if}
     {#if byType.length > 0}
       <div class="child-types">
         {#each byType as entry (entry.type)}<span class="tag">{entityType(entry.type).name} {entry.count}</span>{/each}

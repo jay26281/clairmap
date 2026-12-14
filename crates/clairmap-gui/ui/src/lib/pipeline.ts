@@ -5,6 +5,7 @@
 //   按契约的形状给出逐步推进的进度、几种等待条件与失败项，用于先把面板、顶栏、检索与实体页的提示做完。
 // 两者都没有时没有来源：面板退回原来的写法（本窗口任务与最近批次），加一句“待核心更新”。
 
+import type { MessageKey } from "./i18n";
 import type { Outcome } from "./ipc";
 
 export type PipelineSegment = "parse" | "extract" | "graph" | "index" | "llm";
@@ -122,6 +123,11 @@ export interface Overall {
   active: boolean;
   /** 等用户同意才开始的资料数（规则变更待重抽、升级后待回填）：核心把它们算作已追平，界面单独提示。 */
   consent: number;
+  /**
+   * 计数都已追平、只在做收尾整理的段（导航摘要或图谱总览统计补齐中的 `summary_pending`，检索索引补建时的扫描）：
+   * 这时不写“处理中 N / N”，按段写在做什么。有段还有待办时为空。
+   */
+  upkeep: PipelineSegment[];
 }
 
 export function overall(status: PipelineStatus): Overall {
@@ -138,7 +144,33 @@ export function overall(status: PipelineStatus): Overall {
     failed += segment.failed;
     consent += (segment.waiting ?? []).filter((wait) => CONSENT_WAITS.includes(wait.condition)).reduce((sum, wait) => sum + wait.count, 0);
   }
-  return { done, total, failed, active: !status.caught_up, consent };
+  const busy = status.segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
+  const upkeep = busy || status.caught_up ? [] : status.segments.filter(isUpkeep).map((segment) => segment.segment);
+  return { done, total, failed, active: !status.caught_up, consent, upkeep };
+}
+
+/** 没有待办、却还在推进的段：摘要待补齐，或核心报运行中 / 排队中（检索索引补建时的扫描）。 */
+function isUpkeep(segment: SegmentStatus): boolean {
+  return (
+    segment.state !== "disabled" &&
+    remainingOf(segment) === 0 &&
+    (segment.summary_pending === true || segment.state === "running" || segment.state === "queued")
+  );
+}
+
+/** 顶栏与面板顶上的一句话：键与参数（文案在 zh-CN 里）。 */
+export function overallMessage(total: Overall, paused: boolean): { key: MessageKey; vars: Record<string, string> } {
+  if (total.active && total.upkeep.length > 0 && !paused) {
+    const only = total.upkeep.length === 1 ? total.upkeep[0]! : null;
+    return { key: only === "extract" || only === "graph" || only === "index" ? `pipeline.upkeep.${only}` : "pipeline.upkeep.many", vars: {} };
+  }
+  if (total.active) {
+    return { key: paused ? "pipeline.overall.paused" : "pipeline.overall", vars: { done: total.done.toLocaleString(), total: total.total.toLocaleString() } };
+  }
+  if (total.consent > 0) {
+    return { key: "pipeline.consent", vars: { count: total.consent.toLocaleString() } };
+  }
+  return { key: "pipeline.caught_up", vars: {} };
 }
 
 /** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`。 */
