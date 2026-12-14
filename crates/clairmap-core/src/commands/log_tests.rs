@@ -313,8 +313,18 @@ fn log_007_filters_by_action_via_outcome_and_time() {
     let env = Env::new();
     let engine = env.engine();
     note(&engine, None, "命令行记的");
-    let mcp = env.engine().with_via(clairmap_contracts::audit::Via::Mcp);
-    note(&mcp, None, "经 MCP 记的");
+    let project = &engine
+        .runtime()
+        .expect("默认项目已初始化")
+        .default_project_id;
+    let mut mcp = env.engine().with_via(clairmap_contracts::audit::Via::Mcp);
+    mcp.mcp_access = Some(std::sync::Arc::new(
+        clairmap_contracts::mcp::McpClientConfig {
+            projects: vec![project.clone()],
+            ..Default::default()
+        },
+    ));
+    note(&mcp, Some(project), "经 MCP 记的");
     // 归档的项目拒绝写入：全局链记一条 denied
     let archived: ProjectDetail = ok(
         &engine,

@@ -331,6 +331,19 @@ impl<'a> Walker<'a> {
         &self.plan.limits
     }
 
+    fn list_dir(&self, path: &Path) -> std::io::Result<Option<Vec<DirEntryInfo>>> {
+        let verify = || -> std::io::Result<()> {
+            if self.plan.scoped && source::resolve_root(path)?.path != path {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        };
+        verify()?;
+        let entries = source::list_dir_capped(path, self.limits().max_dir_entries)?;
+        verify()?;
+        Ok(entries)
+    }
+
     /// 产出一个条目（或因持久化上限只计数）。
     #[allow(clippy::too_many_arguments)]
     fn push(
@@ -526,7 +539,7 @@ impl<'a> Walker<'a> {
         if kind == FsKind::Pseudo {
             return item(self, Decision::Skip(reason::PSEUDO_FILESYSTEM));
         }
-        match source::list_dir_capped(&resolved.path, self.limits().max_dir_entries) {
+        match self.list_dir(&resolved.path) {
             Ok(Some(entries)) => {
                 let inner = self.inner_names(index, &resolved.path);
                 self.stack.push(Frame {
@@ -750,7 +763,7 @@ impl<'a> Walker<'a> {
         meta: &SourceMeta,
     ) {
         let method = codes::method::FOLDER;
-        match source::list_dir_capped(fs_path, self.limits().max_dir_entries) {
+        match self.list_dir(fs_path) {
             Ok(Some(entries)) => {
                 let inner = self.inner_names(root, fs_path);
                 self.stack.push(Frame {
