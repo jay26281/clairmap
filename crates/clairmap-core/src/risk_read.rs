@@ -525,7 +525,7 @@ impl RiskSnapshot {
             self.entities.insert(
                 member.id,
                 Entity {
-                    canonical: id.to_owned(),
+                    canonical: group.canonical.clone(),
                     kind: member.entity_type,
                     value: if member.retired {
                         None
@@ -538,7 +538,7 @@ impl RiskSnapshot {
             );
         }
         if !group.legacy.is_empty() {
-            self.legacy.insert(id.to_owned(), group.legacy);
+            self.legacy.insert(group.canonical, group.legacy);
         }
         Ok(())
     }

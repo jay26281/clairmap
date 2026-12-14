@@ -561,6 +561,7 @@ pub(crate) fn risk_assignments(
 }
 
 pub(crate) struct RiskMembers {
+    pub(crate) canonical: String,
     pub(crate) state: Status,
     pub(crate) members: Vec<clairmap_contracts::entity::EntityMember>,
     pub(crate) legacy: Vec<String>,
@@ -575,6 +576,7 @@ pub(crate) fn risk_members(
     };
     let canonical = &basis.member.id;
     Ok(Some(RiskMembers {
+        canonical: canonical.clone(),
         state: basis.state,
         members: store::risk_members(snap.view, canonical)?,
         legacy: store::risk_legacy(snap.view, canonical)?,

@@ -507,7 +507,7 @@ pub(super) fn organization_key<Error>(
     if length < 3 {
         return Ok(None);
     }
-    let folded = value.to_lowercase();
+    let folded: String = value.chars().flat_map(char::to_lowercase).collect();
     let folded =
         base64::Engine::encode(&base64::prelude::BASE64_URL_SAFE_NO_PAD, folded.as_bytes());
     hmac(
