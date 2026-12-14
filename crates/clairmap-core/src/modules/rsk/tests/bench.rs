@@ -71,11 +71,23 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
         return;
     }
     let fixture = std::env::var_os("CLAIRMAP_BENCH_RISK_FIXTURE").map(std::path::PathBuf::from);
+    let prepare_only = std::env::var_os("CLAIRMAP_BENCH_RISK_PREPARE").is_some();
+    assert!(
+        !prepare_only || fixture.is_some(),
+        "准备阶段需要指定合成项目目录"
+    );
     let project = fixture.is_none().then(TestProject::new);
     let engine = match (&project, fixture.as_ref()) {
         (Some(project), _) => project.env.engine(),
         (_, Some(root)) => {
-            assert!(root.join("data").is_dir() && root.join("keys").is_dir());
+            if prepare_only {
+                assert!(
+                    root.read_dir().unwrap().next().is_none(),
+                    "合成项目目录须为空"
+                );
+            } else {
+                assert!(root.join("data").is_dir() && root.join("keys").is_dir());
+            }
             crate::Engine::with_overrides(crate::paths::PathOverrides {
                 data_dir: Some(root.join("data")),
                 key_dir: Some(root.join("keys")),
@@ -99,7 +111,7 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
     session.db.set_statement_cache_capacity(256);
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     println!("{cores} 核，合成资料 {files} 份，每份 {rows} 条记录，采样 {samples} 次");
-    let ids = if fixture.is_some() {
+    let ids = if fixture.is_some() && !prepare_only {
         let ids = document_ids(0, files);
         session
             .db
@@ -128,6 +140,10 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
     println!("正在从合成 IR 发布图谱");
     publish();
     assert_eq!(risk_row(&engine)["total"], files);
+    if prepare_only {
+        println!("已准备 {} 份合成资料的图谱", ids.len());
+        return;
+    }
     let full_start = Instant::now();
     let full = command(&engine, "finding.run", json!({"all":true}));
     let full_time = full_start.elapsed();
@@ -237,16 +253,23 @@ fn ui_scale(samples: usize) {
         .map(|row| row["count"].as_u64().unwrap())
         .sum::<u64>();
     println!("界面规模复核：资料 {} 份，发现 {findings} 条", docs.len());
-    let rules = runtime
+    let (extraction_rules, rules) = runtime
         .global
         .read(|global| {
-            Ok(project
-                .session
-                .db
-                .read(|local| crate::risk_read::RiskRules::measure_uncached_rules(global, local)))
+            Ok(project.session.db.read(|local| {
+                let start = Instant::now();
+                let _ = crate::modules::extract::active_ruleset(global, Some(local))?;
+                let extraction = start.elapsed();
+                let risk = crate::risk_read::RiskRules::measure_uncached_rules(global, local)?;
+                Ok((extraction, risk))
+            }))
         })
         .unwrap()
         .unwrap();
+    println!(
+        "旧读路径装配完整抽取规则 {:.3} 毫秒",
+        extraction_rules.as_secs_f64() * 1000.0
+    );
     println!("未缓存的规则装配 {:.3} 毫秒", rules.as_secs_f64() * 1000.0);
     let id = command(&engine, "finding.list", json!({}))["items"][0]["id"].clone();
     for (name, args) in [
