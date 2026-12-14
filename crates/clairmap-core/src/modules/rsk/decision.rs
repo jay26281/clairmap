@@ -242,6 +242,9 @@ pub(crate) fn decide(
 ) -> Result<FindingDecideResult, Error> {
     validate(&params)?;
     let action = disposition(params.action);
+    if params.id.len() >= 128 {
+        session.db.set_writer_page_cache_kib(16 * 1024);
+    }
     let target_id = if params.id.len() == 1 {
         &params.id[0]
     } else {

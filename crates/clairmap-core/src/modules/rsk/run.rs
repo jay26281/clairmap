@@ -201,6 +201,9 @@ fn run_snapshot(
 ) -> Result<FindingRun, Error> {
     let started = Instant::now();
     session.db.set_statement_cache_capacity(96);
+    if !options.pipeline {
+        session.db.set_writer_page_cache_kib(16 * 1024);
+    }
     let ids = HmacIds::new(session.keys.id_key());
     let (rules, has_work) = session.db.read(|view| {
         let rules = RiskRules::load(global, view)?;
