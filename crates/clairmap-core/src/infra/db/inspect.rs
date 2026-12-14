@@ -134,6 +134,10 @@ impl ReadOnlyDb {
         Ok(db)
     }
 
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// 只读查询：整个闭包在同一个快照里。
     /// 在只读连接上装查询工作期限。回调也能在单条 SQLite 语句内让出。
     pub(crate) fn deadline(

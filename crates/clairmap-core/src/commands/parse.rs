@@ -407,7 +407,7 @@ pub(super) fn parse_batch(
     limit: Option<u64>,
     no_ocr: bool,
     sandbox: (&SandboxConfig, MinLevelSource),
-    batch_time: Option<std::time::Duration>,
+    batch_time: Option<parse::ParseSlice<'_>>,
 ) -> Result<ParseOutcome, ParseError> {
     let runtime = engine.runtime().map_err(|error| {
         // 运行时加载失败（初始化、主密钥）：按原命令的错误码报，这里只能把它包成数据库层的“参数不合法”
@@ -1061,7 +1061,7 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
                 0
             };
             let resumed = if params.resume_held {
-                jobs::resume_held(tx, resume_root.as_deref())?
+                parse::resume_held(tx, resume_root.as_deref())?
             } else {
                 0
             };
@@ -2398,7 +2398,7 @@ mod tests {
             .db
             .write(
                 OpSpec::new(AuditAction::Parse, session.via),
-                |tx| -> Result<u64, SqlError> { jobs::hold_tree(tx, &root) },
+                |tx| -> Result<u64, SqlError> { parse::hold_tree(tx, &root) },
             )
             .expect("暂缓");
     }

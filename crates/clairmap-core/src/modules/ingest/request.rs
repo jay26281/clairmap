@@ -861,6 +861,8 @@ impl ImportSpec {
         }
         link_nested_roots(&mut roots);
         Ok(ImportPlan {
+            category: None,
+            tags: Vec::new(),
             given: self.roots,
             roots,
             filter: self.filter,
@@ -1020,6 +1022,8 @@ pub(crate) struct ImportPlan {
     /// 受保护的本机数据。
     pub(crate) protected: ProtectedSet,
     canonical: String,
+    pub(crate) category: Option<String>,
+    pub(crate) tags: Vec<String>,
 }
 
 impl fmt::Debug for ImportPlan {
@@ -1057,11 +1061,26 @@ pub(crate) fn prepare(
     request: &ImportRequest,
     protected: ProtectedSet,
 ) -> Result<ImportPlan, IngestError> {
+    let category = request.params.category.as_deref();
+    let tags = crate::modules::classify::validate(category, &request.params.tag)
+        .map_err(|reason| IngestError::Usage { reason })?;
     let spec = ImportSpec::parse(&request.params, &request.config)?;
-    match &request.allowed_roots {
-        Some(roots) => spec.resolve_scoped(protected, Some(roots)),
-        None => spec.resolve(protected),
+    let mut plan = match &request.allowed_roots {
+        Some(roots) => spec.resolve_scoped(protected, Some(roots))?,
+        None => spec.resolve(protected)?,
+    };
+    if category.is_some() || !tags.is_empty() {
+        let mut identity: serde_json::Value =
+            serde_json::from_str(&plan.canonical).map_err(|_| IngestError::Integrity {
+                reason: "导入请求无法序列化",
+            })?;
+        identity["classification"] = serde_json::json!({"category": category, "tags": tags});
+        identity.sort_all_objects();
+        plan.canonical = identity.to_string();
     }
+    plan.category = category.map(str::to_owned);
+    plan.tags = tags;
+    Ok(plan)
 }
 
 fn root_denied() -> IngestError {

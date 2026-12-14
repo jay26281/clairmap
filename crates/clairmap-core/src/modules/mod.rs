@@ -15,10 +15,12 @@
 use crate::infra::db::{DbKind, JOB, ModuleMigrations};
 
 pub mod audit;
+pub(crate) mod classify;
 pub mod extract;
 pub mod graph;
 pub mod ingest;
 pub mod llm;
+pub(crate) mod navigation;
 pub mod note;
 pub mod parse;
 pub mod project;
@@ -28,7 +30,7 @@ pub mod resolve;
 pub mod search;
 
 /// 项目库里要迁移的模块，按上述顺序。
-pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 11] {
+pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 13] {
     [
         audit::migrations(kind),
         &JOB,
@@ -41,5 +43,7 @@ pub(crate) fn project_db_modules(kind: &DbKind) -> [&'static ModuleMigrations; 1
         &resolve::PROJECT_MIGRATIONS,
         &graph::PROJECT_MIGRATIONS,
         &qa::PROJECT_MIGRATIONS,
+        &navigation::PROJECT_MIGRATIONS,
+        &classify::PROJECT_MIGRATIONS,
     ]
 }

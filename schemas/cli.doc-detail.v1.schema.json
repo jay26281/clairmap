@@ -581,6 +581,76 @@
         }
       ]
     },
+    "ClassSource": {
+      "description": "分类值的来源（D138：人工 > 规则 > 模型）。",
+      "oneOf": [
+        {
+          "const": "human",
+          "description": "人工（导入、随手记、检视器、批量等入口）。",
+          "type": "string"
+        },
+        {
+          "const": "rule",
+          "description": "规则（规则表版本与规则 ID）。",
+          "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "模型（模型配置与把握）。",
+          "type": "string"
+        }
+      ]
+    },
+    "Classified": {
+      "description": "资料的生效判断及其来源。",
+      "properties": {
+        "basis": {
+          "description": "人工入口或规则表版本与规则 ID。",
+          "type": "string",
+          "x-untrusted": true
+        },
+        "source": {
+          "$ref": "#/$defs/ClassSource",
+          "description": "产生该值的方式。"
+        },
+        "value": {
+          "description": "当前值。",
+          "type": "string",
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "value",
+        "source",
+        "basis"
+      ],
+      "type": "object"
+    },
+    "Classified2": {
+      "description": "资料的生效判断及其来源。",
+      "properties": {
+        "basis": {
+          "description": "人工入口或规则表版本与规则 ID。",
+          "type": "string",
+          "x-untrusted": true
+        },
+        "source": {
+          "$ref": "#/$defs/ClassSource",
+          "description": "产生该值的方式。"
+        },
+        "value": {
+          "$ref": "#/$defs/Sensitivity",
+          "description": "当前值。",
+          "x-untrusted": true
+        }
+      },
+      "required": [
+        "value",
+        "source",
+        "basis"
+      ],
+      "type": "object"
+    },
     "ContentBlock": {
       "description": "内容页里的一块。不实现 `Debug`（文本是资料内容）。",
       "properties": {
@@ -983,6 +1053,17 @@
     "DocumentSummary": {
       "description": "文档的摘要（`doc list`、`doc show`）。文档是内容级的：同一内容只有一个文档，每次导入是它的一条出处。",
       "properties": {
+        "category": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Classified"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "生效类别及来源（ING-017）。"
+        },
         "created_at": {
           "description": "首次入库时间（RFC 3339，UTC）。",
           "type": "string"
@@ -1053,6 +1134,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "sensitivity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Classified2"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "生效敏感级别及来源（ING-017）。"
+        },
         "sha256": {
           "description": "明文 SHA-256（64 位小写十六进制）；只存在加密库里。",
           "type": "string"
@@ -1062,6 +1154,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "tags": {
+          "description": "生效标签及来源（ING-017）。",
+          "items": {
+            "$ref": "#/$defs/Classified"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -2350,6 +2449,26 @@
         {
           "const": "deleted",
           "description": "删除。",
+          "type": "string"
+        }
+      ]
+    },
+    "Sensitivity": {
+      "description": "敏感级别（对齐 GB/T 43697-2024 的分级）。",
+      "oneOf": [
+        {
+          "const": "normal",
+          "description": "一般。",
+          "type": "string"
+        },
+        {
+          "const": "important",
+          "description": "重要。首版规则只给这一级（含秘密类实体的资料）。",
+          "type": "string"
+        },
+        {
+          "const": "core",
+          "description": "核心。只由人工设。",
           "type": "string"
         }
       ]

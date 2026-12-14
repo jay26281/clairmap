@@ -65,7 +65,7 @@ fn rfc3339_ms(ms: i64) -> Option<String> {
 }
 
 /// 分页的条数：缺省取 `default`，0 与超过上限是 `USAGE`。
-fn page_limit(limit: Option<u32>, default: u32) -> Result<u32, IngestError> {
+pub(super) fn page_limit(limit: Option<u32>, default: u32) -> Result<u32, IngestError> {
     match limit {
         None => Ok(default),
         Some(0) => Err(IngestError::Usage {
@@ -325,7 +325,7 @@ fn document_summary(view: &Query<'_>, row: &DocumentRow) -> Result<DocumentSumma
     let (first_source, first_source_auto) = first.as_ref().map_or((None, false), |first| {
         effective_source(first.source.as_deref(), first.origin_url.as_deref())
     });
-    Ok(DocumentSummary {
+    let mut summary = DocumentSummary {
         document_id: row.document_id.clone(),
         sha256: row.sha256.clone(),
         size: row.size,
@@ -338,7 +338,12 @@ fn document_summary(view: &Query<'_>, row: &DocumentRow) -> Result<DocumentSumma
         first_method: first.as_ref().map(|first| first.method.clone()),
         // 解析状态由命令层经 `modules::parse::document_parse_states` 填（D55 第 6 点）；这里不读 `prs_` / `job_` 表。
         parse_status: None,
-    })
+        category: None,
+        sensitivity: None,
+        tags: Vec::new(),
+    };
+    crate::modules::classify::fill(view, &mut summary)?;
+    Ok(summary)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -513,8 +518,7 @@ pub(super) fn document_list_with(
     params: &DocListParams,
     keep: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<DocumentList, IngestError> {
-    let limit = page_limit(params.limit, DEFAULT_MAX_ITEMS)?;
-    let offset = params.offset.unwrap_or(0);
+    let PageInfo { limit, offset, .. } = super::document_page_info(params)?;
     let filtered = params.kind.is_some()
         || !params.status.is_empty()
         || !params.r#type.is_empty()
@@ -614,6 +618,22 @@ pub(super) fn document_list_with(
             total,
         },
     })
+}
+
+pub(super) fn document_list_page(
+    view: &Query<'_>,
+    states: Vec<(String, Option<String>)>,
+    page: PageInfo,
+) -> Result<DocumentList, IngestError> {
+    let mut documents = Vec::with_capacity(states.len());
+    for (id, status) in states {
+        if let Some(row) = store::find_document(view, &id)? {
+            let mut summary = document_summary(view, &row)?;
+            summary.parse_status = status;
+            documents.push(summary);
+        }
+    }
+    Ok(DocumentList { documents, page })
 }
 
 /// 项目统计里导入一侧的数（ADR-0043 D136）：文件数、随手记数、明文大小之和、导入批次数（同 `batch list` 的缺省口径）。

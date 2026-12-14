@@ -53,14 +53,21 @@ pub(super) const GROUPS: &[Group] = &[Group {
     summary: "随手记：把一段文字（口述、聊天记录、现场发现）记进项目",
 }];
 
+const TEXT_ARG: ArgSpec = ArgSpec::option(
+    "text",
+    "正文",
+    "笔记正文。写 - 表示从标准输入读取（推荐）；直接把正文写在命令行上会进入 shell 历史与进程列表，不要用于口令等敏感内容。\
+     不带 --text 与 --from-clipboard 时，在终端里逐行输入（Ctrl-D 结束，Windows 按 Ctrl-Z 再回车）",
+);
+const CLIPBOARD_ARG: ArgSpec = ArgSpec::flag("from_clipboard", "读取系统剪贴板里的文本作为正文");
+const NO_PARSE_ARG: ArgSpec = ArgSpec::flag(
+    "no_parse",
+    "记下之后不接着解析（缺省接着消费本项目的解析队列，结果里带 parse）",
+);
+
 const ADD_ARGS: &[ArgSpec] = &[
-    ArgSpec::option(
-        "text",
-        "正文",
-        "笔记正文。写 - 表示从标准输入读取（推荐）；直接把正文写在命令行上会进入 shell 历史与进程列表，不要用于口令等敏感内容。\
-         不带 --text 与 --from-clipboard 时，在终端里逐行输入（Ctrl-D 结束，Windows 按 Ctrl-Z 再回车）",
-    ),
-    ArgSpec::flag("from_clipboard", "读取系统剪贴板里的文本作为正文"),
+    TEXT_ARG,
+    CLIPBOARD_ARG,
     ArgSpec::option(
         "source",
         "来源",
@@ -73,10 +80,9 @@ const ADD_ARGS: &[ArgSpec] = &[
     )
     .choices(&["append", "remind"]),
     PROJECT_ARG,
-    ArgSpec::flag(
-        "no_parse",
-        "记下之后不接着解析（缺省接着消费本项目的解析队列，结果里带 parse）",
-    ),
+    super::classify::CATEGORY_ARG,
+    super::classify::TAG_ARG,
+    NO_PARSE_ARG,
 ];
 
 const NOTE_ARG: ArgSpec = ArgSpec::positional("note", "笔记", "完整的笔记 UUID").required();
@@ -85,9 +91,9 @@ const EDIT_ARGS: &[ArgSpec] = &[
     NOTE_ARG,
     PROJECT_ARG,
     ArgSpec::option("base_version", "版本", "开始编辑时的完整版本 UUID").required(),
-    ADD_ARGS[0],
-    ADD_ARGS[1],
-    ADD_ARGS[5],
+    TEXT_ARG,
+    CLIPBOARD_ARG,
+    NO_PARSE_ARG,
 ];
 const DELETE_ARGS: &[ArgSpec] = &[NOTE_ARG, PROJECT_ARG, YES_ARG, super::lifecycle::PLAN_ARG];
 
@@ -116,8 +122,6 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         )
         .mcp("add_note")
         .args(ADD_ARGS)
-        // ADR-0052 的契约先行：这些字段待核心线实现后开放。
-        .pending_fields(&["category", "tag"])
         .examples(&[
             Example {
                 note: "从标准输入读取正文（推荐，正文不留在命令行上）；PowerShell 先设 $OutputEncoding = [System.Text.UTF8Encoding]::new()，再 '内容' | clairmap note add --text -",
@@ -467,7 +471,8 @@ fn edit(engine: &Engine, params: NoteEditParams) -> Result<Reply<NoteEditResult>
         if params.no_parse {
             super::extract::maintain_graph(engine, &session, &runtime, false, None, None);
         }
-        result.parse = super::pipeline::note_follow(engine, &runtime, &session, params.no_parse);
+        result.parse =
+            super::pipeline::note_follow(engine, &runtime, &session, params.no_parse, false);
     }
     Ok(Reply::ok(result))
 }
@@ -480,9 +485,8 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         on_duplicate,
         project,
         no_parse,
-        // 尚未开放（ADR-0052），调用时给了就已在注册表一层被拒绝。
-        category: _,
-        tag: _,
+        category,
+        tag,
     } = params;
     if from_clipboard && engine.mcp_access.is_some() {
         return Err(CommandError::new(
@@ -491,6 +495,8 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         ));
     }
     validate_input(text.as_deref(), from_clipboard)?;
+    let tags = crate::modules::classify::validate(category.as_deref(), &tag)
+        .map_err(CommandError::usage)?;
     let (runtime, session) = write_session(engine, project.as_deref(), AuditAction::NoteAdd)?;
     let config = write_config(engine, &runtime, &session.id)?;
     // 归档项目已在上一步被拒绝：被拒绝时不读剪贴板。
@@ -501,13 +507,21 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
     let options = NoteOptions {
         on_duplicate: on_duplicate.unwrap_or(config.import.on_duplicate),
         source: source.as_deref(),
+        category: category.as_deref(),
+        tags: &tags,
     };
     let mut result = note::add_note(&session, &body, &options)
         .map(NoteAddResult::from)
         .map_err(note_error)?;
     // 记下之后接着消费本项目的解析队列（ADR-0035 D55 第 1 点；sandbox.md 第 14.3 节）：没有新入队的任务时也消费队列里
     // 已有的；遇到冲突或被沙箱拒绝只给一条提示，笔记照常保存，任务留在 `queued`（`--no-parse` 跳过）。
-    result.parse = super::pipeline::note_follow(engine, &runtime, &session, no_parse);
+    result.parse = super::pipeline::note_follow(
+        engine,
+        &runtime,
+        &session,
+        no_parse,
+        engine.via == clairmap_contracts::audit::Via::Cli,
+    );
     if engine.mcp_access.is_none()
         && config.display.mask_secrets
         && let Some(duplicate) = &mut result.duplicate

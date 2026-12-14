@@ -45,6 +45,8 @@ pub(crate) struct NoteOptions<'a> {
     /// 来源说明（如“客户 IT 口述”）：规则与导入的 `--source` 相同（`ingest::normalize_source`）：去首尾空白，最长
     /// [`SOURCE_MAX_CHARS`] 个字符，不含控制字符与不可见的格式字符；空串与只有空白按“没有填”处理。
     pub(crate) source: Option<&'a str>,
+    pub(crate) category: Option<&'a str>,
+    pub(crate) tags: &'a [String],
 }
 
 impl Default for NoteOptions<'_> {
@@ -52,6 +54,8 @@ impl Default for NoteOptions<'_> {
         Self {
             on_duplicate: DuplicatePolicy::Append,
             source: None,
+            category: None,
+            tags: &[],
         }
     }
 }
@@ -181,7 +185,29 @@ pub(crate) fn add_note(
     };
     let added = session.db.write(
         OpSpec::new(AuditAction::NoteAdd, session.via).target(target),
-        |tx| record(tx, &prepared, &ctx, &note_id, &version_id),
+        |tx| {
+            let added = record(tx, &prepared, &ctx, &note_id, &version_id)?;
+            if added.created_note && (opts.category.is_some() || !opts.tags.is_empty()) {
+                let changes = crate::modules::classify::apply(
+                    tx,
+                    &added.document_id,
+                    &clairmap_contracts::classify::DocClassifyParams {
+                        category: opts.category.map(str::to_owned),
+                        tag: opts.tags.to_vec(),
+                        ..Default::default()
+                    },
+                    "note_add",
+                )?;
+                tx.merge_detail(crate::modules::classify::audit(
+                    opts.category,
+                    None,
+                    &changes,
+                    &ids,
+                )?);
+                crate::modules::navigation::refresh(tx, &added.document_id, false)?;
+            }
+            Ok::<_, NoteError>(added)
+        },
     )?;
     Ok(added)
 }

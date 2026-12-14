@@ -43,6 +43,7 @@ pub(super) fn add_with(
         &NoteOptions {
             on_duplicate,
             source,
+            ..NoteOptions::default()
         },
     )
     .expect("添加笔记")

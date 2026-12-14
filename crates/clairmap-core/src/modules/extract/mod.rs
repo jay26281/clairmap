@@ -96,7 +96,8 @@ pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::projection::document_spans;
 pub(crate) use self::rule_version::{
-    RuleProof, global_rule_revision, verified as verified_rule_proof, verified_extraction,
+    RuleProof, extraction_proof, global_rule_revision, verified as verified_rule_proof,
+    verified_extraction,
 };
 #[cfg(test)]
 pub(crate) use self::ruleset::assembly_count;
@@ -107,7 +108,7 @@ pub(crate) use self::ruleset::{
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::run::{
-    ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, run_extract,
+    ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, PreparedRules, run_extract,
     run_extract_committing, run_extract_configured, run_extract_with,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
@@ -189,6 +190,54 @@ pub(crate) static GLOBAL_MIGRATIONS: ModuleMigrations = ModuleMigrations {
 };
 
 pub(crate) use source::retire_previous_model_source;
+
+/// 供导航使用的活标签及其规则出处。
+pub(crate) fn navigation_tags(
+    view: &crate::infra::db::Query<'_>,
+    doc: &str,
+) -> Result<Vec<(String, String)>, crate::infra::db::SqlError> {
+    if !crate::infra::db::has_migration(view, "ext", 1)? {
+        return Ok(Vec::new());
+    }
+    view.query_all(
+        "SELECT tag,source || ':' || rule || '@' || pack_version FROM ext_doc_tag
+         WHERE document_id=?1 AND deleted=0 ORDER BY tag,source,rule,tag_id",
+        &[doc.into()],
+        |r| Ok((r.get_text(0)?, r.get_text(1)?)),
+    )
+}
+
+/// 按当前解析代且仍生效的提及统计类型，只读类型与位置。
+pub(crate) fn navigation_entities(
+    view: &crate::infra::db::Query<'_>,
+    doc: &str,
+) -> Result<Vec<(clairmap_contracts::ontology::EntityType, u64)>, crate::infra::db::SqlError> {
+    if !crate::infra::db::has_migration(view, "ext", 1)? {
+        return Ok(Vec::new());
+    }
+    let Some(ir) = crate::modules::parse::current_ir(view, doc)? else {
+        return Ok(Vec::new());
+    };
+    let mentions = view.query_all(
+        "SELECT entity_type, block_id, mention_id FROM ext_mention WHERE document_id=?1 AND deleted=0 AND example=0",
+        &[doc.into()], |r| Ok((r.get_text(0)?,r.get_text(1)?,r.get_text(2)?)),
+    )?;
+    if mentions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let blocks = crate::modules::parse::navigation_blocks(view, doc, ir.generation)?;
+    let mut counts = std::collections::BTreeMap::new();
+    let rejected = crate::modules::resolve::rejected_mentions(view, doc)?;
+    for (kind, block, mention) in mentions {
+        if !rejected.contains(&mention)
+            && blocks.contains(&block)
+            && let Some(kind) = crate::infra::db::parse_enum(&kind)
+        {
+            *counts.entry(kind).or_default() += 1;
+        }
+    }
+    Ok(counts.into_iter().collect())
+}
 
 #[cfg(test)]
 mod tests {

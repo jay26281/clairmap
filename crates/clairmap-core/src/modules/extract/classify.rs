@@ -696,6 +696,7 @@ impl Drain<'_> {
                 return Ok(false);
             }
             store::write_yara_tags(tx, &document_id, &tags)?;
+            crate::modules::navigation::refresh(tx, &document_id, true)?;
             super::commit::set_yara_generation(tx, &document_id, Some(generation))?;
             store::upsert_classification(
                 tx,

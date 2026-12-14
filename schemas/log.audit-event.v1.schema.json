@@ -282,6 +282,11 @@
           "const": "risk_analyze",
           "description": "项目风险分析的有界批次，只记录阶段与计数（D184）。",
           "type": "string"
+        },
+        {
+          "const": "doc_classify",
+          "description": "人工设置资料分类，审计只记录分类代码、标签 ID 与计数。",
+          "type": "string"
         }
       ]
     },

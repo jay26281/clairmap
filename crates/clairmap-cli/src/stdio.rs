@@ -37,6 +37,10 @@ pub(crate) trait Io {
         false
     }
 
+    fn stderr_is_terminal(&self) -> bool {
+        false
+    }
+
     /// 有界地读完标准输入（至多 `max` 字节）；超过上限返回 [`ReadLimitedError::TooLarge`]，不读完整个输入。
     fn read_stdin(&self, max: usize) -> Result<Zeroizing<Vec<u8>>, ReadLimitedError>;
 
@@ -65,6 +69,10 @@ impl Io for StdIo {
         std::io::stdin().is_terminal()
     }
 
+    fn stderr_is_terminal(&self) -> bool {
+        std::io::stderr().is_terminal()
+    }
+
     fn read_stdin(&self, max: usize) -> Result<Zeroizing<Vec<u8>>, ReadLimitedError> {
         read_limited(std::io::stdin().lock(), max)
     }
@@ -82,8 +90,7 @@ impl Io for StdIo {
     }
 
     fn painter(&self) -> Option<Arc<dyn Painter>> {
-        std::io::stderr()
-            .is_terminal()
+        self.stderr_is_terminal()
             .then(|| Arc::new(StderrPainter::default()) as Arc<dyn Painter>)
     }
 

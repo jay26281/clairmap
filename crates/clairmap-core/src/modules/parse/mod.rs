@@ -196,14 +196,22 @@ impl Trigger {
     }
 }
 
+/// 解析小批的计时及协作信号。
+pub(crate) struct ParseSlice<'a> {
+    /// 从沙箱准备与长操作登记完成后计时。
+    pub(crate) time: std::time::Duration,
+    /// 让行或总预算到期时停止认领，收尾已派发的任务。
+    pub(crate) stop: Option<&'a (dyn Fn() -> bool + Sync)>,
+}
+
 /// 一次消费运行的请求（命令层构造）。
 pub(crate) struct ParseRequest<'a> {
     /// 触发方式。
     pub(crate) trigger: Trigger,
     /// 至多认领多少个不同的任务（`parse run` 的数量限制）；`None` 为直到队列空。本次运行里的重试不另算。
     pub(crate) limit: Option<u64>,
-    /// 流水线消费预算，从沙箱准备与长操作登记完成后计时。
-    pub(crate) batch_time: Option<std::time::Duration>,
+    /// 流水线时间片；普通解析消费没有此限制。
+    pub(crate) batch_time: Option<ParseSlice<'a>>,
     /// 交给 broker 的运行上下文（产品位置、项目目录、生效的沙箱配置）。
     pub(crate) run: RunContext<'a>,
     /// `sandbox.min_level` 来自哪一层（审计的 `min_level_source`）。
@@ -566,6 +574,7 @@ pub(crate) fn requeue_blocked(
     let mut requeued = 0;
     for (subject, generation) in subjects {
         if jobs::requeue(tx, &subject, generation.saturating_add(1))? {
+            crate::modules::navigation::refresh(tx, &subject, false)?;
             requeued += 1;
         }
     }
@@ -1321,18 +1330,33 @@ pub(crate) fn retire_document(tx: &mut Tx<'_>, document: &str) -> Result<(), Sql
     store::retire_document(tx, document)
 }
 
+pub(crate) fn hold_tree(tx: &mut Tx<'_>, root: &str) -> Result<u64, SqlError> {
+    let docs = jobs::hold_tree(tx, root)?;
+    crate::modules::navigation::refresh_status(tx, &docs)?;
+    Ok(docs.len() as u64)
+}
+
+pub(crate) fn resume_held(tx: &mut Tx<'_>, root: Option<&str>) -> Result<u64, SqlError> {
+    let docs = jobs::resume_held(tx, root)?;
+    crate::modules::navigation::refresh_status(tx, &docs)?;
+    Ok(docs.len() as u64)
+}
+
 /// 重新入队与失败统计使用同一批当前任务，在写事务里再次核对资料可见性和代次。
 pub(crate) fn retry_failed(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
     let mut failed = Vec::new();
     visit_current_tasks(&tx.query_view(), |task| {
         if task.state == TaskState::Failed {
-            failed.push(task.task_id);
+            failed.push((task.task_id, task.subject_id));
         }
         Ok(())
     })?;
     let mut requeued = 0;
-    for task in failed {
-        requeued += u64::from(jobs::retry_failed_parse_task(tx, &task)?);
+    for (task, document) in failed {
+        if jobs::retry_failed_parse_task(tx, &task)? {
+            crate::modules::navigation::refresh(tx, &document, false)?;
+            requeued += 1;
+        }
     }
     Ok(requeued)
 }
@@ -1351,10 +1375,12 @@ pub(crate) fn requeue_document(
                 .checked_add(1)
                 .ok_or_else(|| SqlError::row_shape(0))?;
             jobs::requeue(tx, document_id, generation)?;
+            crate::modules::navigation::refresh(tx, document_id, false)?;
             Ok(Some(generation))
         }
         None => {
             jobs::requeue(tx, document_id, 0)?;
+            crate::modules::navigation::refresh(tx, document_id, false)?;
             Ok(Some(0))
         }
     }
@@ -1402,6 +1428,7 @@ pub(crate) fn requeue_ocr_pending(tx: &mut Tx<'_>, limit: u64) -> Result<u64, Sq
             .as_ref()
             .is_some_and(|task| task.generation == generation && task.state == TaskState::Done);
         if is_latest_done && jobs::requeue(tx, &document_id, generation.saturating_add(1))? {
+            crate::modules::navigation::refresh(tx, &document_id, false)?;
             requeued += 1;
         }
     }
@@ -1461,6 +1488,7 @@ fn requeue_unsupported_where(
             continue;
         }
         jobs::requeue(tx, &document_id, generation.saturating_add(1))?;
+        crate::modules::navigation::refresh(tx, &document_id, false)?;
         requeued += 1;
     }
     Ok(requeued)
@@ -1562,4 +1590,41 @@ pub(crate) fn location_block(
     block_id: &str,
 ) -> Result<Option<IrBlock>, SqlError> {
     store::block_by_id(view, document, generation, block_id).map(|row| row.map(ir_block))
+}
+
+/// 当前代的解析状态与已识别格式，供导航摘要读取。
+pub(crate) fn navigation_state(
+    view: &Query<'_>,
+    doc: &str,
+) -> Result<(String, Option<String>), SqlError> {
+    let Some(task) = jobs::latest_task(view, doc)? else {
+        return Ok(("none".into(), None));
+    };
+    let result = store::find_result(view, doc, task.generation)?;
+    let state = document_parse_state(
+        task.state,
+        result
+            .as_ref()
+            .is_some_and(|row| row.state != RESULT_SUPERSEDED),
+    );
+    let detected = match result {
+        Some(row) if row.state != RESULT_SUPERSEDED => row.detected,
+        _ => store::latest_result(view, doc)?.and_then(|row| row.detected),
+    };
+    Ok((state.unwrap_or("none").into(), detected))
+}
+
+pub(crate) fn navigation_blocks(
+    view: &Query<'_>,
+    doc: &str,
+    generation: u32,
+) -> Result<std::collections::BTreeSet<String>, SqlError> {
+    Ok(view
+        .query_all(
+            "SELECT block_id FROM prs_block WHERE document_id=?1 AND generation=?2",
+            &[doc.into(), generation.into()],
+            |r| r.get_text(0),
+        )?
+        .into_iter()
+        .collect())
 }

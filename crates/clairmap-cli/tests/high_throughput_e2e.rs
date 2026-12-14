@@ -45,3 +45,51 @@ fn sec_007_high_throughput_requires_terminal_and_reports_the_active_mode() {
             .any(|f| f["code"] == "HIGH_THROUGHPUT_ON")
     );
 }
+
+#[test]
+fn sec_007_high_throughput_advice_stays_structured_in_non_interactive_commands() {
+    let sandbox = Sandbox::new("high-throughput-advice");
+    sandbox.init();
+    std::fs::write(
+        sandbox.data().join("config.toml"),
+        "[performance]\nhigh_throughput = true\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        sandbox
+            .command(args)
+            .env("CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT", "false")
+            .output()
+            .unwrap()
+    };
+    let text = run(&["project", "list"]);
+    assert!(text.status.success());
+    assert!(
+        !String::from_utf8(text.stderr)
+            .unwrap()
+            .contains("高吞吐模式")
+    );
+    let json = run(&["project", "list", "--json"]);
+    assert!(json.status.success());
+    assert!(
+        !String::from_utf8(json.stderr)
+            .unwrap()
+            .contains("高吞吐模式")
+    );
+    let data: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let advice = data["advice"].as_array().unwrap();
+    for code in ["HIGH_THROUGHPUT_ON", "HIGH_THROUGHPUT_ENV"] {
+        assert_eq!(advice.iter().filter(|item| item["code"] == code).count(), 1);
+    }
+    let status = run(&["pipeline", "status"]);
+    assert!(
+        String::from_utf8(status.stdout)
+            .unwrap()
+            .contains("高吞吐模式：开")
+    );
+    assert!(
+        String::from_utf8(status.stderr)
+            .unwrap()
+            .starts_with("环境变量 CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT")
+    );
+}

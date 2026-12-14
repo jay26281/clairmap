@@ -148,6 +148,11 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         Ok(())
     }
 
+    /// 前一条键集在工作预算内只推进了一部分，另一条键集从当前键留到下一页。
+    pub(crate) fn page_yielded(&self) -> bool {
+        self.yielded.get()
+    }
+
     pub(crate) fn projection(&self) -> ProjectionStatus {
         if self.yielded.get() && self.projection.state != ProjectionState::BackfillRequired {
             return ProjectionStatus {
@@ -266,6 +271,7 @@ impl Position {
 }
 
 pub(in crate::modules) const MAX_SCAN: u32 = 128;
+pub(in crate::modules) const MAX_SUMMARY_SCAN: u32 = 512;
 pub(in crate::modules) const MAX_SUPPORTS: u32 = 4096;
 
 pub(in crate::modules) fn full_id(id: &str, prefix: &str) -> bool {
@@ -748,9 +754,10 @@ pub(crate) fn entity_stats_page(
         _ => return Err(ReadError::Usage),
     };
     let state = state.as_ref().and_then(enum_text);
-    let mut rows = store::stats_candidates(snap.view, after, state.as_deref())?;
-    let more = rows.len() > MAX_SCAN as usize;
-    rows.truncate(MAX_SCAN as usize);
+    let scan = limit.clamp(MAX_SCAN, MAX_SUMMARY_SCAN);
+    let mut rows = store::stats_candidates(snap.view, after, state.as_deref(), scan)?;
+    let more = rows.len() > scan as usize;
+    rows.truncate(scan as usize);
     collect_page(
         snap,
         rows,
