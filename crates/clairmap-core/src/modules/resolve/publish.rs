@@ -248,38 +248,49 @@ fn matching_registration<'a>(
     .then_some(witness))
 }
 
-/// 仅为关系所需的明示主机名分配记录范围身份。它不能据地址或同名合并成全局主机。
-fn record_hosts<'a>(facts: impl Iterator<Item = &'a GraphMention>) -> BTreeSet<&'a str> {
-    let mut records = BTreeMap::<_, (usize, Option<&str>, usize, usize)>::new();
+/// 为表格、表单、配置里明示的主机名字段与人名字段分配记录范围身份（ontology.md 第 3 节）。
+/// 身份只按提及取，不据地址或同名合并成全局主机或同一个人。
+/// - 主机：记录里唯一的主机名字段（只有主机名一列的清单、带地址或账号的行都算）；
+/// - 人员：记录里唯一的姓名字段，且同一记录有唯一的手机号、邮箱、证件号或银行卡（关系要用）。
+fn record_births<'a>(
+    facts: impl Iterator<Item = &'a GraphMention>,
+) -> BTreeMap<&'a str, (&'static str, EntityType)> {
+    #[derive(Default)]
+    struct Seen<'a> {
+        hosts: Vec<&'a str>,
+        persons: Vec<&'a str>,
+        owned: BTreeMap<&'static str, usize>,
+    }
+    let mut records = BTreeMap::<_, Seen<'a>>::new();
     for fact in facts.filter(|m| eligible(m) && !m.example) {
         let Some((group, role)) = fact.record_role() else {
             continue;
         };
-        let (targets, host, accounts, ports) = records.entry(group).or_default();
+        let seen = records.entry(group).or_default();
         match (role, fact.entity_type) {
-            ("host", EntityType::Host) => {
-                *targets += 1;
-                *host = Some(fact.id.as_str());
+            ("host", EntityType::Host) => seen.hosts.push(fact.id.as_str()),
+            ("person", EntityType::Person) => seen.persons.push(fact.id.as_str()),
+            ("phone", EntityType::Phone) => *seen.owned.entry("phone").or_default() += 1,
+            ("email", EntityType::Email) => *seen.owned.entry("email").or_default() += 1,
+            ("id_card", EntityType::IdCard) => *seen.owned.entry("id_card").or_default() += 1,
+            ("bank_card", EntityType::BankCard) => {
+                *seen.owned.entry("bank_card").or_default() += 1;
             }
-            ("ip", EntityType::Ip)
-            | ("domain", EntityType::Domain)
-            | ("url", EntityType::Url)
-            | ("service", EntityType::Service) => *targets += 1,
-            ("account", EntityType::Account) => *accounts += 1,
-            ("port", EntityType::Service) => *ports += 1,
             _ => {}
         }
     }
-    records
-        .into_values()
-        .filter_map(|(targets, host, accounts, ports)| {
-            if targets == 1 && (accounts == 1 || ports == 1) {
-                host
-            } else {
-                None
-            }
-        })
-        .collect()
+    let mut births = BTreeMap::new();
+    for seen in records.into_values() {
+        if let [host] = seen.hosts.as_slice() {
+            births.insert(*host, ("record-host", EntityType::Host));
+        }
+        if let [person] = seen.persons.as_slice()
+            && seen.owned.values().any(|count| *count == 1)
+        {
+            births.insert(*person, ("record-person", EntityType::Person));
+        }
+    }
+    births
 }
 
 fn plan<'a>(input: &DocProjectionInput<'a>, include_manual: bool) -> Result<Plan<'a>, SqlError> {
@@ -307,7 +318,13 @@ fn plan<'a>(input: &DocProjectionInput<'a>, include_manual: bool) -> Result<Plan
         }
     }
     let mut plan = Plan::default();
-    let host_births = record_hosts(winners.iter().filter_map(|id| by_id.get(id).copied()));
+    let mut births = record_births(winners.iter().filter_map(|id| by_id.get(id).copied()));
+    // 段落、配置片段里写出的唯一主机名（同块还有账号或地址）也按提及建记录范围身份，作邻近关系的落点。
+    for host in extract::near_hosts(winners.iter().filter_map(|id| by_id.get(id).copied())) {
+        births
+            .entry(host)
+            .or_insert(("record-host", EntityType::Host));
+    }
     let peers = |fact: &GraphMention| {
         overlap_key(fact)
             .and_then(|key| by_location.get(&key))
@@ -374,14 +391,17 @@ fn plan<'a>(input: &DocProjectionInput<'a>, include_manual: bool) -> Result<Plan
                         identity.identity_kind,
                         None,
                     ))
-                } else if host_births.contains(fact.id.as_str()) {
+                } else if let Some(&(label, entity_type)) = births
+                    .get(fact.id.as_str())
+                    .filter(|(_, ty)| *ty == fact.entity_type)
+                {
                     let digest = input
                         .ids
-                        .labelled("record-host", &[fact.id.as_bytes()])
+                        .labelled(label, &[fact.id.as_bytes()])
                         .map_err(|_| SqlError::row_shape(0))?;
                     Some(seed(
                         format!("ent_{}", hex_lower(&digest[..16])),
-                        EntityType::Host,
+                        entity_type,
                         EntityIdentityKind::RecordScoped,
                         None,
                     ))
@@ -1305,6 +1325,58 @@ mod tests {
             partial: false,
             unbound: false,
         }
+    }
+
+    fn in_record(m: &mut GraphMention, group: &str, role: &str) {
+        use clairmap_contracts::ontology::AttributePair;
+        m.attributes.extend([
+            AttributePair {
+                name: "_record_group".into(),
+                value: group.into(),
+            },
+            AttributePair {
+                name: "_record_role".into(),
+                value: role.into(),
+            },
+            AttributePair {
+                name: "_clairmap_arbitration_v1".into(),
+                value: r#"{"structure":true}"#.into(),
+            },
+        ]);
+    }
+
+    // 测试样本·虚拟数据：只有主机名一列的清单、带号码的姓名行、正文里唯一的主机名都按提及建记录范围身份。
+    #[test]
+    fn ers_004_record_scoped_births_for_host_lists_named_people_and_prose_hosts() {
+        let group = |n: u8| format!("{n:032x}");
+        let mut host = fact(1, EntityType::Host, "fixtureapp01", Source::Rule);
+        in_record(&mut host, &group(1), "host");
+        let mut person = fact(2, EntityType::Person, "测试甲", Source::Rule);
+        in_record(&mut person, &group(2), "person");
+        let mut phone = fact(3, EntityType::Phone, "+8613800000000", Source::Rule);
+        in_record(&mut phone, &group(2), "phone");
+        let mut lonely = fact(4, EntityType::Person, "测试乙", Source::Rule);
+        in_record(&mut lonely, &group(3), "person");
+        let mut prose = fact(5, EntityType::Host, "fixtureapp02", Source::Rule);
+        prose.block_id = "blk_00000000000000000000000000000009".into();
+        let mut account = fact(6, EntityType::Account, "root", Source::Rule);
+        account.block_id = prose.block_id.clone();
+        let mentions = [host, person, phone, lonely, prose, account];
+        let mut births = record_births(mentions.iter());
+        for host in crate::modules::extract::near_hosts(mentions.iter()) {
+            births
+                .entry(host)
+                .or_insert(("record-host", EntityType::Host));
+        }
+        let born: BTreeMap<_, _> = births.into_iter().map(|(id, (_, ty))| (id, ty)).collect();
+        assert_eq!(
+            born,
+            BTreeMap::from([
+                (mentions[0].id.as_str(), EntityType::Host),
+                (mentions[1].id.as_str(), EntityType::Person),
+                (mentions[4].id.as_str(), EntityType::Host),
+            ])
+        );
     }
 
     #[test]

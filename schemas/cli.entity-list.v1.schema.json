@@ -25,7 +25,7 @@
         },
         {
           "const": "record_scoped",
-          "description": "仅在已验证记录中代表显式主机名的证据范围身份。",
+          "description": "仅在已验证记录中代表显式主机名或人名字段的证据范围身份。",
           "type": "string"
         }
       ]

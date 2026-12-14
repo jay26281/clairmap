@@ -443,8 +443,25 @@ fn lookup_header(
     {
         return Ok(None);
     }
+    // 已知表头只有在规则确实按它给列定了类型时才不让模型产出；布局推断失败（如首行口令留空的旧版本、
+    // 表头词认得但版式不规整）的列仍可由模型补上（D173）。
+    let cells: Vec<_> = headers
+        .iter()
+        .skip(1)
+        .take_while(|block| block.parent_seq == Some(parent))
+        .filter_map(|block| match block.kind {
+            BlockKind::TableCell {
+                row,
+                column,
+                row_span: 1,
+                col_span: 1,
+            } => Some((row, column, block.text.as_str())),
+            _ => None,
+        })
+        .collect();
+    let typed = clairmap_rules::engine::rule_typed_columns(&cells);
     Ok(headers.into_iter().skip(1).take_while(|block| block.parent_seq == Some(parent) && matches!(block.kind, BlockKind::TableCell { row: 0, .. })).find_map(|block| {
-        matches!(block.kind, BlockKind::TableCell { column: c, row_span: 1, col_span: 1, .. } if c == column).then(|| (block.block_id, clairmap_rules::engine::known_header(&block.text)))
+        matches!(block.kind, BlockKind::TableCell { column: c, row_span: 1, col_span: 1, .. } if c == column).then(|| (block.block_id, clairmap_rules::engine::known_header(&block.text) && typed.contains(&column)))
     }))
 }
 

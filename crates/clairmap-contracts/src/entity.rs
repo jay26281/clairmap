@@ -348,7 +348,7 @@ pub enum EntityIdentityKind {
     ManualSoft,
     /// 人工拆分创建的分区，使用 UUIDv7，不冒充确定性身份。
     ManualPartition,
-    /// 仅在已验证记录中代表显式主机名的证据范围身份。
+    /// 仅在已验证记录中代表显式主机名或人名字段的证据范围身份。
     RecordScoped,
 }
 
