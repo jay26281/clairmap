@@ -75,6 +75,11 @@ impl<'c> Tx<'c> {
         self.detail = Some(detail);
     }
 
+    /// 在同一事务的成功事件里追加一个模块的安全细节。
+    pub(crate) fn merge_detail(&mut self, detail: AuditDetail) {
+        self.detail = Some(self.detail.take().unwrap_or_default().merge(detail));
+    }
+
     /// 执行一条不返回行的语句，返回受影响的行数。不允许事务控制、PRAGMA 与 DDL。
     pub(crate) fn execute(&mut self, sql: &str, params: &[Param<'_>]) -> Result<usize, SqlError> {
         sql::execute(self.conn, sql, params, Guard::Write)

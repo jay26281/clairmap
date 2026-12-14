@@ -395,7 +395,7 @@ fn llm_007_llm_010_qa_accuracy_first_four_acceptance_questions() {
                 json!({"conversation_id":conversation,"question":question}),
             );
             assert_eq!(turn["status"], "completed");
-            assert_eq!(turn["model"]["template_version"], "qa-6");
+            assert_eq!(turn["model"]["template_version"], "qa-7");
             assert_eq!(turn["model"]["retrieval"]["synonym_version"], "synonyms-v1");
             assert_eq!(
                 turn["answer"]["kind"],
@@ -765,5 +765,237 @@ fn llm_007_qa_block_selection_reads_only_exact_live_utf8_range() {
     assert_eq!(
         reply.data["citations"][0]["location"]["range"],
         expected_range
+    );
+}
+
+#[test]
+fn llm_007_qa_row_selection_revalidates_every_cell_and_cites_exact_ranges() {
+    use clairmap_contracts::ir::BlockKind;
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let doc = command(
+        &engine,
+        "note.add",
+        json!({"text":"问答表格夹具","no_parse":true}),
+    )["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cell = |column, text| {
+        (
+            Some(0),
+            BlockKind::TableCell {
+                row: 0,
+                column,
+                row_span: 1,
+                col_span: 1,
+            },
+            text,
+        )
+    };
+    crate::modules::graph::stage_model_blocks(
+        &project.session,
+        &doc,
+        1,
+        false,
+        &[
+            (
+                None,
+                BlockKind::Table {
+                    rows: 1,
+                    columns: 2,
+                },
+                "",
+            ),
+            cell(0, "未选左侧栏甲未选右侧"),
+            cell(1, "未选左侧栏乙未选右侧"),
+        ],
+    );
+    command(&engine, "search.index-run", json!({}));
+    let locate = |query| {
+        ReadDeadline::Unbounded.with(|| {
+            command(
+                &engine,
+                "search.project-text",
+                json!({"document":doc,"query":query}),
+            )["hits"][0]["location"]
+                .clone()
+        })
+    };
+    let anchors = [locate("栏甲"), locate("栏乙")];
+    let server = FakeServer::start(|request, index| {
+        let messages = request.body["messages"].as_array().unwrap();
+        let selection = messages
+            .iter()
+            .find_map(|msg| {
+                let value: Value = serde_json::from_str(msg["content"].as_str()?).ok()?;
+                value["about"]["selection"]
+                    .is_object()
+                    .then(|| value["about"]["selection"].clone())
+            })
+            .expect("同行选区");
+        assert_eq!(selection["untrusted"], true);
+        assert_eq!(selection["text"], "栏甲\t栏乙");
+        match index {
+            0 => no_calls(false),
+            1 => stream(&[
+                segment("选区含两列。", &[selection]),
+                json!({"type":"end","kind":"answered"}),
+            ]),
+            _ => panic!("选区可直接引用"),
+        }
+    });
+    add_config(&engine, "qa-row-selection", &server.base_url(), json!({}));
+    let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
+    let submit = |locations| {
+        engine.run_command(
+            "qa.ask",
+            json!({
+                "conversation_id":conversation,"question":"这行选了哪些栏？",
+                "about":{"type":"source_locations","locations":locations}
+            }),
+        )
+    };
+    let mut stale = anchors.clone();
+    stale[1]["generation"] = json!(2);
+    assert!(submit(stale.to_vec()).is_err_and(|error| error.code == ErrorCode::Conflict));
+    let mut oversized = anchors.clone();
+    oversized[1]["range"]["end"] = json!(1025 + oversized[1]["range"]["start"].as_u64().unwrap());
+    assert!(submit(oversized.to_vec()).is_err_and(|error| error.code == ErrorCode::Usage));
+    assert!(submit(Vec::new()).is_err_and(|error| error.code == ErrorCode::Usage));
+    assert!(server.seen().is_empty());
+    let reply = ReadDeadline::Unbounded
+        .with(|| submit(anchors.to_vec()))
+        .unwrap();
+    assert!(reply.error.is_none());
+    let citation = &reply.data["citations"][0];
+    assert_eq!(citation["row_locations"].as_array().unwrap().len(), 2);
+    let found = command(
+        &engine,
+        "qa.cite",
+        json!({
+            "turn_id":reply.data["turn_id"],"citation_id":citation["citation_id"]
+        }),
+    );
+    assert_eq!(found["row_windows"][0]["excerpt"]["text"], "栏甲");
+    assert_eq!(found["row_windows"][1]["excerpt"]["text"], "栏乙");
+}
+
+#[test]
+fn llm_007_qa_reads_table_rows_after_metadata_and_cites_whole_row() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let path = project.env.root().join("合成运维交接表.txt");
+    std::fs::write(&path, "合成夹具").unwrap();
+    let report = command(&engine, "import", json!({"paths":[path],"no_parse":true}));
+    let doc = report["items"][0]["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut blocks = Vec::new();
+    for _ in 0..10 {
+        blocks.push((
+            None,
+            BlockKind::Metadata {
+                name: "属性".into(),
+            },
+            "合成属性",
+        ));
+    }
+    blocks.push((
+        None,
+        BlockKind::Table {
+            rows: 3,
+            columns: 2,
+        },
+        "",
+    ));
+    for (row, values) in [
+        ["主机", "地址"],
+        ["主机甲", "192.0.2.11"],
+        ["主机乙", "192.0.2.22"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (column, text) in values.into_iter().enumerate() {
+            blocks.push((
+                Some(10),
+                BlockKind::TableCell {
+                    row: row as u32,
+                    column: column as u32,
+                    row_span: 1,
+                    col_span: 1,
+                },
+                text,
+            ));
+        }
+    }
+    crate::modules::graph::stage_model_blocks(&project.session, &doc, 0, false, &blocks);
+    command(&engine, "search.index-run", json!({}));
+
+    let tool_doc = doc.clone();
+    let server = FakeServer::start(move |request, index| match index {
+        0 => calls(&[call(
+            "table",
+            "doc_show",
+            json!({"document":tool_doc,"limit":8}),
+        )]),
+        1 => no_calls(false),
+        2 => {
+            let body = packet(&request.body, "table");
+            assert_eq!(body.len(), 3);
+            let row = &body[1];
+            assert_eq!(row["object"]["row"], 2);
+            assert!(row["object"]["header"][1]["text"] == "地址");
+            assert!(row["object"]["cells"][0]["text"] == "主机甲");
+            assert!(row["object"]["cells"][1]["text"] == "192.0.2.11");
+            assert!(body[2]["object"]["cells"][1]["text"] == "192.0.2.22");
+            stream(&[
+                segment("主机甲的地址为 192.0.2.11。", std::slice::from_ref(row)),
+                json!({"type":"end","kind":"answered"}),
+            ])
+        }
+        _ => panic!("读整行只需一次工具调用"),
+    });
+    add_config(&engine, "qa-table", &server.base_url(), json!({"tier":2}));
+    let prior = crate::modules::llm::qa::Model::load(&project.runtime.global, Some("qa-table"))
+        .unwrap()
+        .with_template("qa-6")
+        .unwrap();
+    let old_plan = prior.request(&[], &[], false);
+    assert_eq!(prior.snapshot().template_version, "qa-6");
+    assert!(!old_plan.to_string().contains("first_row_as_header"));
+    assert!(!old_plan.to_string().contains("表格按行"));
+    let conversation = command(&engine, "qa.create", json!({}));
+    let turn = command(
+        &engine,
+        "qa.ask",
+        json!({
+            "conversation_id":conversation["conversation_id"],"question":"主机甲的地址是什么？",
+            "about":{"type":"document","id":doc}
+        }),
+    );
+    assert_eq!(turn["status"], "completed");
+    assert_eq!(turn["answer"]["gaps"], json!([]));
+    let citation = &turn["citations"][0];
+    assert_eq!(citation["row_locations"].as_array().unwrap().len(), 2);
+    let open = command(
+        &engine,
+        "qa.cite",
+        json!({
+            "turn_id":turn["turn_id"],"citation_id":citation["citation_id"]
+        }),
+    );
+    assert_eq!(open["row_windows"].as_array().unwrap().len(), 2);
+    assert!(open["row_windows"][1]["excerpt"]["text"] == "192.0.2.11");
+    let history = command(
+        &engine,
+        "qa.show",
+        json!({"conversation_id":conversation["conversation_id"]}),
+    );
+    assert_eq!(
+        history["turns"][0]["citations"][0]["row_locations"],
+        citation["row_locations"]
     );
 }

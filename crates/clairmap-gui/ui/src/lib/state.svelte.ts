@@ -97,6 +97,10 @@ export type Route =
       state?: "candidate" | "confirmed" | "rejected";
       /** 实体的置信度档位筛选（核心 `entity list --band`）；缺省为全部。 */
       band?: "high" | "medium" | "low";
+      /** 按值找（实体）：核心接受 `query` 时整个项目里找，否则只在已列出的这一页里找。 */
+      q?: string;
+      /** 实体的排序：出现次数（缺省）、值、置信度、相连关系数。 */
+      sort?: "evidence" | "value" | "confidence" | "degree";
       /** 选中的实体或关系 ID。 */
       selected?: string;
     }
@@ -318,6 +322,26 @@ export function goForward(): void {
     app.route = next;
     app.historyTick += 1;
   }
+}
+
+/**
+ * 资料页离开时记下的位置（试用评测第 4 节第 6 条）：筛选、视图与打开的资料（路由），列表的页码与滚动位置。
+ * 从左栏回到资料页时接着上次的样子，不从头开始。只在本窗口这次打开期间有效。
+ */
+export const docsMemory = {
+  /** 记下时的项目：换了项目就不恢复。 */
+  project: null as string | null,
+  route: null as Extract<Route, { page: "docs" }> | null,
+  /** 记下页码与滚动位置时的筛选与视图（对得上才恢复）。 */
+  key: "",
+  offset: 0,
+  scroll: 0,
+};
+
+/** 左栏“资料”的去处：上次离开时的筛选、视图与打开的资料；没有记下时是全部资料。 */
+export function lastDocsRoute(): Route {
+  const last = docsMemory.project === app.currentId ? docsMemory.route : null;
+  return last ? { page: "docs", filters: { ...last.filters }, ...(last.view ? { view: last.view } : {}), ...(last.doc ? { doc: last.doc } : {}) } : { page: "docs", filters: {} };
 }
 
 export function openOverlay(overlay: Overlay): void {

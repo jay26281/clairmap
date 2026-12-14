@@ -1,6 +1,6 @@
 //! 后台流水线的命令契约（PLT-019，ADR-0052 D174–D176；command-api.md 第 18 节）。
 //!
-//! 流水线是导入之后对一个项目的派生处理，分解析、抽取、图谱、索引、模型五段。各段的待办与状态仍归原模块所有，
+//! 流水线是导入之后对一个项目的派生处理，分解析、抽取、图谱、风险、索引、模型六段。各段的待办与状态仍归原模块所有，
 //! 这里只定义统一查询与推进它们的四条命令（`pipeline status / run / failures / retry`）的参数与输出，
 //! 以及 `import`、`parse run`、`doc reparse`、`password add` 共用的 `until` 参数。
 //!
@@ -19,7 +19,7 @@ use crate::parse_cmd::ReasonCount;
 // 枚举
 // ---------------------------------------------------------------------------------------------
 
-/// 流水线的一段（command-api.md 第 18.1 节）。顺序即推进顺序。
+/// 流水线的一段（command-api.md 第 18.1 节）。推进顺序见 `ALL`。
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -36,14 +36,17 @@ pub enum PipelineSegment {
     Index,
     /// 模型：语义分析队列；只在开启了自动模型分析且模型可用时推进（第 18.4 节）。
     Llm,
+    /// 风险：从事实快照推导发现（ADR-0053 D184）。
+    Risk,
 }
 
 impl PipelineSegment {
     /// 全部段，按推进顺序。
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Parse,
         Self::Extract,
         Self::Graph,
+        Self::Risk,
         Self::Index,
         Self::Llm,
     ];
@@ -57,6 +60,7 @@ impl PipelineSegment {
             Self::Graph => "graph",
             Self::Index => "index",
             Self::Llm => "llm",
+            Self::Risk => "risk",
         }
     }
 }
@@ -81,6 +85,8 @@ pub enum PipelineUntil {
     Index,
     /// 再加模型段（只在开启了自动模型分析且模型可用时；否则同 `index`）。
     All,
+    /// 再加风险分析。
+    Risk,
 }
 
 /// 一段的计数单位。
@@ -88,7 +94,7 @@ pub enum PipelineUntil {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SegmentUnit {
-    /// 资料（解析、抽取、图谱）。
+    /// 资料（解析、抽取、图谱、风险）。
     Document,
     /// 索引目标（一份资料的一个通道：元数据、笔记原文或正文）。
     IndexTarget,
@@ -107,6 +113,8 @@ pub enum SegmentState {
     WaitingLock,
     /// 只剩等待条件（见 [`WaitCondition`]），没有可做的待办。
     Waiting,
+    /// 有可做的待办，当前没有推进者。
+    Queued,
     /// 已追平。
     Idle,
     /// 不适用：归档项目的非索引段，或模型段不适用。
@@ -134,6 +142,8 @@ pub enum WaitCondition {
     BackfillRequired,
     /// 规则已变，待重抽：由用户启动 `extract run --stale`。
     RulesChanged,
+    /// 模型队列已持久暂停。
+    LlmPaused,
 }
 
 /// 索引目标的失败原因（ADR-0052 D175 第 2 点；索引新补记原因）。数据库忙与锁等待不是失败，项留在待办里。
@@ -251,7 +261,7 @@ pub struct PipelineRunParams {
     pub project: Option<String>,
     /// 只推进这些段（可重复，取并集）；缺省全部（模型段只在条件满足时）。
     #[serde(default)]
-    #[schemars(length(max = 5))]
+    #[schemars(length(max = 6))]
     pub segment: Vec<PipelineSegment>,
     /// 本次调用的预算（秒），到了在批边界收尾；缺省不限，跑到追平。界面后台每次给约 30 秒。
     #[serde(default)]
@@ -355,10 +365,12 @@ pub struct PipelineFailure {
     pub reason: String,
     /// 原因说明：核心按代码取自固定文案表的中文，不含资料内容、文件名与路径。
     pub reason_text: String,
-    /// 最近一次尝试的时间（RFC 3339 UTC）。
-    pub last_attempt_at: String,
-    /// 已计入的尝试次数。
-    pub attempts: u32,
+    /// 最近一次尝试的时间（RFC 3339 UTC）；旧记录没有时间时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<String>,
+    /// 已计入的尝试次数；旧记录没有次数时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<u32>,
     /// 能否重试（`pipeline retry`）。
     pub retryable: bool,
     /// 模型段：任务 ID。
@@ -481,7 +493,7 @@ mod tests {
                     .to_string()
             })
             .collect();
-        assert_eq!(texts, ["parse", "extract", "graph", "index", "llm"]);
+        assert_eq!(texts, ["parse", "extract", "graph", "risk", "index", "llm"]);
         for segment in PipelineSegment::ALL {
             assert_eq!(
                 serde_json::to_value(segment).expect("可序列化"),

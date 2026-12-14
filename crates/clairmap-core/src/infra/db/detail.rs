@@ -165,6 +165,18 @@ impl AuditDetail {
         self.put(key, value)
     }
 
+    /// 一组已去重的记录 ID。只接受与单个 ID 相同的字符集与长度。
+    pub(crate) fn ids(self, key: &'static str, values: Vec<String>) -> Self {
+        let value = if values.iter().all(|value| is_safe_token(value)) {
+            Ok(Value::Array(
+                values.into_iter().map(Value::String).collect(),
+            ))
+        } else {
+            Err(DetailError::InvalidValue { key })
+        };
+        self.put(key, value)
+    }
+
     /// 哈希：小写十六进制，16 至 128 个字符（检查点的 `key_id`，即签名公钥的 SHA-256 指纹，用它）。
     pub(crate) fn hash(self, key: &'static str, value: &str) -> Self {
         let value = if is_hex_hash(value) {
@@ -253,6 +265,7 @@ mod tests {
             .flag("plaintext", false)
             .label("phase", "begin")
             .id("batch", "0190aaaa-0000-7000-8000-000000000001")
+            .ids("tag_ids", vec!["cl_001".into(), "cl_002".into()])
             .hash("manifest", &"ab".repeat(32))
             .base64("signature", "q83vEjRWeJA+/w==")
             .into_value()
@@ -261,7 +274,14 @@ mod tests {
         assert_eq!(detail["files"], 12);
         assert_eq!(detail["phase"], "begin");
         assert_eq!(detail["plaintext"], false);
-        assert_eq!(detail.as_object().map(Map::len), Some(6));
+        assert_eq!(detail["tag_ids"], serde_json::json!(["cl_001", "cl_002"]));
+        assert_eq!(detail.as_object().map(Map::len), Some(7));
+        assert_eq!(
+            AuditDetail::new()
+                .ids("tag_ids", vec!["标签文字".into()])
+                .into_value(),
+            Err(DetailError::InvalidValue { key: "tag_ids" })
+        );
     }
 
     #[test]

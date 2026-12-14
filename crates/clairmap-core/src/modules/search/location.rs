@@ -634,42 +634,31 @@ pub(crate) fn locate(
             id,
             field,
         } => {
-            let current = parse::search_generation(view, scope.document)?;
-            out.location = Some(scope.block(*generation, id, *field, None, None));
-            if stale_epoch || current != Some(*generation) {
-                missing(
-                    &mut out,
-                    stale_epoch || current.is_some_and(|g| g > *generation),
-                );
-            } else if let Some(block) =
-                parse::location_block(view, scope.document, *generation, id)?
+            if locate_block(
+                view,
+                &scope,
+                (*generation, id, *field),
+                req.range,
+                stale_epoch,
+                &mut out,
+            )? && *field == LocationField::Text
             {
-                if let Some(text) = field_text(&block, *field) {
-                    let location = scope.block(*generation, id, *field, req.range, Some(&block));
-                    match_window(&mut out, location, text, req.range)?;
-                    if *field == LocationField::Text {
-                        let rule_current =
-                            rule_input_current(snap, target.global, scope.document, *generation)?;
-                        if !rule_current {
-                            mark_pending(&mut out);
-                        }
-                        next = reverse(
-                            snap,
-                            &scope,
-                            *generation,
-                            id,
-                            req.range,
-                            start,
-                            limit,
-                            rule_current,
-                            &mut out,
-                        )?;
-                    }
-                } else {
-                    missing(&mut out, false);
+                let rule_current =
+                    rule_input_current(snap, target.global, scope.document, *generation)?;
+                if !rule_current {
+                    mark_pending(&mut out);
                 }
-            } else {
-                missing(&mut out, false);
+                next = reverse(
+                    snap,
+                    &scope,
+                    *generation,
+                    id,
+                    req.range,
+                    start,
+                    limit,
+                    rule_current,
+                    &mut out,
+                )?;
             }
         }
         Selector::Mention {
@@ -733,6 +722,72 @@ pub(crate) fn locate(
         return Err(ReadError::Budget);
     }
     Ok((Some(out), next))
+}
+
+/// 无反查条件时只读文档修订、生效代和块 ID 索引，不为跳转装载图谱快照。
+pub(crate) fn block_position(
+    view: &Query<'_>,
+    project: &str,
+    document: &str,
+    req: &Request<'_>,
+) -> ReadResult<Option<DocLocate>> {
+    let Selector::Block {
+        generation,
+        id,
+        field,
+    } = req.selector
+    else {
+        return Err(ReadError::Usage);
+    };
+    let Some(epoch) = ingest::location_document(view, document)? else {
+        return Ok(None);
+    };
+    let stale_epoch = req
+        .epoch
+        .as_ref()
+        .is_some_and(|expected| *expected != epoch);
+    let scope = Scope {
+        project,
+        document,
+        epoch: req.epoch.clone().unwrap_or(epoch),
+    };
+    let mut out = output(LocateState::Exact, None, graph::projection_status(view)?);
+    locate_block(
+        view,
+        &scope,
+        (generation, id, field),
+        req.range,
+        stale_epoch,
+        &mut out,
+    )?;
+    Ok(Some(out))
+}
+
+fn locate_block(
+    view: &Query<'_>,
+    scope: &Scope<'_>,
+    (generation, id, field): (u32, &str, LocationField),
+    range: Option<ByteRange>,
+    stale_epoch: bool,
+    out: &mut DocLocate,
+) -> ReadResult<bool> {
+    let current = parse::search_generation(view, scope.document)?;
+    out.location = Some(scope.block(generation, id, field, None, None));
+    if stale_epoch || current != Some(generation) {
+        missing(out, stale_epoch || current.is_some_and(|g| g > generation));
+        return Ok(false);
+    }
+    let Some(block) = parse::location_block(view, scope.document, generation, id)? else {
+        missing(out, false);
+        return Ok(false);
+    };
+    let Some(text) = field_text(&block, field) else {
+        missing(out, false);
+        return Ok(false);
+    };
+    let location = scope.block(generation, id, field, range, Some(&block));
+    match_window(out, location, text, range)?;
+    Ok(true)
 }
 
 fn rule_input_current(

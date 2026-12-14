@@ -1,0 +1,15 @@
+{
+  "$id": "urn:clairmap:schema:cli.mcp-status:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "配置中的明文确认状态。",
+  "properties": {
+    "plaintext_confirmed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "plaintext_confirmed"
+  ],
+  "title": "McpStdioStatus",
+  "type": "object"
+}

@@ -646,7 +646,11 @@ impl Db {
                         .and_then(|modified| SystemTime::now().duration_since(modified).ok())
                         .is_some_and(|age| age >= ORPHAN_LOCK_MIN_AGE)
             });
-            if op_id == IndexReservation::NAME || registered.contains(op_id) || !old_enough {
+            // 固定名称的保留锁一直复用同一个文件，避免两个推进者各自锁住不同的文件。
+            if matches!(op_id, IndexReservation::NAME | GraphReservation::NAME)
+                || registered.contains(op_id)
+                || !old_enough
+            {
                 continue;
             }
             match claim_lock(&self.core.path, op_id) {
@@ -786,6 +790,49 @@ pub(crate) fn project_has_live_ops(db_path: &Path) -> Result<bool, DbError> {
         }
     }
     Ok(false)
+}
+
+impl super::ReadOnlyDb {
+    /// 轮询状态只认仍然持锁的长操作；崩溃后未恢复的登记不代表正在运行。
+    pub(crate) fn live_actions(&self) -> Result<Vec<AuditAction>, DbError> {
+        let rows = self.read(|view| {
+            view.query_all("SELECT op_id, action FROM sys_open_op", &[], |row| {
+                Ok((row.get_text(0)?, row.get_text(1)?))
+            })
+        })?;
+        let mut actions = Vec::new();
+        for (id, action) in rows {
+            if let Some(action) = super::parse_enum(&action)
+                && matches!(claim_lock(self.path(), &id), Ok(Claim::Held))
+            {
+                actions.push(action);
+            }
+        }
+        Ok(actions)
+    }
+}
+
+/// 图谱投影按事务记审计。事务之间的存活由这把项目专用锁表示。
+pub(crate) struct GraphReservation {
+    _lock: OpLock,
+}
+
+impl GraphReservation {
+    const NAME: &str = "graph-projection-reservation";
+
+    pub(crate) fn acquire(path: &Path) -> Result<Self, DbError> {
+        match OpLock::acquire(path, Self::NAME) {
+            Ok(lock) => Ok(Self { _lock: lock }),
+            Err(DbError::Io { source, .. }) if source.kind() == io::ErrorKind::WouldBlock => {
+                Err(DbError::OpConflict)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn live(path: &Path) -> Result<bool, DbError> {
+        Ok(matches!(claim_lock(path, Self::NAME)?, Claim::Held))
+    }
 }
 
 /// 已经拿到生命周期锁、尚未打开项目库期间的检索维护保留。

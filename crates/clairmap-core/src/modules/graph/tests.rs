@@ -312,14 +312,15 @@ fn grf_001_entity_relation_read_verified_evidence_and_reject_cursor_reuse() {
             .len(),
         before
     );
-    // 长操作中间的事实批没有单独的审计事件，游标也不能继续使用。
+    // 抽取期间可以读已提交的快照。事实批更新图代次，虽然没有单独记审计，游标仍须失效。
     let op =
         f.p.session
             .db
             .begin_op(OpSpec::new(AuditAction::Extract, Via::Cli))
             .unwrap();
-    let refused = engine.run_command("entity.list", json!({"limit":1}));
-    assert!(refused.is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::Conflict));
+    let live = ok(&engine, "entity.list", json!({"limit":1}));
+    assert_eq!(live["items"].as_array().unwrap().len(), 1);
+    let live_cursor = live["next_cursor"].as_str().unwrap();
     let events = crate::modules::audit::list_events(&f.p.session.db)
         .unwrap()
         .len();
@@ -328,7 +329,7 @@ fn grf_001_entity_relation_read_verified_evidence_and_reject_cursor_reuse() {
             "UPDATE grf_doc_projection SET pending_input = published_input, state = 'pending', reason = 'queued' WHERE document_id = ?1",
             &[(&f.doc).into()],
         )?;
-        Ok::<_, SqlError>(())
+        super::maintenance::advance_graph_generation(tx)
     })
     .unwrap();
     assert_eq!(
@@ -339,7 +340,7 @@ fn grf_001_entity_relation_read_verified_evidence_and_reject_cursor_reuse() {
     );
     assert!(
         engine
-            .run_command("entity.list", json!({"cursor":cursor}))
+            .run_command("entity.list", json!({"cursor":live_cursor}))
             .is_err_and(|e| e.code == clairmap_contracts::cli::ErrorCode::Conflict)
     );
     op.finish(crate::infra::db::AuditDetail::new()).unwrap();
@@ -387,6 +388,7 @@ fn grf_001_ers_002_source_time_and_document_match_the_same_evidence() {
                             &EntityFilter {
                                 evidence: EvidenceFilter {
                                     documents: &docs,
+                                    document_tree: false,
                                     source: Some(Source::Rule),
                                     time: TimeRange::Observed {
                                         from_ms: 10,
@@ -407,6 +409,7 @@ fn grf_001_ers_002_source_time_and_document_match_the_same_evidence() {
                                     relation_type: Some(RelationType::HasService),
                                     evidence: EvidenceFilter {
                                         documents: &docs,
+                                        document_tree: false,
                                         source: Some(Source::Rule),
                                         time: TimeRange::Observed { from_ms, until_ms },
                                     },
@@ -425,6 +428,7 @@ fn grf_001_ers_002_source_time_and_document_match_the_same_evidence() {
                             &EntityFilter {
                                 evidence: EvidenceFilter {
                                     documents: &docs,
+                                    document_tree: false,
                                     source: None,
                                     time: TimeRange::Ingested {
                                         from: hlc,

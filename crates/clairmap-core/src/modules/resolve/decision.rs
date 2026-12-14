@@ -467,7 +467,7 @@ pub(super) fn validate_identity(i: &DecisionIdentity) -> Result<(), DecisionErro
         EntityIdentityKind::ManualPartition => i.canon_v.is_none() && uuid_v7(),
         EntityIdentityKind::RecordScoped => {
             i.canon_v.is_none()
-                && i.entity_type == EntityType::Host
+                && matches!(i.entity_type, EntityType::Host | EntityType::Person)
                 && i.supports
                     .iter()
                     .all(|s| matches!(s.role, DecisionSupportRole::Direct {}))

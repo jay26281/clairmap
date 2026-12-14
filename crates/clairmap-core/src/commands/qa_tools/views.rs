@@ -1,14 +1,19 @@
 //! 各视图只投影同一快照中读到并核实的来源窗口。
 
+use std::collections::HashSet;
+
 use clairmap_contracts::entity::{
     EntityListParams, EntityShowParams, GraphEvidence, ProjectionState,
 };
 use clairmap_contracts::ingest::DocShowParams;
 use clairmap_contracts::location::{
-    DocLocate, DocLocateParams, EvidenceRevision, LocateState, LocationField, SourceLocation,
+    DocLocate, DocLocateParams, EvidenceRevision, LocateState, LocateWindow, LocationField,
+    SourceLocation,
 };
 use clairmap_contracts::ontology::{EntityType, RelationType};
-use clairmap_contracts::qa_cmd::{QaAbout, QaGap, QaSourceKind, SELECTION_MAX_BYTES};
+use clairmap_contracts::qa_cmd::{
+    QaAbout, QaGap, QaSourceKind, SELECTION_MAX_BYTES, SELECTION_MAX_LOCATIONS,
+};
 use clairmap_contracts::relation::{RelationListParams, RelationShowParams};
 use clairmap_contracts::search::{ByteRange, IndexState, SearchProjectTextParams};
 use clairmap_contracts::search_query::{SearchQueryGap, SearchQueryParams};
@@ -21,6 +26,7 @@ use search::{location, project_text, structured};
 
 use super::super::entity::{check_id, read_error, selected_types};
 use super::super::search::{fixed_error, structured_error};
+use super::table::Row as TableRow;
 use super::{
     CommandError, Evidence, MentionProof, Page, PreparedAbout, Proof, ReadView, Snapshot,
     invalid_input,
@@ -113,17 +119,36 @@ fn text(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
         },
     )
     .map_err(structured_error)?;
-    let mut rows = Vec::new();
-    let mut truncated = result.truncated;
+    let mut page = Page {
+        truncated: result.truncated,
+        more: result.more,
+        cursor: result.next_cursor,
+        ..Page::default()
+    };
+    if result.coverage.budget {
+        page.mark_gap(QaGap::BudgetExceeded);
+    }
+    let mut seen = HashSet::new();
     for hit in result.hits {
         let Some(params) = DocLocateParams::from_location(&hit.location) else {
             continue;
         };
+        match TableRow::from_anchor(snap, &hit.location, &mut seen, &mut page) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(_) if snap.read_budget.exhausted() => {
+                page.truncated = true;
+                page.mark_gap(QaGap::BudgetExceeded);
+                break;
+            }
+            Err(error) => return Err(read_error(error)),
+        }
         let value = if params.field == Some(LocationField::KeyValueKey) {
             match location::verified_block(snap.view, &hit.location, Some(LocationField::Text)) {
                 Ok(value) => value,
                 Err(_) if snap.read_budget.exhausted() => {
-                    truncated = true;
+                    page.truncated = true;
+                    page.mark_gap(QaGap::BudgetExceeded);
                     None
                 }
                 Err(error) => return Err(read_error(error)),
@@ -131,14 +156,14 @@ fn text(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
         } else {
             None
         };
-        rows.push(Evidence::new(
+        page.rows.push(Evidence::new(
             QaSourceKind::Document,
             params.document.clone(),
             hit.location,
             hit.excerpt,
         ));
         if let Some(value) = value {
-            rows.push(Evidence::new(
+            page.rows.push(Evidence::new(
                 QaSourceKind::Document,
                 params.document,
                 value.location,
@@ -146,13 +171,6 @@ fn text(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
             ));
         }
     }
-    let mut page = Page {
-        rows,
-        truncated,
-        more: result.more,
-        cursor: result.next_cursor,
-        ..Page::default()
-    };
     if result.coverage.index.as_ref().is_none_or(|index| {
         index.state != IndexState::Ready || index.pending != 0 || index.failed != 0
     }) {
@@ -178,41 +196,74 @@ fn content(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
         page.mark_gap(QaGap::SourceUnparsed);
         return Ok(page);
     };
-    let offset = params.offset.unwrap_or(0);
-    let limit = params.limit.unwrap_or(1);
-    let blocks = parsed::ir_blocks_after(
-        snap.view,
-        &params.document,
-        generation,
-        offset.checked_sub(1),
-        limit + 1,
-    )
-    .map_err(sql)?;
-    page.more = Some(blocks.len() > limit as usize);
-    for block in blocks.into_iter().take(limit as usize) {
-        for field in [
-            LocationField::KeyValueKey,
-            LocationField::Text,
-            LocationField::MemberPath,
-        ] {
-            if let Some(window) = location::block_excerpt(
-                snap.project,
-                &params.document,
-                &epoch,
-                generation,
-                &block,
-                field,
-            ) {
-                let mut row = Evidence::new(
-                    QaSourceKind::Document,
-                    params.document.clone(),
-                    window.location,
-                    window.excerpt,
-                );
-                row.object = Some(json!({"next_offset":block.seq.saturating_add(1)}));
-                page.rows.push(row);
+    let mut after = params.offset.unwrap_or(0).checked_sub(1);
+    let limit = params.limit.unwrap_or(1) as usize;
+    let mut records = 0;
+    let mut seen = HashSet::new();
+    loop {
+        let blocks = match parsed::qa_body_after(snap.view, &params.document, generation, after, 1)
+        {
+            Ok(blocks) => blocks,
+            Err(_) if snap.read_budget.exhausted() => {
+                page.truncated = true;
+                page.mark_gap(QaGap::BudgetExceeded);
+                break;
+            }
+            Err(error) => return Err(sql(error)),
+        };
+        let Some(block) = blocks.into_iter().next() else {
+            page.more = Some(false);
+            break;
+        };
+        after = Some(block.seq);
+        let start = page.rows.len();
+        if let Some(row) = TableRow::of(&block) {
+            if seen.insert(row) {
+                match row.project(snap, &params.document, &epoch, generation, &mut page, after) {
+                    Ok(()) => {}
+                    Err(_) if snap.read_budget.exhausted() => {
+                        page.truncated = true;
+                        page.mark_gap(QaGap::BudgetExceeded);
+                        break;
+                    }
+                    Err(error) => return Err(read_error(error)),
+                }
+            }
+        } else {
+            for field in [
+                LocationField::KeyValueKey,
+                LocationField::Text,
+                LocationField::MemberPath,
+            ] {
+                if let Some(window) = location::block_excerpt(
+                    snap.project,
+                    &params.document,
+                    &epoch,
+                    generation,
+                    &block,
+                    field,
+                ) && !window.excerpt.text.is_empty()
+                {
+                    let mut row = Evidence::new(
+                        QaSourceKind::Document,
+                        params.document.clone(),
+                        window.location,
+                        window.excerpt,
+                    );
+                    row.object = Some(json!({"next_offset":block.seq.saturating_add(1)}));
+                    page.rows.push(row);
+                }
             }
         }
+        if page.rows.len() == start {
+            continue;
+        }
+        if records == limit {
+            page.rows.truncate(start);
+            page.more = Some(true);
+            break;
+        }
+        records += 1;
     }
     Ok(page)
 }
@@ -418,13 +469,12 @@ fn add_support(
 fn locate(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
     let params: DocLocateParams = parse(raw.clone())?;
     check_id(&params.document, "doc_")?;
-    location::validate(&params).map_err(read_error)?;
-    with_cursor(snap, "doc.locate", &raw, |graph, position| {
-        let (result, next) = at(snap, graph, &params, position)?;
+    let request = location::validate(&params).map_err(read_error)?;
+    let project = |result: Option<DocLocate>| {
         let mut page = Page::default();
         let Some(result) = result.filter(|r| r.state == LocateState::Exact) else {
             page.mark_gap(QaGap::SourceUnavailable);
-            return Ok((page, None));
+            return Ok(page);
         };
         let mention = params.mention.as_ref().and_then(|id| {
             result
@@ -436,7 +486,14 @@ fn locate(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
                     revision: m.payload_revision.clone(),
                 })
         });
+        let mut seen = HashSet::new();
         for window in result.windows {
+            if params.mention.is_none()
+                && params.start.is_none()
+                && TableRow::from_anchor(snap, &window.location, &mut seen, &mut page)?
+            {
+                continue;
+            }
             let mut location = window.location;
             // 配置键和原值分开索引。通过同块读取到完整原值时，可用整字段的字节区间签发引用。
             if let SourceLocation::Block {
@@ -470,7 +527,16 @@ fn locate(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
             row.mention = mention.clone();
             page.rows.push(row);
         }
-        Ok((page, next))
+        Ok(page)
+    };
+    if params.block.is_some() && params.cursor.is_none() {
+        return location::block_position(snap.view, snap.project, &params.document, &request)
+            .and_then(project)
+            .map_err(read_error);
+    }
+    with_cursor(snap, "doc.locate", &raw, |graph, position| {
+        let (result, next) = at(snap, graph, &params, position)?;
+        Ok((project(result)?, next))
     })
 }
 
@@ -683,6 +749,21 @@ pub(super) fn verified_windows(
     if params.project.as_deref() != Some(snap.project) {
         return Ok(None);
     }
+    if !row.row_locations.is_empty() {
+        let mut windows = Vec::new();
+        for anchor in &row.row_locations {
+            let window = if row.source_type == QaSourceKind::SourceLocation {
+                selected_window(snap, anchor)?
+            } else {
+                location::verified_block(snap.view, anchor, None).map_err(read_error)?
+            };
+            let Some(window) = window else {
+                return Ok(None);
+            };
+            windows.push(window);
+        }
+        return Ok(Some(windows));
+    }
     if row.mention.is_none()
         && let Some(anchor @ SourceLocation::Block { .. }) = row.location.as_ref()
     {
@@ -731,6 +812,41 @@ pub(super) fn verified_windows(
     .map_err(read_error)
 }
 
+fn selected_window(
+    snap: &Snapshot<'_>,
+    anchor: &SourceLocation,
+) -> Result<Option<LocateWindow>, CommandError> {
+    let SourceLocation::Block {
+        project_id,
+        doc_epoch: Some(_),
+        range: Some(range),
+        ..
+    } = anchor
+    else {
+        return Ok(None);
+    };
+    if project_id != snap.project || range.start >= range.end {
+        return Ok(None);
+    }
+    let Some(mut window) = location::verified_block(snap.view, anchor, None).map_err(read_error)?
+    else {
+        return Ok(None);
+    };
+    let excerpt = &mut window.excerpt;
+    let Some(text) = excerpt
+        .text
+        .get(range.start - excerpt.start..range.end - excerpt.start)
+    else {
+        return Ok(None);
+    };
+    excerpt.text = text.to_owned();
+    excerpt.cut_before |= excerpt.start < range.start;
+    excerpt.cut_after |= excerpt.end > range.end;
+    excerpt.start = range.start;
+    excerpt.end = range.end;
+    Ok(Some(window))
+}
+
 pub(super) fn about(
     snap: &Snapshot<'_>,
     about: &QaAbout,
@@ -745,6 +861,7 @@ pub(super) fn about(
                     source_type: QaSourceKind::Document,
                     object_id: id.clone(),
                     location: None,
+                    row_locations: Vec::new(),
                     mention: None,
                     document_epoch: Some(epoch),
                     data_revision: None,
@@ -782,6 +899,7 @@ pub(super) fn about(
                 return Ok(None);
             }
             let mut proof = Proof {
+                row_locations: Vec::new(),
                 source_type: QaSourceKind::SourceLocation,
                 object_id: params.document,
                 location: Some((**location).clone()),
@@ -797,22 +915,57 @@ pub(super) fn about(
                     return Err(CommandError::usage("问答选区最多 1024 个 UTF-8 字节"));
                 }
                 // 区间复核使用授权快照中的原字段。只向模型交付选区，窗口上下文不随之出机。
-                let Some(window) =
-                    location::verified_block(snap.view, location, None).map_err(read_error)?
-                else {
+                let Some(window) = selected_window(snap, location)? else {
                     return Ok(None);
                 };
-                let start = range.start - window.excerpt.start;
-                let end = range.end - window.excerpt.start;
-                let Some(text) = window.excerpt.text.get(start..end) else {
-                    return Ok(None);
-                };
-                selected_text = Some(text.to_owned());
+                selected_text = Some(window.excerpt.text);
                 proof.location = Some(window.location);
                 Some(proof)
             } else {
                 still_available(snap, &proof)?.then_some(proof)
             }
+        }
+        QaAbout::SourceLocations { locations } => {
+            if !(1..=SELECTION_MAX_LOCATIONS).contains(&locations.len()) {
+                return Err(CommandError::usage("问答选区需要 1 至 24 个位置"));
+            }
+            let mut bytes = 0usize;
+            let mut anchors = Vec::with_capacity(locations.len());
+            let mut pieces = Vec::with_capacity(locations.len());
+            for anchor in locations {
+                let SourceLocation::Block {
+                    range: Some(range), ..
+                } = anchor
+                else {
+                    return Ok(None);
+                };
+                let Some(len) = range.end.checked_sub(range.start) else {
+                    return Ok(None);
+                };
+                bytes = bytes.saturating_add(len);
+                if bytes > SELECTION_MAX_BYTES {
+                    return Err(CommandError::usage("问答选区合计最多 1024 个 UTF-8 字节"));
+                }
+                let Some(window) = selected_window(snap, anchor)? else {
+                    return Ok(None);
+                };
+                anchors.push(window.location);
+                pieces.push(window.excerpt.text);
+            }
+            let primary = &anchors[0];
+            let Some(params) = DocLocateParams::from_location(primary) else {
+                return Ok(None);
+            };
+            selected_text = Some(pieces.join("\t"));
+            Some(Proof {
+                source_type: QaSourceKind::SourceLocation,
+                object_id: params.document,
+                location: Some(primary.clone()),
+                row_locations: anchors,
+                mention: None,
+                document_epoch: None,
+                data_revision: None,
+            })
         }
     };
     Ok(proof.map(|proof| PreparedAbout {

@@ -32,7 +32,6 @@ use super::{
 use crate::Engine;
 use crate::infra::db::{AuditDetail, DbError, OpSpec};
 use crate::modules::extract;
-use crate::modules::graph;
 use crate::modules::llm::config::{self, LlmError};
 use crate::modules::llm::run::{self, Models, Progress};
 use crate::modules::llm::{hw, probe, template_mapping};
@@ -782,7 +781,7 @@ fn llm_run(engine: &Engine, params: &LlmRunParams) -> Result<LlmRunReport, Comma
             refresh: &refresh,
         });
     }
-    models.on_extract_commit = Some(&graph::invalidate_document);
+    models.on_extract_commit = Some(&super::pipeline::publish_model);
     let sink = progress_sink(engine);
     let report = run::run(&session, &models, params, &sink)?;
     // 消费中途暂停时，已经完成的任务仍可能提交了提及。
@@ -858,7 +857,7 @@ fn queue_resume(
         options,
         refresh: &refresh,
     });
-    models.on_extract_commit = Some(&graph::invalidate_document);
+    models.on_extract_commit = Some(&super::pipeline::publish_model);
     let sink = progress_sink(engine);
     let report = run::resume(&session, &models, &sink)?;
     super::extract::maintain_graph(
@@ -989,7 +988,7 @@ fn column_revoke(
                 tx,
                 &document,
                 &params.header,
-                Some(&graph::invalidate_document),
+                Some(&super::pipeline::publish_model),
             )?;
             Ok(())
         },

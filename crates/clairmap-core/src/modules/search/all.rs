@@ -258,6 +258,7 @@ fn read_project(
             query,
             limit,
             masked,
+            include_context: true,
             probe_more,
         };
         let page = output.insert(ResultPage::new(&request, index, None));
@@ -423,6 +424,7 @@ pub(crate) fn filter_all(
                 query,
                 limit: ranked.slots(),
                 masked: false,
+                include_context: false,
                 probe_more: !ranked.has_more(),
             };
             let mut rank = 0;

@@ -90,7 +90,7 @@ pub(super) fn by_id(view: &Query<'_>, id: &str) -> Result<Option<Edge>, SqlError
 
 pub(super) fn edges(
     view: &Query<'_>,
-    after: &str,
+    (after, scan): (&str, u32),
     types: &[RelationType],
     state: Option<&str>,
     historical: bool,
@@ -105,7 +105,7 @@ pub(super) fn edges(
         AND (?6 = '[]' OR r.id IN (SELECT relation_id FROM grf_relation_evidence \
             WHERE document_id IN (SELECT value FROM json_each(?6)) AND (?4 OR deleted = 0))) \
         ORDER BY r.id LIMIT ?7"),
-        &[after.into(), types.as_str().into(), state.into(), historical.into(), entity.into(), docs.as_str().into(), (MAX_SCAN + 1).into()], edge)
+        &[after.into(), types.as_str().into(), state.into(), historical.into(), entity.into(), docs.as_str().into(), (scan + 1).into()], edge)
 }
 
 /// 两个方向分别沿端点索引取有界窗口，再去重、按基础 ID 合并。
@@ -120,6 +120,31 @@ pub(super) fn incident_edges(
             UNION SELECT id FROM (SELECT id FROM grf_relation WHERE to_entity_id=?1 AND id>?2 AND deleted=0 ORDER BY id LIMIT ?3)\
             ) ORDER BY r.id LIMIT ?3"),
         &[id.into(), after.into(), (MAX_SCAN + 1).into()],
+        edge,
+    )
+}
+
+/// 批量沿两个端点索引读取基础边，每条基础边一行。
+pub(super) fn incident_for_list(
+    view: &Query<'_>,
+    ids: &[&str],
+    after: &str,
+) -> Result<Vec<Edge>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        &format!(
+            "WITH candidates(id) AS (
+            SELECT r.id FROM json_each(?1) j
+              CROSS JOIN grf_relation r INDEXED BY grf_relation_from ON r.from_entity_id=j.value
+              WHERE r.id>?2 AND r.deleted=0 AND r.state!='rejected'
+            UNION
+            SELECT r.id FROM json_each(?1) j
+              CROSS JOIN grf_relation r INDEXED BY grf_relation_to ON r.to_entity_id=j.value
+              WHERE r.id>?2 AND r.deleted=0 AND r.state!='rejected'
+         ) SELECT {COLS} FROM candidates c JOIN grf_relation r ON c.id=r.id
+           ORDER BY r.id LIMIT ?3"
+        ),
+        &[ids.as_str().into(), after.into(), (MAX_SCAN + 1).into()],
         edge,
     )
 }
@@ -155,6 +180,30 @@ pub(super) fn supports(view: &Query<'_>, id: &str) -> Result<Vec<Support>, SqlEr
         &[id.into(), (MAX_SUPPORTS + 1).into()],
         support,
     )
+}
+
+pub(super) fn supports_for_edges(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<Option<std::collections::HashMap<String, Vec<Support>>>, SqlError> {
+    const LIMIT: u32 = 8192;
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    let rows = view.query_all(
+        &format!(
+            "SELECT {EVIDENCE}, relation_id FROM json_each(?1) j
+                  CROSS JOIN grf_relation_evidence ON relation_id=j.value LIMIT ?2"
+        ),
+        &[ids.as_str().into(), (LIMIT + 1).into()],
+        |row| Ok((row.get_text(10)?, support(row)?)),
+    )?;
+    if rows.len() > LIMIT as usize {
+        return Ok(None);
+    }
+    let mut supports = std::collections::HashMap::<String, Vec<_>>::new();
+    for (id, support) in rows {
+        supports.entry(id).or_default().push(support);
+    }
+    Ok(Some(supports))
 }
 
 pub(super) fn evidence_page(

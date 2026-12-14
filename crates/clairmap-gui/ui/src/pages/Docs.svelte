@@ -2,10 +2,11 @@
   // 资料（gui.md 第 6.4 节）：项目里所有文档的家——导入的文件、展开出来的子文件、随手记。列表—详情页型：
   // 左边列表（筛选条、排序、分页），中间阅读器，右边检视器（出处、文件信息、动作）。筛选与选中写进路由，前进后退可恢复。
   // 筛选与排序是 doc.list 的参数（D136）；视图“导入记录”列出批次（batch.list）。
-  import { untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
 
   import type { BatchList, DeleteResult, DocDetail, DocList, DocumentSummary, LlmCandidate, ProvenanceList } from "../lib/commands";
   import DocAnalysis from "../lib/components/DocAnalysis.svelte";
+  import ChildEntities from "../lib/components/ChildEntities.svelte";
   import DocEntities from "../lib/components/DocEntities.svelte";
   import DocNav from "../lib/components/DocNav.svelte";
   import { navParams, type NavFilters } from "../lib/navigation";
@@ -25,6 +26,7 @@
     available,
     call,
     classifyTarget,
+    docsMemory,
     hasArg,
     navigate,
     openClassify,
@@ -242,15 +244,41 @@
     loading = false;
   }
 
-  // 筛选或视图变了就重新取第一页。
+  // 筛选或视图变了就重新取第一页；回到资料页时筛选与视图对得上，就回到上次的页码与滚动位置（试用评测第 4 节第 6 条）。
+  let listPane = $state<HTMLElement | null>(null);
+  let restored = false;
   $effect(() => {
     const key = JSON.stringify([filters, view]);
-    void key;
     if (view === "batches") {
       void loadBatches();
-    } else {
-      void load(0);
+      return;
     }
+    if (!restored && key === docsMemory.key && docsMemory.project === app.currentId) {
+      restored = true;
+      const scroll = docsMemory.scroll;
+      void load(docsMemory.offset).then(async () => {
+        await tick();
+        if (listPane) {
+          listPane.scrollTop = scroll;
+        }
+      });
+      return;
+    }
+    restored = true;
+    void load(0);
+  });
+
+  // 记下路由（左栏“资料”回到这里）；离开时记下页码与滚动位置。
+  $effect(() => {
+    if (route) {
+      docsMemory.project = app.currentId;
+      docsMemory.route = { page: "docs", filters: { ...route.filters }, ...(route.view ? { view: route.view } : {}), ...(route.doc ? { doc: route.doc } : {}) };
+    }
+  });
+  onDestroy(() => {
+    docsMemory.key = JSON.stringify([filters, view]);
+    docsMemory.offset = offset;
+    docsMemory.scroll = listPane?.scrollTop ?? 0;
   });
 
   // 选中的文档变了就取它的提及（检视器“本文的实体”与阅读器的叠加层共用）。
@@ -406,7 +434,7 @@
       <DocNav source={navSource} filters={navFilters} base={navBase} supported={navSupported} onChange={setNav} />
     </section>
   {/if}
-  <section class="list-pane" hidden={stacked}>
+  <section class="list-pane" hidden={stacked} bind:this={listPane}>
     <div class="list-head">
       <h2>{t("docs.title")}{#if view === "docs" && list}<span class="count">{list.page.total}</span>{/if}</h2>
       {#if available("note.add")}
@@ -577,6 +605,7 @@
           {#key selected}<DocAnalysis doc={selected} onLocate={locateCandidate} />{/key}
         {:else if inspTab === "entities"}
           <DocEntities onExtract={() => reextract(selected)} extractBusy={app.job !== null || projectArchived()} />
+          {#key selected}<ChildEntities doc={selected} />{/key}
         {:else}
           {#if provenance}
             <div class="section-title">{t("inspector.provenance", { count: provenance.page.total })}</div>

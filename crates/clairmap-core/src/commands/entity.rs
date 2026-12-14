@@ -1,7 +1,7 @@
 //! 实体查询与人工决定。关系命令共用项目定位、游标认证及错误映射。
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{
     Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
@@ -25,13 +25,13 @@ use super::{
 };
 use crate::Engine;
 use crate::infra::crypto::keystore::{MasterKey, Secret32, load_client, open_project_keys};
-use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlError, SqlErrorKind, project_has_live_ops};
+use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlErrorKind};
 use crate::infra::ids::{HmacIds, is_uuid_v7};
 use crate::modules::{
     self, audit, graph,
     graph::{EntityDecisionError, EntityIntent},
     ingest, project,
-    resolve::{self, EntityFilter, EvidenceFilter, Position, ReadError, Snapshot},
+    resolve::{self, EntityFilter, EntityRanking, EvidenceFilter, Position, ReadError, Snapshot},
 };
 use crate::paths::Locations;
 
@@ -88,6 +88,15 @@ static LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
             .choices(type_choices(&EntityType::ALL)),
         CATEGORY.choices(type_choices(&EntityCategory::ALL)),
         DOC,
+        ArgSpec::flag("descendants", "同时纳入文档的全部子件，与 --doc 一起使用"),
+        ArgSpec::option(
+            "query",
+            "值片段",
+            "搜索显示值或规范值，按大小写和全半角折叠",
+        ),
+        ArgSpec::option("sort", "次序", "按证据数、显示值、置信度或连接数排序")
+            .choices(type_choices(&EntitySort::ALL)),
+        ArgSpec::flag("include_related", "附上凭据关联的主机与账号摘要"),
         STATE,
         ArgSpec::option("band", "置信度档位", "按最终实体置信度档位筛选")
             .choices(&["high", "medium", "low"]),
@@ -138,6 +147,7 @@ const SELECT_ARGS: &[ArgSpec] = &[
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::engine("entity.list", "列出项目的活实体。问答中查询值是否复用或在哪些资料出现，先按大类或类型查实体和资料数，再用 entity_show 取各份资料的引用", list)
+            .mcp("get_entities")
             .scope(Scope::Project)
             .needs_state()
             .args(&LIST_ARGS)
@@ -306,11 +316,35 @@ fn decision_sample(_engine: &Engine, _scratch: &Path, _operation: &str) -> Value
 
 fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, CommandError> {
     let limit = page_limit(p.limit)?;
+    if p.descendants && p.doc.is_none() {
+        return Err(CommandError::usage("子件汇总需要指定文档"));
+    }
+    if p.query
+        .as_ref()
+        .is_some_and(|q| q.trim().is_empty() || q.len() > 1024 || q.contains('\0'))
+    {
+        return Err(CommandError::usage(
+            "值搜索需要非空且不超过 1024 字节的查询",
+        ));
+    }
+    let query = p.query.as_deref().map(resolve::fold_entity_query);
     let selected = selected_types(p.entity_type, &EntityType::ALL);
     let mut scope =
         json!({"type":type_scope(&selected), "state":p.state, "include_retired":p.include_retired});
     if let Some(band) = p.band {
         scope["band"] = json!(band);
+    }
+    if let Some(query) = &query {
+        scope["query"] = json!(query);
+    }
+    if let Some(sort) = p.sort {
+        scope["sort"] = json!(sort);
+    }
+    if p.descendants {
+        scope["descendants"] = json!(true);
+    }
+    if p.include_related {
+        scope["include_related"] = json!(true);
     }
     let types = if let Some(category) = p.category {
         scope["category"] = json!(category);
@@ -330,38 +364,50 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
         cursor: p.cursor.as_deref(),
         scope,
     };
-    read(engine, request, p.doc.as_deref(), |snap, docs, start| {
-        let filter = EntityFilter {
-            types: &types,
-            state: p.state,
-            band: p.band,
-            include_retired: p.include_retired,
-            evidence: EvidenceFilter {
-                documents: docs,
+    read_with_documents(
+        engine,
+        request,
+        p.doc.as_deref(),
+        p.descendants,
+        |snap, docs, start| {
+            let filter = EntityFilter {
+                types: &types,
+                state: p.state,
+                band: p.band,
+                include_retired: p.include_retired,
+                evidence: EvidenceFilter {
+                    documents: docs,
+                    document_tree: p.descendants,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        };
-        let page = if p.category.is_some() && types.is_empty() {
-            resolve::Page {
-                items: Vec::new(),
-                next: None,
-            }
-        } else {
-            resolve::entity_page_with(snap, &filter, start, limit, |item| {
-                item.degree = Some(graph::degree(snap, item)?);
-                Ok(())
-            })?
-        };
-        Ok((
-            Some(EntityList {
-                items: page.items,
-                next_cursor: None,
-                projection: snap.projection(),
-            }),
-            page.next,
-        ))
-    })
+            };
+            let enrich =
+                |item: &mut EntitySummary| graph::enrich_entity_list(snap, item, p.include_related);
+            let page = if p.category.is_some() && types.is_empty() {
+                resolve::Page {
+                    items: Vec::new(),
+                    next: None,
+                }
+            } else if query.is_some() || p.sort.is_some() {
+                let ranking = EntityRanking {
+                    query: query.as_deref(),
+                    sort: p.sort,
+                };
+                resolve::ranked_entity_page(snap, &filter, ranking, start, limit, enrich)?
+            } else {
+                resolve::entity_page_with(snap, &filter, start, limit, enrich)?
+            };
+            Ok((
+                Some(EntityList {
+                    items: page.items,
+                    next_cursor: None,
+                    projection: snap.projection(),
+                }),
+                page.next,
+            ))
+        },
+    )
     .map(|(mut output, cursor, _)| {
         output.next_cursor = cursor;
         Reply::ok(output)
@@ -726,24 +772,19 @@ struct ReadTarget {
     global: ReadOnlyDb,
     project: String,
     ids: HmacIds,
-    project_path: PathBuf,
-    global_path: PathBuf,
-}
-
-fn live_operation(project: &std::path::Path, global: &std::path::Path) -> bool {
-    // 无法证明没有进行中的长操作时，不发跨请求游标；单快照查询仍可完成。
-    project_has_live_ops(project).unwrap_or(true) || project_has_live_ops(global).unwrap_or(true)
 }
 
 fn open_read(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, CommandError> {
-    if !matches!(engine.via, Via::Cli | Via::Gui) {
+    if !matches!(engine.via, Via::Cli | Via::Gui) && engine.mcp_access.is_none() {
         return Err(CommandError::new(
             ErrorCode::Denied,
             "此入口未开放实体和关系的资料原值",
         ));
     }
     let (loc, master, global) = inspect_registry(engine)?;
-    inspect_target(&loc, &master, global, explicit)
+    let target = inspect_target(&loc, &master, global, explicit)?;
+    engine.check_mcp_project(explicit, &target.project)?;
+    Ok(target)
 }
 
 fn inspect_registry(engine: &Engine) -> Result<(Locations, MasterKey, ReadOnlyDb), CommandError> {
@@ -789,14 +830,7 @@ fn inspect_target(
         global,
         project,
         ids: HmacIds::new(keys.id_key()),
-        project_path: dir.join(project::PROJECT_DB_FILE),
-        global_path: loc.data_dir.path.join(crate::runtime::GLOBAL_DB_FILE),
     })
-}
-
-fn revision(view: &crate::infra::db::Query<'_>) -> Result<u64, SqlError> {
-    // 正常提交或长操作的首尾都会推进审计链。中间批次不逐批记账，下面在有存活操作时不发或接受游标。
-    audit::count_events(view, &audit::EventFilter::default())
 }
 
 const GRAPH_READ_TIME: Duration = Duration::from_secs(15);
@@ -829,15 +863,26 @@ pub(super) fn read<T>(
         &Position,
     ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
 ) -> Result<(T, Option<String>, String), CommandError> {
+    read_with_documents(engine, request, doc, false, query)
+}
+
+fn read_with_documents<T>(
+    engine: &Engine,
+    request: ReadCommand<'_>,
+    doc: Option<&str>,
+    descendants: bool,
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        &[String],
+        &Position,
+    ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
+) -> Result<(T, Option<String>, String), CommandError> {
     let ReadTarget {
         mut db,
         mut global,
         project,
         ids,
-        project_path,
-        global_path,
     } = open_read(engine, request.project)?;
-    let writing = live_operation(&project_path, &global_path);
     let previous = request.cursor.map(|text| decode(&ids, text)).transpose()?;
     let deadline = Some(Instant::now() + GRAPH_READ_TIME);
     #[cfg(test)]
@@ -867,18 +912,26 @@ pub(super) fn read<T>(
             .map_err(fixed_error)?;
     }
     let result = global.read(|global_view| {
-        let global_revision = revision(global_view)?;
+        let global_revision = audit::graph_data_revision(global_view)?;
         Ok(db.read(|view| {
-            let project_revision = revision(view)?;
+            let project_revision = audit::graph_data_revision(view)?;
             let docs = match doc
                 .map(|d| ingest::search_resolve_document(view, d))
                 .transpose()
             {
+                Ok(Some(doc)) if descendants => ingest::document_tree(view, &doc)?,
                 Ok(doc) => doc.into_iter().collect::<Vec<_>>(),
                 Err(e) => return Ok(Err(super::ingest::ingest_error(e))),
             };
             let result = (|| {
-                let scope = scope_of(request.scope, request.name, &project, &docs)?;
+                let mut selector = request.scope;
+                if let Some(query) = selector.get("query").and_then(Value::as_str) {
+                    let binding = ids
+                        .labelled("entity-list-query-v1", &[query.as_bytes()])
+                        .map_err(|_| graph_error())?;
+                    selector["query"] = json!(crate::infra::db::hex_lower(&binding));
+                }
+                let scope = scope_of(selector, request.name, &project, &docs)?;
                 if previous.as_ref().is_some_and(|p| p.scope != scope) {
                     return Err(cursor_error());
                 }
@@ -951,14 +1004,6 @@ pub(super) fn read<T>(
         ));
     }
     let output = result.map_err(fixed_error)?.map_err(fixed_error)??;
-    if (previous.is_some() || output.1.is_some())
-        && (writing || live_operation(&project_path, &global_path))
-    {
-        return Err(CommandError::new(
-            ErrorCode::Conflict,
-            "有长操作尚未收尾；结束后从图谱首页开始",
-        ));
-    }
     if !project::search_readable(&global, &project).map_err(project_error)? {
         return Err(CommandError::new(ErrorCode::Conflict, "项目状态已变化"));
     }
@@ -1023,6 +1068,47 @@ mod tests {
             .expect("运行实体统计");
         assert!(reply.error.is_none());
         serde_json::from_value(reply.data).expect("实体统计契约")
+    }
+
+    #[test]
+    fn ers_002_entity_list_sorts_by_live_evidence_in_both_directions() {
+        let env = Env::new();
+        let engine = env.engine();
+        let sample = graph::sample_graph_command(&engine, "merge");
+        for (sort, id, count) in [
+            ("evidence_asc", &sample["b"], 1),
+            ("evidence_desc", &sample["a"], 2),
+        ] {
+            let reply = engine
+                .run_command("entity.list", json!({"sort":sort, "limit":1}))
+                .unwrap();
+            let item = &reply.data["items"][0];
+            assert_eq!(&item["id"], id);
+            assert_eq!(item["evidence_count"], count);
+        }
+    }
+
+    #[test]
+    fn ers_002_entity_list_rechecks_the_normalized_value_after_merging() {
+        let env = Env::new();
+        let engine = env.engine();
+        let sample = graph::sample_graph_command(&engine, "merge");
+        let merged = engine.run_command("entity.merge", sample).unwrap();
+        assert!(merged.error.is_none());
+        let all = engine
+            .run_command("entity.list", json!({"sort":"value_asc"}))
+            .unwrap();
+        let row = &all.data["items"][0];
+        assert!(row.get("normalized").is_none());
+        let label = row["label"].as_str().unwrap();
+        let alternate = ["198.51.100.23", "198.51.100.24"]
+            .into_iter()
+            .find(|value| *value != label)
+            .unwrap();
+        let found = engine
+            .run_command("entity.list", json!({"query":alternate}))
+            .unwrap();
+        assert_eq!(found.data["items"], json!([]));
     }
 
     #[test]

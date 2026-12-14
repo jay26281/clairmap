@@ -405,6 +405,9 @@ pub(crate) fn record_children(
                 .checked_add(1)
                 .ok_or_else(|| crate::infra::db::SqlError::row_shape(0))?;
             enqueued = jobs::enqueue_child(tx, parent, &document_id, generation)?;
+            if enqueued {
+                crate::modules::navigation::refresh(tx, &document_id, false)?;
+            }
         }
         batch.advance(size, new_document, repaired);
         recorded.push(ChildRecorded {

@@ -6,6 +6,7 @@
   // 所有文字都经 SafeText 以文本节点显示；原文件不在界面里打开，图片与外部资源一概不加载。
   // 内容分批读取：先读一小批尽快显示，其余在后台接着读，读到上限为止。
   // 提及叠加层（G2，第 6.5 节）：用 CSS 自定义高亮给提及所在的文字上样式，不改动页面的 DOM；点高亮的文字在检视器里看这一处。
+  import { around, appendPage, contains, FIRST, INITIAL, nextPage, PAGE_CHARS, pageSize, prependPage, previousPage, WINDOW_MAX } from "../lib/doc-window";
   import { onDestroy, tick, untrack } from "svelte";
   import type { ContentBlock, DocDetail } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
@@ -36,7 +37,7 @@
   import { charSpanToBytes } from "../lib/llm";
   import { app, available, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
-  import { SELECTION_MAX_BYTES, selectionAnchor, selectionPreview } from "../lib/selection";
+  import { SELECTION_MAX_BYTES, selectionAnchor, selectionPreview, utf8Length } from "../lib/selection";
   import { CHECK_INTERVAL_MS, docFingerprint } from "../lib/doc-change";
   import type { DocLocate } from "../lib/commands";
   import { pushNotice } from "../lib/state.svelte";
@@ -45,16 +46,14 @@
   // `at` 给了时（从检索结果打开，G3）：读到那一块后打开查找条、填上检索词，跳到那一块里的匹配。
   let { id, onClose, at, onReload }: { id: string; onClose?: () => void; at?: DocTarget; onReload?: () => void } = $props();
 
-  /** 第一批读多少块（尽快显示），之后每批多少块，一次最多读到多少块（再多要用户点“继续加载”）。 */
-  const FIRST = 200;
-  const CHUNK = 1000;
-  const CAP_STEP = 20000;
+  // 块窗口（PRV-004，lib/doc-window.ts）：内存里只留一段连续的块、只渲染这一段；滚到边上再读一页，跳转时直接读目标附近。
 
   let detail = $state<DocDetail | null>(null);
   let blocks = $state.raw<ContentBlock[]>([]);
   let total = $state(0);
   let generation = 0;
-  let cap = $state(CAP_STEP);
+  /** 窗口第一块的块序（doc.show 的 offset）。 */
+  let winStart = $state(0);
   let error = $state<{ code: string; message: string; hint?: string } | null>(null);
   let loading = $state(false);
   let loadingMore = $state(false);
@@ -100,6 +99,10 @@
   // - 后面还有页、工作表、幻灯片时，它们之前全是属性与键值的那一段也算（文档级的信息，如 OFD 的入口）。
   //   没有分组的文档（配置文件等）里键值就是正文，不挪。
   const leadProps = $derived.by((): { blocks: ContentBlock[]; drop: number } | null => {
+    // 窗口不从第 0 块开始时，开头那一段不是文档的开头，不当文档属性挪。
+    if (winStart !== 0) {
+      return null;
+    }
     const first = readingSections[0];
     if (first === undefined || hasGroup(first.key)) {
       return null;
@@ -145,7 +148,8 @@
           currentRules().content,
         ),
   );
-  const capped = $derived(!loadingMore && blocks.length < total && blocks.length >= cap);
+  /** 文档没有全部在窗口里（只在内存里留一段）。 */
+  const partial = $derived(total > blocks.length);
 
   // —— 提及叠加层 ——
   const highlightSupported =
@@ -325,24 +329,37 @@
     if (key === "" || !target) {
       return;
     }
+    if (untrack(() => !blockById.has(target.loc.block_id) && partial)) {
+      // 这一处提及不在窗口里：先读它附近的一段，读到后焦点照常滚过去（focusKey 不变，所以在这里接着做）。
+      void untrack(() => seqOfBlock(target.loc.block_id, generation)).then(async (seq) => {
+        if (seq !== null && (await loadWindow(seq))) {
+          await tick();
+          scrollToMention(target.row.id);
+        }
+      });
+      return;
+    }
     untrack(() => {
       const sheetOf = blockById.get(target.loc.block_id)?.block.locator.sheet ?? null;
       if (view === "reading" && sheetOf !== null && sheetOf !== sheet) {
         activeSheet = sheetOf;
       }
     });
-    void tick().then(() => {
-      paint();
-      const hit = painted.find((entry) => entry.id === target.row.id);
-      const element = hit?.range.startContainer.parentElement;
-      element?.closest("td, th")?.classList.add("expanded");
-      const folded = element?.closest("details");
-      if (folded instanceof HTMLDetailsElement) {
-        folded.open = true;
-      }
-      element?.scrollIntoView({ block: "center" });
-    });
+    void tick().then(() => scrollToMention(target.row.id));
   });
+
+  /** 滚到某一处提及（已画在页面上的）。 */
+  function scrollToMention(mention: string): void {
+    paint();
+    const hit = painted.find((entry) => entry.id === mention);
+    const element = hit?.range.startContainer.parentElement;
+    element?.closest("td, th")?.classList.add("expanded");
+    const folded = element?.closest("details");
+    if (folded instanceof HTMLDetailsElement) {
+      folded.open = true;
+    }
+    element?.scrollIntoView({ block: "center" });
+  }
 
   /** 点在高亮的文字上：在检视器里看这一处提及。拖选文字时不算。 */
   function onContentClick(event: MouseEvent): void {
@@ -391,13 +408,14 @@
     }
     if (outcome.data) {
       detail = outcome.data;
+      winStart = 0;
       blocks = outcome.data.content?.blocks ?? [];
       total = outcome.data.content?.page.total ?? 0;
       generation = outcome.data.content?.generation ?? 0;
     }
     error = outcome.ok ? null : (outcome.error ?? null);
     loading = false;
-    void loadRest();
+    void fillInitial();
     // 记下打开时的指纹，窗口重新获得焦点时拿来比（资料在别处被改过就提示重新载入）。
     if (outcome.data) {
       void fingerprintNow().then((fingerprint) => {
@@ -467,49 +485,199 @@
   }
 
   /** 后台接着读，直到读完或到上限。中途解析结果换了一代（重新解析过），就从头再读。 */
-  async function loadRest(): Promise<void> {
-    if (loadingMore) {
-      return;
-    }
-    loadingMore = true;
-    while (alive && blocks.length < total && blocks.length < cap) {
-      const outcome = await call<DocDetail>(
-        "doc.show",
-        withProject({
-          document: id,
-          content: true,
-          limit: Math.min(CHUNK, cap - blocks.length),
-          offset: blocks.length,
-        }),
-      );
-      if (!alive) {
-        return;
-      }
-      const page = outcome.data?.content;
-      if (!outcome.ok || !page) {
-        error = outcome.error ?? null;
-        break;
-      }
-      if (page.generation !== generation) {
-        detail = outcome.data ?? detail;
-        generation = page.generation;
-        total = page.page.total;
-        blocks = [];
-        continue;
-      }
-      if (page.blocks.length === 0) {
-        break;
-      }
-      blocks = [...blocks, ...page.blocks];
-      total = page.page.total;
-    }
-    loadingMore = false;
+  /** 一块在窗口里占多少字（文本与键值等字段的长度之和，估算即可）。 */
+  function blockChars(block: ContentBlock): number {
+    return block.text.length;
   }
 
-  function loadMore(): void {
-    cap += CAP_STEP;
-    void loadRest();
+  /** 打开时读满初始窗口（不读完整份文档）。 */
+  async function fillInitial(): Promise<void> {
+    while (alive && blocks.length < INITIAL && blocks.reduce((sum, block) => sum + blockChars(block), 0) < PAGE_CHARS && winStart + blocks.length < total) {
+      if (!(await extend("forward"))) {
+        break;
+      }
+    }
   }
+
+  /** 读一页块：换了解析代时从头读（返回 null）。 */
+  async function fetchBlocks(offset: number, limit: number): Promise<ContentBlock[] | null> {
+    const outcome = await call<DocDetail>("doc.show", withProject({ document: id, content: true, limit, offset }));
+    if (!alive) {
+      return null;
+    }
+    const page = outcome.data?.content;
+    if (!outcome.ok || !page) {
+      error = outcome.error ?? null;
+      return null;
+    }
+    total = page.page.total;
+    if (page.generation !== generation) {
+      // 解析换了代：块序变了，窗口从头读起。
+      detail = outcome.data ?? detail;
+      generation = page.generation;
+      winStart = 0;
+      blocks = [];
+      void untrack(() => loadWindow(0));
+      return null;
+    }
+    return page.blocks;
+  }
+
+  /** 向后或向前读一页，超出窗口上限的另一头丢掉；保持视口里的那一块不跳。返回是否读到了。 */
+  async function extend(direction: "forward" | "backward"): Promise<boolean> {
+    if (loadingMore || loading) {
+      return false;
+    }
+    const window = { start: winStart, blocks };
+    const size = pageSize(blocks.map(blockChars));
+    const page = direction === "forward" ? nextPage(window, total, size) : previousPage(window, size);
+    if (!page) {
+      return false;
+    }
+    loadingMore = true;
+    const anchor = captureAnchor();
+    const got = await fetchBlocks(page.offset, page.limit);
+    loadingMore = false;
+    if (!got || got.length === 0) {
+      return false;
+    }
+    const next = direction === "forward" ? appendPage(window, got, WINDOW_MAX, blockChars) : prependPage(window, got, WINDOW_MAX, blockChars);
+    winStart = next.window.start;
+    blocks = next.window.blocks;
+    await tick();
+    restoreAnchor(anchor);
+    return true;
+  }
+
+  /** 把窗口换成块序 `seq` 附近的一段（跳转用；不读前面的块）。返回是否读到了。 */
+  async function loadWindow(seq: number): Promise<boolean> {
+    if (contains({ start: winStart, blocks }, seq)) {
+      return true;
+    }
+    const page = around(seq, Math.max(total, seq + 1), pageSize(blocks.map(blockChars)));
+    loadingMore = true;
+    const got = await fetchBlocks(page.offset, page.limit);
+    loadingMore = false;
+    if (!got) {
+      return false;
+    }
+    winStart = page.offset;
+    blocks = got;
+    return true;
+  }
+
+  /**
+   * 只知道块 ID 时（证据、引用、候选、关系的记录）：经 doc locate 取到块序。取不到时为 null；
+   * 核心报错（如大文档定位超出单次读取预算）时记下 seekFailed，界面说“无法直接跳到”，不误报“原文已变”。
+   */
+  async function seqOfBlock(block: string, at: number): Promise<number | null> {
+    if (!available("doc.locate")) {
+      return null;
+    }
+    const located = await call<DocLocate>("doc.locate", withProject({ document: id, block, generation: at, field: "text" }));
+    const location = located.data?.location;
+    if (location?.type === "block" && typeof location.block_seq === "number") {
+      seekFailed = false;
+      return location.block_seq;
+    }
+    seekFailed = !located.ok;
+    return null;
+  }
+
+  /** 块在窗口外、又取不到它的块序（核心报错）：不能直接跳过去。 */
+  let seekFailed = $state(false);
+
+  // —— 窗口的两头：滚近了就再读一页（PRV-004） ——
+  let topEdge = $state<HTMLElement | null>(null);
+  let bottomEdge = $state<HTMLElement | null>(null);
+
+  /** 页面里真正滚动的那一层。 */
+  function scroller(): HTMLElement | null {
+    for (let element = root?.parentElement ?? null; element; element = element.parentElement) {
+      const overflow = getComputedStyle(element).overflowY;
+      if (overflow === "auto" || overflow === "scroll") {
+        return element;
+      }
+    }
+    return null;
+  }
+
+  /** 视口里第一块的位置，读了新的一页之后据此把它放回原处（窗口两头增删块时不跳）。 */
+  function captureAnchor(): { id: string; top: number } | null {
+    const box = scroller()?.getBoundingClientRect();
+    if (!root || !box) {
+      return null;
+    }
+    for (const element of root.querySelectorAll<HTMLElement>("[data-block]")) {
+      const rect = element.getBoundingClientRect();
+      if (rect.bottom > box.top) {
+        return { id: element.dataset.block ?? "", top: rect.top };
+      }
+    }
+    return null;
+  }
+
+  function restoreAnchor(anchor: { id: string; top: number } | null): void {
+    const pane = scroller();
+    const element = anchor && root?.querySelector<HTMLElement>(`[data-block="${CSS.escape(anchor.id)}"]`);
+    if (pane && element && anchor) {
+      pane.scrollTop += element.getBoundingClientRect().top - anchor.top;
+    }
+  }
+
+  /** 这一头离视口不到一屏半：该读下一页了。 */
+  function near(edge: HTMLElement | null): boolean {
+    const box = scroller()?.getBoundingClientRect();
+    if (!edge || !box) {
+      return false;
+    }
+    const rect = edge.getBoundingClientRect();
+    const margin = box.height * 1.5;
+    return rect.top < box.bottom + margin && rect.bottom > box.top - margin;
+  }
+
+  let pumping = false;
+  async function pump(): Promise<void> {
+    if (pumping) {
+      return;
+    }
+    pumping = true;
+    try {
+      while (alive) {
+        if (near(bottomEdge) && (await extend("forward"))) {
+          continue;
+        }
+        if (near(topEdge) && (await extend("backward"))) {
+          continue;
+        }
+        break;
+      }
+    } finally {
+      pumping = false;
+    }
+  }
+
+  // 滚动时检查两头（节流到每帧一次）。
+  $effect(() => {
+    const pane = root ? scroller() : null;
+    if (!pane) {
+      return;
+    }
+    let frame = 0;
+    const onScroll = (): void => {
+      if (frame === 0) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          void pump();
+        });
+      }
+    };
+    pane.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      pane.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+    };
+  });
 
   function setView(next: "reading" | "structure"): void {
     view = next;
@@ -669,6 +837,9 @@
   // —— 从检索结果定位（G3） ——
   // 块序就是这一代块的次序（doc.show 的 offset 与 search 的 block_seq 同源）；解析换了代就只按检索词找第一处。
   let landed = "";
+  /** 正在为哪个目标读窗口（不重复发起）；取不到块序的目标（照常落地，提示原文已变）。 */
+  let seeking = "";
+  let unresolved = $state("");
   $effect(() => {
     const target = at;
     const count = blocks.length;
@@ -681,24 +852,29 @@
       return;
     }
     const wantedBlock = target.evidence?.pieces[0]?.block_id ?? target.candidate?.block_id ?? target.block;
-    if (wantedBlock !== undefined && !blockById.has(wantedBlock) && count < total) {
-      // 证据只给块 ID：读到它为止（超过一次读取的上限也读下去）。
-      if (!busy) {
+    if (wantedBlock !== undefined && !blockById.has(wantedBlock) && count > 0 && partial) {
+      // 只给块 ID、块不在窗口里：经 doc locate 取到块序，直接读它附近的一段（不先读完前面的块）。取不到就照常落地（说明原文已变）。
+      if (!busy && seeking !== key) {
+        seeking = key;
+        const at = target.evidence?.generation ?? generation;
         untrack(() => {
-          cap = Math.max(cap, total);
-          void loadRest();
+          void seqOfBlock(wantedBlock, at).then(async (seq) => {
+            if (seq === null || !(await loadWindow(seq))) {
+              unresolved = key;
+            }
+          });
         });
       }
-      return;
+      if (unresolved !== key) {
+        return;
+      }
     }
     const seq = target.seq;
-    if (seq !== undefined && count <= seq && count < total) {
-      // 目标在后面：等后台读到它；超过一次读取的上限就把上限挪过去。
-      if (!busy) {
-        untrack(() => {
-          cap = Math.max(cap, seq + CHUNK);
-          void loadRest();
-        });
+    if (seq !== undefined && target.generation === generation && count > 0 && !contains({ start: winStart, blocks }, seq) && seq < total) {
+      // 检索命中给块序：块在窗口外就直接读它附近的一段。
+      if (!busy && seeking !== key) {
+        seeking = key;
+        untrack(() => void loadWindow(seq));
       }
       return;
     }
@@ -725,7 +901,7 @@
     if (target.block) {
       // 关系的记录与两端：只有块 ID。块不在当前这一代里就说明原文已变，不拿别的块冒充。
       const entry = blockById.get(target.block);
-      evidenceGone = !entry;
+      evidenceGone = !entry && !(seekFailed && partial);
       if (entry) {
         const sheetOf = entry.block.locator.sheet ?? null;
         if (view === "reading" && sheetOf !== null && sheetOf !== sheet) {
@@ -739,7 +915,7 @@
       }
       return;
     }
-    const block = target.seq !== undefined && target.generation === generation ? blocks[target.seq] : undefined;
+    const block = target.seq !== undefined && target.generation === generation ? blocks[target.seq - winStart] : undefined;
     if (target.query !== "") {
       findOpen = true;
       query = target.query;
@@ -764,7 +940,8 @@
     // 换了解析代或块不在了：不拿当前块冒充旧证据（ontology.md 第 5 节）。
     if (evidence.generation !== generation || !entry) {
       pinned = [];
-      evidenceGone = true;
+      // 块在窗口外、又没能取到块序：说“无法直接跳到”，不说原文已变。
+      evidenceGone = !(seekFailed && partial && evidence.generation === generation);
       return;
     }
     evidenceGone = false;
@@ -790,7 +967,10 @@
   // —— 选中文字问模型（gui.md 第 6.18 节，command-api.md 第 17 节） ——
   // 在一个块里选中文字，选区旁出现“问模型”。点了把选区换成原字段的字节区间，经 doc locate 取到同一生效块的锚点
   // （含资料修订），作为“关于”交给问答面板；只交锚点，不交选中的原文。超过 1024 字节先提醒，不提交。
-  let pick = $state<{ x: number; y: number; block: string; before: string; selected: string } | null>(null);
+  // 选区跨了几块（如表格的一整行）：把这几块整块作为几个位置交上去（about 的 source_locations，核心 #120），
+  // 至多 MULTI_MAX 块、合计 SELECTION_MAX_BYTES 字节；`blocks` 是按文档顺序的块 ID。
+  let pick = $state<{ x: number; y: number; block: string; before: string; selected: string; blocks?: string[] } | null>(null);
+  const MULTI_MAX = 24;
   let pickBusy = $state(false);
 
   function onSelectionEnd(): void {
@@ -813,8 +993,15 @@
       return;
     }
     if (hostOf(range.endContainer) !== host) {
-      // 选区跨了几块：一个锚点只对应一块，提示在一段里选。
-      pick = { x: rect.right, y: rect.bottom, block: "", before: "", selected: "" };
+      // 选区跨了几块：记下碰到的每一块（按文档顺序，同一块只记一次）。
+      const blocks: string[] = [];
+      for (const element of root.querySelectorAll("[data-block]")) {
+        const blockId = element.getAttribute("data-block");
+        if (blockId && range.intersectsNode(element) && !blocks.includes(blockId) && (element.textContent ?? "").trim() !== "") {
+          blocks.push(blockId);
+        }
+      }
+      pick = { x: rect.right, y: rect.bottom, block: "", before: "", selected: text, blocks };
       return;
     }
     const prefix = document.createRange();
@@ -841,7 +1028,7 @@
       return;
     }
     if (current.block === "") {
-      pushNotice(t("qa.selection.cross"), { sticky: false });
+      await askBlocks(current.blocks ?? [], current.selected);
       return;
     }
     const entry = blockById.get(current.block);
@@ -880,6 +1067,56 @@
       about: {
         value: { type: "source_location", location: { ...anchored, range: { start: anchor.start, end: anchor.end } } },
         text: t("qa.about.selection", { text: selectionPreview(current.selected) }),
+      },
+    });
+  }
+
+  /** 选区跨了几块：每块整块作为一个位置交上去（核心按传入顺序读，任一块失效整组拒绝）。块太多或太长时提示。 */
+  async function askBlocks(ids: string[], selected: string): Promise<void> {
+    if (ids.length < 2) {
+      pushNotice(t("qa.selection.cross"), { sticky: false });
+      return;
+    }
+    if (ids.length > MULTI_MAX) {
+      pushNotice(t("qa.selection.too.many", { count: ids.length, max: MULTI_MAX }), { sticky: false });
+      return;
+    }
+    const entries = ids.map((blockId) => blockById.get(blockId));
+    if (entries.some((entry) => !entry)) {
+      pushNotice(t("qa.selection.lost"), { sticky: false });
+      return;
+    }
+    const lengths = entries.map((entry) => utf8Length(entry?.block.text ?? ""));
+    const bytes = lengths.reduce((sum, length) => sum + length, 0);
+    if (bytes > SELECTION_MAX_BYTES) {
+      pushNotice(t("qa.selection.too.long", { bytes, max: SELECTION_MAX_BYTES }), { sticky: false });
+      return;
+    }
+    pickBusy = true;
+    const located = await Promise.all(
+      ids.map((blockId, index) =>
+        call<DocLocate>("doc.locate", withProject({ document: id, block: blockId, generation, field: "text", start: 0, end: lengths[index] })),
+      ),
+    );
+    pickBusy = false;
+    const locations = [];
+    for (const [index, outcome] of located.entries()) {
+      const location = outcome.data?.state === "exact" ? outcome.data.location : undefined;
+      if (!location || location.type !== "block") {
+        pushNotice(t("qa.selection.lost"), { sticky: false });
+        return;
+      }
+      const { block_seq: _seq, locator: _locator, ...anchored } = location as typeof location & { locator?: unknown };
+      void _seq;
+      void _locator;
+      locations.push({ ...anchored, range: { start: 0, end: lengths[index] ?? 0 } });
+    }
+    pick = null;
+    window.getSelection()?.removeAllRanges();
+    askWith({
+      about: {
+        value: { type: "source_locations", locations },
+        text: t("qa.about.selection.blocks", { count: locations.length, text: selectionPreview(selected) }),
       },
     });
   }
@@ -981,6 +1218,8 @@
 {/if}
 {#if evidenceGone}
   <div class="box warn">{t("doc.evidence.gone")}</div>
+{:else if seekFailed}
+  <div class="box warn">{t("doc.window.seek.failed")}</div>
 {/if}
 
 {#if pick}
@@ -1105,7 +1344,7 @@
         <button type="button" disabled={hits.length === 0} onclick={() => step(-1)}>{t("doc.find.prev")}</button>
         <button type="button" disabled={hits.length === 0} onclick={() => step(1)}>{t("doc.find.next")}</button>
         <button type="button" class="icon-button" title={t("doc.find.close")} onclick={closeFind}><Icon name="close" /></button>
-        {#if loadingMore}<span class="muted">{t("doc.find.partial")}</span>{/if}
+        {#if loadingMore}<span class="muted">{t("doc.find.partial")}</span>{:else if partial}<span class="muted small">{t("doc.find.window")}</span>{/if}
       </div>
     {/if}
 
@@ -1142,6 +1381,12 @@
         </nav>
       {/if}
       <div class="doc-content" bind:this={content}>
+        {#if partial}
+          <div class="doc-window muted small">{t("doc.window.range", { from: (winStart + 1).toLocaleString(), to: (winStart + blocks.length).toLocaleString(), total: total.toLocaleString() })}</div>
+        {/if}
+        {#if partial && winStart > 0}
+          <div class="doc-edge" bind:this={topEdge}>{loadingMore ? t("doc.window.loading") : t("doc.window.before", { count: winStart.toLocaleString() })}</div>
+        {/if}
         {#if blocks.length === 0}
           <div class="box muted">{loading ? t("app.loading") : t("doc.empty.all")}</div>
         {:else if view === "structure"}
@@ -1189,10 +1434,9 @@
             {/each}
           </div>
         {/if}
-        {#if capped}
-          <div class="box notice">
-            <div class="notice-text">{t("doc.loading.capped", { loaded: blocks.length, total })}</div>
-            <button type="button" onclick={loadMore}>{t("doc.loading.continue")}</button>
+        {#if partial && winStart + blocks.length < total}
+          <div class="doc-edge" bind:this={bottomEdge}>
+            {loadingMore ? t("doc.window.loading") : t("doc.window.after", { count: (total - winStart - blocks.length).toLocaleString() })}
           </div>
         {/if}
         {#if detail.parse && detail.parse.omitted_blocks > 0}

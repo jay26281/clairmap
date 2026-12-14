@@ -167,8 +167,7 @@ pub(crate) fn open_project_db(env: &ProjectEnv<'_>, project_id: &str) -> Result<
     open_project_parts(env, project_id).map(|(_, _, db)| db)
 }
 
-/// 测试：同 [`open_project_parts`]，但等待写锁的最长时间由调用方给（“数据库忙”的测试不必等满缺省的 5 秒）。
-#[cfg(test)]
+/// 同 [`open_project_parts`]，由调用方给出等待写锁的最长时间。
 pub(super) fn open_project_parts_with_busy_timeout(
     env: &ProjectEnv<'_>,
     project_id: &str,

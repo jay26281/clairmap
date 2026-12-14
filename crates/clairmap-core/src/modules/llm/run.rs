@@ -265,6 +265,7 @@ fn plan(
     profile: Profile,
     eval: bool,
     config: &ConfigRow,
+    automatic: bool,
 ) -> Result<Vec<Work>, SqlError> {
     Ok(match task {
         LlmTask::HitJudge => {
@@ -316,6 +317,9 @@ fn plan(
         LlmTask::NoteExtract | LlmTask::BlockExtract => {
             let chunks = match (task, eval) {
                 (LlmTask::BlockExtract, false) => {
+                    template::full_chunks(&document.uncovered_text(), profile.chunk_chars)
+                }
+                (LlmTask::NoteExtract, false) if automatic => {
                     template::full_chunks(&document.uncovered_text(), profile.chunk_chars)
                 }
                 (LlmTask::NoteExtract, false) => {
@@ -905,6 +909,7 @@ fn enqueue(
                         profile,
                         params.relation_eval || params.compact_eval,
                         config,
+                        false,
                     )?;
                     if let Some((_, relaxed)) =
                         plan_relaxed(view, task, &document, config, relaxation_admitted)?
@@ -1024,6 +1029,7 @@ pub(crate) struct Models<'a> {
     pub(crate) configs: Vec<ConfigRow>,
     escalation: std::sync::Mutex<()>,
     relaxation_admitted: bool,
+    automatic: bool,
     // 9b 接入图谱时只需在命令编排层提供回调。
     pub(crate) on_extract_commit: Option<&'a ExtractCommit<'a>>,
     pub(crate) extraction: Option<ExtractionMaintenance<'a>>,
@@ -1098,6 +1104,7 @@ impl<'g> Models<'g> {
             global,
             escalation: std::sync::Mutex::new(()),
             relaxation_admitted: super::RELAXATION_ADMITTED,
+            automatic: false,
             extraction: None,
             on_extract_commit: None,
             configs: global.read(super::store::global::list).map_err(db_error)?,
@@ -1253,7 +1260,14 @@ pub(crate) fn consume(
         loop {
             let (paused, queued) = session
                 .db
-                .read(|view| Ok((store::paused(view)?, store::next_queued(view)?)))
+                .read(|view| {
+                    let queued = if models.automatic {
+                        store::automatic_queued(view, &models.configs[0].name)?
+                    } else {
+                        store::next_queued(view)?
+                    };
+                    Ok((store::paused(view)?, queued))
+                })
                 .map_err(db_error)?;
             if paused || queued.is_empty() {
                 return Ok(());
@@ -1270,7 +1284,11 @@ pub(crate) fn consume(
                 .ok()
             };
             let config = model_for(first);
-            let lanes = config.and_then(|config| config.concurrency).unwrap_or(1) as usize;
+            let lanes = if models.automatic {
+                1
+            } else {
+                config.and_then(|config| config.concurrency).unwrap_or(1) as usize
+            };
             let group: Vec<_> = queued
                 .iter()
                 .take(lanes)
@@ -1346,6 +1364,9 @@ pub(crate) fn consume(
                     failed += 1;
                 }
                 results.push(result);
+            }
+            if models.automatic {
+                break Ok(());
             }
         }
     })();
@@ -1503,6 +1524,13 @@ fn process(
     else {
         return fail("stale_document");
     };
+    let dispatch_deadline = || {
+        if models.automatic {
+            Some(Instant::now() + Duration::from_secs(1))
+        } else {
+            deadline
+        }
+    };
     let judgement_rules = models.judgement_rules(job.task == LlmTask::HitJudge)?;
     let Some((document, works, relaxed_snapshot, relaxed_start, rule_task)) = session
         .db
@@ -1533,6 +1561,8 @@ fn process(
                 profile,
                 job.relation_eval || job.compact_eval,
                 &config,
+                crate::infra::db::meta_get(view, &format!("llm_job_automatic:{}", job.job_id))?
+                    .is_some(),
             )?;
             let relaxed_start = works.len();
             let relaxed_snapshot = plan_relaxed(
@@ -1704,7 +1734,7 @@ fn process(
                     &input,
                     rule_task.as_deref(),
                     relaxed,
-                    deadline,
+                    dispatch_deadline(),
                 )?;
                 match outcome {
                     ChunkOutcome::Deferred => return requeue(),
@@ -1792,7 +1822,7 @@ fn process(
                                 &input,
                                 rule_task.as_deref(),
                                 false,
-                                deadline,
+                                dispatch_deadline(),
                             )?;
                             drop(guard);
                             match outcome {
@@ -2491,9 +2521,11 @@ fn call_chunk(
     let current = global
         .read(|view| super::store::global::by_name(view, &config.name))
         .map_err(db_error)?;
-    if !current
-        .is_some_and(|row| row.config_id == config.config_id && row.tested_hlc == config.tested_hlc)
-    {
+    if !current.is_some_and(|row| {
+        row.config_id == config.config_id
+            && row.tested_hlc == config.tested_hlc
+            && (!models.automatic || row.is_default && eligible_model(&row))
+    }) {
         return Ok(ChunkOutcome::Fatal("configuration_changed"));
     }
     let call_id = uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?;
@@ -3261,6 +3293,162 @@ pub(crate) fn candidates(
         candidates,
         rejected_hidden: u32::try_from(hidden).unwrap_or(u32::MAX),
     })
+}
+
+/// 已读取的自动分析配置，只由本模块打开连接及密钥。
+pub(crate) struct PipelineModel(ConfigRow);
+
+impl PipelineModel {
+    pub(crate) fn name(&self) -> &str {
+        &self.0.name
+    }
+}
+
+fn eligible_model(config: &ConfigRow) -> bool {
+    use clairmap_contracts::llm_cmd::LlmKind;
+    matches!(config.kind, LlmKind::Local | LlmKind::SelfHosted)
+        && config.tested_hlc.is_some()
+        && config.structured.is_some()
+        && config.tier.is_some_and(|tier| tier > 0)
+}
+
+/// 自动模型只接受已通过测试的缺省配置，不按其他模型的能力自动升档。
+pub(crate) fn pipeline_model(
+    view: &Query<'_>,
+    enabled: bool,
+) -> Result<Result<PipelineModel, clairmap_contracts::pipeline::WaitCondition>, SqlError> {
+    use clairmap_contracts::{llm_cmd::LlmKind, pipeline::WaitCondition};
+    if !enabled {
+        return Ok(Err(WaitCondition::LlmDisabled));
+    }
+    let Some(config) = super::store::global::list(view)?
+        .into_iter()
+        .find(|row| row.is_default)
+    else {
+        return Ok(Err(WaitCondition::LlmUnavailable));
+    };
+    if !matches!(config.kind, LlmKind::Local | LlmKind::SelfHosted) {
+        return Ok(Err(WaitCondition::LlmUnavailable));
+    }
+    if !eligible_model(&config) {
+        return Ok(Err(WaitCondition::LlmUntested));
+    }
+    Ok(Ok(PipelineModel(config)))
+}
+
+/// 抽取提交时登记可用任务，和本代解析凭据同事务保存。
+pub(crate) fn enqueue_automatic(
+    tx: &mut crate::infra::db::Tx<'_>,
+    doc: &str,
+    config: &PipelineModel,
+) -> Result<(), SqlError> {
+    let config = &config.0;
+    let view = tx.query_view();
+    let Some(document) = load_document(&view, doc)? else {
+        return Ok(());
+    };
+    let mut tasks = vec![
+        if document.is_note && document.chars() <= NOTE_MAX_CHARS as usize {
+            LlmTask::NoteExtract
+        } else {
+            LlmTask::BlockExtract
+        },
+    ];
+    if document.has_table() {
+        tasks.push(LlmTask::HeaderMap);
+    }
+    for task in tasks {
+        if route::choose_for_scope(
+            std::slice::from_ref(config),
+            task,
+            Some(&config.name),
+            Some(doc),
+            true,
+        )
+        .is_err()
+        {
+            continue;
+        }
+        let view = tx.query_view();
+        if let Some(previous) = store::latest_job_for(&view, doc, task, None, false)?
+            && (matches!(previous.state.as_str(), store::QUEUED | store::RUNNING)
+                || Input::of_job(&view, &previous.job_id)?.as_ref() == Some(&document.input))
+        {
+            continue;
+        }
+        let profile = route::config_profile(config);
+        let works = plan(&view, task, &document, profile, false, config, true)?;
+        if works.is_empty() {
+            continue;
+        }
+        let job = uuid_v7().map_err(|_| SqlError::id_unavailable())?;
+        store::insert_job(
+            tx,
+            &job,
+            task,
+            doc,
+            priority_value(LlmPriority::Normal),
+            Some(&config.name),
+        )?;
+        document.input.save(tx, &job)?;
+        crate::infra::db::meta_set(tx, &format!("llm_job_automatic:{job}"), "1")?;
+        store::set_work_value(tx, &job, document_value(&document), false, true, false)?;
+        store::estimate_job(tx, &job, works.len() as i64, estimate(&works) as i64)?;
+    }
+    Ok(())
+}
+
+type PipelineCount = (String, Option<String>, u64);
+
+pub(crate) fn pipeline_status(
+    view: &Query<'_>,
+    model: Option<&str>,
+) -> Result<(bool, Vec<PipelineCount>), SqlError> {
+    if !crate::infra::db::has_migration(view, "llm", 1)? {
+        return Ok((false, Vec::new()));
+    }
+    Ok((store::paused(view)?, store::pipeline_counts(view, model)?))
+}
+
+pub(crate) fn pipeline_batch(
+    session: &ProjectSession,
+    global: &Db,
+    config: PipelineModel,
+    progress: &(dyn Fn(Progress) + Sync),
+    on_commit: &ExtractCommit<'_>,
+) -> Result<(u64, u64, bool), LlmError> {
+    let mut models = Models::load(global)?;
+    models.configs = vec![config.0];
+    models.automatic = true;
+    models.on_extract_commit = Some(on_commit);
+    let consumed = consume(session, &models, None, progress)?;
+    let done = consumed
+        .results
+        .iter()
+        .filter(|r| r.job.state != store::QUEUED)
+        .count() as u64;
+    let failed = consumed
+        .results
+        .iter()
+        .filter(|r| r.job.state == store::FAILED)
+        .count() as u64;
+    Ok((done, failed, consumed.busy))
+}
+
+pub(crate) fn pipeline_failures(
+    view: &Query<'_>,
+) -> Result<Vec<crate::infra::jobs::FailureRow>, SqlError> {
+    if !crate::infra::db::has_migration(view, "llm", 1)? {
+        return Ok(Vec::new());
+    }
+    store::pipeline_failures(view)
+}
+
+pub(crate) fn retry_pipeline(
+    tx: &mut crate::infra::db::Tx<'_>,
+    job: &str,
+) -> Result<bool, SqlError> {
+    store::retry_pipeline(tx, job)
 }
 
 #[cfg(test)]

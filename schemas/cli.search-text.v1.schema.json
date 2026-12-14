@@ -226,6 +226,51 @@
       ],
       "type": "object"
     },
+    "HiddenReason": {
+      "description": "隐藏原因（PRS-004）。",
+      "oneOf": [
+        {
+          "const": "sheet",
+          "description": "隐藏的工作表。",
+          "type": "string"
+        },
+        {
+          "const": "very_hidden_sheet",
+          "description": "深度隐藏的工作表（界面中无法取消隐藏）。",
+          "type": "string"
+        },
+        {
+          "const": "row",
+          "description": "隐藏行。",
+          "type": "string"
+        },
+        {
+          "const": "column",
+          "description": "隐藏列。",
+          "type": "string"
+        },
+        {
+          "const": "slide",
+          "description": "隐藏的幻灯片。",
+          "type": "string"
+        },
+        {
+          "const": "text",
+          "description": "隐藏文字（如 Word 隐藏格式、白色或极小字号）。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "其他。",
+          "type": "string"
+        },
+        {
+          "const": "revision",
+          "description": "修订里被删除的文字（Word 的 `w:del` / `w:moveFrom`，ADR-0038 D83 第 1 点，切片 7 新增）：不在现行正文里，但仍是线索\n（如改掉的旧口令）。只追加，不改已有取值。",
+          "type": "string"
+        }
+      ]
+    },
     "IndexState": {
       "enum": [
         "unbuilt",
@@ -406,6 +451,23 @@
       ],
       "type": "object"
     },
+    "SearchContext": {
+      "additionalProperties": false,
+      "description": "命中之前和之后的相邻块或同行单元格，每侧最多 256 个 UTF-8 字节。",
+      "properties": {
+        "after": {
+          "maxLength": 256,
+          "type": "string",
+          "x-untrusted": true
+        },
+        "before": {
+          "maxLength": 256,
+          "type": "string",
+          "x-untrusted": true
+        }
+      },
+      "type": "object"
+    },
     "SearchExcerpt": {
       "additionalProperties": false,
       "properties": {
@@ -455,6 +517,16 @@
     "SearchHit": {
       "additionalProperties": false,
       "properties": {
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SearchContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "document_id": {
           "type": "string"
         },
@@ -470,6 +542,16 @@
         },
         "field": {
           "$ref": "#/$defs/SearchField"
+        },
+        "hidden": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HiddenReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "kind": {
           "$ref": "#/$defs/SearchKind"

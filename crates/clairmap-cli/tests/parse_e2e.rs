@@ -934,6 +934,51 @@ fn prs_006_encrypted_docx_waits_for_a_password_and_parses_after_password_add() {
 }
 
 #[test]
+fn ing_017_container_members_inherit_import_classification() {
+    let Some(worker) = prod_worker() else { return };
+    let sandbox = Sandbox::with_worker("container-classification", &worker);
+    sandbox.init();
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/insurance/备份/配置备份/sms01-etc-20261010.tar");
+    let archive = write_file(
+        &sandbox.src(),
+        "synthetic.tar",
+        &std::fs::read(fixture).unwrap(),
+    );
+    let imported = sandbox
+        .run_within(
+            &[
+                "import",
+                &path_arg(&archive),
+                "--category",
+                "plans_designs",
+                "--tag",
+                "虚构资料",
+                "--until",
+                "parse",
+                "--json",
+            ],
+            LIMIT,
+        )
+        .success()
+        .data();
+    let batch = imported["batch"]["batch_id"].as_str().unwrap();
+    let original = sandbox.json_data(&["doc", "list", "--batch", batch]);
+    let parent = original["documents"][0]["document_id"].as_str().unwrap();
+    let children = sandbox.json_data(&["doc", "list", "--parent", parent]);
+    let children = children["documents"].as_array().unwrap();
+    assert!(!children.is_empty());
+    for doc in children {
+        assert_eq!(doc["category"]["value"], "plans_designs");
+        assert_eq!(doc["category"]["source"], "human");
+        assert_eq!(doc["tags"][0]["value"], "虚构资料");
+    }
+    let changed =
+        sandbox.json_data(&["doc", "classify", "--batch", batch, "--sensitivity", "core"]);
+    assert!(changed["sensitivity_changed"].as_u64().unwrap() > 1);
+}
+
+#[test]
 fn slow_ci_plt_019_one_import_catches_up_all_four_segments() {
     let Some(worker) = prod_worker() else { return };
     let sandbox = Sandbox::with_worker("pipeline-import", &worker);
@@ -1000,4 +1045,51 @@ fn plt_019_import_until_parse_leaves_downstream_pending() {
         .success()
         .data();
     assert_eq!(resumed["caught_up"], true);
+}
+
+#[test]
+fn plt_019_cli_note_add_completes_extraction_without_a_second_command() {
+    let Some(worker) = prod_worker() else { return };
+    let sandbox = Sandbox::with_worker("pipeline-note", &worker);
+    sandbox.init();
+    let note = sandbox
+        .run_stdin(
+            &["note", "add", "--text", "-", "--json"],
+            "测试样本·虚拟资料。节点 192.0.2.23 端口 8443/tcp".as_bytes(),
+        )
+        .success()
+        .data();
+    assert_eq!(note["parse"]["done"], 1);
+    assert_eq!(note["parse"]["extract"]["done"], 1);
+    let status = sandbox.json_data(&["pipeline", "status"]);
+    assert_eq!(status["segments"][1]["pending"], 0);
+}
+
+#[test]
+fn sch_001_budgeted_pipeline_builds_metadata_while_parse_has_a_backlog() {
+    let Some(worker) = prod_worker() else { return };
+    let sandbox = Sandbox::with_worker("pipeline-fairness", &worker);
+    sandbox.init();
+    for i in 0..48 {
+        write_file(
+            &sandbox.src(),
+            &format!("sample-{i}.txt"),
+            format!("测试样本·虚拟资料 {i}").as_bytes(),
+        );
+    }
+    sandbox.json_data(&[
+        "import",
+        &path_arg(&sandbox.src()),
+        "--recursive",
+        "--until",
+        "none",
+    ]);
+    let before = Instant::now();
+    let run = sandbox
+        .run_within(&["pipeline", "run", "--budget-secs", "2", "--json"], LIMIT)
+        .success()
+        .data();
+    let elapsed = before.elapsed();
+    assert!(elapsed <= Duration::from_secs(7), "{elapsed:?}");
+    assert!(run["segments"][3]["processed"].as_u64().unwrap() > 0);
 }

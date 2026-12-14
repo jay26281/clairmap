@@ -64,6 +64,69 @@ fn provenance<'a>(id: &'a str, batch: &'a str, doc: &'a str, ordinal: u64) -> Ne
     }
 }
 
+#[test]
+fn ing_009_ers_002_entity_list_includes_nested_and_deduplicated_children() {
+    use serde_json::json;
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let docs: Vec<_> = (1..=4)
+        .map(|n| {
+            new_document(&p.session, n, 100);
+            let id = doc_id(n);
+            crate::modules::graph::stage_paragraphs(
+                &p.session,
+                &id,
+                1,
+                false,
+                &[&format!("地址 192.0.2.{n}")],
+            );
+            id
+        })
+        .collect();
+    write_tx(&p.session, |tx| {
+        for (from, to, relation, ordinal) in [
+            (0, 1, codes::relation::ARCHIVE_MEMBER, 0),
+            (1, 2, codes::relation::ATTACHMENT, 1),
+            (0, 2, codes::relation::ARCHIVE_MEMBER, 2),
+        ] {
+            let id = format!("prv_{ordinal:032x}");
+            let mut origin = provenance(&id, BATCH, &docs[to], ordinal);
+            origin.method = codes::method::MEMBER;
+            origin.parent_document_id = Some(&docs[from]);
+            origin.relation = Some(relation);
+            store::insert_provenance(tx, &origin)?;
+        }
+        Ok::<_, SqlError>(())
+    });
+    crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(600), || {
+        let reply = engine.run_command("extract.run", json!({})).unwrap();
+        assert!(reply.error.is_none());
+    });
+    let list = |params| {
+        let reply = crate::commands::with_test_read_budget(None, || {
+            engine.run_command("entity.list", params)
+        })
+        .unwrap();
+        assert!(reply.error.is_none());
+        reply.data
+    };
+    let root = list(json!({"doc":docs[0]}));
+    assert_eq!(root["items"].as_array().unwrap().len(), 1);
+    let tree = list(json!({"doc":docs[0],"descendants":true,"sort":"value_asc"}));
+    let labels: Vec<_> = tree["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entity| entity["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["192.0.2.1", "192.0.2.2", "192.0.2.3"]);
+    assert!(
+        engine
+            .run_command("entity.list", json!({"descendants":true}))
+            .is_err()
+    );
+}
+
 fn item<'a>(batch: &'a str, key: &'a str, seq: u64, status: &'a str, finished: i64) -> NewItem<'a> {
     NewItem {
         batch_id: batch,

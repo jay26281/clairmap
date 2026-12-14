@@ -32,6 +32,19 @@ use clairmap_core::text::{safe_display, safe_display_content};
 /// 此后新增的命令登记在这里。
 pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("doc.locate", render_locate),
+    ("doc.facets", facets),
+    ("doc.classify", |data| {
+        let result: clairmap_contracts::classify::DocClassifyResult =
+            serde_json::from_value(data.clone()).ok()?;
+        Some(format!(
+            "分类涉及 {} 份资料，类别变化 {}，敏感级别变化 {}，增加标签 {}，去除标签 {}。\n",
+            result.documents,
+            result.category_changed,
+            result.sensitivity_changed,
+            result.tags_added,
+            result.tags_removed
+        ))
+    }),
     ("doc.delete", |data| {
         let result: DeleteResult = serde_json::from_value(data.clone()).ok()?;
         Some(render_deletion(result))
@@ -122,7 +135,7 @@ pub(crate) fn parse_status_label(status: Option<&str>) -> String {
 }
 
 /// 隐藏原因的中文。
-fn hidden_label(reason: HiddenReason) -> &'static str {
+pub(super) fn hidden_label(reason: HiddenReason) -> &'static str {
     match reason {
         HiddenReason::Sheet => "隐藏的工作表",
         HiddenReason::VeryHiddenSheet => "深度隐藏的工作表",
@@ -1466,6 +1479,50 @@ pub(super) fn render_locate_window(out: &mut String, window: &LocateWindow) -> O
         let _ = writeln!(out, "    命中字节 {}..{}{suffix}", range.start, range.end);
     }
     Some(())
+}
+
+fn facets(data: &serde_json::Value) -> Option<String> {
+    use clairmap_contracts::navigation::{DocFacetKind as Kind, DocFacets};
+    let facets: DocFacets = serde_json::from_value(data.clone()).ok()?;
+    let mut text = format!("共 {} 份资料\n", facets.total);
+    if facets.summary_incomplete {
+        text.push_str("统计中，计数可能不全。\n");
+    }
+    for facet in facets.facets {
+        let title = match facet.facet {
+            Kind::Format => "格式大类",
+            Kind::Dir => "原始目录",
+            Kind::Source => "来源",
+            Kind::Batch => "批次",
+            Kind::Entity => "所含实体",
+            Kind::Tag => "标签",
+            Kind::Status => "解析状态",
+            Kind::Category => "类别",
+            Kind::Sensitivity => "敏感级别",
+            _ => "其他",
+        };
+        let _ = writeln!(text, "{title}");
+        for value in facet.values {
+            let label = safe_display(value.label.as_deref().unwrap_or(&value.value));
+            if value.label.is_some() && value.label.as_deref() != Some(value.value.as_str()) {
+                let _ = writeln!(
+                    text,
+                    "  {label}  {}  {}",
+                    value.count,
+                    safe_display(&value.value)
+                );
+            } else {
+                let _ = writeln!(text, "  {label}  {}", value.count);
+            }
+            for kind in value.types {
+                let _ = writeln!(text, "    {}  {}", safe_display(&kind.value), kind.count);
+            }
+        }
+        if facet.more {
+            text.push_str("  还有更多取值。\n");
+        }
+    }
+    Some(text)
 }
 
 #[cfg(test)]

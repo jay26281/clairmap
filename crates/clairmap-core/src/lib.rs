@@ -14,9 +14,11 @@ mod config;
 mod display;
 mod doctor;
 mod infra;
+pub mod mcp;
 pub mod modules;
 pub mod paths;
 pub mod product;
+pub mod risk_read;
 mod runtime;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -53,6 +55,8 @@ pub struct Engine {
     /// 环境变量的来源（目录解析与配置的环境变量层都从这里读）：生产代码是进程环境，测试注入固定的一组。
     env: config::EnvSource,
     via: Via,
+    /// 仅 stdio 授权分派器可设置，标记已经过项目白名单核验的原值读取入口。
+    mcp_access: Option<Arc<clairmap_contracts::mcp::McpClientConfig>>,
     state: Mutex<Option<Arc<Runtime>>>,
     notices: Mutex<Vec<String>>,
     advice: Mutex<Vec<clairmap_contracts::cli::CommandAdvice>>,
@@ -106,6 +110,7 @@ impl Engine {
             overrides,
             env: config::EnvSource::System,
             via: Via::Cli,
+            mcp_access: None,
             state: Mutex::new(None),
             notices: Mutex::new(Vec::new()),
             advice: Mutex::new(Vec::new()),

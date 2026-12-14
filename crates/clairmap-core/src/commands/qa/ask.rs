@@ -352,7 +352,8 @@ impl PromptHistory {
         }
         let mut about_hint = None;
         if let Some(about) = turn.about.as_ref() {
-            let selection = matches!(about, QaAbout::SourceLocation { location }
+            let selection = matches!(about, QaAbout::SourceLocations { .. })
+                || matches!(about, QaAbout::SourceLocation { location }
                 if matches!(location.as_ref(), clairmap_contracts::location::SourceLocation::Block { range: Some(_), .. }));
             let about_deadline = if selection {
                 history_deadline
@@ -457,11 +458,17 @@ impl PromptHistory {
                 source.citation = window
                     .as_ref()
                     .map(|_| citation_id(&turn.turn_id, result.sources.len() + inherited.len()));
-                if let Some(window) = window {
-                    records.push(json!({
+                if let Some(windows) = window
+                    && let Some(first) = windows.first()
+                {
+                    let mut record = json!({
                         "citation_id":source.citation,"source_type":source.proof.source_type,
-                        "object_id":source.proof.object_id,"location":window.location,"excerpt":window.excerpt
-                    }));
+                        "object_id":source.proof.object_id,"location":first.location,"excerpt":first.excerpt
+                    });
+                    if !source.proof.row_locations.is_empty() {
+                        record["row_windows"] = json!(windows);
+                    }
+                    records.push(record);
                 }
                 inherited.push(source);
             }

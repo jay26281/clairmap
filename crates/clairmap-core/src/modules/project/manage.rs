@@ -707,8 +707,12 @@ fn open_session(
     env: &ProjectEnv<'_>,
     id: &str,
     writable: bool,
+    busy_timeout: Option<std::time::Duration>,
 ) -> Result<ProjectSession, ProjectError> {
-    let (dir, keys, db) = lifecycle::open_project_parts(env, id)?;
+    let (dir, keys, db) = match busy_timeout {
+        Some(timeout) => lifecycle::open_project_parts_with_busy_timeout(env, id, timeout)?,
+        None => lifecycle::open_project_parts(env, id)?,
+    };
     Ok(ProjectSession {
         id: id.to_string(),
         dir,
@@ -731,7 +735,7 @@ pub(crate) fn open_session_for_write(
         .read(|view| store::find_entry(view, id))?
         .ok_or(ProjectError::NotFound)?;
     match entry.state {
-        ProjectState::Active => open_session(env, id, true),
+        ProjectState::Active => open_session(env, id, true, None),
         ProjectState::Archived => Err(ProjectError::Archived { id: id.to_string() }),
         _ => Err(ProjectError::StateChanged),
     }
@@ -759,16 +763,7 @@ pub(crate) fn open_session_for_write_with_busy_timeout(
     id: &str,
     busy_timeout: std::time::Duration,
 ) -> Result<ProjectSession, ProjectError> {
-    let (dir, keys, db) = lifecycle::open_project_parts_with_busy_timeout(env, id, busy_timeout)?;
-    Ok(ProjectSession {
-        id: id.to_string(),
-        dir,
-        db,
-        keys,
-        client_id: env.client_id.to_string(),
-        via: env.via,
-        checkpoint: env.signer.clone(),
-    })
+    open_session(env, id, true, Some(busy_timeout))
 }
 
 /// 项目在全局注册表里的当前状态；没有这个项目是 [`ProjectError::NotFound`]。
@@ -789,12 +784,24 @@ pub(crate) fn open_session_for_read(
     env: &ProjectEnv<'_>,
     id: &str,
 ) -> Result<ProjectSession, ProjectError> {
-    let entry = env
-        .global
-        .read(|view| store::find_entry(view, id))?
-        .ok_or(ProjectError::NotFound)?;
-    match entry.state {
-        ProjectState::Active | ProjectState::Archived => open_session(env, id, false),
+    open_read_session(env, id, None)
+}
+
+/// 协作流水线遇到其他写者占库时快速返回，让调度器继续下一段。
+pub(crate) fn open_session_for_pipeline(
+    env: &ProjectEnv<'_>,
+    id: &str,
+) -> Result<ProjectSession, ProjectError> {
+    open_read_session(env, id, Some(std::time::Duration::from_millis(100)))
+}
+
+fn open_read_session(
+    env: &ProjectEnv<'_>,
+    id: &str,
+    busy_timeout: Option<std::time::Duration>,
+) -> Result<ProjectSession, ProjectError> {
+    match registry_state(env, id)? {
+        ProjectState::Active | ProjectState::Archived => open_session(env, id, false, busy_timeout),
         _ => Err(ProjectError::StateChanged),
     }
 }

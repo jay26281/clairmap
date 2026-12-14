@@ -77,6 +77,10 @@ fn is_placeholder_token(word: &str) -> bool {
     {
         return true;
     }
+    // Jasypt 一类的 `ENC(…)`：密文或变量名的引用，不是明文；值里有省略号（`fb470dd9…（已作废）`）的是截断的摘录。
+    if (word.len() > 5 && word.starts_with("ENC(") && word.ends_with(')')) || word.contains('…') {
+        return true;
+    }
     let lower = word.to_ascii_lowercase();
     if lower.starts_with("your_")
         || lower.starts_with("your-")
@@ -187,6 +191,22 @@ mod tests {
         assert_eq!(
             judge(EntityType::Credential, "your_api_key_here"),
             NoiseVerdict::Example
+        );
+        // 测试样本·虚拟数据：加密引用与截断的摘录。
+        assert_eq!(
+            judge(EntityType::Credential, "ENC(FIXTURE_DB_PASSWORD)"),
+            NoiseVerdict::Example
+        );
+        assert_eq!(
+            judge(
+                EntityType::Credential,
+                "fb47fixt…（已作废，见工单 CHG-0000）"
+            ),
+            NoiseVerdict::Example
+        );
+        assert_eq!(
+            judge(EntityType::Credential, "ENC2026x!"),
+            NoiseVerdict::Keep
         );
         assert_eq!(
             judge(EntityType::Credential, "xxxxxx"),

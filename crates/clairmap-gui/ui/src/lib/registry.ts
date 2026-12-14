@@ -11,6 +11,7 @@ import {
   availableAll,
   goBack,
   goForward,
+  lastDocsRoute,
   navigate,
   openNote,
   openOverlay,
@@ -64,7 +65,8 @@ export const PAGES: readonly PageDef[] = [
     icon: "docs",
     title: "nav.docs",
     requires: ["doc.list", "doc.show"],
-    route: () => ({ page: "docs", filters: {} }),
+    // 回到上次离开时的筛选与位置（试用评测第 4 节第 6 条）
+    route: () => lastDocsRoute(),
     digit: 2,
   },
   {

@@ -1,7 +1,7 @@
 # 命令与 API 规范 v1（初稿）
 
-> 对应需求：PLT-001、PLT-005、PLT-006、PLT-007、PLT-009、PLT-011、PLT-018、ARC-007、ARC-013、LOG-001、LOG-002、LOG-007、LOG-008、MCP-002、MCP-007、LLM-001、PRJ-001–PRJ-006、SEC-011、SEC-012、SEC-014、ING-001–008、ING-010–012、ING-017、NTE-001、NTE-002、PLT-019、SCH-004。
-> Schema：`cli.envelope`、`cli.version-info`、`cli.doctor-report`、`cli.key-path-info`、`cli.key-export-*`、`cli.key-import-*`（主密钥导出与导入）、`cli.init-report`、`cli.client-info`、`cli.help-text`、`cli.project-*`（项目命令）、`cli.destroyed-project`、`cli.config-*`（配置命令）、`cli.import-*`、`cli.batch-*`、`cli.doc-*`、`cli.note-add-*`（导入、批次、文档、笔记命令）、`cli.log-query-*`、`cli.log-verify-*`（日志命令）、`cli.extract-*`、`cli.mention-*`、`cli.rule-*`（规则与抽取命令，第 14 节），以及各命令的参数类型 `cli.*-params`。
+> 对应需求：PLT-001、PLT-005、PLT-006、PLT-007、PLT-009、PLT-011、PLT-018、ARC-007、ARC-013、LOG-001、LOG-002、LOG-007、LOG-008、MCP-002、MCP-007、LLM-001、PRJ-001–PRJ-006、SEC-011、SEC-012、SEC-014、ING-001–008、ING-010–012、ING-017、NTE-001、NTE-002、PLT-019、SCH-004、GRF-002、GRF-003、GRF-007、GRF-008、RPT-001、RPT-002。
+> Schema：`cli.envelope`、`cli.version-info`、`cli.doctor-report`、`cli.key-path-info`、`cli.key-export-*`、`cli.key-import-*`（主密钥导出与导入）、`cli.init-report`、`cli.client-info`、`cli.help-text`、`cli.project-*`（项目命令）、`cli.destroyed-project`、`cli.config-*`（配置命令）、`cli.import-*`、`cli.batch-*`、`cli.doc-*`、`cli.note-add-*`（导入、批次、文档、笔记命令）、`cli.log-query-*`、`cli.log-verify-*`（日志命令）、`cli.extract-*`、`cli.mention-*`、`cli.rule-*`（规则与抽取命令，第 14 节），以及各命令的参数类型 `cli.*-params`、`cli.finding-*`（风险发现命令，第 19 节）。
 
 ## 1. 命令模型（ARC-007）
 
@@ -17,6 +17,8 @@
 | 适配层名称 | 缺省按规则派生，必要时显式指定（如 MCP-002 列出的工具名） |
 
 派生规则：CLI 为 `clairmap <名词> <动词>`；MCP 工具名为 `<名词>_<动词>`，MCP-002 列出的名称作为显式指定；本地 API 路径为 `/v1/<名词>/<动词>`。
+
+stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、说明与成功结果以其契约为基础。第 6 节给出首发工具和传输层附加字段。
 
 ### 实现方式（M1）
 
@@ -88,7 +90,7 @@
 
 退出码一经发布不再改变含义，新增错误码只能追加。
 
-`extract run`、`search index-run`、`pipeline run`（第 18.5 节）和 `llm test` 被 Ctrl-C 中断并优雅收尾时以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。优雅收尾时命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
+`extract run`、`search index-run`、`pipeline run`（第 18.5 节）、`finding run`（第 19.5 节）和 `llm test` 被 Ctrl-C 中断并优雅收尾时以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。优雅收尾时命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
 
 问答提议沿用 130/143 约定，终态在第 17 节的 `status` 字段里。
 
@@ -129,12 +131,18 @@ M1 切片 2 的 `import` 在命令内**同步**完成：进度事件经 `Engine:
 
 抽取（切片 8）同样在命令内同步完成：驱动解析的命令（`import`、`note add`、`parse run`、`doc reparse`、`password add`）在解析阶段之后接着在同一次调用里消费抽取队列，结果里多一段 `extract`；`extract run` 手动消费（第 14 节）。抽取是核心里的 CPU 计算，不起 worker。
 
-**修订（D174，ADR-0052）**：导入之后的各段（解析、抽取、图谱投影、检索索引、模型分析）合称流水线，由 `pipeline` 命令组统一推进与查询（第 18 节）。`import`、`parse run`、`doc reparse`、`password add` 缺省把解析、抽取、图谱、索引四段跑到追平，`--until` 选到哪一段为止；界面在项目打开期间由 Rust 一侧的后台线程持续调用 `pipeline.run`，前台命令只登记。上面几段说的“同一次调用里接着消费”在 CLI 上仍然成立，只是范围扩大到四段；`note add` 等小写命令保留原有的接续方式。
+**修订（D174，ADR-0052）**：导入之后的各段（解析、抽取、图谱投影、检索索引、模型分析）合称流水线，由 `pipeline` 命令组统一推进与查询（第 18 节）。`import`、`parse run`、`doc reparse`、`password add` 缺省把解析、抽取、图谱、索引四段跑到追平，`--until` 选到哪一段为止；界面在项目打开期间由 Rust 一侧的后台线程持续调用 `pipeline.run`，前台命令只登记。上面几段说的“同一次调用里接着消费”在 CLI 上仍然成立，只是范围扩大到四段；`note add` 等小写命令保留原有的接续方式。**修订（D184，ADR-0053）**：图谱之后加风险分析段，缺省跑到追平的范围变为解析、抽取、图谱、风险、索引五段，`--until` 增加 `risk`。
+
+MCP stdio 的 `ingest_path` 受理后立即返回 `job_id`。用 `job_status` 传入同一完整项目 ID 和任务 ID，可同时取得 `pipeline.status` 的各段状态、本次任务计数和终态报告。任务状态为 `running`、`completed`、`partial` 或 `failed`。每个服务进程同时运行一个导入，最多保留 16 个任务。进程停止后，持久化的本地路径批次仍可用 CLI 查找并按既有规则续导，任务 ID 随进程结束而失效。MCP 取消通知针对还在处理的 JSON-RPC 请求，已经受理的导入任务继续执行。
 
 ## 6. 本地 API 与 MCP
 
 - 常驻服务（PLT-010）提供本地 IPC 端点，仅当前用户可访问；CLI 检测到服务时经 IPC 调用，结果与直接调用一致。
 - MCP 的 stdio 模式由 `clairmap mcp` 提供，HTTP 模式由常驻服务提供，只绑定 127.0.0.1、令牌鉴权并校验 Origin（MCP-001）。
+- `clairmap mcp --client <配置名>` 由本机客户端启动。核心提供逐行 UTF-8 JSON-RPC。MCP `2026-07-28` 支持 `server/discover` 和逐请求版本元数据，`2025-11-25` 至 `2024-11-05` 的兼容入口使用 `initialize` 和 `notifications/initialized`。单帧上限为 2 MiB。
+- 首次使用前在本机交互终端运行 `clairmap config set mcp.plaintext_confirmed true`，阅读明文与云端风险提示后确认。状态由本机配置持久保存。服务读取配置中的 `[mcp.clients.<配置名>]`，以 `projects` 内的完整项目 ID 授权，按同一配置的 `roots` 限定本地路径。授权来自启动参数，连接对端自报的身份没有授权作用。范围外返回 `DENIED`，`list_projects` 只列客户端获准的项目。
+- 工具包括 `list_projects`（`project.list`）、`ingest_path`（`import`）、`add_note`（`note.add`）、`job_status`（`pipeline.status`）、`search`（`search.project-text`）、`get_entities`（`entity.list`）、`get_relations`（`relation.list`）、`preview_block`（`doc.locate`）。项目工具须给完整项目 ID。导入还可提交文件名和最多 1 MiB 的标准 base64 内容，正文直接写入加密对象库。普通路径须为允许根内的绝对路径，执行时复核规范路径与文件句柄。MCP 路径导入限定在同一文件系统，读取主数据流。笔记正文由调用者传入。
+- 成功结果同时提供结构化对象与内容等同的 JSON 文本块。对象含 `untrusted: true` 与 `data`，项目资料按明文返回。工具调用在全局审计链上记 `mcp_call`，交付须等审计提交。配置与调用示例见 [Agent 使用指南](../mcp-agent-guide.md)。
 
 ## 7. 帮助与提示（PLT-018）
 
@@ -471,7 +479,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 
 ### 11.2 键与值
 
-键是点号连接的路径，如 `display.mask_secrets`。**键的清单不手写，从 `config` 契约的 JSON Schema 推出**：契约加一个字段，命令自动认识它；测试把现有的 27 个键（含两个保留键）写死比对，契约改了而这里没跟上时测试失败。
+键是点号连接的路径，如 `display.mask_secrets`。**命令可设置或查询的键从 `config` 契约的 JSON Schema 推出**。测试比对完整键列表，含两个保留键。`mcp.clients` 是按配置名组织的授权表，由用户编辑本机配置文件。
 
 当前的键：
 
@@ -496,7 +504,9 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 - `extract.doc_timeout_secs`：整数，缺省 `300`，范围 30–3600；每份文档的抽取时限，超时整份不提交、任务记 `timeout`、不自动重试（`extract run --retry-failed` 重新入队）；
 - `extract.max_mentions_per_doc`：整数，缺省 `200000`，范围 1000–5000000；每份文档的候选提及数上限，到了就停、标截断、照常提交；
 - `extract.yara_max_mb`：整数，缺省 `256`，范围 1–4096；做 YARA 分类的文档大小上限（MiB），超过的文档不扫描（切片 8 起）。后三个决定抽取结果（同一项目在各设备上应得到一致的结果，ERS-003），所以可以在项目层设置；
+- `pipeline.llm_auto`（D174）是缺省为 `false` 的布尔值。本机设置开启后，项目层可以关闭。生效规则见第 18.4 节。
 - `performance.high_throughput`（高吞吐模式，D178）：布尔，缺省 `false`。为 `true` 时，下一个进程起本进程的加密库不开启 SQLCipher 的内存保护（`cipher_memory_security`，storage.md 第 2 节）。只认全局配置文件：不走环境变量层（11.7）、不进项目层（11.8）、没有命令参数；写入 `true` 要人确认（第 4 节，`--yes` 不能代答），确认文本固定，说明解密后的内容与密钥可能被系统写进交换文件、休眠文件或崩溃转储，建议开启系统盘加密并关闭休眠；设为 `false` 或 `unset` 不需要确认。打开期间 `doctor`（`HIGH_THROUGHPUT_ON`）、状态类命令与界面持续显示“高吞吐模式：开（数据库内存保护已关闭）”。直接编辑文件不经确认，由持续显示覆盖。
+- `mcp.plaintext_confirmed` 为布尔值，缺省 `false`，只从本机配置文件读取。在本机 CLI 启用时须由人按第 6 节确认。
 
 `import.max_files = 0`、`import.max_file_size_mb` 乘 1 MiB 溢出可以写进配置（只按类型校验，不校验取值范围，保持“导入时才拒绝”）：
 
@@ -573,6 +583,8 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 - 测试保证各键的变量名互不相同，也不与 `CLAIRMAP_KEY_DIR`、`CLAIRMAP_DATA_DIR` 相撞；保留键不走这一层。
 - **`CLAIRMAP_SANDBOX_MIN_LEVEL` 不生效**：发现时解析照常、按全局配置文件的值执行并提醒；`doctor` 报 `SANDBOX_MIN_LEVEL_ENV`（警告）（ADR-0034 第 3.5 节）。
 - **`CLAIRMAP_PERFORMANCE_HIGH_THROUGHPUT` 不生效**（D178）：发现时按全局配置文件的值执行并提醒；`doctor` 报 `HIGH_THROUGHPUT_ENV`（警告）。环境变量可由启动器、脚本或父进程悄悄设置并被子进程继承，不经确认、不记审计，不能用来关掉内存保护。
+- **提醒的呈现**：除 `doctor` 用 `findings` 持续报告外，核心给各适配层的命令结果附上适用的 `HIGH_THROUGHPUT_ON` 和 `HIGH_THROUGHPUT_ENV`，CLI 的 JSON 信封照常经 `advice` 交付。`--json` 时 CLI 不在 stderr 重复这两条。人类输出在状态类命令中显示开关状态；其他命令只在 stderr 是终端且未给 `--quiet` 时于 stderr 开头提示。状态类命令发现无效环境变量时也在 stderr 开头提醒（`--quiet` 时省略）。
+- `pipeline.llm_auto` 只读取文件中的本机设置与项目设置，环境变量不参与求值。
 - **值的写法与 `config set` 完全相同**（11.2 的表）。
 - **空值**（含只有空白）、不是 Unicode 文本、不符合类型的值都是 `USAGE`：
   - 错误信息写明变量名与键，以及原因（如“可选值：append、remind”），**不回显值**；
@@ -584,7 +596,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 ### 11.8 项目层
 
 - **存储**：全局库的 `prj_config`（项目 ID、键、值文本；R 类，删除置墓碑，再设置时复活），随项目销毁一并物理删除。项目属性本来就以全局库为准（ADR-0027 第 10 条）。
-- **允许的键**只有 12 个：`display.mask_secrets`、`import` 下的 `exclude`、`allow_extensions`、`deny_extensions`、`on_duplicate`、`skip_hidden`、`max_file_size_mb`，`parse.confirm_minutes`、`parse.on_long_tree`，以及决定抽取结果的 `extract.doc_timeout_secs`、`extract.max_mentions_per_doc`、`extract.yara_max_mb`（切片 8）。
+- **允许的键**包括 `display.mask_secrets`、`import` 下的 `exclude`、`allow_extensions`、`deny_extensions`、`on_duplicate`、`skip_hidden`、`max_file_size_mb`，`parse.confirm_minutes`、`parse.on_long_tree`，决定抽取结果的 `extract.doc_timeout_secs`、`extract.max_mentions_per_doc`、`extract.yara_max_mb`（切片 8），以及 `pipeline.llm_auto`（D174）。
 - 其余的键（沙箱、日志、OCR、线程数（含 `extract.threads`）、文件数上限、高吞吐模式 `performance.high_throughput` 与两个目录）是本机的安全与资源设置，在项目层设置被拒绝（`USAGE`），错误信息说明原因：项目以后会共享给别的设备，不能让随项目来的配置放宽本机的设置。
 - **写入口自己校验**：项目层唯一的写入口（`modules::project::set_config`）设置时自己检查键在白名单里、值符合类型，不靠命令层把关；以后的内部调用方（如同步落地远端的行）同样写不进放宽本机设置的键。
 - 全局库里存的值读不回来（不认识的键、不允许的键、不符合类型，多半由更新版本的程序写入，或以后移出白名单的键）时，用到它的命令（导入、随手记）以 `USAGE` 失败，建议 `project config-unset` 或升级；`project show` 照常列出原文。
@@ -677,7 +689,7 @@ clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
 - **`batch list`**：缺省只列 `import` 批次（`--kind note` 列随手记，`--kind expand` 列解析时展开容器懒建的批次（切片 5 起：一次消费运行里第一次发布子文件时建、运行结束时 `done`，成员出处挂在它下面），`--kind all` 全部），按创建时间从新到旧，`--limit` 缺省 50；每行是批次与它的计数（运行中的批次是实时进度）。批次状态 `running`、`interrupted`（`running` 而没有存活的导入进程，派生）、`done`、`unknown`（`running` 而读不了它的操作锁文件，无法判断是否存活，派生，只用于显示；`batch list`、`batch show` 与导入报告只把那个批次显示为“状态未知（读不了操作锁文件）”，`batch show` 另有一行说明：检查操作锁文件的权限，修好后重跑同一条导入命令即可续导，其余批次不受影响）；批次 ID 在文本输出里显示完整 UUID，便于复制。
 - **`batch show <批次>`**：输出同 `import`（`cli.import-report`，没有 `resumed`、`repaired_objects`、`limits_hit`）。`<批次>` 写完整 ID、ID 前缀、**随机后缀（至少 8 个字符）**或 `@last`（本项目最近一次导入）；不区分大小写、去首尾空白；能匹配多个批次时 `CONFLICT` 并列出候选（至多 10 个；错误信息写“共 N 个匹配，列出前 10 个”，N 是真实总数，建议提示写“共 N 个匹配，只列出了前 M 个：用更长的 ID 缩小范围”），找不到 `NOT_FOUND`。`--status imported|duplicate|skipped|failed` 只列这种状态；`--limit`（缺省 100，上限 10000）与 `--offset` 分页，条目按遍历序 `(seq, item_key)` 排列，`page.total` 是满足条件的总数，`omitted = total − 本页条数`。批次 ID 的前缀只有约 65 秒的时间精度，所以另给后缀与 `@last`。
 - **`doc list`**：缺省列本项目的全部文档，`--batch` 只列某个批次出现过的文档（批次的写法同上），`--parent <容器文档>` 只列某个容器的直接子文件（`doc show` 的“所在位置”反向查：压缩包成员、邮件附件、嵌入对象或图片，以及 NTFS 备用数据流；容器的写法同 `doc show`，只给直接子文件，不再往下展开；`page.total` 是直接子文档的个数，同一内容只算一个文档）；按首次导入时间排列，`--limit`、`--offset` 同上；每行是文档摘要（`document_id`、`sha256`、`size`、`created_at`、`provenance_count`、首次出现的批次、文件名、来源与方式，以及可选的 `first_source_auto`、`parse_status`：`pending`（没有结果——没入过队，或最新一代在排队 / 运行中）、`parsed`（最新一代成功）、`failed`、`unsupported`，由最新一代的任务状态与结果行算出）。文本输出每行有“解析 <状态>”，末尾有“；来源 X”（没有首次来源则不列）：首次出处没有用户填的来源而有下载地址（Zone.Identifier 的 `HostUrl`）时，摘要里的 `first_source` 取下载地址并标注“（自动）”，`--json` 里 `first_source_auto = true`，规则与出处里的 `source` 与 `source_auto` 相同；用户填的来源不标注。
-- **`doc list` 的筛选与排序（ADR-0043 D136，界面的资料页要的能力，CLI 同样得到）**：筛选都按文档的**首次出处**判断（与摘要里的文件名、来源、方式是同一条）。`--kind file|note`：随手记是首次出处为 `note add` 的文档，其余（导入的文件、展开出来的子文件、备用数据流）是文件。`--status`（可重复，取并集）：取值同 `parse_status`，另有 `none`（当前没有有效解析任务）；状态归解析模块，命令层先取可见文档的状态、导入模块按它过滤之后再分页，`page.total` 是过滤后的数。`--type`（可重复，取并集）：首次文件名最后一个点之后的扩展名，不分大小写、可带点，`-` 表示没有扩展名（含随手记）；它按文件名判断，不是解析识别出的格式。`--source`、`--name`：子串，不分大小写，按字面匹配（`%`、`_` 不是通配符）；`--source` 匹配的是摘要里的 `first_source`（用户填的，没有时取下载地址），`--name` 匹配首次文件名（随手记没有文件名，不会被它列出）。各条件之间取交集，可与 `--batch` 同用；`--parent` 列的是容器的直接子文件，与这些筛选、排序同时给出时以 `USAGE` 失败。`--sort imported|name|size|type`（缺省 `imported`），`--desc` 倒序；键相同的按首次入库时间与文档 ID 排，方向一致，翻页稳定。带筛选而没有结果时文本输出写“没有符合筛选条件的文档”。
+- **`doc list` 的筛选与排序（ADR-0043 D136，界面的资料页要的能力，CLI 同样得到）**：筛选都按文档的**首次出处**判断（与摘要里的文件名、来源、方式是同一条）。`--kind file|note`：随手记是首次出处为 `note add` 的文档，其余（导入的文件、展开出来的子文件、备用数据流）是文件。`--status`（可重复，取并集）：取值同 `parse_status`，另有 `none`（当前没有有效解析任务）；状态归解析模块，命令层先取可见文档的状态、导入模块按它过滤之后再分页，`page.total` 是过滤后的数。`--type`（可重复，取并集）：首次文件名最后一个点之后的扩展名，不分大小写、可带点，`-` 表示没有扩展名（含随手记）；它按文件名判断，不是解析识别出的格式。`--source`、`--name`：子串，不分大小写，按字面匹配（`%`、`_` 不是通配符）；`--source` 匹配的是摘要里的 `first_source`（用户填的，没有时取下载地址），`--name` 匹配首次文件名（随手记没有文件名，不会被它列出）。各条件之间取交集，可与 `--batch` 同用；`--parent` 列的是容器的直接子文件，与这些筛选、排序同时给出时以 `USAGE` 失败。`--sort imported|name|size|type`（缺省 `imported`），`--desc` 倒序；按首次导入时间排序时，显示到同一毫秒的资料按首次文件名排序，文件名按小写比较。随后用入库 HLC 与文档 ID 保持翻页稳定，各键方向一致。其他排序键相同时沿用首次入库 HLC 与文档 ID。带筛选而没有结果时文本输出写“没有符合筛选条件的文档”。
 - **资料导航：`doc list` 的新筛选与 `doc facets`（SCH-004，ADR-0052 D177）**：
   - `--format-group`（可重复，取并集）按下表的格式大类筛选。依据是当前有效解析代识别出的格式，没有解析结果时按首次文件名的扩展名（规则同 `--type`）；两者不一致时以识别出的格式为准。随手记不归格式大类，筛选值 `note` 单列它们。表随格式支持增减（需求清单附录 B、PRS-014），新格式登记进某一类，没有登记的归“其他”。
 
@@ -733,7 +745,7 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **有界读取与解码**：stdin、剪贴板与 `--text` 同一上限 16 MiB（超限立即报错，不读完整个输入，提示“较大的文本请先存成文件再用 `import`”）；先认 BOM（UTF-8、UTF-16LE、UTF-16BE），无 BOM 时严格 UTF-8；严格失败且能无损按 GB18030 解码时回退，**在 stderr 提示“按 GB18030 解码”**；都失败是 `USAGE`，不回显内容。笔记原样保存，不改写换行。**没有任何可见字符**（空文本、只有空白、控制字符与零宽、双向控制、BOM 等格式字符）是 `USAGE`，不写对象、不记事件；有可见字符时原样保存，两端的零宽字符不去掉。
 - **剪贴板**：Windows 原生读取，Linux 与 macOS 经 `wl-paste`、`xclip`、`xsel`、`pbpaste`（只在 `/usr/bin`、`/bin` 找且要求属主为 root，不经 shell，3 秒超时，D33）；找不到工具、剪贴板为空或不是文本、外部工具失败（启动失败、被信号终止、非零退出且有输出）、输出过大或编码不合法都是 `USAGE`，提示改用 stdin；被占用是 `CONFLICT`；只有超时是 `INTERNAL`。Linux 上 `xclip -o` 与 `wl-paste` 在剪贴板为空或没有文本类型时以非零退出码结束且没有输出，平台层把“超时内结束、没有任何输出的非零退出”归为“没有文本”（真实退出码因版本而异，实机行为待验证）。macOS 的 `pbpaste` 另固定 `LANG=en_US.UTF-8`（D33）。
 - **来源**：`--source` 去掉首尾空白后最长 200 个字符，拒绝控制字符与不可见的格式字符（行与段分隔符 U+2028、U+2029，阿拉伯字母标记 U+061C，蒙古文元音分隔符 U+180E，零宽、双向控制、软连字符、BOM 等；与项目名称、`import --source` 用同一份字符集：`clairmap_core::text::is_unsafe_char` 加控制字符）；纯空白当作没填（存 `NULL`）。
-- **输出**（`cli.note-add-result`）：`note_id`、`document_id`、`batch_id`、`provenance_id`、`created_note`、`created_document`、`size`、`duplicate`（同内容已存在时的首次出现：导入时间、来源、批次与方式；来源没有填而有下载地址时取下载地址并标“自动”，规则同第 12.3 节）。可选的 `parse` 是随手记提交之后接着的自动解析的摘要（同 `import`：`--no-parse`、队列里没有任务或解析因其他错误没有完成时没有，被沙箱拒绝或冲突时带标志）；里面的 `extract` 是接着的抽取（第 14.2 节）。`append`（缺省）总是新建笔记、批次与出处；`remind` 且内容已存在时**不建**笔记、批次、出处：`created_note = false`，`batch_id` 与 `provenance_id` 为空，`note_id` 是已有笔记中最早的一条（内容只作为文件导入过则为空），`duplicate` 有值。`--on-duplicate` 缺省取配置 `import.on_duplicate`，再缺省 `append`。
+- **输出**（`cli.note-add-result`）：`note_id`、`document_id`、`batch_id`、`provenance_id`、`created_note`、`created_document`、`size`、`duplicate`（同内容已存在时的首次出现：导入时间、来源、批次与方式；来源没有填而有下载地址时取下载地址并标“自动”，规则同第 12.3 节）。可选的 `parse` 是随手记提交之后接着的自动解析的摘要（同 `import`：`--no-parse`、队列里没有任务或解析因其他错误没有完成时没有，被沙箱拒绝或冲突时带标志）；里面的 `extract` 是接着的抽取（第 14.2 节）。CLI 新增笔记缺省推进到抽取完成，图谱与索引有界接续；界面仍可用 `no_parse` 只登记，由后台推进。`append`（缺省）总是新建笔记、批次与出处；`remind` 且内容已存在时**不建**笔记、批次、出处：`created_note = false`，`batch_id` 与 `provenance_id` 为空，`note_id` 是已有笔记中最早的一条（内容只作为文件导入过则为空），`duplicate` 有值。`--on-duplicate` 缺省取配置 `import.on_duplicate`，再缺省 `append`。
 - **文本呈现**：笔记 ID、文档 ID、大小、批次 ID 与重复提醒之后，结果带 `parse` 时末尾（空一行）是接着解析的摘要（措辞同 `import` 的，触发方式写“随手记之后”）。
 - **下一步建议**：内容重复时建议 `clairmap doc provenance <文档ID>`；接着解析的结果给出的建议同 `import`（第 12.2 节）。
 - **归档项目**：`DENIED`，全局链记 denied（第 10.6 节）。
@@ -1180,7 +1192,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **列表** `cli.relation-list`：`items: RelationSummary[]`、可选 `next_cursor`、`projection`。每行 `id`、`type`、`from`/`to`（规范 ID、端点类型、原值标签）、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认活跃候选/确认；历史筛选同实体。`--entity` 解析旧 ID/合并跳转后匹配任一端，`--doc` 匹配边的证据而不是端点所有文档。默认按（规范主体、关系类型、规范客体、规范身份属性）聚合；对称边先排序规范端点。以筛选后最小的有效基础 `rel_` ID 作为列表入口，`base_edge_count` 给有效基础边数，置信度取支持值最大，来源取并集；基础边 ID 不变。退役边保留独立历史行。
 - **详情** `cli.relation-show`：`relation`、允许展示的 `attributes`、`evidence`、可选 `next_cursor`、`projection`；可用任一当前基础边 ID 查询其聚合；`relation.id` 沿用请求 ID，供详情游标续读。详情展示同组有效基础边，每条证据带 `base_relation_id`，分页先按基础 ID 再按证据键。聚合只给共同身份属性，单边可给普通属性。退役或驳回的基础边单独查看；已删除资料不返回。超出单组预算返回 `CONFLICT`，不交付半组冒充完整统计。推断边不充当开放端口事实（ADR-0045 D152）。
 - **证据定位**：`GraphEvidence` 含提及 ID、文档 ID、可用时的原块与 UTF-8 字节区间及有序附加区间、证据角色、来源、输入代次、载荷修订及 `retired` / `unavailable`。载荷修订和入库 HLC 用分量而非打包整数传输。可信观测毫秒与入库 HLC 是不同字段，范围半开、缺值不匹配；与文档及来源必须在同一支持上满足。首段不复制原文窗口；出处经已有 `doc provenance` 按文档查，名称别名可另带其出处 ID。显式删除资料后旧派生摘要也不返回。
-- **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（文档 ID、提及 ID、证据角色；实体再以基础身份破同分）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，图代次或项目/全局审计版本变更为 `CONFLICT` 并指示从首页开始。有存活长操作时不交付或接续跨请求游标；不需游标的单快照读仍可执行。查询有独立字节、行数和工作预算。页可能少于请求条数，甚至为空而仍有游标。列表达到工作时限且已推进稳定键时，交付已完整校验的条目和续读游标，覆盖以 `pending` / `budget_exceeded` 表示（若尚未回填则保留 `backfill_required`）；不跳过未校验条目。仍未推进稳定键或详情达到时限时，返回可重试 `CONFLICT`。详情一页一个段，不跨段混排。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required` 或 `pending`、可选原因/待处理数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配。实体或关系详情暂无法确认该 ID 时，JSON 信封返回 `ok=true` 和顶层 `projection`，省略 `data`。终端显示投影状态。投影完成后确认不存在才返回 `NOT_FOUND`。各页不承诺跨命令快照。
+- **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（文档 ID、提及 ID、证据角色；实体再以基础身份破同分）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，图代次或影响图谱输入的审计版本变更为 `CONFLICT`，从首页开始。索引维护与问答可与快照读取并行，相关审计事件不使游标失效。查询有独立字节、行数和工作预算。页可能少于请求条数，甚至为空而仍有游标。列表达到工作时限且已推进稳定键时，交付已完整校验的条目和续读游标，覆盖以 `pending` / `budget_exceeded` 表示（若尚未回填则保留 `backfill_required`）；不跳过未校验条目。仍未推进稳定键或详情达到时限时，返回可重试 `CONFLICT`。详情一页一个段，不跨段混排。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required` 或 `pending`、可选原因/待处理数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配。实体或关系详情暂无法确认该 ID 时，JSON 信封返回 `ok=true` 和顶层 `projection`，省略 `data`。终端显示投影状态。投影完成后确认不存在才返回 `NOT_FOUND`。各页不承诺跨命令快照。
 
 ### 15.4 审计与错误
 
@@ -1225,7 +1237,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - `nodes` 给 `id`、`type`、`category`、`label`、`state`、`degree` 和 `remaining_neighbors`。这里的度数计符合本次边筛选的全部相连聚合边，包含边另一端未出现在结果中的情况。`remaining_neighbors` 按未列出的不同规范邻居计数，平行边只贡献一个邻居。到达指定深度的边界节点也返回此计数。`truncated` 在节点上限挡住了指定深度内的节点时为真；边界本来就处于展开深度之外的邻居由余数表示。
 - **实体列表与详情的度数**。新响应中的 `degree` 按默认活跃候选与确认的相连聚合边计数，与列表的文档、类别、类型、状态筛选无关；退役或驳回实体的度数为 0。投影未完成时，度数只计本次核实的边，须结合 `projection` 解读。字段在 v1 契约中可选，以兼容旧响应。
 - **总览**。`graph summary` 与 `entity stats` 共用活跃证据校验和实体计数规则。默认计有已核实活证据的候选及确认规范实体；边按关系列表的规则聚合，一组计一条，基础边重复只增加证据与 `base_edge_count`。端点须是活跃候选或确认实体。`--state candidate` / `confirmed` 分别筛实体自身和基础边的状态；`rejected` 页的统计为空。显式 `--doc` 可用完整文档 ID 或前缀，实体计数要求该文档提供活支持，边计数要求该文档提供活边证据。
-- 总览依次分页核对实体和边，`by_category` 与 `by_type` 报同批节点的两种统计，`by_relation` 按 `from_category`、关系 `type`、`to_category` 报本批聚合边数。对称关系仍按规范 ID 排列端点。每页缺省最多计 50 个实体或聚合关系，正整数，上限 1000；页可能为空但有 `next_cursor`。全项目或筛选范围内的统计从首页沿同一游标链逐页按键求和；任一页的 `projection` 未完成即表示覆盖仍不完整。游标用项目 ID 密钥作 HMAC 认证，绑定命令、项目、文档、状态和快照代次，并沿用 15.3 节的错误约定。
+- 总览在同一个快照内按两条键集分别分页核对实体和边，首页即可给出两类统计。`by_category` 与 `by_type` 报同批节点的两种统计，`by_relation` 按 `from_category`、关系 `type`、`to_category` 报本批聚合边数。对称关系仍按规范 ID 排列端点。首页两类核对后各自最多计入 50 个结果。续页两类各自的计数由 `--limit` 控制，缺省 50，正整数，上限 1000。页可能为空但有 `next_cursor`。全项目或筛选范围内的统计从首页沿同一游标链逐页按键求和；任一页的 `projection` 未完成即表示覆盖仍不完整。游标用项目 ID 密钥作 HMAC 认证，绑定命令、项目、文档、状态和快照代次，并沿用 15.3 节的错误约定。
 - **工作预算**。项目打开、首次初始化和版本检查完成后才开始 15 秒读取期限，项目与全局 SQL 都受同一期限约束。读侧核对发布时的规则输入证明。分页查询预留末尾 200 毫秒以便交付，能推进时以 `pending` / `budget_exceeded` 以及续读游标返回已核实条目。邻域与单个度数中的邻接最多核对 50,000 条基础行，一次邻接保留的标签最多 16 MiB，邻域节点和边的编码内容合计最多 16 MiB。邻域超出工作预算、单条度数无法在预算内核实或详情超时时返回可重试的 `CONFLICT`。节点上限截断走正常结果，和工作预算耗尽相互独立。
 
 ## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044、ADR-0048）
@@ -1367,10 +1379,11 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 | 解析 | `parse` | 资料 | 解析队列：识别、解析、展开容器、OCR |
 | 抽取 | `extract` | 资料 | 抽取与 YARA 分类队列；ING-017 的规则分类与资料导航摘要随抽取提交一起维护 |
 | 图谱 | `graph` | 资料 | 图谱投影的待办（ADR-0045 D155） |
+| 风险 | `risk` | 资料 | 风险分析的待办：图谱发布、资料失效、ERS 决定登记的资料（findings.md 第 8 节；D184 加入） |
 | 索引 | `index` | 索引目标 | 当前 epoch 的索引目标，含初扫与格式不兼容时的重建 |
 | 模型 | `llm` | 模型任务 | 模型队列；只在第 18.4 节的条件满足时推进 |
 
-段的顺序就是上表的顺序。下游只消费上游已提交的结果。归档项目只推进索引段，其余段为 `disabled`。
+段的顺序就是上表的顺序。下游只消费上游已提交的结果。归档项目只推进索引段，其余段为 `disabled`。风险段的等待条件只有 `backfill_required`（升级后的首次风险分析）与 `rules_changed`（风险规则集指纹变了），由 `finding run --all`、`finding run --stale` 或界面的“开始”启动（第 19.5 节）；失败原因代码为 `input_unreadable`、`integrity`、`internal`。
 
 ### 18.2 命令
 
@@ -1399,12 +1412,12 @@ clairmap pipeline retry --segment parse --all
 
 - **`cli.pipeline-status`**：整体的 `caught_up`（各段都没有可做的待办），以及每一段的：`segment`、`unit`、`total`、`done`、`running`、`pending`、`failed` 与按原因代码的 `failed_by_reason`、按条件的 `waiting`、可选的 `rate_per_min` 与 `eta_secs`、`state`。
   - `total` 是本段当前范围内的目标数（完成、进行中、待办、失败、等待之和），推进过程中随上游产出只增不减；`done` 只计当前代已完成的。
-  - `waiting` 的条件：`awaiting_password`（等口令）、`held`（暂缓的长树）、`sandbox_unavailable`、`llm_disabled`（自动模型分析未开启）、`llm_unavailable`（没有可用的缺省配置，或类别为 `online`）、`llm_untested`（配置未通过 `llm test`）、`backfill_required`（升级后需要回填，D155，用户启动）、`rules_changed`（规则已变待重抽，用户启动）。等待的项不计入失败。
+  - `waiting` 的条件包括 `awaiting_password`（等口令）、`held`（暂缓的长树）、`sandbox_unavailable`、`llm_disabled`（自动模型分析未开启）、`llm_unavailable`（没有可用的缺省配置，或类别为 `online`）、`llm_untested`（配置未通过 `llm test`）、`llm_paused`（模型队列已暂停）、`backfill_required`（升级后需要回填，D155，用户启动）、`rules_changed`（规则已变待重抽，用户启动）。等待的项不计入失败。
   - `rate_per_min` 与 `eta_secs` 按本进程最近 5 分钟的完成数估算；没有样本（新开的进程、刚开始）时省略，不猜。模型段可用 LLM-009 已有的测速估算。
-  - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。暂停是界面一侧的会话状态，不在这里。
+  - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`queued`（有可做的待办且当前没有推进者）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。界面的会话暂停由界面维护。模型队列的持久暂停用 `llm_paused` 表示。
   - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending`。
 - **失败的记法**：每一段的失败项记“原因代码 + 固定措辞的中文说明”。原因代码是各段稳定的枚举（解析、抽取、模型沿用已有的失败原因与 `error_class`，图谱沿用 `grf_doc_projection.reason`，索引新增，至少区分 `source_unavailable`、`ir_unreadable`、`target_too_large`、`integrity`、`internal`）；说明由核心按代码取自固定文案表，不拼接资料内容、文件名、路径或底层错误文本（SEC-006、LOG-004）。数据库忙、锁等待不是失败，项留在待办里。
-- **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
+- **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
 
 ### 18.4 模型段的条件
 
@@ -1414,14 +1427,14 @@ clairmap pipeline retry --segment parse --all
 
 ### 18.5 `pipeline run`
 
-- **轮与批**：每一轮按段的顺序各做一批（约 1 秒或各段的条数上限，批内提交），所有段都没有可做的待办时结束。每段每轮都有一批，索引不会被长时间的解析饿住。
-- **预算与让行**：`--budget-secs` 缺省不限（跑到追平）；预算到了在批边界收尾。适配层可经 `Engine` 给一个协作让行信号，每批之间检查，见到就在批边界收尾（结果 `yielded` 为真）。界面后台每次调用给约 30 秒预算。
+- **轮与批**：每一轮各段最多做一小批（约 1 秒或各段的条数上限，批内提交），所有段都没有可做的待办时结束。带预算或让行的多段调用可先做元数据索引，再按其余段的顺序推进。同一引擎续跑时，从上一个已尝试批次的下一段恢复轮转。
+- **预算与让行**：`--budget-secs` 缺省不限（跑到追平）；预算到了在批边界收尾。解析逐份检查总预算与让行；已经派发的任务在小批内收尾。索引与图谱在小事务之间检查。协作调用在独立只读快照装配抽取规则，等待期间继续调度其他段。抽取只采用通过当前输入版本核对的装配结果。适配层可经 `Engine` 给一个协作让行信号，每批之间检查，见到就在批边界收尾（结果 `yielded` 为真）。界面后台每次调用给约 30 秒预算。
 - **锁**：每段沿用自己的长操作与项目生命周期保留；某段的锁被别的进程占着就跳过这一段，结果里这一段为 `waiting_lock`，不等待、不报错。全部段都被占时照常成功返回。
 - **幂等与续跑**：只消费已登记的待办；重跑不重复处理已完成的工作。失败项不自动重试（各段原有的一次性重试除外），等 `pipeline retry`。
 - **回填与重抽**：`backfill_required`、`rules_changed` 是等待条件，`pipeline run` 不自动开始它们；用户用 `extract run --all`、`extract run --stale`（或界面的一键“开始”）启动之后，产生的待办由 `pipeline run` 推进（ADR-0045 D155 不变）。
 - **审计**：每段沿用自己的长操作 begin / done（或 failure）与计数；`pipeline run` 不另设动作，注册表里声明各段动作的并集。没有待办的段不开长操作、不写审计；全部没有待办时不写库。
 - **`cli.pipeline-run`**：`segments`（每段本次的处理数、失败数、剩余待办、状态）、`caught_up`、可选 `budget_reached`、`yielded`、`interrupted`。文本输出每段一行摘要；有新失败时建议 `clairmap pipeline failures --segment <段>`，有等待条件时给对应建议（`password add`、`parse run --resume-held`、`doctor`、`extract run --all` 等）。
-- **进度**：进度事件依次给出各段的阶段（`Parsing`、`Extracting`、图谱投影、索引、`Analyzing`），只含计数；CLI 在 stderr 是终端且没有 `--quiet` 时刷新一行分阶段的进度。
+- **进度**：进度事件依次给出各段的阶段（`Parsing`、`Extracting`、图谱投影、风险分析、索引、`Analyzing`），只含计数；CLI 在 stderr 是终端且没有 `--quiet` 时刷新一行分阶段的进度。
 - **Ctrl+C（CLI）**：第一次在当前批结束后收尾，记各段的 done（标被中断）并输出到目前的结果，退出码 130；第二次立即结束（崩溃路径，未收尾的长操作下次打开项目库时补记 `interrupted`）。重跑同一条命令接着做。
 - 退出码：处理中有失败项不算命令失败（失败已记录、可重试），退出码 0；项目不存在、参数错误等按第 3 节。
 
@@ -1434,3 +1447,92 @@ clairmap pipeline retry --segment parse --all
 ### 18.7 界面的后台推进
 
 界面一侧的节奏、让行、暂停与关闭规则见 gui.md 第 6.16 节与 ADR-0052 D174 第 4 点。要点：只用本章的命令与已有命令，不为后台推进另登记进程内命令；空闲检查只调 `pipeline status`；前台的导入、记一条、重新解析、填口令只登记（`until = none` 或 `no_parse`），处理交给后台。
+
+## 19. 风险发现（GRF-002、GRF-003、GRF-007、GRF-008、RPT-001、RPT-002、MCP-002，ADR-0053 D180–D188）
+
+发现的概念、九类判定口径、身份、生命周期、风险规则包与计算写在 [findings.md](findings.md)；本章规定命令。参数与输出契约为 `cli.finding-<动作>-params` 与 `cli.finding-<动作>`（`finding run` 的输出为 `cli.finding-run`，`finding decide` 为 `cli.finding-decide-result`，`finding export` 为 `cli.finding-export-result`），字段级定义以 Schema 为准。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。实现在 `crates/clairmap-core/src/commands/finding.rs` 与 `modules/risk/`，文字渲染在 `crates/clairmap-cli/src/render_finding.rs`。命令先登记为未开放，接通后公开；界面按能力发现。
+
+### 19.1 命令
+
+| 命令 | 副作用 | 位置参数与选项（不含通用选项） | 输出类型 | 审计动作 |
+|---|---|---|---|---|
+| `finding list` | 读 | `--type <发现类型>`（可重复）、`--severity critical\|high\|medium\|low\|info`（可重复）、`--band high\|medium\|low`（可重复）、`--state new\|confirmed\|fixed\|recurred\|false-positive\|accepted\|gone`（可重复）、`--doc <文档 ID>`、`--entity <实体 ID>`、`--rule <规则>`、`--model-only`、`--include-gone`、`--sort severity\|score\|recent`、`--limit`、`--cursor` | `cli.finding-list` | — |
+| `finding stats` | 读 | `--doc <文档 ID>`、`--entity <实体 ID>`、`--include-gone` | `cli.finding-stats` | — |
+| `finding show <发现 ID>` | 读 | `id` 必填；`--limit`、`--cursor`（证据分页） | `cli.finding-show` | — |
+| `finding marks` | 读 | `--entity <实体 ID>`（可重复）或 `--doc <文档 ID>`（可重复），二者选一，至多 500 个 | `cli.finding-marks` | — |
+| `finding decide <发现 ID…>` | 写 | `id` 1 至 1000 个；`--as confirmed\|fixed\|false-positive\|accepted\|reopen` 必填；`--reason <原因代码>`（`fixed`、`false-positive`、`accepted` 必填）；`--note <备注>`（至多 1 KiB）；`--until <日期>`（只与 `accepted` 一起） | `cli.finding-decide-result` | `finding_decision` |
+| `finding export` | 写 | `--out <文件>` 必填；`--format csv\|json`（缺省 `csv`）；`--rows finding\|evidence`（缺省 `finding`）；`--without-values`；与 `finding list` 相同的筛选（不含 `--limit`、`--cursor`、`--sort`） | `cli.finding-export-result` | `export` |
+| `finding run` | 写（长操作） | 其一：`--all`、`--stale`、`--retry-failed`；`--budget-secs <秒>`（缺省不限） | `cli.finding-run` | `risk_analyze` |
+
+```text
+# 列出严重与高的发现
+clairmap finding list --severity critical --severity high
+# 看某份资料牵涉的发现
+clairmap finding list --doc doc_0123456789abcdef0123456789abcdef
+# 查看一条发现的证据与处置建议
+clairmap finding show fnd_0123456789abcdef0123456789abcdef
+# 标为已处置（已更换口令）
+clairmap finding decide fnd_0123456789abcdef0123456789abcdef --as fixed --reason rotated
+# 导出发现清单（含原值）
+clairmap finding export --out findings.csv
+# 风险规则更新之后，按新规则重算
+clairmap finding run --stale
+```
+
+- 命令组 `finding` 在核心 `commands/mod.rs` 的 `MODULES` 里登记一行。`finding list`、`finding show` 进简要帮助的“常用命令”，其余只在完整帮助里。
+- 可重复的筛选同一项内取并集、不同项之间取交集，与第 15.1 节相同。`--type` 取 findings.md 第 2 节的九个代码。
+
+### 19.2 读命令
+
+- **`cli.finding-list`**：`items` 与可选 `next_cursor`、`coverage`。每项：`id`（规范发现 ID）、`type`、`subkind`、`title`（固定模板，只含计数）、`severity`、`score`、`confidence`、`band`、`state`、可选 `disposition`（处置与原因代码）、`subject`（锚点种类，实体时带实体 ID、类型与原值标签，资料时带文档 ID 与首次出处的文件名）、`evidence_count`、`document_count`、`impact_count`、`first_seen`、`last_seen`、`model_only`、`stale`、可选 `new_evidence_since_decision`。缺省不含 `gone`；排序缺省按严重度、评分、ID 倒序。
+- **`coverage`**：图谱的投影状态（`current`、`pending`、`backfill_required`，同第 15.3 节）、风险段的状态（`current`、`pending`、`backfill_required`、`rules_changed`）、待处理的资料数、按旧规则计算的发现数。没有追平时列表照常返回已算出的发现，不声称完整；界面据此提示。
+- **游标**按排序键加 ID 的位置续读，用项目 ID 密钥作 HMAC 认证，绑定项目、命令与筛选，**不绑定代次**：后台在推进时翻页不报 `CONFLICT`，页与页之间可能因为新的计算出现少量重复或遗漏；要一致的快照用 `finding export`。分页缺省 50、上限 1000。
+- **`cli.finding-stats`**：按类型、严重度、档位、显示状态的计数；按原因的排除计数（findings.md 第 5.0 节）；`coverage`。全部取自风险模块维护的计数，不扫描证据。
+- **`cli.finding-show`**：`finding`（列表项的全部字段，加上严重度的基础值与调整因子、置信度的先验与主要信号、评分的因子与来源、处置建议、风险规则集指纹）；`impact`（规范实体 ID、类型、标签、角色、是否客户资产，非客户资产单列）；`evidence` 一页（角色、引用种类、文档 ID、可用时的块 ID 与区间、隐藏原因与块种类、来源、档位、首次出现、`retired` / `unavailable`；不复制原文窗口，跳转原文用 `doc locate`）；`decisions`（处置历史：操作 ID、处置、原因代码、备注、到期日、客户端与时间）；`related`（同一主体的其他发现）；可选 `requested_id`（请求的是被合并的基础发现 ID 时）与 `next_cursor`。
+- **`cli.finding-marks`**：每个请求的 ID 一项：最高严重度、按严重度的计数（不含 `gone`、`false_positive`）。未知 ID 返回空计数，不报错。
+- 原值按 D156 显示，不提供 `--mask`、`--reveal`。CLI 列表为排版把超过 48 个字符的值截短并标“…”，`finding show` 给完整值。来自资料的文字（值、文件名、外部引用目标、账号名）在 Schema 里标 `x-untrusted`，文本输出经 `safe_display`。
+- 读命令固定只读，不记审计；归档项目可浏览；不触发计算、回填或迁移（物理迁移尚未应用时返回 `CONFLICT`，同第 15.4 节）。
+
+### 19.3 `finding decide`
+
+- 每个 ID 解析到当时的规范发现，决定挂在请求所指的基础发现 ID 上（findings.md 第 4 节）；全部校验通过才写入，同一事务里写操作日志（`rsk_decision`）、更新显示状态并记审计。批量里任一 ID 不存在时整批 `NOT_FOUND`，不部分写入。
+- `--as reopen` 清除处置，回到计算出的状态。处置与原因的组合按 findings.md 第 6.2 节校验，不合法为 `USAGE`。
+- 不是破坏性命令（保留历史），不接受 `--yes`、不弹确认。归档项目 `DENIED`。
+- 输出 `cli.finding-decide-result`：每个 ID 的 `operation_id`、规范发现 ID、处置后的显示状态；不回显备注。
+- 审计 `finding_decision`：项目链，`target` 为发现 ID（批量时为项目 ID），`detail = {op, disposition, reason, count, operation_ids}`，不记备注。
+
+### 19.4 `finding export`
+
+- 只写 `--out` 指定的文件，不写标准输出；目标已存在即拒绝（`CONFLICT`），与 `key export` 相同；直接写目标文件（以新建方式打开），失败时删掉写了一半的文件；不在系统临时目录写任何东西。目标所在的目录不可写为 `USAGE`。
+- 内容按同一个读快照生成，与筛选条件一致；`--rows evidence` 每处证据一行（文档 ID、首次出处的文件名、块的定位、隐藏原因），给清理资料的人用。
+- 缺省含原值（RPT-001、D156）；`--without-values` 不导出值这一列（不是遮挡成星号），结果的 `with_values` 为假（ADR-0053 RK5）。
+- CSV 的单元格以 `=`、`+`、`-`、`@`、制表符或回车开头时加前缀 `'`，防止在表格软件里被当成公式执行；JSON 原样输出，资料文字字段在 Schema 里标 `x-untrusted`。
+- 输出 `cli.finding-export-result`：条数、格式、行粒度、`with_values`；不回显路径。
+- 审计 `export`（RPT-002）：项目链，`detail = {scope: "findings", format, rows, items, with_values, filters}`，`filters` 只有筛选项的代码与个数，不记路径、文件名与值。归档项目可以导出。
+- MCP 不开放这条命令（MCP 的导出由 MCP 那条线按 MCP-003 的允许根目录另定）。
+
+### 19.5 `finding run`
+
+- `--all`：按全部资料重算（升级后的首次风险分析、诊断）；`--stale`：只重算按旧风险规则集指纹算出的发现（findings.md 第 7.4 节）；`--retry-failed`：重排风险段失败的资料。三者都只登记待办并在本次调用里推进风险段，直到追平或预算用完；没做完的由界面后台或 `pipeline run` 接着做。
+- 回填与规则变更后的重算不会自动开始：`pipeline status` 的风险段报等待条件 `backfill_required`、`rules_changed`，用户用这条命令或界面的“开始”按钮启动（D155）。
+- Ctrl+C、预算、让行与第 18.5 节相同；被中断时退出码 130，结果的 `interrupted` 为真。
+- 输出 `cli.finding-run`：处理的资料数、新增 / 变化 / 消失的发现数、剩余待办、失败数、是否追平。
+- 审计 `risk_analyze`：项目链长操作，begin / done 各一条，`detail = {mode, documents, findings_new, findings_changed, findings_gone, pending}`，失败只记固定 `error_class`；没有待办时不开长操作、不记审计。归档项目 `DENIED`。
+
+### 19.6 MCP
+
+- MCP-002 的 `get_findings` 是 `finding.list` 的显式工具名；`finding.show`、`finding.stats`、`finding.marks` 按第 1 节派生（`finding_show` 等）。返回原值（MCP-004），资料文字标不可信（MCP-006），每次调用由入口记 `mcp_call`（MCP-008）。
+- `finding decide`、`finding export`、`finding run` 不派生 MCP 工具，等 MCP 那条线按写入口的规则另定。
+
+### 19.7 错误码
+
+| 情形 | 错误码（退出码） |
+|---|---|
+| 参数缺失、枚举非法、坏游标、处置与原因不配、`--until` 不与 `accepted` 一起、`--entity` 与 `--doc` 同时给 | `USAGE`（2） |
+| 发现 ID 格式正确但不存在（含批量里的任一个） | `NOT_FOUND`（3） |
+| 导出目标已存在；写事务繁忙；物理迁移尚未应用 | `CONFLICT`（4） |
+| 归档项目的处置与重算 | `DENIED`（5） |
+| 签名的处置操作或证据校验失败 | `INTEGRITY`（6） |
+| 审计无法持久化、其他数据库或程序故障 | `INTERNAL`（1） |
+
+不新增通用错误码。错误消息、提示与审计都不带值、文件名、路径与备注。

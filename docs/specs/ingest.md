@@ -280,7 +280,7 @@
 
 - **只读**：只请求读权限；不修改、不移动、不删除源文件。Unix 用 `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | O_NOCTTY`，尽力 `O_NOATIME`（非属主得到 `EPERM` 时降级重试），避免改动证据的访问时间；Windows 用 `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN`。
 - **Windows 路径**一律转 `\\?\`（UNC 为 `\\?\UNC\…`），保留名、末尾的点与空格、260 字符限制因此都不存在。`list_dir` 取自 `FindNextFile`（不额外 `lstat`）；重解析标签只对带 `REPARSE_POINT` 属性的条目额外打开读取（OneDrive 目录里每个文件都有，单次打开不触发下载）；透明类重解析文件打开时**不**带 `OPEN_REPARSE_POINT`（否则读到存根）。
-- **打开后复核**（`open_regular`）：句柄无重解析标志（或标签在透明白名单内）；`GetFileType` 为磁盘文件 / `fstat` 为普通文件；Unix 核对 `(dev, ino)` 与 `lstat` 一致；**最终路径等于期望路径**（Windows `GetFinalPathNameByHandle` 去 `\\?\` 前缀并不区分大小写；Linux `readlink /proc/self/fd/N`），不等记 `failed(path_changed)`。这堵住“检查之后被换成链接”与中间目录被换成链接的竞态；macOS 的 `F_GETPATH` 复核随 M2。
+- **打开后复核**（`open_regular`）：句柄无重解析标志（或标签在透明白名单内）；`GetFileType` 为磁盘文件 / `fstat` 为普通文件；Unix 核对 `(dev, ino)` 与 `lstat` 一致；**最终路径等于期望路径**（Windows `GetFinalPathNameByHandle` 去 `\\?\` 前缀并不区分大小写；Linux `readlink /proc/self/fd/N`），不等记 `failed(path_changed)`。这堵住“检查之后被换成链接”与中间目录被换成链接的竞态；macOS 的 `F_GETPATH` 复核随 macOS 支持（推迟到 M4，D179）。
 - **展示形式**：UTF-8 有损转换并去掉 `\\?\`；有损时同时返回无损字节存进 `path_raw`。
 - **残余风险**：第 1.3 节。云占位在“枚举之后、打开之前被置为离线”的窗口里理论上可能触发系统下载，窗口已缩小未消除；透明重解析点与云占位的实际行为需要 Windows 实机〔D〕验收（docs/acceptance/M1.md）。
 - 本文件与 `win.rs`、`unix.rs` 之外不出现 `unsafe`（`cargo xtask arch` 的白名单扫描）；错误类型与 `Debug` 不输出路径、文件名、URL。
@@ -517,7 +517,7 @@ SEC-006：明文只在内存；暂存文件是密文；缓冲 `Zeroizing`；导�
 
 - 内存恒定（第 8.2 节；重排缓冲按估算字节限界，与路径长度无关）；数据库约 100 MB / 10 万文件（每个文件约 1 KB 的元数据）；`objects/` 两级目录 65536 个桶；组提交使 10 万文件约 400 次 WAL fsync。
 - I/O：小文件读 1 次写 1 次；大文件读 2 次写 1 次；全部重复的重新导入只读第 1 遍（加每个重复项一次 `check_cheap`：一次元数据加 39 字节头部）。主要成本是新对象的 `fsync`，由多线程隐藏；杀毒软件扫描新文件是 Windows 上的主要不确定因素。
-- **提议目标**（供基准确认后经需求变更写入 NFR-002，**不是本切片的通过门槛**；要按开启 SQLCipher 内存保护时的实测重估，见下一条）：固态盘、4 核上，平均 100 KiB 的小文件不低于 300 个/秒；大文件连续导入不低于 150 MiB/秒；全部重复的重新导入不低于 2000 个/秒；10 万文件导入过程中 RSS 不超过 200 MiB。
+- **提议目标**（供基准确认后经需求变更写入 NFR-002，**不是本切片的通过门槛**；要按开启 SQLCipher 内存保护时的实测重估，见下一条）：固态盘、4 核上，平均 100 KiB 的小文件不低于 300 个/秒；大文件连续导入不低于 150 MiB/秒；全部重复的重新导入不低于 2000 个/秒；10 万文件导入过程中 RSS 不超过 200 MiB。**修订（D189，协调方 2026-12-13）**：这组提议值不再沿用。NFR-002 的导入目标按开启内存保护时的实测定为：Windows 10（Defender 开启）新内容 ≥ 100 个文件/秒、全部重复 ≥ 150 个/秒，Linux 8 核新内容 ≥ 200 个/秒、全部重复 ≥ 150 个/秒，10 万文件导入的峰值内存 ≤ 200 MiB（需求清单 v0.28）。
 - **D35：不为导入吞吐关闭 SQLCipher 的内存保护**（用户 2026-11-30 决定，ADR-0029 的补充）：`cipher_memory_security` 保持开启（锁页并在释放前清零，SEC-006、SEC-007 的一部分），任何吞吐优化都不得以关闭它为代价。**修订（D178，用户 2026-12-13）**：这是缺省；只有用户在本机设置里明确打开高吞吐模式时关闭，代码里的优化仍不得另行关闭它。NFR-002 的目标值按开启时的实测定，高吞吐模式的数字只作参考。切片 2 的实测参考（Windows 10 虚拟机、Defender 开启、release 版）：全部重复的重新导入约 330 个文件/秒，关掉内存保护约 1950；新内容随导入线程数约 150–300 个文件/秒。上面的提议目标（尤其“重新导入不低于 2000 个/秒”）是在没有这条约束时定的，只供参考；NFR-002 的目标值在**切片 11 的性能收尾里按开启保护时的实测重估**，再经需求变更写入，需求清单里 NFR-002 的“目标值待定”保持原文。
 - **切片 11 的候选优化**（不动任何安全选项）：工作线程侧每个文件的 3 条读语句；全部重复的重新导入里 `check_cheap` 只看元数据；发布时“硬链接再删除暂存名”两步改为一次不覆盖的改名（落地前要核对各平台“目标存在则失败”的改名语义，仍须保持第 3.2 节的“永不覆盖”与崩溃一致性）；Windows 上 `import.io_threads` 的缺省值（现为 `min(4, CPU 核数)`）。每一项落地时在 docs/acceptance/M1.md 补测试与实测。
 - 基准：`cargo xtask bench-import --files <n> --size-mb <m> [--workers <w>] [--mixed]`（`--files` 上限 5,000,000，与 `import.max_files` 缺省一致，超过会在开始前被拒绝）合成文件树，驱动 release 版 `clairmap import`，输出吞吐与峰值内存；CI 只跑缩小规模冒烟，10 万文件 / 100 GB 为手工验收（开启 Defender 的机器上），结果记入 docs/acceptance/M1.md。
@@ -536,6 +536,6 @@ SEC-006：明文只在内存；暂存文件是密文；缓冲 `Zeroizing`；导�
 - `storage_io` 的提示文字写“对象存储连续读写失败”；随手记遇到 `VaultError::Io` 只是单次失败，建议的处理（检查数据目录的权限与磁盘）仍然适用，文字只对导入准确。
 - 契约里带不可信文本的类型（`ProvenanceEntry`、`DuplicateInfo`、`ImportItem` 等）仍 `derive(Debug)`：现在没有非测试代码会格式化它们，但与第 13 节手写 `Debug` 的出处类型同类，后续可在契约里给带 `untrusted` 字段的类型手写 `Debug`。
 - 不保留 ACL 与属主。NTFS 备用数据流从切片 5 起作为文档收入（第 9.1 节），已知限制：目录上的流与 Linux 的扩展属性不收；枚举失败（权限、流的个数超过 10,000）时当作没有流，不记条目；哪一条条目是流只能从条目路径（`宿主:流名`）看出（`counts.streams` 只给个数）；对象存储连续读写失败的升级计数（第 8.2 节）只数宿主条目，不数流。
-- Linux 与 macOS 分支（`O_NOFOLLOW`、父目录 fsync、`(dev, ino)`、`statfs` 类型）按平台规则编写，CI 的 Linux 任务首次运行才能验证；macOS 的 `F_GETPATH` 复核随 M2。
+- Linux 与 macOS 分支（`O_NOFOLLOW`、父目录 fsync、`(dev, ino)`、`statfs` 类型）按平台规则编写，CI 的 Linux 任务首次运行才能验证；macOS 的 `F_GETPATH` 复核随 macOS 支持（推迟到 M4，D179）。
 - Windows 透明重解析点（云、WOF、重复数据删除）与云占位的行为需要实机〔D〕验收；单文件大小上限默认不设（D34）。
 - 同步：`ing_document` 的四个内容字段合并时必须一致，不一致告警（M4）；批次 S 类只带身份与来源。

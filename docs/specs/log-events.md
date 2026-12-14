@@ -43,10 +43,11 @@
 | `llm_call` | 模型调用（LOG-006、LLM-002，ADR-0041 D111、D112）：每次调用都记。`detail` 的公共部分：`config`（配置名，只允许 ASCII 字母、数字与 `._-`）、`kind`（去向：`local`、`self_hosted`、`online`；审计的枚举值只用小写字母、数字与下划线，命令与 JSON 里写作 `self-hosted`）、`status`（`ok`、`invalid_output`、`error`、`cancelled`）、`address_class`（这次连接复核出的地址类别：`loopback`、`private`、`public`；被闸门拦下、没有连接时没有）。`llm test` 每次请求的开始与收尾各记一条，写在**全局链**，`target` 是配置 ID，另有 `probe` 标明调用的用途。进行中的请求因中断取消时以 `failure` 收尾，`status = cancelled`，`error_class = interrupted`；任务队列的调用写在**项目链**，`target` 是项目 ID，另有 `job_id`（任务 ID）、`chunk`（块号，从 0 起）、`prompt_tokens`、`output_tokens`（服务报了才有）。队列的调用**先提交这条事件，同一事务里写调用的终态与候选**：事件写不进去，候选也不落库。闸门拒绝记 `denied`（没有连接）；连上之后的失败事件结果仍是 `success`、`status = error`，错误类别只记在项目库的调用记录里（`llm_call.error_class`，llm.md 第 4 节）。写回发现任务不再拥有该块或解析代已失效时，记 `status = cancelled`，不保存响应正文或候选，也不推进分块进度。没有 Base URL、地址、提示词、模型输出与 API Key |
 | `llm_config_change` | 模型配置的变更（LLM-001，ADR-0041 D107–D109）：写在全局链，`target` 是配置 ID；`detail = {op, config, kind}`，`op` ∈ `add`（另有 `replaced`、`has_api_key` 两个标志）、`default`、`remove`、`tier`（`llm test` 写回档位，另有 `tier`）、`test`（测试收尾，未指定或建议新档位）。测试中断单独记 `op = test`、`outcome = failure`、`error_class = interrupted`，另有已完成探针数 `completed` 和当时的总数 `total`。没有 API Key 与 Base URL |
 | `llm_queue_change` | 模型任务队列（LLM-009，ADR-0041 D111）：写在项目链，`target` 是项目 ID；`detail.op` ∈ `enqueue`（另有 `jobs`、`skipped` 计数）、`run`（消费运行：互斥的长操作，结束时另有 `jobs`、`calls`、`failed` 计数）、`pause`、`resume`、`cancel`（另有 `jobs`）。没有文档名与内容 |
-| `mcp_call` | MCP 工具调用：调用方、工具名、返回数据量（MCP-008） |
+| `doc_classify` | `doc classify` 在项目链记录涉及的资料数、改动维度、改动前后的类别 ID 和敏感级别，以及已改动标签的项目内 ID 列表 `tag_ids`。入口见 `via`。一批资料有多种旧值或新值时，对应字段记 `mixed`。导入和随手记的类别与标签 ID 随 `import` 与 `note_add` 记录。标签文字留在加密的业务数据里。 |
+| `mcp_call` | 全局链上的 MCP 工具调用（MCP-008）。`detail` 含 `call_id`、本机配置名 `caller`、注册工具 `tool`、参数字段数 `argument_fields`、参数 JSON 字节数 `argument_bytes`、`stage`、`return_level` 和结构化返回的 UTF-8 字节数 `return_bytes`。拒绝与失败按固定错误类别记账，未注册的工具名记为 `unregistered`。本机审计提交后才交付结果，执行同步写入前另记 `accepted`。 |
 | `reveal` | 显式披露（SEC-012、ADR-0045 D153），仅覆盖 D156 保留显式披露的那几条命令：单事务，写在被读取的项目链，`target` 项目 ID，成功 `detail={items}`。单项目显式请求即进入审计写分支，无解遮项也记 `items=0`；按实际解遮的顶层条目计。归档允许这条审计，不给业务写权限；重验/审计失败不释放相应数据。没有查询词、过滤值、文本、游标或偏移。 |
 | `mask_mode_change` | 开启或关闭遮挡模式（SEC-012）：`detail = {key, enabled}`，`enabled` 是切换后的状态（`config unset` 回到缺省的关闭时为 `false`）；没有切换（值没变）不记。项目层的遮挡设置（只能收紧）也记这个动作，`target` 是项目 ID，`enabled` 是项目层操作后的值（command-api.md 第 11.5 节） |
-| `export` | 导出：范围、格式、是否含明文（RPT-002） |
+| `export` | 导出：范围、格式、是否含明文（RPT-002）。发现清单的导出（`finding export`，ADR-0053 D185）写在项目链：`detail = {scope: "findings", format, rows, items, with_values}` 加 `filters`（只有筛选项的代码与个数）；不记路径、文件名与值 |
 | `project_create`、`project_rename`、`project_archive`、`project_delete` | 项目生命周期。创建与删除分两阶段，各一条事件（ADR-0027 第 10 条、ADR-0028 第 4 条）：`detail.phase` 为 `begin`、`done` 或 `failed`，`failed` 的事件结果是 `failure` 并带 `detail.error_class`（如进程内失败的 `create_failed`、启动恢复回滚中断创建的 `interrupted`）；`detail.is_default` 区分默认项目与正式项目，全局链记 `begin` 与 `done`，项目链另记一条 `done`；项目删除完成时 `detail` 含 `objects`、`files`、`bytes` 三个计数，删除的第一阶段拒绝默认项目时事件结果是 `denied`（`error_class = "default_project_protected"`）；`project_archive` 的 `detail.state` 是 `archived` 或 `active`（归档与恢复归档共用这一个动作）；`project_rename` 的 `detail` 同 `project_edit` |
 | `project_edit`、`project_promote` | 修改项目属性、默认项目转为正式项目（PRJ-001、PRJ-005）。`detail.fields` 是变化的属性个数，另有以变化的属性名为键、值为 `true` 的标志（`company_name`、`short_name`、`project_name`、`english_name`、`uscc`、`project_type`、`period_start`、`period_end`、`authorization`、`remark`、`aliases`、`tags`），转正时再加 `promoted = true`；**只有属性名，没有值**。归档的项目拒绝修改时事件结果是 `denied`（`error_class = "project_archived"`） |
 | `project_use` | 切换本机的当前项目（PRJ-004）：`target` 是新的当前项目的 ID，没有 `detail`。写在全局链 |
@@ -67,6 +68,8 @@
 | `document_delete`、`note_delete` | 10b 资料逻辑删除（D163）。项目链单事务，目标为已验证的文档或笔记 ID，只记注销与保留计数；事实、派生失效同事务，不表示字节已回收。 |
 | `object_gc` | 10b 对象回收（D163）。项目链有界长操作，`target` 为项目 ID；先提交 begin 再回收，候选处置可恢复。收尾只含操作 ID、固定阶段、计数、回收字节与固定错误类别；被占用项待重试。 |
 | `qa_conversation_change`、`qa_turn`、`qa_cancel`、`qa_tool`、`qa_send`、`llm_dispatch` | 项目问答及共享调度（ADR-0050 D167），见第 3.2 节。模型调用仍记 `llm_call`。 |
+| `finding_decision` | 风险发现的人工处置（GRF-007，ADR-0053 D181）：写在项目链，与处置的签名操作（`rsk_decision`）、显示状态的更新同一事务。`target` 为发现 ID（批量时为项目 ID），`detail = {op, disposition, reason, count, operation_ids}`，`op` 为 `set` 或 `clear`，`disposition` 与 `reason` 是固定枚举；**不记备注**、值与文件名。校验失败只记固定 `error_class` |
+| `risk_analyze` | 风险分析（GRF-008，ADR-0053 D184）：风险段与 `finding run` 的有界批次，项目链长操作，同项目互斥，`target` 项目 ID；begin 的 `detail` 含 `op_id`、`phase=begin`、`mode`（`incremental`、`all`、`stale`、`retry_failed`）；done 含同一 `op_id`、`phase=done` 与计数 `{documents, findings_new, findings_changed, findings_gone, pending}`。失败只记固定 `error_class`。没有待办时不开长操作、不记事件 |
 
 **10b 审计约定：** `note_edit` 使用项目链，`target` 为已验证的笔记 ID，细节仅含旧／新版本 ID、计数、`unchanged`；与版本、出处、派生失效登记同事务。`note_delete` 与 `document_delete` 在同一项目事务登记出处、资料墓碑与回收待办，事件细节只计处置结果。`object_gc` 的预览在项目链登记开始与结束，细节只计候选。`document_move` 暂未实现，设计为先在全局链记录 `begin` 与协调状态；目标项目事实、回执和目标事件同事务；移动源退出、源回执和源事件另一个事务，复制不写源链。全局 `done` 或 `failed` 与状态收尾，只记操作／项／项目 ID、`mode=move|copy`、阶段、计数和固定失败类别；正常收尾但有缺口以 `done` 加 `partial=true`，不增加 `Outcome` 取值。续做用原操作 ID，仅补未完成的阶段。全局封口失败不释放未获准结果，也不假装撤销已记账的提交。
 
@@ -277,6 +280,7 @@ hash = hex_lower(SHA-256( prev_hash 的 64 个 ASCII 字符 ‖ 0x00 ‖ JCS(去
 
 - `detail` 由按动作分类的构造器生成（`modules::audit::details`），只含计数、布尔、枚举、ID、哈希。类型层面强制：键与枚举值必须是编译期常量；数值是 `u64`（不超过 2^53−1）；ID 与哈希按字符集校验（ID：字母、数字与 `. _ - :`，最长 128；哈希：小写十六进制，16–128 个字符）。公司名、文件名、口令等文本进不来。
 - 校验失败不是 panic：它在追加审计事件时暴露，使该操作整体失败并回滚（LOG-003）。
+- 分类的 `tag_ids` 是经同一规则校验的 ID 数组。每个 ID 用项目 ID 密钥和 `class_tag` 域标签计算，按标签去重。一条批量操作的 ID 数量随标签数增长。
 - `target` 同样只能是 ID。
 - 能通过字符集校验的字符串仍可能是敏感词（例如把口令当 ID 传入），所以调用方只应传 ID 与哈希；测试会在全流程之后扫描事件表，确认没有业务内容。
 

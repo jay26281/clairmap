@@ -5,10 +5,13 @@
       "description": "一个失败项。",
       "properties": {
         "attempts": {
-          "description": "已计入的尝试次数。",
+          "description": "已计入的尝试次数；旧记录没有次数时省略。",
           "format": "uint32",
           "minimum": 0,
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "channel": {
           "description": "索引段：通道（`metadata`、`note`、`ir`）。",
@@ -42,8 +45,11 @@
           ]
         },
         "last_attempt_at": {
-          "description": "最近一次尝试的时间（RFC 3339 UTC）。",
-          "type": "string"
+          "description": "最近一次尝试的时间（RFC 3339 UTC）；旧记录没有时间时省略。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "reason": {
           "description": "原因代码：本段稳定的蛇形小写文本。",
@@ -63,14 +69,12 @@
         "document_id",
         "reason",
         "reason_text",
-        "last_attempt_at",
-        "attempts",
         "retryable"
       ],
       "type": "object"
     },
     "PipelineSegment": {
-      "description": "流水线的一段（command-api.md 第 18.1 节）。顺序即推进顺序。",
+      "description": "流水线的一段（command-api.md 第 18.1 节）。推进顺序见 `ALL`。",
       "oneOf": [
         {
           "const": "parse",
@@ -95,6 +99,11 @@
         {
           "const": "llm",
           "description": "模型：语义分析队列；只在开启了自动模型分析且模型可用时推进（第 18.4 节）。",
+          "type": "string"
+        },
+        {
+          "const": "risk",
+          "description": "风险：从事实快照推导发现（ADR-0053 D184）。",
           "type": "string"
         }
       ]

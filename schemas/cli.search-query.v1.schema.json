@@ -25,10 +25,46 @@
         },
         {
           "const": "record_scoped",
-          "description": "仅在已验证记录中代表显式主机名的证据范围身份。",
+          "description": "仅在已验证记录中代表显式主机名或人名字段的证据范围身份。",
           "type": "string"
         }
       ]
+    },
+    "EntityRelated": {
+      "additionalProperties": false,
+      "properties": {
+        "account_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/RelationEndpoint"
+          },
+          "maxItems": 3,
+          "type": "array"
+        },
+        "host_count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hosts": {
+          "items": {
+            "$ref": "#/$defs/RelationEndpoint"
+          },
+          "maxItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "hosts",
+        "host_count",
+        "accounts",
+        "account_count"
+      ],
+      "type": "object"
     },
     "EntitySummary": {
       "additionalProperties": false,
@@ -81,6 +117,17 @@
             "null"
           ],
           "x-untrusted": true
+        },
+        "related": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EntityRelated"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "凭据类实体的关联主机和账号，按规范实体 ID 去重。"
         },
         "retired": {
           "type": "boolean"
@@ -477,6 +524,29 @@
       },
       "required": [
         "state"
+      ],
+      "type": "object"
+    },
+    "RelationEndpoint": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "端点的规范实体 ID。",
+          "type": "string"
+        },
+        "label": {
+          "description": "显示标签，可能含明文凭据；仅按不可信文本显示。",
+          "type": "string",
+          "x-untrusted": true
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "label"
       ],
       "type": "object"
     },

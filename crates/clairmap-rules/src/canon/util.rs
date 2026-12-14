@@ -30,7 +30,7 @@ pub(crate) fn check_auxiliary(value: &str) -> Result<(), CanonError> {
 }
 
 /// 全角 ASCII（U+FF01–U+FF5E）转半角，全角空格（U+3000）转半角空格。
-pub(crate) fn fold_width(c: char) -> char {
+pub fn fold_width(c: char) -> char {
     match c {
         '\u{3000}' => ' ',
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(u32::from(c) - 0xFEE0).unwrap_or(c),

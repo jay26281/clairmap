@@ -13,6 +13,7 @@ use crate::location::{LocateWindow, SourceLocation};
 pub const STREAM_EVENT_MAX_BYTES: usize = 4 * 1024;
 /// 问答开轮时直接交付的解析块选区原文上限。
 pub const SELECTION_MAX_BYTES: usize = 1024;
+pub const SELECTION_MAX_LOCATIONS: usize = 24;
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -136,6 +137,11 @@ pub enum QaAbout {
     SourceLocation {
         location: Box<SourceLocation>,
     },
+    /// 同一项目的块选区（如表格同行的单元格），按传入顺序读取，合计最多 1024 字节。
+    SourceLocations {
+        #[schemars(length(min = 1, max = 24))]
+        locations: Vec<SourceLocation>,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -231,6 +237,12 @@ pub enum QaCitation {
         /// 打开引用时在活快照取得的原文窗口。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<Box<LocateWindow>>,
+        /// 表格行的所有单元格锚点，按原文顺序排列。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        row_locations: Vec<SourceLocation>,
+        /// 打开表格行引用时，在同一活快照核实的一整行窗口。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        row_windows: Vec<LocateWindow>,
     },
     Unavailable {
         citation_id: QaCitationId,

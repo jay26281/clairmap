@@ -229,6 +229,14 @@ const MODULES: &[Module] = &[
         dir: "qa",
         key: Some("qa"),
     },
+    Module {
+        dir: "navigation",
+        key: Some("nav"),
+    },
+    Module {
+        dir: "classify",
+        key: Some("cls"),
+    },
 ];
 
 /// infra 的表前缀：`sys_`（基础设施表）与 `job_`（任务表）。不再细分到 `infra/db` 与 `infra/jobs`，

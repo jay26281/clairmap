@@ -197,6 +197,49 @@
         }
       ]
     },
+    "McpClientConfig": {
+      "additionalProperties": false,
+      "description": "一个客户端的授权范围。",
+      "properties": {
+        "projects": {
+          "default": [],
+          "description": "允许访问的完整项目 ID。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roots": {
+          "default": [],
+          "description": "允许读取的本地绝对目录。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "McpConfig": {
+      "additionalProperties": false,
+      "description": "本机文件里的 MCP 授权设置。",
+      "properties": {
+        "clients": {
+          "additionalProperties": {
+            "$ref": "#/$defs/McpClientConfig"
+          },
+          "default": {},
+          "description": "按本机启动参数选取的客户端配置。",
+          "type": "object"
+        },
+        "plaintext_confirmed": {
+          "default": false,
+          "description": "用户已确认允许向 MCP 客户端提供明文。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "OcrConfig": {
       "additionalProperties": false,
       "description": "OCR 配置（PRS-009）。",
@@ -244,6 +287,18 @@
         "high_throughput": {
           "default": false,
           "description": "高吞吐模式。设为真后，下一个进程不主动开启 SQLCipher 内存保护（D178）。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "PipelineConfig": {
+      "additionalProperties": false,
+      "description": "后台流水线设置。",
+      "properties": {
+        "llm_auto": {
+          "default": false,
+          "description": "允许已测试的本机或自托管模型自动分析资料。项目层只能关。",
           "type": "boolean"
         }
       },
@@ -371,6 +426,14 @@
       },
       "description": "日志。"
     },
+    "mcp": {
+      "$ref": "#/$defs/McpConfig",
+      "default": {
+        "clients": {},
+        "plaintext_confirmed": false
+      },
+      "description": "本机 MCP stdio 设置。"
+    },
     "ocr": {
       "$ref": "#/$defs/OcrConfig",
       "default": {
@@ -393,6 +456,13 @@
         "high_throughput": false
       },
       "description": "本机性能设置（D178）。"
+    },
+    "pipeline": {
+      "$ref": "#/$defs/PipelineConfig",
+      "default": {
+        "llm_auto": false
+      },
+      "description": "后台流水线（D174）。"
     },
     "sandbox": {
       "$ref": "#/$defs/SandboxConfig",

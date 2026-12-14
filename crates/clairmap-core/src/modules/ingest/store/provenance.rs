@@ -203,6 +203,13 @@ pub(crate) fn insert_provenance(
 
         use crate::modules::search::{self, Channel};
         search::invalidate(tx, new.document_id, &[Channel::Metadata])?;
+        crate::modules::classify::apply_batch(
+            tx,
+            new.document_id,
+            new.batch_id,
+            new.parent_document_id,
+        )?;
+        crate::modules::navigation::refresh(tx, new.document_id, false)?;
         if new.method == "member"
             && let Some(parent) = new.parent_document_id
         {
@@ -331,6 +338,25 @@ pub(crate) fn child_documents(
             Param::from(limit),
             Param::from(offset),
         ],
+        |row| row.get_text(0),
+    )
+}
+
+/// 根资料及其当前子件；用 UNION 对共享子件去重，也让环路终止。
+pub(crate) fn document_tree(view: &Query<'_>, root: &str) -> Result<Vec<String>, SqlError> {
+    let current = super::super::lifecycle::current_clause(view)?;
+    view.query_all(
+        &format!(
+            "WITH RECURSIVE tree(id) AS (
+                VALUES (?1)
+                UNION
+                SELECT p.document_id FROM tree
+                JOIN ing_provenance p ON p.parent_document_id = tree.id
+                JOIN ing_document d ON d.document_id = p.document_id AND d.deleted = 0
+                WHERE p.deleted = 0 AND p.{FROM_CONTAINER} {current}
+            ) SELECT id FROM tree ORDER BY id"
+        ),
+        &[root.into()],
         |row| row.get_text(0),
     )
 }

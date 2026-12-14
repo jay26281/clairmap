@@ -99,7 +99,9 @@ export type QaCitation =
 
 export type QaAbout =
   | { type: "document" | "mention" | "entity" | "relation"; id: string }
-  | { type: "source_location"; location: SourceLocation };
+  | { type: "source_location"; location: SourceLocation }
+  /** 同一份资料里的几个块（如表格同一行的几格），至多 24 个、合计 1024 字节（核心 #120）。 */
+  | { type: "source_locations"; locations: SourceLocation[] };
 
 export interface QaQuerySummary {
   tool: string;

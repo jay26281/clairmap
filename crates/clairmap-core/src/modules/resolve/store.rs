@@ -109,6 +109,7 @@ pub(super) fn entities(
     state: Option<&str>,
     historical: bool,
     documents: &[String],
+    limit: u32,
 ) -> Result<Vec<Basis>, SqlError> {
     let types = serde_json::to_string(types).map_err(|_| SqlError::row_shape(0))?;
     let docs = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
@@ -123,7 +124,7 @@ pub(super) fn entities(
                 WHERE s.effective_entity_id IS NULL AND s.document_id IN (SELECT value FROM json_each(?5)))) \
               OR (?4 AND e.id IN (SELECT s.effective_entity_id FROM ers_entity_mention s WHERE s.document_id IN (SELECT value FROM json_each(?5))))) \
             ORDER BY e.id LIMIT ?6"),
-        &[after.into(), types.as_str().into(), state.into(), historical.into(), docs.as_str().into(), (super::read::page_scan(view) + 1).into()], basis_row,
+        &[after.into(), types.as_str().into(), state.into(), historical.into(), docs.as_str().into(), limit.into()], basis_row,
     )
 }
 
@@ -132,12 +133,13 @@ pub(super) fn stats_candidates(
     view: &Query<'_>,
     after: &str,
     state: Option<&str>,
+    scan: u32,
 ) -> Result<Vec<(String, Option<EntityType>)>, SqlError> {
     // 先截原始键窗口：即使整库都是不计数的成员或墓碑，本次也不遍历余下主键。
     view.query_all(
         "SELECT id, CASE WHEN id=canonical_id AND deleted=0 AND state!='rejected' AND (?3 IS NULL OR state=?3) THEN entity_type END, state FROM ers_entity \
          WHERE id > ?1 ORDER BY id LIMIT ?2",
-        &[after.into(), (MAX_SCAN + 1).into(), state.into()],
+        &[after.into(), (scan + 1).into(), state.into()],
         |row| {
             let id = row.get_text(0)?;
             if !full_id(&id, "ent_") { return Err(SqlError::row_shape(0)); }
@@ -150,12 +152,79 @@ pub(super) fn stats_candidates(
     )
 }
 
+// 历史支持沿最后分区或基础身份查，避免为每个实体扫一遍全库的空归属行。
 pub(super) fn supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Support>, SqlError> {
     view.query_all(
-        &format!("SELECT {SUPPORT} FROM ers_entity_mention s WHERE {SUPPORT_CLASS} LIMIT ?2"),
+        &format!(
+            "SELECT {SUPPORT} FROM ers_entity_mention s WHERE s.effective_entity_id=?1
+          UNION ALL
+          SELECT {SUPPORT} FROM ers_entity_mention s INDEXED BY ers_entity_mention_partition
+            WHERE s.partition_entity_id IS NOT NULL AND s.effective_entity_id IS NULL
+            AND s.partition_entity_id IN (SELECT id FROM ers_entity WHERE canonical_id=?1)
+          UNION ALL
+          SELECT {SUPPORT} FROM ers_entity e JOIN ers_entity_mention s ON s.basis_entity_id=e.id
+            WHERE e.canonical_id=?1 AND s.partition_entity_id IS NULL AND +s.effective_entity_id IS NULL
+          LIMIT ?2"
+        ),
         &[canonical.into(), (MAX_SUPPORTS + 1).into()],
         support,
     )
+}
+
+pub(super) fn live_supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Support>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {SUPPORT} FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
+                  WHERE s.effective_entity_id=?1 AND s.deleted=0 LIMIT ?2"
+        ),
+        &[canonical.into(), (MAX_SUPPORTS + 1).into()],
+        support,
+    )
+}
+
+/// 为一批关系端点预取身份和活跃支持。高扇出时由调用者逐点复核。
+pub(super) type EndpointInputs = (Basis, Vec<Support>);
+
+pub(super) fn live_endpoint_inputs(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<Option<Vec<EndpointInputs>>, SqlError> {
+    const LIMIT: usize = 8192;
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    let rows = view.query_all(
+        &format!(
+            "SELECT {SUPPORT}, s.effective_entity_id
+                  FROM json_each(?1) j
+                  CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_effective
+                    ON s.effective_entity_id=j.value AND s.deleted=0 LIMIT ?2"
+        ),
+        &[ids.as_str().into(), ((LIMIT + 1) as u32).into()],
+        |row| Ok((row.get_text(10)?, support(row)?)),
+    )?;
+    if rows.len() > LIMIT {
+        return Ok(None);
+    }
+    let mut supports = std::collections::HashMap::<String, Vec<_>>::new();
+    for (id, support) in rows {
+        supports.entry(id).or_default().push(support);
+    }
+    let bases = view.query_all(
+        &format!(
+            "SELECT {BASIS} FROM json_each(?1) j
+                  CROSS JOIN ers_entity e ON e.id=j.value AND e.canonical_id=e.id"
+        ),
+        &[ids.as_str().into()],
+        basis_row,
+    )?;
+    Ok(Some(
+        bases
+            .into_iter()
+            .map(|basis| {
+                let rows = supports.remove(&basis.member.id).unwrap_or_default();
+                (basis, rows)
+            })
+            .collect(),
+    ))
 }
 
 pub(super) fn values(view: &Query<'_>, canonical: &str) -> Result<Vec<(u32, String)>, SqlError> {
@@ -179,6 +248,46 @@ pub(super) fn evidence_rows(
             ORDER BY s.document_id, s.mention_id, s.support_role, s.basis_entity_id LIMIT ?6"),
         &[canonical.into(), key(0).into(), key(1).into(), key(2).into(), key(3).into(), (super::read::page_scan(view) + 1).into()],
         |r| { let id = r.get_text(10)?; if !full_id(&id, "ent_") { return Err(SqlError::row_shape(10)); } Ok((id, support(r)?)) })
+}
+
+/// 在规范类的其他成员中寻找候选。输出前仍从活跃支持核实规范值的唯一性。
+pub(super) fn matching_member_values(
+    view: &Query<'_>,
+    ids: &[&str],
+    mut matches: impl FnMut(&str) -> bool,
+) -> Result<std::collections::HashSet<String>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    let mut matched = std::collections::HashSet::new();
+    view.for_each(
+        "SELECT e.canonical_id, e.normalized
+         FROM json_each(?1) j
+         CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=j.value
+         WHERE e.id<>e.canonical_id AND e.deleted=0 AND e.normalized IS NOT NULL",
+        &[ids.as_str().into()],
+        |r| {
+            let id = r.get_text(0)?;
+            if !matched.contains(&id) && matches(&r.get_text(1)?) {
+                matched.insert(id);
+            }
+            Ok(true)
+        },
+    )?;
+    Ok(matched)
+}
+
+/// 任何失效的活跃支持都会使整行退出普通列表。通过详情复核的条目，其排序键就是这个计数。
+pub(super) fn ranking_support_counts(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<std::collections::HashMap<String, u64>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT j.value, (SELECT count(*) FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
+                         WHERE s.effective_entity_id=j.value AND s.deleted=0)
+         FROM json_each(?1) j",
+        &[ids.as_str().into()],
+        |r| Ok((r.get_text(0)?, u64::try_from(r.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?)),
+    ).map(|rows| rows.into_iter().collect())
 }
 
 pub(super) fn aliases(

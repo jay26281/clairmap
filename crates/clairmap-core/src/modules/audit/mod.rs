@@ -50,7 +50,9 @@ pub(crate) use self::jcs::{
 #[allow(unused_imports)]
 pub(crate) use self::list::{EventSummary, events_of, list_events};
 #[allow(unused_imports)]
-pub(crate) use self::query::{EventFilter, PageSpec, count_events, page_events, qa_data_revision};
+pub(crate) use self::query::{
+    EventFilter, PageSpec, count_events, graph_data_revision, page_events, qa_data_revision,
+};
 #[allow(unused_imports)]
 pub(crate) use self::verify::{
     BreakReason, ChainBreak, ChainVerdict, DeviceKey, SignedVerdict, verify_chain, verify_signed,

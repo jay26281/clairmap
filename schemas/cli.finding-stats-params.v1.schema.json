@@ -1,0 +1,31 @@
+{
+  "$id": "urn:clairmap:schema:cli.finding-stats-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "doc": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entity": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "include_gone": {
+      "default": false,
+      "type": "boolean"
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "FindingStatsParams",
+  "type": "object"
+}

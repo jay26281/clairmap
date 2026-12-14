@@ -2,15 +2,17 @@
 
 use std::collections::BTreeMap;
 
+use crate::infra::db::{GraphReservation, IndexReservation};
 use crate::infra::jobs::JobKind;
+use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::entity::ProjectionState;
 use clairmap_contracts::parse_cmd::ReasonCount;
 use clairmap_contracts::pipeline::*;
 use clairmap_contracts::search::IndexState;
 
 use super::{
-    CommandError, Engine, ProjectState, Query, SqlError, db_error, enabled, ext, graph, jobs,
-    kinds, sch, search, table,
+    CommandError, Engine, IMPLEMENTED_SEGMENTS, ProjectState, Query, SqlError, db_error, enabled,
+    ext, graph, jobs, kinds, sch, search, table,
 };
 
 fn unit(segment: PipelineSegment) -> SegmentUnit {
@@ -35,10 +37,11 @@ pub(super) fn describe(
     archived: bool,
     worker: bool,
     stale: bool,
+    model: Result<&str, WaitCondition>,
 ) -> Result<Snapshot, SqlError> {
     let mut index_scanning = false;
     let mut segments = Vec::new();
-    for segment in PipelineSegment::ALL {
+    for segment in IMPLEMENTED_SEGMENTS {
         let mut row = SegmentStatus {
             segment,
             unit: unit(segment),
@@ -55,9 +58,6 @@ pub(super) fn describe(
             summary_pending: None,
         };
         if !enabled(segment, archived) {
-            if segment == PipelineSegment::Llm && !archived {
-                wait(&mut row, WaitCondition::LlmDisabled, 0);
-            }
             segments.push(row);
             continue;
         }
@@ -99,8 +99,12 @@ pub(super) fn describe(
                         wait(&mut row, WaitCondition::SandboxUnavailable, need_worker);
                     }
                 }
-                if segment == PipelineSegment::Extract && stale {
-                    wait(&mut row, WaitCondition::RulesChanged, 0);
+                if segment == PipelineSegment::Extract {
+                    row.summary_pending =
+                        crate::modules::navigation::incomplete(view)?.then_some(true);
+                    if stale {
+                        wait(&mut row, WaitCondition::RulesChanged, 0);
+                    }
                 }
             }
             PipelineSegment::Graph => {
@@ -134,6 +138,27 @@ pub(super) fn describe(
                 };
                 row.failed_by_reason = index.failed_by_reason;
             }
+            PipelineSegment::Llm => {
+                let (paused, counts) = super::llm::run::pipeline_status(view, model.ok())?;
+                for (state, reason, count) in counts {
+                    match state.as_str() {
+                        "done" => row.done += count,
+                        "queued" => row.pending += count,
+                        "running" => row.running += count,
+                        "unavailable" => wait(&mut row, WaitCondition::LlmUnavailable, count),
+                        "failed" => row.failed_by_reason.push(ReasonCount {
+                            reason: reason.unwrap_or_else(|| "internal".into()),
+                            count,
+                        }),
+                        _ => {}
+                    }
+                }
+                if let Some(condition) = model.err().or(paused.then_some(WaitCondition::LlmPaused))
+                {
+                    let count = std::mem::take(&mut row.pending);
+                    wait(&mut row, condition, count);
+                }
+            }
             _ => {}
         }
         row.failed = row.failed_by_reason.iter().map(|r| r.count).sum();
@@ -142,9 +167,15 @@ pub(super) fn describe(
             + row.pending
             + row.failed
             + row.waiting.iter().map(|w| w.count).sum::<u64>();
-        row.state = if row.running != 0 {
-            SegmentState::Running
-        } else if row.pending == 0 && !row.waiting.is_empty() {
+        row.state = if segment == PipelineSegment::Llm && model == Err(WaitCondition::LlmDisabled) {
+            SegmentState::Disabled
+        } else if row.pending != 0
+            || row.running != 0
+            || row.summary_pending == Some(true)
+            || (segment == PipelineSegment::Index && index_scanning)
+        {
+            SegmentState::Queued
+        } else if !row.waiting.is_empty() {
             SegmentState::Waiting
         } else {
             SegmentState::Idle
@@ -153,7 +184,10 @@ pub(super) fn describe(
     }
     Ok(Snapshot {
         status: PipelineStatus {
-            caught_up: !index_scanning && segments.iter().all(|s| s.pending + s.running == 0),
+            caught_up: !index_scanning
+                && segments
+                    .iter()
+                    .all(|s| s.pending + s.running == 0 && s.summary_pending != Some(true)),
             segments,
         },
         index_scanning,
@@ -169,30 +203,66 @@ pub(super) fn status(
     engine: &Engine,
     params: PipelineStatusParams,
 ) -> Result<PipelineStatus, CommandError> {
-    snapshot(engine, params.project.as_deref()).map(|snapshot| snapshot.status)
+    snapshot(engine, params.project.as_deref()).map(|(_, snapshot)| snapshot.status)
 }
 
-pub(super) fn snapshot(engine: &Engine, project: Option<&str>) -> Result<Snapshot, CommandError> {
+pub(super) fn snapshot(
+    engine: &Engine,
+    project: Option<&str>,
+) -> Result<(String, Snapshot), CommandError> {
     let target = search::read_target_with_init(engine, project, false)?;
     let db = target.open()?;
     let archived = target.state == Some(ProjectState::Archived);
+    let local = crate::config::resolve(
+        &target.locations.data_dir.path,
+        engine.env(),
+        Some(&target.config),
+    )
+    .map_err(|_| CommandError::usage("无法读取流水线配置"))?;
     let mut result = target
         .registry
         .read(|global| {
+            let model = super::llm::run::pipeline_model(global, local.config.pipeline.llm_auto)?;
             Ok(db.read(|view| {
                 let stale = !archived
                     && table(view, "ext_doc_state")?
                     && ext::has_stale_pipeline_input(view, global).unwrap_or(false);
-                describe(view, archived, worker_available(), stale)
+                describe(
+                    view,
+                    archived,
+                    worker_available(),
+                    stale,
+                    model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
+                )
             }))
         })
         .map_err(db_error)?
         .map_err(db_error)?;
+    let actions = db.live_actions().map_err(db_error)?;
+    let path = target.dir().join(crate::modules::project::PROJECT_DB_FILE);
     for row in &mut result.status.segments {
+        let live = match row.segment {
+            PipelineSegment::Parse => actions.contains(&AuditAction::Parse),
+            PipelineSegment::Extract => actions.contains(&AuditAction::Extract),
+            PipelineSegment::Graph => GraphReservation::live(&path).unwrap_or(false),
+            PipelineSegment::Index => {
+                actions.contains(&AuditAction::SearchIndex)
+                    || IndexReservation::live(&path).unwrap_or(false)
+            }
+            PipelineSegment::Llm => actions.contains(&AuditAction::LlmQueueChange),
+            _ => false,
+        };
+        if live || engine.pipeline_active(&target.project, row.segment) {
+            row.state = SegmentState::Running;
+            result.status.caught_up = false;
+        } else if row.running != 0 {
+            // 进程崩溃后，下一次正常打开先把遗留认领放回队列。
+            row.pending += std::mem::take(&mut row.running);
+        }
         if let Some(rate) = engine.pipeline_rate(&target.project, row.segment) {
             row.rate_per_min = Some(rate);
             row.eta_secs = Some((60.0 * row.pending as f64 / rate).ceil() as u64);
         }
     }
-    Ok(result)
+    Ok((target.project, result))
 }

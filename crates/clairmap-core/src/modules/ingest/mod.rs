@@ -66,6 +66,7 @@ mod request;
 mod resume;
 mod search_facts;
 mod store;
+mod upload;
 pub(crate) use deletion::{
     RemovalPlan, advance_epoch, file_removal, gc_candidates, quota_document_len, removal_plan,
     retire_visibility,
@@ -123,6 +124,8 @@ pub(crate) use self::report::rfc3339_hlc;
 /// 来源说明的统一规则（ING-006）：导入的 `--source` 与随手记的 `--source` 共用同一个函数，规则只有一份。
 #[allow(unused_imports)]
 pub(crate) use self::request::{SOURCE_MAX_CHARS, normalize_source};
+pub(crate) use self::request::{allowed_roots, check_allowed_roots};
+pub(crate) use self::upload::run_upload;
 
 // ---------------------------------------------------------------------------------------------
 // 常量（设计第 17 节末尾；原因码在契约的 `codes`）
@@ -283,6 +286,8 @@ pub(crate) struct ImportRequest {
     pub(crate) key_dir: Option<PathBuf>,
     /// 项目状态探针：登记长操作之后复核项目没有被并发归档或删除；没有给时不复核（见 [`StateProbe`]）。
     pub(crate) state_probe: Option<StateProbe>,
+    /// MCP 允许的规范目录；None 表示普通本机导入。
+    pub(crate) allowed_roots: Option<Vec<PathBuf>>,
     /// 故障注入计划（只在测试构建里存在，随流水线传给工作线程，不用全局状态）。
     #[cfg(test)]
     pub(crate) fault: Option<Arc<FaultPlan>>,
@@ -296,6 +301,7 @@ impl ImportRequest {
             config,
             key_dir: None,
             state_probe: None,
+            allowed_roots: None,
             #[cfg(test)]
             fault: None,
         }
@@ -431,6 +437,24 @@ pub(crate) fn document_list_with(
     keep: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<DocumentList, IngestError> {
     report::document_list_with(view, params, keep)
+}
+
+pub(crate) fn document_page_info(
+    params: &DocListParams,
+) -> Result<clairmap_contracts::ingest::PageInfo, IngestError> {
+    Ok(clairmap_contracts::ingest::PageInfo {
+        offset: params.offset.unwrap_or(0),
+        limit: report::page_limit(params.limit, DEFAULT_MAX_ITEMS)?,
+        total: 0,
+    })
+}
+
+pub(crate) fn document_list_page(
+    view: &Query<'_>,
+    states: Vec<(String, Option<String>)>,
+    page: clairmap_contracts::ingest::PageInfo,
+) -> Result<DocumentList, IngestError> {
+    report::document_list_page(view, states, page)
 }
 
 /// 项目统计里导入一侧的数（ADR-0043 D136）。

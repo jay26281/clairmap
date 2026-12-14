@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ENTITY_SORTS, coreSortKey, relatedOf, type EntitySort } from "../lib/entity-find";
   import { graphBehind } from "../lib/pipeline";
   import { currentStatus, pipelineSource } from "../lib/pipeline-state.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
@@ -77,6 +78,29 @@
   const filtered = $derived(route.type !== undefined || route.state !== undefined || route.band !== undefined);
   /** 实体的档位筛选交给核心（`entity list --band`，游标与档位绑定）；核心没有这个参数时不出现。 */
   const bandFilter = $derived(view !== "relations" && hasArg("entity.list", "band"));
+
+  // —— 按值找、排序、口令落在哪（试用评测第 4 节第 5 条，lib/entity-find.ts） ——
+  // 都由核心在整个项目里做（entity.list 的 query、sort、include_related，核心 #120）；核心不提供时不显示查找框与排序。
+  const coreQuery = hasArg("entity.list", "query");
+  const coreSort = hasArg("entity.list", "sort");
+  const coreRelated = hasArg("entity.list", "include_related");
+  // 从命令框带着查找词进来：输入框跟上路由。
+  $effect(() => {
+    const wanted = route.q ?? "";
+    untrack(() => {
+      if (wanted !== queryInput.trim()) {
+        queryInput = wanted;
+      }
+    });
+  });
+  let queryInput = $state(untrack(() => (app.route.page === "entities" ? (app.route.q ?? "") : "")));
+  let queryTimer: ReturnType<typeof setTimeout> | null = null;
+  function onQueryInput(): void {
+    if (queryTimer) {
+      clearTimeout(queryTimer);
+    }
+    queryTimer = setTimeout(() => setRoute({ q: queryInput.trim() === "" ? undefined : queryInput.trim(), selected: undefined }, false), 300);
+  }
   const backfillRunnable = $derived(available("extract.run") && hasArg("extract.run", "all"));
 
   async function loadList(cursor?: string): Promise<void> {
@@ -88,6 +112,9 @@
       ...(route.type ? { type: route.type } : {}),
       ...(route.state ? { state: route.state } : {}),
       ...(route.band && view !== "relations" && hasArg("entity.list", "band") ? { band: route.band } : {}),
+      ...(view !== "relations" && route.q && coreQuery ? { query: route.q } : {}),
+      ...(view !== "relations" && coreSort ? { sort: coreSortKey(route.sort ?? "evidence") } : {}),
+      ...(view !== "relations" && coreRelated ? { include_related: true } : {}),
       limit: PAGE,
       ...(cursor ? { cursor } : {}),
     };
@@ -131,7 +158,8 @@
   // 视图或筛选变了：从首页重新列。
   $effect(() => {
     // 换档位时游标作废：从第一页重取（loadList 不带游标）。
-    void [view, route.type, route.state, route.band];
+    // 按值找在核心里做时查找词与排序也要重取；在界面里做时查找词变了要重新逐页取。
+    void [view, route.type, route.state, route.band, route.q, route.sort];
     untrack(() => void loadList());
   });
 
@@ -697,6 +725,18 @@
         {#if view === "relations"}{t("graph.view.relations")}{:else if route.type}{entityType(route.type).name}{:else}{t("graph.nav.all")}{/if}
       </h2>
     </div>
+    {#if view === "entities" && (coreQuery || coreSort)}
+      <div class="entity-find">
+        {#if coreQuery}
+          <input type="search" bind:value={queryInput} oninput={onQueryInput} placeholder={t("entities.find.placeholder")} aria-label={t("entities.find")} />
+        {/if}
+        {#if coreSort}
+          <select aria-label={t("entities.sort")} value={route.sort ?? "evidence"} onchange={(event) => setRoute({ sort: event.currentTarget.value as EntitySort, selected: undefined }, false)}>
+            {#each ENTITY_SORTS as key (key)}<option value={key}>{label("entities.sort", key)}</option>{/each}
+          </select>
+        {/if}
+      </div>
+    {/if}
     <div class="chip-row wrap list-chips" role="group" aria-label={t("graph.filter.state")}>
       <button type="button" class="chip" class:on={!route.state} title={t("graph.filter.state.default")} onclick={() => setRoute({ state: undefined, selected: undefined }, false)}>{t("graph.filter.state.default")}</button>
       {#each STATES as state (state)}
@@ -734,7 +774,7 @@
 
     <div class="rows">
       {#if view === "entities"}
-        {#each entities?.items ?? [] as item (item.id)}
+        {#each (entities?.items ?? []) as item (item.id)}
           {@render entityRow(item)}
         {:else}
           {@render emptyList()}
@@ -952,6 +992,7 @@
 </div>
 
 {#snippet entityRow(item: EntitySummary)}
+  {@const where = secret(item.type) && item.related ? relatedOf(item.related) : undefined}
   <button type="button" class="item" class:on={item.id === selected} onclick={() => select(item.id)}>
     <span class="item-icon"><Icon name={categoryIcon(entityType(item.type).category)} /></span>
     <span class="item-main">
@@ -965,6 +1006,16 @@
           title={t("graph.confidence", { value: percent(item.confidence) })}>{label("confidence.band", bandOfScore(item.confidence))}</span
         ></span
       >
+      {#if where !== undefined}
+        <span class="item-sub related-line">
+          {#if where.hosts.length === 0 && where.accounts.length === 0}
+            <span class="tag">{t("entities.related.none")}</span>
+          {:else}
+            {#if where.hosts.length > 0}<span class="ell">{t("entities.related.host")} <SafeText value={where.hosts.join("、")} />{#if where.moreHosts > 0} {t("entities.related.more", { count: where.moreHosts })}{/if}</span>{/if}
+            {#if where.accounts.length > 0}<span class="ell">{t("entities.related.account")} <SafeText value={where.accounts.join("、")} />{#if where.moreAccounts > 0} {t("entities.related.more", { count: where.moreAccounts })}{/if}</span>{/if}
+          {/if}
+        </span>
+      {/if}
     </span>
   </button>
 {/snippet}

@@ -253,7 +253,7 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
             };
             engine_command(engine, spec, leaf, &context)
         }
-        Handler::Adapter => adapter_command(root, spec, leaf, json),
+        Handler::Adapter => adapter_command(&engine, root, spec, leaf, json),
     }
 }
 
@@ -523,12 +523,29 @@ fn engine_command(
         }
         Err(error) => error_output_with_advice(&error, context.json, &notice_advice),
     };
-    // stderr 的次序：引擎的一次性提示、输入提示（`--quiet` 时丢掉）、命令自己的错误与下一步建议。
-    let mut stderr: String = notices.iter().map(|notice| format!("{notice}\n")).collect();
+    // JSON 保留结构化警告。文本模式下把高吞吐警告集中到状态和交互终端。
+    let mut stderr = String::new();
+    if !context.json && !context.quiet && (status || context.terminal.io.stderr_is_terminal()) {
+        stderr.extend(
+            notice_advice
+                .iter()
+                .filter(|item| {
+                    item.code == "HIGH_THROUGHPUT_ENV"
+                        || (!status && item.code == "HIGH_THROUGHPUT_ON")
+                })
+                .map(|item| format!("{}\n", advice::text(item))),
+        );
+    }
+    stderr.extend(notices.iter().map(|notice| format!("{notice}\n")));
     stderr.extend(
         notice_advice
             .iter()
-            .filter(|item| item.code != "HIGH_THROUGHPUT_ON" || (!status && !context.quiet))
+            .filter(|item| {
+                !matches!(
+                    item.code.as_str(),
+                    "HIGH_THROUGHPUT_ON" | "HIGH_THROUGHPUT_ENV"
+                )
+            })
             .map(|item| format!("{}\n", advice::text(item))),
     );
     if status && !context.json {
@@ -770,12 +787,18 @@ fn terminal_read_failed() -> CommandError {
 }
 
 /// CLI 自己执行的命令：命令名 → 执行函数。注册表里的适配层命令都必须在这里实现（测试检查）。
-type AdapterFn = fn(&Command, &CommandSpec, &ArgMatches, bool) -> Output;
-const ADAPTER_COMMANDS: &[(&str, AdapterFn)] = &[("help", help_command)];
+type AdapterFn = fn(&Engine, &Command, &CommandSpec, &ArgMatches, bool) -> Output;
+const ADAPTER_COMMANDS: &[(&str, AdapterFn)] = &[("help", help_command), ("mcp", mcp_command)];
 
-fn adapter_command(root: &Command, spec: &CommandSpec, leaf: &ArgMatches, json: bool) -> Output {
+fn adapter_command(
+    engine: &Engine,
+    root: &Command,
+    spec: &CommandSpec,
+    leaf: &ArgMatches,
+    json: bool,
+) -> Output {
     match ADAPTER_COMMANDS.iter().find(|(name, _)| *name == spec.name) {
-        Some((_, run)) => run(root, spec, leaf, json),
+        Some((_, run)) => run(engine, root, spec, leaf, json),
         None => error_output(
             &CommandError::new(
                 ErrorCode::Internal,
@@ -786,10 +809,52 @@ fn adapter_command(root: &Command, spec: &CommandSpec, leaf: &ArgMatches, json: 
     }
 }
 
-fn help_command(root: &Command, spec: &CommandSpec, leaf: &ArgMatches, json: bool) -> Output {
+fn help_command(
+    _engine: &Engine,
+    root: &Command,
+    spec: &CommandSpec,
+    leaf: &ArgMatches,
+    json: bool,
+) -> Output {
     let params: HelpParams =
         serde_json::from_value(tree::params_of(spec, leaf)).unwrap_or_default();
     help_output(help::render(root, &params.topic, params.all), json)
+}
+
+fn mcp_command(
+    engine: &Engine,
+    _root: &Command,
+    _spec: &CommandSpec,
+    leaf: &ArgMatches,
+    json: bool,
+) -> Output {
+    if leaf.get_flag("status") {
+        if leaf.get_one::<String>("client").is_some() {
+            return error_output(&CommandError::usage("--status 与 --client 不能同用"), json);
+        }
+        return match clairmap_core::mcp::plaintext_status(engine) {
+            Ok(status) if json => Output::text(envelope_line(&Envelope::success(
+                serde_json::to_value(status).expect("MCP 状态可序列化"),
+            ))),
+            Ok(status) => Output::text(if status.plaintext_confirmed {
+                "MCP 明文提供已确认。\n".into()
+            } else {
+                "MCP 明文提供待确认。请在本机终端运行 clairmap config set mcp.plaintext_confirmed true。\n".into()
+            }),
+            Err(error) => error_output(&error, json),
+        };
+    }
+    match clairmap_core::mcp::serve_stdio(
+        engine,
+        leaf.get_one::<String>("client").map(String::as_str),
+    ) {
+        Ok(()) => Output::default(),
+        Err(error) if is_closed_pipe(&error) => Output::default(),
+        Err(_) => error_output(
+            &CommandError::new(ErrorCode::Internal, "MCP 标准流通信失败"),
+            false,
+        ),
+    }
 }
 
 /// 帮助文本：`--json` 时包进信封，数据符合 `cli.help-text`。
@@ -3987,6 +4052,9 @@ mod tests {
             first_source_auto: true,
             first_method: Some("file".to_string()),
             parse_status: None,
+            category: None,
+            sensitivity: None,
+            tags: Vec::new(),
         };
         let docs = DocumentList {
             documents: vec![summary.clone()],
@@ -4761,6 +4829,9 @@ mod tests {
             first_source_auto: auto,
             first_method: Some("file".to_string()),
             parse_status: None,
+            category: None,
+            sensitivity: None,
+            tags: Vec::new(),
         };
         let list_text = |summary: DocumentSummary| {
             let list = DocumentList {
@@ -5204,6 +5275,7 @@ mod tests {
     // 此后新增的测试按命令组放进各自的文件（`src/tests/<组>.rs`），不往本模块的末尾追加：
     // 末尾是每条开发线都会去追加的同一个位置。文件里 `use super::*;` 就能用到上面的辅助函数。
     // 一行一个文件，按字母顺序。
+    mod classify;
     mod doc_locate;
     mod entity;
     mod graph;

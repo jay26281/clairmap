@@ -34,6 +34,8 @@ pub(super) struct Header {
 pub(super) struct Table {
     pub(super) header: Vec<Header>,
     width: u32,
+    /// 规则按表头已经定了类型的列；这些列的已知表头不再由模型产出。
+    rule_typed: std::collections::BTreeSet<u32>,
     samples: BTreeMap<(u32, u32), String>,
     pub(super) reused: Option<Vec<Grounded>>,
     pub(super) reused_model: bool,
@@ -66,6 +68,7 @@ impl Table {
         let mut samples = BTreeMap::new();
         let mut seen = HashSet::new();
         let mut width = columns;
+        let mut layout_cells = Vec::new();
         for cell in cells {
             let BlockKind::TableCell {
                 row,
@@ -79,6 +82,7 @@ impl Table {
             if row_span != 1 || col_span != 1 || !seen.insert((row, column)) {
                 return None;
             }
+            layout_cells.push((row, column, cell.text.as_str()));
             let text = cell.text.trim();
             if row == 0 {
                 width = width.max(column.checked_add(1)?);
@@ -95,9 +99,12 @@ impl Table {
             return None;
         }
         header.sort_by_key(|h| h.column);
+        layout_cells.sort_unstable_by_key(|(row, column, _)| (*row, *column));
+        let rule_typed = clairmap_rules::engine::rule_typed_columns(&layout_cells);
         Some(Self {
             header,
             width,
+            rule_typed,
             samples,
             reused: None,
             reused_model: false,
@@ -150,7 +157,10 @@ impl Table {
             return Err("uncertain_type");
         }
         let novel = extract::column_access_type(label).is_some();
-        if novel && clairmap_rules::engine::known_header(&header.text) {
+        if novel
+            && clairmap_rules::engine::known_header(&header.text)
+            && self.rule_typed.contains(&header.column)
+        {
             return Err("known_header");
         }
         let mut samples = self.samples_of(header.column).peekable();

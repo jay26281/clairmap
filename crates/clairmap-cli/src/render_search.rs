@@ -1,8 +1,9 @@
 //! 检索的终端呈现：资料字符串一律安全转义。
 
+use super::doc::hidden_label;
 use clairmap_contracts::search::{
-    IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchLocation, SearchProjectReason,
-    SearchProjectText, SearchText,
+    IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchContext, SearchLocation,
+    SearchProjectReason, SearchProjectText, SearchText,
 };
 use clairmap_core::text::Zeroizing;
 use clairmap_core::{commands::CommandError, text::safe_display};
@@ -71,18 +72,24 @@ fn render_project_text(data: &Value) -> Option<String> {
             | SourceLocation::Provenance { document_id, .. }
             | SourceLocation::Note { document_id, .. } => document_id,
         };
-        let _ = writeln!(
-            out,
-            "{}  {}",
-            safe_display(&document),
-            safe_display(&hit.excerpt.text)
-        );
+        let _ = write!(out, "{}", safe_display(&document));
+        if let Some(hidden) = hit.hidden {
+            let _ = write!(out, "（{}）", hidden_label(hidden));
+        }
+        let _ = writeln!(out, "  {}", safe_display(&hit.excerpt.text));
+        context_side(&mut out, hit.context.as_ref(), true);
+        context_side(&mut out, hit.context.as_ref(), false);
     }
-    if result.truncated || result.coverage.no_effective_ir == Some(true) {
+    if result.coverage.budget {
+        out.push_str("预算不足，结果不全。\n");
+        if result.next_cursor.is_none() {
+            out.push_str("可用 --document 限定资料，或用原条件和原游标重试。\n");
+        }
+    } else if result.truncated || result.coverage.no_effective_ir == Some(true) {
         out.push_str("有未覆盖的内容。\n");
     }
     if let Some(cursor) = result.next_cursor {
-        let _ = writeln!(out, "下一页游标：{}", safe_display(&cursor));
+        let _ = writeln!(out, "用 --cursor {} 续查。", safe_display(&cursor));
     }
     Some(out)
 }
@@ -188,10 +195,14 @@ fn render_text(data: &Value) -> Option<String> {
         if hit.masked {
             out.push_str("（遮挡）");
         }
+        if let Some(hidden) = hit.hidden {
+            let _ = write!(out, "（{}）", hidden_label(hidden));
+        }
         if let Some(found) = hit.matched {
             let _ = write!(out, " 字节 {}..{}", found.start, found.end);
         }
         out.push('\n');
+        context_side(&mut out, hit.context.as_ref(), true);
         if let Some(excerpt) = hit.excerpt {
             let _ = writeln!(
                 out,
@@ -201,6 +212,7 @@ fn render_text(data: &Value) -> Option<String> {
                 if excerpt.cut_after { "…" } else { "" }
             );
         }
+        context_side(&mut out, hit.context.as_ref(), false);
     }
     if result.truncated {
         out.push_str("已达检索预算，结果不全。\n");
@@ -209,6 +221,18 @@ fn render_text(data: &Value) -> Option<String> {
         out.push_str("还有其它可见命中。\n");
     }
     Some(out)
+}
+
+fn context_side(out: &mut String, context: Option<&SearchContext>, before: bool) {
+    let Some(context) = context else { return };
+    let (label, text) = if before {
+        ("上文", &context.before)
+    } else {
+        ("下文", &context.after)
+    };
+    if !text.is_empty() {
+        let _ = writeln!(out, "  {label} {}", safe_display(text));
+    }
 }
 
 fn render_query(data: &Value) -> Option<String> {
@@ -258,7 +282,7 @@ fn render_filter(data: &Value) -> Option<String> {
     use clairmap_contracts::{location::SourceLocation, search_filter::SearchFilter};
     let result: SearchFilter = serde_json::from_value(data.clone()).ok()?;
     let mut out = String::new();
-    let (projects, not_visited, truncated, empty, finished) = match result {
+    let (projects, not_visited, truncated, empty, finished, has_cursor) = match result {
         SearchFilter::Text {
             hits,
             projects,
@@ -325,6 +349,7 @@ fn render_filter(data: &Value) -> Option<String> {
                 truncated,
                 empty,
                 more == Some(false),
+                false,
             )
         }
         SearchFilter::Documents {
@@ -366,6 +391,7 @@ fn render_filter(data: &Value) -> Option<String> {
                 truncated,
                 empty,
                 next_cursor.is_none(),
+                next_cursor.is_some(),
             )
         }
     };
@@ -401,7 +427,12 @@ fn render_filter(data: &Value) -> Option<String> {
             out.push_str("  有非成功的解析任务；这里只检索已发布的正文、名称、来源与随手记。\n");
         }
         if status.budget {
-            out.push_str("  达到工作预算，返回已核实的部分。\n");
+            out.push_str("  预算不足，结果不全。\n");
+            out.push_str(if has_cursor {
+                "  可用 --cursor 续查，或用 --doc 限定资料。\n"
+            } else {
+                "  可用 --doc 限定资料后重查。\n"
+            });
         }
     }
     if not_visited != 0 {
@@ -415,4 +446,31 @@ fn render_filter(data: &Value) -> Option<String> {
         });
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sch_001_sch_002_budget_message_explains_how_to_continue() {
+        let coverage = serde_json::json!({
+            "project_id": "test", "state": "budget", "budget": true, "masked": false,
+        });
+        let project = render_project_text(&serde_json::json!({
+            "hits": [], "coverage": coverage, "truncated": true,
+        }))
+        .unwrap();
+        assert!(project.contains("预算不足，结果不全"));
+        assert!(project.contains("--document"));
+
+        let filter = render_filter(&serde_json::json!({
+            "mode": "documents", "scope": "project", "documents": [],
+            "projects": [{"project_id":"test","state":"budget","budget":true,"category_available":false}],
+            "not_visited_projects": 0, "truncated": true, "next_cursor": "test-cursor",
+        })).unwrap();
+        assert!(filter.contains("预算不足，结果不全"));
+        assert!(filter.contains("--cursor"));
+        assert!(filter.contains("test-cursor"));
+    }
 }

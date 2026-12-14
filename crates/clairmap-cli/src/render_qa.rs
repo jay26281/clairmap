@@ -41,18 +41,21 @@ pub(crate) fn prepare(params: &mut Value, terminal: &Terminal<'_>) -> Result<(),
         return Ok(());
     }
     if let Some(about) = object.get_mut("about") {
-        let (kind, id) = about
-            .as_str()
-            .and_then(|s| s.split_once(':'))
-            .ok_or_else(|| CommandError::usage("--about 须为 类型:完整ID"))?;
-        let kind = match kind {
-            "doc" | "document" => "document",
-            "mention" => "mention",
-            "entity" => "entity",
-            "relation" => "relation",
-            _ => return Err(CommandError::usage("--about 的对象类型无效")),
+        let invalid = || CommandError::usage("--about 须为类型:完整ID 或选区 JSON 锚点");
+        let value = about.as_str().ok_or_else(invalid)?.trim();
+        *about = if value.starts_with('{') {
+            serde_json::from_str(value).map_err(|_| invalid())?
+        } else {
+            let (kind, id) = value.split_once(':').ok_or_else(invalid)?;
+            let kind = match kind {
+                "doc" | "document" => "document",
+                "mention" => "mention",
+                "entity" => "entity",
+                "relation" => "relation",
+                _ => return Err(CommandError::usage("--about 的对象类型无效")),
+            };
+            json!({"type":kind,"id":id})
         };
-        *about = json!({"type":kind,"id":id});
     }
     let question = if from_stdin {
         if terminal.io.stdin_is_terminal() {
@@ -247,6 +250,7 @@ fn cite(value: &Value) -> Option<String> {
             object_id,
             location,
             window,
+            row_windows,
             ..
         } => {
             let mut out = format!(
@@ -256,8 +260,14 @@ fn cite(value: &Value) -> Option<String> {
             );
             let (_, label) = super::doc::location_label(&location);
             let _ = writeln!(out, "  {label}");
-            if let Some(window) = window {
-                super::doc::render_locate_window(&mut out, &window)?;
+            if row_windows.is_empty() {
+                if let Some(window) = window {
+                    super::doc::render_locate_window(&mut out, &window)?;
+                }
+            } else {
+                for cell in row_windows {
+                    super::doc::render_locate_window(&mut out, &cell)?;
+                }
             }
             Some(out)
         }

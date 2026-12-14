@@ -360,7 +360,7 @@ fn sch_001_prv_003_search_keeps_success_across_blocked_and_replaces_on_empty_suc
     use crate::modules::parse;
     use clairmap_contracts::{
         audit::AuditAction,
-        ir::{BlockKind, Locator, ParserInfo, TextOrigin},
+        ir::{BlockKind, HiddenReason, Locator, ParserInfo, TextOrigin},
         worker::{AttemptResult, DoneStats},
     };
     let env = Env::new();
@@ -436,14 +436,30 @@ fn sch_001_prv_003_search_keeps_success_across_blocked_and_replaces_on_empty_suc
         origin: TextOrigin::Native,
         confidence: None,
     };
+    let mut hit = block(format!("{}中英文：Ab.C", "字".repeat(8191)));
+    hit.index = 1;
+    hit.hidden = Some(HiddenReason::Revision);
+    let neighbor = |index, text: &str| AcceptedBlock {
+        index,
+        id: format!("blk_{index:032x}"),
+        kind: BlockKind::Paragraph,
+        hidden: Some(HiddenReason::Revision),
+        ..block(text.to_owned())
+    };
     publish(
         0,
         AttemptResult::Done,
-        vec![block(format!("{}中英文：Ab.C", "字".repeat(8191)))],
+        vec![neighbor(0, "修订前段"), hit, neighbor(2, "修订后段")],
     );
     complete_index(&engine, json!({}));
     let search = |q: &str| ok(&engine, "search.text", json!({"query": q}));
     assert_eq!(search("中英文：ab.c")["hits"].as_array().unwrap().len(), 1);
+    let deleted = search("中英文");
+    assert_eq!(deleted["hits"][0]["hidden"], "revision");
+    assert_eq!(
+        deleted["hits"][0]["context"],
+        json!({"before":"修订前段","after":"修订后段"})
+    );
     assert_eq!(search("app.user")["hits"][0]["field"], "key");
     let key_query = json!({"document":id,"generation":0,"block":format!("blk_{}", "a".repeat(32)),
                            "field":"key_value_key","start":4,"end":8});
@@ -467,6 +483,7 @@ fn sch_001_prv_003_search_keeps_success_across_blocked_and_replaces_on_empty_suc
         json!({"query": "中英文", "mask": true}),
     );
     assert_eq!(masked["hits"][0]["location"]["line_start"], 7);
+    assert!(masked["hits"][0].get("context").is_none());
     assert!(!masked.to_string().contains("fixture-sheet"));
     publish(
         1,
@@ -490,6 +507,66 @@ fn sch_001_prv_003_search_keeps_success_across_blocked_and_replaces_on_empty_suc
     complete_index(&engine, json!({}));
     assert_eq!(search("随手记")["hits"][0]["kind"], "note_text");
     assert!(search("中英文")["hits"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn sch_001_project_text_context_stays_in_the_table_row_and_bounds_utf8() {
+    use crate::modules::ingest::test_support::TestProject;
+    use clairmap_contracts::ir::BlockKind;
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let doc = ok(
+        &engine,
+        "note.add",
+        json!({"text":"表格检索夹具","no_parse":true}),
+    )["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let long = "字".repeat(100);
+    let cell = |row, column, text| {
+        (
+            Some(0),
+            BlockKind::TableCell {
+                row,
+                column,
+                row_span: 1,
+                col_span: 1,
+            },
+            text,
+        )
+    };
+    crate::modules::graph::stage_model_blocks(
+        &project.session,
+        &doc,
+        1,
+        false,
+        &[
+            (
+                None,
+                BlockKind::Table {
+                    rows: 2,
+                    columns: 3,
+                },
+                "",
+            ),
+            cell(0, 0, long.as_str()),
+            cell(0, 1, "同一行命中"),
+            cell(0, 2, "同一行右侧"),
+            cell(1, 0, "另一行"),
+        ],
+    );
+    complete_index(&engine, json!({}));
+    let result = crate::test_support::ReadDeadline::Unbounded.with(|| {
+        ok(
+            &engine,
+            "search.project-text",
+            json!({"document":doc, "query":"行命中"}),
+        )
+    });
+    let context = &result["hits"][0]["context"];
+    assert_eq!(context["before"].as_str().unwrap().len(), 255);
+    assert_eq!(context["after"], "同一行右侧");
 }
 
 #[test]
@@ -656,7 +733,7 @@ fn prj_010_sch_002_equal_content_ids_keep_each_projects_search_and_graph_evidenc
         assert_eq!(mentions["items"].as_array().unwrap().len(), 1);
         let mention = &mentions["items"][0];
         let located = ok(&engine, "doc.locate", json!({
-            "project":id,"document":doc,"generation":0,"block":mention["block_id"],"field":"text"
+            "project":id,"document":doc,"generation":0,"block":mention["block_id"],"field":"text","limit":8
         }));
         assert_eq!(located["state"], "exact");
         assert_eq!(located["location"]["project_id"], *id);
@@ -1177,4 +1254,132 @@ fn sch_002_bench_sparse_document_filter_100k() {
         durations[(durations.len() * 95).div_ceil(100) - 1],
         durations.last().unwrap()
     );
+}
+
+#[test]
+fn prv_004_locates_late_block_and_reads_first_page_of_large_document() {
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let id = project::current(&runtime.global, None).unwrap().record.id;
+    let session = project::open_session_for_write(&runtime.project_env(), &id).unwrap();
+    let path = env.root().join("合成大日志.txt");
+    std::fs::write(&path, "固定测试输入").unwrap();
+    let imported = ok(&engine, "import", json!({"paths":[path],"no_parse":true}));
+    let document = imported["items"][0]["document_id"].as_str().unwrap();
+    let block = "合成测试日志 ".repeat(100);
+    let mut rows = vec![block.as_str(); 12_500];
+    rows[12_000] = "靠后的定位块";
+    crate::modules::graph::stage_paragraphs(&session, document, 0, false, &rows);
+
+    let detail = ok(&engine, "doc.show", json!({"document":document}));
+    assert_eq!(detail["parse"]["blocks"], 12_500);
+    assert!(detail.get("content").is_none());
+    let first = ok(
+        &engine,
+        "doc.show",
+        json!({"document":document,"content":true,"limit":2}),
+    );
+    assert_eq!(first["content"]["page"]["total"], 12_500);
+    assert_eq!(first["content"]["blocks"].as_array().unwrap().len(), 2);
+
+    let last = ok(
+        &engine,
+        "doc.show",
+        json!({"document":document,"content":true,"offset":12_000,"limit":1}),
+    );
+    let located = ok(
+        &engine,
+        "doc.locate",
+        json!({
+            "document":document,"block":last["content"]["blocks"][0]["id"],"generation":0,"field":"text"
+        }),
+    );
+    assert_eq!(located["location"]["block_seq"], 12_000);
+    assert_eq!(located["state"], "exact");
+    assert!(located["windows"][0]["excerpt"]["text"] == "靠后的定位块");
+}
+
+#[test]
+fn sch_001_project_text_uses_rare_group_before_common_noise() {
+    use crate::test_support::ReadDeadline;
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let id = project::current(&runtime.global, None).unwrap().record.id;
+    let session = project::open_session_for_write(&runtime.project_env(), &id).unwrap();
+    let publish = |name: &str, blocks: &[&str]| {
+        let path = env.root().join(name);
+        std::fs::write(&path, name).unwrap();
+        let imported = ok(&engine, "import", json!({"paths":[path],"no_parse":true}));
+        let document = imported["items"][0]["document_id"].as_str().unwrap();
+        crate::modules::graph::stage_paragraphs(&session, document, 0, false, blocks);
+        complete_index(&engine, json!({}));
+        document.to_owned()
+    };
+    let target = publish("目标.txt", &["QA4rare 用于记录", "密码示例"]);
+    // 较新的普通词命中会占满原先按 OR 倒序读取的候选额度。
+    publish("普通.txt", &["password 合成示例"; 240]);
+    let result = ReadDeadline::Unbounded.with(|| {
+        ok(
+            &engine,
+            "search.project-text",
+            json!({"query":"口令 QA4rare"}),
+        )
+    });
+    let hits = result["hits"].as_array().unwrap();
+    assert!(!hits.is_empty());
+    assert!(
+        hits.iter()
+            .all(|hit| hit["location"]["document_id"] == target)
+    );
+    assert_eq!(result["coverage"]["budget"], false);
+    let partial = ReadDeadline::Unbounded.with(|| {
+        ok(
+            &engine,
+            "search.project-text",
+            json!({"query":"口令","limit":1}),
+        )
+    });
+    assert_eq!(partial["coverage"]["budget"], true);
+    assert_eq!(partial["truncated"], true);
+    assert_eq!(partial["hits"].as_array().unwrap().len(), 1);
+    assert!(partial["next_cursor"].is_string());
+}
+
+#[test]
+fn sch_002_filter_cursor_survives_idle_operation_but_not_intermediate_commit() {
+    use crate::infra::db::{OpSpec, SqlError};
+    use clairmap_contracts::{audit::AuditAction, cli::ErrorCode};
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let id = project::current(&runtime.global, None).unwrap().record.id;
+    let session = project::open_session_for_write(&runtime.project_env(), &id).unwrap();
+    for text in ["分页样本甲", "分页样本乙", "分页样本丙"] {
+        ok(&engine, "note.add", json!({"text":text,"no_parse":true}));
+    }
+    let operation = session
+        .db
+        .begin_op(OpSpec::new(AuditAction::SearchIndex, session.via))
+        .unwrap();
+    let first = ok(&engine, "search.filter", json!({"kind":"note","limit":1}));
+    assert!(first["next_cursor"].is_string());
+    let next = json!({"kind":"note","limit":1,"cursor":first["next_cursor"]});
+    let second = ok(&engine, "search.filter", next.clone());
+    assert_ne!(
+        first["documents"][0]["document_id"],
+        second["documents"][0]["document_id"]
+    );
+    let limited = crate::test_support::ReadDeadline::Expired
+        .with(|| ok(&engine, "search.filter", next.clone()));
+    assert_eq!(limited["projects"][0]["budget"], true);
+    assert_eq!(limited["truncated"], true);
+    assert_eq!(limited["next_cursor"], next["cursor"]);
+    // 长操作中间提交不追加审计事件，但会推进写事务修订。
+    operation.write(|_| Ok::<_, SqlError>(())).unwrap();
+    let error = engine
+        .run_command("search.filter", next)
+        .expect_err("写入后游标应失效");
+    assert_eq!(error.code, ErrorCode::Conflict);
 }

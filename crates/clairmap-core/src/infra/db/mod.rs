@@ -71,7 +71,9 @@ pub(crate) use migrate::{JOB, Migration, ModuleMigrations, SYS};
 #[allow(unused_imports)]
 pub(crate) use open::{DbKind, OpenOptions};
 #[allow(unused_imports)]
-pub(crate) use ops::{IndexReservation, LiveTargets, OpHandle, project_has_live_ops};
+pub(crate) use ops::{
+    GraphReservation, IndexReservation, LiveTargets, OpHandle, project_has_live_ops,
+};
 #[allow(unused_imports)]
 pub(crate) use registry::{META_COLUMNS, TableClass, TableSpec, lint_schema};
 #[allow(unused_imports)]
@@ -244,6 +246,21 @@ impl Db {
         let mut plan = engine::EventPlan::success(&spec);
         plan.outcome = clairmap_contracts::audit::Outcome::Failure;
         self.core.run_tx(Some(&plan), false, f)
+    }
+
+    /// 追加已有结果的事件。只记录审计，不接受业务写入闭包。
+    pub(crate) fn record_event(
+        &self,
+        spec: OpSpec,
+        outcome: clairmap_contracts::audit::Outcome,
+    ) -> Result<(), DbError> {
+        let mut plan = engine::EventPlan::success(&spec);
+        plan.outcome = outcome;
+        self.core
+            .run_tx(Some(&plan), false, |_| {
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .map_err(DbError::from)
     }
 
     /// 幂等补记：在一个写事务里先用 `recorded` 判断这条事件是否已经在链上，已在就什么也不写、返回 `false`；

@@ -86,6 +86,7 @@ pub(crate) struct Request<'a> {
     pub query: &'a str,
     pub limit: usize,
     pub masked: bool,
+    pub include_context: bool,
     pub probe_more: bool,
 }
 
@@ -130,6 +131,11 @@ impl ResultPage {
             before: i64::MAX,
             last_delivered: None,
         }
+    }
+
+    pub(super) fn start_scan(&mut self) {
+        self.seen.clear();
+        self.data.more = None;
     }
 
     pub(crate) fn truncate(&mut self) {
@@ -229,13 +235,19 @@ pub(super) fn visit_filtered(
     )
 }
 
+pub(super) struct WordScan<'a> {
+    pub(super) words: &'a literal::Words,
+    pub(super) expression: &'a str,
+    pub(super) candidate_limit: u32,
+}
+
 pub(super) fn visit_matching(
     view: &Query<'_>,
     r: &Request<'_>,
     output: &mut ResultPage,
     budget: &mut WorkBudget,
     filter: &mut impl CandidateFilter,
-    words: Option<&literal::Words>,
+    words: Option<WordScan<'_>>,
     mut accept: impl FnMut(SearchHit, Option<&str>, usize, u16) -> bool,
 ) -> Result<(), SqlError> {
     let Some(state) = store::state(view)? else {
@@ -244,8 +256,30 @@ pub(super) fn visit_matching(
     if !matches!(state.phase, IndexState::Ready | IndexState::Building) {
         return Ok(());
     }
-    let expression = words.map_or_else(|| literal::phrase(r.query), literal::Words::expression);
-    let mut before = output.before;
+    let phrase;
+    let expression = if let Some(scan) = &words {
+        scan.expression
+    } else {
+        phrase = literal::phrase(r.query);
+        &phrase
+    };
+    let doc = words.as_ref().and(r.doc);
+    let (first, last) = match doc {
+        Some(doc) => {
+            let Some(bounds) = store::candidate_bounds(view, &state.epoch, doc)? else {
+                output.data.more = Some(false);
+                return Ok(());
+            };
+            bounds
+        }
+        None => (i64::MIN, i64::MAX - 1),
+    };
+    let mut before = output.before.min(last.saturating_add(1));
+    let end_rows = words.as_ref().map_or(budget.row_limit, |scan| {
+        budget
+            .row_limit
+            .min(budget.rows.saturating_add(scan.candidate_limit))
+    });
     let mut alive = HashMap::new();
     let mut generations = HashMap::new();
     if r.limit == 0 && !r.probe_more {
@@ -256,13 +290,17 @@ pub(super) fn visit_matching(
             output.truncate();
             return Ok(());
         }
+        if budget.rows == end_rows {
+            output.truncate();
+            return Ok(());
+        }
         let page = store::candidates(
             view,
             &state.epoch,
-            &expression,
-            before,
-            PAGE.min(budget.row_limit - budget.rows),
-            words.and(r.doc),
+            expression,
+            (first, before),
+            PAGE.min(end_rows - budget.rows),
+            doc,
         )?;
         if page.is_empty() {
             if matches!(output.data.projects[0].state, SearchProjectState::Searched) {
@@ -315,7 +353,8 @@ pub(super) fn visit_matching(
             } else {
                 None
             };
-            let Some(mut checked) = check(view, &m, generation)? else {
+            let Some(mut checked) = check(view, &m, generation, r.include_context && !r.masked)?
+            else {
                 continue;
             };
             if m.field != SearchField::NoteText {
@@ -339,7 +378,7 @@ pub(super) fn visit_matching(
                             .ok_or_else(|| SqlError::row_shape(0))?,
                 )
                 .ok_or_else(|| SqlError::row_shape(0))?;
-            let matches = if let Some(words) = words {
+            let matches = if let Some(scan) = &words {
                 if let Some(generation) = generation {
                     checked.key = Identity::Window(
                         m.document.clone(),
@@ -351,7 +390,7 @@ pub(super) fn visit_matching(
                 } else if m.field == SearchField::NoteText {
                     checked.key = Identity::NoteWindow(m.document.clone(), m.start);
                 }
-                words.locations(raw)
+                scan.words.locations(raw)
             } else {
                 literal::find(raw, r.query)
                     .map(|span| vec![(span, 1)])
@@ -403,6 +442,8 @@ pub(super) fn visit_matching(
                         start: found.start,
                         end: found.end,
                     }),
+                    context: checked.context.clone(),
+                    hidden: checked.hidden,
                 };
                 let size = serde_json::to_vec(&hit)
                     .map_err(|_| SqlError::row_shape(0))?
@@ -429,12 +470,15 @@ struct Checked {
     text: String,
     locator: Option<clairmap_contracts::ir::Locator>,
     cut: bool,
+    context: Option<SearchContext>,
+    hidden: Option<clairmap_contracts::ir::HiddenReason>,
 }
 
 fn check(
     view: &Query<'_>,
     m: &store::Mapping,
     generation: Option<u32>,
+    include_context: bool,
 ) -> Result<Option<Checked>, SqlError> {
     use SearchField::*;
     if m.field == NoteText {
@@ -455,6 +499,8 @@ fn check(
             text: m.note.clone().ok_or_else(|| SqlError::row_shape(0))?,
             locator: None,
             cut,
+            context: None,
+            hidden: None,
         }));
     }
     if let Some(generation) = generation {
@@ -465,6 +511,12 @@ fn check(
         else {
             return Err(SqlError::row_shape(0));
         };
+        let context = if include_context && m.field != MemberPath {
+            block_context(view, &m.document, generation, &block)?
+        } else {
+            None
+        };
+        let hidden = block.hidden;
         let (fields, locator) = source::block_fields(view, &m.document, block)?;
         let Some((_, text)) = fields
             .into_iter()
@@ -492,6 +544,8 @@ fn check(
             text,
             locator: Some(locator),
             cut: false,
+            context,
+            hidden,
         }));
     }
     let Some(origin) = ingest::search_provenance(view, &m.document, &m.source)? else {
@@ -535,7 +589,33 @@ fn check(
         text,
         locator: None,
         cut: false,
+        context: None,
+        hidden: None,
     }))
+}
+
+fn block_context(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    block: &parse::IrBlock,
+) -> Result<Option<SearchContext>, SqlError> {
+    const SIDE_BYTES: usize = 256;
+    let mut previous = parse::search_neighbors(view, document, generation, block, true)?;
+    previous.reverse();
+    let mut before = previous.join("\n");
+    let mut start = before.len().saturating_sub(SIDE_BYTES);
+    while !before.is_char_boundary(start) {
+        start += 1;
+    }
+    drop(before.drain(..start));
+    let mut after = parse::search_neighbors(view, document, generation, block, false)?.join("\n");
+    let mut end = SIDE_BYTES.min(after.len());
+    while !after.is_char_boundary(end) {
+        end -= 1;
+    }
+    after.truncate(end);
+    Ok((!before.is_empty() || !after.is_empty()).then_some(SearchContext { before, after }))
 }
 
 /// 不把历史笔记出处当代表，也不在预算见底时随意换用更大的 ID。

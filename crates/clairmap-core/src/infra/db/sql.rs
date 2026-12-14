@@ -133,6 +133,14 @@ impl Row<'_> {
         Ok(self.inner.get(index)?)
     }
 
+    /// 借用本行的文本，供逐行统计在查找已有键时复用缓冲区。
+    pub(crate) fn get_str(&self, index: usize) -> Result<&str, SqlError> {
+        self.inner
+            .get_ref(index)?
+            .as_str()
+            .map_err(|_| SqlError::row_shape(index))
+    }
+
     /// 可空文本列。
     pub(crate) fn get_opt_text(&self, index: usize) -> Result<Option<String>, SqlError> {
         Ok(self.inner.get(index)?)
@@ -435,6 +443,13 @@ impl<'c> Query<'c> {
             guard: Guard::Write,
             budget: None,
         }
+    }
+
+    /// 本快照最近一次已提交写事务的 HLC。长操作的中间事务也推进它。
+    pub(crate) fn write_revision(&self) -> Result<u64, SqlError> {
+        let revision =
+            self.query_i64("SELECT last_hlc FROM sys_hlc_state WHERE name='main'", &[])?;
+        u64::try_from(revision).map_err(|_| SqlError::row_shape(0))
     }
 
     pub(crate) fn bounded<'a>(&'a self, budget: &'a ReadBudget) -> Query<'a> {
