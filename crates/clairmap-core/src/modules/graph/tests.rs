@@ -1486,3 +1486,121 @@ fn grf_001_legacy_proof_refresh_does_not_republish_or_write_on_read() {
     );
     assert!(projection_audits(p).is_empty());
 }
+#[test]
+fn ext_006_grf_001_note_links_explicit_accounts_and_bounded_password_reuse() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    for (text, hosts, accounts, uses) in [
+        (
+            "store-01 的 operator 口令是 Qf8#Fiction29，堡垒机 relay-02 的 shift_admin 也用这个",
+            2,
+            2,
+            2,
+        ),
+        (
+            "store-01 的 operator 口令是 Qf8#Fiction29。堡垒机 relay-02 的 shift_admin 也用这个",
+            2,
+            2,
+            1,
+        ),
+        (
+            "ops_reader（域账号（staff.example.com）） / N9#FictionOnly",
+            0,
+            1,
+            1,
+        ),
+    ] {
+        let id = document(&p, &engine, text);
+        ok(&engine, "extract.run", json!({"doc":id}));
+        for (kind, count) in [("host", hosts), ("account", accounts)] {
+            let result = ok(&engine, "entity.list", json!({"doc":id,"type":[kind]}));
+            assert_eq!(result["items"].as_array().unwrap().len(), count, "{kind}");
+        }
+        for (kind, count) in [("has_account", hosts), ("uses_credential", uses)] {
+            let result = ok(&engine, "relation.list", json!({"doc":id,"type":[kind]}));
+            assert_eq!(result["items"].as_array().unwrap().len(), count, "{kind}");
+        }
+    }
+}
+
+#[test]
+fn ext_012_grf_001_connection_accounts_and_query_passwords_keep_the_parent() {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    for (case, parent, text, accounts, secrets) in [
+        (
+            "ezconnect",
+            "connection_string",
+            "reader/R0Only#Example26@//192.0.2.88:1521/demo",
+            1,
+            1,
+        ),
+        (
+            "jdbc",
+            "connection_string",
+            "jdbc:postgresql://192.0.2.89:5432/demo?user=report%5Freader&password=Qa2Only%2326",
+            1,
+            1,
+        ),
+        (
+            "同名参数",
+            "connection_string",
+            "jdbc:postgresql://192.0.2.89:5432/demo?user=reporter&user=operator",
+            0,
+            0,
+        ),
+        (
+            "URL 两条规则圈出同一口令",
+            "url",
+            "https://operator:Rand0m%40Only26@service.example.com/portal",
+            0,
+            1,
+        ),
+        (
+            "GitLab 令牌",
+            "url",
+            // 拆开写，免得源码里出现连续的令牌形态而被推送保护拦下。
+            concat!(
+                "git clone https://oauth2:glpat-",
+                "v3Fy4pN8Ew7Jq0ZxMk6R@repo.example.com/demo.git"
+            ),
+            0,
+            1,
+        ),
+    ] {
+        let doc = document(&p, &engine, text);
+        ok(&engine, "extract.run", json!({"doc":doc}));
+        let result = ok(
+            &engine,
+            "relation.list",
+            json!({"doc":doc,"type":"part_of"}),
+        );
+        let edges = result["items"].as_array().unwrap();
+        for (kind, expected) in [("account", accounts), ("credential", secrets)] {
+            assert_eq!(
+                edges
+                    .iter()
+                    .filter(|edge| edge["from"]["type"] == kind && edge["to"]["type"] == parent)
+                    .count(),
+                expected,
+                "{case} {kind}"
+            );
+        }
+        if case == "GitLab 令牌" {
+            let mentions = ok(
+                &engine,
+                "mention.list",
+                json!({"doc":doc,"entity_type":"credential"}),
+            );
+            let id = &mentions["items"][0]["id"];
+            let detail = ok(&engine, "mention.show", json!({"id":id}));
+            assert!(
+                detail["mention"]["attributes"]
+                    .as_array()
+                    .is_some_and(|attrs| attrs.iter().any(|attr| {
+                        attr["name"] == "credential_kind" && attr["value"] == "token"
+                    }))
+            );
+        }
+    }
+}

@@ -32,6 +32,7 @@ mod gate;
 pub(crate) mod matching;
 mod normalize;
 mod prefilter;
+mod prose;
 pub(crate) mod qr;
 pub(crate) mod rule;
 pub(crate) mod session;

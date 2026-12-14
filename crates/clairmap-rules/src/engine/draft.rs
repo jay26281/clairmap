@@ -15,6 +15,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use clairmap_contracts::common::Span;
@@ -150,6 +151,10 @@ pub(crate) fn url_component_secret(before: &str, value: &str) -> Option<String> 
     if !query && !userinfo {
         return None;
     }
+    decode_percent(value)
+}
+
+fn decode_percent(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut changed = false;
@@ -261,14 +266,34 @@ pub(crate) fn service_endpoint(raw: &str) -> &str {
     }
 }
 
-/// account 原文里 `@` 之后写明的系统：是全局主机键（IP 或 FQDN）时就是它，否则不算
-/// （短主机名、localhost、带端口的写法都过不了 `host_key`，照近邻与文档内作用域处理）。
+/// account 原文里写明的全局主机或服务。IPv6 带端口时需要方括号。
 fn embedded_system(raw: &str) -> Option<String> {
     let (username, system) = raw.trim().rsplit_once('@')?;
     if username.is_empty() || system.is_empty() {
         return None;
     }
-    canon::host_key(system).ok()
+    if let Ok(host) = canon::host_key(system) {
+        return Some(host);
+    }
+    let (host, endpoint) = system.rsplit_once(':')?;
+    let host = if host.contains(':') {
+        host.strip_prefix('[')?.strip_suffix(']')?
+    } else {
+        host
+    };
+    let port = endpoint.split('/').next()?.parse::<u16>().ok()?;
+    if port == 0 {
+        return None;
+    }
+    canon::canonical(
+        EntityType::Service,
+        &canon::CanonInput {
+            raw: endpoint,
+            scope: Scope::Known(host),
+            worker_fingerprint: None,
+        },
+    )
+    .ok()
 }
 
 /// 普通文本中完整的同级键路径与值边界。结构化块本来就只把值送给匹配器。
@@ -458,6 +483,131 @@ fn carry_bind(target: &mut CandidateMention, bind_group: Option<&str>, bind_role
     }
 }
 
+/// 独立的严格子规则只有在唯一完整连接串的同一证据区间内才取得父链。
+/// 关闭连接串规则时，账号和口令的独立提及仍能产出。
+fn connection_children(
+    drafts: &mut [Draft],
+    rules: &[super::rule::CompiledRule],
+    buffer: &[FedBlock],
+) -> BTreeMap<usize, Span> {
+    use EntityType as E;
+    let rule = |draft: &Draft| draft.rule.map(|i| rules[i].reference.as_str());
+    let mut parents = BTreeMap::<usize, BTreeMap<(u32, u32), usize>>::new();
+    for (index, draft) in drafts.iter().enumerate() {
+        if draft.entity_type == E::ConnectionString
+            && draft.parts.is_empty()
+            && !draft.partial
+            && matches!(
+                rule(draft),
+                Some(
+                    "clairmap.credential/cred.conn-jdbc"
+                        | "clairmap.credential/cred.conn-jdbc-noport"
+                        | "clairmap.credential/cred.conn-oracle-ezconnect"
+                        | "clairmap.credential/cred.config-conn"
+                )
+            )
+        {
+            // 显式端口与缺省端口规则可能匹配同一区间，它们的父提及 ID 相同。
+            parents
+                .entry(draft.block)
+                .or_default()
+                .entry((draft.span.start, draft.span.end))
+                .or_insert(index);
+        }
+    }
+    let mut pending = BTreeMap::new();
+    for index in 0..drafts.len() {
+        let child = &drafts[index];
+        if child.role != Role::Main || child.partial || !child.parts.is_empty() {
+            continue;
+        }
+        let is_ezconnect = match rule(child) {
+            Some("clairmap.system/sys.account-ezconnect-user") => true,
+            Some(
+                "clairmap.system/sys.account-jdbc-user"
+                | "clairmap.credential/cred.conn-jdbc-query-password"
+                | "clairmap.credential/cred.password-en",
+            ) => false,
+            _ => continue,
+        };
+        let Some(rows) = parents.get(&child.block).filter(|rows| rows.len() <= 64) else {
+            continue;
+        };
+        let mut matching = rows.values().copied().filter(|&i| {
+            let parent = &drafts[i];
+            if child.span.end > parent.span.end {
+                return false;
+            }
+            if is_ezconnect {
+                rule(parent) == Some("clairmap.credential/cred.conn-oracle-ezconnect")
+                    && parent.span.start == child.span.start
+            } else {
+                rule(parent) != Some("clairmap.credential/cred.conn-oracle-ezconnect")
+                    && parent.span.start < child.span.start
+                    && jdbc_parameter(&parent.value, child.entity_type).is_some_and(|value| {
+                        (
+                            parent.span.start + value.start,
+                            parent.span.start + value.end,
+                        ) == (child.span.start, child.span.end)
+                    })
+            }
+        });
+        let Some(parent) = matching.next().filter(|_| matching.next().is_none()) else {
+            continue;
+        };
+        let span = drafts[parent].span;
+        let parent_id = mention_id(
+            &buffer[child.block].block_id,
+            span,
+            &[],
+            E::ConnectionString,
+        );
+        let child = &mut drafts[index];
+        child.parent_id = Some(parent_id);
+        child.role = Role::Child;
+        push_attribute(&mut child.attributes, "nested_rel", "part_of");
+        pending.insert(index, span);
+    }
+    pending
+}
+
+fn jdbc_parameter(parent: &str, kind: EntityType) -> Option<Span> {
+    let (scheme, _) = parent.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("jdbc") {
+        return None;
+    }
+    let (_, query) = parent
+        .split_once("://")
+        .and_then(|(_, body)| body.split_once('/'))
+        .and_then(|(_, database)| database.split_once('?'))?;
+    let mut offset = parent.len() - query.len();
+    let mut matched = None;
+    for param in query.split('&') {
+        let start = offset;
+        offset += param.len() + 1;
+        let Some((key, value)) = param.split_once('=') else {
+            continue;
+        };
+        let matches = match kind {
+            EntityType::Account => ["user", "username", "user_name"]
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name)),
+            EntityType::Credential => key.eq_ignore_ascii_case("password"),
+            _ => false,
+        };
+        if matches {
+            if matched.is_some() || value.is_empty() {
+                return None;
+            }
+            matched = Some(Span {
+                start: u32::try_from(start + key.len() + 1).ok()?,
+                end: u32::try_from(start + param.len()).ok()?,
+            });
+        }
+    }
+    matched
+}
+
 impl ExtractSession<'_> {
     /// 一个近邻单元（缓冲里的 `unit` 这一段）里的草稿收尾：定作用域、裸端口绑定，然后逐个产出。
     pub(crate) fn finalize_drafts(
@@ -472,6 +622,7 @@ impl ExtractSession<'_> {
         self.check_deadline()?;
         let document_id = self.document_id.clone();
         let relaxed = self.rs.level != RelaxLevel::L0 && self.only.is_none();
+        let connection_children = connection_children(&mut drafts, &self.rs.rules, &self.buffer);
 
         // 近邻里可以当主机或站点用的主提及。account 的系统标识只取全局主机键（裁决 V9）：
         // 不是全局主机键的主机、没有主机的裸端口不当系统标识，否则拿它当作用域的 account 会在规范化时被判不合法。
@@ -578,6 +729,14 @@ impl ExtractSession<'_> {
                 EntityType::Account => match embedded_system(&draft.value) {
                     // 原文自带 `@系统` 且是全局主机键：原文写明的优先于近邻锚点（裁决 V12）。
                     Some(system) => ScopeChoice::Known(system),
+                    None if draft
+                        .value
+                        .rsplit_once('@')
+                        .is_some_and(|(_, system)| system.contains(':')) =>
+                    {
+                        // 写明的服务不合法，不能借同一行里别的目标。
+                        ScopeChoice::Unknown
+                    }
                     None => config_account_system(draft, &anchors, &self.buffer[draft.block].text)
                         .unwrap_or_else(|| {
                             nearest_anchor(
@@ -680,9 +839,15 @@ impl ExtractSession<'_> {
         // 逐个产出（草稿按值交出去，不再复制属性、原文与附加区间）；父提及没有留下来的嵌套提及也不留。
         let count = drafts.len();
         let mut kept: Vec<bool> = Vec::with_capacity(count);
-        for draft in drafts {
+        let mut deferred = Vec::new();
+        for (index, draft) in drafts.into_iter().enumerate() {
             if relaxed {
                 self.check_deadline()?;
+            }
+            if let Some(&parent) = connection_children.get(&index) {
+                deferred.push((parent, draft));
+                kept.push(false);
+                continue;
             }
             if draft.parent.is_some_and(|parent| !kept[parent]) {
                 kept.push(false);
@@ -692,6 +857,18 @@ impl ExtractSession<'_> {
             if self.stopped != Stop::Running {
                 kept.extend(std::iter::repeat_n(false, count - kept.len()));
                 break;
+            }
+        }
+        for (span, draft) in deferred {
+            // 同跨度的两条父规则去重后只保留一条，核对的是共同的父 ID。
+            let parent = MentionKey::new(
+                &self.buffer[draft.block].block_id,
+                span,
+                &[],
+                EntityType::ConnectionString,
+            );
+            if self.stopped == Stop::Running && self.index.contains_key(&parent) {
+                self.emit_draft(draft)?;
             }
         }
         Ok(())
@@ -720,6 +897,32 @@ impl ExtractSession<'_> {
         let block = &self.buffer[draft.block];
         let text = block.text.as_str();
         let (line_start, line_end) = line_range(text, (draft.span.start as usize).min(text.len()));
+        let prose = if matches!(block.kind, BlockKind::Paragraph)
+            && draft.role == Role::Main
+            && draft.parts.is_empty()
+            && draft.span.end as usize <= line_end
+            && (draft.entity_type != EntityType::Credential
+                || draft
+                    .attributes
+                    .iter()
+                    .any(|attr| attr.name == "credential_kind" && attr.value == "password"))
+        {
+            super::prose::evidence(
+                &text[line_start..line_end],
+                (
+                    (draft.span.start as usize).saturating_sub(line_start),
+                    draft.span.end as usize - line_start,
+                ),
+                draft.entity_type,
+            )
+        } else {
+            None
+        };
+        if let Some(record) = &prose
+            && draft.entity_type == EntityType::Account
+        {
+            draft.scope = record.scope();
+        }
         if draft.entity_type == EntityType::PasswordHash
             && (block
                 .key
@@ -777,6 +980,21 @@ impl ExtractSession<'_> {
         let partial = draft.partial;
         let canonical_input: Cow<'_, str> = if draft.entity_type == EntityType::Service {
             Cow::Owned(service_endpoint(&draft.value).to_string())
+        } else if draft.entity_type == EntityType::Account
+            && draft.value.contains('%')
+            && draft.rule.is_some_and(|index| {
+                self.rs.rules[index].reference == "clairmap.system/sys.account-jdbc-user"
+            })
+        {
+            let Some(decoded) = decode_percent(&draft.value).filter(|value| {
+                value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.@\\-".contains(&byte))
+            }) else {
+                self.stats.dropped_invalid += 1;
+                return Ok(false);
+            };
+            Cow::Owned(decoded)
         } else if draft.entity_type == EntityType::Credential
             && let Some(decoded) = url_component_secret(
                 text.get(line_start..draft.span.start as usize)
@@ -831,6 +1049,7 @@ impl ExtractSession<'_> {
         let mut attributes = std::mem::take(&mut draft.attributes);
         attributes.retain(|a| {
             !matches!(a.name.as_str(), RECORD_GROUP | RECORD_ROLE | RECORD_LABEL)
+                && a.name != super::prose::REUSES
                 && !super::confidence::is_internal(&a.name)
         });
         let field_span = draft.parent_id.is_none()
@@ -850,6 +1069,20 @@ impl ExtractSession<'_> {
         {
             push_attribute(&mut attributes, RECORD_GROUP, &field.group);
             push_attribute(&mut attributes, RECORD_ROLE, role);
+        }
+        if let Some(record) = &prose {
+            let group = |at| {
+                super::matching::bind_group_id(
+                    &self.document_id,
+                    Some(&block_id),
+                    &format!("prose:{}", line_start + at),
+                )
+            };
+            push_attribute(&mut attributes, RECORD_GROUP, &group(record.anchor));
+            push_attribute(&mut attributes, RECORD_ROLE, record.role);
+            if let Some(at) = record.reuse_anchor {
+                push_attribute(&mut attributes, super::prose::REUSES, &group(at));
+            }
         }
         let proxy_url_service = block.config.as_ref().filter(|field| {
             draft.entity_type == EntityType::Service
@@ -979,6 +1212,7 @@ impl ExtractSession<'_> {
             || draft.bind_group.is_some()
             || record.is_some()
             || config_role.is_some()
+            || prose.is_some()
             || apk_role.is_some();
         if draft.entity_type == EntityType::WebPath && matches!(draft.scope, ScopeChoice::Unknown) {
             hint.unsupported |= !hint.structure && draft.parent_id.is_none();
@@ -1054,12 +1288,39 @@ impl ExtractSession<'_> {
                 let old_binding = (binding_of("bind_group"), binding_of("bind_role"));
                 let old_proxy_url =
                     binding_of(super::structure::RECORD_ROLE) == Some("proxy_url_service");
-                // 同一字段里，普通主机端口命中可能与 URL 下的服务同区间。
-                // 只在可信反代字段中合并这两种解释，保留已知父链接。
+                const URL: &str = "clairmap.network/net.url";
+                const FALLBACK: &str = "clairmap.credential/cred.url-userinfo-password";
+                const GITLAB: &str = "clairmap.credential/cred.token-gitlab";
+                let same_userinfo = key.entity_type == EntityType::Credential
+                    && binding == (None, None)
+                    && old_binding == (None, None)
+                    && [URL, FALLBACK, GITLAB].contains(&old.rule.as_str())
+                    && [URL, FALLBACK, GITLAB].contains(&rule.as_str());
+                let gitlab_token = same_userinfo
+                    && (rule == GITLAB
+                        || old.rule == GITLAB
+                        || binding_of("credential_kind") == Some("token"));
+                // 反代字段中的普通主机端口命中与 URL 子项可以共用已核实的父链。
                 let prefer_nested = match (old_proxy_url, proxy_url_service) {
                     (true, false) if parent.is_none() && binding == (None, None) => Some(false),
                     (false, true) if old.parent.is_none() && old_binding == (None, None) => {
                         Some(true)
+                    }
+                    _ if same_userinfo => {
+                        // 同一 userinfo 区间的独立证据可以补足类型，父链仍取已校验 URL。
+                        match (old.rule.as_str(), rule.as_str()) {
+                            (URL, FALLBACK | GITLAB)
+                                if old.parent.is_some() && parent.is_none() =>
+                            {
+                                Some(false)
+                            }
+                            (FALLBACK | GITLAB, URL)
+                                if old.parent.is_none() && parent.is_some() =>
+                            {
+                                Some(true)
+                            }
+                            _ => None,
+                        }
                     }
                     _ => None,
                 };
@@ -1081,6 +1342,11 @@ impl ExtractSession<'_> {
                     carry_bind_attributes(&mut self.mentions[at], &old);
                 } else {
                     carry_bind(&mut self.mentions[at], binding.0, binding.1);
+                }
+                if gitlab_token {
+                    let attributes = &mut self.mentions[at].attributes;
+                    attributes.retain(|attribute| attribute.name != "credential_kind");
+                    push_attribute(attributes, "credential_kind", "token");
                 }
                 if ambiguous {
                     let mut hint = support::read(&self.mentions[at].attributes).unwrap_or(hint);
