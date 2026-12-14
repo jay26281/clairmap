@@ -459,16 +459,24 @@ confidence = 0.6
 exclude = ['^(?i:true|false|none|null|nil|yes|no|on|off|unknown|default|required|optional|empty|masked|hidden|disabled|enabled)$', '^[0-9]+$', '^[a-z][a-z0-9+.-]*://', '^\$[\{（(]?[A-Za-z_]', '^%[A-Za-z_]+%$', '^<[^>]+>$', '^\{\{[^}]+\}\}$', '^\$env:', '^[A-Za-z]:\\', '^/[^/ ]+$', '^[a-z0-9_.-]+\.(?:pem|key|pub|crt|ppk)$']
 
 # 账号类键名（末段，不分大小写）：`username`、`user`、`login`、`account`、`user_name`、`db_user`、`ftp_user` …
-# 值是单个词（字母、数字 ._ @ \\ -），占位符、数字 ID、URL、路径与开关值不算。
+# 值是单个词（字母、数字 ._ @ \\ -），或“账号@地址:端口[/协议]”（台账的“对应账号或主机”列）；占位符、数字 ID、URL、路径与开关值不算。
 [rules.matcher]
 type = "key_value"
 keys = ["username", "user", "user_name", "login", "login_name", "account", "account_name", "acct", "db_user", "dbuser", "db_username", "ftp_user", "ftpuser", "smtp_user", "mail_user", "imap_user", "bind_user", "sap_user", "oracle_user", "app_user", "web_user", "admin_user", "run_as_user", "service_user", "defaultusername", "defaultaccount", "localadminuser", "login_user", "sasl_user", "ops_user", "if_user", "test_user", "gw_admin_user"]
-value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.\\-]{0,63}@[A-Za-z0-9_.-]{1,253}:[0-9]{1,5}(?:/(?:tcp|udp))?|[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
 
 [[rules.examples.positive]]
 text = "username = app_ro"
 expect = "app_ro"
 expect_normalized = "?doc:doc_sample#app_ro"
+
+[[rules.examples.positive]]
+text = "username = app_ro@192.0.2.14:5432"
+expect = "app_ro@192.0.2.14:5432"
+
+[[rules.examples.positive]]
+text = "username = app_ro@192.0.2.14:5432/tcp"
+expect = "app_ro@192.0.2.14:5432/tcp"
 
 [[rules.examples.positive]]
 text = "datasource.user = svc_report"
@@ -1081,6 +1089,43 @@ text = "hostname 192.0.2.1"
 text = "The hostname of the database server is unknown"
 
 [[rules]]
+id = "sys.host-cn-label"
+name = "正文里“主机 X”“服务器 X”写出的主机名"
+category = "system"
+severity = "info"
+produces = "host"
+confidence = 0.5
+exclude = ['^[A-Za-z]+$', '^(?i:localhost|hostname|changeme|default|win(?:dows)?[0-9a-z.-]*|centos[0-9a-z.-]*|rhel[0-9a-z.-]*|ubuntu[0-9a-z.-]*|linux[0-9a-z.-]*|aix[0-9a-z.-]*|x86[0-9a-z_.-]*|arm[0-9a-z.-]*|v[0-9][0-9a-z.-]*)$']
+
+# 变更方案、交接说明、便签里的“主机 ebankdb51；地址 …”“服务器：coreapp71”“堡垒机 bastion01”：
+# 标签后面紧跟的主机名形态（字母起头、带数字或连字符或点）。纯字母的词（Linux、Oracle）与系统版本不算。
+[rules.matcher]
+type = "regex"
+pattern = '(?:主机名?|主机名称|服务器名?|堡垒机|跳板机)[ \t]*(?:[:：=]|是|为)?[ \t]*(?P<value>[A-Za-z][0-9A-Za-z-]{0,62}(?:\.[0-9A-Za-z-]{1,63}){0,6})(?:$|[^0-9A-Za-z_.@-])'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "主机 demoapp51；地址 192.0.2.13；账号 root"
+expect = "demoapp51"
+
+[[rules.examples.positive]]
+text = "堡垒机 bastion01 的 admin 也用这个"
+expect = "bastion01"
+
+[[rules.examples.positive]]
+text = "服务器：demo-db-02.example.internal 已下线"
+expect = "demo-db-02.example.internal"
+
+[[rules.examples.negative]]
+text = "主机 Linux 版本已升级"
+
+[[rules.examples.negative]]
+text = "服务器 Win2019 补丁已打"
+
+[[rules.examples.negative]]
+text = "主机名列为空"
+
+[[rules]]
 id = "sys.host-syslog"
 name = "syslog 行首的主机名"
 category = "system"
@@ -1139,6 +1184,38 @@ text = "jdbc:mysql://10.12.5.21:3306/lc_oa?useSSL=false&serverTimezone=UTC"
 
 [[rules.examples.negative]]
 text = "https://www.example.com/login?user=demo"
+
+[[rules]]
+id = "sys.account-ezconnect-user"
+name = "Oracle EZConnect 写法里的账号"
+category = "identity"
+severity = "medium"
+produces = "account"
+confidence = 0.55
+exclude = ['\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$']
+
+# `etl_user/"口令"@//192.0.2.18:1521/DEMODB`（sqlplus、Spring 的 Oracle 数据源）：斜杠前是账号，
+# 账号的系统标识由引擎从同一行的地址端口绑定。
+[rules.matcher]
+type = "regex"
+pattern = '(?:^|[^0-9A-Za-z_$#./:-])(?P<value>[A-Za-z][0-9A-Za-z_$#]{0,29})/(?:"[^"\r\n]{1,64}"|[^"@/ \t\r\n]{1,64})@//[0-9A-Za-z.-]{1,253}:[0-9]{1,5}/[0-9A-Za-z_.$-]{1,64}'
+value_group = "value"
+
+[[rules.examples.positive]]
+text = "spring.datasource.url=demo_etl/\"Smp#2026x\"@//192.0.2.18:1521/DEMODB"
+expect = "demo_etl"
+expect_normalized = "?doc:doc_sample#demo_etl"
+
+[[rules.examples.positive]]
+text = "sqlplus demo_ro/Smp2026x@//192.0.2.19:1521/DEMODB"
+expect = "demo_ro"
+expect_normalized = "?doc:doc_sample#demo_ro"
+
+[[rules.examples.negative]]
+text = "路径 /opt/app/conf/demo@//192.0.2.18:1521/DEMODB"
+
+[[rules.examples.negative]]
+text = "jdbc:oracle:thin:@//192.0.2.44:1521/PAYDB"
 
 [[rules]]
 id = "sys.account-cli-user"

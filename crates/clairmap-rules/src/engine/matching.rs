@@ -171,6 +171,24 @@ fn whole_word(text: &str, start: usize, end: usize) -> bool {
 }
 
 /// 校验器全部通过才算命中。
+/// 口令里连着四个以上的掩码字符、前后还留着明文字符（`Op********7`）：是打了码的口令，只有部分值。
+/// 整串都是掩码的（`********`）由降噪的占位符过滤器标示例值。
+fn partly_masked_secret(value: &str) -> bool {
+    let mut run = 0usize;
+    let mut longest = 0usize;
+    let mut visible = false;
+    for c in value.chars() {
+        if is_mask_char(c) {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+            visible = true;
+        }
+    }
+    longest >= 4 && visible
+}
+
 fn validator_ok(validators: &[Validator], value: &str) -> bool {
     validators
         .iter()
@@ -1085,9 +1103,19 @@ impl<'a> UnitRun<'a> {
         {
             return Ok(());
         }
-        let masked = is_maskable(entity_type) && located.value.chars().any(is_mask_char);
+        let masked = (is_maskable(entity_type) && located.value.chars().any(is_mask_char))
+            || (entity_type == EntityType::Credential && partly_masked_secret(&located.value));
         let partial = rule.declares_partial || masked;
         if !partial && !validator_ok(&rule.validators, &located.value) {
+            self.stats.dropped_invalid += 1;
+            return Ok(());
+        }
+        // 证件号优先：同一串号码通过居民身份证校验时，不再按银行卡号或统一社会信用代码给类型
+        // （18 位身份证号约有一成恰好也过 Luhn、少数过信用代码校验）。
+        if !partial
+            && matches!(entity_type, EntityType::BankCard | EntityType::Uscc)
+            && validate::check(&Validator::IdCard, &located.value)
+        {
             self.stats.dropped_invalid += 1;
             return Ok(());
         }

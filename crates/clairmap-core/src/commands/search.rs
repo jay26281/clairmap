@@ -170,6 +170,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "在当前项目检索活资料，空白分隔的多个词按组查询。口令同义词自动扩展，同一份资料须命中全部组，返回各词的原值窗口及来源",
             project_text_command,
         )
+        .mcp("search")
         .scope(Scope::Project)
         .needs_state()
         .args(PROJECT_TEXT_ARGS)
@@ -315,6 +316,7 @@ pub(super) fn read_target_with_init(
             other => other.into(),
         })?;
     let selected = project::search_current(&registry, explicit).map_err(project_error)?;
+    engine.check_mcp_project(explicit, &selected.id)?;
     Ok(ReadTarget {
         locations,
         master,
@@ -568,7 +570,7 @@ fn project_text_command(
     engine: &Engine,
     params: SearchProjectTextParams,
 ) -> Result<Reply<SearchProjectText>, CommandError> {
-    if !matches!(engine.via, Via::Cli | Via::Gui) {
+    if !matches!(engine.via, Via::Cli | Via::Gui) && engine.mcp_access.is_none() {
         return Err(CommandError::new(
             ErrorCode::Denied,
             "此入口未开放项目资料原值",

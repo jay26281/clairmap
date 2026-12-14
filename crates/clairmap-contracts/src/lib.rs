@@ -27,6 +27,7 @@ pub mod keystore;
 pub mod llm_cmd;
 pub mod location;
 pub mod log_cmd;
+pub mod mcp;
 pub mod navigation;
 pub mod note;
 pub mod ocr;
@@ -104,6 +105,7 @@ pub fn registry() -> Vec<Contract> {
     contracts.extend(llm_cmd::contracts());
     contracts.extend(location::contracts());
     contracts.extend(log_cmd::contracts());
+    contracts.extend(mcp::contracts());
     contracts.extend(navigation::contracts());
     contracts.extend(note::contracts());
     contracts.extend(ontology::contracts());

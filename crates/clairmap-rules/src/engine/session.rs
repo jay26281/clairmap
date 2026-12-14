@@ -184,6 +184,8 @@ pub struct ExtractSession<'r> {
     keep_tag_hits: bool,
     tables: Tables,
     apk_metadata: bool,
+    /// 上一块是以“口令”“密码”标签收尾的原生段落时它的序号：紧跟其后的修订块按这个标签的值看。
+    password_label_before: Option<u32>,
 }
 
 impl<'r> ExtractSession<'r> {
@@ -226,6 +228,7 @@ impl<'r> ExtractSession<'r> {
             keep_tag_hits,
             tables: Tables::default(),
             apk_metadata: false,
+            password_label_before: None,
         }
     }
 
@@ -267,7 +270,24 @@ impl<'r> ExtractSession<'r> {
             // 已经停了（候选数到上限）：后面的块只计数，不再缓冲。
             return Ok(());
         }
-        let legacy_key = key_of(block.kind);
+        // “口令”后面的值被修订删掉或改写（Word 修订）时，修订块单独成块：按紧挨着的标签当键值看。
+        let revised_value = matches!(block.kind, BlockKind::Revision { .. })
+            && self
+                .password_label_before
+                .is_some_and(|seq| seq.checked_add(1) == Some(block.seq))
+            && (4..=128).contains(&block.text.trim().len())
+            && !block.text.trim().contains(char::is_whitespace);
+        self.password_label_before =
+            (matches!(block.kind, BlockKind::Paragraph) && block.origin == TextOrigin::Native && {
+                let tail = block.text.trim_end().trim_end_matches([':', '：']);
+                tail.ends_with("口令") || tail.ends_with("密码")
+            })
+            .then_some(block.seq);
+        let legacy_key = if revised_value {
+            Some("口令".to_owned())
+        } else {
+            key_of(block.kind)
+        };
         let config = match (block.kind, &block.locator.structure) {
             (BlockKind::KeyValue { key }, Some(field)) if field.bounded(4096) => {
                 Some(ConfigField::new(field, key, &self.document_id))

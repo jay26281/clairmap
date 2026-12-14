@@ -1125,7 +1125,7 @@ produces = "url"
 confidence = 0.7
 max_len = 4096
 validators = ["url"]
-exclude = ['^(?i-u:https?|ftps?|sftp|rtsp|rtmps?|wss?|opc\.tcp|jdbc|mysql|mariadb|postgres|postgresql|mongodb|rediss?|amqps?|mssql|oracle|clickhouse|tcp|ldaps?|file|blob|data|mailto|tel|javascript|chrome|chrome-extension|moz-extension|s3|gs|abfs|wasb|webdav|svn|git|ssh|scp|smb|cifs|nfs|imap|pop|smtp|urn|xmlns|xlink|doi|geo|ipfs|ws|ftp|sip|sips)://']
+exclude = ['^(?i-u:https?|ftps?|sftp|rtsp|rtmps?|wss?|opc\.tcp|jdbc|mysql|mariadb|postgres|postgresql|mongodb|rediss?|amqps?|mssql|oracle|clickhouse|oceanbase|dm|kingbase|gbase|db2|sqlserver|tidb|opengauss|gaussdb|polardb|oscar|hive2|impala|kafka|tcp|ldaps?|file|blob|data|mailto|tel|javascript|chrome|chrome-extension|moz-extension|s3|gs|abfs|wasb|webdav|svn|git|ssh|scp|smb|cifs|nfs|imap|pop|smtp|urn|xmlns|xlink|doi|geo|ipfs|ws|ftp|sip|sips)://']
 
 # `lanchuanapp://card/apply`、`weixin://dl/business/?t=…`：非 http 的自定义 scheme；net.url 管的协议与连接串协议不在此列。
 [rules.matcher]
@@ -1142,6 +1142,9 @@ text = "深链 lanchuanapp://card/apply?src=push 已在清单里登记"
 expect = "lanchuanapp://card/apply?src=push"
 expect_normalized = "lanchuanapp://card/apply?src=push"
 expect_attributes = [{ name = "url_kind", value = "deeplink" }]
+
+[[rules.examples.negative]]
+text = "url: jdbc:oceanbase://192.0.2.10:2881/demo?user=demo_app@demo_tenant"
 
 [[rules.examples.positive]]
 text = "小程序跳转 weixin://dl/business/?appid=wx1234567890abcdef"

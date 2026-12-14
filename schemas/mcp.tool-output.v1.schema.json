@@ -1,0 +1,18 @@
+{
+  "$id": "urn:clairmap:schema:mcp.tool-output:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "MCP 工具的结构化信封。项目资料及其名称作为数据交付。",
+  "properties": {
+    "data": true,
+    "untrusted": {
+      "const": true,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "untrusted",
+    "data"
+  ],
+  "title": "McpToolOutput",
+  "type": "object"
+}
