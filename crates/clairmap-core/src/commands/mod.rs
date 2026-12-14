@@ -16,10 +16,13 @@ mod classify;
 mod extract;
 mod graph;
 mod ingest;
+pub(crate) use ingest::mcp_upload;
+pub(crate) use log::checkpoint_global_chain;
 mod key;
 mod lifecycle;
 mod llm;
 mod log;
+mod mcp;
 mod mention;
 mod navigation;
 mod note;
@@ -578,6 +581,11 @@ impl CommandSpec {
         self
     }
 
+    fn mcp(mut self, name: &'static str) -> Self {
+        self.mcp_name = Some(name);
+        self
+    }
+
     /// 作用域：项目作用域的命令接受 `--project`（命令级项目覆盖，PRJ-004）。
     fn scope(mut self, scope: Scope) -> Self {
         self.scope = scope;
@@ -700,7 +708,11 @@ impl CommandSpec {
     /// 命令开放后引擎允许的入口。适配层自有命令由适配层决定。
     pub fn allows_via(&self, via: Via) -> bool {
         match &self.handler {
-            Handler::Engine(handler) => !handler.local_only || human_entry(via),
+            Handler::Engine(handler) => {
+                !handler.local_only
+                    || human_entry(via)
+                    || (via == Via::Mcp && self.mcp_name.is_some())
+            }
             Handler::Adapter => false,
         }
     }
@@ -1122,6 +1134,7 @@ const MODULES: &[Module] = &[
     Module::new(llm::GROUPS, llm::specs),
     Module::new(qa::GROUPS, qa::specs),
     Module::new(config::GROUPS, config::specs),
+    Module::new(&[], mcp::specs),
     Module::new(log::GROUPS, log::specs),
 ];
 
@@ -1298,6 +1311,9 @@ fn run_stream(
     let Some(spec) = find(name) else {
         return Err(CommandError::usage(format!("未知命令：{name}")));
     };
+    if engine.via == Via::Mcp && spec.mcp_name.is_some() && engine.mcp_access.is_none() {
+        return Err(CommandError::new(ErrorCode::Denied, "MCP 工具须经授权分派"));
+    }
     spec.check_entry(engine.via)?;
     match &spec.handler {
         Handler::Engine(handler) => {

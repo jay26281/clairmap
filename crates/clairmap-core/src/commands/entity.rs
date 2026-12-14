@@ -138,6 +138,7 @@ const SELECT_ARGS: &[ArgSpec] = &[
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::engine("entity.list", "列出项目的活实体。问答中查询值是否复用或在哪些资料出现，先按大类或类型查实体和资料数，再用 entity_show 取各份资料的引用", list)
+            .mcp("get_entities")
             .scope(Scope::Project)
             .needs_state()
             .args(&LIST_ARGS)
@@ -729,14 +730,16 @@ struct ReadTarget {
 }
 
 fn open_read(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, CommandError> {
-    if !matches!(engine.via, Via::Cli | Via::Gui) {
+    if !matches!(engine.via, Via::Cli | Via::Gui) && engine.mcp_access.is_none() {
         return Err(CommandError::new(
             ErrorCode::Denied,
             "此入口未开放实体和关系的资料原值",
         ));
     }
     let (loc, master, global) = inspect_registry(engine)?;
-    inspect_target(&loc, &master, global, explicit)
+    let target = inspect_target(&loc, &master, global, explicit)?;
+    engine.check_mcp_project(explicit, &target.project)?;
+    Ok(target)
 }
 
 fn inspect_registry(engine: &Engine) -> Result<(Locations, MasterKey, ReadOnlyDb), CommandError> {

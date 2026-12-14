@@ -320,6 +320,39 @@ pub fn open_read_nofollow(path: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).custom_flags(base).open(path)
 }
 
+/// 从根目录逐级按句柄打开，任何一级替换成链接都无法改变后续打开的目标。
+pub fn open_scoped_read(path: &Path) -> io::Result<File> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let mut components = path.components().peekable();
+    if components.next() != Some(Component::RootDir) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut file = open_dir_nofollow(Path::new("/"))?;
+    while let Some(Component::Normal(name)) = components.next() {
+        let name = CString::new(name.as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let mut flags =
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY;
+        if components.peek().is_some() {
+            flags |= libc::O_DIRECTORY;
+        }
+        // SAFETY: 父目录句柄仍由 file 持有；name 是以 NUL 结尾的单个路径分量。
+        let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openat 成功返回新的、由此处独占的描述符。
+        file = unsafe { File::from_raw_fd(fd) };
+        if components.peek().is_none() {
+            return Ok(file);
+        }
+    }
+    Err(io::ErrorKind::InvalidInput.into())
+}
+
 /// 打开失败是否因为最后一级是符号链接（`O_NOFOLLOW` 在 Linux、macOS 上返回 `ELOOP`，部分 BSD 返回 `EMLINK`）。
 pub fn is_nofollow_refusal(error: &io::Error) -> bool {
     matches!(

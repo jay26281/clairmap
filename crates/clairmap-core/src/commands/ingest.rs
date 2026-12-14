@@ -388,6 +388,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "导入文件或文件夹：加密入库、判重、记录来源与批次，给出逐项报告，然后接着解析（中断后重跑同一条命令即续导）",
             |engine, params: ImportParams| import(engine, params),
         )
+        .mcp("ingest_path")
         .args(IMPORT_ARGS)
         .examples(&[
             Example {
@@ -542,6 +543,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .needs_state()
         .sample(sample_doc),
         CommandSpec::engine("doc.locate", "定位原文，并查看与所选位置相关的提及及图谱证据", doc_locate)
+            .mcp("preview_block")
             .args(DOC_LOCATE_ARGS)
             .qa_view(super::qa_tools::DOC_LOCATE)
             .examples(&[
@@ -952,12 +954,15 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
     let until = params.until.unwrap_or_default();
     let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::Import)?;
     let config = write_config(engine, &runtime, &session.id)?;
-    let masked = config.display.mask_secrets;
+    let masked = engine.mcp_access.is_none() && config.display.mask_secrets;
     let log =
         super::runtime_log::RuntimeLog::new(runtime.locations.data_dir.path.clone(), config.log);
     let no_parse = params.no_parse;
     let no_ocr = params.no_ocr;
-    let request = import_request(&runtime, &session, params, config.import);
+    let mut request = import_request(&runtime, &session, params, config.import);
+    if let Some(access) = &engine.mcp_access {
+        request.allowed_roots = Some(access.roots.iter().map(std::path::PathBuf::from).collect());
+    }
     let progress = |progress: Progress| engine.emit_progress(event_of(progress));
     match ingest::run_import(&session, &request, &progress) {
         Ok(outcome) => {
@@ -984,11 +989,60 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
             }
             Ok(reply)
         }
+        Err(IngestError::Denied {
+            error_class: "mcp_root_denied",
+        }) => Err(CommandError::new(
+            ErrorCode::Denied,
+            "路径不在此 MCP 客户端允许的根目录内",
+        )),
         Err(IngestError::Denied { error_class }) => {
             Err(own_data_denied(&runtime, &session, error_class))
         }
         Err(error) => Err(ingest_error(error)),
     }
+}
+
+pub(crate) fn mcp_upload(
+    engine: &Engine,
+    params: clairmap_contracts::mcp::McpUpload,
+    bytes: &[u8],
+) -> Result<ImportReport, CommandError> {
+    if engine.mcp_access.is_none() {
+        return Err(CommandError::new(ErrorCode::Denied, "MCP 文件须经授权分派"));
+    }
+    let _scope = crate::runtime::WriteCommandScope::enter(true);
+    let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::Import)?;
+    let config = write_config(engine, &runtime, &session.id)?;
+    if config
+        .import
+        .max_file_size_mb
+        .is_some_and(|max| bytes.len() as u64 > max.saturating_mul(1024 * 1024))
+    {
+        return Err(CommandError::usage("文件超过项目导入大小限制"));
+    }
+    let lock = super::lifecycle::mutation_lock(engine, &session, AuditAction::Import)?;
+    let mut report = ingest::run_upload(
+        &session,
+        &params.file_name,
+        bytes,
+        params.source.as_deref(),
+        params.on_duplicate.unwrap_or(config.import.on_duplicate),
+    )
+    .map_err(ingest_error)?;
+    drop(lock);
+    (report.parse, report.pipeline) = super::pipeline::auto_follow(
+        engine,
+        &runtime,
+        &session,
+        super::pipeline::Followup {
+            until: params.until.unwrap_or_default(),
+            trigger: Trigger::Import,
+            no_ocr: params.no_ocr,
+            parse_limit: None,
+        },
+    );
+    super::log::checkpoint_global_chain(engine);
+    Ok(report)
 }
 
 /// 有失败条目或命中限额时结果集为 `PARTIAL`：`data` 仍是完整报告（含接着解析的结果 `parse`）。
@@ -1438,7 +1492,7 @@ fn doc_locate(engine: &Engine, params: DocLocateParams) -> Result<Reply<DocLocat
     use std::time::{Duration, Instant};
 
     const COMMAND: &str = "doc.locate";
-    if !matches!(engine.via, Via::Cli | Via::Gui) {
+    if !matches!(engine.via, Via::Cli | Via::Gui) && engine.mcp_access.is_none() {
         return Err(CommandError::new(ErrorCode::Denied, "此入口未开放原文定位"));
     }
     let request = location::validate(&params).map_err(locate_read_error)?;

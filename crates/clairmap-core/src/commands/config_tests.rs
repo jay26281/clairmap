@@ -100,6 +100,7 @@ fn arc_013_the_key_catalog_is_derived_from_the_config_contract() {
             "key_dir",
             "log.hash_file_names",
             "log.level",
+            "mcp.plaintext_confirmed",
             "ocr.enabled",
             "ocr.threads",
             "parse.confirm_minutes",
@@ -120,6 +121,7 @@ fn arc_013_the_key_catalog_is_derived_from_the_config_contract() {
             .map(|(_, kind)| (*kind).clone())
     };
     assert_eq!(kind("display.mask_secrets"), Some(Kind::Boolean));
+    assert_eq!(kind("mcp.plaintext_confirmed"), Some(Kind::Boolean));
     assert_eq!(kind("ocr.enabled"), Some(Kind::Boolean));
     assert_eq!(kind("pipeline.llm_auto"), Some(Kind::Boolean));
     // 切片 8（ADR-0039 D101）：抽取的四个整数键，范围取自契约 Schema。
@@ -252,6 +254,9 @@ fn arc_013_defaults_apply_until_the_global_file_overrides_them() {
     assert_eq!(list.entries.len(), 28);
     assert!(list.entries.iter().all(|entry| !entry.is_set));
     assert!(!env.data_dir().exists(), "只读的配置命令不得创建数据目录");
+    let mcp = get(&engine, "mcp.plaintext_confirmed");
+    assert_eq!((mcp.value, mcp.is_set), (json!(false), false));
+    assert_eq!(mcp.env_var, None);
     let ocr = get(&engine, "ocr.enabled");
     assert_eq!((ocr.value, ocr.is_set), (json!(true), false));
     let llm_auto = get(&engine, "pipeline.llm_auto");

@@ -159,7 +159,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 ///
 /// 只用已经加载的运行时：没有加载运行时的命令（诊断命令、不自动初始化的命令）不会因为这里而初始化。
 /// 写检查点失败不影响已经完成的命令，错误被忽略，下一次写命令会再试。项目链在可写的项目会话结束时检查（`ProjectSession`）。
-pub(super) fn checkpoint_global_chain(engine: &Engine) {
+pub(crate) fn checkpoint_global_chain(engine: &Engine) {
     if let Some(runtime) = engine.loaded_runtime() {
         let signer = runtime.checkpoint_signer();
         let _ = audit::checkpoint_if_due(&runtime.global, signer.as_ref(), runtime.via);

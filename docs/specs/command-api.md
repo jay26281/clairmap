@@ -18,6 +18,8 @@
 
 派生规则：CLI 为 `clairmap <名词> <动词>`；MCP 工具名为 `<名词>_<动词>`，MCP-002 列出的名称作为显式指定；本地 API 路径为 `/v1/<名词>/<动词>`。
 
+stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、说明与成功结果以其契约为基础。第 6 节给出首发工具和传输层附加字段。
+
 ### 实现方式（M1）
 
 - **注册表**在 `clairmap-core` 的 `commands` 模块：`registry()` 返回全部命令定义（`CommandSpec`），`groups()` 给出命令组（`名词.动词` 的名词，如 `key`）的说明。新增命令只在 `commands/` 下加一条定义，CLI、MCP、GUI、本地 API 都不再各自登记命令或参数。
@@ -131,10 +133,16 @@ M1 切片 2 的 `import` 在命令内**同步**完成：进度事件经 `Engine:
 
 **修订（D174，ADR-0052）**：导入之后的各段（解析、抽取、图谱投影、检索索引、模型分析）合称流水线，由 `pipeline` 命令组统一推进与查询（第 18 节）。`import`、`parse run`、`doc reparse`、`password add` 缺省把解析、抽取、图谱、索引四段跑到追平，`--until` 选到哪一段为止；界面在项目打开期间由 Rust 一侧的后台线程持续调用 `pipeline.run`，前台命令只登记。上面几段说的“同一次调用里接着消费”在 CLI 上仍然成立，只是范围扩大到四段；`note add` 等小写命令保留原有的接续方式。**修订（D184，ADR-0053）**：图谱之后加风险分析段，缺省跑到追平的范围变为解析、抽取、图谱、风险、索引五段，`--until` 增加 `risk`。
 
+MCP stdio 的 `ingest_path` 受理后立即返回 `job_id`。用 `job_status` 传入同一完整项目 ID 和任务 ID，可同时取得 `pipeline.status` 的各段状态、本次任务计数和终态报告。任务状态为 `running`、`completed`、`partial` 或 `failed`。每个服务进程同时运行一个导入，最多保留 16 个任务。进程停止后，持久化的本地路径批次仍可用 CLI 查找并按既有规则续导，任务 ID 随进程结束而失效。MCP 取消通知针对还在处理的 JSON-RPC 请求，已经受理的导入任务继续执行。
+
 ## 6. 本地 API 与 MCP
 
 - 常驻服务（PLT-010）提供本地 IPC 端点，仅当前用户可访问；CLI 检测到服务时经 IPC 调用，结果与直接调用一致。
 - MCP 的 stdio 模式由 `clairmap mcp` 提供，HTTP 模式由常驻服务提供，只绑定 127.0.0.1、令牌鉴权并校验 Origin（MCP-001）。
+- `clairmap mcp --client <配置名>` 由本机客户端启动。核心提供逐行 UTF-8 JSON-RPC。MCP `2026-07-28` 支持 `server/discover` 和逐请求版本元数据，`2025-11-25` 至 `2024-11-05` 的兼容入口使用 `initialize` 和 `notifications/initialized`。单帧上限为 2 MiB。
+- 首次使用前在本机交互终端运行 `clairmap config set mcp.plaintext_confirmed true`，阅读明文与云端风险提示后确认。状态由本机配置持久保存。服务读取配置中的 `[mcp.clients.<配置名>]`，以 `projects` 内的完整项目 ID 授权，按同一配置的 `roots` 限定本地路径。授权来自启动参数，连接对端自报的身份没有授权作用。范围外返回 `DENIED`，`list_projects` 只列客户端获准的项目。
+- 工具包括 `list_projects`（`project.list`）、`ingest_path`（`import`）、`add_note`（`note.add`）、`job_status`（`pipeline.status`）、`search`（`search.project-text`）、`get_entities`（`entity.list`）、`get_relations`（`relation.list`）、`preview_block`（`doc.locate`）。项目工具须给完整项目 ID。导入还可提交文件名和最多 1 MiB 的标准 base64 内容，正文直接写入加密对象库。普通路径须为允许根内的绝对路径，执行时复核规范路径与文件句柄。MCP 路径导入限定在同一文件系统，读取主数据流。笔记正文由调用者传入。
+- 成功结果同时提供结构化对象与内容等同的 JSON 文本块。对象含 `untrusted: true` 与 `data`，项目资料按明文返回。工具调用在全局审计链上记 `mcp_call`，交付须等审计提交。配置与调用示例见 [Agent 使用指南](../mcp-agent-guide.md)。
 
 ## 7. 帮助与提示（PLT-018）
 
@@ -471,7 +479,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 
 ### 11.2 键与值
 
-键是点号连接的路径，如 `display.mask_secrets`。**键的清单从 `config` 契约的 JSON Schema 推出**。契约加一个字段，命令自动认识它。测试比对完整键列表（含两个保留键），发现遗漏时报告失败。
+键是点号连接的路径，如 `display.mask_secrets`。**命令可设置或查询的键从 `config` 契约的 JSON Schema 推出**。测试比对完整键列表，含两个保留键。`mcp.clients` 是按配置名组织的授权表，由用户编辑本机配置文件。
 
 当前的键：
 
@@ -498,6 +506,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 - `extract.yara_max_mb`：整数，缺省 `256`，范围 1–4096；做 YARA 分类的文档大小上限（MiB），超过的文档不扫描（切片 8 起）。后三个决定抽取结果（同一项目在各设备上应得到一致的结果，ERS-003），所以可以在项目层设置；
 - `pipeline.llm_auto`（D174）是缺省为 `false` 的布尔值。本机设置开启后，项目层可以关闭。生效规则见第 18.4 节。
 - `performance.high_throughput`（高吞吐模式，D178）：布尔，缺省 `false`。为 `true` 时，下一个进程起本进程的加密库不开启 SQLCipher 的内存保护（`cipher_memory_security`，storage.md 第 2 节）。只认全局配置文件：不走环境变量层（11.7）、不进项目层（11.8）、没有命令参数；写入 `true` 要人确认（第 4 节，`--yes` 不能代答），确认文本固定，说明解密后的内容与密钥可能被系统写进交换文件、休眠文件或崩溃转储，建议开启系统盘加密并关闭休眠；设为 `false` 或 `unset` 不需要确认。打开期间 `doctor`（`HIGH_THROUGHPUT_ON`）、状态类命令与界面持续显示“高吞吐模式：开（数据库内存保护已关闭）”。直接编辑文件不经确认，由持续显示覆盖。
+- `mcp.plaintext_confirmed` 为布尔值，缺省 `false`，只从本机配置文件读取。在本机 CLI 启用时须由人按第 6 节确认。
 
 `import.max_files = 0`、`import.max_file_size_mb` 乘 1 MiB 溢出可以写进配置（只按类型校验，不校验取值范围，保持“导入时才拒绝”）：
 

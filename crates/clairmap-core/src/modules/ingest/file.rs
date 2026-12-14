@@ -560,6 +560,7 @@ pub(crate) struct FileCtx<'a> {
     max_size: Option<u64>,
     /// 收入备用数据流（没有 `--no-streams`，ADR-0036 D67）：读普通文件时顺带枚举它的流。
     streams: bool,
+    scoped: bool,
     shared: &'a FileShared,
     /// 测试钩子（只在测试构建里存在）。
     #[cfg(test)]
@@ -582,6 +583,7 @@ impl<'a> FileCtx<'a> {
             protected: &plan.protected,
             max_size: plan.filter.max_size,
             streams: plan.streams,
+            scoped: plan.scoped,
             shared,
             #[cfg(test)]
             hook: None,
@@ -625,9 +627,16 @@ fn read_bounded<R: Read>(reader: &mut R, want: usize) -> Result<Zeroizing<Vec<u8
 pub(crate) fn process_file(ctx: &FileCtx<'_>, item: &WalkItem) -> FileOutcome {
     let slot = ctx.shared.gauge.begin(item.ordinal);
     let path = item.fs_path.as_path();
+    let reopen = || {
+        if ctx.scoped {
+            source::open_scoped_regular(path)
+        } else {
+            source::open_regular(path, path)
+        }
+    };
 
     // 1. 安全打开；文件标识命中受保护集合就不读内容。
-    let opened = match source::open_regular(path, path) {
+    let opened = match reopen() {
         Ok(opened) => opened,
         Err(error) => return open_outcome(error),
     };
@@ -649,14 +658,17 @@ pub(crate) fn process_file(ctx: &FileCtx<'_>, item: &WalkItem) -> FileOutcome {
 
     // 3. Zone.Identifier（D31）：读原始字节（读不到当作没有来源信息），原样保存；再解析三个键（整个导入模块里
     //    `parse_zone_identifier` 的唯一调用点，xtask R11）。格式异常时解析结果为 `None`，原始字节照存。
-    let zone_raw = source::zone_identifier_raw(path).ok().flatten();
+    let zone_raw = if ctx.scoped {
+        None
+    } else {
+        source::zone_identifier_raw(path).ok().flatten()
+    };
     let zone = zone_raw
         .as_ref()
         .and_then(|raw| source::parse_zone_identifier(raw))
         .map(ZoneMeta::from);
     ctx.fire(Stage::AfterOpen, path);
 
-    let reopen = || source::open_regular(path, path);
     match read_opened(ctx, &slot, opened, Some(path), &reopen) {
         Ok((prepared, meta)) => FileOutcome::Ready(ReadyFile {
             prepared,

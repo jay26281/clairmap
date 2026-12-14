@@ -804,6 +804,14 @@ impl ImportSpec {
     /// - 没有任何可用的根：`Err(NotFound)`；
     /// - 其余不可用的根保留为 [`RootOutcome::Unavailable`]，遍历时记为 `failed(not_found | permission_denied | …)`。
     pub(crate) fn resolve(self, protected: ProtectedSet) -> Result<ImportPlan, IngestError> {
+        self.resolve_scoped(protected, None)
+    }
+
+    fn resolve_scoped(
+        self,
+        protected: ProtectedSet,
+        allowed: Option<&[PathBuf]>,
+    ) -> Result<ImportPlan, IngestError> {
         let mut seen: HashSet<FileId> = HashSet::new();
         let mut roots: Vec<Root> = Vec::new();
         for (index, given) in self.roots.iter().enumerate() {
@@ -813,6 +821,11 @@ impl ImportSpec {
             };
             let outcome = match source::resolve_root(given) {
                 Ok(resolved) => {
+                    if allowed.is_some_and(|dirs| {
+                        !dirs.iter().any(|dir| root_contains(dir, &resolved.path))
+                    }) {
+                        return Err(root_denied());
+                    }
                     if protected.root_hit(&resolved.path, resolved.id) {
                         return Err(IngestError::Denied {
                             error_class: codes::reason::OWN_DATA,
@@ -856,7 +869,8 @@ impl ImportSpec {
             on_duplicate: self.on_duplicate,
             batch_source: self.batch_source,
             fresh: self.fresh,
-            streams: self.streams,
+            streams: self.streams && allowed.is_none(),
+            scoped: allowed.is_some(),
             max_items: self.max_items,
             io_threads: self.io_threads,
             limits: self.limits,
@@ -997,6 +1011,8 @@ pub(crate) struct ImportPlan {
     pub(crate) fresh: bool,
     /// 收入 NTFS 备用数据流（没有 `--no-streams`，ADR-0036 D67；非 Windows 上没有流，开关无效果）。
     pub(crate) streams: bool,
+    /// 对 MCP 逐次验证源路径，不读取备用数据流。
+    pub(crate) scoped: bool,
     /// 报告里每种状态最多列出的条目数。
     pub(crate) max_items: u32,
     /// 并行读取线程数。
@@ -1048,7 +1064,11 @@ pub(crate) fn prepare(
     let category = request.params.category.as_deref();
     let tags = crate::modules::classify::validate(category, &request.params.tag)
         .map_err(|reason| IngestError::Usage { reason })?;
-    let mut plan = ImportSpec::parse(&request.params, &request.config)?.resolve(protected)?;
+    let spec = ImportSpec::parse(&request.params, &request.config)?;
+    let mut plan = match &request.allowed_roots {
+        Some(roots) => spec.resolve_scoped(protected, Some(roots))?,
+        None => spec.resolve(protected)?,
+    };
     if category.is_some() || !tags.is_empty() {
         let mut identity: serde_json::Value =
             serde_json::from_str(&plan.canonical).map_err(|_| IngestError::Integrity {
@@ -1061,4 +1081,108 @@ pub(crate) fn prepare(
     plan.category = category.map(str::to_owned);
     plan.tags = tags;
     Ok(plan)
+}
+
+fn root_denied() -> IngestError {
+    IngestError::Denied {
+        error_class: "mcp_root_denied",
+    }
+}
+
+/// 配置根使用绝对目录，保存实际的规范路径供后续打开时检查。
+pub(crate) fn allowed_roots(paths: &[String]) -> Result<Vec<PathBuf>, IngestError> {
+    paths
+        .iter()
+        .map(|text| {
+            let path = Path::new(text);
+            if !is_local_absolute(path) || source::validate_root_text(path.as_os_str()).is_err() {
+                return Err(root_denied());
+            }
+            let dir = source::resolve_root(path).map_err(|_| root_denied())?;
+            if dir.kind != source::EntryKind::Dir || !is_local_absolute(&dir.path) {
+                return Err(root_denied());
+            }
+            Ok(dir.path)
+        })
+        .collect()
+}
+
+fn is_local_absolute(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        path.is_absolute()
+            && matches!(
+                path.components().next(),
+                Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            )
+    }
+    #[cfg(not(windows))]
+    path.is_absolute()
+}
+
+/// 在受理异步请求之前拒绝越界根；执行时再按实际规范路径复核。
+///
+/// 允许的根由 [`allowed_roots`] 取成最终路径（Windows 上是长名、带 `\\?\` 前缀、磁盘上的大小写），给的路径也先取同一种
+/// 形式再比较：直接拿用户写的文本比，8.3 短名（如 `RUNNER~1`）、没有前缀的写法都会把根之内的路径误判为越界。
+pub(crate) fn check_allowed_roots(
+    paths: &[String],
+    allowed: &[PathBuf],
+    locations: &crate::Locations,
+) -> Result<(), IngestError> {
+    let protected = ProtectedSet::discover(&locations.data_dir.path, &locations.key_dir.path);
+    check_scoped_paths(paths, allowed, &protected)
+}
+
+/// [`check_allowed_roots`] 的主体，受保护集合由调用方给（测试直接构造）。
+pub(crate) fn check_scoped_paths(
+    paths: &[String],
+    allowed: &[PathBuf],
+    protected: &ProtectedSet,
+) -> Result<(), IngestError> {
+    for text in paths {
+        let path = Path::new(text);
+        if !is_local_absolute(path)
+            || path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(root_denied());
+        }
+        source::validate_root_text(path.as_os_str()).map_err(|_| root_denied())?;
+        let resolved = source::resolve_root(path).ok();
+        let effective = match &resolved {
+            Some(resolved) => resolved.path.clone(),
+            None => final_form_of_missing(path),
+        };
+        if !allowed.iter().any(|dir| root_contains(dir, &effective)) {
+            return Err(root_denied());
+        }
+        if let Some(resolved) = resolved
+            && protected.root_hit(&resolved.path, resolved.id)
+        {
+            return Err(root_denied());
+        }
+    }
+    Ok(())
+}
+
+/// 不存在（或打不开）的路径的最终形式：最近一个能解析的祖先取最终路径，再接上其余的段；没有能解析的祖先时原样返回。
+/// 只用于受理前的预检，执行时这样的根解析失败，不会读到任何东西。
+fn final_form_of_missing(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors().skip(1) {
+        if let Ok(resolved) = source::resolve_root(ancestor)
+            && let Ok(rest) = path.strip_prefix(ancestor)
+        {
+            return resolved.path.join(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// 最终路径 `path` 是否就是允许的根 `dir` 或在它之内：去掉 `\\?\` 前缀后按路径组件比较（`C:\ab` 不在 `C:\a` 之内）。
+/// 两边都是同一个系统调用给出的最终路径（磁盘上的大小写），所以逐字比较；不放宽大小写，
+/// 免得在区分大小写的目录里把只差大小写的另一个目录当成根之内。
+pub(crate) fn root_contains(dir: &Path, path: &Path) -> bool {
+    key_is_inside(&path_key_with(path, false), &path_key_with(dir, false))
 }

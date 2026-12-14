@@ -489,7 +489,8 @@ pub(super) fn invalid_input() -> CommandError {
 
 fn definition(spec: &CommandSpec) -> Result<Tool, CommandError> {
     let view = spec.qa_read_view().ok_or_else(invalid_registry)?;
-    let name = spec.derived_mcp_name();
+    // 问答工具名从规范命令名派生，外部 MCP 别名由各自的入口决定。
+    let name = spec.name.replace('.', "_");
     let contract = spec
         .params
         .and_then(clairmap_contracts::find_contract)

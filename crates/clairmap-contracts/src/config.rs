@@ -49,6 +49,9 @@ pub struct Config {
     /// 后台流水线（D174）。
     #[serde(default)]
     pub pipeline: PipelineConfig,
+    /// 本机 MCP stdio 设置。
+    #[serde(default)]
+    pub mcp: crate::mcp::McpConfig,
 }
 
 /// 后台流水线设置。

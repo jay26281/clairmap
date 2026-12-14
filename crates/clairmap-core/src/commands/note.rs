@@ -120,6 +120,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "记一条随手记：把一段文字存进项目（与导入的文件共用判重，同样的内容会提醒重复）",
             |engine, params: NoteAddParams| add(engine, params).map(Reply::ok),
         )
+        .mcp("add_note")
         .args(ADD_ARGS)
         .examples(&[
             Example {
@@ -487,6 +488,12 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         category,
         tag,
     } = params;
+    if from_clipboard && engine.mcp_access.is_some() {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "MCP 笔记须在参数中提供正文",
+        ));
+    }
     validate_input(text.as_deref(), from_clipboard)?;
     let tags = crate::modules::classify::validate(category.as_deref(), &tag)
         .map_err(CommandError::usage)?;
@@ -515,7 +522,8 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         no_parse,
         engine.via == clairmap_contracts::audit::Via::Cli,
     );
-    if config.display.mask_secrets
+    if engine.mcp_access.is_none()
+        && config.display.mask_secrets
         && let Some(duplicate) = &mut result.duplicate
     {
         mask_duplicate(duplicate);
