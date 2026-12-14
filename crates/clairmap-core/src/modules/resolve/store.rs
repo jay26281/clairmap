@@ -1,5 +1,7 @@
 //! 实体表的 SQL，全部按快照读取。
 
+use std::collections::HashMap;
+
 use clairmap_contracts::entity::{EntityAlias, EntityAliasValue, EntityMember};
 use clairmap_contracts::ontology::{EntityType, Source, Status};
 use serde::de::DeserializeOwned;
@@ -189,25 +191,10 @@ pub(super) fn live_endpoint_inputs(
     view: &Query<'_>,
     ids: &[&str],
 ) -> Result<Option<Vec<EndpointInputs>>, SqlError> {
-    const LIMIT: usize = 8192;
-    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
-    let rows = view.query_all(
-        &format!(
-            "SELECT {SUPPORT}, s.effective_entity_id
-                  FROM json_each(?1) j
-                  CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_effective
-                    ON s.effective_entity_id=j.value AND s.deleted=0 LIMIT ?2"
-        ),
-        &[ids.as_str().into(), ((LIMIT + 1) as u32).into()],
-        |row| Ok((row.get_text(10)?, support(row)?)),
-    )?;
-    if rows.len() > LIMIT {
+    let Some(mut supports) = live_supports_for(view, ids)? else {
         return Ok(None);
-    }
-    let mut supports = std::collections::HashMap::<String, Vec<_>>::new();
-    for (id, support) in rows {
-        supports.entry(id).or_default().push(support);
-    }
+    };
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
     let bases = view.query_all(
         &format!(
             "SELECT {BASIS} FROM json_each(?1) j
@@ -225,6 +212,32 @@ pub(super) fn live_endpoint_inputs(
             })
             .collect(),
     ))
+}
+
+pub(super) fn live_supports_for(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<Option<HashMap<String, Vec<Support>>>, SqlError> {
+    const LIMIT: usize = 8192;
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    let rows = view.query_all(
+        &format!(
+            "SELECT {SUPPORT}, s.effective_entity_id
+                  FROM json_each(?1) j
+                  CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_effective
+                    ON s.effective_entity_id=j.value AND s.deleted=0 LIMIT ?2"
+        ),
+        &[ids.as_str().into(), ((LIMIT + 1) as u32).into()],
+        |row| Ok((row.get_text(10)?, support(row)?)),
+    )?;
+    if rows.len() > LIMIT {
+        return Ok(None);
+    }
+    let mut supports = HashMap::<String, Vec<_>>::new();
+    for (id, support) in rows {
+        supports.entry(id).or_default().push(support);
+    }
+    Ok(Some(supports))
 }
 
 pub(super) fn values(view: &Query<'_>, canonical: &str) -> Result<Vec<(u32, String)>, SqlError> {

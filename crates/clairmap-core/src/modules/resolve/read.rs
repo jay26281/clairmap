@@ -171,6 +171,13 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         self.old_rules.get()
     }
 
+    /// 后台统计可以跨预算页继续，只有活跃证据失效会使这一代不能形成总量。
+    pub(in crate::modules) fn current_supports(&self) -> bool {
+        self.projection.state == ProjectionState::Current
+            && !self.stale.get()
+            && !self.uses_old_rules()
+    }
+
     pub(crate) fn projection(&self) -> ProjectionStatus {
         if self.yielded.get() && self.projection.state != ProjectionState::BackfillRequired {
             return ProjectionStatus {
@@ -219,6 +226,7 @@ pub(crate) struct EvidenceFilter<'a> {
     pub(crate) documents: &'a [String],
     /// 仅用于导入模块在当前快照解析的、已排序去重的子件集合。
     pub(crate) document_tree: bool,
+    pub(crate) root_document: Option<&'a str>,
     pub(crate) source: Option<Source>,
     pub(crate) time: TimeRange,
 }
@@ -293,7 +301,7 @@ impl Position {
 }
 
 pub(in crate::modules) const MAX_SCAN: u32 = 128;
-pub(in crate::modules) const MAX_SUMMARY_SCAN: u32 = 512;
+pub(in crate::modules) const MAX_SUMMARY_SCAN: u32 = 1000;
 pub(in crate::modules) const MAX_SUPPORTS: u32 = 4096;
 
 pub(in crate::modules) fn full_id(id: &str, prefix: &str) -> bool {
@@ -535,7 +543,11 @@ fn summarize(
     historical: bool,
 ) -> ReadResult<Option<EntitySummary>> {
     summary_evidence(snap, basis, filter, historical)?
-        .map(|(count, retired)| make_summary(snap, basis, count, retired))
+        .map(|(count, retired, in_document)| {
+            let mut item = make_summary(snap, basis, count, retired)?;
+            item.in_document = in_document;
+            Ok(item)
+        })
         .transpose()
 }
 
@@ -544,7 +556,7 @@ fn summary_evidence(
     basis: &Basis,
     filter: &EvidenceFilter<'_>,
     historical: bool,
-) -> ReadResult<Option<(u64, bool)>> {
+) -> ReadResult<Option<(u64, bool, Option<bool>)>> {
     if basis.member.entity_type.phase() != OntologyPhase::M1 {
         return Ok(None);
     }
@@ -562,8 +574,16 @@ fn evidence_summary(
     supports: &[Support],
     filter: &EvidenceFilter<'_>,
     historical: bool,
-) -> ReadResult<Option<(u64, bool)>> {
-    let (matched, retired, evidence_count) = inspect_supports(snap, supports, filter, historical)?;
+) -> ReadResult<Option<(u64, bool, Option<bool>)>> {
+    let mut in_document = filter.root_document.map(|_| false);
+    let (matched, retired, evidence_count) =
+        inspect_supports_with(snap, supports, historical, |e, eligible| {
+            let matched = eligible && filter.matches(e);
+            if matched && filter.root_document == Some(e.document_id.as_str()) {
+                in_document = Some(true);
+            }
+            Ok(matched)
+        })?;
     let retired = retired || basis.member.retired;
     // 重聚合后若仍无活证，缓存标签可能来自某个已真删除的旧支持；不把剩余历史当成它的授权。
     if retired && historical {
@@ -576,7 +596,7 @@ fn evidence_summary(
     if !matched || evidence_count == 0 || (retired && !historical) {
         return Ok(None);
     }
-    Ok(Some((evidence_count, retired)))
+    Ok(Some((evidence_count, retired, in_document)))
 }
 
 /// 活边只需要已复核端点的身份、显示名和状态，不读取规范值或别名。
@@ -676,6 +696,7 @@ fn make_summary(
         sources: basis.sources.clone(),
         confidence: basis.confidence,
         evidence_count,
+        in_document: None,
         retired,
         degree: None,
         related: None,
@@ -721,7 +742,7 @@ pub(crate) fn entity_page(
     start: &Position,
     limit: u32,
 ) -> ReadResult<Page<EntitySummary>> {
-    entity_page_with(snap, filter, start, limit, |_| Ok(()))
+    entity_page_with(snap, filter, start, limit, false, |_| Ok(()))
 }
 
 pub(crate) fn entity_page_with(
@@ -729,6 +750,7 @@ pub(crate) fn entity_page_with(
     filter: &EntityFilter<'_>,
     start: &Position,
     limit: u32,
+    batch_degrees: bool,
     mut enrich: impl FnMut(&mut EntitySummary) -> ReadResult<()>,
 ) -> ReadResult<Page<EntitySummary>> {
     filter.evidence.validate()?;
@@ -737,6 +759,11 @@ pub(crate) fn entity_page_with(
         .as_ref()
         .map_or(filter.types, std::slice::from_ref);
     let state = filter.state.as_ref().and_then(enum_text);
+    let scan = if batch_degrees {
+        limit.clamp(page_scan(snap.view), MAX_SCAN)
+    } else {
+        page_scan(snap.view)
+    };
     let mut rows = store::entities(
         snap.view,
         start.key.first().map_or("", String::as_str),
@@ -744,11 +771,21 @@ pub(crate) fn entity_page_with(
         state.as_deref(),
         filter.include_retired,
         filter.evidence.documents,
-        page_scan(snap.view) + 1,
+        scan + 1,
     )?;
-    let scan = page_scan(snap.view) as usize;
+    let scan = scan as usize;
     let more = rows.len() > scan;
     rows.truncate(scan);
+    let degrees = if batch_degrees && !rows.is_empty() {
+        let ids: Vec<_> = rows.iter().map(|basis| basis.member.id.as_str()).collect();
+        match crate::modules::graph::list_degrees(snap, &ids) {
+            Ok(degrees) => Some(degrees),
+            Err(ReadError::Budget) => None,
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
     collect_page(
         snap,
         rows,
@@ -762,6 +799,13 @@ pub(crate) fn entity_page_with(
                 })
             });
             if let Some(item) = &mut item {
+                if let Some(degrees) = &degrees {
+                    item.degree = Some(if item.retired || item.state == Status::Rejected {
+                        0
+                    } else {
+                        degrees.get(&item.id).copied().unwrap_or(0)
+                    });
+                }
                 enrich(item)?;
             }
             Ok((key, item))
@@ -775,7 +819,7 @@ pub(super) fn page_scan(view: &Query<'_>) -> u32 {
     if view.is_bounded() { 32 } else { MAX_SCAN }
 }
 
-/// 只计默认列表中已有活跃支持的规范类；校验全部支持，不读取实体展示值。
+/// 只计默认列表中已有活跃支持的规范类；成批读取支持，不读取实体展示值。
 pub(crate) fn entity_stats_page(
     snap: &Snapshot<'_, '_>,
     start: &Position,
@@ -794,6 +838,16 @@ pub(crate) fn entity_stats_page(
     let mut rows = store::stats_candidates(snap.view, after, state.as_deref(), scan)?;
     let more = rows.len() > scan as usize;
     rows.truncate(scan as usize);
+    let ids: Vec<_> = rows
+        .iter()
+        .filter(|(_, ty)| ty.is_some())
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let mut batched = if ids.len() > 1 {
+        store::live_supports_for(snap.view, &ids)?
+    } else {
+        None
+    };
     collect_page(
         snap,
         rows,
@@ -803,7 +857,10 @@ pub(crate) fn entity_stats_page(
             let Some(ty) = entity_type.filter(|ty| ty.phase() == OntologyPhase::M1) else {
                 return Ok((key, None));
             };
-            let supports = store::supports(snap.view, &key.key[0])?;
+            let supports = match &mut batched {
+                Some(rows) => rows.remove(&key.key[0]).unwrap_or_default(),
+                None => store::live_supports(snap.view, &key.key[0])?,
+            };
             let (matched, retired, count) = inspect_supports(snap, &supports, filter, false)?;
             Ok((key, (matched && !retired && count != 0).then_some(ty)))
         },

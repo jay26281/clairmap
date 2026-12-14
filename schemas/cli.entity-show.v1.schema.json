@@ -236,6 +236,13 @@
         "identity_kind": {
           "$ref": "#/$defs/EntityIdentityKind"
         },
+        "in_document": {
+          "description": "`--descendants` 时，本条实体是否由根资料提供证据。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "label": {
           "description": "显示标签，可能含明文凭据；仅按不可信文本显示。",
           "type": "string",

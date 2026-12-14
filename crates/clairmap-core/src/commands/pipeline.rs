@@ -505,6 +505,7 @@ enum Batch {
     Preparing,
     Parsed(prs::ParseOutcome),
     Summarized(u64),
+    GraphSummarized,
     Analyzed(u64, u64),
     ParseError(prs::ParseError),
     Extracted(ExtractSummary, u64),
@@ -720,12 +721,26 @@ fn batch(
             }
         }
         PipelineSegment::Graph => {
-            if !session.db.read(graph::pipeline_due).map_err(db_error)? {
+            let projection_due = session.db.read(graph::pipeline_due).map_err(db_error)?;
+            let summary_due = !projection_due
+                && runtime
+                    .global
+                    .read(|global| Ok(session.db.read(|view| graph::summary_due(view, global))))
+                    .map_err(db_error)?
+                    .map_err(db_error)?;
+            if !projection_due && !summary_due {
                 return Ok(Batch::Empty);
             }
             let Some(_lock) = active_guard(context)? else {
                 return Ok(Batch::Locked);
             };
+            if summary_due {
+                return match graph::summarize_batch(session, runtime, slice_end, stop) {
+                    Ok(true) => Ok(Batch::GraphSummarized),
+                    Ok(false) => Ok(Batch::Empty),
+                    Err(error) => failure(error),
+                };
+            }
             match graph::maintain_batch(session, runtime, slice_end, stop) {
                 Ok(r) if r.projection.reason == Some(ProjectionReason::Busy) => Ok(Batch::Locked),
                 Ok(r) => Ok(Batch::Projected(r)),
@@ -984,6 +999,10 @@ fn drive(
                     progress |= count != 0;
                     continue;
                 }
+                Batch::GraphSummarized => {
+                    progress = true;
+                    continue;
+                }
                 Batch::Analyzed(done, failed) => (done, failed),
                 Batch::Projected(result) => {
                     row.remaining = result.projection.pending.unwrap_or_default();
@@ -1050,6 +1069,7 @@ fn drive(
                 let stale = status::stale_documents(v, global, archived)?;
                 describe(
                     v,
+                    global,
                     archived,
                     worker,
                     stale,

@@ -43,6 +43,9 @@ fn neighbors(data: &Value) -> Option<String> {
 fn summary(data: &Value) -> Option<String> {
     let result: GraphSummary = serde_json::from_value(data.clone()).ok()?;
     let mut out = projection_header(result.projection);
+    if let Some((entities, relations)) = result.total_entities.zip(result.total_relations) {
+        let _ = writeln!(out, "全项目共 {entities} 个节点、{relations} 条聚合关系。");
+    }
     let node_count: u64 = result.by_type.iter().map(|row| row.count).sum();
     let edge_count: u64 = result.by_relation.iter().map(|row| row.count).sum();
     let _ = writeln!(
