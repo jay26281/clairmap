@@ -417,8 +417,6 @@ export const zhCN = {
   "nav.entity.types": "展开到类型",
   "nav.skipped": "部分导航筛选待核心更新，列表还没按它们过滤；计数已按全部条件。",
   "nav.facet.format": "格式",
-  "nav.category.none": "未分类",
-  "nav.sensitivity.none": "未判断",
   "nav.batch.at": "导入于 {time}",
   "nav.facet.entity": "含哪类实体",
   "nav.facet.tag": "标签",
