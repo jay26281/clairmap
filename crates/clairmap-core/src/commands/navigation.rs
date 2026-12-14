@@ -140,6 +140,50 @@ mod tests {
     }
 
     #[test]
+    fn sch_004_doc_list_orders_import_time_ties_by_filename_before_paging() {
+        let env = crate::runtime::test_support::Env::new();
+        let engine = env.engine();
+        let files = ["f.txt", "C.txt", "a.txt", "e.txt", "d.txt", "b.txt"];
+        let paths = files.map(|name| {
+            let path = env.root().join(name);
+            fs::write(&path, format!("测试样本·虚拟资料 {name}")).unwrap();
+            path
+        });
+        run(&engine, "import", json!({"paths":paths,"until":"none"}));
+
+        for filter in [json!([]), json!(["document"])] {
+            let list = |desc, limit, offset| {
+                run(
+                    &engine,
+                    "doc.list",
+                    json!({"format_group":filter,"desc":desc,"limit":limit,"offset":offset}),
+                )
+            };
+            let names = |reply: Value| {
+                reply["documents"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row["first_file_name"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            };
+            let all = list(false, 10, 0);
+            assert!(
+                all["documents"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|row| row["created_at"] == all["documents"][0]["created_at"])
+            );
+            assert_eq!(
+                names(all),
+                ["a.txt", "b.txt", "C.txt", "d.txt", "e.txt", "f.txt"]
+            );
+            assert_eq!(names(list(true, 2, 2)), ["d.txt", "C.txt"]);
+        }
+    }
+
+    #[test]
     fn sch_004_facets_deduplicate_live_origins_and_exclude_their_own_filters() {
         let env = crate::runtime::test_support::Env::new();
         let engine = env.engine();

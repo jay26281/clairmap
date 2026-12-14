@@ -398,6 +398,43 @@ fn grf_005_summary_first_page_counts_visible_aggregated_edges() {
 }
 
 #[test]
+fn grf_005_summary_bounds_initial_verification_and_counts_the_rest_on_resume() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    write_tx(&f.p.session, |tx| {
+        for ordinal in 1..=64 {
+            let id = format!("ent_{ordinal:032x}");
+            let edge = format!("rel_{ordinal:032x}");
+            resolve::seed_read_peer(tx, &f.service, &id)?;
+            clone_relation(tx, &edge, EDGE, "has_service", &f.ip, &id)?;
+        }
+        Ok::<_, SqlError>(())
+    });
+    let count = |page: &Value, field| {
+        page[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["count"].as_u64().unwrap())
+            .sum::<u64>()
+    };
+
+    let first = ok(&engine, "graph.summary", json!({"limit":1000}));
+    assert_eq!(count(&first, "by_type"), 50);
+    assert_eq!(count(&first, "by_relation"), 50);
+    assert_eq!(first["projection"]["state"], "current");
+    assert!(first["next_cursor"].is_string());
+    let rest = ok(
+        &engine,
+        "graph.summary",
+        json!({"limit":1000,"cursor":first["next_cursor"]}),
+    );
+    assert_eq!(count(&rest, "by_type"), 16);
+    assert_eq!(count(&rest, "by_relation"), 15);
+    assert!(rest["next_cursor"].is_null());
+}
+
+#[test]
 fn grf_005_graph_paging_works_while_index_and_qa_hold_locks() {
     let f = fixture();
     let engine = f.p.env.engine();

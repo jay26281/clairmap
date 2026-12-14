@@ -119,6 +119,12 @@ fn neighbors(
 
 fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>, CommandError> {
     let limit = page_limit(p.limit)?;
+    // 首页只核对一小批证据。需要完整计数的调用方可沿游标用所给页长继续。
+    let limit = if p.cursor.is_none() {
+        limit.min(50)
+    } else {
+        limit
+    };
     let request = ReadCommand {
         name: "graph.summary",
         list: true,

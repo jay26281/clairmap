@@ -264,10 +264,13 @@ pub(super) fn document_states(
     let clause = f.clause(f.terms.iter().map(|(_, term)| term.as_str()));
     let direction = if desc { "DESC" } else { "ASC" };
     let prefix = match sort {
+        DocSort::Imported => format!(
+            "(d.created_hlc >> {}) {direction}, lower(NULLIF(d.name,'')) {direction}, ",
+            clairmap_contracts::common::Hlc::COUNTER_BITS
+        ),
         DocSort::Name => format!("lower(NULLIF(d.name,'')) {direction}, "),
         DocSort::Size => format!("d.size {direction}, "),
         DocSort::Type => format!("d.ext {direction}, lower(NULLIF(d.name,'')) {direction}, "),
-        _ => String::new(),
     };
     let mut values = f.parameters();
     let filter_args = values.len();
