@@ -27,7 +27,7 @@ use crate::modules::resolve::{
 /// 本机发布覆盖（初始空图的发布代次为 0）；实体和关系查询另核对所用证据的实时权威状态。
 #[allow(dead_code, reason = "D154 读接口，由升级测试及 10b 消费")]
 pub(crate) fn projection_status(view: &Query<'_>) -> Result<ProjectionStatus, SqlError> {
-    store::coverage(view).map(|(_, status)| status)
+    maintenance::status(view, None, true).map(|(_, status)| status)
 }
 
 /// 在同一个项目快照中连续调用 resolve/graph 查询；不允许缓存此上下文跨事务。
@@ -58,7 +58,6 @@ fn read_snapshot<T>(
     browse: bool,
     f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
 ) -> ReadResult<T> {
-    let (generation, _) = store::coverage(view)?;
     let tracked = store::has_projection_documents(view)?;
     let proof = tracked
         .then(|| rule_version::stored(view))
@@ -68,12 +67,18 @@ fn read_snapshot<T>(
         Some(proof) if proof.matches(global, view)? => Some(proof.fingerprint.as_str()),
         _ => None,
     };
-    let mut status = maintenance::status(view, fp)?;
+    let (generation, mut status) = maintenance::status(view, fp, true)?;
     // 没有能对齐的版本时，即使所有老版本都是零命中，也不能说最新图为空。
-    if tracked && fp.is_none() && status.state != ProjectionState::BackfillRequired {
+    if fp.is_none()
+        && status.state != ProjectionState::BackfillRequired
+        && store::has_current_documents(view)?
+    {
         status.state = ProjectionState::Pending;
         status.pending = None;
-        if status.reason.is_none() || status.reason == Some(ProjectionReason::Queued) {
+        if status.reason.is_none()
+            || status.reason == Some(ProjectionReason::Queued)
+            || status.failed.is_some()
+        {
             status.reason = Some(ProjectionReason::StaleInput);
         }
     }

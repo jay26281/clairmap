@@ -118,7 +118,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 |---|---|
 | 模型配置与测试 | `llm.test_needed`、`llm.test_quick`、`llm.set_tier` 可带配置名 `params.config`。`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 对应配置清单、安全输入、自托管设置。 |
 | 模型队列 | `llm.select_document` 建议单独选文档，`llm.rerun_task` 建议单独重跑任务。跳过解释有 `llm.block_configuration`、`llm.block_log`、`llm.block_structured_only`、`llm.block_rules_covered`、`llm.no_text`、`llm.block_limit`、`llm.no_rule_hits`、`llm.no_table_headers`。文档 ID 和任务仍从该任务结果取。 |
-| 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
+| 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
 | 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。 |
 
 ## 5. 长任务（MCP-007）
@@ -1192,7 +1192,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **列表** `cli.relation-list`：`items: RelationSummary[]`、可选 `next_cursor`、`projection`。每行 `id`、`type`、`from`/`to`（规范 ID、端点类型、原值标签）、`state`、`sources`、`confidence`、`evidence_count`、`retired`。默认活跃候选/确认；历史筛选同实体。`--entity` 解析旧 ID/合并跳转后匹配任一端，`--doc` 匹配边的证据而不是端点所有文档。默认按（规范主体、关系类型、规范客体、规范身份属性）聚合；对称边先排序规范端点。以筛选后最小的有效基础 `rel_` ID 作为列表入口，`base_edge_count` 给有效基础边数，置信度取支持值最大，来源取并集；基础边 ID 不变。退役边保留独立历史行。
 - **详情** `cli.relation-show`：`relation`、允许展示的 `attributes`、`evidence`、可选 `next_cursor`、`projection`；可用任一当前基础边 ID 查询其聚合；`relation.id` 沿用请求 ID，供详情游标续读。详情展示同组有效基础边，每条证据带 `base_relation_id`，分页先按基础 ID 再按证据键。聚合只给共同身份属性，单边可给普通属性。退役或驳回的基础边单独查看；已删除资料不返回。超出单组预算返回 `CONFLICT`，不交付半组冒充完整统计。推断边不充当开放端口事实（ADR-0045 D152）。
 - **证据定位**：`GraphEvidence` 含提及 ID、文档 ID、可用时的原块与 UTF-8 字节区间及有序附加区间、证据角色、来源、输入代次、载荷修订及 `retired` / `unavailable`。载荷修订和入库 HLC 用分量而非打包整数传输。可信观测毫秒与入库 HLC 是不同字段，范围半开、缺值不匹配；与文档及来源必须在同一支持上满足。首段不复制原文窗口；出处经已有 `doc provenance` 按文档查，名称别名可另带其出处 ID。显式删除资料后旧派生摘要也不返回。
-- **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（文档 ID、提及 ID、证据角色；实体再以基础身份破同分）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，图代次或影响图谱输入的审计版本变更为 `CONFLICT`，从首页开始。索引维护与问答可与快照读取并行，相关审计事件不使游标失效。查询有独立字节、行数和工作预算。页可能少于请求条数，甚至为空而仍有游标。列表达到工作时限且已推进稳定键时，交付已完整校验的条目和续读游标，覆盖以 `pending` / `budget_exceeded` 表示（若尚未回填则保留 `backfill_required`）；不跳过未校验条目。仍未推进稳定键或详情达到时限时，返回可重试 `CONFLICT`。详情一页一个段，不跨段混排。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required` 或 `pending`、可选原因/待处理数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配。实体或关系详情暂无法确认该 ID 时，JSON 信封返回 `ok=true` 和顶层 `projection`，省略 `data`。终端显示投影状态。投影完成后确认不存在才返回 `NOT_FOUND`。各页不承诺跨命令快照。
+- **分页**：缺省 50、上限 1000，正整数；超过上限按 1000。列表按 ID 字典序；证据先按安全标识（文档 ID、提及 ID、证据角色；实体再以基础身份破同分）排序，不在游标编码源偏移、秘密值或按秘密排序的键。别名/成员按 ID。游标绑定版本、项目、命令、范围及查询/图代次；篡改/错误格式或不同选择器为 `USAGE`，图代次或影响图谱输入的审计版本变更为 `CONFLICT`，从首页开始。索引维护与问答可与快照读取并行，相关审计事件不使游标失效。查询有独立字节、行数和工作预算。页可能少于请求条数，甚至为空而仍有游标。列表达到工作时限且已推进稳定键时，交付已完整校验的条目和续读游标，覆盖以 `pending` / `budget_exceeded` 表示（若尚未回填则保留 `backfill_required`）；不跳过未校验条目。仍未推进稳定键或详情达到时限时，返回可重试 `CONFLICT`。详情一页一个段，不跨段混排。过滤取交集；实体、关系、提及 ID 用全 ID；`--doc` 可沿用第 14 章文档 ID 前缀解析。`projection` 给 `current`、`backfill_required`、`pending` 或 `failed`，以及可选原因、待处理数和失败数；过期贡献只在显式历史模式下可见并带标记。未完成时列表可空但不能声称无匹配。实体或关系详情暂无法确认该 ID 时，JSON 信封返回 `ok=true` 和顶层 `projection`，省略 `data`。终端显示投影状态。投影完成后确认不存在才返回 `NOT_FOUND`。各页不承诺跨命令快照。
 
 ### 15.4 审计与错误
 
@@ -1229,6 +1229,8 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 没有任何提及的新库或升级库直接是已发布空图（`current`），未知 ID 返回 `NOT_FOUND`。存在尚未投影的提及才报告 `backfill_required`，此时列表和总览交付覆盖状态，未知详情和无法确认起点的邻域按第 15.3 节仅返回投影状态。使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。读取不装配规则集，改核对发布写路径保存的指纹证明与当前规则配置版本。旧版图无证明时先显示待更新；运行普通 `extract run` 即可校验并补记证明，不必重抽取相同输入。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。CLI 另报发布、失败、待办计数；当规则换版使待办总量未知时，不显示为零。`extract run --stale` 重抽旧指纹文档；规则版本尚混合时不报全库 `current`。
 
 规则换版期间，浏览继续展示仍有可核对资料和解析代次的上次完整发布，覆盖状态为 `pending`，并附 `graph.previous_rules` 提示。新一轮规则抽取提交后，在图谱发布前保留上一版图中仍有活资料支撑的条目，已改动的证据位置标为不可用。问答和原文定位只核对当前发布。
+
+投影状态的 `pending` 计尚待处理的资料，`failed` 另计失败资料。回填扫描完成、没有可消费的待办且有失败资料时，状态为 `failed`，`pending` 为 0。查询继续交付可核对的图谱，覆盖仍不完整。用 `pipeline failures --segment graph` 查看原因，用 `pipeline retry --segment graph` 登记重试。
 
 ### 15.8 图谱邻域、总览与度数
 
@@ -1490,7 +1492,7 @@ clairmap finding run --stale
 ### 19.2 读命令
 
 - **`cli.finding-list`**：`items` 与可选 `next_cursor`、`coverage`。每项：`id`（规范发现 ID）、`type`、`subkind`、`title`（固定模板，只含计数）、`severity`、`score`、`confidence`、`band`、`state`、可选 `disposition`（处置与原因代码）、`subject`（锚点种类，实体时带实体 ID、类型与原值标签，资料时带文档 ID 与首次出处的文件名）、`evidence_count`、`document_count`、`impact_count`、`first_seen`、`last_seen`、`model_only`、`example_only`（布尔，缺省假；为真表示只有示例值支撑，严重度带降级因子 `example_value`，D190）、`stale`、可选 `new_evidence_since_decision`。缺省不含 `gone`；排序缺省按严重度、评分、ID 倒序。
-- **`coverage`**：图谱的投影状态（`current`、`pending`、`backfill_required`，同第 15.3 节）、风险段的状态（`current`、`pending`、`backfill_required`、`rules_changed`）、待处理的资料数、按旧规则计算的发现数。没有追平时列表照常返回已算出的发现，不声称完整；界面据此提示。
+- **`coverage`**：图谱的投影状态（`current`、`pending`、`backfill_required`、`failed`，同第 15.3 节）、风险段的状态（`current`、`pending`、`backfill_required`、`rules_changed`）、待处理的资料数、按旧规则计算的发现数。没有追平时列表照常返回已算出的发现，不声称完整；界面据此提示。
 - **游标**按排序键加 ID 的位置续读，用项目 ID 密钥作 HMAC 认证，绑定项目、命令与筛选，**不绑定代次**：后台在推进时翻页不报 `CONFLICT`，页与页之间可能因为新的计算出现少量重复或遗漏；要一致的快照用 `finding export`。分页缺省 50、上限 1000。
 - **`cli.finding-stats`**：按类型、严重度、档位、显示状态的计数；按原因的排除计数（findings.md 第 5.0 节）；`coverage`。全部取自风险模块维护的计数，不扫描证据。
 - **`cli.finding-show`**：`finding`（列表项的全部字段，加上严重度的基础值与调整因子、置信度的先验与主要信号、评分的因子与来源、处置建议、风险规则集指纹）；`impact`（规范实体 ID、类型、标签、角色、是否客户资产，非客户资产单列）；`evidence` 一页（角色、引用种类、文档 ID、可用时的块 ID 与区间、隐藏原因与块种类、来源、档位、首次出现、`retired` / `unavailable`；不复制原文窗口，跳转原文用 `doc locate`）；`decisions`（处置历史：操作 ID、处置、原因代码、备注、到期日、客户端与时间）；`related`（同一主体的其他发现）；可选 `requested_id`（请求的是被合并的基础发现 ID 时）与 `next_cursor`。

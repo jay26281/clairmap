@@ -4,7 +4,7 @@
 # （没有规范值时比原文）；命中只打 `example` 标记并把置信度封顶在 0.3，不丢弃（EXT-008）。
 #
 # 只登记能核实出处的值：标准保留段（RFC 5737 / 3849 / 2606 / 6761 / 7042）、官方文档公布的示例、卡组织公开的
-# 测试卡号（见各条 `description`；核对日期 2026-12-08）。主机在保留域名或文档地址段上的网址与端口服务也算示例值。厂商文档里以星号掩码示人的示例只登记掩码前的可见前缀。
+# 测试卡号，以及清单明确注明未签发的本仓库合成对照值（见各条 `description`）。主机在保留域名或文档地址段上的网址与端口服务也算示例值。厂商文档里以星号掩码示人的示例只登记掩码前的可见前缀。
 # 占位符（`<password>`、`${DB_PASSWORD}`、`xxxxxx`）不在这里登记，由降噪过滤器 `placeholder` 判定；
 # 公共 DNS 服务的地址在排除表（`data/dict/clairmap.exclusion.dict.toml`）里保留并标 `scope = special`。
 #
@@ -362,3 +362,29 @@ type = "app_id"
 method = "exact"
 value = "wxd930ea5d5a258f4f"
 description = "微信开放平台与微信支付官方文档里的示例 AppID"
+
+# 合成回归对照值：来源 testdata/eval/noise/internet/ci/credential_controls.log，均未签发。
+
+[[example_ranges]]
+type = "credential"
+method = "exact"
+value = "wVc0mkTET86vrtMdpn5jrsn6AcgP3O"
+description = "阿里云沙箱合成的 AccessKeySecret"
+
+[[example_ranges]]
+type = "credential"
+method = "exact"
+value = "9GrpI9fZ44m7Lm23mYMaM0vmkEBfH2Do"
+description = "腾讯云沙箱合成的 SecretKey"
+
+[[example_ranges]]
+type = "access_key"
+method = "exact"
+value = "7Z3VOT0F9OGIZYU54UG3"
+description = "华为云沙箱合成的 AccessKeyId"
+
+[[example_ranges]]
+type = "password_hash"
+method = "exact"
+value = "c706936069dcec6da655752ce7ff7e6f"
+description = "合成旧版用户表记录的口令摘要字段"
