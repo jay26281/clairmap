@@ -327,6 +327,11 @@ pub fn known_header(text: &str) -> bool {
     structure::known_header(text)
 }
 
+/// 规则按表头能给类型的列（物理列号），见 `structure::rule_typed_columns`。
+pub fn rule_typed_columns(cells: &[(u32, u32, &str)]) -> std::collections::BTreeSet<u32> {
+    structure::rule_typed_columns(cells)
+}
+
 pub fn access_header_type(text: &str) -> Option<clairmap_contracts::ontology::EntityType> {
     structure::access_header_type(text)
 }

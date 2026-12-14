@@ -132,6 +132,45 @@ pub(crate) fn is_mask_char(c: char) -> bool {
     c == '*' || c == '\u{2022}' || c == '\u{00d7}'
 }
 
+/// 口令在 URL 里（同一行前面有 `://`，紧挨着的是查询参数 `password=`、`pwd=` 或用户信息的 `user:`）且带
+/// `%XX` 转义时，返回按 URL 编码解码后的原值；解不成合法 UTF-8 或没有转义时返回 `None`。
+pub(crate) fn url_component_secret(before: &str, value: &str) -> Option<String> {
+    if !before.contains("://") || !value.contains('%') {
+        return None;
+    }
+    let lower = before.to_ascii_lowercase();
+    let query = ["password=", "passwd=", "pwd=", "pass="].iter().any(|key| {
+        lower
+            .strip_suffix(key)
+            .is_some_and(|head| head.ends_with(['?', '&', ';']))
+    });
+    let userinfo = before.ends_with(':') && !before.rsplit("://").next()?.contains(['/', '@']);
+    if !query && !userinfo {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(byte) = bytes
+                .get(i + 1..i + 3)
+                .and_then(|hex| std::str::from_utf8(hex).ok())
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        {
+            out.push(byte);
+            changed = true;
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    (changed && !decoded.is_empty() && !decoded.contains(['\0', '\r', '\n'])).then_some(decoded)
+}
+
 /// 掩码值只对号码类类型有意义。
 pub(crate) fn is_maskable(entity_type: EntityType) -> bool {
     matches!(
@@ -631,6 +670,15 @@ impl ExtractSession<'_> {
         let partial = draft.partial;
         let canonical_input: Cow<'_, str> = if draft.entity_type == EntityType::Service {
             Cow::Owned(service_endpoint(&draft.value).to_string())
+        } else if draft.entity_type == EntityType::Credential
+            && let Some(decoded) = url_component_secret(
+                text.get(line_start..draft.span.start as usize)
+                    .unwrap_or_default(),
+                &draft.value,
+            )
+        {
+            // URL 里的口令按 URL 编码写（`password=rT3%40…`）：规范值取解码后的原值，区间仍是原文。
+            Cow::Owned(decoded)
         } else {
             namespace_prefixed(draft.entity_type, &draft.attributes, &draft.value)
                 .map(Cow::Owned)
