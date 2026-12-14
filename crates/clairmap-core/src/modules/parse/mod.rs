@@ -640,8 +640,11 @@ pub(crate) fn detail_parts(
     let task = jobs::latest_task(view, document_id)?;
     // 容器的条目（D61 第 7 点）：只有结果行里列了条目（有 `member` 块）的文档有。
     let members = match latest.as_ref().filter(|row| row.state == RESULT_CURRENT) {
-        Some(row) => member_counts(view, document_id, row.generation)?,
-        None => None,
+        // 纯文本解析器只发布元数据与正文行组，不包含容器成员。
+        Some(row) if row.parser_id.as_deref() != Some("clairmap.text") => {
+            member_counts(view, document_id, row.generation)?
+        }
+        _ => None,
     };
     // 按格式的统计（ADR-0038 D89 第 1 点）：只有 PDF、文字处理与演示文稿解析器的生效结果行有。
     let stats = match latest.as_ref().filter(|row| row.state == RESULT_CURRENT) {
@@ -723,7 +726,8 @@ pub(crate) fn detail_parts(
     ) {
         (Some((offset, limit)), Some(row)) => {
             let blocks = store::list_blocks(view, document_id, row.generation, offset, limit)?;
-            let total = store::count_blocks(view, document_id, row.generation)?;
+            // 块和计数在同一事务发布，旧代的块在改为 superseded 时一并删除。
+            let total = row.blocks;
             Some(clairmap_contracts::parse_cmd::ContentPage {
                 generation: row.generation,
                 blocks: blocks
@@ -1185,22 +1189,62 @@ pub(crate) fn ir_blocks_after(
     after_seq: Option<u32>,
     limit: u32,
 ) -> Result<Vec<IrBlock>, SqlError> {
-    Ok(
-        store::blocks_after(view, document_id, generation, after_seq, limit)?
-            .into_iter()
-            .map(|row| IrBlock {
-                seq: row.seq,
-                block_id: row.block_id,
-                parent_seq: row.parent_seq,
-                kind: row.kind,
-                text: row.text,
-                locator: row.locator,
-                hidden: row.hidden,
-                origin: row.origin,
-                confidence: row.confidence,
-            })
-            .collect(),
+    store::blocks_after(view, document_id, generation, after_seq, limit).map(ir_blocks)
+}
+
+pub(crate) fn qa_body_after(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    after: Option<u32>,
+    limit: u32,
+) -> Result<Vec<IrBlock>, SqlError> {
+    store::qa_body_after(
+        view,
+        document,
+        generation,
+        after.map_or(-1, i64::from),
+        limit,
     )
+    .map(ir_blocks)
+}
+
+pub(crate) fn qa_table_cell_key(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    block: &str,
+) -> Result<Option<(u32, u32)>, SqlError> {
+    store::qa_table_cell_key(view, document, generation, block)
+}
+
+pub(crate) fn qa_table_cells(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    table: u32,
+    row: u32,
+    limit: u32,
+) -> Result<Vec<IrBlock>, SqlError> {
+    store::qa_table_cells(view, document, generation, table, row, limit).map(ir_blocks)
+}
+
+fn ir_blocks(rows: Vec<store::BlockRow>) -> Vec<IrBlock> {
+    rows.into_iter().map(ir_block).collect()
+}
+
+fn ir_block(row: store::BlockRow) -> IrBlock {
+    IrBlock {
+        seq: row.seq,
+        block_id: row.block_id,
+        parent_seq: row.parent_seq,
+        kind: row.kind,
+        text: row.text,
+        locator: row.locator,
+        hidden: row.hidden,
+        origin: row.origin,
+        confidence: row.confidence,
+    }
 }
 
 /// 某一代的全部外部引用，按到达序号。
@@ -1507,17 +1551,5 @@ pub(crate) fn location_block(
     generation: u32,
     block_id: &str,
 ) -> Result<Option<IrBlock>, SqlError> {
-    Ok(
-        store::block_by_id(view, document, generation, block_id)?.map(|row| IrBlock {
-            seq: row.seq,
-            block_id: row.block_id,
-            parent_seq: row.parent_seq,
-            kind: row.kind,
-            text: row.text,
-            locator: row.locator,
-            hidden: row.hidden,
-            origin: row.origin,
-            confidence: row.confidence,
-        }),
-    )
+    store::block_by_id(view, document, generation, block_id).map(|row| row.map(ir_block))
 }

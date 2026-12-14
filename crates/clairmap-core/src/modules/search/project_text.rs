@@ -2,7 +2,7 @@
 
 mod ranking;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use clairmap_contracts::search::{LocatedTextHit, SearchProjectText, SearchProjectTextParams};
@@ -16,10 +16,12 @@ use super::{Request, ResultPage, WorkBudget, literal, location, query, status};
 use ranking::Witness;
 
 const COMMAND: &str = "search.project-text";
-pub(crate) const MATCH_VERSION: &str = "document-v1";
+pub(crate) const MATCH_VERSION: &str = "document-v2";
 pub(crate) const SYNONYM_VERSION: &str = "synonyms-v1";
 const MAX_CANDIDATES: u32 = 192;
 const MAX_WINDOWS: usize = 96;
+const MAX_SEED_ROWS: u32 = 96;
+const MAX_ROWS_PER_GROUP_AND_DOCUMENT: u32 = 12;
 
 pub(crate) enum ReadLimit<'a> {
     Command(&'a ScanDeadline),
@@ -99,15 +101,23 @@ pub(crate) fn page(
         ReadLimit::Tool { deadline, budget } => (deadline, Some(budget)),
     };
     let mut work = WorkBudget::new(deadline).with_row_limit(MAX_CANDIDATES);
-    let mut scan = || {
+    let mut collect = |request: &Request<'_>,
+                       expression: &str,
+                       candidate_limit: u32,
+                       output: &mut ResultPage,
+                       work: &mut WorkBudget| {
         let mut failure = None;
         query::visit_matching(
             view,
-            &request,
-            &mut output,
-            &mut work,
+            request,
+            output,
+            work,
             &mut query::Unfiltered,
-            Some(&words),
+            Some(query::WordScan {
+                words: &words,
+                expression,
+                candidate_limit,
+            }),
             |hit, block, _, groups| {
                 if count == MAX_WINDOWS {
                     return false;
@@ -137,17 +147,111 @@ pub(crate) fn page(
         )?;
         failure.map_or(Ok(()), Err)
     };
+    let mut scan = || {
+        let mut expressions = words.expressions();
+        if expressions.len() == 1 {
+            return collect(
+                &request,
+                &expressions[0],
+                MAX_CANDIDATES,
+                &mut output,
+                &mut work,
+            );
+        }
+        let Some(state) = super::store::state(view)? else {
+            return Ok(());
+        };
+        if !matches!(
+            state.phase,
+            clairmap_contracts::search::IndexState::Ready
+                | clairmap_contracts::search::IndexState::Building
+        ) || work.exhausted()
+        {
+            if work.exhausted() {
+                output.truncate();
+            }
+            return Ok(());
+        }
+        // 先用最少的组找到候选资料。组内同义词不拆开比较频率。
+        let mut frequencies = expressions
+            .into_iter()
+            .map(|expr| {
+                super::store::sample_frequency(view, &expr, MAX_CANDIDATES + 1)
+                    .map(|count| (count, expr))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        frequencies.sort_unstable();
+        if frequencies[0].0 == 0 {
+            output.data.more = (output.data.projects[0].state
+                == clairmap_contracts::search::SearchProjectState::Searched)
+                .then_some(false);
+            return Ok(());
+        }
+        expressions = frequencies.into_iter().map(|(_, expr)| expr).collect();
+        let docs = if let Some(document) = request.doc {
+            vec![document.to_owned()]
+        } else {
+            let seeds = super::store::seed_documents(
+                view,
+                &state.epoch,
+                &expressions[0],
+                MAX_SEED_ROWS + 1,
+            )?;
+            if seeds.len() > MAX_SEED_ROWS as usize {
+                output.truncate();
+            }
+            work.charge(
+                seeds.len().min(MAX_SEED_ROWS as usize) as u32,
+                seeds.len() * 64,
+            );
+            let mut seen = HashSet::new();
+            seeds
+                .into_iter()
+                .take(MAX_SEED_ROWS as usize)
+                .flatten()
+                .filter(|doc| seen.insert(doc.clone()))
+                .collect()
+        };
+        for document in docs {
+            if work.exhausted() {
+                output.truncate();
+                return Ok(());
+            }
+            let local = Request {
+                doc: Some(&document),
+                ..request
+            };
+            for expression in &expressions {
+                output.start_scan();
+                // 各组都有自己的窗口额度，避免长文档内的常见词占满全部候选。
+                collect(
+                    &local,
+                    expression,
+                    MAX_ROWS_PER_GROUP_AND_DOCUMENT,
+                    &mut output,
+                    &mut work,
+                )?;
+                if work.exhausted() {
+                    output.truncate();
+                    return Ok(());
+                }
+            }
+        }
+        if !output.data.truncated {
+            output.data.more = Some(false);
+        }
+        Ok(())
+    };
     let search = match (limit, deadline) {
         (ReadLimit::Command(timing), Some(at)) => timing.run(at, scan),
         _ => scan().map(|()| false),
     };
-    let timed_out = if read_budget.is_some_and(ReadBudget::exhausted) {
-        output.truncate();
-        false
+    let scan_incomplete = if read_budget.is_some_and(ReadBudget::exhausted) {
+        true
     } else {
         search? || (read_budget.is_none() && output.data.truncated && work.timed_out())
     };
-    if timed_out || output.data.more == Some(true) {
+    if scan_incomplete || output.data.more == Some(true) {
         output.truncate();
     }
     let (ranked, per_document_truncated) = ranking::flatten(documents, words.mask());
@@ -169,12 +273,12 @@ pub(crate) fn page(
             .filter(|n| *n > 0 && *n < ranked.len())
             .ok_or(QueryError::Usage("全文游标无效"))?,
         // 本次未扫完时，候选集的指纹变化不能证明游标失效，也不能从旧位置续读。
-        _ if timed_out => ranked.len(),
+        _ if scan_incomplete => ranked.len(),
         _ => return Err(QueryError::StaleCursor),
     };
     let take = params.limit.unwrap_or(20) as usize;
     let has_next = start + take < ranked.len();
-    let next_cursor = (has_next && !timed_out)
+    let next_cursor = (has_next && !scan_incomplete)
         .then(|| {
             structured::encode(
                 ids,

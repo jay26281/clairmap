@@ -197,6 +197,49 @@
         }
       ]
     },
+    "McpClientConfig": {
+      "additionalProperties": false,
+      "description": "一个客户端的授权范围。",
+      "properties": {
+        "projects": {
+          "default": [],
+          "description": "允许访问的完整项目 ID。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "roots": {
+          "default": [],
+          "description": "允许读取的本地绝对目录。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "McpConfig": {
+      "additionalProperties": false,
+      "description": "本机文件里的 MCP 授权设置。",
+      "properties": {
+        "clients": {
+          "additionalProperties": {
+            "$ref": "#/$defs/McpClientConfig"
+          },
+          "default": {},
+          "description": "按本机启动参数选取的客户端配置。",
+          "type": "object"
+        },
+        "plaintext_confirmed": {
+          "default": false,
+          "description": "用户已确认允许向 MCP 客户端提供明文。",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "OcrConfig": {
       "additionalProperties": false,
       "description": "OCR 配置（PRS-009）。",
@@ -370,6 +413,14 @@
         "hash_file_names": false
       },
       "description": "日志。"
+    },
+    "mcp": {
+      "$ref": "#/$defs/McpConfig",
+      "default": {
+        "clients": {},
+        "plaintext_confirmed": false
+      },
+      "description": "本机 MCP stdio 设置。"
     },
     "ocr": {
       "$ref": "#/$defs/OcrConfig",
