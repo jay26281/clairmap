@@ -18,7 +18,7 @@
     type WaitCount,
   } from "../pipeline";
   import { allPaused, currentStatus, isPaused, refreshPipeline, setAllPaused, setPaused } from "../pipeline-state.svelte";
-  import { app, available, closeOverlay, hasArg, navigate, projectArchived, pushNotice, startExtract } from "../state.svelte";
+  import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
   import SafeText from "./SafeText.svelte";
@@ -87,6 +87,22 @@
   function retryAll(segment: PipelineSegment): void {
     void retry(segment, reason !== "" ? { reason: [reason] } : { all: true });
   }
+
+  // 从实体页、图谱页的“查看原因与重试”打开时，直接展开那一段的失败项并滚到它
+  let failuresBox = $state<HTMLElement | null>(null);
+  $effect(() => {
+    const focus = failuresFocus.segment;
+    if (focus === null || !status) {
+      return;
+    }
+    failuresFocus.segment = null;
+    if (open !== focus) {
+      toggleFailures(focus);
+    }
+  });
+  $effect(() => {
+    failuresBox?.scrollIntoView({ block: "nearest" });
+  });
 
   function openDoc(document: string): void {
     closeOverlay();
@@ -199,7 +215,7 @@
         {/if}
       {/each}
       {#if open === segment.segment}
-        <div class="pipe-failures">
+        <div class="pipe-failures" bind:this={failuresBox}>
           <div class="row">
             {#if (segment.failed_by_reason ?? []).length > 1}
               <select aria-label={t("pipeline.failures.reason")} value={reason} onchange={(event) => pickReason(segment.segment, event.currentTarget.value)}>
