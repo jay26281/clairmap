@@ -10,6 +10,19 @@ fn command(engine: &Engine, name: &str, params: serde_json::Value) -> serde_json
 }
 
 #[test]
+fn plt_019_until_all_only_selects_steps_with_a_runner() {
+    let followup = Followup {
+        until: PipelineUntil::All,
+        trigger: prs::Trigger::Manual,
+        no_ocr: false,
+        parse_limit: None,
+    };
+    assert_eq!(followup.segments(), &IMPLEMENTED_SEGMENTS);
+    assert!(!followup.segments().contains(&PipelineSegment::Risk));
+    assert!(followup.segments().contains(&PipelineSegment::Llm));
+}
+
+#[test]
 fn plt_019_idle_run_and_yield_do_not_start_an_operation() {
     let env = Env::new();
     let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
