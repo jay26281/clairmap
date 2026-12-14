@@ -46,6 +46,9 @@ pub struct Config {
     /// 本机性能设置（D178）。
     #[serde(default)]
     pub performance: PerformanceConfig,
+    /// 本机 MCP stdio 设置。
+    #[serde(default)]
+    pub mcp: crate::mcp::McpConfig,
 }
 
 /// 只从本机配置文件读取的性能设置。

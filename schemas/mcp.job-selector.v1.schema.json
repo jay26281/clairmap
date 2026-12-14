@@ -1,0 +1,15 @@
+{
+  "$id": "urn:clairmap:schema:mcp.job-selector:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`job_status` 的任务选择条件，叠加在 `pipeline.status` 的参数上。",
+  "properties": {
+    "job_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "McpJobSelector",
+  "type": "object"
+}

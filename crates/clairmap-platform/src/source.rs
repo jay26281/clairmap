@@ -1204,16 +1204,28 @@ pub fn free_space(path: &Path) -> io::Result<u64> {
 pub fn open_regular(path: &Path, expected: &Path) -> Result<Opened, OpenError> {
     #[cfg(windows)]
     {
-        open_regular_windows(path, expected)
+        open_regular_windows(path, expected, false)
     }
     #[cfg(unix)]
     {
-        open_regular_unix(path, expected)
+        open_regular_unix(path, expected, false)
+    }
+}
+
+/// 已授权的规范路径，打开时再次防止祖先链接改变读取范围。
+pub fn open_scoped_regular(path: &Path) -> Result<Opened, OpenError> {
+    #[cfg(windows)]
+    {
+        open_regular_windows(path, path, true)
+    }
+    #[cfg(unix)]
+    {
+        open_regular_unix(path, path, true)
     }
 }
 
 #[cfg(windows)]
-fn open_regular_windows(path: &Path, expected: &Path) -> Result<Opened, OpenError> {
+fn open_regular_windows(path: &Path, expected: &Path, scoped: bool) -> Result<Opened, OpenError> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::MetadataExt;
     let native = native_path(path).map_err(OpenError::Io)?;
@@ -1245,7 +1257,12 @@ fn open_regular_windows(path: &Path, expected: &Path) -> Result<Opened, OpenErro
     let actual = crate::win::final_path(&file).map_err(OpenError::Io)?;
     let actual: Vec<u16> = actual.encode_wide().collect();
     let expected: Vec<u16> = expected.as_os_str().encode_wide().collect();
-    if !final_path_matches(&actual, &expected) {
+    let same_path = if scoped {
+        actual == expected
+    } else {
+        final_path_matches(&actual, &expected)
+    };
+    if !same_path {
         return Err(OpenError::PathChanged);
     }
     let metadata = file.metadata().map_err(OpenError::Io)?;
@@ -1264,9 +1281,14 @@ fn open_regular_windows(path: &Path, expected: &Path) -> Result<Opened, OpenErro
 }
 
 #[cfg(unix)]
-fn open_regular_unix(path: &Path, expected: &Path) -> Result<Opened, OpenError> {
+fn open_regular_unix(path: &Path, expected: &Path, scoped: bool) -> Result<Opened, OpenError> {
     use std::os::unix::fs::MetadataExt;
-    let file = match crate::unix::open_read_nofollow(path) {
+    let opened = if scoped {
+        crate::unix::open_scoped_read(path)
+    } else {
+        crate::unix::open_read_nofollow(path)
+    };
+    let file = match opened {
         Ok(file) => file,
         Err(error) if crate::unix::is_nofollow_refusal(&error) => {
             return Err(OpenError::NotRegular(EntryKind::Symlink));

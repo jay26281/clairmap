@@ -253,7 +253,7 @@ fn execute(root: &Command, matches: &ArgMatches, json: bool, terminal: &Terminal
             };
             engine_command(engine, spec, leaf, &context)
         }
-        Handler::Adapter => adapter_command(root, spec, leaf, json),
+        Handler::Adapter => adapter_command(&engine, root, spec, leaf, json),
     }
 }
 
@@ -770,12 +770,18 @@ fn terminal_read_failed() -> CommandError {
 }
 
 /// CLI 自己执行的命令：命令名 → 执行函数。注册表里的适配层命令都必须在这里实现（测试检查）。
-type AdapterFn = fn(&Command, &CommandSpec, &ArgMatches, bool) -> Output;
-const ADAPTER_COMMANDS: &[(&str, AdapterFn)] = &[("help", help_command)];
+type AdapterFn = fn(&Engine, &Command, &CommandSpec, &ArgMatches, bool) -> Output;
+const ADAPTER_COMMANDS: &[(&str, AdapterFn)] = &[("help", help_command), ("mcp", mcp_command)];
 
-fn adapter_command(root: &Command, spec: &CommandSpec, leaf: &ArgMatches, json: bool) -> Output {
+fn adapter_command(
+    engine: &Engine,
+    root: &Command,
+    spec: &CommandSpec,
+    leaf: &ArgMatches,
+    json: bool,
+) -> Output {
     match ADAPTER_COMMANDS.iter().find(|(name, _)| *name == spec.name) {
-        Some((_, run)) => run(root, spec, leaf, json),
+        Some((_, run)) => run(engine, root, spec, leaf, json),
         None => error_output(
             &CommandError::new(
                 ErrorCode::Internal,
@@ -786,10 +792,52 @@ fn adapter_command(root: &Command, spec: &CommandSpec, leaf: &ArgMatches, json: 
     }
 }
 
-fn help_command(root: &Command, spec: &CommandSpec, leaf: &ArgMatches, json: bool) -> Output {
+fn help_command(
+    _engine: &Engine,
+    root: &Command,
+    spec: &CommandSpec,
+    leaf: &ArgMatches,
+    json: bool,
+) -> Output {
     let params: HelpParams =
         serde_json::from_value(tree::params_of(spec, leaf)).unwrap_or_default();
     help_output(help::render(root, &params.topic, params.all), json)
+}
+
+fn mcp_command(
+    engine: &Engine,
+    _root: &Command,
+    _spec: &CommandSpec,
+    leaf: &ArgMatches,
+    json: bool,
+) -> Output {
+    if leaf.get_flag("status") {
+        if leaf.get_one::<String>("client").is_some() {
+            return error_output(&CommandError::usage("--status 与 --client 不能同用"), json);
+        }
+        return match clairmap_core::mcp::plaintext_status(engine) {
+            Ok(status) if json => Output::text(envelope_line(&Envelope::success(
+                serde_json::to_value(status).expect("MCP 状态可序列化"),
+            ))),
+            Ok(status) => Output::text(if status.plaintext_confirmed {
+                "MCP 明文提供已确认。\n".into()
+            } else {
+                "MCP 明文提供待确认。请在本机终端运行 clairmap config set mcp.plaintext_confirmed true。\n".into()
+            }),
+            Err(error) => error_output(&error, json),
+        };
+    }
+    match clairmap_core::mcp::serve_stdio(
+        engine,
+        leaf.get_one::<String>("client").map(String::as_str),
+    ) {
+        Ok(()) => Output::default(),
+        Err(error) if is_closed_pipe(&error) => Output::default(),
+        Err(_) => error_output(
+            &CommandError::new(ErrorCode::Internal, "MCP 标准流通信失败"),
+            false,
+        ),
+    }
 }
 
 /// 帮助文本：`--json` 时包进信封，数据符合 `cli.help-text`。

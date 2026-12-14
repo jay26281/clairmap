@@ -159,12 +159,12 @@ pub(crate) const MIN_LEVEL_L0_CONFIRM_TEXT: &str = "将把最低沙箱等级 san
      等级低于 L2 时每次解析都会警告，clairmap doctor 也会报告。\n\
      随时可以用 clairmap config set sandbox.min_level L1 改回，改回不需要确认。";
 
-/// `config set` 的“适配层不得代为确认”判断：只有把 `sandbox.min_level` 设为 `L0` 需要人确认；设为 L1–L3、`unset`
-/// 与其他键都不需要。参数不合规时返回 `None`，交给命令本身报 `USAGE`（判断与执行用同一套解析，结论一致）。
+/// 高吞吐模式的人工确认说明。
 const HIGH_THROUGHPUT_CONFIRM_TEXT: &str = "打开高吞吐模式后，数据库不再锁定并清除它在内存里用过的数据。解密后的资料内容和密钥可能被系统写进交换文件、休眠文件或崩溃转储，拿到这台机器磁盘的人可能从中恢复明文。建议同时开启系统盘加密（BitLocker、LUKS 等）并关闭休眠。数据库文件仍然加密存放。设置在下一条命令或重启界面后生效。";
 
+/// 降低沙箱门槛、开启高吞吐模式或启用 MCP 明文前核对人工确认。
 fn confirm_protection_change(
-    _engine: &Engine,
+    engine: &Engine,
     params: &Value,
 ) -> Result<Option<Confirmation>, CommandError> {
     let Ok(params) = serde_json::from_value::<ConfigSetParams>(params.clone()) else {
@@ -174,6 +174,15 @@ fn confirm_protection_change(
         return Ok(None);
     };
     match (info.path.as_str(), config::parse_value(info, &params.value)) {
+        (config::MCP_PLAINTEXT_KEY, Ok(toml::Value::Boolean(true))) => {
+            if engine.via != clairmap_contracts::audit::Via::Cli {
+                return Err(CommandError::new(ErrorCode::Denied, "请在本机终端启用 MCP"));
+            }
+            Ok(Some(Confirmation {
+                text: "数据将以明文提供给所连接的客户端。若客户端使用云端模型，客户端可能将明文发往云端。".into(),
+                params: json!({ "key": config::MCP_PLAINTEXT_KEY, "value": "true" }),
+            }))
+        }
         (config::HIGH_THROUGHPUT_KEY, Ok(toml::Value::Boolean(true))) => Ok(Some(Confirmation {
             text: HIGH_THROUGHPUT_CONFIRM_TEXT.to_string(),
             params: json!({ "key": config::HIGH_THROUGHPUT_KEY, "value": "true" }),
@@ -319,6 +328,12 @@ fn set(engine: &Engine, params: &ConfigSetParams) -> Result<ConfigChangeResult, 
 }
 
 fn check_local_human_entry(engine: &Engine, info: &KeyInfo) -> Result<(), CommandError> {
+    if info.path == config::MCP_PLAINTEXT_KEY && engine.via != clairmap_contracts::audit::Via::Cli {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "MCP 确认状态只能在本机终端修改",
+        ));
+    }
     if info.path == config::HIGH_THROUGHPUT_KEY
         && matches!(
             engine.via,

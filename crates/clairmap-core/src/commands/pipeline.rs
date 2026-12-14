@@ -86,6 +86,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "查看各段进度、失败和等待条件",
             |engine, params| status(engine, params).map(Reply::ok),
         )
+        .mcp("job_status")
         .scope(Scope::Project)
         .args(PROJECT_ARGS)
         .overview(8)

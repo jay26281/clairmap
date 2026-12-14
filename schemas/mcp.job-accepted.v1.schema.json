@@ -1,0 +1,15 @@
+{
+  "$id": "urn:clairmap:schema:mcp.job-accepted:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "已受理的导入。",
+  "properties": {
+    "job_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "job_id"
+  ],
+  "title": "McpJobAccepted",
+  "type": "object"
+}

@@ -114,6 +114,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "记一条随手记：把一段文字存进项目（与导入的文件共用判重，同样的内容会提醒重复）",
             |engine, params: NoteAddParams| add(engine, params).map(Reply::ok),
         )
+        .mcp("add_note")
         .args(ADD_ARGS)
         // ADR-0052 的契约先行：这些字段待核心线实现后开放。
         .pending_fields(&["category", "tag"])
@@ -483,6 +484,12 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
         category: _,
         tag: _,
     } = params;
+    if from_clipboard && engine.mcp_access.is_some() {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "MCP 笔记须在参数中提供正文",
+        ));
+    }
     validate_input(text.as_deref(), from_clipboard)?;
     let (runtime, session) = write_session(engine, project.as_deref(), AuditAction::NoteAdd)?;
     let config = write_config(engine, &runtime, &session.id)?;
@@ -501,7 +508,8 @@ fn add(engine: &Engine, params: NoteAddParams) -> Result<NoteAddResult, CommandE
     // 记下之后接着消费本项目的解析队列（ADR-0035 D55 第 1 点；sandbox.md 第 14.3 节）：没有新入队的任务时也消费队列里
     // 已有的；遇到冲突或被沙箱拒绝只给一条提示，笔记照常保存，任务留在 `queued`（`--no-parse` 跳过）。
     result.parse = super::pipeline::note_follow(engine, &runtime, &session, no_parse);
-    if config.display.mask_secrets
+    if engine.mcp_access.is_none()
+        && config.display.mask_secrets
         && let Some(duplicate) = &mut result.duplicate
     {
         mask_duplicate(duplicate);
