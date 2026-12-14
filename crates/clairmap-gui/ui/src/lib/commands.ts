@@ -30,6 +30,9 @@ export const COMMANDS = [
   "doc.locate",
   "doc.delete",
   "doc.gc",
+  "doc.facets",
+  "class.list",
+  "doc.classify",
   "note.add",
   "note.edit",
   "note.history",
@@ -198,6 +201,17 @@ export interface DocumentSummary {
   first_batch_id?: string | null;
   parse_status?: string | null;
   provenance_count: number;
+  /** 生效类别、敏感级别与标签及来源（ING-017）；值是类别 ID、级别或用户写的标签。 */
+  category?: Classified<string> | null;
+  sensitivity?: Classified<"normal" | "important" | "core"> | null;
+  tags?: Classified<string>[];
+}
+
+/** 资料的生效判断及其来源（`human` 人工、`rule` 规则、`model` 模型）；`basis` 是依据。 */
+export interface Classified<T> {
+  value: T;
+  source: "human" | "rule" | "model";
+  basis: string;
 }
 
 export interface DocList {

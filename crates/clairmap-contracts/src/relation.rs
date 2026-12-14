@@ -136,6 +136,10 @@ pub struct RelationEndpoint {
     /// 显示标签，可能含明文凭据；仅按不可信文本显示。
     #[schemars(extend("x-untrusted" = true))]
     pub label: String,
+    /// 实体的唯一规范值。账号值保留已知系统或待定作用域，仅按不可信文本显示。
+    #[schemars(extend("x-untrusted" = true))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalized: Option<String>,
 }
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {

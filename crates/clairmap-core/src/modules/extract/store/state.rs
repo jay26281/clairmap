@@ -265,6 +265,28 @@ pub(crate) fn count_stale_states(view: &Query<'_>, current_fp: &str) -> Result<u
     .map(|count| u64::try_from(count).unwrap_or(0))
 }
 
+pub(crate) fn rule_fingerprints(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT ruleset_fp FROM ext_doc_state WHERE task_id <> ''",
+        &[],
+        |row| row.get_text(0),
+    )
+}
+
+pub(crate) fn documents_with_fingerprints(
+    view: &Query<'_>,
+    fingerprints: &str,
+    after: &str,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT document_id FROM ext_doc_state WHERE task_id <> '' AND document_id > ?1
+         AND ruleset_fp IN (SELECT value FROM json_each(?2)) ORDER BY document_id LIMIT ?3",
+        &[after.into(), fingerprints.into(), limit.into()],
+        |row| row.get_text(0),
+    )
+}
+
 /// 已抽取的文档及提交戳，按 ID 升序做有界扫描。
 pub(in super::super) fn rule_states_page(
     view: &Query<'_>,

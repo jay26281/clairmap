@@ -18,7 +18,10 @@ use crate::infra::db::{
 };
 use crate::infra::ids::is_uuid_v7;
 use crate::infra::jobs::{self, JobKind, TaskState};
-use crate::modules::{extract, ingest, parse, resolve::full_id};
+use crate::modules::{
+    extract, ingest, parse,
+    resolve::{PublishedDocument, full_id},
+};
 
 const POLICY_REVISION: u32 = 2;
 const SCAN_PAGE: u32 = 32;
@@ -246,32 +249,89 @@ pub(super) fn published_for_read(
     doc: &str,
     fp: &str,
     located: Option<u32>,
-) -> Result<Option<u32>, SqlError> {
+) -> Result<Option<PublishedDocument>, SqlError> {
     let Some(generation) = located else {
         return Ok(None);
     };
-    let Some(published) = published_input(view, doc, fp)?.filter(|p| {
-        p.policy_revision == POLICY_REVISION
-            && p.parse_generation == generation
-            && p.latest_done
-            && !p.removed
-            && !p.truncated
-            && !p.partial_parse
-            && p.ruleset_fp == fp
+    let Some(published) = published_input(view, doc, fp)?
+        .filter(|p| p.is_complete_publication(generation) && p.ruleset_fp == fp)
+    else {
+        return Ok(None);
+    };
+    let actual = extract::graph_input(view, doc, generation)?;
+    Ok(
+        (actual.latest_done && published.matches_facts(&actual)).then_some(PublishedDocument {
+            generation,
+            old_rules: false,
+            replacing_rules: false,
+        }),
+    )
+}
+
+impl ProjectionInput {
+    fn is_complete_publication(&self, generation: u32) -> bool {
+        self.policy_revision == POLICY_REVISION
+            && self.parse_generation == generation
+            && self.latest_done
+            && !self.removed
+            && !self.truncated
+            && !self.partial_parse
+            && self.partitions.is_empty()
+            && self.producers.values().all(|p| p.storage_dropped == 0)
+    }
+
+    fn matches_facts(&self, actual: &extract::GraphInput) -> bool {
+        !actual.truncated
+            && actual
+                .rule
+                .as_ref()
+                .is_some_and(|(task, fp)| task == &self.task_id && fp == &self.ruleset_fp)
+            && actual.producers == self.producers
+    }
+}
+
+/// 浏览保留同一活解析代的上次完整发布。仅换规则时允许新抽取先提交、图谱随后切换。
+pub(super) fn previous_publication(
+    view: &Query<'_>,
+    doc: &str,
+    fp: Option<&str>,
+    located: Option<u32>,
+) -> Result<Option<PublishedDocument>, SqlError> {
+    let Some(generation) = located else {
+        return Ok(None);
+    };
+    let Some(row) = document(view, doc)? else {
+        return Ok(None);
+    };
+    let Some(published) = row.published.filter(|published| {
+        published.is_complete_publication(generation) && fp != Some(published.ruleset_fp.as_str())
     }) else {
         return Ok(None);
     };
     let actual = extract::graph_input(view, doc, generation)?;
-    Ok((actual.latest_done
-        && !actual.truncated
-        && actual
-            .rule
-            .as_ref()
-            .is_some_and(|(task, rules)| task == &published.task_id && rules == fp)
-        && actual.producers == published.producers
-        && published.partitions.is_empty()
-        && actual.producers.values().all(|p| p.storage_dropped == 0))
-    .then_some(generation))
+    let replacing_rules = row.reason == Some(ProjectionReason::Queued)
+        && row.pending.is_some_and(|pending| {
+            pending.ruleset_fp != published.ruleset_fp
+                && pending.is_complete_publication(generation)
+                && actual.latest_done
+                && pending.matches_facts(&actual)
+                && pending
+                    .producers
+                    .iter()
+                    .filter(|(kind, _)| **kind != extract::FactProducer::Rules)
+                    .eq(published
+                        .producers
+                        .iter()
+                        .filter(|(kind, _)| **kind != extract::FactProducer::Rules))
+        });
+    Ok(
+        (replacing_rules || (row.state == DocState::Current && published.matches_facts(&actual)))
+            .then_some(PublishedDocument {
+                generation,
+                old_rules: true,
+                replacing_rules,
+            }),
+    )
 }
 
 fn published_input(

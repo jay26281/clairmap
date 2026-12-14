@@ -935,7 +935,7 @@ fn read_with_documents<T>(
                 if previous.as_ref().is_some_and(|p| p.scope != scope) {
                     return Err(cursor_error());
                 }
-                let ((data, next), graph, complete) = graph::with_page_budget(
+                let ((data, next), graph, complete, old_rules) = graph::with_page_budget(
                     view,
                     global_view,
                     request.list.then_some(&page_budget),
@@ -955,6 +955,7 @@ fn read_with_documents<T>(
                             result,
                             snap.generation,
                             snap.projection().state == ProjectionState::Current,
+                            snap.uses_old_rules(),
                         ))
                     },
                 )
@@ -981,7 +982,7 @@ fn read_with_documents<T>(
                         )
                     })
                     .transpose()?;
-                Ok((data, next))
+                Ok((data, next, old_rules))
             })();
             Ok(result)
         }))
@@ -1006,6 +1007,12 @@ fn read_with_documents<T>(
     let output = result.map_err(fixed_error)?.map_err(fixed_error)??;
     if !project::search_readable(&global, &project).map_err(project_error)? {
         return Err(CommandError::new(ErrorCode::Conflict, "项目状态已变化"));
+    }
+    if output.2 {
+        engine.push_advice(CommandAdvice::new(
+            "graph.previous_rules",
+            "部分结果基于上次发布的规则，待新图谱发布后更新。",
+        ));
     }
     Ok((output.0, output.1, project))
 }

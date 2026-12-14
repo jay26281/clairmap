@@ -565,24 +565,51 @@ fn decode_cursor(text: &str) -> Result<(String, String, i64, String), SqlError> 
     ))
 }
 
-pub(crate) fn has_stale_pipeline_input(
+pub(crate) fn count_pipeline_rules_changed(
     view: &Query<'_>,
     global: &Query<'_>,
-) -> Result<bool, SqlError> {
-    let Some((_, fingerprint, _)) = store::rule_states_page(view, None, 1)?.pop() else {
-        return Ok(false);
-    };
-    let options = RulesetOptions::default();
-    let current = match super::extraction_proof(global, view, &fingerprint)? {
-        Some(proof) if proof.options == options => fingerprint,
-        // 旧库没有证明，或者装配输入确实变了。沿用精确判断，不把证明缺失当成规则变化。
-        _ => hex_lower(
-            &active_ruleset_with_options(global, Some(view), options)?
-                .ruleset
-                .fingerprint(),
-        ),
-    };
-    Ok(store::count_stale_states(view, &current)? != 0)
+) -> Result<u64, SqlError> {
+    let mut compiled = Vec::new();
+    let mut stale = Vec::new();
+    for fingerprint in store::rule_fingerprints(view)? {
+        let proof = super::rule_version::stored_extraction_proof(view, &fingerprint)?;
+        if let Some(proof) = &proof
+            && proof.matches(global, view)?
+        {
+            continue;
+        }
+        // 按生成该批结果的选项比较，项目可以同时有自动和手工抽取的产物。
+        let options = proof.map_or_else(RulesetOptions::default, |proof| proof.options);
+        if !compiled.iter().any(|(used, _)| *used == options) {
+            let current = active_ruleset_with_options(global, Some(view), options)?;
+            compiled.push((options, hex_lower(&current.ruleset.fingerprint())));
+        }
+        if !compiled
+            .iter()
+            .any(|(used, current)| *used == options && *current == fingerprint)
+        {
+            stale.push(fingerprint);
+        }
+    }
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let fingerprints = serde_json::to_string(&stale).map_err(|_| SqlError::row_shape(0))?;
+    const PAGE: u32 = 512;
+    let mut after = String::new();
+    let mut count = 0;
+    loop {
+        let documents = store::documents_with_fingerprints(view, &fingerprints, &after, PAGE)?;
+        let Some(last) = documents.last() else {
+            break;
+        };
+        count += jobs::pipeline_completed_extractions(view, &documents)?;
+        if documents.len() < PAGE as usize {
+            break;
+        }
+        after.clone_from(last);
+    }
+    Ok(count)
 }
 
 #[cfg(test)]

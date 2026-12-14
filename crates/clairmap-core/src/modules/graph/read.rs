@@ -38,7 +38,7 @@ pub(crate) fn with_snapshot<T>(
     global: &Query<'_>,
     f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
 ) -> ReadResult<T> {
-    with_page_budget(view, global, None, f)
+    read_snapshot(view, global, None, false, f)
 }
 
 /// 终端列表可在稳定键之间让出；同一快照内的 10b 查询不隐式共享这个预算。
@@ -48,14 +48,27 @@ pub(crate) fn with_page_budget<T>(
     budget: Option<&resolve::PageBudget<'_>>,
     f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
 ) -> ReadResult<T> {
+    read_snapshot(view, global, budget, true, f)
+}
+
+fn read_snapshot<T>(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    budget: Option<&resolve::PageBudget<'_>>,
+    browse: bool,
+    f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
+) -> ReadResult<T> {
     let (generation, _) = store::coverage(view)?;
     let tracked = store::has_projection_documents(view)?;
-    let fp = if tracked {
-        rule_version::current(global, view)?
-    } else {
-        None
+    let proof = tracked
+        .then(|| rule_version::stored(view))
+        .transpose()?
+        .flatten();
+    let fp = match &proof {
+        Some(proof) if proof.matches(global, view)? => Some(proof.fingerprint.as_str()),
+        _ => None,
     };
-    let mut status = maintenance::status(view, fp.as_deref())?;
+    let mut status = maintenance::status(view, fp)?;
     // 没有能对齐的版本时，即使所有老版本都是零命中，也不能说最新图为空。
     if tracked && fp.is_none() && status.state != ProjectionState::BackfillRequired {
         status.state = ProjectionState::Pending;
@@ -71,14 +84,21 @@ pub(crate) fn with_page_budget<T>(
             parse::search_generation(view, doc)
         }
     };
-    let check = |doc: &str, located: Option<u32>| match fp.as_deref() {
-        Some(fp) => maintenance::published_for_read(view, doc, fp, located),
-        None => Ok(None),
+    let check = |doc: &str, located: Option<u32>| {
+        if let Some(fp) = fp
+            && let Some(published) = maintenance::published_for_read(view, doc, fp, located)?
+        {
+            return Ok(Some(published));
+        }
+        if browse && proof.is_some() {
+            return maintenance::previous_publication(view, doc, fp, located);
+        }
+        Ok(None)
     };
     f(&Snapshot::new(
         view,
         generation,
-        fp.as_deref(),
+        fp,
         status,
         &check,
         &check_location,
@@ -185,6 +205,7 @@ fn relation_summary(
                         id: item.id,
                         entity_type: item.entity_type,
                         label: item.label,
+                        normalized: item.normalized,
                     },
                     item.state,
                     item.retired,
@@ -678,12 +699,17 @@ pub(crate) fn enrich_entity_list(
             }
         }
     }
-    item.related = Some(EntityRelated {
+    let mut related = EntityRelated {
         host_count: hosts.len() as u64,
         account_count: accounts.len() as u64,
         hosts: hosts.into_values().take(3).collect(),
         accounts: accounts.into_values().take(3).collect(),
-    });
+    };
+    // 只为实际交付的端点取值，邻接扫描仍使用轻量端点。
+    for endpoint in related.hosts.iter_mut().chain(&mut related.accounts) {
+        endpoint.normalized = resolve::unique_normalized(snap, &endpoint.id)?.map(|(_, v)| v);
+    }
+    item.related = Some(related);
     Ok(())
 }
 
