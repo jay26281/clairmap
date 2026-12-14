@@ -307,6 +307,33 @@ pub(super) fn secret_exposure<'a, Error>(
     Ok(())
 }
 
+fn proven_distinct_accounts<'a>(values: impl Iterator<Item = &'a str>) -> bool {
+    let mut username = None;
+    let mut known_system = None;
+    for value in values {
+        // 文档前缀是隔离临时实体用的，占位作用域不能作为不同账号的证据。
+        let (name, system) = if let Some(local) = value.strip_prefix("?doc:") {
+            let Some((_, name)) = local.split_once('#') else {
+                continue;
+            };
+            (name, None)
+        } else {
+            value
+                .rsplit_once('@')
+                .map_or((value, None), |(name, system)| {
+                    (name, Some(system).filter(|system| !system.is_empty()))
+                })
+        };
+        if !name.is_empty()
+            && (*username.get_or_insert(name) != name
+                || system.is_some_and(|system| *known_system.get_or_insert(system) != system))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn password_reuse<'a, Error>(
     context: &mut RuleContext<'a, '_, Error>,
     privileged: &Privileges<'a>,
@@ -329,15 +356,16 @@ pub(super) fn password_reuse<'a, Error>(
         let impact = bind(index, id, &mentions);
         let accounts: Vec<_> = impact.client_accounts(index).collect();
         let documents: BTreeSet<_> = mentions.iter().map(|m| m.document).collect();
-        let cross = accounts.len() >= 2 || impact.client_targets().count() >= 2;
-        let suspected = accounts.len() <= 1
-            && documents.len() >= 2
-            && accounts.first().is_none_or(|id| {
-                !impact.accounts[id].is_empty()
-                    && documents
-                        .iter()
-                        .any(|doc| !impact.accounts[id].contains(doc))
-            });
+        let cross = impact.client_targets().take(2).count() == 2
+            || proven_distinct_accounts(accounts.iter().filter_map(|id| index.entity(id)?.value));
+        let suspected = !cross && documents.len() >= 2 && {
+            let bound_documents: BTreeSet<_> = accounts
+                .iter()
+                .flat_map(|id| impact.accounts[id].iter().copied())
+                .collect();
+            accounts.is_empty()
+                || (!bound_documents.is_empty() && !documents.is_subset(&bound_documents))
+        };
         if !cross && !suspected {
             context.exclude_mentions(X::BelowThreshold, all);
             continue;

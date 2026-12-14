@@ -237,8 +237,14 @@ fn grf_002_password_reuse_positive_and_negative() {
     let kind = FindingType::PasswordReuse;
     let entities = [
         entity("x", E::Credential),
-        entity("a", E::Account),
-        entity("b", E::Account),
+        EntityFact {
+            value: Some("alice@db1"),
+            ..entity("a", E::Account)
+        },
+        EntityFact {
+            value: Some("bob@db1"),
+            ..entity("b", E::Account)
+        },
         entity("t1", E::Host),
         entity("t2", E::Service),
     ];
@@ -356,6 +362,75 @@ fn grf_002_password_reuse_positive_and_negative() {
     )
     .unwrap();
     assert!(result.findings.iter().any(|f| f.finding_type == kind));
+}
+
+#[test]
+fn grf_002_password_reuse_requires_proof_that_account_scopes_differ() {
+    let properties = attrs(&[("credential_kind", "password")]);
+    for (case, left, right, distinct) in [
+        ("两端未定", "?doc:d#operator", "?doc:d2#operator", false),
+        ("一端未定", "operator@db1", "?doc:d2#operator", false),
+        ("两端已定", "operator@db1", "operator@db2", true),
+        ("用户名不同", "?doc:d#alice", "?doc:d2#bob", true),
+    ] {
+        let entities = [
+            entity("secret", E::Credential),
+            EntityFact {
+                value: Some(left),
+                ..entity("a", E::Account)
+            },
+            EntityFact {
+                value: Some(right),
+                ..entity("b", E::Account)
+            },
+        ];
+        let mention = MentionFact {
+            attributes: &properties,
+            ..mention("m1", "d", "secret", E::Credential)
+        };
+        let mentions = [
+            mention,
+            MentionFact {
+                id: "m2",
+                document: "d2",
+                ..mention
+            },
+            MentionFact {
+                id: "m3",
+                document: "d3",
+                ..mention
+            },
+        ];
+        let relations = [
+            relation("r1", R::UsesCredential, "a", "secret"),
+            RelationFact {
+                documents: &["d2"],
+                ..relation("r2", R::UsesCredential, "b", "secret")
+            },
+        ];
+        let facts = Facts {
+            entities: &entities,
+            mentions: &mentions[..2],
+            relations: &relations,
+            ..Default::default()
+        };
+        if distinct {
+            one(FindingType::PasswordReuse, facts, "cross_account");
+        } else {
+            assert!(
+                detect_type(FindingType::PasswordReuse, facts).is_empty(),
+                "{case}"
+            );
+            one(
+                FindingType::PasswordReuse,
+                Facts {
+                    mentions: &mentions,
+                    ..facts
+                },
+                "suspected",
+            );
+        }
+    }
 }
 
 #[test]
