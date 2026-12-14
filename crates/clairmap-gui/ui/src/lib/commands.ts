@@ -847,6 +847,8 @@ export interface RelationEndpoint {
   id: string;
   type: string;
   label: string;
+  /** 端点的规范值；账号是 `用户名@系统标识`，作用域定不了时是 `?doc:<文档 ID>#用户名`。核心还没带时为空（见 gui.md 第 13.32 节）。 */
+  normalized?: string | null;
 }
 
 export interface RelationSummary {
