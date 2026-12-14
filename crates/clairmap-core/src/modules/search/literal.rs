@@ -69,7 +69,7 @@ impl Words {
         (1 << self.0.len()) - 1
     }
 
-    pub(super) fn expression(&self) -> String {
+    pub(super) fn expressions(&self) -> Vec<String> {
         self.0
             .iter()
             .map(|group| match group {
@@ -80,8 +80,7 @@ impl Words {
                     .collect::<Vec<_>>()
                     .join(" OR "),
             })
-            .collect::<Vec<_>>()
-            .join(" OR ")
+            .collect()
     }
 
     pub(super) fn locations(&self, raw: &str) -> Vec<(Range<usize>, u16)> {

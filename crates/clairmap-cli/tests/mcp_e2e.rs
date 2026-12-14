@@ -1,0 +1,408 @@
+//! 脚本化客户端通过真实进程验证 stdio 与本机授权。
+
+mod common;
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use common::{Sandbox, assert_matches_schema, write_file};
+use serde_json::{Value, json};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+const PROFILE: &str = "scripted";
+const LEGACY: &str = "2025-11-25";
+const MODERN: &str = "2026-07-28";
+
+struct Client {
+    process: Child,
+    input: Option<ChildStdin>,
+    output: Receiver<Value>,
+    next: u64,
+    modern: bool,
+}
+
+impl Client {
+    fn start(sandbox: &Sandbox, profile: &str, modern: bool) -> Self {
+        let mut process = sandbox
+            .command(&["mcp", "--client", profile])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("启动真实 MCP 服务");
+        let input = process.stdin.take();
+        let stdout = process.stdout.take().expect("服务输出");
+        let (sender, output) = mpsc::sync_channel(4);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let line = line.expect("消息流");
+                let message = serde_json::from_str(&line).expect("stdout 只有协议消息");
+                if sender.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            process,
+            input,
+            output,
+            next: 1,
+            modern,
+        }
+    }
+
+    fn send(&mut self, message: Value) {
+        let stdin = self.input.as_mut().expect("服务输入");
+        writeln!(stdin, "{message}").expect("写 MCP 消息");
+        stdin.flush().expect("交付 MCP 消息");
+    }
+
+    fn request(&mut self, method: &str, mut params: Value) -> Value {
+        if self.modern {
+            params["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion": MODERN,
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo":{"name":"self-reported", "version":"1.0"}
+            });
+        }
+        let id = self.next;
+        self.next += 1;
+        self.send(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}));
+        let response = self.output.recv_timeout(TIMEOUT).expect("收到 MCP 结果");
+        assert_eq!(response["id"], id);
+        assert_eq!(response["jsonrpc"], "2.0");
+        response
+    }
+
+    fn handshake(&mut self) -> Value {
+        if self.modern {
+            return self.request("server/discover", json!({}));
+        }
+        let result = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": LEGACY, "clientInfo": {"name": "self-reported", "version":"1.0"},
+                "capabilities": {}
+            }),
+        );
+        if result.get("result").is_some() {
+            self.send(json!({"jsonrpc":"2.0", "method":"notifications/initialized"}));
+        }
+        result
+    }
+
+    fn tool(&mut self, name: &str, params: Value) -> Value {
+        let result = self.request("tools/call", json!({"name":name,"arguments":params}));
+        assert!(result["result"].is_object(), "工具调用走 MCP 结果通道");
+        result["result"].clone()
+    }
+
+    fn data(&mut self, name: &str, args: Value) -> Value {
+        let result = self.tool(name, args);
+        let output = &result["structuredContent"];
+        assert_eq!(output["untrusted"], true);
+        let fallback: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().expect("兼容文本"))
+                .expect("文本是同一 JSON 对象");
+        assert_eq!(&fallback, output);
+        output["data"].clone()
+    }
+
+    fn denied(&mut self, name: &str, arguments: Value) {
+        let result = self.tool(name, arguments);
+        assert_eq!(result["isError"], true);
+        let packet: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().expect("固定错误文本"))
+                .expect("工具错误");
+        assert_eq!(packet["code"], "DENIED");
+        assert!(result.get("structuredContent").is_none());
+    }
+
+    fn finish(mut self) {
+        drop(self.input.take());
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(status) = self.process.try_wait().expect("查询服务退出状态") {
+                assert!(status.success(), "服务在输入流关闭后正常退出");
+                break;
+            }
+            assert!(Instant::now() < deadline, "标准输入已关闭，服务应退出");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(self.output.try_recv().is_err(), "通知不应收到回复");
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+fn setup(sandbox: &Sandbox) -> (String, String) {
+    sandbox.init();
+    let list = sandbox.run(&["project", "list", "--json"]).data();
+    let allowed = list["current_id"].as_str().expect("缺省项目").to_owned();
+    let forbidden = sandbox
+        .run(&[
+            "project",
+            "create",
+            "--company-name",
+            "隔离示例公司",
+            "--short-name",
+            "隔离示例",
+            "--json",
+        ])
+        .data()["id"]
+        .as_str()
+        .expect("另一个项目")
+        .to_owned();
+    let root = sandbox.src().canonicalize().expect("导入根");
+    let config = format!(
+        "[mcp.clients.{PROFILE}]\nprojects = [{allowed:?}]\nroots = [{}]\n\n[mcp.clients.other]\nprojects = [{forbidden:?}]\n",
+        json!(root),
+    );
+    fs::write(sandbox.data().join("config.toml"), config).expect("配置本地授权");
+    (allowed, forbidden)
+}
+
+fn enable(sandbox: &Sandbox) {
+    let engine = sandbox.engine();
+    let params = json!({"key":"mcp.plaintext_confirmed", "value":"true"});
+    let confirmation = engine
+        .human_confirmation("config.set", &params)
+        .expect("读取确认说明")
+        .expect("要求人确认");
+    assert!(
+        confirmation
+            .text
+            .contains("数据将以明文提供给所连接的客户端")
+    );
+    assert!(confirmation.text.contains("云端"));
+    engine
+        .run_command_confirmed_by_human("config.set", confirmation.params)
+        .expect("保存确认");
+}
+
+#[test]
+// REQ: MCP-002
+// REQ: MCP-004
+// REQ: MCP-005
+// REQ: MCP-006
+// REQ: MCP-008
+fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
+    let sandbox = Sandbox::new("mcp-stdio");
+    let (allowed, forbidden) = setup(&sandbox);
+    let refused = sandbox.run_stdin(
+        &["config", "set", "mcp.plaintext_confirmed", "true", "--json"],
+        b"yes\n",
+    );
+    assert!(refused.code != 0);
+    assert_eq!(
+        sandbox.run(&["mcp", "--status", "--json"]).data()["plaintext_confirmed"],
+        false
+    );
+
+    let mut unconfirmed = Client::start(&sandbox, PROFILE, false);
+    let response = unconfirmed.handshake();
+    assert_eq!(response["error"]["data"]["code"], "DENIED");
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .expect("启动说明")
+            .contains("尚未确认")
+    );
+    unconfirmed.finish();
+
+    enable(&sandbox);
+    assert_eq!(
+        sandbox.run(&["mcp", "--status", "--json"]).data()["plaintext_confirmed"],
+        true
+    );
+    sandbox
+        .run(&["config", "set", "display.mask_secrets", "true"])
+        .success();
+    let mut client = Client::start(&sandbox, PROFILE, false);
+    assert_eq!(client.handshake()["result"]["protocolVersion"], LEGACY);
+    client.send(
+        json!({"jsonrpc":"2.0", "method":"notifications/cancelled","params":{"requestId":9999}}),
+    );
+    let list = client.request("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().expect("工具列表");
+    let names: Vec<_> = tools
+        .iter()
+        .filter_map(|spec| spec["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "add_note",
+            "get_entities",
+            "get_relations",
+            "ingest_path",
+            "job_status",
+            "list_projects",
+            "preview_block",
+            "search"
+        ]
+    );
+    for tool in tools {
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert_eq!(
+            tool["outputSchema"]["properties"]["untrusted"]["const"],
+            true
+        );
+    }
+    let projects = client.data("list_projects", json!({"destroyed":true}));
+    assert_matches_schema("cli.project-list", &projects);
+    assert_eq!(projects["projects"].as_array().expect("授权项目").len(), 1);
+    assert_eq!(projects["projects"][0]["id"], allowed);
+    client.denied("get_entities", json!({"project":forbidden}));
+    client.denied("add_note", json!({"project":allowed,"from_clipboard":true}));
+
+    let marker = "mcp-fixture-plain-9276";
+    let note = client.data(
+        "add_note",
+        json!({"project":allowed,"text":marker,"no_parse":true}),
+    );
+    assert_matches_schema("cli.note-add-result", &note);
+    let search = client.data("search", json!({"project":allowed,"query":marker}));
+    assert!(search.to_string().contains(marker));
+    assert_matches_schema("cli.search-project-text", &search);
+    let anchor: clairmap_contracts::location::SourceLocation =
+        serde_json::from_value(search["hits"][0]["location"].clone()).expect("检索结果的原文位置");
+    let locate = clairmap_contracts::location::DocLocateParams::from_location(&anchor)
+        .expect("可复核的锚点");
+    let preview = client.data(
+        "preview_block",
+        serde_json::to_value(locate).expect("定位参数"),
+    );
+    assert!(preview.to_string().contains(marker));
+    assert_matches_schema("cli.doc-locate", &preview);
+    let rel = client.data("get_relations", json!({"project":allowed}));
+    assert_matches_schema("cli.relation-list", &rel);
+    let unknown = client.request("tools/call", json!({"name":"get_findings","arguments":{}}));
+    assert_eq!(unknown["error"]["code"], -32602);
+    client.finish();
+
+    let audit = sandbox
+        .run(&[
+            "log", "query", "--global", "--action", "mcp_call", "--via", "mcp", "--json",
+        ])
+        .data();
+    let events = audit["events"].as_array().expect("审计记录");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["detail"]["stage"] == "finished")
+            .count(),
+        8
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event["detail"]["caller"] == PROFILE)
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| event["outcome"] == "denied" && event["detail"]["tool"] == "get_entities")
+    );
+    assert!(events.iter().any(|event| {
+        event["detail"]["tool"] == "search"
+            && event["detail"]["return_level"] == "plaintext"
+            && event["detail"]["return_bytes"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+    }));
+    assert!(!audit.to_string().contains(marker));
+    assert!(events.iter().any(|event| event["outcome"] == "failure"
+        && event["detail"]["tool"] == "unregistered"));
+    sandbox.run(&["log", "verify", "--json"]).success();
+}
+
+#[test]
+// REQ: MCP-001
+// REQ: MCP-007
+fn mcp_003_modern_stdio_scoped_path_and_base64_jobs() {
+    let sandbox = Sandbox::new("mcp-import");
+    let (allowed, forbidden) = setup(&sandbox);
+    enable(&sandbox);
+    let outside = sandbox.root().join("outside.txt");
+    fs::write(&outside, b"outside").expect("越界测试样本");
+    let inside = write_file(&sandbox.src(), "inside.txt", b"test input");
+    let mut client = Client::start(&sandbox, PROFILE, true);
+
+    let discovery = client.handshake();
+    assert_eq!(discovery["result"]["resultType"], "complete");
+    assert_eq!(discovery["result"]["supportedVersions"][0], MODERN);
+    client.send(
+        json!({"jsonrpc":"2.0", "id":"incompatible", "method":"server/discover",
+        "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2099-01-01",
+        "io.modelcontextprotocol/clientCapabilities":{}}}}),
+    );
+    let version_error = client.output.recv_timeout(TIMEOUT).expect("版本拒绝");
+    assert_eq!(version_error["error"]["code"], -32022);
+    assert_eq!(version_error["error"]["data"]["supported"][0], MODERN);
+    client.denied("ingest_path", json!({"project":allowed,"paths":[outside]}));
+    #[cfg(unix)]
+    {
+        let link = sandbox.src().join("alias.txt");
+        std::os::unix::fs::symlink(&outside, &link).expect("测试根处链接");
+        client.denied("ingest_path", json!({"project":allowed,"paths":[link]}));
+    }
+    let submitted = client.data(
+        "ingest_path",
+        json!({"project":allowed,"paths":[inside],"until":"none"}),
+    );
+    assert_matches_schema("mcp.job-accepted", &submitted);
+    let job_id = submitted["job_id"].as_str().expect("路径导入任务 ID");
+    client.denied("job_status", json!({"job_id":job_id,"project":forbidden}));
+    let status = wait_for_job(&mut client, &allowed, job_id);
+    assert_eq!(status["report"]["counts"]["imported"], 1);
+    assert!(
+        status["report"]["items"][0]["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("inside.txt"))
+    );
+
+    let submitted = client.data("ingest_path", json!({
+        "project":allowed,"file_name":"inline.txt","content_base64":"c21hbGwgZmlsZSBib2R5","until":"none"
+    }));
+    let job_id = submitted["job_id"].as_str().expect("内存导入任务 ID");
+    let status = wait_for_job(&mut client, &allowed, job_id);
+    assert_eq!(status["report"]["counts"]["imported"], 1);
+    assert_eq!(
+        status["report"]["items"][0]["path"],
+        "mcp-upload://inline.txt"
+    );
+    client.finish();
+
+    // 逐请求元数据允许直接调用。自报名称相同的另一个进程仍使用自己获准的配置。
+    let mut other = Client::start(&sandbox, "other", true);
+    let listed = other.data("list_projects", json!({}));
+    assert_eq!(listed["projects"][0]["id"], forbidden);
+    assert_eq!(listed["projects"].as_array().expect("项目数组").len(), 1);
+    other.denied("job_status", json!({"project":allowed}));
+    other.finish();
+    sandbox.run(&["log", "verify", "--json"]).success();
+}
+
+fn wait_for_job(client: &mut Client, project: &str, job: &str) -> Value {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let status = client.data("job_status", json!({"project":project,"job_id":job}));
+        assert_matches_schema("mcp.pipeline-status", &status);
+        match status["job"]["state"].as_str() {
+            Some("completed") => return status["job"].clone(),
+            Some("running") => {}
+            _ => panic!("导入应成功收尾，错误类别为 {}", status["job"]["error"]),
+        }
+        assert!(Instant::now() < deadline, "任务应在时限内收尾");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

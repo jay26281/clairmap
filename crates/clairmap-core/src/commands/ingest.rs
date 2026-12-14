@@ -360,7 +360,12 @@ const DOC_LOCATE_ARGS: &[ArgSpec] = &[
         "预期出处的 wall_ms:counter，与 --expect-provenance-by 同用",
     ),
     ArgSpec::option("expect_provenance_by", "客户端 ID", "预期出处的写入客户端"),
-    ArgSpec::option("limit", "条数", "一页最多检查的关联提及（缺省和上限为 8）").integer(),
+    ArgSpec::option(
+        "limit",
+        "条数",
+        "按整个块定位时加此项可反查提及；每页最多核对 1–8 条提及，区间定位缺省 8",
+    )
+    .integer(),
     ArgSpec::option("cursor", "游标", "继续检查同一位置的关联提及"),
 ];
 
@@ -376,6 +381,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "导入文件或文件夹：加密入库、判重、记录来源与批次，给出逐项报告，然后接着解析（中断后重跑同一条命令即续导）",
             |engine, params: ImportParams| import(engine, params),
         )
+        .mcp("ingest_path")
         .args(IMPORT_ARGS)
         // ADR-0052 的契约先行：这些字段待核心线实现后开放。
         .pending_fields(&["category", "tag"])
@@ -543,6 +549,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .needs_state()
         .sample(sample_doc),
         CommandSpec::engine("doc.locate", "定位原文，并查看与所选位置相关的提及及图谱证据", doc_locate)
+            .mcp("preview_block")
             .args(DOC_LOCATE_ARGS)
             .qa_view(super::qa_tools::DOC_LOCATE)
             .examples(&[
@@ -943,12 +950,15 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
     let until = params.until.unwrap_or_default();
     let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::Import)?;
     let config = write_config(engine, &runtime, &session.id)?;
-    let masked = config.display.mask_secrets;
+    let masked = engine.mcp_access.is_none() && config.display.mask_secrets;
     let log =
         super::runtime_log::RuntimeLog::new(runtime.locations.data_dir.path.clone(), config.log);
     let no_parse = params.no_parse;
     let no_ocr = params.no_ocr;
-    let request = import_request(&runtime, &session, params, config.import);
+    let mut request = import_request(&runtime, &session, params, config.import);
+    if let Some(access) = &engine.mcp_access {
+        request.allowed_roots = Some(access.roots.iter().map(std::path::PathBuf::from).collect());
+    }
     let progress = |progress: Progress| engine.emit_progress(event_of(progress));
     match ingest::run_import(&session, &request, &progress) {
         Ok(outcome) => {
@@ -975,11 +985,60 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
             }
             Ok(reply)
         }
+        Err(IngestError::Denied {
+            error_class: "mcp_root_denied",
+        }) => Err(CommandError::new(
+            ErrorCode::Denied,
+            "路径不在此 MCP 客户端允许的根目录内",
+        )),
         Err(IngestError::Denied { error_class }) => {
             Err(own_data_denied(&runtime, &session, error_class))
         }
         Err(error) => Err(ingest_error(error)),
     }
+}
+
+pub(crate) fn mcp_upload(
+    engine: &Engine,
+    params: clairmap_contracts::mcp::McpUpload,
+    bytes: &[u8],
+) -> Result<ImportReport, CommandError> {
+    if engine.mcp_access.is_none() {
+        return Err(CommandError::new(ErrorCode::Denied, "MCP 文件须经授权分派"));
+    }
+    let _scope = crate::runtime::WriteCommandScope::enter(true);
+    let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::Import)?;
+    let config = write_config(engine, &runtime, &session.id)?;
+    if config
+        .import
+        .max_file_size_mb
+        .is_some_and(|max| bytes.len() as u64 > max.saturating_mul(1024 * 1024))
+    {
+        return Err(CommandError::usage("文件超过项目导入大小限制"));
+    }
+    let lock = super::lifecycle::mutation_lock(engine, &session, AuditAction::Import)?;
+    let mut report = ingest::run_upload(
+        &session,
+        &params.file_name,
+        bytes,
+        params.source.as_deref(),
+        params.on_duplicate.unwrap_or(config.import.on_duplicate),
+    )
+    .map_err(ingest_error)?;
+    drop(lock);
+    (report.parse, report.pipeline) = super::pipeline::auto_follow(
+        engine,
+        &runtime,
+        &session,
+        super::pipeline::Followup {
+            until: params.until.unwrap_or_default(),
+            trigger: Trigger::Import,
+            no_ocr: params.no_ocr,
+            parse_limit: None,
+        },
+    );
+    super::log::checkpoint_global_chain(engine);
+    Ok(report)
 }
 
 /// 有失败条目或命中限额时结果集为 `PARTIAL`：`data` 仍是完整报告（含接着解析的结果 `parse`）。
@@ -1411,13 +1470,34 @@ fn doc_locate(engine: &Engine, params: DocLocateParams) -> Result<Reply<DocLocat
     use std::time::{Duration, Instant};
 
     const COMMAND: &str = "doc.locate";
-    if !matches!(engine.via, Via::Cli | Via::Gui) {
+    if !matches!(engine.via, Via::Cli | Via::Gui) && engine.mcp_access.is_none() {
         return Err(CommandError::new(ErrorCode::Denied, "此入口未开放原文定位"));
     }
     let request = location::validate(&params).map_err(locate_read_error)?;
     let mut target = read_target(engine, params.project.as_deref())?;
     let mut db = target.open()?;
     target.check_migrations(&db)?;
+    if params.block.is_some()
+        && params.start.is_none()
+        && params.limit.is_none()
+        && params.cursor.is_none()
+    {
+        let result = db
+            .read(|view| {
+                Ok((|| {
+                    let document = ingest::search_resolve_document(view, &params.document)
+                        .map_err(ingest_error)?;
+                    location::block_position(view, &target.project, &document, &request)
+                        .map_err(locate_read_error)?
+                        .ok_or_else(|| {
+                            CommandError::new(ErrorCode::NotFound, "此文档或所选位置不可见")
+                        })
+                })())
+            })
+            .map_err(fixed_error)??;
+        target.recheck()?;
+        return Ok(Reply::ok(result));
+    }
     let keys = target.keys()?;
     let ids = HmacIds::new(keys.id_key());
     let dir = target.dir();

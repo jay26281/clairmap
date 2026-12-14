@@ -231,6 +231,12 @@ pub enum QaCitation {
         /// 打开引用时在活快照取得的原文窗口。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<Box<LocateWindow>>,
+        /// 表格行的所有单元格锚点，按原文顺序排列。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        row_locations: Vec<SourceLocation>,
+        /// 打开表格行引用时，在同一活快照核实的一整行窗口。
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        row_windows: Vec<LocateWindow>,
     },
     Unavailable {
         citation_id: QaCitationId,

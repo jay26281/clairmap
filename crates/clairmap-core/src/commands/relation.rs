@@ -48,6 +48,7 @@ const SHOW_ARGS: &[ArgSpec] = &[
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::engine("relation.list", "列出项目的关系", list)
+            .mcp("get_relations")
             .scope(Scope::Project)
             .needs_state()
             .args(&LIST_ARGS)

@@ -2,6 +2,7 @@
 
 pub(super) mod input;
 mod project;
+mod table;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -56,6 +57,10 @@ pub(crate) struct Evidence {
     #[serde(skip)]
     pub(crate) mention: Option<MentionProof>,
     #[serde(skip)]
+    row_locations: Vec<SourceLocation>,
+    #[serde(skip)]
+    window_spans: Vec<(SourceLocation, std::ops::Range<usize>)>,
+    #[serde(skip)]
     data_revision: Option<u64>,
 }
 
@@ -71,6 +76,8 @@ pub(crate) struct Proof {
     pub(crate) source_type: QaSourceKind,
     pub(crate) object_id: String,
     pub(crate) location: Option<SourceLocation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) row_locations: Vec<SourceLocation>,
     pub(crate) mention: Option<MentionProof>,
     pub(crate) document_epoch: Option<clairmap_contracts::location::EvidenceRevision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -88,6 +95,7 @@ impl Evidence {
             source_type: self.source_type,
             object_id: self.object_id.clone(),
             location: Some(self.location.clone()),
+            row_locations: self.row_locations.clone(),
             mention: self.mention.clone(),
             document_epoch: None,
             data_revision: self.data_revision,
@@ -114,6 +122,8 @@ impl Evidence {
             citable,
             object: None,
             mention: None,
+            row_locations: Vec::new(),
+            window_spans: Vec::new(),
             data_revision: None,
         }
     }
@@ -239,20 +249,17 @@ impl Tools {
         )
     }
 
-    pub(crate) fn citation_window(
+    pub(crate) fn citation_windows(
         &self,
         proof: &Proof,
         deadline: Instant,
-    ) -> Result<Option<LocateWindow>, CommandError> {
+    ) -> Result<Option<Vec<LocateWindow>>, CommandError> {
         self.scope.inspect(
             deadline.min(Instant::now() + TIME_LIMIT),
             Arc::new(AtomicBool::new(false)),
             READ_ROWS,
             SCAN_BYTES,
-            |snap| {
-                Ok(views::verified_windows(snap, proof)?
-                    .and_then(|windows| windows.into_iter().next()))
-            },
+            |snap| views::verified_windows(snap, proof),
         )
     }
 
@@ -262,7 +269,7 @@ impl Tools {
         evidence: &[(&Proof, bool)],
         deadline: Instant,
         cancelled: Arc<AtomicBool>,
-    ) -> Result<Option<Vec<Option<LocateWindow>>>, CommandError> {
+    ) -> Result<Option<Vec<Option<Vec<LocateWindow>>>>, CommandError> {
         self.scope
             .inspect(deadline, cancelled, READ_ROWS * 4, SCAN_BYTES, |snap| {
                 let revision = evidence_revision(snap)?;
@@ -272,9 +279,7 @@ impl Tools {
                 for &(row, cited) in evidence {
                     let key = proof_key(row)?;
                     let window = if cited {
-                        let Some(window) = views::verified_windows(snap, row)?
-                            .and_then(|windows| windows.into_iter().next())
-                        else {
+                        let Some(window) = views::verified_windows(snap, row)? else {
                             return Ok(None);
                         };
                         Some(window)
@@ -352,25 +357,51 @@ impl Tools {
     fn charge_windows(&mut self, page: &mut Page, limit: usize) -> Result<usize, CommandError> {
         let mut charged = 0;
         for (index, row) in page.rows.iter().enumerate() {
-            let mut location =
-                serde_json::to_value(&row.location).map_err(|_| invalid_registry())?;
-            let fields = location.as_object_mut().ok_or_else(invalid_registry)?;
-            fields.remove("range");
-            fields.remove("locator");
-            fields.remove("block_seq");
-            location.sort_all_objects();
-            let ranges = self.windows.entry(location.to_string()).or_default();
-            let span = row.excerpt.start..row.excerpt.end;
-            let overlap: usize = ranges
-                .iter()
-                .map(|old| {
-                    span.end
-                        .min(old.end)
-                        .saturating_sub(span.start.max(old.start))
-                })
-                .sum();
-            let bytes = span.len() - overlap;
-            if bytes > limit - charged {
+            let mut updated = std::collections::HashMap::new();
+            let mut row_bytes = 0;
+            let primary = (row.location.clone(), row.excerpt.start..row.excerpt.end);
+            let spans = if row.window_spans.is_empty() {
+                std::slice::from_ref(&primary)
+            } else {
+                &row.window_spans
+            };
+            for (anchor, span) in spans {
+                let mut location = serde_json::to_value(anchor).map_err(|_| invalid_registry())?;
+                let fields = location.as_object_mut().ok_or_else(invalid_registry)?;
+                fields.remove("range");
+                fields.remove("locator");
+                fields.remove("block_seq");
+                location.sort_all_objects();
+                let key = location.to_string();
+                let ranges = updated
+                    .entry(key.clone())
+                    .or_insert_with(|| self.windows.get(&key).cloned().unwrap_or_default());
+                let overlap: usize = ranges
+                    .iter()
+                    .map(|old| {
+                        span.end
+                            .min(old.end)
+                            .saturating_sub(span.start.max(old.start))
+                    })
+                    .sum();
+                let bytes = span.len() - overlap;
+                row_bytes += bytes;
+                if bytes != 0 {
+                    let mut span = span.clone();
+                    ranges.retain(|old| {
+                        if old.end < span.start || old.start > span.end {
+                            true
+                        } else {
+                            span.start = span.start.min(old.start);
+                            span.end = span.end.max(old.end);
+                            false
+                        }
+                    });
+                    ranges.push(span);
+                    ranges.sort_by_key(|range| range.start);
+                }
+            }
+            if row_bytes > limit - charged {
                 page.rows.truncate(index);
                 page.truncated = true;
                 page.more = Some(true);
@@ -378,21 +409,8 @@ impl Tools {
                 page.mark_gap(QaGap::BudgetExceeded);
                 break;
             }
-            charged += bytes;
-            if bytes != 0 {
-                let mut span = span;
-                ranges.retain(|old| {
-                    if old.end < span.start || old.start > span.end {
-                        true
-                    } else {
-                        span.start = span.start.min(old.start);
-                        span.end = span.end.max(old.end);
-                        false
-                    }
-                });
-                ranges.push(span);
-                ranges.sort_by_key(|range| range.start);
-            }
+            charged += row_bytes;
+            self.windows.extend(updated);
         }
         Ok(charged)
     }
@@ -471,7 +489,8 @@ pub(super) fn invalid_input() -> CommandError {
 
 fn definition(spec: &CommandSpec) -> Result<Tool, CommandError> {
     let view = spec.qa_read_view().ok_or_else(invalid_registry)?;
-    let name = spec.derived_mcp_name();
+    // 问答工具名从规范命令名派生，外部 MCP 别名由各自的入口决定。
+    let name = spec.name.replace('.', "_");
     let contract = spec
         .params
         .and_then(clairmap_contracts::find_contract)
