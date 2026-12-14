@@ -69,6 +69,7 @@ fn grf_001_plt_009_pending_detail_has_no_payload_and_renders_projection() {
             state: ProjectionState::Pending,
             reason: Some(ProjectionReason::Queued),
             pending: Some(1),
+            failed: None,
         }),
     };
     let notice = CommandAdvice::new("graph.republish_stale", "图谱投影待更新。");

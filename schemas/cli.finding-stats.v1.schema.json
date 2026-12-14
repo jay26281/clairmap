@@ -168,12 +168,21 @@
       "type": "string"
     },
     "ProjectionState": {
-      "enum": [
-        "current",
-        "backfill_required",
-        "pending"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "current",
+            "backfill_required",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "没有可消费的图谱待办，仍有失败资料。结果覆盖不完整。",
+          "type": "string"
+        }
+      ]
     },
     "RiskCoverage": {
       "enum": [

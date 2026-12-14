@@ -511,17 +511,35 @@
       "type": "string"
     },
     "ProjectionState": {
-      "enum": [
-        "current",
-        "backfill_required",
-        "pending"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "current",
+            "backfill_required",
+            "pending"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "没有可消费的图谱待办，仍有失败资料。结果覆盖不完整。",
+          "type": "string"
+        }
+      ]
     },
     "ProjectionStatus": {
       "additionalProperties": false,
       "description": "图谱投影覆盖情况；未完成的空页不代表不存在匹配结果。",
       "properties": {
+        "failed": {
+          "description": "已登记的失败资料数。原因与重试见 `pipeline failures` 和 `pipeline retry` 的图谱段。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "pending": {
           "format": "uint64",
           "minimum": 0,

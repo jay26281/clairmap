@@ -240,6 +240,7 @@ pub(super) fn coverage(view: &Query<'_>) -> Result<(u64, ProjectionStatus), SqlE
             state: code(r, 1)?,
             reason: r.get_opt_text(2)?.map(|text| parse_enum(&text).ok_or_else(|| SqlError::row_shape(2))).transpose()?,
             pending: Some(u64::try_from(r.get_i64(3)?).map_err(|_| SqlError::row_shape(3))?),
+            failed: None,
         })),
     )?;
     // 只读接口阶段：空图（代次 0）之后首次抽取可能还未接失效回调，不能继续声称完整。
@@ -255,6 +256,13 @@ pub(super) fn coverage(view: &Query<'_>) -> Result<(u64, ProjectionStatus), SqlE
 pub(super) fn has_projection_documents(view: &Query<'_>) -> Result<bool, SqlError> {
     Ok(view.query_i64(
         "SELECT EXISTS(SELECT 1 FROM grf_doc_projection WHERE state != 'removed')",
+        &[],
+    )? != 0)
+}
+
+pub(super) fn has_current_documents(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT published_documents FROM grf_projection_state WHERE key='project'",
         &[],
     )? != 0)
 }

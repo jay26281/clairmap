@@ -326,6 +326,10 @@ pub(super) fn maintain_graph(
                     "graph.republish_stale",
                     "图谱尚未完整，可以继续发布。规则变更后可重新抽取过期资料。",
                 ),
+                ProjectionState::Failed => (
+                    "graph.projection_failed",
+                    "图谱有资料处理失败，可用 pipeline failures --segment graph 查看原因。",
+                ),
                 ProjectionState::Current => ("graph.projection_updated", ""),
             };
             let mut notice = CommandAdvice::new(code, summary + next)
@@ -333,6 +337,9 @@ pub(super) fn maintain_graph(
                 .with_param("failed", report.failed);
             if let Some(pending) = report.projection.pending {
                 notice = notice.with_param("pending", pending);
+            }
+            if let Some(failed) = report.projection.failed {
+                notice = notice.with_param("failed_total", failed);
             }
             notice
         }

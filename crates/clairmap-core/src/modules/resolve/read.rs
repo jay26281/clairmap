@@ -177,6 +177,7 @@ impl<'a, 'db> Snapshot<'a, 'db> {
                 state: ProjectionState::Pending,
                 reason: Some(ProjectionReason::BudgetExceeded),
                 pending: None,
+                ..self.projection
             };
         }
         if (self.stale.get() || self.uses_old_rules())
@@ -186,6 +187,7 @@ impl<'a, 'db> Snapshot<'a, 'db> {
                 state: ProjectionState::Pending,
                 reason: Some(ProjectionReason::StaleInput),
                 pending: None,
+                ..self.projection
             }
         } else {
             self.projection

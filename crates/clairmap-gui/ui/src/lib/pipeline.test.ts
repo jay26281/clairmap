@@ -12,6 +12,7 @@ import {
   overall,
   rulesChanged,
   shownState,
+  summaryPending,
   waitAction,
   type PipelineStatus,
   type SegmentStatus,
@@ -113,6 +114,14 @@ describe("后台推进的节奏", () => {
     expect(hasWork({ caught_up: false, segments: [seg({ segment: "index", state: "waiting_lock", pending: 9 })] }, none)).toBe(false);
     expect(hasWork({ caught_up: false, segments: [seg({ segment: "llm", state: "disabled", pending: 9 })] }, none)).toBe(false);
     expect(hasWork(null, none)).toBe(false);
+    // 老项目只剩导航摘要待补齐：待办与进行中都是 0，也要推进；暂停、等锁、不适用照旧不推
+    const summary = seg({ segment: "extract", state: "queued", total: 343, done: 343, summary_pending: true });
+    expect(hasWork({ caught_up: false, segments: [summary] }, none)).toBe(true);
+    expect(hasWork({ caught_up: false, segments: [summary] }, (segment) => segment === "extract")).toBe(false);
+    expect(hasWork({ caught_up: false, segments: [{ ...summary, state: "waiting_lock" }] }, none)).toBe(false);
+    expect(summaryPending({ caught_up: false, segments: [summary] })).toBe(true);
+    expect(summaryPending({ caught_up: true, segments: [{ ...summary, summary_pending: false }] })).toBe(false);
+    expect(summaryPending(null)).toBe(false);
   });
 
   it("退避 5 秒起，翻倍，至多 60 秒", () => {

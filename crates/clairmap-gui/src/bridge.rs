@@ -1060,6 +1060,7 @@ mod tests {
             state: ProjectionState::Pending,
             reason: Some(ProjectionReason::Queued),
             pending: Some(3),
+            failed: None,
         };
         let reply = commands::CommandReply {
             data: Value::Null,

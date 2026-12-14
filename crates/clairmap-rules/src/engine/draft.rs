@@ -26,7 +26,7 @@ use clairmap_contracts::rulepack::RelaxLevel;
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
 use super::session::{FedBlock, Stop};
 use super::support;
-use super::util::{hidden_reason_name, line_range};
+use super::util::{hidden_reason_name, key_last_segment, key_prefix, line_range};
 use super::{CandidateMention, EXTERNAL_REF_RULE, ExtractError, ExtractSession};
 use crate::canon::{self, CanonError, Scope};
 use crate::ids::mention_id;
@@ -114,6 +114,8 @@ struct Anchor {
     system_id: Option<String>,
     /// `web_path` 的站点键。
     site: Option<String>,
+    /// 纯文本配置中，这个值所属端点键的路径前缀。
+    config_prefix: Option<Box<str>>,
 }
 
 /// 待会话结束时再算规范值的密钥类候选（指纹在 `metadata` 子块里，晚于原文块到达）。
@@ -269,6 +271,95 @@ fn embedded_system(raw: &str) -> Option<String> {
     canon::host_key(system).ok()
 }
 
+/// 普通文本中完整的同级键路径与值边界。结构化块本来就只把值送给匹配器。
+fn dotted_assignment(line: &str) -> Option<(&str, usize)> {
+    ['=', ':'].into_iter().find_map(|delimiter| {
+        let separator = line.find(delimiter)?;
+        let key = line[..separator]
+            .split_ascii_whitespace()
+            .next_back()?
+            .trim_matches(['"', '\'']);
+        (key.contains('.')
+            && (delimiter == '=' || endpoint_key(key) || account_key(key))
+            && key.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'[' | b']')
+            }))
+        .then_some((key, separator + 1))
+    })
+}
+
+fn endpoint_key(key: &str) -> bool {
+    [
+        "host",
+        "hostname",
+        "host_name",
+        "server",
+        "ip",
+        "address",
+        "addr",
+        "url",
+        "jdbc_url",
+        "jdbcurl",
+        "endpoint",
+        "service",
+        "service_endpoint",
+    ]
+    .iter()
+    .any(|label| key_last_segment(key).eq_ignore_ascii_case(label))
+}
+
+fn account_key(key: &str) -> bool {
+    [
+        "username",
+        "user",
+        "user_name",
+        "login",
+        "usr",
+        "uid",
+        "account",
+    ]
+    .iter()
+    .any(|label| key_last_segment(key).eq_ignore_ascii_case(label))
+}
+
+/// 扁平配置的账号只认同一块、相同键路径前缀下唯一的主机。
+/// 外层 Option 表示是否确实读到了配置账号键；空的系统标识仍走文档兜底。
+fn config_account_system(draft: &Draft, anchors: &[Anchor], text: &str) -> Option<Option<String>> {
+    let line = line_range(text, draft.span.start as usize);
+    let (key, value) = dotted_assignment(&text[line.0..line.1])?;
+    if (draft.span.start as usize) < line.0 + value || !account_key(key) {
+        return None;
+    }
+    let prefix = key_prefix(key);
+    let mut system = None;
+    for anchor in anchors.iter().filter(|anchor| {
+        anchor.block == draft.block
+            && anchor
+                .config_prefix
+                .as_deref()
+                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(prefix))
+    }) {
+        let Some(candidate) = anchor.system_id.as_deref() else {
+            continue;
+        };
+        let candidate = if anchor.entity_type == EntityType::Service {
+            service_host(candidate).and_then(|host| canon::host_key(host).ok())
+        } else {
+            Some(candidate.to_owned())
+        };
+        if let Some(candidate) = candidate {
+            if system
+                .as_ref()
+                .is_some_and(|previous| previous != &candidate)
+            {
+                return Some(None);
+            }
+            system = Some(candidate);
+        }
+    }
+    Some(system)
+}
+
 /// 裸端口：`8080`、`53/udp`。返回端口与协议。
 pub(crate) fn bare_port(raw: &str) -> Option<(&str, Option<&str>)> {
     let raw = raw.trim();
@@ -392,7 +483,7 @@ impl ExtractSession<'_> {
         let need_site = drafts
             .iter()
             .any(|draft| draft.entity_type == EntityType::WebPath);
-        let mut anchors: Vec<Anchor> = Vec::new();
+        let mut anchors = Vec::new();
         for (index, draft) in drafts.iter().enumerate() {
             if relaxed {
                 self.check_deadline()?;
@@ -411,6 +502,16 @@ impl ExtractSession<'_> {
             {
                 continue;
             }
+            let block = &self.buffer[draft.block];
+            let line = line_range(&block.text, draft.span.start as usize);
+            let assignment = dotted_assignment(&block.text[line.0..line.1]);
+            // 域名等候选晚于作用域绑定才降噪。键名在此先退出锚点池。
+            if assignment.is_some_and(|(_, value)| (draft.span.start as usize) < line.0 + value) {
+                continue;
+            }
+            let config_prefix = assignment
+                .filter(|(key, _)| need_system && endpoint_key(key))
+                .map(|(key, _)| Box::<str>::from(key_prefix(key)));
             let host_key = || {
                 (need_system || need_site)
                     .then(|| canon::host_key(&draft.value).ok())
@@ -430,10 +531,13 @@ impl ExtractSession<'_> {
                     },
                     None => None,
                 },
+                EntityType::Url | EntityType::ConnectionString
+                    if need_system && config_prefix.is_some() =>
+                {
+                    service_host(&draft.value).and_then(|host| canon::host_key(host).ok())
+                }
                 _ => None,
             };
-            let block = &self.buffer[draft.block];
-            let line = line_range(&block.text, draft.span.start as usize);
             let site = match draft.entity_type {
                 EntityType::Domain
                     if need_site
@@ -456,6 +560,7 @@ impl ExtractSession<'_> {
                 entity_type: draft.entity_type,
                 system_id,
                 site,
+                config_prefix,
             });
         }
 
@@ -473,22 +578,24 @@ impl ExtractSession<'_> {
                 EntityType::Account => match embedded_system(&draft.value) {
                     // 原文自带 `@系统` 且是全局主机键：原文写明的优先于近邻锚点（裁决 V12）。
                     Some(system) => ScopeChoice::Known(system),
-                    None => {
-                        match nearest_anchor(
-                            draft,
-                            &anchors,
-                            unit,
-                            neighbors,
-                            &self.buffer,
-                            |anchor| anchor.system_id.is_some(),
-                        ) {
-                            Some(anchor) => match anchors[anchor].system_id.clone() {
-                                Some(system_id) => ScopeChoice::Known(system_id),
-                                None => ScopeChoice::Unknown,
-                            },
-                            None => ScopeChoice::Unknown,
-                        }
-                    }
+                    None => config_account_system(draft, &anchors, &self.buffer[draft.block].text)
+                        .unwrap_or_else(|| {
+                            nearest_anchor(
+                                draft,
+                                &anchors,
+                                unit,
+                                neighbors,
+                                &self.buffer,
+                                |anchor| {
+                                    anchor.system_id.is_some()
+                                        && (anchor.block != draft.block
+                                            || anchor.span.end <= draft.span.start
+                                            || draft.span.end <= anchor.span.start)
+                                },
+                            )
+                            .and_then(|anchor| anchors[anchor].system_id.clone())
+                        })
+                        .map_or(ScopeChoice::Unknown, ScopeChoice::Known),
                 },
                 EntityType::WebPath => {
                     match nearest_anchor(draft, &anchors, unit, neighbors, &self.buffer, |anchor| {

@@ -11,7 +11,7 @@ export type PipelineSegment = "parse" | "extract" | "graph" | "index" | "llm";
 export const SEGMENTS: readonly PipelineSegment[] = ["parse", "extract", "graph", "index", "llm"];
 
 export type SegmentUnit = "document" | "index_target" | "llm_job";
-export type SegmentState = "running" | "waiting_lock" | "waiting" | "idle" | "disabled";
+export type SegmentState = "running" | "waiting_lock" | "waiting" | "queued" | "idle" | "disabled";
 export type WaitCondition =
   | "awaiting_password"
   | "held"
@@ -249,11 +249,23 @@ export function nextBackoff(previous: number): number {
   return previous === 0 ? 5000 : Math.min(previous * 2, 60000);
 }
 
-/** 没暂停的段里还有可做的事（等锁的段不算：别的程序在处理，靠退避再试）。 */
+/**
+ * 没暂停的段里还有可做的事（等锁的段不算：别的程序在处理，靠退避再试）。
+ * 只剩导航摘要待补齐（`summary_pending`，老项目升级后）时待办与进行中都是 0，也要调用 `pipeline.run` 才会补齐。
+ */
 export function hasWork(status: PipelineStatus | null, paused: (segment: PipelineSegment) => boolean): boolean {
   return (status?.segments ?? []).some(
-    (segment) => !paused(segment.segment) && segment.state !== "disabled" && segment.state !== "waiting_lock" && remainingOf(segment) > 0,
+    (segment) =>
+      !paused(segment.segment) &&
+      segment.state !== "disabled" &&
+      segment.state !== "waiting_lock" &&
+      (remainingOf(segment) > 0 || segment.summary_pending === true),
   );
+}
+
+/** 还有导航摘要没补齐（任一段的 `summary_pending`）；补齐后资料页的导航要重取一次分面。 */
+export function summaryPending(status: PipelineStatus | null): boolean {
+  return (status?.segments ?? []).some((segment) => segment.summary_pending === true);
 }
 
 // —— 数据来源 ——
