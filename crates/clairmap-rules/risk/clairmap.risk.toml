@@ -1,0 +1,328 @@
+# 风险规则 v1（D183）。默认口令直接使用经过校验的弱口令词典 vendor_default 档，不在这里重复。
+# 外部主机名单仅作离线识别。没有来自客户项目的主机、账号或口令。
+format_version = 1
+id = "clairmap.risk"
+name = "内置风险规则"
+version = "1.0.0"
+
+[[lists]]
+id = "privileged-names-strong"
+kind = "account_name"
+entries = ["root", "administrator", "admin", "sa", "sys", "system", "sysadmin", "superadmin", "super_admin", "superuser", "dba", "sysdba", "postgres", "krbtgt", "超级管理员", "系统管理员", "管理员"]
+
+[[lists]]
+id = "privileged-names-product"
+kind = "account_name"
+entries = ["oracle", "weblogic", "elastic", "nacos", "tomcat"]
+
+[[lists]]
+id = "privileged-name-parts"
+kind = "account_part"
+entries = ["admin", "adm", "root", "super", "sys"]
+
+[[lists]]
+id = "admin-groups"
+kind = "admin_group"
+entries = ["domain admins", "enterprise admins", "administrators", "wheel", "sudo", "dba"]
+
+[[lists]]
+id = "honeytokens"
+kind = "domain_suffix"
+entries = ["canarytokens.org", "tracking.example.invalid"]
+
+[[lists]]
+id = "callbacks"
+kind = "domain_suffix"
+entries = ["dnslog.cn", "ceye.io", "burpcollaborator.net", "oastify.com", "interact.sh"]
+
+[[lists]]
+id = "callback-labels"
+kind = "domain_label"
+entries = ["oast"]
+
+[[lists]]
+id = "tracking-paths"
+kind = "tracking_path"
+entries = ["/t.gif", "/pixel", "/track", "/beacon", "/open"]
+
+[[lists]]
+id = "password-suffixes"
+kind = "password_suffix"
+entries = ["123", "@123", "1", "!"]
+
+[[lists]]
+id = "keyboard-sequences"
+kind = "keyboard_sequence"
+entries = ["qwertyuiop", "asdfghjkl", "zxcvbnm", "1234567890"]
+
+[[lists]]
+id = "fixed-otps"
+kind = "fixed_otp"
+entries = ["000000", "123456", "888888"]
+
+[[rules]]
+id = "plaintext-credential"
+finding_type = "plaintext_credential"
+detector = "secret_exposure"
+[rules.params]
+types = ["credential", "private_key", "access_key", "connection_string", "webhook"]
+[[rules.subkinds]]
+subkind = "password"
+severity = "high"
+remediation = "立即更换该口令，检查使用它的账号近期有无异常登录。把口令从资料中删除，改由口令管理工具或密钥管理服务保存。"
+[[rules.subkinds]]
+subkind = "file_password"
+severity = "medium"
+remediation = "更换文档或压缩包口令，通过独立渠道交付新口令。"
+[[rules.subkinds]]
+subkind = "api_secret"
+severity = "high"
+remediation = "立即吊销并轮换该凭据，检查近期调用记录。把凭据移出资料并存入密钥管理服务。"
+[[rules.subkinds]]
+subkind = "session_or_invite"
+severity = "medium"
+remediation = "撤销受影响的会话或邀请，检查近期使用记录。"
+[[rules.subkinds]]
+subkind = "low_value_secret"
+severity = "low"
+remediation = "更换已暴露的秘密，并限制相关资料的访问。"
+[[rules.subkinds]]
+subkind = "mnemonic"
+severity = "critical"
+remediation = "立即更换受助记词保护的密钥，迁移受影响的资产。"
+[[rules.subkinds]]
+subkind = "private_key"
+severity = "high"
+remediation = "吊销并更换该密钥对，替换所有部署了对应公钥或证书的位置。"
+[[rules.subkinds]]
+subkind = "cloud_key"
+severity = "high"
+remediation = "立即吊销并轮换该凭据，检查近期调用记录。把凭据移出资料并存入密钥管理服务。"
+[[rules.subkinds]]
+subkind = "access_key_id"
+severity = "low"
+remediation = "核对对应密钥是否有暴露，检查近期调用记录。"
+[[rules.subkinds]]
+subkind = "connection_string"
+severity = "high"
+remediation = "立即更换该口令，检查使用它的账号近期有无异常登录。把口令从资料中删除，改由口令管理工具或密钥管理服务保存。"
+[[rules.subkinds]]
+subkind = "webhook"
+severity = "medium"
+remediation = "在群设置里重置机器人地址，确认近期没有异常消息。"
+[[rules.subkinds]]
+subkind = "token_in_url"
+severity = "high"
+remediation = "立即吊销并轮换该凭据，检查近期调用记录。把凭据移出资料并存入密钥管理服务。"
+
+[[rules]]
+id = "password-reuse"
+finding_type = "password_reuse"
+detector = "password_reuse"
+[rules.params]
+credential_kinds = ["password", "passphrase", "default_password", "device_local"]
+[[rules.subkinds]]
+subkind = "cross_account"
+severity = "high"
+remediation = "为每个账号分别设置不同的口令，优先更换高权限账号与对外系统的口令。启用口令管理工具。"
+[[rules.subkinds]]
+subkind = "suspected"
+severity = "medium"
+remediation = "为每个账号分别设置不同的口令，优先更换高权限账号与对外系统的口令。启用口令管理工具。"
+
+[[rules]]
+id = "privileged-account-exposure"
+finding_type = "privileged_account_exposure"
+detector = "privileged_account"
+[rules.lists]
+strong_names = "privileged-names-strong"
+product_names = "privileged-names-product"
+name_parts = "privileged-name-parts"
+admin_groups = "admin-groups"
+[[rules.subkinds]]
+subkind = "name_only"
+severity = "low"
+remediation = "确认高权限账号的口令已更换并符合复杂度要求，限制登录来源并启用多因素认证。清除资料里的账号口令组合。"
+[[rules.subkinds]]
+subkind = "with_target"
+severity = "medium"
+remediation = "确认高权限账号的口令已更换并符合复杂度要求，限制登录来源并启用多因素认证。清除资料里的账号口令组合。"
+[[rules.subkinds]]
+subkind = "with_secret"
+severity = "high"
+remediation = "确认高权限账号的口令已更换并符合复杂度要求，限制登录来源并启用多因素认证。清除资料里的账号口令组合。"
+
+[[rules]]
+id = "default-or-weak-password"
+finding_type = "default_or_weak_password"
+detector = "weak_password"
+[rules.params]
+credential_kinds = ["password", "otp", "default_password", "device_local"]
+[rules.lists]
+password_suffixes = "password-suffixes"
+keyboard_sequences = "keyboard-sequences"
+fixed_otps = "fixed-otps"
+[[rules.subkinds]]
+subkind = "vendor_default"
+severity = "high"
+remediation = "立即修改默认口令，并检查同型号设备与系统是否也在用默认值。"
+[[rules.subkinds]]
+subkind = "documented_default"
+severity = "high"
+remediation = "立即修改默认口令，并检查同型号设备与系统是否也在用默认值。"
+[[rules.subkinds]]
+subkind = "equals_account"
+severity = "high"
+remediation = "更换为足够长、不含账号名与单位名的随机口令，启用口令复杂度策略与登录失败锁定。"
+[[rules.subkinds]]
+subkind = "dictionary"
+severity = "high"
+remediation = "更换为足够长、不含账号名与单位名的随机口令，启用口令复杂度策略与登录失败锁定。"
+[[rules.subkinds]]
+subkind = "org_name"
+severity = "high"
+remediation = "更换为足够长、不含账号名与单位名的随机口令，启用口令复杂度策略与登录失败锁定。"
+[[rules.subkinds]]
+subkind = "weak_pattern"
+severity = "medium"
+remediation = "更换为足够长、不含账号名与单位名的随机口令，启用口令复杂度策略与登录失败锁定。"
+[[rules.subkinds]]
+subkind = "fixed_otp"
+severity = "high"
+remediation = "关闭固定或万能验证码，验证码必须一次一码、有时效。"
+
+[[rules]]
+id = "bulk-pii-exposure"
+finding_type = "bulk_pii_exposure"
+detector = "bulk_pii"
+[rules.params]
+document_threshold = 10
+project_multiplier = 10
+identity_triples = 10
+[[rules.subkinds]]
+subkind = "low"
+severity = "low"
+remediation = "确认这些个人信息的收集与留存是否必要。删除不需要的信息，对需要的信息做去标识化或加密保存，并限制访问范围。"
+[[rules.subkinds]]
+subkind = "medium"
+severity = "medium"
+remediation = "确认这些个人信息的收集与留存是否必要。删除不需要的信息，对需要的信息做去标识化或加密保存，并限制访问范围。"
+[[rules.subkinds]]
+subkind = "high"
+severity = "high"
+remediation = "确认这些个人信息的收集与留存是否必要。删除不需要的信息，对需要的信息做去标识化或加密保存，并限制访问范围。"
+[[rules.subkinds]]
+subkind = "critical"
+severity = "critical"
+remediation = "确认这些个人信息的收集与留存是否必要。删除不需要的信息，对需要的信息做去标识化或加密保存，并限制访问范围。"
+
+[[rules]]
+id = "sensitive-hidden-content"
+finding_type = "sensitive_hidden_content"
+detector = "hidden_sensitive"
+[rules.params]
+document_threshold = 10
+[[rules.subkinds]]
+subkind = "hidden_secret"
+severity = "high"
+remediation = "对外提供或归档前清理隐藏工作表、行列、批注、修订与文档属性。其中的口令按明文凭据处置。"
+[[rules.subkinds]]
+subkind = "hidden_pii_sensitive"
+severity = "medium"
+remediation = "对外提供或归档前清理隐藏工作表、行列、批注、修订与文档属性。其中的口令按明文凭据处置。"
+[[rules.subkinds]]
+subkind = "hidden_pii_general"
+severity = "low"
+remediation = "对外提供或归档前清理隐藏工作表、行列、批注、修订与文档属性。其中的口令按明文凭据处置。"
+[[rules.subkinds]]
+subkind = "metadata_only"
+severity = "info"
+remediation = "对外提供或归档前清理隐藏工作表、行列、批注、修订与文档属性。其中的口令按明文凭据处置。"
+
+[[rules]]
+id = "external-reference-honeytoken"
+finding_type = "external_reference_honeytoken"
+detector = "external_reference"
+[rules.lists]
+honeytokens = "honeytokens"
+callbacks = "callbacks"
+callback_labels = "callback-labels"
+tracking_paths = "tracking-paths"
+[[rules.subkinds]]
+subkind = "remote_template"
+severity = "high"
+remediation = "不要在联网环境里用办公软件直接打开这份资料。向资料提供方确认外部引用的来源，恶意植入按安全事件处理。分析时使用纯文本预览。"
+[[rules.subkinds]]
+subkind = "unc_path"
+severity = "high"
+remediation = "不要在联网环境里用办公软件直接打开这份资料。向资料提供方确认外部引用的来源，恶意植入按安全事件处理。分析时使用纯文本预览。"
+[[rules.subkinds]]
+subkind = "unc_path_internal"
+severity = "medium"
+remediation = "不要在联网环境里用办公软件直接打开这份资料。向资料提供方确认外部引用的来源，恶意植入按安全事件处理。分析时使用纯文本预览。"
+[[rules.subkinds]]
+subkind = "pdf_launch"
+severity = "high"
+remediation = "不要在联网环境里用办公软件直接打开这份资料。向资料提供方确认外部引用的来源，恶意植入按安全事件处理。分析时使用纯文本预览。"
+[[rules.subkinds]]
+subkind = "external_image"
+severity = "low"
+remediation = "不要在联网环境里用办公软件直接打开这份资料。向资料提供方确认外部引用的来源，恶意植入按安全事件处理。分析时使用纯文本预览。"
+[[rules.subkinds]]
+subkind = "pdf_uri"
+severity = "low"
+remediation = "不要在联网环境里用办公软件直接打开这份资料。向资料提供方确认外部引用的来源，恶意植入按安全事件处理。分析时使用纯文本预览。"
+[[rules.subkinds]]
+subkind = "honeytoken_known"
+severity = "high"
+remediation = "不要在联网环境里用办公软件直接打开这份资料。向资料提供方确认外部引用的来源，恶意植入按安全事件处理。分析时使用纯文本预览。"
+[[rules.subkinds]]
+subkind = "honeytoken_heuristic"
+severity = "medium"
+remediation = "不要在联网环境里用办公软件直接打开这份资料。向资料提供方确认外部引用的来源，恶意植入按安全事件处理。分析时使用纯文本预览。"
+[[rules.subkinds]]
+subkind = "oast_callback"
+severity = "medium"
+remediation = "不要在联网环境里用办公软件直接打开这份资料。向资料提供方确认外部引用的来源，恶意植入按安全事件处理。分析时使用纯文本预览。"
+[[rules.subkinds]]
+subkind = "other"
+severity = "info"
+remediation = "不要在联网环境里用办公软件直接打开这份资料。向资料提供方确认外部引用的来源，恶意植入按安全事件处理。分析时使用纯文本预览。"
+
+[[rules]]
+id = "password-hash-exposure"
+finding_type = "password_hash_exposure"
+detector = "hash_exposure"
+[[rules.subkinds]]
+subkind = "pass_the_hash"
+severity = "high"
+remediation = "更换对应账号的口令。删除资料中的口令哈希，限制访问相关导出文件。"
+[[rules.subkinds]]
+subkind = "fast_hash"
+severity = "medium"
+remediation = "更换对应账号的口令。删除资料中的口令哈希，限制访问相关导出文件。"
+[[rules.subkinds]]
+subkind = "slow_hash"
+severity = "low"
+remediation = "更换对应账号的口令。删除资料中的口令哈希，限制访问相关导出文件。"
+
+[[rules.subkinds]]
+subkind = "unknown_hash"
+severity = "low"
+remediation = "更换对应账号的口令。删除资料中的口令哈希，并核实原系统的口令存储方式。"
+
+[[rules]]
+id = "bulk-credential-exposure"
+finding_type = "bulk_credential_exposure"
+detector = "bulk_credential"
+[rules.params]
+document_threshold = 5
+critical_threshold = 50
+[[rules.subkinds]]
+subkind = "bulk"
+severity = "high"
+remediation = "将集中存放的凭据迁到口令管理工具，删除相关资料及其副本，并更换其中的凭据。"
+[[rules.subkinds]]
+subkind = "critical"
+severity = "critical"
+remediation = "将集中存放的凭据迁到口令管理工具，删除相关资料及其副本，并更换其中的凭据。"

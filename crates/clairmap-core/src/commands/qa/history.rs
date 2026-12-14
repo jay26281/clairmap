@@ -366,6 +366,8 @@ pub(super) fn cite(
     let QaCitation::Exact {
         citation_id,
         window,
+        row_locations,
+        row_windows,
         ..
     } = &mut citation
     else {
@@ -376,9 +378,18 @@ pub(super) fn cite(
         .iter()
         .find(|source| source.citation.as_ref() == Some(citation_id))
         && let Ok(Some(located)) =
-            tools.citation_window(&source.proof, Instant::now() + Duration::from_secs(10))
+            tools.citation_windows(&source.proof, Instant::now() + Duration::from_secs(10))
     {
-        *window = Some(Box::new(located));
+        *window = located
+            .iter()
+            .find(|entry| !entry.excerpt.text.is_empty())
+            .or(located.first())
+            .cloned()
+            .map(Box::new);
+        if !source.proof.row_locations.is_empty() {
+            row_locations.clone_from(&source.proof.row_locations);
+            *row_windows = located;
+        }
         return Ok(Reply::ok(citation));
     }
     Ok(Reply::ok(QaCitation::Unavailable {
@@ -397,24 +408,30 @@ pub(super) fn decode_sources(row: &StoredTurn) -> Result<Vec<Source>, CommandErr
 }
 
 fn recheck(
-    citation: QaCitation,
+    mut citation: QaCitation,
     sources: &[Source],
     tools: &Tools,
     deadline: Instant,
 ) -> QaCitation {
-    if let QaCitation::Exact { citation_id, .. } = &citation {
-        let source = sources
+    if let QaCitation::Exact {
+        citation_id,
+        row_locations,
+        ..
+    } = &mut citation
+    {
+        if let Some(source) = sources
             .iter()
-            .find(|source| source.citation.as_ref() == Some(citation_id));
-        if source.is_none_or(|source| {
-            !tools
+            .find(|source| source.citation.as_ref() == Some(citation_id))
+            && tools
                 .check_proofs(
                     std::slice::from_ref(&source.proof),
                     deadline,
                     Arc::new(AtomicBool::new(false)),
                 )
                 .unwrap_or(false)
-        }) {
+        {
+            row_locations.clone_from(&source.proof.row_locations);
+        } else {
             return QaCitation::Unavailable {
                 citation_id: citation_id.clone(),
                 hint: QaCitationHint::SourceUnavailable,

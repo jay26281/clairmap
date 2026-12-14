@@ -6,6 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::finding::{Disposition, DispositionReason, RiskRunMode};
+
 /// 审计事件格式版本。
 pub const AUDIT_EVENT_VERSION: u32 = 1;
 
@@ -181,6 +183,52 @@ pub enum AuditAction {
     QaSend,
     /// 全局链上的模型启动名额或退避更新。
     LlmDispatch,
+    /// 风险发现的人工处置，只记录操作与计数（D181）。
+    FindingDecision,
+    /// 项目风险分析的有界批次，只记录阶段与计数（D184）。
+    RiskAnalyze,
+}
+
+/// 处置审计的固定操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingDecisionOp {
+    Set,
+    Clear,
+}
+
+/// 项目链上的处置明细。操作 ID 与签名处置日志对应。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindingDecisionDetail {
+    pub op: FindingDecisionOp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<Disposition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<DispositionReason>,
+    #[schemars(range(min = 1, max = 1000))]
+    pub count: u32,
+    #[schemars(length(min = 1, max = 1000))]
+    pub operation_ids: Vec<String>,
+}
+
+/// 风险分析成功路径的长操作明细，失败由审计层写固定错误类别。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RiskAnalyzeDetail {
+    Begin {
+        op_id: String,
+        mode: RiskRunMode,
+    },
+    Done {
+        op_id: String,
+        mode: RiskRunMode,
+        documents: u64,
+        findings_new: u64,
+        findings_changed: u64,
+        findings_gone: u64,
+        pending: u64,
+    },
 }
 
 /// 结果。
@@ -198,15 +246,54 @@ pub enum Outcome {
 /// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。
 pub(crate) fn contracts() -> Vec<crate::Contract> {
     use crate::contract;
-    vec![contract::<AuditEvent>(
-        "log.audit-event",
-        AUDIT_EVENT_VERSION,
-    )]
+    vec![
+        contract::<AuditEvent>("log.audit-event", AUDIT_EVENT_VERSION),
+        contract::<FindingDecisionDetail>("log.finding-decision-detail", 1),
+        contract::<RiskAnalyzeDetail>("log.risk-analyze-detail", 1),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grf_007_grf_008_risk_audit_details_are_structured() {
+        let disposition = FindingDecisionDetail {
+            op: FindingDecisionOp::Set,
+            disposition: Some(Disposition::Fixed),
+            reason: Some(DispositionReason::Rotated),
+            count: 1,
+            operation_ids: vec!["fixture-operation".into()],
+        };
+        let json = serde_json::to_value(disposition).unwrap();
+        assert!(json.get("note").is_none());
+        assert_eq!(json["op"], "set");
+        assert_eq!(json["reason"], "rotated");
+        let mut invalid = json;
+        invalid["note"] = serde_json::json!("仅用于验证未知字段");
+        assert!(serde_json::from_value::<FindingDecisionDetail>(invalid).is_err());
+
+        let detail = RiskAnalyzeDetail::Begin {
+            op_id: "fixture-batch".into(),
+            mode: RiskRunMode::Incremental,
+        };
+        let json = serde_json::to_value(&detail).unwrap();
+        assert_eq!(json["phase"], "begin");
+        assert_eq!(json["mode"], "incremental");
+        assert_eq!(
+            serde_json::from_value::<RiskAnalyzeDetail>(json).unwrap(),
+            detail
+        );
+        assert_eq!(
+            serde_json::to_value(AuditAction::FindingDecision).unwrap(),
+            "finding_decision"
+        );
+        assert_eq!(
+            serde_json::to_value(AuditAction::RiskAnalyze).unwrap(),
+            "risk_analyze"
+        );
+    }
 
     #[test]
     fn log_001_new_action_names_are_snake_case_and_events_roundtrip() {
