@@ -2035,7 +2035,8 @@ hr.r-rule {
   text-decoration: line-through;
 }
 
-.r-member {
+/* 容器成员一行（外层的块带着 r-member 这个种类类名，行本身另起类名，免得两层都成了 flex 把名字挤成一列） */
+.r-member-row {
   display: flex;
   align-items: baseline;
   gap: 8px;

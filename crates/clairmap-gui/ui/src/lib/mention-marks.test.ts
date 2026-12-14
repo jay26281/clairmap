@@ -33,6 +33,8 @@ describe("提及叠加层的位置换算", () => {
   it("检视器按值分组，多的在前", () => {
     expect(displayValue({ raw: "Example.COM", normalized: "example.com" })).toBe("example.com");
     expect(displayValue({ raw: "x", normalized: null })).toBe("x");
+    expect(displayValue({ raw: "aml_app", normalized: "?doc:doc_5b1b68cd66a5647e4b16053a8404de8b#aml_app" })).toBe("aml_app");
+    expect(displayValue({ raw: "postgres", normalized: "postgres@10.12.21.14:5432/tcp" })).toBe("postgres@10.12.21.14:5432/tcp");
     const groups = groupBy(["b", "a", "b", "c", "a", "b"], (item) => item);
     expect(groups.map((group) => [group.key, group.items.length])).toEqual([
       ["b", 3],
