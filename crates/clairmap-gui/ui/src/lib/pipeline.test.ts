@@ -10,6 +10,7 @@ import {
   mockSource,
   nextBackoff,
   overall,
+  rulesChanged,
   shownState,
   waitAction,
   type PipelineStatus,
@@ -33,7 +34,7 @@ const status: PipelineStatus = {
 
 describe("后台流水线的换算", () => {
   it("总进度不算不适用的段，失败相加，是否还有待办看 caught_up", () => {
-    expect(overall(status)).toEqual({ done: 15000, total: 19800, failed: 6, active: true });
+    expect(overall(status)).toEqual({ done: 15000, total: 19800, failed: 6, active: true, consent: 0 });
     expect(overall({ ...status, caught_up: true }).active).toBe(false);
   });
 
@@ -62,6 +63,21 @@ describe("后台流水线的换算", () => {
     // 核心的 idle 只是“没在推进”：还有待办时是排队中，没有待办才是已追平
     expect(shownState(seg({ segment: "index", state: "idle", pending: 182 }), false)).toBe("queued");
     expect(shownState(seg({ segment: "index", state: "idle", total: 9, done: 9 }), false)).toBe("idle");
+  });
+
+  it("规则变更与回填要用户同意：核心算作已追平，界面单独数出来", () => {
+    const changed: PipelineStatus = {
+      caught_up: true,
+      segments: [
+        seg({ segment: "extract", state: "waiting", total: 343, done: 0, waiting: [{ condition: "rules_changed", count: 343 }] }),
+        seg({ segment: "graph", state: "waiting", total: 343, done: 343, waiting: [{ condition: "backfill_required", count: 2 }] }),
+        seg({ segment: "parse", state: "waiting", total: 10, done: 2, waiting: [{ condition: "awaiting_password", count: 8 }] }),
+      ],
+    };
+    expect(overall(changed)).toMatchObject({ active: false, consent: 345 });
+    expect(rulesChanged(changed)).toBe(343);
+    expect(rulesChanged(status)).toBe(0);
+    expect(rulesChanged(null)).toBe(0);
   });
 
   it("等待条件对应的动作：回填与重抽要用户点“开始”", () => {

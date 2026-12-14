@@ -215,11 +215,11 @@
             <span>{label("progress", app.job.kind)}{#if progress} {progress.completed} / {total}{/if}</span>
             {#if progress && total > 0}<span class="mini-bar"><i style:width="{Math.round((progress.completed / total) * 100)}%"></i></span>{/if}
           </button>
-        {:else if bgTotal && (bgTotal.active || bgTotal.failed > 0)}
+        {:else if bgTotal && (bgTotal.active || bgTotal.failed > 0 || bgTotal.consent > 0)}
           <!-- 后台流水线的全局指示（gui.md 第 6.16 节）：有待办时显示总进度，有失败时带失败数；都追平后收成图标 -->
-          <button type="button" class="activity-pill" class:failed={!bgTotal.active} onclick={() => openOverlay("activity")} title={t("action.activity")}>
+          <button type="button" class="activity-pill" class:failed={!bgTotal.active && bgTotal.consent === 0} onclick={() => openOverlay("activity")} title={t("action.activity")}>
             {#if bgTotal.active && !allPaused()}<span class="spin"><Icon name="loader" size={14} /></span>{:else if bgTotal.active}<Icon name="pause" size={14} />{/if}
-            <span>{bgTotal.active ? t(allPaused() ? "pipeline.overall.paused" : "pipeline.overall", { done: bgTotal.done.toLocaleString(), total: bgTotal.total.toLocaleString() }) : t("pipeline.caught_up")}</span>
+            <span>{bgTotal.active ? t(allPaused() ? "pipeline.overall.paused" : "pipeline.overall", { done: bgTotal.done.toLocaleString(), total: bgTotal.total.toLocaleString() }) : bgTotal.consent > 0 ? t("pipeline.consent", { count: bgTotal.consent.toLocaleString() }) : t("pipeline.caught_up")}</span>
             {#if bgTotal.active && bgTotal.total > 0}<span class="mini-bar"><i style:width="{Math.floor((bgTotal.done / bgTotal.total) * 100)}%"></i></span>{/if}
             {#if bgTotal.failed > 0}<span class="pill-failed">{t("pipeline.failed", { count: bgTotal.failed })}</span>{/if}
           </button>
