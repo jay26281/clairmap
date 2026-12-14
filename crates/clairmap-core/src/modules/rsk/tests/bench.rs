@@ -33,8 +33,10 @@ fn stage(
                 if row.is_multiple_of(5) {
                     format!("测试样本·虚拟数据 {n}-{row}\nusername=bench-{n}-{row}\npassword=Bench-Only-{n}-{row}-zY91!")
                 } else {
-                    let address = (n + row) % 254 + 1;
-                    format!("测试样本·虚拟数据：巡检节点 192.0.2.{address}:8443/tcp，域名 audit-{n}-{row}.example")
+                    // 各资产使用独立地址，避免在准备图谱时反复归并少数节点的数千份支持。
+                    let address = n * rows + row;
+                    let (a, b, c) = ((address >> 16) & 255, (address >> 8) & 255, address & 255);
+                    format!("测试样本·虚拟数据：巡检节点 10.{a}.{b}.{c}:8443/tcp，域名 audit-{n}-{row}.example")
                 }
             })
             .collect::<Vec<_>>();
@@ -94,6 +96,7 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
         .unwrap();
         &owned_session
     };
+    session.db.set_statement_cache_capacity(256);
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     println!("{cores} 核，合成资料 {files} 份，每份 {rows} 条记录，采样 {samples} 次");
     let ids = if fixture.is_some() {
