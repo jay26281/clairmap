@@ -40,7 +40,9 @@ pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<Pipeline
         .into_iter()
         .map(|(id, _)| id)
         .collect();
-    let backfill = store::profiles(view)?.into_iter().collect::<BTreeSet<_>>();
+    let backfill = store::indexed_profiles(view)?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
     let stale = store::stale_documents(view, fingerprint)?
         .into_iter()
         .collect::<BTreeSet<_>>();

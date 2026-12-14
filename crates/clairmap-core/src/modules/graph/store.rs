@@ -88,6 +88,21 @@ pub(super) fn by_id(view: &Query<'_>, id: &str) -> Result<Option<Edge>, SqlError
     )
 }
 
+pub(super) fn risk_edges(view: &Query<'_>, documents: &[String]) -> Result<Vec<Edge>, SqlError> {
+    let documents = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        &format!("SELECT {COLS} FROM (
+           SELECT DISTINCT e.relation_id FROM json_each(?1) j CROSS JOIN grf_relation_evidence e
+           ON e.document_id=j.value WHERE e.deleted=0
+        ) keys CROSS JOIN grf_relation r ON r.id=keys.relation_id
+        WHERE r.deleted=0 AND r.state<>'rejected' AND r.relation_type IN
+          ('uses_credential','authenticates_to','points_to','part_of','has_account','member_of','has_permission','pairs_with')
+        ORDER BY r.id"),
+        &[documents.as_str().into()],
+        edge,
+    )
+}
+
 pub(super) fn edges(
     view: &Query<'_>,
     (after, scan): (&str, u32),

@@ -20,7 +20,7 @@ mod write;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
-    published_risk_inputs, retry_pipeline_document,
+    published_risk_count, published_risk_inputs, retry_pipeline_document, risk_input,
 };
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::{
@@ -30,7 +30,7 @@ pub(crate) use maintenance::{
 pub(crate) use overview::{neighbors, relation_counts};
 pub(crate) use read::{
     RelationFilter, degree, enrich_entity_list, incident_relations, list_degrees, relation_detail,
-    relation_page, relations_at_mention, relations_for_documents, with_page_budget,
+    relation_page, relations_at_mention, relations_for_documents, risk_relations, with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::sample_graph_command;

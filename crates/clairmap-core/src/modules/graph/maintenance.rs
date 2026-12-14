@@ -1487,6 +1487,22 @@ pub(crate) fn published_risk_inputs(view: &Query<'_>) -> Result<Vec<(String, u32
     )
 }
 
+pub(crate) fn risk_input(view: &Query<'_>, doc: &str) -> Result<Option<u32>, SqlError> {
+    view.query_opt(
+        "SELECT published_generation FROM grf_doc_projection WHERE document_id=?1 AND state='current'",
+        &[doc.into()],
+        |row| u32::try_from(row.get_i64(0)?).map_err(|_| SqlError::row_shape(0)),
+    )
+}
+
+pub(crate) fn published_risk_count(view: &Query<'_>) -> Result<u64, SqlError> {
+    let count = view.query_i64(
+        "SELECT published_documents FROM grf_projection_state WHERE key='project'",
+        &[],
+    )?;
+    u64::try_from(count).map_err(|_| SqlError::row_shape(0))
+}
+
 pub(crate) fn publication_generation(view: &Query<'_>) -> Result<i64, SqlError> {
     view.query_i64(
         "SELECT generation FROM grf_projection_state WHERE key='project'",

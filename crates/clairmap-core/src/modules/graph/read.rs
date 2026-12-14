@@ -744,6 +744,60 @@ pub(crate) fn relations_for_documents(
     relation_page(snap, filter, start, limit)
 }
 
+/// 只读选定资料的关系，并把同组基础边的活跃出处收齐。
+pub(crate) struct RiskRelation {
+    pub(crate) relation: RelationSummary,
+    pub(crate) documents: Vec<String>,
+    pub(crate) attributes: Vec<AttributePair>,
+}
+
+pub(crate) fn risk_relations(
+    snap: &Snapshot<'_, '_>,
+    documents: &[String],
+    stopped: &impl Fn() -> bool,
+) -> ReadResult<Vec<RiskRelation>> {
+    let mut groups = HashSet::new();
+    let mut output = Vec::new();
+    for edge in store::risk_edges(snap.view, documents)? {
+        if stopped() {
+            return Err(ReadError::Budget);
+        }
+        let filter = RelationFilter::default();
+        let Some(item) = summary(snap, &edge, &filter.evidence, false)? else {
+            continue;
+        };
+        let key = GroupKey::of(&edge)?;
+        if !groups.insert(key.clone()) {
+            continue;
+        }
+        let (item, members) = aggregate(snap, &edge, &key, &filter, Some(item))?;
+        let attributes = if members.len() == 1 {
+            attributes(&edge)?
+        } else {
+            let mut attrs = edge.identity.clone();
+            attrs.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            attrs
+        };
+        let mut support_documents = std::collections::BTreeSet::new();
+        for member in members {
+            for support in store::supports(snap.view, &member)? {
+                if let Some(evidence) = support.checked(snap)?
+                    && !evidence.retired
+                    && !evidence.unavailable
+                {
+                    support_documents.insert(evidence.document_id);
+                }
+            }
+        }
+        output.push(RiskRelation {
+            relation: item,
+            documents: support_documents.into_iter().collect(),
+            attributes,
+        });
+    }
+    Ok(output)
+}
+
 pub(crate) fn relation_detail(
     snap: &Snapshot<'_, '_>,
     id: &str,

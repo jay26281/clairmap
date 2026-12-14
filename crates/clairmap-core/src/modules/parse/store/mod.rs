@@ -915,6 +915,39 @@ pub(crate) fn blocks_after(
     )
 }
 
+/// 风险段只需要定位 ID、块种类和可见性，不读取块正文。
+pub(super) fn risk_blocks_after(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    after: Option<u32>,
+) -> Result<Vec<super::RiskBlock>, SqlError> {
+    view.query_all(
+        "SELECT seq,block_id,kind,attrs,hidden,origin FROM prs_block
+         WHERE document_id=?1 AND generation=?2 AND seq>?3 ORDER BY seq LIMIT 128",
+        &[
+            document.into(),
+            generation.into(),
+            after.map_or(-1, i64::from).into(),
+        ],
+        |r| {
+            let (kind, _) = block_kind_from_columns(&r.get_text(2)?, r.get_opt_text(3)?.as_deref())
+                .ok_or_else(|| corrupt(2))?;
+            let hidden = r
+                .get_opt_text(4)?
+                .map(|value| enum_from_text(&value).ok_or_else(|| corrupt(4)))
+                .transpose()?;
+            Ok(super::RiskBlock {
+                seq: to_u32(r.get_i64(0)?),
+                id: r.get_text(1)?,
+                kind,
+                hidden,
+                origin: enum_from_text(&r.get_text(5)?).ok_or_else(|| corrupt(5))?,
+            })
+        },
+    )
+}
+
 /// 问答正文按块序读取，属性和空表容器不占记录名额。
 pub(super) fn qa_body_after(
     view: &Query<'_>,

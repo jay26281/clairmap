@@ -2,14 +2,16 @@
 
 mod query;
 pub(super) use query::{
-    Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, marks, page, related,
-    since, stale, stale_documents,
+    Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,
+    identities, marks, page, related, since, stale, stale_documents,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::finding::*;
-use clairmap_rules::risk::{Detection, ExclusionCounts, FindingDraft};
+use clairmap_rules::risk::{
+    ExclusionCounts, FindingDraft, PiiMembers, PiiSummary, PiiTotals, ScopedExclusion,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::Error;
@@ -153,11 +155,36 @@ pub(super) fn remove_pending(tx: &mut Tx<'_>, pending: &Pending) -> Result<(), S
     Ok(())
 }
 
+pub(super) fn pending_unchanged(view: &Query<'_>, items: &[Pending]) -> Result<bool, SqlError> {
+    let keys = encode(
+        &items
+            .iter()
+            .map(|item| (&item.kind, &item.id, item.stamp))
+            .collect::<Vec<_>>(),
+    )?;
+    let count = view.query_i64(
+        "SELECT count(*) FROM json_each(?1) j CROSS JOIN rsk_pending p
+         ON p.kind=json_extract(j.value,'$[0]') AND p.scope_id=json_extract(j.value,'$[1]')
+         AND p.queued_hlc=json_extract(j.value,'$[2]') WHERE p.error_class IS NULL",
+        &[keys.as_str().into()],
+    )?;
+    Ok(count as usize == items.len())
+}
+
 pub(super) fn pending_counts(view: &Query<'_>) -> Result<(u64, u64), SqlError> {
     view.query_row(
         "SELECT count(*) FILTER(WHERE error_class IS NULL),
         count(*) FILTER(WHERE error_class IS NOT NULL) FROM rsk_pending",
         &[],
+        |row| Ok((row.get_i64(0)? as u64, row.get_i64(1)? as u64)),
+    )
+}
+
+pub(super) fn document_counts(view: &Query<'_>, approved: bool) -> Result<(u64, u64), SqlError> {
+    view.query_row(
+        &format!("SELECT count(*) FILTER(WHERE error_class IS NULL),count(*) FILTER(WHERE error_class IS NOT NULL)
+         FROM rsk_pending WHERE kind='document' AND {ELIGIBLE}"),
+        &[approved.into()],
         |row| Ok((row.get_i64(0)? as u64, row.get_i64(1)? as u64)),
     )
 }
@@ -205,23 +232,16 @@ pub(super) fn finish_batch(
     tx: &mut Tx<'_>,
     fingerprint: Option<&str>,
     generation: Option<i64>,
-    detection: &Detection,
     clear_plan: bool,
 ) -> Result<(), SqlError> {
     tx.execute(
         "UPDATE rsk_state SET fingerprint=coalesce(?1,fingerprint),
-        mode=CASE WHEN ?5 THEN NULL ELSE mode END,
-        target_fingerprint=CASE WHEN ?5 THEN NULL ELSE target_fingerprint END,
-        target_graph_generation=CASE WHEN ?5 THEN NULL ELSE target_graph_generation END,
+        mode=CASE WHEN ?3 THEN NULL ELSE mode END,
+        target_fingerprint=CASE WHEN ?3 THEN NULL ELSE target_fingerprint END,
+        target_graph_generation=CASE WHEN ?3 THEN NULL ELSE target_graph_generation END,
         graph_generation=coalesce(?2,graph_generation),
-        exclusions=?3, entity_exclusions=?4, generation=generation+1 WHERE key='project'",
-        &[
-            fingerprint.into(),
-            generation.into(),
-            encode(&detection.exclusions)?.as_str().into(),
-            encode(&detection.entity_exclusions)?.as_str().into(),
-            clear_plan.into(),
-        ],
+        generation=generation+1 WHERE key='project'",
+        &[fingerprint.into(), generation.into(), clear_plan.into()],
     )?;
     Ok(())
 }
@@ -261,15 +281,65 @@ pub(super) fn exclusions(
     doc: Option<&str>,
     entity: Option<&str>,
 ) -> Result<ExclusionCounts, SqlError> {
-    match (doc, entity) {
-        (Some(doc), _) => Ok(view.query_opt("SELECT exclusions FROM rsk_doc_profile WHERE document_id=?1",
-            &[doc.into()], |r| decode(&r.get_text(0)?))?.unwrap_or_default()),
-        (_, Some(entity)) => view.query_row(
-            "SELECT coalesce(json_extract(entity_exclusions, ?1),'{}') FROM rsk_state WHERE key='project'",
-            &[format!("$.{entity}").as_str().into()], |r| decode(&r.get_text(0)?)),
-        _ => view.query_row("SELECT exclusions FROM rsk_state WHERE key='project'",
-            &[], |r| decode(&r.get_text(0)?)),
+    let (kind, id) = match (doc, entity) {
+        (Some(doc), _) => ("document", doc),
+        (_, Some(entity)) => ("entity", entity),
+        _ => ("project", ""),
+    };
+    Ok(view.query_all(
+        "SELECT reason,sum(count) FROM rsk_exclusion_scope WHERE subject_kind=?1 AND subject_id=?2 GROUP BY reason",
+        &[kind.into(), id.into()],
+        |r| {
+            let reason = crate::infra::db::parse_enum(&r.get_text(0)?)
+                .ok_or_else(|| SqlError::row_shape(0))?;
+            Ok((reason, r.get_i64(1)? as u64))
+        },
+    )?.into_iter().collect())
+}
+
+pub(super) fn update_exclusions(
+    tx: &mut Tx<'_>,
+    scopes: &BTreeSet<String>,
+    exclusions: &BTreeMap<String, Vec<ScopedExclusion>>,
+) -> Result<(), SqlError> {
+    let scope_ids = encode(scopes)?;
+    tx.execute(
+        "DELETE FROM rsk_exclusion_scope WHERE scope_key IN (SELECT value FROM json_each(?1))",
+        &[scope_ids.as_str().into()],
+    )?;
+    let mut rows = BTreeMap::new();
+    for scope in scopes {
+        for exclusion in exclusions.get(scope).into_iter().flatten() {
+            *rows
+                .entry((scope.as_str(), "project", "", exclusion.reason))
+                .or_insert(0u64) += 1;
+            for (kind, ids) in [
+                ("document", &exclusion.documents),
+                ("entity", &exclusion.entities),
+            ] {
+                for id in ids {
+                    *rows
+                        .entry((scope.as_str(), kind, id.as_str(), exclusion.reason))
+                        .or_default() += 1;
+                }
+            }
+        }
     }
+    if !rows.is_empty() {
+        let data = encode(
+            &rows
+                .into_iter()
+                .map(|((scope, kind, id, reason), count)| (scope, kind, id, reason, count))
+                .collect::<Vec<_>>(),
+        )?;
+        tx.execute(
+            "INSERT INTO rsk_exclusion_scope(scope_key,subject_kind,subject_id,reason,count)
+             SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),
+                    json_extract(value,'$[3]'),json_extract(value,'$[4]') FROM json_each(?1)",
+            &[data.as_str().into()],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn retry(tx: &mut Tx<'_>) -> Result<(), SqlError> {
@@ -298,10 +368,97 @@ pub(super) fn profiles(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
     )
 }
 
+pub(super) fn indexed_profiles(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT document_id FROM rsk_doc_profile WHERE indexed=1 ORDER BY document_id",
+        &[],
+        |r| r.get_text(0),
+    )
+}
+
+pub(super) fn indexed_count(view: &Query<'_>) -> Result<u64, SqlError> {
+    Ok(view.query_i64("SELECT count(*) FROM rsk_doc_profile WHERE indexed=1", &[])? as u64)
+}
+
+pub(super) fn input_keys(view: &Query<'_>, docs: &[String]) -> Result<BTreeSet<String>, SqlError> {
+    let keys = encode(&docs)?;
+    Ok(view
+        .query_all(
+            "SELECT DISTINCT s.scope_key FROM json_each(?1) j
+         CROSS JOIN rsk_input_scope s ON s.document_id=j.value",
+            &[keys.as_str().into()],
+            |r| r.get_text(0),
+        )?
+        .into_iter()
+        .collect())
+}
+
+pub(super) fn input_documents(
+    view: &Query<'_>,
+    keys: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, SqlError> {
+    let keys = encode(keys)?;
+    Ok(view
+        .query_all(
+            "SELECT DISTINCT s.document_id FROM json_each(?1) j
+         CROSS JOIN rsk_input_scope s INDEXED BY rsk_input_scope_key ON s.scope_key=j.value",
+            &[keys.as_str().into()],
+            |r| r.get_text(0),
+        )?
+        .into_iter()
+        .collect())
+}
+
+pub(super) fn update_input_keys(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    keys: Option<&BTreeSet<String>>,
+) -> Result<(), SqlError> {
+    let keys = encode(&keys)?;
+    tx.execute(
+        "DELETE FROM rsk_input_scope WHERE document_id=?1 AND scope_key NOT IN (SELECT value FROM json_each(?2) WHERE type='text')",
+        &[doc.into(), keys.as_str().into()],
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO rsk_input_scope(document_id,scope_key)
+         SELECT ?1,value FROM json_each(?2) WHERE type='text'",
+        &[doc.into(), keys.as_str().into()],
+    )?;
+    Ok(())
+}
+
 pub(super) struct Profile {
     pub revision: String,
     pub counts: BTreeMap<String, u64>,
-    pub pii: BTreeMap<String, &'static str>,
+    pub pii: Option<(PiiSummary, PiiMembers)>,
+}
+
+fn pii_value(view: &Query<'_>, id: &str) -> Result<[i64; 3], SqlError> {
+    view.query_row(
+        "SELECT count(*)>0,coalesce(max(category='sensitive_pii'),0),coalesce(max(high_confidence),0)
+         FROM rsk_value_ref WHERE entity_id=?1 AND indexed=1",
+        &[id.into()],
+        |r| Ok([r.get_i64(0)?, r.get_i64(1)?, r.get_i64(2)?]),
+    )
+}
+
+pub(super) fn pii_totals(view: &Query<'_>) -> Result<PiiTotals, SqlError> {
+    view.query_row(
+        "SELECT pii_values,pii_sensitive,pii_high,pii_triples,pii_rule_documents FROM rsk_state WHERE key='project'",
+        &[],
+        |r| {
+            let n = |col| usize::try_from(r.get_i64(col)?).map_err(|_| SqlError::row_shape(col));
+            Ok(PiiTotals { values: n(0)?, sensitive: n(1)?, high: n(2)?, triples: n(3)?, rule_documents: n(4)? })
+        },
+    )
+}
+
+pub(super) fn pii_summaries(view: &Query<'_>) -> Result<Vec<PiiSummary>, SqlError> {
+    view.query_all(
+        "SELECT pii_summary FROM rsk_doc_profile WHERE pii_summary IS NOT NULL ORDER BY document_id",
+        &[],
+        |r| decode(&r.get_text(0)?),
+    )
 }
 
 pub(super) fn update_profile(
@@ -310,62 +467,77 @@ pub(super) fn update_profile(
     profile: Option<&Profile>,
     exclusions: Option<&ExclusionCounts>,
 ) -> Result<(), SqlError> {
+    let summary = profile
+        .and_then(|profile| profile.pii.as_ref())
+        .map(|(summary, _)| summary);
+    let new = summary.map(encode).transpose()?;
+    let old = tx
+        .query_opt(
+            "SELECT pii_summary FROM rsk_doc_profile WHERE document_id=?1",
+            &[doc.into()],
+            |r| r.get_opt_text(0),
+        )?
+        .flatten();
     let prior = tx.query_all(
         "SELECT entity_id FROM rsk_value_ref WHERE document_id=?1",
         &[doc.into()],
         |r| r.get_text(0),
     )?;
-    tx.execute(
-        "DELETE FROM rsk_value_ref WHERE document_id=?1",
-        &[doc.into()],
-    )?;
-    let mut delta = 0i64;
-    for id in prior {
-        if tx
-            .query_opt(
-                "SELECT 1 FROM rsk_value_ref WHERE entity_id=?1 LIMIT 1",
-                &[id.as_str().into()],
-                |r| r.get_i64(0),
-            )?
-            .is_none()
-        {
-            delta -= 1;
+    let members = profile
+        .and_then(|profile| profile.pii.as_ref())
+        .map_or(&[][..], |(_, members)| members.as_slice());
+    let ids: BTreeSet<_> = prior
+        .iter()
+        .chain(members.iter().map(|(id, _, _)| id))
+        .collect();
+    let before = ids
+        .iter()
+        .map(|id| pii_value(&tx.query_view(), id))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !prior.is_empty() {
+        tx.execute(
+            "DELETE FROM rsk_value_ref WHERE document_id=?1",
+            &[doc.into()],
+        )?;
+    }
+    for (id, category, high) in members {
+        let category = enum_code(category)?;
+        tx.execute(
+            "INSERT INTO rsk_value_ref(entity_id,document_id,category,high_confidence,indexed) VALUES (?1,?2,?3,?4,1)",
+            &[id.as_str().into(), doc.into(), category.as_str().into(), (*high).into()],
+        )?;
+    }
+    let mut delta = [0i64; 3];
+    for (id, before) in ids.into_iter().zip(before) {
+        let after = pii_value(&tx.query_view(), id)?;
+        for i in 0..delta.len() {
+            delta[i] += after[i] - before[i];
         }
     }
     if let Some(profile) = profile {
         let counters = encode(&profile.counts)?;
         let exclusions = exclusions.map(encode).transpose()?;
-        tx.execute("INSERT INTO rsk_doc_profile(document_id,input_revision,counters,exclusions) VALUES (?1,?2,?3,?4)
+        tx.execute("INSERT INTO rsk_doc_profile(document_id,input_revision,counters,exclusions,indexed,pii_summary) VALUES (?1,?2,?3,?4,1,?5)
             ON CONFLICT(document_id) DO UPDATE SET input_revision=excluded.input_revision,
-                counters=excluded.counters,exclusions=excluded.exclusions",
+                counters=excluded.counters,exclusions=excluded.exclusions,indexed=1,pii_summary=excluded.pii_summary",
             &[doc.into(), profile.revision.as_str().into(), counters.as_str().into(),
-              exclusions.as_deref().unwrap_or("{}").into()])?;
-        for (id, category) in &profile.pii {
-            if tx
-                .query_opt(
-                    "SELECT 1 FROM rsk_value_ref WHERE entity_id=?1 LIMIT 1",
-                    &[id.as_str().into()],
-                    |r| r.get_i64(0),
-                )?
-                .is_none()
-            {
-                delta += 1;
-            }
-            tx.execute(
-                "INSERT INTO rsk_value_ref(entity_id,document_id,category) VALUES (?1,?2,?3)",
-                &[id.as_str().into(), doc.into(), (*category).into()],
-            )?;
-        }
+              exclusions.as_deref().unwrap_or("{}").into(), new.as_deref().into()])?;
     } else {
         tx.execute(
             "DELETE FROM rsk_doc_profile WHERE document_id=?1",
             &[doc.into()],
         )?;
     }
-    if delta != 0 {
+    let old: Option<PiiSummary> = old.as_deref().map(decode).transpose()?;
+    let triple_delta =
+        summary.map_or(0, |s| s.triples as i64) - old.as_ref().map_or(0, |s| s.triples as i64);
+    let rule_delta = i64::from(summary.is_some_and(|s| s.rule_support))
+        - i64::from(old.is_some_and(|s| s.rule_support));
+    if delta != [0; 3] || triple_delta != 0 || rule_delta != 0 {
         tx.execute(
-            "UPDATE rsk_state SET project_pii=project_pii+?1 WHERE key='project'",
-            &[delta.into()],
+            "UPDATE rsk_state SET pii_values=pii_values+?1,pii_sensitive=pii_sensitive+?2,
+             pii_high=pii_high+?3,pii_triples=pii_triples+?4,pii_rule_documents=pii_rule_documents+?5 WHERE key='project'",
+            &[delta[0].into(),delta[1].into(),delta[2].into(),triple_delta.into(),rule_delta.into()],
         )?;
     }
     Ok(())
@@ -427,25 +599,29 @@ pub(super) fn persist(
         .chain(draft.aliases.iter().map(String::as_str))
         .collect();
     let group = encode(&aliases)?;
-    let old_keys: BTreeSet<_> = tx.query_all(
-        "SELECT reference_key,payload FROM rsk_finding_evidence WHERE finding_id=?1 AND deleted=0",
-        &[draft.id.as_str().into()], |row| Ok((row.get_text(0)?, row.get_text(1)?)),
-    )?.into_iter().collect();
     let mut current_keys = BTreeSet::new();
     let mut current_subjects = BTreeSet::new();
-    let detached = tx.query_all(
-        "SELECT id FROM rsk_finding WHERE canonical_id=?1
-        AND id NOT IN (SELECT value FROM json_each(?2))",
-        &[draft.id.as_str().into(), group.as_str().into()],
-        |r| r.get_text(0),
-    )?;
-    for id in detached {
-        tx.execute(
-            "UPDATE rsk_finding SET canonical_id=id WHERE id=?1",
-            &[id.as_str().into()],
+    let old_keys: BTreeSet<_> = if prior.is_some() {
+        let detached = tx.query_all(
+            "SELECT id FROM rsk_finding WHERE canonical_id=?1
+             AND id NOT IN (SELECT value FROM json_each(?2))",
+            &[draft.id.as_str().into(), group.as_str().into()],
+            |r| r.get_text(0),
         )?;
-        retire(tx, &id)?;
-    }
+        for id in detached {
+            tx.execute(
+                "UPDATE rsk_finding SET canonical_id=id WHERE id=?1",
+                &[id.as_str().into()],
+            )?;
+            retire(tx, &id)?;
+        }
+        tx.query_all(
+            "SELECT reference_key,payload FROM rsk_finding_evidence WHERE finding_id=?1 AND deleted=0",
+            &[draft.id.as_str().into()], |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+        )?.into_iter().collect()
+    } else {
+        BTreeSet::new()
+    };
     for id in &aliases {
         let anchor = draft.alias_anchors.get(*id).unwrap_or(&draft.anchor.key);
         tx.execute("INSERT INTO rsk_finding(id,canonical_id,anchor_kind,anchor_key,finding_type,rule,severity,score,band,
@@ -461,31 +637,35 @@ pub(super) fn persist(
               f64::from(draft.score.score).into(), enum_code(&draft.confidence.band)?.as_str().into(),
               draft.model_only.into(), fingerprint.into(), payload.as_str().into(), now.into(), client.as_str().into()])?;
     }
-    for evidence in &draft.evidence {
-        let key = evidence_key(evidence)?;
-        let document = evidence_document(&evidence.reference);
-        let data = encode(evidence)?;
-        let first = tx
-            .query_opt(
-                "SELECT min(created_hlc) FROM rsk_finding_evidence WHERE reference_key=?1 AND
-             finding_id IN (SELECT value FROM json_each(?2))",
-                &[key.as_str().into(), group.as_str().into()],
-                |r| r.get_opt_i64(0),
-            )?
-            .flatten()
-            .unwrap_or(now);
-        tx.execute("INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc)
-            VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(finding_id,reference_key) DO UPDATE SET
-            payload=excluded.payload,document_id=excluded.document_id,last_seen=excluded.last_seen,
-            updated_by=excluded.created_by,updated_hlc=excluded.last_seen,deleted=0",
-            &[draft.id.as_str().into(), key.as_str().into(), document.into(), data.as_str().into(),
-              now.into(), client.as_str().into(), first.into()])?;
-        current_keys.insert((key, data));
+    for page in draft.evidence.chunks(256) {
+        let mut rows = Vec::with_capacity(page.len());
+        for evidence in page {
+            let key = evidence_key(evidence)?;
+            let data = encode(evidence)?;
+            rows.push((key, evidence_document(&evidence.reference), data));
+        }
+        let rows_data = serde_json::to_string(&rows).map_err(|_| Error::Integrity)?;
+        tx.execute(
+            "INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc)
+             SELECT ?1,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),?2,?3,
+               CASE WHEN json_array_length(?5)=1 THEN ?2 ELSE coalesce((
+                 SELECT min(e.created_hlc) FROM json_each(?5) a CROSS JOIN rsk_finding_evidence e
+                 ON e.finding_id=a.value AND e.reference_key=json_extract(j.value,'$[0]')
+               ),?2) END
+             FROM json_each(?4) j WHERE 1
+             ON CONFLICT(finding_id,reference_key) DO UPDATE SET
+               payload=excluded.payload,document_id=excluded.document_id,last_seen=excluded.last_seen,
+               updated_by=excluded.created_by,updated_hlc=excluded.last_seen,deleted=0",
+            &[draft.id.as_str().into(), now.into(), client.as_str().into(), rows_data.as_str().into(), group.as_str().into()],
+        )?;
+        current_keys.extend(rows.into_iter().map(|(key, _, data)| (key, data)));
     }
-    let live_keys = encode(&current_keys.iter().map(|(k, _)| k).collect::<BTreeSet<_>>())?;
-    tx.execute("UPDATE rsk_finding_evidence SET deleted=1,updated_by=?2,updated_hlc=?3
-        WHERE finding_id=?1 AND deleted=0 AND reference_key NOT IN (SELECT value FROM json_each(?4))",
-        &[draft.id.as_str().into(), client.as_str().into(), now.into(), live_keys.as_str().into()])?;
+    if prior.is_some() && old_keys != current_keys {
+        let live_keys = encode(&current_keys.iter().map(|(key, _)| key).collect::<Vec<_>>())?;
+        tx.execute("UPDATE rsk_finding_evidence SET deleted=1,updated_by=?2,updated_hlc=?3
+            WHERE finding_id=?1 AND deleted=0 AND reference_key NOT IN (SELECT value FROM json_each(?4))",
+            &[draft.id.as_str().into(), client.as_str().into(), now.into(), live_keys.as_str().into()])?;
+    }
     for item in &draft.impact {
         if item.entity_type.is_some() {
             let id = &item.id;
@@ -507,11 +687,13 @@ pub(super) fn persist(
             subject_keys.as_str().into(),
         ],
     )?;
-    for (id, role, client_asset) in current_subjects {
+    if !current_subjects.is_empty() {
         tx.execute("INSERT INTO rsk_finding_subject(finding_id,entity_id,role,client_asset,created_by,created_hlc)
-            VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(finding_id,entity_id,role) DO UPDATE SET
-            client_asset=excluded.client_asset,updated_by=excluded.created_by,updated_hlc=excluded.created_hlc,deleted=0",
-            &[draft.id.as_str().into(), id.into(), role.into(), client_asset.into(), client.as_str().into(), now.into()])?;
+            SELECT ?1,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),?2,?3
+            FROM json_each(?4) j WHERE 1
+            ON CONFLICT(finding_id,entity_id,role) DO UPDATE SET client_asset=excluded.client_asset,
+                updated_by=excluded.created_by,updated_hlc=excluded.created_hlc,deleted=0",
+            &[draft.id.as_str().into(), client.as_str().into(), now.into(), subject_keys.as_str().into()])?;
     }
     Ok((
         prior.is_none(),

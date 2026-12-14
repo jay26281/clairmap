@@ -518,8 +518,6 @@ struct DriveContext<'a> {
     session: &'a project::ProjectSession,
     sandbox: OnceCell<(SandboxConfig, MinLevelSource)>,
     cooperative: bool,
-    graph_selected: bool,
-    risk_preparation: rsk::BatchPreparation,
 }
 
 impl DriveContext<'_> {
@@ -735,10 +733,6 @@ fn batch(
             }
         }
         PipelineSegment::Risk => {
-            // 同一轮还在发布图谱时，合并连续登记的资料再装配风险读快照。
-            if context.graph_selected && session.db.read(graph::pipeline_due).map_err(db_error)? {
-                return Ok(Batch::Waiting);
-            }
             let (pending, failed) = session.db.read(rsk::queued).map_err(db_error)?;
             if pending == 0 {
                 return Ok(Batch::Empty);
@@ -758,9 +752,8 @@ fn batch(
                     mode: clairmap_contracts::finding::RiskRunMode::Incremental,
                     budget: Some(slice_end.saturating_duration_since(Instant::now())),
                     interrupt: interrupt.as_deref(),
-                    // 同一快照的首次读取可跨过时间片；完成一批后检查总预算。
                     yield_now: &|| engine.pipeline_should_yield(),
-                    preparation: Some(&context.risk_preparation),
+                    pipeline: true,
                 },
                 lock,
             );
@@ -877,9 +870,7 @@ fn drive(
         runtime,
         session,
         sandbox: OnceCell::new(),
-        risk_preparation: rsk::BatchPreparation::default(),
         cooperative: stoppable,
-        graph_selected: selected.contains(&PipelineSegment::Graph),
     };
     let env = runtime.project_env();
     let archived = project::registry_state(&env, &session.id)

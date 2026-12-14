@@ -1,19 +1,19 @@
 //! 显式与后台风险重算。按待办提交派生结果，批次之间可以中断。
 
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
 use clairmap_contracts::{
     audit::AuditAction,
-    finding::{AnchorKind, FindingRun, RiskRunMode},
+    finding::{AnchorKind, FindingRun, FindingType, RiskRunMode},
     ontology::{EntityType, Source},
 };
-use clairmap_rules::risk::{Detection, detect, stable_finding_id};
+use clairmap_rules::risk::{
+    Detection, detect_project_pii, detect_scoped, input_keys, pii_profiles, stable_finding_id,
+};
 
 use super::{Error, decision, store};
 use crate::{
@@ -37,47 +37,44 @@ pub(crate) struct RunOptions<'a> {
     pub budget: Option<Duration>,
     pub interrupt: Option<&'a AtomicBool>,
     pub yield_now: &'a dyn Fn() -> bool,
-    pub preparation: Option<&'a BatchPreparation>,
+    pub pipeline: bool,
 }
-
-/// 一次驱动内复用已检测的同一图代次，避免按写批反复扫描。
-#[derive(Default)]
-pub(crate) struct BatchPreparation(RefCell<Option<Rc<Prepared>>>);
 
 struct Prepared {
     generation: u64,
-    fingerprint: String,
+    keys: BTreeMap<String, BTreeSet<String>>,
+    affected: BTreeSet<String>,
+    prior_findings: Vec<String>,
     detection: Detection,
     profiles: BTreeMap<String, store::Profile>,
     by_document: BTreeMap<String, Vec<usize>>,
     by_entity: BTreeMap<String, Vec<usize>>,
     by_id: BTreeMap<String, usize>,
-    project: Vec<usize>,
 }
 
 impl Prepared {
     fn new(
         generation: u64,
-        fingerprint: &str,
+        keys: BTreeMap<String, BTreeSet<String>>,
+        affected: BTreeSet<String>,
+        prior_findings: Vec<String>,
         detection: Detection,
         profiles: BTreeMap<String, store::Profile>,
     ) -> Self {
         let mut prepared = Self {
             generation,
-            fingerprint: fingerprint.to_owned(),
+            keys,
+            affected,
+            prior_findings,
             detection,
             profiles,
             by_document: BTreeMap::new(),
             by_entity: BTreeMap::new(),
             by_id: BTreeMap::new(),
-            project: Vec::new(),
         };
         for (index, draft) in prepared.detection.findings.iter().enumerate() {
             for id in std::iter::once(&draft.id).chain(&draft.aliases) {
                 prepared.by_id.insert(id.clone(), index);
-            }
-            if draft.anchor.kind == AnchorKind::Project {
-                prepared.project.push(index);
             }
             let mut docs = draft.documents.iter().collect::<BTreeSet<_>>();
             if draft.anchor.kind == AnchorKind::Document {
@@ -203,6 +200,7 @@ fn run_snapshot(
     lifecycle: LifecycleLock,
 ) -> Result<FindingRun, Error> {
     let started = Instant::now();
+    session.db.set_statement_cache_capacity(96);
     let ids = HmacIds::new(session.keys.id_key());
     let (rules, has_work) = session.db.read(|view| {
         let rules = RiskRules::load(global, view)?;
@@ -221,7 +219,7 @@ fn run_snapshot(
     })?;
     let mut result = empty();
     if !has_work {
-        summarize(session, &rules, &mut result)?;
+        summarize(session, &rules, options.pipeline, &mut result)?;
         return Ok(result);
     }
     let mut op = session.db.begin_op(
@@ -247,7 +245,7 @@ fn run_snapshot(
         op.abort(crate::infra::db::OpError::error_class(&error))?;
         return Err(error);
     }
-    summarize(session, &rules, &mut result)?;
+    summarize(session, &rules, options.pipeline, &mut result)?;
     let detail = AuditDetail::new()
         .label("mode", options.mode.as_str())
         .count("documents", result.documents)
@@ -262,8 +260,15 @@ fn run_snapshot(
 fn summarize(
     session: &ProjectSession,
     rules: &RiskRules,
+    pipeline: bool,
     result: &mut FindingRun,
 ) -> Result<(), Error> {
+    if pipeline {
+        (result.pending, result.failed) = session.db.read(|view| {
+            store::document_counts(view, store::state(view)?.approved(&rules.fingerprint))
+        })?;
+        return Ok(());
+    }
     let state = session
         .db
         .read(|view| super::pipeline::status_for(view, &rules.fingerprint))?;
@@ -286,21 +291,15 @@ fn process(
     started: Instant,
     result: &mut FindingRun,
 ) -> Result<(), Error> {
-    let (planned_generation, approved) = if options.mode == RiskRunMode::Incremental {
-        session.db.read(|view| {
-            Ok((
-                graph::publication_generation(view)?,
-                store::state(view)?.approved(&rules.fingerprint),
-            ))
-        })?
+    let approved = if options.mode == RiskRunMode::Incremental {
+        session
+            .db
+            .read(|view| Ok(store::state(view)?.approved(&rules.fingerprint)))?
     } else {
         op.write(|tx| {
             let observed = graph::publication_generation(&tx.query_view())?;
             schedule(tx, rules, options.mode, observed)?;
-            Ok::<_, Error>((
-                observed,
-                store::state(&tx.query_view())?.approved(&rules.fingerprint),
-            ))
+            Ok::<_, Error>(store::state(&tx.query_view())?.approved(&rules.fingerprint))
         })?
     };
     let interrupted = || {
@@ -319,132 +318,73 @@ fn process(
         result.yielded = !result.interrupted && !result.budget_reached && (options.yield_now)();
         result.interrupted || result.budget_reached || result.yielded
     };
-    let pipeline = options.preparation.is_some();
-    if interrupted() || (options.yield_now)() || (!pipeline && budget_reached()) {
-        stopped(result);
-        return Ok(());
-    }
-    let saved = options
-        .preparation
-        .and_then(|work| work.0.borrow().as_ref().cloned())
-        .filter(|work| {
-            i64::try_from(work.generation).ok() == Some(planned_generation)
-                && work.fingerprint == rules.fingerprint
-        });
-    let prepared = if let Some(saved) = saved {
-        Ok(saved)
-    } else {
-        session.db.read(|view| {
-            Ok(RiskSnapshot::load(view, global, ids, || {
-                interrupted() || (options.yield_now)() || (!pipeline && budget_reached())
-            })
-            .map(|snapshot| {
-                let sign = |label: &str, input: &[&[u8]]| ids.labelled(label, input);
-                snapshot.with_facts(rules.dictionaries(), |facts| {
-                    let mut detection = detect(&rules.pack, facts.facts(), &rules.disabled, &sign)
-                        .map_err(|_| Error::Integrity)?;
-                    for draft in &mut detection.findings {
-                        let Some(aliases) = draft
-                            .canonical_entity
-                            .as_ref()
-                            .and_then(|id| snapshot.legacy.get(id))
-                        else {
-                            continue;
-                        };
-                        for basis in aliases {
-                            let id = stable_finding_id(
-                                &sign,
-                                draft.finding_type,
-                                AnchorKind::Entity,
-                                basis,
-                            )
-                            .map_err(|_| Error::Integrity)?;
-                            if id != draft.id && !draft.alias_anchors.contains_key(&id) {
-                                draft.aliases.push(id.clone());
-                                draft.alias_anchors.insert(id, basis.clone());
-                            }
-                        }
-                    }
-                    Ok(Rc::new(Prepared::new(
-                        snapshot.generation,
-                        &rules.fingerprint,
-                        detection,
-                        profiles(facts.facts()),
-                    )))
-                })
-            })
-            .map_err(snapshot_error)
-            .and_then(|r| r))
-        })?
-    };
-    let prepared = match prepared {
-        Ok(plan) => plan,
-        Err(Error::Busy) => {
-            if !stopped(result) {
-                result.yielded = true;
-            }
-            return Ok(());
-        }
-        Err(error) => {
-            let ready = session
-                .db
-                .read(|view| store::pending(view, approved, BATCH_SIZE))?;
-            let code = if matches!(error, Error::Integrity) {
-                "integrity"
-            } else {
-                "input_unreadable"
-            };
-            op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
-            return if pipeline { Ok(()) } else { Err(error) };
-        }
-    };
-    if i64::try_from(prepared.generation).ok() != Some(planned_generation) {
-        result.yielded = true;
-        return Ok(());
-    }
-    if let Some(cache) = options.preparation {
-        cache.0.replace(Some(Rc::clone(&prepared)));
-    }
-    let mut applied = BTreeSet::new();
+    let pipeline = options.pipeline;
     loop {
-        if interrupted() || (options.yield_now)() || (!pipeline && budget_reached()) {
-            stopped(result);
+        if stopped(result) {
             break;
         }
-        let ready = session
-            .db
-            .read(|view| store::pending(view, approved, BATCH_SIZE))?;
-        if ready.is_empty() {
+        let mut ready = session.db.read(|view| {
+            store::pending(
+                view,
+                approved,
+                if pipeline {
+                    BATCH_SIZE.min(8)
+                } else {
+                    BATCH_SIZE
+                },
+            )
+        })?;
+        let Some(first) = ready.first() else {
             break;
+        };
+        let stale = first.stale;
+        // 旧规则授权与正常增量不共用写入范围。
+        if let Some(end) = ready.iter().position(|item| item.stale != stale) {
+            ready.truncate(end);
         }
+        let prepared = session.db.read(|view| {
+            Ok(prepare(view, global, ids, rules, &ready, || {
+                interrupted() || (options.yield_now)() || (!pipeline && budget_reached())
+            }))
+        })?;
+        let prepared = match prepared {
+            Ok(plan) => plan,
+            Err(Error::Busy) => {
+                if !stopped(result) {
+                    result.yielded = true;
+                }
+                break;
+            }
+            Err(error) => {
+                let code = if matches!(error, Error::Integrity) {
+                    "integrity"
+                } else {
+                    "input_unreadable"
+                };
+                op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
+                return if pipeline { Ok(()) } else { Err(error) };
+            }
+        };
+        let planned_generation =
+            i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
         let batch = op.write(|tx| {
-            if graph::publication_generation(&tx.query_view())? != planned_generation {
+            if graph::publication_generation(&tx.query_view())? != planned_generation
+                || !store::pending_unchanged(&tx.query_view(), &ready)?
+            {
                 return Err(Error::Busy);
             }
-            let mut changes = (0, 0, 0);
-            for stale in [false, true] {
-                let scopes = ready
-                    .iter()
-                    .filter(|item| item.stale == stale)
-                    .collect::<Vec<_>>();
-                if !scopes.is_empty() {
-                    let delta = apply(
-                        tx,
-                        session,
-                        signer,
-                        &scopes,
-                        &prepared,
-                        &rules.fingerprint,
-                        stale,
-                        &mut applied,
-                    )?;
-                    changes.0 += delta.0;
-                    changes.1 += delta.1;
-                    changes.2 += delta.2;
-                }
-            }
+            let mut changes = apply(
+                tx,
+                session,
+                signer,
+                &ready,
+                &prepared,
+                &rules.fingerprint,
+                stale,
+            )?;
             for item in &ready {
                 if item.kind == "document" {
+                    store::update_input_keys(tx, &item.id, prepared.keys.get(&item.id))?;
                     store::update_profile(
                         tx,
                         &item.id,
@@ -454,6 +394,26 @@ fn process(
                 }
                 store::remove_pending(tx, item)?;
             }
+            if prepared.affected.contains("project_pii") {
+                let (created, changed, gone) =
+                    refresh_project_pii(tx, session, signer, ids, rules, stale)?;
+                changes.0 += created;
+                changes.1 += changed;
+                changes.2 += gone;
+            }
+            let exclusion_scopes: BTreeSet<_> = prepared
+                .affected
+                .iter()
+                .filter(|key| key.starts_with("e:"))
+                .cloned()
+                .chain(
+                    ready
+                        .iter()
+                        .filter(|item| item.kind == "document")
+                        .map(|item| format!("d:{}", item.id)),
+                )
+                .collect();
+            store::update_exclusions(tx, &exclusion_scopes, &prepared.detection.scoped_exclusions)?;
             let view = tx.query_view();
             let state = store::state(&view)?;
             let finished =
@@ -464,7 +424,6 @@ fn process(
                     tx,
                     replace.then_some(rules.fingerprint.as_str()),
                     Some(planned_generation),
-                    &prepared.detection,
                     finished,
                 )?;
             }
@@ -500,49 +459,228 @@ fn process(
     Ok(())
 }
 
+fn refresh_project_pii(
+    tx: &mut Tx<'_>,
+    session: &ProjectSession,
+    signer: &ClientIdentity,
+    ids: &HmacIds,
+    rules: &RiskRules,
+    stale: bool,
+) -> Result<(u64, u64, u64), Error> {
+    let sign =
+        |label: &str, input: &[&[u8]]| ids.labelled(label, input).map_err(|_| Error::Integrity);
+    let id = stable_finding_id(
+        &sign,
+        FindingType::BulkPiiExposure,
+        AnchorKind::Project,
+        "pii",
+    )?;
+    let view = tx.query_view();
+    let prior = store::finding(&view, &id)?;
+    if stale
+        && prior
+            .as_ref()
+            .is_none_or(|row| row.fingerprint == rules.fingerprint)
+    {
+        return Ok((0, 0, 0));
+    }
+    let total = store::pii_totals(&view)?;
+    let output = detect_project_pii(&rules.pack, &rules.disabled, &sign, &total, || {
+        store::pii_summaries(&view).map_err(Error::from)
+    })?;
+    store::update_exclusions(
+        tx,
+        &BTreeSet::from(["project_pii".to_owned()]),
+        &output.scoped_exclusions,
+    )?;
+    if let Some(draft) = output.findings.first() {
+        let (created, changed) = store::persist(tx, draft, &rules.fingerprint)?;
+        if !created {
+            decision::refresh(tx, &session.id, &draft.id, signer)?;
+        }
+        Ok((u64::from(created), u64::from(changed), 0))
+    } else {
+        Ok((0, 0, u64::from(store::retire(tx, &id)?)))
+    }
+}
+
+fn prepare(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    ids: &HmacIds,
+    rules: &RiskRules,
+    ready: &[store::Pending],
+    stopped: impl Fn() -> bool,
+) -> Result<Prepared, Error> {
+    let documents: Vec<_> = ready
+        .iter()
+        .filter(|item| item.kind == "document")
+        .map(|item| item.id.clone())
+        .collect();
+    let mut affected = store::input_keys(view, &documents)?;
+    affected.extend(
+        ready
+            .iter()
+            .filter(|item| item.kind == "entity")
+            .map(|item| format!("e:{}", item.id)),
+    );
+    let mut snapshot =
+        RiskSnapshot::load(view, global, ids, &documents, &stopped).map_err(snapshot_error)?;
+    let sign = |label: &str, input: &[&[u8]]| ids.labelled(label, input);
+    let keys = snapshot
+        .with_facts(rules.dictionaries(), |facts| {
+            input_keys(facts.facts(), &sign)
+        })
+        .map_err(|_| Error::Integrity)?;
+    affected.extend(keys.values().flatten().cloned());
+    let org_keys: BTreeSet<_> = affected
+        .iter()
+        .filter(|key| key.starts_with("o:"))
+        .cloned()
+        .collect();
+    let org_documents: Vec<_> = store::input_documents(view, &org_keys)?
+        .into_iter()
+        .collect();
+    let org_entities = store::input_keys(view, &org_documents)?;
+    affected.extend(org_entities.into_iter().filter(|key| key.starts_with("e:")));
+    let entities: Vec<_> = affected
+        .iter()
+        .filter_map(|key| key.strip_prefix("e:"))
+        .collect();
+    let targets: Vec<_> = affected
+        .iter()
+        .filter_map(|key| key.strip_prefix("t:"))
+        .collect();
+    let prior_findings = store::affected(
+        view,
+        &store::encode(&documents)?,
+        &store::encode(&entities)?,
+        &store::encode(&targets)?,
+        ready
+            .first()
+            .is_some_and(|item| item.stale)
+            .then_some(rules.fingerprint.as_str()),
+    )?;
+    let mut input_docs: BTreeSet<_> = documents.iter().cloned().collect();
+    for (kind, value) in store::finding_dependencies(view, &prior_findings)? {
+        if kind == "d" {
+            input_docs.insert(value);
+        } else {
+            affected.insert(format!("{kind}:{value}"));
+        }
+    }
+    let related_keys = affected
+        .iter()
+        .filter(|key| key.as_str() != "project_pii")
+        .cloned()
+        .collect();
+    let mut inputs = store::input_documents(view, &related_keys)?;
+    inputs.extend(input_docs);
+    for doc in &documents {
+        inputs.remove(doc);
+    }
+    if !inputs.is_empty() {
+        let related = RiskSnapshot::load(
+            view,
+            global,
+            ids,
+            &inputs.into_iter().collect::<Vec<_>>(),
+            &stopped,
+        )
+        .map_err(snapshot_error)?;
+        snapshot.include(related);
+    }
+    snapshot.with_facts(rules.dictionaries(), |facts| {
+        let facts = facts.facts();
+        let mut detection = detect_scoped(&rules.pack, facts, &rules.disabled, &sign)
+            .map_err(|_| Error::Integrity)?;
+        for draft in &mut detection.findings {
+            let Some(aliases) = draft
+                .canonical_entity
+                .as_ref()
+                .and_then(|id| snapshot.legacy.get(id))
+            else {
+                continue;
+            };
+            for basis in aliases {
+                let id = stable_finding_id(&sign, draft.finding_type, AnchorKind::Entity, basis)
+                    .map_err(|_| Error::Integrity)?;
+                if id != draft.id && !draft.alias_anchors.contains_key(&id) {
+                    draft.aliases.push(id.clone());
+                    draft.alias_anchors.insert(id, basis.clone());
+                }
+            }
+        }
+        Ok(Prepared::new(
+            snapshot.generation,
+            keys,
+            affected,
+            prior_findings,
+            detection,
+            profiles(facts),
+        ))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply(
     tx: &mut Tx<'_>,
     session: &ProjectSession,
     signer: &ClientIdentity,
-    ready: &[&store::Pending],
+    ready: &[store::Pending],
     prepared: &Prepared,
     fp: &str,
     stale: bool,
-    applied: &mut BTreeSet<String>,
 ) -> Result<(u64, u64, u64), Error> {
     let docs: BTreeSet<_> = ready
         .iter()
         .filter(|s| s.kind == "document")
         .map(|s| s.id.as_str())
         .collect();
-    let entities: BTreeSet<_> = ready
+    let entities: BTreeSet<_> = prepared
+        .affected
         .iter()
-        .filter(|s| s.kind == "entity")
-        .map(|s| s.id.as_str())
+        .filter_map(|key| key.strip_prefix("e:"))
         .collect();
-    let mut affected: BTreeSet<_> = store::affected(
-        &tx.query_view(),
-        &store::encode(&docs)?,
-        &store::encode(&entities)?,
-        stale.then_some(fp),
-    )?
-    .into_iter()
-    .collect();
+    let mut affected: BTreeSet<_> = prepared.prior_findings.iter().cloned().collect();
     let mut selected: BTreeSet<_> = affected
         .iter()
         .filter_map(|id| prepared.by_id.get(id).copied())
         .collect();
     if !stale {
-        if !docs.is_empty() {
-            selected.extend(&prepared.project);
-        }
         for id in docs {
             selected.extend(prepared.by_document.get(id).into_iter().flatten());
         }
         for id in entities {
-            selected.extend(prepared.by_entity.get(id).into_iter().flatten());
+            selected.extend(
+                prepared
+                    .by_entity
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|index| {
+                        let draft = &prepared.detection.findings[**index];
+                        draft.anchor.kind == AnchorKind::Entity
+                            && draft.canonical_entity.as_ref().is_some_and(|entity| {
+                                prepared.affected.contains(&format!("e:{entity}"))
+                            })
+                    }),
+            );
         }
+        selected.extend(
+            prepared
+                .detection
+                .findings
+                .iter()
+                .enumerate()
+                .filter_map(|(i, draft)| {
+                    (draft.anchor.kind == AnchorKind::Target
+                        && prepared
+                            .affected
+                            .contains(&format!("t:{}", draft.anchor.key)))
+                    .then_some(i)
+                }),
+        );
     }
     let mut changes = (0, 0, 0);
     for index in selected {
@@ -551,11 +689,10 @@ fn apply(
         for id in &draft.aliases {
             affected.remove(id);
         }
-        if !applied.insert(draft.id.clone()) {
-            continue;
-        }
         let (created, changed) = store::persist(tx, draft, fp)?;
-        decision::refresh(tx, &session.id, &draft.id, signer)?;
+        if !created || !draft.aliases.is_empty() {
+            decision::refresh(tx, &session.id, &draft.id, signer)?;
+        }
         changes.0 += u64::from(created);
         changes.1 += u64::from(changed);
     }
@@ -575,7 +712,7 @@ fn profiles(facts: clairmap_rules::risk::Facts<'_>) -> BTreeMap<String, store::P
                 store::Profile {
                     revision: String::new(),
                     counts: BTreeMap::new(),
-                    pii: BTreeMap::new(),
+                    pii: None,
                 },
             )
         })
@@ -616,9 +753,6 @@ fn profiles(facts: clairmap_rules::risk::Facts<'_>) -> BTreeMap<String, store::P
         };
         if counted.insert((mention.document, *id, category)) {
             *profile.counts.entry(category.into()).or_default() += 1;
-            if category.ends_with("_pii") && mention.confidence >= 0.5 {
-                profile.pii.insert((*id).to_owned(), category);
-            }
         }
     }
     for reference in facts.external_refs {
@@ -627,6 +761,11 @@ fn profiles(facts: clairmap_rules::risk::Facts<'_>) -> BTreeMap<String, store::P
                 .counts
                 .entry("external_reference".into())
                 .or_default() += 1;
+        }
+    }
+    for (doc, pii) in pii_profiles(facts) {
+        if let Some(profile) = rows.get_mut(&doc) {
+            profile.pii = Some(pii);
         }
     }
     rows

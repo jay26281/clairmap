@@ -261,6 +261,20 @@ pub(crate) struct DictionaryInput {
     skipped: Vec<(String, PackIssue)>,
 }
 
+pub(crate) fn has_user_dictionaries(
+    global: &Query<'_>,
+    project: &Query<'_>,
+) -> Result<bool, SqlError> {
+    Ok(global.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM ext_dictionary WHERE enabled=1 AND deleted=0)",
+        &[],
+    )? != 0
+        || project.query_i64(
+            "SELECT EXISTS(SELECT 1 FROM ext_project_dict WHERE enabled=1 AND deleted=0)",
+            &[],
+        )? != 0)
+}
+
 pub(crate) fn dictionary_input(
     global: &Query<'_>,
     project: Option<&Query<'_>>,

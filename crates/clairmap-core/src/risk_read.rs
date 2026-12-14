@@ -68,11 +68,14 @@ mod tests {
     }
 }
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, OnceLock},
+};
 
 use clairmap_contracts::{
     common::Hlc,
-    entity::{EntityAliasValue, EntitySummary},
+    entity::EntitySummary,
     finding::EvidenceBlock,
     ir::{BlockKind, ExternalRefKind, HiddenReason, TextOrigin},
     location::EvidenceRevision,
@@ -100,7 +103,7 @@ use crate::{
     modules::{
         extract::{self, GraphMention},
         graph, ingest, parse,
-        resolve::{self, Position, ReadError, Snapshot},
+        resolve::{self, ReadError, Snapshot},
     },
 };
 
@@ -112,7 +115,20 @@ pub(crate) struct RiskRules {
 }
 
 impl RiskRules {
-    pub fn load(global: &Query<'_>, project: &Query<'_>) -> Result<Self, SqlError> {
+    pub fn load(global: &Query<'_>, project: &Query<'_>) -> Result<Arc<Self>, SqlError> {
+        // 只有内嵌材料可以跨项目、跨快照复用。用户词典始终在当前快照生效。
+        static BUILTIN: OnceLock<Arc<RiskRules>> = OnceLock::new();
+        if extract::has_user_dictionaries(global, project)? {
+            return Self::assemble(global, project).map(Arc::new);
+        }
+        if let Some(rules) = BUILTIN.get() {
+            return Ok(Arc::clone(rules));
+        }
+        let rules = Arc::new(Self::assemble(global, project)?);
+        Ok(Arc::clone(BUILTIN.get_or_init(|| rules)))
+    }
+
+    fn assemble(global: &Query<'_>, project: &Query<'_>) -> Result<Self, SqlError> {
         let pack = load_risk_pack(BUILTIN_RISK_PACK, PackOrigin::Builtin)
             .map_err(|_| SqlError::row_shape(0))?;
         let input = extract::dictionary_input(global, Some(project), false)?;
@@ -158,6 +174,16 @@ impl RiskRules {
             disabled,
             dictionaries,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measure_uncached_rules(
+        global: &Query<'_>,
+        project: &Query<'_>,
+    ) -> Result<std::time::Duration, SqlError> {
+        let start = std::time::Instant::now();
+        let _ = Self::assemble(global, project)?;
+        Ok(start.elapsed())
     }
 
     pub fn dictionaries(&self) -> &Dictionaries {
@@ -228,7 +254,20 @@ impl RiskSnapshot {
         view: &Query<'_>,
         global: &Query<'_>,
         ids: &HmacIds,
+        documents: &[String],
         stopped: impl Fn() -> bool,
+    ) -> Result<Self, ReadError> {
+        graph::with_snapshot(view, global, |graph| {
+            Self::read_documents(view, graph, ids, documents, &stopped)
+        })
+    }
+
+    fn read_documents(
+        view: &Query<'_>,
+        graph: &Snapshot<'_, '_>,
+        ids: &HmacIds,
+        documents: &[String],
+        stopped: &impl Fn() -> bool,
     ) -> Result<Self, ReadError> {
         let check = || {
             if stopped() {
@@ -237,233 +276,212 @@ impl RiskSnapshot {
                 Ok(())
             }
         };
-        graph::with_snapshot(view, global, |graph| {
-            let mut inputs = Vec::new();
-            for (document, generation) in graph::published_risk_inputs(view)? {
-                check()?;
-                if ingest::search_document(view, &document)? {
-                    inputs.push((document, generation));
-                }
+        let mut inputs = Vec::new();
+        for document in documents {
+            check()?;
+            if let Some(generation) = graph::risk_input(view, document)?
+                && ingest::search_document(view, document)?
+            {
+                inputs.push((document.clone(), generation));
             }
-            let mut snapshot = Self {
-                generation: graph.generation,
-                documents: inputs.iter().map(|(doc, _)| doc.clone()).collect(),
-                ..Self::default()
+        }
+        let mut snapshot = Self {
+            generation: graph.generation,
+            documents: inputs.iter().map(|(doc, _)| doc.clone()).collect(),
+            ..Self::default()
+        };
+        for (document, generation) in &inputs {
+            check()?;
+            let rows = extract::graph_mentions(view, document, 100_001)?;
+            let assignments: BTreeMap<_, _> = resolve::risk_assignments(graph, document, &rows)?
+                .into_iter()
+                .map(|(mention, kind, canonical)| ((mention, kind), canonical))
+                .collect();
+            for canonical in assignments.values() {
+                snapshot.entity(graph, canonical)?;
+            }
+            // 已分配的支持已经过图谱仲裁。仅无实体的候选需要按旧口径复核胜者。
+            let winners: BTreeSet<_> = if rows.iter().any(|row| {
+                !row.retired
+                    && !row.partial
+                    && !assignments.contains_key(&(row.id.clone(), row.entity_type))
+            }) {
+                extract::arbitrate_document(view, document, ids, &ManualSelections::default())?
+                    .map(|result| result.winners.into_iter().collect())
+                    .unwrap_or_default()
+            } else {
+                BTreeSet::new()
             };
-            let mut assignments = BTreeMap::new();
-            for state in [None, Some(Status::Rejected)] {
-                let mut position = Position::default();
-                loop {
-                    check()?;
-                    let filter = resolve::EntityFilter {
-                        state,
-                        ..Default::default()
-                    };
-                    let page = resolve::entity_page(graph, &filter, &position, 128)?;
-                    for summary in page.items {
-                        snapshot.entity(graph, summary, &mut assignments, &check)?;
-                    }
-                    let Some(next) = page.next else { break };
-                    position = next;
+            let mut blocks = BTreeMap::new();
+            let mut after = None;
+            loop {
+                check()?;
+                let page = parse::risk_blocks_after(view, document, *generation, after)?;
+                if page.is_empty() {
+                    break;
+                }
+                after = page.last().map(|block| block.seq);
+                for block in page {
+                    blocks.insert(
+                        block.id,
+                        (
+                            block.seq,
+                            block.hidden,
+                            block_kind(&block.kind),
+                            block.origin,
+                        ),
+                    );
                 }
             }
-            for (document, generation) in &inputs {
-                check()?;
-                let winners: BTreeSet<_> =
-                    extract::arbitrate_document(view, document, ids, &ManualSelections::default())?
-                        .map(|result| result.winners.into_iter().collect())
-                        .unwrap_or_default();
-                let mut blocks = BTreeMap::new();
-                let mut after = None;
-                loop {
-                    check()?;
-                    let page = parse::ir_blocks_after(view, document, *generation, after, 128)?;
-                    if page.is_empty() {
-                        break;
-                    }
-                    after = page.last().map(|block| block.seq);
-                    for block in page {
-                        blocks.insert(
-                            block.block_id,
-                            (
-                                block.seq,
-                                block.hidden,
-                                block_kind(&block.kind),
-                                block.origin,
-                            ),
-                        );
-                    }
-                }
-                let block_ids: BTreeMap<_, _> =
-                    blocks.iter().map(|(id, (seq, ..))| (*seq, id)).collect();
-                for reference in parse::ir_external_refs(view, document, *generation)? {
-                    snapshot.external.push(External {
-                        document: document.clone(),
-                        kind: reference.kind,
-                        target: reference.target,
-                        block: reference
-                            .block_seq
-                            .and_then(|seq| block_ids.get(&seq))
-                            .map(|id| (*id).clone()),
+            let block_ids: BTreeMap<_, _> =
+                blocks.iter().map(|(id, (seq, ..))| (*seq, id)).collect();
+            for reference in parse::ir_external_refs(view, document, *generation)? {
+                snapshot.external.push(External {
+                    document: document.clone(),
+                    kind: reference.kind,
+                    target: reference.target,
+                    block: reference
+                        .block_seq
+                        .and_then(|seq| block_ids.get(&seq))
+                        .map(|id| (*id).clone()),
+                });
+            }
+            for mut row in rows {
+                if row.example && !row.attributes.iter().any(|a| a.name == "example") {
+                    row.attributes.push(AttributePair {
+                        name: "example".into(),
+                        value: "true".into(),
                     });
                 }
-                for mut row in extract::graph_mentions(view, document, 100_001)? {
-                    if row.example && !row.attributes.iter().any(|a| a.name == "example") {
-                        row.attributes.push(AttributePair {
-                            name: "example".into(),
-                            value: "true".into(),
-                        });
-                    }
-                    let Some((_, hidden, block, origin)) = blocks.get(&row.block_id).copied()
-                    else {
-                        continue;
-                    };
-                    let revision = EvidenceRevision {
-                        hlc: Hlc::unpack(row.revision).map_err(|_| SqlError::row_shape(0))?,
-                        client_id: row.revision_by.clone(),
-                    };
-                    let assignment = assignments.get(&(row.id.clone(), row.entity_type));
-                    let natural = row
-                        .canon_v
-                        .zip(row.normalized.as_deref())
-                        .and_then(|(v, value)| ids.entity_id(row.entity_type, v, value).ok());
-                    let entity = if let Some(canonical) = assignment {
-                        natural
-                            .filter(|basis| {
-                                snapshot
-                                    .entities
-                                    .get(basis)
-                                    .is_some_and(|e| e.canonical == *canonical)
-                            })
-                            .or_else(|| Some(canonical.clone()))
-                    } else {
-                        natural.filter(|basis| {
-                            snapshot.entities.get(basis).is_some_and(|e| e.rejected)
+                let Some((_, hidden, block, origin)) = blocks.get(&row.block_id).copied() else {
+                    continue;
+                };
+                let revision = EvidenceRevision {
+                    hlc: Hlc::unpack(row.revision).map_err(|_| SqlError::row_shape(0))?,
+                    client_id: row.revision_by.clone(),
+                };
+                let assignment = assignments.get(&(row.id.clone(), row.entity_type));
+                let natural = row
+                    .canon_v
+                    .zip(row.normalized.as_deref())
+                    .and_then(|(v, value)| ids.entity_id(row.entity_type, v, value).ok());
+                if assignment.is_none()
+                    && let Some(id) = natural.as_deref()
+                {
+                    snapshot.rejected_entity(graph, id)?;
+                }
+                let entity = if let Some(canonical) = assignment {
+                    natural
+                        .filter(|basis| {
+                            snapshot
+                                .entities
+                                .get(basis)
+                                .is_some_and(|e| e.canonical == *canonical)
                         })
-                    };
-                    if let Some(basis) = &entity {
-                        let canonical = &snapshot.entities[basis].canonical.clone();
-                        for id in BTreeSet::from([basis, canonical]) {
-                            let Some(item) = snapshot.entities.get_mut(id) else {
-                                continue;
-                            };
-                            for attribute in &row.attributes {
-                                if !item.attributes.contains(attribute) {
-                                    item.attributes.push(attribute.clone());
-                                }
+                        .or_else(|| Some(canonical.clone()))
+                } else {
+                    natural.filter(|basis| snapshot.entities.get(basis).is_some_and(|e| e.rejected))
+                };
+                let eligible = assignment.is_some() || winners.contains(&row.id);
+                snapshot.mentions.push(Mention {
+                    row,
+                    entity,
+                    revision,
+                    hidden,
+                    block,
+                    origin,
+                    eligible,
+                });
+            }
+        }
+        let relations = graph::risk_relations(graph, &snapshot.documents, stopped)?;
+        for relation in relations {
+            snapshot.entity(graph, &relation.relation.from.id)?;
+            snapshot.entity(graph, &relation.relation.to.id)?;
+            snapshot.relations.push(Relation {
+                row: relation.relation,
+                documents: relation.documents,
+                attributes: relation.attributes,
+            });
+        }
+        snapshot.collect_attributes();
+        Ok(snapshot)
+    }
+
+    /// 同一读事务里补入反查命中的资料，避免为扩大锚点范围再读一次本批资料。
+    pub fn include(&mut self, mut related: Self) {
+        self.mentions.append(&mut related.mentions);
+        self.mentions.sort_unstable_by(|a, b| {
+            (&a.row.document_id, &a.row.id).cmp(&(&b.row.document_id, &b.row.id))
+        });
+        self.entities.append(&mut related.entities);
+        self.legacy.append(&mut related.legacy);
+        self.documents.append(&mut related.documents);
+        self.documents.sort_unstable();
+        self.external.append(&mut related.external);
+        self.relations.append(&mut related.relations);
+        self.relations
+            .sort_unstable_by(|a, b| a.row.id.cmp(&b.row.id));
+        self.relations.dedup_by(|a, b| a.row.id == b.row.id);
+        for entity in self.entities.values_mut() {
+            entity.attributes.clear();
+        }
+        self.collect_attributes();
+    }
+
+    fn collect_attributes(&mut self) {
+        for mention in &self.mentions {
+            if let Some(basis) = &mention.entity {
+                let canonical = self.entities[basis].canonical.clone();
+                let ids = [
+                    Some(basis.as_str()),
+                    (canonical != *basis).then_some(canonical.as_str()),
+                ];
+                for id in ids.into_iter().flatten() {
+                    if let Some(item) = self.entities.get_mut(id) {
+                        for attribute in &mention.row.attributes {
+                            if !item.attributes.contains(attribute) {
+                                item.attributes.push(attribute.clone());
                             }
                         }
                     }
-                    let eligible = assignment.is_some() || winners.contains(&row.id);
-                    snapshot.mentions.push(Mention {
-                        row,
-                        entity,
-                        revision,
-                        hidden,
-                        block,
-                        origin,
-                        eligible,
-                    });
                 }
             }
-            let mut position = Position::default();
-            loop {
-                check()?;
-                let page =
-                    graph::relation_page(graph, &graph::RelationFilter::default(), &position, 128)?;
-                for row in page.items {
-                    let mut documents = BTreeSet::new();
-                    let mut attributes = Vec::new();
-                    let mut pos = Position::default();
-                    check()?;
-                    while let Some((show, next)) =
-                        graph::relation_detail(graph, &row.id, &pos, 128)?
-                    {
-                        check()?;
-                        documents.extend(
-                            show.evidence
-                                .into_iter()
-                                .filter(|e| !e.retired && !e.unavailable)
-                                .map(|e| e.document_id),
-                        );
-                        attributes = show.attributes;
-                        let Some(next) = next else { break };
-                        pos = next;
-                    }
-                    snapshot.relations.push(Relation {
-                        row,
-                        documents: documents.into_iter().collect(),
-                        attributes,
-                    });
-                }
-                let Some(next) = page.next else { break };
-                position = next;
-            }
-            Ok(snapshot)
-        })
+        }
     }
 
-    fn entity(
-        &mut self,
-        graph: &Snapshot<'_, '_>,
-        summary: EntitySummary,
-        assignments: &mut BTreeMap<(String, EntityType), String>,
-        check: &impl Fn() -> Result<(), ReadError>,
-    ) -> Result<(), ReadError> {
-        let canonical = summary.id;
-        let mut position = Position::default();
-        let mut legacy = Vec::new();
-        check()?;
-        while let Some((show, next)) = resolve::entity_detail(graph, &canonical, &position, 128)? {
-            check()?;
-            for evidence in show
-                .evidence
-                .into_iter()
-                .filter(|e| !e.retired && !e.unavailable)
-            {
-                assignments
-                    .entry((evidence.mention_id, summary.entity_type))
-                    .or_insert_with(|| canonical.clone());
-            }
-            legacy.extend(
-                show.aliases
-                    .into_iter()
-                    .filter_map(|alias| match alias.value {
-                        EntityAliasValue::LegacyId { legacy_id } => Some(legacy_id),
-                        _ => None,
-                    }),
-            );
-            for member in show.members {
-                self.entities.insert(
-                    member.id,
-                    Entity {
-                        canonical: canonical.clone(),
-                        kind: member.entity_type,
-                        value: member.normalized,
-                        attributes: Vec::new(),
-                        rejected: summary.state == Status::Rejected,
+    fn entity(&mut self, graph: &Snapshot<'_, '_>, id: &str) -> Result<(), ReadError> {
+        if self.entities.contains_key(id) {
+            return Ok(());
+        }
+        let Some(group) = resolve::risk_members(graph, id)? else {
+            return Ok(());
+        };
+        for member in group.members {
+            self.entities.insert(
+                member.id,
+                Entity {
+                    canonical: id.to_owned(),
+                    kind: member.entity_type,
+                    value: if member.retired {
+                        None
+                    } else {
+                        member.normalized
                     },
-                );
-            }
-            let Some(next) = next else { break };
-            position = next;
-        }
-        if !legacy.is_empty() {
-            self.legacy.insert(canonical.clone(), legacy);
-        }
-        {
-            self.entities
-                .entry(canonical.clone())
-                .or_insert_with(|| Entity {
-                    canonical: canonical.clone(),
-                    kind: summary.entity_type,
-                    value: summary
-                        .normalized
-                        .clone()
-                        .or_else(|| Some(summary.label.clone())),
                     attributes: Vec::new(),
-                    rejected: summary.state == Status::Rejected,
-                });
+                    rejected: group.state == Status::Rejected,
+                },
+            );
+        }
+        if !group.legacy.is_empty() {
+            self.legacy.insert(id.to_owned(), group.legacy);
+        }
+        Ok(())
+    }
+
+    fn rejected_entity(&mut self, graph: &Snapshot<'_, '_>, id: &str) -> Result<(), ReadError> {
+        if resolve::risk_rejected(graph, id)? {
+            self.entity(graph, id)?;
         }
         Ok(())
     }
@@ -605,6 +623,5 @@ pub(crate) fn entity_label(
     graph: &Snapshot<'_, '_>,
     id: &str,
 ) -> Result<Option<EntitySummary>, ReadError> {
-    resolve::entity_detail(graph, id, &Position::default(), 1)
-        .map(|row| row.map(|(show, _)| show.entity))
+    resolve::risk_label(graph, id)
 }

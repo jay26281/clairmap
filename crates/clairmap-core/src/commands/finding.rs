@@ -259,6 +259,22 @@ fn read<T>(
     explicit: Option<&str>,
     apply: impl FnOnce(&ReadContext<'_, '_, '_>) -> Result<T, Error>,
 ) -> Result<Reply<T>, CommandError> {
+    read_project(engine, explicit, |view, global, project, ids, signer| {
+        snapshot(view, global, project, ids, signer, apply)
+    })
+}
+
+fn read_project<T>(
+    engine: &Engine,
+    explicit: Option<&str>,
+    apply: impl FnOnce(
+        &Query<'_>,
+        &Query<'_>,
+        &str,
+        &HmacIds,
+        &crate::infra::crypto::keystore::ClientIdentity,
+    ) -> Result<T, Error>,
+) -> Result<Reply<T>, CommandError> {
     if !super::human_entry(engine.via) && engine.mcp_access.is_none() {
         return Err(CommandError::new(
             ErrorCode::Denied,
@@ -296,7 +312,7 @@ fn read<T>(
         .map_err(|e| super::project::command_error(e.into()))?;
     let ids = HmacIds::new(keys.id_key());
     let result = global
-        .read(|g| Ok(db.read(|v| Ok(snapshot(v, g, &project, &ids, &signer, apply)))))
+        .read(|g| Ok(db.read(|v| Ok(apply(v, g, &project, &ids, &signer)))))
         .map_err(|e| error(e.into()))?
         .map_err(|e| error(e.into()))?;
     if !project::search_readable(&global, &project).map_err(super::project::command_error)? {
@@ -358,15 +374,17 @@ fn marks(engine: &Engine, p: FindingMarksParams) -> Result<Reply<FindingMarks>, 
         return Err(CommandError::usage("请给一至 500 个资料 ID 或实体 ID"));
     }
     let ids = if document { &p.doc } else { &p.entity };
+    if document {
+        return read_project(engine, p.project.as_deref(), |view, _, _, _, _| {
+            ReadContext::marks(view, ids, true)
+        });
+    }
     read(engine, p.project.as_deref(), |ctx| {
-        if document {
-            return ctx.marks(ids, true);
-        }
         let canonical = ids
             .iter()
             .map(|id| ctx.canonical_entity(id))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut marks = ctx.marks(&canonical, false)?;
+        let mut marks = ctx.entity_marks(&canonical)?;
         for (mark, requested) in marks.items.iter_mut().zip(ids) {
             mark.id.clone_from(requested);
         }
@@ -421,7 +439,7 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
             budget: p.budget_secs.map(Duration::from_secs),
             interrupt: interrupt.as_deref(),
             yield_now: &|| engine.pipeline_should_yield(),
-            preparation: None,
+            pipeline: false,
         },
         lock,
     )

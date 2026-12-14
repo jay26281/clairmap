@@ -509,6 +509,78 @@ pub(crate) fn canonical_id(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<Opti
     Ok(endpoint(snap, id)?.map(|e| e.id))
 }
 
+pub(crate) fn risk_assignments(
+    snap: &Snapshot<'_, '_>,
+    doc: &str,
+    mentions: &[extract::GraphMention],
+) -> ReadResult<Vec<(String, EntityType, String)>> {
+    let location = snap.document(doc)?;
+    let Some(generation) = location
+        .published
+        .map(|proof| proof.generation)
+        .filter(|generation| Some(*generation) == location.located)
+    else {
+        return Ok(Vec::new());
+    };
+    let mentions: HashMap<_, _> = mentions
+        .iter()
+        .map(|mention| (mention.id.as_str(), mention))
+        .collect();
+    let mut output = Vec::new();
+    for (canonical, kind, support) in store::risk_supports(snap.view, doc)? {
+        let Some(mention) = mentions.get(support.mention.as_str()) else {
+            continue;
+        };
+        if support
+            .ingest_hlc
+            .is_some_and(|hlc| hlc != mention.created_hlc)
+        {
+            return Err(SqlError::row_shape(0).into());
+        }
+        if !support.historical
+            && support.generation == generation
+            && !mention.retired
+            && u64::try_from(mention.revision).ok() == Some(support.revision)
+            && support
+                .revision_by
+                .as_ref()
+                .is_none_or(|by| by == &mention.revision_by)
+        {
+            output.push((support.mention, kind, canonical));
+        }
+    }
+    Ok(output)
+}
+
+pub(crate) struct RiskMembers {
+    pub(crate) state: Status,
+    pub(crate) members: Vec<clairmap_contracts::entity::EntityMember>,
+    pub(crate) legacy: Vec<String>,
+}
+
+pub(crate) fn risk_members(
+    snap: &Snapshot<'_, '_>,
+    canonical: &str,
+) -> ReadResult<Option<RiskMembers>> {
+    let Some(basis) = known_basis(snap, canonical)? else {
+        return Ok(None);
+    };
+    let canonical = &basis.member.id;
+    Ok(Some(RiskMembers {
+        state: basis.state,
+        members: store::risk_members(snap.view, canonical)?,
+        legacy: store::risk_legacy(snap.view, canonical)?,
+    }))
+}
+
+pub(crate) fn risk_label(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<Option<EntitySummary>> {
+    endpoint(snap, id)
+}
+
+pub(crate) fn risk_rejected(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<bool> {
+    Ok(store::basis(snap.view, id)?.is_some_and(|row| row.state == Status::Rejected))
+}
+
 fn known_basis(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<Option<Basis>> {
     if !full_id(id, "ent_") {
         return Err(ReadError::Usage);

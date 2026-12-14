@@ -274,7 +274,7 @@ fn grf_008_rules_changed_still_consumes_changed_documents_without_recalculating_
             OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
             |tx| {
                 store::persist(tx, &untouched, "old")?;
-                store::finish_batch(tx, Some("old"), Some(0), &Default::default(), true)?;
+                store::finish_batch(tx, Some("old"), Some(0), true)?;
                 Ok::<_, Error>(())
             },
         )
@@ -513,4 +513,110 @@ fn grf_008_shuffled_pipeline_incremental_matches_full_findings_and_evidence() {
     assert_eq!(recomputed["documents"], 8);
     assert_eq!(recomputed["findings_changed"], 0);
     assert!(incremental == details(), "发现或证据存在差异");
+}
+
+#[test]
+fn grf_008_interleaved_publication_deletion_and_history_match_full_detection() {
+    use crate::modules::ingest::{self, DocumentVisibility};
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let run = || command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    let deleted = stage_risk_document(&engine, &session, 10);
+    run();
+    let history = stage_risk_document(&engine, &session, 13);
+    run();
+    stage_risk_document(&engine, &session, 16);
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+            |tx| {
+                ingest::retire_visibility(tx, &deleted, DocumentVisibility::Deleted)?;
+                crate::modules::graph::invalidate_removed_document(tx, &deleted)?;
+                Ok::<_, SqlError>(())
+            },
+        )
+        .unwrap();
+    run();
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+            |tx| {
+                ingest::retire_visibility(tx, &history, DocumentVisibility::History)?;
+                crate::modules::graph::invalidate_historical_document(tx, &history)?;
+                Ok::<_, SqlError>(())
+            },
+        )
+        .unwrap();
+    stage_risk_document(&engine, &session, 19);
+    run();
+    runtime
+        .global
+        .read(|global| {
+            session
+                .db
+                .read(|view| {
+                    use crate::infra::ids::HmacIds;
+                    use crate::risk_read::{RiskRules, RiskSnapshot};
+                    use clairmap_rules::risk::detect;
+                    let documents = crate::modules::graph::published_risk_inputs(view)?
+                        .into_iter()
+                        .map(|(id, _)| id)
+                        .collect::<Vec<_>>();
+                    let rules = RiskRules::load(global, view)?;
+                    let ids = HmacIds::new(session.keys.id_key());
+                    let snapshot =
+                        RiskSnapshot::load(view, global, &ids, &documents, || false).unwrap();
+                    let full = snapshot.with_facts(rules.dictionaries(), |facts| {
+                        detect(
+                            &rules.pack,
+                            facts.facts(),
+                            &rules.disabled,
+                            &|label, parts| ids.labelled(label, parts),
+                        )
+                        .unwrap()
+                    });
+                    assert!(!full.findings.is_empty());
+                    for draft in &full.findings {
+                        let row = store::finding(view, &draft.id)?.expect("应有对应的增量发现");
+                        assert!(row.active);
+                        let payload = store::encode(&store::Payload::from(draft))?;
+                        assert!(row.raw == payload, "发现内容有差异");
+                        let evidence = store::evidence(view, &draft.id, "", 100, true)?;
+                        let (mut incremental, mut full) = (Vec::new(), Vec::new());
+                        for (_, item, _) in evidence {
+                            incremental.push(store::encode(&item)?);
+                        }
+                        for item in &draft.evidence {
+                            full.push(store::encode(item)?);
+                        }
+                        incremental.sort_unstable();
+                        full.sort_unstable();
+                        assert!(incremental == full, "证据引用有差异");
+                    }
+                    let list = store::page(
+                        view,
+                        &super::Filter::default(),
+                        "2026-12-14",
+                        clairmap_contracts::finding::FindingSort::Severity,
+                        None,
+                        100,
+                    )?;
+                    assert_eq!(list.len(), full.findings.len());
+                    Ok(())
+                })
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let full = command(&engine, "finding.run", json!({"all":true}));
+    assert_eq!(full["findings_changed"], 0);
+    assert_eq!(full["caught_up"], true);
 }

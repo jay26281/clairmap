@@ -55,7 +55,26 @@ pub(super) fn history(
     id: &str,
     signer: &ClientIdentity,
 ) -> Result<Vec<FindingDecisionHistory>, Error> {
-    store::envelopes(view, id)?
+    read_history(view, project, id, signer, i64::MAX)
+}
+
+pub(super) fn latest(
+    view: &Query<'_>,
+    project: &str,
+    id: &str,
+    signer: &ClientIdentity,
+) -> Result<Option<FindingDecisionHistory>, Error> {
+    Ok(read_history(view, project, id, signer, 1)?.pop())
+}
+
+fn read_history(
+    view: &Query<'_>,
+    project: &str,
+    id: &str,
+    signer: &ClientIdentity,
+    limit: i64,
+) -> Result<Vec<FindingDecisionHistory>, Error> {
+    store::envelopes(view, id, limit)?
         .into_iter()
         .map(|row| {
             let envelope: FindingDecisionEnvelope =
@@ -167,8 +186,8 @@ pub(super) fn refresh(
     let display = {
         let view = tx.query_view();
         let row = store::finding(&view, id)?.ok_or(Error::Integrity)?;
-        let history = history(&view, project, id, signer)?;
-        display(&view, id, row.active, history.first(), &today())?
+        let latest = latest(&view, project, id, signer)?;
+        display(&view, id, row.active, latest.as_ref(), &today())?
     };
     store::set_display(tx, id, display.state, display.until.as_deref())?;
     Ok(display.state)
@@ -226,18 +245,17 @@ pub(crate) fn decide(
                     return Err(Error::Usage);
                 }
             }
+            let identities = store::identities(&tx.query_view(), &params.id)?;
             let resolved = params
                 .id
                 .iter()
-                .map(|id| {
-                    store::finding(&tx.query_view(), id)?
-                        .map(|row| row.canonical)
-                        .ok_or(Error::NotFound)
-                })
+                .map(|id| identities.get(id).ok_or(Error::NotFound))
                 .collect::<Result<Vec<_>, Error>>()?;
             let mut seq = store::sequence(&tx.query_view(), signer.client_id())?;
             let mut operations = Vec::with_capacity(params.id.len());
-            for finding_id in params.id {
+            let mut states = std::collections::BTreeMap::new();
+            let today = today();
+            for (finding_id, (canonical, active)) in params.id.into_iter().zip(&resolved) {
                 let payload = if let Some(disposition) = action {
                     FindingDecisionPayload::SetDisposition {
                         finding_id,
@@ -267,13 +285,20 @@ pub(crate) fn decide(
                 };
                 envelope.signature = BASE64_STANDARD.encode(signer.sign(&signing_body(&envelope)?));
                 store::append_decision(tx, &envelope, target(&envelope.payload))?;
-                operations.push(envelope.id);
-            }
-            let mut states = std::collections::BTreeMap::new();
-            for id in &resolved {
-                if !states.contains_key(id) {
-                    states.insert(id.clone(), refresh(tx, &session.id, id, signer)?);
+                if !states.contains_key(canonical) {
+                    // 此事务的新决定由本机签名，排序在此前决定之后。无需重读、验签历史。
+                    let latest = FindingDecisionHistory {
+                        operation_id: envelope.id.clone(),
+                        client_id: envelope.client_id,
+                        time: time(hlc.pack().map_err(|_| Error::Integrity)?)?,
+                        payload: envelope.payload,
+                    };
+                    let state =
+                        display(&tx.query_view(), canonical, *active, Some(&latest), &today)?;
+                    store::set_display(tx, canonical, state.state, state.until.as_deref())?;
+                    states.insert(canonical.clone(), state.state);
                 }
+                operations.push(envelope.id);
             }
             let mut detail = AuditDetail::new()
                 .label("op", if action.is_some() { "set" } else { "clear" })
@@ -289,10 +314,10 @@ pub(crate) fn decide(
             let items = operations
                 .into_iter()
                 .zip(resolved)
-                .map(|(operation_id, id)| FindingDecisionResult {
+                .map(|(operation_id, (id, _))| FindingDecisionResult {
                     operation_id,
-                    state: states[&id],
-                    id,
+                    state: states[id],
+                    id: id.clone(),
                 })
                 .collect();
             Ok(FindingDecideResult { items })

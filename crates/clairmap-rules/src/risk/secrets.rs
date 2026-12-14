@@ -490,6 +490,37 @@ fn organization_password(value: &str, org: &str) -> bool {
             .all(|c| c.is_ascii_digit() || c.is_ascii_punctuation())
 }
 
+pub(super) fn organization_stems(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .char_indices()
+        .rev()
+        .take(6)
+        .take_while(|(_, ch)| ch.is_ascii_digit() || ch.is_ascii_punctuation())
+        .map(|(offset, _)| &value[..offset])
+}
+
+pub(super) fn organization_key<Error>(
+    hmac: &super::FindingHmac<'_, Error>,
+    value: &str,
+) -> Result<Option<String>, Error> {
+    let length = value.chars().count();
+    if length < 3 {
+        return Ok(None);
+    }
+    let folded = value.to_lowercase();
+    let folded =
+        base64::Engine::encode(&base64::prelude::BASE64_URL_SAFE_NO_PAD, folded.as_bytes());
+    hmac(
+        "finding",
+        &[
+            b"organization-stem",
+            length.to_string().as_bytes(),
+            folded.as_bytes(),
+        ],
+    )
+    .map(|digest| Some(format!("o:{}", super::hex_prefix(&digest))))
+}
+
 fn weak_shape(value: &str, keyboard: &[String]) -> bool {
     let len = value.chars().count();
     let mut classes = 0;

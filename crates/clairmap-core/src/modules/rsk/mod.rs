@@ -13,7 +13,7 @@ mod tests;
 pub(crate) use decision::{decide, validate as validate_decision};
 pub(crate) use export::write as write_export;
 pub(crate) use read::{Filter, ReadContext};
-pub(crate) use run::{BatchPreparation, RunOptions, run, snapshot_error};
+pub(crate) use run::{RunOptions, run, snapshot_error};
 
 use crate::infra::db::{
     DbError, Migration, ModuleMigrations, OpError, SqlError, SqlErrorKind, TableClass, TableSpec,
@@ -31,16 +31,25 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         TableSpec::table("rsk_finding_evidence", TableClass::D),
         TableSpec::table("rsk_finding_subject", TableClass::D),
         TableSpec::table("rsk_doc_profile", TableClass::X),
+        TableSpec::table("rsk_input_scope", TableClass::X),
+        TableSpec::table("rsk_exclusion_scope", TableClass::X),
         TableSpec::table("rsk_value_ref", TableClass::X),
         TableSpec::table("rsk_decision", TableClass::O),
         TableSpec::table("rsk_pending", TableClass::L),
         TableSpec::table("rsk_state", TableClass::L),
     ],
-    steps: &[Migration {
-        version: 1,
-        name: "findings",
-        sql: include_str!("migrations/0001_rsk.sql"),
-    }],
+    steps: &[
+        Migration {
+            version: 1,
+            name: "findings",
+            sql: include_str!("migrations/0001_rsk.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "input_scope",
+            sql: include_str!("migrations/0002_input_scope.sql"),
+        },
+    ],
 };
 
 #[derive(Debug)]

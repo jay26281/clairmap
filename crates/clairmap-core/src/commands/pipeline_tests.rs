@@ -251,6 +251,41 @@ fn plt_019_bounded_round_gives_index_a_slice_before_parse_and_honors_yield() {
 }
 
 #[test]
+fn plt_019_grf_008_index_progresses_with_risk_backlog() {
+    let env = Env::new();
+    let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let engine = env
+        .engine()
+        .with_pipeline_yield(signal.clone())
+        .with_progress(move |event| {
+            if matches!(event.phase, ProgressPhase::Indexing { .. }) && event.completed > 0 {
+                signal.store(true, Ordering::Relaxed);
+            }
+        });
+    let source = env.root().join("synthetic.txt");
+    std::fs::write(&source, "测试样本·虚拟资料").unwrap();
+    let imported = command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let id = imported["items"][0]["document_id"].as_str().unwrap();
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    session
+        .db
+        .write(OpSpec::new(AuditAction::GraphProject, session.via), |tx| {
+            rsk::enqueue_document(tx, id, "projection")
+        })
+        .unwrap();
+    let report = command(
+        &engine,
+        "pipeline.run",
+        json!({"segment":["risk","index"],"budget_secs":5}),
+    );
+    let segments = report["segments"].as_array().unwrap();
+    let segment = |name| segments.iter().find(|row| row["segment"] == name).unwrap();
+    assert_eq!(segment("index")["processed"], 1);
+    assert_eq!(segment("risk")["remaining"], 1);
+    assert_eq!(report["yielded"], true);
+}
+
+#[test]
 fn plt_019_cooperative_resume_takes_the_next_stage_after_yield() {
     let env = Env::new();
     let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

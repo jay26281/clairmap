@@ -398,13 +398,15 @@ ADR-0050 D167 增加项目库独立模块 `qa` v1，迁移位于 `modules/qa/mig
 
 ### 6.3.12 `rsk` 模块的表（project.db，ADR-0053 D184）
 
-风险发现（GRF-002、GRF-007、GRF-008）的业务模块 `rsk`（代码在 `modules/rsk/`）。迁移 `rsk`@1 与表索引定义见该模块的 `migrations/0001_rsk.sql`，并在升级测试中登记冻结点。表的用途见 findings.md 第 8.3 节。
+风险发现（GRF-002、GRF-007、GRF-008）的业务模块 `rsk`（代码在 `modules/rsk/`）。迁移与索引定义见 `migrations/0001_rsk.sql` 和 `migrations/0002_input_scope.sql`，升级测试登记了两个冻结点。表的用途见 findings.md 第 8.3 节。
 
 | 表 | 类别 | 内容 |
 |---|---|---|
 | `rsk_finding` | D | 基础发现：类型、子类、锚点、规范发现 ID、严重度与因子、置信度与信号、评分与因子、计数、计算状态与显示状态、首次与最近出现、风险规则集指纹、`model_only` |
 | `rsk_finding_evidence` | D | （发现 ID、引用种类、引用）→ 角色、文档 ID、隐藏原因与块种类、档位、首次与最近出现；按发现 ID、文档 ID 建索引 |
 | `rsk_finding_subject` | D | （发现 ID、实体 ID）→ 角色、是否客户资产；按实体 ID 建索引（实体页反查） |
+| `rsk_input_scope` | X | 资料与风险锚点的双向索引；只存实体 ID、项目 HMAC 或固定种类 |
+| `rsk_exclusion_scope` | X | 按资料、实体、外链和项目作用域登记派生的排除计数 |
 | `rsk_doc_profile` | X | 每份资料的个人信息、秘密、隐藏位置敏感值、外部引用的去重计数 |
 | `rsk_value_ref` | X | （个人信息实体 ID、文档 ID）的成员关系与每个实体的资料数，增量维护项目级的去重计数 |
 | `rsk_decision` | O | 人工处置的签名操作（`rsk.decision-envelope`），只追加，（客户端 ID、序号）唯一 |

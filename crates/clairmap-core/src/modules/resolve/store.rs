@@ -182,6 +182,42 @@ pub(super) fn live_supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Sup
     )
 }
 
+pub(super) fn risk_supports(
+    view: &Query<'_>,
+    doc: &str,
+) -> Result<Vec<(String, EntityType, Support)>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {SUPPORT},s.effective_entity_id,e.entity_type
+         FROM ers_entity_mention s INDEXED BY ers_entity_mention_document
+         JOIN ers_entity e ON e.id=s.effective_entity_id
+         WHERE s.document_id=?1 AND s.deleted=0 ORDER BY s.effective_entity_id"
+        ),
+        &[doc.into()],
+        |r| Ok((r.get_text(10)?, code(r, 11)?, support(r)?)),
+    )
+}
+
+pub(super) fn risk_members(
+    view: &Query<'_>,
+    canonical: &str,
+) -> Result<Vec<EntityMember>, SqlError> {
+    view.query_all(
+        &format!("SELECT {BASIS} FROM ers_entity e WHERE e.canonical_id=?1 ORDER BY e.id"),
+        &[canonical.into()],
+        member,
+    )
+}
+
+pub(super) fn risk_legacy(view: &Query<'_>, canonical: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT a.legacy_id FROM ers_entity e JOIN ers_alias a ON a.basis_entity_id=e.id
+         WHERE e.canonical_id=?1 AND a.deleted=0 AND a.legacy_id IS NOT NULL ORDER BY a.legacy_id",
+        &[canonical.into()],
+        |r| r.get_text(0),
+    )
+}
+
 /// 为一批关系端点预取身份和活跃支持。高扇出时由调用者逐点复核。
 pub(super) type EndpointInputs = (Basis, Vec<Support>);
 

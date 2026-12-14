@@ -73,21 +73,32 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
 
     pub fn coverage(&self) -> Result<FindingCoverage, Error> {
         let view = self.graph.view;
-        let status = super::pipeline::status_for(view, self.fingerprint)?;
+        let projection = self.graph.projection().state;
+        let approved = store::state(view)?.approved(self.fingerprint);
+        let (pending, failed) = store::document_counts(view, approved)?;
         let stale_findings = store::stale(view, self.fingerprint)?;
-        let risk = if status.pending != 0 || !status.failures.is_empty() {
+        let risk = if pending != 0 || failed != 0 {
             RiskCoverage::Pending
-        } else if status.backfill != 0 {
-            RiskCoverage::BackfillRequired
-        } else if stale_findings > 0 {
-            RiskCoverage::RulesChanged
         } else {
-            RiskCoverage::Current
+            // 图谱已追平且无可运行资料时，失效的资料已经过风险随动。
+            // 图谱正在换版时仍逐份核对，旧摘要可能尚未撤下。
+            let backfill = if projection == clairmap_contracts::entity::ProjectionState::Current {
+                crate::modules::graph::published_risk_count(view)? > store::indexed_count(view)?
+            } else {
+                super::pipeline::status_for(view, self.fingerprint)?.backfill != 0
+            };
+            if backfill {
+                RiskCoverage::BackfillRequired
+            } else if stale_findings != 0 {
+                RiskCoverage::RulesChanged
+            } else {
+                RiskCoverage::Current
+            }
         };
         Ok(FindingCoverage {
-            projection: self.graph.projection().state,
+            projection,
             risk,
-            pending_documents: status.pending,
+            pending_documents: pending,
             stale_findings,
         })
     }
@@ -200,20 +211,14 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         history: Option<&[FindingDecisionHistory]>,
     ) -> Result<FindingItem, Error> {
         let owned;
-        let history = match history {
-            Some(history) => history,
+        let latest = match history {
+            Some(history) => history.first(),
             None => {
-                owned = decision::history(self.graph.view, self.project, &row.id, self.signer)?;
-                &owned
+                owned = decision::latest(self.graph.view, self.project, &row.id, self.signer)?;
+                owned.as_ref()
             }
         };
-        let states = decision::display(
-            self.graph.view,
-            &row.id,
-            row.active,
-            history.first(),
-            &self.today,
-        )?;
+        let states = decision::display(self.graph.view, &row.id, row.active, latest, &self.today)?;
         let payload = row.payload()?;
         let subject = match row.anchor.kind {
             AnchorKind::Entity => {
@@ -504,19 +509,18 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         })
     }
 
-    pub fn marks(&self, ids: &[String], document: bool) -> Result<FindingMarks, Error> {
-        let all = store::marks(self.graph.view, ids, document)?;
+    pub fn marks(view: &Query<'_>, ids: &[String], document: bool) -> Result<FindingMarks, Error> {
+        let mut by_id: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for (id, level, count) in store::marks(view, ids, document)? {
+            by_id.entry(id).or_default().push(FindingCount {
+                code: severity(level),
+                count,
+            });
+        }
         let items = ids
             .iter()
             .map(|id| {
-                let by_severity: Vec<_> = all
-                    .iter()
-                    .filter(|(key, ..)| key == id)
-                    .map(|(_, level, count)| FindingCount {
-                        code: severity(*level),
-                        count: *count,
-                    })
-                    .collect();
+                let by_severity = by_id.get(id).cloned().unwrap_or_default();
                 FindingMark {
                     id: id.clone(),
                     highest: by_severity.iter().map(|row| row.code).max(),
@@ -525,6 +529,10 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             })
             .collect();
         Ok(FindingMarks { items })
+    }
+
+    pub fn entity_marks(&self, ids: &[String]) -> Result<FindingMarks, Error> {
+        Self::marks(self.graph.view, ids, false)
     }
 
     pub fn document_id(&self, id: &str) -> Result<String, Error> {
