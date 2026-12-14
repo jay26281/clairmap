@@ -267,6 +267,63 @@ mod tests {
     }
 
     #[test]
+    fn sch_004_facet_labels_share_classification_names_and_batch_time() {
+        let env = crate::runtime::test_support::Env::new();
+        let engine = env.engine();
+        let paths = [0, 1, 2, 3].map(|index| {
+            let path = env.root().join(format!("sample-{index}.txt"));
+            fs::write(&path, format!("测试样本·虚拟资料 {index}")).unwrap();
+            path
+        });
+        let imported = run(&engine, "import", json!({"paths":paths,"until":"none"}));
+        let classes = run(&engine, "class.list", json!({}));
+        for (item, level) in imported["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(classes["sensitivities"].as_array().unwrap())
+        {
+            run(
+                &engine,
+                "doc.classify",
+                json!({"documents":[item["document_id"]],
+                "category":"plans_designs", "sensitivity":level["id"]}),
+            );
+        }
+        let facets = run(
+            &engine,
+            "doc.facets",
+            json!({"facet":["category","sensitivity","batch"]}),
+        );
+        let label = |facet: usize, id: &Value| {
+            facets["facets"][facet]["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|value| value["value"] == *id)
+                .unwrap()["label"]
+                .clone()
+        };
+        assert_eq!(label(0, &json!("uncategorized")), "未分类");
+        let category = classes["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|category| category["id"] == "plans_designs")
+            .unwrap();
+        assert_eq!(label(0, &category["id"]), category["name"]);
+        assert_eq!(label(1, &json!("unjudged")), "未判断");
+        for level in classes["sensitivities"].as_array().unwrap() {
+            assert_eq!(label(1, &level["id"]), level["name"]);
+        }
+        let started = imported["batch"]["created_at"].as_str().unwrap();
+        assert_eq!(
+            label(2, &imported["batch"]["batch_id"]),
+            format!("导入于 {started}")
+        );
+    }
+
+    #[test]
     fn sch_004_entity_facets_use_live_extraction_and_union_category_with_type() {
         let env = crate::runtime::test_support::Env::new();
         let engine = env.engine();

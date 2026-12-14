@@ -4,10 +4,13 @@ mod store;
 
 use std::collections::BTreeMap;
 
+use clairmap_contracts::classify::{BUILTIN_CATEGORIES, UNCATEGORIZED};
 use clairmap_contracts::ingest::{DocListParams, DocumentList};
-use clairmap_contracts::navigation::{DocFacets, DocFacetsParams, FormatGroup};
+use clairmap_contracts::navigation::{DocFacetKind, DocFacets, DocFacetsParams, FormatGroup};
 
-use crate::infra::db::{Migration, ModuleMigrations, Query, SqlError, TableClass, TableSpec, Tx};
+use crate::infra::db::{
+    Migration, ModuleMigrations, Query, SqlError, TableClass, TableSpec, Tx, parse_enum,
+};
 use crate::modules::{classify, extract, ingest, parse};
 
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
@@ -309,7 +312,50 @@ pub(crate) fn facets(view: &Query<'_>, params: &DocFacetsParams) -> Result<DocFa
             summary_incomplete: true,
         });
     }
-    store::facets(view, params, incomplete(view)?)
+    let mut result = store::facets(view, params, incomplete(view)?)?;
+    for facet in &mut result.facets {
+        match facet.facet {
+            DocFacetKind::Category => {
+                for item in &mut facet.values {
+                    item.label = if item.value == UNCATEGORIZED {
+                        Some("未分类".into())
+                    } else {
+                        BUILTIN_CATEGORIES
+                            .iter()
+                            .find(|(id, _)| *id == item.value)
+                            .map(|(_, name)| (*name).to_owned())
+                    };
+                }
+            }
+            DocFacetKind::Sensitivity => {
+                for item in &mut facet.values {
+                    item.label = if item.value == "unjudged" {
+                        Some("未判断".into())
+                    } else {
+                        parse_enum(&item.value).and_then(|level| {
+                            classify::SENSITIVITY_NAMES
+                                .iter()
+                                .find(|(id, _)| *id == level)
+                                .map(|(_, name)| (*name).to_owned())
+                        })
+                    };
+                }
+            }
+            DocFacetKind::Batch if !facet.values.is_empty() => {
+                let ids = facet
+                    .values
+                    .iter()
+                    .map(|item| item.value.as_str())
+                    .collect::<Vec<_>>();
+                let times = ingest::navigation_batch_starts(view, &ids)?;
+                for item in &mut facet.values {
+                    item.label = times.get(&item.value).map(|time| format!("导入于 {time}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(result)
 }
 
 pub(crate) fn valid_directory(selector: &str) -> bool {

@@ -3005,12 +3005,20 @@ fn nfr_006_upgrade_from_navigation_classify_preserves_projects() {
 }
 
 #[test]
-fn sch_004_nfr_006_upgrade_backfills_navigation_through_the_pipeline() {
+fn sch_004_plt_019_nfr_006_upgrade_backfills_navigation_after_background_status() {
+    use clairmap_contracts::pipeline::{PipelineSegment, PipelineStatus, SegmentState};
+
     run_point_with(
         "slice_5c",
         Some(|upgraded| {
-            let engine = upgraded.env.engine();
+            let engine = upgraded.env.engine().with_via(Via::Gui);
             let params = serde_json::json!({"project":upgraded.project_id});
+            let status = || {
+                let reply = engine
+                    .run_command("pipeline.status", params.clone())
+                    .unwrap();
+                serde_json::from_value::<PipelineStatus>(reply.data).unwrap()
+            };
             let facets = || {
                 engine
                     .run_command("doc.facets", params.clone())
@@ -3020,17 +3028,54 @@ fn sch_004_nfr_006_upgrade_backfills_navigation_through_the_pipeline() {
             let before = facets();
             assert_eq!(before["total"], 0);
             assert_eq!(before["summary_incomplete"], true);
+            // 模拟后台轮询：能做的工作由只读状态发现，即使抽取任务计数已经归零。
+            let initial = status();
+            assert!(!initial.caught_up);
+            let extract = initial
+                .segments
+                .iter()
+                .find(|row| row.segment == PipelineSegment::Extract)
+                .unwrap();
+            assert_eq!(extract.state, SegmentState::Queued);
+            assert_eq!((extract.pending, extract.running), (0, 0));
+            assert_eq!(extract.summary_pending, Some(true));
+            assert!(extract.waiting.is_empty());
             let reply = engine
                 .run_command(
                     "pipeline.run",
                     serde_json::json!({
-                        "project":upgraded.project_id,"segment":["extract"]
+                        "project":upgraded.project_id,"segment":["extract"],"budget_secs":30
                     }),
                 )
                 .unwrap();
             assert!(reply.error.is_none());
-            assert_eq!(facets()["total"], 2);
-            assert_ne!(facets()["summary_incomplete"], true);
+            assert_eq!(reply.data["segments"][1]["segment"], "extract");
+            assert_eq!(reply.data["segments"][1]["processed"], 2);
+            let after = status();
+            let extract = after
+                .segments
+                .iter()
+                .find(|row| row.segment == PipelineSegment::Extract)
+                .unwrap();
+            assert_eq!(extract.state, SegmentState::Idle);
+            assert_eq!(extract.summary_pending, None);
+            let completed = facets();
+            assert_eq!(completed["total"], 2);
+            assert_ne!(completed["summary_incomplete"], true);
+            let batch = completed["facets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|facet| facet["facet"] == "batch")
+                .unwrap()["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|value| value["value"] == BATCH)
+                .unwrap();
+            // 冻结点的真实开始毫秒与写入夹具的 HLC 不同。
+            let started = crate::infra::db::rfc3339_utc_ms(1_764_547_200_000);
+            assert_eq!(batch["label"], format!("导入于 {started}"));
         }),
     );
 }

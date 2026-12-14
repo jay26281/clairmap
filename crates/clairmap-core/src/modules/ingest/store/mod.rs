@@ -14,9 +14,9 @@ mod provenance;
 
 #[allow(unused_imports)]
 pub(super) use self::batches::{
-    BatchRow, Counts, NewBatch, NewRun, RunRow, RunningBatch, add_counts, batch_ids, bump_runs,
-    count_batches, find_batch, finish_run, insert_batch, insert_run, list_batches,
-    running_by_request,
+    BatchRow, Counts, NewBatch, NewRun, RunRow, RunningBatch, add_counts, batch_ids,
+    batch_timestamps, bump_runs, count_batches, find_batch, finish_run, insert_batch, insert_run,
+    list_batches, running_by_request,
 };
 #[allow(unused_imports)]
 pub(super) use self::documents::{

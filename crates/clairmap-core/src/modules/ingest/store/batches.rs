@@ -269,6 +269,22 @@ pub(crate) fn find_batch(view: &Query<'_>, batch_id: &str) -> Result<Option<Batc
     view.query_opt(&sql, &[Param::from(batch_id)], batch_from_row)
 }
 
+/// 只读已选定的批次时间，避免分面加载导入请求及计数。
+pub(crate) fn batch_timestamps(
+    view: &Query<'_>,
+    batch_ids_json: &str,
+) -> Result<Vec<(String, Option<i64>, i64)>, SqlError> {
+    view.query_all(
+        "SELECT b.batch_id, r.started_ms, b.created_hlc
+         FROM json_each(?1) selected
+         CROSS JOIN ing_batch b ON b.batch_id=selected.value
+         LEFT JOIN ing_batch_run r ON r.batch_id=b.batch_id
+         WHERE b.deleted=0",
+        &[batch_ids_json.into()],
+        |row| Ok((row.get_text(0)?, row.get_opt_i64(1)?, row.get_i64(2)?)),
+    )
+}
+
 /// 批次列表，最近的在前（登记时间，批次 ID 降序）。`kind` 为空列全部种类。
 pub(crate) fn list_batches(
     view: &Query<'_>,
