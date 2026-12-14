@@ -6,13 +6,14 @@
   // 左上角的筛选（大类、实体类型）在画布上隐藏不符合的节点，总览放实体时也按它取。
   // 标签来自资料：库只按纯文本画，交出去之前先按 SafeText 的规则把控制字符换成可见转义（plainText）；检视器里照旧经 SafeText。
   // 颜色取界面令牌（第 9.1 节），跟随明暗主题；候选的节点与边画虚线。没有风险数据之前不按风险着色。
-  import { graphBehind } from "../lib/pipeline";
+  import { graphBehind, rulesChanged } from "../lib/pipeline";
   import { currentStatus } from "../lib/pipeline-state.svelte";
   import type cytoscape from "cytoscape";
   import { onDestroy, onMount, untrack } from "svelte";
 
   import type { ProjectionStatus, RelationSummary } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
+  import RulesChangedBox from "../lib/components/RulesChangedBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import {
@@ -707,7 +708,9 @@
       {#if filtering}<button type="button" class="link" onclick={() => setFilter([], [])}>{t("graph.filter.clear")}</button>{/if}
     </div>
   {/if}
-  {#if projection && projection.state !== "current"}
+  {#if projection && projection.state !== "current" && rulesChanged(currentStatus()) > 0}
+    <RulesChangedBox banner />
+  {:else if projection && projection.state !== "current"}
     {@const behind = graphBehind(currentStatus())}
     <div class="box notice graph-banner">{behind ? t("graph.behind", { count: behind.left.toLocaleString() }) : t("graph.view.projection")}</div>
   {/if}

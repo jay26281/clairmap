@@ -139,7 +139,7 @@
 
 <div class="pipe-head">
   {#if total}
-    <span>{total.active ? t("pipeline.overall", { done: total.done.toLocaleString(), total: total.total.toLocaleString() }) : t("pipeline.caught_up")}</span>
+    <span>{total.active ? t("pipeline.overall", { done: total.done.toLocaleString(), total: total.total.toLocaleString() }) : total.consent > 0 ? t("pipeline.consent", { count: total.consent.toLocaleString() }) : t("pipeline.caught_up")}</span>
     {#if total.failed > 0}<span class="tag warn">{t("pipeline.failed", { count: total.failed })}</span>{/if}
   {:else}
     <span class="muted">{t("pipeline.loading")}</span>
