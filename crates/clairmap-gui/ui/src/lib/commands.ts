@@ -716,6 +716,10 @@ export interface SearchHit {
   locator?: { page?: number | null; sheet?: string | null; cell?: string | null; slide?: number | null; member?: string | null; line_start?: number | null; line_end?: number | null } | null;
   excerpt?: { text: string; start: number; end: number; cut_before: boolean; cut_after: boolean } | null;
   match?: { start: number; end: number } | null;
+  /** 命中前后的相邻块或同行单元格，每侧至多 256 字节；遮挡模式下不带（核心 #120）。 */
+  context?: { before?: string; after?: string } | null;
+  /** 命中所在块的隐藏原因，如 `revision`（修订里删掉的文字）、`row`、`sheet`（核心 #120）。 */
+  hidden?: string | null;
 }
 
 export interface SearchProject {
@@ -762,6 +766,15 @@ export interface EntitySummary {
   retired: boolean;
   /** 活跃的候选与已确认的相连聚合边数（核心 #61 起）。 */
   degree?: number;
+  /** 凭据类实体关联的主机与账号，各至多 3 个，加总数（`--include_related`，核心 #120）。 */
+  related?: EntityRelated | null;
+}
+
+export interface EntityRelated {
+  hosts: RelationEndpoint[];
+  host_count: number;
+  accounts: RelationEndpoint[];
+  account_count: number;
 }
 
 export interface EntityList {

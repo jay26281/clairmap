@@ -74,7 +74,7 @@
   }
 
   function keyOf(value: QaAbout): string {
-    return value.type === "source_location" ? "" : `${value.type}:${value.id}`;
+    return value.type === "source_location" || value.type === "source_locations" ? "" : `${value.type}:${value.id}`;
   }
 
   /** 换上对象的名字（等名字期间换了“关于”或去掉了就不改）。 */
