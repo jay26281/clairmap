@@ -103,6 +103,17 @@ export const PAGES: readonly PageDef[] = [
     digit: 5,
   },
   {
+    id: "findings",
+    layer: "project",
+    group: "analysis",
+    order: 25,
+    icon: "risk",
+    title: "nav.findings",
+    requires: ["finding.list", "finding.show"],
+    route: () => ({ page: "findings", filters: {} }),
+    digit: 6,
+  },
+  {
     id: "analysis",
     layer: "project",
     group: "analysis",

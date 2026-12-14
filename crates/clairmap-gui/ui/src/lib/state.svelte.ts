@@ -105,6 +105,8 @@ export type Route =
       selected?: string;
     }
   | { page: "graph"; /** 起点实体（从实体页“在图谱中查看”进来）。 */ seed?: string }
+  /** 风险发现（gui.md 第 6.9 节）：筛选写进路由，`selected` 是打开的发现。 */
+  | { page: "findings"; filters: import("./findings").FindingFilters; selected?: string }
   | { page: "pending" }
   | { page: "analysis" }
   | { page: "audit" }
