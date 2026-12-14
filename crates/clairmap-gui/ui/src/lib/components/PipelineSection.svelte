@@ -7,6 +7,7 @@
     attemptTime,
     etaParts,
     overall,
+    overallMessage,
     remainingOf,
     shownState,
     waitAction,
@@ -155,7 +156,8 @@
 
 <div class="pipe-head">
   {#if total}
-    <span>{total.active ? t("pipeline.overall", { done: total.done.toLocaleString(), total: total.total.toLocaleString() }) : total.consent > 0 ? t("pipeline.consent", { count: total.consent.toLocaleString() }) : t("pipeline.caught_up")}</span>
+    {@const message = overallMessage(total, false)}
+    <span>{t(message.key, message.vars)}</span>
     {#if total.failed > 0}<span class="tag warn">{t("pipeline.failed", { count: total.failed })}</span>{/if}
   {:else}
     <span class="muted">{t("pipeline.loading")}</span>
@@ -200,6 +202,9 @@
             </button>
           {/if}
         </div>
+      {/if}
+      {#if segment.summary_pending && (segment.segment === "extract" || segment.segment === "graph")}
+        <div class="muted small">{t(`pipeline.upkeep.${segment.segment}`)}</div>
       {/if}
       {#each segment.waiting ?? [] as wait (wait.condition)}
         {@const action = waitAction(wait.condition)}

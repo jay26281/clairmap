@@ -6,7 +6,7 @@
 
   import ActivityCenter from "./lib/components/ActivityCenter.svelte";
   import ClassifyDialog from "./lib/components/ClassifyDialog.svelte";
-  import { overall } from "./lib/pipeline";
+  import { overall, overallMessage } from "./lib/pipeline";
   import { allPaused, currentStatus, startRunner, watchPipeline } from "./lib/pipeline-state.svelte";
   import CommandPalette from "./lib/components/CommandPalette.svelte";
   import Icon from "./lib/components/Icon.svelte";
@@ -72,6 +72,7 @@
   // 后台流水线的状态：面板开着 2 秒、关着 5 秒刷新（没有数据来源时什么也不做）。
   const bgStatus = $derived(currentStatus());
   const bgTotal = $derived(bgStatus ? overall(bgStatus) : null);
+  const bgMessage = $derived(bgTotal ? overallMessage(bgTotal, allPaused()) : null);
   onDestroy(watchPipeline());
   // 后台推进（gui.md 第 6.16 节）：有数据来源时持续推进当前项目，追平后空闲，写命令完成后唤醒。
   onDestroy(startRunner());
@@ -220,8 +221,8 @@
           <!-- 后台流水线的全局指示（gui.md 第 6.16 节）：有待办时显示总进度，有失败时带失败数；都追平后收成图标 -->
           <button type="button" class="activity-pill" class:failed={!bgTotal.active && bgTotal.consent === 0} onclick={() => openOverlay("activity")} title={t("action.activity")}>
             {#if bgTotal.active && !allPaused()}<span class="spin"><Icon name="loader" size={14} /></span>{:else if bgTotal.active}<Icon name="pause" size={14} />{/if}
-            <span>{bgTotal.active ? t(allPaused() ? "pipeline.overall.paused" : "pipeline.overall", { done: bgTotal.done.toLocaleString(), total: bgTotal.total.toLocaleString() }) : bgTotal.consent > 0 ? t("pipeline.consent", { count: bgTotal.consent.toLocaleString() }) : t("pipeline.caught_up")}</span>
-            {#if bgTotal.active && bgTotal.total > 0}<span class="mini-bar"><i style:width="{Math.floor((bgTotal.done / bgTotal.total) * 100)}%"></i></span>{/if}
+            <span>{bgMessage ? t(bgMessage.key, bgMessage.vars) : ""}</span>
+            {#if bgTotal.active && bgTotal.total > 0 && bgTotal.upkeep.length === 0}<span class="mini-bar"><i style:width="{Math.floor((bgTotal.done / bgTotal.total) * 100)}%"></i></span>{/if}
             {#if bgTotal.failed > 0}<span class="pill-failed">{t("pipeline.failed", { count: bgTotal.failed })}</span>{/if}
           </button>
         {:else}

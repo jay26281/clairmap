@@ -786,6 +786,8 @@ export interface EntitySummary {
   sources: GraphSource[];
   confidence: number;
   evidence_count: number;
+  /** `--descendants` 时这条实体是否由根资料提供证据（核心 #139）；本件与子件都有证据的算本件。 */
+  in_document?: boolean;
   retired: boolean;
   /** 活跃的候选与已确认的相连聚合边数（核心 #61 起）。 */
   degree?: number;
@@ -802,6 +804,10 @@ export interface EntityRelated {
 
 export interface EntityList {
   items: EntitySummary[];
+  /** `--descendants` 时本页由根资料提供证据的实体数（核心 #139）；按页给，沿游标相加。 */
+  document_count?: number;
+  /** `--descendants` 时本页仅在子件有证据的实体数（核心 #139）。 */
+  descendants_only_count?: number;
   next_cursor?: string;
   projection: ProjectionStatus;
 }
