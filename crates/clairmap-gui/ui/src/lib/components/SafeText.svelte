@@ -3,7 +3,7 @@
   // 给了 `find` 时，把普通片段里与它匹配的部分包进 <mark>（仍是文本节点），用于文档内查找；匹配不跨过转义字符。
   import { t } from "../i18n";
   import { plainMatches } from "../reading";
-  import { segments } from "../safe-text";
+  import { contentText, segments } from "../safe-text";
   import { currentRules } from "../state.svelte";
 
   let {
@@ -20,7 +20,7 @@
 
   const parts = $derived.by(() => {
     const out: Piece[] = [];
-    const list = segments(value ?? "", mode === "content" ? currentRules().content : currentRules().names);
+    const list = mode === "content" ? segments(contentText(value ?? ""), currentRules().content) : segments(value ?? "", currentRules().names);
     for (const part of list) {
       if (part.escaped || find === "") {
         out.push({ text: part.text, escaped: part.escaped, hit: false });

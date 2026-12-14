@@ -33,7 +33,7 @@
     type ViewEdge,
     type ViewNode,
   } from "../lib/graph-view";
-  import { connect, loadCategory, loadSummary, wantedCounts } from "../lib/graph-overview";
+  import { CONNECT_BATCH, connect, fullCounts, loadCategory, streamSummary, wantedCounts, type SummaryTotals } from "../lib/graph-overview";
   import { graphSession } from "../lib/graph-session";
   import { graphNeighborsSource, relationListSource, type GraphSource } from "../lib/graph-source";
   import { label, t } from "../lib/i18n";
@@ -368,6 +368,7 @@
   const overviewReady = availableAll(["graph.summary", "graph.neighbors", "entity.list"]);
 
   async function loadSeed(id: string): Promise<void> {
+    stopFill();
     busy = true;
     error = null;
     const result = await source.seed(id);
@@ -435,45 +436,170 @@
     await sync();
   }
 
-  /** 全项目总览：先清空画布。实体不超过阈值时全部放出，多了先按大类聚合。 */
-  async function overview(): Promise<void> {
-    busy = true;
-    error = null;
-    notice = null;
-    const loaded = await loadSummary(call, withProject);
-    if (!loaded.totals) {
-      error = loaded.error;
-      busy = false;
-      return;
-    }
-    const totals = loaded.totals;
-    projection = totals.projection ?? projection;
+  // —— 项目总览：渐进加载（试用复测：526 份资料的项目首次出图要四十多秒） ——
+  // 首页到了就先按大类画出来，续页边到边补计数；数完了实体不多就逐个大类放出实体、逐批连边，每一步都画上。
+  // 加载期间画布照常可拖、可缩放、可选中查看；重新载入总览、清空、从实体页带起点进来、双击打开大类或切走页面时，后续请求不再发。
+  let overviewSeq = 0;
+  /** 加载进度（标题旁的一行）；载完为 null。 */
+  let fill = $state<string | null>(null);
+  function stopFill(): void {
+    overviewSeq += 1;
+    fill = null;
+  }
+
+  /**
+   * 总览加载时同时进行的请求数。实测（526 份资料、调试构建）：并行 3 个反而更慢（全部载完 54.6 秒，逐个 39.4 秒），
+   * 核心的读取是一个一个做的，并行只添争用；先逐个取，核心能并行读之后再调。
+   */
+  const FILL_PARALLEL = 1;
+  /** 对每一项依次跑 `step`，同时至多 FILL_PARALLEL 个；某一步返回假（已取消）就不再开始新的，最后返回是否全部做完。 */
+  async function inParallel<T>(items: readonly T[], step: (item: T) => Promise<boolean>): Promise<boolean> {
+    let next = 0;
+    let ok = true;
+    const worker = async (): Promise<void> => {
+      while (ok && next < items.length) {
+        const item = items[next] as T;
+        next += 1;
+        if (!(await step(item))) {
+          ok = false;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(FILL_PARALLEL, items.length) }, worker));
+    return ok;
+  }
+
+  function startOverviewCanvas(): void {
     view.nodes.clear();
     view.edges.clear();
     pinned.clear();
     session.positions.clear();
     selected = null;
-    // 各大类要放的数：选了类型时只算这些类型
+  }
+
+  function wantedOf(totals: SummaryTotals): { wanted: Map<string, number>; count: number } {
     const wanted = wantedCounts(totals, filterCategories, filterTypes, (type) => entityType(type).category_id);
-    let wantedCount = 0;
-    for (const count of wanted.values()) {
-      wantedCount += count;
+    let count = 0;
+    for (const value of wanted.values()) {
+      count += value;
     }
+    return { wanted, count };
+  }
+
+  /** 全项目总览：先清空画布。实体不超过阈值时全部放出，多了先按大类聚合。 */
+  async function overview(): Promise<void> {
+    stopFill();
+    const mine = overviewSeq;
+    const live = (): boolean => mine === overviewSeq && !destroyed;
+    busy = true;
+    error = null;
+    notice = null;
+    let full: { entities: number; relations: number } | null = null;
+    let drawn = false;
+    const loaded = await streamSummary(
+      call,
+      withProject,
+      async (totals, page, pages, more) => {
+        projection = totals.projection ?? projection;
+        if (pages === 1) {
+          full = fullCounts(page);
+        }
+        if (!more) {
+          return;
+        }
+        // 还有续页：先按大类画出已经数到的，续页到了只更新计数（大类节点的位置不动）
+        if (!drawn) {
+          startOverviewCanvas();
+        }
+        const { wanted } = wantedOf(totals);
+        setOverview(view, wanted, totals.relations);
+        fill = full ? t("graph.view.loading.full", { entities: full.entities, relations: full.relations }) : t("graph.view.loading.summary", { entities: totals.entities, pages });
+        await sync();
+        if (!drawn) {
+          drawn = true;
+          busy = false;
+          await relayout(true);
+        }
+      },
+      live,
+    );
+    if (loaded.cancelled) {
+      return;
+    }
+    if (!loaded.totals) {
+      error = loaded.error;
+      busy = false;
+      fill = null;
+      return;
+    }
+    if (loaded.error) {
+      error = loaded.error;
+    }
+    const totals = loaded.totals;
+    projection = totals.projection ?? projection;
+    const { wanted, count: wantedCount } = wantedOf(totals);
     if (wantedCount === 0) {
+      startOverviewCanvas();
       notice = t(filtering ? "graph.view.overview.empty" : "graph.view.overview.none");
-    } else if (wantedCount <= GROUP_THRESHOLD) {
-      for (const code of wanted.keys()) {
-        await placeCategory(code, false);
-      }
-      await linkPlaced([...view.nodes.keys()]);
-      notice = loaded.complete ? null : t("graph.view.overview.partial");
-    } else {
+      fill = null;
+      busy = false;
+      await sync();
+      return;
+    }
+    if (wantedCount > GROUP_THRESHOLD) {
       setOverview(view, wanted, totals.relations);
       notice = t("graph.view.overview.grouped", { threshold: GROUP_THRESHOLD, count: wantedCount });
+      fill = null;
+      busy = false;
+      await sync();
+      if (!drawn) {
+        await relayout(true);
+      }
+      return;
     }
-    await sync();
-    await relayout(true);
+    // 实体不多：逐个大类放出实体（替换掉大类节点），每放一个画一次
+    if (!drawn) {
+      startOverviewCanvas();
+    }
     busy = false;
+    let placed = 0;
+    fill = t("graph.view.loading.entities", { done: placed, total: wantedCount });
+    const placedAll = await inParallel([...wanted.keys()], async (code) => {
+      placed += await placeCategory(code, false);
+      if (!live()) {
+        return false;
+      }
+      fill = t("graph.view.loading.entities", { done: placed, total: wantedCount });
+      await sync();
+      return true;
+    });
+    if (!placedAll) {
+      return;
+    }
+    // 再分批连边（每批 50 个起点），几批同时取，连一批画一批
+    const ids = [...view.nodes.values()].filter((node) => node.kind === "entity").map((node) => node.id);
+    const chunks: string[][] = [];
+    for (let start = 0; start < ids.length; start += CONNECT_BATCH) {
+      chunks.push(ids.slice(start, start + CONNECT_BATCH));
+    }
+    let linked = 0;
+    fill = t("graph.view.loading.edges", { done: linked, total: chunks.length });
+    const linkedAll = await inParallel(chunks, async (chunk) => {
+      await linkPlaced(chunk);
+      if (!live()) {
+        return false;
+      }
+      linked += 1;
+      fill = t("graph.view.loading.edges", { done: linked, total: chunks.length });
+      await sync();
+      return true;
+    });
+    if (!linkedAll) {
+      return;
+    }
+    fill = null;
+    notice = loaded.complete ? null : t("graph.view.overview.partial");
+    await relayout(true);
   }
 
   /** 放出一个大类的实体（按类型筛选），返回放了几个；`link` 为真时接着连它们与画布上已有实体之间的边。 */
@@ -519,6 +645,7 @@
   }
 
   async function openCategory(code: string): Promise<void> {
+    stopFill();
     busy = true;
     error = null;
     notice = null;
@@ -537,6 +664,7 @@
   }
 
   async function clear(): Promise<void> {
+    stopFill();
     view.nodes.clear();
     view.edges.clear();
     pinned.clear();
@@ -635,7 +763,8 @@
     });
     session.selected = selected;
     session.projection = projection;
-    session.notice = notice;
+    // 总览没载完就切走了：后续请求不再发，回来时说明画布不全
+    session.notice = fill !== null ? t("graph.view.loading.stopped") : notice;
     cy?.destroy();
     cy = null;
   });
@@ -681,6 +810,7 @@
     <span class="muted small">
       {filtering ? t("graph.view.counts.filtered", { shown: counts.shown, nodes: counts.nodes }) : t("graph.view.counts", { nodes: counts.nodes, edges: counts.edges })}
     </span>
+    {#if fill}<span class="muted small graph-fill" role="status"><span class="spin"><Icon name="loader" size={12} /></span> {fill}</span>{/if}
     <span class="grow"></span>
     {#if overviewReady}
       <button type="button" class="sm" disabled={busy} onclick={overview}><Icon name="overview" size={14} /> {t("graph.view.overview")}</button>

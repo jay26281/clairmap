@@ -10,6 +10,16 @@ fn command(engine: &Engine, name: &str, params: serde_json::Value) -> serde_json
 }
 
 #[test]
+fn plt_019_parse_batch_size_follows_throughput_within_the_slice_limit() {
+    let millis = Duration::from_millis;
+    assert_eq!(parse_batch_size(64, 64, 6, millis(2700)), 2);
+    assert_eq!(parse_batch_size(2, 64, 2, millis(20)), 4);
+    assert_eq!(parse_batch_size(4, 4, 4, millis(20)), 4);
+    assert_eq!(parse_batch_size(4, 4, 1, millis(3000)), 1);
+    assert_eq!(parse_batch_size(2, 4, 0, millis(3000)), 2);
+}
+
+#[test]
 fn plt_019_until_all_only_selects_steps_with_a_runner() {
     let followup = Followup {
         until: PipelineUntil::All,

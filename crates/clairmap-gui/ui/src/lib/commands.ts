@@ -1177,4 +1177,10 @@ export interface GraphSummary {
   by_relation: { from_category: string; type: string; to_category: string; count: number }[];
   next_cursor?: string;
   projection: ProjectionStatus;
+  /**
+   * 全图的实体数与关系数（首页给出，不必翻完续页）。核心 .106 下一轮加的可选字段，名字以核心定稿为准；
+   * 没有时界面沿游标翻完续页再写总数。
+   */
+  total_entities?: number;
+  total_relations?: number;
 }

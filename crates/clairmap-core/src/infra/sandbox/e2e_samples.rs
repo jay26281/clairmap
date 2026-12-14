@@ -366,7 +366,7 @@ fn overlapping_zip() -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 /// 一个 ustar 归档：每个成员一个 512 字节的头，内容补零到 512 的倍数，末尾两个零块。
-fn tar_ustar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+pub(super) fn tar_ustar(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     for (name, data) in entries {
         let mut header = [0_u8; 512];

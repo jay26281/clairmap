@@ -65,6 +65,15 @@ function isLoneSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdfff;
 }
 
+/**
+ * 内容块的文字先去掉 CRLF 换行里的 CR：Windows 换行的文本文件（邮件、聊天导出、配置）每行末尾都有一个 CR，
+ * 照规则画成 `\x0D` 满屏都是（银行试用第 4 节一般第 7 条）。单独出现的 CR 不动，仍画成转义。
+ * 高亮与证据定位按显示出来的文字查找（mention-marks 的 displaySpan），去掉 CR 不影响对位。
+ */
+export function contentText(text: string): string {
+  return text.includes("\r\n") ? text.replace(/\r\n/g, "\n") : text;
+}
+
 /** 把文本切成片段：连续的普通字符合成一段，每个要转义的字符单独一段。 */
 export function segments(text: string, ranges: readonly Range[]): Segment[] {
   const out: Segment[] = [];

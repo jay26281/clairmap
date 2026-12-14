@@ -12,7 +12,7 @@ use clairmap_contracts::ir::{Locator, QualityFlag};
 
 use super::{
     Acc, emit_certificate, emit_certificate_request, emit_crl, emit_key_desc, emit_metadata,
-    emit_public_key, hex,
+    emit_public_key, hex, sha256_hex,
 };
 use crate::frame::{ConnError, IrSink};
 use crate::kinds::text::blocks::BlockEmitter;
@@ -464,6 +464,62 @@ pub(crate) fn sec1_ec(der: &[u8]) -> Option<KeyDesc> {
         bits,
         detail: curve.as_deref().map(curve_name),
     })
+}
+
+/// SEC1 中自带公钥时，指纹用与 PEM PUBLIC KEY 相同的 DER SubjectPublicKeyInfo。
+/// 只认已知命名曲线的完整未压缩点。缺字段时保留 `canon_pending`，不散列私钥字节。
+pub(crate) fn sec1_public_fingerprint(der: &[u8]) -> Option<String> {
+    let (seq, []) = read_tlv(der)? else {
+        return None;
+    };
+    if (seq.class, seq.number, seq.constructed) != (0, 16, true) {
+        return None;
+    }
+    let fields = children(seq.content)?;
+    let [version, scalar, parameters, public] = fields.as_slice() else {
+        return None;
+    };
+    if version.raw != [0x02, 0x01, 1]
+        || scalar.raw.first() != Some(&0x04)
+        || parameters.raw.first() != Some(&0xa0)
+        || public.raw.first() != Some(&0xa1)
+    {
+        return None;
+    }
+    let curve = explicit_inner(parameters)?;
+    if curve.raw.first() != Some(&0x06) {
+        return None;
+    }
+    let coordinate_bytes = curve_bits(&oid_string(curve.content))?.div_ceil(8);
+    let point = explicit_inner(public)?;
+    if point.raw.first() != Some(&0x03)
+        || !point.content.starts_with(&[0, 0x04])
+        || point.content.len() != 2 + 2 * coordinate_bytes
+    {
+        return None;
+    }
+
+    // AlgorithmIdentifier = id-ecPublicKey 与命名曲线 OID；公钥是 SEC1 的 BIT STRING。
+    let mut algorithm = vec![0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+    algorithm.extend_from_slice(curve.raw);
+    let mut content = Vec::new();
+    push_short_sequence(&mut content, &algorithm)?;
+    content.extend_from_slice(point.raw);
+    let mut spki = Vec::new();
+    push_short_sequence(&mut spki, &content)?;
+    Some(sha256_hex(&spki))
+}
+
+/// 已识别的 EC 曲线公钥最多 133 字节，SPKI 的两层 SEQUENCE 都小于 256 字节。
+fn push_short_sequence(output: &mut Vec<u8>, value: &[u8]) -> Option<()> {
+    let len = u8::try_from(value.len()).ok()?;
+    output.push(0x30);
+    if len >= 128 {
+        output.push(0x81);
+    }
+    output.push(len);
+    output.extend_from_slice(value);
+    Some(())
 }
 
 /// DSA `DSAPrivateKey`（OpenSSL 的 `DSA PRIVATE KEY`）。
