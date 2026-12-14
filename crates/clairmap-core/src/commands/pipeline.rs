@@ -810,6 +810,18 @@ fn batch(
     }
 }
 
+const PIPELINE_SLICE: Duration = Duration::from_secs(1);
+
+/// 用整批耗时估算一秒能接续多少份资料。遇到慢批立即缩小，恢复时最多翻倍。
+/// 时间到点和逐份让行仍由解析段检查，条数只用来限制需要收尾的任务。
+fn parse_batch_size(previous: u64, maximum: u64, taken: u64, elapsed: Duration) -> u64 {
+    if taken == 0 {
+        return previous;
+    }
+    let estimated = u128::from(taken) * PIPELINE_SLICE.as_micros() / elapsed.as_micros().max(1);
+    estimated.clamp(1, u128::from(maximum.min(previous.saturating_mul(2)))) as u64
+}
+
 fn drive(
     engine: &Engine,
     runtime: &Runtime,
@@ -821,6 +833,7 @@ fn drive(
 ) -> Result<ResultData, CommandError> {
     let bounded = deadline.is_some() || engine.pipeline_yield.is_some();
     let stoppable = bounded || engine.interrupt().is_some();
+    let sliced_parse = time_parse || stoppable;
     let context = DriveContext {
         engine,
         runtime,
@@ -848,6 +861,8 @@ fn drive(
     let mut blocked = 0;
     let mut skipped = BTreeSet::new();
     let mut warned = false;
+    let max_parse_batch = if bounded { 4 } else { 64 };
+    let mut parse_batch_limit = max_parse_batch;
 
     let interrupted_now = || {
         engine
@@ -884,13 +899,12 @@ fn drive(
                 continue;
             }
             let start = Instant::now();
-            let slice_end = deadline.map_or(start + Duration::from_secs(1), |d| {
-                d.min(start + Duration::from_secs(1))
-            });
+            let slice_end =
+                deadline.map_or(start + PIPELINE_SLICE, |d| d.min(start + PIPELINE_SLICE));
             // 独立流水线与有界调用按时钟让行。不限时的前台接续用条数上限，
             // 摊销准备与回收沙箱的固定开销，并保持各段轮流推进。
-            let parse_slice = (time_parse || stoppable).then_some(prs::ParseSlice {
-                time: Duration::from_secs(1),
+            let parse_slice = sliced_parse.then_some(prs::ParseSlice {
+                time: PIPELINE_SLICE,
                 stop: stoppable.then_some(&stop as &(dyn Fn() -> bool + Sync)),
             });
             if rotate {
@@ -904,7 +918,7 @@ fn drive(
                 &context,
                 segment,
                 params,
-                remaining.min(if bounded { 4 } else { 64 }),
+                remaining.min(parse_batch_limit),
                 parse_slice,
                 slice_end,
                 &stop,
@@ -935,6 +949,14 @@ fn drive(
                         warned = true;
                     }
                     let current = parse::summary_of(params.trigger, &outcome);
+                    if sliced_parse {
+                        parse_batch_limit = parse_batch_size(
+                            parse_batch_limit,
+                            max_parse_batch,
+                            current.taken,
+                            start.elapsed(),
+                        );
+                    }
                     taken += current.taken;
                     blocked += current.blocked;
                     let done = current.done + current.unsupported + current.failed;

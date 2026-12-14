@@ -2547,25 +2547,22 @@ fn rule_list(list: &RuleList) -> String {
     out.push_str("  包 ID  版本  来源  签名  状态  规则  告警\n");
     for pack in &list.packs {
         let state = if pack.invalid {
-            "加载失败（已跳过）".to_string()
+            "加载失败（已跳过）"
         } else if pack.enabled {
-            format!("启用 {}/{}", pack.enabled_rules, pack.rules)
+            "启用"
         } else {
-            format!("停用（规则 {}）", pack.rules)
+            "停用"
         };
         out.push_str(&format!(
-            "  {}  {}  {}  {}  {}  {}{}\n",
+            "  {}  {}  {}  {}  {}  {}/{}  {}\n",
             safe_display(&pack.id),
             safe_display(&pack.version),
             pack_origin_label(pack.origin),
             signed_label(pack.signed, pack.origin),
             state,
+            pack.enabled_rules,
             pack.rules,
-            if pack.warnings > 0 {
-                format!("  告警 {}", pack.warnings)
-            } else {
-                String::new()
-            }
+            pack.warnings,
         ));
     }
     if !list.rules.is_empty() {
@@ -4793,8 +4790,8 @@ mod tests {
         assert_eq!(
             shown,
             "共 2 个规则包：\n  包 ID  版本  来源  签名  状态  规则  告警\n  \
-             example.a4-e2e  1.0.0  导入  未签名  启用 3/3  3  告警 1\n  \
-             clairmap.network  1.0.0  内置  内置  停用（规则 0）  0\n\n\
+             example.a4-e2e  1.0.0  导入  未签名  启用  3/3  1\n  \
+             clairmap.network  1.0.0  内置  内置  停用  0/0  0\n\n\
              规则（1 条）：\n  引用  名称  类别  严重度  产出  匹配器  状态  样例\n  \
              example.a4-e2e/ipv4  IPv4 地址  network  info  IP 地址  正则  启用  2\n"
         );
