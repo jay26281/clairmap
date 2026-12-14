@@ -1,7 +1,8 @@
 <script lang="ts">
   // 应用设置（gui.md 第 6.14 节）：显示（遮挡模式）、导入策略、沙箱、模型、规则与词典、密钥、关于与自检。面板与表单页型，左侧小目录。
   // 遮挡模式在这里，不在顶栏（第 3.2 节）；长尾配置键按 config list 自动生成控件，核心加键时这里自动出现。
-  import type { ConfigList, DoctorReport, KeyPathInfo, VersionInfo } from "../lib/commands";
+  import { activeFromFindings, HIGH_THROUGHPUT_ENV, HIGH_THROUGHPUT_KEY, needsRestart, throughputSetting } from "../lib/throughput";
+  import type { ConfigChange, ConfigList, DoctorReport, KeyPathInfo, VersionInfo } from "../lib/commands";
   import ConfigField from "../lib/components/ConfigField.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
@@ -10,7 +11,7 @@
   import { label, t, type MessageKey } from "../lib/i18n";
   import { untrack } from "svelte";
 
-  import { app, available, call, navigate, pushNotice, setMask, type SettingsSection } from "../lib/state.svelte";
+  import { app, available, call, navigate, pushNotice, setMask, throughput, type SettingsSection } from "../lib/state.svelte";
 
   type Group = "settings.group.general" | "settings.group.analysis" | "settings.group.other";
   const SECTIONS: {
@@ -23,6 +24,7 @@
     { id: "display", title: "settings.display", group: "settings.group.general", prefix: "display.", requires: "config.get" },
     { id: "import", title: "settings.import", group: "settings.group.general", prefix: "import.", requires: "config.list" },
     { id: "sandbox", title: "settings.sandbox", group: "settings.group.general", prefix: "sandbox.", requires: "config.list" },
+    { id: "performance", title: "settings.performance", group: "settings.group.general", requires: "config.list" },
     { id: "keys", title: "settings.keys", group: "settings.group.general", requires: "key.path" },
     { id: "models", title: "settings.models", group: "settings.group.analysis", requires: "llm.config-list" },
     { id: "rules", title: "settings.rules", group: "settings.group.analysis", requires: "rule.list" },
@@ -101,11 +103,33 @@
       if (current === "about" && !version) {
         void call<VersionInfo>("version", {}).then((outcome) => (version = outcome.data ?? null));
       }
-      if ((current === "about" || current === "sandbox") && !doctor && available("doctor")) {
+      if ((current === "about" || current === "sandbox" || current === "performance") && !doctor && available("doctor")) {
         void runDoctor();
       }
     });
   });
+
+  // —— 性能：高吞吐模式（D178，gui.md 第 6.14 节） ——
+  const highThroughput = $derived(throughputSetting(config?.entries));
+  const htActive = $derived(activeFromFindings(doctor?.findings) ?? throughput.active);
+  const htEnv = $derived(doctor?.findings.find((finding) => finding.code === HIGH_THROUGHPUT_ENV) ?? null);
+  let htBusy = $state(false);
+  let htError = $state<{ code: string; message: string; hint?: string } | null>(null);
+
+  /** 打开要人确认：确认框只在 Rust 一侧弹，文本由核心给；关闭不需要确认。 */
+  async function setHighThroughput(on: boolean): Promise<void> {
+    if (htBusy) {
+      return;
+    }
+    htBusy = true;
+    const outcome = on
+      ? await call<ConfigChange>("config.set", { key: HIGH_THROUGHPUT_KEY, value: "true" })
+      : await call("config.unset", { key: HIGH_THROUGHPUT_KEY });
+    // 在确认框里点了“取消”时核心不改任何东西，回来的是“已取消”的说明，照常显示。
+    htError = outcome.ok ? null : (outcome.error ?? null);
+    htBusy = false;
+    await loadConfig();
+  }
 
   void loadConfig();
 </script>
@@ -176,6 +200,34 @@
             <ConfigField {entry} onchange={loadConfig} />
           {/key}
         {/each}
+      </section>
+    {/if}
+
+    {#if section === "performance"}
+      <h2 class="section-h">{t("settings.performance")}</h2>
+      <section class="card">
+        <h3>{t("ht.title")}</h3>
+        {#if !highThroughput}
+          <div class="muted">{t("ht.pending.core")}</div>
+        {:else}
+          <p class="muted">{t("ht.explain")}</p>
+          <div class="ht-state">
+            <span>{t("ht.configured")}</span><strong>{highThroughput.configured ? t("ht.on") : t("ht.off")}</strong>
+            <span>{t("ht.actual")}</span>
+            <strong>{htActive === null ? t("ht.actual.unknown") : htActive ? t("ht.actual.on") : t("ht.actual.off")}</strong>
+          </div>
+          {#if needsRestart(highThroughput, htActive)}<div class="box notice">{t("ht.restart")}</div>{/if}
+          {#if htEnv}<div class="box warn">{htEnv.message}</div>{/if}
+          <ErrorBox error={htError} />
+          <div class="row">
+            {#if highThroughput.configured}
+              <button type="button" disabled={htBusy} onclick={() => setHighThroughput(false)}>{t("ht.turn.off")}</button>
+            {:else}
+              <button type="button" class="danger" disabled={htBusy} onclick={() => setHighThroughput(true)}>{t("ht.turn.on")}</button>
+            {/if}
+          </div>
+          <div class="muted small">{t("ht.confirm.note")}</div>
+        {/if}
       </section>
     {/if}
 
