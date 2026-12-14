@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use clairmap_contracts::entity::ProjectionState;
 use clairmap_contracts::parse_cmd::ReasonCount;
 
 use super::store;
@@ -35,6 +36,47 @@ pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<Pipeline
         .filter(|row| row.authorized)
         .map(|row| (row.document, row.error))
         .collect();
+    let mut state = if queue.len() <= 128
+        && crate::infra::db::has_migration(view, "rsk", 2)?
+        && graph::projection_status(view)?.state == ProjectionState::Current
+        && store::stale(view, fingerprint)? == 0
+    {
+        // 图谱已追平时只核对队列里的交集，普通增量不展开整个项目的资料 ID。
+        let mut done = store::indexed_count(view)?;
+        let mut queued_current = 0;
+        for doc in queue.keys() {
+            done -= u64::from(store::profile_indexed(view, doc)?);
+            queued_current += u64::from(graph::risk_input(view, doc)?.is_some());
+        }
+        PipelineStatus {
+            done,
+            backfill: graph::published_risk_count(view)?.saturating_sub(done + queued_current),
+            ..Default::default()
+        }
+    } else {
+        document_progress(view, fingerprint, &queue)?
+    };
+    let mut failure_counts = BTreeMap::new();
+    for error in queue.into_values() {
+        if let Some(reason) = error {
+            *failure_counts.entry(reason).or_default() += 1;
+        } else {
+            state.pending += 1;
+        }
+    }
+    state.failures = failure_counts
+        .into_iter()
+        .map(|(reason, count)| ReasonCount { reason, count })
+        .collect();
+    state.runnable = state.pending != 0 || store::due(view, approved)?;
+    Ok(state)
+}
+
+fn document_progress(
+    view: &Query<'_>,
+    fingerprint: &str,
+    queue: &BTreeMap<String, Option<String>>,
+) -> Result<PipelineStatus, SqlError> {
     let published: BTreeSet<_> = graph::published_risk_inputs(view)?
         .into_iter()
         .map(|(id, _)| id)
@@ -62,19 +104,6 @@ pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<Pipeline
         .iter()
         .filter(|id| !published.contains(*id) && !queue.contains_key(*id))
         .count() as u64;
-    let mut failure_counts = BTreeMap::new();
-    for error in queue.into_values() {
-        if let Some(reason) = error {
-            *failure_counts.entry(reason).or_default() += 1;
-        } else {
-            state.pending += 1;
-        }
-    }
-    state.failures = failure_counts
-        .into_iter()
-        .map(|(reason, count)| ReasonCount { reason, count })
-        .collect();
-    state.runnable = state.pending != 0 || store::due(view, approved)?;
     Ok(state)
 }
 

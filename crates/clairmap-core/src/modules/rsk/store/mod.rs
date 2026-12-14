@@ -384,6 +384,13 @@ pub(super) fn indexed_count(view: &Query<'_>) -> Result<u64, SqlError> {
     Ok(view.query_i64("SELECT count(*) FROM rsk_doc_profile WHERE indexed=1", &[])? as u64)
 }
 
+pub(super) fn profile_indexed(view: &Query<'_>, doc: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM rsk_doc_profile WHERE document_id=?1 AND indexed=1)",
+        &[doc.into()],
+    )? != 0)
+}
+
 pub(super) fn input_keys(view: &Query<'_>, docs: &[String]) -> Result<BTreeSet<String>, SqlError> {
     let keys = encode(&docs)?;
     Ok(view
