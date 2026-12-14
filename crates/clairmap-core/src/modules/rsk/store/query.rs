@@ -215,6 +215,9 @@ pub(in crate::modules::rsk) fn finding_dependencies(
     view: &Query<'_>,
     findings: &[String],
 ) -> Result<Vec<(String, String)>, SqlError> {
+    if findings.is_empty() {
+        return Ok(Vec::new());
+    }
     let findings = encode(&findings)?;
     view.query_all(
         "SELECT 'e',s.entity_id FROM json_each(?1) j CROSS JOIN rsk_finding_subject s

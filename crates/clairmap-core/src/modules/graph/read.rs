@@ -38,7 +38,16 @@ pub(crate) fn with_snapshot<T>(
     global: &Query<'_>,
     f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
 ) -> ReadResult<T> {
-    read_snapshot(view, global, None, false, f)
+    read_snapshot(view, global, None, false, true, f)
+}
+
+/// 风险重算核对所选资料的发布证明。该路径不需要项目级图谱失败明细。
+pub(crate) fn with_risk_snapshot<T>(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
+) -> ReadResult<T> {
+    read_snapshot(view, global, None, false, false, f)
 }
 
 /// 终端列表可在稳定键之间让出；同一快照内的 10b 查询不隐式共享这个预算。
@@ -48,7 +57,7 @@ pub(crate) fn with_page_budget<T>(
     budget: Option<&resolve::PageBudget<'_>>,
     f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
 ) -> ReadResult<T> {
-    read_snapshot(view, global, budget, true, f)
+    read_snapshot(view, global, budget, true, true, f)
 }
 
 fn read_snapshot<T>(
@@ -56,6 +65,7 @@ fn read_snapshot<T>(
     global: &Query<'_>,
     budget: Option<&resolve::PageBudget<'_>>,
     browse: bool,
+    report_failures: bool,
     f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
 ) -> ReadResult<T> {
     let tracked = store::has_projection_documents(view)?;
@@ -67,7 +77,7 @@ fn read_snapshot<T>(
         Some(proof) if proof.matches(global, view)? => Some(proof.fingerprint.as_str()),
         _ => None,
     };
-    let (generation, mut status) = maintenance::status(view, fp, true)?;
+    let (generation, mut status) = maintenance::status(view, fp, report_failures)?;
     // 没有能对齐的版本时，即使所有老版本都是零命中，也不能说最新图为空。
     if fp.is_none()
         && status.state != ProjectionState::BackfillRequired
@@ -867,21 +877,39 @@ pub(crate) fn risk_relations(
 ) -> ReadResult<Vec<RiskRelation>> {
     let mut groups = HashSet::new();
     let mut output = Vec::new();
-    for edge in store::risk_edges(snap.view, documents)? {
+    let edges = store::risk_edges(snap.view, documents)?;
+    resolve::prime_live_relation_endpoints(
+        snap,
+        edges
+            .iter()
+            .flat_map(|edge| [edge.from.as_deref(), edge.to.as_deref()])
+            .flatten(),
+    )?;
+    let edge_ids: Vec<_> = edges.iter().map(|edge| edge.id.as_str()).collect();
+    let batch_supports = store::supports_for_edges(snap.view, &edge_ids)?;
+    for edge in &edges {
         if stopped() {
             return Err(ReadError::Budget);
         }
-        let filter = RelationFilter::default();
-        let Some(item) = summary(snap, &edge, &filter.evidence, false)? else {
-            continue;
-        };
-        let key = GroupKey::of(&edge)?;
-        if !groups.insert(key.clone()) {
+        if edge.from.is_none() || edge.to.is_none() {
             continue;
         }
-        let (item, members) = aggregate(snap, &edge, &key, &filter, Some(item))?;
+        let key = GroupKey::of(edge)?;
+        if groups.contains(&key) {
+            continue;
+        }
+        let filter = RelationFilter::default();
+        let supports = batch_supports
+            .as_ref()
+            .map(|rows| rows.get(&edge.id).map_or(&[][..], Vec::as_slice));
+        let Some(item) = summary_with_supports(snap, edge, &filter.evidence, false, supports)?
+        else {
+            continue;
+        };
+        let (item, members) = aggregate(snap, edge, &key, &filter, Some(item))?;
+        groups.insert(key);
         let attributes = if members.len() == 1 {
-            attributes(&edge)?
+            attributes(edge)?
         } else {
             let mut attrs = edge.identity.clone();
             attrs.sort_unstable_by(|a, b| a.name.cmp(&b.name));
@@ -889,7 +917,16 @@ pub(crate) fn risk_relations(
         };
         let mut support_documents = std::collections::BTreeSet::new();
         for member in members {
-            for support in store::supports(snap.view, &member)? {
+            let fetched;
+            let supports = if let Some(supports) =
+                batch_supports.as_ref().and_then(|rows| rows.get(&member))
+            {
+                supports
+            } else {
+                fetched = store::supports(snap.view, &member)?;
+                &fetched
+            };
+            for support in supports {
                 if let Some(evidence) = support.checked(snap)?
                     && !evidence.retired
                     && !evidence.unavailable

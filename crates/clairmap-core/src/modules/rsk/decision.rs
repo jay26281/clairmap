@@ -197,7 +197,11 @@ pub(super) fn refresh(
     let display = {
         let view = tx.query_view();
         let row = store::finding(&view, id)?.ok_or(Error::Integrity)?;
-        let latest = latest(&view, project, id, signer)?;
+        let latest = if row.has_decision {
+            latest(&view, project, id, signer)?
+        } else {
+            None
+        };
         display(&view, id, row.active, latest.as_ref(), &today())?
     };
     store::set_display(tx, id, display.state, display.until.as_deref())?;

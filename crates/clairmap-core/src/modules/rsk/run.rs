@@ -319,21 +319,21 @@ fn process(
         result.interrupted || result.budget_reached || result.yielded
     };
     let pipeline = options.pipeline;
+    let batch_size = if pipeline {
+        8
+    } else if options.budget.is_some() {
+        BATCH_SIZE
+    } else {
+        // 无时限的显式重算摊销批量取证与提交开销。
+        BATCH_SIZE * 3
+    };
     loop {
         if stopped(result) {
             break;
         }
-        let mut ready = session.db.read(|view| {
-            store::pending(
-                view,
-                approved,
-                if pipeline {
-                    BATCH_SIZE.min(8)
-                } else {
-                    BATCH_SIZE
-                },
-            )
-        })?;
+        let mut ready = session
+            .db
+            .read(|view| store::pending(view, approved, batch_size))?;
         let Some(first) = ready.first() else {
             break;
         };

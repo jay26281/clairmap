@@ -434,6 +434,9 @@ pub(super) fn input_documents(
     view: &Query<'_>,
     keys: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>, SqlError> {
+    if keys.is_empty() {
+        return Ok(BTreeSet::new());
+    }
     let keys = encode(keys)?;
     Ok(view
         .query_all(
@@ -713,17 +716,19 @@ pub(super) fn persist(
         current_subjects.insert((id, "subject", true));
     }
     let subject_keys = encode(&current_subjects)?;
-    tx.execute(
-        "UPDATE rsk_finding_subject SET deleted=1,updated_by=?2,updated_hlc=?3
+    if prior.is_some() {
+        tx.execute(
+            "UPDATE rsk_finding_subject SET deleted=1,updated_by=?2,updated_hlc=?3
         WHERE finding_id=?1 AND deleted=0 AND NOT EXISTS (SELECT 1 FROM json_each(?4) j
             WHERE json_extract(j.value,'$[0]')=entity_id AND json_extract(j.value,'$[1]')=role)",
-        &[
-            draft.id.as_str().into(),
-            client.as_str().into(),
-            now.into(),
-            subject_keys.as_str().into(),
-        ],
-    )?;
+            &[
+                draft.id.as_str().into(),
+                client.as_str().into(),
+                now.into(),
+                subject_keys.as_str().into(),
+            ],
+        )?;
+    }
     if !current_subjects.is_empty() {
         tx.execute("INSERT INTO rsk_finding_subject(finding_id,entity_id,role,client_asset,created_by,created_hlc)
             SELECT ?1,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),?2,?3

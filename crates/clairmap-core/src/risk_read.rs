@@ -326,7 +326,7 @@ impl RiskSnapshot {
         documents: &[String],
         stopped: impl Fn() -> bool,
     ) -> Result<Self, ReadError> {
-        graph::with_snapshot(view, global, |graph| {
+        graph::with_risk_snapshot(view, global, |graph| {
             Self::read_documents(view, graph, ids, documents, &stopped)
         })
     }
@@ -354,6 +354,8 @@ impl RiskSnapshot {
                 inputs.push((document.clone(), generation));
             }
         }
+        // 属性取值沿用全量读取的资料顺序，不依赖待办的入队先后。
+        inputs.sort_unstable();
         let mut snapshot = Self {
             generation: graph.generation,
             documents: inputs.iter().map(|(doc, _)| doc.clone()).collect(),

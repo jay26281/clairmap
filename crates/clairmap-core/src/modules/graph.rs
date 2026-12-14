@@ -41,7 +41,7 @@ pub(crate) use write::{
 };
 
 #[allow(unused_imports, reason = "D154 读接口，由升级测试及 10b 消费")]
-pub(crate) use read::{IdentityPredicate, projection_status, with_snapshot};
+pub(crate) use read::{IdentityPredicate, projection_status, with_risk_snapshot, with_snapshot};
 
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "grf",
