@@ -1238,6 +1238,16 @@ pub(crate) fn qa_table_cells(
     store::qa_table_cells(view, document, generation, table, row, limit).map(ir_blocks)
 }
 
+pub(crate) fn search_neighbors(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    block: &IrBlock,
+    before: bool,
+) -> Result<Vec<String>, SqlError> {
+    store::search_neighbors(view, document, generation, block, before)
+}
+
 fn ir_blocks(rows: Vec<store::BlockRow>) -> Vec<IrBlock> {
     rows.into_iter().map(ir_block).collect()
 }

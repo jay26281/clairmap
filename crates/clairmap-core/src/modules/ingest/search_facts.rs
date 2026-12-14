@@ -26,6 +26,10 @@ pub(crate) fn search_resolve_document(
     super::report::resolve_document_id(view, selector)
 }
 
+pub(crate) fn document_tree(view: &Query<'_>, root: &str) -> Result<Vec<String>, SqlError> {
+    super::store::document_tree(view, root)
+}
+
 #[derive(Clone)]
 pub(crate) struct SearchProvenance {
     pub(crate) id: String,

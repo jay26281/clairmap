@@ -135,7 +135,7 @@ pub(crate) fn parse_status_label(status: Option<&str>) -> String {
 }
 
 /// 隐藏原因的中文。
-fn hidden_label(reason: HiddenReason) -> &'static str {
+pub(super) fn hidden_label(reason: HiddenReason) -> &'static str {
     match reason {
         HiddenReason::Sheet => "隐藏的工作表",
         HiddenReason::VeryHiddenSheet => "深度隐藏的工作表",

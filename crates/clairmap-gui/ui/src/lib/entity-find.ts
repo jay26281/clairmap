@@ -1,69 +1,47 @@
 // 实体页的查找、排序与“口令落在哪”（试用评测第 4 节第 5 条）。
 //
-// - 按值找、排序：核心的 entity.list 接受 `query`、`sort` 时交给核心（整个项目）；不接受时只在已列出的这一页里找、排，界面写明。
-// - 口令一类的秘密值：列表里直接给出它所属的主机与账号（相连关系的另一端），没有关系就标“未关联”，
-//   这样“找出所有明文口令及其主机”在列表上一步可达。
+// 查找、排序、关联都由核心在整个项目里做（`entity.list` 的 `query`、`sort`、`include_related`，核心 #120）：
+// 界面只把排序的选项换成核心的取值，把关联摘要整理成显示用的样子。
 
-import type { EntitySummary, RelationSummary } from "./commands";
+import type { EntityRelated, RelationEndpoint } from "./commands";
 
+/** 界面上的排序选项。 */
 export type EntitySort = "evidence" | "value" | "confidence" | "degree";
 export const ENTITY_SORTS: readonly EntitySort[] = ["evidence", "value", "confidence", "degree"];
 
-/** 查找用的规整：去首尾空白、小写、空白合并。 */
-function fold(text: string): string {
-  return text.trim().toLowerCase().replace(/\s+/g, " ");
+/** 核心的排序取值：值按字典序升序，其余从多到少。 */
+export function coreSortKey(key: EntitySort): string {
+  return key === "value" ? "value_asc" : `${key}_desc`;
 }
 
-/** 按值找（显示值或规范值里含有这段文字）。空查询原样返回。 */
-export function filterByValue<T extends Pick<EntitySummary, "label" | "normalized">>(items: readonly T[], query: string): T[] {
-  const wanted = fold(query);
-  if (wanted === "") {
-    return [...items];
-  }
-  return items.filter((item) => fold(item.label).includes(wanted) || (item.normalized != null && fold(item.normalized).includes(wanted)));
-}
-
-/** 排序：出现次数、值、置信度、相连关系数，都从多到少（值按字典序）；同值按显示值稳定排。 */
-export function sortEntities<T extends Pick<EntitySummary, "label" | "evidence_count" | "confidence" | "degree">>(items: readonly T[], key: EntitySort): T[] {
-  const byLabel = (a: T, b: T): number => a.label.localeCompare(b.label, "zh-CN");
-  const sorted = [...items];
-  switch (key) {
-    case "value":
-      return sorted.sort(byLabel);
-    case "confidence":
-      return sorted.sort((a, b) => b.confidence - a.confidence || byLabel(a, b));
-    case "degree":
-      return sorted.sort((a, b) => (b.degree ?? 0) - (a.degree ?? 0) || byLabel(a, b));
-    default:
-      return sorted.sort((a, b) => b.evidence_count - a.evidence_count || byLabel(a, b));
-  }
-}
-
-/** 口令所属的主机与账号：相连关系另一端里的主机类（主机、IP、业务系统、服务）与账号。 */
-export const HOST_TYPES: readonly string[] = ["host", "ip", "business_system", "service"];
-export const ACCOUNT_TYPES: readonly string[] = ["account"];
-
+/** 口令所属的主机与账号：至多 3 个的样例，另外还有多少个。 */
 export interface Related {
   hosts: string[];
+  moreHosts: number;
   accounts: string[];
+  moreAccounts: number;
 }
 
-export function relatedOf(relations: readonly RelationSummary[], entity: string): Related {
-  const hosts: string[] = [];
-  const accounts: string[] = [];
-  for (const relation of relations) {
-    if (relation.retired) {
-      continue;
-    }
-    const other = relation.from.id === entity ? relation.to : relation.to.id === entity ? relation.from : null;
-    if (!other) {
-      continue;
-    }
-    if (HOST_TYPES.includes(other.type) && !hosts.includes(other.label)) {
-      hosts.push(other.label);
-    } else if (ACCOUNT_TYPES.includes(other.type) && !accounts.includes(other.label)) {
-      accounts.push(other.label);
-    }
+/**
+ * 账号是带作用域的实体：同一个用户名挂在不同的主机或系统上就是不同的账号（ontology.md 第 2 节），
+ * 所以不按显示值去重，每个账号带上所属的系统一起显示，如 `mro_app @ mro-db01`。
+ * 系统取自规范值 `用户名@系统标识` 最后一个 `@` 之后；规范值没带或作用域未定（`?doc:` 开头）时只写用户名，照实列出多条。
+ */
+export function accountText(end: Pick<RelationEndpoint, "label" | "normalized">): string {
+  const normalized = end.normalized ?? "";
+  const at = normalized.lastIndexOf("@");
+  if (normalized === "" || normalized.startsWith("?doc:") || at <= 0 || at === normalized.length - 1) {
+    return end.label;
   }
-  return { hosts, accounts };
+  return `${end.label} @ ${normalized.slice(at + 1)}`;
+}
+
+/** 样例逐个列出（各是不同的实体，不去重）；“另 N 个”按实体数算。 */
+export function relatedOf(related: EntityRelated): Related {
+  return {
+    hosts: related.hosts.map((end) => end.label),
+    moreHosts: Math.max(0, related.host_count - related.hosts.length),
+    accounts: related.accounts.map(accountText),
+    moreAccounts: Math.max(0, related.account_count - related.accounts.length),
+  };
 }

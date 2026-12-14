@@ -69,6 +69,19 @@
         }
       ]
     },
+    "EntitySort": {
+      "enum": [
+        "evidence_asc",
+        "evidence_desc",
+        "value_asc",
+        "value_desc",
+        "confidence_asc",
+        "confidence_desc",
+        "degree_asc",
+        "degree_desc"
+      ],
+      "type": "string"
+    },
     "EntityType": {
       "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
       "oneOf": [
@@ -454,6 +467,10 @@
         "null"
       ]
     },
+    "descendants": {
+      "description": "与 doc 一起用，纳入指定文档及其全部当前子件。",
+      "type": "boolean"
+    },
     "doc": {
       "default": null,
       "description": "仅列在指定文档有证据的实体；可用文档 ID 或前缀。",
@@ -461,6 +478,10 @@
         "string",
         "null"
       ]
+    },
+    "include_related": {
+      "description": "为凭据类实体附上有关系证据的主机和账号摘要。",
+      "type": "boolean"
     },
     "include_retired": {
       "default": false,
@@ -484,6 +505,27 @@
         "string",
         "null"
       ]
+    },
+    "query": {
+      "description": "按显示值或唯一规范值做包含匹配，折叠大小写和全角 ASCII。",
+      "maxLength": 1024,
+      "minLength": 1,
+      "type": [
+        "string",
+        "null"
+      ],
+      "x-untrusted": true
+    },
+    "sort": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EntitySort"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "显式排序，同分时按实体 ID 升序。缺省按实体 ID 升序。"
     },
     "state": {
       "anyOf": [

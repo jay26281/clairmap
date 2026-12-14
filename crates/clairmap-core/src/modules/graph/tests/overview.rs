@@ -27,6 +27,159 @@ fn clone_relation(
 }
 
 #[test]
+#[ignore = "规模实测：用 release 单独运行"]
+fn ers_002_bench_entity_list_20k() {
+    use std::time::Instant;
+
+    let f = fixture();
+    let engine = f.p.env.engine();
+    write_tx(&f.p.session, |tx| {
+        for ordinal in 0..19_998 {
+            let entity = format!("ent_ffff{ordinal:028x}");
+            resolve::seed_read_peer(tx, &f.service, &entity)?;
+            if ordinal < 400 {
+                let edge = format!("rel_ffff{ordinal:028x}");
+                clone_relation(tx, &edge, EDGE, "has_service", &f.ip, &entity)?;
+            }
+        }
+        Ok::<_, SqlError>(())
+    });
+    for (name, query, sort) in [
+        ("selective_query", Some("１００.４２"), "value_asc"),
+        ("broad_query", Some("ＦＩＸＴＵＲＥ"), "value_desc"),
+        ("value", None, "value_desc"),
+        ("confidence", None, "confidence_desc"),
+        ("evidence", None, "evidence_desc"),
+        ("degree", None, "degree_desc"),
+    ] {
+        let params = json!({"query":query, "sort":sort, "limit":50});
+        let mut samples = Vec::new();
+        for _ in 0..20 {
+            let start = Instant::now();
+            let reply = command_ok(&engine, "entity.list", params.clone());
+            samples.push(start.elapsed().as_micros());
+            assert_eq!(
+                reply["items"].as_array().unwrap().len(),
+                if name == "selective_query" { 1 } else { 50 }
+            );
+        }
+        samples.sort_unstable();
+        println!(
+            "{name}: p50_us={} p95_us={} max_us={}",
+            samples[9], samples[18], samples[19]
+        );
+        assert!(samples[18] < 1_000_000);
+    }
+}
+
+#[test]
+fn ers_002_entity_search_sort_and_cursor_use_verified_summaries() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    write_tx(&f.p.session, |tx| {
+        resolve::seed_named_peer(
+            tx,
+            &f.service,
+            "ent_ffffffffffffffffffffffffffffffff",
+            "service",
+            "显示标签",
+        )
+    });
+    let matching = ok(
+        &engine,
+        "entity.list",
+        json!({"query":"ＦＩＸＴＵＲＥ","sort":"value_asc","limit":1}),
+    );
+    assert_eq!(matching["items"][0]["id"], f.service);
+    let cursor = &matching["next_cursor"];
+    let next = ok(
+        &engine,
+        "entity.list",
+        json!({"query":"fixture","sort":"value_asc","limit":1,"cursor":cursor}),
+    );
+    assert_eq!(
+        next["items"][0]["id"],
+        "ent_ffffffffffffffffffffffffffffffff"
+    );
+    assert!(next["next_cursor"].is_null());
+    for changed in [
+        json!({"query":"fixture","sort":"value_desc","cursor":cursor}),
+        json!({"query":"198","sort":"value_asc","cursor":cursor}),
+    ] {
+        assert!(
+            engine
+                .run_command("entity.list", changed)
+                .is_err_and(|e| e.code == ErrorCode::Usage)
+        );
+    }
+    let degree = |sort| ok(&engine, "entity.list", json!({"sort":sort}));
+    assert_eq!(degree("degree_asc")["items"][0]["degree"], 0);
+    assert_eq!(degree("degree_desc")["items"][0]["degree"], 1);
+    assert_eq!(degree("value_asc")["items"][0]["id"], f.ip);
+    assert_eq!(degree("value_desc")["items"][2]["id"], f.ip);
+}
+
+#[test]
+fn grf_001_entity_list_summarizes_proven_credential_hosts_and_accounts() {
+    let f = fixture();
+    let engine = f.p.env.engine();
+    let credential = "ent_22222222222222222222222222222222";
+    write_tx(&f.p.session, |tx| {
+        resolve::seed_named_peer(tx, &f.ip, credential, "credential", "合成样本")?;
+        for i in 0..4 {
+            let account = format!("ent_aaaa{i:028x}");
+            let host = format!("ent_bbbb{i:028x}");
+            resolve::seed_named_peer(tx, &f.ip, &account, "account", "夹具账号")?;
+            resolve::seed_named_peer(tx, &f.ip, &host, "host", "夹具主机")?;
+            clone_relation(
+                tx,
+                &format!("rel_aaaa{i:028x}"),
+                EDGE,
+                "uses_credential",
+                &account,
+                credential,
+            )?;
+            clone_relation(
+                tx,
+                &format!("rel_bbbb{i:028x}"),
+                EDGE,
+                "has_account",
+                &host,
+                &account,
+            )?;
+            if i == 0 {
+                clone_relation(
+                    tx,
+                    "rel_cccccccccccccccccccccccccccccccc",
+                    EDGE,
+                    "uses_credential",
+                    &host,
+                    credential,
+                )?;
+            }
+        }
+        Ok::<_, SqlError>(())
+    });
+    let plain = ok(&engine, "entity.list", json!({"type":"credential"}));
+    assert!(plain["items"][0].get("related").is_none());
+    let reply = ok(
+        &engine,
+        "entity.list",
+        json!({"type":"credential","include_related":true}),
+    );
+    let item = &reply["items"][0];
+    assert_eq!(item["degree"], 5);
+    let related = &item["related"];
+    for (count, items) in [("host_count", "hosts"), ("account_count", "accounts")] {
+        assert_eq!(related[count], 4);
+        assert_eq!(related[items].as_array().unwrap().len(), 3);
+        assert!(
+            related[items][0]["id"].as_str().unwrap() < related[items][1]["id"].as_str().unwrap()
+        );
+    }
+}
+
+#[test]
 fn grf_005_grf_001_neighbors_are_bounded_and_stable() {
     let p = TestProject::new();
     let engine = p.env.engine();

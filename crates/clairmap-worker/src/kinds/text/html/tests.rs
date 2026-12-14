@@ -23,6 +23,33 @@ fn find<'a>(blocks: &'a [WireBlock], text: &str) -> &'a WireBlock {
         .unwrap_or_else(|| panic!("找不到块 {text:?}：{:?}", texts(blocks)))
 }
 
+#[test]
+fn prs_003_html_chat_keeps_author_time_and_inline_message_together() {
+    let sample = r#"<html><body>
+<div class="msg"><span class="who">小林</span><span class="time">09:00</span><div class="text">收到<strong>工单</strong>。<br>开始处理。</div></div>
+<div class="message default clearfix"><div class="date">09:01</div><div class="from_name">小陈</div><div class="text">我来复核。</div></div>
+</body></html>"#;
+    let run = run_html(sample.as_bytes(), "html", 0);
+    assert_eq!(
+        texts(&run.blocks),
+        ["小林 09:00 收到工单。 开始处理。", "09:01 小陈 我来复核。",]
+    );
+    assert!(
+        run.blocks
+            .iter()
+            .all(|block| block.kind == BlockKind::Paragraph)
+    );
+}
+
+#[test]
+fn prs_004_html_chat_keeps_hidden_content_separate() {
+    let sample = br#"<html><body><div class="msg"><span class="who">Lin</span><div class="text">first<span hidden>hidden</span>last</div></div></body></html>"#;
+    let run = run_html(sample, "html", 0);
+    assert_eq!(texts(&run.blocks), ["Lin first", "hidden", "last"]);
+    assert_eq!(run.blocks[1].hidden, Some(HiddenReason::Other));
+    assert!(run.blocks[0].hidden.is_none() && run.blocks[2].hidden.is_none());
+}
+
 // REQ: PRS-003
 #[test]
 fn prs_003_html_blocks_map_headings_paragraphs_lists_and_tables() {
