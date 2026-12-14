@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { coreSource, facetText, isPicked, mockSource, navParams, toggleEntityType, toggleFacet } from "./navigation";
+import { batchTime, coreSource, facetText, isPicked, mockSource, navParams, toggleEntityType, toggleFacet } from "./navigation";
 import { activeFromFindings, needsRestart, throughputSetting } from "./throughput";
 
 describe("资料导航的筛选", () => {
@@ -41,6 +41,12 @@ describe("资料导航的筛选", () => {
   it("取值的显示：有显示名用显示名", () => {
     expect(facetText({ value: "dir_1", label: "01-网络", count: 3 })).toBe("01-网络");
     expect(facetText({ value: "含口令", count: 3 })).toBe("含口令");
+  });
+
+  it("批次 ID 是 UUIDv7 时取出导入时刻，否则为 null", () => {
+    expect(batchTime("01a2700e-a5a3-7fec-83de-21eca045fb0a")).toBe(0x01a2700ea5a3);
+    expect(batchTime("01a2700e-a5a3-4fec-83de-21eca045fb0a")).toBeNull();
+    expect(batchTime("batch-1")).toBeNull();
   });
 });
 

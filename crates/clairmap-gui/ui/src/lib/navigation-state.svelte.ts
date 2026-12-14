@@ -1,18 +1,23 @@
 // 资料导航与分类的数据来源选择与分类表缓存（gui.md 第 6.4、6.17 节）。
 
-import { app, withProject } from "./state.svelte";
-import { mockSource, type ClassList, type NavigationSource } from "./navigation";
+import { app, availableAll, call, withProject } from "./state.svelte";
+import { coreSource, mockSource, NAVIGATION_COMMANDS, type ClassList, type NavigationSource } from "./navigation";
 
 let mock: NavigationSource | null = null;
+let core: NavigationSource | null = null;
 
 /**
- * 导航与分类的数据来源：走查构建（--mode nav-mock）用模拟；核心开放 doc.facets、class.list、doc.classify 后在这里换成 `coreSource`
- * （同时把三条命令登记进 `COMMANDS`）。都没有时为 null：导航栏、“设置分类…”与导入面板的类别、标签都不出现。
+ * 导航与分类的数据来源：走查构建（--mode nav-mock）用模拟；否则核心提供 doc.facets、class.list、doc.classify 三条命令时用核心。
+ * 都没有时为 null：导航栏、“设置分类…”与导入面板的类别、标签都不出现。
  */
 export function navigationSource(): NavigationSource | null {
   if (__NAV_MOCK__) {
     mock ??= mockSource();
     return mock;
+  }
+  if (availableAll(NAVIGATION_COMMANDS)) {
+    core ??= coreSource((name, params) => call(name, params), withProject);
+    return core;
   }
   return null;
 }

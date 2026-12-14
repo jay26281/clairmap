@@ -11,6 +11,7 @@
   import DocNav from "../lib/components/DocNav.svelte";
   import { navParams, type NavFilters } from "../lib/navigation";
   import { navigationSource } from "../lib/navigation-state.svelte";
+  import DocClassification from "../lib/components/DocClassification.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import NotePanel from "../lib/components/NotePanel.svelte";
@@ -106,6 +107,8 @@
 
   let offset = $state(0);
   let list = $state<DocList | null>(null);
+  /** 检视器里那份资料在当前页的摘要（含分类）；不在本页时为空。 */
+  const selectedSummary = $derived(selected ? (list?.documents.find((doc) => doc.document_id === selected) ?? null) : null);
   let batches = $state<BatchList | null>(null);
   let error = $state<{ code: string; message: string; hint?: string } | null>(null);
   let loading = $state(false);
@@ -607,6 +610,9 @@
           <DocEntities onExtract={() => reextract(selected)} extractBusy={app.job !== null || projectArchived()} />
           {#key selected}<ChildEntities doc={selected} />{/key}
         {:else}
+          {#if navSource && selectedSummary}
+            <DocClassification doc={selectedSummary} />
+          {/if}
           {#if provenance}
             <div class="section-title">{t("inspector.provenance", { count: provenance.page.total })}</div>
             {#each provenance.provenance as entry (entry.provenance_id)}

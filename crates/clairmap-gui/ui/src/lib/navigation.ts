@@ -1,6 +1,6 @@
 // 资料导航与分类（gui.md 第 6.4、6.17 节，ADR-0052 D177，command-api.md 第 12.3 节）：契约的形状、筛选与路由的换算，以及数据来源。
 //
-// - 核心：`doc.facets`、`class.list`、`doc.classify`。核心开放后在 `COMMANDS` 里登记它们，并在 `navigation-state.svelte.ts` 换上 `coreSource`。
+// - 核心：`doc.facets`、`class.list`、`doc.classify`（已登记进 `COMMANDS`；三条都提供时 `navigation-state.svelte.ts` 用 `coreSource`）。
 //   `doc.list` 的新筛选（格式大类、目录、所含实体、标签、类别、敏感级别）按参数级能力发现（`hasArg`）逐个接上，没开放的不传。
 // - 模拟：只在 `vite build --mode nav-mock` 的走查构建里可用（__NAV_MOCK__），正常构建里被摇树去掉。
 // 都没有时没有来源：导航栏与“设置分类…”不出现，导入面板不显示类别与标签。
@@ -166,6 +166,15 @@ export function navParams(filters: NavFilters, supported: (field: string) => boo
     }
   }
   return { params, skipped };
+}
+
+/**
+ * 批次 ID 里的导入时间（毫秒）：批次 ID 是 UUIDv7，前 48 位是创建时刻。不是 v7 的返回 null。
+ * 核心的批次分面没带显示名时，界面用它显示“导入于 …”，比一串 ID 好认。
+ */
+export function batchTime(id: string): number | null {
+  const match = /^([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-/i.exec(id);
+  return match?.[1] && match[2] ? parseInt(match[1] + match[2], 16) : null;
 }
 
 /** 分面的取值显示什么：有显示名用显示名，否则用值。 */
