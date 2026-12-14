@@ -572,6 +572,14 @@
           "type": "string",
           "x-untrusted": true
         },
+        "normalized": {
+          "description": "实体的唯一规范值。账号值保留已知系统或待定作用域，仅按不可信文本显示。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
         "type": {
           "$ref": "#/$defs/EntityType"
         }

@@ -1252,7 +1252,13 @@ mod tests {
             .read(|global| {
                 Ok(p.session.db.read(|view| {
                     let proof = |_: &str| Ok(Some(1));
-                    let published = |_: &str, _: Option<u32>| Ok(Some(1));
+                    let published = |_: &str, _: Option<u32>| {
+                        Ok(Some(resolve::PublishedDocument {
+                            generation: 1,
+                            old_rules: false,
+                            replacing_rules: false,
+                        }))
+                    };
                     let snap = Snapshot::new(
                         view,
                         1,

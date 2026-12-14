@@ -43,8 +43,16 @@ impl From<SqlError> for ReadError {
     }
 }
 
-type PublishedGeneration<'a> = dyn Fn(&str, Option<u32>) -> Result<Option<u32>, SqlError> + 'a;
+type PublishedGeneration<'a> =
+    dyn Fn(&str, Option<u32>) -> Result<Option<PublishedDocument>, SqlError> + 'a;
 type LiveEndpoint = (RelationEndpoint, Status);
+
+#[derive(Clone, Copy)]
+pub(in crate::modules) struct PublishedDocument {
+    pub(in crate::modules) generation: u32,
+    pub(in crate::modules) old_rules: bool,
+    pub(in crate::modules) replacing_rules: bool,
+}
 
 /// 同一读事务内的有界证据检查。文档覆盖由拥有者 graph 提供，resolve 不访问 grf 表。
 pub(crate) struct Snapshot<'a, 'db> {
@@ -60,6 +68,7 @@ pub(crate) struct Snapshot<'a, 'db> {
     live_endpoint_bytes: Cell<usize>,
     mentions: RefCell<HashMap<String, Option<Rc<extract::EvidenceLocation>>>>,
     stale: Cell<bool>,
+    old_rules: Cell<bool>,
     page_budget: Option<&'a PageBudget<'a>>,
     yielded: Cell<bool>,
 }
@@ -67,7 +76,7 @@ pub(crate) struct Snapshot<'a, 'db> {
 #[derive(Clone, Copy)]
 struct DocumentCheck {
     exists: bool,
-    published: Option<u32>,
+    published: Option<PublishedDocument>,
     located: Option<u32>,
 }
 
@@ -94,6 +103,7 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             live_endpoint_bytes: Cell::new(0),
             mentions: RefCell::default(),
             stale: Cell::new(false),
+            old_rules: Cell::new(false),
             page_budget,
             yielded: Cell::new(false),
         }
@@ -110,9 +120,13 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         );
         let result = if visibility == Some(ingest::DocumentVisibility::Current) {
             let located = (self.location_generation)(id)?;
+            let published = (self.document_generation)(id, located)?;
+            if published.is_some_and(|proof| proof.old_rules) {
+                self.old_rules.set(true);
+            }
             DocumentCheck {
                 exists,
-                published: (self.document_generation)(id, located)?,
+                published,
                 located,
             }
         } else {
@@ -153,6 +167,10 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         self.yielded.get()
     }
 
+    pub(crate) fn uses_old_rules(&self) -> bool {
+        self.old_rules.get()
+    }
+
     pub(crate) fn projection(&self) -> ProjectionStatus {
         if self.yielded.get() && self.projection.state != ProjectionState::BackfillRequired {
             return ProjectionStatus {
@@ -161,7 +179,9 @@ impl<'a, 'db> Snapshot<'a, 'db> {
                 pending: None,
             };
         }
-        if self.stale.get() && self.projection.state == ProjectionState::Current {
+        if (self.stale.get() || self.uses_old_rules())
+            && self.projection.state == ProjectionState::Current
+        {
             ProjectionStatus {
                 state: ProjectionState::Pending,
                 reason: Some(ProjectionReason::StaleInput),
@@ -382,19 +402,21 @@ impl Support {
         if loc.document_id != self.document {
             return Err(SqlError::row_shape(0).into());
         }
-        let input_matches = published == Some(self.generation);
-        let locatable = located == Some(self.generation);
+        let input_matches = published.is_some_and(|proof| proof.generation == self.generation);
         if self.ingest_hlc.is_some_and(|hlc| hlc != loc.created_hlc) {
             return Err(SqlError::row_shape(0).into());
         }
-        let retired = self.historical
-            || loc.retired
-            || !input_matches
+        let payload_changed = loc.retired
             || loc.revision != self.revision
             || self
                 .revision_by
                 .as_deref()
                 .is_some_and(|by| loc.revision_by != by);
+        // 换规则后的新提及可能已提交，而上一批图谱仍在发布。浏览可保留旧图，
+        // 其已变动的证据不再提供定位，不能用新提及冒充旧载荷。
+        let replacing = input_matches && published.is_some_and(|proof| proof.replacing_rules);
+        let retired = self.historical || !input_matches || (payload_changed && !replacing);
+        let locatable = located == Some(self.generation) && !(replacing && payload_changed);
         if retired && !self.historical {
             snap.stale.set(true);
         }
@@ -583,6 +605,7 @@ fn relation_endpoint(basis: Basis) -> ReadResult<LiveEndpoint> {
             id: member.id,
             entity_type: member.entity_type,
             label: member.label.ok_or_else(|| SqlError::row_shape(5))?,
+            normalized: None,
         },
         basis.state,
     ))
@@ -636,12 +659,10 @@ fn make_summary(
     retired: bool,
 ) -> ReadResult<EntitySummary> {
     let member = &basis.member;
-    let current_values = store::values(snap.view, &member.id)?;
-    // 只发当前类中可证明唯一的规范值。规范 ID 不保证属于当前 canon_v 的成员。
-    let (canon_v, normalized) = match current_values.as_slice() {
-        [(v, n)] => (Some(*v), Some(n.clone())),
-        _ => (None, None),
-    };
+    let (canon_v, normalized) = unique_normalized(snap, &member.id)?
+        .map_or((None, None), |(version, value)| {
+            (Some(version), Some(value))
+        });
     Ok(EntitySummary {
         id: member.id.clone(),
         entity_type: member.entity_type,
@@ -656,6 +677,19 @@ fn make_summary(
         retired,
         degree: None,
         related: None,
+    })
+}
+
+/// 调用方已核对实体证据。只交付规范类中唯一的值，保留成员实际使用的规范化版本。
+pub(in crate::modules) fn unique_normalized(
+    snap: &Snapshot<'_, '_>,
+    id: &str,
+) -> ReadResult<Option<(u32, String)>> {
+    let mut values = store::values(snap.view, id)?;
+    Ok(if values.len() == 1 {
+        values.pop()
+    } else {
+        None
     })
 }
 
@@ -1206,7 +1240,11 @@ pub(crate) fn entities_at_mention(
 ) -> ReadResult<Vec<clairmap_contracts::location::LocatedGraphItem>> {
     use clairmap_contracts::location::{LocatedGraphItem, LocatedSupport};
 
-    if snap.document(document)?.published != Some(generation) {
+    if snap
+        .document(document)?
+        .published
+        .is_none_or(|proof| proof.old_rules || proof.generation != generation)
+    {
         snap.stale.set(true);
         return Ok(Vec::new());
     }

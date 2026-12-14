@@ -1318,6 +1318,145 @@ fn grf_001_budget_yields_authentic_cursor_but_detail_conflicts() {
 }
 
 #[test]
+fn grf_001_plt_019_ruleset_upgrade_preserves_entities_until_consented_republish() {
+    use clairmap_contracts::extract_cmd::ExtractStatus;
+    use clairmap_contracts::pipeline::{PipelineSegment, SegmentState, WaitCondition};
+
+    let old = TestProject::new();
+    let engine = old.env.engine();
+    let bodies = [
+        "节点 198.51.100.42 端口 8443/tcp",
+        "节点 198.51.100.77 端口 9443/tcp",
+        "无匹配项",
+    ];
+    for body in bodies {
+        document(&old, &engine, body);
+    }
+    assert_eq!(ok(&engine, "extract.run", json!({}))["done"], 3);
+    let list_ips = |engine: &Engine| ok(engine, "entity.list", json!({"type":"ip"}));
+    let original = list_ips(&engine);
+    assert_eq!(original["projection"]["state"], "current");
+    assert_eq!(original["items"].as_array().unwrap().len(), 2);
+    let status = |engine: &Engine| {
+        let reply = ok(engine, "pipeline.status", json!({}));
+        let status: clairmap_contracts::pipeline::PipelineStatus =
+            serde_json::from_value(reply).unwrap();
+        status
+            .segments
+            .into_iter()
+            .find(|row| row.segment == PipelineSegment::Extract)
+            .unwrap()
+    };
+    let ruleset = |engine: &Engine| {
+        serde_json::from_value::<ExtractStatus>(ok(engine, "extract.status", json!({})))
+            .unwrap()
+            .ruleset
+    };
+    let old_fingerprint = ruleset(&engine);
+    // 用两套规则生成真实发布与证据，保留旧的指纹证明，模拟换版后重新打开项目。
+    let upgrade = |engine: &Engine| {
+        ok(engine, "rule.disable", json!({"target":"clairmap.network"}));
+    };
+    upgrade(&engine);
+    let engine = old.env.engine();
+    assert_ne!(ruleset(&engine), old_fingerprint);
+    let waiting = status(&engine);
+    assert_eq!(waiting.state, SegmentState::Waiting);
+    assert_eq!((waiting.total, waiting.done, waiting.pending), (3, 0, 0));
+    assert!(
+        waiting
+            .waiting
+            .iter()
+            .any(|w| w.condition == WaitCondition::RulesChanged && w.count == 3)
+    );
+    let listing = list_ips(&engine);
+    assert!(listing["items"] == original["items"]);
+    assert_eq!(listing["projection"]["state"], "pending");
+    assert_eq!(listing["projection"]["reason"], "stale_input");
+    assert!(
+        engine
+            .take_advice()
+            .iter()
+            .any(|item| item.code == "graph.previous_rules")
+    );
+    assert!(
+        old.runtime
+            .global
+            .read(|global| {
+                Ok(old.session.db.read(|view| {
+                    with_snapshot(view, global, |snap| {
+                        Ok(resolve::entity_page(
+                            snap,
+                            &EntityFilter::default(),
+                            &Position::default(),
+                            50,
+                        )?
+                        .items
+                        .is_empty())
+                    })
+                    .map_err(|_| SqlError::row_shape(0))
+                }))
+            })
+            .unwrap()
+            .unwrap()
+    );
+    let audit_count = projection_audits(&old).len();
+
+    let step = ok(
+        &engine,
+        "pipeline.run",
+        json!({"segment":["extract","graph"]}),
+    );
+    assert_eq!(step["segments"][1]["processed"], 0);
+    assert_eq!(projection_audits(&old).len(), audit_count);
+    assert!(list_ips(&engine)["items"] == original["items"]);
+
+    // 按分批提交的边界暂停图谱写入，确认新提及提交后仍能浏览上一版实体。
+    let extracted = super::maintenance::with_test_run_budget(std::time::Duration::ZERO, || {
+        command_ok(&engine, "extract.run", json!({"stale":true}))
+    });
+    assert_eq!(extracted["done"], 3);
+    assert!(
+        list_ips(&engine)["items"]
+            .as_array()
+            .is_some_and(|rows| rows.len() == 2)
+    );
+    let detail = ok(
+        &engine,
+        "entity.show",
+        json!({"id":original["items"][0]["id"]}),
+    );
+    assert_eq!(detail["evidence"][0]["unavailable"], true);
+    assert!(detail["evidence"][0].get("block_id").is_none());
+    assert_eq!(status(&engine).state, SegmentState::Idle);
+    ok(&engine, "pipeline.run", json!({"segment":["graph"]}));
+
+    let fresh = TestProject::new();
+    let fresh_engine = fresh.env.engine();
+    upgrade(&fresh_engine);
+    for body in bodies {
+        document(&fresh, &fresh_engine, body);
+    }
+    ok(&fresh_engine, "extract.run", json!({"all":true}));
+    let semantic_entities = |engine: &Engine| {
+        let list = ok(engine, "entity.list", json!({}));
+        assert_eq!(list["projection"]["state"], "current");
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["type"].as_str().unwrap().to_owned(),
+                    item["normalized"].as_str().map(str::to_owned),
+                )
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert!(semantic_entities(&engine) == semantic_entities(&fresh_engine));
+}
+
+#[test]
 fn grf_001_legacy_proof_refresh_does_not_republish_or_write_on_read() {
     let f = fixture();
     let p = &f.p;

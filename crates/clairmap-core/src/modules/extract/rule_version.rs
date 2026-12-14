@@ -128,7 +128,8 @@ pub(crate) fn verified(
     Ok(proof.matches(global, project)?.then_some(proof))
 }
 
-fn read(key: &str, project: &Query<'_>) -> Result<Option<RuleProof>, SqlError> {
+/// 读取已保存的证明。是否还适用于当前装配输入由调用方核对。
+pub(crate) fn read(key: &str, project: &Query<'_>) -> Result<Option<RuleProof>, SqlError> {
     let Some(encoded) = meta_get(project, key)? else {
         return Ok(None);
     };
@@ -181,6 +182,14 @@ pub(crate) fn extraction_proof(
     fingerprint: &str,
 ) -> Result<Option<RuleProof>, SqlError> {
     Ok(verified(&extraction_key(fingerprint), global, project)?
+        .filter(|proof| proof.fingerprint == fingerprint))
+}
+
+pub(super) fn stored_extraction_proof(
+    project: &Query<'_>,
+    fingerprint: &str,
+) -> Result<Option<RuleProof>, SqlError> {
+    Ok(read(&extraction_key(fingerprint), project)?
         .filter(|proof| proof.fingerprint == fingerprint))
 }
 

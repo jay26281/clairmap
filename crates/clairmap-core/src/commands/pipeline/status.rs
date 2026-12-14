@@ -36,7 +36,7 @@ pub(super) fn describe(
     view: &Query<'_>,
     archived: bool,
     worker: bool,
-    stale: bool,
+    stale: u64,
     model: Result<&str, WaitCondition>,
 ) -> Result<Snapshot, SqlError> {
     let mut index_scanning = false;
@@ -102,8 +102,12 @@ pub(super) fn describe(
                 if segment == PipelineSegment::Extract {
                     row.summary_pending =
                         crate::modules::navigation::incomplete(view)?.then_some(true);
-                    if stale {
-                        wait(&mut row, WaitCondition::RulesChanged, 0);
+                    if stale != 0 {
+                        row.done = row
+                            .done
+                            .checked_sub(stale)
+                            .ok_or_else(|| SqlError::row_shape(0))?;
+                        wait(&mut row, WaitCondition::RulesChanged, stale);
                     }
                 }
             }
@@ -118,9 +122,6 @@ pub(super) fn describe(
                     }
                 } else {
                     wait(&mut row, WaitCondition::BackfillRequired, 0);
-                }
-                if stale {
-                    wait(&mut row, WaitCondition::RulesChanged, 0);
                 }
             }
             PipelineSegment::Index => {
@@ -224,9 +225,7 @@ pub(super) fn snapshot(
         .read(|global| {
             let model = super::llm::run::pipeline_model(global, local.config.pipeline.llm_auto)?;
             Ok(db.read(|view| {
-                let stale = !archived
-                    && table(view, "ext_doc_state")?
-                    && ext::has_stale_pipeline_input(view, global).unwrap_or(false);
+                let stale = stale_documents(view, global, archived)?;
                 describe(
                     view,
                     archived,
@@ -265,4 +264,15 @@ pub(super) fn snapshot(
         }
     }
     Ok((target.project, result))
+}
+
+pub(super) fn stale_documents(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    archived: bool,
+) -> Result<u64, SqlError> {
+    if archived || !table(view, "ext_doc_state")? {
+        return Ok(0);
+    }
+    ext::count_pipeline_rules_changed(view, global)
 }

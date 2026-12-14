@@ -17,6 +17,10 @@ pub(super) fn verified(
     extract::verified_rule_proof(KEY, global, project)
 }
 
+pub(super) fn stored(project: &Query<'_>) -> Result<Option<RuleProof>, SqlError> {
+    extract::stored_rule_proof(KEY, project)
+}
+
 pub(super) fn current(global: &Query<'_>, project: &Query<'_>) -> Result<Option<String>, SqlError> {
     Ok(verified(global, project)?.map(|p| p.fingerprint))
 }

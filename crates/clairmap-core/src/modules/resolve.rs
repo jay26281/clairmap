@@ -28,8 +28,9 @@ pub(crate) use read::{
     entity_page_with, fold_entity_query, live_entity_page, ranked_entity_page,
 };
 pub(super) use read::{
-    MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, Support, collect_page, endpoint, full_id,
-    inspect_supports, live_relation_endpoint, prime_live_relation_endpoints, sources, valid_role,
+    MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, PublishedDocument, Support, collect_page, endpoint,
+    full_id, inspect_supports, live_relation_endpoint, prime_live_relation_endpoints, sources,
+    unique_normalized, valid_role,
 };
 #[allow(unused_imports, reason = "D154 读接口，10b 接续")]
 pub(crate) use read::{TimeRange, evidence_page};

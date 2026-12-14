@@ -1794,15 +1794,48 @@ pub(crate) fn pipeline_counts(
     view: &Query<'_>,
     kinds: &[JobKind],
 ) -> Result<Vec<(String, Option<String>, u64)>, SqlError> {
+    pipeline_counts_for(view, kinds, None)
+}
+
+/// 已完成并且没有其它抽取或分类任务优先处理的资料数。
+pub(crate) fn pipeline_completed_extractions(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<u64, SqlError> {
+    let subjects = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    Ok(pipeline_counts_for(
+        view,
+        &[JobKind::Extract, JobKind::Classify],
+        Some(&subjects),
+    )?
+    .into_iter()
+    .filter(|(state, _, _)| matches!(state.as_str(), "done" | "unsupported"))
+    .map(|(_, _, count)| count)
+    .sum())
+}
+
+fn pipeline_counts_for(
+    view: &Query<'_>,
+    kinds: &[JobKind],
+    subjects: Option<&str>,
+) -> Result<Vec<(String, Option<String>, u64)>, SqlError> {
     if !crate::infra::db::has_migration(view, "job", 1)? {
         return Ok(Vec::new());
     }
     let Some(kinds) = kinds_sql(kinds) else {
         return Ok(Vec::new());
     };
+    let (scope, params) = if let Some(subjects) = subjects {
+        (
+            "AND subject_id IN (SELECT value FROM json_each(?1))",
+            vec![subjects.into()],
+        )
+    } else {
+        ("", Vec::new())
+    };
     let rows = format!(
         "SELECT subject_id, kind, state, error_class FROM job_task t
-                         WHERE {kinds} AND state<>'retired' AND {CURRENT_GENERATION}"
+                         WHERE {kinds} AND state<>'retired' AND {CURRENT_GENERATION} {scope}"
     );
     // 分类与抽取共享资料单位，先取每份资料中最需要关注的状态。
     let rows = if kinds.contains("'classify'") {
@@ -1821,7 +1854,7 @@ pub(crate) fn pipeline_counts(
             "SELECT state, CASE WHEN state='failed' THEN error_class END, count(*)
                   FROM ({rows}) GROUP BY 1, 2"
         ),
-        &[],
+        &params,
         |r| {
             Ok((
                 r.get_text(0)?,
