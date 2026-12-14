@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use clairmap_contracts::graph::{GraphNeighbors, GraphNode, GraphRelationCount};
 use clairmap_contracts::ontology::{EntityCategory, RelationType, Status};
 
-use super::read::{MAX_GRAPH_BYTES, RelationFilter, adjacency, relation_page_with};
+use super::read::{
+    MAX_GRAPH_BYTES, RelationFilter, adjacency, adjacency_batch, relation_page_with,
+};
 use crate::infra::db::SqlError;
 use crate::modules::resolve::{
     self, MAX_SCAN, MAX_SUMMARY_SCAN, Page, Position, ReadError, ReadResult, Snapshot,
@@ -39,46 +41,64 @@ pub(crate) fn neighbors(
     let mut edges = BTreeMap::new();
     let mut visible: HashMap<String, HashSet<String>> = HashMap::new();
     let mut bytes = 0;
-    while let Some((id, distance)) = queue.pop_front() {
-        let entity = resolve::endpoint(snap, &id)?.ok_or_else(|| SqlError::row_shape(0))?;
-        let incident = adjacency(snap, &id, types, state, || snap.check_budget())?;
-        let degree = incident.len() as u64;
-        let mut distinct = HashSet::new();
-        for edge in incident {
-            let other = if edge.from.id == id {
-                &edge.to
-            } else {
-                &edge.from
+    const NODE_BATCH: usize = 64;
+    while let Some(&(_, distance)) = queue.front() {
+        let len = queue
+            .iter()
+            .take(NODE_BATCH)
+            .take_while(|(_, d)| *d == distance)
+            .count();
+        let layer: Vec<_> = queue.drain(..len).map(|(id, _)| id).collect();
+        let ids: Vec<_> = layer.iter().map(String::as_str).collect();
+        let mut adjacent = adjacency_batch(snap, &ids, types, state)?;
+        for id in layer {
+            let (entity, entity_state) = resolve::live_relation_endpoint(snap, &id)?
+                .ok_or_else(|| SqlError::row_shape(0))?;
+            let incident = match &mut adjacent {
+                Some(batch) => batch.remove(&id).unwrap_or_default(),
+                None => adjacency(snap, &id, types, state, || snap.check_budget())?,
             };
-            distinct.insert(other.id.clone());
-            if distance < depth && selected.len() < max_nodes && selected.insert(other.id.clone()) {
-                queue.push_back((other.id.clone(), distance + 1));
+            let degree = incident.len() as u64;
+            let mut distinct = HashSet::new();
+            for edge in incident {
+                let other = if edge.from.id == id {
+                    &edge.to
+                } else {
+                    &edge.from
+                };
+                distinct.insert(other.id.clone());
+                if distance < depth
+                    && selected.len() < max_nodes
+                    && selected.insert(other.id.clone())
+                {
+                    queue.push_back((other.id.clone(), distance + 1));
+                }
+                // 若另一端稍后加入，它被扫描时仍能找到这条边。
+                if selected.contains(&other.id) && !edges.contains_key(&edge.id) {
+                    visible
+                        .entry(id.clone())
+                        .or_default()
+                        .insert(other.id.clone());
+                    visible
+                        .entry(other.id.clone())
+                        .or_default()
+                        .insert(id.clone());
+                    charge_output(&mut bytes, &edge)?;
+                    edges.insert(edge.id.clone(), edge);
+                }
             }
-            // 若另一端稍后加入，它被扫描时仍能找到这条边。
-            if selected.contains(&other.id) && !edges.contains_key(&edge.id) {
-                visible
-                    .entry(id.clone())
-                    .or_default()
-                    .insert(other.id.clone());
-                visible
-                    .entry(other.id.clone())
-                    .or_default()
-                    .insert(id.clone());
-                charge_output(&mut bytes, &edge)?;
-                edges.insert(edge.id.clone(), edge);
-            }
+            let node = GraphNode {
+                id,
+                entity_type: entity.entity_type,
+                category: entity.entity_type.category(),
+                label: entity.label,
+                state: entity_state,
+                degree,
+                remaining_neighbors: distinct.len() as u64,
+            };
+            charge_output(&mut bytes, &node)?;
+            nodes.push((node, distance));
         }
-        let node = GraphNode {
-            id,
-            entity_type: entity.entity_type,
-            category: entity.entity_type.category(),
-            label: entity.label,
-            state: entity.state,
-            degree,
-            remaining_neighbors: distinct.len() as u64,
-        };
-        charge_output(&mut bytes, &node)?;
-        nodes.push((node, distance));
     }
 
     let mut truncated = false;

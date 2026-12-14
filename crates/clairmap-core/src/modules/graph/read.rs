@@ -20,8 +20,8 @@ use super::{
 use crate::infra::db::{Query, SqlError, enum_text};
 use crate::modules::parse;
 use crate::modules::resolve::{
-    self, EvidenceFilter, MAX_SCAN, Page, Position, ReadError, ReadResult, Snapshot, collect_page,
-    full_id, inspect_supports,
+    self, EvidenceFilter, MAX_SCAN, Page, Position, ReadError, ReadResult, Snapshot, Support,
+    collect_page, full_id, inspect_supports,
 };
 
 /// 本机发布覆盖（初始空图的发布代次为 0）；实体和关系查询另核对所用证据的实时权威状态。
@@ -184,11 +184,27 @@ fn summary(
     filter: &EvidenceFilter<'_>,
     historical: bool,
 ) -> ReadResult<Option<RelationSummary>> {
+    summary_with_supports(snap, edge, filter, historical, None)
+}
+
+fn summary_with_supports(
+    snap: &Snapshot<'_, '_>,
+    edge: &Edge,
+    filter: &EvidenceFilter<'_>,
+    historical: bool,
+    supports: Option<&[Support]>,
+) -> ReadResult<Option<RelationSummary>> {
     if edge.ty.phase() != OntologyPhase::M1 {
         return Ok(None);
     }
-    let supports = store::supports(snap.view, &edge.id)?;
-    let (matched, retired, evidence_count) = inspect_supports(snap, &supports, filter, historical)?;
+    let fetched;
+    let supports = if let Some(supports) = supports {
+        supports
+    } else {
+        fetched = store::supports(snap.view, &edge.id)?;
+        &fetched
+    };
+    let (matched, retired, evidence_count) = inspect_supports(snap, supports, filter, historical)?;
     if !matched || evidence_count == 0 {
         return Ok(None);
     }
@@ -469,6 +485,12 @@ pub(super) fn relation_page_with<T: serde::Serialize>(
     )?;
     let more = rows.len() > scan as usize;
     rows.truncate(scan as usize);
+    let batched = if scan > MAX_SCAN && rows.len() > 1 {
+        let ids: Vec<_> = rows.iter().map(|edge| edge.id.as_str()).collect();
+        store::supports_for_edges(snap.view, &ids)?
+    } else {
+        None
+    };
     collect_page(
         snap,
         rows,
@@ -482,7 +504,17 @@ pub(super) fn relation_page_with<T: serde::Serialize>(
             }) {
                 return Ok((key, None));
             }
-            let Some(item) = summary(snap, &edge, &filter.evidence, filter.include_retired)? else {
+            let supports = batched
+                .as_ref()
+                .map(|rows| rows.get(&edge.id).map_or(&[][..], Vec::as_slice));
+            let Some(item) = summary_with_supports(
+                snap,
+                &edge,
+                &filter.evidence,
+                filter.include_retired,
+                supports,
+            )?
+            else {
                 return Ok((key, None));
             };
             if entity
@@ -616,6 +648,83 @@ fn verified_live_edges(
         }
     }
     Ok(verified)
+}
+
+/// 同一层的一批节点共用端点索引查询和活证据校验。高扇出时退回逐点读取。
+pub(super) fn adjacency_batch(
+    snap: &Snapshot<'_, '_>,
+    ids: &[&str],
+    types: &[RelationType],
+    state: Option<Status>,
+) -> ReadResult<Option<HashMap<String, Vec<RelationSummary>>>> {
+    if ids.len() < 2 {
+        return Ok(None);
+    }
+    let selected: HashSet<_> = ids.iter().copied().collect();
+    let state = state.as_ref().and_then(enum_text);
+    let mut groups = HashMap::<GroupKey, Group>::new();
+    let mut after = String::new();
+    let mut scanned = 0;
+    let mut label_bytes = 0;
+    const SCAN: u32 = 512;
+    loop {
+        snap.check_budget()?;
+        let mut rows = store::incident_for_nodes(snap.view, ids, &after, state.as_deref(), SCAN)?;
+        let more = rows.len() > SCAN as usize;
+        rows.truncate(SCAN as usize);
+        if let Some(last) = rows.last() {
+            after.clone_from(&last.id);
+        }
+        scanned += rows.len();
+        if scanned > MAX_INCIDENT_ROWS {
+            return Ok(None);
+        }
+        if !types.is_empty() {
+            rows.retain(|edge| types.contains(&edge.ty));
+        }
+        for (key, item) in verified_live_edges(snap, &rows)? {
+            match groups.entry(key) {
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    entry.get_mut().add(item)?
+                }
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    label_bytes += item.from.label.len() + item.to.label.len();
+                    if label_bytes > MAX_GRAPH_BYTES {
+                        return Ok(None);
+                    }
+                    entry.insert(Group::new(item));
+                }
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    let mut by_node = HashMap::<String, Vec<RelationSummary>>::new();
+    for group in groups.into_values() {
+        let (edge, _) = group.finish();
+        let from = selected.contains(edge.from.id.as_str());
+        let to = selected.contains(edge.to.id.as_str());
+        if from && to {
+            label_bytes += edge.from.label.len() + edge.to.label.len();
+            if label_bytes > MAX_GRAPH_BYTES {
+                return Ok(None);
+            }
+            by_node
+                .entry(edge.from.id.clone())
+                .or_default()
+                .push(edge.clone());
+        }
+        if to {
+            by_node.entry(edge.to.id.clone()).or_default().push(edge);
+        } else if from {
+            by_node.entry(edge.from.id.clone()).or_default().push(edge);
+        }
+    }
+    for edges in by_node.values_mut() {
+        edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    }
+    Ok(Some(by_node))
 }
 
 pub(crate) fn degree(snap: &Snapshot<'_, '_>, entity: &EntitySummary) -> ReadResult<u64> {

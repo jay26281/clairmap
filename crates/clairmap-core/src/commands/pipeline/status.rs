@@ -119,6 +119,8 @@ pub(super) fn describe(
                     row.done = counts.done;
                     row.pending = counts.pending;
                     row.failed_by_reason = counts.failed;
+                    row.summary_pending =
+                        (stale == 0 && graph::summary_due(view, global)?).then_some(true);
                     if counts.projection.state == ProjectionState::BackfillRequired {
                         wait(&mut row, WaitCondition::BackfillRequired, 0);
                     }

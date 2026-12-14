@@ -369,7 +369,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
         request,
         p.doc.as_deref(),
         p.descendants,
-        |snap, docs, start| {
+        |snap, root, docs, start| {
             let filter = EntityFilter {
                 types: &types,
                 state: p.state,
@@ -378,6 +378,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
                 evidence: EvidenceFilter {
                     documents: docs,
                     document_tree: p.descendants,
+                    root_document: root.filter(|_| p.descendants),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -396,10 +397,21 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
                 };
                 resolve::ranked_entity_page(snap, &filter, ranking, start, limit, enrich)?
             } else {
-                resolve::entity_page_with(snap, &filter, start, limit, enrich)?
+                let batch_degrees =
+                    p.category.is_some() && limit > 32 && !p.include_related && !p.include_retired;
+                resolve::entity_page_with(snap, &filter, start, limit, batch_degrees, enrich)?
             };
+            let document_count = p.descendants.then(|| {
+                page.items
+                    .iter()
+                    .filter(|item| item.in_document == Some(true))
+                    .count() as u64
+            });
             Ok((
                 Some(EntityList {
+                    descendants_only_count: document_count
+                        .map(|count| page.items.len() as u64 - count),
+                    document_count,
                     items: page.items,
                     next_cursor: None,
                     projection: snap.projection(),
@@ -863,7 +875,9 @@ pub(super) fn read<T>(
         &Position,
     ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
 ) -> Result<(T, Option<String>, String), CommandError> {
-    read_with_documents(engine, request, doc, false, query)
+    read_with_documents(engine, request, doc, false, |snap, _, docs, start| {
+        query(snap, docs, start)
+    })
 }
 
 fn read_with_documents<T>(
@@ -873,6 +887,7 @@ fn read_with_documents<T>(
     descendants: bool,
     query: impl FnOnce(
         &Snapshot<'_, '_>,
+        Option<&str>,
         &[String],
         &Position,
     ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
@@ -915,16 +930,22 @@ fn read_with_documents<T>(
         let global_revision = audit::graph_data_revision(global_view)?;
         Ok(db.read(|view| {
             let project_revision = audit::graph_data_revision(view)?;
-            let docs = match doc
+            let root = match doc
                 .map(|d| ingest::search_resolve_document(view, d))
                 .transpose()
             {
-                Ok(Some(doc)) if descendants => ingest::document_tree(view, &doc)?,
-                Ok(doc) => doc.into_iter().collect::<Vec<_>>(),
+                Ok(doc) => doc,
                 Err(e) => return Ok(Err(super::ingest::ingest_error(e))),
+            };
+            let docs = match root.as_deref() {
+                Some(doc) if descendants => ingest::document_tree(view, doc)?,
+                doc => doc.into_iter().map(str::to_owned).collect(),
             };
             let result = (|| {
                 let mut selector = request.scope;
+                if descendants {
+                    selector["root_document"] = json!(root);
+                }
                 if let Some(query) = selector.get("query").and_then(Value::as_str) {
                     let binding = ids
                         .labelled("entity-list-query-v1", &[query.as_bytes()])
@@ -950,7 +971,7 @@ fn read_with_documents<T>(
                         let position = previous
                             .as_ref()
                             .map_or_else(Position::default, |p| p.position.clone());
-                        let result = query(snap, &docs, &position)?;
+                        let result = query(snap, root.as_deref(), &docs, &position)?;
                         Ok((
                             result,
                             snap.generation,

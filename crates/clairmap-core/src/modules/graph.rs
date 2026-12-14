@@ -10,6 +10,7 @@ mod rule_version;
 #[cfg(any(test, feature = "test-support"))]
 mod sample;
 mod store;
+mod summary_cache;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -34,6 +35,7 @@ pub(crate) use read::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::sample_graph_command;
+pub(crate) use summary_cache::{summarize_batch, summary_due, totals};
 pub(crate) use write::{
     GraphMaintenance, apply_entity_decision, entity_selection, maintain_batch, maintain_session,
 };

@@ -432,11 +432,17 @@ fn grf_001_first_parse_generation_publishes_on_auto_and_manual_extract() {
         );
         let audit = sandbox.json_data(&["log", "query", "--action", "graph_project"]);
         let events = audit["events"].as_array().unwrap();
-        assert_eq!(events.len(), count);
+        assert!(events.iter().all(|e| e["outcome"] == "success"));
+        // 图谱段也审计总览摘要的补齐，只统计发布文档的事件。
+        let publications: Vec<_> = events
+            .iter()
+            .filter(|e| e["detail"]["op"] != "overview_summary")
+            .collect();
+        assert_eq!(publications.len(), count);
         assert!(
-            events
+            publications
                 .iter()
-                .all(|e| e["outcome"] == "success" && e["detail"]["documents"] == 1)
+                .all(|event| event["detail"]["documents"] == 1)
         );
     };
     assert_published(1);

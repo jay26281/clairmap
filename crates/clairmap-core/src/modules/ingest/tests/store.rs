@@ -65,7 +65,7 @@ fn provenance<'a>(id: &'a str, batch: &'a str, doc: &'a str, ordinal: u64) -> Ne
 }
 
 #[test]
-fn ing_009_ers_002_entity_list_includes_nested_and_deduplicated_children() {
+fn ing_009_ers_002_entity_list_splits_root_and_deduplicated_descendants() {
     use serde_json::json;
     let p = TestProject::new();
     let engine = p.env.engine();
@@ -73,13 +73,13 @@ fn ing_009_ers_002_entity_list_includes_nested_and_deduplicated_children() {
         .map(|n| {
             new_document(&p.session, n, 100);
             let id = doc_id(n);
-            crate::modules::graph::stage_paragraphs(
-                &p.session,
-                &id,
-                1,
-                false,
-                &[&format!("地址 192.0.2.{n}")],
-            );
+            let own = format!("地址 192.0.2.{n}");
+            let lines = if n == 2 {
+                vec![own.as_str(), "地址 192.0.2.1"]
+            } else {
+                vec![own.as_str()]
+            };
+            crate::modules::graph::stage_paragraphs(&p.session, &id, 1, false, &lines);
             id
         })
         .collect();
@@ -112,6 +112,8 @@ fn ing_009_ers_002_entity_list_includes_nested_and_deduplicated_children() {
     };
     let root = list(json!({"doc":docs[0]}));
     assert_eq!(root["items"].as_array().unwrap().len(), 1);
+    assert!(root["document_count"].is_null());
+    assert!(root["items"][0]["in_document"].is_null());
     let tree = list(json!({"doc":docs[0],"descendants":true,"sort":"value_asc"}));
     let labels: Vec<_> = tree["items"]
         .as_array()
@@ -120,6 +122,18 @@ fn ing_009_ers_002_entity_list_includes_nested_and_deduplicated_children() {
         .map(|entity| entity["label"].as_str().unwrap())
         .collect();
     assert_eq!(labels, ["192.0.2.1", "192.0.2.2", "192.0.2.3"]);
+    assert_eq!(tree["document_count"], 1);
+    assert_eq!(tree["descendants_only_count"], 2);
+    assert_eq!(tree["items"][0]["in_document"], true);
+    assert_eq!(tree["items"][1]["in_document"], false);
+    let first = list(json!({"doc":docs[0],"descendants":true,"sort":"value_asc","limit":1}));
+    let rest = list(
+        json!({"doc":docs[0],"descendants":true,"sort":"value_asc","cursor":first["next_cursor"]}),
+    );
+    assert_eq!(first["document_count"], 1);
+    assert_eq!(first["descendants_only_count"], 0);
+    assert_eq!(rest["document_count"], 0);
+    assert_eq!(rest["descendants_only_count"], 2);
     assert!(
         engine
             .run_command("entity.list", json!({"descendants":true}))

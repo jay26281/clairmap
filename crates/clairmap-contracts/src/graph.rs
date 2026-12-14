@@ -98,6 +98,12 @@ pub struct GraphSummary {
     pub by_category: Vec<EntityCategoryCount>,
     pub by_type: Vec<EntityTypeCount>,
     pub by_relation: Vec<GraphRelationCount>,
+    /// 无筛选首页上，与当前发布一致的全项目活跃规范实体数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_entities: Option<u64>,
+    /// 无筛选首页上，与关系列表同口径的全项目活跃聚合边数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_relations: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub projection: ProjectionStatus,

@@ -145,7 +145,7 @@ pub(crate) fn ranked_entity_page(
                 }
                 Some(EvidenceAsc | EvidenceDesc) => {
                     // 历史支持的计数要以对应提及是否仍可读为准。
-                    let Some((count, _)) =
+                    let Some((count, _, _)) =
                         summary_evidence(snap, &basis, &filter.evidence, filter.include_retired)?
                     else {
                         continue;

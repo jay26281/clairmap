@@ -328,6 +328,12 @@ pub struct EntityCategoryCount {
 #[serde(deny_unknown_fields)]
 pub struct EntityList {
     pub items: Vec<EntitySummary>,
+    /// `--descendants` 时，本页中由根资料提供证据的实体数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_count: Option<u64>,
+    /// `--descendants` 时，本页中仅在子件有证据的实体数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descendants_only_count: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub projection: ProjectionStatus,
@@ -374,6 +380,9 @@ pub struct EntitySummary {
     #[schemars(range(min = 0.0, max = 1.0))]
     pub confidence: f32,
     pub evidence_count: u64,
+    /// `--descendants` 时，本条实体是否由根资料提供证据。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_document: Option<bool>,
     pub retired: bool,
     /// 活跃候选与确认的相连聚合边数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
