@@ -1445,7 +1445,7 @@ clairmap pipeline retry --segment parse --all
 
 界面一侧的节奏、让行、暂停与关闭规则见 gui.md 第 6.16 节与 ADR-0052 D174 第 4 点。要点：只用本章的命令与已有命令，不为后台推进另登记进程内命令；空闲检查只调 `pipeline status`；前台的导入、记一条、重新解析、填口令只登记（`until = none` 或 `no_parse`），处理交给后台。
 
-## 19. 风险发现（GRF-002、GRF-003、GRF-007、GRF-008、RPT-001、RPT-002、MCP-002，ADR-0053 D180–D188）
+## 19. 风险发现（GRF-002、GRF-003、GRF-007、GRF-008、RPT-001、RPT-002、MCP-002，ADR-0053 D180–D188、D190）
 
 发现的概念、九类判定口径、身份、生命周期、风险规则包与计算写在 [findings.md](findings.md)；本章规定命令。参数与输出契约为 `cli.finding-<动作>-params` 与 `cli.finding-<动作>`（`finding run` 的输出为 `cli.finding-run`，`finding decide` 为 `cli.finding-decide-result`，`finding export` 为 `cli.finding-export-result`），字段级定义以 Schema 为准。全部是需要状态的项目作用域命令，`--project` 不给时用当前项目。实现在 `crates/clairmap-core/src/commands/finding.rs` 与 `modules/risk/`，文字渲染在 `crates/clairmap-cli/src/render_finding.rs`。命令先登记为未开放，接通后公开；界面按能力发现。
 
@@ -1453,7 +1453,7 @@ clairmap pipeline retry --segment parse --all
 
 | 命令 | 副作用 | 位置参数与选项（不含通用选项） | 输出类型 | 审计动作 |
 |---|---|---|---|---|
-| `finding list` | 读 | `--type <发现类型>`（可重复）、`--severity critical\|high\|medium\|low\|info`（可重复）、`--band high\|medium\|low`（可重复）、`--state new\|confirmed\|fixed\|recurred\|false-positive\|accepted\|gone`（可重复）、`--doc <文档 ID>`、`--entity <实体 ID>`、`--rule <规则>`、`--model-only`、`--include-gone`、`--sort severity\|score\|recent`、`--limit`、`--cursor` | `cli.finding-list` | — |
+| `finding list` | 读 | `--type <发现类型>`（可重复）、`--severity critical\|high\|medium\|low\|info`（可重复）、`--band high\|medium\|low`（可重复）、`--state new\|confirmed\|fixed\|recurred\|false-positive\|accepted\|gone`（可重复）、`--doc <文档 ID>`、`--entity <实体 ID>`、`--rule <规则>`、`--model-only`、`--examples include\|exclude\|only`（缺省 `include`）、`--include-gone`、`--sort severity\|score\|recent`、`--limit`、`--cursor` | `cli.finding-list` | — |
 | `finding stats` | 读 | `--doc <文档 ID>`、`--entity <实体 ID>`、`--include-gone` | `cli.finding-stats` | — |
 | `finding show <发现 ID>` | 读 | `id` 必填；`--limit`、`--cursor`（证据分页） | `cli.finding-show` | — |
 | `finding marks` | 读 | `--entity <实体 ID>`（可重复）或 `--doc <文档 ID>`（可重复），二者选一，至多 500 个 | `cli.finding-marks` | — |
@@ -1478,10 +1478,11 @@ clairmap finding run --stale
 
 - 命令组 `finding` 在核心 `commands/mod.rs` 的 `MODULES` 里登记一行。`finding list`、`finding show` 进简要帮助的“常用命令”，其余只在完整帮助里。
 - 可重复的筛选同一项内取并集、不同项之间取交集，与第 15.1 节相同。`--type` 取 findings.md 第 2 节的九个代码。
+- `--examples`（D190）：`include` 照常列出只有示例值支撑的发现（`example_only` 为真，只出现在明文凭据暴露与口令哈希暴露两类，findings.md 第 5.0 节），`exclude` 不列，`only` 只列它们。`finding export` 继承这一筛选，缺省同样是 `include`。
 
 ### 19.2 读命令
 
-- **`cli.finding-list`**：`items` 与可选 `next_cursor`、`coverage`。每项：`id`（规范发现 ID）、`type`、`subkind`、`title`（固定模板，只含计数）、`severity`、`score`、`confidence`、`band`、`state`、可选 `disposition`（处置与原因代码）、`subject`（锚点种类，实体时带实体 ID、类型与原值标签，资料时带文档 ID 与首次出处的文件名）、`evidence_count`、`document_count`、`impact_count`、`first_seen`、`last_seen`、`model_only`、`stale`、可选 `new_evidence_since_decision`。缺省不含 `gone`；排序缺省按严重度、评分、ID 倒序。
+- **`cli.finding-list`**：`items` 与可选 `next_cursor`、`coverage`。每项：`id`（规范发现 ID）、`type`、`subkind`、`title`（固定模板，只含计数）、`severity`、`score`、`confidence`、`band`、`state`、可选 `disposition`（处置与原因代码）、`subject`（锚点种类，实体时带实体 ID、类型与原值标签，资料时带文档 ID 与首次出处的文件名）、`evidence_count`、`document_count`、`impact_count`、`first_seen`、`last_seen`、`model_only`、`example_only`（布尔，缺省假；为真表示只有示例值支撑，严重度带降级因子 `example_value`，D190）、`stale`、可选 `new_evidence_since_decision`。缺省不含 `gone`；排序缺省按严重度、评分、ID 倒序。
 - **`coverage`**：图谱的投影状态（`current`、`pending`、`backfill_required`，同第 15.3 节）、风险段的状态（`current`、`pending`、`backfill_required`、`rules_changed`）、待处理的资料数、按旧规则计算的发现数。没有追平时列表照常返回已算出的发现，不声称完整；界面据此提示。
 - **游标**按排序键加 ID 的位置续读，用项目 ID 密钥作 HMAC 认证，绑定项目、命令与筛选，**不绑定代次**：后台在推进时翻页不报 `CONFLICT`，页与页之间可能因为新的计算出现少量重复或遗漏；要一致的快照用 `finding export`。分页缺省 50、上限 1000。
 - **`cli.finding-stats`**：按类型、严重度、档位、显示状态的计数；按原因的排除计数（findings.md 第 5.0 节）；`coverage`。全部取自风险模块维护的计数，不扫描证据。
