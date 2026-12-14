@@ -155,6 +155,8 @@ mod tests {
     fn hit(doc: &str, seq: u32, span: std::ops::Range<usize>, groups: u16) -> Witness {
         Witness {
             hit: LocatedTextHit {
+                context: None,
+                hidden: None,
                 kind: SearchKind::Body,
                 location: SourceLocation::Block {
                     project_id: "test".into(),

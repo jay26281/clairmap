@@ -1,10 +1,12 @@
 //! D154 关系查询：证据、端点与覆盖均在同一项目快照核对。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use clairmap_contracts::entity::{ProjectionReason, ProjectionState, ProjectionStatus};
+use clairmap_contracts::entity::{
+    EntityRelated, EntitySummary, ProjectionReason, ProjectionState, ProjectionStatus,
+};
 use clairmap_contracts::ontology::{
-    AttributePair, EntityCategory, OntologyPhase, RelationType, Source, Status,
+    AttributePair, EntityCategory, EntityType, OntologyPhase, RelationType, Source, Status,
 };
 use clairmap_contracts::relation::{
     RelationEndpoint, RelationRecord, RelationShow, RelationSummary,
@@ -160,20 +162,47 @@ fn summary(
     if edge.ty.phase() != OntologyPhase::M1 {
         return Ok(None);
     }
-    let (matched, retired, evidence_count) = inspect_supports(
-        snap,
-        &store::supports(snap.view, &edge.id)?,
-        filter,
-        historical,
-    )?;
+    let supports = store::supports(snap.view, &edge.id)?;
+    let (matched, retired, evidence_count) = inspect_supports(snap, &supports, filter, historical)?;
     if !matched || evidence_count == 0 {
         return Ok(None);
     }
-    let Some(from) = resolve::endpoint(snap, edge.from.as_deref().unwrap_or(&edge.from_basis))?
+    relation_summary(snap, edge, historical, retired, evidence_count)
+}
+
+fn relation_summary(
+    snap: &Snapshot<'_, '_>,
+    edge: &Edge,
+    historical: bool,
+    retired: bool,
+    evidence_count: u64,
+) -> ReadResult<Option<RelationSummary>> {
+    let read_endpoint = |id: &str| {
+        if historical {
+            Ok(resolve::endpoint(snap, id)?.map(|item| {
+                (
+                    RelationEndpoint {
+                        id: item.id,
+                        entity_type: item.entity_type,
+                        label: item.label,
+                    },
+                    item.state,
+                    item.retired,
+                )
+            }))
+        } else {
+            resolve::live_relation_endpoint(snap, id)
+                .map(|item| item.map(|(endpoint, state)| (endpoint, state, false)))
+        }
+    };
+    let Some((from, from_state, from_retired)) =
+        read_endpoint(edge.from.as_deref().unwrap_or(&edge.from_basis))?
     else {
         return Ok(None);
     };
-    let Some(to) = resolve::endpoint(snap, edge.to.as_deref().unwrap_or(&edge.to_basis))? else {
+    let Some((to, to_state, to_retired)) =
+        read_endpoint(edge.to.as_deref().unwrap_or(&edge.to_basis))?
+    else {
         return Ok(None);
     };
     if from.entity_type.phase() != OntologyPhase::M1 || to.entity_type.phase() != OntologyPhase::M1
@@ -186,27 +215,22 @@ fn summary(
     // D152：当前合并造成的自边不进邻接；保留历史。没有本体显式许可的自边也不进邻接。
     let retired = retired
         || edge.retired
-        || from.retired
-        || to.retired
+        || from_retired
+        || to_retired
         || from.id == to.id
         || edge.from.as_deref() != Some(from.id.as_str())
         || edge.to.as_deref() != Some(to.id.as_str())
-        || from.state == Status::Rejected
-        || to.state == Status::Rejected;
+        || from_state == Status::Rejected
+        || to_state == Status::Rejected;
     if retired && !historical {
         return Ok(None);
     }
     attributes(edge)?;
-    let endpoint = |e: clairmap_contracts::entity::EntitySummary| RelationEndpoint {
-        id: e.id,
-        entity_type: e.entity_type,
-        label: e.label,
-    };
     Ok(Some(RelationSummary {
         id: edge.id.clone(),
         relation_type: edge.ty,
-        from: endpoint(from),
-        to: endpoint(to),
+        from,
+        to,
         state: edge.state,
         sources: edge.sources.clone(),
         confidence: edge.confidence,
@@ -467,32 +491,28 @@ pub(super) fn adjacency(
     let mut groups: HashMap<GroupKey, Group> = HashMap::new();
     let mut scanned = 0;
     let mut label_bytes = 0;
-    let evidence = EvidenceFilter::default();
     loop {
         charge()?;
-        let rows = store::incident_edges(snap.view, id, &after)?;
+        let mut rows = store::incident_edges(snap.view, id, &after)?;
         let more = rows.len() > MAX_SCAN as usize;
-        for edge in rows.into_iter().take(MAX_SCAN as usize) {
-            scanned += 1;
-            if scanned > MAX_INCIDENT_ROWS {
-                return Err(ReadError::Budget);
-            }
-            if more {
-                after.clone_from(&edge.id);
-            }
-            if edge.retired
-                || !matching_state(edge.state, state)
-                || (!types.is_empty() && !types.contains(&edge.ty))
-            {
-                continue;
-            }
-            let Some(item) = summary(snap, &edge, &evidence, false)? else {
-                continue;
-            };
+        rows.truncate(MAX_SCAN as usize);
+        if let Some(last) = rows.last() {
+            after.clone_from(&last.id);
+        }
+        scanned += rows.len();
+        if scanned > MAX_INCIDENT_ROWS {
+            return Err(ReadError::Budget);
+        }
+        rows.retain(|edge| {
+            !edge.retired
+                && matching_state(edge.state, state)
+                && (types.is_empty() || types.contains(&edge.ty))
+        });
+        for (key, item) in verified_live_edges(snap, &rows)? {
             if item.from.id != id && item.to.id != id {
                 continue;
             }
-            match groups.entry(GroupKey::of(&edge)?) {
+            match groups.entry(key) {
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
                     entry.get_mut().add(item)?
                 }
@@ -517,14 +537,146 @@ pub(super) fn adjacency(
     Ok(edges)
 }
 
-pub(crate) fn degree(
+fn verified_live_edges(
     snap: &Snapshot<'_, '_>,
-    entity: &clairmap_contracts::entity::EntitySummary,
-) -> ReadResult<u64> {
+    rows: &[Edge],
+) -> ReadResult<Vec<(GroupKey, RelationSummary)>> {
+    let filter = EvidenceFilter::default();
+    let ids: Vec<_> = rows.iter().map(|edge| edge.id.as_str()).collect();
+    let batch = if ids.len() > 1 {
+        store::supports_for_edges(snap.view, &ids)?
+    } else {
+        None
+    };
+    let Some(batch) = batch else {
+        let mut verified = Vec::new();
+        for edge in rows {
+            if let Some(item) = summary(snap, edge, &filter, false)? {
+                verified.push((GroupKey::of(edge)?, item));
+            }
+        }
+        return Ok(verified);
+    };
+    let mut supported = Vec::new();
+    for edge in rows
+        .iter()
+        .filter(|edge| edge.ty.phase() == OntologyPhase::M1)
+    {
+        let supports = batch.get(&edge.id).map_or(&[][..], Vec::as_slice);
+        let (matched, retired, count) = inspect_supports(snap, supports, &filter, false)?;
+        if matched && !retired && count != 0 {
+            supported.push((edge, count));
+        }
+    }
+    resolve::prime_live_relation_endpoints(
+        snap,
+        supported
+            .iter()
+            .flat_map(|(edge, _)| [edge.from.as_deref(), edge.to.as_deref()])
+            .flatten(),
+    )?;
+    let mut verified = Vec::new();
+    for (edge, count) in supported {
+        if let Some(item) = relation_summary(snap, edge, false, false, count)? {
+            verified.push((GroupKey::of(edge)?, item));
+        }
+    }
+    Ok(verified)
+}
+
+pub(crate) fn degree(snap: &Snapshot<'_, '_>, entity: &EntitySummary) -> ReadResult<u64> {
     if entity.retired || entity.state == Status::Rejected {
         return Ok(0);
     }
     Ok(adjacency(snap, &entity.id, &[], None, || Ok(()))?.len() as u64)
+}
+
+pub(crate) fn list_degrees(
+    snap: &Snapshot<'_, '_>,
+    ids: &[&str],
+) -> ReadResult<HashMap<String, u64>> {
+    let requested: HashSet<_> = ids.iter().copied().collect();
+    let mut degrees = HashMap::new();
+    let mut groups = HashMap::<GroupKey, u32>::new();
+    let mut after = String::new();
+    loop {
+        snap.check_budget()?;
+        let mut rows = store::incident_for_list(snap.view, ids, &after)?;
+        let more = rows.len() > MAX_SCAN as usize;
+        rows.truncate(MAX_SCAN as usize);
+        if let Some(last) = rows.last() {
+            after.clone_from(&last.id);
+        }
+        for (key, item) in verified_live_edges(snap, &rows)? {
+            let count = groups.entry(key).or_default();
+            *count += 1;
+            if *count > MAX_GROUP_EDGES {
+                return Err(ReadError::Budget);
+            }
+            if *count == 1 {
+                for endpoint in [item.from.id, item.to.id] {
+                    if requested.contains(endpoint.as_str()) {
+                        *degrees.entry(endpoint).or_default() += 1;
+                    }
+                }
+            }
+        }
+        if !more {
+            return Ok(degrees);
+        }
+    }
+}
+
+pub(crate) fn enrich_entity_list(
+    snap: &Snapshot<'_, '_>,
+    item: &mut EntitySummary,
+    related: bool,
+) -> ReadResult<()> {
+    if !related || item.entity_type.category() != EntityCategory::Credential {
+        if item.degree.is_none() {
+            item.degree = Some(degree(snap, item)?);
+        }
+        return Ok(());
+    }
+    let edges = if item.retired || item.state == Status::Rejected {
+        Vec::new()
+    } else {
+        adjacency(snap, &item.id, &[], None, || snap.check_budget())?
+    };
+    item.degree = Some(edges.len() as u64);
+    let mut hosts = BTreeMap::new();
+    let mut accounts = BTreeMap::new();
+    for edge in edges {
+        if edge.relation_type == RelationType::UsesCredential && edge.to.id == item.id {
+            match edge.from.entity_type {
+                EntityType::Host => {
+                    hosts.insert(edge.from.id.clone(), edge.from);
+                }
+                EntityType::Account => {
+                    accounts.insert(edge.from.id.clone(), edge.from);
+                }
+                _ => {}
+            }
+        }
+    }
+    // 本体的 has_account 连接主机与账号。从已证实使用该凭据的账号向上找一跳。
+    for account in accounts.keys() {
+        let owners = adjacency(snap, account, &[RelationType::HasAccount], None, || {
+            snap.check_budget()
+        })?;
+        for edge in owners {
+            if edge.to.id == *account && edge.from.entity_type == EntityType::Host {
+                hosts.insert(edge.from.id.clone(), edge.from);
+            }
+        }
+    }
+    item.related = Some(EntityRelated {
+        host_count: hosts.len() as u64,
+        account_count: accounts.len() as u64,
+        hosts: hosts.into_values().take(3).collect(),
+        accounts: accounts.into_values().take(3).collect(),
+    });
+    Ok(())
 }
 
 #[allow(dead_code, reason = "D154 读接口，10b 接续")]

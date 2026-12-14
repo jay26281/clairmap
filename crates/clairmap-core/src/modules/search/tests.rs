@@ -360,7 +360,7 @@ fn sch_001_prv_003_search_keeps_success_across_blocked_and_replaces_on_empty_suc
     use crate::modules::parse;
     use clairmap_contracts::{
         audit::AuditAction,
-        ir::{BlockKind, Locator, ParserInfo, TextOrigin},
+        ir::{BlockKind, HiddenReason, Locator, ParserInfo, TextOrigin},
         worker::{AttemptResult, DoneStats},
     };
     let env = Env::new();
@@ -436,14 +436,30 @@ fn sch_001_prv_003_search_keeps_success_across_blocked_and_replaces_on_empty_suc
         origin: TextOrigin::Native,
         confidence: None,
     };
+    let mut hit = block(format!("{}中英文：Ab.C", "字".repeat(8191)));
+    hit.index = 1;
+    hit.hidden = Some(HiddenReason::Revision);
+    let neighbor = |index, text: &str| AcceptedBlock {
+        index,
+        id: format!("blk_{index:032x}"),
+        kind: BlockKind::Paragraph,
+        hidden: Some(HiddenReason::Revision),
+        ..block(text.to_owned())
+    };
     publish(
         0,
         AttemptResult::Done,
-        vec![block(format!("{}中英文：Ab.C", "字".repeat(8191)))],
+        vec![neighbor(0, "修订前段"), hit, neighbor(2, "修订后段")],
     );
     complete_index(&engine, json!({}));
     let search = |q: &str| ok(&engine, "search.text", json!({"query": q}));
     assert_eq!(search("中英文：ab.c")["hits"].as_array().unwrap().len(), 1);
+    let deleted = search("中英文");
+    assert_eq!(deleted["hits"][0]["hidden"], "revision");
+    assert_eq!(
+        deleted["hits"][0]["context"],
+        json!({"before":"修订前段","after":"修订后段"})
+    );
     assert_eq!(search("app.user")["hits"][0]["field"], "key");
     let key_query = json!({"document":id,"generation":0,"block":format!("blk_{}", "a".repeat(32)),
                            "field":"key_value_key","start":4,"end":8});
@@ -467,6 +483,7 @@ fn sch_001_prv_003_search_keeps_success_across_blocked_and_replaces_on_empty_suc
         json!({"query": "中英文", "mask": true}),
     );
     assert_eq!(masked["hits"][0]["location"]["line_start"], 7);
+    assert!(masked["hits"][0].get("context").is_none());
     assert!(!masked.to_string().contains("fixture-sheet"));
     publish(
         1,
@@ -490,6 +507,66 @@ fn sch_001_prv_003_search_keeps_success_across_blocked_and_replaces_on_empty_suc
     complete_index(&engine, json!({}));
     assert_eq!(search("随手记")["hits"][0]["kind"], "note_text");
     assert!(search("中英文")["hits"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn sch_001_project_text_context_stays_in_the_table_row_and_bounds_utf8() {
+    use crate::modules::ingest::test_support::TestProject;
+    use clairmap_contracts::ir::BlockKind;
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let doc = ok(
+        &engine,
+        "note.add",
+        json!({"text":"表格检索夹具","no_parse":true}),
+    )["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let long = "字".repeat(100);
+    let cell = |row, column, text| {
+        (
+            Some(0),
+            BlockKind::TableCell {
+                row,
+                column,
+                row_span: 1,
+                col_span: 1,
+            },
+            text,
+        )
+    };
+    crate::modules::graph::stage_model_blocks(
+        &project.session,
+        &doc,
+        1,
+        false,
+        &[
+            (
+                None,
+                BlockKind::Table {
+                    rows: 2,
+                    columns: 3,
+                },
+                "",
+            ),
+            cell(0, 0, long.as_str()),
+            cell(0, 1, "同一行命中"),
+            cell(0, 2, "同一行右侧"),
+            cell(1, 0, "另一行"),
+        ],
+    );
+    complete_index(&engine, json!({}));
+    let result = crate::test_support::ReadDeadline::Unbounded.with(|| {
+        ok(
+            &engine,
+            "search.project-text",
+            json!({"document":doc, "query":"行命中"}),
+        )
+    });
+    let context = &result["hits"][0]["context"];
+    assert_eq!(context["before"].as_str().unwrap().len(), 255);
+    assert_eq!(context["after"], "同一行右侧");
 }
 
 #[test]

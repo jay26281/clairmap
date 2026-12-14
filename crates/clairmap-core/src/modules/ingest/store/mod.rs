@@ -35,8 +35,8 @@ pub(super) use self::items::{
 #[allow(unused_imports)]
 pub(super) use self::provenance::{
     NewProvenance, ProvenanceRow, child_documents, count_children, count_container_provenance,
-    count_provenance, earliest_container_provenance, find_provenance, first_provenance,
-    insert_provenance, list_provenance,
+    count_provenance, document_tree, earliest_container_provenance, find_provenance,
+    first_provenance, insert_provenance, list_provenance,
 };
 
 use crate::infra::db::Param;

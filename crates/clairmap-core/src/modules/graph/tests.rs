@@ -387,6 +387,7 @@ fn grf_001_ers_002_source_time_and_document_match_the_same_evidence() {
                             &EntityFilter {
                                 evidence: EvidenceFilter {
                                     documents: &docs,
+                                    document_tree: false,
                                     source: Some(Source::Rule),
                                     time: TimeRange::Observed {
                                         from_ms: 10,
@@ -407,6 +408,7 @@ fn grf_001_ers_002_source_time_and_document_match_the_same_evidence() {
                                     relation_type: Some(RelationType::HasService),
                                     evidence: EvidenceFilter {
                                         documents: &docs,
+                                        document_tree: false,
                                         source: Some(Source::Rule),
                                         time: TimeRange::Observed { from_ms, until_ms },
                                     },
@@ -425,6 +427,7 @@ fn grf_001_ers_002_source_time_and_document_match_the_same_evidence() {
                             &EntityFilter {
                                 evidence: EvidenceFilter {
                                     documents: &docs,
+                                    document_tree: false,
                                     source: None,
                                     time: TimeRange::Ingested {
                                         from: hlc,

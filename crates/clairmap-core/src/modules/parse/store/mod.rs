@@ -978,6 +978,55 @@ pub(super) fn qa_table_cells(
     )
 }
 
+/// 从已核对块的两侧读取最近的文本。限制块序范围，避免稀疏同行造成长扫描。
+pub(super) fn search_neighbors(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    block: &super::IrBlock,
+    before: bool,
+) -> Result<Vec<String>, SqlError> {
+    let (from, to, order, slice) = if before {
+        (
+            block.seq.saturating_sub(24),
+            block.seq,
+            "DESC",
+            "substr(text,-256)",
+        )
+    } else {
+        (
+            block.seq.saturating_add(1),
+            block.seq.saturating_add(25),
+            "ASC",
+            "substr(text,1,256)",
+        )
+    };
+    let table = match block.kind {
+        BlockKind::TableCell { row, .. } => block.parent_seq.map(|parent| (parent, row)),
+        _ => None,
+    };
+    let hidden = block.hidden.map(|reason| enum_text(&reason));
+    view.query_all(
+        &format!(
+            "SELECT {slice} FROM prs_block WHERE document_id=?1 AND generation=?2
+             AND seq>=?3 AND seq<?4 AND (hidden IS NULL OR hidden IS ?5) AND text<>''
+             AND kind NOT IN ('table','metadata','member')
+             AND (?6 IS NULL OR (parent_seq=?6 AND kind='table_cell' AND json_extract(attrs,'$.row')=?7))
+             ORDER BY seq {order} LIMIT 3"
+        ),
+        &[
+            document.into(),
+            generation.into(),
+            from.into(),
+            to.into(),
+            hidden.as_deref().into(),
+            table.map(|(parent, _)| i64::from(parent)).into(),
+            table.map(|(_, row)| i64::from(row)).into(),
+        ],
+        |row| row.get_text(0),
+    )
+}
+
 /// 测试核对事务写入的块数与摘要一致。
 #[cfg(test)]
 pub(crate) fn count_blocks(

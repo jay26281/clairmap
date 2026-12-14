@@ -230,6 +230,22 @@ fn entity_summary(out: &mut String, entity: &EntitySummary) {
     if let Some(normalized) = &entity.normalized {
         let _ = writeln!(out, "  规范值：{}", safe_display(normalized));
     }
+    if let Some(related) = &entity.related {
+        for (label, count, examples) in [
+            ("关联主机", related.host_count, &related.hosts),
+            ("关联账号", related.account_count, &related.accounts),
+        ] {
+            let _ = writeln!(out, "  {label} {count} 个");
+            for example in examples {
+                let _ = writeln!(
+                    out,
+                    "    {} {}",
+                    safe_display(&example.id),
+                    safe_display(&example.label)
+                );
+            }
+        }
+    }
 }
 
 fn identity_text(kind: EntityIdentityKind, canon_v: Option<u32>) -> String {

@@ -60,6 +60,10 @@ pub struct LocatedTextHit {
     pub kind: SearchKind,
     pub location: crate::location::SourceLocation,
     pub excerpt: SearchExcerpt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<SearchContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<crate::ir::HiddenReason>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -223,6 +227,22 @@ pub struct SearchHit {
     pub excerpt: Option<SearchExcerpt>,
     #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
     pub matched: Option<ByteRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<SearchContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<crate::ir::HiddenReason>,
+}
+
+/// 命中之前和之后的相邻块或同行单元格，每侧最多 256 个 UTF-8 字节。
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchContext {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(length(max = 256), extend("x-untrusted" = true))]
+    pub before: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(length(max = 256), extend("x-untrusted" = true))]
+    pub after: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
