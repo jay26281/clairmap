@@ -120,12 +120,15 @@ export interface Overall {
   failed: number;
   /** 还有可做的待办（等待条件与失败不算）。 */
   active: boolean;
+  /** 等用户同意才开始的资料数（规则变更待重抽、升级后待回填）：核心把它们算作已追平，界面单独提示。 */
+  consent: number;
 }
 
 export function overall(status: PipelineStatus): Overall {
   let done = 0;
   let total = 0;
   let failed = 0;
+  let consent = 0;
   for (const segment of status.segments) {
     if (segment.state === "disabled") {
       continue;
@@ -133,8 +136,17 @@ export function overall(status: PipelineStatus): Overall {
     done += segment.done;
     total += segment.total;
     failed += segment.failed;
+    consent += (segment.waiting ?? []).filter((wait) => CONSENT_WAITS.includes(wait.condition)).reduce((sum, wait) => sum + wait.count, 0);
   }
-  return { done, total, failed, active: !status.caught_up };
+  return { done, total, failed, active: !status.caught_up, consent };
+}
+
+/** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`。 */
+const CONSENT_WAITS: readonly WaitCondition[] = ["rules_changed", "backfill_required"];
+
+/** 规则变更后待重抽的资料数（抽取段的 `rules_changed`）；没有时为 0。实体页与图谱页据此说明浏览的是上次规则的结果。 */
+export function rulesChanged(status: PipelineStatus | null): number {
+  return segmentOf(status, "extract")?.waiting?.find((wait) => wait.condition === "rules_changed")?.count ?? 0;
 }
 
 /** 一段还剩多少可做的事（待办加进行中）。 */

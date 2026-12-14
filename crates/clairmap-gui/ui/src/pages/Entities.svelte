@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ENTITY_SORTS, coreSortKey, relatedOf, type EntitySort } from "../lib/entity-find";
-  import { graphBehind } from "../lib/pipeline";
+  import { graphBehind, rulesChanged } from "../lib/pipeline";
   import { currentStatus, pipelineSource } from "../lib/pipeline-state.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
   import { BANDS, bandOfScore, confidenceText, onlyStoredScore, relationBand, strongestEvidence, topSignals, type ConfidenceEvidence } from "../lib/confidence";
@@ -26,6 +26,7 @@
     RelationSummary,
   } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
+  import RulesChangedBox from "../lib/components/RulesChangedBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import type { IconName } from "../lib/icons";
   import SafeText from "../lib/components/SafeText.svelte";
@@ -578,7 +579,10 @@
 <svelte:window bind:innerWidth={width} />
 
 {#snippet projectionBox(p: ProjectionStatus)}
-  {#if p.state === "backfill_required"}
+  {#if rulesChanged(currentStatus()) > 0}
+    <!-- 规则换版：浏览保留上次规则的发布，等用户同意重抽（不是“后台自动整理”） -->
+    <RulesChangedBox />
+  {:else if p.state === "backfill_required"}
     <div class="box warn">
       <div>{t("graph.backfill")}</div>
       {#if backfillRunnable}
@@ -1011,8 +1015,8 @@
           {#if where.hosts.length === 0 && where.accounts.length === 0}
             <span class="tag">{t("entities.related.none")}</span>
           {:else}
-            {#if where.hosts.length > 0}<span class="ell">{t("entities.related.host")} <SafeText value={where.hosts.join("、")} />{#if where.moreHosts > 0} {t("entities.related.more", { count: where.moreHosts })}{/if}</span>{/if}
-            {#if where.accounts.length > 0}<span class="ell">{t("entities.related.account")} <SafeText value={where.accounts.join("、")} />{#if where.moreAccounts > 0} {t("entities.related.more", { count: where.moreAccounts })}{/if}</span>{/if}
+            {#if where.hosts.length > 0}<span class="ell">{t("entities.related.host")} <SafeText value={where.hosts.join("、")} />{#if where.moreHosts > 0}{` ${t("entities.related.more", { count: where.moreHosts })}`}{/if}</span>{/if}
+            {#if where.accounts.length > 0}<span class="ell">{t("entities.related.account")} <SafeText value={where.accounts.join("、")} />{#if where.moreAccounts > 0}{` ${t("entities.related.more", { count: where.moreAccounts })}`}{/if}</span>{/if}
           {/if}
         </span>
       {/if}
