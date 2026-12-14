@@ -1023,7 +1023,7 @@ fn drive(
         .global
         .read(|global| {
             Ok(session.db.read(|v| {
-                let stale = !archived && ext::has_stale_pipeline_input(v, global).unwrap_or(false);
+                let stale = status::stale_documents(v, global, archived)?;
                 describe(
                     v,
                     archived,

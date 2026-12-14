@@ -83,7 +83,7 @@ pub(crate) use self::dict::{
     revoke_model_dictionary,
 };
 pub(crate) use self::graph_read::{
-    EvidenceLocation, GraphMention, complete_graph_input,
+    EvidenceLocation, GraphInput, GraphMention, complete_graph_input,
     complete_rule_input as complete_rule_snapshot, evidence_at_block, evidence_location,
     graph_input, graph_mention, graph_mention_budget_exceeded, graph_mentions, has_mentions,
     near_hosts,
@@ -96,8 +96,8 @@ pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::projection::document_spans;
 pub(crate) use self::rule_version::{
-    RuleProof, extraction_proof, global_rule_revision, verified as verified_rule_proof,
-    verified_extraction,
+    RuleProof, extraction_proof, global_rule_revision, read as stored_rule_proof,
+    verified as verified_rule_proof, verified_extraction,
 };
 #[cfg(test)]
 pub(crate) use self::ruleset::assembly_count;
@@ -113,7 +113,7 @@ pub(crate) use self::run::{
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
-    MENTION_MASK, document_extraction, has_stale_pipeline_input, mention_cursor_is_valid,
+    MENTION_MASK, count_pipeline_rules_changed, document_extraction, mention_cursor_is_valid,
     mention_detail, mention_page, mention_show_output, status, status_configured,
 };
 

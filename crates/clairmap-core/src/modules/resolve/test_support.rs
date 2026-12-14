@@ -55,19 +55,20 @@ pub(crate) fn seed_read_peer(tx: &mut Tx<'_>, template: &str, id: &str) -> Resul
     Ok(())
 }
 
-/// 为读夹具构造有证端点。同类型只换显示名，沿用模板的规范值。
+/// 为读夹具构造有证端点。未指定规范值时沿用模板的值。
 pub(crate) fn seed_named_peer(
     tx: &mut Tx<'_>,
     template: &str,
     id: &str,
     kind: &str,
     label: &str,
+    normalized: Option<&str>,
 ) -> Result<(), SqlError> {
     seed_read_peer(tx, template, id)?;
     tx.execute(
-        "UPDATE ers_entity SET normalized=CASE WHEN entity_type=?2 THEN normalized ELSE ?3 END,
+        "UPDATE ers_entity SET normalized=coalesce(?4, normalized),
          entity_type=?2,label=?3 WHERE id=?1",
-        &[id.into(), kind.into(), label.into()],
+        &[id.into(), kind.into(), label.into(), normalized.into()],
     )?;
     Ok(())
 }

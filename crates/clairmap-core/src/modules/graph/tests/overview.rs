@@ -83,6 +83,7 @@ fn ers_002_entity_search_sort_and_cursor_use_verified_summaries() {
             "ent_ffffffffffffffffffffffffffffffff",
             "service",
             "显示标签",
+            None,
         )
     });
     let matching = ok(
@@ -120,17 +121,36 @@ fn ers_002_entity_search_sort_and_cursor_use_verified_summaries() {
 }
 
 #[test]
-fn grf_001_entity_list_summarizes_proven_credential_hosts_and_accounts() {
+fn ers_002_grf_001_entity_list_related_endpoints_preserve_account_scope() {
     let f = fixture();
     let engine = f.p.env.engine();
     let credential = "ent_22222222222222222222222222222222";
     write_tx(&f.p.session, |tx| {
-        resolve::seed_named_peer(tx, &f.ip, credential, "credential", "合成样本")?;
+        resolve::seed_named_peer(
+            tx,
+            &f.ip,
+            credential,
+            "credential",
+            "合成样本",
+            Some("合成样本"),
+        )?;
         for i in 0..4 {
             let account = format!("ent_aaaa{i:028x}");
             let host = format!("ent_bbbb{i:028x}");
-            resolve::seed_named_peer(tx, &f.ip, &account, "account", "夹具账号")?;
-            resolve::seed_named_peer(tx, &f.ip, &host, "host", "夹具主机")?;
+            let value = if i == 1 {
+                "?doc:fixture#sample_app".to_owned()
+            } else {
+                format!("sample_app@sample-db{i:02}")
+            };
+            resolve::seed_named_peer(tx, &f.ip, &account, "account", "sample_app", Some(&value))?;
+            resolve::seed_named_peer(
+                tx,
+                &f.ip,
+                &host,
+                "host",
+                "夹具主机",
+                Some(&format!("sample-db{i:02}")),
+            )?;
             clone_relation(
                 tx,
                 &format!("rel_aaaa{i:028x}"),
@@ -170,6 +190,9 @@ fn grf_001_entity_list_summarizes_proven_credential_hosts_and_accounts() {
     let item = &reply["items"][0];
     assert_eq!(item["degree"], 5);
     let related = &item["related"];
+    assert!(related["accounts"][0]["normalized"] == "sample_app@sample-db00");
+    assert!(related["accounts"][1]["normalized"] == "?doc:fixture#sample_app");
+    assert!(related["hosts"][0]["normalized"] == "sample-db00");
     for (count, items) in [("host_count", "hosts"), ("account_count", "accounts")] {
         assert_eq!(related[count], 4);
         assert_eq!(related[items].as_array().unwrap().len(), 3);
