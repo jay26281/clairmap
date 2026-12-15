@@ -751,9 +751,7 @@ fn batch(
         }
         PipelineSegment::Risk => {
             let (pending, failed) = session.db.read(rsk::queued).map_err(db_error)?;
-            if pending == 0
-                || (context.wait_for_risk_batch && pending < u64::from(context.risk_batch_size))
-            {
+            if pending == 0 || (context.wait_for_risk_batch && pending < RISK_CATCHUP_MIN_PENDING) {
                 return Ok(Batch::Empty);
             }
             let Some(lock) = active_guard(context)? else {
@@ -866,6 +864,7 @@ fn batch(
 }
 
 const PIPELINE_SLICE: Duration = Duration::from_secs(1);
+const RISK_CATCHUP_MIN_PENDING: u64 = 64;
 
 /// 用整批耗时估算一秒能接续多少份资料。遇到慢批立即缩小，恢复时最多翻倍。
 /// 时间到点和逐份让行仍由解析段检查，条数只用来限制需要收尾的任务。
