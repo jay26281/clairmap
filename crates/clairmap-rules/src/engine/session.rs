@@ -459,6 +459,7 @@ impl<'r> ExtractSession<'r> {
                 name: "ref_kind".into(),
                 value: external_ref_kind_name(r.kind).to_string(),
             }],
+            description: None,
             parent: None,
             parent_id: None,
             role: Role::Ref,
@@ -493,6 +494,7 @@ impl<'r> ExtractSession<'r> {
             self.process_unit(&open)?;
         }
         self.resolve_pending_keys();
+        super::xref::finish_accounts(&mut self.mentions, self.truncated);
         Ok((
             Extraction {
                 mentions: self.mentions,

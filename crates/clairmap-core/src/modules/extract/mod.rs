@@ -48,6 +48,7 @@ mod backend;
 mod classify;
 mod column;
 mod commit;
+mod derived_keys;
 mod dict;
 mod graph_read;
 mod hit;

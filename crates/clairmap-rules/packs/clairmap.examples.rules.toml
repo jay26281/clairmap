@@ -325,6 +325,12 @@ description = "AWS 官方文档里示例 AccessKey ID 一律以 EXAMPLE 收尾"
 
 [[example_ranges]]
 type = "access_key"
+method = "regex"
+value = '''^EXAMPLE[0-9A-Z]{13}$'''
+description = "演示用的 20 位大写 AccessKey ID，使用 EXAMPLE 前缀"
+
+[[example_ranges]]
+type = "access_key"
 method = "prefix"
 value = "AKIDz8krbsJ5yKBZQpn74WFkmLPx3"
 description = "腾讯云签名文档示例 SecretId（文档里掩码为 AKIDz8krbsJ5yKBZQpn74WFkmLPx3*******，登记可见前缀）"

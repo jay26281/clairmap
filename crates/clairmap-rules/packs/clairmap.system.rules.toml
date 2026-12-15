@@ -911,7 +911,7 @@ confidence = 0.66
 
 [rules.matcher]
 type = "regex"
-pattern = '''(?:^|[ \t，,、；;。])[0-9A-Za-z][0-9A-Za-z.-]{1,126}[ \t]*的[ \t]*(?P<value>[A-Za-z][0-9A-Za-z_.-]{0,63})[ \t]*(?:(?:口令|密码)[ \t]*(?:是|为|[:：=])|也用(?:这个|同一个(?:口令|密码)))'''
+pattern = '''(?:^|[ \t，,、；;。])[0-9A-Za-z][0-9A-Za-z.-]{1,126}[ \t]*的[ \t]*(?:(?:账号|账户|用户名)[ \t]*[:：]?[ \t]*)?(?P<value>[A-Za-z][0-9A-Za-z_.-]{0,63})[ \t]*(?:(?:口令|密码)[ \t]*(?:是|为|[:：=]|(?:已)?(?:改为|改成了?|重置为))|也用(?:这个|同一个(?:口令|密码)))'''
 value_group = "value"
 
 [[rules.examples.positive]]
@@ -922,6 +922,10 @@ expect = 'operator'
 text = '主机 jump-02.example.com 的 shift_admin 也用这个'
 expect = 'shift_admin'
 expect_normalized = 'shift_admin@jump-02.example.com'
+
+[[rules.examples.positive]]
+text = 'demo-db01 的账号：reviewer 口令改为 Demo#27Only'
+expect = 'reviewer'
 
 [[rules.examples.negative]]
 text = 'demo-db01 的维护计划'
@@ -940,7 +944,7 @@ exclude = ['^[A-Za-z]+$', '^(?i:localhost|hostname|changeme|default)$']
 
 [rules.matcher]
 type = "regex"
-pattern = '''(?:^|[ \t，,、；;。])(?P<value>[A-Za-z][0-9A-Za-z.-]{1,126})[ \t]*的[ \t]*[A-Za-z][0-9A-Za-z_.-]{0,63}[ \t]*(?:(?:口令|密码)[ \t]*(?:是|为|[:：=])|也用(?:这个|同一个(?:口令|密码)))'''
+pattern = '''(?:^|[ \t，,、；;。])(?P<value>[A-Za-z][0-9A-Za-z.-]{1,126})[ \t]*的[ \t]*(?:(?:账号|账户|用户名)[ \t]*[:：]?[ \t]*)?[A-Za-z][0-9A-Za-z_.-]{0,63}[ \t]*(?:(?:口令|密码)[ \t]*(?:是|为|[:：=]|(?:已)?(?:改为|改成了?|重置为))|也用(?:这个|同一个(?:口令|密码)))'''
 value_group = "value"
 
 [[rules.examples.positive]]
@@ -950,6 +954,10 @@ expect = 'demo-db01'
 [[rules.examples.positive]]
 text = '另一台服务器 jump-02.example.com 的 shift_admin 也用这个'
 expect = 'jump-02.example.com'
+
+[[rules.examples.positive]]
+text = 'demo-db01 的账号：reviewer 口令改为 Demo#27Only'
+expect = 'demo-db01'
 
 [[rules.examples.negative]]
 text = '同一事项的说明'

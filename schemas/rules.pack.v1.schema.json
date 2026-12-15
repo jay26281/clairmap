@@ -53,6 +53,29 @@
       ],
       "type": "object"
     },
+    "Describes": {
+      "additionalProperties": false,
+      "description": "账号描述所用的命名捕获组。",
+      "properties": {
+        "class_group": {
+          "type": "string"
+        },
+        "purpose_group": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target_group": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_group",
+        "class_group"
+      ],
+      "type": "object"
+    },
     "EntityType": {
       "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
       "oneOf": [
@@ -386,6 +409,17 @@
           },
           "type": "array"
         },
+        "expect_describes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExpectedDescription"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "核对账号描述中指定的捕获内容与映射后的账号类型。"
+        },
         "expect_example": {
           "description": "期望是否带 `example` 标记。",
           "type": [
@@ -504,6 +538,31 @@
             "$ref": "#/$defs/Example"
           },
           "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ExpectedDescription": {
+      "additionalProperties": false,
+      "description": "正样例要核对的账号描述字段。",
+      "properties": {
+        "class": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "purpose": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -756,6 +815,17 @@
             }
           ],
           "description": "上下文：必需词与加权词。"
+        },
+        "describes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Describes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "从严格层秘密规则的主正则捕获账号描述（ADR-0054）。"
         },
         "enabled": {
           "default": true,
