@@ -1,6 +1,6 @@
 //! 签名决定和显示状态。派生结果重算只读取决定。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clairmap_contracts::{audit::AuditAction, common::Hlc, finding::*};
@@ -303,23 +303,28 @@ pub(crate) fn decide(
                 decisions.push(envelope);
             }
             // 此事务中的决定共用一个 HLC，每个请求 ID 分别签名，规范 ID 只更新一次。
-            let active: BTreeMap<_, _> = resolved
-                .iter()
-                .map(|(id, active)| (id.as_str(), *active))
-                .collect();
+            let decision_hlc = tx.hlc_packed();
             let recurrent = if action == Some(Disposition::Fixed) {
-                let active_ids: Vec<_> = active
+                // 发现的末见时间覆盖同一事务里写入的证据首见时间。
+                let candidates: BTreeSet<_> = resolved
                     .iter()
-                    .filter_map(|(id, active)| active.then_some(*id))
+                    .filter(|identity| identity.active && identity.last_seen > decision_hlc)
+                    .map(|identity| identity.canonical.as_str())
                     .collect();
-                store::with_new_evidence(&tx.query_view(), &active_ids, tx.hlc_packed())?
+                store::with_new_evidence(&tx.query_view(), &candidates, decision_hlc)?
             } else {
                 Default::default()
             };
             let expired = expired(action, params.until.as_deref(), &today());
-            let states: BTreeMap<_, _> = active
-                .into_iter()
-                .map(|(id, active)| (id, state(active, action, expired, recurrent.contains(id))))
+            let states: BTreeMap<_, _> = resolved
+                .iter()
+                .map(|identity| {
+                    let id = identity.canonical.as_str();
+                    (
+                        id,
+                        state(identity.active, action, expired, recurrent.contains(id)),
+                    )
+                })
                 .collect();
             store::append_decisions(tx, signer.client_id(), &decisions)?;
             store::set_displays(tx, &states, params.until.as_deref())?;
@@ -338,10 +343,10 @@ pub(crate) fn decide(
             let items = operations
                 .into_iter()
                 .zip(resolved)
-                .map(|(operation_id, (id, _))| FindingDecisionResult {
+                .map(|(operation_id, identity)| FindingDecisionResult {
                     operation_id,
-                    state: states[id.as_str()],
-                    id: id.clone(),
+                    state: states[identity.canonical.as_str()],
+                    id: identity.canonical.clone(),
                 })
                 .collect();
             Ok(FindingDecideResult { items })

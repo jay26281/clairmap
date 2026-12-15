@@ -72,9 +72,14 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
     }
     let fixture = std::env::var_os("CLAIRMAP_BENCH_RISK_FIXTURE").map(std::path::PathBuf::from);
     let prepare_only = std::env::var_os("CLAIRMAP_BENCH_RISK_PREPARE").is_some();
+    let latency_only = std::env::var_os("CLAIRMAP_BENCH_RISK_LATENCY_ONLY").is_some();
     assert!(
         !prepare_only || fixture.is_some(),
         "准备阶段需要指定合成项目目录"
+    );
+    assert!(
+        !latency_only || (fixture.is_some() && !prepare_only),
+        "延迟复测需要已完成全量分析的合成项目"
     );
     let project = fixture.is_none().then(TestProject::new);
     let engine = match (&project, fixture.as_ref()) {
@@ -139,17 +144,27 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
     };
     println!("正在从合成 IR 发布图谱");
     publish();
-    assert_eq!(risk_row(&engine)["total"], files);
+    let coverage = risk_row(&engine);
+    let total = coverage["total"].as_u64().unwrap() as usize;
     if prepare_only {
+        assert_eq!(total, files);
         println!("已准备 {} 份合成资料的图谱", ids.len());
         return;
     }
-    let full_start = Instant::now();
-    let full = command(&engine, "finding.run", json!({"all":true}));
-    let full_time = full_start.elapsed();
-    assert_eq!(full["documents"], files);
-    assert_eq!(full["caught_up"], true);
-    println!("全量 {:.3} 秒", full_time.as_secs_f64());
+    if latency_only {
+        assert!(total >= files);
+        assert_eq!(coverage["done"], total);
+        assert_eq!(coverage["pending"], 0);
+        println!("延迟复测起始资料 {total} 份");
+    } else {
+        assert_eq!(total, files);
+        let full_start = Instant::now();
+        let full = command(&engine, "finding.run", json!({"all":true}));
+        let full_time = full_start.elapsed();
+        assert_eq!(full["documents"], files);
+        assert_eq!(full["caught_up"], true);
+        println!("全量 {:.3} 秒", full_time.as_secs_f64());
+    }
 
     let mut findings = Vec::new();
     let mut args = json!({"limit":200});
@@ -180,7 +195,7 @@ fn slow_ci_nfr_002_grf_008_risk_pipeline_benchmark() {
     let mut marks = Vec::new();
     let mut decide = Vec::new();
     for n in 0..samples {
-        stage(session, files + n, files + n + 1, rows);
+        stage(session, total + n, total + n + 1, rows);
         publish();
         assert_eq!(risk_row(&engine)["pending"], 1);
         let start = Instant::now();

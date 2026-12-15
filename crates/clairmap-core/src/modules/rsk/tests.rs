@@ -230,6 +230,68 @@ fn grf_007_bulk_disposition_preserves_signed_order_and_canonical_ids() {
 }
 
 #[test]
+fn grf_003_indexed_detail_marks_and_stats_preserve_scope_and_expiry() {
+    let env = Env::new();
+    let runtime = env.engine().runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let mut first = draft();
+    first.anchor = FindingAnchor {
+        kind: AnchorKind::Document,
+        key: "doc_001".into(),
+    };
+    first.evidence.push(evidence("doc_001"));
+    let mut same_anchor = draft();
+    same_anchor.id = "fnd_f0000000000000000000000000000001".into();
+    same_anchor.anchor = first.anchor.clone();
+    same_anchor.evidence.push(evidence("doc_001"));
+    let mut other_anchor = draft();
+    other_anchor.id = "fnd_f0000000000000000000000000000002".into();
+    other_anchor.anchor = FindingAnchor {
+        kind: AnchorKind::Document,
+        key: "doc_002".into(),
+    };
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            for finding in [&first, &same_anchor, &other_anchor] {
+                store::persist(tx, finding, "current")?;
+            }
+            store::set_display(tx, &first.id, FindingState::Accepted, Some("2026-12-15"))?;
+            store::set_display(tx, &same_anchor.id, FindingState::FalsePositive, None)?;
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    session
+        .db
+        .read(|view| {
+            let row = store::finding(view, &first.id)?.unwrap();
+            let related = store::related(view, &row)?;
+            assert_eq!(related.len(), 1);
+            assert_eq!(related[0].id, same_anchor.id);
+            let days = [("2026-12-14", 1), ("2026-12-15", 2)];
+            for (date, new_count) in days {
+                let counts = store::counts(view, &Default::default(), date)?;
+                assert_eq!(
+                    counts
+                        .iter()
+                        .filter(|r| r.state == FindingState::New)
+                        .map(|r| r.count)
+                        .sum::<u64>(),
+                    new_count,
+                );
+            }
+            assert_eq!(
+                store::marks(view, &[first.anchor.key.clone()], true)?,
+                [(first.anchor.key.clone(), Severity::Low as i64, 1)],
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn grf_003_grf_008_migration_profiles_and_stale_counts_use_derived_metadata() {
     let env = Env::new();
     let engine = env.engine();

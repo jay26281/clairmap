@@ -943,6 +943,11 @@ pub(super) fn append_decisions(
     client: &str,
     decisions: &[FindingDecisionEnvelope],
 ) -> Result<(), SqlError> {
+    // 按发现键靠拢索引写入，请求顺序仍由签名信封中的序号保存。
+    let mut decisions: Vec<_> = decisions.iter().collect();
+    decisions.sort_unstable_by_key(|envelope| {
+        (super::decision::target(&envelope.payload), envelope.seq)
+    });
     for decisions in decisions.chunks(128) {
         let rows: Vec<_> = decisions
             .iter()
@@ -951,7 +956,7 @@ pub(super) fn append_decisions(
                     &envelope.id,
                     super::decision::target(&envelope.payload),
                     envelope.seq,
-                    envelope,
+                    *envelope,
                 )
             })
             .collect();

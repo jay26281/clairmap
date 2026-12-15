@@ -432,6 +432,20 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             })
             .collect::<Result<_, Error>>()?;
         let payload = row.payload()?;
+        let related = store::related(view, &row)?;
+        let labels: Vec<_> = std::iter::once(&row)
+            .chain(&related)
+            .filter(|item| item.anchor.kind == AnchorKind::Entity)
+            .map(|item| item.anchor.key.as_str())
+            .chain(
+                payload
+                    .impact
+                    .iter()
+                    .filter(|item| item.entity_type.is_some())
+                    .map(|item| item.id.as_str()),
+            )
+            .collect();
+        crate::modules::resolve::prime_risk_labels(self.graph, &labels).map_err(snapshot_error)?;
         let mut impact = Vec::new();
         let mut non_client_impact = Vec::new();
         for reference in payload.impact {
@@ -450,7 +464,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         }
         let decisions = decision::history(view, self.project, &row.id, self.signer)?;
         let summary = self.summary(&row, Some(&decisions))?;
-        let related = store::related(view, &row)?
+        let related = related
             .iter()
             .map(|r| self.summary(r, None))
             .collect::<Result<_, _>>()?;
