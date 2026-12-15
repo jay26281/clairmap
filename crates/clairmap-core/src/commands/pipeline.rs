@@ -1006,6 +1006,7 @@ fn drive(
                 Batch::Analyzed(done, failed) => (done, failed),
                 Batch::Projected(result) => {
                     row.remaining = result.projection.pending.unwrap_or_default();
+                    progress |= result.xref_worked;
                     progress |= result.projection.reason == Some(ProjectionReason::BudgetExceeded)
                         && row.remaining != 0;
                     (result.published + result.failed, result.failed)

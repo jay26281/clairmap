@@ -18,6 +18,7 @@ pub(crate) use maintenance::with_test_run_budget;
 #[cfg(test)]
 pub(crate) use tests::{stage_model_blocks, stage_paragraphs};
 mod write;
+mod xref;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, retry_pipeline_document,
@@ -30,7 +31,8 @@ pub(crate) use maintenance::{
 pub(crate) use overview::{neighbors, relation_counts};
 pub(crate) use read::{
     RelationFilter, degree, enrich_entity_list, incident_relations, list_degrees, relation_detail,
-    relation_page, relations_at_mention, relations_for_documents, with_page_budget,
+    relation_detail_for_basis, relation_page, relations_at_mention, relations_for_documents,
+    with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::sample_graph_command;
@@ -38,6 +40,7 @@ pub(crate) use summary_cache::{summarize_batch, summary_due, totals};
 pub(crate) use write::{
     GraphMaintenance, apply_entity_decision, entity_selection, maintain_batch, maintain_session,
 };
+pub(crate) use xref::pipeline_status as xref_pipeline_status;
 
 #[allow(unused_imports, reason = "D154 读接口，由升级测试及 10b 消费")]
 pub(crate) use read::{IdentityPredicate, projection_status, with_snapshot};
@@ -49,6 +52,10 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         TableSpec::table("grf_relation_evidence", TableClass::D),
         TableSpec::table("grf_doc_projection", TableClass::L),
         TableSpec::table("grf_projection_state", TableClass::L).initialize_at(1, store::initialize),
+        TableSpec::table("grf_xref_profile", TableClass::D),
+        TableSpec::table("grf_xref_descriptor", TableClass::D),
+        TableSpec::table("grf_xref_edge", TableClass::D),
+        TableSpec::table("grf_xref_bucket", TableClass::L),
     ],
     steps: &[
         Migration {
@@ -60,6 +67,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 2,
             name: "attempt",
             sql: include_str!("graph/migrations/0002_attempt.sql"),
+        },
+        Migration {
+            version: 3,
+            name: "xref",
+            sql: include_str!("graph/migrations/0003_xref.sql"),
         },
     ],
 };

@@ -60,6 +60,14 @@
         }
       ]
     },
+    "RelationBasis": {
+      "description": "筛选基础边的证据来源。",
+      "enum": [
+        "local",
+        "cross_document"
+      ],
+      "type": "string"
+    },
     "RelationType": {
       "description": "关系类型（见 docs/specs/ontology.md 第 4 节）。序列化名称就是 4.1、4.2 表格里的关系代码。\n\n前 10 个变体是 M0 之初的关系（4.1），其后 42 个按 4.2 的先后追加；[`RelationType::ALL`] 与声明顺序一致。",
       "oneOf": [
@@ -365,6 +373,17 @@
   "additionalProperties": false,
   "description": "`relation list` 的参数。",
   "properties": {
+    "basis": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RelationBasis"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "仅列符合指定推导依据的关系。"
+    },
     "category": {
       "anyOf": [
         {

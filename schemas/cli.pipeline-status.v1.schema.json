@@ -180,6 +180,29 @@
             "$ref": "#/$defs/WaitCount"
           },
           "type": "array"
+        },
+        "xref_backfill": {
+          "description": "旧项目的跨文件画像正在后台补建。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "xref_pending": {
+          "description": "图谱段待处理的跨文件锚点桶。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "xref_skipped": {
+          "description": "跨文件推断按原因跳过的组数。",
+          "items": {
+            "$ref": "#/$defs/ReasonCount"
+          },
+          "type": "array"
         }
       },
       "required": [

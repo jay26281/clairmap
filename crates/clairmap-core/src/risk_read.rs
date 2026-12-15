@@ -375,15 +375,19 @@ impl RiskSnapshot {
             let mut position = Position::default();
             loop {
                 check()?;
-                let page =
-                    graph::relation_page(graph, &graph::RelationFilter::default(), &position, 128)?;
+                // 跨文件推断的检测口径由 ADR-0054 S5 接入。
+                let filter = graph::RelationFilter {
+                    basis: Some(clairmap_contracts::relation::RelationBasis::Local),
+                    ..Default::default()
+                };
+                let page = graph::relation_page(graph, &filter, &position, 128)?;
                 for row in page.items {
                     let mut documents = BTreeSet::new();
                     let mut attributes = Vec::new();
                     let mut pos = Position::default();
                     check()?;
                     while let Some((show, next)) =
-                        graph::relation_detail(graph, &row.id, &pos, 128)?
+                        graph::relation_detail_for_basis(graph, &row.id, &pos, 128, filter.basis)?
                     {
                         check()?;
                         documents.extend(

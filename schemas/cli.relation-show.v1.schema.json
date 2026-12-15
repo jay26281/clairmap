@@ -107,6 +107,81 @@
       ],
       "type": "string"
     },
+    "CrossDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "account_document_id": {
+          "type": "string"
+        },
+        "anchor": {
+          "$ref": "#/$defs/XrefAnchor"
+        },
+        "candidate_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "credential_document_id": {
+          "type": "string"
+        },
+        "layer": {
+          "$ref": "#/$defs/XrefLayer"
+        },
+        "mutual_exclusion_group": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "old_rules": {
+          "description": "评分版本已变化，已有结论等待用户同意重算。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "prior": {
+          "format": "float",
+          "type": "number"
+        },
+        "scoring_version": {
+          "type": "string"
+        },
+        "signals": {
+          "items": {
+            "$ref": "#/$defs/XrefContribution"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "account_document_id",
+        "credential_document_id",
+        "layer",
+        "anchor",
+        "candidate_count",
+        "scoring_version",
+        "prior",
+        "signals"
+      ],
+      "type": "object"
+    },
+    "CrossDocumentEdge": {
+      "additionalProperties": false,
+      "properties": {
+        "base_relation_id": {
+          "type": "string"
+        },
+        "cross_document": {
+          "$ref": "#/$defs/CrossDocument"
+        }
+      },
+      "required": [
+        "base_relation_id",
+        "cross_document"
+      ],
+      "type": "object"
+    },
     "EntityType": {
       "description": "实体类型（ontology.md 第 2 节）。序列化名称就是 2.2 类型总表里的类型代码。\n\n前 22 个变体是 M0 之初的类型，其后 40 个按 2.2 的先后追加；\n[`EntityType::ALL`] 的顺序是 2.2 的行序，不是声明顺序。",
       "oneOf": [
@@ -734,6 +809,17 @@
             }
           ]
         },
+        "cross_document": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CrossDocument"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "聚合组内分数最高的跨文件基础边的依据。"
+        },
         "evidence_count": {
           "format": "uint64",
           "minimum": 0,
@@ -1117,6 +1203,104 @@
           "type": "string"
         }
       ]
+    },
+    "XrefAnchor": {
+      "enum": [
+        "service",
+        "app",
+        "name_direct",
+        "name_bound"
+      ],
+      "type": "string"
+    },
+    "XrefContribution": {
+      "additionalProperties": false,
+      "properties": {
+        "delta": {
+          "format": "float",
+          "type": "number"
+        },
+        "signal": {
+          "$ref": "#/$defs/XrefSignal"
+        }
+      },
+      "required": [
+        "signal",
+        "delta"
+      ],
+      "type": "object"
+    },
+    "XrefEvidenceLocation": {
+      "additionalProperties": false,
+      "properties": {
+        "base_relation_id": {
+          "type": "string"
+        },
+        "class": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MentionPart"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mention_id": {
+          "type": "string"
+        },
+        "purpose": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MentionPart"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MentionPart"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "base_relation_id",
+        "mention_id"
+      ],
+      "type": "object"
+    },
+    "XrefLayer": {
+      "enum": [
+        "purpose_match",
+        "purpose_absent",
+        "purpose_unrecorded"
+      ],
+      "type": "string"
+    },
+    "XrefSignal": {
+      "enum": [
+        "xref_inference",
+        "xref_anchor_service",
+        "xref_anchor_name_direct",
+        "xref_anchor_name_bound",
+        "xref_anchor_name_multi",
+        "xref_class",
+        "xref_class_conflict",
+        "xref_purpose",
+        "xref_purpose_unrecorded",
+        "xref_unique",
+        "xref_ambiguous",
+        "xref_corroborated",
+        "xref_username"
+      ],
+      "type": "string"
     }
   },
   "$id": "urn:clairmap:schema:cli.relation-show:v1",
@@ -1130,6 +1314,13 @@
       },
       "type": "array",
       "x-untrusted": true
+    },
+    "cross_document_edges": {
+      "description": "同组各条跨文件基础边的依据。",
+      "items": {
+        "$ref": "#/$defs/CrossDocumentEdge"
+      },
+      "type": "array"
     },
     "evidence": {
       "items": {
@@ -1148,6 +1339,13 @@
     },
     "relation": {
       "$ref": "#/$defs/RelationSummary"
+    },
+    "xref_descriptions": {
+      "description": "本页可定位证据的描述区间。",
+      "items": {
+        "$ref": "#/$defs/XrefEvidenceLocation"
+      },
+      "type": "array"
     }
   },
   "required": [

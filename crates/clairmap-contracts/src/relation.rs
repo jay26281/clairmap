@@ -6,7 +6,17 @@ use serde::{Deserialize, Serialize};
 use crate::entity::{GraphEvidence, ProjectionStatus};
 use crate::extract_cmd::ConfidenceEvidence;
 use crate::graph::TypeFilter;
-use crate::ontology::{AttributePair, EntityCategory, EntityType, RelationType, Source, Status};
+use crate::ontology::{
+    AttributePair, EntityCategory, EntityType, MentionPart, RelationType, Source, Status,
+};
+
+/// 筛选基础边的证据来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationBasis {
+    Local,
+    CrossDocument,
+}
 
 /// `relation list` 的参数。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -30,6 +40,9 @@ pub struct RelationListParams {
     /// 仅列指定状态；缺省列候选与已确认。
     #[serde(default)]
     pub state: Option<Status>,
+    /// 仅列符合指定推导依据的关系。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<RelationBasis>,
     /// 将退役项纳入查询。
     #[serde(default)]
     pub include_retired: bool,
@@ -77,6 +90,12 @@ pub struct RelationShow {
     #[schemars(extend("x-untrusted" = true))]
     pub attributes: Vec<AttributePair>,
     pub evidence: Vec<GraphEvidence>,
+    /// 同组各条跨文件基础边的依据。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cross_document_edges: Vec<CrossDocumentEdge>,
+    /// 本页可定位证据的描述区间。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub xref_descriptions: Vec<XrefEvidenceLocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub projection: ProjectionStatus,
@@ -98,6 +117,9 @@ pub struct RelationSummary {
     pub confidence: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confidence_evidence: Option<ConfidenceEvidence>,
+    /// 聚合组内分数最高的跨文件基础边的依据。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_document: Option<CrossDocument>,
     /// 聚合边包含经核验的各基础边记录，区间由对应块定位。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub records: Vec<RelationRecord>,
@@ -106,6 +128,86 @@ pub struct RelationSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_edge_count: Option<u64>,
     pub retired: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CrossDocument {
+    pub account_document_id: String,
+    pub credential_document_id: String,
+    pub layer: XrefLayer,
+    pub anchor: XrefAnchor,
+    pub candidate_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutual_exclusion_group: Option<String>,
+    pub scoring_version: String,
+    /// 评分版本已变化，已有结论等待用户同意重算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_rules: Option<bool>,
+    pub prior: f32,
+    pub signals: Vec<XrefContribution>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum XrefLayer {
+    PurposeMatch,
+    PurposeAbsent,
+    PurposeUnrecorded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum XrefAnchor {
+    Service,
+    App,
+    NameDirect,
+    NameBound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum XrefSignal {
+    XrefInference,
+    XrefAnchorService,
+    XrefAnchorNameDirect,
+    XrefAnchorNameBound,
+    XrefAnchorNameMulti,
+    XrefClass,
+    XrefClassConflict,
+    XrefPurpose,
+    XrefPurposeUnrecorded,
+    XrefUnique,
+    XrefAmbiguous,
+    XrefCorroborated,
+    XrefUsername,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct XrefContribution {
+    pub signal: XrefSignal,
+    pub delta: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CrossDocumentEdge {
+    pub base_relation_id: String,
+    pub cross_document: CrossDocument,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct XrefEvidenceLocation {
+    pub base_relation_id: String,
+    pub mention_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<MentionPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<MentionPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<MentionPart>,
 }
 
 /// 一条记录证据，只引用既有文档和块，不复制字段或值。

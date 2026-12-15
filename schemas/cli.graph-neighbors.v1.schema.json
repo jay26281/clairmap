@@ -89,6 +89,65 @@
       ],
       "type": "string"
     },
+    "CrossDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "account_document_id": {
+          "type": "string"
+        },
+        "anchor": {
+          "$ref": "#/$defs/XrefAnchor"
+        },
+        "candidate_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "credential_document_id": {
+          "type": "string"
+        },
+        "layer": {
+          "$ref": "#/$defs/XrefLayer"
+        },
+        "mutual_exclusion_group": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "old_rules": {
+          "description": "评分版本已变化，已有结论等待用户同意重算。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "prior": {
+          "format": "float",
+          "type": "number"
+        },
+        "scoring_version": {
+          "type": "string"
+        },
+        "signals": {
+          "items": {
+            "$ref": "#/$defs/XrefContribution"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "account_document_id",
+        "credential_document_id",
+        "layer",
+        "anchor",
+        "candidate_count",
+        "scoring_version",
+        "prior",
+        "signals"
+      ],
+      "type": "object"
+    },
     "EntityCategory": {
       "description": "实体类型的大类，对应 ontology.md 2.2 的 `####` 小节，供界面分组使用。",
       "oneOf": [
@@ -674,6 +733,17 @@
             }
           ]
         },
+        "cross_document": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CrossDocument"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "聚合组内分数最高的跨文件基础边的依据。"
+        },
         "evidence_count": {
           "format": "uint64",
           "minimum": 0,
@@ -1034,6 +1104,58 @@
           "type": "string"
         }
       ]
+    },
+    "XrefAnchor": {
+      "enum": [
+        "service",
+        "app",
+        "name_direct",
+        "name_bound"
+      ],
+      "type": "string"
+    },
+    "XrefContribution": {
+      "additionalProperties": false,
+      "properties": {
+        "delta": {
+          "format": "float",
+          "type": "number"
+        },
+        "signal": {
+          "$ref": "#/$defs/XrefSignal"
+        }
+      },
+      "required": [
+        "signal",
+        "delta"
+      ],
+      "type": "object"
+    },
+    "XrefLayer": {
+      "enum": [
+        "purpose_match",
+        "purpose_absent",
+        "purpose_unrecorded"
+      ],
+      "type": "string"
+    },
+    "XrefSignal": {
+      "enum": [
+        "xref_inference",
+        "xref_anchor_service",
+        "xref_anchor_name_direct",
+        "xref_anchor_name_bound",
+        "xref_anchor_name_multi",
+        "xref_class",
+        "xref_class_conflict",
+        "xref_purpose",
+        "xref_purpose_unrecorded",
+        "xref_unique",
+        "xref_ambiguous",
+        "xref_corroborated",
+        "xref_username"
+      ],
+      "type": "string"
     }
   },
   "$id": "urn:clairmap:schema:cli.graph-neighbors:v1",

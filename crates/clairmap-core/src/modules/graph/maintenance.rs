@@ -23,7 +23,8 @@ use crate::modules::{
     resolve::{PublishedDocument, full_id},
 };
 
-const POLICY_REVISION: u32 = 2;
+const POLICY_REVISION: u32 = 3;
+const LAST_LOCAL_POLICY: u32 = 2;
 const SCAN_PAGE: u32 = 32;
 const PUBLISH_PAGE: u32 = 8;
 const RUN_BUDGET: Duration = Duration::from_secs(15);
@@ -233,9 +234,13 @@ pub(super) fn document_current(
     doc: &str,
     fp: &str,
 ) -> Result<Option<u32>, SqlError> {
-    let Some(published) = published_input(view, doc, fp)? else {
+    let Some(mut published) = published_input(view, doc, fp)? else {
         return Ok(None);
     };
+    // 第三版只追加跨文件结论。旧版的本地边仍有原来的证据证明。
+    if published.policy_revision == LAST_LOCAL_POLICY {
+        published.policy_revision = POLICY_REVISION;
+    }
     let observed = observe(view, doc, Some(fp))?;
     Ok(
         (observed.blocked.is_none() && !observed.input.removed && published == observed.input)
@@ -270,7 +275,7 @@ pub(super) fn published_for_read(
 
 impl ProjectionInput {
     fn is_complete_publication(&self, generation: u32) -> bool {
-        self.policy_revision == POLICY_REVISION
+        matches!(self.policy_revision, LAST_LOCAL_POLICY | POLICY_REVISION)
             && self.parse_generation == generation
             && self.latest_done
             && !self.removed
@@ -501,6 +506,9 @@ fn register(
     observed: Observed,
 ) -> Result<(), SqlError> {
     if let Some(next) = registration(old, observed) {
+        if old.is_some() && crate::infra::db::has_migration(&tx.query_view(), "grf", 3)? {
+            super::xref::invalidate(tx, doc)?;
+        }
         write_document(tx, doc, old, &next)?;
     }
     Ok(())
@@ -853,9 +861,9 @@ pub(super) fn status(
         }
         status.state = ProjectionState::Pending;
     } else if status.state == ProjectionState::Current
-        && cp
-            .policy
-            .is_some_and(|old| old != i64::from(POLICY_REVISION))
+        && cp.policy.is_some_and(|old| {
+            old != i64::from(POLICY_REVISION) && old != i64::from(LAST_LOCAL_POLICY)
+        })
     {
         status.state = ProjectionState::Pending;
         status.reason = Some(ProjectionReason::StaleInput);
@@ -1408,10 +1416,40 @@ pub(crate) fn pipeline_due(view: &Query<'_>) -> Result<bool, SqlError> {
         return Ok(false);
     }
     let cp = checkpoint(view)?;
-    Ok(cp.phase != ProjectionState::BackfillRequired && (!cp.scan_complete || view.query_i64(
+    Ok(super::xref::due(view)? || (cp.phase != ProjectionState::BackfillRequired && (!cp.scan_complete || view.query_i64(
         "SELECT EXISTS (SELECT 1 FROM grf_doc_projection WHERE state='pending' AND reason='queued')",
         &[],
-    )? != 0))
+    )? != 0)))
+}
+
+pub(super) fn xref_backfill_due(view: &Query<'_>) -> Result<bool, SqlError> {
+    view.query_i64(
+        "SELECT coalesce(policy_revision=?1 AND phase!='backfill_required',0)
+         FROM grf_projection_state WHERE key='project'",
+        &[LAST_LOCAL_POLICY.into()],
+    )
+    .map(|due| due != 0)
+}
+
+pub(super) fn xref_backfill_page(
+    view: &Query<'_>,
+    after: &str,
+) -> Result<Vec<(String, u32)>, SqlError> {
+    view.query_all(
+        "SELECT document_id,published_generation FROM grf_doc_projection
+         WHERE document_id>?1 AND state='current' AND json_extract(published_input,'$.policy_revision')=?2
+         ORDER BY document_id LIMIT ?3",
+        &[after.into(),LAST_LOCAL_POLICY.into(),PUBLISH_PAGE.into()],
+        |r| Ok((r.get_text(0)?,u32::try_from(r.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?)),
+    )
+}
+
+pub(super) fn xref_backfill_complete(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE grf_projection_state SET policy_revision=?1 WHERE key='project' AND policy_revision=?2",
+        &[POLICY_REVISION.into(),LAST_LOCAL_POLICY.into()],
+    )?;
+    Ok(())
 }
 
 const FAILED_PROJECTION: &str = "'partial_parse','truncated_extraction','budget_exceeded','failed'";
