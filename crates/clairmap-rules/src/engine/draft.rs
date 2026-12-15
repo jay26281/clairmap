@@ -79,6 +79,7 @@ pub(crate) struct Draft {
     pub value: String,
     pub entity_type: EntityType,
     pub attributes: Vec<AttributePair>,
+    pub description: Option<Box<super::xref::AccountDescription>>,
     /// 父草稿在单元里的下标；父提及没有留下来时嵌套提及也不留。
     pub parent: Option<usize>,
     /// 父提及的 ID。
@@ -823,6 +824,7 @@ impl ExtractSession<'_> {
                 value,
                 entity_type: EntityType::Service,
                 attributes,
+                description: None,
                 parent: None,
                 parent_id: None,
                 role: Role::Bound,
@@ -1060,6 +1062,15 @@ impl ExtractSession<'_> {
         let config = block.config.as_ref().filter(|_| whole_field || bound_port);
         let record = field.and_then(|field| field.evidence(draft.entity_type));
         let config_role = config.and_then(|field| Some((field, field.role(draft.entity_type)?)));
+        let description = draft.description.take().or_else(|| {
+            if self.rs.level != RelaxLevel::L0
+                || !whole_field
+                || draft.entity_type != EntityType::Account
+            {
+                return None;
+            }
+            field?.description.clone()
+        });
         if let Some(record) = record.filter(|r| whole_field || r[1].1 == "port") {
             for (name, value) in record {
                 push_attribute(&mut attributes, name, value);
@@ -1223,7 +1234,12 @@ impl ExtractSession<'_> {
             confidence,
             rule,
             (bind_group.as_deref(), bind_role.as_deref()),
-            (hint, draft.parent_id.clone(), proxy_url_service.is_some()),
+            (
+                hint,
+                draft.parent_id.clone(),
+                proxy_url_service.is_some(),
+                description,
+            ),
             move |id, rule| CandidateMention {
                 id,
                 block_id,
@@ -1237,6 +1253,7 @@ impl ExtractSession<'_> {
                 pack_version,
                 confidence,
                 attributes,
+                description: None,
                 example,
                 partial,
                 unbound: draft.unbound,
@@ -1271,10 +1288,15 @@ impl ExtractSession<'_> {
         confidence: f32,
         rule: String,
         binding: (Option<&str>, Option<&str>),
-        evidence: (support::Hint, Option<String>, bool),
+        evidence: (
+            support::Hint,
+            Option<String>,
+            bool,
+            Option<Box<super::xref::AccountDescription>>,
+        ),
         build: impl FnOnce(String, String) -> CandidateMention,
     ) -> Option<usize> {
-        let (hint, parent, proxy_url_service) = evidence;
+        let (hint, parent, proxy_url_service, description) = evidence;
         match self.index.get(&key) {
             Some(&at) => {
                 self.stats.duplicates += 1;
@@ -1337,11 +1359,16 @@ impl ExtractSession<'_> {
                         && (old.parent != parent || old_binding != binding));
                 if keep_new {
                     let id = self.mentions[at].id.clone();
-                    let mention = build(id, rule);
+                    let mut mention = build(id, rule);
+                    mention.description =
+                        description.or_else(|| self.mentions[at].description.take());
                     let old = std::mem::replace(&mut self.mentions[at], mention);
                     carry_bind_attributes(&mut self.mentions[at], &old);
                 } else {
                     carry_bind(&mut self.mentions[at], binding.0, binding.1);
+                    if self.mentions[at].description.is_none() {
+                        self.mentions[at].description = description;
+                    }
                 }
                 if gitlab_token {
                     let attributes = &mut self.mentions[at].attributes;
@@ -1366,7 +1393,8 @@ impl ExtractSession<'_> {
                     &draft_parts(&key.parts),
                     key.entity_type,
                 );
-                let mention = build(id, rule);
+                let mut mention = build(id, rule);
+                mention.description = description;
                 self.index.insert(key, self.mentions.len());
                 self.mentions.push(mention);
                 Some(self.mentions.len() - 1)

@@ -2,6 +2,7 @@
 
 use clairmap_contracts::entity::{ProjectionState, ProjectionStatus};
 use clairmap_contracts::ontology::{AttributePair, RelationType, Source, Status};
+use clairmap_contracts::relation::RelationBasis;
 use serde::de::DeserializeOwned;
 
 use crate::infra::db::{Query, Row, SqlError, Tx, enum_text, parse_enum};
@@ -107,19 +108,34 @@ pub(super) fn edges(
     view: &Query<'_>,
     (after, scan): (&str, u32),
     types: &[RelationType],
-    state: Option<&str>,
+    (state, basis): (Option<&str>, Option<RelationBasis>),
     historical: bool,
     entity: Option<&str>,
     documents: &[String],
 ) -> Result<Vec<Edge>, SqlError> {
     let types = serde_json::to_string(types).map_err(|_| SqlError::row_shape(0))?;
     let docs = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    let by_basis = match basis {
+        None => "",
+        Some(basis) if !crate::infra::db::has_migration(view, "grf", 3)? => {
+            if basis == RelationBasis::CrossDocument {
+                return Ok(Vec::new());
+            }
+            ""
+        }
+        Some(RelationBasis::Local) => {
+            "AND NOT EXISTS(SELECT 1 FROM grf_xref_edge x WHERE x.relation_id=r.id)"
+        }
+        Some(RelationBasis::CrossDocument) => {
+            "AND EXISTS(SELECT 1 FROM grf_xref_edge x WHERE x.relation_id=r.id)"
+        }
+    };
     view.query_all(&format!("SELECT {COLS} FROM grf_relation r WHERE r.id > ?1 \
         AND (?2 = '[]' OR r.relation_type IN (SELECT value FROM json_each(?2))) AND ((?3 IS NULL AND r.state != 'rejected') OR r.state = ?3) AND (?4 OR r.deleted = 0) \
         AND (?5 IS NULL OR r.from_entity_id = ?5 OR r.to_entity_id = ?5 OR ?4) \
         AND (?6 = '[]' OR r.id IN (SELECT relation_id FROM grf_relation_evidence \
             WHERE document_id IN (SELECT value FROM json_each(?6)) AND (?4 OR deleted = 0))) \
-        ORDER BY r.id LIMIT ?7"),
+        {by_basis} ORDER BY r.id LIMIT ?7"),
         &[after.into(), types.as_str().into(), state.into(), historical.into(), entity.into(), docs.as_str().into(), (scan + 1).into()], edge)
 }
 

@@ -229,6 +229,7 @@ pub(crate) fn replace_source_mentions(
                     value: value.into(),
                 };
                 let mut candidate = CandidateMention {
+                    description: None,
                     id: id.clone(),
                     block_id: m.block_id.clone(),
                     span: m.span,
@@ -546,6 +547,7 @@ mod tests {
                 end: raw.len() as u32,
             };
             CandidateMention {
+                description: None,
                 id: mention_id_with(extractor, version, block_id, span, &[], EntityType::Host),
                 block_id: block_id.into(),
                 span,

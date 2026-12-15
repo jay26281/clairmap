@@ -22,6 +22,7 @@ use crate::modules::{extract, ingest, parse};
 use super::*;
 
 mod overview;
+mod xref;
 
 const EDGE: &str = "rel_11111111111111111111111111111111";
 const UNSUPPORTED: &str = "rel_22222222222222222222222222222222";

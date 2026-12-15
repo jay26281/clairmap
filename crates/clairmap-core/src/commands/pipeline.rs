@@ -1051,6 +1051,7 @@ fn drive(
                     // 本轮仍在发布资料时合并零散的风险待办。图谱歇下来的一轮处理尾批。
                     context.wait_for_risk_batch = !bounded && result.published != 0;
                     row.remaining = result.projection.pending.unwrap_or_default();
+                    progress |= result.xref_worked;
                     progress |= result.projection.reason == Some(ProjectionReason::BudgetExceeded)
                         && row.remaining != 0;
                     (result.published + result.failed, result.failed)

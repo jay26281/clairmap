@@ -1044,3 +1044,217 @@ fn ext_012_identity_column_disambiguates_persons_only_with_valid_row_samples() {
         }
     }
 }
+
+#[test]
+fn ext_012_xref_ledger_keeps_each_row_and_sets_account_attributes() {
+    let blocks = [
+        (table(), ""),
+        (cell(0, 0), "账号"),
+        (cell(0, 1), "所在主机或系统"),
+        (cell(0, 2), "账号类型"),
+        (cell(0, 3), "用途"),
+        (cell(0, 4), "使用方"),
+        (cell(1, 0), "demo_dba"),
+        (cell(1, 1), " 示例库 "),
+        (cell(1, 2), "ＤＢＡ 账号"),
+        (cell(1, 3), " 每日对账 "),
+        (cell(1, 4), "示例终端"),
+        (cell(2, 0), "demo_reader"),
+        (cell(2, 1), ""),
+        (cell(2, 2), "只读账号"),
+        (cell(2, 3), "校对"),
+        (cell(2, 4), "示例终端"),
+    ];
+    let mentions = extract(strict_builtin_rules(), &blocks);
+    let account = get(&mentions, "block_6", EntityType::Account);
+    let description = account.description.as_ref().expect("台账描述");
+    let target = description.target.as_ref().expect("目标名");
+    assert!(target.text == "示例库" && target.part.block_id == "block_7");
+    assert_eq!(target.part.span, Span { start: 1, end: 10 });
+    assert!(
+        description
+            .purpose
+            .as_ref()
+            .is_some_and(|slot| slot.text == "每日对账")
+    );
+    assert!(
+        description
+            .class
+            .as_ref()
+            .is_some_and(|(class, _)| class.as_str() == "db_admin")
+    );
+    assert!(
+        account
+            .attributes
+            .iter()
+            .any(|a| a.name == "privileged" && a.value == "true")
+    );
+    assert!(
+        account
+            .attributes
+            .iter()
+            .any(|a| a.name == "account_kind" && a.value == "database")
+    );
+    let reader = get(&mentions, "block_11", EntityType::Account);
+    let description = reader.description.as_ref().expect("只有用途的描述");
+    assert!(description.target.is_none() && description.class.is_none());
+    assert!(
+        description
+            .purpose
+            .as_ref()
+            .is_some_and(|slot| slot.text == "校对")
+    );
+    assert!(
+        mentions
+            .iter()
+            .all(|m| m.entity_type == EntityType::Account || m.description.is_none())
+    );
+}
+
+#[test]
+fn ext_001_xref_disclosure_binds_only_declared_slots_of_the_same_match() {
+    let mentions = extract(
+        strict_builtin_rules(),
+        &[(
+            BlockKind::Paragraph,
+            "示例库上给“校对业务”用的数据库应用账号口令改为 Dummy#42，另一账号口令改为 Demo#765。",
+        )],
+    );
+    let first = mentions
+        .iter()
+        .find(|m| m.raw == "Dummy#42")
+        .expect("披露口令");
+    let description = first.description.as_ref().expect("正文描述");
+    assert!(
+        description
+            .target
+            .as_ref()
+            .is_some_and(|slot| slot.text == "示例库")
+    );
+    assert!(
+        description
+            .class
+            .as_ref()
+            .is_some_and(|(class, _)| class.as_str() == "db_application")
+    );
+    assert!(
+        description
+            .purpose
+            .as_ref()
+            .is_some_and(|slot| slot.text == "校对业务")
+    );
+    let second = mentions
+        .iter()
+        .find(|m| m.raw == "Demo#765")
+        .expect("后一条口令");
+    assert!(second.description.is_none());
+}
+
+#[test]
+fn ext_012_xref_ledger_does_not_describe_a_record_with_two_accounts() {
+    let mentions = extract(
+        strict_builtin_rules(),
+        &[
+            (table(), ""),
+            (cell(0, 0), "账号"),
+            (cell(0, 1), "登录账号"),
+            (cell(0, 2), "所在系统"),
+            (cell(0, 3), "账号类型"),
+            (cell(1, 0), "reader_one"),
+            (cell(1, 1), "reader_two"),
+            (cell(1, 2), "示例库"),
+            (cell(1, 3), "数据库管理员账号"),
+        ],
+    );
+    for id in ["block_5", "block_6"] {
+        let account = get(&mentions, id, EntityType::Account);
+        assert!(account.description.is_none());
+        assert!(account.attributes.iter().all(|a| a.name != "privileged"));
+    }
+}
+
+#[test]
+fn ext_012_account_binding_respects_configuration_records_and_table_rows() {
+    use clairmap_contracts::ir::{FieldPathSegment, FieldRecord, FieldRecordKind, FieldStructure};
+    let rules = strict_builtin_rules();
+    let mut session = rules.begin(doc(), BUDGET);
+    for (seq, (record, key, text)) in [
+        (1, "hostname", "primary-01"),
+        (1, "db_username", "demo_writer"),
+        (1, "db_password", "Synthetic#23"),
+        (2, "hostname", "secondary-02"),
+        (2, "db_username", "demo_reader"),
+        (2, "db_password", "Synthetic#42"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        session
+            .feed(&BlockInput {
+                seq: seq as u32,
+                block_id: &format!("config_{seq}"),
+                parent_seq: None,
+                kind: &BlockKind::KeyValue { key: key.into() },
+                text,
+                locator: &Locator {
+                    structure: Some(FieldStructure {
+                        version: 1,
+                        label: None,
+                        record: FieldRecord {
+                            kind: FieldRecordKind::Object,
+                            start: record,
+                        },
+                        path: vec![FieldPathSegment::Key { name: key.into() }],
+                    }),
+                    ..Locator::default()
+                },
+                hidden: None,
+                origin: TextOrigin::Native,
+                confidence: None,
+            })
+            .expect("配置块");
+    }
+    let config = session.finish().expect("配置记录").mentions;
+    let table = extract(
+        rules,
+        &[
+            (table(), ""),
+            (cell(0, 0), "主机名"),
+            (cell(0, 1), "对应账户"),
+            (cell(0, 2), "口令"),
+            (cell(1, 0), "primary-01"),
+            (cell(1, 1), "demo_writer"),
+            (cell(1, 2), "Synthetic#23"),
+            (cell(2, 0), "secondary-02"),
+            (cell(2, 1), "demo_reader"),
+            (cell(2, 2), "Synthetic#42"),
+        ],
+    );
+    let prose = extract(
+        rules,
+        &[(
+            BlockKind::Paragraph,
+            "primary-01 的账号：demo_writer 口令改为 Synthetic#23，secondary-02 的账户 demo_reader 口令改成了 Synthetic#42",
+        )],
+    );
+    for mentions in [config, table, prose] {
+        let group = |value| {
+            let mention = mentions
+                .iter()
+                .find(|m| m.raw == value)
+                .expect("该值有提及");
+            mention
+                .attributes
+                .iter()
+                .find(|a| a.name == RECORD_GROUP)
+                .expect("有明确分组")
+                .value
+                .as_str()
+        };
+        assert!(group("primary-01") == group("demo_writer"));
+        assert!(group("demo_writer") == group("Synthetic#23"));
+        assert!(group("secondary-02") == group("demo_reader"));
+        assert!(group("demo_reader") == group("Synthetic#42"));
+        assert!(group("demo_writer") != group("demo_reader"));
+    }
+}

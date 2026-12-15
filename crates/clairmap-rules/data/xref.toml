@@ -1,0 +1,11 @@
+excluded_names = [
+  "数据库", "生产库", "测试库", "主库", "备库", "本系统", "该系统", "系统",
+  "服务器", "主机", "平台", "应用", "db", "database", "prod", "test", "localhost",
+]
+
+[classes]
+app_connection = ["应用连接账号", "应用连接用户"]
+db_application = ["数据库应用账号"]
+db_admin = ["数据库管理员账号", "DBA 账号"]
+app_admin = ["应用管理账号", "应用管理员账号", "系统管理员账号"]
+os = ["操作系统账号", "主机账号"]

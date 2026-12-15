@@ -41,6 +41,19 @@ fn render_show(data: &Value) -> Option<String> {
             );
         }
     }
+    for edge in &result.cross_document_edges {
+        let _ = writeln!(
+            out,
+            "  跨文件基础边 {}（{}）",
+            safe_display(&edge.base_relation_id),
+            safe_display(&edge.cross_document.scoring_version),
+        );
+        for contribution in &edge.cross_document.signals {
+            if let Ok(Value::String(signal)) = serde_json::to_value(contribution.signal) {
+                let _ = writeln!(out, "    {signal} {:+.2}", contribution.delta);
+            }
+        }
+    }
     write_evidence(&mut out, &result.evidence);
     write_cursor(&mut out, result.next_cursor.as_deref());
     Some(out)
@@ -82,6 +95,35 @@ pub(super) fn relation_summary(out: &mut String, relation: &RelationSummary) {
         relation.evidence_count,
     );
     super::extract::write_confidence(out, relation.confidence_evidence.as_ref());
+    if let Some(xref) = &relation.cross_document {
+        let layer = match xref.layer {
+            clairmap_contracts::relation::XrefLayer::PurposeMatch => "用途一致",
+            clairmap_contracts::relation::XrefLayer::PurposeAbsent => "没有写用途",
+            clairmap_contracts::relation::XrefLayer::PurposeUnrecorded => "台账没有记录用途",
+        };
+        let anchor = match xref.anchor {
+            clairmap_contracts::relation::XrefAnchor::Service => "服务地址",
+            clairmap_contracts::relation::XrefAnchor::App => "应用作用域",
+            clairmap_contracts::relation::XrefAnchor::NameDirect => "台账名称",
+            clairmap_contracts::relation::XrefAnchor::NameBound => "经台账名称绑定",
+        };
+        let _ = writeln!(
+            out,
+            "  跨文件推断（{anchor}，{layer}，{} 个候选）{}",
+            xref.candidate_count,
+            if xref.old_rules == Some(true) {
+                "（按旧规则计算）"
+            } else {
+                ""
+            },
+        );
+        let _ = writeln!(
+            out,
+            "  账号资料 {}，口令资料 {}",
+            safe_display(&xref.account_document_id),
+            safe_display(&xref.credential_document_id),
+        );
+    }
     for record in &relation.records {
         let _ = writeln!(
             out,

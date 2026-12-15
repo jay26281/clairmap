@@ -40,7 +40,7 @@ use super::gate::{GateBuilder, GateHits};
 use super::rule::{
     AttributeSource, BuildError, CompiledAttribute, CompiledContext, CompiledKeyValue,
     CompiledKeywords, CompiledNested, CompiledRegex, DEFAULT_CONFIDENCE, DEFAULT_MAX_LEN,
-    KEYWORD_SHARD_PATTERNS, Regex, build_from_hir, capture_index,
+    DescriptionGroups, KEYWORD_SHARD_PATTERNS, Regex, build_from_hir, capture_index,
 };
 use super::util::key_last_segment;
 use super::{Compiled, PackInfo, RulesetInput, YaraRuleRef};
@@ -294,6 +294,10 @@ fn compile_attribute(
     field: &str,
     issues: &mut RuleIssues<'_>,
 ) -> Option<CompiledAttribute> {
+    if super::xref::is_internal(&attribute.name) {
+        issues.error(PackIssueCode::Schema, format!("{field}.name"));
+        return None;
+    }
     let source = match (&attribute.value, &attribute.group) {
         (Some(value), None) => AttributeSource::Static(value.clone()),
         (None, Some(group)) => match captures.resolve(group) {
@@ -698,6 +702,37 @@ fn compile_rule(
             key: None,
         },
     };
+    let describes = if let Some(spec) = &rule.describes {
+        let CompiledMatcher::Regex(regex) = &matcher else {
+            issues.error(PackIssueCode::Schema, format!("{prefix}.describes"));
+            return None;
+        };
+        if rule.relax_level.unwrap_or_default() != RelaxLevel::L0
+            || !rule.produces.is_some_and(EntityType::is_secret)
+        {
+            issues.error(PackIssueCode::Schema, format!("{prefix}.describes"));
+            return None;
+        }
+        let mut group = |name: &str, field: &str| {
+            capture_index(&regex.regex, name).or_else(|| {
+                issues.error(
+                    PackIssueCode::ValueGroupMissing,
+                    format!("{prefix}.describes.{field}"),
+                );
+                None
+            })
+        };
+        Some(DescriptionGroups {
+            target: group(&spec.target_group, "target_group")?,
+            class: group(&spec.class_group, "class_group")?,
+            purpose: match &spec.purpose_group {
+                Some(name) => Some(group(name, "purpose_group")?),
+                None => None,
+            },
+        })
+    } else {
+        None
+    };
     let mut attributes = Vec::with_capacity(rule.attributes.len());
     for (position, attribute) in rule.attributes.iter().enumerate() {
         let field = format!("{prefix}.attributes[{position}]");
@@ -828,6 +863,7 @@ fn compile_rule(
         attributes,
         nested,
         bind_siblings: rule.bind_siblings.clone(),
+        describes,
         exclude,
         confidence: rule
             .confidence
@@ -891,6 +927,7 @@ fn synthesize_dictionary(
         attributes: Vec::new(),
         nested: Vec::new(),
         bind_siblings: Vec::new(),
+        describes: None,
         exclude: Vec::new(),
         confidence: DEFAULT_CONFIDENCE,
         max_len: DEFAULT_MAX_LEN,

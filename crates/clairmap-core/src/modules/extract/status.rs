@@ -245,6 +245,7 @@ pub(crate) fn mention_detail(
     attributes.retain(|a| {
         !clairmap_rules::engine::support::is_internal(&a.name)
             && !clairmap_rules::engine::confidence::is_internal(&a.name)
+            && !clairmap_rules::engine::xref::is_internal(&a.name)
     });
     let secret = masked && entity_type.is_secret();
     let value = |text: String| {

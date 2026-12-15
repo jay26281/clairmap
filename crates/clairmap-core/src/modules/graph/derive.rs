@@ -25,6 +25,14 @@ pub(super) fn publish(
     store::publish(tx, document, edges)
 }
 
+/// 跨文件发布与单份资料共用基础边及证据的持久化规则。
+pub(super) fn write_edge(
+    tx: &mut crate::infra::db::Tx<'_>,
+    edge: &DerivedEdge,
+) -> Result<bool, SqlError> {
+    store::write_edge(tx, edge)
+}
+
 const MAX_EDGES: usize = 20_000;
 const DERIVED_CONFIDENCE_CAP: f32 = 0.8;
 pub(super) const RECORD_ATTRIBUTE: &str = "_clairmap_relation_record_v1";
@@ -38,17 +46,20 @@ pub(super) fn projection_budget_exceeded(error: &SqlError) -> bool {
     *error == budget()
 }
 
-struct EdgeEvidence {
-    mention: String,
-    document: String,
-    source: Source,
-    revision: i64,
-    revision_by: String,
-    ingest_hlc: i64,
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct EdgeEvidence {
+    pub(super) mention: String,
+    pub(super) document: String,
+    pub(super) source: Source,
+    pub(super) revision: i64,
+    pub(super) revision_by: String,
+    pub(super) ingest_hlc: i64,
+    pub(super) generation: u32,
+    pub(super) role: String,
 }
 
-impl From<&GraphMention> for EdgeEvidence {
-    fn from(m: &GraphMention) -> Self {
+impl EdgeEvidence {
+    fn local(m: &GraphMention, generation: u32, role: &'static str) -> Self {
         Self {
             mention: m.id.clone(),
             document: m.document_id.clone(),
@@ -56,22 +67,24 @@ impl From<&GraphMention> for EdgeEvidence {
             revision: m.revision,
             revision_by: m.revision_by.clone(),
             ingest_hlc: m.created_hlc,
+            generation,
+            role: role.into(),
         }
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct DerivedEdge {
-    id: String,
-    ty: RelationType,
-    from_basis: String,
-    to_basis: String,
-    from: Option<String>,
-    to: Option<String>,
-    identity: Vec<AttributePair>,
-    attributes: Vec<AttributePair>,
-    confidence: f32,
-    generation: u32,
-    evidence: [EdgeEvidence; 2],
+    pub(super) id: String,
+    pub(super) ty: RelationType,
+    pub(super) from_basis: String,
+    pub(super) to_basis: String,
+    pub(super) from: Option<String>,
+    pub(super) to: Option<String>,
+    pub(super) identity: Vec<AttributePair>,
+    pub(super) attributes: Vec<AttributePair>,
+    pub(super) confidence: f32,
+    pub(super) evidence: Vec<EdgeEvidence>,
 }
 
 #[derive(Clone, Copy)]
@@ -125,7 +138,7 @@ type EdgeMap = BTreeMap<String, Option<DerivedEdge>>;
 type Winners<'a> = BTreeMap<&'a str, &'a GraphMention>;
 type Direct<'a> = BTreeMap<&'a str, Endpoint<'a>>;
 
-fn relation_id(
+pub(super) fn relation_id(
     ty: RelationType,
     from: &str,
     to: &str,
@@ -252,8 +265,10 @@ impl Deriver {
                     identity,
                     attributes: record_attributes,
                     confidence,
-                    generation: self.generation,
-                    evidence: [from.mention.into(), to.mention.into()],
+                    evidence: vec![
+                        EdgeEvidence::local(from.mention, self.generation, "from"),
+                        EdgeEvidence::local(to.mention, self.generation, "to"),
+                    ],
                 }));
             }
             Entry::Occupied(mut slot) => {
@@ -331,7 +346,10 @@ fn record_support(
     Ok((attributes.into(), score))
 }
 
-fn record_attr(name: &str, data: &impl serde::Serialize) -> Result<AttributePair, SqlError> {
+pub(super) fn record_attr(
+    name: &str,
+    data: &impl serde::Serialize,
+) -> Result<AttributePair, SqlError> {
     let mut value = serde_json::to_value(data).map_err(|_| SqlError::row_shape(7))?;
     value.sort_all_objects();
     Ok(AttributePair {
@@ -959,8 +977,10 @@ impl Deriver {
                 identity: Vec::new(),
                 attributes,
                 confidence,
-                generation: self.generation,
-                evidence: [from.mention.into(), to.mention.into()],
+                evidence: vec![
+                    EdgeEvidence::local(from.mention, self.generation, "from"),
+                    EdgeEvidence::local(to.mention, self.generation, "to"),
+                ],
             }),
         );
         if self.edges.len() > MAX_EDGES {
@@ -1172,64 +1192,69 @@ mod store {
         let mut changed = tx.execute(
             "UPDATE grf_relation SET deleted=1,updated_by=?1,updated_hlc=?2 WHERE deleted=0 AND id IN (
              SELECT relation_id FROM grf_relation_evidence WHERE document_id=?3 AND deleted=0)
+             AND NOT EXISTS (SELECT 1 FROM grf_xref_edge x WHERE x.relation_id=grf_relation.id)
              AND id NOT IN (SELECT value FROM json_each(?4))",
             &[(&client).into(), hlc.into(), document.into(), (&keep).into()],
         )?;
         tx.execute(
             "UPDATE grf_relation_evidence SET deleted=1,updated_by=?1,updated_hlc=?2 WHERE deleted=0
-             AND document_id=?3 AND relation_id NOT IN (SELECT value FROM json_each(?4))",
+             AND document_id=?3 AND NOT EXISTS (SELECT 1 FROM grf_xref_edge x WHERE x.relation_id=grf_relation_evidence.relation_id)
+             AND relation_id NOT IN (SELECT value FROM json_each(?4))",
             &[(&client).into(), hlc.into(), document.into(), (&keep).into()],
         )?;
         for edge in edges {
-            let ty = enum_text(&edge.ty).ok_or_else(|| SqlError::row_shape(1))?;
-            let identity =
-                serde_json::to_string(&edge.identity).map_err(|_| SqlError::row_shape(6))?;
-            let attrs =
-                serde_json::to_string(&edge.attributes).map_err(|_| SqlError::row_shape(7))?;
-            let source_codes = edge
-                .evidence
-                .iter()
-                .map(|s| enum_text(&s.source).ok_or_else(|| SqlError::row_shape(3)))
-                .collect::<Result<BTreeSet<_>, _>>()?;
-            let sources =
-                serde_json::to_string(&source_codes).map_err(|_| SqlError::row_shape(10))?;
-            let mut modified = tx.execute(
-                "INSERT INTO grf_relation (id,relation_type,from_basis_id,to_basis_id,from_entity_id,to_entity_id,
-                 identity_attributes_json,attributes_json,state,confidence,sources_json,created_by,created_hlc)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'candidate',?9,?10,?11,?12)
-                 ON CONFLICT (id) DO UPDATE SET from_basis_id=excluded.from_basis_id,to_basis_id=excluded.to_basis_id,
-                 from_entity_id=excluded.from_entity_id,to_entity_id=excluded.to_entity_id,attributes_json=excluded.attributes_json,
-                 confidence=CASE WHEN grf_relation.state='candidate' THEN excluded.confidence ELSE grf_relation.confidence END,
-                 sources_json=excluded.sources_json,deleted=0,updated_by=excluded.created_by,updated_hlc=excluded.created_hlc
-                 WHERE grf_relation.deleted=1 OR grf_relation.from_basis_id IS NOT excluded.from_basis_id
-                 OR grf_relation.to_basis_id IS NOT excluded.to_basis_id OR grf_relation.from_entity_id IS NOT excluded.from_entity_id
-                 OR grf_relation.to_entity_id IS NOT excluded.to_entity_id OR grf_relation.attributes_json IS NOT excluded.attributes_json
-                 OR (grf_relation.state='candidate' AND grf_relation.confidence IS NOT excluded.confidence)
-                 OR grf_relation.sources_json IS NOT excluded.sources_json",
-                &[(&edge.id).into(), (&ty).into(), (&edge.from_basis).into(), (&edge.to_basis).into(),
-                    edge.from.as_deref().into(), edge.to.as_deref().into(), (&identity).into(), (&attrs).into(),
-                    f64::from(edge.confidence).into(), (&sources).into(), (&client).into(), hlc.into()],
-            )? != 0;
-            for (s, role) in edge.evidence.iter().zip(["from", "to"]) {
-                let source = enum_text(&s.source).ok_or_else(|| SqlError::row_shape(3))?;
-                modified |= tx.execute(
-                    "INSERT INTO grf_relation_evidence (relation_id,mention_id,role,document_id,evidence_generation,
-                     payload_revision,payload_revision_by,source,ingest_hlc,created_by,created_hlc)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
-                     ON CONFLICT (relation_id,mention_id,role) DO UPDATE SET evidence_generation=excluded.evidence_generation,
-                     payload_revision=excluded.payload_revision,payload_revision_by=excluded.payload_revision_by,
-                     source=excluded.source,ingest_hlc=excluded.ingest_hlc,deleted=0,updated_by=excluded.created_by,updated_hlc=excluded.created_hlc
-                     WHERE grf_relation_evidence.deleted=1 OR grf_relation_evidence.evidence_generation IS NOT excluded.evidence_generation
-                     OR grf_relation_evidence.payload_revision IS NOT excluded.payload_revision
-                     OR grf_relation_evidence.payload_revision_by IS NOT excluded.payload_revision_by
-                     OR grf_relation_evidence.source IS NOT excluded.source OR grf_relation_evidence.ingest_hlc IS NOT excluded.ingest_hlc",
-                    &[(&edge.id).into(), (&s.mention).into(), role.into(), document.into(), edge.generation.into(),
-                        s.revision.into(), (&s.revision_by).into(), (&source).into(), s.ingest_hlc.into(), (&client).into(), hlc.into()],
-                )? != 0;
-            }
-            changed += usize::from(modified);
+            changed += usize::from(write_edge(tx, edge)?);
         }
         Ok(changed)
+    }
+
+    pub(super) fn write_edge(tx: &mut Tx<'_>, edge: &DerivedEdge) -> Result<bool, SqlError> {
+        let client = tx.client_id().to_owned();
+        let hlc = tx.hlc_packed();
+        let ty = enum_text(&edge.ty).ok_or_else(|| SqlError::row_shape(1))?;
+        let identity = serde_json::to_string(&edge.identity).map_err(|_| SqlError::row_shape(6))?;
+        let attrs = serde_json::to_string(&edge.attributes).map_err(|_| SqlError::row_shape(7))?;
+        let source_codes = edge
+            .evidence
+            .iter()
+            .map(|s| enum_text(&s.source).ok_or_else(|| SqlError::row_shape(3)))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        let sources = serde_json::to_string(&source_codes).map_err(|_| SqlError::row_shape(10))?;
+        let mut modified = tx.execute(
+            "INSERT INTO grf_relation (id,relation_type,from_basis_id,to_basis_id,from_entity_id,to_entity_id,
+             identity_attributes_json,attributes_json,state,confidence,sources_json,created_by,created_hlc)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'candidate',?9,?10,?11,?12)
+             ON CONFLICT (id) DO UPDATE SET from_basis_id=excluded.from_basis_id,to_basis_id=excluded.to_basis_id,
+             from_entity_id=excluded.from_entity_id,to_entity_id=excluded.to_entity_id,attributes_json=excluded.attributes_json,
+             confidence=CASE WHEN grf_relation.state='candidate' THEN excluded.confidence ELSE grf_relation.confidence END,
+             sources_json=excluded.sources_json,deleted=0,updated_by=excluded.created_by,updated_hlc=excluded.created_hlc
+             WHERE grf_relation.deleted=1 OR grf_relation.from_basis_id IS NOT excluded.from_basis_id
+             OR grf_relation.to_basis_id IS NOT excluded.to_basis_id OR grf_relation.from_entity_id IS NOT excluded.from_entity_id
+             OR grf_relation.to_entity_id IS NOT excluded.to_entity_id OR grf_relation.attributes_json IS NOT excluded.attributes_json
+             OR (grf_relation.state='candidate' AND grf_relation.confidence IS NOT excluded.confidence)
+             OR grf_relation.sources_json IS NOT excluded.sources_json",
+            &[(&edge.id).into(), (&ty).into(), (&edge.from_basis).into(), (&edge.to_basis).into(),
+                edge.from.as_deref().into(), edge.to.as_deref().into(), (&identity).into(), (&attrs).into(),
+                f64::from(edge.confidence).into(), (&sources).into(), (&client).into(), hlc.into()],
+        )? != 0;
+        for s in &edge.evidence {
+            let source = enum_text(&s.source).ok_or_else(|| SqlError::row_shape(3))?;
+            modified |= tx.execute(
+                "INSERT INTO grf_relation_evidence (relation_id,mention_id,role,document_id,evidence_generation,
+                 payload_revision,payload_revision_by,source,ingest_hlc,created_by,created_hlc)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                 ON CONFLICT (relation_id,mention_id,role) DO UPDATE SET evidence_generation=excluded.evidence_generation,
+                 payload_revision=excluded.payload_revision,payload_revision_by=excluded.payload_revision_by,
+                 source=excluded.source,ingest_hlc=excluded.ingest_hlc,deleted=0,updated_by=excluded.created_by,updated_hlc=excluded.created_hlc
+                 WHERE grf_relation_evidence.deleted=1 OR grf_relation_evidence.evidence_generation IS NOT excluded.evidence_generation
+                 OR grf_relation_evidence.payload_revision IS NOT excluded.payload_revision
+                 OR grf_relation_evidence.payload_revision_by IS NOT excluded.payload_revision_by
+                 OR grf_relation_evidence.source IS NOT excluded.source OR grf_relation_evidence.ingest_hlc IS NOT excluded.ingest_hlc",
+                &[(&edge.id).into(), (&s.mention).into(), (&s.role).into(), (&s.document).into(), s.generation.into(),
+                    s.revision.into(), (&s.revision_by).into(), (&source).into(), s.ingest_hlc.into(), (&client).into(), hlc.into()],
+            )? != 0;
+        }
+        Ok(modified)
     }
 }
 
@@ -1654,7 +1679,7 @@ mod tests {
         assert_eq!(served.from_basis, assignments[0].basis_id);
         assert_eq!(served.to_basis, assignments[1].basis_id);
         assert_eq!(served.attributes, [value("state", "unverified")]);
-        assert_eq!(served.generation, 9);
+        assert_eq!(served.evidence[0].generation, 9);
         assert_eq!(served.confidence, 0.8);
         assert_eq!(edge(R::PartOf).confidence, 0.4);
         assert_eq!(edge(R::PointsTo).confidence, 0.7);

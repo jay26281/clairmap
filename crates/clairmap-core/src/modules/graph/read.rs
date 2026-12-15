@@ -9,13 +9,15 @@ use clairmap_contracts::ontology::{
     AttributePair, EntityCategory, EntityType, OntologyPhase, RelationType, Source, Status,
 };
 use clairmap_contracts::relation::{
-    RelationEndpoint, RelationRecord, RelationShow, RelationSummary,
+    CrossDocument, CrossDocumentEdge, RelationBasis, RelationEndpoint, RelationRecord,
+    RelationShow, RelationSummary,
 };
 
 use super::{
     derive::{CONFIDENCE_ATTRIBUTE, RECORD_ATTRIBUTE},
     maintenance, rule_version,
     store::{self, Edge},
+    xref,
 };
 use crate::infra::db::{Query, SqlError, enum_text};
 use crate::modules::parse;
@@ -129,6 +131,7 @@ pub(crate) struct IdentityPredicate<'a> {
 
 #[derive(Default)]
 pub(crate) struct RelationFilter<'a> {
+    pub(crate) basis: Option<RelationBasis>,
     pub(crate) relation_type: Option<RelationType>,
     pub(crate) types: &'a [RelationType],
     pub(crate) category: Option<EntityCategory>,
@@ -165,7 +168,12 @@ fn attributes(edge: &Edge) -> ReadResult<Vec<AttributePair>> {
     values.extend(
         edge.attributes
             .iter()
-            .filter(|a| !matches!(a.name.as_str(), RECORD_ATTRIBUTE | CONFIDENCE_ATTRIBUTE))
+            .filter(|a| {
+                !matches!(
+                    a.name.as_str(),
+                    RECORD_ATTRIBUTE | CONFIDENCE_ATTRIBUTE | xref::ATTRIBUTE
+                )
+            })
             .cloned(),
     );
     values.sort_by(|a, b| (&a.name, &a.value).cmp(&(&b.name, &b.value)));
@@ -186,6 +194,15 @@ fn metadata<T: serde::de::DeserializeOwned>(edge: &Edge, name: &str) -> ReadResu
     serde_json::from_str(&first.value)
         .map(Some)
         .map_err(|_| SqlError::row_shape(7).into())
+}
+
+fn cross_document(edge: &Edge) -> ReadResult<Option<CrossDocument>> {
+    Ok(
+        metadata::<CrossDocument>(edge, xref::ATTRIBUTE)?.map(|mut basis| {
+            basis.old_rules = (basis.scoring_version != xref::VERSION).then_some(true);
+            basis
+        }),
+    )
 }
 
 fn summary(
@@ -216,6 +233,18 @@ fn summary_with_supports(
     };
     let (matched, retired, evidence_count) = inspect_supports(snap, supports, filter, historical)?;
     if !matched || evidence_count == 0 {
+        return Ok(None);
+    }
+    // 跨文件结论的任一端被删除后，历史也不能借别处同值实体泄露已删资料的出处。
+    if let Some(xref) = cross_document(edge)?
+        && (!crate::modules::ingest::document_visibility(snap.view, &xref.account_document_id)?
+            .is_some_and(|state| state != crate::modules::ingest::DocumentVisibility::Deleted)
+            || !crate::modules::ingest::document_visibility(
+                snap.view,
+                &xref.credential_document_id,
+            )?
+            .is_some_and(|state| state != crate::modules::ingest::DocumentVisibility::Deleted))
+    {
         return Ok(None);
     }
     relation_summary(snap, edge, historical, retired, evidence_count)
@@ -287,6 +316,7 @@ fn relation_summary(
         sources: edge.sources.clone(),
         confidence: edge.confidence,
         confidence_evidence: metadata(edge, CONFIDENCE_ATTRIBUTE)?,
+        cross_document: cross_document(edge)?,
         records: metadata::<RelationRecord>(edge, RECORD_ATTRIBUTE)?
             .into_iter()
             .collect(),
@@ -343,6 +373,7 @@ fn status_rank(state: Status) -> u8 {
 struct Group {
     item: RelationSummary,
     members: Vec<String>,
+    cross_score: Option<f32>,
 }
 
 impl Group {
@@ -352,6 +383,7 @@ impl Group {
         }
         Self {
             members: vec![item.id.clone()],
+            cross_score: item.cross_document.as_ref().map(|_| item.confidence),
             item,
         }
     }
@@ -362,6 +394,12 @@ impl Group {
         }
         self.members.push(item.id);
         let all = &mut self.item;
+        if item.cross_document.is_some()
+            && self.cross_score.is_none_or(|score| item.confidence > score)
+        {
+            all.cross_document = item.cross_document;
+            self.cross_score = Some(item.confidence);
+        }
         if item.confidence > all.confidence
             || (item.confidence == all.confidence && all.confidence_evidence.is_none())
         {
@@ -401,6 +439,13 @@ fn matching_state(state: Status, selected: Option<Status>) -> bool {
     selected.map_or(state != Status::Rejected, |selected| state == selected)
 }
 
+fn matching_basis(edge: &Edge, basis: Option<RelationBasis>) -> bool {
+    basis.is_none_or(|basis| {
+        (basis == RelationBasis::CrossDocument)
+            == edge.attributes.iter().any(|a| a.name == xref::ATTRIBUTE)
+    })
+}
+
 fn aggregate(
     snap: &Snapshot<'_, '_>,
     edge: &Edge,
@@ -414,7 +459,10 @@ fn aggregate(
     }
     let mut combined: Option<Group> = None;
     for row in rows {
-        if !matching_state(row.state, filter.state) || &GroupKey::of(&row)? != key {
+        if !matching_state(row.state, filter.state)
+            || !matching_basis(&row, filter.basis)
+            || &GroupKey::of(&row)? != key
+        {
             continue;
         }
         // 列表已在同一读快照核对过当前基础边，可以复用活证据统计。
@@ -488,7 +536,7 @@ pub(super) fn relation_page_with<T: serde::Serialize>(
         snap.view,
         (start.key.first().map_or("", String::as_str), scan),
         types,
-        state.as_deref(),
+        (state.as_deref(), filter.basis),
         filter.include_retired,
         entity.as_deref(),
         filter.evidence.documents,
@@ -877,7 +925,13 @@ pub(crate) fn risk_relations(
 ) -> ReadResult<Vec<RiskRelation>> {
     let mut groups = HashSet::new();
     let mut output = Vec::new();
-    let edges = store::risk_edges(snap.view, documents)?;
+    // 以当前资料索引定位候选，跨文件推断留给 ADR-0054 S5。
+    let filter = RelationFilter {
+        basis: Some(RelationBasis::Local),
+        ..Default::default()
+    };
+    let mut edges = store::risk_edges(snap.view, documents)?;
+    edges.retain(|edge| matching_basis(edge, filter.basis));
     resolve::prime_live_relation_endpoints(
         snap,
         edges
@@ -898,7 +952,6 @@ pub(crate) fn risk_relations(
         if groups.contains(&key) {
             continue;
         }
-        let filter = RelationFilter::default();
         let supports = batch_supports
             .as_ref()
             .map(|rows| rows.get(&edge.id).map_or(&[][..], Vec::as_slice));
@@ -950,11 +1003,28 @@ pub(crate) fn relation_detail(
     start: &Position,
     limit: u32,
 ) -> ReadResult<Option<(RelationShow, Option<Position>)>> {
+    relation_detail_for_basis(snap, id, start, limit, None)
+}
+
+pub(crate) fn relation_detail_for_basis(
+    snap: &Snapshot<'_, '_>,
+    id: &str,
+    start: &Position,
+    limit: u32,
+    basis: Option<RelationBasis>,
+) -> ReadResult<Option<(RelationShow, Option<Position>)>> {
     if !full_id(id, "rel_") {
         return Err(ReadError::Usage);
     }
     let Some(edge) = store::by_id(snap.view, id)? else {
         return Ok(None);
+    };
+    if !matching_basis(&edge, basis) {
+        return Ok(None);
+    }
+    let filter = RelationFilter {
+        basis,
+        ..Default::default()
     };
     let Some(basis) = summary(snap, &edge, &EvidenceFilter::default(), true)? else {
         return Ok(None);
@@ -963,13 +1033,7 @@ pub(crate) fn relation_detail(
     let (mut relation, members) = if basis.retired || basis.state == Status::Rejected {
         (basis, vec![id.to_owned()])
     } else {
-        aggregate(
-            snap,
-            &edge,
-            &GroupKey::of(&edge)?,
-            &RelationFilter::default(),
-            None,
-        )?
+        aggregate(snap, &edge, &GroupKey::of(&edge)?, &filter, None)?
     };
     // 详情游标绑定用户请求的基础 ID，后续调用可直接沿用响应中同一个 ID。
     relation.id = id.to_owned();
@@ -1028,11 +1092,34 @@ pub(crate) fn relation_detail(
         start,
         more,
     )?;
+    let mut cross_document_edges = Vec::new();
+    let mut xref_descriptions = Vec::new();
+    if relation.cross_document.is_some() {
+        for base in &members {
+            if let Some(edge) = store::by_id(snap.view, base)?
+                && let Some(cross_document) = cross_document(&edge)?
+            {
+                cross_document_edges.push(CrossDocumentEdge {
+                    base_relation_id: base.clone(),
+                    cross_document,
+                });
+            }
+        }
+        for e in &page.items {
+            if let Some(base) = &e.base_relation_id
+                && let Some(location) = xref::locations(snap.view, e, base)?
+            {
+                xref_descriptions.push(location);
+            }
+        }
+    }
     Ok(Some((
         RelationShow {
             relation,
             attributes,
             evidence: page.items,
+            cross_document_edges,
+            xref_descriptions,
             next_cursor: None,
             projection: snap.projection(),
         },

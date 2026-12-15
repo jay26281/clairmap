@@ -1,6 +1,7 @@
 //! 图谱写路径的编排；候选、决定、归属和关系仍通过各自模块的接口。
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::entity::{
@@ -9,7 +10,7 @@ use clairmap_contracts::entity::{
 };
 use clairmap_contracts::ontology::Source;
 
-use super::{derive, maintenance};
+use super::{derive, maintenance, xref};
 use crate::infra::crypto::keystore::ClientIdentity;
 use crate::infra::db::{AuditDetail, DbError, OpSpec, Query, Tx, WriteError};
 use crate::infra::ids::HmacIds;
@@ -24,6 +25,7 @@ const MAX_MENTIONS: u32 = 20_000;
 pub(crate) struct GraphMaintenance {
     pub(crate) published: u64,
     pub(crate) failed: u64,
+    pub(crate) xref_worked: bool,
     pub(crate) projection: clairmap_contracts::entity::ProjectionStatus,
 }
 
@@ -71,20 +73,32 @@ fn maintain_with_mode(
 ) -> Result<GraphMaintenance, DbError> {
     let _reservation = crate::infra::db::GraphReservation::acquire(session.db.path())?;
     let ids = HmacIds::new(session.keys.id_key());
+    let deadline = match mode {
+        maintenance::MaintenanceMode::Pipeline { deadline } => deadline,
+        _ => Instant::now() + Duration::from_secs(15),
+    };
+    let explicit = mode == maintenance::MaintenanceMode::Backfill;
+    let local_mode = if explicit && session.db.read(xref::rules_changed)? {
+        maintenance::MaintenanceMode::Queued
+    } else {
+        mode
+    };
     let run = maintenance::maintain(
         &session.db,
         &runtime.global,
         session.via,
-        mode,
+        local_mode,
         options,
-        stopped,
+        &stopped,
         |tx, document, input| match publish_document(
             tx,
             &ids,
             &runtime.client,
             document,
             input.parse_generation,
-            input.removed,
+            Publication::Local {
+                removed: input.removed,
+            },
         ) {
             Ok((changes, _)) => Ok(changes),
             Err(EntityDecisionError::Budget) => Err(ProjectionFailure::BudgetExceeded),
@@ -113,11 +127,52 @@ fn maintain_with_mode(
             ) => Err(ProjectionFailure::InvalidInput),
         },
     )?;
+    let expired = || stopped() || Instant::now() >= deadline;
+    let mut xref_worked = false;
+    if !expired() && (session.db.read(xref::due)? || explicit) {
+        let fingerprint = runtime.global.read(|global| {
+            Ok(session
+                .db
+                .read(|view| super::rule_version::current(global, view)))
+        })??;
+        if let Some(fingerprint) = fingerprint {
+            xref_worked = xref::maintain(
+                &session.db,
+                session.via,
+                &session.id,
+                &fingerprint,
+                explicit,
+                &expired,
+                |tx, document, generation| {
+                    // 复用已验证的发布入口，局部边沿原 ID 幂等写入。
+                    publish_document(
+                        tx,
+                        &ids,
+                        &runtime.client,
+                        document,
+                        generation,
+                        Publication::CrossDocumentBackfill,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| match error {
+                        EntityDecisionError::Sql(error) => error,
+                        _ => crate::infra::db::SqlError::row_shape(0),
+                    })
+                },
+            )?;
+        }
+    }
     Ok(GraphMaintenance {
         published: run.documents,
         failed: run.failed,
         projection: run.projection,
+        xref_worked,
     })
+}
+
+enum Publication {
+    Local { removed: bool },
+    CrossDocumentBackfill,
 }
 
 fn publish_document(
@@ -126,8 +181,9 @@ fn publish_document(
     signer: &ClientIdentity,
     doc: &str,
     generation: u32,
-    removed: bool,
+    publication: Publication,
 ) -> Result<(ProjectionChanges, Replay), EntityDecisionError> {
+    let removed = matches!(publication, Publication::Local { removed: true });
     let project = tx
         .project_id()
         .ok_or(EntityDecisionError::Integrity)?
@@ -179,7 +235,18 @@ fn publish_document(
         generation,
     )?;
     let relations_changed = derive::publish(tx, doc, &edges)?;
-    crate::modules::rsk::enqueue_projection(tx, doc, winners)?;
+    xref::register(
+        tx,
+        ids,
+        doc,
+        &winner_mentions,
+        &delta.assignments,
+        generation,
+    )?;
+    // 跨文件回填复用本地发布入口登记描述。风险 v1 只随本地证据的发布推进。
+    if matches!(publication, Publication::Local { .. }) {
+        crate::modules::rsk::enqueue_projection(tx, doc, winners)?;
+    }
     Ok((
         ProjectionChanges {
             entities_changed: (delta.changed + aliases) as u64,
@@ -297,7 +364,14 @@ pub(crate) fn apply_entity_decision(
                 }
                 resolve::refresh_replay(tx, &after)?;
                 for (doc, generation) in docs {
-                    publish_document(tx, &ids, key, doc, generation, false)?;
+                    publish_document(
+                        tx,
+                        &ids,
+                        key,
+                        doc,
+                        generation,
+                        Publication::Local { removed: false },
+                    )?;
                     crate::modules::navigation::refresh(tx, doc, false)?;
                 }
                 maintenance::advance_graph_generation(tx)?;

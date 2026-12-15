@@ -848,7 +848,7 @@ fn ext_005_fingerprint_covers_dictionaries_and_engine_revision() {
         .0
         .fingerprint()
     );
-    assert_eq!(clairmap_rules::ENGINE_REVISION, 14);
+    assert_eq!(clairmap_rules::ENGINE_REVISION, 15);
     assert_eq!(
         clairmap_rules::ids::engine_extractor(),
         format!(
@@ -1136,4 +1136,40 @@ fn ext_004_relaxed_budget_failure_does_not_displace_strict_rules_or_dictionary()
     let before = run(&prior, &blocks);
     assert_eq!(before.mentions.len(), 2);
     assert!(before == run(&l2, &blocks));
+}
+
+#[test]
+fn ext_005_describes_requires_an_l0_secret_regex_and_existing_groups() {
+    let spec = || clairmap_contracts::rulepack::Describes {
+        target_group: "target".into(),
+        class_group: "class".into(),
+        purpose_group: None,
+    };
+    let mut base = test_pack(&rule(
+        "description",
+        r"(?P<target>store) (?P<class>DBA) (?P<value>Demo)",
+    ));
+    base.rules[0].describes = Some(spec());
+    let (_, report) = compile_origins(&[(base.clone(), PackOrigin::Builtin)]);
+    assert!(issue(&report, PackIssueCode::Schema).is_some());
+    base.rules[0].produces = Some(clairmap_contracts::ontology::EntityType::Credential);
+    let (_, report) = compile_origins(&[(base.clone(), PackOrigin::Builtin)]);
+    assert!(report.errors.is_empty());
+    base.rules[0].describes.as_mut().unwrap().purpose_group = Some("absent".into());
+    let (_, report) = compile_origins(&[(base.clone(), PackOrigin::Builtin)]);
+    assert!(issue(&report, PackIssueCode::ValueGroupMissing).is_some());
+    base.rules[0].describes = Some(spec());
+    base.rules[0].relax_level = Some(clairmap_contracts::rulepack::RelaxLevel::L1);
+    let (_, report) = clairmap_rules::engine::compile_with_level(
+        clairmap_rules::engine::RulesetInput {
+            packs: vec![(base, PackOrigin::Builtin)],
+            disabled: &Default::default(),
+            dictionaries: Vec::new(),
+            registry: None,
+            vocabulary: &vocabulary(),
+            limits_user: LoadLimits::USER,
+        },
+        clairmap_contracts::rulepack::RelaxLevel::L1,
+    );
+    assert!(issue(&report, PackIssueCode::Schema).is_some());
 }

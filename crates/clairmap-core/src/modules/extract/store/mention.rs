@@ -991,6 +991,7 @@ mod tests {
         let p = TestProject::new();
         let doc = "doc_12345678901234567890123456789012";
         let mut candidate = CandidateMention {
+            description: None,
             id: "men_00000000000000000000000000000001".into(),
             block_id: "blk_00000000000000000000000000000001".into(),
             span: clairmap_contracts::common::Span { start: 0, end: 3 },

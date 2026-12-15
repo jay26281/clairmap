@@ -160,6 +160,20 @@ fn check_positive(
     {
         return Some(SampleFailureKind::WrongAttributes);
     }
+    if let Some(expected) = &example.expect_describes {
+        let Some(description) = &main.description else {
+            return Some(SampleFailureKind::WrongAttributes);
+        };
+        if expected.target.as_deref().is_some_and(|value| {
+            description.target.as_ref().map(|slot| slot.text.as_str()) != Some(value)
+        }) || expected.class.as_deref().is_some_and(|value| {
+            description.class.as_ref().map(|(class, _)| class.as_str()) != Some(value)
+        }) || expected.purpose.as_deref().is_some_and(|value| {
+            description.purpose.as_ref().map(|slot| slot.text.as_str()) != Some(value)
+        }) {
+            return Some(SampleFailureKind::WrongAttributes);
+        }
+    }
     if example
         .expect_example
         .is_some_and(|expected| expected != main.example)
@@ -294,6 +308,7 @@ mod tests {
     /// 测试用的提及；除原文与父 ID 外都是占位值。
     fn mention(raw: &str, parent: Option<&str>) -> CandidateMention {
         CandidateMention {
+            description: None,
             id: "men_sample".to_string(),
             block_id: "blk_sample".to_string(),
             span: Span {
@@ -326,6 +341,7 @@ mod tests {
             expect_attributes: Vec::new(),
             expect_example: None,
             expect_nested: Vec::new(),
+            expect_describes: None,
         }
     }
 

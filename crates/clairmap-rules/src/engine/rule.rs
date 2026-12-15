@@ -225,6 +225,7 @@ pub(crate) struct CompiledRule {
     pub attributes: Vec<CompiledAttribute>,
     pub nested: Vec<CompiledNested>,
     pub bind_siblings: Vec<SiblingBinding>,
+    pub describes: Option<DescriptionGroups>,
     pub exclude: Vec<Regex>,
     /// 规则声明的基础置信度（缺省 0.5）。
     pub confidence: f32,
@@ -238,6 +239,12 @@ pub(crate) struct CompiledRule {
     pub gate: RuleGate,
     /// 正样例与负样例（样例执行用）。
     pub examples: Examples,
+}
+
+pub(crate) struct DescriptionGroups {
+    pub target: usize,
+    pub class: usize,
+    pub purpose: Option<usize>,
 }
 
 impl CompiledRule {
@@ -257,6 +264,7 @@ impl CompiledRule {
             Matcher::Regex(regex) => {
                 regex.whole_value
                     && self.nested.is_empty()
+                    && self.describes.is_none()
                     && !self.attributes.iter().any(|attribute| {
                         matches!(
                             &attribute.source,

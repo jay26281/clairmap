@@ -101,6 +101,9 @@ pub struct Rule {
     /// （如 `spring.datasource.url` 与同级的 `username`、`password`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bind_siblings: Vec<SiblingBinding>,
+    /// 从严格层秘密规则的主正则捕获账号描述（ADR-0054）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub describes: Option<Describes>,
     /// 排除模式（正则）：匹配到抽取值时丢弃该命中。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
@@ -476,6 +479,9 @@ pub struct Example {
     /// 期望同时产出的嵌套提及（类型与值都要对上）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expect_nested: Vec<ExpectedNested>,
+    /// 核对账号描述中指定的捕获内容与映射后的账号类型。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_describes: Option<ExpectedDescription>,
 }
 
 /// 样例里期望的一条嵌套提及（ADR-0039 D96 第 1 点）。
@@ -489,6 +495,28 @@ pub struct ExpectedNested {
     pub entity_type: EntityType,
     /// 嵌套提及的值。
     pub value: String,
+}
+
+/// 账号描述所用的命名捕获组。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Describes {
+    pub target_group: String,
+    pub class_group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose_group: Option<String>,
+}
+
+/// 正样例要核对的账号描述字段。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedDescription {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
 }
 
 /// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。

@@ -342,6 +342,7 @@ pub(super) fn publish_true(
                     );
                 }
                 mentions.push(CandidateMention {
+                    description: None,
                     id: row.id,
                     block_id: row.block,
                     span: row.span,

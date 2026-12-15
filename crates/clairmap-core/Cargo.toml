@@ -14,6 +14,8 @@ clairmap-platform.workspace = true
 clairmap-rules.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# 复用 IDNA 后端已锁定的 Unicode 归一库，账号描述键使用 NFKC。
+unicode-normalization = "0.1.26"
 # 对象流式加密（ADR-0025）：只在 infra/crypto 内使用，适配层不得依赖
 aead-stream = { workspace = true, features = ["alloc"] }
 chacha20poly1305 = { workspace = true, features = ["alloc", "zeroize"] }
