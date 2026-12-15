@@ -39,6 +39,7 @@ pub(crate) mod session;
 mod structure;
 pub mod support;
 mod util;
+pub mod xref;
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
@@ -500,6 +501,8 @@ pub struct CandidateMention {
     pub confidence: f32,
     /// 属性（含保留属性 `example`、`partial`、`unbound`）。
     pub attributes: Vec<AttributePair>,
+    /// 账号描述只在内存里携带原文，提交时转成键。
+    pub description: Option<Box<xref::AccountDescription>>,
     /// 示例值或占位符。
     pub example: bool,
     /// 掩码值。

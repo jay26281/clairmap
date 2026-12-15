@@ -48,6 +48,9 @@ enum Label {
     /// “地址”“连接地址”：值可以是 IP、域名、URL 或“地址:端口”，类型由格式规则定，标签只给记录角色。
     Address,
     Order,
+    XrefTarget,
+    XrefClass,
+    XrefPurpose,
     Note,
     Date,
     Index,
@@ -100,10 +103,9 @@ impl Label {
             }
             "账号" | "帐号" | "用户名" | "登录账号" | "登录名" | "管理账号" | "管理员账号"
             | "维护账号" | "默认账号" | "数据库账号" | "应用账号" | "临时账号" | "对应账号"
-            | "账号名" | "系统账号" | "运维账号" | "登录用户" | "数据库用户" | "username"
-            | "user name" | "user_name" | "samaccountname" | "user" | "account" | "login" => {
-                Self::Account
-            }
+            | "账号名" | "账户" | "账户名" | "对应账户" | "系统账号" | "运维账号" | "登录用户"
+            | "数据库用户" | "username" | "user name" | "user_name" | "samaccountname" | "user"
+            | "account" | "login" => Self::Account,
             "对应账号或主机" | "账号或主机" | "账号@主机" => Self::AccountOrHost,
             "密码" | "口令" | "当前口令" | "管理口令" | "初始口令" | "初始密码" | "默认口令"
             | "默认密码" | "登录口令" | "登录密码" | "数据库口令" | "数据库密码" | "password"
@@ -137,8 +139,14 @@ impl Label {
             "编号" | "单号" | "订单号" | "流水号" | "柜员号" | "order_id" => {
                 Self::Order
             }
-            "备注" | "说明" | "备注说明" | "用途" | "note" | "notes" | "description"
-            | "comment" => Self::Note,
+            "所在主机或系统" | "所在系统" | "所属主机" | "数据库名" | "实例名" | "库名" => {
+                Self::XrefTarget
+            }
+            "账号类型" | "账号类别" | "账户类型" => Self::XrefClass,
+            "用途" | "使用用途" | "用途说明" => Self::XrefPurpose,
+            "备注" | "说明" | "备注说明" | "note" | "notes" | "description" | "comment" => {
+                Self::Note
+            }
             "日期" | "时间" | "修改日期" | "上次修改" | "date" | "time" => Self::Date,
             "序号" | "编号序号" | "index" => Self::Index,
             _ => return None,
@@ -167,6 +175,9 @@ impl Label {
             Self::BankCard
             | Self::Address
             | Self::Order
+            | Self::XrefTarget
+            | Self::XrefClass
+            | Self::XrefPurpose
             | Self::Note
             | Self::Date
             | Self::Index => {
@@ -316,6 +327,7 @@ pub(super) struct Field {
     header: Header,
     pub group: String,
     pub signals: Signals,
+    pub description: Option<Box<super::xref::AccountDescription>>,
 }
 
 /// 配置字段拥有显式的记录起点和键的分段。
@@ -379,9 +391,9 @@ impl ConfigField {
                 Some(match spelling.as_str() {
                     "defaultusername" | "defaultaccount" | "localadminuser" | "login_user"
                     | "sasl_user" | "ops_user" | "if_user" | "test_user" | "gw_admin_user"
-                    | "admin_user" => Label::Account,
+                    | "admin_user" | "db_user" | "db_username" | "login_username" => Label::Account,
                     "admin_pass" | "ops_pass" | "if_pass" | "defaultpassword"
-                    | "admin_password" => Label::Password,
+                    | "admin_password" | "db_password" | "login_password" => Label::Password,
                     "pinnedhost" | "server_name" => Label::Host,
                     _ => return None,
                 })
@@ -1009,17 +1021,43 @@ impl Samples {
 struct Record {
     account: Option<Shape>,
     password: Option<Shape>,
+    description: BTreeMap<Label, Option<super::xref::DescriptionSlot>>,
 }
 
 impl Record {
-    fn observe(&mut self, label: Label, shape: Shape) {
+    fn observe(&mut self, label: Label, shape: Shape, block: &FedBlock) {
         let slot = match label {
             Label::Account | Label::AccountOrHost => &mut self.account,
             Label::Password => &mut self.password,
+            Label::XrefTarget | Label::XrefClass | Label::XrefPurpose => {
+                self.description
+                    .entry(label)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert_with(|| {
+                        super::xref::DescriptionSlot::new(
+                            &block.block_id,
+                            &block.text,
+                            0,
+                            block.text.len(),
+                        )
+                    });
+                return;
+            }
             _ => return,
         };
         // 同一记录同角色有多个字段时，保留歧义，即使其中一格的形态可疑。
         *slot = Some(slot.map_or(shape, |_| Shape::Unknown));
+    }
+
+    fn description(&self) -> Option<Box<super::xref::AccountDescription>> {
+        let slot = |label| self.description.get(&label).and_then(Clone::clone);
+        let description = super::xref::AccountDescription {
+            target: slot(Label::XrefTarget),
+            class: slot(Label::XrefClass)
+                .and_then(|slot| Some((super::xref::account_class(&slot.text)?, slot))),
+            purpose: slot(Label::XrefPurpose),
+        };
+        (!description.is_empty()).then(|| Box::new(description))
     }
 
     fn paired(&self, label: Label, shape: Shape) -> bool {
@@ -1124,12 +1162,17 @@ impl Table {
                 }
                 if matches!(
                     header.label,
-                    Label::Password | Label::Account | Label::AccountOrHost
+                    Label::Password
+                        | Label::Account
+                        | Label::AccountOrHost
+                        | Label::XrefTarget
+                        | Label::XrefClass
+                        | Label::XrefPurpose
                 ) {
                     records
                         .entry(record)
                         .or_default()
-                        .observe(header.label, shape);
+                        .observe(header.label, shape, block);
                 }
                 Some(shape)
             })
@@ -1152,6 +1195,11 @@ impl Table {
                 block.field = Some(Field {
                     header: header.clone(),
                     group: group.clone(),
+                    description: if matches!(header.label, Label::Account | Label::AccountOrHost) {
+                        records.get(&record).and_then(Record::description)
+                    } else {
+                        None
+                    },
                     signals: Signals {
                         exact: header.label.exact(&header.spelling),
                         shape,

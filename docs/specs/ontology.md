@@ -100,7 +100,7 @@
 | 类型 | 中文 | ID | 规范值 | 秘 | 阶段 |
 |---|---|---|---|---|---|
 | `credential` | 口令、令牌与其他静态秘密 | 确定性 | 原值，只去首尾空白、外层引号、Bearer 前缀；细分靠 `credential_kind` | 是 | M1 |
-| `private_key` | 私钥 | 确定性 | 公钥指纹：`SHA256:<base64>`（SSH 线路格式），不可表示者 `spki:<hex>`，不可推出公钥者 `blob:<hex>` | 是 | M1 |
+| `private_key` | 私钥 | 确定性 | 公钥指纹：`SHA256:<base64>`（SSH 线路格式），不可表示者 `spki:<hex>`，不可推出公钥者 `blob:<hex>`。WireGuard 用下文的项目内 HMAC 规范值 | 是 | M1 |
 | `public_key` | 公钥 / 主机密钥 | 确定性 | 同 `private_key` 的指纹公式；仅见 MD5 指纹时 `md5:<hex>` | — | M1 |
 | `access_key` | 访问密钥（云 AK 与第三方 API Key） | 确定性 | AccessKey ID 或 API Key 原值 | 是 | M1 |
 | `connection_string` | 连接串 | 确定性 | 原值，只去首尾空白 | 是 | M1 |
@@ -157,7 +157,7 @@
   - `account`：原始值按最后一个 `@` 拆分，用户名不能为空。作用域已知时是 `用户名@系统标识`；原文 `@` 后面是全局主机键（IP 或 FQDN）时引擎把它当系统标识（原文写明的优先于近邻的主机与服务，裁决 V12）；定不了时整体加 `?doc:<文档 ID>#`，原始值里的 `@系统` 不改变这一点。
   - `app_id`、`social_account`：规范值 `<命名空间>:<标识>`。原始值不带已知的命名空间前缀时，只有形态本身指明平台的才补前缀（`wx` 加 16 位十六进制、`gh_…`、`wxid_…` → `wechat:`）；反向域名的包名（安卓包名与 iOS bundle id 同形）与裸数字（QQ 号、微博 UID）定不了，没有规范值，由规则用静态属性 `namespace` 说明平台、引擎在规范化之前拼成 `<namespace>:<值>`（裁决 V9，rule-pack.md 7.2）。
   - 不是全局主机键的主机（短主机名、localhost、回环、`0.0.0.0`、link-local、通配地址）在需要作用域的类型上是文档内未知（`?doc:<文档 ID>#`），提及不因此丢弃（裁决 V9）。
-  - 密钥类型：`certificate` 的 `sha256:<DER 的 SHA-256>` 与 SSH 单行公钥的 `SHA256:<base64>` 只要 base64 解码加哈希，在核心里算；`private_key` 与 PEM 形态的 `public_key` 要从 ASN.1 或 OpenSSH 私钥结构推出公钥，指纹由 worker 在解析时算好写进 IR 的 `metadata` 子块（`private_key.public_key_fingerprint`、`public_key.sha256_fingerprint`、`certificate.sha256_fingerprint`）。不是密钥文件、没有这些子块的地方（Word、PDF 正文里贴的私钥）提及照常产出，规范值为空、带属性 `canon_pending = worker`（ADR-0039 D95 第 6 点）。
+  - 密钥类型：`certificate` 的 `sha256:<DER 的 SHA-256>` 与 SSH 单行公钥的 `SHA256:<base64>` 只要 base64 解码加哈希，在核心里算；`private_key` 与 PEM 形态的 `public_key` 要从 ASN.1 或 OpenSSH 私钥结构推出公钥，指纹由 worker 在解析时算好写进 IR 的 `metadata` 子块（`private_key.public_key_fingerprint`、`public_key.sha256_fingerprint`、`certificate.sha256_fingerprint`）。不是密钥文件、没有这些子块的地方（Word、PDF 正文里贴的私钥）提及照常产出，规范值为空、带属性 `canon_pending = worker`（ADR-0039 D95 第 6 点）。WireGuard 的 `PrivateKey=` 用项目 ID 密钥计算 `HmacIds::labelled("secret", ["wireguard", 私钥的 Base64 值])`，规范值为 `wireguard:hmac-sha256:<小写十六进制>`。
 
 ### 2.3 判定规则（易混淆类型）
 
@@ -286,7 +286,7 @@
 | 决定（操作） | UUIDv7 |
 
 - 字段之间用 `0x00` 分隔；整数按十进制文本参与计算。**带标签的 ID 一律经 `HmacIds::labelled` 计算，标签或任何一个部分含 `0x00` 就返回错误**（拒绝，不静默拼接）：否则 `["a\0b"]` 与 `["a", "b"]` 会得到同一个输入串，已冻结的公式就不再能区分不同的输入。路径取 `OsStr::as_encoded_bytes()`（Unix 是原始字节，Windows 是 WTF-8），都不含 `0x00`。已知答案测试含“不同切分得到不同 ID”的反例。
-- **标签表**（冻结，只追加）：`entity`、`soft`（实体，第 2.1 节）、`prov`（出处）、`req`（导入请求键）、`finding`（发现，ADR-0053）、`xref`（跨文件匹配键，ADR-0054 D191：输入为键种类与 `xref_norm` 归一后的名称或用途；只用于相等比较，不是任何对象的 ID）；对象 ID 没有标签（ADR-0025）。新增标签不改变任何既有 ID。
+- **标签表**（冻结，只追加）：`entity`、`soft`（实体，第 2.1 节）、`prov`（出处）、`req`（导入请求键）、`finding`（发现，ADR-0053）、`xref`（跨文件匹配键，ADR-0054 D191：输入为键种类与 `xref_norm` 归一后的名称或用途；只用于相等比较，不是任何对象的 ID）、`secret`（项目内的秘密规范值，第 2.2 节）；对象 ID 没有标签（ADR-0025）。新增标签不改变任何既有 ID。
 - 所有确定性实体 ID 都带项目 ID 密钥：手机号、身份证号等取值空间小，不带密钥的哈希可被穷举。项目 ID 密钥随项目共享，相同规范化输入生成相同规范值；共享项目的各端用相同密钥、类型、版本与规范值算出相同的 ID（SEC-001、ERS-003、ERS-010）。不同项目 ID 密钥不共用实体 ID。无明示作用域时文档前缀属于规范化输入，不与其它文档的未知作用域混为同一身份。
 - **canon_v**：规范化版本号，现为 `1`（`clairmap-contracts` 的 `CANON_VERSION`）。已冻结的规范值规则、2.6 的冻结小表与共享函数一旦修改，就必须升 canon_v，旧 ID 经 `alias_add` 与 `merge` 迁移。追加类型、关系与命名空间前缀不改变任何既有 ID，不升 canon_v（ERS-010）。
 - **黄金样例**（切片 8）：提及 ID 在 `crates/clairmap-rules/golden/mention-id-v1.jsonl`（由独立于实现的脚本按公式算出），实体 ID 与锚定软实体 ID 在 `crates/clairmap-core/src/infra/golden/`，规范值在 `crates/clairmap-rules/golden/canon-v1.jsonl`（文件头一行 `{"canon_v": 1}`，每行一个 `{type, raw, canonical | error}`）。程序的 `CANON_VERSION` 等于黄金文件的版本时输出必须逐行一致：改了已冻结的规则而没升 canon_v，测试失败；升了 canon_v 必须新增对应版本的黄金文件。项目库在第一次提交抽取结果时把 `canon_v` 与 `ontology_revision` 记进 `sys_meta`（storage.md 第 6.3 节）；库里的值比程序的大时抽取拒绝运行、其余功能照常（ERS-010 的〔I〕验收）。

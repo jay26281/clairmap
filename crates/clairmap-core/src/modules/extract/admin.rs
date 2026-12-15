@@ -1191,6 +1191,7 @@ pub(crate) fn probe_mentions(
     let candidates: Vec<clairmap_rules::engine::CandidateMention> = mentions
         .iter()
         .map(|mention| clairmap_rules::engine::CandidateMention {
+            description: None,
             id: mention.id.to_string(),
             block_id: mention.block_id.to_string(),
             span: mention.span,

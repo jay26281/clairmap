@@ -585,6 +585,7 @@ mod tests {
                 };
                 let kind = EntityType::Phone;
                 CandidateMention {
+                    description: None,
                     id: mention_id(&block_id, span, &[], kind),
                     block_id,
                     span,

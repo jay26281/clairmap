@@ -40,6 +40,7 @@ use super::session::FedBlock;
 use super::util::{
     floor_char_boundary, key_last_segment, key_prefix, shannon_entropy, trimmed_span,
 };
+use super::xref::{AccountDescription, DescriptionSlot, account_class};
 use super::{Compiled, ExtractError};
 use crate::ids::mention_id;
 use crate::validate;
@@ -1161,6 +1162,33 @@ impl<'a> UnitRun<'a> {
         }
         let parent_id = mention_id(&block.block_id, located.span, &located.parts, entity_type);
         let unbound = entity_type == EntityType::Service && bare_port(&located.value).is_some();
+        let description = rule.describes.as_ref().and_then(|groups| {
+            if self.relaxed {
+                return None;
+            }
+            let Groups::Captures { captures, .. } = value_captures? else {
+                return None;
+            };
+            let slot = |index| {
+                let hit = capture(captures, index)?;
+                (hit.len() <= rule.max_len)
+                    .then(|| {
+                        DescriptionSlot::new(&block.block_id, &block.text, hit.start(), hit.end())
+                    })
+                    .flatten()
+            };
+            let target = slot(groups.target);
+            let class = match slot(groups.class) {
+                Some(value) => Some((account_class(&value.text)?, value)),
+                None => None,
+            };
+            let description = AccountDescription {
+                target,
+                class,
+                purpose: groups.purpose.and_then(slot),
+            };
+            (!description.is_empty()).then(|| Box::new(description))
+        });
         let main = self.drafts.len();
         self.drafts.push(Draft {
             rule: Some(rule.index),
@@ -1171,6 +1199,7 @@ impl<'a> UnitRun<'a> {
             value: located.value,
             entity_type,
             attributes,
+            description,
             parent: None,
             parent_id: None,
             role: Role::Main,
@@ -1208,6 +1237,7 @@ impl<'a> UnitRun<'a> {
                 value: located.value,
                 entity_type: nested.entity_type,
                 attributes,
+                description: None,
                 parent: Some(main),
                 parent_id: Some(parent_id.clone()),
                 role: Role::Child,
@@ -1266,6 +1296,7 @@ impl<'a> UnitRun<'a> {
                         value,
                         entity_type: binding.entity_type,
                         attributes,
+                        description: None,
                         parent: Some(main),
                         parent_id: Some(parent_id.clone()),
                         role: Role::Sibling,

@@ -473,6 +473,7 @@ pub(crate) mod fake {
         confidence: f32,
     ) -> CandidateMention {
         CandidateMention {
+            description: None,
             id: mention_id(block_id, span, &parts, entity_type),
             block_id: block_id.to_string(),
             span,

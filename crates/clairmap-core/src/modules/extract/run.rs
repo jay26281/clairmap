@@ -324,6 +324,7 @@ fn run_extract_with_commit(
         backend,
         on_commit,
         context: CommitContext {
+            ids: crate::infra::ids::HmacIds::new(session.keys.id_key()),
             proof,
             judgement_revisions,
             fingerprint: fingerprint.clone(),
@@ -673,6 +674,7 @@ fn thread_count(configured: u32) -> usize {
 
 /// 提交一批结果时不变的上下文。
 struct CommitContext {
+    ids: crate::infra::ids::HmacIds,
     judgement_revisions: Vec<String>,
     proof: Option<RuleProof>,
     fingerprint: String,
@@ -1283,6 +1285,7 @@ fn commit_batch(
             &context.judgement_revisions,
             &extraction.mentions,
         )?;
+        let rule_mentions = super::derived_keys::prepare(rule_mentions, &context.ids);
         let mentions =
             store::write_rule_mentions(tx, document_id, &rule_mentions, keep_column_scores)?;
         if keep_column_scores {
@@ -2739,6 +2742,146 @@ mod tests {
         assert_eq!(summary.done, 1);
     }
 
+    #[test]
+    fn ext_012_xref_commit_matches_ledger_and_prose_without_storing_description_text() {
+        use clairmap_contracts::ontology::{AttributePair, MentionPart};
+        let project = TestProject::new();
+        let session = &project.session;
+        let mut ledger = blocks(
+            DOC_A,
+            &[
+                "",
+                "账号",
+                "所在系统",
+                "账号类型",
+                "用途",
+                "report_user",
+                "ＳｔｏｒｅＤＢ",
+                "数据库应用账号",
+                "每日　核对",
+            ],
+        );
+        ledger[0].kind = BlockKind::Table {
+            rows: 2,
+            columns: 4,
+        };
+        for (index, cell) in ledger.iter_mut().skip(1).enumerate() {
+            cell.parent = Some(0);
+            cell.kind = BlockKind::TableCell {
+                row: (index / 4) as u32,
+                column: (index % 4) as u32,
+                row_span: 1,
+                col_span: 1,
+            };
+        }
+        let purpose_block = ledger[8].id.clone();
+        commit_ir(session, DOC_A, 0, ledger, Vec::new());
+        commit_ir(
+            session,
+            DOC_B,
+            0,
+            blocks(
+                DOC_B,
+                &["storedb 上给“每日 核对”用的数据库应用账号口令改成了 Demo#30"],
+            ),
+            Vec::new(),
+        );
+        run_extract(
+            session,
+            &project.runtime.global,
+            &request(ExtractScope::Queued),
+            None,
+        )
+        .expect("抽取账号与口令的描述");
+        let account = rows(session, DOC_A)
+            .into_iter()
+            .find(|row| row.entity_type == "account")
+            .expect("账号提及");
+        let secret = rows(session, DOC_B)
+            .into_iter()
+            .find(|row| row.entity_type == "credential")
+            .expect("口令提及");
+        let attrs = |value: &str| serde_json::from_str::<Vec<AttributePair>>(value).expect("属性");
+        let a = attrs(&account.attributes);
+        let b = attrs(&secret.attributes);
+        for name in ["_xref_target", "_xref_class", "_xref_purpose"] {
+            let key = |attrs: &[AttributePair]| {
+                attrs
+                    .iter()
+                    .find(|attr| attr.name == name)
+                    .expect("账号描述字段")
+                    .value
+                    .clone()
+            };
+            assert!(key(&a) == key(&b));
+        }
+        assert!(
+            a.iter()
+                .any(|attr| attr.name == "account_kind" && attr.value == "database")
+        );
+        let purpose = a
+            .iter()
+            .find(|attr| attr.name == "_xref_purpose_span")
+            .expect("用途定位");
+        let part: MentionPart = serde_json::from_str(&purpose.value).expect("区间");
+        assert!(part.block_id == purpose_block && part.span.start == 0);
+        assert!(
+            !account.attributes.contains("ＳｔｏｒｅＤＢ")
+                && !secret.attributes.contains("storedb")
+        );
+        assert!(!account.attributes.contains("每日") && !secret.attributes.contains("每日"));
+        let detail = with_view(session, |view| mention_detail(view, &account.id, false))
+            .expect("读取账号")
+            .expect("账号详情");
+        assert!(
+            detail
+                .mention
+                .attributes
+                .iter()
+                .all(|attr| !attr.name.starts_with("_xref_"))
+        );
+    }
+
+    #[test]
+    fn ext_007_wireguard_private_key_gets_project_scoped_canonical_value() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let fixture = STANDARD.encode([0x42; 32]);
+        let assignment = format!("PrivateKey = {fixture}");
+        let mut values = Vec::new();
+        for _ in 0..2 {
+            let project = TestProject::new();
+            let session = &project.session;
+            commit_ir(session, DOC_A, 0, blocks(DOC_A, &[&assignment]), Vec::new());
+            let mut structured = block_in(DOC_B, 0, &fixture);
+            structured.kind = BlockKind::KeyValue {
+                key: "wireguard.Interface.PrivateKey".into(),
+            };
+            commit_ir(session, DOC_B, 0, vec![structured], Vec::new());
+            run_extract(
+                session,
+                &project.runtime.global,
+                &request(ExtractScope::Queued),
+                None,
+            )
+            .expect("抽取虚构的 WireGuard 私钥");
+            let row = |doc| {
+                rows(session, doc)
+                    .into_iter()
+                    .find(|r| r.entity_type == "private_key")
+                    .expect("私钥提及")
+            };
+            let first = row(DOC_A);
+            assert!(first.normalized == row(DOC_B).normalized);
+            assert!(!first.attributes.contains("canon_pending"));
+            let normalized = first.normalized.expect("密钥具有规范值");
+            assert!(
+                normalized.starts_with("wireguard:hmac-sha256:") && !normalized.contains(&fixture)
+            );
+            values.push(normalized);
+        }
+        assert!(values[0] != values[1]);
+    }
+
     /// 嵌套提及的 `parent_id` 与复合提及的附加区间（`parts`）落库并读得回来；证据每个区间一条，子提及列在父提及下
     /// （EXT-012、D94 第 5 点、D98 第 4 点）。
     // REQ: EXT-012
@@ -3361,6 +3504,7 @@ mod tests {
             Vec::new(),
         );
         let context = CommitContext {
+            ids: crate::infra::ids::HmacIds::new(p.session.keys.id_key()),
             judgement_revisions: Vec::new(),
             proof: None,
             fingerprint: "0".repeat(64),

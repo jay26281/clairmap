@@ -667,6 +667,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
+ "unicode-normalization",
  "uuid",
  "x25519-dalek",
  "zeroize",
