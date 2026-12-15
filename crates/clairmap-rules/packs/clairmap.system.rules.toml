@@ -463,7 +463,7 @@ exclude = ['^(?i:true|false|none|null|nil|yes|no|on|off|unknown|default|required
 [rules.matcher]
 type = "key_value"
 keys = ["username", "user", "user_name", "login", "login_name", "account", "account_name", "acct", "db_user", "dbuser", "db_username", "ftp_user", "ftpuser", "smtp_user", "mail_user", "imap_user", "bind_user", "sap_user", "oracle_user", "app_user", "web_user", "admin_user", "run_as_user", "service_user", "defaultusername", "defaultaccount", "localadminuser", "login_user", "sasl_user", "ops_user", "if_user", "test_user", "gw_admin_user"]
-value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.\\-]{0,63}@[A-Za-z0-9_.-]{1,253}:[0-9]{1,5}(?:/(?:tcp|udp))?|[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
+value_pattern = '^(?P<value>[A-Za-z0-9][A-Za-z0-9_.\\-]{0,63}@(?:[A-Za-z0-9_.-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\]):[0-9]{1,5}(?:/(?i-u:tcp|udp|sctp|dccp))?|[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})$'
 
 [[rules.examples.positive]]
 text = "username = app_ro"
@@ -473,10 +473,17 @@ expect_normalized = "?doc:doc_sample#app_ro"
 [[rules.examples.positive]]
 text = "username = app_ro@192.0.2.14:5432"
 expect = "app_ro@192.0.2.14:5432"
+expect_normalized = "app_ro@192.0.2.14:5432/tcp"
 
 [[rules.examples.positive]]
 text = "username = app_ro@192.0.2.14:5432/tcp"
 expect = "app_ro@192.0.2.14:5432/tcp"
+expect_normalized = "app_ro@192.0.2.14:5432/tcp"
+
+[[rules.examples.positive]]
+text = "username = app_ro@[2001:db8::12]:8443/UDP"
+expect = "app_ro@[2001:db8::12]:8443/UDP"
+expect_normalized = "app_ro@[2001:db8::12]:8443/udp"
 
 [[rules.examples.positive]]
 text = "datasource.user = svc_report"
@@ -867,6 +874,90 @@ text = "账号已停用，用户名为空"
 text = "The account is locked by policy"
 
 [[rules]]
+id = "sys.account-domain-note"
+name = "便签中带域账号括注的账号"
+category = "system"
+severity = "info"
+produces = "account"
+confidence = 0.65
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?-u:\b)(?P<value>[A-Za-z][0-9A-Za-z_.-]{0,63})[ \t]*[（(][ \t]*域账号[ \t]*[（(][0-9A-Za-z-]{1,63}(?:\.[0-9A-Za-z-]{1,63}){1,6}[）)][ \t]*[）)][ \t]*/[ \t]*[^ \t\r\n/]'''
+value_group = "value"
+
+[[rules.examples.positive]]
+text = 'ops_reader（域账号（staff.example.com）） / Demo#Pass26'
+expect = 'ops_reader'
+expect_normalized = 'ops_reader@ad:staff.example.com'
+
+[[rules.examples.positive]]
+text = 'alex_ops (域账号 (ad.example.com)) / N3w#OnlyForDemo'
+expect = 'alex_ops'
+
+[[rules.examples.negative]]
+text = 'alex_ops（联系域（staff.example.com）） / 排班'
+
+[[rules.examples.negative]]
+text = 'alex_ops（域账号（staff.example.com））'
+
+[[rules]]
+id = "sys.account-host-note"
+name = "便签中主机所属的明确账号"
+category = "system"
+severity = "info"
+produces = "account"
+confidence = 0.66
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?:^|[ \t，,、；;。])[0-9A-Za-z][0-9A-Za-z.-]{1,126}[ \t]*的[ \t]*(?P<value>[A-Za-z][0-9A-Za-z_.-]{0,63})[ \t]*(?:(?:口令|密码)[ \t]*(?:是|为|[:：=])|也用(?:这个|同一个(?:口令|密码)))'''
+value_group = "value"
+
+[[rules.examples.positive]]
+text = 'demo-db01 的 operator 口令是 Demo#Pass26'
+expect = 'operator'
+
+[[rules.examples.positive]]
+text = '主机 jump-02.example.com 的 shift_admin 也用这个'
+expect = 'shift_admin'
+expect_normalized = 'shift_admin@jump-02.example.com'
+
+[[rules.examples.negative]]
+text = 'demo-db01 的维护计划'
+
+[[rules.examples.negative]]
+text = 'demo-db01 建议用账号 operator'
+
+[[rules]]
+id = "sys.host-account-note"
+name = "便签的本地主机与账号短句"
+category = "system"
+severity = "info"
+produces = "host"
+confidence = 0.56
+exclude = ['^[A-Za-z]+$', '^(?i:localhost|hostname|changeme|default)$']
+
+[rules.matcher]
+type = "regex"
+pattern = '''(?:^|[ \t，,、；;。])(?P<value>[A-Za-z][0-9A-Za-z.-]{1,126})[ \t]*的[ \t]*[A-Za-z][0-9A-Za-z_.-]{0,63}[ \t]*(?:(?:口令|密码)[ \t]*(?:是|为|[:：=])|也用(?:这个|同一个(?:口令|密码)))'''
+value_group = "value"
+
+[[rules.examples.positive]]
+text = 'demo-db01 的 operator 口令是 Demo#Pass26'
+expect = 'demo-db01'
+
+[[rules.examples.positive]]
+text = '另一台服务器 jump-02.example.com 的 shift_admin 也用这个'
+expect = 'jump-02.example.com'
+
+[[rules.examples.negative]]
+text = '同一事项的说明'
+
+[[rules.examples.negative]]
+text = '这台 localhost 的 operator 口令是 Demo#Pass26'
+
+[[rules]]
 id = "sys.account-ssh-target"
 name = "ssh / scp 命令里的 用户@主机"
 category = "identity"
@@ -1166,7 +1257,7 @@ exclude = ['\$\{', '^%[A-Za-z_]+%$', '^<[^>]+>$']
 # `jdbc:mysql://10.12.5.21:3306/lc_oa?user=oa_app&password=…`：账号的系统标识由引擎从同一行的地址端口绑定。
 [rules.matcher]
 type = "regex"
-pattern = '(?i-u:jdbc:[a-z0-9+.-]+://)[^ \t"?]+\?(?:[^ \t"#]*?[?&])?(?i-u:user(?:name|_name)?=)(?P<value>[A-Za-z0-9][A-Za-z0-9_.@\\-]{0,63})(?:$|[^0-9A-Za-z_.@-])'
+pattern = '(?i-u:jdbc:[a-z0-9+.-]+://)[^ \t"?]+\?(?:[^ \t"#]*?[?&])?(?i-u:user(?:name|_name)?=)(?P<value>(?:[A-Za-z0-9]|%[0-9A-Fa-f]{2})(?:[A-Za-z0-9_.@\\-]|%[0-9A-Fa-f]{2}){0,63})(?:$|[^0-9A-Za-z_.@%\\-])'
 value_group = "value"
 
 [[rules.examples.positive]]
@@ -1179,8 +1270,16 @@ text = "jdbc:postgresql://db.example.com:5432/report?ssl=true&username=report_ro
 expect = "report_ro"
 expect_normalized = "?doc:doc_sample#report_ro"
 
+[[rules.examples.positive]]
+text = "jdbc:postgresql://db.example.com:5432/report?user=report%5Freader"
+expect = "report%5Freader"
+expect_normalized = "?doc:doc_sample#report_reader"
+
 [[rules.examples.negative]]
 text = "jdbc:mysql://10.12.5.21:3306/lc_oa?useSSL=false&serverTimezone=UTC"
+
+[[rules.examples.negative]]
+text = "jdbc:postgresql://db.example.com:5432/report?user=report%00name"
 
 [[rules.examples.negative]]
 text = "https://www.example.com/login?user=demo"

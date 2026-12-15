@@ -1469,7 +1469,7 @@ value_group = "v"
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     let table = [
         InputBlock::paragraph("blk_table", "").kind(BlockKind::Table {
-            rows: 3,
+            rows: 4,
             columns: 2,
         }),
         InputBlock::cell("blk_r0c0", 0, 0, "192.0.2.5", 0),
@@ -1478,6 +1478,8 @@ value_group = "v"
         InputBlock::cell("blk_r1c1", 1, 1, "root@localhost", 0),
         InputBlock::cell("blk_r2c0", 2, 0, "192.0.2.5", 0),
         InputBlock::cell("blk_r2c1", 2, 1, "root@db.example:3306", 0),
+        InputBlock::cell("blk_r3c0", 3, 0, "192.0.2.5", 0),
+        InputBlock::cell("blk_r3c1", 3, 1, "root@db.example:65536", 0),
     ];
     let extraction = run(&ruleset, &table);
     let account = |raw: &str| {
@@ -1501,8 +1503,12 @@ value_group = "v"
     );
     assert_eq!(
         account("root@db.example:3306"),
-        Some("root@192.0.2.5".to_string()),
-        "带端口的写法过不了 host_key：照近邻"
+        Some("root@db.example:3306/tcp".to_string()),
+        "已校验的显式服务优先于近邻"
+    );
+    assert!(
+        account("root@db.example:65536")
+            .is_some_and(|scope| scope.starts_with("?doc:") && scope.ends_with("#root"))
     );
     // 没有近邻时：FQDN 与 IPv6 照原文，其余文档内未知。
     let extraction = lines(

@@ -7,6 +7,8 @@
 //! `sample_value: …`。接口文档里的这些值是写文档的人填的示例，不是秘密；键值块（YAML、JSON 展开后）看键路径的末段。
 //! 不丢弃：打 `example` 标记、置信度封顶 0.3。只看凭据、访问密钥与口令哈希。
 
+use clairmap_contracts::ontology::EntityType;
+
 use super::hash_like_commit::is_secret_type;
 use super::util::{any_occurrence, block_key, ends_with_label, last_key_segment};
 use super::{NoiseContext, NoiseFilter, NoiseVerdict};
@@ -42,11 +44,14 @@ impl NoiseFilter for OpenapiExample {
         });
         let labeled = any_occurrence(ctx.line, ctx.value, |occurrence| {
             // `"example": "…"` 的键名带着引号；去掉连接符后比对键名
-            ends_with_label(
-                occurrence.before.trim_end_matches(['"', '\'']),
-                &EXAMPLE_LABELS,
-            )
-            .is_some()
+            let before = occurrence.before.trim_end_matches(['"', '\'']);
+            ends_with_label(before, &EXAMPLE_LABELS).is_some()
+                || (ctx.entity_type == EntityType::AccessKey
+                    && ends_with_label(
+                        before,
+                        &["example key", "sample key", "示例 key", "样例 key"],
+                    )
+                    .is_some())
         });
         if keyed || labeled {
             NoiseVerdict::Example

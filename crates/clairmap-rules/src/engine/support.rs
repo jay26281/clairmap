@@ -51,6 +51,22 @@ pub fn record_role(attributes: &[AttributePair]) -> Option<(&str, &str)> {
     Some((group, role))
 }
 
+/// 当前短句引用的上一条明确记录。只有匹配器生成的账号记录能带此键。
+pub fn reused_record(attributes: &[AttributePair]) -> Option<&str> {
+    let (own, role) = record_role(attributes)?;
+    (role == "account").then_some(())?;
+    let mut values = attributes
+        .iter()
+        .filter(|attribute| attribute.name == super::prose::REUSES);
+    let from = values.next()?.value.as_str();
+    (from != own
+        && from.len() == 32
+        && from
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && values.next().is_none())
+    .then_some(from)
+}
 /// 已按单格核对的模型列，与物理第 0 行的确定性表头共享记录编号。
 pub fn model_table_record(
     attrs: &mut Vec<AttributePair>,
