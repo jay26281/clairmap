@@ -6,6 +6,7 @@ use clairmap_contracts::ir::{
     BlockKind, FieldPathSegment, FieldRecord, FieldStructure, TextOrigin,
 };
 use clairmap_contracts::ontology::EntityType;
+use clairmap_contracts::rulepack::Validator;
 
 use super::confidence::{Shape, Signals};
 use super::matching::bind_group_id;
@@ -125,6 +126,9 @@ impl Label {
             | "phone" => Self::Phone,
             "邮箱" | "电子邮箱" | "邮件地址" | "email" | "mail" => Self::Email,
             "身份证号" | "身份证号码" | "身份证" | "证件号码" | "证件号" | "id_card" => {
+                Self::IdCard
+            }
+            label if label.ends_with("的证件号") || label.ends_with("的证件号码") => {
                 Self::IdCard
             }
             "卡号" | "银行卡号" | "银行卡" | "借记卡号" | "信用卡号" | "card_no" | "bank_card" => {
@@ -611,6 +615,43 @@ fn supports_rows(rows: &[&[FedBlock]], boundary: u32, fields: &BTreeMap<u32, Hea
     seen.len() >= need
 }
 
+/// 含糊的“对应账号或主机”列只有连续样本全是姓名形态，且同一行都有通过校验的身份证号，才作人名列。
+fn person_from_identity_rows(rows: &[&[FedBlock]], fields: &mut BTreeMap<u32, Header>) {
+    if fields.values().any(|field| field.label == Label::Person) {
+        return;
+    }
+    let single_column = |label| {
+        let mut found = fields.iter().filter(|(_, header)| header.label == label);
+        let (&column, _) = found.next()?;
+        found.next().is_none().then_some(column)
+    };
+    let Some((name, id)) = single_column(Label::AccountOrHost).zip(single_column(Label::IdCard))
+    else {
+        return;
+    };
+    let mut checked = 0;
+    for row in rows.iter().take(START_ROWS) {
+        let cell = |column| {
+            nonempty_native_cells(row)
+                .find(|cell| col_of(cell) == column && span(cell) == (1, 1))
+                .map(|cell| cell.text.trim())
+        };
+        let Some(value) = cell(name) else { break };
+        if label(&row[0]).is_some()
+            || Shape::person(value) != Shape::Fits
+            || cell(id).is_none_or(|value| !crate::validate::check(&Validator::IdCard, value))
+        {
+            return;
+        }
+        checked += 1;
+    }
+    if checked >= 2
+        && let Some(header) = fields.get_mut(&name)
+    {
+        header.label = Label::Person;
+    }
+}
+
 fn title_row(row: &[FedBlock]) -> bool {
     let mut cells = nonempty_native_cells(row);
     cells.next().is_none_or(|cell| label(cell).is_none()) && cells.next().is_none()
@@ -702,8 +743,12 @@ impl Layout {
                     }
                 }
             }
-            supports_rows(&rows[index + 1..], boundary, &fields)
-                .then_some(Self::Rows { boundary, fields })
+            let values = &rows[index + 1..];
+            if !supports_rows(values, boundary, &fields) {
+                return None;
+            }
+            person_from_identity_rows(values, &mut fields);
+            Some(Self::Rows { boundary, fields })
         });
         let choice = choices.next()?;
         choices.next().is_none().then_some(choice)

@@ -667,7 +667,7 @@ fn record_edges(
     services: &UrlServices<'_>,
     out: &mut Deriver,
 ) -> Result<(), SqlError> {
-    for (&(_, group), record) in records {
+    for (&(document, group), record) in records {
         let proof = Some((group, RelationRecordBasis::Structure));
         let target = Record::unique(record.target());
         let account = Record::unique(record.account);
@@ -677,13 +677,14 @@ fn record_edges(
             out.add_supported(RelationType::HasEndpoint, host, address, Vec::new(), proof)?;
         }
         if let Some(person) = Record::unique(record.person) {
-            for (ty, slot) in [
-                (RelationType::Owns, record.phone),
-                (RelationType::Owns, record.email),
-                (RelationType::Owns, record.bank_card),
-                (RelationType::IdentifiedBy, record.id_card),
+            // 名册的邮箱即使在保留域名下，明确的同行配对仍是可核对的示例边。
+            for (ty, value) in [
+                (RelationType::Owns, Record::unique(record.phone)),
+                (RelationType::Owns, record.email.and_then(Unique::get)),
+                (RelationType::Owns, Record::unique(record.bank_card)),
+                (RelationType::IdentifiedBy, Record::unique(record.id_card)),
             ] {
-                if let Some(value) = Record::unique(slot) {
+                if let Some(value) = value {
                     out.add_supported(ty, person, value, Vec::new(), proof)?;
                 }
             }
@@ -699,6 +700,16 @@ fn record_edges(
                 Vec::new(),
                 proof,
             )?;
+        } else if record.credential.is_none()
+            && let Some(account) = account
+            && let Some(from) = support::reused_record(&account.mention.attributes)
+            && let Some(secret) = records
+                .get(&(document, from))
+                .and_then(|source| Record::unique(source.credential))
+            && account.mention.block_id == secret.mention.block_id
+        {
+            // “也用这个”只引用匹配器核对过的前一明确短句。
+            out.add_near(RelationType::UsesCredential, account, secret, -0.35)?;
         }
         if let Some((target, port)) = target.zip(Record::unique(record.port))
             && same_service_target(target, port)
@@ -1586,6 +1597,27 @@ mod tests {
             record_edges(&collect_records(&direct), &UrlServices::new(), &mut out)
                 .is_err_and(|e| projection_budget_exceeded(&e))
         );
+    }
+
+    #[test]
+    fn grf_001_explicit_roster_email_can_link_at_example_confidence() {
+        let mut person = mention(1, E::Person, "顾星桥");
+        let mut email = mention(2, E::Email, "fixture_roster@example.com");
+        let mut phone = mention(3, E::Phone, "+8613800000000");
+        email.example = true;
+        phone.example = true;
+        in_record(&mut person, GROUP, "person");
+        in_record(&mut email, GROUP, "email");
+        in_record(&mut phone, GROUP, "phone");
+        let mut mentions = [person, email, phone];
+        let assignments = assigned(&mentions);
+        let edges = derive(&[], &mentions, &assignments, 1).unwrap();
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].ty, R::Owns);
+        assert_eq!(edges[0].evidence[1].mention, mentions[1].id);
+        assert!(edges[0].confidence <= 0.30);
+        mentions[1].attributes.clear();
+        assert!(derive(&[], &mentions, &assignments, 1).unwrap().is_empty());
     }
 
     #[test]

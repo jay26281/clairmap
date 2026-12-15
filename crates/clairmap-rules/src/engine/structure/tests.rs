@@ -1009,7 +1009,38 @@ fn ext_012_account_at_address_and_port_cells_pair_with_their_password() {
     let account = get(&mentions, "block_3", EntityType::Account);
     let password = get(&mentions, "block_4", EntityType::Credential);
     assert_eq!(
+        account.normalized.as_deref(),
+        Some("fixture_pg@192.0.2.14:5432/tcp")
+    );
+    assert_eq!(
         attribute(account, RECORD_GROUP),
         attribute(password, RECORD_GROUP)
     );
+}
+
+#[test]
+fn ext_012_identity_column_disambiguates_persons_only_with_valid_row_samples() {
+    for (second_id, expected) in [("990001199108030022", true), ("990001199108030023", false)] {
+        let mentions = extract(
+            strict_builtin_rules(),
+            &[
+                (table(), ""),
+                (cell(0, 0), "对应账号或主机"),
+                (cell(0, 1), "完成登记的证件号"),
+                (cell(1, 0), "顾星桥"),
+                (cell(1, 1), "990001199003020012"),
+                (cell(2, 0), "乔雨枫"),
+                (cell(2, 1), second_id),
+            ],
+        );
+        if expected {
+            let person = get(&mentions, "block_3", EntityType::Person);
+            let id = get(&mentions, "block_4", EntityType::IdCard);
+            assert_eq!(attribute(person, RECORD_ROLE), Some("person"));
+            assert_eq!(attribute(id, RECORD_ROLE), Some("id_card"));
+            assert_eq!(attribute(person, RECORD_GROUP), attribute(id, RECORD_GROUP));
+        } else {
+            assert!(of_type(&mentions, EntityType::Person).is_empty());
+        }
+    }
 }
