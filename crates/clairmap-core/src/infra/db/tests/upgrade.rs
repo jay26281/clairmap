@@ -566,6 +566,30 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PIPELINE_FAILURE_SEED,
         check: check_risk_1,
     },
+    FreezePoint {
+        name: "graph_xref_risk_totals",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 6),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_risk_1,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -987,6 +1011,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("nav", 1),
             ("cls", 1),
             ("rsk", 1),
+        ],
+        0xd423_eb4f_d828_3f80,
+    ),
+    (
+        "graph_xref_risk_totals",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 6),
         ],
         0xd423_eb4f_d828_3f80,
     ),
@@ -2453,6 +2499,8 @@ fn nfr_006_freeze_points_are_well_formed_and_in_order() {
         let parents = match later.name {
             "risk_1" => vec![point("pipeline_current")],
             "navigation_classify_risk" => vec![&pair[0], point("navigation_classify")],
+            "graph_xref" => vec![point("navigation_classify_risk")],
+            "graph_xref_risk_totals" => vec![&pair[0], point("risk_3")],
             _ => vec![&pair[0]],
         };
         for parent in parents {
@@ -3363,4 +3411,9 @@ fn nfr_006_upgrade_from_navigation_classify_risk_preserves_projects() {
 #[test]
 fn nfr_006_upgrade_from_graph_xref_preserves_projects() {
     run_point("graph_xref");
+}
+
+#[test]
+fn nfr_006_upgrade_from_graph_xref_risk_totals_preserves_projects() {
+    run_point("graph_xref_risk_totals");
 }
