@@ -387,20 +387,13 @@ impl RiskSnapshot {
                     let mut pos = Position::default();
                     check()?;
                     while let Some((show, next)) =
-                        graph::relation_detail(graph, &row.id, &pos, 128)?
+                        graph::relation_detail_for_basis(graph, &row.id, &pos, 128, filter.basis)?
                     {
                         check()?;
                         documents.extend(
                             show.evidence
                                 .into_iter()
-                                .filter(|e| {
-                                    !e.retired
-                                        && !e.unavailable
-                                        && !matches!(
-                                            e.role.as_str(),
-                                            "account" | "credential" | "xref_binding"
-                                        )
-                                })
+                                .filter(|e| !e.retired && !e.unavailable)
                                 .map(|e| e.document_id),
                         );
                         attributes = show.attributes;

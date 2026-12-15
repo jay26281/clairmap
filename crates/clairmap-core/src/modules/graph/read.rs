@@ -907,11 +907,28 @@ pub(crate) fn relation_detail(
     start: &Position,
     limit: u32,
 ) -> ReadResult<Option<(RelationShow, Option<Position>)>> {
+    relation_detail_for_basis(snap, id, start, limit, None)
+}
+
+pub(crate) fn relation_detail_for_basis(
+    snap: &Snapshot<'_, '_>,
+    id: &str,
+    start: &Position,
+    limit: u32,
+    basis: Option<RelationBasis>,
+) -> ReadResult<Option<(RelationShow, Option<Position>)>> {
     if !full_id(id, "rel_") {
         return Err(ReadError::Usage);
     }
     let Some(edge) = store::by_id(snap.view, id)? else {
         return Ok(None);
+    };
+    if !matching_basis(&edge, basis) {
+        return Ok(None);
+    }
+    let filter = RelationFilter {
+        basis,
+        ..Default::default()
     };
     let Some(basis) = summary(snap, &edge, &EvidenceFilter::default(), true)? else {
         return Ok(None);
@@ -920,13 +937,7 @@ pub(crate) fn relation_detail(
     let (mut relation, members) = if basis.retired || basis.state == Status::Rejected {
         (basis, vec![id.to_owned()])
     } else {
-        aggregate(
-            snap,
-            &edge,
-            &GroupKey::of(&edge)?,
-            &RelationFilter::default(),
-            None,
-        )?
+        aggregate(snap, &edge, &GroupKey::of(&edge)?, &filter, None)?
     };
     // 详情游标绑定用户请求的基础 ID，后续调用可直接沿用响应中同一个 ID。
     relation.id = id.to_owned();
