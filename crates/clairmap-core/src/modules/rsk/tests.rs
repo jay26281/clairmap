@@ -391,6 +391,106 @@ fn stage_risk_document(
 }
 
 #[test]
+fn grf_008_fresh_batch_matches_individual_finding_writes() {
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let mut first = draft();
+    first.evidence.push(evidence("doc_001"));
+    let mut second = draft();
+    second.id = "fnd_f0000000000000000000000000000001".into();
+    second.evidence.push(evidence("doc_002"));
+    second.canonical_entity = Some("ent_00000000000000000000000000000001".into());
+    let drafts = [&first, &second];
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+            |tx| {
+                assert_eq!(store::fresh_ids(&tx.query_view(), &drafts)?.len(), 2);
+                store::persist_fresh(tx, &drafts, "current")?;
+                assert!(store::fresh_ids(&tx.query_view(), &drafts)?.is_empty());
+                // 模拟升级前的行内明细，核对重算前后的读取结果。
+                tx.execute(
+                    "UPDATE rsk_finding SET payload=(SELECT payload FROM rsk_finding_body
+                     WHERE finding_id=?1) WHERE id=?1",
+                    &[first.id.as_str().into()],
+                )?;
+                tx.execute(
+                    "DELETE FROM rsk_finding_body WHERE finding_id=?1",
+                    &[first.id.as_str().into()],
+                )?;
+                for draft in drafts {
+                    assert_eq!(store::persist(tx, draft, "current")?, (false, false));
+                }
+                let payload = tx
+                    .query_view()
+                    .query_i64("SELECT count(*) FROM rsk_finding_body", &[])?;
+                assert_eq!(payload, 2);
+                Ok::<_, Error>(())
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn grf_008_asset_only_document_advances_risk_coverage() {
+    use crate::{
+        infra::ids::HmacIds,
+        modules::graph,
+        risk_read::{RiskRules, RiskSnapshot},
+    };
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let body = "测试样本·虚拟数据。巡检地址 192.0.2.40:8443/tcp。";
+    let note = command(&engine, "note.add", json!({"text":body,"no_parse":true}));
+    let id = note["document_id"].as_str().unwrap().to_owned();
+    graph::stage_paragraphs(&session, &id, 1, false, &[body]);
+    command(
+        &engine,
+        "pipeline.run",
+        json!({"segment":["extract","graph"]}),
+    );
+    assert_eq!(risk_row(&engine)["pending"], 1);
+    runtime
+        .global
+        .read(|global| {
+            Ok(session.db.read(|view| {
+                assert!(!crate::modules::extract::graph_mentions(view, &id, 100)?.is_empty());
+                let rules = RiskRules::load(global, view)?;
+                let ids = HmacIds::new(session.keys.id_key());
+                let snapshot =
+                    RiskSnapshot::load(view, global, &ids, std::slice::from_ref(&id), || false)
+                        .unwrap();
+                snapshot.with_facts(rules.dictionaries(), |reader| {
+                    assert_eq!(reader.facts().documents.len(), 1);
+                    assert!(reader.facts().mentions.is_empty());
+                });
+                Ok(())
+            }))
+        })
+        .unwrap()
+        .unwrap();
+    command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    let risk = risk_row(&engine);
+    assert_eq!(risk["done"], 1);
+    assert_eq!(risk["pending"], 0);
+    assert_eq!(
+        command(&engine, "finding.list", json!({}))["items"],
+        json!([])
+    );
+}
+
+#[test]
 fn grf_008_pipeline_waits_for_backfill_and_stale_approval_but_processes_new_documents() {
     use serde_json::json;
 

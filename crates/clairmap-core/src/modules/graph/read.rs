@@ -41,7 +41,7 @@ pub(crate) fn with_snapshot<T>(
     read_snapshot(view, global, None, false, true, f)
 }
 
-/// 风险重算核对所选资料的发布证明。该路径不需要项目级图谱失败明细。
+/// 风险重算使用所选资料的发布证明。
 pub(crate) fn with_risk_snapshot<T>(
     view: &Query<'_>,
     global: &Query<'_>,

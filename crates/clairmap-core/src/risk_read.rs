@@ -354,7 +354,7 @@ impl RiskSnapshot {
                 inputs.push((document.clone(), generation));
             }
         }
-        // 属性取值沿用全量读取的资料顺序，不依赖待办的入队先后。
+        // 按资料 ID 取属性，使增量与全量的取值顺序一致。
         inputs.sort_unstable();
         let mut snapshot = Self {
             generation: graph.generation,
@@ -364,9 +364,38 @@ impl RiskSnapshot {
         let mut pending = Vec::new();
         let mut canonicals = BTreeSet::new();
         let mut unmatched = BTreeSet::new();
+        for relation in graph::risk_relations(graph, &snapshot.documents, stopped)? {
+            canonicals.extend([
+                relation.relation.from.id.clone(),
+                relation.relation.to.id.clone(),
+            ]);
+            snapshot.relations.push(Relation {
+                row: relation.relation,
+                documents: relation.documents,
+                attributes: relation.attributes,
+            });
+        }
+        let relation_documents: BTreeSet<_> = snapshot
+            .relations
+            .iter()
+            .flat_map(|relation| relation.documents.iter().map(String::as_str))
+            .collect();
         for (document, generation) in &inputs {
             check()?;
             let rows = extract::graph_mentions(view, document, 100_001)?;
+            let external = parse::ir_external_refs(view, document, *generation)?;
+            // 纯网络地址和服务清单只登记已覆盖。风险关系与外部引用走完整的证据核对。
+            if external.is_empty()
+                && !relation_documents.contains(document.as_str())
+                && rows.iter().all(|row| {
+                    matches!(
+                        row.entity_type,
+                        EntityType::Ip | EntityType::Cidr | EntityType::Service
+                    )
+                })
+            {
+                continue;
+            }
             let assignments: BTreeMap<_, _> = resolve::risk_assignments(graph, document, &rows)?
                 .into_iter()
                 .map(|(mention, kind, canonical)| ((mention, kind), canonical))
@@ -415,7 +444,7 @@ impl RiskSnapshot {
             }
             let block_ids: BTreeMap<_, _> =
                 blocks.iter().map(|(id, (seq, ..))| (*seq, id)).collect();
-            for reference in parse::ir_external_refs(view, document, *generation)? {
+            for reference in external {
                 snapshot.external.push(External {
                     document: document.clone(),
                     kind: reference.kind,
@@ -464,17 +493,9 @@ impl RiskSnapshot {
                 });
             }
         }
-        let relations = graph::risk_relations(graph, &snapshot.documents, stopped)?;
-        for relation in relations {
-            canonicals.extend([
-                relation.relation.from.id.clone(),
-                relation.relation.to.id.clone(),
-            ]);
-            snapshot.relations.push(Relation {
-                row: relation.relation,
-                documents: relation.documents,
-                attributes: relation.attributes,
-            });
+        if canonicals.is_empty() && unmatched.is_empty() {
+            snapshot.mentions = pending.into_iter().map(|item| item.mention).collect();
+            return Ok(snapshot);
         }
         let members = resolve::risk_members(graph, &canonicals, &unmatched)?;
         for row in members.members {

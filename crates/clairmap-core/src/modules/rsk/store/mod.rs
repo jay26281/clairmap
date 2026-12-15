@@ -623,6 +623,128 @@ pub(super) fn retire(tx: &mut Tx<'_>, id: &str) -> Result<bool, Error> {
     Ok(changed)
 }
 
+// 只为没有旧记录和别名的发现走批量插入。已有发现的证据首见时间与别名由 persist 保留。
+pub(super) fn fresh_ids<'a>(
+    view: &Query<'_>,
+    drafts: &[&'a FindingDraft],
+) -> Result<BTreeSet<&'a str>, SqlError> {
+    let mut ids: BTreeSet<_> = drafts
+        .iter()
+        .filter(|draft| {
+            draft.aliases.is_empty() && draft.evidence.len() <= 256 && draft.impact.len() <= 256
+        })
+        .map(|draft| draft.id.as_str())
+        .collect();
+    if ids.len() != drafts.len() || ids.len() < 2 {
+        return Ok(BTreeSet::new());
+    }
+    let json = encode(&ids)?;
+    let present = view.query_all(
+        "SELECT f.id FROM json_each(?1) j CROSS JOIN rsk_finding f ON f.id=j.value",
+        &[json.as_str().into()],
+        |row| row.get_text(0),
+    )?;
+    for id in present {
+        ids.remove(id.as_str());
+    }
+    Ok(ids)
+}
+
+fn subjects(draft: &FindingDraft) -> BTreeSet<(&str, &str, bool)> {
+    let mut subjects: BTreeSet<_> = draft
+        .impact
+        .iter()
+        .filter(|item| item.entity_type.is_some())
+        .map(|item| (item.id.as_str(), item.role.as_str(), item.client_asset))
+        .collect();
+    if let Some(id) = draft.canonical_entity.as_deref() {
+        subjects.insert((id, "subject", true));
+    }
+    subjects
+}
+
+pub(super) fn persist_fresh(
+    tx: &mut Tx<'_>,
+    drafts: &[&FindingDraft],
+    fingerprint: &str,
+) -> Result<(), Error> {
+    let now = tx.hlc_packed();
+    let client = tx.client_id().to_owned();
+    for page in drafts.chunks(64) {
+        let mut findings = Vec::with_capacity(page.len());
+        let mut evidence_rows = Vec::new();
+        let mut subject_rows = Vec::new();
+        for draft in page {
+            let id = draft.id.as_str();
+            findings.push((
+                id,
+                draft.anchor.kind.as_str(),
+                draft.anchor.key.as_str(),
+                draft.finding_type.as_str(),
+                draft.rule.as_str(),
+                draft.severity.level as i64,
+                f64::from(draft.score.score),
+                enum_code(&draft.confidence.band)?,
+                draft.model_only,
+                encode(&Payload::from(*draft))?,
+            ));
+            for evidence in &draft.evidence {
+                evidence_rows.push((
+                    id,
+                    evidence_key(evidence)?,
+                    evidence_document(&evidence.reference),
+                    encode(evidence)?,
+                ));
+            }
+            subject_rows.extend(
+                subjects(draft)
+                    .into_iter()
+                    .map(|(entity, role, asset)| (id, entity, role, asset)),
+            );
+        }
+        let body = serde_json::to_string(&findings).map_err(|_| Error::Integrity)?;
+        tx.execute(
+            "INSERT INTO rsk_finding(id,canonical_id,anchor_kind,anchor_key,finding_type,rule,severity,score,band,
+             display_state,active,model_only,fingerprint,payload,last_seen,created_by,created_hlc)
+             SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),
+               json_extract(j.value,'$[2]'),json_extract(j.value,'$[3]'),json_extract(j.value,'$[4]'),
+               json_extract(j.value,'$[5]'),json_extract(j.value,'$[6]'),json_extract(j.value,'$[7]'),
+               'new',1,json_extract(j.value,'$[8]'),?1,'{}',?2,?3,?2
+             FROM json_each(?4) j",
+            &[fingerprint.into(), now.into(), client.as_str().into(), body.as_str().into()],
+        )?;
+        tx.execute(
+            "INSERT INTO rsk_finding_body(finding_id,payload,created_by,created_hlc)
+             SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[9]'),?1,?2 FROM json_each(?3) j",
+            &[client.as_str().into(), now.into(), body.as_str().into()],
+        )?;
+        for references in evidence_rows.chunks(256) {
+            let rows = serde_json::to_string(references).map_err(|_| Error::Integrity)?;
+            tx.execute(
+                "INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc)
+                 SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),
+                   json_extract(j.value,'$[3]'),?1,?2,?1 FROM json_each(?3) j WHERE 1
+                 ON CONFLICT(finding_id,reference_key) DO UPDATE SET payload=excluded.payload,
+                   document_id=excluded.document_id,last_seen=excluded.last_seen,
+                   updated_by=excluded.created_by,updated_hlc=excluded.last_seen,deleted=0",
+                &[now.into(), client.as_str().into(), rows.as_str().into()],
+            )?;
+        }
+        for references in subject_rows.chunks(256) {
+            let rows = serde_json::to_string(references).map_err(|_| Error::Integrity)?;
+            tx.execute(
+                "INSERT INTO rsk_finding_subject(finding_id,entity_id,role,client_asset,created_by,created_hlc)
+                 SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),
+                   json_extract(j.value,'$[3]'),?1,?2 FROM json_each(?3) j WHERE 1
+                 ON CONFLICT(finding_id,entity_id,role) DO UPDATE SET client_asset=excluded.client_asset,
+                    updated_by=excluded.created_by,updated_hlc=excluded.created_hlc,deleted=0",
+                &[client.as_str().into(), now.into(), rows.as_str().into()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn persist(
     tx: &mut Tx<'_>,
     draft: &FindingDraft,
@@ -640,7 +762,6 @@ pub(super) fn persist(
         .collect();
     let group = encode(&aliases)?;
     let mut current_keys = BTreeSet::new();
-    let mut current_subjects = BTreeSet::new();
     let old_keys: BTreeSet<_> = if prior.is_some() {
         let detached = tx.query_all(
             "SELECT id FROM rsk_finding WHERE canonical_id=?1
@@ -666,7 +787,7 @@ pub(super) fn persist(
         let anchor = draft.alias_anchors.get(*id).unwrap_or(&draft.anchor.key);
         tx.execute("INSERT INTO rsk_finding(id,canonical_id,anchor_kind,anchor_key,finding_type,rule,severity,score,band,
             display_state,active,model_only,fingerprint,payload,last_seen,created_by,created_hlc)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'new',1,?10,?11,?12,?13,?14,?13)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'new',1,?10,?11,'{}',?12,?13,?12)
             ON CONFLICT(id) DO UPDATE SET canonical_id=excluded.canonical_id,anchor_kind=excluded.anchor_kind,
             anchor_key=excluded.anchor_key,finding_type=excluded.finding_type,rule=excluded.rule,severity=excluded.severity,
             score=excluded.score,band=excluded.band,active=1,model_only=excluded.model_only,
@@ -675,8 +796,21 @@ pub(super) fn persist(
             &[(*id).into(), draft.id.as_str().into(), draft.anchor.kind.as_str().into(), anchor.as_str().into(),
               draft.finding_type.as_str().into(), draft.rule.as_str().into(), (draft.severity.level as i64).into(),
               f64::from(draft.score.score).into(), enum_code(&draft.confidence.band)?.as_str().into(),
-              draft.model_only.into(), fingerprint.into(), payload.as_str().into(), now.into(), client.as_str().into()])?;
+              draft.model_only.into(), fingerprint.into(), now.into(), client.as_str().into()])?;
     }
+    tx.execute(
+        "INSERT INTO rsk_finding_body(finding_id,payload,created_by,created_hlc)
+         SELECT j.value,?1,?2,?3 FROM json_each(?4) j WHERE 1
+         ON CONFLICT(finding_id) DO UPDATE SET payload=excluded.payload,
+           updated_by=excluded.created_by,updated_hlc=excluded.created_hlc,deleted=0
+         WHERE rsk_finding_body.payload<>excluded.payload OR rsk_finding_body.deleted<>0",
+        &[
+            payload.as_str().into(),
+            client.as_str().into(),
+            now.into(),
+            group.as_str().into(),
+        ],
+    )?;
     for page in draft.evidence.chunks(256) {
         let mut rows = Vec::with_capacity(page.len());
         for evidence in page {
@@ -706,15 +840,7 @@ pub(super) fn persist(
             WHERE finding_id=?1 AND deleted=0 AND reference_key NOT IN (SELECT value FROM json_each(?4))",
             &[draft.id.as_str().into(), client.as_str().into(), now.into(), live_keys.as_str().into()])?;
     }
-    for item in &draft.impact {
-        if item.entity_type.is_some() {
-            let id = &item.id;
-            current_subjects.insert((id.as_str(), item.role.as_str(), item.client_asset));
-        }
-    }
-    if let Some(id) = draft.canonical_entity.as_deref() {
-        current_subjects.insert((id, "subject", true));
-    }
+    let current_subjects = subjects(draft);
     let subject_keys = encode(&current_subjects)?;
     if prior.is_some() {
         tx.execute(

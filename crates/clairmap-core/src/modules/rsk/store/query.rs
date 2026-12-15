@@ -27,7 +27,8 @@ impl Finding {
 }
 
 const FIELDS: &str = "f.id,f.canonical_id,f.anchor_kind,f.anchor_key,f.finding_type,f.rule,
-    f.active,f.model_only,f.fingerprint,f.payload,
+    f.active,f.model_only,f.fingerprint,
+    coalesce((SELECT b.payload FROM rsk_finding_body b WHERE b.finding_id=f.id AND b.deleted=0),f.payload),
     (SELECT min(b.created_hlc) FROM rsk_finding b WHERE b.canonical_id=f.id),f.last_seen,
     EXISTS(SELECT 1 FROM rsk_finding b CROSS JOIN rsk_decision d ON d.finding_id=b.id WHERE b.canonical_id=f.id)";
 
@@ -88,9 +89,11 @@ const FILTER: &str = "f.id=f.canonical_id AND f.deleted=0
     AND (json_extract(?1,'$.rule') IS NULL OR f.rule=json_extract(?1,'$.rule'))
     AND (json_extract(?1,'$.model_only')=0 OR f.model_only=1)
     AND CASE json_extract(?1,'$.examples')
-        WHEN 'exclude' THEN coalesce(json_extract(f.payload,'$.example_only'),0)=0
-        WHEN 'only' THEN coalesce(json_extract(f.payload,'$.example_only'),0)=1
-        ELSE 1 END
+        WHEN 'include' THEN 1
+        ELSE coalesce(json_extract(coalesce(
+            (SELECT b.payload FROM rsk_finding_body b WHERE b.finding_id=f.id AND b.deleted=0),
+            f.payload),'$.example_only'),0)=(json_extract(?1,'$.examples')='only')
+        END
     AND (json_extract(?1,'$.doc') IS NULL OR
          (f.anchor_kind='document' AND f.anchor_key=json_extract(?1,'$.doc')) OR
          EXISTS(SELECT 1 FROM rsk_finding_evidence e WHERE e.finding_id=f.id

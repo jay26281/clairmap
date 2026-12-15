@@ -28,6 +28,7 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "rsk",
     tables: &[
         TableSpec::table("rsk_finding", TableClass::D),
+        TableSpec::table("rsk_finding_body", TableClass::D),
         TableSpec::table("rsk_finding_evidence", TableClass::D),
         TableSpec::table("rsk_finding_subject", TableClass::D),
         TableSpec::table("rsk_doc_profile", TableClass::X),
@@ -58,6 +59,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 4,
             name: "active_evidence",
             sql: include_str!("migrations/0004_active_evidence.sql"),
+        },
+        Migration {
+            version: 5,
+            name: "finding_body",
+            sql: include_str!("migrations/0005_finding_body.sql"),
         },
     ],
 };

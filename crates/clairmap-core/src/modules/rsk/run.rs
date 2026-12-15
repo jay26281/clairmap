@@ -685,10 +685,23 @@ fn apply(
                 }),
         );
     }
-    let mut changes = (0, 0, 0);
-    for index in selected {
-        let draft = &prepared.detection.findings[index];
+    let selected: Vec<_> = selected
+        .into_iter()
+        .map(|index| &prepared.detection.findings[index])
+        .collect();
+    let fresh = store::fresh_ids(&tx.query_view(), &selected)?;
+    let fresh_drafts: Vec<_> = selected
+        .iter()
+        .copied()
+        .filter(|draft| fresh.contains(draft.id.as_str()))
+        .collect();
+    store::persist_fresh(tx, &fresh_drafts, fp)?;
+    let mut changes = (fresh_drafts.len() as u64, 0, 0);
+    for draft in selected {
         affected.remove(&draft.id);
+        if fresh.contains(draft.id.as_str()) {
+            continue;
+        }
         for id in &draft.aliases {
             affected.remove(id);
         }
