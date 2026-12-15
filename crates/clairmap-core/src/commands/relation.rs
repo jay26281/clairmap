@@ -32,6 +32,8 @@ static LIST_ARGS: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
         ArgSpec::option("entity", "实体 ID", "只看任一端为此实体的关系"),
         DOC,
         STATE,
+        ArgSpec::option("basis", "关系依据", "按单份资料的证据或跨文件推断筛选")
+            .choices(&["local", "cross_document"]),
         RETIRED,
         LIMIT,
         CURSOR,
@@ -81,6 +83,9 @@ fn list(engine: &Engine, p: RelationListParams) -> Result<Reply<RelationList>, C
     if let Some(category) = p.category {
         scope["category"] = json!(category);
     }
+    if let Some(basis) = p.basis {
+        scope["basis"] = json!(basis);
+    }
     let request = ReadCommand {
         name: "relation.list",
         list: true,
@@ -92,6 +97,7 @@ fn list(engine: &Engine, p: RelationListParams) -> Result<Reply<RelationList>, C
         let filter = RelationFilter {
             types: &types,
             category: p.category,
+            basis: p.basis,
             state: p.state,
             include_retired: p.include_retired,
             entity: p.entity.as_deref(),

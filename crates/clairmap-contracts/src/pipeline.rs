@@ -236,6 +236,15 @@ pub struct SegmentStatus {
     /// 导航摘要（抽取段）或项目总览统计（图谱段）等待后台补齐，独立于资料任务计数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_pending: Option<bool>,
+    /// 图谱段待处理的跨文件锚点桶。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xref_pending: Option<u64>,
+    /// 旧项目的跨文件画像正在后台补建。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xref_backfill: Option<bool>,
+    /// 跨文件推断按原因跳过的组数。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub xref_skipped: Vec<ReasonCount>,
 }
 
 /// 一种等待条件的项数。

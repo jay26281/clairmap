@@ -494,6 +494,30 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PIPELINE_FAILURE_SEED,
         check: check_risk_1,
     },
+    FreezePoint {
+        name: "graph_xref",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_risk_1,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -845,6 +869,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("sch", 2),
             ("ers", 1),
             ("grf", 2),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 1),
+        ],
+        0xd423_eb4f_d828_3f80,
+    ),
+    (
+        "graph_xref",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
             ("qa", 1),
             ("nav", 1),
             ("cls", 1),
@@ -3206,4 +3252,9 @@ fn sch_004_plt_019_nfr_006_upgrade_backfills_navigation_after_background_status(
 #[test]
 fn nfr_006_upgrade_from_navigation_classify_risk_preserves_projects() {
     run_point("navigation_classify_risk");
+}
+
+#[test]
+fn nfr_006_upgrade_from_graph_xref_preserves_projects() {
+    run_point("graph_xref");
 }

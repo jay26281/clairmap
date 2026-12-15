@@ -57,6 +57,9 @@ pub(super) fn describe(
             rate_per_min: None,
             eta_secs: None,
             summary_pending: None,
+            xref_pending: None,
+            xref_backfill: None,
+            xref_skipped: Vec::new(),
         };
         if !enabled(segment, archived) {
             segments.push(row);
@@ -118,8 +121,17 @@ pub(super) fn describe(
                     row.done = counts.done;
                     row.pending = counts.pending;
                     row.failed_by_reason = counts.failed;
-                    row.summary_pending =
-                        (stale == 0 && graph::summary_due(view, global)?).then_some(true);
+                    let xref = graph::xref_pipeline_status(view)?;
+                    row.xref_pending = (xref.pending != 0).then_some(xref.pending);
+                    row.xref_backfill = xref.backfill.then_some(true);
+                    row.xref_skipped = xref.skipped;
+                    row.summary_pending = (xref.pending != 0
+                        || xref.backfill
+                        || (stale == 0 && graph::summary_due(view, global)?))
+                    .then_some(true);
+                    if xref.rules_changed {
+                        wait(&mut row, WaitCondition::RulesChanged, 0);
+                    }
                     if counts.projection.state == ProjectionState::BackfillRequired {
                         wait(&mut row, WaitCondition::BackfillRequired, 0);
                     }

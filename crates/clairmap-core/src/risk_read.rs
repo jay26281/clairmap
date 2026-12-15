@@ -375,8 +375,12 @@ impl RiskSnapshot {
             let mut position = Position::default();
             loop {
                 check()?;
-                let page =
-                    graph::relation_page(graph, &graph::RelationFilter::default(), &position, 128)?;
+                // 跨文件推断的检测口径由 ADR-0054 S5 接入。
+                let filter = graph::RelationFilter {
+                    basis: Some(clairmap_contracts::relation::RelationBasis::Local),
+                    ..Default::default()
+                };
+                let page = graph::relation_page(graph, &filter, &position, 128)?;
                 for row in page.items {
                     let mut documents = BTreeSet::new();
                     let mut attributes = Vec::new();
@@ -389,7 +393,14 @@ impl RiskSnapshot {
                         documents.extend(
                             show.evidence
                                 .into_iter()
-                                .filter(|e| !e.retired && !e.unavailable)
+                                .filter(|e| {
+                                    !e.retired
+                                        && !e.unavailable
+                                        && !matches!(
+                                            e.role.as_str(),
+                                            "account" | "credential" | "xref_binding"
+                                        )
+                                })
                                 .map(|e| e.document_id),
                         );
                         attributes = show.attributes;
