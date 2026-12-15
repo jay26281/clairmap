@@ -218,6 +218,38 @@ pub(super) fn state(view: &Query<'_>) -> Result<State, SqlError> {
     )
 }
 
+fn totals_ready(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT totals_ready FROM rsk_state WHERE key='project'",
+        &[],
+    )? != 0)
+}
+
+pub(super) fn initialize_totals(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    if totals_ready(&tx.query_view())? {
+        return Ok(());
+    }
+    // 更新旧库时只登记计数表。首次风险重算沿已有派生索引装入计数。
+    tx.execute(
+        "INSERT INTO rsk_finding_totals(finding_type,severity,band,display_state,expiry,total)
+         SELECT finding_type,severity,band,display_state,coalesce(accepted_until,''),count(*)
+         FROM rsk_finding WHERE id=canonical_id AND deleted=0
+         GROUP BY finding_type,severity,band,display_state,coalesce(accepted_until,'')",
+        &[],
+    )?;
+    tx.execute(
+        "INSERT INTO rsk_project_exclusion_totals(reason,total)
+         SELECT reason,sum(count) FROM rsk_exclusion_scope WHERE subject_kind='project' AND subject_id=''
+         GROUP BY reason",
+        &[],
+    )?;
+    tx.execute(
+        "UPDATE rsk_state SET totals_ready=1 WHERE key='project'",
+        &[],
+    )?;
+    Ok(())
+}
+
 pub(super) fn set_mode(
     tx: &mut Tx<'_>,
     mode: RiskRunMode,
@@ -289,15 +321,25 @@ pub(super) fn exclusions(
         (_, Some(entity)) => ("entity", entity),
         _ => ("project", ""),
     };
-    Ok(view.query_all(
-        "SELECT reason,sum(count) FROM rsk_exclusion_scope WHERE subject_kind=?1 AND subject_id=?2 GROUP BY reason",
-        &[kind.into(), id.into()],
-        |r| {
-            let reason = crate::infra::db::parse_enum(&r.get_text(0)?)
-                .ok_or_else(|| SqlError::row_shape(0))?;
-            Ok((reason, r.get_i64(1)? as u64))
-        },
-    )?.into_iter().collect())
+    let parse = |r: &crate::infra::db::Row<'_>| {
+        let reason =
+            crate::infra::db::parse_enum(&r.get_text(0)?).ok_or_else(|| SqlError::row_shape(0))?;
+        Ok((reason, r.get_i64(1)? as u64))
+    };
+    let rows = if kind == "project" && totals_ready(view)? {
+        view.query_all(
+            "SELECT reason,total FROM rsk_project_exclusion_totals",
+            &[],
+            parse,
+        )?
+    } else {
+        view.query_all(
+            "SELECT reason,sum(count) FROM rsk_exclusion_scope WHERE subject_kind=?1 AND subject_id=?2 GROUP BY reason",
+            &[kind.into(), id.into()],
+            parse,
+        )?
+    };
+    Ok(rows.into_iter().collect())
 }
 
 pub(super) fn update_exclusions(

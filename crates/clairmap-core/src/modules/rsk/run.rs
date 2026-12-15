@@ -377,6 +377,7 @@ fn process(
             {
                 return Err(Error::Busy);
             }
+            store::initialize_totals(tx)?;
             let mut changes = apply(
                 tx,
                 session,

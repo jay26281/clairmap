@@ -292,6 +292,80 @@ fn grf_003_indexed_detail_marks_and_stats_preserve_scope_and_expiry() {
 }
 
 #[test]
+fn grf_003_legacy_statistics_initialize_and_follow_findings_and_exclusions() {
+    let env = Env::new();
+    let runtime = env.engine().runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let mut finding = draft();
+    let old_id = finding.id.clone();
+    let action = || OpSpec::new(AuditAction::RiskAnalyze, session.via);
+    session
+        .db
+        .write(action(), |tx| {
+            tx.execute("UPDATE rsk_state SET totals_ready=0", &[])?;
+            store::persist(tx, &finding, "current")?;
+            tx.execute(
+                "INSERT INTO rsk_exclusion_scope VALUES ('e:one','project','','below_threshold',3)",
+                &[],
+            )?;
+            let view = tx.query_view();
+            assert_eq!(
+                store::counts(&view, &Filter::default(), "2026-12-15")?[0].count,
+                1
+            );
+            assert_eq!(
+                store::exclusions(&view, None, None)?[&ExclusionReason::BelowThreshold],
+                3
+            );
+            store::initialize_totals(tx)?;
+            store::initialize_totals(tx)?;
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+
+    finding.id = "fnd_f0000000000000000000000000000001".into();
+    finding.aliases.push(old_id);
+    session
+        .db
+        .write(action(), |tx| {
+            store::persist(tx, &finding, "current")?;
+            store::set_display(tx, &finding.id, FindingState::Accepted, Some("2026-12-15"))?;
+            tx.execute(
+                "DELETE FROM rsk_exclusion_scope WHERE scope_key='e:one'",
+                &[],
+            )?;
+            tx.execute(
+                "INSERT INTO rsk_exclusion_scope VALUES ('e:two','project','','below_threshold',2)",
+                &[],
+            )?;
+            let view = tx.query_view();
+            let rows = store::counts(&view, &Filter::default(), "2026-12-15")?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].count, 1);
+            assert_eq!(rows[0].state, FindingState::New);
+            assert_eq!(
+                store::exclusions(&view, None, None)?[&ExclusionReason::BelowThreshold],
+                2
+            );
+            store::retire(tx, &finding.id)?;
+            let view = tx.query_view();
+            assert!(store::counts(&view, &Filter::default(), "2026-12-15")?.is_empty());
+            let all = Filter {
+                include_gone: true,
+                ..Filter::default()
+            };
+            let rows = store::counts(&view, &all, "2026-12-15")?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].count, 1);
+            assert_eq!(rows[0].state, FindingState::Gone);
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn grf_003_grf_008_migration_profiles_and_stale_counts_use_derived_metadata() {
     let env = Env::new();
     let engine = env.engine();

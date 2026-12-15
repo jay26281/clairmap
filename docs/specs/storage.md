@@ -408,6 +408,8 @@ ADR-0050 D167 增加项目库独立模块 `qa` v1，迁移位于 `modules/qa/mig
 | `rsk_finding_subject` | D | （发现 ID、实体 ID）→ 角色、是否客户资产；按实体 ID 建索引（实体页反查） |
 | `rsk_input_scope` | X | 资料与风险锚点的双向索引；只存实体 ID、项目 HMAC 或固定种类 |
 | `rsk_exclusion_scope` | X | 按资料、实体、外链和项目作用域登记派生的排除计数 |
+| `rsk_finding_totals` | X | 按基础发现类型、级别、档位、显示状态和接受到期日维护的计数。统计时按 UTC 日期计算到期 |
+| `rsk_project_exclusion_totals` | X | 项目级排除计数的汇总。旧库在首次风险重算时从现有风险派生记录装入这两张汇总表 |
 | `rsk_doc_profile` | X | 每份资料的个人信息、秘密、隐藏位置敏感值、外部引用的去重计数 |
 | `rsk_value_ref` | X | （个人信息实体 ID、文档 ID）的成员关系与每个实体的资料数，增量维护项目级的去重计数 |
 | `rsk_decision` | O | 人工处置的签名操作（`rsk.decision-envelope`），只追加，（客户端 ID、序号）唯一 |

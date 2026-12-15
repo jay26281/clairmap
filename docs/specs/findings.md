@@ -476,6 +476,8 @@ remediation = "立即更换该口令……"
 | `rsk_value_ref` | X | （个人信息实体 ID、文档 ID）的成员关系；每个实体的资料数 | 实体 ID；文档 ID |
 | `rsk_input_scope` | X | 资料涉及的实体、外部引用锚点与组织名词干的反查键；词干和主机用项目密钥 HMAC | 文档 ID；反查键 |
 | `rsk_exclusion_scope` | X | 按受影响范围维护的项目、资料和实体排除计数 | 范围键；统计对象 |
+| `rsk_finding_totals` | X | 规范发现按类型、级别、档位、显示状态、接受到期日分组的计数 | 分组键 |
+| `rsk_project_exclusion_totals` | X | 项目的各原因排除总数 | 原因 |
 | `rsk_decision` | O | 人工处置的签名操作 | 发现 ID；（客户端 ID、序号）唯一 |
 | `rsk_pending` | L | 待办：（文档 ID 或实体 ID、原因、登记 HLC） | 登记 HLC |
 | `rsk_state` | L | 风险规则集指纹、回填水位、风险代次、项目级个人信息的去重计数、失败计数 | — |

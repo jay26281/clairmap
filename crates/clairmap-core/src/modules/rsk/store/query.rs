@@ -179,6 +179,16 @@ pub(in crate::modules::rsk) fn counts(
         })
     };
     if filter.doc.is_none() && filter.entity.is_none() {
+        if super::totals_ready(view)? {
+            return view.query_all(
+                "SELECT finding_type,severity,band,
+                   CASE WHEN display_state='accepted' AND expiry<>'' AND expiry<=?2 THEN 'new'
+                        ELSE display_state END,total
+                 FROM rsk_finding_totals WHERE (?1 OR display_state<>'gone')",
+                &[filter.include_gone.into(), today.into()],
+                count,
+            );
+        }
         // 先沿覆盖索引的顺序分组。到期状态在聚合后的少量分组上转换。
         return view.query_all(
             &format!(
@@ -372,9 +382,14 @@ pub(in crate::modules::rsk) fn marks(
         "SELECT DISTINCT s.entity_id AS subject,s.finding_id AS id FROM rsk_finding_subject s
           WHERE s.deleted=0 AND s.entity_id IN (SELECT value FROM json_each(?1))"
     };
-    view.query_all(&format!("WITH marks AS MATERIALIZED (SELECT * FROM ({join}) ORDER BY id)
+    view.query_all(
+        &format!(
+            "WITH marks AS MATERIALIZED (SELECT * FROM ({join}) ORDER BY id)
         SELECT m.subject,f.severity,count(*) FROM marks m
         CROSS JOIN rsk_finding f ON f.id=m.id WHERE f.id=f.canonical_id AND f.display_state NOT IN ('gone','false_positive')
-        GROUP BY m.subject,f.severity ORDER BY m.subject,f.severity DESC"), &[json.as_str().into()],
-        |row| Ok((row.get_text(0)?, row.get_i64(1)?, row.get_i64(2)? as u64)))
+        GROUP BY m.subject,f.severity ORDER BY m.subject,f.severity DESC"
+        ),
+        &[json.as_str().into()],
+        |row| Ok((row.get_text(0)?, row.get_i64(1)?, row.get_i64(2)? as u64)),
+    )
 }

@@ -34,6 +34,8 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         TableSpec::table("rsk_doc_profile", TableClass::X),
         TableSpec::table("rsk_input_scope", TableClass::X),
         TableSpec::table("rsk_exclusion_scope", TableClass::X),
+        TableSpec::table("rsk_finding_totals", TableClass::X),
+        TableSpec::table("rsk_project_exclusion_totals", TableClass::X),
         TableSpec::table("rsk_value_ref", TableClass::X),
         TableSpec::table("rsk_decision", TableClass::O),
         TableSpec::table("rsk_pending", TableClass::L),
@@ -64,6 +66,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 5,
             name: "finding_body",
             sql: include_str!("migrations/0005_finding_body.sql"),
+        },
+        Migration {
+            version: 6,
+            name: "finding_totals",
+            sql: include_str!("migrations/0006_finding_totals.sql"),
         },
     ],
 };
