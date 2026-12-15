@@ -286,6 +286,44 @@ fn plt_019_grf_008_index_progresses_with_risk_backlog() {
 }
 
 #[test]
+fn plt_019_grf_008_catchup_flushes_risk_tail_after_index_advances() {
+    let env = Env::new();
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = std::sync::Arc::clone(&progress);
+    let engine = env.engine().with_progress(move |event| {
+        if event.completed == 0 {
+            return;
+        }
+        let phase = match event.phase {
+            ProgressPhase::AssessingRisk { .. } => "risk",
+            ProgressPhase::Indexing { .. } => "index",
+            _ => return,
+        };
+        observed.lock().unwrap().push(phase);
+    });
+    let source = env.root().join("synthetic.txt");
+    let body = "测试样本·虚拟资料。巡检地址 192.0.2.23:8443/tcp";
+    std::fs::write(&source, body).unwrap();
+    let imported = command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let id = imported["items"][0]["document_id"].as_str().unwrap();
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    graph::stage_paragraphs(&session, id, 0, false, &[body]);
+    let report = command(
+        &engine,
+        "pipeline.run",
+        json!({"segment":["extract","graph","risk","index"]}),
+    );
+    let segments = report["segments"].as_array().unwrap();
+    let segment = |name| segments.iter().find(|row| row["segment"] == name).unwrap();
+    assert_eq!(segment("graph")["processed"], 1);
+    assert_eq!(segment("risk")["processed"], 1);
+    assert_eq!(segment("risk")["remaining"], 0);
+    let progress = progress.lock().unwrap();
+    assert_eq!(progress.first(), Some(&"index"));
+    assert!(progress.contains(&"risk"));
+}
+
+#[test]
 fn plt_019_cooperative_resume_takes_the_next_stage_after_yield() {
     let env = Env::new();
     let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

@@ -442,7 +442,7 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
             budget: p.budget_secs.map(Duration::from_secs),
             interrupt: interrupt.as_deref(),
             yield_now: &|| engine.pipeline_should_yield(),
-            pipeline: false,
+            pipeline_batch_size: None,
         },
         lock,
     )

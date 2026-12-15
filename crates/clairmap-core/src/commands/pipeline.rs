@@ -519,6 +519,8 @@ struct DriveContext<'a> {
     session: &'a project::ProjectSession,
     sandbox: OnceCell<(SandboxConfig, MinLevelSource)>,
     cooperative: bool,
+    risk_batch_size: u32,
+    wait_for_risk_batch: bool,
 }
 
 impl DriveContext<'_> {
@@ -749,7 +751,9 @@ fn batch(
         }
         PipelineSegment::Risk => {
             let (pending, failed) = session.db.read(rsk::queued).map_err(db_error)?;
-            if pending == 0 {
+            if pending == 0
+                || (context.wait_for_risk_batch && pending < u64::from(context.risk_batch_size))
+            {
                 return Ok(Batch::Empty);
             }
             let Some(lock) = active_guard(context)? else {
@@ -759,6 +763,11 @@ fn batch(
                 return Ok(Batch::Waiting);
             }
             let interrupt = engine.interrupt();
+            // 以最近速率给风险写批留出一部分时间片用于收尾。
+            let batch_size = engine
+                .pipeline_rate(&session.id, segment)
+                .map_or(8, |per_minute| (per_minute * 0.75 / 60.0) as u32)
+                .clamp(1, context.risk_batch_size);
             let result = rsk::run(
                 session,
                 &runtime.global,
@@ -768,7 +777,7 @@ fn batch(
                     budget: Some(slice_end.saturating_duration_since(Instant::now())),
                     interrupt: interrupt.as_deref(),
                     yield_now: &|| engine.pipeline_should_yield(),
-                    pipeline: true,
+                    pipeline_batch_size: Some(batch_size),
                 },
                 lock,
             );
@@ -880,12 +889,14 @@ fn drive(
     let bounded = deadline.is_some() || engine.pipeline_yield.is_some();
     let stoppable = bounded || engine.interrupt().is_some();
     let sliced_parse = time_parse || stoppable;
-    let context = DriveContext {
+    let mut context = DriveContext {
         engine,
         runtime,
         session,
         sandbox: OnceCell::new(),
         cooperative: stoppable,
+        risk_batch_size: if bounded { 8 } else { 32 },
+        wait_for_risk_batch: false,
     };
     let env = runtime.project_env();
     let archived = project::registry_state(&env, &session.id)
@@ -929,6 +940,7 @@ fn drive(
     'rounds: loop {
         let mut progress = false;
         let mut preparing = false;
+        context.wait_for_risk_batch = false;
         for position in (first..order.len()).chain(0..first) {
             if stop() {
                 break 'rounds;
@@ -1036,6 +1048,8 @@ fn drive(
                 }
                 Batch::Analyzed(done, failed) => (done, failed),
                 Batch::Projected(result) => {
+                    // 本轮仍在发布资料时合并零散的风险待办。图谱歇下来的一轮处理尾批。
+                    context.wait_for_risk_batch = !bounded && result.published != 0;
                     row.remaining = result.projection.pending.unwrap_or_default();
                     progress |= result.projection.reason == Some(ProjectionReason::BudgetExceeded)
                         && row.remaining != 0;

@@ -71,12 +71,15 @@ pub(in crate::modules::rsk) fn identities(
     let ids = encode(&ids)?;
     Ok(view
         .query_all(
-            "SELECT f.id,f.canonical_id,c.active FROM json_each(?1) j
-         CROSS JOIN rsk_finding f ON f.id=j.value JOIN rsk_finding c ON c.id=f.canonical_id",
+            "SELECT f.id,f.canonical_id,
+             CASE WHEN f.id=f.canonical_id THEN f.active
+                  ELSE (SELECT c.active FROM rsk_finding c WHERE c.id=f.canonical_id) END
+             FROM json_each(?1) j CROSS JOIN rsk_finding f ON f.id=j.value",
             &[ids.as_str().into()],
-            |r| Ok((r.get_text(0)?, (r.get_text(1)?, r.get_i64(2)? != 0))),
+            |r| Ok((r.get_text(0)?, r.get_text(1)?, r.get_opt_i64(2)?)),
         )?
         .into_iter()
+        .filter_map(|(id, canonical, active)| Some((id, (canonical, active? != 0))))
         .collect())
 }
 

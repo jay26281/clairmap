@@ -37,7 +37,7 @@ pub(crate) struct RunOptions<'a> {
     pub budget: Option<Duration>,
     pub interrupt: Option<&'a AtomicBool>,
     pub yield_now: &'a dyn Fn() -> bool,
-    pub pipeline: bool,
+    pub pipeline_batch_size: Option<u32>,
 }
 
 struct Prepared {
@@ -201,7 +201,8 @@ fn run_snapshot(
 ) -> Result<FindingRun, Error> {
     let started = Instant::now();
     session.db.set_statement_cache_capacity(96);
-    if !options.pipeline {
+    let pipeline = options.pipeline_batch_size.is_some();
+    if !pipeline {
         session.db.set_writer_page_cache_kib(16 * 1024);
     }
     let ids = HmacIds::new(session.keys.id_key());
@@ -222,7 +223,7 @@ fn run_snapshot(
     })?;
     let mut result = empty();
     if !has_work {
-        summarize(session, &rules, options.pipeline, &mut result)?;
+        summarize(session, &rules, pipeline, &mut result)?;
         return Ok(result);
     }
     let mut op = session.db.begin_op(
@@ -248,7 +249,7 @@ fn run_snapshot(
         op.abort(crate::infra::db::OpError::error_class(&error))?;
         return Err(error);
     }
-    summarize(session, &rules, options.pipeline, &mut result)?;
+    summarize(session, &rules, pipeline, &mut result)?;
     let detail = AuditDetail::new()
         .label("mode", options.mode.as_str())
         .count("documents", result.documents)
@@ -321,15 +322,15 @@ fn process(
         result.yielded = !result.interrupted && !result.budget_reached && (options.yield_now)();
         result.interrupted || result.budget_reached || result.yielded
     };
-    let pipeline = options.pipeline;
-    let batch_size = if pipeline {
-        8
-    } else if options.budget.is_some() {
-        BATCH_SIZE
-    } else {
-        // 无时限的显式重算摊销批量取证与提交开销。
-        BATCH_SIZE * 3
-    };
+    let pipeline = options.pipeline_batch_size.is_some();
+    let batch_size = options.pipeline_batch_size.unwrap_or_else(|| {
+        if options.budget.is_some() {
+            BATCH_SIZE
+        } else {
+            // 无时限的显式重算摊销批量取证与提交开销。
+            BATCH_SIZE * 3
+        }
+    });
     loop {
         if stopped(result) {
             break;
@@ -395,8 +396,8 @@ fn process(
                         prepared.detection.document_exclusions.get(&item.id),
                     )?;
                 }
-                store::remove_pending(tx, item)?;
             }
+            store::remove_pending(tx, &ready)?;
             if prepared.affected.contains("project_pii") {
                 let (created, changed, gone) =
                     refresh_project_pii(tx, session, signer, ids, rules, stale)?;

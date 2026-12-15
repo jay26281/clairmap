@@ -143,25 +143,28 @@ pub(super) fn has_plan(view: &Query<'_>, mode: &str) -> Result<bool, SqlError> {
     )? != 0)
 }
 
-pub(super) fn remove_pending(tx: &mut Tx<'_>, pending: &Pending) -> Result<(), SqlError> {
+pub(super) fn remove_pending(tx: &mut Tx<'_>, pending: &[Pending]) -> Result<(), SqlError> {
+    let keys = pending_keys(pending)?;
     tx.execute(
-        "DELETE FROM rsk_pending WHERE kind=?1 AND scope_id=?2 AND queued_hlc=?3",
-        &[
-            pending.kind.as_str().into(),
-            pending.id.as_str().into(),
-            pending.stamp.into(),
-        ],
+        "DELETE FROM rsk_pending WHERE (kind,scope_id,queued_hlc) IN (
+            SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),
+                json_extract(j.value,'$[2]') FROM json_each(?1) j)",
+        &[keys.as_str().into()],
     )?;
     Ok(())
 }
 
-pub(super) fn pending_unchanged(view: &Query<'_>, items: &[Pending]) -> Result<bool, SqlError> {
-    let keys = encode(
+fn pending_keys(items: &[Pending]) -> Result<String, SqlError> {
+    encode(
         &items
             .iter()
             .map(|item| (&item.kind, &item.id, item.stamp))
             .collect::<Vec<_>>(),
-    )?;
+    )
+}
+
+pub(super) fn pending_unchanged(view: &Query<'_>, items: &[Pending]) -> Result<bool, SqlError> {
+    let keys = pending_keys(items)?;
     let count = view.query_i64(
         "SELECT count(*) FROM json_each(?1) j CROSS JOIN rsk_pending p
          ON p.kind=json_extract(j.value,'$[0]') AND p.scope_id=json_extract(j.value,'$[1]')
@@ -454,16 +457,19 @@ pub(super) fn update_input_keys(
     doc: &str,
     keys: Option<&BTreeSet<String>>,
 ) -> Result<(), SqlError> {
+    let empty = keys.is_none_or(BTreeSet::is_empty);
     let keys = encode(&keys)?;
     tx.execute(
         "DELETE FROM rsk_input_scope WHERE document_id=?1 AND scope_key NOT IN (SELECT value FROM json_each(?2) WHERE type='text')",
         &[doc.into(), keys.as_str().into()],
     )?;
-    tx.execute(
-        "INSERT OR IGNORE INTO rsk_input_scope(document_id,scope_key)
+    if !empty {
+        tx.execute(
+            "INSERT OR IGNORE INTO rsk_input_scope(document_id,scope_key)
          SELECT ?1,value FROM json_each(?2) WHERE type='text'",
-        &[doc.into(), keys.as_str().into()],
-    )?;
+            &[doc.into(), keys.as_str().into()],
+        )?;
+    }
     Ok(())
 }
 
@@ -949,7 +955,8 @@ pub(super) fn append_decisions(
                 )
             })
             .collect();
-        let json = encode(&rows)?;
+        // 信封验签使用规范化正文。入库时直接按类型序列化。
+        let json = serde_json::to_string(&rows).map_err(|_| SqlError::row_shape(0))?;
         tx.execute(
             "INSERT INTO rsk_decision(id,finding_id,client_id,seq,hlc,envelope)
             SELECT json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),?1,
