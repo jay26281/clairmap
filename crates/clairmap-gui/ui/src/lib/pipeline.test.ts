@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   afterRun,
+  backgroundDoesRisk,
   attemptTime,
   coreSource,
   etaParts,
@@ -18,6 +19,7 @@ import {
   waitAction,
   type PipelineRun,
   type PipelineStatus,
+  type PipelineSegment,
   type SegmentStatus,
 } from "./pipeline";
 
@@ -152,6 +154,22 @@ describe("后台推进的节奏", () => {
     expect(summaryPending({ caught_up: false, segments: [summary] })).toBe(true);
     expect(summaryPending({ caught_up: true, segments: [{ ...summary, summary_pending: false }] })).toBe(false);
     expect(summaryPending(null)).toBe(false);
+  });
+
+  it("plt_019 后台会不会接着做风险分析，只看核心报不报风险段（BUG-11）", () => {
+    const riskSeg = (state: SegmentStatus["state"], waiting?: SegmentStatus["waiting"]): SegmentStatus =>
+      ({ segment: "risk" as PipelineSegment, unit: "document", state, total: 9, done: 0, running: 0, pending: 9, failed: 0, waiting }) as SegmentStatus;
+    const parse: SegmentStatus = { segment: "parse", unit: "document", state: "running", total: 9, done: 0, running: 1, pending: 8, failed: 0 };
+    // 状态没取到、核心不报风险段（PR 144 之前的 main）：不会
+    expect(backgroundDoesRisk(null)).toBe(false);
+    expect(backgroundDoesRisk({ caught_up: false, segments: [parse] })).toBe(false);
+    // 报了风险段、在推进或排着：会
+    expect(backgroundDoesRisk({ caught_up: false, segments: [parse, riskSeg("running")] })).toBe(true);
+    expect(backgroundDoesRisk({ caught_up: false, segments: [riskSeg("queued")] })).toBe(true);
+    // 关掉了、或在等用户点（授权、规则更新）：不会
+    expect(backgroundDoesRisk({ caught_up: false, segments: [riskSeg("disabled")] })).toBe(false);
+    expect(backgroundDoesRisk({ caught_up: false, segments: [riskSeg("waiting", [{ condition: "backfill_required", count: 9 }])] })).toBe(false);
+    expect(backgroundDoesRisk({ caught_up: false, segments: [riskSeg("idle", [{ condition: "rules_changed", count: 9 }])] })).toBe(false);
   });
 
   it("plt_019 让行是等待、不是失败：收到让行不马上重发，等前台写命令结束（BUG-11）", () => {

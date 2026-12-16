@@ -831,7 +831,39 @@ export function findingRunning(): boolean {
  * 风险分析（finding.run，BUG-11）：按前台长任务跑（gui.md 第 6.16 节），活动中心里占一行、能停止，
  * 完成后收进“刚完成”。结果留在 `app.findingRun`，离开发现页再回来仍在。另有长操作在跑时不开始，返回 null。
  */
-export async function startFindingRun(params: { all: true } | { stale: true }): Promise<Outcome<FindingRunResult> | null> {
+/**
+ * 一次风险分析结果的说明（BUG-11）。停下、让开、没做完时照实写保存了几份、还剩几份；
+ * “后台会接着做”只在后台流水线真会接着做风险分析时写（`backgroundRisk`，见 pipeline.ts 的 `backgroundDoesRisk`），
+ * 否则写明要点“继续风险分析”。
+ */
+export function findingRunText(data: FindingRunResult, backgroundRisk: boolean): string {
+  if (data.interrupted) {
+    return t("findings.run.stopped", { documents: data.documents, pending: data.pending });
+  }
+  if (data.yielded && !data.caught_up && !backgroundRisk) {
+    return t("findings.run.yielded", { documents: data.documents, pending: data.pending });
+  }
+  const done = t("findings.run.done", {
+    documents: data.documents,
+    new: data.findings_new,
+    changed: data.findings_changed,
+    gone: data.findings_gone,
+    pending: data.pending,
+  });
+  if (data.caught_up) {
+    return done;
+  }
+  return `${done}${backgroundRisk ? t("findings.run.more") : t("findings.run.more_manual", { pending: data.pending })}`;
+}
+
+/**
+ * 风险分析（finding.run）作为前台的长操作。`{}` 是继续：接着做上次停下或没做完的（核心保留了那次的计划）。
+ * `backgroundRisk` 在结束时问一次后台会不会接着做风险分析，决定说明怎么写；不给时按不会。
+ */
+export async function startFindingRun(
+  params: { all?: true; stale?: true },
+  backgroundRisk: () => boolean = () => false,
+): Promise<Outcome<FindingRunResult> | null> {
   if (app.job) {
     return null;
   }
@@ -843,18 +875,7 @@ export async function startFindingRun(params: { all: true } | { stale: true }): 
   const data = outcome.data;
   let text: string;
   if (data) {
-    text = t("findings.run.done", {
-      documents: data.documents,
-      new: data.findings_new,
-      changed: data.findings_changed,
-      gone: data.findings_gone,
-      pending: data.pending,
-    });
-    if (data.interrupted) {
-      text = `${text}${t("findings.run.stopped")}`;
-    } else if (!data.caught_up) {
-      text = `${text}${t("findings.run.more")}`;
-    }
+    text = findingRunText(data, backgroundRisk());
   } else {
     text = outcome.error?.message ?? t("error.ipc");
   }

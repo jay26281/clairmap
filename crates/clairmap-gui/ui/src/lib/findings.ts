@@ -213,6 +213,18 @@ export interface FindingRunResult {
   failed: number;
   caught_up: boolean;
   interrupted: boolean;
+  /** 时间预算用完（界面不设预算，按契约留着）。 */
+  budget_reached?: boolean;
+  /** 资料在这次分析的同时还在变（后台在推进前面几段），分析先让开（rsk::run）。 */
+  yielded?: boolean;
+}
+
+/**
+ * 发现页给不给“继续风险分析”（BUG-11）：核心把覆盖记成 `pending`（停下、让开或没做完都会这样），又没有分析在跑时就给。
+ * 后台流水线接上风险段之后也给：停下后剩下的是要用户点了才做的那一类，后台不会替用户接着做。
+ */
+export function resumeOffered(coverage: FindingCoverage | null | undefined, running: boolean): boolean {
+  return coverage?.risk === "pending" && !running;
 }
 
 /** 发现页出现所需的命令（能力发现）；处置、重算各自再看 `finding.decide`、`finding.run`。 */

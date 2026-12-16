@@ -54,6 +54,20 @@ export interface PipelineStatus {
   segments: SegmentStatus[];
 }
 
+/**
+ * 后台流水线会不会自己接着做风险分析（BUG-11）：只看核心报来的 `pipeline.status` 里有没有风险段（`risk`），
+ * 有、没关掉、也不在等条件（授权、规则更新这类要用户点的）时才算会。核心还没把风险段接进流水线时不报这一段，一律算不会；
+ * 状态还没取到时也算不会。界面只在算会的时候写“后台会接着做”。
+ */
+export function backgroundDoesRisk(status: PipelineStatus | null): boolean {
+  // 风险段的名字不在 PipelineSegment 里：面板还不画这一段，这里只认核心报来的名字。
+  const segment = status?.segments.find((item) => (item.segment as string) === "risk");
+  if (!segment) {
+    return false;
+  }
+  return segment.state !== "disabled" && segment.state !== "waiting" && (segment.waiting?.length ?? 0) === 0;
+}
+
 export interface SegmentRun {
   segment: PipelineSegment;
   processed: number;

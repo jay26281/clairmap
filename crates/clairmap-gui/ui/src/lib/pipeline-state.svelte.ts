@@ -123,7 +123,7 @@ export function watchPipeline(): () => void {
 // - 让行在 Rust 一侧：写命令开始前，Rust 置起进行中的 `pipeline.run` 的让行标志，核心在批边界收尾（结果 `yielded`），
 //   至多等 5 秒；超时照常执行前台命令。关闭窗口时同样置起，并取消（`cancel_all`），等至多 2 秒。
 // - 让行是等待、不是失败（BUG-11）：收到 `yielded` 不重发、不退避，等写命令结束时唤醒；本窗口有写命令在跑时
-//   （`foregroundBusy`）循环不发 `pipeline.status` 与 `pipeline.run`。`interrupted` 只表示取消（切换项目、关窗口）。
+//   （`foregroundBusy`）这个循环不发 `pipeline.status` 与 `pipeline.run`（`watchPipeline` 的定时刷新另算，照常发）。`interrupted` 只表示取消（切换项目、关窗口）。
 // - 暂停是本窗口的会话状态：整体暂停就不再发起 `pipeline.run`；每段的暂停用 `segment` 参数排除那一段。
 //   正在跑的那一次不强行中断，在预算或批边界收尾；切换项目时取消它，改跟新项目。
 
