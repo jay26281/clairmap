@@ -830,10 +830,6 @@ fn prs_006_pdf_owner_password_only_opens_directly() {
     assert_eq!(metadata(&run, "title"), Some("Secret Title"));
     assert_eq!(metadata(&run, "pdf.encrypted"), Some("true"));
     assert_eq!(metadata(&run, "pdf.encryption.algorithm"), Some("RC4-40"));
-    assert_eq!(
-        metadata(&run, "pdf.encryption.user_password"),
-        Some("empty")
-    );
     assert_eq!(run.parsed.password_index, None);
     assert!(!run.parsed.quality.contains(&QualityFlag::PasswordRequired));
 }
@@ -846,16 +842,32 @@ fn prs_006_pdf_user_password_tries_candidates_in_order() {
     assert_eq!(opened.parsed.status, DoneStatus::Ok);
     assert_eq!(opened.parsed.password_index, Some(1));
     assert_eq!(line_texts(&opened), ["Protected text"]);
-    assert_eq!(
-        metadata(&opened, "pdf.encryption.user_password"),
-        Some("candidate")
-    );
     for passwords in [None, Some(&["wrong"][..])] {
         let blocked = run_with(data.clone(), passwords);
         assert_eq!(blocked.parsed.status, DoneStatus::PasswordRequired);
         assert_eq!(blocked.parsed.quality, [QualityFlag::PasswordRequired]);
         assert!(blocked.blocks.is_empty());
         assert_eq!(blocked.parsed.password_index, None);
+    }
+}
+
+#[test]
+fn prs_006_pdf_password_status_uses_a_metadata_key_that_does_not_end_in_password() {
+    for (user_password, candidates, status) in [
+        ("", None, "empty"),
+        ("open-me", Some(&["open-me"][..]), "candidate"),
+    ] {
+        let parsed = run_with(encrypted_sample(user_password, "owner-secret"), candidates);
+        assert_eq!(parsed.parsed.status, DoneStatus::Ok);
+        assert_eq!(
+            metadata(&parsed, "pdf.encryption.user_password"),
+            None,
+            "状态 {status} 被写到了会命中凭据规则的元数据键"
+        );
+        assert_eq!(
+            metadata(&parsed, "pdf.encryption.user_password_state"),
+            Some(status)
+        );
     }
 }
 

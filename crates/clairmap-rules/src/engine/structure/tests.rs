@@ -295,6 +295,32 @@ fn ext_008_code_password_literals_exclude_defaults_fixtures_and_placeholders() {
 }
 
 #[test]
+fn ext_008_pdf_password_states_do_not_produce_credential_mentions() {
+    let status = || BlockKind::Metadata {
+        name: "pdf.encryption.user_password_state".into(),
+    };
+    let password = || BlockKind::KeyValue {
+        key: "password".into(),
+    };
+    let mentions = extract(
+        strict_builtin_rules(),
+        &[
+            (status(), "candidate"),
+            (status(), "empty"),
+            (password(), "candidate"),
+            (password(), "empty"),
+        ],
+    );
+    let mut credential_blocks: Vec<_> = mentions
+        .iter()
+        .filter(|mention| mention.entity_type == EntityType::Credential)
+        .map(|mention| mention.block_id.as_str())
+        .collect();
+    credential_blocks.sort_unstable();
+    assert_eq!(credential_blocks, ["block_2", "block_3"]);
+}
+
+#[test]
 fn prs_001_structured_labels_keep_value_locators() {
     let mentions = extract(
         &rules(),
