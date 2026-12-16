@@ -1,8 +1,8 @@
 # 测试数据修复结果的复验记录（2026-11-30）
 
-对象：另一个模型按 `testdata/handoff/testdata-fix-requirements.md` 交回的 `testdata-fix-result.zip`（12 个行业的生成脚本、12 份行业报告与 `fix-summary.md`、finance-bank / government / healthcare 三个行业的复核结果）。
+对象：另一个模型按修复需求（`testdata/handoff/testdata-fix-requirements.md` 已删除，见历史提交 `a5ca96cd91bd88448b194fdc459c734319754f31`）交回的 `testdata-fix-result.zip`（12 个行业的生成脚本、12 份行业报告与 `fix-summary.md`、finance-bank / government / healthcare 三个行业的复核结果）。
 
-结论：**验收通过，已并入仓库**。机器检查全部通过；人工复核确认绝大多数 blocker 与 major 已修好，遗留问题整理为第二轮修复清单（`testdata/handoff/testdata-fix-round2.md`）。
+结论：**验收通过，已并入仓库**。机器检查全部通过；人工复核确认绝大多数 blocker 与 major 已修好，遗留问题整理为第二轮修复清单（`testdata/handoff/testdata-fix-round2.md` 已删除，见历史提交 `a5ca96cd91bd88448b194fdc459c734319754f31`）。
 
 ## 1. 交付物检查
 

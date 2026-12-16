@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 from email import policy
 from pathlib import Path
@@ -28,8 +29,8 @@ from ..common import TEST_MARKER
 from .. import mail
 from . import mail as st
 
-OUT = Path(sys.argv[1] if len(sys.argv) > 1 else
-           "/tmp/claude-0/-home-user/9d41a253-5120-552e-883a-71dc305eb2e7/scratchpad/mail")
+OUT = (Path(sys.argv[1]) if len(sys.argv) > 1
+       else Path(tempfile.gettempdir()) / "fmtkit_mail_check")
 FAIL = []
 
 

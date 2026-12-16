@@ -36,6 +36,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -47,8 +48,8 @@ from .. import kdbx as K
 from . import archive as st
 from . import kdbx as stk
 
-OUT = Path(sys.argv[1] if len(sys.argv) > 1 else
-           "/tmp/claude-0/-home-user/9d41a253-5120-552e-883a-71dc305eb2e7/scratchpad/archive")
+OUT = (Path(sys.argv[1]) if len(sys.argv) > 1
+       else Path(tempfile.gettempdir()) / "fmtkit_archive_check")
 FAIL = []
 
 
