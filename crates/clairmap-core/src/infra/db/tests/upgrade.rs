@@ -2296,7 +2296,7 @@ fn run_point(name: &str) {
 /// 同 [`run_point`]，另在升级之后、再次打开之前执行调用方附加的断言 `extra`（只读）。同一个冻结点可以有多条升级测试
 /// （各带自己的附加断言），所以这个变体与 `run_point(<名称>)` 一样要经 `nfr_006_freeze_points_are_append_only_…` 核对。
 fn run_point_with(name: &str, extra: Option<fn(&Upgraded)>) {
-    run_point_with_legacy(name, None, extra, None);
+    run_point_with_legacy(name, None, extra, None, None);
 }
 
 type LegacyProjectSeed = fn(
@@ -2311,6 +2311,7 @@ fn run_point_with_legacy(
     legacy: Option<LegacyProjectSeed>,
     extra: Option<fn(&Upgraded)>,
     fixture_parent: Option<&Path>,
+    before_upgrade: Option<fn(&Env, &str)>,
 ) {
     let point = FREEZE_POINTS
         .iter()
@@ -2429,6 +2430,10 @@ fn run_point_with_legacy(
             .expect("只读查询旧库");
         assert_eq!(lookup.data["projects"][0]["state"], "unbuilt");
         assert!(backups(&project_dir, "project.db").is_empty());
+    }
+
+    if let Some(before_upgrade) = before_upgrade {
+        before_upgrade(&env, &project_id);
     }
 
     // 2. 用当前程序打开：运行时升级全局库，打开项目会话升级项目库。
@@ -3265,6 +3270,39 @@ fn nfr_006_grf_008_legacy_project_pii_retires_after_last_document() {
         Some(seed_legacy),
         Some(check_legacy),
         fixture_parent.as_deref().map(Path::new),
+        None,
+    );
+}
+
+#[test]
+fn nfr_006_grf_008_risk_v1_read_error_explains_how_to_upgrade() {
+    use serde_json::json;
+
+    run_point_with_legacy(
+        "risk_1",
+        None,
+        None,
+        None,
+        Some(|env, project| {
+            let params = json!({"project": project});
+            let gui = env.engine().with_via(Via::Gui);
+            gui.run_command("project.list", json!({})).unwrap();
+            gui.run_command("project.use", params.clone()).unwrap();
+
+            let cli = env.engine();
+            let expected =
+                format!("运行 clairmap project stats --project {project} 升级项目库，再重试。");
+            for engine in [&cli, &gui] {
+                for command in ["finding.list", "finding.stats"] {
+                    let error = engine.run_command(command, params.clone()).unwrap_err();
+                    assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Conflict);
+                    assert_eq!(error.hint.as_deref(), Some(expected.as_str()));
+                }
+            }
+
+            gui.run_command("project.stats", params.clone()).unwrap();
+            gui.run_command("finding.list", params).unwrap();
+        }),
     );
 }
 
