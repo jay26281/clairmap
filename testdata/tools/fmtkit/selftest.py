@@ -44,7 +44,6 @@ from fmtkit.selftest import main
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 '''
-WIN_DEFAULT = r"C:\Users\llm\AppData\Local\Temp\claude\deb09a7c0b6969d2\a23d4f3f-5ffe-4d56-a2fe-efd5cca20b06\scratchpad\fmtkit-selftest"
 SAFE_NAME = "fmtkit-selftest"
 # 允许不确定的产物：依赖外部工具（tar.exe/bsdtar、PowerShell GDI+、openssl、ssh-keygen）或本身含随机盐的格式。
 # rar 由纯 Python 的 archive.rar_store 写出，必须确定，不在此列。
@@ -52,12 +51,6 @@ NONDETERMINISTIC_OK_EXT = (".7z",)
 
 
 def default_out() -> Path:
-    w = Path(WIN_DEFAULT)
-    try:
-        if sys.platform.startswith("win") and w.parent.is_dir():
-            return w
-    except OSError:
-        pass
     return Path(tempfile.gettempdir()) / SAFE_NAME
 
 
