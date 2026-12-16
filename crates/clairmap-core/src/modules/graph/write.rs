@@ -12,7 +12,7 @@ use clairmap_contracts::ontology::Source;
 
 use super::{derive, maintenance, xref};
 use crate::infra::crypto::keystore::ClientIdentity;
-use crate::infra::db::{AuditDetail, DbError, OpSpec, Query, Tx, WriteError};
+use crate::infra::db::{AuditDetail, DbError, OpSpec, Query, SqlError, Tx, WriteError};
 use crate::infra::ids::HmacIds;
 use crate::modules::project::ProjectSession;
 use crate::modules::{extract, resolve};
@@ -90,39 +90,17 @@ fn maintain_with_mode(
         local_mode,
         options,
         &stopped,
-        |tx, document, input| match publish_document(
-            tx,
-            &ids,
-            &runtime.client,
-            document,
-            input.parse_generation,
-            input.removed,
-        ) {
-            Ok((changes, _)) => Ok(changes),
-            Err(EntityDecisionError::Budget) => Err(ProjectionFailure::BudgetExceeded),
-            Err(EntityDecisionError::Sql(ref error))
-                if extract::graph_mention_budget_exceeded(error)
-                    || resolve::projection_budget_exceeded(error)
-                    || derive::projection_budget_exceeded(error) =>
-            {
-                Err(ProjectionFailure::BudgetExceeded)
-            }
-            Err(EntityDecisionError::Sql(error)) => Err(ProjectionFailure::Sql(error)),
-            Err(EntityDecisionError::Integrity) => Err(ProjectionFailure::Integrity),
-            Err(EntityDecisionError::Conflict | EntityDecisionError::NotFound) => {
-                Err(ProjectionFailure::Stale)
-            }
-            Err(error @ EntityDecisionError::Db(_))
-                if error.code() == clairmap_contracts::cli::ErrorCode::Integrity =>
-            {
-                Err(ProjectionFailure::Integrity)
-            }
-            Err(EntityDecisionError::Db(error)) => Err(ProjectionFailure::Database(error)),
-            Err(
-                EntityDecisionError::Usage
-                | EntityDecisionError::AlreadyMerged
-                | EntityDecisionError::AmbiguousSelection,
-            ) => Err(ProjectionFailure::InvalidInput),
+        |tx, document, input| {
+            publish_document(
+                tx,
+                &ids,
+                &runtime.client,
+                document,
+                input.parse_generation,
+                input.removed,
+            )
+            .map(|(changes, _)| changes)
+            .map_err(ProjectionFailure::from)
         },
     )?;
     let expired = || stopped() || Instant::now() >= deadline;
@@ -146,8 +124,8 @@ fn maintain_with_mode(
                     publish_document(tx, &ids, &runtime.client, document, generation, false)
                         .map(|_| ())
                         .map_err(|error| match error {
-                            EntityDecisionError::Sql(error) => error,
-                            _ => crate::infra::db::SqlError::row_shape(0),
+                            PublicationError::Decision(EntityDecisionError::Sql(error)) => error,
+                            _ => SqlError::row_shape(0),
                         })
                 },
             )?;
@@ -161,6 +139,63 @@ fn maintain_with_mode(
     })
 }
 
+enum PublicationError {
+    Decision(EntityDecisionError),
+    Input(&'static str),
+}
+
+impl From<EntityDecisionError> for PublicationError {
+    fn from(error: EntityDecisionError) -> Self {
+        Self::Decision(error)
+    }
+}
+
+impl From<SqlError> for PublicationError {
+    fn from(error: SqlError) -> Self {
+        Self::Decision(error.into())
+    }
+}
+
+impl From<PublicationError> for EntityDecisionError {
+    fn from(error: PublicationError) -> Self {
+        match error {
+            PublicationError::Decision(error) => error,
+            PublicationError::Input(_) => Self::Budget,
+        }
+    }
+}
+
+impl From<PublicationError> for ProjectionFailure {
+    fn from(error: PublicationError) -> Self {
+        let decision = match error {
+            PublicationError::Decision(error) => error,
+            PublicationError::Input(reason) => return Self::Input(reason),
+        };
+        match decision {
+            EntityDecisionError::Budget => Self::BudgetExceeded,
+            EntityDecisionError::Sql(ref error)
+                if extract::graph_mention_budget_exceeded(error)
+                    || resolve::projection_budget_exceeded(error)
+                    || derive::projection_budget_exceeded(error) =>
+            {
+                Self::BudgetExceeded
+            }
+            EntityDecisionError::Sql(error) => Self::Sql(error),
+            EntityDecisionError::Integrity => Self::Integrity,
+            EntityDecisionError::Conflict | EntityDecisionError::NotFound => Self::Stale,
+            error @ EntityDecisionError::Db(_)
+                if error.code() == clairmap_contracts::cli::ErrorCode::Integrity =>
+            {
+                Self::Integrity
+            }
+            EntityDecisionError::Db(error) => Self::Database(error),
+            EntityDecisionError::Usage
+            | EntityDecisionError::AlreadyMerged
+            | EntityDecisionError::AmbiguousSelection => Self::InvalidInput,
+        }
+    }
+}
+
 fn publish_document(
     tx: &mut Tx<'_>,
     ids: &HmacIds,
@@ -168,7 +203,7 @@ fn publish_document(
     doc: &str,
     generation: u32,
     removed: bool,
-) -> Result<(ProjectionChanges, Replay), EntityDecisionError> {
+) -> Result<(ProjectionChanges, Replay), PublicationError> {
     let project = tx
         .project_id()
         .ok_or(EntityDecisionError::Integrity)?
@@ -242,11 +277,11 @@ fn arbitrate(
     ids: &HmacIds,
     replay: &Replay,
     doc: &str,
-) -> Result<extract::ArbitrationSnapshot, EntityDecisionError> {
+) -> Result<extract::ArbitrationSnapshot, PublicationError> {
     resolve::with_manual_selections(view, ids, replay, doc, |locks| {
-        extract::arbitrate_document(view, doc, ids, locks)
+        extract::ArbitrationSnapshot::for_projection(view, doc, ids, locks)
     })??
-    .ok_or(EntityDecisionError::Budget)
+    .map_err(PublicationError::Input)
 }
 
 fn document_identities(
@@ -419,4 +454,197 @@ pub(crate) fn entity_selection(
 ) -> Result<EntitySelection, EntityDecisionError> {
     let replay = resolve::load_replay(view, project, signer, &[])?;
     resolve::selection(view, ids, &replay, mention, operation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::jobs::{self, JobKind};
+    use crate::infra::sandbox::AttemptOutcome;
+    use crate::modules::graph::tests::stage_model_blocks;
+    use crate::modules::ingest::test_support::{TestProject, write_tx};
+    use clairmap_contracts::extract_cmd::{ExtractSummary, ExtractTrigger};
+    use clairmap_contracts::ir::BlockKind;
+    use clairmap_contracts::worker::AttemptResult;
+    use serde_json::json;
+
+    #[test]
+    fn grf_001_plt_019_projects_a_table_over_twenty_thousand_blocks() {
+        let project = TestProject::new();
+        let engine = project.env.engine();
+        let command = |name, params| engine.run_command(name, params).unwrap().data;
+        let added = command("note.add", json!({"text":"大表投影测试","no_parse":true}));
+        let doc = added["document_id"].as_str().unwrap();
+        let (rows, columns) = (1_100, 19);
+        let mut blocks = vec![(None, BlockKind::Table { rows, columns }, "")];
+        for row in 0..rows {
+            for column in 0..columns {
+                let text = if row == rows - 1 && column == columns - 1 {
+                    "198.51.100.42"
+                } else {
+                    "一般数据"
+                };
+                blocks.push((
+                    Some(0),
+                    BlockKind::TableCell {
+                        row,
+                        column,
+                        row_span: 1,
+                        col_span: 1,
+                    },
+                    text,
+                ));
+            }
+        }
+        stage_model_blocks(&project.session, doc, 1, false, &blocks);
+        maintenance::with_test_run_budget(Duration::from_secs(120), || {
+            let extracted = command("extract.run", json!({}));
+            assert_eq!(extracted["done"], 1);
+            command("pipeline.run", json!({"segment":["graph"]}));
+        });
+
+        let status = command("pipeline.status", json!({}));
+        let graph = status["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["segment"] == "graph")
+            .unwrap();
+        assert_eq!(graph["done"], 1, "大表未完成图谱投影：{graph}");
+        assert_eq!(graph["failed"], 0);
+        let entities = crate::commands::with_test_read_budget(None, || {
+            command("entity.list", json!({"type":"ip","doc":doc}))
+        });
+        assert_eq!(entities["items"].as_array().unwrap().len(), 1);
+    }
+
+    fn stage_fixture(blocks: &[(Option<u32>, BlockKind, &str)]) -> (TestProject, String) {
+        let project = TestProject::new();
+        let added = project
+            .env
+            .engine()
+            .run_command(
+                "note.add",
+                json!({"text":"图谱失败原因测试","no_parse":true}),
+            )
+            .unwrap();
+        let doc = added.data["document_id"].as_str().unwrap().to_owned();
+        stage_model_blocks(&project.session, &doc, 1, false, blocks);
+        (project, doc)
+    }
+
+    fn extract_fixture(project: &TestProject, max_mentions: u32) -> ExtractSummary {
+        let summary = extract::run_extract_committing(
+            &project.session,
+            &project.runtime.global,
+            &extract::ExtractRequest {
+                trigger: ExtractTrigger::Manual,
+                scope: extract::ExtractScope::Queued,
+                threads: 1,
+                doc_timeout: Duration::from_secs(120),
+                max_mentions,
+                interrupt: None,
+                yara_max_mb: 1,
+                sandbox: None,
+            },
+            None,
+            Some(&maintenance::invalidate_document),
+        )
+        .unwrap();
+        assert_eq!(summary.done, 1);
+        assert_eq!(summary.failed, 0);
+        summary
+    }
+
+    fn assert_graph_failure(project: &TestProject, doc: &str, reason: &str, text: &str) {
+        let engine = project.env.engine();
+        let command = |name, params| engine.run_command(name, params).unwrap().data;
+        maintenance::with_test_run_budget(Duration::from_secs(120), || {
+            command("pipeline.run", json!({"segment":["graph"]}));
+        });
+        let status = command("pipeline.status", json!({}));
+        let graph = status["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["segment"] == "graph")
+            .unwrap();
+        assert_eq!(graph["done"], 0);
+        assert_eq!(
+            graph["failed_by_reason"],
+            json!([{"reason":reason,"count":1}])
+        );
+
+        let failures = command("pipeline.failures", json!({"segment":"graph"}));
+        let items = failures["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["document_id"], doc);
+        assert_eq!(items[0]["reason"], reason);
+        assert_eq!(items[0]["reason_text"], text);
+        assert_eq!(items[0]["retryable"], false);
+        let retry = command("pipeline.retry", json!({"segment":"graph","all":true}));
+        assert_eq!(retry["requeued"], 0);
+    }
+
+    #[test]
+    fn plt_019_graph_reports_ir_block_limit() {
+        let (project, doc) = stage_fixture(&vec![(None, BlockKind::Paragraph, ""); 32_001]);
+        assert_eq!(extract_fixture(&project, 100).truncated, 0);
+        assert_graph_failure(
+            &project,
+            &doc,
+            "ir_block_limit_exceeded",
+            "资料的解析块数超过图谱投影上限",
+        );
+    }
+
+    #[test]
+    fn plt_019_graph_reports_ir_text_limit() {
+        let body = " ".repeat(256 * 1024);
+        let (project, doc) = stage_fixture(&vec![(None, BlockKind::Paragraph, body.as_str()); 65]);
+        assert_eq!(extract_fixture(&project, 100).truncated, 0);
+        assert_graph_failure(
+            &project,
+            &doc,
+            "ir_text_limit_exceeded",
+            "资料的解析正文超过图谱投影字节上限",
+        );
+    }
+
+    #[test]
+    fn plt_019_graph_reports_truncated_extraction() {
+        let (project, doc) =
+            stage_fixture(&[(None, BlockKind::Paragraph, "198.51.100.42 192.0.2.57")]);
+        assert_eq!(extract_fixture(&project, 1).truncated, 1);
+        assert_graph_failure(
+            &project,
+            &doc,
+            "truncated_extraction",
+            "抽取结果已截断，图谱无法发布",
+        );
+    }
+
+    #[test]
+    fn plt_019_graph_reports_extraction_not_current() {
+        let (project, doc) = stage_fixture(&[(None, BlockKind::Paragraph, "198.51.100.42")]);
+        assert_eq!(extract_fixture(&project, 100).truncated, 0);
+        write_tx(&project.session, |tx| {
+            jobs::enqueue_next(tx, JobKind::Extract, &doc)?;
+            let task = jobs::latest_task_of(&tx.query_view(), JobKind::Extract, &doc)?.unwrap();
+            let claimed = jobs::claim(tx, &task.task_id, "fixture-extract")?.unwrap();
+            // 模拟更新的任务已结束，但旧抽取事实仍是当前库里唯一一份。
+            jobs::finish(
+                tx,
+                &claimed,
+                &AttemptOutcome::bare(AttemptResult::Done, None),
+            )?;
+            Ok::<_, SqlError>(())
+        });
+        assert_graph_failure(
+            &project,
+            &doc,
+            "extraction_not_current",
+            "缺少最新抽取任务的有效结果，图谱无法发布",
+        );
+    }
 }

@@ -18,7 +18,7 @@ use crate::infra::jobs::{self, JobKind, TaskState};
 use crate::modules::parse;
 
 const MAX_DOCUMENT_ROWS: u32 = 20_000;
-const MAX_BLOCKS: u64 = 20_000;
+const MAX_BLOCKS: u64 = 32_000;
 const MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
 
 /// 已提交且与当前代次对应的派生结论；不是一份新的事实表。
@@ -41,22 +41,49 @@ pub(crate) fn arbitrate_document(
     ids: &HmacIds,
     manual: &ManualSelections<'_>,
 ) -> Result<Option<ArbitrationSnapshot>, SqlError> {
-    let Some(state) = store::state_of(view, document)?.filter(|s| !s.truncated) else {
-        return Ok(None);
+    Ok(ArbitrationSnapshot::for_projection(view, document, ids, manual)?.ok())
+}
+
+impl ArbitrationSnapshot {
+    /// 图谱发布保留不可仲裁的原因；其余读者仍可使用只交付完整结论的入口。
+    pub(crate) fn for_projection(
+        view: &Query<'_>,
+        document: &str,
+        ids: &HmacIds,
+        manual: &ManualSelections<'_>,
+    ) -> Result<Result<Self, &'static str>, SqlError> {
+        arbitrate_with_reason(view, document, ids, manual)
+    }
+}
+
+fn arbitrate_with_reason(
+    view: &Query<'_>,
+    document: &str,
+    ids: &HmacIds,
+    manual: &ManualSelections<'_>,
+) -> Result<Result<ArbitrationSnapshot, &'static str>, SqlError> {
+    let Some(state) = store::state_of(view, document)? else {
+        return Ok(Err("extraction_not_current"));
     };
+    if state.truncated {
+        return Ok(Err("truncated_extraction"));
+    }
     if !jobs::latest_task_of(view, JobKind::Extract, document)?
         .is_some_and(|task| task.state == TaskState::Done && task.task_id == state.task_id)
     {
-        return Ok(None);
+        return Ok(Err("extraction_not_current"));
     }
-    let Some(head) = parse::current_ir(view, document)?
-        .filter(|head| head.generation == state.parse_generation && head.blocks <= MAX_BLOCKS)
+    let Some(head) =
+        parse::current_ir(view, document)?.filter(|head| head.generation == state.parse_generation)
     else {
-        return Ok(None);
+        return Ok(Err("extraction_not_current"));
     };
+    if head.blocks > MAX_BLOCKS {
+        return Ok(Err("ir_block_limit_exceeded"));
+    }
     let rows = store::active_for_document(view, document, MAX_DOCUMENT_ROWS + 1)?;
     if rows.len() > MAX_DOCUMENT_ROWS as usize {
-        return Ok(None);
+        return Ok(Err("budget_exceeded"));
     }
     let mut texts = BTreeMap::new();
     let mut after = None;
@@ -69,14 +96,14 @@ pub(crate) fn arbitrate_document(
         for block in page {
             bytes += block.text.len();
             if bytes > MAX_BLOCK_BYTES {
-                return Ok(None);
+                return Ok(Err("ir_text_limit_exceeded"));
             }
             texts.insert(block.block_id, block.text);
             after = Some(block.seq);
         }
     }
     if texts.len() as u64 != head.blocks {
-        return Ok(None);
+        return Ok(Err("partial_parse"));
     }
     let blocks = texts
         .iter()
@@ -235,7 +262,7 @@ pub(crate) fn arbitrate_document(
         manual,
     )
     .map_err(|_| SqlError::row_shape(0))?;
-    Ok(Some(ArbitrationSnapshot {
+    Ok(Ok(ArbitrationSnapshot {
         revision: outcome.revision,
         ruleset: outcome.ruleset_fingerprint,
         parse_generation: head.generation,

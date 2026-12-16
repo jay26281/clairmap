@@ -159,7 +159,7 @@ fn check_document(doc: &str) -> Result<(), SqlError> {
 
 struct Observed {
     input: ProjectionInput,
-    blocked: Option<ProjectionReason>,
+    blocked: Option<DocumentReason>,
 }
 
 /// 解析覆盖与抽取覆盖分别验证。找不到实际解析代的质量证明时，不猜其完整。
@@ -206,22 +206,24 @@ fn observe(view: &Query<'_>, doc: &str, fp: Option<&str>) -> Result<Observed, Sq
     }
     input.validate()?;
     let blocked = if partial {
-        Some(PartialParse)
+        Some(PartialParse.into())
     } else if input.truncated {
-        Some(TruncatedExtraction)
+        Some(TruncatedExtraction.into())
     } else if input.producers.values().any(|p| p.storage_dropped > 0) {
-        Some(BudgetExceeded)
+        Some(BudgetExceeded.into())
     } else if !proved {
-        Some(StaleInput)
+        Some(StaleInput.into())
     } else if !input.latest_done {
         let task = jobs::latest_task_of(view, JobKind::Extract, doc)?;
         Some(match task.map(|task| task.state) {
-            Some(TaskState::Failed | TaskState::Blocked | TaskState::Unsupported) => Failed,
-            Some(TaskState::Done) => StaleInput,
-            _ => Queued,
+            Some(TaskState::Queued | TaskState::Running | TaskState::Held) => Queued.into(),
+            Some(TaskState::Done) => DocumentReason::Input("extraction_not_current"),
+            _ if !input.task_id.is_empty() => DocumentReason::Input("extraction_not_current"),
+            Some(TaskState::Failed | TaskState::Blocked | TaskState::Unsupported) => Failed.into(),
+            _ => Queued.into(),
         })
     } else if fp.is_some_and(|fp| fp != input.ruleset_fp) {
-        Some(StaleInput)
+        Some(StaleInput.into())
     } else {
         None
     };
@@ -314,7 +316,7 @@ pub(super) fn previous_publication(
         return Ok(None);
     };
     let actual = extract::graph_input(view, doc, generation)?;
-    let replacing_rules = row.reason == Some(ProjectionReason::Queued)
+    let replacing_rules = row.reason == Some(ProjectionReason::Queued.into())
         && row.pending.is_some_and(|pending| {
             pending.ruleset_fp != published.ruleset_fp
                 && pending.is_complete_publication(generation)
@@ -375,7 +377,7 @@ struct Document {
     published: Option<ProjectionInput>,
     pending: Option<ProjectionInput>,
     state: DocState,
-    reason: Option<ProjectionReason>,
+    reason: Option<DocumentReason>,
 }
 
 fn document(view: &Query<'_>, doc: &str) -> Result<Option<Document>, SqlError> {
@@ -386,7 +388,7 @@ fn document(view: &Query<'_>, doc: &str) -> Result<Option<Document>, SqlError> {
             let input = |i| r.get_opt_text(i)?.as_deref().map(ProjectionInput::decode).transpose();
             let published = input(0)?;
             let pending = input(1)?;
-            let reason = r.get_opt_text(3)?.map(|s| parse_enum(&s).ok_or_else(|| SqlError::row_shape(3))).transpose()?;
+            let reason = r.get_opt_text(3)?.map(|s| DocumentReason::parse(&s).ok_or_else(|| SqlError::row_shape(3))).transpose()?;
             let state = match (r.get_text(2)?.as_str(), published.is_some(), pending.is_some(), reason.is_some()) {
                 ("pending", _, true, true) => DocState::Pending,
                 ("current", true, false, false) => DocState::Current,
@@ -421,13 +423,13 @@ fn write_document(
         .as_ref()
         .map(ProjectionInput::encode)
         .transpose()?;
-    let reason = next.reason.map(reason_code);
+    let reason = next.reason.map(DocumentReason::code);
     // 复核发现输入不能发布时也是一次失败。相同输入与原因的重复登记在上方直接返回。
     let failed_at = next
         .reason
         .filter(|reason| {
             matches!(
-                reason,
+                reason.summary(),
                 ProjectionReason::PartialParse
                     | ProjectionReason::TruncatedExtraction
                     | ProjectionReason::BudgetExceeded
@@ -459,13 +461,53 @@ fn write_document(
                       WHEN scan_complete=0 OR pending_documents+?3>0 THEN 'pending' ELSE 'current' END, \
            reason=CASE WHEN phase='backfill_required' THEN NULL WHEN pending_documents+?3=0 THEN \
                        CASE WHEN scan_complete=0 THEN 'queued' END \
-                   ELSE (SELECT reason FROM grf_doc_projection \
+                   ELSE (SELECT CASE WHEN reason IN ('ir_block_limit_exceeded',\
+                          'ir_text_limit_exceeded','extraction_not_current') THEN 'failed' ELSE reason END \
+                      FROM grf_doc_projection \
                       WHERE state='pending' ORDER BY document_id LIMIT 1) END \
          WHERE key='project'",
         &[delta(|s| s != DocState::Removed).into(), delta(|s| s == DocState::Current).into(),
           delta(|s| s == DocState::Pending).into()],
     )?;
     Ok(())
+}
+
+/// 流水线保留资料的具体失败码，项目投影摘要沿用公共状态原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentReason {
+    Summary(ProjectionReason),
+    Input(&'static str),
+}
+
+impl From<ProjectionReason> for DocumentReason {
+    fn from(reason: ProjectionReason) -> Self {
+        Self::Summary(reason)
+    }
+}
+
+impl DocumentReason {
+    fn parse(code: &str) -> Option<Self> {
+        Some(match code {
+            "ir_block_limit_exceeded" => Self::Input("ir_block_limit_exceeded"),
+            "ir_text_limit_exceeded" => Self::Input("ir_text_limit_exceeded"),
+            "extraction_not_current" => Self::Input("extraction_not_current"),
+            _ => Self::Summary(parse_enum(code)?),
+        })
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::Summary(reason) => reason_code(reason),
+            Self::Input(code) => code,
+        }
+    }
+
+    fn summary(self) -> ProjectionReason {
+        match self {
+            Self::Summary(reason) => reason,
+            Self::Input(_) => ProjectionReason::Failed,
+        }
+    }
 }
 
 fn reason_code(reason: ProjectionReason) -> &'static str {
@@ -494,7 +536,7 @@ fn registration(old: Option<&Document>, observed: Observed) -> Option<Document> 
         published: old.and_then(|d| d.published.clone()),
         pending: Some(observed.input),
         state: DocState::Pending,
-        reason: Some(observed.blocked.unwrap_or(ProjectionReason::Queued)),
+        reason: Some(observed.blocked.unwrap_or(ProjectionReason::Queued.into())),
     };
     (old != Some(&next)).then_some(next)
 }
@@ -729,6 +771,7 @@ pub(crate) struct ProjectionChanges {
 
 pub(crate) enum ProjectionFailure {
     BudgetExceeded,
+    Input(&'static str),
     Integrity,
     Stale,
     InvalidInput,
@@ -746,7 +789,7 @@ impl From<SqlError> for ProjectionFailure {
 enum BatchFailure {
     Superseded,
     Interrupted,
-    Rejected(usize, ProjectionReason, &'static str),
+    Rejected(usize, DocumentReason, &'static str),
     Store(SqlError),
 }
 
@@ -832,7 +875,9 @@ pub(super) fn status(
                 status.state = ProjectionState::Failed;
                 status.pending = Some(0);
                 status.reason = Some(match reasons.as_slice() {
-                    [entry] => parse_enum(&entry.reason).ok_or_else(|| SqlError::row_shape(0))?,
+                    [entry] => DocumentReason::parse(&entry.reason)
+                        .ok_or_else(|| SqlError::row_shape(0))?
+                        .summary(),
                     _ => ProjectionReason::Failed,
                 });
             } else {
@@ -972,12 +1017,17 @@ fn apply_batch(
         let delta = publish(tx, &item.doc, &item.observed.input).map_err(|error| {
             let (reason, class) = match error {
                 ProjectionFailure::BudgetExceeded => {
-                    (ProjectionReason::BudgetExceeded, "budget_exceeded")
+                    (ProjectionReason::BudgetExceeded.into(), "budget_exceeded")
                 }
-                ProjectionFailure::Integrity => (ProjectionReason::Failed, "integrity"),
-                ProjectionFailure::Stale => (ProjectionReason::StaleInput, "stale_input"),
+                ProjectionFailure::Input(code) => {
+                    let reason =
+                        DocumentReason::parse(code).unwrap_or(ProjectionReason::Failed.into());
+                    (reason, reason.code())
+                }
+                ProjectionFailure::Integrity => (ProjectionReason::Failed.into(), "integrity"),
+                ProjectionFailure::Stale => (ProjectionReason::StaleInput.into(), "stale_input"),
                 ProjectionFailure::InvalidInput => {
-                    (ProjectionReason::Failed, "invalid_projection_input")
+                    (ProjectionReason::Failed.into(), "invalid_projection_input")
                 }
                 ProjectionFailure::Sql(error) if error.kind() == SqlErrorKind::Busy => {
                     return BatchFailure::Store(error);
@@ -988,11 +1038,13 @@ fn apply_batch(
                         SqlErrorKind::Constraint | SqlErrorKind::NoRows
                     ) =>
                 {
-                    (ProjectionReason::Failed, "integrity")
+                    (ProjectionReason::Failed.into(), "integrity")
                 }
-                ProjectionFailure::Sql(error) => (ProjectionReason::Failed, error.error_class()),
+                ProjectionFailure::Sql(error) => {
+                    (ProjectionReason::Failed.into(), error.error_class())
+                }
                 ProjectionFailure::Database(error) => {
-                    (ProjectionReason::Failed, error.error_class())
+                    (ProjectionReason::Failed.into(), error.error_class())
                 }
             };
             BatchFailure::Rejected(index, reason, class)
@@ -1293,7 +1345,11 @@ fn consume(
             .iter()
             .filter(|item| {
                 item.row.pending.as_ref() != Some(&item.observed.input)
-                    || item.row.reason != item.observed.blocked.or(Some(ProjectionReason::Queued))
+                    || item.row.reason
+                        != item
+                            .observed
+                            .blocked
+                            .or(Some(ProjectionReason::Queued.into()))
             })
             .collect::<Vec<_>>();
         let mut ready_after_refresh = None;
@@ -1325,7 +1381,7 @@ fn set_rejected(
     via: Via,
     id: &str,
     item: &Work,
-    reason: ProjectionReason,
+    reason: DocumentReason,
 ) -> Result<(), DbError> {
     Ok(project.write(progress_spec(via, id), |tx| {
         let view = tx.query_view();
@@ -1452,7 +1508,8 @@ pub(super) fn xref_backfill_complete(tx: &mut Tx<'_>) -> Result<(), SqlError> {
     Ok(())
 }
 
-const FAILED_PROJECTION: &str = "'partial_parse','truncated_extraction','budget_exceeded','failed'";
+const FAILED_PROJECTION: &str = "'partial_parse','truncated_extraction','budget_exceeded','failed',\
+    'ir_block_limit_exceeded','ir_text_limit_exceeded','extraction_not_current'";
 
 fn queued_and_failed(
     view: &Query<'_>,

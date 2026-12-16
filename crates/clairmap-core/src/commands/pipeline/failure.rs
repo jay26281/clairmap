@@ -119,6 +119,9 @@ fn reason_text(reason: &str) -> &'static str {
         "partial_output" => "部分模型调用未生成合格结果",
         "partial_parse" => "解析结果不完整，图谱无法发布",
         "truncated_extraction" => "抽取结果已截断，图谱无法发布",
+        "ir_block_limit_exceeded" => "资料的解析块数超过图谱投影上限",
+        "ir_text_limit_exceeded" => "资料的解析正文超过图谱投影字节上限",
+        "extraction_not_current" => "缺少最新抽取任务的有效结果，图谱无法发布",
         "budget_exceeded" => "超出图谱投影预算",
         "failed" => "图谱投影失败",
         "interrupted" => "处理已中断",
@@ -128,7 +131,15 @@ fn reason_text(reason: &str) -> &'static str {
 
 fn retryable(segment: PipelineSegment, reason: &str) -> bool {
     !(segment == PipelineSegment::Graph
-        && matches!(reason, "partial_parse" | "truncated_extraction"))
+        && matches!(
+            reason,
+            "partial_parse"
+                | "truncated_extraction"
+                | "ir_block_limit_exceeded"
+                | "ir_text_limit_exceeded"
+                | "extraction_not_current"
+                | "budget_exceeded"
+        ))
 }
 
 pub(super) fn failures(

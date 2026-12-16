@@ -1231,7 +1231,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 规则换版期间，浏览继续展示仍有可核对资料和解析代次的上次完整发布，覆盖状态为 `pending`，并附 `graph.previous_rules` 提示。新一轮规则抽取提交后，在图谱发布前保留上一版图中仍有活资料支撑的条目，已改动的证据位置标为不可用。问答和原文定位只核对当前发布。
 
-投影状态的 `pending` 计尚待处理的资料，`failed` 另计失败资料。回填扫描完成、没有可消费的待办且有失败资料时，状态为 `failed`，`pending` 为 0。查询继续交付可核对的图谱，覆盖仍不完整。用 `pipeline failures --segment graph` 查看原因，用 `pipeline retry --segment graph` 登记重试。
+投影状态的 `pending` 计尚待处理的资料，`failed` 另计失败资料。回填扫描完成、没有可消费的待办且有失败资料时，状态为 `failed`，`pending` 为 0。查询继续交付可核对的图谱，覆盖仍不完整。单份资料的仲裁最多读取 32,000 个 IR 块，正文累计最多 16 MiB（按 UTF-8 字节计）。只有完成整份资料的仲裁才发布当前输入。超过任一上限时保留上次完整发布并标明原因。升级后，旧版因块数上限未投影的资料可用 `extract run` 重新核对。
 
 ### 15.8 图谱邻域、总览与度数
 
@@ -1425,7 +1425,8 @@ clairmap pipeline retry --segment parse --all
   - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`queued`（有可做的待办且当前没有推进者）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。界面的会话暂停由界面维护。模型队列的持久暂停用 `llm_paused` 表示。
   - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending: true`。后台调度也用它识别可自动推进的工作，抽取任务数可以同时为零。 图谱段以 `xref_pending` 给待重算的锚点桶数，以 `xref_skipped` 分原因计数；旧项目补齐跨文件摘要时同时给 `xref_backfill: true` 和 `summary_pending: true`。只变更跨文件评分时，等待条件是 `rules_changed`，已有关系按旧规则显示；可用 `extract run --stale` 同意重算桶。
 - **失败的记法**：每一段的失败项记“原因代码 + 固定措辞的中文说明”。原因代码是各段稳定的枚举（解析、抽取、模型沿用已有的失败原因与 `error_class`，图谱沿用 `grf_doc_projection.reason`，索引新增，至少区分 `source_unavailable`、`ir_unreadable`、`target_too_large`、`integrity`、`internal`）；说明由核心按代码取自固定文案表，不拼接资料内容、文件名、路径或底层错误文本（SEC-006、LOG-004）。数据库忙、锁等待不是失败，项留在待办里。
-- **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
+- 图谱段的 `ir_block_limit_exceeded` 表示解析块数超过仲裁上限，`ir_text_limit_exceeded` 表示解析正文超过字节上限，`truncated_extraction` 表示抽取结果已截断，`extraction_not_current` 表示缺少与当前解析代及最新抽取任务相符的完成结果。这些失败须先改变图谱输入，`retryable` 为 `false`。解析不完整（`partial_parse`）和其他单份资料的投影限额失败（`budget_exceeded`）也对应 `retryable: false`。流水线的失败列表和计数给出具体原因。通用图谱摘要以 `failed` 概括仅在流水线中使用的原因。
+- **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”。本页有可重排项时，末尾建议 `clairmap pipeline retry --segment <段> --all`。
 
 ### 18.4 模型段的条件
 
