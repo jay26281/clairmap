@@ -135,6 +135,13 @@ pub(super) fn describe(
                     if counts.projection.state == ProjectionState::BackfillRequired {
                         wait(&mut row, WaitCondition::BackfillRequired, 0);
                     }
+                    if counts.waiting_for_extraction != 0 {
+                        wait(
+                            &mut row,
+                            WaitCondition::ExtractionNotCurrent,
+                            counts.waiting_for_extraction,
+                        );
+                    }
                 } else {
                     wait(&mut row, WaitCondition::BackfillRequired, 0);
                 }

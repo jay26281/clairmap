@@ -211,7 +211,7 @@
         {#if shown !== "disabled" || wait.condition === "llm_disabled"}
           <div class="pipe-wait">
             <span>{waitText(wait)}</span>
-            {#if actionReady(action)}
+            {#if action && actionReady(action)}
               <button type="button" class="sm" class:primary={action === "backfill" || action === "restale"} disabled={(action === "backfill" || action === "restale") && app.job !== null} onclick={() => runAction(action)}>
                 {t(`pipeline.action.${action}` as "pipeline.action.held")}
               </button>

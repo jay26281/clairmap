@@ -528,6 +528,7 @@ export const zhCN = {
   "pipeline.wait.llm_untested": "缺省的模型配置还没有测试",
   "pipeline.wait.backfill_required": "升级后图谱需要回填：等你同意后开始",
   "pipeline.wait.rules_changed": "规则已变，{count} 份已处理的资料待重抽：等你同意后开始",
+  "pipeline.wait.extraction_not_current": "等待 {count} 份资料的抽取结果更新，可在资料页重新抽取",
   "pipeline.action.password": "填口令",
   "pipeline.action.held": "去处理",
   "pipeline.action.doctor": "打开设置",

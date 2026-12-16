@@ -689,6 +689,11 @@
           "const": "llm_paused",
           "description": "模型队列已持久暂停。",
           "type": "string"
+        },
+        {
+          "const": "extraction_not_current",
+          "description": "图谱在等与当前资料版本相符的最新抽取结果。",
+          "type": "string"
         }
       ]
     },

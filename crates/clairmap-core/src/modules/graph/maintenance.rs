@@ -217,8 +217,8 @@ fn observe(view: &Query<'_>, doc: &str, fp: Option<&str>) -> Result<Observed, Sq
         let task = jobs::latest_task_of(view, JobKind::Extract, doc)?;
         Some(match task.map(|task| task.state) {
             Some(TaskState::Queued | TaskState::Running | TaskState::Held) => Queued.into(),
-            Some(TaskState::Done) => DocumentReason::Input("extraction_not_current"),
-            _ if !input.task_id.is_empty() => DocumentReason::Input("extraction_not_current"),
+            Some(TaskState::Done) => DocumentReason::WaitingForExtraction,
+            _ if !input.task_id.is_empty() => DocumentReason::WaitingForExtraction,
             Some(TaskState::Failed | TaskState::Blocked | TaskState::Unsupported) => Failed.into(),
             _ => Queued.into(),
         })
@@ -461,8 +461,8 @@ fn write_document(
                       WHEN scan_complete=0 OR pending_documents+?3>0 THEN 'pending' ELSE 'current' END, \
            reason=CASE WHEN phase='backfill_required' THEN NULL WHEN pending_documents+?3=0 THEN \
                        CASE WHEN scan_complete=0 THEN 'queued' END \
-                   ELSE (SELECT CASE WHEN reason IN ('ir_block_limit_exceeded',\
-                          'ir_text_limit_exceeded','extraction_not_current') THEN 'failed' ELSE reason END \
+                   ELSE (SELECT CASE WHEN reason='extraction_not_current' THEN 'stale_input' \
+                          WHEN reason IN ('ir_block_limit_exceeded','ir_text_limit_exceeded') THEN 'failed' ELSE reason END \
                       FROM grf_doc_projection \
                       WHERE state='pending' ORDER BY document_id LIMIT 1) END \
          WHERE key='project'",
@@ -477,7 +477,10 @@ fn write_document(
 enum DocumentReason {
     Summary(ProjectionReason),
     Input(&'static str),
+    WaitingForExtraction,
 }
+
+const WAITING_FOR_EXTRACTION: &str = "extraction_not_current";
 
 impl From<ProjectionReason> for DocumentReason {
     fn from(reason: ProjectionReason) -> Self {
@@ -490,7 +493,7 @@ impl DocumentReason {
         Some(match code {
             "ir_block_limit_exceeded" => Self::Input("ir_block_limit_exceeded"),
             "ir_text_limit_exceeded" => Self::Input("ir_text_limit_exceeded"),
-            "extraction_not_current" => Self::Input("extraction_not_current"),
+            WAITING_FOR_EXTRACTION => Self::WaitingForExtraction,
             _ => Self::Summary(parse_enum(code)?),
         })
     }
@@ -499,6 +502,7 @@ impl DocumentReason {
         match self {
             Self::Summary(reason) => reason_code(reason),
             Self::Input(code) => code,
+            Self::WaitingForExtraction => WAITING_FOR_EXTRACTION,
         }
     }
 
@@ -506,6 +510,7 @@ impl DocumentReason {
         match self {
             Self::Summary(reason) => reason,
             Self::Input(_) => ProjectionReason::Failed,
+            Self::WaitingForExtraction => ProjectionReason::StaleInput,
         }
     }
 }
@@ -867,23 +872,29 @@ pub(super) fn status(
     let cp = checkpoint(view)?;
     // 写批次沿用项目水位，避免每批重新扫描还没发布的大队列。
     if report_failures && status.pending != Some(0) {
-        let (pending, reasons) = queued_and_failed(view)?;
-        let failed = reasons.iter().map(|reason| reason.count).sum();
+        let counts = pending_counts(view)?;
+        let failed = counts.failed.iter().map(|reason| reason.count).sum();
         status.failed = (failed != 0).then_some(failed);
         if status.state == ProjectionState::Pending {
-            if pending == 0 && cp.scan_complete && failed != 0 {
+            if counts.queued == 0
+                && counts.waiting_for_extraction == 0
+                && cp.scan_complete
+                && failed != 0
+            {
                 status.state = ProjectionState::Failed;
                 status.pending = Some(0);
-                status.reason = Some(match reasons.as_slice() {
+                status.reason = Some(match counts.failed.as_slice() {
                     [entry] => DocumentReason::parse(&entry.reason)
                         .ok_or_else(|| SqlError::row_shape(0))?
                         .summary(),
                     _ => ProjectionReason::Failed,
                 });
             } else {
-                status.pending = (pending != 0).then_some(pending);
-                if pending != 0 || !cp.scan_complete {
+                status.pending = (counts.queued != 0).then_some(counts.queued);
+                if counts.queued != 0 || !cp.scan_complete {
                     status.reason = Some(ProjectionReason::Queued);
+                } else if counts.waiting_for_extraction != 0 {
+                    status.reason = Some(ProjectionReason::StaleInput);
                 }
             }
         }
@@ -1323,7 +1334,7 @@ fn consume(
                     // 整批已回滚。只给失败者记原因；其余文档下轮继续，不发布半份证据闭包。
                     let item = &ready[index];
                     set_rejected(project, via, id, item, reason)?;
-                    result.failed += 1;
+                    result.failed += u64::from(reason != DocumentReason::WaitingForExtraction);
                     retry_other(
                         project,
                         global,
@@ -1454,7 +1465,7 @@ fn retry_other(
             }
             Err(WriteError::Op(BatchFailure::Rejected(_, reason, _))) => {
                 set_rejected(project, via, id, item, reason)?;
-                result.failed += 1;
+                result.failed += u64::from(reason != DocumentReason::WaitingForExtraction);
             }
             Err(WriteError::Op(BatchFailure::Superseded | BatchFailure::Interrupted)) => {}
             Err(error) => return Err(error.into()),
@@ -1509,17 +1520,22 @@ pub(super) fn xref_backfill_complete(tx: &mut Tx<'_>) -> Result<(), SqlError> {
 }
 
 const FAILED_PROJECTION: &str = "'partial_parse','truncated_extraction','budget_exceeded','failed',\
-    'ir_block_limit_exceeded','ir_text_limit_exceeded','extraction_not_current'";
+    'ir_block_limit_exceeded','ir_text_limit_exceeded'";
 
-fn queued_and_failed(
-    view: &Query<'_>,
-) -> Result<(u64, Vec<clairmap_contracts::parse_cmd::ReasonCount>), SqlError> {
+#[derive(Default)]
+struct PendingCounts {
+    queued: u64,
+    waiting_for_extraction: u64,
+    failed: Vec<clairmap_contracts::parse_cmd::ReasonCount>,
+}
+
+fn pending_counts(view: &Query<'_>) -> Result<PendingCounts, SqlError> {
     let counts = view.query_all(
         &format!(
             "SELECT reason, count(*) FROM grf_doc_projection WHERE state='pending'
-                  AND (reason='queued' OR reason IN ({FAILED_PROJECTION})) GROUP BY reason"
+                  AND (reason IN ('queued',?1) OR reason IN ({FAILED_PROJECTION})) GROUP BY reason"
         ),
-        &[],
+        &[WAITING_FOR_EXTRACTION.into()],
         |r| {
             Ok(clairmap_contracts::parse_cmd::ReasonCount {
                 reason: r.get_text(0)?,
@@ -1527,22 +1543,22 @@ fn queued_and_failed(
             })
         },
     )?;
-    let mut queued = 0;
-    let mut failed = Vec::new();
+    let mut result = PendingCounts::default();
     for count in counts {
-        if count.reason == "queued" {
-            queued = count.count;
-        } else {
-            failed.push(count);
+        match count.reason.as_str() {
+            "queued" => result.queued = count.count,
+            WAITING_FOR_EXTRACTION => result.waiting_for_extraction = count.count,
+            _ => result.failed.push(count),
         }
     }
-    Ok((queued, failed))
+    Ok(result)
 }
 
 pub(crate) struct PipelineCounts {
     pub(crate) projection: ProjectionStatus,
     pub(crate) done: u64,
     pub(crate) pending: u64,
+    pub(crate) waiting_for_extraction: u64,
     pub(crate) failed: Vec<clairmap_contracts::parse_cmd::ReasonCount>,
 }
 
@@ -1551,7 +1567,8 @@ pub(crate) fn pipeline_counts(view: &Query<'_>) -> Result<PipelineCounts, SqlErr
     let count = |sql| -> Result<u64, SqlError> {
         u64::try_from(view.query_i64(sql, &[])?).map_err(|_| SqlError::row_shape(0))
     };
-    let (mut pending, failed) = queued_and_failed(view)?;
+    let counts = pending_counts(view)?;
+    let mut pending = counts.queued;
     let done = count("SELECT published_documents FROM grf_projection_state WHERE key='project'")?;
     let cp = checkpoint(view)?;
     if cp.phase == ProjectionState::BackfillRequired {
@@ -1563,7 +1580,8 @@ pub(crate) fn pipeline_counts(view: &Query<'_>) -> Result<PipelineCounts, SqlErr
         projection,
         done,
         pending,
-        failed,
+        waiting_for_extraction: counts.waiting_for_extraction,
+        failed: counts.failed,
     })
 }
 

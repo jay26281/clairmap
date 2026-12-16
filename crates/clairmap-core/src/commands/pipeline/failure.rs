@@ -121,7 +121,6 @@ fn reason_text(reason: &str) -> &'static str {
         "truncated_extraction" => "抽取结果已截断，图谱无法发布",
         "ir_block_limit_exceeded" => "资料的解析块数超过图谱投影上限",
         "ir_text_limit_exceeded" => "资料的解析正文超过图谱投影字节上限",
-        "extraction_not_current" => "缺少最新抽取任务的有效结果，图谱无法发布",
         "budget_exceeded" => "超出图谱投影预算",
         "failed" => "图谱投影失败",
         "interrupted" => "处理已中断",
@@ -137,7 +136,6 @@ fn retryable(segment: PipelineSegment, reason: &str) -> bool {
                 | "truncated_extraction"
                 | "ir_block_limit_exceeded"
                 | "ir_text_limit_exceeded"
-                | "extraction_not_current"
                 | "budget_exceeded"
         ))
 }

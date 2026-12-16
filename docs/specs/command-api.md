@@ -1421,11 +1421,12 @@ clairmap pipeline retry --segment parse --all
   - `total` 是本段当前范围内的目标数（完成、进行中、待办、失败、等待之和），推进过程中随上游产出只增不减；`done` 只计当前代已完成的。
   - `waiting` 的条件包括 `awaiting_password`（等口令）、`held`（暂缓的长树）、`sandbox_unavailable`、`llm_disabled`（自动模型分析未开启）、`llm_unavailable`（没有可用的缺省配置，或类别为 `online`）、`llm_untested`（配置未通过 `llm test`）、`llm_paused`（模型队列已暂停）、`backfill_required`（升级后需要回填，D155，用户启动）、`rules_changed`（规则已变待重抽，用户启动）。等待的项不计入失败。
   - 抽取段的 `rules_changed.count` 统计已抽取、仍使用旧规则且尚待用户启动重抽的资料，包含零命中资料。每份资料只计入一个状态。
+  - 图谱段用 `extraction_not_current` 等待与当前解析代和最新抽取任务相符的结果。可用 `extract run --doc <文档>` 重抽。完整的抽取结果提交后，资料自动进入图谱待办，由流水线继续发布。
   - `rate_per_min` 与 `eta_secs` 按本进程最近 5 分钟的完成数估算；没有样本（新开的进程、刚开始）时省略，不猜。模型段可用 LLM-009 已有的测速估算。
   - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`queued`（有可做的待办且当前没有推进者）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。界面的会话暂停由界面维护。模型队列的持久暂停用 `llm_paused` 表示。
   - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending: true`。后台调度也用它识别可自动推进的工作，抽取任务数可以同时为零。 图谱段以 `xref_pending` 给待重算的锚点桶数，以 `xref_skipped` 分原因计数；旧项目补齐跨文件摘要时同时给 `xref_backfill: true` 和 `summary_pending: true`。只变更跨文件评分时，等待条件是 `rules_changed`，已有关系按旧规则显示；可用 `extract run --stale` 同意重算桶。
 - **失败的记法**：每一段的失败项记“原因代码 + 固定措辞的中文说明”。原因代码是各段稳定的枚举（解析、抽取、模型沿用已有的失败原因与 `error_class`，图谱沿用 `grf_doc_projection.reason`，索引新增，至少区分 `source_unavailable`、`ir_unreadable`、`target_too_large`、`integrity`、`internal`）；说明由核心按代码取自固定文案表，不拼接资料内容、文件名、路径或底层错误文本（SEC-006、LOG-004）。数据库忙、锁等待不是失败，项留在待办里。
-- 图谱段的 `ir_block_limit_exceeded` 表示解析块数超过仲裁上限，`ir_text_limit_exceeded` 表示解析正文超过字节上限，`truncated_extraction` 表示抽取结果已截断，`extraction_not_current` 表示缺少与当前解析代及最新抽取任务相符的完成结果。这些失败须先改变图谱输入，`retryable` 为 `false`。解析不完整（`partial_parse`）和其他单份资料的投影限额失败（`budget_exceeded`）也对应 `retryable: false`。流水线的失败列表和计数给出具体原因。通用图谱摘要以 `failed` 概括仅在流水线中使用的原因。
+- 图谱段的 `ir_block_limit_exceeded` 表示解析块数超过仲裁上限，`ir_text_limit_exceeded` 表示解析正文超过字节上限，`truncated_extraction` 表示抽取结果已截断。这些失败须先改变图谱输入，`retryable` 为 `false`。解析不完整（`partial_parse`）和其他单份资料的投影限额失败（`budget_exceeded`）也对应 `retryable: false`。流水线的失败列表和计数给出具体原因。通用图谱摘要以 `failed` 概括仅在流水线中使用的失败原因。
 - **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”。本页有可重排项时，末尾建议 `clairmap pipeline retry --segment <段> --all`。
 
 ### 18.4 模型段的条件

@@ -144,6 +144,8 @@ pub enum WaitCondition {
     RulesChanged,
     /// 模型队列已持久暂停。
     LlmPaused,
+    /// 图谱在等与当前资料版本相符的最新抽取结果。
+    ExtractionNotCurrent,
 }
 
 /// 索引目标的失败原因（ADR-0052 D175 第 2 点；索引新补记原因）。数据库忙与锁等待不是失败，项留在待办里。

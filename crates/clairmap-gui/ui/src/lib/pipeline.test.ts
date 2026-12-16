@@ -85,6 +85,7 @@ describe("后台流水线的换算", () => {
   it("等待条件对应的动作：回填与重抽要用户点“开始”", () => {
     expect(waitAction("backfill_required")).toBe("backfill");
     expect(waitAction("rules_changed")).toBe("restale");
+    expect(waitAction("extraction_not_current")).toBeNull();
     expect(waitAction("awaiting_password")).toBe("password");
     expect(waitAction("held")).toBe("held");
     expect(waitAction("sandbox_unavailable")).toBe("doctor");

@@ -21,7 +21,8 @@ export type WaitCondition =
   | "llm_unavailable"
   | "llm_untested"
   | "backfill_required"
-  | "rules_changed";
+  | "rules_changed"
+  | "extraction_not_current";
 
 export interface ReasonCount {
   reason: string;
@@ -243,7 +244,7 @@ export function attemptTime(value: string): string | null {
 /** 等待条件对应的动作（gui.md 第 6.16 节“等待条件”）。 */
 export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "llm_settings";
 
-export function waitAction(condition: WaitCondition): WaitAction {
+export function waitAction(condition: WaitCondition): WaitAction | null {
   switch (condition) {
     case "awaiting_password":
       return "password";
@@ -255,6 +256,8 @@ export function waitAction(condition: WaitCondition): WaitAction {
       return "backfill";
     case "rules_changed":
       return "restale";
+    case "extraction_not_current":
+      return null;
     default:
       return "llm_settings";
   }

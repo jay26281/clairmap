@@ -625,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn plt_019_graph_reports_extraction_not_current() {
+    fn plt_019_graph_waits_for_current_extraction_then_projects_automatically() {
         let (project, doc) = stage_fixture(&[(None, BlockKind::Paragraph, "198.51.100.42")]);
         assert_eq!(extract_fixture(&project, 100).truncated, 0);
         write_tx(&project.session, |tx| {
@@ -640,11 +640,48 @@ mod tests {
             )?;
             Ok::<_, SqlError>(())
         });
-        assert_graph_failure(
-            &project,
-            &doc,
-            "extraction_not_current",
-            "缺少最新抽取任务的有效结果，图谱无法发布",
+        let engine = project.env.engine();
+        let command = |name, params| engine.run_command(name, params).unwrap().data;
+        let graph_status = || {
+            command("pipeline.status", json!({}))["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["segment"] == "graph")
+                .unwrap()
+                .clone()
+        };
+        let graph_failures =
+            || command("pipeline.failures", json!({"segment":"graph"}))["items"].clone();
+
+        maintenance::with_test_run_budget(Duration::from_secs(120), || {
+            command("pipeline.run", json!({"segment":["graph"]}));
+        });
+        let waiting = graph_status();
+        assert_eq!(waiting["failed"], 0, "应等待最新抽取结果：{waiting}");
+        assert_eq!(waiting["state"], "waiting");
+        assert_eq!(waiting["total"], 1);
+        assert_eq!(waiting["done"], 0);
+        assert_eq!(waiting["pending"], 0);
+        assert_eq!(
+            waiting["waiting"],
+            json!([{"condition":"extraction_not_current","count":1}])
         );
+        assert_eq!(graph_failures(), json!([]));
+
+        write_tx(&project.session, |tx| {
+            assert!(jobs::enqueue_next(tx, JobKind::Extract, &doc)?.is_some());
+            Ok::<_, SqlError>(())
+        });
+        assert_eq!(graph_status()["waiting"], waiting["waiting"]);
+        maintenance::with_test_run_budget(Duration::from_secs(120), || {
+            command("pipeline.run", json!({"segment":["extract", "graph"]}));
+        });
+        let completed = graph_status();
+        assert_eq!(completed["state"], "idle");
+        assert_eq!(completed["done"], 1);
+        assert_eq!(completed["failed"], 0);
+        assert!(completed.get("waiting").is_none());
+        assert_eq!(graph_failures(), json!([]));
     }
 }
