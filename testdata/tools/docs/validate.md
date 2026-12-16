@@ -231,9 +231,8 @@ validate 要求 manifest 的 `format` 必须出现在某项的 `formats` 中—�
 python -m fmtkit.selftest [--out DIR] [--only 模块,...] [--no-determinism] [--skip-unavailable] [--verbose]
 ```
 
-1. 默认输出目录：Windows 上若 `C:\Users\llm\AppData\Local\Temp\claude\...\scratchpad\` 存在则用其下的
-   `fmtkit-selftest\`，否则 `tempfile.gettempdir()/fmtkit-selftest`。**先清空输出目录**，安全检查：目录名必须是
-   `fmtkit-selftest`，否则拒绝运行。
+1. 默认输出目录为系统临时目录下的 `fmtkit-selftest`（`Path(tempfile.gettempdir()) / "fmtkit-selftest"`）。
+   **先清空输出目录**，目录名必须是 `fmtkit-selftest`，否则拒绝运行。
 2. `ManifestBuilder(out/"selftest", industry="selftest")`，依次导入 `fmtkit._selftest` 下除 `*_check`、`_*` 外的
    每个模块，调用 `run(mb, rng)`；`rng = random.Random("20240520:<模块名>")`（固定种子、每个模块独立，
    一个模块失败不影响其它模块的随机序列）。导入失败或抛异常记为失败但继续。
