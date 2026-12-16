@@ -274,6 +274,7 @@ fn read_project(
 
 enum Failure {
     Budget,
+    CategoryUnavailable,
     Unavailable(SearchProjectReason),
 }
 
@@ -307,6 +308,7 @@ impl Failure {
     fn status(self, id: &str) -> SearchProject {
         let (state, reason, budget) = match self {
             Self::Budget => (SearchProjectState::Budget, None, true),
+            Self::CategoryUnavailable => (SearchProjectState::Incompatible, None, false),
             Self::Unavailable(reason) => (SearchProjectState::Unavailable, Some(reason), false),
         };
         SearchProject {
@@ -519,8 +521,13 @@ fn read_filtered(
     let mut output = None;
     let mut projection = None;
     let mut parse_coverage = None;
+    let mut category_available = false;
     let read = env.global.read(|global| {
         Ok(db.read(|view| {
+            category_available = crate::modules::navigation::category_available(view)?;
+            if selectors.selects_category() && !category_available {
+                return Ok(());
+            }
             let page = output.insert(ResultPage::new(request, super::status(view)?, None));
             filter::text_snapshot(
                 view,
@@ -542,9 +549,12 @@ fn read_filtered(
         read.map_err(Failure::database)?
             .map_err(Failure::database)?;
     }
+    if selectors.selects_category() && !category_available {
+        return Err(Failure::CategoryUnavailable);
+    }
     let output = output.ok_or(Failure::Budget)?;
     Ok((
-        filter::coverage(&output, projection, parse_coverage),
+        filter::coverage(&output, projection, parse_coverage, category_available),
         output.data.more == Some(true),
     ))
 }

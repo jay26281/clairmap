@@ -1077,10 +1077,10 @@ fn sch_002_document_cursor_binds_filters_project_and_revisions() {
         ok(
             &engine,
             "note.add",
-            json!({"text": format!("虚构夹具 {n}"), "source": "Lab", "no_parse": true}),
+            json!({"text": format!("虚构夹具 {n}"), "source": "Lab", "category": "business_data", "no_parse": true}),
         );
     }
-    let p = json!({"kind": "note", "source": "LAB", "limit": 1, "file_type": ["-"], "parse_state": ["pending"]});
+    let p = json!({"kind": "note", "source": "LAB", "category": "business_data", "limit": 1, "file_type": ["-"], "parse_state": ["pending"]});
     let first = ok(&engine, "search.filter", p.clone());
     let cursor = first["next_cursor"].as_str().unwrap();
     let mut p2 = p.clone();
@@ -1092,7 +1092,7 @@ fn sch_002_document_cursor_binds_filters_project_and_revisions() {
             < second["documents"][0]["document_id"].as_str()
     );
     assert!(first["projects"][0].get("index").is_none());
-    assert_eq!(first["projects"][0]["category_available"], false);
+    assert_eq!(first["projects"][0]["category_available"], true);
     let code = |params| {
         engine
             .run_command("search.filter", params)
@@ -1101,6 +1101,9 @@ fn sch_002_document_cursor_binds_filters_project_and_revisions() {
     };
     let mut bad = p2.clone();
     bad["source"] = json!("elsewhere");
+    assert_eq!(code(bad), ErrorCode::Usage);
+    let mut bad = p2.clone();
+    bad["category"] = json!("uncategorized");
     assert_eq!(code(bad), ErrorCode::Usage);
     let mut bad = p2.clone();
     bad["cursor"] = json!(format!("A{cursor}"));
@@ -1165,17 +1168,28 @@ fn sch_002_prj_010_cross_project_filter_returns_full_hits_only_after_global_audi
     let env = Env::new();
     let engine = env.engine();
     let archive = new_search_project(&engine, "组合检索归档");
+    let current = new_search_project(&engine, "组合检索当前");
     ok(
         &engine,
         "note.add",
-        json!({"project": archive, "text":"合成跨库匹配", "source":"演示输入", "no_parse":true}),
+        json!({"project": archive, "text":"合成跨库匹配", "source":"演示输入", "category":"business_data", "no_parse":true}),
+    );
+    ok(
+        &engine,
+        "note.add",
+        json!({"project": current, "text":"合成跨库排除", "category":"config_code", "no_parse":true}),
     );
     complete_index(&engine, json!({"project": archive}));
+    complete_index(&engine, json!({"project": current}));
     ok(&engine, "project.archive", json!({"project": archive}));
-    let params = json!({"query": "合成跨库", "all_projects": true, "kind": "note"});
+    let params = json!({"query": "合成跨库", "all_projects": true, "kind": "note", "category": "business_data"});
     let gui = env.engine().with_via(Via::Gui);
     let data = without_cross_project_search_deadline(|| ok(&gui, "search.filter", params.clone()));
     assert_eq!(data["scope"], "all_projects");
+    assert_eq!(data["hits"].as_array().unwrap().len(), 1);
+    assert!(data["projects"].as_array().unwrap().iter().any(|project| {
+        project["project_id"] == current && project["category_available"] == true
+    }));
     assert_eq!(data["hits"][0]["project_id"], archive);
     assert_eq!(data["hits"][0]["location"]["type"], "note");
     assert_eq!(data["hits"][0]["excerpt"]["text"], "合成跨库匹配");
