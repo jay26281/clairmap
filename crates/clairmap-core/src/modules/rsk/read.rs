@@ -74,10 +74,11 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
     pub fn coverage(&self) -> Result<FindingCoverage, Error> {
         let view = self.graph.view;
         let projection = self.graph.projection().state;
-        let approved = store::state(view)?.approved(self.fingerprint);
-        let (pending, failed) = store::document_counts(view, approved)?;
+        let state = store::state(view)?;
+        let approved = state.approved(self.fingerprint);
+        let (pending, failed) = store::active_counts(view, approved)?;
         let stale_findings = store::stale(view, self.fingerprint)?;
-        let risk = if pending != 0 || failed != 0 {
+        let risk = if pending != 0 || failed != 0 || store::due(view, approved)? {
             RiskCoverage::Pending
         } else {
             // 图谱已追平且无可运行资料时，失效的资料已经过风险随动。
@@ -87,7 +88,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             } else {
                 super::pipeline::status_for(view, self.fingerprint)?.backfill != 0
             };
-            if backfill {
+            if backfill || state.project_pii_recheck {
                 RiskCoverage::BackfillRequired
             } else if stale_findings != 0 {
                 RiskCoverage::RulesChanged
@@ -512,20 +513,26 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             (count > 0).then_some(FindingCount { code: band, count })
         })
         .collect();
-        let excluded = store::exclusions(
-            self.graph.view,
-            filter.doc.as_deref(),
-            filter.entity.as_deref(),
-        )?
-        .into_iter()
-        .map(|(code, count)| FindingCount { code, count })
-        .collect();
+        let complete = !store::state(self.graph.view)?.project_pii_recheck;
+        let excluded = if complete {
+            store::exclusions(
+                self.graph.view,
+                filter.doc.as_deref(),
+                filter.entity.as_deref(),
+            )?
+            .into_iter()
+            .map(|(code, count)| FindingCount { code, count })
+            .collect()
+        } else {
+            Vec::new()
+        };
         Ok(FindingStats {
             by_type: group(&counts, |row| row.kind),
             by_severity: group(&counts, |row| severity(row.severity)),
             by_band,
             by_state: group(&counts, |row| row.state),
             excluded,
+            exclusions_complete: (!complete).then_some(false),
             coverage: self.coverage()?,
         })
     }

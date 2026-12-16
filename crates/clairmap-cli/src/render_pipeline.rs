@@ -56,6 +56,9 @@ fn waiting(out: &mut String, segment: PipelineSegment, items: &[WaitCount]) {
             WaitCondition::RulesChanged => {
                 ("规则已变，等待确认重抽", "clairmap extract run --stale")
             }
+            WaitCondition::UpstreamPublication => {
+                ("等待抽取或图谱重新发布", "clairmap pipeline status")
+            }
             WaitCondition::LlmDisabled => ("自动模型分析未开启", ""),
             WaitCondition::LlmUnavailable => ("没有可用的本地模型", ""),
             WaitCondition::LlmPaused => ("模型队列已暂停", "clairmap llm queue-resume"),
@@ -145,10 +148,15 @@ fn render_failures(data: &Value) -> Option<String> {
     let result: PipelineFailures = serde_json::from_value(data.clone()).ok()?;
     let mut out = String::new();
     for item in &result.items {
+        let id = if item.document_id.is_empty() {
+            item.job_id.as_deref().unwrap_or_default()
+        } else {
+            &item.document_id
+        };
         let _ = writeln!(
             out,
             "{} · {}",
-            safe_display(item.file_name.as_deref().unwrap_or(&item.document_id)),
+            safe_display(item.file_name.as_deref().unwrap_or(id)),
             item.reason_text
         );
     }

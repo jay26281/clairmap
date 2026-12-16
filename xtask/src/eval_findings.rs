@@ -669,24 +669,36 @@ fn nested_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+fn credential_control<'a>(
+    root: &Path,
+    industry: Option<&str>,
+    files: &'a [PathBuf],
+) -> Result<Option<&'a Path>> {
+    if industry.is_some_and(|name| name != "internet") {
+        return Ok(None);
+    }
+    let expected = root.join("internet/ci/credential_controls.log");
+    files
+        .iter()
+        .find(|path| **path == expected)
+        .map(|p| Some(p.as_path()))
+        .context("缺少凭据噪声夹具 internet/ci/credential_controls.log")
+}
+
 fn noise(install: &Installation, root: &Path, options: &Options) -> Result<Report> {
-    let dirs = industry_dirs(
-        &root.join("testdata/eval/noise"),
-        options.industry.as_deref(),
-    )?;
+    let root = root.join("testdata/eval/noise");
+    let dirs = industry_dirs(&root, options.industry.as_deref())?;
     let mut files = Vec::new();
     for dir in dirs {
         nested_files(&dir, &mut files)?;
     }
     files.sort_unstable();
+    let control = credential_control(&root, options.industry.as_deref(), &files)?;
     let project = install.project("噪声")?;
     let docs = install.import(&project, &files, true, false)?;
     let rows = install.findings(&project, "--all")?;
     let mut report = Report::default();
-    if let Some(path) = files
-        .iter()
-        .find(|path| path.ends_with("credential_controls.log"))
-    {
+    if let Some(path) = control {
         let doc = docs
             .get(path.to_string_lossy().as_ref())
             .context("凭据噪声夹具没有导入")?;
@@ -820,6 +832,7 @@ pub fn run_command(root: &Path, args: &[String]) -> Result<()> {
         .iter()
         .filter(|&&s| options.set == "all" || options.set == s)
     {
+        let started = std::time::Instant::now();
         let report = match set {
             "samples" => samples(&install, root)?,
             "corpus" => corpus(&install, root, &options)?,
@@ -839,6 +852,10 @@ pub fn run_command(root: &Path, args: &[String]) -> Result<()> {
                 row["precision"].as_f64().unwrap_or_default() * 100.0
             );
         }
+        println!(
+            "风险评测 {set} 用时 {:.1} 秒",
+            started.elapsed().as_secs_f64()
+        );
         issues.extend(report.issues);
         result.insert(set, stats);
     }
@@ -890,6 +907,33 @@ mod tests {
         assert!(sample_quota(&fixture).is_ok());
         fixture["files"] = json!([]);
         assert!(sample_quota(&fixture).is_err());
+    }
+
+    #[test]
+    fn grf_002_full_noise_requires_the_credential_control_fixture() {
+        let root = Path::new("noise");
+        let files = [root.join("internet/ci/credential_controls.log")];
+        assert_eq!(
+            credential_control(root, None, &files).unwrap(),
+            Some(files[0].as_path())
+        );
+        assert!(credential_control(root, None, &[]).is_err());
+        assert!(credential_control(root, Some("internet"), &[]).is_err());
+        assert_eq!(
+            credential_control(root, Some("healthcare"), &[]).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn arc_012_grf_002_ci_findings_propagates_failed_cli() {
+        let invalid_cli = std::env::current_exe().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let error = run_ci(root, &invalid_cli, &invalid_cli, true).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("评测步骤 init 没有返回 JSON 信封"),
+            "{error:#}"
+        );
     }
 
     #[test]

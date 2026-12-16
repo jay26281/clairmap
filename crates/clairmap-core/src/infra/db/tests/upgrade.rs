@@ -495,6 +495,30 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         check: check_risk_1,
     },
     FreezePoint {
+        name: "graph_xref",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 1),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_risk_1,
+    },
+    FreezePoint {
         name: "risk_2",
         global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         project: &[
@@ -543,30 +567,6 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         check: check_risk_1,
     },
     FreezePoint {
-        name: "graph_xref",
-        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
-        project: &[
-            ("sys", 1),
-            ("aud", 2),
-            ("job", 4),
-            ("ing", 4),
-            ("nte", 2),
-            ("prs", 3),
-            ("ext", 2),
-            ("llm", 3),
-            ("sch", 2),
-            ("ers", 1),
-            ("grf", 3),
-            ("qa", 1),
-            ("nav", 1),
-            ("cls", 1),
-            ("rsk", 1),
-        ],
-        seed_global: GLOBAL_SEED_SLICE_8,
-        seed_project: PIPELINE_FAILURE_SEED,
-        check: check_risk_1,
-    },
-    FreezePoint {
         name: "graph_xref_risk_totals",
         global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         project: &[
@@ -585,6 +585,30 @@ const FREEZE_POINTS: &[FreezePoint] = &[
             ("nav", 1),
             ("cls", 1),
             ("rsk", 6),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_risk_1,
+    },
+    FreezePoint {
+        name: "graph_xref_risk_pii_recheck",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 7),
         ],
         seed_global: GLOBAL_SEED_SLICE_8,
         seed_project: PIPELINE_FAILURE_SEED,
@@ -949,6 +973,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
         0xd423_eb4f_d828_3f80,
     ),
     (
+        "graph_xref",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 1),
+        ],
+        0xd423_eb4f_d828_3f80,
+    ),
+    (
         "risk_2",
         &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         &[
@@ -993,28 +1039,6 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
         0xd423_eb4f_d828_3f80,
     ),
     (
-        "graph_xref",
-        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
-        &[
-            ("sys", 1),
-            ("aud", 2),
-            ("job", 4),
-            ("ing", 4),
-            ("nte", 2),
-            ("prs", 3),
-            ("ext", 2),
-            ("llm", 3),
-            ("sch", 2),
-            ("ers", 1),
-            ("grf", 3),
-            ("qa", 1),
-            ("nav", 1),
-            ("cls", 1),
-            ("rsk", 1),
-        ],
-        0xd423_eb4f_d828_3f80,
-    ),
-    (
         "graph_xref_risk_totals",
         &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         &[
@@ -1033,6 +1057,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("nav", 1),
             ("cls", 1),
             ("rsk", 6),
+        ],
+        0xd423_eb4f_d828_3f80,
+    ),
+    (
+        "graph_xref_risk_pii_recheck",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 7),
         ],
         0xd423_eb4f_d828_3f80,
     ),
@@ -2250,6 +2296,21 @@ fn run_point(name: &str) {
 /// 同 [`run_point`]，另在升级之后、再次打开之前执行调用方附加的断言 `extra`（只读）。同一个冻结点可以有多条升级测试
 /// （各带自己的附加断言），所以这个变体与 `run_point(<名称>)` 一样要经 `nfr_006_freeze_points_are_append_only_…` 核对。
 fn run_point_with(name: &str, extra: Option<fn(&Upgraded)>) {
+    run_point_with_legacy(name, None, extra);
+}
+
+type LegacyProjectSeed = fn(
+    &Db,
+    &crate::infra::crypto::keystore::ProjectKeys,
+    &crate::infra::crypto::keystore::ClientIdentity,
+    &str,
+);
+
+fn run_point_with_legacy(
+    name: &str,
+    legacy: Option<LegacyProjectSeed>,
+    extra: Option<fn(&Upgraded)>,
+) {
     let point = FREEZE_POINTS
         .iter()
         .find(|point| point.name == name)
@@ -2301,6 +2362,9 @@ fn run_point_with(name: &str, extra: Option<fn(&Upgraded)>) {
             point.seed_project,
             &project_id,
         );
+        if let Some(legacy) = legacy {
+            legacy(&project_db, &keys, &client, &project_id);
+        }
         if point.name == "slice_10b_lifecycle" {
             let engine = env.engine();
             let status = engine
@@ -2387,7 +2451,9 @@ fn run_point_with(name: &str, extra: Option<fn(&Upgraded)>) {
         point.project,
         project_before,
     );
-    (point.check)(&upgraded);
+    if legacy.is_none() {
+        (point.check)(&upgraded);
+    }
     if let Some(extra) = extra {
         extra(&upgraded);
     }
@@ -2500,7 +2566,8 @@ fn nfr_006_freeze_points_are_well_formed_and_in_order() {
             "risk_1" => vec![point("pipeline_current")],
             "navigation_classify_risk" => vec![&pair[0], point("navigation_classify")],
             "graph_xref" => vec![point("navigation_classify_risk")],
-            "graph_xref_risk_totals" => vec![&pair[0], point("risk_3")],
+            "risk_2" => vec![point("navigation_classify_risk")],
+            "graph_xref_risk_totals" => vec![point("graph_xref"), point("risk_3")],
             _ => vec![&pair[0]],
         };
         for parent in parents {
@@ -2953,6 +3020,198 @@ fn nfr_006_upgrade_from_pipeline_current_keeps_project_data() {
 #[test]
 fn nfr_006_upgrade_from_risk_1_keeps_project_data() {
     run_point("risk_1");
+}
+
+#[test]
+fn nfr_006_grf_008_legacy_project_pii_retires_after_last_document() {
+    use crate::infra::{
+        crypto::keystore::{ClientIdentity, ProjectKeys},
+        ids::{HmacIds, uuid_v7_at},
+    };
+    use base64::prelude::{BASE64_STANDARD, Engine as _};
+    use clairmap_contracts::finding::{
+        AnchorKind, DECISION_ENVELOPE_VERSION, Disposition, FindingDecisionEnvelope,
+        FindingDecisionPayload, FindingType,
+    };
+    use clairmap_rules::risk::stable_finding_id;
+    use serde_json::json;
+
+    const RETIRED: &str = "doc_71000000000000000000000000000001";
+    const LAST: &str = "doc_71000000000000000000000000000002";
+    let seed_legacy = |db: &Db, keys: &ProjectKeys, signer: &ClientIdentity, project: &str| {
+        let ids = HmacIds::new(keys.id_key());
+        let id = stable_finding_id(
+            &|label, parts| ids.labelled(label, parts),
+            FindingType::BulkPiiExposure,
+            AnchorKind::Project,
+            "pii",
+        )
+        .unwrap();
+        db.write(OpSpec::new(AuditAction::RiskAnalyze, Via::Cli), |tx| {
+            let client = tx.client_id().to_owned();
+            let stamp = tx.hlc_packed();
+            tx.execute("INSERT INTO rsk_finding(id,canonical_id,anchor_kind,anchor_key,finding_type,rule,
+                severity,score,band,display_state,active,model_only,fingerprint,payload,last_seen,created_by,created_hlc)
+                VALUES (?1,?1,'project','pii','bulk_pii_exposure','clairmap.risk/bulk-pii-exposure',
+                1,2.25,'high','confirmed',1,0,'legacy','{}',?2,?3,?2)",
+                &[id.as_str().into(), stamp.into(), client.as_str().into()])?;
+            for (doc, first, deleted) in [(RETIRED, 0, false), (LAST, 50, true)] {
+                tx.execute(r#"INSERT INTO rsk_doc_profile VALUES (?1,'legacy','{}','{"below_threshold":1}')"#, &[doc.into()])?;
+                for n in first..first + 50 {
+                    let entity = format!("ent_{n:032x}");
+                    tx.execute(
+                        "INSERT INTO rsk_value_ref VALUES (?1,?2,'sensitive_pii')",
+                        &[entity.as_str().into(), doc.into()],
+                    )?;
+                }
+                let key = format!("location:{doc}");
+                tx.execute("INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc,deleted)
+                    VALUES (?1,?2,?3,'{}',?4,?5,?4,?6)",
+                    &[id.as_str().into(), key.as_str().into(), doc.into(), stamp.into(), client.as_str().into(), deleted.into()])?;
+            }
+            tx.execute(r#"UPDATE rsk_state SET project_pii=100,exclusions='{"below_threshold":2}' WHERE key='project'"#, &[])?;
+            // v1 已退役一份资料，另一份仍有旧摘要，分两次交给升级后的程序。
+            tx.execute("INSERT INTO rsk_pending VALUES ('document',?1,'visibility',?2,NULL)", &[RETIRED.into(),stamp.into()])?;
+            let mut envelope = FindingDecisionEnvelope {
+                schema_version: DECISION_ENVELOPE_VERSION,
+                id: uuid_v7_at(tx.hlc().wall_ms).unwrap(),
+                project_id: project.into(),
+                client_id: client.clone(),
+                seq: 1,
+                hlc: tx.hlc(),
+                payload: FindingDecisionPayload::SetDisposition {
+                    finding_id: id,
+                    disposition: Disposition::Confirmed,
+                    reason: None,
+                    note: None,
+                    until: None,
+                },
+                signature: String::new(),
+            };
+            let mut unsigned = serde_json::to_value(&envelope).unwrap();
+            unsigned.as_object_mut().unwrap().remove("signature");
+            let body = crate::modules::audit::jcs_canonicalize(&unsigned).unwrap();
+            envelope.signature = BASE64_STANDARD.encode(signer.sign(body.as_bytes()));
+            let saved = serde_json::to_string(&envelope).unwrap();
+            let FindingDecisionPayload::SetDisposition { finding_id, .. } = &envelope.payload else {
+                unreachable!()
+            };
+            tx.execute("INSERT INTO rsk_decision VALUES (?1,?2,?3,1,?4,?5)",
+                &[envelope.id.as_str().into(), finding_id.as_str().into(), client.as_str().into(), stamp.into(),
+                    saved.as_str().into()])?;
+            Ok::<_, SqlError>(())
+        }).unwrap();
+    };
+    let check_legacy = |upgraded: &Upgraded| {
+        let engine = upgraded.env.engine();
+        let db = &upgraded.session.db;
+        let decision = db
+            .read(|view| {
+                assert_eq!(
+                    view.query_i64(
+                        "SELECT count(*) FROM rsk_finding_evidence WHERE deleted=0",
+                        &[]
+                    )?,
+                    1
+                );
+                assert_eq!(
+                    view.query_i64(
+                        "SELECT count(*) FROM rsk_finding_evidence WHERE deleted=1",
+                        &[]
+                    )?,
+                    1
+                );
+                assert_eq!(
+                    view.query_i64("SELECT count(*) FROM rsk_value_ref WHERE indexed=0", &[])?,
+                    100
+                );
+                view.query_row("SELECT envelope FROM rsk_decision", &[], |row| {
+                    row.get_text(0)
+                })
+            })
+            .unwrap();
+
+        let run = || {
+            engine
+                .run_command("finding.run", json!({"project":upgraded.project_id}))
+                .unwrap()
+                .data
+        };
+        let first = run();
+        assert_eq!(first["documents"], 1);
+        assert_eq!(first["findings_gone"], 0);
+        assert_eq!(first["caught_up"], false);
+        let stats = engine
+            .run_command("finding.stats", json!({"project":upgraded.project_id}))
+            .unwrap();
+        assert_eq!(stats.data["exclusions_complete"], false);
+        assert_eq!(stats.data["excluded"], json!([]));
+
+        // 在旧成员未齐时加入一份只有少量个人信息的新资料，不能用部分计数判消失。
+        let body = "测试样本·虚拟数据\n电子邮箱：risk-upgrade-example@example.com";
+        let note = engine
+            .run_command(
+                "note.add",
+                json!({"project":upgraded.project_id,"text":body,"no_parse":true}),
+            )
+            .unwrap();
+        let doc = note.data["document_id"].as_str().unwrap();
+        crate::modules::graph::stage_paragraphs(&upgraded.session, doc, 1, false, &[body]);
+        crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+            let result = engine
+                .run_command(
+                    "pipeline.run",
+                    json!({"project":upgraded.project_id,"segment":["extract","graph"]}),
+                )
+                .unwrap();
+            assert!(result.error.is_none());
+        });
+        assert_eq!(run()["findings_gone"], 0);
+        let entity = db.read(|view| {
+            assert_eq!(view.query_i64("SELECT count(*) FROM rsk_input_scope WHERE document_id=?1 AND scope_key='project_pii'", &[doc.into()])?, 1);
+            assert_eq!(view.query_i64("SELECT count(*) FROM rsk_finding WHERE active=1 AND finding_type='bulk_pii_exposure'", &[])?, 1);
+            view.query_row(
+                "SELECT substr(scope_key,3) FROM rsk_input_scope
+                 WHERE document_id=?1 AND scope_key LIKE 'e:%' LIMIT 1",
+                &[doc.into()], |row| row.get_text(0),
+            )
+        }).unwrap();
+        for filter in [json!({"doc":doc}), json!({"entity":entity})] {
+            let mut filter = filter;
+            filter["project"] = json!(upgraded.project_id);
+            let stats = engine.run_command("finding.stats", filter).unwrap();
+            assert_eq!(stats.data["exclusions_complete"], false);
+            assert_eq!(stats.data["excluded"], json!([]));
+        }
+
+        db.write(OpSpec::new(AuditAction::RiskAnalyze, Via::Cli), |tx| {
+            tx.execute(
+                "INSERT INTO rsk_pending VALUES ('document',?1,'visibility',?2,NULL)",
+                &[LAST.into(), tx.hlc_packed().into()],
+            )?;
+            Ok::<_, SqlError>(())
+        })
+        .unwrap();
+        let final_run = run();
+        assert_eq!(
+            final_run["findings_gone"], 1,
+            "v1 的最后一份资料退役后必须复核项目级发现"
+        );
+        assert_eq!(final_run["caught_up"], true);
+        let stats = engine
+            .run_command("finding.stats", json!({"project":upgraded.project_id}))
+            .unwrap();
+        assert!(stats.data.get("exclusions_complete").is_none());
+        db.read(|view| {
+            assert_eq!(view.query_i64("SELECT count(*) FROM rsk_finding WHERE active=1 AND finding_type='bulk_pii_exposure'", &[])?, 0);
+            assert_eq!(view.query_i64("SELECT count(*) FROM rsk_finding WHERE payload='{}'", &[])?, 1);
+            assert_eq!(view.query_i64("SELECT count(*) FROM rsk_finding_evidence WHERE deleted=1", &[])?, 2);
+            assert_eq!(view.query_i64("SELECT count(*) FROM rsk_pending", &[])?, 0);
+            assert_eq!(view.query_row("SELECT envelope FROM rsk_decision", &[], |row| row.get_text(0))?, decision);
+            Ok(())
+        }).unwrap();
+    };
+    run_point_with_legacy("risk_1", Some(seed_legacy), Some(check_legacy));
 }
 
 #[test]
@@ -3416,4 +3675,9 @@ fn nfr_006_upgrade_from_graph_xref_preserves_projects() {
 #[test]
 fn nfr_006_upgrade_from_graph_xref_risk_totals_preserves_projects() {
     run_point("graph_xref_risk_totals");
+}
+
+#[test]
+fn nfr_006_upgrade_from_graph_xref_risk_pii_recheck_preserves_projects() {
+    run_point("graph_xref_risk_pii_recheck");
 }

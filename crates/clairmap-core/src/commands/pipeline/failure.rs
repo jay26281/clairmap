@@ -180,6 +180,8 @@ pub(super) fn failures(
                         } else {
                             ingest::pipeline_file_name(view, &r.document)?
                         },
+                        job_id: (segment == PipelineSegment::Llm || r.document.is_empty())
+                            .then_some(r.id),
                         document_id: r.document,
                         last_attempt_at: u64::try_from(r.stamp >> 16)
                             .ok()
@@ -189,7 +191,6 @@ pub(super) fn failures(
                         retryable: retryable(segment, &r.reason),
                         reason_text: reason_text(&r.reason).to_string(),
                         reason: r.reason,
-                        job_id: (segment == PipelineSegment::Llm).then_some(r.id),
                         channel: r.channel,
                     })
                 })
@@ -291,9 +292,7 @@ pub(super) fn retry(
                     }
                     PipelineSegment::Extract => jobs::retry_pipeline_task(tx, &row.id)?,
                     PipelineSegment::Graph => graph::retry_pipeline_document(tx, &row.document)?,
-                    PipelineSegment::Risk => {
-                        super::rsk::pipeline::retry_document(tx, &row.document)?
-                    }
+                    PipelineSegment::Risk => super::rsk::pipeline::retry_failure(tx, &row)?,
                     PipelineSegment::Index => sch::retry_target(tx, &row)?,
                     PipelineSegment::Llm => super::llm::run::retry_pipeline(tx, &row.id)?,
                     _ => false,

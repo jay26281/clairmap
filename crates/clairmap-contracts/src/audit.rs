@@ -230,6 +230,9 @@ pub enum RiskAnalyzeDetail {
         findings_changed: u64,
         findings_gone: u64,
         pending: u64,
+        /// 本次标记失败的待办数（资料和实体）；没有失败时省略。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed: Option<u64>,
     },
 }
 

@@ -16,13 +16,14 @@ mod tests;
 #[cfg(test)]
 pub(crate) use maintenance::with_test_run_budget;
 #[cfg(test)]
-pub(crate) use tests::{stage_model_blocks, stage_paragraphs};
+pub(crate) use tests::{stage_model_blocks, stage_paragraphs, stage_partial_publication};
 mod write;
 mod xref;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
     published_risk_count, published_risk_inputs, retry_pipeline_document, risk_input,
+    risk_waiting_documents,
 };
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::{

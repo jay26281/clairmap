@@ -509,7 +509,11 @@ enum Batch {
     ParseError(prs::ParseError),
     Extracted(ExtractSummary, u64),
     Projected(graph::GraphMaintenance),
-    Risk(clairmap_contracts::finding::FindingRun, u64),
+    Risk {
+        result: clairmap_contracts::finding::FindingRun,
+        previous_failures: u64,
+        queue_advanced: bool,
+    },
     Indexed(clairmap_contracts::search::IndexRun),
 }
 
@@ -780,7 +784,18 @@ fn batch(
                 lock,
             );
             match result {
-                Ok(result) => Ok(Batch::Risk(result, failed)),
+                Ok(result) => {
+                    let queue_advanced = if result.documents == 0 && !result.yielded {
+                        session.db.read(rsk::queued).map_err(db_error)?.0 < pending
+                    } else {
+                        false
+                    };
+                    Ok(Batch::Risk {
+                        result,
+                        previous_failures: failed,
+                        queue_advanced,
+                    })
+                }
                 Err(rsk::Error::Busy) => Ok(Batch::Locked),
                 Err(error) => Err(super::finding::error(error)),
             }
@@ -1056,7 +1071,12 @@ fn drive(
                     (result.published + result.failed, result.failed)
                 }
 
-                Batch::Risk(result, previous_failures) => {
+                Batch::Risk {
+                    result,
+                    previous_failures,
+                    queue_advanced,
+                } => {
+                    progress |= queue_advanced;
                     row.remaining = result.pending;
                     if result.yielded && !stop() {
                         skipped.insert(segment);

@@ -20,13 +20,28 @@ pub(crate) struct PipelineStatus {
     pub done: u64,
     pub pending: u64,
     pub backfill: u64,
+    pub upstream: u64,
     pub stale: u64,
     pub failures: Vec<ReasonCount>,
     pub runnable: bool,
 }
 
 pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<PipelineStatus, SqlError> {
-    status_for(view, &RiskRules::fingerprint(global, view)?)
+    let fingerprint = RiskRules::fingerprint(global, view)?;
+    let mut status = status_for(view, &fingerprint)?;
+    if status.pending > 0 {
+        let approved = store::state(view)?.approved(&fingerprint);
+        let docs = store::document_queue(view, approved)?
+            .into_iter()
+            .filter(|row| row.authorized && row.error.is_none())
+            .map(|row| row.document)
+            .collect::<Vec<_>>();
+        status.upstream = graph::risk_waiting_documents(view, global, &docs)?.len() as u64;
+        status.runnable = status.pending > status.upstream
+            || store::entity_due(view)?
+            || store::project_pii_due(view)?;
+    }
+    Ok(status)
 }
 
 pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<PipelineStatus, SqlError> {
@@ -57,17 +72,18 @@ pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<Pipeline
         document_progress(view, fingerprint, &queue)?
     };
     let mut failure_counts = BTreeMap::new();
-    for error in queue.into_values() {
-        if let Some(reason) = error {
-            *failure_counts.entry(reason).or_default() += 1;
-        } else {
-            state.pending += 1;
-        }
+    state.pending = queue.into_values().filter(Option::is_none).count() as u64;
+    for row in store::failed_queue(view)? {
+        *failure_counts.entry(row.reason).or_default() += 1;
     }
     state.failures = failure_counts
         .into_iter()
         .map(|(reason, count)| ReasonCount { reason, count })
         .collect();
+    let recheck = store::state(view)?.project_pii_recheck;
+    if recheck && !store::legacy_profiles_complete(view)? {
+        state.backfill = state.backfill.max(1);
+    }
     state.runnable = state.pending != 0 || store::due(view, approved)?;
     Ok(state)
 }
@@ -108,21 +124,14 @@ fn document_progress(
 }
 
 pub(crate) fn failures(view: &Query<'_>) -> Result<Vec<FailureRow>, SqlError> {
-    Ok(store::document_queue(view, true)?
-        .into_iter()
-        .filter_map(|row| {
-            Some(FailureRow {
-                id: row.document.clone(),
-                document: row.document,
-                reason: row.error?,
-                stamp: row.stamp,
-                attempts: 0,
-                channel: None,
-            })
-        })
-        .collect())
+    store::failed_queue(view)
 }
 
-pub(crate) fn retry_document(tx: &mut Tx<'_>, doc: &str) -> Result<bool, SqlError> {
-    store::retry_document(tx, doc)
+pub(crate) fn retry_failure(tx: &mut Tx<'_>, row: &FailureRow) -> Result<bool, SqlError> {
+    let kind = if row.document.is_empty() {
+        "entity"
+    } else {
+        "document"
+    };
+    store::retry_scope(tx, kind, &row.id)
 }

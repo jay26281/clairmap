@@ -260,6 +260,13 @@
         "$ref": "#/$defs/FindingCount5"
       },
       "type": "array"
+    },
+    "exclusions_complete": {
+      "description": "排除统计仍待复核时为 false，此时 excluded 为空；统计完整时省略。",
+      "type": [
+        "boolean",
+        "null"
+      ]
     }
   },
   "required": [

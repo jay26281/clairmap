@@ -51,6 +51,46 @@ fn stage_body(p: &TestProject, doc: &str, generation: u32, truncated: bool, body
     stage_paragraphs(&p.session, doc, generation, truncated, &[body]);
 }
 
+/// 先发布一份，再恢复另一份的队列状态和项目目标，保留半程发布的状态。
+pub(crate) fn stage_partial_publication(
+    session: &crate::modules::project::ProjectSession,
+    runtime: &crate::runtime::Runtime,
+    first: &str,
+    second: &str,
+) {
+    let spec = || OpSpec::new(AuditAction::GraphProject, session.via);
+    session
+        .db
+        .write(spec(), |tx| {
+            tx.execute(
+                "UPDATE grf_doc_projection SET reason='stale_input' WHERE document_id=?1",
+                &[second.into()],
+            )?;
+            Ok::<_, SqlError>(())
+        })
+        .unwrap();
+    maintain_batch(
+        session,
+        runtime,
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+        || false,
+    )
+    .unwrap();
+    session.db.write(spec(), |tx| {
+        tx.execute(
+            "UPDATE grf_doc_projection SET reason='queued' WHERE document_id=?1 AND state='pending'",
+            &[second.into()],
+        )?;
+        tx.execute(
+            "UPDATE grf_projection_state
+             SET target_input=(SELECT published_ruleset FROM grf_doc_projection WHERE document_id=?1)
+             WHERE key='project'",
+            &[first.into()],
+        )?;
+        Ok::<_, SqlError>(())
+    }).unwrap();
+}
+
 pub(crate) fn stage_paragraphs(
     session: &crate::modules::project::ProjectSession,
     doc: &str,

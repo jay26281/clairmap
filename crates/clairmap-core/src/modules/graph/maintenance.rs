@@ -1533,6 +1533,40 @@ pub(crate) fn risk_input(view: &Query<'_>, doc: &str) -> Result<Option<u32>, Sql
     )
 }
 
+/// 发布未完成的资料不提供否定证据。没有上一版的终态失败不影响别的资料。
+pub(crate) fn risk_waiting_documents(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    docs: &[String],
+) -> Result<Vec<String>, SqlError> {
+    if docs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let fingerprint = rule_version::current(global, view)?;
+    let fingerprint = fingerprint.as_deref();
+    let docs = serde_json::to_string(docs).map_err(|_| SqlError::row_shape(0))?;
+    let candidates = view.query_all(
+        &format!(
+            "SELECT p.document_id FROM json_each(?1) j CROSS JOIN grf_doc_projection p
+               ON p.document_id=j.value
+             WHERE (p.state='current' AND p.published_ruleset IS NOT ?2)
+                OR (p.state='pending' AND (p.published_input IS NOT NULL
+                    OR coalesce(p.reason, 'queued') NOT IN ({FAILED_PROJECTION})))"
+        ),
+        &[docs.as_str().into(), fingerprint.into()],
+        |row| row.get_text(0),
+    )?;
+    let mut waiting = Vec::new();
+    for doc in candidates {
+        if ingest::document_visibility(view, &doc)? == Some(ingest::DocumentVisibility::Current)
+            && !history_only(view, &doc)?
+        {
+            waiting.push(doc);
+        }
+    }
+    Ok(waiting)
+}
+
 pub(crate) fn published_risk_count(view: &Query<'_>) -> Result<u64, SqlError> {
     let count = view.query_i64(
         "SELECT published_documents FROM grf_projection_state WHERE key='project'",

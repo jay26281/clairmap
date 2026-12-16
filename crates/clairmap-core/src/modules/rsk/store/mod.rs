@@ -65,10 +65,12 @@ impl From<&FindingDraft> for Payload {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Pending {
     pub kind: String,
     pub id: String,
     pub stale: bool,
+    pub planned: bool,
     pub stamp: i64,
 }
 
@@ -104,18 +106,29 @@ pub(super) fn pending(
     view: &Query<'_>,
     approved: bool,
     limit: u32,
+    after: Option<&Pending>,
 ) -> Result<Vec<Pending>, SqlError> {
     view.query_all(
         &format!(
-            "SELECT kind,scope_id,reason='stale',queued_hlc FROM rsk_pending
-          WHERE {ELIGIBLE} AND error_class IS NULL ORDER BY queued_hlc,kind,scope_id LIMIT ?2"
+            "SELECT kind,scope_id,reason,queued_hlc FROM rsk_pending
+          WHERE {ELIGIBLE} AND error_class IS NULL
+            AND (?3 IS NULL OR (queued_hlc,kind,scope_id)>(?3,?4,?5))
+          ORDER BY queued_hlc,kind,scope_id LIMIT ?2"
         ),
-        &[approved.into(), limit.into()],
+        &[
+            approved.into(),
+            limit.into(),
+            after.map(|item| item.stamp).into(),
+            after.map(|item| item.kind.as_str()).into(),
+            after.map(|item| item.id.as_str()).into(),
+        ],
         |row| {
+            let reason = row.get_text(2)?;
             Ok(Pending {
                 kind: row.get_text(0)?,
                 id: row.get_text(1)?,
-                stale: row.get_i64(2)? != 0,
+                stale: reason == "stale",
+                planned: matches!(reason.as_str(), "all" | "stale"),
                 stamp: row.get_i64(3)?,
             })
         },
@@ -128,6 +141,14 @@ pub(super) fn due(view: &Query<'_>, approved: bool) -> Result<bool, SqlError> {
             "SELECT EXISTS(SELECT 1 FROM rsk_pending WHERE {ELIGIBLE} AND error_class IS NULL)"
         ),
         &[approved.into()],
+    )? != 0
+        || project_pii_due(view)?)
+}
+
+pub(super) fn entity_due(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM rsk_pending WHERE kind='entity' AND error_class IS NULL)",
+        &[],
     )? != 0)
 }
 
@@ -183,10 +204,12 @@ pub(super) fn pending_counts(view: &Query<'_>) -> Result<(u64, u64), SqlError> {
     )
 }
 
-pub(super) fn document_counts(view: &Query<'_>, approved: bool) -> Result<(u64, u64), SqlError> {
+pub(super) fn active_counts(view: &Query<'_>, approved: bool) -> Result<(u64, u64), SqlError> {
     view.query_row(
-        &format!("SELECT count(*) FILTER(WHERE error_class IS NULL),count(*) FILTER(WHERE error_class IS NOT NULL)
-         FROM rsk_pending WHERE kind='document' AND {ELIGIBLE}"),
+        &format!(
+            "SELECT count(*) FILTER(WHERE kind='document' AND error_class IS NULL AND {ELIGIBLE}),
+         count(*) FILTER(WHERE error_class IS NOT NULL) FROM rsk_pending"
+        ),
         &[approved.into()],
         |row| Ok((row.get_i64(0)? as u64, row.get_i64(1)? as u64)),
     )
@@ -196,6 +219,7 @@ pub(super) struct State {
     pub fingerprint: Option<String>,
     pub mode: Option<String>,
     pub target_fingerprint: Option<String>,
+    pub project_pii_recheck: bool,
 }
 
 impl State {
@@ -206,15 +230,48 @@ impl State {
 
 pub(super) fn state(view: &Query<'_>) -> Result<State, SqlError> {
     view.query_row(
-        "SELECT fingerprint,mode,target_fingerprint FROM rsk_state WHERE key='project'",
+        if crate::infra::db::has_migration(view, "rsk", 7)? {
+            "SELECT fingerprint,mode,target_fingerprint,project_pii_recheck FROM rsk_state WHERE key='project'"
+        } else {
+            "SELECT fingerprint,mode,target_fingerprint,0 FROM rsk_state WHERE key='project'"
+        },
         &[],
         |row| {
             Ok(State {
                 fingerprint: row.get_opt_text(0)?,
                 mode: row.get_opt_text(1)?,
                 target_fingerprint: row.get_opt_text(2)?,
+                project_pii_recheck: row.get_i64(3)? != 0,
             })
         },
+    )
+}
+
+pub(super) fn project_pii_due(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(state(view)?.project_pii_recheck && legacy_profiles_complete(view)?)
+}
+
+pub(super) fn legacy_profiles_complete(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT NOT EXISTS(SELECT 1 FROM rsk_doc_profile WHERE indexed=0)
+            AND NOT EXISTS(SELECT 1 FROM rsk_value_ref WHERE indexed=0)",
+        &[],
+    )? != 0)
+}
+
+pub(super) fn set_project_pii_recheck(tx: &mut Tx<'_>, pending: bool) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE rsk_state SET project_pii_recheck=?1 WHERE key='project' AND project_pii_recheck<>?1",
+        &[pending.into()],
+    )?;
+    Ok(())
+}
+
+pub(super) fn project_pii_documents(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT document_id FROM rsk_input_scope WHERE scope_key='project_pii'",
+        &[],
+        |row| row.get_text(0),
     )
 }
 
@@ -284,7 +341,6 @@ pub(super) fn finish_batch(
 pub(super) struct QueueEntry {
     pub document: String,
     pub error: Option<String>,
-    pub stamp: i64,
     pub authorized: bool,
 }
 
@@ -293,21 +349,38 @@ pub(super) fn document_queue(
     approved: bool,
 ) -> Result<Vec<QueueEntry>, SqlError> {
     view.query_all(
-        &format!("SELECT scope_id,error_class,queued_hlc,{ELIGIBLE} FROM rsk_pending WHERE kind='document'"),
+        &format!("SELECT scope_id,error_class,{ELIGIBLE} FROM rsk_pending WHERE kind='document'"),
         &[approved.into()],
-        |row| Ok(QueueEntry {
-            document: row.get_text(0)?,
-            error: row.get_opt_text(1)?,
-            stamp: row.get_i64(2)?,
-            authorized: row.get_i64(3)? != 0,
-        }),
+        |row| {
+            Ok(QueueEntry {
+                document: row.get_text(0)?,
+                error: row.get_opt_text(1)?,
+                authorized: row.get_i64(2)? != 0,
+            })
+        },
     )
 }
 
-pub(super) fn retry_document(tx: &mut Tx<'_>, doc: &str) -> Result<bool, SqlError> {
+pub(super) fn failed_queue(
+    view: &Query<'_>,
+) -> Result<Vec<crate::infra::jobs::FailureRow>, SqlError> {
+    view.query_all(
+        "SELECT kind,scope_id,error_class,queued_hlc FROM rsk_pending WHERE error_class IS NOT NULL",
+        &[],
+        |row| {
+            let id = row.get_text(1)?;
+            let document = if row.get_text(0)? == "document" { id.clone() } else { String::new() };
+            Ok(crate::infra::jobs::FailureRow {
+                id, document, reason: row.get_text(2)?, stamp: row.get_i64(3)?, attempts: 0, channel: None,
+            })
+        },
+    )
+}
+
+pub(super) fn retry_scope(tx: &mut Tx<'_>, kind: &str, id: &str) -> Result<bool, SqlError> {
     Ok(tx.execute(
-        "UPDATE rsk_pending SET error_class=NULL WHERE kind='document' AND scope_id=?1 AND error_class IS NOT NULL",
-        &[doc.into()],
+        "UPDATE rsk_pending SET error_class=NULL WHERE kind=?1 AND scope_id=?2 AND error_class IS NOT NULL",
+        &[kind.into(), id.into()],
     )? != 0)
 }
 
@@ -395,19 +468,21 @@ pub(super) fn retry(tx: &mut Tx<'_>) -> Result<(), SqlError> {
     Ok(())
 }
 
-pub(super) fn fail(tx: &mut Tx<'_>, ready: &[Pending], class: &str) -> Result<(), SqlError> {
+pub(super) fn fail(tx: &mut Tx<'_>, ready: &[Pending], class: &str) -> Result<u64, SqlError> {
+    let mut failed = 0;
     for item in ready {
-        tx.execute(
+        failed += tx.execute(
             "UPDATE rsk_pending SET error_class=?3,queued_hlc=?4 WHERE kind=?1 AND scope_id=?2 AND queued_hlc=?5 AND error_class IS NULL",
             &[item.kind.as_str().into(), item.id.as_str().into(), class.into(), tx.hlc_packed().into(), item.stamp.into()],
-        )?;
+        )? as u64;
     }
-    Ok(())
+    Ok(failed)
 }
 
 pub(super) fn profiles(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
     view.query_all(
-        "SELECT document_id FROM rsk_doc_profile ORDER BY document_id",
+        "SELECT document_id FROM rsk_doc_profile
+         UNION SELECT document_id FROM rsk_value_ref WHERE indexed=0 ORDER BY document_id",
         &[],
         |r| r.get_text(0),
     )

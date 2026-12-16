@@ -21,7 +21,8 @@ use crate::infra::db::{
 };
 
 pub(crate) fn queued(view: &crate::infra::db::Query<'_>) -> Result<(u64, u64), SqlError> {
-    store::pending_counts(view)
+    let (pending, failed) = store::pending_counts(view)?;
+    Ok((pending + u64::from(store::project_pii_due(view)?), failed))
 }
 
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
@@ -71,6 +72,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 6,
             name: "finding_totals",
             sql: include_str!("migrations/0006_finding_totals.sql"),
+        },
+        Migration {
+            version: 7,
+            name: "project_pii_recheck",
+            sql: include_str!("migrations/0007_project_pii_recheck.sql"),
         },
     ],
 };

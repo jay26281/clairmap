@@ -1426,6 +1426,11 @@
           "type": "string"
         },
         {
+          "const": "upstream_publication",
+          "description": "风险段所需资料等抽取或图谱重新发布。",
+          "type": "string"
+        },
+        {
           "const": "llm_paused",
           "description": "模型队列已持久暂停。",
           "type": "string"

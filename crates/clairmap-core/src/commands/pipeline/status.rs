@@ -145,7 +145,10 @@ pub(super) fn describe(
                     let risk = rsk::pipeline::status(view, global)?;
                     risk_runnable = risk.runnable;
                     row.done = risk.done;
-                    row.pending = risk.pending;
+                    row.pending = risk.pending - risk.upstream;
+                    if risk.upstream != 0 {
+                        wait(&mut row, WaitCondition::UpstreamPublication, risk.upstream);
+                    }
                     row.failed_by_reason = risk.failures;
                     if risk.backfill != 0 {
                         wait(&mut row, WaitCondition::BackfillRequired, risk.backfill);
@@ -213,7 +216,7 @@ pub(super) fn describe(
             || (segment == PipelineSegment::Index && index_scanning)
         {
             SegmentState::Queued
-        } else if !row.waiting.is_empty() {
+        } else if !row.waiting.is_empty() || (segment == PipelineSegment::Risk && row.failed != 0) {
             SegmentState::Waiting
         } else {
             SegmentState::Idle
@@ -226,7 +229,12 @@ pub(super) fn describe(
                 && segments.iter().all(|s| {
                     s.pending + s.running == 0
                         && s.summary_pending != Some(true)
-                        && !(s.segment == PipelineSegment::Risk && s.state == SegmentState::Queued)
+                        && !(s.segment == PipelineSegment::Risk
+                            && (s.state == SegmentState::Queued
+                                || s.failed != 0
+                                || s.waiting
+                                    .iter()
+                                    .any(|w| w.condition == WaitCondition::UpstreamPublication)))
                 }),
             segments,
         },

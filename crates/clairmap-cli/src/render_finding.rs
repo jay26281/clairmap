@@ -100,6 +100,9 @@ fn stats(value: &Value) -> Option<String> {
     for item in value.by_state {
         let _ = writeln!(out, "{}  {}", item.code.as_str(), item.count);
     }
+    if value.exclusions_complete == Some(false) {
+        let _ = writeln!(out, "排除统计待复核");
+    }
     for item in value.excluded {
         let _ = writeln!(out, "排除  {}  {}", item.code.as_str(), item.count);
     }

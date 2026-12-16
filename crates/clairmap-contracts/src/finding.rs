@@ -433,6 +433,9 @@ structure!(FindingStats {
     pub by_band: Vec<FindingCount<ConfidenceBand>>,
     pub by_state: Vec<FindingCount<FindingState>>,
     pub excluded: Vec<FindingCount<ExclusionReason>>,
+    /// 排除统计仍待复核时为 false，此时 excluded 为空；统计完整时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusions_complete: Option<bool>,
     pub coverage: FindingCoverage,
 });
 

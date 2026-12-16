@@ -43,6 +43,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "failed": {
+          "description": "本次标记失败的待办数（资料和实体）；没有失败时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "findings_changed": {
           "format": "uint64",
           "minimum": 0,

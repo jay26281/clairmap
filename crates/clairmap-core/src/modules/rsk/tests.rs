@@ -526,20 +526,7 @@ fn stage_risk_document(
     doc
 }
 
-#[test]
-fn grf_008_stale_run_preserves_findings_until_extraction_catches_up() {
-    use serde_json::json;
-
-    let env = Env::new();
-    let engine = env.engine();
-    let runtime = engine.runtime().unwrap();
-    let session =
-        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
-            .unwrap();
-    stage_risk_document(&engine, &session, 1);
-    let initial = command(&engine, "finding.run", json!({"all":true}));
-    assert!(initial["findings_new"].as_u64().unwrap() > 0);
-
+fn change_risk_dictionary(session: &project::ProjectSession) {
     crate::modules::extract::import_dict(
         &session.db,
         session.via,
@@ -557,6 +544,23 @@ value = "risk-regression"
         true,
     )
     .unwrap();
+}
+
+#[test]
+fn grf_008_stale_run_preserves_findings_until_extraction_catches_up() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    stage_risk_document(&engine, &session, 1);
+    let initial = command(&engine, "finding.run", json!({"all":true}));
+    assert!(initial["findings_new"].as_u64().unwrap() > 0);
+
+    change_risk_dictionary(&session);
     let status = command(&engine, "pipeline.status", json!({}));
     let extract = status["segments"]
         .as_array()
@@ -607,6 +611,247 @@ value = "risk-regression"
     assert_eq!(resumed["caught_up"], true);
     assert_eq!(resumed["findings_gone"], 0);
     assert_eq!(resumed["findings_new"], 0);
+}
+
+#[test]
+fn grf_008_partial_publication_keeps_shared_findings_until_evidence_is_ready() {
+    use crate::modules::graph;
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let first = stage_risk_document(&engine, &session, 10);
+    let second = stage_risk_document(&engine, &session, 13);
+    command(&engine, "finding.run", json!({"all": true}));
+    let active_ids = || {
+        command(&engine, "finding.list", json!({}))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let exported = || {
+        let file = env.data_dir().join("partial-publication.json");
+        if file.is_file() {
+            std::fs::remove_file(&file).unwrap();
+        }
+        command(
+            &engine,
+            "finding.export",
+            json!({
+                "out":file, "format":"json", "without_values":true,
+            }),
+        );
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        rows.into_iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = active_ids();
+    assert!(!before.is_empty());
+
+    change_risk_dictionary(&session);
+    command(&engine, "finding.run", json!({"stale": true}));
+    graph::with_test_run_budget(Duration::ZERO, || {
+        command(&engine, "extract.run", json!({"stale": true}));
+    });
+    graph::stage_partial_publication(&session, &runtime, &first, &second);
+    session
+        .db
+        .read(|view| {
+            assert!(graph::risk_input(view, &first)?.is_some());
+            assert!(graph::risk_input(view, &second)?.is_none());
+            assert_eq!(graph::projection_status(view)?.pending, Some(1));
+            Ok(())
+        })
+        .unwrap();
+
+    let partial = command(&engine, "finding.run", json!({}));
+    assert_eq!(partial["findings_gone"], 0, "半程发布不得判发现消失");
+    assert_eq!(partial["caught_up"], false);
+    assert_eq!(active_ids(), before);
+    assert_eq!(exported(), before);
+
+    graph::maintain_batch(
+        &session,
+        &runtime,
+        Instant::now() + Duration::from_secs(60),
+        || false,
+    )
+    .unwrap();
+    let resumed = command(&engine, "finding.run", json!({}));
+    assert_eq!(resumed["caught_up"], true);
+    assert_eq!(active_ids(), before);
+    assert_eq!(exported(), before);
+
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            use crate::modules::ingest::{self, DocumentVisibility};
+            ingest::retire_visibility(tx, &first, DocumentVisibility::Deleted)?;
+            graph::invalidate_removed_document(tx, &first)?;
+            Ok::<_, SqlError>(())
+        })
+        .unwrap();
+    command(&engine, "pipeline.run", json!({}));
+    assert!(
+        active_ids().len() < before.len(),
+        "真正撤掉证据后应更新发现"
+    );
+    assert_eq!(exported(), active_ids());
+}
+
+#[test]
+fn grf_008_new_publication_advances_while_old_extraction_waits() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    stage_risk_document(&engine, &session, 1);
+    command(&engine, "finding.run", json!({"all": true}));
+    change_risk_dictionary(&session);
+    command(&engine, "finding.run", json!({"stale": true}));
+
+    let new = stage_risk_document(&engine, &session, 2);
+    let incremental = command(&engine, "finding.run", json!({}));
+    assert_eq!(incremental["documents"], 1, "待重抽的队首不得挡住新发布");
+    assert_eq!(incremental["findings_gone"], 0);
+    assert_eq!(incremental["pending"], 1);
+    assert_eq!(incremental["caught_up"], false);
+    let row = risk_row(&engine);
+    assert_eq!(row["state"], "waiting");
+    assert_eq!(
+        row["waiting"][0],
+        json!({"condition":"upstream_publication","count":1})
+    );
+    assert!(
+        !command(&engine, "finding.list", json!({"doc":new}))["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn grf_008_entity_failure_is_visible_and_retryable_in_pipeline() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let entity = "ent_00000000000000000000000000000001";
+    let spec = || OpSpec::new(AuditAction::RiskAnalyze, session.via);
+    session
+        .db
+        .write(spec(), |tx| {
+            store::enqueue(tx, "entity", entity, "entity_decision")?;
+            let queued = store::pending(&tx.query_view(), true, 32, None)?;
+            store::fail(tx, &queued, "integrity")
+        })
+        .unwrap();
+
+    let run = command(&engine, "finding.run", json!({}));
+    assert_eq!(run["caught_up"], false, "失败的实体决定仍有未完成的工作");
+    assert_eq!(run["failed"], 1);
+    assert_eq!(risk_row(&engine)["failed"], 1);
+    assert_eq!(risk_row(&engine)["state"], "waiting");
+    assert_eq!(
+        command(&engine, "pipeline.status", json!({}))["caught_up"],
+        false
+    );
+    assert_eq!(
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}))["caught_up"],
+        false
+    );
+    assert_eq!(
+        command(&engine, "finding.stats", json!({}))["coverage"]["risk"],
+        "pending"
+    );
+    let failures = command(&engine, "pipeline.failures", json!({"segment":"risk"}));
+    assert_eq!(failures["items"][0]["reason"], "integrity");
+    assert_eq!(failures["items"][0]["job_id"], entity);
+    assert_eq!(failures["items"][0]["retryable"], true);
+    assert_eq!(
+        command(
+            &engine,
+            "pipeline.retry",
+            json!({"segment":"risk","reason":["integrity"]})
+        )["requeued"],
+        1
+    );
+    command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    assert_eq!(
+        command(&engine, "finding.run", json!({}))["caught_up"],
+        true
+    );
+}
+
+#[test]
+fn grf_008_pipeline_isolates_failed_decision_and_audits_partial_batch() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let broken = stage_risk_document(&engine, &session, 4);
+    let healthy = stage_risk_document(&engine, &session, 5);
+    command(&engine, "finding.run", json!({"all":true}));
+    let rows = command(&engine, "finding.list", json!({"doc":broken}));
+    let id = rows["items"][0]["id"].as_str().unwrap();
+    decide(
+        &session,
+        &runtime.client,
+        params(id, FindingDecisionAction::Confirmed, None),
+    )
+    .unwrap();
+    session.db.write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+        tx.execute(
+            "UPDATE rsk_decision SET envelope=json_set(envelope,'$.signature','invalid') WHERE finding_id=?1",
+            &[id.into()],
+        )?;
+        store::enqueue(tx, "document", &broken, "graph_project")?;
+        store::enqueue(tx, "document", &healthy, "graph_project")
+    }).unwrap();
+
+    command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    let failures = command(&engine, "pipeline.failures", json!({"segment":"risk"}));
+    assert_eq!(failures["items"].as_array().unwrap().len(), 1);
+    assert_eq!(failures["items"][0]["document_id"], broken);
+    assert_eq!(failures["items"][0]["reason"], "integrity");
+    assert_eq!(risk_row(&engine)["done"], 1);
+    let detail = crate::modules::audit::list_events(&session.db)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .filter(|event| event.action == "risk_analyze")
+        .filter_map(|event| event.detail)
+        .find(|detail| detail["phase"] == "done")
+        .unwrap();
+    assert!(matches!(
+        serde_json::from_value::<clairmap_contracts::audit::RiskAnalyzeDetail>(detail).unwrap(),
+        clairmap_contracts::audit::RiskAnalyzeDetail::Done {
+            documents: 1,
+            failed: Some(1),
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -808,7 +1053,7 @@ fn grf_008_pipeline_retries_a_risk_failure_with_no_file_name() {
     session
         .db
         .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
-            let queued = store::pending(&tx.query_view(), true, 32)?;
+            let queued = store::pending(&tx.query_view(), true, 32, None)?;
             store::fail(tx, &queued, "input_unreadable")
         })
         .unwrap();

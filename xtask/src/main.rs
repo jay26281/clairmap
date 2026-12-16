@@ -100,7 +100,7 @@ const USAGE: &str = "用法：cargo xtask <命令>
   ci [--full] [--test-shard 1/2|2/2]
                         缺省为 PR 快档，跳过函数名以 slow_ci_ 开头的测试。--full 跑这些测试及额外的 clippy 与 worker 构建组合
                         先检查工具链与 Perl，再跑 checks；Windows 与 macOS 还构建桌面界面前端；然后 clippy、构建两种 worker、
-                        eval-extract 与 eval-findings 样本回归、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
+                        eval-extract 与 eval-findings（快档跑样本，全档另跑行业与噪声）、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
                         两档都跑完整抽取语料与基线；快档的 worker 测试只跑一次（Linux 用 musl，Windows 用 MSVC，均带 test-kinds）
                         --test-shard 按名称拆分工作区测试，两片合起来等于不分片；快档的 clippy、评测、worker 测试等共用步骤由第一片负责
                         Linux 需安装 musl Rust 目标并用 Zig 0.17 构建 UnRAR（CLAIRMAP_ZIG 或 PATH）；CI 环境下构建带 --locked";

@@ -24,7 +24,7 @@ use crate::{
         ids::HmacIds,
     },
     modules::{
-        extract, graph,
+        graph,
         project::{LifecycleLock, ProjectSession},
         resolve::ReadError,
     },
@@ -43,6 +43,7 @@ pub(crate) struct RunOptions<'a> {
 
 struct Prepared {
     generation: u64,
+    inputs: Vec<String>,
     keys: BTreeMap<String, BTreeSet<String>>,
     affected: BTreeSet<String>,
     prior_findings: Vec<String>,
@@ -56,6 +57,7 @@ struct Prepared {
 impl Prepared {
     fn new(
         generation: u64,
+        inputs: Vec<String>,
         keys: BTreeMap<String, BTreeSet<String>>,
         affected: BTreeSet<String>,
         prior_findings: Vec<String>,
@@ -64,6 +66,7 @@ impl Prepared {
     ) -> Self {
         let mut prepared = Self {
             generation,
+            inputs,
             keys,
             affected,
             prior_findings,
@@ -175,7 +178,7 @@ pub(crate) fn run(
     options: RunOptions<'_>,
     lifecycle: LifecycleLock,
 ) -> Result<FindingRun, Error> {
-    global.read(|global| Ok(run_snapshot(session, global, signer, options, lifecycle)))?
+    run_batches(session, global, signer, options, lifecycle)
 }
 
 fn empty() -> FindingRun {
@@ -193,9 +196,9 @@ fn empty() -> FindingRun {
     }
 }
 
-fn run_snapshot(
+fn run_batches(
     session: &ProjectSession,
-    global: &Query<'_>,
+    global: &Db,
     signer: &ClientIdentity,
     options: RunOptions<'_>,
     lifecycle: LifecycleLock,
@@ -207,21 +210,23 @@ fn run_snapshot(
         session.db.set_writer_page_cache_kib(16 * 1024);
     }
     let ids = HmacIds::new(session.keys.id_key());
-    let (rules, has_work) = session.db.read(|view| {
-        let rules = RiskRules::load(global, view)?;
-        let state = store::state(view)?;
-        let has_work = store::due(view, state.approved(&rules.fingerprint))?
-            || match options.mode {
-                RiskRunMode::All => {
-                    !graph::published_risk_inputs(view)?.is_empty()
-                        || !store::profiles(view)?.is_empty()
-                }
-                RiskRunMode::Stale => store::stale(view, &rules.fingerprint)? != 0,
-                RiskRunMode::RetryFailed => store::pending_counts(view)?.1 != 0,
-                RiskRunMode::Incremental => false,
-            };
-        Ok((rules, has_work))
-    })?;
+    let (rules, has_work) = global.read(|global| {
+        Ok(session.db.read(|view| {
+            let rules = RiskRules::load(global, view)?;
+            let state = store::state(view)?;
+            let has_work = store::due(view, state.approved(&rules.fingerprint))?
+                || match options.mode {
+                    RiskRunMode::All => {
+                        !graph::published_risk_inputs(view)?.is_empty()
+                            || !store::profiles(view)?.is_empty()
+                    }
+                    RiskRunMode::Stale => store::stale(view, &rules.fingerprint)? != 0,
+                    RiskRunMode::RetryFailed => store::pending_counts(view)?.1 != 0,
+                    RiskRunMode::Incremental => false,
+                };
+            Ok((rules, has_work))
+        }))
+    })??;
     let mut result = empty();
     if !has_work {
         summarize(session, &rules, pipeline, &mut result)?;
@@ -246,18 +251,24 @@ fn run_snapshot(
         started,
         &mut result,
     );
-    if let Err(error) = outcome {
-        op.abort(crate::infra::db::OpError::error_class(&error))?;
-        return Err(error);
-    }
+    let failed = match outcome {
+        Ok(failed) => failed,
+        Err(error) => {
+            op.abort(crate::infra::db::OpError::error_class(&error))?;
+            return Err(error);
+        }
+    };
     summarize(session, &rules, pipeline, &mut result)?;
-    let detail = AuditDetail::new()
+    let mut detail = AuditDetail::new()
         .label("mode", options.mode.as_str())
         .count("documents", result.documents)
         .count("findings_new", result.findings_new)
         .count("findings_changed", result.findings_changed)
         .count("findings_gone", result.findings_gone)
         .count("pending", result.pending);
+    if failed != 0 {
+        detail = detail.count("failed", failed);
+    }
     op.finish_by_ref(detail)?;
     Ok(result)
 }
@@ -270,7 +281,7 @@ fn summarize(
 ) -> Result<(), Error> {
     if pipeline {
         (result.pending, result.failed) = session.db.read(|view| {
-            store::document_counts(view, store::state(view)?.approved(&rules.fingerprint))
+            store::active_counts(view, store::state(view)?.approved(&rules.fingerprint))
         })?;
         return Ok(());
     }
@@ -288,24 +299,30 @@ fn summarize(
 fn process(
     op: &OpHandle<'_>,
     session: &ProjectSession,
-    global: &Query<'_>,
+    global: &Db,
     signer: &ClientIdentity,
     ids: &HmacIds,
     rules: &RiskRules,
     options: &RunOptions<'_>,
     started: Instant,
     result: &mut FindingRun,
-) -> Result<(), Error> {
+) -> Result<u64, Error> {
     let approved = if options.mode == RiskRunMode::Incremental {
         session
             .db
             .read(|view| Ok(store::state(view)?.approved(&rules.fingerprint)))?
     } else {
-        op.write(|tx| {
-            let observed = graph::publication_generation(&tx.query_view())?;
-            schedule(tx, rules, options.mode, observed)?;
-            Ok::<_, Error>(store::state(&tx.query_view())?.approved(&rules.fingerprint))
-        })?
+        global.read(|global| {
+            Ok(op.write(|tx| {
+                let view = tx.query_view();
+                if RiskRules::fingerprint(global, &view)? != rules.fingerprint {
+                    return Err(Error::Busy);
+                }
+                let observed = graph::publication_generation(&view)?;
+                schedule(tx, rules, options.mode, observed)?;
+                Ok(store::state(&tx.query_view())?.approved(&rules.fingerprint))
+            }))
+        })??
     };
     let interrupted = || {
         options
@@ -332,29 +349,46 @@ fn process(
             BATCH_SIZE * 3
         }
     });
+    let mut failed = 0;
+    let mut after = None;
+    let mut batches = Vec::new();
     loop {
         if stopped(result) {
             break;
         }
-        let mut ready = session
-            .db
-            .read(|view| store::pending(view, approved, batch_size))?;
-        let Some(first) = ready.first() else {
-            break;
+        let ready = match batches.pop() {
+            Some(batch) => batch,
+            None => {
+                let mut batch = session
+                    .db
+                    .read(|view| store::pending(view, approved, batch_size, after.as_ref()))?;
+                if let Some(first) = batch.first() {
+                    // 旧规则授权与正常增量不共用写入范围。
+                    if let Some(end) = batch.iter().position(|item| item.stale != first.stale) {
+                        batch.truncate(end);
+                    }
+                    after = batch.last().cloned();
+                } else if !session.db.read(store::project_pii_due)? {
+                    break;
+                }
+                batch
+            }
         };
-        let stale = first.stale;
-        // 旧规则授权与正常增量不共用写入范围。
-        if let Some(end) = ready.iter().position(|item| item.stale != stale) {
-            ready.truncate(end);
-        }
-        let prepared = session.db.read(|view| {
-            Ok(prepare(view, global, ids, rules, &ready, || {
-                interrupted() || (options.yield_now)() || (!pipeline && budget_reached())
+        let stale = ready.first().is_some_and(|item| item.stale);
+        let prepared = global.read(|global| {
+            Ok(session.db.read(|view| {
+                Ok(prepare(view, global, ids, rules, &ready, || {
+                    interrupted() || (options.yield_now)() || (!pipeline && budget_reached())
+                }))
             }))
-        })?;
+        })??;
         let prepared = match prepared {
             Ok(Some(plan)) => plan,
-            Ok(None) => break,
+            Ok(None) => {
+                // 只拆有未发布证据的批次，其他资料仍走常规批处理。
+                split_batch(&mut batches, ready);
+                continue;
+            }
             Err(Error::Busy) => {
                 if !stopped(result) {
                     result.yielded = true;
@@ -362,124 +396,165 @@ fn process(
                 break;
             }
             Err(error) => {
+                if ready.len() > 1 {
+                    split_batch(&mut batches, ready);
+                    continue;
+                }
                 let code = if matches!(error, Error::Integrity) {
                     "integrity"
                 } else {
                     "input_unreadable"
                 };
-                op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
-                return if pipeline { Ok(()) } else { Err(error) };
+                failed += op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
+                if !pipeline {
+                    return Err(error);
+                }
+                continue;
             }
         };
         let planned_generation =
             i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
-        let batch = op.write(|tx| {
-            let view = tx.query_view();
-            if graph::publication_generation(&view)? != planned_generation
-                || !store::pending_unchanged(&view, &ready)?
-            {
-                return Err(Error::Busy);
-            }
-            // 项目词典可能在准备后、落库前改动，写事务内再次核对上游。
-            if upstream_waiting(&view, global)? {
-                return Ok(None);
-            }
-            store::initialize_totals(tx)?;
-            let mut changes = apply(
-                tx,
-                session,
-                signer,
-                &ready,
-                &prepared,
-                &rules.fingerprint,
-                stale,
-            )?;
-            for item in &ready {
-                if item.kind == "document" {
-                    store::update_input_keys(tx, &item.id, prepared.keys.get(&item.id))?;
-                    store::update_profile(
+        let batch = global.read(|global| {
+            Ok(op.write(|tx| {
+                let view = tx.query_view();
+                if graph::publication_generation(&view)? != planned_generation
+                    || !store::pending_unchanged(&view, &ready)?
+                {
+                    return Err(Error::Busy);
+                }
+                // 重新取得全局快照，核对准备时的规则、授权与所用资料。
+                if RiskRules::fingerprint(global, &view)? != rules.fingerprint
+                    || (ready.iter().any(|item| item.planned)
+                        && !store::state(&view)?.approved(&rules.fingerprint))
+                    || !graph::risk_waiting_documents(&view, global, &prepared.inputs)?.is_empty()
+                {
+                    return Err(Error::Busy);
+                }
+                store::initialize_totals(tx)?;
+                let mut changes = apply(
+                    tx,
+                    session,
+                    signer,
+                    &ready,
+                    &prepared,
+                    &rules.fingerprint,
+                    stale,
+                )?;
+                for item in &ready {
+                    if item.kind == "document" {
+                        store::update_input_keys(tx, &item.id, prepared.keys.get(&item.id))?;
+                        store::update_profile(
+                            tx,
+                            &item.id,
+                            prepared.profiles.get(&item.id),
+                            prepared.detection.document_exclusions.get(&item.id),
+                        )?;
+                    }
+                }
+                store::remove_pending(tx, &ready)?;
+                let view = tx.query_view();
+                let recheck = store::state(&view)?.project_pii_recheck;
+                if (prepared.affected.contains("project_pii") || recheck)
+                    && (!recheck || store::legacy_profiles_complete(&view)?)
+                {
+                    if let Some((created, changed, gone)) = refresh_project_pii(
                         tx,
-                        &item.id,
-                        prepared.profiles.get(&item.id),
-                        prepared.detection.document_exclusions.get(&item.id),
+                        global,
+                        session,
+                        signer,
+                        ids,
+                        rules,
+                        stale && !recheck,
+                    )? {
+                        if recheck {
+                            store::set_project_pii_recheck(tx, false)?;
+                        }
+                        changes.0 += created;
+                        changes.1 += changed;
+                        changes.2 += gone;
+                    } else if !recheck {
+                        store::set_project_pii_recheck(tx, true)?;
+                    }
+                }
+                let exclusion_scopes: BTreeSet<_> = prepared
+                    .affected
+                    .iter()
+                    .filter(|key| key.starts_with("e:"))
+                    .cloned()
+                    .chain(
+                        ready
+                            .iter()
+                            .filter(|item| item.kind == "document")
+                            .map(|item| format!("d:{}", item.id)),
+                    )
+                    .collect();
+                store::update_exclusions(
+                    tx,
+                    &exclusion_scopes,
+                    &prepared.detection.scoped_exclusions,
+                )?;
+                let view = tx.query_view();
+                let state = store::state(&view)?;
+                let finished = approved
+                    && !store::has_plan(&view, "all")?
+                    && !store::has_plan(&view, "stale")?;
+                if !store::due(&view, approved)? {
+                    let replace = finished || state.fingerprint.is_none();
+                    store::finish_batch(
+                        tx,
+                        replace.then_some(rules.fingerprint.as_str()),
+                        Some(planned_generation),
+                        finished,
                     )?;
                 }
-            }
-            store::remove_pending(tx, &ready)?;
-            if prepared.affected.contains("project_pii") {
-                let (created, changed, gone) =
-                    refresh_project_pii(tx, session, signer, ids, rules, stale)?;
-                changes.0 += created;
-                changes.1 += changed;
-                changes.2 += gone;
-            }
-            let exclusion_scopes: BTreeSet<_> = prepared
-                .affected
-                .iter()
-                .filter(|key| key.starts_with("e:"))
-                .cloned()
-                .chain(
-                    ready
-                        .iter()
-                        .filter(|item| item.kind == "document")
-                        .map(|item| format!("d:{}", item.id)),
-                )
-                .collect();
-            store::update_exclusions(tx, &exclusion_scopes, &prepared.detection.scoped_exclusions)?;
-            let view = tx.query_view();
-            let state = store::state(&view)?;
-            let finished =
-                approved && !store::has_plan(&view, "all")? && !store::has_plan(&view, "stale")?;
-            if !store::due(&view, approved)? {
-                let replace = finished || state.fingerprint.is_none();
-                store::finish_batch(
-                    tx,
-                    replace.then_some(rules.fingerprint.as_str()),
-                    Some(planned_generation),
-                    finished,
-                )?;
-            }
-            Ok::<_, Error>(Some(changes))
-        });
+                Ok::<_, Error>(changes)
+            }))
+        })?;
         match batch {
-            Ok(Some((created, changed, gone))) => {
+            Ok((created, changed, gone)) => {
                 result.documents +=
                     ready.iter().filter(|item| item.kind == "document").count() as u64;
                 result.findings_new += created;
                 result.findings_changed += changed;
                 result.findings_gone += gone;
-                if pipeline && budget_reached() {
+                if ready.is_empty() || (pipeline && budget_reached()) {
                     break;
                 }
             }
-            Ok(None) => break,
             Err(error) => {
                 let error = Error::from(error);
                 if matches!(error, Error::Busy) {
                     result.yielded = true;
                     break;
                 }
+                if ready.len() > 1 {
+                    split_batch(&mut batches, ready);
+                    continue;
+                }
                 let code = if matches!(error, Error::Integrity) {
                     "integrity"
                 } else {
                     "internal"
                 };
-                op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
-                return if pipeline { Ok(()) } else { Err(error) };
+                failed += op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
+                if !pipeline || ready.is_empty() {
+                    return Err(error);
+                }
             }
         }
     }
-    Ok(())
+    Ok(failed)
 }
 
 fn refresh_project_pii(
     tx: &mut Tx<'_>,
+    global: &Query<'_>,
     session: &ProjectSession,
     signer: &ClientIdentity,
     ids: &HmacIds,
     rules: &RiskRules,
     stale: bool,
-) -> Result<(u64, u64, u64), Error> {
+) -> Result<Option<(u64, u64, u64)>, Error> {
     let sign =
         |label: &str, input: &[&[u8]]| ids.labelled(label, input).map_err(|_| Error::Integrity);
     let id = stable_finding_id(
@@ -495,7 +570,18 @@ fn refresh_project_pii(
             .as_ref()
             .is_none_or(|row| row.fingerprint == rules.fingerprint)
     {
-        return Ok((0, 0, 0));
+        return Ok(Some((0, 0, 0)));
+    }
+    if prior.is_some_and(|row| row.active) {
+        let projection =
+            graph::with_risk_snapshot(&view, global, |snapshot| Ok(snapshot.projection().state))
+                .map_err(snapshot_error)?;
+        if projection != ProjectionState::Current {
+            let docs = store::project_pii_documents(&view)?;
+            if !graph::risk_waiting_documents(&view, global, &docs)?.is_empty() {
+                return Ok(None);
+            }
+        }
     }
     let total = store::pii_totals(&view)?;
     let output = detect_project_pii(&rules.pack, &rules.disabled, &sign, &total, || {
@@ -511,23 +597,17 @@ fn refresh_project_pii(
         if !created {
             decision::refresh(tx, &session.id, &draft.id, signer)?;
         }
-        Ok((u64::from(created), u64::from(changed), 0))
+        Ok(Some((u64::from(created), u64::from(changed), 0)))
     } else {
-        Ok((0, 0, u64::from(store::retire(tx, &id)?)))
+        Ok(Some((0, 0, u64::from(store::retire(tx, &id)?))))
     }
 }
 
-fn upstream_waiting(view: &Query<'_>, global: &Query<'_>) -> Result<bool, Error> {
-    if extract::count_pipeline_rules_changed(view, global)? != 0 {
-        return Ok(true);
+fn split_batch(batches: &mut Vec<Vec<store::Pending>>, mut batch: Vec<store::Pending>) {
+    if batch.len() > 1 {
+        batches.push(batch.split_off(batch.len() / 2));
+        batches.push(batch);
     }
-    // 图谱换版时没有可用的发布证明，或项目待办数尚不能按当前规则核对。
-    graph::with_risk_snapshot(view, global, |snapshot| {
-        let status = snapshot.projection();
-        Ok(status.state == ProjectionState::Pending
-            && (snapshot.ruleset_fingerprint.is_none() || status.pending.is_none()))
-    })
-    .map_err(snapshot_error)
 }
 
 fn prepare(
@@ -538,15 +618,14 @@ fn prepare(
     ready: &[store::Pending],
     stopped: impl Fn() -> bool,
 ) -> Result<Option<Prepared>, Error> {
-    // 换版中的空证据不能作为消失依据。保留已发布的发现和已登记的待办。
-    if upstream_waiting(view, global)? {
-        return Ok(None);
-    }
     let documents: Vec<_> = ready
         .iter()
         .filter(|item| item.kind == "document")
         .map(|item| item.id.clone())
         .collect();
+    if !graph::risk_waiting_documents(view, global, &documents)?.is_empty() {
+        return Ok(None);
+    }
     let mut affected = store::input_keys(view, &documents)?;
     affected.extend(
         ready
@@ -609,15 +688,14 @@ fn prepare(
     for doc in &documents {
         inputs.remove(doc);
     }
+    let inputs: Vec<_> = inputs.into_iter().collect();
+    // 旧证据或共用锚点所在资料仍在换版时，暂缓整个受影响范围。
+    if !graph::risk_waiting_documents(view, global, &inputs)?.is_empty() {
+        return Ok(None);
+    }
     if !inputs.is_empty() {
-        let related = RiskSnapshot::load(
-            view,
-            global,
-            ids,
-            &inputs.into_iter().collect::<Vec<_>>(),
-            &stopped,
-        )
-        .map_err(snapshot_error)?;
+        let related =
+            RiskSnapshot::load(view, global, ids, &inputs, &stopped).map_err(snapshot_error)?;
         snapshot.include(related);
     }
     snapshot.with_facts(rules.dictionaries(), |facts| {
@@ -643,6 +721,7 @@ fn prepare(
         }
         Ok(Some(Prepared::new(
             snapshot.generation,
+            documents.into_iter().chain(inputs).collect(),
             keys,
             affected,
             prior_findings,
