@@ -54,6 +54,20 @@ export interface PipelineStatus {
   segments: SegmentStatus[];
 }
 
+/**
+ * 后台流水线会不会自己接着做风险分析（BUG-11）：只看核心报来的 `pipeline.status` 里有没有风险段（`risk`），
+ * 有、没关掉、也不在等条件（授权、规则更新这类要用户点的）时才算会。核心还没把风险段接进流水线时不报这一段，一律算不会；
+ * 状态还没取到时也算不会。界面只在算会的时候写“后台会接着做”。
+ */
+export function backgroundDoesRisk(status: PipelineStatus | null): boolean {
+  // 风险段的名字不在 PipelineSegment 里：面板还不画这一段，这里只认核心报来的名字。
+  const segment = status?.segments.find((item) => (item.segment as string) === "risk");
+  if (!segment) {
+    return false;
+  }
+  return segment.state !== "disabled" && segment.state !== "waiting" && (segment.waiting?.length ?? 0) === 0;
+}
+
 export interface SegmentRun {
   segment: PipelineSegment;
   processed: number;
@@ -275,6 +289,23 @@ export function etaParts(secs: number | undefined): { unit: "lt_minute" | "minut
 }
 
 // —— 后台推进的节奏（gui.md 第 6.16 节） ——
+
+/**
+ * 一次 `pipeline.run` 返回之后怎么走（gui.md 第 6.16 节“后台推进”，BUG-11）：
+ * - `wait_foreground`：让给了前台命令。让行是等待、不是失败：不重发、不加退避，等前台写命令结束的唤醒（兜底一个空闲间隔）。
+ * - `again`：有推进、已追平，或被取消（切换项目）：回到循环开头直接发下一次。
+ * - `backoff`：调用失败，或什么也没推进（别的程序占着锁）：退避再试。
+ */
+export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wait_foreground" | "again" | "backoff" {
+  if (!ok || !run) {
+    return "backoff";
+  }
+  if (run.yielded) {
+    return "wait_foreground";
+  }
+  const progressed = run.segments.some((segment) => segment.processed > 0);
+  return progressed || run.caught_up || run.interrupted ? "again" : "backoff";
+}
 
 /** 锁被别的程序占着或调用失败时的退避：5 秒起，翻倍，至多 60 秒。 */
 export function nextBackoff(previous: number): number {

@@ -145,31 +145,28 @@ impl ParsePrompts for GuiPrompts {
 
 /// 一次调用用的引擎：入口 `gui`，接上进度事件与解析的交互钩子。目录位置按环境变量与默认位置解析，与 CLI 相同。
 ///
-/// `interrupt` 是调用方预先建好的中断标志（后台推进用来让行）：给了就用它，并在有进度标记时登记到同一个标记下，
-/// 让取消与让行共用一面标志（核心只接一面）。
+/// `pipeline_yield` 是后台推进的让行标志（[`bridge::with_background_yield`]）：前台写命令与关闭窗口时置起，核心在批边界
+/// 收尾、结果标出 `yielded`。取消另走进度标记登记的中断标志（[`Interrupts`]），两面不共用（BUG11-D1）。
 fn engine_for(
     app: &AppHandle,
     window: &WebviewWindow,
     token: Option<String>,
-    interrupt: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pipeline_yield: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> Engine {
     let engine = Engine::new()
         .with_via(Via::Gui)
         .with_parse_prompts(Arc::new(GuiPrompts {
             window: window.clone(),
         }));
+    let engine = match pipeline_yield {
+        Some(flag) => bridge::with_background_yield(engine, flag),
+        None => engine,
+    };
     let Some(token) = token.filter(|token| bridge::valid_token(token)) else {
-        return match interrupt {
-            Some(flag) => engine.with_interrupt(flag),
-            None => engine,
-        };
+        return engine;
     };
     // 带进度标记的调用都可以取消：登记中断标志，命令结束时在 [`finish_call`] 里注销。
-    let registered = match interrupt {
-        Some(flag) => app.state::<Interrupts>().adopt(&token, flag),
-        None => app.state::<Interrupts>().register(&token),
-    };
-    let engine = match registered {
+    let engine = match app.state::<Interrupts>().register(&token) {
         Some(flag) => engine.with_interrupt(flag),
         None => engine,
     };
@@ -227,7 +224,7 @@ async fn run_command(
         // 前台优先（ADR-0052 D174 第 4 点）：写命令之前让后台推进在批边界收尾，至多等 5 秒。
         let _front =
             bridge::needs_foreground(&name).then(|| background.foreground(bridge::FOREGROUND_WAIT));
-        // 后台推进：登记它的中断标志，前台写命令与关闭窗口时置起（核心在批边界收尾）。
+        // 后台推进：登记它的让行标志，前台写命令与关闭窗口时置起（核心在批边界收尾，结果标出让行）。
         let yield_flag = (name == bridge::BACKGROUND_COMMAND)
             .then(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         let _bg = yield_flag.clone().map(|flag| background.begin(flag));

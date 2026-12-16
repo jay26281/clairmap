@@ -25,6 +25,7 @@ import { t } from "./i18n";
 import { actionLabel, presentAdvice, presentNotice, type NoticeAction, type PresentedNotice } from "./notices";
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
+import type { FindingRunResult } from "./findings";
 
 /** 资料列表的筛选与排序（D136）：写进路由，前进后退可恢复。 */
 export interface DocFilters {
@@ -127,9 +128,11 @@ export type PageId = Route["page"];
 export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | null;
 
 export interface Job {
-  kind: "import" | "parse" | "extract" | "llm";
+  kind: "import" | "parse" | "extract" | "llm" | "finding";
   token: string;
   progress: Progress | null;
+  /** 开始的时刻（毫秒）：核心不发进度事件的长操作（风险分析）据此显示已用时间。 */
+  startedAt: number;
   /** 进行中的任务属于哪个项目（切换项目后仍在跑，活动中心显示项目名）。 */
   projectId: string | null;
 }
@@ -137,12 +140,21 @@ export interface Job {
 /** 活动中心里“刚完成”的一项：只有计数与链接，不含文件名（第 8.6 节）。 */
 export interface ActivityItem {
   id: number;
-  kind: "import" | "parse" | "extract" | "note" | "password" | "llm";
+  kind: "import" | "parse" | "extract" | "note" | "password" | "llm" | "finding";
   ok: boolean;
   text: string;
   projectId: string | null;
   /** 点进去去哪里。 */
   route?: Route;
+}
+
+/** 本窗口发起的最近一次风险分析的结果（BUG-11）：离开发现页再回来仍在，下一次分析开始时清掉。 */
+export interface FindingRunState {
+  projectId: string | null;
+  ok: boolean;
+  text: string;
+  /** 每次结束加一：发现页据此重取列表。 */
+  stamp: number;
 }
 
 export interface Notice {
@@ -197,6 +209,8 @@ export const app = $state({
   notePrefill: "",
   job: null as Job | null,
   activity: [] as ActivityItem[],
+  /** 最近一次风险分析的结果；在跑时看 `job`（`kind` 为 `finding`）。 */
+  findingRun: null as FindingRunState | null,
   sidebarCollapsed: stored(SIDEBAR_KEY, false),
   inspectorOpen: stored(INSPECTOR_KEY, true),
   /** 历史的变化计数：后退、前进按钮据此刷新可用状态。 */
@@ -491,16 +505,38 @@ export function onWriteDone(listener: () => void): () => void {
   return () => writeListeners.delete(listener);
 }
 
-function afterCommand(name: string): void {
+/** 本窗口在跑的前台写命令数（后台推进本身不算）。 */
+let foregroundWrites = 0;
+
+function isForegroundWrite(name: string): boolean {
   const effect = manifest.get(name)?.effect;
-  if (effect !== undefined && effect !== "read_only" && name !== "pipeline.run") {
+  return effect !== undefined && effect !== "read_only" && name !== "pipeline.run";
+}
+
+/**
+ * 本窗口有没有前台写命令在跑（BUG-11）：有就不发后台推进的调用。Rust 一侧在写命令开始时已经让后台让行，
+ * 这时再发只会一开始就让行返回，白白开一次项目库、和前台争用；写命令结束时 [`onWriteDone`] 唤醒后台。
+ */
+export function foregroundBusy(): boolean {
+  return foregroundWrites > 0;
+}
+
+/** 写命令开始：计入前台；返回结束时调用的函数（出前台并唤醒后台推进）。 */
+function beforeCommand(name: string): () => void {
+  if (!isForegroundWrite(name)) {
+    return () => {};
+  }
+  foregroundWrites += 1;
+  return () => {
+    foregroundWrites = Math.max(0, foregroundWrites - 1);
     for (const listener of writeListeners) {
       listener();
     }
-  }
+  };
 }
 
 export async function call<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
+  const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
     outcome = await run<T>(name, params, token);
@@ -508,7 +544,7 @@ export async function call<T>(name: CommandName, params: object, token?: string)
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome);
-  afterCommand(name);
+  done();
   return outcome;
 }
 
@@ -526,6 +562,7 @@ export async function callStreaming<T, E>(name: CommandName, params: object, onE
 
 /** 带口令调用（PRS-006）：口令只经过这一次调用，不留在任何状态里。 */
 export async function callWithPassword<T>(name: CommandName, params: object, password: string): Promise<Outcome<T>> {
+  const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
     outcome = await runWithPassword<T>(name, params, password);
@@ -533,7 +570,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome);
-  afterCommand(name);
+  done();
   return outcome;
 }
 
@@ -651,7 +688,7 @@ export async function start(): Promise<void> {
 /** 运行一个长操作：同一时间只有一个，进度事件按标记对到它上面。 */
 async function runJob<T>(kind: Job["kind"], name: CommandName, params: object): Promise<Outcome<T>> {
   const token = newToken();
-  app.job = { kind, token, progress: null, projectId: app.currentId };
+  app.job = { kind, token, progress: null, projectId: app.currentId, startedAt: Date.now() };
   try {
     return await call<T>(name, params, token);
   } finally {
@@ -779,6 +816,79 @@ export async function startExtract(params: object = {}): Promise<Outcome<Extract
     });
   } else {
     pushActivity({ kind: "extract", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+  }
+  return outcome;
+}
+
+let findingRunSeq = 0;
+
+/** 当前项目的风险分析是不是正在本窗口里跑（发现页的按钮与提示据此显示，离开页面再回来也在）。 */
+export function findingRunning(): boolean {
+  return app.job?.kind === "finding" && app.job.projectId === app.currentId;
+}
+
+/**
+ * 风险分析（finding.run，BUG-11）：按前台长任务跑（gui.md 第 6.16 节），活动中心里占一行、能停止，
+ * 完成后收进“刚完成”。结果留在 `app.findingRun`，离开发现页再回来仍在。另有长操作在跑时不开始，返回 null。
+ */
+/**
+ * 一次风险分析结果的说明（BUG-11）。停下、让开、没做完时照实写保存了几份、还剩几份；
+ * “后台会接着做”只在后台流水线真会接着做风险分析时写（`backgroundRisk`，见 pipeline.ts 的 `backgroundDoesRisk`），
+ * 否则写明要点“继续风险分析”。
+ */
+export function findingRunText(data: FindingRunResult, backgroundRisk: boolean): string {
+  if (data.interrupted) {
+    return t("findings.run.stopped", { documents: data.documents, pending: data.pending });
+  }
+  if (data.yielded && !data.caught_up && !backgroundRisk) {
+    return t("findings.run.yielded", { documents: data.documents, pending: data.pending });
+  }
+  const done = t("findings.run.done", {
+    documents: data.documents,
+    new: data.findings_new,
+    changed: data.findings_changed,
+    gone: data.findings_gone,
+    pending: data.pending,
+  });
+  if (data.caught_up) {
+    return done;
+  }
+  return `${done}${backgroundRisk ? t("findings.run.more") : t("findings.run.more_manual", { pending: data.pending })}`;
+}
+
+/**
+ * 风险分析（finding.run）作为前台的长操作。`{}` 是继续：接着做上次停下或没做完的（核心保留了那次的计划）。
+ * `backgroundRisk` 在结束时问一次后台会不会接着做风险分析，决定说明怎么写；不给时按不会。
+ */
+export async function startFindingRun(
+  params: { all?: true; stale?: true },
+  backgroundRisk: () => boolean = () => false,
+): Promise<Outcome<FindingRunResult> | null> {
+  if (app.job) {
+    return null;
+  }
+  const projectId = app.currentId;
+  if (app.findingRun?.projectId === projectId) {
+    app.findingRun = null;
+  }
+  const outcome = await runJob<FindingRunResult>("finding", "finding.run", withProject(params));
+  const data = outcome.data;
+  let text: string;
+  if (data) {
+    text = findingRunText(data, backgroundRisk());
+  } else {
+    text = outcome.error?.message ?? t("error.ipc");
+  }
+  const ok = outcome.ok && data !== undefined && data !== null;
+  findingRunSeq += 1;
+  app.findingRun = { projectId, ok, text, stamp: findingRunSeq };
+  activitySeq += 1;
+  app.activity.unshift({ kind: "finding", ok, text, id: activitySeq, projectId, route: { page: "findings", filters: {} } });
+  if (app.activity.length > 20) {
+    app.activity.length = 20;
+  }
+  if (ok) {
+    pushNotice(text, { sticky: false, key: "findings.run" });
   }
   return outcome;
 }

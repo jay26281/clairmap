@@ -7,7 +7,7 @@
   import { timeText } from "../format";
   import { label, t } from "../i18n";
   import { BATCH_TYPE } from "../registry";
-  import { app, navigate, projectById, projectTitle, startParse } from "../state.svelte";
+  import { app, cancelCall, navigate, projectById, projectTitle, startParse } from "../state.svelte";
   import Icon from "./Icon.svelte";
   import Overlay from "./Overlay.svelte";
   import PipelineSection from "./PipelineSection.svelte";
@@ -35,6 +35,13 @@
     return () => clearInterval(timer);
   });
 
+  // 停止前台的风险分析：置起那次调用的中断标志，核心在下一个检查点收尾；结束后“刚完成”里写明已停止。
+  let stopping = $state<string | null>(null);
+  function stopJob(token: string): void {
+    stopping = token;
+    void cancelCall(token);
+  }
+
   // “刚完成”只记本窗口发起的任务；命令行等别的入口做的导入从批次记录里取，列在下面。
   let batches = $state<BatchList | null>(null);
   if (available("batch.list")) {
@@ -49,6 +56,16 @@
       <div class="muted">{t("activity.project")} <SafeText value={projectTitle(jobProject)} /></div>
     {/if}
     <ProgressView job={app.job} />
+    {#if app.job.kind === "finding"}
+      <!-- 风险分析（BUG-11）：核心在步骤之间看中断标志，停下时做完的部分已提交，结果标出 interrupted。 -->
+      {@const token = app.job.token}
+      <div class="row">
+        <button type="button" class="sm" disabled={stopping === token} onclick={() => stopJob(token)}>{stopping === token ? t("activity.stopping") : t("activity.stop")}</button>
+        {#if app.job.projectId === app.currentId}
+          <button type="button" class="link" onclick={() => navigate({ page: "findings", filters: {} })}>{t("activity.open")}</button>
+        {/if}
+      </div>
+    {/if}
     {#if app.job.kind === "llm" && app.job.projectId === app.currentId}
       {#if queued && queued.total > 0}
         <progress max={queued.total} value={queued.done}></progress>
