@@ -2,7 +2,7 @@
 
 mod store;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use clairmap_contracts::classify::{BUILTIN_CATEGORIES, UNCATEGORIZED};
 use clairmap_contracts::ingest::{DocListParams, DocumentList};
@@ -31,6 +31,19 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
 
 pub(crate) fn available(view: &Query<'_>) -> Result<bool, SqlError> {
     crate::infra::db::has_migration(view, "nav", 1)
+}
+
+pub(crate) fn category_available(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(available(view)? && classify::available(view)?)
+}
+
+/// 在调用方的读快照内，按资料列表的生效类别筛选一批候选。
+pub(crate) fn documents_with_category(
+    view: &Query<'_>,
+    ids: &[String],
+    category: &str,
+) -> Result<HashSet<String>, SqlError> {
+    store::documents_with_category(view, ids, category)
 }
 
 /// 暂缓和恢复只改变状态，摘要的其余字段仍有效。

@@ -765,3 +765,4 @@
 - 风险重算在抽取和图谱换版期间保留上一版发现，待证据重新发布后继续重算和判断发现是否消失（GRF-008）。
 - `clairmap doctor` 在 OCR 模型缺失或校验不符时，提示补齐模型后用 `clairmap parse run --ocr-pending` 补做 OCR，无需重新导入。
 - 测试（试用反馈）：前端“千节点布局”测试的时限与它自己写的上限统一为 30 秒，机器忙时不再被 Vitest 默认的 5 秒判超时；规模与断言不变，不改产品行为。
+- `clairmap search filter --category` 按与 `doc list --category` 相同的生效类别筛选资料，支持 `uncategorized` 查询未分类资料。

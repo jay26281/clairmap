@@ -110,7 +110,11 @@ const FILTER_ARGS: &[ArgSpec] = &[
         "rejected",
     ]),
     ArgSpec::option("kind", "种类", "按首个活出处区分文件和随手记").choices(&["file", "note"]),
-    ArgSpec::option("category", "类别 ID", "资料类别（ING-017 尚未启用）"),
+    ArgSpec::option(
+        "category",
+        "类别 ID",
+        "按生效类别筛选，类别见 class list，未分类用 uncategorized",
+    ),
     ArgSpec::option("file_type", "格式", "文件扩展名，可重复；无扩展名用 -").many(),
     ArgSpec::option(
         "source",
@@ -679,14 +683,9 @@ fn structured_query(
 }
 
 fn validate_filter(params: &SearchFilterParams) -> Result<(), CommandError> {
-    filter::validate(params).map_err(structured_error)?;
-    if params.category.is_some() {
-        return Err(CommandError::new(
-            ErrorCode::Conflict,
-            "资料类别筛选未启用：当前没有 ING-017 权威分类提供方",
-        ));
-    }
-    Ok(())
+    filter::validate(params)
+        .map(|_| ())
+        .map_err(structured_error)
 }
 
 fn filter_search(
@@ -730,6 +729,7 @@ fn filter_search(
     if query.is_none()
         || !params.entity_type.is_empty()
         || params.entity_state.is_some()
+        || params.category.is_some()
         || !params.parse_state.is_empty()
     {
         target.check_migrations(&db)?;

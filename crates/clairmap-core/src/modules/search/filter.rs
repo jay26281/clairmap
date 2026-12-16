@@ -21,7 +21,7 @@ use crate::infra::{
     ids::HmacIds,
 };
 use crate::modules::{
-    graph, ingest, note, parse,
+    graph, ingest, navigation, note, parse,
     resolve::{Position, ReadError, Snapshot, full_id},
 };
 
@@ -41,6 +41,10 @@ pub(crate) struct Selectors {
 }
 
 impl Selectors {
+    pub(super) fn selects_category(&self) -> bool {
+        self.input.category.is_some()
+    }
+
     fn graph(&self) -> bool {
         !self.input.entity_type.is_empty() || self.input.entity_state.is_some()
     }
@@ -116,6 +120,7 @@ pub(crate) fn validate(params: &SearchFilterParams) -> Result<Selectors, QueryEr
         entity_type: params.entity_type.clone(),
         entity_state: params.entity_state,
         kind: params.kind,
+        category: params.category.clone(),
         file_type: params.file_type.clone(),
         parse_state: params.parse_state.clone(),
         limit: params.limit,
@@ -159,7 +164,7 @@ pub(crate) fn validate(params: &SearchFilterParams) -> Result<Selectors, QueryEr
         && !selectors.origin()
         && params.doc.is_none()
         && params.kind.is_none()
-        && params.category.is_none()
+        && !selectors.selects_category()
         && params.file_type.is_empty()
         && params.parse_state.is_empty()
     {
@@ -312,12 +317,24 @@ impl Facts<'_, '_> {
         budget: &mut WorkBudget,
         want_parse: bool,
     ) -> Result<(), ReadError> {
+        let ids: Vec<_> = ids
+            .into_iter()
+            .filter(|id| !self.docs.contains_key(id))
+            .collect();
+        let category_matches = self
+            .selectors
+            .input
+            .category
+            .as_deref()
+            .map(|category| navigation::documents_with_category(self.view, &ids, category))
+            .transpose()?;
         let mut matched = Vec::new();
         for id in ids {
-            if self.docs.contains_key(&id) {
-                continue;
-            }
-            let facts = if ingest::search_document(self.view, &id)? {
+            let facts = if category_matches
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&id))
+                && ingest::search_document(self.view, &id)?
+            {
                 document(self.view, &id, self.selectors, budget)?
             } else {
                 None
@@ -423,6 +440,7 @@ pub(super) fn coverage(
     page: &ResultPage,
     projection: Option<ProjectionStatus>,
     parse_tasks_incomplete: Option<bool>,
+    category_available: bool,
 ) -> SearchFilterProject {
     let status = &page.data.projects[0];
     SearchFilterProject {
@@ -434,7 +452,7 @@ pub(super) fn coverage(
         budget: status.budget,
         no_effective_ir: status.no_effective_ir,
         parse_tasks_incomplete,
-        category_available: false,
+        category_available,
     }
 }
 
@@ -557,6 +575,7 @@ pub(crate) fn text(
     budget: &mut WorkBudget,
     output: &mut Option<SearchFilter>,
 ) -> Result<(), SqlError> {
+    let category_available = navigation::category_available(view)?;
     let index = super::status(view)?;
     let no_ir = request
         .doc
@@ -592,6 +611,7 @@ pub(crate) fn text(
         &page,
         projection,
         parse_coverage.as_ref().copied().unwrap_or(None),
+        category_available,
     );
     let more = page.data.more.filter(|value| *value || complete(&status));
     *output = Some(SearchFilter::Text {
@@ -789,16 +809,15 @@ pub(crate) fn documents(
         .map(|id| ingest::search_resolve_document(view, id))
         .transpose()
         .map_err(QueryError::Document)?;
-    let binding = structured::selector_binding(
-        ids,
-        FILTER_COMMAND,
-        project,
-        &json!({
-            "doc": doc, "entity_type": p.entity_type, "entity_state": p.entity_state, "kind": p.kind,
-            "file_type": p.file_type, "parse_state": p.parse_state, "source": p.source,
-            "imported": selectors.imported,
-        }),
-    )?;
+    let mut bound_selectors = json!({
+        "doc": doc, "entity_type": p.entity_type, "entity_state": p.entity_state, "kind": p.kind,
+        "file_type": p.file_type, "parse_state": p.parse_state, "source": p.source,
+        "imported": selectors.imported,
+    });
+    if let Some(category) = &p.category {
+        bound_selectors["category"] = json!(category);
+    }
+    let binding = structured::selector_binding(ids, FILTER_COMMAND, project, &bound_selectors)?;
     if previous.as_ref().is_some_and(|cursor| {
         !cursor.matches_binding(binding)
             || cursor.position.segment != 0
@@ -873,7 +892,7 @@ pub(crate) fn documents(
             budget: page.budget,
             no_effective_ir: None,
             parse_tasks_incomplete: None,
-            category_available: false,
+            category_available: navigation::category_available(view)?,
         }],
     })
 }
