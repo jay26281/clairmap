@@ -314,7 +314,7 @@ m.write()                   # testdata/corpus/finance-bank/manifest.json
 ### 5.3 `python -m fmtkit.selftest [--out DIR] [--only 模块,...] [--no-determinism]`
 
 每个模块为每种已支持格式至少生成一个样本（行业目录固定为 `corpus/finance-bank`），写 manifest，跑 `validate --strict`，
-再用同一种子生成一次逐文件比较 sha256。默认输出目录：Windows 上为任务指定的 `...\scratchpad\fmtkit-selftest\`（父目录存在时），否则临时目录下的 `fmtkit-selftest`。
+再用同一种子生成一次逐文件比较 sha256。默认输出目录为系统临时目录下的 `fmtkit-selftest`。
 
 自测模块分两类。一类是格式模块（archive、cfb、crypto、docx、images、kdbx、mail、other、pdf、pptx、textfmt、xlsx、devfiles），每种已支持格式至少一个样本；
 另一类是**新实体类型的场景样例**（贴近安服一线资料，背景同为虚构单位澜川商业银行，主机只用保留域名、文档地址段与私网段），每个新类型按阶段在自测语料里埋设：M1 新类型至少 3 个，M2 至少 1 个，M3+ 尽量覆盖（`newtypes_check` 逐类型核对，`python -m fmtkit.coverage --json` 的 `planted_types` 给出每类型的埋设数，见 5.6）：

@@ -28,6 +28,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -36,7 +37,7 @@ from ..common import TEST_MARKER, TEST_MARKER_LINE
 from ..manifest import ManifestBuilder
 
 SEED = 20240520
-DEFAULT_OUT = Path("/tmp/claude-0/-home-user/9d41a253-5120-552e-883a-71dc305eb2e7/scratchpad/textfmt")
+DEFAULT_OUT = Path(tempfile.gettempdir()) / "fmtkit_textfmt_check"
 
 RESULTS: list = []
 FAIL: list = []

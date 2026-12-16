@@ -38,7 +38,7 @@ VT = "{http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes}"
 RTB = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 PML = "application/vnd.openxmlformats-officedocument.presentationml."
 
-SCRATCH = "/tmp/claude-0/-home-user/9d41a253-5120-552e-883a-71dc305eb2e7/scratchpad/pptx"
+SCRATCH = os.path.join(tempfile.gettempdir(), "fmtkit_pptx_check")
 
 
 _FILL = "noFill|solidFill|gradFill|blipFill|pattFill|grpFill"

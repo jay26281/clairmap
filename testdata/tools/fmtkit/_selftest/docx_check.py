@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -36,7 +37,7 @@ PR = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 CTNS = "{http://schemas.openxmlformats.org/package/2006/content-types}"
 WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
 
-DEFAULT_OUT = "/tmp/claude-0/-home-user/9d41a253-5120-552e-883a-71dc305eb2e7/scratchpad/docx"
+DEFAULT_OUT = Path(tempfile.gettempdir()) / "fmtkit_docx_check"
 
 
 def rels_name(part: str) -> str:
