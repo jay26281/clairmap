@@ -276,6 +276,23 @@ export function etaParts(secs: number | undefined): { unit: "lt_minute" | "minut
 
 // —— 后台推进的节奏（gui.md 第 6.16 节） ——
 
+/**
+ * 一次 `pipeline.run` 返回之后怎么走（gui.md 第 6.16 节“后台推进”，BUG-11）：
+ * - `wait_foreground`：让给了前台命令。让行是等待、不是失败：不重发、不加退避，等前台写命令结束的唤醒（兜底一个空闲间隔）。
+ * - `again`：有推进、已追平，或被取消（切换项目）：回到循环开头直接发下一次。
+ * - `backoff`：调用失败，或什么也没推进（别的程序占着锁）：退避再试。
+ */
+export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wait_foreground" | "again" | "backoff" {
+  if (!ok || !run) {
+    return "backoff";
+  }
+  if (run.yielded) {
+    return "wait_foreground";
+  }
+  const progressed = run.segments.some((segment) => segment.processed > 0);
+  return progressed || run.caught_up || run.interrupted ? "again" : "backoff";
+}
+
 /** 锁被别的程序占着或调用失败时的退避：5 秒起，翻倍，至多 60 秒。 */
 export function nextBackoff(previous: number): number {
   return previous === 0 ? 5000 : Math.min(previous * 2, 60000);

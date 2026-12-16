@@ -33,7 +33,6 @@
     type FindingFilters,
     type FindingItem,
     type FindingList,
-    type FindingRunResult,
     type FindingShow,
     type FindingStats,
     type ImpactItem,
@@ -44,7 +43,7 @@
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
   import { DOCUMENT_TYPE } from "../lib/registry";
-  import { app, available, call, entityType, hasArg, navigate, openOverlay, projectArchived, pushNotice, replaceRoute, withProject } from "../lib/state.svelte";
+  import { app, available, call, entityType, findingRunning, hasArg, navigate, openOverlay, projectArchived, pushNotice, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
 
   type Failure = { code: string; message: string; hint?: string } | null;
   type FindingsRoute = Extract<typeof app.route, { page: "findings" }>;
@@ -131,26 +130,27 @@
   const coverage = $derived(list?.coverage ?? stats?.coverage ?? null);
 
   // —— 风险分析（finding run）：首次分析与重算都是用户点了才开始（D155） ——
-  let running = $state(false);
-  async function run(mode: "all" | "stale"): Promise<void> {
-    running = true;
-    const outcome = await call<FindingRunResult>("finding.run", withProject(mode === "all" ? { all: true } : { stale: true }));
-    running = false;
-    const data = outcome.data;
-    if (data) {
-      const text = t("findings.run.done", {
-        documents: data.documents,
-        new: data.findings_new,
-        changed: data.findings_changed,
-        gone: data.findings_gone,
-        pending: data.pending,
-      });
-      pushNotice(data.caught_up ? text : `${text}${t("findings.run.more")}`, { sticky: false, key: "findings.run" });
+  // 按前台长任务跑（BUG-11）：在跑的状态与结果放在应用状态里，离开这一页再回来仍在；进度与停止在后台任务面板。
+  const running = $derived(findingRunning());
+  /** 另有长操作在跑（同一时间只有一个）：按钮不可用。 */
+  const busy = $derived(app.job !== null);
+  const lastRun = $derived(app.findingRun && app.findingRun.projectId === app.currentId ? app.findingRun : null);
+  let seenRun = untrack(() => lastRun?.stamp ?? 0);
+  $effect(() => {
+    const stamp = lastRun?.stamp ?? 0;
+    if (stamp !== seenRun) {
+      seenRun = stamp;
+      untrack(() => void reloadAfterRun());
     }
+  });
+  async function reloadAfterRun(): Promise<void> {
     await Promise.all([loadList(), loadStats()]);
     if (selected) {
       await loadDetail(selected);
     }
+  }
+  function run(mode: "all" | "stale"): void {
+    void startFindingRun(mode === "all" ? { all: true } : { stale: true });
   }
   const runAll = $derived(available("finding.run") && hasArg("finding.run", "all"));
   const runStale = $derived(available("finding.run") && hasArg("finding.run", "stale"));
@@ -519,16 +519,26 @@
 {/snippet}
 
 {#snippet coverageBox()}
+  {#if running}
+    <div class="box notice" role="status">
+      {t("findings.run.running")}
+      <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
+    </div>
+  {:else if lastRun}
+    <div class={lastRun.ok ? "muted small" : "box warn"} role={lastRun.ok ? "status" : "alert"}>
+      {lastRun.ok ? "" : t("findings.run.failed")}<SafeText value={lastRun.text} mode="content" />
+    </div>
+  {/if}
   {#if coverage}
     {#if coverage.risk === "backfill_required"}
       <div class="box warn">
         <div>{t("findings.coverage.backfill")}</div>
-        {#if runAll}<div class="row"><button type="button" disabled={running || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.all")}</button></div>{/if}
+        {#if runAll}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.all")}</button></div>{/if}
       </div>
     {:else if coverage.risk === "rules_changed" || coverage.stale_findings > 0}
       <div class="box notice">
         <div>{coverage.risk === "rules_changed" ? t("findings.coverage.rules_changed", { count: coverage.stale_findings }) : t("findings.coverage.stale", { count: coverage.stale_findings })}</div>
-        {#if runStale}<div class="row"><button type="button" disabled={running || projectArchived()} onclick={() => run("stale")}>{running ? t("findings.run.busy") : t("findings.run.stale")}</button></div>{/if}
+        {#if runStale}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("stale")}>{running ? t("findings.run.busy") : t("findings.run.stale")}</button></div>{/if}
       </div>
     {:else if coverage.risk === "pending"}
       <div class="box notice">

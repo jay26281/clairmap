@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  afterRun,
   attemptTime,
   coreSource,
   etaParts,
@@ -15,6 +16,7 @@ import {
   shownState,
   summaryPending,
   waitAction,
+  type PipelineRun,
   type PipelineStatus,
   type SegmentStatus,
 } from "./pipeline";
@@ -150,6 +152,22 @@ describe("后台推进的节奏", () => {
     expect(summaryPending({ caught_up: false, segments: [summary] })).toBe(true);
     expect(summaryPending({ caught_up: true, segments: [{ ...summary, summary_pending: false }] })).toBe(false);
     expect(summaryPending(null)).toBe(false);
+  });
+
+  it("plt_019 让行是等待、不是失败：收到让行不马上重发，等前台写命令结束（BUG-11）", () => {
+    const run = (partial: Partial<PipelineRun>): PipelineRun => ({ segments: [], caught_up: false, ...partial });
+    // 让行：等前台写命令结束的唤醒，不重发、不算失败（不加退避）
+    expect(afterRun(true, run({ yielded: true }))).toBe("wait_foreground");
+    expect(afterRun(true, run({ yielded: true, interrupted: true }))).toBe("wait_foreground");
+    expect(afterRun(true, run({ yielded: true, segments: [{ segment: "graph", processed: 3, failed: 0, remaining: 9, state: "running" }] }))).toBe("wait_foreground");
+    // 取消（切换项目）：回到循环开头改跟新项目
+    expect(afterRun(true, run({ interrupted: true }))).toBe("again");
+    // 有推进或追平：直接发下一次
+    expect(afterRun(true, run({ segments: [{ segment: "graph", processed: 3, failed: 0, remaining: 9, state: "running" }] }))).toBe("again");
+    expect(afterRun(true, run({ caught_up: true }))).toBe("again");
+    // 调用失败或什么也没推进（锁被别的程序占着）：退避
+    expect(afterRun(false, null)).toBe("backoff");
+    expect(afterRun(true, run({}))).toBe("backoff");
   });
 
   it("退避 5 秒起，翻倍，至多 60 秒", () => {
