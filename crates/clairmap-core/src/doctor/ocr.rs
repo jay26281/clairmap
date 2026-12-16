@@ -219,7 +219,8 @@ pub(crate) fn check(
     (findings, report)
 }
 
-const MODEL_FIX: &str = "重新安装或解压完整的产品包（模型在 runtime 子目录的 ocr 文件夹里）；开发环境运行 .github/scripts/install-ocr-models.sh <目录> 下载并核对后放进去";
+const MODEL_FIX: &str = "重新安装或解压完整的产品包（模型在 runtime 子目录的 ocr 文件夹里）；开发环境运行 .github/scripts/install-ocr-models.sh <目录> 下载并核对后放进去。\
+                        补齐模型后用 clairmap parse run --ocr-pending 补做 OCR，无需重新导入。";
 
 fn status_message(status: OcrStatus, trial: OcrKindTrial, dir: &str) -> String {
     let trial_text = match trial {
@@ -324,6 +325,18 @@ mod tests {
         assert_eq!(report.kind_trial, OcrKindTrial::Ok);
         assert_eq!(codes_of(&findings), [codes::OCR_STATUS]);
         assert!(findings[0].message.contains("ppocrv6s-1"), "{findings:?}");
+    }
+
+    #[test]
+    fn prs_009_doctor_missing_model_fix_suggests_ocr_pending() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let (findings, _, _) = run(Some(dir.path()), true, true, OcrModelState::Missing, Ok(()));
+        let finding = findings
+            .iter()
+            .find(|finding| finding.code == codes::OCR_MODEL_MISSING)
+            .expect("缺模型时应报告 OCR_MODEL_MISSING");
+        let fix = finding.fix.as_deref().expect("缺模型时应给出修复建议");
+        assert!(fix.contains("clairmap parse run --ocr-pending"));
     }
 
     // REQ: PRS-009
