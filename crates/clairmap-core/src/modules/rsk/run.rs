@@ -8,6 +8,7 @@ use std::{
 
 use clairmap_contracts::{
     audit::AuditAction,
+    entity::ProjectionState,
     finding::{AnchorKind, FindingRun, FindingType, RiskRunMode},
     ontology::{EntityType, Source},
 };
@@ -23,7 +24,7 @@ use crate::{
         ids::HmacIds,
     },
     modules::{
-        graph,
+        extract, graph,
         project::{LifecycleLock, ProjectSession},
         resolve::ReadError,
     },
@@ -352,7 +353,8 @@ fn process(
             }))
         })?;
         let prepared = match prepared {
-            Ok(plan) => plan,
+            Ok(Some(plan)) => plan,
+            Ok(None) => break,
             Err(Error::Busy) => {
                 if !stopped(result) {
                     result.yielded = true;
@@ -372,10 +374,15 @@ fn process(
         let planned_generation =
             i64::try_from(prepared.generation).map_err(|_| Error::Integrity)?;
         let batch = op.write(|tx| {
-            if graph::publication_generation(&tx.query_view())? != planned_generation
-                || !store::pending_unchanged(&tx.query_view(), &ready)?
+            let view = tx.query_view();
+            if graph::publication_generation(&view)? != planned_generation
+                || !store::pending_unchanged(&view, &ready)?
             {
                 return Err(Error::Busy);
+            }
+            // 项目词典可能在准备后、落库前改动，写事务内再次核对上游。
+            if upstream_waiting(&view, global)? {
+                return Ok(None);
             }
             store::initialize_totals(tx)?;
             let mut changes = apply(
@@ -432,10 +439,10 @@ fn process(
                     finished,
                 )?;
             }
-            Ok::<_, Error>(changes)
+            Ok::<_, Error>(Some(changes))
         });
         match batch {
-            Ok((created, changed, gone)) => {
+            Ok(Some((created, changed, gone))) => {
                 result.documents +=
                     ready.iter().filter(|item| item.kind == "document").count() as u64;
                 result.findings_new += created;
@@ -445,6 +452,7 @@ fn process(
                     break;
                 }
             }
+            Ok(None) => break,
             Err(error) => {
                 let error = Error::from(error);
                 if matches!(error, Error::Busy) {
@@ -509,6 +517,19 @@ fn refresh_project_pii(
     }
 }
 
+fn upstream_waiting(view: &Query<'_>, global: &Query<'_>) -> Result<bool, Error> {
+    if extract::count_pipeline_rules_changed(view, global)? != 0 {
+        return Ok(true);
+    }
+    // 图谱换版时没有可用的发布证明，或项目待办数尚不能按当前规则核对。
+    graph::with_risk_snapshot(view, global, |snapshot| {
+        let status = snapshot.projection();
+        Ok(status.state == ProjectionState::Pending
+            && (snapshot.ruleset_fingerprint.is_none() || status.pending.is_none()))
+    })
+    .map_err(snapshot_error)
+}
+
 fn prepare(
     view: &Query<'_>,
     global: &Query<'_>,
@@ -516,7 +537,11 @@ fn prepare(
     rules: &RiskRules,
     ready: &[store::Pending],
     stopped: impl Fn() -> bool,
-) -> Result<Prepared, Error> {
+) -> Result<Option<Prepared>, Error> {
+    // 换版中的空证据不能作为消失依据。保留已发布的发现和已登记的待办。
+    if upstream_waiting(view, global)? {
+        return Ok(None);
+    }
     let documents: Vec<_> = ready
         .iter()
         .filter(|item| item.kind == "document")
@@ -616,14 +641,14 @@ fn prepare(
                 }
             }
         }
-        Ok(Prepared::new(
+        Ok(Some(Prepared::new(
             snapshot.generation,
             keys,
             affected,
             prior_findings,
             detection,
             profiles(facts),
-        ))
+        )))
     })
 }
 

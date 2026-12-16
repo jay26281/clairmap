@@ -5,10 +5,10 @@
       "total": {
         "example_only": 44,
         "expected": 3369,
-        "matched": 1702,
-        "precision": 0.9116229244777718,
-        "predicted": 1867,
-        "recall": 0.5051944197091125
+        "matched": 1705,
+        "precision": 0.9117647058823529,
+        "predicted": 1870,
+        "recall": 0.5060848916592461
       },
       "types": {
         "bulk_pii_exposure": {
@@ -54,18 +54,18 @@
         "plaintext_credential": {
           "example_only": 19,
           "expected": 1199,
-          "matched": 750,
-          "precision": 0.9191176470588235,
-          "predicted": 816,
-          "recall": 0.6255212677231026
+          "matched": 751,
+          "precision": 0.9192166462668299,
+          "predicted": 817,
+          "recall": 0.6263552960800667
         },
         "privileged_account_exposure": {
           "example_only": 0,
           "expected": 522,
-          "matched": 174,
-          "precision": 0.8130841121495327,
-          "predicted": 214,
-          "recall": 0.3333333333333333
+          "matched": 176,
+          "precision": 0.8148148148148148,
+          "predicted": 216,
+          "recall": 0.3371647509578544
         },
         "sensitive_hidden_content": {
           "example_only": 0,

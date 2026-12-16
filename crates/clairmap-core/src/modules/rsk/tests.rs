@@ -527,6 +527,89 @@ fn stage_risk_document(
 }
 
 #[test]
+fn grf_008_stale_run_preserves_findings_until_extraction_catches_up() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    stage_risk_document(&engine, &session, 1);
+    let initial = command(&engine, "finding.run", json!({"all":true}));
+    assert!(initial["findings_new"].as_u64().unwrap() > 0);
+
+    crate::modules::extract::import_dict(
+        &session.db,
+        session.via,
+        r#"
+format_version = 1
+id = "example.risk-regression"
+name = "虚构平台的自有域名"
+version = "1.0.0"
+kind = "platform_owned"
+
+[[entries]]
+key = "risk-regression.example"
+value = "risk-regression"
+"#,
+        true,
+    )
+    .unwrap();
+    let status = command(&engine, "pipeline.status", json!({}));
+    let extract = status["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["segment"] == "extract")
+        .unwrap();
+    assert_eq!(
+        extract["waiting"],
+        json!([{"condition":"rules_changed","count":1}])
+    );
+    assert_eq!(
+        risk_row(&engine)["waiting"],
+        json!([{"condition":"rules_changed","count":1}])
+    );
+
+    let stale = command(&engine, "finding.run", json!({"stale":true}));
+    assert_eq!(stale["findings_gone"], 0, "抽取待重做时不得判发现消失");
+    assert_eq!(stale["caught_up"], false);
+    assert_eq!(stale["pending"], 1);
+    let waiting = command(&engine, "finding.run", json!({}));
+    assert_eq!(waiting["documents"], 0);
+    assert_eq!(waiting["pending"], 1);
+
+    crate::modules::graph::with_test_run_budget(std::time::Duration::ZERO, || {
+        command(&engine, "extract.run", json!({"stale":true}));
+    });
+    let extracted = command(&engine, "extract.status", json!({}));
+    assert_eq!(extracted["documents_stale"], 0);
+    session
+        .db
+        .read(|view| {
+            assert_eq!(
+                crate::modules::graph::projection_status(view)?.state,
+                clairmap_contracts::entity::ProjectionState::Pending
+            );
+            Ok(())
+        })
+        .unwrap();
+    let unpublished = command(&engine, "finding.run", json!({}));
+    assert_eq!(unpublished["findings_gone"], 0);
+    assert_eq!(unpublished["pending"], 1);
+
+    crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+        command(&engine, "pipeline.run", json!({"segment":["graph"]}));
+    });
+    let resumed = command(&engine, "finding.run", json!({}));
+    assert_eq!(resumed["caught_up"], true);
+    assert_eq!(resumed["findings_gone"], 0);
+    assert_eq!(resumed["findings_new"], 0);
+}
+
+#[test]
 fn grf_008_fresh_batch_matches_individual_finding_writes() {
     let env = Env::new();
     let engine = env.engine();
