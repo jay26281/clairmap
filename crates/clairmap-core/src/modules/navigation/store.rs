@@ -5,7 +5,7 @@ use clairmap_contracts::navigation::{
     DocFacetKind as Kind, DocFacets, DocFacetsParams, Facet, FacetValue,
 };
 use clairmap_contracts::ontology::{EntityCategory, EntityType};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{Directory, code};
 use crate::infra::db::{Param, Query, SqlError, Tx};
@@ -144,6 +144,10 @@ impl Filter {
         }
     }
 
+    fn category(&mut self, values: Vec<String>) {
+        self.column(Some(Kind::Category), "category", values);
+    }
+
     fn member(&mut self, facet: &str, values: Vec<String>, direct: bool) -> Option<String> {
         if values.is_empty() {
             return None;
@@ -242,7 +246,7 @@ fn filter(params: &DocFacetsParams) -> Filter {
         "status",
         params.status.iter().copied().map(code).collect(),
     );
-    f.column(Some(Kind::Category), "category", params.category.clone());
+    f.category(params.category.clone());
     f.column(
         Some(Kind::Sensitivity),
         "sensitivity",
@@ -252,6 +256,26 @@ fn filter(params: &DocFacetsParams) -> Filter {
 }
 
 type DocumentStates = Vec<(String, Option<String>)>;
+
+pub(super) fn documents_with_category(
+    view: &Query<'_>,
+    ids: &[String],
+    category: &str,
+) -> Result<HashSet<String>, SqlError> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut f = Filter::default();
+    f.category(vec![category.to_owned()]);
+    f.column(None, "document_id", ids.to_vec());
+    let clause = f.clause(f.terms.iter().map(|(_, term)| term.as_str()));
+    view.query_all(
+        &format!("SELECT d.document_id FROM nav_doc d WHERE {clause}"),
+        &f.parameters(),
+        |row| row.get_text(0),
+    )
+    .map(|rows| rows.into_iter().collect())
+}
 
 pub(super) fn document_states(
     view: &Query<'_>,

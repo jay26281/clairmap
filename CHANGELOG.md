@@ -762,3 +762,4 @@
 - WireGuard 私钥用项目内 HMAC 规范值归并。显式标作示例的访问密钥带示例标签，配置键、便签短句和表格同一记录内补充账号与口令的局部绑定。
 - `clairmap doctor` 在 OCR 模型缺失或校验不符时，提示补齐模型后用 `clairmap parse run --ocr-pending` 补做 OCR，无需重新导入。
 - 测试（试用反馈）：前端“千节点布局”测试的时限与它自己写的上限统一为 30 秒，机器忙时不再被 Vitest 默认的 5 秒判超时；规模与断言不变，不改产品行为。
+- `clairmap search filter --category` 按与 `doc list --category` 相同的生效类别筛选资料，支持 `uncategorized` 查询未分类资料。

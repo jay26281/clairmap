@@ -161,22 +161,140 @@ fn sch_002_prv_003_filter_stdin_shares_contract_and_formats_exact_utf8() {
 }
 
 #[test]
-fn sch_002_missing_category_and_observation_providers_are_visible() {
-    let temp = TempDir::new("search-provider-gaps");
-    let missing = plain(
+fn sch_002_ing_017_search_filter_category_matches_document_list() {
+    let temp = TempDir::new("search-filter-category");
+    let mut documents = Vec::new();
+    for text in ["虚构分类样本甲", "虚构分类样本乙", "虚构分类样本丙"] {
+        let added = plain(
+            &temp,
+            &[
+                "clairmap",
+                "note",
+                "add",
+                "--text",
+                text,
+                "--no-parse",
+                "--json",
+            ],
+        );
+        assert_eq!(added.code, 0, "{}", added.stderr);
+        documents.push(data_of(&added)["document_id"].as_str().unwrap().to_owned());
+    }
+    let classified = plain(
         &temp,
         &[
             "clairmap",
-            "search",
-            "filter",
+            "doc",
+            "classify",
+            &documents[0],
+            &documents[1],
             "--category",
-            "fixture-private-category",
-            "--json",
+            "business_data",
         ],
     );
-    assert_eq!(missing.code, 4);
-    assert!(missing.stdout.contains("ING-017"));
-    assert!(!missing.stdout.contains("fixture-private-category"));
+    assert_eq!(classified.code, 0, "{}", classified.stderr);
+    assert_eq!(plain(&temp, &["clairmap", "search", "index-run"]).code, 0);
+
+    for (category, expected_count) in [
+        ("business_data", 2),
+        ("uncategorized", 1),
+        ("fixture-private-category", 0),
+        ("", 0),
+    ] {
+        let listed = plain(
+            &temp,
+            &["clairmap", "doc", "list", "--category", category, "--json"],
+        );
+        assert_eq!(listed.code, 0, "{}", listed.stderr);
+        let listed_data = data_of(&listed);
+        let listed_docs = listed_data["documents"].as_array().unwrap();
+        assert_eq!(listed_docs.len(), expected_count);
+
+        let mut expected_hits = Vec::new();
+        for doc in listed_docs {
+            let id = doc["document_id"].as_str().unwrap();
+            let per_doc = plain(
+                &temp,
+                &[
+                    "clairmap",
+                    "search",
+                    "filter",
+                    "虚构分类样本",
+                    "--doc",
+                    id,
+                    "--json",
+                ],
+            );
+            assert_eq!(per_doc.code, 0, "{}", per_doc.stderr);
+            expected_hits.extend(
+                data_of(&per_doc)["hits"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .cloned(),
+            );
+        }
+        assert_eq!(expected_hits.len(), expected_count);
+
+        let filtered = plain(
+            &temp,
+            &[
+                "clairmap",
+                "search",
+                "filter",
+                "虚构分类样本",
+                "--category",
+                category,
+                "--json",
+            ],
+        );
+        assert_eq!(
+            filtered.code, listed.code,
+            "search filter: {}",
+            filtered.stdout
+        );
+        let filtered_data = data_of(&filtered);
+        let hits = filtered_data["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), expected_hits.len());
+        assert!(expected_hits.iter().all(|hit| hits.contains(hit)));
+        assert_eq!(filtered_data["projects"][0]["category_available"], true);
+
+        let without_query = plain(
+            &temp,
+            &[
+                "clairmap",
+                "search",
+                "filter",
+                "--category",
+                category,
+                "--json",
+            ],
+        );
+        assert_eq!(without_query.code, listed.code, "{}", without_query.stderr);
+        let filtered_docs = data_of(&without_query);
+        let filtered_docs = filtered_docs["documents"].as_array().unwrap();
+        assert_eq!(filtered_docs.len(), listed_docs.len());
+        assert!(filtered_docs.iter().all(|doc| {
+            listed_docs
+                .iter()
+                .any(|listed| listed["document_id"] == doc["document_id"])
+        }));
+    }
+
+    let help = plain(&temp, &["clairmap", "search", "filter", "--help"]);
+    assert_eq!(help.code, 0);
+    let category_help = help
+        .stdout
+        .lines()
+        .find(|line| line.contains("--category"))
+        .unwrap();
+    assert!(category_help.contains("按生效类别筛选"));
+    assert!(!category_help.contains("尚未启用") && !category_help.contains("ING-017"));
+}
+
+#[test]
+fn sch_002_missing_observation_provider_and_invalid_scope_are_visible() {
+    let temp = TempDir::new("search-provider-gaps");
     let missing = plain(
         &temp,
         &[
