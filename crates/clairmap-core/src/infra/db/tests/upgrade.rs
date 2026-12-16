@@ -2296,7 +2296,7 @@ fn run_point(name: &str) {
 /// 同 [`run_point`]，另在升级之后、再次打开之前执行调用方附加的断言 `extra`（只读）。同一个冻结点可以有多条升级测试
 /// （各带自己的附加断言），所以这个变体与 `run_point(<名称>)` 一样要经 `nfr_006_freeze_points_are_append_only_…` 核对。
 fn run_point_with(name: &str, extra: Option<fn(&Upgraded)>) {
-    run_point_with_legacy(name, None, extra);
+    run_point_with_legacy(name, None, extra, None);
 }
 
 type LegacyProjectSeed = fn(
@@ -2310,12 +2310,13 @@ fn run_point_with_legacy(
     name: &str,
     legacy: Option<LegacyProjectSeed>,
     extra: Option<fn(&Upgraded)>,
+    fixture_parent: Option<&Path>,
 ) {
     let point = FREEZE_POINTS
         .iter()
         .find(|point| point.name == name)
         .unwrap_or_else(|| panic!("没有冻结点 {name}"));
-    let env = Env::new();
+    let env = fixture_parent.map_or_else(Env::new, Env::new_in);
     let data_dir = env.data_dir();
     let project_id = uuid_v7().expect("项目 ID");
     let project_dir = project::project_dir(&data_dir, &project_id);
@@ -2408,6 +2409,15 @@ fn run_point_with_legacy(
         );
         (migrations(&global).len(), migrations(&project_db).len())
     };
+
+    if fixture_parent.is_some() {
+        // 两个旧库均已关闭。交给独立的新版 CLI 做首次升级。
+        fs::write(env.root().join("project-id.txt"), format!("{project_id}\n"))
+            .expect("登记夹具项目 ID");
+        let root = env.keep();
+        println!("夹具目录名 {}", root.file_name().unwrap().to_string_lossy());
+        return;
+    }
 
     if name == "m2_llm_adaptation" {
         let engine = env.engine();
@@ -3030,14 +3040,35 @@ fn nfr_006_grf_008_legacy_project_pii_retires_after_last_document() {
     };
     use base64::prelude::{BASE64_STANDARD, Engine as _};
     use clairmap_contracts::finding::{
-        AnchorKind, DECISION_ENVELOPE_VERSION, Disposition, FindingDecisionEnvelope,
-        FindingDecisionPayload, FindingType,
+        AnchorKind, DECISION_ENVELOPE_VERSION, Disposition, EvidenceRef, EvidenceRole,
+        FindingDecisionEnvelope, FindingDecisionPayload, FindingEvidence, FindingType,
     };
     use clairmap_rules::risk::stable_finding_id;
     use serde_json::json;
 
     const RETIRED: &str = "doc_71000000000000000000000000000001";
     const LAST: &str = "doc_71000000000000000000000000000002";
+    // 保留版要能用当前 CLI 展示旧行内明细。
+    fn payload() -> String {
+        json!({
+            "subkind": "low",
+            "title": "大量个人信息暴露",
+            "remediation": "限制访问",
+            "severity": {"base":"low","level":"low","factors":[]},
+            "confidence": {
+                "version":"finding-confidence-v1","prior":0.9,"score":0.9,
+                "band":"high","signals":[]
+            },
+            "score": {
+                "version":"risk-score-v1","score":2.25,"severity_weight":2.5,
+                "confidence":0.9,"importance":3,"importance_factor":1.0,
+                "importance_source":"default"
+            },
+            "impact":[],"evidence_counts":[],"evidence_count":1,
+            "document_count":1,"impact_count":0,"truncated":false
+        })
+        .to_string()
+    }
     let seed_legacy = |db: &Db, keys: &ProjectKeys, signer: &ClientIdentity, project: &str| {
         let ids = HmacIds::new(keys.id_key());
         let id = stable_finding_id(
@@ -3053,8 +3084,8 @@ fn nfr_006_grf_008_legacy_project_pii_retires_after_last_document() {
             tx.execute("INSERT INTO rsk_finding(id,canonical_id,anchor_kind,anchor_key,finding_type,rule,
                 severity,score,band,display_state,active,model_only,fingerprint,payload,last_seen,created_by,created_hlc)
                 VALUES (?1,?1,'project','pii','bulk_pii_exposure','clairmap.risk/bulk-pii-exposure',
-                1,2.25,'high','confirmed',1,0,'legacy','{}',?2,?3,?2)",
-                &[id.as_str().into(), stamp.into(), client.as_str().into()])?;
+                1,2.25,'high','confirmed',1,0,'legacy',?4,?2,?3,?2)",
+                &[id.as_str().into(), stamp.into(), client.as_str().into(), payload().as_str().into()])?;
             for (doc, first, deleted) in [(RETIRED, 0, false), (LAST, 50, true)] {
                 tx.execute(r#"INSERT INTO rsk_doc_profile VALUES (?1,'legacy','{}','{"below_threshold":1}')"#, &[doc.into()])?;
                 for n in first..first + 50 {
@@ -3065,9 +3096,22 @@ fn nfr_006_grf_008_legacy_project_pii_retires_after_last_document() {
                     )?;
                 }
                 let key = format!("location:{doc}");
+                let evidence = serde_json::to_string(&FindingEvidence {
+                    role: EvidenceRole::Location,
+                    reference: EvidenceRef::Document { document_id: doc.into() },
+                    hidden: None,
+                    block_kind: None,
+                    subkind: None,
+                    source: None,
+                    origin: None,
+                    band: None,
+                    first_seen: None,
+                    retired: deleted,
+                    unavailable: false,
+                }).unwrap();
                 tx.execute("INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc,deleted)
-                    VALUES (?1,?2,?3,'{}',?4,?5,?4,?6)",
-                    &[id.as_str().into(), key.as_str().into(), doc.into(), stamp.into(), client.as_str().into(), deleted.into()])?;
+                    VALUES (?1,?2,?3,?7,?4,?5,?4,?6)",
+                    &[id.as_str().into(), key.as_str().into(), doc.into(), stamp.into(), client.as_str().into(), deleted.into(), evidence.as_str().into()])?;
             }
             tx.execute(r#"UPDATE rsk_state SET project_pii=100,exclusions='{"below_threshold":2}' WHERE key='project'"#, &[])?;
             // v1 已退役一份资料，另一份仍有旧摘要，分两次交给升级后的程序。
@@ -3105,6 +3149,10 @@ fn nfr_006_grf_008_legacy_project_pii_retires_after_last_document() {
     let check_legacy = |upgraded: &Upgraded| {
         let engine = upgraded.env.engine();
         let db = &upgraded.session.db;
+        let initial = engine
+            .run_command("finding.list", json!({"project":upgraded.project_id}))
+            .unwrap();
+        assert_eq!(initial.data["items"][0]["state"], "confirmed");
         let decision = db
             .read(|view| {
                 assert_eq!(
@@ -3204,14 +3252,20 @@ fn nfr_006_grf_008_legacy_project_pii_retires_after_last_document() {
         assert!(stats.data.get("exclusions_complete").is_none());
         db.read(|view| {
             assert_eq!(view.query_i64("SELECT count(*) FROM rsk_finding WHERE active=1 AND finding_type='bulk_pii_exposure'", &[])?, 0);
-            assert_eq!(view.query_i64("SELECT count(*) FROM rsk_finding WHERE payload='{}'", &[])?, 1);
+            assert_eq!(view.query_i64("SELECT count(*) FROM rsk_finding WHERE payload=?1", &[payload().as_str().into()])?, 1);
             assert_eq!(view.query_i64("SELECT count(*) FROM rsk_finding_evidence WHERE deleted=1", &[])?, 2);
             assert_eq!(view.query_i64("SELECT count(*) FROM rsk_pending", &[])?, 0);
             assert_eq!(view.query_row("SELECT envelope FROM rsk_decision", &[], |row| row.get_text(0))?, decision);
             Ok(())
         }).unwrap();
     };
-    run_point_with_legacy("risk_1", Some(seed_legacy), Some(check_legacy));
+    let fixture_parent = std::env::var_os("CLAIRMAP_TEST_RISK_V1_FIXTURE_PARENT");
+    run_point_with_legacy(
+        "risk_1",
+        Some(seed_legacy),
+        Some(check_legacy),
+        fixture_parent.as_deref().map(Path::new),
+    );
 }
 
 #[test]
