@@ -179,7 +179,7 @@
   {/each}
 {/if}
 
-<h3>{t("rules.packs", { count: packs.length })}</h3>
+<h3>{packsLoading ? t("rules.packs.loading") : t("rules.packs", { count: packs.length })}</h3>
 {#if packsLoading}<div class="muted">{t("rules.loading")}</div>{/if}
 <div class="rule-table">
   {#each packs as pack (pack.id)}

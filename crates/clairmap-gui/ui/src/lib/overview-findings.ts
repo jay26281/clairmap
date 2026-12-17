@@ -1,0 +1,49 @@
+// 概览“风险发现”一块写什么（试用反馈 22 号）：按 finding.stats 带回的覆盖状态写，没追平时不声称完整
+// （command-api.md 第 19.2 节：没有追平时照常返回已算出的发现，不声称完整，界面据此提示）。
+// 只有风险分析与图谱都已追平、条数又是 0 时，才写“没有发现”。
+import type { FindingStats } from "./findings";
+import type { MessageKey } from "./i18n";
+
+export interface OverviewFindingsText {
+  /** 有已算出的发现时列各严重度的条数。 */
+  counts: boolean;
+  /** 状态说明；为 null 时不写（已追平且有发现）。 */
+  key: MessageKey | null;
+  vars: Record<string, string | number>;
+}
+
+export function findingTotal(stats: FindingStats): number {
+  return stats.by_severity.reduce((sum, entry) => sum + entry.count, 0);
+}
+
+/** `stats` 为 null 表示还没取到（写“统计中”）。 */
+export function overviewFindingsText(stats: FindingStats | null): OverviewFindingsText {
+  if (!stats) {
+    return { counts: false, key: "overview.findings.loading", vars: {} };
+  }
+  const total = findingTotal(stats);
+  const coverage = stats.coverage;
+  const counts = total > 0;
+  const pending = { count: (coverage?.pending_documents ?? 0).toLocaleString() };
+  // 旧核心不带 coverage：按原来的写法，不臆测状态。
+  if (!coverage) {
+    return { counts, key: counts ? null : "overview.findings.none", vars: {} };
+  }
+  switch (coverage.risk) {
+    case "backfill_required":
+      return { counts, key: counts ? "overview.findings.partial" : "overview.findings.never", vars: {} };
+    case "pending":
+      return { counts, key: counts ? "overview.findings.partial.pending" : "overview.findings.pending", vars: pending };
+    case "rules_changed":
+      return { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
+    default:
+      break;
+  }
+  if (coverage.stale_findings > 0) {
+    return { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
+  }
+  if (coverage.projection !== "current") {
+    return { counts, key: counts ? "overview.findings.partial.graph" : "overview.findings.graph", vars: {} };
+  }
+  return { counts, key: counts ? null : "overview.findings.none", vars: {} };
+}

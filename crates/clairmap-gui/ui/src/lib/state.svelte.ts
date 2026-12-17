@@ -85,7 +85,7 @@ export type Route =
       /** 这份资料是哪条笔记（记一条之后、笔记的检索命中带着）：检视器据此出现“笔记”分页。 */
       note?: string;
     }
-  | { page: "search"; query?: string; allProjects?: boolean }
+  | { page: "search"; query?: string; allProjects?: boolean; doc?: string }
   /** 问答页（gui.md 第 6.18 节）：打开时选中的对话。 */
   | { page: "qa"; conversation?: string }
   | {
