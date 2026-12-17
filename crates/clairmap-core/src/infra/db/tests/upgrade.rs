@@ -3297,7 +3297,8 @@ fn legacy_project_pii(fixture_parent: Option<&Path>) {
 
         db.write(OpSpec::new(AuditAction::RiskAnalyze, Via::Cli), |tx| {
             tx.execute(
-                "INSERT INTO rsk_pending VALUES ('document',?1,'visibility',?2,NULL)",
+                "INSERT INTO rsk_pending(kind,scope_id,reason,queued_hlc)
+                 VALUES ('document',?1,'visibility',?2)",
                 &[LAST.into(), tx.hlc_packed().into()],
             )?;
             Ok::<_, SqlError>(())
