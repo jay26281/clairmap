@@ -1,0 +1,79 @@
+// 概览“风险发现”一块按覆盖状态写（试用反馈 22 号）：从没分析、正在分析、没覆盖完、已追平且为 0 这几种，文字各不相同；
+// 只有已追平且为 0 时才写“没有发现”；没追平时有已算出的发现照常列数目，并注明还没分析完。
+// REQ: GRF-008
+import { describe, expect, it } from "vitest";
+
+import type { FindingCoverage, FindingStats } from "./findings";
+import { t } from "./i18n";
+import { overviewFindingsText } from "./overview-findings";
+
+async function readText(relative: string): Promise<string> {
+  const name = "node:fs";
+  const fs = (await import(/* @vite-ignore */ name)) as { readFileSync(path: URL, encoding: "utf8"): string };
+  return fs.readFileSync(new URL(relative, import.meta.url), "utf8");
+}
+
+function stats(coverage: Partial<FindingCoverage>, high = 0): FindingStats {
+  return {
+    by_type: [],
+    by_severity: high > 0 ? [{ code: "high", count: high }] : [],
+    by_band: [],
+    by_state: [],
+    excluded: [],
+    coverage: { projection: "current", risk: "current", pending_documents: 0, stale_findings: 0, ...coverage },
+  };
+}
+
+function text(value: FindingStats | null): string {
+  const view = overviewFindingsText(value);
+  return view.key ? t(view.key, view.vars) : "";
+}
+
+const NONE = t("overview.findings.none");
+
+describe("概览的风险发现按覆盖状态写", () => {
+  const never = stats({ risk: "backfill_required" });
+  const running = stats({ risk: "pending", pending_documents: 3 });
+  const rules = stats({ risk: "rules_changed", stale_findings: 2 });
+  const graph = stats({ projection: "pending" });
+  const done = stats({});
+
+  it("grf_008_四种状态的文字各不相同，只有已追平且为 0 才写“没有发现”", () => {
+    const texts = [never, running, rules, graph, done].map(text);
+    expect(new Set(texts).size).toBe(texts.length);
+    expect(text(done)).toBe(NONE);
+    for (const value of [never, running, rules, graph]) {
+      expect(text(value)).not.toBe(NONE);
+      expect(text(value)).not.toContain("没有发现");
+    }
+    expect(text(never)).toContain("还没做过风险分析");
+    expect(text(running)).toContain("正在分析");
+    expect(text(running)).toContain("3");
+    expect(text(null)).toBe(t("overview.findings.loading"));
+  });
+
+  it("grf_008_没追平时有已算出的发现照常列数目，并注明还没分析完", () => {
+    for (const coverage of [{ risk: "pending" as const, pending_documents: 2 }, { risk: "backfill_required" as const }, { projection: "pending" as const }]) {
+      const view = overviewFindingsText(stats(coverage, 4));
+      expect(view.counts).toBe(true);
+      expect(text(stats(coverage, 4))).toContain("还没分析完");
+    }
+    const done = overviewFindingsText(stats({}, 4));
+    expect(done).toEqual({ counts: true, key: null, vars: {} });
+  });
+
+  it("grf_008_文案不出现需求编号与英文状态码", () => {
+    const all = [stats({ risk: "backfill_required" }), stats({ risk: "pending", pending_documents: 1 }), stats({ risk: "rules_changed" }), stats({ projection: "failed" })]
+      .flatMap((value) => [value, { ...value, by_severity: [{ code: "low" as const, count: 1 }] }])
+      .map(text);
+    for (const line of all) {
+      expect(line).not.toMatch(/[A-Z]{2,}-\d{3}|backfill|pending|rules_changed|[A-Za-z]+Required/);
+    }
+  });
+
+  it("grf_008_概览页按覆盖状态取文字，不再只看条数是不是 0", async () => {
+    const page = await readText("../pages/Overview.svelte");
+    expect(page).toContain("overviewFindingsText(");
+    expect(page).not.toMatch(/findingTotal === 0/);
+  });
+});

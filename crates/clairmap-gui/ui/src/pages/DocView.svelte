@@ -7,6 +7,7 @@
   // 内容分批读取：先读一小批尽快显示，其余在后台接着读，读到上限为止。
   // 提及叠加层（G2，第 6.5 节）：用 CSS 自定义高亮给提及所在的文字上样式，不改动页面的 DOM；点高亮的文字在检视器里看这一处。
   import { pump, type Direction, type Extended, type Geometry } from "../lib/doc-pump";
+  import { PREVIEW, readOrder } from "../lib/read-order";
   import { around, appendPage, contains, FIRST, INITIAL, nextPage, PAGE_CHARS, pageSize, prependPage, previousPage, WINDOW_MAX } from "../lib/doc-window";
   import { onDestroy, tick, untrack } from "svelte";
   import type { ContentBlock, DocDetail } from "../lib/commands";
@@ -36,7 +37,7 @@
   import { displaySpan, displayValue, spanIndices } from "../lib/mention-marks";
   import { inFocus, mentions, setFocus } from "../lib/mentions.svelte";
   import { charSpanToBytes } from "../lib/llm";
-  import { app, available, call, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
+  import { app, available, call, callUrgent, currentRules, navigate, setInspectorOpen, withProject, type DocTarget } from "../lib/state.svelte";
   import { askWith, qaReady } from "../lib/qa-state.svelte";
   import { SELECTION_MAX_BYTES, selectionAnchor, selectionPreview, utf8Length } from "../lib/selection";
   import { CHECK_INTERVAL_MS, docFingerprint } from "../lib/doc-change";
@@ -400,11 +401,11 @@
 
   async function loadFirst(): Promise<void> {
     loading = true;
-    const outcome = await call<DocDetail>(
-      "doc.show",
-      withProject({ document: id, content: true, limit: FIRST, offset: 0 }),
+    // 首屏正文先读（BUG-14）：排在名单后面，检视器、子件、提及的读取排在它后面；等的期间阅读器关了就不再发。
+    const outcome = await readOrder.run(PREVIEW, () => alive, () =>
+      callUrgent<DocDetail>("doc.show", withProject({ document: id, content: true, limit: FIRST, offset: 0 })),
     );
-    if (!alive) {
+    if (!alive || outcome === null) {
       return;
     }
     if (outcome.data) {
@@ -1265,7 +1266,7 @@
       {t("doc.layers.mentions")}
     </button>
     <span class="spacer"></span>
-    <span class="muted">{t("doc.layers.count", { count: mentions.rows.length })}</span>
+    <span class="muted">{mentions.loading ? t("doc.layers.count.loading") : t("doc.layers.count", { count: mentions.rows.length })}</span>
   </div>
 {/if}
 <ErrorBox {error} />
@@ -1419,7 +1420,7 @@
             {/if}
             {#if find !== "" && hits.length === 0}
               <!-- 窗口里找不到：大文档只在已读入的一段里找，整份资料要用检索（gui.md 第 13.26 节，BUG-10） -->
-              <button type="button" class="link find-search" onclick={() => navigate({ page: "search", query: find })}>{t("doc.find.search")}</button>
+              <button type="button" class="link find-search" onclick={() => navigate({ page: "search", query: find, doc: id })}>{t("doc.find.search")}</button>
             {/if}
           </div>
         {/if}

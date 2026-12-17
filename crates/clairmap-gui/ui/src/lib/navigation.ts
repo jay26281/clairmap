@@ -186,7 +186,8 @@ export function facetText(value: FacetValue): string {
 
 export interface NavigationSource {
   kind: "core" | "mock";
-  facets(params: Record<string, unknown>): Promise<Outcome<DocFacets>>;
+  /** `background`：不是用户发起的重取（后台补齐摘要后自动重取），不让后端引擎池的闲置计时重新开始。 */
+  facets(params: Record<string, unknown>, background?: boolean): Promise<Outcome<DocFacets>>;
   classes(): Promise<Outcome<ClassList>>;
   /** 写命令：只改人工的分类，规则与模型的判断不受影响。 */
   classify(params: DocClassifyParams): Promise<Outcome<DocClassifyResult>>;
@@ -196,13 +197,22 @@ export const NAVIGATION_COMMANDS = ["doc.facets", "class.list", "doc.classify"] 
 
 type Call = <T>(name: (typeof NAVIGATION_COMMANDS)[number], params: object) => Promise<Outcome<T>>;
 
-export function coreSource(call: Call, scope: <P extends object>(params: P) => P): NavigationSource {
+/** 核心来源。`poll` 给不是用户发起的重取用（见 `NavigationSource.facets` 的 `background`）。 */
+export function coreSource(call: Call, scope: <P extends object>(params: P) => P, poll: Call = call): NavigationSource {
   return {
     kind: "core",
-    facets: (params) => call<DocFacets>("doc.facets", scope({ ...params })),
+    facets: (params, background = false) => (background ? poll : call)<DocFacets>("doc.facets", scope({ ...params })),
     classes: () => call<ClassList>("class.list", scope({})),
     classify: (params) => call<DocClassifyResult>("doc.classify", scope({ ...params })),
   };
+}
+
+/**
+ * 资料导航这次重取分面是不是后台的：筛选与其余条件（`view`）和上次一样，只是后台补齐摘要的状态翻转了，就是后台的；
+ * 第一次取、或用户改了筛选，是用户发起的。
+ */
+export function facetsRefetchIsBackground(previousView: string | null, view: string): boolean {
+  return previousView === view;
 }
 
 // —— 模拟（只在走查构建里） ——

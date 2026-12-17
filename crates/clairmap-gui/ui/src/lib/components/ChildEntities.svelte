@@ -9,6 +9,7 @@
   import { collectSummary, type ChildSummary } from "../child-entities";
   import type { DocList, DocumentSummary, EntityList } from "../commands";
   import { t } from "../i18n";
+  import { readOrder, REST } from "../read-order";
   import { DOCUMENT_TYPE } from "../registry";
   import { available, call, entityType, hasArg, navigate, withProject } from "../state.svelte";
   import SafeText from "./SafeText.svelte";
@@ -57,8 +58,11 @@
       return;
     }
     loading = true;
-    const listed = await call<DocList>("doc.list", withProject({ parent: id, limit: CHILD_LIMIT, offset: 0 }));
-    if (!alive || id !== doc) {
+    // 排在阅读器的首屏正文后面（BUG-14）。
+    const listed = await readOrder.run(REST, () => alive && id === doc, () =>
+      call<DocList>("doc.list", withProject({ parent: id, limit: CHILD_LIMIT, offset: 0 })),
+    );
+    if (!alive || id !== doc || listed === null) {
       return;
     }
     children = listed.data?.documents ?? [];
