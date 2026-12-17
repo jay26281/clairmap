@@ -3,6 +3,23 @@
 use super::*;
 
 #[test]
+fn sch_001_project_text_reports_all_detected_truncation_reasons() {
+    let shown = render::text(
+        "search.project-text",
+        &serde_json::json!({
+            "hits": [],
+            "coverage": { "project_id": "test", "state": "budget", "masked": false, "budget": true },
+            "truncated": true,
+            "truncation_reasons": ["per_document_window_limit", "total_limit", "other"]
+        }),
+    );
+    assert!(shown.contains("每份资料最多 8 个窗口"));
+    assert!(shown.contains("search text <词> --doc <文档>"));
+    assert!(shown.contains("总量上限"));
+    assert!(shown.contains("其他原因"));
+}
+
+#[test]
 fn sch_001_arc_006_arc_007_search_cli_argv_and_stdin_use_one_contract() {
     let temp = TempDir::new("search-cli");
     let added = plain(

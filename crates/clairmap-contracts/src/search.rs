@@ -48,10 +48,24 @@ pub struct SearchProjectText {
     pub hits: Vec<LocatedTextHit>,
     pub coverage: SearchProject,
     pub truncated: bool,
+    /// 本次检测到的截断原因。普通分页不算截断。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub truncation_reasons: Vec<SearchProjectTextTruncation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub more: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchProjectTextTruncation {
+    /// 至少一份资料有超过八个已核实窗口。
+    PerDocumentWindowLimit,
+    /// 达到整次检索的候选、窗口或解码量上限。
+    TotalLimit,
+    /// 其它截断，例如扫描超时或无法复核来源。
+    Other,
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
