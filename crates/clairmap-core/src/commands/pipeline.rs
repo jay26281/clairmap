@@ -504,7 +504,7 @@ enum Batch {
     Preparing,
     Parsed(prs::ParseOutcome),
     Summarized(u64),
-    GraphSummarized,
+    GraphMaintained,
     Analyzed(u64, u64),
     ParseError(prs::ParseError),
     Extracted(ExtractSummary, u64),
@@ -728,21 +728,36 @@ fn batch(
         }
         PipelineSegment::Graph => {
             let projection_due = session.db.read(graph::pipeline_due).map_err(db_error)?;
-            let summary_due = !projection_due
-                && runtime
+            let mut summary_due = false;
+            let mut proof_due = false;
+            if !projection_due {
+                (proof_due, summary_due) = runtime
                     .global
-                    .read(|global| Ok(session.db.read(|view| graph::summary_due(view, global))))
+                    .read(|global| {
+                        Ok(session.db.read(|view| {
+                            let proof = graph::rule_proof_due(view, global)?;
+                            Ok((proof, !proof && graph::summary_due(view, global)?))
+                        }))
+                    })
                     .map_err(db_error)?
                     .map_err(db_error)?;
-            if !projection_due && !summary_due {
+            }
+            if !projection_due && !proof_due && !summary_due {
                 return Ok(Batch::Empty);
             }
             let Some(_lock) = active_guard(context)? else {
                 return Ok(Batch::Locked);
             };
+            if proof_due {
+                return match graph::refresh_rule_proof(&session.db, &runtime.global, session.via) {
+                    Ok(true) => Ok(Batch::GraphMaintained),
+                    Ok(false) => Ok(Batch::Empty),
+                    Err(error) => failure(error),
+                };
+            }
             if summary_due {
                 return match graph::summarize_batch(session, runtime, slice_end, stop) {
-                    Ok(true) => Ok(Batch::GraphSummarized),
+                    Ok(true) => Ok(Batch::GraphMaintained),
                     Ok(false) => Ok(Batch::Empty),
                     Err(error) => failure(error),
                 };
@@ -1056,7 +1071,7 @@ fn drive(
                     progress |= count != 0;
                     continue;
                 }
-                Batch::GraphSummarized => {
+                Batch::GraphMaintained => {
                     progress = true;
                     continue;
                 }

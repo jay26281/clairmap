@@ -15,7 +15,7 @@ use clairmap_rules::risk::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::Error;
-use crate::infra::db::{Query, SqlError, Tx};
+use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_set};
 
 pub(super) fn encode(value: &impl Serialize) -> Result<String, SqlError> {
     let mut value = serde_json::to_value(value).map_err(|_| SqlError::row_shape(0))?;
@@ -74,6 +74,47 @@ pub(super) struct Pending {
     pub stamp: i64,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct QueuePosition {
+    stamp: i64,
+    kind: String,
+    id: String,
+}
+
+impl Pending {
+    pub(super) fn position(&self) -> QueuePosition {
+        QueuePosition {
+            stamp: self.stamp,
+            kind: self.kind.clone(),
+            id: self.id.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ScanCheckpoint {
+    pub after: Option<QueuePosition>,
+    pub single_next: bool,
+}
+
+const SCAN_CHECKPOINT: &str = "rsk_pipeline_scan_v1";
+
+pub(super) fn scan_checkpoint(view: &Query<'_>) -> Result<ScanCheckpoint, SqlError> {
+    Ok(meta_get(view, SCAN_CHECKPOINT)?
+        .as_deref()
+        .map(decode)
+        .transpose()?
+        .unwrap_or_default())
+}
+
+pub(super) fn save_scan_checkpoint(
+    tx: &mut Tx<'_>,
+    checkpoint: &ScanCheckpoint,
+) -> Result<(), SqlError> {
+    meta_set(tx, SCAN_CHECKPOINT, &encode(checkpoint)?)?;
+    Ok(())
+}
+
 // 授权的重算计划随规则指纹失效。上游提交登记的工作始终可以推进。
 const ELIGIBLE: &str = "(reason NOT IN ('all','stale') OR ?1)";
 
@@ -106,21 +147,21 @@ pub(super) fn pending(
     view: &Query<'_>,
     approved: bool,
     limit: u32,
-    after: Option<&Pending>,
+    after: Option<&QueuePosition>,
 ) -> Result<Vec<Pending>, SqlError> {
     view.query_all(
         &format!(
             "SELECT kind,scope_id,reason,queued_hlc FROM rsk_pending
           WHERE {ELIGIBLE} AND error_class IS NULL
-            AND (?3 IS NULL OR (queued_hlc,kind,scope_id)>(?3,?4,?5))
+            AND (queued_hlc,kind,scope_id)>(?3,?4,?5)
           ORDER BY queued_hlc,kind,scope_id LIMIT ?2"
         ),
         &[
             approved.into(),
             limit.into(),
-            after.map(|item| item.stamp).into(),
-            after.map(|item| item.kind.as_str()).into(),
-            after.map(|item| item.id.as_str()).into(),
+            after.map_or(i64::MIN, |item| item.stamp).into(),
+            after.map_or("", |item| item.kind.as_str()).into(),
+            after.map_or("", |item| item.id.as_str()).into(),
         ],
         |row| {
             let reason = row.get_text(2)?;

@@ -6,7 +6,11 @@ use clairmap_contracts::{
 use clairmap_rules::risk::FindingDraft;
 
 use super::*;
-use crate::{infra::db::OpSpec, modules::project, runtime::test_support::Env};
+use crate::{
+    infra::db::OpSpec,
+    modules::{graph, project},
+    runtime::test_support::Env,
+};
 
 fn draft() -> FindingDraft {
     FindingDraft {
@@ -741,6 +745,117 @@ fn grf_008_new_publication_advances_while_old_extraction_waits() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn plt_019_grf_008_risk_slices_resume_past_waiting_prefix() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    for n in 1..=3 {
+        stage_risk_document(&engine, &session, n);
+    }
+    command(&engine, "finding.run", json!({}));
+    change_risk_dictionary(&session);
+    command(&engine, "finding.run", json!({"stale":true}));
+    let tail = stage_risk_document(&engine, &session, 4);
+
+    let mut processed = 0;
+    for _ in 0..10 {
+        let slice = super::run::with_test_pipeline_attempts(1, || {
+            command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+        });
+        let risk = slice["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["segment"] == "risk")
+            .unwrap();
+        processed += risk["processed"].as_u64().unwrap();
+        if processed != 0 {
+            break;
+        }
+    }
+    assert_eq!(processed, 1, "续跑必须越过等待前缀并处理独立队尾");
+    assert!(
+        !command(&engine, "finding.list", json!({"doc": tail}))["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        risk_row(&engine)["waiting"],
+        json!([{"condition":"upstream_publication","count":3}])
+    );
+
+    graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+        command(&engine, "extract.run", json!({"stale":true}));
+    });
+    command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    let risk = risk_row(&engine);
+    assert_eq!(risk["done"], 4);
+    assert_eq!(risk["pending"], 0);
+    assert!(risk["waiting"].is_null());
+}
+
+#[test]
+fn grf_008_pipeline_refreshes_proof_after_dictionary_is_restored() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let body = "测试样本·虚拟数据\ninitial_password = Synthetic-Review-u7!";
+    let note = command(&engine, "note.add", json!({"text":body,"no_parse":true}));
+    let doc = note["document_id"].as_str().unwrap();
+    graph::stage_paragraphs(&session, doc, 1, false, &[body]);
+    command(
+        &engine,
+        "pipeline.run",
+        json!({"segment":["extract","graph"]}),
+    );
+    change_risk_dictionary(&session);
+    let removed = command(
+        &engine,
+        "dict.remove",
+        json!({"id":"example.risk-regression","from_project":true}),
+    );
+    assert_eq!(removed["removed"], true);
+    assert_eq!(
+        command(&engine, "extract.status", json!({}))["documents_stale"],
+        0
+    );
+    let before = command(&engine, "pipeline.status", json!({}));
+    let projected = before["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["segment"] == "graph")
+        .unwrap();
+    assert_eq!(projected["pending"], 0);
+    assert_eq!(projected["done"], 1);
+    assert_eq!(
+        command(&engine, "finding.list", json!({}))["items"],
+        json!([])
+    );
+
+    let result = command(&engine, "pipeline.run", json!({}));
+    let findings = command(&engine, "finding.list", json!({"doc":doc}));
+    assert_eq!(
+        findings["items"].as_array().unwrap().len(),
+        2,
+        "有效词典恢复后仅跑流水线应产出发现"
+    );
+    assert_eq!(result["caught_up"], true);
+    assert_eq!(risk_row(&engine)["done"], 1);
 }
 
 #[test]

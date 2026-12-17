@@ -1031,6 +1031,51 @@ fn progress_spec(via: Via, id: &str) -> OpSpec {
         .detail(AuditDetail::new().label("op", "graph_maintenance"))
 }
 
+/// 规则装配修订变了时也安排一次写侧核对，哪怕没有资料待投影。
+pub(crate) fn rule_proof_due(view: &Query<'_>, global: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(store::has_current_documents(view)? && rule_version::verified(global, view)?.is_none())
+}
+
+pub(crate) fn refresh_rule_proof(project: &Db, global: &Db, via: Via) -> Result<bool, DbError> {
+    let id = project
+        .kind()
+        .project_id()
+        .ok_or(DbError::InvalidOptions("图谱维护需要项目库"))?;
+    let target = global.read(|g| {
+        Ok(project.read(|view| {
+            if !rule_proof_due(view, g)? {
+                return Ok(None);
+            }
+            // 用发布该图谱的装配选项核对有效指纹，无须重发相同的投影。
+            let options = rule_version::stored(view)?.map_or_else(Default::default, |p| p.options);
+            RuleProof::certify(g, view, active_fingerprint(g, view, options)?, options).map(Some)
+        }))
+    })??;
+    match target {
+        Some(target) => save_current_proof(project, global, via, id, &target),
+        None => Ok(false),
+    }
+}
+
+fn save_current_proof(
+    project: &Db,
+    global: &Db,
+    via: Via,
+    id: &str,
+    target: &RuleProof,
+) -> Result<bool, DbError> {
+    Ok(global.read(|g| {
+        Ok(project.write(progress_spec(via, id), |tx| {
+            let view = tx.query_view();
+            if !target.matches(g, &view)? || rule_version::stored(&view)?.as_ref() == Some(target) {
+                return Ok(false);
+            }
+            rule_version::save(tx, target)?;
+            Ok::<_, SqlError>(true)
+        }))
+    })??)
+}
+
 fn busy(error: &DbError) -> bool {
     matches!(error, DbError::Busy { .. })
         || matches!(error, DbError::Sql(sql) if sql.kind() == SqlErrorKind::Busy)
@@ -1193,14 +1238,7 @@ fn consume(
         Ok(project.read(|v| Ok(rule_version::verified(g, v)?.as_ref() != Some(&target))))
     })??;
     if needs_proof {
-        global.read(|g| {
-            Ok(project.write(progress_spec(via, id), |tx| {
-                if target.matches(g, &tx.query_view())? {
-                    rule_version::save(tx, &target)?;
-                }
-                Ok::<_, SqlError>(())
-            }))
-        })??;
+        save_current_proof(project, global, via, id, &target)?;
     }
     let mut cp = project.read(checkpoint)?;
     if mode == MaintenanceMode::Backfill

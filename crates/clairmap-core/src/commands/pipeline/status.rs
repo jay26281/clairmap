@@ -128,7 +128,9 @@ pub(super) fn describe(
                     row.xref_skipped = xref.skipped;
                     row.summary_pending = (xref.pending != 0
                         || xref.backfill
-                        || (stale == 0 && graph::summary_due(view, global)?))
+                        || (stale == 0
+                            && (graph::rule_proof_due(view, global)?
+                                || graph::summary_due(view, global)?)))
                     .then_some(true);
                     if xref.rules_changed {
                         wait(&mut row, WaitCondition::RulesChanged, 0);

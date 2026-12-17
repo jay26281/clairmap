@@ -3039,6 +3039,18 @@ fn nfr_006_upgrade_from_risk_1_keeps_project_data() {
 
 #[test]
 fn nfr_006_grf_008_legacy_project_pii_retires_after_last_document() {
+    legacy_project_pii(None);
+}
+
+#[test]
+#[ignore = "显式生成非空风险 v1 验收夹具"]
+fn nfr_006_generate_legacy_risk_v1_fixture() {
+    let parent = std::env::var_os("CLAIRMAP_TEST_RISK_V1_FIXTURE_PARENT")
+        .expect("请指定已存在的夹具父目录 CLAIRMAP_TEST_RISK_V1_FIXTURE_PARENT");
+    legacy_project_pii(Some(Path::new(&parent)));
+}
+
+fn legacy_project_pii(fixture_parent: Option<&Path>) {
     use crate::infra::{
         crypto::keystore::{ClientIdentity, ProjectKeys},
         ids::{HmacIds, uuid_v7_at},
@@ -3264,12 +3276,11 @@ fn nfr_006_grf_008_legacy_project_pii_retires_after_last_document() {
             Ok(())
         }).unwrap();
     };
-    let fixture_parent = std::env::var_os("CLAIRMAP_TEST_RISK_V1_FIXTURE_PARENT");
     run_point_with_legacy(
         "risk_1",
         Some(seed_legacy),
         Some(check_legacy),
-        fixture_parent.as_deref().map(Path::new),
+        fixture_parent,
         None,
     );
 }

@@ -33,6 +33,23 @@ use crate::{
 
 const BATCH_SIZE: u32 = 32;
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PIPELINE_ATTEMPTS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn with_test_pipeline_attempts<T>(limit: u32, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<u32>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_PIPELINE_ATTEMPTS.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_PIPELINE_ATTEMPTS.replace(Some(limit)));
+    f()
+}
+
 pub(crate) struct RunOptions<'a> {
     pub mode: RiskRunMode,
     pub budget: Option<Duration>,
@@ -329,7 +346,15 @@ fn process(
             .interrupt
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     };
+    #[cfg(test)]
+    let attempts = std::cell::Cell::new(0u32);
     let budget_reached = || {
+        #[cfg(test)]
+        if options.pipeline_batch_size.is_some()
+            && let Some(limit) = TEST_PIPELINE_ATTEMPTS.get()
+        {
+            return attempts.get() >= limit;
+        }
         options
             .budget
             .is_some_and(|budget| started.elapsed() >= budget)
@@ -341,6 +366,9 @@ fn process(
         result.interrupted || result.budget_reached || result.yielded
     };
     let pipeline = options.pipeline_batch_size.is_some();
+    if !pipeline && !stopped(result) {
+        graph::refresh_rule_proof(&session.db, global, session.via)?;
+    }
     let batch_size = options.pipeline_batch_size.unwrap_or_else(|| {
         if options.budget.is_some() {
             BATCH_SIZE
@@ -350,7 +378,15 @@ fn process(
         }
     });
     let mut failed = 0;
-    let mut after = None;
+    let saved = if pipeline {
+        session.db.read(store::scan_checkpoint)?
+    } else {
+        store::ScanCheckpoint::default()
+    };
+    let mut checkpoint = saved.clone();
+    let mut after = saved.after.clone();
+    let mut single_next = saved.single_next;
+    let mut deferred = saved != store::ScanCheckpoint::default();
     let mut batches = Vec::new();
     loop {
         if stopped(result) {
@@ -359,21 +395,32 @@ fn process(
         let ready = match batches.pop() {
             Some(batch) => batch,
             None => {
+                let limit = if std::mem::take(&mut single_next) {
+                    1
+                } else {
+                    batch_size
+                };
                 let mut batch = session
                     .db
-                    .read(|view| store::pending(view, approved, batch_size, after.as_ref()))?;
+                    .read(|view| store::pending(view, approved, limit, after.as_ref()))?;
                 if let Some(first) = batch.first() {
                     // 旧规则授权与正常增量不共用写入范围。
                     if let Some(end) = batch.iter().position(|item| item.stale != first.stale) {
                         batch.truncate(end);
                     }
-                    after = batch.last().cloned();
-                } else if !session.db.read(store::project_pii_due)? {
-                    break;
+                    after = batch.last().map(store::Pending::position);
+                } else {
+                    // 本片只扫到队尾。下次从头重查曾经等待的待办。
+                    checkpoint = store::ScanCheckpoint::default();
+                    if !session.db.read(store::project_pii_due)? {
+                        break;
+                    }
                 }
                 batch
             }
         };
+        #[cfg(test)]
+        attempts.set(attempts.get() + 1);
         let stale = ready.first().is_some_and(|item| item.stale);
         let prepared = global.read(|global| {
             Ok(session.db.read(|view| {
@@ -385,7 +432,11 @@ fn process(
         let prepared = match prepared {
             Ok(Some(plan)) => plan,
             Ok(None) => {
-                // 只拆有未发布证据的批次，其他资料仍走常规批处理。
+                deferred = true;
+                if let [item] = ready.as_slice() {
+                    checkpoint.after = Some(item.position());
+                }
+                // 尚未逐项核对的范围留给拆批或下一个时间片。
                 split_batch(&mut batches, ready);
                 continue;
             }
@@ -397,6 +448,7 @@ fn process(
             }
             Err(error) => {
                 if ready.len() > 1 {
+                    deferred = true;
                     split_batch(&mut batches, ready);
                     continue;
                 }
@@ -409,6 +461,7 @@ fn process(
                 if !pipeline {
                     return Err(error);
                 }
+                checkpoint.after = ready.last().map(store::Pending::position);
                 continue;
             }
         };
@@ -512,6 +565,7 @@ fn process(
         })?;
         match batch {
             Ok((created, changed, gone)) => {
+                checkpoint.after = ready.last().map(store::Pending::position);
                 result.documents +=
                     ready.iter().filter(|item| item.kind == "document").count() as u64;
                 result.findings_new += created;
@@ -528,6 +582,7 @@ fn process(
                     break;
                 }
                 if ready.len() > 1 {
+                    deferred = true;
                     split_batch(&mut batches, ready);
                     continue;
                 }
@@ -540,8 +595,14 @@ fn process(
                 if !pipeline || ready.is_empty() {
                     return Err(error);
                 }
+                checkpoint.after = ready.last().map(store::Pending::position);
             }
         }
+    }
+    // 遇到拆批且时间片已尽时，下片先检查一个待办，避免反复拆开同一批。
+    checkpoint.single_next = !batches.is_empty();
+    if pipeline && deferred && checkpoint != saved {
+        op.write(|tx| store::save_scan_checkpoint(tx, &checkpoint).map_err(Error::from))?;
     }
     Ok(failed)
 }
