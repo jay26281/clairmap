@@ -886,7 +886,7 @@ fn reply_output(
     reply: CommandReply,
     json: bool,
     quiet: bool,
-    invocation: render::Invocation,
+    mut invocation: render::Invocation,
     notice_advice: &[CommandAdvice],
 ) -> Output {
     let code = reply
@@ -916,6 +916,9 @@ fn reply_output(
             stderr,
         };
     }
+    invocation.incomplete_mention_mask = notice_advice
+        .iter()
+        .any(|item| item.code == "mention.mask_coverage_incomplete");
     Output {
         code,
         stdout: reply.projection.map_or_else(

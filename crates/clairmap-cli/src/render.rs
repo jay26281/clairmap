@@ -271,7 +271,7 @@ const RENDERERS: &[(&str, Renderer)] = &[
     }),
     ("mention.list", |data| {
         serde_json::from_value(data.clone())
-            .map(|list: MentionList| mention_list(&list))
+            .map(|list: MentionList| mention_list(&list, true))
             .ok()
     }),
     ("mention.show", |data| {
@@ -294,15 +294,18 @@ const RENDERERS: &[(&str, Renderer)] = &[
                             safe_display(&evidence.block_id)
                         ));
                     }
-                    out.push_str(&mention_list(&MentionList {
-                        items: detail
-                            .candidates
-                            .into_iter()
-                            .chain(detail.children)
-                            .collect(),
-                        next_cursor: None,
-                        masked: true,
-                    }));
+                    out.push_str(&mention_list(
+                        &MentionList {
+                            items: detail
+                                .candidates
+                                .into_iter()
+                                .chain(detail.children)
+                                .collect(),
+                            next_cursor: None,
+                            masked: true,
+                        },
+                        false,
+                    ));
                     out
                 }
             })
@@ -492,7 +495,7 @@ const RENDERERS: &[(&str, Renderer)] = &[
     }),
 ];
 
-/// 命令行上影响呈现的参数：渲染函数只看结果数据，看不到参数，而个别提示要看用户是怎么调用的。
+/// 影响终端呈现的调用参数及结果状态。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Invocation {
     /// `doc list` 带了 `--batch`：列表为空时说的是“这个批次没有出处记录”，而不是“项目里没有文档”。
@@ -501,6 +504,8 @@ pub(crate) struct Invocation {
     doc_filter: bool,
     /// `doc show` 带了 `--content`：输出里没有内容页时说明原因（暂不支持、失败、还没解析），否则只给一句怎么取内容。
     content: bool,
+    /// 核心已给出无法核对遮挡覆盖的提示。
+    pub(crate) incomplete_mention_mask: bool,
 }
 
 impl Invocation {
@@ -525,6 +530,7 @@ impl Invocation {
                     .get("content")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+            incomplete_mention_mask: false,
         }
     }
 }
@@ -552,6 +558,12 @@ pub(crate) fn text_for(command: &str, data: &Value, invocation: Invocation) -> S
         && let Ok(detail) = serde_json::from_value::<DocumentDetail>(data.clone())
     {
         return doc_show(&detail, true);
+    }
+    if command == "mention.list"
+        && invocation.incomplete_mention_mask
+        && let Ok(list) = serde_json::from_value::<MentionList>(data.clone())
+    {
+        return mention_list(&list, false);
     }
     let mut text = renderer(command)
         .and_then(|render| render(data))
@@ -2367,9 +2379,9 @@ fn extract_status(status: &ExtractStatus) -> String {
 }
 
 /// `mention list` 的文本输出：类型、值、规则、置信度、标记。值经转义（控制字符显示成可见的代号）。
-fn mention_list(list: &MentionList) -> String {
+fn mention_list(list: &MentionList, show_mask_notice: bool) -> String {
     let mut out = String::new();
-    if list.masked {
+    if list.masked && show_mask_notice {
         out.push_str("（遮挡模式：秘密类型的值已遮挡）\n");
     }
     if list.items.is_empty() {

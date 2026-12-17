@@ -52,7 +52,8 @@ use clairmap_contracts::ingest::codes::{self, method, reason, relation, status};
 use clairmap_platform::source;
 
 use super::content::{
-    ContentContext, FileOrigin, ItemIds, ProvenanceKind, record_content, stream_item_ids,
+    ContentContext, FileOrigin, ImportGroup, ItemIds, ProvenanceKind, record_import_content,
+    stream_item_ids,
 };
 use super::error::IngestError;
 use super::file::{
@@ -1110,8 +1111,10 @@ fn apply_group(
 ) -> Result<Counts, IngestError> {
     let now_ms = i64::try_from(tx.hlc().wall_ms).unwrap_or(i64::MAX);
     let mut delta = Counts::default();
+    let mut registration =
+        ImportGroup::new(apply.plan.category.is_some() || !apply.plan.tags.is_empty());
     for (index, entry) in entries.iter().enumerate() {
-        apply_entry(tx, apply, now_ms, entry, &mut delta)?;
+        apply_entry(tx, apply, now_ms, entry, &mut delta, &mut registration)?;
         inject!(
             apply.faults,
             Fault::InGroup {
@@ -1122,6 +1125,7 @@ fn apply_group(
         let _ = index;
     }
     let _ = group_no;
+    registration.finish(tx)?;
     if !store::add_counts(tx, apply.batch_id, &delta)? {
         return Err(IngestError::Conflict {
             reason: "批次的运行记录已不存在",
@@ -1172,6 +1176,7 @@ fn apply_entry(
     now_ms: i64,
     entry: &Entry,
     delta: &mut Counts,
+    registration: &mut ImportGroup,
 ) -> Result<(), IngestError> {
     let Entry {
         item,
@@ -1225,13 +1230,32 @@ fn apply_entry(
         }
         Outcome::Ready(ready) => {
             let origin = file_origin(item, ready, &ids.provenance_id);
-            apply_ready(tx, apply, now_ms, item, &place, ready, origin, delta)?
-                .then(|| ready.prepared.document_id.clone())
+            apply_ready(
+                tx,
+                apply,
+                now_ms,
+                item,
+                &place,
+                ready,
+                origin,
+                delta,
+                registration,
+            )?
+            .then(|| ready.prepared.document_id.clone())
         }
     };
     if let Some(parent) = host_document {
         for stream in streams {
-            apply_stream(tx, apply, now_ms, item, stream, &parent, delta)?;
+            apply_stream(
+                tx,
+                apply,
+                now_ms,
+                item,
+                stream,
+                &parent,
+                delta,
+                registration,
+            )?;
         }
     }
     Ok(())
@@ -1240,6 +1264,7 @@ fn apply_entry(
 /// 写宿主文件上的一条备用数据流（ADR-0036 D67）：跳过与失败的只有条目行（计数同普通文件）；读好的内容按普通文件的规则
 /// 登记（[`apply_ready`]），出处 `method = stream`、`relation = stream`、`parent_document_id` 是宿主的文档，不带
 /// `Zone.Identifier` 的信息（那是宿主文件的）。
+#[allow(clippy::too_many_arguments)]
 fn apply_stream(
     tx: &mut Tx<'_>,
     apply: &Apply<'_>,
@@ -1248,6 +1273,7 @@ fn apply_stream(
     stream: &StreamEntry,
     parent: &str,
     delta: &mut Counts,
+    registration: &mut ImportGroup,
 ) -> Result<(), IngestError> {
     let place = Place::of_stream(item, stream);
     match &stream.outcome {
@@ -1301,7 +1327,17 @@ fn apply_stream(
                 referrer_url: None,
                 zone_id: None,
             };
-            if apply_ready(tx, apply, now_ms, item, &place, ready, origin, delta)? {
+            if apply_ready(
+                tx,
+                apply,
+                now_ms,
+                item,
+                &place,
+                ready,
+                origin,
+                delta,
+                registration,
+            )? {
                 // 读到内容并登记的流（新增或重复都算）计入 `streams`；跳过与失败的流只进普通计数。
                 delta.streams += 1;
             }
@@ -1322,6 +1358,7 @@ fn apply_ready(
     ready: &ReadyFile,
     origin: FileOrigin<'_>,
     delta: &mut Counts,
+    registration: &mut ImportGroup,
 ) -> Result<bool, IngestError> {
     // 上次完成、这次因对象缺失或损坏而重做的条目：先取上次的条目行（沿用状态、出处引用都靠它）。
     let redo = if apply.completed.is_redo(place.item_key) {
@@ -1340,7 +1377,7 @@ fn apply_ready(
         return Ok(false);
     }
     let root = &apply.plan.roots[item.root];
-    let recorded = record_content(
+    let recorded = record_import_content(
         tx,
         &ready.prepared,
         &ContentContext {
@@ -1352,6 +1389,7 @@ fn apply_ready(
                 origin,
             },
         },
+        registration,
     )?;
     let mut final_status = if recorded.new_document {
         status::IMPORTED

@@ -1254,12 +1254,13 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
         params.limit.unwrap_or(200).clamp(1, CONTENT_PAGE_CAP),
     ));
     let document = detail.document.document_id.as_str();
-    let (parts, incomplete) = if masked && content.is_some() {
+    let (parts, incomplete, has_unmasked_short) = if masked && content.is_some() {
         session
             .db
             .read(|view| {
                 let mut parts = parse::detail_parts(view, document, imported_at, content)?;
                 let mut incomplete = false;
+                let mut has_unmasked_short = false;
                 if let Some(page) = parts
                     .content
                     .as_mut()
@@ -1270,17 +1271,22 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
                         crate::modules::extract::document_spans(view, document, page.generation)?;
                     for block in &mut page.blocks {
                         incomplete |= mask_content_block(block, |id, text| match &spans {
-                            Some(spans) => spans.project(id, text),
+                            Some(spans) => {
+                                let (projected, short) = spans.project(id, text);
+                                has_unmasked_short |= short;
+                                projected
+                            }
                             None => Projection::closed().full(),
                         });
                     }
                 }
-                Ok((parts, incomplete))
+                Ok((parts, incomplete, has_unmasked_short))
             })
             .map_err(|error| super::parse::parse_failure(parse::ParseError::Db(error)))?
     } else {
         (
             super::parse::doc_show_parts(engine, &session, document, imported_at, content)?,
+            false,
             false,
         )
     };
@@ -1320,6 +1326,12 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
     if incomplete {
         engine.push_notices(vec![
             "部分内容无法核对敏感值覆盖，已整体遮挡相应的块或区间".into(),
+        ]);
+    }
+    if has_unmasked_short {
+        engine.push_notices(vec![
+            "部分内容无法核对敏感值覆盖，正文仍有少于 4 个字符的短秘密值，仅在已识别区间遮挡"
+                .into(),
         ]);
     }
     Ok(detail)

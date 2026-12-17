@@ -612,6 +612,151 @@ fn sec_012_doc_content_uses_covered_ranges_and_omits_source_coordinates_across_p
     );
 }
 
+// 只在带标记的区间产出凭据，重复出现的位置留给遮挡投影处理。
+const MASK_BY_VALUE_PACK: &str = r#"
+format_version = 1
+id = "example.mask-by-value"
+name = "逐字遮挡测试规则"
+version = "1.0.0"
+
+[[rules]]
+id = "marked-value"
+name = "带标记的虚构凭据"
+category = "credential"
+severity = "high"
+produces = "credential"
+[rules.matcher]
+type = "regex"
+pattern = "演练码<<(?P<value>[A-Za-z0-9]{1,20})>>"
+value_group = "value"
+[[rules.examples.positive]]
+text = "演练码<<Zp8t>>"
+expect = "Zp8t"
+[[rules.examples.negative]]
+text = "没有标记 Zp8t"
+"#;
+
+fn mask_by_value_document(fixture: &Fixture, texts: &[&str]) -> String {
+    let pack = fixture.write("mask-by-value.rules.toml", MASK_BY_VALUE_PACK);
+    let _: RuleImportResult = ok(&fixture.engine, "rule.import", json!({"path": pack}));
+    let path = fixture.write("遮挡.txt", "用于暂存解析结果的测试资料");
+    let report: ImportReport = ok(
+        &fixture.engine,
+        "import",
+        json!({"paths": [path], "no_parse": true}),
+    );
+    let document = report.items[0].document_id.clone().expect("文档 ID");
+    commit_ir(&fixture.session(), &document, 0, texts);
+    assert_eq!(extract_direct(fixture, ExtractScope::Queued).done, 1);
+    document
+}
+
+fn masked_block(fixture: &Fixture, document: &str, offset: u32) -> String {
+    let detail: DocumentDetail = ok(
+        &fixture.engine,
+        "doc.show",
+        json!({"document": document, "content": true, "mask": true, "limit": 1, "offset": offset}),
+    );
+    detail.content.expect("正文").blocks.remove(0).text
+}
+
+#[test]
+fn sec_012_mask_by_value_repeated_in_same_block() {
+    let fixture = Fixture::new();
+    let document = mask_by_value_document(&fixture, &["演练码<<Zp8t>>，核对 Zp8t"]);
+    assert!(
+        masked_block(&fixture, &document, 0)
+            == format!("演练码<<{MENTION_MASK}>>，核对 {MENTION_MASK}"),
+        "同段的两个值都应遮挡"
+    );
+}
+
+#[test]
+fn sec_012_mask_by_value_repeated_in_another_block() {
+    let fixture = Fixture::new();
+    let document = mask_by_value_document(&fixture, &["Zp8t", "演练码<<Zp8t>>"]);
+    assert!(
+        masked_block(&fixture, &document, 0) == MENTION_MASK,
+        "遮挡这一页时仍应使用后一页发现的值"
+    );
+    commit_ir(&fixture.session(), DOC_A, 0, &["Zp8t"]);
+    assert_eq!(extract_direct(&fixture, ExtractScope::Queued).done, 1);
+    assert!(
+        masked_block(&fixture, DOC_A, 0) == "Zp8t",
+        "逐字匹配只用本文档的值"
+    );
+}
+
+#[test]
+fn sec_012_mask_by_value_embedded_in_a_larger_string() {
+    let fixture = Fixture::new();
+    let document = mask_by_value_document(
+        &fixture,
+        &["演练码<<Zp8t>>，演练码<<Q9Q9>>", "a9Zp8t7b zP8t Q9Q9Q9"],
+    );
+    assert!(
+        masked_block(&fixture, &document, 1) == format!("a9{MENTION_MASK}7b zP8t {MENTION_MASK}"),
+        "紧邻字母数字仍遮挡，匹配区间可重叠，只有大小写相同才匹配"
+    );
+}
+
+#[test]
+fn sec_012_mask_by_value_account_equal_to_credential() {
+    let fixture = Fixture::new();
+    let document = mask_by_value_document(&fixture, &["默认账号 Zp8t/Zp8t"]);
+    assert!(
+        masked_block(&fixture, &document, 0) == format!("默认账号 {MENTION_MASK}/{MENTION_MASK}"),
+        "账号与凭据两处都应遮挡"
+    );
+}
+
+#[test]
+fn sec_012_mask_by_value_mention_list_and_show() {
+    let fixture = Fixture::new();
+    let document = mask_by_value_document(&fixture, &["默认账号 Zp8t/Zp8t"]);
+    let listed = mention_rows(&fixture, json!({"doc": document, "mask": true}));
+    let account = listed
+        .items
+        .iter()
+        .find(|row| row.entity_type == EntityType::Account)
+        .expect("未按类型过滤的列表里有账号");
+    let detail: clairmap_contracts::extract_cmd::MentionDisplayV1 = ok(
+        &fixture.engine,
+        "mention.show",
+        json!({"id": account.id, "mask": true}),
+    );
+    for item in [account, &detail.mention] {
+        assert!(item.raw == MENTION_MASK, "与凭据同值的账号应遮挡");
+        assert!(
+            item.normalized
+                .as_deref()
+                .is_none_or(|value| value == MENTION_MASK),
+            "规范值不能泄露同一个凭据"
+        );
+    }
+}
+
+#[test]
+fn sec_012_mask_by_value_short_repeat_warns() {
+    let fixture = Fixture::new();
+    let document = mask_by_value_document(&fixture, &["演练码<<Z8t>>", "编号 AZ8t9"]);
+    fixture.engine.take_notices();
+    assert!(masked_block(&fixture, &document, 0) == format!("演练码<<{MENTION_MASK}>>"));
+    assert!(
+        fixture.engine.take_notices().is_empty(),
+        "提及本身可完整遮挡"
+    );
+    assert!(masked_block(&fixture, &document, 1) == "编号 AZ8t9");
+    assert!(
+        fixture
+            .engine
+            .take_notices()
+            .iter()
+            .any(|notice| notice.contains("部分内容无法核对") && notice.contains("短秘密值")),
+        "出现未扩展遮挡的短值时要提示"
+    );
+}
+
 #[test]
 fn log_005_doc_show_lists_extract_attempts() {
     let fixture = Fixture::new();
