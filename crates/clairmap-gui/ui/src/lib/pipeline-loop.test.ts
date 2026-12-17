@@ -1,0 +1,139 @@
+// 后台推进的节奏（BUG-28）：追平后前端曾在 10 秒里连发 27 条 pipeline.run。
+// 原因是 pipeline.run 返回“已追平”时仍判“直接发下一次”，回到循环开头读到的状态（排队中的旧状态，或核心两边说法不一）还说有待办，就又发。
+// 这里用假时钟跑整个循环（lib/pipeline.ts 的 runLoop），锁住：追平后不立即重发；零进展一律退避；写命令结束时立即醒来。
+// REQ: PLT-019
+import { describe, expect, it } from "vitest";
+
+import { afterRun, IDLE_MS, type LoopDeps, type PipelineRun, runLoop } from "./pipeline";
+
+const progressed = (caughtUp: boolean): PipelineRun => ({
+  caught_up: caughtUp,
+  segments: [{ segment: "parse", processed: 3, failed: 0, remaining: caughtUp ? 0 : 5, state: "running" }],
+});
+const nothing = (caughtUp: boolean): PipelineRun => ({
+  caught_up: caughtUp,
+  segments: [{ segment: "parse", processed: 0, failed: 0, remaining: 0, state: "idle" }],
+});
+
+/** 假时钟：sleep 记成定时器，由测试推进虚拟时间；wake() 让正在睡的那一觉立即结束。 */
+function harness(options: { work: () => boolean; run: (count: number) => PipelineRun }) {
+  let now = 0;
+  let timer: { at: number; resolve: () => void } | null = null;
+  const sends: number[] = [];
+  const statusReads: number[] = [];
+  let stopped = false;
+  const deps: LoopDeps = {
+    stopped: () => stopped,
+    ready: () => true,
+    refresh: async () => {
+      statusReads.push(now);
+    },
+    hasWork: () => options.work(),
+    run: async () => {
+      sends.push(now);
+      if (sends.length > 500) {
+        stopped = true; // 防止写错时在零虚拟时间里死循环
+      }
+      return { ok: true, data: options.run(sends.length) };
+    },
+    sleep: (ms) =>
+      new Promise<void>((resolve) => {
+        timer = { at: now + ms, resolve };
+      }),
+  };
+  const flush = async (): Promise<void> => {
+    for (let index = 0; index < 20; index += 1) {
+      await Promise.resolve();
+    }
+  };
+  const done = runLoop(deps);
+  return {
+    sends,
+    statusReads,
+    get now() {
+      return now;
+    },
+    /** 把虚拟时间推进到 until（毫秒）。 */
+    async advance(until: number): Promise<void> {
+      await flush();
+      while (!stopped && timer && timer.at <= until) {
+        const current = timer;
+        timer = null;
+        now = current.at;
+        current.resolve();
+        await flush();
+      }
+      now = Math.max(now, until);
+    },
+    /** 写命令结束、窗口回到前台、切换项目：叫醒正在睡的那一觉。 */
+    async wake(): Promise<void> {
+      const current = timer;
+      timer = null;
+      current?.resolve();
+      await flush();
+    },
+    async stop(): Promise<void> {
+      stopped = true;
+      await this.wake();
+      await done;
+    },
+  };
+}
+
+describe("后台推进不空转（BUG-28）", () => {
+  it("plt_019 pipeline.run 返回已追平后不立即重发，等一个空闲间隔再看状态", () => {
+    expect(afterRun(true, progressed(true))).toBe("idle");
+    expect(afterRun(true, progressed(false))).toBe("again");
+  });
+
+  it("plt_019 状态一直说有待办（旧状态），返回已追平后 10 秒里不会连发", async () => {
+    const loop = harness({ work: () => true, run: (count) => (count === 1 ? progressed(true) : nothing(true)) });
+    await loop.advance(10_000);
+    expect(loop.sends.length).toBeLessThanOrEqual(3);
+    // 第一次之后至少隔一个空闲间隔才发第二次
+    expect((loop.sends[1] ?? Infinity) - loop.sends[0]!).toBeGreaterThanOrEqual(IDLE_MS);
+    await loop.stop();
+  });
+
+  it("plt_019 兜底：一次推进各段处理数都是 0、又没中断或让行，就照没进展退避，不管说没说追平", async () => {
+    expect(afterRun(true, nothing(true))).toBe("backoff");
+    expect(afterRun(true, nothing(false))).toBe("backoff");
+    // 契约里不会出现的组合，只是多锁一种情况：processed 本来就“成功与失败都算”（contracts 的 SegmentRun），失败数单独不算进展
+    expect(afterRun(true, { caught_up: false, segments: [{ segment: "parse", processed: 0, failed: 4, remaining: 0, state: "idle" }] })).toBe("backoff");
+    // 例外照旧：让行等前台、取消回到开头、有进展接着发
+    expect(afterRun(true, { ...nothing(true), yielded: true })).toBe("wait_foreground");
+    expect(afterRun(true, { ...nothing(false), interrupted: true })).toBe("again");
+    expect(afterRun(true, progressed(false))).toBe("again");
+
+    const loop = harness({ work: () => true, run: () => nothing(false) });
+    await loop.advance(5 * 60_000);
+    const gaps = loop.sends.slice(1).map((at, index) => at - loop.sends[index]!);
+    expect(gaps.slice(0, 7)).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
+    await loop.stop();
+  });
+
+  it("plt_019 兜底的例外：零进展但这次用完了预算（核心一直在干活，如单项的图谱投影或索引跨片），不算没进展", () => {
+    // 核心一轮有进展就推到预算用完，没进展才提前收；所以预算用完时处理数全 0 也不是空转，且本来至多 30 秒一次
+    expect(afterRun(true, { ...nothing(false), budget_reached: true })).toBe("again");
+    expect(afterRun(true, { ...nothing(true), budget_reached: true })).toBe("idle");
+    // 没用完预算就零进展（等锁、等待、沙箱不可用那种立即返回的）：照旧退避
+    expect(afterRun(true, { ...nothing(false), budget_reached: false })).toBe("backoff");
+    expect(afterRun(true, { ...nothing(true), budget_reached: false })).toBe("backoff");
+  });
+
+  it("plt_019 空闲那一觉在写命令结束时立即醒来：先取状态，有待办就马上推进", async () => {
+    let work = true;
+    const loop = harness({ work: () => work, run: (count) => (count === 1 ? progressed(true) : nothing(false)) });
+    await loop.advance(100);
+    expect(loop.sends).toEqual([0]);
+    // 追平后在睡空闲间隔；这时来了一次新导入（写命令），结束时叫醒
+    work = true;
+    const readsBefore = loop.statusReads.length;
+    await loop.wake();
+    expect(loop.statusReads.length).toBeGreaterThan(readsBefore);
+    expect(loop.sends.length).toBe(2);
+    expect(loop.sends[1]).toBeLessThan(IDLE_MS);
+    work = false;
+    await loop.stop();
+  });
+});

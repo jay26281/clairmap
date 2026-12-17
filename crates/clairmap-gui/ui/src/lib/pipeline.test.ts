@@ -181,9 +181,8 @@ describe("后台推进的节奏", () => {
     expect(afterRun(true, run({ yielded: true, segments: [{ segment: "graph", processed: 3, failed: 0, remaining: 9, state: "running" }] }))).toBe("wait_foreground");
     // 取消（切换项目）：回到循环开头改跟新项目
     expect(afterRun(true, run({ interrupted: true }))).toBe("again");
-    // 有推进或追平：直接发下一次
+    // 有推进、没追平：直接发下一次；追平与零进展的走法见 pipeline-loop.test.ts（BUG-28）
     expect(afterRun(true, run({ segments: [{ segment: "graph", processed: 3, failed: 0, remaining: 9, state: "running" }] }))).toBe("again");
-    expect(afterRun(true, run({ caught_up: true }))).toBe("again");
     // 调用失败或什么也没推进（锁被别的程序占着）：退避
     expect(afterRun(false, null)).toBe("backoff");
     expect(afterRun(true, run({}))).toBe("backoff");
