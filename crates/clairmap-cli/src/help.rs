@@ -392,6 +392,12 @@ fn command_help(command: &Command, path: &[String]) -> String {
     if name == "config.set" {
         out.push_str(&masking_help());
     }
+    if name == "search.project-text" {
+        out.push_str("单份资料超过 8 个窗口时，可用 clairmap search text <词> --doc <文档> --limit 200 查看命中。\n");
+    }
+    if matches!(name.as_str(), "search.text" | "search.project-text") {
+        out.push_str("search text 每次最多 200 处，不提供游标。更多内容可用 clairmap doc show <文档> --content 按块读（开启遮挡时加 --mask），或换更具体的词。\n\n");
+    }
     push_examples(&mut out, &examples_for(&path.join(" ")));
     out
 }

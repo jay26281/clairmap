@@ -472,7 +472,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 | `project config-unset <键>` | 写入 | 是 | 项目作用域：删除项目层的一个键 |
 
 - `config get` 与 `config list` 的配置值只按本机层面（缺省、全局文件、环境变量）计算，两条命令都不会触发初始化。数据目录不存在时按缺省值与环境变量取值。
-- `config get` 与 `config list` 不含项目层：项目层只在作用于某个项目的命令里生效。某个项目设置过哪些键，用 `project show` 查看（`cli.project-detail.config`）。查询 `display.mask_secrets` 时，若从已有的只读注册表查到当前项目显式设置了该键，人读输出提示用 `project show` 查看。
+- 项目层只在作用于某个项目的命令里生效。某个项目设置过哪些键，用 `project show` 查看（`cli.project-detail.config`）。`config list` 的人读抬头标明本机层面，并提示项目层用 `project show` 查看。用 `config get` 查询 `display.mask_secrets` 时，若从已有的只读注册表查到当前项目显式设置了该键，人读输出也给出这条提示。
 - `config set` / `unset` 与两条项目层命令要记审计事件，需要全局状态，全新环境上首次运行会自动初始化。
 - `project config-set` / `config-unset` 的输出给出操作的键（`key`）、项目层这个键的值（`project_value`），以及它在该项目里的生效值与来源层（`entry`，四层合成）；删除的是本程序不认识的键时没有 `entry`（11.8）。
 - 对归档的项目，项目层命令被拒绝（`DENIED`），在全局链为同一个动作记一条 `denied`（PRJ-006）。
@@ -1284,6 +1284,7 @@ clairmap search text --stdin < keywords.txt
 ### 16.2 `search text`
 
 - 连续字面匹配，ASCII 大小写不敏感，不跨字段；标点和空格有意义，`*`、`AND` 等不作语法。不提供总命中数、相关度或游标。
+- `search text --doc` 返回 `more=true` 时，CLI 人读输出说明每次最多返回 200 处。可用 `clairmap doc show <文档> --content` 按块读，或换更具体的词。该次检索开启遮挡时，提示在 `doc show` 命令中加 `--mask`。
 - `cli.search-text`：`scope`（`project` / `all_projects`）、`hits`、`projects`（逐项目状态）、`not_visited_projects`（有读取权限但本次尚未尝试的项目数）、`truncated`（命中工作预算），可选 `more`（已核实还有可见且不同的命中为真，所需范围已知没有额外命中为假，否则省略）。`projects` 与 `not_visited_projects` 不混计。每项项目状态含 `project_id`、`state`、可用时的索引状态与实际 `masked`、必要时 `reason` 为 `locked`、`cannot_open`、`integrity` 或 `mask_unavailable`，不含底层错误。`state` 区分 `searched`、`unbuilt`、`building`、`lagging`、`incompatible`、`unavailable`（含打开失败、损坏、忙、已消失）、`budget`（已访问但没做完所需工作）。若同时有多项原因，至少保留预算与索引覆盖标志，不以某一状态隐藏其他缺口。在首次授权范围内已删除的项目可标不可用，重新核验已失去读取授权的项目不再输出其标识或结果。全局范围只列有资格读的注册项目，不泄露未授权项目。`searched` 不表示所有原始文件都已经解析；指定文档没有有效 IR 时给固定提示，文件名、来源与笔记仍可命中。
 - 每条命中：`project_id`、`document_id`、`kind`（`body` / `file_name` / `source` / `note_text`）、`field`（受控枚举标正文值、配置键、已存文件名、成员路径、来源说明、下载地址、引用页地址或原笔记）、`masked` 与有类型的定位。正文采用解析代和块序，可补安全的页/行/单元格数字；出处采用代表 `provenance_id`；容器的 IR 专有成员路径采用容器文档、代和块序；笔记采用代表 `note_id/version_id`。未遮挡方可给原 `locator`、`excerpt {text,start,end,cut_before,cut_after}` 与 `match {start,end}`（原字段的 UTF-8 字节左闭右开，笔记窗口的偏移仍相对整条原笔记）；最多 320 标量且含完整命中。不重复返回同一可见去重单位。遮挡只出安全 ID、受控类别和数字定位，不给可含秘密的名字/来源/locator、字符长度或匹配偏移；不回显不可信的项目名称。资料字符串的 Schema 标 `x-untrusted: true`，文字输出经 `safe_display`。
 - 检索不提供 `--reveal`，也不做逐项目披露审计。遮挡时省略片段；配置读取或权限核验失败不得自动回退到默认明文。单项目读不加审计；全局始终记全局链，见 log-events.md 第 3 节。
@@ -1355,7 +1356,7 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 `search project-text <词> [--document <文档>] [--limit N] [--cursor <游标>]` 按 `document-v2` 排序，交付同一项目内已核对的原值窗口。多词、同义词和排序规则见第 17 节。每份资料最多八个窗口，`--limit` 和游标只在本次候选集内分页。
 
 - `cli.search-project-text` 保留 `truncated`、覆盖状态和可用的分页游标。可选的 `truncation_reasons` 可同时列出多个原因：`per_document_window_limit`（单份资料超出八个窗口）、`total_limit`（整次检索的候选、窗口或解码量上限）、`other`（例如超时或无法复核来源）。
-- 单份资料超出窗口上限时，对该资料用 `clairmap search text <词> --doc <文档>` 查看全部命中，可按 `search text` 的查询及结果上限缩小范围。遇到总量上限时可用 `--document` 缩小项目全文检索的范围。
+- 单份资料超出窗口上限时，CLI 提示用 `clairmap search text <词> --doc <文档> --limit 200` 查看最多 200 处命中。更多内容可用 `clairmap doc show <文档> --content` 按块读，或换更具体的词。所查项目的生效设置开启遮挡时，提示在 `doc show` 命令中加 `--mask`。遇到总量上限时可用 `--document` 缩小项目全文检索的范围。
 - 游标只接续已纳入排序的结果。如果扫描超时导致候选集不全，本次不签发新游标，可用原条件和原游标重试。
 
 ## 17. 项目问答（LLM-007、LLM-010，ADR-0050 D167）
