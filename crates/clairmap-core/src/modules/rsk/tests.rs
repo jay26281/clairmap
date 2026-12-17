@@ -499,10 +499,15 @@ fn grf_003_legacy_statistics_initialize_and_follow_findings_and_exclusions() {
                 &[],
             )?;
             let view = tx.query_view();
-            let rows = store::counts(&view, &Filter::default(), "2026-12-15")?;
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].count, 1);
-            assert_eq!(rows[0].state, FindingState::New);
+            for (date, state) in [
+                ("2026-12-15", FindingState::Accepted),
+                ("2026-12-16", FindingState::New),
+            ] {
+                let rows = store::counts(&view, &Filter::default(), date)?;
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].count, 1);
+                assert_eq!(rows[0].state, state);
+            }
             assert_eq!(
                 store::exclusions(&view, None, None)?[&ExclusionReason::BelowThreshold],
                 2
