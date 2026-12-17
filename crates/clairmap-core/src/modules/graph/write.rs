@@ -96,7 +96,9 @@ fn maintain_with_mode(
             &runtime.client,
             document,
             input.parse_generation,
-            input.removed,
+            Publication::Local {
+                removed: input.removed,
+            },
         ) {
             Ok((changes, _)) => Ok(changes),
             Err(EntityDecisionError::Budget) => Err(ProjectionFailure::BudgetExceeded),
@@ -143,12 +145,19 @@ fn maintain_with_mode(
                 &expired,
                 |tx, document, generation| {
                     // 复用已验证的发布入口，局部边沿原 ID 幂等写入。
-                    publish_document(tx, &ids, &runtime.client, document, generation, false)
-                        .map(|_| ())
-                        .map_err(|error| match error {
-                            EntityDecisionError::Sql(error) => error,
-                            _ => crate::infra::db::SqlError::row_shape(0),
-                        })
+                    publish_document(
+                        tx,
+                        &ids,
+                        &runtime.client,
+                        document,
+                        generation,
+                        Publication::CrossDocumentBackfill,
+                    )
+                    .map(|_| ())
+                    .map_err(|error| match error {
+                        EntityDecisionError::Sql(error) => error,
+                        _ => crate::infra::db::SqlError::row_shape(0),
+                    })
                 },
             )?;
         }
@@ -161,14 +170,20 @@ fn maintain_with_mode(
     })
 }
 
+enum Publication {
+    Local { removed: bool },
+    CrossDocumentBackfill,
+}
+
 fn publish_document(
     tx: &mut Tx<'_>,
     ids: &HmacIds,
     signer: &ClientIdentity,
     doc: &str,
     generation: u32,
-    removed: bool,
+    publication: Publication,
 ) -> Result<(ProjectionChanges, Replay), EntityDecisionError> {
+    let removed = matches!(publication, Publication::Local { removed: true });
     let project = tx
         .project_id()
         .ok_or(EntityDecisionError::Integrity)?
@@ -228,6 +243,10 @@ fn publish_document(
         &delta.assignments,
         generation,
     )?;
+    // 跨文件回填复用本地发布入口登记描述。风险 v1 只随本地证据的发布推进。
+    if matches!(publication, Publication::Local { .. }) {
+        crate::modules::rsk::enqueue_projection(tx, doc, winners)?;
+    }
     Ok((
         ProjectionChanges {
             entities_changed: (delta.changed + aliases) as u64,
@@ -345,7 +364,14 @@ pub(crate) fn apply_entity_decision(
                 }
                 resolve::refresh_replay(tx, &after)?;
                 for (doc, generation) in docs {
-                    publish_document(tx, &ids, key, doc, generation, false)?;
+                    publish_document(
+                        tx,
+                        &ids,
+                        key,
+                        doc,
+                        generation,
+                        Publication::Local { removed: false },
+                    )?;
                     crate::modules::navigation::refresh(tx, doc, false)?;
                 }
                 maintenance::advance_graph_generation(tx)?;
@@ -361,6 +387,16 @@ pub(crate) fn apply_entity_decision(
                     .iter()
                     .map(|id| after.canonical.get(id).unwrap_or(id).clone())
                     .collect();
+                let risk_entities: Vec<_> = prepared
+                    .basis_entity_ids
+                    .iter()
+                    .flat_map(|id| [id, before.canonical.get(id).unwrap_or(id)])
+                    .chain(canonical_entity_ids.iter())
+                    .cloned()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                crate::modules::rsk::enqueue(tx, &[], &risk_entities, "entity_decision")?;
                 let selection_state = match &prepared.mention_id {
                     Some(_) if op == EntityDecisionOperation::ClearCandidateSelection => {
                         Some(EntitySelectionState::Automatic)
