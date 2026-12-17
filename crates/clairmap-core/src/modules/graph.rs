@@ -44,7 +44,10 @@ pub(crate) use write::{
 pub(crate) use xref::pipeline_status as xref_pipeline_status;
 
 #[allow(unused_imports, reason = "D154 读接口，由升级测试及 10b 消费")]
-pub(crate) use read::{IdentityPredicate, projection_status, with_risk_snapshot, with_snapshot};
+pub(crate) use read::{
+    IdentityPredicate, projection_status, risk_projection_current, with_risk_snapshot,
+    with_snapshot,
+};
 
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "grf",

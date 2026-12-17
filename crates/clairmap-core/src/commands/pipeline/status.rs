@@ -147,7 +147,7 @@ pub(super) fn describe(
                     let risk = rsk::pipeline::status(view, global)?;
                     risk_runnable = risk.runnable;
                     row.done = risk.done;
-                    row.pending = risk.pending - risk.upstream;
+                    row.pending = risk.pending;
                     if risk.upstream != 0 {
                         wait(&mut row, WaitCondition::UpstreamPublication, risk.upstream);
                     }

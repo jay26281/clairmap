@@ -8,7 +8,6 @@ use std::{
 
 use clairmap_contracts::{
     audit::AuditAction,
-    entity::ProjectionState,
     finding::{AnchorKind, FindingRun, FindingType, RiskRunMode},
     ontology::{EntityType, Source},
 };
@@ -236,7 +235,7 @@ pub(crate) fn run(
                 && (!pipeline
                     || work.ready != 0
                     || store::entity_due(view)?
-                    || store::project_pii_due(view)?))
+                    || super::pipeline::project_pii_work(view, global)?.ready))
                 || match options.mode {
                     RiskRunMode::All => {
                         !graph::published_risk_inputs(view)?.is_empty()
@@ -475,6 +474,15 @@ fn process(
                         continue;
                     }
                     if !session.db.read(store::project_pii_due)? {
+                        break;
+                    }
+                    if pipeline
+                        && !global.read(|global| {
+                            Ok(session.db.read(|view| {
+                                Ok(super::pipeline::project_pii_work(view, global)?.ready)
+                            }))
+                        })??
+                    {
                         break;
                     }
                 }
@@ -720,16 +728,10 @@ fn refresh_project_pii(
     {
         return Ok(Some((0, 0, 0)));
     }
-    if prior.is_some_and(|row| row.active) {
-        let projection =
-            graph::with_risk_snapshot(&view, global, |snapshot| Ok(snapshot.projection().state))
-                .map_err(snapshot_error)?;
-        if projection != ProjectionState::Current {
-            let docs = store::project_pii_documents(&view)?;
-            if !graph::risk_waiting_documents(&view, global, &docs)?.is_empty() {
-                return Ok(None);
-            }
-        }
+    if prior.is_some_and(|row| row.active)
+        && !super::pipeline::pii_publication_waits(&view, global)?.is_empty()
+    {
+        return Ok(None);
     }
     let total = store::pii_totals(&view)?;
     let output = detect_project_pii(&rules.pack, &rules.disabled, &sign, &total, || {

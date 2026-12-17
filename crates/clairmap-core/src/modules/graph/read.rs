@@ -32,6 +32,18 @@ pub(crate) fn projection_status(view: &Query<'_>) -> Result<ProjectionStatus, Sq
     maintenance::status(view, None, true).map(|(_, status)| status)
 }
 
+pub(crate) fn risk_projection_current(
+    view: &Query<'_>,
+    global: &Query<'_>,
+) -> Result<bool, SqlError> {
+    let fp = if store::has_projection_documents(view)? {
+        rule_version::current(global, view)?
+    } else {
+        None
+    };
+    Ok(projection_for_read(view, fp.as_deref(), false)?.1.state == ProjectionState::Current)
+}
+
 /// 在同一个项目快照中连续调用 resolve/graph 查询；不允许缓存此上下文跨事务。
 /// 全局快照只用于取当前规则集，不参与跨库 SQL。
 #[allow(dead_code, reason = "D154 原生快照接口，10b 接续")]
@@ -79,21 +91,7 @@ fn read_snapshot<T>(
         Some(proof) if proof.matches(global, view)? => Some(proof.fingerprint.as_str()),
         _ => None,
     };
-    let (generation, mut status) = maintenance::status(view, fp, report_failures)?;
-    // 没有能对齐的版本时，即使所有老版本都是零命中，也不能说最新图为空。
-    if fp.is_none()
-        && status.state != ProjectionState::BackfillRequired
-        && store::has_current_documents(view)?
-    {
-        status.state = ProjectionState::Pending;
-        status.pending = None;
-        if status.reason.is_none()
-            || status.reason == Some(ProjectionReason::Queued)
-            || status.failed.is_some()
-        {
-            status.reason = Some(ProjectionReason::StaleInput);
-        }
-    }
+    let (generation, status) = projection_for_read(view, fp, report_failures)?;
     let check_location = |doc: &str| {
         if maintenance::history_only(view, doc)? {
             Ok(None)
@@ -121,6 +119,29 @@ fn read_snapshot<T>(
         &check_location,
         budget,
     ))
+}
+
+fn projection_for_read(
+    view: &Query<'_>,
+    fp: Option<&str>,
+    report_failures: bool,
+) -> Result<(u64, ProjectionStatus), SqlError> {
+    let (generation, mut status) = maintenance::status(view, fp, report_failures)?;
+    // 没有能对齐的版本时，即使所有老版本都是零命中，也不能说最新图为空。
+    if fp.is_none()
+        && status.state != ProjectionState::BackfillRequired
+        && store::has_current_documents(view)?
+    {
+        status.state = ProjectionState::Pending;
+        status.pending = None;
+        if status.reason.is_none()
+            || status.reason == Some(ProjectionReason::Queued)
+            || status.failed.is_some()
+        {
+            status.reason = Some(ProjectionReason::StaleInput);
+        }
+    }
+    Ok((generation, status))
 }
 
 /// 10b 只接受本体声明的关系身份属性谓词；不把任意 SQL 片段或自由属性键透传。

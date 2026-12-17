@@ -319,6 +319,14 @@ pub(super) fn project_pii_documents(view: &Query<'_>) -> Result<Vec<String>, Sql
     )
 }
 
+pub(super) fn has_active_project_pii(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM rsk_finding WHERE id=canonical_id AND active=1
+          AND anchor_kind='project' AND finding_type='bulk_pii_exposure')",
+        &[],
+    )? != 0)
+}
+
 fn totals_ready(view: &Query<'_>) -> Result<bool, SqlError> {
     Ok(view.query_i64(
         "SELECT totals_ready FROM rsk_state WHERE key='project'",

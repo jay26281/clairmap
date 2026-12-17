@@ -931,6 +931,87 @@ fn plt_019_grf_008_half_published_queue_reports_shared_upstream_waits() {
 }
 
 #[test]
+fn plt_019_grf_008_project_pii_recheck_waits_without_empty_risk_audit() {
+    use crate::infra::ids::HmacIds;
+    use clairmap_rules::risk::stable_finding_id;
+    use serde_json::json;
+    use std::{collections::BTreeSet, time::Duration};
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let doc = stage_risk_document(&engine, &session, 1);
+    command(&engine, "finding.run", json!({}));
+    let ids = HmacIds::new(session.keys.id_key());
+    let mut prior = draft();
+    prior.id = stable_finding_id(
+        &|label, parts| ids.labelled(label, parts),
+        FindingType::BulkPiiExposure,
+        AnchorKind::Project,
+        "pii",
+    )
+    .unwrap();
+    prior.documents.insert(doc.clone());
+    prior.evidence.push(evidence(&doc));
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            let state = store::state(&tx.query_view())?;
+            store::persist(tx, &prior, state.fingerprint.as_ref().unwrap())?;
+            store::update_input_keys(tx, &doc, Some(&BTreeSet::from(["project_pii".into()])))?;
+            store::set_project_pii_recheck(tx, true)?;
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+
+    change_risk_dictionary(&session);
+    graph::with_test_run_budget(Duration::ZERO, || {
+        command(&engine, "extract.run", json!({"stale":true}));
+    });
+    session
+        .db
+        .read(|view| {
+            assert!(graph::risk_input(view, &doc)?.is_none());
+            assert!(store::project_pii_due(view)?);
+            assert!(store::document_queue(view, true)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    let audits = || {
+        crate::modules::audit::list_events(&session.db)
+            .unwrap()
+            .iter()
+            .filter(|event| event.action == "risk_analyze")
+            .count()
+    };
+    let before = audits();
+    let run = command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    assert_eq!(run["caught_up"], false);
+    let status = risk_row(&engine);
+    assert_eq!(status["pending"], 0);
+    assert_eq!(status["state"], "waiting", "等上游的项目级复核不能报排队");
+    assert!(
+        status["waiting"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"condition":"upstream_publication","count":1}))
+    );
+    assert_eq!(audits(), before, "只剩受阻的项目级复核时不登记风险分析");
+    let state =
+        || command(&engine, "finding.show", json!({"id":prior.id}))["finding"]["state"].clone();
+    assert_eq!(state(), "new");
+
+    graph::with_test_run_budget(Duration::from_secs(60), || {
+        command(&engine, "pipeline.run", json!({}));
+    });
+    assert_eq!(risk_row(&engine)["state"], "idle");
+    assert_eq!(state(), "gone");
+}
+
+#[test]
 fn grf_008_new_publication_advances_while_old_extraction_waits() {
     use serde_json::json;
 

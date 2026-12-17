@@ -29,15 +29,56 @@ pub(crate) struct PipelineStatus {
 pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<PipelineStatus, SqlError> {
     let fingerprint = RiskRules::fingerprint(global, view)?;
     let mut status = status_for(view, &fingerprint)?;
-    if status.pending > 0 {
+    let docs = if status.pending > 0 {
         let approved = store::state(view)?.approved(&fingerprint);
-        let work = document_work(view, global, approved, &fingerprint)?;
-        status.upstream = work.waiting.len() as u64;
-        status.runnable = status.pending > status.upstream
-            || store::entity_due(view)?
-            || store::project_pii_due(view)?;
-    }
+        document_work(view, global, approved, &fingerprint)?
+    } else {
+        DocumentWork::default()
+    };
+    let pii = project_pii_work(view, global)?;
+    status.pending = docs.ready;
+    status.upstream = docs
+        .waiting
+        .into_iter()
+        .chain(pii.waiting)
+        .collect::<BTreeSet<_>>()
+        .len() as u64;
+    status.runnable = docs.ready != 0 || store::entity_due(view)? || pii.ready;
     Ok(status)
+}
+
+#[derive(Default)]
+pub(super) struct ProjectPiiWork {
+    pub(super) ready: bool,
+    waiting: Vec<String>,
+}
+
+pub(super) fn project_pii_work(
+    view: &Query<'_>,
+    global: &Query<'_>,
+) -> Result<ProjectPiiWork, SqlError> {
+    if !store::project_pii_due(view)? {
+        return Ok(ProjectPiiWork::default());
+    }
+    let waiting = if store::has_active_project_pii(view)? {
+        pii_publication_waits(view, global)?
+    } else {
+        Vec::new()
+    };
+    Ok(ProjectPiiWork {
+        ready: waiting.is_empty(),
+        waiting,
+    })
+}
+
+pub(super) fn pii_publication_waits(
+    view: &Query<'_>,
+    global: &Query<'_>,
+) -> Result<Vec<String>, SqlError> {
+    if graph::risk_projection_current(view, global)? {
+        return Ok(Vec::new());
+    }
+    graph::risk_waiting_documents(view, global, &store::project_pii_documents(view)?)
 }
 
 #[derive(Default)]
