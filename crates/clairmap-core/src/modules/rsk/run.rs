@@ -33,6 +33,17 @@ use crate::{
 
 const BATCH_SIZE: u32 = 32;
 
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+#[derive(Default)]
+struct ProcessOutcome {
+    failed: u64,
+    first_batch_fetch_ms: Option<u64>,
+    budget_reached: bool,
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_PIPELINE_ATTEMPTS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
@@ -227,11 +238,21 @@ fn run_batches(
         session.db.set_writer_page_cache_kib(16 * 1024);
     }
     let ids = HmacIds::new(session.keys.id_key());
-    let (rules, has_work) = global.read(|global| {
+    let (rules, has_work, rules_load_ms) = global.read(|global| {
         Ok(session.db.read(|view| {
+            let load_started = Instant::now();
             let rules = RiskRules::load(global, view)?;
+            let rules_load_ms = elapsed_ms(load_started);
             let state = store::state(view)?;
-            let has_work = store::due(view, state.approved(&rules.fingerprint))?
+            let approved = state.approved(&rules.fingerprint);
+            let has_work = (store::due(view, approved)?
+                && (!pipeline
+                    || super::pipeline::runnable_after_recorded_waits(
+                        view,
+                        global,
+                        approved,
+                        &rules.fingerprint,
+                    )?))
                 || match options.mode {
                     RiskRunMode::All => {
                         !graph::published_risk_inputs(view)?.is_empty()
@@ -241,7 +262,7 @@ fn run_batches(
                     RiskRunMode::RetryFailed => store::pending_counts(view)?.1 != 0,
                     RiskRunMode::Incremental => false,
                 };
-            Ok((rules, has_work))
+            Ok((rules, has_work, rules_load_ms))
         }))
     })??;
     let mut result = empty();
@@ -268,8 +289,8 @@ fn run_batches(
         started,
         &mut result,
     );
-    let failed = match outcome {
-        Ok(failed) => failed,
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
         Err(error) => {
             op.abort(crate::infra::db::OpError::error_class(&error))?;
             return Err(error);
@@ -282,9 +303,16 @@ fn run_batches(
         .count("findings_new", result.findings_new)
         .count("findings_changed", result.findings_changed)
         .count("findings_gone", result.findings_gone)
-        .count("pending", result.pending);
-    if failed != 0 {
-        detail = detail.count("failed", failed);
+        .count("pending", result.pending)
+        .count("rules_load_ms", rules_load_ms);
+    if outcome.failed != 0 {
+        detail = detail.count("failed", outcome.failed);
+    }
+    if let Some(ms) = outcome.first_batch_fetch_ms {
+        detail = detail.count("first_batch_fetch_ms", ms);
+    }
+    if outcome.budget_reached {
+        detail = detail.flag("budget_reached", true);
     }
     op.finish_by_ref(detail)?;
     Ok(result)
@@ -323,7 +351,7 @@ fn process(
     options: &RunOptions<'_>,
     started: Instant,
     result: &mut FindingRun,
-) -> Result<u64, Error> {
+) -> Result<ProcessOutcome, Error> {
     let approved = if options.mode == RiskRunMode::Incremental {
         session
             .db
@@ -377,7 +405,7 @@ fn process(
             BATCH_SIZE * 3
         }
     });
-    let mut failed = 0;
+    let mut outcome = ProcessOutcome::default();
     let saved = if pipeline {
         session.db.read(store::scan_checkpoint)?
     } else {
@@ -388,6 +416,7 @@ fn process(
     let mut single_next = saved.single_next;
     let mut deferred = saved != store::ScanCheckpoint::default();
     let mut batches = Vec::new();
+    let mut upstream_waits = Vec::new();
     loop {
         if stopped(result) {
             break;
@@ -404,6 +433,9 @@ fn process(
                     .db
                     .read(|view| store::pending(view, approved, limit, after.as_ref()))?;
                 if let Some(first) = batch.first() {
+                    outcome
+                        .first_batch_fetch_ms
+                        .get_or_insert_with(|| elapsed_ms(started));
                     // 旧规则授权与正常增量不共用写入范围。
                     if let Some(end) = batch.iter().position(|item| item.stale != first.stale) {
                         batch.truncate(end);
@@ -422,11 +454,18 @@ fn process(
         #[cfg(test)]
         attempts.set(attempts.get() + 1);
         let stale = ready.first().is_some_and(|item| item.stale);
+        let mut upstream_wait = None;
         let prepared = global.read(|global| {
             Ok(session.db.read(|view| {
-                Ok(prepare(view, global, ids, rules, &ready, || {
-                    interrupted() || (options.yield_now)() || (!pipeline && budget_reached())
-                }))
+                Ok(prepare(
+                    view,
+                    global,
+                    ids,
+                    rules,
+                    &ready,
+                    &mut upstream_wait,
+                    || interrupted() || (options.yield_now)() || (!pipeline && budget_reached()),
+                ))
             }))
         })??;
         let prepared = match prepared {
@@ -435,6 +474,11 @@ fn process(
                 deferred = true;
                 if let [item] = ready.as_slice() {
                     checkpoint.after = Some(item.position());
+                    if item.kind == "document"
+                        && let Some(wait) = upstream_wait
+                    {
+                        upstream_waits.push((item.clone(), wait));
+                    }
                 }
                 // 尚未逐项核对的范围留给拆批或下一个时间片。
                 split_batch(&mut batches, ready);
@@ -457,7 +501,8 @@ fn process(
                 } else {
                     "input_unreadable"
                 };
-                failed += op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
+                outcome.failed +=
+                    op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
                 if !pipeline {
                     return Err(error);
                 }
@@ -591,7 +636,8 @@ fn process(
                 } else {
                     "internal"
                 };
-                failed += op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
+                outcome.failed +=
+                    op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
                 if !pipeline || ready.is_empty() {
                     return Err(error);
                 }
@@ -601,10 +647,20 @@ fn process(
     }
     // 遇到拆批且时间片已尽时，下片先检查一个待办，避免反复拆开同一批。
     checkpoint.single_next = !batches.is_empty();
-    if pipeline && deferred && checkpoint != saved {
-        op.write(|tx| store::save_scan_checkpoint(tx, &checkpoint).map_err(Error::from))?;
+    let save_checkpoint = pipeline && deferred && checkpoint != saved;
+    if save_checkpoint || !upstream_waits.is_empty() {
+        op.write(|tx| {
+            if save_checkpoint {
+                store::save_scan_checkpoint(tx, &checkpoint)?;
+            }
+            for (item, wait) in &upstream_waits {
+                store::record_upstream_wait(tx, item, &rules.fingerprint, wait)?;
+            }
+            Ok::<_, Error>(())
+        })?;
     }
-    Ok(failed)
+    outcome.budget_reached = budget_reached();
+    Ok(outcome)
 }
 
 fn refresh_project_pii(
@@ -677,6 +733,7 @@ fn prepare(
     ids: &HmacIds,
     rules: &RiskRules,
     ready: &[store::Pending],
+    upstream_wait: &mut Option<store::UpstreamWait>,
     stopped: impl Fn() -> bool,
 ) -> Result<Option<Prepared>, Error> {
     let documents: Vec<_> = ready
@@ -751,7 +808,14 @@ fn prepare(
     }
     let inputs: Vec<_> = inputs.into_iter().collect();
     // 旧证据或共用锚点所在资料仍在换版时，暂缓整个受影响范围。
-    if !graph::risk_waiting_documents(view, global, &inputs)?.is_empty() {
+    if let Some(document) = graph::risk_waiting_documents(view, global, &inputs)?
+        .into_iter()
+        .next()
+    {
+        *upstream_wait = Some(store::UpstreamWait {
+            document,
+            generation: snapshot.generation,
+        });
         return Ok(None);
     }
     if !inputs.is_empty() {

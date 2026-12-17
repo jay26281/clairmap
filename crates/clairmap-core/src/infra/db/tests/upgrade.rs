@@ -614,6 +614,30 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PIPELINE_FAILURE_SEED,
         check: check_risk_1,
     },
+    FreezePoint {
+        name: "graph_xref_risk_upstream_wait",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 8),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_risk_1,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -1079,6 +1103,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("nav", 1),
             ("cls", 1),
             ("rsk", 7),
+        ],
+        0xd423_eb4f_d828_3f80,
+    ),
+    (
+        "graph_xref_risk_upstream_wait",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 2),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 8),
         ],
         0xd423_eb4f_d828_3f80,
     ),
@@ -3783,4 +3829,89 @@ fn nfr_006_upgrade_from_graph_xref_risk_totals_preserves_projects() {
 #[test]
 fn nfr_006_upgrade_from_graph_xref_risk_pii_recheck_preserves_projects() {
     run_point("graph_xref_risk_pii_recheck");
+}
+
+#[test]
+fn nfr_006_upgrade_from_graph_xref_risk_upstream_wait_preserves_projects() {
+    run_point("graph_xref_risk_upstream_wait");
+}
+
+#[test]
+fn nfr_006_risk_v6_nonempty_v7_preserves_findings_and_ready_totals() {
+    let env = Env::new();
+    let path = env.root().join("risk-v6.db");
+    let kind = DbKind::Project {
+        project_id: OTHER_PROJECT.to_owned(),
+    };
+    let current = current_project(&kind);
+    let open_at = |name| {
+        let point = FREEZE_POINTS
+            .iter()
+            .find(|point| point.name == name)
+            .unwrap();
+        let modules = frozen_modules(&current, point.project);
+        Db::open(
+            &path,
+            &[0x41; 32],
+            OpenOptions::new(kind.clone(), OTHER_PROJECT),
+            Arc::new(SqlAuditor::new()),
+            &modules.iter().collect::<Vec<_>>(),
+        )
+        .unwrap()
+    };
+    let old = open_at("graph_xref_risk_totals");
+    seed(
+        &old,
+        AuditAction::RiskAnalyze,
+        &[
+            "INSERT INTO rsk_doc_profile(document_id,input_revision,counters,exclusions,indexed)
+             VALUES ('doc_v6','revision-v6','{}','{}',1)",
+            "INSERT INTO rsk_value_ref(entity_id,document_id,category,indexed,high_confidence)
+             VALUES ('ent_v6','doc_v6','phone',1,1)",
+            "UPDATE rsk_state SET pii_values=1,pii_high=1 WHERE key='project'",
+            "INSERT INTO rsk_finding(id,canonical_id,anchor_kind,anchor_key,finding_type,rule,
+              severity,score,band,display_state,active,model_only,fingerprint,payload,last_seen,created_by,created_hlc)
+             VALUES ('fnd_v6','fnd_v6','project','$PROJECT','bulk_pii_exposure','bundled',3,70.0,
+              'high','active',1,0,'fingerprint-v6','{}',$HLC,'$CLIENT',$HLC)",
+            "INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc)
+             VALUES ('fnd_v6','ref-v6','doc_v6','{}',$HLC,'$CLIENT',$HLC)",
+            "INSERT INTO rsk_exclusion_scope(scope_key,subject_kind,subject_id,reason,count)
+             VALUES ('scope-v6','project','','fixture',2)",
+        ],
+        OTHER_PROJECT,
+    );
+    let rows = |db: &Db| {
+        db.read(|view| {
+            [
+                "SELECT json_array(finding_type,severity,band,display_state,expiry,total) FROM rsk_finding_totals",
+                "SELECT json_array(reason,total) FROM rsk_project_exclusion_totals",
+                "SELECT json_array(totals_ready,pii_values,pii_high) FROM rsk_state WHERE key='project'",
+                "SELECT json_array(id,active,payload,created_hlc) FROM rsk_finding",
+                "SELECT json_array(finding_id,reference_key,document_id,payload,created_hlc) FROM rsk_finding_evidence",
+            ]
+            .map(|sql| view.query_row(sql, &[], |row| row.get_text(0)))
+            .into_iter()
+            .collect::<Result<Vec<_>, SqlError>>()
+        })
+        .unwrap()
+    };
+    let before = rows(&old);
+    assert_eq!(before[0], r#"["bulk_pii_exposure",3,"high","active","",1]"#);
+    assert_eq!(before[1], r#"["fixture",2]"#);
+    assert_eq!(before[2], "[1,1,1]");
+    let steps = migrations(&old).len();
+    drop(old);
+
+    let upgraded = open_at("graph_xref_risk_pii_recheck");
+    assert_eq!(
+        &migrations(&upgraded)[steps..],
+        &[("rsk".to_owned(), 6, 7, true)]
+    );
+    assert_eq!(rows(&upgraded), before);
+    assert_eq!(
+        upgraded
+            .read(|view| view.query_i64("SELECT project_pii_recheck FROM rsk_state", &[]))
+            .unwrap(),
+        0
+    );
 }

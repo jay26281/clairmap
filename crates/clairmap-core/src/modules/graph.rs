@@ -14,7 +14,7 @@ mod summary_cache;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use maintenance::with_test_run_budget;
+pub(crate) use maintenance::{stage_republication_budget_failure, with_test_run_budget};
 #[cfg(test)]
 pub(crate) use tests::{stage_model_blocks, stage_paragraphs, stage_partial_publication};
 mod write;

@@ -233,6 +233,15 @@ pub enum RiskAnalyzeDetail {
         /// 本次标记失败的待办数（资料和实体）；没有失败时省略。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failed: Option<u64>,
+        /// 本次装配风险规则和词典的毫秒数。旧事件省略。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rules_load_ms: Option<u64>,
+        /// 从风险分析起表到第一次取得非空待办批的毫秒数。未取得批次时省略。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_batch_fetch_ms: Option<u64>,
+        /// 风险分析达到本次预算时为真，其他情形及旧事件省略。
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        budget_reached: bool,
     },
 }
 

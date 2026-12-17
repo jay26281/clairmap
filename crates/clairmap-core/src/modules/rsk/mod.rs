@@ -78,6 +78,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             name: "project_pii_recheck",
             sql: include_str!("migrations/0007_project_pii_recheck.sql"),
         },
+        Migration {
+            version: 8,
+            name: "upstream_wait",
+            sql: include_str!("migrations/0008_upstream_wait.sql"),
+        },
     ],
 };
 

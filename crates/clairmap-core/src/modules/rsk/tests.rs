@@ -507,7 +507,7 @@ fn risk_row(engine: &crate::Engine) -> serde_json::Value {
         .clone()
 }
 
-fn stage_risk_document(
+fn queue_risk_document(
     engine: &crate::Engine,
     session: &project::ProjectSession,
     n: u32,
@@ -520,11 +520,20 @@ fn stage_risk_document(
     let note = command(engine, "note.add", json!({"text":body, "no_parse":true}));
     let doc = note["document_id"].as_str().unwrap().to_owned();
     crate::modules::graph::stage_paragraphs(session, &doc, 1, false, &[&body]);
+    doc
+}
+
+fn stage_risk_document(
+    engine: &crate::Engine,
+    session: &project::ProjectSession,
+    n: u32,
+) -> String {
+    let doc = queue_risk_document(engine, session, n);
     crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
         command(
             engine,
             "pipeline.run",
-            json!({"segment":["extract","graph"]}),
+            serde_json::json!({"segment":["extract","graph"]}),
         )
     });
     doc
@@ -548,6 +557,56 @@ value = "risk-regression"
         true,
     )
     .unwrap();
+}
+
+#[test]
+fn grf_008_risk_audit_records_rules_and_first_nonempty_batch_timings() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let audit = || {
+        crate::modules::audit::list_events(&session.db)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.action == "risk_analyze")
+            .filter_map(|event| event.detail)
+            .collect::<Vec<_>>()
+    };
+
+    change_risk_dictionary(&session);
+    stage_risk_document(&engine, &session, 1);
+    super::run::with_test_pipeline_attempts(0, || {
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    });
+    let early = audit();
+    assert_eq!(early.len(), 2);
+    assert_eq!(early[0]["phase"], "begin");
+    assert!(early[0].get("rules_load_ms").is_none());
+    assert_eq!(early[1]["phase"], "done");
+    assert!(early[1]["rules_load_ms"].is_u64());
+    assert!(early[1].get("first_batch_fetch_ms").is_none());
+    assert_eq!(early[1]["budget_reached"], true);
+    assert_eq!(early[1]["documents"], 0);
+
+    command(&engine, "finding.run", json!({}));
+    let complete = audit();
+    assert_eq!(complete.len(), 4);
+    assert_eq!(complete[3]["phase"], "done");
+    let load = complete[3]["rules_load_ms"].as_u64().unwrap();
+    let fetch = complete[3]["first_batch_fetch_ms"].as_u64().unwrap();
+    assert!(fetch >= load);
+    assert!(complete[3].get("budget_reached").is_none());
+    assert_eq!(complete[3]["documents"], 1);
+    for detail in complete {
+        serde_json::from_value::<clairmap_contracts::audit::RiskAnalyzeDetail>(detail).unwrap();
+    }
+    command(&engine, "finding.run", json!({}));
+    assert_eq!(audit().len(), 4, "空队列没有要计时的审计操作");
 }
 
 #[test]
@@ -739,6 +798,106 @@ fn grf_008_new_publication_advances_while_old_extraction_waits() {
         row["waiting"][0],
         json!({"condition":"upstream_publication","count":1})
     );
+    assert!(
+        !command(&engine, "finding.list", json!({"doc":new}))["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn plt_019_grf_008_shared_credential_waits_for_related_publication() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let active_ids = || {
+        command(&engine, "finding.list", json!({}))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let analyses = || {
+        crate::modules::audit::list_events(&session.db)
+            .unwrap()
+            .iter()
+            .filter(|event| event.action == "risk_analyze")
+            .count()
+    };
+    let pipeline = || {
+        graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+            super::run::with_test_pipeline_attempts(32, || {
+                command(&engine, "pipeline.run", json!({}))
+            })
+        })
+    };
+
+    let previous_docs: Vec<_> = (2..=11)
+        .map(|n| queue_risk_document(&engine, &session, n))
+        .collect();
+    pipeline();
+    assert_eq!(risk_row(&engine)["done"], 10);
+    let previous = active_ids();
+    assert!(!previous.is_empty());
+
+    change_risk_dictionary(&session);
+    // 第 10 份与第 13 份的虚构口令相同。第 13 份先发布，前面的旧资料等批准重抽。
+    let new = stage_risk_document(&engine, &session, 13);
+    pipeline();
+    let risk = risk_row(&engine);
+    assert_eq!(risk["pending"], 0, "依赖未发布的资料不能报为可做待办");
+    assert_eq!(risk["state"], "waiting");
+    assert!(risk["waiting"].as_array().unwrap().contains(&json!({
+        "condition":"upstream_publication", "count":1
+    })));
+    let audit_count = analyses();
+    pipeline();
+    assert_eq!(analyses(), audit_count, "只剩等待项时不应登记空分析");
+    assert_eq!(active_ids(), previous);
+
+    let old = &previous_docs[8];
+    graph::stage_republication_budget_failure(&session, old);
+    let failures = command(&engine, "pipeline.failures", json!({"segment":"graph"}));
+    assert!(failures["items"].as_array().unwrap().iter().any(|item| {
+        item["document_id"] == old.as_str() && item["reason"] == "budget_exceeded"
+    }));
+    pipeline();
+    let risk = risk_row(&engine);
+    assert_eq!(risk["pending"], 0);
+    assert_eq!(
+        risk["waiting"],
+        json!([
+            {"condition":"upstream_publication","count":1},
+            {"condition":"rules_changed","count":10}
+        ])
+    );
+    let after_failure = analyses();
+    pipeline();
+    assert_eq!(analyses(), after_failure);
+    assert_eq!(active_ids(), previous, "重新发布终态失败时也须保留旧发现");
+
+    graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+        assert_eq!(
+            command(
+                &engine,
+                "pipeline.retry",
+                json!({"segment":"graph","all":true})
+            )["requeued"],
+            1
+        );
+        command(&engine, "extract.run", json!({"stale":true}));
+    });
+    pipeline();
+    let risk = risk_row(&engine);
+    assert_eq!(risk["done"], 11);
+    assert!(risk["waiting"].is_null());
     assert!(
         !command(&engine, "finding.list", json!({"doc":new}))["items"]
             .as_array()

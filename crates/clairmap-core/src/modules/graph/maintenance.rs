@@ -1652,6 +1652,27 @@ pub(crate) fn retry_pipeline_document(tx: &mut Tx<'_>, document: &str) -> Result
 }
 
 #[cfg(test)]
+pub(crate) fn stage_republication_budget_failure(
+    session: &crate::modules::project::ProjectSession,
+    doc: &str,
+) {
+    session
+        .db
+        .write(OpSpec::new(AuditAction::GraphProject, session.via), |tx| {
+            let old = document(&tx.query_view(), doc)?.expect("夹具已有投影记录");
+            assert!(old.published.is_some(), "夹具必须已有上一版投影");
+            let failed = Document {
+                published: old.published.clone(),
+                pending: old.pending.clone().or_else(|| old.published.clone()),
+                state: DocState::Pending,
+                reason: Some(ProjectionReason::BudgetExceeded),
+            };
+            write_document(tx, doc, Some(&old), &failed)
+        })
+        .unwrap();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::modules::audit::{EventFilter, count_events};

@@ -492,13 +492,15 @@ remediation = "立即更换该口令……"
 - **回填**：升级到带风险模块的版本时，已有图谱的项目没有任何发现；迁移只建表、不扫描（与图谱 D155 同一做法），风险段报等待条件 `backfill_required`，用户点“开始风险分析”或运行 `finding run --all` 之后由后台推进。没有资料的项目直接是“已追平、没有发现”。已有 v1 风险结果的项目先保留上次项目级个人信息发现，等旧资料摘要回填或撤下再用完整计数复核。复核前 `finding stats` 的 `exclusions_complete` 为 `false`，项目、资料、实体三种范围均暂不返回排除计数。
 - **规则变更后的重算**：`finding run --stale` 只重算指纹不同的发现及其锚点（7.4）。
 - 抽取等用户同意重抽（`rules_changed`）或换版后的图谱尚未重新发布时，风险段保留上一版发现和已登记的重算待办。换版期间证据暂不可用，不能据此判定发现已消失。按资料和发现已有的证据依赖判定是否等发布。独立的新发布资料继续分析，已退役的资料可以撤下证据。受影响的资料和锚点等发布完成再按新证据重算。首次图谱发布遇到终态失败的资料不会阻塞无关资料。
+- 已有上一版的资料重新发布遇到终态失败时，图谱段报失败，`pipeline failures --segment graph` 给出原因。风险段保留旧发现，并将受影响的待办列为 `upstream_publication`。图谱重试成功发布或资料退役后，风险段再核对相关证据。
 - 显式命令先登记待办，再按本次预算推进。中断或超出预算后，界面后台或 `pipeline run --segment risk` 接着消费；授权只对登记时的风险规则指纹有效。风险段记住上次已查过的队列位置，扫到队尾后从头复查仍在等待的待办。
 - 装配修订变化使规则证明失效时，普通流水线会重新核对有效指纹，即使没有投影待办或另有资料等重抽。若有效输入与上次发布相同，风险段可继续使用原投影。指纹已变化的资料仍须等对应证据发布。
 - 自动增量待办与图谱发布、资料退役和实体人工决定在同一事务提交。首次回填或旧规则重算未获授权时，图谱的新发布仍照常进入风险段。
 
 ### 8.5 进度、失败与等待
 
-- `pipeline status` 的风险段：总数、已完成、待办（有待办的资料数）、失败（按原因）、等待条件（`rules_changed`、`backfill_required`、`upstream_publication`）、速率与预计剩余。
+- `pipeline status` 的风险段显示总数、已完成、可做待办的资料数、失败（按原因）、等待条件（`rules_changed`、`backfill_required`、`upstream_publication`）、速率与预计剩余。准备过程中发现某份资料依赖尚未发布的资料时，记录阻塞资料。状态查询依据当前发布状态核对这条等待，后台可以等发布状态变化后再分析。
+- 流水线只剩待授权的回填或重算时，可以报 `caught_up=true`。风险有上游发布等待或失败时，流水线仍未追平。显式 `finding run` 的 `caught_up` 还要求回填与旧规则重算都完成，覆盖状态也会继续列出这些等待。
 - 失败原因代码：`input_unreadable`（所需的图谱或资料读不到，如读快照期间资料被删的竞争）、`integrity`（证据或签名决定校验失败）、`internal`；说明文本固定，不含原文、文件名与路径（SEC-006、LOG-004）。数据库忙、锁等待不是失败，留在待办里。
 - 单个锚点证据过多（超过 100,000 条）不是失败：发现照常写，标 `truncated`。
 - 失败不自动循环重试，等 `pipeline retry --segment risk`（ADR-0052 D174 第 3 点）。
@@ -547,7 +549,7 @@ remediation = "立即更换该口令……"
 | 动作 | 时机 | 内容 |
 |---|---|---|
 | `finding_decision` | 每次 `finding decide`，与操作日志、显示状态更新同一事务 | 项目链；`target` 为发现 ID（批量时为项目 ID）；`detail = {op, disposition, reason, count, operation_ids}`；不记备注 |
-| `risk_analyze` | 风险段与 `finding run` 的有界批次（长操作，同 `graph_project`） | 项目链；`target` 项目 ID；`detail = {mode, documents, findings_new, findings_changed, findings_gone, pending}`；失败只记固定 `error_class` |
+| `risk_analyze` | 风险段与 `finding run` 的有界批次（长操作，同 `graph_project`） | 写入项目链，`target` 为项目 ID，`detail = {mode, documents, findings_new, findings_changed, findings_gone, pending}`。收尾的规则装配、首批待办与预算诊断字段见 log-events.md，失败只记固定 `error_class`。 |
 | `export` | 每次 `finding export` | 见 9.3 |
 
 - 只读命令不记审计；`finding marks`、`finding stats` 也不记。MCP 调用按 MCP-008 由入口记 `mcp_call`。

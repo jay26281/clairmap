@@ -402,6 +402,58 @@ pub(super) fn document_queue(
     )
 }
 
+pub(super) struct UpstreamWait {
+    pub document: String,
+    pub generation: u64,
+}
+
+pub(super) fn record_upstream_wait(
+    tx: &mut Tx<'_>,
+    item: &Pending,
+    fingerprint: &str,
+    wait: &UpstreamWait,
+) -> Result<(), SqlError> {
+    let value = encode(&serde_json::json!({
+        "document": wait.document,
+        "generation": wait.generation,
+        "fingerprint": fingerprint,
+        "stamp": item.stamp,
+    }))?;
+    tx.execute(
+        "UPDATE rsk_pending SET upstream_wait=?3
+         WHERE kind='document' AND scope_id=?1 AND queued_hlc=?2 AND error_class IS NULL
+           AND upstream_wait IS NOT ?3",
+        &[
+            item.id.as_str().into(),
+            item.stamp.into(),
+            value.as_str().into(),
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn upstream_waits(
+    view: &Query<'_>,
+    approved: bool,
+    fingerprint: &str,
+    generation: i64,
+) -> Result<Vec<(String, String)>, SqlError> {
+    if !crate::infra::db::has_migration(view, "rsk", 8)? {
+        return Ok(Vec::new());
+    }
+    view.query_all(
+        &format!(
+            "SELECT scope_id,json_extract(upstream_wait,'$.document') FROM rsk_pending
+             WHERE kind='document' AND error_class IS NULL AND upstream_wait IS NOT NULL
+               AND {ELIGIBLE} AND queued_hlc=json_extract(upstream_wait,'$.stamp')
+               AND json_extract(upstream_wait,'$.fingerprint')=?2
+               AND json_extract(upstream_wait,'$.generation')=?3"
+        ),
+        &[approved.into(), fingerprint.into(), generation.into()],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+    )
+}
+
 pub(super) fn failed_queue(
     view: &Query<'_>,
 ) -> Result<Vec<crate::infra::jobs::FailureRow>, SqlError> {
