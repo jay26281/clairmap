@@ -270,8 +270,6 @@ async fn run_command(
                 window: window.clone(),
             };
             let urgent = urgent.unwrap_or(false);
-            // 用户正等着看的读取（预览这类）：让正在跑的后台推进在批边界让行，不等（BUG-29）。
-            bridge::nudge_for_urgent(&background, urgent, &name, &params);
             return bridge::execute_call(
                 &pool,
                 urgent,

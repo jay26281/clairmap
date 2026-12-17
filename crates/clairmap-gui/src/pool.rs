@@ -59,7 +59,7 @@ pub(crate) const MAX_LEASES: usize = 1;
 
 /// 后台推进（`pipeline.run`）在跑时，普通的只读调用同一时刻至多几条（BUG-29，取能满足验收的最小值，实测见报告）。
 /// 推进期间每条读取都和它抢项目库，单条变慢；只有一条队时越积越长（中位约 9 秒、最长 20 多秒）。
-pub(crate) const MAX_LEASES_BUSY: usize = 2;
+pub(crate) const MAX_LEASES_BUSY: usize = 3;
 const _: () = assert!(MAX_LEASES_BUSY > MAX_LEASES, "推进时的位子要比平时多");
 
 /// 界面定时发的只读查询（后台循环的 `pipeline status`、定时刷新）自己那条道的位子数（BUG-29）。
