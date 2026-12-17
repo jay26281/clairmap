@@ -412,7 +412,12 @@ impl<'a, 'db> MentionProjection<'a, 'db> {
         if text.get(span.clone()) != Some(row.raw.as_str()) {
             return Ok(None);
         }
-        let projected = doc.spans.plan(&row.block_id, text).window(span);
+        let plan = doc.spans.plan(&row.block_id, text);
+        // 提及列表或详情中的字段可整体遮挡，短值也不必随原文发出。
+        if doc.spans.has_unmasked_short(&plan, text, span.clone()) {
+            return Ok(None);
+        }
+        let projected = plan.window(span);
         Ok(Some((projected.text.into_owned(), !projected.masked)))
     }
 
