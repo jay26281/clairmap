@@ -40,7 +40,7 @@ pub(super) fn status_with_fingerprint(
     let approved = store::state(view)?.approved(fingerprint);
     let work = pending_work(view, global, approved, fingerprint)?;
     status.pending = work.ready_documents;
-    status.upstream = work.waiting_count();
+    status.upstream = work.waiting_document_count();
     status.runnable = work.runnable();
     Ok(status)
 }
@@ -94,7 +94,8 @@ impl PendingWork {
         self.ready_documents != 0 || self.ready_entities != 0 || self.pii.ready
     }
 
-    pub(super) fn waiting_count(&self) -> u64 {
+    /// 将待分析资料、实体待办的阻塞资料和复核所等的证据资料按 ID 合并。
+    pub(super) fn waiting_document_count(&self) -> u64 {
         self.waiting_documents
             .iter()
             .chain(self.waiting_entities.values())
@@ -273,4 +274,27 @@ pub(crate) fn retry_failure(tx: &mut Tx<'_>, row: &FailureRow) -> Result<bool, S
         "document"
     };
     store::retry_scope(tx, kind, &row.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plt_019_upstream_wait_counts_distinct_documents_across_work_kinds() {
+        let work = PendingWork {
+            waiting_documents: BTreeSet::from(["doc_a".into(), "doc_b".into()]),
+            waiting_entities: BTreeMap::from([
+                ("ent_1".into(), "doc_a".into()),
+                ("ent_2".into(), "doc_c".into()),
+                ("ent_3".into(), "doc_c".into()),
+            ]),
+            pii: ProjectPiiWork {
+                ready: false,
+                waiting: vec!["doc_b".into(), "doc_c".into(), "doc_d".into()],
+            },
+            ..Default::default()
+        };
+        assert_eq!(work.waiting_document_count(), 4);
+    }
 }

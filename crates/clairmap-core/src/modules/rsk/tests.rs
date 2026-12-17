@@ -957,6 +957,8 @@ fn grf_008_project_pii_keeps_fixed_finding_between_risk_batches() {
             .read(|view| Ok(store::finding(view, id)?.unwrap().active))
             .unwrap()
     );
+    let finding = command(&engine, "finding.show", json!({"id":id}));
+    assert_eq!(finding["finding"]["disposition"]["disposition"], "fixed");
 }
 
 fn change_risk_dictionary(session: &project::ProjectSession) {
@@ -1705,6 +1707,70 @@ fn plt_019_grf_008_entity_work_waits_for_its_document_publication() {
     run();
     assert!(risk_row(&engine)["waiting"].is_null());
     assert_eq!(session.db.read(store::pending_entities).unwrap(), 0);
+}
+
+#[test]
+fn plt_019_grf_008_risk_slice_wraps_to_queue_head_only_once() {
+    use serde_json::json;
+    use std::time::Duration;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    stage_risk_document(&engine, &session, 10);
+    command(&engine, "finding.run", json!({}));
+    change_risk_dictionary(&session);
+    let tail = stage_risk_document(&engine, &session, 13);
+    assert_eq!(
+        risk_row(&engine)["pending"],
+        1,
+        "须在准备阶段才发现新的依赖"
+    );
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            let items = store::pending(&tx.query_view(), false, 2, None, None)?;
+            assert_eq!(items.len(), 1);
+            assert!(items[0].id == tail);
+            store::save_scan_checkpoint(
+                tx,
+                &store::ScanCheckpoint {
+                    after: Some(items[0].position()),
+                    single_next: false,
+                },
+            )
+        })
+        .unwrap();
+
+    let project_env = runtime.project_env();
+    let lock =
+        project::LifecycleLock::acquire(project_env.data_dir, Duration::from_secs(30)).unwrap();
+    let result = super::run::with_test_pipeline_attempts(2, || {
+        super::run(
+            &session,
+            &runtime.global,
+            &runtime.client,
+            RunOptions {
+                mode: RiskRunMode::Incremental,
+                budget: None,
+                interrupt: None,
+                yield_now: &|| false,
+                pipeline_batch_size: Some(1),
+            },
+            lock,
+        )
+        .unwrap()
+        .summary
+    });
+    assert_eq!(result.documents, 0);
+    assert_eq!(result.waiting_upstream, Some(1));
+    assert!(
+        !result.budget_reached,
+        "回到队首发现阻塞后应收尾，不能重复回绕耗尽预算"
+    );
 }
 
 #[test]

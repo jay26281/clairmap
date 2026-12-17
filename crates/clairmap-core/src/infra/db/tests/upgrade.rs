@@ -36,6 +36,7 @@
 //!
 //! 本文件在 `infra/db/tests` 下，种子 SQL 可以写任何模块的表（数据库层的测试代码免检 R1、R2、R5，见 xtask/src/storage_rules.rs）。
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -51,7 +52,8 @@ use clairmap_contracts::ingest::{
 use crate::config::{self, EnvSource};
 use crate::infra::crypto::keystore::{create_client, create_master_key, create_project_keys};
 use crate::infra::db::{
-    AuditDetail, Db, DbKind, ModuleMigrations, OpSpec, OpenOptions, SYS, SqlError, lint_schema,
+    AuditDetail, Db, DbKind, ModuleMigrations, OpSpec, OpenOptions, ReadOnlyDb, SYS, SqlError,
+    lint_schema,
 };
 use crate::infra::ids::uuid_v7;
 use crate::infra::jobs::{self, JobKind};
@@ -3484,8 +3486,47 @@ fn nfr_006_concurrent_qa_upgrade_applies_each_step_once() {
             (1..=2).contains(&after.len()),
             "每个打开者最多留一份密文备份"
         );
+        let old_steps: BTreeSet<_> = versions
+            .iter()
+            .flat_map(|(module, version)| {
+                (1..=*version).map(|step| (module.to_string(), i64::from(step)))
+            })
+            .collect();
+        let current_steps: BTreeSet<_> = current
+            .iter()
+            .flat_map(|module| {
+                module
+                    .steps
+                    .iter()
+                    .map(|step| (module.module.to_string(), i64::from(step.version)))
+            })
+            .collect();
+        let dir = env.root().join("backups");
+        let mut has_frozen_snapshot = false;
+        for name in &after {
+            let backup = ReadOnlyDb::open(&dir.join(name), &[0x41; 32], kind.clone())
+                .expect("以只读方式打开迁移备份");
+            let applied: BTreeSet<_> = backup
+                .read(|view| {
+                    view.query_all("SELECT module,version FROM sys_migration", &[], |row| {
+                        Ok((row.get_text(0)?, row.get_i64(1)?))
+                    })
+                })
+                .unwrap()
+                .into_iter()
+                .collect();
+            assert!(
+                old_steps.is_subset(&applied),
+                "备份应保留旧冻结点的每个步骤"
+            );
+            assert!(
+                applied.is_subset(&current_steps) && applied != current_steps,
+                "每份备份都须是迁移完成前的快照"
+            );
+            has_frozen_snapshot |= applied == old_steps;
+        }
+        assert!(has_frozen_snapshot, "至少一份备份取自旧冻结点");
         if let [first, second] = after.as_slice() {
-            let dir = env.root().join("backups");
             assert!(
                 fs::read(dir.join(first)).unwrap() != fs::read(dir.join(second)).unwrap(),
                 "相同的密文快照应复用同一份备份"

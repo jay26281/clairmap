@@ -351,7 +351,7 @@ fn summarize(
                     super::pipeline::pending_work(view, global, approved, &rules.fingerprint)?;
                 return Ok((
                     work.ready_documents,
-                    work.waiting_count(),
+                    work.waiting_document_count(),
                     store::pending_counts(view)?.1,
                     false,
                 ));
@@ -447,6 +447,7 @@ fn process(
     };
     let mut checkpoint = saved.clone();
     let mut after = saved.after.clone();
+    let mut may_wrap = after.is_some();
     let mut single_next = saved.single_next;
     let mut deferred = saved != store::ScanCheckpoint::default();
     let mut batches = Vec::new();
@@ -478,7 +479,7 @@ fn process(
                 } else {
                     // 本片只扫到队尾。下次从头重查曾经等待的待办。
                     checkpoint = store::ScanCheckpoint::default();
-                    if after.is_some() && after == saved.after {
+                    if after == saved.after && std::mem::take(&mut may_wrap) {
                         // 恢复发布可能先解开旧水位以前的待办。
                         after = None;
                         continue;

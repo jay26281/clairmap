@@ -86,7 +86,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         } else {
             Default::default()
         };
-        let upstream = work.waiting_count();
+        let upstream = work.waiting_document_count();
         let stale_findings = store::stale(view, self.fingerprint)?;
         let risk = if due || failed != 0 {
             RiskCoverage::Pending
