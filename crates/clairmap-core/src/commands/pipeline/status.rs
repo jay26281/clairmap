@@ -126,11 +126,11 @@ pub(super) fn describe(
                     row.xref_pending = (xref.pending != 0).then_some(xref.pending);
                     row.xref_backfill = xref.backfill.then_some(true);
                     row.xref_skipped = xref.skipped;
+                    // 即使其他资料等重抽，已发布且指纹相同的资料也能靠证明刷新继续分析。
                     row.summary_pending = (xref.pending != 0
                         || xref.backfill
-                        || (stale == 0
-                            && (graph::rule_proof_due(view, global)?
-                                || graph::summary_due(view, global)?)))
+                        || graph::rule_proof_due(view, global)?
+                        || (stale == 0 && graph::summary_due(view, global)?))
                     .then_some(true);
                     if xref.rules_changed {
                         wait(&mut row, WaitCondition::RulesChanged, 0);

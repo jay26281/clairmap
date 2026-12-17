@@ -859,6 +859,101 @@ fn grf_008_pipeline_refreshes_proof_after_dictionary_is_restored() {
 }
 
 #[test]
+fn grf_008_pipeline_refreshes_independent_proof_while_extraction_waits() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let publish = |label: &str| {
+        let body = format!("测试样本·虚拟数据 {label}\ninitial_password = Synthetic-{label}-u7!");
+        let note = command(&engine, "note.add", json!({"text":body,"no_parse":true}));
+        let doc = note["document_id"].as_str().unwrap();
+        graph::stage_paragraphs(&session, doc, 1, false, &[&body]);
+        command(
+            &engine,
+            "pipeline.run",
+            json!({"segment":["extract","graph"]}),
+        );
+        doc.to_owned()
+    };
+    let remove_dictionary = || {
+        let result = command(
+            &engine,
+            "dict.remove",
+            json!({"id":"example.risk-regression","from_project":true}),
+        );
+        assert_eq!(result["removed"], true);
+    };
+    let finding_ids = |doc: &str| {
+        command(&engine, "finding.list", json!({"doc":doc}))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+
+    change_risk_dictionary(&session);
+    let old = publish("old");
+    command(&engine, "pipeline.run", json!({}));
+    let old_ids = finding_ids(&old);
+    assert_eq!(old_ids.len(), 2);
+
+    remove_dictionary();
+    let current = publish("current");
+    command(
+        &engine,
+        "pipeline.run",
+        json!({"segment":["index","graph"]}),
+    );
+    assert_eq!(risk_row(&engine)["pending"], 1);
+    assert!(finding_ids(&current).is_empty());
+
+    change_risk_dictionary(&session);
+    remove_dictionary();
+    let status = command(&engine, "pipeline.status", json!({}));
+    let segments = status["segments"].as_array().unwrap();
+    let row = |segment: &str| {
+        segments
+            .iter()
+            .find(|row| row["segment"] == segment)
+            .unwrap()
+    };
+    assert_eq!(row("extract")["done"], 1);
+    assert_eq!(row("extract")["pending"], 0);
+    let awaiting_reextract = json!([{"condition":"rules_changed","count":1}]);
+    assert_eq!(row("extract")["waiting"], awaiting_reextract);
+    assert_eq!(row("graph")["done"], 2);
+    assert_eq!(row("graph")["pending"], 0);
+    assert_eq!(row("index")["state"], "idle");
+    assert_eq!(row("risk")["state"], "waiting");
+
+    let result = command(&engine, "pipeline.run", json!({}));
+    assert_eq!(
+        finding_ids(&current).len(),
+        2,
+        "旧资料仍等重抽时，普通流水线也应恢复独立资料的两条发现"
+    );
+    assert_eq!(finding_ids(&old), old_ids);
+    assert_eq!(
+        command(&engine, "finding.list", json!({"state":["gone"]}))["items"],
+        json!([])
+    );
+    assert_eq!(
+        command(&engine, "extract.status", json!({}))["documents_stale"],
+        1
+    );
+    let segments = result["segments"].as_array().unwrap();
+    let segment = |name: &str| segments.iter().find(|row| row["segment"] == name).unwrap();
+    assert_eq!(segment("extract")["waiting"], awaiting_reextract);
+    assert_eq!(segment("risk")["processed"], 1);
+}
+
+#[test]
 fn grf_008_entity_failure_is_visible_and_retryable_in_pipeline() {
     use serde_json::json;
 
