@@ -16,7 +16,7 @@ const nothing = (caughtUp: boolean): PipelineRun => ({
 });
 
 /** 假时钟：sleep 记成定时器，由测试推进虚拟时间；wake() 让正在睡的那一觉立即结束。 */
-function harness(options: { work: () => boolean; run: (count: number) => PipelineRun }) {
+function harness(options: { work: () => boolean; run: (count: number) => PipelineRun; urgent?: () => number }) {
   let now = 0;
   let timer: { at: number; resolve: () => void } | null = null;
   const sends: number[] = [];
@@ -40,9 +40,19 @@ function harness(options: { work: () => boolean; run: (count: number) => Pipelin
       new Promise<void>((resolve) => {
         timer = { at: now + ms, resolve };
       }),
+    ...(options.urgent
+      ? {
+          waitForeground: (ms: number) =>
+            options.urgent!() > 0
+              ? new Promise<void>((resolve) => {
+                  timer = { at: now + ms, resolve };
+                })
+              : Promise.resolve(),
+        }
+      : {}),
   };
   const flush = async (): Promise<void> => {
-    for (let index = 0; index < 20; index += 1) {
+    for (let index = 0; index < 200; index += 1) {
       await Promise.resolve();
     }
   };
@@ -155,5 +165,46 @@ describe("后台推进不空转（BUG-28）", () => {
     await mixed.advance(0);
     expect(mixed.sends.length).toBeGreaterThan(BUDGET_ONLY_LIMIT + 1);
     await mixed.stop();
+  });
+
+  it("plt_019 让行（yielded）不算进“连续用满预算”的计数，也不清零：连续几次让行后正常推进不进退避（BUG-29）", async () => {
+    const stuck: PipelineRun = { ...nothing(false), budget_reached: true };
+    const yielded: PipelineRun = { ...nothing(false), yielded: true };
+    // 让行几次之后来一次正常推进：直接接着发，不退避
+    const plan1 = [yielded, yielded, yielded, yielded, yielded, progressed(false), nothing(false)];
+    const loop1 = harness({ work: () => true, run: (count) => plan1[count - 1] ?? nothing(false), urgent: () => 0 });
+    await loop1.advance(0);
+    expect(loop1.sends.length).toBe(7);
+    await loop1.stop();
+    // 用满预算的零进展中间夹着让行：让行既不累加也不清零，第 4 次用满预算之后退避（第 6 次调用）
+    const plan2 = [stuck, stuck, yielded, stuck, yielded, stuck];
+    const loop2 = harness({ work: () => true, run: (count) => plan2[count - 1] ?? stuck, urgent: () => 0 });
+    await loop2.advance(0);
+    expect(loop2.sends.length).toBe(6);
+    await loop2.advance(5000);
+    expect(loop2.sends.length).toBe(7);
+    await loop2.stop();
+  });
+
+  it("plt_019 高优先读取让后台让行：读取一结束就接着推进，不死等空闲间隔；没有高优先读取时推进不受影响（BUG-29）", async () => {
+    let urgent = 1;
+    const plan = [{ ...nothing(false), yielded: true }, progressed(false), nothing(false)];
+    const loop = harness({ work: () => true, run: (count) => plan[count - 1] ?? nothing(false), urgent: () => urgent });
+    await loop.advance(100);
+    // 让行了、预览还在读：循环在等
+    expect(loop.sends).toEqual([0]);
+    // 预览读完（高优先读取全部结束时唤醒循环）：立即接着推进
+    urgent = 0;
+    await loop.wake();
+    expect(loop.sends.length).toBeGreaterThanOrEqual(2);
+    expect(loop.sends[1]).toBeLessThan(IDLE_MS);
+    await loop.stop();
+    // 让行时预览已经读完：不等，马上接着推进
+    const quick = harness({ work: () => true, run: (count) => plan[count - 1] ?? nothing(false), urgent: () => 0 });
+    await quick.advance(0);
+    expect(quick.sends.slice(0, 3)).toEqual([0, 0, 0]);
+    await quick.stop();
+    // 没有让行时：节奏照旧（有进展接着发）
+    expect(afterRun(true, progressed(false))).toBe("again");
   });
 });

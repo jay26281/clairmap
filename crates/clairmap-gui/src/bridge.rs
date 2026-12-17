@@ -266,6 +266,22 @@ pub(crate) fn dropped_outcome() -> Outcome {
     )
 }
 
+/// 这次调用是高优先的只读调用（前端标了 `urgent`、核心里不写）时，让正在跑的后台推进让行（BUG-29，[`Background::nudge`]）。
+/// 普通读取、后台读取、写命令都不触发（写命令另有等待让行的前台优先）。返回是否触发了。
+pub(crate) fn nudge_for_urgent(
+    background: &Background,
+    urgent: bool,
+    name: &str,
+    params: &Value,
+) -> bool {
+    if urgent && !writes(name, params) {
+        background.nudge();
+        true
+    } else {
+        false
+    }
+}
+
 /// 摘掉带这个队列标签、还在排队的普通读取（BUG-29）；已开始的不动。标签不合规时什么也不做。返回摘掉几条。
 pub(crate) fn cancel_queued(pool: &crate::pool::ReadPool<Engine>, tag: &str) -> usize {
     if valid_token(tag) {
@@ -749,6 +765,17 @@ impl Background {
         }
         drop(inner);
         ForegroundCall { owner: self }
+    }
+
+    /// 高优先的读取（预览这类）开始：置起进行中的后台推进的让行标志，不等它退出（BUG-29，用户点开预览比后台推进要紧）。
+    /// 与前台写命令同一个让行机制，核心在批边界收尾、结果标出让行；不计为前台命令，之后新开的推进不受影响。
+    /// 返回置起了几个。
+    pub(crate) fn nudge(&self) -> usize {
+        let inner = self.lock();
+        for flag in inner.running.values() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        inner.running.len()
     }
 
     /// 关闭窗口：置起所有后台调用的标志，等它们退出，至多 `wait`；返回是否都已退出。
@@ -1343,6 +1370,47 @@ mod tests {
         let after = Arc::new(AtomicBool::new(false));
         drop(background.begin(after.clone()));
         assert!(!after.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn plt_019_gui_urgent_reads_make_the_background_yield_without_waiting() {
+        // BUG-29：高优先的读取（预览这类）开始时置起进行中的后台推进的让行标志，不等它退出；
+        // 普通读取、后台读取不触发；之后新开的推进不受影响（不计为前台命令）。
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let background = super::Background::default();
+        let flag = Arc::new(AtomicBool::new(false));
+        let running = background.begin(flag.clone());
+        assert!(!super::nudge_for_urgent(
+            &background,
+            false,
+            "doc.show",
+            &json!({})
+        ));
+        assert!(!flag.load(Ordering::SeqCst), "普通读取不触发");
+        assert!(
+            !super::nudge_for_urgent(&background, true, "import", &json!({})),
+            "写命令不走这里"
+        );
+        assert!(!flag.load(Ordering::SeqCst));
+        let started = std::time::Instant::now();
+        assert!(super::nudge_for_urgent(
+            &background,
+            true,
+            "doc.show",
+            &json!({"content": true})
+        ));
+        assert!(flag.load(Ordering::SeqCst), "高优先读取置起让行");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(200),
+            "不等后台退出"
+        );
+        drop(running);
+        // 没有后台推进时什么也不做；之后新开的推进不带让行
+        assert_eq!(background.nudge(), 0);
+        let next = Arc::new(AtomicBool::new(false));
+        drop(background.begin(next.clone()));
+        assert!(!next.load(Ordering::SeqCst), "推进不受影响");
     }
 
     #[test]

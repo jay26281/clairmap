@@ -1,7 +1,7 @@
 // 后台流水线在界面里的共享状态（gui.md 第 6.16 节）：当前项目的 `pipeline.status`、本窗口的暂停，以及刷新节奏。
 // 面板开着时每 2 秒刷新，关着时随顶栏每 5 秒；切换项目立即重取。暂停是本窗口这次打开期间的会话状态，不持久化。
 
-import { app, availableAll, call, callBackground, cancelCall, foregroundBusy, onWriteDone, withProject } from "./state.svelte";
+import { app, availableAll, call, callBackground, cancelCall, foregroundBusy, onUrgentDone, onWriteDone, urgentInflight, withProject } from "./state.svelte";
 import { coreSource, hasWork, mockSource, PIPELINE_COMMANDS, runLoop, SEGMENTS, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
 import type { Outcome } from "./ipc";
 
@@ -157,6 +157,8 @@ export function startRunner(): () => void {
       };
     });
   const offWrite = onWriteDone(wake);
+  // 高优先读取（预览这类）全部结束：让行之后立即接着推进（BUG-29）。
+  const offUrgent = onUrgentDone(wake);
   // 窗口重新获得焦点、页面重新可见：立即看一次状态。
   const onFocus = (): void => wake();
   const onVisible = (): void => {
@@ -203,11 +205,17 @@ export function startRunner(): () => void {
         return outcome;
       },
       sleep,
+      waitForeground: async (ms) => {
+        if (urgentInflight() > 0) {
+          await sleep(ms);
+        }
+      },
     });
   void loop();
   return () => {
     stopped = true;
     offWrite();
+    offUrgent();
     window.removeEventListener("focus", onFocus);
     document.removeEventListener("visibilitychange", onVisible);
     watcher();

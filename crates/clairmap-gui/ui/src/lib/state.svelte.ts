@@ -590,13 +590,39 @@ function rotatePageQueue(): void {
   void cancelCommand(left).catch(() => false);
 }
 
+/** 在途的高优先读取个数（BUG-29：它们开始时后台推进让行，全部结束时唤醒推进循环）。 */
+let urgentCalls = 0;
+const urgentListeners = new Set<() => void>();
+
+export function urgentInflight(): number {
+  return urgentCalls;
+}
+
+/** 高优先读取全部结束时通知（后台推进循环据此立即接着推进，不再等空闲间隔）。返回注销函数。 */
+export function onUrgentDone(listener: () => void): () => void {
+  urgentListeners.add(listener);
+  return () => urgentListeners.delete(listener);
+}
+
 async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean, queue?: string): Promise<Outcome<T>> {
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
+  if (urgent) {
+    urgentCalls += 1;
+  }
   try {
     outcome = await run<T>(name, params, token, urgent, background, queue);
   } catch {
     outcome = channelError<T>();
+  } finally {
+    if (urgent) {
+      urgentCalls -= 1;
+      if (urgentCalls === 0) {
+        for (const listener of urgentListeners) {
+          listener();
+        }
+      }
+    }
   }
   pushCoreNotices(outcome);
   done();

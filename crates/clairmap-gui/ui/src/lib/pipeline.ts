@@ -357,6 +357,11 @@ export interface LoopDeps {
   run(): Promise<{ ok: boolean; data?: PipelineRun | null }>;
   /** 睡 ms 毫秒；写命令结束、窗口回到前台、切换项目时提前醒。 */
   sleep(ms: number): Promise<void>;
+  /**
+   * 让行之后等前台（BUG-29）：还有高优先的读取在途就等它们结束（至多 ms），没有就立即返回；
+   * 前台写命令在跑由循环开头的 `ready` 接着等。缺省同 `sleep`。
+   */
+  waitForeground?(ms: number): Promise<void>;
 }
 
 /** 空闲时多久看一次状态。 */
@@ -401,7 +406,10 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
       break;
     }
     await deps.refresh();
-    budgetStreak = outcome.ok && budgetOnly(outcome.data) ? budgetStreak + 1 : 0;
+    // 让行（yielded）不算进去，也不清零：用户连续点开预览时不会把后台推到退避（BUG-29）。
+    if (!(outcome.ok && outcome.data?.yielded)) {
+      budgetStreak = outcome.ok && budgetOnly(outcome.data) ? budgetStreak + 1 : 0;
+    }
     // 连续用满预算却推不动：超过上限后按没进展退避（BUG-29）。
     const next = budgetStreak > BUDGET_ONLY_LIMIT ? "backoff" : afterRun(outcome.ok, outcome.data);
     if (next === "backoff") {
@@ -411,8 +419,11 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
       continue;
     }
     backoff = 0;
-    if (next === "wait_foreground" || next === "idle") {
-      // 让给了前台命令，或已追平：等唤醒，至多一个空闲间隔，醒来先看状态再决定。
+    if (next === "wait_foreground") {
+      // 让给了前台：高优先读取一结束就接着推进；前台写命令由循环开头接着等（兜底一个空闲间隔）。
+      await (deps.waitForeground ?? deps.sleep)(IDLE_MS);
+    } else if (next === "idle") {
+      // 已追平：等唤醒，至多一个空闲间隔，醒来先看状态再决定。
       await deps.sleep(IDLE_MS);
     }
     // 还有待办（或被取消、改跟新项目）：不经过定时器，直接回到循环开头。
