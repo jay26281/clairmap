@@ -313,25 +313,90 @@ export function etaParts(secs: number | undefined): { unit: "lt_minute" | "minut
 // —— 后台推进的节奏（gui.md 第 6.16 节） ——
 
 /**
- * 一次 `pipeline.run` 返回之后怎么走（gui.md 第 6.16 节“后台推进”，BUG-11）：
+ * 一次 `pipeline.run` 返回之后怎么走（gui.md 第 6.16 节“后台推进”，BUG-11、BUG-28）：
  * - `wait_foreground`：让给了前台命令。让行是等待、不是失败：不重发、不加退避，等前台写命令结束的唤醒（兜底一个空闲间隔）。
- * - `again`：有推进、已追平，或被取消（切换项目）：回到循环开头直接发下一次。
- * - `backoff`：调用失败，或什么也没推进（别的程序占着锁）：退避再试。
+ * - `again`：有推进、还没追平，或被取消（切换项目）：回到循环开头直接发下一次。
+ * - `idle`：有推进并且已追平：不立即重发，等一个空闲间隔（写命令结束、窗口回到前台、切换项目时提前醒）再看状态。
+ *   只信可能过时的状态会空转：追平后读到的状态还说有待办，就会连发（BUG-28）。
+ * - `backoff`：调用失败，或各段处理数都是 0（别的程序占着锁、沙箱用不了、核心与状态说法对不上……）：退避再试。
+ *   零进展不管说没说追平都退避，失败数不算进展；例外是这次用完了预算（`budget_reached`）：核心整段都在干活，不是空转。
  */
-export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wait_foreground" | "again" | "backoff" {
+export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wait_foreground" | "again" | "idle" | "backoff" {
   if (!ok || !run) {
     return "backoff";
   }
   if (run.yielded) {
     return "wait_foreground";
   }
-  const progressed = run.segments.some((segment) => segment.processed > 0);
-  return progressed || run.caught_up || run.interrupted ? "again" : "backoff";
+  if (run.interrupted) {
+    return "again";
+  }
+  // 用完了预算也算在干活：核心一轮有进展就推到预算用完，没进展才提前收（单项的图谱投影或索引跨片时处理数可能是 0）。
+  // 已知限制：某一段若每次都用满预算却始终推不动，这里会一直接着推（每次约 30 秒）。不是连发空转，但机器一直忙；
+  // 留待 BUG-29 或性能那一版再管。
+  const progressed = run.segments.some((segment) => segment.processed > 0) || run.budget_reached === true;
+  if (!progressed) {
+    return "backoff";
+  }
+  return run.caught_up ? "idle" : "again";
 }
 
 /** 锁被别的程序占着或调用失败时的退避：5 秒起，翻倍，至多 60 秒。 */
 export function nextBackoff(previous: number): number {
   return previous === 0 ? 5000 : Math.min(previous * 2, 60000);
+}
+
+/** 后台推进循环要的几样（pipeline-state.svelte.ts 接上真实的状态、调用与可唤醒的睡眠；测试接假时钟）。 */
+export interface LoopDeps {
+  stopped(): boolean;
+  /** 能发调用：有数据来源、有当前项目、没有整体暂停、本窗口没有写命令在跑。 */
+  ready(): boolean;
+  /** 取一次 `pipeline.status`。 */
+  refresh(): Promise<void>;
+  /** 按刚取到的状态，没暂停的段里还有可做的事。 */
+  hasWork(): boolean;
+  run(): Promise<{ ok: boolean; data?: PipelineRun | null }>;
+  /** 睡 ms 毫秒；写命令结束、窗口回到前台、切换项目时提前醒。 */
+  sleep(ms: number): Promise<void>;
+}
+
+/** 空闲时多久看一次状态。 */
+export const IDLE_MS = 5000;
+
+/** 后台推进的循环（gui.md 第 6.16 节“后台推进”）：每一步按上一次 `pipeline.run` 自己的返回决定，不只信状态（BUG-28）。 */
+export async function runLoop(deps: LoopDeps): Promise<void> {
+  let backoff = 0;
+  while (!deps.stopped()) {
+    if (!deps.ready()) {
+      // 前台写命令在跑：不发调用（Rust 一侧已让后台让行），等它结束时唤醒。
+      await deps.sleep(IDLE_MS);
+      continue;
+    }
+    await deps.refresh();
+    if (!deps.hasWork()) {
+      backoff = 0;
+      await deps.sleep(IDLE_MS);
+      continue;
+    }
+    const outcome = await deps.run();
+    if (deps.stopped()) {
+      break;
+    }
+    await deps.refresh();
+    const next = afterRun(outcome.ok, outcome.data);
+    if (next === "backoff") {
+      // 调用失败，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。
+      backoff = nextBackoff(backoff);
+      await deps.sleep(backoff);
+      continue;
+    }
+    backoff = 0;
+    if (next === "wait_foreground" || next === "idle") {
+      // 让给了前台命令，或已追平：等唤醒，至多一个空闲间隔，醒来先看状态再决定。
+      await deps.sleep(IDLE_MS);
+    }
+    // 还有待办（或被取消、改跟新项目）：不经过定时器，直接回到循环开头。
+  }
 }
 
 /**

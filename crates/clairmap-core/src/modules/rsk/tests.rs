@@ -95,6 +95,160 @@ fn params(
 }
 
 #[test]
+fn grf_007_acceptance_expires_when_the_local_date_advances() {
+    #[cfg(unix)]
+    {
+        const CHILD: &str = "CLAIRMAP_TEST_ACCEPTANCE_LOCAL_DAY";
+        if std::env::var_os(CHILD).is_none() {
+            // 子进程单独设置东八区，避免并行测试共享的时区被修改。
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "modules::rsk::tests::grf_007_acceptance_expires_when_the_local_date_advances",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("TZ", "CST-8")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+    }
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let mut finding = draft();
+    finding.evidence.push(evidence("doc_001"));
+    let until = "2026-12-18";
+    let spec = || OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id);
+    session
+        .db
+        .write(spec(), |tx| {
+            store::persist(tx, &finding, "test")?;
+            let latest = FindingDecisionHistory {
+                operation_id: "operation".into(),
+                client_id: runtime.client.client_id().into(),
+                time: decision::time(tx.hlc_packed())?,
+                payload: FindingDecisionPayload::SetDisposition {
+                    finding_id: finding.id.clone(),
+                    disposition: Disposition::Accepted,
+                    reason: Some(DispositionReason::BusinessNeed),
+                    note: None,
+                    until: Some(until.into()),
+                },
+            };
+            // 东八区 12 月 19 日零点对应 UTC 12 月 18 日 16:00。
+            #[cfg(unix)]
+            let midnight = 1_797_609_600;
+            #[cfg(not(unix))]
+            let midnight = u64::try_from(
+                tx.query_view()
+                    .query_i64("SELECT unixepoch('2026-12-19 00:00:00','utc')", &[])?,
+            )
+            .unwrap();
+            let cases = [
+                (midnight - 1, until, FindingState::Accepted),
+                (midnight, "2026-12-19", FindingState::New),
+            ];
+
+            for materialized in [false, true] {
+                if materialized {
+                    store::initialize_totals(tx)?;
+                }
+                // 旧版可能已经按 UTC 把这条接受风险的派生状态置为 new。
+                for projected in [FindingState::Accepted, FindingState::New] {
+                    store::set_display(tx, &finding.id, projected, Some(until))?;
+                    let view = tx.query_view();
+                    for (unix_seconds, expected_date, state) in cases {
+                        let today = decision::local_date(&view, unix_seconds * 1_000)?;
+                        assert_eq!(today, expected_date);
+                        let display =
+                            decision::display(&view, &finding.id, true, Some(&latest), &today)?;
+                        assert_eq!(display.state, state, "期限当日最后一秒仍应接受风险");
+                        assert_eq!(display.expired, state == FindingState::New);
+
+                        let filter = Filter {
+                            state: vec![state],
+                            ..Filter::default()
+                        };
+                        let items =
+                            store::page(&view, &filter, &today, FindingSort::Severity, None, 1)?;
+                        assert_eq!(items.len(), 1, "列表筛选须与详情使用同一到期边界");
+                        let counts = store::counts(&view, &Filter::default(), &today)?;
+                        assert_eq!(counts.len(), 1);
+                        assert_eq!(counts[0].state, state, "统计须与详情使用同一到期边界");
+                        assert_eq!(counts[0].count, 1);
+                    }
+                }
+            }
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn grf_007_acceptance_rejects_past_until_and_accepts_today() {
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let mut finding = draft();
+    finding.evidence.push(evidence("doc_001"));
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+            |tx| store::persist(tx, &finding, "test"),
+        )
+        .unwrap();
+
+    let mut request = serde_json::json!({
+        "id": [finding.id], "as": "accepted", "reason": "business_need", "until": "2000-01-01"
+    });
+    let rejected = engine.run_command("finding.decide", request.clone());
+    assert_eq!(
+        rejected.err().map(|error| error.code),
+        Some(clairmap_contracts::cli::ErrorCode::Usage),
+        "过去的接受风险期限应返回用法错误"
+    );
+    let unix_seconds = 1_797_609_599_i64;
+    let today = session
+        .db
+        .read(|view| {
+            view.query_text(
+                "SELECT date(?1,'unixepoch','localtime')",
+                &[unix_seconds.into()],
+            )
+        })
+        .unwrap();
+    request["until"] = today.into();
+    let accepted = decision::decide_with_clock(
+        &session,
+        &runtime.client,
+        serde_json::from_value(request).unwrap(),
+        || u64::try_from(unix_seconds).unwrap() * 1_000,
+    )
+    .unwrap();
+    assert_eq!(accepted.items[0].state, FindingState::Accepted);
+    let show = engine
+        .run_command("finding.show", serde_json::json!({"id": finding.id}))
+        .unwrap();
+    assert_eq!(show.data["decisions"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn grf_007_signed_disposition_survives_recalculation_and_merge_and_detects_tampering() {
     let env = Env::new();
     let engine = env.engine();
@@ -274,7 +428,7 @@ fn grf_003_indexed_detail_marks_and_stats_preserve_scope_and_expiry() {
             let related = store::related(view, &row)?;
             assert_eq!(related.len(), 1);
             assert_eq!(related[0].id, same_anchor.id);
-            let days = [("2026-12-14", 1), ("2026-12-15", 2)];
+            let days = [("2026-12-14", 1), ("2026-12-15", 1), ("2026-12-16", 2)];
             for (date, new_count) in days {
                 let counts = store::counts(view, &Default::default(), date)?;
                 assert_eq!(

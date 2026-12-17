@@ -198,15 +198,28 @@ fn show(value: &Value) -> Option<String> {
                 let _ = writeln!(out, "{}  清除处置", safe_display(&decision.time.time));
             }
             FindingDecisionPayload::SetDisposition {
-                disposition, note, ..
+                disposition,
+                reason,
+                note,
+                until,
+                ..
             } => {
-                let _ = writeln!(
+                let _ = write!(
                     out,
-                    "{}  {}  {}",
+                    "{}  {}",
                     safe_display(&decision.time.time),
-                    disposition.as_str(),
-                    safe_display(note.as_deref().unwrap_or_default())
+                    disposition.as_str()
                 );
+                if let Some(reason) = reason {
+                    let _ = write!(out, "  原因 {}", reason.as_str());
+                }
+                if let Some(until) = until {
+                    let _ = write!(out, "  期限 {}", safe_display(&until));
+                }
+                if let Some(note) = note {
+                    let _ = write!(out, "  {}", safe_display(&note));
+                }
+                out.push('\n');
             }
         }
     }
