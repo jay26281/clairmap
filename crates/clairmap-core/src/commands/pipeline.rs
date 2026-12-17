@@ -799,12 +799,12 @@ fn batch(
                 lock,
             );
             match result {
-                Ok(result) => {
-                    let queue_advanced = if result.documents == 0 && !result.yielded {
-                        session.db.read(rsk::queued).map_err(db_error)?.0 < pending
-                    } else {
-                        false
-                    };
+                Ok(outcome) => {
+                    let result = outcome.summary;
+                    let queue_advanced = outcome.scan_advanced
+                        || (result.documents == 0
+                            && !result.yielded
+                            && session.db.read(rsk::queued).map_err(db_error)?.0 < pending);
                     Ok(Batch::Risk {
                         result,
                         previous_failures: failed,

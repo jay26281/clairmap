@@ -2364,6 +2364,9 @@ fn run_point_with_legacy(
         .find(|point| point.name == name)
         .unwrap_or_else(|| panic!("没有冻结点 {name}"));
     let env = fixture_parent.map_or_else(Env::new, Env::new_in);
+    if fixture_parent.is_some() {
+        clairmap_platform::ensure_private_dir(&env.root()).expect("收紧验收夹具根目录权限");
+    }
     let data_dir = env.data_dir();
     let project_id = uuid_v7().expect("项目 ID");
     let project_dir = project::project_dir(&data_dir, &project_id);
@@ -2459,6 +2462,9 @@ fn run_point_with_legacy(
 
     if fixture_parent.is_some() {
         // 两个旧库均已关闭。交给独立的新版 CLI 做首次升级。
+        let keys =
+            clairmap_platform::check_private_dir(&env.key_dir()).expect("核对夹具密钥目录权限");
+        assert!(keys.is_ok(), "夹具密钥目录及其文件须通过权限检查");
         fs::write(env.root().join("project-id.txt"), format!("{project_id}\n"))
             .expect("登记夹具项目 ID");
         let root = env.keep();

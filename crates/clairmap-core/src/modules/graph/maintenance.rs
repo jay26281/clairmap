@@ -1594,6 +1594,24 @@ pub(crate) fn risk_waiting_documents(
         &[docs.as_str().into(), fingerprint.into()],
         |row| row.get_text(0),
     )?;
+    current_risk_sources(view, candidates)
+}
+
+/// 有上一版的待发布资料，供风险段查找已登记的证据依赖。
+pub(crate) fn risk_republishing_documents(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    let candidates = view.query_all(
+        "SELECT document_id FROM grf_doc_projection
+         WHERE state='pending' AND published_input IS NOT NULL",
+        &[],
+        |row| row.get_text(0),
+    )?;
+    current_risk_sources(view, candidates)
+}
+
+fn current_risk_sources(
+    view: &Query<'_>,
+    candidates: Vec<String>,
+) -> Result<Vec<String>, SqlError> {
     let mut waiting = Vec::new();
     for doc in candidates {
         if ingest::document_visibility(view, &doc)? == Some(ingest::DocumentVisibility::Current)

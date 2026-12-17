@@ -148,12 +148,14 @@ pub(super) fn pending(
     approved: bool,
     limit: u32,
     after: Option<&QueuePosition>,
+    waiting: Option<&str>,
 ) -> Result<Vec<Pending>, SqlError> {
     view.query_all(
         &format!(
             "SELECT kind,scope_id,reason,queued_hlc FROM rsk_pending
           WHERE {ELIGIBLE} AND error_class IS NULL
             AND (queued_hlc,kind,scope_id)>(?3,?4,?5)
+            AND (?6 IS NULL OR kind<>'document' OR scope_id NOT IN (SELECT value FROM json_each(?6)))
           ORDER BY queued_hlc,kind,scope_id LIMIT ?2"
         ),
         &[
@@ -162,6 +164,7 @@ pub(super) fn pending(
             after.map_or(i64::MIN, |item| item.stamp).into(),
             after.map_or("", |item| item.kind.as_str()).into(),
             after.map_or("", |item| item.id.as_str()).into(),
+            waiting.into(),
         ],
         |row| {
             let reason = row.get_text(2)?;
@@ -631,6 +634,9 @@ pub(super) fn profile_indexed(view: &Query<'_>, doc: &str) -> Result<bool, SqlEr
 }
 
 pub(super) fn input_keys(view: &Query<'_>, docs: &[String]) -> Result<BTreeSet<String>, SqlError> {
+    if docs.is_empty() {
+        return Ok(BTreeSet::new());
+    }
     let keys = encode(&docs)?;
     Ok(view
         .query_all(

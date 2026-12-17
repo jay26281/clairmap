@@ -139,7 +139,12 @@ impl RiskRules {
     pub fn fingerprint(global: &Query<'_>, project: &Query<'_>) -> Result<String, SqlError> {
         static BUILTIN: OnceLock<String> = OnceLock::new();
         if extract::has_user_dictionaries(global, project)? {
-            return Ok(Self::assemble(global, project)?.fingerprint);
+            return extract::cached_fingerprint(
+                global,
+                project,
+                extract::FingerprintUse::Risk,
+                || Ok(Self::assemble(global, project)?.fingerprint),
+            );
         }
         if let Some(fingerprint) = BUILTIN.get() {
             return Ok(fingerprint.clone());

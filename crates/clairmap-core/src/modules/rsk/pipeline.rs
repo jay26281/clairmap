@@ -31,10 +31,8 @@ pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<PipelineSta
     let mut status = status_for(view, &fingerprint)?;
     if status.pending > 0 {
         let approved = store::state(view)?.approved(&fingerprint);
-        let docs = pending_documents(view, approved)?;
-        let mut waiting = recorded_waits(view, global, approved, &fingerprint)?;
-        waiting.extend(graph::risk_waiting_documents(view, global, &docs)?);
-        status.upstream = waiting.len() as u64;
+        let work = document_work(view, global, approved, &fingerprint)?;
+        status.upstream = work.waiting.len() as u64;
         status.runnable = status.pending > status.upstream
             || store::entity_due(view)?
             || store::project_pii_due(view)?;
@@ -42,56 +40,65 @@ pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<PipelineSta
     Ok(status)
 }
 
-fn pending_documents(view: &Query<'_>, approved: bool) -> Result<Vec<String>, SqlError> {
-    Ok(store::document_queue(view, approved)?
-        .into_iter()
-        .filter(|row| row.authorized && row.error.is_none())
-        .map(|row| row.document)
-        .collect())
+#[derive(Default)]
+pub(super) struct DocumentWork {
+    pub(super) waiting: BTreeSet<String>,
+    pub(super) ready: u64,
 }
 
-fn recorded_waits(
+pub(super) fn document_work(
     view: &Query<'_>,
     global: &Query<'_>,
     approved: bool,
     fingerprint: &str,
-) -> Result<BTreeSet<String>, SqlError> {
-    let waits = store::upstream_waits(
+) -> Result<DocumentWork, SqlError> {
+    let docs: Vec<_> = store::document_queue(view, approved)?
+        .into_iter()
+        .filter(|row| row.authorized && row.error.is_none())
+        .map(|row| row.document)
+        .collect();
+    if docs.is_empty() {
+        return Ok(DocumentWork::default());
+    }
+
+    let recorded = store::upstream_waits(
         view,
         approved,
         fingerprint,
         graph::publication_generation(view)?,
     )?;
-    let blockers: Vec<_> = waits
+    let sources: Vec<_> = recorded
         .iter()
         .map(|(_, blocker)| blocker.clone())
+        .chain(docs.iter().cloned())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
     // 证明刷新或资料退役可能不改变图谱代次，仍按当下的发布状态核对阻塞资料。
-    let blocked: BTreeSet<_> = graph::risk_waiting_documents(view, global, &blockers)?
+    let blocked: BTreeSet<_> = graph::risk_waiting_documents(view, global, &sources)?
         .into_iter()
         .collect();
-    Ok(waits
+
+    // 已经有上一版的证据依赖无需逐份重新准备。项目级个人信息有独立的复核范围。
+    let republishing = graph::risk_republishing_documents(view)?;
+    let mut keys = store::input_keys(view, &republishing)?;
+    keys.remove("project_pii");
+    let related = store::input_documents(view, &keys)?;
+    let mut waiting: BTreeSet<_> = recorded
         .into_iter()
         .filter(|(_, blocker)| blocked.contains(blocker))
         .map(|(doc, _)| doc)
-        .collect())
-}
+        .collect();
 
-pub(super) fn runnable_after_recorded_waits(
-    view: &Query<'_>,
-    global: &Query<'_>,
-    approved: bool,
-    fingerprint: &str,
-) -> Result<bool, SqlError> {
-    let mut waiting = recorded_waits(view, global, approved, fingerprint)?;
-    if waiting.is_empty() || store::entity_due(view)? || store::project_pii_due(view)? {
-        return Ok(true);
-    }
-    let docs = pending_documents(view, approved)?;
-    waiting.extend(graph::risk_waiting_documents(view, global, &docs)?);
-    Ok(waiting.len() < docs.len())
+    let pending = docs.len() as u64;
+    waiting.extend(
+        docs.into_iter()
+            .filter(|doc| blocked.contains(doc) || related.contains(doc)),
+    );
+    Ok(DocumentWork {
+        ready: pending - waiting.len() as u64,
+        waiting,
+    })
 }
 
 pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<PipelineStatus, SqlError> {

@@ -42,6 +42,12 @@ struct ProcessOutcome {
     failed: u64,
     first_batch_fetch_ms: Option<u64>,
     budget_reached: bool,
+    scan_advanced: bool,
+}
+
+pub(crate) struct RunOutcome {
+    pub(crate) summary: FindingRun,
+    pub(crate) scan_advanced: bool,
 }
 
 #[cfg(test)]
@@ -205,32 +211,7 @@ pub(crate) fn run(
     signer: &ClientIdentity,
     options: RunOptions<'_>,
     lifecycle: LifecycleLock,
-) -> Result<FindingRun, Error> {
-    run_batches(session, global, signer, options, lifecycle)
-}
-
-fn empty() -> FindingRun {
-    FindingRun {
-        documents: 0,
-        findings_new: 0,
-        findings_changed: 0,
-        findings_gone: 0,
-        pending: 0,
-        failed: 0,
-        caught_up: false,
-        interrupted: false,
-        budget_reached: false,
-        yielded: false,
-    }
-}
-
-fn run_batches(
-    session: &ProjectSession,
-    global: &Db,
-    signer: &ClientIdentity,
-    options: RunOptions<'_>,
-    lifecycle: LifecycleLock,
-) -> Result<FindingRun, Error> {
+) -> Result<RunOutcome, Error> {
     let started = Instant::now();
     session.db.set_statement_cache_capacity(96);
     let pipeline = options.pipeline_batch_size.is_some();
@@ -238,21 +219,24 @@ fn run_batches(
         session.db.set_writer_page_cache_kib(16 * 1024);
     }
     let ids = HmacIds::new(session.keys.id_key());
-    let (rules, has_work, rules_load_ms) = global.read(|global| {
+    let (rules, has_work, waiting, rules_load_ms) = global.read(|global| {
         Ok(session.db.read(|view| {
             let load_started = Instant::now();
             let rules = RiskRules::load(global, view)?;
             let rules_load_ms = elapsed_ms(load_started);
             let state = store::state(view)?;
             let approved = state.approved(&rules.fingerprint);
-            let has_work = (store::due(view, approved)?
+            let due = store::due(view, approved)?;
+            let work = if pipeline && due {
+                super::pipeline::document_work(view, global, approved, &rules.fingerprint)?
+            } else {
+                Default::default()
+            };
+            let has_work = (due
                 && (!pipeline
-                    || super::pipeline::runnable_after_recorded_waits(
-                        view,
-                        global,
-                        approved,
-                        &rules.fingerprint,
-                    )?))
+                    || work.ready != 0
+                    || store::entity_due(view)?
+                    || store::project_pii_due(view)?))
                 || match options.mode {
                     RiskRunMode::All => {
                         !graph::published_risk_inputs(view)?.is_empty()
@@ -262,14 +246,24 @@ fn run_batches(
                     RiskRunMode::RetryFailed => store::pending_counts(view)?.1 != 0,
                     RiskRunMode::Incremental => false,
                 };
-            Ok((rules, has_work, rules_load_ms))
+            Ok((rules, has_work, work.waiting, rules_load_ms))
         }))
     })??;
     let mut result = empty();
     if !has_work {
-        summarize(session, &rules, pipeline, &mut result)?;
-        return Ok(result);
+        if pipeline {
+            result.failed = session.db.read(store::pending_counts)?.1;
+        } else {
+            summarize(session, global, &rules, false, &mut result)?;
+        }
+        return Ok(RunOutcome {
+            summary: result,
+            scan_advanced: false,
+        });
     }
+    let waiting = (!waiting.is_empty())
+        .then(|| store::encode(&waiting))
+        .transpose()?;
     let mut op = session.db.begin_op(
         OpSpec::new(AuditAction::RiskAnalyze, session.via)
             .target(&session.id)
@@ -286,6 +280,7 @@ fn run_batches(
         &ids,
         &rules,
         &options,
+        waiting.as_deref(),
         started,
         &mut result,
     );
@@ -296,7 +291,7 @@ fn run_batches(
             return Err(error);
         }
     };
-    summarize(session, &rules, pipeline, &mut result)?;
+    summarize(session, global, &rules, pipeline, &mut result)?;
     let mut detail = AuditDetail::new()
         .label("mode", options.mode.as_str())
         .count("documents", result.documents)
@@ -315,19 +310,48 @@ fn run_batches(
         detail = detail.flag("budget_reached", true);
     }
     op.finish_by_ref(detail)?;
-    Ok(result)
+    Ok(RunOutcome {
+        summary: result,
+        scan_advanced: outcome.scan_advanced,
+    })
+}
+
+fn empty() -> FindingRun {
+    FindingRun {
+        documents: 0,
+        findings_new: 0,
+        findings_changed: 0,
+        findings_gone: 0,
+        pending: 0,
+        failed: 0,
+        caught_up: false,
+        interrupted: false,
+        budget_reached: false,
+        yielded: false,
+    }
 }
 
 fn summarize(
     session: &ProjectSession,
+    global: &Db,
     rules: &RiskRules,
     pipeline: bool,
     result: &mut FindingRun,
 ) -> Result<(), Error> {
     if pipeline {
-        (result.pending, result.failed) = session.db.read(|view| {
-            store::active_counts(view, store::state(view)?.approved(&rules.fingerprint))
-        })?;
+        (result.pending, result.failed) = global.read(|global| {
+            Ok(session.db.read(|view| {
+                let approved = store::state(view)?.approved(&rules.fingerprint);
+                let (pending, failed) = store::active_counts(view, approved)?;
+                let ready = if pending == 0 {
+                    0
+                } else {
+                    super::pipeline::document_work(view, global, approved, &rules.fingerprint)?
+                        .ready
+                };
+                Ok((ready, failed))
+            }))
+        })??;
         return Ok(());
     }
     let state = session
@@ -349,6 +373,7 @@ fn process(
     ids: &HmacIds,
     rules: &RiskRules,
     options: &RunOptions<'_>,
+    waiting: Option<&str>,
     started: Instant,
     result: &mut FindingRun,
 ) -> Result<ProcessOutcome, Error> {
@@ -431,7 +456,7 @@ fn process(
                 };
                 let mut batch = session
                     .db
-                    .read(|view| store::pending(view, approved, limit, after.as_ref()))?;
+                    .read(|view| store::pending(view, approved, limit, after.as_ref(), waiting))?;
                 if let Some(first) = batch.first() {
                     outcome
                         .first_batch_fetch_ms
@@ -444,6 +469,11 @@ fn process(
                 } else {
                     // 本片只扫到队尾。下次从头重查曾经等待的待办。
                     checkpoint = store::ScanCheckpoint::default();
+                    if after.is_some() && after == saved.after {
+                        // 恢复发布可能先解开旧水位以前的待办。
+                        after = None;
+                        continue;
+                    }
                     if !session.db.read(store::project_pii_due)? {
                         break;
                     }
@@ -660,6 +690,7 @@ fn process(
         })?;
     }
     outcome.budget_reached = budget_reached();
+    outcome.scan_advanced = save_checkpoint && checkpoint != store::ScanCheckpoint::default();
     Ok(outcome)
 }
 

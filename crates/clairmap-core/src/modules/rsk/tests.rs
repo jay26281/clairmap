@@ -560,6 +560,73 @@ value = "risk-regression"
 }
 
 #[test]
+fn plt_019_pipeline_status_reuses_rule_fingerprints_until_dictionary_changes() {
+    use crate::modules::extract;
+    use serde_json::json;
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    stage_risk_document(&engine, &session, 1);
+
+    let lookup_status = || {
+        command(&engine, "pipeline.status", json!({}))["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["segment"] == "extract")
+            .unwrap()["waiting"]
+            .clone()
+    };
+    let lookup_risk = || {
+        runtime
+            .global
+            .read(|global| {
+                Ok(session
+                    .db
+                    .read(|project| crate::risk_read::RiskRules::fingerprint(global, project)))
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let previous_risk = lookup_risk();
+    change_risk_dictionary(&session);
+    let previous_assemblies = extract::assembly_count();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        lookup_status(),
+        json!([{"condition":"rules_changed","count":1}])
+    );
+    let cold_ms = started.elapsed().as_millis();
+    let changed_risk = lookup_risk();
+    assert_ne!(changed_risk, previous_risk);
+    let assembled = extract::assembly_count();
+    assert!(assembled > previous_assemblies);
+    let mut warm_ms = [0; 5];
+    for ms in &mut warm_ms {
+        let started = std::time::Instant::now();
+        assert_eq!(
+            lookup_status(),
+            json!([{"condition":"rules_changed","count":1}])
+        );
+        *ms = started.elapsed().as_millis();
+    }
+    warm_ms.sort_unstable();
+    eprintln!(
+        "同一进程 pipeline status：首查 {cold_ms} ms，热查询中位 {} ms",
+        warm_ms[2]
+    );
+    assert_eq!(lookup_risk(), changed_risk);
+    assert_eq!(extract::assembly_count(), assembled);
+
+    extract::remove_dict(&session.db, session.via, "example.risk-regression", true).unwrap();
+    assert!(lookup_status().is_null());
+    assert_eq!(lookup_risk(), previous_risk);
+}
+
+#[test]
 fn grf_008_risk_audit_records_rules_and_first_nonempty_batch_timings() {
     use serde_json::json;
 
@@ -772,6 +839,98 @@ fn grf_008_partial_publication_keeps_shared_findings_until_evidence_is_ready() {
 }
 
 #[test]
+fn plt_019_grf_008_half_published_queue_reports_shared_upstream_waits() {
+    use serde_json::json;
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let docs: Vec<_> = (0..41)
+        .map(|n| queue_risk_document(&engine, &session, 10 + n * 3))
+        .collect();
+    graph::with_test_run_budget(Duration::from_secs(120), || {
+        command(
+            &engine,
+            "pipeline.run",
+            json!({"segment":["extract","graph"]}),
+        );
+    });
+    assert_eq!(command(&engine, "finding.run", json!({}))["documents"], 41);
+    let live_findings = || {
+        command(&engine, "finding.list", json!({"limit":200}))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    let before = live_findings();
+    assert!(!before.is_empty());
+
+    change_risk_dictionary(&session);
+    graph::with_test_run_budget(Duration::ZERO, || {
+        command(&engine, "extract.run", json!({"stale":true}));
+    });
+    graph::stage_partial_publication(&session, &runtime, &docs[1], &docs[0]);
+    session
+        .db
+        .read(|view| {
+            assert!(graph::risk_input(view, &docs[0])?.is_none());
+            assert_eq!(graph::published_risk_count(view)?, 40);
+            assert_eq!(store::document_queue(view, true)?.len(), 40);
+            Ok(())
+        })
+        .unwrap();
+    let audits = || {
+        crate::modules::audit::list_events(&session.db)
+            .unwrap()
+            .iter()
+            .filter(|event| event.action == "risk_analyze")
+            .count()
+    };
+    let before_audits = audits();
+    let run = super::run::with_test_pipeline_attempts(1, || {
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+    });
+    let risk = run["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["segment"] == "risk")
+        .unwrap();
+    assert_eq!(risk["processed"], 0);
+    assert_eq!(
+        risk["remaining"], 0,
+        "已知共用证据在等发布，不能报成可做待办"
+    );
+    assert_eq!(
+        risk["waiting"],
+        json!([
+            {"condition":"upstream_publication","count":40},
+            {"condition":"rules_changed","count":1}
+        ])
+    );
+    assert_eq!(run["caught_up"], false);
+    assert_eq!(risk_row(&engine)["waiting"], risk["waiting"]);
+    assert_eq!(audits(), before_audits);
+    assert_eq!(live_findings(), before);
+
+    graph::with_test_run_budget(Duration::from_secs(120), || {
+        super::run::with_test_pipeline_attempts(128, || command(&engine, "pipeline.run", json!({})))
+    });
+    let risk = risk_row(&engine);
+    assert_eq!(risk["done"], 41);
+    assert_eq!(risk["pending"], 0);
+    assert!(risk["waiting"].is_null());
+    assert_eq!(live_findings(), before);
+}
+
+#[test]
 fn grf_008_new_publication_advances_while_old_extraction_waits() {
     use serde_json::json;
 
@@ -854,9 +1013,13 @@ fn plt_019_grf_008_shared_credential_waits_for_related_publication() {
     let risk = risk_row(&engine);
     assert_eq!(risk["pending"], 0, "依赖未发布的资料不能报为可做待办");
     assert_eq!(risk["state"], "waiting");
-    assert!(risk["waiting"].as_array().unwrap().contains(&json!({
-        "condition":"upstream_publication", "count":1
-    })));
+    assert_eq!(
+        risk["waiting"],
+        json!([
+            {"condition":"upstream_publication","count":1},
+            {"condition":"rules_changed","count":10}
+        ])
+    );
     let audit_count = analyses();
     pipeline();
     assert_eq!(analyses(), audit_count, "只剩等待项时不应登记空分析");
@@ -1128,7 +1291,7 @@ fn grf_008_entity_failure_is_visible_and_retryable_in_pipeline() {
         .db
         .write(spec(), |tx| {
             store::enqueue(tx, "entity", entity, "entity_decision")?;
-            let queued = store::pending(&tx.query_view(), true, 32, None)?;
+            let queued = store::pending(&tx.query_view(), true, 32, None, None)?;
             store::fail(tx, &queued, "integrity")
         })
         .unwrap();
@@ -1422,7 +1585,7 @@ fn grf_008_pipeline_retries_a_risk_failure_with_no_file_name() {
     session
         .db
         .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
-            let queued = store::pending(&tx.query_view(), true, 32, None)?;
+            let queued = store::pending(&tx.query_view(), true, 32, None, None)?;
             store::fail(tx, &queued, "input_unreadable")
         })
         .unwrap();

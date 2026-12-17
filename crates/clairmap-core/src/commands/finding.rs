@@ -449,7 +449,7 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
         },
         lock,
     )
-    .map(Reply::ok)
+    .map(|outcome| Reply::ok(outcome.summary))
     .map_err(error)
 }
 
