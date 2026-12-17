@@ -294,18 +294,20 @@ const RENDERERS: &[(&str, Renderer)] = &[
                             safe_display(&evidence.block_id)
                         ));
                     }
-                    out.push_str(&mention_list(
-                        &MentionList {
-                            items: detail
-                                .candidates
-                                .into_iter()
-                                .chain(detail.children)
-                                .collect(),
-                            next_cursor: None,
-                            masked: true,
-                        },
-                        false,
-                    ));
+                    if !detail.candidates.is_empty() || !detail.children.is_empty() {
+                        out.push_str(&mention_list(
+                            &MentionList {
+                                items: detail
+                                    .candidates
+                                    .into_iter()
+                                    .chain(detail.children)
+                                    .collect(),
+                                next_cursor: None,
+                                masked: true,
+                            },
+                            false,
+                        ));
+                    }
                     out
                 }
             })

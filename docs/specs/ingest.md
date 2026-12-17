@@ -336,7 +336,7 @@
 - **字段**：`ZoneId` → `zone_id`，`HostUrl` → `origin_url`，`ReferrerUrl` → `referrer_url`，都在 `doc provenance` 与 `doc show` 的出处里（契约 `ProvenanceEntry`）。
 - **URL 只当字符串**：不打开、不解析、不拼接、不访问任何 URL；xtask R12 检查 `clairmap-platform/src/source.rs` 不引用 `std::net` 与 HTTP、URL 类 crate。
 - **展示**：“来源”取用户填写的 `source`，没有时取 `HostUrl` 并标注“自动”（`--json` 里 `source_auto = true`）；库里 `source` 仍保持 `NULL`；出处条目用 `source_auto`，`doc list`、`doc show` 的首次来源与重复项（`duplicate_of`、随手记的重复提醒）用 `first_source_auto`，规则相同，文本输出里重复项的“来源 X”同样标注“（自动）”。文本输出显示下载地址、引用页与安全区域（数字加含义：0 本机、1 本地 Intranet、2 受信任的站点、3 Internet、4 受限制的站点），原始数据只显示字节数，内容在 `--json` 的 `zone_raw_b64`。文本输出经 `safe_display` 转义，URL 不渲染成可点击的链接。
-- **敏感性**：URL 常带签名参数，按可能含令牌的敏感值处理：只存在加密库与命令结果里，不进审计、运行日志、错误信息与 panic 文案；遮挡模式下的遮挡随 SEC-012 的实现（切片 9）进入，在此之前按默认不遮挡（D17）显示。
+- **敏感性**：URL 常带签名参数，按可能含令牌的敏感值处理：只存在加密库与命令结果里，不进审计、运行日志、错误信息与 panic 文案；默认按原值显示。开启遮挡时，command-api.md 第 15.5 节列出的 CLI 命令按 SEC-012 处理来源和 URL。
 - **范围**：Linux 与 macOS 的下载来源不在 ING-008 范围。
 - **验收**：ING-008（“浏览器下载的样本能自动带出下载地址”）由〔T〕测试覆盖，验收记录为“通过”（docs/acceptance/M1.md）。
 

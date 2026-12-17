@@ -5,7 +5,9 @@ mod ranking;
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
-use clairmap_contracts::search::{LocatedTextHit, SearchProjectText, SearchProjectTextParams};
+use clairmap_contracts::search::{
+    LocatedTextHit, SearchProjectText, SearchProjectTextParams, SearchProjectTextTruncation,
+};
 
 use crate::infra::db::{Query, ReadBudget, ScanDeadline};
 use crate::infra::ids::HmacIds;
@@ -96,6 +98,7 @@ pub(crate) fn page(
     let mut documents = BTreeMap::<String, Vec<Witness>>::new();
     let mut missing = false;
     let mut count = 0;
+    let mut windows_limited = false;
     // 直接命令只给索引扫描计时。问答工具在外层安装自己的中断回调。
     let (deadline, read_budget) = match limit {
         ReadLimit::Command(_) => (WorkBudget::index_deadline(), None),
@@ -121,6 +124,7 @@ pub(crate) fn page(
             }),
             |hit, block, _, groups| {
                 if count == MAX_WINDOWS {
+                    windows_limited = true;
                     return false;
                 }
                 match location::from_search_hit(view, &hit, block) {
@@ -171,7 +175,7 @@ pub(crate) fn page(
         ) || work.exhausted()
         {
             if work.exhausted() {
-                output.truncate();
+                output.truncate_for_budget(&work);
             }
             return Ok(());
         }
@@ -201,7 +205,7 @@ pub(crate) fn page(
                 MAX_SEED_ROWS + 1,
             )?;
             if seeds.len() > MAX_SEED_ROWS as usize {
-                output.truncate();
+                output.truncate_at_total_limit();
             }
             work.charge(
                 seeds.len().min(MAX_SEED_ROWS as usize) as u32,
@@ -217,7 +221,7 @@ pub(crate) fn page(
         };
         for document in docs {
             if work.exhausted() {
-                output.truncate();
+                output.truncate_for_budget(&work);
                 return Ok(());
             }
             let local = Request {
@@ -235,7 +239,7 @@ pub(crate) fn page(
                     &mut work,
                 )?;
                 if work.exhausted() {
-                    output.truncate();
+                    output.truncate_for_budget(&work);
                     return Ok(());
                 }
             }
@@ -254,10 +258,22 @@ pub(crate) fn page(
     } else {
         search? || (read_budget.is_none() && output.data.truncated && work.timed_out())
     };
-    if scan_incomplete || output.data.more == Some(true) {
+    if scan_incomplete {
         output.truncate();
     }
+    if windows_limited || output.data.more == Some(true) {
+        output.truncate_at_total_limit();
+    }
     let (ranked, per_document_truncated) = ranking::flatten(documents, words.mask());
+    use SearchProjectTextTruncation::{Other, PerDocumentWindowLimit, TotalLimit};
+    let truncation_reasons = [
+        per_document_truncated.then_some(PerDocumentWindowLimit),
+        output.total_limit.then_some(TotalLimit),
+        (output.other_truncation || missing).then_some(Other),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
     let truncated = output.data.truncated || per_document_truncated || missing;
     let fingerprint = crate::infra::db::hex_lower(&structured::selector_binding(
         ids,
@@ -309,6 +325,7 @@ pub(crate) fn page(
         hits: ranked.into_iter().skip(start).take(take).collect(),
         coverage,
         truncated,
+        truncation_reasons,
         more,
         next_cursor,
     })

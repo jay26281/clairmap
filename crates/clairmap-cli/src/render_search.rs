@@ -3,7 +3,7 @@
 use super::doc::hidden_label;
 use clairmap_contracts::search::{
     IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchContext, SearchLocation,
-    SearchProjectReason, SearchProjectText, SearchText,
+    SearchProjectReason, SearchProjectText, SearchProjectTextTruncation, SearchText,
 };
 use clairmap_core::text::Zeroizing;
 use clairmap_core::{commands::CommandError, text::safe_display};
@@ -80,13 +80,29 @@ fn render_project_text(data: &Value) -> Option<String> {
         context_side(&mut out, hit.context.as_ref(), true);
         context_side(&mut out, hit.context.as_ref(), false);
     }
+    for reason in &result.truncation_reasons {
+        match reason {
+            SearchProjectTextTruncation::PerDocumentWindowLimit => out.push_str(
+                "每份资料最多 8 个窗口，部分命中未列出。用 clairmap search text <词> --doc <文档> 查看这份资料的全部命中。\n",
+            ),
+            SearchProjectTextTruncation::TotalLimit => out.push_str(
+                "检索达到总量上限，结果不全。\n",
+            ),
+            SearchProjectTextTruncation::Other => out.push_str("其他原因导致检索结果不全。\n"),
+        }
+    }
     if result.coverage.budget {
-        out.push_str("预算不足，结果不全。\n");
+        if result.truncation_reasons.is_empty() {
+            out.push_str("预算不足，结果不全。\n");
+        }
         if result.next_cursor.is_none() {
             out.push_str("可用 --document 限定资料，或用原条件和原游标重试。\n");
         }
-    } else if result.truncated || result.coverage.no_effective_ir == Some(true) {
+    } else if result.truncated && result.truncation_reasons.is_empty() {
         out.push_str("有未覆盖的内容。\n");
+    }
+    if result.coverage.no_effective_ir == Some(true) {
+        out.push_str("这份资料没有生效的解析结果，正文覆盖不全。\n");
     }
     if let Some(cursor) = result.next_cursor {
         let _ = writeln!(out, "用 --cursor {} 续查。", safe_display(&cursor));
