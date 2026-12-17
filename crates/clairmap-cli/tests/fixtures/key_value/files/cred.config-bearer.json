@@ -1,0 +1,9 @@
+{
+  "auth": {
+    "bearer": [
+      {
+        "value": "svc-demo-0123456789abcdef"
+      }
+    ]
+  }
+}

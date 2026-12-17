@@ -11,8 +11,10 @@
 
 mod common;
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
 
+use clairmap_contracts::rule_cmd::{MatcherKind, RuleList};
 use common::{Sandbox, path_arg, write_file};
 use serde_json::Value;
 
@@ -589,14 +591,17 @@ fn ext_006_bug_22_docker_auth_paths_reach_extraction() {
 }
 
 #[track_caller]
+fn file_rule_hits(sandbox: &Sandbox, document: &str, rule: &str) -> Vec<Value> {
+    let mut result = sandbox.json_data(&["rule", "test", rule, "--doc", document]);
+    let Value::Array(hits) = result["hits"].take() else {
+        panic!("缺少规则命中列表");
+    };
+    hits.into_iter().filter(|hit| hit["rule"] == rule).collect()
+}
+
+#[track_caller]
 fn assert_file_rule_hits(sandbox: &Sandbox, document: &str, rule: &str, expected: &[&str]) {
-    let result = sandbox.json_data(&["rule", "test", rule, "--doc", document]);
-    let hits: Vec<_> = result["hits"]
-        .as_array()
-        .expect("规则命中列表")
-        .iter()
-        .filter(|hit| hit["rule"] == rule)
-        .collect();
+    let hits = file_rule_hits(sandbox, document, rule);
     assert_eq!(hits.len(), expected.len(), "真实文件中 {rule} 的命中数");
     for value in expected {
         assert!(
@@ -604,6 +609,144 @@ fn assert_file_rule_hits(sandbox: &Sandbox, document: &str, rule: &str, expected
             "真实文件中的 {rule} 漏掉了正例"
         );
     }
+}
+
+struct KeyValueCase<'a> {
+    rule: &'a str,
+    file: &'a str,
+    known_miss: Option<(&'a str, &'a str)>,
+}
+
+fn key_value_fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/key_value/files")
+}
+
+fn key_value_cases() -> Vec<KeyValueCase<'static>> {
+    let mut seen = BTreeSet::new();
+    let mut miss_ids = BTreeSet::new();
+    let fixtures = key_value_fixtures();
+    include_str!("fixtures/key_value/cases.tsv")
+        .lines()
+        .enumerate()
+        .filter(|(_, text)| !text.is_empty() && !text.starts_with('#'))
+        .map(|(index, text)| {
+            let fields: Vec<_> = text.split('\t').collect();
+            let (rule, file, known_miss) = match fields.as_slice() {
+                [rule, file] => (*rule, *file, None),
+                [rule, file, "已知不中", id, reason]
+                    if !id.is_empty() && !reason.trim().is_empty() =>
+                {
+                    assert!(miss_ids.insert(*id), "已知不中的编号重复：{id}");
+                    (*rule, *file, Some((*id, *reason)))
+                }
+                _ => panic!("原始格式样例登记表第 {} 行无效", index + 1),
+            };
+            assert!(seen.insert((rule, file)), "重复登记了 {rule} 的样例 {file}");
+            assert!(
+                Path::new(file)
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+                    && fixtures.join(file).is_file(),
+                "{rule} 的原始格式样例不存在或路径无效：{file}"
+            );
+            KeyValueCase {
+                rule,
+                file,
+                known_miss,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn ext_002_bug_26_key_value_rules_have_registered_files() {
+    // 只需要列出内置包的全部规则，包括停用的规则。本用例在没有 worker 的环境也执行。
+    let sandbox = Sandbox::new("key-value-registration");
+    sandbox.init();
+    let list: RuleList = serde_json::from_value(sandbox.json_data(&["rule", "list", "--rules"]))
+        .expect("CLI 规则清单");
+    for pack in &list.packs {
+        assert!(!pack.invalid, "内置规则包无效：{}", pack.id);
+    }
+    let rules: BTreeSet<_> = list
+        .rules
+        .iter()
+        .filter(|row| row.matcher == MatcherKind::KeyValue)
+        .map(|row| row.reference.as_str())
+        .collect();
+    let registered: BTreeSet<_> = key_value_cases()
+        .into_iter()
+        .map(|case| case.rule)
+        .collect();
+    let missing: Vec<_> = rules.difference(&registered).copied().collect();
+    let stale: Vec<_> = registered.difference(&rules).copied().collect();
+    assert!(
+        missing.is_empty(),
+        "未登记原始格式样例的 key_value 规则：{}",
+        missing.join("、")
+    );
+    assert!(
+        stale.is_empty(),
+        "登记表中已不属于 key_value 的规则：{}",
+        stale.join("、")
+    );
+}
+
+#[test]
+fn ext_002_bug_26_key_value_rules_match_real_files() {
+    let Some(worker) = production_worker() else {
+        return;
+    };
+    let cases = key_value_cases();
+    let sandbox = Sandbox::with_worker("key-value-real-files", &worker);
+    sandbox.init();
+    let report = sandbox.import_ok(&[&key_value_fixtures()], &["--no-ocr", "--until", "parse"]);
+    let imported: Vec<_> = items(&report)
+        .iter()
+        .filter_map(|item| {
+            Some((
+                Path::new(item["path"].as_str()?),
+                item["document_id"].as_str()?,
+            ))
+        })
+        .collect();
+    let mut failures = Vec::new();
+    let mut known_misses = 0;
+    for case in &cases {
+        let mut documents = imported
+            .iter()
+            .filter(|(path, _)| path.ends_with(case.file));
+        let Some((_, document)) = documents.next() else {
+            failures.push(format!("{} 的样例未找到导入文档：{}", case.rule, case.file));
+            continue;
+        };
+        assert!(
+            documents.next().is_none(),
+            "{} 对应了多个导入文档",
+            case.file
+        );
+        let hit = !file_rule_hits(&sandbox, document, case.rule).is_empty();
+        match (case.known_miss, hit) {
+            (Some((id, reason)), false) => {
+                known_misses += 1;
+                eprintln!("已知不中 {id} {}（{}）{reason}", case.rule, case.file);
+            }
+            (Some((id, _)), true) => {
+                failures.push(format!("{id} {} 已命中，请移除已知不中标记", case.rule))
+            }
+            (None, false) => failures.push(format!("{} 未命中真实样例 {}", case.rule, case.file)),
+            (None, true) => {}
+        }
+    }
+    eprintln!(
+        "key_value 原始格式样例 {} 条，已知不中 {known_misses} 条",
+        cases.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "原始格式样例检查失败\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]
@@ -675,17 +818,7 @@ fn ext_006_bug_22_winscp_literal_sections_reach_extraction() {
     let path = write_file(
         &sandbox.src(),
         "WinSCP.ini",
-        br#"[Sessions\demo@192.0.2.50]
-Password=A35C4F5E3B1D296E2C6D6F726D6E7B6A6D3D6C2B6E
-[Sessions\backup-host]
-Password=A35C755E6D593D323332316C390E3433
-[Sessions\office\nested]
-Password=A35C0102031D296E2C6D6F726D6E7B6C
-[Sessions%5Clookalike]
-Password=A35C0102031D296E2C6D6F726D6E7B6A
-[Elsewhere\lookalike]
-Password=A35C0102031D296E2C6D6F726D6E7B6B
-"#,
+        include_bytes!("fixtures/key_value/files/cfg.winscp-password.ini"),
     );
     let report = sandbox.json_data(&["import", "--until", "graph", &path_arg(&path)]);
     assert_eq!(report["parse"]["done"], 1, "生产 worker 应解析 WinSCP 配置");

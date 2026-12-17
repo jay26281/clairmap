@@ -1,0 +1,7 @@
+{
+  "spring": {
+    "mail": {
+      "username": "noreply@example.com"
+    }
+  }
+}

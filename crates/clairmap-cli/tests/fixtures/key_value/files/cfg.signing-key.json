@@ -1,0 +1,5 @@
+{
+  "jwt": {
+    "signing_key": "DemoSign2026Key"
+  }
+}

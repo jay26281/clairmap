@@ -1,0 +1,7 @@
+{
+  "auths": {
+    "https://registry.example.test:8443/v1/": {
+      "auth": "dGVzdDpDZW50cmFsSGFyYm9y"
+    }
+  }
+}
