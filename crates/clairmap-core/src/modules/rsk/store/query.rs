@@ -60,8 +60,10 @@ pub(in crate::modules::rsk) fn finding(
     )
 }
 
-// 接受到期在查询时生效，以同一天的 UTC 日期做整页比较。
-const STATE: &str = "CASE WHEN f.display_state='accepted' AND f.accepted_until<=?2 THEN 'new' ELSE f.display_state END";
+// 整次读取共用本地日期。旧版可能已经把仍有效的接受风险缓存为 new，按保存的期限重新判断。
+const STATE: &str = "CASE WHEN f.active=1 AND f.accepted_until IS NOT NULL
+    THEN CASE WHEN f.accepted_until<?2 THEN 'new' ELSE 'accepted' END
+    ELSE f.display_state END";
 const FILTER: &str = "f.id=f.canonical_id AND f.deleted=0
     AND (json_array_length(?1,'$.types')=0 OR f.finding_type IN (SELECT value FROM json_each(?1,'$.types')))
     AND (json_array_length(?1,'$.severity')=0 OR f.severity IN (SELECT value FROM json_each(?1,'$.severity')))
