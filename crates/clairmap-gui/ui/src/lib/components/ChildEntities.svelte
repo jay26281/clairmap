@@ -5,7 +5,8 @@
   // 这时按类型的计数只数仅在子件里的（本件的实体在上面已经列出）。
   // 列表：直接子件（doc.list --parent），每个子件数到 CAP 个为止（能带子孙时也带上），可以点进去。
   // 子件名是资料里的文字，只经 SafeText。
-  import { addPage, emptySummary, type ChildSummary } from "../child-entities";
+  import { onDestroy } from "svelte";
+  import { collectSummary, type ChildSummary } from "../child-entities";
   import type { DocList, DocumentSummary, EntityList } from "../commands";
   import { t } from "../i18n";
   import { DOCUMENT_TYPE } from "../registry";
@@ -17,8 +18,6 @@
   /** 列多少个子件、每个子件数到多少个实体为止。 */
   const CHILD_LIMIT = 100;
   const CAP = 200;
-  /** 汇总时至多数这么多个实体，免得一个巨大的压缩包拖住检视器。 */
-  const SUMMARY_MAX = 5000;
 
   let children = $state<DocumentSummary[]>([]);
   let moreChildren = $state(false);
@@ -37,20 +36,20 @@
       .sort((a, b) => b.count - a.count),
   );
 
+  // 组件销毁（离开资料页、关掉检视器）后不再翻页，也不再写状态（BUG-10）。
+  let alive = true;
+  onDestroy(() => {
+    alive = false;
+  });
+
   async function loadSummary(id: string): Promise<void> {
-    let acc = emptySummary();
-    let first = true;
-    let cursor: string | undefined;
-    do {
-      const outcome = await call<EntityList>("entity.list", withProject({ doc: id, descendants: true, limit: 1000, ...(cursor ? { cursor } : {}) }));
-      if (id !== doc || !outcome.data) {
-        return;
-      }
-      acc = addPage(acc, outcome.data, first);
-      first = false;
-      cursor = outcome.data.next_cursor;
-    } while (cursor && acc.total < SUMMARY_MAX);
-    summary = { ...acc, capped: cursor !== undefined };
+    const result = await collectSummary(
+      (cursor) => call<EntityList>("entity.list", withProject({ doc: id, descendants: true, limit: 1000, ...(cursor ? { cursor } : {}) })),
+      () => alive && id === doc,
+    );
+    if (result) {
+      summary = result;
+    }
   }
 
   async function load(id: string): Promise<void> {
@@ -59,7 +58,7 @@
     }
     loading = true;
     const listed = await call<DocList>("doc.list", withProject({ parent: id, limit: CHILD_LIMIT, offset: 0 }));
-    if (id !== doc) {
+    if (!alive || id !== doc) {
       return;
     }
     children = listed.data?.documents ?? [];
@@ -67,6 +66,12 @@
     counts = {};
     types = {};
     summary = null;
+    if (children.length === 0) {
+      // 没有子件就什么也不显示（见下面的模板），不发汇总：大文档上 entity.list --descendants 要跑好几秒，
+      // 白白占着核心，离开资料页后还在拖实体列表（BUG-10）。
+      loading = false;
+      return;
+    }
     if (descendants) {
       void loadSummary(id);
     }
@@ -76,7 +81,7 @@
       const results = await Promise.all(
         batch.map((child) => call<EntityList>("entity.list", withProject({ doc: child.document_id, ...(descendants ? { descendants: true } : {}), limit: CAP }))),
       );
-      if (id !== doc) {
+      if (!alive || id !== doc) {
         return;
       }
       const nextCounts = { ...counts };

@@ -142,14 +142,19 @@ export const STRONGEST_LOOKUPS = 5;
  * 实体的主要信号（协调方定）：只在打开实体详情时，取支撑它的置信度最高的那条证据提及的明细。
  * 证据本身不带分数，实体的分数就是证据里最高的那条：按证据顺序取明细，遇到分数等于实体分数的就停（通常第一条就是），
  * 至多 `STRONGEST_LOOKUPS` 条。那条没有明细（旧结果）时返回 null：只显示档位，不显示信号。
+ * `alive()` 为假（详情页已关）时不再取下一条（BUG-10）。
  */
 export async function strongestEvidence(
   entityScore: number,
   mentionIds: readonly string[],
   show: (id: string) => Promise<{ confidence: number; evidence?: ConfidenceEvidence } | null>,
+  alive: () => boolean = () => true,
 ): Promise<ConfidenceEvidence | null> {
   let best: { confidence: number; evidence?: ConfidenceEvidence } | null = null;
   for (const id of [...new Set(mentionIds)].slice(0, STRONGEST_LOOKUPS)) {
+    if (!alive()) {
+      return null;
+    }
     const found = await show(id);
     if (!found) {
       continue;

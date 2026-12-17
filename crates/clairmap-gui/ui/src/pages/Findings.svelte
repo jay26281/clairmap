@@ -2,7 +2,7 @@
   // 风险发现（gui.md 第 6.9 节，ADR-0053 D186、D190）：左边按严重度与类型分（计数取自 finding.stats），中间是列表，右边是详情与处置。
   // 发现算出来就可见，处置只覆盖与沉淀（不设“待确认”）；处置不弹确认框（保留历史、可恢复，command-api.md 第 19.3 节）。
   // 主体值按原值显示（D156），资料里的文字一律经 SafeText；证据跳原文先经 doc locate 核对（旧锚点不可用时只说明，不猜位置）。
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
@@ -25,6 +25,7 @@
     subjectText,
     type DecideAction,
     type DispositionReason,
+    drain,
     type ExportFormat,
     type ExportRows,
     type FindingExportResult,
@@ -240,43 +241,36 @@
     }
   }
 
+  // 离开发现页后，证据的文件名与片段不再取下一条（BUG-10：从证据进了阅读器，这几路读取还在后台跑，拖慢别的页面）。
+  let alive = true;
+  onDestroy(() => {
+    alive = false;
+  });
+
   async function loadEvidence(evidence: FindingEvidence[], counts: { document_id: string }[]): Promise<void> {
     const docs = [...new Set([...evidence.flatMap((item) => evidenceDocument(item) ?? []), ...counts.map((entry) => entry.document_id)])];
     const wanted = docs.filter((doc) => names[doc] === undefined);
-    let next = 0;
-    const nameWorker = async (): Promise<void> => {
-      while (next < wanted.length) {
-        const doc = wanted[next];
-        next += 1;
-        if (doc === undefined) {
-          continue;
-        }
-        names[doc] = "";
-        const outcome = await call<DocDetail>("doc.show", withProject({ document: doc }));
-        const found = outcome.data?.document;
-        names[doc] = found ? DOCUMENT_TYPE.name(found) || t("docs.note.untitled") : doc;
-      }
-    };
     const located = available("doc.locate") ? evidence.map((item, index) => ({ item, key: evidenceKey(item, index) })).filter((entry) => snippets[entry.key] === undefined) : [];
     for (const entry of located) {
       snippets[entry.key] = evidenceLocateParams(entry.item, app.currentId) ? { state: "loading" } : { state: "none" };
     }
-    let nextLocate = 0;
-    const locateWorker = async (): Promise<void> => {
-      while (nextLocate < located.length) {
-        const entry = located[nextLocate];
-        nextLocate += 1;
-        const params = entry ? evidenceLocateParams(entry.item, app.currentId) : null;
-        if (!entry || !params) {
-          continue;
-        }
-        const outcome = await call<DocLocate>("doc.locate", params);
-        const data = outcome.data;
-        snippets[entry.key] =
-          data?.state === "exact" ? { state: "exact", located: data } : data?.state === "superseded" ? { state: "superseded" } : { state: "none" };
-      }
+    const nameOf = async (doc: string): Promise<void> => {
+      names[doc] = "";
+      const outcome = await call<DocDetail>("doc.show", withProject({ document: doc }));
+      const found = outcome.data?.document;
+      names[doc] = found ? DOCUMENT_TYPE.name(found) || t("docs.note.untitled") : doc;
     };
-    await Promise.all([...Array.from({ length: 4 }, nameWorker), ...Array.from({ length: 4 }, locateWorker)]);
+    const locate = async (entry: (typeof located)[number]): Promise<void> => {
+      const params = evidenceLocateParams(entry.item, app.currentId);
+      if (!params) {
+        return;
+      }
+      const outcome = await call<DocLocate>("doc.locate", params);
+      const data = outcome.data;
+      snippets[entry.key] =
+        data?.state === "exact" ? { state: "exact", located: data } : data?.state === "superseded" ? { state: "superseded" } : { state: "none" };
+    };
+    await Promise.all([drain(wanted, 4, nameOf, () => alive), drain(located, 4, locate, () => alive)]);
   }
 
   let jumpStep = 0;

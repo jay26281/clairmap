@@ -4,6 +4,9 @@
 
 import type { EntityList } from "./commands";
 
+/** 汇总时至多数这么多个实体，免得一个巨大的压缩包拖住检视器。 */
+export const SUMMARY_MAX = 5000;
+
 export interface ChildSummary {
   total: number;
   /** 由本件提供证据的实体数；核心没给时为 null。 */
@@ -42,4 +45,28 @@ export function addPage(summary: ChildSummary, page: EntityList, first: boolean)
   const own = counted ? page.document_count! : items.filter((item) => item.in_document === true).length;
   const only = counted ? page.descendants_only_count! : items.length - own;
   return { total: base.total + items.length, own: (base.own ?? 0) + own, onlyChildren: (base.onlyChildren ?? 0) + only, byType, split: true };
+}
+
+/**
+ * 沿游标把“本件加全部子孙”的实体逐页相加，到合计 SUMMARY_MAX 或没有游标为止。
+ * 每页回来先问 `wanted()`：页面已关、或已换了文档时就停，返回 null，不再翻下一页（BUG-10：离开资料页后还在翻）。
+ * 取数失败时也返回 null。
+ */
+export async function collectSummary(
+  fetchPage: (cursor: string | undefined) => Promise<{ ok: boolean; data?: EntityList | null }>,
+  wanted: () => boolean,
+): Promise<(ChildSummary & { capped: boolean }) | null> {
+  let acc = emptySummary();
+  let first = true;
+  let cursor: string | undefined;
+  do {
+    const outcome = await fetchPage(cursor);
+    if (!wanted() || !outcome.data) {
+      return null;
+    }
+    acc = addPage(acc, outcome.data, first);
+    first = false;
+    cursor = outcome.data.next_cursor;
+  } while (cursor && acc.total < SUMMARY_MAX);
+  return { ...acc, capped: cursor !== undefined };
 }
