@@ -58,10 +58,16 @@ export interface PipelineStatus {
  * 后台流水线会不会自己接着做风险分析（BUG-11）：只看核心报来的 `pipeline.status` 里有没有风险段（`risk`），
  * 有、没关掉、也不在等条件（授权、规则更新这类要用户点的）时才算会。核心还没把风险段接进流水线时不报这一段，一律算不会；
  * 状态还没取到时也算不会。界面只在算会的时候写“后台会接着做”。
+ *
+ * `anyPaused`：用户暂停了任意一段时，后台调用的 `segment` 列表来自 `SEGMENTS`，里面没有风险段，等于风险段也跟着停了，
+ * 这时算不会（R1-1 验收第 3 条）。不把风险段带进 `segment` 列表：PR 144 合并之前核心不认这个值。
  */
-export function backgroundDoesRisk(status: PipelineStatus | null): boolean {
+export function backgroundDoesRisk(status: PipelineStatus | null, anyPaused = false): boolean {
+  if (anyPaused) {
+    return false;
+  }
   // 风险段的名字不在 PipelineSegment 里：面板还不画这一段，这里只认核心报来的名字。
-  const segment = status?.segments.find((item) => (item.segment as string) === "risk");
+  const segment = status?.segments.find((item) => isRisk(item));
   if (!segment) {
     return false;
   }
@@ -144,12 +150,28 @@ export interface Overall {
   upkeep: PipelineSegment[];
 }
 
+/** 风险段（核心 PR 144 起报的 `risk`）。 */
+function isRisk(segment: SegmentStatus): boolean {
+  return (segment.segment as string) === "risk";
+}
+
+/**
+ * 面板上画出来的段（R1-1）：风险段先不画、不给它的等待动作。核心报风险段之后，main 上的面板没有它的文案，等待动作也是错的
+ * （“开始回填”会执行整项目重抽）；真正的风险一行在 `claude/gui-risk-stage`，**它合入时去掉这层过滤**（还有下面 `overall`
+ * 里的同一处）。只管显示和按钮，不管推进：`hasWork`、`pipeline.run` 照旧看全部段，后台照常推进风险段。
+ */
+export function shownSegments(status: PipelineStatus | null): SegmentStatus[] {
+  return (status?.segments ?? []).filter((segment) => !isRisk(segment));
+}
+
 export function overall(status: PipelineStatus): Overall {
   let done = 0;
   let total = 0;
   let failed = 0;
   let consent = 0;
-  for (const segment of status.segments) {
+  // 顶栏的数字只数面板上画出来的段（R1-1，`claude/gui-risk-stage` 合入时去掉）；是否在做（active）照核心的 caught_up。
+  const segments = shownSegments(status);
+  for (const segment of segments) {
     if (segment.state === "disabled") {
       continue;
     }
@@ -158,8 +180,8 @@ export function overall(status: PipelineStatus): Overall {
     failed += segment.failed;
     consent += (segment.waiting ?? []).filter((wait) => CONSENT_WAITS.includes(wait.condition)).reduce((sum, wait) => sum + wait.count, 0);
   }
-  const busy = status.segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
-  const upkeep = busy || status.caught_up ? [] : status.segments.filter(isUpkeep).map((segment) => segment.segment);
+  const busy = segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
+  const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
   return { done, total, failed, active: !status.caught_up, consent, upkeep };
 }
 
