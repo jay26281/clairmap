@@ -909,10 +909,17 @@ fn log_004_audit_errors_and_progress_never_carry_names_or_content() {
 // REQ: NFR-001
 #[test]
 fn slow_ci_nfr_001_smoke_a_few_thousand_small_files_import_within_loose_bounds() {
+    use std::io::{self, Write};
+
     let project = TestProject::new();
     let tree = Tree::new();
     const FILES: usize = 2400;
     const DISTINCT: usize = 2000;
+    // F2 在 Windows CI 上两次超过 240 秒。按 12-17 验收口径放宽 Windows 的冒烟上界，保留其他平台的上界。
+    #[cfg(windows)]
+    const SMOKE_LIMIT: Duration = Duration::from_secs(480);
+    #[cfg(not(windows))]
+    const SMOKE_LIMIT: Duration = Duration::from_secs(240);
     for index in 0..FILES {
         // 前 2000 个内容各不相同，后 400 个重复前面的内容。
         let content = format!(
@@ -938,9 +945,16 @@ fn slow_ci_nfr_001_smoke_a_few_thousand_small_files_import_within_loose_bounds()
         &|event| {
             max_completed.fetch_max(event.completed, Ordering::Relaxed);
         },
-    )
-    .expect("导入");
+    );
     let elapsed = started.elapsed();
+    // 直接写入标准错误，绕过 libtest 的输出捕获，成功或失败都能在 CI 日志里看到。
+    let _ = writeln!(
+        io::stderr().lock(),
+        "NFR-001 导入冒烟：{FILES} 个文件，平台 {}，用时 {:.2} 秒",
+        std::env::consts::OS,
+        elapsed.as_secs_f64()
+    );
+    let outcome = outcome.expect("导入");
     let counts = &outcome.report.counts;
     assert_eq!(counts.files_seen, FILES as u64);
     assert_eq!(counts.imported, DISTINCT as u64);
@@ -948,7 +962,7 @@ fn slow_ci_nfr_001_smoke_a_few_thousand_small_files_import_within_loose_bounds()
     assert_eq!(counts.failed, 0);
     assert_eq!(max_completed.load(Ordering::Relaxed), FILES as u64);
     assert!(
-        elapsed < Duration::from_secs(240),
+        elapsed < SMOKE_LIMIT,
         "几千个小文件的导入用了 {elapsed:?}，超过很宽松的上界"
     );
     // 报告里每种状态最多列 max_items（缺省 100）条，其余计入 omitted。

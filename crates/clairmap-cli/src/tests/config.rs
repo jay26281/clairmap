@@ -2,6 +2,15 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn arc_013_bug_27_config_list_labels_local_scope() {
+    let temp = TempDir::new("config-list-scope");
+    let shown = plain(&temp, &["clairmap", "config", "list"]);
+    assert_eq!(shown.code, 0);
+    assert!(shown.stdout.lines().next().unwrap().contains("本机层面"));
+    assert!(shown.stdout.contains("clairmap project show"));
+}
+
+#[test]
 fn sec_012_registered_commands_are_reviewed_for_masking_coverage() {
     let mut actual: Vec<_> = commands::registry().iter().map(|spec| spec.name).collect();
     actual.sort_unstable();

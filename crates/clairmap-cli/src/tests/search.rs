@@ -19,6 +19,143 @@ fn sch_001_project_text_reports_all_detected_truncation_reasons() {
     assert!(shown.contains("其他原因"));
 }
 
+fn truncation_sample(temp: &TempDir) -> String {
+    let samples = temp.0.join("samples");
+    for number in 0..9 {
+        write_file(&samples.join(format!("试用样本{number}.txt")), "同一份正文");
+    }
+    let imported = plain(
+        temp,
+        &[
+            "clairmap",
+            "import",
+            samples.to_str().unwrap(),
+            "--recursive",
+            "--on-duplicate",
+            "append",
+            "--no-parse",
+            "--json",
+        ],
+    );
+    assert_eq!(imported.code, 0, "{}", imported.stderr);
+    let imported = data_of(&imported);
+    assert_eq!(plain(temp, &["clairmap", "search", "index-run"]).code, 0);
+    imported["items"][0]["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn check_truncation_guidance(temp: &TempDir, args: &[&str], masked: bool) -> String {
+    let shown = plain(temp, args);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    assert!(
+        shown.stdout.contains("最多 200 处"),
+        "{} 缺少 200 处上限",
+        args[2]
+    );
+    assert!(shown.stdout.contains("换更具体的词"));
+    assert!(!shown.stdout.contains("全部命中"));
+    assert!(shown.stdout.contains("doc show <文档> --content"));
+    assert_eq!(
+        shown.stdout.contains("doc show <文档> --content --mask"),
+        masked
+    );
+    shown.stdout
+}
+
+#[test]
+fn sch_001_sec_012_bug_27_project_text_truncation_guidance_follows_masking() {
+    let temp = TempDir::new("project-text-truncation-guidance");
+    let doc = truncation_sample(&temp);
+    let project = [
+        "clairmap",
+        "search",
+        "project-text",
+        "试用样本",
+        "--document",
+        &doc,
+    ];
+    let mut json_args = project.to_vec();
+    json_args.push("--json");
+    let windows = data_of(&plain(&temp, &json_args));
+    assert_eq!(windows["hits"].as_array().unwrap().len(), 8);
+    assert_eq!(
+        windows["truncation_reasons"],
+        serde_json::json!(["per_document_window_limit"])
+    );
+
+    let shown = check_truncation_guidance(&temp, &project, false);
+    assert!(shown.contains("search text <词> --doc <文档> --limit 200"));
+    enable_project_mask(&temp);
+    check_truncation_guidance(&temp, &project, true);
+}
+
+#[test]
+fn sch_001_sec_012_bug_27_search_text_truncation_guidance_follows_masking() {
+    let temp = TempDir::new("search-text-truncation-guidance");
+    let doc = truncation_sample(&temp);
+    let document = [
+        "clairmap",
+        "search",
+        "text",
+        "试用样本",
+        "--doc",
+        &doc,
+        "--limit",
+        "1",
+    ];
+    let mut json_args = document.to_vec();
+    json_args.push("--json");
+    assert_eq!(data_of(&plain(&temp, &json_args))["more"], true);
+    check_truncation_guidance(&temp, &document, false);
+
+    let mut explicit_mask = document.to_vec();
+    explicit_mask.push("--mask");
+    check_truncation_guidance(&temp, &explicit_mask, true);
+    enable_project_mask(&temp);
+    check_truncation_guidance(&temp, &document, true);
+
+    for args in [
+        &document[..6],
+        &["clairmap", "search", "text", "试用样本", "--limit", "1"][..],
+    ] {
+        let shown = plain(&temp, args);
+        assert_eq!(shown.code, 0);
+        assert!(!shown.stdout.contains("doc show <文档> --content"));
+    }
+}
+
+fn enable_project_mask(temp: &TempDir) {
+    let set = plain(
+        temp,
+        &[
+            "clairmap",
+            "project",
+            "config-set",
+            "display.mask_secrets",
+            "true",
+        ],
+    );
+    assert_eq!(set.code, 0, "{}", set.stderr);
+}
+
+#[test]
+fn sch_001_sec_012_bug_27_search_help_explains_document_truncation() {
+    let temp = TempDir::new("search-truncation-help");
+    for action in ["text", "project-text"] {
+        let shown = plain(&temp, &["clairmap", "search", action, "--help"]);
+        assert_eq!(shown.code, 0);
+        assert!(
+            shown.stdout.contains("最多 200 处"),
+            "search {action} 帮助缺少 200 处上限"
+        );
+        assert!(shown.stdout.contains("doc show <文档> --content"));
+        assert!(shown.stdout.contains("开启遮挡时加 --mask"));
+        assert!(shown.stdout.contains("换更具体的词"));
+    }
+}
+
 #[test]
 fn sch_001_arc_006_arc_007_search_cli_argv_and_stdin_use_one_contract() {
     let temp = TempDir::new("search-cli");
