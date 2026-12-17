@@ -272,11 +272,46 @@ pub(crate) fn refresh(tx: &mut Tx<'_>, doc: &str, classify_rules: bool) -> Resul
 #[cfg(test)]
 thread_local! {
     static FULL_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IMPORT_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
-pub(crate) fn take_full_refresh_count() -> usize {
-    FULL_REFRESHES.with(|count| count.replace(0))
+pub(crate) fn take_refresh_counts() -> (usize, usize) {
+    (
+        IMPORT_REFRESHES.with(|count| count.replace(0)),
+        FULL_REFRESHES.with(|count| count.replace(0)),
+    )
+}
+
+/// 清空派生摘要，从已提交的资料事实重建，再逐表比较。
+#[cfg(test)]
+pub(crate) fn assert_rebuild_matches(session: &crate::modules::project::ProjectSession) {
+    use crate::modules::ingest::test_support::write_tx;
+
+    write_tx(session, |tx| {
+        assert!(!incomplete(&tx.query_view())?);
+        let before = store::snapshot(&tx.query_view())?;
+        store::clear_summary(tx)?;
+        store::advance(tx, "", false)?;
+        let mut cursor = String::new();
+        loop {
+            let documents = ingest::search_document_ids(&tx.query_view(), &cursor, 64)?;
+            for document in &documents {
+                // 重建摘要时读取已提交的分类事实。
+                refresh(tx, document, false)?;
+            }
+            let Some(last) = documents.into_iter().last() else {
+                break;
+            };
+            cursor = last;
+        }
+        store::advance(tx, &cursor, true)?;
+        let after = store::snapshot(&tx.query_view())?;
+        for ((table, before), (_, after)) in before.into_iter().zip(after) {
+            assert!(before == after, "重建前后 {table} 的行不同");
+        }
+        Ok::<_, SqlError>(())
+    });
 }
 
 pub(crate) fn incomplete(view: &Query<'_>) -> Result<bool, SqlError> {

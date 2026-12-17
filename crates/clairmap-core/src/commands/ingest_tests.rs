@@ -67,8 +67,7 @@ fn import_dir(engine: &Engine, root: &Path) -> ImportReport {
 }
 
 #[test]
-fn sch_004_batch_navigation_matches_full_refresh() {
-    use crate::modules::ingest::test_support::write_tx;
+fn sch_004_batch_navigation_matches_rebuild_after_duplicate_import() {
     use crate::modules::navigation;
 
     let env = Env::new();
@@ -126,7 +125,10 @@ fn sch_004_batch_navigation_matches_full_refresh() {
             "paths":[other_dir], "recursive":true, "until":"none", "source":"second"
         }),
     );
-    assert_eq!(repeated.counts.duplicate, 2);
+    assert_eq!(
+        (repeated.counts.imported, repeated.counts.duplicate),
+        (0, 2)
+    );
 
     let snapshot = || -> (Value, Value, Value) {
         (
@@ -148,12 +150,7 @@ fn sch_004_batch_navigation_matches_full_refresh() {
     assert_eq!(before.1["page"]["total"], 2);
     assert_eq!(before.2["page"]["total"], 1);
     let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
-    write_tx(&session, |tx| {
-        for id in crate::modules::ingest::search_document_ids(&tx.query_view(), "", 2)? {
-            navigation::refresh(tx, &id, false)?;
-        }
-        Ok::<_, crate::infra::db::SqlError>(())
-    });
+    navigation::assert_rebuild_matches(&session);
     assert_eq!(snapshot(), before);
 }
 

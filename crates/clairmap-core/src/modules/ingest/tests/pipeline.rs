@@ -19,8 +19,9 @@ use crate::infra::jobs::{self, JobKind};
 use crate::modules::audit::{ChainVerdict, list_events, verify_chain};
 use crate::modules::ingest::test_support::TestProject;
 use crate::modules::ingest::{
-    ImportOutcome, ImportRequest, IngestError, Phase, Progress, run_import, store,
+    FaultPlan, ImportOutcome, ImportRequest, IngestError, Phase, Progress, run_import, store,
 };
+use crate::modules::navigation;
 use crate::modules::project::ProjectSession;
 
 // ---------------------------------------------------------------------------------------------
@@ -60,20 +61,39 @@ pub(super) fn import(session: &ProjectSession, request: &ImportRequest) -> Impor
 }
 
 #[test]
-fn nfr_002_file_import_avoids_per_origin_full_navigation_refresh() {
-    let tree = Tree::new();
-    tree.write("one.bin", b"clairmap-bench-0000000000000000\n");
-    tree.write("two.bin", b"clairmap-bench-0000000000000001\n");
-    tree.write("three.bin", b"clairmap-bench-0000000000000002\n");
-    let project = TestProject::new();
-    let request = request_for(&[tree.plain()]);
-    crate::modules::navigation::take_full_refresh_count();
-    assert_eq!(import(&project.session, &request).report.counts.imported, 3);
-    assert_eq!(
-        import(&project.session, &request).report.counts.duplicate,
-        3
-    );
-    assert_eq!(crate::modules::navigation::take_full_refresh_count(), 0);
+fn nfr_002_import_navigation_and_parse_writes_scale_by_group() {
+    let counts = || {
+        (
+            navigation::take_refresh_counts(),
+            jobs::take_parse_registration_count(),
+        )
+    };
+    // 两种文件数都只提交一组，检查实际刷新与入队语句的次数。
+    for files in [8, 48] {
+        let tree = Tree::new();
+        for index in 0..files {
+            tree.write(
+                &format!("{index:02}.bin"),
+                format!("clairmap-bench-{index:016x}\n").as_bytes(),
+            );
+        }
+        let project = TestProject::new();
+        let mut request = request_for(&[tree.plain()]);
+        request.fault = Some(FaultPlan::none().with_groups(64, 60_000).shared());
+        let pending = || project.session.db.read(jobs::queued_count).unwrap();
+        counts();
+        let fresh = import(&project.session, &request).report.counts;
+        assert_eq!((fresh.imported, fresh.failed), (files, 0));
+        assert_eq!(counts(), ((1, 0), 1));
+        assert_eq!(pending(), files);
+        let repeated = import(&project.session, &request).report.counts;
+        assert_eq!(
+            (repeated.imported, repeated.duplicate, repeated.failed),
+            (0, files, 0)
+        );
+        assert_eq!(counts(), ((1, 0), 0));
+        assert_eq!(pending(), files);
+    }
 }
 
 #[test]

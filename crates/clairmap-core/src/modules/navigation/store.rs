@@ -271,6 +271,38 @@ pub(super) fn advance(tx: &mut Tx<'_>, cursor: &str, complete: bool) -> Result<(
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) fn snapshot(view: &Query<'_>) -> Result<Vec<(&'static str, Vec<String>)>, SqlError> {
+    [
+        (
+            "nav_doc",
+            "SELECT json_array(document_id,created_hlc,size,kind,format,ext,name,first_source,status,category,sensitivity)
+             FROM nav_doc ORDER BY document_id",
+        ),
+        (
+            "nav_term",
+            "SELECT json_array(document_id,facet,value,direct) FROM nav_term ORDER BY document_id,facet,value",
+        ),
+        ("nav_dir", "SELECT json_array(id,parent,label,root) FROM nav_dir ORDER BY id"),
+        (
+            "nav_facet_count",
+            "SELECT json_array(facet,value,n) FROM nav_facet_count ORDER BY facet,value",
+        ),
+    ]
+    .into_iter()
+    .map(|(table, sql)| Ok((table, view.query_all(sql, &[], |row| row.get_text(0))?)))
+    .collect()
+}
+
+#[cfg(test)]
+pub(super) fn clear_summary(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    tx.execute("DELETE FROM nav_term", &[])?;
+    tx.execute("DELETE FROM nav_doc", &[])?;
+    tx.execute("DELETE FROM nav_dir", &[])?;
+    tx.execute("DELETE FROM nav_facet_count", &[])?;
+    Ok(())
+}
+
 #[derive(Default)]
 struct Filter {
     terms: Vec<(Option<Kind>, String)>,

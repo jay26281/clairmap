@@ -44,6 +44,8 @@ impl ImportOrigins {
         if self.documents.is_empty() || !available(&view)? {
             return Ok(());
         }
+        #[cfg(test)]
+        super::IMPORT_REFRESHES.with(|count| count.set(count.get() + 1));
         let pristine = store::pristine(&view)?;
         let ids: Vec<_> = self
             .documents

@@ -31,6 +31,7 @@ use crate::modules::ingest::{
     ContentContext, Depth, Effect, Fault, FaultPlan, ImportRequest, IngestError, ProvenanceKind,
     StateProbe, batch_list, consistency, prepare_bytes, record_content, store,
 };
+use crate::modules::navigation;
 use crate::modules::project::{
     PROJECT_ARCHIVED_CLASS, ProjectEnv, ProjectError, ProjectSession, ProjectState, record_denied,
     registry_state, set_archived,
@@ -89,7 +90,7 @@ fn ing_012_navigation_matches_committed_documents_before_and_after_resume() {
         session
             .db
             .read(|view| {
-                let facets = crate::modules::navigation::facets(view, &Default::default())?;
+                let facets = navigation::facets(view, &Default::default())?;
                 assert!(!facets.summary_incomplete);
                 Ok(facets.total)
             })
@@ -105,8 +106,28 @@ fn ing_012_navigation_matches_committed_documents_before_and_after_resume() {
         let committed = snapshot(&reopened).documents.len() as u64;
         assert!(committed > 0 && committed < 30);
         assert_eq!(total(&reopened), committed);
-        import(&reopened, &request_for(&[tree.plain()]));
+        let resumed = import(&reopened, &request_for(&[tree.plain()]));
+        assert!(resumed.report.resumed);
         assert_eq!(total(&reopened), total(&clean.session));
+        navigation::assert_rebuild_matches(&reopened);
+    }
+}
+
+#[test]
+fn sch_004_new_import_navigation_matches_rebuild_with_or_without_file_failure() {
+    let tree = distinct_tree(8);
+    for inject_failure in [false, true] {
+        let project = TestProject::new();
+        let plan = FaultPlan::new(move |point| match point {
+            Fault::FileDone { ordinal: 3 } if inject_failure => Effect::StoreIo,
+            _ => Effect::Continue,
+        })
+        .with_groups(64, 60_000);
+        let outcome = import(&project.session, &with_plan(&tree, plan));
+        let counts = outcome.report.counts;
+        let failed = u64::from(inject_failure);
+        assert_eq!((counts.imported, counts.failed), (8 - failed, failed));
+        navigation::assert_rebuild_matches(&project.session);
     }
 }
 

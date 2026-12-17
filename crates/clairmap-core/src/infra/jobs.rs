@@ -182,6 +182,17 @@ fn text_of<T: serde::Serialize>(value: &T) -> Option<String> {
     enum_text(value)
 }
 
+#[cfg(test)]
+thread_local! {
+    static PARSE_REGISTRATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 取出当前测试线程发出的解析待办插入语句次数。
+#[cfg(test)]
+pub(crate) fn take_parse_registration_count() -> usize {
+    PARSE_REGISTRATIONS.with(|count| count.replace(0))
+}
+
 /// 在 `tx` 里为 `(kind, subject_id, generation)` 入队一个任务，已经有就什么也不做。返回是否新建了任务。
 ///
 /// `generation` 缺省 0；重解析、重抽取用新的 generation 追加新任务。`subject_id` 是被处理对象的 ID（文档 ID），不得是名称或路径。
@@ -195,6 +206,10 @@ pub(crate) fn enqueue_once(
 ) -> Result<bool, SqlError> {
     let task_id = uuid_v7().map_err(|_| SqlError::id_unavailable())?;
     let hlc = tx.hlc_packed();
+    #[cfg(test)]
+    if kind == JobKind::Parse {
+        PARSE_REGISTRATIONS.with(|count| count.set(count.get() + 1));
+    }
     let inserted = tx.execute(
         "INSERT OR IGNORE INTO job_task \
          (task_id, kind, subject_id, generation, state, priority, attempts, error_class, \
@@ -228,6 +243,8 @@ impl ParseEnqueue {
     pub(crate) fn flush(&mut self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
         for group in self.pending.chunks(256) {
             let rows = serde_json::to_string(group).map_err(|_| SqlError::row_shape(0))?;
+            #[cfg(test)]
+            PARSE_REGISTRATIONS.with(|count| count.set(count.get() + 1));
             tx.execute(
                 "INSERT OR IGNORE INTO job_task
                  (task_id, kind, subject_id, generation, state, priority, attempts, error_class,
