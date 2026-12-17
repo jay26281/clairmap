@@ -1,8 +1,8 @@
 // 后台流水线在界面里的共享状态（gui.md 第 6.16 节）：当前项目的 `pipeline.status`、本窗口的暂停，以及刷新节奏。
 // 面板开着时每 2 秒刷新，关着时随顶栏每 5 秒；切换项目立即重取。暂停是本窗口这次打开期间的会话状态，不持久化。
 
-import { app, availableAll, call, cancelCall, onWriteDone, withProject } from "./state.svelte";
-import { coreSource, hasWork, mockSource, PIPELINE_COMMANDS, nextBackoff, SEGMENTS, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
+import { app, availableAll, call, cancelCall, foregroundBusy, onWriteDone, withProject } from "./state.svelte";
+import { afterRun, coreSource, hasWork, mockSource, PIPELINE_COMMANDS, nextBackoff, SEGMENTS, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
 import type { Outcome } from "./ipc";
 
 let mock: PipelineSource | null = null;
@@ -120,8 +120,10 @@ export function watchPipeline(): () => void {
 //   窗口在后台时 WebView 的定时器降频不影响推进速度。
 // - 没有可做的事时每 5 秒看一次状态（只读的 `pipeline.status`）；本窗口的写命令完成、窗口重新获得焦点、页面重新可见时立即看一次。
 //   定时器降频只影响这一步。
-// - 让行在 Rust 一侧：写命令开始前，Rust 置起进行中的 `pipeline.run` 的中断标志，核心在批边界收尾，至多等 5 秒；
-//   超时照常执行前台命令。关闭窗口时同样置起（`cancel_all`），并等至多 2 秒。
+// - 让行在 Rust 一侧：写命令开始前，Rust 置起进行中的 `pipeline.run` 的让行标志，核心在批边界收尾（结果 `yielded`），
+//   至多等 5 秒；超时照常执行前台命令。关闭窗口时同样置起，并取消（`cancel_all`），等至多 2 秒。
+// - 让行是等待、不是失败（BUG-11）：收到 `yielded` 不重发、不退避，等写命令结束时唤醒；本窗口有写命令在跑时
+//   （`foregroundBusy`）这个循环不发 `pipeline.status` 与 `pipeline.run`（`watchPipeline` 的定时刷新另算，照常发）。`interrupted` 只表示取消（切换项目、关窗口）。
 // - 暂停是本窗口的会话状态：整体暂停就不再发起 `pipeline.run`；每段的暂停用 `segment` 参数排除那一段。
 //   正在跑的那一次不强行中断，在预算或批边界收尾；切换项目时取消它，改跟新项目。
 
@@ -179,7 +181,8 @@ export function startRunner(): () => void {
     while (!stopped) {
       const source = pipelineSource();
       const project = app.currentId;
-      if (!source || project === null || allPaused()) {
+      if (!source || project === null || allPaused() || foregroundBusy()) {
+        // 前台写命令在跑：不发调用（Rust 一侧已让后台让行），等它结束时唤醒。
         await sleep(IDLE_MS);
         continue;
       }
@@ -200,17 +203,17 @@ export function startRunner(): () => void {
         break;
       }
       await refreshPipeline();
-      const run = outcome.data;
-      const progressed = (run?.segments ?? []).some((segment) => segment.processed > 0);
-      if (!outcome.ok || !run || (!progressed && !run.caught_up && !run.yielded && !run.interrupted)) {
+      const next = afterRun(outcome.ok, outcome.data);
+      if (next === "backoff") {
         // 调用失败，或什么也没推进（别的程序占着锁）：退避再试。
         backoff = nextBackoff(backoff);
         await sleep(backoff);
         continue;
       }
       backoff = 0;
-      if (run.yielded) {
-        // 让给了前台命令：等它结束（写命令完成会立即唤醒），至多一个空闲间隔。
+      if (next === "wait_foreground") {
+        // 让给了前台命令：让行是等待、不是失败。等写命令结束的唤醒，至多一个空闲间隔；
+        // 到时前台还在跑，循环开头会接着等，不发调用。
         await sleep(IDLE_MS);
       }
       // 还有待办：不经过定时器，直接回到循环开头发下一次。

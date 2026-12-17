@@ -9,6 +9,17 @@
   const progress = $derived(job.progress);
   const total = $derived(progress ? progress.files_seen : 0);
   const done = $derived(progress ? progress.completed : 0);
+
+  // 核心不发进度事件的长操作（风险分析）：显示已用时间，每秒更新。
+  let now = $state(Date.now());
+  $effect(() => {
+    if (job.progress !== null) {
+      return;
+    }
+    const timer = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(timer);
+  });
+  const elapsed = $derived(Math.max(0, Math.round((now - job.startedAt) / 1000)));
 </script>
 
 <div class="box progress" role="status">
@@ -36,6 +47,6 @@
     </div>
   {:else}
     <progress></progress>
-    <div class="muted">{t("progress.starting")}</div>
+    <div class="muted">{job.kind === "finding" ? t("progress.finding.elapsed", { secs: elapsed }) : t("progress.starting")}</div>
   {/if}
 </div>

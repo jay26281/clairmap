@@ -406,18 +406,6 @@ impl Interrupts {
         Some(flag)
     }
 
-    /// 用调用方建好的标志登记（后台推进：取消与让行共用一面标志）；标记不合规时不登记，原样交回标志由调用方直接用。
-    pub(crate) fn adopt(
-        &self,
-        token: &str,
-        flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
-        if valid_token(token) {
-            self.lock().insert(token.to_string(), flag.clone());
-        }
-        Some(flag)
-    }
-
     /// 调用结束：注销。
     pub(crate) fn finish(&self, token: &str) {
         self.lock().remove(token);
@@ -542,8 +530,8 @@ pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 /// 后台推进与前台命令的让行（ADR-0052 D174 第 4 点“前台优先”）。
 ///
-/// 后台的 `pipeline.run` 调用登记一面中断标志（经 [`clairmap_core::Engine::with_interrupt`] 交给核心，核心在批边界收尾、
-/// 结果标出让行）；前台写命令开始前置起所有登记的标志，等它们退出（至多 [`FOREGROUND_WAIT`]），前台命令进行期间
+/// 后台的 `pipeline.run` 调用登记一面让行标志（经 [`with_background_yield`] 交给核心，核心在批边界收尾、
+/// 结果标出 `yielded`）；前台写命令开始前置起所有登记的标志，等它们退出（至多 [`FOREGROUND_WAIT`]），前台命令进行期间
 /// 新登记的后台调用一开始就带着让行标志。这里只置标志、不执行任何命令，也不登记新的进程内命令。
 #[derive(Debug, Default)]
 pub(crate) struct Background {
@@ -656,6 +644,16 @@ impl Background {
 pub(crate) fn needs_foreground(name: &str) -> bool {
     name != BACKGROUND_COMMAND
         && commands::find(name).is_some_and(|spec| !matches!(spec.effect, Effect::ReadOnly))
+}
+
+/// 把后台推进的让行标志接到引擎上（BUG11-D1）：经 [`Engine::with_pipeline_yield`] 交给核心，核心在批边界收尾、
+/// 结果标出 `yielded`。让行是等待、不是失败：前端见到 `yielded` 等前台写命令结束再接着推进。取消（切换项目、
+/// 关窗口）另走进度标记登记的中断标志，结果标出 `interrupted`，两面标志不共用。
+pub(crate) fn with_background_yield(
+    engine: Engine,
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Engine {
+    engine.with_pipeline_yield(flag)
 }
 
 /// WebView 用户数据目录在应用本地数据目录下的子目录名：默认数据目录用 `webview`（与以前相同，已有的不迁移）；
@@ -1224,6 +1222,28 @@ mod tests {
         assert!(!background.stop_all(std::time::Duration::from_millis(50)));
         drop(stuck);
         assert!(background.stop_all(std::time::Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn plt_019_gui_background_yield_is_reported_as_yielded_not_interrupted() {
+        // BUG-11：前台写命令让后台让行时，核心要报“让行”（等前台做完再接着推进），不能报“中断”（前端会马上重发）。
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        let env = Env::new();
+        let id = env.create_project();
+        let flag = Arc::new(AtomicBool::new(true));
+        let engine = super::with_background_yield(env.engine(), flag);
+        let outcome = execute(
+            &engine,
+            super::BACKGROUND_COMMAND,
+            json!({ "project": id, "budget_secs": 30 }),
+            &Scripted::new(false),
+        );
+        assert!(outcome.ok, "{outcome:?}");
+        let data = outcome.data.expect("pipeline.run 的结果");
+        assert_eq!(data["yielded"], json!(true), "{data}");
+        // 为假时结果里不带这个字段
+        assert_ne!(data["interrupted"], json!(true), "{data}");
     }
 
     #[test]
