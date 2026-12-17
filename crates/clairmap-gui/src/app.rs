@@ -29,6 +29,7 @@ use tauri::{
 
 use crate::bridge::{self, Background, Dialogs, Interrupts, Outcome, ProgressThrottle, StreamPump};
 use crate::display::{self, DisplayRules};
+use crate::pool::{self, ReadPool};
 use crate::security;
 
 /// 窗口标题与对话框标题。
@@ -184,11 +185,32 @@ fn engine_for(
     })
 }
 
+/// 只读调用的引擎池（BUG-14，见 [`crate::pool`]）。
+type EnginePool = ReadPool<Engine>;
+
+/// 后台线程：每隔 [`pool::REAP_INTERVAL`] 释放空闲超过 [`pool::IDLE_RELEASE`] 的引擎。
+fn start_pool_reaper(app: &AppHandle) {
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("engine-pool-reaper".to_string())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(pool::REAP_INTERVAL);
+                app.state::<EnginePool>().reap(std::time::Instant::now());
+            }
+        });
+}
+
 /// 前端唯一的命令入口（ARC-007）：`name` 是注册表里的规范名，`params` 是该命令参数类型的 JSON 形态；
 /// `token` 是可选的进度标记，给了就把这次调用的进度事件发给前端。
 ///
 /// `stream` 是这次调用专属的 Tauri 通道（ADR-0050 第 2 节）：只有注册表声明了问答流、允许 GUI 调用的命令（`qa.ask`）
 /// 接受；标识先按普通值校验，再绑定到发起调用的主窗口的 WebView，事件只回送给它，不经全局事件广播。
+///
+/// `urgent` 是适配层自己的排队提示（BUG-14），不是命令参数、不交给核心：只读调用在后端排队，为真时排到队首
+/// （预览、回资料页的名单、新页面的第一批读取）。对写命令与带进度标记、带输出流的调用没有作用。
+// 参数是前端 `invoke` 的各个键（Tauri 按名字注入），拆不成结构体而不改前端的调用写法。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn run_command(
     app: AppHandle,
@@ -198,6 +220,7 @@ async fn run_command(
     params: Value,
     token: Option<String>,
     stream: Option<String>,
+    urgent: Option<bool>,
 ) -> Outcome {
     let channel = match stream {
         None => None,
@@ -228,6 +251,21 @@ async fn run_command(
         let yield_flag = (name == bridge::BACKGROUND_COMMAND)
             .then(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         let _bg = yield_flag.clone().map(|flag| background.begin(flag));
+        let pool = app.state::<EnginePool>();
+        // 只读、不带进度标记、不带输出流的调用从引擎池借引擎（BUG-14）；写命令在 execute_call 里整池作废。
+        if channel.is_none() && token.is_none() && yield_flag.is_none() {
+            let make = || engine_for(&app, &window, None, None);
+            let dialogs = NativeDialogs {
+                window: window.clone(),
+            };
+            let urgent = urgent.unwrap_or(false);
+            return bridge::execute_call(&pool, urgent, make, &name, params, &dialogs);
+        }
+        // 其余调用照旧每次新建引擎；不是只读的，前后整池作废。
+        let invalidates = !bridge::read_only(&name);
+        if invalidates {
+            pool.invalidate();
+        }
         let engine = engine_for(&app, &window, token.clone(), yield_flag);
         let dialogs = NativeDialogs { window };
         let outcome = match channel {
@@ -245,6 +283,10 @@ async fn run_command(
                 outcome
             }
         };
+        drop(engine);
+        if invalidates {
+            pool.invalidate();
+        }
         finish_call(&app, token.as_deref());
         outcome
     });
@@ -268,13 +310,18 @@ async fn run_command_with_password(
         let background = app.state::<Background>();
         let _front =
             bridge::needs_foreground(&name).then(|| background.foreground(bridge::FOREGROUND_WAIT));
-        let engine = engine_for(&app, &window, token.clone(), None);
-        let outcome = bridge::execute_with_password(
-            &engine,
+        let make = || engine_for(&app, &window, token.clone(), None);
+        let dialogs = NativeDialogs {
+            window: window.clone(),
+        };
+        // 带口令的命令照旧每次新建引擎，前后整池作废（BUG-14）。
+        let outcome = bridge::execute_password_call(
+            &app.state::<EnginePool>(),
+            make,
             &name,
             params,
             password,
-            &NativeDialogs { window },
+            &dialogs,
         );
         finish_call(&app, token.as_deref());
         outcome
@@ -388,6 +435,7 @@ pub(crate) fn run() -> ExitCode {
     let result = tauri::Builder::default()
         .manage(Interrupts::default())
         .manage(Background::default())
+        .manage(EnginePool::default())
         .invoke_handler(tauri::generate_handler![
             run_command,
             run_command_with_password,
@@ -397,6 +445,7 @@ pub(crate) fn run() -> ExitCode {
             cancel_command
         ])
         .setup(|app| {
+            start_pool_reaper(app.handle());
             open_main_window(app.handle())?;
             Ok(())
         })
@@ -404,6 +453,8 @@ pub(crate) fn run() -> ExitCode {
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
                 window.app_handle().state::<Interrupts>().cancel_all();
+                // 关窗口：池里的引擎当场释放（核心在释放时清零密钥、关库）。
+                window.app_handle().state::<EnginePool>().invalidate();
                 // 后台推进在批边界收尾，等至多 2 秒；还没退出就随进程结束，下次打开从待办接着做。
                 window
                     .app_handle()

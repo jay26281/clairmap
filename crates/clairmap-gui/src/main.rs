@@ -18,6 +18,8 @@ mod bridge;
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod display;
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+mod pool;
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod security;
 
 use std::process::ExitCode;

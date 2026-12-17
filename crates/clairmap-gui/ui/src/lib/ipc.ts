@@ -58,8 +58,12 @@ interface DropPayload {
   paths?: string[];
 }
 
-export function runCommand<T>(name: string, params: object, token?: string): Promise<Outcome<T>> {
-  return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null });
+/**
+ * `urgent`：只读调用在后端排队（BUG-14），为真时排到队首。只给用户正等着看的读取用：预览、回资料页的名单、新页面的第一批读取。
+ * 它是适配层的排队提示，不是命令参数，不交给核心。
+ */
+export function runCommand<T>(name: string, params: object, token?: string, urgent = false): Promise<Outcome<T>> {
+  return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null, urgent });
 }
 
 /**

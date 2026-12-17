@@ -42,6 +42,7 @@
     app,
     available,
     call,
+    callUrgent,
     currentRules,
     entityTotals,
     entityType,
@@ -134,7 +135,8 @@
       relations = outcome.data ?? null;
       listError = outcome.ok ? null : (outcome.error ?? null);
     } else {
-      const outcome = await call<EntityList>("entity.list", withProject(params));
+      // 新页面的第一批读取（BUG-14）：排到只读队列的队首。
+      const outcome = await callUrgent<EntityList>("entity.list", withProject(params));
       if (mine !== listSeq) {
         return;
       }

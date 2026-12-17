@@ -143,7 +143,8 @@ fn confirm(
 
 /// 执行一条命令：`name` 是注册表里的规范名，`params` 是该命令参数类型的 JSON 形态。
 ///
-/// 引擎由调用方构造（入口 `gui`、进度回调与解析的交互钩子都在那里接上），每次调用一个，与 CLI 每个进程一个引擎的用法相同。
+/// 引擎由调用方构造（入口 `gui`、进度回调与解析的交互钩子都在那里接上）：只读的普通调用从引擎池借（[`execute_call`]，BUG-14），
+/// 其余每次调用新建一个。
 pub(crate) fn execute(
     engine: &Engine,
     name: &str,
@@ -151,6 +152,48 @@ pub(crate) fn execute(
     dialogs: &dyn Dialogs,
 ) -> Outcome {
     execute_inner(engine, name, params, dialogs, None, None)
+}
+
+/// 这条命令是不是只读的（注册表的副作用为 `read_only`）。认不出的命令不算只读。
+pub(crate) fn read_only(name: &str) -> bool {
+    commands::find(name).is_some_and(|spec| matches!(spec.effect, Effect::ReadOnly))
+}
+
+/// 界面的一次普通调用（不带进度标记、不带输出流、不带口令）：`make` 新建一个入口为 `gui` 的引擎。
+///
+/// 只读命令从引擎池借引擎（[`crate::pool`]，BUG-14），在后端排队；`urgent` 为真时排到队首（前端标的高优先读取）。
+/// 别的命令照旧每次新建，不排队，并在开始与结束时整池作废，写命令之后（换密钥、切项目、删项目等）池里不留按旧状态载入的引擎。
+pub(crate) fn execute_call(
+    pool: &crate::pool::ReadPool<Engine>,
+    urgent: bool,
+    make: impl FnOnce() -> Engine,
+    name: &str,
+    params: Value,
+    dialogs: &dyn Dialogs,
+) -> Outcome {
+    if read_only(name) {
+        let engine = pool.lease(urgent, make);
+        return execute(&engine, name, params, dialogs);
+    }
+    pool.invalidate();
+    let outcome = execute(&make(), name, params, dialogs);
+    pool.invalidate();
+    outcome
+}
+
+/// 界面的一次带口令的调用（PRS-006）：照旧每次新建引擎，开始与结束时整池作废。
+pub(crate) fn execute_password_call(
+    pool: &crate::pool::ReadPool<Engine>,
+    make: impl FnOnce() -> Engine,
+    name: &str,
+    params: Value,
+    password: Zeroizing<String>,
+    dialogs: &dyn Dialogs,
+) -> Outcome {
+    pool.invalidate();
+    let outcome = execute_with_password(&make(), name, params, password, dialogs);
+    pool.invalidate();
+    outcome
 }
 
 /// 执行一条带问答流的命令（ADR-0050 第 2 节）：事件经 `sink` 交出，只是预览；终态以返回的结果为准。
@@ -737,10 +780,11 @@ mod tests {
     use clairmap_core::text::Zeroizing;
 
     use super::{
-        Dialogs, Interrupts, ProgressThrottle, STREAM_BUFFER, StreamPump, execute,
-        execute_streaming, execute_with_password, manifest, progress_payload, streams,
-        valid_stream_id, valid_token,
+        Dialogs, Interrupts, ProgressThrottle, STREAM_BUFFER, StreamPump, execute, execute_call,
+        execute_password_call, execute_streaming, execute_with_password, manifest,
+        progress_payload, streams, valid_stream_id, valid_token,
     };
+    use crate::pool::ReadPool;
 
     /// 脚本化的确认框：按给定的答案回答，记下问过的文本。
     struct Scripted {
@@ -1529,5 +1573,165 @@ mod tests {
         // 没有口令时 password.add 不会去别处找（界面没有终端可读）。
         let without = env.run("password.add", json!({}), &Scripted::new(false));
         assert!(!without.ok, "{without:?}");
+    }
+
+    // —— 只读调用的引擎池（BUG-14） ——
+
+    /// 经界面的普通调用入口执行（只读的从池里借引擎）。
+    fn call(env: &Env, pool: &ReadPool<Engine>, name: &str, params: Value) -> super::Outcome {
+        execute_call(
+            pool,
+            false,
+            || env.engine(),
+            name,
+            params,
+            &Scripted::new(true),
+        )
+    }
+
+    /// 一轮 `n` 条只读调用的用时：`parallel` 为真时同时发（各一个线程），否则一条接一条。
+    fn round(env: &Env, pool: &ReadPool<Engine>, n: usize, parallel: bool) -> Duration {
+        let read = || {
+            let outcome = call(env, pool, "project.list", json!({}));
+            assert!(outcome.ok, "{outcome:?}");
+            let outcome = call(env, pool, "project.stats", json!({}));
+            assert!(outcome.ok, "{outcome:?}");
+        };
+        let start = Instant::now();
+        if parallel {
+            std::thread::scope(|scope| {
+                for _ in 0..n {
+                    scope.spawn(read);
+                }
+            });
+        } else {
+            for _ in 0..n {
+                read();
+            }
+        }
+        start.elapsed()
+    }
+
+    #[test]
+    fn plt_001_concurrent_reads_are_not_slower_than_serial() {
+        // REQ: PLT-001
+        // BUG-14：桌面后端并发 N 个只读调用的总用时不高于一条接一条地调（复现时 6 条同时发 3.03 秒，挨个发 1.6 秒）。
+        let env = Env::new();
+        let _ = env.create_project();
+        let pool = ReadPool::default();
+        // 预热：初始化与第一次打开都做过了
+        let _ = round(&env, &pool, 2, false);
+        let best = |parallel: bool| {
+            (0..3)
+                .map(|_| round(&env, &pool, 6, parallel))
+                .min()
+                .expect("三轮")
+        };
+        let serial = best(false);
+        let parallel = best(true);
+        // 只读调用在后端排队，并发与串行几乎一样长；留两成余量免得计时抖动误报。改前是 1.85 倍，照样能抓到。
+        assert!(
+            parallel <= serial.mul_f64(1.2),
+            "并发 6 条只读调用 {parallel:?}，挨个调 {serial:?}"
+        );
+    }
+
+    #[test]
+    fn plt_001_read_calls_reuse_a_pooled_engine() {
+        // REQ: PLT-001
+        let env = Env::new();
+        let pool = ReadPool::default();
+        for _ in 0..3 {
+            assert!(call(&env, &pool, "project.list", json!({})).ok);
+        }
+        assert_eq!(pool.idle_count(), 1, "依次的只读调用共用一个引擎");
+    }
+
+    #[test]
+    fn sec_006_write_calls_invalidate_the_pool() {
+        // REQ: SEC-006
+        // 写命令（含切项目）照旧每次新建引擎，之后池里没有按旧状态载入的引擎。
+        let env = Env::new();
+        let pool = ReadPool::default();
+        assert!(call(&env, &pool, "project.list", json!({})).ok);
+        assert_eq!(pool.idle_count(), 1);
+        let created = call(
+            &env,
+            &pool,
+            "project.create",
+            json!({ "company_name": "临澜示例科技有限公司", "short_name": "临澜科技" }),
+        );
+        assert!(created.ok, "{created:?}");
+        assert_eq!(pool.idle_count(), 0, "写命令之后池空");
+
+        let id = env.project_ids().into_iter().last().expect("项目");
+        assert!(call(&env, &pool, "project.list", json!({})).ok);
+        let used = call(&env, &pool, "project.use", json!({ "project": id }));
+        assert!(used.ok, "{used:?}");
+        assert_eq!(pool.idle_count(), 0, "切项目之后池空");
+    }
+
+    #[test]
+    fn sec_006_key_import_and_password_calls_invalidate_the_pool() {
+        // REQ: SEC-006
+        let env = Env::new();
+        let pool = ReadPool::default();
+        // 换密钥、恢复密钥：不管成败（这里文件不存在），之后池里都没有引擎。
+        assert!(call(&env, &pool, "project.list", json!({})).ok);
+        let missing = env.dir.path().join("没有这个文件.key");
+        let _ = call(
+            &env,
+            &pool,
+            "key.import",
+            json!({ "file": missing.to_string_lossy() }),
+        );
+        assert_eq!(pool.idle_count(), 0, "换密钥之后池空");
+        // 带口令的命令
+        assert!(call(&env, &pool, "project.list", json!({})).ok);
+        let added = execute_password_call(
+            &pool,
+            || env.engine(),
+            "password.add",
+            json!({}),
+            Zeroizing::new("界面里输入的口令".to_string()),
+            &Scripted::new(false),
+        );
+        assert!(added.ok, "{added:?}");
+        assert_eq!(pool.idle_count(), 0, "带口令的命令之后池空");
+    }
+
+    #[test]
+    fn sec_006_project_delete_invalidates_and_next_read_is_unaffected() {
+        // REQ: SEC-006
+        // 删项目之后池空；在池里引擎上失败的一条（项目已删），不影响下一条（会话、项目锁、权限检查每条命令自己做）。
+        let env = Env::new();
+        let pool = ReadPool::default();
+        let id = env.create_project();
+        let created = env.run(
+            "project.create",
+            json!({ "company_name": "临澜示例科技有限公司", "short_name": "临澜科技", "project_name": "第二期" }),
+            &Scripted::new(false),
+        );
+        assert!(created.ok, "{created:?}");
+        let other = env
+            .project_ids()
+            .into_iter()
+            .find(|project| *project != id)
+            .expect("第二个项目");
+        assert!(call(&env, &pool, "project.show", json!({ "project": id })).ok);
+        let deleted = call(&env, &pool, "project.delete", json!({ "project": id }));
+        assert!(deleted.ok, "{deleted:?}");
+        assert_eq!(pool.idle_count(), 0, "删项目之后池空");
+
+        let gone = call(&env, &pool, "project.stats", json!({ "project": id }));
+        assert!(!gone.ok, "已删的项目读不到：{gone:?}");
+        assert_eq!(pool.idle_count(), 1, "失败的只读调用把引擎还回池里");
+        let next = call(&env, &pool, "project.stats", json!({ "project": other }));
+        assert!(next.ok, "{next:?}");
+        assert!(
+            next.notices.is_empty(),
+            "上一条的提示不串到这一条：{next:?}"
+        );
+        assert_eq!(pool.idle_count(), 1, "下一条借到的是同一个引擎");
     }
 }

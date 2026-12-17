@@ -24,11 +24,13 @@
   import { label, t } from "../lib/i18n";
   import { deleteSummary, writeEnding } from "../lib/lifecycle";
   import { cancelMentions, loadMentions } from "../lib/mentions.svelte";
+  import { LIST, readOrder, REST } from "../lib/read-order";
   import { BATCH_TYPE, DOCUMENT_TYPE } from "../lib/registry";
   import {
     app,
     available,
     call,
+    callUrgent,
     classifyTarget,
     docsMemory,
     hasArg,
@@ -244,15 +246,17 @@
     loadSeq += 1;
     const mine = loadSeq;
     loading = true;
-    const outcome = await call<DocList>("doc.list", params(next));
-    if (mine !== loadSeq) {
+    // 名单最先读（BUG-14）：回资料页时上次打开的文档、检视器的读取都排在它后面。
+    const outcome = await readOrder.run(LIST, () => true, () => callUrgent<DocList>("doc.list", params(next)));
+    if (mine !== loadSeq || outcome === null) {
       return;
     }
     if (outcome.data) {
       list = outcome.data;
       offset = next;
-      // 发现标识不挡列表：先显示行，标识取到再补上
-      void marks.load(outcome.data.documents.map((doc) => doc.document_id));
+      // 发现标识不挡列表：先显示行，标识排在预览后面取到再补上
+      const ids = outcome.data.documents.map((doc) => doc.document_id);
+      void readOrder.run(REST, () => alive && mine === loadSeq, () => marks.load(ids));
     }
     error = outcome.ok ? null : (outcome.error ?? null);
     loading = false;
@@ -297,7 +301,10 @@
       docsMemory.route = { page: "docs", filters: { ...route.filters }, ...(route.view ? { view: route.view } : {}), ...(route.doc ? { doc: route.doc } : {}) };
     }
   });
+  /** 页面还在（BUG-14）：排在后面的读取等完时页面已经离开就不再发。 */
+  let alive = true;
   onDestroy(() => {
+    alive = false;
     // 离开资料页：停掉提及的逐条定位（BUG-10），回来时按选中的文档重新取。
     cancelMentions();
     docsMemory.key = JSON.stringify([filters, view]);
@@ -326,7 +333,11 @@
     const id = selected;
     noteOfDoc = null;
     if (id && available("note.history") && !route?.note) {
-      void call<DocDetail>("doc.show", withProject({ document: id })).then((outcome) => {
+      // 排在阅读器的首屏正文后面（BUG-14）。
+      void readOrder.run(REST, () => alive && selected === id, () => call<DocDetail>("doc.show", withProject({ document: id }))).then((outcome) => {
+        if (outcome === null) {
+          return;
+        }
         const notes = outcome.data?.notes ?? [];
         const found = notes.find((entry) => entry.state === "current") ?? notes[0];
         if (selected === id && found) {
@@ -359,8 +370,10 @@
     provenance = null;
     inspectorError = null;
     if (id && available("doc.provenance")) {
-      void call<ProvenanceList>("doc.provenance", withProject({ document: id, limit: 20 })).then((outcome) => {
-        if (selected === id) {
+      void readOrder.run(REST, () => alive && selected === id, () =>
+        call<ProvenanceList>("doc.provenance", withProject({ document: id, limit: 20 })),
+      ).then((outcome) => {
+        if (outcome !== null && selected === id) {
           provenance = outcome.data ?? null;
           inspectorError = outcome.ok ? null : (outcome.error ?? null);
         }

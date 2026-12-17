@@ -536,10 +536,19 @@ function beforeCommand(name: string): () => void {
 }
 
 export async function call<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
+  return callWith<T>(name, params, token, false);
+}
+
+/** 用户正等着看的只读调用（BUG-14）：在后端的只读队列里排到队首。预览、回资料页的名单、新页面的第一批读取用它。 */
+export async function callUrgent<T>(name: CommandName, params: object): Promise<Outcome<T>> {
+  return callWith<T>(name, params, undefined, true);
+}
+
+async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean): Promise<Outcome<T>> {
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
-    outcome = await run<T>(name, params, token);
+    outcome = await run<T>(name, params, token, urgent);
   } catch {
     outcome = channelError<T>();
   }
@@ -585,7 +594,8 @@ export async function entityTotals(): Promise<EntityTotals | null> {
     return null;
   }
   return sumEntityStats(async (cursor) => {
-    const outcome = await call<EntityStats>("entity.stats", withProject({ limit: 1000, ...(cursor ? { cursor } : {}) }));
+    // 实体页与概览一打开就要的数（BUG-14）：排到只读队列的队首。
+    const outcome = await callUrgent<EntityStats>("entity.stats", withProject({ limit: 1000, ...(cursor ? { cursor } : {}) }));
     return outcome.ok ? (outcome.data ?? null) : null;
   });
 }
