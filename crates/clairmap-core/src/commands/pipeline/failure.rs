@@ -94,6 +94,7 @@ fn failure_rows(view: &Query<'_>, segment: PipelineSegment) -> Result<Vec<Failur
 fn reason_text(reason: &str) -> &'static str {
     match reason {
         "input_unreadable" => "风险分析的输入不可读",
+        "relation_limit" => "风险证据的平行关系超过读取上限",
         "source_unavailable" => "索引来源不可用",
         "ir_unreadable" => "解析结果不可读或不完整",
         "target_too_large" => "索引目标超过上限",

@@ -40,7 +40,6 @@ fn elapsed_ms(started: Instant) -> u64 {
 struct ProcessOutcome {
     failed: u64,
     first_batch_fetch_ms: Option<u64>,
-    budget_reached: bool,
     scan_advanced: bool,
 }
 
@@ -155,6 +154,13 @@ pub(crate) fn snapshot_error(error: ReadError) -> Error {
     }
 }
 
+fn analysis_read_error(error: graph::RiskReadError) -> Error {
+    match error {
+        graph::RiskReadError::Read(error) => snapshot_error(error),
+        graph::RiskReadError::RelationLimit => Error::RelationLimit,
+    }
+}
+
 fn schedule(
     tx: &mut Tx<'_>,
     rules: &RiskRules,
@@ -226,16 +232,14 @@ pub(crate) fn run(
             let state = store::state(view)?;
             let approved = state.approved(&rules.fingerprint);
             let due = store::due(view, approved)?;
-            let work = if pipeline && due {
-                super::pipeline::document_work(view, global, approved, &rules.fingerprint)?
+            let work = if due {
+                super::pipeline::pending_work(view, global, approved, &rules.fingerprint)?
             } else {
                 Default::default()
             };
-            let has_work = (due
-                && (!pipeline
-                    || work.ready != 0
-                    || store::entity_due(view)?
-                    || super::pipeline::project_pii_work(view, global)?.ready))
+            // 显式命令可补图谱规则证明。证明失效期间的过滤结果不能带进新快照。
+            let refresh = due && !pipeline && graph::rule_proof_due(view, global)?;
+            let has_work = (due && (work.runnable() || refresh))
                 || match options.mode {
                     RiskRunMode::All => {
                         !graph::published_risk_inputs(view)?.is_empty()
@@ -245,24 +249,25 @@ pub(crate) fn run(
                     RiskRunMode::RetryFailed => store::pending_counts(view)?.1 != 0,
                     RiskRunMode::Incremental => false,
                 };
-            Ok((rules, has_work, work.waiting, rules_load_ms))
+            let waiting = if !refresh && options.mode == RiskRunMode::Incremental {
+                let keys = work.waiting_keys().collect::<Vec<_>>();
+                (!keys.is_empty())
+                    .then(|| store::encode(&keys))
+                    .transpose()?
+            } else {
+                None
+            };
+            Ok((rules, has_work, waiting, rules_load_ms))
         }))
     })??;
     let mut result = empty();
     if !has_work {
-        if pipeline {
-            result.failed = session.db.read(store::pending_counts)?.1;
-        } else {
-            summarize(session, global, &rules, false, &mut result)?;
-        }
+        summarize(session, global, &rules, pipeline, &mut result)?;
         return Ok(RunOutcome {
             summary: result,
             scan_advanced: false,
         });
     }
-    let waiting = (!waiting.is_empty())
-        .then(|| store::encode(&waiting))
-        .transpose()?;
     let mut op = session.db.begin_op(
         OpSpec::new(AuditAction::RiskAnalyze, session.via)
             .target(&session.id)
@@ -305,7 +310,7 @@ pub(crate) fn run(
     if let Some(ms) = outcome.first_batch_fetch_ms {
         detail = detail.count("first_batch_fetch_ms", ms);
     }
-    if outcome.budget_reached {
+    if result.budget_reached {
         detail = detail.flag("budget_reached", true);
     }
     op.finish_by_ref(detail)?;
@@ -322,6 +327,7 @@ fn empty() -> FindingRun {
         findings_changed: 0,
         findings_gone: 0,
         pending: 0,
+        waiting_upstream: None,
         failed: 0,
         caught_up: false,
         interrupted: false,
@@ -337,29 +343,33 @@ fn summarize(
     pipeline: bool,
     result: &mut FindingRun,
 ) -> Result<(), Error> {
-    if pipeline {
-        (result.pending, result.failed) = global.read(|global| {
-            Ok(session.db.read(|view| {
+    let (pending, upstream, failed, caught_up) = global.read(|global| {
+        Ok(session.db.read(|view| {
+            if pipeline {
                 let approved = store::state(view)?.approved(&rules.fingerprint);
-                let (pending, failed) = store::active_counts(view, approved)?;
-                let ready = if pending == 0 {
-                    0
-                } else {
-                    super::pipeline::document_work(view, global, approved, &rules.fingerprint)?
-                        .ready
-                };
-                Ok((ready, failed))
-            }))
-        })??;
-        return Ok(());
-    }
-    let state = session
-        .db
-        .read(|view| super::pipeline::status_for(view, &rules.fingerprint))?;
-    result.pending = state.pending;
-    result.failed = state.failures.iter().map(|reason| reason.count).sum();
-    result.caught_up =
-        !state.runnable && result.failed == 0 && state.backfill == 0 && state.stale == 0;
+                let work =
+                    super::pipeline::pending_work(view, global, approved, &rules.fingerprint)?;
+                return Ok((
+                    work.ready_documents,
+                    work.waiting_count(),
+                    store::pending_counts(view)?.1,
+                    false,
+                ));
+            }
+            let state = super::pipeline::status_with_fingerprint(view, global, &rules.fingerprint)?;
+            let failed = state.failures.iter().map(|reason| reason.count).sum();
+            let caught_up = !state.runnable
+                && state.upstream == 0
+                && failed == 0
+                && state.backfill == 0
+                && state.stale == 0;
+            Ok((state.pending, state.upstream, failed, caught_up))
+        }))
+    })??;
+    result.pending = pending;
+    result.waiting_upstream = (upstream != 0).then_some(upstream);
+    result.failed = failed;
+    result.caught_up = caught_up;
     Ok(())
 }
 
@@ -476,13 +486,11 @@ fn process(
                     if !session.db.read(store::project_pii_due)? {
                         break;
                     }
-                    if pipeline
-                        && !global.read(|global| {
-                            Ok(session.db.read(|view| {
-                                Ok(super::pipeline::project_pii_work(view, global)?.ready)
-                            }))
-                        })??
-                    {
+                    if !global.read(|global| {
+                        Ok(session.db.read(|view| {
+                            Ok(super::pipeline::project_pii_work(view, global, approved)?.ready)
+                        }))
+                    })?? {
                         break;
                     }
                 }
@@ -512,9 +520,7 @@ fn process(
                 deferred = true;
                 if let [item] = ready.as_slice() {
                     checkpoint.after = Some(item.position());
-                    if item.kind == "document"
-                        && let Some(wait) = upstream_wait
-                    {
+                    if let Some(wait) = upstream_wait {
                         upstream_waits.push((item.clone(), wait));
                     }
                 }
@@ -534,14 +540,14 @@ fn process(
                     split_batch(&mut batches, ready);
                     continue;
                 }
-                let code = if matches!(error, Error::Integrity) {
-                    "integrity"
-                } else {
-                    "input_unreadable"
+                let code = match error {
+                    Error::RelationLimit => "relation_limit",
+                    Error::Integrity => "integrity",
+                    _ => "input_unreadable",
                 };
                 outcome.failed +=
                     op.write(|tx| store::fail(tx, &ready, code).map_err(Error::from))?;
-                if !pipeline {
+                if !pipeline && !matches!(error, Error::RelationLimit) {
                     return Err(error);
                 }
                 checkpoint.after = ready.last().map(store::Pending::position);
@@ -634,7 +640,8 @@ fn process(
                 let finished = approved
                     && !store::has_plan(&view, "all")?
                     && !store::has_plan(&view, "stale")?;
-                if !store::due(&view, approved)? {
+                let more = store::due(&view, approved)?;
+                if !more {
                     let replace = finished || state.fingerprint.is_none();
                     store::finish_batch(
                         tx,
@@ -643,18 +650,21 @@ fn process(
                         finished,
                     )?;
                 }
-                Ok::<_, Error>(changes)
+                Ok::<_, Error>((changes, more))
             }))
         })?;
         match batch {
-            Ok((created, changed, gone)) => {
+            Ok(((created, changed, gone), more)) => {
                 checkpoint.after = ready.last().map(store::Pending::position);
                 result.documents +=
                     ready.iter().filter(|item| item.kind == "document").count() as u64;
                 result.findings_new += created;
                 result.findings_changed += changed;
                 result.findings_gone += gone;
-                if ready.is_empty() || (pipeline && budget_reached()) {
+                if !more {
+                    checkpoint = store::ScanCheckpoint::default();
+                }
+                if ready.is_empty() || !more {
                     break;
                 }
             }
@@ -697,7 +707,6 @@ fn process(
             Ok::<_, Error>(())
         })?;
     }
-    outcome.budget_reached = budget_reached();
     outcome.scan_advanced = save_checkpoint && checkpoint != store::ScanCheckpoint::default();
     Ok(outcome)
 }
@@ -728,15 +737,21 @@ fn refresh_project_pii(
     {
         return Ok(Some((0, 0, 0)));
     }
-    if prior.is_some_and(|row| row.active)
-        && !super::pipeline::pii_publication_waits(&view, global)?.is_empty()
-    {
+    let active = prior.is_some_and(|row| row.active);
+    if active && !super::pipeline::pii_publication_waits(&view, global)?.is_empty() {
         return Ok(None);
     }
     let total = store::pii_totals(&view)?;
     let output = detect_project_pii(&rules.pack, &rules.disabled, &sign, &total, || {
         store::pii_summaries(&view).map_err(Error::from)
     })?;
+    // 图谱已经发布时，资料摘要仍可能分属不同批次。暂时低于阈值不能证明项目发现消失。
+    if active
+        && output.findings.is_empty()
+        && store::documents_due(&view, store::state(&view)?.approved(&rules.fingerprint))?
+    {
+        return Ok(None);
+    }
     store::update_exclusions(
         tx,
         &BTreeSet::from(["project_pii".to_owned()]),
@@ -785,7 +800,7 @@ fn prepare(
             .map(|item| format!("e:{}", item.id)),
     );
     let mut snapshot =
-        RiskSnapshot::load(view, global, ids, &documents, &stopped).map_err(snapshot_error)?;
+        RiskSnapshot::load(view, global, ids, &documents, &stopped).map_err(analysis_read_error)?;
     let sign = |label: &str, input: &[&[u8]]| ids.labelled(label, input);
     let keys = snapshot
         .with_facts(rules.dictionaries(), |facts| {
@@ -852,8 +867,8 @@ fn prepare(
         return Ok(None);
     }
     if !inputs.is_empty() {
-        let related =
-            RiskSnapshot::load(view, global, ids, &inputs, &stopped).map_err(snapshot_error)?;
+        let related = RiskSnapshot::load(view, global, ids, &inputs, &stopped)
+            .map_err(analysis_read_error)?;
         snapshot.include(related);
     }
     snapshot.with_facts(rules.dictionaries(), |facts| {

@@ -155,7 +155,9 @@ pub(super) fn pending(
             "SELECT kind,scope_id,reason,queued_hlc FROM rsk_pending
           WHERE {ELIGIBLE} AND error_class IS NULL
             AND (queued_hlc,kind,scope_id)>(?3,?4,?5)
-            AND (?6 IS NULL OR kind<>'document' OR scope_id NOT IN (SELECT value FROM json_each(?6)))
+            AND (?6 IS NULL OR (kind,scope_id) NOT IN (
+                SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?6)
+            ))
           ORDER BY queued_hlc,kind,scope_id LIMIT ?2"
         ),
         &[
@@ -189,10 +191,20 @@ pub(super) fn due(view: &Query<'_>, approved: bool) -> Result<bool, SqlError> {
         || project_pii_due(view)?)
 }
 
-pub(super) fn entity_due(view: &Query<'_>) -> Result<bool, SqlError> {
+pub(super) fn pending_entities(view: &Query<'_>) -> Result<u64, SqlError> {
     Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM rsk_pending WHERE kind='entity' AND error_class IS NULL)",
+        "SELECT count(*) FROM rsk_pending WHERE kind='entity' AND error_class IS NULL",
         &[],
+    )? as u64)
+}
+
+pub(super) fn documents_due(view: &Query<'_>, approved: bool) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM rsk_pending
+                       WHERE kind='document' AND error_class IS NULL AND {ELIGIBLE})"
+        ),
+        &[approved.into()],
     )? != 0)
 }
 
@@ -244,17 +256,6 @@ pub(super) fn pending_counts(view: &Query<'_>) -> Result<(u64, u64), SqlError> {
         "SELECT count(*) FILTER(WHERE error_class IS NULL),
         count(*) FILTER(WHERE error_class IS NOT NULL) FROM rsk_pending",
         &[],
-        |row| Ok((row.get_i64(0)? as u64, row.get_i64(1)? as u64)),
-    )
-}
-
-pub(super) fn active_counts(view: &Query<'_>, approved: bool) -> Result<(u64, u64), SqlError> {
-    view.query_row(
-        &format!(
-            "SELECT count(*) FILTER(WHERE kind='document' AND error_class IS NULL AND {ELIGIBLE}),
-         count(*) FILTER(WHERE error_class IS NOT NULL) FROM rsk_pending"
-        ),
-        &[approved.into()],
         |row| Ok((row.get_i64(0)? as u64, row.get_i64(1)? as u64)),
     )
 }
@@ -424,6 +425,9 @@ pub(super) fn record_upstream_wait(
     fingerprint: &str,
     wait: &UpstreamWait,
 ) -> Result<(), SqlError> {
+    if !crate::infra::db::has_migration(&tx.query_view(), "rsk", 8)? {
+        return Ok(());
+    }
     let value = encode(&serde_json::json!({
         "document": wait.document,
         "generation": wait.generation,
@@ -432,15 +436,22 @@ pub(super) fn record_upstream_wait(
     }))?;
     tx.execute(
         "UPDATE rsk_pending SET upstream_wait=?3
-         WHERE kind='document' AND scope_id=?1 AND queued_hlc=?2 AND error_class IS NULL
+         WHERE kind=?4 AND scope_id=?1 AND queued_hlc=?2 AND error_class IS NULL
            AND upstream_wait IS NOT ?3",
         &[
             item.id.as_str().into(),
             item.stamp.into(),
             value.as_str().into(),
+            item.kind.as_str().into(),
         ],
     )?;
     Ok(())
+}
+
+pub(super) struct RecordedWait {
+    pub(super) kind: String,
+    pub(super) id: String,
+    pub(super) document: String,
 }
 
 pub(super) fn upstream_waits(
@@ -448,20 +459,30 @@ pub(super) fn upstream_waits(
     approved: bool,
     fingerprint: &str,
     generation: i64,
-) -> Result<Vec<(String, String)>, SqlError> {
+) -> Result<Vec<RecordedWait>, SqlError> {
     if !crate::infra::db::has_migration(view, "rsk", 8)? {
         return Ok(Vec::new());
     }
-    view.query_all(
-        &format!(
-            "SELECT scope_id,json_extract(upstream_wait,'$.document') FROM rsk_pending
-             WHERE kind='document' AND error_class IS NULL AND upstream_wait IS NOT NULL
+    // 资料沿 0008 的部分索引读，实体沿以 kind 开头的主键读。
+    let select = |kind| {
+        format!(
+            "SELECT kind,scope_id,json_extract(upstream_wait,'$.document') FROM rsk_pending
+             WHERE kind='{kind}' AND error_class IS NULL AND upstream_wait IS NOT NULL
                AND {ELIGIBLE} AND queued_hlc=json_extract(upstream_wait,'$.stamp')
                AND json_extract(upstream_wait,'$.fingerprint')=?2
                AND json_extract(upstream_wait,'$.generation')=?3"
-        ),
+        )
+    };
+    view.query_all(
+        &format!("{} UNION ALL {}", select("document"), select("entity")),
         &[approved.into(), fingerprint.into(), generation.into()],
-        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+        |row| {
+            Ok(RecordedWait {
+                kind: row.get_text(0)?,
+                id: row.get_text(1)?,
+                document: row.get_text(2)?,
+            })
+        },
     )
 }
 

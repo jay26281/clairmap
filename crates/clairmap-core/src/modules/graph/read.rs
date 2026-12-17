@@ -59,8 +59,8 @@ pub(crate) fn with_snapshot<T>(
 pub(crate) fn with_risk_snapshot<T>(
     view: &Query<'_>,
     global: &Query<'_>,
-    f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
-) -> ReadResult<T> {
+    f: impl FnOnce(&Snapshot<'_, '_>) -> Result<T, RiskReadError>,
+) -> Result<T, RiskReadError> {
     read_snapshot(view, global, None, false, false, f)
 }
 
@@ -74,14 +74,14 @@ pub(crate) fn with_page_budget<T>(
     read_snapshot(view, global, budget, true, true, f)
 }
 
-fn read_snapshot<T>(
+fn read_snapshot<T, E: From<SqlError>>(
     view: &Query<'_>,
     global: &Query<'_>,
     budget: Option<&resolve::PageBudget<'_>>,
     browse: bool,
     report_failures: bool,
-    f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
-) -> ReadResult<T> {
+    f: impl FnOnce(&Snapshot<'_, '_>) -> Result<T, E>,
+) -> Result<T, E> {
     let tracked = store::has_projection_documents(view)?;
     let proof = tracked
         .then(|| rule_version::stored(view))
@@ -467,16 +467,43 @@ fn matching_basis(edge: &Edge, basis: Option<RelationBasis>) -> bool {
     })
 }
 
+#[derive(Debug)]
+pub(crate) enum RiskReadError {
+    Read(ReadError),
+    RelationLimit,
+}
+
+impl From<ReadError> for RiskReadError {
+    fn from(error: ReadError) -> Self {
+        Self::Read(error)
+    }
+}
+
+impl From<SqlError> for RiskReadError {
+    fn from(error: SqlError) -> Self {
+        Self::Read(error.into())
+    }
+}
+
+impl RiskReadError {
+    fn browse(self) -> ReadError {
+        match self {
+            Self::Read(error) => error,
+            Self::RelationLimit => ReadError::Budget,
+        }
+    }
+}
+
 fn aggregate(
     snap: &Snapshot<'_, '_>,
     edge: &Edge,
     key: &GroupKey,
     filter: &RelationFilter<'_>,
     mut verified: Option<RelationSummary>,
-) -> ReadResult<(RelationSummary, Vec<String>)> {
+) -> Result<(RelationSummary, Vec<String>), RiskReadError> {
     let rows = store::parallel_edges(snap.view, edge, MAX_GROUP_EDGES + 1)?;
     if rows.len() > MAX_GROUP_EDGES as usize {
-        return Err(ReadError::Budget);
+        return Err(RiskReadError::RelationLimit);
     }
     let mut combined: Option<Group> = None;
     for row in rows {
@@ -614,7 +641,8 @@ pub(super) fn relation_page_with<T: serde::Serialize>(
                 return Ok((key, None));
             }
             let verified = (!filter.include_retired).then_some(item);
-            let (combined, _) = aggregate(snap, &edge, &group, filter, verified)?;
+            let (combined, _) =
+                aggregate(snap, &edge, &group, filter, verified).map_err(RiskReadError::browse)?;
             // 只在最小有效基础 ID 的位置输出；跨页遇到余下证据边不会再输出。
             Ok((key, (combined.id == edge.id).then(|| map(combined))))
         },
@@ -943,7 +971,7 @@ pub(crate) fn risk_relations(
     snap: &Snapshot<'_, '_>,
     documents: &[String],
     stopped: &impl Fn() -> bool,
-) -> ReadResult<Vec<RiskRelation>> {
+) -> Result<Vec<RiskRelation>, RiskReadError> {
     let mut groups = HashSet::new();
     let mut output = Vec::new();
     // 以当前资料索引定位候选，跨文件推断留给 ADR-0054 S5。
@@ -964,7 +992,7 @@ pub(crate) fn risk_relations(
     let batch_supports = store::supports_for_edges(snap.view, &edge_ids)?;
     for edge in &edges {
         if stopped() {
-            return Err(ReadError::Budget);
+            return Err(ReadError::Budget.into());
         }
         if edge.from.is_none() || edge.to.is_none() {
             continue;
@@ -1054,7 +1082,8 @@ pub(crate) fn relation_detail_for_basis(
     let (mut relation, members) = if basis.retired || basis.state == Status::Rejected {
         (basis, vec![id.to_owned()])
     } else {
-        aggregate(snap, &edge, &GroupKey::of(&edge)?, &filter, None)?
+        aggregate(snap, &edge, &GroupKey::of(&edge)?, &filter, None)
+            .map_err(RiskReadError::browse)?
     };
     // 详情游标绑定用户请求的基础 ID，后续调用可直接沿用响应中同一个 ID。
     relation.id = id.to_owned();

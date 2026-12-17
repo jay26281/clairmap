@@ -348,7 +348,11 @@ pub enum RiskCoverage {
 structure!(FindingCoverage {
     pub projection: ProjectionState,
     pub risk: RiskCoverage,
+    /// 当前可推进的资料待办。
     pub pending_documents: u64,
+    /// 发布等待所涉及的资料数，按资料去重。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_upstream: Option<u64>,
     pub stale_findings: u64,
 });
 
@@ -647,7 +651,11 @@ structure!(FindingRun {
     pub findings_new: u64,
     pub findings_changed: u64,
     pub findings_gone: u64,
+    /// 当前可推进的资料待办。
     pub pending: u64,
+    /// 发布等待所涉及的资料数，按资料去重。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_upstream: Option<u64>,
     pub failed: u64,
     pub caught_up: bool,
     pub interrupted: bool,

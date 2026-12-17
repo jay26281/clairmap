@@ -3476,11 +3476,26 @@ fn nfr_006_concurrent_qa_upgrade_applies_each_step_once() {
             verify_chain(&db).expect("核对并发后的审计链"),
             ChainVerdict::Intact { .. }
         ));
-        let after = backups(&env.root(), file);
-        assert_eq!(after.len(), 1, "并发提交同一步只需一份密文备份");
+        let mut after = backups(&env.root(), file);
+        after.sort_unstable();
+        // 每个打开者最多备份一次。若第二个打开者在若干步骤提交后才得到写锁，
+        // 剩余步骤的迁移前快照就和第一个不同；相同快照仍须复用备份。
+        assert!(
+            (1..=2).contains(&after.len()),
+            "每个打开者最多留一份密文备份"
+        );
+        if let [first, second] = after.as_slice() {
+            let dir = env.root().join("backups");
+            assert!(
+                fs::read(dir.join(first)).unwrap() != fs::read(dir.join(second)).unwrap(),
+                "相同的密文快照应复用同一份备份"
+            );
+        }
         drop(db);
         let _db = open(&current).expect("无待迁移项时打开");
-        assert_eq!(backups(&env.root(), file), after);
+        let mut reopened = backups(&env.root(), file);
+        reopened.sort_unstable();
+        assert_eq!(reopened, after);
     }
 }
 
@@ -3844,7 +3859,7 @@ fn nfr_006_upgrade_from_graph_xref_risk_upstream_wait_preserves_projects() {
 }
 
 #[test]
-fn nfr_006_risk_v6_nonempty_v7_preserves_findings_and_ready_totals() {
+fn nfr_006_risk_v6_nonempty_upgrades_through_v7_and_v8() {
     let env = Env::new();
     let path = env.root().join("risk-v6.db");
     let kind = DbKind::Project {
@@ -3920,5 +3935,47 @@ fn nfr_006_risk_v6_nonempty_v7_preserves_findings_and_ready_totals() {
             .read(|view| view.query_i64("SELECT project_pii_recheck FROM rsk_state", &[]))
             .unwrap(),
         0
+    );
+    seed(
+        &upgraded,
+        AuditAction::RiskAnalyze,
+        &["INSERT INTO rsk_pending(kind,scope_id,reason,queued_hlc)
+           VALUES ('document','doc_v6','visibility',$HLC)"],
+        OTHER_PROJECT,
+    );
+    let queued = |db: &Db| {
+        db.read(|view| {
+            view.query_row(
+                "SELECT kind,scope_id,reason,queued_hlc,error_class FROM rsk_pending",
+                &[],
+                |row| {
+                    Ok((
+                        row.get_text(0)?,
+                        row.get_text(1)?,
+                        row.get_text(2)?,
+                        row.get_i64(3)?,
+                        row.get_opt_text(4)?,
+                    ))
+                },
+            )
+        })
+        .unwrap()
+    };
+    let previous_queue = queued(&upgraded);
+    let steps = migrations(&upgraded).len();
+    drop(upgraded);
+
+    let v8 = open_at("graph_xref_risk_upstream_wait");
+    assert_eq!(&migrations(&v8)[steps..], &[("rsk".to_owned(), 7, 8, true)]);
+    assert_eq!(rows(&v8), before);
+    assert_eq!(queued(&v8), previous_queue);
+    assert_eq!(
+        v8.read(
+            |view| view.query_row("SELECT upstream_wait FROM rsk_pending", &[], |row| {
+                row.get_opt_text(0)
+            })
+        )
+        .unwrap(),
+        None
     );
 }

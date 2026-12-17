@@ -154,6 +154,7 @@ pub(super) fn error(error: Error) -> CommandError {
         Error::NotFound => (ErrorCode::NotFound, "找不到指定风险发现"),
         Error::Integrity => (ErrorCode::Integrity, "风险证据或签名决定校验失败"),
         Error::Busy => (ErrorCode::Conflict, "风险分析输入变化或项目库正忙"),
+        Error::RelationLimit => (ErrorCode::Conflict, "风险证据的平行关系超过读取上限"),
         Error::Internal => (ErrorCode::Internal, "无法完成风险发现操作"),
     };
     CommandError::new(code, message)
@@ -245,6 +246,7 @@ fn snapshot<T>(
     graph::with_snapshot(view, global, |graph| {
         Ok(apply(&ReadContext::new(
             graph,
+            global,
             ids,
             id,
             &fingerprint,

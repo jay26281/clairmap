@@ -46,6 +46,7 @@ impl Filter {
 
 pub(crate) struct ReadContext<'a, 'view, 'db> {
     pub graph: &'a Snapshot<'view, 'db>,
+    global: &'a Query<'a>,
     pub ids: &'a HmacIds,
     pub project: &'a str,
     pub fingerprint: &'a str,
@@ -56,6 +57,7 @@ pub(crate) struct ReadContext<'a, 'view, 'db> {
 impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
     pub fn new(
         graph: &'a Snapshot<'view, 'db>,
+        global: &'a Query<'a>,
         ids: &'a HmacIds,
         project: &'a str,
         fingerprint: &'a str,
@@ -63,6 +65,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
     ) -> Self {
         Self {
             graph,
+            global,
             ids,
             project,
             fingerprint,
@@ -76,9 +79,16 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         let projection = self.graph.projection().state;
         let state = store::state(view)?;
         let approved = state.approved(self.fingerprint);
-        let (pending, failed) = store::active_counts(view, approved)?;
+        let (_, failed) = store::pending_counts(view)?;
+        let due = store::due(view, approved)?;
+        let work = if due {
+            super::pipeline::pending_work(view, self.global, approved, self.fingerprint)?
+        } else {
+            Default::default()
+        };
+        let upstream = work.waiting_count();
         let stale_findings = store::stale(view, self.fingerprint)?;
-        let risk = if pending != 0 || failed != 0 || store::due(view, approved)? {
+        let risk = if due || failed != 0 {
             RiskCoverage::Pending
         } else {
             // 图谱已追平且无可运行资料时，失效的资料已经过风险随动。
@@ -99,7 +109,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         Ok(FindingCoverage {
             projection,
             risk,
-            pending_documents: pending,
+            pending_documents: work.ready_documents,
+            waiting_upstream: (upstream != 0).then_some(upstream),
             stale_findings,
         })
     }

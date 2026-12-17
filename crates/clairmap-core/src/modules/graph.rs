@@ -16,7 +16,10 @@ mod tests;
 #[cfg(test)]
 pub(crate) use maintenance::{stage_republication_budget_failure, with_test_run_budget};
 #[cfg(test)]
-pub(crate) use tests::{stage_model_blocks, stage_paragraphs, stage_partial_publication};
+pub(crate) use tests::{
+    stage_model_blocks, stage_paragraphs, stage_parallel_credential_relations,
+    stage_partial_publication,
+};
 mod write;
 mod xref;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
@@ -32,8 +35,9 @@ pub(crate) use maintenance::{
 };
 pub(crate) use overview::{neighbors, relation_counts};
 pub(crate) use read::{
-    RelationFilter, degree, enrich_entity_list, incident_relations, list_degrees, relation_detail,
-    relation_page, relations_at_mention, relations_for_documents, risk_relations, with_page_budget,
+    RelationFilter, RiskReadError, degree, enrich_entity_list, incident_relations, list_degrees,
+    relation_detail, relation_page, relations_at_mention, relations_for_documents, risk_relations,
+    with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::sample_graph_command;

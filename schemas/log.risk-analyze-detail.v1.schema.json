@@ -39,7 +39,7 @@
       "additionalProperties": false,
       "properties": {
         "budget_reached": {
-          "description": "风险分析达到本次预算时为真，其他情形及旧事件省略。",
+          "description": "风险分析因预算结束本次推进时为真，其他情形及旧事件省略。",
           "type": "boolean"
         },
         "documents": {

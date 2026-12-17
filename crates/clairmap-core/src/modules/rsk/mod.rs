@@ -92,6 +92,7 @@ pub(crate) enum Error {
     NotFound,
     Integrity,
     Busy,
+    RelationLimit,
     Internal,
 }
 
@@ -102,6 +103,7 @@ impl OpError for Error {
             Self::NotFound => "not_found",
             Self::Integrity => "integrity",
             Self::Busy => "busy",
+            Self::RelationLimit => "relation_limit",
             Self::Internal => "internal",
         }
     }

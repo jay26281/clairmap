@@ -122,7 +122,8 @@ use crate::{
     },
     modules::{
         extract::{self, GraphMention},
-        graph, ingest, parse,
+        graph::{self, RiskReadError},
+        ingest, parse,
         resolve::{self, ReadError, Snapshot},
     },
 };
@@ -330,7 +331,7 @@ impl RiskSnapshot {
         ids: &HmacIds,
         documents: &[String],
         stopped: impl Fn() -> bool,
-    ) -> Result<Self, ReadError> {
+    ) -> Result<Self, RiskReadError> {
         graph::with_risk_snapshot(view, global, |graph| {
             Self::read_documents(view, graph, ids, documents, &stopped)
         })
@@ -342,7 +343,7 @@ impl RiskSnapshot {
         ids: &HmacIds,
         documents: &[String],
         stopped: &impl Fn() -> bool,
-    ) -> Result<Self, ReadError> {
+    ) -> Result<Self, RiskReadError> {
         let check = || {
             if stopped() {
                 Err(ReadError::Budget)

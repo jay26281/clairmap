@@ -539,6 +539,267 @@ fn stage_risk_document(
     doc
 }
 
+#[test]
+fn plt_019_grf_008_parallel_relation_limit_does_not_stall_risk_queue() {
+    use serde_json::json;
+    use std::time::Duration;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let mut first = String::new();
+    for n in 0..257 {
+        let body = format!("store-01 的 operator 口令是 Qf8#Fiction29。虚构资料 {n}");
+        let note = command(&engine, "note.add", json!({"text":body,"no_parse":true}));
+        let doc = note["document_id"].as_str().unwrap();
+        if n == 0 {
+            first = doc.to_owned();
+        }
+        graph::stage_paragraphs(&session, doc, 1, false, &[&body]);
+    }
+    let later = queue_risk_document(&engine, &session, 1);
+    graph::with_test_run_budget(Duration::from_secs(600), || {
+        command(
+            &engine,
+            "pipeline.run",
+            json!({"segment":["extract","graph"]}),
+        );
+    });
+    assert_eq!(risk_row(&engine)["pending"], 258, "夹具须先完整发布");
+    assert_eq!(
+        graph::stage_parallel_credential_relations(&session, &first, &later),
+        257,
+        "风险快照须读到同一对端点之间的 257 条平行边"
+    );
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            // 其余资料只提供平行边证据。用两个待办核对超限项失败后仍能推进独立资料。
+            let already_analyzed: Vec<_> = store::pending(&tx.query_view(), true, 258, None, None)?
+                .into_iter()
+                .filter(|item| item.id != first && item.id != later)
+                .collect();
+            assert_eq!(already_analyzed.len(), 256);
+            store::remove_pending(tx, &already_analyzed)
+        })
+        .unwrap();
+
+    let run = super::run::with_test_pipeline_attempts(32, || {
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+    });
+    let risk = run["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["segment"] == "risk")
+        .unwrap();
+    assert_eq!(risk["remaining"], 0, "平行边超限不能卡住后面的资料");
+    assert_eq!(risk["processed"], 2, "流水线的处理数包含标记失败的待办");
+    assert_eq!(risk["failed"], 1);
+    let failures = command(
+        &engine,
+        "pipeline.failures",
+        json!({"segment":"risk","limit":500}),
+    );
+    assert!(
+        failures["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["document_id"] == first && item["reason"] == "relation_limit" })
+    );
+    assert!(
+        !command(&engine, "finding.list", json!({"doc":later}))["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        command(
+            &engine,
+            "pipeline.retry",
+            json!({"segment":"risk","doc":[first]})
+        )["requeued"],
+        1
+    );
+    let independent = stage_risk_document(&engine, &session, 2);
+    let manual = command(&engine, "finding.run", json!({}));
+    assert_eq!(manual["documents"], 1);
+    assert_eq!(manual["pending"], 0);
+    assert!(
+        !command(&engine, "finding.list", json!({"doc":independent}))["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn grf_008_restoring_project_pii_preserves_evidence_first_seen() {
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let doc = stage_risk_document(&engine, &session, 1);
+    let mut old = draft();
+    old.evidence.push(evidence(&doc));
+    old.documents.insert(doc.clone());
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            store::persist(tx, &old, "test")?;
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    command(
+        &engine,
+        "finding.decide",
+        json!({"id":[old.id],"as":"fixed","reason":"access_restricted"}),
+    );
+    let first_seen = || {
+        session
+            .db
+            .read(|view| Ok(store::evidence(view, &old.id, "", 10, true)?[0].2))
+            .unwrap()
+    };
+    let before = first_seen();
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            assert!(store::retire(tx, &old.id)?);
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            store::persist(tx, &old, "test")?;
+            assert_eq!(
+                decision::refresh(tx, &session.id, &old.id, &runtime.client)?,
+                FindingState::Fixed
+            );
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+    assert_eq!(first_seen(), before);
+}
+
+#[test]
+fn grf_008_project_pii_keeps_fixed_finding_between_risk_batches() {
+    use serde_json::json;
+    use std::time::Duration;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let samples = (0..105)
+        .map(|n| format!("联系电话：1587513{n:04}"))
+        .collect::<Vec<_>>();
+    let paragraphs: Vec<_> = samples.iter().map(String::as_str).collect();
+    let note = |text| {
+        command(&engine, "note.add", json!({"text":text,"no_parse":true}))["document_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let a = note("项目个人信息资料甲");
+    let publish = || {
+        graph::with_test_run_budget(Duration::from_secs(120), || {
+            command(
+                &engine,
+                "pipeline.run",
+                json!({"segment":["extract","graph"]}),
+            );
+        });
+    };
+    graph::stage_paragraphs(&session, &a, 1, false, &paragraphs);
+    publish();
+    command(&engine, "finding.run", json!({}));
+    let list = command(&engine, "finding.list", json!({}));
+    let finding = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "bulk_pii_exposure" && item["subject"]["kind"] == "project")
+        .expect("已生成项目级个人信息发现");
+    let id = finding["id"].as_str().unwrap();
+    command(
+        &engine,
+        "finding.decide",
+        json!({"id":[id],"as":"fixed","reason":"access_restricted"}),
+    );
+
+    // 原资料的新版与替代资料都先发布，风险段随后分批更新摘要。
+    graph::stage_paragraphs(&session, &a, 2, false, &["虚构资料"]);
+    publish();
+    let b = note("项目个人信息资料乙");
+    let mut replacement = vec!["项目资料乙"];
+    replacement.extend(&paragraphs);
+    graph::stage_paragraphs(&session, &b, 1, false, &replacement);
+    publish();
+    session
+        .db
+        .read(|view| {
+            assert_eq!(graph::risk_input(view, &a)?, Some(2));
+            assert_eq!(graph::risk_input(view, &b)?, Some(1));
+            let queued = store::pending(view, true, 3, None, None)?;
+            assert_eq!(queued.len(), 2);
+            assert!(queued[0].id == a && queued[1].id == b);
+            Ok(())
+        })
+        .unwrap();
+    let one_batch = || {
+        let env = runtime.project_env();
+        let lock = project::LifecycleLock::acquire(env.data_dir, Duration::from_secs(30)).unwrap();
+        super::run::with_test_pipeline_attempts(1, || {
+            super::run(
+                &session,
+                &runtime.global,
+                &runtime.client,
+                RunOptions {
+                    mode: RiskRunMode::Incremental,
+                    budget: None,
+                    interrupt: None,
+                    yield_now: &|| false,
+                    pipeline_batch_size: Some(1),
+                },
+                lock,
+            )
+            .unwrap()
+            .summary
+        })
+    };
+    let partial = one_batch();
+    assert_eq!(partial.documents, 1);
+    assert!(partial.budget_reached);
+    assert_eq!(partial.findings_gone, 1, "只可撤下已核对的资料级发现");
+    assert!(
+        session
+            .db
+            .read(|view| Ok(store::finding(view, id)?.unwrap().active))
+            .unwrap()
+    );
+    super::run::with_test_pipeline_attempts(32, || {
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    });
+    assert!(
+        session
+            .db
+            .read(|view| Ok(store::finding(view, id)?.unwrap().active))
+            .unwrap()
+    );
+}
+
 fn change_risk_dictionary(session: &project::ProjectSession) {
     crate::modules::extract::import_dict(
         &session.db,
@@ -674,6 +935,18 @@ fn grf_008_risk_audit_records_rules_and_first_nonempty_batch_timings() {
     }
     command(&engine, "finding.run", json!({}));
     assert_eq!(audit().len(), 4, "空队列没有要计时的审计操作");
+
+    stage_risk_document(&engine, &session, 2);
+    super::run::with_test_pipeline_attempts(1, || {
+        command(&engine, "pipeline.run", json!({"segment":["risk"]}));
+    });
+    let drained = audit();
+    assert_eq!(drained.len(), 6);
+    assert_eq!(drained[5]["documents"], 1);
+    assert!(
+        drained[5].get("budget_reached").is_none(),
+        "完成最后一批无需因预算退出"
+    );
 }
 
 #[test]
@@ -710,10 +983,12 @@ fn grf_008_stale_run_preserves_findings_until_extraction_catches_up() {
     let stale = command(&engine, "finding.run", json!({"stale":true}));
     assert_eq!(stale["findings_gone"], 0, "抽取待重做时不得判发现消失");
     assert_eq!(stale["caught_up"], false);
-    assert_eq!(stale["pending"], 1);
+    assert_eq!(stale["pending"], 0);
+    assert_eq!(stale["waiting_upstream"], 1);
     let waiting = command(&engine, "finding.run", json!({}));
     assert_eq!(waiting["documents"], 0);
-    assert_eq!(waiting["pending"], 1);
+    assert_eq!(waiting["pending"], 0);
+    assert_eq!(waiting["waiting_upstream"], 1);
 
     crate::modules::graph::with_test_run_budget(std::time::Duration::ZERO, || {
         command(&engine, "extract.run", json!({"stale":true}));
@@ -732,7 +1007,8 @@ fn grf_008_stale_run_preserves_findings_until_extraction_catches_up() {
         .unwrap();
     let unpublished = command(&engine, "finding.run", json!({}));
     assert_eq!(unpublished["findings_gone"], 0);
-    assert_eq!(unpublished["pending"], 1);
+    assert_eq!(unpublished["pending"], 0);
+    assert_eq!(unpublished["waiting_upstream"], 1);
 
     crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
         command(&engine, "pipeline.run", json!({"segment":["graph"]}));
@@ -1030,7 +1306,8 @@ fn grf_008_new_publication_advances_while_old_extraction_waits() {
     let incremental = command(&engine, "finding.run", json!({}));
     assert_eq!(incremental["documents"], 1, "待重抽的队首不得挡住新发布");
     assert_eq!(incremental["findings_gone"], 0);
-    assert_eq!(incremental["pending"], 1);
+    assert_eq!(incremental["pending"], 0);
+    assert_eq!(incremental["waiting_upstream"], 1);
     assert_eq!(incremental["caught_up"], false);
     let row = risk_row(&engine);
     assert_eq!(row["state"], "waiting");
@@ -1105,6 +1382,15 @@ fn plt_019_grf_008_shared_credential_waits_for_related_publication() {
     pipeline();
     assert_eq!(analyses(), audit_count, "只剩等待项时不应登记空分析");
     assert_eq!(active_ids(), previous);
+    let manual = command(&engine, "finding.run", json!({}));
+    assert_eq!(manual["pending"], 0);
+    assert_eq!(manual["waiting_upstream"], 1);
+    assert_eq!(manual["caught_up"], false);
+    let coverage = command(&engine, "finding.list", json!({}))["coverage"].clone();
+    assert_eq!(coverage["risk"], "pending");
+    assert_eq!(coverage["pending_documents"], 0);
+    assert_eq!(coverage["waiting_upstream"], 1);
+    assert_eq!(analyses(), audit_count);
 
     let old = &previous_docs[8];
     graph::stage_republication_budget_failure(&session, old);
@@ -1148,6 +1434,118 @@ fn plt_019_grf_008_shared_credential_waits_for_related_publication() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn plt_019_grf_008_deleted_blocker_unblocks_related_risk_document() {
+    use crate::modules::ingest::{self, DocumentVisibility};
+    use serde_json::json;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let blocker = stage_risk_document(&engine, &session, 10);
+    command(&engine, "finding.run", json!({}));
+    change_risk_dictionary(&session);
+    let new = stage_risk_document(&engine, &session, 13);
+    let risk = || {
+        super::run::with_test_pipeline_attempts(32, || {
+            command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+        })
+    };
+    risk();
+    assert_eq!(risk_row(&engine)["pending"], 0);
+    assert_eq!(
+        command(&engine, "finding.list", json!({"doc":new}))["items"],
+        json!([])
+    );
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::DocumentDelete, session.via),
+            |tx| {
+                ingest::retire_visibility(tx, &blocker, DocumentVisibility::Deleted)?;
+                graph::invalidate_removed_document(tx, &blocker)
+            },
+        )
+        .unwrap();
+    risk();
+    assert_eq!(risk_row(&engine)["pending"], 0);
+    assert!(risk_row(&engine)["waiting"].is_null());
+    assert!(
+        !command(&engine, "finding.list", json!({"doc":new}))["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn plt_019_grf_008_entity_work_waits_for_its_document_publication() {
+    use serde_json::json;
+    use std::time::Duration;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let doc = stage_risk_document(&engine, &session, 10);
+    command(&engine, "finding.run", json!({}));
+    let entity = session
+        .db
+        .read(|view| {
+            let keys = store::input_keys(view, std::slice::from_ref(&doc))?;
+            Ok(keys
+                .iter()
+                .find_map(|key| key.strip_prefix("e:"))
+                .unwrap()
+                .to_owned())
+        })
+        .unwrap();
+    change_risk_dictionary(&session);
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            store::enqueue(tx, "entity", &entity, "entity_decision")
+        })
+        .unwrap();
+    let run = || {
+        super::run::with_test_pipeline_attempts(32, || {
+            command(&engine, "pipeline.run", json!({"segment":["risk"]}))
+        })
+    };
+    run();
+    let risk = risk_row(&engine);
+    assert_eq!(risk["pending"], 0);
+    assert_eq!(risk["state"], "waiting");
+    assert!(
+        risk["waiting"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"condition":"upstream_publication","count":1}))
+    );
+    let audits = || {
+        crate::modules::audit::list_events(&session.db)
+            .unwrap()
+            .iter()
+            .filter(|event| event.action == "risk_analyze")
+            .count()
+    };
+    let before = audits();
+    assert_eq!(run()["caught_up"], false);
+    assert_eq!(audits(), before, "实体待办的阻塞没有解除，不应登记分析");
+    graph::with_test_run_budget(Duration::from_secs(60), || {
+        command(&engine, "extract.run", json!({"stale":true}));
+        command(&engine, "pipeline.run", json!({"segment":["graph"]}));
+    });
+    run();
+    assert!(risk_row(&engine)["waiting"].is_null());
+    assert_eq!(session.db.read(store::pending_entities).unwrap(), 0);
 }
 
 #[test]
