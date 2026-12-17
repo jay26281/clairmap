@@ -617,6 +617,13 @@ structure!(
         pub filename: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub evidence: Option<FindingEvidence>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub disposition: Option<Disposition>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("format" = "date"))]
+        pub until: Option<String>,
+        #[serde(default)]
+        pub acceptance_expired: bool,
     }
 );
 
