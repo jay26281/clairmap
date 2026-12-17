@@ -221,6 +221,59 @@ pub(crate) fn navigation_origins(
     )
 }
 
+pub(crate) struct NavigationImportDocument {
+    pub(crate) created_hlc: i64,
+    pub(crate) size: i64,
+    pub(crate) origins: Vec<NavigationOrigin>,
+}
+
+/// 读取同一提交组中活文档的出处，保持单份刷新时的首次出处顺序。
+pub(crate) fn navigation_import_documents(
+    view: &Query<'_>,
+    documents: &str,
+) -> Result<std::collections::BTreeMap<String, NavigationImportDocument>, SqlError> {
+    let current = super::lifecycle::current_clause(view)?;
+    let rows = view.query_all(
+        &format!(
+            "SELECT d.document_id,d.created_hlc,d.size,p.method,p.file_name,
+                    coalesce(p.path_raw,cast(p.abs_path AS blob),x''),p.rel_path,
+                    coalesce(p.source,p.origin_url),p.batch_id
+             FROM json_each(?1) ids CROSS JOIN ing_document d ON d.document_id=ids.value
+             JOIN ing_provenance p ON p.document_id=d.document_id AND p.deleted=0
+             WHERE d.deleted=0 {current}
+             ORDER BY d.document_id,p.created_hlc,p.created_by,p.ordinal,p.provenance_id"
+        ),
+        &[documents.into()],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                row.get_i64(1)?,
+                row.get_i64(2)?,
+                NavigationOrigin {
+                    method: row.get_text(3)?,
+                    name: row.get_opt_text(4)?,
+                    path: row.get_blob(5)?,
+                    relative: row.get_opt_text(6)?,
+                    source: row.get_opt_text(7)?,
+                    batch: row.get_text(8)?,
+                },
+            ))
+        },
+    )?;
+    let mut out = std::collections::BTreeMap::new();
+    for (document, created_hlc, size, origin) in rows {
+        out.entry(document)
+            .or_insert_with(|| NavigationImportDocument {
+                created_hlc,
+                size,
+                origins: Vec::new(),
+            })
+            .origins
+            .push(origin);
+    }
+    Ok(out)
+}
+
 /// 追溯容器的原始批次，优先取同一份内容最早的活外部出处。
 pub(crate) fn classification_batch(
     view: &Query<'_>,

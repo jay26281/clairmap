@@ -161,6 +161,24 @@ pub(crate) fn insert_provenance(
     tx: &mut Tx<'_>,
     new: &NewProvenance<'_>,
 ) -> Result<bool, SqlError> {
+    insert(tx, new, None).map(|(inserted, _)| inserted)
+}
+
+/// 文件导入在组结束时更新摘要。返回出处是否写入，以及是否恢复了历史资料。
+pub(in crate::modules::ingest) fn insert_import_provenance(
+    tx: &mut Tx<'_>,
+    new: &NewProvenance<'_>,
+    classified_batch: bool,
+    parse: &mut crate::infra::jobs::ParseEnqueue,
+) -> Result<(bool, bool), SqlError> {
+    insert(tx, new, Some((classified_batch, parse)))
+}
+
+fn insert(
+    tx: &mut Tx<'_>,
+    new: &NewProvenance<'_>,
+    mut deferred: Option<(bool, &mut crate::infra::jobs::ParseEnqueue)>,
+) -> Result<(bool, bool), SqlError> {
     let client = tx.client_id().to_string();
     let hlc = tx.hlc_packed();
     let inserted = tx.execute(
@@ -195,28 +213,39 @@ pub(crate) fn insert_provenance(
             Param::from(new.relation),
         ],
     )?;
+    let mut restored = false;
     if inserted == 1 {
-        let restored = super::super::deletion::restore_on_new_origin(tx, new.document_id)?;
+        restored = super::super::deletion::restore_on_new_origin(tx, new.document_id)?;
         if restored && new.method != "member" {
+            // 恢复会重排代次，需要先让本组已登记的任务可见。
+            if let Some((_, parse)) = &mut deferred {
+                parse.flush(tx)?;
+            }
             crate::modules::parse::requeue_document(tx, new.document_id)?;
         }
 
         use crate::modules::search::{self, Channel};
         search::invalidate(tx, new.document_id, &[Channel::Metadata])?;
-        crate::modules::classify::apply_batch(
-            tx,
-            new.document_id,
-            new.batch_id,
-            new.parent_document_id,
-        )?;
-        crate::modules::navigation::refresh(tx, new.document_id, false)?;
+        if deferred.as_ref().is_none_or(|(classified, _)| *classified)
+            || new.parent_document_id.is_some()
+        {
+            crate::modules::classify::apply_batch(
+                tx,
+                new.document_id,
+                new.batch_id,
+                new.parent_document_id,
+            )?;
+        }
+        if deferred.is_none() {
+            crate::modules::navigation::refresh(tx, new.document_id, false)?;
+        }
         if new.method == "member"
             && let Some(parent) = new.parent_document_id
         {
             search::invalidate(tx, parent, &[Channel::Ir])?;
         }
     }
-    Ok(inserted == 1)
+    Ok((inserted == 1, restored))
 }
 
 /// 一份文档的首次出处；`exclude` 是要排除的出处 ID（判断“与谁重复”时排除刚写的自己）。

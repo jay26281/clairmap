@@ -1,6 +1,9 @@
 //! 从资料事实维护导航摘要。派生数据可重建，旧项目按游标分批补齐。
 
+mod import;
 mod store;
+
+pub(crate) use import::ImportOrigins;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -143,8 +146,60 @@ fn detected_group(detected: &str) -> FormatGroup {
     }
 }
 
+fn file_extension(name: &str) -> String {
+    name.rsplit_once('.')
+        .map_or("", |(_, ext)| ext)
+        .to_ascii_lowercase()
+}
+
+type Terms = BTreeMap<(String, String), bool>;
+
+/// 整份摘要与导入的增量更新共用出处分面算法。
+fn origin_facets(project: &str, origins: Vec<ingest::NavigationOrigin>) -> (Vec<Directory>, Terms) {
+    let mut dirs = BTreeMap::new();
+    let mut terms = BTreeMap::new();
+    for item in origins {
+        if let Some(source) = item.source {
+            terms.insert(("source".to_owned(), source), true);
+        }
+        terms.insert(("batch".to_owned(), item.batch), true);
+        if matches!(item.method.as_str(), "file" | "folder") {
+            let children = directories(project, &item.path, item.relative.as_deref());
+            let last = children.len().saturating_sub(1);
+            for (i, dir) in children.into_iter().enumerate() {
+                let entry = dirs.entry(dir.id.clone()).or_insert((dir, false));
+                entry.1 |= i == last;
+            }
+        }
+    }
+    if dirs.is_empty() {
+        dirs.insert(
+            "no_path".into(),
+            (
+                Directory {
+                    id: "no_path".into(),
+                    parent: String::new(),
+                    label: "没有路径".into(),
+                    root: None,
+                },
+                true,
+            ),
+        );
+    }
+    let directories = dirs
+        .into_values()
+        .map(|(dir, direct)| {
+            terms.insert(("dir".to_owned(), dir.id.clone()), direct);
+            dir
+        })
+        .collect();
+    (directories, terms)
+}
+
 /// 出处、解析与抽取的事务钩子。规则分类在同一快照读取信号。
 pub(crate) fn refresh(tx: &mut Tx<'_>, doc: &str, classify_rules: bool) -> Result<(), SqlError> {
+    #[cfg(test)]
+    FULL_REFRESHES.with(|count| count.set(count.get() + 1));
     let view = tx.query_view();
     if !available(&view)? {
         return Ok(());
@@ -160,10 +215,7 @@ pub(crate) fn refresh(tx: &mut Tx<'_>, doc: &str, classify_rules: bool) -> Resul
     let first = origins.first();
     let name = first.and_then(|p| p.name.as_deref()).unwrap_or_default();
     let note = first.is_some_and(|p| p.method == "note");
-    let ext = name
-        .rsplit_once('.')
-        .map_or("", |(_, ext)| ext)
-        .to_ascii_lowercase();
+    let ext = file_extension(name);
     let (status, detected) = parse::navigation_state(&view, doc)?;
     let format = if note {
         FormatGroup::Note
@@ -200,39 +252,9 @@ pub(crate) fn refresh(tx: &mut Tx<'_>, doc: &str, classify_rules: bool) -> Resul
         ],
     )?;
     let id = tx.project_id().unwrap_or_default().to_owned();
-    let mut dirs = BTreeMap::new();
-    let mut terms = BTreeMap::new();
-    for item in origins {
-        if let Some(source) = item.source {
-            terms.insert(("source".to_owned(), source), true);
-        }
-        terms.insert(("batch".to_owned(), item.batch), true);
-        if matches!(item.method.as_str(), "file" | "folder") {
-            let children = directories(&id, &item.path, item.relative.as_deref());
-            let last = children.len().saturating_sub(1);
-            for (i, dir) in children.into_iter().enumerate() {
-                let entry = dirs.entry(dir.id.clone()).or_insert((dir, false));
-                entry.1 |= i == last;
-            }
-        }
-    }
-    if dirs.is_empty() {
-        dirs.insert(
-            "no_path".into(),
-            (
-                Directory {
-                    id: "no_path".into(),
-                    parent: String::new(),
-                    label: "没有路径".into(),
-                    root: None,
-                },
-                true,
-            ),
-        );
-    }
-    for (dir, direct) in dirs.into_values() {
-        store::directory(tx, &dir)?;
-        terms.insert(("dir".to_owned(), dir.id), direct);
+    let (directories, mut terms) = origin_facets(&id, origins);
+    for directory in directories {
+        store::directory(tx, &directory)?;
     }
     for (entity, _) in entities {
         terms.insert(("entity_type".to_owned(), code(entity)), true);
@@ -245,6 +267,51 @@ pub(crate) fn refresh(tx: &mut Tx<'_>, doc: &str, classify_rules: bool) -> Resul
         terms.insert(("tag".to_owned(), tag.value), true);
     }
     store::write_terms(tx, doc, terms)
+}
+
+#[cfg(test)]
+thread_local! {
+    static FULL_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IMPORT_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_refresh_counts() -> (usize, usize) {
+    (
+        IMPORT_REFRESHES.with(|count| count.replace(0)),
+        FULL_REFRESHES.with(|count| count.replace(0)),
+    )
+}
+
+/// 清空派生摘要，从已提交的资料事实重建，再逐表比较。
+#[cfg(test)]
+pub(crate) fn assert_rebuild_matches(session: &crate::modules::project::ProjectSession) {
+    use crate::modules::ingest::test_support::write_tx;
+
+    write_tx(session, |tx| {
+        assert!(!incomplete(&tx.query_view())?);
+        let before = store::snapshot(&tx.query_view())?;
+        store::clear_summary(tx)?;
+        store::advance(tx, "", false)?;
+        let mut cursor = String::new();
+        loop {
+            let documents = ingest::search_document_ids(&tx.query_view(), &cursor, 64)?;
+            for document in &documents {
+                // 重建摘要时读取已提交的分类事实。
+                refresh(tx, document, false)?;
+            }
+            let Some(last) = documents.into_iter().last() else {
+                break;
+            };
+            cursor = last;
+        }
+        store::advance(tx, &cursor, true)?;
+        let after = store::snapshot(&tx.query_view())?;
+        for ((table, before), (_, after)) in before.into_iter().zip(after) {
+            assert!(before == after, "重建前后 {table} 的行不同");
+        }
+        Ok::<_, SqlError>(())
+    });
 }
 
 pub(crate) fn incomplete(view: &Query<'_>) -> Result<bool, SqlError> {
