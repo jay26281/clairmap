@@ -212,6 +212,41 @@ pub(crate) fn enqueue_once(
     Ok(inserted == 1)
 }
 
+/// 文件导入在同一个写事务里合批插入初代解析任务。任务 ID 仍在登记每个新文档时生成。
+#[derive(Default)]
+pub(crate) struct ParseEnqueue {
+    pending: Vec<(String, String)>,
+}
+
+impl ParseEnqueue {
+    pub(crate) fn add(&mut self, document: &str) -> Result<(), SqlError> {
+        let task = uuid_v7().map_err(|_| SqlError::id_unavailable())?;
+        self.pending.push((task, document.to_owned()));
+        Ok(())
+    }
+
+    pub(crate) fn flush(&mut self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
+        for group in self.pending.chunks(256) {
+            let rows = serde_json::to_string(group).map_err(|_| SqlError::row_shape(0))?;
+            tx.execute(
+                "INSERT OR IGNORE INTO job_task
+                 (task_id, kind, subject_id, generation, state, priority, attempts, error_class,
+                  created_hlc, updated_hlc, root_task_id)
+                 SELECT value->>0, ?2, value->>1, 0, ?3, 0, 0, NULL, ?4, ?4, value->>0
+                 FROM json_each(?1) ORDER BY key",
+                &[
+                    rows.as_str().into(),
+                    JobKind::Parse.as_str().into(),
+                    TaskState::Queued.as_str().into(),
+                    tx.hlc_packed().into(),
+                ],
+            )?;
+        }
+        self.pending.clear();
+        Ok(())
+    }
+}
+
 /// 为 `parent` 的一个子文件（已入库为文档 `subject_id`）入队一个解析任务，已经有就什么也不做。返回是否新建了任务。
 ///
 /// 子任务指向整棵树的根（`root_task_id` 取父任务的），层数为父任务加 1（规范第 10 节）。整棵树的子文件累计在父任务提交时已加到根任务行上
@@ -1317,10 +1352,10 @@ pub(crate) fn latest_tasks(
         let params: Vec<Param<'_>> = chunk.iter().map(Param::from).collect();
         let sql = format!(
             "SELECT t.task_id, t.subject_id, t.generation, t.state, t.attempts, t.error_class \
-             FROM job_task t JOIN (SELECT subject_id, MAX(generation) AS g FROM job_task \
-                                   WHERE kind = 'parse' AND subject_id IN ({}) GROUP BY subject_id) m \
-                   ON m.subject_id = t.subject_id AND m.g = t.generation \
-             WHERE t.kind = 'parse' ORDER BY t.subject_id",
+             FROM (SELECT subject_id, MAX(generation) AS g FROM job_task \
+                   WHERE kind = 'parse' AND subject_id IN ({}) GROUP BY subject_id) m \
+             CROSS JOIN job_task t ON t.kind = 'parse' AND t.subject_id = m.subject_id AND t.generation = m.g \
+             ORDER BY t.subject_id",
             placeholders.join(", ")
         );
         out.extend(view.query_all(&sql, &params, latest_task_from_row)?);

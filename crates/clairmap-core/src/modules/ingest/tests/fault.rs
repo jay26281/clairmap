@@ -80,6 +80,36 @@ fn with_plan(tree: &Tree, plan: FaultPlan) -> ImportRequest {
     request
 }
 
+#[test]
+fn ing_012_navigation_matches_committed_documents_before_and_after_resume() {
+    let tree = fault_tree();
+    let clean = TestProject::new();
+    import(&clean.session, &request_for(&[tree.plain()]));
+    let total = |session: &ProjectSession| {
+        session
+            .db
+            .read(|view| {
+                let facets = crate::modules::navigation::facets(view, &Default::default())?;
+                assert!(!facets.summary_incomplete);
+                Ok(facets.total)
+            })
+            .unwrap()
+    };
+    for fault in [
+        Fault::InGroup { group: 1, index: 3 },
+        Fault::AfterGroup { group: 1 },
+    ] {
+        let project = TestProject::new();
+        assert!(try_import(&project.session, &with_plan(&tree, crash_at(fault))).is_err());
+        let reopened = project.open_session();
+        let committed = snapshot(&reopened).documents.len() as u64;
+        assert!(committed > 0 && committed < 30);
+        assert_eq!(total(&reopened), committed);
+        import(&reopened, &request_for(&[tree.plain()]));
+        assert_eq!(total(&reopened), total(&clean.session));
+    }
+}
+
 fn staging_dir(session: &ProjectSession) -> PathBuf {
     session.dir.join("staging")
 }

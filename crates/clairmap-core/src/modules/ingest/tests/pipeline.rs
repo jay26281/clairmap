@@ -59,6 +59,68 @@ pub(super) fn import(session: &ProjectSession, request: &ImportRequest) -> Impor
     try_import(session, request).unwrap_or_else(|error| panic!("导入失败：{error}"))
 }
 
+#[test]
+fn nfr_002_file_import_avoids_per_origin_full_navigation_refresh() {
+    let tree = Tree::new();
+    tree.write("one.bin", b"clairmap-bench-0000000000000000\n");
+    tree.write("two.bin", b"clairmap-bench-0000000000000001\n");
+    tree.write("three.bin", b"clairmap-bench-0000000000000002\n");
+    let project = TestProject::new();
+    let request = request_for(&[tree.plain()]);
+    crate::modules::navigation::take_full_refresh_count();
+    assert_eq!(import(&project.session, &request).report.counts.imported, 3);
+    assert_eq!(
+        import(&project.session, &request).report.counts.duplicate,
+        3
+    );
+    assert_eq!(crate::modules::navigation::take_full_refresh_count(), 0);
+}
+
+#[test]
+fn ing_005_grouped_parse_enqueue_counts_new_documents_once() {
+    let tree = Tree::new();
+    tree.write("one.bin", b"clairmap-bench-0000000000000000\n");
+    tree.write("copy.bin", b"clairmap-bench-0000000000000000\n");
+    tree.write("two.bin", b"clairmap-bench-0000000000000001\n");
+    let project = TestProject::new();
+    let request = request_for(&[tree.plain()]);
+    let counts = || {
+        project
+            .session
+            .db
+            .read(|view| {
+                let pending = jobs::queued_count(view)?;
+                let documents = crate::modules::ingest::search_document_ids(view, "", 2)?;
+                let tasks = jobs::latest_tasks(view, &documents)?;
+                assert!(tasks.iter().all(|task| {
+                    task.generation == 0
+                        && task.attempts == 0
+                        && task.state == jobs::TaskState::Queued
+                }));
+                Ok((
+                    pending,
+                    tasks
+                        .into_iter()
+                        .map(|task| task.task_id)
+                        .collect::<Vec<_>>(),
+                ))
+            })
+            .unwrap()
+    };
+    let first = import(&project.session, &request);
+    assert_eq!(
+        (first.report.counts.imported, first.report.counts.duplicate),
+        (2, 1)
+    );
+    let first_tasks = counts();
+    assert_eq!((first_tasks.0, first_tasks.1.len()), (2, 2));
+    assert_eq!(
+        import(&project.session, &request).report.counts.duplicate,
+        3
+    );
+    assert_eq!(counts(), first_tasks);
+}
+
 /// 项目当前的内容快照：用来比较“出了故障再续导”与“一次跑完”的结果是否等价。
 /// 文档 ID 随项目密钥而变，所以以明文 SHA-256 为准。
 #[derive(Debug, Clone, PartialEq, Eq)]
