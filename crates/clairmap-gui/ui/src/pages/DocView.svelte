@@ -1266,7 +1266,7 @@
       {t("doc.layers.mentions")}
     </button>
     <span class="spacer"></span>
-    <span class="muted">{t("doc.layers.count", { count: mentions.rows.length })}</span>
+    <span class="muted">{mentions.loading ? t("doc.layers.count.loading") : t("doc.layers.count", { count: mentions.rows.length })}</span>
   </div>
 {/if}
 <ErrorBox {error} />

@@ -23,6 +23,13 @@ describe("本文的实体的计数", () => {
 });
 
 describe("别处同类的计数", () => {
+  it("ers_002_阅读器图层栏的提及计数在读取期间写“统计中”", async () => {
+    expect(t("doc.layers.count.loading" as Parameters<typeof t>[0])).toBe("提及统计中");
+    const view = await readText("../pages/DocView.svelte");
+    const line = view.split("\n").find((entry) => entry.includes('"doc.layers.count'));
+    expect(line).toMatch(/mentions\.loading \? t\("doc\.layers\.count\.loading"\)/);
+  });
+
   it("ers_002_规则页的规则包计数在读取期间写“统计中”", async () => {
     expect(t("rules.packs.loading" as Parameters<typeof t>[0])).toBe("规则包（统计中）");
     const page = await readText("../pages/Rules.svelte");

@@ -1269,6 +1269,7 @@ export const zhCN = {
   "doc.layers": "叠加层",
   "doc.layers.mentions": "实体提及",
   "doc.layers.count": "提及 {count} 处",
+  "doc.layers.count.loading": "提及统计中",
   "doc.paper": "资料内容",
   "doc.overlay.title": "在正文里标出抽取到的实体",
   "doc.overlay.unsupported": "这个界面组件不支持文字高亮，叠加层不可用",
