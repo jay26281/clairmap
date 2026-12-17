@@ -363,7 +363,7 @@ export interface LoopDeps {
 export const IDLE_MS = 5000;
 
 /**
- * 用满预算却零进展的调用，连续几次之后改按没进展退避（BUG-29）：某一段每次都用满预算却始终推不动时，
+ * 用满预算却零进展的调用，连续 BUDGET_ONLY_LIMIT 次之后（第 4 次起）改按没进展退避（BUG-29）：某一段每次都用满预算却始终推不动时，
  * 不再每 30 秒推一次、让机器一直忙。任何一次有处理数就重新计。
  */
 export const BUDGET_ONLY_LIMIT = 3;

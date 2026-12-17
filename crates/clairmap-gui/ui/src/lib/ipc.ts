@@ -18,6 +18,8 @@ export interface Outcome<T> {
   projection?: ProjectionStatus;
   /** 核心的一次性提示。 */
   notices: string[];
+  /** 离开页面时被摘掉的页面读取（BUG-29）：没有执行，也不当成错误。 */
+  dropped?: boolean;
   /** 注册表声明的下一步建议（命令行写法）。 */
   suggestions: string[];
   /** 核心的结构化一次性提示（如图谱投影的结果与下一步）；界面按代码显示（lib/notices.ts）。 */

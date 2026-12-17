@@ -5,6 +5,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const cancelled: string[] = [];
 const sent: { name: string; queue: string | undefined }[] = [];
+/** 为真时下一条调用挂起，测试放行时返回后端摘掉读取的结果。 */
+let held = false;
+let release: () => void = () => {};
 
 vi.mock("./ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./ipc")>()),
@@ -18,6 +21,12 @@ vi.mock("./commands", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./commands")>()),
   run: (name: string, _params: unknown, _token?: string, _urgent?: boolean, _background?: boolean, queue?: string) => {
     sent.push({ name, queue });
+    if (held) {
+      return new Promise((resolve) => {
+        release = () =>
+          resolve({ ok: false, error: { code: "CONFLICT", message: "已离开页面，这条读取没有执行。" }, notices: [], suggestions: [] });
+      });
+    }
     return Promise.resolve({ ok: true, data: null, notices: [], suggestions: [] });
   },
 }));
@@ -56,5 +65,31 @@ describe("离开页面时丢掉排着的读取（BUG-29）", () => {
     // 后退回来也是换页
     state.goBack();
     expect(cancelled).toHaveLength(3);
+  });
+
+  it("plt_001 换页摘掉的读取整条吞掉：没有错误（不出报错框）、不进提示条", async () => {
+    state.navigate({ page: "docs", filters: {}, doc: "d9" });
+    const notices = state.app.notices.length;
+    held = true;
+    const pending = state.callPage("mention.show", { id: "m9" });
+    held = false;
+    // 还没开始就换页：后端把它摘掉，回“已离开页面”
+    state.navigate({ page: "entities" } as never);
+    release();
+    const outcome = await pending;
+    expect(outcome.ok).toBe(false);
+    expect(outcome.dropped).toBe(true);
+    expect(outcome.error).toBeUndefined();
+    expect(state.app.notices.length).toBe(notices);
+  });
+
+  it("plt_001 没换页时的失败照常带错误（不误吞）", async () => {
+    held = true;
+    const pending = state.callPage("mention.show", { id: "m10" });
+    held = false;
+    release();
+    const outcome = await pending;
+    expect(outcome.dropped).toBeUndefined();
+    expect(outcome.error?.code).toBe("CONFLICT");
   });
 });

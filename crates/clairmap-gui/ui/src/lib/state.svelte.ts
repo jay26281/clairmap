@@ -562,7 +562,14 @@ export async function callUrgent<T>(name: CommandName, params: object): Promise<
  * 全局的读取（顶栏、统计、后台循环）用 `call`，不会被摘掉。摘掉的那条返回失败，调用方这时已离开页面，照常丢弃结果即可。
  */
 export async function callPage<T>(name: CommandName, params: object): Promise<Outcome<T>> {
-  return callWith<T>(name, params, undefined, false, false, pageQueue);
+  const tag = pageQueue;
+  const outcome = await callWith<T>(name, params, undefined, false, false, tag);
+  // 离开页面时被后端摘掉的（标签已换掉、后端回“已离开页面”）：整条吞掉，不带错误、不进提示条，
+  // 免得用户一换页就看到报错（验收 12-17）。调用方这时已离开页面，照常丢弃结果。
+  if (!outcome.ok && outcome.error?.code === "CONFLICT" && tag !== pageQueue) {
+    return { ok: false, dropped: true, notices: [], suggestions: [] };
+  }
+  return outcome;
 }
 
 /** 当前页面的队列标签。 */

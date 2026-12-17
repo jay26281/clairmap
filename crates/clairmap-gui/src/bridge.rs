@@ -880,7 +880,7 @@ mod tests {
         execute_password_call, execute_streaming, execute_with_password, manifest,
         progress_payload, streams, valid_stream_id, valid_token,
     };
-    use crate::pool::{Origin, ReadPool};
+    use crate::pool::{Lane, Origin, ReadPool};
     use clairmap_core::commands::Effect;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1949,12 +1949,39 @@ mod tests {
     #[test]
     fn plt_001_dropped_reads_do_not_run_and_bad_tags_are_ignored() {
         // REQ: PLT-001
-        // BUG-29：摘掉的读取返回“已离开页面”，不执行；不合规的标签摘不到任何东西。
+        // BUG-29：摘掉的读取返回“已离开页面”，不执行；不合规的标签摘不到排着的读取。
         let outcome = super::dropped_outcome();
         assert!(!outcome.ok);
+        let env = Env::new();
+        let _ = env.create_project();
         let pool = ReadPool::<Engine>::default();
-        assert_eq!(super::cancel_queued(&pool, "../坏标签"), 0);
-        assert_eq!(super::cancel_queued(&pool, "page-1"), 0);
+        let running = pool.lease(false, Origin::User, || env.engine());
+        std::thread::scope(|scope| {
+            // 一条带不合规标签的读取真的排着（直接进池，绕过 execute_call 对标签的过滤）
+            let queued = scope.spawn(|| {
+                pool.lease_in(Lane::Normal, Origin::User, Some("../坏标签"), || {
+                    env.engine()
+                })
+                .is_ok()
+            });
+            let start = std::time::Instant::now();
+            while pool.waiting() < 1 {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(10),
+                    "等太久"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_eq!(
+                super::cancel_queued(&pool, "../坏标签"),
+                0,
+                "不合规的标签摘不到"
+            );
+            assert_eq!(pool.waiting(), 1, "还排着");
+            drop(running);
+            assert!(queued.join().expect("线程"), "照常借到");
+        });
+        assert_eq!(super::cancel_queued(&pool, "page-1"), 0, "没有排着的");
     }
 
     #[test]

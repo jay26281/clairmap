@@ -218,7 +218,7 @@ impl<T> ReadPool<T> {
         Pushing { pool: self }
     }
 
-    /// 借一个引擎（BUG-14 的写法）：`urgent` 为真走高优先道，否则走普通道；不带队列标签，不会被摘掉。
+    /// 借一个引擎（测试用，BUG-14 的写法）：按生产的道映射（[`Lane::of`]）选道，后台调用走后台道；不带队列标签，不会被摘掉。
     #[cfg(test)]
     pub(crate) fn lease(
         &self,
@@ -226,7 +226,7 @@ impl<T> ReadPool<T> {
         origin: Origin,
         make: impl FnOnce() -> T,
     ) -> Lease<'_, T> {
-        let lane = if urgent { Lane::Urgent } else { Lane::Normal };
+        let lane = Lane::of(urgent, origin);
         self.lease_in(lane, origin, None, make)
             .expect("不带队列标签的借用不会被摘掉")
     }
@@ -749,6 +749,81 @@ mod tests {
         drop(pool.lease(false, USER, || probe(&dropped)));
         assert_eq!(pool.idle_count(), 0, "关窗口之后借出的不再收回");
         assert_eq!(dropped.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn sec_006_background_lane_follows_invalidate_close_and_refresh() {
+        // REQ: SEC-006
+        // BUG-29：后台道借出的引擎与别的道走同一套回收：作废、刷新寿命、闲置释放、关窗口都对它生效。
+        let clock = FakeClock::new();
+        let pool = clock.pool(1);
+        let made = AtomicUsize::new(0);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let make = || {
+            made.fetch_add(1, Ordering::SeqCst);
+            probe(&dropped)
+        };
+        pool.touch(); // 有过用户调用，池才留引擎
+        drop(pool.lease(false, BACKGROUND, make));
+        assert_eq!(pool.idle_count(), 1, "后台道用完还回池里");
+        // 作废：空闲的当场释放，借在外面的还回来也不进池
+        let out = pool.lease(false, BACKGROUND, make);
+        pool.invalidate();
+        drop(out);
+        assert_eq!(pool.idle_count(), 0);
+        // 刷新寿命：满了就换新建的
+        drop(pool.lease(false, BACKGROUND, make));
+        let before = made.load(Ordering::SeqCst);
+        clock.advance(REFRESH_AGE);
+        pool.touch();
+        drop(pool.lease(false, BACKGROUND, make));
+        assert_eq!(
+            made.load(Ordering::SeqCst),
+            before + 1,
+            "满刷新寿命后后台道也换新建的"
+        );
+        // 闲置满 30 分钟（期间只有后台调用）：整池释放
+        clock.advance(IDLE_RELEASE);
+        drop(pool.lease(false, BACKGROUND, make));
+        assert_eq!(pool.idle_count(), 0);
+        // 关窗口：之后后台道借出的也不再收回
+        pool.touch();
+        pool.close();
+        drop(pool.lease(false, BACKGROUND, make));
+        assert_eq!(pool.idle_count(), 0);
+        assert_eq!(
+            made.load(Ordering::SeqCst),
+            dropped.load(Ordering::SeqCst),
+            "建出的都已释放"
+        );
+    }
+
+    #[test]
+    fn plt_001_dropped_reads_never_build_an_engine() {
+        // BUG-29：被摘掉的排队读取不借引擎，也不调用 make。
+        let pool = Arc::new(pool::<Probe>(1));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let running = pool.lease(false, USER, || probe(&dropped));
+        let made = Arc::new(AtomicUsize::new(0));
+        let waiters: Vec<_> = (0..3)
+            .map(|_| {
+                let (pool, dropped, made) = (pool.clone(), dropped.clone(), made.clone());
+                std::thread::spawn(move || {
+                    pool.lease_in(Lane::Normal, USER, Some("page-7"), || {
+                        made.fetch_add(1, Ordering::SeqCst);
+                        probe(&dropped)
+                    })
+                    .is_err()
+                })
+            })
+            .collect();
+        wait_until(|| pool.waiting() == 3);
+        assert_eq!(pool.cancel_queued("page-7"), 3);
+        for waiter in waiters {
+            assert!(waiter.join().expect("线程"), "返回已摘掉");
+        }
+        assert_eq!(made.load(Ordering::SeqCst), 0, "摘掉的没调用 make");
+        drop(running);
     }
 
     #[test]
