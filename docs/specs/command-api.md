@@ -1531,7 +1531,8 @@ clairmap finding run --stale
 ### 19.4 `finding export`
 
 - 只写 `--out` 指定的文件，不写标准输出；目标已存在即拒绝（`CONFLICT`），与 `key export` 相同；直接写目标文件（以新建方式打开），失败时删掉写了一半的文件；不在系统临时目录写任何东西。目标所在的目录不可写为 `USAGE`。
-- 内容按同一个读快照生成，与筛选条件一致；`--rows evidence` 每处证据一行（文档 ID、首次出处的文件名、块的定位、隐藏原因），给清理资料的人用。
+- 内容按同一个读快照生成，与筛选条件一致。`--rows evidence` 每处证据一行（文档 ID、首次出处的文件名、块的定位、隐藏原因），给清理资料的人用。
+- `--doc` 按证据或主体所在的文档选择发现。与 `--rows evidence` 一起使用时，CSV 和 JSON 都只写证据引用属于指定文档的行。`evidence_count` 和 `document_count` 分别统计整条发现的证据数和涉及的文档数。
 - 缺省含原值（RPT-001、D156）；`--without-values` 不导出值这一列（不是遮挡成星号），结果的 `with_values` 为假（ADR-0053 RK5）。
 - CSV 的单元格以 `=`、`+`、`-`、`@`、制表符或回车开头时加前缀 `'`，防止在表格软件里被当成公式执行；JSON 原样输出，资料文字字段在 Schema 里标 `x-untrusted`。
 - 输出 `cli.finding-export-result`：条数、格式、行粒度、`with_values`；不回显路径。
