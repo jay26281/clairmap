@@ -36,7 +36,7 @@ use super::rule::{
     AttributeSource, CompiledKeyValue, CompiledKeywords, CompiledNested, CompiledRegex,
     CompiledRule, KEYWORD_SHARD_PATTERNS, Matcher, capture, capture_text, first_captures,
 };
-use super::session::FedBlock;
+use super::session::{FedBlock, SqlComments, is_sql_code};
 use super::util::{
     floor_char_boundary, key_last_segment, key_prefix, shannon_entropy, trimmed_span,
 };
@@ -58,6 +58,7 @@ pub(crate) struct TagHit {
 pub(crate) struct RunStats {
     pub dropped_oversize: u64,
     pub dropped_invalid: u64,
+    pub suppressed: u64,
 }
 
 /// 一次匹配落在哪里：主区间在哪一块、附加区间在哪一块、显示用的原文、交给校验与规范化的值。
@@ -133,6 +134,7 @@ pub(crate) struct UnitRun<'a> {
     pub drafts: Vec<Draft>,
     pub tag_hits: Vec<TagHit>,
     pub stats: RunStats,
+    sql_comments: &'a SqlComments,
     /// 最近一次拼接的文本：`(块下标, 拼接长度, 文本, 下一块的起点)`。
     join_cache: Option<(usize, usize, String, usize)>,
 }
@@ -336,7 +338,12 @@ fn push_attribute(list: &mut Vec<AttributePair>, name: &str, value: &str) {
 }
 
 impl<'a> UnitRun<'a> {
-    pub(crate) fn new(rs: &'a Compiled, buffer: &'a [FedBlock], unit: Range<usize>) -> Self {
+    pub(super) fn new(
+        rs: &'a Compiled,
+        buffer: &'a [FedBlock],
+        unit: Range<usize>,
+        sql_comments: &'a SqlComments,
+    ) -> Self {
         Self {
             rs,
             buffer,
@@ -349,6 +356,7 @@ impl<'a> UnitRun<'a> {
             drafts: Vec::new(),
             tag_hits: Vec::new(),
             stats: RunStats::default(),
+            sql_comments,
             join_cache: None,
         }
     }
@@ -660,6 +668,14 @@ impl<'a> UnitRun<'a> {
     ) -> Result<(), ExtractError> {
         let base = rule.base_confidence();
         let value_group = regex.value_group.unwrap_or(0);
+        let sql_password = is_sql_code(&self.buffer[k].kind)
+            && matches!(
+                rule.reference.as_str(),
+                "clairmap.credential/cred.sql-user-identified-by"
+                    | "clairmap.credential/cred.sql-mysql-identified-by"
+                    | "clairmap.credential/cred.sql-set-password"
+                    | "clairmap.credential/cred.sql-create-login"
+            );
         // 抽取值就是整条命中、又没有嵌套与来自捕获组的属性时，只找整条命中，不解捕获组。
         let hits = if rule.whole_value_only() {
             RegexHits::Whole(regex.regex.find_iter(text))
@@ -680,13 +696,11 @@ impl<'a> UnitRun<'a> {
                 |captures| Groups::Captures { captures, text },
             );
             // 抽取值组是空的（可选组没有参与）时取整个匹配；抽取值整个落在下一块的留给下一块。
-            let value = match captures
+            let captured = captures
                 .as_ref()
                 .and_then(|captures| capture(captures, value_group))
-            {
-                Some(group) if !group.is_empty() => group,
-                _ => overall,
-            };
+                .filter(|group| !group.is_empty());
+            let value = captured.unwrap_or(overall);
             if value.start() >= cut {
                 break;
             }
@@ -694,6 +708,15 @@ impl<'a> UnitRun<'a> {
             else {
                 continue;
             };
+            if sql_password
+                && captured.is_some()
+                && self
+                    .sql_comments
+                    .overlaps(self.buffer, k, located.span, &located.parts)
+            {
+                self.stats.suppressed += 1;
+                continue;
+            }
             let mut confidence = base;
             if let Some(context) = &rule.context {
                 let (required_ok, keyword_hit) = context.check(

@@ -17,15 +17,17 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use clairmap_contracts::common::Span;
 use clairmap_contracts::ir::{BlockKind, TextOrigin};
 use clairmap_contracts::ontology::CANON_VERSION;
 use clairmap_contracts::ontology::{AttributePair, EntityType, MentionPart};
 use clairmap_contracts::rulepack::RelaxLevel;
+use regex::Regex;
 
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
-use super::session::{FedBlock, Stop};
+use super::session::{FedBlock, Stop, is_sql_code};
 use super::support;
 use super::util::{hidden_reason_name, key_last_segment, key_prefix, line_range};
 use super::{CandidateMention, EXTERNAL_REF_RULE, ExtractError, ExtractSession};
@@ -942,12 +944,30 @@ impl ExtractSession<'_> {
             && draft.attributes.iter().any(|attribute| {
                 attribute.name == "credential_kind" && attribute.value == "password"
             })
-            && text
-                .get(line_start..draft.span.start as usize)
-                .is_some_and(code_password_example)
         {
-            self.stats.suppressed += 1;
-            return Ok(false);
+            let sql_noise = is_sql_code(&block.kind)
+                && (self
+                    .sql_comments
+                    .overlapping_span(block.seq, draft.span)
+                    .and_then(|comment| {
+                        let start = line_start.max(comment.start as usize);
+                        text.get(start..draft.span.start as usize)
+                    })
+                    .is_some_and(|prefix| COMMENTED_LOGIN_PASSWORD.is_match(prefix))
+                    || (draft.parts.is_empty()
+                        && sql_password_hash(
+                            &text[line_start..line_end],
+                            draft.span.start as usize - line_start
+                                ..draft.span.end as usize - line_start,
+                        )));
+            if sql_noise
+                || text
+                    .get(line_start..draft.span.start as usize)
+                    .is_some_and(code_password_example)
+            {
+                self.stats.suppressed += 1;
+                return Ok(false);
+            }
         }
         // 降噪过滤器（EXT-008）：排除表的条目来自生效的词典，其余过滤器只看类型、原文、行与块的种类。
         let mut example = false;
@@ -1401,6 +1421,73 @@ impl ExtractSession<'_> {
             }
         }
     }
+}
+
+// 注释内的登录语句示例不产出配置口令；“初始口令统一为…”一类说明仍按披露抽取。
+static COMMENTED_LOGIN_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i-u:(?:^|;)[ \t]*(?:(?:--|/\*|#|\*)[ \t]*)?(?:CREATE|ALTER)[ \t]+LOGIN[ \t]+)",
+        r#"(?:[A-Za-z_][A-Za-z0-9_$#]{0,127}|\[(?:[^\]\r\n]|\]\]){1,128}\]|"[^"\r\n]{1,128}")"#,
+        r#"(?i-u:[ \t]+WITH[ \t]+PASSWORD[ \t]*=[ \t]*['"]?\z)"#,
+    ))
+    .expect("被注释的 SQL 登录语句口令赋值")
+});
+
+fn ends_with_sql_words(text: &str, words: &[&str]) -> bool {
+    let mut tokens = text.split_ascii_whitespace().rev();
+    words.iter().rev().all(|word| {
+        tokens
+            .next()
+            .is_some_and(|token| token.eq_ignore_ascii_case(word))
+    })
+}
+
+/// SQL 语句里的哈希限定词与完整字面量。通用规则可能只捕获到 0x 哈希的前缀。
+fn sql_password_hash(line: &str, span: Range<usize>) -> bool {
+    let (Some(prefix), Some(value)) = (line.get(..span.start), line.get(span.start..)) else {
+        return false;
+    };
+    if let Some(clause) = prefix.trim_ascii_end().strip_suffix('=') {
+        return ends_with_sql_words(clause, &["PASSWORD"]) && sql_server_hash(value, span.len());
+    }
+    let Some(clause) = prefix.strip_suffix('\'') else {
+        return false;
+    };
+    let Some((digest, tail)) = value
+        .strip_prefix('*')
+        .and_then(|value| value.split_once('\''))
+    else {
+        return false;
+    };
+    span.len() == 1 + digest.len()
+        && digest.len() == 40
+        && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && !tail.starts_with('\'')
+        && ends_with_sql_words(clause, &["IDENTIFIED", "BY", "PASSWORD"])
+}
+
+fn sql_server_hash(value: &str, captured_len: usize) -> bool {
+    let Some(binary) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    else {
+        return false;
+    };
+    let digits = binary.bytes().take_while(u8::is_ascii_hexdigit).count();
+    let rest = &binary[digits..];
+    let tail = rest.trim_ascii_start();
+    digits > 0
+        && digits.is_multiple_of(2)
+        && captured_len <= digits + 2
+        && tail.len() < rest.len()
+        && tail
+            .get(..6)
+            .is_some_and(|word| word.eq_ignore_ascii_case("HASHED"))
+        && (matches!(
+            tail.as_bytes().get(6),
+            None | Some(b' ' | b'\t' | b'\r' | b';' | b',')
+        ) || tail[6..].starts_with("--")
+            || tail[6..].starts_with("/*"))
 }
 
 /// 函数声明的默认入参与明确命名的测试夹具不作为披露语句。

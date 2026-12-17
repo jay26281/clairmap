@@ -188,6 +188,184 @@ ALTER USER ignored IDENTIFIED BY 'password';
 }
 
 #[test]
+fn ext_008_import_mysql_ignores_password_inside_comment_across_ir_blocks() {
+    let Some(worker) = worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("mysql-long-comment", &worker);
+    sandbox.init();
+    let statement = "CREATE USER 'report_reader'@'localhost' IDENTIFIED BY 'Rowan!634';";
+    // 注释结束后再放一条相同的语句，注释分隔符都在中间语句的匹配窗口之外。
+    let padding = "SELECT 1;\n".repeat(96);
+    let sql = format!("/*\n{padding}{statement}\n{padding}*/\n{statement}\n");
+    let path = write_file(&sandbox.src(), "long-comment.sql", sql.as_bytes());
+    let report = sandbox.import_ok(&[&path], &["--no-ocr"]);
+    assert_eq!(report["parse"]["done"], 1, "必须用真实 worker 解析 SQL");
+    let doc = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    let content = sandbox.json_data(&["doc", "show", doc, "--content"]);
+    let blocks: Vec<&str> = content["content"]["blocks"]
+        .as_array()
+        .expect("代码块")
+        .iter()
+        .map(|block| block["text"].as_str().expect("块文本"))
+        .collect();
+    let commented_block = blocks
+        .iter()
+        .position(|text| text.contains(statement))
+        .expect("注释里的 SQL 语句保留在 IR 中");
+    assert!(
+        blocks[..commented_block]
+            .iter()
+            .any(|text| text.contains("/*"))
+    );
+    assert!(
+        blocks[commented_block..=commented_block + 1]
+            .iter()
+            .all(|text| !text.contains("/*") && !text.contains("*/"))
+    );
+    assert!(
+        blocks[commented_block + 2..]
+            .iter()
+            .any(|text| text.contains("*/"))
+    );
+
+    let listed = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        doc,
+        "--entity-type",
+        "credential",
+    ]);
+    assert_eq!(items(&listed).len(), 1, "只有注释结束后的语句应产出口令");
+    assert_eq!(
+        rule_of(&items(&listed)[0]),
+        "clairmap.credential/cred.sql-mysql-identified-by"
+    );
+}
+
+fn import_code_mentions(name: &str, code: &str) -> Option<Value> {
+    let worker = worker()?;
+    let sandbox = Sandbox::with_worker("code-password-candidates", &worker);
+    sandbox.init();
+    let path = write_file(&sandbox.src(), name, code.as_bytes());
+    let report = sandbox.import_ok(&[&path], &["--no-ocr"]);
+    assert_eq!(report["parse"]["done"], 1, "必须用真实 worker 解析代码");
+    let doc = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    Some(sandbox.json_data(&["mention", "list", "--doc", doc]))
+}
+
+#[test]
+fn ext_008_sql_candidate_keeps_mssql_hash_only() {
+    let hash = format!("0x0200{}", "3a9b1f8c".repeat(17));
+    let sql = format!("CREATE LOGIN report_reader WITH PASSWORD = {hash} HASHED;");
+    let Some(mentions) = import_code_mentions("mssql-hash.sql", &sql) else {
+        return;
+    };
+    assert_eq!(by_type(items(&mentions), "credential").len(), 0);
+    let hashes = by_type(items(&mentions), "password_hash");
+    assert_eq!(hashes.len(), 1);
+    assert_eq!(rule_of(hashes[0]), "clairmap.credential/cred.hash-mssql");
+    assert!(hashes[0]["raw"] == hash);
+}
+
+#[test]
+fn ext_008_sql_candidate_keeps_mysql_hash_only() {
+    let hash = "a92731f81268b014dfc1c123008ec2da08b7efcb";
+    let sql = format!("ALTER USER report_reader IDENTIFIED BY PASSWORD '*{hash}';");
+    let Some(mentions) = import_code_mentions("mysql-hash.sql", &sql) else {
+        return;
+    };
+    assert_eq!(by_type(items(&mentions), "credential").len(), 0);
+    let hashes = by_type(items(&mentions), "password_hash");
+    assert_eq!(hashes.len(), 1);
+    assert_eq!(
+        rule_of(hashes[0]),
+        "clairmap.credential/cred.hash-sha1-context"
+    );
+    assert!(hashes[0]["raw"] == hash);
+}
+
+const COMMENTED_LOGIN: &str = "CREATE LOGIN report_reader WITH PASSWORD = 'Vut!93abc';";
+
+#[test]
+fn ext_008_sql_candidate_ignores_line_commented_login() {
+    let sql = format!("-- {COMMENTED_LOGIN}\n");
+    let Some(mentions) = import_code_mentions("line-comment.sql", &sql) else {
+        return;
+    };
+    assert_eq!(by_type(items(&mentions), "credential").len(), 0);
+}
+
+#[test]
+fn ext_008_sql_candidate_ignores_inline_block_commented_login() {
+    let sql = format!("/* {COMMENTED_LOGIN} */\n");
+    let Some(mentions) = import_code_mentions("inline-block-comment.sql", &sql) else {
+        return;
+    };
+    assert_eq!(by_type(items(&mentions), "credential").len(), 0);
+}
+
+#[test]
+fn ext_008_sql_candidate_ignores_multiline_block_commented_login() {
+    let sql = format!("/*\n{COMMENTED_LOGIN}\n*/\n");
+    let Some(mentions) = import_code_mentions("multiline-block-comment.sql", &sql) else {
+        return;
+    };
+    assert_eq!(by_type(items(&mentions), "credential").len(), 0);
+}
+
+#[test]
+fn ext_008_sql_candidate_keeps_password_disclosed_in_comment() {
+    let sql = "-- 注：初始口令统一为 Cedar!329，首次登录强制修改。\nSELECT 1;\n";
+    let Some(mentions) = import_code_mentions("password-disclosure.sql", sql) else {
+        return;
+    };
+    let passwords = by_type(items(&mentions), "credential");
+    assert_eq!(passwords.len(), 1, "注释里直接披露的真实口令也要提取");
+    assert!(passwords[0]["raw"] == "Cedar!329");
+}
+
+#[test]
+fn ext_008_sql_candidate_keeps_quoted_password_literals() {
+    let sql = "\
+CREATE LOGIN alpha WITH PASSWORD = '0xA46B91FDA7E8';
+CREATE LOGIN beta WITH PASSWORD = 'Birch!/*--#*/786';
+ALTER USER gamma# IDENTIFIED BY \"Slate!731\";
+";
+    let Some(mentions) = import_code_mentions("quoted-passwords.sql", sql) else {
+        return;
+    };
+    let passwords = by_type(items(&mentions), "credential");
+    assert_eq!(passwords.len(), 3);
+    assert!(
+        passwords.iter().all(|row| {
+            matches!(
+                row["raw"].as_str(),
+                Some("0xA46B91FDA7E8" | "Birch!/*--#*/786" | "Slate!731")
+            )
+        }),
+        "引号内的十六进制前缀与注释符号都是口令的一部分"
+    );
+}
+
+#[test]
+fn ext_008_sql_candidate_keeps_password_assignment_in_javascript() {
+    let Some(mentions) =
+        import_code_mentions("password.js", "const account_password = 'Cedar!329';")
+    else {
+        return;
+    };
+    let passwords = by_type(items(&mentions), "credential");
+    assert_eq!(passwords.len(), 1);
+    assert_eq!(
+        rule_of(passwords[0]),
+        "clairmap.credential/cred.assignment-password"
+    );
+    assert!(passwords[0]["raw"] == "Cedar!329");
+}
+
+#[test]
 fn ext_002_import_text_then_mentions_listed() {
     let Some(worker) = worker() else {
         return;
