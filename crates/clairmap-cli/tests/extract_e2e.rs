@@ -68,6 +68,126 @@ fn assert_rule_prefix(rows: &[&Value], prefix: &str) {
 }
 
 #[test]
+fn ext_006_import_mysql_account_script_exposes_all_planted_passwords() {
+    let Some(worker) = worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("mysql-account-passwords", &worker);
+    sandbox.init();
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/corpus/internet");
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(corpus.join("manifest.json")).unwrap()).unwrap();
+    let relative = "平台研发部/ucenter/db/ucenter_init.sql";
+    let entry = manifest["files"]
+        .as_array()
+        .expect("语料文件清单")
+        .iter()
+        .find(|entry| entry["path"] == relative)
+        .expect("样本在清单里");
+    assert_eq!(entry["format"], "sql");
+    let sample = corpus.join(relative);
+    let report = sandbox.import_ok(&[&sample], &["--no-ocr", "--until", "graph"]);
+    assert_eq!(report["parse"]["done"], 1, "必须用真实 worker 解析 SQL");
+    let document = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    let listed = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        document,
+        "--entity-type",
+        "credential",
+    ]);
+    let passwords = items(&listed);
+    assert_eq!(passwords.len(), 4, "样本里的四处明文口令都应被抽取");
+    let planted = by_type(entry["planted"].as_array().unwrap(), "credential");
+    assert_eq!(planted.len(), 3);
+    assert!(
+        planted
+            .iter()
+            .all(|value| passwords.iter().any(|row| row["raw"] == value["value"]))
+    );
+    assert!(
+        passwords
+            .iter()
+            .all(|row| planted.iter().any(|value| row["raw"] == value["value"]))
+    );
+
+    let run = sandbox.json_data(&["finding", "run", "--all"]);
+    assert_eq!(run["caught_up"], true);
+    let findings = sandbox.json_data(&["finding", "list"]);
+    let plaintext = by_type(items(&findings), "plaintext_credential");
+    assert_eq!(plaintext.len(), 3);
+    assert!(plaintext.iter().all(|row| row["severity"] == "high"));
+    assert_eq!(
+        by_type(items(&findings), "bulk_credential_exposure").len(),
+        1
+    );
+}
+
+#[test]
+fn ext_008_import_sql_password_statements_respects_literal_boundaries() {
+    let Some(worker) = worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("sql-password-statements", &worker);
+    sandbox.init();
+    let sql = r#"
+CREATE USER 'alpha'@'localhost' IDENTIFIED BY 'Cedar!329';
+ALTER USER 'beta'@'192.0.2.%' IDENTIFIED BY 'Birch!786';
+GRANT SELECT, INSERT ON reports.* TO 'gamma'@'%' IDENTIFIED BY 'Larch!641';
+ALTER USER 'delta'@'localhost' IDENTIFIED WITH mysql_native_password BY 'Hazel!918';
+SET PASSWORD FOR 'epsilon'@'localhost' = 'Maple!264';
+CREATE LOGIN [report reader] WITH PASSWORD = 'Flint!683';
+ALTER USER service_ro IDENTIFIED BY "Slate!731";
+-- CREATE USER ignored IDENTIFIED BY 'Copper!368';
+# ALTER USER ignored IDENTIFIED WITH mysql_native_password BY 'Grove!432';
+/* 文档中的演示
+CREATE USER ignored IDENTIFIED BY 'Mica!658';
+SET PASSWORD FOR ignored = 'Garnet!832';
+*/
+ALTER USER ignored IDENTIFIED BY VALUES 'HASH0123456789';
+ALTER USER ignored IDENTIFIED WITH mysql_native_password AS '*2DBA98F3D5B3AEEF891F77AA00D20CBF0FCCAB20';
+ALTER USER ignored IDENTIFIED BY '<password>';
+ALTER USER ignored IDENTIFIED BY 'password';
+"#;
+    let path = write_file(&sandbox.src(), "password-statements.sql", sql.as_bytes());
+    let report = sandbox.import_ok(&[&path], &["--no-ocr"]);
+    assert_eq!(report["parse"]["done"], 1, "必须用真实 worker 解析 SQL");
+    let doc = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    let listed = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        doc,
+        "--entity-type",
+        "credential",
+    ]);
+    let expected = [
+        "Cedar!329",
+        "Birch!786",
+        "Larch!641",
+        "Hazel!918",
+        "Maple!264",
+        "Flint!683",
+        "Slate!731",
+    ];
+    for (index, value) in expected.iter().enumerate() {
+        assert_eq!(
+            items(&listed)
+                .iter()
+                .filter(|row| row["raw"] == *value)
+                .count(),
+            1,
+            "第 {} 条 SQL 应恰好产出一条提及，原文只包括口令",
+            index + 1
+        );
+    }
+    assert_eq!(items(&listed).len(), expected.len(), "反例不应产出口令提及");
+    assert!(items(&listed).iter().any(|row| row["raw"] == "Slate!731"
+        && rule_of(row) == "clairmap.credential/cred.sql-user-identified-by"));
+}
+
+#[test]
 fn ext_002_import_text_then_mentions_listed() {
     let Some(worker) = worker() else {
         return;
