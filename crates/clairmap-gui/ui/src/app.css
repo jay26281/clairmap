@@ -1567,8 +1567,8 @@ button.disclosure.open {
   top: 0;
   z-index: 5;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   margin: 0 0 12px;
   padding: 8px 10px;
   background: var(--bg-1);
@@ -1577,12 +1577,49 @@ button.disclosure.open {
   box-shadow: var(--shadow);
 }
 
-.find-bar input {
-  width: 280px;
+/* 查找控件一行、不换行：中栏窄时输入框先让出宽度，其余控件保持原宽（BUG-10 验收第 3 条） */
+.find-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.find-row input {
+  flex: 0 1 280px;
+  min-width: 72px;
+}
+
+.find-row > button,
+.find-row > .find-count {
+  flex: none;
+  white-space: nowrap;
+}
+
+.find-note {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.find-note-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.find-note .find-search {
+  flex: none;
+  white-space: nowrap;
 }
 
 .find-count {
-  min-width: 72px;
+  min-width: 48px;
   color: var(--text-2);
 }
 

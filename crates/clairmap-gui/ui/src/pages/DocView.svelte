@@ -1393,22 +1393,35 @@
   {#if detail.content}
     {#if findOpen}
       <div class="find-bar" role="search">
-        <input
-          type="search"
-          placeholder={t("doc.find.placeholder")}
-          bind:value={query}
-          bind:this={findInput}
-          oninput={onQueryInput}
-          onkeydown={onFindKey}
-        />
-        <span class="find-count">{find === "" ? "" : findText()}</span>
-        <button type="button" disabled={hits.length === 0} onclick={() => step(-1)}>{t("doc.find.prev")}</button>
-        <button type="button" disabled={hits.length === 0} onclick={() => step(1)}>{t("doc.find.next")}</button>
-        <button type="button" class="icon-button" title={t("doc.find.close")} onclick={closeFind}><Icon name="close" /></button>
-        {#if loadingMore}<span class="muted">{t("doc.find.partial")}</span>{:else if partial}<span class="muted small">{t("doc.find.window")}</span>{/if}
-        {#if partial && find !== "" && hits.length === 0}
-          <!-- 窗口里找不到：大文档只在已读入的一段里找，整份资料要用检索（gui.md 第 13.26 节，BUG-10） -->
-          <button type="button" class="link" onclick={() => navigate({ page: "search", query: find })}>{t("doc.find.search")}</button>
+        <!-- 第一行是查找控件，不换行，中栏窄时输入框先让出宽度（BUG-10 验收第 3 条） -->
+        <div class="find-row">
+          <input
+            type="search"
+            placeholder={t("doc.find.placeholder")}
+            bind:value={query}
+            bind:this={findInput}
+            oninput={onQueryInput}
+            onkeydown={onFindKey}
+          />
+          <span class="find-count">{find === "" ? "" : findText()}</span>
+          <button type="button" disabled={hits.length === 0} onclick={() => step(-1)}>{t("doc.find.prev")}</button>
+          <button type="button" disabled={hits.length === 0} onclick={() => step(1)}>{t("doc.find.next")}</button>
+          <button type="button" class="icon-button" title={t("doc.find.close")} onclick={closeFind}><Icon name="close" /></button>
+        </div>
+        {#if partial}
+          <!-- 说明与“用检索”是第二行：中栏窄（缺省 1200×800 开着检视器只有约 385 px）时说明折成一行省略，
+               按钮不换行、不被挤出可视区（BUG-10 验收第 3 条，lib/find-bar.test.ts 锁住） -->
+          <div class="find-note">
+            {#if loadingMore}
+              <span class="muted small find-note-text" title={t("doc.find.partial")}>{t("doc.find.partial")}</span>
+            {:else}
+              <span class="muted small find-note-text" title={t("doc.find.window")}>{t("doc.find.window")}</span>
+            {/if}
+            {#if find !== "" && hits.length === 0}
+              <!-- 窗口里找不到：大文档只在已读入的一段里找，整份资料要用检索（gui.md 第 13.26 节，BUG-10） -->
+              <button type="button" class="link find-search" onclick={() => navigate({ page: "search", query: find })}>{t("doc.find.search")}</button>
+            {/if}
+          </div>
         {/if}
       </div>
     {/if}
