@@ -332,6 +332,8 @@ export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wai
     return "again";
   }
   // 用完了预算也算在干活：核心一轮有进展就推到预算用完，没进展才提前收（单项的图谱投影或索引跨片时处理数可能是 0）。
+  // 已知限制：某一段若每次都用满预算却始终推不动，这里会一直接着推（每次约 30 秒）。不是连发空转，但机器一直忙；
+  // 留待 BUG-29 或性能那一版再管。
   const progressed = run.segments.some((segment) => segment.processed > 0) || run.budget_reached === true;
   if (!progressed) {
     return "backoff";
