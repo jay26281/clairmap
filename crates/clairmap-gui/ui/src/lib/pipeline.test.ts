@@ -217,7 +217,7 @@ describe("流水线的数据来源", () => {
     ]);
   });
 
-  it("sec_006_background_polls_do_not_count_as_user_calls：状态查询与后台推进走后台调用，失败项与重试算用户发起（W68）", async () => {
+  it("sec_006_background_polls_do_not_count_as_user_calls：状态查询与后台推进走后台调用，失败项与重试算用户发起（负责人 2026-12-17 定）", async () => {
     const kinds: [string, "user" | "poll"][] = [];
     const reply = { ok: true, notices: [], suggestions: [] };
     const call = async (name: string) => {

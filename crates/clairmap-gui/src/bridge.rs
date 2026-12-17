@@ -219,7 +219,7 @@ pub(crate) fn around_unpooled<R>(
 ///
 /// 这次调用不写（[`writes`]）就从引擎池借引擎（[`crate::pool`]，BUG-14），在后端排队；`urgent` 为真时排到队首
 /// （前端标的高优先读取）。会写的照旧每次新建，不排队，前后整池作废（[`around_unpooled`]）。
-/// `origin` 说这次调用是不是用户发起的：前端给定时查询带上后台标志（W68，闲置计时只看用户发起的调用）。
+/// `origin` 说这次调用是不是用户发起的：前端给定时查询带上后台标志（负责人 2026-12-17 定，闲置计时只看用户发起的调用）。
 pub(crate) fn execute_call(
     pool: &crate::pool::ReadPool<Engine>,
     urgent: bool,
@@ -1836,6 +1836,17 @@ mod tests {
         );
         assert!(ran, "写命令开始前作废");
         assert_eq!(pool.idle_count(), 0, "写命令结束后作废");
+        // 后台推进（pipeline run）照甲：判断不出这一轮动没动全局状态，任何写都作废（验收 12-17）
+        let _ = counted(&env, &pool, "project.list", json!({}));
+        assert_eq!(pool.idle_count(), 1);
+        super::around_unpooled(
+            &pool,
+            Origin::Background,
+            "pipeline.run",
+            &json!({ "budget_secs": 1 }),
+            || (),
+        );
+        assert_eq!(pool.idle_count(), 0, "后台推进前后作废");
     }
 
     #[test]

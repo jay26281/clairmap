@@ -215,7 +215,7 @@ fn start_pool_reaper(app: &AppHandle) {
 /// （预览、回资料页的名单、新页面的第一批读取）。对写命令与带进度标记、带输出流的调用没有作用。
 ///
 /// `background` 同样是适配层的提示：为真表示这是界面定时发的查询（后台循环的 `pipeline status`、面板与语义分析页的
-/// 定时刷新），不是用户发起的，不让引擎池的闲置计时重新开始（W68）。后台推进（`pipeline run`）不看提示，一律算后台。
+/// 定时刷新），不是用户发起的，不让引擎池的闲置计时重新开始（负责人 2026-12-17 定）。后台推进（`pipeline run`）不看提示，一律算后台。
 // 参数是前端 `invoke` 的各个键（Tauri 按名字注入），拆不成结构体而不改前端的调用写法。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -249,7 +249,7 @@ async fn run_command(
             }
         }
     };
-    // 用户发起还是界面定时发的（W68，引擎池的闲置计时只看用户发起的调用）。
+    // 用户发起还是界面定时发的（负责人 2026-12-17 定，引擎池的闲置计时只看用户发起的调用）。
     let origin = if background == Some(true) || name == bridge::BACKGROUND_COMMAND {
         pool::Origin::Background
     } else {

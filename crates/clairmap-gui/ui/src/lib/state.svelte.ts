@@ -540,7 +540,7 @@ export async function call<T>(name: CommandName, params: object, token?: string)
 }
 
 /**
- * 界面定时发的查询（W68）：后台循环里的 `pipeline status` 与后台推进、面板与语义分析页的定时刷新。不是用户发起的，
+ * 界面定时发的查询（负责人 2026-12-17 定）：后台循环里的 `pipeline status` 与后台推进、面板与语义分析页的定时刷新。不是用户发起的，
  * 不让后端引擎池的闲置计时重新开始；不然窗口开着，主密钥就永远不会因闲置而释放。用户点出来的调用一律用 `call`。
  */
 export async function callBackground<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {

@@ -348,7 +348,7 @@ type Call = <T>(name: (typeof PIPELINE_COMMANDS)[number], params: object, token?
 
 /**
  * 核心来源。`poll` 给后台循环用的两条（`pipeline status` 与 `pipeline run`）：界面定时发，不是用户发起的，
- * 不让后端引擎池的闲置计时重新开始（W68）。失败项与重试是用户点的，用 `call`。
+ * 不让后端引擎池的闲置计时重新开始（负责人 2026-12-17 定）。失败项与重试是用户点的，用 `call`。
  */
 export function coreSource(call: Call, scope: <P extends object>(params: P) => P, poll: Call = call): PipelineSource {
   return {

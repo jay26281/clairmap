@@ -28,7 +28,7 @@
   const running = $derived(app.job?.kind === "llm");
   const OPEN = new Set(["queued", "running", "paused"]);
 
-  /** `background`：定时刷新发的，不是用户发起的，不让闲置计时重新开始（W68）。 */
+  /** `background`：定时刷新发的，不是用户发起的，不让闲置计时重新开始（负责人 2026-12-17 定）。 */
   async function load(background = false): Promise<void> {
     const outcome = await (background ? callBackground : call)<LlmQueueReport>("llm.queue", withProject({ all: showAll }));
     if (outcome.data) {

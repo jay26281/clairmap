@@ -27,7 +27,7 @@
     if (!llmRunning || !available("llm.queue")) {
       return;
     }
-    // 打开面板时取一次算用户发起的；之后每 3 秒的定时刷新是后台查询，不让闲置计时重新开始（W68）。
+    // 打开面板时取一次算用户发起的；之后每 3 秒的定时刷新是后台查询，不让闲置计时重新开始（负责人 2026-12-17 定）。
     const refresh = (background: boolean): void => {
       void (background ? callBackground : call)<LlmQueueReport>("llm.queue", withProject({})).then((outcome) => (queue = outcome.data ?? queue));
     };
