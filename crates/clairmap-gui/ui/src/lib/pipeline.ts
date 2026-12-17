@@ -346,11 +346,15 @@ export const PIPELINE_COMMANDS = ["pipeline.status", "pipeline.run", "pipeline.f
 
 type Call = <T>(name: (typeof PIPELINE_COMMANDS)[number], params: object, token?: string) => Promise<Outcome<T>>;
 
-export function coreSource(call: Call, scope: <P extends object>(params: P) => P): PipelineSource {
+/**
+ * 核心来源。`poll` 给后台循环用的两条（`pipeline status` 与 `pipeline run`）：界面定时发，不是用户发起的，
+ * 不让后端引擎池的闲置计时重新开始（W68）。失败项与重试是用户点的，用 `call`。
+ */
+export function coreSource(call: Call, scope: <P extends object>(params: P) => P, poll: Call = call): PipelineSource {
   return {
     kind: "core",
-    status: () => call<PipelineStatus>("pipeline.status", scope({})),
-    run: (params, token) => call<PipelineRun>("pipeline.run", scope({ ...params }), token),
+    status: () => poll<PipelineStatus>("pipeline.status", scope({})),
+    run: (params, token) => poll<PipelineRun>("pipeline.run", scope({ ...params }), token),
     failures: (params) => call<PipelineFailures>("pipeline.failures", scope({ ...params })),
     retry: (params) => call<PipelineRetryResult>("pipeline.retry", scope({ ...params })),
   };

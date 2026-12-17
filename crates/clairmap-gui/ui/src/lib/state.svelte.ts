@@ -536,19 +536,27 @@ function beforeCommand(name: string): () => void {
 }
 
 export async function call<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
-  return callWith<T>(name, params, token, false);
+  return callWith<T>(name, params, token, false, false);
+}
+
+/**
+ * 界面定时发的查询（W68）：后台循环里的 `pipeline status` 与后台推进、面板与语义分析页的定时刷新。不是用户发起的，
+ * 不让后端引擎池的闲置计时重新开始；不然窗口开着，主密钥就永远不会因闲置而释放。用户点出来的调用一律用 `call`。
+ */
+export async function callBackground<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
+  return callWith<T>(name, params, token, false, true);
 }
 
 /** 用户正等着看的只读调用（BUG-14）：在后端的只读队列里排到队首。预览、回资料页的名单、新页面的第一批读取用它。 */
 export async function callUrgent<T>(name: CommandName, params: object): Promise<Outcome<T>> {
-  return callWith<T>(name, params, undefined, true);
+  return callWith<T>(name, params, undefined, true, false);
 }
 
-async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean): Promise<Outcome<T>> {
+async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean): Promise<Outcome<T>> {
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
-    outcome = await run<T>(name, params, token, urgent);
+    outcome = await run<T>(name, params, token, urgent, background);
   } catch {
     outcome = channelError<T>();
   }

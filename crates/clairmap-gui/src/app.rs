@@ -188,7 +188,7 @@ fn engine_for(
 /// 只读调用的引擎池（BUG-14，见 [`crate::pool`]）。
 type EnginePool = ReadPool<Engine>;
 
-/// 后台线程：每隔 [`pool::REAP_INTERVAL`] 释放到了最长寿命（[`pool::MAX_AGE`]）或空闲过久（[`pool::IDLE_RELEASE`]）的引擎。
+/// 后台线程：每隔 [`pool::REAP_INTERVAL`] 看一次，从最后一次用户调用起闲置满 [`pool::IDLE_RELEASE`] 就整池释放。
 /// 线程起不来时记一行（只有固定文字）；池在每次借出、归还时也顺带回收，只要还有调用，到期的引擎照样释放。
 fn start_pool_reaper(app: &AppHandle) {
     let app = app.clone();
@@ -213,6 +213,9 @@ fn start_pool_reaper(app: &AppHandle) {
 ///
 /// `urgent` 是适配层自己的排队提示（BUG-14），不是命令参数、不交给核心：只读调用在后端排队，为真时排到队首
 /// （预览、回资料页的名单、新页面的第一批读取）。对写命令与带进度标记、带输出流的调用没有作用。
+///
+/// `background` 同样是适配层的提示：为真表示这是界面定时发的查询（后台循环的 `pipeline status`、面板与语义分析页的
+/// 定时刷新），不是用户发起的，不让引擎池的闲置计时重新开始（W68）。后台推进（`pipeline run`）不看提示，一律算后台。
 // 参数是前端 `invoke` 的各个键（Tauri 按名字注入），拆不成结构体而不改前端的调用写法。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -225,6 +228,7 @@ async fn run_command(
     token: Option<String>,
     stream: Option<String>,
     urgent: Option<bool>,
+    background: Option<bool>,
 ) -> Outcome {
     let channel = match stream {
         None => None,
@@ -245,6 +249,12 @@ async fn run_command(
             }
         }
     };
+    // 用户发起还是界面定时发的（W68，引擎池的闲置计时只看用户发起的调用）。
+    let origin = if background == Some(true) || name == bridge::BACKGROUND_COMMAND {
+        pool::Origin::Background
+    } else {
+        pool::Origin::User
+    };
     // 命令可能运行很久（导入、解析），放到阻塞线程上，界面保持响应。
     let task = tauri::async_runtime::spawn_blocking(move || {
         let background = app.state::<Background>();
@@ -263,11 +273,11 @@ async fn run_command(
                 window: window.clone(),
             };
             let urgent = urgent.unwrap_or(false);
-            return bridge::execute_call(&pool, urgent, make, &name, params, &dialogs);
+            return bridge::execute_call(&pool, urgent, origin, make, &name, params, &dialogs);
         }
         // 其余调用（带进度标记或输出流、后台推进）照旧每次新建引擎；这次调用会写的，前后整池作废（bridge::around_unpooled）。
         let checked = params.clone();
-        let outcome = bridge::around_unpooled(&pool, &name, &checked, || {
+        let outcome = bridge::around_unpooled(&pool, origin, &name, &checked, || {
             let engine = engine_for(&app, &window, token.clone(), yield_flag);
             let dialogs = NativeDialogs { window };
             match channel {

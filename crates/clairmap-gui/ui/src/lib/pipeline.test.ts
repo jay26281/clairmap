@@ -217,6 +217,30 @@ describe("流水线的数据来源", () => {
     ]);
   });
 
+  it("sec_006_background_polls_do_not_count_as_user_calls：状态查询与后台推进走后台调用，失败项与重试算用户发起（W68）", async () => {
+    const kinds: [string, "user" | "poll"][] = [];
+    const reply = { ok: true, notices: [], suggestions: [] };
+    const call = async (name: string) => {
+      kinds.push([name, "user"]);
+      return reply as never;
+    };
+    const poll = async (name: string) => {
+      kinds.push([name, "poll"]);
+      return reply as never;
+    };
+    const source = coreSource(call, (params) => params, poll);
+    await source.status();
+    await source.run({ budget_secs: 30 }, "tok");
+    await source.failures({ segment: "graph", reason: ["failed"], limit: 50 });
+    await source.retry({ segment: "index", doc: ["doc_1"] });
+    expect(kinds).toEqual([
+      ["pipeline.status", "poll"],
+      ["pipeline.run", "poll"],
+      ["pipeline.failures", "user"],
+      ["pipeline.retry", "user"],
+    ]);
+  });
+
   it("模拟来源逐步推进到追平，暂停的段不动，失败项可以重试", async () => {
     const source = mockSource(0);
     const first = (await source.status()).data!;

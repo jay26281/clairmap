@@ -1,22 +1,23 @@
-//! 只读调用的引擎池（BUG-14，BUG14-D1 至 D3，ADR-0040 第 3 节第 8 条的修订，待负责人确认）：界面的只读调用不再每次
-//! 新建引擎，从这里借一个用完还回来。
+//! 只读调用的引擎池（BUG-14，BUG14-D1 至 D3，ADR-0040 第 3 节第 8 条的修订；释放时长出自负责人 12-17 的 W68）：
+//! 界面的只读调用不再每次新建引擎，从这里借一个用完还回来。
 //!
 //! 为什么要池：原来每次调用都新建一个 [`clairmap_core::Engine`]，每个引擎第一次用时都要重新读主密钥、打开全局库并做
 //! 启动核对；打开一份资料时同时发出的五六条只读调用各做一遍，越并越慢。借来的引擎已经载入过这些，每条命令只做它自己的
 //! 那部分（项目会话、项目锁与权限检查仍由核心按命令各自做，引擎上不留会话）。哪些调用能借，由 `bridge::execute_call`
 //! 按这次调用的实际参数判断（核心会把带 `reveal`、`all_projects` 的只读命令改成写，见 `bridge::writes`）。
 //!
-//! 池里放什么、活多久（验收对第 4 条的前提，独立评审的阻断 1）：
+//! 池里放什么、活多久：
 //!
 //! - 池里只有空闲的引擎本身。引擎的运行时持有主密钥（核心的 `Secret32`，`Zeroizing`）、设备身份（含设备私钥，
 //!   核心的 `ClientIdentity`，私钥不出 `keystore`）与全局库连接（开着 `cipher_memory_security` 的 SQLCipher，D35）。
 //!   引擎释放时由核心按原来的方式清零、关库。池不复制、不另存任何密钥。
-//! - **最长寿命** [`MAX_AGE`]：每个引擎从建出起算，到时就不再借出、也不再收回，不管中间用过几次。界面每隔几秒就发一次
-//!   只读的 `pipeline status`，只按“空闲多久”释放的话池永远空不下来；按建出时刻算，界面一直在用也到时释放。
-//! - **空闲释放** [`IDLE_RELEASE`]：还回来之后这么久没人借就释放。两条规则都由 [`ReadPool::reap`] 执行：后台线程每隔
-//!   [`REAP_INTERVAL`] 调一次，每次借出、归还时也顺带调（后台线程起不来时，只要还有调用就照样回收）。
-//! - **当场清空**：关窗口时 [`ReadPool::close`]，之后借出的用完直接释放、不再进池；任何写命令、带口令的命令开始与结束
-//!   时 [`ReadPool::invalidate`]（切项目、删项目、换密钥或恢复密钥都在其中），作废前借出去的还回来直接释放。
+//! - **闲置释放**（负责人 W68：“主密钥闲置超过 30 分钟再关掉，业务优先”）：从最后一次**用户发起的调用**起算，满
+//!   [`IDLE_RELEASE`] 就整池释放。界面定时发的查询（后台循环里的 `pipeline status`、后台推进本身、面板与语义分析页的
+//!   定时刷新）标成后台调用，借引擎时不让计时重新开始，不然窗口开着就永远不关。闲置到期后，后台调用照样能借：新建一个，
+//!   用完直接释放、不进池（与改前每次新建相同）；下一次用户调用到来，计时重新开始。
+//!   由 [`ReadPool::reap`] 执行：后台线程每隔 [`REAP_INTERVAL`] 调一次，每次借出、归还时也顺带判断。
+//! - **当场清空**：关窗口时 [`ReadPool::close`]，之后借出的用完直接释放、不再进池；任何会写的调用、带口令的命令开始与
+//!   结束时 [`ReadPool::invalidate`]（切项目、删项目、换密钥或恢复密钥都在其中），作废前借出去的还回来直接释放。
 //! - 一个引擎同一时刻只借给一条调用（[`Lease`] 独占），核心的一次性提示每条调用后取走，不串到别的调用里。
 //!   命令执行中 panic 时，引擎不还回池，直接释放；新建引擎时 panic，名额照样退回。
 //! - **排队**：普通的只读调用同一时刻至多 [`MAX_LEASES`] 条，按到达先后。前端标成高优先的读取（预览、回资料页的名单、
@@ -29,12 +30,8 @@ use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// 引擎的最长寿命：从建出起算，到时就释放，不管中间用过几次。取 45 秒（验收给的范围是 30 到 60 秒）。
-/// 加上回收线程的间隔，主密钥因池多留在内存里至多约 50 秒，再加上最后一条调用本身的用时。
-pub(crate) const MAX_AGE: Duration = Duration::from_secs(45);
-
-/// 还回来之后空闲多久没人借就释放（不到最长寿命也释放）。
-pub(crate) const IDLE_RELEASE: Duration = Duration::from_secs(30);
+/// 闲置多久就整池释放：从最后一次用户发起的调用起算（负责人 12-17，W68：闲置超过 30 分钟再关）。
+pub(crate) const IDLE_RELEASE: Duration = Duration::from_secs(30 * 60);
 
 /// 后台线程检查的间隔。
 pub(crate) const REAP_INTERVAL: Duration = Duration::from_secs(5);
@@ -56,31 +53,32 @@ pub(crate) const URGENT_LEASES: usize = 1;
 /// 取当前时刻：界面用系统时钟，测试用可拨动的时钟。
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
 
+/// 一次借用是谁发起的。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// 用户发起：闲置计时从这里重新开始。
+    User,
+    /// 界面定时的查询或后台推进：不让闲置计时重新开始。
+    Background,
+}
+
 /// 引擎池。`T` 在界面里是 [`clairmap_core::Engine`]，测试里可以是别的东西。
 pub(crate) struct ReadPool<T> {
     state: Mutex<State<T>>,
     freed: Condvar,
     max_leases: usize,
     idle_release: Duration,
-    max_age: Duration,
     clock: Clock,
-}
-
-/// 池里的一个空闲引擎。
-struct Idle<T> {
-    item: T,
-    /// 建出的时刻（最长寿命从这里算）。
-    born: Instant,
-    /// 上次还回来的时刻（空闲释放从这里算）。
-    returned: Instant,
 }
 
 struct State<T> {
     /// 空闲的引擎（后还的在后面，借时先取后还的）。
-    idle: Vec<Idle<T>>,
+    idle: Vec<T>,
     /// 借出去还没还的个数：普通的、高优先的。
     leased: usize,
     leased_urgent: usize,
+    /// 最后一次用户发起的调用的时刻；还没有过时为 `None`（这时不留引擎）。
+    last_user: Option<Instant>,
     /// 每次作废加一；借出时记下，还回来时不一致就释放，不进池。
     generation: u64,
     /// 窗口关了：之后借出的用完直接释放，不再进池。
@@ -94,26 +92,22 @@ struct State<T> {
 
 impl<T> Default for ReadPool<T> {
     fn default() -> Self {
-        Self::new(MAX_LEASES, IDLE_RELEASE, MAX_AGE)
+        Self::new(MAX_LEASES, IDLE_RELEASE)
     }
 }
 
 impl<T> ReadPool<T> {
-    pub(crate) fn new(max_leases: usize, idle_release: Duration, max_age: Duration) -> Self {
-        Self::with_clock(max_leases, idle_release, max_age, Box::new(Instant::now))
+    pub(crate) fn new(max_leases: usize, idle_release: Duration) -> Self {
+        Self::with_clock(max_leases, idle_release, Box::new(Instant::now))
     }
 
-    fn with_clock(
-        max_leases: usize,
-        idle_release: Duration,
-        max_age: Duration,
-        clock: Clock,
-    ) -> Self {
+    fn with_clock(max_leases: usize, idle_release: Duration, clock: Clock) -> Self {
         Self {
             state: Mutex::new(State {
                 idle: Vec::new(),
                 leased: 0,
                 leased_urgent: 0,
+                last_user: None,
                 generation: 0,
                 closed: false,
                 urgent: VecDeque::new(),
@@ -123,16 +117,30 @@ impl<T> ReadPool<T> {
             freed: Condvar::new(),
             max_leases: max_leases.max(1),
             idle_release,
-            max_age,
             clock,
         }
     }
 
-    /// 借一个引擎：有没到期的空闲引擎就用它，没有就用 `make` 新建。没轮到就排队，等别的调用还回来。
+    /// 有一次用户发起的调用（不经池的写命令、带口令的命令也算）：闲置计时从现在重新开始。
+    pub(crate) fn touch(&self) {
+        let now = (self.clock)();
+        self.lock().last_user = Some(now);
+    }
+
+    /// 借一个引擎：池里有就用它，没有就用 `make` 新建。没轮到就排队，等别的调用还回来。
     /// `urgent` 为真时排在所有普通的前面（高优先的之间仍按到达先后），并且不等正在跑的普通调用（见 [`URGENT_LEASES`]）。
+    /// `origin` 是 [`Origin::User`] 时闲置计时重新开始。
     /// `make` 在锁外调用（新建引擎不挡别的调用还引擎）；它 panic 时名额照样退回。
-    pub(crate) fn lease(&self, urgent: bool, make: impl FnOnce() -> T) -> Lease<'_, T> {
+    pub(crate) fn lease(
+        &self,
+        urgent: bool,
+        origin: Origin,
+        make: impl FnOnce() -> T,
+    ) -> Lease<'_, T> {
         let mut state = self.lock();
+        if origin == Origin::User {
+            state.last_user = Some((self.clock)());
+        }
         let ticket = state.next_ticket;
         state.next_ticket = state.next_ticket.wrapping_add(1);
         if urgent {
@@ -164,14 +172,12 @@ impl<T> ReadPool<T> {
             state.normal.pop_front();
             state.leased += 1;
         }
-        let now = (self.clock)();
-        let expired = self.take_expired(&mut state, now);
+        let expired = self.take_if_idle(&mut state);
         let reused = state.idle.pop();
         // 先建好守卫：从这里起不管发生什么（包括下面新建引擎时 panic），名额都会退回。
         let mut lease = Lease {
             pool: self,
             item: None,
-            born: now,
             generation: state.generation,
             urgent,
         };
@@ -179,17 +185,14 @@ impl<T> ReadPool<T> {
         // 队首换了人：叫醒其余排队的，看是不是轮到自己。
         self.freed.notify_all();
         drop(expired);
-        match reused {
-            Some(idle) => {
-                lease.item = Some(idle.item);
-                lease.born = idle.born;
-            }
-            None => lease.item = Some(make()),
-        }
+        lease.item = Some(match reused {
+            Some(item) => item,
+            None => make(),
+        });
         lease
     }
 
-    /// 整池作废：空闲的当场释放；借在外面的还回来时释放。写命令、带口令的命令前后调用。
+    /// 整池作废：空闲的当场释放；借在外面的还回来时释放。会写的调用、带口令的命令前后调用。
     pub(crate) fn invalidate(&self) {
         let released = {
             let mut state = self.lock();
@@ -206,27 +209,30 @@ impl<T> ReadPool<T> {
         self.invalidate();
     }
 
-    /// 释放到了最长寿命或空闲过久的引擎。后台线程每隔 [`REAP_INTERVAL`] 调一次，借出、归还时也顺带调。
+    /// 闲置满了就整池释放。后台线程每隔 [`REAP_INTERVAL`] 调一次，借出、归还时也顺带判断。
     pub(crate) fn reap(&self) {
-        let now = (self.clock)();
         let released = {
             let mut state = self.lock();
-            self.take_expired(&mut state, now)
+            self.take_if_idle(&mut state)
         };
         drop(released);
     }
 
-    /// 从池里摘出到期的引擎（由调用方在锁外释放）。
-    fn take_expired(&self, state: &mut State<T>, now: Instant) -> Vec<Idle<T>> {
-        let (old, fresh): (Vec<_>, Vec<_>) =
+    /// 闲置到期（或还没有过用户调用）：现在不该留引擎。
+    fn idle_expired(&self, state: &State<T>) -> bool {
+        let now = (self.clock)();
+        state
+            .last_user
+            .is_none_or(|last| now.saturating_duration_since(last) >= self.idle_release)
+    }
+
+    /// 闲置到期时摘出池里全部引擎（由调用方在锁外释放）。
+    fn take_if_idle(&self, state: &mut State<T>) -> Vec<T> {
+        if self.idle_expired(state) {
             std::mem::take(&mut state.idle)
-                .into_iter()
-                .partition(|idle| {
-                    now.saturating_duration_since(idle.born) >= self.max_age
-                        || now.saturating_duration_since(idle.returned) >= self.idle_release
-                });
-        state.idle = fresh;
-        old
+        } else {
+            Vec::new()
+        }
     }
 
     /// 排队中的调用个数（测试用）。
@@ -243,23 +249,18 @@ impl<T> ReadPool<T> {
     }
 
     /// 还一个名额；`item` 为 `Some` 且可以留下时放回池里，否则释放。
-    fn give_back(&self, item: Option<T>, born: Instant, generation: u64, urgent: bool, keep: bool) {
-        let now = (self.clock)();
+    fn give_back(&self, item: Option<T>, generation: u64, urgent: bool, keep: bool) {
         let mut state = self.lock();
         if urgent {
             state.leased_urgent = state.leased_urgent.saturating_sub(1);
         } else {
             state.leased = state.leased.saturating_sub(1);
         }
-        let expired = self.take_expired(&mut state, now);
-        let young = now.saturating_duration_since(born) < self.max_age;
+        let expired = self.take_if_idle(&mut state);
+        let fresh = !self.idle_expired(&state);
         let stale = match item {
-            Some(item) if keep && young && !state.closed && generation == state.generation => {
-                state.idle.push(Idle {
-                    item,
-                    born,
-                    returned: now,
-                });
+            Some(item) if keep && fresh && !state.closed && generation == state.generation => {
+                state.idle.push(item);
                 None
             }
             other => other,
@@ -280,7 +281,6 @@ impl<T> ReadPool<T> {
 pub(crate) struct Lease<'a, T> {
     pool: &'a ReadPool<T>,
     item: Option<T>,
-    born: Instant,
     generation: u64,
     urgent: bool,
 }
@@ -297,7 +297,6 @@ impl<T> Drop for Lease<'_, T> {
     fn drop(&mut self) {
         self.pool.give_back(
             self.item.take(),
-            self.born,
             self.generation,
             self.urgent,
             !std::thread::panicking(),
@@ -311,7 +310,10 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use super::ReadPool;
+    use super::{IDLE_RELEASE, Origin, ReadPool};
+
+    const USER: Origin = Origin::User;
+    const BACKGROUND: Origin = Origin::Background;
 
     /// 记下自己被释放过的测试用“引擎”。
     struct Probe {
@@ -343,20 +345,19 @@ mod tests {
             *self.0.lock().expect("时钟") += by;
         }
 
-        /// 按界面的缺省时限（空闲 30 秒、最长 45 秒）建一个用这只时钟的池。
+        /// 按界面的缺省时限（闲置 30 分钟）建一个用这只时钟的池。
         fn pool<T>(&self, max_leases: usize) -> ReadPool<T> {
             let clock = self.clone();
             ReadPool::with_clock(
                 max_leases,
-                super::IDLE_RELEASE,
-                super::MAX_AGE,
+                IDLE_RELEASE,
                 Box::new(move || *clock.0.lock().expect("时钟")),
             )
         }
     }
 
     fn pool<T>(max_leases: usize) -> ReadPool<T> {
-        ReadPool::new(max_leases, super::IDLE_RELEASE, super::MAX_AGE)
+        ReadPool::new(max_leases, IDLE_RELEASE)
     }
 
     #[test]
@@ -365,7 +366,7 @@ mod tests {
         let made = AtomicUsize::new(0);
         let dropped = Arc::new(AtomicUsize::new(0));
         for _ in 0..5 {
-            let _lease = pool.lease(false, || {
+            let _lease = pool.lease(false, USER, || {
                 made.fetch_add(1, Ordering::SeqCst);
                 probe(&dropped)
             });
@@ -375,81 +376,9 @@ mod tests {
     }
 
     #[test]
-    fn sec_006_pool_releases_engine_at_max_age_even_when_always_in_use() {
+    fn sec_006_pool_released_after_30_minutes_of_background_polling_only() {
         // REQ: SEC-006
-        // 独立评审阻断 1：界面每 2 秒发一次只读的 pipeline status，池从来空不下来；到了最长寿命，引擎照样释放。
-        let clock = FakeClock::new();
-        let pool = clock.pool(1);
-        let made = AtomicUsize::new(0);
-        let dropped = Arc::new(AtomicUsize::new(0));
-        let mut released_at = None;
-        for tick in 0..40u64 {
-            // 一次 pipeline status
-            drop(pool.lease(false, || {
-                made.fetch_add(1, Ordering::SeqCst);
-                probe(&dropped)
-            }));
-            if released_at.is_none() && dropped.load(Ordering::SeqCst) > 0 {
-                released_at = Some(tick * 2);
-            }
-            clock.advance(Duration::from_secs(2));
-            pool.reap();
-        }
-        let released_at = released_at.expect("一直在用的引擎也要到时释放");
-        assert!(
-            (44..=48).contains(&released_at),
-            "最长寿命 45 秒，实际第 {released_at} 秒释放"
-        );
-        assert!(made.load(Ordering::SeqCst) >= 2, "释放后再借是新建的");
-        // 最后一次借用的引擎也会到时释放
-        clock.advance(super::MAX_AGE);
-        pool.reap();
-        assert_eq!(pool.idle_count(), 0);
-        assert_eq!(
-            dropped.load(Ordering::SeqCst),
-            made.load(Ordering::SeqCst),
-            "建出的引擎全都释放了（核心在释放时清零）"
-        );
-    }
-
-    #[test]
-    fn sec_006_pool_does_not_take_back_an_engine_that_aged_while_leased() {
-        // REQ: SEC-006
-        // 借着的时候过了最长寿命：还回来时不进池，当场释放。
-        let clock = FakeClock::new();
-        let pool = clock.pool(1);
-        let dropped = Arc::new(AtomicUsize::new(0));
-        let lease = pool.lease(false, || probe(&dropped));
-        clock.advance(super::MAX_AGE);
-        drop(lease);
-        assert_eq!(pool.idle_count(), 0, "到期的引擎还回来不进池");
-        assert_eq!(
-            dropped.load(Ordering::SeqCst),
-            1,
-            "到期的引擎还回来时当场释放"
-        );
-    }
-
-    #[test]
-    fn sec_006_pool_idle_release_drops_engines() {
-        // REQ: SEC-006
-        let clock = FakeClock::new();
-        let pool = clock.pool(3);
-        let dropped = Arc::new(AtomicUsize::new(0));
-        drop(pool.lease(false, || probe(&dropped)));
-        clock.advance(Duration::from_secs(10));
-        pool.reap();
-        assert_eq!(pool.idle_count(), 1, "空闲不到时限不释放");
-        clock.advance(Duration::from_secs(21));
-        pool.reap();
-        assert_eq!(pool.idle_count(), 0, "空闲过了时限释放");
-        assert_eq!(dropped.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn sec_006_pool_reaps_on_lease_without_the_reaper_thread() {
-        // REQ: SEC-006
-        // 回收线程起不来时：借出、归还时顺带回收，到期的引擎不会被借出去。
+        // W68：用户最后一次操作之后，界面每 2 秒查一次状态（后台调用），没有用户操作满 30 分钟，池被释放。
         let clock = FakeClock::new();
         let pool = clock.pool(1);
         let made = AtomicUsize::new(0);
@@ -458,15 +387,86 @@ mod tests {
             made.fetch_add(1, Ordering::SeqCst);
             probe(&dropped)
         };
-        drop(pool.lease(false, make));
-        clock.advance(Duration::from_secs(46));
-        drop(pool.lease(false, make));
-        assert_eq!(made.load(Ordering::SeqCst), 2, "到期的引擎没有借出去");
+        drop(pool.lease(false, USER, make));
+        assert_eq!(pool.idle_count(), 1);
+        let mut released_at = None;
+        let mut elapsed = Duration::ZERO;
+        while elapsed < Duration::from_secs(40 * 60) {
+            clock.advance(Duration::from_secs(2));
+            elapsed += Duration::from_secs(2);
+            pool.reap();
+            // 一次 pipeline status
+            drop(pool.lease(false, BACKGROUND, make));
+            if released_at.is_none() && dropped.load(Ordering::SeqCst) > 0 {
+                released_at = Some(elapsed);
+            }
+        }
+        assert_eq!(
+            released_at,
+            Some(IDLE_RELEASE),
+            "后台轮询不算在用，满 30 分钟释放"
+        );
+        assert_eq!(pool.idle_count(), 0, "闲置之后后台调用用完不进池");
         assert_eq!(
             dropped.load(Ordering::SeqCst),
-            1,
-            "到期的引擎在借出时顺带释放"
+            made.load(Ordering::SeqCst),
+            "建出的引擎全都释放了（核心在释放时清零）"
         );
+        // 闲置之后的每次后台调用都新建、用完就丢
+        let before = made.load(Ordering::SeqCst);
+        drop(pool.lease(false, BACKGROUND, make));
+        assert_eq!(made.load(Ordering::SeqCst), before + 1);
+        assert_eq!(pool.idle_count(), 0);
+        // 用户再操作，计时重新开始，引擎照常进池
+        drop(pool.lease(false, USER, make));
+        assert_eq!(pool.idle_count(), 1);
+    }
+
+    #[test]
+    fn sec_006_user_call_restarts_the_idle_timer() {
+        // REQ: SEC-006
+        let clock = FakeClock::new();
+        let pool = clock.pool(1);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        drop(pool.lease(false, USER, || probe(&dropped)));
+        clock.advance(Duration::from_secs(29 * 60));
+        pool.reap();
+        assert_eq!(pool.idle_count(), 1, "不到 30 分钟不释放");
+        // 用户在第 29 分钟又操作了一次（不经池的写命令也算）
+        pool.touch();
+        clock.advance(Duration::from_secs(29 * 60));
+        pool.reap();
+        assert_eq!(pool.idle_count(), 1, "从最后一次用户操作重新算");
+        clock.advance(Duration::from_secs(60));
+        pool.reap();
+        assert_eq!(pool.idle_count(), 0, "最后一次用户操作满 30 分钟释放");
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn sec_006_background_calls_alone_keep_nothing() {
+        // REQ: SEC-006
+        // 从来没有用户调用时（刚开窗口、只有后台轮询），后台调用每次新建、用完就丢。
+        let pool = pool(1);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        drop(pool.lease(false, BACKGROUND, || probe(&dropped)));
+        assert_eq!(pool.idle_count(), 0);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn sec_006_pool_does_not_take_back_an_engine_after_idle_expired_while_leased() {
+        // REQ: SEC-006
+        // 借着的时候闲置满了（只有后台调用在跑）：还回来时不进池，当场释放。
+        let clock = FakeClock::new();
+        let pool = clock.pool(1);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        drop(pool.lease(false, USER, || probe(&dropped)));
+        let lease = pool.lease(false, BACKGROUND, || probe(&dropped));
+        clock.advance(IDLE_RELEASE);
+        drop(lease);
+        assert_eq!(pool.idle_count(), 0, "闲置到期后还回来的引擎不进池");
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -474,9 +474,9 @@ mod tests {
         // REQ: SEC-006
         let pool = pool(3);
         let dropped = Arc::new(AtomicUsize::new(0));
-        drop(pool.lease(false, || probe(&dropped)));
-        let out = pool.lease(false, || probe(&dropped));
-        let other = pool.lease(false, || probe(&dropped));
+        drop(pool.lease(false, USER, || probe(&dropped)));
+        let out = pool.lease(false, USER, || probe(&dropped));
+        let other = pool.lease(false, USER, || probe(&dropped));
         pool.invalidate();
         assert_eq!(pool.idle_count(), 0);
         drop(out);
@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(pool.idle_count(), 0, "作废前借出的还回来也不进池");
         assert_eq!(dropped.load(Ordering::SeqCst), 2);
         // 作废之后借的照常进池
-        drop(pool.lease(false, || probe(&dropped)));
+        drop(pool.lease(false, USER, || probe(&dropped)));
         assert_eq!(pool.idle_count(), 1);
     }
 
@@ -494,11 +494,11 @@ mod tests {
         // 关窗口：当场清空，之后才轮到的调用用完也不再进池。
         let pool = pool(1);
         let dropped = Arc::new(AtomicUsize::new(0));
-        drop(pool.lease(false, || probe(&dropped)));
+        drop(pool.lease(false, USER, || probe(&dropped)));
         assert_eq!(pool.idle_count(), 1);
         pool.close();
         assert_eq!(pool.idle_count(), 0);
-        drop(pool.lease(false, || probe(&dropped)));
+        drop(pool.lease(false, USER, || probe(&dropped)));
         assert_eq!(pool.idle_count(), 0, "关窗口之后借出的不再收回");
         assert_eq!(dropped.load(Ordering::SeqCst), 2);
     }
@@ -514,7 +514,7 @@ mod tests {
                 let (pool, busy, peak, dropped) =
                     (pool.clone(), busy.clone(), peak.clone(), dropped.clone());
                 std::thread::spawn(move || {
-                    let _lease = pool.lease(false, || probe(&dropped));
+                    let _lease = pool.lease(false, USER, || probe(&dropped));
                     let now = busy.fetch_add(1, Ordering::SeqCst) + 1;
                     peak.fetch_max(now, Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(30));
@@ -535,11 +535,11 @@ mod tests {
         let pool = Arc::new(pool(1));
         let dropped = Arc::new(AtomicUsize::new(0));
         let order = Arc::new(Mutex::new(Vec::new()));
-        let running = pool.lease(false, || probe(&dropped));
+        let running = pool.lease(false, USER, || probe(&dropped));
         let spawn = |name: &'static str, urgent: bool| {
             let (pool, dropped, order) = (pool.clone(), dropped.clone(), order.clone());
             std::thread::spawn(move || {
-                let _lease = pool.lease(urgent, || probe(&dropped));
+                let _lease = pool.lease(urgent, USER, || probe(&dropped));
                 order.lock().expect("顺序").push(name);
                 std::thread::sleep(Duration::from_millis(20));
             })
@@ -574,11 +574,11 @@ mod tests {
         let pool = Arc::new(pool(1));
         let dropped = Arc::new(AtomicUsize::new(0));
         let order = Arc::new(Mutex::new(Vec::new()));
-        let running = pool.lease(true, || probe(&dropped));
+        let running = pool.lease(true, USER, || probe(&dropped));
         let spawn = |name: &'static str, urgent: bool| {
             let (pool, dropped, order) = (pool.clone(), dropped.clone(), order.clone());
             std::thread::spawn(move || {
-                let _lease = pool.lease(urgent, || probe(&dropped));
+                let _lease = pool.lease(urgent, USER, || probe(&dropped));
                 order.lock().expect("顺序").push(name);
             })
         };
@@ -606,7 +606,7 @@ mod tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let (inner, counter) = (pool.clone(), dropped.clone());
         let result = std::thread::spawn(move || {
-            let _lease = inner.lease(false, || probe(&counter));
+            let _lease = inner.lease(false, USER, || probe(&counter));
             panic!("命令执行中出错");
         })
         .join();
@@ -614,9 +614,9 @@ mod tests {
         assert_eq!(pool.idle_count(), 0, "panic 时引擎不还回池里");
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
         // 借出计数也还回来了：还能借
-        drop(pool.lease(false, || probe(&dropped)));
-        drop(pool.lease(false, || probe(&dropped)));
-        drop(pool.lease(false, || probe(&dropped)));
+        drop(pool.lease(false, USER, || probe(&dropped)));
+        drop(pool.lease(false, USER, || probe(&dropped)));
+        drop(pool.lease(false, USER, || probe(&dropped)));
     }
 
     #[test]
@@ -626,13 +626,13 @@ mod tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let inner = pool.clone();
         let result = std::thread::spawn(move || {
-            let _lease = inner.lease(false, || -> Probe { panic!("建引擎时出错") });
+            let _lease = inner.lease(false, USER, || -> Probe { panic!("建引擎时出错") });
         })
         .join();
         assert!(result.is_err());
         let (inner, counter) = (pool.clone(), dropped.clone());
         let next = std::thread::spawn(move || {
-            drop(inner.lease(false, || probe(&counter)));
+            drop(inner.lease(false, USER, || probe(&counter)));
         });
         next.join().expect("名额退回了，下一条借得到");
         assert_eq!(pool.idle_count(), 1);

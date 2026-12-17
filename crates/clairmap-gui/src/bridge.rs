@@ -26,6 +26,8 @@ use clairmap_contracts::entity::ProjectionStatus;
 use clairmap_contracts::qa_cmd::{QaStreamEvent, STREAM_EVENT_MAX_BYTES};
 use clairmap_core::commands::{self, Effect, Scope};
 use clairmap_core::text::Zeroizing;
+
+use crate::pool::Origin;
 use clairmap_core::{CommandError, Engine, ProgressEvent, ProgressPhase};
 use serde::Serialize;
 use serde_json::Value;
@@ -191,12 +193,17 @@ fn condition_flag(actions: &[AuditAction]) -> Option<&'static str> {
 
 /// 不进池的调用（写命令、带进度标记或输出流的调用）前后的整池作废：这次调用会写（[`writes`]）就在开始与结束时作废，
 /// 写命令之后（换密钥、切项目、删项目、带 `reveal` 的读取等）池里不留按旧状态载入的引擎。`run` 自己新建引擎执行。
+/// 用户发起的（`origin` 为 [`Origin::User`]）同时让闲置计时重新开始；后台推进不算。
 pub(crate) fn around_unpooled<R>(
     pool: &crate::pool::ReadPool<Engine>,
+    origin: Origin,
     name: &str,
     params: &Value,
     run: impl FnOnce() -> R,
 ) -> R {
+    if origin == Origin::User {
+        pool.touch();
+    }
     let invalidates = writes(name, params);
     if invalidates {
         pool.invalidate();
@@ -212,25 +219,28 @@ pub(crate) fn around_unpooled<R>(
 ///
 /// 这次调用不写（[`writes`]）就从引擎池借引擎（[`crate::pool`]，BUG-14），在后端排队；`urgent` 为真时排到队首
 /// （前端标的高优先读取）。会写的照旧每次新建，不排队，前后整池作废（[`around_unpooled`]）。
+/// `origin` 说这次调用是不是用户发起的：前端给定时查询带上后台标志（W68，闲置计时只看用户发起的调用）。
 pub(crate) fn execute_call(
     pool: &crate::pool::ReadPool<Engine>,
     urgent: bool,
+    origin: Origin,
     make: impl FnOnce() -> Engine,
     name: &str,
     params: Value,
     dialogs: &dyn Dialogs,
 ) -> Outcome {
     if !writes(name, &params) {
-        let engine = pool.lease(urgent, make);
+        let engine = pool.lease(urgent, origin, make);
         return execute(&engine, name, params, dialogs);
     }
     let checked = params.clone();
-    around_unpooled(pool, name, &checked, || {
+    around_unpooled(pool, origin, name, &checked, || {
         execute(&make(), name, params, dialogs)
     })
 }
 
 /// 界面的一次带口令的调用（PRS-006）：照旧每次新建引擎，不管命令本身是不是只读，开始与结束时都整池作废。
+/// 口令只能由用户输入，算用户发起的调用。
 pub(crate) fn execute_password_call(
     pool: &crate::pool::ReadPool<Engine>,
     make: impl FnOnce() -> Engine,
@@ -239,6 +249,7 @@ pub(crate) fn execute_password_call(
     password: Zeroizing<String>,
     dialogs: &dyn Dialogs,
 ) -> Outcome {
+    pool.touch();
     pool.invalidate();
     let outcome = execute_with_password(&make(), name, params, password, dialogs);
     pool.invalidate();
@@ -833,7 +844,7 @@ mod tests {
         execute_password_call, execute_streaming, execute_with_password, manifest,
         progress_payload, streams, valid_stream_id, valid_token,
     };
-    use crate::pool::ReadPool;
+    use crate::pool::{Origin, ReadPool};
     use clairmap_core::commands::Effect;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1633,6 +1644,7 @@ mod tests {
         execute_call(
             pool,
             false,
+            Origin::User,
             || env.engine(),
             name,
             params,
@@ -1651,6 +1663,7 @@ mod tests {
         let outcome = execute_call(
             pool,
             false,
+            Origin::User,
             || {
                 made.fetch_add(1, Ordering::SeqCst);
                 env.engine()
@@ -1677,6 +1690,7 @@ mod tests {
                     let outcome = execute_call(
                         &pool,
                         false,
+                        Origin::User,
                         || {
                             made.fetch_add(1, Ordering::SeqCst);
                             env.engine()
@@ -1807,13 +1821,19 @@ mod tests {
         let pool = ReadPool::default();
         let _ = counted(&env, &pool, "project.list", json!({}));
         assert_eq!(pool.idle_count(), 1);
-        let ran = super::around_unpooled(&pool, "project.list", &json!({}), || true);
+        let ran = super::around_unpooled(&pool, Origin::User, "project.list", &json!({}), || true);
         assert!(ran);
         assert_eq!(pool.idle_count(), 1, "只读的不作废");
-        let ran = super::around_unpooled(&pool, "import", &json!({ "paths": [] }), || {
-            // 执行期间就已经作废
-            pool.idle_count() == 0
-        });
+        let ran = super::around_unpooled(
+            &pool,
+            Origin::User,
+            "import",
+            &json!({ "paths": [] }),
+            || {
+                // 执行期间就已经作废
+                pool.idle_count() == 0
+            },
+        );
         assert!(ran, "写命令开始前作废");
         assert_eq!(pool.idle_count(), 0, "写命令结束后作废");
     }

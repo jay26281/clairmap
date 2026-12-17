@@ -11,7 +11,7 @@
   import { label, t } from "../lib/i18n";
   import { etaText, queueProgress } from "../lib/llm";
   import { DOCUMENT_TYPE } from "../lib/registry";
-  import { app, available, call, navigate, projectArchived, pushNotice, resumeAnalysis, withProject } from "../lib/state.svelte";
+  import { app, available, call, callBackground, navigate, projectArchived, pushNotice, resumeAnalysis, withProject } from "../lib/state.svelte";
 
   type Problem = { code: string; message: string; hint?: string } | null;
 
@@ -28,18 +28,19 @@
   const running = $derived(app.job?.kind === "llm");
   const OPEN = new Set(["queued", "running", "paused"]);
 
-  async function load(): Promise<void> {
-    const outcome = await call<LlmQueueReport>("llm.queue", withProject({ all: showAll }));
+  /** `background`：定时刷新发的，不是用户发起的，不让闲置计时重新开始（W68）。 */
+  async function load(background = false): Promise<void> {
+    const outcome = await (background ? callBackground : call)<LlmQueueReport>("llm.queue", withProject({ all: showAll }));
     if (outcome.data) {
       queue = outcome.data;
-      void loadNames(outcome.data.jobs);
+      void loadNames(outcome.data.jobs, background);
     }
     if (!outcome.ok) {
       error = outcome.error ?? null;
     }
   }
 
-  async function loadNames(jobs: LlmJobView[]): Promise<void> {
+  async function loadNames(jobs: LlmJobView[], background: boolean): Promise<void> {
     const wanted = [...new Set(jobs.map((job) => job.document_id))].filter((doc) => names[doc] === undefined).slice(0, 60);
     for (const doc of wanted) {
       names[doc] = "";
@@ -52,7 +53,7 @@
         if (doc === undefined) {
           continue;
         }
-        const found = (await call<DocDetail>("doc.show", withProject({ document: doc }))).data?.document;
+        const found = (await (background ? callBackground : call)<DocDetail>("doc.show", withProject({ document: doc }))).data?.document;
         names[doc] = found ? DOCUMENT_TYPE.name(found) || t("docs.note.untitled") : doc;
       }
     };
@@ -111,7 +112,7 @@
           clearInterval(timer);
         }
         period = wanted;
-        timer = setInterval(() => void load(), wanted);
+        timer = setInterval(() => void load(true), wanted);
       }
     });
   });
