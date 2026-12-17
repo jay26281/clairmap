@@ -433,6 +433,134 @@ fn ext_006_production_plist_field_structure_reaches_credential_matching() {
 }
 
 #[test]
+fn ext_006_bug_22_php_literal_passwords_reach_extraction() {
+    let Some(worker) = std::env::var_os(PROD_WORKER_ENV).map(PathBuf::from) else {
+        eprintln!("跳过：没有设置 {PROD_WORKER_ENV}（生产构建的 worker）");
+        return;
+    };
+    let sandbox = Sandbox::with_worker("php-passwords", &worker);
+    sandbox.init();
+    let path = write_file(
+        &sandbox.src(),
+        "config.php",
+        br#"<?php
+define('DB_PASS', 'Orbit!Acorn27');
+define ( "CACHE_PASS" , "Spruce!Cloud82" );
+const MAIL_PASS = 'Quartz!River16';
+$config = [
+    'password' => 'Birch!Basin24',
+    "password" => "Cedar!Hill53",
+];
+$inline = ['password' => 'Dune!Crane62'];
+// define('COMMENT_PASS', 'Ignored!Line28');
+# define("LEGACY_PASS", "Ignored!Line29");
+/* define('BLOCK_PASS', 'Ignored!Block31'); */
+/*
+define('BLOCK_PASS', 'Ignored!Block33');
+'password' => 'Ignored!Block34',
+*/
+define('PLACEHOLDER_PASS', '<secret>');
+define('TEMPLATE_PASS', '${DB_PASS}');
+define('DEFAULT_PASS', 'changeme');
+define('EXAMPLE_PASS', 'Ignored!Example32');
+define('ENV_PASS', getenv('DB_PASS'));
+define('EMPTY_PASS', '');
+define('COMPUTED_PASS', 'part' . getenv('DB_PASS'));
+$other = ['password' => '', 'password' => 'changeme', 'password' => getenv('DB_PASS')];
+$other = ['password' => 'part' . getenv('DB_PASS')];
+"#,
+    );
+    let report = sandbox.json_data(&["import", "--until", "graph", &path_arg(&path)]);
+    assert_eq!(report["parse"]["done"], 1, "生产 worker 应解析 PHP");
+    let listed = sandbox.json_data(&["mention", "list", "--entity-type", "credential"]);
+    let rows = items(&listed);
+    for (syntax, expected) in [
+        ("单引号 define", "Orbit!Acorn27"),
+        ("双引号带空格 define", "Spruce!Cloud82"),
+        ("const", "Quartz!River16"),
+        ("单引号数组", "Birch!Basin24"),
+        ("双引号数组", "Cedar!Hill53"),
+        ("行内数组", "Dune!Crane62"),
+    ] {
+        assert!(
+            rows.iter().any(|row| row["raw"] == expected),
+            "PHP 应命中{syntax}"
+        );
+    }
+    assert_eq!(rows.len(), 6, "PHP 反例不应产生凭据");
+    let run = sandbox.json_data(&["finding", "run", "--all"]);
+    assert_eq!(run["caught_up"], true);
+    let findings = sandbox.json_data(&["finding", "list"]);
+    assert!(
+        items(&findings)
+            .iter()
+            .any(|row| row["type"] == "plaintext_credential")
+    );
+}
+
+#[test]
+fn ext_006_bug_22_docker_auth_paths_reach_extraction() {
+    let Some(worker) = std::env::var_os(PROD_WORKER_ENV).map(PathBuf::from) else {
+        eprintln!("跳过：没有设置 {PROD_WORKER_ENV}（生产构建的 worker）");
+        return;
+    };
+    let sandbox = Sandbox::with_worker("docker-auth-paths", &worker);
+    sandbox.init();
+    let object = write_file(
+        &sandbox.src(),
+        "config.json",
+        br#"{
+          "auths": {
+            "registry": {"auth": "dGVzdDpTcHJ1Y2UhQ2xvdWQ4Mg=="},
+            "invalid": {"auth": "not!base64!"},
+            "other": {"email": "dGVzdDpRdWFydHohUml2ZXIxNg=="}
+          }
+        }"#,
+    );
+    let array = write_file(
+        &sandbox.src(),
+        "indexed.json",
+        br#"{"auths":[{"legacy":{"auth":"dGVzdDpCaXJjaCFCYXNpbjI0"}}]}"#,
+    );
+    let report = sandbox.json_data(&[
+        "import",
+        "--until",
+        "graph",
+        &path_arg(&object),
+        &path_arg(&array),
+    ]);
+    assert_eq!(
+        report["parse"]["done"], 2,
+        "生产 worker 应解析两个 JSON 文件"
+    );
+    let listed = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--rule",
+        "clairmap.config/cfg.docker-auth",
+    ]);
+    let rows = items(&listed);
+    for (syntax, expected) in [
+        ("无下标的对象键", "dGVzdDpTcHJ1Y2UhQ2xvdWQ4Mg=="),
+        ("原有带下标的键", "dGVzdDpCaXJjaCFCYXNpbjI0"),
+    ] {
+        assert!(
+            rows.iter().any(|row| row["raw"] == expected),
+            "Docker 应命中{syntax}"
+        );
+    }
+    assert_eq!(rows.len(), 2, "Docker 反例不应命中规则");
+    let run = sandbox.json_data(&["finding", "run", "--all"]);
+    assert_eq!(run["caught_up"], true);
+    let findings = sandbox.json_data(&["finding", "list"]);
+    assert!(
+        items(&findings)
+            .iter()
+            .any(|row| row["type"] == "plaintext_credential")
+    );
+}
+
+#[test]
 fn prs_014_signed_apk_extracts_the_manifest_certificate_and_embedded_domain() {
     let Some(worker) = std::env::var_os(PROD_WORKER_ENV)
         .map(PathBuf::from)

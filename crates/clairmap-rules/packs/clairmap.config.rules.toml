@@ -1115,10 +1115,10 @@ severity = "high"
 produces = "credential"
 confidence = 0.6
 
-# `config.json` 的 `auths.<registry>.auth`：`用户名:口令` 的 Base64。
+# `config.json` 的 `auths.<registry>.auth`：`用户名:口令` 的 Base64，兼容带下标的旧键路径。
 [rules.matcher]
 type = "key_value"
-key_pattern = '^(?i-u)auths\[[0-9]+\]\.[a-z0-9_.:\[\]/-]+\.auth$'
+key_pattern = '^(?i-u)auths(?:\[[0-9]+\])?\.[a-z0-9_.:\[\]/-]+\.auth$'
 value_pattern = '^(?P<value>[A-Za-z0-9+/=]{8,1024})$'
 value_group = "value"
 
@@ -1132,7 +1132,7 @@ expect = "ZGVtbzpEZW1vUGFzc3dvcmQyMDI2"
 expect_normalized = "ZGVtbzpEZW1vUGFzc3dvcmQyMDI2"
 expect_attributes = [{ name = "credential_kind", value = "password" }]
 [[rules.examples.positive]]
-text = "auths[1].registry.example.com.auth = ZGVtbzpEZW1vUGFzc3dvcmQyMDI3"
+text = "auths.registry.example.com.auth = ZGVtbzpEZW1vUGFzc3dvcmQyMDI3"
 expect = "ZGVtbzpEZW1vUGFzc3dvcmQyMDI3"
 expect_normalized = "ZGVtbzpEZW1vUGFzc3dvcmQyMDI3"
 expect_attributes = [{ name = "credential_kind", value = "password" }]
@@ -1140,7 +1140,7 @@ expect_attributes = [{ name = "credential_kind", value = "password" }]
 [[rules.examples.negative]]
 text = "auths[0].registry.example.com.email = demo@example.com"
 [[rules.examples.negative]]
-text = "auths[0].registry.example.com.auth = not!base64!"
+text = "auths.registry.example.com.auth = not!base64!"
 
 [[rules]]
 id = "cfg.gradle-buildconfig-appsecret"
