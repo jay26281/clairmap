@@ -10,6 +10,7 @@
     overallMessage,
     remainingOf,
     shownState,
+    shownSegments,
     waitAction,
     type PipelineFailure,
     type PipelineSegment,
@@ -172,7 +173,7 @@
 <div class="muted small">{t("pipeline.pause.session")}</div>
 
 {#if status}
-  {#each status.segments as segment (segment.segment)}
+  {#each shownSegments(status) as segment (segment.segment)}
     {@const shown = shownState(segment, isPaused(segment.segment))}
     {@const unit = label("pipeline.unit", segment.unit)}
     <div class="pipe-seg" class:off={shown === "disabled"}>

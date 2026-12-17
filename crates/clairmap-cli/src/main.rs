@@ -443,7 +443,14 @@ fn engine_command(
     };
     let engine = &engine;
     // 影响呈现的参数现在取出（只取有没有）：参数随后移交给引擎，笔记正文不再多复制一份。
-    let invocation = render::Invocation::of(spec.name, &params);
+    let mut invocation = render::Invocation::of(spec.name, &params);
+    let search_mask_probe = (!context.json && spec.name == "search.project-text").then(|| {
+        serde_json::json!({
+            "query": params["query"].as_str().and_then(|query| query.split_whitespace().next()),
+            "doc": params["document"],
+            "limit": 1,
+        })
+    });
     let mut hints = Vec::new();
     let console = context.terminal.console;
     let mut preview_error = None;
@@ -496,7 +503,23 @@ fn engine_command(
             ));
     let mut output = match result {
         Ok(reply) => {
+            if let Some(mut probe) = search_mask_probe
+                && let Some(project) = render::search::window_limited_project(&reply.data)
+            {
+                // 项目全文交付原值，覆盖状态里的 masked 恒为 false。用同项目的只读检索确认后续命令的遮挡状态。
+                probe["project"] = Value::from(project);
+                invocation.project_text_follow_up_mask = engine
+                    .run_command("search.text", probe)
+                    .ok()
+                    .and_then(|reply| render::search::single_project_mask(&reply.data))
+                    .unwrap_or(true);
+            }
             let qa_cancelled = spec.name == "qa.ask" && reply.data["status"] == "cancelled";
+            let project_mask_override = !context.json
+                && spec.name == "config.get"
+                && reply.error.is_none()
+                && reply.data["key"] == "display.mask_secrets"
+                && engine.current_project_has_mask_setting();
             let interrupted = reply.error.is_none()
                 && (reply.data.get("interrupted").and_then(Value::as_bool) == Some(true)
                     || qa_cancelled);
@@ -508,6 +531,9 @@ fn engine_command(
                 invocation,
                 &notice_advice,
             );
+            if project_mask_override {
+                output.stdout.push_str("当前项目设置了 display.mask_secrets。运行 clairmap project show 查看项目层的设置。\n");
+            }
             // 被 Ctrl-C 中断、优雅收尾的运行：结果照常输出（`--json` 的信封仍是 ok，`data.interrupted` 为真），退出码按 shell
             // 的约定是 130（128 + SIGINT；Unix 上由 SIGTERM 触发时是 143）。错误码表（command-api.md 第 3 节）里没有中断：
             // 它不是命令失败，而是用户叫停；脚本据退出码就能知道还有任务留在队列里。
@@ -5283,11 +5309,13 @@ mod tests {
     // 末尾是每条开发线都会去追加的同一个位置。文件里 `use super::*;` 就能用到上面的辅助函数。
     // 一行一个文件，按字母顺序。
     mod classify;
+    mod config;
     mod doc_locate;
     mod entity;
     mod finding;
     mod graph;
     mod llm;
+    mod mention;
     mod note_versions;
     mod pipeline;
     mod qa;

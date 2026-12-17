@@ -361,7 +361,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                 command: "clairmap project config-set import.on_duplicate remind",
             },
             Example {
-                note: "给指定项目打开遮挡模式（本机已打开的遮挡，项目层关不掉；遮挡输出本身随切片 9 生效，目前只记下这个设置）",
+                note: "给指定项目打开遮挡模式（项目层只能收紧，覆盖范围见 clairmap config set --help）",
                 command: "clairmap project config-set display.mask_secrets true --project 临澜科技",
             },
             Example {
@@ -813,6 +813,9 @@ fn config_set(
         Some(info),
         Some(text),
     )?;
+    if info.path == MASK_SECRETS_KEY && engine.via == clairmap_contracts::audit::Via::Cli {
+        engine.push_notices(vec![super::config::MASK_SCOPE_NOTICE.to_string()]);
+    }
     if info.path == MASK_SECRETS_KEY && value.as_bool() == Some(false) {
         engine.push_notices(vec![MASK_FALSE_NOTICE.to_string()]);
     }

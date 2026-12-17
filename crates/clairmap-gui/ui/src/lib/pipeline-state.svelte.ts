@@ -54,6 +54,11 @@ export function allPaused(): boolean {
   return SEGMENTS.every((segment) => isPaused(segment));
 }
 
+/** 暂停了任意一段（含整体暂停）：这时后台调用的 `segment` 列表里没有风险段，风险段也跟着停了（R1-1）。 */
+export function anyPaused(): boolean {
+  return SEGMENTS.some((segment) => isPaused(segment));
+}
+
 export function setPaused(segment: PipelineSegment, paused: boolean): void {
   pipeline.paused = { ...pipeline.paused, [segment]: paused };
 }

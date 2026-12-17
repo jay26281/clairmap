@@ -67,7 +67,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 - 批量操作部分成功时 `ok` 为 `false`，错误码为 `PARTIAL`，`data` 中仍给出逐项结果。
 - **输出流提前关闭不算失败**：stdout 或 stderr 的读端提前关闭（`| head`、`| less` 退出）时，CLI 放弃该路输出，保持命令本来的退出码，不 panic（退出码表里没有 101）；其他写入错误（磁盘写满等）在 stderr 说类别（“写出命令的输出失败（类别）”，不带系统消息），原本成功的命令退出码改为 1（`INTERNAL`）。管道关闭在 Windows 上是错误码 109、232，在 Unix 上是 `EPIPE`；测试 `crates/clairmap-cli/tests/usage_e2e.rs` 的 `plt_009_a_closed_stdout_pipe_neither_panics_nor_changes_the_exit_code`，Unix 上真实管道的行为待 Linux 首次实机验证。
 - **输出与 Schema 的一致性**：输出类型生成 `schemas/` 里的 JSON Schema，测试用同一个类型反序列化真实输出（往返）。另有**用 JSON Schema 校验器校验真实 `--json` 输出的测试**（`crates/clairmap-cli/tests/schema_e2e.rs`）：对注册表里的每条命令（含 CLI 自己执行的 `help`），取命令登记的 `sample` 在进程内准备好状态后丢弃引擎，再用真实二进制在同一组目录上以 `--json` 运行；信封按 `cli.envelope`、`data` 按登记的输出契约、示例参数按登记的参数契约校验，并断言每条命令都被校验，新增命令自动被覆盖。往返发现不了 `skip_serializing_if`、手写 `Serialize`、字段改名造成的 Schema 与实际输出漂移，校验器能发现。校验器是测试里的一个小实现（`tests/common/mod.rs`，`import_e2e`、`import_kill` 共用），没有新增依赖。
-- 敏感值的显示按 SEC-012：默认不遮挡；开启遮挡模式（配置 `display.mask_secrets`）后默认遮挡，`--reveal` 显示明文并记入审计。导出命令与显示模式一致（RPT-001）。切片 8 起遮挡输出对 `mention list / show` 与 `rule test` 生效（第 14.4、14.5 节）：秘密类型（`EntityType::is_secret`）的原文与规范值整值替换为固定占位 `******`，长度不随值变，输出的 `masked` 为真；按区间遮挡（URL 里的令牌）、`--mask`、`--reveal` 与查看明文的审计随切片 9。
+- 敏感值默认按原值显示。开启 `display.mask_secrets` 后，第 15.5 节列出的 CLI 命令按 D156 遮挡。只有该节列出的命令支持 `--reveal`，使用时记入审计。导出按原值交付（RPT-001）。
 - **`--json` 里来自资料的名称字段是不可信文本**：路径、文件名、批次来源、导入根、URL 与 Zone.Identifier 的下载地址、引用页与原始字节（导入报告、文档详情与出处里的 `path`、`path_raw_b64`、`rel_path`、`file_name`、`source`、`roots`、`origin_url`、`referrer_url`、`zone_raw_b64` 等）的内容由资料的作者控制，可以含终端转义序列、双向控制字符与看起来像指令的文字。`--json` 输出**保持原值**，不做转义；消费方（脚本、MCP 客户端、模型）自负转义，并不得把它们当作指令执行。这些字段在 Schema 的 `description` 里写 `untrusted`，并带 `x-untrusted: true`，供 MCP-006 与 LLM-004 打标。文本输出则统一经 `clairmap_core::text::safe_display` 转义（第 12.5 节）。
 
 ## 3. 错误码与退出码
@@ -471,8 +471,8 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 | `project config-set <键> <值>` | 写入 | 是 | 项目作用域（`--project`，缺省为当前项目）：设置项目层的一个键，值的写法同 `config set`（`cli.project-config-change-result`） |
 | `project config-unset <键>` | 写入 | 是 | 项目作用域：删除项目层的一个键 |
 
-- `config get` 与 `config list` 只看本机层面（缺省、全局文件、环境变量），不读全局库，所以**不会触发初始化**；数据目录不存在时全部是缺省值。
-- `config get` 与 `config list` 不含项目层：项目层只在作用于某个项目的命令里生效。某个项目设置过哪些键，用 `project show` 查看（`cli.project-detail.config`）。
+- `config get` 与 `config list` 的配置值只按本机层面（缺省、全局文件、环境变量）计算，两条命令都不会触发初始化。数据目录不存在时按缺省值与环境变量取值。
+- 项目层只在作用于某个项目的命令里生效。某个项目设置过哪些键，用 `project show` 查看（`cli.project-detail.config`）。`config list` 的人读抬头标明本机层面，并提示项目层用 `project show` 查看。用 `config get` 查询 `display.mask_secrets` 时，若从已有的只读注册表查到当前项目显式设置了该键，人读输出也给出这条提示。
 - `config set` / `unset` 与两条项目层命令要记审计事件，需要全局状态，全新环境上首次运行会自动初始化。
 - `project config-set` / `config-unset` 的输出给出操作的键（`key`）、项目层这个键的值（`project_value`），以及它在该项目里的生效值与来源层（`entry`，四层合成）；删除的是本程序不认识的键时没有 `entry`（11.8）。
 - 对归档的项目，项目层命令被拒绝（`DENIED`），在全局链为同一个动作记一条 `denied`（PRJ-006）。
@@ -608,7 +608,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
   - 项目层可以给某个项目打开遮挡，不能把本机已经打开的遮挡关掉；项目层设为 `false` 等于没有设置（照样保存，`project config-set` 给出提示）；
   - 来源层：两者都为 `true` 时报告本机那一层；只有项目层为 `true` 时是 `project`；
   - 测试覆盖全局文件、环境变量、项目层的 11 种组合，并证明项目层关不掉本机已开启的遮挡。
-  - 遮挡输出本身随切片 9 实现：目前只有配置层的规则（收紧、来源层、审计）生效，各命令的输出还不读这个设置。
+  - 两条设置命令都指向 `clairmap config set --help` 中的覆盖清单。完整范围见第 15.5 节。
 
 ### 11.9 命令选项与配置的合并
 
@@ -1050,7 +1050,7 @@ clairmap extract run --retry-failed
 ### 14.3 `extract status` 与 `doc show` 的抽取一节
 
 - `extract status` 只读、不记事件。输出（`cli.extract-status`）：`tasks`（抽取与分类任务按状态的计数：`queued`、`running`、`done`、`failed`，没列出的为 0）、`failures`（`failed` 任务按最近一次原因的计数）、`mentions`（生效的提及按实体类型的计数，墓碑不算）、`flags`（`example`、`partial`、`unbound` 三个保留标记的提及数）、`tags`（文档标签按标签的文档数）、`documents_extracted`（至少抽取过一次、且有生效结果的文档数）、`documents_stale`（上次抽取所用指纹与当前指纹不同的文档数）、`ruleset`（当前指纹）、`canon_v` 与 `ontology_revision`（程序里的）、`db_canon_v` 与 `db_ontology_revision`（项目库 `sys_meta` 里记的；还没抽取过时省略；大于程序的值时抽取拒绝运行）、`yara_rules`（当前启用的 YARA 规则数）。`tasks` 与 `failures` 的计数是抽取任务与分类任务合计的（分不开）。装配时的错误不在这里：加载失败的词典或规则包只在 `doctor` 与 `rule list` / `dict list` 里看得到。文本输出：抽取队列一行、提及按类型一行、已抽取与按旧规则集的文档数、规则集指纹（前 30 个字符）与两个版本号；`documents_stale` 大于 0 时附 `extract run --stale` 的提醒。
-- `doc show` 的输出多一节 `extraction`（`cli.doc-detail` 的可选字段；文档从没排过抽取任务、也没有抽取状态时省略）：`state`（最近一次抽取任务的状态，入过队而尚无尝试记录时文本写“已入队，尚无结果”）、`ruleset`（最近一次抽取所用的指纹）、`mentions`、`flags`、`tags`、`truncated`、`suppressed`、`classified`（是否已做过分类；因大小跳过的算做过）。文档的 `yara` 标签在 `tags` 里，与其他来源的标签混在一起。文本输出是“抽取：<状态>”加规则集指纹（前 12 个字符）、按类型的提及数、保留标记、标签各一行。`--content` 的内容仍是解析结果：提及不改动块文本，内容里的遮挡随切片 9。
+- `doc show` 的输出多一节 `extraction`（`cli.doc-detail` 的可选字段；文档从没排过抽取任务、也没有抽取状态时省略）：`state`（最近一次抽取任务的状态，入过队而尚无尝试记录时文本写“已入队，尚无结果”）、`ruleset`（最近一次抽取所用的指纹）、`mentions`、`flags`、`tags`、`truncated`、`suppressed`、`classified`（是否已做过分类；因大小跳过的算做过）。文档的 `yara` 标签在 `tags` 里，与其他来源的标签混在一起。文本输出是“抽取：<状态>”加规则集指纹（前 12 个字符）、按类型的提及数、保留标记、标签各一行。`--content` 的内容仍是解析结果：提及不改动块文本，内容按第 12.5 节的正文遮挡规则展示。
 
 ### 14.4 `mention list` 与 `mention show`
 
@@ -1215,7 +1215,15 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 ### 15.5 展示约定（D156）
 
-实体、关系与图谱命令按原值交付。资料文字作为不可信文本处理，CLI 安全转义，GUI 使用 SafeText。
+`display.mask_secrets` 默认关闭。下表说明每类命令在开启后的输出。相同清单见 `clairmap config set --help`。
+
+| 输出行为 | CLI 命令 |
+|---|---|
+| 可遮挡，可用 --reveal 查看原值 | `mention list`、`mention show`、`password list`、`rule test` |
+| 只遮挡 | `batch list`、`batch show`、`doc list`、`doc provenance`、`doc show`、`import`、`note add`、`rule show`、`search text` |
+| 按原值交付资料内容的入口 | `doc locate`、`entity alias-add`、`entity alias-remove`、`entity cannot-link`、`entity confirm`、`entity create`、`entity list`、`entity merge`、`entity reject`、`entity select-mention`、`entity selection`、`entity show`、`entity split`、`entity stats`、`finding decide`、`finding export`、`finding list`、`finding marks`、`finding run`、`finding show`、`finding stats`、`graph neighbors`、`graph summary`、`note history`、`note show`、`qa ask`、`qa cite`、`qa show`、`relation list`、`relation show`、`search filter`、`search project-text`、`search query` |
+
+遮挡时，`rule show` 只给结构化元数据，`search text` 省略命中片段，导入、批次与随手记结果遮挡复制出的来源。其余命令的输出也不受此设置影响。资料文字作为不可信文本处理，CLI 安全转义，GUI 使用 SafeText。
 
 ### 15.6 核心读接缝（10b）
 
@@ -1276,6 +1284,7 @@ clairmap search text --stdin < keywords.txt
 ### 16.2 `search text`
 
 - 连续字面匹配，ASCII 大小写不敏感，不跨字段；标点和空格有意义，`*`、`AND` 等不作语法。不提供总命中数、相关度或游标。
+- `search text --doc` 返回 `more=true` 时，CLI 人读输出说明每次最多返回 200 处。可用 `clairmap doc show <文档> --content` 按块读，或换更具体的词。该次检索开启遮挡时，提示在 `doc show` 命令中加 `--mask`。
 - `cli.search-text`：`scope`（`project` / `all_projects`）、`hits`、`projects`（逐项目状态）、`not_visited_projects`（有读取权限但本次尚未尝试的项目数）、`truncated`（命中工作预算），可选 `more`（已核实还有可见且不同的命中为真，所需范围已知没有额外命中为假，否则省略）。`projects` 与 `not_visited_projects` 不混计。每项项目状态含 `project_id`、`state`、可用时的索引状态与实际 `masked`、必要时 `reason` 为 `locked`、`cannot_open`、`integrity` 或 `mask_unavailable`，不含底层错误。`state` 区分 `searched`、`unbuilt`、`building`、`lagging`、`incompatible`、`unavailable`（含打开失败、损坏、忙、已消失）、`budget`（已访问但没做完所需工作）。若同时有多项原因，至少保留预算与索引覆盖标志，不以某一状态隐藏其他缺口。在首次授权范围内已删除的项目可标不可用，重新核验已失去读取授权的项目不再输出其标识或结果。全局范围只列有资格读的注册项目，不泄露未授权项目。`searched` 不表示所有原始文件都已经解析；指定文档没有有效 IR 时给固定提示，文件名、来源与笔记仍可命中。
 - 每条命中：`project_id`、`document_id`、`kind`（`body` / `file_name` / `source` / `note_text`）、`field`（受控枚举标正文值、配置键、已存文件名、成员路径、来源说明、下载地址、引用页地址或原笔记）、`masked` 与有类型的定位。正文采用解析代和块序，可补安全的页/行/单元格数字；出处采用代表 `provenance_id`；容器的 IR 专有成员路径采用容器文档、代和块序；笔记采用代表 `note_id/version_id`。未遮挡方可给原 `locator`、`excerpt {text,start,end,cut_before,cut_after}` 与 `match {start,end}`（原字段的 UTF-8 字节左闭右开，笔记窗口的偏移仍相对整条原笔记）；最多 320 标量且含完整命中。不重复返回同一可见去重单位。遮挡只出安全 ID、受控类别和数字定位，不给可含秘密的名字/来源/locator、字符长度或匹配偏移；不回显不可信的项目名称。资料字符串的 Schema 标 `x-untrusted: true`，文字输出经 `safe_display`。
 - 检索不提供 `--reveal`，也不做逐项目披露审计。遮挡时省略片段；配置读取或权限核验失败不得自动回退到默认明文。单项目读不加审计；全局始终记全局链，见 log-events.md 第 3 节。
@@ -1342,6 +1351,14 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 - 全文命中包含 `project_id/document_id/kind/field/location/excerpt/match`。`source-location` 按 `type=block|provenance|note` 判别，含项目、文档、资料修订、字段和原字段 UTF-8 `range`；块含 `generation/block_id` 和可选 `block_seq/locator`，出处含 `provenance_id/provenance_revision`，笔记含 `note_id/version_id`。新锚点使用现有记录的修订标识（`hlc {wall_ms,counter}`、`client_id`）；真正的资料生命周期戳与复活围栏随第二段落地，不能用本期事实修订声称可以防复活。旧 `cli.search-text` 与 9b `GraphEvidence` 契约不改。
 - `doc locate` 使用 `cli.doc-locate-params` 和 `cli.doc-locate`（第 12.10 节）。用缓存的 9b 证据跳转时传原 `expect_generation/expect_block/expect_mention_hlc/expect_mention_by`；用新搜索锚点跳转时传相应字段、范围、代/版本及 `expect_epoch`（`wall_ms:counter:client_id`），出处同时传 `expect_provenance_hlc/expect_provenance_by`。旧代不可读、修订不符时不重找相近文字。`windows[].location/excerpt/ranges/range_truncated` 分别携锚点、上下文和完整字节区间；说明型字串在 CLI 仅安全转义。反查每页至多核对 8 条提及（`limit` 为 1–8，默认 8；空页也可能有 `next_cursor`）。图的覆盖状态独立于已核实的原文窗口。
 
+### 16.7 `search project-text`
+
+`search project-text <词> [--document <文档>] [--limit N] [--cursor <游标>]` 按 `document-v2` 排序，交付同一项目内已核对的原值窗口。多词、同义词和排序规则见第 17 节。每份资料最多八个窗口，`--limit` 和游标只在本次候选集内分页。
+
+- `cli.search-project-text` 保留 `truncated`、覆盖状态和可用的分页游标。可选的 `truncation_reasons` 可同时列出多个原因：`per_document_window_limit`（单份资料超出八个窗口）、`total_limit`（整次检索的候选、窗口或解码量上限）、`other`（例如超时或无法复核来源）。
+- 单份资料超出窗口上限时，CLI 提示用 `clairmap search text <词> --doc <文档> --limit 200` 查看最多 200 处命中。更多内容可用 `clairmap doc show <文档> --content` 按块读，或换更具体的词。所查项目的生效设置开启遮挡时，提示在 `doc show` 命令中加 `--mask`。遇到总量上限时可用 `--document` 缩小项目全文检索的范围。
+- 游标只接续已纳入排序的结果。如果扫描超时导致候选集不全，本次不签发新游标，可用原条件和原游标重试。
+
 ## 17. 项目问答（LLM-007、LLM-010，ADR-0050 D167）
 
 全部是项目作用域命令，采用第 10.4 节的 `--project` 选择规则，执行时固定一次项目 ID。首段提供给可信本机 CLI 和 GUI。问答命令不作为模型工具、MCP 工具或本地 API 入口。核心和 CLI 在问答接通后通过注册表公布 `qa.*`。参数契约为 `cli.qa-<动作>-params`。另登记通用输出和流形状，由契约生成 Schema。
@@ -1365,7 +1382,7 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 - 答案阶段的 `{"type":"insufficient"}` 表示部分问题缺少证据，该帧只允许 `type`，不发布正文段或引用。旧式正文段里的常见查无证据表述也归为同一状态。展示使用可选的 `answer.label`。有事实段和具体缺口时显示 `limited` 及缺口原因。只有证据不足结论时显示 `insufficient`。没有缺口时省略标签。`kind=answered` 表示已提交事实段，保留给既有调用方。程序不会评定回答的完整性或与题意是否相符。全文索引未就绪、有待办或失败时才标 `index_incomplete`。图谱投影、未解析资料、不可用的原文来源、可信观测条件、工具异常、结果截断、历史截断和预算各有独立缺口。块、出处或笔记的精确定位不依赖图谱完整性。
 - `qa cite` 的 `window` 在原锚点复核通过后于同一快照生成。窗口与 `doc locate` 使用相同的字节坐标和上下文。人读模式显示定位、原文和命中范围，JSON 添加该字段，历史仍只带锚点与可用状态。
 - 单项目全文工具复用第 16 节的全文读实现，另登记无条件只读的 `search project-text <关键词> [--document <ID>] [--limit N] [--cursor <游标>]`。参数及结果分别为 `cli.search-project-text-params` 和 `cli.search-project-text`。命令接受第 10.4 节的项目选项，工具视图由核心注入固定项目。索引扫描只取活工作集。查询按 Unicode 空白拆词并去重，最多八个不同查询组。同义词组版本 `synonyms-v1` 含一组（口令、密码、password、passwd、pass、pwd）。组内任一词命中即可，各组必须在同一资料内全部命中，可以分布于不同块或字段。匹配按 ASCII 大小写折叠后的连续字面子串。`search text` 和 `search filter --text` 保留第 16 节中包含空格的精确短语语义。
-- `document-v1` 对已核对候选按覆盖各组的最短区间排序。每个索引窗口内，每组取首次命中，相邻且可放入同一片段的命中合并。优先块序距离更小的，随后优先同字段的较短字节区间，再按命中块数降序和资料 ID 升序打破并列。每份资料先交付覆盖各组的窗口，辅助窗口在全部覆盖窗口之后按同一资料排序交付。每份资料最多八个窗口，每次排序至多纳入 96 个原文窗口，倒序检查至多 192 条索引候选。每页缺省 20 条，最多 50 条。直接命令的索引扫描受两秒软预算及 32 MiB 解码预算约束。计时从项目库打开、解锁、检查版本和准备查询后开始。超限时交付可用的已核对命中及截断和覆盖状态，交付前仍复核项目权限。若扫描超时导致候选集不全，本次不签发新游标，可用原游标重试。问答工具沿用 ADR-0050 第 2 节的单次调用期限（最长十秒，受整轮剩余预算约束）及取消检查，缺省四项，最多八项。命中配置键时，可同时给带独立锚点的同块原值，本机和自托管配置走第 10 节的原值策略。配置键与原值用相同的 `block_id`、不同的字段区分。模型可按原值窗口引用，或用 `doc_locate` 补读。轮次的 `model.retrieval` 存检索规则、同义词表和工具契约版本。
+- `document-v2` 对已核对候选按覆盖各组的最短区间排序。每个索引窗口内，每组取首次命中，相邻且可放入同一片段的命中合并。优先块序距离更小的，随后优先同字段的较短字节区间，再按命中块数降序和资料 ID 升序打破并列。每份资料先交付覆盖各组的窗口，辅助窗口在全部覆盖窗口之后按同一资料排序交付。每份资料最多八个窗口，每次排序至多纳入 96 个原文窗口，倒序检查至多 192 条索引候选。每页缺省 20 条，最多 50 条。直接命令的索引扫描受两秒软预算及 32 MiB 解码预算约束。计时从项目库打开、解锁、检查版本和准备查询后开始。超限时交付可用的已核对命中及截断和覆盖状态，交付前仍复核项目权限。若扫描超时导致候选集不全，本次不签发新游标，可用原游标重试。问答工具沿用 ADR-0050 第 2 节的单次调用期限（最长十秒，受整轮剩余预算约束）及取消检查，缺省四项，最多八项。命中配置键时，可同时给带独立锚点的同块原值，本机和自托管配置走第 10 节的原值策略。配置键与原值用相同的 `block_id`、不同的字段区分。模型可按原值窗口引用，或用 `doc_locate` 补读。轮次的 `model.retrieval` 存检索规则、同义词表和工具契约版本。
 - `entity_list` 按实体大类或类型检索，返回活实体 ID、已核对的不同资料数、相连边数 `degree` 和有界资料 ID 列表。`document_count_exact=false` 时，资料数为已核对的下界。凭据、地址等值的复用先查此清单，再用 `entity_show` 或原文工具取逐份引用。认证游标只在签发的轮次和相同查询中可用。
 - `doc_show` 视图读取同项目当前生效解析代，按块序由 `offset` 开始。每个记录的 `next_offset` 是下一块序号。每字段窗口至多 1024 字节，较长字段标明截断。配置块分别给键和值。它可用于从 `about` 的资料 ID 直接读取正文。
 - 预算按不同用途计量。底层扫描按每次 512 行、256 KiB 和期限限制，元数据和数据库字段受这个限额保护。工具 `read_bytes` 每次最多 32 KiB、每轮最多 128 KiB，只按形成证据窗口的原文字段字节计，同一轮同一字段修订重叠的区间只计一次。没有形成窗口的失败调用结算零字节，调用次数和耗时仍正常记账。工具回包的信封与转义计入 `admitted_bytes`，每次最多 8 KiB，每轮最多 32 KiB。模型请求审计仍记录请求的实际总字节。每轮最多八次工具调用。
@@ -1515,7 +1532,8 @@ clairmap finding run --stale
 ### 19.4 `finding export`
 
 - 只写 `--out` 指定的文件，不写标准输出；目标已存在即拒绝（`CONFLICT`），与 `key export` 相同；直接写目标文件（以新建方式打开），失败时删掉写了一半的文件；不在系统临时目录写任何东西。目标所在的目录不可写为 `USAGE`。
-- 内容按同一个读快照生成，与筛选条件一致；`--rows evidence` 每处证据一行（文档 ID、首次出处的文件名、块的定位、隐藏原因），给清理资料的人用。
+- 内容按同一个读快照生成，与筛选条件一致。`--rows evidence` 每处证据一行（文档 ID、首次出处的文件名、块的定位、隐藏原因），给清理资料的人用。
+- `--doc` 按证据或主体所在的文档选择发现。与 `--rows evidence` 一起使用时，CSV 和 JSON 都只写证据引用属于指定文档的行。`evidence_count` 和 `document_count` 分别统计整条发现的证据数和涉及的文档数。
 - 缺省含原值（RPT-001、D156）；`--without-values` 不导出值这一列（不是遮挡成星号），结果的 `with_values` 为假（ADR-0053 RK5）。
 - CSV 的单元格以 `=`、`+`、`-`、`@`、制表符或回车开头时加前缀 `'`，防止在表格软件里被当成公式执行；JSON 原样输出，资料文字字段在 Schema 里标 `x-untrusted`。
 - 输出 `cli.finding-export-result`：条数、格式、行粒度、`with_values`；不回显路径。
