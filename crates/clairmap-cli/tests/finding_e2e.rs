@@ -279,6 +279,54 @@ fn grf_002_rpt_001_example_findings_can_be_listed_filtered_and_exported() {
     }
 }
 
+#[test]
+fn grf_008_plt_019_pipeline_retires_finding_after_editing_note() {
+    let Some(sandbox) = production("finding-note-edit") else {
+        return;
+    };
+    let note = sandbox
+        .run_stdin(
+            &["note", "add", "--text", "-", "--no-parse", "--json"],
+            b"username=fixture-reader\npassword=Fict!9v4p2-kNgt8",
+        )
+        .success()
+        .data();
+    let note_id = note["note_id"].as_str().unwrap();
+    sandbox.json_data(&["pipeline", "run"]);
+    let find = || sandbox.json_data(&["finding", "list", "--type", "plaintext_credential"]);
+    let before = find();
+    assert_eq!(before["items"].as_array().unwrap().len(), 1);
+    let finding_id = before["items"][0]["id"].as_str().unwrap();
+
+    let history = sandbox.json_data(&["note", "history", note_id]);
+    let version = history["versions"][0]["version_id"].as_str().unwrap();
+    let edit = sandbox
+        .run_stdin(
+            &[
+                "note",
+                "edit",
+                note_id,
+                "--base-version",
+                version,
+                "--text",
+                "-",
+                "--no-parse",
+                "--json",
+            ],
+            "虚构运维记录，资料已更新。".as_bytes(),
+        )
+        .success()
+        .data();
+    assert_ne!(edit["current_version_id"], version);
+    sandbox.json_data(&["pipeline", "run"]);
+
+    assert_eq!(
+        sandbox.json_data(&["finding", "show", finding_id])["finding"]["state"],
+        "gone"
+    );
+    assert!(find()["items"].as_array().unwrap().is_empty());
+}
+
 // REQ: RPT-002
 #[test]
 fn grf_007_grf_008_decision_recurrence_incremental_and_atomic_export() {
