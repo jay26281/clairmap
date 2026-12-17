@@ -215,6 +215,16 @@ pub(crate) fn around_unpooled<R>(
     result
 }
 
+/// 这次调用是用户发起的还是后台的（引擎池的闲置计时只看用户发起的调用，负责人 2026-12-17 定，口径由验收定）：
+/// 前端给界面定时发的查询带上 `background`；后台推进（[`BACKGROUND_COMMAND`]）不看标志，一律算后台；其余都算用户发起。
+pub(crate) fn call_origin(name: &str, background: bool) -> Origin {
+    if background || name == BACKGROUND_COMMAND {
+        Origin::Background
+    } else {
+        Origin::User
+    }
+}
+
 /// 界面的一次普通调用（不带进度标记、不带输出流、不带口令）：`make` 新建一个入口为 `gui` 的引擎。
 ///
 /// 这次调用不写（[`writes`]）就从引擎池借引擎（[`crate::pool`]，BUG-14），在后端排队；`urgent` 为真时排到队首
@@ -1811,6 +1821,25 @@ mod tests {
         ] {
             assert!(seen.contains(&expected), "{expected:?} 应是条件写");
         }
+    }
+
+    #[test]
+    fn sec_006_call_origin_background_polls_and_pipeline_run() {
+        // REQ: SEC-006
+        // 谁算后台：带 background 的算后台；后台推进 pipeline run 不带标志也算后台；其余都算用户发起。
+        assert_eq!(
+            super::call_origin("pipeline.run", false),
+            Origin::Background
+        );
+        assert_eq!(super::call_origin("pipeline.run", true), Origin::Background);
+        assert_eq!(
+            super::call_origin("pipeline.status", true),
+            Origin::Background
+        );
+        assert_eq!(super::call_origin("llm.queue", true), Origin::Background);
+        assert_eq!(super::call_origin("pipeline.status", false), Origin::User);
+        assert_eq!(super::call_origin("doc.show", false), Origin::User);
+        assert_eq!(super::call_origin("import", false), Origin::User);
     }
 
     #[test]

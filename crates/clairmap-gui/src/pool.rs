@@ -162,9 +162,6 @@ impl<T> ReadPool<T> {
         make: impl FnOnce() -> T,
     ) -> Lease<'_, T> {
         let mut state = self.lock();
-        if origin == Origin::User {
-            state.last_user = Some((self.clock)());
-        }
         let ticket = state.next_ticket;
         state.next_ticket = state.next_ticket.wrapping_add(1);
         if urgent {
@@ -197,7 +194,11 @@ impl<T> ReadPool<T> {
             state.leased += 1;
         }
         let now = (self.clock)();
+        // 先按到这次调用为止的状态摘掉到期的，再记这次用户调用：顺序反了的话，回收线程没跑时闲置过期的引擎会被借出去。
         let expired = self.take_expired(&mut state, now);
+        if origin == Origin::User {
+            state.last_user = Some(now);
+        }
         let reused = state.idle.pop();
         // 先建好守卫：从这里起不管发生什么（包括下面新建引擎时 panic），名额都会退回。
         let mut lease = Lease {
@@ -488,6 +489,27 @@ mod tests {
         pool.reap();
         assert_eq!(pool.idle_count(), 0, "最后一次用户操作满 30 分钟释放");
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn sec_006_idle_expired_engine_is_not_lent_to_the_returning_user() {
+        // REQ: SEC-006
+        // 独立评审复核第 1 条：回收线程没跑、也没有别的调用时，用户闲置 31 分钟后回来，借到的是新建的引擎，过期的那个已释放。
+        let clock = FakeClock::new();
+        let pool = clock.pool_with(1, Duration::from_secs(24 * 3600));
+        let made = AtomicUsize::new(0);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let make = || {
+            made.fetch_add(1, Ordering::SeqCst);
+            probe(&dropped)
+        };
+        drop(pool.lease(false, USER, make));
+        clock.advance(Duration::from_secs(31 * 60));
+        let lease = pool.lease(false, USER, make);
+        assert_eq!(made.load(Ordering::SeqCst), 2, "闲置过期的引擎没有借出去");
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "过期的那个已释放");
+        drop(lease);
+        assert_eq!(pool.idle_count(), 1, "用户回来之后照常进池");
     }
 
     #[test]

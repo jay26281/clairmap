@@ -249,12 +249,8 @@ async fn run_command(
             }
         }
     };
-    // 用户发起还是界面定时发的（负责人 2026-12-17 定，引擎池的闲置计时只看用户发起的调用）。
-    let origin = if background == Some(true) || name == bridge::BACKGROUND_COMMAND {
-        pool::Origin::Background
-    } else {
-        pool::Origin::User
-    };
+    // 用户发起还是界面定时发的（引擎池的闲置计时只看用户发起的调用）。
+    let origin = bridge::call_origin(&name, background == Some(true));
     // 命令可能运行很久（导入、解析），放到阻塞线程上，界面保持响应。
     let task = tauri::async_runtime::spawn_blocking(move || {
         let background = app.state::<Background>();
