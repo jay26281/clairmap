@@ -110,7 +110,7 @@ static DECIDE: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
         ArgSpec::option("reason", "原因", "使用与处置相配的原因")
             .choices(entity::type_choices(DispositionReason::ALL)),
         ArgSpec::option("note", "备注", "加密库中保存的备注，最多 1 KiB"),
-        ArgSpec::option("until", "日期", "接受风险到期日 YYYY-MM-DD"),
+        ArgSpec::option("until", "日期", "接受风险期限 YYYY-MM-DD，含本地当天"),
     ]
 });
 
@@ -243,13 +243,8 @@ fn snapshot<T>(
 ) -> Result<T, Error> {
     let rules = RiskRules::load(global, view)?;
     graph::with_snapshot(view, global, |graph| {
-        Ok(apply(&ReadContext::new(
-            graph,
-            ids,
-            id,
-            &rules.fingerprint,
-            signer,
-        )))
+        Ok(ReadContext::new(graph, ids, id, &rules.fingerprint, signer)
+            .and_then(|context| apply(&context)))
     })
     .map_err(rsk::snapshot_error)?
 }

@@ -1284,6 +1284,7 @@ clairmap search text --stdin < keywords.txt
 ### 16.2 `search text`
 
 - 连续字面匹配，ASCII 大小写不敏感，不跨字段；标点和空格有意义，`*`、`AND` 等不作语法。不提供总命中数、相关度或游标。
+- CLI 人读输出标出每条命中的类型，包括“随手记原文”和“解析后正文”。`--json` 沿用命中类型代码。
 - `search text --doc` 返回 `more=true` 时，CLI 人读输出说明每次最多返回 200 处。可用 `clairmap doc show <文档> --content` 按块读，或换更具体的词。该次检索开启遮挡时，提示在 `doc show` 命令中加 `--mask`。
 - `cli.search-text`：`scope`（`project` / `all_projects`）、`hits`、`projects`（逐项目状态）、`not_visited_projects`（有读取权限但本次尚未尝试的项目数）、`truncated`（命中工作预算），可选 `more`（已核实还有可见且不同的命中为真，所需范围已知没有额外命中为假，否则省略）。`projects` 与 `not_visited_projects` 不混计。每项项目状态含 `project_id`、`state`、可用时的索引状态与实际 `masked`、必要时 `reason` 为 `locked`、`cannot_open`、`integrity` 或 `mask_unavailable`，不含底层错误。`state` 区分 `searched`、`unbuilt`、`building`、`lagging`、`incompatible`、`unavailable`（含打开失败、损坏、忙、已消失）、`budget`（已访问但没做完所需工作）。若同时有多项原因，至少保留预算与索引覆盖标志，不以某一状态隐藏其他缺口。在首次授权范围内已删除的项目可标不可用，重新核验已失去读取授权的项目不再输出其标识或结果。全局范围只列有资格读的注册项目，不泄露未授权项目。`searched` 不表示所有原始文件都已经解析；指定文档没有有效 IR 时给固定提示，文件名、来源与笔记仍可命中。
 - 每条命中：`project_id`、`document_id`、`kind`（`body` / `file_name` / `source` / `note_text`）、`field`（受控枚举标正文值、配置键、已存文件名、成员路径、来源说明、下载地址、引用页地址或原笔记）、`masked` 与有类型的定位。正文采用解析代和块序，可补安全的页/行/单元格数字；出处采用代表 `provenance_id`；容器的 IR 专有成员路径采用容器文档、代和块序；笔记采用代表 `note_id/version_id`。未遮挡方可给原 `locator`、`excerpt {text,start,end,cut_before,cut_after}` 与 `match {start,end}`（原字段的 UTF-8 字节左闭右开，笔记窗口的偏移仍相对整条原笔记）；最多 320 标量且含完整命中。不重复返回同一可见去重单位。遮挡只出安全 ID、受控类别和数字定位，不给可含秘密的名字/来源/locator、字符长度或匹配偏移；不回显不可信的项目名称。资料字符串的 Schema 标 `x-untrusted: true`，文字输出经 `safe_display`。
@@ -1355,6 +1356,7 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 
 `search project-text <词> [--document <文档>] [--limit N] [--cursor <游标>]` 按 `document-v2` 排序，交付同一项目内已核对的原值窗口。多词、同义词和排序规则见第 17 节。每份资料最多八个窗口，`--limit` 和游标只在本次候选集内分页。
 
+- CLI 人读输出按第 16.2 节标出每条命中的类型。同一资料的随手记原文和解析后正文可以各有一条命中。
 - `cli.search-project-text` 保留 `truncated`、覆盖状态和可用的分页游标。可选的 `truncation_reasons` 可同时列出多个原因：`per_document_window_limit`（单份资料超出八个窗口）、`total_limit`（整次检索的候选、窗口或解码量上限）、`other`（例如超时或无法复核来源）。
 - 单份资料超出窗口上限时，CLI 提示用 `clairmap search text <词> --doc <文档> --limit 200` 查看最多 200 处命中。更多内容可用 `clairmap doc show <文档> --content` 按块读，或换更具体的词。所查项目的生效设置开启遮挡时，提示在 `doc show` 命令中加 `--mask`。遇到总量上限时可用 `--document` 缩小项目全文检索的范围。
 - 游标只接续已纳入排序的结果。如果扫描超时导致候选集不全，本次不签发新游标，可用原条件和原游标重试。
@@ -1517,6 +1519,7 @@ clairmap finding run --stale
 - **游标**按排序键加 ID 的位置续读，用项目 ID 密钥作 HMAC 认证，绑定项目、命令与筛选，**不绑定代次**：后台在推进时翻页不报 `CONFLICT`，页与页之间可能因为新的计算出现少量重复或遗漏；要一致的快照用 `finding export`。分页缺省 50、上限 1000。
 - **`cli.finding-stats`**：按类型、严重度、档位、显示状态的计数；按原因的排除计数（findings.md 第 5.0 节）；`coverage`。全部取自风险模块维护的计数，不扫描证据。
 - **`cli.finding-show`**：`finding`（列表项的全部字段，加上严重度的基础值与调整因子、置信度的先验与主要信号、评分的因子与来源、处置建议、风险规则集指纹）；`impact`（规范实体 ID、类型、标签、角色、是否客户资产，非客户资产单列）；`evidence` 一页（角色、引用种类、文档 ID、可用时的块 ID 与区间、隐藏原因与块种类、来源、档位、首次出现、`retired` / `unavailable`；不复制原文窗口，跳转原文用 `doc locate`）；`decisions`（处置历史：操作 ID、处置、原因代码、备注、到期日、客户端与时间）；`related`（同一主体的其他发现）；可选 `requested_id`（请求的是被合并的基础发现 ID 时）与 `next_cursor`。
+- `finding show` 的 CLI 人读输出在处置历史中显示已有的原因代码和期限。
 - **`cli.finding-marks`**：每个请求的 ID 一项：最高严重度、按严重度的计数（不含 `gone`、`false_positive`）。未知 ID 返回空计数，不报错。
 - 原值按 D156 显示，不提供 `--mask`、`--reveal`。CLI 列表为排版把超过 48 个字符的值截短并标“…”，`finding show` 给完整值。来自资料的文字（值、文件名、外部引用目标、账号名）在 Schema 里标 `x-untrusted`，文本输出经 `safe_display`。
 - 读命令固定只读，不记审计；归档项目可浏览；不触发计算、回填或迁移（物理迁移尚未应用时返回 `CONFLICT`，同第 15.4 节）。
@@ -1525,6 +1528,7 @@ clairmap finding run --stale
 
 - 每个 ID 解析到当时的规范发现，决定挂在请求所指的基础发现 ID 上（findings.md 第 4 节）；全部校验通过才写入，同一事务里写操作日志（`rsk_decision`）、更新显示状态并记审计。批量里任一 ID 不存在时整批 `NOT_FOUND`，不部分写入。
 - `--as reopen` 清除处置，回到计算出的状态。处置与原因的组合按 findings.md 第 6.2 节校验，不合法为 `USAGE`。
+- 接受风险的 `--until YYYY-MM-DD` 以操作系统的本地日期为准。期限当天整天有效，到本地次日零点才到期。过去的日期返回 `USAGE`。
 - 不是破坏性命令（保留历史），不接受 `--yes`、不弹确认。归档项目 `DENIED`。
 - 输出 `cli.finding-decide-result`：每个 ID 的 `operation_id`、规范发现 ID、处置后的显示状态；不回显备注。
 - 审计 `finding_decision`：项目链，`target` 为发现 ID（批量时为项目 ID），`detail = {op, disposition, reason, count, operation_ids}`，不记备注。
@@ -1533,6 +1537,7 @@ clairmap finding run --stale
 
 - 只写 `--out` 指定的文件，不写标准输出；目标已存在即拒绝（`CONFLICT`），与 `key export` 相同；直接写目标文件（以新建方式打开），失败时删掉写了一半的文件；不在系统临时目录写任何东西。目标所在的目录不可写为 `USAGE`。
 - 内容按同一个读快照生成，与筛选条件一致。`--rows evidence` 每处证据一行（文档 ID、首次出处的文件名、块的定位、隐藏原因），给清理资料的人用。
+- 两种行粒度都导出 `disposition`（最新人工处置代码）、`until`（接受风险的期限）和 `acceptance_expired`（是否已到期）。CSV 在原有列之后按此顺序追加，JSON 添加同名字段。没有处置或期限时，相应的 CSV 单元格为空，JSON 省略相应字段。接受风险到期后仍导出原处置和期限。
 - `--doc` 按证据或主体所在的文档选择发现。与 `--rows evidence` 一起使用时，CSV 和 JSON 都只写证据引用属于指定文档的行。`evidence_count` 和 `document_count` 分别统计整条发现的证据数和涉及的文档数。
 - 缺省含原值（RPT-001、D156）；`--without-values` 不导出值这一列（不是遮挡成星号），结果的 `with_values` 为假（ADR-0053 RK5）。
 - CSV 的单元格以 `=`、`+`、`-`、`@`、制表符或回车开头时加前缀 `'`，防止在表格软件里被当成公式执行；JSON 原样输出，资料文字字段在 Schema 里标 `x-untrusted`。

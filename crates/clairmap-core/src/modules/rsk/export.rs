@@ -47,6 +47,7 @@ pub(crate) fn write(
         if !params.without_values {
             header.push("value");
         }
+        header.extend(["disposition", "until", "acceptance_expired"]);
         csv_write(writer, header)?;
     } else {
         write!(writer, "[").map_err(|_| Error::Internal)?;
@@ -55,7 +56,7 @@ pub(crate) fn write(
     loop {
         let (findings, next) = context.page(filter, FindingSort::Severity, after.as_ref(), 128)?;
         for finding in findings {
-            let summary = context.summary(&finding, None)?;
+            let (summary, until) = context.summary_with_until(&finding, None)?;
             let (value, filename) = if params.without_values {
                 let filename = match summary.subject {
                     FindingSubject::Document { filename, .. } => Some(filename),
@@ -84,6 +85,9 @@ pub(crate) fn write(
                 value,
                 filename,
                 evidence: None,
+                disposition: summary.disposition.map(|summary| summary.disposition),
+                until,
+                acceptance_expired: summary.acceptance_expired,
             };
             if params.rows == FindingExportRows::Finding {
                 write_row(writer, params, &row, &mut count)?;
@@ -184,6 +188,11 @@ fn write_row(
         if !params.without_values {
             fields.push(row.value.clone().unwrap_or_default());
         }
+        fields.extend([
+            row.disposition.map_or("", Disposition::as_str).into(),
+            row.until.clone().unwrap_or_default(),
+            row.acceptance_expired.to_string(),
+        ]);
         csv_write(writer, fields.iter().map(String::as_str))?;
     } else {
         if *count > 0 {
@@ -226,6 +235,7 @@ mod tests {
     use clairmap_rules::risk::FindingDraft;
     use serde_json::{Value, json};
 
+    use super::super::decision;
     use super::*;
     use crate::{Engine, infra::db::OpSpec, modules::project, runtime::test_support::Env};
 
@@ -363,13 +373,147 @@ mod tests {
                 // 测试资料的这些列只含固定标识、计数与空值，含逗号的引用 JSON 在后面。
                 let fields: Vec<_> = line.splitn(15, ',').collect();
                 assert_eq!(fields[9..=10], ["\"286\"", "\"28\""]);
-                assert_eq!(line.ends_with(",\"\""), with_values);
+                let old_fields = line.strip_suffix(",\"\",\"\",\"false\"").unwrap();
+                assert_eq!(old_fields.ends_with(",\"\""), with_values);
                 *counts
                     .entry(fields[13].trim_matches('"').to_owned())
                     .or_default() += 1;
             }
         }
         counts
+    }
+
+    #[test]
+    fn grf_007_rpt_001_export_appends_disposition_fields_to_both_row_types() {
+        let env = Env::new();
+        let engine = env.engine();
+        let finding = seed_project_finding(&engine, &[document_id(0)]);
+        let until = "2099-12-18";
+        command(
+            &engine,
+            "finding.decide",
+            json!({"id": [finding], "as": "accepted", "reason": "business_need", "until": until}),
+        );
+        let old_header = [
+            "id",
+            "type",
+            "subkind",
+            "severity",
+            "score",
+            "confidence",
+            "state",
+            "anchor_kind",
+            "anchor_key",
+            "evidence_count",
+            "document_count",
+            "example_only",
+            "filename",
+        ];
+        for rows in ["finding", "evidence"] {
+            for without_values in [false, true] {
+                let mut expected_header = old_header.to_vec();
+                if rows == "evidence" {
+                    expected_header.extend([
+                        "document_id",
+                        "block_id",
+                        "span_start",
+                        "span_end",
+                        "hidden",
+                        "reference",
+                    ]);
+                }
+                if !without_values {
+                    expected_header.push("value");
+                }
+                expected_header.extend(["disposition", "until", "acceptance_expired"]);
+                let expected_header = expected_header
+                    .iter()
+                    .map(|field| format!("\"{field}\""))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mut params =
+                    json!({"rows": rows, "format": "csv", "without_values": without_values});
+                let (_, output) = export(
+                    &engine,
+                    &env.root().join(format!("{rows}-{without_values}.csv")),
+                    params.clone(),
+                );
+                let mut lines = output.lines();
+                assert_eq!(
+                    lines.next(),
+                    Some(expected_header.as_str()),
+                    "导出只在旧列后追加处置列"
+                );
+                assert!(
+                    lines
+                        .next()
+                        .unwrap()
+                        .ends_with(&format!(",\"accepted\",\"{until}\",\"false\""))
+                );
+
+                params["format"] = json!("json");
+                let (_, output) = export(
+                    &engine,
+                    &env.root().join(format!("{rows}-{without_values}.json")),
+                    params,
+                );
+                let exported: Vec<Value> = serde_json::from_str(&output).unwrap();
+                assert_eq!(exported.len(), 1);
+                let row = &exported[0];
+                assert_eq!(row["id"], finding);
+                assert_eq!(row["state"], "accepted");
+                assert_eq!(row.get("value").is_some(), !without_values);
+                assert_eq!(row.get("evidence").is_some(), rows == "evidence");
+                assert_eq!(row["disposition"], "accepted");
+                assert_eq!(row["until"], until);
+                assert_eq!(row["acceptance_expired"], false);
+
+                let mut legacy = row.as_object().unwrap().clone();
+                for field in ["disposition", "until", "acceptance_expired"] {
+                    legacy.remove(field);
+                }
+                let legacy: FindingExportRow =
+                    serde_json::from_value(Value::Object(legacy)).unwrap();
+                assert_eq!(legacy.id, finding);
+                assert_eq!(legacy.disposition, None);
+                assert_eq!(legacy.until, None);
+                assert!(!legacy.acceptance_expired);
+            }
+        }
+    }
+
+    #[test]
+    fn grf_007_rpt_001_export_keeps_the_latest_disposition_after_expiry() {
+        let env = Env::new();
+        let engine = env.engine();
+        let finding = seed_project_finding(&engine, &[document_id(0)]);
+        let runtime = engine.runtime().unwrap();
+        let session =
+            project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+                .unwrap();
+        let until = "2000-02-01";
+        decision::decide_with_clock(
+            &session,
+            &runtime.client,
+            serde_json::from_value(
+                json!({"id": [finding], "as": "accepted", "reason": "business_need", "until": until}),
+            )
+            .unwrap(),
+            || 946_684_800_000,
+        )
+        .unwrap();
+
+        let (_, output) = export(
+            &engine,
+            &env.root().join("expired.json"),
+            json!({"format": "json", "state": ["new"]}),
+        );
+        let rows: Vec<FindingExportRow> = serde_json::from_str(&output).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, FindingState::New);
+        assert_eq!(rows[0].disposition, Some(Disposition::Accepted));
+        assert_eq!(rows[0].until.as_deref(), Some(until));
+        assert!(rows[0].acceptance_expired);
     }
 
     #[test]
