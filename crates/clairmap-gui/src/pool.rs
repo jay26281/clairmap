@@ -23,9 +23,15 @@
 //!   结束时 [`ReadPool::invalidate`]（切项目、删项目、换密钥或恢复密钥都在其中），作废前借出去的还回来直接释放。
 //! - 一个引擎同一时刻只借给一条调用（[`Lease`] 独占），核心的一次性提示每条调用后取走，不串到别的调用里。
 //!   命令执行中 panic 时，引擎不还回池，直接释放；新建引擎时 panic，名额照样退回。
-//! - **排队**：普通的只读调用同一时刻至多 [`MAX_LEASES`] 条，按到达先后。前端标成高优先的读取（预览、回资料页的名单、
-//!   新页面的第一批读取）另有 [`URGENT_LEASES`] 个位子：排在所有普通读取前面，不等正在跑的普通读取，和它并排跑
-//!   （不打断它）；高优先的在跑或在等时，普通的不开始。
+//! - **排队**（[`Lane`]）：普通的只读调用同一时刻至多 [`MAX_LEASES`] 条，按到达先后；后台推进（`pipeline.run`）在跑时
+//!   至多 [`MAX_LEASES_BUSY`] 条（BUG-29：推进期间每条读取都和它抢项目库、变慢，只有一条队就越积越长）。
+//!   前端标成高优先的读取（预览、回资料页的名单、新页面的第一批读取）另有 [`URGENT_LEASES`] 个位子：排在所有普通读取
+//!   前面，不等正在跑的普通读取，和它并排跑（不打断它）；高优先的在跑或在等时，普通的不开始。
+//!   界面定时发的只读查询（后台循环的 `pipeline status`、面板与语义分析页的定时刷新）走自己的一条道，
+//!   [`BACKGROUND_LEASES`] 个位子，不占普通读取的位子、也不排在普通读取后面（BUG-29）。
+//!   同时借出的引擎至多 [`URGENT_LEASES`] + [`MAX_LEASES_BUSY`] + [`BACKGROUND_LEASES`] 个。
+//! - **丢弃**：普通读取可以带一个队列标签（前端按页面给）；[`ReadPool::cancel_queued`] 把带这个标签、还在排队的摘掉，
+//!   它们不借引擎、直接返回“已取消”；已经借出的不动（BUG-29：离开页面后还没开始的读取不再做）。
 //!
 //! 池本身不依赖 Tauri，所有平台都编译、都测试。
 
@@ -51,6 +57,14 @@ pub(crate) const REAP_INTERVAL: Duration = Duration::from_secs(5);
 /// 核心改成读命令能真正并行之后（如复用项目会话），把这里调回大于 1，并重新实测。
 pub(crate) const MAX_LEASES: usize = 1;
 
+/// 后台推进（`pipeline.run`）在跑时，普通的只读调用同一时刻至多几条（BUG-29，实测见报告；取 3 时预览更慢，验收定取 2）。
+/// 推进期间每条读取都和它抢项目库，单条变慢；只有一条队时越积越长（中位约 9 秒、最长 20 多秒）。
+pub(crate) const MAX_LEASES_BUSY: usize = 2;
+const _: () = assert!(MAX_LEASES_BUSY > MAX_LEASES, "推进时的位子要比平时多");
+
+/// 界面定时发的只读查询（后台循环的 `pipeline status`、定时刷新）自己那条道的位子数（BUG-29）。
+pub(crate) const BACKGROUND_LEASES: usize = 1;
+
 /// 高优先读取另有的位子数（BUG14-D3）。只排队不够：概览页定时发的 `extract status` 单条要 1.6–1.9 秒，回资料页的名单
 /// 排在队首也要等它做完（实测 1.6–2.0 秒，门槛是 1 秒）。让高优先的读取和那一条普通读取并排跑，两条同时跑的争用
 /// 远小于等一条慢读取做完（实测名单 0.30 秒）。高优先的读取彼此仍一条接一条。
@@ -58,6 +72,34 @@ pub(crate) const URGENT_LEASES: usize = 1;
 
 /// 取当前时刻：界面用系统时钟，测试用可拨动的时钟。
 type Clock = Box<dyn Fn() -> Instant + Send + Sync>;
+
+/// 借引擎时排哪条道（BUG-14、BUG-29）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lane {
+    /// 前端标成高优先的读取。
+    Urgent,
+    /// 普通的只读调用。
+    Normal,
+    /// 界面定时发的只读查询。
+    Background,
+}
+
+impl Lane {
+    /// 一次只读调用排哪条道：前端标了高优先的走高优先；界面定时发的走后台道；其余走普通道。
+    pub(crate) fn of(urgent: bool, origin: Origin) -> Self {
+        if urgent {
+            Self::Urgent
+        } else if origin == Origin::Background {
+            Self::Background
+        } else {
+            Self::Normal
+        }
+    }
+}
+
+/// 排着的读取被 [`ReadPool::cancel_queued`] 摘掉了：没借引擎、没执行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Dropped;
 
 /// 一次借用是谁发起的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +115,7 @@ pub(crate) struct ReadPool<T> {
     state: Mutex<State<T>>,
     freed: Condvar,
     max_leases: usize,
+    max_leases_busy: usize,
     idle_release: Duration,
     refresh_age: Duration,
     clock: Clock,
@@ -87,25 +130,31 @@ struct Idle<T> {
 struct State<T> {
     /// 空闲的引擎（后还的在后面，借时先取后还的）。
     idle: Vec<Idle<T>>,
-    /// 借出去还没还的个数：普通的、高优先的。
+    /// 借出去还没还的个数：普通的、高优先的、后台道的。
     leased: usize,
     leased_urgent: usize,
+    leased_background: usize,
+    /// 正在跑的后台推进（`pipeline.run`）个数；大于 0 时普通读取的位子是 `max_leases_busy`。
+    pushing: usize,
     /// 最后一次用户发起的调用的时刻；还没有过时为 `None`（这时不留引擎）。
     last_user: Option<Instant>,
     /// 每次作废加一；借出时记下，还回来时不一致就释放，不进池。
     generation: u64,
     /// 窗口关了：之后借出的用完直接释放，不再进池。
     closed: bool,
-    /// 排队中的调用：高优先的一队、普通的一队，各按到达先后。元素是排队号。
+    /// 排队中的调用：高优先的、普通的、后台道的各一队，各按到达先后。元素是排队号（普通的另带队列标签）。
     urgent: VecDeque<u64>,
-    normal: VecDeque<u64>,
+    normal: VecDeque<(u64, Option<String>)>,
+    background: VecDeque<u64>,
+    /// 被摘掉、还没醒来认领结果的排队号。
+    dropped: Vec<u64>,
     /// 下一个排队号。
     next_ticket: u64,
 }
 
 impl<T> Default for ReadPool<T> {
     fn default() -> Self {
-        Self::new(MAX_LEASES, IDLE_RELEASE, REFRESH_AGE)
+        Self::new(MAX_LEASES, IDLE_RELEASE, REFRESH_AGE).with_busy_leases(MAX_LEASES_BUSY)
     }
 }
 
@@ -130,15 +179,20 @@ impl<T> ReadPool<T> {
                 idle: Vec::new(),
                 leased: 0,
                 leased_urgent: 0,
+                leased_background: 0,
+                pushing: 0,
                 last_user: None,
                 generation: 0,
                 closed: false,
                 urgent: VecDeque::new(),
                 normal: VecDeque::new(),
+                background: VecDeque::new(),
+                dropped: Vec::new(),
                 next_ticket: 0,
             }),
             freed: Condvar::new(),
             max_leases: max_leases.max(1),
+            max_leases_busy: max_leases.max(1),
             idle_release,
             refresh_age,
             clock,
@@ -151,32 +205,76 @@ impl<T> ReadPool<T> {
         self.lock().last_user = Some(now);
     }
 
-    /// 借一个引擎：池里有就用它，没有就用 `make` 新建。没轮到就排队，等别的调用还回来。
-    /// `urgent` 为真时排在所有普通的前面（高优先的之间仍按到达先后），并且不等正在跑的普通调用（见 [`URGENT_LEASES`]）。
-    /// `origin` 是 [`Origin::User`] 时闲置计时重新开始。
-    /// `make` 在锁外调用（新建引擎不挡别的调用还引擎）；它 panic 时名额照样退回。
+    /// 后台推进在跑时普通读取的位子数（不小于平时的）。
+    pub(crate) fn with_busy_leases(mut self, busy: usize) -> Self {
+        self.max_leases_busy = busy.max(self.max_leases);
+        self
+    }
+
+    /// 后台推进（`pipeline.run`）开始：返回的守卫活着期间，普通读取的位子是 [`MAX_LEASES_BUSY`]。panic 时守卫照样结束。
+    pub(crate) fn pushing(&self) -> Pushing<'_, T> {
+        self.lock().pushing += 1;
+        self.freed.notify_all();
+        Pushing { pool: self }
+    }
+
+    /// 借一个引擎（测试用，BUG-14 的写法）：按生产的道映射（[`Lane::of`]）选道，后台调用走后台道；不带队列标签，不会被摘掉。
+    #[cfg(test)]
     pub(crate) fn lease(
         &self,
         urgent: bool,
         origin: Origin,
         make: impl FnOnce() -> T,
     ) -> Lease<'_, T> {
+        let lane = Lane::of(urgent, origin);
+        self.lease_in(lane, origin, None, make)
+            .expect("不带队列标签的借用不会被摘掉")
+    }
+
+    /// 借一个引擎：池里有就用它，没有就用 `make` 新建。没轮到就在 `lane` 那条道上排队，等别的调用还回来。
+    /// 高优先道排在所有普通的前面（高优先的之间仍按到达先后），并且不等正在跑的普通调用（见 [`URGENT_LEASES`]）；
+    /// 后台道与普通道互不等待。`tag` 是普通读取的队列标签：排队时被 [`Self::cancel_queued`] 摘掉就返回 [`Dropped`]。
+    /// `origin` 是 [`Origin::User`] 时闲置计时重新开始。
+    /// `make` 在锁外调用（新建引擎不挡别的调用还引擎）；它 panic 时名额照样退回。
+    pub(crate) fn lease_in(
+        &self,
+        lane: Lane,
+        origin: Origin,
+        tag: Option<&str>,
+        make: impl FnOnce() -> T,
+    ) -> Result<Lease<'_, T>, Dropped> {
         let mut state = self.lock();
         let ticket = state.next_ticket;
         state.next_ticket = state.next_ticket.wrapping_add(1);
-        if urgent {
-            state.urgent.push_back(ticket);
-        } else {
-            state.normal.push_back(ticket);
+        match lane {
+            Lane::Urgent => state.urgent.push_back(ticket),
+            Lane::Normal => state.normal.push_back((ticket, tag.map(str::to_owned))),
+            Lane::Background => state.background.push_back(ticket),
         }
         loop {
-            let ready = if urgent {
-                state.urgent.front() == Some(&ticket) && state.leased_urgent < URGENT_LEASES
-            } else {
-                state.urgent.is_empty()
-                    && state.leased_urgent == 0
-                    && state.normal.front() == Some(&ticket)
-                    && state.leased < self.max_leases
+            if let Some(at) = state.dropped.iter().position(|&t| t == ticket) {
+                state.dropped.swap_remove(at);
+                return Err(Dropped);
+            }
+            let ready = match lane {
+                Lane::Urgent => {
+                    state.urgent.front() == Some(&ticket) && state.leased_urgent < URGENT_LEASES
+                }
+                Lane::Normal => {
+                    let cap = if state.pushing > 0 {
+                        self.max_leases_busy
+                    } else {
+                        self.max_leases
+                    };
+                    state.urgent.is_empty()
+                        && state.leased_urgent == 0
+                        && state.normal.front().map(|(t, _)| *t) == Some(ticket)
+                        && state.leased < cap
+                }
+                Lane::Background => {
+                    state.background.front() == Some(&ticket)
+                        && state.leased_background < BACKGROUND_LEASES
+                }
             };
             if ready {
                 break;
@@ -186,12 +284,19 @@ impl<T> ReadPool<T> {
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        if urgent {
-            state.urgent.pop_front();
-            state.leased_urgent += 1;
-        } else {
-            state.normal.pop_front();
-            state.leased += 1;
+        match lane {
+            Lane::Urgent => {
+                state.urgent.pop_front();
+                state.leased_urgent += 1;
+            }
+            Lane::Normal => {
+                state.normal.pop_front();
+                state.leased += 1;
+            }
+            Lane::Background => {
+                state.background.pop_front();
+                state.leased_background += 1;
+            }
         }
         let now = (self.clock)();
         // 先按到这次调用为止的状态摘掉到期的，再记这次用户调用：顺序反了的话，回收线程没跑时闲置过期的引擎会被借出去。
@@ -206,7 +311,7 @@ impl<T> ReadPool<T> {
             item: None,
             born: now,
             generation: state.generation,
-            urgent,
+            lane,
         };
         drop(state);
         // 队首换了人：叫醒其余排队的，看是不是轮到自己。
@@ -219,7 +324,27 @@ impl<T> ReadPool<T> {
             }
             None => lease.item = Some(make()),
         }
-        lease
+        Ok(lease)
+    }
+
+    /// 摘掉带这个队列标签、还在普通道上排队的读取（BUG-29：离开页面后还没开始的不再做）；已借出的不动。返回摘掉几条。
+    pub(crate) fn cancel_queued(&self, tag: &str) -> usize {
+        let mut state = self.lock();
+        let mut removed = Vec::new();
+        state.normal.retain(|(ticket, own)| {
+            let hit = own.as_deref() == Some(tag);
+            if hit {
+                removed.push(*ticket);
+            }
+            !hit
+        });
+        let count = removed.len();
+        state.dropped.extend(removed);
+        drop(state);
+        if count > 0 {
+            self.freed.notify_all();
+        }
+        count
     }
 
     /// 整池作废：空闲的当场释放；借在外面的还回来时释放。会写的调用、带口令的命令前后调用。
@@ -277,7 +402,13 @@ impl<T> ReadPool<T> {
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> usize {
         let state = self.lock();
-        state.urgent.len() + state.normal.len()
+        state.urgent.len() + state.normal.len() + state.background.len()
+    }
+
+    /// 正在跑的后台推进个数（测试用）。
+    #[cfg(test)]
+    pub(crate) fn pushing_now(&self) -> usize {
+        self.lock().pushing
     }
 
     /// 池里空闲的引擎个数（测试用）。
@@ -287,13 +418,15 @@ impl<T> ReadPool<T> {
     }
 
     /// 还一个名额；`item` 为 `Some` 且可以留下时放回池里，否则释放。
-    fn give_back(&self, item: Option<T>, born: Instant, generation: u64, urgent: bool, keep: bool) {
+    fn give_back(&self, item: Option<T>, born: Instant, generation: u64, lane: Lane, keep: bool) {
         let now = (self.clock)();
         let mut state = self.lock();
-        if urgent {
-            state.leased_urgent = state.leased_urgent.saturating_sub(1);
-        } else {
-            state.leased = state.leased.saturating_sub(1);
+        match lane {
+            Lane::Urgent => state.leased_urgent = state.leased_urgent.saturating_sub(1),
+            Lane::Normal => state.leased = state.leased.saturating_sub(1),
+            Lane::Background => {
+                state.leased_background = state.leased_background.saturating_sub(1);
+            }
         }
         let expired = self.take_expired(&mut state, now);
         let fresh = !self.idle_expired(&state, now) && !self.too_old(born, now);
@@ -322,7 +455,7 @@ pub(crate) struct Lease<'a, T> {
     item: Option<T>,
     born: Instant,
     generation: u64,
-    urgent: bool,
+    lane: Lane,
 }
 
 impl<T> std::ops::Deref for Lease<'_, T> {
@@ -339,9 +472,23 @@ impl<T> Drop for Lease<'_, T> {
             self.item.take(),
             self.born,
             self.generation,
-            self.urgent,
+            self.lane,
             !std::thread::panicking(),
         );
+    }
+}
+
+/// 后台推进在跑的守卫（[`ReadPool::pushing`]）；离开作用域（含 panic）时结束。
+pub(crate) struct Pushing<'a, T> {
+    pool: &'a ReadPool<T>,
+}
+
+impl<T> Drop for Pushing<'_, T> {
+    fn drop(&mut self) {
+        let mut state = self.pool.lock();
+        state.pushing = state.pushing.saturating_sub(1);
+        drop(state);
+        self.pool.freed.notify_all();
     }
 }
 
@@ -351,7 +498,10 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use super::{IDLE_RELEASE, Origin, REFRESH_AGE, ReadPool};
+    use super::{
+        BACKGROUND_LEASES, Dropped, IDLE_RELEASE, Lane, MAX_LEASES, MAX_LEASES_BUSY, Origin,
+        REFRESH_AGE, ReadPool, URGENT_LEASES,
+    };
 
     const USER: Origin = Origin::User;
     const BACKGROUND: Origin = Origin::Background;
@@ -602,6 +752,81 @@ mod tests {
     }
 
     #[test]
+    fn sec_006_background_lane_follows_invalidate_close_and_refresh() {
+        // REQ: SEC-006
+        // BUG-29：后台道借出的引擎与别的道走同一套回收：作废、刷新寿命、闲置释放、关窗口都对它生效。
+        let clock = FakeClock::new();
+        let pool = clock.pool(1);
+        let made = AtomicUsize::new(0);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let make = || {
+            made.fetch_add(1, Ordering::SeqCst);
+            probe(&dropped)
+        };
+        pool.touch(); // 有过用户调用，池才留引擎
+        drop(pool.lease(false, BACKGROUND, make));
+        assert_eq!(pool.idle_count(), 1, "后台道用完还回池里");
+        // 作废：空闲的当场释放，借在外面的还回来也不进池
+        let out = pool.lease(false, BACKGROUND, make);
+        pool.invalidate();
+        drop(out);
+        assert_eq!(pool.idle_count(), 0);
+        // 刷新寿命：满了就换新建的
+        drop(pool.lease(false, BACKGROUND, make));
+        let before = made.load(Ordering::SeqCst);
+        clock.advance(REFRESH_AGE);
+        pool.touch();
+        drop(pool.lease(false, BACKGROUND, make));
+        assert_eq!(
+            made.load(Ordering::SeqCst),
+            before + 1,
+            "满刷新寿命后后台道也换新建的"
+        );
+        // 闲置满 30 分钟（期间只有后台调用）：整池释放
+        clock.advance(IDLE_RELEASE);
+        drop(pool.lease(false, BACKGROUND, make));
+        assert_eq!(pool.idle_count(), 0);
+        // 关窗口：之后后台道借出的也不再收回
+        pool.touch();
+        pool.close();
+        drop(pool.lease(false, BACKGROUND, make));
+        assert_eq!(pool.idle_count(), 0);
+        assert_eq!(
+            made.load(Ordering::SeqCst),
+            dropped.load(Ordering::SeqCst),
+            "建出的都已释放"
+        );
+    }
+
+    #[test]
+    fn plt_001_dropped_reads_never_build_an_engine() {
+        // BUG-29：被摘掉的排队读取不借引擎，也不调用 make。
+        let pool = Arc::new(pool::<Probe>(1));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let running = pool.lease(false, USER, || probe(&dropped));
+        let made = Arc::new(AtomicUsize::new(0));
+        let waiters: Vec<_> = (0..3)
+            .map(|_| {
+                let (pool, dropped, made) = (pool.clone(), dropped.clone(), made.clone());
+                std::thread::spawn(move || {
+                    pool.lease_in(Lane::Normal, USER, Some("page-7"), || {
+                        made.fetch_add(1, Ordering::SeqCst);
+                        probe(&dropped)
+                    })
+                    .is_err()
+                })
+            })
+            .collect();
+        wait_until(|| pool.waiting() == 3);
+        assert_eq!(pool.cancel_queued("page-7"), 3);
+        for waiter in waiters {
+            assert!(waiter.join().expect("线程"), "返回已摘掉");
+        }
+        assert_eq!(made.load(Ordering::SeqCst), 0, "摘掉的没调用 make");
+        drop(running);
+    }
+
+    #[test]
     fn plt_001_pool_caps_concurrent_leases() {
         let pool = Arc::new(pool(2));
         let busy = Arc::new(AtomicUsize::new(0));
@@ -734,5 +959,252 @@ mod tests {
         });
         next.join().expect("名额退回了，下一条借得到");
         assert_eq!(pool.idle_count(), 1);
+    }
+
+    // —— BUG-29：后台推进时普通读取排成长队 ——
+
+    /// 起一条线程借引擎（指定道与标签），借到后记下名字、占着直到 `hold` 被放开；被摘掉时记“摘:名字”。
+    fn holder(
+        pool: &Arc<ReadPool<Probe>>,
+        dropped: &Arc<AtomicUsize>,
+        order: &Arc<Mutex<Vec<String>>>,
+        hold: &Arc<(Mutex<bool>, std::sync::Condvar)>,
+        name: &'static str,
+        lane: Lane,
+        tag: Option<&'static str>,
+    ) -> std::thread::JoinHandle<()> {
+        let (pool, dropped, order, hold) =
+            (pool.clone(), dropped.clone(), order.clone(), hold.clone());
+        std::thread::spawn(
+            move || match pool.lease_in(lane, USER, tag, || probe(&dropped)) {
+                Ok(_lease) => {
+                    order.lock().expect("顺序").push(name.to_owned());
+                    let (lock, cv) = &*hold;
+                    let mut released = lock.lock().expect("闸");
+                    while !*released {
+                        released = cv.wait(released).expect("闸");
+                    }
+                }
+                Err(Dropped) => order.lock().expect("顺序").push(format!("摘:{name}")),
+            },
+        )
+    }
+
+    fn gate() -> Arc<(Mutex<bool>, std::sync::Condvar)> {
+        Arc::new((Mutex::new(false), std::sync::Condvar::new()))
+    }
+
+    fn open(gate: &Arc<(Mutex<bool>, std::sync::Condvar)>) {
+        *gate.0.lock().expect("闸") = true;
+        gate.1.notify_all();
+    }
+
+    fn wait_until(what: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !what() {
+            assert!(start.elapsed() < Duration::from_secs(10), "等太久");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn plt_001_reads_get_more_slots_while_background_push_runs() {
+        // BUG-29：后台推进在跑时普通读取至多 MAX_LEASES_BUSY 条同时借出；没在推进时仍是 MAX_LEASES 条。
+        let pool = Arc::new(ReadPool::<Probe>::default());
+        let (dropped, order, hold) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(Mutex::new(Vec::new())),
+            gate(),
+        );
+        let pushing = pool.pushing();
+        let workers: Vec<_> = (0..MAX_LEASES_BUSY + 1)
+            .map(|_| holder(&pool, &dropped, &order, &hold, "读", Lane::Normal, None))
+            .collect();
+        wait_until(|| order.lock().expect("顺序").len() == MAX_LEASES_BUSY);
+        wait_until(|| pool.waiting() == 1);
+        assert_eq!(
+            order.lock().expect("顺序").len(),
+            MAX_LEASES_BUSY,
+            "推进中多开到上限，不超过"
+        );
+        drop(pushing);
+        open(&hold);
+        for worker in workers {
+            worker.join().expect("线程");
+        }
+        // 推进结束后回到一条接一条
+        let (order2, hold2) = (Arc::new(Mutex::new(Vec::new())), gate());
+        let workers: Vec<_> = (0..2)
+            .map(|_| holder(&pool, &dropped, &order2, &hold2, "读", Lane::Normal, None))
+            .collect();
+        wait_until(|| {
+            order2.lock().expect("顺序").len() == MAX_LEASES && pool.waiting() == 2 - MAX_LEASES
+        });
+        open(&hold2);
+        for worker in workers {
+            worker.join().expect("线程");
+        }
+    }
+
+    #[test]
+    fn plt_001_background_polls_do_not_wait_behind_queued_reads() {
+        // BUG-29：界面定时发的 pipeline status 走自己的道，不排在一长串普通读取后面，也不占它们的位子。
+        let pool = Arc::new(pool::<Probe>(1));
+        let (dropped, order, hold) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(Mutex::new(Vec::new())),
+            gate(),
+        );
+        let mut workers: Vec<_> = (0..4)
+            .map(|_| holder(&pool, &dropped, &order, &hold, "普通", Lane::Normal, None))
+            .collect();
+        wait_until(|| pool.waiting() == 3);
+        let status = pool
+            .lease_in(Lane::Background, BACKGROUND, None, || probe(&dropped))
+            .expect("后台道不会被摘");
+        assert_eq!(pool.waiting(), 3, "后台查询没等普通读取");
+        assert_eq!(Lane::of(false, BACKGROUND), Lane::Background);
+        assert_eq!(Lane::of(true, BACKGROUND), Lane::Urgent);
+        assert_eq!(Lane::of(false, USER), Lane::Normal);
+        // 后台道自己仍是 BACKGROUND_LEASES 个位子
+        let second = {
+            let (pool, dropped, order) = (pool.clone(), dropped.clone(), order.clone());
+            std::thread::spawn(move || {
+                let _lease = pool.lease_in(Lane::Background, BACKGROUND, None, || probe(&dropped));
+                order.lock().expect("顺序").push("后台二".to_owned());
+            })
+        };
+        wait_until(|| pool.waiting() == 3 + BACKGROUND_LEASES);
+        drop(status);
+        second.join().expect("线程");
+        open(&hold);
+        workers
+            .drain(..)
+            .for_each(|worker| worker.join().expect("线程"));
+    }
+
+    #[test]
+    fn plt_001_queued_reads_with_a_tag_are_dropped_and_running_ones_finish() {
+        // BUG-29：离开页面后，带这一页标签、还在排队的普通读取摘掉（不借引擎、不执行）；已借出的照常做完、名额照常退回。
+        let pool = Arc::new(pool::<Probe>(1));
+        let (dropped, order, hold) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(Mutex::new(Vec::new())),
+            gate(),
+        );
+        let running = holder(
+            &pool,
+            &dropped,
+            &order,
+            &hold,
+            "在跑",
+            Lane::Normal,
+            Some("page-1"),
+        );
+        wait_until(|| order.lock().expect("顺序").len() == 1);
+        let queued: Vec<_> = (0..3)
+            .map(|_| {
+                holder(
+                    &pool,
+                    &dropped,
+                    &order,
+                    &hold,
+                    "排队",
+                    Lane::Normal,
+                    Some("page-1"),
+                )
+            })
+            .collect();
+        let other = holder(
+            &pool,
+            &dropped,
+            &order,
+            &hold,
+            "别页",
+            Lane::Normal,
+            Some("page-2"),
+        );
+        wait_until(|| pool.waiting() == 4);
+        assert_eq!(pool.cancel_queued("page-1"), 3, "只摘排着的三条");
+        for worker in queued {
+            worker.join().expect("线程");
+        }
+        assert_eq!(pool.waiting(), 1, "别的页的不动");
+        assert_eq!(
+            order
+                .lock()
+                .expect("顺序")
+                .iter()
+                .filter(|name| name.as_str() == "摘:排队")
+                .count(),
+            3
+        );
+        open(&hold);
+        running.join().expect("线程");
+        other.join().expect("线程");
+        assert_eq!(
+            order.lock().expect("顺序").last().map(String::as_str),
+            Some("别页")
+        );
+        assert_eq!(pool.cancel_queued("page-1"), 0, "没有排着的了");
+        drop(pool.lease(false, USER, || probe(&dropped)));
+    }
+
+    #[test]
+    fn plt_001_total_leases_stay_bounded_with_every_lane_busy() {
+        // BUG-29：各道都满时同时借出的引擎至多 URGENT_LEASES + MAX_LEASES_BUSY + BACKGROUND_LEASES 个。
+        let pool = Arc::new(ReadPool::<Probe>::default());
+        let busy = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let _pushing = pool.pushing();
+        let workers: Vec<_> = (0..24)
+            .map(|index| {
+                let (pool, busy, peak, dropped) =
+                    (pool.clone(), busy.clone(), peak.clone(), dropped.clone());
+                let lane = [Lane::Urgent, Lane::Normal, Lane::Background][index % 3];
+                std::thread::spawn(move || {
+                    let _lease = pool
+                        .lease_in(lane, USER, None, || probe(&dropped))
+                        .expect("不带标签");
+                    let now = busy.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(10));
+                    busy.fetch_sub(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().expect("线程");
+        }
+        assert!(peak.load(Ordering::SeqCst) <= URGENT_LEASES + MAX_LEASES_BUSY + BACKGROUND_LEASES);
+    }
+
+    #[test]
+    fn plt_001_push_guard_ends_on_panic() {
+        // 后台推进在 panic 中结束：普通读取的位子回到平时。
+        let pool = Arc::new(ReadPool::<Probe>::default());
+        let inner = pool.clone();
+        let result = std::thread::spawn(move || {
+            let _pushing = inner.pushing();
+            panic!("推进中出错");
+        })
+        .join();
+        assert!(result.is_err());
+        let (dropped, order, hold) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(Mutex::new(Vec::new())),
+            gate(),
+        );
+        let workers: Vec<_> = (0..2)
+            .map(|_| holder(&pool, &dropped, &order, &hold, "读", Lane::Normal, None))
+            .collect();
+        wait_until(|| {
+            order.lock().expect("顺序").len() == MAX_LEASES && pool.waiting() == 2 - MAX_LEASES
+        });
+        open(&hold);
+        for worker in workers {
+            worker.join().expect("线程");
+        }
     }
 }
