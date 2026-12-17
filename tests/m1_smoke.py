@@ -82,7 +82,8 @@ def check_namespace():
 PROBE = re.compile(r"socket\((0x2|0x1), 0x80001, 0\)\s+= -1 EACCES\b")
 EXEC = re.compile(r'^execve\("([^"]+)", .*\)\s+= 0$')
 OPAQUE_EXEC = re.compile(r"^execve\(0x[\da-f]+, 0x[\da-f]+, 0x[\da-f]+\)\s+= 0$")
-RESUMED = re.compile(r"<\.\.\. (\w+) resumed> (.*)")
+# strace 的续行标记后可以直接跟右括号。
+RESUMED = re.compile(r"<\.\.\. (\w+) resumed> ?(.*)")
 
 
 def check_trace(trace, cli, worker):
@@ -256,6 +257,17 @@ class SmokeChecks(unittest.TestCase):
             (root / "sidecar").write_bytes(b"marker")
             self.assertTrue(scan_tree(root, [b"marker"], excluded=(source,)))
 
+    def test_plt_013_trace_accepts_exec_resumed_without_space(self):
+        cli, worker = "/case/clairmap", "/case/clairmap-worker"
+        trace = (f'10 execve("{cli}", [...], 0) = 0\n'
+                 f'11 execve("{worker}", [...], 0 <unfinished ...>\n'
+                 '11 <... execve resumed>) = 0\n'
+                 '11 socket(0x2, 0x80001, 0) = -1 EACCES\n'
+                 '11 socket(0x1, 0x80001, 0) = -1 EACCES\n')
+        self.assertEqual(check_trace(trace, cli, worker), 1)
+        opaque = trace.replace(f'execve("{worker}", [...], 0', 'execve(0x1, 0x2, 0x3')
+        self.assertEqual(check_trace(opaque, cli, worker), 1)
+
     def test_plt_013_trace_accepts_only_worker_probes_and_fails_closed(self):
         cli, worker = "/case/clairmap", "/case/clairmap-worker"
         base = (f'10 execve("{cli}", [...], 0) = 0\n'
@@ -264,6 +276,7 @@ class SmokeChecks(unittest.TestCase):
                 '11 socket(0x1, 0x80001, 0 <unfinished ...>\n'
                 '11 <... socket resumed> ) = -1 EACCES (Permission denied)\n')
         self.assertEqual(check_trace(base, cli, worker), 1)
+        self.assertEqual(check_trace(base.replace("socket resumed> )", "socket resumed>)"), cli, worker), 1)
         opaque = base.replace(f'execve("{worker}", [...], 0)', 'execve(0x1, 0x2, 0x3)')
         self.assertEqual(check_trace(opaque, cli, worker), 1)
         with self.assertRaises(CheckError):
@@ -271,6 +284,10 @@ class SmokeChecks(unittest.TestCase):
         for extra in ("10 socket(0x2, 0x80001, 0) = -1 EACCES",
                       "11 socket(0x2, 0x80001, 0) = -1 EACCES",
                       "11 connect(3, 0, 0) = -1 ENETUNREACH",
+                      "11 connect(3, 0, 0 <unfinished ...>\n"
+                      "11 <... connect resumed>) = -1 ENETUNREACH",
+                      "10 socket(0x2, 0x80001, 0 <unfinished ...>\n"
+                      "10 <... socket resumed>) = -1 EACCES",
                       "10 io_uring_setup(1, 0) = -1 EPERM",
                       "11 socket(0x2, 0x80001, 0 <unfinished ...>"):
             with self.subTest(extra=extra), self.assertRaises(CheckError):

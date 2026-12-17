@@ -11,7 +11,12 @@ import { available, call, withProject } from "./state.svelte";
 export const LIST_CAP = 1000;
 /** 最多为多少条提及取位置（叠加层）。 */
 export const LOCATE_CAP = 400;
-const PARALLEL = 6;
+/**
+ * 同时取几条位置。桌面后端每次调用现建引擎、并发读不提速（BUG-14）：本机实测大表上单条 mention.show 0.24–0.45 秒，
+ * 2 路并发两条 0.62 秒，6 路并发六条 3.15 秒（每条都拖到 3 秒）。并发多了总量不快，离开资料页时还留下一批要跑几秒的调用，
+ * 和实体列表、检索抢核心（BUG-10），所以只开 2 路。
+ */
+const PARALLEL = 2;
 
 export type Located = MentionDetail["mention"];
 
@@ -47,6 +52,17 @@ let generation = 0;
 /** 能不能列提及（能力发现）。 */
 export function mentionsAvailable(): boolean {
   return available("mention.list");
+}
+
+/**
+ * 离开资料页时调用（BUG-10）：作废进行中的取数，已经发出的那几条回来后丢掉，不再发下一条 mention.show。
+ * 不然叠加层的逐条定位在别的页面上还要跑几分钟，和实体列表、检索抢核心。回到资料页时按选中的文档重新取。
+ */
+export function cancelMentions(): void {
+  generation += 1;
+  mentions.doc = null;
+  mentions.loading = false;
+  mentions.locating = false;
 }
 
 /** 换文档时调用：清空并重新取。 */
