@@ -488,6 +488,7 @@ fn sch_001_llm_005_project_text_deadlines_truncate_command_and_stop_tool() {
         ReadDeadline::Unbounded.with(|| run(&engine, "search.project-text", query.clone()));
     assert_eq!(normal["hits"].as_array().unwrap().len(), 1);
     assert_eq!(normal["truncated"], false);
+    assert!(normal.get("truncation_reasons").is_none());
 
     let mut continued = query.clone();
     continued["cursor"] = normal["next_cursor"].clone();
@@ -495,6 +496,7 @@ fn sch_001_llm_005_project_text_deadlines_truncate_command_and_stop_tool() {
     for params in [query.clone(), continued.clone()] {
         let expired = ReadDeadline::Expired.with(|| run(&engine, "search.project-text", params));
         assert_eq!(expired["truncated"], true);
+        assert_eq!(expired["truncation_reasons"], json!(["other"]));
         assert_eq!(expired["coverage"]["budget"], true);
         assert_eq!(expired["coverage"]["state"], "budget");
         assert!(expired["hits"].as_array().unwrap().is_empty());

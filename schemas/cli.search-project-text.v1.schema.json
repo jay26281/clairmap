@@ -674,6 +674,25 @@
       ],
       "type": "string"
     },
+    "SearchProjectTextTruncation": {
+      "oneOf": [
+        {
+          "const": "per_document_window_limit",
+          "description": "至少一份资料有超过八个已核实窗口。",
+          "type": "string"
+        },
+        {
+          "const": "total_limit",
+          "description": "达到整次检索的候选、窗口或解码量上限。",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "其它截断，例如扫描超时或无法复核来源。",
+          "type": "string"
+        }
+      ]
+    },
     "SourceLocation": {
       "description": "原文的权威锚点。辅助定位只用于显示，不能作为权限、内容版本或身份的证明。",
       "oneOf": [
@@ -916,6 +935,13 @@
     },
     "truncated": {
       "type": "boolean"
+    },
+    "truncation_reasons": {
+      "description": "本次检测到的截断原因。普通分页不算截断。",
+      "items": {
+        "$ref": "#/$defs/SearchProjectTextTruncation"
+      },
+      "type": "array"
     }
   },
   "required": [
