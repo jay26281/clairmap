@@ -45,7 +45,7 @@
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
   import { backgroundDoesRisk } from "../lib/pipeline";
-  import { currentStatus } from "../lib/pipeline-state.svelte";
+  import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { app, available, call, entityType, findingRunning, hasArg, navigate, openOverlay, projectArchived, pushNotice, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
 
@@ -154,10 +154,11 @@
     }
   }
   // 后台流水线会不会自己接着做风险分析（BUG-11）：决定“还有 N 份在做”还是“没做”，以及结果说明里写不写“后台会接着做”。
-  const backgroundRisk = $derived(backgroundDoesRisk(currentStatus()));
+  // 暂停了任意一段时风险段也跟着停了，算不会（R1-1）。
+  const backgroundRisk = $derived(backgroundDoesRisk(currentStatus(), anyPaused()));
   function run(mode: "all" | "stale" | "resume"): void {
     const params = mode === "all" ? { all: true as const } : mode === "stale" ? { stale: true as const } : {};
-    void startFindingRun(params, () => backgroundDoesRisk(currentStatus()));
+    void startFindingRun(params, () => backgroundDoesRisk(currentStatus(), anyPaused()));
   }
   const runAll = $derived(available("finding.run") && hasArg("finding.run", "all"));
   const runStale = $derived(available("finding.run") && hasArg("finding.run", "stale"));
