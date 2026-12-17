@@ -66,6 +66,129 @@ fn import_dir(engine: &Engine, root: &Path) -> ImportReport {
     )
 }
 
+#[test]
+fn sch_004_batch_navigation_matches_rebuild_after_duplicate_import() {
+    use crate::modules::navigation;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let first_dir = env.root().join("first");
+    let other_dir = env.root().join("other");
+    write(
+        &first_dir,
+        "a/first.bin",
+        "clairmap-bench-0000000000000000\n",
+    );
+    write(
+        &first_dir,
+        "b/second.bin",
+        "clairmap-bench-0000000000000001\n",
+    );
+    write(
+        &first_dir,
+        "b/copy.bin",
+        "clairmap-bench-0000000000000000\n",
+    );
+    write(
+        &other_dir,
+        "renamed.txt",
+        "clairmap-bench-0000000000000000\n",
+    );
+    write(
+        &other_dir,
+        "second.bin",
+        "clairmap-bench-0000000000000001\n",
+    );
+
+    let first: ImportReport = ok(
+        &engine,
+        "import",
+        json!({
+            "paths":[first_dir], "recursive":true, "until":"none", "source":"first"
+        }),
+    );
+    assert_eq!((first.counts.imported, first.counts.duplicate), (2, 1));
+    let document = first
+        .items
+        .iter()
+        .find_map(|item| item.document_id.as_ref())
+        .unwrap();
+    let _: Value = ok(
+        &engine,
+        "doc.classify",
+        json!({"documents":[document], "tag":["manual"]}),
+    );
+    let repeated: ImportReport = ok(
+        &engine,
+        "import",
+        json!({
+            "paths":[other_dir], "recursive":true, "until":"none", "source":"second"
+        }),
+    );
+    assert_eq!(
+        (repeated.counts.imported, repeated.counts.duplicate),
+        (0, 2)
+    );
+
+    let snapshot = || -> (Value, Value, Value) {
+        (
+            ok(
+                &engine,
+                "doc.facets",
+                json!({"facet":["dir","source","batch","format","status","category","sensitivity","tag"]}),
+            ),
+            ok(
+                &engine,
+                "doc.list",
+                json!({"batch":repeated.batch.batch_id,"format_group":["other"]}),
+            ),
+            ok(&engine, "doc.list", json!({"tag":["manual"]})),
+        )
+    };
+    let before = snapshot();
+    assert_eq!(before.0["total"], 2);
+    assert_eq!(before.1["page"]["total"], 2);
+    assert_eq!(before.2["page"]["total"], 1);
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    navigation::assert_rebuild_matches(&session);
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
+fn plt_019_import_navigation_survives_pipeline_budget_cutoff() {
+    let env = Env::new();
+    let engine = env.engine().with_progress(|event| {
+        if matches!(event.phase, ProgressPhase::Indexing { .. }) && event.completed > 0 {
+            // 在进度回调中耗尽预算，断言截止后的结果，耗时本身不作断言。
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+    let source = write(
+        &env.root(),
+        "sample.bin",
+        "clairmap-bench-0000000000000000\n",
+    );
+    let _: Value = ok(&engine, "import", json!({"paths":[source],"until":"none"}));
+    let query = || {
+        ok::<Value>(
+            &engine,
+            "doc.facets",
+            json!({"facet":["dir","format","batch"]}),
+        )
+    };
+    let before = query();
+    assert_eq!(before["total"], 1);
+    let bounded: Value = ok(
+        &engine,
+        "pipeline.run",
+        json!({"segment":["index"],"budget_secs":1}),
+    );
+    assert_eq!(bounded["budget_reached"], true);
+    assert_eq!(query(), before);
+    let _: Value = ok(&engine, "pipeline.run", json!({"segment":["index"]}));
+    assert_eq!(query(), before);
+}
+
 // ---------------------------------------------------------------------------------------------
 // ING-001、ING-004
 // ---------------------------------------------------------------------------------------------

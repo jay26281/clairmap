@@ -19,8 +19,9 @@ use crate::infra::jobs::{self, JobKind};
 use crate::modules::audit::{ChainVerdict, list_events, verify_chain};
 use crate::modules::ingest::test_support::TestProject;
 use crate::modules::ingest::{
-    ImportOutcome, ImportRequest, IngestError, Phase, Progress, run_import, store,
+    FaultPlan, ImportOutcome, ImportRequest, IngestError, Phase, Progress, run_import, store,
 };
+use crate::modules::navigation;
 use crate::modules::project::ProjectSession;
 
 // ---------------------------------------------------------------------------------------------
@@ -57,6 +58,87 @@ pub(super) fn try_import(
 /// 导入，失败就让测试失败。
 pub(super) fn import(session: &ProjectSession, request: &ImportRequest) -> ImportOutcome {
     try_import(session, request).unwrap_or_else(|error| panic!("导入失败：{error}"))
+}
+
+#[test]
+fn nfr_002_import_navigation_and_parse_writes_scale_by_group() {
+    let counts = || {
+        (
+            navigation::take_refresh_counts(),
+            jobs::take_parse_registration_count(),
+        )
+    };
+    // 两种文件数都只提交一组，检查实际刷新与入队语句的次数。
+    for files in [8, 48] {
+        let tree = Tree::new();
+        for index in 0..files {
+            tree.write(
+                &format!("{index:02}.bin"),
+                format!("clairmap-bench-{index:016x}\n").as_bytes(),
+            );
+        }
+        let project = TestProject::new();
+        let mut request = request_for(&[tree.plain()]);
+        request.fault = Some(FaultPlan::none().with_groups(64, 60_000).shared());
+        let pending = || project.session.db.read(jobs::queued_count).unwrap();
+        counts();
+        let fresh = import(&project.session, &request).report.counts;
+        assert_eq!((fresh.imported, fresh.failed), (files, 0));
+        assert_eq!(counts(), ((1, 0), 1));
+        assert_eq!(pending(), files);
+        let repeated = import(&project.session, &request).report.counts;
+        assert_eq!(
+            (repeated.imported, repeated.duplicate, repeated.failed),
+            (0, files, 0)
+        );
+        assert_eq!(counts(), ((1, 0), 0));
+        assert_eq!(pending(), files);
+    }
+}
+
+#[test]
+fn ing_005_grouped_parse_enqueue_counts_new_documents_once() {
+    let tree = Tree::new();
+    tree.write("one.bin", b"clairmap-bench-0000000000000000\n");
+    tree.write("copy.bin", b"clairmap-bench-0000000000000000\n");
+    tree.write("two.bin", b"clairmap-bench-0000000000000001\n");
+    let project = TestProject::new();
+    let request = request_for(&[tree.plain()]);
+    let counts = || {
+        project
+            .session
+            .db
+            .read(|view| {
+                let pending = jobs::queued_count(view)?;
+                let documents = crate::modules::ingest::search_document_ids(view, "", 2)?;
+                let tasks = jobs::latest_tasks(view, &documents)?;
+                assert!(tasks.iter().all(|task| {
+                    task.generation == 0
+                        && task.attempts == 0
+                        && task.state == jobs::TaskState::Queued
+                }));
+                Ok((
+                    pending,
+                    tasks
+                        .into_iter()
+                        .map(|task| task.task_id)
+                        .collect::<Vec<_>>(),
+                ))
+            })
+            .unwrap()
+    };
+    let first = import(&project.session, &request);
+    assert_eq!(
+        (first.report.counts.imported, first.report.counts.duplicate),
+        (2, 1)
+    );
+    let first_tasks = counts();
+    assert_eq!((first_tasks.0, first_tasks.1.len()), (2, 2));
+    assert_eq!(
+        import(&project.session, &request).report.counts.duplicate,
+        3
+    );
+    assert_eq!(counts(), first_tasks);
 }
 
 /// 项目当前的内容快照：用来比较“出了故障再续导”与“一次跑完”的结果是否等价。

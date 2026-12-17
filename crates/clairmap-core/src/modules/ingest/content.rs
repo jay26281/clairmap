@@ -498,6 +498,43 @@ pub(crate) fn record_content(
     prepared: &Prepared,
     ctx: &ContentContext<'_>,
 ) -> Result<Recorded, IngestError> {
+    record(tx, prepared, ctx, None)
+}
+
+pub(super) fn record_import_content(
+    tx: &mut Tx<'_>,
+    prepared: &Prepared,
+    ctx: &ContentContext<'_>,
+    group: &mut ImportGroup,
+) -> Result<Recorded, IngestError> {
+    record(tx, prepared, ctx, Some(group))
+}
+
+pub(super) struct ImportGroup {
+    navigation: crate::modules::navigation::ImportOrigins,
+    parse: jobs::ParseEnqueue,
+}
+
+impl ImportGroup {
+    pub(super) fn new(classified: bool) -> Self {
+        Self {
+            navigation: crate::modules::navigation::ImportOrigins::new(classified),
+            parse: jobs::ParseEnqueue::default(),
+        }
+    }
+
+    pub(super) fn finish(mut self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
+        self.parse.flush(tx)?;
+        self.navigation.refresh(tx)
+    }
+}
+
+fn record(
+    tx: &mut Tx<'_>,
+    prepared: &Prepared,
+    ctx: &ContentContext<'_>,
+    mut group: Option<&mut ImportGroup>,
+) -> Result<Recorded, IngestError> {
     let object_hex = hex_lower(&prepared.object_id.0);
     let key_hex = hex_lower(&prepared.object.key_id.0);
     let new_document = store::insert_document(
@@ -518,10 +555,16 @@ pub(crate) fn record_content(
         new_document || prepared.object.repaired,
     )?;
     if new_document {
-        jobs::enqueue_once(tx, JobKind::Parse, &prepared.document_id, 0)?;
+        if let Some(group) = &mut group {
+            group.parse.add(&prepared.document_id)?;
+        } else {
+            jobs::enqueue_once(tx, JobKind::Parse, &prepared.document_id, 0)?;
+        }
     }
-    let inactive = !super::search_document(&tx.query_view(), &prepared.document_id)?;
-    let writes_provenance = new_document || inactive || ctx.on_duplicate == DuplicatePolicy::Append;
+    let writes_provenance = new_document
+        || ctx.on_duplicate == DuplicatePolicy::Append
+        || !super::search_document(&tx.query_view(), &prepared.document_id)?;
+    let grouped = group.is_some();
 
     match ctx.kind {
         ProvenanceKind::File {
@@ -530,30 +573,45 @@ pub(crate) fn record_content(
             origin,
         } => {
             let provenance_id = if writes_provenance {
-                let inserted = store::insert_provenance(
-                    tx,
-                    &NewProvenance {
-                        provenance_id: origin.provenance_id,
-                        batch_id,
-                        document_id: &prepared.document_id,
-                        method: origin.method,
-                        parent_document_id: origin.parent_document_id,
-                        relation: origin.relation,
-                        ordinal,
-                        rel_path: origin.rel_path,
-                        abs_path: Some(origin.abs_path),
-                        path_raw: origin.path_raw,
-                        file_name: Some(origin.file_name),
-                        size: origin.size,
-                        file_modified_ms: origin.modified_ms,
-                        file_created_ms: origin.created_ms,
-                        source: ctx.source,
-                        origin_url: origin.origin_url,
-                        referrer_url: origin.referrer_url,
-                        zone_id: origin.zone_id,
-                        zone_raw: origin.zone_raw,
-                    },
-                )?;
+                let new_origin = NewProvenance {
+                    provenance_id: origin.provenance_id,
+                    batch_id,
+                    document_id: &prepared.document_id,
+                    method: origin.method,
+                    parent_document_id: origin.parent_document_id,
+                    relation: origin.relation,
+                    ordinal,
+                    rel_path: origin.rel_path,
+                    abs_path: Some(origin.abs_path),
+                    path_raw: origin.path_raw,
+                    file_name: Some(origin.file_name),
+                    size: origin.size,
+                    file_modified_ms: origin.modified_ms,
+                    file_created_ms: origin.created_ms,
+                    source: ctx.source,
+                    origin_url: origin.origin_url,
+                    referrer_url: origin.referrer_url,
+                    zone_id: origin.zone_id,
+                    zone_raw: origin.zone_raw,
+                };
+                let inserted = if let Some(group) = group {
+                    let (inserted, restored) = store::insert_import_provenance(
+                        tx,
+                        &new_origin,
+                        group.navigation.classified_batch(),
+                        &mut group.parse,
+                    )?;
+                    if inserted {
+                        group.navigation.record(
+                            &prepared.document_id,
+                            new_document,
+                            restored || origin.parent_document_id.is_some(),
+                        );
+                    }
+                    inserted
+                } else {
+                    store::insert_provenance(tx, &new_origin)?
+                };
                 (inserted
                     || super::search_provenance(
                         &tx.query_view(),
@@ -565,7 +623,8 @@ pub(crate) fn record_content(
             } else {
                 None
             };
-            let duplicate_of = if new_document {
+            // 文件导入的报告只为实际展示的重复条目补齐首次出处。
+            let duplicate_of = if new_document || grouped {
                 None
             } else {
                 duplicate_info(

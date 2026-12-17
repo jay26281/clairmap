@@ -1,13 +1,15 @@
 //! 摘要与分面倒排索引。动态 SQL 只拼接本模块声明的列名，筛选值一律绑定。
 
+use clairmap_contracts::classify::UNCATEGORIZED;
 use clairmap_contracts::ingest::{DocSort, PageInfo};
 use clairmap_contracts::navigation::{
     DocFacetKind as Kind, DocFacets, DocFacetsParams, Facet, FacetValue,
 };
 use clairmap_contracts::ontology::{EntityCategory, EntityType};
+use clairmap_contracts::parse_cmd::codes::doc_parse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{Directory, code};
+use super::{Directory, Terms, code};
 use crate::infra::db::{Param, Query, SqlError, Tx};
 
 pub(super) fn delete(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
@@ -95,6 +97,156 @@ pub(super) fn write_terms(
     Ok(())
 }
 
+pub(super) fn import_json(value: &impl serde::Serialize) -> Result<String, SqlError> {
+    serde_json::to_string(value).map_err(|_| SqlError::row_shape(0))
+}
+
+pub(super) struct OriginHead {
+    kind: String,
+    name: String,
+    source: String,
+    status: String,
+}
+
+impl OriginHead {
+    pub(super) fn matches(&self, kind: &str, name: &str, source: &str) -> bool {
+        self.status == doc_parse::PENDING
+            && self.kind == kind
+            && self.name == name
+            && self.source == source
+    }
+}
+
+pub(super) fn import_summaries(
+    view: &Query<'_>,
+    selection: &str,
+) -> Result<BTreeMap<String, OriginHead>, SqlError> {
+    let rows = view.query_all(
+        "SELECT d.document_id,d.kind,d.name,d.first_source,d.status
+         FROM json_each(?1) ids CROSS JOIN nav_doc d ON d.document_id=ids.value",
+        &[selection.into()],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                OriginHead {
+                    kind: row.get_text(1)?,
+                    name: row.get_text(2)?,
+                    source: row.get_text(3)?,
+                    status: row.get_text(4)?,
+                },
+            ))
+        },
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct ImportSummary {
+    pub(super) document: String,
+    pub(super) created_hlc: i64,
+    pub(super) size: i64,
+    pub(super) kind: &'static str,
+    pub(super) format: String,
+    pub(super) extension: String,
+    pub(super) name: String,
+    pub(super) source: String,
+}
+
+pub(super) fn write_import_docs(tx: &mut Tx<'_>, docs: &[ImportSummary]) -> Result<(), SqlError> {
+    if !docs.is_empty() {
+        tx.execute(
+            "INSERT INTO nav_doc(document_id,created_hlc,size,kind,format,ext,name,first_source,status,category,sensitivity)
+             SELECT value->>'document',value->>'created_hlc',value->>'size',value->>'kind',value->>'format',
+                    value->>'extension',value->>'name',value->>'source',?2,?3,'unjudged'
+             FROM json_each(?1)",
+            &[import_json(&docs)?.as_str().into(), doc_parse::PENDING.into(), UNCATEGORIZED.into()],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn write_import_directories<'a>(
+    tx: &mut Tx<'_>,
+    directories: impl Iterator<Item = &'a Directory>,
+) -> Result<(), SqlError> {
+    let rows: Vec<_> = directories
+        .map(|dir| (&dir.id, &dir.parent, &dir.label, &dir.root))
+        .collect();
+    if !rows.is_empty() {
+        tx.execute(
+            "INSERT INTO nav_dir(id,parent,label,root)
+             SELECT value->>0,value->>1,value->>2,value->>3 FROM json_each(?1) WHERE true
+             ON CONFLICT(id) DO NOTHING",
+            &[import_json(&rows)?.as_str().into()],
+        )?;
+    }
+    Ok(())
+}
+
+/// 只比较并改动出处贡献的分面，保留实体与标签分面。
+pub(super) fn write_import_terms(
+    tx: &mut Tx<'_>,
+    mut wanted: BTreeMap<String, Terms>,
+    existing: &[String],
+) -> Result<(), SqlError> {
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let previous = if existing.is_empty() {
+        Vec::new()
+    } else {
+        let selection = import_json(&existing)?;
+        tx.query_all(
+            "SELECT t.document_id,t.facet,t.value,t.direct
+         FROM json_each(?1) ids CROSS JOIN nav_term t ON t.document_id=ids.value
+         WHERE t.facet IN ('batch','dir','source')",
+            &[selection.as_str().into()],
+            |row| {
+                Ok((
+                    row.get_text(0)?,
+                    row.get_text(1)?,
+                    row.get_text(2)?,
+                    row.get_i64(3)? != 0,
+                ))
+            },
+        )?
+    };
+    let mut updates = Vec::new();
+    let mut removals = Vec::new();
+    for (document, facet, value, direct) in previous {
+        let key = (facet, value);
+        match wanted
+            .get_mut(&document)
+            .and_then(|terms| terms.remove(&key))
+        {
+            Some(next) if next != direct => updates.push((document, key.0, key.1, next)),
+            Some(_) => {}
+            None => removals.push((document, key.0, key.1)),
+        }
+    }
+    for (document, terms) in wanted {
+        for ((facet, value), direct) in terms {
+            updates.push((document.clone(), facet, value, direct));
+        }
+    }
+    if !removals.is_empty() {
+        tx.execute(
+            "DELETE FROM nav_term WHERE (document_id,facet,value) IN (
+               SELECT value->>0,value->>1,value->>2 FROM json_each(?1))",
+            &[import_json(&removals)?.as_str().into()],
+        )?;
+    }
+    if !updates.is_empty() {
+        tx.execute(
+            "INSERT INTO nav_term(document_id,facet,value,direct)
+             SELECT value->>0,value->>1,value->>2,value->>3 FROM json_each(?1) WHERE true
+             ON CONFLICT(document_id,facet,value) DO UPDATE SET direct=excluded.direct",
+            &[import_json(&updates)?.as_str().into()],
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn scan(view: &Query<'_>) -> Result<(String, bool), SqlError> {
     view.query_row(
         "SELECT cursor,complete FROM nav_scan WHERE scan_key='project'",
@@ -116,6 +268,38 @@ pub(super) fn advance(tx: &mut Tx<'_>, cursor: &str, complete: bool) -> Result<(
         "UPDATE nav_scan SET cursor=?1,complete=?2 WHERE scan_key='project'",
         &[cursor.into(), complete.into()],
     )?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn snapshot(view: &Query<'_>) -> Result<Vec<(&'static str, Vec<String>)>, SqlError> {
+    [
+        (
+            "nav_doc",
+            "SELECT json_array(document_id,created_hlc,size,kind,format,ext,name,first_source,status,category,sensitivity)
+             FROM nav_doc ORDER BY document_id",
+        ),
+        (
+            "nav_term",
+            "SELECT json_array(document_id,facet,value,direct) FROM nav_term ORDER BY document_id,facet,value",
+        ),
+        ("nav_dir", "SELECT json_array(id,parent,label,root) FROM nav_dir ORDER BY id"),
+        (
+            "nav_facet_count",
+            "SELECT json_array(facet,value,n) FROM nav_facet_count ORDER BY facet,value",
+        ),
+    ]
+    .into_iter()
+    .map(|(table, sql)| Ok((table, view.query_all(sql, &[], |row| row.get_text(0))?)))
+    .collect()
+}
+
+#[cfg(test)]
+pub(super) fn clear_summary(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    tx.execute("DELETE FROM nav_term", &[])?;
+    tx.execute("DELETE FROM nav_doc", &[])?;
+    tx.execute("DELETE FROM nav_dir", &[])?;
+    tx.execute("DELETE FROM nav_facet_count", &[])?;
     Ok(())
 }
 
