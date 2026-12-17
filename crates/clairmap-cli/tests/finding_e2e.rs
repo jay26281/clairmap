@@ -130,6 +130,67 @@ fn import_note(sandbox: &Sandbox, name: &str, secret: &str) -> String {
 }
 
 #[test]
+fn grf_008_plt_019_pipeline_refreshes_findings_after_entity_reject_and_reparse() {
+    let Some(sandbox) = production("findings-reject") else {
+        return;
+    };
+    let rejected_doc = import_note(&sandbox, "reject.json", "Fict!9v4p2-kNgt8");
+    let retained_doc = import_note(&sandbox, "keep.json", "Fict!7k3m6-rPdw2");
+    assert_eq!(sandbox.json_data(&["pipeline", "run"])["caught_up"], true);
+
+    let finding_id = |doc: &str| {
+        let reply = sandbox.json_data(&[
+            "finding",
+            "list",
+            "--doc",
+            doc,
+            "--type",
+            "plaintext_credential",
+        ]);
+        let findings = reply["items"].as_array().unwrap();
+        assert_eq!(findings.len(), 1);
+        findings[0]["id"].as_str().unwrap().to_owned()
+    };
+    let rejected_finding = finding_id(&rejected_doc);
+    let retained_finding = finding_id(&retained_doc);
+    let entities = sandbox.json_data(&[
+        "entity",
+        "list",
+        "--doc",
+        &rejected_doc,
+        "--type",
+        "credential",
+    ]);
+    let items = entities["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let entity = items[0]["id"].as_str().unwrap();
+    let decision = sandbox.json_data(&["entity", "reject", entity]);
+    assert_eq!(decision["operation"], "reject");
+
+    let assert_current = || {
+        let visible = sandbox.json_data(&["finding", "list", "--type", "plaintext_credential"]);
+        let findings = visible["items"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "普通流水线应撤下驳回实体对应的发现");
+        assert_eq!(findings[0]["id"], retained_finding);
+        assert_eq!(visible["coverage"]["risk"], "current");
+        let detail = sandbox.json_data(&["finding", "show", &rejected_finding]);
+        assert_eq!(detail["finding"]["state"], "gone");
+    };
+
+    let run = sandbox.json_data(&["pipeline", "run"]);
+    assert_current();
+    assert_eq!(run["caught_up"], true);
+
+    let reparse = sandbox.json_data(&["doc", "reparse", &rejected_doc, "--until", "graph"]);
+    assert_eq!(reparse["done"], 1);
+    let run = sandbox.json_data(&["pipeline", "run"]);
+    assert_current();
+    assert_eq!(run["caught_up"], true);
+    let current = sandbox.json_data(&["entity", "show", entity]);
+    assert_eq!(current["entity"]["state"], "rejected");
+}
+
+#[test]
 fn grf_002_rpt_001_example_findings_can_be_listed_filtered_and_exported() {
     let Some(sandbox) = production("finding-example") else {
         return;
