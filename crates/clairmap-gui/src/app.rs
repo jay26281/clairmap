@@ -229,6 +229,7 @@ async fn run_command(
     stream: Option<String>,
     urgent: Option<bool>,
     background: Option<bool>,
+    queue: Option<String>,
 ) -> Outcome {
     let channel = match stream {
         None => None,
@@ -269,7 +270,16 @@ async fn run_command(
                 window: window.clone(),
             };
             let urgent = urgent.unwrap_or(false);
-            return bridge::execute_call(&pool, urgent, origin, make, &name, params, &dialogs);
+            return bridge::execute_call(
+                &pool,
+                urgent,
+                origin,
+                queue.as_deref(),
+                make,
+                &name,
+                params,
+                &dialogs,
+            );
         }
         // 其余调用（带进度标记或输出流、后台推进）照旧每次新建引擎；这次调用会写的，前后整池作废（bridge::around_unpooled）。
         let checked = params.clone();
@@ -346,7 +356,9 @@ fn finish_call(app: &AppHandle, token: Option<&str>) {
 /// 由支持中断的命令自己收尾（如 `llm test` 不再写回档位）；不支持的命令照常做完。返回是否找到这次调用。
 #[tauri::command]
 fn cancel_command(app: AppHandle, token: String) -> bool {
-    app.state::<Interrupts>().cancel(&token)
+    // 同一个标记也是普通读取的队列标签（BUG-29）：排着还没开始的摘掉；已开始的照常做完。
+    let dropped = bridge::cancel_queued(&app.state::<EnginePool>(), &token);
+    app.state::<Interrupts>().cancel(&token) || dropped > 0
 }
 
 /// 命令清单（能力发现，D126）：前端启动时取一次，据此决定页面与动作是否出现。

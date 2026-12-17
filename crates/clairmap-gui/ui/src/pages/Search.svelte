@@ -20,6 +20,7 @@
     app,
     available,
     call,
+    callPage,
     hasArg,
     navigate,
     projectArchived,
@@ -212,7 +213,7 @@
         if (!hit) {
           continue;
         }
-        const outcome = await call<DocDetail>("doc.show", { document: hit.document_id, project: hit.project_id });
+        const outcome = await callPage<DocDetail>("doc.show", { document: hit.document_id, project: hit.project_id });
         const doc = outcome.data?.document;
         names[`${hit.project_id}/${hit.document_id}`] = doc ? DOCUMENT_TYPE.name(doc) || t("docs.note.untitled") : hit.document_id;
       }

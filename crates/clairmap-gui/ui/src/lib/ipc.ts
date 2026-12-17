@@ -61,10 +61,11 @@ interface DropPayload {
 /**
  * `urgent`：只读调用在后端排队（BUG-14），为真时排到队首。只给用户正等着看的读取用：预览、回资料页的名单、新页面的第一批读取。
  * `background`：界面定时发的查询，不是用户发起的；不让后端引擎池的闲置计时重新开始（负责人 2026-12-17 定，闲置 30 分钟释放主密钥）。
- * 两者都是适配层的提示，不是命令参数，不交给核心。
+ * `queue`：普通读取的队列标签（BUG-29，按页面给）；离开页面时用 `cancelCommand(标签)` 摘掉这一页排着、还没开始的读取。
+ * 这几样都是适配层的提示，不是命令参数，不交给核心。
  */
-export function runCommand<T>(name: string, params: object, token?: string, urgent = false, background = false): Promise<Outcome<T>> {
-  return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null, urgent, background });
+export function runCommand<T>(name: string, params: object, token?: string, urgent = false, background = false, queue?: string): Promise<Outcome<T>> {
+  return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null, urgent, background, queue: queue ?? null });
 }
 
 /**

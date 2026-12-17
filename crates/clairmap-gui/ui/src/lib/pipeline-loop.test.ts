@@ -4,7 +4,7 @@
 // REQ: PLT-019
 import { describe, expect, it } from "vitest";
 
-import { afterRun, IDLE_MS, type LoopDeps, type PipelineRun, runLoop } from "./pipeline";
+import { afterRun, BUDGET_ONLY_LIMIT, budgetOnly, IDLE_MS, type LoopDeps, type PipelineRun, runLoop } from "./pipeline";
 
 const progressed = (caughtUp: boolean): PipelineRun => ({
   caught_up: caughtUp,
@@ -135,5 +135,25 @@ describe("后台推进不空转（BUG-28）", () => {
     expect(loop.sends[1]).toBeLessThan(IDLE_MS);
     work = false;
     await loop.stop();
+  });
+
+  it("plt_019 连续用满预算却零进展：超过上限后改按没进展退避，有处理数就重新计（BUG-29）", async () => {
+    const stuck: PipelineRun = { ...nothing(false), budget_reached: true };
+    expect(budgetOnly(stuck)).toBe(true);
+    expect(budgetOnly(progressed(false))).toBe(false);
+    expect(budgetOnly({ ...stuck, yielded: true })).toBe(false);
+    // 每次调用用掉 30 秒（在假时钟上靠 sleep 模拟不了，这里只看发送的间隔）：前 BUDGET_ONLY_LIMIT 次接着发，之后退避
+    const loop = harness({ work: () => true, run: () => stuck });
+    await loop.advance(60_000);
+    const gaps = loop.sends.slice(1).map((at, index) => at - loop.sends[index]!);
+    expect(gaps.slice(0, BUDGET_ONLY_LIMIT)).toEqual(Array.from({ length: BUDGET_ONLY_LIMIT }, () => 0));
+    expect(gaps[BUDGET_ONLY_LIMIT]).toBe(5000);
+    await loop.stop();
+    // 中间有一次推进了：重新计
+    let count = 0;
+    const mixed = harness({ work: () => true, run: () => (++count === 3 ? progressed(false) : stuck) });
+    await mixed.advance(0);
+    expect(mixed.sends.length).toBeGreaterThan(BUDGET_ONLY_LIMIT + 1);
+    await mixed.stop();
   });
 });

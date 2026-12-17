@@ -10,7 +10,7 @@ let lists = 0;
 vi.mock("./state.svelte", () => ({
   available: () => true,
   withProject: (params: object) => params,
-  call: (name: string) => {
+  callPage: (name: string) => {
     if (name === "mention.list") {
       lists += 1;
       const items = Array.from({ length: 60 }, (_, index) => ({ id: `m${index}`, type: "person", retired: false }));
