@@ -413,6 +413,24 @@ mod tests {
     }
 
     #[test]
+    fn sec_006_pool_does_not_take_back_an_engine_that_aged_while_leased() {
+        // REQ: SEC-006
+        // 借着的时候过了最长寿命：还回来时不进池，当场释放。
+        let clock = FakeClock::new();
+        let pool = clock.pool(1);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let lease = pool.lease(false, || probe(&dropped));
+        clock.advance(super::MAX_AGE);
+        drop(lease);
+        assert_eq!(pool.idle_count(), 0, "到期的引擎还回来不进池");
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "到期的引擎还回来时当场释放"
+        );
+    }
+
+    #[test]
     fn sec_006_pool_idle_release_drops_engines() {
         // REQ: SEC-006
         let clock = FakeClock::new();
