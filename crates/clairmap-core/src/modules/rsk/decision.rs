@@ -20,15 +20,18 @@ pub(super) fn time(value: i64) -> Result<FindingTime, Error> {
     })
 }
 
-pub(super) fn today() -> String {
-    let hlc = Hlc {
-        wall_ms: now_unix_ms(),
-        counter: 0,
-    };
-    rfc3339_hlc(hlc.pack().unwrap_or_default())
-        .chars()
-        .take(10)
-        .collect()
+pub(super) fn local_date(view: &Query<'_>, wall_ms: u64) -> Result<String, Error> {
+    let unix_seconds = i64::try_from(wall_ms / 1_000).map_err(|_| Error::Internal)?;
+    // SQLite 的 localtime 取操作系统的本地时区，包含该时刻适用的夏令时。
+    Ok(view.query_row(
+        "SELECT date(?1,'unixepoch','localtime')",
+        &[unix_seconds.into()],
+        |row| row.get_text(0),
+    )?)
+}
+
+pub(super) fn today(view: &Query<'_>) -> Result<String, Error> {
+    local_date(view, now_unix_ms())
 }
 
 fn target(payload: &FindingDecisionPayload) -> &str {
@@ -138,7 +141,7 @@ pub(super) fn display(
     };
     let since = store::since(view, id, time.hlc.pack().map_err(|_| Error::Integrity)?)?;
     display.expired =
-        *disposition == Disposition::Accepted && until.as_deref().is_some_and(|date| date <= today);
+        *disposition == Disposition::Accepted && until.as_deref().is_some_and(|date| date < today);
     display.state = match (active, disposition) {
         (false, Disposition::Fixed) => FindingState::Fixed,
         (false, _) => FindingState::Gone,
@@ -164,11 +167,22 @@ pub(super) fn refresh(
     id: &str,
     signer: &ClientIdentity,
 ) -> Result<FindingState, Error> {
+    let today = today(&tx.query_view())?;
+    refresh_on(tx, project, id, signer, &today)
+}
+
+fn refresh_on(
+    tx: &mut Tx<'_>,
+    project: &str,
+    id: &str,
+    signer: &ClientIdentity,
+    today: &str,
+) -> Result<FindingState, Error> {
     let display = {
         let view = tx.query_view();
         let row = store::finding(&view, id)?.ok_or(Error::Integrity)?;
         let history = history(&view, project, id, signer)?;
-        display(&view, id, row.active, history.first(), &today())?
+        display(&view, id, row.active, history.first(), today)?
     };
     store::set_display(tx, id, display.state, display.until.as_deref())?;
     Ok(display.state)
@@ -206,6 +220,15 @@ pub(crate) fn decide(
     signer: &ClientIdentity,
     params: FindingDecideParams,
 ) -> Result<FindingDecideResult, Error> {
+    decide_with_clock(session, signer, params, now_unix_ms)
+}
+
+pub(super) fn decide_with_clock(
+    session: &ProjectSession,
+    signer: &ClientIdentity,
+    params: FindingDecideParams,
+    now: impl FnOnce() -> u64,
+) -> Result<FindingDecideResult, Error> {
     validate(&params)?;
     let action = disposition(params.action);
     let target_id = if params.id.len() == 1 {
@@ -217,12 +240,13 @@ pub(crate) fn decide(
     session
         .db
         .write(spec, |tx| {
+            let today = local_date(&tx.query_view(), now())?;
             if let Some(until) = params.until.as_deref() {
                 // 加零天使 SQLite 规范化日期，拒绝它可宽容读取的无效日历日期。
                 let valid = tx
                     .query_view()
                     .query_i64("SELECT coalesce(date(?1,'+0 days')=?1,0)", &[until.into()])?;
-                if valid != 1 {
+                if valid != 1 || until < today.as_str() {
                     return Err(Error::Usage);
                 }
             }
@@ -272,7 +296,7 @@ pub(crate) fn decide(
             let mut states = std::collections::BTreeMap::new();
             for id in &resolved {
                 if !states.contains_key(id) {
-                    states.insert(id.clone(), refresh(tx, &session.id, id, signer)?);
+                    states.insert(id.clone(), refresh_on(tx, &session.id, id, signer, &today)?);
                 }
             }
             let mut detail = AuditDetail::new()

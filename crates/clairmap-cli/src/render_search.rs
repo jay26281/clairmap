@@ -2,8 +2,9 @@
 
 use super::doc::hidden_label;
 use clairmap_contracts::search::{
-    IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchContext, SearchLocation,
-    SearchProjectReason, SearchProjectText, SearchProjectTextTruncation, SearchText,
+    IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchContext, SearchField, SearchKind,
+    SearchLocation, SearchProjectReason, SearchProjectText, SearchProjectTextTruncation,
+    SearchText,
 };
 use clairmap_core::text::Zeroizing;
 use clairmap_core::{commands::CommandError, text::safe_display};
@@ -58,6 +59,15 @@ fn summary(s: &IndexStatus) -> String {
     format!("索引：{label}；待办 {}，失败 {}\n", s.pending, s.failed)
 }
 
+fn kind_label(kind: SearchKind) -> &'static str {
+    match kind {
+        SearchKind::Body => "解析后正文",
+        SearchKind::FileName => "文件名",
+        SearchKind::Source => "来源信息",
+        SearchKind::NoteText => "随手记原文",
+    }
+}
+
 fn render_project_text(data: &Value) -> Option<String> {
     use clairmap_contracts::location::SourceLocation;
     let result: SearchProjectText = serde_json::from_value(data.clone()).ok()?;
@@ -72,7 +82,7 @@ fn render_project_text(data: &Value) -> Option<String> {
             | SourceLocation::Provenance { document_id, .. }
             | SourceLocation::Note { document_id, .. } => document_id,
         };
-        let _ = write!(out, "{}", safe_display(&document));
+        let _ = write!(out, "{} {}", safe_display(&document), kind_label(hit.kind));
         if let Some(hidden) = hit.hidden {
             let _ = write!(out, "（{}）", hidden_label(hidden));
         }
@@ -207,11 +217,13 @@ fn render_text(data: &Value) -> Option<String> {
         }
         let _ = write!(
             out,
-            "{} {:?}/{:?}",
+            "{} {}",
             safe_display(&hit.document_id),
-            hit.kind,
-            hit.field
+            kind_label(hit.kind)
         );
+        if hit.field != SearchField::NoteText {
+            let _ = write!(out, "/{:?}", hit.field);
+        }
         match hit.location {
             SearchLocation::Provenance { provenance_id } => {
                 let _ = write!(out, " 出处 {}", safe_display(&provenance_id));

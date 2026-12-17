@@ -60,15 +60,15 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         project: &'a str,
         fingerprint: &'a str,
         signer: &'a ClientIdentity,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Error> {
+        Ok(Self {
             graph,
             ids,
             project,
             fingerprint,
             signer,
-            today: decision::today(),
-        }
+            today: decision::today(graph.view)?,
+        })
     }
 
     pub fn coverage(&self) -> Result<FindingCoverage, Error> {
@@ -212,11 +212,19 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         risk_read::entity_label(self.graph, id).map_err(snapshot_error)
     }
 
-    pub(super) fn summary(
+    fn summary(
         &self,
         row: &store::Finding,
         history: Option<&[FindingDecisionHistory]>,
     ) -> Result<FindingItem, Error> {
+        self.summary_with_until(row, history).map(|(item, _)| item)
+    }
+
+    pub(super) fn summary_with_until(
+        &self,
+        row: &store::Finding,
+        history: Option<&[FindingDecisionHistory]>,
+    ) -> Result<(FindingItem, Option<String>), Error> {
         let owned;
         let history = match history {
             Some(history) => history,
@@ -272,7 +280,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 label: self.target_label(row)?,
             },
         };
-        Ok(FindingItem {
+        let item = FindingItem {
             id: row.id.clone(),
             finding_type: row.kind,
             subkind: payload.subkind,
@@ -295,7 +303,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             stale: row.fingerprint != self.fingerprint,
             new_evidence_since_decision: states.new_evidence,
             acceptance_expired: states.expired,
-        })
+        };
+        Ok((item, states.until))
     }
 
     pub(super) fn filename(&self, doc: &str) -> Result<String, Error> {
