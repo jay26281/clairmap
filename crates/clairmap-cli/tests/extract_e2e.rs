@@ -41,6 +41,16 @@ fn worker() -> Option<PathBuf> {
     None
 }
 
+fn production_worker() -> Option<PathBuf> {
+    let path = std::env::var_os(PROD_WORKER_ENV)
+        .map(PathBuf::from)
+        .filter(|path| path.is_file());
+    if path.is_none() {
+        eprintln!("跳过：没有设置 {PROD_WORKER_ENV}（生产构建的 worker）");
+    }
+    path
+}
+
 /// 一次 `mention list --json` 的 items（缺省不含退役）。
 fn items(data: &Value) -> &[Value] {
     data["items"].as_array().expect("mention list 的 items")
@@ -434,8 +444,7 @@ fn ext_006_production_plist_field_structure_reaches_credential_matching() {
 
 #[test]
 fn ext_006_bug_22_php_literal_passwords_reach_extraction() {
-    let Some(worker) = std::env::var_os(PROD_WORKER_ENV).map(PathBuf::from) else {
-        eprintln!("跳过：没有设置 {PROD_WORKER_ENV}（生产构建的 worker）");
+    let Some(worker) = production_worker() else {
         return;
     };
     let sandbox = Sandbox::with_worker("php-passwords", &worker);
@@ -488,6 +497,19 @@ $other = ['password' => 'part' . getenv('DB_PASS')];
         );
     }
     assert_eq!(rows.len(), 6, "PHP 反例不应产生凭据");
+    let document = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    assert_file_rule_hits(
+        &sandbox,
+        document,
+        "clairmap.credential/cred.php-define-password",
+        &["Orbit!Acorn27", "Spruce!Cloud82"],
+    );
+    assert_file_rule_hits(
+        &sandbox,
+        document,
+        "clairmap.credential/cred.php-array-password",
+        &["Birch!Basin24", "Cedar!Hill53", "Dune!Crane62"],
+    );
     let run = sandbox.json_data(&["finding", "run", "--all"]);
     assert_eq!(run["caught_up"], true);
     let findings = sandbox.json_data(&["finding", "list"]);
@@ -500,8 +522,7 @@ $other = ['password' => 'part' . getenv('DB_PASS')];
 
 #[test]
 fn ext_006_bug_22_docker_auth_paths_reach_extraction() {
-    let Some(worker) = std::env::var_os(PROD_WORKER_ENV).map(PathBuf::from) else {
-        eprintln!("跳过：没有设置 {PROD_WORKER_ENV}（生产构建的 worker）");
+    let Some(worker) = production_worker() else {
         return;
     };
     let sandbox = Sandbox::with_worker("docker-auth-paths", &worker);
@@ -512,9 +533,13 @@ fn ext_006_bug_22_docker_auth_paths_reach_extraction() {
         br#"{
           "auths": {
             "registry": {"auth": "dGVzdDpTcHJ1Y2UhQ2xvdWQ4Mg=="},
+            "registry.example.test:8443": {"auth": "dGVzdDpDYW5hcnlQaW5lODQ="},
+            "https://docker.example.test/v1/": {"auth": "dGVzdDpDZW50cmFsSGFyYm9y"},
             "invalid": {"auth": "not!base64!"},
-            "other": {"email": "dGVzdDpRdWFydHohUml2ZXIxNg=="}
-          }
+            "other": {"email": "dGVzdDpRdWFydHohUml2ZXIxNg=="},
+            "https://docker.example.test/folder%2Fteam": {"auth": "dGVzdDpEaWZmZXJlbnRTZWdtZW50"}
+          },
+          "auths.registry.lookalike.auth": "dGVzdDpOb3RTdHJ1Y3R1cmVk"
         }"#,
     );
     let array = write_file(
@@ -542,6 +567,9 @@ fn ext_006_bug_22_docker_auth_paths_reach_extraction() {
     let rows = items(&listed);
     for (syntax, expected) in [
         ("无下标的对象键", "dGVzdDpTcHJ1Y2UhQ2xvdWQ4Mg=="),
+        ("含点和端口的仓库名", "dGVzdDpDYW5hcnlQaW5lODQ="),
+        ("含协议和路径的仓库名", "dGVzdDpDZW50cmFsSGFyYm9y"),
+        ("含字面百分号的仓库名", "dGVzdDpEaWZmZXJlbnRTZWdtZW50"),
         ("原有带下标的键", "dGVzdDpCaXJjaCFCYXNpbjI0"),
     ] {
         assert!(
@@ -549,7 +577,7 @@ fn ext_006_bug_22_docker_auth_paths_reach_extraction() {
             "Docker 应命中{syntax}"
         );
     }
-    assert_eq!(rows.len(), 2, "Docker 反例不应命中规则");
+    assert_eq!(rows.len(), 5, "Docker 反例不应命中规则");
     let run = sandbox.json_data(&["finding", "run", "--all"]);
     assert_eq!(run["caught_up"], true);
     let findings = sandbox.json_data(&["finding", "list"]);
@@ -557,6 +585,267 @@ fn ext_006_bug_22_docker_auth_paths_reach_extraction() {
         items(&findings)
             .iter()
             .any(|row| row["type"] == "plaintext_credential")
+    );
+}
+
+#[track_caller]
+fn assert_file_rule_hits(sandbox: &Sandbox, document: &str, rule: &str, expected: &[&str]) {
+    let result = sandbox.json_data(&["rule", "test", rule, "--doc", document]);
+    let hits: Vec<_> = result["hits"]
+        .as_array()
+        .expect("规则命中列表")
+        .iter()
+        .filter(|hit| hit["rule"] == rule)
+        .collect();
+    assert_eq!(hits.len(), expected.len(), "真实文件中 {rule} 的命中数");
+    for value in expected {
+        assert!(
+            hits.iter().any(|hit| hit["raw"] == *value),
+            "真实文件中的 {rule} 漏掉了正例"
+        );
+    }
+}
+
+#[test]
+fn ext_006_bug_22_docker_feedback_file_matches_both_registries() {
+    let Some(worker) = production_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("docker-feedback", &worker);
+    sandbox.init();
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/internet/CI/runner-03/.docker/config.json");
+    let report = sandbox.json_data(&["import", "--until", "graph", &path_arg(&sample)]);
+    assert_eq!(
+        report["parse"]["done"], 1,
+        "生产 worker 应解析 Docker 登录文件"
+    );
+    let document = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    let source: Value = serde_json::from_slice(&std::fs::read(&sample).expect("读取虚构样本"))
+        .expect("虚构样本是 JSON");
+    let expected: Vec<_> = source["auths"]
+        .as_object()
+        .expect("Docker auths")
+        .values()
+        .map(|registry| registry["auth"].as_str().expect("Docker auth"))
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_file_rule_hits(
+        &sandbox,
+        document,
+        "clairmap.config/cfg.docker-auth",
+        &expected,
+    );
+    let listed = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        document,
+        "--rule",
+        "clairmap.config/cfg.docker-auth",
+    ]);
+    assert_eq!(
+        items(&listed).len(),
+        2,
+        "两条 Docker 登录凭据须进入抽取结果"
+    );
+    sandbox.json_data(&["finding", "run", "--all"]);
+    let findings = sandbox.json_data(&[
+        "finding",
+        "list",
+        "--doc",
+        document,
+        "--type",
+        "plaintext_credential",
+    ]);
+    assert_eq!(
+        items(&findings).len(),
+        2,
+        "两条 Docker 登录凭据须产生风险发现"
+    );
+}
+
+#[test]
+fn ext_006_bug_22_winscp_literal_sections_reach_extraction() {
+    let Some(worker) = production_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("winscp-sessions", &worker);
+    sandbox.init();
+    let path = write_file(
+        &sandbox.src(),
+        "WinSCP.ini",
+        br#"[Sessions\demo@192.0.2.50]
+Password=A35C4F5E3B1D296E2C6D6F726D6E7B6A6D3D6C2B6E
+[Sessions\backup-host]
+Password=A35C755E6D593D323332316C390E3433
+[Sessions\office\nested]
+Password=A35C0102031D296E2C6D6F726D6E7B6C
+[Sessions%5Clookalike]
+Password=A35C0102031D296E2C6D6F726D6E7B6A
+[Elsewhere\lookalike]
+Password=A35C0102031D296E2C6D6F726D6E7B6B
+"#,
+    );
+    let report = sandbox.json_data(&["import", "--until", "graph", &path_arg(&path)]);
+    assert_eq!(report["parse"]["done"], 1, "生产 worker 应解析 WinSCP 配置");
+    let document = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    assert_file_rule_hits(
+        &sandbox,
+        document,
+        "clairmap.config/cfg.winscp-password",
+        &[
+            "A35C4F5E3B1D296E2C6D6F726D6E7B6A6D3D6C2B6E",
+            "A35C755E6D593D323332316C390E3433",
+            "A35C0102031D296E2C6D6F726D6E7B6C",
+        ],
+    );
+    let listed = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        document,
+        "--rule",
+        "clairmap.config/cfg.winscp-password",
+    ]);
+    assert_eq!(
+        items(&listed).len(),
+        3,
+        "WinSCP 的三条可逆凭据须进入抽取结果"
+    );
+}
+
+#[test]
+fn ext_006_grf_002_bug_22_fortigate_distinguishes_password_storage() {
+    let Some(worker) = production_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("fortigate-password-storage", &worker);
+    sandbox.init();
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/corpus");
+    for file in [
+        "internet/网络设备/IDC边界/PY-FW-IDC01_backup.conf",
+        "insurance/网络设备/互联网区/HY-FW-INET01_full-config.conf",
+    ] {
+        let path = corpus.join(file);
+        let source = std::fs::read_to_string(&path).expect("读取虚构 FortiGate 配置");
+        let (hashes, enc): (Vec<_>, Vec<_>) = source
+            .lines()
+            .filter_map(|line| line.find(" ENC ").map(|index| &line[index + 1..]))
+            .partition(|value| value.starts_with("ENC SH2"));
+        assert_eq!((hashes.len(), enc.len()), (2, 2));
+        let report = sandbox.json_data(&["import", "--until", "graph", &path_arg(&path)]);
+        assert_eq!(
+            report["parse"]["done"], 1,
+            "生产 worker 应解析 FortiGate 配置"
+        );
+        let document = report["items"][0]["document_id"].as_str().expect("文档 ID");
+        let mentions = sandbox.json_data(&["mention", "list", "--doc", document, "--limit", "500"]);
+        let mentions = items(&mentions);
+        for value in &hashes {
+            assert!(
+                mentions
+                    .iter()
+                    .any(|row| row["type"] == "password_hash" && row["raw"] == *value),
+                "SH2 应归为口令哈希"
+            );
+            assert!(
+                !mentions
+                    .iter()
+                    .any(|row| row["type"] == "credential" && row["raw"] == *value),
+                "SH2 不应归为可逆凭据"
+            );
+        }
+        assert_file_rule_hits(
+            &sandbox,
+            document,
+            "clairmap.credential/cred.hash-fortigate-sh2",
+            &hashes,
+        );
+        assert_file_rule_hits(
+            &sandbox,
+            document,
+            "clairmap.credential/cred.cisco-enc",
+            &enc,
+        );
+        let run = sandbox.json_data(&["finding", "run", "--all"]);
+        assert_eq!(run["caught_up"], true);
+        let findings = sandbox.json_data(&["finding", "list", "--doc", document]);
+        for (values, kind) in [
+            (hashes, "password_hash_exposure"),
+            (enc, "plaintext_credential"),
+        ] {
+            let mut expected: Vec<_> = values
+                .iter()
+                .map(|value| {
+                    mentions
+                        .iter()
+                        .find(|row| row["raw"] == *value)
+                        .expect("存在口令提及")["id"]
+                        .as_str()
+                        .expect("提及 ID")
+                })
+                .collect();
+            for finding in items(&findings).iter().filter(|row| row["type"] == kind) {
+                let detail = sandbox.json_data(&[
+                    "finding",
+                    "show",
+                    finding["id"].as_str().expect("发现 ID"),
+                ]);
+                for evidence in detail["evidence"].as_array().expect("发现证据") {
+                    let mention = &evidence["reference"]["mention_id"];
+                    if expected.iter().any(|id| mention == *id) {
+                        if kind == "password_hash_exposure" {
+                            assert_eq!(finding["severity"], "medium", "SH2 哈希暴露应为中危");
+                        } else {
+                            let remediation =
+                                detail["finding"]["remediation"].as_str().expect("发现说明");
+                            assert!(remediation.contains("这类加密可以直接还原明文"));
+                        }
+                        expected.retain(|id| mention != *id);
+                    }
+                }
+            }
+            assert!(expected.is_empty(), "两条口令都应产生对应的 {kind}");
+        }
+    }
+}
+
+#[test]
+fn ext_006_bug_22_fortigate_ak1_uses_the_hash_rule() {
+    let Some(worker) = production_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("fortigate-ak1", &worker);
+    sandbox.init();
+    let path = write_file(
+        &sandbox.src(),
+        "fortigate.conf",
+        br#"config system admin
+    edit "audit-admin"
+        set password ENC AK1R2aFpMPiASA/Xn2cu9r5GDdWdZSz0vEQL05tjKvK6Qg=
+        set password ENC AK1TooShort=
+    next
+end
+"#,
+    );
+    let report = sandbox.json_data(&["import", "--until", "parse", &path_arg(&path)]);
+    assert_eq!(
+        report["parse"]["done"], 1,
+        "生产 worker 应解析 FortiGate 配置"
+    );
+    let document = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    assert_file_rule_hits(
+        &sandbox,
+        document,
+        "clairmap.credential/cred.hash-fortigate-ak1",
+        &["ENC AK1R2aFpMPiASA/Xn2cu9r5GDdWdZSz0vEQL05tjKvK6Qg="],
+    );
+    assert_file_rule_hits(
+        &sandbox,
+        document,
+        "clairmap.credential/cred.cisco-enc",
+        &[],
     );
 }
 

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::ir::{
-    BlockKind, FieldPathSegment, FieldRecord, FieldStructure, TextOrigin,
+    BlockKind, FieldPathSegment, FieldRecord, FieldRecordKind, FieldStructure, TextOrigin,
 };
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::rulepack::Validator;
@@ -405,8 +405,9 @@ impl ConfigField {
         {
             push(&mut keys, label);
         }
-        if let Some(path) = field.rule_path() {
-            push(&mut keys, &path);
+        let rule_path = field.rule_path();
+        if let Some(path) = &rule_path {
+            push(&mut keys, path);
             if field.label.is_none() {
                 push(&mut keys, legacy_key);
             }
@@ -422,6 +423,13 @@ impl ConfigField {
         let relation_role = label.and_then(|label| ConfigRelationRole::of(field, label));
         if matches!(relation_role, Some(ConfigRelationRole::WxPayMerchant)) {
             push(&mut keys, "wxpay_mch_id");
+        }
+        if label.is_some()
+            && rule_path.is_none()
+            && field.label.is_none()
+            && let Some(path) = quoted_key_path(field)
+        {
+            push(&mut keys, &path);
         }
         Self {
             record: field.record,
@@ -457,6 +465,28 @@ impl ConfigField {
             hidden: false,
         })
     }
+}
+
+/// 含分隔符的字面键用带引号的括号表示，点、端口和反斜杠仍属于原来的键段。
+/// 保留它作为附加的匹配路径，常用的字段名仍是首选键。
+fn quoted_key_path(field: &FieldStructure) -> Option<String> {
+    use std::fmt::Write;
+
+    let mut path = String::new();
+    if field.record.kind == FieldRecordKind::Section {
+        path.push_str("section");
+    }
+    for part in &field.path {
+        match part {
+            FieldPathSegment::Key { name } => {
+                let name = serde_json::to_string(name).ok()?;
+                write!(path, "[{name}]").ok()?;
+            }
+            FieldPathSegment::Index { index } => write!(path, "[{index}]").ok()?,
+            _ => return None,
+        }
+    }
+    Some(path)
 }
 
 impl Field {

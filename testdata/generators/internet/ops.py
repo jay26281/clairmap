@@ -130,10 +130,10 @@ def _netdev(c, ctx):
         rng=c.rng(rel))
     c.add(rel, art, fmt="netdev", tags=["vendor:fortigate"],
           scenario="10·15 支付回调超时排障时，聂远怀疑去汇岚的隧道在抖，从 PY-FW-IDC01 上整份 show 下来留底；"
-                   "隧道 PSK、栈桥云 NOC 远程管理员和对接 SSO 的绑定口令都在里面，后两者是 FortiOS 可逆 ENC 串",
+                   "隧道 PSK 和对接 SSO 的绑定口令是可逆 ENC 串，远程管理员口令以 SH2 哈希保存",
           planted=cred_plants(art) + [P("host", fw["name"], "hostname"), P("ip", fw["wan"], "wan1 地址"),
                                       P("ip", "198.51.100.66", "IPsec remote-gw"), P("ip", ctx.SYS["sso"]["ip"], "LDAP 服务器")],
-          risks=["privileged_account_exposure", "plaintext_credential"])
+          risks=["privileged_account_exposure", "plaintext_credential", "password_hash_exposure"])
 
 
 # ============================================================================ 运维连接

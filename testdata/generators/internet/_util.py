@@ -48,14 +48,18 @@ def stored(art, prefix):
 
 
 def cred_plants(art, where_prefix=""):
-    """把工具返回的 credentials 变成 planted：明文存的记 credential，其余记 password_hash（note 写明文与算法）。"""
+    """把工具返回的凭据写成 planted，FortiOS 可逆 ENC 记 credential。"""
     out = []
     for cr in art.meta.get("credentials", []):
         where = (where_prefix + cr["field"]).strip()
         if cr["stored"] == cr["plaintext"]:
             out.append(P("credential", cr["stored"], where))
         else:
-            out.append(P("password_hash", cr["stored"], where, "明文 %s（%s）" % (cr["plaintext"], cr["algorithm"])))
+            note = "明文 %s（%s）" % (cr["plaintext"], cr["algorithm"])
+            if cr.get("storage") == "obfuscated":
+                out.append(P("credential", cr["stored"], where, note, attributes={"storage": "obfuscated"}))
+            else:
+                out.append(P("password_hash", cr["stored"], where, note))
         if cr.get("account") and cr["account"] not in ("enable", "super"):
             out.append(P("account", cr["account"], where))
     seen, uniq = set(), []

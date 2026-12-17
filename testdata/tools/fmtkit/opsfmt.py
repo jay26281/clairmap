@@ -97,9 +97,12 @@ def _rbytes(rng: random.Random, n: int) -> bytes:
 
 
 def _cred(field: str, account: Optional[str], plaintext: Optional[str], stored: str, algorithm: str,
-          real: bool) -> dict:
-    return {"field": field, "account": account, "plaintext": plaintext, "stored": stored,
+          real: bool, *, storage: Optional[str] = None) -> dict:
+    info = {"field": field, "account": account, "plaintext": plaintext, "stored": stored,
             "algorithm": algorithm, "real": real}
+    if storage is not None:
+        info["storage"] = storage
+    return info
 
 
 def _finish(text: str, *, texts: Iterable, ext: str, encoding: str = "utf-8", crlf: bool = False,
@@ -1420,7 +1423,8 @@ def write_fortigate(*, hostname: str, admins: Sequence[Mapping] = (), interfaces
                   "        set psksecret ENC " + enc, "    next"]
             texts += [v["name"], v["remote_gw"]]
             creds.append(_cred("ipsec %s psksecret" % v["name"], None, v["psk"], "ENC " + enc,
-                               "FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥）", True))
+                               "FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥）", True,
+                               storage="obfuscated"))
         L.append("end")
     if ldap:
         L.append("config user ldap")
@@ -1432,7 +1436,8 @@ def write_fortigate(*, hostname: str, admins: Sequence[Mapping] = (), interfaces
                   "        set password ENC " + enc, "    next"]
             texts += [v["name"], v["server"], v["dn"], v["username"]]
             creds.append(_cred("user ldap %s password" % v["name"], v["username"], v["password"], "ENC " + enc,
-                               "FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥）", True))
+                               "FortiOS 可逆 ENC（AES-128-CBC，CVE-2019-6693 公开密钥）", True,
+                               storage="obfuscated"))
         L.append("end")
     L += list(extra_lines)
     texts += list(extra_lines)

@@ -273,6 +273,11 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
             !candidate.mentions.is_empty()
                 && candidate.mentions.iter().all(|m| m.source == Source::Model)
         });
+        let reversible = kind == FindingType::PlaintextCredential
+            && candidate
+                .mentions
+                .iter()
+                .any(|m| self.index.property(m, "storage") == Some("obfuscated"));
         let role = match kind {
             FindingType::SensitiveHiddenContent => EvidenceRole::Location,
             _ => EvidenceRole::Subject,
@@ -333,10 +338,13 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
         );
         let evidence_count = candidate.evidence.len() as u64;
         candidate.evidence.truncate(MAX_EVIDENCE);
-        let remediation = subkind
+        let mut remediation = subkind
             .remediation
             .replace("{documents}", &document_count.to_string())
             .replace("{accounts}", &accounts.to_string());
+        if reversible {
+            remediation.insert_str(0, "这类加密可以直接还原明文。");
+        }
         self.output.findings.push(FindingDraft {
             id,
             aliases,

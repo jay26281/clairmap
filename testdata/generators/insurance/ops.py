@@ -148,7 +148,7 @@ def _netdev(c, ctx):
           scenario="互联网出口防火墙整机配置备份，涉及再保数据交换隧道 TO-TAIHENG-RE 的预共享密钥和对接 AD 认证的绑定口令",
           planted=cred_plants(art) + [P("host", fw["name"], "hostname"), P("ip", fw["wan"], "wan1 地址"),
                                       P("ip", "198.51.100.90", "IPsec remote-gw"), P("ip", S["ad"]["ip"], "LDAP 服务器")],
-          risks=["privileged_account_exposure", "plaintext_credential"])
+          risks=["privileged_account_exposure", "plaintext_credential", "password_hash_exposure"])
 
 
 # ============================================================================ 运维连接

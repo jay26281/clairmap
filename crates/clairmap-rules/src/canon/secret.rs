@@ -76,6 +76,18 @@ pub(crate) fn canonical_connection_string(text: &str) -> Result<String, CanonErr
 /// 口令哈希：十六进制转小写；`$` 前缀类原值（ontology.md 2.2 的 password_hash 行）。
 pub(crate) fn canonical_password_hash(text: &str) -> Result<String, CanonError> {
     let value = trim_ascii_ws(text);
+    // FortiOS 的 ENC 是配置语法的一部分，规范值只留带 SH2 或 AK1 前缀的摘要。
+    let value = value
+        .split_once([' ', '\t'])
+        .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("ENC"))
+        .map(|(_, hash)| trim_ascii_ws(hash))
+        .filter(|hash| {
+            matches!(
+                (hash.get(..3), hash.len()),
+                (Some("SH2"), 63) | (Some("AK1"), 47)
+            )
+        })
+        .unwrap_or(value);
     if value.is_empty() || value.len() > 4096 || has_space_or_control(value) {
         return Err(CanonError::Invalid);
     }

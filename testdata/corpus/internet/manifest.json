@@ -6282,7 +6282,7 @@
       "path": "网络设备/IDC边界/PY-FW-IDC01_backup.conf",
       "appendix_b": "网络设备配置",
       "format": "netdev",
-      "scenario": "10·15 支付回调超时排障时，聂远怀疑去汇岚的隧道在抖，从 PY-FW-IDC01 上整份 show 下来留底；隧道 PSK、栈桥云 NOC 远程管理员和对接 SSO 的绑定口令都在里面，后两者是 FortiOS 可逆 ENC 串",
+      "scenario": "10·15 支付回调超时排障时，聂远怀疑去汇岚的隧道在抖，从 PY-FW-IDC01 上整份 show 下来留底；隧道 PSK 和对接 SSO 的绑定口令是可逆 ENC 串，远程管理员口令以 SH2 哈希保存",
       "features": [],
       "planted": [
         {
@@ -6358,7 +6358,8 @@
       ],
       "risks": [
         "privileged_account_exposure",
-        "plaintext_credential"
+        "plaintext_credential",
+        "password_hash_exposure"
       ]
     },
     {

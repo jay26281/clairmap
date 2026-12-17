@@ -897,10 +897,10 @@ severity = "high"
 produces = "credential"
 confidence = 0.75
 
-# `WinSCP.ini` 的 `[Sessions\<会话名>]` 节 `Password=`：十六进制的可逆混淆（与主机名、用户名异或）。
+# WinSCP.ini 的 Sessions 节中，反斜杠在结构化路径的节名里按 JSON 字符串转义。
 [rules.matcher]
 type = "key_value"
-key_pattern = '(?:^|\\)(?i-u:sessions)\\[!-~ ]{1,128}\.(?i-u:password)$'
+key_pattern = '''(?i-u)(?:(?:^|\\)sessions\\[!-~ ]{1,128}\.password|^section\["sessions\\\\(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\["\\]){1,128}"\](?:\["(?:[\x20-\x21\x23-\x5b\x5d-\x7e]|\\["\\])+"\])*\["password"\])$'''
 value_pattern = '^(?P<value>[0-9A-Fa-f]{16,1024})$'
 value_group = "value"
 
@@ -921,6 +921,10 @@ expect_attributes = [{ name = "credential_kind", value = "password" }, { name = 
 text = "Sessions\\backup-host.Password = A35C755E6D593D323332316C390E3433"
 expect = "A35C755E6D593D323332316C390E3433"
 expect_attributes = [{ name = "credential_kind", value = "password" }, { name = "storage", value = "obfuscated" }]
+
+[[rules.examples.positive]]
+text = 'section["Sessions\\demo@192"]["0"]["2"]["50"]["Password"] = A35C4F5E3B1D296E2C6D6F726D6E7B6A6D3D6C2B6E'
+expect = "A35C4F5E3B1D296E2C6D6F726D6E7B6A6D3D6C2B6E"
 
 [[rules.examples.negative]]
 text = "Sessions\\demo@192.0.2.50.UserName = demo"
@@ -1115,10 +1119,10 @@ severity = "high"
 produces = "credential"
 confidence = 0.6
 
-# `config.json` 的 `auths.<registry>.auth`：`用户名:口令` 的 Base64，兼容带下标的旧键路径。
+# 仓库名可能包含点、端口或 URL 路径，带引号的路径把这些字符保留在同一个键段。
 [rules.matcher]
 type = "key_value"
-key_pattern = '^(?i-u)auths(?:\[[0-9]+\])?\.[a-z0-9_.:\[\]/-]+\.auth$'
+key_pattern = '''^(?i-u)(?:auths(?:\[[0-9]+\])?\.[a-z0-9_.:\[\]/%-]+\.auth|\["auths"\](?:\[[0-9]+\])?\["[a-z0-9_.:\[\]/%-]+"\]\["auth"\])$'''
 value_pattern = '^(?P<value>[A-Za-z0-9+/=]{8,1024})$'
 value_group = "value"
 
@@ -1136,6 +1140,13 @@ text = "auths.registry.example.com.auth = ZGVtbzpEZW1vUGFzc3dvcmQyMDI3"
 expect = "ZGVtbzpEZW1vUGFzc3dvcmQyMDI3"
 expect_normalized = "ZGVtbzpEZW1vUGFzc3dvcmQyMDI3"
 expect_attributes = [{ name = "credential_kind", value = "password" }]
+
+[[rules.examples.positive]]
+text = '["auths"]["registry.example.com"]["auth"] = ZGVtbzpEZW1vUGFzc3dvcmQyMDI3'
+expect = "ZGVtbzpEZW1vUGFzc3dvcmQyMDI3"
+
+[[rules.examples.negative]]
+text = '["auths.registry.example.com.auth"] = ZGVtbzpEZW1vUGFzc3dvcmQyMDI3'
 
 [[rules.examples.negative]]
 text = "auths[0].registry.example.com.email = demo@example.com"
