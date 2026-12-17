@@ -3,6 +3,80 @@
 use super::*;
 
 #[test]
+fn sch_001_text_labels_note_and_body_hits() {
+    let excerpt = serde_json::json!({
+        "text": "样例文本", "start": 0, "end": 12, "cut_before": false, "cut_after": false
+    });
+    let data = serde_json::json!({
+        "scope": "project", "projects": [], "not_visited_projects": 0, "truncated": false,
+        "hits": [
+            {
+                "kind": "note_text", "field": "note_text", "masked": false, "excerpt": excerpt,
+                "project_id": "project", "document_id": "document",
+                "location": {"type": "note", "note_id": "note", "version_id": "version"}
+            },
+            {
+                "kind": "body", "field": "text", "masked": false, "excerpt": excerpt,
+                "project_id": "project", "document_id": "document",
+                "location": {"type": "block", "generation": 1, "block_seq": 0}
+            }
+        ]
+    });
+    let shown = render::text("search.text", &data);
+    assert!(
+        shown.contains("随手记原文"),
+        "search text 缺少随手记原文类型"
+    );
+    assert!(
+        shown.contains("解析后正文"),
+        "search text 缺少解析后正文类型"
+    );
+    assert!(!shown.contains("NoteText"));
+    assert_eq!(shown.matches("样例文本").count(), 2);
+}
+
+#[test]
+fn sch_001_project_text_labels_note_and_body_hits_with_identical_excerpts() {
+    let excerpt = serde_json::json!({
+        "text": "样例文本", "start": 0, "end": 12, "cut_before": false, "cut_after": false
+    });
+    let data = serde_json::json!({
+        "coverage": {"project_id": "project", "state": "searched", "masked": false, "budget": false},
+        "truncated": false,
+        "hits": [
+            {
+                "kind": "note_text", "excerpt": excerpt,
+                "location": {
+                    "type": "note", "project_id": "project", "document_id": "document",
+                    "note_id": "note", "version_id": "version", "field": "note_text"
+                }
+            },
+            {
+                "kind": "body", "excerpt": excerpt,
+                "location": {
+                    "type": "block", "project_id": "project", "document_id": "document",
+                    "generation": 1, "block_id": "block", "field": "text"
+                }
+            }
+        ]
+    });
+    let shown = render::text("search.project-text", &data);
+    let rows: Vec<_> = shown
+        .lines()
+        .filter(|line| line.contains("样例文本"))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows[0].contains("随手记原文"),
+        "search project-text 缺少随手记原文类型"
+    );
+    assert!(
+        rows[1].contains("解析后正文"),
+        "search project-text 缺少解析后正文类型"
+    );
+}
+
+#[test]
 fn sch_001_project_text_reports_all_detected_truncation_reasons() {
     let shown = render::text(
         "search.project-text",
@@ -176,9 +250,16 @@ fn sch_001_arc_006_arc_007_search_cli_argv_and_stdin_use_one_contract() {
     assert_eq!(data_of(&run)["remaining"], 0);
     let argv = plain(&temp, &["clairmap", "search", "text", "试文", "--json"]);
     assert_eq!(argv.code, 0, "{}", argv.stderr);
+    assert_eq!(data_of(&argv)["hits"][0]["kind"], "note_text");
     let parsed: clairmap_contracts::search::SearchText =
         serde_json::from_value(data_of(&argv)).unwrap();
     assert_eq!(parsed.hits.len(), 1);
+    let project = plain(
+        &temp,
+        &["clairmap", "search", "project-text", "试文", "--json"],
+    );
+    assert_eq!(project.code, 0, "{}", project.stderr);
+    assert_eq!(data_of(&project)["hits"][0]["kind"], "note_text");
     let stdin = ScriptedIo::with_stdin("试文\r\n不读取第二行".as_bytes());
     let masked = clairmap_io(
         &temp,
