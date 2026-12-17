@@ -152,6 +152,15 @@ pub(crate) fn mention_page(
     filter: &MentionListParams,
     masked: bool,
 ) -> Result<MentionList, SqlError> {
+    mention_page_with_coverage(view, filter, masked).map(|(page, _)| page)
+}
+
+/// 返回本页结果及是否有覆盖无法核对、已经用占位替代的内容。
+pub(crate) fn mention_page_with_coverage(
+    view: &Query<'_>,
+    filter: &MentionListParams,
+    masked: bool,
+) -> Result<(MentionList, bool), SqlError> {
     let limit = filter.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX);
     let after_id = filter.cursor.as_deref().and_then(display_cursor_id);
     let cursor = filter
@@ -208,11 +217,14 @@ pub(crate) fn mention_page(
             }
         })
         .collect::<Result<_, SqlError>>()?;
-    Ok(MentionList {
-        items,
-        next_cursor,
-        masked,
-    })
+    Ok((
+        MentionList {
+            items,
+            next_cursor,
+            masked,
+        },
+        projection.coverage_incomplete,
+    ))
 }
 
 /// `mention show`（只读）：没有这个提及时为 `None`。`masked` 为真时秘密类型的原文与规范值整值遮挡。
@@ -305,9 +317,10 @@ pub(crate) fn mention_show_output(
     view: &Query<'_>,
     id: &str,
     masked: bool,
-) -> Result<Option<MentionShowOutput>, SqlError> {
+) -> Result<Option<(MentionShowOutput, bool)>, SqlError> {
     if !masked {
-        return mention_detail(view, id, false).map(|value| value.map(MentionShowOutput::Plain));
+        return mention_detail(view, id, false)
+            .map(|value| value.map(|detail| (MentionShowOutput::Plain(detail), false)));
     }
     let Some(row) = store::mention_by_id(view, id)? else {
         return Ok(None);
@@ -340,7 +353,7 @@ pub(crate) fn mention_show_output(
         .collect::<Result<_, _>>()?;
     let attributes: Vec<AttributePair> =
         serde_json::from_str(&row.attributes).map_err(|_| SqlError::row_shape(15))?;
-    Ok(Some(MentionShowOutput::Projected(MentionDisplayV1 {
+    let detail = MentionShowOutput::Projected(MentionDisplayV1 {
         projection: MentionProjectionVersion::MentionDisplayV1,
         mention,
         confidence_evidence: Some(clairmap_rules::engine::confidence::explain(
@@ -352,13 +365,15 @@ pub(crate) fn mention_show_output(
         children,
         retired: row.deleted,
         masked,
-    })))
+    });
+    Ok(Some((detail, project.coverage_incomplete)))
 }
 
 struct MentionProjection<'a, 'db> {
     view: &'a Query<'db>,
     // 每页有限个文档；缓存预算用完后遮掉尚未核实的条目，不误称其安全。
     docs: HashMap<String, Option<ProjectionDoc>>,
+    coverage_incomplete: bool,
 }
 
 struct ProjectionDoc {
@@ -371,16 +386,20 @@ impl<'a, 'db> MentionProjection<'a, 'db> {
         Self {
             view,
             docs: HashMap::new(),
+            coverage_incomplete: false,
         }
     }
 
     fn project(&mut self, row: &StoredMention) -> Result<MentionRow, SqlError> {
         let mut item = row_of(row, false);
         // 旧代次、跨块拼接和无法从当前 IR 证明原文来源时不应用原始偏移。
-        let raw = if !row.deleted && row.parts.is_none() && !display::mask_whole(item.entity_type) {
-            self.project_raw(row)?
-        } else {
+        let raw = if display::mask_whole(item.entity_type) {
             None
+        } else if row.deleted || row.parts.is_some() {
+            self.coverage_incomplete = true;
+            None
+        } else {
+            self.project_raw(row)?
         };
         let (text, unmodified) = raw.unwrap_or_else(|| (display::MASK.to_string(), false));
         item.raw = text;
@@ -402,17 +421,27 @@ impl<'a, 'db> MentionProjection<'a, 'db> {
             let coverage = self.coverage(&row.document_id)?;
             self.docs.insert(row.document_id.clone(), coverage);
         }
-        let Some(doc) = self.docs.get(&row.document_id).and_then(Option::as_ref) else {
-            return Ok(None);
-        };
-        let Some(text) = doc.blocks.get(&row.block_id) else {
+        let Some((doc, text)) = self
+            .docs
+            .get(&row.document_id)
+            .and_then(Option::as_ref)
+            .and_then(|doc| doc.blocks.get(&row.block_id).map(|text| (doc, text)))
+        else {
+            self.coverage_incomplete = true;
             return Ok(None);
         };
         let span = row.span_start as usize..row.span_end as usize;
         if text.get(span.clone()) != Some(row.raw.as_str()) {
+            self.coverage_incomplete = true;
             return Ok(None);
         }
-        let projected = doc.spans.plan(&row.block_id, text).window(span);
+        let plan = doc.spans.plan(&row.block_id, text);
+        // 提及列表或详情中的字段可整体遮挡，短值也不必随原文发出。
+        if doc.spans.has_unmasked_short(&plan, text, span.clone()) {
+            return Ok(None);
+        }
+        let projected = plan.window(span);
+        self.coverage_incomplete |= projected.incomplete;
         Ok(Some((projected.text.into_owned(), !projected.masked)))
     }
 

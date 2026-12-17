@@ -9,9 +9,9 @@ use clairmap_rules::canon::{CanonInput, Scope, canonical, frozen::SECRET_QUERY_K
 // 单次处理一个 IR 块或一个值。URL 上限与规范化一致；重复和交叠的 URL 另受总扫描预算约束。
 pub(crate) const MASK: &str = MASKED_VALUE;
 
-const MAX_SOURCE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 const MAX_URL_BYTES: usize = 16 * 1024;
-const MAX_RANGES: usize = 65_536;
+pub(crate) const MAX_RANGES: usize = 65_536;
 
 /// 即使没有单独的秘密子候选，这些类型也一律整值遮挡。
 pub(crate) fn mask_whole(entity_type: EntityType) -> bool {
@@ -130,6 +130,11 @@ impl<'a> Projection<'a> {
         self.window(0..self.source.map_or(0, str::len))
     }
 
+    /// 判断原文区间是否已有遮挡，无须构造显示文本。
+    pub(crate) fn masks_any(&self, range: &Range<usize>) -> bool {
+        self.source.is_none() || self.whole || self.overlapping(range).next().is_some()
+    }
+
     /// 按原文的 UTF-8 边界选取窗口；先合并所有掩码，窗口即使切进秘密也只输出固定占位符。
     /// 无效窗口同样封闭；返回的标记不携带窗口的源字节坐标。
     pub(crate) fn window(&self, window: Range<usize>) -> Projected<'a> {
@@ -142,13 +147,7 @@ impl<'a> Projection<'a> {
         if self.whole {
             return Projected::placeholder(false);
         }
-        let first = self
-            .masks
-            .partition_point(|mask| mask.bytes.end <= window.start);
-        let mut overlaps = self.masks[first..]
-            .iter()
-            .take_while(|mask| mask.bytes.start < window.end)
-            .peekable();
+        let mut overlaps = self.overlapping(&window).peekable();
         if plain.is_empty() || overlaps.peek().is_none() {
             return Projected {
                 text: Cow::Borrowed(plain),
@@ -171,6 +170,15 @@ impl<'a> Projection<'a> {
             masked: true,
             incomplete,
         }
+    }
+
+    fn overlapping(&self, range: &Range<usize>) -> impl Iterator<Item = &Mask> {
+        let first = self
+            .masks
+            .partition_point(|mask| mask.bytes.end <= range.start);
+        self.masks[first..]
+            .iter()
+            .take_while(|mask| mask.bytes.start < range.end)
     }
 }
 
