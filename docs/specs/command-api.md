@@ -1070,6 +1070,7 @@ clairmap mention show men_0192f3c17a2e7b108c3d5e4f60718293
 - **过滤**（取“与”）：`--doc`（这一份文档）、`--entity-type`（实体类型代码，取值同 ontology.md 2.2；不是 `--type`——选项名由参数字段 `entity_type` 派生，注册表没有别名机制）、`--rule`（`<包 ID>/<规则 ID>`）、`--flag`（`example`、`partial`、`unbound`）。缺省不列已退役（墓碑）的提及，`--include-retired` 才列。
 - **分页**：`--limit` 缺省 50、上限 1000（超出按上限）；排序键是（文档 ID、块 ID、起始偏移、提及 ID），`--cursor` 是上一页输出的 `next_cursor`（不透明字符串；遮挡结果只含提及 ID，不编码原始偏移），最后一页没有 `next_cursor`。
 - **输出**（`cli.mention-list`）：`items` 每行 `id`、`document_id`、`type`、可选的 `block_id` 和 `span`（遮挡时省略原始 `span`）、`raw`、`normalized`（可空）、`rule`（不是规则抽取器时省略）、`confidence`、`flags`、`parent`、`retired`；`next_cursor`；`masked`。文本输出每行“类型  值  规则  置信度  标记”，值经 `safe_display` 转义（第 12.5 节）。`raw` 与 `normalized` 在 Schema 里标 `untrusted`（资料内容，第 2 节）。
+  - 遮挡模式下，终端按本页实际列出的值给出遮挡说明。无法核对敏感值覆盖而改用占位时，提示“部分内容无法核对”。
 - **`mention show <提及 ID>`**（`cli.mention-show`）：`mention`（契约 `Mention` 的全部字段：ID、文档、块、区间、类型、原文、规范值、抽取器与规则、置信度、属性、附加区间、父提及、`pack_version`、`canon_v`）、`evidence`（复合提及的每个区间各一条：文档 ID、块 ID、字节区间）、`candidates`（同一区间上其他类型的候选，全部保留，仲裁在切片 9）、`children`（以它为父提及的嵌套提及）、`retired`、`masked`。提及不存在 `NOT_FOUND`。
 - **遮挡**（SEC-012，D153）：秘密类型、连接串与 webhook 整值遮挡。其它值根据同代 IR 与候选的可信坐标投影，也遮挡与本文档已识别秘密原值逐字匹配的区间。字段内还有未遮挡的短秘密值，或无法证明覆盖时，使用固定占位。候选包括仲裁输家。遮挡的 `mention show` 返回 `projection=mention_display_v1` 的 `cli.mention-display`；不给源区间和未核实属性，`evidence` 仍带文档与块 ID。未遮挡保持原结构，不改存储 `Mention`。
 
