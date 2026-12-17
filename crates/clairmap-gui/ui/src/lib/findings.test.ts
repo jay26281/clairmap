@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decideParams, evidenceLocateParams, exportParams, listParams, REASONS_FOR, reasonRequired, shortValue, subjectText, type FindingEvidence } from "./findings";
+import { decideParams, drain, evidenceLocateParams, exportParams, listParams, REASONS_FOR, reasonRequired, shortValue, subjectText, type FindingEvidence } from "./findings";
 
 describe("finding list params", () => {
   const all = () => true;
@@ -104,5 +104,53 @@ describe("finding export params", () => {
       rows: "evidence",
       without_values: true,
     });
+  });
+});
+
+describe("证据逐条取数在离开发现页后停下（BUG-10）", () => {
+  it("prv_004_evidence_drain_stops_when_left：页面关了就不再取下一条，已发出的照常做完", async () => {
+    const started: number[] = [];
+    let alive = true;
+    const release: (() => void)[] = [];
+    const done = drain(
+      Array.from({ length: 20 }, (_, index) => index),
+      4,
+      (item) =>
+        new Promise<void>((resolve) => {
+          started.push(item);
+          release.push(resolve);
+        }),
+      () => alive,
+    );
+    await Promise.resolve();
+    expect(started).toEqual([0, 1, 2, 3]);
+    alive = false;
+    while (release.length > 0) {
+      release.shift()!();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    await done;
+    expect(started).toEqual([0, 1, 2, 3]);
+  });
+
+  it("页面一直在：全部取完", async () => {
+    const seen: number[] = [];
+    await drain([1, 2, 3, 4, 5], 2, async (item) => void seen.push(item), () => true);
+    expect(seen.sort()).toEqual([1, 2, 3, 4, 5]);
+  });
+});
+
+describe("实体证据的原文片段在离开实体页后停下（BUG-10）", () => {
+  it("prv_004_entity_snippets_stop_when_left：实体页用同一个 drain 逐条取 doc.locate，页面关了就不再发", async () => {
+    const located: string[] = [];
+    let alive = true;
+    await drain(["e1", "e2", "e3", "e4", "e5", "e6"], 4, async (key) => {
+      located.push(key);
+      alive = false;
+    }, () => alive);
+    // 4 路各取了第一条（同步启动）之后页面关了：一条也不再多取
+    expect(located.length).toBeLessThanOrEqual(4);
+    expect(located).not.toContain("e5");
   });
 });

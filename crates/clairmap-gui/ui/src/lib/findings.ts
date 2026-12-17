@@ -387,3 +387,19 @@ export function scoreText(score: number): string {
 export function decisionDisposition(entry: FindingDecisionHistory): DecideAction {
   return entry.payload.kind === "clear_disposition" ? "reopen" : entry.payload.disposition;
 }
+
+/**
+ * 用 `parallel` 路依次处理 `items`：每一路做完一条再取下一条。`alive()` 为假（页面已关）时不再取下一条，
+ * 已经发出的那几条照常做完（BUG-10：发现详情为证据逐条取文件名与片段，离开发现页后不再接着取）。
+ */
+export async function drain<T>(items: readonly T[], parallel: number, work: (item: T) => Promise<void>, alive: () => boolean): Promise<void> {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (alive() && next < items.length) {
+      const item = items[next] as T;
+      next += 1;
+      await work(item);
+    }
+  };
+  await Promise.all(Array.from({ length: parallel }, worker));
+}

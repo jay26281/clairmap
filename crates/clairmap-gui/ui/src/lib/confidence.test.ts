@@ -151,3 +151,22 @@ describe("实体的主要信号", () => {
     expect(count).toBe(STRONGEST_LOOKUPS);
   });
 });
+
+describe("主要信号在离开实体页后停下（BUG-10）", () => {
+  it("prv_004_strongest_evidence_stops_when_left：页面关了就不再取下一条 mention.show", async () => {
+    const calls: string[] = [];
+    let alive = true;
+    const found = await strongestEvidence(
+      0.99,
+      ["a", "b", "c", "d"],
+      async (id) => {
+        calls.push(id);
+        alive = false; // 第一条回来之前页面就关了
+        return { confidence: 0.5 };
+      },
+      () => alive,
+    );
+    expect(calls).toEqual(["a"]);
+    expect(found).toBe(null);
+  });
+});
