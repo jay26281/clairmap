@@ -443,7 +443,14 @@ fn engine_command(
     };
     let engine = &engine;
     // 影响呈现的参数现在取出（只取有没有）：参数随后移交给引擎，笔记正文不再多复制一份。
-    let invocation = render::Invocation::of(spec.name, &params);
+    let mut invocation = render::Invocation::of(spec.name, &params);
+    let search_mask_probe = (!context.json && spec.name == "search.project-text").then(|| {
+        serde_json::json!({
+            "query": params["query"].as_str().and_then(|query| query.split_whitespace().next()),
+            "doc": params["document"],
+            "limit": 1,
+        })
+    });
     let mut hints = Vec::new();
     let console = context.terminal.console;
     let mut preview_error = None;
@@ -496,6 +503,17 @@ fn engine_command(
             ));
     let mut output = match result {
         Ok(reply) => {
+            if let Some(mut probe) = search_mask_probe
+                && let Some(project) = render::search::window_limited_project(&reply.data)
+            {
+                // 项目全文交付原值，覆盖状态里的 masked 恒为 false。用同项目的只读检索确认后续命令的遮挡状态。
+                probe["project"] = Value::from(project);
+                invocation.project_text_follow_up_mask = engine
+                    .run_command("search.text", probe)
+                    .ok()
+                    .and_then(|reply| render::search::single_project_mask(&reply.data))
+                    .unwrap_or(true);
+            }
             let qa_cancelled = spec.name == "qa.ask" && reply.data["status"] == "cancelled";
             let project_mask_override = !context.json
                 && spec.name == "config.get"
