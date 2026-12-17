@@ -98,7 +98,7 @@ describe("后台推进不空转（BUG-28）", () => {
   it("plt_019 兜底：一次推进各段处理数都是 0、又没中断或让行，就照没进展退避，不管说没说追平", async () => {
     expect(afterRun(true, nothing(true))).toBe("backoff");
     expect(afterRun(true, nothing(false))).toBe("backoff");
-    // 全部失败也算没进展：沙箱用不了时文档都失败，照样退避
+    // 契约里不会出现的组合，只是多锁一种情况：processed 本来就“成功与失败都算”（contracts 的 SegmentRun），失败数单独不算进展
     expect(afterRun(true, { caught_up: false, segments: [{ segment: "parse", processed: 0, failed: 4, remaining: 0, state: "idle" }] })).toBe("backoff");
     // 例外照旧：让行等前台、取消回到开头、有进展接着发
     expect(afterRun(true, { ...nothing(true), yielded: true })).toBe("wait_foreground");
@@ -110,6 +110,15 @@ describe("后台推进不空转（BUG-28）", () => {
     const gaps = loop.sends.slice(1).map((at, index) => at - loop.sends[index]!);
     expect(gaps.slice(0, 7)).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
     await loop.stop();
+  });
+
+  it("plt_019 兜底的例外：零进展但这次用完了预算（核心一直在干活，如单项的图谱投影或索引跨片），不算没进展", () => {
+    // 核心一轮有进展就推到预算用完，没进展才提前收；所以预算用完时处理数全 0 也不是空转，且本来至多 30 秒一次
+    expect(afterRun(true, { ...nothing(false), budget_reached: true })).toBe("again");
+    expect(afterRun(true, { ...nothing(true), budget_reached: true })).toBe("idle");
+    // 没用完预算就零进展（等锁、等待、沙箱不可用那种立即返回的）：照旧退避
+    expect(afterRun(true, { ...nothing(false), budget_reached: false })).toBe("backoff");
+    expect(afterRun(true, { ...nothing(true), budget_reached: false })).toBe("backoff");
   });
 
   it("plt_019 空闲那一觉在写命令结束时立即醒来：先取状态，有待办就马上推进", async () => {

@@ -319,7 +319,7 @@ export function etaParts(secs: number | undefined): { unit: "lt_minute" | "minut
  * - `idle`：有推进并且已追平：不立即重发，等一个空闲间隔（写命令结束、窗口回到前台、切换项目时提前醒）再看状态。
  *   只信可能过时的状态会空转：追平后读到的状态还说有待办，就会连发（BUG-28）。
  * - `backoff`：调用失败，或各段处理数都是 0（别的程序占着锁、沙箱用不了、核心与状态说法对不上……）：退避再试。
- *   零进展不管说没说追平都退避，失败数不算进展。
+ *   零进展不管说没说追平都退避，失败数不算进展；例外是这次用完了预算（`budget_reached`）：核心整段都在干活，不是空转。
  */
 export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wait_foreground" | "again" | "idle" | "backoff" {
   if (!ok || !run) {
@@ -331,7 +331,8 @@ export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wai
   if (run.interrupted) {
     return "again";
   }
-  const progressed = run.segments.some((segment) => segment.processed > 0);
+  // 用完了预算也算在干活：核心一轮有进展就推到预算用完，没进展才提前收（单项的图谱投影或索引跨片时处理数可能是 0）。
+  const progressed = run.segments.some((segment) => segment.processed > 0) || run.budget_reached === true;
   if (!progressed) {
     return "backoff";
   }
