@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decideParams, evidenceLocateParams, exportParams, listParams, REASONS_FOR, reasonRequired, shortValue, subjectText, type FindingEvidence } from "./findings";
+import { decideParams, drain, evidenceLocateParams, exportParams, listParams, REASONS_FOR, reasonRequired, shortValue, subjectText, type FindingEvidence } from "./findings";
 
 describe("finding list params", () => {
   const all = () => true;
@@ -104,5 +104,39 @@ describe("finding export params", () => {
       rows: "evidence",
       without_values: true,
     });
+  });
+});
+
+describe("证据逐条取数在离开发现页后停下（BUG-10）", () => {
+  it("prv_004_evidence_drain_stops_when_left：页面关了就不再取下一条，已发出的照常做完", async () => {
+    const started: number[] = [];
+    let alive = true;
+    const release: (() => void)[] = [];
+    const done = drain(
+      Array.from({ length: 20 }, (_, index) => index),
+      4,
+      (item) =>
+        new Promise<void>((resolve) => {
+          started.push(item);
+          release.push(resolve);
+        }),
+      () => alive,
+    );
+    await Promise.resolve();
+    expect(started).toEqual([0, 1, 2, 3]);
+    alive = false;
+    while (release.length > 0) {
+      release.shift()!();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    await done;
+    expect(started).toEqual([0, 1, 2, 3]);
+  });
+
+  it("页面一直在：全部取完", async () => {
+    const seen: number[] = [];
+    await drain([1, 2, 3, 4, 5], 2, async (item) => void seen.push(item), () => true);
+    expect(seen.sort()).toEqual([1, 2, 3, 4, 5]);
   });
 });

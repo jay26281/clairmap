@@ -23,7 +23,7 @@
   import { bytesText, timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
   import { deleteSummary, writeEnding } from "../lib/lifecycle";
-  import { loadMentions } from "../lib/mentions.svelte";
+  import { cancelMentions, loadMentions } from "../lib/mentions.svelte";
   import { BATCH_TYPE, DOCUMENT_TYPE } from "../lib/registry";
   import {
     app,
@@ -298,6 +298,8 @@
     }
   });
   onDestroy(() => {
+    // 离开资料页：停掉提及的逐条定位（BUG-10），回来时按选中的文档重新取。
+    cancelMentions();
     docsMemory.key = JSON.stringify([filters, view]);
     docsMemory.offset = offset;
     docsMemory.scroll = listPane?.scrollTop ?? 0;

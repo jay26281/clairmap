@@ -6,6 +6,7 @@
   // 所有文字都经 SafeText 以文本节点显示；原文件不在界面里打开，图片与外部资源一概不加载。
   // 内容分批读取：先读一小批尽快显示，其余在后台接着读，读到上限为止。
   // 提及叠加层（G2，第 6.5 节）：用 CSS 自定义高亮给提及所在的文字上样式，不改动页面的 DOM；点高亮的文字在检视器里看这一处。
+  import { pump, type Direction, type Extended, type Geometry } from "../lib/doc-pump";
   import { around, appendPage, contains, FIRST, INITIAL, nextPage, PAGE_CHARS, pageSize, prependPage, previousPage, WINDOW_MAX } from "../lib/doc-window";
   import { onDestroy, tick, untrack } from "svelte";
   import type { ContentBlock, DocDetail } from "../lib/commands";
@@ -437,6 +438,10 @@
     if (!shown.data) {
       return shown.error?.code === "NOT_FOUND" ? "deleted" : null;
     }
+    if (!alive) {
+      // 阅读器已经关了：不再为“资料在别处被改过”去定位（BUG-10）。
+      return null;
+    }
     let epoch: { hlc: { wall_ms: number; counter: number }; client_id: string } | null = null;
     const first = blocks[0];
     if (first && available("doc.locate")) {
@@ -493,7 +498,7 @@
   /** 打开时读满初始窗口（不读完整份文档）。 */
   async function fillInitial(): Promise<void> {
     while (alive && blocks.length < INITIAL && blocks.reduce((sum, block) => sum + blockChars(block), 0) < PAGE_CHARS && winStart + blocks.length < total) {
-      if (!(await extend("forward"))) {
+      if ((await extend("forward")) === "none") {
         break;
       }
     }
@@ -523,30 +528,34 @@
     return page.blocks;
   }
 
-  /** 向后或向前读一页，超出窗口上限的另一头丢掉；保持视口里的那一块不跳。返回是否读到了。 */
-  async function extend(direction: "forward" | "backward"): Promise<boolean> {
+  /**
+   * 向后或向前读一页，超出窗口上限的另一头丢掉；保持视口里的那一块不跳。
+   * 返回没读到、窗口变长了、还是窗口已满而滑了一页（另一头丢掉了一段）。
+   */
+  async function extend(direction: Direction): Promise<Extended> {
     if (loadingMore || loading) {
-      return false;
+      return "none";
     }
     const window = { start: winStart, blocks };
     const size = pageSize(blocks.map(blockChars));
     const page = direction === "forward" ? nextPage(window, total, size) : previousPage(window, size);
     if (!page) {
-      return false;
+      return "none";
     }
     loadingMore = true;
-    const anchor = captureAnchor();
+    const box = anchorBox();
+    const anchor = captureAnchor(box);
     const got = await fetchBlocks(page.offset, page.limit);
     loadingMore = false;
     if (!got || got.length === 0) {
-      return false;
+      return "none";
     }
     const next = direction === "forward" ? appendPage(window, got, WINDOW_MAX, blockChars) : prependPage(window, got, WINDOW_MAX, blockChars);
     winStart = next.window.start;
     blocks = next.window.blocks;
     await tick();
-    restoreAnchor(anchor);
-    return true;
+    restoreAnchor(anchor, box);
+    return next.dropped > 0 ? "slid" : "grown";
   }
 
   /** 把窗口换成块序 `seq` 附近的一段（跳转用；不读前面的块）。返回是否读到了。 */
@@ -602,9 +611,9 @@
     return null;
   }
 
-  /** 视口里第一块的位置，读了新的一页之后据此把它放回原处（窗口两头增删块时不跳）。 */
-  function captureAnchor(): { id: string; top: number } | null {
-    const box = scroller()?.getBoundingClientRect();
+  /** 视口里第一块的位置，读了新的一页之后据此把它放回原处（窗口两头增删块时不跳）。`pane` 是用户在滚的那一层。 */
+  function captureAnchor(pane: HTMLElement | null): { id: string; top: number } | null {
+    const box = pane?.getBoundingClientRect();
     if (!root || !box) {
       return null;
     }
@@ -617,64 +626,116 @@
     return null;
   }
 
-  function restoreAnchor(anchor: { id: string; top: number } | null): void {
-    const pane = scroller();
+  /** 放回原处是程序自己滚的：记下滚到了哪里，这一次滚动事件不当成用户在滚（不然读一页又引出下一页）。 */
+  let selfScroll: { pane: HTMLElement; top: number } | null = null;
+
+  function restoreAnchor(anchor: { id: string; top: number } | null, pane: HTMLElement | null): void {
     const element = anchor && root?.querySelector<HTMLElement>(`[data-block="${CSS.escape(anchor.id)}"]`);
     if (pane && element && anchor) {
+      const before = pane.scrollTop;
       pane.scrollTop += element.getBoundingClientRect().top - anchor.top;
+      if (pane.scrollTop !== before) {
+        selfScroll = { pane, top: pane.scrollTop };
+      }
     }
   }
 
-  /** 这一头离视口不到一屏半：该读下一页了。 */
-  function near(edge: HTMLElement | null): boolean {
-    const box = scroller()?.getBoundingClientRect();
-    if (!edge || !box) {
-      return false;
+  // —— 续读（BUG-10）：只在用户滚动时检查两头，不自己循环 ——
+  // 工作表放在限了高的内层滚动框里（`.r-sheet .r-table-wrap`），外层几乎不滚、两头的哨兵总在视口附近；
+  // 旧写法只看外层，两头总是“近”，窗口就前后来回读个不停，“还在加载”永远不消失（试用反馈 23 号）。
+  // 现在内层框也听，量“近不近”时看内层框离它自己的两头多远（lib/doc-pump.ts）。
+
+  /** 用户最近在滚的那一层（内层表格框或外层页面）；读一页之后在这一层里保持视口不跳。 */
+  let activePane: HTMLElement | null = null;
+
+  function anchorBox(): HTMLElement | null {
+    return activePane?.isConnected && root?.contains(activePane) ? activePane : scroller();
+  }
+
+  /** 阅读视图里真在滚的内层表格框：向后读看最后一个，向前读看第一个。 */
+  function innerPane(direction: Direction): HTMLElement | null {
+    if (!content || view !== "reading") {
+      return null;
     }
-    const rect = edge.getBoundingClientRect();
-    const margin = box.height * 1.5;
-    return rect.top < box.bottom + margin && rect.bottom > box.top - margin;
+    const panes = [...content.querySelectorAll<HTMLElement>(".r-sheet .r-table-wrap")].filter(
+      (pane) => pane.scrollHeight > pane.clientHeight + 1,
+    );
+    return (direction === "forward" ? panes[panes.length - 1] : panes[0]) ?? null;
+  }
+
+  function rectOf(element: HTMLElement | null): { top: number; bottom: number } | null {
+    if (!element) {
+      return null;
+    }
+    const rect = element.getBoundingClientRect();
+    return { top: rect.top, bottom: rect.bottom };
+  }
+
+  function measure(direction?: Direction): Geometry | null {
+    const box = rectOf(scroller());
+    if (!box) {
+      return null;
+    }
+    const inner = direction ? innerPane(direction) : null;
+    return {
+      box,
+      topEdge: rectOf(topEdge),
+      bottomEdge: rectOf(bottomEdge),
+      inner: inner ? { scrollTop: inner.scrollTop, scrollHeight: inner.scrollHeight, clientHeight: inner.clientHeight } : null,
+    };
   }
 
   let pumping = false;
-  async function pump(): Promise<void> {
+  async function check(prefer: Direction): Promise<void> {
     if (pumping) {
       return;
     }
     pumping = true;
     try {
-      while (alive) {
-        if (near(bottomEdge) && (await extend("forward"))) {
-          continue;
-        }
-        if (near(topEdge) && (await extend("backward"))) {
-          continue;
-        }
-        break;
-      }
+      await pump({ measure, extend, alive: () => alive }, prefer);
     } finally {
       pumping = false;
     }
   }
 
-  // 滚动时检查两头（节流到每帧一次）。
+  // 滚动时检查两头（节流到每帧一次）。外层页面与内层表格框都听：滚动事件不冒泡，在 root 上按捕获阶段听内层的。
   $effect(() => {
     const pane = root ? scroller() : null;
-    if (!pane) {
+    const host = root;
+    if (!pane || !host) {
       return;
     }
     let frame = 0;
-    const onScroll = (): void => {
+    let prefer: Direction = "forward";
+    const lastTop = new WeakMap<EventTarget, number>();
+    const onScroll = (event: Event): void => {
+      const target = event.target === document ? pane : event.target;
+      if (!(target instanceof HTMLElement) || (target !== pane && !target.classList.contains("r-table-wrap"))) {
+        return;
+      }
+      const top = target.scrollTop;
+      const before = lastTop.get(target) ?? top;
+      lastTop.set(target, top);
+      if (selfScroll && selfScroll.pane === target && selfScroll.top === top) {
+        selfScroll = null;
+        return;
+      }
+      activePane = target;
+      if (top !== before) {
+        prefer = top > before ? "forward" : "backward";
+      }
       if (frame === 0) {
         frame = requestAnimationFrame(() => {
           frame = 0;
-          void pump();
+          void check(prefer);
         });
       }
     };
     pane.addEventListener("scroll", onScroll, { passive: true });
+    host.addEventListener("scroll", onScroll, { passive: true, capture: true });
     return () => {
       pane.removeEventListener("scroll", onScroll);
+      host.removeEventListener("scroll", onScroll, { capture: true });
       cancelAnimationFrame(frame);
     };
   });
@@ -1345,6 +1406,10 @@
         <button type="button" disabled={hits.length === 0} onclick={() => step(1)}>{t("doc.find.next")}</button>
         <button type="button" class="icon-button" title={t("doc.find.close")} onclick={closeFind}><Icon name="close" /></button>
         {#if loadingMore}<span class="muted">{t("doc.find.partial")}</span>{:else if partial}<span class="muted small">{t("doc.find.window")}</span>{/if}
+        {#if partial && find !== "" && hits.length === 0}
+          <!-- 窗口里找不到：大文档只在已读入的一段里找，整份资料要用检索（gui.md 第 13.26 节，BUG-10） -->
+          <button type="button" class="link" onclick={() => navigate({ page: "search", query: find })}>{t("doc.find.search")}</button>
+        {/if}
       </div>
     {/if}
 

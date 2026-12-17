@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { addPage, emptySummary } from "./child-entities";
+import { addPage, collectSummary, emptySummary } from "./child-entities";
 import type { EntityList, EntitySummary } from "./commands";
 
 function entity(id: string, type: string, in_document?: boolean): EntitySummary {
@@ -46,5 +46,31 @@ describe("子件里的实体：本件与仅子件", () => {
     let acc = addPage(emptySummary(), page([entity("a", "host", false)], { document_count: 0, descendants_only_count: 1 }), true);
     acc = addPage(acc, page([], { document_count: 0, descendants_only_count: 0 }), false);
     expect(acc).toMatchObject({ total: 1, own: 0, onlyChildren: 1, split: true });
+  });
+});
+
+describe("子件汇总在离开页面后停下（BUG-10）", () => {
+  it("prv_004_child_summary_stops_when_left：组件不在了就不再翻下一页", async () => {
+    let calls = 0;
+    let wanted = true;
+    const fetchPage = async (cursor: string | undefined) => {
+      calls += 1;
+      wanted = false; // 第一页回来之前页面就关了
+      return { ok: true, data: page([entity(`e${calls}`, "host")], { next_cursor: `c${calls}` }) } as const;
+    };
+    const result = await collectSummary(fetchPage, () => wanted);
+    expect(calls).toBe(1);
+    expect(result).toBe(null);
+  });
+
+  it("页面一直在：沿游标翻到没有游标为止", async () => {
+    let calls = 0;
+    const fetchPage = async () => {
+      calls += 1;
+      return { ok: true, data: page([entity(`e${calls}`, "host")], calls < 3 ? { next_cursor: `c${calls}` } : {}) } as const;
+    };
+    const result = await collectSummary(fetchPage, () => true);
+    expect(calls).toBe(3);
+    expect(result).toMatchObject({ total: 3, capped: false });
   });
 });

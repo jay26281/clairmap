@@ -238,6 +238,7 @@ export const zhCN = {
   "doc.find.next": "下一个",
   "doc.find.close": "关闭",
   "doc.find.partial": "还在加载，只在已加载的部分里找",
+  "doc.find.search": "用检索查整份资料",
   "doc.loading.more": "已加载 {loaded} / {total} 块",
   "doc.empty.all": "这份文档没有内容块。",
   "doc.sheets": "工作表",
