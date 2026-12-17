@@ -20,12 +20,14 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use clairmap_contracts::audit::Via;
+use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::{CommandAdvice, ErrorCode, ErrorInfo};
 use clairmap_contracts::entity::ProjectionStatus;
 use clairmap_contracts::qa_cmd::{QaStreamEvent, STREAM_EVENT_MAX_BYTES};
 use clairmap_core::commands::{self, Effect, Scope};
 use clairmap_core::text::Zeroizing;
+
+use crate::pool::Origin;
 use clairmap_core::{CommandError, Engine, ProgressEvent, ProgressPhase};
 use serde::Serialize;
 use serde_json::Value;
@@ -143,7 +145,8 @@ fn confirm(
 
 /// 执行一条命令：`name` 是注册表里的规范名，`params` 是该命令参数类型的 JSON 形态。
 ///
-/// 引擎由调用方构造（入口 `gui`、进度回调与解析的交互钩子都在那里接上），每次调用一个，与 CLI 每个进程一个引擎的用法相同。
+/// 引擎由调用方构造（入口 `gui`、进度回调与解析的交互钩子都在那里接上）：只读的普通调用从引擎池借（[`execute_call`]，BUG-14），
+/// 其余每次调用新建一个。
 pub(crate) fn execute(
     engine: &Engine,
     name: &str,
@@ -151,6 +154,116 @@ pub(crate) fn execute(
     dialogs: &dyn Dialogs,
 ) -> Outcome {
     execute_inner(engine, name, params, dialogs, None, None)
+}
+
+/// 这次调用在核心里会不会写（BUG-14，独立评审阻断 2）：注册表的副作用不是 `read_only` 的算写；`read_only` 的命令里，
+/// 核心还会按实际参数把一部分改成写（`clairmap-core` 的 `commands/mod.rs` 里 `WriteWhen` 那一段：条件命中时
+/// `Effect::ReadOnly` 改为 `Effect::Write`，写审计、补记延后的主密钥导入、写检查点）。
+///
+/// 核心没有公开“按这次参数算副作用”的函数，只公开了每个条件分支写哪种审计（[`commands::CommandSpec::conditional_audit`]）。
+/// 这里照核心现有的条件对应到参数：审计动作 `reveal` 的分支在参数 `reveal` 为真时命中（`mention.list`、`mention.show`、
+/// `password.list`、`rule.test`），`search_all` 的分支在参数 `all_projects` 为真时命中（`search.text`、`search.filter`）。
+/// 参数在但不是 `false` 的也算命中；认不出的审计动作（核心以后新加的条件写）一律当写，宁可不进池。
+/// 测试 `sec_006_conditional_writes_match_the_core` 遍历注册表核对这张对应表。认不出的命令也算写。
+pub(crate) fn writes(name: &str, params: &Value) -> bool {
+    let Some(spec) = commands::find(name) else {
+        return true;
+    };
+    if !matches!(spec.effect, Effect::ReadOnly) {
+        return true;
+    }
+    spec.conditional_audit()
+        .iter()
+        .any(|actions| match condition_flag(actions) {
+            Some(flag) => params
+                .get(flag)
+                .is_some_and(|value| *value != Value::Bool(false)),
+            None => true,
+        })
+}
+
+/// 核心一个条件写分支对应的参数名；认不出时为 `None`（调用方一律当写）。
+fn condition_flag(actions: &[AuditAction]) -> Option<&'static str> {
+    match actions {
+        [AuditAction::Reveal] => Some("reveal"),
+        [AuditAction::SearchAll] => Some("all_projects"),
+        _ => None,
+    }
+}
+
+/// 不进池的调用（写命令、带进度标记或输出流的调用）前后的整池作废：这次调用会写（[`writes`]）就在开始与结束时作废，
+/// 写命令之后（换密钥、切项目、删项目、带 `reveal` 的读取等）池里不留按旧状态载入的引擎。`run` 自己新建引擎执行。
+/// 用户发起的（`origin` 为 [`Origin::User`]）同时让闲置计时重新开始；后台推进不算。
+pub(crate) fn around_unpooled<R>(
+    pool: &crate::pool::ReadPool<Engine>,
+    origin: Origin,
+    name: &str,
+    params: &Value,
+    run: impl FnOnce() -> R,
+) -> R {
+    if origin == Origin::User {
+        pool.touch();
+    }
+    let invalidates = writes(name, params);
+    if invalidates {
+        pool.invalidate();
+    }
+    let result = run();
+    if invalidates {
+        pool.invalidate();
+    }
+    result
+}
+
+/// 这次调用是用户发起的还是后台的（引擎池的闲置计时只看用户发起的调用，负责人 2026-12-17 定，口径由验收定）：
+/// 前端给界面定时发的查询带上 `background`；后台推进（[`BACKGROUND_COMMAND`]）不看标志，一律算后台；其余都算用户发起。
+pub(crate) fn call_origin(name: &str, background: bool) -> Origin {
+    if background || name == BACKGROUND_COMMAND {
+        Origin::Background
+    } else {
+        Origin::User
+    }
+}
+
+/// 界面的一次普通调用（不带进度标记、不带输出流、不带口令）：`make` 新建一个入口为 `gui` 的引擎。
+///
+/// 这次调用不写（[`writes`]）就从引擎池借引擎（[`crate::pool`]，BUG-14），在后端排队；`urgent` 为真时排到队首
+/// （前端标的高优先读取）。会写的照旧每次新建，不排队，前后整池作废（[`around_unpooled`]）。
+/// `origin` 说这次调用是不是用户发起的：前端给定时查询带上后台标志（负责人 2026-12-17 定，闲置计时只看用户发起的调用）。
+pub(crate) fn execute_call(
+    pool: &crate::pool::ReadPool<Engine>,
+    urgent: bool,
+    origin: Origin,
+    make: impl FnOnce() -> Engine,
+    name: &str,
+    params: Value,
+    dialogs: &dyn Dialogs,
+) -> Outcome {
+    if !writes(name, &params) {
+        let engine = pool.lease(urgent, origin, make);
+        return execute(&engine, name, params, dialogs);
+    }
+    let checked = params.clone();
+    around_unpooled(pool, origin, name, &checked, || {
+        execute(&make(), name, params, dialogs)
+    })
+}
+
+/// 界面的一次带口令的调用（PRS-006）：照旧每次新建引擎，不管命令本身是不是只读，开始与结束时都整池作废。
+/// 口令只能由用户输入，算用户发起的调用。
+pub(crate) fn execute_password_call(
+    pool: &crate::pool::ReadPool<Engine>,
+    make: impl FnOnce() -> Engine,
+    name: &str,
+    params: Value,
+    password: Zeroizing<String>,
+    dialogs: &dyn Dialogs,
+) -> Outcome {
+    pool.touch();
+    pool.invalidate();
+    let outcome = execute_with_password(&make(), name, params, password, dialogs);
+    pool.invalidate();
+    outcome
 }
 
 /// 执行一条带问答流的命令（ADR-0050 第 2 节）：事件经 `sink` 交出，只是预览；终态以返回的结果为准。
@@ -737,10 +850,13 @@ mod tests {
     use clairmap_core::text::Zeroizing;
 
     use super::{
-        Dialogs, Interrupts, ProgressThrottle, STREAM_BUFFER, StreamPump, execute,
-        execute_streaming, execute_with_password, manifest, progress_payload, streams,
-        valid_stream_id, valid_token,
+        Dialogs, Interrupts, ProgressThrottle, STREAM_BUFFER, StreamPump, execute, execute_call,
+        execute_password_call, execute_streaming, execute_with_password, manifest,
+        progress_payload, streams, valid_stream_id, valid_token,
     };
+    use crate::pool::{Origin, ReadPool};
+    use clairmap_core::commands::Effect;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// 脚本化的确认框：按给定的答案回答，记下问过的文本。
     struct Scripted {
@@ -1529,5 +1645,331 @@ mod tests {
         // 没有口令时 password.add 不会去别处找（界面没有终端可读）。
         let without = env.run("password.add", json!({}), &Scripted::new(false));
         assert!(!without.ok, "{without:?}");
+    }
+
+    // —— 只读调用的引擎池（BUG-14） ——
+
+    /// 经界面的普通调用入口执行（只读的从池里借引擎）。
+    fn call(env: &Env, pool: &ReadPool<Engine>, name: &str, params: Value) -> super::Outcome {
+        execute_call(
+            pool,
+            false,
+            Origin::User,
+            || env.engine(),
+            name,
+            params,
+            &Scripted::new(true),
+        )
+    }
+
+    /// 经界面的普通调用入口执行，并数这次新建了几个引擎。
+    fn counted(
+        env: &Env,
+        pool: &ReadPool<Engine>,
+        name: &str,
+        params: Value,
+    ) -> (super::Outcome, usize) {
+        let made = AtomicUsize::new(0);
+        let outcome = execute_call(
+            pool,
+            false,
+            Origin::User,
+            || {
+                made.fetch_add(1, Ordering::SeqCst);
+                env.engine()
+            },
+            name,
+            params,
+            &Scripted::new(true),
+        );
+        (outcome, made.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn plt_001_concurrent_reads_share_one_engine_and_run_one_at_a_time() {
+        // REQ: PLT-001
+        // BUG-14：桌面后端并发 N 个只读调用不再各建一个引擎、一齐挤进核心（复现时 6 条同时发 3.03 秒，挨个发 1.6 秒）。
+        // 同时发 6 条，只建出一个引擎：普通的只读调用一条接一条地借同一个引擎（确定性的断言，不比用时）。
+        let env = Env::new();
+        let _ = env.create_project();
+        let pool = ReadPool::default();
+        let made = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| {
+                    let outcome = execute_call(
+                        &pool,
+                        false,
+                        Origin::User,
+                        || {
+                            made.fetch_add(1, Ordering::SeqCst);
+                            env.engine()
+                        },
+                        "project.stats",
+                        json!({}),
+                        &Scripted::new(true),
+                    );
+                    assert!(outcome.ok, "{outcome:?}");
+                });
+            }
+        });
+        assert_eq!(
+            made.load(Ordering::SeqCst),
+            1,
+            "6 条同时发的只读调用只建出一个引擎"
+        );
+        assert_eq!(pool.idle_count(), 1);
+    }
+
+    #[test]
+    fn plt_001_pooled_engine_does_not_leak_notices_to_the_next_call() {
+        // REQ: PLT-001
+        // 独立评审建议 8：第一条走池的调用触发初始化，带回一次性提示；第二条借同一个引擎，不再带它。
+        let env = Env::new();
+        let pool = ReadPool::default();
+        let (first, made) = counted(&env, &pool, "project.list", json!({}));
+        assert!(first.ok, "{first:?}");
+        assert_eq!(made, 1);
+        assert!(
+            !first.notices.is_empty() || !first.advice.is_empty(),
+            "第一条调用做了初始化，带回提示：{first:?}"
+        );
+        let (second, made) = counted(&env, &pool, "project.list", json!({}));
+        assert!(second.ok, "{second:?}");
+        assert_eq!(made, 0, "第二条借的是池里同一个引擎");
+        assert!(
+            second.notices.is_empty() && second.advice.is_empty(),
+            "上一条的提示不串到这一条：{second:?}"
+        );
+    }
+
+    #[test]
+    fn sec_006_reveal_and_all_projects_calls_skip_the_pool_and_invalidate_it() {
+        // REQ: SEC-006
+        // 独立评审阻断 2：核心按参数把带 reveal 的 mention.list、mention.show、password.list、rule.test，
+        // 带 all_projects 的 search.* 改成写；它们不进池，前后整池作废（成败都一样）。
+        let env = Env::new();
+        let id = env.create_project();
+        let pool = ReadPool::default();
+        let cases = [
+            (
+                "mention.list",
+                json!({ "project": id, "doc": "doc_00000000000000000000000000000000", "reveal": true }),
+            ),
+            (
+                "mention.show",
+                json!({ "project": id, "id": "m", "reveal": true }),
+            ),
+            ("password.list", json!({ "project": id, "reveal": true })),
+            (
+                "search.text",
+                json!({ "query": "临澜", "all_projects": true }),
+            ),
+        ];
+        for (name, params) in cases {
+            assert!(super::writes(name, &params), "{name} 带参数时算写");
+            let (_, made) = counted(&env, &pool, "project.list", json!({}));
+            assert!(made <= 1);
+            assert_eq!(pool.idle_count(), 1, "先有一个引擎在池里");
+            let (_, made) = counted(&env, &pool, name, params);
+            assert_eq!(made, 1, "{name} 带参数时新建引擎，不借池里的");
+            assert_eq!(pool.idle_count(), 0, "{name} 带参数时前后整池作废");
+        }
+        // 不带这些参数（或为 false）时照常走池
+        for (name, params) in [
+            ("password.list", json!({ "project": id })),
+            ("password.list", json!({ "project": id, "reveal": false })),
+            (
+                "search.text",
+                json!({ "query": "临澜", "all_projects": false }),
+            ),
+        ] {
+            assert!(!super::writes(name, &params), "{name} {params} 不写");
+            let _ = counted(&env, &pool, name, params);
+            assert_eq!(pool.idle_count(), 1, "{name} 不带参数时走池");
+        }
+    }
+
+    #[test]
+    fn sec_006_conditional_writes_match_the_core() {
+        // REQ: SEC-006
+        // 核心注册表里每一个“只读、但按参数会写”的命令，桥接层都认得它的条件，并且那个参数确实是这条命令的参数；
+        // 核心以后加了新的条件写，这里会失败，提醒同步 `writes`。
+        let mut seen = Vec::new();
+        for spec in clairmap_core::commands::registry() {
+            if !matches!(spec.effect, Effect::ReadOnly) || spec.conditional_audit().is_empty() {
+                continue;
+            }
+            for actions in spec.conditional_audit() {
+                let flag = super::condition_flag(actions)
+                    .unwrap_or_else(|| panic!("{} 有认不出的条件写 {actions:?}", spec.name));
+                assert!(
+                    spec.args.iter().any(|arg| arg.name == flag),
+                    "{} 的条件参数 {flag} 不在它的参数里",
+                    spec.name
+                );
+                seen.push((spec.name, flag));
+            }
+        }
+        for expected in [
+            ("mention.list", "reveal"),
+            ("mention.show", "reveal"),
+            ("password.list", "reveal"),
+            ("rule.test", "reveal"),
+            ("search.text", "all_projects"),
+            ("search.filter", "all_projects"),
+        ] {
+            assert!(seen.contains(&expected), "{expected:?} 应是条件写");
+        }
+    }
+
+    #[test]
+    fn sec_006_call_origin_background_polls_and_pipeline_run() {
+        // REQ: SEC-006
+        // 谁算后台：带 background 的算后台；后台推进 pipeline run 不带标志也算后台；其余都算用户发起。
+        assert_eq!(
+            super::call_origin("pipeline.run", false),
+            Origin::Background
+        );
+        assert_eq!(super::call_origin("pipeline.run", true), Origin::Background);
+        assert_eq!(
+            super::call_origin("pipeline.status", true),
+            Origin::Background
+        );
+        assert_eq!(super::call_origin("llm.queue", true), Origin::Background);
+        assert_eq!(super::call_origin("pipeline.status", false), Origin::User);
+        assert_eq!(super::call_origin("doc.show", false), Origin::User);
+        assert_eq!(super::call_origin("import", false), Origin::User);
+    }
+
+    #[test]
+    fn sec_006_unpooled_writes_invalidate_and_reads_do_not() {
+        // REQ: SEC-006
+        // 带进度标记或输出流的调用不进池；其中会写的（导入、解析等）前后整池作废，只读的不作废。
+        let env = Env::new();
+        let pool = ReadPool::default();
+        let _ = counted(&env, &pool, "project.list", json!({}));
+        assert_eq!(pool.idle_count(), 1);
+        let ran = super::around_unpooled(&pool, Origin::User, "project.list", &json!({}), || true);
+        assert!(ran);
+        assert_eq!(pool.idle_count(), 1, "只读的不作废");
+        let ran = super::around_unpooled(
+            &pool,
+            Origin::User,
+            "import",
+            &json!({ "paths": [] }),
+            || {
+                // 执行期间就已经作废
+                pool.idle_count() == 0
+            },
+        );
+        assert!(ran, "写命令开始前作废");
+        assert_eq!(pool.idle_count(), 0, "写命令结束后作废");
+        // 后台推进（pipeline run）照甲：判断不出这一轮动没动全局状态，任何写都作废（验收 12-17）
+        let _ = counted(&env, &pool, "project.list", json!({}));
+        assert_eq!(pool.idle_count(), 1);
+        super::around_unpooled(
+            &pool,
+            Origin::Background,
+            "pipeline.run",
+            &json!({ "budget_secs": 1 }),
+            || (),
+        );
+        assert_eq!(pool.idle_count(), 0, "后台推进前后作废");
+    }
+
+    #[test]
+    fn plt_001_read_calls_reuse_a_pooled_engine() {
+        // REQ: PLT-001
+        let env = Env::new();
+        let pool = ReadPool::default();
+        for _ in 0..3 {
+            assert!(call(&env, &pool, "project.list", json!({})).ok);
+        }
+        assert_eq!(pool.idle_count(), 1, "依次的只读调用共用一个引擎");
+    }
+
+    #[test]
+    fn sec_006_write_calls_invalidate_the_pool() {
+        // REQ: SEC-006
+        // 写命令（含切项目）照旧每次新建引擎，之后池里没有按旧状态载入的引擎。
+        let env = Env::new();
+        let pool = ReadPool::default();
+        assert!(call(&env, &pool, "project.list", json!({})).ok);
+        assert_eq!(pool.idle_count(), 1);
+        let created = call(
+            &env,
+            &pool,
+            "project.create",
+            json!({ "company_name": "临澜示例科技有限公司", "short_name": "临澜科技" }),
+        );
+        assert!(created.ok, "{created:?}");
+        assert_eq!(pool.idle_count(), 0, "写命令之后池空");
+
+        let id = env.project_ids().into_iter().last().expect("项目");
+        assert!(call(&env, &pool, "project.list", json!({})).ok);
+        let used = call(&env, &pool, "project.use", json!({ "project": id }));
+        assert!(used.ok, "{used:?}");
+        assert_eq!(pool.idle_count(), 0, "切项目之后池空");
+    }
+
+    #[test]
+    fn sec_006_key_import_and_password_calls_invalidate_the_pool() {
+        // REQ: SEC-006
+        let env = Env::new();
+        let pool = ReadPool::default();
+        // 换密钥、恢复密钥：不管成败（这里文件不存在），之后池里都没有引擎。
+        assert!(call(&env, &pool, "project.list", json!({})).ok);
+        let missing = env.dir.path().join("没有这个文件.key");
+        let _ = call(
+            &env,
+            &pool,
+            "key.import",
+            json!({ "file": missing.to_string_lossy() }),
+        );
+        assert_eq!(pool.idle_count(), 0, "换密钥之后池空");
+        // 带口令的命令
+        assert!(call(&env, &pool, "project.list", json!({})).ok);
+        let added = execute_password_call(
+            &pool,
+            || env.engine(),
+            "password.add",
+            json!({}),
+            Zeroizing::new("界面里输入的口令".to_string()),
+            &Scripted::new(false),
+        );
+        assert!(added.ok, "{added:?}");
+        assert_eq!(pool.idle_count(), 0, "带口令的命令之后池空");
+    }
+
+    #[test]
+    fn sec_006_project_delete_invalidates_and_next_read_is_unaffected() {
+        // REQ: SEC-006
+        // 删项目之后池空；在池里引擎上失败的一条（项目已删），不影响下一条（会话、项目锁、权限检查每条命令自己做）。
+        let env = Env::new();
+        let pool = ReadPool::default();
+        let id = env.create_project();
+        let created = env.run(
+            "project.create",
+            json!({ "company_name": "临澜示例科技有限公司", "short_name": "临澜科技", "project_name": "第二期" }),
+            &Scripted::new(false),
+        );
+        assert!(created.ok, "{created:?}");
+        let other = env
+            .project_ids()
+            .into_iter()
+            .find(|project| *project != id)
+            .expect("第二个项目");
+        assert!(call(&env, &pool, "project.show", json!({ "project": id })).ok);
+        let deleted = call(&env, &pool, "project.delete", json!({ "project": id }));
+        assert!(deleted.ok, "{deleted:?}");
+        assert_eq!(pool.idle_count(), 0, "删项目之后池空");
+
+        let gone = call(&env, &pool, "project.stats", json!({ "project": id }));
+        assert!(!gone.ok, "已删的项目读不到：{gone:?}");
+        assert_eq!(pool.idle_count(), 1, "失败的只读调用把引擎还回池里");
+        let next = call(&env, &pool, "project.stats", json!({ "project": other }));
+        assert!(next.ok, "{next:?}");
+        assert_eq!(pool.idle_count(), 1, "下一条借到的是同一个引擎");
     }
 }

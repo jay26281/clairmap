@@ -106,8 +106,8 @@ export const COMMANDS = [
 
 export type CommandName = (typeof COMMANDS)[number];
 
-export function run<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
-  return runCommand<T>(name, params, token);
+export function run<T>(name: CommandName, params: object, token?: string, urgent = false, background = false): Promise<Outcome<T>> {
+  return runCommand<T>(name, params, token, urgent, background);
 }
 
 /** 带输出流执行（问答）：事件经这次调用专属的通道送来，只是预览。 */

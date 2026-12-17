@@ -1,7 +1,7 @@
 // 后台流水线在界面里的共享状态（gui.md 第 6.16 节）：当前项目的 `pipeline.status`、本窗口的暂停，以及刷新节奏。
 // 面板开着时每 2 秒刷新，关着时随顶栏每 5 秒；切换项目立即重取。暂停是本窗口这次打开期间的会话状态，不持久化。
 
-import { app, availableAll, call, cancelCall, foregroundBusy, onWriteDone, withProject } from "./state.svelte";
+import { app, availableAll, call, callBackground, cancelCall, foregroundBusy, onWriteDone, withProject } from "./state.svelte";
 import { afterRun, coreSource, hasWork, mockSource, PIPELINE_COMMANDS, nextBackoff, SEGMENTS, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
 import type { Outcome } from "./ipc";
 
@@ -15,7 +15,7 @@ let core: PipelineSource | null = null;
 
 export function pipelineSource(): PipelineSource | null {
   if (availableAll(PIPELINE_COMMANDS)) {
-    core ??= coreSource(call, withProject);
+    core ??= coreSource(call, withProject, callBackground);
     return core;
   }
   if (__PIPELINE_MOCK__) {
