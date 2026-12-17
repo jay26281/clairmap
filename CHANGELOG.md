@@ -772,3 +772,4 @@
 - BUG-23：`finding export --doc <文档> --rows evidence` 的 CSV 和 JSON 只导出指定文档的证据行，证据数与文档数仍按整条发现统计。
 - BUG-19：CLI 帮助列出遮挡设置的覆盖范围，配置查询说明本机与项目层，项目全文检索报告截断原因和后续查法，提及详情去掉多余的空列表提示。
 - BUG-27：检索截断提示说明 `search text` 最多返回 200 处，并按遮挡状态给出分块读法；`config list` 标明本机层面和项目层查看入口。
+- BUG-21：界面里遮挡模式的说明改成和实际一致（试用反馈 52、53 号）：设置里列出的遮挡命令补上 `batch list`、`batch show`，与 command-api.md 第 15.5 节一致，前端测试逐条比对；“阅读器正文按原文显示”改成照 `doc show` 按值遮挡的实际写法（gui.md 第 13.3 节同步）；检索页的遮挡提示写明遮挡也可能来自项目层，项目层要用命令行 `project config-set display.mask_secrets false` 关。不新增遮挡开关、按钮或提示条。
