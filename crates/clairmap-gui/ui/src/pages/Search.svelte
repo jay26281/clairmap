@@ -15,6 +15,7 @@
   import { label, t } from "../lib/i18n";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { excerptParts, lineBreaks } from "../lib/search";
+  import { inReadingOrder, sameKey, type SearchKey, type SearchOutcome, type SearchRequest, SearchSession } from "../lib/search-session";
   import {
     app,
     available,
@@ -35,9 +36,12 @@
 
   const route = $derived(app.route.page === "search" ? app.route : null);
   const crossAvailable = $derived(hasArg("search.text", "all_projects"));
+  // 只查一份文档（试用反馈 46 号）：核心 search.text 有 doc 参数时才带；从阅读器“用检索查整份资料”跳来时路由里有 doc。
+  const docAvailable = $derived(hasArg("search.text", "doc"));
 
   let input = $state(untrack(() => (app.route.page === "search" ? (app.route.query ?? "") : "")));
   let allProjects = $state(untrack(() => (app.route.page === "search" ? (app.route.allProjects ?? false) : false)));
+  let scopeDoc = $state<string | null>(untrack(() => (app.route.page === "search" ? (app.route.doc ?? null) : null)));
   let limit = $state(LIMIT_STEP);
   let result = $state<SearchText | null>(null);
   let searched = $state("");
@@ -62,7 +66,7 @@
 
   const groups = $derived.by((): Group[] => {
     const out = new Map<string, Group>();
-    for (const hit of result?.hits ?? []) {
+    for (const hit of inReadingOrder(result?.hits ?? [])) {
       const key = `${hit.project_id}/${hit.document_id}`;
       let group = out.get(key);
       if (!group) {
@@ -92,16 +96,78 @@
   const indexProgress = $derived(pipelineOn ? indexPercent(currentStatus()) : null);
   const indexAttention = $derived(index !== null && (index.state !== "ready" || index.pending > 0 || index.failed > 0));
 
-  // 路由里带着检索词进来（命令框“在资料里检索”、从阅读器后退回来）：直接检索。
+  /** 一次检索的条件：跨项目只在核心支持时算数；只查一份文档时不跨项目。 */
+  function makeKey(query: string, cross: boolean, doc: string | null): SearchKey {
+    const scoped = docAvailable ? doc : null;
+    return { query, allProjects: scoped === null && crossAvailable && cross, doc: scoped };
+  }
+
+  /** 索引还没追平：有后台流水线时看后台的索引进度，没有时看索引状态。 */
+  const behindNow = $derived(pipelineOn ? indexProgress !== null : indexAttention);
+
+  // 请求控制（试用反馈 27 号）：一次回车只发一次、只认最后发出的那次、索引追平那一刻自动重查一次（lib/search-session.ts）。
+  const session = new SearchSession({
+    send: (request: SearchRequest): Promise<SearchOutcome> => {
+      if (!request.refresh) {
+        void refreshIndex();
+      }
+      const { query, allProjects: cross, doc } = request.key;
+      const params = { query, limit: request.limit, ...(cross ? { all_projects: true } : {}), ...(doc ? { doc } : {}) };
+      return call<SearchText>("search.text", cross ? params : withProject(params));
+    },
+    onLoading: (value) => {
+      loading = value;
+    },
+    onResult: (request, outcome) => {
+      // 部分成功（PARTIAL）时既有结果也有错误：两样都显示。
+      error = outcome.ok ? null : (outcome.error ?? null);
+      if (outcome.data) {
+        result = outcome.data;
+        searched = request.key.query;
+        void loadNames(outcome.data.hits);
+      }
+    },
+  });
+
+  // 路由里带着检索词进来（命令框“在资料里检索”、从阅读器跳来或后退回来）：直接检索。
+  // 回车时 submit 已经发了同一个检索、又把它写进路由，这里核对到是同一个就不再发（以前会再发一次，后回来的旧结果盖掉新结果）。
   $effect(() => {
     const wanted = route?.query ?? "";
     const cross = route?.allProjects ?? false;
+    const doc = route?.doc ?? null;
     untrack(() => {
-      if (wanted !== "" && (wanted !== searched || cross !== allProjects || result === null)) {
-        input = wanted;
-        allProjects = cross;
-        limit = LIMIT_STEP;
-        void runSearch();
+      const key = makeKey(wanted, cross, doc);
+      if (wanted === "" || sameKey(session.key, key)) {
+        return;
+      }
+      input = wanted;
+      allProjects = cross;
+      scopeDoc = doc;
+      limit = LIMIT_STEP;
+      void session.ensure(key, limit, behindNow);
+    });
+  });
+
+  // 索引从“没追平”变成“追平”的那一刻：当前结果是没追平时查的，就自动重查一次（试用反馈 27 号）。
+  // 输入框里改了词还没提交时不重查，免得盖掉手上的东西。后台轮询再报追平不会再查（由 session 记着）。
+  let wasBehind = untrack(() => behindNow);
+  $effect(() => {
+    const now = behindNow;
+    untrack(() => {
+      if (wasBehind && !now) {
+        void session.caughtUp(input.trim() !== (session.key?.query ?? ""));
+      }
+      wasBehind = now;
+    });
+  });
+
+  // 只查的那份文档的名字
+  $effect(() => {
+    const doc = scopeDoc;
+    const project = app.currentId;
+    untrack(() => {
+      if (doc && project && names[`${project}/${doc}`] === undefined) {
+        void loadNames([{ project_id: project, document_id: doc } as SearchHit]);
       }
     });
   });
@@ -125,29 +191,16 @@
     }
   }
 
+  /** 按输入框与当前范围发一次检索（回车、显示更多、补建索引之后）。 */
   async function runSearch(fresh = true): Promise<void> {
     const query = input.trim();
     if (query === "") {
       return;
     }
-    if (fresh) {
-      void refreshIndex();
-    }
-    loading = true;
-    const cross = crossAvailable && allProjects;
-    const params = { query, limit, ...(cross ? { all_projects: true } : {}) };
-    const outcome = await call<SearchText>("search.text", cross ? params : withProject(params));
-    loading = false;
-    // 部分成功（PARTIAL）时既有结果也有错误：两样都显示。
-    error = outcome.ok ? null : (outcome.error ?? null);
-    if (outcome.data) {
-      result = outcome.data;
-      searched = query;
-      void loadNames(outcome.data.hits);
-    }
+    await session.run(makeKey(query, allProjects, scopeDoc), limit, behindNow, !fresh);
   }
 
-  async function loadNames(hits: SearchHit[]): Promise<void> {
+  async function loadNames(hits: Pick<SearchHit, "project_id" | "document_id">[]): Promise<void> {
     const wanted = [...new Map(hits.map((hit) => [`${hit.project_id}/${hit.document_id}`, hit])).values()].filter(
       (hit) => names[`${hit.project_id}/${hit.document_id}`] === undefined,
     );
@@ -174,9 +227,20 @@
       return;
     }
     limit = LIMIT_STEP;
-    // 检索词写进路由（不进历史）：从阅读器后退回来时还在。
-    replaceRoute({ page: "search", query, ...(allProjects && crossAvailable ? { allProjects: true } : {}) });
+    // 先发（同步记下这次检索），再把检索写进路由（不进历史，从阅读器后退回来时还在）：路由的核对看到同一个检索就不再发。
+    const key = makeKey(query, allProjects, scopeDoc);
     void runSearch();
+    replaceRoute({ page: "search", query, ...(key.allProjects ? { allProjects: true } : {}), ...(key.doc ? { doc: key.doc } : {}) });
+  }
+
+  /** 去掉“只查这一份”，改查全项目。 */
+  function clearScope(): void {
+    scopeDoc = null;
+    if (input.trim() !== "") {
+      submit();
+    } else {
+      replaceRoute({ page: "search" });
+    }
   }
 
   /** 没有单独的“检索”按钮（原型）：回车就查；输入法组字时的回车不算。 */
@@ -197,7 +261,9 @@
 
   function showMore(): void {
     limit = Math.min(limit + LIMIT_STEP, LIMIT_MAX);
-    void runSearch();
+    if (session.key !== null) {
+      void session.run(session.key, limit, behindNow);
+    }
   }
 
   async function runIndex(mode: "continue" | "retry_failed" | "rebuild"): Promise<void> {
@@ -218,8 +284,8 @@
       indexError = outcome.error ?? null;
     }
     await loadIndex();
-    if (searched !== "") {
-      await runSearch(false);
+    if (session.key !== null) {
+      await session.run(session.key, limit, behindNow, true);
     }
   }
 
@@ -313,13 +379,19 @@
         onkeydown={onInputKey}
       />
     </label>
-    {#if crossAvailable}
+    {#if crossAvailable && !(docAvailable && scopeDoc)}
       <button type="button" class:on={allProjects} aria-pressed={allProjects} title={t("search.all.projects")} onclick={toggleCross}>
         {t("search.cross")}
       </button>
     {/if}
   </form>
   <div class="search-hint">{t("search.syntax")}</div>
+  {#if docAvailable && scopeDoc}
+    <div class="search-scope row">
+      <span class="tag">{t("search.scope.doc")}<SafeText value={names[`${app.currentId}/${scopeDoc}`] ?? t("app.loading")} /></span>
+      <button type="button" class="link" onclick={clearScope}>{t("search.scope.clear")}</button>
+    </div>
+  {/if}
 
   {#if pipelineOn}
     {#if indexProgress !== null}

@@ -1420,7 +1420,7 @@
             {/if}
             {#if find !== "" && hits.length === 0}
               <!-- 窗口里找不到：大文档只在已读入的一段里找，整份资料要用检索（gui.md 第 13.26 节，BUG-10） -->
-              <button type="button" class="link find-search" onclick={() => navigate({ page: "search", query: find })}>{t("doc.find.search")}</button>
+              <button type="button" class="link find-search" onclick={() => navigate({ page: "search", query: find, doc: id })}>{t("doc.find.search")}</button>
             {/if}
           </div>
         {/if}
