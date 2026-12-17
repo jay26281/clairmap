@@ -83,9 +83,11 @@ const FILTER: &str = "f.id=f.canonical_id AND f.deleted=0
          OR 'gone' IN (SELECT value FROM json_each(?1,'$.state')))";
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::modules::rsk) struct Boundary {
     pub severity: i64,
-    pub score: f64,
+    // 保留原单精度的位模式，避免游标经过 JSON 小数时改变排序边界。
+    pub score_bits: u32,
     pub last: i64,
     pub id: String,
 }
@@ -114,7 +116,8 @@ pub(in crate::modules::rsk) fn page(
           AND (json_array_length(?1,'$.state')=0 OR ({STATE}) IN (SELECT value FROM json_each(?1,'$.state')))
           AND (?3=0 OR {position}) ORDER BY {order} LIMIT ?8"),
         &[json.as_str().into(), today.into(), bound.is_some().into(),
-          bound.map_or(0, |b| b.severity).into(), bound.map_or(0.0, |b| b.score).into(),
+          bound.map_or(0, |b| b.severity).into(),
+          bound.map_or(0.0, |b| f64::from(f32::from_bits(b.score_bits))).into(),
           bound.map_or(0, |b| b.last).into(), bound.map_or("", |b| &b.id).into(), limit.into()],
         parse_row)
 }

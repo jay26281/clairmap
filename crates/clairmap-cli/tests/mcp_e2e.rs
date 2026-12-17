@@ -291,6 +291,15 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
     assert_matches_schema("cli.relation-list", &rel);
     let findings = client.data("get_findings", json!({"project":allowed}));
     assert_matches_schema("cli.finding-list", &findings);
+    let invalid_cursor = client.tool(
+        "get_findings",
+        json!({"project":allowed, "cursor":"invalid-cursor"}),
+    );
+    assert_eq!(invalid_cursor["isError"], true);
+    let error: Value = serde_json::from_str(invalid_cursor["content"][0]["text"].as_str().unwrap())
+        .expect("风险发现游标的固定错误");
+    assert_eq!(error["code"], "USAGE");
+    assert_eq!(error["message"], "风险发现列表游标无效，请从第一页重新翻");
     let unknown = client.request(
         "tools/call",
         json!({"name":"finding_decide","arguments":{}}),
@@ -309,7 +318,7 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
             .iter()
             .filter(|event| event["detail"]["stage"] == "finished")
             .count(),
-        9
+        10
     );
     assert!(
         events
