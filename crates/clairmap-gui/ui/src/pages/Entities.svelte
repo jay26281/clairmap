@@ -9,7 +9,8 @@
   // 列表按游标分页（核心不给总数）；图谱投影没完成时空页不代表没有：projection 的状态照实说明，旧项目给出“补建图谱”。
   // 证据点开在阅读器里定位到原块与区间；原证据不可核对时不给入口（不拿当前块冒充旧证据）。
   // 写操作（确认、驳回、合并、拆分、别名）等切片 9b 第二段；风险发现等 M2，入口都先不出现。
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
+  import { drain } from "../lib/findings";
 
   import type {
     DocDetail,
@@ -296,6 +297,7 @@
             const detail = await call<MentionDetail>("mention.show", withProject({ id }));
             return detail.data ? { confidence: detail.data.mention.confidence, evidence: detail.data.confidence_evidence } : null;
           },
+          () => alive,
         ).then((found) => {
           if (mine === detailSeq) {
             entitySignals = found;
@@ -410,23 +412,25 @@
   // —— 证据所在文档的名字（doc.show 不带正文，逐份取一次） ——
   let names = $state<Record<string, string>>({});
 
+  // 离开实体页后，证据的文件名、原文片段与主要信号都不再取下一条（BUG-10：这几路读取会接着拖慢别的页面）。
+  let alive = true;
+  onDestroy(() => {
+    alive = false;
+  });
+
   async function loadNames(evidence: readonly { document_id: string }[]): Promise<void> {
     const wanted = [...new Set(evidence.map((item) => item.document_id))].filter((doc) => names[doc] === undefined);
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      while (next < wanted.length) {
-        const doc = wanted[next];
-        next += 1;
-        if (doc === undefined) {
-          continue;
-        }
+    await drain(
+      wanted,
+      6,
+      async (doc) => {
         names[doc] = "";
         const outcome = await call<DocDetail>("doc.show", withProject({ document: doc }));
         const found = outcome.data?.document;
         names[doc] = found ? DOCUMENT_TYPE.name(found) || t("docs.note.untitled") : doc;
-      }
-    };
-    await Promise.all(Array.from({ length: 6 }, worker));
+      },
+      () => alive,
+    );
   }
 
   /** 证据的文件名与原文片段一起取。 */
@@ -453,38 +457,33 @@
     for (const item of wanted) {
       snippets[evidenceKey(item)] = locateParams(item, app.currentId) ? { state: "loading" } : { state: "none" };
     }
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      while (next < wanted.length) {
-        const item = wanted[next];
-        next += 1;
-        const params = item ? locateParams(item, app.currentId) : null;
-        if (!item || !params) {
-          continue;
-        }
-        if (locateBusy) {
-          delete snippets[evidenceKey(item)];
-          continue;
-        }
-        const outcome = await call<DocLocate>("doc.locate", params);
-        if (outcome.error?.code === "CONFLICT") {
-          // 超出读取预算或资料正在变化：这条以后再取（不记成没有片段），本次详情不再接着取
-          delete snippets[evidenceKey(item)];
-          if (mine === detailSeq) {
-            locateBusy = true;
-          }
-          continue;
-        }
-        const located = outcome.data;
-        snippets[evidenceKey(item)] =
-          located?.state === "exact" && located.windows.length > 0
-            ? { state: "exact", located }
-            : located?.state === "superseded"
-              ? { state: "superseded" }
-              : { state: "none" };
+    const locate = async (item: GraphEvidence): Promise<void> => {
+      const params = locateParams(item, app.currentId);
+      if (!params) {
+        return;
       }
+      if (locateBusy) {
+        delete snippets[evidenceKey(item)];
+        return;
+      }
+      const outcome = await call<DocLocate>("doc.locate", params);
+      if (outcome.error?.code === "CONFLICT") {
+        // 超出读取预算或资料正在变化：这条以后再取（不记成没有片段），本次详情不再接着取
+        delete snippets[evidenceKey(item)];
+        if (mine === detailSeq) {
+          locateBusy = true;
+        }
+        return;
+      }
+      const located = outcome.data;
+      snippets[evidenceKey(item)] =
+        located?.state === "exact" && located.windows.length > 0
+          ? { state: "exact", located }
+          : located?.state === "superseded"
+            ? { state: "superseded" }
+            : { state: "none" };
     };
-    await Promise.all(Array.from({ length: 4 }, worker));
+    await drain(wanted, 4, locate, () => alive);
   }
 
   /** 关系的记录与两端：只有块 ID，到阅读器里滚到那一块并标出。 */

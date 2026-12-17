@@ -140,3 +140,17 @@ describe("证据逐条取数在离开发现页后停下（BUG-10）", () => {
     expect(seen.sort()).toEqual([1, 2, 3, 4, 5]);
   });
 });
+
+describe("实体证据的原文片段在离开实体页后停下（BUG-10）", () => {
+  it("prv_004_entity_snippets_stop_when_left：实体页用同一个 drain 逐条取 doc.locate，页面关了就不再发", async () => {
+    const located: string[] = [];
+    let alive = true;
+    await drain(["e1", "e2", "e3", "e4", "e5", "e6"], 4, async (key) => {
+      located.push(key);
+      alive = false;
+    }, () => alive);
+    // 4 路各取了第一条（同步启动）之后页面关了：一条也不再多取
+    expect(located.length).toBeLessThanOrEqual(4);
+    expect(located).not.toContain("e5");
+  });
+});
