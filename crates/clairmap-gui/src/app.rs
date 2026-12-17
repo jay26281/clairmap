@@ -188,17 +188,21 @@ fn engine_for(
 /// 只读调用的引擎池（BUG-14，见 [`crate::pool`]）。
 type EnginePool = ReadPool<Engine>;
 
-/// 后台线程：每隔 [`pool::REAP_INTERVAL`] 释放空闲超过 [`pool::IDLE_RELEASE`] 的引擎。
+/// 后台线程：每隔 [`pool::REAP_INTERVAL`] 释放到了最长寿命（[`pool::MAX_AGE`]）或空闲过久（[`pool::IDLE_RELEASE`]）的引擎。
+/// 线程起不来时记一行（只有固定文字）；池在每次借出、归还时也顺带回收，只要还有调用，到期的引擎照样释放。
 fn start_pool_reaper(app: &AppHandle) {
     let app = app.clone();
-    let _ = std::thread::Builder::new()
+    let started = std::thread::Builder::new()
         .name("engine-pool-reaper".to_string())
         .spawn(move || {
             loop {
                 std::thread::sleep(pool::REAP_INTERVAL);
-                app.state::<EnginePool>().reap(std::time::Instant::now());
+                app.state::<EnginePool>().reap();
             }
         });
+    if started.is_err() {
+        eprintln!("引擎池的回收线程没有起来：改为在借出、归还时顺带回收。");
+    }
 }
 
 /// 前端唯一的命令入口（ARC-007）：`name` 是注册表里的规范名，`params` 是该命令参数类型的 JSON 形态；
@@ -261,32 +265,27 @@ async fn run_command(
             let urgent = urgent.unwrap_or(false);
             return bridge::execute_call(&pool, urgent, make, &name, params, &dialogs);
         }
-        // 其余调用照旧每次新建引擎；不是只读的，前后整池作废。
-        let invalidates = !bridge::read_only(&name);
-        if invalidates {
-            pool.invalidate();
-        }
-        let engine = engine_for(&app, &window, token.clone(), yield_flag);
-        let dialogs = NativeDialogs { window };
-        let outcome = match channel {
-            None => bridge::execute(&engine, &name, params, &dialogs),
-            Some(channel) => {
-                // 有界队列 + 转发线程：页面卡住或掉线不阻塞核心；发不出去（窗口已关）只丢预览。
-                let mut pump = StreamPump::start(move |event| {
-                    let _ = channel.send(event);
-                });
-                let outcome =
-                    bridge::execute_streaming(&engine, &name, params, &dialogs, &mut |event| {
-                        pump.push(&event);
+        // 其余调用（带进度标记或输出流、后台推进）照旧每次新建引擎；这次调用会写的，前后整池作废（bridge::around_unpooled）。
+        let checked = params.clone();
+        let outcome = bridge::around_unpooled(&pool, &name, &checked, || {
+            let engine = engine_for(&app, &window, token.clone(), yield_flag);
+            let dialogs = NativeDialogs { window };
+            match channel {
+                None => bridge::execute(&engine, &name, params, &dialogs),
+                Some(channel) => {
+                    // 有界队列 + 转发线程：页面卡住或掉线不阻塞核心；发不出去（窗口已关）只丢预览。
+                    let mut pump = StreamPump::start(move |event| {
+                        let _ = channel.send(event);
                     });
-                pump.finish();
-                outcome
+                    let outcome =
+                        bridge::execute_streaming(&engine, &name, params, &dialogs, &mut |event| {
+                            pump.push(&event);
+                        });
+                    pump.finish();
+                    outcome
+                }
             }
-        };
-        drop(engine);
-        if invalidates {
-            pool.invalidate();
-        }
+        });
         finish_call(&app, token.as_deref());
         outcome
     });
@@ -453,8 +452,8 @@ pub(crate) fn run() -> ExitCode {
         .on_window_event(|window, event| {
             if matches!(event, WindowEvent::Destroyed) {
                 window.app_handle().state::<Interrupts>().cancel_all();
-                // 关窗口：池里的引擎当场释放（核心在释放时清零密钥、关库）。
-                window.app_handle().state::<EnginePool>().invalidate();
+                // 关窗口：池里的引擎当场释放（核心在释放时清零密钥、关库），之后借出的用完也不再收回。
+                window.app_handle().state::<EnginePool>().close();
                 // 后台推进在批边界收尾，等至多 2 秒；还没退出就随进程结束，下次打开从待办接着做。
                 window
                     .app_handle()
