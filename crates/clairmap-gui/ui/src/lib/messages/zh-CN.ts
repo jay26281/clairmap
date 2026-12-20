@@ -610,7 +610,7 @@ export const zhCN = {
   "docs.filter.type": "文件类型，如 pdf, docx",
   "docs.filter.source": "来源",
   "docs.filter.remove": "去掉这个条件",
-  "docs.kind.all": "全部",
+  "docs.kind.all": "全部种类",
   "docs.kind.issues": "有问题的",
   "docs.filter.more": "更多筛选：排序、解析状态、类型、来源",
   "inspector.tab.entities": "本文的实体",
