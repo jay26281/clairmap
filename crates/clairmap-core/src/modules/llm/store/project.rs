@@ -243,7 +243,7 @@ pub(crate) fn start_job(
     est_tokens: i64,
 ) -> Result<bool, SqlError> {
     let hlc = tx.hlc_packed();
-    Ok(tx.execute(
+    let started = tx.execute(
         "UPDATE llm_job SET state = 'running', config_name = ?2, model = ?3, template = ?4, \
          chunks_total = ?5, chunks_done = 0, est_tokens = ?6, error_class = NULL, updated_hlc = ?7 \
          WHERE run_id = ?1 AND state IN ('queued', 'running')",
@@ -256,11 +256,15 @@ pub(crate) fn start_job(
             Param::from(est_tokens),
             Param::from(hlc),
         ],
-    )? > 0)
+    )? > 0;
+    if started {
+        retire_job_candidates(tx, job_id)?;
+    }
+    Ok(started)
 }
 
-/// 表头重做从头开始，不让暂停前的候选与本次真实调用或本地复用结果混在一起。
-pub(crate) fn restart_header_job(
+/// 表头任务记录当前规划所用的解析代。
+pub(crate) fn set_header_generation(
     tx: &mut Tx<'_>,
     job_id: &str,
     generation: u32,
@@ -269,6 +273,11 @@ pub(crate) fn restart_header_job(
         "UPDATE llm_job SET header_generation = ?2 WHERE run_id = ?1",
         &[Param::from(job_id), Param::from(i64::from(generation))],
     )?;
+    Ok(())
+}
+
+/// 同一任务从头重做时退役上一轮候选，保留各轮调用。
+fn retire_job_candidates(tx: &mut Tx<'_>, job_id: &str) -> Result<(), SqlError> {
     let client = tx.client_id().to_string();
     let hlc = tx.hlc_packed();
     tx.execute(

@@ -180,6 +180,10 @@ impl Document {
             .collect()
     }
 
+    fn exceeds_block_limit(&self, task: LlmTask) -> bool {
+        !self.complete && matches!(task, LlmTask::BlockExtract | LlmTask::HeaderMap)
+    }
+
     fn empty_block_advice(&self) -> CommandAdvice {
         if !self.complete {
             return CommandAdvice::new(
@@ -804,7 +808,8 @@ fn enqueue(
             0
         };
         for task in candidates {
-            if task == LlmTask::HeaderMap && !document.has_table() {
+            let exceeds_limit = document.exceeds_block_limit(task);
+            if task == LlmTask::HeaderMap && !document.has_table() && !exceeds_limit {
                 skipped.push(route::skip_with_advice(
                     task,
                     Some(&document.id),
@@ -884,6 +889,18 @@ fn enqueue(
                         "llm.rerun_task",
                         "当前解析代次、模型与模板已经处理过。如需重跑，可单独选择此任务并取消时间预算。",
                     ),
+                ));
+                continue;
+            }
+            if exceeds_limit {
+                // 仍入队，让消费阶段写失败回执。
+                planned.push((
+                    document.id.clone(),
+                    task,
+                    0,
+                    0,
+                    value,
+                    document.input.clone(),
                 ));
                 continue;
             }
@@ -1304,6 +1321,7 @@ pub(crate) fn consume(
                     let eta = config.and_then(|c| {
                         route::eta_seconds(
                             c,
+                            job.task,
                             job.est_tokens.max(0) as u64,
                             job.chunks_total.max(1) as u64,
                         )
@@ -1532,7 +1550,7 @@ fn process(
         }
     };
     let judgement_rules = models.judgement_rules(job.task == LlmTask::HitJudge)?;
-    let Some((document, works, relaxed_snapshot, relaxed_start, rule_task)) = session
+    let Some(planned) = session
         .db
         .read(|view| {
             let Some(document) =
@@ -1540,6 +1558,9 @@ fn process(
             else {
                 return Ok(None);
             };
+            if document.exceeds_block_limit(job.task) {
+                return Ok(Some(Err("document_block_limit")));
+            }
             let rule_task = if job.task == LlmTask::HitJudge {
                 extract::verified_judgement_rule_task(
                     view,
@@ -1551,7 +1572,7 @@ fn process(
                 None
             };
             if job.task == LlmTask::HitJudge && rule_task.is_none() {
-                return Ok(Some((document, Vec::new(), None, 0, None)));
+                return Ok(Some(Err("stale_extract")));
             }
             let profile = route::config_profile(&config);
             let mut works = plan(
@@ -1576,13 +1597,13 @@ fn process(
                 works.extend(relaxed);
                 snapshot
             });
-            Ok(Some((
+            Ok(Some(Ok((
                 document,
                 works,
                 relaxed_snapshot,
                 relaxed_start,
                 rule_task,
-            )))
+            ))))
         })
         .map_err(db_error)?
     else {
@@ -1592,9 +1613,10 @@ fn process(
             .map_err(db_error)?;
         return fail(reason.unwrap_or("not_parsed"));
     };
-    if job.task == LlmTask::HitJudge && rule_task.is_none() {
-        return fail("stale_extract");
-    }
+    let (document, works, relaxed_snapshot, relaxed_start, rule_task) = match planned {
+        Ok(plan) => plan,
+        Err(class) => return fail(class),
+    };
     if works.is_empty()
         && job.task == LlmTask::BlockExtract
         && document.complete
@@ -1627,7 +1649,7 @@ fn process(
             i64::try_from(estimate(&works)).unwrap_or(i64::MAX),
         )?;
         if started && job.task == LlmTask::HeaderMap {
-            store::restart_header_job(tx, &job.job_id, document.input.generation)?;
+            store::set_header_generation(tx, &job.job_id, document.input.generation)?;
         }
         Ok(started)
     })?;
@@ -1697,7 +1719,7 @@ fn process(
             break;
         }
         if paused {
-            // 暂停：任务回到排队，下次从头再做（已落库的候选保留，重做时按新任务记）。
+            // 暂停时回到排队，恢复后同一任务从头再做。
             return requeue();
         }
         if let Some((table, reused)) = work
@@ -1891,21 +1913,19 @@ fn process(
         progress(Progress {
             done,
             total,
-            remaining_secs: route::eta_seconds(&config, tokens, remaining),
+            remaining_secs: route::eta_seconds(&config, job.task, tokens, remaining),
             warming_up: false,
         });
     }
-    let (state, class) = end.unwrap_or(
-        if !document.complete && matches!(job.task, LlmTask::BlockExtract | LlmTask::HeaderMap) {
-            (store::FAILED, Some("document_block_limit"))
-        } else if total > 0 && gave_up == total {
-            (store::FAILED, Some("invalid_output"))
-        } else if gave_up > 0 && !job.relation_eval && !job.compact_eval {
-            (store::FAILED, Some("partial_output"))
-        } else {
-            (store::DONE, None)
-        },
-    );
+    let (state, class) = end.unwrap_or(if document.exceeds_block_limit(job.task) {
+        (store::FAILED, Some("document_block_limit"))
+    } else if total > 0 && gave_up == total {
+        (store::FAILED, Some("invalid_output"))
+    } else if gave_up > 0 && !job.relation_eval && !job.compact_eval {
+        (store::FAILED, Some("partial_output"))
+    } else {
+        (store::DONE, None)
+    });
     let partition = match job.task {
         LlmTask::HeaderMap => Some(ModelPartition::Header),
         LlmTask::NoteExtract | LlmTask::BlockExtract if document.is_note => {
@@ -2531,9 +2551,7 @@ fn call_chunk(
     let call_id = uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?;
     let version = template.version();
     let mut profile = route::config_profile(config);
-    if job.task == LlmTask::HitJudge {
-        profile.max_tokens = 8;
-    }
+    profile.max_tokens = route::output_token_limit(config.tier, job.task);
     let params = protocol::params_summary_for_ir(
         mode,
         profile.max_tokens,
@@ -2998,7 +3016,7 @@ pub(crate) fn job_view(job: &JobRow, configs: &[ConfigRow]) -> LlmJobView {
                 let total = job.chunks_total.max(1) as u64;
                 let remaining = total.saturating_sub(job.chunks_done.max(0) as u64);
                 let tokens = (job.est_tokens.max(0) as u64).saturating_mul(remaining) / total;
-                route::eta_seconds(config, tokens, remaining)
+                route::eta_seconds(config, job.task, tokens, remaining)
             })
     } else {
         None
