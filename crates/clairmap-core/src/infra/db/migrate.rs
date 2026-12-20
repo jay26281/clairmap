@@ -5,7 +5,7 @@
 //!   已应用迁移的校验和变了、库内版本高于程序、库里有程序不认识的模块，都拒绝打开。
 //! - 有待迁移项且库里已有数据时，先把密文库文件复制一份备份（命名见 docs/specs/storage.md）：检查点必须完成（别的连接
 //!   暂时占着时重试到 `busy_timeout`）、复制期间持有写锁、先写临时文件再改名，同一状态已有备份时不重复生成
-//!   （见 `backup_before_migration`）。
+//!   （见 `backup_before_migration`）。另一个打开者在本次读取版本后已经推进迁移时，跳过备份。
 //! - 每一步一个写事务，在写锁内复查版本（两个进程同时启动时只有一个真正执行），每步记一条 `db_migrate` 审计事件。
 //! - 审计表由审计模块自己的迁移建立。建好之前的步骤（`sys` 的第一版）与建表那一步放在同一个事务里，
 //!   事件在建表之后补记，所以一个事件也不会丢；若全部迁移完成后审计链仍不可用（没有提供审计模块的迁移），整个事务回滚、拒绝打开。
@@ -29,6 +29,8 @@ use super::error::{
 use super::open::checkpoint_truncate_until;
 use super::registry::{TableClass, TableSpec};
 use super::sql::{Param, Query};
+#[cfg(test)]
+use super::tests::migration_backup::{PausePoint, pause_at};
 use super::time::{compact_utc, now_unix_ms, rfc3339_utc_ms};
 use super::tx::Tx;
 use crate::infra::ids::uuid_v7;
@@ -319,14 +321,24 @@ pub(super) fn run(core: &Core, modules: &[&ModuleMigrations]) -> Result<(), DbEr
         return Ok(());
     }
 
-    let backed_up = !applied.is_empty();
-    if backed_up && !backup_before_migration(core, &pending)? {
-        return Ok(());
-    }
+    #[cfg(test)]
+    pause_at(PausePoint::BeforeBackup);
+    let backed_up = if applied.is_empty() {
+        false
+    } else {
+        match backup_before_migration(core, &pending)? {
+            BackupStatus::UpToDate => return Ok(()),
+            BackupStatus::Continue { backed_up } => backed_up,
+        }
+    };
 
     let mut next = 0;
     while next < pending.len() {
         next = apply_group(core, &pending, next, backed_up)?;
+        #[cfg(test)]
+        if next < pending.len() {
+            pause_at(PausePoint::BetweenSteps);
+        }
     }
     Ok(())
 }
@@ -521,6 +533,12 @@ fn wal_len(db_path: &Path) -> io::Result<u64> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum BackupStatus {
+    UpToDate,
+    Continue { backed_up: bool },
+}
+
 /// 迁移前备份：把 WAL 并入主文件后复制密文文件，不产生明文（NFR-006）。
 ///
 /// 备份必须是一份一致的库，所以：
@@ -530,17 +548,17 @@ fn wal_len(db_path: &Path) -> io::Result<u64> {
 ///    自己重试（`checkpoint_truncate_until`）：多个进程同时启动时彼此的读事务与提交都很短，隔几毫秒就能做完；
 ///    期限到了仍没做完才返回 [`DbError::Busy`]、中止迁移，不留下任何备份；
 /// 2. 检查点之后持有写锁（`BEGIN IMMEDIATE`）再复制，并确认 WAL 仍是空的：其他进程拿不到写锁，主库文件不会在复制中途被改动或检查点；
-///    锁内先复查待迁移步骤，全部已提交就返回 `false`；仍有步骤待办且 WAL 不空时，放开写锁重新检查点，同样以期限为界；
+///    锁内先复查最初的待迁移步骤，全部已提交就结束迁移，部分已提交就跳过备份、继续迁移。若尚无步骤提交且 WAL 不空，
+///    放开写锁重新检查点，同样以期限为界；
 /// 3. 先写临时文件、`sync_all` 后再改名为正式备份名，复制失败（磁盘写满等）时删除临时文件，
 ///    `backups/` 下的 `.pre-migrate.bak` 都是完整的备份；
 /// 4. 库的内容与某份已有的备份逐字节相同时（迁移反复失败、每次重新打开都会走到这里）不再生成新的，直接沿用。
 fn backup_before_migration(
     core: &Core,
     pending: &[(&ModuleMigrations, &Migration)],
-) -> Result<bool, DbError> {
+) -> Result<BackupStatus, DbError> {
     enum BackupAttempt {
-        UpToDate,
-        BackedUp,
+        Done(BackupStatus),
         RetryCheckpoint,
     }
 
@@ -573,12 +591,18 @@ fn backup_before_migration(
         let attempt =
             while_holding_write_lock(&guard.conn, || -> Result<BackupAttempt, DbError> {
                 let view = Query::on_writer(&guard.conn);
-                let mut has_pending = false;
+                let mut committed = 0;
                 for (module, step) in pending {
-                    has_pending |= !already_applied(&view, module, step)?;
+                    committed += usize::from(already_applied(&view, module, step)?);
                 }
-                if !has_pending {
-                    return Ok(BackupAttempt::UpToDate);
+                if committed == pending.len() {
+                    return Ok(BackupAttempt::Done(BackupStatus::UpToDate));
+                }
+                if committed > 0 {
+                    // 审计沿用先行打开者已发布的备份。没有可见的备份时（如并发建库）仍继续迁移。
+                    return Ok(BackupAttempt::Done(BackupStatus::Continue {
+                        backed_up: has_published_backup(&dir, &file_name),
+                    }));
                 }
                 let wal_bytes = wal_len(&core.path).map_err(|source| DbError::Io {
                     path: wal_path(&core.path),
@@ -593,12 +617,13 @@ fn backup_before_migration(
                 })?;
                 let stamp = compact_utc(now_unix_ms());
                 publish_backup(&dir, &file_name, &stamp, &core.path)?;
-                Ok(BackupAttempt::BackedUp)
+                Ok(BackupAttempt::Done(BackupStatus::Continue {
+                    backed_up: true,
+                }))
             })
             .map_err(|err| core.db_error(err))??;
         match attempt {
-            BackupAttempt::UpToDate => return Ok(false),
-            BackupAttempt::BackedUp => return Ok(true),
+            BackupAttempt::Done(status) => return Ok(status),
             BackupAttempt::RetryCheckpoint => {}
         }
         if Instant::now() >= deadline {
@@ -725,6 +750,23 @@ fn same_content(left: &Path, right: &Path) -> io::Result<bool> {
     }
 }
 
+fn matches_backup_name(entry: &fs::DirEntry, prefix: &str) -> bool {
+    let name = entry.file_name();
+    let name = name.to_string_lossy();
+    name.starts_with(prefix) && name.ends_with(BACKUP_SUFFIX)
+}
+
+/// 跳过复制时，为审计确认指定目录中是否已有这个库的正式备份。
+fn has_published_backup(dir: &Path, file_name: &str) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let prefix = format!("{file_name}.");
+    entries.flatten().any(|entry| {
+        matches_backup_name(&entry, &prefix) && entry.file_type().is_ok_and(|kind| kind.is_file())
+    })
+}
+
 /// `dir` 里是否已有这个库、内容与 `source` 逐字节相同的完整备份。先比长度，相同的才比内容。
 fn find_identical_backup(
     dir: &Path,
@@ -738,8 +780,7 @@ fn find_identical_backup(
     let wanted = fs::metadata(source).map_err(io_error(source))?.len();
     let prefix = format!("{file_name}.");
     for entry in fs::read_dir(dir).map_err(io_error(dir))?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !(name.starts_with(&prefix) && name.ends_with(BACKUP_SUFFIX)) {
+        if !matches_backup_name(&entry, &prefix) {
             continue;
         }
         let path = entry.path();
@@ -880,7 +921,10 @@ mod tests {
         let dir = default_backup_dir(&env.path("project.db"));
         let before = entries(&dir);
         assert_eq!(before.len(), 1);
-        assert!(!backup_before_migration(&old.core, &[(&TST_V2, step)]).expect("锁内复查版本"));
+        assert_eq!(
+            backup_before_migration(&old.core, &[(&TST_V2, step)]).expect("锁内复查版本"),
+            BackupStatus::UpToDate
+        );
         assert_eq!(entries(&dir), before);
     }
 

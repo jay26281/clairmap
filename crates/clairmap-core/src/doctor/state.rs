@@ -124,7 +124,7 @@ pub(super) fn check(
                     "找不到全局库 {}，但数据目录里有项目目录：项目注册表已丢失",
                     global_path.display()
                 ),
-                "从备份恢复 global.db；迁移前的备份在数据目录的 backups 目录下（*.pre-migrate.bak）。恢复之前，需要数据的命令会拒绝继续，不会新建注册表与默认项目",
+                "从备份恢复 global.db。数据目录的 backups 目录存放迁移备份（*.pre-migrate.bak）。同一次升级留下多份备份时，最早一份是升级前的版本。恢复之前，需要数据的命令会拒绝继续，不会新建注册表与默认项目",
                 Some(&global_path),
             ));
         } else {
@@ -188,7 +188,7 @@ fn open_failure_advice(error: &DbError) -> (&'static str, &'static str) {
     match error {
         DbError::Integrity { .. } => (
             codes::GLOBAL_DB_INTEGRITY,
-            "确认 --key-dir 指向创建这份数据时使用的密钥目录；文件损坏时从备份恢复 global.db（迁移前的备份在 backups 目录下）",
+            "确认 --key-dir 指向创建这份数据时使用的密钥目录。文件损坏时从 backups 目录的备份恢复 global.db。同一次升级留下多份备份时，最早一份是升级前的版本",
         ),
         DbError::Busy { .. } => (
             codes::GLOBAL_DB_UNREADABLE,
@@ -200,7 +200,7 @@ fn open_failure_advice(error: &DbError) -> (&'static str, &'static str) {
         ),
         _ => (
             codes::GLOBAL_DB_UNREADABLE,
-            "确认路径与权限正确；文件损坏时从备份恢复 global.db",
+            "确认路径与权限正确。文件损坏时从备份恢复 global.db。同一次升级留下多份备份时，最早一份是升级前的版本",
         ),
     }
 }
@@ -591,6 +591,7 @@ mod tests {
         let (code, fix) = open_failure_advice(&DbError::Integrity { path: path() });
         assert_eq!(code, codes::GLOBAL_DB_INTEGRITY);
         assert!(fix.contains("备份") && fix.contains("--key-dir"), "{fix}");
+        assert!(fix.contains("同一次升级留下多份备份时，最早一份是升级前的版本"));
 
         for error in [
             DbError::Busy { path: path() },
