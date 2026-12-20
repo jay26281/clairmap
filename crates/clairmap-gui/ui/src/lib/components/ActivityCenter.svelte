@@ -7,7 +7,7 @@
   import { timeText } from "../format";
   import { label, t } from "../i18n";
   import { BATCH_TYPE } from "../registry";
-  import { app, cancelCall, navigate, projectById, projectTitle, startParse } from "../state.svelte";
+  import { app, cancelCall, navigate, projectById, projectLabel, startParse } from "../state.svelte";
   import Icon from "./Icon.svelte";
   import Overlay from "./Overlay.svelte";
   import PipelineSection from "./PipelineSection.svelte";
@@ -54,7 +54,7 @@
   <h3>{t("pipeline.foreground")}</h3>
   {#if app.job}
     {#if jobProject && jobProject.id !== app.currentId}
-      <div class="muted">{t("activity.project")} <SafeText value={projectTitle(jobProject)} /></div>
+      <div class="muted">{t("activity.project")} <SafeText value={projectLabel(jobProject)} /></div>
     {/if}
     <ProgressView job={app.job} />
     {#if app.job.kind === "finding"}
@@ -105,7 +105,7 @@
     <div class="activity-item" class:failed={!item.ok}>
       <span class="tag">{label("activity.kind", item.kind)}</span>
       <SafeText value={item.text} mode="content" />
-      {#if owner && owner.id !== app.currentId}<span class="muted"><SafeText value={projectTitle(owner)} /></span>{/if}
+      {#if owner && owner.id !== app.currentId}<span class="muted"><SafeText value={projectLabel(owner)} /></span>{/if}
       {#if item.route && item.projectId === app.currentId}
         {@const route = item.route}
         <button type="button" class="link" onclick={() => navigate(route)}>{t("activity.open")}</button>
