@@ -693,13 +693,50 @@ export function projectArchived(): boolean {
   return currentProject()?.status === "archived";
 }
 
-export async function refreshProjects(): Promise<Outcome<ProjectList>> {
+/** 只重读项目清单（#113）：只写 `app.projects`，不动窗口的当前项目；失败时清单不变，返回错误。 */
+export async function loadProjectList(): Promise<Outcome<ProjectList>> {
   const outcome = await call<ProjectList>("project.list", {});
-  if (outcome.data) {
+  if (outcome.ok && outcome.data) {
     app.projects = outcome.data.projects;
-    app.currentId = outcome.data.current_id ?? null;
   }
   return outcome;
+}
+
+/**
+ * 重读项目清单，并定下窗口的当前项目：启动时（窗口还没有项目）取核心的当前项目；之后窗口的项目还在清单里就不换，
+ * 命令行 `project use` 换了核心的当前项目，窗口也不跟着换（验收 12-20）；窗口的项目已经不在（被删）时，
+ * 换到核心的当前项目并回概览，和切换项目走同一处（#271、#274）。
+ */
+export async function refreshProjects(): Promise<Outcome<ProjectList>> {
+  const outcome = await loadProjectList();
+  if (outcome.ok && outcome.data) {
+    const coreCurrent = outcome.data.current_id ?? null;
+    if (app.currentId === null) {
+      app.currentId = coreCurrent;
+    } else if (!app.projects.some((project) => project.id === app.currentId)) {
+      enterProject(coreCurrent);
+    }
+  }
+  return outcome;
+}
+
+/**
+ * 窗口换到另一个项目（#271、#274）：先同步回概览、关浮层、清空资料页的记忆，最后才写当前项目。
+ * 各页按当前项目重挂（App.svelte 的 `{#key app.currentId}`），写当前项目时路由已经是概览，旧的资料路由不会被记成新项目的。
+ */
+function enterProject(id: string | null): void {
+  // 切换项目（UI-BATCH-2）：旧项目不 sticky 的核心提示收掉（rotatePageQueue），切换前发出、之后才回来的调用不再推它们
+  projectEpoch += 1;
+  rotatePageQueue();
+  app.route = { page: "overview" };
+  app.overlay = null;
+  docsMemory.project = null;
+  docsMemory.route = null;
+  docsMemory.key = "";
+  docsMemory.offset = 0;
+  docsMemory.scroll = 0;
+  app.currentId = id;
+  app.historyTick += 1;
 }
 
 /** 重新取当前项目的统计（概览与左栏的待处理数）。命令不可用或取不到时为 null。 */
@@ -721,13 +758,11 @@ export function pendingTotal(): number {
 /** 切换当前项目：清空当前位置与浮层，回到概览（第 6.2 节）。 */
 export async function switchProject(id: string): Promise<Outcome<unknown>> {
   const outcome = await call("project.use", { project: id });
+  // 核心没换成（如项目刚被别处删掉）：窗口也不换，调用方显示错误
+  if (outcome.ok) {
+    enterProject(id);
+  }
   await refreshProjects();
-  // 切换项目（UI-BATCH-2）：旧项目不 sticky 的核心提示收掉（rotatePageQueue），切换前发出、之后才回来的调用不再推它们
-  projectEpoch += 1;
-  rotatePageQueue();
-  app.route = { page: "overview" };
-  app.overlay = null;
-  app.historyTick += 1;
   await refreshStats();
   return outcome;
 }

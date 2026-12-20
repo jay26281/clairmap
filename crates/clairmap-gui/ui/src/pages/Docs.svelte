@@ -303,10 +303,20 @@
   });
   /** 页面还在（BUG-14）：排在后面的读取等完时页面已经离开就不再发。 */
   let alive = true;
+  /** 本页挂上时的项目：切换项目卸下本页时（#271、#274）不再记页码与滚动，免得写回刚清空的记忆。 */
+  const mountedProject = app.currentId;
   onDestroy(() => {
     alive = false;
+    // 名称框还没生效的输入（#274）：切换项目时不能落到新项目的列表上
+    if (nameTimer) {
+      clearTimeout(nameTimer);
+      nameTimer = null;
+    }
     // 离开资料页：停掉提及的逐条定位（BUG-10），回来时按选中的文档重新取。
     cancelMentions();
+    if (app.currentId !== mountedProject) {
+      return;
+    }
     docsMemory.key = JSON.stringify([filters, view]);
     docsMemory.offset = offset;
     docsMemory.scroll = listPane?.scrollTop ?? 0;
