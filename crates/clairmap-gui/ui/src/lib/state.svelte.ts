@@ -22,7 +22,7 @@ import {
 import { newToken } from "./format";
 import { sumEntityStats, type EntityTotals } from "./graph";
 import { t } from "./i18n";
-import { actionLabel, presentAdvice, presentNotice, type NoticeAction, type PresentedNotice } from "./notices";
+import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAction, type PresentedNotice } from "./notices";
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
 import type { FindingRunResult } from "./findings";
@@ -171,6 +171,8 @@ export interface Notice {
    * sticky 的（如只在启动时发一次的主密钥位置提醒）留到用户关掉（验收 12-20）。
    */
   core?: boolean;
+  /** 带项目级动作的核心提示（待办池 55a）：请求发出时的项目。切到别的项目后去掉动作、文字标上一个项目。 */
+  projectId?: string | null;
 }
 
 const MASK_KEY = "display.mask_secrets";
@@ -404,7 +406,10 @@ export function setInspectorOpen(open: boolean): void {
   store(INSPECTOR_KEY, open);
 }
 
-export function pushNotice(text: string, options: { action?: Notice["action"]; sticky?: boolean; key?: string; core?: boolean } = {}): void {
+export function pushNotice(
+  text: string,
+  options: { action?: Notice["action"]; sticky?: boolean; key?: string; core?: boolean; projectId?: string | null } = {},
+): void {
   noticeSeq += 1;
   const id = noticeSeq;
   const sticky = options.sticky ?? true;
@@ -412,7 +417,15 @@ export function pushNotice(text: string, options: { action?: Notice["action"]; s
   if (options.key !== undefined) {
     app.notices = app.notices.filter((notice) => notice.key !== options.key);
   }
-  app.notices.push({ id, text, action: options.action, sticky, key: options.key, ...(options.core ? { core: true } : {}) });
+  app.notices.push({
+    id,
+    text,
+    action: options.action,
+    sticky,
+    key: options.key,
+    ...(options.core ? { core: true } : {}),
+    ...(options.projectId !== undefined ? { projectId: options.projectId } : {}),
+  });
   if (!sticky) {
     setTimeout(() => dismissNotice(id), options.action ? 8000 : 4000);
   }
@@ -447,7 +460,7 @@ export const throughput = $state({ active: null as boolean | null });
 /** 切换项目时加一（UI-BATCH-2）：切换前发出、切换后才回来的调用，不往新项目推核心提示。 */
 let projectEpoch = 0;
 
-function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch): void {
+function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projectId: string | null = app.currentId): void {
   // 高吞吐模式的状态说明不进提示区（核心给每条命令都带上），改为顶栏的持续标识。
   const advice = (outcome.advice ?? []).filter((entry) => {
     if (entry.code === "HIGH_THROUGHPUT_ON") {
@@ -472,13 +485,42 @@ function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch): void 
     if (epoch !== projectEpoch && !entry.sticky) {
       continue;
     }
-    const action = entry.action ? noticeAction(entry.action) : undefined;
     // 核心来的：没有归类键的按原文归类，同一句同时只留一条（UI-BATCH-2：曾叠成 3 条“部分内容无法核对……”）
-    pushNotice(entry.text, { sticky: entry.sticky, key: entry.key ?? `core:${entry.text}`, action, core: true });
+    const key = entry.key ?? `core:${entry.text}`;
+    if (entry.action && projectScoped(entry.action)) {
+      // 项目级的动作（55a）：请求发出后切了项目，就不带按钮、标上一个项目，免得按钮作用到新项目
+      if (projectId !== app.currentId) {
+        pushNotice(staleProjectText(projectId, entry.text), { sticky: entry.sticky, key: staleProjectKey(projectId, key), core: true });
+      } else {
+        pushNotice(entry.text, { sticky: entry.sticky, key, action: noticeAction(entry.action), core: true, projectId });
+      }
+      continue;
+    }
+    const action = entry.action ? noticeAction(entry.action) : undefined;
+    pushNotice(entry.text, { sticky: entry.sticky, key, action, core: true });
   }
 }
 
 /** 提示条按钮做的事；做不了（命令不在清单里）的不放按钮。 */
+/** 别的项目的提示的写法（55a）：文字前标“上一个项目（称呼）：”。 */
+function staleProjectText(projectId: string | null, text: string): string {
+  return t("notice.other_project", { name: projectLabelById(projectId), text });
+}
+
+/** 别的项目的提示另立归类键：新项目里同类的提示不顶掉它，它也不顶掉新项目的。 */
+function staleProjectKey(projectId: string | null, key: string | undefined): string | undefined {
+  return key === undefined ? undefined : `${key}@${projectId ?? ""}`;
+}
+
+/** 切到别的项目（55a）：带项目级动作、又不是这个项目的提示去掉按钮，文字标上一个项目，提示留到用户关掉。 */
+function retireProjectNotices(next: string | null): void {
+  app.notices = app.notices.map((notice) =>
+    notice.projectId !== undefined && notice.projectId !== next && notice.action
+      ? { ...notice, action: undefined, text: staleProjectText(notice.projectId, notice.text), key: staleProjectKey(notice.projectId, notice.key) }
+      : notice,
+  );
+}
+
 function noticeAction(action: NoticeAction): Notice["action"] {
   const label = t(actionLabel(action));
   switch (action.kind) {
@@ -615,6 +657,7 @@ function rotatePageQueue(): void {
 
 async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean, queue?: string): Promise<Outcome<T>> {
   const epoch = projectEpoch;
+  const projectId = app.currentId;
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
@@ -622,7 +665,7 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome, epoch);
+  pushCoreNotices(outcome, epoch, projectId);
   done();
   return outcome;
 }
@@ -630,19 +673,21 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
 /** 带输出流调用（问答）：事件经 `onEvent` 送来；结束后照常把核心的提示放进提示区。 */
 export async function callStreaming<T, E>(name: CommandName, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
   const epoch = projectEpoch;
+  const projectId = app.currentId;
   let outcome: Outcome<T>;
   try {
     outcome = await runStreaming<T, E>(name, params, onEvent, token);
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome, epoch);
+  pushCoreNotices(outcome, epoch, projectId);
   return outcome;
 }
 
 /** 带口令调用（PRS-006）：口令只经过这一次调用，不留在任何状态里。 */
 export async function callWithPassword<T>(name: CommandName, params: object, password: string): Promise<Outcome<T>> {
   const epoch = projectEpoch;
+  const projectId = app.currentId;
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
@@ -650,7 +695,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome, epoch);
+  pushCoreNotices(outcome, epoch, projectId);
   done();
   return outcome;
 }
@@ -765,6 +810,7 @@ function enterProject(id: string | null): void {
   docsMemory.key = "";
   docsMemory.offset = 0;
   docsMemory.scroll = 0;
+  retireProjectNotices(id);
   app.currentId = id;
   app.historyTick += 1;
 }
