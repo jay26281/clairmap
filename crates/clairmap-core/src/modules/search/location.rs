@@ -19,6 +19,9 @@ use crate::infra::vault::{Vault, VaultError};
 use crate::modules::{extract, graph, ingest, note, parse, resolve};
 use resolve::{Position, ReadError, ReadResult, Snapshot, full_id};
 
+#[cfg(test)]
+mod relaxed_tests;
+
 const WINDOW_MAX: usize = 1024;
 const CONTEXT_BYTES: usize = 96;
 const MENTION_PAGE: u32 = 8;
@@ -875,6 +878,18 @@ fn checked_mention(
     // 必须已有同修订、同有效解析代的发布支持，才可把它认作当前证据。
     let source = match detail.mention.extractor.id.as_str() {
         "clairmap.rules" if rule_current => Source::Rule,
+        producer @ "clairmap.rules.relaxed"
+            if rule_current
+                && extract::mention_current_in_generation(
+                    snap.view,
+                    scope.document,
+                    producer,
+                    &detail.mention.attributes,
+                    generation,
+                )? =>
+        {
+            Source::Rule
+        }
         "clairmap.llm"
             if entities
                 .iter()

@@ -72,6 +72,7 @@ pub(crate) use self::admin::{
     prepare_document_trial, show as rule_show, test_document as rule_test_document,
     test_samples as rule_test_samples, test_text as rule_test_text, toggle as rule_toggle,
 };
+pub(crate) use self::commit::mention_current_in_generation;
 pub(crate) use self::commit::{
     ExtractCommit, FactCommit, FactCoverage, FactProducer, ProducerRevision,
 };
