@@ -24,6 +24,7 @@
     hasArg,
     navigate,
     projectArchived,
+    projectLabelById,
     replaceRoute,
     setInspectorOpen,
     switchProject,
@@ -368,9 +369,10 @@
     return parts.join(" · ");
   }
 
+  /** 结果的项目标签（#129）：统一的称呼，当前项目标出来；不显示项目 ID。 */
   function projectName(id: string): string {
-    const project = app.projects.find((entry) => entry.id === id);
-    return project ? (project.short_name ?? project.company_name ?? project.project_name ?? id) : id;
+    const name = projectLabelById(id);
+    return id === app.currentId ? t("search.project.current", { name }) : name;
   }
 
   async function open(hit: SearchHit): Promise<void> {

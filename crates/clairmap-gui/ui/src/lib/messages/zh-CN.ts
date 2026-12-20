@@ -49,6 +49,10 @@ export const zhCN = {
   "top.none": "还没有选定项目",
   "project.default": "默认",
   "project.default.name": "默认项目",
+  "project.unnamed": "未命名项目",
+  "project.unknown": "别的项目",
+  "notice.other_project": "上一个项目（{name}）：{text}",
+  "search.project.current": "{name}（当前项目）",
 
   "pager.previous": "上一页",
   "pager.next": "下一页",

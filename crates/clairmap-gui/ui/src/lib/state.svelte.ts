@@ -423,9 +423,9 @@ export function dismissNotice(id: number): void {
 }
 
 /** 记一项“刚完成”的活动；最多留 20 项。 */
-export function pushActivity(item: Omit<ActivityItem, "id" | "projectId">): void {
+export function pushActivity(item: Omit<ActivityItem, "id" | "projectId">, projectId: string | null = app.currentId): void {
   activitySeq += 1;
-  app.activity.unshift({ ...item, id: activitySeq, projectId: app.currentId });
+  app.activity.unshift({ ...item, id: activitySeq, projectId });
   if (app.activity.length > 20) {
     app.activity.length = 20;
   }
@@ -680,13 +680,43 @@ export function projectById(id: string | null): ProjectSummary | null {
   return app.projects.find((project) => project.id === id) ?? null;
 }
 
-/** 项目的称呼：简称，其次公司名；都没有时（初始化时自动建的默认项目）叫“默认项目”，再不然用 ID。 */
+/**
+ * 项目的短称呼（顶栏、切换器的粗体那部分，项目名另行显示）：简称，其次公司名；都没有时（初始化时自动建的默认项目）
+ * 叫“默认项目”，再不然用项目名或“未命名项目”。任何情况都不显示项目 ID（gui.md 5.3，#112）。
+ */
 export function projectTitle(project: ProjectSummary): string {
   return (
     project.short_name ??
     project.company_name ??
-    (project.is_default ? t("project.default.name") : project.id)
+    (project.is_default ? t("project.default.name") : (project.project_name ?? t("project.unnamed")))
   );
+}
+
+/** 不带公司全称的称呼：简称（没有时公司名）· 项目名，相同只写一次。 */
+function projectBaseLabel(project: ProjectSummary): string {
+  const base = projectTitle(project);
+  const name = project.project_name;
+  return name && name !== base ? `${base} · ${name}` : base;
+}
+
+/**
+ * 项目的称呼（#112、#129）：“简称 · 项目名”，相同只写一次；没简称用公司名；默认项目照旧叫“默认项目”。
+ * 清单里还有别的项目同名时加公司全称；连公司全称也相同就到此为止。任何情况都不显示项目 ID（gui.md 5.3）。
+ */
+export function projectLabel(project: ProjectSummary, all: readonly ProjectSummary[] = app.projects): string {
+  const base = projectBaseLabel(project);
+  const company = project.company_name;
+  const twins = all.filter((other) => other.id !== project.id && projectBaseLabel(other) === base);
+  if (twins.length === 0 || !company || company === projectTitle(project) || twins.every((other) => other.company_name === company)) {
+    return base;
+  }
+  return `${base}（${company}）`;
+}
+
+/** 按 ID 取称呼；清单里没有这个项目时写“别的项目”，不显示 ID。 */
+export function projectLabelById(id: string | null): string {
+  const project = projectById(id);
+  return project ? projectLabel(project) : t("project.unknown");
 }
 
 export function projectArchived(): boolean {
@@ -805,12 +835,16 @@ export async function start(): Promise<void> {
   app.ready = true;
 }
 
-/** 运行一个长操作：同一时间只有一个，进度事件按标记对到它上面。 */
-async function runJob<T>(kind: Job["kind"], name: CommandName, params: object): Promise<Outcome<T>> {
+/**
+ * 运行一个长操作：同一时间只有一个，进度事件按标记对到它上面。连同开始时的项目一起返回：
+ * 途中切了项目，回执仍记在开始时的项目名下（#112、#129）。
+ */
+async function runJob<T>(kind: Job["kind"], name: CommandName, params: object): Promise<{ outcome: Outcome<T>; projectId: string | null }> {
   const token = newToken();
-  app.job = { kind, token, progress: null, projectId: app.currentId, startedAt: Date.now() };
+  const projectId = app.currentId;
+  app.job = { kind, token, progress: null, projectId, startedAt: Date.now() };
   try {
-    return await call<T>(name, params, token);
+    return { outcome: await call<T>(name, params, token), projectId };
   } finally {
     app.job = null;
   }
@@ -863,7 +897,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
   const source = options.source.trim();
   const maxSize = options.maxSize?.trim() ?? "";
   app.overlay = null;
-  const outcome = await runJob<ImportReport>(
+  const { outcome, projectId } = await runJob<ImportReport>(
     "import",
     "import",
     withProject({
@@ -891,10 +925,15 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
       failed: report.counts.failed,
     });
     const route: Route = { page: "docs", filters: { batch: report.batch.batch_id } };
-    pushActivity({ kind: "import", ok: outcome.ok, text, route });
-    pushNotice(text, { action: { label: t("activity.import.view"), route }, sticky: false });
+    pushActivity({ kind: "import", ok: outcome.ok, text, route }, projectId);
+    // 途中切了项目：“查看这一批”会在别的项目里找这一批，不带按钮，写明是哪个项目的
+    if (projectId === app.currentId) {
+      pushNotice(text, { action: { label: t("activity.import.view"), route }, sticky: false });
+    } else {
+      pushNotice(t("notice.other_project", { name: projectLabelById(projectId), text }), { sticky: false });
+    }
   } else {
-    pushActivity({ kind: "import", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+    pushActivity({ kind: "import", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
   await refreshStats();
   return outcome;
@@ -905,7 +944,7 @@ export async function startParse(params: object = {}): Promise<Outcome<ParseRun>
   if (app.job) {
     return null;
   }
-  const outcome = await runJob<ParseRun>("parse", "parse.run", withProject(params));
+  const { outcome, projectId } = await runJob<ParseRun>("parse", "parse.run", withProject(params));
   const summary = outcome.data;
   if (summary) {
     pushActivity({
@@ -913,9 +952,9 @@ export async function startParse(params: object = {}): Promise<Outcome<ParseRun>
       ok: outcome.ok,
       text: t("activity.parse.done", { done: summary.done, failed: summary.failed }),
       route: { page: "docs", filters: {} },
-    });
+    }, projectId);
   } else {
-    pushActivity({ kind: "parse", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+    pushActivity({ kind: "parse", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
   await refreshStats();
   return outcome;
@@ -926,16 +965,16 @@ export async function startExtract(params: object = {}): Promise<Outcome<Extract
   if (app.job) {
     return null;
   }
-  const outcome = await runJob<ExtractRun>("extract", "extract.run", withProject(params));
+  const { outcome, projectId } = await runJob<ExtractRun>("extract", "extract.run", withProject(params));
   const summary = outcome.data;
   if (summary) {
     pushActivity({
       kind: "extract",
       ok: outcome.ok,
       text: t("activity.extract.done", { done: summary.done, failed: summary.failed, added: summary.mentions_new }),
-    });
+    }, projectId);
   } else {
-    pushActivity({ kind: "extract", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+    pushActivity({ kind: "extract", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
   return outcome;
 }
@@ -991,7 +1030,7 @@ export async function startFindingRun(
   if (app.findingRun?.projectId === projectId) {
     app.findingRun = null;
   }
-  const outcome = await runJob<FindingRunResult>("finding", "finding.run", withProject(params));
+  const { outcome } = await runJob<FindingRunResult>("finding", "finding.run", withProject(params));
   const data = outcome.data;
   let text: string;
   if (data) {
@@ -1018,16 +1057,16 @@ export async function startAnalysis(params: object = {}): Promise<Outcome<LlmRun
   if (app.job) {
     return null;
   }
-  const outcome = await runJob<LlmRunReport>("llm", "llm.run", withProject(params));
+  const { outcome, projectId } = await runJob<LlmRunReport>("llm", "llm.run", withProject(params));
   const report = outcome.data;
   if (report) {
     const accepted = report.results.reduce((sum, result) => sum + result.accepted, 0);
     const text = report.paused
       ? t("activity.llm.paused", { done: report.results.length, remaining: report.remaining })
       : t("activity.llm.done", { done: report.results.length, accepted, skipped: report.skipped?.length ?? 0 });
-    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } });
+    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } }, projectId);
   } else {
-    pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+    pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
   return outcome;
 }
@@ -1037,14 +1076,14 @@ export async function resumeAnalysis(): Promise<Outcome<LlmQueueReport> | null> 
   if (app.job) {
     return null;
   }
-  const outcome = await runJob<LlmQueueReport>("llm", "llm.queue-resume", withProject({}));
+  const { outcome, projectId } = await runJob<LlmQueueReport>("llm", "llm.queue-resume", withProject({}));
   const report = outcome.data;
   if (report) {
     const open = report.jobs.filter((job) => job.state === "queued" || job.state === "running" || job.state === "paused").length;
     const text = report.paused ? t("activity.llm.resume.paused", { remaining: open }) : t("activity.llm.resumed", { remaining: open });
-    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } });
+    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } }, projectId);
   } else {
-    pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+    pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
   return outcome;
 }
