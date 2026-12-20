@@ -1,4 +1,4 @@
-// 属于项目的 sticky 建议切项目后不作用到新项目（待办池 55a）：核心提示记下请求发出时的项目；
+// 属于项目的 sticky 建议切项目后不作用到新项目：核心提示记下请求发出时的项目；
 // 切到别的项目后，项目级动作（整理图谱、补建、重试失败、去看失败）的按钮去掉，文字前标“上一个项目（称呼）：”，
 // 提示本身留到用户关掉。切换前发出、切换后才回来的同类提示也这样。全局的（主密钥这类没有动作的、模型配置）不动。
 // REQ: PLT-004
@@ -65,7 +65,7 @@ const state = await import("./state.svelte");
 
 const find = (needle: string) => state.app.notices.filter((notice) => notice.text.includes(needle));
 
-describe("属于项目的 sticky 建议（55a）", () => {
+describe("属于项目的 sticky 建议", () => {
   beforeEach(async () => {
     state.app.currentId = null;
     await state.start();

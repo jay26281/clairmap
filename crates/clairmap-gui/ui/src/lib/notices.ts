@@ -19,7 +19,7 @@ export type NoticeAction =
   /** 在后台任务面板里看图谱段的失败项（原因与重试）。 */
   | { kind: "graph_failures" };
 
-/** 动作作用在当前项目上（待办池 55a）：整理图谱、补建、重试失败、去看失败；模型设置与测试是全局的。 */
+/** 动作作用在当前项目上：整理图谱、补建、重试失败、去看失败；模型设置与测试是全局的。 */
 export function projectScoped(action: NoticeAction): boolean {
   return action.kind === "extract" || action.kind === "backfill" || action.kind === "retry_failed" || action.kind === "graph_failures";
 }

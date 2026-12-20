@@ -171,7 +171,7 @@ export interface Notice {
    * sticky 的（如只在启动时发一次的主密钥位置提醒）留到用户关掉（验收 12-20）。
    */
   core?: boolean;
-  /** 带项目级动作的核心提示（待办池 55a）：请求发出时的项目。切到别的项目后去掉动作、文字标上一个项目。 */
+  /** 带项目级动作的核心提示：请求发出时的项目。切到别的项目后去掉动作、文字标上一个项目。 */
   projectId?: string | null;
 }
 
@@ -488,7 +488,7 @@ function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projec
     // 核心来的：没有归类键的按原文归类，同一句同时只留一条（UI-BATCH-2：曾叠成 3 条“部分内容无法核对……”）
     const key = entry.key ?? `core:${entry.text}`;
     if (entry.action && projectScoped(entry.action)) {
-      // 项目级的动作（55a）：请求发出后切了项目，就不带按钮、标上一个项目，免得按钮作用到新项目
+      // 项目级的动作：请求发出后切了项目，就不带按钮、标上一个项目，免得按钮作用到新项目
       if (projectId !== app.currentId) {
         pushNotice(staleProjectText(projectId, entry.text), { sticky: entry.sticky, key: staleProjectKey(projectId, key), core: true });
       } else {
@@ -502,7 +502,7 @@ function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projec
 }
 
 /** 提示条按钮做的事；做不了（命令不在清单里）的不放按钮。 */
-/** 别的项目的提示的写法（55a）：文字前标“上一个项目（称呼）：”。 */
+/** 别的项目的提示的写法：文字前标“上一个项目（称呼）：”。 */
 function staleProjectText(projectId: string | null, text: string): string {
   return t("notice.other_project", { name: projectLabelById(projectId), text });
 }
@@ -512,7 +512,7 @@ function staleProjectKey(projectId: string | null, key: string | undefined): str
   return key === undefined ? undefined : `${key}@${projectId ?? ""}`;
 }
 
-/** 切到别的项目（55a）：带项目级动作、又不是这个项目的提示去掉按钮，文字标上一个项目，提示留到用户关掉。 */
+/** 切到别的项目：带项目级动作、又不是这个项目的提示去掉按钮，文字标上一个项目，提示留到用户关掉。 */
 function retireProjectNotices(next: string | null): void {
   app.notices = app.notices.map((notice) =>
     notice.projectId !== undefined && notice.projectId !== next && notice.action
