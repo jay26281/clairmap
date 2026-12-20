@@ -1419,6 +1419,7 @@ pub(crate) fn consume(
                     result.candidates.clear();
                     result.accepted = 0;
                     result.rejected = 0;
+                    result.uncertain = 0;
                     result.comparison = None;
                 }
             }
@@ -1634,6 +1635,7 @@ fn process(
     profile.relations |= job.relation_eval;
     let template = template::task_template(job.task, &profile, job.compact_eval);
     let total = works.len() as u64;
+    let input_tokens = estimate(&works);
     let started = op.write(|tx| -> Result<bool, LlmError> {
         if let Some(class) = input.stale_reason(&tx.query_view(), &job.document_id)? {
             store::end_job(tx, &job.job_id, store::FAILED, Some(class))?;
@@ -1646,7 +1648,7 @@ fn process(
             &config.model,
             &template.version(),
             i64::try_from(total).unwrap_or(i64::MAX),
-            i64::try_from(estimate(&works)).unwrap_or(i64::MAX),
+            i64::try_from(input_tokens).unwrap_or(i64::MAX),
         )?;
         if started && job.task == LlmTask::HeaderMap {
             store::set_header_generation(tx, &job.job_id, document.input.generation)?;
@@ -1699,6 +1701,14 @@ fn process(
         })?;
         job_result(session, &job.job_id, models)
     };
+    if job.chunks_done > 0 && total > 0 {
+        progress(Progress {
+            done: 0,
+            total,
+            remaining_secs: route::eta_seconds(&config, job.task, input_tokens, total),
+            warming_up: false,
+        });
+    }
     let mut end: Option<(&'static str, Option<&'static str>)> = None;
     // 输出两次都不合规而放弃的块数：全部块都放弃时任务算失败（否则用户只看到“完成、0 个候选”）。
     let mut gave_up: u64 = 0;
@@ -2052,7 +2062,7 @@ fn process(
                     let (label, state) = match verdict {
                         RelaxVerdict::True => ("true", "accepted"),
                         RelaxVerdict::False => ("false", "rejected"),
-                        RelaxVerdict::Uncertain => continue,
+                        RelaxVerdict::Uncertain => ("uncertain", "accepted"),
                     };
                     store::insert_candidate(
                         tx,
@@ -3014,7 +3024,12 @@ pub(crate) fn job_view(job: &JobRow, configs: &[ConfigRow]) -> LlmJobView {
             .find(|config| config.name == config_name)
             .and_then(|config| {
                 let total = job.chunks_total.max(1) as u64;
-                let remaining = total.saturating_sub(job.chunks_done.max(0) as u64);
+                // 排队任务会从头开始，暂停前的进度只供回执与提示使用。
+                let remaining = if job.state == store::QUEUED {
+                    total
+                } else {
+                    total.saturating_sub(job.chunks_done.max(0) as u64)
+                };
                 let tokens = (job.est_tokens.max(0) as u64).saturating_mul(remaining) / total;
                 route::eta_seconds(config, job.task, tokens, remaining)
             })
@@ -3106,11 +3121,16 @@ fn job_result(
             }
         })
         .count();
+    let uncertain = rows
+        .iter()
+        .filter(|row| row.kind == "hit_judgement" && row.label == "uncertain")
+        .count();
     Ok(LlmJobResult {
         advice: None,
         job: job_view(&job, &models.configs),
         accepted: u32::try_from(accepted).unwrap_or(u32::MAX),
         rejected: u32::try_from(rejected).unwrap_or(u32::MAX),
+        uncertain: u32::try_from(uncertain).unwrap_or(u32::MAX),
         calls: u32::try_from(calls).unwrap_or(u32::MAX),
         output_tokens,
         candidates: rows.into_iter().map(candidate_view).collect(),
@@ -3159,6 +3179,26 @@ pub(crate) fn run(
     })
 }
 
+/// 同一份资料即使有多种任务需要重跑，也只数一次。
+fn stale_done_count(view: &Query<'_>) -> Result<u32, SqlError> {
+    let mut stale_documents = HashSet::new();
+    for job in store::latest_unreplaced_done(view)? {
+        if stale_documents.contains(&job.document_id) {
+            continue;
+        }
+        let Some(current) = Input::current(view, &job.document_id)? else {
+            continue;
+        };
+        if !lifecycle::readable(view, &job, &current)?
+            && (Input::of_job(view, &job.job_id)?.is_some()
+                || store::completed_generation(view, &job.job_id)?.is_some())
+        {
+            stale_documents.insert(job.document_id);
+        }
+    }
+    Ok(u32::try_from(stale_documents.len()).unwrap_or(u32::MAX))
+}
+
 /// `llm queue`：没结束的任务（`all` 时另带最近 50 个已结束的）。
 pub(crate) fn queue_report(
     session: &ProjectSession,
@@ -3166,7 +3206,7 @@ pub(crate) fn queue_report(
     all: bool,
     changed: u32,
 ) -> Result<LlmQueueReport, LlmError> {
-    let (paused, open, recent) = session
+    let (paused, open, recent, stale_done) = session
         .db
         .read(|view| {
             let recent = if all {
@@ -3174,7 +3214,12 @@ pub(crate) fn queue_report(
             } else {
                 Vec::new()
             };
-            Ok((store::paused(view)?, store::open_jobs(view)?, recent))
+            Ok((
+                store::paused(view)?,
+                store::open_jobs(view)?,
+                recent,
+                stale_done_count(view)?,
+            ))
         })
         .map_err(db_error)?;
     let mut jobs: Vec<LlmJobView> = open
@@ -3198,6 +3243,7 @@ pub(crate) fn queue_report(
         paused,
         jobs,
         changed,
+        stale_done,
         eta_seconds,
     })
 }

@@ -3,7 +3,7 @@
 use clairmap_contracts::audit::Via;
 use clairmap_contracts::extract_cmd::ExtractSummary;
 use clairmap_contracts::llm_cmd::{LlmRunReport, LlmTask, StructuredMode};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::run::{self, Models};
 use super::store::global::TestOutcome;
@@ -142,13 +142,9 @@ fn seed_judge_document(engine: &Engine, label: &str) -> String {
     doc
 }
 
-#[test]
-fn llm_009_hit_judge_fits_budget_at_actual_output_cap() {
-    let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
-    let (_env, engine) = env_and_engine();
-    add_config(&engine, "budget", &server.base_url(), json!({"tier":"1A"}));
+fn record_speed(engine: &Engine, name: &str, generate_mtps: i64) {
     let rt = engine.runtime().expect("状态");
-    let cfg = super::config::find(&rt.global, Some("budget")).expect("配置");
+    let cfg = super::config::find(&rt.global, Some(name)).expect("配置");
     super::config::record_test(
         &rt.global,
         Via::Cli,
@@ -156,7 +152,7 @@ fn llm_009_hit_judge_fits_budget_at_actual_output_cap() {
         &TestOutcome {
             structured: Some(StructuredMode::JsonSchema),
             prompt_mtps: Some(1_000_000),
-            generate_mtps: Some(1_000),
+            generate_mtps: Some(generate_mtps),
             context_tokens: None,
             tier: None,
             resource_level: None,
@@ -168,6 +164,14 @@ fn llm_009_hit_judge_fits_budget_at_actual_output_cap() {
         },
     )
     .expect("写入固定探针结果");
+}
+
+#[test]
+fn llm_009_hit_judge_fits_budget_at_actual_output_cap() {
+    let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "budget", &server.base_url(), json!({"tier":"1A"}));
+    record_speed(&engine, "budget", 1_000);
     seed_judge_document(&engine, "网络运维部");
     let report: LlmRunReport = ok(
         &engine,
@@ -180,4 +184,231 @@ fn llm_009_hit_judge_fits_budget_at_actual_output_cap() {
         "按每块 8 个输出 token 估时应能启动判断"
     );
     assert_eq!(report.results[0].job.state, "done");
+}
+
+#[test]
+fn llm_004_llm_009_strict_judgement_receipt_counts_all_verdicts() {
+    let server = FakeServer::start(|request, _| {
+        let user = request.user();
+        openai_stream(if user.contains("网络运维部") {
+            r#"{"j":"t"}"#
+        } else if user.contains("信息技术部") {
+            r#"{"j":"f"}"#
+        } else {
+            r#"{"j":"u"}"#
+        })
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier":"1A"}));
+    for (label, expected) in [
+        ("网络运维部", (1, 0, 0)),
+        ("信息技术部", (0, 1, 0)),
+        ("信息中心", (0, 0, 1)),
+    ] {
+        let doc = seed_judge_document(&engine, label);
+        let report: Value = ok(
+            &engine,
+            "llm.run",
+            json!({"document":doc,"task":"hit_judge"}),
+        );
+        let result = &report["results"][0];
+        let accepted = result["accepted"].as_u64().expect("通过数");
+        let rejected = result["rejected"].as_u64().expect("拒绝数");
+        let uncertain = result["uncertain"].as_u64().unwrap_or_default();
+        let candidates = result["candidates"].as_array().expect("判断候选");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(accepted + rejected + uncertain, 1, "三态回执计数之和");
+        assert_eq!((accepted, rejected, uncertain), expected);
+        let mut old_json = report;
+        old_json["results"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("uncertain");
+        let old: LlmRunReport = serde_json::from_value(old_json).expect("旧回执");
+        assert_eq!(old.results[0].uncertain, 0);
+    }
+}
+
+#[test]
+fn llm_004_llm_009_relaxed_judgement_records_uncertain_alongside_other_verdicts() {
+    use crate::modules::extract::{self, ExtractRequest, ExtractScope, RulesetOptions};
+    use crate::modules::graph;
+    use clairmap_contracts::extract_cmd::ExtractTrigger;
+    use clairmap_contracts::rulepack::RelaxLevel;
+    use std::time::Duration;
+
+    let server = FakeServer::start(|_, index| {
+        openai_stream([r#"{"j":"t"}"#, r#"{"j":"f"}"#, r#"{"j":"u"}"#][index % 3])
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "relaxed", &server.base_url(), json!({"tier":"1B"}));
+    let added: Value = ok(
+        &engine,
+        "note.add",
+        json!({"text":"放宽判断夹具","no_parse":true}),
+    );
+    let doc = added["document_id"].as_str().expect("文档 ID").to_owned();
+    let rt = engine.runtime().expect("状态");
+    let session = project::open_session_for_write(&rt.project_env(), &rt.default_project_id)
+        .expect("项目会话");
+    graph::stage_paragraphs(
+        &session,
+        &doc,
+        0,
+        false,
+        &[
+            "password -> FictionOne4",
+            "password -> FictionTwo6",
+            "password -> FictionThree7",
+        ],
+    );
+    let request = ExtractRequest {
+        trigger: ExtractTrigger::Manual,
+        scope: ExtractScope::Document(doc.clone()),
+        threads: 1,
+        doc_timeout: Duration::from_secs(30),
+        max_mentions: 1000,
+        interrupt: None,
+        yara_max_mb: 32,
+        sandbox: None,
+    };
+    let scanned = extract::run_extract_configured(
+        &session,
+        &rt.global,
+        &request,
+        None,
+        Some(&graph::invalidate_document),
+        RulesetOptions {
+            relax_level: RelaxLevel::L1,
+            ..Default::default()
+        },
+    )
+    .expect("抽取");
+    assert_eq!(scanned.done, 1);
+    let mut models = Models::load(&rt.global).expect("模型配置");
+    models.admit_relaxation_for_test();
+    let params = serde_json::from_value(json!({"document":doc,"task":"hit_judge"})).unwrap();
+    let report = run::run(&session, &models, &params, &|_| {}).expect("判断");
+    let result = &report.results[0];
+    assert_eq!(result.calls, 3);
+    assert_eq!(
+        (result.accepted, result.rejected, result.uncertain),
+        (1, 1, 1)
+    );
+    assert_eq!(result.candidates.len(), 3);
+    assert!(
+        result
+            .candidates
+            .iter()
+            .any(|c| c.label == "uncertain" && c.state == "accepted")
+    );
+}
+
+#[test]
+fn llm_009_paused_receipt_retains_progress_but_queue_eta_and_budget_cover_the_whole_job() {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    let server = FakeServer::start(|_, _| {
+        openai_stream(r#"{"entities":[{"type":"person","text":"张三"}]}"#)
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(
+        &engine,
+        "pause-eta",
+        &server.base_url(),
+        json!({"tier":"1A"}),
+    );
+    record_speed(&engine, "pause-eta", 100_000);
+    let doc = note_with_text(&engine, "暂停估时夹具");
+    let paragraph = format!("张三负责运维。{}", "示例".repeat(500));
+    seed_text(
+        &engine,
+        &doc,
+        &[("paragraph", None, paragraph.as_str(), None); 3],
+    );
+    let enqueued: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":doc,"task":"block_extract","enqueue_only":true}),
+    );
+    assert_eq!(enqueued.enqueued, 1);
+    let queue = || -> Value { ok(&engine, "llm.queue", json!({})) };
+    let initial = queue()["eta_seconds"].as_u64().expect("入队估时");
+    let rt = engine.runtime().expect("状态");
+    let session = project::open_session_for_write(&rt.project_env(), &rt.default_project_id)
+        .expect("项目会话");
+    let models = Models::load(&rt.global).expect("模型配置");
+    let paused = run::consume(&session, &models, None, &|progress| {
+        if progress.done == 2 {
+            run::set_paused(&session, true).expect("暂停");
+        }
+    })
+    .expect("运行至第二块");
+    let job = &paused.results[0].job;
+    assert_eq!((job.chunks_done, job.chunks_total), (2, 3));
+    let queued = queue();
+    assert_eq!(queued["jobs"][0]["chunks_done"], 2);
+    assert_eq!(queued["jobs"][0]["eta_seconds"], initial);
+    assert_eq!(queued["eta_seconds"], initial);
+
+    run::set_paused(&session, false).expect("恢复");
+    let budget = Duration::from_secs(8);
+    assert!(initial > budget.as_secs());
+    let deferred = run::consume(&session, &models, Some(budget), &|_| {}).expect("预算准入");
+    assert!(deferred.budget_exhausted);
+    assert!(deferred.results.is_empty());
+    assert_eq!(server.seen().len(), 2);
+    let observed = Mutex::new(Vec::new());
+    let resumed = run::consume(&session, &models, None, &|progress| {
+        observed
+            .lock()
+            .unwrap()
+            .push((progress.done, progress.total));
+    })
+    .expect("完成恢复");
+    assert_eq!(resumed.results[0].job.job_id, job.job_id);
+    assert_eq!(*observed.lock().unwrap(), [(0, 3), (1, 3), (2, 3), (3, 3)]);
+    assert_eq!(server.seen().len(), 5);
+}
+
+#[test]
+fn llm_009_queue_counts_reparsed_input_until_a_new_task_is_queued() {
+    let server = FakeServer::start(|_, _| {
+        openai_stream(r#"{"entities":[{"type":"person","text":"张三"}]}"#)
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "reparse", &server.base_url(), json!({"tier":"1A"}));
+    let doc = note_with_text(&engine, "张三负责运维。");
+    let params = json!({"document":doc,"task":"note_extract"});
+    let report: LlmRunReport = ok(&engine, "llm.run", params.clone());
+    assert_eq!(report.results[0].accepted, 1);
+    let queue = || -> Value { ok(&engine, "llm.queue", json!({})) };
+    assert_eq!(queue()["stale_done"], 0);
+
+    seed_text(
+        &engine,
+        &doc,
+        &[("paragraph", None, "张三负责复核。", None)],
+    );
+    let candidates: Value = ok(&engine, "llm.candidates", json!({"document":doc}));
+    assert_eq!(candidates["candidates"], json!([]));
+    assert_eq!(queue()["stale_done"], 1);
+
+    let enqueued: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({
+            "document":doc,"task":"note_extract","enqueue_only":true
+        }),
+    );
+    assert_eq!(enqueued.enqueued, 1);
+    assert_eq!(queue()["stale_done"], 0);
+    let queued: Value = ok(&engine, "llm.queue", json!({}));
+    let job = &queued["jobs"][0]["job_id"];
+    ok::<Value>(&engine, "llm.queue-cancel", json!({"job":job}));
+    assert_eq!(queue()["stale_done"], 1);
+    let rerun: LlmRunReport = ok(&engine, "llm.run", params);
+    assert_eq!(rerun.results[0].accepted, 1);
+    assert_eq!(queue()["stale_done"], 0);
 }

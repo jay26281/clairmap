@@ -141,6 +141,13 @@ pub(crate) fn completed_for_generation(
     job: &str,
     generation: u32,
 ) -> Result<bool, SqlError> {
+    Ok(completed_generation(view, job)? == Some(i64::from(generation)))
+}
+
+pub(in crate::modules::llm) fn completed_generation(
+    view: &Query<'_>,
+    job: &str,
+) -> Result<Option<i64>, SqlError> {
     view.query_opt(
         "SELECT COALESCE(j.header_generation,
             (SELECT json_extract(c.params, '$.parse_generation') FROM llm_call c
@@ -149,7 +156,32 @@ pub(crate) fn completed_for_generation(
         &[Param::from(job)],
         |row| row.get_opt_i64(0),
     )
-    .map(|row| row.flatten() == Some(i64::from(generation)))
+    .map(Option::flatten)
+}
+
+/// 每份资料每种任务的最近一次正式完成记录，排除已有较新任务在处理的记录。
+pub(in crate::modules::llm) fn latest_unreplaced_done(
+    view: &Query<'_>,
+) -> Result<Vec<JobRow>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {JOB_COLUMNS} FROM (
+                 SELECT {JOB_COLUMNS}, row_number() OVER (
+                     PARTITION BY document_id, task ORDER BY created_hlc DESC, run_id DESC
+                 ) AS recency
+                 FROM llm_job WHERE state = 'done' AND relation_eval = 0 AND compact_eval = 0
+             ) AS done
+             WHERE recency = 1 AND NOT EXISTS (
+                 SELECT 1 FROM llm_job AS pending
+                 WHERE pending.document_id = done.document_id AND pending.task = done.task
+                   AND pending.state IN ('queued', 'running')
+                   AND pending.relation_eval = 0 AND pending.compact_eval = 0
+                   AND (pending.created_hlc, pending.run_id) > (done.created_hlc, done.run_id)
+             )"
+        ),
+        &[],
+        job_row,
+    )
 }
 
 /// 最近的任务（含已结束的），至多 `limit` 条，新的在前。
@@ -347,7 +379,7 @@ pub(crate) fn estimate_job(
 pub(crate) fn requeue_job(tx: &mut Tx<'_>, job_id: &str) -> Result<(), SqlError> {
     let hlc = tx.hlc_packed();
     tx.execute(
-        "UPDATE llm_job SET state = 'queued', chunks_done = 0, updated_hlc = ?2 WHERE run_id = ?1 AND state = 'running'",
+        "UPDATE llm_job SET state = 'queued', updated_hlc = ?2 WHERE run_id = ?1 AND state = 'running'",
         &[Param::from(job_id), Param::from(hlc)],
     )?;
     Ok(())

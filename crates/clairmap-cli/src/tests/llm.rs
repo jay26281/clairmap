@@ -193,3 +193,50 @@ fn plt_018_llm_008_cli_renders_portable_advice_as_commands() {
     );
     assert!(extract.stderr.contains("clairmap extract status"));
 }
+
+#[test]
+fn llm_009_pause_receipts_and_help_explain_restart_from_zero() {
+    let job = serde_json::json!({
+        "job_id": "test-job", "document_id": "test-doc", "task":"block_extract",
+        "state":"queued", "priority":"normal", "config":"model",
+        "chunks_done":2, "chunks_total":3, "created_at":"2026-12-20T00:00:00Z"
+    });
+    let run = serde_json::json!({
+        "enqueued":1, "paused":true, "remaining":1,
+        "results":[{"job":job, "accepted":2, "rejected":0,"calls":2,"candidates":[]}]
+    });
+    let queue = serde_json::json!({"jobs":[job],"paused":true,"changed":1,"stale_done":1});
+    for (command, data) in [("llm.run", run), ("llm.queue-pause", queue.clone())] {
+        let shown = crate::render::text(command, &data);
+        assert!(shown.contains("暂停前做了 2/3 块"));
+        assert!(shown.contains("从第 0 块重做"));
+    }
+    assert!(crate::render::text("llm.queue", &queue).contains("1 份资料输入已变，当前没有候选"));
+    let temp = TempDir::new("llm-pause-help");
+    let help = plain(&temp, &["clairmap", "llm", "queue-pause", "--help"]);
+    assert!(help.stdout.contains("从第 0 块重做"));
+    assert!(crate::render::LLM_START_HINT.contains("从第 0 块重做"));
+    assert!(!crate::render::LLM_START_HINT.contains("已完成的块的结果保留"));
+}
+
+#[test]
+fn llm_009_run_text_shows_uncertain_and_withholds_failed_pass_count() {
+    let mut report = serde_json::json!({
+        "enqueued":1, "paused":false, "remaining":0,
+        "results":[{
+            "job": {
+                "job_id":"test-job", "document_id":"test-doc", "task":"hit_judge",
+                "state":"done", "priority":"normal", "config":"model",
+                "chunks_done":3, "chunks_total":3, "created_at":"2026-12-20T00:00:00Z"
+            },
+            "accepted":1, "rejected":1, "uncertain":1, "calls":3, "candidates":[]
+        }]
+    });
+    let shown = crate::render::text("llm.run", &report);
+    assert!(shown.contains("通过 1 条，拒绝 1 条，拿不准 1 条"));
+    assert!(shown.contains("通过落地核对"));
+    report["results"][0]["job"]["state"] = serde_json::json!("failed");
+    let shown = crate::render::text("llm.run", &report);
+    assert!(shown.contains("失败，本轮未发布"));
+    assert!(!shown.contains("通过 1 条"));
+}

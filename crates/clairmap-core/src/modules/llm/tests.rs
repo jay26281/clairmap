@@ -63,7 +63,7 @@ impl Seen {
             .to_string()
     }
 
-    fn user(&self) -> String {
+    pub(super) fn user(&self) -> String {
         let messages = self.body["messages"]
             .as_array()
             .cloned()
