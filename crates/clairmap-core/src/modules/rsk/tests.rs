@@ -1,10 +1,15 @@
 use clairmap_contracts::{
-    audit::AuditAction, common::Severity, extract_cmd::ConfidenceBand, finding::*,
+    audit::AuditAction, cli::ErrorCode, common::Severity, extract_cmd::ConfidenceBand, finding::*,
 };
 use clairmap_rules::risk::FindingDraft;
+use serde_json::json;
 
 use super::*;
-use crate::{infra::db::OpSpec, modules::project, runtime::test_support::Env};
+use crate::{
+    infra::{db::OpSpec, ids::HmacIds},
+    modules::project,
+    runtime::test_support::Env,
+};
 
 fn draft() -> FindingDraft {
     FindingDraft {
@@ -70,6 +75,111 @@ fn evidence(document: &str) -> FindingEvidence {
         retired: false,
         unavailable: false,
     }
+}
+
+pub(super) fn cursor_findings(session: &project::ProjectSession) -> Vec<String> {
+    let ids: Vec<_> = (0..33).rev().map(|i| format!("fnd_{i:032x}")).collect();
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+            |tx| {
+                for (index, id) in ids.iter().enumerate() {
+                    let mut finding = draft();
+                    finding.id.clone_from(id);
+                    finding.severity.level = Severity::Critical;
+                    finding.score.score = if index < 17 { 9.6 } else { 9.4 };
+                    store::persist(tx, &finding, "test")?;
+                }
+                Ok::<_, Error>(())
+            },
+        )
+        .unwrap();
+    ids
+}
+
+#[test]
+fn grf_002_finding_list_cursor_score_round_trips_by_bits() {
+    for tenths in 0..=100 {
+        let score = tenths as f32 / 10.0;
+        let cursor = store::Boundary {
+            severity: Severity::Critical as i64,
+            score_bits: score.to_bits(),
+            last: 0,
+            id: "fnd_00000000000000000000000000000000".into(),
+        };
+        let encoded = store::encode(&cursor).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(
+            json["score_bits"].as_u64(),
+            Some(u64::from(score.to_bits()))
+        );
+        let decoded: store::Boundary = store::decode(&encoded).unwrap();
+        assert_eq!(
+            f32::from_bits(decoded.score_bits).to_bits(),
+            score.to_bits()
+        );
+    }
+}
+
+#[test]
+fn grf_002_finding_list_rejects_legacy_cursor_with_restart_message() {
+    use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let ids = HmacIds::new(session.keys.id_key());
+    let scope = store::encode(&("finding.list", Filter::default(), FindingSort::Severity)).unwrap();
+    let mut body = store::encode(&json!({
+        "severity": Severity::Critical as i64,
+        "score": f64::from(9.4_f32),
+        "last": 0,
+        "id": "fnd_00000000000000000000000000000000"
+    }))
+    .unwrap()
+    .into_bytes();
+    let tag = ids
+        .labelled(
+            "finding",
+            &[b"cursor-v1", session.id.as_bytes(), scope.as_bytes(), &body],
+        )
+        .unwrap();
+    body.extend(tag);
+    let cursor = BASE64_URL_SAFE_NO_PAD.encode(body);
+    let error = engine
+        .run_command("finding.list", json!({ "cursor": cursor }))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Usage);
+    assert!(error.message.contains("从第一页重新翻"));
+}
+
+#[test]
+fn grf_002_finding_list_rejects_a_cursor_that_does_not_advance() {
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    cursor_findings(&session);
+    let first = engine
+        .run_command("finding.list", json!({ "limit": 1 }))
+        .unwrap();
+    let cursor = first.data["next_cursor"].as_str().expect("列表有下一页");
+    // 只降低 SQL 排序分数，让下一页选回原边界，JSON 负载仍会生成同一个游标。
+    session
+        .db
+        .tamper_for_tests("UPDATE rsk_finding SET score=9.5 WHERE score>9.5")
+        .unwrap();
+    let error = engine
+        .run_command("finding.list", json!({ "limit": 1, "cursor": cursor }))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Internal);
+    assert_eq!(error.message, "风险发现列表翻页未前进，请从第一页重新翻");
 }
 
 fn params(
