@@ -1305,6 +1305,8 @@ export const zhCN = {
   "search.count": "{hits} 段命中，分布在 {docs} 份文档里（同一段里出现几次只算一段）。",
   "search.scope.doc": "只查：",
   "search.scope.clear": "改查全项目",
+  "search.index.updated": "索引已更新，结果可能已经变了。",
+  "search.index.updated.rerun": "重新检索",
   "search.more.exists": "还有更多。",
   "search.more": "显示更多",
   "search.more.cap": "最多显示 {limit} 段；换一个更具体的词缩小范围。",

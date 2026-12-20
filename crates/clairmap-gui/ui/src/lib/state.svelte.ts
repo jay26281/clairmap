@@ -166,6 +166,11 @@ export interface Notice {
   key?: string;
   /** 核心的一次性提示不自动消失；操作结果 4 秒后消失。 */
   sticky: boolean;
+  /**
+   * 核心随命令结果发来的（一次性提示、带代码的建议）：同一句只留一条（UI-BATCH-2）。不 sticky 的切页、切项目时收掉；
+   * sticky 的（如只在启动时发一次的主密钥位置提醒）留到用户关掉（验收 12-20）。
+   */
+  core?: boolean;
 }
 
 const MASK_KEY = "display.mask_secrets";
@@ -399,7 +404,7 @@ export function setInspectorOpen(open: boolean): void {
   store(INSPECTOR_KEY, open);
 }
 
-export function pushNotice(text: string, options: { action?: Notice["action"]; sticky?: boolean; key?: string } = {}): void {
+export function pushNotice(text: string, options: { action?: Notice["action"]; sticky?: boolean; key?: string; core?: boolean } = {}): void {
   noticeSeq += 1;
   const id = noticeSeq;
   const sticky = options.sticky ?? true;
@@ -407,7 +412,7 @@ export function pushNotice(text: string, options: { action?: Notice["action"]; s
   if (options.key !== undefined) {
     app.notices = app.notices.filter((notice) => notice.key !== options.key);
   }
-  app.notices.push({ id, text, action: options.action, sticky, key: options.key });
+  app.notices.push({ id, text, action: options.action, sticky, key: options.key, ...(options.core ? { core: true } : {}) });
   if (!sticky) {
     setTimeout(() => dismissNotice(id), options.action ? 8000 : 4000);
   }
@@ -439,7 +444,10 @@ function channelError<T>(): Outcome<T> {
 /** 高吞吐模式（D178）：本进程实际关闭了内存保护时为真；没见到状态时为 null。顶栏据此持续显示标识。 */
 export const throughput = $state({ active: null as boolean | null });
 
-function pushCoreNotices(outcome: Outcome<unknown>): void {
+/** 切换项目时加一（UI-BATCH-2）：切换前发出、切换后才回来的调用，不往新项目推核心提示。 */
+let projectEpoch = 0;
+
+function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch): void {
   // 高吞吐模式的状态说明不进提示区（核心给每条命令都带上），改为顶栏的持续标识。
   const advice = (outcome.advice ?? []).filter((entry) => {
     if (entry.code === "HIGH_THROUGHPUT_ON") {
@@ -460,8 +468,13 @@ function pushCoreNotices(outcome: Outcome<unknown>): void {
       .map((entry) => ({ ...entry, sticky: false })),
   ];
   for (const entry of shown) {
+    // 发出之后切换了项目：旧项目那些过一会儿就消失的建议不推到新项目上；sticky 的（全局的一次性提醒）照常显示
+    if (epoch !== projectEpoch && !entry.sticky) {
+      continue;
+    }
     const action = entry.action ? noticeAction(entry.action) : undefined;
-    pushNotice(entry.text, { sticky: entry.sticky, key: entry.key, action });
+    // 核心来的：没有归类键的按原文归类，同一句同时只留一条（UI-BATCH-2：曾叠成 3 条“部分内容无法核对……”）
+    pushNotice(entry.text, { sticky: entry.sticky, key: entry.key ?? `core:${entry.text}`, action, core: true });
   }
 }
 
@@ -591,6 +604,9 @@ function leavePageIfChanged(previous: Route, next: Route): void {
 
 /** 换一个队列标签，并摘掉上一页排着的读取（切换项目时不管页面变没变都换）。 */
 function rotatePageQueue(): void {
+  // 切页（换页、换打开的资料、切换项目）：核心随上一页的命令发来的、不 sticky 的提示条收掉（UI-BATCH-2）；
+  // sticky 的留到用户关掉（可能只发一次，如启动时的主密钥提醒），界面自己发的不动。
+  app.notices = app.notices.filter((notice) => !(notice.core && !notice.sticky));
   const left = pageQueue;
   pageSeq += 1;
   pageQueue = `page-${pageSeq}`;
@@ -598,6 +614,7 @@ function rotatePageQueue(): void {
 }
 
 async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean, queue?: string): Promise<Outcome<T>> {
+  const epoch = projectEpoch;
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
@@ -605,25 +622,27 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome);
+  pushCoreNotices(outcome, epoch);
   done();
   return outcome;
 }
 
 /** 带输出流调用（问答）：事件经 `onEvent` 送来；结束后照常把核心的提示放进提示区。 */
 export async function callStreaming<T, E>(name: CommandName, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
+  const epoch = projectEpoch;
   let outcome: Outcome<T>;
   try {
     outcome = await runStreaming<T, E>(name, params, onEvent, token);
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome);
+  pushCoreNotices(outcome, epoch);
   return outcome;
 }
 
 /** 带口令调用（PRS-006）：口令只经过这一次调用，不留在任何状态里。 */
 export async function callWithPassword<T>(name: CommandName, params: object, password: string): Promise<Outcome<T>> {
+  const epoch = projectEpoch;
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
@@ -631,7 +650,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome);
+  pushCoreNotices(outcome, epoch);
   done();
   return outcome;
 }
@@ -703,6 +722,8 @@ export function pendingTotal(): number {
 export async function switchProject(id: string): Promise<Outcome<unknown>> {
   const outcome = await call("project.use", { project: id });
   await refreshProjects();
+  // 切换项目（UI-BATCH-2）：旧项目不 sticky 的核心提示收掉（rotatePageQueue），切换前发出、之后才回来的调用不再推它们
+  projectEpoch += 1;
   rotatePageQueue();
   app.route = { page: "overview" };
   app.overlay = null;

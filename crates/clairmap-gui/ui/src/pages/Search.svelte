@@ -8,14 +8,14 @@
   import { currentStatus, pipelineSource } from "../lib/pipeline-state.svelte";
   import { untrack } from "svelte";
 
-  import type { DocDetail, IndexRun, IndexStatus, SearchHit, SearchProject, SearchText } from "../lib/commands";
+  import type { DocDetail, IndexRun, IndexStatus, ProjectDetail, SearchHit, SearchProject, SearchText } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { label, t } from "../lib/i18n";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { excerptParts, lineBreaks } from "../lib/search";
-  import { inReadingOrder, sameKey, type SearchKey, type SearchOutcome, type SearchRequest, SearchSession } from "../lib/search-session";
+  import { inReadingOrder, maskState, resultMasked, sameKey, type SearchKey, type SearchOutcome, type SearchRequest, SearchSession } from "../lib/search-session";
   import {
     app,
     available,
@@ -56,6 +56,8 @@
 
   /** 文档名：按（项目、文档）取一次 doc.show（不带正文）。 */
   let names = $state<Record<string, string>>({});
+  /** 取文件名时结果的遮挡状态（还没有结果时为 null）。 */
+  let namesMasked: boolean | null = null;
   let inputEl = $state<HTMLInputElement | null>(null);
 
   interface Group {
@@ -117,6 +119,9 @@
       return call<SearchText>("search.text", cross ? params : withProject(params));
     },
     onLoading: (value) => {
+      if (value) {
+        indexUpdated = session.prompt;
+      }
       loading = value;
     },
     onResult: (request, outcome) => {
@@ -125,6 +130,12 @@
       if (outcome.data) {
         result = outcome.data;
         searched = request.key.query;
+        // 结果的遮挡状态和取文件名时不同（遮挡刚打开或关掉）：文件名缓存作废，重取
+        const masked = resultMasked(outcome.data);
+        if (namesMasked !== null && masked !== namesMasked) {
+          names = {};
+        }
+        namesMasked = masked;
         void loadNames(outcome.data.hits);
       }
     },
@@ -149,16 +160,50 @@
     });
   });
 
-  // 索引从“没追平”变成“追平”的那一刻：当前结果是没追平时查的，就自动重查一次（试用反馈 27 号）。
-  // 输入框里改了词还没提交时不重查，免得盖掉手上的东西。后台轮询再报追平不会再查（由 session 记着）。
+  // 索引每一次从“没追平”变成“追平”：页面上有结果就提示“索引已更新，点这里重新检索”，不自己换结果
+  // （UI-BATCH-2：用户正在看的那一条不会跳走；以前只在第一次追平时自动重查，之后再追平就停在旧结果上）。
+  let indexUpdated = $state(false);
   let wasBehind = untrack(() => behindNow);
   $effect(() => {
     const now = behindNow;
     untrack(() => {
       if (wasBehind && !now) {
-        void session.caughtUp(input.trim() !== (session.key?.query ?? ""));
+        indexUpdated = session.caughtUp();
       }
       wasBehind = now;
+    });
+  });
+
+  /** 用原来的条件重新检索（点了提示，或遮挡变了）。 */
+  function rerun(): void {
+    void session.rerun();
+  }
+
+  // 遮挡状态（本机层 app.mask 与项目层 project.show 的 config 合成）一变，就重取当前结果并清掉文件名缓存
+  // （UI-BATCH-2：关掉遮挡后组头文件名曾停在“******”）。本机层在设置里切换后当场重读；项目层只能在命令行改，
+  // 窗口重新获得焦点、页面重新可见时取一次 project.show。
+  let projectConfig = $state<{ key: string; value: unknown }[] | null>(null);
+  async function loadProjectMask(): Promise<void> {
+    if (!available("project.show")) {
+      projectConfig = [];
+      return;
+    }
+    const outcome = await call<ProjectDetail>("project.show", withProject({}));
+    if (outcome.data) {
+      projectConfig = outcome.data.config ?? [];
+    }
+  }
+  $effect(() => {
+    const state = maskState(app.mask, projectConfig);
+    untrack(() => {
+      // 项目层还没取到时不算数，免得一进页面就重取
+      if (projectConfig === null) {
+        return;
+      }
+      if (session.maskChanged(state)) {
+        names = {};
+        rerun();
+      }
     });
   });
 
@@ -351,6 +396,7 @@
   }
 
   void loadIndex();
+  void loadProjectMask();
   $effect(() => {
     inputEl?.focus();
   });
@@ -358,11 +404,17 @@
   function onVisibility(): void {
     if (document.visibilityState === "visible") {
       void refreshIndex();
+      void loadProjectMask();
     }
   }
 </script>
 
-<svelte:window onfocus={() => void refreshIndex()} />
+<svelte:window
+  onfocus={() => {
+    void refreshIndex();
+    void loadProjectMask();
+  }}
+/>
 <svelte:document onvisibilitychange={onVisibility} />
 
 <div class="panel-page search-page">
@@ -450,6 +502,12 @@
   {/if}
 
   {#if result}
+    {#if indexUpdated}
+      <div class="box search-index-updated">
+        {t("search.index.updated")}
+        <button type="button" class="link" disabled={loading} onclick={rerun}>{t("search.index.updated.rerun")}</button>
+      </div>
+    {/if}
     {#each gaps as gap (gap.project_id)}
       <div class="box warn">
         {#if result.scope !== "project"}<span class="tag"><SafeText value={projectName(gap.project_id)} /></span>{/if}
