@@ -418,6 +418,8 @@ export interface ProjectDetail {
   /** 空时核心省略这两项。 */
   aliases?: string[];
   tags?: string[];
+  /** 项目层设置过的配置键（`project config-set`）。 */
+  config?: { key: string; value: unknown }[];
 }
 
 /** `project set` 的结果：没有变化时 changed 为空（核心不写库、不记审计）；默认项目补全名称即转正。 */
