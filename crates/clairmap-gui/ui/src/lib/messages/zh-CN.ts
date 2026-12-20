@@ -53,6 +53,7 @@ export const zhCN = {
   "project.unknown": "别的项目",
   "notice.other_project": "上一个项目（{name}）：{text}",
   "search.project.current": "{name}（当前项目）",
+  "search.cross.hint": "打开别的项目的结果会切换到该项目，命令行的当前项目也跟着变。",
 
   "pager.previous": "上一页",
   "pager.next": "下一页",

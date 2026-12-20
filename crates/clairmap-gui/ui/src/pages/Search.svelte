@@ -15,7 +15,7 @@
   import { label, t } from "../lib/i18n";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { excerptParts, lineBreaks } from "../lib/search";
-  import { inReadingOrder, maskState, resultMasked, sameKey, type SearchKey, type SearchOutcome, type SearchRequest, SearchSession } from "../lib/search-session";
+  import { crossProjectHint, inReadingOrder, maskState, resultMasked, sameKey, type SearchKey, type SearchOutcome, type SearchRequest, SearchSession } from "../lib/search-session";
   import {
     app,
     available,
@@ -518,6 +518,7 @@
       </div>
     {/each}
     {#if masked}<div class="box">{t("search.masked")}</div>{/if}
+    {#if crossProjectHint(result, app.currentId)}<div class="muted">{t("search.cross.hint")}</div>{/if}
     {#if noIr}<div class="muted">{t("search.no.ir")}</div>{/if}
 
     <div class="search-summary muted">
