@@ -7,9 +7,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::{AuditAction, Via};
+use clairmap_contracts::system::{DoctorReport, PathSource};
 
 use super::*;
+use crate::doctor::{SystemProbes, diagnose};
+use crate::infra::crypto::keystore::{MasterKey, create_master_key};
 use crate::infra::db::{Query, ReadOnlyDb};
+use crate::paths::{Locations, ResolvedDir};
 
 static TST_V3: ModuleMigrations = ModuleMigrations {
     module: TST_V2.module,
@@ -26,7 +30,7 @@ static TST_V3: ModuleMigrations = ModuleMigrations {
 };
 
 const WAIT: Duration = Duration::from_secs(30);
-const CHILD_TEST: &str = "infra::db::tests::migration_backup::nfr_006_migration_backup_child";
+const CHILD_TEST: &str = "infra::db::tests::migration_backup::migration_backup_child_entry";
 const ROLE_FILE: &str = "migration-backup-test-child-role";
 const READY_FILE: &str = "second-open-read-pending";
 const RESUME_FILE: &str = "second-open-may-take-write-lock";
@@ -178,10 +182,14 @@ fn wait_for_signal(path: &Path) {
 }
 
 fn spawn_child(env: &Env, role: &str) -> Child {
-    fs::write(env.path(ROLE_FILE), role).unwrap();
+    spawn_child_in(env.dir.path(), role)
+}
+
+fn spawn_child_in(dir: &Path, role: &str) -> Child {
+    fs::write(dir.join(ROLE_FILE), role).unwrap();
     Command::new(std::env::current_exe().unwrap())
         .args(["--exact", CHILD_TEST, "--nocapture"])
-        .current_dir(env.dir.path())
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
@@ -189,7 +197,7 @@ fn spawn_child(env: &Env, role: &str) -> Child {
 }
 
 #[test]
-fn nfr_006_migration_backup_child() {
+fn migration_backup_child_entry() {
     let role = match fs::read_to_string(ROLE_FILE) {
         Ok(role) => role,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
@@ -211,6 +219,7 @@ fn nfr_006_migration_backup_child() {
             });
             panic!("应在第一步提交后直接退出");
         }
+        "late" => assert_two_steps_once(&upgrade(&dir, OTHER_CLIENT)),
         _ => panic!("未知的迁移测试子进程角色"),
     }
 }
@@ -288,4 +297,216 @@ fn nfr_006_reopen_after_migration_crash_backs_up_and_resumes() {
     assert!(backups.contains(&frozen));
     assert!(backups.contains(&partial));
     assert_two_steps_once(&db);
+}
+
+#[test]
+fn nfr_006_late_open_labels_the_snapshot_after_the_first_commit() {
+    let (env, frozen) = old_database();
+    let dir = env.dir.path().to_path_buf();
+    let db = upgrade_paused(&dir, CLIENT, PausePoint::BetweenSteps, {
+        let dir = dir.clone();
+        move || {
+            let mut second = spawn_child_in(&dir, "late");
+            assert!(second.wait().unwrap().success(), "后到的进程升级成功");
+        }
+    });
+    let paths = backup_paths(&env);
+    assert_eq!(paths.len(), 2);
+    let name_has = |path: &&PathBuf, suffix| path.to_str().unwrap().ends_with(suffix);
+    let full = paths
+        .iter()
+        .find(|path| name_has(path, ".vaud-2_sys-1_tst-1.pre-migrate.bak"));
+    let partial = paths
+        .iter()
+        .find(|path| name_has(path, ".vaud-2_sys-1_tst-2-partial.pre-migrate.bak"));
+    assert!(
+        full.is_some() && partial.is_some(),
+        "备份应分别标明完整的 v1 和半成品 v2"
+    );
+    assert_eq!(backup_records(full.unwrap()), frozen);
+    let after_first_step = backup_records(partial.unwrap());
+    assert_eq!(&after_first_step[..frozen.len()], frozen);
+    assert_eq!(
+        (
+            after_first_step.last().unwrap().0.as_str(),
+            after_first_step.last().unwrap().1
+        ),
+        ("tst", 2)
+    );
+    assert_two_steps_once(&db);
+}
+
+fn open_global_llm(env: &Env, master: &MasterKey, version: usize) -> Db {
+    let llm = &crate::modules::llm::GLOBAL_MIGRATIONS;
+    let truncated = ModuleMigrations {
+        module: llm.module,
+        tables: llm.tables,
+        steps: &llm.steps[..version],
+    };
+    let modules = crate::modules::project::global_db_modules().map(|module| {
+        if module.module == llm.module {
+            &truncated
+        } else {
+            module
+        }
+    });
+    Db::open(
+        &env.path("global.db"),
+        &master.global_db_key(),
+        OpenOptions::new(DbKind::Global, CLIENT),
+        Arc::new(SqlAuditor::new()),
+        &modules,
+    )
+    .unwrap()
+}
+
+fn doctor(env: &Env) -> DoctorReport {
+    diagnose(
+        &Locations {
+            key_dir: ResolvedDir {
+                path: env.path("keys"),
+                source: PathSource::Argument,
+            },
+            data_dir: ResolvedDir {
+                path: env.dir.path().to_path_buf(),
+                source: PathSource::Argument,
+            },
+        },
+        &SystemProbes {
+            locations: &|_, _| Vec::new(),
+            process_hardening: &Vec::new,
+            crash_dump_config: &Vec::new,
+            sandbox: None,
+            ocr: None,
+        },
+    )
+}
+
+fn backup_findings(report: &DoctorReport) -> Vec<(&str, &str)> {
+    report
+        .findings
+        .iter()
+        .filter_map(|finding| {
+            let path = finding.path.as_deref()?;
+            path.ends_with(".pre-migrate.bak")
+                .then_some((path, &*finding.message))
+        })
+        .collect()
+}
+
+#[test]
+fn plt_011_doctor_recommends_the_latest_backup_at_the_upgrade_start() {
+    let env = Env::new();
+    let master = create_master_key(&env.path("keys")).unwrap();
+    drop(open_global_llm(&env, &master, 1));
+    drop(open_global_llm(&env, &master, 2));
+    drop(open_global_llm(&env, &master, 3));
+    let report = doctor(&env);
+    let findings = backup_findings(&report);
+    assert_eq!(findings.len(), 2, "doctor 应列出两个版本的正式备份");
+    let recommended: Vec<_> = findings
+        .iter()
+        .filter(|(_, message)| message.contains("建议用于本次回滚"))
+        .collect();
+    assert_eq!(recommended.len(), 1);
+    assert!(recommended[0].0.contains("_llm-2_"));
+
+    // UTC 相同时按数字序号取最新。同版本的半成品即使更晚也不参与推荐。
+    let current = Path::new(recommended[0].0);
+    let name = current.file_name().unwrap().to_str().unwrap();
+    let (stamp, version) = name
+        .strip_prefix("global.db.")
+        .unwrap()
+        .split_once('.')
+        .unwrap();
+    for sequence in [2, 10] {
+        let other = current.with_file_name(format!("global.db.{stamp}-{sequence}.{version}"));
+        fs::copy(current, other).unwrap();
+    }
+    let partial = current.with_file_name(format!(
+        "global.db.{stamp}-11.{}-partial.pre-migrate.bak",
+        version.strip_suffix(".pre-migrate.bak").unwrap(),
+    ));
+    fs::copy(current, partial).unwrap();
+    let report = doctor(&env);
+    let findings = backup_findings(&report);
+    let recommended: Vec<_> = findings
+        .iter()
+        .filter(|(_, message)| message.contains("建议用于本次回滚"))
+        .collect();
+    assert_eq!(recommended.len(), 1);
+    assert!(recommended[0].0.contains("-10.v"));
+}
+
+#[test]
+fn plt_011_doctor_lists_unversioned_backups_and_cleanup_removes_them() {
+    let env = Env::new();
+    let master = create_master_key(&env.path("keys")).unwrap();
+    drop(open_global_llm(&env, &master, 1));
+    fs::create_dir_all(env.path("backups")).unwrap();
+    for name in [
+        "global.db.20261220T010000Z.pre-migrate.bak",
+        "global.db.20261220T010000Z-2.pre-migrate.bak",
+    ] {
+        fs::copy(env.path("global.db"), env.path("backups").join(name)).unwrap();
+    }
+    let report = doctor(&env);
+    let findings = backup_findings(&report);
+    assert_eq!(findings.len(), 2, "doctor 应列出两份旧命名备份");
+    assert!(
+        findings
+            .iter()
+            .all(|(_, message)| message.contains("版本未知")
+                && !message.contains("建议用于本次回滚"))
+    );
+    drop(open_global_llm(&env, &master, 2));
+    assert_eq!(backup_paths(&env).len(), 2, "逐字节相同的旧备份仍参与去重");
+    assert_eq!(
+        crate::infra::db::remove_migration_backups(&env.path("global.db")).unwrap(),
+        2
+    );
+    assert!(backup_paths(&env).is_empty());
+}
+
+#[test]
+fn nfr_006_untracked_legacy_resume_cannot_claim_a_rollback_backup() {
+    let env = Env::new();
+    let master = create_master_key(&env.path("keys")).unwrap();
+    drop(open_global_llm(&env, &master, 1));
+    let db = open_global_llm(&env, &master, 2);
+    db.tamper_for_tests("DELETE FROM sys_meta WHERE key = 'migration_upgrade'")
+        .unwrap();
+    drop(db);
+    let earlier = backup_paths(&env).pop().unwrap();
+    fs::copy(
+        earlier,
+        env.path("backups/global.db.20261220T010000Z.pre-migrate.bak"),
+    )
+    .unwrap();
+    let db = open_global_llm(&env, &master, 3);
+    let last = events_of(&db, "db_migrate").pop().unwrap();
+    assert_eq!(
+        last.detail.unwrap()["backup"],
+        false,
+        "起点未知时，迁移事件不能声称有回滚备份"
+    );
+    let report = doctor(&env);
+    let findings = backup_findings(&report);
+    assert_eq!(findings.len(), 3);
+    assert!(
+        findings
+            .iter()
+            .any(|(path, message)| path.contains("_llm-2_") && message.contains("半成品"))
+    );
+    assert!(
+        findings
+            .iter()
+            .all(|(_, message)| !message.contains("建议用于本次回滚"))
+    );
+    assert!(report.findings.iter().any(|finding| {
+        finding
+            .fix
+            .as_deref()
+            .is_some_and(|fix| fix.contains("按旧版程序所带的迁移版本匹配"))
+    }));
 }

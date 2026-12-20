@@ -12,8 +12,8 @@ use clairmap_contracts::system::{DoctorFinding, DoctorOcrCache, FindingLevel};
 
 use super::codes;
 use crate::infra::crypto::keystore::{
-    CLIENT_RECORD_FILE, KEY_IMPORT_PENDING_FILE, KeyError, PROJECT_KEY_FILE, load_client,
-    load_master_key_scoped, read_import_marker,
+    CLIENT_RECORD_FILE, KEY_IMPORT_PENDING_FILE, KeyError, MasterKey, PROJECT_KEY_FILE,
+    load_client, load_master_key_scoped, read_import_marker,
 };
 use crate::infra::db::{DbError, DbKind, MigrationStatus, ModuleVersion, ReadOnlyDb};
 use crate::infra::ids::is_uuid_v7;
@@ -22,6 +22,67 @@ use crate::modules::project::{
 };
 use crate::paths::Locations;
 use crate::runtime::{GLOBAL_DB_FILE, KeyDirScope, data_present, exists};
+
+const ROLLBACK_ADVICE: &str = "回滚时按旧版程序所带的迁移版本匹配，取该版本最新的一份完整备份";
+
+/// 从磁盘列举备份。只有存在可用于回滚的备份时才读活库中的升级起点。
+pub(super) fn check_migration_backups(
+    data_dir: &Path,
+    master: Option<&MasterKey>,
+    out: &mut Vec<DoctorFinding>,
+) {
+    let global = data_dir.join(GLOBAL_DB_FILE);
+    report_migration_backups(
+        &global,
+        || {
+            let db = ReadOnlyDb::open(&global, &master?.global_db_key(), DbKind::Global).ok()?;
+            db.migration_rollback_version(&project::global_db_modules())
+                .ok()
+                .flatten()
+        },
+        out,
+    );
+    for id in project::project_dirs_on_disk(data_dir).unwrap_or_default() {
+        let path = project_dir(data_dir, &id).join(PROJECT_DB_FILE);
+        report_migration_backups(
+            &path,
+            || {
+                let db = project::open_project_db_inspect(master?, data_dir, &id).ok()?;
+                let kind = DbKind::Project {
+                    project_id: id.clone(),
+                };
+                db.migration_rollback_version(&project::project_db_modules(&kind))
+                    .ok()
+                    .flatten()
+            },
+            out,
+        );
+    }
+}
+
+fn report_migration_backups(
+    db_path: &Path,
+    rollback_version: impl FnOnce() -> Option<String>,
+    out: &mut Vec<DoctorFinding>,
+) {
+    for backup in ReadOnlyDb::migration_backups(db_path, rollback_version) {
+        let message = match backup.version {
+            Some(version) if backup.partial => format!("迁移备份 v{version}（半成品或起点未确认）"),
+            Some(version) if backup.recommended => {
+                format!("迁移备份 v{version}（完整旧版，建议用于本次回滚）")
+            }
+            Some(version) => format!("迁移备份 v{version}（完整旧版）"),
+            None => "迁移备份（版本未知）".to_string(),
+        };
+        out.push(finding(
+            codes::MIGRATION_BACKUP,
+            FindingLevel::Info,
+            message,
+            ROLLBACK_ADVICE,
+            Some(&backup.path),
+        ));
+    }
+}
 
 fn finding(
     code: &str,
@@ -47,7 +108,7 @@ pub(super) fn check(
     key_dir_has_errors: bool,
     out: &mut Vec<DoctorFinding>,
     cache: &mut Option<DoctorOcrCache>,
-) {
+) -> Option<MasterKey> {
     let key_dir = &locations.key_dir.path;
     let data_dir = &locations.data_dir.path;
 
@@ -59,7 +120,7 @@ pub(super) fn check(
             "先按上面的修复建议处理密钥目录，再重新运行 clairmap doctor",
             Some(key_dir),
         ));
-        return;
+        return None;
     }
 
     // 与数据目录重合时，数据目录里的条目不是密钥，不按密钥的要求检查权限（与 `init` 的读取一致）。
@@ -67,7 +128,7 @@ pub(super) fn check(
     let master = match load_master_key_scoped(key_dir, &|entry| scope.is_data_entry(entry)) {
         Ok((master, _)) => master,
         // 缺失已由前面的元数据检查报告。
-        Err(KeyError::NotFound { .. }) => return,
+        Err(KeyError::NotFound { .. }) => return None,
         Err(error) => {
             let master_path = locations.master_key_path();
             // 内容不完整、又没有任何数据依赖它：上次创建被中断，删除后重新初始化即可；否则只能从备份恢复。
@@ -79,7 +140,7 @@ pub(super) fn check(
                 &super::unusable_master_key_fix(&master_path, !interrupted),
                 Some(&master_path),
             ));
-            return;
+            return None;
         }
     };
 
@@ -124,7 +185,7 @@ pub(super) fn check(
                     "找不到全局库 {}，但数据目录里有项目目录：项目注册表已丢失",
                     global_path.display()
                 ),
-                "从备份恢复 global.db。数据目录的 backups 目录存放迁移备份（*.pre-migrate.bak）。同一次升级留下多份备份时，最早一份是升级前的版本。恢复之前，需要数据的命令会拒绝继续，不会新建注册表与默认项目",
+                &format!("从备份恢复 global.db。{ROLLBACK_ADVICE}。恢复之前，需要数据的命令会拒绝继续，不会新建注册表与默认项目"),
                 Some(&global_path),
             ));
         } else {
@@ -136,9 +197,10 @@ pub(super) fn check(
                 Some(data_dir),
             ));
         }
-        return;
+        return Some(master);
     }
     check_global_db(locations, &master, &global_path, out, cache);
+    Some(master)
 }
 
 /// 主密钥导入的待补记标记（SEC-014，ADR-0033 第 5 节第 5 条）：属于当前主密钥的报告为“有一条待补记的导入记录”；
@@ -188,7 +250,7 @@ fn open_failure_advice(error: &DbError) -> (&'static str, &'static str) {
     match error {
         DbError::Integrity { .. } => (
             codes::GLOBAL_DB_INTEGRITY,
-            "确认 --key-dir 指向创建这份数据时使用的密钥目录。文件损坏时从 backups 目录的备份恢复 global.db。同一次升级留下多份备份时，最早一份是升级前的版本",
+            "确认 --key-dir 指向创建这份数据时使用的密钥目录。文件损坏时从 backups 目录的备份恢复 global.db。回滚时按旧版程序所带的迁移版本匹配，取该版本最新的一份完整备份",
         ),
         DbError::Busy { .. } => (
             codes::GLOBAL_DB_UNREADABLE,
@@ -200,7 +262,7 @@ fn open_failure_advice(error: &DbError) -> (&'static str, &'static str) {
         ),
         _ => (
             codes::GLOBAL_DB_UNREADABLE,
-            "确认路径与权限正确。文件损坏时从备份恢复 global.db。同一次升级留下多份备份时，最早一份是升级前的版本",
+            "确认路径与权限正确。文件损坏时从 backups 目录的备份恢复 global.db。回滚时按旧版程序所带的迁移版本匹配，取该版本最新的一份完整备份",
         ),
     }
 }
@@ -591,7 +653,7 @@ mod tests {
         let (code, fix) = open_failure_advice(&DbError::Integrity { path: path() });
         assert_eq!(code, codes::GLOBAL_DB_INTEGRITY);
         assert!(fix.contains("备份") && fix.contains("--key-dir"), "{fix}");
-        assert!(fix.contains("同一次升级留下多份备份时，最早一份是升级前的版本"));
+        assert!(fix.contains(ROLLBACK_ADVICE));
 
         for error in [
             DbError::Busy { path: path() },
