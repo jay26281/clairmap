@@ -9,7 +9,7 @@
   import ChildEntities from "../lib/components/ChildEntities.svelte";
   import DocEntities from "../lib/components/DocEntities.svelte";
   import DocNav from "../lib/components/DocNav.svelte";
-  import { navParams, type NavFilters } from "../lib/navigation";
+  import { activeNavFilters, listFiltered, navParams, removeNavFilter, type ActiveNavFilter, type ClassList, type NavFilters } from "../lib/navigation";
   import { navigationSource } from "../lib/navigation-state.svelte";
   import DocClassification from "../lib/components/DocClassification.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
@@ -31,8 +31,10 @@
     available,
     call,
     callUrgent,
+    categoryName,
     classifyTarget,
     docsMemory,
+    entityType,
     hasArg,
     navigate,
     openClassify,
@@ -199,9 +201,44 @@
     }
   }
 
-  const filtered = $derived(
-    Boolean(filters.kind || filters.status?.length || filters.type?.length || filters.source || filters.name),
-  );
+  // 导航条件与批次也算（#272）：只按格式等筛空时写“没有符合筛选条件的资料”并给清除，不再写“还没有文档”
+  const filtered = $derived(listFiltered(filters));
+
+  /** 导航收起时（#272）列表上方列出生效的导航条件，可逐条去掉；导航开着时条件就在导航里，不重复。 */
+  const navChips = $derived(navShown ? [] : activeNavFilters(filters));
+  /** 类别与敏感级别的显示名（class.list）：要列这两类胶囊时才取一次，取不到就显示核心的标识。 */
+  let classNames = $state<ClassList | null>(null);
+  let classNamesAsked = false;
+  $effect(() => {
+    if (!classNamesAsked && navSource && navChips.some((item) => item.field === "category" || item.field === "sensitivity")) {
+      classNamesAsked = true;
+      void untrack(() => navSource.classes()).then((outcome) => {
+        classNames = outcome.data ?? null;
+      });
+    }
+  });
+
+  /** 一条导航条件胶囊的写法：条件名与取值；取值来自资料（标签、目录以外的自定义名）的经 SafeText。 */
+  function navChipText(item: ActiveNavFilter): { name: string; value: string; trusted: boolean } {
+    switch (item.field) {
+      case "format_group":
+        return { name: t("nav.facet.format"), value: label("nav.format", item.value), trusted: true };
+      case "dir":
+        return { name: t("nav.dir"), value: t("nav.dir.current"), trusted: true };
+      case "dir_direct":
+        return { name: t("nav.dir"), value: t("nav.dir.direct"), trusted: true };
+      case "entity_category":
+        return { name: t("nav.facet.entity"), value: categoryName(item.value), trusted: true };
+      case "entity_type":
+        return { name: t("nav.facet.entity"), value: entityType(item.value).name, trusted: true };
+      case "tag":
+        return { name: t("nav.facet.tag"), value: item.value, trusted: false };
+      case "category":
+        return { name: t("nav.facet.category"), value: classNames?.categories.find((entry) => entry.id === item.value)?.name ?? item.value, trusted: false };
+      case "sensitivity":
+        return { name: t("nav.facet.sensitivity"), value: classNames?.sensitivities.find((entry) => entry.id === item.value)?.name ?? item.value, trusted: false };
+    }
+  }
 
   function setFilters(next: DocFilters, record = true): void {
     const clean: DocFilters = {};
@@ -303,10 +340,20 @@
   });
   /** 页面还在（BUG-14）：排在后面的读取等完时页面已经离开就不再发。 */
   let alive = true;
+  /** 本页挂上时的项目：切换项目卸下本页时（#271、#274）不再记页码与滚动，免得写回刚清空的记忆。 */
+  const mountedProject = app.currentId;
   onDestroy(() => {
     alive = false;
+    // 名称框还没生效的输入（#274）：切换项目时不能落到新项目的列表上
+    if (nameTimer) {
+      clearTimeout(nameTimer);
+      nameTimer = null;
+    }
     // 离开资料页：停掉提及的逐条定位（BUG-10），回来时按选中的文档重新取。
     cancelMentions();
+    if (app.currentId !== mountedProject) {
+      return;
+    }
     docsMemory.key = JSON.stringify([filters, view]);
     docsMemory.offset = offset;
     docsMemory.scroll = listPane?.scrollTop ?? 0;
@@ -494,8 +541,14 @@
     </div>
 
     {#if view === "docs"}
-      {#if filters.batch || filters.parent}
+      {#if filters.batch || filters.parent || navChips.length > 0}
         <div class="chips">
+          {#each navChips as item (`${item.field}:${item.value}`)}
+            {@const chip = navChipText(item)}
+            <span class="chip">{chip.name}：{#if chip.trusted}{chip.value}{:else}<SafeText value={chip.value} />{/if}
+              <button type="button" class="icon-button" title={t("docs.filter.remove")} onclick={() => setFilters(removeNavFilter(filters, item))}><Icon name="close" size={12} /></button>
+            </span>
+          {/each}
           {#if filters.batch}
             <span class="chip">{t("docs.filter.batch")} <code>{filters.batch}</code>
               <button type="button" class="icon-button" title={t("docs.filter.remove")} onclick={() => setFilters({ ...filters, batch: undefined })}><Icon name="close" size={12} /></button>

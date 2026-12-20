@@ -15,7 +15,7 @@
   import { label, t } from "../lib/i18n";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { excerptParts, lineBreaks } from "../lib/search";
-  import { inReadingOrder, maskState, resultMasked, sameKey, type SearchKey, type SearchOutcome, type SearchRequest, SearchSession } from "../lib/search-session";
+  import { crossProjectHint, inReadingOrder, maskState, resultMasked, sameKey, type SearchKey, type SearchOutcome, type SearchRequest, SearchSession } from "../lib/search-session";
   import {
     app,
     available,
@@ -24,6 +24,7 @@
     hasArg,
     navigate,
     projectArchived,
+    projectLabelById,
     replaceRoute,
     setInspectorOpen,
     switchProject,
@@ -368,9 +369,10 @@
     return parts.join(" · ");
   }
 
+  /** 结果的项目标签（#129）：统一的称呼，当前项目标出来；不显示项目 ID。 */
   function projectName(id: string): string {
-    const project = app.projects.find((entry) => entry.id === id);
-    return project ? (project.short_name ?? project.company_name ?? project.project_name ?? id) : id;
+    const name = projectLabelById(id);
+    return id === app.currentId ? t("search.project.current", { name }) : name;
   }
 
   async function open(hit: SearchHit): Promise<void> {
@@ -516,6 +518,7 @@
       </div>
     {/each}
     {#if masked}<div class="box">{t("search.masked")}</div>{/if}
+    {#if crossProjectHint(result, app.currentId)}<div class="muted">{t("search.cross.hint")}</div>{/if}
     {#if noIr}<div class="muted">{t("search.no.ir")}</div>{/if}
 
     <div class="search-summary muted">
