@@ -170,8 +170,14 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         cursor: Option<&str>,
     ) -> Result<FindingList, Error> {
         let scope = store::encode(&("finding.list", filter, sort))?;
-        let start = self.cursor(&scope, cursor)?;
+        let start = self
+            .cursor(&scope, cursor)
+            .map_err(|_| Error::InvalidListCursor)?;
         let (rows, next) = self.page(filter, sort, start.as_ref(), limit)?;
+        let next_cursor = next.map(|bound| self.next(&scope, &bound)).transpose()?;
+        if next_cursor.is_some() && next_cursor.as_deref() == cursor {
+            return Err(Error::ListCursorStalled);
+        }
         let ids = rows
             .iter()
             .filter(|row| row.anchor.kind == AnchorKind::Entity)
@@ -184,7 +190,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             .collect::<Result<_, _>>()?;
         Ok(FindingList {
             items,
-            next_cursor: next.map(|bound| self.next(&scope, &bound)).transpose()?,
+            next_cursor,
             coverage: Some(self.coverage()?),
         })
     }
@@ -204,7 +210,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                     let payload = row.payload()?;
                     Ok::<_, Error>(store::Boundary {
                         severity: payload.severity.level as i64,
-                        score: f64::from(payload.score.score),
+                        score_bits: payload.score.score.to_bits(),
                         id: row.id.clone(),
                         last: row.last,
                     })
@@ -661,5 +667,79 @@ impl ReadContext<'_, '_, '_> {
             AnchorKind::Target => SubjectValues::Value(self.target_label(row)?),
             AnchorKind::Project => SubjectValues::None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        modules::{graph, project, rsk::tests::cursor_findings},
+        runtime::test_support::Env,
+    };
+
+    #[test]
+    fn grf_002_finding_list_cursor_crosses_tied_scores() {
+        let env = Env::new();
+        let runtime = env.init();
+        let session =
+            project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+                .unwrap();
+        let ids = cursor_findings(&session);
+        let hmac_ids = HmacIds::new(session.keys.id_key());
+        // 静态夹具复用同一读快照，以免每页重新打开加密库。
+        runtime
+            .global
+            .read(|global| {
+                session
+                    .db
+                    .read(|view| {
+                        graph::with_snapshot(view, global, |graph| {
+                            let ctx = ReadContext {
+                                graph,
+                                global,
+                                ids: &hmac_ids,
+                                project: &session.id,
+                                fingerprint: "test",
+                                signer: &runtime.client,
+                                today: "2026-01-01".into(),
+                            };
+                            assert_cursor_pages(&ctx, &ids);
+                            Ok(())
+                        })
+                        .expect("图谱快照");
+                        Ok(())
+                    })
+                    .expect("读取项目库");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn assert_cursor_pages(ctx: &ReadContext<'_, '_, '_>, ids: &[String]) {
+        let filter = Filter::default();
+        for sort in [
+            FindingSort::Severity,
+            FindingSort::Score,
+            FindingSort::Recent,
+        ] {
+            for limit in 1..=33 {
+                let mut cursor = None;
+                let mut seen = Vec::new();
+                loop {
+                    let page = ctx.list(&filter, sort, limit, cursor.as_deref()).unwrap();
+                    assert!(!page.items.is_empty());
+                    seen.extend(page.items.into_iter().map(|item| item.id));
+                    let Some(next) = page.next_cursor else { break };
+                    assert!(
+                        cursor.as_ref() != Some(&next),
+                        "{sort:?} 每页 {limit} 条时，续页游标重复"
+                    );
+                    assert!(seen.len() < ids.len(), "超过预期条数仍有下一页");
+                    cursor = Some(next);
+                }
+                assert_eq!(seen, ids, "{sort:?} 每页 {limit} 条时的发现 ID 与顺序");
+            }
+        }
     }
 }

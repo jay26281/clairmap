@@ -89,6 +89,8 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
 #[derive(Debug)]
 pub(crate) enum Error {
     Usage,
+    InvalidListCursor,
+    ListCursorStalled,
     NotFound,
     Integrity,
     Busy,
@@ -96,15 +98,18 @@ pub(crate) enum Error {
     Internal,
 }
 
+pub(crate) const INVALID_LIST_CURSOR_MESSAGE: &str = "风险发现列表游标无效，请从第一页重新翻";
+pub(crate) const LIST_CURSOR_STALLED_MESSAGE: &str = "风险发现列表翻页未前进，请从第一页重新翻";
+
 impl OpError for Error {
     fn error_class(&self) -> &'static str {
         match self {
-            Self::Usage => "usage",
+            Self::Usage | Self::InvalidListCursor => "usage",
             Self::NotFound => "not_found",
             Self::Integrity => "integrity",
             Self::Busy => "busy",
             Self::RelationLimit => "relation_limit",
-            Self::Internal => "internal",
+            Self::Internal | Self::ListCursorStalled => "internal",
         }
     }
 }

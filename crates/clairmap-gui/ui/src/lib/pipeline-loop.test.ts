@@ -4,7 +4,7 @@
 // REQ: PLT-019
 import { describe, expect, it } from "vitest";
 
-import { afterRun, IDLE_MS, type LoopDeps, type PipelineRun, runLoop } from "./pipeline";
+import { afterRun, BUDGET_ONLY_LIMIT, budgetOnly, IDLE_MS, type LoopDeps, type PipelineRun, runLoop } from "./pipeline";
 
 const progressed = (caughtUp: boolean): PipelineRun => ({
   caught_up: caughtUp,
@@ -42,7 +42,7 @@ function harness(options: { work: () => boolean; run: (count: number) => Pipelin
       }),
   };
   const flush = async (): Promise<void> => {
-    for (let index = 0; index < 20; index += 1) {
+    for (let index = 0; index < 200; index += 1) {
       await Promise.resolve();
     }
   };
@@ -135,5 +135,46 @@ describe("后台推进不空转（BUG-28）", () => {
     expect(loop.sends[1]).toBeLessThan(IDLE_MS);
     work = false;
     await loop.stop();
+  });
+
+  it("plt_019 连续用满预算却零进展：超过上限后改按没进展退避，有处理数就重新计（BUG-29）", async () => {
+    const stuck: PipelineRun = { ...nothing(false), budget_reached: true };
+    expect(budgetOnly(stuck)).toBe(true);
+    expect(budgetOnly(progressed(false))).toBe(false);
+    expect(budgetOnly({ ...stuck, yielded: true })).toBe(false);
+    // 每次调用用掉 30 秒（在假时钟上靠 sleep 模拟不了，这里只看发送的间隔）：前 BUDGET_ONLY_LIMIT 次接着发，之后退避
+    const loop = harness({ work: () => true, run: () => stuck });
+    await loop.advance(60_000);
+    const gaps = loop.sends.slice(1).map((at, index) => at - loop.sends[index]!);
+    expect(gaps.slice(0, BUDGET_ONLY_LIMIT)).toEqual(Array.from({ length: BUDGET_ONLY_LIMIT }, () => 0));
+    expect(gaps[BUDGET_ONLY_LIMIT]).toBe(5000);
+    await loop.stop();
+    // 中间有一次推进了：重新计
+    let count = 0;
+    const mixed = harness({ work: () => true, run: () => (++count === 3 ? progressed(false) : stuck) });
+    await mixed.advance(0);
+    expect(mixed.sends.length).toBeGreaterThan(BUDGET_ONLY_LIMIT + 1);
+    await mixed.stop();
+  });
+
+  it("plt_019 让行（yielded）不算进“连续用满预算”的计数，也不清零：连续几次让行后正常推进不进退避（BUG-29）", async () => {
+    const stuck: PipelineRun = { ...nothing(false), budget_reached: true };
+    const yielded: PipelineRun = { ...nothing(false), yielded: true };
+    // 前台写命令让后台让行几次之后，来一次正常推进：直接接着发，不退避（让行在假时钟上不等，计数照旧）
+    const plan1 = [yielded, yielded, yielded, yielded, yielded, progressed(false), nothing(false)];
+    const loop1 = harness({ work: () => true, run: (count) => plan1[count - 1] ?? nothing(false) });
+    await loop1.advance(5 * IDLE_MS);
+    expect(loop1.sends.length).toBe(7);
+    await loop1.stop();
+    // 用满预算的零进展中间夹着让行：让行既不累加也不清零，第 4 次用满预算之后退避（第 6 次调用）
+    const plan2 = [stuck, stuck, yielded, stuck, yielded, stuck];
+    const loop2 = harness({ work: () => true, run: (count) => plan2[count - 1] ?? stuck });
+    await loop2.advance(2 * IDLE_MS);
+    expect(loop2.sends.length).toBe(6);
+    const sixth = loop2.sends[5]!;
+    await loop2.advance(sixth + 5000);
+    expect(loop2.sends.length).toBe(7);
+    expect(loop2.sends[6]! - sixth).toBe(5000);
+    await loop2.stop();
   });
 });

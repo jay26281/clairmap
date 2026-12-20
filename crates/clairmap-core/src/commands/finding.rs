@@ -151,6 +151,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 pub(super) fn error(error: Error) -> CommandError {
     let (code, message) = match error {
         Error::Usage => (ErrorCode::Usage, "风险发现参数、日期或游标无效"),
+        Error::InvalidListCursor => (ErrorCode::Usage, rsk::INVALID_LIST_CURSOR_MESSAGE),
+        Error::ListCursorStalled => (ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE),
         Error::NotFound => (ErrorCode::NotFound, "找不到指定风险发现"),
         Error::Integrity => (ErrorCode::Integrity, "风险证据或签名决定校验失败"),
         Error::Busy => (ErrorCode::Conflict, "风险分析输入变化或项目库正忙"),

@@ -24,6 +24,86 @@ fn production(tag: &str) -> Option<Sandbox> {
 }
 
 #[test]
+fn grf_002_finding_list_pages_through_energy_sample() {
+    assert_energy_finding_pages(21..=23);
+}
+
+#[test]
+fn slow_ci_grf_002_finding_list_pages_through_energy_sample() {
+    assert_energy_finding_pages(1..=33);
+}
+
+fn assert_energy_finding_pages(limits: std::ops::RangeInclusive<usize>) {
+    let Some(sandbox) = production("findings-energy-pages") else {
+        return;
+    };
+    let workbook = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/energy/信息中心/重要信息系统及工控设备账号台账.xlsx");
+    let imported = sandbox.json_data(&[
+        "import",
+        "--no-ocr",
+        "--until",
+        "graph",
+        &path_arg(&workbook),
+    ]);
+    assert_eq!(imported["parse"]["done"], 1);
+    assert_eq!(
+        sandbox.json_data(&["finding", "run", "--all"])["caught_up"],
+        true
+    );
+
+    let list = |limit: usize, cursor: Option<&str>| {
+        let limit = limit.to_string();
+        let mut args = vec![
+            "finding",
+            "list",
+            "--severity",
+            "critical",
+            "--limit",
+            &limit,
+        ];
+        if let Some(cursor) = cursor {
+            args.extend(["--cursor", cursor]);
+        }
+        sandbox.json_data(&args)
+    };
+    let ids = |page: &Value| {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let full = list(1000, None);
+    let expected = ids(&full);
+    assert_eq!(expected.len(), 33);
+    assert_eq!(expected.iter().collect::<BTreeSet<_>>().len(), 33);
+    assert!(full["next_cursor"].is_null());
+
+    for limit in limits {
+        let mut cursor = None;
+        let mut seen = Vec::new();
+        loop {
+            let page = list(limit, cursor.as_deref());
+            let items = ids(&page);
+            assert!(!items.is_empty());
+            seen.extend(items);
+            let Some(next) = page["next_cursor"].as_str() else {
+                break;
+            };
+            assert!(
+                cursor.as_deref() != Some(next),
+                "每页 {limit} 条时，续页游标重复"
+            );
+            assert!(seen.len() < expected.len(), "超过预期条数仍有下一页");
+            cursor = Some(next.to_owned());
+        }
+        assert_eq!(seen, expected, "每页 {limit} 条时的发现 ID 与顺序");
+    }
+}
+
+#[test]
 fn grf_002_all_nine_types_have_locatable_evidence_from_real_worker() {
     let Some(sandbox) = production("findings-nine") else {
         return;

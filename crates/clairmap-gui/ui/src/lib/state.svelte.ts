@@ -300,6 +300,7 @@ export function navigate(route: Route): void {
     entry.back.shift();
   }
   entry.forward = [];
+  leavePageIfChanged(app.route, route);
   app.route = route;
   app.overlay = null;
   app.historyTick += 1;
@@ -307,6 +308,7 @@ export function navigate(route: Route): void {
 
 /** 换掉当前位置而不进历史（列表里切换选中、改筛选时的细节变化）。 */
 export function replaceRoute(route: Route): void {
+  leavePageIfChanged(app.route, route);
   app.route = route;
 }
 
@@ -325,6 +327,7 @@ export function goBack(): void {
   const previous = entry.back.pop();
   if (previous) {
     entry.forward.push(cloneRoute(app.route));
+    leavePageIfChanged(app.route, previous);
     app.route = previous;
     app.historyTick += 1;
   }
@@ -335,6 +338,7 @@ export function goForward(): void {
   const next = entry.forward.pop();
   if (next) {
     entry.back.push(cloneRoute(app.route));
+    leavePageIfChanged(app.route, next);
     app.route = next;
     app.historyTick += 1;
   }
@@ -552,11 +556,52 @@ export async function callUrgent<T>(name: CommandName, params: object): Promise<
   return callWith<T>(name, params, undefined, true, false);
 }
 
-async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean): Promise<Outcome<T>> {
+/**
+ * 这一页的普通读取（BUG-29）：带上当前页面的队列标签。离开页面（换页、换打开的资料）时，后端把这一页排着、还没开始的
+ * 摘掉，不再做；已经开始的照常做完。只给页面自己的、离开就没用了的读取用（阅读器的逐条定位、子件实体、检索的文件名），
+ * 全局的读取（顶栏、统计、后台循环）用 `call`，不会被摘掉。摘掉的那条返回失败，调用方这时已离开页面，照常丢弃结果即可。
+ */
+export async function callPage<T>(name: CommandName, params: object): Promise<Outcome<T>> {
+  const tag = pageQueue;
+  const outcome = await callWith<T>(name, params, undefined, false, false, tag);
+  // 离开页面时被后端摘掉的（标签已换掉、后端回“已离开页面”）：整条吞掉，不带错误、不进提示条，
+  // 免得用户一换页就看到报错（验收 12-17）。调用方这时已离开页面，照常丢弃结果。
+  if (!outcome.ok && outcome.error?.code === "CONFLICT" && tag !== pageQueue) {
+    return { ok: false, dropped: true, notices: [], suggestions: [] };
+  }
+  return outcome;
+}
+
+/** 当前页面的队列标签。 */
+let pageQueue = "page-0";
+let pageSeq = 0;
+
+/** 当前页面的队列标签（测试用）。 */
+export function currentPageQueue(): string {
+  return pageQueue;
+}
+
+/** 路由换了页、或换了打开的资料：换一个队列标签，并摘掉上一页排着的读取（BUG-29）。 */
+function leavePageIfChanged(previous: Route, next: Route): void {
+  const docOf = (route: Route): string | undefined => (route.page === "docs" ? route.doc : undefined);
+  if (previous.page !== next.page || docOf(previous) !== docOf(next)) {
+    rotatePageQueue();
+  }
+}
+
+/** 换一个队列标签，并摘掉上一页排着的读取（切换项目时不管页面变没变都换）。 */
+function rotatePageQueue(): void {
+  const left = pageQueue;
+  pageSeq += 1;
+  pageQueue = `page-${pageSeq}`;
+  void cancelCommand(left).catch(() => false);
+}
+
+async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean, queue?: string): Promise<Outcome<T>> {
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
-    outcome = await run<T>(name, params, token, urgent, background);
+    outcome = await run<T>(name, params, token, urgent, background, queue);
   } catch {
     outcome = channelError<T>();
   }
@@ -658,6 +703,7 @@ export function pendingTotal(): number {
 export async function switchProject(id: string): Promise<Outcome<unknown>> {
   const outcome = await call("project.use", { project: id });
   await refreshProjects();
+  rotatePageQueue();
   app.route = { page: "overview" };
   app.overlay = null;
   app.historyTick += 1;
