@@ -3,19 +3,24 @@
 
 import argparse
 from contextlib import contextmanager
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
+from xml.sax.saxutils import escape
+from zipfile import ZipFile
 
 # REQ: LLM-006
 # REQ: NFR-006
 NAME = "秦海澜"
 CONTROL = "赵其澜"
+FIRST = "蒋雨瑶"
 RULE = "dict/clairmap.model-dictionary.person"
 
 
@@ -104,12 +109,22 @@ class Project:
         path = self.root / f"复查-{label}.txt"
         path.write_text(f"本次复查 {label}\n{NAME}\n{CONTROL}\n", encoding="utf-8")
         document = self.import_(path)
-        assert self.run("extract", "run", "--doc", document)["documents"] == 1
+        report = self.run("extract", "run", "--doc", document)
+        assert report["documents"] >= 1 and report["done"] == report["documents"]
+        assert self.run("doc", "show", document)["extraction"]["state"] == "done"
         return {item["raw"] for item in self.mentions(document) if item.get("rule") == RULE}
 
     def upgrade(self, new_cli):
         self.cli = new_cli
         return {row["text"]: row for row in self.run("llm", "dictionary-list")["items"]}
+
+    def ext_upgrades(self):
+        data = self.run("log", "query", "--action", "db_migrate", "--limit", "1000")
+        events = data["items"] if "items" in data else data["events"]
+        return {
+            (row["detail"]["from_version"], row["detail"]["to_version"])
+            for row in events if row.get("detail", {}).get("module") == "ext"
+        }
 
 
 def returned(project, new_cli):
@@ -163,36 +178,267 @@ def deleted_with_control(project, new_cli):
     print("旧版注销后升级：注销词条命中 0 条，同库在用对照命中 1 条", flush=True)
 
 
-def middle(project, new_cli):
-    first = "蒋雨瑶"
+def middle(project, new_cli, *, uncertain=False):
     deleted = project.import_(project.table("中间批", NAME))
-    for group, name in (("第一批", first), ("中间批", NAME), ("末批", CONTROL)):
+    for group, name in (("第一批", FIRST), ("中间批", NAME), ("末批", CONTROL)):
         document = deleted if name == NAME else project.import_(project.table(group, name))
         project.collect(document)
+        assert any(row.get("rule") == "header_map" and row["raw"] == name for row in project.mentions(document))
     assert project.delete(deleted)["deleted"] == 1
     assert project.scan("升级前") == {NAME, CONTROL}
+    old_upgrades = project.ext_upgrades()
+    assert (1, 2) in old_upgrades and (2, 3) not in old_upgrades
+    (database,) = (project.root / "data").glob("**/project.db")
+    before = database.read_bytes()
     entries = project.upgrade(new_cli)
+    backups = sorted((database.parent / "backups").glob("project.db.*.pre-migrate.bak"))
+    assert sum(backup.read_bytes() == before for backup in backups) == 1, "自动备份必须与升级前密文一致"
+    assert (2, 3) in project.ext_upgrades()
+    assert entries == project.upgrade(new_cli), "重开后词条状态必须一致"
+    assert len(entries) == 3, "三批各应有一条词条"
+    unknown = sum(row.get("reason") == "来源未知" for row in entries.values())
+    if uncertain:
+        assert unknown == 3 and all(row["enabled"] for row in entries.values())
+        assert project.scan("升级后") == {NAME, CONTROL}
+        print("撤销后替代解析：未知 3/3（100%），中间批命中 1，备份及重开通过", flush=True)
+        return
+    assert unknown == 0, f"三批来源未知 {unknown}/3，预期 0/3"
     assert entries[NAME]["reason"] == "来源资料已注销" and not entries[NAME]["enabled"]
-    assert all(entries[name]["enabled"] and not entries[name].get("reason") for name in (first, CONTROL))
+    assert all(entries[name]["enabled"] and not entries[name].get("reason") for name in (FIRST, CONTROL))
     assert project.scan("升级后") == {CONTROL}
-    print("三次同代收词：未知 0 条，中间批注销词条命中 0 条", flush=True)
+    print("三批各 1 条：首批在用、中间批停用、末批在用，未知 0/3（0%），中间批命中 0，备份及重开通过", flush=True)
+
+
+def after_reset(project, new_cli, *, replaced):
+    path = project.root / "无关文字.txt"
+    path.write_text("会议次序另行通知。请在会前核对设备。", encoding="utf-8")
+    doc = project.import_(path)
+
+    def reparse():
+        old = project.run("doc", "show", doc, "--content")["content"]["generation"]
+        project.run("doc", "reparse", doc, "--until", "parse")
+        assert project.run("doc", "show", doc, "--content")["content"]["generation"] == old + 1
+
+    if replaced == "before":
+        reparse()
+    assert project.run("llm", "dictionary-revoke", "--yes")["revoked"]
+    assert not project.run("llm", "dictionary-resume")["revoked"]
+    if replaced == "after":
+        reparse()
+    middle(project, new_cli, uncertain=replaced == "after")
+
+
+def docx_table(rows):
+    def cell(item):
+        value, prop = item if isinstance(item, tuple) else (item, "")
+        return f"<w:tc><w:tcPr>{prop}</w:tcPr><w:p><w:r><w:t>{escape(value)}</w:t></w:r></w:p></w:tc>"
+
+    grid = '<w:tblGrid><w:gridCol w:w="2300"/><w:gridCol w:w="2300"/></w:tblGrid>'
+    body = "".join("<w:tr>" + "".join(map(cell, row)) + "</w:tr>" for row in rows)
+    return f"<w:tbl>{grid}{body}</w:tbl>"
+
+
+def write_docx(path, rows):
+    ns = "http://schemas.openxmlformats.org"
+    document = docx_table(rows) + "<w:p/>" + docx_table([["姓名", "所属组"], [CONTROL, "在用"]])
+    with ZipFile(path, "w") as archive:
+        archive.writestr(
+            "_rels/.rels",
+            f'<Relationships xmlns="{ns}/package/2006/relationships">'
+            f'<Relationship Id="rId1" Type="{ns}/officeDocument/2006/relationships/officeDocument"'
+            ' Target="word/document.xml"/></Relationships>',
+        )
+        archive.writestr(
+            "[Content_Types].xml",
+            f'<Types xmlns="{ns}/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>",
+        )
+        archive.writestr(
+            "word/document.xml",
+            f'<w:document xmlns:w="{ns}/wordprocessingml/2006/main"><w:body>{document}</w:body></w:document>',
+        )
+
+
+HORIZONTAL = '<w:gridSpan w:val="2"/>'
+VERTICAL = '<w:vMerge w:val="restart"/>'
+VERTICAL_CONTINUATION = "<w:vMerge/>"
+
+
+def rejected_table(project, new_cli, *, rows=None, title=None):
+    original = project.import_(project.table("唯一发布", NAME))
+    project.collect(original)
+    if rows is None:
+        candidate = project.root / "列名对照.csv"
+        candidate.write_text(f'姓名,"{title}"\n{CONTROL},在用\n', encoding="utf-8")
+    else:
+        candidate = project.root / "版式对照.docx"
+        write_docx(candidate, rows)
+    other = project.import_(candidate)
+    project.collect(other)
+    published = {m["raw"] for m in project.mentions(other) if m.get("rule") == "header_map"}
+    assert NAME not in published and CONTROL in published
+    assert project.delete(original)["deleted"] == 1
+    assert project.scan("升级前") == {NAME, CONTROL}
+    entries = project.upgrade(new_cli)
+    assert entries[NAME]["reason"] == "来源资料已注销" and not entries[NAME]["enabled"], "不具备发布资格的表不能让目标词继续生效"
+    assert entries[CONTROL]["enabled"] and not entries[CONTROL].get("reason")
+    assert project.scan("升级后") == {CONTROL}, "升级后目标应命中 0 次，在用对照应命中 1 次"
+
+
+def shared_reparsed(project, new_cli, *, recollect):
+    removed = project.import_(project.table("已注销"))
+    retained = project.import_(project.table("仍在用"))
+    project.collect(removed)
+    project.collect(retained)
+    project.run("doc", "reparse", retained, "--until", "parse")
+    if recollect:
+        project.collect(retained)
+    assert project.delete(removed)["deleted"] == 1
+    assert project.upgrade(new_cli)[NAME]["enabled"]
+    assert project.scan("升级后") == {NAME}
+    assert project.delete(retained)["model_dictionary_stopped"] == 1
+    assert project.scan("最后来源注销后") == set()
+
+
+def same_named_projects(project, new_cli):
+    ids = []
+    for label in ("甲", "乙"):
+        selected = project.run(
+            "project", "create", "--company-name", f"合成{label}方有限公司",
+            "--short-name", f"合成{label}", "--project-name", "同名核对",
+        )["id"]
+        project.run("project", "use", selected)
+        document = project.import_(project.table(label))
+        project.collect(document)
+        ids.append((selected, document))
+    (removed, doc), (retained, _) = ids
+    assert project.run("doc", "delete", doc, "--project", removed, "--yes")["deleted"] == 1
+    project.cli = new_cli
+    first = project.run("llm", "dictionary-list", "--project", removed)["items"]
+    second = project.run("llm", "dictionary-list", "--project", retained)["items"]
+    assert len(first) == len(second) == 1
+    assert not first[0]["enabled"] and second[0]["enabled"]
+    assert project.scan("另一个项目仍命中") == {NAME}
+    project.run("llm", "dictionary-revoke", "--project", removed, "--yes")
+    assert project.run("llm", "dictionary-list", "--project", removed)["items"] == []
+    assert project.run("llm", "dictionary-list", "--project", retained)["items"] == second
+
+
+CASES = {
+    "returned": returned,
+    "reset": reset,
+    "deleted": deleted_with_control,
+    "middle": middle,
+    "reset-control": partial(after_reset, replaced=None),
+    "reset-reparse": partial(after_reset, replaced="before"),
+    "reset-reparse-after": partial(after_reset, replaced="after"),
+    "header-name": partial(rejected_table, title=NAME),
+    "multiline-header-name": partial(rejected_table, title=NAME + "\n备注"),
+    "horizontal-header": partial(rejected_table, rows=[[("人员信息", HORIZONTAL)], [NAME, "甲"]]),
+    "vertical-header": partial(rejected_table, rows=[[("姓名", VERTICAL), "组别"], [("", VERTICAL_CONTINUATION), "二级列名"], [NAME, "乙"]]),
+    "merged-neighbor": partial(rejected_table, rows=[["姓名", "组别"], [NAME, "丙"], [("合并备注", HORIZONTAL)]]),
+    "missing-header": partial(rejected_table, rows=[["姓名"], ["新源组", NAME]]),
+    "horizontal-data": partial(rejected_table, rows=[["姓名", "组别"], [(NAME, HORIZONTAL)]]),
+    "vertical-data": partial(rejected_table, rows=[["姓名", "组别"], [(NAME, VERTICAL), "甲"], [("", VERTICAL_CONTINUATION), "乙"]]),
+    "shared-reparse": partial(shared_reparsed, recollect=False),
+    "shared-reanalyze": partial(shared_reparsed, recollect=True),
+    "same-named-projects": same_named_projects,
+    "same-named-new-projects": same_named_projects,
+}
+
+# 旧库夹具、事务交错和窗口状态复用已有测试。每个反例在集合里单列。
+CORE_CASES = {
+    "复活保留旧提及 ID": "rework_republished_mention_stays_live",
+    "撤销前活提及仍可解释重复发布": "rework_reset_does_not_drop_a_possible_live_publisher",
+    "首发缺证且后续再写词典": "rework_a_later_write_does_not_hide_the_missing_first_publication",
+    "首批缺一条发布": "d200_missing_first_batch_term_stays_enabled",
+    "中间批发布全缺": "d200_missing_middle_batch_stays_enabled",
+    "首批提及和任务同时缺失": "missing_first_publication_and_job_keep_term_enabled",
+    "旧库已知在用、停用及未知三类": "upgrades_proven_deleted_and_unknown_sources",
+    "同词两个来源依次注销": "term_stays_active_until_its_last_source_is_deleted",
+    "同词既有注销来源也有缺证发布": "rework_mixed_unproven_and_deleted_sources_guard_against_continue",
+    "同词既有注销来源也有缺失资料行": "rework_mixed_missing_document_and_deleted_source_guard_against_continue",
+    "最后一份笔记退出": "rework_last_note_source_retires_dictionary_terms",
+    "笔记编辑撤下旧来源": "rework_edit_retires_the_previous_notes_dictionary_source",
+    "文件和笔记互换": "rework_switching_file_and_note_retires_previous_sources",
+    "迟到模型结果与注销交错": "rework_deletion_wins_over_late_header_response",
+    "确认后停用集合缩小": "rework_confirmation_allows_the_stop_set_to_shrink",
+    "确认后新增待停用词": "rework_confirmation_rejects_a_new_term_to_stop",
+    "已命中的词在重抽时退役": "existing_dictionary_hit_retires_during_stale_scan",
+    "老归档只读": "rework_archived_dictionary_list_leaves_old_project_read_only",
+    "超限挤出后重新收词": "rework_evicted_term_drops_all_old_sources",
+    "一千词条升级耗时上限": "upgrade_times_a_thousand_old_terms",
+    "旧库截图命中与在用对照": "old_table_deleted_before_upgrade_does_not_match_screenshot",
+    "升级后的未知计数提示": "unknown_source_notice_after_upgrade",
+    "补登途中退出": "reopen_after_interrupted_source_backfill",
+    "写入停用后退出": "reopen_after_interrupted_source_backfill",
+    "记录迁移后提交前退出": "reopen_after_interrupted_source_backfill",
+    "提示保留显式项目": "d200_revoke_hint_keeps_the_explicit_project",
+    "撤销确认后切项目": "dictionary_revoke_pins_the_project_and_explains_permanence",
+    "列名不是旧词来源": "header_label_cannot_keep_an_old_term_enabled",
+    "去掉撤销前旧解析结果": "reset_ignores_previously_replaced_input",
+    "共享整表及同列资格": "replay_checks_entire_table_and_column",
+    "发布和重放共用原文资格": "header_replay_and_publication_share_source_qualification",
+}
+
+DESKTOP_CASES = (
+    "在别的窗口撤销词表后，分析页定时更新来源未知提示",
+    "本页恢复收集后，另一窗口撤销会刷新词表状态",
+    "词表查询比轮询间隔慢时，已返回的撤销结果仍会更新计数",
+    "迟到的旧词表结果不会覆盖已采用的撤销结果",
+    "本页撤销成功后，较早的轮询返回且后续刷新失败也不会恢复旧提示",
+    "显示注销停用与未知词条计数并带上撤销项目，零时省略",
+)
+
+
+def check_parse_store(repo):
+    # REQ: ARC-005
+    module = (repo / "crates/clairmap-core/src/modules/parse/mod.rs").read_text(encoding="utf-8")
+    body = module.split("fn legacy_model_inputs_after(", 1)[1].split("\n}", 1)[0]
+    assert "store::legacy_model_inputs_after(" in body and "prs_result" not in body, "旧解析输入 SQL 应由解析的私有存储执行"
+
+
+def local_regressions():
+    repo = Path(__file__).resolve().parents[1]
+    check_parse_store(repo)
+    subprocess.run(["cargo", "test", "-p", "clairmap-core", "--lib", "--", "--test-threads=3",
+                    *dict.fromkeys(CORE_CASES.values())], cwd=repo, check=True)
+    subprocess.run(["cargo", "test", "-p", "clairmap-cli", "--test", "dictionary_sources_e2e"], cwd=repo, check=True)
+    subprocess.run(["npm", "test", "--", "src/pages/Analysis.component.test.ts", "src/lib/lifecycle.test.ts",
+                    "--testNamePattern", "|".join(map(re.escape, DESKTOP_CASES))],
+                   cwd=repo / "crates/clairmap-gui/ui", check=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("old-cli", "old-worker", "new-cli", "new-worker"):
-        parser.add_argument(f"--{option}", type=Path, required=True)
-    cases = {
-        "returned": returned, "reset": reset, "deleted": deleted_with_control, "middle": middle,
-    }
-    parser.add_argument("--case", choices=cases, action="append")
+        parser.add_argument(f"--{option}", type=Path)
+    parser.add_argument("--case", choices=CASES, action="append")
+    parser.add_argument("--local-regressions", action="store_true", help="运行同组核心、CLI 和组件回归")
     args = parser.parse_args()
+    if args.local_regressions:
+        local_regressions()
+        return
+    if not all((args.old_cli, args.old_worker, args.new_cli, args.new_worker)):
+        parser.error("跨版本用例需要指定新旧 CLI 与 worker")
     with TemporaryDirectory(prefix="clairmap-397-") as directory, header_server() as url:
         root = Path(directory)
         old = install(root / "old", args.old_cli, args.old_worker)
         new = install(root / "new", args.new_cli, args.new_worker)
-        for name in args.case or cases:
-            cases[name](Project(root / name, old, url), new)
+        failures = []
+        for name in args.case or CASES:
+            try:
+                initial_cli = new if name == "same-named-new-projects" else old
+                CASES[name](Project(root / name, initial_cli, url), new)
+            except AssertionError as error:
+                failures.append(name)
+                print(f"{name} 失败：{error}", flush=True)
+            else:
+                print(f"{name} 通过", flush=True)
+        if failures:
+            raise SystemExit(f"失败用例：{', '.join(failures)}")
 
 
 if __name__ == "__main__":

@@ -18,7 +18,6 @@ use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::dictionary::{
     DICTIONARY_VERSION, DictEntry, Dictionary, DictionaryKind, PlatformRegistry, Vocabulary,
 };
-use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::llm_cmd::{
     LlmModelDictionaryList, LlmModelDictionaryTerm, LlmModelDictionaryUnknownSources,
 };
@@ -470,7 +469,8 @@ fn legacy_model_terms(
         .collect();
     let revision = store::legacy_dictionary_revision(view, &dictionary.id)?
         .ok_or_else(|| SqlError::row_shape(0))?;
-    let reset = store::legacy_dictionary_reset(view, MODEL_REVOKED_ID)?.unwrap_or(0);
+    let (reset, reset_client) =
+        store::legacy_dictionary_reset(view, MODEL_REVOKED_ID)?.unwrap_or_default();
     // 同一代的词表永远保留排序靠前的键。今天仍在词表里的键，当时也不会
     // 被挤出；跨重置或写入者不一致时只认最近一次写入。
     let earliest = if revision.created_hlc > reset && revision.created_by == revision.written_by {
@@ -538,7 +538,13 @@ fn legacy_model_terms(
             }
         }
     }
-    mark_missing_legacy_sources(view, &mut terms, &jobs)?;
+    mark_missing_legacy_sources(
+        view,
+        &mut terms,
+        &jobs,
+        (reset, reset_client.as_deref()),
+        &kind,
+    )?;
     Ok(terms)
 }
 
@@ -548,6 +554,8 @@ fn mark_missing_legacy_sources(
     view: &Query<'_>,
     terms: &mut BTreeMap<String, LegacyModelTerm>,
     jobs: &[llm::LegacyDictionaryJob],
+    reset: (i64, Option<&str>),
+    label: &str,
 ) -> Result<(), SqlError> {
     let mut by_document = BTreeMap::<_, Vec<_>>::new();
     for job in jobs {
@@ -558,19 +566,19 @@ fn mark_missing_legacy_sources(
     }
     let mut after = String::new();
     while terms.values().any(|term| term.has_source_evidence) {
-        let page = parse::legacy_model_inputs_after(view, &after, 256)?;
+        let page = parse::legacy_model_inputs_after(view, &after, reset, 256)?;
         let Some((last, _)) = page.last() else {
             break;
         };
         after.clone_from(last);
         for (document, superseded) in page {
             let jobs = by_document.remove(document.as_str()).unwrap_or_default();
-            check_legacy_source_input(view, terms, &document, &jobs, superseded)?;
+            check_legacy_source_input(view, terms, &document, &jobs, superseded, label)?;
         }
     }
     // 也检查已完成任务找不到已解析资料的情形。
     for (document, jobs) in by_document {
-        check_legacy_source_input(view, terms, document, &jobs, false)?;
+        check_legacy_source_input(view, terms, document, &jobs, false, label)?;
     }
     Ok(())
 }
@@ -581,6 +589,7 @@ fn check_legacy_source_input(
     document: &str,
     jobs: &[&llm::LegacyDictionaryJob],
     superseded: bool,
+    label: &str,
 ) -> Result<(), SqlError> {
     if ingest::document_visibility(view, document)?
         .is_some_and(|visibility| visibility != ingest::DocumentVisibility::Current)
@@ -598,7 +607,6 @@ fn check_legacy_source_input(
     // 被取代的输入可能已删块，当前输入无法补证旧一代是否含有该词。
     let Some(head) = parse::current_ir(view, document)?.filter(|head| {
         !superseded
-            && head.blocks > 0
             && jobs
                 .iter()
                 .all(|job| job.generation == Some(head.generation))
@@ -608,47 +616,50 @@ fn check_legacy_source_input(
         }
         return Ok(());
     };
-    let body =
-        jobs.iter().any(|job| !job.header) || llm::legacy_inventory_classification(view, document)?;
-    let mut after = None;
-    let mut read = 0;
-    while !pending.is_empty() {
-        let blocks = parse::ir_blocks_after(view, document, head.generation, after, 256)?;
-        let Some(last) = blocks.last() else {
-            break;
-        };
-        after = Some(last.seq);
-        read += blocks.len() as u64;
-        for block in blocks {
-            match block.kind {
-                BlockKind::TableCell { .. }
-                    if super::source::header_data_cell(&block).is_some() =>
-                {
-                    if let Some(key) = model_term_key(block.text.trim())
-                        && let Some(term) = pending.remove(key.as_str())
-                    {
-                        term.has_source_evidence = false;
-                    }
-                }
-                BlockKind::Table { .. } | BlockKind::TableCell { .. } => {}
-                _ if body => {
-                    let text = fold_model_term(&block.text);
-                    pending.retain(|key, term| {
-                        if text.contains(*key) {
-                            term.has_source_evidence = false;
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                }
-                _ => {}
-            }
-        }
-    }
-    if read != head.blocks {
+    let Some(blocks) =
+        parse::current_text_blocks(view, document, llm::template_mapping::BLOCK_LIMIT)?
+            .filter(|blocks| blocks.len() as u64 == head.blocks)
+    else {
         for term in pending.into_values() {
             term.has_source_evidence = false;
+        }
+        return Ok(());
+    };
+    let mentions = llm::run::replay_dictionary_headers(&blocks, label);
+    for value in super::source::replay_dictionary_values(
+        view,
+        document,
+        head.generation,
+        &blocks,
+        &mentions,
+    )? {
+        if let Some(key) = model_term_key(value.trim())
+            && let Some(term) = pending.remove(key.as_str())
+        {
+            term.has_source_evidence = false;
+        }
+    }
+    // 缺失的模型正文输出无法重放模型选择，只在发布路径可接收的块内查找潜在原文。
+    if !pending.is_empty()
+        && (jobs.iter().any(|job| !job.header)
+            || llm::legacy_inventory_classification(view, document)?)
+    {
+        for body in blocks
+            .iter()
+            .filter_map(super::source::possible_body_source_text)
+        {
+            let text = fold_model_term(body);
+            pending.retain(|key, term| {
+                if text.contains(*key) {
+                    term.has_source_evidence = false;
+                    false
+                } else {
+                    true
+                }
+            });
+            if pending.is_empty() {
+                break;
+            }
         }
     }
     Ok(())

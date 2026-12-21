@@ -722,6 +722,124 @@ fn old_reset(db: &Db) {
     });
 }
 
+#[test]
+fn llm_006_nfr_006_reset_ignores_previously_replaced_input() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(|db, _, _, _| {
+            write_fixture(db, AuditAction::Import, |tx| {
+                for doc in [LIVE_DOC, FIRST_DOC, MIDDLE_DOC, DELETED_DOC] {
+                    seed_file(tx, doc)?;
+                }
+                Ok(())
+            });
+            for _ in 0..2 {
+                write_fixture(db, AuditAction::Parse, |tx| {
+                    parse::seed_stable_current_text(
+                        tx,
+                        LIVE_DOC,
+                        &[("paragraph", None, "会议次序另行通知。", None)],
+                    )
+                });
+            }
+            old_reset(db);
+            for (doc, words) in [
+                (FIRST_DOC, &[MIDDLE][..]),
+                (DELETED_DOC, &[MIDDLE, DELETED][..]),
+                (MIDDLE_DOC, &[MIDDLE, DELETED, CONTROL][..]),
+            ] {
+                write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+                    old_header_publication(tx, doc, "person", &words[words.len() - 1..])?;
+                    old_dictionary(tx, PERSON, "person", PERSON_TITLE, words)
+                });
+            }
+            old_delete(db, DELETED_DOC);
+        }),
+        Some(|upgraded| {
+            let engine = upgraded.env.engine();
+            let list = command(
+                &engine,
+                "llm.dictionary-list",
+                json!({"project":upgraded.project_id}),
+            );
+            assert_eq!(list["items"].as_array().unwrap().len(), 3);
+            assert_eq!(
+                list["unknown_sources"]["count"].as_u64().unwrap_or(0),
+                0,
+                "撤销前已被替代的输入不影响撤销后收录的词条"
+            );
+            assert_hits(
+                &engine,
+                upgraded,
+                &format!("{DELETED}\n{CONTROL}"),
+                &[CONTROL],
+            );
+        }),
+        None,
+        None,
+    );
+}
+
+#[test]
+fn llm_006_nfr_006_replay_checks_entire_table_and_column() {
+    type Seed = fn(&Db, &ProjectKeys, &ClientIdentity, &str);
+    for (shape, seed) in [
+        ("横向合并表头", seed_unpublishable_table::<1, 2, 1> as Seed),
+        ("纵向合并表头", seed_unpublishable_table::<2, 1, 1>),
+        ("同表其他格合并", seed_unpublishable_table::<1, 1, 2>),
+        ("同列缺少表头", seed_unpublishable_table::<0, 0, 1>),
+    ] {
+        eprintln!("复核表格布局：{shape}");
+        super::run_point_with_legacy(OLD, Some(seed), Some(check_new_screenshot), None, None);
+    }
+}
+
+fn seed_unpublishable_table<const ROW_SPAN: u32, const COL_SPAN: u32, const NEIGHBOR: u32>(
+    db: &Db,
+    keys: &ProjectKeys,
+    client: &ClientIdentity,
+    id: &str,
+) {
+    seed_screenshot_with_control(db, keys, client, id);
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        // 在已发布对照词的表之后接一张同资料内的表，后表只有不具发布资格的目标词。
+        let generation = parse::current_ir(&tx.query_view(), LIVE_DOC)?
+            .expect("夹具解析代")
+            .generation;
+        let target_column = u32::from(ROW_SPAN == 0);
+        let row_span = ROW_SPAN.max(1);
+        let col_span = COL_SPAN.max(1);
+        let other_row = row_span + 1;
+        let shape = format!(r#"{{"rows":{},"columns":2}}"#, other_row + 1);
+        let row0_attrs =
+            format!(r#"{{"row":0,"column":0,"row_span":{row_span},"col_span":{col_span}}}"#);
+        let target_attrs =
+            format!(r#"{{"row":{row_span},"column":{target_column},"row_span":1,"col_span":1}}"#);
+        let other_attrs =
+            format!(r#"{{"row":{other_row},"column":0,"row_span":1,"col_span":{NEIGHBOR}}}"#);
+        let cells = [
+            (3_i64, "table", shape.as_str(), "", None::<i64>),
+            (4, "table_cell", row0_attrs.as_str(), "人员", Some(3)),
+            (5, "table_cell", target_attrs.as_str(), DELETED, Some(3)),
+            (6, "table_cell", other_attrs.as_str(), "", Some(3)),
+        ];
+        let added = cells.len() as i64;
+        for (seq, kind, attrs, text, parent) in cells {
+            let id = format!("blk_{seq:032x}");
+            tx.execute(
+                "INSERT INTO prs_block (document_id,generation,seq,block_id,parent_seq,kind,attrs,text,origin)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'native')",
+                &[LIVE_DOC.into(), generation.into(), seq.into(), id.as_str().into(), parent.into(), kind.into(), attrs.into(), text.into()],
+            )?;
+        }
+        tx.execute(
+            "UPDATE prs_result SET blocks=blocks+?1 WHERE document_id=?2 AND generation=?3",
+            &[added.into(), LIVE_DOC.into(), generation.into()],
+        )?;
+        Ok(())
+    });
+}
+
 fn seed_republished_mention(db: &Db, keys: &ProjectKeys, client: &ClientIdentity, id: &str) {
     seed_screenshot_case(db, keys, client, id);
     write_fixture(db, AuditAction::Import, |tx| {

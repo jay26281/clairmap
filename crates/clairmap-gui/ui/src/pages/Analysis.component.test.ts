@@ -6,7 +6,7 @@ const { call, callBackground } = vi.hoisted(() => ({ call: vi.fn(), callBackgrou
 vi.mock("../lib/state.svelte", async (original) => ({
   ...await original<typeof import("../lib/state.svelte")>(),
   app: { currentId: "project", job: null },
-  available: (name: string) => name === "llm.dictionary-list" || name === "llm.dictionary-resume",
+  available: (name: string) => name === "llm.dictionary-list" || name === "llm.dictionary-resume" || name === "llm.dictionary-revoke",
   call,
   callBackground,
   navigate: vi.fn(),
@@ -126,5 +126,56 @@ test("迟到的旧词表结果不会覆盖已采用的撤销结果", async () =>
     await vi.advanceTimersByTimeAsync(1000);
     await tick();
     expect(root.textContent).not.toContain(message);
+  });
+});
+
+// REQ: LLM-006
+test("本页撤销成功后，较早的轮询返回且后续刷新失败也不会恢复旧提示", async () => {
+  let revoked = false;
+  let replyToPoll!: (value: unknown) => void;
+  let pollStarted = false;
+  let failedReads = 0;
+  const delayed = new Promise(resolve => {
+    replyToPoll = resolve;
+  });
+  call.mockImplementation(async (name: string, params: Record<string, string>) => {
+    expect(params.project).toBe("project");
+    if (name === "llm.queue") return { ok: true };
+    if (name === "llm.dictionary-list") {
+      if (!revoked) return beforeRevoke;
+      failedReads += 1;
+      return { ok: false };
+    }
+    if (name === "llm.dictionary-revoke") {
+      revoked = true;
+      return { ok: true, data: { revoked: true, changed: true } };
+    }
+    throw new Error(name);
+  });
+  callBackground.mockImplementation((name: string) => {
+    if (name === "llm.queue") return Promise.resolve({ ok: true });
+    expect(name).toBe("llm.dictionary-list");
+    pollStarted = true;
+    return delayed;
+  });
+  await withPage(async (root) => {
+    expect(root.textContent).toContain(message);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(pollStarted).toBe(true);
+    const revoke = findButton(root, "撤销模型词表");
+    expect(revoke).toBeDefined();
+    revoke?.click();
+    await vi.advanceTimersByTimeAsync(0);
+    await tick();
+    expect(revoked).toBe(true);
+    expect(failedReads).toBe(1);
+    expect(root.textContent).not.toContain(message);
+    expect(root.textContent).toContain("模型词表已撤销，不再收集。");
+    replyToPoll(beforeRevoke);
+    await vi.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(root.textContent).not.toContain(message);
+    expect(root.textContent).not.toContain(collecting);
+    expect(root.textContent).toContain("模型词表已撤销，不再收集。");
   });
 });

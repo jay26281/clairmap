@@ -287,11 +287,13 @@ pub(crate) fn legacy_dictionary_revision(
 pub(crate) fn legacy_dictionary_reset(
     view: &Query<'_>,
     sentinel: &str,
-) -> Result<Option<i64>, SqlError> {
+) -> Result<Option<(i64, Option<String>)>, SqlError> {
     view.query_opt(
-        "SELECT COALESCE(updated_hlc, created_hlc) FROM ext_project_dict WHERE dict_id=?1",
+        "SELECT COALESCE(updated_hlc, created_hlc),
+                CASE WHEN updated_hlc IS NULL THEN created_by ELSE updated_by END
+         FROM ext_project_dict WHERE dict_id=?1",
         &[sentinel.into()],
-        |row| row.get_i64(0),
+        |row| Ok((row.get_i64(0)?, row.get_opt_text(1)?)),
     )
 }
 
