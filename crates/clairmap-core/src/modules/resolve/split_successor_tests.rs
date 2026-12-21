@@ -71,15 +71,20 @@ struct Person {
     mentions: Vec<String>,
 }
 
-pub(crate) fn split_pair(project: &TestProject, engine: &Engine) -> (String, String, String) {
+pub(crate) fn split_pair(
+    project: &TestProject,
+    engine: &Engine,
+    smaller: bool,
+) -> (String, String, String) {
     let mut people = register(project, engine, &["林知遥", "周望舒"]);
     people.sort_by(|a, b| a.id.cmp(&b.id));
     let [a, b] = people.as_slice() else {
         panic!("两位人员")
     };
     let root = merge(engine, a, b, false);
-    let successor = split(engine, &root, &b.mentions);
-    (root, b.id.clone(), successor)
+    let moved = if smaller { a } else { b };
+    let successor = split(engine, &root, &moved.mentions);
+    (root, moved.id.clone(), successor)
 }
 
 fn merge(engine: &Engine, a: &Person, b: &Person, cannot_link: bool) -> String {
@@ -179,24 +184,104 @@ fn ers_005_5a_split_old_id_without_cannot_link() {
 }
 
 #[test]
-fn ers_005_split_old_id_that_is_canonical_documents_current_behavior() {
+fn ers_005_split_old_id_that_is_canonical_warns_on_read_and_refuses_writes() {
     let project = TestProject::new();
     let engine = project.env.engine();
-    let mut people = register(&project, &engine, &["林知遥", "周望舒"]);
-    people.sort_by(|a, b| a.id.cmp(&b.id));
-    let [b, a] = people.as_slice() else {
-        panic!("两位人员")
+    let mut people = register(&project, &engine, &["林知遥", "周望舒", "顾景行"]);
+    people[..2].sort_by(|a, b| a.id.cmp(&b.id));
+    let [b, a, other] = people.as_slice() else {
+        panic!("三位人员")
     };
     let root = merge(&engine, a, b, false);
     assert_eq!(root, b.id);
+    let alias = ok(
+        &engine,
+        "entity.alias-add",
+        json!({"id":root,"mention":other.mentions[0]}),
+    );
     let successor = split(&engine, &root, &b.mentions);
     let original = detail(&engine, &b.id);
+    let notices = engine.take_notices();
+    assert_eq!(original["entity"]["id"], root);
     assert_eq!(original["entity"]["state"], "confirmed");
     assert_eq!(original["evidence"][0]["mention_id"], a.mentions[0]);
-    let reject = ok(&engine, "entity.reject", json!({"id":b.id}));
-    assert_eq!(reject["canonical_entity_ids"], json!([b.id]));
-    recompute(&engine);
-    assert_eq!(detail(&engine, &a.id)["entity"]["state"], "rejected");
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("findings.json");
+    let conversation = ok(&engine, "qa.create", json!({}));
+    let commands = [
+        ("entity.reject", json!({"id":b.id})),
+        ("entity.confirm", json!({"id":b.id})),
+        (
+            "finding.export",
+            json!({"entity":b.id,"format":"json","out":path,"without_values":true}),
+        ),
+        (
+            "qa.ask",
+            json!({"about":{"type":"entity","id":b.id},"question":"虚构验收问题",
+            "conversation_id":conversation["conversation_id"]}),
+        ),
+    ];
+    let expected_codes = commands
+        .each_ref()
+        .map(|(name, _)| (*name, Some(json!("ENTITY_ID_SPLIT"))));
+    let results = commands.map(|(name, args)| {
+        let error = engine
+            .run_command(name, args)
+            .err()
+            .map(|error| error.info());
+        (name, error)
+    });
+    let codes = results.each_ref().map(|(name, error)| {
+        (
+            *name,
+            error
+                .as_ref()
+                .map(|e| serde_json::to_value(e.code).unwrap()),
+        )
+    });
+    assert_eq!(codes, expected_codes);
+
+    let mut destinations = [root.as_str(), successor.as_str()];
+    destinations.sort();
+    for (_, error) in results {
+        let error = error.unwrap();
+        assert_eq!(
+            error.advice.unwrap().params["successor_entity_ids"],
+            json!(destinations)
+        );
+    }
+    assert!(!path.exists());
+    let notice = format!("这个编号在拆分时换了指向，原先那一方现在是 {successor}");
+    assert!(notices.contains(&notice));
+    for (command, args) in [
+        ("graph.neighbors", json!({"entity":[root]})),
+        ("relation.list", json!({"entity":root})),
+        ("finding.list", json!({"entity":root})),
+        ("finding.stats", json!({"entity":root})),
+        ("finding.marks", json!({"entity":[root]})),
+    ] {
+        ok(&engine, command, args);
+        assert!(engine.take_notices().contains(&notice), "{command}");
+    }
+    for (name, args) in [
+        ("entity.merge", json!({"a":root,"b":other.id})),
+        ("entity.merge", json!({"a":other.id,"b":root})),
+        ("entity.cannot-link", json!({"a":root,"b":other.id})),
+        ("entity.cannot-link", json!({"a":other.id,"b":root})),
+        ("entity.split", json!({"id":root,"mention":a.mentions})),
+        (
+            "entity.alias-add",
+            json!({"id":root,"mention":a.mentions[0]}),
+        ),
+        (
+            "entity.alias-remove",
+            json!({"id":root,"alias":alias["alias_id"]}),
+        ),
+    ] {
+        let expected = destinations.map(str::to_owned);
+        expect_split(&engine, name, args, &expected);
+    }
+    assert_eq!(detail(&engine, &a.id)["entity"]["state"], "confirmed");
     assert_eq!(detail(&engine, &successor)["entity"]["state"], "candidate");
 }
 
@@ -245,48 +330,53 @@ fn ers_005_split_old_id_rejects_all_writes_that_take_entity_ids() {
     assert_eq!(detail(&engine, &successor)["entity"]["state"], "candidate");
 }
 
-#[test]
-fn ers_005_split_old_id_keeps_partial_support_and_reports_both_destinations_when_empty() {
-    let project = TestProject::new();
-    let engine = project.env.engine();
+fn ip_people(project: &TestProject, engine: &Engine) -> [Person; 2] {
     let documents: Vec<_> = ["198.51.100.42", "198.51.100.77"]
         .into_iter()
         .map(|ip| {
             ["甲资料", "乙资料"].map(|label| {
                 let text = format!("{label}：节点 {ip}");
-                let note = ok(&engine, "note.add", json!({"text":text,"no_parse":true}));
+                let note = ok(engine, "note.add", json!({"text":text,"no_parse":true}));
                 let doc = note["document_id"].as_str().unwrap();
                 graph::stage_paragraphs(&project.session, doc, 1, false, &[&text]);
                 doc.to_owned()
             })
         })
         .collect();
-    recompute(&engine);
+    recompute(engine);
     let mut people: Vec<_> = documents
         .into_iter()
         .map(|[first, second]| {
-            let listed = ok(&engine, "entity.list", json!({"doc":first,"type":"ip"}));
+            let listed = ok(engine, "entity.list", json!({"doc":first,"type":"ip"}));
             let id = listed["items"][0]["id"].as_str().unwrap().to_owned();
             let mentions = [first, second]
                 .into_iter()
                 .map(|doc| {
                     let found = ok(
-                        &engine,
+                        engine,
                         "mention.list",
                         json!({"doc":doc,"entity_type":"ip"}),
                     );
                     found["items"][0]["id"].as_str().unwrap().to_owned()
                 })
                 .collect();
-            ok(&engine, "entity.confirm", json!({"id":id}));
+            ok(engine, "entity.confirm", json!({"id":id}));
             Person { id, mentions }
         })
         .collect();
     people.sort_by(|a, b| a.id.cmp(&b.id));
-    let [a, b] = people.as_slice() else {
+    let Ok(people) = people.try_into() else {
         panic!("两类 IP")
     };
-    let root = merge(&engine, a, b, false);
+    people
+}
+
+#[test]
+fn ers_005_split_old_id_keeps_partial_support_and_reports_both_destinations_when_empty() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let [a, b] = ip_people(&project, &engine);
+    let root = merge(&engine, &a, &b, false);
     let first = split(&engine, &root, &b.mentions[..1]);
     assert_eq!(detail(&engine, &b.id)["entity"]["id"], a.id);
     ok(&engine, "entity.confirm", json!({"id":b.id}));
@@ -296,6 +386,27 @@ fn ers_005_split_old_id_keeps_partial_support_and_reports_both_destinations_when
     expect_split(&engine, "entity.show", json!({"id":b.id}), &successors);
     expect_split(&engine, "entity.reject", json!({"id":b.id}), &successors);
     assert_eq!(detail(&engine, &a.id)["entity"]["state"], "confirmed");
+}
+
+#[test]
+fn ers_005_split_canonical_id_with_support_on_both_sides_refuses_ambiguous_writes() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let [a, b] = ip_people(&project, &engine);
+    let root = merge(&engine, &a, &b, false);
+    let successor = split(&engine, &root, &a.mentions[..1]);
+    assert_eq!(detail(&engine, &root)["entity"]["id"], root);
+    assert!(
+        engine
+            .take_notices()
+            .iter()
+            .any(|notice| notice.contains("原先的登记可能分布在"))
+    );
+    let mut destinations = [root.clone(), successor];
+    destinations.sort();
+    expect_split(&engine, "entity.reject", json!({"id":root}), &destinations);
+    ok(&engine, "entity.confirm", json!({"id":b.id}));
+    assert_eq!(detail(&engine, &root)["entity"]["state"], "confirmed");
 }
 
 #[test]
@@ -318,11 +429,12 @@ fn ers_005_resplit_rejects_reads_and_writes_using_the_intermediate_id() {
         engine.run_command("entity.show", json!({"id":intermediate}))
     });
     let reject = engine.run_command("entity.reject", json!({"id":intermediate}));
-    let codes = [&show, &reject].map(|r| r.as_ref().err().map(|e| e.code));
-    assert_eq!(
-        codes,
-        [Some(clairmap_contracts::cli::ErrorCode::EntityIdSplit); 2]
-    );
+    let codes = [&show, &reject].map(|r| {
+        r.as_ref()
+            .err()
+            .map(|e| serde_json::to_value(e.code).unwrap())
+    });
+    assert_eq!(codes, [(); 2].map(|_| Some(json!("ENTITY_ID_SPLIT"))));
     for error in [show.unwrap_err(), reject.unwrap_err()] {
         assert_eq!(
             error.advice.unwrap().params["successor_entity_ids"],

@@ -24,7 +24,9 @@ use super::{
     ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope,
 };
 use crate::Engine;
-use crate::infra::crypto::keystore::{MasterKey, Secret32, load_client, open_project_keys};
+use crate::infra::crypto::keystore::{
+    ClientIdentity, MasterKey, Secret32, load_client, open_project_keys,
+};
 use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlErrorKind};
 use crate::infra::ids::{HmacIds, is_uuid_v7};
 use crate::modules::{
@@ -500,12 +502,14 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
         target,
         request,
         |snap, start| {
-            let successors = snap.split_successor_ids(&p.id, &project, || {
-                load_client(&loc.data_dir.path, &master)
-                    .map_err(|_| crate::infra::db::SqlError::row_shape(0).into())
-            })?;
-            if !successors.is_empty() {
-                return Ok(Some((Err(split_id_error(successors)), None)));
+            match snap.split_id(&p.id, &project, || read_split_signer(&loc, &master))? {
+                Some(split @ resolve::SplitId::Retired(_)) => {
+                    return Ok(Some((Err(split_id_error(split)), None)));
+                }
+                Some(resolve::SplitId::Reassigned(change)) => {
+                    engine.push_advice(reassigned_advice(&change));
+                }
+                None => {}
             }
             let Some((mut item, next)) = resolve::entity_detail(snap, &p.id, start, limit)? else {
                 return Ok(None);
@@ -528,20 +532,87 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
     })
 }
 
-pub(super) fn split_id_error(successors: Vec<String>) -> CommandError {
-    CommandError::new(
-        ErrorCode::EntityIdSplit,
-        format!("这个编号已经拆分，请用 {}", successors.join("、")),
-    )
-    .with_advice(
-        CommandAdvice::new("entity.use_split_successor", "可打开新编号的详情核对证据。")
-            .with_param("successor_entity_ids", json!(successors)),
-    )
+pub(super) fn split_id_error(split: resolve::SplitId) -> CommandError {
+    let (message, advice) = match split {
+        resolve::SplitId::Retired(successors) => (
+            format!("这个编号已经拆分，请用 {}", successors.join("、")),
+            CommandAdvice::new("entity.use_split_successor", "可打开新编号的详情核对证据。")
+                .with_param("successor_entity_ids", json!(successors)),
+        ),
+        resolve::SplitId::Reassigned(change) => {
+            let advice = reassigned_advice(&change);
+            let message = if change.former.is_empty() {
+                format!("这个编号已经拆分。{}", advice.message)
+            } else if change.ambiguous {
+                let destinations: Vec<_> = change.former.iter().map(String::as_str).collect();
+                format!(
+                    "这个编号已经拆分，请用 {} 核对原先一方。{}",
+                    destinations.join("、"),
+                    advice.message
+                )
+            } else {
+                let destinations: Vec<_> = change.former.iter().map(String::as_str).collect();
+                format!(
+                    "这个编号已经拆分，请用 {} 查看原先一方。旧编号 {} 现在指向另一方。",
+                    destinations.join("、"),
+                    change.current
+                )
+            };
+            let mut destinations = change.former;
+            destinations.insert(change.current);
+            (
+                message,
+                advice.with_param("successor_entity_ids", json!(destinations)),
+            )
+        }
+    };
+    CommandError::new(ErrorCode::EntityIdSplit, message).with_advice(advice)
+}
+
+fn reassigned_advice(change: &resolve::ReassignedId) -> CommandAdvice {
+    let former: Vec<_> = change.former.iter().map(String::as_str).collect();
+    let message = if former.is_empty() {
+        format!(
+            "这个编号在拆分时换了指向，当前指向 {}，原先一方的当前编号暂无法核实。",
+            change.current
+        )
+    } else if change.ambiguous {
+        format!(
+            "这个编号在拆分时换了指向，原先的登记可能分布在 {} 和 {}，请核对证据。",
+            change.current,
+            former.join("、")
+        )
+    } else {
+        format!(
+            "这个编号在拆分时换了指向，原先那一方现在是 {}",
+            former.join("、")
+        )
+    };
+    CommandAdvice::new(resolve::REASSIGNED_ID_ADVICE, message)
+        .with_param("current_entity_id", change.current.as_str())
+}
+
+pub(super) fn notice_reassigned_ids<'id, S: std::borrow::Borrow<ClientIdentity>>(
+    engine: &Engine,
+    snap: &Snapshot<'_, '_>,
+    ids: impl IntoIterator<Item = &'id str>,
+    project: &str,
+    signer: impl FnOnce() -> resolve::ReadResult<S>,
+) -> resolve::ReadResult<()> {
+    for change in snap.reassigned_ids(ids, project, signer)? {
+        engine.push_advice(reassigned_advice(&change));
+    }
+    Ok(())
+}
+
+fn read_split_signer(loc: &Locations, master: &MasterKey) -> resolve::ReadResult<ClientIdentity> {
+    load_client(&loc.data_dir.path, master)
+        .map_err(|_| crate::infra::db::SqlError::row_shape(0).into())
 }
 
 pub(super) fn decision_error(error: EntityDecisionError) -> CommandError {
-    if let EntityDecisionError::SplitId(successors) = error {
-        return split_id_error(successors);
+    if let EntityDecisionError::SplitId(split) = error {
+        return split_id_error(split);
     }
     CommandError::new(error.code(), error.to_string())
 }
@@ -921,6 +992,38 @@ pub(super) fn read<T>(
     })
 }
 
+pub(super) fn read_for_entities<T>(
+    engine: &Engine,
+    request: ReadCommand<'_>,
+    doc: Option<&str>,
+    entity_ids: &[String],
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        &[String],
+        &Position,
+    ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
+) -> Result<(T, Option<String>, String), CommandError> {
+    let (target, loc, master) = open_read_with_registry(engine, request.project)?;
+    let project = target.project.clone();
+    read_target_with_documents(
+        engine,
+        target,
+        request,
+        doc,
+        false,
+        |snap, _, docs, start| {
+            notice_reassigned_ids(
+                engine,
+                snap,
+                entity_ids.iter().map(String::as_str),
+                &project,
+                || read_split_signer(&loc, &master),
+            )?;
+            query(snap, docs, start)
+        },
+    )
+}
+
 fn read_with_documents<T>(
     engine: &Engine,
     request: ReadCommand<'_>,
@@ -1099,14 +1202,31 @@ fn read_target_with_documents<T>(
 pub(super) fn read_detail<T>(
     engine: &Engine,
     request: ReadCommand<'_>,
+    entity_ids: &[String],
     query: impl FnOnce(
         &Snapshot<'_, '_>,
         &Position,
     ) -> resolve::ReadResult<Option<(T, Option<Position>)>>,
     set_cursor: impl FnOnce(&mut T, Option<String>),
 ) -> Result<Reply<T>, CommandError> {
-    let target = open_read(engine, request.project)?;
-    read_target_detail(engine, target, request, query, set_cursor)
+    let (target, loc, master) = open_read_with_registry(engine, request.project)?;
+    let project = target.project.clone();
+    read_target_detail(
+        engine,
+        target,
+        request,
+        |snap, start| {
+            notice_reassigned_ids(
+                engine,
+                snap,
+                entity_ids.iter().map(String::as_str),
+                &project,
+                || read_split_signer(&loc, &master),
+            )?;
+            query(snap, start)
+        },
+        set_cursor,
+    )
 }
 
 fn read_target_detail<T>(

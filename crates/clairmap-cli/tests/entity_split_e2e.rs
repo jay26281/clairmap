@@ -2,29 +2,15 @@
 
 mod common;
 
-use clairmap_core::commands;
-use common::{Sandbox, assert_matches_schema, schema_errors};
+use common::{Sandbox, assert_matches_schema, schema_errors, split_entity_pair};
 use serde_json::json;
 
 #[test]
 fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
     let s = Sandbox::new("resplit-cli");
     s.init();
-    let sample = commands::find("entity.merge").unwrap().sample.unwrap();
-    let pair = sample(&s.engine(), s.root());
-    let mut ids = [pair["a"].as_str().unwrap(), pair["b"].as_str().unwrap()];
-    ids.sort_unstable();
-    let [a, b] = ids;
-    let detail = s.json_data(&["entity", "show", b]);
-    let mut split = vec!["entity", "split", a];
-    for evidence in detail["evidence"].as_array().unwrap() {
-        split.extend(["--mention", evidence["mention_id"].as_str().unwrap()]);
-    }
-    assert!(split.len() > 3);
-    s.json_data(&["entity", "confirm", a]);
-    s.json_data(&["entity", "merge", a, b]);
-    let split_result = s.json_data(&split);
-    let successor = split_result["basis_entity_ids"][1].as_str().unwrap();
+    let (a, b, successor) = split_entity_pair(&s, false);
+    let (a, b, successor) = (a.as_str(), b.as_str(), successor.as_str());
 
     let path = s.root().join("findings.json");
     for mut args in [
@@ -71,4 +57,46 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
         s.json_data(&["entity", "show", a])["entity"]["state"],
         "confirmed"
     );
+}
+
+#[test]
+fn ers_005_reassigned_cli_warns_on_read_and_reports_both_current_ids() {
+    let s = Sandbox::new("split-canonical-cli");
+    s.init();
+    let (root, x, successor) = split_entity_pair(&s, true);
+    assert_eq!(root, x);
+    let notice = format!("这个编号在拆分时换了指向，原先那一方现在是 {successor}");
+    let plain = s.run(&["entity", "show", &x]).exits(0);
+    assert!(plain.stderr.contains(&notice) || plain.stdout.contains(&notice));
+    let shown = s.run(&["entity", "show", &x, "--json"]).exits(0).envelope();
+    assert_eq!(shown["data"]["entity"]["id"], x);
+    assert!(
+        shown["advice"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|advice| { advice["message"] == notice })
+    );
+
+    let text = s.run(&["entity", "reject", &x]).exits(15);
+    assert!(text.stderr.contains(&x));
+    assert!(text.stderr.contains(&successor));
+    let mut rejected = s
+        .run(&["entity", "reject", &x, "--json"])
+        .exits(15)
+        .envelope();
+    assert_matches_schema("cli.envelope", &rejected);
+    let mut ids = [x.as_str(), successor.as_str()];
+    ids.sort();
+    assert_eq!(rejected["error"]["code"], "ENTITY_ID_SPLIT");
+    assert_eq!(
+        rejected["error"]["advice"]["params"]["successor_entity_ids"],
+        json!(ids)
+    );
+    assert_eq!(
+        rejected["error"]["advice"]["params"]["current_entity_id"],
+        x
+    );
+    rejected["error"]["advice"]["params"]["current_entity_id"] = json!(42);
+    assert!(!schema_errors("cli.envelope", &rejected).is_empty());
 }

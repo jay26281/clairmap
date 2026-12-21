@@ -11,6 +11,15 @@ pub(in crate::modules::resolve) struct SplitSupport {
     pub(in crate::modules::resolve) active_target: bool,
 }
 
+/// 只用于跳过没有拆分日志的项目。具体的支持搬移须从已验签的胜支取得。
+pub(in crate::modules::resolve) fn has_splits(view: &Query<'_>) -> Result<bool, SqlError> {
+    view.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ers_decision WHERE kind='split')",
+        &[],
+        |row| Ok(row.get_i64(0)? != 0),
+    )
+}
+
 pub(in crate::modules::resolve) fn supports(
     view: &Query<'_>,
     basis: &str,

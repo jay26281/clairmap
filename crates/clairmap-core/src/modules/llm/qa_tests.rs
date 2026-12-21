@@ -301,13 +301,22 @@ fn llm_010_qa_retries_create_separate_turns() {
 
 #[test]
 fn ers_005_qa_ask_and_retry_refuse_split_about_before_saving() {
+    assert_split_about_refused(false);
+}
+
+#[test]
+fn ers_005_qa_ask_and_retry_refuse_reassigned_canonical_id() {
+    assert_split_about_refused(true);
+}
+
+fn assert_split_about_refused(smaller: bool) {
     use crate::infra::db::{AuditDetail, OpSpec, SqlError};
     use crate::modules::{llm::qa::Model, qa};
     use clairmap_contracts::qa_cmd::{QaAbout, QaCounts, QaReason, QaTurn, QaTurnStatus};
 
     let project = TestProject::new();
     let engine = project.env.engine();
-    let (_, b, successor) = crate::modules::resolve::split_pair(&project, &engine);
+    let (root, b, successor) = crate::modules::resolve::split_pair(&project, &engine, smaller);
     let server = FakeServer::start(|request, _| {
         if request.body["stream"] == true {
             answer(false, None)
@@ -374,14 +383,22 @@ fn ers_005_qa_ask_and_retry_refuse_split_about_before_saving() {
         }),
     );
     let codes = [&new_turn, &retry].map(|r| match r {
-        Err(error) => Some(error.code),
-        Ok(reply) => reply.error.as_ref().map(|error| error.code),
+        Err(error) => Some(serde_json::to_value(error.code).unwrap()),
+        Ok(reply) => reply
+            .error
+            .as_ref()
+            .map(|error| serde_json::to_value(error.code).unwrap()),
     });
-    assert_eq!(codes, [Some(ErrorCode::EntityIdSplit); 2]);
+    assert_eq!(codes, [(); 2].map(|_| Some(json!("ENTITY_ID_SPLIT"))));
+    let mut expected = vec![successor];
+    if smaller {
+        expected.push(root);
+        expected.sort();
+    }
     for error in [new_turn.unwrap_err(), retry.unwrap_err()] {
         assert_eq!(
             error.advice.unwrap().params["successor_entity_ids"],
-            json!([successor])
+            json!(expected)
         );
     }
     let show = command(&engine, "qa.show", json!({"conversation_id":conversation}));
@@ -443,7 +460,7 @@ fn ers_005_qa_refuses_send_if_about_splits_after_turn_started() {
         .unwrap_or_else(|error| panic!("问答未进入发送准入，类别 {:?}", error.code));
     let successor = successor.expect("已登记的问答轮次与拆分");
     let error = reply.error.expect("发送前应拒绝旧编号");
-    assert_eq!(error.code, ErrorCode::EntityIdSplit);
+    assert_eq!(serde_json::to_value(error.code).unwrap(), "ENTITY_ID_SPLIT");
     assert!(gui.take_notices().contains(&error.message));
     assert_eq!(
         error.advice.unwrap().params["successor_entity_ids"],

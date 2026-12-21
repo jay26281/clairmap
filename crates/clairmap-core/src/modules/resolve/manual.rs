@@ -691,9 +691,8 @@ impl Scope<'_> {
                 .get(&row.member.id)
                 .ok_or(Error::Conflict)?
         };
-        let successors = split_successor::for_write(self.view, self.replay, &basis.id)?;
-        if !successors.is_empty() {
-            return Err(Error::SplitId(successors));
+        if let Some(split) = split_successor::for_write(self.view, self.replay, &basis.id)? {
+            return Err(Error::SplitId(split));
         }
         Ok(basis)
     }

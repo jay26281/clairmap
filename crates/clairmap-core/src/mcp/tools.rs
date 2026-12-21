@@ -340,12 +340,13 @@ impl<'a> Service<'a> {
                     data: delivery.data,
                 })?;
                 let payload = output.to_string();
+                let bytes = payload.len() + delivery.notices.iter().map(String::len).sum::<usize>();
                 audit(
                     &self.engine,
                     summary,
                     "finished",
                     delivery.level,
-                    payload.len() as u64,
+                    bytes as u64,
                     None,
                 )?;
                 if let Some(launch) = delivery.launch
@@ -353,10 +354,14 @@ impl<'a> Service<'a> {
                 {
                     self.launch(launch);
                 }
-                Ok(json!({
-                    "content": [{"type":"text", "text":payload}],
-                    "structuredContent": output
-                }))
+                let mut content = vec![json!({"type":"text", "text":payload})];
+                content.extend(
+                    delivery
+                        .notices
+                        .into_iter()
+                        .map(|text| json!({"type":"text", "text":text})),
+                );
+                Ok(json!({"content": content, "structuredContent": output}))
             }
             Err(error) => {
                 audit(
@@ -448,6 +453,12 @@ impl<'a> Service<'a> {
             data,
             level: "plaintext",
             launch: None,
+            notices: engine
+                .take_advice()
+                .into_iter()
+                .filter(|advice| advice.code == crate::modules::resolve::REASSIGNED_ID_ADVICE)
+                .map(|advice| advice.message)
+                .collect(),
         })
     }
 
@@ -515,6 +526,7 @@ impl<'a> Service<'a> {
         Ok(Delivery {
             data: encode(McpJobAccepted { job_id: id.clone() })?,
             level: "metadata",
+            notices: Vec::new(),
             launch: Some(Launch {
                 job: Arc::new(Job {
                     id,
@@ -570,6 +582,7 @@ struct Delivery {
     data: Value,
     level: &'static str,
     launch: Option<Launch>,
+    notices: Vec<String>,
 }
 
 enum Import {

@@ -8,7 +8,7 @@ use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use common::{Sandbox, assert_matches_schema, write_file};
+use common::{Sandbox, assert_matches_schema, split_entity_pair, write_file};
 use serde_json::{Value, json};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -408,6 +408,28 @@ fn mcp_003_modern_stdio_scoped_path_and_base64_jobs() {
     other.denied("job_status", json!({"project":allowed}));
     other.finish();
     sandbox.run(&["log", "verify", "--json"]).success();
+}
+
+#[test]
+fn ers_005_mcp_relation_read_carries_reassigned_entity_notice() {
+    let sandbox = Sandbox::new("mcp-split-canonical");
+    let (project, _) = setup(&sandbox);
+    enable(&sandbox);
+    let (_, id, successor) = split_entity_pair(&sandbox, true);
+    let mut client = Client::start(&sandbox, PROFILE, false);
+    assert_eq!(client.handshake()["result"]["protocolVersion"], LEGACY);
+    let result = client.tool("get_relations", json!({"project":project,"entity":id}));
+    let structured = &result["structuredContent"];
+    let content = result["content"].as_array().unwrap();
+    let fallback: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(&fallback, structured);
+    assert_eq!(structured["untrusted"], true);
+    assert!(structured["data"]["items"].is_array());
+    assert_eq!(
+        content[1]["text"],
+        format!("这个编号在拆分时换了指向，原先那一方现在是 {successor}")
+    );
+    client.finish();
 }
 
 fn wait_for_job(client: &mut Client, project: &str, job: &str) -> Value {

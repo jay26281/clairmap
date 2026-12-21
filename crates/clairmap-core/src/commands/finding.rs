@@ -257,6 +257,7 @@ fn snapshot<T>(
 fn read<T>(
     engine: &Engine,
     explicit: Option<&str>,
+    entity_ids: &[String],
     apply: impl FnOnce(&ReadContext<'_, '_, '_>) -> Result<T, Error>,
 ) -> Result<Reply<T>, CommandError> {
     read_project(
@@ -268,7 +269,17 @@ fn read<T>(
             Ok((HmacIds::new(keys.id_key()), signer))
         },
         |view, global, project, (ids, signer)| {
-            snapshot(view, global, project, &ids, &signer, apply)
+            snapshot(view, global, project, &ids, &signer, |ctx| {
+                entity::notice_reassigned_ids(
+                    engine,
+                    ctx.graph,
+                    entity_ids.iter().map(String::as_str),
+                    ctx.project,
+                    || Ok(ctx.signer),
+                )
+                .map_err(rsk::snapshot_error)?;
+                apply(ctx)
+            })
         },
     )
 }
@@ -338,7 +349,7 @@ fn normalized(context: &ReadContext<'_, '_, '_>, mut filter: Filter) -> Result<F
 fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, CommandError> {
     validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
     let limit = entity::page_limit(p.limit)?;
-    read(engine, p.project.as_deref(), |ctx| {
+    read(engine, p.project.as_deref(), p.entity.as_slice(), |ctx| {
         ctx.list(
             &normalized(ctx, Filter::from(&p))?,
             p.sort,
@@ -350,7 +361,7 @@ fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, Com
 
 fn stats(engine: &Engine, p: FindingStatsParams) -> Result<Reply<FindingStats>, CommandError> {
     validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
-    read(engine, p.project.as_deref(), |ctx| {
+    read(engine, p.project.as_deref(), p.entity.as_slice(), |ctx| {
         ctx.stats(&normalized(
             ctx,
             Filter {
@@ -366,7 +377,7 @@ fn stats(engine: &Engine, p: FindingStatsParams) -> Result<Reply<FindingStats>, 
 fn show(engine: &Engine, p: FindingShowParams) -> Result<Reply<FindingShow>, CommandError> {
     check_id(&p.id)?;
     let limit = entity::page_limit(p.limit)?;
-    read(engine, p.project.as_deref(), |ctx| {
+    read(engine, p.project.as_deref(), &[], |ctx| {
         ctx.show(&p.id, limit, p.cursor.as_deref())
     })
 }
@@ -385,7 +396,7 @@ fn marks(engine: &Engine, p: FindingMarksParams) -> Result<Reply<FindingMarks>, 
             |view, _, _, ()| ReadContext::marks(view, ids, true),
         );
     }
-    read(engine, p.project.as_deref(), |ctx| {
+    read(engine, p.project.as_deref(), ids, |ctx| {
         let canonical = ids
             .iter()
             .map(|id| ctx.canonical_entity(id))
@@ -473,14 +484,13 @@ fn export(
         .read(|g| {
             Ok(session.db.read(|v| {
                 Ok(snapshot(v, g, &session.id, &ids, &runtime.client, |ctx| {
-                    if let Some(id) = p.entity.as_deref() {
-                        let successors = ctx
+                    if let Some(id) = p.entity.as_deref()
+                        && let Some(split) = ctx
                             .graph
-                            .split_successor_ids(id, &session.id, || Ok(runtime.client.as_ref()))
-                            .map_err(rsk::snapshot_error)?;
-                        if !successors.is_empty() {
-                            return Ok(Err(entity::split_id_error(successors)));
-                        }
+                            .split_id(id, ctx.project, || Ok(ctx.signer))
+                            .map_err(rsk::snapshot_error)?
+                    {
+                        return Ok(Err(entity::split_id_error(split)));
                     }
                     let filter = normalized(ctx, Filter::from(&p))?;
                     let file =

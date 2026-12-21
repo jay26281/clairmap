@@ -108,6 +108,7 @@ fn neighbors(
     read_detail(
         engine,
         request,
+        &p.entity,
         |snap, _| {
             let result =
                 graph::neighbors(snap, &p.entity, depth, &types, p.state, max_nodes as usize)?;

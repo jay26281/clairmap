@@ -4,6 +4,7 @@ use std::fmt;
 
 use clairmap_contracts::cli::ErrorCode;
 
+use super::split_successor::SplitId;
 use crate::infra::db::{AuditError, DbError, MigrationError, OpError, SqlError, SqlErrorKind};
 
 pub(crate) enum EntityIntent {
@@ -49,7 +50,7 @@ pub(crate) enum EntityDecisionError {
     Conflict,
     AlreadyMerged,
     AmbiguousSelection,
-    SplitId(Vec<String>),
+    SplitId(SplitId),
     Integrity,
     Budget,
     Sql(SqlError),

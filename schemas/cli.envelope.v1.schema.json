@@ -140,6 +140,10 @@
             "properties": {
               "params": {
                 "properties": {
+                  "current_entity_id": {
+                    "pattern": "^ent_[0-9a-f]{32}$",
+                    "type": "string"
+                  },
                   "successor_entity_ids": {
                     "items": {
                       "pattern": "^ent_[0-9a-f]{32}$",

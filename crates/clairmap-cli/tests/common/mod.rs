@@ -22,6 +22,30 @@ use tempfile::TempDir;
 /// 被测的二进制。
 pub const CLAIRMAP: &str = env!("CARGO_BIN_EXE_clairmap");
 
+/// 合并两个示例实体，再按测试需要完整拆出较大或较小编号的成员。
+pub fn split_entity_pair(sandbox: &Sandbox, smaller: bool) -> (String, String, String) {
+    let sample = clairmap_core::commands::find("entity.merge")
+        .unwrap()
+        .sample
+        .unwrap();
+    let pair = sample(&sandbox.engine(), sandbox.root());
+    let mut ids = [pair["a"].as_str().unwrap(), pair["b"].as_str().unwrap()];
+    ids.sort_unstable();
+    let [a, b] = ids;
+    let moved = if smaller { a } else { b };
+    let detail = sandbox.json_data(&["entity", "show", moved]);
+    let mut split = vec!["entity", "split", a];
+    for evidence in detail["evidence"].as_array().unwrap() {
+        split.extend(["--mention", evidence["mention_id"].as_str().unwrap()]);
+    }
+    assert!(split.len() > 3);
+    sandbox.json_data(&["entity", "confirm", a]);
+    sandbox.json_data(&["entity", "merge", a, b]);
+    let result = sandbox.json_data(&split);
+    let successor = result["basis_entity_ids"][1].as_str().unwrap();
+    (a.to_owned(), moved.to_owned(), successor.to_owned())
+}
+
 /// 单次命令的最长等待时间：超过就杀掉进程并让测试失败，免得循环链接之类的缺陷把整个测试挂住。
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(900);
 

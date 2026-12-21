@@ -124,12 +124,15 @@ impl CommandAdvice {
             "required": ["params"],
             "properties": {"params": {
                 "required": ["successor_entity_ids"],
-                "properties": {"successor_entity_ids": {
-                    "type": "array",
-                    "minItems": 1,
-                    "uniqueItems": true,
-                    "items": {"type": "string", "pattern": "^ent_[0-9a-f]{32}$"}
-                }}
+                "properties": {
+                    "successor_entity_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": true,
+                        "items": {"type": "string", "pattern": "^ent_[0-9a-f]{32}$"}
+                    },
+                    "current_entity_id": {"type": "string", "pattern": "^ent_[0-9a-f]{32}$"}
+                }
             }}
         }}
     })

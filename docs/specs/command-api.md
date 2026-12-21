@@ -1190,8 +1190,9 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **详情** `cli.entity-show`：`entity`、可选 `requested_id`（若旧 ID/并入 ID 跳转）、已知成员 ID、名称别名及其来源提及/出处定位、旧 ID 别名、证据页、可选 `next_cursor`、`projection`。显式 ID 可查已驳回或退役；标状态而不是返回一条貌似活跃的记录。别名、成员可用同一个分段详情游标分页（固定段序：证据、别名、基础成员），不内联整张关系表；用 `relation list --entity` 导航。
 - **选择状态** `cli.entity-selection`：`mention_id`、`state`（`automatic`、`selected`、`pending`）、可选 `selected_type` / `selected_mention_id` / `operation_id`；目标消失时可查旧 ID，按 D149 暂不以另一种类型进图；原解释重现时自动恢复，用户也可清除锁定。只返回状态和 ID，不返回原值或区间，也不打通图与抽取模块的私有表。
 - **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID 和结果规范 ID。选择锁定不等于 `confirm`。
-- 并入的非规范基础成员活支持全部移到别的类后，`entity show` 及所有接受实体 ID 的实体写命令均返回 `ENTITY_ID_SPLIT`（退出码 15），提示“这个编号已经拆分，请用 <新编号>”。JSON 的 `error.advice.params.successor_entity_ids` 是按编号排序去重的数组，列出活支持所在类的当前规范 ID。调用方选用新编号重试。旧成员在原类仍有活支持，或者该编号仍是原类的规范 ID 时，继续按原类解析。
+- 并入的非规范基础成员活支持全部移到别的类后，`entity show` 及所有接受实体 ID 的实体写命令均返回 `ENTITY_ID_SPLIT`（退出码 15），提示“这个编号已经拆分，请用 <新编号>”。JSON 的 `error.advice.params.successor_entity_ids` 是按编号排序去重的数组，列出活支持所在类的当前规范 ID。调用方选用新编号重试。部分拆出时，仍有活支持留在原类的非规范旧编号继续按原类解析。
 - 合回再拆时，已退役的中间分区沿生效的支持分配追到当前后继。`finding export --entity` 创建文件前检查旧编号。`qa ask --about entity:<实体 ID>` 和继承该主题的重试在保存问答轮前检查，每次向模型发送前再复查。命中时沿用同一错误码和后继数组。
+- 拆分后，旧编号仍是原类的规范 ID，而该编号自己的登记支持已迁出时，同样拒绝上述写入、导出和问答。`error.advice.params.current_entity_id` 标明旧编号现在指向的一方，`successor_entity_ids` 同时列出这一方和已核实的后继。原登记分布在多方或去向尚未核实时仍拒绝，提示核对证据。按编号读取仍返回当前指向的结果，并提示旧编号在拆分时换了指向。单独的确定性身份拆开重复证据后，若仍保有已核实的原支持，继续使用原编号。
 
 ### 15.3 关系与共用分页
 
