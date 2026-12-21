@@ -136,7 +136,8 @@
   let listLoading = $state(false);
   let listSeq = 0;
 
-  async function loadList(cursor?: string): Promise<void> {
+  /** `fresh`：换了筛选后的第一次读取，没读到时不留旧筛选的结果。 */
+  async function loadList(cursor?: string, fresh = false): Promise<void> {
     listSeq += 1;
     const mine = listSeq;
     listLoading = true;
@@ -144,8 +145,8 @@
     if (mine !== listSeq) {
       return;
     }
-    // 没读到时留着旧的一页与旧游标，只报错（#303）
-    const next = listAfterLoad({ list, cursor: pageCursor }, cursor, outcome);
+    // 重读、翻页没读到时留着旧的一页与旧游标，只报错（#303）；换了筛选没读到时不留旧筛选的结果
+    const next = listAfterLoad(fresh ? { list: null, cursor: undefined } : { list, cursor: pageCursor }, cursor, outcome);
     list = next.list;
     pageCursor = next.cursor;
     listError = next.error;
@@ -154,7 +155,7 @@
 
   $effect(() => {
     void JSON.stringify(filters);
-    untrack(() => void loadList());
+    untrack(() => void loadList(undefined, true));
   });
   void loadStats();
 

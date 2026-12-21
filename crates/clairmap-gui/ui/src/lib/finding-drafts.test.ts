@@ -241,6 +241,8 @@ describe("#303 别处改了状态，焦点回来、重新可见时重读", () =>
     // 翻页失败：页码不能已经翻过去、内容还是旧页
     const next = listAfterLoad(prev, "c3", { ok: false, error: { code: "IO", message: "读不到" } });
     expect(next.cursor).toBe("c2");
+    // 换了筛选后的第一次读取没读到：页面按“没有旧页”传进来，不留旧筛选的结果
+    expect(listAfterLoad({ list: null, cursor: undefined }, undefined, { ok: false, error: { code: "IO", message: "读不到" } }).list).toBeNull();
     const ok = listAfterLoad(prev, "c2", { ok: true, data: page([item("f1", { state: "confirmed" })]) });
     expect(ok.list?.items[0]?.state).toBe("confirmed");
     expect(ok.error).toBeNull();
