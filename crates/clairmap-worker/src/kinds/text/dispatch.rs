@@ -30,8 +30,8 @@
 //! - `<` 开头：前 1 KiB 里出现 `<plist` → plist，否则 xml；
 //! - 非空、非注释的行里，`key: value` / `key:`（`:` 后是空白或行尾）占多数且没有 `=` → yaml；
 //! - `[section]` 或多数行是 `key = value` → ini（properties / .env 只按扩展名）。
-//! - INI 嗅探核对前 60 个非空、非注释行：方括号日志行（`[…] 正文` 或方括号内以 `HH:MM:SS` 起头）达到半数时按文本处理，避免混合日志里的赋值行主导判定。
-//!   有独立节名时，节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
+//! - INI 嗅探核对前 60 个非空、非注释行：方括号日志行（`[…] 正文` 或方括号内以时间戳起头）达到半数时按文本处理，避免混合日志里的赋值行主导判定。
+//!   节名可带分号注释。节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
 
 use clairmap_contracts::ir::TextEncoding;
 use clairmap_contracts::worker::MagicFamily;
@@ -348,8 +348,32 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
     }
 
     fn clock_label(name: &str) -> bool {
+        let bytes = name.as_bytes();
+        // 跳过 YYYY-MM-DD、YYYY/MM/DD 或 Apache 的 DD/Mon/YYYY 日期前缀。
+        let clock = if let Some((date, [b' ' | b'T' | b't', clock @ ..])) =
+            bytes.split_at_checked(10)
+            && matches!(date[4], b'-' | b'/')
+            && date[4] == date[7]
+            && date[..4]
+                .iter()
+                .chain(&date[5..7])
+                .chain(&date[8..])
+                .all(u8::is_ascii_digit)
+        {
+            clock
+        } else if let Some((date, [b':', clock @ ..])) = bytes.split_at_checked(11)
+            && date[2] == b'/'
+            && date[6] == b'/'
+            && date[3..6].iter().all(u8::is_ascii_alphabetic)
+            && date[..2].iter().chain(&date[7..]).all(u8::is_ascii_digit)
+        {
+            clock
+        } else {
+            bytes
+        };
+        // 嗅探只看时分秒的形状，后面的毫秒和时区不影响识别。
         matches!(
-            name.as_bytes(),
+            clock.trim_ascii_start(),
             [
                 b'0'..=b'9',
                 b'0'..=b'9',
@@ -375,7 +399,9 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
             // 单独的节名或带正文的方括号行，继续看整段。数组可以单独以 `[` 起行，也可以嵌套数组或对象。
             let line = first.lines().next().unwrap_or("");
             let bracketed_text = brackets(line).is_some_and(|(name, tail)| {
-                section_name(name) || (!tail.is_empty() && !name.contains(['{', '"', '[']))
+                section_name(name)
+                    || clock_label(name)
+                    || (!tail.is_empty() && !name.contains(['{', '"', '[']))
             });
             if !bracketed_text {
                 return Some(ConfigFormat::Json);
@@ -413,9 +439,10 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
     for line in candidates.take(60) {
         lines += 1;
         if let Some((name, tail)) = brackets(line) {
-            if !tail.is_empty() || clock_label(name) {
+            let is_section = section_name(name) && (tail.is_empty() || tail.starts_with(';'));
+            if clock_label(name) || (!is_section && !tail.is_empty()) {
                 bracketed_log_lines += 1;
-            } else if section_name(name) {
+            } else if is_section {
                 section += 1;
             }
             continue;
@@ -821,6 +848,78 @@ mod tests {
                     BlockKind::KeyValue { key: found } if found == key
                 )),
                 ".{hint} 应保留键 {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn prs_002_timestamp_labels_with_dates_fractions_and_zones_stay_in_the_log() {
+        use crate::kinds::text::tests::{run_fake, task_for};
+
+        for timestamp in [
+            "2026-10-17 10:00:01",
+            "2026/10/17 10:00:01.123",
+            "2026-10-17 10:00:01,123",
+            "2026-10-17 10:00:01 +0800",
+            "2026-10-17 10:00:01 UTC",
+            "2026-10-17T10:00:01.123Z",
+            "2026-10-17T10:00:01.123+08:00",
+            "17/Oct/2026:10:00:01 +0800",
+            "10:00:01.123",
+            "10:00:01Z",
+        ] {
+            for (hint, input) in [
+                (
+                    None,
+                    format!(
+                        "[{timestamp}] start\n[{timestamp}]\n[{timestamp}] end\n[{timestamp}]\nstatus=ok"
+                    ),
+                ),
+                (
+                    Some("conf"),
+                    format!("[{timestamp}]\nstep=1\n[{timestamp}] ; end\nstep=2"),
+                ),
+            ] {
+                let task = task_for(input.as_bytes(), hint);
+                let (head, _, blocks) = run_fake(input.as_bytes(), &task, 0);
+                let expected = if hint.is_none() { "log" } else { "text" };
+                let body: String = blocks.iter().map(|block| block.text.as_str()).collect();
+                assert_eq!(
+                    (
+                        head.expect("ir-head").format.detected.as_str(),
+                        body.as_str()
+                    ),
+                    (expected, input.as_str()),
+                    "{timestamp}，扩展名 {hint:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prs_002_ini_section_with_inline_comment_keeps_tail_and_key_path() {
+        use crate::kinds::text::tests::{run_fake, task_for};
+        use clairmap_contracts::ir::BlockKind;
+
+        let input = b"# demo\n[db] ; note\nport=5432";
+        for hint in [Some("cfg"), Some("conf"), Some("cnf"), None] {
+            let task = task_for(input, hint);
+            let (head, _, blocks) = run_fake(input, &task, 0);
+            assert_eq!(head.expect("ir-head").format.detected, "ini", "{hint:?}");
+            assert!(
+                blocks
+                    .iter()
+                    .any(|block| matches!(block.kind, BlockKind::Paragraph)
+                        && block.text == "; note"
+                        && block.locator.line_start == Some(2)),
+                "{hint:?} 应保留节名尾文"
+            );
+            assert!(
+                blocks.iter().any(
+                    |block| matches!(&block.kind, BlockKind::KeyValue { key } if key == "db.port")
+                        && block.text == "5432"
+                ),
+                "{hint:?} 应保留 db.port"
             );
         }
     }

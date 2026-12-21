@@ -534,3 +534,31 @@ pub(crate) fn to_line_end(text: &str, i: usize) -> usize {
 pub(crate) fn starts_with_at(text: &str, i: usize, needle: &str) -> bool {
     text.as_bytes()[i.min(text.len())..].starts_with(needle.as_bytes())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::toml;
+    use super::*;
+
+    #[test]
+    fn sbx_005_toml_stops_collecting_keys_and_comments_when_output_is_full() {
+        let text = "kept = \"1234\"\nskipped = \"later\"\n# note\n";
+        let lines = LineIndex::new(text);
+        let mut out = Collected {
+            max_blocks: 8,
+            max_bytes: "kept".len() + "1234".len(),
+            ..Collected::default()
+        };
+
+        assert!(toml::parse(text, &lines, &mut out));
+        assert!(out.full());
+        assert_eq!(out.output_bytes, out.max_bytes);
+        assert_eq!(out.blocks.len(), 1);
+        let kept = &out.blocks[0].spec;
+        assert!(matches!(&kept.kind, BlockKind::KeyValue { key } if key == "kept"));
+        assert_eq!(kept.text, "1234");
+        assert_eq!(out.omitted, 2, "后续的键与注释各略去一次");
+        assert_eq!(out.omitted_bytes, ("later".len() + "note".len()) as u64);
+        assert!(out.quality.contains(&QualityFlag::Truncated));
+    }
+}

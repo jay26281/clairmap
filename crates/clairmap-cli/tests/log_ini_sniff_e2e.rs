@@ -173,6 +173,67 @@ fn prs_001_ini_section_suffix_is_visible_and_searchable() {
 }
 
 #[test]
+fn prs_002_dated_mixed_log_keeps_empty_timestamp_searchable() {
+    // REQ: PRS-007
+    assert_dated_log_keeps_all_lines(
+        "dated-log",
+        "[2026-10-17 10:00:00] start\n[2026-10-17 10:00:01]\n[2026-10-17 10:00:02] end\n[2026-10-17 10:00:03]\nstatus=ok",
+        "log",
+    );
+}
+
+#[test]
+fn prs_002_dated_mixed_conf_keeps_empty_timestamp_searchable() {
+    // REQ: PRS-007
+    assert_dated_log_keeps_all_lines(
+        "dated-log.conf",
+        "[2026-10-17 10:00:00] start\nstep=1\n[2026-10-17 10:00:01]\nstep=2",
+        "text",
+    );
+}
+
+fn assert_dated_log_keeps_all_lines(name: &str, input: &str, expected_format: &str) {
+    let Some(sandbox) = sandbox_with_prod_worker("dated-mixed-log") else {
+        return;
+    };
+    let path = write_file(&sandbox.src(), name, input.as_bytes());
+    let imported = sandbox.import_ok(&[&path], &[]);
+    let doc = imported["items"][0]["document_id"]
+        .as_str()
+        .expect("文档 ID");
+    let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+    let blocks = detail["content"]["blocks"].as_array().expect("正文块列表");
+    let body: String = blocks
+        .iter()
+        .map(|block| block["text"].as_str().expect("正文块文本"))
+        .collect();
+    let timestamp = "[2026-10-17 10:00:01]";
+    let found = sandbox
+        .run_stdin(
+            &["search", "text", "--stdin", "--doc", doc, "--json"],
+            timestamp.as_bytes(),
+        )
+        .success()
+        .data();
+    let hits = found["hits"].as_array().expect("检索结果");
+    assert_eq!(
+        (
+            detail["parse"]["detected"].as_str(),
+            body.as_str(),
+            hits.len()
+        ),
+        (Some(expected_format), input, 1),
+        "{name} 应逐行保留正文，且空时间戳有一处命中"
+    );
+    assert!(
+        hits[0]["excerpt"]["text"]
+            .as_str()
+            .is_some_and(|text| text.lines().any(|line| line == timestamp)),
+        "命中应包含空时间戳这一整行"
+    );
+}
+
+#[test]
 fn prs_001_large_ini_omission_preserves_the_following_key() {
     let Some(sandbox) = sandbox_with_prod_worker("ini-output-budget") else {
         return;
@@ -202,6 +263,22 @@ fn prs_001_large_ini_omission_preserves_the_following_key() {
         );
         if separator == "\n" {
             assert_eq!(detail["parse"]["omitted_bytes"], large.len() as u64);
+        } else {
+            let suffix = blocks
+                .iter()
+                .find(|block| block["kind"]["type"] == "paragraph")
+                .and_then(|block| block["text"].as_str())
+                .expect("应保留节名尾文");
+            assert_eq!(suffix.len(), 65_536);
+            assert!(large.starts_with(suffix));
+            assert_eq!(detail["parse"]["omitted_bytes"], 884_464);
+            assert!(
+                detail["parse"]["quality"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|flag| flag == "truncated")
+            );
         }
     }
 }
