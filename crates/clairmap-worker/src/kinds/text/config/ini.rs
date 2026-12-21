@@ -4,6 +4,7 @@
 //! - `key = value`、`key: value`、`key value`（第一个分隔符之前是键）；键两端的空白去掉，值两端的空白去掉；
 //! - 注释：行首（去空白后）的 `;` 或 `#`；行内注释只认“空白后跟 `;`”，也单独出块；值里的 `#` 原样保留；
 //! - 续行（值以 `\\` 结尾）：下一行接在值的后面（不换行），直到不以 `\\` 结尾的行；
+//! - SecureCRT 的 `Z:"Description"` 声明十六进制行数，缩进的描述续文随值保留；
 //! - 拼不对的 `[`：当节名（到行尾），**不失败**；`]` 后的文字产出为正文段落，没有分隔符的行记一次省略；
 //!   无键值的节名不能由键路径交代，入口核对时会把全文退回行组分块；
 //! - 节名层数超过 [`CONFIG_MAX_DEPTH`]：失败。
@@ -166,6 +167,21 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
                 out.coverage.mark(header);
             }
         }
+        if lead == 0
+            && let Some((end, next)) = securecrt_description_end(&line_str, &text[pos..])
+        {
+            common::emit_leaf(
+                out,
+                lines,
+                &path,
+                &text[value_start..pos + end],
+                value_start,
+                pos + end,
+            );
+            pos += next;
+            keys += 1;
+            continue;
+        }
         if let Some(piece) = value_text.strip_suffix('\\')
             && comment.is_none()
         {
@@ -192,6 +208,34 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         keys += 1;
     }
     keys > 0
+}
+
+/// 返回描述续文的结束位置和下一条记录的起点，均相对于续文的开头。
+/// 只有声明的行数全部匹配时才消费续文，避免错误的行数吞掉后续字段。
+fn securecrt_description_end(header: &str, rest: &str) -> Option<(usize, usize)> {
+    let count = header.strip_prefix("Z:\"Description\"=")?;
+    if count.len() != 8 || !count.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let count = u32::from_str_radix(count, 16).ok()?;
+    if count == 0 {
+        return None;
+    }
+
+    let mut rows = rest.split_inclusive('\n');
+    let mut end = 0;
+    let mut next = 0;
+    for _ in 0..count {
+        let row = rows.next()?;
+        let line = row.strip_suffix('\n').unwrap_or(row);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if !line.starts_with([' ', '\t']) {
+            return None;
+        }
+        end = next + line.len();
+        next += row.len();
+    }
+    Some((end, next))
 }
 
 fn bare_name(name: &str) -> bool {
@@ -243,6 +287,28 @@ fn trim_end(bytes: &[u8]) -> &[u8] {
 mod tests {
     use super::*;
     use clairmap_contracts::ir::QualityFlag;
+
+    #[test]
+    fn prs_007_securecrt_description_requires_all_declared_rows() {
+        let rows = " 第一行\r\n \r\n S:\"样例描述\"=第三行";
+        let rest = format!("{rows}\r\nS:\"Hostname\"=lab.example");
+        assert_eq!(
+            securecrt_description_end("Z:\"Description\"=00000003", &rest),
+            Some((rows.len(), rows.len() + 2))
+        );
+        assert_eq!(
+            securecrt_description_end("Z:\"Description\"=00000004", &rest),
+            None
+        );
+        assert_eq!(
+            securecrt_description_end("Z:\"Description\"=00000000", rows),
+            None
+        );
+        assert_eq!(
+            securecrt_description_end("Z:\"Description\"=00000004", rows),
+            None
+        );
+    }
 
     #[test]
     fn prs_001_ini_preserves_section_suffix_and_reports_bare_line() {

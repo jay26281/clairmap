@@ -21,6 +21,76 @@ fn sandbox_with_prod_worker(tag: &str) -> Option<Sandbox> {
 }
 
 #[test]
+fn ext_006_securecrt_description_keeps_the_session_credential_searchable() {
+    // REQ: PRS-007
+    let Some(sandbox) = sandbox_with_prod_worker("securecrt-description") else {
+        return;
+    };
+    // 模拟会话里的不透明字段，只造符合提取规则形状的测试值。
+    let stored = format!("02:{}", "37b6e9a1".repeat(4));
+    let host = format!("10.{}.{}.{}", 242, 17, 8);
+    let description = " 【巡检台测试】 兼容性核对\r\n 交接记录：周三确认\r\n 机房编号=试验三号";
+    let input = format!(
+        "\u{feff}S:\"Username\"=test-operator\r\n\
+         S:\"Password V2\"={stored}\r\n\
+         D:\"Session Password Saved\"=00000001\r\n\
+         S:\"Hostname\"={host}\r\n\
+         Z:\"Description\"=00000003\r\n{description}\r\n\
+         D:\"Is Session\"=00000001\r\n"
+    );
+    let path = write_file(&sandbox.src(), "synthetic-securecrt.ini", input.as_bytes());
+    let imported = sandbox.import_ok(&[&path], &[]);
+    let doc = imported["items"][0]["document_id"]
+        .as_str()
+        .expect("文档 ID");
+    let mentions = sandbox.json_data(&["mention", "list", "--doc", doc, "--limit", "1000"]);
+    let items = mentions["items"].as_array().expect("提及列表");
+    for (kind, value) in [("credential", stored.as_str()), ("ip", host.as_str())] {
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item["type"] == kind && item["raw"] == value)
+                .count(),
+            1,
+            "SecureCRT 应保留一项 {kind} 标注命中"
+        );
+    }
+
+    let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+    assert_eq!(detail["parse"]["detected"], "ini");
+    let quality = &detail["parse"]["quality"];
+    assert!(quality.is_null() || quality == &json!([]));
+    assert_eq!(detail["parse"]["omitted_blocks"], 0);
+    assert_eq!(detail["parse"]["omitted_bytes"], 0);
+    let blocks = detail["content"]["blocks"].as_array().expect("正文块列表");
+    assert!(
+        blocks.iter().any(|block| {
+            block["kind"]["key"] == "Z"
+                && block["text"] == format!("\"Description\"=00000003\r\n{description}")
+                && block["locator"]["line_start"] == 5
+                && block["locator"]["line_end"] == 8
+        }),
+        "描述头和三行续文应在同一键值块中"
+    );
+    assert!(
+        blocks.iter().any(|block| {
+            block["kind"]["key"] == "D" && block["text"] == "\"Is Session\"=00000001"
+        }),
+        "描述之后的设置仍应独立出块"
+    );
+    for line in description.lines() {
+        let found = sandbox
+            .run_stdin(
+                &["search", "text", "--stdin", "--doc", doc, "--json"],
+                line.trim().as_bytes(),
+            )
+            .success()
+            .data();
+        assert_eq!(found["hits"].as_array().expect("检索结果").len(), 1);
+    }
+}
+
+#[test]
 fn prs_007_unowned_ini_sections_fall_back_with_a_line_count_and_searchable_body() {
     let Some(sandbox) = sandbox_with_prod_worker("ini-coverage") else {
         return;
