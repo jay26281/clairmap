@@ -821,6 +821,8 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<LlmCandidateList>("cli.llm-candidate-list", ENVELOPE_VERSION),
         contract::<LlmColumnRevokeParams>("cli.llm-column-revoke-params", ENVELOPE_VERSION),
         contract::<LlmColumnRevokeResult>("cli.llm-column-revoke-result", ENVELOPE_VERSION),
+        contract::<LlmTemplatePreviewParams>("cli.llm-template-preview-params", ENVELOPE_VERSION),
+        contract::<LlmTemplatePreviewResult>("cli.llm-template-preview-result", ENVELOPE_VERSION),
         contract::<LlmTemplateSaveParams>("cli.llm-template-save-params", ENVELOPE_VERSION),
         contract::<LlmTemplateSaveResult>("cli.llm-template-save-result", ENVELOPE_VERSION),
         contract::<LlmModelDictionaryChange>("cli.llm-model-dictionary-change", ENVELOPE_VERSION),
@@ -922,6 +924,64 @@ pub struct LlmModelDictionaryChange {
     pub changed: bool,
 }
 
+/// 预览一张表的默认模板范围。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LlmTemplatePreviewParams {
+    /// 文档 ID 或前缀。
+    pub document: String,
+    /// 当前表的一条通过核对的完整列候选 ID（UUIDv7）。
+    pub candidate: String,
+    /// 命令级项目覆盖。
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+/// 被去掉或加回的一列，只含物理列号与已核对的类型。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmTemplateColumn {
+    /// 从 1 起算的物理列号。
+    pub column: u32,
+    /// 映射类型。
+    pub label: String,
+}
+
+impl LlmTemplateColumn {
+    /// 列类型的中文显示名称。
+    pub fn name_zh(&self) -> &'static str {
+        match self.label.as_str() {
+            "person" => "人员",
+            "phone" => "手机号",
+            "email" => "邮箱",
+            "id_card" => "身份证号",
+            "bank_card" => "银行卡号",
+            "account" => "账号",
+            "credential" => "口令或密钥",
+            "ip" => "IP 地址",
+            "host" => "主机名",
+            "mac" => "MAC 地址",
+            "domain" => "域名",
+            "url" => "网址",
+            "department" => "部门",
+            "organization" => "单位",
+            "business_system" => "业务系统",
+            "address" => "地址",
+            "date" => "日期",
+            "record_number" => "编号",
+            _ => "其他",
+        }
+    }
+}
+
+/// 只读预览，供用户在确认前选择加回的列。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmTemplatePreviewResult {
+    /// 默认拟保存的列数。
+    pub columns: u32,
+    /// 默认排除的列。
+    pub removed_columns: Vec<LlmTemplateColumn>,
+}
+
 /// 确认保存一张表的映射。只能经交互式 CLI 或 GUI 由用户亲自确认。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -930,6 +990,12 @@ pub struct LlmTemplateSaveParams {
     pub document: String,
     /// `llm candidates` 中当前表的一条通过核对的完整列候选 ID（UUIDv7）。
     pub candidate: String,
+    /// 要加回的列号，每项为从 1 起算的整数文本。
+    #[serde(default)]
+    pub keep_column: Vec<String>,
+    /// 确认时固定的范围。未提供时由确认流程填入。
+    #[serde(default)]
+    pub if_columns: Option<String>,
     /// 命令级项目覆盖。
     #[serde(default)]
     pub project: Option<String>,
@@ -942,4 +1008,10 @@ pub struct LlmTemplateSaveResult {
     pub columns: u32,
     /// 是否新增或替换了存储内容。
     pub changed: bool,
+    /// 本次排除的列。
+    #[serde(default)]
+    pub removed_columns: Vec<LlmTemplateColumn>,
+    /// 本次按用户选择加回的列。
+    #[serde(default)]
+    pub restored_columns: Vec<LlmTemplateColumn>,
 }

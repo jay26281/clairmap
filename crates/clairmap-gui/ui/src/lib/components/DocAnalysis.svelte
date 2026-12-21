@@ -10,12 +10,13 @@
     LlmConfigList,
     LlmRunReport,
     LlmSkip,
+    LlmTemplatePreviewResult,
     LlmTemplateSaveResult,
   } from "../commands";
   import { onDestroy } from "svelte";
 
   import { label, t } from "../i18n";
-  import { candidateGroups } from "../llm";
+  import { candidateGroups, selectedTemplateColumns } from "../llm";
   import { app, available, call, entityType, navigate, projectArchived, pushNotice, startAnalysis, withProject } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
@@ -34,6 +35,9 @@
   let config = $state("");
   let task = $state("");
   let busy = $state(false);
+  type TemplateTarget = { document: string; candidate: string; project?: string };
+  let templatePreview = $state<{ target: TemplateTarget; data: LlmTemplatePreviewResult } | null>(null);
+  let keepColumns = $state<number[]>([]);
 
   const archived = $derived(projectArchived());
   const groups = $derived(candidateGroups(list?.candidates ?? []));
@@ -99,10 +103,40 @@
     await load();
   }
 
-  async function saveTemplate(candidate: LlmCandidate): Promise<void> {
+  async function previewTemplate(candidate: LlmCandidate): Promise<void> {
+    templatePreview = null;
+    keepColumns = [];
+    const target = withProject({ document: doc, candidate: candidate.candidate_id });
+    busy = true;
+    const outcome = await call<LlmTemplatePreviewResult>("llm.template-preview", target);
+    busy = false;
+    if (gone || target.document !== doc || target.project !== (app.currentId ?? undefined)) {
+      return;
+    }
+    error = outcome.ok ? null : (outcome.error ?? null);
+    if (!outcome.ok || !outcome.data) {
+      return;
+    }
+    if (outcome.data.removed_columns.length === 0) {
+      await saveTemplate(target, []);
+      return;
+    }
+    templatePreview = { target, data: outcome.data };
+  }
+
+  async function reviewTemplate(): Promise<void> {
+    const preview = templatePreview;
+    templatePreview = null;
+    if (!preview || preview.target.document !== doc || preview.target.project !== (app.currentId ?? undefined)) {
+      return;
+    }
+    await saveTemplate(preview.target, selectedTemplateColumns(preview.data.removed_columns, keepColumns));
+  }
+
+  async function saveTemplate(target: TemplateTarget, keep_column: string[]): Promise<void> {
     busy = true;
     // 要本人确认：确认框由 Rust 一侧弹出，界面不传 yes。
-    const outcome = await call<LlmTemplateSaveResult>("llm.template-save", withProject({ document: doc, candidate: candidate.candidate_id }));
+    const outcome = await call<LlmTemplateSaveResult>("llm.template-save", { ...target, keep_column });
     busy = false;
     if (!outcome.ok) {
       // 在确认框里点了取消时也走这里（“已取消，没有做任何改动”）。
@@ -218,10 +252,25 @@
             {#if available("llm.column-revoke") && candidate.block_id}
               <button type="button" class="sm" disabled={archived || busy} onclick={() => revokeColumn(candidate)}>{t("analysis.column.revoke")}</button>
             {/if}
-            {#if available("llm.template-save")}
-              <button type="button" class="sm" disabled={archived || busy} onclick={() => saveTemplate(candidate)}>{t("analysis.template.save")}</button>
+            {#if available("llm.template-save") && available("llm.template-preview")}
+              <button type="button" class="sm" disabled={archived || busy} onclick={() => previewTemplate(candidate)}>{t("analysis.template.save")}</button>
             {/if}
           </div>
+          {#if templatePreview && templatePreview.target.candidate === candidate.candidate_id && templatePreview.target.document === doc && templatePreview.target.project === (app.currentId ?? undefined)}
+            <fieldset class="box">
+              <legend>{t("analysis.template.excluded")}</legend>
+              {#each templatePreview.data.removed_columns as entry (entry.column)}
+                <label class="switch-row small">
+                  <input type="checkbox" value={entry.column} bind:group={keepColumns} />
+                  {t("analysis.template.keep", { n: entry.column, type: label("llm.coltype", entry.label) })}
+                </label>
+              {/each}
+              <div class="row">
+                <button type="button" class="primary sm" disabled={archived || busy} onclick={reviewTemplate}>{t("analysis.template.review")}</button>
+                <button type="button" class="sm" onclick={() => (templatePreview = null)}>{t("action.cancel")}</button>
+              </div>
+            </fieldset>
+          {/if}
         {/if}
       </div>
     {/each}

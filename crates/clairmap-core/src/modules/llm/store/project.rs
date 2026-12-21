@@ -59,10 +59,11 @@ pub(crate) struct JobRow {
     pub(crate) relation_eval: bool,
     pub(crate) bulk_scope: bool,
     pub(crate) compact_eval: bool,
+    pub(crate) updated_hlc: i64,
 }
 
 const JOB_COLUMNS: &str = "run_id, task, document_id, priority, state, pinned_config, config_name, model, template, \
-     chunks_total, chunks_done, est_tokens, error_class, created_hlc, relation_eval, bulk_scope, compact_eval";
+     chunks_total, chunks_done, est_tokens, error_class, created_hlc, relation_eval, bulk_scope, compact_eval, updated_hlc";
 
 fn job_row(row: &Row<'_>) -> Result<JobRow, SqlError> {
     Ok(JobRow {
@@ -83,6 +84,7 @@ fn job_row(row: &Row<'_>) -> Result<JobRow, SqlError> {
         relation_eval: row.get_i64(14)? != 0,
         bulk_scope: row.get_i64(15)? != 0,
         compact_eval: row.get_i64(16)? != 0,
+        updated_hlc: row.get_i64(17)?,
     })
 }
 

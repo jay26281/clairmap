@@ -1,0 +1,48 @@
+{
+  "$defs": {
+    "LlmTemplateColumn": {
+      "description": "被去掉或加回的一列，只含物理列号与已核对的类型。",
+      "properties": {
+        "column": {
+          "description": "从 1 起算的物理列号。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "description": "映射类型。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "column",
+        "label"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.llm-template-preview-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "只读预览，供用户在确认前选择加回的列。",
+  "properties": {
+    "columns": {
+      "description": "默认拟保存的列数。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "removed_columns": {
+      "description": "默认排除的列。",
+      "items": {
+        "$ref": "#/$defs/LlmTemplateColumn"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "columns",
+    "removed_columns"
+  ],
+  "title": "LlmTemplatePreviewResult",
+  "type": "object"
+}

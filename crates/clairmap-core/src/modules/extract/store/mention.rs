@@ -426,6 +426,34 @@ pub(crate) fn retire_model_column(
     )? as u64)
 }
 
+/// 只有较新墓碑、没有生效模型提及的表头块。只读列归属与状态，不取提及原文。
+pub(in super::super) fn retired_model_headers_since(
+    view: &Query<'_>,
+    document: &str,
+    extractor: &str,
+    version: &str,
+    after: i64,
+) -> Result<HashSet<String>, SqlError> {
+    view.query_all(
+        "SELECT json_extract(c.value, '$.value') AS header \
+         FROM ext_mention m JOIN json_each(m.attributes) c \
+         WHERE m.document_id = ?1 AND m.extractor_id = ?2 AND m.extractor_version = ?3 \
+           AND json_extract(c.value, '$.name') = 'model_column' \
+           AND EXISTS (SELECT 1 FROM json_each(m.attributes) p \
+               WHERE json_extract(p.value, '$.name') = 'source_partition' \
+                 AND json_extract(p.value, '$.value') = 'header_map') \
+         GROUP BY header HAVING min(m.deleted) = 1 AND max(m.updated_hlc) > ?4",
+        &[
+            document.into(),
+            extractor.into(),
+            version.into(),
+            after.into(),
+        ],
+        |row| row.get_text(0),
+    )
+    .map(|headers| headers.into_iter().collect())
+}
+
 /// 整份资料或一个已有精确归属证明的生产分区。不从块 ID 推算解析代次。
 pub(in super::super) fn retire_mentions(
     tx: &mut Tx<'_>,
