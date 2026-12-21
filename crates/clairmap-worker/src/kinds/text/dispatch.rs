@@ -19,6 +19,7 @@
 //!    - 切片 5 轨道 K（D66 第 4、5 点）：`.conf` / `.cfg` / `.cnf` / 没有扩展名的文本先认 WireGuard
 //!      （`[Interface]` / `[Peer]` 加 WireGuard 的键）与 ssh_config（`Host` 行加 OpenSSH 关键字），都不是再按配置格式；
 //!      没有扩展名或 `.txt` 的文本里出现 PEM 块、PuTTY ppk、`known_hosts` / `authorized_keys` 行时交给 `clairmap.keys`。
+//!    - `.txt` 和没有扩展名的文本：专用格式、配置和日志优先，其余符合制表符表格特征的交给 `clairmap.table`，记为 `tsv`。
 //! 4. `extension_mismatch`：声明的扩展名属于某个已知二进制族（`magic::extension_family`），而识别出的是另一个族 → 真；
 //!    声明的是二进制族的扩展名而内容是文本（`.pdf` 实为文本）→ 真；文本类之间不算。
 //!
@@ -33,6 +34,10 @@
 //! - INI 嗅探核对前 60 个非空、非注释行：方括号日志行（`[…] 正文` 或方括号内以时间戳起头）达到半数时按文本处理，避免混合日志里的赋值行主导判定。
 //!   `[…] ; …` 结合这段样本判定：有方括号时间标签或符合多行日志时间特征时计为日志，其余按带注释的节名处理。
 //!   节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
+//! - TSV 只看前 60 个非空完整行，无制表符的整行注释不计。至少两行同宽、至少两列，同宽的行达到三分之二才算表格。
+//! - `.conf` 的其他配置特征都未成立时，有效的 `requirepass` 和另外两种 Redis 专用指令可相互印证，交给 INI 解析器。
+
+use std::collections::BTreeSet;
 
 use clairmap_contracts::ir::TextEncoding;
 use clairmap_contracts::worker::MagicFamily;
@@ -40,7 +45,7 @@ use clairmap_contracts::worker::MagicFamily;
 use super::config::ConfigFormat;
 use super::parsers::TextParser;
 use super::table::TableFormat;
-use super::{connection, keys, magic};
+use super::{connection, keys, magic, plain, table};
 
 /// `detected` 的取值（D52 第 6 点）：文本类用格式名，二进制用魔数族名，认不出是 `unknown`。
 pub(crate) mod detected {
@@ -57,6 +62,7 @@ pub(crate) mod detected {
 /// 内容特征看的解码后文本长度与行数。
 const SNIFF_TEXT_BYTES: usize = 64 * 1024;
 const SNIFF_TEXT_LINES: usize = 200;
+const STRUCTURED_SNIFF_LINES: usize = 60;
 
 /// 分派的决定。
 #[derive(Debug, Clone, PartialEq)]
@@ -183,8 +189,10 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
     }
     // 切片 5 轨道 K：运维连接配置按内容认（D66 第 5 点）——WireGuard 与 ssh_config 先于 clairmap.config；
     // 没有扩展名或文本扩展名的 PEM / known_hosts / authorized_keys 交给 clairmap.keys（D66 第 4 点）。
+    let mut sniffed_log = false;
     if matches!(hint, "" | "conf" | "cfg" | "cnf" | "txt" | "text") {
-        let feature_text = head_text(head, encoding);
+        let (feature_text, complete) = decode_head_text(head, encoding);
+        let whole_input = complete && input_len == head.len() as u64;
         if matches!(hint, "" | "conf" | "cfg" | "cnf") {
             if connection::looks_like_wireguard(&feature_text) {
                 return Decision::Parse {
@@ -217,26 +225,47 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
                 table: None,
             };
         }
-    }
-    // `.conf`、`.cfg`、`.cnf`、没有扩展名：按内容特征
-    if matches!(hint, "" | "conf" | "cfg" | "cnf")
-        && let Some(format) = smells_like_config(head, encoding)
-    {
-        return Decision::Parse {
-            parser: TextParser::Config,
-            detected: format.as_str().to_string(),
-            encoding: Some(encoding),
-            extension_mismatch,
-            format: Some(format),
-            table: None,
-        };
+        // `.conf`、`.cfg`、`.cnf`、没有扩展名：按内容特征。
+        if matches!(hint, "" | "conf" | "cfg" | "cnf")
+            && let Some(format) = smells_like_config(head, encoding).or_else(|| {
+                (hint == "conf" && looks_like_redis_conf(&feature_text, whole_input))
+                    .then_some(ConfigFormat::Ini)
+            })
+        {
+            return Decision::Parse {
+                parser: TextParser::Config,
+                detected: format.as_str().to_string(),
+                encoding: Some(encoding),
+                extension_mismatch,
+                format: Some(format),
+                table: None,
+            };
+        }
+        if matches!(hint, "" | "txt") {
+            let log = plain::looks_like_log(&feature_text);
+            sniffed_log = hint.is_empty() && log;
+            // .txt 的配置特征只用于排除表格，原有纯文本读法照常兜底。
+            if !log
+                && looks_like_tsv(&feature_text, whole_input)
+                && (hint.is_empty() || smells_like_config(head, encoding).is_none())
+            {
+                return Decision::Parse {
+                    parser: TextParser::Table,
+                    detected: TableFormat::Tsv.as_str().to_string(),
+                    encoding: Some(encoding),
+                    extension_mismatch,
+                    format: None,
+                    table: Some(TableFormat::Tsv),
+                };
+            }
+        }
     }
     // 源代码 / 日志 / 笔记 / 其余
     let detected = match hint {
         "log" | "out" | "err" => detected::LOG,
         "md" | "markdown" => detected::MD,
-        "" if looks_like_log(head, encoding) => detected::LOG,
-        other => super::plain::language_for_extension(other).unwrap_or(detected::TEXT),
+        "" if sniffed_log => detected::LOG,
+        other => plain::language_for_extension(other).unwrap_or(detected::TEXT),
     };
     Decision::Parse {
         parser: TextParser::Text,
@@ -302,6 +331,11 @@ fn binary_named_parser(hint: &str) -> Option<(TextParser, &'static str)> {
 
 /// 把开头一段按识别出的编码有损解码（去掉 BOM），取前 [`SNIFF_TEXT_BYTES`] 字节、[`SNIFF_TEXT_LINES`] 行，供内容特征判定。
 fn head_text(head: &[u8], encoding: TextEncoding) -> String {
+    decode_head_text(head, encoding).0
+}
+
+/// 同时报告字节和行数限额是否截掉了传入的前缀，供按完整行计数的嗅探使用。
+fn decode_head_text(head: &[u8], encoding: TextEncoding) -> (String, bool) {
     let mut decoder = super::encoding::Decoder::new(super::encoding::Detected {
         encoding,
         bom: true,
@@ -316,6 +350,7 @@ fn head_text(head: &[u8], encoding: TextEncoding) -> String {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
+    let complete = end == text.len() && head.len() <= super::encoding::SNIFF_BYTES;
     text.truncate(end);
     // 只留前几行
     let mut lines = 0;
@@ -329,12 +364,66 @@ fn head_text(head: &[u8], encoding: TextEncoding) -> String {
             }
         }
     }
+    let complete = complete && cut == text.len();
     text.truncate(cut);
-    text
+    (text, complete)
 }
 
-fn looks_like_log(head: &[u8], encoding: TextEncoding) -> bool {
-    super::plain::looks_like_log(&head_text(head, encoding))
+fn complete_nonempty_lines(text: &str, complete: bool) -> impl Iterator<Item = &str> {
+    let text = if complete {
+        text
+    } else {
+        text.rsplit_once(['\r', '\n'])
+            .map_or("", |(lines, _)| lines)
+    };
+    text.split_terminator(['\r', '\n'])
+        .filter(|line| !line.trim().is_empty())
+        .take(STRUCTURED_SNIFF_LINES)
+}
+
+fn looks_like_tsv(text: &str, complete: bool) -> bool {
+    let mut tabs: Vec<_> = complete_nonempty_lines(text, complete)
+        .filter(|line| {
+            let start = line.trim_start();
+            line.contains('\t')
+                || !(start.starts_with(['#', ';'])
+                    || start.starts_with("//")
+                    || start.starts_with("--"))
+        })
+        .map(|line| table::count_unquoted_delimiters(line, '\t'))
+        .collect();
+    tabs.sort_unstable();
+    // 容许表头前的一行说明或少数行缺尾列，同宽的行仍须足以区分偶尔出现的制表符。
+    tabs.chunk_by(|left, right| left == right)
+        .any(|same| same[0] > 0 && same.len() >= 2 && same.len() * 3 >= tabs.len() * 2)
+}
+
+fn looks_like_redis_conf(text: &str, complete: bool) -> bool {
+    // 三种不同的指令才足以区分 Redis 配置与单行说明，bind、port 等通用键不作佐证。
+    const DIRECTIVES: &[&str] = &[
+        "appendfsync",
+        "appendonly",
+        "databases",
+        "dbfilename",
+        "masterauth",
+        "maxmemory",
+        "maxmemory-policy",
+        "protected-mode",
+        "replicaof",
+        "requirepass",
+    ];
+    let mut found = BTreeSet::new();
+    for line in complete_nonempty_lines(text, complete) {
+        if let Some((key, value)) = line.trim_start().split_once(char::is_whitespace)
+            && !value.trim().is_empty()
+            && let Some(&directive) = DIRECTIVES
+                .iter()
+                .find(|item| key.eq_ignore_ascii_case(item))
+        {
+            found.insert(directive);
+        }
+    }
+    found.contains("requirepass") && found.len() >= 3
 }
 
 /// 内容特征：是哪种结构化配置格式；不像为 `None`（按纯文本）。规则见模块文档。
@@ -578,6 +667,109 @@ mod tests {
                 ..
             } => (parser, detected, encoding, extension_mismatch),
             other => panic!("不该是 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn prs_002_tabular_text_and_plain_text_are_dispatched_by_shape() {
+        for (case, input, expected) in [
+            ("两列短表", "甲\t乙\n丙\t丁", "tsv"),
+            ("表头", "账号\t部门\n甲\t研发\n乙\t行政\n", "tsv"),
+            ("夹注释", "a\tb\nc\td\n# 说明\n; 说明\n// 说明\n", "tsv"),
+            ("参差表", "a\tb\tc\n1\t2\t3\n4\t5", "tsv"),
+            (
+                "偶尔有制表符",
+                "这是第一句。\n此处\t是缩进。\n这也是正文。",
+                "text",
+            ),
+            ("引号内制表符", "\"甲\t乙\"\n\"丙\t丁\"\n", "text"),
+            ("证据不足", "a\tb\n一行正文\nc\td\n另一行正文", "text"),
+        ] {
+            for hint in [Some("txt"), None] {
+                let (parser, format, _, mismatch) = parse_of(input.as_bytes(), hint);
+                assert_eq!(format, expected, "{case} {hint:?}");
+                assert_eq!(
+                    parser,
+                    if expected == "tsv" {
+                        TextParser::Table
+                    } else {
+                        TextParser::Text
+                    }
+                );
+                assert!(!mismatch);
+            }
+        }
+
+        let log = b"2026-10-17 10:00:00\tINFO\tstart\n2026-10-17 10:00:01\tINFO\twork\n2026-10-17 10:00:02\tINFO\tend\n";
+        assert_eq!(parse_of(log, None).1, "log");
+        assert_eq!(parse_of(log, Some("txt")).1, "text");
+
+        let config = b"setting=one\tmore\noption=two\tmore\n";
+        assert_eq!(parse_of(config, None).1, "ini");
+        assert_eq!(parse_of(config, Some("txt")).1, "text");
+    }
+
+    #[test]
+    fn prs_002_tabular_text_accepts_utf16_bom() {
+        let sample = "账号\t部门\r\n甲\t研发";
+        let mut le = vec![0xFF, 0xFE];
+        le.extend(sample.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut be = vec![0xFE, 0xFF];
+        be.extend(sample.encode_utf16().flat_map(u16::to_be_bytes));
+        for (input, encoding) in [(le, TextEncoding::Utf16Le), (be, TextEncoding::Utf16Be)] {
+            for hint in [None, Some("txt")] {
+                assert_eq!(
+                    parse_of(&input, hint),
+                    (TextParser::Table, "tsv".into(), Some(encoding), false)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn prs_002_tabular_text_only_counts_complete_nonempty_head_lines() {
+        let first = b"a\tb\n1\t2";
+        assert!(matches!(
+            super::choose(first, Some("txt"), first.len() as u64 + 1),
+            Decision::Parse {
+                parser: TextParser::Text,
+                ..
+            }
+        ));
+        let truncated_by_bytes = format!("a\tb\n1\t{}", "x".repeat(SNIFF_TEXT_BYTES));
+        assert_eq!(
+            parse_of(truncated_by_bytes.as_bytes(), Some("txt")).1,
+            "text"
+        );
+        let late = "正文\n".repeat(60) + &"a\tb\n".repeat(120);
+        assert_eq!(parse_of(late.as_bytes(), Some("txt")).1, "text");
+    }
+
+    #[test]
+    fn prs_002_redis_conf_needs_active_requirepass_and_distinct_redis_directives() {
+        let redis = b"# cache\nbind 127.0.0.1\nport 6380\nrequirepass sample-value\nmaxmemory 128mb\nmaxmemory-policy allkeys-lru\n";
+        assert_eq!(parse_of(redis, Some("conf")).1, "ini");
+        assert_eq!(parse_of(redis, Some("txt")).1, "text");
+        assert_eq!(parse_of(redis, None).1, "text");
+
+        for (case, input) in [
+            ("单行", "requirepass sample-value\n"),
+            (
+                "注释",
+                "# requirepass sample-value\nmaxmemory 128mb\nmaxmemory-policy allkeys-lru\n",
+            ),
+            (
+                "通用和重复指令",
+                "requirepass sample-value\nport 6380\nmaxmemory 128mb\nMAXMEMORY 256mb\n",
+            ),
+            (
+                "nginx",
+                "user www-data;\nworker_processes auto;\nserver {\nlisten 8080;\n}\n",
+            ),
+        ] {
+            let (parser, detected, _, _) = parse_of(input.as_bytes(), Some("conf"));
+            assert_eq!(parser, TextParser::Text, "{case}");
+            assert_eq!(detected, "text", "{case}");
         }
     }
 

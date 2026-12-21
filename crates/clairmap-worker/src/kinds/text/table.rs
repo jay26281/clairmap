@@ -75,30 +75,30 @@ impl TableFormat {
     }
 }
 
+/// 一行里引号之外的分隔符个数。
+pub(super) fn count_unquoted_delimiters(line: &str, delimiter: char) -> usize {
+    let mut quoted = false;
+    line.chars()
+        .filter(|ch| {
+            if *ch == '"' {
+                quoted = !quoted;
+                return false;
+            }
+            !quoted && *ch == delimiter
+        })
+        .count()
+}
+
 /// 按前 [`DELIMITER_PROBE_ROWS`] 行的列数一致性选分隔符：每个候选分隔符数每行的列数，取“各行列数一致且列数 ≥ 2”里列数最多的；
 /// 都不一致时取第一行里出现最多的候选。纯函数。
 ///
 /// 空行不参与判定；引号里的分隔符不数（`"1,234";abc` 是分号分隔）；并列时按 [`DELIMITERS`] 的先后。
 pub(crate) fn choose_delimiter(probe: &[&str]) -> char {
-    /// 一行里引号之外的分隔符个数。
-    fn outside_quotes(line: &str, delimiter: char) -> usize {
-        let mut quoted = false;
-        line.chars()
-            .filter(|ch| {
-                if *ch == '"' {
-                    quoted = !quoted;
-                    return false;
-                }
-                !quoted && *ch == delimiter
-            })
-            .count()
-    }
-
     /// 以 `delimiter` 分割时各非空行的列数；不一致为 `None`。
     fn consistent_width(probe: &[&str], delimiter: char) -> Option<usize> {
         let mut width: Option<usize> = None;
         for line in probe.iter().filter(|line| !line.is_empty()) {
-            let current = outside_quotes(line, delimiter) + 1;
+            let current = count_unquoted_delimiters(line, delimiter) + 1;
             match width {
                 None => width = Some(current),
                 Some(previous) if previous == current => {}
@@ -124,7 +124,7 @@ pub(crate) fn choose_delimiter(probe: &[&str]) -> char {
     let first = probe.iter().find(|line| !line.is_empty()).copied();
     let mut most = (0usize, ',');
     for delimiter in DELIMITERS {
-        let count = first.map_or(0, |line| outside_quotes(line, *delimiter));
+        let count = first.map_or(0, |line| count_unquoted_delimiters(line, *delimiter));
         if count > most.0 {
             most = (count, *delimiter);
         }

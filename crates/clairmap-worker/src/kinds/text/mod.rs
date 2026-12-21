@@ -439,7 +439,7 @@ pub(crate) fn done_of(outcome: Outcome, summary: crate::emit::Summary) -> Done {
 mod tests {
     use std::cell::RefCell;
 
-    use clairmap_contracts::ir::TextEncoding;
+    use clairmap_contracts::ir::{BlockKind, TextEncoding};
     use clairmap_contracts::worker::WireBlock;
 
     use super::config::ConfigFormat;
@@ -608,6 +608,31 @@ mod tests {
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[1].text, "第二段\n");
         assert_eq!(done.stats.omitted_bytes, 0);
+    }
+
+    #[test]
+    fn prs_003_sniffed_ragged_tsv_leaves_missing_trailing_cells_empty() {
+        let input = b"a\tb\tc\n1\t2\t3\n4\t5\n";
+        let task = task_for(input, Some("txt"));
+        let (head, done, blocks) = run_fake(input, &task, 0);
+        assert_eq!(head.expect("ir-head").format.detected, "tsv");
+        assert_eq!(done.status, DoneStatus::Ok);
+        assert_eq!(blocks.len(), 9);
+        assert!(matches!(
+            blocks[0].kind,
+            BlockKind::Table {
+                rows: 3,
+                columns: 3
+            }
+        ));
+        assert!(matches!(
+            blocks[8].kind,
+            BlockKind::TableCell {
+                row: 2,
+                column: 1,
+                ..
+            }
+        ));
     }
 
     #[test]
