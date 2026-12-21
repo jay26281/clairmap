@@ -277,12 +277,11 @@ impl MigrationUpgrade {
     }
 }
 
-/// 只把已达到并记录过的迁移目标认作完整旧版。无记录的库可能在旧程序中迁到一半。
-fn upgrade_from(
+/// 与当前快照一并读取已有的升级记录。调用方持有写锁。
+fn upgrade_snapshot(
     view: &Query<'_>,
     modules: &[&ModuleMigrations],
-    target: &str,
-) -> Result<(String, MigrationUpgrade), DbError> {
+) -> Result<(String, Option<MigrationUpgrade>), DbError> {
     let applied = read_applied_view(view)?;
     check_applied(modules, &applied)?;
     let snapshot = applied_version(&applied);
@@ -291,10 +290,20 @@ fn upgrade_from(
     } else {
         MigrationUpgrade::read(view)?
     };
-    let upgrade = match previous {
+    Ok((snapshot, previous))
+}
+
+/// 只有已达到并记录过的迁移目标才作为可用于审计和推荐的起点。
+fn upgrade_from(
+    view: &Query<'_>,
+    modules: &[&ModuleMigrations],
+    target: &str,
+) -> Result<MigrationUpgrade, DbError> {
+    let (snapshot, previous) = upgrade_snapshot(view, modules)?;
+    Ok(match previous {
         Some(previous) if previous.target == snapshot => MigrationUpgrade {
             target: target.to_owned(),
-            start: Some(snapshot.clone()),
+            start: Some(snapshot),
         },
         // 并发的旧程序只执行较短的目标时，保留已开始的升级目标。
         Some(previous) if covers_target(&previous.target, target) => previous,
@@ -302,19 +311,19 @@ fn upgrade_from(
             target: target.to_owned(),
             start: previous.and_then(|previous| previous.start),
         },
-    };
-    Ok((snapshot, upgrade))
+    })
 }
 
 pub(super) fn rollback_version(
     view: &Query<'_>,
     modules: &[&ModuleMigrations],
-) -> Result<Option<String>, SqlError> {
+) -> Result<Option<String>, DbError> {
     let applied = read_applied_view(view)?;
     let all = with_sys(modules);
-    if applied.is_empty() || check_applied(&all, &applied).is_err() {
+    if applied.is_empty() {
         return Ok(None);
     }
+    check_applied(&all, &applied)?;
     let snapshot = applied_version(&applied);
     let Some(previous) = MigrationUpgrade::read(view)? else {
         return Ok(None);
@@ -457,8 +466,7 @@ pub(super) fn run(core: &Core, modules: &[&ModuleMigrations]) -> Result<(), DbEr
     #[cfg(test)]
     pause_at(PausePoint::BeforeBackup);
     if !applied.is_empty()
-        && backup_before_migration(core, &pending, &all, &target, &backup)?
-            == BackupStatus::UpToDate
+        && backup_before_migration(core, &pending, &all, &backup)? == BackupStatus::UpToDate
     {
         return Ok(());
     }
@@ -495,8 +503,7 @@ fn apply_group(
                 continue;
             }
             if upgrade.is_none() {
-                let (_, plan) = upgrade_from(&tx.query_view(), modules, target)?;
-                upgrade = Some(plan);
+                upgrade = Some(upgrade_from(&tx.query_view(), modules, target)?);
             }
             apply_step(core, tx, module, step)?;
             applied_now.push((module, step));
@@ -720,7 +727,6 @@ fn backup_before_migration(
     core: &Core,
     pending: &[(&ModuleMigrations, &Migration)],
     modules: &[&ModuleMigrations],
-    target: &str,
     backup: &BackupLocation<'_>,
 ) -> Result<BackupStatus, DbError> {
     enum BackupAttempt {
@@ -770,11 +776,12 @@ fn backup_before_migration(
                     source,
                 })?;
                 let stamp = compact_utc(now_unix_ms());
-                let (snapshot, upgrade) = upgrade_from(&view, modules, target)?;
-                let marker = if upgrade.start.as_deref() == Some(snapshot.as_str()) {
-                    ""
-                } else {
+                // 待办尚未提交且库里没有进行中的升级记录时，直接按快照版本命名。
+                let (snapshot, previous) = upgrade_snapshot(&view, modules)?;
+                let marker = if previous.is_some_and(|previous| previous.target != snapshot) {
                     "-partial"
+                } else {
+                    ""
                 };
                 let version_tag = format!(".v{snapshot}{marker}");
                 publish_backup(
@@ -1109,7 +1116,6 @@ mod tests {
                 &old.core,
                 &[(&TST_V2, step)],
                 &[&SYS, audit, &TST_V2],
-                "aud-2_sys-1_tst-2",
                 &BackupLocation::for_core(&old.core),
             )
             .expect("锁内复查版本"),

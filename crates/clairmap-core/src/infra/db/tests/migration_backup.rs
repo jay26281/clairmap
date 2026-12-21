@@ -160,7 +160,7 @@ fn assert_one_old_backup(env: &Env, frozen: &[MigrationRecord]) {
     assert_eq!(backup_records(&backups[0]), frozen, "备份等于旧冻结点");
 }
 
-fn assert_two_steps_once(db: &Db) {
+fn assert_two_steps_once(db: &Db, backed_up: bool) {
     let migrations = events_of(db, "db_migrate");
     assert_eq!(migrations.len(), 6);
     for (event, version) in migrations[4..].iter().zip([2, 3]) {
@@ -168,7 +168,7 @@ fn assert_two_steps_once(db: &Db) {
         assert_eq!(detail["module"], "tst");
         assert_eq!(detail["from_version"], version - 1);
         assert_eq!(detail["to_version"], version);
-        assert_eq!(detail["backup"], true);
+        assert_eq!(detail["backup"], backed_up);
     }
     assert_eq!(count(db, "tst_note"), 1);
 }
@@ -211,7 +211,7 @@ fn migration_backup_child_entry() {
                 fs::write(control.join(READY_FILE), []).unwrap();
                 wait_for_signal(&control.join(RESUME_FILE));
             });
-            assert_two_steps_once(&db);
+            assert_two_steps_once(&db, true);
         }
         "crash" => {
             upgrade_paused(&dir, CLIENT, PausePoint::BetweenSteps, || {
@@ -219,7 +219,7 @@ fn migration_backup_child_entry() {
             });
             panic!("应在第一步提交后直接退出");
         }
-        "late" => assert_two_steps_once(&upgrade(&dir, OTHER_CLIENT)),
+        "late" => drop(upgrade(&dir, OTHER_CLIENT)),
         _ => panic!("未知的迁移测试子进程角色"),
     }
 }
@@ -240,7 +240,7 @@ fn nfr_006_concurrent_migration_processes_keep_one_backup() {
         },
     );
     assert_one_old_backup(&env, &frozen);
-    assert_two_steps_once(&db);
+    assert_two_steps_once(&db, true);
 }
 
 #[test]
@@ -255,7 +255,7 @@ fn nfr_006_concurrent_migration_connections_keep_one_backup() {
             ready.send(()).unwrap();
             wait_resume.recv_timeout(WAIT).unwrap();
         });
-        assert_two_steps_once(&db);
+        assert_two_steps_once(&db, true);
         done.send(()).unwrap();
     });
     wait_ready.recv_timeout(WAIT).unwrap();
@@ -270,7 +270,7 @@ fn nfr_006_concurrent_migration_connections_keep_one_backup() {
     );
     second.join().unwrap();
     assert_one_old_backup(&env, &frozen);
-    assert_two_steps_once(&db);
+    assert_two_steps_once(&db, true);
 }
 
 #[test]
@@ -296,12 +296,25 @@ fn nfr_006_reopen_after_migration_crash_backs_up_and_resumes() {
     assert_eq!(backups.len(), 2, "重开仍备份续跑前的状态");
     assert!(backups.contains(&frozen));
     assert!(backups.contains(&partial));
-    assert_two_steps_once(&db);
+    assert_two_steps_once(&db, true);
 }
 
 #[test]
 fn nfr_006_late_open_labels_the_snapshot_after_the_first_commit() {
     let (env, frozen) = old_database();
+    assert_late_open_backups(&env, &frozen, true);
+}
+
+#[test]
+fn nfr_006_late_open_marks_partial_even_with_an_unrecorded_start() {
+    let (env, frozen) = old_database();
+    env.open_project()
+        .tamper_for_tests("DELETE FROM sys_meta WHERE key = 'migration_upgrade'")
+        .unwrap();
+    assert_late_open_backups(&env, &frozen, false);
+}
+
+fn assert_late_open_backups(env: &Env, frozen: &[MigrationRecord], backed_up: bool) {
     let dir = env.dir.path().to_path_buf();
     let db = upgrade_paused(&dir, CLIENT, PausePoint::BetweenSteps, {
         let dir = dir.clone();
@@ -310,22 +323,21 @@ fn nfr_006_late_open_labels_the_snapshot_after_the_first_commit() {
             assert!(second.wait().unwrap().success(), "后到的进程升级成功");
         }
     });
-    let paths = backup_paths(&env);
+    let paths = backup_paths(env);
     assert_eq!(paths.len(), 2);
     let name_has = |path: &&PathBuf, suffix| path.to_str().unwrap().ends_with(suffix);
-    let full = paths
-        .iter()
-        .find(|path| name_has(path, ".vaud-2_sys-1_tst-1.pre-migrate.bak"));
     let partial = paths
         .iter()
-        .find(|path| name_has(path, ".vaud-2_sys-1_tst-2-partial.pre-migrate.bak"));
-    assert!(
-        full.is_some() && partial.is_some(),
-        "备份应分别标明完整的 v1 和半成品 v2"
-    );
-    assert_eq!(backup_records(full.unwrap()), frozen);
-    let after_first_step = backup_records(partial.unwrap());
+        .find(|path| name_has(path, ".vaud-2_sys-1_tst-2-partial.pre-migrate.bak"))
+        .expect("后到者的 v2 备份应标为半成品");
+    let first = paths
+        .iter()
+        .find(|path| name_has(path, ".vaud-2_sys-1_tst-1.pre-migrate.bak"))
+        .expect("先行者的 v1 备份不应带半成品标记");
+    assert_eq!(backup_records(first), frozen);
+    let after_first_step = backup_records(partial);
     assert_eq!(&after_first_step[..frozen.len()], frozen);
+    assert_eq!(after_first_step.len(), frozen.len() + 1);
     assert_eq!(
         (
             after_first_step.last().unwrap().0.as_str(),
@@ -333,7 +345,7 @@ fn nfr_006_late_open_labels_the_snapshot_after_the_first_commit() {
         ),
         ("tst", 2)
     );
-    assert_two_steps_once(&db);
+    assert_two_steps_once(&db, backed_up);
 }
 
 fn open_global_llm(env: &Env, master: &MasterKey, version: usize) -> Db {
@@ -493,10 +505,13 @@ fn nfr_006_untracked_legacy_resume_cannot_claim_a_rollback_backup() {
     let report = doctor(&env);
     let findings = backup_findings(&report);
     assert_eq!(findings.len(), 3);
+    let (backup, _) = findings
+        .iter()
+        .find(|(path, _)| path.contains("_llm-2_"))
+        .expect("doctor 应列出 llm-2 备份");
     assert!(
-        findings
-            .iter()
-            .any(|(path, message)| path.contains("_llm-2_") && message.contains("半成品"))
+        !backup.ends_with("-partial.pre-migrate.bak"),
+        "缺少起点记录的 llm-2 备份不应带半成品标记"
     );
     assert!(
         findings
@@ -504,9 +519,7 @@ fn nfr_006_untracked_legacy_resume_cannot_claim_a_rollback_backup() {
             .all(|(_, message)| !message.contains("建议用于本次回滚"))
     );
     assert!(report.findings.iter().any(|finding| {
-        finding
-            .fix
-            .as_deref()
-            .is_some_and(|fix| fix.contains("按旧版程序所带的迁移版本匹配"))
+        finding.path.as_deref() == Some(backup)
+            && finding.fix.as_deref() == Some("起点未记录，按旧版程序的迁移版本核对")
     }));
 }

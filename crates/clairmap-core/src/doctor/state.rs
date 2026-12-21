@@ -24,6 +24,7 @@ use crate::paths::Locations;
 use crate::runtime::{GLOBAL_DB_FILE, KeyDirScope, data_present, exists};
 
 const ROLLBACK_ADVICE: &str = "回滚时按旧版程序所带的迁移版本匹配，取该版本最新的一份完整备份";
+const UNRECORDED_START_ADVICE: &str = "起点未记录，按旧版程序的迁移版本核对";
 
 /// 从磁盘列举备份。只有存在可用于回滚的备份时才读活库中的升级起点。
 pub(super) fn check_migration_backups(
@@ -38,7 +39,6 @@ pub(super) fn check_migration_backups(
             let db = ReadOnlyDb::open(&global, &master?.global_db_key(), DbKind::Global).ok()?;
             db.migration_rollback_version(&project::global_db_modules())
                 .ok()
-                .flatten()
         },
         out,
     );
@@ -53,7 +53,6 @@ pub(super) fn check_migration_backups(
                 };
                 db.migration_rollback_version(&project::project_db_modules(&kind))
                     .ok()
-                    .flatten()
             },
             out,
         );
@@ -62,23 +61,35 @@ pub(super) fn check_migration_backups(
 
 fn report_migration_backups(
     db_path: &Path,
-    rollback_version: impl FnOnce() -> Option<String>,
+    rollback_version: impl FnOnce() -> Option<Option<String>>,
     out: &mut Vec<DoctorFinding>,
 ) {
-    for backup in ReadOnlyDb::migration_backups(db_path, rollback_version) {
+    // 外层表示能否从活库核对，内层表示是否记录了起点。
+    let mut start_unrecorded = false;
+    let backups = ReadOnlyDb::migration_backups(db_path, || {
+        let version = rollback_version()?;
+        start_unrecorded = version.is_none();
+        version
+    });
+    for backup in backups {
+        let fix = if start_unrecorded && backup.version.is_some() && !backup.partial {
+            UNRECORDED_START_ADVICE
+        } else {
+            ROLLBACK_ADVICE
+        };
         let message = match backup.version {
-            Some(version) if backup.partial => format!("迁移备份 v{version}（半成品或起点未确认）"),
+            Some(version) if backup.partial => format!("迁移备份 v{version}（半成品）"),
             Some(version) if backup.recommended => {
                 format!("迁移备份 v{version}（完整旧版，建议用于本次回滚）")
             }
-            Some(version) => format!("迁移备份 v{version}（完整旧版）"),
+            Some(version) => format!("迁移备份 v{version}"),
             None => "迁移备份（版本未知）".to_string(),
         };
         out.push(finding(
             codes::MIGRATION_BACKUP,
             FindingLevel::Info,
             message,
-            ROLLBACK_ADVICE,
+            fix,
             Some(&backup.path),
         ));
     }

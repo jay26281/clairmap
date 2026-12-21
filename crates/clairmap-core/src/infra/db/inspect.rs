@@ -126,7 +126,7 @@ impl ReadOnlyDb {
         &self,
         modules: &[&ModuleMigrations],
     ) -> Result<Option<String>, DbError> {
-        self.read(|view| super::migrate::rollback_version(view, modules))
+        self.read(|view| Ok(super::migrate::rollback_version(view, modules)))?
     }
 
     /// 只读打开已有的库并核对它的身份（类别与项目）。
