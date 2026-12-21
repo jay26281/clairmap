@@ -332,8 +332,7 @@ export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wai
     return "again";
   }
   // 用完了预算也算在干活：核心一轮有进展就推到预算用完，没进展才提前收（单项的图谱投影或索引跨片时处理数可能是 0）。
-  // 已知限制：某一段若每次都用满预算却始终推不动，这里会一直接着推（每次约 30 秒）。不是连发空转，但机器一直忙；
-  // 留待 BUG-29 或性能那一版再管。
+  // 某一段若每次都用满预算却始终推不动，runLoop 连续 BUDGET_ONLY_LIMIT 次之后改按没进展退避（BUG-29）。
   const progressed = run.segments.some((segment) => segment.processed > 0) || run.budget_reached === true;
   if (!progressed) {
     return "backoff";
@@ -363,9 +362,28 @@ export interface LoopDeps {
 /** 空闲时多久看一次状态。 */
 export const IDLE_MS = 5000;
 
+/**
+ * 用满预算却零进展的调用，连续 BUDGET_ONLY_LIMIT 次之后（第 4 次起）改按没进展退避（BUG-29）：某一段每次都用满预算却始终推不动时，
+ * 不再每 30 秒推一次、让机器一直忙。任何一次有处理数就重新计。
+ */
+export const BUDGET_ONLY_LIMIT = 3;
+
+/** 这次调用用满了预算、却各段处理数都是 0（没中断、没让行）。 */
+export function budgetOnly(run: PipelineRun | null | undefined): boolean {
+  return (
+    run !== null &&
+    run !== undefined &&
+    run.budget_reached === true &&
+    !run.yielded &&
+    !run.interrupted &&
+    !run.segments.some((segment) => segment.processed > 0)
+  );
+}
+
 /** 后台推进的循环（gui.md 第 6.16 节“后台推进”）：每一步按上一次 `pipeline.run` 自己的返回决定，不只信状态（BUG-28）。 */
 export async function runLoop(deps: LoopDeps): Promise<void> {
   let backoff = 0;
+  let budgetStreak = 0;
   while (!deps.stopped()) {
     if (!deps.ready()) {
       // 前台写命令在跑：不发调用（Rust 一侧已让后台让行），等它结束时唤醒。
@@ -383,7 +401,12 @@ export async function runLoop(deps: LoopDeps): Promise<void> {
       break;
     }
     await deps.refresh();
-    const next = afterRun(outcome.ok, outcome.data);
+    // 让行（yielded，前台写命令让后台让出）不算进去，也不清零（BUG-29）。
+    if (!(outcome.ok && outcome.data?.yielded)) {
+      budgetStreak = outcome.ok && budgetOnly(outcome.data) ? budgetStreak + 1 : 0;
+    }
+    // 连续用满预算却推不动：超过上限后按没进展退避（BUG-29）。
+    const next = budgetStreak > BUDGET_ONLY_LIMIT ? "backoff" : afterRun(outcome.ok, outcome.data);
     if (next === "backoff") {
       // 调用失败，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。
       backoff = nextBackoff(backoff);

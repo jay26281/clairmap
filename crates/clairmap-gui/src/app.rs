@@ -229,6 +229,7 @@ async fn run_command(
     stream: Option<String>,
     urgent: Option<bool>,
     background: Option<bool>,
+    queue: Option<String>,
 ) -> Outcome {
     let channel = match stream {
         None => None,
@@ -269,7 +270,16 @@ async fn run_command(
                 window: window.clone(),
             };
             let urgent = urgent.unwrap_or(false);
-            return bridge::execute_call(&pool, urgent, origin, make, &name, params, &dialogs);
+            return bridge::execute_call(
+                &pool,
+                urgent,
+                origin,
+                queue.as_deref(),
+                make,
+                &name,
+                params,
+                &dialogs,
+            );
         }
         // 其余调用（带进度标记或输出流、后台推进）照旧每次新建引擎；这次调用会写的，前后整池作废（bridge::around_unpooled）。
         let checked = params.clone();
@@ -343,10 +353,15 @@ fn finish_call(app: &AppHandle, token: Option<&str>) {
 }
 
 /// 请求取消一次进行中的调用（gui.md 第 13.10 节）：`token` 是发起调用时给的进度标记。只置起那次调用的中断标志，
-/// 由支持中断的命令自己收尾（如 `llm test` 不再写回档位）；不支持的命令照常做完。返回是否找到这次调用。
+/// 由支持中断的命令自己收尾（如 `llm test` 不再写回档位）；不支持的命令照常做完。
+/// 同一个值也当作普通读取的队列标签（BUG-29）：带这个标签、还在排队的读取摘掉，不执行。
+/// 返回是否找到这次调用，或摘到了排队的读取。切页前刚发出、还没进池的读取会晚于摘除才排进去，摘不到：
+/// 它照常执行，只影响效率，结果由前端丢弃。
 #[tauri::command]
 fn cancel_command(app: AppHandle, token: String) -> bool {
-    app.state::<Interrupts>().cancel(&token)
+    // 同一个标记也是普通读取的队列标签（BUG-29）：排着还没开始的摘掉；已开始的照常做完。
+    let dropped = bridge::cancel_queued(&app.state::<EnginePool>(), &token);
+    app.state::<Interrupts>().cancel(&token) || dropped > 0
 }
 
 /// 命令清单（能力发现，D126）：前端启动时取一次，据此决定页面与动作是否出现。
