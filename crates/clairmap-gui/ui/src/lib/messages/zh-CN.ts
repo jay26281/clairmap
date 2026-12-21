@@ -337,6 +337,7 @@ export const zhCN = {
   "audit.time": "时间",
   "audit.seq": "序号",
   "audit.target": "对象",
+  "audit.target.finding": "打开这条发现",
   "audit.detail": "补充信息",
   "audit.empty": "没有符合条件的事件。",
   "audit.skipped": "有 {count} 条日志链没能打开：",

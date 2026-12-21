@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { decideParams, type FindingItem, type FindingList, type FindingShow } from "./findings";
 import {
   applyDecided,
+  auditFindingRoute,
   batchDraftAfterPicks,
   changedSincePick,
   detailMatches,
@@ -269,5 +270,27 @@ describe("#303 别处改了状态，焦点回来、重新可见时重读", () =>
     expect(syncRowFromDetail(rows, shown)).toBe(true);
     expect(rows[0]).toMatchObject({ state: "confirmed", disposition: { disposition: "confirmed" }, new_evidence_since_decision: 2 });
     expect(rows[1]?.state).toBe("new");
+  });
+});
+
+describe("#305 审计里单条处置的对象可点", () => {
+  const base = { action: "finding_decision", scope: "project:p1", target: "f1", project_id: "p1" };
+
+  it("单条 finding_decision 事件生成跳发现详情的路由", () => {
+    expect(auditFindingRoute(base, "p1")).toEqual({ page: "findings", filters: {}, selected: "f1" });
+  });
+
+  it("批量事件（对象是项目编号）、别的项目的事件、别的动作都不生成", () => {
+    expect(auditFindingRoute({ ...base, target: "p1" }, "p1")).toBeNull();
+    expect(auditFindingRoute({ ...base, scope: "project:p2", project_id: "p2" }, "p1")).toBeNull();
+    expect(auditFindingRoute({ ...base, action: "risk_analyze" }, "p1")).toBeNull();
+    expect(auditFindingRoute({ ...base, target: null }, "p1")).toBeNull();
+    expect(auditFindingRoute(base, null)).toBeNull();
+  });
+
+  it("审计详情里的对象按它画成链接", async () => {
+    const source = await readText("../pages/Audit.svelte");
+    expect(source).toMatch(/auditFindingRoute\(selected, app\.currentId\)/);
+    expect(source).toMatch(/onclick=\{\(\) => navigate\(findingRoute\)\}/);
   });
 });

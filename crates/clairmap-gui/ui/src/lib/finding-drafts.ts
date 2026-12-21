@@ -1,6 +1,7 @@
 // 发现页的处置草稿与批量名单（gui.md 第 13.36 节）：单条与批量各用各的草稿，批量名单记下勾选时的样子。
 // 这里只放不依赖界面状态的纯函数，页面（pages/Findings.svelte）调用它们，测试直接测它们。
 import type { DecideAction, Disposition, DispositionReason, FindingItem, FindingList, FindingShow, FindingState, Severity } from "./findings";
+import type { LogEntry } from "./commands";
 import type { MessageKey } from "./i18n";
 
 /**
@@ -208,4 +209,24 @@ export function syncRowFromDetail(rows: readonly FindingItem[] | undefined, deta
     changed = true;
   }
   return changed;
+}
+
+// —— 审计里单条处置的对象（#305） ——
+
+/**
+ * 审计事件的对象能不能点到发现详情：只有“处置单条发现”（`finding_decision`、对象不是项目编号，
+ * findings.md 第 9.4 节：批量时对象是项目编号）、事件属于当前项目时才给路由；其余动作不在这里做。
+ */
+export function auditFindingRoute(
+  event: Pick<LogEntry, "action" | "scope" | "target" | "project_id">,
+  currentProject: string | null,
+): { page: "findings"; filters: Record<string, never>; selected: string } | null {
+  if (event.action !== "finding_decision" || !currentProject || !event.target) {
+    return null;
+  }
+  const inProject = event.scope === `project:${currentProject}` || event.project_id === currentProject;
+  if (!inProject || event.target === currentProject) {
+    return null;
+  }
+  return { page: "findings", filters: {}, selected: event.target };
 }
