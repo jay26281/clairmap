@@ -25,7 +25,8 @@ pub(crate) use read::entity_stats_page;
 pub(crate) use read::{
     EntityFilter, EntityPredicate, EntityRanking, EvidenceFilter, LiveEntityFilter, Page,
     PageBudget, Position, ReadError, ReadResult, Snapshot, canonical_id, entity_detail,
-    entity_page_with, fold_entity_query, live_entity_page, ranked_entity_page,
+    entity_page_with, fold_entity_query, live_entity_page, prime_risk_labels, ranked_entity_page,
+    risk_assignments, risk_label, risk_members,
 };
 pub(super) use read::{
     MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, PublishedDocument, Support, collect_page, endpoint,

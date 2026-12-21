@@ -1031,6 +1031,51 @@ fn progress_spec(via: Via, id: &str) -> OpSpec {
         .detail(AuditDetail::new().label("op", "graph_maintenance"))
 }
 
+/// 规则装配修订变了时也安排一次写侧核对，哪怕没有资料待投影。
+pub(crate) fn rule_proof_due(view: &Query<'_>, global: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(store::has_current_documents(view)? && rule_version::verified(global, view)?.is_none())
+}
+
+pub(crate) fn refresh_rule_proof(project: &Db, global: &Db, via: Via) -> Result<bool, DbError> {
+    let id = project
+        .kind()
+        .project_id()
+        .ok_or(DbError::InvalidOptions("图谱维护需要项目库"))?;
+    let target = global.read(|g| {
+        Ok(project.read(|view| {
+            if !rule_proof_due(view, g)? {
+                return Ok(None);
+            }
+            // 用发布该图谱的装配选项核对有效指纹，无须重发相同的投影。
+            let options = rule_version::stored(view)?.map_or_else(Default::default, |p| p.options);
+            RuleProof::certify(g, view, active_fingerprint(g, view, options)?, options).map(Some)
+        }))
+    })??;
+    match target {
+        Some(target) => save_current_proof(project, global, via, id, &target),
+        None => Ok(false),
+    }
+}
+
+fn save_current_proof(
+    project: &Db,
+    global: &Db,
+    via: Via,
+    id: &str,
+    target: &RuleProof,
+) -> Result<bool, DbError> {
+    Ok(global.read(|g| {
+        Ok(project.write(progress_spec(via, id), |tx| {
+            let view = tx.query_view();
+            if !target.matches(g, &view)? || rule_version::stored(&view)?.as_ref() == Some(target) {
+                return Ok(false);
+            }
+            rule_version::save(tx, target)?;
+            Ok::<_, SqlError>(true)
+        }))
+    })??)
+}
+
 fn busy(error: &DbError) -> bool {
     matches!(error, DbError::Busy { .. })
         || matches!(error, DbError::Sql(sql) if sql.kind() == SqlErrorKind::Busy)
@@ -1193,14 +1238,7 @@ fn consume(
         Ok(project.read(|v| Ok(rule_version::verified(g, v)?.as_ref() != Some(&target))))
     })??;
     if needs_proof {
-        global.read(|g| {
-            Ok(project.write(progress_spec(via, id), |tx| {
-                if target.matches(g, &tx.query_view())? {
-                    rule_version::save(tx, &target)?;
-                }
-                Ok::<_, SqlError>(())
-            }))
-        })??;
+        save_current_proof(project, global, via, id, &target)?;
     }
     let mut cp = project.read(checkpoint)?;
     if mode == MaintenanceMode::Backfill
@@ -1510,6 +1548,96 @@ pub(crate) fn pipeline_counts(view: &Query<'_>) -> Result<PipelineCounts, SqlErr
     })
 }
 
+/// 已发布且仍可读的投影，带证据所属的解析代次。
+pub(crate) fn published_risk_inputs(view: &Query<'_>) -> Result<Vec<(String, u32)>, SqlError> {
+    view.query_all(
+        "SELECT document_id, published_generation FROM grf_doc_projection
+         WHERE state='current' ORDER BY document_id",
+        &[],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                u32::try_from(row.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?,
+            ))
+        },
+    )
+}
+
+pub(crate) fn risk_input(view: &Query<'_>, doc: &str) -> Result<Option<u32>, SqlError> {
+    view.query_opt(
+        "SELECT published_generation FROM grf_doc_projection WHERE document_id=?1 AND state='current'",
+        &[doc.into()],
+        |row| u32::try_from(row.get_i64(0)?).map_err(|_| SqlError::row_shape(0)),
+    )
+}
+
+/// 发布未完成的资料不提供否定证据。没有上一版的终态失败不影响别的资料。
+pub(crate) fn risk_waiting_documents(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    docs: &[String],
+) -> Result<Vec<String>, SqlError> {
+    if docs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let fingerprint = rule_version::current(global, view)?;
+    let fingerprint = fingerprint.as_deref();
+    let docs = serde_json::to_string(docs).map_err(|_| SqlError::row_shape(0))?;
+    let candidates = view.query_all(
+        &format!(
+            "SELECT p.document_id FROM json_each(?1) j CROSS JOIN grf_doc_projection p
+               ON p.document_id=j.value
+             WHERE (p.state='current' AND p.published_ruleset IS NOT ?2)
+                OR (p.state='pending' AND (p.published_input IS NOT NULL
+                    OR coalesce(p.reason, 'queued') NOT IN ({FAILED_PROJECTION})))"
+        ),
+        &[docs.as_str().into(), fingerprint.into()],
+        |row| row.get_text(0),
+    )?;
+    current_risk_sources(view, candidates)
+}
+
+/// 有上一版的待发布资料，供风险段查找已登记的证据依赖。
+pub(crate) fn risk_republishing_documents(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    let candidates = view.query_all(
+        "SELECT document_id FROM grf_doc_projection
+         WHERE state='pending' AND published_input IS NOT NULL",
+        &[],
+        |row| row.get_text(0),
+    )?;
+    current_risk_sources(view, candidates)
+}
+
+fn current_risk_sources(
+    view: &Query<'_>,
+    candidates: Vec<String>,
+) -> Result<Vec<String>, SqlError> {
+    let mut waiting = Vec::new();
+    for doc in candidates {
+        if ingest::document_visibility(view, &doc)? == Some(ingest::DocumentVisibility::Current)
+            && !history_only(view, &doc)?
+        {
+            waiting.push(doc);
+        }
+    }
+    Ok(waiting)
+}
+
+pub(crate) fn published_risk_count(view: &Query<'_>) -> Result<u64, SqlError> {
+    let count = view.query_i64(
+        "SELECT published_documents FROM grf_projection_state WHERE key='project'",
+        &[],
+    )?;
+    u64::try_from(count).map_err(|_| SqlError::row_shape(0))
+}
+
+pub(crate) fn publication_generation(view: &Query<'_>) -> Result<i64, SqlError> {
+    view.query_i64(
+        "SELECT generation FROM grf_projection_state WHERE key='project'",
+        &[],
+    )
+}
+
 pub(crate) fn pipeline_failures(view: &Query<'_>) -> Result<Vec<jobs::FailureRow>, SqlError> {
     let migrated = crate::infra::db::has_migration(view, "grf", 2)?;
     let attempt_columns = if migrated {
@@ -1539,6 +1667,27 @@ pub(crate) fn retry_pipeline_document(tx: &mut Tx<'_>, document: &str) -> Result
         ),
         &[document.into()],
     )? == 1)
+}
+
+#[cfg(test)]
+pub(crate) fn stage_republication_budget_failure(
+    session: &crate::modules::project::ProjectSession,
+    doc: &str,
+) {
+    session
+        .db
+        .write(OpSpec::new(AuditAction::GraphProject, session.via), |tx| {
+            let old = document(&tx.query_view(), doc)?.expect("夹具已有投影记录");
+            assert!(old.published.is_some(), "夹具必须已有上一版投影");
+            let failed = Document {
+                published: old.published.clone(),
+                pending: old.pending.clone().or_else(|| old.published.clone()),
+                state: DocState::Pending,
+                reason: Some(ProjectionReason::BudgetExceeded),
+            };
+            write_document(tx, doc, Some(&old), &failed)
+        })
+        .unwrap();
 }
 
 #[cfg(test)]
