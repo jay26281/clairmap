@@ -441,7 +441,10 @@ function channelError<T>(): Outcome<T> {
 /** 高吞吐模式（D178）：本进程实际关闭了内存保护时为真；没见到状态时为 null。顶栏据此持续显示标识。 */
 export const throughput = $state({ active: null as boolean | null });
 
-function pushCoreNotices(outcome: Outcome<unknown>): void {
+/** 切换项目时加一（UI-BATCH-2）：切换前发出、切换后才回来的调用，不往新项目推核心提示。 */
+let projectEpoch = 0;
+
+function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch): void {
   // 高吞吐模式的状态说明不进提示区（核心给每条命令都带上），改为顶栏的持续标识。
   const advice = (outcome.advice ?? []).filter((entry) => {
     if (entry.code === "HIGH_THROUGHPUT_ON") {
@@ -461,6 +464,10 @@ function pushCoreNotices(outcome: Outcome<unknown>): void {
       .filter((entry) => entry.action !== undefined)
       .map((entry) => ({ ...entry, sticky: false })),
   ];
+  // 发出之后切换了项目：旧项目的提示不推到新项目上
+  if (epoch !== projectEpoch) {
+    return;
+  }
   for (const entry of shown) {
     const action = entry.action ? noticeAction(entry.action) : undefined;
     // 核心来的：没有归类键的按原文归类，同一句同时只留一条（UI-BATCH-2：曾叠成 3 条“部分内容无法核对……”）
@@ -603,6 +610,7 @@ function rotatePageQueue(): void {
 }
 
 async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean, queue?: string): Promise<Outcome<T>> {
+  const epoch = projectEpoch;
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
@@ -610,25 +618,27 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome);
+  pushCoreNotices(outcome, epoch);
   done();
   return outcome;
 }
 
 /** 带输出流调用（问答）：事件经 `onEvent` 送来；结束后照常把核心的提示放进提示区。 */
 export async function callStreaming<T, E>(name: CommandName, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
+  const epoch = projectEpoch;
   let outcome: Outcome<T>;
   try {
     outcome = await runStreaming<T, E>(name, params, onEvent, token);
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome);
+  pushCoreNotices(outcome, epoch);
   return outcome;
 }
 
 /** 带口令调用（PRS-006）：口令只经过这一次调用，不留在任何状态里。 */
 export async function callWithPassword<T>(name: CommandName, params: object, password: string): Promise<Outcome<T>> {
+  const epoch = projectEpoch;
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
@@ -636,7 +646,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome);
+  pushCoreNotices(outcome, epoch);
   done();
   return outcome;
 }
@@ -708,6 +718,8 @@ export function pendingTotal(): number {
 export async function switchProject(id: string): Promise<Outcome<unknown>> {
   const outcome = await call("project.use", { project: id });
   await refreshProjects();
+  // 切换项目（UI-BATCH-2）：旧项目的核心提示收掉（rotatePageQueue），切换前发出、之后才回来的调用不再推提示
+  projectEpoch += 1;
   rotatePageQueue();
   app.route = { page: "overview" };
   app.overlay = null;
