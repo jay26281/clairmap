@@ -7,7 +7,7 @@
 # Linux 测试经 CLAIRMAP_OCR_MODELS 使用真实 OCR 模型，Ubuntu 24.04 另跑断网冒烟、明文扫描与覆盖率引导测试。
 # 全档在 Windows 第一片复验冒烟，另由 sandbox-matrix 和 windows-2022-checks 在一次性运行器上验证机器级配置。
 # 纯文档与仅界面 PR 使用下列独立任务。推送 main 的纯文档变更继续使用文档检查。
-# Windows 与 PR 的 Ubuntu 24.04 分两片，按互补的名称过滤条件运行工作区测试。快档把共用检查交给第一片。
+# 工作区测试按名称分片，每个平台的各片互补。快档把共用检查交给第一片。
 # 构建缓存由 main 保存，PR 和单独的机器级矩阵只读，同一平台共用 shared-key。
 #
 # 合并的门槛：分支保护只把最后的 gate 任务设为必需检查，由它核对各任务的结果（规则与自测在 scripts/ci-gate.sh）。
@@ -160,18 +160,25 @@ jobs:
         run: cargo xtask crt-static
 
   test:
-    name: test (${{ matrix.os }}${{ matrix.shard != '' && format(' 分片 {0}', matrix.shard) || '' }})
+    name: test (${{ matrix.os }} 分片 ${{ format('{0}/{1}', matrix.k, matrix.n) }})
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.gui_only != 'true'
     strategy:
       fail-fast: false
       matrix:
-        # Ubuntu 22.04 兼容性检查只在推送 main 时运行。PR 将 24.04 分片以缩短核心测试的墙钟时间。
+        # Ubuntu 22.04 兼容性检查只在推送 main 时运行。手动触发走最后一行。
         include: ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"os":"ubuntu-24.04","shard":"1/2"},{"os":"ubuntu-24.04","shard":"2/2"},{"os":"windows-2022","shard":"1/2"},{"os":"windows-2022","shard":"2/2"}]'
+          && '[{"os":"ubuntu-24.04","k":1,"n":2},{"os":"ubuntu-24.04","k":2,"n":2},
+               {"os":"windows-2022","k":1,"n":4},{"os":"windows-2022","k":2,"n":4},
+               {"os":"windows-2022","k":3,"n":4},{"os":"windows-2022","k":4,"n":4}]'
           || github.event_name == 'push'
-          && '[{"os":"ubuntu-22.04","shard":""},{"os":"ubuntu-24.04","shard":""},{"os":"windows-2022","shard":"1/2"},{"os":"windows-2022","shard":"2/2"}]'
-          || '[{"os":"ubuntu-24.04","shard":""},{"os":"windows-2022","shard":"1/2"},{"os":"windows-2022","shard":"2/2"}]') }}
+          && '[{"os":"ubuntu-22.04","k":1,"n":2},{"os":"ubuntu-22.04","k":2,"n":2},
+               {"os":"ubuntu-24.04","k":1,"n":3},{"os":"ubuntu-24.04","k":2,"n":3},{"os":"ubuntu-24.04","k":3,"n":3},
+               {"os":"windows-2022","k":1,"n":4},{"os":"windows-2022","k":2,"n":4},
+               {"os":"windows-2022","k":3,"n":4},{"os":"windows-2022","k":4,"n":4}]'
+          || '[{"os":"ubuntu-24.04","k":1,"n":3},{"os":"ubuntu-24.04","k":2,"n":3},{"os":"ubuntu-24.04","k":3,"n":3},
+               {"os":"windows-2022","k":1,"n":4},{"os":"windows-2022","k":2,"n":4},
+               {"os":"windows-2022","k":3,"n":4},{"os":"windows-2022","k":4,"n":4}]') }}
     runs-on: ${{ matrix.os }}
     # 正常用时：windows-2022 约 45 分钟，Linux 约 25 分钟；依赖有变、缓存只能部分命中时多十来分钟
     timeout-minutes: 120
@@ -235,11 +242,11 @@ jobs:
           node-version: 24
 
       - name: 构建与测试（cargo xtask ci）
-        run: cargo xtask ci ${{ github.event_name != 'pull_request' && '--full' || '' }} ${{ matrix.shard != '' && format('--test-shard {0}', matrix.shard) || '' }}
+        run: cargo xtask ci ${{ github.event_name != 'pull_request' && '--full' || '' }} --test-shard ${{ format('{0}/{1}', matrix.k, matrix.n) }}
 
       # 复用本片构建的 CLI 与独立保存的生产 worker，不在沙箱测试里重新构建。
       - name: M1 断网冒烟、网络观察与明文扫描（Linux）
-        if: runner.os == 'Linux' && matrix.shard != '1/2'
+        if: runner.os == 'Linux' && matrix.k == matrix.n
         shell: bash
         timeout-minutes: 4
         run: |
@@ -252,7 +259,7 @@ jobs:
             --worker "$target/x86_64-unknown-linux-musl/debug/production/clairmap-worker"
 
       - name: M1 冒烟与明文扫描（Windows，仅一片）
-        if: github.event_name != 'pull_request' && runner.os == 'Windows' && matrix.shard == '1/2'
+        if: github.event_name != 'pull_request' && runner.os == 'Windows' && matrix.k == 1
         shell: pwsh
         timeout-minutes: 4
         run: |
@@ -264,7 +271,7 @@ jobs:
 
       # 只给一个 Ubuntu 24.04 实例的测试工件启用 LLVM 覆盖率；稳定版。
       - name: 解析器与入站协议的覆盖率引导测试（ARC-011）
-        if: matrix.os == 'ubuntu-24.04' && matrix.shard != '2/2'
+        if: matrix.os == 'ubuntu-24.04' && matrix.k == 1
         shell: bash
         timeout-minutes: 10
         run: |
@@ -274,7 +281,7 @@ jobs:
 
       # 追溯矩阵在 clippy 与 test 之前就已生成，后面的步骤失败时也上传，方便对照
       - name: 上传追溯矩阵
-        if: always() && matrix.os == 'ubuntu-24.04' && matrix.shard != '2/2'
+        if: always() && matrix.os == 'ubuntu-24.04' && matrix.k == 1
         uses: actions/upload-artifact@v4
         with:
           name: traceability

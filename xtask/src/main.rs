@@ -97,12 +97,12 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         可执行文件也报错（ADR-0026 补充：静态链接 C 运行库）。其他平台什么也不做
   checks                只跑秒级检查：fmt 与 schema / ontology / reqs / arch / trace（与 ci 开头的那几步是同一份定义）；
                         只改了文档的变更在 GitHub 工作流里跑它（docs-checks 任务），不构建核心、不跑 clippy 与 test
-  ci [--full] [--test-shard 1/2|2/2]
+  ci [--full] [--test-shard k/n]
                         缺省为 PR 快档，跳过函数名以 slow_ci_ 开头的测试。--full 跑这些测试及额外的 clippy 与 worker 构建组合
                         先检查工具链与 Perl，再跑 checks；Windows 与 macOS 还构建桌面界面前端；然后 clippy、构建两种 worker、
                         eval-extract 与 eval-findings（快档跑样本，全档另跑行业与噪声）、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
                         两档都跑完整抽取语料与基线；快档的 worker 测试只跑一次（Linux 用 musl，Windows 用 MSVC，均带 test-kinds）
-                        --test-shard 按名称拆分工作区测试，两片合起来等于不分片；快档的 clippy、评测、worker 测试等共用步骤由第一片负责
+                        --test-shard 按名称把工作区测试拆为 2、3 或 4 片，各片合起来等于不分片；快档共用检查由第一片负责
                         Linux 需安装 musl Rust 目标并用 Zig 0.17 构建 UnRAR（CLAIRMAP_ZIG 或 PATH）；CI 环境下构建带 --locked";
 
 fn main() -> ExitCode {
@@ -223,14 +223,14 @@ fn check_host_toolchain() -> Result<()> {
     }
 }
 
-/// 工作区测试按 libtest 名称过滤分为两片。第一片正向匹配，第二片取补集。
+/// 工作区测试按 libtest 名称过滤，片号从 1 开始。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TestShard {
-    First,
-    Second,
+struct TestShard {
+    k: usize,
+    n: usize,
 }
 
-/// 全档与 Linux 快档的分组。非核心测试也按同一过滤器分配。
+/// 保留既有 1/2、2/2 的分法。非核心测试也按同一过滤器分配。
 const SHARD_FILTERS: &[&str] = &[
     "modules::ingest",
     "modules::extract",
@@ -243,39 +243,99 @@ const SHARD_FILTERS: &[&str] = &[
 /// 抵消第一片移走的导入长测和第二片其余 CLI 端到端测试的耗时。
 const WINDOWS_FAST_EXTRA_FILTERS: &[&str] = &["modules::graph", "modules::llm", "modules::parse"];
 
+// 三片把导入与沙箱长测交给第二片，给第一片的风险评测和 worker 测试留出时间。
+const THREE_SHARD_FILTERS: &[&[&str]] = &[
+    &[
+        "modules::extract",
+        "modules::project",
+        "modules::graph",
+        "modules::parse",
+        "doctor::tests",
+        "commands::rule_tests",
+    ],
+    &[
+        "modules::ingest",
+        "infra::sandbox",
+        "modules::llm",
+        "modules::rsk",
+        "slow_ci_ing_",
+        "slow_ci_nfr_005",
+    ],
+];
+
+// Windows 的旧补集较重。四片把核心重模块与相应的 CLI 端到端用例分开。
+const FOUR_SHARD_FILTERS: &[&[&str]] = &[
+    &[
+        "modules::extract",
+        "modules::project",
+        "modules::search",
+        "doctor::tests",
+        "commands::rule_tests",
+    ],
+    &[
+        "modules::ingest",
+        "infra::sandbox",
+        "modules::parse",
+        "slow_ci_ing_",
+        "slow_ci_nfr_005",
+    ],
+    &[
+        "modules::graph",
+        "modules::llm",
+        "modules::rsk",
+        "modules::resolve",
+        "grf_",
+        "llm_",
+    ],
+];
+
 /// 测试函数名的前缀。libtest 把被跳过的测试记为 filtered out。
 const SLOW_TEST_PREFIX: &str = "slow_ci_";
 
 impl TestShard {
-    /// 解析 `--test-shard` 的取值（`1/2` 或 `2/2`）；没有这个参数时返回 `None`，ci 的行为与不分片时完全相同。
+    /// 缺省不分片，出现分片参数时必须给出有效的片号与总片数。
     fn parse(args: &[String]) -> Result<Option<Self>> {
-        if !has_flag(args, "--test-shard") {
+        const USAGE: &str = "用法：--test-shard k/n，n 为 2、3 或 4，k 为 1 到 n";
+        let mut flags = args
+            .iter()
+            .enumerate()
+            .filter(|(_, arg)| *arg == "--test-shard" || arg.starts_with("--test-shard="));
+        let Some((index, flag)) = flags.next() else {
             return Ok(None);
-        }
-        match flag_value(args, "--test-shard").as_deref() {
-            Some("1/2") => Ok(Some(Self::First)),
-            Some("2/2") => Ok(Some(Self::Second)),
-            Some(other) => bail!("--test-shard 只接受 1/2 或 2/2，收到：{other}"),
-            None => bail!("--test-shard 缺少取值（1/2 或 2/2）"),
-        }
+        };
+        anyhow::ensure!(flag == "--test-shard" && flags.next().is_none(), "{USAGE}");
+        let value = args.get(index + 1).context(USAGE)?;
+        let (k, n) = value.split_once('/').context(USAGE)?;
+        let k = k.parse::<usize>().context(USAGE)?;
+        let n = n.parse::<usize>().context(USAGE)?;
+        anyhow::ensure!((2..=4).contains(&n) && (1..=n).contains(&k), "{USAGE}");
+        Ok(Some(Self { k, n }))
     }
 
     /// 附加在 `cargo test ... --` 之后的参数。
     fn test_args(self, full: bool, os: sandbox_matrix::Os) -> Vec<String> {
-        let extra = if !full && os == sandbox_matrix::Os::Windows {
-            WINDOWS_FAST_EXTRA_FILTERS
-        } else {
-            &[]
-        };
-        let filters = SHARD_FILTERS.iter().chain(extra);
-        let mut args = Vec::new();
-        match self {
-            Self::First => args.extend(filters.map(|word| (*word).to_string())),
-            Self::Second => {
-                for word in filters {
-                    args.extend(["--skip".to_string(), (*word).to_string()]);
-                }
+        let windows_words;
+        let windows_groups;
+        let groups: &[&[&str]] = match self.n {
+            2 if !full && os == sandbox_matrix::Os::Windows => {
+                windows_words = [SHARD_FILTERS, WINDOWS_FAST_EXTRA_FILTERS].concat();
+                windows_groups = [windows_words.as_slice()];
+                &windows_groups
             }
+            2 => &[SHARD_FILTERS],
+            3 => THREE_SHARD_FILTERS,
+            4 => FOUR_SHARD_FILTERS,
+            _ => unreachable!("分片参数已经校验"),
+        };
+
+        // 本组正向匹配，并排除前面各组。最后一片只排除前面的组。
+        let index = self.k - 1;
+        let mut args = Vec::new();
+        if let Some(words) = groups.get(index) {
+            args.extend(words.iter().map(|word| (*word).to_string()));
+        }
+        for word in groups[..index].iter().flat_map(|words| words.iter()) {
+            args.extend(["--skip".to_string(), (*word).to_string()]);
         }
         args
     }
@@ -369,7 +429,7 @@ fn quick_checks(root: &Path) -> Result<()> {
 fn ci(root: &Path, rest: &[String]) -> Result<()> {
     let full = has_flag(rest, "--full");
     let shard = TestShard::parse(rest)?;
-    let first_or_unsharded = shard != Some(TestShard::Second);
+    let first_or_unsharded = shard.is_none_or(|shard| shard.k == 1);
     let shared_checks = full || first_or_unsharded;
     if full {
         println!("CI 全档：运行含 {SLOW_TEST_PREFIX} 标记的慢测试");
@@ -377,7 +437,7 @@ fn ci(root: &Path, rest: &[String]) -> Result<()> {
         println!("CI 快档：跳过 {SLOW_TEST_PREFIX} 标记的慢测试，libtest 计为 filtered out");
     }
     if !shared_checks {
-        println!("CI 快档第二片：clippy、抽取与风险评测及其他共用检查由第一片运行");
+        println!("CI 快档：clippy、抽取与风险评测及其他共用检查由第一片运行");
     }
     check_host_toolchain()?;
     // openssl-src 需要可用的 perl（Windows：原生 Windows Perl；Linux 与 macOS：完整 perl），
@@ -588,60 +648,126 @@ mod tests {
     }
 
     #[test]
-    fn ci_test_shard_arg_is_optional_and_strict() {
-        let none: Vec<String> = Vec::new();
-        assert_eq!(super::TestShard::parse(&none).unwrap(), None);
-        let first = vec!["--test-shard".to_string(), "1/2".to_string()];
-        assert_eq!(
-            super::TestShard::parse(&first).unwrap(),
-            Some(super::TestShard::First)
-        );
-        let second = vec!["--test-shard".to_string(), "2/2".to_string()];
-        assert_eq!(
-            super::TestShard::parse(&second).unwrap(),
-            Some(super::TestShard::Second)
-        );
-        for bad in [
-            vec!["--test-shard".to_string(), "3/4".to_string()],
-            vec!["--test-shard".to_string()],
+    fn arc_010_ci_test_shard_arg_is_optional_and_strict() {
+        assert_eq!(super::TestShard::parse(&[]).unwrap(), None);
+        for value in [
+            "0/3", "4/3", "1/0", "a/b", "1/3/4", "1/1", "1/5", "--full", "",
         ] {
-            assert!(super::TestShard::parse(&bad).is_err(), "{bad:?}");
+            let mut args = vec!["--test-shard".into()];
+            if !value.is_empty() {
+                args.push(value.into());
+            }
+            let error = super::TestShard::parse(&args).unwrap_err().to_string();
+            assert!(error.contains("--test-shard k/n"), "{args:?}: {error}");
         }
+        assert!(super::TestShard::parse(&["--test-shard=0/3".into()]).is_err());
+        assert!(
+            super::TestShard::parse(&["--test-shard".into(), "1/2".into(), "--test-shard".into()])
+                .is_err()
+        );
+    }
+
+    fn shard_args(k: u8, n: u8, full: bool, os: super::sandbox_matrix::Os) -> Vec<String> {
+        let shard = super::TestShard::parse(&["--test-shard".into(), format!("{k}/{n}")])
+            .unwrap()
+            .unwrap();
+        let mut args = Vec::new();
+        super::append_test_filters(&mut args, full, os, Some(shard));
+        args
+    }
+
+    #[test]
+    fn arc_010_ci_two_shards_keep_the_original_arguments() {
+        use super::sandbox_matrix::Os;
+
+        for os in [Os::Linux, Os::Windows] {
+            for full in [false, true] {
+                let mut words = vec![
+                    "modules::ingest",
+                    "modules::extract",
+                    "doctor::tests",
+                    "modules::project",
+                    "infra::sandbox",
+                    "commands::rule_tests",
+                ];
+                if !full && os == Os::Windows {
+                    words.extend(["modules::graph", "modules::llm", "modules::parse"]);
+                }
+                let mut first = vec!["--"];
+                first.extend(words.iter().copied());
+                let mut second = vec!["--"];
+                second.extend(words.into_iter().flat_map(|word| ["--skip", word]));
+                if !full {
+                    first.extend(["--skip", "slow_ci_"]);
+                    second.extend(["--skip", "slow_ci_"]);
+                }
+                assert_eq!(shard_args(1, 2, full, os), first);
+                assert_eq!(shard_args(2, 2, full, os), second);
+            }
+        }
+    }
+
+    // libtest 正向词之间取并集，命中任意 --skip 就排除。
+    fn libtest_selects(args: &[String], name: &str) -> bool {
+        let mut args = args.iter().skip(1);
+        let mut positives = Vec::new();
+        while let Some(arg) = args.next() {
+            if arg == "--skip" {
+                if name.contains(args.next().unwrap()) {
+                    return false;
+                }
+            } else {
+                positives.push(arg);
+            }
+        }
+        positives.is_empty() || positives.into_iter().any(|word| name.contains(word))
     }
 
     #[test]
     fn arc_010_ci_shards_are_complementary_in_each_mode() {
         use super::sandbox_matrix::Os;
 
-        for os in [Os::Linux, Os::Windows] {
+        for os in [Os::Linux, Os::Windows, Os::Other] {
             for full in [false, true] {
-                let mut first = Vec::new();
-                super::append_test_filters(&mut first, full, os, Some(super::TestShard::First));
-                let mut second = Vec::new();
-                super::append_test_filters(&mut second, full, os, Some(super::TestShard::Second));
-                assert_eq!(first.remove(0), "--");
-                assert_eq!(second.remove(0), "--");
-                if !full {
-                    assert_eq!(first.pop().as_deref(), Some(super::SLOW_TEST_PREFIX));
-                    assert_eq!(first.pop().as_deref(), Some("--skip"));
-                    assert_eq!(second.pop().as_deref(), Some(super::SLOW_TEST_PREFIX));
-                    assert_eq!(second.pop().as_deref(), Some("--skip"));
-                }
-                assert!(!first.is_empty() && first.iter().all(|filter| !filter.is_empty()));
-                let (excluded, remainder) = second.as_chunks::<2>();
-                assert!(remainder.is_empty());
-                assert_eq!(excluded.len(), first.len());
-                for (filter, [skip, excluded]) in first.iter().zip(excluded) {
-                    assert_eq!(skip, "--skip");
-                    assert_eq!(filter, excluded);
+                let mut unsharded = Vec::new();
+                super::append_test_filters(&mut unsharded, full, os, None);
+                for n in 2..=4 {
+                    let shards: Vec<_> = (1..=n).map(|k| shard_args(k, n, full, os)).collect();
+                    let words: std::collections::BTreeSet<_> = shards
+                        .iter()
+                        .flatten()
+                        .filter(|arg| !arg.starts_with('-') && arg.as_str() != "slow_ci_")
+                        .collect();
+                    for left in &words {
+                        for right in &words {
+                            for prefix in ["", "slow_ci_"] {
+                                let name = format!("{left}::{prefix}{right}_test");
+                                let count = shards
+                                    .iter()
+                                    .filter(|args| libtest_selects(args, &name))
+                                    .count();
+                                assert_eq!(
+                                    count,
+                                    usize::from(libtest_selects(&unsharded, &name)),
+                                    "{os:?} full={full} n={n} {name}",
+                                );
+                            }
+                        }
+                    }
+                    assert_eq!(
+                        shards
+                            .iter()
+                            .position(|args| libtest_selects(args, "a_new_unmatched_test")),
+                        Some(usize::from(n - 1)),
+                    );
+                    if n > 2 {
+                        let overlap = "modules::extract::modules::ingest::a_test";
+                        assert!(libtest_selects(&shards[0], overlap));
+                        assert!(!libtest_selects(&shards[1], overlap));
+                    }
                 }
             }
         }
-        let mut unsharded = Vec::new();
-        super::append_test_filters(&mut unsharded, true, Os::Linux, None);
-        assert!(unsharded.is_empty());
-        super::append_test_filters(&mut unsharded, false, Os::Linux, None);
-        assert_eq!(unsharded, ["--", "--skip", super::SLOW_TEST_PREFIX]);
     }
 
     #[test]

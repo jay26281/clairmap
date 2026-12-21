@@ -60,6 +60,71 @@ judge() {
   return "$failed"
 }
 
+# needs.test.result 只汇总已创建的片。自测另外核对工作流声明的片是否齐全。
+self_test_matrix() {
+  python3 -I - "$(dirname -- "${BASH_SOURCE[0]}")/../workflows/ci.yml" <<'PY'
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import sys
+
+workflow = Path(sys.argv[1]).read_text(encoding="utf-8")
+jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S))
+# 这里只读 test 矩阵的三个 JSON 分支与 gate 的行内 needs。
+matrix = re.search(
+    r"^ +include: \$\{\{ fromJSON\(github\.event_name == 'pull_request'\s+"
+    r"&& '(\[[^']+\])'\s+\|\| github\.event_name == 'push'\s+"
+    r"&& '(\[[^']+\])'\s+\|\| '(\[[^']+\])'\) \}\}$",
+    jobs.get("test", ""),
+    re.M,
+)
+gate = re.search(r"^ +needs: \[([^\]]*)\]$", jobs.get("gate", ""), re.M)
+if matrix is None or gate is None:
+    sys.exit("自测不符：无法读取 ci.yml 的 test 矩阵或 gate.needs")
+
+expected = {
+    "pull_request": {"ubuntu-24.04": 2, "windows-2022": 4},
+    "push": {"ubuntu-22.04": 2, "ubuntu-24.04": 3, "windows-2022": 4},
+    "workflow_dispatch": {"ubuntu-24.04": 3, "windows-2022": 4},
+}
+rows = {
+    event: json.loads(encoded)
+    for event, encoded in zip(expected, matrix.groups(), strict=True)
+}
+needs = {job.strip() for job in gate[1].split(",")}
+
+
+def matrix_error(rows, needs):
+    if "test" not in needs:
+        return "gate.needs 缺少 test"
+    for event, platforms in expected.items():
+        required = Counter(
+            (os, k, n) for os, n in platforms.items() for k in range(1, n + 1)
+        )
+        actual = Counter((row["os"], row["k"], row["n"]) for row in rows[event])
+        if actual != required:
+            return f"{event} 缺少 {list((required - actual).elements())}，多出 {list((actual - required).elements())}"
+    return None
+
+
+if error := matrix_error(rows, needs):
+    sys.exit(f"自测不符：{error}")
+pr = rows["pull_request"]
+middle = {"os": "windows-2022", "k": 3, "n": 4}
+missing = [row for row in pr if row != middle]
+duplicate = missing + [{"os": "windows-2022", "k": 2, "n": 4}]
+for label, trial, trial_needs in [
+    ("少了中间一片", {**rows, "pull_request": missing}, needs),
+    ("有重复片", {**rows, "pull_request": duplicate}, needs),
+    ("gate.needs 缺少 test", rows, needs - {"test"}),
+]:
+    if matrix_error(trial, trial_needs) is None:
+        sys.exit(f"自测不符：{label} 应当失败")
+print(f"矩阵自测通过（{len(rows)} 个事件、{sum(map(len, rows.values()))} 个分片、3 个反例）")
+PY
+}
+
 # 自测：每一行是“期望（pass / fail）| 事件 | docs_only | gui_only | 各任务的结果”。
 self_test() {
   local cases=(
@@ -74,6 +139,7 @@ self_test() {
     "pass|workflow_dispatch|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=success supply-chain=success"
     # 任何一个失败或被取消
     "fail|pull_request|false|false|changes=success docs-checks=skipped test=failure sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
+    "fail|workflow_dispatch|false|false|changes=success docs-checks=skipped test=cancelled sandbox-matrix=success windows-2022-checks=success supply-chain=success"
     "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=failure supply-chain=success"
     "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=cancelled windows-2022-checks=success supply-chain=success"
     "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=failure"
@@ -119,6 +185,7 @@ self_test() {
     return 1
   fi
   echo "自测通过（${#cases[@]} 例）"
+  self_test_matrix
 }
 
 if [ "${1:-}" = --self-test ]; then
