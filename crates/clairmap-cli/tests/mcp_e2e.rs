@@ -1,6 +1,8 @@
 //! 脚本化客户端通过真实进程验证 stdio 与本机授权。
 
 mod common;
+#[path = "mcp_e2e/template_drop.rs"]
+mod template_drop;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
