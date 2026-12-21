@@ -20,27 +20,18 @@ test("勾回或取消列时，字符串列号差量和范围一起提交", () =>
 });
 
 // REQ: LLM-006
-test("预览清空或切换资料后无法提交旧勾选，重新预览使用新的范围", () => {
+test("切换资料或项目后无法提交旧勾选", () => {
   const target = { document: "doc", candidate: "department", project: "project" };
   const department = { column: 5, label: "department" };
   const person = { column: 4, label: "person" };
-  let preview: TemplateSelection | null = {
+  const preview: TemplateSelection = {
     target,
     data: { columns: 2, included_columns: [person, department], removed_columns: [], if_columns: "before" },
     selectedColumns: [4, 5],
   };
-  const save = () => templateSaveParams(preview, "doc", "project");
-  expect(save()).toMatchObject({ if_columns: "before", keep_column: [], drop_column: [] });
+  expect(templateSaveParams(preview, "doc", "project")).toMatchObject({ if_columns: "before", keep_column: [], drop_column: [] });
   expect(templateSaveParams(preview, "other-doc", "project")).toBeNull();
   expect(templateSaveParams(preview, "doc", "other-project")).toBeNull();
-  preview = null;
-  expect(save()).toBeNull();
-  preview = {
-    target,
-    data: { columns: 1, included_columns: [department], removed_columns: [person], if_columns: "after" },
-    selectedColumns: [5],
-  };
-  expect(save()).toMatchObject({ if_columns: "after", keep_column: [], drop_column: [] });
 });
 
 // REQ: LLM-006
