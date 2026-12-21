@@ -1,6 +1,6 @@
 //! 写入模型提及的事务边界（D116、D154）。抽取模块拥有事实，不依赖模型队列或调用。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use clairmap_contracts::common::Span;
 use clairmap_contracts::ir::BlockKind;
@@ -480,7 +480,7 @@ pub(crate) fn retired_model_headers_since(
     view: &Query<'_>,
     document: &str,
     after: i64,
-) -> Result<HashSet<String>, SqlError> {
+) -> Result<HashMap<String, i64>, SqlError> {
     store::retired_model_headers_since(view, document, EXTRACTOR, VERSION, after)
 }
 

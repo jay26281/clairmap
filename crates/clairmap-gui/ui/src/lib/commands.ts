@@ -1155,13 +1155,14 @@ export interface LlmTemplatePreviewResult {
   columns: number;
   included_columns: LlmTemplateColumn[];
   removed_columns: LlmTemplateColumn[];
+  if_columns: string;
 }
 
 export interface LlmTemplateSaveResult {
   columns: number;
   changed: boolean;
-  removed_columns: LlmTemplateColumn[];
-  restored_columns: LlmTemplateColumn[];
+  removed_columns?: LlmTemplateColumn[];
+  restored_columns?: LlmTemplateColumn[];
 }
 
 export interface LlmModelDictionaryChange {

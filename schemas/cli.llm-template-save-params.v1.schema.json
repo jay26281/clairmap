@@ -22,7 +22,7 @@
     },
     "if_columns": {
       "default": null,
-      "description": "确认时固定的范围。未提供时由确认流程填入。",
+      "description": "预览或确认时固定的范围。未提供时由确认流程填入。",
       "type": [
         "string",
         "null"

@@ -426,30 +426,43 @@ pub(crate) fn retire_model_column(
     )? as u64)
 }
 
-/// 只有较新墓碑、没有生效模型提及的表头块。只读列归属与状态，不取提及原文。
+/// 只读较新的退役修订。规则接管可以退役模型提及，同时让该列继续支持活跃的规则提及。
 pub(in super::super) fn retired_model_headers_since(
     view: &Query<'_>,
     document: &str,
     extractor: &str,
     version: &str,
     after: i64,
-) -> Result<HashSet<String>, SqlError> {
+) -> Result<HashMap<String, i64>, SqlError> {
     view.query_all(
-        "SELECT json_extract(c.value, '$.value') AS header \
-         FROM ext_mention m JOIN json_each(m.attributes) c \
-         WHERE m.document_id = ?1 AND m.extractor_id = ?2 AND m.extractor_version = ?3 \
-           AND json_extract(c.value, '$.name') = 'model_column' \
-           AND EXISTS (SELECT 1 FROM json_each(m.attributes) p \
-               WHERE json_extract(p.value, '$.name') = 'source_partition' \
-                 AND json_extract(p.value, '$.value') = 'header_map') \
-         GROUP BY header HAVING min(m.deleted) = 1 AND max(m.updated_hlc) > ?4",
+        "WITH retired AS ( \
+             SELECT json_extract(c.value, '$.value') AS header, max(m.updated_hlc) AS revision \
+             FROM ext_mention m JOIN json_each(m.attributes) c \
+             WHERE m.document_id = ?1 AND m.extractor_id = ?2 AND m.extractor_version = ?3 \
+               AND json_extract(c.value, '$.name') = 'model_column' \
+               AND EXISTS (SELECT 1 FROM json_each(m.attributes) p \
+                   WHERE json_extract(p.value, '$.name') = 'source_partition' \
+                     AND json_extract(p.value, '$.value') = 'header_map') \
+             GROUP BY header HAVING min(m.deleted) = 1 AND max(m.updated_hlc) > ?4 \
+         ), live_support AS ( \
+             SELECT DISTINCT json_extract( \
+                 CASE WHEN json_valid(a.value ->> '$.value') THEN a.value ->> '$.value' END, \
+                 '$.header') AS header \
+             FROM ext_mention r JOIN json_each(r.attributes) a \
+             WHERE r.document_id = ?1 AND r.extractor_id = ?5 AND r.deleted = 0 \
+               AND a.value ->> '$.name' = ?6 \
+         ) \
+         SELECT retired.header, retired.revision FROM retired \
+         LEFT JOIN live_support USING (header) WHERE live_support.header IS NULL",
         &[
             document.into(),
             extractor.into(),
             version.into(),
             after.into(),
+            clairmap_rules::ENGINE_ID.into(),
+            super::super::column::SCORE_ATTRIBUTE.into(),
         ],
-        |row| row.get_text(0),
+        |row| Ok((row.get_text(0)?, row.get_i64(1)?)),
     )
     .map(|headers| headers.into_iter().collect())
 }

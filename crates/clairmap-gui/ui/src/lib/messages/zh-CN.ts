@@ -919,6 +919,8 @@ export const zhCN = {
   "analysis.template.review": "核对并保存",
   "analysis.template.saved": "已保存为模板：{columns} 列。",
   "analysis.template.same": "同样的模板已经存在（{columns} 列），没有改写。",
+  "analysis.template.removed": "去掉了：{columns}。",
+  "analysis.template.restored": "加回了：{columns}。",
   "llm.task.classify": "分类",
   "llm.task.header_map": "表头映射",
   "llm.task.note_extract": "笔记抽取",

@@ -991,10 +991,11 @@ pub struct LlmTemplatePreviewResult {
     /// 默认拟保存的列数。
     pub columns: u32,
     /// 默认拟保存的列。
-    #[serde(default)]
     pub included_columns: Vec<LlmTemplateColumn>,
     /// 默认排除的列。
     pub removed_columns: Vec<LlmTemplateColumn>,
+    /// 本次预览的列范围，作为确认保存的 `if_columns` 传回。
+    pub if_columns: String,
 }
 
 /// 确认保存一张表的映射。只能经交互式 CLI 或 GUI 由用户亲自确认。
@@ -1011,7 +1012,7 @@ pub struct LlmTemplateSaveParams {
     /// 要手动排除的列号，每项为从 1 起算的整数文本。
     #[serde(default)]
     pub drop_column: Vec<String>,
-    /// 确认时固定的范围。未提供时由确认流程填入。
+    /// 预览或确认时固定的范围。未提供时由确认流程填入。
     #[serde(default)]
     pub if_columns: Option<String>,
     /// 命令级项目覆盖。

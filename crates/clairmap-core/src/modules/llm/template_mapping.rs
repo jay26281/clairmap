@@ -297,6 +297,11 @@ fn column_revocation_key(document: &str, generation: u32, header: &str) -> Strin
     format!("llm:header_revocation_v1:{document}:{generation}:{header}")
 }
 
+fn column_marker(value: &str) -> Option<(&str, i64)> {
+    let (state, revision) = value.split_once(':')?;
+    Some((state, revision.parse().ok()?))
+}
+
 /// 在撤销写事务内为当前表头登记记号，包含没有独立模型提及的列。
 pub(crate) fn record_column_revocation(
     tx: &mut Tx<'_>,
@@ -322,7 +327,7 @@ pub(crate) fn record_column_revocation(
         meta_set(
             tx,
             &column_revocation_key(document, ir.generation, header),
-            REVOKED,
+            &format!("{REVOKED}:{}", tx.hlc_packed()),
         )?;
     }
     Ok(())
@@ -335,10 +340,11 @@ pub(super) fn clear_reapplied_columns(
     generation: u32,
     columns: &[extract::ColumnHint],
 ) -> Result<(), SqlError> {
+    let value = format!("{APPLIED}:{}", tx.hlc_packed());
     for column in columns {
         let key = column_revocation_key(document, generation, &column.header_id);
-        if meta_get(&tx.query_view(), &key)?.as_deref() == Some(REVOKED) {
-            meta_set(tx, &key, APPLIED)?;
+        if meta_get(&tx.query_view(), &key)?.is_some() {
+            meta_set(tx, &key, &value)?;
         }
     }
     Ok(())
@@ -388,7 +394,7 @@ fn load_confirmation(
     };
     let mut mapping = Mapping::new();
     let mut revoked = BTreeSet::new();
-    let mut unknown = Vec::new();
+    let mut check_tombstones = Vec::new();
     let mut anchored = false;
     for row in &rows {
         if row.state != "accepted" || row.reason.is_some() {
@@ -400,26 +406,31 @@ fn load_confirmation(
                 return Ok(Err(unavailable()));
             }
             let key = column_revocation_key(document, input.generation, &h.block_id);
-            match meta_get(view, &key)?.as_deref() {
-                Some(REVOKED) => {
+            let marker = meta_get(view, &key)?;
+            match marker.as_deref().and_then(column_marker) {
+                Some((REVOKED, revision)) if revision > job.updated_hlc => {
                     revoked.insert(h.column);
                 }
-                Some(APPLIED) => {}
-                _ => unknown.push(h),
+                Some((APPLIED, revision)) => check_tombstones.push((h, revision)),
+                _ => check_tombstones.push((h, job.updated_hlc)),
             }
         }
     }
     if !anchored {
         return Ok(Err(unavailable()));
     }
-    if !unknown.is_empty() {
-        // 块 ID 可以跨解析代次重用。只认晚于本次已完成映射的墓碑，排除以前任务留下的记录。
+    if !check_tombstones.is_empty() {
+        // 块 ID 可以跨解析代次重用。墓碑须晚于本次映射，也须晚于已有的重新应用记号。
         let retired = extract::retired_model_headers_since(view, document, job.updated_hlc)?;
         revoked.extend(
-            unknown
+            check_tombstones
                 .into_iter()
-                .filter(|h| retired.contains(&h.block_id))
-                .map(|h| h.column),
+                .filter(|(h, after)| {
+                    retired
+                        .get(&h.block_id)
+                        .is_some_and(|revision| revision > after)
+                })
+                .map(|(h, _)| h.column),
         );
     }
     Ok(Ok(ConfirmationMapping {
@@ -507,6 +518,14 @@ impl ConfirmationMapping {
         }
         Ok(selection)
     }
+
+    fn select_for_save(self, params: &LlmTemplateSaveParams) -> Result<Selection, LlmError> {
+        let selection = self.select(&params.keep_column, &params.drop_column)?;
+        if selection.mapping.is_empty() {
+            return Err(LlmError::Usage("保存模板至少要选择一列".into()));
+        }
+        Ok(selection)
+    }
 }
 
 pub(crate) fn preview(
@@ -514,10 +533,11 @@ pub(crate) fn preview(
     document: &str,
     candidate: &str,
 ) -> Result<LlmTemplatePreviewResult, LlmError> {
-    let selection = session
+    let confirmed = session
         .db
-        .read(|view| load_confirmation(view, document, candidate))??
-        .select(&[], &[])?;
+        .read(|view| load_confirmation(view, document, candidate))??;
+    let if_columns = confirmed.scope()?;
+    let selection = confirmed.select(&[], &[])?;
     Ok(LlmTemplatePreviewResult {
         columns: selection.mapping.len() as u32,
         included_columns: selection
@@ -530,6 +550,7 @@ pub(crate) fn preview(
             })
             .collect(),
         removed_columns: selection.removed_columns,
+        if_columns,
     })
 }
 
@@ -539,7 +560,9 @@ fn checked_scope(
 ) -> Result<String, LlmError> {
     let scope = confirmed.scope()?;
     if expected.is_some_and(|expected| expected != scope) {
-        return Err(LlmError::Conflict("拟保存的列已变化，请重新确认".into()));
+        return Err(LlmError::Conflict(
+            "拟保存的列已变化，请重新核对并选择要保存的列".into(),
+        ));
     }
     Ok(scope)
 }
@@ -554,7 +577,7 @@ pub(crate) fn confirmation_text(
         .db
         .read(|view| load_confirmation(view, document, &params.candidate))??;
     let scope = checked_scope(&confirmed, params.if_columns.as_deref())?;
-    let selection = confirmed.select(&params.keep_column, &params.drop_column)?;
+    let selection = confirmed.select_for_save(params)?;
     let columns: Vec<_> = selection
         .mapping
         .iter()
@@ -581,7 +604,7 @@ pub(crate) fn confirmation_text(
             entry.name_zh()
         );
     }
-    if session.via == Via::Cli && !selection.mapping.is_empty() {
+    if session.via == Via::Cli {
         text.push_str("\n升级前的部分撤销可能无法识别。如需排除其他列，请取消后用 --drop-column <列号> 重新运行。");
     }
     Ok((text, scope))
@@ -613,7 +636,7 @@ pub(crate) fn save_confirmed(
         |tx| -> Result<LlmTemplateSaveResult, LlmError> {
             let confirmed = load_confirmation(&tx.query_view(), document, &params.candidate)??;
             checked_scope(&confirmed, params.if_columns.as_deref())?;
-            let selection = confirmed.select(&params.keep_column, &params.drop_column)?;
+            let selection = confirmed.select_for_save(params)?;
             let mapping =
                 serde_json::to_string(&selection.mapping).map_err(|_| SqlError::row_shape(0))?;
             let changed = store::save_header_template(tx, &selection.fingerprint, &mapping)?;

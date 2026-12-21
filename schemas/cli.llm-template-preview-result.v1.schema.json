@@ -35,8 +35,11 @@
       "minimum": 0,
       "type": "integer"
     },
+    "if_columns": {
+      "description": "本次预览的列范围，作为确认保存的 `if_columns` 传回。",
+      "type": "string"
+    },
     "included_columns": {
-      "default": [],
       "description": "默认拟保存的列。",
       "items": {
         "$ref": "#/$defs/LlmTemplateColumn"
@@ -53,7 +56,9 @@
   },
   "required": [
     "columns",
-    "removed_columns"
+    "included_columns",
+    "removed_columns",
+    "if_columns"
   ],
   "title": "LlmTemplatePreviewResult",
   "type": "object"
