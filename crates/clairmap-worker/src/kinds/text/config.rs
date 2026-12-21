@@ -16,7 +16,9 @@
 //!
 //! 每种格式都先把整份输入读进内存（配置文件不是 1 GB 的日志；受取数配额约束，超出的字节计为略去并标 `truncated`），
 //! 在缓冲区上解析，把块描述攒进 [`Collected`]；**只有整份文档解析成功才发射**——语法错误或超过嵌套深度时一个块都不发，
-//! 返回 [`ConfigOutcome::Fallback`]，调用方按 `clairmap.text` 的行组分块从头重来。这样“不要产出半份结果后再失败”由构造保证。
+//! 返回 [`ConfigOutcome::Fallback`]，调用方按 `clairmap.text` 的行组分块从头重来。
+//! 发块前逐行核对源文，只接受能对上键路径、值、正文、合法语法或已精确计入略去的范围。
+//! 核对失败也从头按行组分块，另以元数据块报告首个未交代行号和总数。
 //!
 //! # 安全（SBX-002、SBX-005、PRS-005）
 //!
@@ -36,6 +38,7 @@ use super::source::{Source, SourceError};
 use crate::frame::{ConnError, IrSink};
 
 mod common;
+mod coverage;
 mod dotenv;
 mod ini;
 mod ipynb;
@@ -44,6 +47,9 @@ mod properties;
 mod toml;
 mod xml;
 mod yaml;
+
+#[cfg(test)]
+mod line_probe_tests;
 
 #[cfg(test)]
 mod structure_tests {
@@ -226,7 +232,7 @@ impl ConfigFormat {
 ///   并带上已经读过的输入（调用方从头按纯文本重来；为简单起见调用方把 `source` 重新打开：实现时由轨道 T2 决定是这里内联退回
 ///   还是返回后由调用方处理，签名两种都支持）；
 /// - `quality` 含 `partial_failure` 当且仅当有值解析失败但仍产出了块，或者输入里有不合法的字节序列（换成了 U+FFFD）；
-/// - `stats`：`blocks` 是发出的块数；`omitted_bytes` 是解析阶段截掉（键、值、注释）与因上限没攒的字节数，
+/// - `stats`：`blocks` 是发出的块数；`omitted_blocks` 是解析阶段略去的整块数；`omitted_bytes` 是解析阶段截掉（键、值、注释）与因上限没攒的字节数，
 ///   `truncated_texts` 是截断文本数——发射器不知道这两项，由调用方并入 `done.stats`。
 pub(crate) fn parse<S: Source, Sink: IrSink>(
     source: &mut S,
@@ -284,27 +290,16 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
             Vec::new(),
         ));
     }
-    let lines = common::LineIndex::new(&text);
     let mut collected = common::Collected::default();
     collected.max_blocks = task.limits.max_blocks as usize;
     collected.max_bytes = usize::try_from(task.limits.output_stop).unwrap_or(usize::MAX);
     collected.structure = emitter.structure_enabled();
-    let ok = match format {
-        ConfigFormat::Json => json::parse(&text, &lines, &mut collected),
-        ConfigFormat::Yaml => yaml::parse(&text, &lines, &mut collected),
-        ConfigFormat::Toml => toml::parse(&text, &lines, &mut collected),
-        ConfigFormat::Xml => xml::parse(&text, &lines, &mut collected, false),
-        ConfigFormat::PlistXml => xml::parse(&text, &lines, &mut collected, true),
-        ConfigFormat::Ini => ini::parse(&text, &lines, &mut collected),
-        ConfigFormat::Properties => properties::parse(&text, &lines, &mut collected),
-        ConfigFormat::DotEnv => dotenv::parse(&text, &lines, &mut collected),
-    };
-    if !ok {
+    if !collect(&text, format, &mut collected) {
         // 一个块都没发过：调用方从头按纯文本重来，并标 partial_failure
         return Ok(ConfigOutcome::Fallback);
     }
-    if unread > 0 {
-        emitter.skip(usize::try_from(unread).unwrap_or(usize::MAX));
+    if let Some(missing) = collected.coverage.missing(&text, format) {
+        return Ok(ConfigOutcome::CoverageFallback(missing));
     }
     // 按在源文件里出现的顺序产出（键值与注释交错，定位才是单调的）
     collected
@@ -312,16 +307,16 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
         .sort_by_key(|pending| pending.spec.locator.source_span.map(|s| s.start));
     let mut sent = 0u32;
     for pending in collected.blocks {
-        if emitter.stopped() {
-            emitter.skip(pending.spec.text.len());
-            continue;
-        }
         if emitter.emit(sink, pending.spec)?.is_some() {
             sent = sent.saturating_add(1);
         }
     }
+    if unread > 0 {
+        emitter.skip(usize::try_from(unread).unwrap_or(usize::MAX));
+    }
     let stats = DoneStats {
         blocks: sent,
+        omitted_blocks: collected.omitted,
         // 解析阶段截掉与因上限没攒的字节数、截断文本数：由调用方并入 `done.stats`
         omitted_bytes: collected.omitted_bytes,
         truncated_texts: collected.truncated,
@@ -343,6 +338,21 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     ))
 }
 
+fn collect(text: &str, format: ConfigFormat, out: &mut common::Collected) -> bool {
+    let lines = common::LineIndex::new(text);
+    out.coverage = coverage::Coverage::new(text.len());
+    match format {
+        ConfigFormat::Json => json::parse(text, &lines, out),
+        ConfigFormat::Yaml => yaml::parse(text, &lines, out),
+        ConfigFormat::Toml => toml::parse(text, &lines, out),
+        ConfigFormat::Xml => xml::parse(text, &lines, out, false),
+        ConfigFormat::PlistXml => xml::parse(text, &lines, out, true),
+        ConfigFormat::Ini => ini::parse(text, &lines, out),
+        ConfigFormat::Properties => properties::parse(text, &lines, out),
+        ConfigFormat::DotEnv => dotenv::parse(text, &lines, out),
+    }
+}
+
 /// `clairmap.config` 的结果。不实现 `Debug`：外部引用的目标是资料内容。
 #[derive(Clone, PartialEq)]
 pub(crate) enum ConfigOutcome {
@@ -350,6 +360,8 @@ pub(crate) enum ConfigOutcome {
     Parsed(TextOutcome, Vec<WireExternalRef>),
     /// 解析失败：调用方按 `clairmap.text` 的行组分块重来，并标 `partial_failure`。
     Fallback,
+    /// 源文未完全交代。提示只携带首个未交代行号和总行数。
+    CoverageFallback(coverage::MissingLines),
 }
 
 #[cfg(test)]
@@ -501,6 +513,10 @@ mod tests {
         match outcome.expect("会话不该出错") {
             ConfigOutcome::Parsed(outcome, refs) => (outcome, refs),
             ConfigOutcome::Fallback => panic!("应当解析成功"),
+            ConfigOutcome::CoverageFallback(missing) => panic!(
+                "逐行核对失败：首个未交代行 {}，共 {} 行",
+                missing.first, missing.count
+            ),
         }
     }
 
@@ -559,11 +575,58 @@ mod tests {
             "顶层标量：键为空串"
         );
         // 嵌套数组与空容器
-        let (_, blocks) = run(ConfigFormat::Json, r#"{"a":[[1,2],[],{}],"b":{}}"#);
+        let (_, blocks) = run(ConfigFormat::Json, r#"{"a":[[1,2],[],{}]}"#);
         let kv = key_values(&blocks);
         assert_eq!(kv[0].0, "a[0][0]");
         assert_eq!(kv[1].0, "a[0][1]");
         assert_eq!(kv.len(), 2);
+    }
+
+    #[test]
+    fn prs_007_config_gate_rejects_unrepresented_content_in_other_formats() {
+        for (format, text, first) in [
+            (ConfigFormat::Toml, "used = true\n[unused]\n", 2),
+            (ConfigFormat::Xml, "<root>yes</root>\noutside\n", 2),
+            (ConfigFormat::DotEnv, "USED=true # unrepresented tail\n", 1),
+        ] {
+            let (outcome, blocks) = run(format, text);
+            assert!(
+                matches!(
+                    outcome.unwrap(),
+                    ConfigOutcome::CoverageFallback(missing)
+                        if missing.first == first && missing.count == 1
+                ),
+                "该格式应报告未被出块交代的源文：{format:?}"
+            );
+            assert!(blocks.is_empty(), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn prs_007_config_named_empty_collections_keep_their_keys() {
+        for (format, text) in [
+            (
+                ConfigFormat::Json,
+                "{\"used\": true, \"array\": [], \"object\": {}}",
+            ),
+            (ConfigFormat::Yaml, "used: true\narray: []\nobject: {}\n"),
+        ] {
+            let (outcome, blocks) = run(format, text);
+            parsed(outcome);
+            let pairs: Vec<_> = key_values(&blocks)
+                .into_iter()
+                .map(|kv| (kv.0, kv.1))
+                .collect();
+            assert_eq!(
+                pairs,
+                [
+                    ("used".into(), "true".into()),
+                    ("array".into(), "[]".into()),
+                    ("object".into(), "{}".into())
+                ],
+                "{format:?}"
+            );
+        }
     }
 
     // REQ: PRS-007
@@ -1002,9 +1065,15 @@ mod tests {
         assert_eq!(kv[5].2, 10);
         assert_eq!(
             comments(&blocks),
-            vec![("全局注释".into(), 1), ("井号注释".into(), 2)]
+            vec![
+                ("全局注释".into(), 1),
+                ("井号注释".into(), 2),
+                ("; 行内".into(), 5),
+                ("; 注释".into(), 9),
+                ("; 值里有 # 不算注释".into(), 10),
+            ]
         );
-        assert_eq!(result.stats.blocks, 8);
+        assert_eq!(result.stats.blocks, 11);
     }
 
     // REQ: PRS-003

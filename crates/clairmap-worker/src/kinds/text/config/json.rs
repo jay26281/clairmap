@@ -4,6 +4,7 @@
 //! 语法错误、超过 [`CONFIG_MAX_DEPTH`]、字符串里的代理项不合法、数字不合 JSON：都是失败（整份退回行组分块）。
 //! 字符串按 JSON 转义解出（`\uXXXX` 合成一个字符；不合法的代理项是失败），其余值的文本就是原文切片。
 //! 顶层的标量（`"x"`、`1`）也记一个键值，键为空串。
+//! 没有叶子的命名容器以原文作为值，保留它的键路径和定位。
 //!
 //! JSON 没有注释，所以不产出注释块。
 
@@ -277,6 +278,7 @@ fn object(
         if !skip_string(bytes, i) {
             return false;
         }
+        let key_end = *i;
         let key = decode_string(text, key_start, *i);
         skip_ws(bytes, i);
         if bytes.get(*i) != Some(&b':') {
@@ -284,12 +286,19 @@ fn object(
         }
         *i += 1;
         skip_ws(bytes, i);
+        let value_start = *i;
         let first = out.blocks.len();
+        let before = out.accounted_blocks();
         let is_string = bytes.get(*i) == Some(&b'"');
         path.push(&key);
         if !value(text, bytes, i, lines, out, stack, path) {
             return false;
         }
+        // 没有任何叶子的命名容器也要保留键和容器原文。
+        if out.accounted_blocks() == before {
+            common::emit_leaf(out, lines, path, &text[value_start..*i], value_start, *i);
+        }
+        out.coverage.mark(key_start..key_end);
         path.pop();
         let direct = (is_string && out.blocks.len() == first + 1).then_some(first);
         match key.as_str() {

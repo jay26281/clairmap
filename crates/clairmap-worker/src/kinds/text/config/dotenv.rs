@@ -25,6 +25,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         }
         if bytes[i] == b'#' {
             let content = String::from_utf8_lossy(&bytes[i + 1..line_end]).into_owned();
+            out.coverage.mark(i..i + 1);
             out.comment(content.trim(), i + 1, line_end, lines);
             continue;
         }
@@ -42,6 +43,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
                 continue;
             }
             emit(out, lines, &key, "", lead, line_end);
+            out.coverage.mark(i..line_end);
             keys += 1;
             continue;
         };
@@ -63,7 +65,6 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
                 (value_raw[..cut].trim_end().to_owned(), false)
             }
         };
-        let _ = inner_quote;
         let value_start =
             lead + at + 1 + (line[at + 1..].len() - line[at + 1..].trim_start().len());
         // 引号去掉后值的文本不含引号，但 span 仍覆盖带引号的原文（值在源文件里的样子）
@@ -81,6 +82,11 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             value_start,
             value_end.min(line_end),
         );
+        out.coverage.mark(i..value_start);
+        if value_raw.len() == value.len() || inner_quote {
+            out.coverage
+                .mark(value_start..value_start + value_raw.len());
+        }
         keys += 1;
     }
     keys > 0

@@ -1,10 +1,11 @@
 //! YAML（`clairmap.config`）：`saphyr-parser` 的事件（非递归、带字节位置的 `Span`）加自写的注释扫描。
 //!
 //! - 每个叶子标量一个 `key_value`：映射的键进路径（点连接），序列元素是 `[i]`；块标量（`|`、`>`）是叶子；
+//! - 没有叶子的命名流式容器保留原文和键路径；
 //! - 嵌套（映射 / 序列的层级）超过 [`CONFIG_MAX_DEPTH`]、扫描错误：失败（整份退回行组分块）；
 //! - 注释：`saphyr-parser` 不产出注释事件，所以这里另扫一遍——每行找一个不在单引号、双引号或块标量内部的 `#`
 //!   （须在行首或空白之后），到行尾为止是一条 `paragraph`；
-//! - 别名（`*x`）：库只给锚点编号、不给名字，这里不展开，记成一个值为 `*` 加编号的叶子；
+//! - 别名（`*x`）：不展开，叶子保留源文的名字；
 //! - 没有值的键（`key:` 后面是另一个键或空）记成值为空串的叶子；
 //! - 多文档（`---` 分隔）：第二个文档起键路径从头，照常产出。
 //!
@@ -29,6 +30,9 @@ enum Level {
     },
 }
 
+type SourceKey = (usize, usize);
+type ContainerKey = (SourceKey, usize, u64);
+
 /// 收集事件的接收器：不递归。
 struct Collector<'a> {
     text: &'a str,
@@ -37,6 +41,7 @@ struct Collector<'a> {
     path: common::KeyPath,
     stack: Vec<Level>,
     records: Vec<Option<FieldRecord>>,
+    container_keys: Vec<Option<ContainerKey>>,
     failed: bool,
 }
 
@@ -62,38 +67,58 @@ impl<'a> Collector<'a> {
             path: common::KeyPath::default(),
             stack: Vec::with_capacity(16),
             records: Vec::with_capacity(16),
+            container_keys: Vec::with_capacity(16),
             failed: false,
         }
     }
 
     /// 容器开始：先把父层里等着的键（或序列下标）推进路径。
-    fn enter(&mut self) -> bool {
+    fn enter(&mut self, start: usize) -> bool {
         if self.stack.len() >= CONFIG_MAX_DEPTH {
             self.failed = true;
             return false;
         }
-        match self.stack.last_mut() {
+        let key = match self.stack.last_mut() {
             Some(Level::Seq { next }) => {
                 self.path.push_index(*next);
                 *next += 1;
+                None
             }
             Some(Level::Map { at_key, key_span }) => {
                 // 键后面直接是容器：键已在读到它时推进路径，值就是容器
                 *at_key = true;
-                *key_span = None;
+                key_span.take()
             }
             None => {
                 if !self.path.is_empty() {
                     self.path.pop();
                 }
+                None
             }
-        }
+        };
+        self.container_keys
+            .push(key.map(|span| (span, start, self.out.accounted_blocks())));
         true
     }
 
     /// 容器关闭：弹一层，路径跟着弹；父映射里等着的键到此有了值（就是刚关的容器），不再等。
-    fn leave(&mut self) {
+    fn leave(&mut self, closing: usize) {
         self.stack.pop();
+        if let Some(Some(((key_start, key_end), start, before))) = self.container_keys.pop() {
+            if self.out.accounted_blocks() == before
+                && let Some(raw) = self.text.get(start..=closing)
+                && matches!(
+                    (raw.as_bytes().first(), raw.as_bytes().last()),
+                    (Some(b'['), Some(b']')) | (Some(b'{'), Some(b'}'))
+                )
+            {
+                // 空流式容器没有标量事件。用容器原文保留它的键，包括只有空子容器的情形。
+                common::emit_leaf(self.out, self.lines, &self.path, raw, start, closing + 1);
+            }
+            if self.out.accounted_blocks() > before {
+                self.out.coverage.mark(key_start..key_end);
+            }
+        }
         self.path.restore_record(self.records.pop().flatten());
         if !self.path.is_empty() {
             self.path.pop();
@@ -127,9 +152,11 @@ impl<'a> Collector<'a> {
             Some(Level::Map { at_key, key_span }) => {
                 // 值：路径里有键
                 common::emit_leaf(self.out, self.lines, &self.path, value, start, end);
+                if let Some((start, end)) = key_span.take() {
+                    self.out.coverage.mark(start..end);
+                }
                 self.path.pop();
                 *at_key = true;
-                *key_span = None;
             }
             Some(Level::Seq { next }) => {
                 let previous = self.path.set_record(FieldRecordKind::ArrayElement, start);
@@ -161,11 +188,18 @@ impl SpannedEventReceiver<'_> for Collector<'_> {
                 self.close_pending_key();
                 self.stack.clear();
                 self.records.clear();
+                self.container_keys.clear();
                 self.path = common::KeyPath::default();
+                if matches!(event, Event::DocumentStart(true) | Event::DocumentEnd)
+                    && matches!(self.text.get(start..end), Some("---" | "..."))
+                {
+                    self.out.coverage.mark(start..end);
+                }
             }
-            Event::Alias(id) => {
-                let name = format!("*{id}");
-                self.scalar(&name, start, end);
+            Event::Alias(_) => {
+                if let Some(name) = self.text.get(start..end) {
+                    self.scalar(name, start, end);
+                }
             }
             Event::Scalar(value, style, _, _) => {
                 // 没有值的键（`key:`）库给一个 `~` 的空标量：记成空串
@@ -177,7 +211,7 @@ impl SpannedEventReceiver<'_> for Collector<'_> {
                 self.scalar(&value, start, end);
             }
             Event::SequenceStart(_, _) | Event::MappingStart(_, _) => {
-                if !self.enter() {
+                if !self.enter(start) {
                     return;
                 }
                 let map = matches!(event, Event::MappingStart(_, _));
@@ -199,10 +233,10 @@ impl SpannedEventReceiver<'_> for Collector<'_> {
                     Level::Seq { next: 0 }
                 });
             }
-            Event::SequenceEnd => self.leave(),
+            Event::SequenceEnd => self.leave(start),
             Event::MappingEnd => {
                 self.close_pending_key();
-                self.leave();
+                self.leave(start);
             }
             Event::Nothing => {}
         }
@@ -220,6 +254,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             let body = body.strip_prefix('#').unwrap_or(body);
             let lead = body.len() - body.trim_start().len();
             let start = comment.start + 1 + lead;
+            out.coverage.mark(comment.start..start);
             out.comment(body.trim(), start, comment.end, lines);
         }
     }

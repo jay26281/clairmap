@@ -2,10 +2,10 @@
 //!
 //! - `[section]` 起一段；节名里的点当作路径分隔（`[spring.datasource]` → `spring.datasource`）；没有节名的键在根；
 //! - `key = value`、`key: value`、`key value`（第一个分隔符之前是键）；键两端的空白去掉，值两端的空白去掉；
-//! - 注释：行首（去空白后）的 `;` 或 `#`；行内注释只认“空白后跟 `;`”——行内 `#` 不算（值里常见 `#`，如颜色）；
+//! - 注释：行首（去空白后）的 `;` 或 `#`；行内注释只认“空白后跟 `;`”，也单独出块；值里的 `#` 原样保留；
 //! - 续行（值以 `\\` 结尾）：下一行接在值的后面（不换行），直到不以 `\\` 结尾的行；
 //! - 拼不对的 `[`：当节名（到行尾），**不失败**；`]` 后的文字产出为正文段落，没有分隔符的行记一次省略；
-//!   只有整份文件一个键值都读不出时才算失败（调用方退回行组分块）；
+//!   无键值的节名不能由键路径交代，入口核对时会把全文退回行组分块；
 //! - 节名层数超过 [`CONFIG_MAX_DEPTH`]：失败。
 
 use super::CONFIG_MAX_DEPTH;
@@ -16,6 +16,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
     let bytes = text.as_bytes();
     let mut section = common::KeyPath::default();
     section.set_record(FieldRecordKind::Section, 0);
+    let mut section_header = None;
     let mut pos = 0usize;
     let mut keys = 0usize;
     // 续行：还没发出去的键（键起点、已攒的值）
@@ -56,6 +57,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         }
         if body[0] == b';' || body[0] == b'#' {
             let content_start = line_start + lead + 1;
+            out.coverage.mark(content_start - 1..content_start);
             let content = String::from_utf8_lossy(&body[1..]).into_owned();
             out.comment(
                 content.trim(),
@@ -67,9 +69,26 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         }
         if body[0] == b'[' {
             let inner = &body[1..];
+            section_header = None;
             let inner = match inner.iter().position(|b| *b == b']') {
                 Some(at) => {
+                    let start = line_start + lead;
+                    let end = start + at + 2;
+                    let name = std::str::from_utf8(&inner[..at]).unwrap_or_default();
                     let tail = String::from_utf8_lossy(&inner[at + 1..]);
+                    // 只认能还原为路径的节名和一个尾段。多列分号记录的节首需要保留原文。
+                    let multiple_fields = tail
+                        .trim_start()
+                        .strip_prefix(';')
+                        .is_some_and(|rest| rest.contains(';'));
+                    if !multiple_fields
+                        && name
+                            .trim()
+                            .split(['.', ':'])
+                            .all(|part| bare_name(part.trim()))
+                    {
+                        section_header = Some(start..end);
+                    }
                     let content = tail.trim();
                     if !content.is_empty() {
                         let start =
@@ -105,6 +124,8 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         let Some(at) = sep else {
             // 没有分隔符的行多半是散落的文字，记一次省略。
             out.note_omitted(line_str.len());
+            out.coverage
+                .mark(line_start + lead..line_start + lead + body.len());
             continue;
         };
         let (k, v) = line_str.split_at(at);
@@ -130,23 +151,40 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             }
         }
         // 行内注释：空白后跟 `;`
-        let (value, value_len) = match value.find(" ;").or_else(|| value.find("\t;")) {
-            Some(at) => (value[..at].trim_end().to_owned(), at),
-            None => (value.clone(), value.len()),
-        };
+        let comment = value.find(" ;").or_else(|| value.find("\t;"));
+        let (value_text, value_len) = comment.map_or((value.as_str(), value.len()), |at| {
+            (value[..at].trim_end(), at)
+        });
         let value_start = line_start + lead + value_offset;
-        if value.ends_with('\\') {
-            pending = Some((path, value_start, value.trim_end_matches('\\').to_owned()));
+        let explicit_assignment = line_str.as_bytes()[at] == b'=';
+        if bare_name(&key)
+            || quoted_name(&key)
+            || (explicit_assignment && !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()))
+        {
+            out.coverage.mark(line_start + lead..value_start);
+            if let Some(header) = section_header.take() {
+                out.coverage.mark(header);
+            }
+        }
+        if let Some(piece) = value_text.strip_suffix('\\')
+            && comment.is_none()
+        {
+            pending = Some((path, value_start, piece.to_owned()));
             continue;
         }
         common::emit_leaf(
             out,
             lines,
             &path,
-            &value,
+            value_text,
             value_start,
             value_start + value_len,
         );
+        if let Some(at) = comment {
+            let comment = &value[at + 1..];
+            let comment_start = value_start + at + 1;
+            out.comment(comment, comment_start, comment_start + comment.len(), lines);
+        }
         keys += 1;
     }
     if let Some((path, key_start, value)) = pending.take() {
@@ -154,6 +192,23 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         keys += 1;
     }
     keys > 0
+}
+
+fn bare_name(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && name
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | ' ' | '\t'))
+}
+
+fn quoted_name(name: &str) -> bool {
+    ['"', '\''].into_iter().any(|quote| {
+        name.strip_prefix(quote)
+            .and_then(|body| body.strip_suffix(quote))
+            .is_some_and(|body| !body.is_empty())
+    })
 }
 
 fn eol(bytes: &[u8], start: usize) -> usize {

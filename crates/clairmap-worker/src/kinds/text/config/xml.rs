@@ -112,6 +112,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                 let full_name = start.name();
                 let name = String::from_utf8_lossy(full_name.local_name().as_ref()).into_owned();
                 let tag_start = markup_start(bytes, prev_pos);
+                out.coverage.mark(tag_start..pos_after);
                 if stack.len() >= CONFIG_MAX_DEPTH {
                     return false;
                 }
@@ -167,6 +168,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                 let Some(frame) = stack.pop() else {
                     return false;
                 };
+                out.coverage.mark(markup_start(bytes, prev_pos)..pos_after);
                 if frame.text_start < frame.text_end && !frame.text.trim().is_empty() {
                     // 简单子元素的值与其兄弟字段同属父元素。混合内容只保留旧块。
                     if frame.has_child {
@@ -246,6 +248,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                 out.comment(&body, start, pos_after, lines);
             }
             Event::DocType(dt) => {
+                out.coverage.mark(markup_start(bytes, prev_pos)..pos_after);
                 let raw = String::from_utf8_lossy(dt.as_ref()).into_owned();
                 for target in quoted_after(&raw, &["SYSTEM", "PUBLIC"]) {
                     out.external_ref(
@@ -261,6 +264,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
             Event::PI(pi) => {
                 let raw = String::from_utf8_lossy(pi.as_ref()).into_owned();
                 if raw.trim_start().starts_with("xml-stylesheet") {
+                    out.coverage.mark(markup_start(bytes, prev_pos)..pos_after);
                     for target in quoted_after(&raw, &["href="]) {
                         out.external_ref(ExternalRefKind::RemoteTemplate, &target);
                     }
@@ -287,7 +291,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                     frame.text_end = pos_after;
                 }
             }
-            Event::Decl(_) => {}
+            Event::Decl(_) => out.coverage.mark(markup_start(bytes, prev_pos)..pos_after),
             Event::Eof => break,
         }
         prev_pos = pos_after;

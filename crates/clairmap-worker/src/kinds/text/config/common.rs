@@ -86,7 +86,7 @@ impl LineIndex {
 
     /// 字符序号（从 0 起）换成字节偏移：纯 ASCII 时二者相同；否则从最近的检查点往后数。
     pub(crate) fn char_to_byte(&self, chars: usize) -> usize {
-        if self.char_offsets.len() <= 1 {
+        if self.char_offsets.is_empty() {
             return chars.min(self.len);
         }
         let cp = chars / CHAR_CHECKPOINT;
@@ -170,6 +170,7 @@ pub(crate) struct Pending {
 /// 这样解析一个几百万个叶子的 JSON 也不会把内存吃光。
 #[derive(Default)]
 pub(crate) struct Collected {
+    pub(crate) coverage: super::coverage::Coverage,
     pub(crate) blocks: Vec<Pending>,
     pub(crate) external_refs: Vec<WireExternalRef>,
     pub(crate) quality: Vec<QualityFlag>,
@@ -189,6 +190,10 @@ pub(crate) struct Collected {
 }
 
 impl Collected {
+    pub(crate) fn accounted_blocks(&self) -> u64 {
+        self.blocks.len() as u64 + u64::from(self.omitted)
+    }
+
     /// 单一记录里的确定性兄弟键配对。标签只改变值块的结构证据。
     pub(crate) fn pair(&mut self, label: usize, value: usize) {
         if !self.structure {
@@ -242,6 +247,7 @@ impl Collected {
 
     /// 记一条注释（`paragraph`，文本不带注释符号本身以外的加工：各格式自己决定留不留符号）。
     pub(crate) fn comment(&mut self, text: &str, start: usize, end: usize, lines: &LineIndex) {
+        self.coverage.mark(start..end);
         if self.full() {
             self.note_omitted(text.len());
             return;
@@ -471,6 +477,7 @@ pub(crate) fn emit_labeled_leaf(
     value: &str,
     range: std::ops::Range<usize>,
 ) {
+    out.coverage.mark(range.clone());
     if out.full() {
         out.note_omitted(value.len());
         return;

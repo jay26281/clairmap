@@ -21,6 +21,164 @@ fn sandbox_with_prod_worker(tag: &str) -> Option<Sandbox> {
 }
 
 #[test]
+fn prs_007_unowned_ini_sections_fall_back_with_a_line_count_and_searchable_body() {
+    let Some(sandbox) = sandbox_with_prod_worker("ini-coverage") else {
+        return;
+    };
+    let cases = [
+        (
+            "empty-sections.ini",
+            "[head]\n[db]\nport=5432\nUNASSIGNED\n[last]\n",
+            1,
+            2,
+        ),
+        ("clock-short", "[WARN];retry\n\n[16:52]\nid=53", 1, 2),
+        ("empty-last.cnf", "[TRACE]; closed\nid: 98\n[db]\n", 3, 1),
+        ("clock-inline.conf", "[DEBUG];done\n[06:41]\nstep: 63", 1, 2),
+    ];
+    for (name, input, first, count) in cases {
+        let path = write_file(&sandbox.src(), name, input.as_bytes());
+        let imported = sandbox.import_ok(&[&path], &[]);
+        let doc = imported["items"][0]["document_id"]
+            .as_str()
+            .expect("文档 ID");
+        let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+        let blocks = detail["content"]["blocks"].as_array().expect("正文块列表");
+        let (notes, body): (Vec<_>, Vec<_>) = blocks.iter().partition(|block| {
+            block["kind"]["type"] == "metadata" && block["kind"]["name"] == "config.line_coverage"
+        });
+        assert_eq!(notes.len(), 1, "{name} 应有一条逐行核对提示");
+        assert_eq!(
+            notes[0]["text"],
+            format!(
+                "结构化解析没通过逐行核对，按纯文本处理。首个未交代行 {first}，共 {count} 行。"
+            )
+        );
+        assert!(
+            body.iter()
+                .all(|block| block["kind"]["type"] == "paragraph"),
+            "{name} 的正文按普通行组保存"
+        );
+        let actual: String = body
+            .iter()
+            .map(|block| block["text"].as_str().unwrap())
+            .collect();
+        assert!(actual == input, "{name} 的全文应逐字保留");
+        assert_eq!(detail["parse"]["omitted_blocks"], 0, "{name}");
+        assert_eq!(detail["parse"]["omitted_bytes"], 0, "{name}");
+        assert_eq!(
+            detail["parse"]["quality"],
+            json!(["partial_failure"]),
+            "{name}"
+        );
+        for line in input.lines().filter(|line| !line.is_empty()) {
+            let found = sandbox
+                .run_stdin(
+                    &["search", "text", "--stdin", "--doc", doc, "--json"],
+                    line.as_bytes(),
+                )
+                .success()
+                .data();
+            assert_eq!(
+                found["hits"].as_array().expect("检索结果").len(),
+                1,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn prs_007_ini_coverage_keeps_comments_sections_and_clock_values_structured() {
+    let Some(sandbox) = sandbox_with_prod_worker("ini-shift") else {
+        return;
+    };
+    let cases = [
+        (
+            "shift.conf",
+            "[shift] ; UTC\nstart = 09:00:00\nend = 17:00:00",
+        ),
+        (
+            "commented-shift.ini",
+            "# 工作时段\n\n[shift] ; UTC\n; 保留说明\n\nstart = 09:00:00\nend = 17:00:00\n",
+        ),
+    ];
+    for (name, input) in cases {
+        let path = write_file(&sandbox.src(), name, input.as_bytes());
+        let imported = sandbox.import_ok(&[&path], &[]);
+        let doc = imported["items"][0]["document_id"]
+            .as_str()
+            .expect("文档 ID");
+        let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+        assert_eq!(detail["parse"]["detected"], "ini", "{name}");
+        let quality = &detail["parse"]["quality"];
+        assert!(quality.is_null() || quality == &json!([]), "{name}");
+        let blocks = detail["content"]["blocks"].as_array().expect("正文块列表");
+        for (key, value) in [("shift.start", "09:00:00"), ("shift.end", "17:00:00")] {
+            assert!(
+                blocks
+                    .iter()
+                    .any(|b| b["kind"]["key"] == key && b["text"] == value),
+                "{name}"
+            );
+        }
+        assert!(blocks.iter().any(|b| b["text"] == "; UTC"), "{name}");
+    }
+}
+
+#[test]
+fn ext_006_bug_18_freeradius_keeps_config_credentials() {
+    let Some(sandbox) = sandbox_with_prod_worker("bug-18-config-credentials") else {
+        return;
+    };
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/corpus");
+    let cases = [
+        ("education", "网络中心/freeradius/clients.conf", 1, 3),
+        ("telecom", "AAA平台/raddb/clients.conf", 2, 4),
+    ];
+    for (industry, relative, distinct, total) in cases {
+        let root = corpus.join(industry);
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(root.join("manifest.json")).expect("语料清单"))
+                .expect("清单 JSON");
+        let entry = manifest["files"]
+            .as_array()
+            .expect("清单文件")
+            .iter()
+            .find(|item| item["path"] == relative)
+            .expect("BUG-18 样本标注");
+        let credentials: Vec<_> = entry["planted"]
+            .as_array()
+            .expect("埋设标注")
+            .iter()
+            .filter(|item| item["type"] == "credential")
+            .map(|item| item["value"].as_str().expect("标注值"))
+            .collect();
+        assert_eq!(credentials.len(), distinct, "{industry}");
+        let path = root.join(relative);
+        let imported = sandbox.import_ok(&[&path], &[]);
+        let doc = imported["items"][0]["document_id"]
+            .as_str()
+            .expect("文档 ID");
+        let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+        assert_eq!(detail["parse"]["detected"], "ini", "{industry}");
+        let mentions = sandbox.json_data(&["mention", "list", "--doc", doc, "--limit", "1000"]);
+        let items = mentions["items"].as_array().expect("提及列表");
+        let mentions: Vec<_> = items
+            .iter()
+            .filter(|item| item["type"] == "credential")
+            .collect();
+        assert_eq!(mentions.len(), total, "{industry}");
+        assert!(
+            credentials
+                .iter()
+                .all(|value| mentions.iter().any(|m| m["raw"] == *value)),
+            "{industry}"
+        );
+    }
+}
+
+#[test]
 fn prs_002_finance_bank_bzip2_log_keeps_all_lines_searchable() {
     // REQ: PRS-007
     let Some(sandbox) = sandbox_with_prod_worker("log-ini-sniff") else {
@@ -292,6 +450,7 @@ enum ExpectedContent<'a> {
     Original(&'a str),
     Ini {
         blocks: &'a [IniBlock<'a>],
+        omitted_blocks: u64,
         omitted_bytes: u64,
     },
 }
@@ -433,6 +592,7 @@ fn prs_002_document_lines_survive_sniffing_and_reach_search() {
                     (2, None, "; note"),
                     (3, Some("db.port"), "5432"),
                 ],
+                omitted_blocks: 0,
                 omitted_bytes: 0,
             },
         }];
@@ -486,6 +646,7 @@ fn prs_002_document_lines_survive_sniffing_and_reach_search() {
                     query: "searchable",
                     expected: ExpectedContent::Ini {
                         blocks: &[(1, None, "searchable suffix"), (2, Some("main.port"), "1234")],
+                        omitted_blocks: 0,
                         omitted_bytes: 0,
                     },
                 },
@@ -495,6 +656,7 @@ fn prs_002_document_lines_survive_sniffing_and_reach_search() {
                     query: "1234",
                     expected: ExpectedContent::Ini {
                         blocks: &suffix_blocks,
+                        omitted_blocks: 0,
                         omitted_bytes: 884_464,
                     },
                 },
@@ -504,6 +666,7 @@ fn prs_002_document_lines_survive_sniffing_and_reach_search() {
                     query: "1234",
                     expected: ExpectedContent::Ini {
                         blocks: &[(3, Some("main.port"), "1234")],
+                        omitted_blocks: 1,
                         omitted_bytes: 950_000,
                     },
                 },
@@ -526,6 +689,7 @@ fn prs_002_document_lines_survive_sniffing_and_reach_search() {
                 query,
                 expected: ExpectedContent::Ini {
                     blocks,
+                    omitted_blocks: 0,
                     omitted_bytes: 0,
                 },
             });
@@ -583,16 +747,17 @@ fn check_preservation_cases(
         let omitted = detail["parse"]["omitted_bytes"]
             .as_u64()
             .expect("省略字节数");
-        let (format, body_ok, expected_omitted) = match case.expected {
+        let (format, body_ok, expected_blocks, expected_bytes) = match case.expected {
             ExpectedContent::Original(format) => {
                 let body: String = blocks
                     .iter()
                     .map(|block| block["text"].as_str().expect("块文本"))
                     .collect();
-                (format, body == case.input, 0)
+                (format, body == case.input, 0, 0)
             }
             ExpectedContent::Ini {
                 blocks: expected,
+                omitted_blocks,
                 omitted_bytes,
             } => {
                 // 真 INI 对照逐行核对解析后的注释、尾文和键值。节名由键路径表示。
@@ -612,7 +777,7 @@ fn check_preservation_cases(
                                 && block["kind"]["key"].as_str() == key
                                 && block["text"] == text
                         });
-                ("ini", body_ok, omitted_bytes)
+                ("ini", body_ok, omitted_blocks, omitted_bytes)
             }
         };
         let truncated = detail["parse"]["quality"]
@@ -621,13 +786,13 @@ fn check_preservation_cases(
         if detected != format
             || !body_ok
             || hits != 1
-            || omitted != expected_omitted
-            || (expected_omitted == 0 && detail["parse"]["omitted_blocks"] != 0)
-            || truncated != (expected_omitted > 0)
+            || omitted != expected_bytes
+            || detail["parse"]["omitted_blocks"] != expected_blocks
+            || truncated != (expected_bytes > 0)
         {
             failures.push(format!(
-                "{}：识别 {detected}（预期 {format}），正文一致 {body_ok}，命中 {hits}，省略字节 {omitted}（预期 {expected_omitted}）",
-                case.name
+                "{}：识别 {detected}（预期 {format}），正文一致 {body_ok}，命中 {hits}，省略 {} 块 / {omitted} 字节（预期 {expected_blocks} 块 / {expected_bytes} 字节）",
+                case.name, detail["parse"]["omitted_blocks"]
             ));
         }
     }
