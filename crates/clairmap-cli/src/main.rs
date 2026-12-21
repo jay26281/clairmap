@@ -453,6 +453,9 @@ fn engine_command(
     });
     let mut hints = Vec::new();
     let console = context.terminal.console;
+    let split_confirmation = matches!(spec.name, "qa.ask" | "finding.export");
+    let can_prompt_split =
+        split_confirmation && !context.json && !context.quiet && console.interactive();
     let mut preview_error = None;
     let mut preview_closed = false;
     let mut preview_started = false;
@@ -469,12 +472,7 @@ fn engine_command(
             engine.run_command_confirmed_by_human(spec.name, params)
         }),
         Ok(false) => {
-            let retry = (!context.json
-                && !context.quiet
-                && console.interactive()
-                && matches!(spec.name, "qa.ask" | "finding.export")
-                && params["current"] != true)
-                .then(|| params.clone());
+            let retry = (can_prompt_split && params["current"] != true).then(|| params.clone());
             let mut execute = |params| {
                 watch_interrupt(context, spec.name, || {
                     if spec.name != "qa.ask" {
@@ -570,7 +568,16 @@ fn engine_command(
             }
             output
         }
-        Err(error) => error_output_with_advice(&error, context.json, &notice_advice),
+        Err(mut error) => {
+            if split_confirmation
+                && !can_prompt_split
+                && error.code == ErrorCode::EntityIdSplit
+                && let Some(advice) = &mut error.advice
+            {
+                advice::explain_noninteractive_split(advice);
+            }
+            error_output_with_advice(&error, context.json, &notice_advice)
+        }
     };
     // JSON 保留结构化警告。文本模式下把高吞吐警告集中到状态和交互终端。
     let mut stderr = String::new();

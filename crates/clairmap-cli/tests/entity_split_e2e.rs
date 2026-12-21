@@ -6,6 +6,70 @@ use common::{Sandbox, assert_matches_schema, schema_errors, split_entity_pair};
 use serde_json::json;
 
 #[test]
+fn ers_005_noninteractive_split_errors_explain_how_to_confirm_and_compare() {
+    let s = Sandbox::new("noninteractive-split");
+    s.init();
+    let (_, old, successor) = split_entity_pair(&s, true);
+    let conversation = s.json_data(&["qa", "create"]);
+    let conversation = conversation["conversation_id"].as_str().unwrap();
+    let about = format!("entity:{old}");
+    let path = s.root().join("findings.csv");
+    let cases = [
+        (
+            vec!["qa", "ask", conversation, "--about", &about, "--stdin"],
+            Some("示例问题"),
+        ),
+        (
+            vec![
+                "finding",
+                "export",
+                "--entity",
+                &old,
+                "--out",
+                path.to_str().unwrap(),
+                "--without-values",
+            ],
+            None,
+        ),
+    ];
+    let check_guidance = |text: &str| {
+        assert!(text.contains("在交互终端里重跑这条命令"), "{text}");
+        assert!(text.contains("按提示确认"), "{text}");
+        assert!(
+            text.contains(&format!("clairmap entity show {old}")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("clairmap entity show {successor}")),
+            "{text}"
+        );
+    };
+    let mut destinations = [&old, &successor];
+    destinations.sort_unstable();
+    for (mut args, question) in cases {
+        let run = |args: &[&str]| match question {
+            Some(question) => s.run_stdin(args, question.as_bytes()),
+            None => s.run(args),
+        };
+        let text = run(&args).exits(15);
+        assert!(text.stdout.is_empty());
+        check_guidance(&text.stderr);
+        args.push("--json");
+        let envelope = run(&args).exits(15).envelope();
+        assert_matches_schema("cli.envelope", &envelope);
+        let advice = &envelope["error"]["advice"];
+        check_guidance(advice["message"].as_str().unwrap());
+        assert_eq!(advice["params"]["requested_entity_id"], old);
+        assert_eq!(advice["params"]["current_entity_id"], old);
+        assert_eq!(
+            advice["params"]["successor_entity_ids"],
+            json!(destinations)
+        );
+    }
+    assert!(!path.exists());
+}
+
+#[test]
 fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
     let s = Sandbox::new("resplit-cli");
     s.init();
@@ -31,6 +95,13 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
         let message = format!("这个编号已经拆分，请用 {successor}");
         let text = s.run(&args).exits(15);
         assert!(text.stderr.contains(&message));
+        if args[0] == "finding" {
+            assert!(text.stderr.contains(&format!("clairmap entity show {b}")));
+            assert!(
+                text.stderr
+                    .contains(&format!("clairmap entity show {successor}"))
+            );
+        }
         args.push("--json");
         let envelope = s.run(&args).exits(15).envelope();
         assert_matches_schema("cli.envelope", &envelope);
@@ -82,6 +153,9 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
     ];
     let preflight = s.run(&export).exits(15).envelope();
     assert_matches_schema("cli.envelope", &preflight);
+    let advice = &preflight["error"]["advice"];
+    assert_eq!(advice["params"]["can_confirm_current"], true);
+    assert!(advice["message"].as_str().unwrap().contains("并按提示确认"));
     let confirmation = preflight["error"]["advice"]["params"]["current_confirmation"]
         .as_str()
         .unwrap();

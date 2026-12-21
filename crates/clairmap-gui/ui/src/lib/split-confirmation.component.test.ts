@@ -3,6 +3,7 @@ import { fromStore, writable } from "svelte/store";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import Findings from "../pages/Findings.svelte";
 import QaChat from "./components/QaChat.svelte";
+import type { LlmConfigView } from "./commands";
 import { t, type MessageKey } from "./i18n";
 import type { QaAbout, QaConversation, QaTurn } from "./qa";
 import type { Route } from "./state.svelte";
@@ -159,14 +160,21 @@ function egressBadge(model: HTMLSelectElement): string | undefined {
     && element.getAttribute("class") === "tag warn")?.textContent?.trim();
 }
 
+function mockModelList(configs: Pick<LlmConfigView, "name" | "kind" | "is_default">[]): void {
+  const fallback = call.getMockImplementation()!;
+  call.mockImplementation(async (name, args) => name === "llm.config-list"
+    ? ok({ default: configs.find((entry) => entry.is_default)?.name, configs })
+    : fallback(name, args));
+}
+
 // REQ: ERS-005
 describe("问答组件的确认重试", () => {
   // REQ: LLM-002
-  test("唯一的自托管模型在收起选择器及等待确认时均显示出机标记", async () => {
-    const fallback = call.getMockImplementation()!;
-    call.mockImplementation(async (name, args) => name === "llm.config-list"
-      ? ok({ default: "external", configs: [{ name: "external", kind: "self-hosted", is_default: true }] })
-      : fallback(name, args));
+  test.each([
+    { label: "自托管", kind: "self-hosted" },
+    { label: "外部", kind: "online" },
+  ] as const)("唯一的 $label 模型在收起选择器及等待确认时均显示出机标记", async ({ kind }) => {
+    mockModelList([{ name: "remote", kind, is_default: true }]);
     const { root, chat } = mountChat();
     try {
       await vi.waitFor(() => expect(descendants(root).some((element) => element.tagName === "SELECT")).toBe(true));
@@ -177,7 +185,33 @@ describe("问答组件的确认重试", () => {
       await tick();
       click(root, "qa.send");
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
-      expect(qaArgs()?.config).toBe("external");
+      expect(qaArgs()?.config).toBe("remote");
+      expect(egressBadge(model)).toBe(t("qa.egress"));
+    } finally {
+      await unmount(chat);
+      root.remove();
+    }
+  });
+
+  // REQ: LLM-002
+  test.each([
+    { label: "自托管", config: "hosted" },
+    { label: "外部", config: "online" },
+  ])("混合配置选中 $label 模型后，收起选择器及等待确认时仍显示出机标记", async ({ config }) => {
+    mockModelList([
+      { name: "hosted", kind: "self-hosted", is_default: true },
+      { name: "online", kind: "online", is_default: false },
+    ]);
+    const { root, chat } = mountChat();
+    try {
+      await vi.waitFor(() => expect(descendants(root).some((element) => element.tagName === "SELECT")).toBe(true));
+      const model = labeled<HTMLSelectElement>(root, "qa.model");
+      editValue(model, config, "change");
+      await tick();
+      expect(model.value).toBe(config);
+      expect(egressBadge(model)).toBe(t("qa.egress"));
+      await sendOriginalQuestion(root, config);
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
       expect(egressBadge(model)).toBe(t("qa.egress"));
     } finally {
       await unmount(chat);
