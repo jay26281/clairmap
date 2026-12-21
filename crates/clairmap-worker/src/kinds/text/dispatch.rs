@@ -40,9 +40,10 @@
 //!   显式 TSV 从文件开头读。
 //! - 第一行含制表符的行须是表头：格子去掉外侧空白后非空、名称各不相同，没有纯数字。
 //!   含制表符的说明若和后面的记录同宽且满足表头条件，也会作为表头。
-//!   列名不以左方括号开头，也不含等号、冒号、分号、美元符号、花括号或井号。
+//!   列名不以左方括号开头，也不含等号、冒号、分号、美元符号、花括号、井号或单双引号。
 //!   每个列名最多 16 个字符，给常见字段名留出空间，同时排除带制表符的长说明和日志正文。
 //! - 嗅探两列表时，若表头和抽样的数据行都是 ASCII 指令名加单个 ASCII 参数，则没有独立的表头特征，沿用原分流。
+//!   候选表头的第二格是非 ASCII 的单个词元时，也可能是指令参数，需由后续数据行提供表格特征。
 //!   这也会使形状相同的英文账号与部门表留在文本读法，丢失依赖表头的账号提及。
 //! - 原有配置或日志嗅探命中时沿用原分流。TSV 准入还按 CR、LF、CRLF 分行核对两种特征，命中则回到原分流。
 //!
@@ -433,34 +434,29 @@ fn tsv_start(text: &str, complete: bool) -> Option<TableStart> {
     let mut rows = text.split_terminator(['\r', '\n']);
     let header = rows.next()?;
     let tabs = count_tabs(header);
-    if is_comment_row(header) {
+    if is_comment_row(header) || header.contains(['"', '\'']) {
         return None;
     }
 
-    let fields = table::tsv_columns(header)?;
     let width = tabs + 1;
     let mut names = BTreeSet::new();
-    if fields.len() != width
-        || !fields.into_iter().all(|field| {
-            let name = field
-                .strip_prefix('"')
-                .and_then(|field| field.strip_suffix('"'))
-                .map_or_else(
-                    || field.trim().to_owned(),
-                    |field| field.trim().replace("\"\"", "\""),
-                );
-            !name.is_empty()
-                && name.chars().count() <= TSV_HEADER_MAX_CHARS
-                && !name.chars().all(char::is_numeric)
-                && !name.starts_with('[')
-                && !name.contains(['=', ':', ';', '$', '{', '}', '#'])
-                && names.insert(name)
-        })
-    {
+    if !header.split('\t').map(str::trim).all(|name| {
+        !name.is_empty()
+            && name.chars().count() <= TSV_HEADER_MAX_CHARS
+            && !name.chars().all(char::is_numeric)
+            && !name.starts_with('[')
+            && !name.contains(['=', ':', ';', '$', '{', '}', '#'])
+            && names.insert(name)
+    }) {
         return None;
     }
 
-    let mut distinct_header = width > 2 || !looks_like_ascii_key_value(header);
+    let mut distinct_header = width > 2
+        || !looks_like_key_value(header, |value| {
+            value
+                .chars()
+                .all(|ch| !ch.is_whitespace() && !ch.is_control())
+        });
     let mut records = 1;
     for row in rows
         .filter(|line| !line.trim().is_empty())
@@ -473,13 +469,16 @@ fn tsv_start(text: &str, complete: bool) -> Option<TableStart> {
         {
             return None;
         }
-        distinct_header = distinct_header || !looks_like_ascii_key_value(row);
+        distinct_header = distinct_header
+            || !looks_like_key_value(row, |value| {
+                value.bytes().all(|byte| byte.is_ascii_graphic())
+            });
         records += 1;
     }
     (distinct_header && records >= 3).then_some(TableStart { offset, line })
 }
 
-fn looks_like_ascii_key_value(row: &str) -> bool {
+fn looks_like_key_value(row: &str, is_token: impl FnOnce(&str) -> bool) -> bool {
     let Some((key, value)) = row.split_once('\t') else {
         return false;
     };
@@ -490,7 +489,7 @@ fn looks_like_ascii_key_value(row: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
         && !value.is_empty()
-        && value.bytes().all(|byte| byte.is_ascii_graphic())
+        && is_token(value)
 }
 
 fn count_tabs(row: &str) -> usize {
