@@ -40,13 +40,17 @@
 //! - Redis 须在字节限额内取得整份配置，每个非空、非注释行都是参数形状合格的已知指令。
 //!   单参数 `requirepass` 与另外两种不同的 Redis 专用指令相互印证，读时按第一个空白分开指令和值。
 //! - TSV 只看前 60 个非空完整行，无制表符的整行注释不计。至少两行同宽、至少两列，同宽的行达到三分之二才算表格。
-//! - 按引号外的制表符计算原始列宽，空单元格保留；表格行的首列或各行末格全空时排除 TSV。
-//! - 多数行同时有日志级别词和时间字段时排除 TSV，两种特征可出现在任意列。行首方括号级别的短日志也排除。
-//! - 原日志嗅探命中时，只有首行给出同宽且不带时间的列名，才可将日期当作 TSV 数据。
-//! - 多数行是两列 ASCII 标识符与单个记号或以 `;` 收尾的参数时按指令文本处理，含这种形状的英文键值表也沿用原分流。
-//!   引号可包住一个带空白的参数。ISO 日期属于数据字段，即使它只由 ASCII 数字和横杠构成。
+//! - 按引号外的制表符计算原始列宽，空单元格保留。至少一行须有两个非空单元格。
+//! - 首列和补齐到最大行宽后的最右列都须有内容。短行末格仍在原列。
+//! - TSV 核对日志也按 CR、LF、CRLF 分行。级别词与时间同现，或行首是方括号级别时，该行计为日志。日志行达到半数时沿用旧分流。
+//! - TSV 探测中仅时间特征命中时，首行须给出同宽且不带时间的列名。纯文本兜底保留原日志判定。
+//! - 指令名是至少含一个 ASCII 字母的标识符。两列里的单个记号、引号包住的单参数或以 `;` 收尾的参数计作指令。
+//! - 多个 Tab 对齐的指令需要 ASCII 参数或分号结尾作佐证，避免把中间有空列的表也算成指令。
+//! - 同名指令反复出现且多参数以 `;` 收尾时也计作指令行。指令行占多数则沿用旧分流。
 //!
 //! 改分流规则的，必须过这张表；新发现的误判先加进表。见 `prs_002_format_regression_cases`。
+
+use std::collections::BTreeMap;
 
 use clairmap_contracts::ir::TextEncoding;
 use clairmap_contracts::worker::MagicFamily;
@@ -252,10 +256,9 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
             };
         }
         if matches!(hint, "" | "txt") {
-            let log = plain::looks_like_log(feature_text);
-            sniffed_log = hint.is_empty() && log;
+            sniffed_log = hint.is_empty() && plain::looks_like_log(feature_text);
             // .txt 的配置特征只用于排除表格，原有纯文本读法照常兜底。
-            if looks_like_tsv(&decoded, whole_input, log)
+            if looks_like_tsv(&decoded, whole_input)
                 && (hint.is_empty() || smells_like_config(head, encoding).is_none())
             {
                 return Decision::Parse {
@@ -381,7 +384,7 @@ fn complete_nonempty_lines(text: &str, complete: bool) -> impl Iterator<Item = &
         .take(STRUCTURED_SNIFF_LINES)
 }
 
-fn looks_like_tsv(text: &str, complete: bool, log: bool) -> bool {
+fn looks_like_tsv(text: &str, complete: bool) -> bool {
     fn cell_content(field: &str) -> &str {
         field
             .strip_prefix('"')
@@ -390,26 +393,27 @@ fn looks_like_tsv(text: &str, complete: bool, log: bool) -> bool {
             .trim()
     }
 
+    let rows: Vec<_> = complete_nonempty_lines(text, complete)
+        .filter(|row| {
+            row.contains('\t')
+                || !["#", ";", "//", "--"]
+                    .iter()
+                    .any(|prefix| row.trim_start().starts_with(prefix))
+        })
+        .collect();
     let mut widths = Vec::new();
     let mut header_width = None;
     let mut first_has_content = false;
-    let mut last_has_content = false;
+    let mut rightmost_content = 0;
+    let mut has_separated_values = false;
     let mut log_lines = 0;
     let mut directive_lines = 0;
-    for row in complete_nonempty_lines(text, complete) {
-        let trimmed = row.trim_start();
-        if !row.contains('\t')
-            && ["#", ";", "//", "--"]
-                .iter()
-                .any(|prefix| trimmed.starts_with(prefix))
-        {
-            continue;
-        }
+    let mut multi_argument_keys = BTreeMap::<String, usize>::new();
+    for row in &rows {
         let Some(fields) = table::tsv_columns(row) else {
             return false;
         };
-        if log
-            && widths.is_empty()
+        if widths.is_empty()
             && fields
                 .iter()
                 .map(|field| cell_content(field))
@@ -419,20 +423,43 @@ fn looks_like_tsv(text: &str, complete: bool, log: bool) -> bool {
         }
         widths.push(fields.len());
         log_lines += usize::from(has_log_features(&fields));
-        if let [first, .., last] = fields.as_slice() {
-            first_has_content |= !cell_content(first).is_empty();
-            last_has_content |= !cell_content(last).is_empty();
-            directive_lines += usize::from(tabbed_directive_line(&fields));
+        if fields.len() < 2 {
+            continue;
+        }
+        let has_content = |field: &&str| !cell_content(field).is_empty();
+        if let (Some(first), Some(last)) = (
+            fields.iter().position(has_content),
+            fields.iter().rposition(has_content),
+        ) {
+            first_has_content |= first == 0;
+            rightmost_content = rightmost_content.max(last + 1);
+            has_separated_values |= first < last;
+        }
+        match tabbed_directive_line(&fields) {
+            Some(DirectiveShape::SingleValue) => directive_lines += 1,
+            Some(DirectiveShape::MultipleArguments(key)) => {
+                *multi_argument_keys
+                    .entry(key.to_ascii_lowercase())
+                    .or_default() += 1;
+            }
+            None => {}
         }
     }
+    directive_lines += multi_argument_keys
+        .values()
+        .filter(|&&count| count >= 2)
+        .sum::<usize>();
+    widths.sort_unstable();
     if !first_has_content
-        || !last_has_content
-        || log_lines * 2 > widths.len()
+        || !has_separated_values
+        || widths.last() != Some(&rightmost_content)
+        || log_lines * 2 >= widths.len()
         || directive_lines * 2 > widths.len()
     {
         return false;
     }
-    widths.sort_unstable();
+    // TSV 的宽度与两道日志证据共用 CR、LF、CRLF 切分出的完整行。
+    let log = plain::looks_like_log(&rows.join("\n"));
     // 少数说明行或缺尾列的记录可以保留，但同宽的行至少要占三分之二。
     widths.chunk_by(|left, right| left == right).any(|same| {
         let width = same[0];
@@ -475,25 +502,37 @@ fn has_log_features(fields: &[&str]) -> bool {
     has_level && fields.iter().any(|field| field_has_timestamp(field))
 }
 
-fn tabbed_directive_line(fields: &[&str]) -> bool {
-    let [key, value] = fields else {
-        return false;
-    };
+enum DirectiveShape<'a> {
+    SingleValue,
+    MultipleArguments(&'a str),
+}
+
+fn tabbed_directive_line<'a>(fields: &[&'a str]) -> Option<DirectiveShape<'a>> {
+    let (key, arguments) = fields.split_first()?;
     let key = key.trim();
-    let value = value.trim();
-    let date = key
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || byte == b'-')
-        && plain::line_has_stamp(key.as_bytes());
-    !key.is_empty()
-        && !date
-        && key
+    if !key.bytes().any(|byte| byte.is_ascii_alphabetic())
+        || !key
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
-        && !value.is_empty()
-        && (value.ends_with(';')
-            || !value.contains(char::is_whitespace)
-            || super::is_quoted_argument(value))
+    {
+        return None;
+    }
+    // 多个 Tab 可以用来对齐。只把非空单元格当成参数。
+    let mut arguments = arguments
+        .iter()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty());
+    let value = arguments.next()?;
+    match arguments.next_back() {
+        Some(last) if last.ends_with(';') => Some(DirectiveShape::MultipleArguments(key)),
+        None if value.ends_with(';')
+            || ((fields.len() == 2 || value.is_ascii())
+                && (!value.contains(char::is_whitespace) || super::is_quoted_argument(value))) =>
+        {
+            Some(DirectiveShape::SingleValue)
+        }
+        _ => None,
+    }
 }
 
 /// 内容特征：是哪种结构化配置格式；不像为 `None`（按纯文本）。规则见模块文档。
@@ -743,9 +782,37 @@ mod tests {
     const REDIS_PADDED_VALUES: &[u8] =
         b"requirepass\tsample-a==\nmasterauth\tsample-b==\nappendonly\tyes";
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Reading {
+        Text,
+        Log,
+        Tsv,
+        Ini,
+        Redis,
+    }
+
+    impl Reading {
+        fn decision(self) -> (TextParser, &'static str, Option<ConfigFormat>) {
+            match self {
+                Self::Text => (TextParser::Text, "text", None),
+                Self::Log => (TextParser::Text, "log", None),
+                Self::Tsv => (TextParser::Table, "tsv", None),
+                Self::Ini => (TextParser::Config, "ini", Some(ConfigFormat::Ini)),
+                Self::Redis => (TextParser::Config, "ini", Some(ConfigFormat::Redis)),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum IntentionalChange {
+        TabularText,
+        RedisConfig,
+    }
+
     #[test]
     fn prs_002_format_regression_cases() {
-        use TextParser::{Config, Table, Text};
+        use IntentionalChange::{RedisConfig, TabularText};
+        use Reading::{Ini, Log, Redis, Text, Tsv};
 
         let late_redis_prose = "requirepass sample-value\nmaxmemory 100mb\nappendonly yes\n"
             .to_owned()
@@ -757,90 +824,185 @@ mod tests {
         let nginx = b"user\twww-data;\nworker_processes\tauto;\npid\t/run/nginx.pid;\n";
         let redis = b"requirepass\tsample-value\nmaxmemory\t100mb\nappendonly\tyes\n";
 
-        type FormatCase<'a> = (&'a str, &'a [u8], Option<&'a str>, TextParser, &'a str);
-        // 用例、输入、后缀、解析器、detected。
+        let redis_probe = b"requirepass fabricated\nmaxmemory 100mb\nappendonly yes\n";
+        let redis_at_limit = [
+            redis_probe.as_slice(),
+            b"#",
+            &vec![b'x'; 65_536 - redis_probe.len() - 1],
+        ]
+        .concat();
+        let redis_over_limit = [redis_at_limit.as_slice(), b"x"].concat();
+        let mut redis_utf16 = vec![0xff, 0xfe];
+        redis_utf16.extend("#   中文😀\r\n\r   requirepass\t  模拟😀:凭据==  \r\nmasterauth\tOtherOnly==\rappendonly yes\n".encode_utf16().flat_map(u16::to_le_bytes));
+
+        type FormatCase<'a> = (
+            &'a str,
+            &'a [u8],
+            Option<&'a str>,
+            Reading,
+            Reading,
+            Option<IntentionalChange>,
+        );
+        // 用例、原始字节、后缀、main（1364be6d）的判法、预期判法、有意改变。
+        // 两类已接受的文本兜底都与 main 一致。
         #[rustfmt::skip]
         let cases: &[FormatCase<'_>] = &[
             // A：证据不足沿用原分流，通用配置和明确后缀照常处理。
-            ("传统 INI", b"[service]\r\nrequirepass = shown-in-docs\r\nmaxmemory = 100mb\r\nappendonly = yes\r\n", Some("conf"), Config, "ini"),
-            ("无后缀配置优先", b"setting=one\tmore rows\noption=two\tmore rows\n", None, Config, "ini"),
-            ("TXT 的配置形状否决 TSV", b"setting=one\tmore rows\noption=two\tmore rows\n", Some("txt"), Text, "text"),
-            ("英文键值显式 TSV", english_keys, Some("tsv"), Table, "tsv"),
-
+            ("传统 INI", b"[service]\r\nrequirepass = shown-in-docs\r\nmaxmemory = 100mb\r\nappendonly = yes\r\n", Some("conf"), Ini, Ini, None),
+            ("无后缀配置优先", b"setting=one\tmore rows\noption=two\tmore rows\n", None, Ini, Ini, None),
+            ("TXT 的配置形状否决 TSV", b"setting=one\tmore rows\noption=two\tmore rows\n", Some("txt"), Text, Text, None),
+            ("英文键值显式 TSV", english_keys, Some("tsv"), Tsv, Tsv, None),
             // B：Redis 的整份核对、参数形状与通用配置嗅探的先后。
-            ("三行英文说明", b"requirepass sets the login password\nmaxmemory limits memory usage\nappendonly controls the log\n", Some("conf"), Text, "text"),
-            ("单词夹在英文说明中", b"Field reference only.\nValues show defaults.\nNo passwords here.\nrequirepass optional\nmaxmemory 100mb\nappendonly yes\nEnd of reference.\n", Some("conf"), Text, "text"),
-            ("指令后混入说明", b"requirepass sample-value\r\nmaxmemory 100mb\r\nappendonly yes\r\nUsage notes only.\n", Some("conf"), Text, "text"),
-            ("注释之后仍核对末行", late_redis_prose.as_bytes(), Some("conf"), Text, "text"),
-            ("未知指令", b"requirepass sample-value\r\nmaxmemory 100mb\r\nappendonly yes\r\none_unknown yes\n", Some("conf"), Text, "text"),
-            ("错误 daemonize 值", b"requirepass sample-value\r\nmaxmemory 100mb\r\nappendonly yes\r\ndaemonize sometimes\n", Some("conf"), Text, "text"),
-            ("句子不是口令参数", b"requirepass sets the login password\nmaxmemory 100mb\nappendonly yes\n", Some("conf"), Text, "text"),
-            ("非大小参数", b"requirepass sample-value\nmaxmemory giant\nappendonly yes\n", Some("conf"), Text, "text"),
-            ("非布尔参数", b"requirepass sample-value\nmaxmemory 100mb\nappendonly sometimes\n", Some("conf"), Text, "text"),
-            ("非端口参数", b"requirepass sample-value\nmaxmemory 100mb\nappendonly yes\nport serves clients\n", Some("conf"), Text, "text"),
-            ("端口参数", b"requirepass sample-value\nmaxmemory 100mb\nappendonly yes\nport 6380\n", Some("conf"), Config, "ini"),
-            ("单独的 requirepass", b"requirepass sample-value\n", Some("conf"), Text, "text"),
-            ("注释掉的 requirepass", b"# requirepass sample-value\nmaxmemory 128mb\nmaxmemory-policy allkeys-lru\n", Some("conf"), Text, "text"),
-            ("大小写与混合换行", "#   说明\r\n\r\n\tReQuIrEpAsS sample-value\rMAXMEMORY 100MB\n  APPENDONLY YES".as_bytes(), Some("conf"), Config, "ini"),
-            ("仅 CR 换行", b"maxmemory 100mb\rappendonly yes\rrequirepass sample==", Some("conf"), Config, "ini"),
-            ("值含冒号", b"maxmemory 100mb\nappendonly yes\nrequirepass sample:value\n", Some("conf"), Config, "ini"),
-            ("值以等号结尾", b"maxmemory 100mb\nappendonly yes\nrequirepass sample==\n", Some("conf"), Config, "ini"),
-            ("Tab 与多个尾等号", REDIS_PADDED_VALUES, Some("conf"), Config, "ini"),
-            ("缩进及混合换行的 Tab 口令", b"\tREQUIREPASS\talpha==\r\n  MaStErAuTh\t beta:gamma==\r APPENDONLY\tnO\n", Some("conf"), Config, "ini"),
-
+            ("三行英文说明", b"requirepass sets the login password\nmaxmemory limits memory usage\nappendonly controls the log\n", Some("conf"), Text, Text, None),
+            ("单词夹在英文说明中", b"Field reference only.\nValues show defaults.\nNo passwords here.\nrequirepass optional\nmaxmemory 100mb\nappendonly yes\nEnd of reference.\n", Some("conf"), Text, Text, None),
+            ("指令后混入说明", b"requirepass sample-value\r\nmaxmemory 100mb\r\nappendonly yes\r\nUsage notes only.\n", Some("conf"), Text, Text, None),
+            ("注释之后仍核对末行", late_redis_prose.as_bytes(), Some("conf"), Text, Text, None),
+            ("未知指令", b"requirepass sample-value\r\nmaxmemory 100mb\r\nappendonly yes\r\none_unknown yes\n", Some("conf"), Text, Text, None),
+            ("错误 daemonize 值", b"requirepass sample-value\r\nmaxmemory 100mb\r\nappendonly yes\r\ndaemonize sometimes\n", Some("conf"), Text, Text, None),
+            ("句子不是口令参数", b"requirepass sets the login password\nmaxmemory 100mb\nappendonly yes\n", Some("conf"), Text, Text, None),
+            ("非大小参数", b"requirepass sample-value\nmaxmemory giant\nappendonly yes\n", Some("conf"), Text, Text, None),
+            ("非布尔参数", b"requirepass sample-value\nmaxmemory 100mb\nappendonly sometimes\n", Some("conf"), Text, Text, None),
+            ("非端口参数", b"requirepass sample-value\nmaxmemory 100mb\nappendonly yes\nport serves clients\n", Some("conf"), Text, Text, None),
+            ("端口参数", b"requirepass sample-value\nmaxmemory 100mb\nappendonly yes\nport 6380\n", Some("conf"), Text, Redis, Some(RedisConfig)),
+            ("单独的 requirepass", b"requirepass sample-value\n", Some("conf"), Text, Text, None),
+            ("注释掉的 requirepass", b"# requirepass sample-value\nmaxmemory 128mb\nmaxmemory-policy allkeys-lru\n", Some("conf"), Text, Text, None),
+            ("大小写与混合换行", "#   说明\r\n\r\n\tReQuIrEpAsS sample-value\rMAXMEMORY 100MB\n  APPENDONLY YES".as_bytes(), Some("conf"), Text, Redis, Some(RedisConfig)),
+            ("仅 CR 换行", b"maxmemory 100mb\rappendonly yes\rrequirepass sample==", Some("conf"), Text, Redis, Some(RedisConfig)),
+            ("值含冒号", b"maxmemory 100mb\nappendonly yes\nrequirepass sample:value\n", Some("conf"), Text, Redis, Some(RedisConfig)),
+            ("值以等号结尾", b"maxmemory 100mb\nappendonly yes\nrequirepass sample==\n", Some("conf"), Text, Redis, Some(RedisConfig)),
+            ("Tab 与多个尾等号", REDIS_PADDED_VALUES, Some("conf"), Ini, Redis, Some(RedisConfig)),
+            ("缩进及混合换行的 Tab 口令", b"\tREQUIREPASS\talpha==\r\n  MaStErAuTh\t beta:gamma==\r APPENDONLY\tnO\n", Some("conf"), Ini, Redis, Some(RedisConfig)),
             // C：原始列宽包括空单元格，整张表的边缘至少各有一格有内容。
-            ("空行分隔的缩进段落", "\t第一段。\n\n\t第二段。\n\n\t第三段。\n".as_bytes(), Some("txt"), Text, "text"),
-            ("缩进的竖线分隔文本", "\t甲|乙\n\t丙|丁\n".as_bytes(), Some("txt"), Text, "text"),
-            ("行尾 Tab 空白", "第一行\t \n第二行\t \n".as_bytes(), Some("txt"), Text, "text"),
-            ("末列间歇缺值", "账号\t姓名\t部门\nuser.one\t甲\t\nuser.two\t乙\t行政\nuser.three\t丙\t\n".as_bytes(), Some("txt"), Table, "tsv"),
-            ("首列交替留空的层级表", "部门\t姓名\t状态\n研发\t甲\t在职\n\t乙\t在职\n\t丙\t在职\n行政\t丁\t离职\n\t戊\t在职\n".as_bytes(), Some("txt"), Table, "tsv"),
-            ("首尾引号内的制表符", "\"甲\t乙\"\t值\t\"一\t二\"\r\"丙\t丁\"\t数\t\"三\t四\"\r".as_bytes(), Some("txt"), Table, "tsv"),
-            ("全表首列空", "\t甲\t乙\r\n\t丙\t丁\r\n\t戊\t己\r\n".as_bytes(), Some("txt"), Text, "text"),
-            ("全表末列空，前面有标题", "目录\n甲\t乙\t \n丙\t丁\t\n戊\t己\t\n".as_bytes(), Some("txt"), Text, "text"),
-            ("首列是引号包住的空白", "\" \t \"\t甲\t乙\n\"\"\t丙\t丁\n".as_bytes(), Some("txt"), Text, "text"),
-
+            ("空行分隔的缩进段落", "\t第一段。\n\n\t第二段。\n\n\t第三段。\n".as_bytes(), Some("txt"), Text, Text, None),
+            ("缩进的竖线分隔文本", "\t甲|乙\n\t丙|丁\n".as_bytes(), Some("txt"), Text, Text, None),
+            ("行尾 Tab 空白", "第一行\t \n第二行\t \n".as_bytes(), Some("txt"), Text, Text, None),
+            ("末列间歇缺值", "账号\t姓名\t部门\nuser.one\t甲\t\nuser.two\t乙\t行政\nuser.three\t丙\t\n".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("首列交替留空的层级表", "部门\t姓名\t状态\n研发\t甲\t在职\n\t乙\t在职\n\t丙\t在职\n行政\t丁\t离职\n\t戊\t在职\n".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("首尾引号内的制表符", "\"甲\t乙\"\t值\t\"一\t二\"\r\"丙\t丁\"\t数\t\"三\t四\"\r".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("全表首列空", "\t甲\t乙\r\n\t丙\t丁\r\n\t戊\t己\r\n".as_bytes(), Some("txt"), Text, Text, None),
+            ("全表末列空，前面有标题", "目录\n甲\t乙\t \n丙\t丁\t\n戊\t己\t\n".as_bytes(), Some("txt"), Text, Text, None),
+            ("首列是引号包住的空白", "\" \t \"\t甲\t乙\n\"\"\t丙\t丁\n".as_bytes(), Some("txt"), Text, Text, None),
             // D：日志的时间和级别可处于不同列，日期也可以出现在真实表格里。
-            ("首列为方括号级别的短日志", b"[INFO]\tstarted\n[WARN]\tretry\n[ERROR]\tfailed", None, Text, "text"),
-            ("两行时间戳与级别", b"2026-10-17 10:00:00\tINFO\tstart\n2026-10-17 10:00:01\tWARN\tretry", Some("txt"), Text, "text"),
-            ("时间在第二列", b"INFO\t2026-10-17 10:00:00\tstarted\nWARN\t2026-10-17 10:00:01\tretry\nERROR\t2026-10-17 10:00:02\tfailed", None, Text, "log"),
-            ("主机名在第一列", b"node-a\t2026-10-17 10:00:00\tINFO\tstarted\nnode-b\t2026-10-17 10:00:01\tWARN\tretry\nnode-a\t2026-10-17 10:00:02\tERROR\tfailed", Some("txt"), Text, "text"),
-            ("时间在末列，级别大小写混合", b"started\t node-a\t [dEbUg] \t10:00:00\r\nretry\t node-b\t warning \t10:00:01\r\nstop\t node-c\t fatal \t10:00:02\r\n", Some("txt"), Text, "text"),
-            ("仅 CR 换行的短日志", b"start\t[trace]\t12:30:00\rretry\t eRrOr \t12:30:01\r", None, Text, "text"),
-            ("普通行也提供日志证据", "服务\t日期\t情况\n主机\t2026-10-17 10:00:00\tINFO started\n2026-10-17 10:00:01 ERROR failed".as_bytes(), Some("txt"), Text, "text"),
-            ("有标题的无级别审计日志", "设备审计记录\n2026-10-17 10:00:00\tnode-a\tlogin\n2026-10-17 10:00:01\tnode-b\tlogout\n2026-10-17 10:00:02\tnode-a\tlogin".as_bytes(), None, Text, "log"),
-            ("首行就是无级别日志记录", b"node-a 2026-10-17 10:00:00\tlogin\r\nnode-b 2026-10-17 10:00:01\tlogout\r\nnode-a 2026-10-17 10:00:02\tlogin", Some("txt"), Text, "text"),
-            ("时间为表格数据", "设备\t时间\t状态\r\n甲\t2026-10-17 10:00:00\t在线\r\n乙\t2026-10-17 10:00:01\t离线\r\n丙\t2026-10-17 10:00:02\t在线".as_bytes(), None, Table, "tsv"),
-            ("姓名和日期", name_then_date.as_bytes(), Some("txt"), Table, "tsv"),
-            ("无后缀姓名和日期", name_then_date.as_bytes(), None, Table, "tsv"),
-            ("日期在首列", "日期\t姓名\r\n2026-10-17\t张三\r\n2026-10-18\t李四\r\n2026-10-19\t王五\r\n".as_bytes(), Some("txt"), Table, "tsv"),
-            ("无后缀日期在首列", "日期\t姓名\n2026-10-17\t张三\n2026-10-18\t李四".as_bytes(), None, Table, "tsv"),
-            ("有日期和级别的真表沿用旧分流", date_and_level.as_bytes(), Some("txt"), Text, "text"),
-            ("显式 TSV 的日期级别表", date_and_level.as_bytes(), Some("tsv"), Table, "tsv"),
-
+            ("首列为方括号级别的短日志", b"[INFO]\tstarted\n[WARN]\tretry\n[ERROR]\tfailed", None, Text, Text, None),
+            ("两行时间戳与级别", b"2026-10-17 10:00:00\tINFO\tstart\n2026-10-17 10:00:01\tWARN\tretry", Some("txt"), Text, Text, None),
+            ("时间在第二列", b"INFO\t2026-10-17 10:00:00\tstarted\nWARN\t2026-10-17 10:00:01\tretry\nERROR\t2026-10-17 10:00:02\tfailed", None, Log, Log, None),
+            ("主机名在第一列", b"node-a\t2026-10-17 10:00:00\tINFO\tstarted\nnode-b\t2026-10-17 10:00:01\tWARN\tretry\nnode-a\t2026-10-17 10:00:02\tERROR\tfailed", Some("txt"), Text, Text, None),
+            ("时间在末列，级别大小写混合", b"started\t node-a\t [dEbUg] \t10:00:00\r\nretry\t node-b\t warning \t10:00:01\r\nstop\t node-c\t fatal \t10:00:02\r\n", Some("txt"), Text, Text, None),
+            ("仅 CR 换行的短日志", b"start\t[trace]\t12:30:00\rretry\t eRrOr \t12:30:01\r", None, Text, Text, None),
+            ("普通行也提供日志证据", "服务\t日期\t情况\n主机\t2026-10-17 10:00:00\tINFO started\n2026-10-17 10:00:01 ERROR failed".as_bytes(), Some("txt"), Text, Text, None),
+            ("有标题的无级别审计日志", "设备审计记录\n2026-10-17 10:00:00\tnode-a\tlogin\n2026-10-17 10:00:01\tnode-b\tlogout\n2026-10-17 10:00:02\tnode-a\tlogin".as_bytes(), None, Log, Log, None),
+            ("首行就是无级别日志记录", b"node-a 2026-10-17 10:00:00\tlogin\r\nnode-b 2026-10-17 10:00:01\tlogout\r\nnode-a 2026-10-17 10:00:02\tlogin", Some("txt"), Text, Text, None),
+            ("时间为表格数据", "设备\t时间\t状态\r\n甲\t2026-10-17 10:00:00\t在线\r\n乙\t2026-10-17 10:00:01\t离线\r\n丙\t2026-10-17 10:00:02\t在线".as_bytes(), None, Log, Tsv, Some(TabularText)),
+            ("姓名和日期", name_then_date.as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("无后缀姓名和日期", name_then_date.as_bytes(), None, Log, Tsv, Some(TabularText)),
+            ("日期在首列", "日期\t姓名\r\n2026-10-17\t张三\r\n2026-10-18\t李四\r\n2026-10-19\t王五\r\n".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("无后缀日期在首列", "日期\t姓名\n2026-10-17\t张三\n2026-10-18\t李四".as_bytes(), None, Log, Tsv, Some(TabularText)),
+            ("有日期和级别的真表沿用旧分流", date_and_level.as_bytes(), Some("txt"), Text, Text, None),
+            ("显式 TSV 的日期级别表", date_and_level.as_bytes(), Some("tsv"), Tsv, Tsv, None),
             // E：不看指令名清单或口令，只看两列指令与参数的形状。
-            ("Tab 分隔的 nginx 指令", nginx, None, Text, "text"),
-            ("TXT 的 nginx 指令", nginx, Some("txt"), Text, "text"),
-            ("无后缀 Tab 分隔的 Redis 指令", redis, None, Text, "text"),
-            ("TXT 的 Redis 指令", redis, Some("txt"), Text, "text"),
-            ("CONF 的 Redis 指令", redis, Some("conf"), Config, "ini"),
-            ("无口令的 Redis 指令", b"maxmemory\t100mb\nappendonly\tyes\nport\t6379", None, Text, "text"),
-            ("换一组 nginx 指令", b"client_max_body_size\t8m;\nsendfile\ton;\ntcp_nopush\ton;", Some("txt"), Text, "text"),
-            ("点、横杠、下划线和多记号分号", b"  Net.Scope_2\talpha beta ;\r\nretry-ms\t300\r\nLIMIT_3\t42", None, Text, "text"),
-            ("多数值还是单记号", "timeout\t 快速重试 \rpath-cache\t /srv/data/\rmax-jobs\t32".as_bytes(), Some("txt"), Text, "text"),
-            ("引号包住单个参数", b"cache.label\t\"edge gateway\"\r\ncache.path\t'/srv/shared cache'\r\ncache.mode\tasync", Some("txt"), Text, "text"),
-            ("英文键值表沿用旧分流", english_keys, Some("txt"), Text, "text"),
-            ("多词说明表", "名称\t说明\nnetwork\t本地 网络\nmode\t双机 运行".as_bytes(), None, Table, "tsv"),
+            ("Tab 分隔的 nginx 指令", nginx, None, Text, Text, None),
+            ("TXT 的 nginx 指令", nginx, Some("txt"), Text, Text, None),
+            ("无后缀 Tab 分隔的 Redis 指令", redis, None, Text, Text, None),
+            ("TXT 的 Redis 指令", redis, Some("txt"), Text, Text, None),
+            ("CONF 的 Redis 指令", redis, Some("conf"), Text, Redis, Some(RedisConfig)),
+            ("无口令的 Redis 指令", b"maxmemory\t100mb\nappendonly\tyes\nport\t6379", None, Text, Text, None),
+            ("换一组 nginx 指令", b"client_max_body_size\t8m;\nsendfile\ton;\ntcp_nopush\ton;", Some("txt"), Text, Text, None),
+            ("点、横杠、下划线和多记号分号", b"  Net.Scope_2\talpha beta ;\r\nretry-ms\t300\r\nLIMIT_3\t42", None, Text, Text, None),
+            ("多数值还是单记号", "timeout\t 快速重试 \rpath-cache\t /srv/data/\rmax-jobs\t32".as_bytes(), Some("txt"), Text, Text, None),
+            ("引号包住单个参数", b"cache.label\t\"edge gateway\"\r\ncache.path\t'/srv/shared cache'\r\ncache.mode\tasync", Some("txt"), Text, Text, None),
+            ("英文键值表沿用旧分流", english_keys, Some("txt"), Text, Text, None),
+            ("多词说明表", "名称\t说明\nnetwork\t本地 网络\nmode\t双机 运行".as_bytes(), None, Text, Tsv, Some(TabularText)),
+            // 评审新增的输入，保留原始字节。
+            ("首尾非空分布在不同行", "\t第一段。\n\n第二段。\t\n\n\t第三段。\n\n第四段。\t\n".as_bytes(), Some("txt"), Text, Text, None),
+            ("末行引号未闭合", "账号\t部门\nuser.one\t财务\nuser.two\t\"未闭合\n".as_bytes(), Some("txt"), Text, Text, None),
+            ("节名和带 Tab 的赋值", "[service]\r\nmode=sync\tdaily\r\nlimit=2\titems\r\n".as_bytes(), None, Ini, Ini, None),
+            ("中间夹未知指令", "requirepass fabricated\none_unknown yes\r\nmaxmemory 100mb\nappendonly yes\n".as_bytes(), Some("conf"), Text, Text, None),
+            ("最后一行是 include", "requirepass fabricated\nmaxmemory 100mb\nappendonly yes\ninclude extra.conf\n".as_bytes(), Some("conf"), Text, Text, None),
+            ("刚好在字节限额内", redis_at_limit.as_slice(), Some("conf"), Text, Redis, Some(RedisConfig)),
+            ("超过字节限额一个字节", redis_over_limit.as_slice(), Some("conf"), Text, Text, None),
+            ("带 BOM 的混合换行 Redis", redis_utf16.as_slice(), Some("conf"), Ini, Redis, Some(RedisConfig)),
+            ("中间列全空", "账号\t\t部门\ruser.one\t\t研发\r\nuser.two\t\t行政\n".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("补齐后最右列全空", "甲\t乙\t\n丙\t丁\t\n戊\t己\n".as_bytes(), Some("txt"), Text, Text, None),
+            ("引号圈住的中间空列", "姓名\t代号\t城市\r\n张三\t\"\"\t杭州\r李四\t\"\"\t苏州".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("半数有级别，纯 LF", "2026-10-17 10:00:00\tINFO\tstarted\n2026-10-17 10:00:01\t-\tconnected\n2026-10-17 10:00:02\tWARN\tretry\n2026-10-17 10:00:03\t-\tclosed\n".as_bytes(), None, Log, Log, None),
+            ("半数有级别，混合换行", "2026-10-17 10:00:00\tINFO\tstarted\r2026-10-17 10:00:01\t-\tconnected\r\n2026-10-17 10:00:02\tWARN\tretry\r2026-10-17 10:00:03\t-\tclosed\n".as_bytes(), None, Text, Text, None),
+            ("半数有级别，另半是缩进续行", "2026-10-17 10:00:00\tINFO\tstarted\n\t\tfirst detail\n2026-10-17 10:00:02\tWARN\tretry\n\t\tsecond detail\n".as_bytes(), None, Text, Text, None),
+            ("数字工号与姓名", "账号\t姓名\n100001\t甲\n100002\t乙\n100003\t丙\n".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("重复指令含多个参数", "proxy_set_header\tHost\t$host;\nproxy_set_header\tX-Real-IP\t$remote_addr;\nproxy_set_header\tX-Forwarded-For\t$proxy_add_x_forwarded_for;\n".as_bytes(), None, Text, Text, None),
+            ("多个 Tab 对齐指令", "maxmemory\t\t100mb\nappendonly\t\tyes\nport\t\t6379\n".as_bytes(), Some("txt"), Text, Text, None),
+            ("纯数字序号与账号", "序号\t账号\n1\tuser.one\n2\tuser.two\n3\tuser.three\n".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            // A：本轮补充的独立边界。
+            ("隔行的空白与引号空串", "\t\"首项\"\r\"次项\"\t\"\"\r\n \t\"三项\"\n\"末项\"\t ".as_bytes(), Some("txt"), Text, Text, None),
+            ("完整行后还有未闭合的多行引用", "对象\t归属\r\n甲\t研发\n乙\t\"未闭合\r尾文".as_bytes(), None, Text, Text, None),
+            ("混合换行的节名和赋值", "[profile]\nmode=standby\tmanual\r\nretry=on\tqueued\n".as_bytes(), None, Ini, Ini, None),
+            ("四行里只有两行宽度相同", "名字\t处室\r\n额外说明\n甲\t行政\r乙\t一组\t启用".as_bytes(), Some("txt"), Text, Text, None),
+            ("三列只有单格且占位交错", "\t\t右一\r左二\t\t\r\n\t中三\t\n\t\t右四".as_bytes(), Some("txt"), Text, Text, None),
+            // B：本轮补充的独立边界。
+            ("大小写混用但出现未知指令", "\tREQUIREPASS  demo-value\rMaXmEmOrY  100MB\r\nlog_notice yes\nAPPENDONLY YES".as_bytes(), Some("conf"), Text, Text, None),
+            ("分数不是 Redis 大小参数", "requirepass demo-value\r\nmaxmemory 1.5gb\rappendonly yes".as_bytes(), Some("conf"), Text, Text, None),
+            ("带空格的单个引号参数", "REQUIREPASS  \"demo phrase\"\r\nAPPENDONLY no\nmaxmemory 100mb\rport\t65535".as_bytes(), Some("conf"), Text, Redis, Some(RedisConfig)),
+            ("仅一类佐证重复出现", "requirepass demo-value\r\nAppendOnly yes\nAPPENDONLY no\rport 6379".as_bytes(), Some("conf"), Text, Text, None),
+            ("超过端口数值范围", "requirepass sample:value\nmaxmemory 100mb\r\nappendonly no\rport 65536".as_bytes(), Some("conf"), Text, Text, None),
+            // C：本轮补充的独立边界。
+            ("短行末格无法填充第四列", "甲\t乙\t丙\t\"\"\r丁\t戊\t己\t\r\n庚\t辛\t壬\t　\n癸\t子\t丑".as_bytes(), Some("txt"), Text, Text, None),
+            ("中间留空的数字工号表", "员工\t\t状态\n2501\t\t在职\r\n2502\t\t离职\r2503\t\t在职".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("中间与两侧的空值分布不同", "部门\t\t姓名\n甲组\t\t张三\r\n\t留存\t李四\r乙组\t\t王五".as_bytes(), None, Text, Tsv, Some(TabularText)),
+            ("仅表头填了最右列", "姓名\t城市\t备注\r\n甲\t杭州\t\r乙\t苏州".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("唯一较宽的行尾只有空白", "甲\t乙\t丙\n丁\t戊\t己\r庚\t辛\t壬\r\n癸\t子\t丑\t".as_bytes(), Some("txt"), Text, Text, None),
+            // D：本轮补充的独立边界。
+            ("级别占半数且时间在末列", "node-a\tINFO\t12:00:01\rnode-b\t-\t12:00:02\r\nnode-a\t-\t12:00:03\rnode-b\tWaRn\t12:00:04\n".as_bytes(), None, Text, Text, None),
+            ("前两列都较长的带级别日志", "listener-main-service-with-long-name\tstarted for node-main-east\t[ERROR] 12:01:01\r\nlistener-main-service-with-long-name\tfinished for node-main-west\tINFO 12:01:02".as_bytes(), Some("txt"), Text, Text, None),
+            ("少数级别但无表头的时间记录", "12:00:01\tINFO\t启动\r12:00:02\t–\t就绪\r\n12:00:03\t–\t结束\n".as_bytes(), Some("txt"), Text, Text, None),
+            ("同宽表头和少数级别词", "时间\t状态\t次数\r\n12:00:01\tINFO\t2\n12:00:02\t启用\t3\r12:00:03\t禁用\t1".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("只有级别词而无时间", "状态\t姓名\t次数\nINFO\t张三\t2\r\nWARN\t李四\t3\rERROR\t王五\t1".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            // E：本轮补充的独立边界。
+            ("纯数字含分隔符的编号", "编号\t名称\r100.001\t甲\r\n100-002\t乙\n100003\t丙".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("三列有分号但首列各不相同", "键\t单位\t名称\rtoken-a\t组甲\t说明一;\nitem-b\t组乙\t说明二;\r\njob-c\t组丙\t说明三;".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
+            ("带分号的多参数指令跨大小写重复", "MAP_VALUE\targ-one\talpha;\rmap_value\targ-two\tbeta;\r\nMap_Value\targ-three\tgamma;\n".as_bytes(), None, Text, Text, None),
+            ("空白对齐和单个引号参数", "cache-path\t \t\t \"/tmp/local data\"\rcache.size\t\t256m\r\nCACHE_MODE\t \tasync\n".as_bytes(), Some("txt"), Text, Text, None),
+            ("重复首列且末列无分号的三列表", "编号\t位置\t状态\r\nsensor-1\t南区\t启用\rsensor-1\t北区\t停用\nsensor-1\t东区\t启用".as_bytes(), Some("txt"), Text, Tsv, Some(TabularText)),
         ];
 
-        for &(case, input, hint, expected_parser, expected_detected) in cases {
-            let (parser, detected, _, mismatch) = parse_of(input, hint);
-            assert_eq!(
-                (parser, detected.as_str()),
-                (expected_parser, expected_detected),
-                "{case}"
-            );
-            assert!(!mismatch, "{case}");
+        let mut failures = Vec::new();
+        for &(case, input, hint, main, expected, change) in cases {
+            let Decision::Parse {
+                parser,
+                detected,
+                format,
+                extension_mismatch,
+                ..
+            } = choose(input, hint)
+            else {
+                failures.push(format!("{case} 意外改派"));
+                continue;
+            };
+            let actual = (parser, detected.as_str(), format);
+            let original = main.decision();
+            assert_eq!(expected != main, change.is_some(), "{case} 的变更标记");
+            match change {
+                Some(TabularText) => assert!(
+                    matches!(hint, None | Some("txt"))
+                        && matches!(main, Text | Log)
+                        && expected == Tsv,
+                    "{case} 须是按内容认出的 TSV"
+                ),
+                Some(RedisConfig) => assert!(
+                    hint == Some("conf") && matches!(main, Text | Ini) && expected == Redis,
+                    "{case} 须是 Redis 专用读法"
+                ),
+                None => {}
+            }
+            if extension_mismatch
+                || actual != expected.decision()
+                || (actual != original) != change.is_some()
+            {
+                failures.push(format!(
+                    "{case}：main {original:?}，实际 {actual:?}，预期 {:?}，后缀不符 {extension_mismatch}",
+                    expected.decision()
+                ));
+            }
         }
+        assert!(failures.is_empty(), "分流不符：\n{}", failures.join("\n"));
     }
 
     #[test]
