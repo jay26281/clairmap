@@ -267,7 +267,7 @@ $ clairmap project create --short-name 临澜科技
 | `LLM_CONFIG_NOTICE` | warning / info | 模型配置的出机提醒（M2 第一包，ADR-0041 D107）：声明为自托管的配置按现在的解析结果指向公网地址（警告：内容会以明文离开本机网络，建议 HTTPS；用的是 `http://` 时再报一条）；在线服务的配置在假名化之前只能做连通测试（提示）。每套配置每条提醒一项，只有配置名与提醒，没有 Base URL 与地址；只解析主机名，不连接。修复建议：确认服务器是自己的，改用 `https://` 时用 `llm config-add <名称> --replace` 重新加入。在线服务用 `http://` 连公网地址时同样报 `plain_http_public`。语义分析模块的迁移还没执行时不报 |
 
 - OCR 缓存的统计（切片 7，ADR-0038 D89）：报告的可选字段 `ocr_cache`（`cli.doctor-report`）：`project_id`、`entries`（缓存项数）、`lines`（文字行数）、`bytes`（缓存行 JSON 的字节数，不含库的页开销）。doctor 只读打开当前项目的 `project.db`（不迁移、不做启动恢复、不写事件），只取这三个计数；缓存是空的照常给出（计数为 0），但不报 `OCR_CACHE`。当前项目缺 `project.key` 或 `project.db`（另由 `PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING` 报告）、项目库打不开、解析模块的迁移还没执行（没有缓存表）时静默跳过，`ocr_cache` 不出现。与 OCR 的其余检查不同，它不依赖沙箱检查。
-- 词表来源未知提示（D200）：当前项目已升级到 `ext@3` 且仍有来源未知的旧词条时，`doctor` 报 `MODEL_DICTIONARY_UNKNOWN_SOURCES`（info）。只读统计条数，说明注销资料不会停用这些词条，并给出绑定当前项目 ID 的 `llm dictionary-revoke --project <项目 ID> --unknown-only`。升级时项目证据不全的，提示包括各类证据缺失的资料数。计数为零时省略。
+- 词表来源未知提示（D200）：当前项目已升级到 `ext@3` 且仍有来源未知的旧词条时，`doctor` 报 `MODEL_DICTIONARY_UNKNOWN_SOURCES`（info）。只读统计条数，说明注销资料不会停用这些词条，并给出绑定当前项目 ID 的 `llm dictionary-revoke --project <项目 ID> --unknown-only`。升级时项目证据不全的，提示按正文、表头和未走模型分析的路径写明缺哪些证据及各缺几份。计数为零时省略。
 
 - 规则包与抽取（切片 8，ADR-0039 D94 第 6 点、D96、D99 第 1 点）。只读打开全局库与当前项目（`project use` 的上下文，没有时为默认项目）的项目库，装配一次规则集（与抽取用同一个入口）；主密钥、全局库或项目库读不出来时静默跳过，原因由状态检查报告，这里不重复报。
 

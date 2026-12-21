@@ -1,5 +1,7 @@
 //! 模型任务的输入证明（D163）：生命周期戳与解析代次必须同时匹配。
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use clairmap_contracts::location::EvidenceRevision;
 use serde::{Deserialize, Serialize};
 
@@ -112,11 +114,155 @@ pub(crate) fn legacy_dictionary_jobs(
     Ok(jobs)
 }
 
-pub(crate) fn legacy_dictionary_classification_exists(
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LegacyAnalysisPath {
+    Header,
+    Body,
+}
+
+pub(crate) struct LegacyDictionaryAnalysis {
+    pub(crate) path: LegacyAnalysisPath,
+    pub(crate) classified: bool,
+}
+
+/// 列出模型模块有痕迹的资料，并用项目审计补齐缺失的主记录。只匹配持久标识。
+pub(crate) fn legacy_dictionary_analysis(
     view: &Query<'_>,
-    document: &str,
-) -> Result<bool, SqlError> {
-    store::legacy_dictionary_classification_exists(view, document)
+) -> Result<BTreeMap<String, LegacyDictionaryAnalysis>, SqlError> {
+    if !crate::infra::db::has_migration(view, "llm", 3)? {
+        return Ok(BTreeMap::new());
+    }
+    let mut documents: BTreeMap<_, _> = store::legacy_dictionary_analysis(view)?
+        .into_iter()
+        .map(|(document, body, classified)| {
+            let path = if body {
+                LegacyAnalysisPath::Body
+            } else {
+                LegacyAnalysisPath::Header
+            };
+            (document, LegacyDictionaryAnalysis { path, classified })
+        })
+        .collect();
+    add_legacy_audit_paths(view, &mut documents)?;
+    Ok(documents)
+}
+
+#[derive(Default)]
+struct AuditModelJob {
+    documents: BTreeSet<String>,
+    path: Option<LegacyAnalysisPath>,
+}
+
+fn add_legacy_audit_paths(
+    view: &Query<'_>,
+    documents: &mut BTreeMap<String, LegacyDictionaryAnalysis>,
+) -> Result<(), SqlError> {
+    use crate::modules::audit::{EventFilter, PageSpec, page_events};
+
+    let actions = ["llm_call".to_owned(), "llm_queue_change".to_owned()];
+    let filter = EventFilter {
+        actions: &actions,
+        ..EventFilter::default()
+    };
+    let mut jobs = BTreeMap::<String, AuditModelJob>::new();
+    let mut cursor: Option<(String, u64)> = None;
+    loop {
+        let events = page_events(
+            view,
+            &filter,
+            &PageSpec {
+                newest_first: false,
+                after: cursor.as_ref().map(|(time, seq)| (time.as_str(), *seq)),
+                limit: 256,
+                offset: 0,
+            },
+        )?;
+        let Some(last) = events.last() else { break };
+        cursor = Some((last.time.clone(), last.seq));
+        for event in events {
+            let field = |key: &str| event.detail.as_ref()?.get(key)?.as_str();
+            let op = field("op");
+            let path = audit_analysis_path(field("task")).max(audit_analysis_path(op));
+            let document = field("document_id")
+                .filter(|id| known_document_id(id))
+                .or_else(|| event.target.as_deref().filter(|id| known_document_id(id)));
+            let document_run = document.is_some() && matches!(op, Some("enqueue" | "run"));
+            if path.is_none() && event.action != "llm_call" && !document_run {
+                continue;
+            }
+            if let Some(job) = field("job_id") {
+                let record = jobs.entry(job.to_owned()).or_default();
+                if let Some(document) = document {
+                    record.documents.insert(document.to_owned());
+                }
+                record.path = record.path.max(path);
+            } else if let Some(document) = document {
+                record_analysis(
+                    documents,
+                    document.to_owned(),
+                    path.unwrap_or(LegacyAnalysisPath::Body),
+                );
+            }
+        }
+    }
+    for (id, mut record) in jobs {
+        if let Some(job) = store::job(view, &id)? {
+            record.documents.insert(job.document_id);
+            record.path = record
+                .path
+                .max(audit_analysis_path(Some(job.task.as_str())));
+        } else if record.documents.is_empty()
+            && let Some(saved) = meta_get(view, &input_key(&id))?
+            && let Ok(input) = serde_json::from_str::<Input>(&saved)
+        {
+            // 旧审计常只有任务 ID。任务行遗失时，结合尚存的输入修订反查资料。
+            record
+                .documents
+                .extend(ingest::legacy_model_revision_documents(view, &input.epoch)?);
+        }
+        for document in record.documents {
+            record_analysis(
+                documents,
+                document,
+                record.path.unwrap_or(LegacyAnalysisPath::Body),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn known_document_id(id: &str) -> bool {
+    id.strip_prefix("doc_").is_some_and(|suffix| {
+        suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+fn audit_analysis_path(value: Option<&str>) -> Option<LegacyAnalysisPath> {
+    match value? {
+        "header_map"
+        | "header_template"
+        | "header_cache_reuse"
+        | "header_template_reuse"
+        | "header_template_save" => Some(LegacyAnalysisPath::Header),
+        "block_extract" | "note_extract" | "classify" | "relaxed_judgement" | "hit_judge" => {
+            Some(LegacyAnalysisPath::Body)
+        }
+        _ => None,
+    }
+}
+
+fn record_analysis(
+    documents: &mut BTreeMap<String, LegacyDictionaryAnalysis>,
+    document: String,
+    path: LegacyAnalysisPath,
+) {
+    documents
+        .entry(document)
+        .and_modify(|entry| entry.path = entry.path.max(path))
+        .or_insert(LegacyDictionaryAnalysis {
+            path,
+            classified: false,
+        });
 }
 
 /// 收词相关的历史候选可补充资料枚举。

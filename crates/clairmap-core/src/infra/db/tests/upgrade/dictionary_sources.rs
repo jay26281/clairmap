@@ -466,7 +466,7 @@ fn llm_006_nfr_006_397_reopen_after_interrupted_source_backfill() {
     );
 }
 
-fn assert_hits(engine: &Engine, upgraded: &Upgraded, words: &str, expected: &[&str]) {
+fn configure_model_dictionary_fixture(engine: &Engine) {
     command(
         engine,
         "llm.config-add",
@@ -475,6 +475,10 @@ fn assert_hits(engine: &Engine, upgraded: &Upgraded, words: &str, expected: &[&s
             "model":"fixture-4b", "tier":1
         }),
     );
+}
+
+fn assert_hits(engine: &Engine, upgraded: &Upgraded, words: &str, expected: &[&str]) {
+    configure_model_dictionary_fixture(engine);
     let path = upgraded.env.root().join("截图.bmp");
     std::fs::write(&path, "合成截图占位").unwrap();
     let imported = command(
@@ -488,6 +492,10 @@ fn assert_hits(engine: &Engine, upgraded: &Upgraded, words: &str, expected: &[&s
     write_fixture(&upgraded.session.db, AuditAction::Parse, |tx| {
         parse::seed_stable_current_text(tx, doc, &[("paragraph", None, words, None)])
     });
+    assert_dictionary_hits(engine, upgraded, doc, expected);
+}
+
+fn assert_dictionary_hits(engine: &Engine, upgraded: &Upgraded, doc: &str, expected: &[&str]) {
     let run = command(
         engine,
         "extract.run",
@@ -1660,14 +1668,12 @@ fn llm_006_nfr_006_rework_mixed_missing_document_and_deleted_source_guard_agains
     );
 }
 
-fn seed_parse_and_classification_evidence(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
+fn seed_parse_evidence(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
     let generation = parse::current_ir(&tx.query_view(), document)?
         .expect("夹具解析摘要")
         .generation;
     let task = format!("parse-{document}-{generation}");
-    let candidate = format!("classify-{document}");
     let stamp = tx.hlc_packed();
-    let client = tx.client_id().to_owned();
     tx.execute(
         "INSERT OR IGNORE INTO job_task(task_id,kind,subject_id,generation,state,root_task_id,depth,created_hlc,updated_hlc)
          SELECT ?2,'parse',?1,generation,'done',?2,0,?3,?3 FROM prs_result
@@ -1679,6 +1685,14 @@ fn seed_parse_and_classification_evidence(tx: &mut Tx<'_>, document: &str) -> Re
          VALUES (?1,?1,'fixture-parse',1,?2,?2,'done')",
         &[task.as_str().into(), stamp.into()],
     )?;
+    Ok(())
+}
+
+fn seed_parse_and_classification_evidence(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
+    seed_parse_evidence(tx, document)?;
+    let candidate = format!("classify-{document}");
+    let stamp = tx.hlc_packed();
+    let client = tx.client_id().to_owned();
     tx.execute(
         "INSERT OR IGNORE INTO llm_candidate(candidate_id,run_id,call_id,document_id,task,kind,label,value,
                 state,config_name,model,template,created_by,created_hlc)
@@ -1690,12 +1704,20 @@ fn seed_parse_and_classification_evidence(tx: &mut Tx<'_>, document: &str) -> Re
 }
 
 fn seed_evidence_gate(db: &Db, missing: &str) {
-    write_fixture(db, AuditAction::Import, |tx| {
-        for document in [DELETED_DOC, LIVE_DOC, FIRST_DOC] {
-            seed_file(tx, document)?;
+    let documents = [DELETED_DOC, LIVE_DOC, FIRST_DOC];
+    if missing == "call_audit" {
+        // 同次导入共用修订，只凭旧调用的任务 ID 无法断定是哪一份，三份都按正文路径。
+        write_fixture(db, AuditAction::Import, |tx| {
+            for document in documents {
+                seed_file(tx, document)?;
+            }
+            Ok(())
+        });
+    } else {
+        for document in documents {
+            write_fixture(db, AuditAction::Import, |tx| seed_file(tx, document));
         }
-        Ok(())
-    });
+    }
     write_fixture(db, AuditAction::LlmQueueChange, |tx| {
         old_header_publication(tx, DELETED_DOC, "person", &[DELETED])?;
         single_person(tx)
@@ -1704,9 +1726,49 @@ fn seed_evidence_gate(db: &Db, missing: &str) {
         old_header_publication(tx, FIRST_DOC, "person", &[CONTROL])?;
         old_dictionary(tx, PERSON, "person", PERSON_TITLE, &[DELETED, CONTROL])
     });
-    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
-        let body = matches!(missing, "body_tombstone" | "body_removed");
-        old_header_publication(tx, LIVE_DOC, "person", &[if body { DELETED } else { LIVE }])?;
+    let evidence_action = if missing == "call_audit" {
+        AuditAction::LlmCall
+    } else {
+        AuditAction::LlmQueueChange
+    };
+    write_fixture(db, evidence_action, |tx| {
+        let body = matches!(
+            missing,
+            "body_tombstone" | "body_removed" | "body_candidate_only"
+        );
+        let audit_only = matches!(
+            missing,
+            "header_audit" | "unmatched_audit" | "call_audit" | "document_call_audit"
+        );
+        old_header_publication(
+            tx,
+            LIVE_DOC,
+            "person",
+            &[if body || audit_only { DELETED } else { LIVE }],
+        )?;
+        if matches!(
+            missing,
+            "header_complete"
+                | "header_collection"
+                | "mixed_classification"
+                | "header_audit"
+                | "unmatched_audit"
+                | "body_mention"
+                | "call_audit"
+                | "document_call_audit"
+        ) {
+            tx.execute("DELETE FROM llm_candidate WHERE task='classify'", &[])?;
+        }
+        if matches!(missing, "classification" | "mixed_classification") {
+            tx.execute(
+                "INSERT INTO llm_job(run_id,task,document_id,priority,state,created_hlc,updated_hlc)
+                 VALUES ('fixture-body-task','block_extract',?1,1,'failed',?2,?2)",
+                &[LIVE_DOC.into(), tx.hlc_packed().into()],
+            )?;
+        }
+        if missing == "body_mention" {
+            tx.execute("UPDATE ext_mention SET attributes='[{\"name\":\"source_partition\",\"value\":\"block_extract\"}]' WHERE document_id=?1", &[LIVE_DOC.into()])?;
+        }
         if body {
             // 与评审旧库一致：调用成功，敏感度还在，但分类的类别行不在。
             tx.execute(
@@ -1745,6 +1807,16 @@ fn seed_evidence_gate(db: &Db, missing: &str) {
                 )?;
             }
             tx.execute("UPDATE prs_block SET kind='paragraph', attrs=NULL, parent_seq=NULL WHERE document_id=?1 AND seq=2", &[LIVE_DOC.into()])?;
+            if missing == "body_candidate_only" {
+                tx.execute(
+                    "DELETE FROM llm_candidate WHERE document_id=?1 AND task='classify'",
+                    &[LIVE_DOC.into()],
+                )?;
+                tx.execute(
+                    "DELETE FROM llm_job WHERE document_id=?1 AND task='classify'",
+                    &[LIVE_DOC.into()],
+                )?;
+            }
         }
         let remove = |tx: &mut Tx<'_>, table: &str, filter: &str| {
             tx.execute(
@@ -1757,8 +1829,45 @@ fn seed_evidence_gate(db: &Db, missing: &str) {
             "summary" => remove(tx, "prs_result", "document_id=?1")?,
             "parse_task" => remove(tx, "job_task", "subject_id=?1 AND kind='parse'")?,
             "classification" => remove(tx, "llm_candidate", "document_id=?1 AND label='category'")?,
-            "collection" => remove(tx, "llm_job", "document_id=?1 AND task='header_map'")?,
-            "body_tombstone" | "body_removed" => {
+            "collection" | "header_collection" => {
+                remove(tx, "llm_job", "document_id=?1 AND task='header_map'")?
+            }
+            "document_call_audit" => {
+                remove(tx, "llm_job", "document_id=?1")?;
+                remove(tx, "ext_mention", "document_id=?1")?;
+            }
+            "header_audit" | "unmatched_audit" | "call_audit" => {
+                let job = tx.query_view().query_text(
+                    "SELECT run_id FROM llm_job WHERE document_id=?1",
+                    &[LIVE_DOC.into()],
+                )?;
+                if missing != "unmatched_audit" {
+                    let (hlc, client_id) = tx
+                        .query_view()
+                        .query_opt(
+                            "SELECT created_hlc, created_by FROM ing_document WHERE document_id=?1",
+                            &[LIVE_DOC.into()],
+                            |r| Ok((r.get_i64(0)?, r.get_text(1)?)),
+                        )?
+                        .unwrap();
+                    let hlc = clairmap_contracts::common::Hlc::unpack(hlc).unwrap();
+                    crate::infra::db::meta_set(
+                        tx,
+                        &format!("llm_job_input_v1:{job}"),
+                        &json!({"epoch":{"hlc":hlc,"client_id":client_id},"generation":0})
+                            .to_string(),
+                    )?;
+                }
+                let detail = crate::infra::db::AuditDetail::new().id("job_id", &job);
+                tx.set_detail(if missing == "call_audit" {
+                    detail.label("status", "ok")
+                } else {
+                    detail.label("op", "header_template_reuse")
+                });
+                remove(tx, "llm_job", "document_id=?1")?;
+                remove(tx, "ext_mention", "document_id=?1")?;
+            }
+            "body_tombstone" | "body_removed" | "body_candidate_only" => {
                 remove(tx, "llm_candidate", "document_id=?1 AND label='category'")?;
                 remove(tx, "llm_job", "document_id=?1 AND task='header_map'")?;
             }
@@ -1766,7 +1875,25 @@ fn seed_evidence_gate(db: &Db, missing: &str) {
         }
         Ok(())
     });
+    if missing == "document_call_audit" {
+        db.write(
+            OpSpec::new(AuditAction::LlmCall, Via::Cli).target(LIVE_DOC),
+            |_| Ok::<_, SqlError>(()),
+        )
+        .unwrap();
+    }
     old_delete(db, DELETED_DOC);
+    if missing == "unanalysed_missing_task" {
+        write_fixture(db, AuditAction::Import, |tx| seed_file(tx, AMBIGUOUS_DOC));
+        write_fixture(db, AuditAction::Parse, |tx| {
+            parse::seed_stable_current_text(
+                tx,
+                AMBIGUOUS_DOC,
+                &[("paragraph", None, "合成解析片段", None)],
+            )
+        });
+    }
+
     if missing == "retired_attempt" {
         write_fixture(db, AuditAction::Parse, |tx| {
             assert_eq!(
@@ -1800,8 +1927,9 @@ fn check_evidence_gate(upgraded: &Upgraded, missing: &str) {
         .iter()
         .find(|row| row["detail"]["module"] == "ext" && row["detail"]["to_version"] == 3)
         .unwrap()["detail"];
-    if missing == "none" {
-        assert_eq!(detail["model_dictionary_evidence"], "complete");
+    if matches!(missing, "none" | "header_complete" | "unmatched_audit") {
+        // 审计只剩任务 ID 且没有映射时，资料落入未分析路径。这是已知代价。
+        assert_eq!(detail["model_dictionary_evidence"], "complete", "{missing}");
         assert!(detail.get("model_dictionary_notice").is_none());
         assert!(listing.get("unknown_sources").is_none());
         assert!(rows.contains(&(DELETED.into(), false, Some("来源资料已注销".into()))));
@@ -1832,13 +1960,35 @@ fn check_evidence_gate(upgraded: &Upgraded, missing: &str) {
     ];
     let expected = match missing {
         "summary" => [1, 0, 0, 0],
-        "parse_task" | "retired_attempt" => [0, 1, 0, 0],
-        "classification" => [0, 0, 1, 0],
-        "collection" => [0, 0, 0, 1],
+        "parse_task" | "retired_attempt" | "unanalysed_missing_task" => [0, 1, 0, 0],
+        "classification" | "mixed_classification" | "body_mention" => [0, 0, 1, 0],
+        "collection" | "header_collection" | "header_audit" => [0, 0, 0, 1],
+        "call_audit" => [0, 0, 3, 1],
         _ => [0, 0, 1, 1],
     };
     for (key, count) in fields.into_iter().zip(expected) {
         assert_eq!(detail[key], count, "{missing}：{key}");
+    }
+    let (path, label) = if matches!(missing, "header_collection" | "header_audit") {
+        ("header", "表头路径")
+    } else if missing == "unanalysed_missing_task" {
+        ("unanalysed", "未走模型分析路径")
+    } else {
+        ("body", "正文路径")
+    };
+    assert!(message.contains(label), "{missing}：缺证提示没有路径");
+    let counts = &detail[format!("missing_{path}")];
+    assert_eq!(counts["parse_summary"], expected[0], "{missing}：{path}");
+    assert_eq!(counts["parse_task"], expected[1], "{missing}：{path}");
+    if path == "unanalysed" {
+        assert!(counts.get("collection").is_none());
+    } else {
+        assert_eq!(counts["collection"], expected[3], "{missing}：{path}");
+    }
+    if path == "body" {
+        assert_eq!(counts["classification"], expected[2], "{missing}：{path}");
+    } else {
+        assert!(counts.get("classification").is_none());
     }
     assert!(
         rows.iter()
@@ -1890,6 +2040,102 @@ evidence_gate_test!(
     "body_tombstone"
 );
 evidence_gate_test!(llm_006_nfr_006_evidence_gate_body_removed, "body_removed");
+
+evidence_gate_test!(
+    llm_006_nfr_006_evidence_gate_header_complete,
+    "header_complete"
+);
+evidence_gate_test!(
+    llm_006_nfr_006_evidence_gate_header_missing_collection,
+    "header_collection"
+);
+evidence_gate_test!(
+    llm_006_nfr_006_evidence_gate_mixed_missing_classification,
+    "mixed_classification"
+);
+evidence_gate_test!(
+    llm_006_nfr_006_evidence_gate_body_mention_only,
+    "body_mention"
+);
+evidence_gate_test!(
+    llm_006_log_003_evidence_gate_header_audit_only,
+    "header_audit"
+);
+evidence_gate_test!(
+    llm_006_log_003_evidence_gate_unmatched_audit,
+    "unmatched_audit"
+);
+
+evidence_gate_test!(
+    llm_006_nfr_006_evidence_gate_body_candidate_only,
+    "body_candidate_only"
+);
+
+evidence_gate_test!(
+    llm_006_log_003_evidence_gate_call_audit_unknown_path,
+    "call_audit"
+);
+evidence_gate_test!(
+    llm_006_nfr_006_evidence_gate_unanalysed_missing_task,
+    "unanalysed_missing_task"
+);
+
+evidence_gate_test!(
+    llm_006_log_003_evidence_gate_document_call_audit_without_detail,
+    "document_call_audit"
+);
+
+fn seed_screenshot_before_upgrade(db: &Db, retain: bool) {
+    write_fixture(db, AuditAction::Import, |tx| seed_file(tx, DELETED_DOC));
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, DELETED_DOC, "person", &[DELETED])?;
+        tx.execute("DELETE FROM llm_candidate WHERE task='classify'", &[])?;
+        single_person(tx)
+    });
+    if !retain {
+        old_delete(db, DELETED_DOC);
+    }
+    write_fixture(db, AuditAction::Import, |tx| seed_file(tx, LIVE_DOC));
+    write_fixture(db, AuditAction::Parse, |tx| {
+        // 用已存的文字识别结果复核升级前已导入、从未进行模型分析的截图。
+        parse::seed_stable_current_text(tx, LIVE_DOC, &[("paragraph", None, DELETED, None)])?;
+        seed_parse_evidence(tx, LIVE_DOC)
+    });
+}
+
+fn check_screenshot_before_upgrade(upgraded: &Upgraded, retain: bool) {
+    let engine = upgraded.env.engine();
+    configure_model_dictionary_fixture(&engine);
+    let listing = command(
+        &engine,
+        "llm.dictionary-list",
+        json!({"project":upgraded.project_id}),
+    );
+    assert!(
+        listing.get("unknown_sources").is_none(),
+        "未分析的截图已具备解析证据"
+    );
+    let expected: &[_] = if retain { &[DELETED] } else { &[] };
+    assert_dictionary_hits(&engine, upgraded, LIVE_DOC, expected);
+}
+
+#[test]
+fn llm_006_nfr_006_evidence_gate_screenshot_imported_before_upgrade() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(|db, _, _, _| seed_screenshot_before_upgrade(db, false)),
+        Some(|upgraded| check_screenshot_before_upgrade(upgraded, false)),
+        None,
+        None,
+    );
+    super::run_point_with_legacy(
+        OLD,
+        Some(|db, _, _, _| seed_screenshot_before_upgrade(db, true)),
+        Some(|upgraded| check_screenshot_before_upgrade(upgraded, true)),
+        None,
+        None,
+    );
+}
 
 fn check_unknown_confirmation_race(upgraded: &Upgraded, swap: bool) {
     let engine = upgraded.env.engine();

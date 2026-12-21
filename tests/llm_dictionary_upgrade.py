@@ -223,15 +223,20 @@ def deleted_with_control(project, new_cli):
     print("旧版注销后升级：注销词条命中 0 条，同库在用对照命中 1 条", flush=True)
 
 
-def middle(project, new_cli, *, uncertain=False, classify=True):
+def middle(project, new_cli, *, uncertain=False, classify=True, screenshot=False):
     deleted = project.import_(project.table("中间批", NAME))
     for group, name in (("第一批", FIRST), ("中间批", NAME), ("末批", CONTROL)):
         document = deleted if name == NAME else project.import_(project.table(group, name))
         project.collect(document, classify=classify)
         assert any(row.get("rule") == "header_map" and row["raw"] == name for row in project.mentions(document))
+    if screenshot:
+        retained = project.snapshot(project.root.parent / f"{project.root.name}-retained")
+        import_screenshot(retained)
+        assert retained.upgrade(new_cli)[NAME]["enabled"], "不注销的词条应保留"
+        assert NAME in retained.scan("不注销的截图识别文字"), "不注销的在用词条应命中识别文字"
     assert project.delete(deleted)["deleted"] == 1
-    scan_before = project.scan_old if classify else project.scan
-    assert scan_before("升级前") == {NAME, CONTROL}
+    if screenshot:
+        import_screenshot(project)
     old_upgrades = project.ext_upgrades()
     assert (1, 2) in old_upgrades and (2, 3) not in old_upgrades
     (database,) = (project.root / "data").glob("**/project.db")
@@ -240,16 +245,10 @@ def middle(project, new_cli, *, uncertain=False, classify=True):
     backups = sorted((database.parent / "backups").glob("project.db.*.pre-migrate.bak"))
     assert sum(backup.read_bytes() == before for backup in backups) == 1, "自动备份必须与升级前密文一致"
     detail = project.ext_migrations()[(2, 3)]
-    assert detail["model_dictionary_evidence"] == ("complete" if classify else "incomplete")
+    assert detail["model_dictionary_evidence"] == "complete", "每份资料都满足实际分析路径的证据要求"
     assert entries == project.upgrade(new_cli), "重开后词条状态必须一致"
     assert len(entries) == 3, "三批各应有一条词条"
     unknown = sum(row.get("reason") == "来源未知" for row in entries.values())
-    if not classify:
-        assert detail["missing_classification"] == 4 and detail["missing_collection"] == 1
-        assert unknown == 3 and all(row["enabled"] for row in entries.values())
-        assert project.scan("仅表头分析的升级结果") == {NAME, CONTROL}
-        print("只运行表头分析的旧三批对照及抽取探针：缺分类 4 份、缺收词 1 份，闸判不全，未知 3/3（100%），中间批命中 1", flush=True)
-        return
     if uncertain:
         assert unknown == 3 and all(row["enabled"] for row in entries.values())
         assert project.scan("升级后") == {NAME, CONTROL}
@@ -260,6 +259,16 @@ def middle(project, new_cli, *, uncertain=False, classify=True):
     assert all(entries[name]["enabled"] and not entries[name].get("reason") for name in (FIRST, CONTROL))
     assert project.scan("升级后") == {CONTROL}
     print("三批各 1 条：闸判全，首批在用、中间批停用、末批在用，各批未知 0/1（0%），中间批命中 0，备份及重开通过", flush=True)
+
+
+def import_screenshot(project):
+    repo = Path(__file__).resolve().parents[1]
+    image, = (repo / "testdata/corpus/education/截图").glob("*.bmp")
+    document = project.run("import", image, "--no-streams", "--source", "合成样本核对")["items"][0]["document_id"]
+    project.run("pipeline", "run")
+    project.run("finding", "run", "--all")
+    project.run("pipeline", "run")
+    assert not any(job["document_id"] == document for job in project.run("llm", "queue", "--all")["jobs"])
 
 
 def after_resume_fork(project, new_cli, *, reverse):
@@ -419,6 +428,15 @@ def same_named_projects(project, new_cli):
     assert project.run("llm", "dictionary-list", "--project", retained)["items"] == second
 
 
+def analyze_body_only_table(project, term):
+    path = project.root / "同词待核.docx"
+    write_docx(path, [["姓名", "组别"], [term, "未知"]], paragraph="核对目前表单并登记版本。")
+    document = project.import_(path)
+    project.analyze(document, "classify")
+    project.analyze(document, "block_extract")
+    assert not any(mention.get("rule") == "header_map" for mention in project.mentions(document))
+
+
 def seed_independent_publication(project):
     document = project.import_(project.table("旧库独立发布"))
     project.collect(document)
@@ -426,12 +444,7 @@ def seed_independent_publication(project):
     assert len(published) == 1 and published[0]["raw"] == NAME
     assert project.scan_old("旧库词表") == {NAME}, "旧版抽取必须从模型词表命中已发布的词"
     assert (2, 3) not in project.ext_upgrades()
-    path = project.root / "同词待核.docx"
-    write_docx(path, [["姓名", "组别"], [NAME, "未知"]], paragraph="核对目前表单并登记版本。")
-    other = project.import_(path)
-    project.analyze(other, "classify")
-    project.analyze(other, "block_extract")
-    assert not any(m.get("rule") == "header_map" for m in project.mentions(other))
+    analyze_body_only_table(project, NAME)
     return document
 
 
@@ -482,10 +495,10 @@ def mixed_proven_and_unknown(project, new_cli):
     proven = project.import_(project.table("明确在用", CONTROL))
     project.collect(proven)
     assert project.scan_old("升级前") == {NAME, CONTROL}
-    other = project.import_(project.table("未分析同词", CONTROL))
-    assert not any(m.get("rule") == "header_map" for m in project.mentions(other))
+    analyze_body_only_table(project, CONTROL)
     rows = project.upgrade(new_cli)
-    assert all(rows[key]["enabled"] and rows[key]["reason"] == "来源未知" for key in (NAME, CONTROL))
+    assert all(rows[key]["enabled"] and rows[key].get("reason") == "来源未知"
+               for key in (NAME, CONTROL)), "正文分析过的同词资料仍要逐词排疑"
     clear_unknown_and_check(project, stopped=1, discarded=2, expected={CONTROL})
     assert project.delete(proven)["model_dictionary_stopped"] == 1
     assert not project.scan("明确来源随后注销")
@@ -618,6 +631,7 @@ CASES = {
     "deleted": deleted_with_control,
     "middle": middle,
     "middle-no-classification": partial(middle, classify=False),
+    "middle-screenshot": partial(middle, classify=False, screenshot=True),
     "resume-fork-first-a": partial(after_resume_fork, reverse=False),
     "resume-fork-first-b": partial(after_resume_fork, reverse=True),
     "resume-main-first-a": partial(after_resume_fork, reverse=False),
@@ -642,6 +656,17 @@ CASES = {
 
 # 旧库夹具、事务交错和窗口状态复用已有测试。每个反例在集合里单列。
 CORE_CASES = {
+    "只走表头且证据齐全": "evidence_gate_header_complete",
+    "表头路径缺收词": "evidence_gate_header_missing_collection",
+    "表头与缺分类正文共存": "evidence_gate_mixed_missing_classification",
+    "仅存正文模型提及": "evidence_gate_body_mention_only",
+    "仅存正文候选墓碑": "evidence_gate_body_candidate_only",
+    "升级前已正常导入截图": "evidence_gate_screenshot_imported_before_upgrade",
+    "仅留可关联的表头审计": "evidence_gate_header_audit_only",
+    "表头审计无法关联的已知代价": "evidence_gate_unmatched_audit",
+    "可关联但路径不明的旧模型调用审计": "evidence_gate_call_audit_unknown_path",
+    "只带资料 ID 的模型调用审计": "evidence_gate_document_call_audit_without_detail",
+    "未分析资料缺解析任务": "evidence_gate_unanalysed_missing_task",
     "证据齐全按词停用": "evidence_gate_complete",
     "解析摘要缺失整个项目不停用": "evidence_gate_missing_summary",
     "解析任务缺失整个项目不停用": "evidence_gate_missing_parse_task",

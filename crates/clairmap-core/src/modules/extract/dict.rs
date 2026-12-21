@@ -20,7 +20,6 @@ use clairmap_contracts::dictionary::{
 };
 use clairmap_contracts::llm_cmd::{
     LlmModelDictionaryList, LlmModelDictionaryTerm, LlmModelDictionaryUnknownSources,
-    MODEL_DICTIONARY_EVIDENCE_INCOMPLETE,
 };
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::rule_cmd::{
@@ -30,11 +29,15 @@ use clairmap_rules::dict::{DictLimits, parse_dictionary, select_dictionaries};
 use clairmap_rules::engine::{RulesetInput, compile};
 use clairmap_rules::pack::{LoadLimits, text_digest};
 
+mod evidence;
+
+use evidence::{LegacyEvidence, legacy_evidence_gate};
+
 use super::ruleset::{SignatureState, dictionary_signature_state};
 use super::store::{self, DictTable, StoredDictRow};
 use crate::infra::db::{
     AuditDetail, Db, DbError, OpSpec, Query, SqlError, Tx, WriteError, enum_text, has_migration,
-    hex_lower, is_safe_token, meta_get, meta_set,
+    hex_lower, is_safe_token,
 };
 use crate::modules::{ingest, llm, parse};
 
@@ -420,77 +423,6 @@ struct LegacyModelTerm {
     publications: BTreeMap<String, Option<i64>>,
 }
 
-const MODEL_DICTIONARY_EVIDENCE_KEY: &str = "ext.model_dictionary_missing_evidence";
-
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct MissingLegacyEvidence {
-    parse_summary: u64,
-    parse_task: u64,
-    classification: u64,
-    collection: u64,
-}
-
-impl MissingLegacyEvidence {
-    fn complete(&self) -> bool {
-        self.parse_summary == 0
-            && self.parse_task == 0
-            && self.classification == 0
-            && self.collection == 0
-    }
-
-    fn message(&self) -> String {
-        format!(
-            "{MODEL_DICTIONARY_EVIDENCE_INCOMPLETE}。缺解析摘要 {} 份、解析任务 {} 份、分类结果 {} 份、收词任务 {} 份。",
-            self.parse_summary, self.parse_task, self.classification, self.collection
-        )
-    }
-}
-
-/// 项目级闸：当前资料可能还有残缺的收词历史。已退出当前状态的资料只在仍有历史
-/// 模型发布、候选或收词任务作证时纳入。每份资料在每类缺证中最多计一次。
-fn legacy_evidence_gate(view: &Query<'_>) -> Result<MissingLegacyEvidence, SqlError> {
-    let collected: BTreeSet<_> = llm::legacy_dictionary_jobs(view, 0)?
-        .into_iter()
-        .map(|job| job.document)
-        .collect();
-    let mut missing = MissingLegacyEvidence::default();
-    let mut after = String::new();
-    const PAGE: u32 = 256;
-    loop {
-        let mut documents: BTreeSet<_> = ingest::search_document_ids(view, &after, PAGE)?
-            .into_iter()
-            .collect();
-        documents.extend(llm::legacy_dictionary_candidate_documents_after(
-            view, &after, PAGE,
-        )?);
-        documents.extend(store::legacy_model_publication_documents(
-            view, &after, PAGE,
-        )?);
-        documents.extend(
-            collected
-                .range::<String, _>((
-                    std::ops::Bound::Excluded(&after),
-                    std::ops::Bound::Unbounded,
-                ))
-                .take(PAGE as usize)
-                .cloned(),
-        );
-        let page: Vec<_> = documents.into_iter().take(PAGE as usize).collect();
-        let Some(last) = page.last() else { break };
-        after.clone_from(last);
-        for document in page {
-            let (summary, task) = parse::legacy_dictionary_parse_evidence(view, &document)?;
-            missing.parse_summary += u64::from(!summary);
-            missing.parse_task += u64::from(!task);
-            missing.classification += u64::from(!llm::legacy_dictionary_classification_exists(
-                view, &document,
-            )?);
-            missing.collection += u64::from(!collected.contains(&document));
-        }
-    }
-    Ok(missing)
-}
-
 /// ext@3 的初始化函数。词典改写、来源和迁移记录由同一个升级事务提交。
 pub(super) fn backfill_model_dictionary_sources(tx: &mut Tx<'_>) -> Result<(), SqlError> {
     if model_dictionary_revoked(&tx.query_view())? {
@@ -507,25 +439,10 @@ pub(super) fn backfill_model_dictionary_sources(tx: &mut Tx<'_>) -> Result<(), S
     if dictionaries.is_empty() {
         return Ok(());
     }
-    let missing = legacy_evidence_gate(&tx.query_view())?;
-    let complete = missing.complete();
-    let mut detail = AuditDetail::new().label(
-        "model_dictionary_evidence",
-        if complete { "complete" } else { "incomplete" },
-    );
-    if !complete {
-        let value = serde_json::to_string(&missing).map_err(|_| SqlError::row_shape(0))?;
-        meta_set(tx, MODEL_DICTIONARY_EVIDENCE_KEY, &value)?;
-        detail = detail
-            .model_dictionary_evidence_incomplete()
-            .count("missing_parse_summary", missing.parse_summary)
-            .count("missing_parse_task", missing.parse_task)
-            .count("missing_classification", missing.classification)
-            .count("missing_collection", missing.collection);
-    }
-    tx.merge_detail(detail);
+    let evidence = legacy_evidence_gate(&tx.query_view())?;
+    evidence.record(tx)?;
     for (spec, mut dictionary) in dictionaries {
-        let terms = legacy_model_terms(&tx.query_view(), &dictionary, spec.0, complete)?;
+        let terms = legacy_model_terms(&tx.query_view(), &dictionary, spec.0, &evidence)?;
         let mut stopped = BTreeSet::new();
         for (key, term) in terms {
             if backfill_model_term(tx, spec.1, &key, term)? {
@@ -550,8 +467,9 @@ fn legacy_model_terms(
     view: &Query<'_>,
     dictionary: &Dictionary,
     kind: EntityType,
-    complete: bool,
+    evidence: &LegacyEvidence,
 ) -> Result<BTreeMap<String, LegacyModelTerm>, SqlError> {
+    let complete = evidence.complete();
     let mut terms: BTreeMap<_, _> = dictionary
         .entries
         .iter()
@@ -648,6 +566,7 @@ fn legacy_model_terms(
             &jobs,
             (reset, reset_client.as_deref()),
             &kind,
+            evidence,
         )?;
     }
     Ok(terms)
@@ -661,6 +580,7 @@ fn mark_missing_legacy_sources(
     jobs: &[llm::LegacyDictionaryJob],
     reset: (i64, Option<&str>),
     label: &str,
+    evidence: &LegacyEvidence,
 ) -> Result<(), SqlError> {
     let mut by_document = BTreeMap::<_, Vec<_>>::new();
     for job in jobs {
@@ -687,6 +607,9 @@ fn mark_missing_legacy_sources(
         };
         after.clone_from(last);
         for (document, incomplete) in page {
+            if !evidence.modelled(&document) {
+                continue;
+            }
             let jobs = by_document.remove(document.as_str()).unwrap_or_default();
             check_legacy_source_input(view, terms, &document, &jobs, incomplete, label)?;
         }
@@ -984,10 +907,8 @@ pub(crate) fn model_dictionary_unknown_sources(
     ) else {
         return Ok(None);
     };
-    if let Some(value) = meta_get(view, MODEL_DICTIONARY_EVIDENCE_KEY)? {
-        let missing: MissingLegacyEvidence =
-            serde_json::from_str(&value).map_err(|_| SqlError::row_shape(0))?;
-        notice.message.push_str(&missing.message());
+    if let Some(message) = evidence::notice(view)? {
+        notice.message.push_str(&message);
     }
     Ok(Some(notice))
 }

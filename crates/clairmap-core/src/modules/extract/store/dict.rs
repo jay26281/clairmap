@@ -339,16 +339,28 @@ pub(crate) struct LegacyModelPublication {
     pub(crate) deleted: bool,
 }
 
-pub(crate) fn legacy_model_publication_documents(
+/// 只在分区明确为表头时按表头处理。丢失或冲突的模型分区也算正文痕迹。
+pub(crate) fn legacy_model_publication_paths(
     view: &Query<'_>,
-    after: &str,
-    limit: u32,
+) -> Result<Vec<(String, bool)>, SqlError> {
+    view.query_all(
+        "SELECT m.document_id, MAX(NOT (
+            SELECT COUNT(*)=1 AND COALESCE(MAX(a.value->>'value')='header_map', 0)
+            FROM json_each(CASE WHEN json_valid(m.attributes) THEN m.attributes ELSE '[]' END) a
+            WHERE a.type='object' AND a.value->>'name'='source_partition'
+         )) FROM ext_mention m WHERE m.extractor_id='clairmap.llm' GROUP BY m.document_id",
+        &[],
+        |row| Ok((row.get_text(0)?, row.get_i64(1)? != 0)),
+    )
+}
+
+/// 指向实际资料的来源登记也是表头痕迹，包含曾登记后撤下的来源。
+pub(crate) fn legacy_dictionary_source_documents(
+    view: &Query<'_>,
 ) -> Result<Vec<String>, SqlError> {
     view.query_all(
-        "SELECT DISTINCT document_id FROM ext_mention
-         WHERE document_id > ?1 AND extractor_id = 'clairmap.llm'
-         ORDER BY document_id LIMIT ?2",
-        &[after.into(), limit.into()],
+        "SELECT DISTINCT document_id FROM ext_model_dict_source WHERE document_id<>''",
+        &[],
         |row| row.get_text(0),
     )
 }
