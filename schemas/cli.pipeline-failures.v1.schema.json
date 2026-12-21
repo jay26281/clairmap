@@ -26,7 +26,7 @@
           ]
         },
         "document_id": {
-          "description": "文档 ID（`doc_` 加 32 位十六进制）。",
+          "description": "文档 ID（`doc_` 加 32 位十六进制）。风险段的实体决定待办用空字符串。",
           "type": "string"
         },
         "file_name": {
@@ -38,7 +38,7 @@
           "x-untrusted": true
         },
         "job_id": {
-          "description": "模型段：任务 ID。",
+          "description": "模型段的任务 ID，或风险段待重算的实体 ID。",
           "type": [
             "string",
             "null"

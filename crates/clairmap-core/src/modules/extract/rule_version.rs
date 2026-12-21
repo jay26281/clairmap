@@ -1,6 +1,7 @@
 //! 缓存已经编译的精确指纹，复用时核对两库的装配输入修订。
 
-use std::sync::LazyLock;
+use std::collections::VecDeque;
+use std::sync::{LazyLock, Mutex};
 
 use clairmap_contracts::ontology::{CANON_VERSION, ONTOLOGY_REVISION};
 use clairmap_rules::{ENGINE_REVISION, ENGINE_VERSION, builtin};
@@ -73,6 +74,53 @@ fn revision(view: &Query<'_>, project: bool) -> Result<String, SqlError> {
         feed(&mut hash, client.as_bytes());
     }
     Ok(hex_lower(&hash.finalize()))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FingerprintUse {
+    Extraction(RulesetOptions),
+    Risk,
+}
+
+#[derive(PartialEq, Eq)]
+struct FingerprintInput {
+    global: String,
+    project: String,
+    use_for: FingerprintUse,
+}
+
+/// 状态查询可复用相同装配输入算出的指纹。缓存只持有摘要，编译仍在锁外进行。
+pub(crate) fn cached_fingerprint(
+    global: &Query<'_>,
+    project: &Query<'_>,
+    use_for: FingerprintUse,
+    assemble: impl FnOnce() -> Result<String, SqlError>,
+) -> Result<String, SqlError> {
+    const LIMIT: usize = 16;
+    static CACHE: Mutex<VecDeque<(FingerprintInput, String)>> = Mutex::new(VecDeque::new());
+    let key = FingerprintInput {
+        global: revision(global, false)?,
+        project: revision(project, true)?,
+        use_for,
+    };
+    {
+        let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(index) = cache.iter().position(|(input, _)| input == &key)
+            && let Some(entry) = cache.remove(index)
+        {
+            let fingerprint = entry.1.clone();
+            cache.push_front(entry);
+            return Ok(fingerprint);
+        }
+    }
+    let fingerprint = assemble()?;
+    let mut cache = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(index) = cache.iter().position(|(input, _)| input == &key) {
+        cache.remove(index);
+    }
+    cache.push_front((key, fingerprint.clone()));
+    cache.truncate(LIMIT);
+    Ok(fingerprint)
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

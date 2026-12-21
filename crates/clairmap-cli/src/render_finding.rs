@@ -60,11 +60,15 @@ fn row(out: &mut String, item: &FindingItem, truncate: bool) {
 }
 
 fn coverage(out: &mut String, item: &FindingCoverage) {
-    let _ = writeln!(
+    let _ = write!(
         out,
         "覆盖  图谱 {:?}，风险 {:?}，待处理 {}，旧规则发现 {}",
         item.projection, item.risk, item.pending_documents, item.stale_findings
     );
+    if let Some(count) = item.waiting_upstream {
+        let _ = write!(out, "，等上游发布 {count} 份");
+    }
+    out.push('\n');
 }
 
 fn list(value: &Value) -> Option<String> {
@@ -99,6 +103,9 @@ fn stats(value: &Value) -> Option<String> {
     }
     for item in value.by_state {
         let _ = writeln!(out, "{}  {}", item.code.as_str(), item.count);
+    }
+    if value.exclusions_complete == Some(false) {
+        let _ = writeln!(out, "排除统计待复核");
     }
     for item in value.excluded {
         let _ = writeln!(out, "排除  {}  {}", item.code.as_str(), item.count);
@@ -282,6 +289,9 @@ fn run(value: &Value) -> Option<String> {
     }
     if value.yielded {
         out.push_str("等待图谱或项目写入完成，可续跑\n");
+    }
+    if let Some(count) = value.waiting_upstream {
+        let _ = writeln!(out, "等上游发布 {count} 份资料");
     }
     Some(out)
 }

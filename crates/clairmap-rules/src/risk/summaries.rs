@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::finding::{
     EvidenceBlock, EvidenceCategory as C, EvidenceCount, EvidenceRole, ExclusionReason as X,
-    ImpactRef, ImpactRole, SeverityFactor,
+    FindingEvidence, ImpactRef, ImpactRole, SeverityFactor,
 };
 use clairmap_contracts::ontology::{EntityType as E, Source};
 
@@ -146,8 +146,10 @@ impl<'a> Counts<'a> {
 }
 
 fn pii_tier(count: &Counts<'_>, threshold: usize) -> Option<&'static str> {
-    let n = count.present.len();
-    let sensitive = count.sensitive();
+    pii_level(count.present.len(), count.sensitive(), threshold)
+}
+
+fn pii_level(n: usize, sensitive: usize, threshold: usize) -> Option<&'static str> {
     if sensitive >= threshold.saturating_mul(100) || n >= threshold.saturating_mul(1000) {
         Some("critical")
     } else if sensitive >= threshold.saturating_mul(10) || n >= threshold.saturating_mul(100) {
@@ -198,7 +200,122 @@ fn summary<'a>(counts: &Counts<'a>, subkind: &'static str, threshold: usize) -> 
     }
 }
 
-pub(super) fn bulk_pii<Error>(context: &mut RuleContext<'_, '_, Error>) -> Result<(), Error> {
+fn pii_counts<'a>(index: &Index<'a>, mentions: &[Mention<'a>]) -> (Counts<'a>, Vec<Mention<'a>>) {
+    let mut counts = Counts::default();
+    let candidates: Vec<_> = mentions
+        .iter()
+        .copied()
+        .filter_map(|m| m.basis_entity.and_then(|_| pii(index, m).map(|c| (m, c))))
+        .collect();
+    for (m, category) in candidates
+        .iter()
+        .copied()
+        .filter(|(m, _)| index.qualified(m))
+    {
+        counts.insert(index, category, m);
+    }
+    (counts, candidates.into_iter().map(|(m, _)| m).collect())
+}
+
+/// 资料级聚合只保存固定分类、计数、去重键和有界证据引用。
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PiiSummary {
+    pub document: String,
+    pub triples: usize,
+    pub rule_support: bool,
+    pub counts: Vec<EvidenceCount>,
+    pub evidence: Vec<FindingEvidence>,
+}
+
+pub type PiiMembers = Vec<(String, C, bool)>;
+
+pub fn pii_profiles(facts: super::Facts<'_>) -> BTreeMap<String, (PiiSummary, PiiMembers)> {
+    let index = Index::new(facts);
+    index
+        .by_document
+        .iter()
+        .filter_map(|(&doc, mentions)| {
+            let (counts, _) = pii_counts(&index, mentions);
+            let triples = same_record_identities(&index, doc);
+            if counts.present.is_empty() && triples == 0 {
+                return None;
+            }
+            let mut candidate = Candidate::default();
+            if !counts.present.is_empty() {
+                counts.evidence(doc, &mut candidate);
+            }
+            let members = counts
+                .present
+                .iter()
+                .map(|(&(category, id), m)| (id.to_owned(), category, m.confidence >= 0.80))
+                .collect();
+            Some((
+                doc.into(),
+                (
+                    PiiSummary {
+                        document: doc.into(),
+                        triples,
+                        rule_support: counts.rule_support,
+                        counts: candidate.counts,
+                        evidence: candidate.evidence,
+                    },
+                    members,
+                ),
+            ))
+        })
+        .collect()
+}
+
+#[derive(Default)]
+pub struct PiiTotals {
+    pub values: usize,
+    pub sensitive: usize,
+    pub high: usize,
+    pub triples: usize,
+    pub rule_documents: usize,
+}
+
+pub(super) fn materialized_pii<Error>(
+    context: &mut RuleContext<'_, '_, Error>,
+    total: &PiiTotals,
+    load: &mut impl FnMut() -> Result<Vec<PiiSummary>, Error>,
+) -> Result<(), Error> {
+    let threshold = context.rule.params.document_threshold.unwrap_or(10) as usize;
+    let threshold =
+        threshold.saturating_mul(context.rule.params.project_multiplier.unwrap_or(10) as usize);
+    let Some(subkind) = pii_level(total.values, total.sensitive, threshold) else {
+        if total.values != 0 {
+            context.exclude(X::BelowThreshold);
+        }
+        return Ok(());
+    };
+    let mut documents = load()?;
+    documents.retain(|doc| !doc.counts.is_empty());
+    documents.sort_unstable_by(|a, b| {
+        let count = |doc: &PiiSummary| doc.counts.iter().map(|entry| entry.count).sum::<u64>();
+        (std::cmp::Reverse(count(a)), &a.document).cmp(&(std::cmp::Reverse(count(b)), &b.document))
+    });
+    let mut candidate = Candidate {
+        subkind,
+        prior: if total.high >= threshold { 0.90 } else { 0.70 },
+        model_only: Some(total.rule_documents == 0),
+        ..Default::default()
+    };
+    if total.triples >= context.rule.params.identity_triples.unwrap_or(10) as usize {
+        candidate.factors.push(SeverityFactor::IdentityTriple);
+    }
+    for profile in documents {
+        candidate.impact.push(document_ref(&profile.document));
+        candidate.counts.extend(profile.counts);
+        candidate.evidence.extend(profile.evidence);
+    }
+    context.emit(Key::Project, candidate)
+}
+
+pub(super) fn bulk_pii<Error>(
+    context: &mut RuleContext<'_, '_, Error>,
+    project_summary: bool,
+) -> Result<(), Error> {
     let index = context.index;
     let threshold = context.rule.params.document_threshold.unwrap_or(10) as usize;
     let project_threshold =
@@ -208,19 +325,7 @@ pub(super) fn bulk_pii<Error>(context: &mut RuleContext<'_, '_, Error>) -> Resul
     let mut project = Counts::default();
     let mut triple_count = 0usize;
     for (&doc, mentions) in &index.by_document {
-        let mut counts = Counts::default();
-        let candidates: Vec<_> = mentions
-            .iter()
-            .copied()
-            .filter_map(|m| m.basis_entity.and_then(|_| pii(index, m).map(|c| (m, c))))
-            .collect();
-        for (m, category) in candidates
-            .iter()
-            .copied()
-            .filter(|(m, _)| index.qualified(m))
-        {
-            counts.insert(index, category, m);
-        }
+        let (counts, candidates) = pii_counts(index, mentions);
         let triples = same_record_identities(index, doc);
         triple_count += triples;
         if let Some(subkind) = pii_tier(&counts, threshold) {
@@ -233,12 +338,17 @@ pub(super) fn bulk_pii<Error>(context: &mut RuleContext<'_, '_, Error>) -> Resul
         } else if !counts.present.is_empty() || !counts.low.is_empty() {
             context.exclude_at(X::BelowThreshold, doc, None);
         } else if !candidates.is_empty() {
-            context.eligible(&candidates.iter().map(|(m, _)| *m).collect::<Vec<_>>());
+            context.eligible(&candidates);
         }
-        project.extend(&counts);
-        if !counts.present.is_empty() {
-            documents.push((doc, counts));
+        if project_summary {
+            project.extend(&counts);
+            if !counts.present.is_empty() {
+                documents.push((doc, counts));
+            }
         }
+    }
+    if !project_summary {
+        return Ok(());
     }
     if let Some(subkind) = pii_tier(&project, project_threshold) {
         let mut candidate = summary(&project, subkind, project_threshold);
