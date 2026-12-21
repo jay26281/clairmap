@@ -1027,15 +1027,29 @@ fn error_output_with_advice(
 
 /// 错误在 stderr 的文本：说明在上，修复建议在下。
 fn error_text(error: &ErrorInfo) -> String {
-    let mut text = format!("{}\n", error.message);
-    if let Some(item) = &error.advice {
-        text.push_str(&advice::text(item));
-        text.push('\n');
-    } else if let Some(hint) = &error.hint {
-        text.push_str(hint);
-        text.push('\n');
+    let Some(item) = &error.advice else {
+        return error.hint.as_ref().map_or_else(
+            || format!("{}\n", error.message),
+            |hint| format!("{}\n{hint}\n", error.message),
+        );
+    };
+    let advice = advice::text(item);
+    if error.code == ErrorCode::EntityIdSplit {
+        let prefix = "这个编号已经拆分。";
+        if let Some(detail) = error.message.strip_prefix(prefix)
+            && advice.starts_with(detail)
+        {
+            return format!("{prefix}{advice}\n");
+        }
+        // 已迁出旧号的标题直接给出新号。开轮后的重新发起提示由建议完整交付。
+        if item.code == "entity.use_split_successor"
+            && let Some((title, detail)) = error.message.split_once(" 请")
+            && advice.contains(&format!(" 请{detail}"))
+        {
+            return format!("{title}\n{advice}\n");
+        }
     }
-    text
+    format!("{}\n{advice}\n", error.message)
 }
 
 fn usage_error(hint: &help::Hint, json: bool) -> Output {

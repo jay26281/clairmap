@@ -60,13 +60,22 @@ impl Run<'_> {
         let stop = || self.checkpoint().is_err();
         let mut denial = None;
         let mut audit_error = None;
-        let mut split_error = None;
+        let mut request_error = None;
         let mut admitted = false;
         let mut confirmation_failure = None;
         let mut before = |address| {
+            if self
+                .displayed_selector
+                .is_some_and(|name| !self.model.current_for(self.global, name))
+            {
+                confirmation_failure = self.current.then_some(super::Rejection::Model);
+                request_error = Some(super::changed_model_target(self.current));
+                denial = Some(QaReason::ConfigurationChanged);
+                return false;
+            }
             if self.current && !self.model.current_for(self.global, self.model_selector) {
                 confirmation_failure = Some(super::Rejection::Model);
-                split_error = Some(super::Rejection::Model.error());
+                request_error = Some(super::Rejection::Model.error());
                 denial = Some(QaReason::ConfigurationChanged);
                 return false;
             }
@@ -90,11 +99,11 @@ impl Run<'_> {
                             ) =>
                     {
                         confirmation_failure = Some(super::Rejection::Entity);
-                        split_error = Some(super::Rejection::Entity.error());
+                        request_error = Some(super::Rejection::Entity.error());
                         denial = Some(QaReason::SourceChanged);
                     }
                     Err(error) if error.code == ErrorCode::EntityIdSplit => {
-                        split_error = Some(error);
+                        request_error = Some(error);
                         denial = Some(QaReason::SourceChanged);
                     }
                     Err(error) => audit_error = Some(error),
@@ -149,12 +158,12 @@ impl Run<'_> {
                     EntityDecisionError::SplitId(_) | EntityDecisionError::Conflict,
                 )) if self.current => {
                     confirmation_failure = Some(super::Rejection::Entity);
-                    split_error = Some(super::Rejection::Entity.error());
+                    request_error = Some(super::Rejection::Entity.error());
                     denial = Some(QaReason::SourceChanged);
                     false
                 }
                 Err(WriteError::Op(error @ EntityDecisionError::SplitId(_))) => {
-                    split_error = Some(decision_error(error));
+                    request_error = Some(decision_error(error));
                     denial = Some(QaReason::SourceChanged);
                     false
                 }
@@ -230,7 +239,7 @@ impl Run<'_> {
                 })
                 .map_err(storage)?;
         }
-        if let Some(error) = split_error {
+        if let Some(error) = request_error {
             return Err(Failure::Rejected(
                 reason.unwrap_or(QaReason::SourceChanged),
                 error,

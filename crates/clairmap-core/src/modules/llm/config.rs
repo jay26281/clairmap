@@ -192,6 +192,7 @@ pub(crate) fn view(row: &ConfigRow) -> LlmConfigView {
         _ => None,
     };
     LlmConfigView {
+        config_id: Some(row.config_id.clone()),
         name: row.name.clone(),
         protocol: row.protocol,
         base_url: row.base_url.clone(),

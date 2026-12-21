@@ -497,6 +497,24 @@
         }
       ]
     },
+    "QaModelTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "config_id": {
+          "description": "配置列表中的标识。同名替换会取得新标识。",
+          "type": "string"
+        },
+        "use_default": {
+          "description": "用户看到的是应用当前默认配置，发送时也须核对默认设置。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "config_id",
+        "use_default"
+      ],
+      "type": "object"
+    },
     "SourceLocation": {
       "description": "原文的权威锚点。辅助定位只用于显示，不能作为权限、内容版本或身份的证明。",
       "oneOf": [
@@ -796,6 +814,17 @@
         "string",
         "null"
       ]
+    },
+    "expected_model": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QaModelTarget"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "桌面发送前显示的配置。其它适配层可省略。"
     },
     "project": {
       "type": [

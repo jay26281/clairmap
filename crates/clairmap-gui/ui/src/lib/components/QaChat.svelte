@@ -5,10 +5,10 @@
   // QA4：流式的段到了就显示，整轮提交之后才能复制。
   import { onDestroy, tick, untrack } from "svelte";
 
-  import type { LlmConfigList } from "../commands";
+  import type { LlmConfigList, LlmConfigView } from "../commands";
   import { label, t } from "../i18n";
   import { answerText, canCopy, citationNumbers, conditionsText, answerLabel, toolName, type QaAbout, type QaTurn } from "../qa";
-  import { ask, canRetryCurrent, goneKey, goToSource, invalidateCurrentRetry, loadEarlier, openCitation, qa, retry, retryCurrent, stop } from "../qa-state.svelte";
+  import { ask, canRetryCurrent, goneKey, goToSource, invalidateCurrentRetry, loadEarlier, openCitation, qa, qaSource, retry, retryCurrent, stop } from "../qa-state.svelte";
   import { confirmationKey } from "../notices";
   import { windowParts } from "../graph";
   import { available, call, navigate, projectArchived, pushNotice } from "../state.svelte";
@@ -31,6 +31,7 @@
   let draft = $state("");
   let config = $state("");
   let models = $state<LlmConfigList | null>(null);
+  let loadingModels = $state(false);
   let input = $state<HTMLTextAreaElement | null>(null);
   let shown = $state<Record<string, boolean>>({});
   let scroller = $state<HTMLDivElement | null>(null);
@@ -71,36 +72,50 @@
   const defaultChoice = "@default";
   const defaultModel = $derived(models?.configs.find((entry) => entry.is_default));
   const selectedConfig = $derived(config === defaultChoice ? defaultModel?.name : config || undefined);
-  const chosen = $derived(selectedConfig ? models?.configs.find((entry) => entry.name === selectedConfig) : defaultModel);
-  /** 没配模型：问答没法用（模拟数据源时不拦）。 */
-  const noModel = $derived((models !== null && models.configs.length === 0) || (config === defaultChoice && !defaultModel));
+  type DisplayedModel = Pick<LlmConfigView, "name" | "kind" | "tier"> & { config_id: string };
+  const mockModel: DisplayedModel = { name: "qa-mock", kind: "local", config_id: "qa-mock" };
+
+  function displayedModel(inherited?: string): DisplayedModel | undefined {
+    if (loadingModels) return undefined;
+    if (!available("llm.config-list") && qaSource()?.kind === "mock") return mockModel;
+    const name = (selectedConfig ?? (config === "" ? inherited : undefined))?.toLowerCase();
+    const entry = name ? models?.configs.find((item) => item.name.toLowerCase() === name) : defaultModel;
+    return entry?.config_id ? { name: entry.name, kind: entry.kind, tier: entry.tier, config_id: entry.config_id } : undefined;
+  }
+
+  const chosen = $derived(displayedModel());
   const small = $derived(chosen?.tier !== undefined && chosen.tier <= 1);
 
   const owner = Symbol();
   const pendingRequest = $derived(qa.currentRetry?.owner === owner ? qa.currentRetry.request : undefined);
-  const pendingModel = $derived((pendingRequest?.config ?? pendingRequest?.inheritedConfig)?.toLowerCase());
-  const retryTarget = $derived(pendingModel ? models?.configs.find((entry) => entry.name.toLowerCase() === pendingModel) : chosen);
+  const retryTarget = $derived(pendingRequest ? displayedModel(pendingRequest.inheritedConfig) : undefined);
   let modelRead = 0;
   function composerOptions() {
     return { owner, about: about?.value, config: selectedConfig };
+  }
+
+  function dispatchOptions(target: DisplayedModel, inherited?: string) {
+    return {
+      ...composerOptions(),
+      expectedModel: { config_id: target.config_id, use_default: config === defaultChoice || (!config && !inherited) },
+      refreshTarget: refreshModels,
+    };
   }
 
   function edited(change: "selection" | "draft" = "selection"): void {
     invalidateCurrentRetry(owner, change);
   }
 
-  async function refreshModels(): Promise<boolean> {
-    if (!available("llm.config-list")) return true;
+  async function refreshModels(): Promise<void> {
+    if (!available("llm.config-list")) return;
     const request = ++modelRead;
-    const outcome = await call<LlmConfigList>("llm.config-list", {});
-    if (request !== modelRead) return false;
-    if (!outcome.data) {
-      edited();
-      return false;
-    }
-    if (models !== null && confirmationKey(models) !== confirmationKey(outcome.data)) edited();
-    models = outcome.data;
-    return true;
+    loadingModels = true;
+    const outcome = await call<LlmConfigList>("llm.config-list", {}).catch(() => null);
+    if (request !== modelRead) return;
+    const next = outcome?.ok ? outcome.data ?? null : null;
+    if (!next || (models !== null && confirmationKey(models) !== confirmationKey(next))) edited();
+    models = next;
+    loadingModels = false;
   }
 
   function refreshOnFocus(): void { void refreshModels(); }
@@ -150,20 +165,27 @@
     }
   });
 
-  async function send(text = draft): Promise<void> {
-    const question = text.trim();
-    if (question === "" || qa.live || qa.busy || projectArchived() || noModel) {
-      return;
-    }
-    if (config === defaultChoice && (!await refreshModels() || config !== defaultChoice || text !== draft || noModel)) return;
-    // 发出即清空输入（问题不留在界面状态里）。
+  async function send(): Promise<void> {
+    const question = draft.trim();
+    if (question === "" || qa.live || qa.busy || projectArchived() || !chosen) return;
+    const options = dispatchOptions(chosen);
     draft = "";
-    await ask(question, composerOptions());
+    await ask(question, options);
   }
 
   async function regenerate(turn: QaTurn): Promise<void> {
-    if (config === defaultChoice && (!await refreshModels() || config !== defaultChoice || noModel)) return;
-    await retry(turn, composerOptions());
+    const target = displayedModel(turn.model.config_name);
+    if (!target || qa.live || qa.busy || projectArchived()) return;
+    await retry(turn, dispatchOptions(target, turn.model.config_name));
+  }
+
+  async function confirmRetry(): Promise<void> {
+    if (!retryTarget || qa.live || qa.busy || projectArchived()) return;
+    const composer = { ...dispatchOptions(retryTarget, pendingRequest?.inheritedConfig), question: draft };
+    if (!canRetryCurrent(composer)) return;
+    const sending = retryCurrent(composer);
+    draft = "";
+    await sending;
   }
 
   function onKeydown(event: KeyboardEvent): void {
@@ -211,6 +233,13 @@
   });
 </script>
 
+{#snippet modelTarget(model: DisplayedModel)}
+  <span class="tag" class:warn={model.kind !== "local"} data-qa-model-id={model.config_id}>
+    {t(model.kind === "local" ? "llm.kind.local" : "qa.egress")} · <SafeText value={model.name} />
+  </span>
+{/snippet}
+
+
 {#snippet citations(turn: QaTurn | null, ids: string[], numbers: Map<string, number>)}
   {#each ids as id (id)}
     {@const gone = turn !== null && (qa.gone[goneKey(turn.turn_id, id)] || turn.citations.some((entry) => entry.citation_id === id && entry.state === "unavailable"))}
@@ -255,7 +284,7 @@
 
 <div class="qa-chat" class:compact>
   <div class="qa-turns" bind:this={scroller} onscroll={onScroll}>
-    {#if noModel}
+    {#if models?.configs.length === 0}
       <div class="empty center column">
         <div>{t("qa.no.model")}</div>
         <button type="button" onclick={() => navigate({ page: "settings", section: "models" })}>{t("qa.no.model.go")}</button>
@@ -320,7 +349,11 @@
             <button type="button" class="link" onclick={() => copy(turn)}>{t("qa.copy")}</button>
           {/if}
           {#if !qa.live && !projectArchived()}
-            <button type="button" class="link" disabled={noModel} onclick={() => regenerate(turn)}>{t("qa.retry")}</button>
+            {@const target = displayedModel(turn.model.config_name)}
+            <span class="row">
+              <button type="button" class="link" disabled={!target || qa.busy} onclick={() => regenerate(turn)}>{t("qa.retry")}</button>
+              {#if target}{@render modelTarget(target)}{/if}
+            </span>
           {/if}
         </div>
       </div>
@@ -352,19 +385,8 @@
     <ErrorBox error={qa.error} />
     {#if qa.error && canRetryCurrent({ ...composerOptions(), question: draft })}
       <div class="row">
-        <button type="button" disabled={qa.busy || projectArchived()} onclick={async () => {
-          const pending = qa.currentRetry;
-          if (!await refreshModels() || pending !== qa.currentRetry) return;
-          const composer = { ...composerOptions(), question: draft };
-          if (canRetryCurrent(composer)) {
-            const sending = retryCurrent(composer);
-            draft = "";
-            await sending;
-          }
-        }}>{t("entity.split.use_current")}</button>
-        {#if retryTarget}
-          <span class="tag" class:warn={retryTarget.kind !== "local"}>{t(retryTarget.kind === "local" ? "llm.kind.local" : "qa.egress")}</span>
-        {/if}
+        <button type="button" disabled={!retryTarget || qa.busy || projectArchived()} onclick={confirmRetry}>{t("entity.split.use_current")}</button>
+        {#if retryTarget}{@render modelTarget(retryTarget)}{/if}
       </div>
     {/if}
     {#if about}
@@ -383,11 +405,16 @@
       rows={compact ? 3 : 2}
       aria-label={t("qa.input")}
       placeholder={t("qa.input.placeholder")}
-      disabled={projectArchived() || noModel}
+      disabled={projectArchived()}
       oninput={() => edited("draft")}
       onkeydown={onKeydown}
     ></textarea>
     <div class="row">
+      {#if loadingModels}
+        <span class="muted small">{t("qa.model.loading")}</span>
+      {:else if models === null && available("llm.config-list")}
+        <button type="button" class="link" onclick={refreshOnFocus}>{t("qa.model.refresh")}</button>
+      {/if}
       {#if models && models.configs.length > 0}
         <select bind:value={config} onchange={() => edited()} aria-label={t("qa.model")}>
           <option value="">{t("qa.model.inherit")}</option>
@@ -397,16 +424,12 @@
           {/each}
         </select>
       {/if}
-      {#if chosen && chosen.kind !== "local"}
-        <span class="tag warn">{t("qa.egress")}</span>
-      {:else if pendingRequest && chosen?.kind === "local"}
-        <span class="tag">{t("llm.kind.local")}</span>
-      {/if}
+      {#if chosen}{@render modelTarget(chosen)}{/if}
       <span class="spacer"></span>
       {#if qa.live}
         <button type="button" onclick={stop}><Icon name="pause" size={14} /> {t("qa.stop")}</button>
       {:else}
-        <button type="button" class="primary" disabled={draft.trim() === "" || qa.busy || projectArchived() || noModel} onclick={() => send()}>{t("qa.send")}</button>
+        <button type="button" class="primary" disabled={draft.trim() === "" || qa.busy || projectArchived() || !chosen} onclick={() => send()}>{t("qa.send")}</button>
       {/if}
     </div>
   </div>

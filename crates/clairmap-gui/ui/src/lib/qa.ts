@@ -178,7 +178,13 @@ export type QaStreamEvent =
   | (StreamBase & { type: "segment"; segment: QaSegment })
   | (StreamBase & { type: "finished"; status: QaTerminalStatus; reason?: QaReason; counts: QaCounts });
 
+export interface QaModelTarget {
+  config_id: string;
+  use_default: boolean;
+}
+
 export interface QaAskParams {
+  expected_model?: QaModelTarget;
   conversation_id: string;
   config?: string;
   question?: string;

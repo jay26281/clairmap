@@ -963,6 +963,7 @@ export interface LlmSpeed {
 
 /** 一套模型配置。任何输出都不含 API Key，只有 has_api_key。 */
 export interface LlmConfigView {
+  config_id?: string;
   name: string;
   protocol: "openai" | "anthropic";
   base_url: string;

@@ -97,6 +97,42 @@ fn check_confirmed_target(
     Ok(())
 }
 
+fn changed_model_target(confirmed: bool) -> CommandError {
+    let code = "qa.model_target_changed";
+    let guidance = "请核对显示的模型后重新发送。";
+    if confirmed {
+        let mut error = Rejection::Model.error();
+        if let Some(advice) = &mut error.advice {
+            advice.code = code.into();
+            advice.message = guidance.into();
+        }
+        return error;
+    }
+    CommandError::new(ErrorCode::Conflict, "问答发送目标已经变化或无法核实")
+        .with_advice(CommandAdvice::new(code, guidance))
+}
+
+fn model_target_audit(confirmed: bool) -> AuditDetail {
+    let detail = AuditDetail::new();
+    if confirmed {
+        Rejection::Model.audit(detail)
+    } else {
+        detail
+    }
+}
+
+fn denied_model_target(
+    session: &ProjectSession,
+    conversation: &str,
+    confirmed: bool,
+) -> CommandError {
+    let detail = model_target_audit(confirmed).label("error_class", "model_target_changed");
+    match record_denial(session, conversation, detail) {
+        Ok(()) => changed_model_target(confirmed),
+        Err(error) => error,
+    }
+}
+
 fn denied_confirmation(
     session: &ProjectSession,
     conversation: &str,
@@ -194,6 +230,14 @@ pub(super) fn run(
         )?;
         return Err(error);
     }
+    let expected = params.expected_model.as_ref();
+    if session.via == Via::Gui && expected.is_none() {
+        return Err(denied_model_target(
+            &session,
+            &params.conversation_id,
+            params.current,
+        ));
+    }
     let mut tools = Tools::new(engine, &session.id)?;
     let old = match params.retry_of.as_deref() {
         Some(id) => Some(
@@ -263,8 +307,15 @@ pub(super) fn run(
         .config
         .as_deref()
         .or_else(|| old.as_ref().map(|old| old.turn.model.config_name.as_str()));
+    let displayed_selector = if expected.is_some_and(|target| target.use_default) {
+        None
+    } else {
+        name
+    };
     let mut model = Model::load(&runtime.global, name).map_err(|_| {
-        if params.current {
+        if expected.is_some() {
+            denied_model_target(&session, &params.conversation_id, params.current)
+        } else if params.current {
             denied_confirmation(&session, &params.conversation_id, Rejection::Model)
         } else if refused {
             split_request_error(split.clone().expect("待核实的拆分"), None)
@@ -286,6 +337,11 @@ pub(super) fn run(
             })?;
     }
     let snapshot = model.snapshot();
+    let target_is_current = |config_id: &str| {
+        expected.is_none_or(|target| {
+            target.config_id == config_id && model.current_for(&runtime.global, displayed_selector)
+        })
+    };
     if params.config.is_none()
         && old.as_ref().is_some_and(|old| {
             old.revision != model.revision() || old.turn.model.config_id != snapshot.config_id
@@ -326,6 +382,13 @@ pub(super) fn run(
         )
     });
     if refused {
+        if !target_is_current(&snapshot.config_id) {
+            return Err(denied_model_target(
+                &session,
+                &params.conversation_id,
+                params.current,
+            ));
+        }
         let credential =
             binding
                 .as_ref()
@@ -337,6 +400,9 @@ pub(super) fn run(
         ));
     }
     if let Some(proof) = proof {
+        if !target_is_current(&snapshot.config_id) {
+            return Err(denied_model_target(&session, &params.conversation_id, true));
+        }
         proof
             .verify(&ids, binding.as_ref())
             .map_err(|reason| denied_confirmation(&session, &params.conversation_id, reason))?;
@@ -426,7 +492,10 @@ pub(super) fn run(
                     storage(err)
                 }
             })?;
-        if let Err(error) = op.write(|tx| {
+        let start = op.write(|tx| {
+            if !target_is_current(&turn.model.config_id) {
+                return Ok(false);
+            }
             let now = check_about(
                 &tx.query_view(),
                 &session,
@@ -436,8 +505,15 @@ pub(super) fn run(
             )?;
             check_confirmed_target(now, confirmed)?;
             qa::start(tx, op.id(), &turn, model.revision(), &prompts.context)
+                .map(|()| true)
                 .map_err(EntityDecisionError::from)
-        }) {
+        });
+        if matches!(start, Ok(false)) {
+            op.abort_with("model_target_changed", model_target_audit(params.current))
+                .map_err(storage)?;
+            return Err(changed_model_target(params.current));
+        }
+        if let Err(error) = start {
             if params.current
                 && matches!(
                     &error,
@@ -497,6 +573,7 @@ pub(super) fn run(
             confirmed,
             current: params.current,
             model_selector: name,
+            displayed_selector: expected.map(|_| displayed_selector),
             global: &runtime.global,
             session: &session,
             signer: &runtime.client,
@@ -829,6 +906,7 @@ struct Run<'a> {
     confirmed: Option<&'a str>,
     current: bool,
     model_selector: Option<&'a str>,
+    displayed_selector: Option<Option<&'a str>>,
     global: &'a Db,
     session: &'a ProjectSession,
     signer: &'a ClientIdentity,

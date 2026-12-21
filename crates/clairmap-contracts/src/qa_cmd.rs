@@ -96,12 +96,24 @@ pub struct QaAskParams {
     pub conversation_id: String,
     #[schemars(extend("x-untrusted" = true))]
     pub config: Option<String>,
+    /// 桌面发送前显示的配置。其它适配层可省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model: Option<QaModelTarget>,
     /// 从 CLI 的安全输入或 GUI 取得，须有可见字符，最多 8 KiB UTF-8。
     #[schemars(length(min = 1, max = 8192), extend("x-untrusted" = true))]
     pub question: Option<String>,
     /// 原轮 ID。与新问题及关于锚点互斥。
     pub retry_of: Option<String>,
     pub about: Option<QaAbout>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaModelTarget {
+    /// 配置列表中的标识。同名替换会取得新标识。
+    pub config_id: String,
+    /// 用户看到的是应用当前默认配置，发送时也须核对默认设置。
+    pub use_default: bool,
 }
 
 fn ask_choices(schema: &mut Schema) {

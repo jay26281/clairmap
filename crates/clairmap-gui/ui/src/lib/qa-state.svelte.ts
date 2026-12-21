@@ -7,13 +7,22 @@ import { app, available, availableAll, call, callStreaming, cancelCall, navigate
 import type { Outcome } from "./ipc";
 import { confirmationKey, currentConfirmation } from "./notices";
 import { t } from "./i18n";
-import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
+import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaModelTarget, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } from "./qa-source";
 import type { DocDetail, DocList, LocateWindow } from "./commands";
 
 type Failure = NonNullable<Outcome<unknown>["error"]> | null;
-type AskRequest = { question: string; retry_of?: string; about?: QaAbout; config?: string; inheritedConfig?: string; current_confirmation?: string };
-export type QaComposer = { owner: symbol; question: string; about?: QaAbout; config?: string };
+type AskRequest = {
+  question: string;
+  retry_of?: string;
+  about?: QaAbout;
+  config?: string;
+  inheritedConfig?: string;
+  expected_model: QaModelTarget;
+  current_confirmation?: string;
+};
+type QaComposer = { owner: symbol; question: string; about?: QaAbout; config?: string };
+type DispatchOptions = { expectedModel: QaModelTarget; refreshTarget: () => Promise<void> };
 type ComposerOptions = Omit<QaComposer, "question">;
 
 export const qa = $state({
@@ -217,36 +226,43 @@ function token(): string {
 }
 
 /** 提问。没有当前对话时先建一个（标题取题目第一行的前 30 个字）。返回是否已发出。 */
-export async function ask(question: string, options: ComposerOptions): Promise<boolean> {
-  const { about, config } = options;
-  return send({ question, about, config }, { ...options, question });
+export async function ask(question: string, options: ComposerOptions & DispatchOptions): Promise<boolean> {
+  const { about, config, expectedModel } = options;
+  return send({ question, about, config, expected_model: expectedModel }, { ...options, question });
 }
 
 /** 重新生成：缺省沿用原轮模型配置，旧轮留着对照。 */
-export async function retry(turn: QaTurn, options: ComposerOptions): Promise<boolean> {
-  const { config } = options;
-  return send({ retry_of: turn.turn_id, question: turn.question, config, inheritedConfig: turn.model.config_name }, { ...options, question: turn.question });
+export async function retry(turn: QaTurn, options: ComposerOptions & DispatchOptions): Promise<boolean> {
+  const { config, expectedModel } = options;
+  return send({
+    retry_of: turn.turn_id,
+    question: turn.question,
+    config,
+    inheritedConfig: turn.model.config_name,
+    expected_model: expectedModel,
+  }, { ...options, question: turn.question });
 }
 
-export function canRetryCurrent(composer: QaComposer): boolean {
+export function canRetryCurrent(composer: QaComposer & Partial<Pick<DispatchOptions, "expectedModel">>): boolean {
   const pending = qa.currentRetry;
   return pending !== null && pending.owner === composer.owner &&
     same(pending.project) && pending.conversation === qa.current &&
-    pending.key === composerKey(composer);
+    pending.key === composerKey(composer) &&
+    (!composer.expectedModel || confirmationKey(pending.request.expected_model) === confirmationKey(composer.expectedModel));
 }
 
-export async function retryCurrent(composer: QaComposer): Promise<boolean> {
+export async function retryCurrent(composer: QaComposer & DispatchOptions): Promise<boolean> {
   const pending = qa.currentRetry;
   if (!pending || !canRetryCurrent(composer)) {
     invalidateCurrentRetry(composer.owner);
     return false;
   }
   const { question, about, config } = composer;
-  const request = pending.request.retry_of ? pending.request : { question, about, config };
+  const request = pending.request.retry_of ? pending.request : { question, about, config, expected_model: composer.expectedModel };
   return send({ ...request, current_confirmation: pending.credential }, composer);
 }
 
-async function send(request: AskRequest, composer: QaComposer): Promise<boolean> {
+async function send(request: AskRequest, composer: QaComposer & DispatchOptions): Promise<boolean> {
   const source = sync();
   const project = qa.project;
   if (!source || !project || qa.live || qa.busy) {
@@ -282,22 +298,22 @@ async function send(request: AskRequest, composer: QaComposer): Promise<boolean>
   const live = liveTurn(project, conversation, request.question);
   qa.live = live;
   qa.token = token();
-  const confirmed = request.current_confirmation
-    ? { current: true, current_confirmation: request.current_confirmation }
-    : {};
+  const routing = {
+    ...(request.config ? { config: request.config } : {}),
+    ...(request.current_confirmation ? { current: true, current_confirmation: request.current_confirmation } : {}),
+    expected_model: request.expected_model,
+  };
   const params = request.retry_of
     ? {
         conversation_id: conversation,
         retry_of: request.retry_of,
-        ...(request.config ? { config: request.config } : {}),
-        ...confirmed,
+        ...routing,
       }
     : {
         conversation_id: conversation,
         question: request.question,
         ...(request.about ? { about: request.about } : {}),
-        ...(request.config ? { config: request.config } : {}),
-        ...confirmed,
+        ...routing,
       };
   const outcome: Outcome<QaTurn | QaTerminal> = await source.ask(
     params,
@@ -319,9 +335,11 @@ async function send(request: AskRequest, composer: QaComposer): Promise<boolean>
   if (outcome.ok && isTurn(outcome.data)) {
     qa.turns = mergeTurns(qa.turns, [outcome.data]);
   }
-  // 已经提交的一轮，失败原因在历史里那一轮上显示，不再另报错误；没开始就被拒的（如来源已变、不能重新生成），
-  // 报错并把题目放回输入框，可以改一改当新问题再问。重新生成被拒也一样放回。
-  const rejected = !outcome.ok && outcome.data === undefined && accepted === null ? (outcome.error ?? null) : null;
+  // 退回未开轮或发送目标已变的题目，允许用户核对后再次发起。
+  const targetChanged = outcome.error?.advice?.code === "qa.model_target_changed";
+  if (targetChanged && qa.current === conversation && activeRequest === requestId) void composer.refreshTarget();
+  const rejected = !outcome.ok && ((outcome.data === undefined && accepted === null) || targetChanged)
+    ? (outcome.error ?? null) : null;
   if (qa.current === conversation) {
     await openConversation(conversation);
   }

@@ -148,6 +148,7 @@ fn ask() -> CommandSpec {
 fn ask_cli_schema(schema: &mut Value) {
     let properties = schema["properties"].as_object_mut().expect("问答参数字段");
     properties.remove("question");
+    properties.remove("expected_model");
     let retry = properties.remove("retry_of").expect("重跑轮次字段");
     properties.insert("retry".into(), retry);
     properties.insert("stdin".into(), json!({"type": "boolean"}));

@@ -85,6 +85,12 @@ fn ers_005_qa_split_during_turn_keeps_json_terminal_and_fresh_request_guidance()
     assert_matches_schema("cli.envelope", &envelope);
     assert_eq!(envelope["data"]["status"], "failed");
     assert_eq!(envelope["data"]["reason"], "source_changed");
+    assert!(
+        envelope["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("重新发起问答")
+    );
     assert_eq!(envelope["error"]["code"], "ENTITY_ID_SPLIT");
     let advice = &envelope["error"]["advice"];
     assert_eq!(
@@ -102,6 +108,82 @@ fn ers_005_qa_smaller_id_split_during_turn_keeps_text_terminal_and_guidance() {
     let run = run.exits(15);
     assert!(run.stdout.contains("本轮未提交回答"), "{}", run.stdout);
     check_qa_split_retry_text(&run.stderr, &old, &destination);
+    assert_eq!(
+        run.stderr.matches("重新发起问答").count(),
+        1,
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn llm_002_qa_desktop_default_changed_by_another_process_sends_nothing() {
+    use clairmap_contracts::{audit::Via, cli::ErrorCode};
+
+    let sandbox = Sandbox::new("qa-model-target");
+    sandbox.init();
+    let local =
+        LoopbackModel::start(|_, _| ModelFixtureResponse::Silent(std::time::Duration::ZERO));
+    let hosted =
+        LoopbackModel::start(|_, _| ModelFixtureResponse::Silent(std::time::Duration::ZERO));
+    for (name, kind, endpoint) in [
+        ("local", "local", local.base_url()),
+        ("hosted", "self-hosted", hosted.base_url()),
+    ] {
+        sandbox.json_data(&[
+            "llm",
+            "config-add",
+            name,
+            "--kind",
+            kind,
+            "--base-url",
+            &endpoint,
+            "--protocol",
+            "openai",
+            "--model",
+            name,
+        ]);
+    }
+    sandbox.json_data(&["llm", "config-default", "local"]);
+    let desktop = sandbox.engine().with_via(Via::Gui);
+    let listed = desktop
+        .run_command("llm.config-list", json!({}))
+        .unwrap()
+        .data;
+    let shown = listed["configs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|config| config["is_default"] == true)
+        .unwrap();
+    let conversation = sandbox.json_data(&["qa", "create"])["conversation_id"].clone();
+    sandbox.json_data(&["llm", "config-default", "hosted"]);
+    for selected in [None, Some("local")] {
+        let error = desktop
+            .run_command(
+                "qa.ask",
+                json!({
+                    "conversation_id": conversation, "question": "示例问题", "config": selected,
+                    "expected_model": {"config_id": shown["config_id"], "use_default": true}
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(error.advice.unwrap().code, "qa.model_target_changed");
+    }
+    let error = desktop
+        .run_command(
+            "qa.ask",
+            json!({
+                "conversation_id": conversation, "question": "示例问题"
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(error.advice.unwrap().code, "qa.model_target_changed");
+    assert!(local.seen().is_empty());
+    assert!(hosted.seen().is_empty());
+    let history = sandbox.json_data(&["qa", "show", conversation.as_str().unwrap()]);
+    assert_eq!(history["turns"], json!([]));
 }
 
 fn check_qa_split_retry_text(text: &str, old: &str, destination: &str) {

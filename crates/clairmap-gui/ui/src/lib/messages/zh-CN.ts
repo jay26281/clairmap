@@ -759,6 +759,8 @@ export const zhCN = {
   "qa.input.placeholder": "问这个项目里的事（回车发送，Shift+Enter 换行）",
   "qa.model": "模型",
   "qa.model.default": "默认模型",
+  "qa.model.loading": "正在核对模型去向…",
+  "qa.model.refresh": "模型去向无法核实，重新读取",
   "qa.model.inherit": "沿用原轮（新问题自动选择）",
   "qa.send": "发送",
   "qa.stop": "停止",

@@ -52,6 +52,86 @@ fn raw(body: &str, mime: &str) -> Answer {
     )
 }
 
+fn model_target(engine: &Engine, name: &str, use_default: bool) -> Value {
+    let configs = command(engine, "llm.config-list", json!({}));
+    let entry = configs["configs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == name)
+        .unwrap();
+    json!({"config_id":entry["config_id"],"use_default":use_default})
+}
+
+#[test]
+fn llm_002_qa_refuses_a_stale_displayed_default_before_opening_a_turn() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let local = FakeServer::start(|_, _| no_calls(false));
+    let hosted = FakeServer::start(|_, _| no_calls(false));
+    add_config(&engine, "local", &local.base_url(), json!({"kind":"local"}));
+    add_config(
+        &engine,
+        "hosted",
+        &hosted.base_url(),
+        json!({"kind":"self-hosted"}),
+    );
+    command(&engine, "llm.config-default", json!({"name":"local"}));
+    let displayed = model_target(&engine, "local", true);
+    let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
+    let settings = project.env.engine();
+    command(&settings, "llm.config-default", json!({"name":"hosted"}));
+    let error = engine
+        .run_command(
+            "qa.ask",
+            json!({
+                "conversation_id": conversation, "question": QUESTION,
+                "expected_model": displayed
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.advice.unwrap().code, "qa.model_target_changed");
+    assert!(local.seen().is_empty());
+    assert!(hosted.seen().is_empty());
+    let history = command(&engine, "qa.show", json!({"conversation_id":conversation}));
+    assert_eq!(history["turns"], json!([]));
+}
+
+#[test]
+fn llm_002_qa_rechecks_default_after_opening_before_sending() {
+    let project = TestProject::new();
+    let local = FakeServer::start(|_, _| no_calls(false));
+    let hosted = FakeServer::start(|_, _| no_calls(false));
+    let (engine, conversation, _) = fixture(&project, &local, false);
+    add_config(
+        &engine,
+        "hosted",
+        &hosted.base_url(),
+        json!({"kind":"self-hosted"}),
+    );
+    command(&engine, "llm.config-default", json!({"name":"qa-fixture"}));
+    let settings = project.env.engine();
+    let params = json!({
+        "conversation_id":conversation,"question":QUESTION,
+        "expected_model":model_target(&engine, "qa-fixture", true)
+    });
+    let reply = engine
+        .run_command_with_qa_stream("qa.ask", params, |event| {
+            if matches!(event, QaStreamEvent::Started { .. }) {
+                command(&settings, "llm.config-default", json!({"name":"hosted"}));
+            }
+        })
+        .unwrap();
+    let error = reply.error.expect("发送前应发现默认配置变化");
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.advice.unwrap().code, "qa.model_target_changed");
+    assert_eq!(reply.data["status"], "failed");
+    assert_eq!(reply.data["reason"], "configuration_changed");
+    assert!(local.seen().is_empty());
+    assert!(hosted.seen().is_empty());
+}
+
 #[test]
 fn ers_005_split_confirmation_binds_effective_default_and_question() {
     let project = TestProject::new();
@@ -89,7 +169,8 @@ fn ers_005_split_confirmation_binds_effective_default_and_question() {
     command(&engine, "llm.config-default", json!({"name":"local"}));
     let (_, entity) = crate::modules::resolve::split_pair_losing_successor(&project, &engine, true);
     let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
-    let args = json!({"conversation_id":conversation,"question":QUESTION,"about":{"type":"entity","id":entity}});
+    let args = json!({"conversation_id":conversation,"question":QUESTION,"about":{"type":"entity","id":entity},
+        "expected_model":model_target(&engine, "local", true)});
     let split = engine.run_command("qa.ask", args.clone()).unwrap_err();
     assert_eq!(split.code, ErrorCode::EntityIdSplit);
     let key = split
@@ -146,6 +227,7 @@ fn ers_005_split_confirmation_binds_effective_default_and_question() {
 
     let mut named = args;
     named["config"] = json!("local");
+    named["expected_model"] = model_target(&engine, "local", false);
     let split = engine.run_command("qa.ask", named.clone()).unwrap_err();
     let replacement = split.advice.unwrap().params["current_confirmation"].clone();
     named["current"] = json!(true);
@@ -564,7 +646,8 @@ fn assert_split_about_refused(smaller: bool) {
     let new_turn = gui.run_command(
         "qa.ask",
         json!({"conversation_id":conversation,
-        "question":QUESTION,"about":{"type":"entity","id":b},"config":"qa-split"}),
+        "question":QUESTION,"about":{"type":"entity","id":b},"config":"qa-split",
+        "expected_model":model_target(&engine, "qa-split", false)}),
     );
     let retry = engine.run_command(
         "qa.ask",
@@ -655,7 +738,8 @@ fn assert_split_after_start(smaller: bool, lose_successor: bool) {
         .engine()
         .with_via(clairmap_contracts::audit::Via::Gui);
     let params = json!({"conversation_id":conversation,"question":QUESTION,
-        "about":{"type":"entity","id":old},"config":"qa-split"});
+        "about":{"type":"entity","id":old},"config":"qa-split",
+        "expected_model":model_target(&engine, "qa-split", false)});
     let reply = gui
         .run_command_with_qa_stream(
             "qa.ask",
@@ -1093,7 +1177,7 @@ fn ers_005_qa_current_confirmation_is_audited_and_not_inherited_by_retry() {
         crate::modules::resolve::split_pair_losing_successor(&project, &engine, true);
     let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
     let mut args = json!({"conversation_id":conversation,"config":"qa-current","question":QUESTION,
-        "about":{"type":"entity","id":old_id}});
+        "about":{"type":"entity","id":old_id},"expected_model":model_target(&engine, "qa-current", false)});
     let error = engine.run_command("qa.ask", args.clone()).unwrap_err();
     assert_eq!(error.code, ErrorCode::EntityIdSplit);
     let advice = error.advice.unwrap();
@@ -1109,8 +1193,8 @@ fn ers_005_qa_current_confirmation_is_audited_and_not_inherited_by_retry() {
     let accepted = accepted.data;
     assert_eq!(accepted["status"], "completed");
     let before_retry = hosted.seen().len();
-    let mut retry =
-        json!({"conversation_id":conversation,"retry_of":accepted["turn_id"],"config":"local"});
+    let mut retry = json!({"conversation_id":conversation,"retry_of":accepted["turn_id"],"config":"local",
+            "expected_model":model_target(&engine, "local", false)});
     let blocked = engine.run_command("qa.ask", retry.clone()).unwrap_err();
     assert_eq!(blocked.code, ErrorCode::EntityIdSplit);
     assert_eq!(hosted.seen().len(), before_retry);

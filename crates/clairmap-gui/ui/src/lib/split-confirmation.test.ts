@@ -34,13 +34,14 @@ const { ask, canRetryCurrent, invalidateCurrentRetry, qa, retryCurrent: confirm 
 describe("ERS-005 问答确认", () => {
   const about: QaAbout = { type: "entity", id: "X" };
   const owner = Symbol("composer");
-  const original = { owner, question: "原题", config: "external", about };
+  const routing = { expectedModel: { config_id: "external-id", use_default: false }, refreshTarget: async () => {} };
+  const original = { owner, question: "原题", config: "external", about, ...routing };
   // 这个调用模拟编辑后仍收到的旧按钮点击，验证状态层也会重新核对输入。
 
   it.each([
     ["只改模型", { ...original, config: "local" }],
     ["只改题目", { ...original, question: "新题" }],
-    ["只清实体", { owner, question: original.question, config: original.config }],
+    ["只清实体", { owner, question: original.question, config: original.config, ...routing }],
   ])("%s后不能确认旧问答", async (_name, edited) => {
     sent.mockReset().mockResolvedValue(rejected);
     qa.project = "project";
@@ -54,7 +55,7 @@ describe("ERS-005 问答确认", () => {
     await ask(edited.question, edited);
     expect(sent).toHaveBeenLastCalledWith("qa.ask", {
       project: "project", conversation_id: "conversation",
-      question: edited.question, config: edited.config,
+      question: edited.question, config: edited.config, expected_model: routing.expectedModel,
       ...("about" in edited ? { about: edited.about } : {}),
     });
   });
@@ -68,7 +69,7 @@ describe("ERS-005 问答确认", () => {
     expect(await confirm(original)).toBe(true);
     expect(sent).toHaveBeenLastCalledWith("qa.ask", {
       project: "project", conversation_id: "conversation", question: original.question,
-      config: original.config, about, current: true, current_confirmation: "A".repeat(75),
+      config: original.config, about, expected_model: routing.expectedModel, current: true, current_confirmation: "A".repeat(75),
     });
   });
 
