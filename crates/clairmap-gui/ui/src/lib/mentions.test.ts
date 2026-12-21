@@ -5,12 +5,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const held: (() => void)[] = [];
 let shows = 0;
+let lists = 0;
 
 vi.mock("./state.svelte", () => ({
   available: () => true,
   withProject: (params: object) => params,
-  call: (name: string) => {
+  callPage: (name: string) => {
     if (name === "mention.list") {
+      lists += 1;
       const items = Array.from({ length: 60 }, (_, index) => ({ id: `m${index}`, type: "person", retired: false }));
       return Promise.resolve({ ok: true, data: { items, masked: false }, notices: [], suggestions: [] });
     }
@@ -20,10 +22,12 @@ vi.mock("./state.svelte", () => ({
 }));
 
 const { cancelMentions, loadMentions, mentions } = await import("./mentions.svelte");
+const { PREVIEW, readOrder } = await import("./read-order");
 
 async function flush(): Promise<void> {
   for (let index = 0; index < 5; index += 1) {
     await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
 }
 
@@ -48,5 +52,31 @@ describe("离开阅读器时停掉提及定位（BUG-10）", () => {
     expect(shows).toBe(before);
     expect(mentions.locating).toBe(false);
     expect(mentions.doc).toBe(null);
+  });
+});
+
+describe("打开资料时预览先读（BUG-14）", () => {
+  beforeEach(() => {
+    held.length = 0;
+    shows = 0;
+    lists = 0;
+  });
+
+  it("plt_004_mentions_wait_for_preview：阅读器的首屏正文还没回来时，不发 mention.list", async () => {
+    let release: () => void = () => {};
+    const preview = readOrder.run(PREVIEW, () => true, () => new Promise<void>((resolve) => (release = resolve)));
+    const loading = loadMentions("doc-2");
+    await flush();
+    expect(lists).toBe(0);
+    release();
+    await preview;
+    await flush();
+    expect(lists).toBe(1);
+    cancelMentions();
+    while (held.length > 0) {
+      held.shift()!();
+      await flush();
+    }
+    await loading;
   });
 });

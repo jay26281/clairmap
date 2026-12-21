@@ -1,5 +1,7 @@
 //! 签名决定和显示状态。派生结果重算只读取决定。
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clairmap_contracts::{audit::AuditAction, common::Hlc, finding::*};
 
@@ -20,18 +22,21 @@ pub(super) fn time(value: i64) -> Result<FindingTime, Error> {
     })
 }
 
-pub(super) fn today() -> String {
-    let hlc = Hlc {
-        wall_ms: now_unix_ms(),
-        counter: 0,
-    };
-    rfc3339_hlc(hlc.pack().unwrap_or_default())
-        .chars()
-        .take(10)
-        .collect()
+pub(super) fn local_date(view: &Query<'_>, wall_ms: u64) -> Result<String, Error> {
+    let unix_seconds = i64::try_from(wall_ms / 1_000).map_err(|_| Error::Internal)?;
+    // SQLite 的 localtime 取操作系统的本地时区，包含该时刻适用的夏令时。
+    Ok(view.query_row(
+        "SELECT date(?1,'unixepoch','localtime')",
+        &[unix_seconds.into()],
+        |row| row.get_text(0),
+    )?)
 }
 
-fn target(payload: &FindingDecisionPayload) -> &str {
+pub(super) fn today(view: &Query<'_>) -> Result<String, Error> {
+    local_date(view, now_unix_ms())
+}
+
+pub(super) fn target(payload: &FindingDecisionPayload) -> &str {
     match payload {
         FindingDecisionPayload::ClearDisposition { finding_id }
         | FindingDecisionPayload::SetDisposition { finding_id, .. } => finding_id,
@@ -55,7 +60,26 @@ pub(super) fn history(
     id: &str,
     signer: &ClientIdentity,
 ) -> Result<Vec<FindingDecisionHistory>, Error> {
-    store::envelopes(view, id)?
+    read_history(view, project, id, signer, i64::MAX)
+}
+
+pub(super) fn latest(
+    view: &Query<'_>,
+    project: &str,
+    id: &str,
+    signer: &ClientIdentity,
+) -> Result<Option<FindingDecisionHistory>, Error> {
+    Ok(read_history(view, project, id, signer, 1)?.pop())
+}
+
+fn read_history(
+    view: &Query<'_>,
+    project: &str,
+    id: &str,
+    signer: &ClientIdentity,
+    limit: i64,
+) -> Result<Vec<FindingDecisionHistory>, Error> {
+    store::envelopes(view, id, limit)?
         .into_iter()
         .map(|row| {
             let envelope: FindingDecisionEnvelope =
@@ -104,6 +128,29 @@ pub(super) struct Display {
     pub until: Option<String>,
 }
 
+fn state(
+    active: bool,
+    disposition: Option<Disposition>,
+    expired: bool,
+    has_new_evidence: bool,
+) -> FindingState {
+    match (active, disposition) {
+        (false, Some(Disposition::Fixed)) => FindingState::Fixed,
+        (false, _) => FindingState::Gone,
+        (true, None) => FindingState::New,
+        (true, Some(Disposition::Confirmed)) => FindingState::Confirmed,
+        (true, Some(Disposition::Fixed)) if has_new_evidence => FindingState::Recurred,
+        (true, Some(Disposition::Fixed)) => FindingState::Fixed,
+        (true, Some(Disposition::FalsePositive)) => FindingState::FalsePositive,
+        (true, Some(Disposition::Accepted)) if expired => FindingState::New,
+        (true, Some(Disposition::Accepted)) => FindingState::Accepted,
+    }
+}
+
+fn expired(disposition: Option<Disposition>, until: Option<&str>, today: &str) -> bool {
+    disposition == Some(Disposition::Accepted) && until.is_some_and(|date| date < today)
+}
+
 pub(super) fn display(
     view: &Query<'_>,
     id: &str,
@@ -112,11 +159,7 @@ pub(super) fn display(
     today: &str,
 ) -> Result<Display, Error> {
     let mut display = Display {
-        state: if active {
-            FindingState::New
-        } else {
-            FindingState::Gone
-        },
+        state: state(active, None, false, false),
         disposition: None,
         new_evidence: None,
         expired: false,
@@ -137,18 +180,8 @@ pub(super) fn display(
         return Ok(display);
     };
     let since = store::since(view, id, time.hlc.pack().map_err(|_| Error::Integrity)?)?;
-    display.expired =
-        *disposition == Disposition::Accepted && until.as_deref().is_some_and(|date| date <= today);
-    display.state = match (active, disposition) {
-        (false, Disposition::Fixed) => FindingState::Fixed,
-        (false, _) => FindingState::Gone,
-        (true, Disposition::Confirmed) => FindingState::Confirmed,
-        (true, Disposition::Fixed) if since > 0 => FindingState::Recurred,
-        (true, Disposition::Fixed) => FindingState::Fixed,
-        (true, Disposition::FalsePositive) => FindingState::FalsePositive,
-        (true, Disposition::Accepted) if display.expired => FindingState::New,
-        (true, Disposition::Accepted) => FindingState::Accepted,
-    };
+    display.expired = expired(Some(*disposition), until.as_deref(), today);
+    display.state = state(active, Some(*disposition), display.expired, since > 0);
     display.disposition = Some(DispositionSummary {
         disposition: *disposition,
         reason: *reason,
@@ -164,11 +197,26 @@ pub(super) fn refresh(
     id: &str,
     signer: &ClientIdentity,
 ) -> Result<FindingState, Error> {
+    let today = today(&tx.query_view())?;
+    refresh_on(tx, project, id, signer, &today)
+}
+
+fn refresh_on(
+    tx: &mut Tx<'_>,
+    project: &str,
+    id: &str,
+    signer: &ClientIdentity,
+    today: &str,
+) -> Result<FindingState, Error> {
     let display = {
         let view = tx.query_view();
         let row = store::finding(&view, id)?.ok_or(Error::Integrity)?;
-        let history = history(&view, project, id, signer)?;
-        display(&view, id, row.active, history.first(), &today())?
+        let latest = if row.has_decision {
+            latest(&view, project, id, signer)?
+        } else {
+            None
+        };
+        display(&view, id, row.active, latest.as_ref(), today)?
     };
     store::set_display(tx, id, display.state, display.until.as_deref())?;
     Ok(display.state)
@@ -206,8 +254,20 @@ pub(crate) fn decide(
     signer: &ClientIdentity,
     params: FindingDecideParams,
 ) -> Result<FindingDecideResult, Error> {
+    decide_with_clock(session, signer, params, now_unix_ms)
+}
+
+pub(super) fn decide_with_clock(
+    session: &ProjectSession,
+    signer: &ClientIdentity,
+    params: FindingDecideParams,
+    now: impl FnOnce() -> u64,
+) -> Result<FindingDecideResult, Error> {
     validate(&params)?;
     let action = disposition(params.action);
+    if params.id.len() >= 128 {
+        session.db.set_writer_page_cache_kib(16 * 1024);
+    }
     let target_id = if params.id.len() == 1 {
         &params.id[0]
     } else {
@@ -217,26 +277,24 @@ pub(crate) fn decide(
     session
         .db
         .write(spec, |tx| {
+            let today = local_date(&tx.query_view(), now())?;
             if let Some(until) = params.until.as_deref() {
                 // 加零天使 SQLite 规范化日期，拒绝它可宽容读取的无效日历日期。
                 let valid = tx
                     .query_view()
                     .query_i64("SELECT coalesce(date(?1,'+0 days')=?1,0)", &[until.into()])?;
-                if valid != 1 {
+                if valid != 1 || until < today.as_str() {
                     return Err(Error::Usage);
                 }
             }
+            let identities = store::identities(&tx.query_view(), &params.id)?;
             let resolved = params
                 .id
                 .iter()
-                .map(|id| {
-                    store::finding(&tx.query_view(), id)?
-                        .map(|row| row.canonical)
-                        .ok_or(Error::NotFound)
-                })
+                .map(|id| identities.get(id).ok_or(Error::NotFound))
                 .collect::<Result<Vec<_>, Error>>()?;
             let mut seq = store::sequence(&tx.query_view(), signer.client_id())?;
-            let mut operations = Vec::with_capacity(params.id.len());
+            let mut decisions = Vec::with_capacity(params.id.len());
             for finding_id in params.id {
                 let payload = if let Some(disposition) = action {
                     FindingDecisionPayload::SetDisposition {
@@ -266,15 +324,35 @@ pub(crate) fn decide(
                     signature: String::new(),
                 };
                 envelope.signature = BASE64_STANDARD.encode(signer.sign(&signing_body(&envelope)?));
-                store::append_decision(tx, &envelope, target(&envelope.payload))?;
-                operations.push(envelope.id);
+                decisions.push(envelope);
             }
-            let mut states = std::collections::BTreeMap::new();
-            for id in &resolved {
-                if !states.contains_key(id) {
-                    states.insert(id.clone(), refresh(tx, &session.id, id, signer)?);
-                }
-            }
+            // 此事务中的决定共用一个 HLC，每个请求 ID 分别签名，规范 ID 只更新一次。
+            let decision_hlc = tx.hlc_packed();
+            let recurrent = if action == Some(Disposition::Fixed) {
+                // 发现的末见时间覆盖同一事务里写入的证据首见时间。
+                let candidates: BTreeSet<_> = resolved
+                    .iter()
+                    .filter(|identity| identity.active && identity.last_seen > decision_hlc)
+                    .map(|identity| identity.canonical.as_str())
+                    .collect();
+                store::with_new_evidence(&tx.query_view(), &candidates, decision_hlc)?
+            } else {
+                Default::default()
+            };
+            let expired = expired(action, params.until.as_deref(), &today);
+            let states: BTreeMap<_, _> = resolved
+                .iter()
+                .map(|identity| {
+                    let id = identity.canonical.as_str();
+                    (
+                        id,
+                        state(identity.active, action, expired, recurrent.contains(id)),
+                    )
+                })
+                .collect();
+            store::append_decisions(tx, signer.client_id(), &decisions)?;
+            store::set_displays(tx, &states, params.until.as_deref())?;
+            let operations: Vec<_> = decisions.into_iter().map(|envelope| envelope.id).collect();
             let mut detail = AuditDetail::new()
                 .label("op", if action.is_some() { "set" } else { "clear" })
                 .count("count", operations.len() as u64)
@@ -289,10 +367,10 @@ pub(crate) fn decide(
             let items = operations
                 .into_iter()
                 .zip(resolved)
-                .map(|(operation_id, id)| FindingDecisionResult {
+                .map(|(operation_id, identity)| FindingDecisionResult {
                     operation_id,
-                    state: states[&id],
-                    id,
+                    state: states[identity.canonical.as_str()],
+                    id: identity.canonical.clone(),
                 })
                 .collect();
             Ok(FindingDecideResult { items })

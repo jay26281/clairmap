@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { batchLabelTime, coreSource, facetText, isPicked, mockSource, navParams, toggleEntityType, toggleFacet } from "./navigation";
+import { batchLabelTime, coreSource, facetsRefetchIsBackground, facetText, isPicked, mockSource, navParams, toggleEntityType, toggleFacet } from "./navigation";
 import { activeFromFindings, needsRestart, throughputSetting } from "./throughput";
 
 describe("资料导航的筛选", () => {
@@ -107,5 +107,29 @@ describe("高吞吐模式", () => {
     expect(needsRestart({ configured: true }, true)).toBe(false);
     expect(needsRestart({ configured: true }, null)).toBe(false);
     expect(needsRestart(null, true)).toBe(false);
+  });
+});
+
+describe("资料导航的后台重取（BUG-14，引擎池的闲置计时）", () => {
+  it("sec_006_facets_refetch_after_summary_flip_is_background：只有摘要状态翻转时的重取走后台调用，用户改筛选走用户调用", async () => {
+    expect(facetsRefetchIsBackground(null, "v1")).toBe(false);
+    expect(facetsRefetchIsBackground("v1", "v1")).toBe(true);
+    expect(facetsRefetchIsBackground("v1", "v2")).toBe(false);
+    const kinds: string[] = [];
+    const reply = { ok: true, notices: [], suggestions: [] } as never;
+    const source = coreSource(
+      async () => {
+        kinds.push("user");
+        return reply;
+      },
+      (params) => params,
+      async () => {
+        kinds.push("poll");
+        return reply;
+      },
+    );
+    await source.facets({});
+    await source.facets({}, true);
+    expect(kinds).toEqual(["user", "poll"]);
   });
 });

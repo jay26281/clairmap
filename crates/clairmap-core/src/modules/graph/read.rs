@@ -32,6 +32,18 @@ pub(crate) fn projection_status(view: &Query<'_>) -> Result<ProjectionStatus, Sq
     maintenance::status(view, None, true).map(|(_, status)| status)
 }
 
+pub(crate) fn risk_projection_current(
+    view: &Query<'_>,
+    global: &Query<'_>,
+) -> Result<bool, SqlError> {
+    let fp = if store::has_projection_documents(view)? {
+        rule_version::current(global, view)?
+    } else {
+        None
+    };
+    Ok(projection_for_read(view, fp.as_deref(), false)?.1.state == ProjectionState::Current)
+}
+
 /// 在同一个项目快照中连续调用 resolve/graph 查询；不允许缓存此上下文跨事务。
 /// 全局快照只用于取当前规则集，不参与跨库 SQL。
 #[allow(dead_code, reason = "D154 原生快照接口，10b 接续")]
@@ -40,7 +52,16 @@ pub(crate) fn with_snapshot<T>(
     global: &Query<'_>,
     f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
 ) -> ReadResult<T> {
-    read_snapshot(view, global, None, false, f)
+    read_snapshot(view, global, None, false, true, f)
+}
+
+/// 风险重算使用所选资料的发布证明。
+pub(crate) fn with_risk_snapshot<T>(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    f: impl FnOnce(&Snapshot<'_, '_>) -> Result<T, RiskReadError>,
+) -> Result<T, RiskReadError> {
+    read_snapshot(view, global, None, false, false, f)
 }
 
 /// 终端列表可在稳定键之间让出；同一快照内的 10b 查询不隐式共享这个预算。
@@ -50,16 +71,17 @@ pub(crate) fn with_page_budget<T>(
     budget: Option<&resolve::PageBudget<'_>>,
     f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
 ) -> ReadResult<T> {
-    read_snapshot(view, global, budget, true, f)
+    read_snapshot(view, global, budget, true, true, f)
 }
 
-fn read_snapshot<T>(
+fn read_snapshot<T, E: From<SqlError>>(
     view: &Query<'_>,
     global: &Query<'_>,
     budget: Option<&resolve::PageBudget<'_>>,
     browse: bool,
-    f: impl FnOnce(&Snapshot<'_, '_>) -> ReadResult<T>,
-) -> ReadResult<T> {
+    report_failures: bool,
+    f: impl FnOnce(&Snapshot<'_, '_>) -> Result<T, E>,
+) -> Result<T, E> {
     let tracked = store::has_projection_documents(view)?;
     let proof = tracked
         .then(|| rule_version::stored(view))
@@ -69,21 +91,7 @@ fn read_snapshot<T>(
         Some(proof) if proof.matches(global, view)? => Some(proof.fingerprint.as_str()),
         _ => None,
     };
-    let (generation, mut status) = maintenance::status(view, fp, true)?;
-    // 没有能对齐的版本时，即使所有老版本都是零命中，也不能说最新图为空。
-    if fp.is_none()
-        && status.state != ProjectionState::BackfillRequired
-        && store::has_current_documents(view)?
-    {
-        status.state = ProjectionState::Pending;
-        status.pending = None;
-        if status.reason.is_none()
-            || status.reason == Some(ProjectionReason::Queued)
-            || status.failed.is_some()
-        {
-            status.reason = Some(ProjectionReason::StaleInput);
-        }
-    }
+    let (generation, status) = projection_for_read(view, fp, report_failures)?;
     let check_location = |doc: &str| {
         if maintenance::history_only(view, doc)? {
             Ok(None)
@@ -111,6 +119,29 @@ fn read_snapshot<T>(
         &check_location,
         budget,
     ))
+}
+
+fn projection_for_read(
+    view: &Query<'_>,
+    fp: Option<&str>,
+    report_failures: bool,
+) -> Result<(u64, ProjectionStatus), SqlError> {
+    let (generation, mut status) = maintenance::status(view, fp, report_failures)?;
+    // 没有能对齐的版本时，即使所有老版本都是零命中，也不能说最新图为空。
+    if fp.is_none()
+        && status.state != ProjectionState::BackfillRequired
+        && store::has_current_documents(view)?
+    {
+        status.state = ProjectionState::Pending;
+        status.pending = None;
+        if status.reason.is_none()
+            || status.reason == Some(ProjectionReason::Queued)
+            || status.failed.is_some()
+        {
+            status.reason = Some(ProjectionReason::StaleInput);
+        }
+    }
+    Ok((generation, status))
 }
 
 /// 10b 只接受本体声明的关系身份属性谓词；不把任意 SQL 片段或自由属性键透传。
@@ -436,16 +467,43 @@ fn matching_basis(edge: &Edge, basis: Option<RelationBasis>) -> bool {
     })
 }
 
+#[derive(Debug)]
+pub(crate) enum RiskReadError {
+    Read(ReadError),
+    RelationLimit,
+}
+
+impl From<ReadError> for RiskReadError {
+    fn from(error: ReadError) -> Self {
+        Self::Read(error)
+    }
+}
+
+impl From<SqlError> for RiskReadError {
+    fn from(error: SqlError) -> Self {
+        Self::Read(error.into())
+    }
+}
+
+impl RiskReadError {
+    fn browse(self) -> ReadError {
+        match self {
+            Self::Read(error) => error,
+            Self::RelationLimit => ReadError::Budget,
+        }
+    }
+}
+
 fn aggregate(
     snap: &Snapshot<'_, '_>,
     edge: &Edge,
     key: &GroupKey,
     filter: &RelationFilter<'_>,
     mut verified: Option<RelationSummary>,
-) -> ReadResult<(RelationSummary, Vec<String>)> {
+) -> Result<(RelationSummary, Vec<String>), RiskReadError> {
     let rows = store::parallel_edges(snap.view, edge, MAX_GROUP_EDGES + 1)?;
     if rows.len() > MAX_GROUP_EDGES as usize {
-        return Err(ReadError::Budget);
+        return Err(RiskReadError::RelationLimit);
     }
     let mut combined: Option<Group> = None;
     for row in rows {
@@ -583,7 +641,8 @@ pub(super) fn relation_page_with<T: serde::Serialize>(
                 return Ok((key, None));
             }
             let verified = (!filter.include_retired).then_some(item);
-            let (combined, _) = aggregate(snap, &edge, &group, filter, verified)?;
+            let (combined, _) =
+                aggregate(snap, &edge, &group, filter, verified).map_err(RiskReadError::browse)?;
             // 只在最小有效基础 ID 的位置输出；跨页遇到余下证据边不会再输出。
             Ok((key, (combined.id == edge.id).then(|| map(combined))))
         },
@@ -901,6 +960,92 @@ pub(crate) fn relations_for_documents(
     relation_page(snap, filter, start, limit)
 }
 
+/// 只读选定资料的关系，并把同组基础边的活跃出处收齐。
+pub(crate) struct RiskRelation {
+    pub(crate) relation: RelationSummary,
+    pub(crate) documents: Vec<String>,
+    pub(crate) attributes: Vec<AttributePair>,
+}
+
+pub(crate) fn risk_relations(
+    snap: &Snapshot<'_, '_>,
+    documents: &[String],
+    stopped: &impl Fn() -> bool,
+) -> Result<Vec<RiskRelation>, RiskReadError> {
+    let mut groups = HashSet::new();
+    let mut output = Vec::new();
+    // 以当前资料索引定位候选，跨文件推断留给 ADR-0054 S5。
+    let filter = RelationFilter {
+        basis: Some(RelationBasis::Local),
+        ..Default::default()
+    };
+    let mut edges = store::risk_edges(snap.view, documents)?;
+    edges.retain(|edge| matching_basis(edge, filter.basis));
+    resolve::prime_live_relation_endpoints(
+        snap,
+        edges
+            .iter()
+            .flat_map(|edge| [edge.from.as_deref(), edge.to.as_deref()])
+            .flatten(),
+    )?;
+    let edge_ids: Vec<_> = edges.iter().map(|edge| edge.id.as_str()).collect();
+    let batch_supports = store::supports_for_edges(snap.view, &edge_ids)?;
+    for edge in &edges {
+        if stopped() {
+            return Err(ReadError::Budget.into());
+        }
+        if edge.from.is_none() || edge.to.is_none() {
+            continue;
+        }
+        let key = GroupKey::of(edge)?;
+        if groups.contains(&key) {
+            continue;
+        }
+        let supports = batch_supports
+            .as_ref()
+            .map(|rows| rows.get(&edge.id).map_or(&[][..], Vec::as_slice));
+        let Some(item) = summary_with_supports(snap, edge, &filter.evidence, false, supports)?
+        else {
+            continue;
+        };
+        let (item, members) = aggregate(snap, edge, &key, &filter, Some(item))?;
+        groups.insert(key);
+        let attributes = if members.len() == 1 {
+            attributes(edge)?
+        } else {
+            let mut attrs = edge.identity.clone();
+            attrs.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            attrs
+        };
+        let mut support_documents = std::collections::BTreeSet::new();
+        for member in members {
+            let fetched;
+            let supports = if let Some(supports) =
+                batch_supports.as_ref().and_then(|rows| rows.get(&member))
+            {
+                supports
+            } else {
+                fetched = store::supports(snap.view, &member)?;
+                &fetched
+            };
+            for support in supports {
+                if let Some(evidence) = support.checked(snap)?
+                    && !evidence.retired
+                    && !evidence.unavailable
+                {
+                    support_documents.insert(evidence.document_id);
+                }
+            }
+        }
+        output.push(RiskRelation {
+            relation: item,
+            documents: support_documents.into_iter().collect(),
+            attributes,
+        });
+    }
+    Ok(output)
+}
+
 pub(crate) fn relation_detail(
     snap: &Snapshot<'_, '_>,
     id: &str,
@@ -937,7 +1082,8 @@ pub(crate) fn relation_detail_for_basis(
     let (mut relation, members) = if basis.retired || basis.state == Status::Rejected {
         (basis, vec![id.to_owned()])
     } else {
-        aggregate(snap, &edge, &GroupKey::of(&edge)?, &filter, None)?
+        aggregate(snap, &edge, &GroupKey::of(&edge)?, &filter, None)
+            .map_err(RiskReadError::browse)?
     };
     // 详情游标绑定用户请求的基础 ID，后续调用可直接沿用响应中同一个 ID。
     relation.id = id.to_owned();

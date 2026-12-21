@@ -14,6 +14,7 @@ import {
   overall,
   overallMessage,
   rulesChanged,
+  shownSegments,
   shownState,
   summaryPending,
   waitAction,
@@ -180,9 +181,8 @@ describe("后台推进的节奏", () => {
     expect(afterRun(true, run({ yielded: true, segments: [{ segment: "graph", processed: 3, failed: 0, remaining: 9, state: "running" }] }))).toBe("wait_foreground");
     // 取消（切换项目）：回到循环开头改跟新项目
     expect(afterRun(true, run({ interrupted: true }))).toBe("again");
-    // 有推进或追平：直接发下一次
+    // 有推进、没追平：直接发下一次；追平与零进展的走法见 pipeline-loop.test.ts（BUG-28）
     expect(afterRun(true, run({ segments: [{ segment: "graph", processed: 3, failed: 0, remaining: 9, state: "running" }] }))).toBe("again");
-    expect(afterRun(true, run({ caught_up: true }))).toBe("again");
     // 调用失败或什么也没推进（锁被别的程序占着）：退避
     expect(afterRun(false, null)).toBe("backoff");
     expect(afterRun(true, run({}))).toBe("backoff");
@@ -217,6 +217,30 @@ describe("流水线的数据来源", () => {
     ]);
   });
 
+  it("sec_006_background_polls_do_not_count_as_user_calls：状态查询与后台推进走后台调用，失败项与重试算用户发起（负责人 2026-12-17 定）", async () => {
+    const kinds: [string, "user" | "poll"][] = [];
+    const reply = { ok: true, notices: [], suggestions: [] };
+    const call = async (name: string) => {
+      kinds.push([name, "user"]);
+      return reply as never;
+    };
+    const poll = async (name: string) => {
+      kinds.push([name, "poll"]);
+      return reply as never;
+    };
+    const source = coreSource(call, (params) => params, poll);
+    await source.status();
+    await source.run({ budget_secs: 30 }, "tok");
+    await source.failures({ segment: "graph", reason: ["failed"], limit: 50 });
+    await source.retry({ segment: "index", doc: ["doc_1"] });
+    expect(kinds).toEqual([
+      ["pipeline.status", "poll"],
+      ["pipeline.run", "poll"],
+      ["pipeline.failures", "user"],
+      ["pipeline.retry", "user"],
+    ]);
+  });
+
   it("模拟来源逐步推进到追平，暂停的段不动，失败项可以重试", async () => {
     const source = mockSource(0);
     const first = (await source.status()).data!;
@@ -240,5 +264,69 @@ describe("流水线的数据来源", () => {
       await source.run({});
     }
     expect((await source.status()).data!.caught_up).toBe(true);
+  });
+});
+
+describe("风险段先不画（R1-1，PR 144 合并前的防护）", () => {
+  const risk = (partial: Partial<SegmentStatus>): SegmentStatus =>
+    ({ segment: "risk" as PipelineSegment, unit: "document", state: "waiting", total: 40, done: 10, running: 0, pending: 30, failed: 2, ...partial }) as SegmentStatus;
+  const riskWaits: SegmentStatus["waiting"] = [
+    { condition: "backfill_required", count: 7 },
+    { condition: "rules_changed", count: 5 },
+    { condition: "upstream_publication" as "held", count: 3 },
+  ];
+  const withRisk: PipelineStatus = {
+    caught_up: false,
+    segments: [
+      seg({ segment: "parse", total: 9, done: 9, state: "idle" }),
+      seg({ segment: "extract", total: 9, done: 9, state: "idle", waiting: [{ condition: "rules_changed", count: 2 }] }),
+      risk({ waiting: riskWaits }),
+    ],
+  };
+
+  it("plt_019_risk_segment_has_no_row_and_no_actions：面板不出风险行，也没有回填、重抽、模型设置的按钮", () => {
+    const shown = shownSegments(withRisk);
+    expect(shown.map((segment) => segment.segment)).toEqual(["parse", "extract"]);
+    const actions = shown.flatMap((segment) => (segment.waiting ?? []).map((wait) => waitAction(wait.condition)));
+    // 抽取段自己的规则更新照旧给“开始重抽”；风险段的三种等待一个动作也不出
+    expect(actions).toEqual(["restale"]);
+  });
+
+  it("plt_019_risk_segment_not_counted_in_top_bar：顶栏的同意数、进度与失败数都不数风险段，转圈照核心的 caught_up", () => {
+    const total = overall(withRisk);
+    expect(total.consent).toBe(2);
+    expect(total.done).toBe(18);
+    expect(total.total).toBe(18);
+    expect(total.failed).toBe(0);
+    expect(total.active).toBe(true);
+    expect(total.upkeep).toEqual([]);
+    // 风险段在收尾整理也不写进顶栏的一句话
+    const upkeep = overall({ caught_up: false, segments: [seg({ segment: "parse", total: 1, done: 1, state: "idle" }), risk({ state: "running", pending: 0, summary_pending: true })] });
+    expect(upkeep.upkeep).toEqual([]);
+  });
+
+  it("plt_019_risk_waits_raise_no_notice：风险段的规则更新不触发“规则已变、待重抽”的提示", () => {
+    expect(rulesChanged({ caught_up: false, segments: [risk({ waiting: [{ condition: "rules_changed", count: 5 }] })] })).toBe(0);
+  });
+
+  it("plt_019_background_still_advances_risk：只有风险段有活时，后台照常推进（不带 segment）", () => {
+    const onlyRisk: PipelineStatus = {
+      caught_up: false,
+      segments: [seg({ segment: "parse", total: 9, done: 9, state: "idle" }), risk({ state: "queued", waiting: [] })],
+    };
+    expect(hasWork(onlyRisk, () => false)).toBe(true);
+    expect(backgroundDoesRisk(onlyRisk)).toBe(true);
+  });
+
+  it("plt_019_paused_segment_means_background_does_not_do_risk：暂停了任意一段，发现页不写“后台会接着做”", () => {
+    const running: PipelineStatus = { caught_up: false, segments: [risk({ state: "running", waiting: [] })] };
+    expect(backgroundDoesRisk(running, false)).toBe(true);
+    expect(backgroundDoesRisk(running, true)).toBe(false);
+  });
+
+  it("plt_019_no_risk_segment_unchanged：没有风险段时，面板与顶栏和改前一样", () => {
+    expect(shownSegments(status)).toEqual(status.segments);
+    expect(overall(status)).toEqual({ done: 15000, total: 19800, failed: 6, active: true, consent: 0, upkeep: [] });
+    expect(shownSegments(null)).toEqual([]);
   });
 });

@@ -46,6 +46,7 @@ impl Filter {
 
 pub(crate) struct ReadContext<'a, 'view, 'db> {
     pub graph: &'a Snapshot<'view, 'db>,
+    global: &'a Query<'a>,
     pub ids: &'a HmacIds,
     pub project: &'a str,
     pub fingerprint: &'a str,
@@ -56,56 +57,60 @@ pub(crate) struct ReadContext<'a, 'view, 'db> {
 impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
     pub fn new(
         graph: &'a Snapshot<'view, 'db>,
+        global: &'a Query<'a>,
         ids: &'a HmacIds,
         project: &'a str,
         fingerprint: &'a str,
         signer: &'a ClientIdentity,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Error> {
+        Ok(Self {
             graph,
+            global,
             ids,
             project,
             fingerprint,
             signer,
-            today: decision::today(),
-        }
+            today: decision::today(graph.view)?,
+        })
     }
 
     pub fn coverage(&self) -> Result<FindingCoverage, Error> {
         let view = self.graph.view;
+        let projection = self.graph.projection().state;
         let state = store::state(view)?;
+        let approved = state.approved(self.fingerprint);
+        let (_, failed) = store::pending_counts(view)?;
+        let due = store::due(view, approved)?;
+        let work = if due {
+            super::pipeline::pending_work(view, self.global, approved, self.fingerprint)?
+        } else {
+            Default::default()
+        };
+        let upstream = work.waiting_document_count();
         let stale_findings = store::stale(view, self.fingerprint)?;
-        let (pending, failed) = store::pending_counts(view)?;
-        let risk = if state
-            .target_fingerprint
-            .as_deref()
-            .is_some_and(|fp| fp != self.fingerprint)
-        {
-            RiskCoverage::RulesChanged
-        } else if pending + failed > 0 {
+        let risk = if due || failed != 0 {
             RiskCoverage::Pending
         } else {
-            match state.fingerprint {
-                None if ingest::search_document_count_after(view, "")? > 0 => {
-                    RiskCoverage::BackfillRequired
-                }
-                Some(fp) if fp != self.fingerprint || stale_findings > 0 => {
-                    RiskCoverage::RulesChanged
-                }
-                Some(_)
-                    if state.graph_generation != i64::try_from(self.graph.generation).ok()
-                        || self.graph.projection().state
-                            != clairmap_contracts::entity::ProjectionState::Current =>
-                {
-                    RiskCoverage::Pending
-                }
-                _ => RiskCoverage::Current,
+            // 图谱已追平且无可运行资料时，失效的资料已经过风险随动。
+            // 图谱正在换版时仍逐份核对，旧摘要可能尚未撤下。
+            let backfill = if projection == clairmap_contracts::entity::ProjectionState::Current {
+                crate::modules::graph::published_risk_count(view)? > store::indexed_count(view)?
+            } else {
+                super::pipeline::status_for(view, self.fingerprint)?.backfill != 0
+            };
+            if backfill || state.project_pii_recheck {
+                RiskCoverage::BackfillRequired
+            } else if stale_findings != 0 {
+                RiskCoverage::RulesChanged
+            } else {
+                RiskCoverage::Current
             }
         };
         Ok(FindingCoverage {
-            projection: self.graph.projection().state,
+            projection,
             risk,
-            pending_documents: pending,
+            pending_documents: work.ready_documents,
+            waiting_upstream: (upstream != 0).then_some(upstream),
             stale_findings,
         })
     }
@@ -165,15 +170,27 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         cursor: Option<&str>,
     ) -> Result<FindingList, Error> {
         let scope = store::encode(&("finding.list", filter, sort))?;
-        let start = self.cursor(&scope, cursor)?;
+        let start = self
+            .cursor(&scope, cursor)
+            .map_err(|_| Error::InvalidListCursor)?;
         let (rows, next) = self.page(filter, sort, start.as_ref(), limit)?;
+        let next_cursor = next.map(|bound| self.next(&scope, &bound)).transpose()?;
+        if next_cursor.is_some() && next_cursor.as_deref() == cursor {
+            return Err(Error::ListCursorStalled);
+        }
+        let ids = rows
+            .iter()
+            .filter(|row| row.anchor.kind == AnchorKind::Entity)
+            .map(|row| row.anchor.key.as_str())
+            .collect::<Vec<_>>();
+        crate::modules::resolve::prime_risk_labels(self.graph, &ids).map_err(snapshot_error)?;
         let items = rows
             .iter()
             .map(|row| self.summary(row, None))
             .collect::<Result<_, _>>()?;
         Ok(FindingList {
             items,
-            next_cursor: next.map(|bound| self.next(&scope, &bound)).transpose()?,
+            next_cursor,
             coverage: Some(self.coverage()?),
         })
     }
@@ -193,7 +210,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                     let payload = row.payload()?;
                     Ok::<_, Error>(store::Boundary {
                         severity: payload.severity.level as i64,
-                        score: f64::from(payload.score.score),
+                        score_bits: payload.score.score.to_bits(),
                         id: row.id.clone(),
                         last: row.last,
                     })
@@ -208,30 +225,33 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
     fn entity_label(
         &self,
         id: &str,
-    ) -> Result<Option<clairmap_contracts::entity::EntitySummary>, Error> {
+    ) -> Result<Option<clairmap_contracts::relation::RelationEndpoint>, Error> {
         risk_read::entity_label(self.graph, id).map_err(snapshot_error)
     }
 
-    pub(super) fn summary(
+    fn summary(
         &self,
         row: &store::Finding,
         history: Option<&[FindingDecisionHistory]>,
     ) -> Result<FindingItem, Error> {
+        self.summary_with_until(row, history).map(|(item, _)| item)
+    }
+
+    pub(super) fn summary_with_until(
+        &self,
+        row: &store::Finding,
+        history: Option<&[FindingDecisionHistory]>,
+    ) -> Result<(FindingItem, Option<String>), Error> {
         let owned;
-        let history = match history {
-            Some(history) => history,
-            None => {
-                owned = decision::history(self.graph.view, self.project, &row.id, self.signer)?;
-                &owned
+        let latest = match history {
+            Some(history) => history.first(),
+            None if row.has_decision => {
+                owned = decision::latest(self.graph.view, self.project, &row.id, self.signer)?;
+                owned.as_ref()
             }
+            None => None,
         };
-        let states = decision::display(
-            self.graph.view,
-            &row.id,
-            row.active,
-            history.first(),
-            &self.today,
-        )?;
+        let states = decision::display(self.graph.view, &row.id, row.active, latest, &self.today)?;
         let payload = row.payload()?;
         let subject = match row.anchor.kind {
             AnchorKind::Entity => {
@@ -272,7 +292,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 label: self.target_label(row)?,
             },
         };
-        Ok(FindingItem {
+        let item = FindingItem {
             id: row.id.clone(),
             finding_type: row.kind,
             subkind: payload.subkind,
@@ -295,7 +315,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             stale: row.fingerprint != self.fingerprint,
             new_evidence_since_decision: states.new_evidence,
             acceptance_expired: states.expired,
-        })
+        };
+        Ok((item, states.until))
     }
 
     pub(super) fn filename(&self, doc: &str) -> Result<String, Error> {
@@ -438,6 +459,20 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             })
             .collect::<Result<_, Error>>()?;
         let payload = row.payload()?;
+        let related = store::related(view, &row)?;
+        let labels: Vec<_> = std::iter::once(&row)
+            .chain(&related)
+            .filter(|item| item.anchor.kind == AnchorKind::Entity)
+            .map(|item| item.anchor.key.as_str())
+            .chain(
+                payload
+                    .impact
+                    .iter()
+                    .filter(|item| item.entity_type.is_some())
+                    .map(|item| item.id.as_str()),
+            )
+            .collect();
+        crate::modules::resolve::prime_risk_labels(self.graph, &labels).map_err(snapshot_error)?;
         let mut impact = Vec::new();
         let mut non_client_impact = Vec::new();
         for reference in payload.impact {
@@ -456,7 +491,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         }
         let decisions = decision::history(view, self.project, &row.id, self.signer)?;
         let summary = self.summary(&row, Some(&decisions))?;
-        let related = store::related(view, &row)?
+        let related = related
             .iter()
             .map(|r| self.summary(r, None))
             .collect::<Result<_, _>>()?;
@@ -504,37 +539,42 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             (count > 0).then_some(FindingCount { code: band, count })
         })
         .collect();
-        let excluded = store::exclusions(
-            self.graph.view,
-            filter.doc.as_deref(),
-            filter.entity.as_deref(),
-        )?
-        .into_iter()
-        .map(|(code, count)| FindingCount { code, count })
-        .collect();
+        let complete = !store::state(self.graph.view)?.project_pii_recheck;
+        let excluded = if complete {
+            store::exclusions(
+                self.graph.view,
+                filter.doc.as_deref(),
+                filter.entity.as_deref(),
+            )?
+            .into_iter()
+            .map(|(code, count)| FindingCount { code, count })
+            .collect()
+        } else {
+            Vec::new()
+        };
         Ok(FindingStats {
             by_type: group(&counts, |row| row.kind),
             by_severity: group(&counts, |row| severity(row.severity)),
             by_band,
             by_state: group(&counts, |row| row.state),
             excluded,
+            exclusions_complete: (!complete).then_some(false),
             coverage: self.coverage()?,
         })
     }
 
-    pub fn marks(&self, ids: &[String], document: bool) -> Result<FindingMarks, Error> {
-        let all = store::marks(self.graph.view, ids, document)?;
+    pub fn marks(view: &Query<'_>, ids: &[String], document: bool) -> Result<FindingMarks, Error> {
+        let mut by_id: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for (id, level, count) in store::marks(view, ids, document)? {
+            by_id.entry(id).or_default().push(FindingCount {
+                code: severity(level),
+                count,
+            });
+        }
         let items = ids
             .iter()
             .map(|id| {
-                let by_severity: Vec<_> = all
-                    .iter()
-                    .filter(|(key, ..)| key == id)
-                    .map(|(_, level, count)| FindingCount {
-                        code: severity(*level),
-                        count: *count,
-                    })
-                    .collect();
+                let by_severity = by_id.get(id).cloned().unwrap_or_default();
                 FindingMark {
                     id: id.clone(),
                     highest: by_severity.iter().map(|row| row.code).max(),
@@ -543,6 +583,10 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             })
             .collect();
         Ok(FindingMarks { items })
+    }
+
+    pub fn entity_marks(&self, ids: &[String]) -> Result<FindingMarks, Error> {
+        Self::marks(self.graph.view, ids, false)
     }
 
     pub fn document_id(&self, id: &str) -> Result<String, Error> {
@@ -623,5 +667,79 @@ impl ReadContext<'_, '_, '_> {
             AnchorKind::Target => SubjectValues::Value(self.target_label(row)?),
             AnchorKind::Project => SubjectValues::None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        modules::{graph, project, rsk::tests::cursor_findings},
+        runtime::test_support::Env,
+    };
+
+    #[test]
+    fn grf_002_finding_list_cursor_crosses_tied_scores() {
+        let env = Env::new();
+        let runtime = env.init();
+        let session =
+            project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+                .unwrap();
+        let ids = cursor_findings(&session);
+        let hmac_ids = HmacIds::new(session.keys.id_key());
+        // 静态夹具复用同一读快照，以免每页重新打开加密库。
+        runtime
+            .global
+            .read(|global| {
+                session
+                    .db
+                    .read(|view| {
+                        graph::with_snapshot(view, global, |graph| {
+                            let ctx = ReadContext {
+                                graph,
+                                global,
+                                ids: &hmac_ids,
+                                project: &session.id,
+                                fingerprint: "test",
+                                signer: &runtime.client,
+                                today: "2026-01-01".into(),
+                            };
+                            assert_cursor_pages(&ctx, &ids);
+                            Ok(())
+                        })
+                        .expect("图谱快照");
+                        Ok(())
+                    })
+                    .expect("读取项目库");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn assert_cursor_pages(ctx: &ReadContext<'_, '_, '_>, ids: &[String]) {
+        let filter = Filter::default();
+        for sort in [
+            FindingSort::Severity,
+            FindingSort::Score,
+            FindingSort::Recent,
+        ] {
+            for limit in 1..=33 {
+                let mut cursor = None;
+                let mut seen = Vec::new();
+                loop {
+                    let page = ctx.list(&filter, sort, limit, cursor.as_deref()).unwrap();
+                    assert!(!page.items.is_empty());
+                    seen.extend(page.items.into_iter().map(|item| item.id));
+                    let Some(next) = page.next_cursor else { break };
+                    assert!(
+                        cursor.as_ref() != Some(&next),
+                        "{sort:?} 每页 {limit} 条时，续页游标重复"
+                    );
+                    assert!(seen.len() < ids.len(), "超过预期条数仍有下一页");
+                    cursor = Some(next);
+                }
+                assert_eq!(seen, ids, "{sort:?} 每页 {limit} 条时的发现 ID 与顺序");
+            }
+        }
     }
 }

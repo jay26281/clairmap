@@ -5,7 +5,8 @@
 
 import type { MentionDetail, MentionList, MentionRow } from "./commands";
 import { bandOf, type ConfidenceBand, type ConfidenceEvidence } from "./confidence";
-import { available, call, withProject } from "./state.svelte";
+import { readOrder, REST } from "./read-order";
+import { available, callPage, withProject } from "./state.svelte";
 
 /** 一份文档最多列出多少条提及（mention.list 的上限）。 */
 export const LIST_CAP = 1000;
@@ -82,8 +83,11 @@ export async function loadMentions(doc: string | null): Promise<void> {
     return;
   }
   mentions.loading = true;
-  const outcome = await call<MentionList>("mention.list", withProject({ doc, limit: LIST_CAP }));
-  if (mine !== generation) {
+  // 排在阅读器的首屏正文后面（BUG-14）：等的期间换了文档或离开资料页就不再发。
+  const outcome = await readOrder.run(REST, () => mine === generation, () =>
+    callPage<MentionList>("mention.list", withProject({ doc, limit: LIST_CAP })),
+  );
+  if (mine !== generation || outcome === null) {
     return;
   }
   mentions.loading = false;
@@ -114,7 +118,7 @@ async function locate(mine: number): Promise<void> {
   };
   const worker = async (): Promise<void> => {
     for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-      const outcome = await call<MentionDetail>("mention.show", withProject({ id }));
+      const outcome = await callPage<MentionDetail>("mention.show", withProject({ id }));
       if (mine !== generation) {
         return;
       }

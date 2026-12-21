@@ -209,19 +209,28 @@ pub(crate) fn open_project_db_inspect(
     data_dir: &Path,
     project_id: &str,
 ) -> Result<ReadOnlyDb, ProjectError> {
+    Ok(open_project_db_inspect_with_keys(master, data_dir, project_id)?.0)
+}
+
+pub(crate) fn open_project_db_inspect_with_keys(
+    master: &MasterKey,
+    data_dir: &Path,
+    project_id: &str,
+) -> Result<(ReadOnlyDb, ProjectKeys), ProjectError> {
     if !is_uuid_v7(project_id) {
         return Err(ProjectError::InvalidId);
     }
     let dir = project_dir(data_dir, project_id);
     let keys = open_project_keys(master, &dir, project_id)?;
     let key = keys.db_key();
-    Ok(ReadOnlyDb::open(
+    let db = ReadOnlyDb::open(
         &dir.join(PROJECT_DB_FILE),
         &key,
         DbKind::Project {
             project_id: project_id.to_string(),
         },
-    )?)
+    )?;
+    Ok((db, keys))
 }
 
 /// 专用维护打开：拒绝新建项目库，不恢复非索引作业。

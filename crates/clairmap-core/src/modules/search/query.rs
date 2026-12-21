@@ -76,7 +76,11 @@ impl WorkBudget {
     }
 
     pub(super) fn exhausted(&self) -> bool {
-        self.rows >= self.row_limit || self.decoded >= MAX_DECODED || self.timed_out()
+        self.total_limit_reached() || self.timed_out()
+    }
+
+    fn total_limit_reached(&self) -> bool {
+        self.rows >= self.row_limit || self.decoded >= MAX_DECODED
     }
 }
 
@@ -92,6 +96,8 @@ pub(crate) struct Request<'a> {
 
 pub(crate) struct ResultPage {
     pub data: SearchText,
+    pub(super) total_limit: bool,
+    pub(super) other_truncation: bool,
     /// 当 SQLite 在一页中间被取消时，已验证结果仍可交付。
     seen: HashSet<Identity>,
     /// 续读从上一页最后一条已接收记录之前推进。
@@ -127,6 +133,8 @@ impl ResultPage {
                 truncated: false,
                 more: None,
             },
+            total_limit: false,
+            other_truncation: false,
             seen: HashSet::new(),
             before: i64::MAX,
             last_delivered: None,
@@ -139,6 +147,22 @@ impl ResultPage {
     }
 
     pub(crate) fn truncate(&mut self) {
+        self.other_truncation = true;
+        self.mark_truncated();
+    }
+
+    pub(super) fn truncate_at_total_limit(&mut self) {
+        self.total_limit = true;
+        self.mark_truncated();
+    }
+
+    pub(super) fn truncate_for_budget(&mut self, budget: &WorkBudget) {
+        self.total_limit |= budget.total_limit_reached();
+        self.other_truncation |= budget.timed_out();
+        self.mark_truncated();
+    }
+
+    fn mark_truncated(&mut self) {
         self.data.truncated = true;
         let status = &mut self.data.projects[0];
         status.budget = true;
@@ -287,7 +311,7 @@ pub(super) fn visit_matching(
     }
     loop {
         if budget.exhausted() {
-            output.truncate();
+            output.truncate_for_budget(budget);
             return Ok(());
         }
         if budget.rows == end_rows {
@@ -321,7 +345,7 @@ pub(super) fn visit_matching(
         for m in page {
             before = m.rid;
             if budget.timed_out() || budget.decoded >= MAX_DECODED {
-                output.truncate();
+                output.truncate_for_budget(budget);
                 return Ok(());
             }
             if !m.visible || r.doc.is_some_and(|d| d != m.document) || !filter.accepts(&m) {
@@ -361,7 +385,7 @@ pub(super) fn visit_matching(
                 budget.decoded = budget.decoded.saturating_add(checked.text.len());
             }
             if budget.decoded >= MAX_DECODED {
-                output.truncate();
+                output.truncate_for_budget(budget);
                 return Ok(());
             }
             let base = if m.field == SearchField::NoteText {
@@ -450,7 +474,7 @@ pub(super) fn visit_matching(
                     .len()
                     + 1;
                 if !accept(hit, block.then_some(m.source.as_str()), size, groups) {
-                    output.truncate();
+                    output.mark_truncated();
                     return Ok(());
                 }
             }

@@ -58,10 +58,16 @@ export interface PipelineStatus {
  * 后台流水线会不会自己接着做风险分析（BUG-11）：只看核心报来的 `pipeline.status` 里有没有风险段（`risk`），
  * 有、没关掉、也不在等条件（授权、规则更新这类要用户点的）时才算会。核心还没把风险段接进流水线时不报这一段，一律算不会；
  * 状态还没取到时也算不会。界面只在算会的时候写“后台会接着做”。
+ *
+ * `anyPaused`：用户暂停了任意一段时，后台调用的 `segment` 列表来自 `SEGMENTS`，里面没有风险段，等于风险段也跟着停了，
+ * 这时算不会（R1-1 验收第 3 条）。不把风险段带进 `segment` 列表：PR 144 合并之前核心不认这个值。
  */
-export function backgroundDoesRisk(status: PipelineStatus | null): boolean {
+export function backgroundDoesRisk(status: PipelineStatus | null, anyPaused = false): boolean {
+  if (anyPaused) {
+    return false;
+  }
   // 风险段的名字不在 PipelineSegment 里：面板还不画这一段，这里只认核心报来的名字。
-  const segment = status?.segments.find((item) => (item.segment as string) === "risk");
+  const segment = status?.segments.find((item) => isRisk(item));
   if (!segment) {
     return false;
   }
@@ -144,12 +150,28 @@ export interface Overall {
   upkeep: PipelineSegment[];
 }
 
+/** 风险段（核心 PR 144 起报的 `risk`）。 */
+function isRisk(segment: SegmentStatus): boolean {
+  return (segment.segment as string) === "risk";
+}
+
+/**
+ * 面板上画出来的段（R1-1）：风险段先不画、不给它的等待动作。核心报风险段之后，main 上的面板没有它的文案，等待动作也是错的
+ * （“开始回填”会执行整项目重抽）；真正的风险一行在 `claude/gui-risk-stage`，**它合入时去掉这层过滤**（还有下面 `overall`
+ * 里的同一处）。只管显示和按钮，不管推进：`hasWork`、`pipeline.run` 照旧看全部段，后台照常推进风险段。
+ */
+export function shownSegments(status: PipelineStatus | null): SegmentStatus[] {
+  return (status?.segments ?? []).filter((segment) => !isRisk(segment));
+}
+
 export function overall(status: PipelineStatus): Overall {
   let done = 0;
   let total = 0;
   let failed = 0;
   let consent = 0;
-  for (const segment of status.segments) {
+  // 顶栏的数字只数面板上画出来的段（R1-1，`claude/gui-risk-stage` 合入时去掉）；是否在做（active）照核心的 caught_up。
+  const segments = shownSegments(status);
+  for (const segment of segments) {
     if (segment.state === "disabled") {
       continue;
     }
@@ -158,8 +180,8 @@ export function overall(status: PipelineStatus): Overall {
     failed += segment.failed;
     consent += (segment.waiting ?? []).filter((wait) => CONSENT_WAITS.includes(wait.condition)).reduce((sum, wait) => sum + wait.count, 0);
   }
-  const busy = status.segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
-  const upkeep = busy || status.caught_up ? [] : status.segments.filter(isUpkeep).map((segment) => segment.segment);
+  const busy = segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
+  const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
   return { done, total, failed, active: !status.caught_up, consent, upkeep };
 }
 
@@ -291,25 +313,113 @@ export function etaParts(secs: number | undefined): { unit: "lt_minute" | "minut
 // —— 后台推进的节奏（gui.md 第 6.16 节） ——
 
 /**
- * 一次 `pipeline.run` 返回之后怎么走（gui.md 第 6.16 节“后台推进”，BUG-11）：
+ * 一次 `pipeline.run` 返回之后怎么走（gui.md 第 6.16 节“后台推进”，BUG-11、BUG-28）：
  * - `wait_foreground`：让给了前台命令。让行是等待、不是失败：不重发、不加退避，等前台写命令结束的唤醒（兜底一个空闲间隔）。
- * - `again`：有推进、已追平，或被取消（切换项目）：回到循环开头直接发下一次。
- * - `backoff`：调用失败，或什么也没推进（别的程序占着锁）：退避再试。
+ * - `again`：有推进、还没追平，或被取消（切换项目）：回到循环开头直接发下一次。
+ * - `idle`：有推进并且已追平：不立即重发，等一个空闲间隔（写命令结束、窗口回到前台、切换项目时提前醒）再看状态。
+ *   只信可能过时的状态会空转：追平后读到的状态还说有待办，就会连发（BUG-28）。
+ * - `backoff`：调用失败，或各段处理数都是 0（别的程序占着锁、沙箱用不了、核心与状态说法对不上……）：退避再试。
+ *   零进展不管说没说追平都退避，失败数不算进展；例外是这次用完了预算（`budget_reached`）：核心整段都在干活，不是空转。
  */
-export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wait_foreground" | "again" | "backoff" {
+export function afterRun(ok: boolean, run: PipelineRun | null | undefined): "wait_foreground" | "again" | "idle" | "backoff" {
   if (!ok || !run) {
     return "backoff";
   }
   if (run.yielded) {
     return "wait_foreground";
   }
-  const progressed = run.segments.some((segment) => segment.processed > 0);
-  return progressed || run.caught_up || run.interrupted ? "again" : "backoff";
+  if (run.interrupted) {
+    return "again";
+  }
+  // 用完了预算也算在干活：核心一轮有进展就推到预算用完，没进展才提前收（单项的图谱投影或索引跨片时处理数可能是 0）。
+  // 某一段若每次都用满预算却始终推不动，runLoop 连续 BUDGET_ONLY_LIMIT 次之后改按没进展退避（BUG-29）。
+  const progressed = run.segments.some((segment) => segment.processed > 0) || run.budget_reached === true;
+  if (!progressed) {
+    return "backoff";
+  }
+  return run.caught_up ? "idle" : "again";
 }
 
 /** 锁被别的程序占着或调用失败时的退避：5 秒起，翻倍，至多 60 秒。 */
 export function nextBackoff(previous: number): number {
   return previous === 0 ? 5000 : Math.min(previous * 2, 60000);
+}
+
+/** 后台推进循环要的几样（pipeline-state.svelte.ts 接上真实的状态、调用与可唤醒的睡眠；测试接假时钟）。 */
+export interface LoopDeps {
+  stopped(): boolean;
+  /** 能发调用：有数据来源、有当前项目、没有整体暂停、本窗口没有写命令在跑。 */
+  ready(): boolean;
+  /** 取一次 `pipeline.status`。 */
+  refresh(): Promise<void>;
+  /** 按刚取到的状态，没暂停的段里还有可做的事。 */
+  hasWork(): boolean;
+  run(): Promise<{ ok: boolean; data?: PipelineRun | null }>;
+  /** 睡 ms 毫秒；写命令结束、窗口回到前台、切换项目时提前醒。 */
+  sleep(ms: number): Promise<void>;
+}
+
+/** 空闲时多久看一次状态。 */
+export const IDLE_MS = 5000;
+
+/**
+ * 用满预算却零进展的调用，连续 BUDGET_ONLY_LIMIT 次之后（第 4 次起）改按没进展退避（BUG-29）：某一段每次都用满预算却始终推不动时，
+ * 不再每 30 秒推一次、让机器一直忙。任何一次有处理数就重新计。
+ */
+export const BUDGET_ONLY_LIMIT = 3;
+
+/** 这次调用用满了预算、却各段处理数都是 0（没中断、没让行）。 */
+export function budgetOnly(run: PipelineRun | null | undefined): boolean {
+  return (
+    run !== null &&
+    run !== undefined &&
+    run.budget_reached === true &&
+    !run.yielded &&
+    !run.interrupted &&
+    !run.segments.some((segment) => segment.processed > 0)
+  );
+}
+
+/** 后台推进的循环（gui.md 第 6.16 节“后台推进”）：每一步按上一次 `pipeline.run` 自己的返回决定，不只信状态（BUG-28）。 */
+export async function runLoop(deps: LoopDeps): Promise<void> {
+  let backoff = 0;
+  let budgetStreak = 0;
+  while (!deps.stopped()) {
+    if (!deps.ready()) {
+      // 前台写命令在跑：不发调用（Rust 一侧已让后台让行），等它结束时唤醒。
+      await deps.sleep(IDLE_MS);
+      continue;
+    }
+    await deps.refresh();
+    if (!deps.hasWork()) {
+      backoff = 0;
+      await deps.sleep(IDLE_MS);
+      continue;
+    }
+    const outcome = await deps.run();
+    if (deps.stopped()) {
+      break;
+    }
+    await deps.refresh();
+    // 让行（yielded，前台写命令让后台让出）不算进去，也不清零（BUG-29）。
+    if (!(outcome.ok && outcome.data?.yielded)) {
+      budgetStreak = outcome.ok && budgetOnly(outcome.data) ? budgetStreak + 1 : 0;
+    }
+    // 连续用满预算却推不动：超过上限后按没进展退避（BUG-29）。
+    const next = budgetStreak > BUDGET_ONLY_LIMIT ? "backoff" : afterRun(outcome.ok, outcome.data);
+    if (next === "backoff") {
+      // 调用失败，或什么也没推进：退避再试（5 秒起翻倍，至多 60 秒）。
+      backoff = nextBackoff(backoff);
+      await deps.sleep(backoff);
+      continue;
+    }
+    backoff = 0;
+    if (next === "wait_foreground" || next === "idle") {
+      // 让给了前台命令，或已追平：等唤醒，至多一个空闲间隔，醒来先看状态再决定。
+      await deps.sleep(IDLE_MS);
+    }
+    // 还有待办（或被取消、改跟新项目）：不经过定时器，直接回到循环开头。
+  }
 }
 
 /**
@@ -346,11 +456,15 @@ export const PIPELINE_COMMANDS = ["pipeline.status", "pipeline.run", "pipeline.f
 
 type Call = <T>(name: (typeof PIPELINE_COMMANDS)[number], params: object, token?: string) => Promise<Outcome<T>>;
 
-export function coreSource(call: Call, scope: <P extends object>(params: P) => P): PipelineSource {
+/**
+ * 核心来源。`poll` 给后台循环用的两条（`pipeline status` 与 `pipeline run`）：界面定时发，不是用户发起的，
+ * 不让后端引擎池的闲置计时重新开始（负责人 2026-12-17 定）。失败项与重试是用户点的，用 `call`。
+ */
+export function coreSource(call: Call, scope: <P extends object>(params: P) => P, poll: Call = call): PipelineSource {
   return {
     kind: "core",
-    status: () => call<PipelineStatus>("pipeline.status", scope({})),
-    run: (params, token) => call<PipelineRun>("pipeline.run", scope({ ...params }), token),
+    status: () => poll<PipelineStatus>("pipeline.status", scope({})),
+    run: (params, token) => poll<PipelineRun>("pipeline.run", scope({ ...params }), token),
     failures: (params) => call<PipelineFailures>("pipeline.failures", scope({ ...params })),
     retry: (params) => call<PipelineRetryResult>("pipeline.retry", scope({ ...params })),
   };

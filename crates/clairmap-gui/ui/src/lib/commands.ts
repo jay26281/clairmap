@@ -106,8 +106,8 @@ export const COMMANDS = [
 
 export type CommandName = (typeof COMMANDS)[number];
 
-export function run<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
-  return runCommand<T>(name, params, token);
+export function run<T>(name: CommandName, params: object, token?: string, urgent = false, background = false, queue?: string): Promise<Outcome<T>> {
+  return runCommand<T>(name, params, token, urgent, background, queue);
 }
 
 /** 带输出流执行（问答）：事件经这次调用专属的通道送来，只是预览。 */
@@ -418,6 +418,8 @@ export interface ProjectDetail {
   /** 空时核心省略这两项。 */
   aliases?: string[];
   tags?: string[];
+  /** 项目层设置过的配置键（`project config-set`）。 */
+  config?: { key: string; value: unknown }[];
 }
 
 /** `project set` 的结果：没有变化时 changed 为空（核心不写库、不记审计）；默认项目补全名称即转正。 */

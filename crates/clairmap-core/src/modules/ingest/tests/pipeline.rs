@@ -19,8 +19,9 @@ use crate::infra::jobs::{self, JobKind};
 use crate::modules::audit::{ChainVerdict, list_events, verify_chain};
 use crate::modules::ingest::test_support::TestProject;
 use crate::modules::ingest::{
-    ImportOutcome, ImportRequest, IngestError, Phase, Progress, run_import, store,
+    FaultPlan, ImportOutcome, ImportRequest, IngestError, Phase, Progress, run_import, store,
 };
+use crate::modules::navigation;
 use crate::modules::project::ProjectSession;
 
 // ---------------------------------------------------------------------------------------------
@@ -57,6 +58,87 @@ pub(super) fn try_import(
 /// 导入，失败就让测试失败。
 pub(super) fn import(session: &ProjectSession, request: &ImportRequest) -> ImportOutcome {
     try_import(session, request).unwrap_or_else(|error| panic!("导入失败：{error}"))
+}
+
+#[test]
+fn nfr_002_import_navigation_and_parse_writes_scale_by_group() {
+    let counts = || {
+        (
+            navigation::take_refresh_counts(),
+            jobs::take_parse_registration_count(),
+        )
+    };
+    // 两种文件数都只提交一组，检查实际刷新与入队语句的次数。
+    for files in [8, 48] {
+        let tree = Tree::new();
+        for index in 0..files {
+            tree.write(
+                &format!("{index:02}.bin"),
+                format!("clairmap-bench-{index:016x}\n").as_bytes(),
+            );
+        }
+        let project = TestProject::new();
+        let mut request = request_for(&[tree.plain()]);
+        request.fault = Some(FaultPlan::none().with_groups(64, 60_000).shared());
+        let pending = || project.session.db.read(jobs::queued_count).unwrap();
+        counts();
+        let fresh = import(&project.session, &request).report.counts;
+        assert_eq!((fresh.imported, fresh.failed), (files, 0));
+        assert_eq!(counts(), ((1, 0), 1));
+        assert_eq!(pending(), files);
+        let repeated = import(&project.session, &request).report.counts;
+        assert_eq!(
+            (repeated.imported, repeated.duplicate, repeated.failed),
+            (0, files, 0)
+        );
+        assert_eq!(counts(), ((1, 0), 0));
+        assert_eq!(pending(), files);
+    }
+}
+
+#[test]
+fn ing_005_grouped_parse_enqueue_counts_new_documents_once() {
+    let tree = Tree::new();
+    tree.write("one.bin", b"clairmap-bench-0000000000000000\n");
+    tree.write("copy.bin", b"clairmap-bench-0000000000000000\n");
+    tree.write("two.bin", b"clairmap-bench-0000000000000001\n");
+    let project = TestProject::new();
+    let request = request_for(&[tree.plain()]);
+    let counts = || {
+        project
+            .session
+            .db
+            .read(|view| {
+                let pending = jobs::queued_count(view)?;
+                let documents = crate::modules::ingest::search_document_ids(view, "", 2)?;
+                let tasks = jobs::latest_tasks(view, &documents)?;
+                assert!(tasks.iter().all(|task| {
+                    task.generation == 0
+                        && task.attempts == 0
+                        && task.state == jobs::TaskState::Queued
+                }));
+                Ok((
+                    pending,
+                    tasks
+                        .into_iter()
+                        .map(|task| task.task_id)
+                        .collect::<Vec<_>>(),
+                ))
+            })
+            .unwrap()
+    };
+    let first = import(&project.session, &request);
+    assert_eq!(
+        (first.report.counts.imported, first.report.counts.duplicate),
+        (2, 1)
+    );
+    let first_tasks = counts();
+    assert_eq!((first_tasks.0, first_tasks.1.len()), (2, 2));
+    assert_eq!(
+        import(&project.session, &request).report.counts.duplicate,
+        3
+    );
+    assert_eq!(counts(), first_tasks);
 }
 
 /// 项目当前的内容快照：用来比较“出了故障再续导”与“一次跑完”的结果是否等价。
@@ -827,10 +909,17 @@ fn log_004_audit_errors_and_progress_never_carry_names_or_content() {
 // REQ: NFR-001
 #[test]
 fn slow_ci_nfr_001_smoke_a_few_thousand_small_files_import_within_loose_bounds() {
+    use std::io::{self, Write};
+
     let project = TestProject::new();
     let tree = Tree::new();
     const FILES: usize = 2400;
     const DISTINCT: usize = 2000;
+    // F2 在 Windows CI 上两次超过 240 秒。按 12-17 验收口径放宽 Windows 的冒烟上界，保留其他平台的上界。
+    #[cfg(windows)]
+    const SMOKE_LIMIT: Duration = Duration::from_secs(480);
+    #[cfg(not(windows))]
+    const SMOKE_LIMIT: Duration = Duration::from_secs(240);
     for index in 0..FILES {
         // 前 2000 个内容各不相同，后 400 个重复前面的内容。
         let content = format!(
@@ -856,9 +945,16 @@ fn slow_ci_nfr_001_smoke_a_few_thousand_small_files_import_within_loose_bounds()
         &|event| {
             max_completed.fetch_max(event.completed, Ordering::Relaxed);
         },
-    )
-    .expect("导入");
+    );
     let elapsed = started.elapsed();
+    // 直接写入标准错误，绕过 libtest 的输出捕获，成功或失败都能在 CI 日志里看到。
+    let _ = writeln!(
+        io::stderr().lock(),
+        "NFR-001 导入冒烟：{FILES} 个文件，平台 {}，用时 {:.2} 秒",
+        std::env::consts::OS,
+        elapsed.as_secs_f64()
+    );
+    let outcome = outcome.expect("导入");
     let counts = &outcome.report.counts;
     assert_eq!(counts.files_seen, FILES as u64);
     assert_eq!(counts.imported, DISTINCT as u64);
@@ -866,7 +962,7 @@ fn slow_ci_nfr_001_smoke_a_few_thousand_small_files_import_within_loose_bounds()
     assert_eq!(counts.failed, 0);
     assert_eq!(max_completed.load(Ordering::Relaxed), FILES as u64);
     assert!(
-        elapsed < Duration::from_secs(240),
+        elapsed < SMOKE_LIMIT,
         "几千个小文件的导入用了 {elapsed:?}，超过很宽松的上界"
     );
     // 报告里每种状态最多列 max_items（缺省 100）条，其余计入 omitted。

@@ -10,6 +10,7 @@ mod summaries;
 pub use external::external_reference_key;
 pub use facts::*;
 pub use pack::*;
+pub use summaries::{PiiMembers, PiiSummary, PiiTotals, pii_profiles};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,6 +66,8 @@ pub struct FindingDraft {
     pub impact: Vec<ImpactRef>,
     pub evidence: Vec<FindingEvidence>,
     pub evidence_counts: Vec<EvidenceCount>,
+    /// 截断展示证据前的全部资料归属，供增量排程定位锚点。
+    pub documents: BTreeSet<String>,
     pub evidence_count: u64,
     pub document_count: u64,
     pub impact_count: u64,
@@ -80,9 +83,16 @@ pub struct Detection {
     pub exclusions: ExclusionCounts,
     pub document_exclusions: BTreeMap<String, ExclusionCounts>,
     pub entity_exclusions: BTreeMap<String, ExclusionCounts>,
+    pub scoped_exclusions: BTreeMap<String, Vec<ScopedExclusion>>,
 }
 
 pub type ExclusionCounts = BTreeMap<ExclusionReason, u64>;
+
+pub struct ScopedExclusion {
+    pub reason: ExclusionReason,
+    pub documents: Vec<String>,
+    pub entities: Vec<String>,
+}
 
 #[derive(Default)]
 struct Candidate<'a> {
@@ -133,55 +143,79 @@ struct RuleContext<'a, 'ctx, Error> {
 
 impl<'a, Error> RuleContext<'a, '_, Error> {
     fn exclude(&mut self, reason: ExclusionReason) {
-        *self.output.exclusions.entry(reason).or_default() += 1;
+        self.record_exclusion(
+            "project_pii".into(),
+            reason,
+            BTreeSet::new(),
+            BTreeSet::new(),
+        );
     }
 
     fn exclude_at(&mut self, reason: ExclusionReason, document: &str, entity: Option<&str>) {
-        self.exclude(reason);
-        *self
-            .output
-            .document_exclusions
-            .entry(document.into())
-            .or_default()
-            .entry(reason)
-            .or_default() += 1;
-        if let Some(id) = entity {
-            *self
-                .output
-                .entity_exclusions
-                .entry(id.into())
-                .or_default()
-                .entry(reason)
-                .or_default() += 1;
-        }
+        self.record_exclusion(
+            format!("d:{document}"),
+            reason,
+            BTreeSet::from([document]),
+            entity.into_iter().collect(),
+        );
     }
 
     fn exclude_mentions(&mut self, reason: ExclusionReason, mentions: &[Mention<'a>]) {
-        self.exclude(reason);
         let docs: BTreeSet<_> = mentions.iter().map(|m| m.document).collect();
         let entities: BTreeSet<_> = mentions
             .iter()
             .filter_map(|m| m.basis_entity)
             .map(|id| self.index.canonical(id))
             .collect();
-        for doc in docs {
+        let document_rule = matches!(
+            self.rule.detector,
+            Detector::BulkPii | Detector::BulkCredential | Detector::HiddenSensitive
+        );
+        let scope = if !document_rule && let Some(id) = entities.first() {
+            format!("e:{id}")
+        } else if let Some(doc) = docs.first() {
+            format!("d:{doc}")
+        } else {
+            return;
+        };
+        self.record_exclusion(scope, reason, docs, entities);
+    }
+
+    fn record_exclusion(
+        &mut self,
+        scope: String,
+        reason: ExclusionReason,
+        docs: BTreeSet<&str>,
+        entities: BTreeSet<&str>,
+    ) {
+        *self.output.exclusions.entry(reason).or_default() += 1;
+        for doc in &docs {
             *self
                 .output
                 .document_exclusions
-                .entry(doc.into())
+                .entry((*doc).into())
                 .or_default()
                 .entry(reason)
                 .or_default() += 1;
         }
-        for entity in entities {
+        for entity in &entities {
             *self
                 .output
                 .entity_exclusions
-                .entry(entity.into())
+                .entry((*entity).into())
                 .or_default()
                 .entry(reason)
                 .or_default() += 1;
         }
+        self.output
+            .scoped_exclusions
+            .entry(scope)
+            .or_default()
+            .push(ScopedExclusion {
+                reason,
+                documents: docs.into_iter().map(str::to_owned).collect(),
+                entities: entities.into_iter().map(str::to_owned).collect(),
+            });
     }
 
     fn eligible(&mut self, mentions: &[Mention<'a>]) -> Vec<Mention<'a>> {
@@ -327,10 +361,11 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
             self.index,
             &candidate.impact,
             &anchor,
-            documents,
+            &documents,
             severity.level,
             confidence.score,
         );
+        let documents = documents.into_iter().map(str::to_owned).collect();
         let evidence_count = candidate.evidence.len() as u64;
         candidate.evidence.truncate(MAX_EVIDENCE);
         let remediation = subkind
@@ -359,6 +394,7 @@ impl<'a, Error> RuleContext<'a, '_, Error> {
             impact: candidate.impact,
             evidence: candidate.evidence,
             evidence_counts: candidate.counts,
+            documents,
             evidence_count,
             document_count,
             impact_count,
@@ -537,7 +573,7 @@ fn score(
     index: &Index<'_>,
     impact: &[ImpactRef],
     anchor: &FindingAnchor,
-    documents: BTreeSet<&str>,
+    documents: &BTreeSet<&str>,
     severity: Severity,
     confidence: f32,
 ) -> RiskScore {
@@ -593,6 +629,56 @@ pub fn detect<Error>(
     disabled: &BTreeSet<String>,
     hmac: &FindingHmac<'_, Error>,
 ) -> Result<Detection, Error> {
+    detect_facts(pack, facts, disabled, hmac, true)
+}
+
+/// 核心逐批分析文档和锚点；项目级个人信息由已持久化的成员关系单独归并。
+pub fn detect_scoped<Error>(
+    pack: &LoadedRiskPack,
+    facts: Facts<'_>,
+    disabled: &BTreeSet<String>,
+    hmac: &FindingHmac<'_, Error>,
+) -> Result<Detection, Error> {
+    detect_facts(pack, facts, disabled, hmac, false)
+}
+
+pub fn detect_project_pii<Error>(
+    pack: &LoadedRiskPack,
+    disabled: &BTreeSet<String>,
+    hmac: &FindingHmac<'_, Error>,
+    total: &PiiTotals,
+    mut profiles: impl FnMut() -> Result<Vec<PiiSummary>, Error>,
+) -> Result<Detection, Error> {
+    let mut output = Detection::default();
+    let index = Index::new(Facts::default());
+    for rule in pack.rules().iter().filter(|rule| {
+        pack.enabled()
+            && rule.enabled
+            && rule.detector == Detector::BulkPii
+            && !disabled.contains(&format!("{}/{}", pack.id(), rule.id))
+    }) {
+        summaries::materialized_pii(
+            &mut RuleContext {
+                index: &index,
+                pack,
+                rule,
+                hmac,
+                output: &mut output,
+            },
+            total,
+            &mut profiles,
+        )?;
+    }
+    Ok(output)
+}
+
+fn detect_facts<Error>(
+    pack: &LoadedRiskPack,
+    facts: Facts<'_>,
+    disabled: &BTreeSet<String>,
+    hmac: &FindingHmac<'_, Error>,
+    project_summary: bool,
+) -> Result<Detection, Error> {
     let mut output = Detection::default();
     if !pack.enabled() {
         return Ok(output);
@@ -634,7 +720,7 @@ pub fn detect<Error>(
                 secrets::privileged_account(&mut context, &privileged, &weak)?
             }
             Detector::WeakPassword => {}
-            Detector::BulkPii => summaries::bulk_pii(&mut context)?,
+            Detector::BulkPii => summaries::bulk_pii(&mut context, project_summary)?,
             Detector::HiddenSensitive => summaries::hidden_sensitive(&mut context, &privileged)?,
             Detector::ExternalReference => external::external_reference(&mut context)?,
             Detector::HashExposure => secrets::hash_exposure(&mut context, &privileged)?,
@@ -644,6 +730,92 @@ pub fn detect<Error>(
     output
         .findings
         .sort_unstable_by(|a, b| (&a.id, &a.rule).cmp(&(&b.id, &b.rule)));
+    Ok(output)
+}
+
+/// 资料的风险依赖反查键。相同值沿规范实体 ID 归并，结构引用和口令词干仅存 HMAC。
+pub fn input_keys<Error>(
+    facts: Facts<'_>,
+    hmac: &FindingHmac<'_, Error>,
+) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
+    let index = facts::Index::new(facts);
+    let mut output = BTreeMap::<String, BTreeSet<String>>::new();
+    for mention in facts.mentions {
+        use clairmap_contracts::ontology::EntityType as E;
+        let keys = output.entry(mention.document.into()).or_default();
+        let id = index.canonical(facts::entity_key(mention));
+        if graph::is_secret(mention.kind)
+            || matches!(
+                mention.kind,
+                E::Account
+                    | E::Phone
+                    | E::Email
+                    | E::IdCard
+                    | E::BankCard
+                    | E::IdDocument
+                    | E::FinancialAccount
+                    | E::SocialAccount
+            )
+        {
+            keys.insert(format!("e:{id}"));
+        }
+        if matches!(
+            mention.kind,
+            E::IdCard
+                | E::BankCard
+                | E::IdDocument
+                | E::FinancialAccount
+                | E::Phone
+                | E::Email
+                | E::SocialAccount
+                | E::Person
+        ) {
+            keys.insert("project_pii".into());
+        }
+        if let Some(entity) = index.entity(facts::entity_key(mention)) {
+            if entity.kind == E::Organization
+                && let Some(value) = entity.value
+            {
+                if let Some(key) = secrets::organization_key(hmac, value)? {
+                    keys.insert(key);
+                }
+            } else if entity.kind == E::Credential
+                && let Some(value) = facts
+                    .password
+                    .and_then(|passwords| passwords.password(entity.basis_id))
+            {
+                for stem in secrets::organization_stems(value) {
+                    if let Some(key) = secrets::organization_key(hmac, stem)? {
+                        keys.insert(key);
+                    }
+                }
+            }
+        }
+        if let Some(key) = external::mention_target_key(&index, mention, hmac)? {
+            keys.insert(format!("e:{id}"));
+            keys.insert(format!("t:{key}"));
+        }
+    }
+    for reference in facts.external_refs {
+        let key = external::input_target_key(
+            hmac,
+            reference.document,
+            Some(reference.kind),
+            reference.target,
+        )?;
+        output
+            .entry(reference.document.into())
+            .or_default()
+            .insert(format!("t:{key}"));
+    }
+    for relation in facts.relations {
+        for doc in relation.documents {
+            let keys = output.entry((*doc).into()).or_default();
+            for endpoint in [relation.from, relation.to] {
+                keys.insert(format!("e:{}", index.canonical(endpoint)));
+            }
+        }
+    }
     Ok(output)
 }
 

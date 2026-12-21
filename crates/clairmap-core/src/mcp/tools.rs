@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::commands::{self, CommandSpec, Effect, Scope};
 use crate::infra::db::{AuditDetail, OpSpec};
 use crate::infra::ids::{is_uuid_v7, uuid_v7};
-use crate::modules::{ingest, project};
+use crate::modules::{ingest, project, rsk};
 use crate::{CommandError, Engine, ProgressEvent};
 
 const IMPORT: &str = "ingest_path";
@@ -407,7 +407,12 @@ impl<'a> Service<'a> {
         engine.mcp_access = Some(access);
         let reply = engine
             .run_command(spec.name, Value::Object(args))
-            .map_err(|err| fixed_error(err.code))?;
+            .map_err(|err| match (spec.name, err.code, err.message.as_str()) {
+                // 这两条固定提示不含游标或项目内容，可让客户端按提示重新翻页。
+                ("finding.list", ErrorCode::Usage, rsk::INVALID_LIST_CURSOR_MESSAGE)
+                | ("finding.list", ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE) => err,
+                _ => fixed_error(err.code),
+            })?;
         if let Some(error) = reply.error {
             return Err(fixed_error(error.code));
         }

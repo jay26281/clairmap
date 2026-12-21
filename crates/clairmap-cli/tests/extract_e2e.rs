@@ -136,6 +136,121 @@ fn ext_002_import_text_then_mentions_listed() {
 }
 
 #[test]
+fn sec_012_mention_mask_notice_matches_output_coverage() {
+    let Some(worker) = worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("mention-mask-coverage", &worker);
+    sandbox.init();
+    let pack = write_file(
+        &sandbox.src(),
+        "mask-coverage.rules.toml",
+        r#"
+format_version = 1
+id = "example.mask-coverage"
+name = "遮挡提示测试规则"
+version = "1.0.0"
+
+[[rules]]
+id = "marked-value"
+name = "带标记的虚构凭据"
+category = "credential"
+severity = "high"
+produces = "credential"
+[rules.matcher]
+type = "regex"
+pattern = "演练码<<(?P<value>[A-Za-z0-9]{1,64})>>"
+value_group = "value"
+[[rules.examples.positive]]
+text = "演练码<<Zp8t>>"
+expect = "Zp8t"
+[[rules.examples.negative]]
+text = "没有标记 Zp8t"
+"#
+        .as_bytes(),
+    );
+    sandbox.run(&["rule", "import", &path_arg(&pack)]).success();
+    let import = |name, text: &str| {
+        let path = write_file(&sandbox.src(), name, text.as_bytes());
+        sandbox.json_data(&["import", &path_arg(&path)])["items"][0]["document_id"]
+            .as_str()
+            .expect("文档 ID")
+            .to_owned()
+    };
+    let covered = import("covered.txt", "默认账号 Zp8t/Zp8t\n");
+    let short = import(
+        "short.txt",
+        "默认账号 Z8t/Q9Q9\n演练码<<Z8t>>\n编号 AZ8t9\n",
+    );
+    // 同前缀的候选反复经过逐字比较，使账号所在块用完匹配预算。
+    let mut crowded_text = format!("默认账号 Zp8t/Zp8t，{}\n", "A".repeat(5000));
+    for index in 0..64 {
+        use std::fmt::Write as _;
+        writeln!(crowded_text, "演练码<<AAAA{}{:03}>>", "Z".repeat(43), index).unwrap();
+    }
+    let crowded = import("crowded.txt", &crowded_text);
+
+    let complete_notice = "秘密类型的值已遮挡";
+    let incomplete_notice = "部分内容无法核对";
+    let doc = sandbox
+        .run(&["doc", "show", &short, "--content", "--mask"])
+        .success();
+    assert!(doc.stderr.contains(incomplete_notice));
+    assert!(!doc.stdout.contains(complete_notice) && !doc.stderr.contains(complete_notice));
+
+    for (document, contains_short, is_crowded) in [
+        (&covered, false, false),
+        (&short, true, false),
+        (&crowded, false, true),
+    ] {
+        for filter in [None, Some("credential"), Some("account")] {
+            let mut args = vec![
+                "mention", "list", "--mask", "--doc", document, "--limit", "1000",
+            ];
+            if let Some(kind) = filter {
+                args.extend(["--entity-type", kind]);
+            }
+            let result = sandbox.run(&args).success();
+            let incomplete = is_crowded && filter != Some("credential");
+            assert!(result.stdout.contains("条提及"), "筛选 {filter:?} 应有提及");
+            assert!(
+                result.stdout.contains("******"),
+                "筛选 {filter:?} 应遮挡提及"
+            );
+            assert!(
+                !result
+                    .stdout
+                    .contains(if contains_short { "Z8t" } else { "Zp8t" })
+            );
+            assert_eq!(
+                result.stdout.contains(incomplete_notice)
+                    || result.stderr.contains(incomplete_notice),
+                incomplete,
+                "筛选 {filter:?} 的覆盖提示应与占位原因相符"
+            );
+            assert_eq!(
+                result.stdout.contains(complete_notice) || result.stderr.contains(complete_notice),
+                !incomplete,
+                "筛选 {filter:?} 的肯定提示应与覆盖相符"
+            );
+        }
+    }
+
+    let accounts = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        &crowded,
+        "--entity-type",
+        "account",
+    ]);
+    let id = items(&accounts)[0]["id"].as_str().expect("账号提及 ID");
+    let detail = sandbox.run(&["mention", "show", id, "--mask"]).success();
+    assert!(detail.stderr.contains(incomplete_notice));
+    assert!(!detail.stdout.contains(complete_notice) && !detail.stderr.contains(complete_notice));
+}
+
+#[test]
 fn ext_012_record_support_survives_reextract_and_manual_lock() {
     let Some(worker) = worker() else {
         return;

@@ -22,7 +22,7 @@ import {
 import { newToken } from "./format";
 import { sumEntityStats, type EntityTotals } from "./graph";
 import { t } from "./i18n";
-import { actionLabel, presentAdvice, presentNotice, type NoticeAction, type PresentedNotice } from "./notices";
+import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAction, type PresentedNotice } from "./notices";
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
 import type { FindingRunResult } from "./findings";
@@ -85,7 +85,7 @@ export type Route =
       /** 这份资料是哪条笔记（记一条之后、笔记的检索命中带着）：检视器据此出现“笔记”分页。 */
       note?: string;
     }
-  | { page: "search"; query?: string; allProjects?: boolean }
+  | { page: "search"; query?: string; allProjects?: boolean; doc?: string }
   /** 问答页（gui.md 第 6.18 节）：打开时选中的对话。 */
   | { page: "qa"; conversation?: string }
   | {
@@ -166,6 +166,13 @@ export interface Notice {
   key?: string;
   /** 核心的一次性提示不自动消失；操作结果 4 秒后消失。 */
   sticky: boolean;
+  /**
+   * 核心随命令结果发来的（一次性提示、带代码的建议）：同一句只留一条（UI-BATCH-2）。不 sticky 的切页、切项目时收掉；
+   * sticky 的（如只在启动时发一次的主密钥位置提醒）留到用户关掉（验收 12-20）。
+   */
+  core?: boolean;
+  /** 带项目级动作的核心提示：请求发出时的项目。切到别的项目后去掉动作、文字标上一个项目。 */
+  projectId?: string | null;
 }
 
 const MASK_KEY = "display.mask_secrets";
@@ -300,6 +307,7 @@ export function navigate(route: Route): void {
     entry.back.shift();
   }
   entry.forward = [];
+  leavePageIfChanged(app.route, route);
   app.route = route;
   app.overlay = null;
   app.historyTick += 1;
@@ -307,6 +315,7 @@ export function navigate(route: Route): void {
 
 /** 换掉当前位置而不进历史（列表里切换选中、改筛选时的细节变化）。 */
 export function replaceRoute(route: Route): void {
+  leavePageIfChanged(app.route, route);
   app.route = route;
 }
 
@@ -325,6 +334,7 @@ export function goBack(): void {
   const previous = entry.back.pop();
   if (previous) {
     entry.forward.push(cloneRoute(app.route));
+    leavePageIfChanged(app.route, previous);
     app.route = previous;
     app.historyTick += 1;
   }
@@ -335,6 +345,7 @@ export function goForward(): void {
   const next = entry.forward.pop();
   if (next) {
     entry.back.push(cloneRoute(app.route));
+    leavePageIfChanged(app.route, next);
     app.route = next;
     app.historyTick += 1;
   }
@@ -395,7 +406,10 @@ export function setInspectorOpen(open: boolean): void {
   store(INSPECTOR_KEY, open);
 }
 
-export function pushNotice(text: string, options: { action?: Notice["action"]; sticky?: boolean; key?: string } = {}): void {
+export function pushNotice(
+  text: string,
+  options: { action?: Notice["action"]; sticky?: boolean; key?: string; core?: boolean; projectId?: string | null } = {},
+): void {
   noticeSeq += 1;
   const id = noticeSeq;
   const sticky = options.sticky ?? true;
@@ -403,7 +417,15 @@ export function pushNotice(text: string, options: { action?: Notice["action"]; s
   if (options.key !== undefined) {
     app.notices = app.notices.filter((notice) => notice.key !== options.key);
   }
-  app.notices.push({ id, text, action: options.action, sticky, key: options.key });
+  app.notices.push({
+    id,
+    text,
+    action: options.action,
+    sticky,
+    key: options.key,
+    ...(options.core ? { core: true } : {}),
+    ...(options.projectId !== undefined ? { projectId: options.projectId } : {}),
+  });
   if (!sticky) {
     setTimeout(() => dismissNotice(id), options.action ? 8000 : 4000);
   }
@@ -414,9 +436,9 @@ export function dismissNotice(id: number): void {
 }
 
 /** 记一项“刚完成”的活动；最多留 20 项。 */
-export function pushActivity(item: Omit<ActivityItem, "id" | "projectId">): void {
+export function pushActivity(item: Omit<ActivityItem, "id" | "projectId">, projectId: string | null = app.currentId): void {
   activitySeq += 1;
-  app.activity.unshift({ ...item, id: activitySeq, projectId: app.currentId });
+  app.activity.unshift({ ...item, id: activitySeq, projectId });
   if (app.activity.length > 20) {
     app.activity.length = 20;
   }
@@ -435,7 +457,10 @@ function channelError<T>(): Outcome<T> {
 /** 高吞吐模式（D178）：本进程实际关闭了内存保护时为真；没见到状态时为 null。顶栏据此持续显示标识。 */
 export const throughput = $state({ active: null as boolean | null });
 
-function pushCoreNotices(outcome: Outcome<unknown>): void {
+/** 切换项目时加一（UI-BATCH-2）：切换前发出、切换后才回来的调用，不往新项目推核心提示。 */
+let projectEpoch = 0;
+
+function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projectId: string | null = app.currentId): void {
   // 高吞吐模式的状态说明不进提示区（核心给每条命令都带上），改为顶栏的持续标识。
   const advice = (outcome.advice ?? []).filter((entry) => {
     if (entry.code === "HIGH_THROUGHPUT_ON") {
@@ -456,12 +481,46 @@ function pushCoreNotices(outcome: Outcome<unknown>): void {
       .map((entry) => ({ ...entry, sticky: false })),
   ];
   for (const entry of shown) {
+    // 发出之后切换了项目：旧项目那些过一会儿就消失的建议不推到新项目上；sticky 的（全局的一次性提醒）照常显示
+    if (epoch !== projectEpoch && !entry.sticky) {
+      continue;
+    }
+    // 核心来的：没有归类键的按原文归类，同一句同时只留一条（UI-BATCH-2：曾叠成 3 条“部分内容无法核对……”）
+    const key = entry.key ?? `core:${entry.text}`;
+    if (entry.action && projectScoped(entry.action)) {
+      // 项目级的动作：请求发出后切了项目，就不带按钮、标上一个项目，免得按钮作用到新项目
+      if (projectId !== app.currentId) {
+        pushNotice(staleProjectText(projectId, entry.text), { sticky: entry.sticky, key: staleProjectKey(projectId, key), core: true });
+      } else {
+        pushNotice(entry.text, { sticky: entry.sticky, key, action: noticeAction(entry.action), core: true, projectId });
+      }
+      continue;
+    }
     const action = entry.action ? noticeAction(entry.action) : undefined;
-    pushNotice(entry.text, { sticky: entry.sticky, key: entry.key, action });
+    pushNotice(entry.text, { sticky: entry.sticky, key, action, core: true });
   }
 }
 
 /** 提示条按钮做的事；做不了（命令不在清单里）的不放按钮。 */
+/** 别的项目的提示的写法：文字前标“上一个项目（称呼）：”。 */
+function staleProjectText(projectId: string | null, text: string): string {
+  return t("notice.other_project", { name: projectLabelById(projectId), text });
+}
+
+/** 别的项目的提示另立归类键：新项目里同类的提示不顶掉它，它也不顶掉新项目的。 */
+function staleProjectKey(projectId: string | null, key: string | undefined): string | undefined {
+  return key === undefined ? undefined : `${key}@${projectId ?? ""}`;
+}
+
+/** 切到别的项目：带项目级动作、又不是这个项目的提示去掉按钮，文字标上一个项目，提示留到用户关掉。 */
+function retireProjectNotices(next: string | null): void {
+  app.notices = app.notices.map((notice) =>
+    notice.projectId !== undefined && notice.projectId !== next && notice.action
+      ? { ...notice, action: undefined, text: staleProjectText(notice.projectId, notice.text), key: staleProjectKey(notice.projectId, notice.key) }
+      : notice,
+  );
+}
+
 function noticeAction(action: NoticeAction): Notice["action"] {
   const label = t(actionLabel(action));
   switch (action.kind) {
@@ -536,32 +595,99 @@ function beforeCommand(name: string): () => void {
 }
 
 export async function call<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
+  return callWith<T>(name, params, token, false, false);
+}
+
+/**
+ * 界面定时发的查询（负责人 2026-12-17 定）：后台循环里的 `pipeline status` 与后台推进、面板与语义分析页的定时刷新。不是用户发起的，
+ * 不让后端引擎池的闲置计时重新开始；不然窗口开着，主密钥就永远不会因闲置而释放。用户点出来的调用一律用 `call`。
+ */
+export async function callBackground<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
+  return callWith<T>(name, params, token, false, true);
+}
+
+/** 用户正等着看的只读调用（BUG-14）：在后端的只读队列里排到队首。预览、回资料页的名单、新页面的第一批读取用它。 */
+export async function callUrgent<T>(name: CommandName, params: object): Promise<Outcome<T>> {
+  return callWith<T>(name, params, undefined, true, false);
+}
+
+/**
+ * 这一页的普通读取（BUG-29）：带上当前页面的队列标签。离开页面（换页、换打开的资料）时，后端把这一页排着、还没开始的
+ * 摘掉，不再做；已经开始的照常做完。只给页面自己的、离开就没用了的读取用（阅读器的逐条定位、子件实体、检索的文件名），
+ * 全局的读取（顶栏、统计、后台循环）用 `call`，不会被摘掉。摘掉的那条返回失败，调用方这时已离开页面，照常丢弃结果即可。
+ */
+export async function callPage<T>(name: CommandName, params: object): Promise<Outcome<T>> {
+  const tag = pageQueue;
+  const outcome = await callWith<T>(name, params, undefined, false, false, tag);
+  // 离开页面时被后端摘掉的（标签已换掉、后端回“已离开页面”）：整条吞掉，不带错误、不进提示条，
+  // 免得用户一换页就看到报错（验收 12-17）。调用方这时已离开页面，照常丢弃结果。
+  if (!outcome.ok && outcome.error?.code === "CONFLICT" && tag !== pageQueue) {
+    return { ok: false, dropped: true, notices: [], suggestions: [] };
+  }
+  return outcome;
+}
+
+/** 当前页面的队列标签。 */
+let pageQueue = "page-0";
+let pageSeq = 0;
+
+/** 当前页面的队列标签（测试用）。 */
+export function currentPageQueue(): string {
+  return pageQueue;
+}
+
+/** 路由换了页、或换了打开的资料：换一个队列标签，并摘掉上一页排着的读取（BUG-29）。 */
+function leavePageIfChanged(previous: Route, next: Route): void {
+  const docOf = (route: Route): string | undefined => (route.page === "docs" ? route.doc : undefined);
+  if (previous.page !== next.page || docOf(previous) !== docOf(next)) {
+    rotatePageQueue();
+  }
+}
+
+/** 换一个队列标签，并摘掉上一页排着的读取（切换项目时不管页面变没变都换）。 */
+function rotatePageQueue(): void {
+  // 切页（换页、换打开的资料、切换项目）：核心随上一页的命令发来的、不 sticky 的提示条收掉（UI-BATCH-2）；
+  // sticky 的留到用户关掉（可能只发一次，如启动时的主密钥提醒），界面自己发的不动。
+  app.notices = app.notices.filter((notice) => !(notice.core && !notice.sticky));
+  const left = pageQueue;
+  pageSeq += 1;
+  pageQueue = `page-${pageSeq}`;
+  void cancelCommand(left).catch(() => false);
+}
+
+async function callWith<T>(name: CommandName, params: object, token: string | undefined, urgent: boolean, background: boolean, queue?: string): Promise<Outcome<T>> {
+  const epoch = projectEpoch;
+  const projectId = app.currentId;
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
-    outcome = await run<T>(name, params, token);
+    outcome = await run<T>(name, params, token, urgent, background, queue);
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome);
+  pushCoreNotices(outcome, epoch, projectId);
   done();
   return outcome;
 }
 
 /** 带输出流调用（问答）：事件经 `onEvent` 送来；结束后照常把核心的提示放进提示区。 */
 export async function callStreaming<T, E>(name: CommandName, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
+  const epoch = projectEpoch;
+  const projectId = app.currentId;
   let outcome: Outcome<T>;
   try {
     outcome = await runStreaming<T, E>(name, params, onEvent, token);
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome);
+  pushCoreNotices(outcome, epoch, projectId);
   return outcome;
 }
 
 /** 带口令调用（PRS-006）：口令只经过这一次调用，不留在任何状态里。 */
 export async function callWithPassword<T>(name: CommandName, params: object, password: string): Promise<Outcome<T>> {
+  const epoch = projectEpoch;
+  const projectId = app.currentId;
   const done = beforeCommand(name);
   let outcome: Outcome<T>;
   try {
@@ -569,7 +695,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
   } catch {
     outcome = channelError<T>();
   }
-  pushCoreNotices(outcome);
+  pushCoreNotices(outcome, epoch, projectId);
   done();
   return outcome;
 }
@@ -585,7 +711,8 @@ export async function entityTotals(): Promise<EntityTotals | null> {
     return null;
   }
   return sumEntityStats(async (cursor) => {
-    const outcome = await call<EntityStats>("entity.stats", withProject({ limit: 1000, ...(cursor ? { cursor } : {}) }));
+    // 实体页与概览一打开就要的数（BUG-14）：排到只读队列的队首。
+    const outcome = await callUrgent<EntityStats>("entity.stats", withProject({ limit: 1000, ...(cursor ? { cursor } : {}) }));
     return outcome.ok ? (outcome.data ?? null) : null;
   });
 }
@@ -598,26 +725,94 @@ export function projectById(id: string | null): ProjectSummary | null {
   return app.projects.find((project) => project.id === id) ?? null;
 }
 
-/** 项目的称呼：简称，其次公司名；都没有时（初始化时自动建的默认项目）叫“默认项目”，再不然用 ID。 */
+/**
+ * 项目的短称呼（顶栏、切换器的粗体那部分，项目名另行显示）：简称，其次公司名；都没有时（初始化时自动建的默认项目）
+ * 叫“默认项目”，再不然用项目名或“未命名项目”。任何情况都不显示项目 ID（gui.md 5.3，#112）。
+ */
 export function projectTitle(project: ProjectSummary): string {
   return (
     project.short_name ??
     project.company_name ??
-    (project.is_default ? t("project.default.name") : project.id)
+    (project.is_default ? t("project.default.name") : (project.project_name ?? t("project.unnamed")))
   );
+}
+
+/** 不带公司全称的称呼：简称（没有时公司名）· 项目名，相同只写一次。 */
+function projectBaseLabel(project: ProjectSummary): string {
+  const base = projectTitle(project);
+  const name = project.project_name;
+  return name && name !== base ? `${base} · ${name}` : base;
+}
+
+/**
+ * 项目的称呼（#112、#129）：“简称 · 项目名”，相同只写一次；没简称用公司名；默认项目照旧叫“默认项目”。
+ * 清单里还有别的项目同名时加公司全称；连公司全称也相同就到此为止。任何情况都不显示项目 ID（gui.md 5.3）。
+ */
+export function projectLabel(project: ProjectSummary, all: readonly ProjectSummary[] = app.projects): string {
+  const base = projectBaseLabel(project);
+  const company = project.company_name;
+  const twins = all.filter((other) => other.id !== project.id && projectBaseLabel(other) === base);
+  if (twins.length === 0 || !company || company === projectTitle(project) || twins.every((other) => other.company_name === company)) {
+    return base;
+  }
+  return `${base}（${company}）`;
+}
+
+/** 按 ID 取称呼；清单里没有这个项目时写“别的项目”，不显示 ID。 */
+export function projectLabelById(id: string | null): string {
+  const project = projectById(id);
+  return project ? projectLabel(project) : t("project.unknown");
 }
 
 export function projectArchived(): boolean {
   return currentProject()?.status === "archived";
 }
 
-export async function refreshProjects(): Promise<Outcome<ProjectList>> {
+/** 只重读项目清单（#113）：只写 `app.projects`，不动窗口的当前项目；失败时清单不变，返回错误。 */
+export async function loadProjectList(): Promise<Outcome<ProjectList>> {
   const outcome = await call<ProjectList>("project.list", {});
-  if (outcome.data) {
+  if (outcome.ok && outcome.data) {
     app.projects = outcome.data.projects;
-    app.currentId = outcome.data.current_id ?? null;
   }
   return outcome;
+}
+
+/**
+ * 重读项目清单，并定下窗口的当前项目：启动时（窗口还没有项目）取核心的当前项目；之后窗口的项目还在清单里就不换，
+ * 命令行 `project use` 换了核心的当前项目，窗口也不跟着换（验收 12-20）；窗口的项目已经不在（被删）时，
+ * 换到核心的当前项目并回概览，和切换项目走同一处（#271、#274）。
+ */
+export async function refreshProjects(): Promise<Outcome<ProjectList>> {
+  const outcome = await loadProjectList();
+  if (outcome.ok && outcome.data) {
+    const coreCurrent = outcome.data.current_id ?? null;
+    if (app.currentId === null) {
+      app.currentId = coreCurrent;
+    } else if (!app.projects.some((project) => project.id === app.currentId)) {
+      enterProject(coreCurrent);
+    }
+  }
+  return outcome;
+}
+
+/**
+ * 窗口换到另一个项目（#271、#274）：先同步回概览、关浮层、清空资料页的记忆，最后才写当前项目。
+ * 各页按当前项目重挂（App.svelte 的 `{#key app.currentId}`），写当前项目时路由已经是概览，旧的资料路由不会被记成新项目的。
+ */
+function enterProject(id: string | null): void {
+  // 切换项目（UI-BATCH-2）：旧项目不 sticky 的核心提示收掉（rotatePageQueue），切换前发出、之后才回来的调用不再推它们
+  projectEpoch += 1;
+  rotatePageQueue();
+  app.route = { page: "overview" };
+  app.overlay = null;
+  docsMemory.project = null;
+  docsMemory.route = null;
+  docsMemory.key = "";
+  docsMemory.offset = 0;
+  docsMemory.scroll = 0;
+  retireProjectNotices(id);
+  app.currentId = id;
+  app.historyTick += 1;
 }
 
 /** 重新取当前项目的统计（概览与左栏的待处理数）。命令不可用或取不到时为 null。 */
@@ -639,10 +834,11 @@ export function pendingTotal(): number {
 /** 切换当前项目：清空当前位置与浮层，回到概览（第 6.2 节）。 */
 export async function switchProject(id: string): Promise<Outcome<unknown>> {
   const outcome = await call("project.use", { project: id });
+  // 核心没换成（如项目刚被别处删掉）：窗口也不换，调用方显示错误
+  if (outcome.ok) {
+    enterProject(id);
+  }
   await refreshProjects();
-  app.route = { page: "overview" };
-  app.overlay = null;
-  app.historyTick += 1;
   await refreshStats();
   return outcome;
 }
@@ -685,12 +881,16 @@ export async function start(): Promise<void> {
   app.ready = true;
 }
 
-/** 运行一个长操作：同一时间只有一个，进度事件按标记对到它上面。 */
-async function runJob<T>(kind: Job["kind"], name: CommandName, params: object): Promise<Outcome<T>> {
+/**
+ * 运行一个长操作：同一时间只有一个，进度事件按标记对到它上面。连同开始时的项目一起返回：
+ * 途中切了项目，回执仍记在开始时的项目名下（#112、#129）。
+ */
+async function runJob<T>(kind: Job["kind"], name: CommandName, params: object): Promise<{ outcome: Outcome<T>; projectId: string | null }> {
   const token = newToken();
-  app.job = { kind, token, progress: null, projectId: app.currentId, startedAt: Date.now() };
+  const projectId = app.currentId;
+  app.job = { kind, token, progress: null, projectId, startedAt: Date.now() };
   try {
-    return await call<T>(name, params, token);
+    return { outcome: await call<T>(name, params, token), projectId };
   } finally {
     app.job = null;
   }
@@ -743,7 +943,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
   const source = options.source.trim();
   const maxSize = options.maxSize?.trim() ?? "";
   app.overlay = null;
-  const outcome = await runJob<ImportReport>(
+  const { outcome, projectId } = await runJob<ImportReport>(
     "import",
     "import",
     withProject({
@@ -771,10 +971,15 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
       failed: report.counts.failed,
     });
     const route: Route = { page: "docs", filters: { batch: report.batch.batch_id } };
-    pushActivity({ kind: "import", ok: outcome.ok, text, route });
-    pushNotice(text, { action: { label: t("activity.import.view"), route }, sticky: false });
+    pushActivity({ kind: "import", ok: outcome.ok, text, route }, projectId);
+    // 途中切了项目：“查看这一批”会在别的项目里找这一批，不带按钮，写明是哪个项目的
+    if (projectId === app.currentId) {
+      pushNotice(text, { action: { label: t("activity.import.view"), route }, sticky: false });
+    } else {
+      pushNotice(t("notice.other_project", { name: projectLabelById(projectId), text }), { sticky: false });
+    }
   } else {
-    pushActivity({ kind: "import", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+    pushActivity({ kind: "import", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
   await refreshStats();
   return outcome;
@@ -785,7 +990,7 @@ export async function startParse(params: object = {}): Promise<Outcome<ParseRun>
   if (app.job) {
     return null;
   }
-  const outcome = await runJob<ParseRun>("parse", "parse.run", withProject(params));
+  const { outcome, projectId } = await runJob<ParseRun>("parse", "parse.run", withProject(params));
   const summary = outcome.data;
   if (summary) {
     pushActivity({
@@ -793,9 +998,9 @@ export async function startParse(params: object = {}): Promise<Outcome<ParseRun>
       ok: outcome.ok,
       text: t("activity.parse.done", { done: summary.done, failed: summary.failed }),
       route: { page: "docs", filters: {} },
-    });
+    }, projectId);
   } else {
-    pushActivity({ kind: "parse", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+    pushActivity({ kind: "parse", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
   await refreshStats();
   return outcome;
@@ -806,16 +1011,16 @@ export async function startExtract(params: object = {}): Promise<Outcome<Extract
   if (app.job) {
     return null;
   }
-  const outcome = await runJob<ExtractRun>("extract", "extract.run", withProject(params));
+  const { outcome, projectId } = await runJob<ExtractRun>("extract", "extract.run", withProject(params));
   const summary = outcome.data;
   if (summary) {
     pushActivity({
       kind: "extract",
       ok: outcome.ok,
       text: t("activity.extract.done", { done: summary.done, failed: summary.failed, added: summary.mentions_new }),
-    });
+    }, projectId);
   } else {
-    pushActivity({ kind: "extract", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+    pushActivity({ kind: "extract", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
   return outcome;
 }
@@ -871,7 +1076,7 @@ export async function startFindingRun(
   if (app.findingRun?.projectId === projectId) {
     app.findingRun = null;
   }
-  const outcome = await runJob<FindingRunResult>("finding", "finding.run", withProject(params));
+  const { outcome } = await runJob<FindingRunResult>("finding", "finding.run", withProject(params));
   const data = outcome.data;
   let text: string;
   if (data) {
@@ -898,16 +1103,16 @@ export async function startAnalysis(params: object = {}): Promise<Outcome<LlmRun
   if (app.job) {
     return null;
   }
-  const outcome = await runJob<LlmRunReport>("llm", "llm.run", withProject(params));
+  const { outcome, projectId } = await runJob<LlmRunReport>("llm", "llm.run", withProject(params));
   const report = outcome.data;
   if (report) {
     const accepted = report.results.reduce((sum, result) => sum + result.accepted, 0);
     const text = report.paused
       ? t("activity.llm.paused", { done: report.results.length, remaining: report.remaining })
       : t("activity.llm.done", { done: report.results.length, accepted, skipped: report.skipped?.length ?? 0 });
-    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } });
+    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } }, projectId);
   } else {
-    pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+    pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
   return outcome;
 }
@@ -917,14 +1122,14 @@ export async function resumeAnalysis(): Promise<Outcome<LlmQueueReport> | null> 
   if (app.job) {
     return null;
   }
-  const outcome = await runJob<LlmQueueReport>("llm", "llm.queue-resume", withProject({}));
+  const { outcome, projectId } = await runJob<LlmQueueReport>("llm", "llm.queue-resume", withProject({}));
   const report = outcome.data;
   if (report) {
     const open = report.jobs.filter((job) => job.state === "queued" || job.state === "running" || job.state === "paused").length;
     const text = report.paused ? t("activity.llm.resume.paused", { remaining: open }) : t("activity.llm.resumed", { remaining: open });
-    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } });
+    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } }, projectId);
   } else {
-    pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") });
+    pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
   return outcome;
 }

@@ -7,14 +7,14 @@
   import { timeText } from "../format";
   import { label, t } from "../i18n";
   import { BATCH_TYPE } from "../registry";
-  import { app, cancelCall, navigate, projectById, projectTitle, startParse } from "../state.svelte";
+  import { app, cancelCall, navigate, projectById, projectLabel, startParse } from "../state.svelte";
   import Icon from "./Icon.svelte";
   import Overlay from "./Overlay.svelte";
   import PipelineSection from "./PipelineSection.svelte";
   import ProgressView from "./ProgressView.svelte";
   import { pipelineSource } from "../pipeline-state.svelte";
   import SafeText from "./SafeText.svelte";
-  import { available, call, withProject } from "../state.svelte";
+  import { available, call, callBackground, withProject } from "../state.svelte";
 
   const source = pipelineSource();
   const jobProject = $derived(app.job ? projectById(app.job.projectId) : null);
@@ -27,11 +27,12 @@
     if (!llmRunning || !available("llm.queue")) {
       return;
     }
-    const refresh = (): void => {
-      void call<LlmQueueReport>("llm.queue", withProject({})).then((outcome) => (queue = outcome.data ?? queue));
+    // 打开面板时取一次算用户发起的；之后每 3 秒的定时刷新是后台查询，不让闲置计时重新开始（负责人 2026-12-17 定）。
+    const refresh = (background: boolean): void => {
+      void (background ? callBackground : call)<LlmQueueReport>("llm.queue", withProject({})).then((outcome) => (queue = outcome.data ?? queue));
     };
-    refresh();
-    const timer = setInterval(refresh, 3000);
+    refresh(false);
+    const timer = setInterval(() => refresh(true), 3000);
     return () => clearInterval(timer);
   });
 
@@ -53,7 +54,7 @@
   <h3>{t("pipeline.foreground")}</h3>
   {#if app.job}
     {#if jobProject && jobProject.id !== app.currentId}
-      <div class="muted">{t("activity.project")} <SafeText value={projectTitle(jobProject)} /></div>
+      <div class="muted">{t("activity.project")} <SafeText value={projectLabel(jobProject)} /></div>
     {/if}
     <ProgressView job={app.job} />
     {#if app.job.kind === "finding"}
@@ -104,7 +105,7 @@
     <div class="activity-item" class:failed={!item.ok}>
       <span class="tag">{label("activity.kind", item.kind)}</span>
       <SafeText value={item.text} mode="content" />
-      {#if owner && owner.id !== app.currentId}<span class="muted"><SafeText value={projectTitle(owner)} /></span>{/if}
+      {#if owner && owner.id !== app.currentId}<span class="muted"><SafeText value={projectLabel(owner)} /></span>{/if}
       {#if item.route && item.projectId === app.currentId}
         {@const route = item.route}
         <button type="button" class="link" onclick={() => navigate(route)}>{t("activity.open")}</button>

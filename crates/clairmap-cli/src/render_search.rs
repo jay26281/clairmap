@@ -2,8 +2,9 @@
 
 use super::doc::hidden_label;
 use clairmap_contracts::search::{
-    IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchContext, SearchLocation,
-    SearchProjectReason, SearchProjectText, SearchText,
+    IndexRun, IndexState, IndexStatus, QUERY_MAX_BYTES, SearchContext, SearchField, SearchKind,
+    SearchLocation, SearchProjectReason, SearchProjectText, SearchProjectTextTruncation,
+    SearchText,
 };
 use clairmap_core::text::Zeroizing;
 use clairmap_core::{commands::CommandError, text::safe_display};
@@ -58,6 +59,15 @@ fn summary(s: &IndexStatus) -> String {
     format!("索引：{label}；待办 {}，失败 {}\n", s.pending, s.failed)
 }
 
+fn kind_label(kind: SearchKind) -> &'static str {
+    match kind {
+        SearchKind::Body => "解析后正文",
+        SearchKind::FileName => "文件名",
+        SearchKind::Source => "来源信息",
+        SearchKind::NoteText => "随手记原文",
+    }
+}
+
 fn render_project_text(data: &Value) -> Option<String> {
     use clairmap_contracts::location::SourceLocation;
     let result: SearchProjectText = serde_json::from_value(data.clone()).ok()?;
@@ -72,7 +82,7 @@ fn render_project_text(data: &Value) -> Option<String> {
             | SourceLocation::Provenance { document_id, .. }
             | SourceLocation::Note { document_id, .. } => document_id,
         };
-        let _ = write!(out, "{}", safe_display(&document));
+        let _ = write!(out, "{} {}", safe_display(&document), kind_label(hit.kind));
         if let Some(hidden) = hit.hidden {
             let _ = write!(out, "（{}）", hidden_label(hidden));
         }
@@ -80,18 +90,69 @@ fn render_project_text(data: &Value) -> Option<String> {
         context_side(&mut out, hit.context.as_ref(), true);
         context_side(&mut out, hit.context.as_ref(), false);
     }
+    for reason in &result.truncation_reasons {
+        match reason {
+            SearchProjectTextTruncation::PerDocumentWindowLimit => {
+                out.push_str("每份资料最多 8 个窗口，部分命中未列出。\n")
+            }
+            SearchProjectTextTruncation::TotalLimit => {
+                out.push_str("检索达到总量上限，结果不全。\n")
+            }
+            SearchProjectTextTruncation::Other => out.push_str("其他原因导致检索结果不全。\n"),
+        }
+    }
     if result.coverage.budget {
-        out.push_str("预算不足，结果不全。\n");
+        if result.truncation_reasons.is_empty() {
+            out.push_str("预算不足，结果不全。\n");
+        }
         if result.next_cursor.is_none() {
             out.push_str("可用 --document 限定资料，或用原条件和原游标重试。\n");
         }
-    } else if result.truncated || result.coverage.no_effective_ir == Some(true) {
+    } else if result.truncated && result.truncation_reasons.is_empty() {
         out.push_str("有未覆盖的内容。\n");
+    }
+    if result.coverage.no_effective_ir == Some(true) {
+        out.push_str("这份资料没有生效的解析结果，正文覆盖不全。\n");
     }
     if let Some(cursor) = result.next_cursor {
         let _ = writeln!(out, "用 --cursor {} 续查。", safe_display(&cursor));
     }
     Some(out)
+}
+
+pub(crate) fn window_limited_project(data: &Value) -> Option<&str> {
+    data["truncation_reasons"]
+        .as_array()?
+        .iter()
+        .any(|reason| reason == "per_document_window_limit")
+        .then(|| data["coverage"]["project_id"].as_str())
+        .flatten()
+}
+
+pub(crate) fn single_project_mask(data: &Value) -> Option<bool> {
+    data.pointer("/projects/0/masked")?.as_bool()
+}
+
+pub(super) fn truncation_guidance(
+    command: &str,
+    data: &Value,
+    invocation: super::Invocation,
+) -> Option<String> {
+    let (prefix, masked) = match command {
+        "search.project-text" if window_limited_project(data).is_some() => (
+            "用 clairmap search text <词> --doc <文档> --limit 200 查看命中，",
+            invocation.project_text_follow_up_mask,
+        ),
+        "search.text" if invocation.search_document && data["more"] == true => (
+            "search text 每次",
+            single_project_mask(data).unwrap_or(true),
+        ),
+        _ => return None,
+    };
+    let mask = if masked { " --mask" } else { "" };
+    Some(format!(
+        "{prefix}最多 200 处。更多内容可用 clairmap doc show <文档> --content{mask} 按块读，或换更具体的词。\n"
+    ))
 }
 
 fn render_status(data: &Value) -> Option<String> {
@@ -156,11 +217,13 @@ fn render_text(data: &Value) -> Option<String> {
         }
         let _ = write!(
             out,
-            "{} {:?}/{:?}",
+            "{} {}",
             safe_display(&hit.document_id),
-            hit.kind,
-            hit.field
+            kind_label(hit.kind)
         );
+        if hit.field != SearchField::NoteText {
+            let _ = write!(out, "/{:?}", hit.field);
+        }
         match hit.location {
             SearchLocation::Provenance { provenance_id } => {
                 let _ = write!(out, " 出处 {}", safe_display(&provenance_id));

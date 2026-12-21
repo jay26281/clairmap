@@ -19,7 +19,7 @@ use super::{
 use crate::{
     Engine,
     infra::{
-        crypto::keystore::{load_client, open_project_keys},
+        crypto::keystore::{MasterKey, ProjectKeys, load_client},
         db::{AuditDetail, DbKind, OpSpec, Query},
         ids::HmacIds,
     },
@@ -110,7 +110,7 @@ static DECIDE: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
         ArgSpec::option("reason", "原因", "使用与处置相配的原因")
             .choices(entity::type_choices(DispositionReason::ALL)),
         ArgSpec::option("note", "备注", "加密库中保存的备注，最多 1 KiB"),
-        ArgSpec::option("until", "日期", "接受风险到期日 YYYY-MM-DD"),
+        ArgSpec::option("until", "日期", "接受风险期限 YYYY-MM-DD，含本地当天"),
     ]
 });
 
@@ -148,12 +148,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn error(error: Error) -> CommandError {
+pub(super) fn error(error: Error) -> CommandError {
     let (code, message) = match error {
         Error::Usage => (ErrorCode::Usage, "风险发现参数、日期或游标无效"),
+        Error::InvalidListCursor => (ErrorCode::Usage, rsk::INVALID_LIST_CURSOR_MESSAGE),
+        Error::ListCursorStalled => (ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE),
         Error::NotFound => (ErrorCode::NotFound, "找不到指定风险发现"),
         Error::Integrity => (ErrorCode::Integrity, "风险证据或签名决定校验失败"),
         Error::Busy => (ErrorCode::Conflict, "风险分析输入变化或项目库正忙"),
+        Error::RelationLimit => (ErrorCode::Conflict, "风险证据的平行关系超过读取上限"),
         Error::Internal => (ErrorCode::Internal, "无法完成风险发现操作"),
     };
     CommandError::new(code, message)
@@ -241,15 +244,12 @@ fn snapshot<T>(
     signer: &crate::infra::crypto::keystore::ClientIdentity,
     apply: impl FnOnce(&ReadContext<'_, '_, '_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let rules = RiskRules::load(global, view)?;
+    let fingerprint = RiskRules::fingerprint(global, view)?;
     graph::with_snapshot(view, global, |graph| {
-        Ok(apply(&ReadContext::new(
-            graph,
-            ids,
-            id,
-            &rules.fingerprint,
-            signer,
-        )))
+        Ok(
+            ReadContext::new(graph, global, ids, id, &fingerprint, signer)
+                .and_then(|context| apply(&context)),
+        )
     })
     .map_err(rsk::snapshot_error)?
 }
@@ -258,6 +258,26 @@ fn read<T>(
     engine: &Engine,
     explicit: Option<&str>,
     apply: impl FnOnce(&ReadContext<'_, '_, '_>) -> Result<T, Error>,
+) -> Result<Reply<T>, CommandError> {
+    read_project(
+        engine,
+        explicit,
+        |keys, master, data_dir| {
+            let signer = load_client(data_dir, master)
+                .map_err(|e| super::project::command_error(e.into()))?;
+            Ok((HmacIds::new(keys.id_key()), signer))
+        },
+        |view, global, project, (ids, signer)| {
+            snapshot(view, global, project, &ids, &signer, apply)
+        },
+    )
+}
+
+fn read_project<T, Prepared>(
+    engine: &Engine,
+    explicit: Option<&str>,
+    prepare: impl FnOnce(&ProjectKeys, &MasterKey, &Path) -> Result<Prepared, CommandError>,
+    apply: impl FnOnce(&Query<'_>, &Query<'_>, &str, Prepared) -> Result<T, Error>,
 ) -> Result<Reply<T>, CommandError> {
     if !super::human_entry(engine.via) && engine.mcp_access.is_none() {
         return Err(CommandError::new(
@@ -274,8 +294,9 @@ fn read<T>(
         .map_err(super::project::command_error)?
         .id;
     engine.check_mcp_project(explicit, &project)?;
-    let db = project::open_project_db_inspect(&master, &loc.data_dir.path, &project)
-        .map_err(super::project::command_error)?;
+    let (db, keys) =
+        project::open_project_db_inspect_with_keys(&master, &loc.data_dir.path, &project)
+            .map_err(super::project::command_error)?;
     let modules = modules::project_db_modules(&DbKind::Project {
         project_id: project.clone(),
     });
@@ -284,19 +305,17 @@ fn read<T>(
         return Err(error(Error::Integrity));
     }
     if !status.is_clean() {
-        return Err(CommandError::new(
-            ErrorCode::Conflict,
-            "项目库版本不匹配，请先升级项目库",
-        ));
+        let conflict = CommandError::new(ErrorCode::Conflict, "项目库版本不匹配，请先升级项目库");
+        if status.too_new.is_empty() && status.unknown_modules.is_empty() {
+            return Err(conflict.with_hint(format!(
+                "运行 clairmap project stats --project {project} 升级项目库，再重试。"
+            )));
+        }
+        return Err(conflict);
     }
-    let dir = project::project_dir(&loc.data_dir.path, &project);
-    let keys = open_project_keys(&master, &dir, &project)
-        .map_err(|e| super::project::command_error(e.into()))?;
-    let signer = load_client(&loc.data_dir.path, &master)
-        .map_err(|e| super::project::command_error(e.into()))?;
-    let ids = HmacIds::new(keys.id_key());
+    let prepared = prepare(&keys, &master, &loc.data_dir.path)?;
     let result = global
-        .read(|g| Ok(db.read(|v| Ok(snapshot(v, g, &project, &ids, &signer, apply)))))
+        .read(|g| Ok(db.read(|v| Ok(apply(v, g, &project, prepared)))))
         .map_err(|e| error(e.into()))?
         .map_err(|e| error(e.into()))?;
     if !project::search_readable(&global, &project).map_err(super::project::command_error)? {
@@ -358,15 +377,20 @@ fn marks(engine: &Engine, p: FindingMarksParams) -> Result<Reply<FindingMarks>, 
         return Err(CommandError::usage("请给一至 500 个资料 ID 或实体 ID"));
     }
     let ids = if document { &p.doc } else { &p.entity };
+    if document {
+        return read_project(
+            engine,
+            p.project.as_deref(),
+            |_, _, _| Ok(()),
+            |view, _, _, ()| ReadContext::marks(view, ids, true),
+        );
+    }
     read(engine, p.project.as_deref(), |ctx| {
-        if document {
-            return ctx.marks(ids, true);
-        }
         let canonical = ids
             .iter()
             .map(|id| ctx.canonical_entity(id))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut marks = ctx.marks(&canonical, false)?;
+        let mut marks = ctx.entity_marks(&canonical)?;
         for (mark, requested) in marks.items.iter_mut().zip(ids) {
             mark.id.clone_from(requested);
         }
@@ -420,10 +444,12 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
             mode,
             budget: p.budget_secs.map(Duration::from_secs),
             interrupt: interrupt.as_deref(),
+            yield_now: &|| engine.pipeline_should_yield(),
+            pipeline_batch_size: None,
         },
         lock,
     )
-    .map(Reply::ok)
+    .map(|outcome| Reply::ok(outcome.summary))
     .map_err(error)
 }
 

@@ -12,6 +12,7 @@
   import { countText, type EntityTotals } from "../lib/graph";
   import { SEVERITIES, type FindingStats } from "../lib/findings";
   import { label, t } from "../lib/i18n";
+  import { overviewFindingsText } from "../lib/overview-findings";
   import { etaText, queueProgress, tierText } from "../lib/llm";
   import { pickPaths } from "../lib/ipc";
   import { BATCH_TYPE, visiblePending } from "../lib/registry";
@@ -92,7 +93,8 @@
       findingsLoading = false;
     }
   }
-  const findingTotal = $derived(findings ? findings.by_severity.reduce((sum, entry) => sum + entry.count, 0) : 0);
+  // 按覆盖状态写（试用反馈 22 号）：没追平时不写“没有发现”，有已算出的发现照常列数目并注明还没分析完。
+  const findingsText = $derived(overviewFindingsText(findings));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
 
   async function load(): Promise<void> {
@@ -236,11 +238,7 @@
           <h2>{t("overview.findings")}</h2>
           <button type="button" class="link" onclick={() => navigate({ page: "findings", filters: {} })}>{t("overview.findings.open")}</button>
         </div>
-        {#if !findings}
-          <div class="muted">{t("overview.findings.loading")}</div>
-        {:else if findingTotal === 0}
-          <div class="muted">{t("overview.findings.none")}</div>
-        {:else}
+        {#if findings && findingsText.counts}
           <div class="severity-counts">
             {#each SEVERITIES as severity (severity)}
               {@const count = findings.by_severity.find((entry) => entry.code === severity)?.count ?? 0}
@@ -254,6 +252,9 @@
               <button type="button" class="chip" onclick={() => navigate({ page: "findings", filters: { state: "recurred" } })}>{t("overview.findings.recurred", { count: recurred })}</button>
             {/if}
           </div>
+        {/if}
+        {#if findingsText.key}
+          <div class="muted">{t(findingsText.key, findingsText.vars)}</div>
         {/if}
       </section>
     {/if}

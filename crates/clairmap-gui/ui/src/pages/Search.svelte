@@ -8,20 +8,23 @@
   import { currentStatus, pipelineSource } from "../lib/pipeline-state.svelte";
   import { untrack } from "svelte";
 
-  import type { DocDetail, IndexRun, IndexStatus, SearchHit, SearchProject, SearchText } from "../lib/commands";
+  import type { DocDetail, IndexRun, IndexStatus, ProjectDetail, SearchHit, SearchProject, SearchText } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import { label, t } from "../lib/i18n";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { excerptParts, lineBreaks } from "../lib/search";
+  import { crossProjectHint, inReadingOrder, maskState, resultMasked, sameKey, type SearchKey, type SearchOutcome, type SearchRequest, SearchSession } from "../lib/search-session";
   import {
     app,
     available,
     call,
+    callPage,
     hasArg,
     navigate,
     projectArchived,
+    projectLabelById,
     replaceRoute,
     setInspectorOpen,
     switchProject,
@@ -35,9 +38,12 @@
 
   const route = $derived(app.route.page === "search" ? app.route : null);
   const crossAvailable = $derived(hasArg("search.text", "all_projects"));
+  // 只查一份文档（试用反馈 46 号）：核心 search.text 有 doc 参数时才带；从阅读器“用检索查整份资料”跳来时路由里有 doc。
+  const docAvailable = $derived(hasArg("search.text", "doc"));
 
   let input = $state(untrack(() => (app.route.page === "search" ? (app.route.query ?? "") : "")));
   let allProjects = $state(untrack(() => (app.route.page === "search" ? (app.route.allProjects ?? false) : false)));
+  let scopeDoc = $state<string | null>(untrack(() => (app.route.page === "search" ? (app.route.doc ?? null) : null)));
   let limit = $state(LIMIT_STEP);
   let result = $state<SearchText | null>(null);
   let searched = $state("");
@@ -51,6 +57,8 @@
 
   /** 文档名：按（项目、文档）取一次 doc.show（不带正文）。 */
   let names = $state<Record<string, string>>({});
+  /** 取文件名时结果的遮挡状态（还没有结果时为 null）。 */
+  let namesMasked: boolean | null = null;
   let inputEl = $state<HTMLInputElement | null>(null);
 
   interface Group {
@@ -62,7 +70,7 @@
 
   const groups = $derived.by((): Group[] => {
     const out = new Map<string, Group>();
-    for (const hit of result?.hits ?? []) {
+    for (const hit of inReadingOrder(result?.hits ?? [])) {
       const key = `${hit.project_id}/${hit.document_id}`;
       let group = out.get(key);
       if (!group) {
@@ -92,16 +100,121 @@
   const indexProgress = $derived(pipelineOn ? indexPercent(currentStatus()) : null);
   const indexAttention = $derived(index !== null && (index.state !== "ready" || index.pending > 0 || index.failed > 0));
 
-  // 路由里带着检索词进来（命令框“在资料里检索”、从阅读器后退回来）：直接检索。
+  /** 一次检索的条件：跨项目只在核心支持时算数；只查一份文档时不跨项目。 */
+  function makeKey(query: string, cross: boolean, doc: string | null): SearchKey {
+    const scoped = docAvailable ? doc : null;
+    return { query, allProjects: scoped === null && crossAvailable && cross, doc: scoped };
+  }
+
+  /** 索引还没追平：有后台流水线时看后台的索引进度，没有时看索引状态。 */
+  const behindNow = $derived(pipelineOn ? indexProgress !== null : indexAttention);
+
+  // 请求控制（试用反馈 27 号）：一次回车只发一次、只认最后发出的那次、索引追平那一刻自动重查一次（lib/search-session.ts）。
+  const session = new SearchSession({
+    send: (request: SearchRequest): Promise<SearchOutcome> => {
+      if (!request.refresh) {
+        void refreshIndex();
+      }
+      const { query, allProjects: cross, doc } = request.key;
+      const params = { query, limit: request.limit, ...(cross ? { all_projects: true } : {}), ...(doc ? { doc } : {}) };
+      return call<SearchText>("search.text", cross ? params : withProject(params));
+    },
+    onLoading: (value) => {
+      if (value) {
+        indexUpdated = session.prompt;
+      }
+      loading = value;
+    },
+    onResult: (request, outcome) => {
+      // 部分成功（PARTIAL）时既有结果也有错误：两样都显示。
+      error = outcome.ok ? null : (outcome.error ?? null);
+      if (outcome.data) {
+        result = outcome.data;
+        searched = request.key.query;
+        // 结果的遮挡状态和取文件名时不同（遮挡刚打开或关掉）：文件名缓存作废，重取
+        const masked = resultMasked(outcome.data);
+        if (namesMasked !== null && masked !== namesMasked) {
+          names = {};
+        }
+        namesMasked = masked;
+        void loadNames(outcome.data.hits);
+      }
+    },
+  });
+
+  // 路由里带着检索词进来（命令框“在资料里检索”、从阅读器跳来或后退回来）：直接检索。
+  // 回车时 submit 已经发了同一个检索、又把它写进路由，这里核对到是同一个就不再发（以前会再发一次，后回来的旧结果盖掉新结果）。
   $effect(() => {
     const wanted = route?.query ?? "";
     const cross = route?.allProjects ?? false;
+    const doc = route?.doc ?? null;
     untrack(() => {
-      if (wanted !== "" && (wanted !== searched || cross !== allProjects || result === null)) {
-        input = wanted;
-        allProjects = cross;
-        limit = LIMIT_STEP;
-        void runSearch();
+      const key = makeKey(wanted, cross, doc);
+      if (wanted === "" || sameKey(session.key, key)) {
+        return;
+      }
+      input = wanted;
+      allProjects = cross;
+      scopeDoc = doc;
+      limit = LIMIT_STEP;
+      void session.ensure(key, limit, behindNow);
+    });
+  });
+
+  // 索引每一次从“没追平”变成“追平”：页面上有结果就提示“索引已更新，点这里重新检索”，不自己换结果
+  // （UI-BATCH-2：用户正在看的那一条不会跳走；以前只在第一次追平时自动重查，之后再追平就停在旧结果上）。
+  let indexUpdated = $state(false);
+  let wasBehind = untrack(() => behindNow);
+  $effect(() => {
+    const now = behindNow;
+    untrack(() => {
+      if (wasBehind && !now) {
+        indexUpdated = session.caughtUp();
+      }
+      wasBehind = now;
+    });
+  });
+
+  /** 用原来的条件重新检索（点了提示，或遮挡变了）。 */
+  function rerun(): void {
+    void session.rerun();
+  }
+
+  // 遮挡状态（本机层 app.mask 与项目层 project.show 的 config 合成）一变，就重取当前结果并清掉文件名缓存
+  // （UI-BATCH-2：关掉遮挡后组头文件名曾停在“******”）。本机层在设置里切换后当场重读；项目层只能在命令行改，
+  // 窗口重新获得焦点、页面重新可见时取一次 project.show。
+  let projectConfig = $state<{ key: string; value: unknown }[] | null>(null);
+  async function loadProjectMask(): Promise<void> {
+    if (!available("project.show")) {
+      projectConfig = [];
+      return;
+    }
+    const outcome = await call<ProjectDetail>("project.show", withProject({}));
+    if (outcome.data) {
+      projectConfig = outcome.data.config ?? [];
+    }
+  }
+  $effect(() => {
+    const state = maskState(app.mask, projectConfig);
+    untrack(() => {
+      // 项目层还没取到时不算数，免得一进页面就重取
+      if (projectConfig === null) {
+        return;
+      }
+      if (session.maskChanged(state)) {
+        names = {};
+        rerun();
+      }
+    });
+  });
+
+  // 只查的那份文档的名字
+  $effect(() => {
+    const doc = scopeDoc;
+    const project = app.currentId;
+    untrack(() => {
+      if (doc && project && names[`${project}/${doc}`] === undefined) {
+        void loadNames([{ project_id: project, document_id: doc } as SearchHit]);
       }
     });
   });
@@ -125,29 +238,16 @@
     }
   }
 
+  /** 按输入框与当前范围发一次检索（回车、显示更多、补建索引之后）。 */
   async function runSearch(fresh = true): Promise<void> {
     const query = input.trim();
     if (query === "") {
       return;
     }
-    if (fresh) {
-      void refreshIndex();
-    }
-    loading = true;
-    const cross = crossAvailable && allProjects;
-    const params = { query, limit, ...(cross ? { all_projects: true } : {}) };
-    const outcome = await call<SearchText>("search.text", cross ? params : withProject(params));
-    loading = false;
-    // 部分成功（PARTIAL）时既有结果也有错误：两样都显示。
-    error = outcome.ok ? null : (outcome.error ?? null);
-    if (outcome.data) {
-      result = outcome.data;
-      searched = query;
-      void loadNames(outcome.data.hits);
-    }
+    await session.run(makeKey(query, allProjects, scopeDoc), limit, behindNow, !fresh);
   }
 
-  async function loadNames(hits: SearchHit[]): Promise<void> {
+  async function loadNames(hits: Pick<SearchHit, "project_id" | "document_id">[]): Promise<void> {
     const wanted = [...new Map(hits.map((hit) => [`${hit.project_id}/${hit.document_id}`, hit])).values()].filter(
       (hit) => names[`${hit.project_id}/${hit.document_id}`] === undefined,
     );
@@ -159,7 +259,7 @@
         if (!hit) {
           continue;
         }
-        const outcome = await call<DocDetail>("doc.show", { document: hit.document_id, project: hit.project_id });
+        const outcome = await callPage<DocDetail>("doc.show", { document: hit.document_id, project: hit.project_id });
         const doc = outcome.data?.document;
         names[`${hit.project_id}/${hit.document_id}`] = doc ? DOCUMENT_TYPE.name(doc) || t("docs.note.untitled") : hit.document_id;
       }
@@ -174,9 +274,20 @@
       return;
     }
     limit = LIMIT_STEP;
-    // 检索词写进路由（不进历史）：从阅读器后退回来时还在。
-    replaceRoute({ page: "search", query, ...(allProjects && crossAvailable ? { allProjects: true } : {}) });
+    // 先发（同步记下这次检索），再把检索写进路由（不进历史，从阅读器后退回来时还在）：路由的核对看到同一个检索就不再发。
+    const key = makeKey(query, allProjects, scopeDoc);
     void runSearch();
+    replaceRoute({ page: "search", query, ...(key.allProjects ? { allProjects: true } : {}), ...(key.doc ? { doc: key.doc } : {}) });
+  }
+
+  /** 去掉“只查这一份”，改查全项目。 */
+  function clearScope(): void {
+    scopeDoc = null;
+    if (input.trim() !== "") {
+      submit();
+    } else {
+      replaceRoute({ page: "search" });
+    }
   }
 
   /** 没有单独的“检索”按钮（原型）：回车就查；输入法组字时的回车不算。 */
@@ -197,7 +308,9 @@
 
   function showMore(): void {
     limit = Math.min(limit + LIMIT_STEP, LIMIT_MAX);
-    void runSearch();
+    if (session.key !== null) {
+      void session.run(session.key, limit, behindNow);
+    }
   }
 
   async function runIndex(mode: "continue" | "retry_failed" | "rebuild"): Promise<void> {
@@ -218,8 +331,8 @@
       indexError = outcome.error ?? null;
     }
     await loadIndex();
-    if (searched !== "") {
-      await runSearch(false);
+    if (session.key !== null) {
+      await session.run(session.key, limit, behindNow, true);
     }
   }
 
@@ -256,9 +369,10 @@
     return parts.join(" · ");
   }
 
+  /** 结果的项目标签（#129）：统一的称呼，当前项目标出来；不显示项目 ID。 */
   function projectName(id: string): string {
-    const project = app.projects.find((entry) => entry.id === id);
-    return project ? (project.short_name ?? project.company_name ?? project.project_name ?? id) : id;
+    const name = projectLabelById(id);
+    return id === app.currentId ? t("search.project.current", { name }) : name;
   }
 
   async function open(hit: SearchHit): Promise<void> {
@@ -284,6 +398,7 @@
   }
 
   void loadIndex();
+  void loadProjectMask();
   $effect(() => {
     inputEl?.focus();
   });
@@ -291,11 +406,17 @@
   function onVisibility(): void {
     if (document.visibilityState === "visible") {
       void refreshIndex();
+      void loadProjectMask();
     }
   }
 </script>
 
-<svelte:window onfocus={() => void refreshIndex()} />
+<svelte:window
+  onfocus={() => {
+    void refreshIndex();
+    void loadProjectMask();
+  }}
+/>
 <svelte:document onvisibilitychange={onVisibility} />
 
 <div class="panel-page search-page">
@@ -313,13 +434,19 @@
         onkeydown={onInputKey}
       />
     </label>
-    {#if crossAvailable}
+    {#if crossAvailable && !(docAvailable && scopeDoc)}
       <button type="button" class:on={allProjects} aria-pressed={allProjects} title={t("search.all.projects")} onclick={toggleCross}>
         {t("search.cross")}
       </button>
     {/if}
   </form>
   <div class="search-hint">{t("search.syntax")}</div>
+  {#if docAvailable && scopeDoc}
+    <div class="search-scope row">
+      <span class="tag">{t("search.scope.doc")}<SafeText value={names[`${app.currentId}/${scopeDoc}`] ?? t("app.loading")} /></span>
+      <button type="button" class="link" onclick={clearScope}>{t("search.scope.clear")}</button>
+    </div>
+  {/if}
 
   {#if pipelineOn}
     {#if indexProgress !== null}
@@ -377,6 +504,12 @@
   {/if}
 
   {#if result}
+    {#if indexUpdated}
+      <div class="box search-index-updated">
+        {t("search.index.updated")}
+        <button type="button" class="link" disabled={loading} onclick={rerun}>{t("search.index.updated.rerun")}</button>
+      </div>
+    {/if}
     {#each gaps as gap (gap.project_id)}
       <div class="box warn">
         {#if result.scope !== "project"}<span class="tag"><SafeText value={projectName(gap.project_id)} /></span>{/if}
@@ -385,6 +518,7 @@
       </div>
     {/each}
     {#if masked}<div class="box">{t("search.masked")}</div>{/if}
+    {#if crossProjectHint(result, app.currentId)}<div class="muted">{t("search.cross.hint")}</div>{/if}
     {#if noIr}<div class="muted">{t("search.no.ir")}</div>{/if}
 
     <div class="search-summary muted">

@@ -24,6 +24,86 @@ fn production(tag: &str) -> Option<Sandbox> {
 }
 
 #[test]
+fn grf_002_finding_list_pages_through_energy_sample() {
+    assert_energy_finding_pages(21..=23);
+}
+
+#[test]
+fn slow_ci_grf_002_finding_list_pages_through_energy_sample() {
+    assert_energy_finding_pages(1..=33);
+}
+
+fn assert_energy_finding_pages(limits: std::ops::RangeInclusive<usize>) {
+    let Some(sandbox) = production("findings-energy-pages") else {
+        return;
+    };
+    let workbook = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/energy/信息中心/重要信息系统及工控设备账号台账.xlsx");
+    let imported = sandbox.json_data(&[
+        "import",
+        "--no-ocr",
+        "--until",
+        "graph",
+        &path_arg(&workbook),
+    ]);
+    assert_eq!(imported["parse"]["done"], 1);
+    assert_eq!(
+        sandbox.json_data(&["finding", "run", "--all"])["caught_up"],
+        true
+    );
+
+    let list = |limit: usize, cursor: Option<&str>| {
+        let limit = limit.to_string();
+        let mut args = vec![
+            "finding",
+            "list",
+            "--severity",
+            "critical",
+            "--limit",
+            &limit,
+        ];
+        if let Some(cursor) = cursor {
+            args.extend(["--cursor", cursor]);
+        }
+        sandbox.json_data(&args)
+    };
+    let ids = |page: &Value| {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let full = list(1000, None);
+    let expected = ids(&full);
+    assert_eq!(expected.len(), 33);
+    assert_eq!(expected.iter().collect::<BTreeSet<_>>().len(), 33);
+    assert!(full["next_cursor"].is_null());
+
+    for limit in limits {
+        let mut cursor = None;
+        let mut seen = Vec::new();
+        loop {
+            let page = list(limit, cursor.as_deref());
+            let items = ids(&page);
+            assert!(!items.is_empty());
+            seen.extend(items);
+            let Some(next) = page["next_cursor"].as_str() else {
+                break;
+            };
+            assert!(
+                cursor.as_deref() != Some(next),
+                "每页 {limit} 条时，续页游标重复"
+            );
+            assert!(seen.len() < expected.len(), "超过预期条数仍有下一页");
+            cursor = Some(next.to_owned());
+        }
+        assert_eq!(seen, expected, "每页 {limit} 条时的发现 ID 与顺序");
+    }
+}
+
+#[test]
 fn grf_002_all_nine_types_have_locatable_evidence_from_real_worker() {
     let Some(sandbox) = production("findings-nine") else {
         return;
@@ -130,6 +210,67 @@ fn import_note(sandbox: &Sandbox, name: &str, secret: &str) -> String {
 }
 
 #[test]
+fn grf_008_plt_019_pipeline_refreshes_findings_after_entity_reject_and_reparse() {
+    let Some(sandbox) = production("findings-reject") else {
+        return;
+    };
+    let rejected_doc = import_note(&sandbox, "reject.json", "Fict!9v4p2-kNgt8");
+    let retained_doc = import_note(&sandbox, "keep.json", "Fict!7k3m6-rPdw2");
+    assert_eq!(sandbox.json_data(&["pipeline", "run"])["caught_up"], true);
+
+    let finding_id = |doc: &str| {
+        let reply = sandbox.json_data(&[
+            "finding",
+            "list",
+            "--doc",
+            doc,
+            "--type",
+            "plaintext_credential",
+        ]);
+        let findings = reply["items"].as_array().unwrap();
+        assert_eq!(findings.len(), 1);
+        findings[0]["id"].as_str().unwrap().to_owned()
+    };
+    let rejected_finding = finding_id(&rejected_doc);
+    let retained_finding = finding_id(&retained_doc);
+    let entities = sandbox.json_data(&[
+        "entity",
+        "list",
+        "--doc",
+        &rejected_doc,
+        "--type",
+        "credential",
+    ]);
+    let items = entities["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    let entity = items[0]["id"].as_str().unwrap();
+    let decision = sandbox.json_data(&["entity", "reject", entity]);
+    assert_eq!(decision["operation"], "reject");
+
+    let assert_current = || {
+        let visible = sandbox.json_data(&["finding", "list", "--type", "plaintext_credential"]);
+        let findings = visible["items"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "普通流水线应撤下驳回实体对应的发现");
+        assert_eq!(findings[0]["id"], retained_finding);
+        assert_eq!(visible["coverage"]["risk"], "current");
+        let detail = sandbox.json_data(&["finding", "show", &rejected_finding]);
+        assert_eq!(detail["finding"]["state"], "gone");
+    };
+
+    let run = sandbox.json_data(&["pipeline", "run"]);
+    assert_current();
+    assert_eq!(run["caught_up"], true);
+
+    let reparse = sandbox.json_data(&["doc", "reparse", &rejected_doc, "--until", "graph"]);
+    assert_eq!(reparse["done"], 1);
+    let run = sandbox.json_data(&["pipeline", "run"]);
+    assert_current();
+    assert_eq!(run["caught_up"], true);
+    let current = sandbox.json_data(&["entity", "show", entity]);
+    assert_eq!(current["entity"]["state"], "rejected");
+}
+
+#[test]
 fn grf_002_rpt_001_example_findings_can_be_listed_filtered_and_exported() {
     let Some(sandbox) = production("finding-example") else {
         return;
@@ -216,6 +357,54 @@ fn grf_002_rpt_001_example_findings_can_be_listed_filtered_and_exported() {
             assert!(output.lines().nth(1).unwrap().contains(",\"false\","));
         }
     }
+}
+
+#[test]
+fn grf_008_plt_019_pipeline_retires_finding_after_editing_note() {
+    let Some(sandbox) = production("finding-note-edit") else {
+        return;
+    };
+    let note = sandbox
+        .run_stdin(
+            &["note", "add", "--text", "-", "--no-parse", "--json"],
+            b"username=fixture-reader\npassword=Fict!9v4p2-kNgt8",
+        )
+        .success()
+        .data();
+    let note_id = note["note_id"].as_str().unwrap();
+    sandbox.json_data(&["pipeline", "run"]);
+    let find = || sandbox.json_data(&["finding", "list", "--type", "plaintext_credential"]);
+    let before = find();
+    assert_eq!(before["items"].as_array().unwrap().len(), 1);
+    let finding_id = before["items"][0]["id"].as_str().unwrap();
+
+    let history = sandbox.json_data(&["note", "history", note_id]);
+    let version = history["versions"][0]["version_id"].as_str().unwrap();
+    let edit = sandbox
+        .run_stdin(
+            &[
+                "note",
+                "edit",
+                note_id,
+                "--base-version",
+                version,
+                "--text",
+                "-",
+                "--no-parse",
+                "--json",
+            ],
+            "虚构运维记录，资料已更新。".as_bytes(),
+        )
+        .success()
+        .data();
+    assert_ne!(edit["current_version_id"], version);
+    sandbox.json_data(&["pipeline", "run"]);
+
+    assert_eq!(
+        sandbox.json_data(&["finding", "show", finding_id])["finding"]["state"],
+        "gone"
+    );
+    assert!(find()["items"].as_array().unwrap().is_empty());
 }
 
 // REQ: RPT-002
@@ -321,7 +510,15 @@ fn grf_007_grf_008_decision_recurrence_incremental_and_atomic_export() {
 
     for name in ["fourth.json", "third.json"] {
         import_note(&sandbox, name, value);
-        assert_eq!(sandbox.json_data(&["finding", "run"])["caught_up"], true);
+        let run = sandbox.json_data(&["pipeline", "run", "--segment", "risk"]);
+        let risk = run["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["segment"] == "risk")
+            .unwrap();
+        assert_eq!(risk["processed"], 1);
+        assert_eq!(risk["remaining"], 0);
     }
     let export_all = |name| {
         let path = path_arg(&sandbox.root().join(name));

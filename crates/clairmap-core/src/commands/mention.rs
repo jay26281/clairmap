@@ -8,7 +8,7 @@ use clairmap_contracts::extract_cmd::{
 };
 use clairmap_contracts::{
     audit::{AuditAction, Via},
-    cli::ErrorCode,
+    cli::{CommandAdvice, ErrorCode},
 };
 use serde_json::Value;
 
@@ -241,10 +241,12 @@ fn mention_list(
         .map_err(project_error);
     }
     let masked = params.mask || mask_secrets(engine, &runtime, &session)?;
-    session
+    let (page, incomplete) = session
         .db
-        .read(|view| extract::mention_page(view, &params, masked))
-        .map_err(super::extract::store_failure)
+        .read(|view| extract::mention_page_with_coverage(view, &params, masked))
+        .map_err(super::extract::store_failure)?;
+    mention_coverage_notice(engine, incomplete);
+    Ok(page)
 }
 
 fn mention_show(
@@ -259,7 +261,7 @@ fn mention_show(
             engine.env(),
             &session.id,
             |view, masked| {
-                let detail = extract::mention_show_output(view, &params.id, false)?
+                let (detail, _) = extract::mention_show_output(view, &params.id, false)?
                     .ok_or(ProjectError::NotFound)?;
                 // 顶层为所请求的提及及其证据；遮挡投影省略其源区间。
                 Ok((detail, u64::from(masked)))
@@ -274,11 +276,22 @@ fn mention_show(
         });
     }
     let masked = params.mask || mask_secrets(engine, &runtime, &session)?;
-    session
+    let (detail, incomplete) = session
         .db
         .read(|view| extract::mention_show_output(view, &params.id, masked))
         .map_err(super::extract::store_failure)?
-        .ok_or_else(missing_mention)
+        .ok_or_else(missing_mention)?;
+    mention_coverage_notice(engine, incomplete);
+    Ok(detail)
+}
+
+fn mention_coverage_notice(engine: &Engine, incomplete: bool) {
+    if incomplete {
+        engine.push_advice(CommandAdvice::new(
+            "mention.mask_coverage_incomplete",
+            "部分内容无法核对敏感值覆盖，已整体遮挡相应的值",
+        ));
+    }
 }
 
 fn validate_reveal_entry(engine: &Engine, reveal: bool) -> Result<(), CommandError> {
