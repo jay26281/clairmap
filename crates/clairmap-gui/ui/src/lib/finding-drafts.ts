@@ -14,6 +14,8 @@ export interface PickedEntry {
   title: string;
   state: FindingState;
   disposition?: { disposition: Disposition; reason?: DispositionReason };
+  /** 勾选时已知的“上次处置之后新增的证据”条数（#308）。 */
+  newEvidence?: number;
 }
 
 /** 一条发现在勾选这一刻的样子。 */
@@ -24,6 +26,7 @@ export function pickEntry(item: FindingItem): PickedEntry {
     title: item.title,
     state: item.state,
     ...(item.disposition ? { disposition: { ...item.disposition } } : {}),
+    ...(item.new_evidence_since_decision ? { newEvidence: item.new_evidence_since_decision } : {}),
   };
 }
 
@@ -229,4 +232,20 @@ export function auditFindingRoute(
     return null;
   }
   return { page: "findings", filters: {}, selected: event.target };
+}
+
+// —— 再登记会让新增证据从新决定算起（#308，findings.md 第 6.1 节） ——
+
+/** 单条处置时要不要提醒“提交后，新增证据从这次处置算起”。 */
+export function newEvidenceHint(item: Pick<FindingItem, "new_evidence_since_decision"> | null | undefined): boolean {
+  return (item?.new_evidence_since_decision ?? 0) > 0;
+}
+
+/** 名单里已知有“处置后新增的证据”的条数：本页读到的行优先，不在本页的按勾选时记下的。 */
+export function newEvidenceCount(picked: readonly PickedEntry[], rows: readonly FindingItem[]): number {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return picked.filter((entry) => {
+    const row = byId.get(entry.id);
+    return (row ? (row.new_evidence_since_decision ?? 0) : (entry.newEvidence ?? 0)) > 0;
+  }).length;
 }

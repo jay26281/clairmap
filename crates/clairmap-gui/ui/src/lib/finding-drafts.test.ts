@@ -17,6 +17,8 @@ import {
   initialDraft,
   jumpStillCurrent,
   listAfterLoad,
+  newEvidenceCount,
+  newEvidenceHint,
   offPageCount,
   pickedIds,
   removePicked,
@@ -292,5 +294,33 @@ describe("#305 审计里单条处置的对象可点", () => {
     const source = await readText("../pages/Audit.svelte");
     expect(source).toMatch(/auditFindingRoute\(selected, app\.currentId\)/);
     expect(source).toMatch(/onclick=\{\(\) => navigate\(findingRoute\)\}/);
+  });
+});
+
+describe("#308 再登记会让新增证据从新决定算起：只提醒、不拦", () => {
+  it("有新增证据的给提醒，没有的不给", () => {
+    expect(newEvidenceHint(item("f1", { new_evidence_since_decision: 2 }))).toBe(true);
+    expect(newEvidenceHint(item("f1", { new_evidence_since_decision: 0 }))).toBe(false);
+    expect(newEvidenceHint(item("f1"))).toBe(false);
+    expect(newEvidenceHint(null)).toBe(false);
+    expect(t("findings.decide.new_evidence")).toBe("提交后，新增证据从这次处置算起。");
+  });
+
+  it("批量名单数出已知有这一项的条数（本页的按新读到的，不在本页的按勾选时的）", () => {
+    let picked = togglePicked([], item("f1", { new_evidence_since_decision: 1 }));
+    picked = togglePicked(picked, item("f2"));
+    picked = togglePicked(picked, item("f9", { new_evidence_since_decision: 3 }));
+    expect(newEvidenceCount(picked, [item("f1", { new_evidence_since_decision: 1 }), item("f2")])).toBe(2);
+    expect(newEvidenceCount(picked, [item("f1"), item("f2", { new_evidence_since_decision: 1 })])).toBe(2);
+    expect(newEvidenceCount(togglePicked([], item("f2")), [item("f2")])).toBe(0);
+    expect(t("findings.batch.new_evidence", { count: 2 })).toBe("其中 2 条在上次处置之后有新增证据，提交后新增证据从这次处置算起。");
+  });
+
+  it("模板：提醒放在处置按钮旁，不弹确认、不拦（按钮的可用与否不看它）", async () => {
+    const source = await readText("../pages/Findings.svelte");
+    const form = source.slice(source.indexOf("{#snippet decideForm"), source.indexOf("{#snippet coverageBox"));
+    expect(form).toMatch(/newEvidenceHint\(detail\?\.finding\)/);
+    expect(form).toMatch(/newEvidenceCount\(picked, list\?\.items \?\? \[\]\)/);
+    expect(form).toMatch(/disabled=\{deciding \|\| formParams\(ids, kind\) === null\}/);
   });
 });

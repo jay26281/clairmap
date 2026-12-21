@@ -51,6 +51,8 @@
     initialDraft,
     jumpStillCurrent,
     listAfterLoad,
+    newEvidenceCount,
+    newEvidenceHint,
     offPageCount,
     pickedIds,
     removePicked,
@@ -550,6 +552,8 @@
 {/snippet}
 
 {#snippet decideForm(ids: string[], kind: DraftKind)}
+  <!-- 再登记会让新增证据从这次处置算起（findings.md 第 6.1 节）：按钮旁写一句，不弹确认、不拦（#308） -->
+  {@const newEvidence = kind === "single" ? (newEvidenceHint(detail?.finding) ? 1 : 0) : newEvidenceCount(picked, list?.items ?? [])}
   {#if projectArchived()}
     <div class="muted">{t("findings.decide.archived")}</div>
   {:else}
@@ -576,6 +580,9 @@
         <button type="button" class="primary" disabled={deciding || formParams(ids, kind) === null} onclick={() => decide(ids, kind)}>
           {drafts[kind].action === "reopen" ? t("findings.decide.reopen") : kind === "batch" ? t("findings.decide.submit.batch", { count: ids.length }) : t("findings.decide.submit.one")}
         </button>
+        {#if newEvidence > 0 && drafts[kind].action !== "reopen"}
+          <span class="muted small">{kind === "single" ? t("findings.decide.new_evidence") : t("findings.batch.new_evidence", { count: newEvidence })}</span>
+        {/if}
       </div>
       <ErrorBox error={decideError} />
     </div>
