@@ -16,14 +16,14 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'lane/*-finer-shards']
   pull_request:
   workflow_dispatch:
     inputs:
       validation:
-        description: 全档逐名核对
+        description: 全档验证方式
         type: choice
-        options: [standard, observe]
+        options: [standard, observe, fail, timeout]
         default: standard
 
 permissions:
@@ -190,12 +190,25 @@ jobs:
                {"os":"windows-2022","k":3,"n":4},{"os":"windows-2022","k":4,"n":4}]') }}
     runs-on: ${{ matrix.os }}
     # 正常用时：windows-2022 约 45 分钟，Linux 约 25 分钟；依赖有变、缓存只能部分命中时多十来分钟
-    timeout-minutes: 120
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.validation == 'timeout'
+      && matrix.os == 'windows-2022' && matrix.k == 3 && matrix.n == 4 && 1 || 120 }}
     # 试验：调试信息只留行号表（CARGO_PROFILE_DEV_DEBUG），缩小编译、链接与缓存的体积。改变了 test 的构建输出，
     # 所以第一轮的缓存是冷的，比较时不能拿第一轮比。结果见 PR 描述。不要在这里设 RUSTFLAGS（会取代 +crt-static）。
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
+      - name: 单片失败或超时验证
+        if: github.event_name == 'workflow_dispatch' && (inputs.validation == 'fail' || inputs.validation == 'timeout')
+          && matrix.os == 'windows-2022' && matrix.k == 3 && matrix.n == 4
+        shell: pwsh
+        env:
+          VALIDATION_MODE: ${{ inputs.validation }}
+        run: |
+          if ($env:VALIDATION_MODE -eq 'timeout') {
+            Start-Sleep -Seconds 180
+          }
+          exit 1
+
       - uses: actions/checkout@v4
 
       # Linux 的沙箱 worker 是静态 musl 程序（链接用工具链自带的 rust-lld，见 .cargo/config.toml），不需要系统的 musl 工具链
