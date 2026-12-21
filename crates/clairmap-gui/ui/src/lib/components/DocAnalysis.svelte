@@ -37,7 +37,11 @@
   let busy = $state(false);
   type TemplateTarget = { document: string; candidate: string; project?: string };
   let templatePreview = $state<{ target: TemplateTarget; data: LlmTemplatePreviewResult } | null>(null);
-  let keepColumns = $state<number[]>([]);
+  let selectedColumns = $state<number[]>([]);
+  const templateColumns = $derived(templatePreview ? [
+    ...templatePreview.data.included_columns.map((entry) => ({ ...entry, revoked: false })),
+    ...templatePreview.data.removed_columns.map((entry) => ({ ...entry, revoked: true })),
+  ].sort((left, right) => left.column - right.column) : []);
 
   const archived = $derived(projectArchived());
   const groups = $derived(candidateGroups(list?.candidates ?? []));
@@ -105,7 +109,7 @@
 
   async function previewTemplate(candidate: LlmCandidate): Promise<void> {
     templatePreview = null;
-    keepColumns = [];
+    selectedColumns = [];
     const target = withProject({ document: doc, candidate: candidate.candidate_id });
     busy = true;
     const outcome = await call<LlmTemplatePreviewResult>("llm.template-preview", target);
@@ -117,10 +121,7 @@
     if (!outcome.ok || !outcome.data) {
       return;
     }
-    if (outcome.data.removed_columns.length === 0) {
-      await saveTemplate(target, []);
-      return;
-    }
+    selectedColumns = outcome.data.included_columns.map(({ column }) => column);
     templatePreview = { target, data: outcome.data };
   }
 
@@ -130,13 +131,12 @@
     if (!preview || preview.target.document !== doc || preview.target.project !== (app.currentId ?? undefined)) {
       return;
     }
-    await saveTemplate(preview.target, selectedTemplateColumns(preview.data.removed_columns, keepColumns));
-  }
-
-  async function saveTemplate(target: TemplateTarget, keep_column: string[]): Promise<void> {
     busy = true;
     // 要本人确认：确认框由 Rust 一侧弹出，界面不传 yes。
-    const outcome = await call<LlmTemplateSaveResult>("llm.template-save", { ...target, keep_column });
+    const outcome = await call<LlmTemplateSaveResult>("llm.template-save", {
+      ...preview.target,
+      ...selectedTemplateColumns(preview.data, selectedColumns),
+    });
     busy = false;
     if (!outcome.ok) {
       // 在确认框里点了取消时也走这里（“已取消，没有做任何改动”）。
@@ -258,11 +258,11 @@
           </div>
           {#if templatePreview && templatePreview.target.candidate === candidate.candidate_id && templatePreview.target.document === doc && templatePreview.target.project === (app.currentId ?? undefined)}
             <fieldset class="box">
-              <legend>{t("analysis.template.excluded")}</legend>
-              {#each templatePreview.data.removed_columns as entry (entry.column)}
+              <legend>{t("analysis.template.choose")}</legend>
+              {#each templateColumns as entry (entry.column)}
                 <label class="switch-row small">
-                  <input type="checkbox" value={entry.column} bind:group={keepColumns} />
-                  {t("analysis.template.keep", { n: entry.column, type: label("llm.coltype", entry.label) })}
+                  <input type="checkbox" value={entry.column} bind:group={selectedColumns} />
+                  {t(entry.revoked ? "analysis.template.revoked" : "analysis.template.column", { n: entry.column, type: label("llm.coltype", entry.label) })}
                 </label>
               {/each}
               <div class="row">

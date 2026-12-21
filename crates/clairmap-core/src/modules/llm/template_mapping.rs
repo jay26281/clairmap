@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
-use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::llm_cmd::{
     LlmTask, LlmTemplateColumn, LlmTemplatePreviewResult, LlmTemplateSaveParams,
@@ -443,27 +443,43 @@ struct Selection {
     restored_columns: Vec<LlmTemplateColumn>,
 }
 
+fn requested_columns(
+    values: &[String],
+    is_allowed: impl Fn(&u32) -> bool,
+    invalid: &str,
+) -> Result<BTreeSet<u32>, LlmError> {
+    values
+        .iter()
+        .map(|number| {
+            number
+                .parse::<u32>()
+                .ok()
+                .and_then(|column| column.checked_sub(1))
+                .filter(&is_allowed)
+                .ok_or_else(|| LlmError::Usage(invalid.into()))
+        })
+        .collect()
+}
+
 impl ConfirmationMapping {
     fn scope(&self) -> Result<String, SqlError> {
         serde_json::to_string(&(&self.mapping, &self.revoked)).map_err(|_| SqlError::row_shape(0))
     }
 
-    fn select(self, keep: &[String]) -> Result<Selection, LlmError> {
-        let keep = keep
-            .iter()
-            .map(|number| {
-                number
-                    .parse::<u32>()
-                    .ok()
-                    .and_then(|column| column.checked_sub(1))
-                    .filter(|column| self.revoked.contains(column))
-                    .ok_or_else(|| {
-                        LlmError::Usage(
-                            "只能加回本表已撤销的列，请用确认页中从 1 起算的列号".into(),
-                        )
-                    })
-            })
-            .collect::<Result<BTreeSet<_>, _>>()?;
+    fn select(self, keep: &[String], drop: &[String]) -> Result<Selection, LlmError> {
+        let keep = requested_columns(
+            keep,
+            |column| self.revoked.contains(column),
+            "只能加回本表已撤销的列，请用确认页中从 1 起算的列号",
+        )?;
+        let drop = requested_columns(
+            drop,
+            |column| self.mapping.contains_key(column),
+            "只能排除本表通过核对的列，请用确认页中从 1 起算的列号",
+        )?;
+        if !keep.is_disjoint(&drop) {
+            return Err(LlmError::Usage("同一列不能同时加回和排除".into()));
+        }
         let mut selection = Selection {
             fingerprint: self.fingerprint,
             mapping: Mapping::new(),
@@ -471,16 +487,21 @@ impl ConfirmationMapping {
             restored_columns: Vec::new(),
         };
         for (column, label) in self.mapping {
-            if self.revoked.contains(&column) {
-                let entry = LlmTemplateColumn {
+            let revoked = self.revoked.contains(&column);
+            if drop.contains(&column) || (revoked && !keep.contains(&column)) {
+                selection.removed_columns.push(LlmTemplateColumn {
+                    column: column + 1,
+                    label,
+                    user_excluded: !revoked,
+                });
+                continue;
+            }
+            if revoked {
+                selection.restored_columns.push(LlmTemplateColumn {
                     column: column + 1,
                     label: label.clone(),
-                };
-                if !keep.contains(&column) {
-                    selection.removed_columns.push(entry);
-                    continue;
-                }
-                selection.restored_columns.push(entry);
+                    user_excluded: false,
+                });
             }
             selection.mapping.insert(column, label);
         }
@@ -496,9 +517,18 @@ pub(crate) fn preview(
     let selection = session
         .db
         .read(|view| load_confirmation(view, document, candidate))??
-        .select(&[])?;
+        .select(&[], &[])?;
     Ok(LlmTemplatePreviewResult {
         columns: selection.mapping.len() as u32,
+        included_columns: selection
+            .mapping
+            .into_iter()
+            .map(|(column, label)| LlmTemplateColumn {
+                column: column + 1,
+                label,
+                user_excluded: false,
+            })
+            .collect(),
         removed_columns: selection.removed_columns,
     })
 }
@@ -524,7 +554,7 @@ pub(crate) fn confirmation_text(
         .db
         .read(|view| load_confirmation(view, document, &params.candidate))??;
     let scope = checked_scope(&confirmed, params.if_columns.as_deref())?;
-    let selection = confirmed.select(&params.keep_column)?;
+    let selection = confirmed.select(&params.keep_column, &params.drop_column)?;
     let columns: Vec<_> = selection
         .mapping
         .iter()
@@ -537,9 +567,10 @@ pub(crate) fn confirmation_text(
     for entry in &selection.removed_columns {
         let _ = write!(
             text,
-            "\n去掉了：第 {} 列（{}，本表已撤销）",
+            "\n去掉了：第 {} 列（{}{}）",
             entry.column,
-            entry.name_zh()
+            entry.name_zh(),
+            entry.exclusion_suffix_zh()
         );
     }
     for entry in &selection.restored_columns {
@@ -549,6 +580,9 @@ pub(crate) fn confirmation_text(
             entry.column,
             entry.name_zh()
         );
+    }
+    if session.via == Via::Cli && !selection.mapping.is_empty() {
+        text.push_str("\n升级前的部分撤销可能无法识别。如需排除其他列，请取消后用 --drop-column <列号> 重新运行。");
     }
     Ok((text, scope))
 }
@@ -579,7 +613,7 @@ pub(crate) fn save_confirmed(
         |tx| -> Result<LlmTemplateSaveResult, LlmError> {
             let confirmed = load_confirmation(&tx.query_view(), document, &params.candidate)??;
             checked_scope(&confirmed, params.if_columns.as_deref())?;
-            let selection = confirmed.select(&params.keep_column)?;
+            let selection = confirmed.select(&params.keep_column, &params.drop_column)?;
             let mapping =
                 serde_json::to_string(&selection.mapping).map_err(|_| SqlError::row_shape(0))?;
             let changed = store::save_header_template(tx, &selection.fingerprint, &mapping)?;

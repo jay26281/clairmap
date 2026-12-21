@@ -1,7 +1,7 @@
 {
   "$defs": {
     "LlmTemplateColumn": {
-      "description": "被去掉或加回的一列，只含物理列号与已核对的类型。",
+      "description": "模板确认范围内的一列，只有物理列号、已核对的类型与排除标记。",
       "properties": {
         "column": {
           "description": "从 1 起算的物理列号。",
@@ -12,6 +12,10 @@
         "label": {
           "description": "映射类型。",
           "type": "string"
+        },
+        "user_excluded": {
+          "description": "这次由用户手动排除，且原本会保存。",
+          "type": "boolean"
         }
       },
       "required": [

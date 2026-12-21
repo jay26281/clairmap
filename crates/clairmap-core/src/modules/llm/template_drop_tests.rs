@@ -2,9 +2,9 @@ use clairmap_contracts::extract_cmd::MentionList;
 use clairmap_contracts::ontology::EntityType;
 
 use super::{
-    AuditAction, Engine, ErrorCode, FakeServer, LlmRunReport, OpSpec, Value, Via, add_config,
-    detail, env_and_engine, error_code, json, note_with_text, ok, openai_stream, project,
-    project_events, seed_text,
+    AuditAction, AuditDetail, Engine, ErrorCode, FakeServer, LlmRunReport, OpSpec, Value, Via,
+    add_config, detail, env_and_engine, error_code, json, note_with_text, ok, openai_stream,
+    project, project_events, seed_text,
 };
 
 const SAVE: &str = "llm.template-save";
@@ -21,16 +21,14 @@ fn server(engine: &Engine) -> FakeServer {
 }
 
 fn table(engine: &Engine, name: &str) -> String {
+    table_with_url(engine, name, "https://example.com")
+}
+
+fn table_with_url(engine: &Engine, name: &str, url: &str) -> String {
     let document = note_with_text(engine, name);
     let rows = [
         ["序号", "网址", "域名", "姓名", "部门"],
-        [
-            "10",
-            "https://example.com",
-            "example.com",
-            "王小明",
-            "研发部",
-        ],
+        ["10", url, "example.com", "王小明", "研发部"],
     ];
     let coordinates: Vec<_> = rows
         .iter()
@@ -247,6 +245,106 @@ fn llm_006_template_drop_recognizes_legacy_tombstones() {
 }
 
 #[test]
+fn llm_006_template_drop_manually_excludes_a_legacy_score_only_column() {
+    let (_env, engine) = env_and_engine();
+    let _server = server(&engine);
+    let document = table_with_url(
+        &engine,
+        "旧版仅调评分的表",
+        "https://portal.linlan.edu.cn/login",
+    );
+    let _: Value = ok(&engine, "extract.run", json!({"all": true}));
+    let url_confidence = || {
+        let urls: MentionList = ok(
+            &engine,
+            "mention.list",
+            json!({"doc": document, "entity_type": "url", "include_retired": true}),
+        );
+        assert_eq!(urls.items.len(), 1);
+        let url = &urls.items[0];
+        assert!(!url.retired);
+        assert!(url.rule.as_deref().is_some_and(|rule| rule.contains('/')));
+        url.confidence
+    };
+    let base = url_confidence();
+    let report = run(&engine, &document, "map");
+    assert!(url_confidence() > base, "表头映射应提高网址规则提及的评分");
+
+    let header = candidate(&report, "url")
+        .block_id
+        .as_deref()
+        .expect("网址列表头");
+    let runtime = engine.runtime().expect("状态");
+    let db = project::open_project_db(&runtime.project_env(), &runtime.default_project_id)
+        .expect("项目库");
+    let revoke_detail = || AuditDetail::new().label("op", "column_revoke");
+    let mut op = db
+        .begin_op(
+            OpSpec::new(AuditAction::LlmQueueChange, Via::Cli)
+                .target(runtime.default_project_id.clone())
+                .detail(revoke_detail())
+                .exclusive(),
+        )
+        .expect("旧版撤销开始");
+    let mut retired = 0;
+    op.finish_by_ref_with(revoke_detail(), |tx| {
+        retired = crate::modules::extract::revoke_model_column(tx, &document, header, None)?;
+        Ok::<_, crate::infra::db::SqlError>(())
+    })
+    .expect("旧版撤销完成");
+    assert_eq!(retired, 0);
+    assert!((url_confidence() - base).abs() < f32::EPSILON);
+
+    let mut params = params(&document, &report);
+    let preview: Value = ok(&engine, PREVIEW, params.clone());
+    assert_eq!(preview["removed_columns"], json!([]));
+    assert_eq!(
+        preview["included_columns"],
+        json!([
+            {"column": 2, "label": "url"}, {"column": 3, "label": "domain"},
+            {"column": 4, "label": "person"}, {"column": 5, "label": "department"},
+        ])
+    );
+    assert!(confirmation(&engine, &params).text.contains("第 2 列：url"));
+    params["drop_column"] = json!(["2"]);
+    assert!(
+        confirmation(&engine, &params)
+            .text
+            .contains("去掉了：第 2 列（网址，手动排除）")
+    );
+    let result = save(&engine, &params);
+    assert_eq!(
+        result["removed_columns"],
+        json!([{"column": 2, "label": "url", "user_excluded": true}])
+    );
+    assert_eq!(result["columns"], 3);
+    let audit = project_events(&engine)
+        .into_iter()
+        .find(|event| {
+            event.action == "llm_queue_change" && detail(event, "op") == "header_template_save"
+        })
+        .expect("手动排除的审计");
+    assert_eq!(*detail(&audit, "removed_columns"), json!(["2:url"]));
+    let copy = table_with_url(
+        &engine,
+        "网址列已手动排除的副本",
+        "https://portal.linlan.edu.cn/login",
+    );
+    let reused = run(&engine, &copy, "map");
+    assert_eq!(reused.results[0].calls, 0);
+    assert!(
+        !reused.results[0]
+            .candidates
+            .iter()
+            .any(|row| row.label == "url")
+    );
+    assert_eq!(
+        candidate(&reused, "department").template,
+        "header_template@1"
+    );
+}
+
+#[test]
 fn llm_006_template_drop_preserves_a_preexisting_template() {
     let (_env, engine) = env_and_engine();
     let _server = server(&engine);
@@ -275,6 +373,14 @@ fn llm_006_template_drop_rejects_invalid_columns_and_stale_confirmation() {
     );
     for invalid in ["0", "部门", "5", "42"] {
         params["keep_column"] = json!([invalid]);
+        assert_eq!(
+            error_code(&engine, SAVE, params.clone()),
+            Some(ErrorCode::Usage)
+        );
+    }
+    params["keep_column"] = json!(["4"]);
+    for invalid in ["0", "网址", "1", "4", "42"] {
+        params["drop_column"] = json!([invalid]);
         assert_eq!(
             error_code(&engine, SAVE, params.clone()),
             Some(ErrorCode::Usage)

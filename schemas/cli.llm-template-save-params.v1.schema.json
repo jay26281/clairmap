@@ -12,6 +12,14 @@
       "description": "文档 ID 或前缀。",
       "type": "string"
     },
+    "drop_column": {
+      "default": [],
+      "description": "要手动排除的列号，每项为从 1 起算的整数文本。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "if_columns": {
       "default": null,
       "description": "确认时固定的范围。未提供时由确认流程填入。",

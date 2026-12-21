@@ -937,13 +937,16 @@ pub struct LlmTemplatePreviewParams {
     pub project: Option<String>,
 }
 
-/// 被去掉或加回的一列，只含物理列号与已核对的类型。
+/// 模板确认范围内的一列，只有物理列号、已核对的类型与排除标记。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LlmTemplateColumn {
     /// 从 1 起算的物理列号。
     pub column: u32,
     /// 映射类型。
     pub label: String,
+    /// 这次由用户手动排除，且原本会保存。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_excluded: bool,
 }
 
 impl LlmTemplateColumn {
@@ -971,13 +974,25 @@ impl LlmTemplateColumn {
             _ => "其他",
         }
     }
+
+    /// 展示已排除的列时附在类型之后的说明。
+    pub fn exclusion_suffix_zh(&self) -> &'static str {
+        if self.user_excluded {
+            "，手动排除"
+        } else {
+            "，本表已撤销"
+        }
+    }
 }
 
-/// 只读预览，供用户在确认前选择加回的列。
+/// 只读预览，供用户在确认前选择要保存的列。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LlmTemplatePreviewResult {
     /// 默认拟保存的列数。
     pub columns: u32,
+    /// 默认拟保存的列。
+    #[serde(default)]
+    pub included_columns: Vec<LlmTemplateColumn>,
     /// 默认排除的列。
     pub removed_columns: Vec<LlmTemplateColumn>,
 }
@@ -993,6 +1008,9 @@ pub struct LlmTemplateSaveParams {
     /// 要加回的列号，每项为从 1 起算的整数文本。
     #[serde(default)]
     pub keep_column: Vec<String>,
+    /// 要手动排除的列号，每项为从 1 起算的整数文本。
+    #[serde(default)]
+    pub drop_column: Vec<String>,
     /// 确认时固定的范围。未提供时由确认流程填入。
     #[serde(default)]
     pub if_columns: Option<String>,

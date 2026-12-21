@@ -1,11 +1,15 @@
 // 模型服务的显示与表单（gui.md 6.14 的“模型”、LLM-001、LLM-003、LLM-008）：档位、去向、速度、剩余时间的写法，
 // 与“加一个模型配置”的参数整理。API Key 不经这里：它只在输入框里，提交时直接交给 callWithPassword（LLM-001、红线 8）。
 
-import type { LlmCandidate, LlmConfigView, LlmJobView, LlmKind, LlmTemplateColumn } from "./commands";
+import type { LlmCandidate, LlmConfigView, LlmJobView, LlmKind, LlmTemplatePreviewResult } from "./commands";
 
-/** 用预览确认列的归属，按物理列序组装 `keep_column`。 */
-export function selectedTemplateColumns(columns: readonly LlmTemplateColumn[], selected: readonly number[]): string[] {
-  return columns.filter(({ column }) => selected.includes(column)).map(({ column }) => String(column));
+/** 只提交相对默认列范围变更的选择，沿用命令的字符串列号。 */
+export function selectedTemplateColumns(preview: LlmTemplatePreviewResult, selected: readonly number[]): { keep_column: string[]; drop_column: string[] } {
+  const included = new Set(selected);
+  return {
+    keep_column: preview.removed_columns.filter(({ column }) => included.has(column)).map(({ column }) => String(column)),
+    drop_column: preview.included_columns.filter(({ column }) => !included.has(column)).map(({ column }) => String(column)),
+  };
 }
 
 /** 档位：能力档加资源级，如“2B 档”；没测过、也没手动指定时为空。 */

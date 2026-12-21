@@ -1148,10 +1148,12 @@ export interface LlmColumnRevokeResult {
 export interface LlmTemplateColumn {
   column: number;
   label: string;
+  user_excluded?: boolean;
 }
 
 export interface LlmTemplatePreviewResult {
   columns: number;
+  included_columns: LlmTemplateColumn[];
   removed_columns: LlmTemplateColumn[];
 }
 

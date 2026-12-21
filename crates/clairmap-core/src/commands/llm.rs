@@ -181,6 +181,7 @@ const TEMPLATE_SAVE_ARGS: &[ArgSpec] = &[
         "加回本表已撤销的一列，从 1 起算，可重复指定",
     )
     .many(),
+    ArgSpec::option("drop_column", "列号", "手动排除一列，从 1 起算，可重复指定").many(),
     ArgSpec::option("if_columns", "确认范围", "要求范围与之前取得的确认范围一致"),
 ];
 
@@ -451,7 +452,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         }),
         CommandSpec::engine(
             "llm.template-preview",
-            "预览保存表格映射模板时默认去掉的列",
+            "预览表格映射模板默认保存与去掉的列",
             |engine, params: LlmTemplatePreviewParams| template_preview(engine, &params).map(Reply::ok),
         )
         .args(TEMPLATE_PREVIEW_ARGS)
@@ -956,7 +957,7 @@ fn template_confirmation(
         text,
         params: json!({
             "project": session.id, "document": document, "candidate": params.candidate,
-            "keep_column": params.keep_column, "if_columns": scope,
+            "keep_column": params.keep_column, "drop_column": params.drop_column, "if_columns": scope,
         }),
     }))
 }
