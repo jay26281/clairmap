@@ -14,7 +14,7 @@
 //!    - 笔记（提示 `md`）→ `clairmap.text`，`detected = md`；
 //!    - 其余 → `clairmap.text`，`detected = text`；
 //!    - `.conf`、`.cfg`、`.cnf`、没有扩展名：按内容特征（第一个非空白字符 `{` / `[` → json；`<` → xml / plist；
-//!      行首 `key:` → yaml；`[section]` → ini；`key = value` → ini / properties；否则文本），文本类之间不算不符（D52 第 7 点）。
+//!      行首 `key:` → yaml；`[section]` → ini；`key = value` → ini；否则文本），文本类之间不算不符（D52 第 7 点）。
 //!      没有扩展名时再看是不是日志（`plain::looks_like_log`）：是 → `detected = log`。
 //!    - 切片 5 轨道 K（D66 第 4、5 点）：`.conf` / `.cfg` / `.cnf` / 没有扩展名的文本先认 WireGuard
 //!      （`[Interface]` / `[Peer]` 加 WireGuard 的键）与 ssh_config（`Host` 行加 OpenSSH 关键字），都不是再按配置格式；
@@ -29,7 +29,7 @@
 //! - 第一个非空白字符 `{` → json；`[` 开头先区分 JSON 数组与方括号行；
 //! - `<` 开头：前 1 KiB 里出现 `<plist` → plist，否则 xml；
 //! - 非空、非注释的行里，`key: value` / `key:`（`:` 后是空白或行尾）占多数且没有 `=` → yaml；
-//! - `[section]` 或多数行是 `key = value` → ini（properties / .env 只按扩展名）。
+//! - `[section]` 或多数行是 `key = value` → ini（properties / .env 只按扩展名）。两个分支判断键时都先去掉首尾空白。
 //! - INI 嗅探核对前 60 个非空、非注释行：方括号日志行（`[…] 正文` 或方括号内以时间戳起头）达到半数时按文本处理，避免混合日志里的赋值行主导判定。
 //!   `[…] ; …` 结合这段样本判定：有方括号时间标签或符合多行日志时间特征时计为日志，其余按带注释的节名处理。
 //!   节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
@@ -470,11 +470,11 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
             continue;
         };
         let (key, sep, rest) = (
-            &line[..key_end],
+            line[..key_end].trim(),
             line.as_bytes()[key_end],
             &line[key_end + 1..],
         );
-        let key_ok = !key.trim().is_empty()
+        let key_ok = !key.is_empty()
             && !key.contains(' ')
             && !key.starts_with('"')
             && !key.starts_with('\'');
@@ -745,6 +745,37 @@ mod tests {
                 let (parser, detected, _, _) = parse_of(sample, hint);
                 assert_eq!((parser, detected.as_str()), (TextParser::Config, "ini"));
             }
+        }
+    }
+
+    #[test]
+    fn prs_002_conf_accepts_whitespace_around_key_value_separator() {
+        let cases: &[(&[u8], &str)] = &[
+            (b"secret = example\n", "ini"),
+            (b"secret \t=\t example\n", "ini"),
+            (b"secret=example\n", "ini"),
+            (
+                b"client example {\n  ipaddr = 192.0.2.1\n\tsecret = example\n}\n",
+                "ini",
+            ),
+            (b"name : example\nport : 8080\n", "yaml"),
+        ];
+        for (head, expected) in cases {
+            for hint in [None, Some("conf"), Some("cfg"), Some("cnf")] {
+                let (parser, detected, _, _) = parse_of(head, hint);
+                assert_eq!((parser, detected.as_str()), (TextParser::Config, *expected));
+            }
+        }
+    }
+
+    #[test]
+    fn prs_002_conf_still_detects_non_key_value_blocks_as_text() {
+        for head in [
+            &b"server {\n    listen 8080;\n    server_name example.test;\n}\n"[..],
+            b"two words = example\ntwo words : example\n",
+        ] {
+            let (parser, detected, _, _) = parse_of(head, Some("conf"));
+            assert_eq!((parser, detected.as_str()), (TextParser::Text, "text"));
         }
     }
 
