@@ -40,6 +40,7 @@
     listParams,
     resumeOffered,
   } from "../lib/findings";
+  import { offPageCount, pickedIds, removePicked, togglePicked, type PickedEntry } from "../lib/finding-drafts";
   import { timeText } from "../lib/format";
   import { pickPaths } from "../lib/ipc";
   import { windowParts } from "../lib/graph";
@@ -165,10 +166,15 @@
   const runResume = $derived(available("finding.run"));
 
   // —— 多选与批量处置 ——
-  let picked = $state<string[]>([]);
-  function togglePick(id: string): void {
-    picked = picked.includes(id) ? picked.filter((entry) => entry !== id) : [...picked, id];
+  // 名单记下勾选时的样子（等级、标题、编号、状态），不从当前这一页推出来：不在本页的条目照样留着、照样能发。
+  let picked = $state<PickedEntry[]>([]);
+  function togglePick(item: FindingItem): void {
+    picked = togglePicked(picked, item);
   }
+  function isPicked(id: string): boolean {
+    return picked.some((entry) => entry.id === id);
+  }
+  const offPage = $derived(offPageCount(picked, list?.items));
 
   // —— 详情 ——
   let detail = $state<FindingShow | null>(null);
@@ -459,11 +465,12 @@
   {#if item.acceptance_expired}<span class="tag warn-tag">{t("findings.tag.expired")}</span>{/if}
 {/snippet}
 
-{#snippet findingRow(item: FindingItem)}
+<!-- pickable：主列表的行可勾进批量名单；详情里“其他发现”的行不画复选框（#281）。 -->
+{#snippet findingRow(item: FindingItem, pickable: boolean)}
   {@const value = subjectText(item.subject)}
   <div class="finding-row">
-    {#if decideOn}
-      <input type="checkbox" class="row-pick" aria-label={t("findings.select.row")} checked={picked.includes(item.id)} onchange={() => togglePick(item.id)} />
+    {#if decideOn && pickable}
+      <input type="checkbox" class="row-pick" aria-label={t("findings.select.row")} checked={isPicked(item.id)} onchange={() => togglePick(item)} />
     {/if}
     <button type="button" class="item" class:on={item.id === selected} onclick={() => select(item.id)}>
       <span class="item-main">
@@ -694,14 +701,27 @@
           <strong>{t("findings.batch.count", { count: picked.length })}</strong>
           <button type="button" class="link" onclick={() => (picked = [])}>{t("findings.batch.clear")}</button>
         </div>
+        {#if offPage > 0}<div class="muted small">{t("findings.batch.offpage", { count: offPage })}</div>{/if}
+        <!-- 名单沿用 ul.paths 的样式（可滚动、每行一条），不另加样式 -->
+        <ul class="paths batch-list">
+          {#each picked as entry (entry.id)}
+            <li>
+              {@render severityTag(entry.severity)}
+              <span class="ell grow">{entry.title}</span>
+              <span class="mono muted small">{entry.id}</span>
+              <span class={`tag finding-${entry.state}`}>{label("finding.state", entry.state)}</span>
+              <button type="button" class="icon-button" title={t("findings.batch.remove")} aria-label={t("findings.batch.remove")} onclick={() => (picked = removePicked(picked, entry.id))}><Icon name="close" size={12} /></button>
+            </li>
+          {/each}
+        </ul>
         {#if picked.length > 1000}<div class="muted">{t("findings.batch.limit")}</div>{/if}
-        {@render decideForm(picked)}
+        {@render decideForm(pickedIds(picked))}
       </div>
     {/if}
 
     <div class="rows">
       {#each list?.items ?? [] as item (item.id)}
-        {@render findingRow(item)}
+        {@render findingRow(item, true)}
       {:else}
         {#if !listLoading}
           <div class="empty">{coverage && coverage.risk !== "current" ? t("findings.empty.partial") : t("findings.empty")}</div>
@@ -863,7 +883,7 @@
             <div class="section-title">{t("findings.detail.related")}</div>
             <div class="rows">
               {#each detail.related as item (item.id)}
-                {@render findingRow(item)}
+                {@render findingRow(item, false)}
               {/each}
             </div>
           {/if}
