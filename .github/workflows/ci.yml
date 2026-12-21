@@ -16,7 +16,7 @@ name: ci
 
 on:
   push:
-    branches: [main, 'lane/*-finer-shards']
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
