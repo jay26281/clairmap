@@ -912,6 +912,47 @@ pub(crate) fn mention_page(
     Ok(rows)
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::modules::extract) struct MentionDetailRows {
+    pub(in crate::modules::extract) candidates: bool,
+    pub(in crate::modules::extract) children: bool,
+}
+
+/// 按页复用两个存在性查询。匹配谓词与下面的逐条读取相同；子提及仍由逐条读取核对文档可见性。
+pub(in crate::modules::extract) fn mention_detail_rows(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<HashMap<String, MentionDetailRows>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    Ok(view
+        .query_all(
+            "SELECT source.mention_id,
+                EXISTS (SELECT 1 FROM ext_mention AS candidate
+                        WHERE candidate.document_id = source.document_id
+                          AND candidate.block_id = source.block_id
+                          AND candidate.span_start = source.span_start
+                          AND candidate.span_end = source.span_end
+                          AND candidate.mention_id <> source.mention_id
+                          AND candidate.deleted = 0),
+                EXISTS (SELECT 1 FROM ext_mention AS child
+                        WHERE child.parent_id = source.mention_id AND child.deleted = 0)
+             FROM json_each(?1) AS ids
+             JOIN ext_mention AS source ON source.mention_id = ids.value",
+            &[Param::from(ids.as_str())],
+            |row| {
+                Ok((
+                    row.get_text(0)?,
+                    MentionDetailRows {
+                        candidates: row.get_i64(1)? != 0,
+                        children: row.get_i64(2)? != 0,
+                    },
+                ))
+            },
+        )?
+        .into_iter()
+        .collect())
+}
+
 /// `mention show` 的同区间其他候选：同一文档、同一块、同一区间上别的提及（生效的），按类型与提及 ID 排序。
 pub(crate) fn same_span_candidates(
     view: &Query<'_>,
