@@ -333,6 +333,12 @@ impl Db {
             .set_prepared_statement_cache_capacity(capacity);
     }
 
+    /// 批量读取可保留更多库页，减少重复读入。大小仅作用于本读连接。
+    pub(crate) fn set_reader_page_cache_kib(&self, kib: u32) {
+        let conn = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = authorizer::internal(|| conn.pragma_update(None, "cache_size", -i64::from(kib)));
+    }
+
     /// 批量更新可在提交前保留更多加密库页，减少中途反复写回。大小仅作用于本连接。
     pub(crate) fn set_writer_page_cache_kib(&self, kib: u32) {
         let writer = self.core.lock_writer();
