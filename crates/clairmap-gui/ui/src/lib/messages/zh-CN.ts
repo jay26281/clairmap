@@ -1670,6 +1670,7 @@ export const zhCN = {
   "findings.detail.counts.low": "（其中低置信度 {count}）",
   "findings.detail.remediation": "处置建议",
   "findings.detail.decide": "处置",
+  "findings.detail.loading": "正在读取这一条，读到之前不能处置、不能跳原文。",
   "findings.detail.history": "处置历史",
   "findings.detail.history.none": "还没有处置过。",
   "findings.detail.history.until": "到期 {date}",

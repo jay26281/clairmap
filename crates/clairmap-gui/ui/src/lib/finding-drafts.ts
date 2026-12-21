@@ -1,6 +1,6 @@
 // 发现页的处置草稿与批量名单（gui.md 第 13.36 节）：单条与批量各用各的草稿，批量名单记下勾选时的样子。
 // 这里只放不依赖界面状态的纯函数，页面（pages/Findings.svelte）调用它们，测试直接测它们。
-import type { DecideAction, Disposition, DispositionReason, FindingItem, FindingState, Severity } from "./findings";
+import type { DecideAction, Disposition, DispositionReason, FindingItem, FindingShow, FindingState, Severity } from "./findings";
 
 /**
  * 批量名单里的一条：勾选时记下等级、标题、编号、状态与处置。名单不从当前这一页推出来，
@@ -85,4 +85,25 @@ export function batchDraftAfterPicks(draft: DecideDraft, picked: readonly Picked
 /** 提交成功之后的草稿：批量的回初始（名单也清空）；单条的保留动作、清掉原因、备注与到期日。 */
 export function draftAfterDecide(draft: DecideDraft, kind: keyof DecideDrafts): DecideDraft {
   return kind === "batch" ? initialDraft() : { action: draft.action, reason: "", note: "", until: "" };
+}
+
+// —— 详情与当前选中的对得上 ——
+
+/**
+ * 详情是不是当前选中的那一条（#284）：换详情的读取期间，`detail` 还是上一条。
+ * 发现合并过时核心返回新的那条并带 `requested_id`，按请求的编号算对上。
+ */
+export function detailMatches(detail: FindingShow | null, selected: string | null): boolean {
+  return detail !== null && selected !== null && (detail.requested_id ?? detail.finding.id) === selected;
+}
+
+/** 跳原文的那一刻：点的时候选中的是哪条、是第几次跳。 */
+export interface JumpTicket {
+  selected: string | null;
+  step: number;
+}
+
+/** 读完原文位置回来时还该不该跳：选中的发现变了，或者又点了别的证据，就不跳。 */
+export function jumpStillCurrent(ticket: JumpTicket, now: JumpTicket): boolean {
+  return ticket.selected === now.selected && ticket.step === now.step;
 }

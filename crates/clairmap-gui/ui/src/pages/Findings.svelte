@@ -41,10 +41,12 @@
   } from "../lib/findings";
   import {
     batchDraftAfterPicks,
+    detailMatches,
     draftAfterDecide,
     draftForAction,
     draftsOnSelect,
     initialDraft,
+    jumpStillCurrent,
     offPageCount,
     pickedIds,
     removePicked,
@@ -304,11 +306,16 @@
   async function openEvidence(item: FindingEvidence, key: string): Promise<void> {
     const ref = item.reference;
     jumpStep += 1;
+    // 读原文位置要等一会儿：回来时选中的发现变了、或又点了别的证据，就不跳（#284）
+    const ticket = { selected, step: jumpStep };
     if (ref.kind === "mention") {
       let snippet = snippets[key];
       const params = evidenceLocateParams(item, app.currentId);
       if (snippet?.state !== "exact" && snippet?.state !== "superseded" && params && available("doc.locate")) {
         const outcome = await call<DocLocate>("doc.locate", params);
+        if (!jumpStillCurrent(ticket, { selected, step: jumpStep })) {
+          return;
+        }
         const data = outcome.data;
         snippet = data?.state === "exact" ? { state: "exact", located: data } : data?.state === "superseded" ? { state: "superseded" } : { state: "none" };
         snippets[key] = snippet;
@@ -774,6 +781,9 @@
         <ErrorBox error={detailError} />
         {#if detail && summary}
           {@const fd = detail.finding}
+          <!-- 换详情的读取期间 detail 还是上一条：只读内容照常显示，处置表单与证据入口不画（#284） -->
+          {@const current = detailMatches(detail, selected)}
+          {#if !current}<div class="muted small" role="status">{t("findings.detail.loading")}</div>{/if}
           {#if detail.requested_id}<div class="box notice">{t("findings.detail.requested")}</div>{/if}
           {#if fd.calculation_state === "gone"}<div class="box notice">{t("findings.detail.gone")}</div>{/if}
           <dl class="facts">
@@ -853,31 +863,34 @@
 
           <div class="section-title">{t("findings.detail.evidence")}</div>
           {#if fd.truncated}<div class="muted small">{t("findings.detail.evidence.truncated")}</div>{/if}
-          {#each detail.evidence as item, index (evidenceKey(item, index))}
-            {@render evidenceItem(item, index)}
-          {/each}
-          {#if detail.next_cursor}
-            <button type="button" class="link" disabled={moreLoading} onclick={moreEvidence}>{t("findings.detail.evidence.more")}</button>
-          {/if}
-          {#if detail.evidence_counts.length > 0}
-            <div class="section-title">{t("findings.detail.counts")}</div>
-            {#each detail.evidence_counts as entry (`${entry.document_id}:${entry.category}`)}
-              <button type="button" class="evid" onclick={() => navigate({ page: "docs", filters: {}, doc: entry.document_id })}>
-                <span class="evid-loc">
-                  <Icon name="file" size={14} />
-                  <span class="ell"><SafeText value={names[entry.document_id] || "…"} /></span>
-                  <span class="spacer"></span>
-                  <span>{label("finding.category", entry.category)} × {entry.count}</span>
-                  {#if entry.low_confidence_count}<span class="muted small">{t("findings.detail.counts.low", { count: entry.low_confidence_count })}</span>{/if}
-                </span>
-              </button>
+          {#if current}
+            {#each detail.evidence as item, index (evidenceKey(item, index))}
+              {@render evidenceItem(item, index)}
             {/each}
+            {#if detail.next_cursor}
+              <button type="button" class="link" disabled={moreLoading} onclick={moreEvidence}>{t("findings.detail.evidence.more")}</button>
+            {/if}
+            {#if detail.evidence_counts.length > 0}
+              <div class="section-title">{t("findings.detail.counts")}</div>
+              {#each detail.evidence_counts as entry (`${entry.document_id}:${entry.category}`)}
+                <button type="button" class="evid" onclick={() => navigate({ page: "docs", filters: {}, doc: entry.document_id })}>
+                  <span class="evid-loc">
+                    <Icon name="file" size={14} />
+                    <span class="ell"><SafeText value={names[entry.document_id] || "…"} /></span>
+                    <span class="spacer"></span>
+                    <span>{label("finding.category", entry.category)} × {entry.count}</span>
+                    {#if entry.low_confidence_count}<span class="muted small">{t("findings.detail.counts.low", { count: entry.low_confidence_count })}</span>{/if}
+                  </span>
+                </button>
+              {/each}
+            {/if}
+
           {/if}
 
           <div class="section-title">{t("findings.detail.remediation")}</div>
           <div class="remediation">{fd.remediation}</div>
 
-          {#if decideOn}
+          {#if decideOn && current}
             <div class="section-title">{t("findings.detail.decide")}</div>
             {@render decideForm([summary.id], "single")}
           {/if}

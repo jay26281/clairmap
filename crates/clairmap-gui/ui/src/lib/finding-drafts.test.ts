@@ -3,13 +3,15 @@
 // REQ: GRF-007
 import { describe, expect, it } from "vitest";
 
-import { decideParams, type FindingItem } from "./findings";
+import { decideParams, type FindingItem, type FindingShow } from "./findings";
 import {
   batchDraftAfterPicks,
+  detailMatches,
   draftAfterDecide,
   draftForAction,
   draftsOnSelect,
   initialDraft,
+  jumpStillCurrent,
   offPageCount,
   pickedIds,
   removePicked,
@@ -119,5 +121,48 @@ describe("#282 #283 #285 单条与批量各用各的草稿", () => {
   it("按钮写“处置这一条”“处置已选的 N 条”", () => {
     expect(t("findings.decide.submit.one")).toBe("处置这一条");
     expect(t("findings.decide.submit.batch", { count: 3 })).toBe("处置已选的 3 条");
+  });
+});
+
+describe("#284 换详情的读取期间，旧详情不能提交、不能跳原文", () => {
+  function show(id: string, requested?: string): FindingShow {
+    return {
+      finding: item(id) as FindingShow["finding"],
+      impact: [],
+      non_client_impact: [],
+      evidence: [],
+      evidence_counts: [],
+      decisions: [],
+      related: [],
+      ...(requested ? { requested_id: requested } : {}),
+    };
+  }
+
+  it("详情与 selected 对不上时不算当前的详情", () => {
+    expect(detailMatches(show("f1"), "f1")).toBe(true);
+    expect(detailMatches(show("f1"), "f2")).toBe(false);
+    expect(detailMatches(show("f1"), null)).toBe(false);
+    expect(detailMatches(null, "f1")).toBe(false);
+  });
+
+  it("合并的编号按 requested_id 算对上", () => {
+    expect(detailMatches(show("f_new", "f_old"), "f_old")).toBe(true);
+    expect(detailMatches(show("f_new", "f_old"), "f_new")).toBe(false);
+  });
+
+  it("doc.locate 回来时 selected 已变或又点了别的证据，不跳", () => {
+    expect(jumpStillCurrent({ selected: "f1", step: 3 }, { selected: "f1", step: 3 })).toBe(true);
+    expect(jumpStillCurrent({ selected: "f1", step: 3 }, { selected: "f2", step: 3 })).toBe(false);
+    expect(jumpStillCurrent({ selected: "f1", step: 3 }, { selected: "f1", step: 4 })).toBe(false);
+  });
+
+  it("模板：处置表单与证据入口只在详情对得上时画；openEvidence 在 doc.locate 之后核对", async () => {
+    const source = await readText("../pages/Findings.svelte");
+    expect(source).toMatch(/\{@const current = detailMatches\(detail, selected\)\}/);
+    expect(source).toMatch(/\{#if decideOn && current\}/);
+    expect(source).toMatch(/\{#if current\}\s*\{#each detail\.evidence as item/);
+    const open = source.slice(source.indexOf("async function openEvidence"), source.indexOf("function openSubject"));
+    const afterLocate = open.slice(open.indexOf('await call<DocLocate>("doc.locate"'));
+    expect(afterLocate).toMatch(/if \(!jumpStillCurrent\(ticket, \{ selected, step: jumpStep \}\)\) \{\s*return;/);
   });
 });
