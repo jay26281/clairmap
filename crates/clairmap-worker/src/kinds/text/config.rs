@@ -16,7 +16,9 @@
 //!
 //! 每种格式都先把整份输入读进内存（配置文件不是 1 GB 的日志；受取数配额约束，超出的字节计为略去并标 `truncated`），
 //! 在缓冲区上解析，把块描述攒进 [`Collected`]；**只有整份文档解析成功才发射**——语法错误或超过嵌套深度时一个块都不发，
-//! 返回 [`ConfigOutcome::Fallback`]，调用方按 `clairmap.text` 的行组分块从头重来。这样“不要产出半份结果后再失败”由构造保证。
+//! 返回 [`ConfigOutcome::Fallback`]，调用方按 `clairmap.text` 的行组分块从头重来。
+//! 发块前逐行核对源文，只接受能对上键路径、值、正文、合法语法或已精确计入略去的范围。
+//! 少量未交代的原文另出段落，多于比例线时按行组分块。两种情况都以元数据块报告首个未交代行号和总数。
 //!
 //! # 安全（SBX-002、SBX-005、PRS-005）
 //!
@@ -36,6 +38,7 @@ use super::source::{Source, SourceError};
 use crate::frame::{ConnError, IrSink};
 
 mod common;
+mod coverage;
 mod dotenv;
 mod ini;
 mod ipynb;
@@ -44,6 +47,9 @@ mod properties;
 mod toml;
 mod xml;
 mod yaml;
+
+#[cfg(test)]
+mod line_probe_tests;
 
 #[cfg(test)]
 mod structure_tests {
@@ -226,7 +232,7 @@ impl ConfigFormat {
 ///   并带上已经读过的输入（调用方从头按纯文本重来；为简单起见调用方把 `source` 重新打开：实现时由轨道 T2 决定是这里内联退回
 ///   还是返回后由调用方处理，签名两种都支持）；
 /// - `quality` 含 `partial_failure` 当且仅当有值解析失败但仍产出了块，或者输入里有不合法的字节序列（换成了 U+FFFD）；
-/// - `stats`：`blocks` 是发出的块数；`omitted_bytes` 是解析阶段截掉（键、值、注释）与因上限没攒的字节数，
+/// - `stats`：`blocks` 是发出的块数；`omitted_blocks` 是解析阶段略去的整块数；`omitted_bytes` 是解析阶段截掉（键、值、注释）与因上限没攒的字节数，
 ///   `truncated_texts` 是截断文本数——发射器不知道这两项，由调用方并入 `done.stats`。
 pub(crate) fn parse<S: Source, Sink: IrSink>(
     source: &mut S,
@@ -251,14 +257,14 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
         // 超过配置文档上限就不再往下读：反正要退回行组分块（调用方从头流式处理）。先读完整个输入再判断会让
         // 内存随输入线性涨——1 GiB 的 `.json` 会一直读到取数配额用尽（最多输入长度的 16 倍）
         if raw.len() > common::MAX_DOCUMENT_BYTES {
-            return Ok(ConfigOutcome::Fallback);
+            return Ok(ConfigOutcome::fallback(Vec::new()));
         }
     }
     // 配额用尽时没读的字节：只在真的按配置解析成功时才计为略去（退回行组分块时由调用方从头处理）
     let unread = source.unread();
     // 配置文件不会到 1 GiB；真有这么大就不按配置解析（退回行组分块，那里是流式的）
     if raw.len() > common::MAX_DOCUMENT_BYTES {
-        return Ok(ConfigOutcome::Fallback);
+        return Ok(ConfigOutcome::fallback(Vec::new()));
     }
     let decoded = common::decode(&raw, encoding);
     let invalid = decoded.invalid;
@@ -284,44 +290,53 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
             Vec::new(),
         ));
     }
-    let lines = common::LineIndex::new(&text);
     let mut collected = common::Collected::default();
     collected.max_blocks = task.limits.max_blocks as usize;
     collected.max_bytes = usize::try_from(task.limits.output_stop).unwrap_or(usize::MAX);
     collected.structure = emitter.structure_enabled();
-    let ok = match format {
-        ConfigFormat::Json => json::parse(&text, &lines, &mut collected),
-        ConfigFormat::Yaml => yaml::parse(&text, &lines, &mut collected),
-        ConfigFormat::Toml => toml::parse(&text, &lines, &mut collected),
-        ConfigFormat::Xml => xml::parse(&text, &lines, &mut collected, false),
-        ConfigFormat::PlistXml => xml::parse(&text, &lines, &mut collected, true),
-        ConfigFormat::Ini => ini::parse(&text, &lines, &mut collected),
-        ConfigFormat::Properties => properties::parse(&text, &lines, &mut collected),
-        ConfigFormat::DotEnv => dotenv::parse(&text, &lines, &mut collected),
-    };
-    if !ok {
+    let lines = common::LineIndex::new(&text);
+    if !collect(&text, &lines, format, &mut collected) {
         // 一个块都没发过：调用方从头按纯文本重来，并标 partial_failure
-        return Ok(ConfigOutcome::Fallback);
+        return Ok(ConfigOutcome::fallback(collected.external_refs));
     }
-    if unread > 0 {
-        emitter.skip(usize::try_from(unread).unwrap_or(usize::MAX));
+    let structured_count = collected.blocks.len();
+    if let Some(missing) = collected.coverage.missing(&text, format) {
+        if missing.needs_plain_text() {
+            return Ok(ConfigOutcome::Fallback {
+                missing: Some(missing),
+                external: collected.external_refs,
+            });
+        }
+        collected.quality.push(QualityFlag::PartialFailure);
+        let coverage = std::mem::take(&mut collected.coverage);
+        for line in missing.rows() {
+            let (start, end) = lines.range(line);
+            coverage.visit_line(&text[start..end], start, format, |range| {
+                collected.paragraph(&text[range.clone()], range.start, range.end, &lines);
+            });
+        }
+        collected.blocks.insert(
+            structured_count,
+            common::Pending {
+                spec: missing.notice("保留结构化块并补存原文"),
+            },
+        );
     }
-    // 按在源文件里出现的顺序产出（键值与注释交错，定位才是单调的）
-    collected
-        .blocks
+    // 先按源位置发原有块，再发提示和补文，既有块序与发射优先级不受补文影响。
+    collected.blocks[..structured_count]
         .sort_by_key(|pending| pending.spec.locator.source_span.map(|s| s.start));
     let mut sent = 0u32;
     for pending in collected.blocks {
-        if emitter.stopped() {
-            emitter.skip(pending.spec.text.len());
-            continue;
-        }
         if emitter.emit(sink, pending.spec)?.is_some() {
             sent = sent.saturating_add(1);
         }
     }
+    if unread > 0 {
+        emitter.skip(usize::try_from(unread).unwrap_or(usize::MAX));
+    }
     let stats = DoneStats {
         blocks: sent,
+        omitted_blocks: collected.omitted,
         // 解析阶段截掉与因上限没攒的字节数、截断文本数：由调用方并入 `done.stats`
         omitted_bytes: collected.omitted_bytes,
         truncated_texts: collected.truncated,
@@ -343,13 +358,44 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     ))
 }
 
+fn collect(
+    text: &str,
+    lines: &common::LineIndex,
+    format: ConfigFormat,
+    out: &mut common::Collected,
+) -> bool {
+    out.coverage = coverage::Coverage::new(text.len());
+    match format {
+        ConfigFormat::Json => json::parse(text, lines, out),
+        ConfigFormat::Yaml => yaml::parse(text, lines, out),
+        ConfigFormat::Toml => toml::parse(text, lines, out),
+        ConfigFormat::Xml => xml::parse(text, lines, out, false),
+        ConfigFormat::PlistXml => xml::parse(text, lines, out, true),
+        ConfigFormat::Ini => ini::parse(text, lines, out),
+        ConfigFormat::Properties => properties::parse(text, lines, out),
+        ConfigFormat::DotEnv => dotenv::parse(text, lines, out),
+    }
+}
+
 /// `clairmap.config` 的结果。不实现 `Debug`：外部引用的目标是资料内容。
 #[derive(Clone, PartialEq)]
 pub(crate) enum ConfigOutcome {
     /// 成功：计数、质量标记、外部引用（只记录，PRS-005）。
     Parsed(TextOutcome, Vec<WireExternalRef>),
-    /// 解析失败：调用方按 `clairmap.text` 的行组分块重来，并标 `partial_failure`。
-    Fallback,
+    /// 调用方按行组分块重来，另外发出已经确定的外部引用。
+    Fallback {
+        missing: Option<coverage::MissingLines>,
+        external: Vec<WireExternalRef>,
+    },
+}
+
+impl ConfigOutcome {
+    fn fallback(external: Vec<WireExternalRef>) -> Self {
+        Self::Fallback {
+            missing: None,
+            external,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -500,14 +546,21 @@ mod tests {
     fn parsed(outcome: Result<ConfigOutcome, ConnError>) -> (TextOutcome, Vec<WireExternalRef>) {
         match outcome.expect("会话不该出错") {
             ConfigOutcome::Parsed(outcome, refs) => (outcome, refs),
-            ConfigOutcome::Fallback => panic!("应当解析成功"),
+            ConfigOutcome::Fallback { missing: None, .. } => panic!("应当解析成功"),
+            ConfigOutcome::Fallback {
+                missing: Some(missing),
+                ..
+            } => panic!(
+                "逐行核对失败：首个未交代行 {}，共 {} 行",
+                missing.first, missing.count
+            ),
         }
     }
 
     fn assert_fallback(outcome: Result<ConfigOutcome, ConnError>, blocks: &[WireBlock]) {
         assert!(matches!(
             outcome.expect("会话不该出错"),
-            ConfigOutcome::Fallback
+            ConfigOutcome::Fallback { missing: None, .. }
         ));
         assert!(blocks.is_empty(), "失败时不得产出半份结果");
     }
@@ -559,11 +612,102 @@ mod tests {
             "顶层标量：键为空串"
         );
         // 嵌套数组与空容器
-        let (_, blocks) = run(ConfigFormat::Json, r#"{"a":[[1,2],[],{}],"b":{}}"#);
+        let (_, blocks) = run(ConfigFormat::Json, r#"{"a":[[1,2],[],{}]}"#);
         let kv = key_values(&blocks);
         assert_eq!(kv[0].0, "a[0][0]");
         assert_eq!(kv[1].0, "a[0][1]");
         assert_eq!(kv.len(), 2);
+    }
+
+    #[test]
+    fn prs_007_config_gate_rejects_unrepresented_content_in_other_formats() {
+        for (format, text, first) in [
+            (ConfigFormat::Toml, "used = true\n[unused]\n", 2),
+            (ConfigFormat::Xml, "<root>yes</root>\noutside\n", 2),
+            (ConfigFormat::DotEnv, "USED=true # unrepresented tail\n", 1),
+        ] {
+            let (outcome, blocks) = run(format, text);
+            assert!(
+                matches!(
+                    outcome.unwrap(),
+                    ConfigOutcome::Fallback { missing: Some(missing), .. }
+                        if missing.first == first && missing.count == 1
+                ),
+                "该格式应报告未被出块交代的源文：{format:?}"
+            );
+            assert!(blocks.is_empty(), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn prs_007_config_gate_supplements_only_the_uncovered_part_of_a_line() {
+        let text = "A=first # 未保存尾文\nB=second\nC=third\nD=fourth\nE=fifth\nF=sixth\n";
+        let (outcome, blocks) = run(ConfigFormat::DotEnv, text);
+        let (outcome, _) = parsed(outcome);
+        assert_eq!(key_values(&blocks).len(), 6);
+        assert_eq!(key_values(&blocks)[0].1, "first");
+        assert_eq!(comments(&blocks), [(" # 未保存尾文".into(), 1)]);
+        assert_eq!(blocks.len(), 8);
+        assert_eq!(outcome.stats.omitted_blocks, 0);
+        assert_eq!(outcome.stats.omitted_bytes, 0);
+        assert_eq!(outcome.quality, [QualityFlag::PartialFailure]);
+    }
+
+    #[test]
+    fn prs_007_config_named_empty_collections_keep_their_keys() {
+        for (format, text) in [
+            (
+                ConfigFormat::Json,
+                "{\"used\": true, \"array\": [], \"object\": {}}",
+            ),
+            (ConfigFormat::Yaml, "used: true\narray: []\nobject: {}\n"),
+        ] {
+            let (outcome, blocks) = run(format, text);
+            parsed(outcome);
+            let pairs: Vec<_> = key_values(&blocks)
+                .into_iter()
+                .map(|kv| (kv.0, kv.1))
+                .collect();
+            assert_eq!(
+                pairs,
+                [
+                    ("used".into(), "true".into()),
+                    ("array".into(), "".into()),
+                    ("object".into(), "".into())
+                ],
+                "{format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn prs_007_properties_coverage_preserves_crlf_continuations_and_escaped_backslashes() {
+        let (outcome, blocks) = run(
+            ConfigFormat::Properties,
+            "path=C:\\\\\r\njoined=one,\\\r\n  two\\\\\r\nlast=ok\r\n",
+        );
+        let (outcome, _) = parsed(outcome);
+        let values = key_values(&blocks);
+        assert!(outcome.quality.is_empty());
+        assert_eq!(
+            values.iter().map(|v| v.1.as_str()).collect::<Vec<_>>(),
+            ["C:\\", "one,two\\", "ok"]
+        );
+        assert_eq!((values[1].2, values[1].3), (2, 3));
+    }
+
+    #[test]
+    fn prs_007_yaml_alias_coverage_preserves_the_source_name() {
+        let (outcome, blocks) = run(
+            ConfigFormat::Yaml,
+            "first: &example value\nalias: *example\na: 1\nb: 2\nc: 3\nd: 4\n",
+        );
+        parsed(outcome);
+        assert!(
+            key_values(&blocks)
+                .iter()
+                .any(|v| v.0 == "alias" && v.1 == "*example")
+        );
     }
 
     // REQ: PRS-007
@@ -1002,9 +1146,15 @@ mod tests {
         assert_eq!(kv[5].2, 10);
         assert_eq!(
             comments(&blocks),
-            vec![("全局注释".into(), 1), ("井号注释".into(), 2)]
+            vec![
+                ("全局注释".into(), 1),
+                ("井号注释".into(), 2),
+                ("; 行内".into(), 5),
+                ("; 注释".into(), 9),
+                ("; 值里有 # 不算注释".into(), 10),
+            ]
         );
-        assert_eq!(result.stats.blocks, 8);
+        assert_eq!(result.stats.blocks, 11);
     }
 
     // REQ: PRS-003
@@ -1148,7 +1298,10 @@ mod tests {
                 &task,
             )
         };
-        assert!(matches!(outcome.unwrap(), ConfigOutcome::Fallback));
+        assert!(matches!(
+            outcome.unwrap(),
+            ConfigOutcome::Fallback { missing: None, .. }
+        ));
     }
 
     // REQ: PRS-003
@@ -1215,7 +1368,10 @@ mod tests {
                 &task,
             )
         };
-        assert!(matches!(outcome.unwrap(), ConfigOutcome::Fallback));
+        assert!(matches!(
+            outcome.unwrap(),
+            ConfigOutcome::Fallback { missing: None, .. }
+        ));
         assert!(
             source.handed <= common::MAX_DOCUMENT_BYTES + chunk,
             "只读到超过上限的那一块：{} 字节",

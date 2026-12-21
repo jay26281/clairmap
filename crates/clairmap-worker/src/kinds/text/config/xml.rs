@@ -6,7 +6,7 @@
 //!   的，统一带下标键才稳定）；不同名的兄弟不互相挤占编号；
 //! - 属性：`@名字`，每个属性一个叶子，位置是整个开始标签；
 //! - 元素的直接文本（含 CDATA，不含子元素里的文本）拼起来是这个元素的叶子；只有子元素、没有文本的元素不产出；
-//!   空元素 `<a/>` 产出空串；文本原样保留（plist 的 `<string>` 不能去空白）；纯空白的文本不算文本；
+//!   空元素 `<a/>` 或 `<a></a>` 产出空串；文本原样保留（plist 的 `<string>` 不能去空白）；纯空白的文本不算文本；
 //! - 注释（`<!-- -->`）：`paragraph`，文本是注释内容；
 //! - 外部引用（只识别，PRS-005）：DOCTYPE 的 `SYSTEM` / `PUBLIC` 目标（plist 的 DTD 记 `remote_template`，其余记 `other`）、
 //!   `xml-stylesheet` 处理指令的 `href`（`remote_template`）、`xsi:schemaLocation` / `xsi:noNamespaceSchemaLocation` 里的地址
@@ -40,6 +40,8 @@ struct Frame {
     owns_text_record: bool,
     label: Option<String>,
     pending_label: Option<String>,
+    tag_start: usize,
+    has_attributes: bool,
     /// 这个元素有没有收过文本（决定关闭时产不产出叶子）。
     text: String,
     text_start: usize,
@@ -112,6 +114,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                 let full_name = start.name();
                 let name = String::from_utf8_lossy(full_name.local_name().as_ref()).into_owned();
                 let tag_start = markup_start(bytes, prev_pos);
+                out.coverage.mark(tag_start..pos_after);
                 if stack.len() >= CONFIG_MAX_DEPTH {
                     return false;
                 }
@@ -133,6 +136,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                 };
                 let previous_record = path.set_record(kind, tag_start);
                 path.push_element(&name, index);
+                let before_attributes = out.accounted_blocks();
                 let Some(attribute_label) =
                     attributes(start, &path, tag_start, pos_after, lines, out)
                 else {
@@ -157,6 +161,8 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                         owns_text_record: attribute_label.is_some() && label.is_none(),
                         label: label.or(attribute_label),
                         pending_label: None,
+                        tag_start,
+                        has_attributes: out.accounted_blocks() != before_attributes,
                         text: String::new(),
                         text_start: pos_after,
                         text_end: pos_after,
@@ -167,6 +173,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                 let Some(frame) = stack.pop() else {
                     return false;
                 };
+                out.coverage.mark(markup_start(bytes, prev_pos)..pos_after);
                 if frame.text_start < frame.text_end && !frame.text.trim().is_empty() {
                     // 简单子元素的值与其兄弟字段同属父元素。混合内容只保留旧块。
                     if frame.has_child {
@@ -197,6 +204,20 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                             parent.pending_label = common::pair_label(&frame.text);
                         }
                     }
+                } else if !frame.has_child && !frame.has_attributes {
+                    if frame.label.is_some()
+                        && let Some(parent) = frame.previous_record
+                    {
+                        path.restore_record(Some(parent));
+                    }
+                    common::emit_labeled_leaf(
+                        out,
+                        lines,
+                        &path,
+                        frame.label,
+                        "",
+                        frame.tag_start..pos_after,
+                    );
                 }
                 path.restore_record(frame.previous_record);
                 path.pop();
@@ -213,6 +234,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                 if let Some(frame) = stack.last_mut()
                     && (!is_ws || !frame.text.is_empty())
                 {
+                    out.coverage.mark(start..pos_after);
                     if !is_ws {
                         frame.pending_label = None;
                     }
@@ -229,6 +251,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                 let start = pos_after.saturating_sub(raw.len() + 12);
                 let inner = String::from_utf8_lossy(raw).into_owned();
                 if let Some(frame) = stack.last_mut() {
+                    out.coverage.mark(start..pos_after);
                     if !inner.trim().is_empty() {
                         frame.pending_label = None;
                     }
@@ -246,6 +269,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                 out.comment(&body, start, pos_after, lines);
             }
             Event::DocType(dt) => {
+                out.coverage.mark(markup_start(bytes, prev_pos)..pos_after);
                 let raw = String::from_utf8_lossy(dt.as_ref()).into_owned();
                 for target in quoted_after(&raw, &["SYSTEM", "PUBLIC"]) {
                     out.external_ref(
@@ -261,6 +285,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
             Event::PI(pi) => {
                 let raw = String::from_utf8_lossy(pi.as_ref()).into_owned();
                 if raw.trim_start().starts_with("xml-stylesheet") {
+                    out.coverage.mark(markup_start(bytes, prev_pos)..pos_after);
                     for target in quoted_after(&raw, &["href="]) {
                         out.external_ref(ExternalRefKind::RemoteTemplate, &target);
                     }
@@ -279,6 +304,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                     Decoded::Failed => return false,
                 };
                 if let Some(frame) = stack.last_mut() {
+                    out.coverage.mark(start..pos_after);
                     frame.pending_label = None;
                     if frame.text.is_empty() {
                         frame.text_start = start;
@@ -287,7 +313,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected, is_plist
                     frame.text_end = pos_after;
                 }
             }
-            Event::Decl(_) => {}
+            Event::Decl(_) => out.coverage.mark(markup_start(bytes, prev_pos)..pos_after),
             Event::Eof => break,
         }
         prev_pos = pos_after;
