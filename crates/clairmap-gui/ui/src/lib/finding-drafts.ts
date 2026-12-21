@@ -1,6 +1,7 @@
 // 发现页的处置草稿与批量名单（gui.md 第 13.36 节）：单条与批量各用各的草稿，批量名单记下勾选时的样子。
 // 这里只放不依赖界面状态的纯函数，页面（pages/Findings.svelte）调用它们，测试直接测它们。
 import type { DecideAction, Disposition, DispositionReason, FindingItem, FindingShow, FindingState, Severity } from "./findings";
+import type { MessageKey } from "./i18n";
 
 /**
  * 批量名单里的一条：勾选时记下等级、标题、编号、状态与处置。名单不从当前这一页推出来，
@@ -106,4 +107,32 @@ export interface JumpTicket {
 /** 读完原文位置回来时还该不该跳：选中的发现变了，或者又点了别的证据，就不跳。 */
 export function jumpStillCurrent(ticket: JumpTicket, now: JumpTicket): boolean {
   return ticket.selected === now.selected && ticket.step === now.step;
+}
+
+// —— 处置之后 ——
+
+const NOTICE: Record<DecideAction, MessageKey> = {
+  confirmed: "findings.decide.done.confirmed",
+  fixed: "findings.decide.done.fixed",
+  false_positive: "findings.decide.done.false_positive",
+  accepted: "findings.decide.done.accepted",
+  reopen: "findings.decide.reopened",
+};
+
+/** 处置成功的提示取哪一条（#301）：五个动作各一条，不再一律写“已处置”（与“已处置”这个状态同字）。 */
+export function decideNoticeKey(action: DecideAction): MessageKey {
+  return NOTICE[action];
+}
+
+/** 按回执的显示状态改列表行、详情与详情里的“其他发现”（#301）；返回改了几处。 */
+export function applyDecided(rows: readonly FindingItem[] | undefined, detail: FindingShow | null, states: ReadonlyMap<string, FindingState>): number {
+  let changed = 0;
+  for (const row of [...(rows ?? []), ...(detail ? [detail.finding, ...detail.related] : [])]) {
+    const state = states.get(row.id);
+    if (state) {
+      row.state = state;
+      changed += 1;
+    }
+  }
+  return changed;
 }

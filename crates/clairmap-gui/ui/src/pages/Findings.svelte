@@ -40,11 +40,13 @@
     resumeOffered,
   } from "../lib/findings";
   import {
+    applyDecided,
     batchDraftAfterPicks,
     detailMatches,
     draftAfterDecide,
     draftForAction,
     draftsOnSelect,
+    decideNoticeKey,
     initialDraft,
     jumpStillCurrent,
     offPageCount,
@@ -383,6 +385,8 @@
   }
 
   async function decide(ids: string[], kind: DraftKind): Promise<void> {
+    // 点击这一刻的动作：提示按它写，不在等回执之后再读草稿（#301）
+    const action = drafts[kind].action;
     const params = formParams(ids, kind);
     if (!params) {
       decideError = { code: "USAGE", message: t("findings.decide.invalid") };
@@ -398,17 +402,8 @@
     const count = outcome.data?.items.length ?? ids.length;
     // 核心给出了处置后的显示状态：先改在列表与详情上，再在后台重取（读取可能要几秒）
     const states = new Map((outcome.data?.items ?? []).map((entry) => [entry.id, entry.state]));
-    for (const item of list?.items ?? []) {
-      const state = states.get(item.id);
-      if (state) {
-        item.state = state;
-      }
-    }
-    const shownState = detail ? states.get(detail.finding.id) : undefined;
-    if (detail && shownState) {
-      detail.finding.state = shownState;
-    }
-    pushNotice(t(drafts[kind].action === "reopen" ? "findings.decide.reopened" : "findings.decide.done", { count }), { sticky: false });
+    applyDecided(list?.items, detail, states);
+    pushNotice(t(decideNoticeKey(action), { count }), { sticky: false });
     drafts[kind] = draftAfterDecide(drafts[kind], kind);
     // 只有批量提交清空名单；处置详情里的这一条不动名单
     if (kind === "batch") {

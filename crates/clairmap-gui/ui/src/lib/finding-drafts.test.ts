@@ -5,11 +5,13 @@ import { describe, expect, it } from "vitest";
 
 import { decideParams, type FindingItem, type FindingShow } from "./findings";
 import {
+  applyDecided,
   batchDraftAfterPicks,
   detailMatches,
   draftAfterDecide,
   draftForAction,
   draftsOnSelect,
+  decideNoticeKey,
   initialDraft,
   jumpStillCurrent,
   offPageCount,
@@ -164,5 +166,42 @@ describe("#284 换详情的读取期间，旧详情不能提交、不能跳原�
     const open = source.slice(source.indexOf("async function openEvidence"), source.indexOf("function openSubject"));
     const afterLocate = open.slice(open.indexOf('await call<DocLocate>("doc.locate"'));
     expect(afterLocate).toMatch(/if \(!jumpStillCurrent\(ticket, \{ selected, step: jumpStep \}\)\) \{\s*return;/);
+  });
+});
+
+describe("#301 处置成功的提示按动作写，回执同时回填“其他发现”", () => {
+  it("五个动作各取自己的提示", () => {
+    expect(t(decideNoticeKey("confirmed"), { count: 2 })).toBe("已确认 2 条。");
+    expect(t(decideNoticeKey("fixed"), { count: 2 })).toBe("已标为已处置 2 条。");
+    expect(t(decideNoticeKey("false_positive"), { count: 2 })).toBe("已标为误报 2 条。");
+    expect(t(decideNoticeKey("accepted"), { count: 2 })).toBe("已接受风险 2 条。");
+    expect(t(decideNoticeKey("reopen"), { count: 2 })).toBe("已恢复 2 条。");
+  });
+
+  it("取的是点击时的动作：decide 在 await 之前存下动作，之后不再读草稿的动作", async () => {
+    const source = await readText("../pages/Findings.svelte");
+    const body = source.slice(source.indexOf("async function decide("), source.indexOf("// —— 导出"));
+    const cut = body.indexOf('await call<FindingDecideResult>("finding.decide"');
+    expect(cut).toBeGreaterThan(0);
+    expect(body.slice(0, cut)).toMatch(/const action = drafts\[kind\]\.action;/);
+    expect(body.slice(cut)).toMatch(/decideNoticeKey\(action\)/);
+    expect(body.slice(cut)).not.toMatch(/drafts\[kind\]\.action/);
+  });
+
+  it("回执的状态回填列表行、详情与 detail.related", () => {
+    const rows = [item("f1"), item("f2")];
+    const detail: FindingShow = {
+      finding: item("f1") as FindingShow["finding"],
+      impact: [],
+      non_client_impact: [],
+      evidence: [],
+      evidence_counts: [],
+      decisions: [],
+      related: [item("f2"), item("f3")],
+    };
+    applyDecided(rows, detail, new Map([["f1", "confirmed"], ["f2", "false_positive"]] as const));
+    expect(rows.map((row) => row.state)).toEqual(["confirmed", "false_positive"]);
+    expect(detail.finding.state).toBe("confirmed");
+    expect(detail.related.map((row) => row.state)).toEqual(["false_positive", "new"]);
   });
 });
