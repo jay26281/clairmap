@@ -177,7 +177,7 @@ def reset(project, new_cli):
     confirmed = project.import_(project.table("升级后重新收词"))
     project.collect(confirmed)
     scoped = project.run("llm", "dictionary-revoke", "--unknown-only", "--yes")
-    assert scoped == {"revoked": False, "changed": True, "stopped_unknown": 0}
+    assert scoped == {"revoked": False, "changed": True, "stopped_unknown": 0, "discarded_unknown": 1}
     assert project.scan("保留明确在用来源") == {NAME}
     assert project.delete(confirmed)["model_dictionary_stopped"] == 1
     assert not project.scan("注销最后明确来源")
@@ -345,18 +345,72 @@ def same_named_projects(project, new_cli):
     assert project.run("llm", "dictionary-list", "--project", retained)["items"] == second
 
 
-def independent_publication(project, new_cli):
+def seed_independent_publication(project):
     document = project.import_(project.table("旧库独立发布"))
     project.collect(document)
     published = [row for row in project.mentions(document) if row.get("rule") == "header_map"]
     assert len(published) == 1 and published[0]["raw"] == NAME
     assert project.scan("旧库词表") == {NAME}, "旧版抽取必须从模型词表命中已发布的词"
     assert (2, 3) not in project.ext_upgrades()
-    assert project.upgrade(new_cli)[NAME]["enabled"]
+    other = project.import_(project.table("只解析的同词资料"))
+    assert not any(m.get("rule") == "header_map" for m in project.mentions(other))
+    return document
+
+
+def independent_publication(project, new_cli):
+    original = seed_independent_publication(project)
+    assert project.delete(original)["deleted"] == 1
+    assert project.scan("旧词表仍加载") == {NAME}
+    row = project.upgrade(new_cli)[NAME]
+    assert row["enabled"] and row.get("reason") == "来源未知", "同词数据格须经升级重放登记未知来源"
+    assert (2, 3) in project.ext_upgrades()
+    assert project.scan("仅靠缺证活来源保留的命中") == {NAME}
+    clear_unknown_and_check(project, stopped=1, discarded=1, expected=set())
+
+
+def minimal_proven_and_unknown(project, new_cli):
+    document = seed_independent_publication(project)
+    row = project.upgrade(new_cli)[NAME]
+    assert row["enabled"] and row.get("reason") == "来源未知", "同词数据格须经升级重放登记未知来源"
     assert (2, 3) in project.ext_upgrades()
     assert project.scan("迁移重放") == {NAME}
+    clear_unknown_and_check(project, stopped=0, discarded=1, expected={NAME})
+    assert project.mentions(document)
     assert project.delete(document)["model_dictionary_stopped"] == 1
     assert not project.scan("注销唯一已知来源")
+
+
+def clear_unknown_and_check(project, *, stopped, discarded, expected):
+    target = project.run("project", "list")["current_id"]
+    listing = project.run("llm", "dictionary-list", "--project", target)
+    assert listing["unknown_sources"]["count"] == discarded
+    assert f"--project {target} --unknown-only" in listing["unknown_sources"]["fix"]
+    scoped = project.run("llm", "dictionary-revoke", "--project", target, "--unknown-only", "--yes")
+    assert scoped["stopped_unknown"] == stopped, "局部撤销应保护所有明确在用来源"
+    assert scoped["discarded_unknown"] == discarded and not scoped["revoked"]
+    assert project.scan("清除未知登记后") == expected
+    assert "unknown_sources" not in project.run("llm", "dictionary-list", "--project", target)
+
+
+def mixed_proven_and_unknown(project, new_cli):
+    first = project.import_(project.table("已重置的旧表"))
+    project.collect(first)
+    project.run("llm", "dictionary-revoke", "--yes")
+    project.run("llm", "dictionary-resume")
+    project.collect(first)
+    duplicate = project.import_(project.table("重复后注销"))
+    project.collect(duplicate)
+    assert project.delete(duplicate)["deleted"] == 1
+    proven = project.import_(project.table("明确在用", CONTROL))
+    project.collect(proven)
+    assert project.scan("升级前") == {NAME, CONTROL}
+    other = project.import_(project.table("未分析同词", CONTROL))
+    assert not any(m.get("rule") == "header_map" for m in project.mentions(other))
+    rows = project.upgrade(new_cli)
+    assert all(rows[key]["enabled"] and rows[key]["reason"] == "来源未知" for key in (NAME, CONTROL))
+    clear_unknown_and_check(project, stopped=1, discarded=2, expected={CONTROL})
+    assert project.delete(proven)["model_dictionary_stopped"] == 1
+    assert not project.scan("明确来源随后注销")
 
 
 def prepare_nonpublishing_input(project):
@@ -385,6 +439,7 @@ def oversized_old_table(project, new_cli):
     assert "document_block_limit" in json.dumps(report)
     assert not project.mentions(doc)
     check_accepted_uncertainty(project, new_cli, original, 2)
+    clear_unknown_and_check(project, stopped=1, discarded=2, expected={CONTROL})
 
 
 def structured_body(project, new_cli):
@@ -474,6 +529,8 @@ def promoted_default_project(project, new_cli):
 CASES = {
     "returned": returned,
     "independent-publication": independent_publication,
+    "minimal-proven-and-unknown": minimal_proven_and_unknown,
+    "mixed-proven-and-unknown": mixed_proven_and_unknown,
     "oversized-old-table": oversized_old_table,  # 已接受的代价
     "dropped-template-column": dropped_template_column,  # 已接受的代价
     "structured-body": structured_body,  # 已接受的代价
@@ -538,6 +595,11 @@ CORE_CASES = {
     "遗失首代及中间代解析摘要": "llm_006_nfr_006_history_missing_first_and_middle",
     "跳代且早期块数置零": "llm_006_nfr_006_history_gap_with_zero_count",
     "仅保留成功解析任务": "llm_006_nfr_006_history_missing_all_summaries",
+    "缺分类但保留其他词的正文候选": "candidate_other_word_still_requires_body_check",
+    "已接受正文候选的分类缺证": "candidate_body_without_classification",
+    "已接受表头候选的解析缺证": "candidate_header_without_parse_history",
+    "已接受正文候选的解析缺证": "candidate_body_without_parse_history",
+    "混合明确来源与未知登记": "mixed_proven_and_unknown_source_survives_revoke",
     "只停用未知旧词条并审计": "revoke_unknown_only_keeps_known_and_collection",
     "共享整表及同列资格": "replay_checks_entire_table_and_column",
     "发布和重放共用原文资格": "header_replay_and_publication_share_source_qualification",
@@ -573,7 +635,7 @@ def local_regressions():
         assert len(matches) == 1, f"{case} 核心筛选命中 {len(matches)}，预期 1"
         selected.add(matches[0])
     subprocess.run([*core, "--exact", "--test-threads=3", *sorted(selected)], cwd=repo, check=True)
-    subprocess.run(["cargo", "test", "-p", "clairmap-cli", "--test", "dictionary_sources_e2e"], cwd=repo, check=True)
+    subprocess.run(["cargo", "test", "-p", "clairmap-cli", "--test", "dictionary_sources_e2e", "--test", "mcp_e2e"], cwd=repo, check=True)
     with TemporaryDirectory(prefix="dictionary-desktop-report-") as directory:
         report = Path(directory) / "results.json"
         subprocess.run(["npm", "test", "--", "src/pages/Analysis.component.test.ts", "src/lib/lifecycle.test.ts",

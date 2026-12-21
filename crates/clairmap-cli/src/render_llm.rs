@@ -49,9 +49,9 @@ fn model_dictionary_list(data: &serde_json::Value) -> Option<String> {
 
 fn model_dictionary_change(data: &serde_json::Value) -> Option<String> {
     let result: LlmModelDictionaryChange = serde_json::from_value(data.clone()).ok()?;
-    if let Some(stopped) = result.stopped_unknown {
+    if let (Some(discarded), Some(stopped)) = (result.discarded_unknown, result.stopped_unknown) {
         return Some(format!(
-            "已停用 {stopped} 条来源未知的旧词条。运行 extract run --stale 退役旧命中。\n"
+            "已清除 {discarded} 条未知来源登记，实际停用 {stopped} 条旧词条。运行 extract run --stale 退役旧命中。\n"
         ));
     }
     Some(

@@ -85,8 +85,8 @@ pub(crate) use self::dict::set_dict_source_for_test;
 pub(crate) use self::dict::{
     DictAdminError, MODEL_DICTIONARY_STOP_LIMIT, ModelDictionaryDeletion, import_dict,
     list as dict_list, model_dictionary_list, model_dictionary_revoked,
-    model_dictionary_unknown_sources, plan_model_dictionary_deletion, remove_dict,
-    resume_model_dictionary, revoke_model_dictionary, revoke_unknown_model_terms,
+    model_dictionary_unknown_sources, plan_model_dictionary_deletion, preview_unknown_model_revoke,
+    remove_dict, resume_model_dictionary, revoke_model_dictionary, revoke_unknown_model_terms,
 };
 pub(crate) use self::graph_read::{
     EvidenceLocation, GraphInput, GraphMention, complete_graph_input,

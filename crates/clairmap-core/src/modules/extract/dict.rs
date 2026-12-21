@@ -412,8 +412,9 @@ pub(crate) fn collect_model_dictionary<'a>(
 
 struct LegacyModelTerm {
     text: String,
-    // 有该词的收录证据，且没有因缺少发布记录而无法排除的活来源。
-    has_source_evidence: bool,
+    // 一次可证明的收录与其他尚不能排除的来源分别记录。
+    has_collection_evidence: bool,
+    has_unknown_source: bool,
     // 同词的模型发布记录无法证明进入这代词典时，修订为空。
     publications: BTreeMap<String, Option<i64>>,
 }
@@ -461,7 +462,8 @@ fn legacy_model_terms(
                 model_term_key(&entry.key)?,
                 LegacyModelTerm {
                     text: entry.key.clone(),
-                    has_source_evidence: false,
+                    has_collection_evidence: false,
+                    has_unknown_source: false,
                     publications: BTreeMap::new(),
                 },
             ))
@@ -534,7 +536,7 @@ fn legacy_model_terms(
             let previous = term.publications.entry(publication.document).or_default();
             if raw == term.text {
                 *previous = (*previous).max(stamp);
-                term.has_source_evidence |= collected;
+                term.has_collection_evidence |= collected;
             }
         }
     }
@@ -565,8 +567,18 @@ fn mark_missing_legacy_sources(
             .push(job);
     }
     let mut after = String::new();
-    while terms.values().any(|term| term.has_source_evidence) {
-        let page = parse::legacy_model_inputs_after(view, &after, reset, 256)?;
+    const PAGE: u32 = 256;
+    while terms
+        .values()
+        .any(|term| term.has_collection_evidence && !term.has_unknown_source)
+    {
+        let mut page: BTreeMap<_, _> = parse::legacy_model_inputs_after(view, &after, reset, PAGE)?
+            .into_iter()
+            .collect();
+        for document in llm::legacy_dictionary_candidate_documents_after(view, &after, PAGE)? {
+            page.entry(document).or_insert(true);
+        }
+        let page: Vec<_> = page.into_iter().take(PAGE as usize).collect();
         let Some((last, _)) = page.last() else {
             break;
         };
@@ -598,9 +610,25 @@ fn check_legacy_source_input(
     }
     let mut pending: BTreeMap<_, _> = terms
         .iter_mut()
-        .filter(|(_, term)| term.has_source_evidence && !term.publications.contains_key(document))
+        .filter(|(_, term)| {
+            term.has_collection_evidence
+                && !term.has_unknown_source
+                && !term.publications.contains_key(document)
+        })
         .map(|(key, term)| (key.as_str(), term))
         .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let accepted_body = llm::legacy_dictionary_body_candidates(view, document, label)?;
+    let has_accepted_body = !accepted_body.is_empty();
+    for value in accepted_body.into_iter().flatten() {
+        if let Some(key) = model_term_key(value.trim())
+            && let Some(term) = pending.remove(key.as_str())
+        {
+            term.has_unknown_source = true;
+        }
+    }
     if pending.is_empty() {
         return Ok(());
     }
@@ -613,7 +641,8 @@ fn check_legacy_source_input(
                 .any(|(generation, _)| job.generation == Some(*generation))
         })
     {
-        let body = jobs.iter().any(|job| !job.header)
+        let body = has_accepted_body
+            || jobs.iter().any(|job| !job.header)
             || llm::legacy_inventory_classification(view, document)?;
         for (generation, count) in generations {
             let blocks = parse::text_blocks_at(
@@ -636,7 +665,7 @@ fn check_legacy_source_input(
                     if let Some(key) = model_term_key(value.trim())
                         && let Some(term) = pending.remove(key.as_str())
                     {
-                        term.has_source_evidence = false;
+                        term.has_unknown_source = true;
                     }
                 }
                 // 正文缺少当时的模型选择，只能查找潜在原文。
@@ -648,7 +677,7 @@ fn check_legacy_source_input(
                         let text = fold_model_term(block);
                         pending.retain(|key, term| {
                             if text.contains(*key) {
-                                term.has_source_evidence = false;
+                                term.has_unknown_source = true;
                                 false
                             } else {
                                 true
@@ -661,62 +690,56 @@ fn check_legacy_source_input(
                 }
             } else {
                 for term in pending.into_values() {
-                    term.has_source_evidence = false;
+                    term.has_unknown_source = true;
                 }
                 return Ok(());
             }
         }
     } else {
         for term in pending.into_values() {
-            term.has_source_evidence = false;
+            term.has_unknown_source = true;
         }
     }
     Ok(())
 }
 
-fn proven_legacy_sources<'a>(
-    view: &Query<'_>,
-    term: &'a LegacyModelTerm,
-) -> Result<Option<Vec<(&'a str, bool)>>, SqlError> {
-    if !term.has_source_evidence {
-        return Ok(None);
-    }
-    let mut sources = Vec::new();
-    for (document, stamp) in &term.publications {
-        let Some(stamp) = stamp else {
-            return Ok(None);
-        };
-        let retired = if let Some(epoch) = ingest::location_document(view, document)? {
-            // 当前生命周期晚于能证明的发布，只能记未知：相同结果可能没有改写提及。
-            if epoch.hlc.pack().map_err(|_| SqlError::row_shape(0))? > *stamp {
-                return Ok(None);
-            }
-            false
-        } else if ingest::document_visibility(view, document)?.is_some() {
-            true
-        } else {
-            return Ok(None);
-        };
-        sources.push((document.as_str(), retired));
-    }
-    Ok(Some(sources))
-}
-
-/// 返回新增来源是否全部已注销。证据有缺口时只记来源未知，保持旧词条生效。
+/// 逐项补登已经证明的来源。其他资料存在缺证时，额外登记未知来源。
 fn backfill_model_term(
     tx: &mut Tx<'_>,
     dictionary: &str,
     key: &str,
     term: LegacyModelTerm,
 ) -> Result<bool, SqlError> {
-    let Some(sources) = proven_legacy_sources(&tx.query_view(), &term)? else {
-        store::upsert_model_source(tx, dictionary, key, &term.text, "", false)?;
-        return Ok(false);
-    };
-    for &(document, retired) in &sources {
-        store::upsert_model_source(tx, dictionary, key, &term.text, document, retired)?;
+    let mut unknown = term.has_unknown_source || !term.has_collection_evidence;
+    let mut live = false;
+    if term.has_collection_evidence {
+        for (document, stamp) in term.publications {
+            let Some(stamp) = stamp else {
+                unknown = true;
+                continue;
+            };
+            let view = tx.query_view();
+            let retired = if let Some(epoch) = ingest::location_document(&view, &document)? {
+                // 当前生命周期晚于能证明的发布，相同结果可能没有改写提及。
+                if epoch.hlc.pack().map_err(|_| SqlError::row_shape(0))? > stamp {
+                    unknown = true;
+                    continue;
+                }
+                false
+            } else if ingest::document_visibility(&view, &document)?.is_some() {
+                true
+            } else {
+                unknown = true;
+                continue;
+            };
+            store::upsert_model_source(tx, dictionary, key, &term.text, &document, retired)?;
+            live |= !retired;
+        }
     }
-    Ok(sources.iter().all(|(_, retired)| *retired))
+    if unknown {
+        store::upsert_model_source(tx, dictionary, key, &term.text, "", false)?;
+    }
+    Ok(!live && !unknown)
 }
 
 /// 跟随资料注销计划冻结词表变更。在同一写事务中复核并应用。
@@ -879,26 +902,44 @@ pub(crate) fn revoke_model_dictionary(tx: &mut Tx<'_>) -> Result<bool, SqlError>
     Ok(true)
 }
 
-/// 移除未知来源登记，仅从有效词典删去没有已知在用来源的词条。
-pub(crate) fn revoke_unknown_model_terms(tx: &mut Tx<'_>) -> Result<(u64, u64), SqlError> {
-    require_project(tx)?;
-    let mut stopped = 0;
+/// 只生成有词条实际停用的有效词典改写，供预览与写事务共用。
+fn unknown_model_dictionary_updates(view: &Query<'_>) -> Result<Vec<(Dictionary, u64)>, SqlError> {
+    let mut updates = Vec::new();
     for spec in MODEL_DICTIONARIES {
-        let keys: BTreeSet<_> = store::unknown_model_terms_to_stop(&tx.query_view(), spec.1)?
+        let keys: BTreeSet<_> = store::unknown_model_terms_to_stop(view, spec.1)?
             .into_iter()
             .collect();
         if !keys.is_empty()
-            && let Some((mut dictionary, _)) = read_model_dictionary(&tx.query_view(), spec)?
+            && let Some((mut dictionary, _)) = read_model_dictionary(view, spec)?
         {
             let before = dictionary.entries.len();
             dictionary
                 .entries
                 .retain(|entry| !model_term_key(&entry.key).is_some_and(|key| keys.contains(&key)));
-            if dictionary.entries.len() != before {
-                stopped += (before - dictionary.entries.len()) as u64;
-                save_effective_model_dictionary(tx, &dictionary)?;
+            let stopped = (before - dictionary.entries.len()) as u64;
+            if stopped != 0 {
+                updates.push((dictionary, stopped));
             }
         }
+    }
+    Ok(updates)
+}
+
+pub(crate) fn preview_unknown_model_revoke(view: &Query<'_>) -> Result<(u64, u64), SqlError> {
+    let stopped = unknown_model_dictionary_updates(view)?
+        .iter()
+        .map(|(_, count)| count)
+        .sum();
+    Ok((stopped, store::unknown_model_term_count(view)?))
+}
+
+/// 移除未知来源登记，仅停用没有已知在用来源的词条。
+pub(crate) fn revoke_unknown_model_terms(tx: &mut Tx<'_>) -> Result<(u64, u64), SqlError> {
+    require_project(tx)?;
+    let mut stopped = 0;
+    for (dictionary, count) in unknown_model_dictionary_updates(&tx.query_view())? {
+        save_effective_model_dictionary(tx, &dictionary)?;
+        stopped += count;
     }
     let discarded = store::discard_unknown_model_sources(tx)?;
     Ok((stopped, discarded))

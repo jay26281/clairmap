@@ -252,6 +252,7 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
             "ingest_path",
             "job_status",
             "list_projects",
+            "llm_dictionary_revoke_unknown",
             "preview_block",
             "search"
         ]
@@ -425,4 +426,110 @@ fn wait_for_job(client: &mut Client, project: &str, job: &str) -> Value {
         assert!(Instant::now() < deadline, "任务应在时限内收尾");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+// REQ: MCP-002, MCP-005, MCP-008, LLM-006, SEC-011
+#[test]
+fn mcp_006_stdio_unknown_dictionary_revocation_is_scoped() {
+    use clairmap_core::test_support::seed_unknown_model_dictionary;
+
+    const TOOL: &str = "llm_dictionary_revoke_unknown";
+    let sandbox = Sandbox::new("mcp-dictionary-scope");
+    let (allowed, forbidden) = setup(&sandbox);
+    enable(&sandbox);
+    for modern in [false, true] {
+        seed_unknown_model_dictionary(&sandbox.engine(), &["钟若岚"]);
+        let mut client = Client::start(&sandbox, PROFILE, modern);
+        let handshake = client.handshake();
+        assert!(handshake["result"].is_object());
+        if modern {
+            assert_eq!(handshake["result"]["supportedVersions"][0], MODERN);
+        } else {
+            assert_eq!(handshake["result"]["protocolVersion"], LEGACY);
+        }
+        let list = client.request("tools/list", json!({}));
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let scoped = tools
+            .iter()
+            .find(|tool| tool["name"] == TOOL)
+            .expect("公开局部撤销工具");
+        assert_eq!(
+            scoped["inputSchema"]["properties"]["unknown_only"]["const"],
+            true
+        );
+        assert!(tools.iter().all(|tool| !matches!(
+            tool["name"].as_str(),
+            Some("llm_dictionary-revoke" | "llm_dictionary_revoke")
+        )));
+        let denied = client.tool(TOOL, json!({"project":allowed,"unknown_only":true}));
+        assert_eq!(denied["isError"], true);
+        let packet: Value =
+            serde_json::from_str(denied["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(packet["code"], "USAGE");
+        client.denied(TOOL, json!({"project":allowed,"yes":true}));
+        client.denied(
+            TOOL,
+            json!({"project":allowed,"unknown_only":false,"yes":true}),
+        );
+        client.denied(
+            TOOL,
+            json!({"project":forbidden,"unknown_only":true,"yes":true}),
+        );
+        for name in ["llm_dictionary-revoke", "llm_dictionary_revoke"] {
+            let result = client.request(
+                "tools/call",
+                json!({"name":name,"arguments":{"project":allowed,"yes":true}}),
+            );
+            assert_eq!(result["error"]["code"], -32602);
+        }
+        let result = client.data(
+            TOOL,
+            json!({"project":allowed,"unknown_only":true,"yes":true}),
+        );
+        assert_eq!(
+            result,
+            json!({"revoked":false,"changed":true,"discarded_unknown":1,"stopped_unknown":1})
+        );
+        client.finish();
+    }
+    let events = sandbox.json_data(&[
+        "log",
+        "query",
+        "--project",
+        &allowed,
+        "--action",
+        "rule_change",
+        "--via",
+        "mcp",
+    ]);
+    let events = events["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events.iter().all(
+        |event| event["detail"]["op"] == "model_dictionary_revoke_unknown"
+            && event["detail"]["stopped"] == 1
+            && event["detail"]["unknown_discarded"] == 1
+            && !event.to_string().contains("钟若岚")
+    ));
+    let other = sandbox.json_data(&[
+        "log",
+        "query",
+        "--project",
+        &forbidden,
+        "--action",
+        "rule_change",
+        "--via",
+        "mcp",
+    ]);
+    assert_eq!(other["total"], 0);
+    let global = sandbox.json_data(&[
+        "log", "query", "--global", "--action", "mcp_call", "--via", "mcp",
+    ]);
+    assert!(
+        global["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["detail"]["tool"] == TOOL
+                && event["detail"]["error_class"] == "denied")
+    );
 }

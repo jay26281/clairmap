@@ -1162,7 +1162,12 @@ fn llm_006_sec_011_revoke_unknown_only_keeps_known_and_collection() {
                 .unwrap()
                 .unwrap();
             assert_eq!(confirmation.params["unknown_only"], true);
-            assert!(confirmation.text.contains("只停用"));
+            assert!(
+                confirmation.text.contains("清除 2 条")
+                    && confirmation.text.contains("只停用 2 条")
+            );
+            assert!(confirmation.text.contains("恢复收集无法找回已清除的旧登记"));
+            assert!(!confirmation.text.contains(MISSING) && !confirmation.text.contains(AMBIGUOUS));
             confirmation.params["yes"] = json!(true);
             let result = command(
                 &engine,
@@ -1190,6 +1195,162 @@ fn llm_006_sec_011_revoke_unknown_only_keeps_known_and_collection() {
                 && event["detail"]["stopped"] == 2
                 && !event.to_string().contains(MISSING)
                 && !event.to_string().contains(AMBIGUOUS)));
+        }),
+        None,
+        None,
+    );
+}
+
+fn seed_candidate_history_gap(
+    db: &Db,
+    keys: &ProjectKeys,
+    client: &ClientIdentity,
+    id: &str,
+    body: bool,
+    missing_summary: bool,
+    body_candidate: &str,
+) {
+    seed_missing_first_publisher_with_later_write(db, keys, client, id);
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        assert_eq!(
+            tx.execute(
+                "DELETE FROM llm_job WHERE document_id=?1",
+                &[LIVE_DOC.into()]
+            )?,
+            1
+        );
+        if body {
+            tx.execute(
+                "DELETE FROM prs_result WHERE document_id=?1",
+                &[LIVE_DOC.into()],
+            )?;
+            let text = format!("{DELETED}\n{body_candidate}");
+            parse::seed_stable_current_text(tx, LIVE_DOC, &[("paragraph", None, &text, None)])?;
+        }
+        let stamp = tx.hlc_packed();
+        let writer = tx.client_id().to_owned();
+        let (task, candidate_kind, value) = if body {
+            ("block_extract", "entity", body_candidate)
+        } else {
+            ("header_map", "column", "0")
+        };
+        tx.execute(
+            "INSERT INTO llm_candidate(candidate_id,run_id,call_id,document_id,task,kind,label,value,
+                state,config_name,model,template,created_by,created_hlc)
+             VALUES('fixture-candidate','fixture-job','fixture-call',?1,?2,?3,'person',?4,
+                'accepted','fixture','fixture','fixture',?5,?6)",
+            &[LIVE_DOC.into(), task.into(), candidate_kind.into(), value.into(), writer.as_str().into(), stamp.into()],
+        )?;
+        if missing_summary {
+            assert_eq!(
+                tx.execute(
+                    "DELETE FROM prs_result WHERE document_id=?1",
+                    &[LIVE_DOC.into()]
+                )?,
+                1
+            );
+        }
+        Ok(())
+    });
+}
+
+macro_rules! candidate_gap_test {
+    ($name:ident, $body:literal, $missing_summary:literal, $body_candidate:expr) => {
+        #[test]
+        fn $name() {
+            super::run_point_with_legacy(
+                OLD,
+                Some(|db, keys, client, id| {
+                    seed_candidate_history_gap(
+                        db,
+                        keys,
+                        client,
+                        id,
+                        $body,
+                        $missing_summary,
+                        $body_candidate,
+                    )
+                }),
+                Some(check_uncertain_history),
+                None,
+                None,
+            );
+        }
+    };
+}
+
+candidate_gap_test!(
+    llm_006_nfr_006_candidate_body_without_classification,
+    true,
+    false,
+    DELETED
+);
+candidate_gap_test!(
+    llm_006_nfr_006_candidate_header_without_parse_history,
+    false,
+    true,
+    DELETED
+);
+candidate_gap_test!(
+    llm_006_nfr_006_candidate_body_without_parse_history,
+    true,
+    true,
+    DELETED
+);
+
+candidate_gap_test!(
+    llm_006_nfr_006_candidate_other_word_still_requires_body_check,
+    true,
+    false,
+    CONTROL
+);
+
+#[test]
+fn llm_006_nfr_006_mixed_proven_and_unknown_source_survives_revoke() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(|db, _, _, _| {
+            write_fixture(db, AuditAction::Import, |tx| {
+                seed_file(tx, LIVE_DOC)?;
+                seed_file(tx, FIRST_DOC)
+            });
+            write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+                old_header_publication(tx, LIVE_DOC, "person", &[DELETED])?;
+                single_person(tx)?;
+                old_header_publication(tx, FIRST_DOC, "person", &[DELETED])?;
+                tx.execute(
+                    "DELETE FROM ext_mention WHERE document_id=?1",
+                    &[FIRST_DOC.into()],
+                )?;
+                tx.execute(
+                    "DELETE FROM llm_job WHERE document_id=?1",
+                    &[FIRST_DOC.into()],
+                )?;
+                Ok(())
+            });
+        }),
+        Some(|upgraded| {
+            let engine = upgraded.env.engine();
+            let args = json!({"project":upgraded.project_id,"unknown_only":true});
+            let list = command(
+                &engine,
+                "llm.dictionary-list",
+                json!({"project":upgraded.project_id}),
+            );
+            assert_eq!(list["unknown_sources"]["count"], 1);
+            let mut confirmation = engine
+                .confirmation("llm.dictionary-revoke", args)
+                .unwrap()
+                .unwrap();
+            confirmation.params["yes"] = json!(true);
+            let reply = command(&engine, "llm.dictionary-revoke", confirmation.params);
+            assert_eq!(reply["stopped_unknown"], 0, "明确在用来源应保留");
+            assert_eq!(reply["discarded_unknown"], 1);
+            assert!(
+                confirmation.text.contains("清除 1 条") && confirmation.text.contains("停用 0 条")
+            );
+            assert!(confirmation.text.contains("恢复收集") && !confirmation.text.contains(DELETED));
+            assert_hits(&engine, upgraded, DELETED, &[DELETED]);
         }),
         None,
         None,

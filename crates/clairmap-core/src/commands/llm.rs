@@ -12,7 +12,7 @@
 //!
 //! 一个模型都没配置（0 档）时，`llm run` 入队 0 个、逐项说明跳过原因，以成功结束；其余命令照常。
 
-use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use clairmap_contracts::llm_cmd::{
     LlmCandidateList, LlmCandidatesParams, LlmColumnRevokeParams, LlmColumnRevokeResult,
@@ -431,11 +431,14 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             |engine, params: LlmDictionaryRevokeParams| {
                 if params.unknown_only {
                     model_dictionary_revoke_unknown(engine, params.project.as_deref())
+                } else if engine.via == Via::Mcp {
+                    Err(CommandError::new(ErrorCode::Denied, "MCP 只允许局部撤销来源未知的旧词条"))
                 } else {
                     model_dictionary_change(engine, params.project.as_deref(), false)
                 }.map(Reply::ok)
             },
         )
+        .mcp("llm_dictionary_revoke_unknown")
         .args(DICTIONARY_REVOKE_ARGS)
         .examples(&[
             Example {note: "撤销整个项目的模型词表层", command: "clairmap llm dictionary-revoke --yes"},
@@ -726,7 +729,7 @@ fn dictionary_revoke_confirmation(
 ) -> Result<Confirmation, CommandError> {
     let params: LlmDictionaryRevokeParams = serde_json::from_value(params.clone())
         .map_err(|_| CommandError::usage("模型词表撤销参数无效"))?;
-    let (_, current) = super::project::target(engine, params.project.as_deref())?;
+    let (runtime, current) = super::project::target(engine, params.project.as_deref())?;
     let record = current.record;
     let name = record
         .attrs
@@ -738,9 +741,22 @@ fn dictionary_revoke_confirmation(
         |name| format!("「{name}」（{}）", record.id),
     );
     if params.unknown_only {
+        if record.state == project::ProjectState::Archived {
+            return Err(CommandError::new(
+                ErrorCode::Denied,
+                "归档项目只读，请先解归档",
+            ));
+        }
+        let env = runtime.project_env();
+        let session = project::open_session_for_read(&env, &record.id)
+            .map_err(super::project::command_error)?;
+        let (stopped, discarded) = session
+            .db
+            .read(extract::preview_unknown_model_revoke)
+            .map_err(LlmError::from)?;
         return Ok(Confirmation {
             text: format!(
-                "将只停用项目 {target} 中来源未知的旧词条。已有明确在用来源的词条继续生效，项目继续按当前设置收集词条。"
+                "项目 {target} 将清除 {discarded} 条未知来源登记，预计只停用 {stopped} 条旧词条。已有明确在用来源的词条继续生效。恢复收集无法找回已清除的旧登记。"
             ),
             params: json!({"project": record.id, "unknown_only": true, "yes": params.yes}),
         });
@@ -1132,6 +1148,7 @@ fn model_dictionary_change(
         revoked: !resume,
         changed,
         stopped_unknown: None,
+        discarded_unknown: None,
     })
 }
 
@@ -1160,6 +1177,7 @@ fn model_dictionary_revoke_unknown(
                     revoked,
                     changed: discarded > 0,
                     stopped_unknown: Some(stopped),
+                    discarded_unknown: Some(discarded),
                 })
             },
         )

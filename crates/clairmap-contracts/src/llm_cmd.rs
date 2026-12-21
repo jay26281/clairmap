@@ -929,6 +929,9 @@ pub struct LlmModelDictionaryChange {
     /// 仅在处理来源未知旧词条时返回停用数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_unknown: Option<u64>,
+    /// 仅在处理来源未知旧词条时返回清除的登记数，包括仍有在用来源的词条。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discarded_unknown: Option<u64>,
 }
 
 /// 项目模型词表。原文来自资料，不实现 `Debug`。

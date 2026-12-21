@@ -112,6 +112,23 @@ pub(crate) fn legacy_dictionary_jobs(
     Ok(jobs)
 }
 
+/// 收词相关的历史候选可补充资料枚举。
+pub(crate) fn legacy_dictionary_candidate_documents_after(
+    view: &Query<'_>,
+    after: &str,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    store::legacy_dictionary_candidate_documents_after(view, after, limit)
+}
+
+pub(crate) fn legacy_dictionary_body_candidates(
+    view: &Query<'_>,
+    document: &str,
+    label: &str,
+) -> Result<Vec<Option<String>>, SqlError> {
+    store::legacy_dictionary_body_candidates(view, document, label)
+}
+
 /// 历史分类也算。旧版发布正文时使用的是当时的分类。
 pub(crate) fn legacy_inventory_classification(
     view: &Query<'_>,

@@ -1171,6 +1171,7 @@ export interface LlmTemplateSaveResult {
 
 export interface LlmModelDictionaryChange {
   stopped_unknown?: number;
+  discarded_unknown?: number;
   revoked: boolean;
   changed: boolean;
 }

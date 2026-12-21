@@ -194,6 +194,39 @@ pub(crate) fn legacy_inventory_classification(
     .map(|exists| exists != 0)
 }
 
+/// 历史候选独立于任务与解析摘要，仍可证明资料曾参与收词相关的分析。
+pub(crate) fn legacy_dictionary_candidate_documents_after(
+    view: &Query<'_>,
+    after: &str,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT document_id FROM llm_candidate
+         WHERE document_id > ?1 AND state = 'accepted'
+           AND ((task = 'header_map' AND kind = 'column')
+             OR (task IN ('block_extract', 'note_extract') AND kind = 'entity')
+             OR (task = 'classify' AND kind = 'classification' AND label = 'category' AND value = 'inventory'))
+         ORDER BY document_id LIMIT ?2",
+        &[after.into(), limit.into()],
+        |row| row.get_text(0),
+    )
+}
+
+/// 同类型候选的原值可逐词排疑。其他类型只说明正文曾有已接受候选。
+pub(crate) fn legacy_dictionary_body_candidates(
+    view: &Query<'_>,
+    document: &str,
+    label: &str,
+) -> Result<Vec<Option<String>>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT CASE WHEN label = ?2 THEN value END FROM llm_candidate
+         WHERE document_id = ?1 AND deleted = 0 AND state = 'accepted'
+           AND kind = 'entity' AND task IN ('block_extract', 'note_extract')",
+        &[document.into(), label.into()],
+        |row| row.get_opt_text(0),
+    )
+}
+
 /// 最近的任务（含已结束的），至多 `limit` 条，新的在前。
 pub(crate) fn recent_jobs(view: &Query<'_>, limit: u32) -> Result<Vec<JobRow>, SqlError> {
     view.query_all(

@@ -119,15 +119,15 @@
     }
     error = outcome.ok ? null : (outcome.error ?? null);
     if (outcome.data) {
-      const { revoked, changed, stopped_unknown } = outcome.data;
+      const { revoked, changed, stopped_unknown, discarded_unknown } = outcome.data;
       dictionary = { revoked, unchanged: !changed && !unknownOnly };
       // 已完成的写入作废在它之前发出的词表读取，再发一次读取核对状态。
       dictionaryApplied = ++dictionaryRead;
       if (revoked || unknownOnly) {
         dictionaryNotice = undefined;
       }
-      if (stopped_unknown !== undefined) {
-        pushNotice(t("analysis.dictionary.unknownStopped", { count: stopped_unknown }), { sticky: false });
+      if (stopped_unknown !== undefined && discarded_unknown !== undefined) {
+        pushNotice(t("analysis.dictionary.unknownStopped", { discarded: discarded_unknown, stopped: stopped_unknown }), { sticky: false });
       }
       void loadDictionary();
     }

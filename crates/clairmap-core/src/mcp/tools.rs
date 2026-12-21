@@ -124,6 +124,18 @@ pub(super) fn list() -> Value {
                     "查看流水线进度，可按任务 ID 查看本次导入的报告",
                 )
             }
+            "llm_dictionary_revoke_unknown" => {
+                input["properties"]["unknown_only"] = json!({"type": "boolean", "const": true});
+                input["properties"]["yes"] = json!({"type": "boolean", "const": true});
+                input["required"]
+                    .as_array_mut()
+                    .expect("项目工具已要求项目 ID")
+                    .extend([json!("unknown_only"), json!("yes")]);
+                (
+                    spec.output.expect("已登记命令的输出"),
+                    "在获授权的项目中停用来源未知的旧词条，需显式确认",
+                )
+            }
             "list_projects" => (
                 spec.output.expect("已登记命令的输出"),
                 "列出该客户端可访问的项目",

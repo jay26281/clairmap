@@ -71,11 +71,15 @@ fn llm_006_plt_011_397_unknown_source_notice_in_cli_text_and_json() {
     let result = sandbox.json_data(&["llm", "dictionary-revoke", "--unknown-only", "--yes"]);
     assert_eq!(
         result,
-        json!({"revoked": false, "changed": true, "stopped_unknown": 2})
+        json!({"revoked": false, "changed": true, "stopped_unknown": 2, "discarded_unknown": 2})
     );
     assert_absent();
     let repeated = sandbox
         .run(&["llm", "dictionary-revoke", "--unknown-only", "--yes"])
         .success();
-    assert!(repeated.stdout.contains("已停用 0 条来源未知的旧词条"));
+    assert!(
+        repeated
+            .stdout
+            .contains("已清除 0 条未知来源登记，实际停用 0 条旧词条")
+    );
 }

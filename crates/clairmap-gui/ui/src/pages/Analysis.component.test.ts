@@ -2,7 +2,7 @@ import { mount, tick, unmount } from "svelte";
 import { expect, test, vi } from "vitest";
 import Analysis from "./Analysis.svelte";
 
-const { call, callBackground } = vi.hoisted(() => ({ call: vi.fn(), callBackground: vi.fn() }));
+const { call, callBackground, pushNotice } = vi.hoisted(() => ({ call: vi.fn(), callBackground: vi.fn(), pushNotice: vi.fn() }));
 vi.mock("../lib/state.svelte", async (original) => ({
   ...await original<typeof import("../lib/state.svelte")>(),
   app: { currentId: "project", job: null },
@@ -11,7 +11,7 @@ vi.mock("../lib/state.svelte", async (original) => ({
   callBackground,
   navigate: vi.fn(),
   projectArchived: () => false,
-  pushNotice: vi.fn(),
+  pushNotice,
   resumeAnalysis: vi.fn(),
   withProject: (params: Record<string, unknown>) => ({ ...params, project: "project" }),
 }));
@@ -191,7 +191,7 @@ test("只停用来源未知旧词条并保持收集", async () => {
     expect(name).toBe("llm.dictionary-revoke");
     expect(params).toEqual({ project: "project", unknown_only: true });
     stopped = true;
-    return { ok: true, data: { revoked: false, changed: true, stopped_unknown: 2 } };
+    return { ok: true, data: { revoked: false, changed: true, stopped_unknown: 1, discarded_unknown: 2 } };
   };
   call.mockImplementation(respond);
   callBackground.mockImplementation(respond);
@@ -203,6 +203,7 @@ test("只停用来源未知旧词条并保持收集", async () => {
     await vi.advanceTimersByTimeAsync(0);
     await tick();
     expect(stopped).toBe(true);
+    expect(pushNotice).toHaveBeenCalledWith(expect.stringContaining("清除 2 条未知来源登记，实际停用 1 条旧词条"), { sticky: false });
     expect(root.textContent).toContain(collecting);
     expect(root.textContent).not.toContain(message);
     expect(findButton(root, label)).toBeUndefined();

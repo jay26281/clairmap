@@ -30,7 +30,9 @@ mod lifecycle;
 #[allow(unused_imports, reason = "10b 将在资料退役事务中调用")]
 pub(crate) use lifecycle::cancel_document;
 pub(crate) use lifecycle::{
-    LegacyDictionaryJob, legacy_dictionary_jobs, legacy_inventory_classification,
+    LegacyDictionaryJob, legacy_dictionary_body_candidates,
+    legacy_dictionary_candidate_documents_after, legacy_dictionary_jobs,
+    legacy_inventory_classification,
 };
 pub(crate) mod hw;
 mod net;
