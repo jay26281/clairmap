@@ -33,7 +33,7 @@ cp "$root/$relative/format_cases.rs" "$snapshot" "$scratch/main/$relative/"
 cat >> "$scratch/main/$relative/format_cases.rs" <<'RS'
 
 #[test]
-fn replay_main_format_snapshot() {
+fn prs_002_replay_main_format_snapshot() {
     use std::fmt::Write as _;
     let revision = std::env::var("CLAIRMAP_REPLAY_MAIN_REVISION").expect("main 提交");
     assert_eq!(revision, MAIN_REVISION);
@@ -59,7 +59,7 @@ printf '\n#[cfg(test)]\nmod format_cases;\n' >> "$scratch/main/$relative.rs"
     CLAIRMAP_REPLAY_MAIN_REVISION="$revision" \
     CLAIRMAP_REPLAY_MAIN_OUTPUT="$scratch/main-format.tsv" \
         cargo test --locked -p clairmap-worker --bin clairmap-worker \
-        -- --exact kinds::text::dispatch::format_cases::replay_main_format_snapshot
+        -- --exact kinds::text::dispatch::format_cases::prs_002_replay_main_format_snapshot
 )
 if test "$mode" = --write; then
     cp "$scratch/main-format.tsv" "$snapshot"

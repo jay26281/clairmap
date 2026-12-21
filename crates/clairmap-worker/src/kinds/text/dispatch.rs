@@ -35,21 +35,19 @@
 //! - INI 嗅探核对前 60 个非空、非注释行：方括号日志行（`[…] 正文` 或方括号内以时间戳起头）达到半数时按文本处理，避免混合日志里的赋值行主导判定。
 //!   `[…] ; …` 结合这段样本判定：有方括号时间标签或符合多行日志时间特征时计为日志，其余按带注释的节名处理。
 //!   节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
-//! - TSV 须在前 60 个非空完整行里至少有三行，每行原始制表符数相同且至少有一个制表符。整行注释会排除 TSV。
+//! - TSV 须在前 60 个非空完整行里至少有三行，每行原始制表符数相同且至少有两个制表符。整行注释会排除 TSV。
+//!   一列或两列沿用原分流。
 //! - 按内容转 TSV 时，表头前允许最多 3 行无制表符的前言，每行最多 200 个字符，足以保留短声明，又限制了从普通文本向后找表头的范围。
 //!   显式 TSV 从文件开头读。
 //! - 第一行含制表符的行须是表头：格子去掉外侧空白后非空、名称各不相同，没有纯数字。
 //!   含制表符的说明若和后面的记录同宽且满足表头条件，也会作为表头。
 //!   列名不以左方括号开头，也不含等号、冒号、分号、美元符号、花括号、井号或单双引号。
+//!   合法的引用表头也会沿用原分流。显式 TSV 支持引用表头。
 //!   每个列名最多 16 个字符，给常见字段名留出空间，同时排除带制表符的长说明和日志正文。
-//! - 嗅探两列表时，若表头和抽样的数据行都是 ASCII 指令名加单个 ASCII 参数，则没有独立的表头特征，沿用原分流。
-//!   候选表头的第二格是非 ASCII 的单个词元时，也可能是指令参数，需由后续数据行提供表格特征。
-//!   这也会使形状相同的英文账号与部门表留在文本读法，丢失依赖表头的账号提及。
-//! - 原有配置或日志嗅探命中时沿用原分流。TSV 准入还按 CR、LF、CRLF 分行核对两种特征，命中则回到原分流。
+//! - TSV 准入使用原有的配置、日志嗅探，再补查单独 CR 换行。任一检查命中都沿用原分流。
 //!
 //! 改分流规则的，必须过这张表；新发现的误判先加进表。见 `prs_002_format_regression_cases`。
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use clairmap_contracts::ir::TextEncoding;
@@ -270,10 +268,11 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
         if matches!(hint, "" | "txt") {
             let log = plain::looks_like_log(feature_text);
             sniffed_log = hint.is_empty() && log;
-            // 只为 TSV 准入统一换行和核对配置、日志，兜底仍用上面的旧分流。
+            // TSV 准入同时保留原分行否决，并补查单独 CR 换行。
             if !log
                 && let Some(table_start) = tsv_start(&decoded, whole_input)
-                && !tsv_has_log_or_config_evidence(&decoded)
+                && smells_like_config_text(feature_text).is_none()
+                && !tsv_has_cr_log_or_config_evidence(&decoded)
             {
                 return Decision::Parse {
                     parser: TextParser::Table,
@@ -392,15 +391,14 @@ fn limit_feature_lines(text: &str) -> &str {
         .map_or(text, |(index, _)| &text[..=index])
 }
 
-fn tsv_has_log_or_config_evidence(decoded: &str) -> bool {
-    let features = if decoded
+fn tsv_has_cr_log_or_config_evidence(decoded: &str) -> bool {
+    if !decoded
         .match_indices('\r')
         .any(|(index, _)| !decoded[index + 1..].starts_with('\n'))
     {
-        Cow::Owned(decoded.replace("\r\n", "\n").replace('\r', "\n"))
-    } else {
-        Cow::Borrowed(decoded)
-    };
+        return false;
+    }
+    let features = decoded.replace("\r\n", "\n").replace('\r', "\n");
     let text = limit_feature_lines(&features);
     plain::looks_like_log(text) || smells_like_config_text(text).is_some()
 }
@@ -434,7 +432,7 @@ fn tsv_start(text: &str, complete: bool) -> Option<TableStart> {
     let mut rows = text.split_terminator(['\r', '\n']);
     let header = rows.next()?;
     let tabs = count_tabs(header);
-    if is_comment_row(header) || header.contains(['"', '\'']) {
+    if tabs < 2 || is_comment_row(header) || header.contains(['"', '\'']) {
         return None;
     }
 
@@ -451,12 +449,6 @@ fn tsv_start(text: &str, complete: bool) -> Option<TableStart> {
         return None;
     }
 
-    let mut distinct_header = width > 2
-        || !looks_like_key_value(header, |value| {
-            value
-                .chars()
-                .all(|ch| !ch.is_whitespace() && !ch.is_control())
-        });
     let mut records = 1;
     for row in rows
         .filter(|line| !line.trim().is_empty())
@@ -469,27 +461,9 @@ fn tsv_start(text: &str, complete: bool) -> Option<TableStart> {
         {
             return None;
         }
-        distinct_header = distinct_header
-            || !looks_like_key_value(row, |value| {
-                value.bytes().all(|byte| byte.is_ascii_graphic())
-            });
         records += 1;
     }
-    (distinct_header && records >= 3).then_some(TableStart { offset, line })
-}
-
-fn looks_like_key_value(row: &str, is_token: impl FnOnce(&str) -> bool) -> bool {
-    let Some((key, value)) = row.split_once('\t') else {
-        return false;
-    };
-    let key = key.trim();
-    let value = value.trim();
-    key.bytes().any(|byte| byte.is_ascii_alphabetic())
-        && key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
-        && !value.is_empty()
-        && is_token(value)
+    (records >= 3).then_some(TableStart { offset, line })
 }
 
 fn count_tabs(row: &str) -> usize {
@@ -753,7 +727,7 @@ mod tests {
 
     #[test]
     fn prs_002_tabular_text_only_counts_complete_nonempty_head_lines() {
-        let first = "姓名\t部门\n甲\t乙\n丙\t丁".as_bytes();
+        let first = "姓名\t部门\t小组\n甲\t乙\t一组\n丙\t丁\t二组".as_bytes();
         assert_eq!(parse_of(first, Some("txt")).1, "tsv");
         assert!(matches!(
             super::choose(first, Some("txt"), first.len() as u64 + 1),
@@ -762,20 +736,22 @@ mod tests {
                 ..
             }
         ));
-        let truncated_by_bytes =
-            format!("姓名\t部门\n甲\t乙\n丙\t{}", "x".repeat(SNIFF_TEXT_BYTES));
+        let truncated_by_bytes = format!(
+            "姓名\t部门\t小组\n甲\t乙\t一组\n丙\t丁\t{}",
+            "x".repeat(SNIFF_TEXT_BYTES)
+        );
         assert_eq!(
             parse_of(truncated_by_bytes.as_bytes(), Some("txt")).1,
             "text"
         );
-        let late = "正文\n".repeat(60) + &"甲\t乙\n".repeat(120);
+        let late = "正文\n".repeat(60) + &"甲\t乙\t一组\n".repeat(120);
         assert_eq!(parse_of(late.as_bytes(), Some("txt")).1, "text");
     }
 
     #[test]
     fn prs_002_inferred_tsv_locates_the_header_in_decoded_bytes() {
         let preface = "导出说明\r\n第二行😀\r第三行\n";
-        let text = format!("{preface}姓名\t部门\r甲\t技术\r\n乙\t行政\n");
+        let text = format!("{preface}姓名\t部门\t小组\r甲\t技术\t一组\r\n乙\t行政\t二组\n");
         let mut le = vec![0xff, 0xfe];
         le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
         let mut be = vec![0xfe, 0xff];

@@ -278,14 +278,22 @@ fn prs_002_tab_txt_matches_explicit_tsv_for_all_import_orders() {
 }
 
 #[test]
-fn prs_002_english_key_value_text_can_lose_account_mentions() {
+fn prs_002_account_mentions_follow_the_table_admission_rules() {
     let Some(worker) = production_worker() else {
         return;
     };
-    let sandbox = Sandbox::with_worker("english-key-value", &worker);
+    let sandbox = Sandbox::with_worker("account-table-admission", &worker);
     sandbox.init();
-    let bytes = b"Account\tDepartment\nuser.one\tSales\nuser.two\tHR\n";
-    for (name, detected, count) in [("accounts.txt", "text", 0), ("accounts.tsv", "tsv", 2)] {
+    let two_columns = b"Account\tDepartment\nuser.one\tSales\nuser.two\tHR\n".as_slice();
+    let quoted_headers = "\"账号\"\t\"部门\"\nuser.one\tSales\nuser.two\tHR\n".as_bytes();
+    let three_columns = "账号\t姓名\t状态\nuser.one\t甲\tactive\nuser.two\t\tinactive\nuser.three\t\tactive\nuser.four\t\tactive\n".as_bytes();
+    for (name, bytes, detected, count) in [
+        ("accounts.txt", two_columns, "text", 0),
+        ("accounts.tsv", two_columns, "tsv", 2),
+        ("quoted.txt", quoted_headers, "text", 0),
+        ("quoted.tsv", quoted_headers, "tsv", 2),
+        ("three-columns.txt", three_columns, "tsv", 4),
+    ] {
         let project = project(&sandbox, name);
         let path = write_file(&sandbox.src(), name, bytes);
         import(&sandbox, &project, &[&path], 1, 0);

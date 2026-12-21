@@ -60,6 +60,32 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
     let cr_log = b"service\tINFO\tstarted\r10:00:01\tINFO\tcontinue\r10:00:02\tWARN\tretry\r10:00:03\tERROR\tfailed\r";
     let cr_config = b"[service]\rmode\tfast\rmax-items\t32\rcache-path\t\"/tmp/local data\"\r";
     let english_account_table = b"Account\tDepartment\nuser.one\tSales\nuser.two\tHR\n";
+    let reordered_directives =
+        b"cache.mode\tasync\ncache.label\t\"edge gateway\"\ncache.path\t'/srv/shared cache'\n";
+    let bilingual_accounts = "Account\t部门\nuser.one\tSales\nuser.two\tHR\n";
+    let old_config_two = b"mode\tfast\rworkers\t4\ntimeout=30\t#seconds\n";
+    let old_config_three = b"mode\tfast\tA\rworkers\t4\tB\ntimeout=30\t#seconds\tC\n";
+    let config_lf = "配置 参数\t标记\t状态\nmode=fast\tA\t使用\nlevel=info\tB\t停用\n";
+    let config_cr = config_lf.replace('\n', "\r");
+    let config_crlf = config_lf.replace('\n', "\r\n");
+    let ordinary_lf = config_lf.replace('=', "-");
+    let ordinary_cr = ordinary_lf.replace('\n', "\r");
+    let ordinary_crlf = ordinary_lf.replace('\n', "\r\n");
+    let listen_rows =
+        "指令\t参数\t选项\nlisten\t80\tdefault_server\nserver_name\tapp.example\tpublic\n";
+    let listen_as_config = format!("[server]\n{listen_rows}");
+    let listen_as_table = format!("server\n{listen_rows}");
+    let triple = "姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n";
+    let triple_late = "姓名\t部门\t小组\n".to_owned() + &"甲\t技术\t一组\n".repeat(58);
+    let bad_width = "乙\t行政\t二组\t经理\n";
+    let triple_sixty = format!("{triple_late}{bad_width}");
+    let triple_sixty_one = format!("{triple_late}甲\t技术\t一组\n{bad_width}");
+    let triple_long_preface = format!("{}\n{triple}", "说".repeat(200));
+    let triple_overlong_preface = format!("{}\n{triple}", "说".repeat(201));
+    let triple_crlf = triple.replace('\n', "\r\n");
+    let triple_cr = triple.replace('\n', "\r");
+    let triple_le = utf16_fixture(&triple_crlf, [0xff, 0xfe], u16::to_le_bytes);
+    let triple_be = utf16_fixture(&triple_cr, [0xfe, 0xff], u16::to_be_bytes);
 
     // 名称、原始字节、扩展名、按正面规则转为 TSV。
     #[rustfmt::skip]
@@ -121,12 +147,12 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("换一组 nginx 指令", b"client_max_body_size\t8m;\nsendfile\ton;\ntcp_nopush\ton;", Some("txt"), false),
             ("点、横杠、下划线和多记号分号", b"  Net.Scope_2\talpha beta ;\r\nretry-ms\t300\r\nLIMIT_3\t42", None, false),
             ("多数值还是单记号", "timeout\t 快速重试 \rpath-cache\t /srv/data/\rmax-jobs\t32".as_bytes(), Some("txt"), false),
-            ("首行第二格有两个词", "timeout\t 快速 重试 \rpath-cache\t /srv/data/\rmax-jobs\t32".as_bytes(), Some("txt"), true),
+            ("首行第二格有两个词", "timeout\t 快速 重试 \rpath-cache\t /srv/data/\rmax-jobs\t32".as_bytes(), Some("txt"), false),
             ("引号包住单个参数", b"cache.label\t\"edge gateway\"\r\ncache.path\t'/srv/shared cache'\r\ncache.mode\tasync", Some("txt"), false),
             ("双引号参数在首行 cache.label", b"cache.label\t\"edge gateway\"\ncache.path\t'/srv/shared cache'\ncache.mode\tasync\n", None, false),
             ("单引号参数在首行 cache.path", b"cache.path\t'/srv/shared cache'\ncache.label\t\"edge gateway\"\ncache.mode\tasync\n", Some("txt"), false),
             ("英文键值表沿用旧分流", english_keys, Some("txt"), false),
-            ("多词说明表", "名称\t说明\nnetwork\t本地 网络\nmode\t双机 运行".as_bytes(), None, true),
+            ("多词说明表", "名称\t说明\nnetwork\t本地 网络\nmode\t双机 运行".as_bytes(), None, false),
             ("首尾非空分布在不同行", "\t第一段。\n\n第二段。\t\n\n\t第三段。\n\n第四段。\t\n".as_bytes(), Some("txt"), false),
             ("末行引号未闭合", "账号\t部门\nuser.one\t财务\nuser.two\t\"未闭合\n".as_bytes(), Some("txt"), false),
             ("节名和带 Tab 的赋值", "[service]\r\nmode=sync\tdaily\r\nlimit=2\titems\r\n".as_bytes(), None, false),
@@ -141,10 +167,10 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("半数有级别，纯 LF", "2026-10-17 10:00:00\tINFO\tstarted\n2026-10-17 10:00:01\t-\tconnected\n2026-10-17 10:00:02\tWARN\tretry\n2026-10-17 10:00:03\t-\tclosed\n".as_bytes(), None, false),
             ("半数有级别，混合换行", "2026-10-17 10:00:00\tINFO\tstarted\r2026-10-17 10:00:01\t-\tconnected\r\n2026-10-17 10:00:02\tWARN\tretry\r2026-10-17 10:00:03\t-\tclosed\n".as_bytes(), None, false),
             ("半数有级别，另半是缩进续行", "2026-10-17 10:00:00\tINFO\tstarted\n\t\tfirst detail\n2026-10-17 10:00:02\tWARN\tretry\n\t\tsecond detail\n".as_bytes(), None, false),
-            ("数字工号与姓名", "账号\t姓名\n100001\t甲\n100002\t乙\n100003\t丙\n".as_bytes(), Some("txt"), true),
+            ("数字工号与姓名", "账号\t姓名\n100001\t甲\n100002\t乙\n100003\t丙\n".as_bytes(), Some("txt"), false),
             ("重复指令含多个参数", "proxy_set_header\tHost\t$host;\nproxy_set_header\tX-Real-IP\t$remote_addr;\nproxy_set_header\tX-Forwarded-For\t$proxy_add_x_forwarded_for;\n".as_bytes(), None, false),
             ("多个 Tab 对齐指令", "maxmemory\t\t100mb\nappendonly\t\tyes\nport\t\t6379\n".as_bytes(), Some("txt"), false),
-            ("纯数字序号与账号", "序号\t账号\n1\tuser.one\n2\tuser.two\n3\tuser.three\n".as_bytes(), Some("txt"), true),
+            ("纯数字序号与账号", "序号\t账号\n1\tuser.one\n2\tuser.two\n3\tuser.three\n".as_bytes(), Some("txt"), false),
             ("隔行的空白与引号空串", "\t\"首项\"\r\"次项\"\t\"\"\r\n \t\"三项\"\n\"末项\"\t ".as_bytes(), Some("txt"), false),
             ("完整行后还有未闭合的多行引用", "对象\t归属\r\n甲\t研发\n乙\t\"未闭合\r尾文".as_bytes(), None, false),
             ("混合换行的节名和赋值", "[profile]\nmode=standby\tmanual\r\nretry=on\tqueued\n".as_bytes(), None, false),
@@ -165,7 +191,7 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("少数级别但无表头的时间记录", "12:00:01\tINFO\t启动\r12:00:02\t–\t就绪\r\n12:00:03\t–\t结束\n".as_bytes(), Some("txt"), false),
             ("同宽表头和少数级别词", "时间\t状态\t次数\r\n12:00:01\tINFO\t2\n12:00:02\t启用\t3\r12:00:03\t禁用\t1".as_bytes(), Some("txt"), false),
             ("只有级别词而无时间", "状态\t姓名\t次数\nINFO\t张三\t2\r\nWARN\t李四\t3\rERROR\t王五\t1".as_bytes(), Some("txt"), true),
-            ("纯数字含分隔符的编号", "编号\t名称\r100.001\t甲\r\n100-002\t乙\n100003\t丙".as_bytes(), Some("txt"), true),
+            ("纯数字含分隔符的编号", "编号\t名称\r100.001\t甲\r\n100-002\t乙\n100003\t丙".as_bytes(), Some("txt"), false),
             ("三列有分号但首列各不相同", "键\t单位\t名称\rtoken-a\t组甲\t说明一;\nitem-b\t组乙\t说明二;\r\njob-c\t组丙\t说明三;".as_bytes(), Some("txt"), true),
             ("带分号的多参数指令跨大小写重复", "MAP_VALUE\targ-one\talpha;\rmap_value\targ-two\tbeta;\r\nMap_Value\targ-three\tgamma;\n".as_bytes(), None, false),
             ("空白对齐和单个引号参数", "cache-path\t \t\t \"/tmp/local data\"\rcache.size\t\t256m\r\nCACHE_MODE\t \tasync\n".as_bytes(), Some("txt"), false),
@@ -207,51 +233,51 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("P2", "\t第一段。\n\n第二段。\t\n\n第三段写到这里，继续下一句。\n\n第四段。\t\n".as_bytes(), Some("txt"), false),
             ("P3", "\t第一段。\n\n第二段。\t\n\n第三段写到这里，\t继续下一句。\n\n第四段。\t\n\n\t第五段。\n\n第六段。\t\n".as_bytes(), Some("txt"), false),
             // 表头规则的边界。
-            ("列名十六字符", "abcdefghijklmnop\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), true),
+            ("列名十六字符", "abcdefghijklmnop\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("列名十七字符", "abcdefghijklmnopq\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("两列重名", "姓名\t姓名\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
         ("引号解码后重名", "\"姓\"\"名\"\t姓\"名\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("纯数字列名", "2026\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("同宽注释行", "姓名\t部门\n甲\t技术\n乙\t行政\n#说明\t保留\n".as_bytes(), Some("txt"), false),
             ("引号包住列名", "\"姓名\"\t\"部门\"\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
-            ("无引号表头", "用途\t部门\n备份\t技术\n预算\t行政\n".as_bytes(), Some("txt"), true),
+            ("无引号表头", "用途\t部门\n备份\t技术\n预算\t行政\n".as_bytes(), Some("txt"), false),
             ("表头仅多了双引号", "用途\t部\"门\n备份\t技术\n预算\t行政\n".as_bytes(), Some("txt"), false),
             ("表头仅多了单引号", "用途\t部'门\n备份\t技术\n预算\t行政\n".as_bytes(), Some("txt"), false),
-            ("仅数据格含引号", "用途\t部门\n备份\t\"技术\"\n预算\t行政\n".as_bytes(), Some("txt"), true),
-            ("英文列名下有非 ASCII 数据", "Account\tDepartment\nuser.one\t销售\nuser.two\tHR\n".as_bytes(), Some("txt"), true),
+            ("仅数据格含引号", "用途\t部门\n备份\t\"技术\"\n预算\t行政\n".as_bytes(), Some("txt"), false),
+            ("英文列名下有非 ASCII 数据", "Account\tDepartment\nuser.one\t销售\nuser.two\tHR\n".as_bytes(), Some("txt"), false),
         ("无表头的两行文本表", "甲\t研发\n乙\t运维\n".as_bytes(), Some("txt"), false),
         ("无后缀无表头的两行账号表", "100101\t甲\r100102\t乙".as_bytes(), None, false),
             // 前言、表头字符和换行／编码边界。
-            ("三行前言", "说明一\n说明二\n说明三\n账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), true),
+            ("三行前言", "说明一\n说明二\n说明三\n账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("四行前言", "说明一\n说明二\n说明三\n说明四\n账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("前言没有 Tab", "使用说明\n账号\t部门\t姓名\n甲\t技术\t李四\n乙\t行政\t张三\n".as_bytes(), None, true),
             ("前言含一个 Tab", "使用\t说明\n账号\t部门\t姓名\n甲\t技术\t李四\n乙\t行政\t张三\n".as_bytes(), None, false),
-            ("前言恰好两百字符", preface_at_limit.as_bytes(), Some("txt"), true),
+            ("前言恰好两百字符", preface_at_limit.as_bytes(), Some("txt"), false),
             ("前言超过上限一字符", preface_over_limit.as_bytes(), Some("txt"), false),
-            ("左方括号在列名内部", "账号[本级]\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), true),
+            ("左方括号在列名内部", "账号[本级]\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("左方括号开头", "[本级]账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("列名含美元符号", "账$号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("列名含左花括号", "账{号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("列名含右花括号", "账}号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("列名含井号", "账#号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
-            ("UTF-16LE 前言与表头", &prefaced_le, Some("txt"), true),
+            ("UTF-16LE 前言与表头", &prefaced_le, Some("txt"), false),
             ("UTF-16LE 禁用列名", &forbidden_le, Some("txt"), false),
-            ("UTF-16BE 前言与表头", &prefaced_be, None, true),
+            ("UTF-16BE 前言与表头", &prefaced_be, None, false),
             ("UTF-16BE 禁用列名", &forbidden_be, None, false),
-            ("纯 CR 三行前言", "前一\r前二\r前三\r账号\t部门\r甲\t技术\r乙\t行政".as_bytes(), Some("txt"), true),
+            ("纯 CR 三行前言", "前一\r前二\r前三\r账号\t部门\r甲\t技术\r乙\t行政".as_bytes(), Some("txt"), false),
             ("纯 CR 四行前言", "前一\r前二\r前三\r前四\r账号\t部门\r甲\t技术\r乙\t行政".as_bytes(), Some("txt"), false),
-            ("CRLF 前言与规整表", prefaced_crlf.as_bytes(), Some("txt"), true),
+            ("CRLF 前言与规整表", prefaced_crlf.as_bytes(), Some("txt"), false),
             ("CRLF 表中有注释", "账号导出说明\r\n账号\t部门\r\n甲\t技术\r\n# 注释\r\n乙\t行政\r\n".as_bytes(), Some("txt"), false),
-            ("全英文表头与数字工号", b"ID\tName\r\n100001\tAlice\r\n100002\tBob\r\n", None, true),
+            ("全英文表头与数字工号", b"ID\tName\r\n100001\tAlice\r\n100002\tBob\r\n", None, false),
             ("有前言的两列英文单记号", b"Profile settings\rkey-one\tfast\rkey-two\tslow\rkey-three\tdefault\r", None, false),
             ("仅表头含等号", "账=号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
-            ("同表头去掉等号", "账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), true),
+            ("同表头去掉等号", "账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("第六十行异宽", unequal_at_sixty.as_bytes(), Some("txt"), false),
-            ("第六十一行异宽", unequal_at_sixty_one.as_bytes(), Some("txt"), true),
+            ("第六十一行异宽", unequal_at_sixty_one.as_bytes(), Some("txt"), false),
             ("单列三行", "姓名\n甲\n乙\n".as_bytes(), Some("txt"), false),
-            ("同样本加一列", "姓名\t处室\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), true),
+            ("同样本加一列", "姓名\t处室\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("同宽三行有配置证据", "参数\t标记\nmode=fast\tA\nlevel=info\tB\n".as_bytes(), Some("txt"), false),
-            ("同宽三行无配置证据", "参数\t标记\nmode-fast\tA\nlevel-info\tB\n".as_bytes(), Some("txt"), true),
+            ("同宽三行无配置证据", "参数\t标记\nmode-fast\tA\nlevel-info\tB\n".as_bytes(), Some("txt"), false),
             ("纯 CR 日志无后缀", cr_log, None, false),
             ("纯 CR 日志 TXT", cr_log, Some("txt"), false),
             ("纯 CR 配置无后缀", cr_config, None, false),
@@ -259,9 +285,64 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("混合换行配置 TXT", b"[service]\r\nmode\tfast\rmax-items\t32\ncache-path\t\"/tmp/local data\"\r", Some("txt"), false),
             ("英文账号部门两列表的文本取舍", english_account_table, Some("txt"), false),
             ("英文账号部门表有显式后缀", english_account_table, Some("tsv"), false),
-            ("同宽的制表符说明被当作候选表头", "使用\t说明\n账号\t部门\nuser.one\t研发\nuser.two\t行政\n".as_bytes(), None, true),
+            ("同宽的制表符说明被当作候选表头", "使用\t说明\n账号\t部门\nuser.one\t研发\nuser.two\t行政\n".as_bytes(), None, false),
             ("首行同宽但为整行注释", "//姓名\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("表头原始列数和引用解码后不同", "\"姓\t名\"\t部门\n甲\t技术\t杭州\n乙\t行政\t苏州\n".as_bytes(), Some("txt"), false),
+            // 保留前面的输入和后缀，另加三列门槛下仍能单独区分规则的用例。
+            ("换序的引号指令 TXT", reordered_directives, Some("txt"), false),
+            ("换序的引号指令无后缀", reordered_directives, None, false),
+            ("路径指令移至首行", "path-cache\t /srv/data/\rtimeout\t 快速重试 \rmax-jobs\t32".as_bytes(), Some("txt"), false),
+            ("中英两列账号表 TXT", bilingual_accounts.as_bytes(), Some("txt"), false),
+            ("中英两列账号表无后缀", bilingual_accounts.as_bytes(), None, false),
+            ("两列仅旧分行有配置证据 TXT", old_config_two, Some("txt"), false),
+            ("两列仅旧分行有配置证据无后缀", old_config_two, None, false),
+            ("三列仅旧分行有配置证据", old_config_three, Some("txt"), false),
+            ("三列混合换行去掉赋值", b"mode\tfast\tA\rworkers\t4\tB\ntimeout-30\t#seconds\tC\n", Some("txt"), true),
+            ("纯 CR 三列赋值", config_cr.as_bytes(), Some("txt"), false),
+            ("纯 CR 三列去掉赋值", ordinary_cr.as_bytes(), Some("txt"), true),
+            ("纯 LF 三列赋值", config_lf.as_bytes(), Some("txt"), false),
+            ("纯 LF 三列去掉赋值", ordinary_lf.as_bytes(), Some("txt"), true),
+            ("CRLF 三列赋值", config_crlf.as_bytes(), Some("txt"), false),
+            ("CRLF 三列去掉赋值", ordinary_crlf.as_bytes(), Some("txt"), true),
+            ("三列 listen 指令起头", b"listen\t80\tdefault_server\nserver_name\tapp.example\tpublic\nroot\t/srv/www\tfiles\n", Some("txt"), false),
+            ("三列 listen 内容前是配置节", listen_as_config.as_bytes(), Some("txt"), false),
+            ("三列 listen 内容前是普通前言", listen_as_table.as_bytes(), Some("txt"), true),
+            ("混合换行仅旧分行有日志证据", b"node\tlevel\tmessage\n12:00:01\tINFO\tstart\rnode\tOK\tnext\rnode\tOK\tnext\n12:00:02\tINFO\tretry\rnode\tOK\tnext\rnode\tOK\tnext\n", Some("txt"), false),
+            ("混合换行去掉日志时间", b"node\tlevel\tmessage\nnode-a\tINFO\tstart\rnode\tOK\tnext\rnode\tOK\tnext\nnode-b\tINFO\tretry\rnode\tOK\tnext\rnode\tOK\tnext\n", Some("txt"), true),
+            ("纯 CR 去掉日志时间", b"service\tINFO\tstarted\rnode-a\tINFO\tcontinue\rnode-b\tWARN\tretry\rnode-c\tERROR\tfailed\r", None, true),
+            ("规整两列", "姓名\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
+            ("同表加一列", triple.as_bytes(), Some("txt"), true),
+            ("同三列表少一行", "姓名\t部门\t小组\n甲\t技术\t一组\n".as_bytes(), Some("txt"), false),
+            ("三列首行是同宽注释", "//姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列表内有同宽注释", "姓名\t部门\t小组\n甲\t技术\t一组\n#乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列数据的引号闭合", "姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t\"二组\"\n".as_bytes(), Some("txt"), true),
+            ("三列数据的引号未闭合", "姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t\"二组\n".as_bytes(), Some("txt"), false),
+            ("三列第六十行异宽", triple_sixty.as_bytes(), Some("txt"), false),
+            ("三列第六十一行异宽", triple_sixty_one.as_bytes(), Some("txt"), true),
+            ("三列前言恰好三行", "前一\n前二\n前三\n姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), true),
+            ("三列前言恰好四行", "前一\n前二\n前三\n前四\n姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列前言恰好两百字符", triple_long_preface.as_bytes(), Some("txt"), true),
+            ("三列前言超长一字符", triple_overlong_preface.as_bytes(), Some("txt"), false),
+            ("三列 UTF-16LE BOM 与 CRLF", &triple_le, Some("txt"), true),
+            ("三列 UTF-16BE BOM 与 CR", &triple_be, None, true),
+            ("三列纯 CR", triple_cr.as_bytes(), Some("txt"), true),
+            ("三列 CRLF", triple_crlf.as_bytes(), Some("txt"), true),
+            ("三列有一个空列名", "\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列有重名", "部门\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列列名十六字符", "abcdefghijklmnop\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), true),
+            ("三列列名十七字符", "abcdefghijklmnopq\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列有纯数字列名", "2026\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列列名以方括号起头", "[本级]姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列左方括号在列名内", "姓名[本级]\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), true),
+            ("三列表头含等号", "姓=名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列表头含冒号", "姓:名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列表头含分号", "姓;名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列表头含美元符号", "姓$名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列表头含左花括号", "姓{名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列表头含右花括号", "姓}名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列表头含井号", "姓#名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列表头含双引号", "姓\"名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("三列表头含单引号", "姓'名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
         ];
     run(cases)
 }
