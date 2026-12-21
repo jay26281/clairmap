@@ -465,6 +465,11 @@ fn export(
         .map_err(super::project::command_error)?;
     let session = project::open_session_for_read(&env, &selected.record.id)
         .map_err(super::project::command_error)?;
+    if p.rows == FindingExportRows::Evidence {
+        // 多行共用读快照并反复执行定位查询，保留这一批的预编译语句。
+        session.db.set_statement_cache_capacity(96);
+        session.db.set_reader_page_cache_kib(8 * 1024);
+    }
     let path = Path::new(&p.out);
     let ids = HmacIds::new(session.keys.id_key());
     let mut created = false;

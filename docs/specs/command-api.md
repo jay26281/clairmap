@@ -1540,6 +1540,8 @@ clairmap finding run --stale
 - 只写 `--out` 指定的文件，不写标准输出；目标已存在即拒绝（`CONFLICT`），与 `key export` 相同；直接写目标文件（以新建方式打开），失败时删掉写了一半的文件；不在系统临时目录写任何东西。目标所在的目录不可写为 `USAGE`。
 - 内容按同一个读快照生成，与筛选条件一致。`--rows evidence` 每处证据一行（文档 ID、首次出处的文件名、块的定位、隐藏原因），给清理资料的人用。
 - 两种行粒度都导出 `disposition`（最新人工处置代码）、`until`（接受风险的期限）和 `acceptance_expired`（是否已到期）。CSV 在原有列之后按此顺序追加，JSON 添加同名字段。没有处置或期限时，相应的 CSV 单元格为空，JSON 省略相应字段。接受风险到期后仍导出原处置和期限。
+- 证据行在 CSV 最后追加布尔列 `unavailable`，JSON 行添加同名字段，与原有的 `evidence.unavailable` 一致。证据位置不可用时，CSV 的 `block_id`、`span_start` 和 `span_end` 留空，`hidden` 仍表示原隐藏原因。导出保留原证据引用用于追溯。
+- 无值证据的 CSV 从 22 列增至 23 列，按列名读取的原列名称与位置保持一致。要求固定列数、把末列当作 `acceptance_expired` 或把空区间直接转成整数的脚本须更新。历史坐标从 `reference` 读出，导航以 `unavailable` 为准。
 - `--doc` 按证据或主体所在的文档选择发现。与 `--rows evidence` 一起使用时，CSV 和 JSON 都只写证据引用属于指定文档的行。`evidence_count` 和 `document_count` 分别统计整条发现的证据数和涉及的文档数。
 - 缺省含原值（RPT-001、D156）；`--without-values` 不导出值这一列（不是遮挡成星号），结果的 `with_values` 为假（ADR-0053 RK5）。
 - CSV 的单元格以 `=`、`+`、`-`、`@`、制表符或回车开头时加前缀 `'`，防止在表格软件里被当成公式执行；JSON 原样输出，资料文字字段在 Schema 里标 `x-untrusted`。
