@@ -1,4 +1,4 @@
-"""临时验收：按 Cargo 测试目标和名称比对各片的 libtest 清单。"""
+"""手动观察用，仅由 `observe` 工作流调用，按 Cargo 目标和名称逐项比对清单。"""
 from collections import Counter
 import json
 import os

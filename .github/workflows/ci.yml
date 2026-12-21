@@ -189,7 +189,7 @@ jobs:
                {"os":"windows-2022","k":1,"n":4},{"os":"windows-2022","k":2,"n":4},
                {"os":"windows-2022","k":3,"n":4},{"os":"windows-2022","k":4,"n":4}]') }}
     runs-on: ${{ matrix.os }}
-    # 正常用时：windows-2022 约 45 分钟，Linux 约 25 分钟；依赖有变、缓存只能部分命中时多十来分钟
+    # 近期 push 全档实测每片用时：Linux 约 20–43 分钟，Windows 约 47–73 分钟。
     timeout-minutes: 120
     # 试验：调试信息只留行号表（CARGO_PROFILE_DEV_DEBUG），缩小编译、链接与缓存的体积。改变了 test 的构建输出，
     # 所以第一轮的缓存是冷的，比较时不能拿第一轮比。结果见 PR 描述。不要在这里设 RUSTFLAGS（会取代 +crt-static）。
@@ -299,7 +299,7 @@ jobs:
 
   test-inventory:
     name: 工作区与 worker 测试清单
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && inputs.validation == 'observe'
+    if: github.event_name == 'workflow_dispatch' && inputs.validation == 'observe'
     uses: ./.github/workflows/test-inventory.yml
 
   # 一次性运行器上的 Linux 沙箱用例（规范第 16.2、16.3 节）：root 的前置由下面的 sudo 步骤做，xtask 只核对、不满足即失败；

@@ -1,6 +1,8 @@
 # 工作区测试用时分配表。每行是一片的正向名称过滤词，先命中者优先。
 # 末片接收其余名称。新增名称按相同规则定片，不推动已有测试换片。
-#
+
+[filters]
+
 # Windows 全档实测为 72.6 / 47.2 / 51.5 / 50.6 分钟。结合门禁演练中
 # 未注入分片的用时，用历史日志按 libtest 四线程重放迁移用例。
 # 流水线长测迁到第三片，导入命令组和三条 CLI 单测归第四片。
@@ -55,3 +57,22 @@ linux_full = [
     "slow_ci_plt_019_one_import_catches_up_all_five_segments",
   ],
 ]
+
+# 逐例用时来自历史全档日志重放，单位为秒。键由源文件及文件内的模块和函数名构成。
+# gate 只用这些记录判断是否已有逐例用时，filters 中的子串只用于定片。
+[measured_tests."crates/clairmap-cli/src/main.rs"]
+"tests::slow_ci_plt_009_no_registered_command_prompts_without_a_terminal_and_destructive_ones_demand_yes" = 158.5
+"tests::plt_018_progress_advances_monotonically_while_a_larger_import_runs" = 100.4
+
+[measured_tests."crates/clairmap-cli/src/tests/config.rs"]
+sec_012_masking_help_matches_output_fields_when_the_setting_changes = 83.3
+
+[measured_tests."crates/clairmap-cli/tests/parse_e2e.rs"]
+slow_ci_plt_019_one_import_catches_up_all_five_segments = 583.1
+
+[measured_tests."crates/clairmap-cli/tests/schema_e2e.rs"]
+slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema = 259.1
+
+[measured_tests."crates/clairmap-core/src/commands/mod.rs"]
+"tests::slow_ci_log_001_every_write_command_adds_audit_events" = 1340.6
+"tests::slow_ci_plt_005_only_commands_declaring_needs_state_create_state" = 1387.7

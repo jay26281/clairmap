@@ -248,9 +248,15 @@ const SHARD_FILTERS: &[&str] = &[
 /// 抵消第一片移走的导入长测和第二片其余 CLI 端到端测试的耗时。
 const WINDOWS_FAST_EXTRA_FILTERS: &[&str] = &["modules::graph", "modules::llm", "modules::parse"];
 
-// 表中只有正向过滤组，最后一片接收余下名称。
+// filters 保存正向过滤组，最后一片接收余下名称。
 static TIMED_SHARD_FILTERS: LazyLock<BTreeMap<String, Vec<Vec<String>>>> = LazyLock::new(|| {
-    toml::from_str(include_str!("../test-shards.toml")).expect("读取按用时分配的测试分片表")
+    let mut table: toml::Table =
+        toml::from_str(include_str!("../test-shards.toml")).expect("读取按用时分配的测试分片表");
+    table
+        .remove("filters")
+        .expect("分片表应有 filters")
+        .try_into()
+        .expect("filters 应为按平台分组的名称过滤词")
 });
 
 /// 测试函数名的前缀。libtest 把被跳过的测试记为 filtered out。
@@ -376,7 +382,7 @@ fn append_test_filters(
     }
 }
 
-/// 临时验收入口：给逐名比对脚本提供同一份 Cargo 参数。
+/// 手动观察用，仅供 observe 的逐名比对脚本读取实际的 Cargo 参数。
 fn ci_list_test_args(rest: &[String]) -> Result<()> {
     let full = has_flag(rest, "--full");
     let shard = TestShard::parse(rest)?;
