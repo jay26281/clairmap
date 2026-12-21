@@ -2985,6 +2985,11 @@ mod tests {
         );
         assert!(detail.candidates.is_empty());
         assert!(!detail.retired && !detail.masked);
+        let batched = with_view(session, |view| {
+            super::super::MentionDetailPage::new(view, &[&parent.id, &child.id])?.detail(&parent.id)
+        })
+        .unwrap();
+        assert!(batched.as_ref() == Some(&detail));
         assert!(
             with_view(session, |view| {
                 mention_detail(view, "men_00000000000000000000000000000000", false)
@@ -3062,6 +3067,11 @@ mod tests {
         assert_eq!(detail.candidates.len(), 1);
         assert_eq!(detail.candidates[0].id, ip.id);
         assert_eq!(detail.candidates[0].entity_type, EntityType::Ip);
+        let batched = with_view(session, |view| {
+            super::super::MentionDetailPage::new(view, &[&cidr.id, &ip.id])?.detail(&cidr.id)
+        })
+        .unwrap();
+        assert!(batched.as_ref() == Some(&detail));
     }
 
     // REQ: EXT-012

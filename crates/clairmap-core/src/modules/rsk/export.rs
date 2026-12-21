@@ -106,6 +106,16 @@ pub(crate) fn write(
                 if evidence.is_empty() {
                     break;
                 }
+                let details = context.evidence_details(
+                    evidence
+                        .iter()
+                        .map(|(_, evidence, _)| evidence)
+                        .filter(|evidence| {
+                            filter.doc.as_deref().is_none_or(|doc| {
+                                store::evidence_document(&evidence.reference) == Some(doc)
+                            })
+                        }),
+                )?;
                 for (key, mut evidence, first) in evidence {
                     // 跳过的证据也推进游标，即使整页都没有符合条件的行。
                     position = key;
@@ -130,7 +140,7 @@ pub(crate) fn write(
                             .reference_label(&evidence.reference)?
                             .or_else(|| subject_value.clone());
                     }
-                    context.verify_evidence(&mut evidence, first)?;
+                    context.verify_evidence(&mut evidence, first, &details)?;
                     row.unavailable = Some(evidence.unavailable);
                     row.evidence = Some(evidence);
                     write_row(writer, params, &row, &mut count)?;

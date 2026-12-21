@@ -113,6 +113,7 @@ pub(crate) use self::run::{
     ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, PreparedRules, run_extract,
     run_extract_committing, run_extract_configured, run_extract_with,
 };
+pub(in crate::modules) use self::status::MentionDetailPage;
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
     MENTION_MASK, count_pipeline_rules_changed, document_extraction, mention_cursor_is_valid,

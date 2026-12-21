@@ -389,10 +389,27 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         }
     }
 
+    pub(super) fn evidence_details<'e>(
+        &self,
+        evidence: impl Iterator<Item = &'e FindingEvidence>,
+    ) -> Result<extract::MentionDetailPage<'view, 'db>, Error> {
+        let mut ids = evidence
+            .filter(|evidence| !evidence.unavailable && !evidence.retired)
+            .filter_map(|evidence| match &evidence.reference {
+                EvidenceRef::Mention { mention_id, .. } => Some(mention_id.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(extract::MentionDetailPage::new(self.graph.view, &ids)?)
+    }
+
     pub(super) fn verify_evidence(
         &self,
         evidence: &mut FindingEvidence,
         created: i64,
+        details: &extract::MentionDetailPage<'_, '_>,
     ) -> Result<(), Error> {
         evidence.first_seen = Some(decision::time(created)?);
         let view = self.graph.view;
@@ -420,7 +437,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                     if evidence.retired || evidence.unavailable {
                         true
                     } else {
-                        match self.mention_availability.check(mention_id, loc) {
+                        match self.mention_availability.check(mention_id, loc, details) {
                             Ok(available) => !available,
                             // 定位预算属单条证据，超限时保留同一批的其余证据。
                             Err(ReadError::Budget) => true,
@@ -469,10 +486,11 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         } else {
             None
         };
+        let details = self.evidence_details(page.iter().map(|(_, evidence, _)| evidence))?;
         let evidence = page
             .into_iter()
             .map(|(_, mut item, first)| {
-                self.verify_evidence(&mut item, first)?;
+                self.verify_evidence(&mut item, first, &details)?;
                 Ok(item)
             })
             .collect::<Result<_, Error>>()?;

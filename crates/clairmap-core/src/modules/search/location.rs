@@ -6,6 +6,7 @@ use std::path::Path;
 
 use clairmap_contracts::common::{Hlc, Span};
 use clairmap_contracts::entity::{ProjectionReason, ProjectionState, ProjectionStatus};
+use clairmap_contracts::extract_cmd::MentionDetail;
 use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::location::*;
 use clairmap_contracts::ontology::Source;
@@ -20,6 +21,8 @@ use crate::infra::vault::{Vault, VaultError};
 use crate::modules::{extract, graph, ingest, note, parse, resolve};
 use resolve::{Position, ReadError, ReadResult, Snapshot, full_id};
 
+#[cfg(test)]
+mod cache_tests;
 #[cfg(test)]
 mod relaxed_tests;
 
@@ -846,17 +849,25 @@ impl<'a, 'view, 'db> MentionAvailability<'a, 'view, 'db> {
         Ok(input)
     }
 
-    pub(crate) fn check(&self, id: &str, loc: &extract::EvidenceLocation) -> ReadResult<bool> {
+    pub(in crate::modules) fn check(
+        &self,
+        id: &str,
+        loc: &extract::EvidenceLocation,
+        details: &extract::MentionDetailPage<'_, '_>,
+    ) -> ReadResult<bool> {
         let document = &loc.document_id;
         let Some((generation, rule_current)) = self.input(document)? else {
             return Ok(false);
         };
         mention_revision(loc.revision, &loc.revision_by)?;
+        let Some(detail) = details.detail(id)? else {
+            return Ok(false);
+        };
         Ok(verify_mention(
             self.snap,
             document,
             generation,
-            id,
+            detail,
             (&loc.block_id, loc.span, &loc.parts),
             rule_current,
             &mut EvidenceBudget::default(),
@@ -927,12 +938,15 @@ fn checked_mention(
     rule_current: bool,
     budget: &mut EvidenceBudget,
 ) -> ReadResult<Option<CheckedMention>> {
+    let Some(detail) = extract::mention_detail(snap.view, id, false)? else {
+        return Ok(None);
+    };
     let mut windows = Vec::new();
     let verified = verify_mention(
         snap,
         scope.document,
         generation,
-        id,
+        detail,
         (block_id, span, parts),
         rule_current,
         budget,
@@ -968,15 +982,13 @@ fn verify_mention(
     snap: &Snapshot<'_, '_>,
     document: &str,
     generation: u32,
-    id: &str,
+    detail: MentionDetail,
     (block_id, span, parts): (&str, Span, &[clairmap_contracts::ontology::MentionPart]),
     rule_current: bool,
     budget: &mut EvidenceBudget,
     mut verified_range: impl FnMut(&parse::IrBlock, &str, ByteRange),
 ) -> ReadResult<Option<VerifiedMention>> {
-    let Some(detail) = extract::mention_detail(snap.view, id, false)? else {
-        return Ok(None);
-    };
+    let id = detail.mention.id.as_str();
     let ancillary_bytes = detail
         .candidates
         .iter()
