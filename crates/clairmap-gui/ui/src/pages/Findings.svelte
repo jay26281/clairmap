@@ -24,7 +24,6 @@
     shortValue,
     subjectText,
     type DecideAction,
-    type DispositionReason,
     drain,
     type ExportFormat,
     type ExportRows,
@@ -40,7 +39,19 @@
     listParams,
     resumeOffered,
   } from "../lib/findings";
-  import { offPageCount, pickedIds, removePicked, togglePicked, type PickedEntry } from "../lib/finding-drafts";
+  import {
+    batchDraftAfterPicks,
+    draftAfterDecide,
+    draftForAction,
+    draftsOnSelect,
+    initialDraft,
+    offPageCount,
+    pickedIds,
+    removePicked,
+    togglePicked,
+    type DecideDrafts,
+    type PickedEntry,
+  } from "../lib/finding-drafts";
   import { timeText } from "../lib/format";
   import { pickPaths } from "../lib/ipc";
   import { windowParts } from "../lib/graph";
@@ -87,7 +98,7 @@
         delete next[key];
       }
     }
-    picked = [];
+    setPicked([]);
     setRoute({ filters: next, selected: undefined }, false);
   }
 
@@ -168,8 +179,13 @@
   // —— 多选与批量处置 ——
   // 名单记下勾选时的样子（等级、标题、编号、状态），不从当前这一页推出来：不在本页的条目照样留着、照样能发。
   let picked = $state<PickedEntry[]>([]);
+  /** 名单一律经这里改：名单清空时批量草稿回初始，增减成员不动（#285）。 */
+  function setPicked(next: PickedEntry[]): void {
+    picked = next;
+    drafts.batch = batchDraftAfterPicks(drafts.batch, next);
+  }
   function togglePick(item: FindingItem): void {
-    picked = togglePicked(picked, item);
+    setPicked(togglePicked(picked, item));
   }
   function isPicked(id: string): boolean {
     return picked.some((entry) => entry.id === id);
@@ -215,7 +231,7 @@
   $effect(() => {
     const id = selected;
     untrack(() => {
-      form = { action: "confirmed", reason: "", note: "", until: "" };
+      drafts = draftsOnSelect(drafts);
       if (id) {
         void loadDetail(id);
       } else {
@@ -345,20 +361,22 @@
   });
 
   // —— 处置（finding decide）：不弹确认框，保留历史，可恢复 ——
-  let form = $state<{ action: DecideAction; reason: DispositionReason | ""; note: string; until: string }>({ action: "confirmed", reason: "", note: "", until: "" });
+  // 单条（详情里）与批量（名单上）各用一份草稿（#282、#283、#285）：换详情只重置单条的，
+  // 批量的只在名单清空或批量提交成功后重置。
+  type DraftKind = keyof DecideDrafts;
+  let drafts = $state<DecideDrafts>({ single: initialDraft(), batch: initialDraft() });
   let deciding = $state(false);
   let decideError = $state<Failure>(null);
-  function formParams(ids: string[]): Record<string, unknown> | null {
-    return decideParams(ids, form.action, form);
+  function formParams(ids: string[], kind: DraftKind): Record<string, unknown> | null {
+    return decideParams(ids, drafts[kind].action, drafts[kind]);
   }
 
-  /** 换处置时原因清空（各处置可选的原因不同），备注保留；到期日只对接受风险。 */
-  function pickAction(action: DecideAction): void {
-    form = { action, reason: "", note: form.note, until: action === "accepted" ? form.until : "" };
+  function pickAction(kind: DraftKind, action: DecideAction): void {
+    drafts[kind] = draftForAction(drafts[kind], action);
   }
 
-  async function decide(ids: string[]): Promise<void> {
-    const params = formParams(ids);
+  async function decide(ids: string[], kind: DraftKind): Promise<void> {
+    const params = formParams(ids, kind);
     if (!params) {
       decideError = { code: "USAGE", message: t("findings.decide.invalid") };
       return;
@@ -383,10 +401,11 @@
     if (detail && shownState) {
       detail.finding.state = shownState;
     }
-    pushNotice(t(form.action === "reopen" ? "findings.decide.reopened" : "findings.decide.done", { count }), { sticky: false });
-    form = { action: form.action, reason: "", note: "", until: "" };
-    if (ids.length > 1 || picked.length > 0) {
-      picked = [];
+    pushNotice(t(drafts[kind].action === "reopen" ? "findings.decide.reopened" : "findings.decide.done", { count }), { sticky: false });
+    drafts[kind] = draftAfterDecide(drafts[kind], kind);
+    // 只有批量提交清空名单；处置详情里的这一条不动名单
+    if (kind === "batch") {
+      setPicked([]);
     }
     void Promise.all([loadList(pageCursor), loadStats(), ...(selected ? [loadDetail(selected)] : [])]);
   }
@@ -494,32 +513,32 @@
   </div>
 {/snippet}
 
-{#snippet decideForm(ids: string[])}
+{#snippet decideForm(ids: string[], kind: DraftKind)}
   {#if projectArchived()}
     <div class="muted">{t("findings.decide.archived")}</div>
   {:else}
     <div class="form decide-form">
       <div class="chip-row wrap" role="group" aria-label={t("findings.decide.action")}>
         {#each ACTIONS as action (action)}
-          <button type="button" class="chip" class:on={form.action === action} onclick={() => pickAction(action)}>{label("finding.action", action)}</button>
+          <button type="button" class="chip" class:on={drafts[kind].action === action} onclick={() => pickAction(kind, action)}>{label("finding.action", action)}</button>
         {/each}
       </div>
-      {#if form.action !== "reopen"}
+      {#if drafts[kind].action !== "reopen"}
         <label>
           <span>{t("findings.decide.reason")}</span>
-          <select bind:value={form.reason}>
-            <option value="">{reasonRequired(form.action) ? t("findings.decide.reason.pick") : t("findings.decide.reason.none")}</option>
-            {#each REASONS_FOR[form.action] as reason (reason)}<option value={reason}>{label("finding.reason", reason)}</option>{/each}
+          <select bind:value={drafts[kind].reason}>
+            <option value="">{reasonRequired(drafts[kind].action) ? t("findings.decide.reason.pick") : t("findings.decide.reason.none")}</option>
+            {#each REASONS_FOR[drafts[kind].action] as reason (reason)}<option value={reason}>{label("finding.reason", reason)}</option>{/each}
           </select>
         </label>
-        {#if form.action === "accepted"}
-          <label><span>{t("findings.decide.until")}</span><input type="date" bind:value={form.until} /></label>
+        {#if drafts[kind].action === "accepted"}
+          <label><span>{t("findings.decide.until")}</span><input type="date" bind:value={drafts[kind].until} /></label>
         {/if}
-        <label><span>{t("findings.decide.note")}</span><textarea rows="2" bind:value={form.note}></textarea></label>
+        <label><span>{t("findings.decide.note")}</span><textarea rows="2" bind:value={drafts[kind].note}></textarea></label>
       {/if}
       <div class="row">
-        <button type="button" class="primary" disabled={deciding || formParams(ids) === null} onclick={() => decide(ids)}>
-          {form.action === "reopen" ? t("findings.decide.reopen") : t("findings.decide.submit")}
+        <button type="button" class="primary" disabled={deciding || formParams(ids, kind) === null} onclick={() => decide(ids, kind)}>
+          {drafts[kind].action === "reopen" ? t("findings.decide.reopen") : kind === "batch" ? t("findings.decide.submit.batch", { count: ids.length }) : t("findings.decide.submit.one")}
         </button>
       </div>
       <ErrorBox error={decideError} />
@@ -699,7 +718,7 @@
       <div class="box batch-bar">
         <div class="row">
           <strong>{t("findings.batch.count", { count: picked.length })}</strong>
-          <button type="button" class="link" onclick={() => (picked = [])}>{t("findings.batch.clear")}</button>
+          <button type="button" class="link" onclick={() => setPicked([])}>{t("findings.batch.clear")}</button>
         </div>
         {#if offPage > 0}<div class="muted small">{t("findings.batch.offpage", { count: offPage })}</div>{/if}
         <!-- 名单沿用 ul.paths 的样式（可滚动、每行一条），不另加样式 -->
@@ -710,12 +729,12 @@
               <span class="ell grow">{entry.title}</span>
               <span class="mono muted small">{entry.id}</span>
               <span class={`tag finding-${entry.state}`}>{label("finding.state", entry.state)}</span>
-              <button type="button" class="icon-button" title={t("findings.batch.remove")} aria-label={t("findings.batch.remove")} onclick={() => (picked = removePicked(picked, entry.id))}><Icon name="close" size={12} /></button>
+              <button type="button" class="icon-button" title={t("findings.batch.remove")} aria-label={t("findings.batch.remove")} onclick={() => setPicked(removePicked(picked, entry.id))}><Icon name="close" size={12} /></button>
             </li>
           {/each}
         </ul>
         {#if picked.length > 1000}<div class="muted">{t("findings.batch.limit")}</div>{/if}
-        {@render decideForm(pickedIds(picked))}
+        {@render decideForm(pickedIds(picked), "batch")}
       </div>
     {/if}
 
@@ -860,7 +879,7 @@
 
           {#if decideOn}
             <div class="section-title">{t("findings.detail.decide")}</div>
-            {@render decideForm([summary.id])}
+            {@render decideForm([summary.id], "single")}
           {/if}
 
           <div class="section-title">{t("findings.detail.history")}</div>

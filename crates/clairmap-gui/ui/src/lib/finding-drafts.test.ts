@@ -4,7 +4,19 @@
 import { describe, expect, it } from "vitest";
 
 import { decideParams, type FindingItem } from "./findings";
-import { offPageCount, pickedIds, removePicked, togglePicked } from "./finding-drafts";
+import {
+  batchDraftAfterPicks,
+  draftAfterDecide,
+  draftForAction,
+  draftsOnSelect,
+  initialDraft,
+  offPageCount,
+  pickedIds,
+  removePicked,
+  togglePicked,
+  type DecideDrafts,
+} from "./finding-drafts";
+import { t } from "./i18n";
 
 async function readText(relative: string): Promise<string> {
   const name = "node:fs";
@@ -66,5 +78,46 @@ describe("#281 批量名单与“其他发现”", () => {
     const list = [item("f1"), item("f9")].reduce((acc, entry) => togglePicked(acc, entry), [] as ReturnType<typeof togglePicked>);
     expect(offPageCount(list, [item("f1")])).toBe(1);
     expect(decideParams(pickedIds(list), "confirmed", {})).toEqual({ id: ["f1", "f9"], as: "confirmed" });
+  });
+});
+
+describe("#282 #283 #285 单条与批量各用各的草稿", () => {
+  function drafts(): DecideDrafts {
+    return { single: initialDraft(), batch: draftForAction(initialDraft(), "accepted") };
+  }
+
+  it("#282 #283 批量选了“接受风险”不填原因，换详情后仍是“接受风险”、仍不可提交", () => {
+    const next = draftsOnSelect(drafts());
+    expect(next.batch.action).toBe("accepted");
+    expect(decideParams(["f1", "f2"], next.batch.action, next.batch)).toBeNull();
+    expect(next.single).toEqual(initialDraft());
+  });
+
+  it("两份草稿互不影响", () => {
+    const next = draftsOnSelect(drafts());
+    next.single.action = "fixed";
+    next.single.note = "单条的备注";
+    expect(next.batch.action).toBe("accepted");
+    expect(next.batch.note).toBe("");
+  });
+
+  it("#285 名单清空（含换筛选、取消选择）后批量草稿回初始，增减成员不重置", () => {
+    const draft = { ...draftForAction(initialDraft(), "accepted"), reason: "business_need" as const, note: "批注", until: "2027-03-31" };
+    const one = togglePicked([], item("f1"));
+    const two = togglePicked(one, item("f2"));
+    expect(batchDraftAfterPicks(draft, two)).toEqual(draft);
+    expect(batchDraftAfterPicks(draft, removePicked(two, "f2"))).toEqual(draft);
+    expect(batchDraftAfterPicks(draft, [])).toEqual(initialDraft());
+  });
+
+  it("批量提交成功后批量草稿回初始；单条提交后保留动作、清掉其余", () => {
+    const draft = { ...draftForAction(initialDraft(), "accepted"), reason: "business_need" as const, note: "批注", until: "2027-03-31" };
+    expect(draftAfterDecide(draft, "batch")).toEqual(initialDraft());
+    expect(draftAfterDecide(draft, "single")).toEqual({ action: "accepted", reason: "", note: "", until: "" });
+  });
+
+  it("按钮写“处置这一条”“处置已选的 N 条”", () => {
+    expect(t("findings.decide.submit.one")).toBe("处置这一条");
+    expect(t("findings.decide.submit.batch", { count: 3 })).toBe("处置已选的 3 条");
   });
 });

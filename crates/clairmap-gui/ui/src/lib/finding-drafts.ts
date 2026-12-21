@@ -1,6 +1,6 @@
 // 发现页的处置草稿与批量名单（gui.md 第 13.36 节）：单条与批量各用各的草稿，批量名单记下勾选时的样子。
 // 这里只放不依赖界面状态的纯函数，页面（pages/Findings.svelte）调用它们，测试直接测它们。
-import type { Disposition, DispositionReason, FindingItem, FindingState, Severity } from "./findings";
+import type { DecideAction, Disposition, DispositionReason, FindingItem, FindingState, Severity } from "./findings";
 
 /**
  * 批量名单里的一条：勾选时记下等级、标题、编号、状态与处置。名单不从当前这一页推出来，
@@ -44,4 +44,45 @@ export function pickedIds(list: readonly PickedEntry[]): string[] {
 export function offPageCount(list: readonly PickedEntry[], page: readonly FindingItem[] | undefined): number {
   const shown = new Set((page ?? []).map((entry) => entry.id));
   return list.filter((entry) => !shown.has(entry.id)).length;
+}
+
+// —— 处置草稿 ——
+
+/** 一份处置草稿：动作、原因、备注、到期日。 */
+export interface DecideDraft {
+  action: DecideAction;
+  reason: DispositionReason | "";
+  note: string;
+  until: string;
+}
+
+/** 单条与批量各一份草稿。 */
+export interface DecideDrafts {
+  single: DecideDraft;
+  batch: DecideDraft;
+}
+
+/** 草稿的初始样子：“确认”，其余空着。 */
+export function initialDraft(): DecideDraft {
+  return { action: "confirmed", reason: "", note: "", until: "" };
+}
+
+/** 换动作时原因清空（各动作可选的原因不同），备注保留；到期日只对接受风险。 */
+export function draftForAction(draft: DecideDraft, action: DecideAction): DecideDraft {
+  return { action, reason: "", note: draft.note, until: action === "accepted" ? draft.until : "" };
+}
+
+/** 换详情时：只有单条的草稿回初始，批量的草稿不动（#282、#283）。 */
+export function draftsOnSelect(drafts: DecideDrafts): DecideDrafts {
+  return { single: initialDraft(), batch: drafts.batch };
+}
+
+/** 名单变了之后的批量草稿：名单清空（取消选择、换筛选、逐条移除到空）才回初始，增减成员保留（#285）。 */
+export function batchDraftAfterPicks(draft: DecideDraft, picked: readonly PickedEntry[]): DecideDraft {
+  return picked.length === 0 ? initialDraft() : draft;
+}
+
+/** 提交成功之后的草稿：批量的回初始（名单也清空）；单条的保留动作、清掉原因、备注与到期日。 */
+export function draftAfterDecide(draft: DecideDraft, kind: keyof DecideDrafts): DecideDraft {
+  return kind === "batch" ? initialDraft() : { action: draft.action, reason: "", note: "", until: "" };
 }
