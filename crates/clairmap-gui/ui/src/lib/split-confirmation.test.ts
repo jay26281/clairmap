@@ -34,14 +34,14 @@ const { ask, canRetryCurrent, invalidateCurrentRetry, qa, retryCurrent: confirm 
 describe("ERS-005 问答确认", () => {
   const about: QaAbout = { type: "entity", id: "X" };
   const owner = Symbol("composer");
-  const routing = { expectedModel: { config_id: "external-id", use_default: false }, refreshTarget: async () => {} };
-  const original = { owner, question: "原题", config: "external", about, ...routing };
+  const routing = { expectedModel: { config_id: "external-id", base_url: "https://fixture.invalid", use_default: false }, refreshTarget: async () => {} };
+  const original = { owner, question: "原题", config: "external", selection: "external-id", about, ...routing };
   // 这个调用模拟编辑后仍收到的旧按钮点击，验证状态层也会重新核对输入。
 
   it.each([
-    ["只改模型", { ...original, config: "local" }],
+    ["只改模型", { ...original, config: "local", selection: "local-id" }],
     ["只改题目", { ...original, question: "新题" }],
-    ["只清实体", { owner, question: original.question, config: original.config, ...routing }],
+    ["只清实体", { owner, question: original.question, config: original.config, selection: original.selection, ...routing }],
   ])("%s后不能确认旧问答", async (_name, edited) => {
     sent.mockReset().mockResolvedValue(rejected);
     qa.project = "project";

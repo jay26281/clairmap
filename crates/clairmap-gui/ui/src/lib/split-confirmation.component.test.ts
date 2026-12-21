@@ -66,7 +66,7 @@ const credential = rejected.error.advice.params.current_confirmation;
 const originalTurn: QaTurn = {
   project_id: "project", conversation_id: "conversation", turn_id: "original",
   question: "原题", about: entity, status: "cancelled", egress_attempted: false, elapsed_ms: 1,
-  model: { config_id: "self-hosted", config_name: "external", protocol: "openai", model: "model",
+  model: { config_id: "external-id", config_name: "external", protocol: "openai", model: "model",
     destination: "self-hosted", structured: "strict_parse", template_version: "qa-7" },
   counts: { model_attempts: 0, tool_attempts: 0, read_bytes: 0, admitted_bytes: 0, truncated: false, citation_count: 0 },
   citations: [], queries: [],
@@ -148,7 +148,7 @@ async function sendOriginalQuestion(root: Node, config: string | undefined = "ex
   await vi.waitFor(() => expect(descendants(root).some((element) => element.tagName === "SELECT")).toBe(true));
   const model = labeled<HTMLSelectElement>(root, "qa.model");
   const draft = labeled<HTMLTextAreaElement>(root, "qa.input");
-  if (config) editValue(model, config, "change");
+  if (config) editValue(model, `${config}-id`, "change");
   editValue(draft, "原题", "input");
   await tick();
   click(root, "qa.send");
@@ -176,7 +176,7 @@ function egressBadge(control: HTMLElement): string | undefined {
 function mockModelList(configs: Pick<LlmConfigView, "name" | "kind" | "is_default">[]): void {
   const fallback = call.getMockImplementation()!;
   call.mockImplementation(async (name, args) => name === "llm.config-list"
-    ? ok({ default: configs.find((entry) => entry.is_default)?.name, configs: configs.map((entry) => ({ ...entry, config_id: `${entry.name}-id` })) })
+    ? ok({ default: configs.find((entry) => entry.is_default)?.name, configs: configs.map((entry) => ({ ...entry, config_id: `${entry.name}-id`, base_url: "https://fixture.invalid" })) })
     : fallback(name, args));
 }
 
@@ -216,7 +216,11 @@ describe("问答发送绑定屏幕上的模型目标", () => {
       else click(root, key);
       await vi.waitFor(() => expect(callStreaming).toHaveBeenCalledTimes(action === "confirm" ? 2 : 1));
       const name = action === "regenerate" ? "external" : "local";
-      expect(qaArgs()?.expected_model).toEqual({ config_id: `${name}-id`, use_default: name === "local" });
+      expect(qaArgs()?.expected_model).toEqual({
+        config_id: `${name}-id`,
+        base_url: name === "local" ? "http://localhost:54321" : "https://fixture.invalid",
+        use_default: name === "local",
+      });
       expect(label?.getAttribute("data-qa-model-id")).toBe(`${name}-id`);
       expect(label?.textContent).toContain(name);
       expect(label?.textContent).not.toMatch(/https?:/);
@@ -288,10 +292,43 @@ describe("问答发送绑定屏幕上的模型目标", () => {
       expect([local.count(), hosted.count()]).toEqual([0, 0]);
       click(root, "qa.send");
       await vi.waitFor(() => expect(hosted.bodies()).toEqual(["原题"]));
-      expect(qaArgs()?.expected_model).toEqual({ config_id: "external-id", use_default: true });
+      expect(qaArgs()?.expected_model).toEqual({ config_id: "external-id", base_url: "https://fixture.invalid", use_default: true });
     } finally {
       await unmount(chat);
       await Promise.all([local.close(), hosted.close()]);
+      root.remove();
+    }
+  });
+
+  test("改显示名后保留已选择目标与确认入口", async () => {
+    const { root, chat } = mountChat();
+    try {
+      await sendOriginalQuestion(root);
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      const fallback = call.getMockImplementation()!;
+      call.mockImplementation(async (command, args) => {
+        const result = await fallback(command, args);
+        if (command === "llm.config-list") {
+          for (const config of result.data.configs) {
+            if (config.config_id === "external-id") config.name = "renamed";
+          }
+        }
+        return result;
+      });
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => {
+        expect(modelBadge(button(root, "qa.send")!)?.textContent).toContain("renamed");
+        const confirmation = button(root, confirmKey);
+        expect(confirmation).toBeDefined();
+        expect(modelBadge(confirmation!)?.getAttribute("data-qa-model-id")).toBe("external-id");
+      });
+      click(root, confirmKey);
+      await vi.waitFor(() => expect(callStreaming).toHaveBeenCalledTimes(2));
+      expect(qaArgs()).toMatchObject({ current: true, expected_model: {
+        config_id: "external-id", base_url: "https://fixture.invalid", use_default: false,
+      } });
+    } finally {
+      await unmount(chat);
       root.remove();
     }
   });
@@ -343,6 +380,9 @@ describe("问答发送绑定屏幕上的模型目标", () => {
       const draft = labeled<HTMLTextAreaElement>(root, "qa.input");
       editValue(draft, "原题", "input");
       await tick();
+      if (scenario === "读取失败") {
+        await vi.waitFor(() => expect(root.textContent).toContain("模型列表读取失败，暂不能发送"));
+      }
       click(root, "qa.send");
       enter(draft);
       await vi.waitFor(() => expect(button(root, "qa.send")).toHaveProperty("disabled", true));
@@ -399,9 +439,9 @@ describe("问答组件的确认重试", () => {
     try {
       await vi.waitFor(() => expect(descendants(root).some((element) => element.tagName === "SELECT")).toBe(true));
       const model = labeled<HTMLSelectElement>(root, "qa.model");
-      editValue(model, config, "change");
+      editValue(model, `${config}-id`, "change");
       await tick();
-      expect(model.value).toBe(config);
+      expect(model.value).toBe(`${config}-id`);
       expect(egressBadge(model)).toBe(t("qa.egress"));
       await sendOriginalQuestion(root, config);
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
@@ -444,7 +484,7 @@ describe("问答组件的确认重试", () => {
     { name: "确认重试", action: confirmKey, localTarget: true },
   ] as const)("等本机原轮确认时，$name 标明实际发送去向", async ({ action, localTarget }) => {
     activeDefault = "external";
-    const localTurn: QaTurn = { ...originalTurn, model: { ...originalTurn.model, config_id: "local", config_name: "local", destination: "local" } };
+    const localTurn: QaTurn = { ...originalTurn, model: { ...originalTurn.model, config_id: "local-id", config_name: "local", destination: "local" } };
     shownTurns = [localTurn];
     const { openConversation } = await import("./qa-state.svelte");
     await openConversation(conversation.conversation_id);
@@ -495,7 +535,7 @@ describe("问答组件的确认重试", () => {
     try {
       const { model, draft } = await sendOriginalQuestion(root);
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
-      if (config !== "external") editValue(model, config, "change");
+      if (config !== "external") editValue(model, `${config}-id`, "change");
       if (question !== "原题") editValue(draft, question, "input");
       if (!about) {
         const clear = descendants(root).find((element) => element.getAttribute("title") === t("qa.about.clear"));
@@ -506,11 +546,11 @@ describe("问答组件的确认重试", () => {
       expect(button(root, confirmKey)).toBeUndefined();
 
       if (config !== "external" || question !== "原题") {
-        if (config !== "external") editValue(model, "external", "change");
+        if (config !== "external") editValue(model, "external-id", "change");
         else editValue(draft, "原题", "input");
         await tick();
         expect(Boolean(button(root, confirmKey)), "恢复原输入后不能恢复旧确认").toBe(false);
-        if (config !== "external") editValue(model, config, "change");
+        if (config !== "external") editValue(model, `${config}-id`, "change");
         else editValue(draft, question, "input");
         await tick();
       }
@@ -556,7 +596,7 @@ describe("问答组件的确认重试", () => {
     const { root, chat } = mountChat();
     try {
       const { model, draft } = await sendOriginalQuestion(root);
-      editValue(model, "local", "change");
+      editValue(model, "local-id", "change");
       await tick();
       reply(rejected);
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("qa.list", expect.anything()));
@@ -612,7 +652,7 @@ describe("问答组件的确认重试", () => {
       });
       await vi.waitFor(() => expect(button(root, "qa.retry")).toBeDefined());
       const model = labeled<HTMLSelectElement>(root, "qa.model");
-      editValue(model, "external", "change");
+      editValue(model, "external-id", "change");
       click(root, "qa.retry");
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
       const defaultOption = Array.from(model.options).find((option) => option.textContent?.includes(t("qa.model.default")));

@@ -500,6 +500,14 @@
     "QaModelTarget": {
       "additionalProperties": false,
       "properties": {
+        "base_url": {
+          "description": "配置列表中的规范化端点，与配置 ID 一起核对。桌面发送时须提供。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
         "config_id": {
           "description": "配置列表中的标识。同名替换会取得新标识。",
           "type": "string"

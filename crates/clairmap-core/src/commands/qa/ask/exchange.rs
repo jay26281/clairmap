@@ -64,18 +64,15 @@ impl Run<'_> {
         let mut admitted = false;
         let mut confirmation_failure = None;
         let mut before = |address| {
-            if self
-                .displayed_selector
-                .is_some_and(|name| !self.model.current_for(self.global, name))
+            if (self.bound_target || self.current)
+                && !self.model.current_for(self.global, self.model_selector)
             {
                 confirmation_failure = self.current.then_some(super::Rejection::Model);
-                request_error = Some(super::changed_model_target(self.current));
-                denial = Some(QaReason::ConfigurationChanged);
-                return false;
-            }
-            if self.current && !self.model.current_for(self.global, self.model_selector) {
-                confirmation_failure = Some(super::Rejection::Model);
-                request_error = Some(super::Rejection::Model.error());
+                request_error = Some(if self.bound_target {
+                    super::changed_model_target(self.current)
+                } else {
+                    super::Rejection::Model.error()
+                });
                 denial = Some(QaReason::ConfigurationChanged);
                 return false;
             }
@@ -229,6 +226,14 @@ impl Run<'_> {
             let mut denied_detail = detail()
                 .label("status", "denied")
                 .label("reason", class(denied));
+            if request_error.as_ref().is_some_and(|error| {
+                error
+                    .advice
+                    .as_ref()
+                    .is_some_and(|advice| advice.code == super::MODEL_TARGET_ADVICE)
+            }) {
+                denied_detail = denied_detail.label("error_class", super::MODEL_TARGET_CHANGED);
+            }
             if let Some(failure) = confirmation_failure {
                 denied_detail = failure.audit(denied_detail);
             }

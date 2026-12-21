@@ -17,11 +17,11 @@ type AskRequest = {
   retry_of?: string;
   about?: QaAbout;
   config?: string;
-  inheritedConfig?: string;
+  inheritedConfigId?: string;
   expected_model: QaModelTarget;
   current_confirmation?: string;
 };
-type QaComposer = { owner: symbol; question: string; about?: QaAbout; config?: string };
+type QaComposer = { owner: symbol; question: string; about?: QaAbout; config?: string; selection: string };
 type DispatchOptions = { expectedModel: QaModelTarget; refreshTarget: () => Promise<void> };
 type ComposerOptions = Omit<QaComposer, "question">;
 
@@ -74,8 +74,8 @@ export function invalidateCurrentRetry(owner = confirmationOwner, change: "draft
   }
 }
 
-function composerKey({ question, about, config }: QaComposer): string {
-  return confirmationKey({ question, about, config });
+function composerKey({ question, about, selection }: QaComposer): string {
+  return confirmationKey({ question, about, selection });
 }
 
 
@@ -238,7 +238,7 @@ export async function retry(turn: QaTurn, options: ComposerOptions & DispatchOpt
     retry_of: turn.turn_id,
     question: turn.question,
     config,
-    inheritedConfig: turn.model.config_name,
+    inheritedConfigId: turn.model.config_id,
     expected_model: expectedModel,
   }, { ...options, question: turn.question });
 }
@@ -258,7 +258,9 @@ export async function retryCurrent(composer: QaComposer & DispatchOptions): Prom
     return false;
   }
   const { question, about, config } = composer;
-  const request = pending.request.retry_of ? pending.request : { question, about, config, expected_model: composer.expectedModel };
+  const request = pending.request.retry_of
+    ? { ...pending.request, config }
+    : { question, about, config, expected_model: composer.expectedModel };
   return send({ ...request, current_confirmation: pending.credential }, composer);
 }
 

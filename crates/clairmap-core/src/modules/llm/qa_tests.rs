@@ -60,7 +60,104 @@ fn model_target(engine: &Engine, name: &str, use_default: bool) -> Value {
         .iter()
         .find(|entry| entry["name"] == name)
         .unwrap();
-    json!({"config_id":entry["config_id"],"use_default":use_default})
+    json!({"config_id":entry["config_id"],"base_url":entry["base_url"],"use_default":use_default})
+}
+
+#[test]
+fn llm_002_qa_display_name_can_change_without_changing_the_target() {
+    use crate::infra::db::{OpSpec, Param, SqlError};
+    use clairmap_contracts::audit::{AuditAction, Via};
+
+    let project = TestProject::new();
+    let server = FakeServer::start(|request, _| {
+        if request.body["stream"] == true {
+            answer(false, None)
+        } else {
+            no_calls(false)
+        }
+    });
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    let displayed = model_target(&engine, "qa-fixture", false);
+    let rename = |name: &str| {
+        project
+            .runtime
+            .global
+            .write(OpSpec::new(AuditAction::LlmConfigChange, Via::Cli), |tx| {
+                let changed = tx.execute(
+                    "UPDATE llm_config SET name = ?1, name_key = ?1 WHERE config_id = ?2",
+                    &[
+                        Param::from(name),
+                        Param::from(displayed["config_id"].as_str().unwrap()),
+                    ],
+                )?;
+                assert_eq!(changed, 1);
+                Ok::<_, SqlError>(())
+            })
+            .unwrap();
+    };
+    rename("renamed-before-ask");
+    let result = engine.run_command_with_qa_stream(
+        "qa.ask",
+        json!({"conversation_id":conversation,"question":QUESTION,
+            "config":"qa-fixture","expected_model":displayed}),
+        |event| {
+            if matches!(event, QaStreamEvent::Started { .. }) {
+                rename("renamed-before-send");
+            }
+        },
+    );
+    assert!(
+        result.is_ok(),
+        "显示名已改，配置标识与端点未改，仍应接受请求"
+    );
+    let reply = result.unwrap();
+    assert!(reply.error.is_none(), "显示名再次改动后仍应完成本轮");
+    assert_eq!(reply.data["status"], "completed");
+    assert_eq!(server.seen().len(), 2);
+}
+
+#[test]
+fn llm_002_qa_endpoint_changed_at_the_same_id_sends_nothing() {
+    use crate::infra::db::{OpSpec, Param, SqlError};
+    use clairmap_contracts::audit::{AuditAction, Via};
+
+    let project = TestProject::new();
+    let old = FakeServer::start(|_, _| no_calls(false));
+    let replacement = FakeServer::start(|_, _| no_calls(false));
+    let (engine, conversation, _) = fixture(&project, &old, false);
+    let displayed = model_target(&engine, "qa-fixture", false);
+    let config_id = displayed["config_id"].as_str().unwrap();
+    project
+        .runtime
+        .global
+        .write(OpSpec::new(AuditAction::LlmConfigChange, Via::Cli), |tx| {
+            let changed = tx.execute(
+                "UPDATE llm_config SET base_url = ?1 WHERE config_id = ?2",
+                &[
+                    Param::from(replacement.base_url().as_str()),
+                    Param::from(config_id),
+                ],
+            )?;
+            assert_eq!(changed, 1);
+            Ok::<_, SqlError>(())
+        })
+        .unwrap();
+
+    let result = engine.run_command(
+        "qa.ask",
+        json!({
+            "conversation_id":conversation,"question":QUESTION,
+            "config":"qa-fixture","expected_model":displayed,
+        }),
+    );
+    assert_eq!([old.seen().len(), replacement.seen().len()], [0, 0]);
+    let Err(error) = result else {
+        panic!("同 ID 的新端点也应在开轮前被拒");
+    };
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.advice.unwrap().code, "qa.model_target_changed");
+    let history = command(&engine, "qa.show", json!({"conversation_id":conversation}));
+    assert_eq!(history["turns"], json!([]));
 }
 
 #[test]
@@ -94,6 +191,25 @@ fn llm_002_qa_refuses_a_stale_displayed_default_before_opening_a_turn() {
     assert_eq!(error.advice.unwrap().code, "qa.model_target_changed");
     assert!(local.seen().is_empty());
     assert!(hosted.seen().is_empty());
+    let events = list_events(&project.session.db).unwrap();
+    let action =
+        crate::infra::db::enum_text(&clairmap_contracts::audit::AuditAction::QaTurn).unwrap();
+    let rejected: Vec<_> = events
+        .iter()
+        .filter(|event| event.action == action && event.outcome == "failure")
+        .filter_map(|event| event.detail.as_ref())
+        .filter(|detail| detail["error_class"] == "model_target_changed")
+        .collect();
+    assert_eq!(rejected.len(), 1);
+    let actual = model_target(&engine, "hosted", true);
+    assert_eq!(rejected[0]["config_id"], actual["config_id"]);
+    assert_eq!(rejected[0]["expected_config_id"], displayed["config_id"]);
+    for detail in events.iter().filter_map(|event| event.detail.as_ref()) {
+        let text = detail.to_string();
+        assert!(!text.contains(QUESTION));
+        assert!(!text.contains(&local.base_url()));
+        assert!(!text.contains(&hosted.base_url()));
+    }
     let history = command(&engine, "qa.show", json!({"conversation_id":conversation}));
     assert_eq!(history["turns"], json!([]));
 }
@@ -599,7 +715,11 @@ fn assert_split_about_refused(smaller: bool) {
     add_config(&engine, "qa-split", &server.base_url(), json!({}));
     let created = command(&engine, "qa.create", json!({}));
     let conversation = created["conversation_id"].as_str().unwrap();
-    let model = Model::load(&project.runtime.global, Some("qa-split")).unwrap();
+    let model = Model::load(
+        &project.runtime.global,
+        super::super::qa::ModelSelector::Name("qa-split"),
+    )
+    .unwrap();
     let mut previous = QaTurn {
         project_id: project.project_id.clone(),
         conversation_id: conversation.into(),

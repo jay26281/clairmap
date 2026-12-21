@@ -164,11 +164,12 @@ fn llm_002_qa_desktop_default_changed_by_another_process_sends_nothing() {
                 "qa.ask",
                 json!({
                     "conversation_id": conversation, "question": "示例问题", "config": selected,
-                    "expected_model": {"config_id": shown["config_id"], "use_default": true}
+                    "expected_model": {"config_id": shown["config_id"], "base_url": shown["base_url"], "use_default": true}
                 }),
             )
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(error.code.exit_code(), 4);
         assert_eq!(error.advice.unwrap().code, "qa.model_target_changed");
     }
     let error = desktop

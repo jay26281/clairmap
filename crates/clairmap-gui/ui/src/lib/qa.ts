@@ -180,6 +180,7 @@ export type QaStreamEvent =
 
 export interface QaModelTarget {
   config_id: string;
+  base_url: string;
   use_default: boolean;
 }
 

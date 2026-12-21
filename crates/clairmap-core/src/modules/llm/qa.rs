@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use clairmap_contracts::{
     llm_cmd::{AddressClass, LlmKind, LlmProtocol, StructuredMode},
-    qa_cmd::{QaModel, QaModelParameters, QaReason, QaRetrievalVersion},
+    qa_cmd::{QaModel, QaModelParameters, QaModelTarget, QaReason, QaRetrievalVersion},
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -38,9 +38,32 @@ pub(crate) struct Model {
     template: &'static str,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ModelSelector<'a> {
+    Default,
+    Name(&'a str),
+    Id(&'a str),
+}
+
+impl ModelSelector<'_> {
+    fn find(self, global: &Db) -> Result<ConfigRow, config::LlmError> {
+        match self {
+            Self::Default => config::find(global, None),
+            Self::Name(name) => config::find(global, Some(name)),
+            Self::Id(id) => config::find_by_id(global, id),
+        }
+    }
+}
+
+fn target(row: &ConfigRow) -> (&str, &str) {
+    (&row.config_id, &row.base_url)
+}
+
 impl Model {
-    pub(crate) fn load(global: &Db, name: Option<&str>) -> Result<Self, QaReason> {
-        let row = config::find(global, name).map_err(|_| QaReason::ModelUnavailable)?;
+    pub(crate) fn load(global: &Db, selector: ModelSelector<'_>) -> Result<Self, QaReason> {
+        let row = selector
+            .find(global)
+            .map_err(|_| QaReason::ModelUnavailable)?;
         let endpoint = config::endpoint(&row).map_err(|_| QaReason::ModelUnavailable)?;
         Ok(Self {
             row,
@@ -108,13 +131,12 @@ impl Model {
     }
 
     pub(crate) fn current(&self, global: &Db) -> bool {
-        self.current_for(global, Some(&self.row.name))
+        self.current_for(global, ModelSelector::Id(&self.row.config_id))
     }
 
-    pub(crate) fn current_for(&self, global: &Db, name: Option<&str>) -> bool {
-        config::find(global, name).is_ok_and(|row| {
-            row.config_id == self.row.config_id
-                && row.base_url == self.row.base_url
+    pub(crate) fn current_for(&self, global: &Db, selector: ModelSelector<'_>) -> bool {
+        selector.find(global).is_ok_and(|row| {
+            target(&row) == target(&self.row)
                 && row.model == self.row.model
                 && row.kind == self.row.kind
                 && row.protocol == self.row.protocol
@@ -123,15 +145,17 @@ impl Model {
         })
     }
 
+    pub(crate) fn matches_target(&self, expected: &QaModelTarget) -> bool {
+        expected
+            .base_url
+            .as_deref()
+            .is_some_and(|url| (expected.config_id.as_str(), url) == target(&self.row))
+    }
+
     /// 配置的实际地址和版本，只用于在当前进程核对请求。
     pub(crate) fn confirmation_target(&self) -> (&str, &str, &str, i64, &str) {
-        (
-            &self.row.config_id,
-            &self.row.base_url,
-            &self.row.model,
-            self.revision(),
-            self.template,
-        )
+        let (id, url) = target(&self.row);
+        (id, url, &self.row.model, self.revision(), self.template)
     }
 
     pub(crate) fn request(&self, messages: &[Value], tools: &[Value], answer: bool) -> Value {

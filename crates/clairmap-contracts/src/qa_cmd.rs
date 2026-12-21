@@ -112,6 +112,10 @@ pub struct QaAskParams {
 pub struct QaModelTarget {
     /// 配置列表中的标识。同名替换会取得新标识。
     pub config_id: String,
+    /// 配置列表中的规范化端点，与配置 ID 一起核对。桌面发送时须提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub base_url: Option<String>,
     /// 用户看到的是应用当前默认配置，发送时也须核对默认设置。
     pub use_default: bool,
 }

@@ -448,6 +448,15 @@ pub(crate) fn find(global: &Db, name: Option<&str>) -> Result<ConfigRow, LlmErro
     })
 }
 
+/// 按稳定的配置 ID 取配置。
+pub(crate) fn find_by_id(global: &Db, id: &str) -> Result<ConfigRow, LlmError> {
+    global
+        .read(store::list)?
+        .into_iter()
+        .find(|row| row.config_id == id)
+        .ok_or_else(|| LlmError::NotFound("模型配置已不可用".into()))
+}
+
 /// 配置的 API Key。
 pub(crate) fn api_key(global: &Db, row: &ConfigRow) -> Result<Option<Zeroizing<String>>, LlmError> {
     if !row.has_api_key {

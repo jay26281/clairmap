@@ -41,7 +41,7 @@ use crate::{
         ids::HmacIds,
     },
     modules::{
-        llm::qa::Model,
+        llm::qa::{Model, ModelSelector},
         project::ProjectSession,
         qa::{self, StoredTurn},
         resolve::{self, EntityDecisionError},
@@ -50,6 +50,8 @@ use crate::{
 
 const MAX_TIME: Duration = Duration::from_secs(180);
 const ACTION: AuditAction = AuditAction::QaTurn;
+const MODEL_TARGET_CHANGED: &str = "model_target_changed";
+const MODEL_TARGET_ADVICE: &str = "qa.model_target_changed";
 
 pub(super) fn preflight(params: &QaAskParams) -> Result<(), CommandError> {
     if params.current || params.current_confirmation.is_some() {
@@ -98,22 +100,34 @@ fn check_confirmed_target(
 }
 
 fn changed_model_target(confirmed: bool) -> CommandError {
-    let code = "qa.model_target_changed";
     let guidance = "请核对显示的模型后重新发送。";
     if confirmed {
         let mut error = Rejection::Model.error();
         if let Some(advice) = &mut error.advice {
-            advice.code = code.into();
+            advice.code = MODEL_TARGET_ADVICE.into();
             advice.message = guidance.into();
         }
         return error;
     }
     CommandError::new(ErrorCode::Conflict, "问答发送目标已经变化或无法核实")
-        .with_advice(CommandAdvice::new(code, guidance))
+        .with_advice(CommandAdvice::new(MODEL_TARGET_ADVICE, guidance))
 }
 
-fn model_target_audit(confirmed: bool) -> AuditDetail {
-    let detail = AuditDetail::new();
+fn model_target_audit(
+    confirmed: bool,
+    expected: Option<&QaModelTarget>,
+    actual_id: Option<&str>,
+) -> AuditDetail {
+    let mut detail = AuditDetail::new();
+    if let Some(id) = actual_id {
+        detail = detail.id("config_id", id);
+    }
+    if let Some(id) = expected
+        .map(|target| target.config_id.as_str())
+        .filter(|id| crate::infra::ids::is_uuid_v7(id))
+    {
+        detail = detail.id("expected_config_id", id);
+    }
     if confirmed {
         Rejection::Model.audit(detail)
     } else {
@@ -125,8 +139,11 @@ fn denied_model_target(
     session: &ProjectSession,
     conversation: &str,
     confirmed: bool,
+    expected: Option<&QaModelTarget>,
+    actual_id: Option<&str>,
 ) -> CommandError {
-    let detail = model_target_audit(confirmed).label("error_class", "model_target_changed");
+    let detail = model_target_audit(confirmed, expected, actual_id)
+        .label("error_class", MODEL_TARGET_CHANGED);
     match record_denial(session, conversation, detail) {
         Ok(()) => changed_model_target(confirmed),
         Err(error) => error,
@@ -236,6 +253,8 @@ pub(super) fn run(
             &session,
             &params.conversation_id,
             params.current,
+            None,
+            None,
         ));
     }
     let mut tools = Tools::new(engine, &session.id)?;
@@ -307,14 +326,20 @@ pub(super) fn run(
         .config
         .as_deref()
         .or_else(|| old.as_ref().map(|old| old.turn.model.config_name.as_str()));
-    let displayed_selector = if expected.is_some_and(|target| target.use_default) {
-        None
-    } else {
-        name
+    let selector = match expected {
+        Some(target) if target.use_default => ModelSelector::Default,
+        Some(target) => ModelSelector::Id(&target.config_id),
+        None => name.map_or(ModelSelector::Default, ModelSelector::Name),
     };
-    let mut model = Model::load(&runtime.global, name).map_err(|_| {
+    let mut model = Model::load(&runtime.global, selector).map_err(|_| {
         if expected.is_some() {
-            denied_model_target(&session, &params.conversation_id, params.current)
+            denied_model_target(
+                &session,
+                &params.conversation_id,
+                params.current,
+                expected,
+                None,
+            )
         } else if params.current {
             denied_confirmation(&session, &params.conversation_id, Rejection::Model)
         } else if refused {
@@ -337,9 +362,9 @@ pub(super) fn run(
             })?;
     }
     let snapshot = model.snapshot();
-    let target_is_current = |config_id: &str| {
+    let target_is_current = || {
         expected.is_none_or(|target| {
-            target.config_id == config_id && model.current_for(&runtime.global, displayed_selector)
+            model.matches_target(target) && model.current_for(&runtime.global, selector)
         })
     };
     if params.config.is_none()
@@ -382,11 +407,13 @@ pub(super) fn run(
         )
     });
     if refused {
-        if !target_is_current(&snapshot.config_id) {
+        if !target_is_current() {
             return Err(denied_model_target(
                 &session,
                 &params.conversation_id,
                 params.current,
+                expected,
+                Some(&snapshot.config_id),
             ));
         }
         let credential =
@@ -400,8 +427,14 @@ pub(super) fn run(
         ));
     }
     if let Some(proof) = proof {
-        if !target_is_current(&snapshot.config_id) {
-            return Err(denied_model_target(&session, &params.conversation_id, true));
+        if !target_is_current() {
+            return Err(denied_model_target(
+                &session,
+                &params.conversation_id,
+                true,
+                expected,
+                Some(&snapshot.config_id),
+            ));
         }
         proof
             .verify(&ids, binding.as_ref())
@@ -454,7 +487,16 @@ pub(super) fn run(
         detail = detail.id("retry_of", retry);
     }
     if let Some(id) = confirmed {
-        if !model.current_for(&runtime.global, name) {
+        if !model.current_for(&runtime.global, selector) {
+            if expected.is_some() {
+                return Err(denied_model_target(
+                    &session,
+                    &turn.conversation_id,
+                    true,
+                    expected,
+                    Some(&turn.model.config_id),
+                ));
+            }
             return Err(denied_confirmation(
                 &session,
                 &turn.conversation_id,
@@ -493,7 +535,7 @@ pub(super) fn run(
                 }
             })?;
         let start = op.write(|tx| {
-            if !target_is_current(&turn.model.config_id) {
+            if !target_is_current() {
                 return Ok(false);
             }
             let now = check_about(
@@ -509,8 +551,11 @@ pub(super) fn run(
                 .map_err(EntityDecisionError::from)
         });
         if matches!(start, Ok(false)) {
-            op.abort_with("model_target_changed", model_target_audit(params.current))
-                .map_err(storage)?;
+            op.abort_with(
+                MODEL_TARGET_CHANGED,
+                model_target_audit(params.current, expected, Some(&turn.model.config_id)),
+            )
+            .map_err(storage)?;
             return Err(changed_model_target(params.current));
         }
         if let Err(error) = start {
@@ -572,8 +617,8 @@ pub(super) fn run(
             engine,
             confirmed,
             current: params.current,
-            model_selector: name,
-            displayed_selector: expected.map(|_| displayed_selector),
+            model_selector: selector,
+            bound_target: expected.is_some(),
             global: &runtime.global,
             session: &session,
             signer: &runtime.client,
@@ -905,8 +950,8 @@ struct Run<'a> {
     engine: &'a Engine,
     confirmed: Option<&'a str>,
     current: bool,
-    model_selector: Option<&'a str>,
-    displayed_selector: Option<Option<&'a str>>,
+    model_selector: ModelSelector<'a>,
+    bound_target: bool,
     global: &'a Db,
     session: &'a ProjectSession,
     signer: &'a ClientIdentity,

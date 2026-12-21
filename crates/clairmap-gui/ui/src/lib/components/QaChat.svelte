@@ -32,6 +32,7 @@
   let config = $state("");
   let models = $state<LlmConfigList | null>(null);
   let loadingModels = $state(false);
+  let modelReadFailed = $state(false);
   let input = $state<HTMLTextAreaElement | null>(null);
   let shown = $state<Record<string, boolean>>({});
   let scroller = $state<HTMLDivElement | null>(null);
@@ -71,16 +72,19 @@
 
   const defaultChoice = "@default";
   const defaultModel = $derived(models?.configs.find((entry) => entry.is_default));
-  const selectedConfig = $derived(config === defaultChoice ? defaultModel?.name : config || undefined);
-  type DisplayedModel = Pick<LlmConfigView, "name" | "kind" | "tier"> & { config_id: string };
-  const mockModel: DisplayedModel = { name: "qa-mock", kind: "local", config_id: "qa-mock" };
+  const selectedConfig = $derived(config === defaultChoice
+    ? defaultModel?.name : models?.configs.find((entry) => entry.config_id === config)?.name);
+  type DisplayedModel = Pick<LlmConfigView, "name" | "kind" | "tier" | "base_url"> & { config_id: string };
+  const mockModel: DisplayedModel = { name: "qa-mock", kind: "local", config_id: "qa-mock", base_url: "" };
 
-  function displayedModel(inherited?: string): DisplayedModel | undefined {
+  function displayedModel(inheritedConfigId?: string): DisplayedModel | undefined {
     if (loadingModels) return undefined;
     if (!available("llm.config-list") && qaSource()?.kind === "mock") return mockModel;
-    const name = (selectedConfig ?? (config === "" ? inherited : undefined))?.toLowerCase();
-    const entry = name ? models?.configs.find((item) => item.name.toLowerCase() === name) : defaultModel;
-    return entry?.config_id ? { name: entry.name, kind: entry.kind, tier: entry.tier, config_id: entry.config_id } : undefined;
+    const id = config || inheritedConfigId;
+    const entry = !id || config === defaultChoice ? defaultModel : models?.configs.find((item) => item.config_id === id);
+    return entry?.config_id && entry.base_url
+      ? { name: entry.name, kind: entry.kind, tier: entry.tier, config_id: entry.config_id, base_url: entry.base_url }
+      : undefined;
   }
 
   const chosen = $derived(displayedModel());
@@ -88,22 +92,33 @@
 
   const owner = Symbol();
   const pendingRequest = $derived(qa.currentRetry?.owner === owner ? qa.currentRetry.request : undefined);
-  const retryTarget = $derived(pendingRequest ? displayedModel(pendingRequest.inheritedConfig) : undefined);
+  const retryTarget = $derived(pendingRequest ? displayedModel(pendingRequest.inheritedConfigId) : undefined);
   let modelRead = 0;
   function composerOptions() {
-    return { owner, about: about?.value, config: selectedConfig };
+    return { owner, about: about?.value, config: selectedConfig, selection: config };
   }
 
-  function dispatchOptions(target: DisplayedModel, inherited?: string) {
+  function dispatchOptions(target: DisplayedModel, inheritedConfigId?: string) {
     return {
       ...composerOptions(),
-      expectedModel: { config_id: target.config_id, use_default: config === defaultChoice || (!config && !inherited) },
+      expectedModel: {
+        config_id: target.config_id,
+        base_url: target.base_url,
+        use_default: config === defaultChoice || (!config && !inheritedConfigId),
+      },
       refreshTarget: refreshModels,
     };
   }
 
   function edited(change: "selection" | "draft" = "selection"): void {
     invalidateCurrentRetry(owner, change);
+  }
+
+  function modelSettings(list: LlmConfigList): string {
+    // 配置按 ID 核对，显示名变化不影响上一次确认。
+    const configs = list.configs.map(({ name: _name, ...entry }) => entry);
+    configs.sort((a, b) => (a.config_id ?? "").localeCompare(b.config_id ?? ""));
+    return confirmationKey(configs);
   }
 
   async function refreshModels(): Promise<void> {
@@ -113,8 +128,9 @@
     const outcome = await call<LlmConfigList>("llm.config-list", {}).catch(() => null);
     if (request !== modelRead) return;
     const next = outcome?.ok ? outcome.data ?? null : null;
-    if (!next || (models !== null && confirmationKey(models) !== confirmationKey(next))) edited();
+    if (!next || (models !== null && modelSettings(models) !== modelSettings(next))) edited();
     models = next;
+    modelReadFailed = next === null;
     loadingModels = false;
   }
 
@@ -174,14 +190,14 @@
   }
 
   async function regenerate(turn: QaTurn): Promise<void> {
-    const target = displayedModel(turn.model.config_name);
+    const target = displayedModel(turn.model.config_id);
     if (!target || qa.live || qa.busy || projectArchived()) return;
-    await retry(turn, dispatchOptions(target, turn.model.config_name));
+    await retry(turn, dispatchOptions(target, turn.model.config_id));
   }
 
   async function confirmRetry(): Promise<void> {
     if (!retryTarget || qa.live || qa.busy || projectArchived()) return;
-    const composer = { ...dispatchOptions(retryTarget, pendingRequest?.inheritedConfig), question: draft };
+    const composer = { ...dispatchOptions(retryTarget, pendingRequest?.inheritedConfigId), question: draft };
     if (!canRetryCurrent(composer)) return;
     const sending = retryCurrent(composer);
     draft = "";
@@ -349,7 +365,7 @@
             <button type="button" class="link" onclick={() => copy(turn)}>{t("qa.copy")}</button>
           {/if}
           {#if !qa.live && !projectArchived()}
-            {@const target = displayedModel(turn.model.config_name)}
+            {@const target = displayedModel(turn.model.config_id)}
             <span class="row">
               <button type="button" class="link" disabled={!target || qa.busy} onclick={() => regenerate(turn)}>{t("qa.retry")}</button>
               {#if target}{@render modelTarget(target)}{/if}
@@ -412,15 +428,16 @@
     <div class="row">
       {#if loadingModels}
         <span class="muted small">{t("qa.model.loading")}</span>
-      {:else if models === null && available("llm.config-list")}
+      {:else if modelReadFailed}
+        <span class="muted small" role="status">{t("qa.model.read_failed")}</span>
         <button type="button" class="link" onclick={refreshOnFocus}>{t("qa.model.refresh")}</button>
       {/if}
       {#if models && models.configs.length > 0}
         <select bind:value={config} onchange={() => edited()} aria-label={t("qa.model")}>
           <option value="">{t("qa.model.inherit")}</option>
           {#if defaultModel}<option value={defaultChoice}>{t("qa.model.default")} · {defaultModel.name}</option>{/if}
-          {#each models.configs as entry (entry.name)}
-            <option value={entry.name}>{entry.name}{entry.kind !== "local" ? ` · ${t("qa.egress")}` : ""}</option>
+          {#each models.configs as entry (entry.config_id ?? entry.name)}
+            <option value={entry.config_id} disabled={!entry.config_id || !entry.base_url}>{entry.name}{entry.kind !== "local" ? ` · ${t("qa.egress")}` : ""}</option>
           {/each}
         </select>
       {/if}
