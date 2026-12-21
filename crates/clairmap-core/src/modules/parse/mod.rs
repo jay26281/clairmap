@@ -1201,6 +1201,23 @@ pub(crate) fn ir_blocks_after(
     store::blocks_after(view, document_id, generation, after_seq, limit).map(ir_blocks)
 }
 
+pub(crate) struct RiskBlock {
+    pub(crate) seq: u32,
+    pub(crate) id: String,
+    pub(crate) kind: BlockKind,
+    pub(crate) hidden: Option<HiddenReason>,
+    pub(crate) origin: TextOrigin,
+}
+
+pub(crate) fn risk_blocks_after(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    after: Option<u32>,
+) -> Result<Vec<RiskBlock>, SqlError> {
+    store::risk_blocks_after(view, document, generation, after)
+}
+
 pub(crate) fn qa_body_after(
     view: &Query<'_>,
     document: &str,

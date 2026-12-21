@@ -61,6 +61,8 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         表格、自由文本，按比例埋入虚构值），单线程跑全部内置包加一个 K 词的关键词词典，报 MiB/s、
                         候选数与（--by-pack 时）各包的耗时占比；目标单核 ≥ 10 MiB/s 只标注、不让命令失败；
                         --corpus 改用本机目录里的日志文件（按日志形态切块，每个文件一份文档），输出只有数量与耗时
+  bench-risk            风险段热库基准（D184）：合成 2 万份资料，测全量及增量、列表、标记、处置的 p95
+                        冒烟规模可经 CLAIRMAP_BENCH_RISK_FILES、CLAIRMAP_BENCH_RISK_ROWS、CLAIRMAP_BENCH_RISK_SAMPLES 调整
   sandbox-matrix [--disposable-runner-i-understand] [--group all|escape|crash|core] [--expect-core-pattern pipe|file]
                         只在一次性运行器上跑的沙箱用例（ADR-0034；规范第 16.2、16.3、16.6 节）：构建带 test-kinds 的 worker，
                         设 CLAIRMAP_DISPOSABLE_RUNNER=1 与 CLAIRMAP_TEST_WORKER_EXE，跑 clairmap-platform 的 test-support（escape）与
@@ -98,7 +100,7 @@ const USAGE: &str = "用法：cargo xtask <命令>
   ci [--full] [--test-shard 1/2|2/2]
                         缺省为 PR 快档，跳过函数名以 slow_ci_ 开头的测试。--full 跑这些测试及额外的 clippy 与 worker 构建组合
                         先检查工具链与 Perl，再跑 checks；Windows 与 macOS 还构建桌面界面前端；然后 clippy、构建两种 worker、
-                        eval-extract 与 eval-findings 样本回归、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
+                        eval-extract 与 eval-findings（快档跑样本，全档另跑行业与噪声）、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
                         两档都跑完整抽取语料与基线；快档的 worker 测试只跑一次（Linux 用 musl，Windows 用 MSVC，均带 test-kinds）
                         --test-shard 按名称拆分工作区测试，两片合起来等于不分片；快档的 clippy、评测、worker 测试等共用步骤由第一片负责
                         Linux 需安装 musl Rust 目标并用 Zig 0.17 构建 UnRAR（CLAIRMAP_ZIG 或 PATH）；CI 环境下构建带 --locked";
@@ -135,6 +137,21 @@ fn run() -> Result<()> {
         "arch" => arch::run(&root),
         "bench-import" => bench::run_command(&root, rest),
         "bench-extract" => bench_extract::run_command(&root, rest),
+        "bench-risk" if rest.is_empty() => cargo(
+            &root,
+            &[
+                "test",
+                "--release",
+                "-p",
+                "clairmap-core",
+                "--lib",
+                "slow_ci_nfr_002_grf_008_risk_pipeline_benchmark",
+                "--",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ],
+        ),
         "crt-static" => crt_static_command(&root),
         "gui-ui" => gui_ui::run(&root),
         "eval-parse" => eval_parse::run_command(&root, rest),
@@ -414,7 +431,7 @@ fn ci(root: &Path, rest: &[String]) -> Result<()> {
                 eval_extract::run_ci(root, worker)?;
             }
             if let Some(cli) = cli {
-                eval_findings::run_ci(root, &cli, worker)?;
+                eval_findings::run_ci(root, &cli, worker, full)?;
             }
         }
         None => println!("本平台没有生产形态的 worker，跳过抽取与风险发现的 CI 回归"),
@@ -677,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn arc_012_ci_runs_finding_samples_after_extraction_on_the_first_shard() {
+    fn arc_012_ci_runs_fast_and_full_findings_after_extraction_on_the_first_shard() {
         let root = super::workspace_root();
         let source = std::fs::read_to_string(root.join("xtask/src/main.rs")).expect("读取 main.rs");
         let body = source
@@ -689,6 +706,10 @@ mod tests {
         let extract = body.find("eval_extract::run_ci").unwrap();
         let findings = body.find("eval_findings::run_ci").unwrap();
         assert!(build < extract && extract < findings);
+        assert!(body[findings..].starts_with("eval_findings::run_ci(root, &cli, worker, full)"));
+        let evaluator = std::fs::read_to_string(root.join("xtask/src/eval_findings.rs"))
+            .expect("读取 eval_findings.rs");
+        assert!(evaluator.contains("if full { \"all\" } else { \"samples\" }"));
         assert!(
             body[..build]
                 .trim_end()

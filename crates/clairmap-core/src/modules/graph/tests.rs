@@ -51,6 +51,74 @@ fn stage_body(p: &TestProject, doc: &str, generation: u32, truncated: bool, body
     stage_paragraphs(&p.session, doc, generation, truncated, &[body]);
 }
 
+/// 先发布一份，再恢复另一份的队列状态和项目目标，保留半程发布的状态。
+pub(crate) fn stage_partial_publication(
+    session: &crate::modules::project::ProjectSession,
+    runtime: &crate::runtime::Runtime,
+    first: &str,
+    second: &str,
+) {
+    let spec = || OpSpec::new(AuditAction::GraphProject, session.via);
+    session
+        .db
+        .write(spec(), |tx| {
+            tx.execute(
+                "UPDATE grf_doc_projection SET reason='stale_input' WHERE document_id=?1",
+                &[second.into()],
+            )?;
+            Ok::<_, SqlError>(())
+        })
+        .unwrap();
+    maintain_batch(
+        session,
+        runtime,
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+        || false,
+    )
+    .unwrap();
+    session.db.write(spec(), |tx| {
+        tx.execute(
+            "UPDATE grf_doc_projection SET reason='queued' WHERE document_id=?1 AND state='pending'",
+            &[second.into()],
+        )?;
+        tx.execute(
+            "UPDATE grf_projection_state
+             SET target_input=(SELECT published_ruleset FROM grf_doc_projection WHERE document_id=?1)
+             WHERE key='project'",
+            &[first.into()],
+        )?;
+        Ok::<_, SqlError>(())
+    }).unwrap();
+}
+
+/// 对齐已发布的规范端点，保留各资料的活证据与基础边 ID。
+pub(crate) fn stage_parallel_credential_relations(
+    session: &crate::modules::project::ProjectSession,
+    first: &str,
+    independent: &str,
+) -> usize {
+    session
+        .db
+        .write(OpSpec::new(AuditAction::GraphProject, session.via), |tx| {
+            let (from, to) = tx.query_view().query_row(
+                "SELECT r.from_entity_id,r.to_entity_id
+                   FROM grf_relation r JOIN grf_relation_evidence e ON e.relation_id=r.id
+                  WHERE e.document_id=?1 AND r.relation_type='uses_credential' AND r.deleted=0
+                  ORDER BY r.id LIMIT 1",
+                &[first.into()],
+                |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+            )?;
+            tx.execute(
+                "UPDATE grf_relation SET from_entity_id=?1,to_entity_id=?2
+                  WHERE relation_type='uses_credential' AND deleted=0 AND id NOT IN (
+                    SELECT relation_id FROM grf_relation_evidence WHERE document_id=?3
+                  )",
+                &[from.as_str().into(), to.as_str().into(), independent.into()],
+            )
+        })
+        .unwrap()
+}
+
 pub(crate) fn stage_paragraphs(
     session: &crate::modules::project::ProjectSession,
     doc: &str,

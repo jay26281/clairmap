@@ -53,7 +53,9 @@ pub(crate) use self::lifecycle::{
     project_dirs_on_disk, project_size, recover_pending, registry_is_empty,
 };
 #[allow(unused_imports)]
-pub(crate) use self::lifecycle::{open_project_db_inspect, open_project_db_read_only};
+pub(crate) use self::lifecycle::{
+    open_project_db_inspect, open_project_db_inspect_with_keys, open_project_db_read_only,
+};
 #[allow(unused_imports)]
 pub(crate) use self::lock::{LIFECYCLE_LOCK_FILE, LifecycleLock};
 #[cfg(test)]
