@@ -85,11 +85,23 @@
           "const": "QA_LIMIT",
           "description": "问答预算或必需输入的容量不足。",
           "type": "string"
+        },
+        {
+          "const": "ENTITY_ID_SPLIT",
+          "description": "旧实体编号的活支持已拆到其他实体。",
+          "type": "string"
         }
       ]
     },
     "ErrorInfo": {
       "description": "错误信息。`message` 与 `hint` 不得包含明文内容或凭据。",
+      "if": {
+        "properties": {
+          "code": {
+            "const": "ENTITY_ID_SPLIT"
+          }
+        }
+      },
       "properties": {
         "advice": {
           "anyOf": [
@@ -122,6 +134,37 @@
         "code",
         "message"
       ],
+      "then": {
+        "properties": {
+          "advice": {
+            "properties": {
+              "params": {
+                "properties": {
+                  "successor_entity_ids": {
+                    "items": {
+                      "pattern": "^ent_[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "successor_entity_ids"
+                ]
+              }
+            },
+            "required": [
+              "params"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "advice"
+        ]
+      },
       "type": "object"
     },
     "ProjectionReason": {

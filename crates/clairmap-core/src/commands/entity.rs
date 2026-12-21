@@ -493,22 +493,50 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
         cursor: p.cursor.as_deref(),
         scope: json!({"id":p.id}),
     };
-    read_detail(
+    let reply = read_detail(
         engine,
         request,
         |snap, start| {
+            let successors = snap.split_successor_ids(&p.id)?;
+            if !successors.is_empty() {
+                return Ok(Some((Err(split_id_error(successors)), None)));
+            }
             let Some((mut item, next)) = resolve::entity_detail(snap, &p.id, start, limit)? else {
                 return Ok(None);
             };
             item.entity.degree = Some(graph::degree(snap, &item.entity)?);
             item.projection = snap.projection();
-            Ok(Some((item, next)))
+            Ok(Some((Ok(item), next)))
         },
-        |output, cursor| output.next_cursor = cursor,
+        |output, cursor| {
+            if let Ok(item) = output {
+                item.next_cursor = cursor;
+            }
+        },
+    )?;
+    Ok(Reply {
+        data: reply.data.transpose()?,
+        error: reply.error,
+        projection: reply.projection,
+        qa_terminal: reply.qa_terminal,
+    })
+}
+
+fn split_id_error(successors: Vec<String>) -> CommandError {
+    CommandError::new(
+        ErrorCode::EntityIdSplit,
+        format!("这个编号已经拆分，请用 {}", successors.join("、")),
+    )
+    .with_advice(
+        CommandAdvice::new("entity.use_split_successor", "可打开新编号的详情核对证据。")
+            .with_param("successor_entity_ids", json!(successors)),
     )
 }
 
 fn decision_error(error: EntityDecisionError) -> CommandError {
+    if let EntityDecisionError::SplitId(successors) = error {
+        return split_id_error(successors);
+    }
     CommandError::new(error.code(), error.to_string())
 }
 

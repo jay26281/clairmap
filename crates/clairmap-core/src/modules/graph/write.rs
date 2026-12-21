@@ -121,7 +121,8 @@ fn maintain_with_mode(
             Err(
                 EntityDecisionError::Usage
                 | EntityDecisionError::AlreadyMerged
-                | EntityDecisionError::AmbiguousSelection,
+                | EntityDecisionError::AmbiguousSelection
+                | EntityDecisionError::SplitId(_),
             ) => Err(ProjectionFailure::InvalidInput),
         },
     )?;

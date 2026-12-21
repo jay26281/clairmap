@@ -87,6 +87,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 | `QA_MODEL_FAILED` | 12 | 问答的模型调用、工具角色或输出校验失败（提议，第 17 节） |
 | `QA_TIMEOUT` | 13 | 问答超出硬截止或连接／流空闲时限（提议，第 17 节） |
 | `QA_LIMIT` | 14 | 会话累积限额用尽或必需的单轮输入放不下（提议，第 17 节） |
+| `ENTITY_ID_SPLIT` | 15 | 旧实体编号的活支持已全部拆到其他实体（第 15.2 节） |
 
 退出码一经发布不再改变含义，新增错误码只能追加。
 
@@ -1188,7 +1189,8 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **统计** `cli.entity-stats`：`page_count`、`by_type`、`by_category`、可选 `next_cursor`、`projection`。只数有已核实活支持的规范候选与已确认实体，不数基础成员、驳回项或历史证据；每页按本体顺序列非零计数。不执行全库计数；全项目计数沿同一游标链从首页开始相加，遇到过期游标须重来，投影未完成不称总量完整。
 - **详情** `cli.entity-show`：`entity`、可选 `requested_id`（若旧 ID/并入 ID 跳转）、已知成员 ID、名称别名及其来源提及/出处定位、旧 ID 别名、证据页、可选 `next_cursor`、`projection`。显式 ID 可查已驳回或退役；标状态而不是返回一条貌似活跃的记录。别名、成员可用同一个分段详情游标分页（固定段序：证据、别名、基础成员），不内联整张关系表；用 `relation list --entity` 导航。
 - **选择状态** `cli.entity-selection`：`mention_id`、`state`（`automatic`、`selected`、`pending`）、可选 `selected_type` / `selected_mention_id` / `operation_id`；目标消失时可查旧 ID，按 D149 暂不以另一种类型进图；原解释重现时自动恢复，用户也可清除锁定。只返回状态和 ID，不返回原值或区间，也不打通图与抽取模块的私有表。
-- **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID、结果规范 ID，旧 ID 仍查原侧。选择锁定不等于 `confirm`。
+- **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID 和结果规范 ID。选择锁定不等于 `confirm`。
+- 并入的非规范基础成员活支持全部移到别的类后，`entity show` 及所有接受实体 ID 的实体写命令均返回 `ENTITY_ID_SPLIT`（退出码 15），提示“这个编号已经拆分，请用 <新编号>”。JSON 的 `error.advice.params.successor_entity_ids` 是按编号排序去重的数组，列出活支持所在类的当前规范 ID。调用方选用新编号重试。旧成员在原类仍有活支持，或者该编号仍是原类的规范 ID 时，继续按原类解析。
 
 ### 15.3 关系与共用分页
 

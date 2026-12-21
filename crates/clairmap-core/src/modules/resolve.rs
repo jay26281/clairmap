@@ -9,6 +9,9 @@ mod manual;
 mod publish;
 mod read;
 mod replay;
+mod split_successor;
+#[cfg(test)]
+mod split_successor_tests;
 mod store;
 #[cfg(test)]
 mod test_support;

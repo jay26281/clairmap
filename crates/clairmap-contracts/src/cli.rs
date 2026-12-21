@@ -115,6 +115,25 @@ impl CommandAdvice {
 
 /// 错误信息。`message` 与 `hint` 不得包含明文内容或凭据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(extend(
+    "if" = serde_json::json!({"properties": {"code": {"const": "ENTITY_ID_SPLIT"}}}),
+    "then" = serde_json::json!({
+        "required": ["advice"],
+        "properties": {"advice": {
+            "type": "object",
+            "required": ["params"],
+            "properties": {"params": {
+                "required": ["successor_entity_ids"],
+                "properties": {"successor_entity_ids": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {"type": "string", "pattern": "^ent_[0-9a-f]{32}$"}
+                }}
+            }}
+        }}
+    })
+))]
 pub struct ErrorInfo {
     /// 错误码。
     pub code: ErrorCode,
@@ -156,6 +175,8 @@ pub enum ErrorCode {
     QaTimeout,
     /// 问答预算或必需输入的容量不足。
     QaLimit,
+    /// 旧实体编号的活支持已拆到其他实体。
+    EntityIdSplit,
 }
 
 impl ErrorCode {
@@ -174,6 +195,7 @@ impl ErrorCode {
             Self::QaModelFailed => 12,
             Self::QaTimeout => 13,
             Self::QaLimit => 14,
+            Self::EntityIdSplit => 15,
         }
     }
 }
@@ -246,6 +268,7 @@ mod tests {
             (ErrorCode::QaModelFailed, "QA_MODEL_FAILED", 12),
             (ErrorCode::QaTimeout, "QA_TIMEOUT", 13),
             (ErrorCode::QaLimit, "QA_LIMIT", 14),
+            (ErrorCode::EntityIdSplit, "ENTITY_ID_SPLIT", 15),
         ];
         let mut seen = std::collections::HashSet::new();
         for (code, name, exit) in table {

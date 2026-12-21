@@ -49,6 +49,7 @@ pub(crate) enum EntityDecisionError {
     Conflict,
     AlreadyMerged,
     AmbiguousSelection,
+    SplitId(Vec<String>),
     Integrity,
     Budget,
     Sql(SqlError),
@@ -60,6 +61,7 @@ impl EntityDecisionError {
         match self {
             Self::Usage => ErrorCode::Usage,
             Self::NotFound => ErrorCode::NotFound,
+            Self::SplitId(_) => ErrorCode::EntityIdSplit,
             Self::Conflict | Self::AlreadyMerged | Self::AmbiguousSelection | Self::Budget => {
                 ErrorCode::Conflict
             }
@@ -88,6 +90,7 @@ impl fmt::Display for EntityDecisionError {
             Self::NotFound => "找不到指定的实体、提及、别名或选择操作",
             Self::Conflict => "当前图谱状态或证据不允许此操作；请刷新后检查",
             Self::AlreadyMerged => "两个实体已属同一等价类，无需再次合并",
+            Self::SplitId(_) => "这个编号已经拆分",
             Self::AmbiguousSelection => {
                 "提及对应多个竞争槽；查询或清除选择时请用 --operation 指定操作 ID"
             }
@@ -130,6 +133,7 @@ impl OpError for EntityDecisionError {
             Self::Conflict => "entity_decision_conflict",
             Self::AlreadyMerged => "entity_already_merged",
             Self::AmbiguousSelection => "ambiguous_candidate_selection",
+            Self::SplitId(_) => "entity_id_split",
             Self::Integrity => "entity_decision_integrity",
             Self::Budget => "entity_decision_budget",
             Self::Sql(error) => error.error_class(),

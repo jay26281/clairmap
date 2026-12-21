@@ -411,6 +411,8 @@ impl<'a> Service<'a> {
                 // 这两条固定提示不含游标或项目内容，可让客户端按提示重新翻页。
                 ("finding.list", ErrorCode::Usage, rsk::INVALID_LIST_CURSOR_MESSAGE)
                 | ("finding.list", ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE) => err,
+                // 拆分错误只附核心已核对的实体编号。
+                (_, ErrorCode::EntityIdSplit, _) => err,
                 _ => fixed_error(err.code),
             })?;
         if let Some(error) = reply.error {

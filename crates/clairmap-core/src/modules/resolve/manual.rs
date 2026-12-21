@@ -22,6 +22,7 @@ use super::decision_error;
 use super::intent::{EntityDecisionError as Error, EntityIntent};
 use super::read::full_id;
 use super::replay::{self, CandidateLock, Replay, ReplayError, ReplayInput, SupportSlot};
+use super::split_successor;
 use super::store;
 use crate::infra::crypto::keystore::{ClientIdentity, derive::hex_encode};
 use crate::infra::db::{DbError, Query, parse_enum};
@@ -681,17 +682,20 @@ impl Scope<'_> {
 
     fn basis(&self, id: &str) -> Result<&DecisionIdentity> {
         check_id(id, "ent_")?;
-        if let Some(basis) = self.replay.identities.get(id) {
-            return Ok(basis);
-        }
-        if let Some(row) = store::lookup(self.view, id)? {
-            return self
-                .replay
+        let basis = if let Some(basis) = self.replay.identities.get(id) {
+            basis
+        } else {
+            let row = store::lookup(self.view, id)?.ok_or(Error::NotFound)?;
+            self.replay
                 .identities
                 .get(&row.member.id)
-                .ok_or(Error::Conflict);
+                .ok_or(Error::Conflict)?
+        };
+        let successors = split_successor::for_write(self.view, self.replay, &basis.id)?;
+        if !successors.is_empty() {
+            return Err(Error::SplitId(successors));
         }
-        Err(Error::NotFound)
+        Ok(basis)
     }
 
     fn canonical(&self, id: &str) -> Result<&str> {
