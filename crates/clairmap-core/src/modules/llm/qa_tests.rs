@@ -215,6 +215,76 @@ fn llm_002_qa_refuses_a_stale_displayed_default_before_opening_a_turn() {
 }
 
 #[test]
+fn llm_002_qa_gui_without_displayed_target_never_sends() {
+    let project = TestProject::new();
+    let server = FakeServer::start(|_, _| no_calls(false));
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    let desktop = engine.with_via(clairmap_contracts::audit::Via::Gui);
+    let mut started = false;
+    let reply = desktop.run_command_with_qa_stream(
+        "qa.ask",
+        json!({"conversation_id":conversation,"question":QUESTION}),
+        |event| started |= matches!(event, QaStreamEvent::Started { .. }),
+    );
+    assert!(!started);
+    assert!(server.seen().is_empty());
+    let Err(error) = reply else {
+        panic!("桌面没有提供显示目标，应在开轮前拒绝");
+    };
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.advice.unwrap().code, "qa.model_target_changed");
+    let history = command(&desktop, "qa.show", json!({"conversation_id":conversation}));
+    assert_eq!(history["turns"], json!([]));
+    let events = list_events(&project.session.db).unwrap();
+    assert!(events.iter().any(|event| {
+        event.via == "gui"
+            && event.outcome == "failure"
+            && event
+                .detail
+                .as_ref()
+                .is_some_and(|detail| detail["error_class"] == "model_target_changed")
+    }));
+}
+
+#[test]
+fn llm_002_qa_reports_changed_default_when_old_service_is_offline() {
+    let project = TestProject::new();
+    let mut local = Some(FakeServer::start(|_, _| no_calls(false)));
+    let hosted = FakeServer::start(|_, _| no_calls(false));
+    let (engine, conversation, _) = fixture(&project, local.as_ref().unwrap(), false);
+    add_config(
+        &engine,
+        "hosted",
+        &hosted.base_url(),
+        json!({"kind":"self-hosted"}),
+    );
+    command(&engine, "llm.config-default", json!({"name":"qa-fixture"}));
+    let settings = project.env.engine();
+    let reply = engine
+        .run_command_with_qa_stream(
+            "qa.ask",
+            json!({"conversation_id":conversation,"question":QUESTION,
+            "expected_model":model_target(&engine, "qa-fixture", true)}),
+            |event| {
+                if matches!(event, QaStreamEvent::Started { .. }) {
+                    let old = local.take().unwrap();
+                    assert!(old.seen().is_empty());
+                    drop(old);
+                    command(&settings, "llm.config-default", json!({"name":"hosted"}));
+                }
+            },
+        )
+        .unwrap();
+    assert!(local.is_none());
+    assert!(hosted.seen().is_empty());
+    let error = reply.error.expect("应拦下已变更的目标");
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(error.advice.unwrap().code, "qa.model_target_changed");
+    assert_eq!(reply.data["status"], "failed");
+    assert_eq!(reply.data["reason"], "configuration_changed");
+}
+
+#[test]
 fn llm_002_qa_rechecks_default_after_opening_before_sending() {
     let project = TestProject::new();
     let local = FakeServer::start(|_, _| no_calls(false));

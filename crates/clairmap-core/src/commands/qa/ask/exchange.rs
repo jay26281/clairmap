@@ -33,6 +33,19 @@ pub(super) struct Exchange {
 }
 
 impl Run<'_> {
+    fn model_target_error(&self) -> Option<crate::commands::CommandError> {
+        if !(self.bound_target || self.current)
+            || self.model.current_for(self.global, self.model_selector)
+        {
+            return None;
+        }
+        Some(if self.bound_target {
+            super::changed_model_target(self.current)
+        } else {
+            super::Rejection::Model.error()
+        })
+    }
+
     pub(super) fn attempt(
         &self,
         turn: &QaTurn,
@@ -64,15 +77,9 @@ impl Run<'_> {
         let mut admitted = false;
         let mut confirmation_failure = None;
         let mut before = |address| {
-            if (self.bound_target || self.current)
-                && !self.model.current_for(self.global, self.model_selector)
-            {
+            if let Some(error) = self.model_target_error() {
                 confirmation_failure = self.current.then_some(super::Rejection::Model);
-                request_error = Some(if self.bound_target {
-                    super::changed_model_target(self.current)
-                } else {
-                    super::Rejection::Model.error()
-                });
+                request_error = Some(error);
                 denial = Some(QaReason::ConfigurationChanged);
                 return false;
             }
@@ -188,7 +195,11 @@ impl Run<'_> {
                 .acquire(Lane::Foreground, Some(self.deadline), &stop)
                 .map_err(|_| QaReason::ModelUnavailable)?
         };
-        let outcome = if permit.is_some() {
+        // 等到名额后、建连前核对，避免旧服务离线时由连接错误盖过目标变化。
+        let pre_connect_error = permit.as_ref().and_then(|_| self.model_target_error());
+        let outcome = if pre_connect_error.is_some() {
+            Err(SendError::Rejected)
+        } else if permit.is_some() {
             self.model.send(
                 self.global,
                 body.as_bytes(),
@@ -202,6 +213,11 @@ impl Run<'_> {
         } else {
             Err(SendError::Cancelled)
         };
+        if let Some(error) = pre_connect_error {
+            confirmation_failure = self.current.then_some(super::Rejection::Model);
+            request_error = Some(error);
+            denial = Some(QaReason::ConfigurationChanged);
+        }
         if outcome == Err(SendError::RateLimited) {
             dispatch
                 .rate_limited()

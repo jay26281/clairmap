@@ -227,7 +227,9 @@ pub(super) fn run(
     let stop = engine
         .interrupt()
         .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-    let (runtime, session) = write_session(engine, params.project.as_deref(), ACTION)?;
+    let (runtime, mut session) = write_session(engine, params.project.as_deref(), ACTION)?;
+    // 复用已打开的运行时也按本次调用的入口准入和记审计。
+    session.via = engine.via;
     let ids = HmacIds::new(session.keys.id_key());
     let proof = split_confirmation::take(
         engine,

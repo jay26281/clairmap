@@ -1,6 +1,6 @@
 // REQ: ERS-005
 // 拒绝后的确认只适用于用户刚刚核对的请求。
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { QaAbout } from "./qa";
 
@@ -21,7 +21,9 @@ vi.mock("./state.svelte", () => ({
   available: () => true,
   availableAll: () => true,
   call: async () => ({ ok: true, notices: [], suggestions: [] }),
-  callStreaming: (name: string, params: object) => sent(name, params),
+  hasProjectOutput: () => true,
+  projectArchived: () => false,
+  withStreamNotices: (execute: () => Promise<unknown>) => execute(),
   cancelCall: vi.fn(),
   navigate: vi.fn(),
   pushNotice: vi.fn(),
@@ -29,13 +31,21 @@ vi.mock("./state.svelte", () => ({
   withProject: (params: object) => ({ ...params, project: "project" }),
 }));
 
-const { ask, canRetryCurrent, invalidateCurrentRetry, qa, retryCurrent: confirm } = await import("./qa-state.svelte");
+vi.mock("./ipc", () => ({ streamCommand: sent }));
+const { canRetryCurrent, invalidateCurrentRetry, qa, registerQaDisplay } = await import("./qa-state.svelte");
+const { sendWithDisplayedTarget } = await import("./qa-send");
 
 describe("ERS-005 问答确认", () => {
   const about: QaAbout = { type: "entity", id: "X" };
   const owner = Symbol("composer");
-  const routing = { expectedModel: { config_id: "external-id", base_url: "https://fixture.invalid", use_default: false }, refreshTarget: async () => {} };
+  const routing = { expectedModel: { config_id: "external-id", base_url: "https://fixture.invalid", use_default: false }, refreshTarget: async () => {}, clearDraft: () => {} };
   const original = { owner, question: "原题", config: "external", selection: "external-id", about, ...routing };
+  let unregister: (() => void) | undefined;
+  afterEach(() => unregister?.());
+  function display(composer: Omit<typeof original, "about"> & { about?: QaAbout }) {
+    unregister?.();
+    unregister = registerQaDisplay(owner, () => composer);
+  }
   // 这个调用模拟编辑后仍收到的旧按钮点击，验证状态层也会重新核对输入。
 
   it.each([
@@ -46,37 +56,54 @@ describe("ERS-005 问答确认", () => {
     sent.mockReset().mockResolvedValue(rejected);
     qa.project = "project";
     qa.current = "conversation";
-    await ask(original.question, original);
+    display(original);
+    await sendWithDisplayedTarget(owner, { kind: "ask" });
     expect(qa.currentRetry).not.toBeNull();
     expect(canRetryCurrent(edited)).toBe(false);
-    expect(await confirm(edited)).toBe(false);
+    display(edited);
+    expect(await sendWithDisplayedTarget(owner, { kind: "confirm" })).toBe(false);
     expect(sent).toHaveBeenCalledTimes(1);
 
-    await ask(edited.question, edited);
+    await sendWithDisplayedTarget(owner, { kind: "ask" });
     expect(sent).toHaveBeenLastCalledWith("qa.ask", {
       project: "project", conversation_id: "conversation",
       question: edited.question, config: edited.config, expected_model: routing.expectedModel,
       ...("about" in edited ? { about: edited.about } : {}),
-    });
+    }, expect.any(Function), expect.any(String));
   });
 
   it("题目、模型和实体一致时可以显式确认", async () => {
     sent.mockReset().mockResolvedValue(rejected);
     qa.project = "project";
     qa.current = "conversation";
-    await ask(original.question, original);
+    display(original);
+    await sendWithDisplayedTarget(owner, { kind: "ask" });
     expect(canRetryCurrent(original)).toBe(true);
-    expect(await confirm(original)).toBe(true);
+    expect(await sendWithDisplayedTarget(owner, { kind: "confirm" })).toBe(true);
     expect(sent).toHaveBeenLastCalledWith("qa.ask", {
       project: "project", conversation_id: "conversation", question: original.question,
       config: original.config, about, expected_model: routing.expectedModel, current: true, current_confirmation: "A".repeat(75),
-    });
+    }, expect.any(Function), expect.any(String));
+  });
+
+  it("发送意图不能替换标记里的目标，销毁显示后也不能发送", async () => {
+    sent.mockReset().mockResolvedValue(rejected);
+    qa.project = "project";
+    qa.current = "conversation";
+    const intent = { kind: "ask" as const, expected_model: { ...routing.expectedModel, config_id: "other" } };
+    display(original);
+    await sendWithDisplayedTarget(owner, intent);
+    expect(sent.mock.lastCall?.[1]?.expected_model).toEqual(routing.expectedModel);
+    unregister?.();
+    expect(await sendWithDisplayedTarget(owner, intent)).toBe(false);
+    expect(sent).toHaveBeenCalledTimes(1);
   });
 
   it("等待回包期间编辑过时，旧回包不恢复输入或确认", async () => {
     let finish!: (reply: typeof rejected) => void;
     sent.mockReset().mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-    const request = ask(original.question, original);
+    display(original);
+    const request = sendWithDisplayedTarget(owner, { kind: "ask" });
     invalidateCurrentRetry(owner);
     finish(rejected);
     await request;

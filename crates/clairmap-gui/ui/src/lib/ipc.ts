@@ -6,7 +6,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-import type { ProjectionStatus } from "./commands";
+import type { CommandName, ProjectionStatus } from "./commands";
+import type { QaAskParams } from "./qa";
 import type { DisplayRules } from "./safe-text";
 
 /** 一次命令调用的结果：前三个字段与 cli.envelope 相同。 */
@@ -66,7 +67,7 @@ interface DropPayload {
  * `queue`：普通读取的队列标签（BUG-29，按页面给）；离开页面时用 `cancelCommand(标签)` 摘掉这一页排着、还没开始的读取。
  * 这几样都是适配层的提示，不是命令参数，不交给核心。
  */
-export function runCommand<T>(name: string, params: object, token?: string, urgent = false, background = false, queue?: string): Promise<Outcome<T>> {
+export function runCommand<T>(name: CommandName, params: object, token?: string, urgent = false, background = false, queue?: string): Promise<Outcome<T>> {
   return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null, urgent, background, queue: queue ?? null });
 }
 
@@ -74,7 +75,7 @@ export function runCommand<T>(name: string, params: object, token?: string, urge
  * 带输出流执行（ADR-0050 第 2 节）：给这次调用建一条专属通道，Rust 一侧只对注册表声明了问答流的命令接受它，
  * 事件只回送给发起调用的主窗口。事件只是预览，终态以返回的结果为准。
  */
-export function runCommandStreaming<T, E>(name: string, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
+export function streamCommand<T, E>(name: string, params: QaAskParams, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
   const stream = new Channel<E>();
   stream.onmessage = onEvent;
   return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null, stream });
@@ -82,7 +83,7 @@ export function runCommandStreaming<T, E>(name: string, params: object, onEvent:
 
 /** 带口令执行（PRS-006）：口令只经这一个调用交给 Rust 一侧，调用方不得把它存进任何状态。只有命令清单里标着要口令的命令接受。 */
 export function runCommandWithPassword<T>(
-  name: string,
+  name: CommandName,
   params: object,
   password: string,
   token?: string,

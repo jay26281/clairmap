@@ -1,4 +1,3 @@
-/// <reference types="vite/client" />
 import { mount, tick, unmount } from "svelte";
 import { fromStore, writable } from "svelte/store";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -23,7 +22,9 @@ vi.mock("./state.svelte", async () => {
     app: { currentId: "project", job: null, get route() { return route.current; } },
     available: (name: string) => ["llm.config-list", "finding.export"].includes(name),
     availableAll: () => true,
-    call, callStreaming,
+    call,
+    hasProjectOutput: () => true,
+    withStreamNotices: (execute: () => Promise<unknown>) => execute(),
     cancelCall: vi.fn(),
     currentRules: () => ({ names: [], content: [] }),
     entityType: vi.fn(),
@@ -42,7 +43,7 @@ vi.mock("./state.svelte", async () => {
   };
 });
 vi.mock("./pipeline-state.svelte", () => ({ anyPaused: () => false, currentStatus: () => null }));
-vi.mock("./ipc", () => ({ pickPaths }));
+vi.mock("./ipc", () => ({ pickPaths, streamCommand: callStreaming }));
 
 const rejected = {
   ok: false, notices: [], suggestions: [],
@@ -228,31 +229,6 @@ describe("问答发送绑定屏幕上的模型目标", () => {
       await unmount(surface);
       root.remove();
     }
-  });
-
-  test("发送入口清单覆盖组件中的调用和挂载点", () => {
-    const sources = import.meta.glob(["../**/*.svelte", "../**/*.ts", "!../**/*.test.ts"], {
-      eager: true, import: "default", query: "?raw",
-    }) as Record<string, string>;
-    const chatPath = "./components/QaChat.svelte";
-    const chat = sources[chatPath];
-    if (!chat) throw new Error("找不到问答发送组件");
-    // 每个核心发送调用、转发函数和模板事件都对应上表中的界面操作。
-    expect(chat.match(/\b(?:ask|retry|retryCurrent)\s*\(/g)).toEqual(["ask(", "retry(", "retryCurrent("]);
-    expect(chat.match(/\b(?:send|regenerate|confirmRetry|onKeydown)\s*\(/g)).toEqual([
-      "send(", "regenerate(", "confirmRetry(", "onKeydown(", "send(", "regenerate(", "send(",
-    ]);
-    expect(chat.match(/on\w+=\{\s*(?:ask|retry|retryCurrent|send|regenerate|confirmRetry|onKeydown)\s*\}/g))
-      .toEqual(["onclick={confirmRetry}", "onkeydown={onKeydown}"]);
-    expect(Object.entries(sources).flatMap(([name, source]) => Array.from(source.matchAll(/<QaChat[\s/>]/g), () => name)).sort())
-      .toEqual(["../pages/Qa.svelte", "./components/QaPanel.svelte"]);
-    expect(Object.entries(sources).filter(([, source]) => /["']qa\.ask["']/.test(source)).map(([name]) => name).sort())
-      .toEqual(["./commands.ts", "./qa-source.ts"]);
-    for (const [name, source] of Object.entries(sources)) {
-      if (name === chatPath) continue;
-      expect(source, name).not.toMatch(/import\s*\{[^}]*\b(?:ask|retry|retryCurrent)\b[^}]*\}\s*from\s*["'][^"']*qa-state\.svelte["']/);
-    }
-    expect(entries.map(({ action }) => action)).toEqual(["button", "enter", "button", "button", "regenerate", "confirm"]);
   });
 
   test.each(["", "@default"])("另一个窗口换默认配置后，%s 仍按点击时的标记核对并保留问题", async (selection) => {

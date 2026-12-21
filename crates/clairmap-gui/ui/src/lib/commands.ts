@@ -3,7 +3,7 @@
 // run 的参数类型是 CommandName，清单之外的名字过不了类型检查。
 
 import type { ConfidenceEvidence } from "./confidence";
-import { runCommand, runCommandStreaming, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
+import { runCommand, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
 export const COMMANDS = [
   "pipeline.status",
@@ -43,7 +43,6 @@ export const COMMANDS = [
   "qa.show",
   "qa.rename",
   "qa.delete",
-  "qa.ask",
   "qa.cancel",
   "qa.cite",
   "password.add",
@@ -109,11 +108,6 @@ export type CommandName = (typeof COMMANDS)[number];
 
 export function run<T>(name: CommandName, params: object, token?: string, urgent = false, background = false, queue?: string): Promise<Outcome<T>> {
   return runCommand<T>(name, params, token, urgent, background, queue);
-}
-
-/** 带输出流执行（问答）：事件经这次调用专属的通道送来，只是预览。 */
-export function runStreaming<T, E>(name: CommandName, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
-  return runCommandStreaming<T, E>(name, params, onEvent, token);
 }
 
 /** 带口令执行：口令只经这里交给 Rust 一侧（lib/ipc.ts），调用方用完即丢，不存进任何状态。 */
@@ -944,7 +938,7 @@ export interface LocateWindow {
 /** `doc locate`：exact 是原文仍是证据当时的那一版；superseded 是资料已换了代或载荷；unavailable 是找不到了。 */
 export interface DocLocate {
   state: "exact" | "superseded" | "unavailable";
-  /** 核对过的原文锚点（选区问答把它原样交给 qa.ask 的 about）。 */
+  /** 核对过的原文锚点（选区问答把它原样交给发送参数 about）。 */
   location?: import("./qa").SourceLocation;
   windows: LocateWindow[];
   projection: ProjectionStatus;

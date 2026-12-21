@@ -3,11 +3,11 @@
 // 问题只在发送那一刻交给核心（`params.question`），随即清空输入；不存进任何持久的地方。
 
 import type { DocTarget, Route } from "./state.svelte";
-import { app, available, availableAll, call, callStreaming, cancelCall, navigate, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
+import { app, available, availableAll, call, cancelCall, hasProjectOutput, navigate, projectArchived, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
 import type { Outcome } from "./ipc";
 import { confirmationKey, currentConfirmation } from "./notices";
 import { t } from "./i18n";
-import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaModelTarget, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
+import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaAskParams, type QaConversation, type QaModelTarget, type QaStreamEvent, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } from "./qa-source";
 import type { DocDetail, DocList, LocateWindow } from "./commands";
 
@@ -23,7 +23,18 @@ type AskRequest = {
 };
 type QaComposer = { owner: symbol; question: string; about?: QaAbout; config?: string; selection: string };
 type DispatchOptions = { expectedModel: QaModelTarget; refreshTarget: () => Promise<void> };
-type ComposerOptions = Omit<QaComposer, "question">;
+type DisplayedComposer = Omit<QaComposer, "owner"> & DispatchOptions & { clearDraft: () => void };
+type ReadDisplay = (inheritedConfigId?: string) => DisplayedComposer | undefined;
+type SendIntent = { kind: "ask" } | { kind: "regenerate"; turnId: string } | { kind: "confirm" };
+type SendQuestion = (params: QaAskParams, onEvent: (event: QaStreamEvent) => void, token: string) => Promise<Outcome<QaTurn | QaTerminal>>;
+
+const displays = new Map<symbol, { project: string | null; read: ReadDisplay }>();
+
+/** 由画出去向标记的组件注册，发送时再读该组件的标记和输入。 */
+export function registerQaDisplay(owner: symbol, read: ReadDisplay): () => void {
+  displays.set(owner, { project: app.currentId, read });
+  return () => { displays.delete(owner); };
+}
 
 export const qa = $state({
   project: null as string | null,
@@ -52,7 +63,7 @@ export const qa = $state({
   preview: null as { turn: string; citation: string; window: LocateWindow; location: SourceLocation; source?: string } | null,
 });
 
-let mock: QaSource | null = null;
+let mock: ReturnType<typeof mockSource> | null = null;
 let confirmationOwner: symbol | undefined;
 let confirmationRevision = 0;
 let draftRevision = 0;
@@ -80,15 +91,19 @@ function composerKey({ question, about, selection }: QaComposer): string {
 
 
 /** 问答的数据来源：核心有全部 qa.* 时用核心；走查构建（--mode qa-mock）用模拟；都没有时为 null，入口不出现。 */
-export function qaSource(): QaSource | null {
-  if (availableAll(QA_COMMANDS)) {
-    return coreSource(call, callStreaming, withProject);
+function qaSource(): QaSource | null {
+  if (availableAll(QA_COMMANDS) && hasProjectOutput("cli.qa-turn")) {
+    return coreSource(call, withProject);
   }
   if (__QA_MOCK__) {
     mock ??= mockSource({ project: () => app.currentId ?? "", sample: mockSample });
     return mock;
   }
   return null;
+}
+
+export function qaUsesMock(): boolean {
+  return qaSource()?.kind === "mock";
 }
 
 export function qaReady(): boolean {
@@ -225,24 +240,6 @@ function token(): string {
   return `qa-${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** 提问。没有当前对话时先建一个（标题取题目第一行的前 30 个字）。返回是否已发出。 */
-export async function ask(question: string, options: ComposerOptions & DispatchOptions): Promise<boolean> {
-  const { about, config, expectedModel } = options;
-  return send({ question, about, config, expected_model: expectedModel }, { ...options, question });
-}
-
-/** 重新生成：缺省沿用原轮模型配置，旧轮留着对照。 */
-export async function retry(turn: QaTurn, options: ComposerOptions & DispatchOptions): Promise<boolean> {
-  const { config, expectedModel } = options;
-  return send({
-    retry_of: turn.turn_id,
-    question: turn.question,
-    config,
-    inheritedConfigId: turn.model.config_id,
-    expected_model: expectedModel,
-  }, { ...options, question: turn.question });
-}
-
 export function canRetryCurrent(composer: QaComposer & Partial<Pick<DispatchOptions, "expectedModel">>): boolean {
   const pending = qa.currentRetry;
   return pending !== null && pending.owner === composer.owner &&
@@ -251,25 +248,40 @@ export function canRetryCurrent(composer: QaComposer & Partial<Pick<DispatchOpti
     (!composer.expectedModel || confirmationKey(pending.request.expected_model) === confirmationKey(composer.expectedModel));
 }
 
-export async function retryCurrent(composer: QaComposer & DispatchOptions): Promise<boolean> {
-  const pending = qa.currentRetry;
-  if (!pending || !canRetryCurrent(composer)) {
-    invalidateCurrentRetry(composer.owner);
-    return false;
-  }
-  const { question, about, config } = composer;
-  const request = pending.request.retry_of
-    ? { ...pending.request, config }
-    : { question, about, config, expected_model: composer.expectedModel };
-  return send({ ...request, current_confirmation: pending.credential }, composer);
-}
-
-async function send(request: AskRequest, composer: QaComposer & DispatchOptions): Promise<boolean> {
+/** 仅供发送出口使用。入口只给动作与挂载实例，题目和目标从该实例读取。 */
+export async function runDisplayedQaRequest(owner: symbol, intent: SendIntent, sendQuestion: SendQuestion): Promise<boolean> {
   const source = sync();
   const project = qa.project;
-  if (!source || !project || qa.live || qa.busy) {
-    return false;
-  }
+  if (!source || !project || qa.live || qa.busy || projectArchived()) return false;
+
+  const pending = intent.kind === "confirm" ? qa.currentRetry : null;
+  if (intent.kind === "confirm" && pending?.owner !== owner) return false;
+  const turn = intent.kind === "regenerate" ? qa.turns.find((entry) => entry.turn_id === intent.turnId) : undefined;
+  if (intent.kind === "regenerate" && !turn) return false;
+  const inheritedConfigId = turn?.model.config_id ?? pending?.request.inheritedConfigId;
+  const display = displays.get(owner);
+  const shown = display?.project === project ? display.read(inheritedConfigId) : undefined;
+  if (!shown) return false;
+
+  const question = turn?.question ?? shown.question.trim();
+  const composer = { ...shown, owner, question };
+  if (!question || (pending && !canRetryCurrent(composer))) return false;
+  const request: AskRequest = {
+    question,
+    about: shown.about,
+    config: shown.config,
+    expected_model: shown.expectedModel,
+    retry_of: turn?.turn_id ?? pending?.request.retry_of,
+    inheritedConfigId,
+    current_confirmation: pending?.credential,
+  };
+  if (!turn) shown.clearDraft();
+  return send(request, composer, source, project, sendQuestion);
+}
+
+async function send(
+  request: AskRequest, composer: QaComposer & DispatchOptions, source: QaSource, project: string, sendQuestion: SendQuestion,
+): Promise<boolean> {
   const { owner } = composer;
   const key = composerKey(composer);
   const revision = ++confirmationRevision;
@@ -305,7 +317,7 @@ async function send(request: AskRequest, composer: QaComposer & DispatchOptions)
     ...(request.current_confirmation ? { current: true, current_confirmation: request.current_confirmation } : {}),
     expected_model: request.expected_model,
   };
-  const params = request.retry_of
+  const params: QaAskParams = request.retry_of
     ? {
         conversation_id: conversation,
         retry_of: request.retry_of,
@@ -317,7 +329,8 @@ async function send(request: AskRequest, composer: QaComposer & DispatchOptions)
         ...(request.about ? { about: request.about } : {}),
         ...routing,
       };
-  const outcome: Outcome<QaTurn | QaTerminal> = await source.ask(
+  const perform = source.kind === "mock" && mock ? mock.ask : sendQuestion;
+  const outcome = await perform(
     params,
     (event) => {
       if (qa.live && same(project)) {

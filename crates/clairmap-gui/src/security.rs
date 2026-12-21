@@ -363,13 +363,31 @@ mod tests {
                 .unwrap_or_else(|| panic!("前端声明的命令 {name} 不在注册表里"));
             assert!(spec.is_engine(), "{name} 只存在于命令行");
         }
+        let qa = commands::find("qa.ask").expect("问答发送出口的命令已登记");
+        assert_eq!(qa.stream_output(), Some("cli.qa-stream-event"));
+        assert_eq!(
+            commands::registry()
+                .iter()
+                .filter(|spec| spec.output == Some("cli.qa-turn"))
+                .map(|spec| spec.name)
+                .collect::<Vec<_>>(),
+            [qa.name],
+        );
+        assert!(!declared.contains(qa.name));
         // 与 Rust 一侧通信的出口只有 `lib/ipc.ts`：别的文件不得直接调用 invoke 或 listen，也不得绕过 `run`
         // （它的参数类型是清单里的名字，清单之外的命令过不了类型检查）直接调用 runCommand。
-        for (path, text) in frontend_sources() {
+        // 这里检查发布界面的调用边界。组件测试用回环模型的监听接口与 IPC 桩。
+        for (path, text) in frontend_sources()
+            .into_iter()
+            .filter(|(path, _)| !path.ends_with(".test.ts"))
+        {
             if path != "src/lib/ipc.ts" {
                 for needle in ["invoke(", "invoke<", "listen(", "listen<", "@tauri-apps/"] {
                     assert!(!text.contains(needle), "{path} 绕过了 lib/ipc.ts：{needle}");
                 }
+            }
+            if path != "src/lib/ipc.ts" && path != "src/lib/qa-send.ts" {
+                assert!(!text.contains("streamCommand"), "{path} 绕过了问答发送出口");
             }
             if path != "src/lib/ipc.ts" && path != "src/lib/commands.ts" {
                 assert!(

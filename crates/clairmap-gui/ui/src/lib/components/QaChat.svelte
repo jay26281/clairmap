@@ -8,7 +8,8 @@
   import type { LlmConfigList, LlmConfigView } from "../commands";
   import { label, t } from "../i18n";
   import { answerText, canCopy, citationNumbers, conditionsText, answerLabel, toolName, type QaAbout, type QaTurn } from "../qa";
-  import { ask, canRetryCurrent, goneKey, goToSource, invalidateCurrentRetry, loadEarlier, openCitation, qa, qaSource, retry, retryCurrent, stop } from "../qa-state.svelte";
+  import { canRetryCurrent, goneKey, goToSource, invalidateCurrentRetry, loadEarlier, openCitation, qa, qaUsesMock, registerQaDisplay, stop } from "../qa-state.svelte";
+  import { sendWithDisplayedTarget } from "../qa-send";
   import { confirmationKey } from "../notices";
   import { windowParts } from "../graph";
   import { available, call, navigate, projectArchived, pushNotice } from "../state.svelte";
@@ -79,7 +80,7 @@
 
   function displayedModel(inheritedConfigId?: string): DisplayedModel | undefined {
     if (loadingModels) return undefined;
-    if (!available("llm.config-list") && qaSource()?.kind === "mock") return mockModel;
+    if (!available("llm.config-list") && qaUsesMock()) return mockModel;
     const id = config || inheritedConfigId;
     const entry = !id || config === defaultChoice ? defaultModel : models?.configs.find((item) => item.config_id === id);
     return entry?.config_id && entry.base_url
@@ -98,8 +99,11 @@
     return { owner, about: about?.value, config: selectedConfig, selection: config };
   }
 
-  function dispatchOptions(target: DisplayedModel, inheritedConfigId?: string) {
+  const unmountDisplay = registerQaDisplay(owner, (inheritedConfigId) => {
+    const target = displayedModel(inheritedConfigId);
+    if (!target) return undefined;
     return {
+      question: draft,
       ...composerOptions(),
       expectedModel: {
         config_id: target.config_id,
@@ -107,8 +111,9 @@
         use_default: config === defaultChoice || (!config && !inheritedConfigId),
       },
       refreshTarget: refreshModels,
+      clearDraft: () => { draft = ""; },
     };
-  }
+  });
 
   function edited(change: "selection" | "draft" = "selection"): void {
     invalidateCurrentRetry(owner, change);
@@ -156,6 +161,7 @@
     }
   });
   onDestroy(() => {
+    unmountDisplay();
     modelRead += 1;
     invalidateCurrentRetry(owner, "scope");
   });
@@ -182,26 +188,15 @@
   });
 
   async function send(): Promise<void> {
-    const question = draft.trim();
-    if (question === "" || qa.live || qa.busy || projectArchived() || !chosen) return;
-    const options = dispatchOptions(chosen);
-    draft = "";
-    await ask(question, options);
+    await sendWithDisplayedTarget(owner, { kind: "ask" });
   }
 
   async function regenerate(turn: QaTurn): Promise<void> {
-    const target = displayedModel(turn.model.config_id);
-    if (!target || qa.live || qa.busy || projectArchived()) return;
-    await retry(turn, dispatchOptions(target, turn.model.config_id));
+    await sendWithDisplayedTarget(owner, { kind: "regenerate", turnId: turn.turn_id });
   }
 
   async function confirmRetry(): Promise<void> {
-    if (!retryTarget || qa.live || qa.busy || projectArchived()) return;
-    const composer = { ...dispatchOptions(retryTarget, pendingRequest?.inheritedConfigId), question: draft };
-    if (!canRetryCurrent(composer)) return;
-    const sending = retryCurrent(composer);
-    draft = "";
-    await sending;
+    await sendWithDisplayedTarget(owner, { kind: "confirm" });
   }
 
   function onKeydown(event: KeyboardEvent): void {
