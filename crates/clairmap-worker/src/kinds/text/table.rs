@@ -76,7 +76,7 @@ impl TableFormat {
 }
 
 /// 一行里引号之外的分隔符个数。
-pub(super) fn count_unquoted_delimiters(line: &str, delimiter: char) -> usize {
+fn count_unquoted_delimiters(line: &str, delimiter: char) -> usize {
     let mut quoted = false;
     line.chars()
         .filter(|ch| {
@@ -87,6 +87,33 @@ pub(super) fn count_unquoted_delimiters(line: &str, delimiter: char) -> usize {
             !quoted && *ch == delimiter
         })
         .count()
+}
+
+/// 嗅探只用完整的单行 TSV 记录。保留空格和空字段，只有字段开头的双引号才开始引用。
+pub(super) fn tsv_columns(mut row: &str) -> Option<Vec<&str>> {
+    let mut columns = Vec::new();
+    loop {
+        let end = if let Some(quoted) = row.strip_prefix('"') {
+            let mut quotes = quoted.match_indices('"').peekable();
+            let end = loop {
+                let (index, _) = quotes.next()?;
+                if quotes.next_if(|(next, _)| *next == index + 1).is_none() {
+                    break index + 2;
+                }
+            };
+            if !matches!(row.as_bytes().get(end), None | Some(b'\t')) {
+                return None;
+            }
+            end
+        } else {
+            row.find('\t').unwrap_or(row.len())
+        };
+        columns.push(&row[..end]);
+        let Some(rest) = row.get(end + 1..) else {
+            return Some(columns);
+        };
+        row = rest;
+    }
 }
 
 /// 按前 [`DELIMITER_PROBE_ROWS`] 行的列数一致性选分隔符：每个候选分隔符数每行的列数，取“各行列数一致且列数 ≥ 2”里列数最多的；

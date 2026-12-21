@@ -1,4 +1,4 @@
-//! 用生产 worker 核对 BUG-24 的导入、重解析和工作簿发块顺序。
+//! 用生产 worker 核对制表符文本的导入和重解析、Redis 配置读取以及工作簿发块顺序。
 
 mod common;
 
@@ -425,22 +425,31 @@ fn ext_006_redis_whitespace_preserves_credential_punctuation() {
     let sandbox = Sandbox::with_worker("redis-arguments", &worker);
     sandbox.init();
     let project = project(&sandbox, "Redis 指令参数");
-    let values = ["sample:value", "sample=="];
-    let paths = values.map(|value| {
-        let name = if value.ends_with('=') {
-            "equals.conf"
-        } else {
-            "colon.conf"
-        };
-        let content = format!("maxmemory 100mb\nappendonly yes\nrequirepass\t{value}\n");
-        write_file(&sandbox.src(), name, content.as_bytes())
-    });
+    let cases: [(&str, &str, &[&str]); 3] = [
+        (
+            "colon.conf",
+            "maxmemory 100mb\nappendonly yes\nrequirepass\tsample:value\n",
+            &["sample:value"],
+        ),
+        (
+            "equals.conf",
+            "requirepass\tsample-a==\nmasterauth\tsample-b==\nappendonly\tyes\n",
+            &["sample-a==", "sample-b=="],
+        ),
+        (
+            "reference.conf",
+            "Field reference only.\nrequirepass optional\nmaxmemory 100mb\nappendonly yes\nEnd of reference.\n",
+            &[],
+        ),
+    ];
+    let paths =
+        cases.map(|(name, content, _)| write_file(&sandbox.src(), name, content.as_bytes()));
     let summary = sandbox.import_ok(
-        &[&paths[0], &paths[1]],
+        &paths.each_ref().map(PathBuf::as_path),
         &["--project", &project, "--no-ocr", "--until", "extract"],
     );
-    assert_eq!(summary["counts"]["imported"], 2);
-    for (path, value) in paths.iter().zip(values) {
+    assert_eq!(summary["counts"]["imported"], 3);
+    for (path, (name, _, values)) in paths.iter().zip(cases) {
         let doc = summary["items"]
             .as_array()
             .expect("导入条目")
@@ -464,7 +473,12 @@ fn ext_006_redis_whitespace_preserves_credential_punctuation() {
             &project,
         ]);
         let items = result["items"].as_array().expect("凭据提及");
-        assert_eq!(items.len(), 1);
-        assert!(items[0]["raw"].as_str() == Some(value), "应完整抽取配置值");
+        assert_eq!(items.len(), values.len(), "{name}");
+        for &value in values {
+            assert!(
+                items.iter().any(|item| item["raw"].as_str() == Some(value)),
+                "{name} 应完整抽取配置值"
+            );
+        }
     }
 }

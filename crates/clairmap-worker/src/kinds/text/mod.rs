@@ -76,6 +76,47 @@ use crate::frame::{Conn, ConnError};
 use crate::session::send_done;
 use source::Source;
 
+/// 逐行返回原文，保留行尾，便于计字节偏移。CRLF 只算一个换行。
+fn lines_with_endings(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let end = text.find(['\r', '\n']).map_or(text.len(), |index| {
+            index
+                + if text[index..].starts_with("\r\n") {
+                    2
+                } else {
+                    1
+                }
+        });
+        let (line, rest) = text.split_at(end);
+        text = rest;
+        Some(line)
+    })
+}
+
+/// 整串是否为一个带引号的参数，反斜杠可以转义内部的引号。
+fn is_quoted_argument(text: &str) -> bool {
+    let Some(&quote) = text.as_bytes().first() else {
+        return false;
+    };
+    if !matches!(quote, b'\'' | b'"') {
+        return false;
+    }
+    let mut escaped = false;
+    for (index, &byte) in text.as_bytes().iter().enumerate().skip(1) {
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == quote {
+            return index + 1 == text.len();
+        }
+    }
+    false
+}
+
 /// `text` 种类的任务会话：发 `hello` 之后收 `task`，按 [`run_text`] 处理，发 `done`。返回会话的错误（调用方转退出码）。
 pub(crate) fn run_session<R: std::io::Read, W: std::io::Write>(
     conn: &mut Conn<R, W>,
@@ -636,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn prs_003_bug_24_review_redis_preserves_value_and_source_span() {
+    fn prs_003_redis_preserves_value_and_source_span() {
         let exact = ["sample:value", "sample==", "sample\\", "\"sample value\""].map(|value| {
             let text = format!("maxmemory 100mb\nappendonly yes\nrequirepass {value}\n");
             let task = task_for(text.as_bytes(), Some("conf"));
@@ -655,6 +696,42 @@ mod tests {
             exact, [true; 4],
             "值与原文区间应保留冒号、等号、反斜杠和引号参数"
         );
+    }
+
+    #[test]
+    fn prs_003_structure_sniff_redis_comment_span_matches_trimmed_text() {
+        let input = "  #   注释正文  \nmaxmemory 100mb\nappendonly yes\nrequirepass sample\n";
+        let task = task_for(input.as_bytes(), Some("conf"));
+        let (head, _, blocks) = run_fake(input.as_bytes(), &task, 0);
+        assert_eq!(head.expect("ir-head").format.detected, "ini");
+        let comment = blocks.first().expect("注释原文块");
+        assert!(comment.text == "注释正文");
+        let span = comment.locator.source_span.expect("注释的原文字节区间");
+        assert!(
+            input.get(span.start as usize..span.end as usize) == Some(comment.text.as_str()),
+            "去掉注释前导空白时对应移动原文起点"
+        );
+    }
+
+    #[test]
+    fn prs_003_structure_sniff_redis_cr_and_crlf_have_the_same_lines() {
+        for newline in ["\r", "\r\n", "\n"] {
+            let input = [
+                "# 示例",
+                "maxmemory 100mb",
+                "appendonly yes",
+                "requirepass sample==",
+            ]
+            .join(newline);
+            let task = task_for(input.as_bytes(), Some("conf"));
+            let (head, _, blocks) = run_fake(input.as_bytes(), &task, 0);
+            assert_eq!(head.expect("ir-head").format.detected, "ini");
+            assert_eq!(blocks.len(), 4, "换行 {newline:?}");
+            for (index, block) in blocks.iter().enumerate() {
+                assert_eq!(block.locator.line_start, Some(index as u32 + 1));
+            }
+            assert!(blocks[3].text == "sample==");
+        }
     }
 
     #[test]
