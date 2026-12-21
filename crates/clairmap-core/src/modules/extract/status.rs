@@ -228,6 +228,27 @@ pub(crate) fn mention_page_with_coverage(
     ))
 }
 
+/// 绑定到同一读快照；只有查实为空的列表才能跳过逐条查询。
+pub(in crate::modules) struct MentionDetailPage<'a, 'db> {
+    view: &'a Query<'db>,
+    rows: HashMap<String, store::MentionDetailRows>,
+}
+
+impl<'a, 'db> MentionDetailPage<'a, 'db> {
+    pub(in crate::modules) fn new(view: &'a Query<'db>, ids: &[&str]) -> Result<Self, SqlError> {
+        let rows = if ids.len() > 1 {
+            store::mention_detail_rows(view, ids)?
+        } else {
+            HashMap::new()
+        };
+        Ok(Self { view, rows })
+    }
+
+    pub(in crate::modules) fn detail(&self, id: &str) -> Result<Option<MentionDetail>, SqlError> {
+        mention_detail_with_rows(self.view, id, false, self.rows.get(id).copied())
+    }
+}
+
 /// `mention show`（只读）：没有这个提及时为 `None`。`masked` 为真时秘密类型的原文与规范值整值遮挡。
 #[allow(
     dead_code,
@@ -237,6 +258,15 @@ pub(crate) fn mention_detail(
     view: &Query<'_>,
     id: &str,
     masked: bool,
+) -> Result<Option<MentionDetail>, SqlError> {
+    mention_detail_with_rows(view, id, masked, None)
+}
+
+fn mention_detail_with_rows(
+    view: &Query<'_>,
+    id: &str,
+    masked: bool,
+    rows: Option<store::MentionDetailRows>,
 ) -> Result<Option<MentionDetail>, SqlError> {
     let Some(row) = store::mention_by_id(view, id)? else {
         return Ok(None);
@@ -300,8 +330,16 @@ pub(crate) fn mention_detail(
             span: Some(part.span),
         });
     }
-    let candidates = store::same_span_candidates(view, &row)?;
-    let children = store::children_of(view, &row.id)?;
+    let candidates = if rows.is_none_or(|rows| rows.candidates) {
+        store::same_span_candidates(view, &row)?
+    } else {
+        Vec::new()
+    };
+    let children = if rows.is_none_or(|rows| rows.children) {
+        store::children_of(view, &row.id)?
+    } else {
+        Vec::new()
+    };
     Ok(Some(MentionDetail {
         mention,
         confidence_evidence,

@@ -23,7 +23,6 @@ pub(super) use publish::{
     Assignment, DocProjectionInput, VerifiedAnchor, current_identities, project_document,
     projection_budget_exceeded, refresh_replay,
 };
-pub(crate) use read::entities_at_mention;
 pub(crate) use read::entity_stats_page;
 pub(crate) use read::{
     EntityFilter, EntityPredicate, EntityRanking, EvidenceFilter, LiveEntityFilter, Page,
@@ -31,6 +30,7 @@ pub(crate) use read::{
     entity_page_with, fold_entity_query, live_entity_page, prime_risk_labels, ranked_entity_page,
     risk_assignments, risk_label, risk_members,
 };
+pub(in crate::modules) use read::{LocationGroup, LocationGroupKind, entities_at_mention};
 pub(super) use read::{
     MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, PublishedDocument, Support, collect_page, endpoint,
     full_id, inspect_supports, live_relation_endpoint, prime_live_relation_endpoints, sources,

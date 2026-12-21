@@ -823,6 +823,8 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **`llm queue [--all]`**、**`llm queue-pause`**、**`llm queue-resume`**（恢复并接着消费）、**`llm queue-cancel <任务ID> | --all`**：队列的查看与控制，`cli.llm-queue-report`。缺省只列未结束的任务，`--all` 另列已结束的（`done`、`failed`、`cancelled`，按入队时间从新到旧，至多 50 项）。暂停在块与块之间生效，取消在调用中途也生效。每次变更记 `llm_queue_change`（项目链）。
 - **`llm candidates <文档>`**：只读。`cli.llm-candidate-list`：一个文档在各任务最近一个完成的任务里的候选，含被落地校验拒绝的（`state = rejected` 与 `reason`）；候选有种类、类型、值、块 ID 与偏移、依据句、关系的两端、配置名、模型与模板版本。生产实体任务完整完成时，通过落地校验的软实体另发布为 `clairmap.llm@1` 提及（ADR-0042 D116）；关系、评测与失败结果不发布。
 - **`llm column-revoke <文档> <表头块ID>`**：撤销指定列的模型提及（ID 见 `llm candidates`）；同列规则提及恢复基础置信度但不退役，返回模型提及退役数 `retired`；记项目审计。
+- **`llm template-preview <文档> <列候选 ID>`**：只读预览项目模板范围，供 CLI 与桌面在保存前查看。输出 `cli.llm-template-preview-result`，含默认拟保存的列数 `columns`、默认拟保存的 `included_columns` 和默认去掉的 `removed_columns`。每列给从 1 起算的列号 `column` 与类型 `label`。
+- **`llm template-save <文档> <列候选 ID> [--keep-column <列号>]… [--drop-column <列号>]…`**：从当前表的真实表头调用选取通过复验的映射，默认去掉当前仍已撤销的列。可重复用 `--keep-column` 加回默认去掉的列，用 `--drop-column` 手动排除通过复验的列。两者分别对应 `keep_column` 与 `drop_column` 的列号字符串数组，同一列不得同时指定。桌面可逐列勾选或取消勾选。保存须在 CLI 或桌面由本人确认，确认文字列出最终保存、去掉和加回的列。确认时固定范围 `if_columns`，写入时复核，变化须重新确认。输出 `cli.llm-template-save-result`，含 `columns`、`changed`、`removed_columns` 和 `restored_columns`，手动排除原本会保存的列在回执中标 `user_excluded: true`。审计的列清单只记 `列号:类型`。MCP 不发布这两个模板工具。
 - **`llm dictionary-revoke`、`llm dictionary-resume`**：整层撤销或恢复自动收集项目模型词表，均记 `rule_change`；恢复不复活旧词条。撤销按第 4 节确认，非交互 CLI 要带 `--yes`，GUI 经 Rust 确认并使用固定的项目 ID。可重抽过期资料以退役旧词表命中。取消模型队列任务后可重新入队，撤销列后可重新分析，所以这两条直接执行。
 - **不出现在输出里的**：API Key、请求体、响应体；错误说明只有类别与状态码（llm.md 第 4 节）。提示词与模型输出只存在加密的项目库里（`llm_call`）。
 
@@ -1542,6 +1544,8 @@ clairmap finding run --stale
 - 只写 `--out` 指定的文件，不写标准输出；目标已存在即拒绝（`CONFLICT`），与 `key export` 相同；直接写目标文件（以新建方式打开），失败时删掉写了一半的文件；不在系统临时目录写任何东西。目标所在的目录不可写为 `USAGE`。
 - 内容按同一个读快照生成，与筛选条件一致。`--rows evidence` 每处证据一行（文档 ID、首次出处的文件名、块的定位、隐藏原因），给清理资料的人用。
 - 两种行粒度都导出 `disposition`（最新人工处置代码）、`until`（接受风险的期限）和 `acceptance_expired`（是否已到期）。CSV 在原有列之后按此顺序追加，JSON 添加同名字段。没有处置或期限时，相应的 CSV 单元格为空，JSON 省略相应字段。接受风险到期后仍导出原处置和期限。
+- 证据行在 CSV 最后追加布尔列 `unavailable`，JSON 行添加同名字段，与原有的 `evidence.unavailable` 一致。证据位置不可用时，CSV 的 `block_id`、`span_start` 和 `span_end` 留空，`hidden` 仍表示原隐藏原因。导出保留原证据引用用于追溯。
+- 无值证据的 CSV 从 22 列增至 23 列，按列名读取的原列名称与位置保持一致。要求固定列数、把末列当作 `acceptance_expired` 或把空区间直接转成整数的脚本须更新。历史坐标从 `reference` 读出，导航以 `unavailable` 为准。
 - `--doc` 按证据或主体所在的文档选择发现。与 `--rows evidence` 一起使用时，CSV 和 JSON 都只写证据引用属于指定文档的行。`evidence_count` 和 `document_count` 分别统计整条发现的证据数和涉及的文档数。
 - 缺省含原值（RPT-001、D156）；`--without-values` 不导出值这一列（不是遮挡成星号），结果的 `with_values` 为假（ADR-0053 RK5）。
 - CSV 的单元格以 `=`、`+`、`-`、`@`、制表符或回车开头时加前缀 `'`，防止在表格软件里被当成公式执行；JSON 原样输出，资料文字字段在 Schema 里标 `x-untrusted`。

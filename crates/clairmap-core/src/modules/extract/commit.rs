@@ -126,6 +126,22 @@ pub(super) fn mention_current(
     }
 }
 
+/// 在调用方的只读快照中按图谱使用的分区规则核对解析代。
+pub(crate) fn mention_current_in_generation(
+    view: &Query<'_>,
+    document: &str,
+    extractor: &str,
+    attrs: &[clairmap_contracts::ontology::AttributePair],
+    generation: u32,
+) -> Result<bool, SqlError> {
+    Ok(mention_current(
+        extractor,
+        attrs,
+        &revisions(view, document)?,
+        generation,
+    ))
+}
+
 pub(super) fn store_revisions(
     tx: &mut Tx<'_>,
     document: &str,
