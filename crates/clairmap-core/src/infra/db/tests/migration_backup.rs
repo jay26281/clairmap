@@ -37,10 +37,12 @@ const RESUME_FILE: &str = "second-open-may-take-write-lock";
 const CRASH_EXIT: i32 = 42;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::infra::db) enum PausePoint {
+pub(crate) enum PausePoint {
     BeforeBackup,
     BetweenSteps,
     BeforeCommit,
+    ModelSourcesBackfilled,
+    ModelDictionaryStopped,
 }
 
 struct Pause {
@@ -52,7 +54,7 @@ thread_local! {
     static PAUSE: RefCell<Option<Pause>> = const { RefCell::new(None) };
 }
 
-pub(in crate::infra::db) fn pause_at(point: PausePoint) {
+pub(crate) fn pause_at(point: PausePoint) {
     let pause = PAUSE.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.as_ref().is_some_and(|pause| pause.point == point) {

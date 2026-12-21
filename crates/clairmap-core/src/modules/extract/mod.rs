@@ -80,8 +80,9 @@ pub(crate) use self::commit::{FactChange, FactChangeHook, publication_hook};
 #[cfg(test)]
 pub(crate) use self::dict::set_dict_source_for_test;
 pub(crate) use self::dict::{
-    DictAdminError, ModelDictionaryDeletion, import_dict, list as dict_list, model_dictionary_list,
-    plan_model_dictionary_deletion, remove_dict, resume_model_dictionary, revoke_model_dictionary,
+    DictAdminError, MODEL_DICTIONARY_STOP_LIMIT, ModelDictionaryDeletion, import_dict,
+    list as dict_list, model_dictionary_list, plan_model_dictionary_deletion, remove_dict,
+    resume_model_dictionary, revoke_model_dictionary,
 };
 pub(crate) use self::graph_read::{
     EvidenceLocation, GraphInput, GraphMention, complete_graph_input,

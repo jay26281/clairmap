@@ -3,7 +3,8 @@
 use clairmap_contracts::extract_cmd::{ExtractStatus, ExtractSummary, MentionList, MentionRow};
 
 use super::{Engine, Env, FakeServer, LlmRunReport, Value, add_config, env_and_engine, json, ok};
-use super::{openai_stream, project_events, seed_text};
+use super::{openai_stream, project_events, seed_parse};
+use crate::modules::parse::seed_stable_current_text;
 
 const NAME: &str = "秦海澜";
 const DICTIONARY: &str = "dict/clairmap.model-dictionary.person";
@@ -47,15 +48,17 @@ impl Fixture {
 
     fn table(&self, file: &str) -> String {
         let document = self.import(file);
-        seed_text(
-            &self.engine,
-            &document,
-            &[
-                ("table", Some(TABLE), "", None),
-                ("table_cell", Some(HEADER), "姓名", Some(0)),
-                ("table_cell", Some(CELL), NAME, Some(0)),
-            ],
-        );
+        seed_parse(&self.engine, |tx| {
+            seed_stable_current_text(
+                tx,
+                &document,
+                &[
+                    ("table", Some(TABLE), "", None),
+                    ("table_cell", Some(HEADER), "姓名", Some(0)),
+                    ("table_cell", Some(CELL), NAME, Some(0)),
+                ],
+            )
+        });
         document
     }
 
@@ -71,11 +74,13 @@ impl Fixture {
 
     fn screenshot(&self, file: &str) -> String {
         let document = self.import(file);
-        seed_text(
-            &self.engine,
-            &document,
-            &[("paragraph", None, "成绩登记：秦海澜", None)],
-        );
+        seed_parse(&self.engine, |tx| {
+            seed_stable_current_text(
+                tx,
+                &document,
+                &[("paragraph", None, "成绩登记：秦海澜", None)],
+            )
+        });
         document
     }
 
@@ -208,4 +213,140 @@ fn llm_006_397_reimport_does_not_restore_terms_until_reanalysis() {
 
     f.collect(&returned);
     assert_eq!(f.scan(&screenshot).len(), 1);
+}
+
+#[test]
+fn llm_006_nte_003_rework_last_note_source_retires_dictionary_terms() {
+    let f = Fixture::new();
+    let file = "同内容成绩表.xlsx";
+    let doc = f.table(file);
+    let note: Value = ok(&f.engine, "note.add", json!({"text":file,"no_parse":true}));
+    assert_eq!(note["document_id"], doc);
+    f.collect(&doc);
+    assert_eq!(f.delete(&doc)["retained_for_note"], 1);
+    assert_eq!(f.scan(&f.screenshot("还有笔记.bmp")).len(), 1);
+    let result: Value = ok(
+        &f.engine,
+        "note.delete",
+        json!({"note":note["note_id"],"yes":true}),
+    );
+    assert_eq!(result["deleted"], 1);
+    assert_eq!(f.scan(&f.screenshot("没有出处.bmp")).len(), 0);
+}
+
+#[test]
+fn llm_006_nte_003_rework_edit_retires_the_previous_notes_dictionary_source() {
+    let f = Fixture::new();
+    let file = "编辑前成绩表.xlsx";
+    let doc = f.table(file);
+    let note: Value = ok(&f.engine, "note.add", json!({"text":file,"no_parse":true}));
+    f.collect(&doc);
+    assert_eq!(f.delete(&doc)["retained_for_note"], 1);
+    let version: Value = ok(&f.engine, "note.show", json!({"note":note["note_id"]}));
+    let result: Value = ok(
+        &f.engine,
+        "note.edit",
+        json!({
+            "note":note["note_id"],"base_version":version["version"]["version_id"],
+            "text":"修改后的笔记内容","no_parse":true
+        }),
+    );
+    assert_ne!(result["document_id"], doc);
+    assert_eq!(f.scan(&f.screenshot("替换后的资料.bmp")).len(), 0);
+}
+
+#[test]
+fn llm_006_nte_003_rework_switching_file_and_note_retires_previous_sources() {
+    let f = Fixture::new();
+    let file = "互换成绩表.xlsx";
+    let doc = f.table(file);
+    f.collect(&doc);
+    let note: Value = ok(&f.engine, "note.add", json!({"text":file,"no_parse":true}));
+    assert_eq!(note["document_id"], doc);
+    let screenshot = f.screenshot("互换后的资料.bmp");
+    assert_eq!(f.scan(&screenshot).len(), 0, "文件切换到笔记");
+    f.collect(&doc);
+    assert_eq!(f.scan(&screenshot).len(), 1);
+    let result: Value = ok(
+        &f.engine,
+        "note.delete",
+        json!({"note":note["note_id"],"yes":true}),
+    );
+    assert_eq!(result["retained"], 1);
+    assert_eq!(f.scan(&screenshot).len(), 0, "笔记切换回文件");
+}
+
+#[test]
+fn llm_006_sec_011_rework_confirmation_allows_the_stop_set_to_shrink() {
+    let f = Fixture::new();
+    let a = f.table("先分析.xlsx");
+    let b = f.table("确认后分析.xlsx");
+    f.collect(&a);
+    let mut confirmation = f
+        .engine
+        .confirmation("doc.delete", json!({"document":a}))
+        .expect("有权限")
+        .expect("需要确认");
+    assert!(confirmation.text.contains("1 条词条将停用"));
+    f.collect(&b);
+    confirmation.params["yes"] = json!(true);
+    let result: Value = ok(&f.engine, "doc.delete", confirmation.params);
+    assert_eq!(result["model_dictionary_stopped"], 0);
+    assert_eq!(f.scan(&f.screenshot("共同来源.bmp")).len(), 1);
+}
+
+#[test]
+fn llm_006_sec_011_rework_confirmation_rejects_a_new_term_to_stop() {
+    let f = Fixture::new();
+    let doc = f.table("等候分析.xlsx");
+    let mut confirmation = f
+        .engine
+        .confirmation("doc.delete", json!({"document":doc}))
+        .unwrap()
+        .unwrap();
+    f.collect(&doc);
+    confirmation.params["yes"] = json!(true);
+    let error = f
+        .engine
+        .run_command("doc.delete", confirmation.params)
+        .expect_err("新增停用词条应要求重新确认");
+    assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Conflict);
+    assert_eq!(f.scan(&f.screenshot("等待重新确认.bmp")).len(), 1);
+    assert_eq!(f.delete(&doc)["model_dictionary_stopped"], 1);
+}
+
+#[test]
+fn llm_006_rework_deletion_wins_over_late_header_response() {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
+    let f = Fixture::new();
+    let doc = f.table("分析中的资料.xlsx");
+    let (connected, wait_connected) = mpsc::channel();
+    let (release, wait_release) = mpsc::channel();
+    let wait_release = Mutex::new(wait_release);
+    let timeout = Duration::from_secs(20);
+    let server = FakeServer::start(move |request, _| {
+        assert_eq!(request.task(), "header_map");
+        connected.send(()).unwrap();
+        wait_release.lock().unwrap().recv_timeout(timeout).unwrap();
+        openai_stream(r#"{"columns":[{"index":0,"type":"person"}]}"#)
+    });
+    add_config(&f.engine, "blocked", &server.base_url(), json!({}));
+    let engine = f.env.engine();
+    std::thread::scope(|scope| {
+        let job = scope.spawn(|| {
+            ok::<LlmRunReport>(
+                &engine,
+                "llm.run",
+                json!({"document":doc, "task":"header_map", "config":"blocked"}),
+            )
+        });
+        wait_connected.recv_timeout(timeout).unwrap();
+        let result = f.delete(&doc);
+        release.send(()).unwrap();
+        assert_eq!(result["deleted"], 1);
+        assert_eq!(job.join().unwrap().results[0].job.state, "cancelled");
+    });
+    assert_eq!(f.scan(&f.screenshot("分析结束后.bmp")).len(), 0);
 }

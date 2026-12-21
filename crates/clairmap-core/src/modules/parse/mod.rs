@@ -1563,7 +1563,17 @@ pub(crate) fn seed_current_text(
     document_id: &str,
     blocks: &[(&str, Option<&str>, &str, Option<u32>)],
 ) -> Result<(), SqlError> {
-    store::seed_current_text(tx, document_id, blocks)
+    store::seed_current_text(tx, document_id, blocks, false)
+}
+
+/// 重交同一夹具资料时按文档和块序号复用块 ID，模拟真实解析器。
+#[cfg(test)]
+pub(crate) fn seed_stable_current_text(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    blocks: &[(&str, Option<&str>, &str, Option<u32>)],
+) -> Result<(), SqlError> {
+    store::seed_current_text(tx, document_id, blocks, true)
 }
 
 /// 有当前解析结果的文档（给 `llm run --all`）。同一文档后来又有了新代次的，[`current_text_blocks`] 会再核对。

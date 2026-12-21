@@ -178,7 +178,6 @@ pub(crate) fn upsert_model_source(
     Ok(())
 }
 
-#[derive(serde::Serialize)]
 pub(crate) struct ModelTermRemoval {
     pub(crate) dictionary: String,
     pub(crate) key: String,
@@ -304,6 +303,9 @@ pub(crate) struct LegacyModelPublication {
     pub(crate) created_hlc: i64,
     pub(crate) created_by: String,
     pub(crate) from_header: bool,
+    pub(crate) updated_hlc: Option<i64>,
+    pub(crate) updated_by: Option<String>,
+    pub(crate) deleted: bool,
 }
 
 pub(crate) fn legacy_model_publications(
@@ -319,7 +321,8 @@ pub(crate) fn legacy_model_publications(
                           AND a.value->>'value'='header_map')
                 AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.attributes)
                                                         THEN m.attributes ELSE '[]' END) a
-                            WHERE a.type='object' AND a.value->>'name'='model_column')
+                            WHERE a.type='object' AND a.value->>'name'='model_column'),
+                m.updated_hlc, m.updated_by, m.deleted
          FROM ext_mention m
          WHERE m.mention_id>?2 AND m.entity_type=?1 AND m.extractor_id='clairmap.llm'
            AND m.extractor_version='1' AND m.parts IS NULL
@@ -333,6 +336,9 @@ pub(crate) fn legacy_model_publications(
                 created_hlc: row.get_i64(3)?,
                 created_by: row.get_text(4)?,
                 from_header: row.get_i64(5)? != 0,
+                updated_hlc: row.get_opt_i64(6)?,
+                updated_by: row.get_opt_text(7)?,
+                deleted: row.get_i64(8)? != 0,
             })
         },
     )

@@ -45,6 +45,7 @@ const MODEL_DICTIONARY_VERSION: &str = "1.0.0";
 pub(super) const MODEL_DICTIONARY_SOURCE_VERSION: u32 = 3;
 /// 本地回灌限额，比用户词典更严。每类最多 128 项，能走关键词字面量门控。
 const MODEL_TERM_LIMIT: usize = 128;
+pub(crate) const MODEL_DICTIONARY_STOP_LIMIT: usize = MODEL_DICTIONARIES.len() * MODEL_TERM_LIMIT;
 const MODEL_TERM_MAX_BYTES: usize = 192;
 
 const MODEL_DICTIONARIES: [(EntityType, &str, &str); 3] = [
@@ -409,8 +410,8 @@ pub(crate) fn collect_model_dictionary<'a>(
 
 struct LegacyModelTerm {
     text: String,
-    present_at_creation: bool,
-    proven_since: i64,
+    // 至少一份发布已足以解释现存词条何时收录，单凭后来的重复发布不行。
+    has_recorded_collection: bool,
     // 同词的模型发布记录无法证明进入这代词典时，修订为空。
     publications: BTreeMap<String, Option<i64>>,
 }
@@ -430,12 +431,16 @@ pub(super) fn backfill_model_dictionary_sources(tx: &mut Tx<'_>) -> Result<(), S
             if backfill_model_term(tx, spec.1, &key, term)? {
                 stopped.insert(key);
             }
+            #[cfg(test)]
+            crate::infra::db::pause_at(crate::infra::db::PausePoint::ModelSourcesBackfilled);
         }
         if !stopped.is_empty() {
             dictionary.entries.retain(|entry| {
                 !model_term_key(&entry.key).is_some_and(|key| stopped.contains(&key))
             });
             save_effective_model_dictionary(tx, &dictionary)?;
+            #[cfg(test)]
+            crate::infra::db::pause_at(crate::infra::db::PausePoint::ModelDictionaryStopped);
         }
     }
     Ok(())
@@ -454,8 +459,7 @@ fn legacy_model_terms(
                 model_term_key(&entry.key)?,
                 LegacyModelTerm {
                     text: entry.key.clone(),
-                    present_at_creation: false,
-                    proven_since: 0,
+                    has_recorded_collection: false,
                     publications: BTreeMap::new(),
                 },
             ))
@@ -464,10 +468,16 @@ fn legacy_model_terms(
     let revision = store::legacy_dictionary_revision(view, &dictionary.id)?
         .ok_or_else(|| SqlError::row_shape(0))?;
     let reset = store::legacy_dictionary_reset(view, MODEL_REVOKED_ID)?.unwrap_or(0);
-    let can_use_creation =
-        revision.created_hlc > reset && revision.created_by == revision.written_by;
+    // 同一代的词表永远保留排序靠前的键。今天仍在词表里的键，当时也不会
+    // 被挤出；跨重置或写入者不一致时只认最近一次写入。
+    let earliest = if revision.created_hlc > reset && revision.created_by == revision.written_by {
+        revision.created_hlc
+    } else {
+        revision.written_hlc
+    };
     let kind = enum_text(&kind).ok_or_else(|| SqlError::row_shape(0))?;
     let mut after = String::new();
+    let mut has_generation_start = false;
     loop {
         let page = store::legacy_model_publications(view, &kind, &after)?;
         let Some(last) = page.last() else {
@@ -475,36 +485,84 @@ fn legacy_model_terms(
         };
         after.clone_from(&last.id);
         for publication in page {
-            if publication.created_hlc <= reset {
+            // 墓碑是在重置前打的，这一行此后未复活。活行即使没更新，也可能在
+            // 重置后由相同结果再次发布；重置后的墓碑同样不能排除此前的复活。
+            if publication.deleted
+                && publication.created_hlc <= reset
+                && publication.updated_hlc.is_some_and(|stamp| stamp <= reset)
+                && publication.created_by == revision.written_by
+                && publication.updated_by.as_deref() == Some(revision.written_by.as_str())
+            {
                 continue;
             }
             let raw = publication.raw.trim();
-            let Some(term) = model_term_key(raw).and_then(|key| terms.get_mut(&key)) else {
+            let Some(key) = model_term_key(raw) else {
                 continue;
             };
             // inventory 等其他发布也可能贡献词条。早期实现没记是否收录，只保留
             // 这种可能性，防止把另一个资料的来源当成不存在。
-            let exact = publication.from_header
-                && raw == term.text
-                && publication.created_by == revision.written_by;
-            term.present_at_creation |=
-                can_use_creation && exact && publication.created_hlc == revision.created_hlc;
-            let stamp = exact.then_some(publication.created_hlc);
-            let previous = term.publications.entry(publication.document).or_default();
-            *previous = (*previous).max(stamp);
+            let mut stamp = None;
+            let mut collected = false;
+            if publication.from_header {
+                let created = Some((publication.created_hlc, publication.created_by.as_str()));
+                // 对模型表头提及，活行的更新来自表头发布；墓碑的更新只证明退役。
+                let live_update = publication
+                    .updated_hlc
+                    .zip(publication.updated_by.as_deref())
+                    .filter(|_| !publication.deleted);
+                for (hlc, client) in created.into_iter().chain(live_update) {
+                    if client == revision.written_by && hlc > reset && hlc >= earliest {
+                        // 已经被词表挤出的词仍可证明初次写入批次确实留下了发布记录。
+                        has_generation_start |= hlc == earliest;
+                        stamp = stamp.max(Some(hlc));
+                        collected |= hlc <= revision.written_hlc;
+                    }
+                }
+            }
+            if let Some(term) = terms.get_mut(&key) {
+                let previous = term.publications.entry(publication.document).or_default();
+                if raw == term.text {
+                    *previous = (*previous).max(stamp);
+                    term.has_recorded_collection |= collected;
+                }
+            }
         }
     }
-    for term in terms.values_mut() {
-        // 同一代在新增时始终保留匹配键排序靠前的词条。一个仍生效的词条若在
-        // 首次写入时已收录，中间没有整层重置，就没有经历挤出后恢复。否则只
-        // 从最近一次写入证明当时已经生效，早于这次写入的记录无法精确归属。
-        term.proven_since = if term.present_at_creation {
-            revision.created_hlc
-        } else {
-            revision.written_hlc
-        };
+    if !has_generation_start {
+        // 整个起点批次缺记录时，后来有同词输出也无法解释最初由哪份资料贡献。
+        for term in terms.values_mut() {
+            term.has_recorded_collection = false;
+        }
     }
     Ok(terms)
+}
+
+fn proven_legacy_sources<'a>(
+    view: &Query<'_>,
+    term: &'a LegacyModelTerm,
+) -> Result<Option<Vec<(&'a str, bool)>>, SqlError> {
+    if !term.has_recorded_collection {
+        return Ok(None);
+    }
+    let mut sources = Vec::new();
+    for (document, stamp) in &term.publications {
+        let Some(stamp) = stamp else {
+            return Ok(None);
+        };
+        let retired = if let Some(epoch) = ingest::location_document(view, document)? {
+            // 当前生命周期晚于能证明的发布，只能记未知：相同结果可能没有改写提及。
+            if epoch.hlc.pack().map_err(|_| SqlError::row_shape(0))? > *stamp {
+                return Ok(None);
+            }
+            false
+        } else if ingest::document_visibility(view, document)?.is_some() {
+            true
+        } else {
+            return Ok(None);
+        };
+        sources.push((document.as_str(), retired));
+    }
+    Ok(Some(sources))
 }
 
 /// 返回新增来源是否全部已注销。证据有缺口时只记来源未知，保持旧词条生效。
@@ -514,36 +572,17 @@ fn backfill_model_term(
     key: &str,
     term: LegacyModelTerm,
 ) -> Result<bool, SqlError> {
-    let view = tx.query_view();
-    let mut sources = Vec::new();
-    for (document, stamp) in term.publications {
-        let Some(stamp) = stamp.filter(|&hlc| hlc >= term.proven_since) else {
-            sources.clear();
-            break;
-        };
-        let retired = if let Some(epoch) = ingest::location_document(&view, &document)? {
-            // 同一内容重新交回沿用资料 ID，但发布记录属于较早的生命周期。
-            epoch.hlc.pack().map_err(|_| SqlError::row_shape(0))? > stamp
-        } else if ingest::document_visibility(&view, &document)?.is_some() {
-            true
-        } else {
-            sources.clear();
-            break;
-        };
-        sources.push((document, retired));
-    }
-    if sources.is_empty() {
+    let Some(sources) = proven_legacy_sources(&tx.query_view(), &term)? else {
         store::upsert_model_source(tx, dictionary, key, &term.text, "", false)?;
         return Ok(false);
-    }
-    for (document, retired) in &sources {
-        store::upsert_model_source(tx, dictionary, key, &term.text, document, *retired)?;
+    };
+    for &(document, retired) in &sources {
+        store::upsert_model_source(tx, dictionary, key, &term.text, document, retired)?;
     }
     Ok(sources.iter().all(|(_, retired)| *retired))
 }
 
 /// 跟随资料注销计划冻结词表变更。在同一写事务中复核并应用。
-#[derive(serde::Serialize)]
 pub(crate) struct ModelDictionaryDeletion {
     documents: String,
     terms: Vec<store::ModelTermRemoval>,
@@ -552,10 +591,14 @@ pub(crate) struct ModelDictionaryDeletion {
 
 impl ModelDictionaryDeletion {
     pub(crate) fn stopped(&self) -> u64 {
+        self.stopping().count() as u64
+    }
+
+    pub(crate) fn stopping(&self) -> impl Iterator<Item = (&str, &str)> {
         self.terms
             .iter()
             .filter(|term| !term.has_other_source)
-            .count() as u64
+            .map(|term| (term.dictionary.as_str(), term.key.as_str()))
     }
 
     pub(crate) fn apply(&self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
@@ -1173,6 +1216,46 @@ mod tests {
         assert_eq!(forward.get("app-001").map(String::as_str), Some("APP-001"));
         assert_eq!(forward.get("app-002").map(String::as_str), Some("app-002"));
         assert!(!forward.contains_key("app-128"));
+    }
+
+    #[test]
+    fn llm_006_rework_evicted_term_drops_all_old_sources() {
+        let project = TestProject::new();
+        let session = &project.session;
+        let last = "zzz-fixture";
+        let words: Vec<_> = (0..MODEL_TERM_LIMIT)
+            .map(|i| format!("aaa-{i:03}"))
+            .collect();
+        let publish = |document, terms: &[String]| {
+            write_tx(session, |tx| {
+                collect_model_dictionary(
+                    tx,
+                    document,
+                    terms.iter().map(|word| (EntityType::Person, word.as_str())),
+                )
+            })
+        };
+        let retire = |document| {
+            write_tx(session, |tx| {
+                let plan =
+                    plan_model_dictionary_deletion(&tx.query_view(), std::iter::once(document))?;
+                plan.apply(tx)?;
+                Ok::<_, SqlError>(plan.stopped())
+            })
+        };
+        let one = [last.to_owned()];
+        assert_eq!(publish("fixture-old", &one), 1);
+        assert_eq!(publish("fixture-full", &words), MODEL_TERM_LIMIT);
+        assert_eq!(publish("fixture-uncapped", &one), 0);
+        assert_eq!(retire("fixture-full"), MODEL_TERM_LIMIT as u64);
+        assert_eq!(publish("fixture-reanalysed", &one), 1);
+        assert_eq!(retire("fixture-reanalysed"), 1);
+        let list = session.db.read(model_dictionary_list).unwrap();
+        assert!(
+            list.items
+                .iter()
+                .any(|term| term.text == last && !term.enabled)
+        );
     }
 
     #[test]

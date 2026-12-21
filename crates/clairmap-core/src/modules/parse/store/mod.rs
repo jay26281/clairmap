@@ -1110,6 +1110,7 @@ pub(crate) fn seed_current_text(
     tx: &mut Tx<'_>,
     document_id: &str,
     blocks: &[(&str, Option<&str>, &str, Option<u32>)],
+    stable_ids: bool,
 ) -> Result<(), SqlError> {
     let generation = tx
         .query_opt(
@@ -1137,7 +1138,12 @@ pub(crate) fn seed_current_text(
         ],
     )?;
     for (seq, (kind, attrs, text, parent)) in blocks.iter().enumerate() {
-        let block_id = crate::infra::ids::uuid_v7().map_err(|_| SqlError::row_shape(0))?;
+        let block_id = if stable_ids {
+            let ordinal = u32::try_from(seq).map_err(|_| SqlError::row_shape(0))?;
+            crate::infra::sandbox::validate::block_id(document_id, "test@0", "{}", ordinal)
+        } else {
+            crate::infra::ids::uuid_v7().map_err(|_| SqlError::row_shape(0))?
+        };
         tx.execute(
             "INSERT INTO prs_block (document_id, generation, seq, block_id, parent_seq, kind, attrs, text, origin) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'native')",

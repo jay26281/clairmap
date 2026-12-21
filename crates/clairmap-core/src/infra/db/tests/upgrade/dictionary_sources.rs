@@ -1,6 +1,6 @@
 //! 用 ext@2 的表重放旧版收词和资料注销，再用当前项目会话升级。
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -20,15 +20,20 @@ const OLD: &str = "graph_xref_risk_upstream_wait";
 const LIVE_DOC: &str = "doc_71000000000000000000000000000011";
 const DELETED_DOC: &str = "doc_71000000000000000000000000000012";
 const AMBIGUOUS_DOC: &str = "doc_71000000000000000000000000000013";
+const MIDDLE_DOC: &str = "doc_71000000000000000000000000000014";
+const FIRST_DOC: &str = "doc_71000000000000000000000000000015";
 const LIVE: &str = "春灯统筹部";
 const DELETED: &str = "秦海澜";
 const MISSING: &str = "黎袖云";
 const AMBIGUOUS: &str = "岑静仪";
+const MIDDLE: &str = "杜嘉玟";
+const CONTROL: &str = "汤雨宁";
 const PERSON: &str = "clairmap.model-dictionary.person";
 const DEPARTMENT: &str = "clairmap.model-dictionary.department";
 const SYSTEM: &str = "clairmap.model-dictionary.business-system";
 const HEADER_ATTRIBUTES: &str = r#"[{"name":"source_partition","value":"header_map"},{"name":"model_column","value":"fixture"}]"#;
 const CRASH_PROJECT: &str = "CLAIRMAP_TEST_MODEL_SOURCE_CRASH_PROJECT";
+const CRASH_POINT: &str = "CLAIRMAP_TEST_MODEL_SOURCE_CRASH_POINT";
 const CRASH_EXIT: i32 = 47;
 
 fn write_fixture(
@@ -102,7 +107,7 @@ fn old_header_publication(
             .zip(words)
             .map(|(attrs, word)| ("table_cell", Some(attrs.as_str()), *word, Some(0))),
     );
-    parse::seed_current_text(tx, document, &blocks)?;
+    parse::seed_stable_current_text(tx, document, &blocks)?;
     let client = tx.client_id().to_string();
     let hlc = tx.hlc_packed();
     for (index, raw) in words.iter().enumerate() {
@@ -110,7 +115,7 @@ fn old_header_publication(
             "SELECT block_id FROM prs_block WHERE document_id=?1 AND generation=0 AND seq=?2",
             &[document.into(), ((index + 2) as i64).into()],
         )?;
-        let mention = format!("men_{}", block.replace('-', "").to_ascii_lowercase());
+        let mention = format!("men_{}", block.strip_prefix("blk_").expect("夹具块 ID"));
         tx.execute(
             "INSERT INTO ext_mention (mention_id,document_id,block_id,span_start,span_end,
               entity_type,raw,extractor_id,extractor_version,confidence,attributes,created_by,created_hlc)
@@ -149,7 +154,7 @@ fn old_dictionary(
     tx.execute(
         "INSERT INTO ext_project_dict (dict_id,version,kind,digest,source,signed,enabled,created_by,created_hlc)
          VALUES (?1,'1.0.0','keywords',?2,?3,0,1,?4,?5)
-         ON CONFLICT(dict_id) DO UPDATE SET digest=excluded.digest,source=excluded.source,
+         ON CONFLICT(dict_id) DO UPDATE SET digest=excluded.digest,source=excluded.source,deleted=0,
                                           updated_by=?4,updated_hlc=?5",
         &[id.into(), digest.as_str().into(), source.as_str().into(), client.as_str().into(), hlc.into()],
     )?;
@@ -184,22 +189,37 @@ fn seed_screenshot_case(db: &Db, _: &ProjectKeys, _: &ClientIdentity, _: &str) {
 
 fn seed_all_cases(db: &Db, _: &ProjectKeys, _: &ClientIdentity, _: &str) {
     write_fixture(db, AuditAction::Import, |tx| {
-        for doc in [LIVE_DOC, DELETED_DOC, AMBIGUOUS_DOC] {
+        for doc in [LIVE_DOC, DELETED_DOC, AMBIGUOUS_DOC, MIDDLE_DOC, FIRST_DOC] {
             seed_file(tx, doc)?;
         }
         Ok(())
     });
     write_fixture(db, AuditAction::LlmQueueChange, |tx| {
-        old_dictionary(tx, PERSON, "person", "模型收集的项目词典：姓名", &[MISSING])
+        old_header_publication(tx, FIRST_DOC, "person", &[CONTROL])?;
+        old_dictionary(tx, PERSON, "person", PERSON_TITLE, &[MISSING, CONTROL])
     });
     write_fixture(db, AuditAction::LlmQueueChange, |tx| {
         old_header_publication(tx, AMBIGUOUS_DOC, "person", &[AMBIGUOUS])?;
+        tx.execute(
+            "UPDATE ext_mention SET created_by='other-fixture-client' WHERE document_id=?1",
+            &[AMBIGUOUS_DOC.into()],
+        )?;
         old_dictionary(
             tx,
             PERSON,
             "person",
             "模型收集的项目词典：姓名",
-            &[MISSING, AMBIGUOUS],
+            &[MISSING, AMBIGUOUS, CONTROL],
+        )
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, MIDDLE_DOC, "person", &[MIDDLE])?;
+        old_dictionary(
+            tx,
+            PERSON,
+            "person",
+            PERSON_TITLE,
+            &[MISSING, AMBIGUOUS, CONTROL, MIDDLE],
         )
     });
     write_fixture(db, AuditAction::LlmQueueChange, |tx| {
@@ -219,10 +239,11 @@ fn seed_all_cases(db: &Db, _: &ProjectKeys, _: &ClientIdentity, _: &str) {
             PERSON,
             "person",
             "模型收集的项目词典：姓名",
-            &[MISSING, AMBIGUOUS, DELETED],
+            &[MISSING, AMBIGUOUS, CONTROL, MIDDLE, DELETED],
         )
     });
     old_delete(db, DELETED_DOC);
+    old_delete(db, MIDDLE_DOC);
 }
 
 fn command(engine: &Engine, name: &str, params: Value) -> Value {
@@ -248,6 +269,8 @@ fn check_all_cases(upgraded: &Upgraded) {
         (DELETED.to_owned(), false, Some("来源资料已注销".to_owned())),
         (MISSING.to_owned(), true, Some("来源未知".to_owned())),
         (AMBIGUOUS.to_owned(), true, Some("来源未知".to_owned())),
+        (MIDDLE.to_owned(), false, Some("来源资料已注销".to_owned())),
+        (CONTROL.to_owned(), true, None),
     ];
     expected.sort();
     assert_eq!(upgraded.session.db.read(states).unwrap(), expected);
@@ -262,7 +285,7 @@ fn check_all_cases(upgraded: &Upgraded) {
     assert_eq!(result["model_dictionary_unknown"], 2);
     let receipt = result.to_string();
     assert!(
-        [LIVE, DELETED, MISSING, AMBIGUOUS]
+        [LIVE, DELETED, MISSING, AMBIGUOUS, CONTROL, MIDDLE]
             .iter()
             .all(|word| !receipt.contains(word))
     );
@@ -320,8 +343,14 @@ fn migration_model_dictionary_source_child() {
     })
     .with_env(EnvSource::fixed([]));
     let runtime = engine.runtime().unwrap();
+    let point = match std::env::var(CRASH_POINT).unwrap().as_str() {
+        "backfill" => PausePoint::ModelSourcesBackfilled,
+        "stop" => PausePoint::ModelDictionaryStopped,
+        "commit" => PausePoint::BeforeCommit,
+        _ => panic!("未知升级中断点"),
+    };
     with_migration_pause(
-        PausePoint::BeforeCommit,
+        point,
         || std::process::exit(CRASH_EXIT),
         || {
             project::open_session_for_read(&runtime.project_env(), &project_id)
@@ -331,13 +360,27 @@ fn migration_model_dictionary_source_child() {
     panic!("升级未中断");
 }
 
-fn crash_before_commit(env: &Env, project_id: &str) {
+fn crash_during_upgrade(env: &Env, project_id: &str) {
+    let mut original = None;
+    for point in ["backfill", "stop", "commit"] {
+        let backup = verify_interruption(env, project_id, point);
+        let contents = std::fs::read(backup).unwrap();
+        if let Some(original) = &original {
+            assert!(contents == *original, "后续重试沿用原备份");
+        } else {
+            original = Some(contents);
+        }
+    }
+}
+
+fn verify_interruption(env: &Env, project_id: &str, point: &str) -> std::path::PathBuf {
     let status = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "infra::db::tests::upgrade::dictionary_sources::migration_model_dictionary_source_child"])
         .env(CRASH_PROJECT, project_id)
+        .env(CRASH_POINT, point)
         .current_dir(env.root())
         .status().unwrap();
-    assert_eq!(status.code(), Some(CRASH_EXIT));
+    assert_eq!(status.code(), Some(CRASH_EXIT), "{point}");
 
     let dir = project::project_dir(&env.data_dir(), project_id);
     let backup = backups(&dir, project::PROJECT_DB_FILE);
@@ -352,15 +395,15 @@ fn crash_before_commit(env: &Env, project_id: &str) {
             )?,
             0
         );
-        meta_get(view, "migration_upgrade")
+        Ok((meta_get(view, "migration_upgrade")?, states(view)?))
     };
-    let snapshot = env.root().join("restored-fixture.db");
-    std::fs::copy(dir.join("backups").join(&backup[0]), &snapshot).unwrap();
+    let snapshot = dir.join("backups").join(&backup[0]);
     assert_eq!(
         read_old_project(env, &dir, project_id, &path, old),
         read_old_project(env, &dir, project_id, &snapshot, old),
         "词条补登与升级起点均随未提交事务回滚"
     );
+    snapshot
 }
 
 #[test]
@@ -370,14 +413,13 @@ fn llm_006_nfr_006_397_reopen_after_interrupted_source_backfill() {
         Some(seed_all_cases),
         Some(check_all_cases),
         None,
-        Some(crash_before_commit),
+        Some(crash_during_upgrade),
     );
 }
 
-fn check_new_screenshot(upgraded: &Upgraded) {
-    let engine = upgraded.env.engine();
+fn assert_hits(engine: &Engine, upgraded: &Upgraded, words: &str, expected: &[&str]) {
     command(
-        &engine,
+        engine,
         "llm.config-add",
         json!({
             "name":"fixture", "protocol":"openai", "base_url":"http://127.0.0.1:9/v1",
@@ -387,7 +429,7 @@ fn check_new_screenshot(upgraded: &Upgraded) {
     let path = upgraded.env.root().join("截图.bmp");
     std::fs::write(&path, "合成截图占位").unwrap();
     let imported = command(
-        &engine,
+        engine,
         "import",
         json!({
             "project":upgraded.project_id, "paths":[path], "no_parse":true
@@ -395,42 +437,96 @@ fn check_new_screenshot(upgraded: &Upgraded) {
     );
     let doc = imported["items"][0]["document_id"].as_str().unwrap();
     write_fixture(&upgraded.session.db, AuditAction::Parse, |tx| {
-        parse::seed_current_text(tx, doc, &[("paragraph", None, "成绩登记：秦海澜", None)])
+        parse::seed_stable_current_text(tx, doc, &[("paragraph", None, words, None)])
     });
     let run = command(
-        &engine,
+        engine,
         "extract.run",
         json!({"project":upgraded.project_id, "doc":doc}),
     );
     assert_eq!(run["documents"], 1, "确实抽取了截图");
     let mentions = command(
-        &engine,
+        engine,
         "mention.list",
         json!({
             "project":upgraded.project_id,"doc":doc,"entity_type":"person"
         }),
     );
-    let model_hits = mentions["items"]
+    let mut model_hits: Vec<_> = mentions["items"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|term| term["rule"] == "dict/clairmap.model-dictionary.person")
-        .count();
-    assert_eq!(model_hits, 0);
+        .filter_map(|term| term["raw"].as_str())
+        .collect();
+    model_hits.sort_unstable();
+    assert_eq!(model_hits, expected);
+}
+
+fn check_new_screenshot(upgraded: &Upgraded) {
+    assert_hits(
+        &upgraded.env.engine(),
+        upgraded,
+        &format!("{DELETED}\n{CONTROL}"),
+        &[CONTROL],
+    );
     assert_eq!(
         upgraded.session.db.read(states).unwrap(),
-        vec![(DELETED.to_owned(), false, Some("来源资料已注销".to_owned()))]
+        [
+            (CONTROL.to_owned(), true, None),
+            (DELETED.to_owned(), false, Some("来源资料已注销".to_owned())),
+        ]
     );
+}
+
+fn seed_screenshot_with_control(db: &Db, keys: &ProjectKeys, client: &ClientIdentity, id: &str) {
+    seed_screenshot_case(db, keys, client, id);
+    write_fixture(db, AuditAction::Import, |tx| seed_file(tx, LIVE_DOC));
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, LIVE_DOC, "person", &[CONTROL])?;
+        old_dictionary(tx, PERSON, "person", PERSON_TITLE, &[DELETED, CONTROL])
+    });
 }
 
 #[test]
 fn llm_006_nfr_006_397_old_table_deleted_before_upgrade_does_not_match_screenshot() {
     super::run_point_with_legacy(
         OLD,
-        Some(seed_screenshot_case),
+        Some(seed_screenshot_with_control),
         Some(check_new_screenshot),
         None,
         None,
+    );
+}
+
+fn check_archived_dictionary_read(env: &Env, project_id: &str) {
+    let engine = env.engine();
+    command(&engine, "project.archive", json!({"project":project_id}));
+    let list = command(
+        &engine,
+        "llm.dictionary-list",
+        json!({"project":project_id}),
+    );
+    assert_eq!(list["items"][0]["text"], DELETED);
+    assert_eq!(list["items"][0]["enabled"], true);
+    assert_eq!(list["items"][0]["reason"], "来源未知");
+    let dir = project::project_dir(&env.data_dir(), project_id);
+    let path = dir.join(project::PROJECT_DB_FILE);
+    assert!(!read_old_project(env, &dir, project_id, &path, |view| {
+        has_migration(view, "ext", 3)
+    }));
+    assert!(backups(&dir, project::PROJECT_DB_FILE).is_empty());
+    command(&engine, "project.unarchive", json!({"project":project_id}));
+}
+
+#[test]
+fn llm_006_nfr_006_rework_archived_dictionary_list_leaves_old_project_read_only() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_screenshot_case),
+        None,
+        None,
+        Some(check_archived_dictionary_read),
     );
 }
 
@@ -495,10 +591,12 @@ fn time_upgrade(env: &Env, project_id: &str) {
     let (runtime, _) = env.open().unwrap();
     let start = Instant::now();
     let session = project::open_session_for_read(&runtime.project_env(), project_id).unwrap();
+    let elapsed = start.elapsed();
     println!(
         "旧项目库 1000 条词条升级（含备份）耗时 {:.3} 秒",
-        start.elapsed().as_secs_f64()
+        elapsed.as_secs_f64()
     );
+    assert!(elapsed < Duration::from_secs(30));
     drop(session);
 }
 
@@ -545,5 +643,264 @@ fn llm_006_nfr_006_397_upgrade_times_a_thousand_old_terms() {
         Some(check_thousand_terms),
         None,
         Some(time_upgrade),
+    );
+}
+
+const PERSON_TITLE: &str = "模型收集的项目词典：姓名";
+const REVOKED: &str = "clairmap.model-dictionary.revoked";
+
+fn single_person(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    old_dictionary(tx, PERSON, "person", PERSON_TITLE, &[DELETED])
+}
+
+fn old_reset(db: &Db) {
+    write_fixture(db, AuditAction::RuleChange, |tx| {
+        let client = tx.client_id().to_owned();
+        let stamp = tx.hlc_packed();
+        tx.execute(
+            "UPDATE ext_project_dict SET deleted=1,updated_by=?1,updated_hlc=?2 WHERE dict_id=?3",
+            &[client.as_str().into(), stamp.into(), PERSON.into()],
+        )?;
+        old_dictionary(tx, REVOKED, "person", "模型词典已撤销", &[])
+    });
+    write_fixture(db, AuditAction::RuleChange, |tx| {
+        let client = tx.client_id().to_owned();
+        let stamp = tx.hlc_packed();
+        tx.execute(
+            "UPDATE ext_project_dict SET deleted=1,updated_by=?1,updated_hlc=?2 WHERE dict_id=?3",
+            &[client.as_str().into(), stamp.into(), REVOKED.into()],
+        )?;
+        Ok(())
+    });
+}
+
+fn seed_republished_mention(db: &Db, keys: &ProjectKeys, client: &ClientIdentity, id: &str) {
+    seed_screenshot_case(db, keys, client, id);
+    write_fixture(db, AuditAction::Import, |tx| {
+        let client = tx.client_id().to_owned();
+        let stamp = tx.hlc_packed();
+        tx.execute(
+            "UPDATE ing_provenance SET deleted=0,updated_by=?2,updated_hlc=?3 WHERE document_id=?1",
+            &[DELETED_DOC.into(), client.as_str().into(), stamp.into()],
+        )?;
+        tx.execute(
+            "UPDATE ing_document SET deleted=0,updated_by=?2,updated_hlc=?3 WHERE document_id=?1",
+            &[DELETED_DOC.into(), client.as_str().into(), stamp.into()],
+        )?;
+        tx.execute(
+            "UPDATE ing_doc_lifecycle SET visibility='current',epoch_by=?2,epoch_hlc=?3
+             WHERE document_id=?1",
+            &[DELETED_DOC.into(), client.as_str().into(), stamp.into()],
+        )?;
+        tx.execute(
+            "DELETE FROM ing_gc_pending WHERE document_id=?1",
+            &[DELETED_DOC.into()],
+        )?;
+        Ok(())
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        let client = tx.client_id().to_owned();
+        let stamp = tx.hlc_packed();
+        tx.execute(
+            "UPDATE ext_mention SET deleted=0,updated_by=?2,updated_hlc=?3 WHERE document_id=?1",
+            &[DELETED_DOC.into(), client.as_str().into(), stamp.into()],
+        )?;
+        Ok(())
+    });
+}
+
+#[test]
+fn llm_006_nfr_006_rework_republished_mention_stays_live() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_republished_mention),
+        Some(|upgraded| {
+            assert_eq!(
+                upgraded.session.db.read(states).unwrap(),
+                [(DELETED.into(), true, None)]
+            );
+        }),
+        None,
+        None,
+    );
+}
+
+fn seed_missing_first_publisher(db: &Db, _: &ProjectKeys, _: &ClientIdentity, _: &str) {
+    write_fixture(db, AuditAction::Import, |tx| {
+        seed_file(tx, LIVE_DOC)?;
+        seed_file(tx, DELETED_DOC)
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, LIVE_DOC, "person", &[DELETED])?;
+        single_person(tx)?;
+        tx.execute(
+            "DELETE FROM ext_mention WHERE document_id=?1",
+            &[LIVE_DOC.into()],
+        )?;
+        Ok(())
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, DELETED_DOC, "person", &[DELETED])
+    });
+    old_delete(db, DELETED_DOC);
+}
+
+fn seed_missing_first_publisher_with_later_write(
+    db: &Db,
+    keys: &ProjectKeys,
+    client: &ClientIdentity,
+    id: &str,
+) {
+    seed_missing_first_publisher(db, keys, client, id);
+    write_fixture(db, AuditAction::Import, |tx| seed_file(tx, MIDDLE_DOC));
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, MIDDLE_DOC, "person", &[CONTROL])?;
+        old_dictionary(tx, PERSON, "person", PERSON_TITLE, &[DELETED, CONTROL])
+    });
+}
+
+#[test]
+fn llm_006_nfr_006_rework_a_later_write_does_not_hide_the_missing_first_publication() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_missing_first_publisher_with_later_write),
+        Some(|upgraded| {
+            let rows = upgraded.session.db.read(states).unwrap();
+            assert!(rows.contains(&(DELETED.into(), true, Some("来源未知".into()))));
+            assert!(
+                rows.iter()
+                    .any(|(word, enabled, _)| word == CONTROL && *enabled)
+            );
+        }),
+        None,
+        None,
+    );
+}
+
+fn check_unknown_person(upgraded: &Upgraded) {
+    assert_eq!(
+        upgraded.session.db.read(states).unwrap(),
+        [(DELETED.into(), true, Some("来源未知".into()))]
+    );
+    let engine = upgraded.env.engine();
+    assert_hits(&engine, upgraded, DELETED, &[DELETED]);
+    let result = command(
+        &engine,
+        "doc.delete",
+        json!({
+            "project":upgraded.project_id,"document":LIVE_DOC,"yes":true
+        }),
+    );
+    assert_eq!(result["model_dictionary_stopped"], 0);
+    assert_eq!(result["model_dictionary_unknown"], 1);
+    assert!(!result.to_string().contains(DELETED));
+}
+
+#[test]
+fn llm_006_nfr_006_rework_missing_first_publisher_leaves_unknown() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_missing_first_publisher),
+        Some(check_unknown_person),
+        None,
+        None,
+    );
+}
+
+fn seed_old_source_and_new_tombstone(db: &Db, _: &ProjectKeys, _: &ClientIdentity, _: &str) {
+    write_fixture(db, AuditAction::Import, |tx| {
+        seed_file(tx, LIVE_DOC)?;
+        seed_file(tx, DELETED_DOC)
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, LIVE_DOC, "person", &[DELETED])?;
+        single_person(tx)
+    });
+    old_reset(db);
+    // A 重新分析。词条进了空词表，仍有效的相同提及没有改写其行。
+    write_fixture(db, AuditAction::LlmQueueChange, single_person);
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, DELETED_DOC, "person", &[DELETED])?;
+        Ok(())
+    });
+    old_delete(db, DELETED_DOC);
+}
+
+#[test]
+fn llm_006_nfr_006_rework_reset_does_not_drop_a_possible_live_publisher() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_old_source_and_new_tombstone),
+        Some(check_unknown_person),
+        None,
+        None,
+    );
+}
+
+fn seed_mixed_publications(db: &Db, _: &ProjectKeys, _: &ClientIdentity, _: &str) {
+    write_fixture(db, AuditAction::Import, |tx| {
+        seed_file(tx, LIVE_DOC)?;
+        seed_file(tx, DELETED_DOC)
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, LIVE_DOC, "person", &[DELETED])?;
+        tx.execute(
+            "UPDATE ext_mention SET created_by='other-fixture-client' WHERE document_id=?1",
+            &[LIVE_DOC.into()],
+        )?;
+        single_person(tx)
+    });
+    old_reset(db);
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, DELETED_DOC, "person", &[DELETED])?;
+        single_person(tx)
+    });
+    old_delete(db, DELETED_DOC);
+}
+
+#[test]
+fn llm_006_nfr_006_rework_mixed_unproven_and_deleted_sources_guard_against_continue() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_mixed_publications),
+        Some(check_unknown_person),
+        None,
+        None,
+    );
+}
+
+fn seed_mixed_missing_document(db: &Db, _: &ProjectKeys, _: &ClientIdentity, _: &str) {
+    write_fixture(db, AuditAction::Import, |tx| {
+        seed_file(tx, LIVE_DOC)?;
+        seed_file(tx, DELETED_DOC)
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, LIVE_DOC, "person", &[DELETED])?;
+        single_person(tx)
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, DELETED_DOC, "person", &[DELETED])?;
+        tx.execute(
+            "DELETE FROM ing_document WHERE document_id=?1",
+            &[LIVE_DOC.into()],
+        )?;
+        Ok(())
+    });
+    old_delete(db, DELETED_DOC);
+}
+
+#[test]
+fn llm_006_nfr_006_rework_mixed_missing_document_and_deleted_source_guard_against_continue() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_mixed_missing_document),
+        Some(|upgraded| {
+            assert_eq!(
+                upgraded.session.db.read(states).unwrap(),
+                [(DELETED.into(), true, Some("来源未知".into()))]
+            );
+        }),
+        None,
+        None,
     );
 }

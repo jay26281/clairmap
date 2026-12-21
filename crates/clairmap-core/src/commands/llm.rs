@@ -31,10 +31,10 @@ use super::{
 };
 use crate::Engine;
 use crate::infra::db::{AuditDetail, DbError, OpSpec};
-use crate::modules::extract;
 use crate::modules::llm::config::{self, LlmError};
 use crate::modules::llm::run::{self, Models, Progress};
 use crate::modules::llm::{hw, probe, template_mapping};
+use crate::modules::{extract, project};
 
 pub(super) const GROUPS: &[Group] = &[Group {
     name: "llm",
@@ -1018,13 +1018,22 @@ fn column_revoke(
 
 fn model_dictionary_list(
     engine: &Engine,
-    project: Option<&str>,
+    selected: Option<&str>,
 ) -> Result<LlmModelDictionaryList, CommandError> {
-    let (_, session) = read_session(engine, project)?;
-    Ok(session
-        .db
-        .read(extract::model_dictionary_list)
-        .map_err(LlmError::from)?)
+    let (runtime, current) = super::project::target(engine, selected)?;
+    let env = runtime.project_env();
+    let id = &current.record.id;
+    let result = if current.record.state == project::ProjectState::Archived {
+        project::open_project_db_read_only(&env, id)
+            .map_err(super::project::command_error)?
+            .read(extract::model_dictionary_list)
+    } else {
+        project::open_session_for_read(&env, id)
+            .map_err(super::project::command_error)?
+            .db
+            .read(extract::model_dictionary_list)
+    };
+    Ok(result.map_err(LlmError::from)?)
 }
 
 fn model_dictionary_change(

@@ -78,6 +78,8 @@ pub(crate) use ops::{
 pub(crate) use registry::{META_COLUMNS, TableClass, TableSpec, lint_schema};
 #[allow(unused_imports)]
 pub(crate) use sql::{Param, Query, ReadBudget, Row};
+#[cfg(test)]
+pub(crate) use tests::migration_backup::{PausePoint, pause_at};
 #[allow(unused_imports)]
 pub(crate) use time::{now_unix_ms, rfc3339_utc_ms};
 #[allow(unused_imports)]
