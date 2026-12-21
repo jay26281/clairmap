@@ -77,6 +77,9 @@
   const small = $derived(chosen?.tier !== undefined && chosen.tier <= 1);
 
   const owner = Symbol();
+  const pendingRequest = $derived(qa.currentRetry?.owner === owner ? qa.currentRetry.request : undefined);
+  const pendingModel = $derived((pendingRequest?.config ?? pendingRequest?.inheritedConfig)?.toLowerCase());
+  const sendTarget = $derived(pendingModel ? models?.configs.find((entry) => entry.name.toLowerCase() === pendingModel) : chosen);
   let modelRead = 0;
   function composerOptions() {
     return { owner, about: about?.value, config: selectedConfig };
@@ -388,7 +391,8 @@
             <option value={entry.name}>{entry.name}{entry.kind !== "local" ? ` · ${t("qa.egress")}` : ""}</option>
           {/each}
         </select>
-      {:else if chosen && chosen.kind !== "local"}
+      {/if}
+      {#if sendTarget && sendTarget.kind !== "local"}
         <span class="tag warn">{t("qa.egress")}</span>
       {/if}
       <span class="spacer"></span>

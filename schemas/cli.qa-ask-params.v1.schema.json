@@ -715,6 +715,13 @@
   "$id": "urn:clairmap:schema:cli.qa-ask-params:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "else": {
+    "properties": {
+      "current_confirmation": {
+        "type": "null"
+      }
+    }
+  },
   "if": {
     "properties": {
       "current": {

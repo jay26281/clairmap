@@ -25,6 +25,10 @@ pub(crate) fn confirmation_params_schema(schema: &mut schemars::Schema) {
             "properties":{"current_confirmation":{"type":"string","pattern":CONFIRMATION_PATTERN}}
         }),
     );
+    schema.insert(
+        "else".into(),
+        serde_json::json!({"properties":{"current_confirmation":{"type":"null"}}}),
+    );
 }
 
 /// `--json` 时 stdout 输出的信封。

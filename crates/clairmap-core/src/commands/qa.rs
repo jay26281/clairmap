@@ -122,7 +122,7 @@ fn ask() -> CommandSpec {
     let mut spec = CommandSpec::engine_with_stream(
         "qa.ask",
         "提问或重新生成一轮回答",
-        ask::validate,
+        ask::preflight,
         &[],
         ask::run,
     )

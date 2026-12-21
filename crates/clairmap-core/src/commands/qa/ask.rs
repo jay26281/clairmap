@@ -51,7 +51,14 @@ use crate::{
 const MAX_TIME: Duration = Duration::from_secs(180);
 const ACTION: AuditAction = AuditAction::QaTurn;
 
-pub(super) fn validate(params: &QaAskParams) -> Result<(), CommandError> {
+pub(super) fn preflight(params: &QaAskParams) -> Result<(), CommandError> {
+    if params.current || params.current_confirmation.is_some() {
+        return Ok(());
+    }
+    validate(params)
+}
+
+fn validate(params: &QaAskParams) -> Result<(), CommandError> {
     check_id(&params.conversation_id)?;
     match (&params.question, &params.retry_of, &params.about) {
         (Some(question), None, _) if question.len() <= 8192 && visible(question) => Ok(()),
@@ -95,15 +102,26 @@ fn denied_confirmation(
     conversation: &str,
     reason: Rejection,
 ) -> CommandError {
-    match session.db.record_event(
-        OpSpec::new(ACTION, session.via)
-            .target(conversation)
-            .detail(reason.audit(AuditDetail::new())),
-        Outcome::Failure,
-    ) {
+    match record_denial(session, conversation, reason.audit(AuditDetail::new())) {
         Ok(_) => reason.error(),
-        Err(error) => storage(error),
+        Err(error) => error,
     }
+}
+
+fn record_denial(
+    session: &ProjectSession,
+    conversation: &str,
+    detail: AuditDetail,
+) -> Result<(), CommandError> {
+    let mut op = OpSpec::new(ACTION, session.via).detail(detail);
+    if check_id(conversation).is_ok() {
+        op = op.target(conversation);
+    }
+    session
+        .db
+        .record_event(op, Outcome::Failure)
+        .map_err(storage)?;
+    Ok(())
 }
 
 fn check_about_read(
@@ -144,18 +162,24 @@ pub(super) fn run(
         .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let (runtime, session) = write_session(engine, params.project.as_deref(), ACTION)?;
     let ids = HmacIds::new(session.keys.id_key());
-    let proof = params
-        .current
-        .then(|| {
-            split_confirmation::take(
-                engine,
-                &session.id,
-                &ids,
-                params.current_confirmation.as_deref(),
-            )
-        })
-        .transpose()
-        .map_err(|reason| denied_confirmation(&session, &params.conversation_id, reason))?;
+    let proof = split_confirmation::take(
+        engine,
+        &session.id,
+        &ids,
+        params.current,
+        params.current_confirmation.as_deref(),
+    )
+    .map_err(|reason| denied_confirmation(&session, &params.conversation_id, reason))?;
+    if proof.is_some()
+        && let Err(error) = validate(&params)
+    {
+        record_denial(
+            &session,
+            &params.conversation_id,
+            AuditDetail::new().label("error_class", "usage"),
+        )?;
+        return Err(error);
+    }
     let mut tools = Tools::new(engine, &session.id)?;
     let old = match params.retry_of.as_deref() {
         Some(id) => Some(

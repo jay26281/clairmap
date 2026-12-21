@@ -12,7 +12,7 @@ import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } f
 import type { DocDetail, DocList, LocateWindow } from "./commands";
 
 type Failure = NonNullable<Outcome<unknown>["error"]> | null;
-type AskRequest = { question: string; retry_of?: string; about?: QaAbout; config?: string; current_confirmation?: string };
+type AskRequest = { question: string; retry_of?: string; about?: QaAbout; config?: string; inheritedConfig?: string; current_confirmation?: string };
 export type QaComposer = { owner: symbol; question: string; about?: QaAbout; config?: string };
 type ComposerOptions = Omit<QaComposer, "question">;
 
@@ -225,7 +225,7 @@ export async function ask(question: string, options: ComposerOptions): Promise<b
 /** 重新生成：缺省沿用原轮模型配置，旧轮留着对照。 */
 export async function retry(turn: QaTurn, options: ComposerOptions): Promise<boolean> {
   const { config } = options;
-  return send({ retry_of: turn.turn_id, question: turn.question, config }, { ...options, question: turn.question });
+  return send({ retry_of: turn.turn_id, question: turn.question, config, inheritedConfig: turn.model.config_name }, { ...options, question: turn.question });
 }
 
 export function canRetryCurrent(composer: QaComposer): boolean {

@@ -154,8 +154,57 @@ function qaArgs() {
   return callStreaming.mock.lastCall?.[1] as Record<string, unknown> | undefined;
 }
 
+function egressBadge(model: HTMLSelectElement): string | undefined {
+  return descendants(model.parentNode!).find((element) => element.tagName === "SPAN"
+    && element.getAttribute("class") === "tag warn")?.textContent?.trim();
+}
+
 // REQ: ERS-005
 describe("问答组件的确认重试", () => {
+  // REQ: LLM-002
+  test("唯一的自托管模型在收起选择器及等待确认时均显示出机标记", async () => {
+    const fallback = call.getMockImplementation()!;
+    call.mockImplementation(async (name, args) => name === "llm.config-list"
+      ? ok({ default: "external", configs: [{ name: "external", kind: "self-hosted", is_default: true }] })
+      : fallback(name, args));
+    const { root, chat } = mountChat();
+    try {
+      await vi.waitFor(() => expect(descendants(root).some((element) => element.tagName === "SELECT")).toBe(true));
+      const model = labeled<HTMLSelectElement>(root, "qa.model");
+      expect(egressBadge(model)).toBe(t("qa.egress"));
+      editValue(model, "@default", "change");
+      editValue(labeled<HTMLTextAreaElement>(root, "qa.input"), "原题", "input");
+      await tick();
+      click(root, "qa.send");
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      expect(qaArgs()?.config).toBe("external");
+      expect(egressBadge(model)).toBe(t("qa.egress"));
+    } finally {
+      await unmount(chat);
+      root.remove();
+    }
+  });
+
+  // REQ: LLM-002
+  test("等待确认沿用自托管原轮时，出机标记跟随原轮而非本地默认", async () => {
+    shownTurns = [originalTurn];
+    const { openConversation } = await import("./qa-state.svelte");
+    await openConversation(conversation.conversation_id);
+    const { root, chat } = mountChat();
+    try {
+      await vi.waitFor(() => expect(descendants(root).some((element) => element.tagName === "SELECT")).toBe(true));
+      const model = labeled<HTMLSelectElement>(root, "qa.model");
+      expect(egressBadge(model)).toBeUndefined();
+      click(root, "qa.retry");
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      expect(qaArgs()).toEqual({ project: "project", conversation_id: "conversation", retry_of: originalTurn.turn_id });
+      expect(egressBadge(model)).toBe(t("qa.egress"));
+    } finally {
+      await unmount(chat);
+      root.remove();
+    }
+  });
+
   test.each([
     { name: "改模型", config: "local", question: "原题", about: entity },
     { name: "改题", config: "external", question: "新题", about: entity },

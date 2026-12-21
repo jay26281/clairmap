@@ -185,6 +185,63 @@ fn ers_005_split_confirmation_binds_effective_default_and_question() {
     }
 }
 
+#[test]
+fn ers_005_qa_consumes_confirmation_before_rejecting_invalid_params() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let local = FakeServer::start(|request, _| {
+        if request.body["stream"] == true {
+            answer(false, None)
+        } else {
+            no_calls(false)
+        }
+    });
+    add_config(&engine, "local", &local.base_url(), json!({"kind":"local"}));
+    let (_, entity) = crate::modules::resolve::split_pair_losing_successor(&project, &engine, true);
+    let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
+    let args = json!({"conversation_id":conversation,"question":QUESTION,"about":{"type":"entity","id":entity}});
+    let before = local.seen().len();
+    let observe = |params| match engine.run_command("qa.ask", params) {
+        Ok(_) => (None, Value::Null),
+        Err(error) => (
+            Some(error.code),
+            error
+                .advice
+                .and_then(|a| a.params.get("confirmation_reason").cloned())
+                .unwrap_or(Value::Null),
+        ),
+    };
+    let mut cases = Vec::new();
+    for invalid_question in [true, false] {
+        let split = engine.run_command("qa.ask", args.clone()).unwrap_err();
+        assert_eq!(split.code, ErrorCode::EntityIdSplit);
+        let mut request = args.clone();
+        request["current_confirmation"] =
+            split.advice.unwrap().params["current_confirmation"].clone();
+        if invalid_question {
+            request["question"] = json!("   ");
+            request["current"] = json!(true);
+        }
+        let first = observe(request.clone());
+        request["question"] = json!(QUESTION);
+        request["current"] = json!(true);
+        cases.push((first, observe(request)));
+    }
+    let mut missing = args;
+    missing["current"] = json!(true);
+    let missing = observe(missing);
+    let used = (Some(ErrorCode::Conflict), json!("used"));
+    assert_eq!(
+        cases,
+        [
+            ((Some(ErrorCode::Usage), Value::Null), used.clone()),
+            ((Some(ErrorCode::Conflict), json!("missing_current")), used),
+        ]
+    );
+    assert_eq!(missing, (Some(ErrorCode::Conflict), json!("missing")));
+    assert_eq!(local.seen().len(), before);
+}
+
 fn tool_call(anthropic: bool) -> Answer {
     let input = json!({"query":KEYWORD});
     let message = if anthropic {

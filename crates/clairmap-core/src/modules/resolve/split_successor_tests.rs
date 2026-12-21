@@ -753,6 +753,68 @@ fn ers_005_export_confirmation_binds_filters_values_and_destination() {
 }
 
 #[test]
+fn ers_005_export_consumes_confirmation_before_rejecting_invalid_params() {
+    use clairmap_contracts::cli::ErrorCode;
+
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let (_, entity) = split_pair_losing_successor(&project, &engine, false);
+    let out = tempfile::tempdir().unwrap();
+    let args =
+        json!({"entity":entity,"out":out.path().join("findings.json"),"without_values":true});
+    let observe = |params| match engine.run_command("finding.export", params) {
+        Ok(_) => (None, Value::Null),
+        Err(error) => (
+            Some(error.code),
+            error
+                .advice
+                .and_then(|a| a.params.get("confirmation_reason").cloned())
+                .unwrap_or(Value::Null),
+        ),
+    };
+    let mut cases = Vec::new();
+    for invalid_path in [true, false] {
+        let mut request = args.clone();
+        let path = out.path().join(if invalid_path {
+            "invalid.csv"
+        } else {
+            "unpaired.csv"
+        });
+        request["out"] = json!(path);
+        let split = engine
+            .run_command("finding.export", request.clone())
+            .unwrap_err();
+        assert_eq!(split.code, ErrorCode::EntityIdSplit);
+        request["current_confirmation"] =
+            split.advice.unwrap().params["current_confirmation"].clone();
+        if invalid_path {
+            request["out"] = json!("");
+            request["current"] = json!(true);
+        }
+        let first = observe(request.clone());
+        request["out"] = json!(path);
+        request["current"] = json!(true);
+        cases.push((first, observe(request), path.exists()));
+    }
+    let mut missing = args;
+    missing["current"] = json!(true);
+    let missing = observe(missing);
+    let used = (Some(ErrorCode::Conflict), json!("used"));
+    assert_eq!(
+        cases,
+        [
+            ((Some(ErrorCode::Usage), Value::Null), used.clone(), false),
+            (
+                (Some(ErrorCode::Conflict), json!("missing_current")),
+                used,
+                false
+            ),
+        ]
+    );
+    assert_eq!(missing, (Some(ErrorCode::Conflict), json!("missing")));
+}
+
+#[test]
 fn ers_005_split_later_duplicate_ip_keeps_original_value_writable() {
     let project = TestProject::new();
     let engine = project.env.engine();

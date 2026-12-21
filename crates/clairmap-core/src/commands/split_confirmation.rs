@@ -268,11 +268,23 @@ pub(super) fn take(
     engine: &Engine,
     project: &str,
     ids: &HmacIds,
+    current: bool,
     credential: Option<&str>,
-) -> Result<Proof, Rejection> {
-    let credential = credential.ok_or(Rejection::Missing)?;
+) -> Result<Option<Proof>, Rejection> {
+    let Some(credential) = credential else {
+        return if current {
+            Err(Rejection::Missing)
+        } else {
+            Ok(None)
+        };
+    };
     let ledger = ledger().map_err(|_| Rejection::Invalid)?;
-    ledger.take_at(ids, Scope::new(engine, project), credential, ledger.now())
+    // 先认证作用域并消耗，再检查重试开关。缺少开关也算提交了一次凭据。
+    let proof = ledger.take_at(ids, Scope::new(engine, project), credential, ledger.now())?;
+    if !current {
+        return Err(Rejection::MissingCurrent);
+    }
+    Ok(Some(proof))
 }
 
 pub(super) fn unavailable() -> CommandError {
@@ -282,6 +294,7 @@ pub(super) fn unavailable() -> CommandError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Rejection {
     Missing,
+    MissingCurrent,
     Invalid,
     Expired,
     Used,
@@ -295,7 +308,7 @@ pub(super) enum Rejection {
 
 impl Rejection {
     pub(super) fn label(self) -> &'static str {
-        if self == Self::Missing {
+        if matches!(self, Self::Missing | Self::MissingCurrent) {
             "missing"
         } else {
             "mismatch"
@@ -305,6 +318,7 @@ impl Rejection {
     fn item(self) -> &'static str {
         match self {
             Self::Missing => "missing",
+            Self::MissingCurrent => "missing_current",
             Self::Invalid => "invalid",
             Self::Expired => "expired",
             Self::Used => "used",
@@ -326,6 +340,7 @@ impl Rejection {
     pub(super) fn error(self) -> CommandError {
         let reason = match self {
             Self::Missing => "缺少本次请求的拆分确认凭据",
+            Self::MissingCurrent => "提交拆分确认凭据时须同时选择按当前一方执行",
             Self::Invalid => "拆分确认凭据无效",
             Self::Expired => "拆分确认凭据已过期",
             Self::Used => "拆分确认凭据已用过",

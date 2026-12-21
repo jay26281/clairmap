@@ -138,7 +138,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .args(&DECIDE).audit(&[AuditAction::FindingDecision])
             .sample(|engine, _| serde_json::json!({"id":[sample_finding(engine)],"as":"confirmed"}))
             .examples(&[Example { note: "记录已更换口令", command: "clairmap finding decide fnd_0123456789abcdef0123456789abcdef --as fixed --reason rotated" }]),
-        CommandSpec::engine_checked("finding.export", "将发现或证据导出到指定文件", validate_export, &[], export)
+        CommandSpec::engine_checked("finding.export", "将发现或证据导出到指定文件", preflight_export, &[], export)
             .needs_state().scope(Scope::Project).effect(Effect::Write).local_only()
             .args(&EXPORT).audit(&[AuditAction::Export])
             .sample(|_, scratch| serde_json::json!({"out":scratch.join("findings.csv"),"without_values":true}))
@@ -184,11 +184,15 @@ fn check_id(id: &str) -> Result<(), CommandError> {
     entity::check_id(id, "fnd_").map_err(|_| CommandError::usage("请提供完整的发现 ID"))
 }
 
+fn preflight_export(params: &FindingExportParams) -> Result<(), CommandError> {
+    if params.current || params.current_confirmation.is_some() {
+        return Ok(());
+    }
+    validate_export(params)
+}
+
 fn validate_export(params: &FindingExportParams) -> Result<(), CommandError> {
     validate_scope(params.doc.as_deref(), params.entity.as_deref())?;
-    if params.current && params.entity.is_none() && params.current_confirmation.is_none() {
-        return Err(CommandError::usage("--current 需要 --entity"));
-    }
     if params.out.is_empty() {
         return Err(CommandError::usage("请指定导出目标"));
     }
@@ -488,101 +492,102 @@ fn export(
         session.db.set_statement_cache_capacity(96);
         session.db.set_reader_page_cache_kib(8 * 1024);
     }
-    let absolute = std::path::absolute(Path::new(&p.out)).map_err(|_| error(Error::Usage))?;
-    let path = absolute.as_path();
     let ids = HmacIds::new(session.keys.id_key());
+    let proof = split_confirmation::take(
+        engine,
+        &session.id,
+        &ids,
+        p.current,
+        p.current_confirmation.as_deref(),
+    );
+    let mut confirmation_rejection = proof.as_ref().err().copied();
+    let prepared = proof
+        .map_err(split_confirmation::Rejection::error)
+        .and_then(|proof| {
+            if proof.is_some() {
+                validate_export(&p)?;
+            }
+            let path = std::path::absolute(Path::new(&p.out)).map_err(|_| error(Error::Usage))?;
+            Ok((proof, path))
+        });
     let mut created = false;
     let mut split_notice = None;
     let mut confirmed = false;
-    let mut confirmation_rejection = None;
-    let rows = runtime
-        .global
-        .read(|g| {
-            Ok(session.db.read(|v| {
-                Ok(snapshot(v, g, &session.id, &ids, &runtime.client, |ctx| {
-                    let proof = if p.current {
-                        match split_confirmation::take(
-                            engine,
-                            &session.id,
-                            &ids,
-                            p.current_confirmation.as_deref(),
-                        ) {
-                            Ok(proof) => Some(proof),
-                            Err(reason) => {
-                                confirmation_rejection = Some(reason);
-                                return Ok(Err(reason.error()));
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    let split = p
-                        .entity
-                        .as_deref()
-                        .map(|id| {
-                            ctx.graph
-                                .split_id(id, ctx.ids, ctx.project, || Ok(ctx.signer))
-                                .map_err(rsk::snapshot_error)
-                        })
-                        .transpose()?
-                        .flatten();
-                    let request = if let Some(split) = &split
-                        && split.can_confirm_current()
-                    {
-                        match export_confirmation(&p, path, split) {
-                            Ok(request) => Some(request),
-                            Err(error) => return Ok(Err(error)),
-                        }
-                    } else {
-                        None
-                    };
-                    if let Some(split) = &split
-                        && !split.permits(p.current)
-                        && proof.is_none()
-                    {
-                        let credential = match request
-                            .as_ref()
-                            .map(|request| request.issue(engine, &session.id, &ids))
-                            .transpose()
+    let rows = match &prepared {
+        Err(error) => Ok(Err(error.clone())),
+        Ok((proof, path)) => runtime
+            .global
+            .read(|g| {
+                Ok(session.db.read(|v| {
+                    Ok(snapshot(v, g, &session.id, &ids, &runtime.client, |ctx| {
+                        let split = p
+                            .entity
+                            .as_deref()
+                            .map(|id| {
+                                ctx.graph
+                                    .split_id(id, ctx.ids, ctx.project, || Ok(ctx.signer))
+                                    .map_err(rsk::snapshot_error)
+                            })
+                            .transpose()?
+                            .flatten();
+                        let request = if let Some(split) = &split
+                            && split.can_confirm_current()
                         {
-                            Ok(credential) => credential,
-                            Err(error) => return Ok(Err(error)),
+                            match export_confirmation(&p, path, split) {
+                                Ok(request) => Some(request),
+                                Err(error) => return Ok(Err(error)),
+                            }
+                        } else {
+                            None
                         };
-                        return Ok(Err(entity::split_request_error(split.clone(), credential)));
-                    }
-                    if let Some(proof) = proof {
-                        match proof.verify(&ids, request.as_ref()) {
-                            Ok(()) => confirmed = true,
-                            Err(reason) => {
-                                confirmation_rejection = Some(reason);
-                                return Ok(Err(reason.error()));
+                        if let Some(split) = &split
+                            && !split.permits(p.current)
+                            && proof.is_none()
+                        {
+                            let credential = match request
+                                .as_ref()
+                                .map(|request| request.issue(engine, &session.id, &ids))
+                                .transpose()
+                            {
+                                Ok(credential) => credential,
+                                Err(error) => return Ok(Err(error)),
+                            };
+                            return Ok(Err(entity::split_request_error(split.clone(), credential)));
+                        }
+                        if let Some(proof) = proof {
+                            match proof.verify(&ids, request.as_ref()) {
+                                Ok(()) => confirmed = true,
+                                Err(reason) => {
+                                    confirmation_rejection = Some(reason);
+                                    return Ok(Err(reason.error()));
+                                }
                             }
                         }
-                    }
-                    split_notice = split;
-                    let filter = normalized(ctx, Filter::from(&p))?;
-                    let file =
-                        clairmap_platform::create_private_file_best_effort(path).map_err(|e| {
-                            if e.is_already_exists() {
-                                Error::Busy
-                            } else {
-                                Error::Usage
-                            }
-                        })?;
-                    created = true;
-                    let mut writer = BufWriter::new(file);
-                    let count = rsk::write_export(ctx, &filter, &p, &mut writer)?;
-                    writer
-                        .flush()
-                        .and_then(|()| writer.get_ref().sync_all())
-                        .map_err(|_| Error::Internal)?;
-                    Ok(Ok(count))
+                        split_notice = split;
+                        let filter = normalized(ctx, Filter::from(&p))?;
+                        let file = clairmap_platform::create_private_file_best_effort(path)
+                            .map_err(|e| {
+                                if e.is_already_exists() {
+                                    Error::Busy
+                                } else {
+                                    Error::Usage
+                                }
+                            })?;
+                        created = true;
+                        let mut writer = BufWriter::new(file);
+                        let count = rsk::write_export(ctx, &filter, &p, &mut writer)?;
+                        writer
+                            .flush()
+                            .and_then(|()| writer.get_ref().sync_all())
+                            .map_err(|_| Error::Internal)?;
+                        Ok(Ok(count))
+                    }))
                 }))
-            }))
-        })
-        .map_err(Error::from)
-        .and_then(|r| r.map_err(Error::from))
-        .and_then(|r| r);
+            })
+            .map_err(Error::from)
+            .and_then(|r| r.map_err(Error::from))
+            .and_then(|r| r),
+    };
     let mut detail = AuditDetail::new()
         .label("scope", "findings")
         .label(
@@ -634,10 +639,10 @@ fn export(
             Outcome::Success
         }
         Ok(Err(error)) => {
-            let class = if error.code == ErrorCode::EntityIdSplit {
-                "entity_id_split"
-            } else {
-                "export_confirmation"
+            let class = match error.code {
+                ErrorCode::EntityIdSplit => "entity_id_split",
+                ErrorCode::Usage => "usage",
+                _ => "export_confirmation",
             };
             detail = detail.label("error_class", class);
             Outcome::Failure
@@ -654,7 +659,10 @@ fn export(
         outcome,
     );
     let result = audit.map_err(Error::from).and(rows);
-    if result.is_err() && created {
+    if result.is_err()
+        && created
+        && let Ok((_, path)) = prepared
+    {
         std::fs::remove_file(path).map_err(|_| error(Error::Internal))?;
     }
     let items = result.map_err(|err| {

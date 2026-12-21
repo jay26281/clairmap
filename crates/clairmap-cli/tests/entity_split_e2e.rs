@@ -183,7 +183,29 @@ fn ers_005_split_schema_requires_a_target_when_confirmation_is_offered() {
         assert!(!schema_errors(schema, &input).is_empty());
         input["current_confirmation"] = json!("A".repeat(75));
         assert_matches_schema(schema, &input);
+        input.as_object_mut().unwrap().remove("current");
+        assert!(
+            !schema_errors(schema, &input).is_empty(),
+            "{schema} 放行了单独的凭据"
+        );
+        input["current"] = json!(false);
+        assert!(!schema_errors(schema, &input).is_empty());
         input["current_confirmation"] = json!(null);
+        assert_matches_schema(schema, &input);
+        input["current"] = json!(true);
         assert!(!schema_errors(schema, &input).is_empty());
     }
+}
+
+#[test]
+fn ers_005_cli_help_explains_interactive_confirmation() {
+    let s = Sandbox::new("split-help");
+    for command in [["qa", "ask"], ["finding", "export"]] {
+        let help = s.run(&[command[0], command[1], "--help"]).exits(0);
+        assert!(help.stdout.contains("用原参数在交互终端发起"));
+        assert!(help.stdout.contains("输入 yes"));
+        assert!(help.stdout.contains("实体命令可直接使用 --current"));
+    }
+    let help = s.run(&["entity", "confirm", "--help"]).exits(0);
+    assert!(help.stdout.contains("--current"));
 }
