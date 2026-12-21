@@ -3577,6 +3577,15 @@ fn llm_009_block_selection_reports_structured_input_and_preserves_prior_publicat
 #[path = "qa_tests.rs"]
 mod qa;
 
+fn llm_segment(report: &Value) -> &Value {
+    report["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["segment"] == "llm")
+        .unwrap()
+}
+
 #[test]
 fn plt_019_automatic_model_reuses_the_tested_local_queue_and_honors_pause() {
     let server = FakeServer::start(|request, _| openai_stream(&obedient(request)));
@@ -3584,7 +3593,7 @@ fn plt_019_automatic_model_reuses_the_tested_local_queue_and_honors_pause() {
     add_config(&engine, "local", &server.base_url(), json!({"tier":2}));
     let status = || ok::<Value>(&engine, "pipeline.status", json!({}));
     assert_eq!(
-        status()["segments"][4]["waiting"][0]["condition"],
+        llm_segment(&status())["waiting"][0]["condition"],
         "llm_disabled"
     );
     let _: Value = ok(
@@ -3593,7 +3602,7 @@ fn plt_019_automatic_model_reuses_the_tested_local_queue_and_honors_pause() {
         json!({"key":"pipeline.llm_auto","value":"true"}),
     );
     assert_eq!(
-        status()["segments"][4]["waiting"][0]["condition"],
+        llm_segment(&status())["waiting"][0]["condition"],
         "llm_untested"
     );
     let _: LlmTestReport = ok(&engine, "llm.test", json!({"quick":true,"tier":2}));
@@ -3603,7 +3612,7 @@ fn plt_019_automatic_model_reuses_the_tested_local_queue_and_honors_pause() {
         json!({"key":"pipeline.llm_auto","value":"false"}),
     );
     assert_eq!(
-        status()["segments"][4]["waiting"][0]["condition"],
+        llm_segment(&status())["waiting"][0]["condition"],
         "llm_disabled"
     );
     let _: Value = ok(
@@ -3638,16 +3647,16 @@ fn plt_019_automatic_model_reuses_the_tested_local_queue_and_honors_pause() {
     assert_eq!(queue.jobs.len(), 1);
     let paused: Value = ok(&engine, "pipeline.run", json!({"segment":["llm"]}));
     assert_eq!(
-        paused["segments"][4]["waiting"][0]["condition"],
+        llm_segment(&paused)["waiting"][0]["condition"],
         "llm_paused"
     );
     assert_eq!(server.seen().len(), before);
     super::run::set_paused(&session, false).unwrap();
     let completed: Value = ok(&engine, "pipeline.run", json!({}));
-    assert_eq!(completed["segments"][4]["processed"], 1);
-    assert_eq!(completed["segments"][4]["failed"], 0);
+    assert_eq!(llm_segment(&completed)["processed"], 1);
+    assert_eq!(llm_segment(&completed)["failed"], 0);
     assert!(server.seen().len() > before);
-    assert_eq!(status()["segments"][4]["done"], 1);
+    assert_eq!(llm_segment(&status())["done"], 1);
 }
 
 #[test]
@@ -3669,7 +3678,7 @@ fn plt_019_online_default_cannot_receive_automatic_project_data() {
     let _: Value = ok(&engine, "extract.run", json!({"all":true}));
     let status: Value = ok(&engine, "pipeline.run", json!({"segment":["llm"]}));
     assert_eq!(
-        status["segments"][4]["waiting"][0]["condition"],
+        llm_segment(&status)["waiting"][0]["condition"],
         "llm_unavailable"
     );
     let queue: LlmQueueReport = ok(&engine, "llm.queue", json!({}));

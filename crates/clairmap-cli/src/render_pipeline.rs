@@ -21,6 +21,7 @@ fn stage(segment: PipelineSegment) -> &'static str {
         PipelineSegment::Parse => "解析",
         PipelineSegment::Extract => "抽取",
         PipelineSegment::Graph => "图谱",
+        PipelineSegment::Risk => "风险",
         PipelineSegment::Index => "索引",
         PipelineSegment::Llm => "模型",
         _ => segment.as_str(),
@@ -39,15 +40,24 @@ fn state(state: SegmentState) -> &'static str {
     }
 }
 
-fn waiting(out: &mut String, items: &[WaitCount]) {
+fn waiting(out: &mut String, segment: PipelineSegment, items: &[WaitCount]) {
     for item in items {
         let (description, advice) = match item.condition {
             WaitCondition::AwaitingPassword => ("等待口令", "clairmap password add"),
             WaitCondition::Held => ("长树已暂缓", "clairmap parse run --resume-held"),
             WaitCondition::SandboxUnavailable => ("沙箱不可用", "clairmap doctor"),
+            WaitCondition::BackfillRequired if segment == PipelineSegment::Risk => {
+                ("等待开始风险分析", "clairmap finding run --all")
+            }
+            WaitCondition::RulesChanged if segment == PipelineSegment::Risk => {
+                ("风险规则已变，等待确认重算", "clairmap finding run --stale")
+            }
             WaitCondition::BackfillRequired => ("等待确认回填", "clairmap extract run --all"),
             WaitCondition::RulesChanged => {
                 ("规则已变，等待确认重抽", "clairmap extract run --stale")
+            }
+            WaitCondition::UpstreamPublication => {
+                ("等待抽取或图谱重新发布", "clairmap pipeline status")
             }
             WaitCondition::LlmDisabled => ("自动模型分析未开启", ""),
             WaitCondition::LlmUnavailable => ("没有可用的本地模型", ""),
@@ -91,7 +101,7 @@ fn render_status(data: &Value) -> Option<String> {
             }
             out.push('\n');
         }
-        waiting(&mut out, &row.waiting);
+        waiting(&mut out, row.segment, &row.waiting);
     }
     Some(out)
 }
@@ -120,7 +130,7 @@ pub(super) fn summary(run: &PipelineRun) -> String {
                 row.segment.as_str()
             );
         }
-        waiting(&mut out, &row.waiting);
+        waiting(&mut out, row.segment, &row.waiting);
     }
     for (flag, text) in [
         (run.budget_reached, "本次运行预算已到"),
@@ -138,10 +148,15 @@ fn render_failures(data: &Value) -> Option<String> {
     let result: PipelineFailures = serde_json::from_value(data.clone()).ok()?;
     let mut out = String::new();
     for item in &result.items {
+        let id = if item.document_id.is_empty() {
+            item.job_id.as_deref().unwrap_or_default()
+        } else {
+            &item.document_id
+        };
         let _ = writeln!(
             out,
             "{} · {}",
-            safe_display(item.file_name.as_deref().unwrap_or(&item.document_id)),
+            safe_display(item.file_name.as_deref().unwrap_or(id)),
             item.reason_text
         );
     }

@@ -333,6 +333,16 @@ impl Db {
             .set_prepared_statement_cache_capacity(capacity);
     }
 
+    /// 批量更新可在提交前保留更多加密库页，减少中途反复写回。大小仅作用于本连接。
+    pub(crate) fn set_writer_page_cache_kib(&self, kib: u32) {
+        let writer = self.core.lock_writer();
+        let _ = authorizer::internal(|| {
+            writer
+                .conn
+                .pragma_update(None, "cache_size", -i64::from(kib))
+        });
+    }
+
     /// 把 WAL 并入主库文件并截断 `-wal` 文件。
     ///
     /// 用在删除敏感数据（销毁项目等）的事务提交之后：删除前的旧页还留在 WAL 的旧帧里，`secure_delete` 只清零当前页，

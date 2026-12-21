@@ -2,6 +2,7 @@
 
 mod decision;
 mod export;
+pub(crate) mod pipeline;
 mod read;
 mod run;
 mod store;
@@ -19,23 +20,70 @@ use crate::infra::db::{
     WriteError,
 };
 
+pub(crate) fn queued(view: &crate::infra::db::Query<'_>) -> Result<(u64, u64), SqlError> {
+    let (pending, failed) = store::pending_counts(view)?;
+    Ok((pending + u64::from(store::project_pii_due(view)?), failed))
+}
+
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "rsk",
     tables: &[
         TableSpec::table("rsk_finding", TableClass::D),
+        TableSpec::table("rsk_finding_body", TableClass::D),
         TableSpec::table("rsk_finding_evidence", TableClass::D),
         TableSpec::table("rsk_finding_subject", TableClass::D),
         TableSpec::table("rsk_doc_profile", TableClass::X),
+        TableSpec::table("rsk_input_scope", TableClass::X),
+        TableSpec::table("rsk_exclusion_scope", TableClass::X),
+        TableSpec::table("rsk_finding_totals", TableClass::X),
+        TableSpec::table("rsk_project_exclusion_totals", TableClass::X),
         TableSpec::table("rsk_value_ref", TableClass::X),
         TableSpec::table("rsk_decision", TableClass::O),
         TableSpec::table("rsk_pending", TableClass::L),
         TableSpec::table("rsk_state", TableClass::L),
     ],
-    steps: &[Migration {
-        version: 1,
-        name: "findings",
-        sql: include_str!("migrations/0001_rsk.sql"),
-    }],
+    steps: &[
+        Migration {
+            version: 1,
+            name: "findings",
+            sql: include_str!("migrations/0001_rsk.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "input_scope",
+            sql: include_str!("migrations/0002_input_scope.sql"),
+        },
+        Migration {
+            version: 3,
+            name: "publication",
+            sql: include_str!("migrations/0003_publication.sql"),
+        },
+        Migration {
+            version: 4,
+            name: "active_evidence",
+            sql: include_str!("migrations/0004_active_evidence.sql"),
+        },
+        Migration {
+            version: 5,
+            name: "finding_body",
+            sql: include_str!("migrations/0005_finding_body.sql"),
+        },
+        Migration {
+            version: 6,
+            name: "finding_totals",
+            sql: include_str!("migrations/0006_finding_totals.sql"),
+        },
+        Migration {
+            version: 7,
+            name: "project_pii_recheck",
+            sql: include_str!("migrations/0007_project_pii_recheck.sql"),
+        },
+        Migration {
+            version: 8,
+            name: "upstream_wait",
+            sql: include_str!("migrations/0008_upstream_wait.sql"),
+        },
+    ],
 };
 
 #[derive(Debug)]
@@ -46,6 +94,7 @@ pub(crate) enum Error {
     NotFound,
     Integrity,
     Busy,
+    RelationLimit,
     Internal,
 }
 
@@ -59,6 +108,7 @@ impl OpError for Error {
             Self::NotFound => "not_found",
             Self::Integrity => "integrity",
             Self::Busy => "busy",
+            Self::RelationLimit => "relation_limit",
             Self::Internal | Self::ListCursorStalled => "internal",
         }
     }
@@ -151,6 +201,7 @@ pub(crate) fn seed_sample(
         impact: Vec::new(),
         evidence: Vec::new(),
         evidence_counts: Vec::new(),
+        documents: Default::default(),
         evidence_count: 0,
         document_count: 1,
         impact_count: 0,
@@ -177,10 +228,35 @@ pub(crate) fn enqueue(
     reason: &'static str,
 ) -> Result<(), SqlError> {
     for id in documents {
-        store::enqueue(tx, "document", id, reason)?;
+        enqueue_document(tx, id, reason)?;
     }
     for id in entities {
         store::enqueue(tx, "entity", id, reason)?;
     }
     Ok(())
+}
+
+pub(crate) fn enqueue_document(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    reason: &'static str,
+) -> Result<(), SqlError> {
+    store::enqueue(tx, "document", document, reason)
+}
+
+/// 同一次发布直接交付已仲裁的引用，风险段无须为它重读块正文。
+pub(crate) fn enqueue_projection(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    winners: &[String],
+) -> Result<(), SqlError> {
+    store::save_publication(tx, document, winners)?;
+    enqueue_document(tx, document, "projection")
+}
+
+pub(crate) fn publication_winners(
+    view: &crate::infra::db::Query<'_>,
+    document: &str,
+) -> Result<Option<std::collections::BTreeSet<String>>, SqlError> {
+    store::publication_winners(view, document)
 }

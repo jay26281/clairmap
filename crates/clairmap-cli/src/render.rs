@@ -3156,6 +3156,12 @@ pub(crate) fn progress_line(event: &ProgressEvent) -> String {
             event.completed, total
         );
     }
+    if let ProgressPhase::AssessingRisk { total } = event.phase {
+        return format!(
+            "正在分析风险：已处理 {} / {} 份资料",
+            event.completed, total
+        );
+    }
     if let ProgressPhase::Indexing { total } = event.phase {
         return format!("正在编入索引：已完成 {} / {} 项", event.completed, total);
     }
@@ -3168,6 +3174,7 @@ pub(crate) fn progress_line(event: &ProgressEvent) -> String {
         | ProgressPhase::Extracting { .. }
         | ProgressPhase::Analyzing { .. }
         | ProgressPhase::Projecting { .. }
+        | ProgressPhase::AssessingRisk { .. }
         | ProgressPhase::Indexing { .. } => {
             unreachable!("上面已处理")
         }
