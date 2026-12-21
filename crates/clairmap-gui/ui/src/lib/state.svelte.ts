@@ -166,6 +166,8 @@ export interface Notice {
   key?: string;
   /** 核心的一次性提示不自动消失；操作结果 4 秒后消失。 */
   sticky: boolean;
+  /** 核心随命令结果发来的（一次性提示、带代码的建议）：同一句只留一条，切页时收掉（UI-BATCH-2）。 */
+  core?: boolean;
 }
 
 const MASK_KEY = "display.mask_secrets";
@@ -399,7 +401,7 @@ export function setInspectorOpen(open: boolean): void {
   store(INSPECTOR_KEY, open);
 }
 
-export function pushNotice(text: string, options: { action?: Notice["action"]; sticky?: boolean; key?: string } = {}): void {
+export function pushNotice(text: string, options: { action?: Notice["action"]; sticky?: boolean; key?: string; core?: boolean } = {}): void {
   noticeSeq += 1;
   const id = noticeSeq;
   const sticky = options.sticky ?? true;
@@ -407,7 +409,7 @@ export function pushNotice(text: string, options: { action?: Notice["action"]; s
   if (options.key !== undefined) {
     app.notices = app.notices.filter((notice) => notice.key !== options.key);
   }
-  app.notices.push({ id, text, action: options.action, sticky, key: options.key });
+  app.notices.push({ id, text, action: options.action, sticky, key: options.key, ...(options.core ? { core: true } : {}) });
   if (!sticky) {
     setTimeout(() => dismissNotice(id), options.action ? 8000 : 4000);
   }
@@ -461,7 +463,8 @@ function pushCoreNotices(outcome: Outcome<unknown>): void {
   ];
   for (const entry of shown) {
     const action = entry.action ? noticeAction(entry.action) : undefined;
-    pushNotice(entry.text, { sticky: entry.sticky, key: entry.key, action });
+    // 核心来的：没有归类键的按原文归类，同一句同时只留一条（UI-BATCH-2：曾叠成 3 条“部分内容无法核对……”）
+    pushNotice(entry.text, { sticky: entry.sticky, key: entry.key ?? `core:${entry.text}`, action, core: true });
   }
 }
 
@@ -591,6 +594,8 @@ function leavePageIfChanged(previous: Route, next: Route): void {
 
 /** 换一个队列标签，并摘掉上一页排着的读取（切换项目时不管页面变没变都换）。 */
 function rotatePageQueue(): void {
+  // 切页（换页、换打开的资料、切换项目）：核心随上一页的命令发来的提示条一并收掉（UI-BATCH-2），界面自己发的不动。
+  app.notices = app.notices.filter((notice) => !notice.core);
   const left = pageQueue;
   pageSeq += 1;
   pageQueue = `page-${pageSeq}`;
