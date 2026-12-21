@@ -26,10 +26,11 @@
 //!
 //! 判定用的开头一段按识别出的编码解码（有损，只为看形状），取前 [`SNIFF_TEXT_BYTES`] 个字节、至多 [`SNIFF_TEXT_LINES`] 行：
 //!
-//! - 第一个非空白字符 `{` → json；`[` 开头而第一行是 `[名字]` → ini，否则 json 数组；
+//! - 第一个非空白字符 `{` → json；`[` 开头先区分 JSON 数组与方括号行；
 //! - `<` 开头：前 1 KiB 里出现 `<plist` → plist，否则 xml；
 //! - 非空、非注释的行里，`key: value` / `key:`（`:` 后是空白或行尾）占多数且没有 `=` → yaml；
 //! - `[section]` 或多数行是 `key = value` → ini（properties / .env 只按扩展名）。
+//! - INI 嗅探核对前 60 个非空、非注释行：`[…] 正文` 过半时按文本处理；有独立节名时，节名与键值行合计须过半且至少有一条键值行，避免零星日志标签定整份格式，同时认出一节一键的短 INI。
 
 use clairmap_contracts::ir::TextEncoding;
 use clairmap_contracts::worker::MagicFamily;
@@ -336,6 +337,15 @@ fn looks_like_log(head: &[u8], encoding: TextEncoding) -> bool {
 
 /// 内容特征：是哪种结构化配置格式；不像为 `None`（按纯文本）。规则见模块文档。
 pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<ConfigFormat> {
+    fn brackets(line: &str) -> Option<(&str, &str)> {
+        let (name, tail) = line.strip_prefix('[')?.split_once(']')?;
+        Some((name.trim(), tail.trim()))
+    }
+
+    fn section_name(name: &str) -> bool {
+        !name.is_empty() && !name.contains([',', '{', '}', '"', '[', '\\'])
+    }
+
     let text = head_text(head, encoding);
     let first = text.trim_start();
     if first.is_empty() {
@@ -344,16 +354,14 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
     match first.as_bytes()[0] {
         b'{' => return Some(ConfigFormat::Json),
         b'[' => {
-            // 第一行是 `[名字]` → ini 的节；否则是 json 数组（多行数组的 `[` 单独一行，或 `[1, 2]` 里有逗号）
-            let line = first.lines().next().unwrap_or("").trim_end();
-            let is_section = line.len() > 2
-                && line.ends_with(']')
-                && !line[1..line.len() - 1].contains([',', '{', '}', '"', '[', '\\']);
-            return Some(if is_section {
-                ConfigFormat::Ini
-            } else {
-                ConfigFormat::Json
+            // 单独的节名或带正文的方括号行，继续看整段。数组可以单独以 `[` 起行，也可以嵌套数组或对象。
+            let line = first.lines().next().unwrap_or("");
+            let bracketed_text = brackets(line).is_some_and(|(name, tail)| {
+                section_name(name) || (!tail.is_empty() && !name.contains(['{', '"', '[']))
             });
+            if !bracketed_text {
+                return Some(ConfigFormat::Json);
+            }
         }
         b'<' => {
             // 只在字符边界上取前 1 KiB 找 `<plist`（输入是多字节文本时 1024 可能落在字符中间）
@@ -374,20 +382,24 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
     let mut colon = 0;
     let mut equals = 0;
     let mut section = 0;
+    let mut section_keys = 0;
+    let mut bracketed_prose = 0;
     let mut lines = 0;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty()
-            || line.starts_with('#')
-            || line.starts_with("//")
-            || line.starts_with(';')
-            || line.starts_with("--")
-        {
-            continue;
-        }
+    let candidates = text.lines().map(str::trim).filter(|line| {
+        !line.is_empty()
+            && !line.starts_with('#')
+            && !line.starts_with("//")
+            && !line.starts_with(';')
+            && !line.starts_with("--")
+    });
+    for line in candidates.take(60) {
         lines += 1;
-        if line.starts_with('[') && line.ends_with(']') && line.len() > 2 {
-            section += 1;
+        if let Some((name, tail)) = brackets(line) {
+            if !tail.is_empty() {
+                bracketed_prose += 1;
+            } else if section_name(name) {
+                section += 1;
+            }
             continue;
         }
         let key_end = line.find(['=', ':']);
@@ -410,14 +422,22 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
             }
             _ => {}
         }
-        if lines >= 60 {
-            break;
+        // 有节名佐证时，分隔符前的空白也可以是 INI 键值的排版。
+        let key = key.trim_end();
+        if !key.is_empty()
+            && !key.contains(char::is_whitespace)
+            && !key.starts_with(['"', '\''])
+            && (sep == b'=' || rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            section_keys += 1;
         }
     }
-    if lines == 0 {
+    if lines == 0 || bracketed_prose * 2 > lines {
         return None;
     }
-    if section > 0 || (equals * 2 >= lines && equals > colon) {
+    if (section > 0 && section_keys > 0 && (section + section_keys) * 2 > lines)
+        || (equals * 2 >= lines && equals > colon)
+    {
         return Some(ConfigFormat::Ini);
     }
     if colon * 2 >= lines {
@@ -590,7 +610,9 @@ mod tests {
         let cases: &[(&[u8], ConfigFormat)] = &[
             (b"{\n  \"name\": \"x\"\n}\n", ConfigFormat::Json),
             (b"[1, 2, 3]\n", ConfigFormat::Json),
+            (b"[\n  [1],\n  [2]\n]\n", ConfigFormat::Json),
             (b"[main]\nkey = value\n", ConfigFormat::Ini),
+            (b"[main]\nkey: value\n", ConfigFormat::Ini),
             (
                 b"<?xml version=\"1.0\"?>\n<a b=\"c\"/>\n",
                 ConfigFormat::Xml,
@@ -641,6 +663,28 @@ mod tests {
         assert_eq!(encoding, Some(TextEncoding::Gb18030));
     }
 
+    #[test]
+    fn prs_002_repository_ini_samples_keep_their_format() {
+        let samples: &[(&[u8], &str)] = &[
+            (
+                include_bytes!("../../../../../testdata/corpus/finance-bank/配置/odbc/odbc.ini"),
+                "ini",
+            ),
+            (
+                include_bytes!(
+                    "../../../../../testdata/corpus/insurance/影像系统/img-sync/sync.cfg"
+                ),
+                "cfg",
+            ),
+        ];
+        for &(sample, extension) in samples {
+            for hint in [None, Some(extension)] {
+                let (parser, detected, _, _) = parse_of(sample, hint);
+                assert_eq!((parser, detected.as_str()), (TextParser::Config, "ini"));
+            }
+        }
+    }
+
     // REQ: PRS-002
     #[test]
     fn prs_002_content_probe_never_splits_a_multibyte_character() {
@@ -678,6 +722,38 @@ mod tests {
         let md = "# 标题\n".as_bytes();
         let (parser, detected, _, _) = parse_of(md, Some("md"));
         assert_eq!((parser, detected.as_str()), (TextParser::Text, "md"));
+    }
+
+    #[test]
+    fn prs_002_bracketed_log_lines_do_not_trigger_ini_sniffing() {
+        let cases = [
+            (
+                "夹杂一条节名形状",
+                "导出操作记录\n[2026-10-17 08:00:00] 开始\n[状态]\n[2026-10-17 08:00:01] user=example\n[2026-10-17 08:00:02] 结束\n",
+                "log",
+            ),
+            (
+                "首行带正文",
+                "[标签] 开始\n[状态]\n[标记]\n[标签] user=example\n[标签] 结束\n",
+                "text",
+            ),
+            (
+                "首行是节名形状",
+                "[状态]\n[标签] 开始\n[标签] value=one [另一个标签]\n[标签] 继续\n[标签] 结束\n",
+                "text",
+            ),
+        ];
+        for (name, input, expected) in cases {
+            for hint in [None, Some("conf"), Some("cfg"), Some("cnf")] {
+                let (parser, detected, _, _) = parse_of(input.as_bytes(), hint);
+                let expected = if hint.is_none() { expected } else { "text" };
+                assert_eq!(
+                    (parser, detected.as_str()),
+                    (TextParser::Text, expected),
+                    "{name}，扩展名 {hint:?}"
+                );
+            }
+        }
     }
 
     // REQ: PRS-003
