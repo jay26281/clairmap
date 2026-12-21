@@ -1,10 +1,23 @@
 // 检索页的请求控制（试用反馈 27、46 号）：
 // - 一次回车只发一次 search.text：回车时先同步记下“已请求的检索”，随后路由变化触发的那次核对看到同一个检索就不再发；
 // - 有几次请求在途时只认最后发出的那次：每次请求带递增的序号，回来时不是最新的就丢掉；
-// - 索引追平后自动重查一次：只在当前结果是索引没追平时查的、并且正处在“追平那一刻”时重查，后台轮询再报追平不再重查；
-//   用户在输入框里改了词还没提交时不重查，免得盖掉他手上的东西。
+// - 索引每一次从没追平变成追平，只要页面上有结果，就给出“索引已更新，点这里重新检索”的提示，不自己换结果
+//   （UI-BATCH-2：以前只在第一次追平时自动重查，之后再追平就停在旧结果上；用户正在看的那一条也不该自己跳走）；
+// - 遮挡状态（本机层与项目层合成）一变，就要重取当前结果（UI-BATCH-2：组头文件名曾停在“******”）。
 // 页面（pages/Search.svelte）只管显示，这里不碰 Svelte 的状态，便于在 Node 里测。
 import type { SearchText } from "./commands";
+
+/** 本机层与项目层合成的遮挡状态（项目层设置了就以它为准）。`project` 是 `project.show` 的 `config`（项目层设置过的键）。 */
+export function maskState(local: boolean | null, project: { key: string; value: unknown }[] | null | undefined): string {
+  const own = project?.find((entry) => entry.key === "display.mask_secrets")?.value;
+  const value = typeof own === "boolean" ? own : local;
+  return value === null ? "unknown" : value ? "on" : "off";
+}
+
+/** 这次结果里有项目按遮挡给出（组头文件名取自 doc.show，遮挡时是“******”）。 */
+export function resultMasked(result: SearchText): boolean {
+  return result.projects.some((project) => project.masked);
+}
 
 /** 一次检索的全部条件：检索词、是否跨项目、只查哪一份文档。 */
 export interface SearchKey {
@@ -49,8 +62,10 @@ export class SearchSession {
   private seq = 0;
   /** 最后一次发出的请求（不论回来没有）。 */
   private requested: SearchRequest | null = null;
-  /** 最后一次被采用的结果是不是在索引没追平时查的。 */
-  private shownBehind = false;
+  /** 页面上有结果、索引在那之后又追平过：该提示“索引已更新，重新检索”。 */
+  private stale = false;
+  /** 上一次看到的遮挡状态。 */
+  private mask: string | null = null;
 
   constructor(private readonly hooks: SearchSessionHooks) {}
 
@@ -72,33 +87,50 @@ export class SearchSession {
     return this.send({ key, limit, behind, refresh: false });
   }
 
+  /** 要不要显示“索引已更新，重新检索”的提示。 */
+  get prompt(): boolean {
+    return this.stale;
+  }
+
   /**
-   * 索引从“没追平”变成“追平”的那一刻调用（页面看后台进度或索引状态的变化）。
-   * `dirty`：输入框里的词和当前结果的不一样（用户正在改，还没提交）。返回是否重查了。
+   * 索引从“没追平”变成“追平”的那一刻调用（页面看后台进度或索引状态的变化），每一次都调用。
+   * 页面上有结果（发过检索）就要提示，不自己重查。返回现在要不要提示。
    */
-  caughtUp(dirty: boolean): Promise<void> | null {
+  caughtUp(): boolean {
+    if (this.requested !== null) {
+      this.stale = true;
+    }
+    return this.stale;
+  }
+
+  /** 用户点了“重新检索”，或遮挡变了要重取：用原来的条件再查一次（不另取索引状态）。没发过检索时什么也不做。 */
+  rerun(): Promise<void> | null {
     const last = this.requested;
-    if (!last || !this.shownBehind || dirty) {
+    if (!last) {
       return null;
     }
-    // 重查之后的结果不再算“没追平时查的”，后台轮询再来不会再查；重查的结果若仍没追平，下一次追平时再查。
-    this.shownBehind = false;
     return this.send({ ...last, behind: false, refresh: true });
+  }
+
+  /** 记下现在的遮挡状态；和上一次看到的不同就返回真（要重取当前结果）。第一次只是记下。 */
+  maskChanged(state: string): boolean {
+    const changed = this.mask !== null && this.mask !== state;
+    this.mask = state;
+    return changed;
   }
 
   private async send(request: SearchRequest): Promise<void> {
     this.seq += 1;
     const ticket = this.seq;
     this.requested = request;
+    // 发起了新的检索（含重新检索）：提示收掉
+    this.stale = false;
     this.hooks.onLoading(true);
     const outcome = await this.hooks.send(request);
     if (ticket !== this.seq) {
       return;
     }
     this.hooks.onLoading(false);
-    if (outcome.data) {
-      this.shownBehind = request.behind || resultBehind(outcome.data);
-    }
     this.hooks.onResult(request, outcome);
   }
 }
