@@ -18,7 +18,7 @@
 //! 在缓冲区上解析，把块描述攒进 [`Collected`]；**只有整份文档解析成功才发射**——语法错误或超过嵌套深度时一个块都不发，
 //! 返回 [`ConfigOutcome::Fallback`]，调用方按 `clairmap.text` 的行组分块从头重来。
 //! 发块前逐行核对源文，只接受能对上键路径、值、正文、合法语法或已精确计入略去的范围。
-//! 核对失败也从头按行组分块，另以元数据块报告首个未交代行号和总数。
+//! 少量未交代的原文另出段落，多于比例线时按行组分块。两种情况都以元数据块报告首个未交代行号和总数。
 //!
 //! # 安全（SBX-002、SBX-005、PRS-005）
 //!
@@ -294,16 +294,33 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     collected.max_blocks = task.limits.max_blocks as usize;
     collected.max_bytes = usize::try_from(task.limits.output_stop).unwrap_or(usize::MAX);
     collected.structure = emitter.structure_enabled();
-    if !collect(&text, format, &mut collected) {
+    let lines = common::LineIndex::new(&text);
+    if !collect(&text, &lines, format, &mut collected) {
         // 一个块都没发过：调用方从头按纯文本重来，并标 partial_failure
         return Ok(ConfigOutcome::Fallback);
     }
+    let structured_count = collected.blocks.len();
     if let Some(missing) = collected.coverage.missing(&text, format) {
-        return Ok(ConfigOutcome::CoverageFallback(missing));
+        if missing.needs_plain_text() {
+            return Ok(ConfigOutcome::CoverageFallback(missing));
+        }
+        collected.quality.push(QualityFlag::PartialFailure);
+        let coverage = std::mem::take(&mut collected.coverage);
+        for line in missing.rows() {
+            let (start, end) = lines.range(line);
+            coverage.visit_line(&text[start..end], start, format, |range| {
+                collected.paragraph(&text[range.clone()], range.start, range.end, &lines);
+            });
+        }
+        collected.blocks.insert(
+            structured_count,
+            common::Pending {
+                spec: missing.notice("保留结构化块并补存原文"),
+            },
+        );
     }
-    // 按在源文件里出现的顺序产出（键值与注释交错，定位才是单调的）
-    collected
-        .blocks
+    // 先按源位置发原有块，再发提示和补文，既有块序与发射优先级不受补文影响。
+    collected.blocks[..structured_count]
         .sort_by_key(|pending| pending.spec.locator.source_span.map(|s| s.start));
     let mut sent = 0u32;
     for pending in collected.blocks {
@@ -338,18 +355,22 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     ))
 }
 
-fn collect(text: &str, format: ConfigFormat, out: &mut common::Collected) -> bool {
-    let lines = common::LineIndex::new(text);
+fn collect(
+    text: &str,
+    lines: &common::LineIndex,
+    format: ConfigFormat,
+    out: &mut common::Collected,
+) -> bool {
     out.coverage = coverage::Coverage::new(text.len());
     match format {
-        ConfigFormat::Json => json::parse(text, &lines, out),
-        ConfigFormat::Yaml => yaml::parse(text, &lines, out),
-        ConfigFormat::Toml => toml::parse(text, &lines, out),
-        ConfigFormat::Xml => xml::parse(text, &lines, out, false),
-        ConfigFormat::PlistXml => xml::parse(text, &lines, out, true),
-        ConfigFormat::Ini => ini::parse(text, &lines, out),
-        ConfigFormat::Properties => properties::parse(text, &lines, out),
-        ConfigFormat::DotEnv => dotenv::parse(text, &lines, out),
+        ConfigFormat::Json => json::parse(text, lines, out),
+        ConfigFormat::Yaml => yaml::parse(text, lines, out),
+        ConfigFormat::Toml => toml::parse(text, lines, out),
+        ConfigFormat::Xml => xml::parse(text, lines, out, false),
+        ConfigFormat::PlistXml => xml::parse(text, lines, out, true),
+        ConfigFormat::Ini => ini::parse(text, lines, out),
+        ConfigFormat::Properties => properties::parse(text, lines, out),
+        ConfigFormat::DotEnv => dotenv::parse(text, lines, out),
     }
 }
 
@@ -600,6 +621,20 @@ mod tests {
             );
             assert!(blocks.is_empty(), "{format:?}");
         }
+    }
+
+    #[test]
+    fn prs_007_config_gate_supplements_only_the_uncovered_part_of_a_line() {
+        let text = "A=first # 未保存尾文\nB=second\nC=third\nD=fourth\nE=fifth\nF=sixth\n";
+        let (outcome, blocks) = run(ConfigFormat::DotEnv, text);
+        let (outcome, _) = parsed(outcome);
+        assert_eq!(key_values(&blocks).len(), 6);
+        assert_eq!(key_values(&blocks)[0].1, "first");
+        assert_eq!(comments(&blocks), [(" # 未保存尾文".into(), 1)]);
+        assert_eq!(blocks.len(), 8);
+        assert_eq!(outcome.stats.omitted_blocks, 0);
+        assert_eq!(outcome.stats.omitted_bytes, 0);
+        assert_eq!(outcome.quality, [QualityFlag::PartialFailure]);
     }
 
     #[test]

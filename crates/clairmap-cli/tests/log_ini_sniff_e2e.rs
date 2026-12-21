@@ -159,6 +159,111 @@ fn prs_007_unowned_ini_sections_fall_back_with_a_line_count_and_searchable_body(
 }
 
 #[test]
+fn prs_007_ini_line_coverage_preserves_keys_up_to_the_ratio_limit() {
+    let Some(sandbox) = sandbox_with_prod_worker("ini-coverage-ratio") else {
+        return;
+    };
+    let unknown = [
+        "[layout{compatibility}]",
+        "[layout{extra}]",
+        "[layout{future}]",
+    ];
+    // 统计非空正文行，独立注释不影响比例。
+    let cases = [
+        ("below.ini", 2, 10, true),    // 2/13
+        ("at.ini", 1, 4, true),        // 1/6
+        ("above.ini", 1, 3, false),    // 1/5
+        ("majority.ini", 3, 1, false), // 3/5
+    ];
+    for (name, missing, keys, supplement) in cases {
+        let mut input = String::from("# 兼容性对照\n\n");
+        for line in &unknown[..missing] {
+            input.push_str(line);
+            input.push('\n');
+        }
+        input.push_str("[db]\n");
+        for index in 0..keys {
+            input.push_str(&format!("field{index}=value{index}\n"));
+        }
+        let path = write_file(&sandbox.src(), name, input.as_bytes());
+        let imported = sandbox.import_ok(&[&path], &[]);
+        let doc = imported["items"][0]["document_id"]
+            .as_str()
+            .expect("文档 ID");
+        let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+        let blocks = detail["content"]["blocks"].as_array().expect("正文块列表");
+        let (notes, body): (Vec<_>, Vec<_>) = blocks.iter().partition(|block| {
+            block["kind"]["type"] == "metadata" && block["kind"]["name"] == "config.line_coverage"
+        });
+        assert_eq!(notes.len(), 1, "{name}");
+        let action = if supplement {
+            "保留结构化块并补存原文"
+        } else {
+            "按纯文本处理"
+        };
+        let text = format!("结构化解析没通过逐行核对，{action}。首个未交代行 3，共 {missing} 行。");
+        assert_eq!(notes[0]["text"], text, "{name}");
+        assert_eq!(detail["parse"]["omitted_blocks"], 0, "{name}");
+        assert_eq!(detail["parse"]["omitted_bytes"], 0, "{name}");
+        assert_eq!(
+            detail["parse"]["quality"],
+            json!(["partial_failure"]),
+            "{name}"
+        );
+        if supplement {
+            assert_eq!(body.len(), keys + missing + 1, "{name}");
+            for index in 0..keys {
+                assert!(
+                    body.iter().any(|block| {
+                        block["kind"]["key"] == format!("db.field{index}")
+                            && block["text"] == format!("value{index}")
+                    }),
+                    "{name} 缺键路径"
+                );
+            }
+            for (index, line) in unknown[..missing].iter().enumerate() {
+                assert_eq!(
+                    body.iter()
+                        .filter(|block| {
+                            block["kind"]["type"] == "paragraph"
+                                && block["text"] == *line
+                                && block["locator"]["line_start"] == index + 3
+                        })
+                        .count(),
+                    1,
+                    "{name} 应逐行补存一次"
+                );
+            }
+        } else {
+            assert!(
+                body.iter()
+                    .all(|block| block["kind"]["type"] == "paragraph"),
+                "{name}"
+            );
+            let actual: String = body
+                .iter()
+                .map(|block| block["text"].as_str().unwrap())
+                .collect();
+            assert!(actual == input, "{name} 应保留全文");
+        }
+        for line in &unknown[..missing] {
+            let found = sandbox
+                .run_stdin(
+                    &["search", "text", "--stdin", "--doc", doc, "--json"],
+                    line.as_bytes(),
+                )
+                .success()
+                .data();
+            assert_eq!(
+                found["hits"].as_array().expect("检索结果").len(),
+                1,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn prs_007_ini_coverage_keeps_comments_sections_and_clock_values_structured() {
     let Some(sandbox) = sandbox_with_prod_worker("ini-shift") else {
         return;

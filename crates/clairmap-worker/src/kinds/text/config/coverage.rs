@@ -2,7 +2,13 @@
 
 use std::ops::Range;
 
+use clairmap_contracts::ir::{BlockKind, Locator};
+
+use super::super::blocks::BlockSpec;
 use super::ConfigFormat;
+
+// 至少五行已交代的正文才为一行补文提供足够的结构依据。混杂日志的少量键值行不足以通过。
+const LINES_PER_SUPPLEMENT: usize = 6;
 
 #[derive(Default)]
 pub(crate) struct Coverage {
@@ -10,10 +16,38 @@ pub(crate) struct Coverage {
     words: Vec<u64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct MissingLines {
     pub(crate) first: usize,
     pub(crate) count: usize,
+    total: usize,
+    // 先决定是否保留结构，再为有缺口的行出补文。每行只用一位。
+    rows: Vec<u64>,
+}
+
+impl MissingLines {
+    pub(crate) fn needs_plain_text(&self) -> bool {
+        self.count > self.total / LINES_PER_SUPPLEMENT
+    }
+
+    pub(crate) fn rows(&self) -> impl Iterator<Item = usize> + '_ {
+        self.rows.iter().enumerate().flat_map(|(index, word)| {
+            (0..64).filter_map(move |bit| (word & (1 << bit) != 0).then_some(index * 64 + bit))
+        })
+    }
+
+    pub(crate) fn notice(self, action: &str) -> BlockSpec {
+        BlockSpec::new(
+            BlockKind::Metadata {
+                name: "config.line_coverage".to_owned(),
+            },
+            format!(
+                "结构化解析没通过逐行核对，{action}。首个未交代行 {}，共 {} 行。",
+                self.first, self.count,
+            ),
+            Locator::default(),
+        )
+    }
 }
 
 impl Coverage {
@@ -46,31 +80,87 @@ impl Coverage {
         }
     }
 
+    /// 逐行核对，记录有未交代原文的行。
     pub(crate) fn missing(&self, text: &str, format: ConfigFormat) -> Option<MissingLines> {
-        // 这些定界符只在相应格式的语法已通过解析时才算已交代；键名等仍须能对上。
-        let delimiters = match format {
-            ConfigFormat::Json => "{}[],:",
-            ConfigFormat::Yaml => "{}[],:-?|>+",
-            ConfigFormat::Toml => "{}[],=.",
-            _ => "",
-        };
+        let delimiters = delimiters(format);
         let mut offset = 0;
-        let mut missing: Option<MissingLines> = None;
-        for (index, line) in text.split_inclusive('\n').enumerate() {
-            if line.char_indices().any(|(index, ch)| {
-                !ch.is_whitespace()
-                    && !delimiters.contains(ch)
-                    && (offset + index..offset + index + ch.len_utf8())
-                        .any(|byte| self.words[byte / 64] & (1 << (byte % 64)) == 0)
-            }) {
-                let missing = missing.get_or_insert(MissingLines {
-                    first: index + 1,
-                    count: 0,
-                });
-                missing.count += 1;
+        let mut first = 0;
+        let mut count = 0;
+        let mut total = 0;
+        let mut rows = Vec::new();
+        for (index, raw) in text.split_inclusive('\n').enumerate() {
+            let line = raw.trim_end_matches(['\r', '\n']);
+            let source = line.trim_start();
+            let missing = line.char_indices().any(|(index, ch)| {
+                !ch.is_whitespace() && !delimiters.contains(ch) && !self.marked(offset + index, ch)
+            });
+            if missing {
+                if count == 0 {
+                    first = index + 1;
+                }
+                count += 1;
+                let word = index / 64;
+                if rows.len() <= word {
+                    rows.resize(word + 1, 0);
+                }
+                rows[word] |= 1 << (index % 64);
             }
-            offset += line.len();
+            // 空行与已交代的 INI 整行注释不作为结构成立的证据。
+            if missing
+                || (!source.is_empty()
+                    && !(format == ConfigFormat::Ini && source.starts_with([';', '#'])))
+            {
+                total += 1;
+            }
+            offset += raw.len();
         }
-        missing
+        (count > 0).then_some(MissingLines {
+            first,
+            count,
+            total,
+            rows,
+        })
+    }
+
+    /// 只补一行中还未交代的原文。同一行可以有几个相隔的区间。
+    pub(crate) fn visit_line(
+        &self,
+        line: &str,
+        offset: usize,
+        format: ConfigFormat,
+        mut visit: impl FnMut(Range<usize>),
+    ) {
+        let delimiters = delimiters(format);
+        let mut start = offset;
+        let mut text_missing = false;
+        for (index, ch) in line.char_indices() {
+            let at = offset + index;
+            if self.marked(at, ch) {
+                if text_missing {
+                    visit(start..at);
+                    text_missing = false;
+                }
+                start = at + ch.len_utf8();
+            } else {
+                text_missing |= !ch.is_whitespace() && !delimiters.contains(ch);
+            }
+        }
+        if text_missing {
+            visit(start..offset + line.len());
+        }
+    }
+
+    fn marked(&self, at: usize, ch: char) -> bool {
+        (at..at + ch.len_utf8()).all(|byte| self.words[byte / 64] & (1 << (byte % 64)) != 0)
+    }
+}
+
+/// 定界符仅在相应格式成功解析后算作合法语法，键名等仍须对上源文。
+fn delimiters(format: ConfigFormat) -> &'static str {
+    match format {
+        ConfigFormat::Json => "{}[],:",
+        ConfigFormat::Yaml => "{}[],:-?|>+",
+        ConfigFormat::Toml => "{}[],=.",
+        _ => "",
     }
 }

@@ -287,17 +287,7 @@ where
                 }
                 fallback => {
                     if let config::ConfigOutcome::CoverageFallback(missing) = fallback {
-                        let note = blocks::BlockSpec::new(
-                            clairmap_contracts::ir::BlockKind::Metadata {
-                                name: "config.line_coverage".to_owned(),
-                            },
-                            format!(
-                                "结构化解析没通过逐行核对，按纯文本处理。首个未交代行 {}，共 {} 行。",
-                                missing.first, missing.count,
-                            ),
-                            clairmap_contracts::ir::Locator::default(),
-                        );
-                        emitter.emit(sink, note)?;
+                        emitter.emit(sink, missing.notice("按纯文本处理"))?;
                     }
                     // 退回 `clairmap.text` 的行组分块：从头再读一遍。
                     source = open()?;

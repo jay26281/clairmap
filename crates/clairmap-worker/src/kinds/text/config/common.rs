@@ -248,6 +248,11 @@ impl Collected {
     /// 记一条注释（`paragraph`，文本不带注释符号本身以外的加工：各格式自己决定留不留符号）。
     pub(crate) fn comment(&mut self, text: &str, start: usize, end: usize, lines: &LineIndex) {
         self.coverage.mark(start..end);
+        self.paragraph(text, start, end, lines);
+    }
+
+    /// 暂存正文段落，受与注释相同的块数和字节上限约束。
+    pub(crate) fn paragraph(&mut self, text: &str, start: usize, end: usize, lines: &LineIndex) {
         if self.full() {
             self.note_omitted(text.len());
             return;

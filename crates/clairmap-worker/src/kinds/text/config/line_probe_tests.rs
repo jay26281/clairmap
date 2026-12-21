@@ -4,7 +4,10 @@ use clairmap_contracts::ir::BlockKind;
 use clairmap_contracts::worker::{Done, WireBlock};
 use serde::Deserialize;
 
-use super::{ConfigFormat, collect, common::Collected};
+use super::{
+    ConfigFormat, collect,
+    common::{Collected, LineIndex},
+};
 use crate::kinds::text::tests::{run_fake, task_for};
 
 #[derive(Deserialize)]
@@ -112,6 +115,9 @@ fn prs_007_config_line_probe_accounts_for_every_nonempty_line() {
     let mut base = 0;
     let mut base_lost = 0;
     let mut failures = Vec::new();
+    let mut supplemented = [0; 3];
+    let mut coverage_fallbacks = [0; 3];
+    let mut syntax_fallbacks = [0; 3];
     for input in fixture.lines() {
         let sample: Sample<'_> = serde_json::from_str(input).expect("探针记录");
         let group = match sample.name.split_once('-').expect("样本类型").0 {
@@ -124,7 +130,38 @@ fn prs_007_config_line_probe_accounts_for_every_nonempty_line() {
         let extension = sample.name.rsplit_once('.').map(|(_, extension)| extension);
         let input = sample.text.as_bytes();
         let (head, done, blocks) = run_fake(input, &task_for(input, extension), 0);
-        let format = head.expect("ir-head").format.detected;
+        let head = head.expect("ir-head");
+        let format = head.format.detected;
+        if group < 2 && head.parser.id == "clairmap.config" {
+            assert!(
+                blocks.iter().all(|block| matches!(
+                    block.kind,
+                    BlockKind::Paragraph | BlockKind::Metadata { .. }
+                )),
+                "{} 的配置误判应整份退回",
+                sample.name
+            );
+        }
+        let note = blocks.iter().find(
+            |b| matches!(&b.kind, BlockKind::Metadata { name } if name == "config.line_coverage"),
+        );
+        match note {
+            Some(note) if note.text.contains("保留结构化块并补存原文") => {
+                supplemented[group] += 1;
+            }
+            Some(note) => {
+                assert!(note.text.contains("按纯文本处理"), "{}", sample.name);
+                coverage_fallbacks[group] += 1;
+            }
+            None if head.parser.id == "clairmap.config"
+                && done
+                    .quality
+                    .contains(&clairmap_contracts::ir::QualityFlag::PartialFailure) =>
+            {
+                syntax_fallbacks[group] += 1;
+            }
+            None => {}
+        }
         let missing = raw_missing(&sample.text, &blocks, &done);
         let raw_differs = !missing.is_empty();
         let projected = group == 2 && format == "ini" && ini_projection(&sample.text, &blocks);
@@ -150,6 +187,10 @@ fn prs_007_config_line_probe_accounts_for_every_nonempty_line() {
     eprintln!("日志、混杂、真 INI 的整行字面差异：{raw_differences:?}，丢行：{losses:?}");
     eprintln!("历史两头都丢的 {both} 份，整行字面差异 {both_raw}，仍丢 {both_lost}");
     eprintln!("历史基线丢的 {base} 份，仍丢 {base_lost}");
+    eprintln!(
+        "补文 {supplemented:?}，核对退回 {coverage_fallbacks:?}，语法退回 {syntax_fallbacks:?}"
+    );
+    assert_eq!(&supplemented[..2], [0, 0]);
     assert_eq!(losses, [0, 0, 0], "{failures:?}");
     assert_eq!(both_lost, 0);
     assert_eq!(base_lost, 0);
@@ -192,7 +233,10 @@ fn prs_007_measure_config_coverage_on_corpus() {
         let mut out = Collected::default();
         out.max_blocks = 500_000;
         out.max_bytes = 16 * 1024 * 1024;
-        assert!(collect(&text, format, &mut out), "{file}");
+        assert!(
+            collect(&text, &LineIndex::new(&text), format, &mut out),
+            "{file}"
+        );
         let mut times = Vec::with_capacity(301);
         for _ in 0..301 {
             let start = Instant::now();
