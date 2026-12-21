@@ -1,6 +1,7 @@
 //! 依据权威快照定位；不触发解析、索引、抽取或图谱回填。
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use clairmap_contracts::common::{Hlc, Span};
@@ -807,38 +808,62 @@ fn rule_input_current(
         || extract::verified_extraction(global, snap.view, &fp)?)
 }
 
-/// 在发现读取快照中按原文定位的同一套条件复核已对上修订的提及。
-pub(crate) fn mention_available(
-    snap: &Snapshot<'_, '_>,
-    global: &Query<'_>,
-    project: &str,
-    id: &str,
-    loc: &extract::EvidenceLocation,
-) -> ReadResult<bool> {
-    let document = &loc.document_id;
-    let Some(epoch) = ingest::location_document(snap.view, document)? else {
-        return Ok(false);
-    };
-    let Some(generation) = parse::search_generation(snap.view, document)? else {
-        return Ok(false);
-    };
-    let scope = Scope {
-        project,
-        document,
-        epoch,
-    };
-    let rule_current = rule_input_current(snap, global, document, generation)?;
-    Ok(checked_mention(
-        snap,
-        &scope,
-        generation,
-        id,
-        (&loc.block_id, loc.span, &loc.parts),
-        mention_revision(loc.revision, &loc.revision_by)?,
-        rule_current,
-        &mut EvidenceBudget::default(),
-    )?
-    .is_some())
+/// 在发现读取快照中用原文定位的同一套条件复核提及。
+pub(crate) struct MentionAvailability<'a, 'view, 'db> {
+    snap: &'a Snapshot<'view, 'db>,
+    global: &'a Query<'a>,
+    documents: RefCell<HashMap<String, Option<(u32, bool)>>>,
+}
+
+impl<'a, 'view, 'db> MentionAvailability<'a, 'view, 'db> {
+    pub(crate) fn new(snap: &'a Snapshot<'view, 'db>, global: &'a Query<'a>) -> Self {
+        Self {
+            snap,
+            global,
+            documents: RefCell::default(),
+        }
+    }
+
+    fn input(&self, document: &str) -> Result<Option<(u32, bool)>, SqlError> {
+        if let Some(input) = self.documents.borrow().get(document) {
+            return Ok(*input);
+        }
+        let view = self.snap.view;
+        let input = if ingest::location_document(view, document)?.is_some()
+            && let Some(generation) = parse::search_generation(view, document)?
+        {
+            Some((
+                generation,
+                rule_input_current(self.snap, self.global, document, generation)?,
+            ))
+        } else {
+            None
+        };
+        let mut documents = self.documents.borrow_mut();
+        if documents.len() < 4096 {
+            documents.insert(document.to_owned(), input);
+        }
+        Ok(input)
+    }
+
+    pub(crate) fn check(&self, id: &str, loc: &extract::EvidenceLocation) -> ReadResult<bool> {
+        let document = &loc.document_id;
+        let Some((generation, rule_current)) = self.input(document)? else {
+            return Ok(false);
+        };
+        mention_revision(loc.revision, &loc.revision_by)?;
+        Ok(verify_mention(
+            self.snap,
+            document,
+            generation,
+            id,
+            (&loc.block_id, loc.span, &loc.parts),
+            rule_current,
+            &mut EvidenceBudget::default(),
+            |_, _, _| {},
+        )?
+        .is_some())
+    }
 }
 
 fn mark_pending(out: &mut DocLocate) {
@@ -863,6 +888,13 @@ fn mention_revision(packed: u64, by: &str) -> Result<EvidenceRevision, SqlError>
 struct CheckedMention {
     mention: LocatedMention,
     windows: Vec<LocateWindow>,
+    entities: Vec<LocatedGraphItem>,
+    relations: Vec<LocatedGraphItem>,
+}
+
+struct VerifiedMention {
+    source: Source,
+    rule: Option<String>,
     entities: Vec<LocatedGraphItem>,
     relations: Vec<LocatedGraphItem>,
 }
@@ -895,6 +927,53 @@ fn checked_mention(
     rule_current: bool,
     budget: &mut EvidenceBudget,
 ) -> ReadResult<Option<CheckedMention>> {
+    let mut windows = Vec::new();
+    let verified = verify_mention(
+        snap,
+        scope.document,
+        generation,
+        id,
+        (block_id, span, parts),
+        rule_current,
+        budget,
+        |block, text, range| {
+            let location = scope.block(
+                generation,
+                &block.block_id,
+                LocationField::Text,
+                Some(range),
+                Some(block),
+            );
+            windows.push(window(location, text, Some(range)));
+        },
+    )?;
+    Ok(verified.map(|verified| CheckedMention {
+        mention: LocatedMention {
+            mention_id: id.to_owned(),
+            source: Some(verified.source),
+            rule: verified.rule,
+            payload_revision,
+        },
+        windows,
+        entities: verified.entities,
+        relations: verified.relations,
+    }))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "共享核验需要定位锚点、预算和窗口接收者"
+)]
+fn verify_mention(
+    snap: &Snapshot<'_, '_>,
+    document: &str,
+    generation: u32,
+    id: &str,
+    (block_id, span, parts): (&str, Span, &[clairmap_contracts::ontology::MentionPart]),
+    rule_current: bool,
+    budget: &mut EvidenceBudget,
+    mut verified_range: impl FnMut(&parse::IrBlock, &str, ByteRange),
+) -> ReadResult<Option<VerifiedMention>> {
     let Some(detail) = extract::mention_detail(snap.view, id, false)? else {
         return Ok(None);
     };
@@ -906,7 +985,7 @@ fn checked_mention(
         .sum::<usize>();
     budget.charge(ancillary_bytes + detail.mention.raw.len() + detail.mention.normalized.len())?;
     let mut charge = |bytes| budget.charge(bytes);
-    let entities = resolve::entities_at_mention(snap, scope.document, generation, id, &mut charge)?;
+    let entities = resolve::entities_at_mention(snap, document, generation, id, &mut charge)?;
     let relations = graph::relations_at_mention(snap, id, &mut charge)?;
     // 块 ID 在重解析前后可能相同，绝不能用来推测生产代。对于非规则生产者，
     // 必须已有同修订、同有效解析代的发布支持，才可把它认作当前证据。
@@ -916,7 +995,7 @@ fn checked_mention(
             if rule_current
                 && extract::mention_current_in_generation(
                     snap.view,
-                    scope.document,
+                    document,
                     producer,
                     &detail.mention.attributes,
                     generation,
@@ -939,7 +1018,6 @@ fn checked_mention(
     } else {
         None
     };
-    let mut windows = Vec::new();
     let mut raw = detail.mention.raw.as_str();
     for (index, (block_id, span)) in std::iter::once((block_id, span))
         .chain(parts.iter().map(|p| (p.block_id.as_str(), p.span)))
@@ -948,8 +1026,7 @@ fn checked_mention(
         if !full_id(block_id, "blk_") {
             return Err(SqlError::row_shape(0).into());
         }
-        let Some(block) = parse::location_block(snap.view, scope.document, generation, block_id)?
-        else {
+        let Some(block) = snap.location_block(document, generation, block_id)? else {
             return Ok(None);
         };
         let Some(text) = field_text(&block, LocationField::Text) else {
@@ -970,26 +1047,14 @@ fn checked_mention(
         raw = raw
             .strip_prefix(bytes)
             .ok_or_else(|| SqlError::row_shape(0))?;
-        let location = scope.block(
-            generation,
-            block_id,
-            LocationField::Text,
-            Some(range),
-            Some(&block),
-        );
-        windows.push(window(location, text, Some(range)));
+        verified_range(&block, text, range);
     }
     if !raw.is_empty() {
         return Err(SqlError::row_shape(0).into());
     }
-    Ok(Some(CheckedMention {
-        mention: LocatedMention {
-            mention_id: id.to_owned(),
-            source: Some(source),
-            rule,
-            payload_revision,
-        },
-        windows,
+    Ok(Some(VerifiedMention {
+        source,
+        rule,
         entities,
         relations,
     }))

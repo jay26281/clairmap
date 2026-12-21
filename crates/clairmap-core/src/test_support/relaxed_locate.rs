@@ -13,6 +13,22 @@ use crate::modules::{
     graph, parse, project,
 };
 
+/// 给测试的原文块前置一个空格，保留解析代、块 ID 和提及区间。
+pub fn prepend_test_block_space(engine: &Engine, document: &str, block: &str) {
+    let runtime = engine.runtime().expect("打开测试运行时");
+    let session =
+        project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+            .expect("打开测试项目");
+    let updated = session
+        .db
+        .write(OpSpec::new(AuditAction::Parse, Via::Cli), |tx| {
+            let head = parse::current_ir(&tx.query_view(), document)?.expect("已有解析结果");
+            parse::pad_block_text_for_test(tx, document, head.generation, block, " ", "")
+        })
+        .expect("写入错位夹具");
+    assert_eq!(updated, 1);
+}
+
 /// 在已解析的测试资料中发布选定的 L1 候选，返回判真候选数。
 pub fn publish_relaxed_mentions(
     engine: &Engine,

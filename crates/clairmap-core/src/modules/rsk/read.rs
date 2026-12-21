@@ -16,7 +16,7 @@ use crate::{
     modules::{
         extract, ingest, parse,
         resolve::{ReadError, Snapshot},
-        search::location,
+        search::location::MentionAvailability,
     },
     risk_read,
 };
@@ -51,6 +51,7 @@ impl Filter {
 pub(crate) struct ReadContext<'a, 'view, 'db> {
     pub graph: &'a Snapshot<'view, 'db>,
     global: &'a Query<'a>,
+    mention_availability: MentionAvailability<'a, 'view, 'db>,
     pub ids: &'a HmacIds,
     pub project: &'a str,
     pub fingerprint: &'a str,
@@ -70,6 +71,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         Ok(Self {
             graph,
             global,
+            mention_availability: MentionAvailability::new(graph, global),
             ids,
             project,
             fingerprint,
@@ -403,7 +405,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 revision,
             } => {
                 let packed = revision.hlc.pack().map_err(|_| Error::Integrity)?;
-                let location = extract::evidence_location(view, mention_id)?;
+                let location = self.graph.mention(mention_id).map_err(snapshot_error)?;
                 if let Some(loc) = location.as_ref().filter(|loc| {
                     i64::try_from(loc.revision).ok() == Some(packed)
                         && loc.revision_by == revision.client_id
@@ -415,21 +417,19 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                         return Err(Error::Integrity);
                     }
                     evidence.retired |= loc.retired;
-                    evidence.retired
-                        || evidence.unavailable
-                        || !location::mention_available(
-                            self.graph,
-                            self.global,
-                            self.project,
-                            mention_id,
-                            loc,
-                        )
-                        .map_err(|error| match error {
-                            ReadError::Sql(ref sql) if *sql == SqlError::row_shape(0) => {
-                                Error::Integrity
+                    if evidence.retired || evidence.unavailable {
+                        true
+                    } else {
+                        match self.mention_availability.check(mention_id, loc) {
+                            Ok(available) => !available,
+                            // 定位预算属单条证据，超限时保留同一批的其余证据。
+                            Err(ReadError::Budget) => true,
+                            Err(ReadError::Sql(sql)) if sql == SqlError::row_shape(0) => {
+                                return Err(Error::Integrity);
                             }
-                            error => snapshot_error(error),
-                        })?
+                            Err(error) => return Err(snapshot_error(error)),
+                        }
+                    }
                 } else {
                     true
                 }
@@ -713,15 +713,16 @@ mod tests {
                     .db
                     .read(|view| {
                         graph::with_snapshot(view, global, |graph| {
-                            let ctx = ReadContext {
+                            let mut ctx = ReadContext::new(
                                 graph,
                                 global,
-                                ids: &hmac_ids,
-                                project: &session.id,
-                                fingerprint: "test",
-                                signer: &runtime.client,
-                                today: "2026-01-01".into(),
-                            };
+                                &hmac_ids,
+                                &session.id,
+                                "test",
+                                &runtime.client,
+                            )
+                            .unwrap();
+                            ctx.today = "2026-01-01".into();
                             assert_cursor_pages(&ctx, &ids);
                             Ok(())
                         })

@@ -4,7 +4,7 @@ mod common;
 
 use std::path::Path;
 
-use clairmap_core::test_support::publish_relaxed_mentions;
+use clairmap_core::test_support::{prepend_test_block_space, publish_relaxed_mentions};
 use common::{Sandbox, path_arg};
 use serde_json::Value;
 
@@ -282,4 +282,53 @@ fn prv_003_relaxed_csv_marks_retired_evidence_unavailable() {
     // 检查 CSV 的独立缺陷，避免被仍在复现的出口判定短路。
     fixture.assert_csv(true);
     fixture.assert_unavailable("superseded");
+}
+
+#[test]
+fn prv_003_relaxed_text_mismatch_is_integrity_at_all_outlets() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let located = fixture.locate();
+    assert_eq!(located["state"], "exact");
+    assert_eq!(located["windows"].as_array().expect("原文窗口").len(), 1);
+    assert_eq!(fixture.show_evidence()["unavailable"], false);
+    prepend_test_block_space(&fixture.sandbox.engine(), &fixture.doc, &fixture.block);
+    let sandbox = &fixture.sandbox;
+    assert_eq!(
+        sandbox
+            .run(&[
+                "doc",
+                "locate",
+                &fixture.doc,
+                "--mention",
+                &fixture.id,
+                "--json"
+            ])
+            .error_code(),
+        "INTEGRITY"
+    );
+    assert_eq!(
+        sandbox
+            .run(&["finding", "show", &fixture.finding, "--json"])
+            .error_code(),
+        "INTEGRITY"
+    );
+    for format in ["csv", "json"] {
+        let output = sandbox.root().join(format!("corrupt.{format}"));
+        let result = sandbox.run(&[
+            "finding",
+            "export",
+            "--rows",
+            "evidence",
+            "--without-values",
+            "--format",
+            format,
+            "--out",
+            &path_arg(&output),
+            "--json",
+        ]);
+        assert_eq!(result.error_code(), "INTEGRITY");
+        assert!(!output.exists());
+    }
 }

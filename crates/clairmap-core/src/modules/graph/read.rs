@@ -22,8 +22,8 @@ use super::{
 use crate::infra::db::{Query, SqlError, enum_text};
 use crate::modules::parse;
 use crate::modules::resolve::{
-    self, EvidenceFilter, MAX_SCAN, Page, Position, ReadError, ReadResult, Snapshot, Support,
-    collect_page, full_id, inspect_supports,
+    self, EvidenceFilter, LocationGroup, LocationGroupKind, MAX_SCAN, Page, Position, ReadError,
+    ReadResult, Snapshot, Support, collect_page, full_id, inspect_supports,
 };
 
 /// 本机发布覆盖（初始空图的发布代次为 0）；实体和关系查询另核对所用证据的实时权威状态。
@@ -252,7 +252,16 @@ fn summary_with_supports(
         fetched = store::supports(snap.view, &edge.id)?;
         &fetched
     };
-    let (matched, retired, evidence_count) = inspect_supports(snap, supports, filter, historical)?;
+    let checked = inspect_supports(snap, supports, filter, historical)?;
+    summary_from_checked_supports(snap, edge, historical, checked)
+}
+
+fn summary_from_checked_supports(
+    snap: &Snapshot<'_, '_>,
+    edge: &Edge,
+    historical: bool,
+    (matched, retired, evidence_count): (bool, bool, u64),
+) -> ReadResult<Option<RelationSummary>> {
     if !matched || evidence_count == 0 {
         return Ok(None);
     }
@@ -1183,46 +1192,30 @@ pub(crate) fn relations_at_mention(
     mention: &str,
     charge: &mut impl FnMut(usize) -> ReadResult<()>,
 ) -> ReadResult<Vec<clairmap_contracts::location::LocatedGraphItem>> {
-    use clairmap_contracts::location::{LocatedGraphItem, LocatedSupport};
-
     let ids = store::relations_at_mention(snap.view, mention)?;
     if ids.len() > 16 {
         return Err(ReadError::Budget);
     }
     let mut items = Vec::new();
+    let kind = LocationGroupKind::Relation;
     for id in ids {
-        let Some(edge) = store::by_id(snap.view, &id)? else {
-            return Err(SqlError::row_shape(0).into());
-        };
-        let all_supports = store::supports(snap.view, &id)?;
-        // 旧聚合读取独立核对整组证据与端点；也给重复读取记账。
-        charge(all_supports.len() * 1024)?;
-        let Some(relation) = summary(snap, &edge, &EvidenceFilter::default(), false)? else {
-            continue;
-        };
-        let mut supports = Vec::new();
-        for support in all_supports.into_iter().filter(|s| s.mention == mention) {
-            charge(512)?;
-            if let Some(e) = support
-                .checked(snap)?
-                .filter(|e| !e.retired && !e.unavailable && e.payload_revision_by.is_some())
-            {
-                supports.push(LocatedSupport {
-                    mention_id: e.mention_id,
-                    source: e.source,
-                    role: e.role,
-                });
+        let group = snap.location_group(kind, &id, charge, |charge| {
+            let Some(edge) = store::by_id(snap.view, &id)? else {
+                return Err(SqlError::row_shape(0).into());
+            };
+            let supports = store::supports(snap.view, &id)?;
+            // 仍按旧预算计算整组及端点的核对成本。
+            charge(supports.len() * 1024)?;
+            if edge.ty.phase() != OntologyPhase::M1 {
+                return Ok(LocationGroup::default());
             }
-        }
-        if supports.len() > 64 {
-            return Err(ReadError::Budget);
-        }
-        if !supports.is_empty() {
-            items.push(LocatedGraphItem {
-                id: relation.id,
-                state: relation.state,
-                supports,
-            });
+            let (mut group, checked) = LocationGroup::inspect(snap, &supports, |_| Ok(()))?;
+            group.state = summary_from_checked_supports(snap, &edge, false, checked)?
+                .map(|relation| relation.state);
+            Ok(group)
+        })?;
+        if let Some(item) = group.item(id, mention, kind, charge)? {
+            items.push(item);
         }
     }
     Ok(items)

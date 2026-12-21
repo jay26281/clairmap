@@ -56,6 +56,7 @@ pub(crate) fn write(
         write!(writer, "[").map_err(|_| Error::Internal)?;
     }
     let mut after = None;
+    let mut last_filename: Option<(String, String)> = None;
     loop {
         let (findings, next) = context.page(filter, FindingSort::Severity, after.as_ref(), 128)?;
         for finding in findings {
@@ -116,7 +117,14 @@ pub(crate) fn write(
                     {
                         continue;
                     }
-                    row.filename = document.map(|doc| context.filename(doc)).transpose()?;
+                    row.filename = if let Some(doc) = document {
+                        if last_filename.as_ref().is_none_or(|(id, _)| id != doc) {
+                            last_filename = Some((doc.to_owned(), context.filename(doc)?));
+                        }
+                        last_filename.as_ref().map(|(_, filename)| filename.clone())
+                    } else {
+                        None
+                    };
                     if !params.without_values {
                         row.value = context
                             .reference_label(&evidence.reference)?
@@ -661,6 +669,38 @@ mod tests {
                 (b, format!("mnt_{:032x}", 1536))
             ]
         );
+    }
+
+    #[test]
+    fn rpt_001_unavailable_external_reference_clears_csv_navigation() {
+        let document = document_id(0);
+        let block = "blk_00000000000000000000000000000001";
+        let row: FindingExportRow = serde_json::from_value(json!({
+            "id": "fnd_00000000000000000000000000000001",
+            "type": "external_reference_honeytoken", "subkind": "hyperlink",
+            "severity": "medium", "score": 1.0, "confidence": 0.8, "state": "new",
+            "anchor": {"kind": "document", "key": document},
+            "evidence_count": 1, "document_count": 1, "unavailable": true,
+            "evidence": {
+                "role": "location", "hidden": "text", "unavailable": true,
+                "reference": {"kind": "external_reference", "document_id": document,
+                    "ref_kind": "hyperlink", "target_key": "fixture-target", "block_id": block}
+            }
+        }))
+        .unwrap();
+        let params = serde_json::from_value(json!({
+            "out": "evidence.csv", "rows": "evidence", "without_values": true
+        }))
+        .unwrap();
+        let mut output = Vec::new();
+        write_row(&mut output, &params, &row, &mut 0).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(
+            output.split(',').skip(14).take(4).collect::<Vec<_>>(),
+            ["\"\"", "\"\"", "\"\"", "\"text\""]
+        );
+        assert!(output.contains(&format!("\"\"block_id\"\":\"\"{block}\"\"")));
+        assert!(output.ends_with(",\"true\"\r\n"));
     }
 
     #[test]

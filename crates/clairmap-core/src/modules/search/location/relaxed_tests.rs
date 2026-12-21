@@ -178,7 +178,7 @@ fn prv_003_relaxed_and_strict_mentions_charge_the_shared_evidence_budget() {
         let loc =
             extract::evidence_location(&tx.query_view(), &fixture.relaxed)?.expect("已有测试提及");
         let updated =
-            parse::append_block_text_for_test(tx, &fixture.document, 0, &loc.block_id, &suffix)?;
+            parse::pad_block_text_for_test(tx, &fixture.document, 0, &loc.block_id, "", &suffix)?;
         assert_eq!(updated, 1);
         Ok::<_, SqlError>(())
     });
