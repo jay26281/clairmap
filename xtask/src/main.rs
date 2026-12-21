@@ -21,9 +21,11 @@ mod schema;
 mod storage_rules;
 mod trace;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
 
@@ -97,12 +99,13 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         可执行文件也报错（ADR-0026 补充：静态链接 C 运行库）。其他平台什么也不做
   checks                只跑秒级检查：fmt 与 schema / ontology / reqs / arch / trace（与 ci 开头的那几步是同一份定义）；
                         只改了文档的变更在 GitHub 工作流里跑它（docs-checks 任务），不构建核心、不跑 clippy 与 test
-  ci [--full] [--test-shard k/n]
+  ci [--full] [--test-shard k/n] [--timed-test-shards]
                         缺省为 PR 快档，跳过函数名以 slow_ci_ 开头的测试。--full 跑这些测试及额外的 clippy 与 worker 构建组合
                         先检查工具链与 Perl，再跑 checks；Windows 与 macOS 还构建桌面界面前端；然后 clippy、构建两种 worker、
                         eval-extract 与 eval-findings（快档跑样本，全档另跑行业与噪声）、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
                         两档都跑完整抽取语料与基线；快档的 worker 测试只跑一次（Linux 用 musl，Windows 用 MSVC，均带 test-kinds）
-                        --test-shard 按名称把工作区测试拆为 2、3 或 4 片，各片合起来等于不分片；快档共用检查由第一片负责
+                        --test-shard 按名称拆为 2、3 或 4 片，合起来等于不分片；快档共用检查由第一片负责
+                        两片时默认沿用旧过滤条件，--timed-test-shards 改用按历史用时分配的表
                         Linux 需安装 musl Rust 目标并用 Zig 0.17 构建 UnRAR（CLAIRMAP_ZIG 或 PATH）；CI 环境下构建带 --locked";
 
 fn main() -> ExitCode {
@@ -228,6 +231,7 @@ fn check_host_toolchain() -> Result<()> {
 struct TestShard {
     k: usize,
     n: usize,
+    timed: bool,
 }
 
 /// 保留既有 1/2、2/2 的分法。非核心测试也按同一过滤器分配。
@@ -243,51 +247,10 @@ const SHARD_FILTERS: &[&str] = &[
 /// 抵消第一片移走的导入长测和第二片其余 CLI 端到端测试的耗时。
 const WINDOWS_FAST_EXTRA_FILTERS: &[&str] = &["modules::graph", "modules::llm", "modules::parse"];
 
-// 三片把导入与沙箱长测交给第二片，给第一片的风险评测和 worker 测试留出时间。
-const THREE_SHARD_FILTERS: &[&[&str]] = &[
-    &[
-        "modules::extract",
-        "modules::project",
-        "modules::graph",
-        "modules::parse",
-        "doctor::tests",
-        "commands::rule_tests",
-    ],
-    &[
-        "modules::ingest",
-        "infra::sandbox",
-        "modules::llm",
-        "modules::rsk",
-        "slow_ci_ing_",
-        "slow_ci_nfr_005",
-    ],
-];
-
-// Windows 的旧补集较重。四片把核心重模块与相应的 CLI 端到端用例分开。
-const FOUR_SHARD_FILTERS: &[&[&str]] = &[
-    &[
-        "modules::extract",
-        "modules::project",
-        "modules::search",
-        "doctor::tests",
-        "commands::rule_tests",
-    ],
-    &[
-        "modules::ingest",
-        "infra::sandbox",
-        "modules::parse",
-        "slow_ci_ing_",
-        "slow_ci_nfr_005",
-    ],
-    &[
-        "modules::graph",
-        "modules::llm",
-        "modules::rsk",
-        "modules::resolve",
-        "grf_",
-        "llm_",
-    ],
-];
+// 表中只有正向过滤组，最后一片接收余下名称。
+static TIMED_SHARD_FILTERS: LazyLock<BTreeMap<String, Vec<Vec<String>>>> = LazyLock::new(|| {
+    toml::from_str(include_str!("../test-shards.toml")).expect("读取按用时分配的测试分片表")
+});
 
 /// 测试函数名的前缀。libtest 把被跳过的测试记为 filtered out。
 const SLOW_TEST_PREFIX: &str = "slow_ci_";
@@ -296,11 +259,13 @@ impl TestShard {
     /// 缺省不分片，出现分片参数时必须给出有效的片号与总片数。
     fn parse(args: &[String]) -> Result<Option<Self>> {
         const USAGE: &str = "用法：--test-shard k/n，n 为 2、3 或 4，k 为 1 到 n";
+        let timed = has_flag(args, "--timed-test-shards");
         let mut flags = args
             .iter()
             .enumerate()
             .filter(|(_, arg)| *arg == "--test-shard" || arg.starts_with("--test-shard="));
         let Some((index, flag)) = flags.next() else {
+            anyhow::ensure!(!timed, "{USAGE}");
             return Ok(None);
         };
         anyhow::ensure!(flag == "--test-shard" && flags.next().is_none(), "{USAGE}");
@@ -309,23 +274,28 @@ impl TestShard {
         let k = k.parse::<usize>().context(USAGE)?;
         let n = n.parse::<usize>().context(USAGE)?;
         anyhow::ensure!((2..=4).contains(&n) && (1..=n).contains(&k), "{USAGE}");
-        Ok(Some(Self { k, n }))
+        Ok(Some(Self { k, n, timed }))
     }
 
     /// 附加在 `cargo test ... --` 之后的参数。
     fn test_args(self, full: bool, os: sandbox_matrix::Os) -> Vec<String> {
-        let windows_words;
-        let windows_groups;
-        let groups: &[&[&str]] = match self.n {
-            2 if !full && os == sandbox_matrix::Os::Windows => {
-                windows_words = [SHARD_FILTERS, WINDOWS_FAST_EXTRA_FILTERS].concat();
-                windows_groups = [windows_words.as_slice()];
-                &windows_groups
-            }
-            2 => &[SHARD_FILTERS],
-            3 => THREE_SHARD_FILTERS,
-            4 => FOUR_SHARD_FILTERS,
-            _ => unreachable!("分片参数已经校验"),
+        let groups: Vec<Vec<&str>> = if self.n == 2 && !self.timed {
+            let extra = if !full && os == sandbox_matrix::Os::Windows {
+                WINDOWS_FAST_EXTRA_FILTERS
+            } else {
+                &[]
+            };
+            vec![SHARD_FILTERS.iter().chain(extra).copied().collect()]
+        } else {
+            let plan = match (self.n, os) {
+                (2, _) => "linux_two",
+                (_, sandbox_matrix::Os::Windows) => "windows",
+                _ => "linux_full",
+            };
+            TIMED_SHARD_FILTERS[plan][..self.n - 1]
+                .iter()
+                .map(|group| group.iter().map(String::as_str).collect())
+                .collect()
         };
 
         // 本组正向匹配，并排除前面各组。最后一片只排除前面的组。
@@ -661,16 +631,25 @@ mod tests {
             assert!(error.contains("--test-shard k/n"), "{args:?}: {error}");
         }
         assert!(super::TestShard::parse(&["--test-shard=0/3".into()]).is_err());
+        assert!(super::TestShard::parse(&["--timed-test-shards".into()]).is_err());
         assert!(
             super::TestShard::parse(&["--test-shard".into(), "1/2".into(), "--test-shard".into()])
                 .is_err()
         );
     }
 
-    fn shard_args(k: u8, n: u8, full: bool, os: super::sandbox_matrix::Os) -> Vec<String> {
-        let shard = super::TestShard::parse(&["--test-shard".into(), format!("{k}/{n}")])
-            .unwrap()
-            .unwrap();
+    fn shard_args(
+        k: u8,
+        n: u8,
+        full: bool,
+        os: super::sandbox_matrix::Os,
+        timed: bool,
+    ) -> Vec<String> {
+        let mut flags = vec!["--test-shard".into(), format!("{k}/{n}")];
+        if timed {
+            flags.push("--timed-test-shards".into());
+        }
+        let shard = super::TestShard::parse(&flags).unwrap().unwrap();
         let mut args = Vec::new();
         super::append_test_filters(&mut args, full, os, Some(shard));
         args
@@ -701,8 +680,8 @@ mod tests {
                     first.extend(["--skip", "slow_ci_"]);
                     second.extend(["--skip", "slow_ci_"]);
                 }
-                assert_eq!(shard_args(1, 2, full, os), first);
-                assert_eq!(shard_args(2, 2, full, os), second);
+                assert_eq!(shard_args(1, 2, full, os, false), first);
+                assert_eq!(shard_args(2, 2, full, os, false), second);
             }
         }
     }
@@ -731,8 +710,9 @@ mod tests {
             for full in [false, true] {
                 let mut unsharded = Vec::new();
                 super::append_test_filters(&mut unsharded, full, os, None);
-                for n in 2..=4 {
-                    let shards: Vec<_> = (1..=n).map(|k| shard_args(k, n, full, os)).collect();
+                for (n, timed) in [(2, false), (2, true), (3, true), (4, true)] {
+                    let shards: Vec<_> =
+                        (1..=n).map(|k| shard_args(k, n, full, os, timed)).collect();
                     let words: std::collections::BTreeSet<_> = shards
                         .iter()
                         .flatten()
@@ -760,10 +740,13 @@ mod tests {
                             .position(|args| libtest_selects(args, "a_new_unmatched_test")),
                         Some(usize::from(n - 1)),
                     );
+                    for group in &shards[..usize::from(n - 1)] {
+                        assert!(!group[1].starts_with('-'), "{os:?} {group:?}");
+                    }
                     if n > 2 {
-                        let overlap = "modules::extract::modules::ingest::a_test";
-                        assert!(libtest_selects(&shards[0], overlap));
-                        assert!(!libtest_selects(&shards[1], overlap));
+                        let overlap = format!("{}::{}::a_test", shards[0][1], shards[1][1]);
+                        assert!(libtest_selects(&shards[0], &overlap));
+                        assert!(!libtest_selects(&shards[1], &overlap));
                     }
                 }
             }

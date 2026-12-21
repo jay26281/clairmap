@@ -7,7 +7,7 @@
 # Linux 测试经 CLAIRMAP_OCR_MODELS 使用真实 OCR 模型，Ubuntu 24.04 另跑断网冒烟、明文扫描与覆盖率引导测试。
 # 全档在 Windows 第一片复验冒烟，另由 sandbox-matrix 和 windows-2022-checks 在一次性运行器上验证机器级配置。
 # 纯文档与仅界面 PR 使用下列独立任务。推送 main 的纯文档变更继续使用文档检查。
-# 工作区测试按名称分片，每个平台的各片互补。快档把共用检查交给第一片。
+# 工作区测试按历史用时与名称分片，每个平台的各片互补。快档把共用检查交给第一片。
 # 构建缓存由 main 保存，PR 和单独的机器级矩阵只读，同一平台共用 shared-key。
 #
 # 合并的门槛：分支保护只把最后的 gate 任务设为必需检查，由它核对各任务的结果（规则与自测在 scripts/ci-gate.sh）。
@@ -172,11 +172,14 @@ jobs:
                {"os":"windows-2022","k":1,"n":4},{"os":"windows-2022","k":2,"n":4},
                {"os":"windows-2022","k":3,"n":4},{"os":"windows-2022","k":4,"n":4}]'
           || github.event_name == 'push'
-          && '[{"os":"ubuntu-22.04","k":1,"n":2},{"os":"ubuntu-22.04","k":2,"n":2},
-               {"os":"ubuntu-24.04","k":1,"n":3},{"os":"ubuntu-24.04","k":2,"n":3},{"os":"ubuntu-24.04","k":3,"n":3},
+          && '[{"os":"ubuntu-22.04","k":1,"n":4},{"os":"ubuntu-22.04","k":2,"n":4},
+               {"os":"ubuntu-22.04","k":3,"n":4},{"os":"ubuntu-22.04","k":4,"n":4},
+               {"os":"ubuntu-24.04","k":1,"n":4},{"os":"ubuntu-24.04","k":2,"n":4},
+               {"os":"ubuntu-24.04","k":3,"n":4},{"os":"ubuntu-24.04","k":4,"n":4},
                {"os":"windows-2022","k":1,"n":4},{"os":"windows-2022","k":2,"n":4},
                {"os":"windows-2022","k":3,"n":4},{"os":"windows-2022","k":4,"n":4}]'
-          || '[{"os":"ubuntu-24.04","k":1,"n":3},{"os":"ubuntu-24.04","k":2,"n":3},{"os":"ubuntu-24.04","k":3,"n":3},
+          || '[{"os":"ubuntu-24.04","k":1,"n":4},{"os":"ubuntu-24.04","k":2,"n":4},
+               {"os":"ubuntu-24.04","k":3,"n":4},{"os":"ubuntu-24.04","k":4,"n":4},
                {"os":"windows-2022","k":1,"n":4},{"os":"windows-2022","k":2,"n":4},
                {"os":"windows-2022","k":3,"n":4},{"os":"windows-2022","k":4,"n":4}]') }}
     runs-on: ${{ matrix.os }}
@@ -242,7 +245,7 @@ jobs:
           node-version: 24
 
       - name: 构建与测试（cargo xtask ci）
-        run: cargo xtask ci ${{ github.event_name != 'pull_request' && '--full' || '' }} --test-shard ${{ format('{0}/{1}', matrix.k, matrix.n) }}
+        run: cargo xtask ci ${{ github.event_name != 'pull_request' && '--full' || '' }} --test-shard ${{ format('{0}/{1}', matrix.k, matrix.n) }} --timed-test-shards
 
       # 复用本片构建的 CLI 与独立保存的生产 worker，不在沙箱测试里重新构建。
       - name: M1 断网冒烟、网络观察与明文扫描（Linux）
@@ -592,8 +595,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: 闸门脚本自测
+        env:
+          SHARD_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
         run: ./.github/scripts/ci-gate.sh --self-test
 
       - name: 核对各任务的结果

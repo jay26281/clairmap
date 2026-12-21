@@ -1,0 +1,59 @@
+# 工作区测试用时分配表。每行是一片的正向名称过滤词，先命中者优先。
+# 末片接收其余名称。新增名称按相同规则定片，不推动已有测试换片。
+#
+# Windows 使用四轮全档的用时。用 libtest 的四线程、名称顺序和完成时间
+# 重建单条用时，与超过 60 秒提示推导出的用时相互核对。保留前三片原有
+# 的模块组，再按各轮峰值装箱余下大组。两个最长的命令慢测原来并行，
+# 放在同一片以保留并行收益。无逐例时间的步骤用二进制或任务用时。
+# 四轮估算峰值（分钟）：61.1 / 64.7 / 64.3 / 60.5。
+windows = [
+  [
+    "modules::extract", "modules::project", "modules::search",
+    "doctor::tests", "commands::rule_tests", "commands::extract_tests::",
+    "tests::slow_ci_plt_009_no_registered_command_prompts_without_a_terminal_and_destructive_ones_demand_yes",
+    "tests::config::sec_012_masking_help_matches_output_fields_when_the_setting_changes",
+  ],
+  [
+    "modules::ingest", "infra::sandbox", "modules::parse", "slow_ci_ing_", "slow_ci_nfr_005",
+    "slow_ci_plt_005_only_commands_declaring_needs_state_create_state",
+    "slow_ci_log_001_every_write_command_adds_audit_events",
+    "infra::db::", "modules::note::", "runtime::tests::",
+  ],
+  [
+    "modules::graph", "modules::llm", "modules::rsk", "modules::resolve", "grf_", "llm_",
+    "commands::parse::", "commands::key_tests::", "commands::config_tests::",
+    "commands::project_tests::", "commands::dict_tests::",
+  ],
+]
+
+# Ubuntu 快档原来第二片偏重。把下面几组交给第一片，
+# 以旧快档任务时间及全档同名测试速率估算约 39 / 43 分钟。
+linux_two = [
+  [
+    "modules::ingest", "modules::extract", "doctor::tests", "modules::project",
+    "infra::sandbox", "commands::rule_tests", "modules::graph", "modules::llm",
+    "modules::parse", "modules::search", "commands::log_tests::",
+  ],
+]
+
+# Ubuntu 全档第一片还运行风险评测和独立 worker 测试，留出固定开销。
+# 将导入、沙箱与模型相关的模块及余下的慢 CLI 测试分开。兼容旧两片参数
+# 的工作流曾单轮合计约 108 分钟，按 45 分钟目标使用四片。
+# 以旧末片任务时间减去测试时间来估算固定开销，第一片另留 12 分钟。
+# 缺逐例日志的组按同名测试的已知用时和核心测试中位数分摊旧片耗时。
+# 向上取整的估算峰值：22.04 为 33 / 33 / 36 / 31 分钟，
+# 24.04 为 37 / 30 / 41 / 41 分钟。
+linux_full = [
+  [
+    "modules::project", "doctor::tests", "commands::rule_tests", "modules::search",
+    "commands::log_tests::", "slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema",
+  ],
+  [
+    "modules::ingest", "modules::extract", "modules::parse", "slow_ci_ing_", "slow_ci_nfr_005",
+    "commands::parse::", "infra::db::",
+  ],
+  [
+    "infra::sandbox", "modules::graph", "modules::llm", "modules::rsk",
+    "slow_ci_plt_019_one_import_catches_up_all_five_segments",
+  ],
+]

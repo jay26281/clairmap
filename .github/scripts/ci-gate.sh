@@ -65,11 +65,15 @@ self_test_matrix() {
   python3 -I - "$(dirname -- "${BASH_SOURCE[0]}")/../workflows/ci.yml" <<'PY'
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tomllib
 
-workflow = Path(sys.argv[1]).read_text(encoding="utf-8")
+workflow_path = Path(sys.argv[1]).resolve()
+workflow = workflow_path.read_text(encoding="utf-8")
 jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S))
 # 这里只读 test 矩阵的三个 JSON 分支与 gate 的行内 needs。
 matrix = re.search(
@@ -85,8 +89,8 @@ if matrix is None or gate is None:
 
 expected = {
     "pull_request": {"ubuntu-24.04": 2, "windows-2022": 4},
-    "push": {"ubuntu-22.04": 2, "ubuntu-24.04": 3, "windows-2022": 4},
-    "workflow_dispatch": {"ubuntu-24.04": 3, "windows-2022": 4},
+    "push": {"ubuntu-22.04": 4, "ubuntu-24.04": 4, "windows-2022": 4},
+    "workflow_dispatch": {"ubuntu-24.04": 4, "windows-2022": 4},
 }
 rows = {
     event: json.loads(encoded)
@@ -122,6 +126,53 @@ for label, trial, trial_needs in [
     if matrix_error(trial, trial_needs) is None:
         sys.exit(f"自测不符：{label} 应当失败")
 print(f"矩阵自测通过（{len(rows)} 个事件、{sum(map(len, rows.values()))} 个分片、3 个反例）")
+
+# 只为新测试发用时表提示。名称已经命中一个组时，照常分给该组。
+test_function = re.compile(
+    r"^\s*#\[(?:test|\w+::test)(?:\([^\n]*\))?\][ \t]*\n"
+    r"(?:[ \t]*(?:#\[[^\n]*\]|//[^\n]*)[ \t]*\n)*"
+    r"[ \t]*(?:pub(?:\([^)]*\))? +)?(?:async +)?fn +(\w+)\b",
+    re.M,
+)
+
+
+def new_unmeasured_tests(before, after, measured_names):
+    return set(test_function.findall(after)) - set(test_function.findall(before)) - measured_names
+
+
+sample = "#[test]\nfn existing() {}\n"
+sample_after = sample + "#[test]\n#[cfg(unix)]\nfn added() {}\nfn helper() {}\n"
+if new_unmeasured_tests(sample, sample_after, set()) != {"added"}:
+    sys.exit("自测不符：须识别新增测试函数")
+if new_unmeasured_tests(sample, sample_after, {"added"}):
+    sys.exit("自测不符：已有用时记录的测试无需提醒")
+
+if base := os.environ.get("SHARD_DIFF_BASE"):
+    root = workflow_path.parents[2]
+    if not base.strip("0"):
+        base = "origin/main"
+
+    def git_output(*args):
+        return subprocess.run(
+            ["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
+        ).stdout
+
+    table = tomllib.loads((root / "xtask/test-shards.toml").read_text(encoding="utf-8"))
+    measured_names = {
+        word.rsplit("::", 1)[-1]
+        for groups in table.values()
+        for group in groups
+        for word in group
+    }
+    before, after = [], []
+    for path in git_output("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--", "crates", "xtask").split("\0"):
+        if path.endswith(".rs"):
+            before.append(git_output("show", f"{base}:{path}"))
+            after.append(git_output("show", f"HEAD:{path}"))
+    unmeasured = new_unmeasured_tests("\n".join(before), "\n".join(after), measured_names)
+    if unmeasured:
+        names = "、".join(sorted(unmeasured)[:8])
+        print(f"::warning title=分片用时表::新增 {len(unmeasured)} 条未逐例定权的测试（{names}）。按名称规则定片，请核对耗时并更新分配表。")
 PY
 }
 
