@@ -393,7 +393,11 @@ fn command_help(command: &Command, path: &[String]) -> String {
         out.push_str(&masking_help());
     }
     if matches!(name.as_str(), "qa.ask" | "finding.export") {
-        out.push_str("拆分确认：用原参数在交互终端发起，看到拆分提示后输入 yes，在同一次调用内重试。\n非交互、--json 和 --quiet 调用直接交付拆分错误。凭据限本次调用，实体命令可直接使用 --current。\n\n");
+        out.push_str("拆分确认：用原参数在交互终端发起，看到拆分提示后输入 yes，在同一次调用内重试。\n非交互、--json 和 --quiet 调用直接交付拆分错误。凭据限本次调用，实体命令可直接使用 --current。\n");
+        if name == "qa.ask" {
+            out.push_str("从管道改为交互时，同时去掉 --stdin，在终端里重新输入问题。\n");
+        }
+        out.push('\n');
     }
     if name == "search.project-text" {
         out.push_str("单份资料超过 8 个窗口时，可用 clairmap search text <词> --doc <文档> --limit 200 查看命中。\n");

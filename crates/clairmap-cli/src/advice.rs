@@ -1,10 +1,17 @@
 //! 将核心的结构化提示呈现为可复制的命令行建议。
 
-use clairmap_contracts::cli::CommandAdvice;
+use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use clairmap_core::text::safe_display;
 use serde_json::Value;
 
-pub(crate) fn explain_noninteractive_split(advice: &mut CommandAdvice) {
+pub(crate) fn explain_split_retry(
+    code: ErrorCode,
+    advice: Option<&mut CommandAdvice>,
+    qa_from_stdin: bool,
+) {
+    let Some(advice) = advice.filter(|_| code == ErrorCode::EntityIdSplit) else {
+        return;
+    };
     let old = advice
         .params
         .get("requested_entity_id")
@@ -29,6 +36,11 @@ pub(crate) fn explain_noninteractive_split(advice: &mut CommandAdvice) {
             .push_str(" 请在交互终端里重跑这条命令（去掉 --json 和 --quiet），并按提示确认。");
     } else {
         advice.message.push_str(" 核对编号后，在交互终端里重跑这条命令（去掉 --json 和 --quiet），如有确认提示请按提示确认。");
+    }
+    if qa_from_stdin {
+        advice
+            .message
+            .push_str(" 同时去掉 --stdin，在终端里重新输入问题。");
     }
     if let Some(old) = old {
         advice

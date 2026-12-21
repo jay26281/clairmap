@@ -598,31 +598,51 @@ fn assert_split_about_refused(smaller: bool) {
 
 #[test]
 fn ers_005_qa_refuses_send_if_about_splits_after_turn_started() {
-    use clairmap_contracts::ir::BlockKind;
+    assert_split_after_start(false, false);
+}
 
+#[test]
+fn ers_005_qa_requires_fresh_confirmation_if_split_destination_is_uncertain_after_start() {
+    assert_split_after_start(false, true);
+}
+
+#[test]
+fn ers_005_qa_requires_a_fresh_request_if_smaller_id_splits_after_start() {
+    assert_split_after_start(true, false);
+}
+
+fn assert_split_after_start(smaller: bool, lose_successor: bool) {
     let project = TestProject::new();
     let engine = project.env.engine();
     let server = FakeServer::start(|_, _| no_calls(false));
     add_config(&engine, "qa-split", &server.base_url(), json!({}));
-    let dir = tempfile::tempdir().unwrap();
-    let docs = ["测试节点 198.51.100.42", "测试节点 198.51.100.77"].map(|text| {
-        let path = dir.path().join(format!("{text}.txt"));
-        std::fs::write(&path, text).unwrap();
-        accuracy::import(
-            &engine,
+    let notes = ["测试节点 198.51.100.42", "测试节点 198.51.100.77"].map(|text| {
+        let note = command(&engine, "note.add", json!({"text":text,"no_parse":true}));
+        crate::modules::graph::stage_paragraphs(
             &project.session,
-            &path,
-            [(BlockKind::Paragraph, text.to_owned())],
-        )
+            note["document_id"].as_str().unwrap(),
+            1,
+            false,
+            &[text],
+        );
+        note
     });
     command(&engine, "pipeline.run", json!({}));
-    let mut ids = docs.map(|doc| {
-        let entities = command(&engine, "entity.list", json!({"doc":doc,"type":"ip"}));
-        entities["items"][0]["id"].as_str().unwrap().to_owned()
+    let mut pair = notes.map(|note| {
+        let entities = command(
+            &engine,
+            "entity.list",
+            json!({"doc":note["document_id"],"type":"ip"}),
+        );
+        (
+            entities["items"][0]["id"].as_str().unwrap().to_owned(),
+            note["note_id"].clone(),
+        )
     });
-    ids.sort();
-    let [a, b] = ids;
-    let detail = command(&engine, "entity.show", json!({"id":b}));
+    pair.sort_by(|a, b| a.0.cmp(&b.0));
+    let [(a, note_a), (b, note_b)] = pair;
+    let (old, note_id) = if smaller { (&a, note_a) } else { (&b, note_b) };
+    let detail = command(&engine, "entity.show", json!({"id":old}));
     let mention = detail["evidence"][0]["mention_id"].as_str().unwrap();
     command(&engine, "entity.merge", json!({"a":a,"b":b}));
     command(&engine, "pipeline.run", json!({}));
@@ -634,16 +654,25 @@ fn ers_005_qa_refuses_send_if_about_splits_after_turn_started() {
         .env
         .engine()
         .with_via(clairmap_contracts::audit::Via::Gui);
+    let params = json!({"conversation_id":conversation,"question":QUESTION,
+        "about":{"type":"entity","id":old},"config":"qa-split"});
     let reply = gui
         .run_command_with_qa_stream(
             "qa.ask",
-            json!({"conversation_id":conversation,"question":QUESTION,
-                "about":{"type":"entity","id":b},"config":"qa-split"}),
+            params.clone(),
             |event| {
                 if matches!(event, QaStreamEvent::Started { .. }) {
                     let split =
                         command(&engine, "entity.split", json!({"id":a,"mention":[mention]}));
                     successor = Some(split["basis_entity_ids"][1].clone());
+                    if lose_successor {
+                        let history = command(&engine, "note.history", json!({"note":note_id}));
+                        command(&engine, "note.edit", json!({"note":note_id,
+                            "base_version":history["versions"][0]["version_id"], "text":"修订移除节点信息","no_parse":true}));
+                        command(&engine, "pipeline.run", json!({}));
+                        command(&engine, "finding.run", json!({"all":true}));
+                        command(&engine, "pipeline.run", json!({}));
+                    }
                 }
             },
         )
@@ -652,14 +681,36 @@ fn ers_005_qa_refuses_send_if_about_splits_after_turn_started() {
     let error = reply.error.expect("发送前应拒绝旧编号");
     assert_eq!(serde_json::to_value(error.code).unwrap(), "ENTITY_ID_SPLIT");
     assert!(gui.take_notices().contains(&error.message));
-    assert_eq!(
-        error.advice.unwrap().params["successor_entity_ids"],
-        json!([successor])
+    let advice = error.advice.unwrap();
+    let mut destinations = if lose_successor {
+        vec![json!(a)]
+    } else {
+        vec![successor]
+    };
+    if smaller {
+        destinations.push(json!(a));
+        destinations.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    }
+    assert_eq!(advice.params["successor_entity_ids"], json!(destinations));
+    assert_ne!(advice.params.get("can_confirm_current"), Some(&json!(true)));
+    assert!(!advice.params.contains_key("current_confirmation"));
+    assert!(
+        advice.message.contains("重新发起问答"),
+        "{}",
+        advice.message
     );
+    assert!(!advice.message.contains("--current"));
     assert!(server.seen().is_empty());
+    assert_eq!(reply.data["status"], "failed");
     let show = command(&engine, "qa.show", json!({"conversation_id":conversation}));
     assert_eq!(show["turns"][0]["status"], "failed");
     assert_eq!(show["turns"][0]["egress_attempted"], false);
+    if lose_successor {
+        let fresh = gui.run_command("qa.ask", params).unwrap_err();
+        let advice = fresh.advice.unwrap();
+        assert_eq!(advice.params["can_confirm_current"], true);
+        assert!(advice.params["current_confirmation"].is_string());
+    }
 }
 
 #[test]

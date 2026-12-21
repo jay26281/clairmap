@@ -453,7 +453,9 @@ fn engine_command(
     });
     let mut hints = Vec::new();
     let console = context.terminal.console;
-    let split_confirmation = matches!(spec.name, "qa.ask" | "finding.export");
+    let qa_ask = spec.name == "qa.ask";
+    let qa_from_stdin = qa_ask && params["stdin"] == true;
+    let split_confirmation = qa_ask || spec.name == "finding.export";
     let can_prompt_split =
         split_confirmation && !context.json && !context.quiet && console.interactive();
     let mut preview_error = None;
@@ -522,7 +524,10 @@ fn engine_command(
                 "project.stats" | "client.info" | "search.index-status"
             ));
     let mut output = match result {
-        Ok(reply) => {
+        Ok(mut reply) => {
+            if qa_ask && let Some(error) = &mut reply.error {
+                advice::explain_split_retry(error.code, error.advice.as_deref_mut(), qa_from_stdin);
+            }
             if let Some(mut probe) = search_mask_probe
                 && let Some(project) = render::search::window_limited_project(&reply.data)
             {
@@ -569,12 +574,8 @@ fn engine_command(
             output
         }
         Err(mut error) => {
-            if split_confirmation
-                && !can_prompt_split
-                && error.code == ErrorCode::EntityIdSplit
-                && let Some(advice) = &mut error.advice
-            {
-                advice::explain_noninteractive_split(advice);
+            if split_confirmation && !can_prompt_split {
+                advice::explain_split_retry(error.code, error.advice.as_deref_mut(), qa_from_stdin);
             }
             error_output_with_advice(&error, context.json, &notice_advice)
         }

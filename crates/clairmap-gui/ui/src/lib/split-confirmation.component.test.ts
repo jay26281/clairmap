@@ -126,9 +126,9 @@ function editValue(control: HTMLSelectElement | HTMLTextAreaElement, value: stri
 
 const confirmKey = "entity.split.use_current";
 
-function mountChat() {
+function mountChat(anchor: QaAbout | null = entity) {
   const root = document.body.appendChild(document.createElement("div"));
-  const about = fromStore(writable<{ value: QaAbout; text: string } | null>({ value: entity, text: "测试实体" }));
+  const about = fromStore(writable<{ value: QaAbout; text: string } | null>(anchor ? { value: anchor, text: "测试实体" } : null));
   const chat = mount(QaChat, { target: root, props: {
     get about() { return about.current; }, onClearAbout: () => { about.current = null; },
   } });
@@ -155,8 +155,8 @@ function qaArgs() {
   return callStreaming.mock.lastCall?.[1] as Record<string, unknown> | undefined;
 }
 
-function egressBadge(model: HTMLSelectElement): string | undefined {
-  return descendants(model.parentNode!).find((element) => element.tagName === "SPAN"
+function egressBadge(control: HTMLElement): string | undefined {
+  return descendants(control.parentNode!).find((element) => element.tagName === "SPAN"
     && element.getAttribute("class") === "tag warn")?.textContent?.trim();
 }
 
@@ -187,6 +187,7 @@ describe("问答组件的确认重试", () => {
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
       expect(qaArgs()?.config).toBe("remote");
       expect(egressBadge(model)).toBe(t("qa.egress"));
+      expect(egressBadge(button(root, confirmKey)!)).toBe(t("qa.egress"));
     } finally {
       await unmount(chat);
       root.remove();
@@ -213,6 +214,7 @@ describe("问答组件的确认重试", () => {
       await sendOriginalQuestion(root, config);
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
       expect(egressBadge(model)).toBe(t("qa.egress"));
+      expect(egressBadge(button(root, confirmKey)!)).toBe(t("qa.egress"));
     } finally {
       await unmount(chat);
       root.remove();
@@ -232,10 +234,60 @@ describe("问答组件的确认重试", () => {
       click(root, "qa.retry");
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
       expect(qaArgs()).toEqual({ project: "project", conversation_id: "conversation", retry_of: originalTurn.turn_id });
-      expect(egressBadge(model)).toBe(t("qa.egress"));
+      expect(egressBadge(model)).toBeUndefined();
+      expect(model.parentNode?.textContent).toContain(t("llm.kind.local"));
+      expect(egressBadge(button(root, confirmKey)!)).toBe(t("qa.egress"));
     } finally {
       await unmount(chat);
       root.remove();
+    }
+  });
+
+  // REQ: LLM-002
+  test.each([
+    { name: "普通发送", action: "qa.send", localTarget: false },
+    { name: "确认重试", action: confirmKey, localTarget: true },
+  ] as const)("等本机原轮确认时，$name 标明实际发送去向", async ({ action, localTarget }) => {
+    activeDefault = "external";
+    const localTurn: QaTurn = { ...originalTurn, model: { ...originalTurn.model, config_id: "local", config_name: "local", destination: "local" } };
+    shownTurns = [localTurn];
+    const { openConversation } = await import("./qa-state.svelte");
+    await openConversation(conversation.conversation_id);
+    const { root, chat } = mountChat(null);
+    const local = await listenOnLoopback();
+    const hosted = await listenOnLoopback();
+    try {
+      callStreaming.mockImplementation(async (_name: string, args) => {
+        if (args.retry_of === originalTurn.turn_id && !args.current) return rejected;
+        const inherited = args.retry_of ? localTurn.model.config_name : activeDefault;
+        const target = (args.config ?? inherited) === "local" ? local : hosted;
+        for (const phase of ["plan", "answer"]) {
+          await fetch(target.url, { method: "POST", body: JSON.stringify({ phase, question: args.question ?? originalTurn.question }) });
+        }
+        return ok();
+      });
+      await vi.waitFor(() => expect(button(root, "qa.retry")).toBeDefined());
+      click(root, "qa.retry");
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      const model = labeled<HTMLSelectElement>(root, "qa.model");
+      const sendBadge = egressBadge(model);
+      const confirmTarget = button(root, confirmKey)?.parentNode?.textContent;
+      click(root, action);
+      await vi.waitFor(() => expect(local.count() + hosted.count()).toBe(2));
+      expect({ local: local.count(), hosted: hosted.count() }).toEqual({ local: localTarget ? 2 : 0, hosted: localTarget ? 0 : 2 });
+      const delivered = localTarget ? local.bodies() : hosted.bodies();
+      expect(delivered.map((body) => JSON.parse(body).question)).toEqual([originalTurn.question, originalTurn.question]);
+      if (localTarget) {
+        expect(qaArgs()).toMatchObject({ retry_of: originalTurn.turn_id, current: true });
+        expect(confirmTarget).toContain(t("llm.kind.local"));
+      } else {
+        expect(qaArgs()).toEqual({ project: "project", conversation_id: "conversation", question: originalTurn.question });
+        expect(sendBadge).toBe(t("qa.egress"));
+      }
+    } finally {
+      await unmount(chat);
+      root.remove();
+      await Promise.all([local.close(), hosted.close()]);
     }
   });
 
@@ -389,18 +441,30 @@ describe("问答组件的确认重试", () => {
 
 async function listenOnLoopback() {
   const module = "node:http";
+  type Request = {
+    on(event: "data", handler: (bytes: Uint8Array) => void): void;
+    on(event: "end", handler: () => void): void;
+  };
   const { createServer } = await import(/* @vite-ignore */ module) as {
-    createServer(handler: (request: unknown, response: { end(): void }) => void): {
+    createServer(handler: (request: Request, response: { end(): void }) => void): {
       listen(port: number, host: string, callback: () => void): void;
       address(): { port: number };
       close(callback: () => void): void;
     };
   };
-  let count = 0;
-  const server = createServer((_request, response) => { count += 1; response.end(); });
+  const bodies: string[] = [];
+  const server = createServer((request, response) => {
+    const decoder = new TextDecoder();
+    let body = "";
+    request.on("data", (bytes) => { body += decoder.decode(bytes, { stream: true }); });
+    request.on("end", () => {
+      bodies.push(body + decoder.decode());
+      response.end();
+    });
+  });
   const host = "127.0.0.1";
   await new Promise<void>((resolve) => server.listen(0, host, resolve));
-  return { url: `http://${host}:${server.address().port}`, count: () => count,
+  return { url: `http://${host}:${server.address().port}`, count: () => bodies.length, bodies: () => bodies,
     close: () => new Promise<void>((resolve) => server.close(resolve)) };
 }
 

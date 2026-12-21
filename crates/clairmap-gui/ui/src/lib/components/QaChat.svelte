@@ -79,7 +79,7 @@
   const owner = Symbol();
   const pendingRequest = $derived(qa.currentRetry?.owner === owner ? qa.currentRetry.request : undefined);
   const pendingModel = $derived((pendingRequest?.config ?? pendingRequest?.inheritedConfig)?.toLowerCase());
-  const sendTarget = $derived(pendingModel ? models?.configs.find((entry) => entry.name.toLowerCase() === pendingModel) : chosen);
+  const retryTarget = $derived(pendingModel ? models?.configs.find((entry) => entry.name.toLowerCase() === pendingModel) : chosen);
   let modelRead = 0;
   function composerOptions() {
     return { owner, about: about?.value, config: selectedConfig };
@@ -351,16 +351,21 @@
   <div class="qa-composer">
     <ErrorBox error={qa.error} />
     {#if qa.error && canRetryCurrent({ ...composerOptions(), question: draft })}
-      <button type="button" disabled={qa.busy || projectArchived()} onclick={async () => {
-        const pending = qa.currentRetry;
-        if (!await refreshModels() || pending !== qa.currentRetry) return;
-        const composer = { ...composerOptions(), question: draft };
-        if (canRetryCurrent(composer)) {
-          const sending = retryCurrent(composer);
-          draft = "";
-          await sending;
-        }
-      }}>{t("entity.split.use_current")}</button>
+      <div class="row">
+        <button type="button" disabled={qa.busy || projectArchived()} onclick={async () => {
+          const pending = qa.currentRetry;
+          if (!await refreshModels() || pending !== qa.currentRetry) return;
+          const composer = { ...composerOptions(), question: draft };
+          if (canRetryCurrent(composer)) {
+            const sending = retryCurrent(composer);
+            draft = "";
+            await sending;
+          }
+        }}>{t("entity.split.use_current")}</button>
+        {#if retryTarget}
+          <span class="tag" class:warn={retryTarget.kind !== "local"}>{t(retryTarget.kind === "local" ? "llm.kind.local" : "qa.egress")}</span>
+        {/if}
+      </div>
     {/if}
     {#if about}
       <div class="qa-about">
@@ -392,8 +397,10 @@
           {/each}
         </select>
       {/if}
-      {#if sendTarget && sendTarget.kind !== "local"}
+      {#if chosen && chosen.kind !== "local"}
         <span class="tag warn">{t("qa.egress")}</span>
+      {:else if pendingRequest && chosen?.kind === "local"}
+        <span class="tag">{t("llm.kind.local")}</span>
       {/if}
       <span class="spacer"></span>
       {#if qa.live}

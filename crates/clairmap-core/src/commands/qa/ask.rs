@@ -29,7 +29,7 @@ use super::{
 use crate::{
     commands::{
         QaSink,
-        entity::{decision_error, split_notice, split_request_error},
+        entity::{self, split_notice, split_request_error},
         ingest::write_session,
         lifecycle::mutation_lock,
         qa_tools::{Proof, Tools, proof_key},
@@ -138,6 +138,20 @@ fn check_about_read(
             .map_err(decision_error);
     }
     Ok(None)
+}
+
+fn decision_error(error: EntityDecisionError) -> CommandError {
+    let EntityDecisionError::SplitId(split) = error else {
+        return entity::decision_error(error);
+    };
+    // 发送准入复核时已不能恢复原轮。新请求重新核对去向，并在仍可确认时签发凭据。
+    let mut error = split_request_error(split, None);
+    let guidance = " 请核对编号后重新发起问答，按新请求的提示操作。";
+    error.message.push_str(guidance);
+    if let Some(advice) = &mut error.advice {
+        advice.message.push_str(guidance);
+    }
+    error
 }
 
 fn about_write_error(error: WriteError<EntityDecisionError>) -> CommandError {

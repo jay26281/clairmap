@@ -93,7 +93,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 
 `ENTITY_ID_SPLIT` 的 `error.advice.params.successor_entity_ids` 只列已核实的编号，没有能核实的编号时是空数组。数组第一项可能就是请求的旧编号，调用方应核对 `entity show` 的提示，由用户选择后再重试。只有 `can_confirm_current: true` 才能明确选当前一方。Schema 要求提供确认时带有 `current_entity_id` 或至少一个已核实的后继。只判断非零退出码的旧客户端仍能判断失败。穷举退出码或按旧版严格 v1 Schema（如 `fe032213`）校验的客户端需要补兜底或升级，旧版 Schema 不接受 `ENTITY_ID_SPLIT`。
 
-实体命令可直接加 `--current`。问答和导出须用原参数在交互终端发起，看到拆分提示后输入 `yes`，由 CLI 在同一次调用内确认重试。非交互、`--json` 和 `--quiet` 调用直接交付错误，凭据仅在签发的进程内有效。问答与导出的统一命令参数 `current: true` 和 `current_confirmation` 必须成对提供，详见第 15.2 节。
+实体命令可直接加 `--current`。问答和导出须在交互终端发起，看到拆分提示后输入 `yes`，由 CLI 在同一次调用内确认重试。问答从管道切换到交互时，去掉 `--stdin` 并在终端重新输入问题。非交互、`--json` 和 `--quiet` 调用直接交付错误，凭据仅在签发的进程内有效。问答与导出的统一命令参数 `current: true` 和 `current_confirmation` 必须成对提供，详见第 15.2 节。
 
 `extract run`、`search index-run`、`pipeline run`（第 18.5 节）、`finding run`（第 19.5 节）和 `llm test` 被 Ctrl-C 中断并优雅收尾时以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。优雅收尾时命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
 
@@ -1202,6 +1202,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **导出与问答**也遵循上述规则。凭据归本项目和签发它的桌面窗口或 CLI 进程所有，五分钟到期。核心核实作用域后立即消耗有效凭据，即使随后业务校验失败或缺少 `current: true`。CLI 在交互终端显示拆分提示，输入 `yes` 后在同一次调用中回传。`--json`、`--quiet` 和非交互运行直接交付错误。统一命令参数 `current: true` 和从 `error.advice.params.current_confirmation` 取得的 `current_confirmation` 必须成对提供。CLI 回包中的凭据仅限同一进程使用。
 - 缺少凭据或核对失败返回 `CONFLICT`（退出码 4）。错误和审计用 `confirmation_reason` 说明模型配置、题目、实体、导出选项、过期、已用过或项目与客户端不匹配等原因。审计的 `confirmation_result` 记录 `verified`、`missing` 或 `mismatch`，拒绝时仅记录原因类别。用户在当前客户端重新发起请求即可核对新的提示。
 - `finding export --entity` 在建文件前的取数快照内按实体去向、筛选、选项和目标文件核对凭据。`qa ask --about entity:<实体 ID>` 和继承实体主题的重试按题目、原轮及实体去向和实际模型配置核对凭据，模型配置包含 ID、端点与版本。问答在保存轮次前核对，每次向模型发送前复核实体和模型，重新生成也须取得自己的凭据。桌面在这两个入口提供同样的确认重试按钮。当前表单或实际模型变化后应重新核对。
+- 已开轮的问答在发送前发现实体拆分时，退出码 15 与失败终态一并交付。通过 `entity show` 核对编号后重新发起问答。新请求若仍可确认，会一并提供 `can_confirm_current: true` 和凭据。
 
 ### 15.3 关系与共用分页
 

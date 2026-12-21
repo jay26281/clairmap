@@ -2,7 +2,10 @@
 
 mod common;
 
-use common::{Sandbox, assert_matches_schema, schema_errors, split_entity_pair};
+use std::sync::{Arc, OnceLock};
+
+use clairmap_core::test_support::{LoopbackModel, ModelFixtureResponse, stage_graph_fixture_note};
+use common::{Run, Sandbox, assert_matches_schema, schema_errors, split_entity_pair};
 use serde_json::json;
 
 #[test]
@@ -54,6 +57,12 @@ fn ers_005_noninteractive_split_errors_explain_how_to_confirm_and_compare() {
         let text = run(&args).exits(15);
         assert!(text.stdout.is_empty());
         check_guidance(&text.stderr);
+        if question.is_some() {
+            assert!(
+                text.stderr
+                    .contains("同时去掉 --stdin，在终端里重新输入问题")
+            );
+        }
         args.push("--json");
         let envelope = run(&args).exits(15).envelope();
         assert_matches_schema("cli.envelope", &envelope);
@@ -67,6 +76,168 @@ fn ers_005_noninteractive_split_errors_explain_how_to_confirm_and_compare() {
         );
     }
     assert!(!path.exists());
+}
+
+#[test]
+fn ers_005_qa_split_during_turn_keeps_json_terminal_and_fresh_request_guidance() {
+    let (run, old, destination) = qa_split_during_turn(false);
+    let envelope = run.exits(15).envelope();
+    assert_matches_schema("cli.envelope", &envelope);
+    assert_eq!(envelope["data"]["status"], "failed");
+    assert_eq!(envelope["data"]["reason"], "source_changed");
+    assert_eq!(envelope["error"]["code"], "ENTITY_ID_SPLIT");
+    let advice = &envelope["error"]["advice"];
+    assert_eq!(
+        advice["params"]["successor_entity_ids"],
+        json!([destination])
+    );
+    assert!(advice["params"]["current_confirmation"].is_null());
+    assert_ne!(advice["params"]["can_confirm_current"], true);
+    check_qa_split_retry_text(advice["message"].as_str().unwrap(), &old, &destination);
+}
+
+#[test]
+fn ers_005_qa_smaller_id_split_during_turn_keeps_text_terminal_and_guidance() {
+    let (run, old, destination) = qa_split_during_turn(true);
+    let run = run.exits(15);
+    assert!(run.stdout.contains("本轮未提交回答"), "{}", run.stdout);
+    check_qa_split_retry_text(&run.stderr, &old, &destination);
+}
+
+fn check_qa_split_retry_text(text: &str, old: &str, destination: &str) {
+    assert!(text.contains("重新发起问答"), "{text}");
+    assert!(text.contains("在交互终端里重跑这条命令"), "{text}");
+    assert!(
+        text.contains("同时去掉 --stdin，在终端里重新输入问题"),
+        "{text}"
+    );
+    for id in [old, destination] {
+        assert!(
+            text.contains(&format!("clairmap entity show {id}")),
+            "{text}"
+        );
+    }
+    assert!(!text.contains("--current"), "{text}");
+}
+
+fn qa_split_during_turn(smaller: bool) -> (Run, String, String) {
+    let s = Arc::new(Sandbox::new("qa-split-during-turn"));
+    s.init();
+    let split_setup = Arc::new(OnceLock::<[String; 3]>::new());
+    let destination = Arc::new(OnceLock::new());
+    let model = {
+        let s = Arc::clone(&s);
+        let split_setup = Arc::clone(&split_setup);
+        let destination = Arc::clone(&destination);
+        LoopbackModel::start(move |request, _| {
+            assert_ne!(request.body["stream"], true);
+            let [root, note, mention] = split_setup.get().expect("已准备拆分夹具");
+            let split = s.json_data(&["entity", "split", root, "--mention", mention]);
+            let id = if smaller {
+                split["basis_entity_ids"][1].as_str().unwrap().to_owned()
+            } else {
+                let history = s.json_data(&["note", "history", note]);
+                let base = history["versions"][0]["version_id"].as_str().unwrap();
+                s.run_stdin(
+                    &[
+                        "note",
+                        "edit",
+                        note,
+                        "--base-version",
+                        base,
+                        "--text",
+                        "-",
+                        "--no-parse",
+                        "--json",
+                    ],
+                    "修订移除节点信息".as_bytes(),
+                )
+                .success();
+                s.json_data(&["pipeline", "run"]);
+                s.json_data(&["finding", "run", "--all"]);
+                s.json_data(&["pipeline", "run"]);
+                root.clone()
+            };
+            assert!(destination.set(id).is_ok(), "只应收到规划请求");
+            let response = r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}"#;
+            ModelFixtureResponse::Raw(format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                response.len()
+            ).into_bytes())
+        })
+    };
+    let endpoint = model.base_url();
+    s.json_data(&[
+        "llm",
+        "config-add",
+        "fixture",
+        "--base-url",
+        &endpoint,
+        "--protocol",
+        "openai",
+        "--model",
+        "fixture",
+        "--tier",
+        "1",
+    ]);
+    let notes = ["测试节点 198.51.100.42", "测试节点 198.51.100.77"].map(|text| {
+        let note = s
+            .run_stdin(
+                &["note", "add", "--text", "-", "--no-parse", "--json"],
+                text.as_bytes(),
+            )
+            .success()
+            .data();
+        stage_graph_fixture_note(&s.engine(), note["document_id"].as_str().unwrap(), text);
+        note
+    });
+    s.json_data(&["pipeline", "run"]);
+    let mut pair = notes.map(|note| {
+        let doc = note["document_id"].as_str().unwrap();
+        let entities = s.json_data(&["entity", "list", "--type", "ip", "--doc", doc]);
+        let id = entities["items"][0]["id"].as_str().unwrap().to_owned();
+        (id, note["note_id"].as_str().unwrap().to_owned())
+    });
+    pair.sort_by(|a, b| a.0.cmp(&b.0));
+    let [(a, note_a), (b, note_b)] = pair;
+    let (old, note) = if smaller {
+        (&a, &note_a)
+    } else {
+        (&b, &note_b)
+    };
+    let detail = s.json_data(&["entity", "show", old]);
+    let mention = detail["evidence"][0]["mention_id"].as_str().unwrap();
+    s.json_data(&["entity", "merge", &a, &b]);
+    s.json_data(&["pipeline", "run"]);
+    let merged = s.json_data(&["entity", "show", old]);
+    let first = &merged["evidence"][0];
+    let located = s.json_data(&[
+        "doc",
+        "locate",
+        first["document_id"].as_str().unwrap(),
+        "--mention",
+        first["mention_id"].as_str().unwrap(),
+    ]);
+    assert_eq!(located["state"], "exact", "需有可定位的问答证据：{located}");
+    let conversation = s.json_data(&["qa", "create"]);
+    let conversation = conversation["conversation_id"].as_str().unwrap();
+    let about = format!("entity:{old}");
+    let mut args = vec!["qa", "ask", conversation, "--about", &about, "--stdin"];
+    if !smaller {
+        args.push("--json");
+    }
+    split_setup
+        .set([a.clone(), note.clone(), mention.to_owned()])
+        .unwrap();
+    let run = s.run_stdin(&args, "示例问题".as_bytes());
+    assert_eq!(model.seen().len(), 1, "拆分后本轮只应发送规划请求");
+    let destination = destination
+        .get()
+        .unwrap_or_else(|| panic!("模型未完成规划请求，CLI 回包：{run:?}"));
+    let history = s.json_data(&["qa", "show", conversation]);
+    assert_eq!(history["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(history["turns"][0]["status"], "failed");
+    (run, old.clone(), destination.clone())
 }
 
 #[test]
