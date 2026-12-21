@@ -18,7 +18,10 @@ use super::store::{self, Basis};
 use crate::infra::db::{Query, SqlError, enum_text};
 use crate::modules::{extract, ingest};
 
+mod location;
 mod ranked;
+use location::{LocationBlocks, LocationGroups};
+pub(in crate::modules) use location::{LocationGroup, LocationGroupKind, entities_at_mention};
 pub(crate) use ranked::{EntityRanking, fold as fold_entity_query, ranked_entity_page};
 
 /// 只在条目边界让出；硬中断标志专用于 SQLite 在组装一条记录时触及期限。
@@ -67,6 +70,9 @@ pub(crate) struct Snapshot<'a, 'db> {
     live_endpoints: RefCell<HashMap<String, Option<LiveEndpoint>>>,
     live_endpoint_bytes: Cell<usize>,
     mentions: RefCell<HashMap<String, Option<Rc<extract::EvidenceLocation>>>>,
+    mention_bytes: Cell<usize>,
+    location_groups: RefCell<LocationGroups>,
+    location_blocks: RefCell<LocationBlocks>,
     stale: Cell<bool>,
     old_rules: Cell<bool>,
     page_budget: Option<&'a PageBudget<'a>>,
@@ -102,6 +108,9 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             live_endpoints: RefCell::default(),
             live_endpoint_bytes: Cell::new(0),
             mentions: RefCell::default(),
+            mention_bytes: Cell::new(0),
+            location_groups: RefCell::default(),
+            location_blocks: RefCell::default(),
             stale: Cell::new(false),
             old_rules: Cell::new(false),
             page_budget,
@@ -143,14 +152,31 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         Ok(result)
     }
 
-    fn mention(&self, id: &str) -> ReadResult<Option<Rc<extract::EvidenceLocation>>> {
+    pub(in crate::modules) fn mention(
+        &self,
+        id: &str,
+    ) -> ReadResult<Option<Rc<extract::EvidenceLocation>>> {
         if let Some(hit) = self.mentions.borrow().get(id) {
             return Ok(hit.clone());
         }
         let value = extract::evidence_location(self.view, id)?.map(Rc::new);
         let mut mentions = self.mentions.borrow_mut();
-        if mentions.len() < 512 {
+        let size = 256
+            + id.len()
+            + value.as_ref().map_or(0, |loc| {
+                loc.document_id.len()
+                    + loc.block_id.len()
+                    + loc.revision_by.len()
+                    + loc
+                        .parts
+                        .iter()
+                        .map(|part| 64 + part.block_id.len())
+                        .sum::<usize>()
+            });
+        let bytes = self.mention_bytes.get().saturating_add(size);
+        if mentions.len() < 4096 && bytes <= 4 * 1024 * 1024 {
             mentions.insert(id.to_owned(), value.clone());
+            self.mention_bytes.set(bytes);
         }
         Ok(value)
     }
@@ -1373,73 +1399,4 @@ pub(in crate::modules) fn sources(text: &str) -> Result<Vec<Source>, SqlError> {
         .iter()
         .map(|code| crate::infra::db::parse_enum(code).ok_or_else(|| SqlError::row_shape(0)))
         .collect()
-}
-
-/// 只返回指定提及直接支撑的活规范实体，不采用同文档的其他提及或类标签。
-pub(crate) fn entities_at_mention(
-    snap: &Snapshot<'_, '_>,
-    document: &str,
-    generation: u32,
-    mention: &str,
-    charge: &mut impl FnMut(usize) -> ReadResult<()>,
-) -> ReadResult<Vec<clairmap_contracts::location::LocatedGraphItem>> {
-    use clairmap_contracts::location::{LocatedGraphItem, LocatedSupport};
-
-    if snap
-        .document(document)?
-        .published
-        .is_none_or(|proof| proof.old_rules || proof.generation != generation)
-    {
-        snap.stale.set(true);
-        return Ok(Vec::new());
-    }
-    let ids = store::entities_at_mention(snap.view, mention)?;
-    if ids.len() > 16 {
-        return Err(ReadError::Budget);
-    }
-    let mut items = Vec::new();
-    for id in ids {
-        let basis = store::basis(snap.view, &id)?.ok_or_else(|| SqlError::row_shape(0))?;
-        if basis.canonical_id != id {
-            return Err(SqlError::row_shape(0).into());
-        }
-        if basis.member.retired || basis.member.entity_type.phase() != OntologyPhase::M1 {
-            continue;
-        }
-        let all_supports = store::supports(snap.view, &id)?;
-        charge(all_supports.len() * 512)?;
-        let (matched, retired, count) =
-            inspect_supports_with(snap, &all_supports, false, |e, live| {
-                charge(128 * e.parts.len())?;
-                Ok(live && e.mention_id == mention)
-            })?;
-        if !matched || retired || count == 0 {
-            continue;
-        }
-        let mut supports = Vec::new();
-        for support in all_supports.into_iter().filter(|s| s.mention == mention) {
-            charge(512)?;
-            if let Some(e) = support
-                .checked(snap)?
-                .filter(|e| !e.retired && !e.unavailable && e.payload_revision_by.is_some())
-            {
-                supports.push(LocatedSupport {
-                    mention_id: e.mention_id,
-                    source: e.source,
-                    role: e.role,
-                });
-            }
-        }
-        if supports.len() > 64 {
-            return Err(ReadError::Budget);
-        }
-        if !supports.is_empty() {
-            items.push(LocatedGraphItem {
-                id,
-                state: basis.state,
-                supports,
-            });
-        }
-    }
-    Ok(items)
 }

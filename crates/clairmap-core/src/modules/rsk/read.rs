@@ -10,10 +10,14 @@ use super::{Error, decision, run::snapshot_error, store};
 use crate::{
     infra::{
         crypto::keystore::{ClientIdentity, Secret32},
-        db::Query,
+        db::{Query, SqlError},
         ids::HmacIds,
     },
-    modules::{extract, ingest, parse, resolve::Snapshot},
+    modules::{
+        extract, ingest, parse,
+        resolve::{ReadError, Snapshot},
+        search::location::MentionAvailability,
+    },
     risk_read,
 };
 
@@ -47,6 +51,7 @@ impl Filter {
 pub(crate) struct ReadContext<'a, 'view, 'db> {
     pub graph: &'a Snapshot<'view, 'db>,
     global: &'a Query<'a>,
+    mention_availability: MentionAvailability<'a, 'view, 'db>,
     pub ids: &'a HmacIds,
     pub project: &'a str,
     pub fingerprint: &'a str,
@@ -66,6 +71,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         Ok(Self {
             graph,
             global,
+            mention_availability: MentionAvailability::new(graph, global),
             ids,
             project,
             fingerprint,
@@ -383,10 +389,27 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         }
     }
 
+    pub(super) fn evidence_details<'e>(
+        &self,
+        evidence: impl Iterator<Item = &'e FindingEvidence>,
+    ) -> Result<extract::MentionDetailPage<'view, 'db>, Error> {
+        let mut ids = evidence
+            .filter(|evidence| !evidence.unavailable && !evidence.retired)
+            .filter_map(|evidence| match &evidence.reference {
+                EvidenceRef::Mention { mention_id, .. } => Some(mention_id.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(extract::MentionDetailPage::new(self.graph.view, &ids)?)
+    }
+
     pub(super) fn verify_evidence(
         &self,
         evidence: &mut FindingEvidence,
         created: i64,
+        details: &extract::MentionDetailPage<'_, '_>,
     ) -> Result<(), Error> {
         evidence.first_seen = Some(decision::time(created)?);
         let view = self.graph.view;
@@ -399,7 +422,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 revision,
             } => {
                 let packed = revision.hlc.pack().map_err(|_| Error::Integrity)?;
-                let location = extract::evidence_location(view, mention_id)?;
+                let location = self.graph.mention(mention_id).map_err(snapshot_error)?;
                 if let Some(loc) = location.as_ref().filter(|loc| {
                     i64::try_from(loc.revision).ok() == Some(packed)
                         && loc.revision_by == revision.client_id
@@ -411,7 +434,19 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                         return Err(Error::Integrity);
                     }
                     evidence.retired |= loc.retired;
-                    parse::current_ir(view, document_id)?.is_none_or(|_| evidence.retired)
+                    if evidence.retired || evidence.unavailable {
+                        true
+                    } else {
+                        match self.mention_availability.check(mention_id, loc, details) {
+                            Ok(available) => !available,
+                            // 定位预算属单条证据，超限时保留同一批的其余证据。
+                            Err(ReadError::Budget) => true,
+                            Err(ReadError::Sql(sql)) if sql == SqlError::row_shape(0) => {
+                                return Err(Error::Integrity);
+                            }
+                            Err(error) => return Err(snapshot_error(error)),
+                        }
+                    }
                 } else {
                     true
                 }
@@ -451,10 +486,11 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         } else {
             None
         };
+        let details = self.evidence_details(page.iter().map(|(_, evidence, _)| evidence))?;
         let evidence = page
             .into_iter()
             .map(|(_, mut item, first)| {
-                self.verify_evidence(&mut item, first)?;
+                self.verify_evidence(&mut item, first, &details)?;
                 Ok(item)
             })
             .collect::<Result<_, Error>>()?;
@@ -695,15 +731,16 @@ mod tests {
                     .db
                     .read(|view| {
                         graph::with_snapshot(view, global, |graph| {
-                            let ctx = ReadContext {
+                            let mut ctx = ReadContext::new(
                                 graph,
                                 global,
-                                ids: &hmac_ids,
-                                project: &session.id,
-                                fingerprint: "test",
-                                signer: &runtime.client,
-                                today: "2026-01-01".into(),
-                            };
+                                &hmac_ids,
+                                &session.id,
+                                "test",
+                                &runtime.client,
+                            )
+                            .unwrap();
+                            ctx.today = "2026-01-01".into();
                             assert_cursor_pages(&ctx, &ids);
                             Ok(())
                         })
