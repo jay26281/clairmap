@@ -166,7 +166,10 @@ export interface Notice {
   key?: string;
   /** 核心的一次性提示不自动消失；操作结果 4 秒后消失。 */
   sticky: boolean;
-  /** 核心随命令结果发来的（一次性提示、带代码的建议）：同一句只留一条，切页时收掉（UI-BATCH-2）。 */
+  /**
+   * 核心随命令结果发来的（一次性提示、带代码的建议）：同一句只留一条（UI-BATCH-2）。不 sticky 的切页、切项目时收掉；
+   * sticky 的（如只在启动时发一次的主密钥位置提醒）留到用户关掉（验收 12-20）。
+   */
   core?: boolean;
 }
 
@@ -464,11 +467,11 @@ function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch): void 
       .filter((entry) => entry.action !== undefined)
       .map((entry) => ({ ...entry, sticky: false })),
   ];
-  // 发出之后切换了项目：旧项目的提示不推到新项目上
-  if (epoch !== projectEpoch) {
-    return;
-  }
   for (const entry of shown) {
+    // 发出之后切换了项目：旧项目那些过一会儿就消失的建议不推到新项目上；sticky 的（全局的一次性提醒）照常显示
+    if (epoch !== projectEpoch && !entry.sticky) {
+      continue;
+    }
     const action = entry.action ? noticeAction(entry.action) : undefined;
     // 核心来的：没有归类键的按原文归类，同一句同时只留一条（UI-BATCH-2：曾叠成 3 条“部分内容无法核对……”）
     pushNotice(entry.text, { sticky: entry.sticky, key: entry.key ?? `core:${entry.text}`, action, core: true });
@@ -601,8 +604,9 @@ function leavePageIfChanged(previous: Route, next: Route): void {
 
 /** 换一个队列标签，并摘掉上一页排着的读取（切换项目时不管页面变没变都换）。 */
 function rotatePageQueue(): void {
-  // 切页（换页、换打开的资料、切换项目）：核心随上一页的命令发来的提示条一并收掉（UI-BATCH-2），界面自己发的不动。
-  app.notices = app.notices.filter((notice) => !notice.core);
+  // 切页（换页、换打开的资料、切换项目）：核心随上一页的命令发来的、不 sticky 的提示条收掉（UI-BATCH-2）；
+  // sticky 的留到用户关掉（可能只发一次，如启动时的主密钥提醒），界面自己发的不动。
+  app.notices = app.notices.filter((notice) => !(notice.core && !notice.sticky));
   const left = pageQueue;
   pageSeq += 1;
   pageQueue = `page-${pageSeq}`;
@@ -718,7 +722,7 @@ export function pendingTotal(): number {
 export async function switchProject(id: string): Promise<Outcome<unknown>> {
   const outcome = await call("project.use", { project: id });
   await refreshProjects();
-  // 切换项目（UI-BATCH-2）：旧项目的核心提示收掉（rotatePageQueue），切换前发出、之后才回来的调用不再推提示
+  // 切换项目（UI-BATCH-2）：旧项目不 sticky 的核心提示收掉（rotatePageQueue），切换前发出、之后才回来的调用不再推它们
   projectEpoch += 1;
   rotatePageQueue();
   app.route = { page: "overview" };
