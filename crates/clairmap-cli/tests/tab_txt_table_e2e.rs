@@ -96,8 +96,19 @@ fn verify_sample(sandbox: &Sandbox, project: &str, document: &str, evidence: boo
     assert_eq!(detail["parse"]["detected"], "tsv");
     assert_eq!(detail["parse"]["encoding"], "utf-16le");
     let blocks = detail["content"]["blocks"].as_array().expect("原文块");
-    assert_eq!(blocks[0]["kind"]["rows"], 47);
-    assert_eq!(blocks[0]["kind"]["columns"], 7);
+    let original = original_text();
+    let header_offset = original.find('\n').expect("前言行结束符") + 1;
+    assert_eq!(blocks[0]["kind"]["type"], "paragraph");
+    assert!(blocks[0]["text"].as_str() == original.get(..header_offset));
+    assert_eq!(blocks[0]["locator"]["line_start"], 1);
+    assert_eq!(blocks[0]["locator"]["line_end"], 1);
+    assert_eq!(blocks[0]["locator"]["source_span"]["start"], 0);
+    assert_eq!(blocks[0]["locator"]["source_span"]["end"], header_offset);
+    assert_eq!(blocks[1]["kind"]["type"], "table");
+    assert_eq!(blocks[1]["kind"]["rows"], 46);
+    assert_eq!(blocks[1]["kind"]["columns"], 7);
+    assert_eq!(blocks[1]["locator"]["line_start"], 2);
+    assert_eq!(blocks[1]["locator"]["source_span"]["start"], header_offset);
     let by_id: BTreeMap<_, _> = blocks
         .iter()
         .map(|block| (block["id"].as_str().expect("块 ID"), block))
@@ -118,7 +129,6 @@ fn verify_sample(sandbox: &Sandbox, project: &str, document: &str, evidence: boo
     assert_eq!(mentions.len(), 45);
 
     // #360 核对的 12 条标注位于原样本第 3 至 14 行、首列。
-    let original = original_text();
     let rows: Vec<_> = original.lines().collect();
     let manifest: Value = serde_json::from_str(include_str!(
         "../../../testdata/corpus/insurance/manifest.json"
@@ -140,7 +150,7 @@ fn verify_sample(sandbox: &Sandbox, project: &str, document: &str, evidence: boo
         assert_eq!(block["kind"]["type"], "table_cell");
         assert_eq!(block["kind"]["column"], 0);
         let line = block["locator"]["line_start"].as_u64().expect("原文行号");
-        assert_eq!(block["kind"]["row"], line - 1);
+        assert_eq!(block["kind"]["row"], line - 2);
         let source_span = &block["locator"]["source_span"];
         let start = source_span["start"].as_u64().expect("原文区间起点") as usize;
         let end = source_span["end"].as_u64().expect("原文区间终点") as usize;
@@ -286,7 +296,7 @@ fn prs_008_old_tab_txt_is_recognised_on_reparse() {
     assert_eq!(result["done"], 1);
     assert_eq!(result["failed"], 0);
     assert_eq!(only_document(&sandbox, &project), doc);
-    verify_sample(&sandbox, &project, &doc, false);
+    verify_sample(&sandbox, &project, &doc, true);
 }
 
 #[test]

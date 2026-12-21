@@ -7,6 +7,12 @@ const MAIN_REVISION: &str = "1364be6dbd5d0a6b164ba4621992d23ae938c77a";
 
 type Case<'a> = (&'a str, &'a [u8], Option<&'a str>, bool);
 
+fn utf16_fixture(text: &str, bom: [u8; 2], encode: fn(u16) -> [u8; 2]) -> Vec<u8> {
+    let mut bytes = bom.to_vec();
+    bytes.extend(text.encode_utf16().flat_map(encode));
+    bytes
+}
+
 fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
     let late_redis_prose = "requirepass sample-value\nmaxmemory 100mb\nappendonly yes\n".to_owned()
         + &"# 说明\n".repeat(205)
@@ -30,6 +36,24 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
 
     let mut redis_utf16be = vec![0xfe, 0xff];
     redis_utf16be.extend("#   示例😀\r\n  requirepass\t \"示例😀:\\\"abc==\"\r\nmasterauth\tfoo:bar==\rappendonly no\nrename-command CONFIG \"\"".encode_utf16().flat_map(u16::to_be_bytes));
+
+    let table = "账号\t部门\n甲\t技术\n乙\t行政\n";
+    let preface_at_limit = format!("{}\n{table}", "说".repeat(200));
+    let preface_over_limit = format!("{}\n{table}", "说".repeat(201));
+    let prefaced_crlf = "账号导出说明\r\n账号\t部门\r\n甲\t技术\r\n乙\t行政\r\n";
+    let prefaced_cr = "账号导出说明\r账号\t部门\r甲\t技术\r乙\t行政\r";
+    let prefaced_le = utf16_fixture(prefaced_crlf, [0xff, 0xfe], u16::to_le_bytes);
+    let prefaced_be = utf16_fixture(prefaced_cr, [0xfe, 0xff], u16::to_be_bytes);
+    let forbidden_le = utf16_fixture(
+        &prefaced_crlf.replacen("账号\t", "$账号\t", 1),
+        [0xff, 0xfe],
+        u16::to_le_bytes,
+    );
+    let forbidden_be = utf16_fixture(
+        &prefaced_cr.replacen("账号\t", "账号#\t", 1),
+        [0xfe, 0xff],
+        u16::to_be_bytes,
+    );
 
     // 名称、原始字节、扩展名、按正面规则转为 TSV。
     #[rustfmt::skip]
@@ -66,7 +90,7 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("全表首列空", "\t甲\t乙\r\n\t丙\t丁\r\n\t戊\t己\r\n".as_bytes(), Some("txt"), false),
             ("全表末列空，前面有标题", "目录\n甲\t乙\t \n丙\t丁\t\n戊\t己\t\n".as_bytes(), Some("txt"), false),
             ("首列是引号包住的空白", "\" \t \"\t甲\t乙\n\"\"\t丙\t丁\n".as_bytes(), Some("txt"), false),
-            ("首列为方括号级别的短日志", b"[INFO]\tstarted\n[WARN]\tretry\n[ERROR]\tfailed", None, true),
+            ("首列为方括号级别的短日志", b"[INFO]\tstarted\n[WARN]\tretry\n[ERROR]\tfailed", None, false),
             ("两行时间戳与级别", b"2026-10-17 10:00:00\tINFO\tstart\n2026-10-17 10:00:01\tWARN\tretry", Some("txt"), false),
             ("时间在第二列", b"INFO\t2026-10-17 10:00:00\tstarted\nWARN\t2026-10-17 10:00:01\tretry\nERROR\t2026-10-17 10:00:02\tfailed", None, false),
             ("主机名在第一列", b"node-a\t2026-10-17 10:00:00\tINFO\tstarted\nnode-b\t2026-10-17 10:00:01\tWARN\tretry\nnode-a\t2026-10-17 10:00:02\tERROR\tfailed", Some("txt"), false),
@@ -84,15 +108,15 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("显式 TSV 的日期级别表", date_and_level.as_bytes(), Some("tsv"), false),
             ("Tab 分隔的 nginx 指令", nginx, None, false),
             ("TXT 的 nginx 指令", nginx, Some("txt"), false),
-            ("无后缀 Tab 分隔的 Redis 指令", redis, None, true),
-            ("TXT 的 Redis 指令", redis, Some("txt"), true),
+            ("无后缀 Tab 分隔的 Redis 指令", redis, None, false),
+            ("TXT 的 Redis 指令", redis, Some("txt"), false),
             ("CONF 的 Redis 指令", redis, Some("conf"), false),
-            ("无口令的 Redis 指令", b"maxmemory\t100mb\nappendonly\tyes\nport\t6379", None, true),
+            ("无口令的 Redis 指令", b"maxmemory\t100mb\nappendonly\tyes\nport\t6379", None, false),
             ("换一组 nginx 指令", b"client_max_body_size\t8m;\nsendfile\ton;\ntcp_nopush\ton;", Some("txt"), false),
             ("点、横杠、下划线和多记号分号", b"  Net.Scope_2\talpha beta ;\r\nretry-ms\t300\r\nLIMIT_3\t42", None, false),
             ("多数值还是单记号", "timeout\t 快速重试 \rpath-cache\t /srv/data/\rmax-jobs\t32".as_bytes(), Some("txt"), true),
             ("引号包住单个参数", b"cache.label\t\"edge gateway\"\r\ncache.path\t'/srv/shared cache'\r\ncache.mode\tasync", Some("txt"), true),
-            ("英文键值表沿用旧分流", english_keys, Some("txt"), true),
+            ("英文键值表沿用旧分流", english_keys, Some("txt"), false),
             ("多词说明表", "名称\t说明\nnetwork\t本地 网络\nmode\t双机 运行".as_bytes(), None, true),
             ("首尾非空分布在不同行", "\t第一段。\n\n第二段。\t\n\n\t第三段。\n\n第四段。\t\n".as_bytes(), Some("txt"), false),
             ("末行引号未闭合", "账号\t部门\nuser.one\t财务\nuser.two\t\"未闭合\n".as_bytes(), Some("txt"), false),
@@ -183,6 +207,29 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("引号包住列名", "\"姓名\"\t\"部门\"\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), true),
         ("无表头的两行文本表", "甲\t研发\n乙\t运维\n".as_bytes(), Some("txt"), false),
         ("无后缀无表头的两行账号表", "100101\t甲\r100102\t乙".as_bytes(), None, false),
+            // 前言、表头字符和换行／编码边界。
+            ("三行前言", "说明一\n说明二\n说明三\n账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), true),
+            ("四行前言", "说明一\n说明二\n说明三\n说明四\n账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
+            ("前言没有 Tab", "使用说明\n账号\t部门\t姓名\n甲\t技术\t李四\n乙\t行政\t张三\n".as_bytes(), None, true),
+            ("前言含一个 Tab", "使用\t说明\n账号\t部门\t姓名\n甲\t技术\t李四\n乙\t行政\t张三\n".as_bytes(), None, false),
+            ("前言恰好两百字符", preface_at_limit.as_bytes(), Some("txt"), true),
+            ("前言超过上限一字符", preface_over_limit.as_bytes(), Some("txt"), false),
+            ("左方括号在列名内部", "账号[本级]\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), true),
+            ("左方括号开头", "[本级]账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
+            ("列名含美元符号", "账$号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
+            ("列名含左花括号", "账{号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
+            ("列名含右花括号", "账}号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
+            ("列名含井号", "账#号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
+            ("UTF-16LE 前言与表头", &prefaced_le, Some("txt"), true),
+            ("UTF-16LE 禁用列名", &forbidden_le, Some("txt"), false),
+            ("UTF-16BE 前言与表头", &prefaced_be, None, true),
+            ("UTF-16BE 禁用列名", &forbidden_be, None, false),
+            ("纯 CR 三行前言", "前一\r前二\r前三\r账号\t部门\r甲\t技术\r乙\t行政".as_bytes(), Some("txt"), true),
+            ("纯 CR 四行前言", "前一\r前二\r前三\r前四\r账号\t部门\r甲\t技术\r乙\t行政".as_bytes(), Some("txt"), false),
+            ("CRLF 前言与规整表", prefaced_crlf.as_bytes(), Some("txt"), true),
+            ("CRLF 表中有注释", "账号导出说明\r\n账号\t部门\r\n甲\t技术\r\n# 注释\r\n乙\t行政\r\n".as_bytes(), Some("txt"), false),
+            ("全英文表头与数字工号", b"ID\tName\r\n100001\tAlice\r\n100002\tBob\r\n", None, true),
+            ("有前言的两列英文单记号", b"Profile settings\rkey-one\tfast\rkey-two\tslow\rkey-three\tdefault\r", None, false),
         ];
     run(cases)
 }

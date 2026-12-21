@@ -268,19 +268,12 @@ fn run<S: Source, Sink: IrSink>(
     sink: &mut Sink,
     task: &Task,
 ) -> Result<TextOutcome, ConnError> {
-    let hard = usize::try_from(task.limits.max_block_text)
-        .unwrap_or(usize::MAX)
-        .clamp(1, MAX_BLOCK_BYTES);
-    let frame = usize::try_from(task.limits.max_frame)
-        .unwrap_or(usize::MAX)
-        .min(crate::emit::BATCH_TARGET);
-    let json_budget = frame.max(BLOCK_JSON_OVERHEAD + 64);
     // 一律按“有 BOM”构造：解码器核对后没有 BOM 就什么都不丢
     let mut decoder = Decoder::new(Detected {
         encoding,
         bom: true,
     });
-    let mut builder = BlockBuilder::new(mode, language, hard, json_budget);
+    let mut builder = BlockBuilder::for_task(mode, language, task);
     let mut emitted = 0_u32;
     let mut text = String::new();
     loop {
@@ -341,6 +334,30 @@ fn run<S: Source, Sink: IrSink>(
     })
 }
 
+/// 对已解码的表格前言复用段落分块规则，保留原文的行号和字节区间。
+pub(super) fn emit_preface<Sink: IrSink>(
+    text: &str,
+    emitter: &mut BlockEmitter<'_, Sink>,
+    sink: &mut Sink,
+    task: &Task,
+) -> Result<DoneStats, ConnError> {
+    let mut builder = BlockBuilder::for_task(Mode::Paragraph, None, task);
+    let mut emitted = 0;
+    let mut emit = |spec| {
+        if emitter.emit(sink, spec)?.is_some() {
+            emitted += 1;
+        }
+        Ok(true)
+    };
+    builder.feed(text, &mut emit)?;
+    builder.finish(&mut emit)?;
+    Ok(DoneStats {
+        blocks: emitted,
+        omitted_bytes: builder.dropped,
+        ..DoneStats::default()
+    })
+}
+
 type Emit<'a> = dyn FnMut(BlockSpec) -> Result<bool, ConnError> + 'a;
 
 /// 块的攒集：把解码后的文本按行切开，按模式凑块（约定见模块文档）。偏移都是解码后文本里的字节偏移。
@@ -376,6 +393,16 @@ struct BlockBuilder {
 }
 
 impl BlockBuilder {
+    fn for_task(mode: Mode, language: Option<&'static str>, task: &Task) -> Self {
+        let hard = usize::try_from(task.limits.max_block_text)
+            .unwrap_or(usize::MAX)
+            .clamp(1, MAX_BLOCK_BYTES);
+        let frame = usize::try_from(task.limits.max_frame)
+            .unwrap_or(usize::MAX)
+            .min(crate::emit::BATCH_TARGET);
+        Self::new(mode, language, hard, frame.max(BLOCK_JSON_OVERHEAD + 64))
+    }
+
     fn new(mode: Mode, language: Option<&'static str>, hard: usize, json_budget: usize) -> Self {
         let kind = match (mode, language) {
             (Mode::Code, Some(language)) => BlockKind::Code {

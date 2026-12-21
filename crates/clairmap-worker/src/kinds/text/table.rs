@@ -28,7 +28,7 @@ use clairmap_contracts::worker::{DoneStats, Task};
 
 use super::blocks::{BlockEmitter, BlockNo, BlockSpec};
 use super::encoding::{Decoder, Detected};
-use super::plain::TextOutcome;
+use super::plain::{self, TextOutcome};
 use super::source::{Source, SourceError};
 use crate::frame::{ConnError, IrSink};
 
@@ -72,6 +72,19 @@ impl TableFormat {
             "tsv" => TableFormat::Tsv,
             _ => return None,
         })
+    }
+}
+
+/// 表头在去 BOM 的解码文本中的字节起点，以及原文行号。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TableStart {
+    pub(super) offset: usize,
+    pub(super) line: u32,
+}
+
+impl Default for TableStart {
+    fn default() -> Self {
+        Self { offset: 0, line: 1 }
     }
 }
 
@@ -208,6 +221,7 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     source: &mut S,
     encoding: TextEncoding,
     format: TableFormat,
+    start: TableStart,
     emitter: &mut BlockEmitter<'_, Sink>,
     sink: &mut Sink,
     task: &Task,
@@ -220,10 +234,16 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     let mut text = String::new();
     let mut machine = None;
     let mut bom_checked = false;
+    let mut preface_stats = DoneStats::default();
 
-    // 1. csv：先取一段前缀选分隔符
-    if format == TableFormat::Csv {
-        while !source.finished() && text.len() < PROBE_BYTES {
+    // 1. CSV 取前缀来选分隔符；带前言的 TSV 先取齐要按段落发射的文本。
+    let probe_bytes = if format == TableFormat::Csv {
+        PROBE_BYTES
+    } else {
+        start.offset
+    };
+    if probe_bytes > 0 {
+        while !source.finished() && text.len() < probe_bytes {
             let chunk = read_chunk(source)?;
             if chunk.is_empty() {
                 break;
@@ -234,10 +254,25 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
                 strip_bom(&mut text);
             }
         }
-        let lines = probe_lines(&text, source.finished());
-        let mut started = Machine::new(choose_delimiter(&lines), keep, TABLE_BUFFER_MAX_BYTES);
-        let head = std::mem::take(&mut text);
-        started.feed(&head, emitter, sink)?;
+        let (preface, head) = text
+            .split_at_checked(start.offset)
+            .ok_or(ConnError::Broken)?;
+        if !preface.is_empty() {
+            preface_stats = plain::emit_preface(preface, emitter, sink, task)?;
+        }
+        let delimiter = if format == TableFormat::Csv {
+            choose_delimiter(&probe_lines(head, source.finished()))
+        } else {
+            '\t'
+        };
+        let mut started = Machine::new(delimiter, keep, TABLE_BUFFER_MAX_BYTES, start);
+        if emitter.stopped() {
+            started.stopped = true;
+            started.skip(head.len());
+        } else {
+            started.feed(head, emitter, sink)?;
+        }
+        text.clear();
         machine = Some(started);
     }
 
@@ -256,7 +291,7 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
             strip_bom(&mut text);
         }
         let running =
-            machine.get_or_insert_with(|| Machine::new('\t', keep, TABLE_BUFFER_MAX_BYTES));
+            machine.get_or_insert_with(|| Machine::new('\t', keep, TABLE_BUFFER_MAX_BYTES, start));
         let chunk_text = std::mem::take(&mut text);
         running.feed(&chunk_text, emitter, sink)?;
     }
@@ -269,7 +304,8 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     if !text.is_empty() && !bom_checked {
         strip_bom(&mut text);
     }
-    let running = machine.get_or_insert_with(|| Machine::new(',', keep, TABLE_BUFFER_MAX_BYTES));
+    let running =
+        machine.get_or_insert_with(|| Machine::new(',', keep, TABLE_BUFFER_MAX_BYTES, start));
     let tail = std::mem::take(&mut text);
     if running.stopped() {
         running.skip(tail.len());
@@ -295,10 +331,15 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
         quality.push(QualityFlag::PartialFailure);
     }
     quality.extend(emitter.quality());
+    if preface_stats.omitted_bytes > 0 && !quality.contains(&QualityFlag::Truncated) {
+        quality.push(QualityFlag::Truncated);
+    }
     Ok(TextOutcome {
         stats: DoneStats {
-            blocks: running.emitted,
-            omitted_bytes: running.dropped_bytes,
+            blocks: preface_stats.blocks.saturating_add(running.emitted),
+            omitted_bytes: preface_stats
+                .omitted_bytes
+                .saturating_add(running.dropped_bytes),
             ..DoneStats::default()
         },
         quality,
@@ -347,6 +388,7 @@ struct BufferedCell {
 /// 表格状态机。只持有一个字段的文本、缓存的上限以内的单元格与计数；不 panic，计数饱和。
 struct Machine {
     delimiter: char,
+    start: TableStart,
     /// 字段文本的保存上限（字节）。
     keep: usize,
     /// 缓存单元格的估算上限（字节）。
@@ -384,25 +426,26 @@ struct Machine {
 }
 
 impl Machine {
-    fn new(delimiter: char, keep: usize, buffer_max: usize) -> Self {
+    fn new(delimiter: char, keep: usize, buffer_max: usize, start: TableStart) -> Self {
         Self {
             delimiter,
+            start,
             keep,
             buffer_max,
             state: Field::Start,
             field: String::new(),
             field_dropped: 0,
-            field_start: 0,
-            field_line: 1,
-            pos: 0,
-            line: 1,
+            field_start: start.offset as u64,
+            field_line: start.line,
+            pos: start.offset as u64,
+            line: start.line,
             prev_cr: false,
             quoted_cr: false,
             row: 0,
             column: 0,
             rows: 0,
             columns: 0,
-            last_record_line: 1,
+            last_record_line: start.line,
             unclosed_quote: false,
             buffer: Vec::new(),
             buffered_bytes: 0,
@@ -619,18 +662,18 @@ impl Machine {
                 0,
                 0,
                 Locator {
-                    line_start: Some(1),
+                    line_start: Some(self.start.line),
                     ..Locator::default()
                 },
             )
         } else {
             // 整张表的区间放不进 u32 偏移时不带
-            let whole = span_of(0, self.pos);
+            let whole = span_of(self.start.offset as u64, self.pos);
             (
                 self.rows,
                 self.columns,
                 Locator {
-                    line_start: Some(1),
+                    line_start: Some(self.start.line),
                     line_end: Some(self.last_record_line),
                     source_span: whole,
                     ..Locator::default()
@@ -905,6 +948,7 @@ mod tests {
             source,
             encoding,
             format,
+            TableStart::default(),
             &mut block_emitter,
             &mut sink,
             &task,
@@ -1510,6 +1554,7 @@ mod tests {
             &mut source,
             TextEncoding::Utf8,
             TableFormat::Csv,
+            TableStart::default(),
             &mut block_emitter,
             &mut sink,
             &task,
@@ -1638,7 +1683,7 @@ mod tests {
         };
         let mut block_emitter = BlockEmitter::new(&mut emitter);
         {
-            let mut machine = Machine::new(',', 16, 0);
+            let mut machine = Machine::new(',', 16, 0, TableStart::default());
             machine.pos = u64::from(u32::MAX);
             let _ = machine.feed("a,b\n", &mut block_emitter, &mut sink);
             let _ = machine.end_input(&mut block_emitter, &mut sink);

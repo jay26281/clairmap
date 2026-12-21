@@ -36,8 +36,11 @@
 //!   `[…] ; …` 结合这段样本判定：有方括号时间标签或符合多行日志时间特征时计为日志，其余按带注释的节名处理。
 //!   节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
 //! - TSV 须在前 60 个非空完整行里至少有三行，每行原始制表符数相同且至少有一个制表符。整行注释会排除 TSV。
-//! - 首行须是表头：格子去掉外侧空白后非空、名称各不相同，没有纯数字、不含等号、冒号或分号。
+//! - 表头前允许最多 3 行无制表符的前言，每行最多 200 个字符，足以保留短声明，又限制了从普通文本向后找表头的范围。
+//! - 第一行含制表符的行须是表头：格子去掉外侧空白后非空、名称各不相同，没有纯数字。
+//!   列名不以左方括号开头，也不含等号、冒号、分号、美元符号、花括号或井号。
 //!   每个列名最多 16 个字符，给常见字段名留出空间，同时排除带制表符的长说明和日志正文。
+//! - 嗅探两列表时，若表头和抽样的数据行都是 ASCII 指令名加单个 ASCII 参数，则没有独立的表头特征，沿用原分流。
 //! - 原有配置或日志嗅探命中时沿用原分流。
 //!
 //! 改分流规则的，必须过这张表；新发现的误判先加进表。见 `prs_002_format_regression_cases`。
@@ -49,7 +52,7 @@ use clairmap_contracts::worker::MagicFamily;
 
 use super::config::ConfigFormat;
 use super::parsers::TextParser;
-use super::table::TableFormat;
+use super::table::{TableFormat, TableStart};
 use super::{connection, keys, magic, plain, table};
 
 /// `detected` 的取值（D52 第 6 点）：文本类用格式名，二进制用魔数族名，认不出是 `unknown`。
@@ -69,6 +72,8 @@ const SNIFF_TEXT_BYTES: usize = 64 * 1024;
 const SNIFF_TEXT_LINES: usize = 200;
 const STRUCTURED_SNIFF_LINES: usize = 60;
 const TSV_HEADER_MAX_CHARS: usize = 16;
+const TSV_PREFACE_MAX_LINES: u32 = 3;
+const TSV_PREFACE_MAX_CHARS: usize = 200;
 
 /// 分派的决定。
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +91,8 @@ pub(crate) enum Decision {
         format: Option<ConfigFormat>,
         /// `parser` 为 `Table` 时的格式。
         table: Option<TableFormat>,
+        /// 表头在解码后的原文中开始的位置。
+        table_start: TableStart,
     },
 }
 
@@ -114,6 +121,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
             extension_mismatch: magic::extension_mismatch(hint, Some(family)),
             format: None,
             table: None,
+            table_start: TableStart::default(),
         };
     }
 
@@ -138,6 +146,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
                 extension_mismatch: false,
                 format: None,
                 table: None,
+                table_start: TableStart::default(),
             };
         }
         return Decision::Parse {
@@ -148,6 +157,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
             extension_mismatch: false,
             format: None,
             table: None,
+            table_start: TableStart::default(),
         };
     };
     let encoding = encoding.encoding;
@@ -156,6 +166,13 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
     let hint = hint.unwrap_or("");
 
     if let Some(table) = TableFormat::for_extension(hint) {
+        let table_start = if table == TableFormat::Tsv {
+            let (decoded, complete) = decode_head_text(head, encoding);
+            tsv_start(&decoded, complete && input_len == head.len() as u64, false)
+                .unwrap_or_default()
+        } else {
+            TableStart::default()
+        };
         return Decision::Parse {
             parser: TextParser::Table,
             detected: table.as_str().to_string(),
@@ -163,6 +180,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
             extension_mismatch,
             format: None,
             table: Some(table),
+            table_start,
         };
     }
     if let Some(format) = ConfigFormat::for_extension(hint).or_else(|| appended_config_format(hint))
@@ -180,6 +198,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
             extension_mismatch,
             format: Some(format),
             table: None,
+            table_start: TableStart::default(),
         };
     }
     // 切片 5：有专用解析器的文本扩展名（D66 第 3–6、8 点，D70 第 1 点）。
@@ -191,6 +210,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
             extension_mismatch,
             format: None,
             table: None,
+            table_start: TableStart::default(),
         };
     }
     // 切片 5 轨道 K：运维连接配置按内容认（D66 第 5 点）——WireGuard 与 ssh_config 先于 clairmap.config；
@@ -209,6 +229,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
                     extension_mismatch,
                     format: None,
                     table: None,
+                    table_start: TableStart::default(),
                 };
             }
             if connection::looks_like_ssh_config(feature_text) {
@@ -219,6 +240,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
                     extension_mismatch,
                     format: None,
                     table: None,
+                    table_start: TableStart::default(),
                 };
             }
         }
@@ -230,6 +252,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
                 extension_mismatch,
                 format: None,
                 table: None,
+                table_start: TableStart::default(),
             };
         }
         // `.conf`、`.cfg`、`.cnf`、没有扩展名：按旧配置嗅探分流。
@@ -243,6 +266,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
                 extension_mismatch,
                 format: Some(format),
                 table: None,
+                table_start: TableStart::default(),
             };
         }
         if matches!(hint, "" | "txt") {
@@ -251,7 +275,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
             // .txt 的配置特征只用于排除表格，原有纯文本读法照常兜底。
             if !log
                 && (hint.is_empty() || smells_like_config(head, encoding).is_none())
-                && looks_like_tsv(&decoded, whole_input)
+                && let Some(table_start) = tsv_start(&decoded, whole_input, true)
             {
                 return Decision::Parse {
                     parser: TextParser::Table,
@@ -260,6 +284,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
                     extension_mismatch,
                     format: None,
                     table: Some(TableFormat::Tsv),
+                    table_start,
                 };
             }
         }
@@ -278,6 +303,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
         extension_mismatch,
         format: None,
         table: None,
+        table_start: TableStart::default(),
     }
 }
 
@@ -368,28 +394,41 @@ fn limit_feature_lines(text: &str) -> &str {
         .map_or(text, |(index, _)| &text[..=index])
 }
 
-fn looks_like_tsv(text: &str, complete: bool) -> bool {
-    let text = if complete {
+/// 显式 TSV 也找前言，只有从文本改派时才需要从指令式文本中区分出表头。
+fn tsv_start(text: &str, complete: bool, inferred: bool) -> Option<TableStart> {
+    let mut text = if complete {
         text
     } else {
         text.rsplit_once(['\r', '\n'])
             .map_or("", |(lines, _)| lines)
     };
-    let mut rows = text
-        .split_terminator(['\r', '\n'])
-        .filter(|line| !line.trim().is_empty())
-        .take(STRUCTURED_SNIFF_LINES);
-    let Some(header) = rows.next() else {
-        return false;
-    };
-    let tabs = count_tabs(header);
-    if tabs == 0 || is_comment_row(header) {
-        return false;
+    let mut start = TableStart::default();
+    while let Some(end) = text.find(['\r', '\n']) {
+        let line = &text[..end];
+        if line.contains('\t') {
+            break;
+        }
+        if start.line > TSV_PREFACE_MAX_LINES || line.chars().count() > TSV_PREFACE_MAX_CHARS {
+            return None;
+        }
+        let width = if text[end..].starts_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        start.offset += end + width;
+        start.line += 1;
+        text = &text[end + width..];
     }
 
-    let Some(fields) = table::tsv_columns(header) else {
-        return false;
-    };
+    let mut rows = text.split_terminator(['\r', '\n']);
+    let header = rows.next()?;
+    let tabs = count_tabs(header);
+    if tabs == 0 || is_comment_row(header) {
+        return None;
+    }
+
+    let fields = table::tsv_columns(header)?;
     let width = tabs + 1;
     let mut names = BTreeSet::new();
     if fields.len() != width
@@ -404,25 +443,45 @@ fn looks_like_tsv(text: &str, complete: bool) -> bool {
             !name.is_empty()
                 && name.chars().count() <= TSV_HEADER_MAX_CHARS
                 && !name.chars().all(char::is_numeric)
-                && !name.contains(['=', ':', ';'])
+                && !name.starts_with('[')
+                && !name.contains(['=', ':', ';', '$', '{', '}', '#'])
                 && names.insert(name)
         })
     {
-        return false;
+        return None;
     }
 
+    let mut distinct_header = !inferred || width > 2 || !looks_like_ascii_key_value(header);
     let mut records = 1;
-    for row in rows {
+    for row in rows
+        .filter(|line| !line.trim().is_empty())
+        .take(STRUCTURED_SNIFF_LINES - 1)
+    {
         if is_comment_row(row)
             || count_tabs(row) != tabs
             || (row.contains('"')
                 && table::tsv_columns(row).is_none_or(|fields| fields.len() != width))
         {
-            return false;
+            return None;
         }
+        distinct_header = distinct_header || !looks_like_ascii_key_value(row);
         records += 1;
     }
-    records >= 3
+    (distinct_header && records >= 3).then_some(start)
+}
+
+fn looks_like_ascii_key_value(row: &str) -> bool {
+    let Some((key, value)) = row.split_once('\t') else {
+        return false;
+    };
+    let key = key.trim();
+    let value = value.trim();
+    key.bytes().any(|byte| byte.is_ascii_alphabetic())
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+        && !value.is_empty()
+        && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 fn count_tabs(row: &str) -> usize {
@@ -724,6 +783,7 @@ mod tests {
                 extension_mismatch: true,
                 format: None,
                 table: None,
+                table_start: TableStart::default(),
             }
         );
         // 二进制认不出 → unknown
