@@ -54,6 +54,12 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
         [0xfe, 0xff],
         u16::to_be_bytes,
     );
+    let unequal_row = "乙\t行政\t经理\n";
+    let unequal_at_sixty = "姓名\t部门\n".to_owned() + &"甲\t技术\n".repeat(58) + unequal_row;
+    let unequal_at_sixty_one = "姓名\t部门\n".to_owned() + &"甲\t技术\n".repeat(59) + unequal_row;
+    let cr_log = b"service\tINFO\tstarted\r10:00:01\tINFO\tcontinue\r10:00:02\tWARN\tretry\r10:00:03\tERROR\tfailed\r";
+    let cr_config = b"[service]\rmode\tfast\rmax-items\t32\rcache-path\t\"/tmp/local data\"\r";
+    let english_account_table = b"Account\tDepartment\nuser.one\tSales\nuser.two\tHR\n";
 
     // 名称、原始字节、扩展名、按正面规则转为 TSV。
     #[rustfmt::skip]
@@ -230,6 +236,24 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("CRLF 表中有注释", "账号导出说明\r\n账号\t部门\r\n甲\t技术\r\n# 注释\r\n乙\t行政\r\n".as_bytes(), Some("txt"), false),
             ("全英文表头与数字工号", b"ID\tName\r\n100001\tAlice\r\n100002\tBob\r\n", None, true),
             ("有前言的两列英文单记号", b"Profile settings\rkey-one\tfast\rkey-two\tslow\rkey-three\tdefault\r", None, false),
+            ("仅表头含等号", "账=号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
+            ("同表头去掉等号", "账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), true),
+            ("第六十行异宽", unequal_at_sixty.as_bytes(), Some("txt"), false),
+            ("第六十一行异宽", unequal_at_sixty_one.as_bytes(), Some("txt"), true),
+            ("单列三行", "姓名\n甲\n乙\n".as_bytes(), Some("txt"), false),
+            ("同样本加一列", "姓名\t处室\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), true),
+            ("同宽三行有配置证据", "参数\t标记\nmode=fast\tA\nlevel=info\tB\n".as_bytes(), Some("txt"), false),
+            ("同宽三行无配置证据", "参数\t标记\nmode-fast\tA\nlevel-info\tB\n".as_bytes(), Some("txt"), true),
+            ("纯 CR 日志无后缀", cr_log, None, false),
+            ("纯 CR 日志 TXT", cr_log, Some("txt"), false),
+            ("纯 CR 配置无后缀", cr_config, None, false),
+            ("纯 CR 配置 TXT", cr_config, Some("txt"), false),
+            ("混合换行配置 TXT", b"[service]\r\nmode\tfast\rmax-items\t32\ncache-path\t\"/tmp/local data\"\r", Some("txt"), false),
+            ("英文账号部门两列表的文本取舍", english_account_table, Some("txt"), false),
+            ("英文账号部门表有显式后缀", english_account_table, Some("tsv"), false),
+            ("同宽的制表符说明被当作候选表头", "使用\t说明\n账号\t部门\nuser.one\t研发\nuser.two\t行政\n".as_bytes(), None, true),
+            ("首行同宽但为整行注释", "//姓名\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
+            ("表头原始列数和引用解码后不同", "\"姓\t名\"\t部门\n甲\t技术\t杭州\n乙\t行政\t苏州\n".as_bytes(), Some("txt"), false),
         ];
     run(cases)
 }

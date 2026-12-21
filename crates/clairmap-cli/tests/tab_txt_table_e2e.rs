@@ -67,7 +67,12 @@ struct Results {
     findings: Vec<(String, String)>,
 }
 
-fn verify_sample(sandbox: &Sandbox, project: &str, document: &str, evidence: bool) -> Results {
+fn verify_sample(
+    sandbox: &Sandbox,
+    project: &str,
+    document: &str,
+    sniffed_layout: bool,
+) -> Results {
     let list = sandbox.json_data(&[
         "entity",
         "list",
@@ -97,18 +102,20 @@ fn verify_sample(sandbox: &Sandbox, project: &str, document: &str, evidence: boo
     assert_eq!(detail["parse"]["encoding"], "utf-16le");
     let blocks = detail["content"]["blocks"].as_array().expect("原文块");
     let original = original_text();
-    let header_offset = original.find('\n').expect("前言行结束符") + 1;
-    assert_eq!(blocks[0]["kind"]["type"], "paragraph");
-    assert!(blocks[0]["text"].as_str() == original.get(..header_offset));
-    assert_eq!(blocks[0]["locator"]["line_start"], 1);
-    assert_eq!(blocks[0]["locator"]["line_end"], 1);
-    assert_eq!(blocks[0]["locator"]["source_span"]["start"], 0);
-    assert_eq!(blocks[0]["locator"]["source_span"]["end"], header_offset);
-    assert_eq!(blocks[1]["kind"]["type"], "table");
-    assert_eq!(blocks[1]["kind"]["rows"], 46);
-    assert_eq!(blocks[1]["kind"]["columns"], 7);
-    assert_eq!(blocks[1]["locator"]["line_start"], 2);
-    assert_eq!(blocks[1]["locator"]["source_span"]["start"], header_offset);
+    if sniffed_layout {
+        let header_offset = original.find('\n').expect("前言行结束符") + 1;
+        assert_eq!(blocks[0]["kind"]["type"], "paragraph");
+        assert!(blocks[0]["text"].as_str() == original.get(..header_offset));
+        assert_eq!(blocks[0]["locator"]["line_start"], 1);
+        assert_eq!(blocks[0]["locator"]["line_end"], 1);
+        assert_eq!(blocks[0]["locator"]["source_span"]["start"], 0);
+        assert_eq!(blocks[0]["locator"]["source_span"]["end"], header_offset);
+        assert_eq!(blocks[1]["kind"]["type"], "table");
+        assert_eq!(blocks[1]["kind"]["rows"], 46);
+        assert_eq!(blocks[1]["kind"]["columns"], 7);
+        assert_eq!(blocks[1]["locator"]["line_start"], 2);
+        assert_eq!(blocks[1]["locator"]["source_span"]["start"], header_offset);
+    }
     let by_id: BTreeMap<_, _> = blocks
         .iter()
         .map(|block| (block["id"].as_str().expect("块 ID"), block))
@@ -147,15 +154,8 @@ fn verify_sample(sandbox: &Sandbox, project: &str, document: &str, evidence: boo
     for mention in mentions {
         let block_id = mention["block_id"].as_str().expect("提及块 ID");
         let block = by_id[block_id];
-        assert_eq!(block["kind"]["type"], "table_cell");
-        assert_eq!(block["kind"]["column"], 0);
         let line = block["locator"]["line_start"].as_u64().expect("原文行号");
-        assert_eq!(block["kind"]["row"], line - 2);
-        let source_span = &block["locator"]["source_span"];
-        let start = source_span["start"].as_u64().expect("原文区间起点") as usize;
-        let end = source_span["end"].as_u64().expect("原文区间终点") as usize;
         let raw = mention["raw"].as_str().expect("提及文本");
-        assert!(original.get(start..end) == Some(raw), "区间应对回首列原文");
         assert!(
             rows[line as usize - 1].split('\t').next() == Some(raw),
             "提及应落在对应行的首列"
@@ -164,7 +164,14 @@ fn verify_sample(sandbox: &Sandbox, project: &str, document: &str, evidence: boo
             assert!(annotated_accounts.contains(raw), "提及应命中该行的账号标注");
             annotated_lines.insert(line);
         }
-        if evidence {
+        if sniffed_layout {
+            assert_eq!(block["kind"]["type"], "table_cell");
+            assert_eq!(block["kind"]["column"], 0);
+            assert_eq!(block["kind"]["row"], line - 2);
+            let source_span = &block["locator"]["source_span"];
+            let start = source_span["start"].as_u64().expect("原文区间起点") as usize;
+            let end = source_span["end"].as_u64().expect("原文区间终点") as usize;
+            assert!(original.get(start..end) == Some(raw), "区间应对回首列原文");
             let located = sandbox.json_data(&[
                 "doc",
                 "locate",
@@ -197,7 +204,7 @@ fn verify_sample(sandbox: &Sandbox, project: &str, document: &str, evidence: boo
         })
         .collect();
     findings.sort_unstable();
-    if evidence {
+    if sniffed_layout {
         let path = sandbox.root().join("evidence.json");
         sandbox.json_data(&[
             "finding",
@@ -271,6 +278,35 @@ fn prs_002_tab_txt_matches_explicit_tsv_for_all_import_orders() {
 }
 
 #[test]
+fn prs_002_english_key_value_text_can_lose_account_mentions() {
+    let Some(worker) = production_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("english-key-value", &worker);
+    sandbox.init();
+    let bytes = b"Account\tDepartment\nuser.one\tSales\nuser.two\tHR\n";
+    for (name, detected, count) in [("accounts.txt", "text", 0), ("accounts.tsv", "tsv", 2)] {
+        let project = project(&sandbox, name);
+        let path = write_file(&sandbox.src(), name, bytes);
+        import(&sandbox, &project, &[&path], 1, 0);
+        let doc = only_document(&sandbox, &project);
+        let detail = sandbox.json_data(&["doc", "show", &doc, "--project", &project]);
+        assert_eq!(detail["parse"]["detected"], detected);
+        let mentions = sandbox.json_data(&[
+            "mention",
+            "list",
+            "--doc",
+            &doc,
+            "--entity-type",
+            "account",
+            "--project",
+            &project,
+        ]);
+        assert_eq!(mentions["items"].as_array().expect("账号提及").len(), count);
+    }
+}
+
+#[test]
 #[ignore = "手工运行：设置 CLAIRMAP_TEST_PROD_WORKER_EXE 和 CLAIRMAP_TEST_LEGACY_WORKER_EXE（ec7bd111）"]
 fn prs_008_old_tab_txt_is_recognised_on_reparse() {
     let worker = production_worker().expect("请设置 CLAIRMAP_TEST_PROD_WORKER_EXE");
@@ -286,17 +322,110 @@ fn prs_008_old_tab_txt_is_recognised_on_reparse() {
     assert_eq!(before["parse"]["detected"], "text");
     assert_eq!(before["parse"]["blocks"], 1);
 
+    upgrade_worker(&sandbox, &worker);
+    let result = sandbox.json_data(&["doc", "reparse", &doc, "--project", &project]);
+    assert_eq!(result["done"], 1);
+    assert_eq!(result["failed"], 0);
+    assert_eq!(only_document(&sandbox, &project), doc);
+    verify_sample(&sandbox, &project, &doc, true);
+}
+
+fn upgrade_worker(sandbox: &Sandbox, worker: &Path) {
     let installed = sandbox
         .root()
         .join("install/runtime")
         .join(format!("clairmap-worker{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(worker, installed).expect("升级到待测 worker");
     sandbox.init();
+}
+
+#[test]
+#[ignore = "手工运行：设置 CLAIRMAP_TEST_PROD_WORKER_EXE 和 CLAIRMAP_TEST_LEGACY_WORKER_EXE（ec7bd111）"]
+fn prs_008_explicit_tsv_keeps_legacy_blocks_and_mention_ids() {
+    let worker = production_worker().expect("请设置 CLAIRMAP_TEST_PROD_WORKER_EXE");
+    let old = std::env::var_os("CLAIRMAP_TEST_LEGACY_WORKER_EXE")
+        .expect("请设置 CLAIRMAP_TEST_LEGACY_WORKER_EXE（ec7bd111 的生产 worker）");
+    let sandbox = Sandbox::with_worker("explicit-tsv-reparse", Path::new(&old));
+    sandbox.init();
+    let project = project(&sandbox, "显式 TSV 升级");
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/corpus/securities");
+    let input = corpus.join("信息技术部/营业部柜台终端准入MAC清单.tsv");
+    import(&sandbox, &project, &[&input], 1, 0);
+    let doc = only_document(&sandbox, &project);
+    let content = || {
+        let detail = sandbox.json_data(&[
+            "doc",
+            "show",
+            &doc,
+            "--project",
+            &project,
+            "--content",
+            "--limit",
+            "1000",
+        ]);
+        assert_eq!(detail["parse"]["detected"], "tsv");
+        let blocks = detail["content"]["blocks"].as_array().expect("TSV 块");
+        assert_eq!(
+            blocks.len() as u64,
+            detail["parse"]["blocks"].as_u64().unwrap()
+        );
+        blocks.clone()
+    };
+    let before = content();
+    let preface_blocks: BTreeSet<_> = before
+        .iter()
+        .filter(|block| block["kind"]["type"] == "table_cell")
+        .filter(|block| matches!(block["locator"]["line_start"].as_u64(), Some(1 | 2)))
+        .map(|block| block["id"].as_str().expect("前言单元格 ID"))
+        .collect();
+    let mentions = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        &doc,
+        "--project",
+        &project,
+        "--limit",
+        "1000",
+    ]);
+    let preface_mentions: Vec<_> = mentions["items"]
+        .as_array()
+        .expect("提及清单")
+        .iter()
+        .filter(|mention| preface_blocks.contains(mention["block_id"].as_str().expect("提及块 ID")))
+        .collect();
+    assert!(!preface_mentions.is_empty(), "须覆盖前言单元格里的旧提及");
+    let verify_legacy_ids = || {
+        for mention in &preface_mentions {
+            let id = mention["id"].as_str().expect("升级前的提及 ID");
+            let located = sandbox.json_data(&[
+                "doc",
+                "locate",
+                &doc,
+                "--mention",
+                id,
+                "--project",
+                &project,
+            ]);
+            assert_eq!(located["state"], "exact", "沿用升级前的提及 ID");
+            assert_eq!(
+                located["windows"][0]["location"]["block_id"],
+                mention["block_id"]
+            );
+            assert_eq!(located["windows"][0]["ranges"][0], mention["span"]);
+        }
+    };
+    verify_legacy_ids();
+
+    upgrade_worker(&sandbox, &worker);
     let result = sandbox.json_data(&["doc", "reparse", &doc, "--project", &project]);
     assert_eq!(result["done"], 1);
     assert_eq!(result["failed"], 0);
-    assert_eq!(only_document(&sandbox, &project), doc);
-    verify_sample(&sandbox, &project, &doc, true);
+    verify_legacy_ids();
+    assert!(
+        content() == before,
+        "显式 TSV 的块、ID 和定位应与升级前一致"
+    );
 }
 
 #[test]

@@ -36,15 +36,19 @@
 //!   `[…] ; …` 结合这段样本判定：有方括号时间标签或符合多行日志时间特征时计为日志，其余按带注释的节名处理。
 //!   节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
 //! - TSV 须在前 60 个非空完整行里至少有三行，每行原始制表符数相同且至少有一个制表符。整行注释会排除 TSV。
-//! - 表头前允许最多 3 行无制表符的前言，每行最多 200 个字符，足以保留短声明，又限制了从普通文本向后找表头的范围。
+//! - 按内容转 TSV 时，表头前允许最多 3 行无制表符的前言，每行最多 200 个字符，足以保留短声明，又限制了从普通文本向后找表头的范围。
+//!   显式 TSV 从文件开头读。
 //! - 第一行含制表符的行须是表头：格子去掉外侧空白后非空、名称各不相同，没有纯数字。
+//!   含制表符的说明若和后面的记录同宽且满足表头条件，也会作为表头。
 //!   列名不以左方括号开头，也不含等号、冒号、分号、美元符号、花括号或井号。
 //!   每个列名最多 16 个字符，给常见字段名留出空间，同时排除带制表符的长说明和日志正文。
 //! - 嗅探两列表时，若表头和抽样的数据行都是 ASCII 指令名加单个 ASCII 参数，则没有独立的表头特征，沿用原分流。
-//! - 原有配置或日志嗅探命中时沿用原分流。
+//!   这也会使形状相同的英文账号与部门表留在文本读法，丢失依赖表头的账号提及。
+//! - 原有配置或日志嗅探命中时沿用原分流。TSV 准入还按 CR、LF、CRLF 分行核对两种特征，命中则回到原分流。
 //!
 //! 改分流规则的，必须过这张表；新发现的误判先加进表。见 `prs_002_format_regression_cases`。
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use clairmap_contracts::ir::TextEncoding;
@@ -166,13 +170,6 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
     let hint = hint.unwrap_or("");
 
     if let Some(table) = TableFormat::for_extension(hint) {
-        let table_start = if table == TableFormat::Tsv {
-            let (decoded, complete) = decode_head_text(head, encoding);
-            tsv_start(&decoded, complete && input_len == head.len() as u64, false)
-                .unwrap_or_default()
-        } else {
-            TableStart::default()
-        };
         return Decision::Parse {
             parser: TextParser::Table,
             detected: table.as_str().to_string(),
@@ -180,7 +177,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
             extension_mismatch,
             format: None,
             table: Some(table),
-            table_start,
+            table_start: TableStart::default(),
         };
     }
     if let Some(format) = ConfigFormat::for_extension(hint).or_else(|| appended_config_format(hint))
@@ -272,10 +269,10 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
         if matches!(hint, "" | "txt") {
             let log = plain::looks_like_log(feature_text);
             sniffed_log = hint.is_empty() && log;
-            // .txt 的配置特征只用于排除表格，原有纯文本读法照常兜底。
+            // 只为 TSV 准入统一换行和核对配置、日志，兜底仍用上面的旧分流。
             if !log
-                && (hint.is_empty() || smells_like_config(head, encoding).is_none())
-                && let Some(table_start) = tsv_start(&decoded, whole_input, true)
+                && let Some(table_start) = tsv_start(&decoded, whole_input)
+                && !tsv_has_log_or_config_evidence(&decoded)
             {
                 return Decision::Parse {
                     parser: TextParser::Table,
@@ -394,37 +391,49 @@ fn limit_feature_lines(text: &str) -> &str {
         .map_or(text, |(index, _)| &text[..=index])
 }
 
-/// 显式 TSV 也找前言，只有从文本改派时才需要从指令式文本中区分出表头。
-fn tsv_start(text: &str, complete: bool, inferred: bool) -> Option<TableStart> {
-    let mut text = if complete {
+fn tsv_has_log_or_config_evidence(decoded: &str) -> bool {
+    let features = if decoded
+        .match_indices('\r')
+        .any(|(index, _)| !decoded[index + 1..].starts_with('\n'))
+    {
+        Cow::Owned(decoded.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(decoded)
+    };
+    let text = limit_feature_lines(&features);
+    plain::looks_like_log(text) || smells_like_config_text(text).is_some()
+}
+
+fn tsv_start(text: &str, complete: bool) -> Option<TableStart> {
+    let text = if complete {
         text
     } else {
         text.rsplit_once(['\r', '\n'])
             .map_or("", |(lines, _)| lines)
     };
-    let mut start = TableStart::default();
-    while let Some(end) = text.find(['\r', '\n']) {
-        let line = &text[..end];
-        if line.contains('\t') {
-            break;
-        }
-        if start.line > TSV_PREFACE_MAX_LINES || line.chars().count() > TSV_PREFACE_MAX_CHARS {
+    let first_tab = text.find('\t')?;
+    let offset = text[..first_tab]
+        .rfind(['\r', '\n'])
+        .map_or(0, |index| index + 1);
+    let (mut preface, text) = text.split_at(offset);
+    let mut line = 1;
+    while let Some(end) = preface.find(['\r', '\n']) {
+        if line > TSV_PREFACE_MAX_LINES || preface[..end].chars().count() > TSV_PREFACE_MAX_CHARS {
             return None;
         }
-        let width = if text[end..].starts_with("\r\n") {
+        let width = if preface[end..].starts_with("\r\n") {
             2
         } else {
             1
         };
-        start.offset += end + width;
-        start.line += 1;
-        text = &text[end + width..];
+        line += 1;
+        preface = &preface[end + width..];
     }
 
     let mut rows = text.split_terminator(['\r', '\n']);
     let header = rows.next()?;
     let tabs = count_tabs(header);
-    if tabs == 0 || is_comment_row(header) {
+    if is_comment_row(header) {
         return None;
     }
 
@@ -451,7 +460,7 @@ fn tsv_start(text: &str, complete: bool, inferred: bool) -> Option<TableStart> {
         return None;
     }
 
-    let mut distinct_header = !inferred || width > 2 || !looks_like_ascii_key_value(header);
+    let mut distinct_header = width > 2 || !looks_like_ascii_key_value(header);
     let mut records = 1;
     for row in rows
         .filter(|line| !line.trim().is_empty())
@@ -467,7 +476,7 @@ fn tsv_start(text: &str, complete: bool, inferred: bool) -> Option<TableStart> {
         distinct_header = distinct_header || !looks_like_ascii_key_value(row);
         records += 1;
     }
-    (distinct_header && records >= 3).then_some(start)
+    (distinct_header && records >= 3).then_some(TableStart { offset, line })
 }
 
 fn looks_like_ascii_key_value(row: &str) -> bool {
@@ -495,6 +504,10 @@ fn is_comment_row(row: &str) -> bool {
 
 /// 内容特征：是哪种结构化配置格式；不像为 `None`（按纯文本）。规则见模块文档。
 pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<ConfigFormat> {
+    smells_like_config_text(&head_text(head, encoding))
+}
+
+fn smells_like_config_text(text: &str) -> Option<ConfigFormat> {
     fn brackets(line: &str) -> Option<(&str, &str)> {
         let (name, tail) = line.strip_prefix('[')?.split_once(']')?;
         Some((name.trim(), tail.trim()))
@@ -545,7 +558,6 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
         )
     }
 
-    let text = head_text(head, encoding);
     let first = text.trim_start();
     if first.is_empty() {
         return None;
@@ -759,6 +771,38 @@ mod tests {
         );
         let late = "正文\n".repeat(60) + &"甲\t乙\n".repeat(120);
         assert_eq!(parse_of(late.as_bytes(), Some("txt")).1, "text");
+    }
+
+    #[test]
+    fn prs_002_inferred_tsv_locates_the_header_in_decoded_bytes() {
+        let preface = "导出说明\r\n第二行😀\r第三行\n";
+        let text = format!("{preface}姓名\t部门\r甲\t技术\r\n乙\t行政\n");
+        let mut le = vec![0xff, 0xfe];
+        le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut be = vec![0xfe, 0xff];
+        be.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        for input in [text.as_bytes(), &le, &be] {
+            for hint in [None, Some("txt")] {
+                let Decision::Parse {
+                    parser,
+                    table,
+                    table_start,
+                    ..
+                } = choose(input, hint)
+                else {
+                    panic!("应交给 TSV 读法");
+                };
+                assert_eq!(parser, TextParser::Table);
+                assert_eq!(table, Some(TableFormat::Tsv));
+                assert_eq!(
+                    table_start,
+                    TableStart {
+                        offset: preface.len(),
+                        line: 4
+                    }
+                );
+            }
+        }
     }
 
     #[test]

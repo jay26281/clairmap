@@ -560,7 +560,7 @@ mod tests {
         let mut be = vec![0xfe, 0xff];
         be.extend(original.encode_utf16().flat_map(u16::to_be_bytes));
         for input in [original.as_bytes(), &le, &be] {
-            for hint in [Some("txt"), Some("tsv")] {
+            for hint in [Some("txt"), None] {
                 let (head, done, blocks) = run_fake(input, &task_for(input, hint), 1);
                 assert_eq!(head.expect("解析头").format.detected, "tsv");
                 assert_eq!(done.status, DoneStatus::Ok);
@@ -595,6 +595,36 @@ mod tests {
                 assert_eq!(text_of(2), "姓名");
             }
         }
+    }
+
+    #[test]
+    fn prs_003_explicit_tsv_keeps_a_quoted_multiline_first_cell() {
+        use clairmap_contracts::ir::BlockKind;
+
+        let input = "\"部门名称\n账号\"\t部门\nuser.one\t研发\nuser.two\t行政\n";
+        let bytes = input.as_bytes();
+        let (head, done, blocks) = run_fake(bytes, &task_for(bytes, Some("tsv")), 1);
+        assert_eq!(head.expect("解析头").format.detected, "tsv");
+        assert_eq!(done.stats.blocks, 7);
+        assert!(matches!(
+            blocks[0].kind,
+            BlockKind::Table {
+                rows: 3,
+                columns: 2
+            }
+        ));
+        assert_eq!(blocks[0].locator.line_start, Some(1));
+        assert!(matches!(
+            blocks[1].kind,
+            BlockKind::TableCell {
+                row: 0,
+                column: 0,
+                ..
+            }
+        ));
+        assert_eq!(blocks[1].text, "部门名称\n账号");
+        assert_eq!(blocks[1].locator.line_start, Some(1));
+        assert_eq!(blocks[1].locator.line_end, Some(2));
     }
 
     #[test]
