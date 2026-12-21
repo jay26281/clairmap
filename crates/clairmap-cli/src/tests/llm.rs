@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "llm_template_drop.rs"]
+mod template_drop;
+
 // REQ: LLM-001
 // REQ: LOG-004
 // REQ: PLT-009

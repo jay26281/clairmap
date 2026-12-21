@@ -1,4 +1,30 @@
 {
+  "$defs": {
+    "LlmTemplateColumn": {
+      "description": "模板确认范围内的一列，只有物理列号、已核对的类型与排除标记。",
+      "properties": {
+        "column": {
+          "description": "从 1 起算的物理列号。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "description": "映射类型。",
+          "type": "string"
+        },
+        "user_excluded": {
+          "description": "这次由用户手动排除，且原本会保存。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "column",
+        "label"
+      ],
+      "type": "object"
+    }
+  },
   "$id": "urn:clairmap:schema:cli.llm-template-save-result:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "同指纹的映射已存在且相同时不改写。",
@@ -12,6 +38,22 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "removed_columns": {
+      "default": [],
+      "description": "本次排除的列。",
+      "items": {
+        "$ref": "#/$defs/LlmTemplateColumn"
+      },
+      "type": "array"
+    },
+    "restored_columns": {
+      "default": [],
+      "description": "本次按用户选择加回的列。",
+      "items": {
+        "$ref": "#/$defs/LlmTemplateColumn"
+      },
+      "type": "array"
     }
   },
   "required": [

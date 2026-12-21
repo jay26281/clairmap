@@ -35,8 +35,9 @@ pub(super) use self::mention::{
     YaraTag, active_for_document, children_of, column_score_rows, count_mentions_by_type,
     duplicate_model_hosts, flag_counts, independent_credential, mention_by_id, mention_detail_rows,
     mention_page, retire_duplicate_host, retire_mentions, retire_model_column, retire_tags,
-    rule_hit_counts, rule_hit_rows, same_span_candidates, set_column_score, tag_counts,
-    write_doc_tags, write_mention_partition, write_rule_mentions, write_yara_tags,
+    retired_model_headers_since, rule_hit_counts, rule_hit_rows, same_span_candidates,
+    set_column_score, tag_counts, write_doc_tags, write_mention_partition, write_rule_mentions,
+    write_yara_tags,
 };
 pub(super) use self::rules::{
     ImportedPackRow, imported_pack, imported_pack_count, imported_packs, overrides, pack_exists,

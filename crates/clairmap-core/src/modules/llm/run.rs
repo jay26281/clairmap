@@ -1968,7 +1968,8 @@ fn process(
                 job,
                 partition == ModelPartition::Note,
             )?
-            && !extract::replace_source_mentions(
+        {
+            let applied = extract::replace_source_mentions(
                 tx,
                 SourceReplacement {
                     document_id: &job.document_id,
@@ -1980,10 +1981,18 @@ fn process(
                         || document.category.as_deref() == Some("inventory"),
                 },
                 models.on_extract_commit,
-            )?
-        {
-            state = store::FAILED;
-            class = Some("stale_ir");
+            )?;
+            if !applied {
+                state = store::FAILED;
+                class = Some("stale_ir");
+            } else if partition == ModelPartition::Header {
+                template_mapping::clear_reapplied_columns(
+                    tx,
+                    &job.document_id,
+                    document.input.generation,
+                    &column_hints,
+                )?;
+            }
         }
         if publish
             && state == store::DONE

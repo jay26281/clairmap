@@ -7,7 +7,8 @@ import { defineConfig } from "vitest/config";
 // `--mode pipeline-mock`、`--mode nav-mock` 同理，走查后台任务面板与资料导航（核心命令还没开放时的模拟来源）。
 // 正常构建（`cargo xtask gui-ui`）里它们都为 false，模拟数据源被摇树去掉。
 export default defineConfig(({ mode }) => ({
-  plugins: [svelte()],
+  // 组件测试在 Node 的轻量 DOM 里运行，直接创建节点，不解析静态 HTML。
+  plugins: [svelte(mode === "test" ? { compilerOptions: { fragments: "tree" } } : {})],
   define: {
     __QA_MOCK__: JSON.stringify(mode === "qa-mock"),
     __PIPELINE_MOCK__: JSON.stringify(mode === "pipeline-mock"),
@@ -23,7 +24,21 @@ export default defineConfig(({ mode }) => ({
     sourcemap: false,
   },
   test: {
-    include: ["src/**/*.test.ts"],
-    environment: "node",
+    projects: [
+      {
+        extends: true,
+        test: { name: "unit", include: ["src/**/*.test.ts"], exclude: ["src/**/*.component.test.ts"] },
+      },
+      {
+        extends: true,
+        resolve: { conditions: ["browser"] },
+        test: {
+          name: "component",
+          include: ["src/**/*.component.test.ts"],
+          environment: "./src/test/svelte-dom.ts",
+          server: { deps: { inline: ["svelte"] } },
+        },
+      },
+    ],
   },
 }));

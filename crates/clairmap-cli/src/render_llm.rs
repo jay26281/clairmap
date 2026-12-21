@@ -7,7 +7,8 @@ use clairmap_contracts::llm_cmd::{
     AddressClass, LlmCandidate, LlmCandidateList, LlmColumnRevokeResult, LlmConfigAddResult,
     LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigView, LlmHardware,
     LlmJobResult, LlmJobView, LlmKind, LlmModelDictionaryChange, LlmProtocol, LlmQueueReport,
-    LlmRunReport, LlmTemplateSaveResult, LlmTestReport, LlmWarning, StructuredMode, TierSource,
+    LlmRunReport, LlmTemplateColumn, LlmTemplatePreviewResult, LlmTemplateSaveResult,
+    LlmTestReport, LlmWarning, StructuredMode, TierSource,
 };
 use clairmap_core::text::safe_display;
 
@@ -17,6 +18,7 @@ use super::duration_text;
 /// 此后新增的命令登记在这里。
 pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("llm.column-revoke", column_revoke),
+    ("llm.template-preview", template_preview),
     ("llm.template-save", template_save),
     ("llm.dictionary-revoke", model_dictionary_change),
     ("llm.dictionary-resume", model_dictionary_change),
@@ -39,13 +41,53 @@ fn column_revoke(data: &serde_json::Value) -> Option<String> {
     Some(format!("已撤销 {} 条表头映射提及\n", result.retired))
 }
 
+fn template_columns(
+    text: &mut String,
+    columns: &[LlmTemplateColumn],
+    prefix: &str,
+    suffix: impl Fn(&LlmTemplateColumn) -> &'static str,
+) {
+    use std::fmt::Write;
+
+    for entry in columns {
+        let _ = writeln!(
+            text,
+            "{prefix}：第 {} 列（{}{}）",
+            entry.column,
+            entry.name_zh(),
+            suffix(entry)
+        );
+    }
+}
+
+fn template_preview(data: &serde_json::Value) -> Option<String> {
+    let result: LlmTemplatePreviewResult = serde_json::from_value(data.clone()).ok()?;
+    let mut text = format!("默认拟保存 {} 列\n", result.columns);
+    template_columns(&mut text, &result.included_columns, "拟保存", |_| "");
+    template_columns(
+        &mut text,
+        &result.removed_columns,
+        "去掉了",
+        LlmTemplateColumn::exclusion_suffix_zh,
+    );
+    Some(text)
+}
+
 fn template_save(data: &serde_json::Value) -> Option<String> {
     let result: LlmTemplateSaveResult = serde_json::from_value(data.clone()).ok()?;
-    Some(if result.changed {
+    let mut text = if result.changed {
         format!("已保存项目映射模板（{} 列）\n", result.columns)
     } else {
         format!("项目映射模板没有变化（{} 列）\n", result.columns)
-    })
+    };
+    template_columns(
+        &mut text,
+        &result.removed_columns,
+        "去掉了",
+        LlmTemplateColumn::exclusion_suffix_zh,
+    );
+    template_columns(&mut text, &result.restored_columns, "加回了", |_| "");
+    Some(text)
 }
 
 fn kind_text(kind: LlmKind) -> &'static str {

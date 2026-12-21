@@ -94,6 +94,7 @@ export const COMMANDS = [
   "llm.dictionary-revoke",
   "llm.dictionary-resume",
   "llm.column-revoke",
+  "llm.template-preview",
   "llm.template-save",
   "finding.list",
   "finding.stats",
@@ -1144,9 +1145,24 @@ export interface LlmColumnRevokeResult {
   retired: number;
 }
 
+export interface LlmTemplateColumn {
+  column: number;
+  label: string;
+  user_excluded?: boolean;
+}
+
+export interface LlmTemplatePreviewResult {
+  columns: number;
+  included_columns: LlmTemplateColumn[];
+  removed_columns: LlmTemplateColumn[];
+  if_columns: string;
+}
+
 export interface LlmTemplateSaveResult {
   columns: number;
   changed: boolean;
+  removed_columns?: LlmTemplateColumn[];
+  restored_columns?: LlmTemplateColumn[];
 }
 
 export interface LlmModelDictionaryChange {
