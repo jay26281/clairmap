@@ -285,7 +285,7 @@ fn prs_002_account_mentions_follow_the_table_admission_rules() {
     let sandbox = Sandbox::with_worker("account-table-admission", &worker);
     sandbox.init();
     let two_columns = b"Account\tDepartment\nuser.one\tSales\nuser.two\tHR\n".as_slice();
-    let quoted_headers = "\"账号\"\t\"部门\"\nuser.one\tSales\nuser.two\tHR\n".as_bytes();
+    let quoted_headers = "\"账号\"\t姓名\t部门\nuser.one\t甲\tSales\nuser.two\t乙\tHR\n".as_bytes();
     let three_columns = "账号\t姓名\t状态\nuser.one\t甲\tactive\nuser.two\t\tinactive\nuser.three\t\tactive\nuser.four\t\tactive\n".as_bytes();
     for (name, bytes, detected, count) in [
         ("accounts.txt", two_columns, "text", 0),

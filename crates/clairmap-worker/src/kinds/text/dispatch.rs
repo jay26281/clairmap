@@ -44,7 +44,10 @@
 //!   列名不以左方括号开头，也不含等号、冒号、分号、美元符号、花括号、井号或单双引号。
 //!   合法的引用表头也会沿用原分流。显式 TSV 支持引用表头。
 //!   每个列名最多 16 个字符，给常见字段名留出空间，同时排除带制表符的长说明和日志正文。
-//! - TSV 准入使用原有的配置、日志嗅探，再补查单独 CR 换行。任一检查命中都沿用原分流。
+//! - 表头至少有两格是内置规则已知的列名。缺少已知列名的三列及以上表沿用原分流。
+//!   用户自定义规则包提供的列名不参与 worker 嗅探。规则仍可从文本中识别值。
+//! - TSV 准入在整个抽样前缀与去掉前言后的正文中分别核对配置和日志特征，并补查单独 CR 换行。
+//!   任一检查命中都沿用原分流。
 //!
 //! 改分流规则的，必须过这张表；新发现的误判先加进表。见 `prs_002_format_regression_cases`。
 
@@ -273,6 +276,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
                 && let Some(table_start) = tsv_start(&decoded, whole_input)
                 && smells_like_config_text(feature_text).is_none()
                 && !tsv_has_cr_log_or_config_evidence(&decoded)
+                && !tsv_body_has_log_or_config_evidence(&decoded, table_start)
             {
                 return Decision::Parse {
                     parser: TextParser::Table,
@@ -403,6 +407,18 @@ fn tsv_has_cr_log_or_config_evidence(decoded: &str) -> bool {
     plain::looks_like_log(text) || smells_like_config_text(text).is_some()
 }
 
+/// 全文已核过。仅当前言改变了抽样范围时，从原文表头处再核对一次。
+fn tsv_body_has_log_or_config_evidence(decoded: &str, start: TableStart) -> bool {
+    if start.offset == 0 {
+        return false;
+    }
+    let body = &decoded[start.offset..];
+    let feature_text = limit_feature_lines(body);
+    plain::looks_like_log(feature_text)
+        || smells_like_config_text(feature_text).is_some()
+        || tsv_has_cr_log_or_config_evidence(body)
+}
+
 fn tsv_start(text: &str, complete: bool) -> Option<TableStart> {
     let text = if complete {
         text
@@ -446,6 +462,16 @@ fn tsv_start(text: &str, complete: bool) -> Option<TableStart> {
             && !name.contains(['=', ':', ';', '$', '{', '}', '#'])
             && names.insert(name)
     }) {
+        return None;
+    }
+    // 使用原始单元格，和规则引擎在规范化前检查字节长度的口径一致。
+    if header
+        .split('\t')
+        .filter(|name| header_labels::is_known(name))
+        .take(2)
+        .count()
+        < 2
+    {
         return None;
     }
 
@@ -697,6 +723,8 @@ pub(crate) fn family_name(family: MagicFamily) -> &'static str {
         MagicFamily::Mdb => "mdb",
     }
 }
+
+mod header_labels;
 
 #[cfg(test)]
 mod format_cases;

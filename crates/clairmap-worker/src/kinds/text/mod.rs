@@ -553,8 +553,8 @@ mod tests {
         use clairmap_contracts::ir::BlockKind;
 
         let preface = "第一句说明\r\n第二句说明\r\n\r\n";
-        let header = "姓名\t城市\t小组";
-        let original = format!("{preface}{header}\r\n甲\t苏州\t一组\r\n乙\t北京\t二组\r\n");
+        let header = "姓名\t部门\t城市";
+        let original = format!("{preface}{header}\r\n甲\t一组\t苏州\r\n乙\t二组\t北京\r\n");
         let mut le = vec![0xff, 0xfe];
         le.extend(original.encode_utf16().flat_map(u16::to_le_bytes));
         let mut be = vec![0xfe, 0xff];
