@@ -158,6 +158,8 @@ pub mod codes {
     /// 模型配置的出机提醒（LLM-002，ADR-0041 D107）：自托管配置解析到公网地址（明文离开本机网络，建议 HTTPS）、在线服务在
     /// 假名化之前不处理项目数据。只是提醒，不影响使用。
     pub const LLM_CONFIG_NOTICE: &str = "LLM_CONFIG_NOTICE";
+    /// 已发布的迁移备份与它的回滚适用范围（提示）。
+    pub const MIGRATION_BACKUP: &str = "MIGRATION_BACKUP";
 
     /// 全部编码，供测试检查唯一性与格式。
     #[cfg(test)]
@@ -213,6 +215,7 @@ pub mod codes {
         OCR_KIND_UNAVAILABLE,
         OCR_CACHE,
         LLM_CONFIG_NOTICE,
+        MIGRATION_BACKUP,
         PDF_KIND_UNAVAILABLE,
         RULE_PACK_INVALID,
         RULE_PACK_UNSIGNED,
@@ -397,16 +400,19 @@ pub(crate) fn diagnose(locations: &Locations, probes: &SystemProbes<'_>) -> Doct
     let mut ocr_cache = None;
     // 生效的规则集里有没有 YARA 规则（第 7 步据此决定要不要试启动 `yara` 种类）。
     let mut yara_rules = false;
+    let mut master = None;
     if matches!(key_state, MasterKeyState::Present) {
         let key_dir_has_errors = findings
             .iter()
             .any(|finding| finding.level == FindingLevel::Error);
-        state::check(locations, key_dir_has_errors, &mut findings, &mut ocr_cache);
+        master = state::check(locations, key_dir_has_errors, &mut findings, &mut ocr_cache);
         // 2.6 规则包与抽取（ADR-0039 D99 第 1 点）：只读打开全局库与当前项目库；读不出来静默跳过（上面已报原因）。
         if !key_dir_has_errors {
             yara_rules = extract::check(locations, &mut findings);
         }
     }
+    state::check_migration_backups(data_dir, master.as_ref(), &mut findings);
+    drop(master);
 
     // 3. 位置分析：重合与云同步目录；数据目录在不能限制访问的位置上（警告：内容是加密的，但别人可以改动或删除）。
     findings.extend((probes.locations)(key_dir, data_dir).iter().map(convert));

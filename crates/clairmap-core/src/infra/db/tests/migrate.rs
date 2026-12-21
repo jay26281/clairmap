@@ -247,8 +247,12 @@ fn arc_005_pending_steps_back_up_the_ciphertext_first_and_each_step_is_audited()
         name.starts_with("project.db.") && name.ends_with(".pre-migrate.bak"),
         "{name}"
     );
-    // 时间戳形如 20261129T120000Z
-    let stamp = &name["project.db.".len()..name.len() - ".pre-migrate.bak".len()];
+    // 时间戳形如 20261129T120000Z，后跟快照中各模块的迁移版本。
+    let stamp = name
+        .strip_prefix("project.db.")
+        .unwrap()
+        .strip_suffix(".vaud-2_sys-1_tst-1.pre-migrate.bak")
+        .expect("文件名带完整旧版的迁移版本");
     assert_eq!(stamp.len(), 16, "{name}");
     assert!(
         stamp.as_bytes()[8] == b'T' && stamp.ends_with('Z'),

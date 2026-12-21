@@ -12,9 +12,144 @@ use super::default_backup_dir;
 use super::error::DbError;
 use super::migrate::{BACKUP_SUFFIX, BACKUP_TEMP_SUFFIX};
 
+/// 正式备份的名称信息，不需要打开备份。
+struct BackupName<'a> {
+    stamp: &'a str,
+    sequence: u32,
+    version: Option<&'a str>,
+    partial: bool,
+}
+
+fn parse_backup_name<'a>(name: &'a str, prefix: &str) -> Option<BackupName<'a>> {
+    let stem = name.strip_prefix(prefix)?.strip_suffix(BACKUP_SUFFIX)?;
+    let (stamp, version_tag) = stem
+        .split_once('.')
+        .map_or((stem, None), |(s, v)| (s, Some(v)));
+    let (stamp, sequence) = match stamp.split_once('-') {
+        Some((stamp, sequence)) => (stamp, sequence.parse::<u32>().ok().filter(|n| *n >= 2)?),
+        None => (stamp, 1),
+    };
+    let stamp_bytes = stamp.as_bytes();
+    if stamp_bytes.len() != 16
+        || stamp_bytes[8] != b'T'
+        || stamp_bytes[15] != b'Z'
+        || !stamp_bytes[..8]
+            .iter()
+            .chain(&stamp_bytes[9..15])
+            .all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let (version, partial) = if let Some(tag) = version_tag {
+        let tag = tag.strip_prefix('v')?;
+        let (version, partial) = tag
+            .strip_suffix("-partial")
+            .map_or((tag, false), |v| (v, true));
+        if !valid_version(version) {
+            return None;
+        }
+        (Some(version), partial)
+    } else {
+        (None, false)
+    };
+    Some(BackupName {
+        stamp,
+        sequence,
+        version,
+        partial,
+    })
+}
+
+/// 版本串由按字母顺序排列的模块键和正整数版本组成。
+pub(super) fn valid_version(version: &str) -> bool {
+    let mut previous = "";
+    for pair in version.split('_') {
+        let Some((module, number)) = pair.split_once('-') else {
+            return false;
+        };
+        if !(2..=8).contains(&module.len())
+            || !module.bytes().all(|b| b.is_ascii_lowercase())
+            || module <= previous
+            || number.starts_with('0')
+            || !number.bytes().all(|b| b.is_ascii_digit())
+            || number.parse::<u32>().is_err()
+        {
+            return false;
+        }
+        previous = module;
+    }
+    true
+}
+
+pub(crate) struct MigrationBackup {
+    pub(crate) path: PathBuf,
+    pub(crate) version: Option<String>,
+    pub(crate) partial: bool,
+    pub(crate) recommended: bool,
+}
+
+pub(super) fn list_migration_backups(
+    db_path: &Path,
+    rollback_version: impl FnOnce() -> Option<String>,
+) -> Vec<MigrationBackup> {
+    let Some(name) = db_path.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(default_backup_dir(db_path)) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}.");
+    let mut backups: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = parse_backup_name(name.to_str()?, &prefix)?;
+            entry.file_type().ok()?.is_file().then(|| {
+                (
+                    name.stamp.to_owned(),
+                    name.sequence,
+                    MigrationBackup {
+                        path: entry.path(),
+                        version: name.version.map(str::to_owned),
+                        partial: name.partial,
+                        recommended: false,
+                    },
+                )
+            })
+        })
+        .collect();
+    backups.sort_unstable_by(|a, b| (&b.0, b.1, &b.2.path).cmp(&(&a.0, a.1, &a.2.path)));
+    if backups
+        .iter()
+        .any(|(_, _, backup)| !backup.partial && backup.version.is_some())
+        && let Some(version) = rollback_version()
+        && let Some((_, _, backup)) = backups.iter_mut().find(|(_, _, backup)| {
+            !backup.partial && backup.version.as_deref() == Some(version.as_str())
+        })
+    {
+        backup.recommended = true;
+    }
+    backups.into_iter().map(|(_, _, backup)| backup).collect()
+}
+
+/// 审计只计入当前备份目录里、版本与升级起点完全相同的完整备份。
+pub(super) fn has_published_backup(dir: &Path, file_name: &str, version: &str) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let prefix = format!("{file_name}.");
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        name.to_str()
+            .and_then(|name| parse_backup_name(name, &prefix))
+            .is_some_and(|name| !name.partial && name.version == Some(version))
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+    })
+}
+
 /// 删除某个库文件在默认备份目录（库文件所在目录下的 `backups`）里的全部迁移前备份，返回删除的个数。
 ///
-/// 只删名称为 `<库文件名>.<时间戳>[-序号].pre-migrate.bak`（及崩溃遗留的 `.pre-migrate.tmp`）的普通文件；
+/// 删除新版和旧版的 `.pre-migrate.bak`，也删除崩溃遗留的 `.pre-migrate.tmp`。只处理普通文件；
 /// 备份目录不存在算没有备份。
 /// 任何一个删除失败都返回错误（销毁项目因此保持“未完成”，下次启动恢复时重试），不会静默留下备份。
 pub(crate) fn remove_migration_backups(db_path: &Path) -> Result<usize, DbError> {
