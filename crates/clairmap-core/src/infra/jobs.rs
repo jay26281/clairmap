@@ -1357,6 +1357,23 @@ pub(crate) fn latest_task_of(
     )
 }
 
+/// 注销会把所有解析任务改成 retired。只有保存了成功或等待口令的尝试，
+/// 才能从这样的任务恢复已发布的解析代次。
+pub(crate) fn legacy_dictionary_parse_generation(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Option<u32>, SqlError> {
+    view.query_opt(
+        "SELECT t.generation FROM job_task t WHERE t.kind='parse' AND t.subject_id=?1
+         AND (t.state IN ('done', 'blocked') OR (t.state='retired' AND EXISTS (
+             SELECT 1 FROM job_attempt a WHERE a.task_id=t.task_id
+               AND a.ended_hlc IS NOT NULL AND a.result IN ('done', 'blocked')
+         ))) ORDER BY t.generation DESC LIMIT 1",
+        &[document.into()],
+        |row| Ok(from_sql_u32(row.get_i64(0)?)),
+    )
+}
+
 /// 旧词表升级核对解析摘要。成功和等待口令的任务都可能发布过解析输入。
 pub(crate) fn published_parse_generations_after(
     view: &Query<'_>,

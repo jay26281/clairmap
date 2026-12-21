@@ -492,7 +492,7 @@ fn apply_group(
     backup: &BackupLocation<'_>,
 ) -> Result<usize, DbError> {
     let result = core.run_tx(None, true, |tx| -> Result<usize, DbError> {
-        let mut applied_now: Vec<(&ModuleMigrations, &Migration)> = Vec::new();
+        let mut applied_now = Vec::new();
         let mut index = start;
         let mut ready = false;
         let mut upgrade = None;
@@ -506,7 +506,7 @@ fn apply_group(
                 upgrade = Some(upgrade_from(&tx.query_view(), modules, target)?);
             }
             apply_step(core, tx, module, step)?;
-            applied_now.push((module, step));
+            applied_now.push((module, step, tx.take_detail().unwrap_or_default()));
             ready = core.auditor.ready(&tx.query_view())?;
             if ready {
                 break;
@@ -522,8 +522,8 @@ fn apply_group(
         let backed_up = upgrade.start.as_deref().is_some_and(|start| {
             super::backups::has_published_backup(&backup.dir, &backup.file_name, start)
         });
-        for (module, step) in applied_now {
-            record_event(core, tx, module, step, backed_up)?;
+        for (module, step, detail) in applied_now {
+            record_event(core, tx, module, step, backed_up, detail)?;
         }
         #[cfg(test)]
         pause_at(PausePoint::BeforeCommit);
@@ -642,12 +642,14 @@ fn record_event(
     module: &ModuleMigrations,
     step: &Migration,
     backed_up: bool,
+    initializer_detail: AuditDetail,
 ) -> Result<(), DbError> {
     let detail = AuditDetail::new()
         .label("module", module.module)
         .count("from_version", u64::from(step.version - 1))
         .count("to_version", u64::from(step.version))
-        .flag("backup", backed_up);
+        .flag("backup", backed_up)
+        .merge(initializer_detail);
     let client_id = tx.client_id().to_string();
     let project_id = tx.project_id().map(str::to_string);
     let draft = AuditDraft {

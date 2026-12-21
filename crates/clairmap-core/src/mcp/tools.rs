@@ -9,6 +9,7 @@ use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clairmap_contracts::audit::{AuditAction, Outcome, Via};
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::ingest::{ImportParams, ImportReport};
+use clairmap_contracts::llm_cmd::MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT;
 use clairmap_contracts::mcp::{
     McpClientConfig, McpJobAccepted, McpJobState, McpJobStatus, McpPipelineStatus, McpToolOutput,
     McpUpload,
@@ -125,6 +126,10 @@ pub(super) fn list() -> Value {
                 )
             }
             "llm_dictionary_revoke_unknown" => {
+                input["properties"]
+                    .as_object_mut()
+                    .expect("命令参数对象")
+                    .remove("if_plan");
                 input["properties"]["unknown_only"] = json!({"type": "boolean", "const": true});
                 input["properties"]["yes"] = json!({"type": "boolean", "const": true});
                 input["required"]
@@ -133,7 +138,7 @@ pub(super) fn list() -> Value {
                     .extend([json!("unknown_only"), json!("yes")]);
                 (
                     spec.output.expect("已登记命令的输出"),
-                    "在获授权的项目中停用来源未知的旧词条，需显式确认",
+                    "在获授权的项目中清除未知来源登记，需显式确认",
                 )
             }
             "list_projects" => (
@@ -141,6 +146,11 @@ pub(super) fn list() -> Value {
                 "列出该客户端可访问的项目",
             ),
             _ => (spec.output.expect("已登记命令的输出"), spec.summary),
+        };
+        let description = if name == "llm_dictionary_revoke_unknown" {
+            format!("{description}。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}")
+        } else {
+            description.to_owned()
         };
         let mut data = schema(output);
         embed(&mut data, "/properties/data");

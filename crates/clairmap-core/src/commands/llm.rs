@@ -21,7 +21,7 @@ use clairmap_contracts::llm_cmd::{
     LlmHardware, LlmHwParams, LlmModelDictionaryChange, LlmModelDictionaryList,
     LlmQueueCancelParams, LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams,
     LlmRunReport, LlmTemplatePreviewParams, LlmTemplatePreviewResult, LlmTemplateSaveParams,
-    LlmTemplateSaveResult, LlmTestParams, LlmTestReport,
+    LlmTemplateSaveResult, LlmTestParams, LlmTestReport, MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT,
 };
 use serde_json::{Value, json};
 
@@ -82,8 +82,9 @@ const CONFIG_REMOVE_ARGS: &[ArgSpec] = &[
 ];
 const DICTIONARY_REVOKE_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
-    ArgSpec::flag("unknown_only", "只停用来源未知的旧词条，继续收集"),
+    ArgSpec::flag("unknown_only", "清除未知来源登记，继续收集"),
     YES_ARG,
+    ArgSpec::option("if_plan", "计划戳", "要求停用对象没有超出确认范围"),
 ];
 
 const TEST_ARGS: &[ArgSpec] = &[
@@ -427,12 +428,12 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .sample(sample_project_only),
         CommandSpec::engine(
             "llm.dictionary-revoke",
-            "撤销项目模型词表，或只停用来源未知的旧词条",
+            "撤销整个项目的模型词表，或清除未知来源登记",
             |engine, params: LlmDictionaryRevokeParams| {
                 if params.unknown_only {
-                    model_dictionary_revoke_unknown(engine, params.project.as_deref())
+                    model_dictionary_revoke_unknown(engine, &params)
                 } else if engine.via == Via::Mcp {
-                    Err(CommandError::new(ErrorCode::Denied, "MCP 只允许局部撤销来源未知的旧词条"))
+                    Err(CommandError::new(ErrorCode::Denied, "MCP 只允许清除未知来源登记"))
                 } else {
                     model_dictionary_change(engine, params.project.as_deref(), false)
                 }.map(Reply::ok)
@@ -442,7 +443,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .args(DICTIONARY_REVOKE_ARGS)
         .examples(&[
             Example {note: "撤销整个项目的模型词表层", command: "clairmap llm dictionary-revoke --yes"},
-            Example {note: "只停用来源未知的旧词条", command: "clairmap llm dictionary-revoke --unknown-only"},
+            Example {note: "清除未知来源登记", command: "clairmap llm dictionary-revoke --unknown-only"},
         ])
         .effect(Effect::Destructive).scope(Scope::Project).audit(&[AuditAction::RuleChange]).needs_state()
         .sample(|engine, scratch| {
@@ -750,15 +751,19 @@ fn dictionary_revoke_confirmation(
         let env = runtime.project_env();
         let session = project::open_session_for_read(&env, &record.id)
             .map_err(super::project::command_error)?;
-        let (stopped, discarded) = session
+        let plan = session
             .db
-            .read(extract::preview_unknown_model_revoke)
+            .read(extract::unknown_model_revoke_plan)
             .map_err(LlmError::from)?;
+        let if_plan =
+            pin_unknown_dictionary_revoke(&session, plan.stopping(), params.if_plan.as_deref())?;
+        let stopped = plan.stopping().count();
+        let discarded = plan.discarded;
         return Ok(Confirmation {
             text: format!(
-                "项目 {target} 将清除 {discarded} 条未知来源登记，预计只停用 {stopped} 条旧词条。已有明确在用来源的词条继续生效。恢复收集无法找回已清除的旧登记。"
+                "项目 {target} 将清除 {discarded} 条未知来源登记，预计只停用 {stopped} 条旧词条。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}恢复收集无法找回已清除的旧登记。"
             ),
-            params: json!({"project": record.id, "unknown_only": true, "yes": params.yes}),
+            params: json!({"project": record.id, "unknown_only": true, "yes": params.yes, "if_plan": if_plan}),
         });
     }
     Ok(Confirmation {
@@ -1152,11 +1157,33 @@ fn model_dictionary_change(
     })
 }
 
+fn pin_unknown_dictionary_revoke<'a>(
+    session: &project::ProjectSession,
+    stopping: impl Iterator<Item = (&'a str, &'a str)>,
+    provided: Option<&str>,
+) -> Result<String, LlmError> {
+    super::lifecycle::pinned_model_term_plan(
+        session,
+        ("unknown-model-dictionary", "unknown-model-term"),
+        &session.id,
+        &(),
+        stopping,
+        provided,
+    )
+    .map_err(|error| {
+        if matches!(error, crate::modules::ingest::IngestError::Conflict { .. }) {
+            LlmError::Conflict("停用计划已变化，请重新预览后再确认".into())
+        } else {
+            LlmError::Db(error.to_string())
+        }
+    })
+}
+
 fn model_dictionary_revoke_unknown(
     engine: &Engine,
-    project: Option<&str>,
+    params: &LlmDictionaryRevokeParams,
 ) -> Result<LlmModelDictionaryChange, CommandError> {
-    let (_, session) = write_session(engine, project, AuditAction::RuleChange)?;
+    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::RuleChange)?;
     const OP: &str = "model_dictionary_revoke_unknown";
     session
         .db
@@ -1165,7 +1192,11 @@ fn model_dictionary_revoke_unknown(
                 .target(session.id.clone())
                 .detail(AuditDetail::new().label("op", OP)),
             |tx| -> Result<LlmModelDictionaryChange, LlmError> {
-                let (stopped, discarded) = extract::revoke_unknown_model_terms(tx)?;
+                let plan = extract::unknown_model_revoke_plan(&tx.query_view())?;
+                if let Some(stamp) = params.if_plan.as_deref() {
+                    pin_unknown_dictionary_revoke(&session, plan.stopping(), Some(stamp))?;
+                }
+                let (stopped, discarded) = plan.apply(tx)?;
                 let revoked = extract::model_dictionary_revoked(&tx.query_view())?;
                 tx.set_detail(
                     AuditDetail::new()

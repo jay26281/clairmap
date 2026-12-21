@@ -1581,7 +1581,7 @@ pub(crate) fn seed_current_text(
 }
 
 /// 重交同一夹具资料时按文档和块序号复用块 ID，模拟真实解析器。
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn seed_stable_current_text(
     tx: &mut Tx<'_>,
     document_id: &str,
@@ -1616,6 +1616,19 @@ pub(crate) fn legacy_model_inputs_after(
         .take(limit as usize)
         .map(|(document, (_, incomplete))| (document, incomplete))
         .collect())
+}
+
+/// 解析摘要与任务独立验证。早于另一类证明的记录无法覆盖最后一次已发布输入。
+pub(crate) fn legacy_dictionary_parse_evidence(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<(bool, bool), SqlError> {
+    let summary = store::legacy_dictionary_summary_generation(view, document)?;
+    let task = jobs::legacy_dictionary_parse_generation(view, document)?;
+    Ok((
+        summary.is_some() && summary >= task,
+        task.is_some() && task >= summary,
+    ))
 }
 
 /// 分页核实历史后，逐代返回仍有效的解析结果及声明块数。

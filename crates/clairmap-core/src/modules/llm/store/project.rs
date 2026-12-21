@@ -180,6 +180,20 @@ pub(crate) fn legacy_dictionary_jobs(
     )
 }
 
+/// 已接受的类别行才证明存有分类结果；敏感度候选或调用成功均不够。
+/// 已注销资料留下的候选墓碑也可用来核对历史。
+pub(crate) fn legacy_dictionary_classification_exists(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<bool, SqlError> {
+    view.query_i64(
+        "SELECT EXISTS (SELECT 1 FROM llm_candidate WHERE document_id=?1
+         AND task='classify' AND kind='classification' AND label='category' AND state='accepted')",
+        &[document.into()],
+    )
+    .map(|exists| exists != 0)
+}
+
 /// 旧版只有模型归为台账的资料可从正文或笔记分析收词。
 pub(crate) fn legacy_inventory_classification(
     view: &Query<'_>,

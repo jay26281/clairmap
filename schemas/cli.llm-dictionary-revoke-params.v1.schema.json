@@ -4,6 +4,13 @@
   "additionalProperties": false,
   "description": "`llm dictionary-revoke` 的参数。",
   "properties": {
+    "if_plan": {
+      "description": "确认时预计停用对象的不透明计划戳。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "project": {
       "default": null,
       "description": "命令级项目覆盖；缺省为当前项目。",
@@ -14,7 +21,7 @@
     },
     "unknown_only": {
       "default": false,
-      "description": "只停用来源未知的旧词条，继续收集。",
+      "description": "清除未知来源登记，继续收集。",
       "type": "boolean"
     },
     "yes": {

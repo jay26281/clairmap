@@ -759,12 +759,15 @@ pub struct LlmDictionaryRevokeParams {
     /// 命令级项目覆盖；缺省为当前项目。
     #[serde(default)]
     pub project: Option<String>,
-    /// 只停用来源未知的旧词条，继续收集。
+    /// 清除未知来源登记，继续收集。
     #[serde(default)]
     pub unknown_only: bool,
     /// 确认撤销且旧词条不可恢复。
     #[serde(default)]
     pub yes: bool,
+    /// 确认时预计停用对象的不透明计划戳。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_plan: Option<String>,
 }
 
 /// `llm queue-cancel` 的参数：`job` 与 `all` 恰好给一个。
@@ -952,6 +955,12 @@ pub struct LlmModelDictionaryUnknownSources {
     pub fix: String,
 }
 
+/// 升级审计及各适配层共用的固定结论。
+pub const MODEL_DICTIONARY_EVIDENCE_INCOMPLETE: &str = "证据不全，按来源未知处理";
+
+/// CLI 和桌面确认、词表提示、MCP 工具共用的处理后果。
+pub const MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT: &str = "将停用所有没有明确在用来源的未知旧词条，其中可能有仍在用的词。已有明确在用来源的词条继续生效。仍在用的词可通过重新分析原资料收回。";
+
 impl LlmModelDictionaryUnknownSources {
     /// 项目参数使用核心解析后的项目 ID，切换当前项目后仍指向同一份词表。
     pub fn from_count(count: u64, project_id: &str) -> Option<Self> {
@@ -959,7 +968,7 @@ impl LlmModelDictionaryUnknownSources {
             count,
             message: format!("{count} 条旧词条来源未知，注销资料不会停用它们。"),
             fix: format!(
-                "只停用这些旧词条，请运行 clairmap llm dictionary-revoke --project {project_id} --unknown-only 并确认。"
+                "清除未知来源登记，请运行 clairmap llm dictionary-revoke --project {project_id} --unknown-only 并确认。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}"
             ),
         })
     }

@@ -196,7 +196,7 @@ test("只停用来源未知旧词条并保持收集", async () => {
   call.mockImplementation(respond);
   callBackground.mockImplementation(respond);
   await withPage(async (root) => {
-    const label = "停用来源未知的旧词条";
+    const label = "清除未知来源登记";
     const button = findButton(root, label);
     expect(button).toBeDefined();
     button?.click();

@@ -431,14 +431,59 @@ fn wait_for_job(client: &mut Client, project: &str, job: &str) -> Value {
 // REQ: MCP-002, MCP-005, MCP-008, LLM-006, SEC-011
 #[test]
 fn mcp_006_stdio_unknown_dictionary_revocation_is_scoped() {
-    use clairmap_core::test_support::seed_unknown_model_dictionary;
+    use clairmap_core::test_support::{
+        seed_model_dictionary_source, seed_unknown_model_dictionary,
+    };
 
     const TOOL: &str = "llm_dictionary_revoke_unknown";
     let sandbox = Sandbox::new("mcp-dictionary-scope");
     let (allowed, forbidden) = setup(&sandbox);
     enable(&sandbox);
-    for modern in [false, true] {
-        seed_unknown_model_dictionary(&sandbox.engine(), &["钟若岚"]);
+    sandbox.json_data(&[
+        "llm",
+        "config-add",
+        "fixture",
+        "--protocol",
+        "openai",
+        "--base-url",
+        "http://127.0.0.1:9/v1",
+        "--model",
+        "fixture",
+        "--tier",
+        "1",
+    ]);
+    for (modern, known) in [(false, "钟青岚"), (true, "初青岚")] {
+        const UNKNOWN: &str = "钟若岚";
+        let engine = sandbox.engine();
+        let marker = format!("{known}\n{UNKNOWN}");
+        let note = engine
+            .run_command("note.add", json!({"text":marker,"no_parse":true}))
+            .unwrap()
+            .data;
+        let document = note["document_id"].as_str().expect("测试笔记资料");
+        seed_unknown_model_dictionary(&engine, &[UNKNOWN, known]);
+        seed_model_dictionary_source(&engine, document, &marker, known);
+        let hits = || {
+            sandbox.json_data(&["extract", "run", "--doc", document]);
+            sandbox.json_data(&[
+                "mention",
+                "list",
+                "--doc",
+                document,
+                "--entity-type",
+                "person",
+            ])["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["rule"] == "dict/clairmap.model-dictionary.person")
+                .map(|row| row["raw"].as_str().unwrap().to_owned())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            hits(),
+            [UNKNOWN.to_owned(), known.to_owned()].into_iter().collect()
+        );
         let mut client = Client::start(&sandbox, PROFILE, modern);
         let handshake = client.handshake();
         assert!(handshake["result"].is_object());
@@ -453,6 +498,13 @@ fn mcp_006_stdio_unknown_dictionary_revocation_is_scoped() {
             .iter()
             .find(|tool| tool["name"] == TOOL)
             .expect("公开局部撤销工具");
+        assert!(
+            scoped["description"]
+                .as_str()
+                .unwrap()
+                .contains("清除未知来源登记")
+        );
+        assert!(scoped["description"].as_str().unwrap().contains("重新分析"));
         assert_eq!(
             scoped["inputSchema"]["properties"]["unknown_only"]["const"],
             true
@@ -488,8 +540,17 @@ fn mcp_006_stdio_unknown_dictionary_revocation_is_scoped() {
         );
         assert_eq!(
             result,
-            json!({"revoked":false,"changed":true,"discarded_unknown":1,"stopped_unknown":1})
+            json!({"revoked":false,"changed":true,"discarded_unknown":2,"stopped_unknown":1})
         );
+        assert_eq!(hits(), [known.to_owned()].into_iter().collect());
+        assert_eq!(
+            client.data(
+                TOOL,
+                json!({"project":allowed,"unknown_only":true,"yes":true})
+            ),
+            json!({"revoked":false,"changed":false,"discarded_unknown":0,"stopped_unknown":0})
+        );
+        assert_eq!(hits(), [known.to_owned()].into_iter().collect());
         client.finish();
     }
     let events = sandbox.json_data(&[
@@ -503,13 +564,17 @@ fn mcp_006_stdio_unknown_dictionary_revocation_is_scoped() {
         "mcp",
     ]);
     let events = events["events"].as_array().unwrap();
-    assert_eq!(events.len(), 2);
-    assert!(events.iter().all(
-        |event| event["detail"]["op"] == "model_dictionary_revoke_unknown"
-            && event["detail"]["stopped"] == 1
-            && event["detail"]["unknown_discarded"] == 1
-            && !event.to_string().contains("钟若岚")
-    ));
+    assert_eq!(events.len(), 4);
+    for (event, (discarded, stopped)) in events.iter().zip([(0, 0), (2, 1), (0, 0), (2, 1)]) {
+        assert_eq!(event["detail"]["op"], "model_dictionary_revoke_unknown");
+        assert_eq!(event["detail"]["stopped"], stopped);
+        assert_eq!(event["detail"]["unknown_discarded"], discarded);
+        assert!(
+            !["钟若岚", "钟青岚", "初青岚"]
+                .iter()
+                .any(|word| event.to_string().contains(word))
+        );
+    }
     let other = sandbox.json_data(&[
         "log",
         "query",

@@ -339,6 +339,20 @@ pub(crate) struct LegacyModelPublication {
     pub(crate) deleted: bool,
 }
 
+pub(crate) fn legacy_model_publication_documents(
+    view: &Query<'_>,
+    after: &str,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT document_id FROM ext_mention
+         WHERE document_id > ?1 AND extractor_id = 'clairmap.llm'
+         ORDER BY document_id LIMIT ?2",
+        &[after.into(), limit.into()],
+        |row| row.get_text(0),
+    )
+}
+
 pub(crate) fn legacy_model_publications(
     view: &Query<'_>,
     kind: &str,

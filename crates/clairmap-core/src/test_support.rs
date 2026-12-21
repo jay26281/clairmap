@@ -36,6 +36,37 @@ pub fn seed_unknown_model_dictionary(engine: &crate::Engine, terms: &[&str]) {
     assert_eq!(added, terms.len());
 }
 
+/// 让适配层测试用同一份合成笔记提供已知来源并检查抽取命中。
+#[cfg(feature = "test-support")]
+pub fn seed_model_dictionary_source(
+    engine: &crate::Engine,
+    document_id: &str,
+    text: &str,
+    known: &str,
+) {
+    use clairmap_contracts::{audit::AuditAction, ontology::EntityType};
+
+    use crate::infra::db::{OpSpec, SqlError};
+    use crate::modules::{extract, parse, project};
+
+    let runtime = engine.runtime().expect("打开测试运行时");
+    let env = runtime.project_env();
+    let session =
+        project::open_session_for_write(&env, &runtime.default_project_id).expect("打开测试项目");
+    session
+        .db
+        .write(OpSpec::new(AuditAction::LlmQueueChange, env.via), |tx| {
+            parse::seed_stable_current_text(tx, document_id, &[("paragraph", None, text, None)])?;
+            extract::collect_model_dictionary_fixture(
+                tx,
+                document_id,
+                [(EntityType::Person, known)],
+            )?;
+            Ok::<_, SqlError>(())
+        })
+        .expect("写入虚构来源及测试内容");
+}
+
 /// 守卫：存活期间，当前线程看到的 `root` 及其下面的路径所在的文件系统一律是“确知没有访问控制”（按 vfat 处理）；
 /// 释放时恢复。只对当前线程、只对按路径的判定生效（Unix 上按句柄的判定不受影响）。
 #[must_use = "守卫一释放，判定就恢复"]

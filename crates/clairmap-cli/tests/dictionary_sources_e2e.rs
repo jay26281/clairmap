@@ -17,7 +17,7 @@ fn llm_006_plt_011_397_unknown_source_notice_in_cli_text_and_json() {
     let projects = sandbox.json_data(&["project", "list"]);
     let project = projects["current_id"].as_str().expect("当前项目");
     let fix = format!(
-        "只停用这些旧词条，请运行 clairmap llm dictionary-revoke --project {project} --unknown-only 并确认。"
+        "清除未知来源登记，请运行 clairmap llm dictionary-revoke --project {project} --unknown-only 并确认。将停用所有没有明确在用来源的未知旧词条，其中可能有仍在用的词。已有明确在用来源的词条继续生效。仍在用的词可通过重新分析原资料收回。"
     );
     let assert_absent = || {
         let list = sandbox.json_data(&["llm", "dictionary-list"]);

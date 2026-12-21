@@ -108,6 +108,7 @@ fn old_header_publication(
             .map(|(attrs, word)| ("table_cell", Some(attrs.as_str()), *word, Some(0))),
     );
     parse::seed_stable_current_text(tx, document, &blocks)?;
+    seed_parse_and_classification_evidence(tx, document)?;
     let head = parse::current_ir(&tx.query_view(), document)?.expect("夹具解析代");
     let client = tx.client_id().to_string();
     let hlc = tx.hlc_packed();
@@ -739,10 +740,19 @@ fn llm_006_nfr_006_reset_ignores_previously_replaced_input() {
                         tx,
                         LIVE_DOC,
                         &[("paragraph", None, "会议次序另行通知。", None)],
-                    )
+                    )?;
+                    seed_parse_and_classification_evidence(tx, LIVE_DOC)
                 });
             }
             old_reset(db);
+            write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+                tx.execute(
+                    "INSERT INTO llm_job(run_id,task,document_id,priority,state,created_hlc,updated_hlc,header_generation)
+                     VALUES ('fixture-body-after-reset','block_extract',?1,1,'done',?2,?2,1)",
+                    &[LIVE_DOC.into(), tx.hlc_packed().into()],
+                )?;
+                Ok(())
+            });
             for (doc, words) in [
                 (FIRST_DOC, &[MIDDLE][..]),
                 (DELETED_DOC, &[MIDDLE, DELETED][..]),
@@ -999,7 +1009,22 @@ fn llm_006_nfr_006_missing_first_publication_and_job_keep_term_enabled() {
                 Ok(())
             });
         }),
-        Some(check_d200_missing_publication),
+        Some(|upgraded| {
+            let engine = upgraded.env.engine();
+            let list = command(
+                &engine,
+                "llm.dictionary-list",
+                json!({"project":upgraded.project_id}),
+            );
+            assert_eq!(list["unknown_sources"]["count"], 2);
+            assert!(
+                list["unknown_sources"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("收词任务 1 份")
+            );
+            assert_hits(&engine, upgraded, DELETED, &[DELETED]);
+        }),
         None,
         None,
     );
@@ -1045,12 +1070,6 @@ fn seed_uncertain_history(
             1
         };
         if matches!(history, MissingAllSummaries) {
-            let stamp = tx.hlc_packed();
-            tx.execute(
-                "INSERT INTO job_task(task_id,kind,subject_id,generation,state,root_task_id,depth,created_hlc,updated_hlc)
-                 VALUES('fixture-parse-done','parse',?1,0,'done','fixture-parse-done',0,?2,?2)",
-                &[LIVE_DOC.into(), stamp.into()],
-            )?;
             tx.execute(
                 "DELETE FROM prs_result WHERE document_id=?1",
                 &[LIVE_DOC.into()],
@@ -1167,6 +1186,8 @@ fn llm_006_sec_011_revoke_unknown_only_keeps_known_and_collection() {
                     && confirmation.text.contains("只停用 2 条")
             );
             assert!(confirmation.text.contains("恢复收集无法找回已清除的旧登记"));
+            assert!(confirmation.text.contains("可能有仍在用的词"));
+            assert!(confirmation.text.contains("重新分析原资料收回"));
             assert!(!confirmation.text.contains(MISSING) && !confirmation.text.contains(AMBIGUOUS));
             confirmation.params["yes"] = json!(true);
             let result = command(
@@ -1359,8 +1380,11 @@ fn llm_006_nfr_006_mixed_proven_and_unknown_source_survives_revoke() {
 
 fn seed_d200_missing_publication(db: &Db, missing_middle_batch: bool) {
     write_fixture(db, AuditAction::Import, |tx| {
-        for doc in [LIVE_DOC, FIRST_DOC, DELETED_DOC, MIDDLE_DOC] {
+        for doc in [LIVE_DOC, DELETED_DOC, MIDDLE_DOC] {
             seed_file(tx, doc)?;
+        }
+        if missing_middle_batch {
+            seed_file(tx, FIRST_DOC)?;
         }
         Ok(())
     });
@@ -1631,6 +1655,306 @@ fn llm_006_nfr_006_rework_mixed_missing_document_and_deleted_source_guard_agains
                 [(DELETED.into(), true, Some("来源未知".into()))]
             );
         }),
+        None,
+        None,
+    );
+}
+
+fn seed_parse_and_classification_evidence(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {
+    let generation = parse::current_ir(&tx.query_view(), document)?
+        .expect("夹具解析摘要")
+        .generation;
+    let task = format!("parse-{document}-{generation}");
+    let candidate = format!("classify-{document}");
+    let stamp = tx.hlc_packed();
+    let client = tx.client_id().to_owned();
+    tx.execute(
+        "INSERT OR IGNORE INTO job_task(task_id,kind,subject_id,generation,state,root_task_id,depth,created_hlc,updated_hlc)
+         SELECT ?2,'parse',?1,generation,'done',?2,0,?3,?3 FROM prs_result
+         WHERE document_id=?1 AND state='current'",
+        &[document.into(), task.as_str().into(), stamp.into()],
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO job_attempt(attempt_id,task_id,op_id,ordinal,started_hlc,ended_hlc,result)
+         VALUES (?1,?1,'fixture-parse',1,?2,?2,'done')",
+        &[task.as_str().into(), stamp.into()],
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO llm_candidate(candidate_id,run_id,call_id,document_id,task,kind,label,value,
+                state,config_name,model,template,created_by,created_hlc)
+         VALUES(?2,'fixture-job','fixture-call',?1,'classify','classification','category','other',
+                'accepted','fixture','fixture','fixture',?3,?4)",
+        &[document.into(), candidate.as_str().into(), client.as_str().into(), stamp.into()],
+    )?;
+    Ok(())
+}
+
+fn seed_evidence_gate(db: &Db, missing: &str) {
+    write_fixture(db, AuditAction::Import, |tx| {
+        for document in [DELETED_DOC, LIVE_DOC, FIRST_DOC] {
+            seed_file(tx, document)?;
+        }
+        Ok(())
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, DELETED_DOC, "person", &[DELETED])?;
+        single_person(tx)
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, FIRST_DOC, "person", &[CONTROL])?;
+        old_dictionary(tx, PERSON, "person", PERSON_TITLE, &[DELETED, CONTROL])
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        let body = matches!(missing, "body_tombstone" | "body_removed");
+        old_header_publication(tx, LIVE_DOC, "person", &[if body { DELETED } else { LIVE }])?;
+        if body {
+            // 与评审旧库一致：调用成功，敏感度还在，但分类的类别行不在。
+            tx.execute(
+                "INSERT INTO llm_job(run_id,task,document_id,priority,state,created_hlc,updated_hlc)
+                 VALUES ('fixture-body-classify','classify',?1,1,'done',?2,?2)",
+                &[LIVE_DOC.into(), tx.hlc_packed().into()],
+            )?;
+            tx.execute(
+                r#"INSERT INTO llm_call(call_id,run_id,chunk,attempt,config_name,protocol,model,
+                         kind,template,params,input_sha256,request,output,status,created_hlc)
+                   VALUES ('fixture-body-call','fixture-body-classify',0,1,'fixture','openai','fixture',
+                           'loopback','fixture','{}','','','{"category":"inventory","sensitivity":"internal"}','ok',?1)"#,
+                &[tx.hlc_packed().into()],
+            )?;
+            tx.execute(
+                "INSERT INTO llm_candidate(candidate_id,run_id,call_id,document_id,task,kind,label,value,
+                         state,config_name,model,template,created_by,created_hlc)
+                 SELECT 'fixture-sensitivity','fixture-body-classify','fixture-body-call',document_id,task,kind,
+                        'sensitivity','internal',state,config_name,model,template,created_by,created_hlc
+                 FROM llm_candidate WHERE document_id=?1 AND label='category'",
+                &[LIVE_DOC.into()],
+            )?;
+            tx.execute("INSERT INTO llm_candidate(candidate_id,run_id,call_id,document_id,task,kind,label,value,state,config_name,model,template,created_by,created_hlc) SELECT 'body-evidence',run_id,call_id,document_id,'block_extract','entity','person',?2,state,config_name,model,template,created_by,created_hlc FROM llm_candidate WHERE document_id=?1 AND label='category'", &[LIVE_DOC.into(), DELETED.into()])?;
+            tx.execute(
+                "DELETE FROM ext_mention WHERE document_id=?1",
+                &[LIVE_DOC.into()],
+            )?;
+            tx.execute(
+                "UPDATE llm_candidate SET deleted=1 WHERE document_id=?1 AND task='block_extract'",
+                &[LIVE_DOC.into()],
+            )?;
+            if missing == "body_removed" {
+                tx.execute(
+                    "DELETE FROM llm_candidate WHERE document_id=?1 AND task='block_extract'",
+                    &[LIVE_DOC.into()],
+                )?;
+            }
+            tx.execute("UPDATE prs_block SET kind='paragraph', attrs=NULL, parent_seq=NULL WHERE document_id=?1 AND seq=2", &[LIVE_DOC.into()])?;
+        }
+        let remove = |tx: &mut Tx<'_>, table: &str, filter: &str| {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE {filter}"),
+                &[LIVE_DOC.into()],
+            )?;
+            Ok::<_, SqlError>(())
+        };
+        match missing {
+            "summary" => remove(tx, "prs_result", "document_id=?1")?,
+            "parse_task" => remove(tx, "job_task", "subject_id=?1 AND kind='parse'")?,
+            "classification" => remove(tx, "llm_candidate", "document_id=?1 AND label='category'")?,
+            "collection" => remove(tx, "llm_job", "document_id=?1 AND task='header_map'")?,
+            "body_tombstone" | "body_removed" => {
+                remove(tx, "llm_candidate", "document_id=?1 AND label='category'")?;
+                remove(tx, "llm_job", "document_id=?1 AND task='header_map'")?;
+            }
+            _ => (),
+        }
+        Ok(())
+    });
+    old_delete(db, DELETED_DOC);
+    if missing == "retired_attempt" {
+        write_fixture(db, AuditAction::Parse, |tx| {
+            assert_eq!(
+                tx.execute(
+                    "UPDATE job_attempt SET result='failed' WHERE task_id IN (
+                 SELECT task_id FROM job_task WHERE subject_id=?1 AND state='retired')",
+                    &[DELETED_DOC.into()],
+                )?,
+                1
+            );
+            Ok(())
+        });
+    }
+}
+
+fn check_evidence_gate(upgraded: &Upgraded, missing: &str) {
+    let engine = upgraded.env.engine();
+    let listing = command(
+        &engine,
+        "llm.dictionary-list",
+        json!({"project": upgraded.project_id}),
+    );
+    let rows = upgraded.session.db.read(states).unwrap();
+    let audit = command(
+        &engine,
+        "log.query",
+        json!({"project": upgraded.project_id,"action":["db_migrate"]}),
+    );
+    let events = audit["events"].as_array().unwrap();
+    let detail = &events
+        .iter()
+        .find(|row| row["detail"]["module"] == "ext" && row["detail"]["to_version"] == 3)
+        .unwrap()["detail"];
+    if missing == "none" {
+        assert_eq!(detail["model_dictionary_evidence"], "complete");
+        assert!(detail.get("model_dictionary_notice").is_none());
+        assert!(listing.get("unknown_sources").is_none());
+        assert!(rows.contains(&(DELETED.into(), false, Some("来源资料已注销".into()))));
+        assert_hits(
+            &engine,
+            upgraded,
+            &format!("{DELETED}\n{CONTROL}"),
+            &[CONTROL],
+        );
+        return;
+    }
+    assert_eq!(
+        listing["unknown_sources"]["count"], 2,
+        "缺证时整个项目保留：{missing}"
+    );
+    let message = listing["unknown_sources"]["message"].as_str().unwrap();
+    assert!(message.contains("证据不全，按来源未知处理") && !message.contains(DELETED));
+    assert_eq!(detail["model_dictionary_evidence"], "incomplete");
+    assert_eq!(
+        detail["model_dictionary_notice"],
+        "证据不全，按来源未知处理"
+    );
+    let fields = [
+        "missing_parse_summary",
+        "missing_parse_task",
+        "missing_classification",
+        "missing_collection",
+    ];
+    let expected = match missing {
+        "summary" => [1, 0, 0, 0],
+        "parse_task" | "retired_attempt" => [0, 1, 0, 0],
+        "classification" => [0, 0, 1, 0],
+        "collection" => [0, 0, 0, 1],
+        _ => [0, 0, 1, 1],
+    };
+    for (key, count) in fields.into_iter().zip(expected) {
+        assert_eq!(detail[key], count, "{missing}：{key}");
+    }
+    assert!(
+        rows.iter()
+            .all(|(_, enabled, reason)| *enabled && reason.as_deref() == Some("来源未知"))
+    );
+    assert_hits(
+        &engine,
+        upgraded,
+        &format!("{DELETED}\n{CONTROL}"),
+        &[CONTROL, DELETED],
+    );
+}
+
+macro_rules! evidence_gate_test {
+    ($name:ident, $missing:literal) => {
+        #[test]
+        fn $name() {
+            super::run_point_with_legacy(
+                OLD,
+                Some(|db, _, _, _| seed_evidence_gate(db, $missing)),
+                Some(|upgraded| check_evidence_gate(upgraded, $missing)),
+                None,
+                None,
+            );
+        }
+    };
+}
+
+evidence_gate_test!(
+    llm_006_nfr_006_evidence_gate_retired_attempt,
+    "retired_attempt"
+);
+evidence_gate_test!(llm_006_nfr_006_evidence_gate_complete, "none");
+evidence_gate_test!(llm_006_nfr_006_evidence_gate_missing_summary, "summary");
+evidence_gate_test!(
+    llm_006_nfr_006_evidence_gate_missing_parse_task,
+    "parse_task"
+);
+evidence_gate_test!(
+    llm_006_nfr_006_evidence_gate_missing_classification,
+    "classification"
+);
+evidence_gate_test!(
+    llm_006_nfr_006_evidence_gate_missing_collection,
+    "collection"
+);
+evidence_gate_test!(
+    llm_006_nfr_006_evidence_gate_body_tombstone,
+    "body_tombstone"
+);
+evidence_gate_test!(llm_006_nfr_006_evidence_gate_body_removed, "body_removed");
+
+fn check_unknown_confirmation_race(upgraded: &Upgraded, swap: bool) {
+    let engine = upgraded.env.engine();
+    let term = |tx: &mut Tx<'_>, document, word| {
+        extract::collect_model_dictionary_fixture(
+            tx,
+            document,
+            [(clairmap_contracts::ontology::EntityType::Person, word)],
+        )?;
+        Ok(())
+    };
+    write_fixture(&upgraded.session.db, AuditAction::LlmQueueChange, |tx| {
+        term(tx, LIVE_DOC, AMBIGUOUS)
+    });
+    let args = json!({"project":upgraded.project_id, "unknown_only":true});
+    let mut confirmation = engine
+        .confirmation("llm.dictionary-revoke", args.clone())
+        .unwrap()
+        .unwrap();
+    assert!(confirmation.text.contains("1 条旧词条"));
+    assert!(!confirmation.params.to_string().contains(AMBIGUOUS));
+    if swap {
+        write_fixture(&upgraded.session.db, AuditAction::LlmQueueChange, |tx| {
+            term(tx, FIRST_DOC, MISSING)
+        });
+    }
+    command(
+        &engine,
+        "doc.delete",
+        json!({"project":upgraded.project_id,"document":LIVE_DOC,"yes":true}),
+    );
+    let before = upgraded.session.db.read(states).unwrap();
+    confirmation.params["yes"] = json!(true);
+    let result = engine.run_command("llm.dictionary-revoke", confirmation.params);
+    assert_eq!(
+        result.err().map(|error| error.code),
+        Some(clairmap_contracts::cli::ErrorCode::Conflict)
+    );
+    assert_eq!(upgraded.session.db.read(states).unwrap(), before);
+    let mut fresh = engine
+        .confirmation("llm.dictionary-revoke", args)
+        .unwrap()
+        .unwrap();
+    fresh.params["yes"] = json!(true);
+    let result = command(&engine, "llm.dictionary-revoke", fresh.params);
+    assert_eq!(result["stopped_unknown"], if swap { 1 } else { 2 });
+}
+
+#[test]
+fn llm_006_sec_011_unknown_confirmation_rejects_added_stop() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_all_cases),
+        Some(|upgraded| check_unknown_confirmation_race(upgraded, false)),
+        None,
+        None,
+    );
+}
+
+#[test]
+fn llm_006_sec_011_unknown_confirmation_rejects_swapped_stop() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_all_cases),
+        Some(|upgraded| check_unknown_confirmation_race(upgraded, true)),
         None,
         None,
     );

@@ -112,6 +112,13 @@ pub(crate) fn legacy_dictionary_jobs(
     Ok(jobs)
 }
 
+pub(crate) fn legacy_dictionary_classification_exists(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<bool, SqlError> {
+    store::legacy_dictionary_classification_exists(view, document)
+}
+
 /// 收词相关的历史候选可补充资料枚举。
 pub(crate) fn legacy_dictionary_candidate_documents_after(
     view: &Query<'_>,

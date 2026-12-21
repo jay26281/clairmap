@@ -34,9 +34,11 @@ class HeaderHandler(BaseHTTPRequestHandler):
         if any("表头识别器" in message["content"] for message in messages):
             count = 2 if "候补人" in messages[-1]["content"] else 1
             response = {"columns": [{"index": col, "type": "person"} for col in range(count)]}
-        else:
-            assert "inventory" in messages[0]["content"]
+        elif "inventory" in messages[0]["content"]:
             response = {"category": "inventory", "sensitivity": "internal", "signals": []}
+        else:
+            assert "信息抽取器" in messages[0]["content"]
+            response = {"entities": []}
         content = json.dumps(response)
         chunk = {"choices": [{"index": 0, "delta": {"content": content}}]}
         body = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
@@ -106,9 +108,29 @@ class Project:
         path.write_text(f"姓名,组别\n{name},{group}\n", encoding="utf-8")
         return path
 
-    def collect(self, document):
-        result = self.run("llm", "run", "--document", document, "--task", "header_map", "--config", "map")
-        assert result["results"][0]["job"]["state"] == "done"
+    def analyze(self, document, task):
+        result = self.run("llm", "run", "--document", document, "--task", task, "--config", "map")
+        assert result["results"], f"{task} 未运行"
+        job = result["results"][0]["job"]
+        assert job["state"] == "done", f"{task} 未完成（{job.get('error', job['state'])}）"
+
+    def collect(self, document, *, classify=True):
+        if classify:
+            self.analyze(document, "classify")
+        self.analyze(document, "header_map")
+
+    def snapshot(self, root):
+        shutil.copytree(self.root, root)
+        copy = object.__new__(Project)
+        copy.root = root
+        copy.cli = self.cli
+        copy.env = dict(self.env, CLAIRMAP_DATA_DIR=str(root / "data"), CLAIRMAP_KEY_DIR=str(root / "keys"))
+        return copy
+
+    def scan_old(self, label):
+        # 抽取探针只读对照旧词表。探针资料没有历史收词任务，不应写进待升级的库。
+        with TemporaryDirectory(dir=self.root.parent) as scratch:
+            return self.snapshot(Path(scratch) / "probe").scan(label)
 
     def delete(self, document):
         return self.run("doc", "delete", document, "--yes")
@@ -129,13 +151,17 @@ class Project:
         self.cli = new_cli
         return {row["text"]: row for row in self.run("llm", "dictionary-list")["items"]}
 
-    def ext_upgrades(self):
+    def ext_migrations(self):
         data = self.run("log", "query", "--action", "db_migrate", "--limit", "1000")
         events = data["items"] if "items" in data else data["events"]
         return {
-            (row["detail"]["from_version"], row["detail"]["to_version"])
+            (row["detail"]["from_version"], row["detail"]["to_version"]): row["detail"]
             for row in events if row.get("detail", {}).get("module") == "ext"
         }
+
+    def ext_upgrades(self):
+        return self.ext_migrations().keys()
+
 
 
 def returned(project, new_cli):
@@ -149,7 +175,7 @@ def returned(project, new_cli):
     project.collect(document)
     after = {row["id"] for row in project.mentions(document) if row["raw"] == NAME}
     assert before & after, "旧版重新分析须复活同一条提及"
-    assert project.scan("升级前") == {NAME}
+    assert project.scan_old("升级前") == {NAME}
     entries = project.upgrade(new_cli)
     assert entries[NAME]["enabled"], "已交回并重新分析的词条被误停"
     assert project.scan("升级后") == {NAME}
@@ -165,7 +191,7 @@ def reset(project, new_cli):
     project.collect(a)
     project.collect(b)
     assert project.delete(b)["deleted"] == 1
-    assert project.scan("升级前") == {NAME}
+    assert project.scan_old("升级前") == {NAME}
     entries = project.upgrade(new_cli)
     assert entries[NAME]["enabled"] and entries[NAME]["reason"] == "来源未知"
     assert project.scan("升级后") == {NAME}
@@ -190,21 +216,22 @@ def deleted_with_control(project, new_cli):
     project.collect(a)
     project.collect(c)
     assert project.delete(a)["deleted"] == 1
-    assert project.scan("升级前") == {NAME, CONTROL}
+    assert project.scan_old("升级前") == {NAME, CONTROL}
     entries = project.upgrade(new_cli)
     assert not entries[NAME]["enabled"] and entries[CONTROL]["enabled"]
     assert project.scan("升级后") == {CONTROL}
     print("旧版注销后升级：注销词条命中 0 条，同库在用对照命中 1 条", flush=True)
 
 
-def middle(project, new_cli, *, uncertain=False):
+def middle(project, new_cli, *, uncertain=False, classify=True):
     deleted = project.import_(project.table("中间批", NAME))
     for group, name in (("第一批", FIRST), ("中间批", NAME), ("末批", CONTROL)):
         document = deleted if name == NAME else project.import_(project.table(group, name))
-        project.collect(document)
+        project.collect(document, classify=classify)
         assert any(row.get("rule") == "header_map" and row["raw"] == name for row in project.mentions(document))
     assert project.delete(deleted)["deleted"] == 1
-    assert project.scan("升级前") == {NAME, CONTROL}
+    scan_before = project.scan_old if classify else project.scan
+    assert scan_before("升级前") == {NAME, CONTROL}
     old_upgrades = project.ext_upgrades()
     assert (1, 2) in old_upgrades and (2, 3) not in old_upgrades
     (database,) = (project.root / "data").glob("**/project.db")
@@ -212,10 +239,17 @@ def middle(project, new_cli, *, uncertain=False):
     entries = project.upgrade(new_cli)
     backups = sorted((database.parent / "backups").glob("project.db.*.pre-migrate.bak"))
     assert sum(backup.read_bytes() == before for backup in backups) == 1, "自动备份必须与升级前密文一致"
-    assert (2, 3) in project.ext_upgrades()
+    detail = project.ext_migrations()[(2, 3)]
+    assert detail["model_dictionary_evidence"] == ("complete" if classify else "incomplete")
     assert entries == project.upgrade(new_cli), "重开后词条状态必须一致"
     assert len(entries) == 3, "三批各应有一条词条"
     unknown = sum(row.get("reason") == "来源未知" for row in entries.values())
+    if not classify:
+        assert detail["missing_classification"] == 4 and detail["missing_collection"] == 1
+        assert unknown == 3 and all(row["enabled"] for row in entries.values())
+        assert project.scan("仅表头分析的升级结果") == {NAME, CONTROL}
+        print("只运行表头分析的旧三批对照及抽取探针：缺分类 4 份、缺收词 1 份，闸判不全，未知 3/3（100%），中间批命中 1", flush=True)
+        return
     if uncertain:
         assert unknown == 3 and all(row["enabled"] for row in entries.values())
         assert project.scan("升级后") == {NAME, CONTROL}
@@ -225,7 +259,43 @@ def middle(project, new_cli, *, uncertain=False):
     assert entries[NAME]["reason"] == "来源资料已注销" and not entries[NAME]["enabled"]
     assert all(entries[name]["enabled"] and not entries[name].get("reason") for name in (FIRST, CONTROL))
     assert project.scan("升级后") == {CONTROL}
-    print("三批各 1 条：首批在用、中间批停用、末批在用，未知 0/3（0%），中间批命中 0，备份及重开通过", flush=True)
+    print("三批各 1 条：闸判全，首批在用、中间批停用、末批在用，各批未知 0/1（0%），中间批命中 0，备份及重开通过", flush=True)
+
+
+def after_resume_fork(project, new_cli, *, reverse):
+    old = project.import_(project.table("恢复前", FIRST))
+    project.collect(old)
+    assert project.run("llm", "dictionary-revoke", "--yes")["revoked"]
+    assert not project.run("llm", "dictionary-resume")["revoked"]
+    order = [("甲", NAME), ("乙", CONTROL)]
+    if reverse:
+        order.reverse()
+    first = project.import_(project.table(*order[0]))
+    project.collect(first)
+    first_mentions = project.mentions(first)
+    assert any(row["raw"] == order[0][1] and row.get("rule") == "header_map" for row in first_mentions)
+    target = project.run("project", "list")["current_id"]
+
+    def check_snapshot(label, expected):
+        root = project.root.parent / f"{project.root.name}-{label}"
+        copy = project.snapshot(root)
+        entries = copy.upgrade(new_cli)
+        assert set(entries) == expected and all(row["enabled"] for row in entries.values())
+        assert copy.mentions(first) == first_mentions
+        assert copy.scan(f"{label}清除前") == expected
+        result = copy.run("llm", "dictionary-revoke", "--project", target, "--unknown-only", "--yes")
+        assert result["stopped_unknown"] == 0, f"{label}：恢复后已经证明的来源必须保留"
+        assert copy.scan(f"{label}清除后") == expected
+        assert copy.delete(first)["model_dictionary_stopped"] == 1, "移除首批资料应撤下补登的来源"
+        assert copy.scan(f"{label}注销后") == expected - {order[0][1]}
+        copy.run("log", "verify")
+
+    check_snapshot("仅首批", {order[0][1]})
+    second = project.import_(project.table(*order[1]))
+    check_snapshot("末批仅解析", {order[0][1]})
+    project.collect(second)
+    assert (2, 3) not in project.ext_upgrades()
+    check_snapshot("两批都发布", {NAME, CONTROL})
 
 
 def after_reset(project, new_cli, *, replaced):
@@ -244,6 +314,8 @@ def after_reset(project, new_cli, *, replaced):
     assert not project.run("llm", "dictionary-resume")["revoked"]
     if replaced == "after":
         reparse()
+    project.analyze(doc, "classify")
+    project.analyze(doc, "block_extract")
     middle(project, new_cli, uncertain=replaced == "after")
 
 
@@ -257,9 +329,11 @@ def docx_table(rows):
     return f"<w:tbl>{grid}{body}</w:tbl>"
 
 
-def write_docx(path, rows):
+def write_docx(path, rows, *, paragraph=None):
     ns = "http://schemas.openxmlformats.org"
     document = docx_table(rows) + "<w:p/>" + docx_table([["姓名", "所属组"], [CONTROL, "在用"]])
+    if paragraph is not None:
+        document += f"<w:p><w:r><w:t>{escape(paragraph)}</w:t></w:r></w:p>"
     with ZipFile(path, "w") as archive:
         archive.writestr(
             "_rels/.rels",
@@ -299,7 +373,7 @@ def rejected_table(project, new_cli, *, rows=None, title=None):
     published = {m["raw"] for m in project.mentions(other) if m.get("rule") == "header_map"}
     assert NAME not in published and CONTROL in published
     assert project.delete(original)["deleted"] == 1
-    assert project.scan("升级前") == {NAME, CONTROL}
+    assert project.scan_old("升级前") == {NAME, CONTROL}
     entries = project.upgrade(new_cli)
     assert entries[NAME]["reason"] == "来源资料已注销" and not entries[NAME]["enabled"], "不具备发布资格的表不能让目标词继续生效"
     assert entries[CONTROL]["enabled"] and not entries[CONTROL].get("reason")
@@ -350,9 +424,13 @@ def seed_independent_publication(project):
     project.collect(document)
     published = [row for row in project.mentions(document) if row.get("rule") == "header_map"]
     assert len(published) == 1 and published[0]["raw"] == NAME
-    assert project.scan("旧库词表") == {NAME}, "旧版抽取必须从模型词表命中已发布的词"
+    assert project.scan_old("旧库词表") == {NAME}, "旧版抽取必须从模型词表命中已发布的词"
     assert (2, 3) not in project.ext_upgrades()
-    other = project.import_(project.table("只解析的同词资料"))
+    path = project.root / "同词待核.docx"
+    write_docx(path, [["姓名", "组别"], [NAME, "未知"]], paragraph="核对目前表单并登记版本。")
+    other = project.import_(path)
+    project.analyze(other, "classify")
+    project.analyze(other, "block_extract")
     assert not any(m.get("rule") == "header_map" for m in project.mentions(other))
     return document
 
@@ -360,10 +438,10 @@ def seed_independent_publication(project):
 def independent_publication(project, new_cli):
     original = seed_independent_publication(project)
     assert project.delete(original)["deleted"] == 1
-    assert project.scan("旧词表仍加载") == {NAME}
+    assert project.scan_old("旧词表仍加载") == {NAME}
     row = project.upgrade(new_cli)[NAME]
     assert row["enabled"] and row.get("reason") == "来源未知", "同词数据格须经升级重放登记未知来源"
-    assert (2, 3) in project.ext_upgrades()
+    assert project.ext_migrations()[(2, 3)]["model_dictionary_evidence"] == "complete"
     assert project.scan("仅靠缺证活来源保留的命中") == {NAME}
     clear_unknown_and_check(project, stopped=1, discarded=1, expected=set())
 
@@ -372,7 +450,7 @@ def minimal_proven_and_unknown(project, new_cli):
     document = seed_independent_publication(project)
     row = project.upgrade(new_cli)[NAME]
     assert row["enabled"] and row.get("reason") == "来源未知", "同词数据格须经升级重放登记未知来源"
-    assert (2, 3) in project.ext_upgrades()
+    assert project.ext_migrations()[(2, 3)]["model_dictionary_evidence"] == "complete"
     assert project.scan("迁移重放") == {NAME}
     clear_unknown_and_check(project, stopped=0, discarded=1, expected={NAME})
     assert project.mentions(document)
@@ -403,7 +481,7 @@ def mixed_proven_and_unknown(project, new_cli):
     assert project.delete(duplicate)["deleted"] == 1
     proven = project.import_(project.table("明确在用", CONTROL))
     project.collect(proven)
-    assert project.scan("升级前") == {NAME, CONTROL}
+    assert project.scan_old("升级前") == {NAME, CONTROL}
     other = project.import_(project.table("未分析同词", CONTROL))
     assert not any(m.get("rule") == "header_map" for m in project.mentions(other))
     rows = project.upgrade(new_cli)
@@ -423,7 +501,7 @@ def prepare_nonpublishing_input(project):
 
 def check_accepted_uncertainty(project, new_cli, original, unknown):
     assert project.delete(original)["deleted"] == 1
-    assert project.scan("升级前") == {NAME, CONTROL}
+    assert project.scan_old("升级前") == {NAME, CONTROL}
     rows = project.upgrade(new_cli)
     assert rows[NAME]["enabled"] and rows[NAME]["reason"] == "来源未知"
     assert sum(row.get("reason") == "来源未知" for row in rows.values()) == unknown
@@ -452,7 +530,7 @@ def structured_body(project, new_cli):
     report = project.run("llm", "run", "--document", doc, "--task", "block_extract", "--config", "map")
     assert "llm.block_structured_only" in json.dumps(report)
     assert not project.mentions(doc)
-    check_accepted_uncertainty(project, new_cli, original, 1)
+    check_accepted_uncertainty(project, new_cli, original, 2)
 
 
 def save_template_with_confirmation(project, document, candidate):
@@ -495,10 +573,12 @@ def dropped_template_column(project, new_cli):
     doc = project.import_(path)
     project.collect(doc)
     candidates = project.run("llm", "candidates", doc)["candidates"]
-    assert len(candidates) == 2
-    save_template_with_confirmation(project, doc, candidates[0]["candidate_id"])
+    headers = [row for row in candidates if row["task"] == "header_map"]
+    assert len(headers) == 2
+    save_template_with_confirmation(project, doc, headers[0]["candidate_id"])
     path.write_text(f"经办人,候补人\n{CONTROL},{NAME}\n", encoding="utf-8")
     retained = project.import_(path)
+    project.analyze(retained, "classify")
     report = project.run("llm", "run", "--document", retained, "--task", "header_map", "--config", "map")
     assert report["results"][0]["calls"] == 0
     published = [(m["rule"], m["raw"]) for m in project.mentions(retained)
@@ -537,6 +617,11 @@ CASES = {
     "reset": reset,
     "deleted": deleted_with_control,
     "middle": middle,
+    "middle-no-classification": partial(middle, classify=False),
+    "resume-fork-first-a": partial(after_resume_fork, reverse=False),
+    "resume-fork-first-b": partial(after_resume_fork, reverse=True),
+    "resume-main-first-a": partial(after_resume_fork, reverse=False),
+    "resume-main-first-b": partial(after_resume_fork, reverse=True),
     "reset-control": partial(after_reset, replaced=None),
     "reset-reparse": partial(after_reset, replaced="before"),
     "reset-reparse-after": partial(after_reset, replaced="after"),
@@ -557,6 +642,16 @@ CASES = {
 
 # 旧库夹具、事务交错和窗口状态复用已有测试。每个反例在集合里单列。
 CORE_CASES = {
+    "证据齐全按词停用": "evidence_gate_complete",
+    "解析摘要缺失整个项目不停用": "evidence_gate_missing_summary",
+    "解析任务缺失整个项目不停用": "evidence_gate_missing_parse_task",
+    "已注销资料只剩失败的解析尝试": "evidence_gate_retired_attempt",
+    "分类缺失整个项目不停用": "evidence_gate_missing_classification",
+    "收词任务缺失整个项目不停用": "evidence_gate_missing_collection",
+    "正文候选打墓碑且缺分类": "evidence_gate_body_tombstone",
+    "正文候选移除且缺分类": "evidence_gate_body_removed",
+    "确认后新增停用对象": "unknown_confirmation_rejects_added_stop",
+    "确认后调换停用对象": "unknown_confirmation_rejects_swapped_stop",
     "交回后尚未重新分析": "reimport_does_not_restore_terms_until_reanalysis",
     "复活保留旧提及 ID": "rework_republished_mention_stays_live",
     "撤销前活提及仍可解释重复发布": "rework_reset_does_not_drop_a_possible_live_publisher",
@@ -664,8 +759,8 @@ def main():
     if not all((args.old_cli, args.old_worker, args.new_cli, args.new_worker)):
         parser.error("跨版本用例需要指定新旧 CLI 与 worker")
     cases = args.case or CASES
-    if "dropped-template-column" in cases and not args.template_cli:
-        parser.error("模板排除列用例需要 --template-cli")
+    if any(name == "dropped-template-column" or name.startswith("resume-main-") for name in cases) and not args.template_cli:
+        parser.error("模板排除列及主分支恢复用例需要 --template-cli")
     with TemporaryDirectory(prefix="clairmap-397-") as directory, header_server() as url:
         root = Path(directory)
         old = install(root / "old", args.old_cli, args.old_worker)
@@ -675,7 +770,7 @@ def main():
         for name in cases:
             try:
                 initial_cli = new if name == "same-named-new-projects" else old
-                if name == "dropped-template-column":
+                if name == "dropped-template-column" or name.startswith("resume-main-"):
                     initial_cli = template
                 CASES[name](Project(root / name, initial_cli, url), new)
             except AssertionError as error:

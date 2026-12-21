@@ -767,6 +767,17 @@ pub(super) fn legacy_model_inputs_after(
     )
 }
 
+pub(super) fn legacy_dictionary_summary_generation(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Option<u32>, SqlError> {
+    view.query_opt(
+        "SELECT generation FROM prs_result WHERE document_id=?1 ORDER BY generation DESC LIMIT 1",
+        &[document.into()],
+        |row| Ok(to_u32(row.get_i64(0)?)),
+    )
+}
+
 pub(super) fn legacy_model_current_generations(
     view: &Query<'_>,
     document: &str,

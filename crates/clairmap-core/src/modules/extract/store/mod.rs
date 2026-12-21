@@ -27,8 +27,9 @@ pub(super) use self::dict::{
     DictRow as StoredDictRow, DictTable, ModelTermRemoval, dict_tombstone,
     dictionaries as stored_dicts, dictionary as stored_dict, discard_model_sources,
     discard_unknown_model_sources, legacy_dictionary_reset, legacy_dictionary_revision,
-    legacy_model_publications, model_term_removals, model_term_statuses, retire_model_sources,
-    unknown_model_term_count, unknown_model_terms_to_stop, upsert_dict, upsert_model_source,
+    legacy_model_publication_documents, legacy_model_publications, model_term_removals,
+    model_term_statuses, retire_model_sources, unknown_model_term_count,
+    unknown_model_terms_to_stop, upsert_dict, upsert_model_source,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use self::mention::write_mentions;

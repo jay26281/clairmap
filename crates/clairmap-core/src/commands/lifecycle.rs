@@ -4,7 +4,6 @@ use clairmap_contracts::{
     audit::{AuditAction, Via},
     cli::ErrorCode,
     ingest::{DeleteResult, DocDeleteParams, DocGcParams, DocGcResult},
-    llm_cmd::LlmModelDictionaryUnknownSources,
     note::{NoteDeleteParams, NoteDeleteResult},
 };
 use serde_json::{Value, json};
@@ -152,15 +151,33 @@ fn pinned_document_plan(
     dictionary: &extract::ModelDictionaryDeletion,
     provided: Option<&str>,
 ) -> Result<String, IngestError> {
+    pinned_model_term_plan(
+        session,
+        ("document", "doc-delete-model-term"),
+        id,
+        plan,
+        dictionary.stopping(),
+        provided,
+    )
+}
+
+/// 冻结停用词条集合。戳经项目密钥绑定命令和目标，确认后只接受原集合的子集。
+pub(super) fn pinned_model_term_plan<'a>(
+    session: &ProjectSession,
+    (action, term_label): (&str, &str),
+    id: &str,
+    plan: &impl serde::Serialize,
+    stopping: impl Iterator<Item = (&'a str, &'a str)>,
+    provided: Option<&str>,
+) -> Result<String, IngestError> {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use std::collections::BTreeSet;
 
     let ids = HmacIds::new(session.keys.id_key());
-    let current: BTreeSet<_> = dictionary
-        .stopping()
+    let current: BTreeSet<_> = stopping
         .map(|(kind, key)| {
             ids.labelled(
-                "doc-delete-model-term",
+                term_label,
                 &[id.as_bytes(), kind.as_bytes(), key.as_bytes()],
             )
         })
@@ -169,7 +186,7 @@ fn pinned_document_plan(
     if let Some(stamp) = provided {
         let (tag, encoded) = stamp.split_once('.').ok_or_else(plan_changed)?;
         if encoded.len() > extract::MODEL_DICTIONARY_STOP_LIMIT * 44
-            || plan_stamp(session, "document", id, &(plan, encoded))? != tag
+            || plan_stamp(session, action, id, &(plan, encoded))? != tag
         {
             return Err(plan_changed());
         }
@@ -187,7 +204,7 @@ fn pinned_document_plan(
         return Ok(stamp.to_owned());
     }
     let encoded = URL_SAFE_NO_PAD.encode(current.into_iter().flatten().collect::<Vec<_>>());
-    let tag = plan_stamp(session, "document", id, &(plan, &encoded))?;
+    let tag = plan_stamp(session, action, id, &(plan, &encoded))?;
     Ok(format!("{tag}.{encoded}"))
 }
 
@@ -291,7 +308,7 @@ fn delete_document(
                 result.model_dictionary_stopped = Some(dictionary.stopped());
                 result.model_dictionary_unknown = Some(dictionary.unknown);
                 result.model_dictionary_notice =
-                    LlmModelDictionaryUnknownSources::from_count(dictionary.unknown, &session.id);
+                    extract::model_dictionary_unknown_sources(&tx.query_view(), &session.id)?;
                 tx.set_detail(delete_detail(&result));
                 Ok::<_, IngestError>(result)
             },
