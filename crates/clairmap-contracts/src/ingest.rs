@@ -1158,6 +1158,12 @@ pub struct DeleteResult {
     pub retained: u64,
     pub retained_for_note: u64,
     pub gc_pending: u64,
+    /// 本次注销使多少条模型词条失去最后一个来源。笔记命令不返回这一项。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_dictionary_stopped: Option<u64>,
+    /// 项目里仍生效、来源无法从旧库确认的模型词条数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_dictionary_unknown: Option<u64>,
 }
 
 /// 回收候选的有界检查。

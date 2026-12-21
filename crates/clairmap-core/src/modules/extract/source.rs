@@ -317,6 +317,7 @@ pub(crate) fn replace_source_mentions(
     if collect_terms {
         super::dict::collect_model_dictionary(
             tx,
+            document_id,
             candidates
                 .iter()
                 .filter(|m| m.raw.len() <= store::MENTION_RAW_MAX_BYTES)

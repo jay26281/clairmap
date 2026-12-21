@@ -19,6 +19,24 @@
       "minimum": 0,
       "type": "integer"
     },
+    "model_dictionary_stopped": {
+      "description": "本次注销使多少条模型词条失去最后一个来源。笔记命令不返回这一项。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "model_dictionary_unknown": {
+      "description": "项目里仍生效、来源无法从旧库确认的模型词条数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "note_id": {
       "type": [
         "string",

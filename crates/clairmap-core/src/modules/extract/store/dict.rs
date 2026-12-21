@@ -152,3 +152,104 @@ fn row_of(row: &crate::infra::db::Row<'_>) -> Result<DictRow, SqlError> {
         enabled: row.get_i64(6)? != 0,
     })
 }
+
+/// 同一词条可以在多份资料中收录。空的资料 ID 只表示升级前的来源未知。
+pub(crate) fn upsert_model_source(
+    tx: &mut Tx<'_>,
+    dictionary: &str,
+    key: &str,
+    text: &str,
+    document: &str,
+) -> Result<(), SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    tx.execute(
+        "INSERT INTO ext_model_dict_source (dict_id, term_key, term_text, document_id, created_by, created_hlc)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(dict_id, term_key, document_id) DO UPDATE SET
+             term_text=excluded.term_text, deleted=0, source_deleted=0,
+             updated_by=?5, updated_hlc=?6
+         WHERE deleted<>0 OR term_text<>excluded.term_text",
+        &[dictionary.into(), key.into(), text.into(), document.into(), client.as_str().into(), hlc.into()],
+    )?;
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ModelTermRemoval {
+    pub(crate) dictionary: String,
+    pub(crate) key: String,
+    pub(crate) has_other_source: bool,
+}
+
+/// 已排序的注销范围。来源未知的旧词条没有资料 ID，不会被任何资料的注销选中。
+pub(crate) fn model_term_removals(
+    view: &Query<'_>,
+    documents: &str,
+) -> Result<Vec<ModelTermRemoval>, SqlError> {
+    view.query_all(
+        "WITH targets(id) AS (SELECT value FROM json_each(?1))
+         SELECT s.dict_id, s.term_key,
+                EXISTS (SELECT 1 FROM ext_model_dict_source a
+                        WHERE a.dict_id=s.dict_id AND a.term_key=s.term_key AND a.deleted=0
+                          AND a.document_id NOT IN (SELECT id FROM targets))
+         FROM ext_model_dict_source s WHERE s.deleted=0 AND s.document_id IN (SELECT id FROM targets)
+         GROUP BY s.dict_id, s.term_key ORDER BY s.dict_id, s.term_key",
+        &[documents.into()],
+        |row| Ok(ModelTermRemoval {
+            dictionary: row.get_text(0)?,
+            key: row.get_text(1)?,
+            has_other_source: row.get_i64(2)? != 0,
+        }),
+    )
+}
+
+pub(crate) fn unknown_model_term_count(view: &Query<'_>) -> Result<u64, SqlError> {
+    let count = view.query_i64(
+        "SELECT count(*) FROM ext_model_dict_source WHERE document_id='' AND deleted=0",
+        &[],
+    )?;
+    u64::try_from(count).map_err(|_| SqlError::row_shape(0))
+}
+
+pub(crate) fn retire_model_sources(tx: &mut Tx<'_>, documents: &str) -> Result<(), SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    tx.execute(
+        "UPDATE ext_model_dict_source SET deleted=1, source_deleted=1, updated_by=?2, updated_hlc=?3
+         WHERE deleted=0 AND document_id IN (SELECT value FROM json_each(?1))",
+        &[documents.into(), client.as_str().into(), hlc.into()],
+    )?;
+    Ok(())
+}
+
+/// 整层撤销或超限挤出的词条走普通墓碑，不标成因来源注销而停用。
+pub(crate) fn discard_model_sources(
+    tx: &mut Tx<'_>,
+    dictionary: Option<&str>,
+    key: Option<&str>,
+) -> Result<(), SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    tx.execute(
+        "UPDATE ext_model_dict_source SET deleted=1, source_deleted=0, updated_by=?3, updated_hlc=?4
+         WHERE (?1 IS NULL OR dict_id=?1) AND (?2 IS NULL OR term_key=?2)
+           AND (deleted=0 OR source_deleted=1)",
+        &[dictionary.into(), key.into(), client.as_str().into(), hlc.into()],
+    )?;
+    Ok(())
+}
+
+/// 列出仍有登记的词条，附上已停用词条的写法和旧词条的来源未知状态。
+pub(crate) fn model_term_statuses(
+    view: &Query<'_>,
+    dictionary: &str,
+) -> Result<Vec<(String, String, bool)>, SqlError> {
+    view.query_all(
+        "SELECT term_key, min(term_text), max(document_id='' AND deleted=0)
+         FROM ext_model_dict_source WHERE dict_id=?1 AND (deleted=0 OR source_deleted=1)
+         GROUP BY term_key ORDER BY term_key",
+        &[dictionary.into()],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_i64(2)? != 0)),
+    )
+}

@@ -24,8 +24,10 @@ mod state;
 pub(super) use self::dict::set_dict_source as set_dict_source_for_test;
 #[allow(unused_imports, reason = "计数类型只在 store 内返回，调用方按字段读")]
 pub(super) use self::dict::{
-    DictRow as StoredDictRow, DictTable, dict_tombstone, dictionaries as stored_dicts,
-    dictionary as stored_dict, upsert_dict,
+    DictRow as StoredDictRow, DictTable, ModelTermRemoval, dict_tombstone,
+    dictionaries as stored_dicts, dictionary as stored_dict, discard_model_sources,
+    model_term_removals, model_term_statuses, retire_model_sources, unknown_model_term_count,
+    upsert_dict, upsert_model_source,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use self::mention::write_mentions;

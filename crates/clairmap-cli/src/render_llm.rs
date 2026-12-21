@@ -6,8 +6,9 @@
 use clairmap_contracts::llm_cmd::{
     AddressClass, LlmCandidate, LlmCandidateList, LlmColumnRevokeResult, LlmConfigAddResult,
     LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigView, LlmHardware,
-    LlmJobResult, LlmJobView, LlmKind, LlmModelDictionaryChange, LlmProtocol, LlmQueueReport,
-    LlmRunReport, LlmTemplateSaveResult, LlmTestReport, LlmWarning, StructuredMode, TierSource,
+    LlmJobResult, LlmJobView, LlmKind, LlmModelDictionaryChange, LlmModelDictionaryList,
+    LlmProtocol, LlmQueueReport, LlmRunReport, LlmTemplateSaveResult, LlmTestReport, LlmWarning,
+    StructuredMode, TierSource,
 };
 use clairmap_core::text::safe_display;
 
@@ -18,9 +19,29 @@ use super::duration_text;
 pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("llm.column-revoke", column_revoke),
     ("llm.template-save", template_save),
+    ("llm.dictionary-list", model_dictionary_list),
     ("llm.dictionary-revoke", model_dictionary_change),
     ("llm.dictionary-resume", model_dictionary_change),
 ];
+
+fn model_dictionary_list(data: &serde_json::Value) -> Option<String> {
+    let list: LlmModelDictionaryList = serde_json::from_value(data.clone()).ok()?;
+    if list.revoked {
+        return Some("模型词表已撤销。\n".into());
+    }
+    if list.items.is_empty() {
+        return Some("模型词表没有词条。\n".into());
+    }
+    let mut text = String::new();
+    for term in list.items {
+        let state = if term.enabled { "启用" } else { "停用" };
+        let reason = term.reason.map_or_else(String::new, |reason| {
+            format!("（{}）", safe_display(&reason))
+        });
+        text.push_str(&format!("{}  {state}{reason}\n", safe_display(&term.text)));
+    }
+    Some(text)
+}
 
 fn model_dictionary_change(data: &serde_json::Value) -> Option<String> {
     let result: LlmModelDictionaryChange = serde_json::from_value(data.clone()).ok()?;

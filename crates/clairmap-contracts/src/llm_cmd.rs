@@ -824,6 +824,7 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<LlmTemplateSaveParams>("cli.llm-template-save-params", ENVELOPE_VERSION),
         contract::<LlmTemplateSaveResult>("cli.llm-template-save-result", ENVELOPE_VERSION),
         contract::<LlmModelDictionaryChange>("cli.llm-model-dictionary-change", ENVELOPE_VERSION),
+        contract::<LlmModelDictionaryList>("cli.llm-model-dictionary-list", ENVELOPE_VERSION),
     ]
 }
 
@@ -920,6 +921,24 @@ pub struct LlmModelDictionaryChange {
     pub revoked: bool,
     /// 这次是否改变状态。
     pub changed: bool,
+}
+
+/// 项目模型词表。原文来自资料，不实现 `Debug`。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmModelDictionaryList {
+    pub revoked: bool,
+    pub items: Vec<LlmModelDictionaryTerm>,
+}
+
+/// 单个生效或因来源注销而停用的词条。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmModelDictionaryTerm {
+    pub kind: crate::ontology::EntityType,
+    #[schemars(extend("x-untrusted" = true))]
+    pub text: String,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// 确认保存一张表的映射。只能经交互式 CLI 或 GUI 由用户亲自确认。

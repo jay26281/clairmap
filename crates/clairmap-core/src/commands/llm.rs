@@ -18,9 +18,9 @@ use clairmap_contracts::llm_cmd::{
     LlmCandidateList, LlmCandidatesParams, LlmColumnRevokeParams, LlmColumnRevokeResult,
     LlmConfigAddParams, LlmConfigAddResult, LlmConfigChangeResult, LlmConfigDetail, LlmConfigList,
     LlmConfigListParams, LlmConfigRemoveParams, LlmConfigTargetParams, LlmDictionaryRevokeParams,
-    LlmHardware, LlmHwParams, LlmModelDictionaryChange, LlmQueueCancelParams,
-    LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams, LlmRunReport,
-    LlmTemplateSaveParams, LlmTemplateSaveResult, LlmTestParams, LlmTestReport,
+    LlmHardware, LlmHwParams, LlmModelDictionaryChange, LlmModelDictionaryList,
+    LlmQueueCancelParams, LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams,
+    LlmRunReport, LlmTemplateSaveParams, LlmTemplateSaveResult, LlmTestParams, LlmTestReport,
 };
 use serde_json::{Value, json};
 
@@ -397,6 +397,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .scope(Scope::Project)
         .needs_state()
         .sample(sample_candidates),
+        CommandSpec::engine(
+            "llm.dictionary-list",
+            "查看项目模型词表及词条状态",
+            |engine, params: LlmQueueControlParams| model_dictionary_list(engine, params.project.as_deref()).map(Reply::ok),
+        )
+        .args(QUEUE_CONTROL_ARGS)
+        .examples(&[Example {note: "查看项目模型词表", command: "clairmap llm dictionary-list"}])
+        .effect(Effect::ReadOnly).scope(Scope::Project).needs_state()
+        .sample(sample_project_only),
         CommandSpec::engine(
             "llm.dictionary-revoke",
             "撤销模型收集的项目词表，并停止自动收集",
@@ -1005,6 +1014,17 @@ fn column_revoke(
         );
     }
     Ok(LlmColumnRevokeResult { retired })
+}
+
+fn model_dictionary_list(
+    engine: &Engine,
+    project: Option<&str>,
+) -> Result<LlmModelDictionaryList, CommandError> {
+    let (_, session) = read_session(engine, project)?;
+    Ok(session
+        .db
+        .read(extract::model_dictionary_list)
+        .map_err(LlmError::from)?)
 }
 
 fn model_dictionary_change(

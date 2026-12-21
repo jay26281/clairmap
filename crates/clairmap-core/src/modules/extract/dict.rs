@@ -18,6 +18,7 @@ use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::dictionary::{
     DICTIONARY_VERSION, DictEntry, Dictionary, DictionaryKind, PlatformRegistry, Vocabulary,
 };
+use clairmap_contracts::llm_cmd::{LlmModelDictionaryList, LlmModelDictionaryTerm};
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::rule_cmd::{
     DictImportResult, DictList, DictRemoveResult, DictRow, DictScope, PackIssue, PackIssueCode,
@@ -29,7 +30,8 @@ use clairmap_rules::pack::{LoadLimits, text_digest};
 use super::ruleset::{SignatureState, dictionary_signature_state};
 use super::store::{self, DictTable, StoredDictRow};
 use crate::infra::db::{
-    AuditDetail, Db, DbError, OpSpec, Query, SqlError, Tx, WriteError, hex_lower, is_safe_token,
+    AuditDetail, Db, DbError, OpSpec, Query, SqlError, Tx, WriteError, has_migration, hex_lower,
+    is_safe_token,
 };
 
 /// 官方保留的词典 ID 前缀（与规则包相同）。
@@ -39,6 +41,7 @@ const OFFICIAL_PREFIX: &str = "clairmap.";
 const MODEL_DICTIONARY_PREFIX: &str = "clairmap.model-dictionary.";
 const MODEL_REVOKED_ID: &str = "clairmap.model-dictionary.revoked";
 const MODEL_DICTIONARY_VERSION: &str = "1.0.0";
+pub(super) const MODEL_DICTIONARY_SOURCE_VERSION: u32 = 3;
 /// 本地回灌限额，比用户词典更严。每类最多 128 项，能走关键词字面量门控。
 const MODEL_TERM_LIMIT: usize = 128;
 const MODEL_TERM_MAX_BYTES: usize = 192;
@@ -333,6 +336,7 @@ pub(crate) fn remove_dict(
 /// 返回新增的有效词条数（更换同一词的原文写法也算一次）；按类型合并、去重并按固定顺序截到上限。
 pub(crate) fn collect_model_dictionary<'a>(
     tx: &mut Tx<'_>,
+    document: &str,
     terms: impl IntoIterator<Item = (EntityType, &'a str)>,
 ) -> Result<usize, SqlError> {
     require_project(tx)?;
@@ -354,6 +358,8 @@ pub(crate) fn collect_model_dictionary<'a>(
         if incoming.is_empty() {
             continue;
         }
+        let (kind, id, name) = spec;
+        let sources = incoming.clone();
         let old = read_model_dictionary(&tx.query_view(), spec)?;
         let old_terms = old
             .as_ref()
@@ -365,6 +371,18 @@ pub(crate) fn collect_model_dictionary<'a>(
             if let Some(key) = model_term_key(&entry.key) {
                 insert_model_term(&mut incoming, key, &entry.key);
                 previous.insert(entry.key.as_str());
+            }
+        }
+        for (key, text) in sources {
+            if incoming.contains_key(&key) {
+                store::upsert_model_source(tx, id, &key, &text, document)?;
+            }
+        }
+        for entry in old_terms {
+            if let Some(key) = model_term_key(&entry.key)
+                && !incoming.contains_key(&key)
+            {
+                store::discard_model_sources(tx, Some(id), Some(&key))?;
             }
         }
         let changed = incoming
@@ -382,11 +400,113 @@ pub(crate) fn collect_model_dictionary<'a>(
                 attributes: Vec::new(),
             })
             .collect();
-        let (kind, id, name) = spec;
         write_model_dictionary(tx, &model_dictionary(id, name, Some(kind), entries))?;
         added += changed;
     }
     Ok(added)
+}
+
+/// 跟随资料注销计划冻结词表变更。在同一写事务中复核并应用。
+#[derive(serde::Serialize)]
+pub(crate) struct ModelDictionaryDeletion {
+    documents: String,
+    terms: Vec<store::ModelTermRemoval>,
+    pub(crate) unknown: u64,
+}
+
+impl ModelDictionaryDeletion {
+    pub(crate) fn stopped(&self) -> u64 {
+        self.terms
+            .iter()
+            .filter(|term| !term.has_other_source)
+            .count() as u64
+    }
+
+    pub(crate) fn apply(&self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
+        if self.terms.is_empty() {
+            return Ok(());
+        }
+        store::retire_model_sources(tx, &self.documents)?;
+        for spec in MODEL_DICTIONARIES {
+            let removed: BTreeSet<_> = self
+                .terms
+                .iter()
+                .filter(|term| term.dictionary == spec.1 && !term.has_other_source)
+                .map(|term| term.key.as_str())
+                .collect();
+            if removed.is_empty() {
+                continue;
+            }
+            let Some((mut dictionary, _)) = read_model_dictionary(&tx.query_view(), spec)? else {
+                continue;
+            };
+            dictionary.entries.retain(|entry| {
+                !model_term_key(&entry.key).is_some_and(|key| removed.contains(key.as_str()))
+            });
+            save_effective_model_dictionary(tx, &dictionary)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn plan_model_dictionary_deletion<'a>(
+    view: &Query<'_>,
+    documents: impl Iterator<Item = &'a str>,
+) -> Result<ModelDictionaryDeletion, SqlError> {
+    let documents = serde_json::to_string(&documents.collect::<Vec<_>>())
+        .map_err(|_| SqlError::row_shape(0))?;
+    Ok(ModelDictionaryDeletion {
+        terms: store::model_term_removals(view, &documents)?,
+        unknown: store::unknown_model_term_count(view)?,
+        documents,
+    })
+}
+
+pub(crate) fn model_dictionary_list(view: &Query<'_>) -> Result<LlmModelDictionaryList, SqlError> {
+    let revoked = model_dictionary_revoked(view)?;
+    let mut items = Vec::new();
+    if revoked {
+        return Ok(LlmModelDictionaryList { revoked, items });
+    }
+    let has_sources = has_migration(view, "ext", MODEL_DICTIONARY_SOURCE_VERSION)?;
+    for spec in MODEL_DICTIONARIES {
+        let effective = read_model_dictionary(view, spec)?;
+        if has_sources {
+            let mut enabled: BTreeMap<_, _> = effective
+                .into_iter()
+                .flat_map(|(dictionary, _)| dictionary.entries)
+                .filter_map(|entry| Some((model_term_key(&entry.key)?, entry.key)))
+                .collect();
+            for (key, text, unknown) in store::model_term_statuses(view, spec.1)? {
+                let current = enabled.remove(&key);
+                let reason = if current.is_none() {
+                    Some("来源资料已注销".to_owned())
+                } else {
+                    unknown.then(|| "来源未知".to_owned())
+                };
+                items.push(LlmModelDictionaryTerm {
+                    kind: spec.0,
+                    enabled: current.is_some(),
+                    text: current.unwrap_or(text),
+                    reason,
+                });
+            }
+        } else if let Some((dictionary, _)) = effective {
+            // 旧归档库可只读打开，尚未进入升级流程。
+            items.extend(
+                dictionary
+                    .entries
+                    .into_iter()
+                    .map(|entry| LlmModelDictionaryTerm {
+                        kind: spec.0,
+                        text: entry.key,
+                        enabled: true,
+                        reason: Some("来源未知".to_owned()),
+                    }),
+            );
+        }
+    }
+    Ok(LlmModelDictionaryList { revoked, items })
 }
 
 /// 当前项目是否显式撤销过且未恢复。哨兵是独立的未墓碑行，不参与规则加载。
@@ -402,6 +522,7 @@ pub(crate) fn revoke_model_dictionary(tx: &mut Tx<'_>) -> Result<bool, SqlError>
         return Ok(false);
     }
     tombstone_model_dictionaries(tx)?;
+    store::discard_model_sources(tx, None, None)?;
     write_model_dictionary(
         tx,
         &model_dictionary(MODEL_REVOKED_ID, "模型词典已撤销", None, Vec::new()),
@@ -497,6 +618,20 @@ fn write_model_dictionary(tx: &mut Tx<'_>, dictionary: &Dictionary) -> Result<()
     let client = tx.client_id().to_string();
     let hlc = tx.hlc_packed();
     store::upsert_dict(tx, DictTable::Project, &row, &client, hlc)
+}
+
+fn save_effective_model_dictionary(
+    tx: &mut Tx<'_>,
+    dictionary: &Dictionary,
+) -> Result<(), SqlError> {
+    if dictionary.entries.is_empty() {
+        let client = tx.client_id().to_string();
+        let hlc = tx.hlc_packed();
+        store::dict_tombstone(tx, DictTable::Project, &dictionary.id, &client, hlc)?;
+        Ok(())
+    } else {
+        write_model_dictionary(tx, dictionary)
+    }
 }
 
 /// 已启用且符合内部写入形态的词典。坏行不参与扫描，不把原文放进错误消息。
@@ -907,6 +1042,7 @@ mod tests {
             write_tx(session, |tx| {
                 collect_model_dictionary(
                     tx,
+                    "fixture-document",
                     [
                         (EntityType::Person, " 林沐 "),
                         (EntityType::Person, "林沐"),
