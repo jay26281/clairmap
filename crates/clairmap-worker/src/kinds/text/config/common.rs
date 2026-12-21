@@ -44,7 +44,7 @@ pub(crate) fn decode(raw: &[u8], encoding: TextEncoding) -> super::super::encodi
     super::super::encoding::decode_all(raw, encoding)
 }
 
-/// 行号索引：每行起点的字节偏移，第 0 行从 0 起。普通配置仍以 LF 分行。
+/// 行号索引：每行起点的字节偏移（第 0 行从 0 起；只以 `\n` 分行，`\r\n` 的 `\r` 留在行尾）。
 pub(crate) struct LineIndex {
     /// 第 `i` 行（从 0 起）的起点，末尾再放 `len + 1` 作哨兵，所以 `line_number` 可以二分。
     starts: Vec<usize>,
@@ -59,25 +59,14 @@ const CHAR_CHECKPOINT: usize = 64;
 
 impl LineIndex {
     pub(crate) fn new(text: &str) -> Self {
-        let ends = text.match_indices('\n').map(|(index, _)| index + 1);
-        Self::from_line_ends(text, ends)
-    }
-
-    pub(super) fn with_cr_line_endings(text: &str) -> Self {
-        let ends = super::super::lines_with_endings(text)
-            .scan(0, |offset, line| {
-                *offset += line.len();
-                Some((*offset, line))
-            })
-            .filter_map(|(end, line)| line.ends_with(['\r', '\n']).then_some(end));
-        Self::from_line_ends(text, ends)
-    }
-
-    fn from_line_ends(text: &str, ends: impl Iterator<Item = usize>) -> Self {
         let bytes = text.as_bytes();
         let mut starts = Vec::with_capacity(64);
         starts.push(0usize);
-        starts.extend(ends);
+        for (i, b) in bytes.iter().enumerate() {
+            if *b == b'\n' {
+                starts.push(i + 1);
+            }
+        }
         starts.push(bytes.len() + 1);
         let mut char_offsets = Vec::new();
         if !text.is_ascii() {
@@ -129,7 +118,7 @@ impl LineIndex {
             .copied()
             .unwrap_or(len + 1)
             .min(len + 1);
-        // next 是下一行的起点（或哨兵 len + 1），行尾可为 LF、CRLF 或 CR。
+        // next 是下一行的起点（或哨兵 len + 1）：本行含换行时最后一个字节是 '\n'
         let mut end = next.min(len);
         if end > start && next > len {
             // 哨兵：末行没有换行

@@ -184,7 +184,7 @@ fn digits(b: &[u8]) -> usize {
 }
 
 /// 行首 48 个字节里有没有时间形状。
-pub(super) fn line_has_stamp(line: &[u8]) -> bool {
+fn line_has_stamp(line: &[u8]) -> bool {
     let head = &line[..line.len().min(48)];
     let mut i = 0;
     while i < head.len() {

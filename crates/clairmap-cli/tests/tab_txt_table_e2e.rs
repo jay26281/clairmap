@@ -1,4 +1,4 @@
-//! 用生产 worker 核对制表符文本的导入和重解析、Redis 配置读取以及工作簿发块顺序。
+//! 用生产 worker 核对制表符文本的导入和重解析、配置反例以及工作簿发块顺序。
 
 mod common;
 
@@ -354,131 +354,79 @@ fn prs_001_workbook_custom_properties_keep_block_order_on_reparse() {
 }
 
 #[test]
-fn ext_006_redis_requirepass_from_nested_archive_is_a_credential() {
+fn ext_006_configuration_reference_keeps_text_without_credentials() {
     let Some(worker) = production_worker() else {
         return;
     };
-    let sandbox = Sandbox::with_worker("redis-conf", &worker);
+    let sandbox = Sandbox::with_worker("directive-reference", &worker);
     sandbox.init();
-    let project = project(&sandbox, "Redis 配置");
-    // #310 使用 a5ca96cd 的银行语料 files[53]，当前仓库的原件与其逐字节相同。
-    let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/corpus/finance-bank/压缩包/网银版本发布包_v5.0.3.zip");
-    import(&sandbox, &project, &[&archive], 1, 0);
-    let result = sandbox.json_data(&["doc", "list", "--project", &project, "--limit", "1000"]);
-    let redis = result["documents"]
-        .as_array()
-        .expect("文档清单")
-        .iter()
-        .find(|doc| {
-            doc["size"] == 135
-                && doc["first_file_name"]
-                    .as_str()
-                    .is_some_and(|name| name.ends_with(".conf"))
-        })
-        .expect("原样本的 Redis 配置");
-    let doc = redis["document_id"].as_str().expect("文档 ID");
-    let detail = sandbox.json_data(&["doc", "show", doc, "--project", &project]);
-    assert_eq!(
-        detail["parse"]["parser_id"], "clairmap.config",
-        "Redis 指令应走配置解析"
-    );
-    assert_eq!(detail["parse"]["detected"], "ini");
-
-    let result = sandbox.json_data(&[
-        "mention",
-        "list",
-        "--doc",
-        doc,
-        "--entity-type",
-        "credential",
-        "--mask",
-        "--project",
-        &project,
-    ]);
-    let credentials = result["items"].as_array().expect("凭据提及");
-    assert_eq!(credentials.len(), 1);
-    sandbox.json_data(&["finding", "run", "--all", "--project", &project]);
-    let result = sandbox.json_data(&[
-        "finding",
-        "list",
-        "--doc",
-        doc,
-        "--type",
-        "plaintext_credential",
-        "--project",
-        &project,
-    ]);
-    let findings = result["items"]
-        .as_array()
-        .expect("Redis 配置的明文凭据发现");
-    assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0]["type"], "plaintext_credential");
-    assert_eq!(findings[0]["severity"], "high");
-}
-
-#[test]
-fn ext_006_redis_whitespace_preserves_credential_punctuation() {
-    let Some(worker) = production_worker() else {
-        return;
-    };
-    let sandbox = Sandbox::with_worker("redis-arguments", &worker);
-    sandbox.init();
-    let project = project(&sandbox, "Redis 指令参数");
-    let cases: [(&str, &str, &[&str]); 3] = [
-        (
-            "colon.conf",
-            "maxmemory 100mb\nappendonly yes\nrequirepass\tsample:value\n",
-            &["sample:value"],
-        ),
-        (
-            "equals.conf",
-            "requirepass\tsample-a==\nmasterauth\tsample-b==\nappendonly\tyes\n",
-            &["sample-a==", "sample-b=="],
-        ),
+    let project = project(&sandbox, "配置说明反例");
+    let cases = [
         (
             "reference.conf",
-            "Field reference only.\nrequirepass optional\nmaxmemory 100mb\nappendonly yes\nEnd of reference.\n",
-            &[],
+            "# Option support matrix (documentation only)\nrequirepass optional\nmasterauth optional\nrename-command not supported\n",
+        ),
+        (
+            "placeholder.conf",
+            "# Option support matrix (documentation only)\nrequirepass optional\nmasterauth optional\nrename-command --- unsupported\n",
+        ),
+        (
+            "replica.conf",
+            "requirepass optional\nmaxmemory 100mb\nreplicaof ... 6379\n",
+        ),
+        (
+            "size.conf",
+            "requirepass optional\nmaxmemory 18446744073709551615gb\nappendonly yes\n",
+        ),
+        (
+            "deprecated.conf",
+            "# Option support matrix (documentation only)\nrequirepass optional\nmasterauth optional\nrename-command is deprecated\n",
         ),
     ];
-    let paths =
-        cases.map(|(name, content, _)| write_file(&sandbox.src(), name, content.as_bytes()));
-    let summary = sandbox.import_ok(
+    let paths = cases.map(|(name, content)| write_file(&sandbox.src(), name, content.as_bytes()));
+    import(
+        &sandbox,
+        &project,
         &paths.each_ref().map(PathBuf::as_path),
-        &["--project", &project, "--no-ocr", "--until", "extract"],
+        paths.len() as u64,
+        0,
     );
-    assert_eq!(summary["counts"]["imported"], 3);
-    for (path, (name, _, values)) in paths.iter().zip(cases) {
-        let doc = summary["items"]
-            .as_array()
-            .expect("导入条目")
-            .iter()
-            .find(|item| {
-                item["path"]
-                    .as_str()
-                    .and_then(|path| Path::new(path).file_name())
-                    == path.file_name()
-            })
-            .and_then(|item| item["document_id"].as_str())
-            .expect("配置文档 ID");
-        let result = sandbox.json_data(&[
+    let listing = sandbox.json_data(&["doc", "list", "--project", &project]);
+    let docs = listing["documents"].as_array().expect("配置说明文档");
+    assert_eq!(docs.len(), cases.len());
+    for doc in docs {
+        let name = doc["first_file_name"].as_str().expect("文件名");
+        let id = doc["document_id"].as_str().expect("文档 ID");
+        let detail = sandbox.json_data(&["doc", "show", id, "--project", &project]);
+        assert_eq!(detail["parse"]["detected"], "text", "{name}");
+        let mentions = sandbox.json_data(&[
             "mention",
             "list",
             "--doc",
-            doc,
+            id,
             "--entity-type",
             "credential",
             "--project",
             &project,
         ]);
-        let items = result["items"].as_array().expect("凭据提及");
-        assert_eq!(items.len(), values.len(), "{name}");
-        for &value in values {
-            assert!(
-                items.iter().any(|item| item["raw"].as_str() == Some(value)),
-                "{name} 应完整抽取配置值"
-            );
-        }
+        assert!(
+            mentions["items"].as_array().expect("凭据提及").is_empty(),
+            "{name}"
+        );
     }
+    sandbox.json_data(&["finding", "run", "--all", "--project", &project]);
+    let findings = sandbox.json_data(&[
+        "finding",
+        "list",
+        "--type",
+        "plaintext_credential",
+        "--project",
+        &project,
+    ]);
+    assert!(
+        findings["items"]
+            .as_array()
+            .expect("明文凭据发现")
+            .is_empty()
+    );
 }

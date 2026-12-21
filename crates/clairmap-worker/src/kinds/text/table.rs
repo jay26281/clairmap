@@ -75,20 +75,6 @@ impl TableFormat {
     }
 }
 
-/// 一行里引号之外的分隔符个数。
-fn count_unquoted_delimiters(line: &str, delimiter: char) -> usize {
-    let mut quoted = false;
-    line.chars()
-        .filter(|ch| {
-            if *ch == '"' {
-                quoted = !quoted;
-                return false;
-            }
-            !quoted && *ch == delimiter
-        })
-        .count()
-}
-
 /// 嗅探只用完整的单行 TSV 记录。保留空格和空字段，只有字段开头的双引号才开始引用。
 pub(super) fn tsv_columns(mut row: &str) -> Option<Vec<&str>> {
     let mut columns = Vec::new();
@@ -121,11 +107,25 @@ pub(super) fn tsv_columns(mut row: &str) -> Option<Vec<&str>> {
 ///
 /// 空行不参与判定；引号里的分隔符不数（`"1,234";abc` 是分号分隔）；并列时按 [`DELIMITERS`] 的先后。
 pub(crate) fn choose_delimiter(probe: &[&str]) -> char {
+    /// 一行里引号之外的分隔符个数。
+    fn outside_quotes(line: &str, delimiter: char) -> usize {
+        let mut quoted = false;
+        line.chars()
+            .filter(|ch| {
+                if *ch == '"' {
+                    quoted = !quoted;
+                    return false;
+                }
+                !quoted && *ch == delimiter
+            })
+            .count()
+    }
+
     /// 以 `delimiter` 分割时各非空行的列数；不一致为 `None`。
     fn consistent_width(probe: &[&str], delimiter: char) -> Option<usize> {
         let mut width: Option<usize> = None;
         for line in probe.iter().filter(|line| !line.is_empty()) {
-            let current = count_unquoted_delimiters(line, delimiter) + 1;
+            let current = outside_quotes(line, delimiter) + 1;
             match width {
                 None => width = Some(current),
                 Some(previous) if previous == current => {}
@@ -151,7 +151,7 @@ pub(crate) fn choose_delimiter(probe: &[&str]) -> char {
     let first = probe.iter().find(|line| !line.is_empty()).copied();
     let mut most = (0usize, ',');
     for delimiter in DELIMITERS {
-        let count = first.map_or(0, |line| count_unquoted_delimiters(line, *delimiter));
+        let count = first.map_or(0, |line| outside_quotes(line, *delimiter));
         if count > most.0 {
             most = (count, *delimiter);
         }

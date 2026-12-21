@@ -44,7 +44,6 @@ mod ini;
 mod ipynb;
 mod json;
 mod properties;
-pub(super) mod redis;
 mod toml;
 mod xml;
 mod yaml;
@@ -191,7 +190,6 @@ pub(crate) enum ConfigFormat {
     Toml,
     Xml,
     Ini,
-    Redis,
     Properties,
     DotEnv,
     PlistXml,
@@ -205,8 +203,7 @@ impl ConfigFormat {
             ConfigFormat::Yaml => "yaml",
             ConfigFormat::Toml => "toml",
             ConfigFormat::Xml => "xml",
-            // Redis 指令仍通过配置解析器报 ini，沿用已有的文档格式标记。
-            ConfigFormat::Ini | ConfigFormat::Redis => "ini",
+            ConfigFormat::Ini => "ini",
             ConfigFormat::Properties => "properties",
             ConfigFormat::DotEnv => "dotenv",
             ConfigFormat::PlistXml => "plist",
@@ -297,21 +294,13 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     collected.max_blocks = task.limits.max_blocks as usize;
     collected.max_bytes = usize::try_from(task.limits.output_stop).unwrap_or(usize::MAX);
     collected.structure = emitter.structure_enabled();
-    let lines = if format == ConfigFormat::Redis {
-        common::LineIndex::with_cr_line_endings(&text)
-    } else {
-        common::LineIndex::new(&text)
-    };
+    let lines = common::LineIndex::new(&text);
     if !collect(&text, &lines, format, &mut collected) {
         // 一个块都没发过：调用方从头按纯文本重来，并标 partial_failure
         return Ok(ConfigOutcome::fallback(collected.external_refs));
     }
     let structured_count = collected.blocks.len();
-    let coverage_format = match format {
-        ConfigFormat::Redis => ConfigFormat::Ini,
-        other => other,
-    };
-    if let Some(missing) = collected.coverage.missing(&text, coverage_format) {
+    if let Some(missing) = collected.coverage.missing(&text, format) {
         if missing.needs_plain_text() {
             return Ok(ConfigOutcome::Fallback {
                 missing: Some(missing),
@@ -322,7 +311,7 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
         let coverage = std::mem::take(&mut collected.coverage);
         for line in missing.rows() {
             let (start, end) = lines.range(line);
-            coverage.visit_line(&text[start..end], start, coverage_format, |range| {
+            coverage.visit_line(&text[start..end], start, format, |range| {
                 collected.paragraph(&text[range.clone()], range.start, range.end, &lines);
             });
         }
@@ -383,7 +372,6 @@ fn collect(
         ConfigFormat::Xml => xml::parse(text, lines, out, false),
         ConfigFormat::PlistXml => xml::parse(text, lines, out, true),
         ConfigFormat::Ini => ini::parse(text, lines, out),
-        ConfigFormat::Redis => redis::parse(text, lines, out),
         ConfigFormat::Properties => properties::parse(text, lines, out),
         ConfigFormat::DotEnv => dotenv::parse(text, lines, out),
     }
