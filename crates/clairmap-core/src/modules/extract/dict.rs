@@ -571,9 +571,9 @@ fn mark_missing_legacy_sources(
             break;
         };
         after.clone_from(last);
-        for (document, superseded) in page {
+        for (document, incomplete) in page {
             let jobs = by_document.remove(document.as_str()).unwrap_or_default();
-            check_legacy_source_input(view, terms, &document, &jobs, superseded, label)?;
+            check_legacy_source_input(view, terms, &document, &jobs, incomplete, label)?;
         }
     }
     // 也检查已完成任务找不到已解析资料的情形。
@@ -588,7 +588,7 @@ fn check_legacy_source_input(
     terms: &mut BTreeMap<String, LegacyModelTerm>,
     document: &str,
     jobs: &[&llm::LegacyDictionaryJob],
-    superseded: bool,
+    incomplete: bool,
     label: &str,
 ) -> Result<(), SqlError> {
     if ingest::document_visibility(view, document)?
@@ -604,62 +604,71 @@ fn check_legacy_source_input(
     if pending.is_empty() {
         return Ok(());
     }
-    // 被取代的输入可能已删块，当前输入无法补证旧一代是否含有该词。
-    let Some(head) = parse::current_ir(view, document)?.filter(|head| {
-        !superseded
-            && jobs
+    let generations = parse::legacy_model_current_generations(view, document)?;
+    if !incomplete
+        && !generations.is_empty()
+        && jobs.iter().all(|job| {
+            generations
                 .iter()
-                .all(|job| job.generation == Some(head.generation))
-    }) else {
-        for term in pending.into_values() {
-            term.has_source_evidence = false;
-        }
-        return Ok(());
-    };
-    let Some(blocks) =
-        parse::current_text_blocks(view, document, llm::template_mapping::BLOCK_LIMIT)?
-            .filter(|blocks| blocks.len() as u64 == head.blocks)
-    else {
-        for term in pending.into_values() {
-            term.has_source_evidence = false;
-        }
-        return Ok(());
-    };
-    let mentions = llm::run::replay_dictionary_headers(&blocks, label);
-    for value in super::source::replay_dictionary_values(
-        view,
-        document,
-        head.generation,
-        &blocks,
-        &mentions,
-    )? {
-        if let Some(key) = model_term_key(value.trim())
-            && let Some(term) = pending.remove(key.as_str())
-        {
-            term.has_source_evidence = false;
-        }
-    }
-    // 缺失的模型正文输出无法重放模型选择，只在发布路径可接收的块内查找潜在原文。
-    if !pending.is_empty()
-        && (jobs.iter().any(|job| !job.header)
-            || llm::legacy_inventory_classification(view, document)?)
+                .any(|(generation, _)| job.generation == Some(*generation))
+        })
     {
-        for body in blocks
-            .iter()
-            .filter_map(super::source::possible_body_source_text)
-        {
-            let text = fold_model_term(body);
-            pending.retain(|key, term| {
-                if text.contains(*key) {
-                    term.has_source_evidence = false;
-                    false
-                } else {
-                    true
+        let body = jobs.iter().any(|job| !job.header)
+            || llm::legacy_inventory_classification(view, document)?;
+        for (generation, count) in generations {
+            let blocks = parse::text_blocks_at(
+                view,
+                document,
+                generation,
+                llm::template_mapping::BLOCK_LIMIT,
+            )?;
+            if count > 0
+                && blocks.len() as u64 == count
+                && blocks
+                    .iter()
+                    .enumerate()
+                    .all(|(index, block)| block.seq as usize == index)
+            {
+                let mentions = llm::run::replay_dictionary_headers(&blocks, label);
+                for value in super::source::replay_dictionary_values(
+                    view, document, generation, &blocks, &mentions,
+                )? {
+                    if let Some(key) = model_term_key(value.trim())
+                        && let Some(term) = pending.remove(key.as_str())
+                    {
+                        term.has_source_evidence = false;
+                    }
                 }
-            });
-            if pending.is_empty() {
-                break;
+                // 正文缺少当时的模型选择，只能查找潜在原文。
+                if body {
+                    for block in blocks
+                        .iter()
+                        .filter_map(super::source::possible_body_source_text)
+                    {
+                        let text = fold_model_term(block);
+                        pending.retain(|key, term| {
+                            if text.contains(*key) {
+                                term.has_source_evidence = false;
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                    }
+                }
+                if pending.is_empty() {
+                    return Ok(());
+                }
+            } else {
+                for term in pending.into_values() {
+                    term.has_source_evidence = false;
+                }
+                return Ok(());
             }
+        }
+    } else {
+        for term in pending.into_values() {
+            term.has_source_evidence = false;
         }
     }
     Ok(())
@@ -868,6 +877,31 @@ pub(crate) fn revoke_model_dictionary(tx: &mut Tx<'_>) -> Result<bool, SqlError>
         &model_dictionary(MODEL_REVOKED_ID, "模型词典已撤销", None, Vec::new()),
     )?;
     Ok(true)
+}
+
+/// 移除未知来源登记，仅从有效词典删去没有已知在用来源的词条。
+pub(crate) fn revoke_unknown_model_terms(tx: &mut Tx<'_>) -> Result<(u64, u64), SqlError> {
+    require_project(tx)?;
+    let mut stopped = 0;
+    for spec in MODEL_DICTIONARIES {
+        let keys: BTreeSet<_> = store::unknown_model_terms_to_stop(&tx.query_view(), spec.1)?
+            .into_iter()
+            .collect();
+        if !keys.is_empty()
+            && let Some((mut dictionary, _)) = read_model_dictionary(&tx.query_view(), spec)?
+        {
+            let before = dictionary.entries.len();
+            dictionary
+                .entries
+                .retain(|entry| !model_term_key(&entry.key).is_some_and(|key| keys.contains(&key)));
+            if dictionary.entries.len() != before {
+                stopped += (before - dictionary.entries.len()) as u64;
+                save_effective_model_dictionary(tx, &dictionary)?;
+            }
+        }
+    }
+    let discarded = store::discard_unknown_model_sources(tx)?;
+    Ok((stopped, discarded))
 }
 
 /// 显式恢复从后续发布收集；只清除撤销状态、不复活任何旧词条。模型配置的启停不改变这一状态。

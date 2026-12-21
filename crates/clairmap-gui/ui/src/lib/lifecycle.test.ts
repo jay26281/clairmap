@@ -33,7 +33,7 @@ describe("删除结果的说明", () => {
     const notice = {
       count: 2,
       message: "2 条旧词条来源未知，注销资料不会停用它们。",
-      fix: "要停用整个项目模型词表，请运行 clairmap llm dictionary-revoke --project project-b 并确认。",
+      fix: "只停用这些旧词条，请运行 clairmap llm dictionary-revoke --project project-b --unknown-only 并确认。",
     };
     const receipt = { ...result({}), model_dictionary_stopped: 1, model_dictionary_notice: notice };
     expect(deleteSummary(receipt)).toContain("从这份资料收进模型词表的 1 条词条已停用。");

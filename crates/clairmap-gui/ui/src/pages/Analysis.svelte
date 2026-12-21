@@ -109,9 +109,9 @@
   }
 
   /** 撤销词表是破坏性命令：确认框由 Rust 一侧弹出；恢复收集直接执行。 */
-  async function changeDictionary(resumeIt: boolean): Promise<void> {
+  async function changeDictionary(resumeIt: boolean, unknownOnly = false): Promise<void> {
     busy = true;
-    const outcome = await call<LlmModelDictionaryChange>(resumeIt ? "llm.dictionary-resume" : "llm.dictionary-revoke", withProject({}));
+    const outcome = await call<LlmModelDictionaryChange>(resumeIt ? "llm.dictionary-resume" : "llm.dictionary-revoke", withProject(unknownOnly ? { unknown_only: true } : {}));
     busy = false;
     if (outcome.error?.code === "DENIED") {
       pushNotice(outcome.error.message, { sticky: false });
@@ -119,12 +119,15 @@
     }
     error = outcome.ok ? null : (outcome.error ?? null);
     if (outcome.data) {
-      const { revoked, changed } = outcome.data;
-      dictionary = { revoked, unchanged: !changed };
+      const { revoked, changed, stopped_unknown } = outcome.data;
+      dictionary = { revoked, unchanged: !changed && !unknownOnly };
       // 已完成的写入作废在它之前发出的词表读取，再发一次读取核对状态。
       dictionaryApplied = ++dictionaryRead;
-      if (revoked) {
+      if (revoked || unknownOnly) {
         dictionaryNotice = undefined;
+      }
+      if (stopped_unknown !== undefined) {
+        pushNotice(t("analysis.dictionary.unknownStopped", { count: stopped_unknown }), { sticky: false });
       }
       void loadDictionary();
     }
@@ -266,6 +269,9 @@
       <DictionarySourceNotice notice={dictionaryNotice} />
       <div class="row queue-actions">
         {#if available("llm.dictionary-revoke")}
+          {#if dictionaryNotice}
+            <button type="button" class="sm" disabled={archived || busy} onclick={() => changeDictionary(false, true)}>{t("analysis.dictionary.revokeUnknown")}</button>
+          {/if}
           <button type="button" class="sm" disabled={archived || busy} onclick={() => changeDictionary(false)}>{t("analysis.dictionary.revoke")}</button>
         {/if}
         {#if available("llm.dictionary-resume")}

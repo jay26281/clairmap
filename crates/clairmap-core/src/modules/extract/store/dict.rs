@@ -214,6 +214,35 @@ pub(crate) fn unknown_model_term_count(view: &Query<'_>) -> Result<u64, SqlError
     u64::try_from(count).map_err(|_| SqlError::row_shape(0))
 }
 
+/// 有未知来源登记且没有其他在用来源的匹配键。
+pub(crate) fn unknown_model_terms_to_stop(
+    view: &Query<'_>,
+    dictionary: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT old.term_key FROM ext_model_dict_source old
+         WHERE old.dict_id=?1 AND old.document_id='' AND old.deleted=0
+           AND NOT EXISTS (
+               SELECT 1 FROM ext_model_dict_source live WHERE live.dict_id=old.dict_id
+                 AND live.term_key=old.term_key AND live.document_id<>'' AND live.deleted=0
+           ) ORDER BY old.term_key",
+        &[dictionary.into()],
+        |row| row.get_text(0),
+    )
+}
+
+/// 只对未知来源登记打普通墓碑。已证实的来源与因资料注销停用的记录不变。
+pub(crate) fn discard_unknown_model_sources(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    let discarded = tx.execute(
+        "UPDATE ext_model_dict_source SET deleted=1, updated_by=?1, updated_hlc=?2
+         WHERE document_id='' AND deleted=0",
+        &[client.as_str().into(), hlc.into()],
+    )?;
+    u64::try_from(discarded).map_err(|_| SqlError::row_shape(0))
+}
+
 pub(crate) fn retire_model_sources(tx: &mut Tx<'_>, documents: &str) -> Result<(), SqlError> {
     let client = tx.client_id().to_string();
     let hlc = tx.hlc_packed();

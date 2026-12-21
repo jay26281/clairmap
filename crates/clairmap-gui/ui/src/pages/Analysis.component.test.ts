@@ -179,3 +179,32 @@ test("本页撤销成功后，较早的轮询返回且后续刷新失败也不�
     expect(root.textContent).toContain("模型词表已撤销，不再收集。");
   });
 });
+
+// REQ: LLM-006, SEC-011
+test("只停用来源未知旧词条并保持收集", async () => {
+  let stopped = false;
+  const respond = async (name: string, params: Record<string, unknown>) => {
+    if (name === "llm.queue") return { ok: true };
+    if (name === "llm.dictionary-list") {
+      return stopped ? { ok: true, data: { revoked: false } } : beforeRevoke;
+    }
+    expect(name).toBe("llm.dictionary-revoke");
+    expect(params).toEqual({ project: "project", unknown_only: true });
+    stopped = true;
+    return { ok: true, data: { revoked: false, changed: true, stopped_unknown: 2 } };
+  };
+  call.mockImplementation(respond);
+  callBackground.mockImplementation(respond);
+  await withPage(async (root) => {
+    const label = "停用来源未知的旧词条";
+    const button = findButton(root, label);
+    expect(button).toBeDefined();
+    button?.click();
+    await vi.advanceTimersByTimeAsync(0);
+    await tick();
+    expect(stopped).toBe(true);
+    expect(root.textContent).toContain(collecting);
+    expect(root.textContent).not.toContain(message);
+    expect(findButton(root, label)).toBeUndefined();
+  });
+});

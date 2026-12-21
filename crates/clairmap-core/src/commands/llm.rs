@@ -80,7 +80,11 @@ const CONFIG_REMOVE_ARGS: &[ArgSpec] = &[
     YES_ARG,
     ArgSpec::option("if_config_id", "配置 ID", "要求配置仍是确认时的那条记录"),
 ];
-const DICTIONARY_REVOKE_ARGS: &[ArgSpec] = &[PROJECT_ARG, YES_ARG];
+const DICTIONARY_REVOKE_ARGS: &[ArgSpec] = &[
+    PROJECT_ARG,
+    ArgSpec::flag("unknown_only", "只停用来源未知的旧词条，继续收集"),
+    YES_ARG,
+];
 
 const TEST_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("name", "名称", "配置名；缺省为缺省配置"),
@@ -423,11 +427,20 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .sample(sample_project_only),
         CommandSpec::engine(
             "llm.dictionary-revoke",
-            "撤销模型收集的项目词表，并停止自动收集",
-            |engine, params: LlmDictionaryRevokeParams| model_dictionary_change(engine, params.project.as_deref(), false).map(Reply::ok),
+            "撤销项目模型词表，或只停用来源未知的旧词条",
+            |engine, params: LlmDictionaryRevokeParams| {
+                if params.unknown_only {
+                    model_dictionary_revoke_unknown(engine, params.project.as_deref())
+                } else {
+                    model_dictionary_change(engine, params.project.as_deref(), false)
+                }.map(Reply::ok)
+            },
         )
         .args(DICTIONARY_REVOKE_ARGS)
-        .examples(&[Example {note: "撤销整个项目的模型词表层", command: "clairmap llm dictionary-revoke --yes"}])
+        .examples(&[
+            Example {note: "撤销整个项目的模型词表层", command: "clairmap llm dictionary-revoke --yes"},
+            Example {note: "只停用来源未知的旧词条", command: "clairmap llm dictionary-revoke --unknown-only"},
+        ])
         .effect(Effect::Destructive).scope(Scope::Project).audit(&[AuditAction::RuleChange]).needs_state()
         .sample(|engine, scratch| {
             sample_project_only(engine, scratch);
@@ -724,6 +737,14 @@ fn dictionary_revoke_confirmation(
         || record.id.clone(),
         |name| format!("「{name}」（{}）", record.id),
     );
+    if params.unknown_only {
+        return Ok(Confirmation {
+            text: format!(
+                "将只停用项目 {target} 中来源未知的旧词条。已有明确在用来源的词条继续生效，项目继续按当前设置收集词条。"
+            ),
+            params: json!({"project": record.id, "unknown_only": true, "yes": params.yes}),
+        });
+    }
     Ok(Confirmation {
         text: format!(
             "将停止项目 {target} 的模型词表自动收集，并撤销现有模型词条。恢复收集后，已撤销的词条也无法恢复。"
@@ -1110,5 +1131,37 @@ fn model_dictionary_change(
     Ok(LlmModelDictionaryChange {
         revoked: !resume,
         changed,
+        stopped_unknown: None,
     })
+}
+
+fn model_dictionary_revoke_unknown(
+    engine: &Engine,
+    project: Option<&str>,
+) -> Result<LlmModelDictionaryChange, CommandError> {
+    let (_, session) = write_session(engine, project, AuditAction::RuleChange)?;
+    const OP: &str = "model_dictionary_revoke_unknown";
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RuleChange, session.via)
+                .target(session.id.clone())
+                .detail(AuditDetail::new().label("op", OP)),
+            |tx| -> Result<LlmModelDictionaryChange, LlmError> {
+                let (stopped, discarded) = extract::revoke_unknown_model_terms(tx)?;
+                let revoked = extract::model_dictionary_revoked(&tx.query_view())?;
+                tx.set_detail(
+                    AuditDetail::new()
+                        .label("op", OP)
+                        .count("stopped", stopped)
+                        .count("unknown_discarded", discarded),
+                );
+                Ok(LlmModelDictionaryChange {
+                    revoked,
+                    changed: discarded > 0,
+                    stopped_unknown: Some(stopped),
+                })
+            },
+        )
+        .map_err(|error| LlmError::from(error).into())
 }

@@ -759,6 +759,9 @@ pub struct LlmDictionaryRevokeParams {
     /// 命令级项目覆盖；缺省为当前项目。
     #[serde(default)]
     pub project: Option<String>,
+    /// 只停用来源未知的旧词条，继续收集。
+    #[serde(default)]
+    pub unknown_only: bool,
     /// 确认撤销且旧词条不可恢复。
     #[serde(default)]
     pub yes: bool,
@@ -923,6 +926,9 @@ pub struct LlmModelDictionaryChange {
     pub revoked: bool,
     /// 这次是否改变状态。
     pub changed: bool,
+    /// 仅在处理来源未知旧词条时返回停用数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_unknown: Option<u64>,
 }
 
 /// 项目模型词表。原文来自资料，不实现 `Debug`。
@@ -950,7 +956,7 @@ impl LlmModelDictionaryUnknownSources {
             count,
             message: format!("{count} 条旧词条来源未知，注销资料不会停用它们。"),
             fix: format!(
-                "要停用整个项目模型词表，请运行 clairmap llm dictionary-revoke --project {project_id} 并确认。"
+                "只停用这些旧词条，请运行 clairmap llm dictionary-revoke --project {project_id} --unknown-only 并确认。"
             ),
         })
     }

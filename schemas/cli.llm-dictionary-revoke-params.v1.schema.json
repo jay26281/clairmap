@@ -12,6 +12,11 @@
         "null"
       ]
     },
+    "unknown_only": {
+      "default": false,
+      "description": "只停用来源未知的旧词条，继续收集。",
+      "type": "boolean"
+    },
     "yes": {
       "default": false,
       "description": "确认撤销且旧词条不可恢复。",

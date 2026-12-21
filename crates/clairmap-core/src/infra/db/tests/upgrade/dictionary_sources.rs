@@ -1005,6 +1005,197 @@ fn llm_006_nfr_006_missing_first_publication_and_job_keep_term_enabled() {
     );
 }
 
+#[derive(Clone, Copy)]
+enum LegacyHistory {
+    Blocked,
+    BlockedOtherClient,
+    BlockedWithGap,
+    MissingFirst,
+    MissingFirstAndMiddle,
+    GapWithZeroCount,
+    MissingAllSummaries,
+}
+
+fn seed_uncertain_history(
+    db: &Db,
+    keys: &ProjectKeys,
+    client: &ClientIdentity,
+    id: &str,
+    history: LegacyHistory,
+) {
+    use LegacyHistory::*;
+    old_reset(db);
+    seed_missing_first_publisher_with_later_write(db, keys, client, id);
+    write_fixture(db, AuditAction::Parse, |tx| {
+        tx.execute(
+            "DELETE FROM llm_job WHERE document_id=?1",
+            &[LIVE_DOC.into()],
+        )?;
+        let writer = if matches!(history, BlockedOtherClient) {
+            "cli_71000000000000000000000000000999".to_owned()
+        } else {
+            tx.client_id().to_owned()
+        };
+        let generation = if matches!(
+            history,
+            BlockedWithGap | MissingFirstAndMiddle | GapWithZeroCount
+        ) {
+            2_i64
+        } else {
+            1
+        };
+        if matches!(history, MissingAllSummaries) {
+            let stamp = tx.hlc_packed();
+            tx.execute(
+                "INSERT INTO job_task(task_id,kind,subject_id,generation,state,root_task_id,depth,created_hlc,updated_hlc)
+                 VALUES('fixture-parse-done','parse',?1,0,'done','fixture-parse-done',0,?2,?2)",
+                &[LIVE_DOC.into(), stamp.into()],
+            )?;
+            tx.execute(
+                "DELETE FROM prs_result WHERE document_id=?1",
+                &[LIVE_DOC.into()],
+            )?;
+            return Ok(());
+        }
+        if matches!(history, Blocked | BlockedOtherClient | BlockedWithGap) {
+            let stamp = tx.hlc_packed();
+            tx.execute(
+                r#"INSERT INTO prs_result(document_id,generation,state,task_id,parser_id,parser_version,quality,blocks,created_hlc,created_by)
+                 VALUES(?1,?2,'current','test-blocked','test','0','["password_required"]',0,?3,?4)"#,
+                &[LIVE_DOC.into(), generation.into(), stamp.into(), writer.as_str().into()],
+            )?;
+        } else {
+            if generation == 2 {
+                parse::seed_stable_current_text(
+                    tx,
+                    LIVE_DOC,
+                    &[("paragraph", None, "旧例会通知", None)],
+                )?;
+            }
+            parse::seed_stable_current_text(
+                tx,
+                LIVE_DOC,
+                &[("paragraph", None, "例会通知", None)],
+            )?;
+            tx.execute("DELETE FROM prs_result WHERE document_id=?1 AND generation<?2 AND (generation<>0 OR ?3=0)",
+                &[LIVE_DOC.into(), generation.into(), i64::from(matches!(history, GapWithZeroCount)).into()])?;
+            if matches!(history, GapWithZeroCount) {
+                tx.execute(
+                    "UPDATE prs_result SET blocks=0 WHERE document_id=?1 AND generation=0",
+                    &[LIVE_DOC.into()],
+                )?;
+            }
+        }
+        Ok(())
+    });
+}
+
+fn check_uncertain_history(upgraded: &Upgraded) {
+    let states = upgraded.session.db.read(states).unwrap();
+    assert!(
+        states.contains(&(DELETED.into(), true, Some("来源未知".into()))),
+        "无法核实的旧输入仍可能提供目标词"
+    );
+    let mut expected = [DELETED, CONTROL];
+    expected.sort_unstable();
+    assert_hits(
+        &upgraded.env.engine(),
+        upgraded,
+        &format!("{DELETED}\n{CONTROL}"),
+        &expected,
+    );
+}
+
+macro_rules! uncertain_history_test {
+    ($name:ident, $history:ident) => {
+        #[test]
+        fn $name() {
+            super::run_point_with_legacy(
+                OLD,
+                Some(|db, keys, client, id| {
+                    seed_uncertain_history(db, keys, client, id, LegacyHistory::$history)
+                }),
+                Some(check_uncertain_history),
+                None,
+                None,
+            );
+        }
+    };
+}
+
+uncertain_history_test!(llm_006_nfr_006_history_blocked_same_client, Blocked);
+uncertain_history_test!(
+    llm_006_nfr_006_history_blocked_other_client,
+    BlockedOtherClient
+);
+uncertain_history_test!(llm_006_nfr_006_history_blocked_with_gap, BlockedWithGap);
+uncertain_history_test!(llm_006_nfr_006_history_missing_first, MissingFirst);
+uncertain_history_test!(
+    llm_006_nfr_006_history_missing_first_and_middle,
+    MissingFirstAndMiddle
+);
+uncertain_history_test!(
+    llm_006_nfr_006_history_gap_with_zero_count,
+    GapWithZeroCount
+);
+
+uncertain_history_test!(
+    llm_006_nfr_006_history_missing_all_summaries,
+    MissingAllSummaries
+);
+
+#[test]
+fn llm_006_sec_011_revoke_unknown_only_keeps_known_and_collection() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_all_cases),
+        Some(|upgraded| {
+            let engine = upgraded.env.engine();
+            let args = json!({"project":upgraded.project_id, "unknown_only":true});
+            let denied = engine
+                .run_command("llm.dictionary-revoke", args.clone())
+                .unwrap_err();
+            assert_eq!(denied.code, clairmap_contracts::cli::ErrorCode::Usage);
+            assert!(denied.message.contains("必须显式确认"));
+            let mut confirmation = engine
+                .confirmation("llm.dictionary-revoke", args)
+                .unwrap()
+                .unwrap();
+            assert_eq!(confirmation.params["unknown_only"], true);
+            assert!(confirmation.text.contains("只停用"));
+            confirmation.params["yes"] = json!(true);
+            let result = command(
+                &engine,
+                "llm.dictionary-revoke",
+                confirmation.params.clone(),
+            );
+            assert_eq!(result["revoked"], false);
+            assert_eq!(result["stopped_unknown"], 2);
+            let rows = upgraded.session.db.read(states).unwrap();
+            assert!(rows.contains(&(LIVE.into(), true, None)));
+            assert!(rows.contains(&(DELETED.into(), false, Some("来源资料已注销".into()))));
+            assert!(rows.iter().all(|row| row.2.as_deref() != Some("来源未知")));
+            assert_eq!(
+                command(&engine, "llm.dictionary-revoke", confirmation.params)["stopped_unknown"],
+                0
+            );
+            let audit = command(
+                &engine,
+                "log.query",
+                json!({"project":upgraded.project_id,"action":["rule_change"]}),
+            );
+            let events = audit["events"].as_array().unwrap();
+            assert!(events.iter().any(|event| event["detail"]["op"]
+                == "model_dictionary_revoke_unknown"
+                && event["detail"]["stopped"] == 2
+                && !event.to_string().contains(MISSING)
+                && !event.to_string().contains(AMBIGUOUS)));
+        }),
+        None,
+        None,
+    );
+}
+
 fn seed_d200_missing_publication(db: &Db, missing_middle_batch: bool) {
     write_fixture(db, AuditAction::Import, |tx| {
         for doc in [LIVE_DOC, FIRST_DOC, DELETED_DOC, MIDDLE_DOC] {
@@ -1113,6 +1304,7 @@ fn llm_006_plt_011_d200_revoke_hint_keeps_the_explicit_project() {
                 json!({"project":upgraded.project_id}),
             );
             let fix = list["unknown_sources"]["fix"].as_str().unwrap();
+            assert!(fix.split_whitespace().any(|word| word == "--unknown-only"));
             let selected = fix
                 .split_whitespace()
                 .skip_while(|word| *word != "--project")
@@ -1129,7 +1321,10 @@ fn llm_006_plt_011_d200_revoke_hint_keeps_the_explicit_project() {
             );
             assert_eq!(receipt["model_dictionary_notice"], list["unknown_sources"]);
             let mut confirmation = engine
-                .confirmation("llm.dictionary-revoke", json!({"project":selected}))
+                .confirmation(
+                    "llm.dictionary-revoke",
+                    json!({"project":selected,"unknown_only":true}),
+                )
                 .unwrap()
                 .expect("撤销词表需要确认");
             assert_eq!(confirmation.params["project"], upgraded.project_id);
@@ -1141,6 +1336,7 @@ fn llm_006_plt_011_d200_revoke_hint_keeps_the_explicit_project() {
                 json!({"project":upgraded.project_id}),
             );
             assert!(selected_list.get("unknown_sources").is_none());
+            assert_eq!(selected_list["revoked"], false);
             let other_list = command(&engine, "llm.dictionary-list", json!({"project":other_id}));
             assert_eq!(other_list["revoked"], false);
             let projects = command(&engine, "project.list", json!({}));

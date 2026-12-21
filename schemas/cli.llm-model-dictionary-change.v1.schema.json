@@ -10,6 +10,15 @@
     "revoked": {
       "description": "已撤销（不加载、不收集）。",
       "type": "boolean"
+    },
+    "stopped_unknown": {
+      "description": "仅在处理来源未知旧词条时返回停用数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     }
   },
   "required": [

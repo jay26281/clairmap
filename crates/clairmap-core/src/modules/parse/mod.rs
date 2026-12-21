@@ -1542,18 +1542,32 @@ pub(crate) fn current_text_blocks(
     if result.state != RESULT_CURRENT {
         return Ok(None);
     }
-    let rows = store::list_blocks(view, document_id, result.generation, 0, limit)?;
-    Ok(Some(
-        rows.into_iter()
-            .map(|row| TextBlock {
-                seq: row.seq,
-                block_id: row.block_id,
-                parent_seq: row.parent_seq,
-                kind: row.kind,
-                text: row.text,
-            })
-            .collect(),
-    ))
+    Ok(Some(text_blocks_at(
+        view,
+        document_id,
+        result.generation,
+        limit,
+    )?))
+}
+
+/// 指定解析代次的同一文本投影，供旧词表升级核对仍可能参与收词的输入。
+pub(crate) fn text_blocks_at(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    limit: u32,
+) -> Result<Vec<TextBlock>, SqlError> {
+    let rows = store::list_blocks(view, document_id, generation, 0, limit)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| TextBlock {
+            seq: row.seq,
+            block_id: row.block_id,
+            parent_seq: row.parent_seq,
+            kind: row.kind,
+            text: row.text,
+        })
+        .collect())
 }
 
 /// 测试：直接写一代 `current` 的解析结果（见 [`store::seed_current_text`]）。
@@ -1581,14 +1595,35 @@ pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<Stri
     store::current_documents(view, limit)
 }
 
-/// 分页读取曾有可发布文本块的资料，以及重置后可能仍参与收词的旧代次是否缺证。
+/// 分页读取曾发布解析输入的资料，并报告是否有未能排除的历史缺口。
 pub(crate) fn legacy_model_inputs_after(
     view: &Query<'_>,
     after: &str,
     reset: (i64, Option<&str>),
     limit: u32,
 ) -> Result<Vec<(String, bool)>, SqlError> {
-    store::legacy_model_inputs_after(view, after, reset, limit)
+    let mut summaries: BTreeMap<_, _> =
+        store::legacy_model_inputs_after(view, after, reset, limit)?
+            .into_iter()
+            .map(|(document, generation, incomplete)| (document, (generation, incomplete)))
+            .collect();
+    for (document, generation) in jobs::published_parse_generations_after(view, after, limit)? {
+        let (last, incomplete) = summaries.entry(document).or_insert((0, true));
+        *incomplete |= generation > *last;
+    }
+    Ok(summaries
+        .into_iter()
+        .take(limit as usize)
+        .map(|(document, (_, incomplete))| (document, incomplete))
+        .collect())
+}
+
+/// 分页核实历史后，逐代返回仍有效的解析结果及声明块数。
+pub(crate) fn legacy_model_current_generations(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Vec<(u32, u64)>, SqlError> {
+    store::legacy_model_current_generations(view, document)
 }
 
 /// HLC 的打包值 → RFC 3339（UTC，毫秒），与导入报告同一写法。

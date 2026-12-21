@@ -266,7 +266,7 @@ $ clairmap project create --short-name 临澜科技
 | `LLM_CONFIG_NOTICE` | warning / info | 模型配置的出机提醒（M2 第一包，ADR-0041 D107）：声明为自托管的配置按现在的解析结果指向公网地址（警告：内容会以明文离开本机网络，建议 HTTPS；用的是 `http://` 时再报一条）；在线服务的配置在假名化之前只能做连通测试（提示）。每套配置每条提醒一项，只有配置名与提醒，没有 Base URL 与地址；只解析主机名，不连接。修复建议：确认服务器是自己的，改用 `https://` 时用 `llm config-add <名称> --replace` 重新加入。在线服务用 `http://` 连公网地址时同样报 `plain_http_public`。语义分析模块的迁移还没执行时不报 |
 
 - OCR 缓存的统计（切片 7，ADR-0038 D89）：报告的可选字段 `ocr_cache`（`cli.doctor-report`）：`project_id`、`entries`（缓存项数）、`lines`（文字行数）、`bytes`（缓存行 JSON 的字节数，不含库的页开销）。doctor 只读打开当前项目的 `project.db`（不迁移、不做启动恢复、不写事件），只取这三个计数；缓存是空的照常给出（计数为 0），但不报 `OCR_CACHE`。当前项目缺 `project.key` 或 `project.db`（另由 `PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING` 报告）、项目库打不开、解析模块的迁移还没执行（没有缓存表）时静默跳过，`ocr_cache` 不出现。与 OCR 的其余检查不同，它不依赖沙箱检查。
-- 词表来源未知提示（D200）：当前项目已升级到 `ext@3` 且仍有来源未知的旧词条时，`doctor` 报 `MODEL_DICTIONARY_UNKNOWN_SOURCES`（info）。只读统计条数，说明注销资料不会停用这些词条，并给出绑定当前项目 ID 的 `llm dictionary-revoke --project <项目 ID>`。计数为零时省略。
+- 词表来源未知提示（D200）：当前项目已升级到 `ext@3` 且仍有来源未知的旧词条时，`doctor` 报 `MODEL_DICTIONARY_UNKNOWN_SOURCES`（info）。只读统计条数，说明注销资料不会停用这些词条，并给出绑定当前项目 ID 的 `llm dictionary-revoke --project <项目 ID> --unknown-only`。计数为零时省略。
 
 - 规则包与抽取（切片 8，ADR-0039 D94 第 6 点、D96、D99 第 1 点）。只读打开全局库与当前项目（`project use` 的上下文，没有时为默认项目）的项目库，装配一次规则集（与抽取用同一个入口）；主密钥、全局库或项目库读不出来时静默跳过，原因由状态检查报告，这里不重复报。
 
@@ -826,7 +826,7 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **`llm template-preview <文档> <列候选 ID>`**：只读预览项目模板范围，供 CLI 与桌面在保存前查看。输出 `cli.llm-template-preview-result`，含默认拟保存的列数 `columns`、默认拟保存的 `included_columns` 和默认去掉的 `removed_columns`，尚未计入用户加回的列。每列给从 1 起算的列号 `column` 与类型 `label`。预览同时返回 `if_columns`，供保存时核对范围。
 - **`llm template-save <文档> <列候选 ID> [--keep-column <列号>]… [--drop-column <列号>]…`**：从当前表的真实表头调用选取通过复验的映射，默认去掉当前仍已撤销的列。可重复用 `--keep-column` 加回默认去掉的列，用 `--drop-column` 手动排除通过复验的列。两者分别对应 `keep_column` 与 `drop_column` 的列号字符串数组，同一列不得同时指定。桌面可逐列勾选或取消勾选，并随勾选提交预览返回的 `if_columns`。零列选择报 `USAGE`。保存须在 CLI 或桌面由本人确认，确认文字列出最终保存、去掉和加回的列。核心在确认和写入时复核范围，变化报 `CONFLICT`，须重新核对选择。输出 `cli.llm-template-save-result`，含 `columns`、`changed`、`removed_columns` 和 `restored_columns`，手动排除原本会保存的列在回执中标 `user_excluded: true`。审计的列清单只记 `列号:类型`。MCP 不发布这两个模板工具。
 - **`llm dictionary-list`**：查看项目模型词条是否启用，以及“来源资料已注销”或“来源未知”等原因，支持文本和 `--json`。归档项目只读打开，尚未升级到 `ext@3` 的启用词条显示“来源未知”。已升级项目中有仍生效的来源未知旧词条时，`unknown_sources` 给出条数 `count`、说明 `message` 和撤销办法 `fix`，与 `doctor`、桌面词表提示和注销回执用语一致。计数为零时省略。
-- **`llm dictionary-revoke`、`llm dictionary-resume`**：整层撤销或恢复自动收集项目模型词表，均记 `rule_change`；恢复不复活旧词条。撤销按第 4 节确认，非交互 CLI 要带 `--yes`，GUI 经 Rust 确认并使用固定的项目 ID。可重抽过期资料以退役旧词表命中。取消模型队列任务后可重新入队，撤销列后可重新分析，所以这两条直接执行。
+- **`llm dictionary-revoke`、`llm dictionary-resume`**：整层撤销或恢复自动收集项目模型词表，均记 `rule_change`；恢复不复活旧词条。撤销加 `--unknown-only` 时只清除来源未知的旧词条登记，有明确在用来源的词条继续生效，词表收集设置照旧。CLI、MCP 和桌面共用参数，回执 `stopped_unknown` 与审计只记条数。撤销按第 4 节确认，非交互 CLI 要带 `--yes`，GUI 经 Rust 确认并使用固定的项目 ID。可重抽过期资料以退役旧词表命中。取消模型队列任务后可重新入队，撤销列后可重新分析，所以这两条直接执行。
 - **不出现在输出里的**：API Key、请求体、响应体；错误说明只有类别与状态码（llm.md 第 4 节）。提示词与模型输出只存在加密的项目库里（`llm_call`）。
 
 ### 12.10 原文定位与双向跳转（PRV-003，ADR-0048 D161）

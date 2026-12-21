@@ -49,6 +49,11 @@ fn model_dictionary_list(data: &serde_json::Value) -> Option<String> {
 
 fn model_dictionary_change(data: &serde_json::Value) -> Option<String> {
     let result: LlmModelDictionaryChange = serde_json::from_value(data.clone()).ok()?;
+    if let Some(stopped) = result.stopped_unknown {
+        return Some(format!(
+            "已停用 {stopped} 条来源未知的旧词条。运行 extract run --stale 退役旧命中。\n"
+        ));
+    }
     Some(
         if result.revoked {
             "模型词表已撤销；运行 extract run --stale 退役旧命中。\n"

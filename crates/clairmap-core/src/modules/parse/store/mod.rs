@@ -744,25 +744,38 @@ pub(super) fn legacy_model_inputs_after(
     after: &str,
     (reset_hlc, reset_client): (i64, Option<&str>),
     limit: u32,
-) -> Result<Vec<(String, bool)>, SqlError> {
+) -> Result<Vec<(String, u32, bool)>, SqlError> {
     view.query_all(
-        "SELECT old.document_id, MAX(old.state = 'superseded' AND NOT EXISTS (
-           SELECT 1 FROM prs_result next
-           WHERE next.document_id = old.document_id AND next.generation = old.generation + 1
-             AND next.state IN ('current', 'superseded') AND next.parser_id IS NOT NULL
-             AND next.created_by = old.created_by AND next.created_by = ?3
-             AND next.created_hlc > old.created_hlc AND next.created_hlc < ?2
-         ))
+        r#"SELECT old.document_id, MAX(old.generation),
+           MIN(old.generation) <> 0 OR MAX(old.generation) <> COUNT(*) - 1
+           OR MAX(CASE WHEN old.state = 'current' THEN
+                 old.blocks = 0 OR old.parser_id IS NULL
+                 OR instr(coalesce(old.quality, ''), '"password_required"') > 0
+               ELSE old.state <> 'superseded' OR NOT EXISTS (
+                 SELECT 1 FROM prs_result next
+                 WHERE next.document_id = old.document_id AND next.generation = old.generation + 1
+                   AND next.state IN ('current', 'superseded') AND next.parser_id IS NOT NULL
+                   AND next.blocks > 0 AND instr(coalesce(next.quality, ''), '"password_required"') = 0
+                   AND next.created_by = old.created_by AND next.created_by = ?3
+                   AND next.created_hlc > old.created_hlc AND next.created_hlc < ?2
+               ) END)
          FROM prs_result old
-         WHERE old.document_id > ?1 AND old.blocks > 0 AND old.state IN ('current', 'superseded')
-         GROUP BY old.document_id ORDER BY old.document_id LIMIT ?4",
-        &[
-            after.into(),
-            reset_hlc.into(),
-            reset_client.into(),
-            limit.into(),
-        ],
-        |row| Ok((row.get_text(0)?, row.get_i64(1)? != 0)),
+         WHERE old.document_id > ?1
+         GROUP BY old.document_id ORDER BY old.document_id LIMIT ?4"#,
+        &[after.into(), reset_hlc.into(), reset_client.into(), limit.into()],
+        |row| Ok((row.get_text(0)?, to_u32(row.get_i64(1)?), row.get_i64(2)? != 0)),
+    )
+}
+
+pub(super) fn legacy_model_current_generations(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Vec<(u32, u64)>, SqlError> {
+    view.query_all(
+        "SELECT generation, blocks FROM prs_result
+         WHERE document_id=?1 AND state='current' ORDER BY generation",
+        &[document.into()],
+        |row| Ok((to_u32(row.get_i64(0)?), to_u64(row.get_i64(1)?))),
     )
 }
 

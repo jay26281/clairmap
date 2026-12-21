@@ -17,7 +17,7 @@ fn llm_006_plt_011_397_unknown_source_notice_in_cli_text_and_json() {
     let projects = sandbox.json_data(&["project", "list"]);
     let project = projects["current_id"].as_str().expect("当前项目");
     let fix = format!(
-        "要停用整个项目模型词表，请运行 clairmap llm dictionary-revoke --project {project} 并确认。"
+        "只停用这些旧词条，请运行 clairmap llm dictionary-revoke --project {project} --unknown-only 并确认。"
     );
     let assert_absent = || {
         let list = sandbox.json_data(&["llm", "dictionary-list"]);
@@ -68,8 +68,14 @@ fn llm_006_plt_011_397_unknown_source_notice_in_cli_text_and_json() {
         assert!(!report.stdout.contains(term));
     }
 
-    sandbox
-        .run(&["llm", "dictionary-revoke", "--yes"])
-        .success();
+    let result = sandbox.json_data(&["llm", "dictionary-revoke", "--unknown-only", "--yes"]);
+    assert_eq!(
+        result,
+        json!({"revoked": false, "changed": true, "stopped_unknown": 2})
+    );
     assert_absent();
+    let repeated = sandbox
+        .run(&["llm", "dictionary-revoke", "--unknown-only", "--yes"])
+        .success();
+    assert!(repeated.stdout.contains("已停用 0 条来源未知的旧词条"));
 }

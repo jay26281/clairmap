@@ -6,7 +6,7 @@ import DictionarySourceNotice from "./components/DictionarySourceNotice.svelte";
 const notice = {
   count: 2,
   message: "2 条旧词条来源未知，注销资料不会停用它们。",
-  fix: "要停用整个项目模型词表，请运行 clairmap llm dictionary-revoke 并确认。",
+  fix: "只停用这些旧词条，请运行 clairmap llm dictionary-revoke --unknown-only 并确认。",
 };
 
 it("llm_006_397_the_dictionary_notice_renders_only_the_count_and_guidance", () => {

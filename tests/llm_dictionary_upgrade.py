@@ -7,6 +7,9 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import pty
+import select
+import time
 from pathlib import Path
 import re
 import shutil
@@ -27,8 +30,14 @@ RULE = "dict/clairmap.model-dictionary.person"
 class HeaderHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        assert any("表头识别器" in message["content"] for message in request["messages"])
-        content = json.dumps({"columns": [{"index": 0, "type": "person"}]})
+        messages = request["messages"]
+        if any("表头识别器" in message["content"] for message in messages):
+            count = 2 if "候补人" in messages[-1]["content"] else 1
+            response = {"columns": [{"index": col, "type": "person"} for col in range(count)]}
+        else:
+            assert "inventory" in messages[0]["content"]
+            response = {"category": "inventory", "sensitivity": "internal", "signals": []}
+        content = json.dumps(response)
         chunk = {"choices": [{"index": 0, "delta": {"content": content}}]}
         body = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
         self.send_response(200)
@@ -81,7 +90,9 @@ class Project:
         )
         reply = json.loads(completed.stdout)
         if not reply["ok"]:
-            raise AssertionError(f"{args[0]} 失败，退出码 {completed.returncode}")
+            group = args[0]
+            name = " ".join(args[:2]) if group in {"doc", "extract", "llm", "log", "mention", "project"} else group
+            raise AssertionError(f"{name} 失败，错误码 {reply['error']['code']}，退出码 {completed.returncode}")
         return reply["data"]
 
     def import_(self, path):
@@ -162,7 +173,15 @@ def reset(project, new_cli):
     assert receipt["model_dictionary_stopped"] == 0
     assert receipt["model_dictionary_unknown"] == 1
     assert NAME not in json.dumps(receipt, ensure_ascii=False)
-    print("整层恢复后重复来源：升级后来源未知 1 条，命中 1 条", flush=True)
+    assert project.scan("来源未知仍生效") == {NAME}
+    confirmed = project.import_(project.table("升级后重新收词"))
+    project.collect(confirmed)
+    scoped = project.run("llm", "dictionary-revoke", "--unknown-only", "--yes")
+    assert scoped == {"revoked": False, "changed": True, "stopped_unknown": 0}
+    assert project.scan("保留明确在用来源") == {NAME}
+    assert project.delete(confirmed)["model_dictionary_stopped"] == 1
+    assert not project.scan("注销最后明确来源")
+    print("整层恢复后重复来源：来源未知照常生效，后续明确来源经局部撤销仍有效", flush=True)
 
 
 def deleted_with_control(project, new_cli):
@@ -326,8 +345,138 @@ def same_named_projects(project, new_cli):
     assert project.run("llm", "dictionary-list", "--project", retained)["items"] == second
 
 
+def independent_publication(project, new_cli):
+    document = project.import_(project.table("旧库独立发布"))
+    project.collect(document)
+    published = [row for row in project.mentions(document) if row.get("rule") == "header_map"]
+    assert len(published) == 1 and published[0]["raw"] == NAME
+    assert project.scan("旧库词表") == {NAME}, "旧版抽取必须从模型词表命中已发布的词"
+    assert (2, 3) not in project.ext_upgrades()
+    assert project.upgrade(new_cli)[NAME]["enabled"]
+    assert (2, 3) in project.ext_upgrades()
+    assert project.scan("迁移重放") == {NAME}
+    assert project.delete(document)["model_dictionary_stopped"] == 1
+    assert not project.scan("注销唯一已知来源")
+
+
+def prepare_nonpublishing_input(project):
+    original = project.import_(project.table("唯一发布"))
+    project.collect(original)
+    other = project.import_(project.table("在用对照", CONTROL))
+    project.collect(other)
+    return original
+
+
+def check_accepted_uncertainty(project, new_cli, original, unknown):
+    assert project.delete(original)["deleted"] == 1
+    assert project.scan("升级前") == {NAME, CONTROL}
+    rows = project.upgrade(new_cli)
+    assert rows[NAME]["enabled"] and rows[NAME]["reason"] == "来源未知"
+    assert sum(row.get("reason") == "来源未知" for row in rows.values()) == unknown
+    assert project.scan("升级后：保留未知") == {NAME, CONTROL}
+
+
+def oversized_old_table(project, new_cli):
+    original = prepare_nonpublishing_input(project)
+    path = project.root / "数字.csv"
+    path.write_text("序号,数量\n" + "".join(f"{i},{i+10}\n" for i in range(1, 10_000)), encoding="utf-8")
+    doc = project.import_(path)
+    report = project.run("llm", "run", "--document", doc, "--task", "header_map", "--config", "map")
+    assert "document_block_limit" in json.dumps(report)
+    assert not project.mentions(doc)
+    check_accepted_uncertainty(project, new_cli, original, 2)
+
+
+def structured_body(project, new_cli):
+    original = prepare_nonpublishing_input(project)
+    path = project.root / "结构化登记.json"
+    path.write_text(json.dumps({"holder": NAME, "code": "2478"}, ensure_ascii=False), encoding="utf-8")
+    doc = project.import_(path)
+    project.run("llm", "run", "--document", doc, "--task", "classify", "--config", "map")
+    assert any(row.get("value") == "inventory" for row in project.run("llm", "candidates", doc)["candidates"])
+    report = project.run("llm", "run", "--document", doc, "--task", "block_extract", "--config", "map")
+    assert "llm.block_structured_only" in json.dumps(report)
+    assert not project.mentions(doc)
+    check_accepted_uncertainty(project, new_cli, original, 1)
+
+
+def save_template_with_confirmation(project, document, candidate):
+    master, terminal = pty.openpty()
+    command = [project.cli, "llm", "template-save", document, candidate, "--drop-column", "2"]
+    try:
+        with subprocess.Popen(command, env=project.env, stdin=terminal, stdout=terminal, stderr=terminal) as child:
+            os.close(terminal)
+            terminal = None
+            deadline = time.monotonic() + 45
+            output = bytearray()
+            try:
+                while time.monotonic() < deadline:
+                    if not select.select([master], [], [], 1)[0]:
+                        continue
+                    try:
+                        output.extend(os.read(master, 4096))
+                    except OSError:
+                        break
+                    if "输入 yes".encode() in output:
+                        os.write(master, b"yes\n")
+                        break
+                else:
+                    raise AssertionError("等待模板保存确认超时")
+                assert "输入 yes".encode() in output
+                assert child.wait(timeout=45) == 0
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    finally:
+        if terminal is not None:
+            os.close(terminal)
+        os.close(master)
+
+
+def dropped_template_column(project, new_cli):
+    original = prepare_nonpublishing_input(project)
+    path = project.root / "模板.csv"
+    path.write_text(f"经办人,候补人\n{CONTROL},{FIRST}\n", encoding="utf-8")
+    doc = project.import_(path)
+    project.collect(doc)
+    candidates = project.run("llm", "candidates", doc)["candidates"]
+    assert len(candidates) == 2
+    save_template_with_confirmation(project, doc, candidates[0]["candidate_id"])
+    path.write_text(f"经办人,候补人\n{CONTROL},{NAME}\n", encoding="utf-8")
+    retained = project.import_(path)
+    report = project.run("llm", "run", "--document", retained, "--task", "header_map", "--config", "map")
+    assert report["results"][0]["calls"] == 0
+    published = [(m["rule"], m["raw"]) for m in project.mentions(retained)
+                 if m.get("rule") in ("header_map", "header_template")]
+    assert published == [("header_template", CONTROL)], "模板任务只应发布保留列"
+    check_accepted_uncertainty(project, new_cli, original, 1)
+
+
+def promoted_default_project(project, new_cli):
+    original = project.run("project", "list")["current_id"]
+    project.collect(project.import_(project.table("默认项目")))
+    promoted = project.run("project", "set", "--company-name", "合成示例有限公司",
+                           "--short-name", "合成项目", "--project-name", "同名项目")
+    assert promoted["promoted"] and promoted["project"]["id"] == original
+    second = project.run("project", "create", "--company-name", "合成另一家公司",
+                         "--short-name", "另一家", "--project-name", "同名项目")["id"]
+    project.run("project", "use", second)
+    project.collect(project.import_(project.table("另一项目")))
+    project.cli = new_cli
+    assert project.run("llm", "dictionary-list", "--project", original)["items"][0]["enabled"]
+    project.run("llm", "dictionary-revoke", "--yes", "--project", original)
+    assert project.run("llm", "dictionary-list", "--project", original)["revoked"]
+    assert not project.run("llm", "dictionary-list")["revoked"]
+    assert project.run("project", "list")["current_id"] == second
+    assert project.scan("同名项目照常生效") == {NAME}
+
+
 CASES = {
     "returned": returned,
+    "independent-publication": independent_publication,
+    "oversized-old-table": oversized_old_table,  # 已接受的代价
+    "dropped-template-column": dropped_template_column,  # 已接受的代价
+    "structured-body": structured_body,  # 已接受的代价
     "reset": reset,
     "deleted": deleted_with_control,
     "middle": middle,
@@ -345,13 +494,16 @@ CASES = {
     "shared-reparse": partial(shared_reparsed, recollect=False),
     "shared-reanalyze": partial(shared_reparsed, recollect=True),
     "same-named-projects": same_named_projects,
+    "promoted-default-project": promoted_default_project,
     "same-named-new-projects": same_named_projects,
 }
 
 # 旧库夹具、事务交错和窗口状态复用已有测试。每个反例在集合里单列。
 CORE_CASES = {
+    "交回后尚未重新分析": "reimport_does_not_restore_terms_until_reanalysis",
     "复活保留旧提及 ID": "rework_republished_mention_stays_live",
     "撤销前活提及仍可解释重复发布": "rework_reset_does_not_drop_a_possible_live_publisher",
+    "首发缺证且此后无写入": "rework_missing_first_publisher_leaves_unknown",
     "首发缺证且后续再写词典": "rework_a_later_write_does_not_hide_the_missing_first_publication",
     "首批缺一条发布": "d200_missing_first_batch_term_stays_enabled",
     "中间批发布全缺": "d200_missing_middle_batch_stays_enabled",
@@ -379,11 +531,20 @@ CORE_CASES = {
     "撤销确认后切项目": "dictionary_revoke_pins_the_project_and_explains_permanence",
     "列名不是旧词来源": "header_label_cannot_keep_an_old_term_enabled",
     "去掉撤销前旧解析结果": "reset_ignores_previously_replaced_input",
+    "等待口令空代次同时保留旧代次": "llm_006_nfr_006_history_blocked_same_client",
+    "其他客户端的等待口令空代次": "llm_006_nfr_006_history_blocked_other_client",
+    "跳代等待口令": "llm_006_nfr_006_history_blocked_with_gap",
+    "遗失首代解析摘要": "llm_006_nfr_006_history_missing_first",
+    "遗失首代及中间代解析摘要": "llm_006_nfr_006_history_missing_first_and_middle",
+    "跳代且早期块数置零": "llm_006_nfr_006_history_gap_with_zero_count",
+    "仅保留成功解析任务": "llm_006_nfr_006_history_missing_all_summaries",
+    "只停用未知旧词条并审计": "revoke_unknown_only_keeps_known_and_collection",
     "共享整表及同列资格": "replay_checks_entire_table_and_column",
     "发布和重放共用原文资格": "header_replay_and_publication_share_source_qualification",
 }
 
 DESKTOP_CASES = (
+    "只停用来源未知旧词条并保持收集",
     "在别的窗口撤销词表后，分析页定时更新来源未知提示",
     "本页恢复收集后，另一窗口撤销会刷新词表状态",
     "词表查询比轮询间隔慢时，已返回的撤销结果仍会更新计数",
@@ -403,12 +564,28 @@ def check_parse_store(repo):
 def local_regressions():
     repo = Path(__file__).resolve().parents[1]
     check_parse_store(repo)
-    subprocess.run(["cargo", "test", "-p", "clairmap-core", "--lib", "--", "--test-threads=3",
-                    *dict.fromkeys(CORE_CASES.values())], cwd=repo, check=True)
+    core = ["cargo", "test", "-p", "clairmap-core", "--lib", "--"]
+    listed = subprocess.run([*core, "--list"], cwd=repo, text=True, stdout=subprocess.PIPE, check=True)
+    tests = [line.removesuffix(": test") for line in listed.stdout.splitlines() if line.endswith(": test")]
+    selected = set()
+    for case, selector in CORE_CASES.items():
+        matches = [name for name in tests if name.rsplit("::", 1)[-1].endswith(selector)]
+        assert len(matches) == 1, f"{case} 核心筛选命中 {len(matches)}，预期 1"
+        selected.add(matches[0])
+    subprocess.run([*core, "--exact", "--test-threads=3", *sorted(selected)], cwd=repo, check=True)
     subprocess.run(["cargo", "test", "-p", "clairmap-cli", "--test", "dictionary_sources_e2e"], cwd=repo, check=True)
-    subprocess.run(["npm", "test", "--", "src/pages/Analysis.component.test.ts", "src/lib/lifecycle.test.ts",
-                    "--testNamePattern", "|".join(map(re.escape, DESKTOP_CASES))],
-                   cwd=repo / "crates/clairmap-gui/ui", check=True)
+    with TemporaryDirectory(prefix="dictionary-desktop-report-") as directory:
+        report = Path(directory) / "results.json"
+        subprocess.run(["npm", "test", "--", "src/pages/Analysis.component.test.ts", "src/lib/lifecycle.test.ts",
+                        "--testNamePattern", "|".join(map(re.escape, DESKTOP_CASES)),
+                        "--reporter=json", "--outputFile", str(report)],
+                       cwd=repo / "crates/clairmap-gui/ui", check=True)
+        executed = [item["title"] for file in json.loads(report.read_text())["testResults"]
+                    for item in file["assertionResults"] if item["status"] == "passed"]
+        for case in DESKTOP_CASES:
+            matches = executed.count(case)
+            assert matches == 1, f"{case} 桌面筛选命中 {matches}，预期 1"
+    print(f"逐项命中核对通过：核心 {len(CORE_CASES)} 个场景、{len(selected)} 项测试，桌面 {len(DESKTOP_CASES)} 项", flush=True)
 
 
 def main():
@@ -416,6 +593,7 @@ def main():
     for option in ("old-cli", "old-worker", "new-cli", "new-worker"):
         parser.add_argument(f"--{option}", type=Path)
     parser.add_argument("--case", choices=CASES, action="append")
+    parser.add_argument("--template-cli", type=Path, help="支持保存模板的 ext@2 CLI")
     parser.add_argument("--local-regressions", action="store_true", help="运行同组核心、CLI 和组件回归")
     args = parser.parse_args()
     if args.local_regressions:
@@ -423,14 +601,20 @@ def main():
         return
     if not all((args.old_cli, args.old_worker, args.new_cli, args.new_worker)):
         parser.error("跨版本用例需要指定新旧 CLI 与 worker")
+    cases = args.case or CASES
+    if "dropped-template-column" in cases and not args.template_cli:
+        parser.error("模板排除列用例需要 --template-cli")
     with TemporaryDirectory(prefix="clairmap-397-") as directory, header_server() as url:
         root = Path(directory)
         old = install(root / "old", args.old_cli, args.old_worker)
         new = install(root / "new", args.new_cli, args.new_worker)
         failures = []
-        for name in args.case or CASES:
+        template = install(root / "template", args.template_cli, args.old_worker) if args.template_cli else None
+        for name in cases:
             try:
                 initial_cli = new if name == "same-named-new-projects" else old
+                if name == "dropped-template-column":
+                    initial_cli = template
                 CASES[name](Project(root / name, initial_cli, url), new)
             except AssertionError as error:
                 failures.append(name)

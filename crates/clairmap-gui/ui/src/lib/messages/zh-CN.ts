@@ -891,6 +891,8 @@ export const zhCN = {
   "analysis.col.config": "配置",
   "analysis.dictionary": "模型词表",
   "analysis.dictionary.hint": "语义分析会把模型认出的项目专有词收进本项目的词表，供规则抽取使用。撤销后整层词表不再加载、也不再收集；恢复只恢复收集，不恢复已经撤销的词条。",
+  "analysis.dictionary.revokeUnknown": "停用来源未知的旧词条",
+  "analysis.dictionary.unknownStopped": "已停用 {count} 条来源未知的旧词条。可运行过期资料重抽以退役旧命中。",
   "analysis.dictionary.revoke": "撤销模型词表",
   "analysis.dictionary.resume": "恢复收集",
   "analysis.dictionary.revoked": "模型词表已撤销，不再收集。",
