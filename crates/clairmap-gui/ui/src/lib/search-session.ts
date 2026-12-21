@@ -19,6 +19,11 @@ export function resultMasked(result: SearchText): boolean {
   return result.projects.some((project) => project.masked);
 }
 
+/** 结果上方要不要那句跨项目提示（#130）：跨项目检索、并且有别的项目的命中。 */
+export function crossProjectHint(result: SearchText, currentId: string | null): boolean {
+  return result.scope !== "project" && result.hits.some((hit) => hit.project_id !== currentId);
+}
+
 /** 一次检索的全部条件：检索词、是否跨项目、只查哪一份文档。 */
 export interface SearchKey {
   query: string;

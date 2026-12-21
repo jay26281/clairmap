@@ -1,6 +1,7 @@
 <script lang="ts">
   // 管理项目（gui.md 第 6.2 节，PRJ-002、PRJ-004、PRJ-006）：全部项目的表格与行上的动作（设为当前、归档或恢复、删除），以及新建。
   // 删除是破坏性命令：确认框由 Rust 一侧弹出，文字来自核心（SEC-011），这里不另做确认。
+  import { onMount } from "svelte";
   import type { ProjectSummary } from "../lib/commands";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
@@ -8,6 +9,17 @@
   import { app, available, call, projectTitle, refreshProjects, refreshStats, switchProject } from "../lib/state.svelte";
 
   let error = $state<{ code: string; message: string; hint?: string } | null>(null);
+
+  /** 进入管理页时重读一次项目清单（#113）：命令行新建的项目也看得见；窗口的当前项目只在它已被删时才换。失败时清单照旧，给“重试”。 */
+  let listError = $state<{ code: string; message: string; hint?: string } | null>(null);
+  let listBusy = $state(false);
+  async function reloadList(): Promise<void> {
+    listBusy = true;
+    const outcome = await refreshProjects();
+    listError = outcome.ok ? null : (outcome.error ?? { code: "INTERNAL", message: t("error.ipc") });
+    listBusy = false;
+  }
+  onMount(() => void reloadList());
   let busy = $state(false);
   let creating = $state(false);
   let companyName = $state("");
@@ -59,6 +71,10 @@
     {/if}
   </div>
   <ErrorBox {error} />
+  {#if listError}
+    <ErrorBox error={listError} />
+    <button type="button" class="sm" disabled={listBusy} onclick={() => void reloadList()}>{t("notice.retry")}</button>
+  {/if}
 
   {#if creating}
     <section class="card">

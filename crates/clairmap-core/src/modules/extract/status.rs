@@ -14,6 +14,7 @@ use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention
 use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
 
 use super::projection::{SensitiveSpans, document_spans, parts};
+use super::rule_version::{FingerprintUse, cached_fingerprint};
 use super::ruleset::{RulesetOptions, active_ruleset_with_options};
 use super::store::{self, PageQuery, StoredMention};
 use crate::display;
@@ -611,8 +612,12 @@ pub(crate) fn count_pipeline_rules_changed(
         // 按生成该批结果的选项比较，项目可以同时有自动和手工抽取的产物。
         let options = proof.map_or_else(RulesetOptions::default, |proof| proof.options);
         if !compiled.iter().any(|(used, _)| *used == options) {
-            let current = active_ruleset_with_options(global, Some(view), options)?;
-            compiled.push((options, hex_lower(&current.ruleset.fingerprint())));
+            let fingerprint =
+                cached_fingerprint(global, view, FingerprintUse::Extraction(options), || {
+                    let current = active_ruleset_with_options(global, Some(view), options)?;
+                    Ok(hex_lower(&current.ruleset.fingerprint()))
+                })?;
+            compiled.push((options, fingerprint));
         }
         if !compiled
             .iter()

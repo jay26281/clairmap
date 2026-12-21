@@ -142,6 +142,8 @@ pub enum WaitCondition {
     BackfillRequired,
     /// 规则已变，待重抽：由用户启动 `extract run --stale`。
     RulesChanged,
+    /// 风险段所需资料等抽取或图谱重新发布。
+    UpstreamPublication,
     /// 模型队列已持久暂停。
     LlmPaused,
 }
@@ -363,7 +365,7 @@ pub struct PipelineFailures {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PipelineFailure {
-    /// 文档 ID（`doc_` 加 32 位十六进制）。
+    /// 文档 ID（`doc_` 加 32 位十六进制）。风险段的实体决定待办用空字符串。
     pub document_id: String,
     /// 首次出处的文件名（资料里的文字，不可信）；随手记没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -382,7 +384,7 @@ pub struct PipelineFailure {
     pub attempts: Option<u32>,
     /// 能否重试（`pipeline retry`）。
     pub retryable: bool,
-    /// 模型段：任务 ID。
+    /// 模型段的任务 ID，或风险段待重算的实体 ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     /// 索引段：通道（`metadata`、`note`、`ir`）。

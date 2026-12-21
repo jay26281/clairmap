@@ -1,6 +1,6 @@
 //! 测试辅助：一个临时目录里的密钥目录与数据目录（只在测试构建里存在）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clairmap_contracts::audit::Via;
 use clairmap_contracts::system::PathSource;
@@ -22,6 +22,19 @@ impl Env {
         Self {
             temp: TempDir::new().expect("临时目录"),
         }
+    }
+
+    pub(crate) fn new_in(parent: &Path) -> Self {
+        Self {
+            temp: tempfile::Builder::new()
+                .prefix("risk-v1-")
+                .tempdir_in(parent)
+                .expect("夹具父目录须已存在"),
+        }
+    }
+
+    pub(crate) fn keep(self) -> PathBuf {
+        self.temp.keep()
     }
 
     pub(crate) fn root(&self) -> PathBuf {

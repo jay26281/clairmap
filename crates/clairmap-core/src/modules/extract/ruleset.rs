@@ -216,61 +216,12 @@ pub(crate) fn active_ruleset_with_options(
             },
         ));
     }
-    // 内置词典；随后是全局层与项目层的用户词典（按这个顺序给出：同一 ID 版本相同时后面的生效）。
-    let mut dictionaries: Vec<Dictionary> = Vec::new();
-    let mut builtin_digests: BTreeMap<String, String> = BTreeMap::new();
-    for (_, text) in clairmap_rules::builtin::dictionaries() {
-        let dictionary: Dictionary =
-            toml::from_str(text).map_err(|_| builtin_broken("内置词典"))?;
-        builtin_digests.insert(dictionary.id.clone(), hex_lower(&text_digest(text)));
-        dictionaries.push(dictionary);
-    }
-    let mut skipped_dictionaries: Vec<(String, PackIssue)> = Vec::new();
-    let mut user_rows: Vec<StoredDictRow> = store::stored_dicts(global, DictTable::Global)?;
-    if let Some(project) = project {
-        user_rows.extend(store::stored_dicts(project, DictTable::Project)?);
-    }
-    // 用户词典的摘要按（ID, 版本）记：组成里只列 `select_dictionaries` 选中的那一版，摘要必须跟着那一版走
-    // （全局层与项目层各导入过同一 ID 的不同版本时，后写入的那一版的摘要不能配给先导入的版本）。
-    let mut user_digests: BTreeMap<(String, String), String> = BTreeMap::new();
-    for row in user_rows {
-        if !row.enabled || super::dict::is_model_dictionary_id(&row.dict_id) {
-            continue;
-        }
-        match parse_dictionary(&row.source, &DictLimits::USER) {
-            Ok(dictionary) if dictionary.id == row.dict_id => {
-                user_digests.insert(
-                    (dictionary.id.clone(), dictionary.version.clone()),
-                    row.digest.clone(),
-                );
-                dictionaries.push(dictionary);
-            }
-            Ok(_) => skipped_dictionaries.push((row.dict_id, issue(PackIssueCode::Schema))),
-            Err(problem) => skipped_dictionaries.push((row.dict_id, problem)),
-        }
-    }
-    if let Some(project) = project {
-        for (dictionary, digest) in
-            super::dict::load_model_dictionaries(project, options.model_dictionary)?
-        {
-            user_digests.insert((dictionary.id.clone(), dictionary.version.clone()), digest);
-            dictionaries.push(dictionary);
-        }
-    }
-    // 组成里记生效的词典（同一 ID 只留版本高者，版本相同时项目层优先）：用户词典按导入时的摘要（选中版本的），
-    // 内置词典按内嵌文本的摘要。
-    for (id, dictionary) in select_dictionaries(&dictionaries) {
-        let digest = user_digests
-            .get(&(id.clone(), dictionary.version.clone()))
-            .or_else(|| builtin_digests.get(&id))
-            .cloned()
-            .unwrap_or_default();
-        composition.dictionaries.push(DictInfo {
-            id,
-            version: dictionary.version.clone(),
-            digest,
-        });
-    }
+    let DictionaryInput {
+        dictionaries,
+        info,
+        skipped: skipped_dictionaries,
+    } = dictionary_input(global, project, options.model_dictionary)?;
+    composition.dictionaries = info;
     composition.packs.sort_by(|a, b| a.id.cmp(&b.id));
     composition.dictionaries.sort_by(|a, b| a.id.cmp(&b.id));
 
@@ -300,6 +251,93 @@ pub(crate) fn active_ruleset_with_options(
         composition,
         skipped,
         skipped_dictionaries,
+    })
+}
+
+/// 按与抽取相同的口径选出词典，不为只读消费者编译抽取规则。
+pub(crate) struct DictionaryInput {
+    pub dictionaries: Vec<Dictionary>,
+    pub info: Vec<DictInfo>,
+    skipped: Vec<(String, PackIssue)>,
+}
+
+pub(crate) fn has_user_dictionaries(
+    global: &Query<'_>,
+    project: &Query<'_>,
+) -> Result<bool, SqlError> {
+    Ok(global.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM ext_dictionary WHERE enabled=1 AND deleted=0)",
+        &[],
+    )? != 0
+        || project.query_i64(
+            "SELECT EXISTS(SELECT 1 FROM ext_project_dict WHERE enabled=1 AND deleted=0)",
+            &[],
+        )? != 0)
+}
+
+pub(crate) fn dictionary_input(
+    global: &Query<'_>,
+    project: Option<&Query<'_>>,
+    include_model: bool,
+) -> Result<DictionaryInput, SqlError> {
+    // 内置词典；随后是全局层与项目层的用户词典（按这个顺序给出：同一 ID 版本相同时后面的生效）。
+    let mut dictionaries: Vec<Dictionary> = Vec::new();
+    let mut builtin_digests: BTreeMap<String, String> = BTreeMap::new();
+    for (_, text) in clairmap_rules::builtin::dictionaries() {
+        let dictionary: Dictionary =
+            toml::from_str(text).map_err(|_| builtin_broken("内置词典"))?;
+        builtin_digests.insert(dictionary.id.clone(), hex_lower(&text_digest(text)));
+        dictionaries.push(dictionary);
+    }
+    let mut skipped = Vec::new();
+    let mut user_rows: Vec<StoredDictRow> = store::stored_dicts(global, DictTable::Global)?;
+    if let Some(project) = project {
+        user_rows.extend(store::stored_dicts(project, DictTable::Project)?);
+    }
+    // 用户词典的摘要按（ID, 版本）记：组成里只列 `select_dictionaries` 选中的那一版，摘要必须跟着那一版走
+    // （全局层与项目层各导入过同一 ID 的不同版本时，后写入的那一版的摘要不能配给先导入的版本）。
+    let mut user_digests: BTreeMap<(String, String), String> = BTreeMap::new();
+    for row in user_rows {
+        if !row.enabled || super::dict::is_model_dictionary_id(&row.dict_id) {
+            continue;
+        }
+        match parse_dictionary(&row.source, &DictLimits::USER) {
+            Ok(dictionary) if dictionary.id == row.dict_id => {
+                user_digests.insert(
+                    (dictionary.id.clone(), dictionary.version.clone()),
+                    row.digest.clone(),
+                );
+                dictionaries.push(dictionary);
+            }
+            Ok(_) => skipped.push((row.dict_id, issue(PackIssueCode::Schema))),
+            Err(problem) => skipped.push((row.dict_id, problem)),
+        }
+    }
+    if let Some(project) = project {
+        for (dictionary, digest) in super::dict::load_model_dictionaries(project, include_model)? {
+            user_digests.insert((dictionary.id.clone(), dictionary.version.clone()), digest);
+            dictionaries.push(dictionary);
+        }
+    }
+    // 组成里记生效的词典（同一 ID 只留版本高者，版本相同时项目层优先）：用户词典按导入时的摘要（选中版本的），
+    // 内置词典按内嵌文本的摘要。
+    let mut info = Vec::new();
+    for (id, dictionary) in select_dictionaries(&dictionaries) {
+        let digest = user_digests
+            .get(&(id.clone(), dictionary.version.clone()))
+            .or_else(|| builtin_digests.get(&id))
+            .cloned()
+            .unwrap_or_default();
+        info.push(DictInfo {
+            id,
+            version: dictionary.version.clone(),
+            digest,
+        });
+    }
+    Ok(DictionaryInput {
+        dictionaries,
+        info,
+        skipped,
     })
 }
 

@@ -961,6 +961,11 @@ pub enum ProgressPhase {
         /// 已知总数。
         total: u64,
     },
+    /// 风险分析（ADR-0053 D184）。以资料为单位报告本次推进进度。
+    AssessingRisk {
+        /// 已知总数。
+        total: u64,
+    },
     /// 检索索引（ADR-0052 D175 第 5 点；后台流水线新增的变体）：`completed` 是已发布的索引目标数，`files_seen` 是已知总数。
     Indexing {
         /// 已知总数。
