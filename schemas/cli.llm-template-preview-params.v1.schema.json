@@ -1,0 +1,30 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-template-preview-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "预览一张表的默认模板范围。",
+  "properties": {
+    "candidate": {
+      "description": "当前表的一条通过核对的完整列候选 ID（UUIDv7）。",
+      "type": "string"
+    },
+    "document": {
+      "description": "文档 ID 或前缀。",
+      "type": "string"
+    },
+    "project": {
+      "default": null,
+      "description": "命令级项目覆盖。",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "document",
+    "candidate"
+  ],
+  "title": "LlmTemplatePreviewParams",
+  "type": "object"
+}

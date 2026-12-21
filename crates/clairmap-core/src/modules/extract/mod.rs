@@ -145,7 +145,7 @@ pub(crate) use self::retirement::{
 };
 pub(crate) use self::source::{
     ColumnSource, ModelPartition, SourceMention, SourceReplacement, allows_model_mention,
-    replace_source_mentions, revoke_model_column,
+    replace_source_mentions, retired_model_headers_since, revoke_model_column,
 };
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};

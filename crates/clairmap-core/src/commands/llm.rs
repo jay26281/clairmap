@@ -20,7 +20,8 @@ use clairmap_contracts::llm_cmd::{
     LlmConfigListParams, LlmConfigRemoveParams, LlmConfigTargetParams, LlmDictionaryRevokeParams,
     LlmHardware, LlmHwParams, LlmModelDictionaryChange, LlmModelDictionaryList,
     LlmQueueCancelParams, LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams,
-    LlmRunReport, LlmTemplateSaveParams, LlmTemplateSaveResult, LlmTestParams, LlmTestReport,
+    LlmRunReport, LlmTemplatePreviewParams, LlmTemplatePreviewResult, LlmTemplateSaveParams,
+    LlmTemplateSaveResult, LlmTestParams, LlmTestReport,
 };
 use serde_json::{Value, json};
 
@@ -159,7 +160,7 @@ const COLUMN_REVOKE_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
 ];
 
-const TEMPLATE_SAVE_ARGS: &[ArgSpec] = &[
+const TEMPLATE_PREVIEW_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("document", "文档", "文档 ID 或 8 位以上的前缀").required(),
     ArgSpec::positional(
         "candidate",
@@ -168,6 +169,20 @@ const TEMPLATE_SAVE_ARGS: &[ArgSpec] = &[
     )
     .required(),
     PROJECT_ARG,
+];
+
+const TEMPLATE_SAVE_ARGS: &[ArgSpec] = &[
+    TEMPLATE_PREVIEW_ARGS[0],
+    TEMPLATE_PREVIEW_ARGS[1],
+    PROJECT_ARG,
+    ArgSpec::option(
+        "keep_column",
+        "列号",
+        "加回本表已撤销的一列，从 1 起算，可重复指定",
+    )
+    .many(),
+    ArgSpec::option("drop_column", "列号", "手动排除一列，从 1 起算，可重复指定").many(),
+    ArgSpec::option("if_columns", "确认范围", "要求范围与之前取得的确认范围一致"),
 ];
 
 /// `llm` 命令的定义，顺序即完整帮助中的顺序。
@@ -444,6 +459,17 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             args["header"] = json!("blk_00000000000000000000000000000000");
             args
         }),
+        CommandSpec::engine(
+            "llm.template-preview",
+            "预览表格映射模板默认保存与去掉的列",
+            |engine, params: LlmTemplatePreviewParams| template_preview(engine, &params).map(Reply::ok),
+        )
+        .args(TEMPLATE_PREVIEW_ARGS)
+        .examples(&[Example { note: "查看拟从模板去掉的已撤销列", command: "clairmap llm template-preview doc_0192f3c1 0192f3c1-7a2e-7b10-8c3d-5e4f60718293" }])
+        .scope(Scope::Project)
+        .local_only()
+        .needs_state()
+        .sample(|engine, _| sample_template_save(engine)),
         CommandSpec::engine(
             "llm.template-save",
             "经本人确认，将指定表格已核对的表头映射保存为本项目模板",
@@ -931,15 +957,32 @@ fn template_confirmation(
     args: &Value,
 ) -> Result<Option<Confirmation>, CommandError> {
     let params: LlmTemplateSaveParams = serde_json::from_value(args.clone())
-        .map_err(|_| CommandError::usage("需要文档 ID 和完整的列候选 ID"))?;
+        .map_err(|_| CommandError::usage("模板保存参数无效，需要文档 ID 和完整的列候选 ID"))?;
     template_mapping::validate_candidate_id(&params.candidate)?;
     let (_, session) = read_session(engine, params.project.as_deref())?;
     let document = run::resolve_document(&session, &params.document)?;
-    let text = template_mapping::confirmation_text(&session, &document, &params.candidate)?;
+    let (text, scope) = template_mapping::confirmation_text(&session, &document, &params)?;
     Ok(Some(Confirmation {
         text,
-        params: json!({"project": session.id, "document": document, "candidate": params.candidate}),
+        params: json!({
+            "project": session.id, "document": document, "candidate": params.candidate,
+            "keep_column": params.keep_column, "drop_column": params.drop_column, "if_columns": scope,
+        }),
     }))
+}
+
+fn template_preview(
+    engine: &Engine,
+    params: &LlmTemplatePreviewParams,
+) -> Result<LlmTemplatePreviewResult, CommandError> {
+    template_mapping::validate_candidate_id(&params.candidate)?;
+    let (_, session) = read_session(engine, params.project.as_deref())?;
+    let document = run::resolve_document(&session, &params.document)?;
+    Ok(template_mapping::preview(
+        &session,
+        &document,
+        &params.candidate,
+    )?)
 }
 
 fn template_save(
@@ -953,9 +996,7 @@ fn template_save(
     )?;
     let document = run::resolve_document(&session, &params.document)?;
     Ok(template_mapping::save_confirmed(
-        &session,
-        &document,
-        &params.candidate,
+        &session, &document, params,
     )?)
 }
 
@@ -999,6 +1040,7 @@ fn column_revoke(
                 &params.header,
                 Some(&super::pipeline::publish_model),
             )?;
+            template_mapping::record_column_revocation(tx, &document, &params.header)?;
             Ok(())
         },
     )
