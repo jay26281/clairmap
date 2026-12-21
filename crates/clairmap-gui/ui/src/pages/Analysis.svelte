@@ -91,12 +91,12 @@
     await control("llm.queue-cancel", { all: true }, t("analysis.cancelled.all"));
   }
 
-  async function loadDictionary(): Promise<void> {
+  async function loadDictionary(background = false): Promise<void> {
     if (!available("llm.dictionary-list")) {
       return;
     }
     const read = ++dictionaryRead;
-    const outcome = await call<{ unknown_sources?: LlmModelDictionaryUnknownSources }>("llm.dictionary-list", withProject({}));
+    const outcome = await (background ? callBackground : call)<{ unknown_sources?: LlmModelDictionaryUnknownSources }>("llm.dictionary-list", withProject({}));
     if (read === dictionaryRead && outcome.ok) {
       dictionaryNotice = outcome.data?.unknown_sources;
     }
@@ -132,7 +132,10 @@
           clearInterval(timer);
         }
         period = wanted;
-        timer = setInterval(() => void load(true), wanted);
+        timer = setInterval(() => {
+          void load(true);
+          void loadDictionary(true);
+        }, wanted);
       }
     });
   });

@@ -944,11 +944,14 @@ pub struct LlmModelDictionaryUnknownSources {
 }
 
 impl LlmModelDictionaryUnknownSources {
-    pub fn from_count(count: u64) -> Option<Self> {
+    /// 项目参数使用核心解析后的项目 ID，切换当前项目后仍指向同一份词表。
+    pub fn from_count(count: u64, project_id: &str) -> Option<Self> {
         (count > 0).then(|| Self {
             count,
             message: format!("{count} 条旧词条来源未知，注销资料不会停用它们。"),
-            fix: "要停用整个项目模型词表，请运行 clairmap llm dictionary-revoke 并确认。".into(),
+            fix: format!(
+                "要停用整个项目模型词表，请运行 clairmap llm dictionary-revoke --project {project_id} 并确认。"
+            ),
         })
     }
 }

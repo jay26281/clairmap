@@ -4,6 +4,7 @@ use clairmap_contracts::{
     audit::{AuditAction, Via},
     cli::ErrorCode,
     ingest::{DeleteResult, DocDeleteParams, DocGcParams, DocGcResult},
+    llm_cmd::LlmModelDictionaryUnknownSources,
     note::{NoteDeleteParams, NoteDeleteResult},
 };
 use serde_json::{Value, json};
@@ -289,6 +290,8 @@ fn delete_document(
                 result.document_id = Some(id.clone());
                 result.model_dictionary_stopped = Some(dictionary.stopped());
                 result.model_dictionary_unknown = Some(dictionary.unknown);
+                result.model_dictionary_notice =
+                    LlmModelDictionaryUnknownSources::from_count(dictionary.unknown, &session.id);
                 tx.set_detail(delete_detail(&result));
                 Ok::<_, IngestError>(result)
             },
@@ -426,6 +429,7 @@ fn apply(
         gc_pending: 0,
         model_dictionary_stopped: None,
         model_dictionary_unknown: None,
+        model_dictionary_notice: None,
     };
     let removed_notes = plan.removed_note_origins();
     for (document, visibility, retained_for_note) in plan.dispositions() {

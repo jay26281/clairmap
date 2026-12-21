@@ -61,10 +61,12 @@ pub(super) fn check(locations: &Locations, out: &mut Vec<DoctorFinding>) -> bool
         if !exists(&dir.join(PROJECT_KEY_FILE)) || !exists(&dir.join(PROJECT_DB_FILE)) {
             return None;
         }
-        project::open_project_db_inspect(&master, data_dir, &project_id).ok()
+        let db = project::open_project_db_inspect(&master, data_dir, &project_id).ok()?;
+        Some((project_id, db))
     });
-    if let Some(project) = &project
-        && let Ok(Some(notice)) = project.read(extract::model_dictionary_unknown_sources)
+    if let Some((id, project)) = &project
+        && let Ok(Some(notice)) =
+            project.read(|view| extract::model_dictionary_unknown_sources(view, id))
     {
         out.push(finding(
             codes::MODEL_DICTIONARY_UNKNOWN_SOURCES,
@@ -77,7 +79,7 @@ pub(super) fn check(locations: &Locations, out: &mut Vec<DoctorFinding>) -> bool
     // （项目库读失败，或装配返回错误）时退回只按全局库装配：导入包的检查照常给出，只是看不到项目层的内容；
     // 项目库的问题由别的检查报。
     let active: Option<ActiveRuleset> = match &project {
-        Some(project) => {
+        Some((_, project)) => {
             let with_project = project.read(|project_query| {
                 Ok(global.read(|global_query| active_ruleset(global_query, Some(project_query))))
             });
@@ -93,7 +95,7 @@ pub(super) fn check(locations: &Locations, out: &mut Vec<DoctorFinding>) -> bool
     };
     let has_yara = !active.ruleset.yara_rules().is_empty();
     check_rule_packs(&active, out);
-    if let Some(project) = &project {
+    if let Some((_, project)) = &project {
         check_extraction(&global, project, out);
     }
     has_yara

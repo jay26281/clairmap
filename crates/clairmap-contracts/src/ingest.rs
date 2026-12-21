@@ -1164,6 +1164,9 @@ pub struct DeleteResult {
     /// 项目里仍生效、来源无法从旧库确认的模型词条数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_dictionary_unknown: Option<u64>,
+    /// 来源未知时给出与词表列表、自检相同的提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_dictionary_notice: Option<crate::llm_cmd::LlmModelDictionaryUnknownSources>,
 }
 
 /// 回收候选的有界检查。

@@ -1068,12 +1068,12 @@ fn model_dictionary_list(
     let result = if current.record.state == project::ProjectState::Archived {
         project::open_project_db_read_only(&env, id)
             .map_err(super::project::command_error)?
-            .read(extract::model_dictionary_list)
+            .read(|view| extract::model_dictionary_list(view, id))
     } else {
         project::open_session_for_read(&env, id)
             .map_err(super::project::command_error)?
             .db
-            .read(extract::model_dictionary_list)
+            .read(|view| extract::model_dictionary_list(view, id))
     };
     Ok(result.map_err(LlmError::from)?)
 }

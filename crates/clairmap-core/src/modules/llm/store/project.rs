@@ -2,6 +2,7 @@
 
 use clairmap_contracts::llm_cmd::LlmTask;
 
+use super::super::lifecycle::LegacyDictionaryJob;
 use super::{from_text, text};
 use crate::infra::db::{Param, Query, Row, SqlError, Tx};
 
@@ -152,6 +153,31 @@ pub(crate) fn completed_for_generation(
         |row| row.get_opt_i64(0),
     )
     .map(|row| row.flatten() == Some(i64::from(generation)))
+}
+
+/// 旧版生产任务可收词的分区。注销和重跑保留已完成的任务行。
+pub(crate) fn legacy_dictionary_jobs(
+    view: &Query<'_>,
+    after: i64,
+) -> Result<Vec<LegacyDictionaryJob>, SqlError> {
+    view.query_all(
+        "SELECT run_id, document_id, updated_hlc, task = 'header_map', header_generation
+         FROM llm_job
+         WHERE state = 'done' AND updated_hlc > ?1 AND relation_eval = 0 AND compact_eval = 0
+           AND task IN ('header_map', 'block_extract', 'note_extract')",
+        &[after.into()],
+        |row| {
+            Ok(LegacyDictionaryJob {
+                id: row.get_text(0)?,
+                document: row.get_text(1)?,
+                completed_hlc: row.get_i64(2)?,
+                header: row.get_i64(3)? != 0,
+                generation: row
+                    .get_opt_i64(4)?
+                    .and_then(|value| u32::try_from(value).ok()),
+            })
+        },
+    )
 }
 
 /// 最近的任务（含已结束的），至多 `limit` 条，新的在前。

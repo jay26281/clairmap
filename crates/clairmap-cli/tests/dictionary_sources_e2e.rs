@@ -7,7 +7,6 @@ use common::Sandbox;
 use serde_json::json;
 
 const MESSAGE: &str = "2 条旧词条来源未知，注销资料不会停用它们。";
-const FIX: &str = "要停用整个项目模型词表，请运行 clairmap llm dictionary-revoke 并确认。";
 const TERMS: [&str; 2] = ["沈雨浦", "梁沐芃"];
 const CODE: &str = "MODEL_DICTIONARY_UNKNOWN_SOURCES";
 
@@ -15,6 +14,11 @@ const CODE: &str = "MODEL_DICTIONARY_UNKNOWN_SOURCES";
 fn llm_006_plt_011_397_unknown_source_notice_in_cli_text_and_json() {
     let sandbox = Sandbox::new("dictionary-source-notice");
     sandbox.init();
+    let projects = sandbox.json_data(&["project", "list"]);
+    let project = projects["current_id"].as_str().expect("当前项目");
+    let fix = format!(
+        "要停用整个项目模型词表，请运行 clairmap llm dictionary-revoke --project {project} 并确认。"
+    );
     let assert_absent = || {
         let list = sandbox.json_data(&["llm", "dictionary-list"]);
         assert!(list.get("unknown_sources").is_none());
@@ -37,12 +41,12 @@ fn llm_006_plt_011_397_unknown_source_notice_in_cli_text_and_json() {
     let text = sandbox.run(&["llm", "dictionary-list"]).success();
     assert_eq!(
         text.stdout.lines().next(),
-        Some(format!("{MESSAGE}{FIX}").as_str()),
+        Some(format!("{MESSAGE}{fix}").as_str()),
     );
     let list = sandbox.json_data(&["llm", "dictionary-list"]);
     assert_eq!(
         list["unknown_sources"],
-        json!({"count": 2, "message": MESSAGE, "fix": FIX})
+        json!({"count": 2, "message": MESSAGE, "fix": fix})
     );
     let report = sandbox
         .run(&["doctor", "--json"])
@@ -55,10 +59,10 @@ fn llm_006_plt_011_397_unknown_source_notice_in_cli_text_and_json() {
         .find(|item| item["code"] == CODE)
         .expect("doctor 应提示来源未知");
     assert_eq!(finding["message"], MESSAGE);
-    assert_eq!(finding["fix"], FIX);
+    assert_eq!(finding["fix"], fix);
     let text = sandbox.run(&["doctor"]);
     assert!(text.stdout.contains(MESSAGE));
-    assert!(text.stdout.contains(FIX));
+    assert!(text.stdout.contains(&fix));
     for term in TERMS {
         assert!(!text.stdout.contains(term));
         assert!(!report.stdout.contains(term));

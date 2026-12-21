@@ -108,27 +108,33 @@ fn old_header_publication(
             .map(|(attrs, word)| ("table_cell", Some(attrs.as_str()), *word, Some(0))),
     );
     parse::seed_stable_current_text(tx, document, &blocks)?;
+    let head = parse::current_ir(&tx.query_view(), document)?.expect("夹具解析代");
     let client = tx.client_id().to_string();
     let hlc = tx.hlc_packed();
     for (index, raw) in words.iter().enumerate() {
         let block = tx.query_view().query_text(
-            "SELECT block_id FROM prs_block WHERE document_id=?1 AND generation=0 AND seq=?2",
-            &[document.into(), ((index + 2) as i64).into()],
+            "SELECT block_id FROM prs_block WHERE document_id=?1 AND generation=?2 AND seq=?3",
+            &[
+                document.into(),
+                head.generation.into(),
+                ((index + 2) as i64).into(),
+            ],
         )?;
         let mention = format!("men_{}", block.strip_prefix("blk_").expect("夹具块 ID"));
         tx.execute(
             "INSERT INTO ext_mention (mention_id,document_id,block_id,span_start,span_end,
               entity_type,raw,extractor_id,extractor_version,confidence,attributes,created_by,created_hlc)
-             VALUES (?1,?2,?3,0,?4,?5,?6,'clairmap.llm','1',0.5,?7,?8,?9)",
+             VALUES (?1,?2,?3,0,?4,?5,?6,'clairmap.llm','1',0.5,?7,?8,?9)
+             ON CONFLICT(mention_id) DO UPDATE SET deleted=0,updated_by=?8,updated_hlc=?9",
             &[mention.as_str().into(), document.into(), block.as_str().into(), (raw.len() as i64).into(),
               kind.into(), (*raw).into(), HEADER_ATTRIBUTES.into(), client.as_str().into(), hlc.into()],
         )?;
     }
     let job = crate::infra::ids::uuid_v7().expect("夹具任务 ID");
     tx.execute(
-        "INSERT INTO llm_job(run_id,task,document_id,priority,state,created_hlc,updated_hlc)
-         VALUES (?1,'header_map',?2,1,'done',?3,?3)",
-        &[job.as_str().into(), document.into(), hlc.into()],
+        "INSERT INTO llm_job(run_id,task,document_id,priority,state,created_hlc,updated_hlc,header_generation)
+         VALUES (?1,'header_map',?2,1,'done',?3,?3,?4)",
+        &[job.as_str().into(), document.into(), hlc.into(), head.generation.into()],
     )?;
     Ok(())
 }
@@ -253,7 +259,8 @@ fn command(engine: &Engine, name: &str, params: Value) -> Value {
 }
 
 fn states(view: &Query<'_>) -> Result<Vec<(String, bool, Option<String>)>, SqlError> {
-    let list: LlmModelDictionaryList = extract::model_dictionary_list(view)?;
+    // 此处只核对词条状态，提示的项目 ID 由命令端到端测试核对。
+    let list: LlmModelDictionaryList = extract::model_dictionary_list(view, "fixture")?;
     let mut rows: Vec<_> = list
         .items
         .into_iter()
@@ -740,13 +747,7 @@ fn seed_republished_mention(db: &Db, keys: &ProjectKeys, client: &ClientIdentity
         Ok(())
     });
     write_fixture(db, AuditAction::LlmQueueChange, |tx| {
-        let client = tx.client_id().to_owned();
-        let stamp = tx.hlc_packed();
-        tx.execute(
-            "UPDATE ext_mention SET deleted=0,updated_by=?2,updated_hlc=?3 WHERE document_id=?1",
-            &[DELETED_DOC.into(), client.as_str().into(), stamp.into()],
-        )?;
-        Ok(())
+        old_header_publication(tx, DELETED_DOC, "person", &[DELETED])
     });
 }
 
@@ -812,6 +813,152 @@ fn llm_006_nfr_006_rework_a_later_write_does_not_hide_the_missing_first_publicat
                 rows.iter()
                     .any(|(word, enabled, _)| word == CONTROL && *enabled)
             );
+        }),
+        None,
+        None,
+    );
+}
+
+fn seed_d200_missing_publication(db: &Db, missing_middle_batch: bool) {
+    write_fixture(db, AuditAction::Import, |tx| {
+        for doc in [LIVE_DOC, FIRST_DOC, DELETED_DOC, MIDDLE_DOC] {
+            seed_file(tx, doc)?;
+        }
+        Ok(())
+    });
+    if missing_middle_batch {
+        write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+            old_header_publication(tx, FIRST_DOC, "person", &[CONTROL])?;
+            old_dictionary(tx, PERSON, "person", PERSON_TITLE, &[CONTROL])
+        });
+    }
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        let words: &[_] = if missing_middle_batch {
+            &[DELETED]
+        } else {
+            &[CONTROL, DELETED]
+        };
+        old_header_publication(tx, LIVE_DOC, "person", words)?;
+        old_dictionary(tx, PERSON, "person", PERSON_TITLE, &[CONTROL, DELETED])?;
+        assert_eq!(
+            tx.execute(
+                "DELETE FROM ext_mention WHERE document_id=?1 AND raw=?2",
+                &[LIVE_DOC.into(), DELETED.into()],
+            )?,
+            1
+        );
+        Ok(())
+    });
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, DELETED_DOC, "person", &[DELETED])
+    });
+    old_delete(db, DELETED_DOC);
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        old_header_publication(tx, MIDDLE_DOC, "person", &[MIDDLE])?;
+        old_dictionary(
+            tx,
+            PERSON,
+            "person",
+            PERSON_TITLE,
+            &[CONTROL, DELETED, MIDDLE],
+        )
+    });
+}
+
+fn check_d200_missing_publication(upgraded: &Upgraded) {
+    let engine = upgraded.env.engine();
+    let list = command(
+        &engine,
+        "llm.dictionary-list",
+        json!({"project":upgraded.project_id}),
+    );
+    assert_eq!(
+        list["unknown_sources"]["count"].as_u64().unwrap_or(0),
+        1,
+        "缺少原始发布的词条来源未知",
+    );
+    assert!(upgraded.session.db.read(states).unwrap().contains(&(
+        DELETED.into(),
+        true,
+        Some("来源未知".into()),
+    )));
+    assert_hits(&engine, upgraded, DELETED, &[DELETED]);
+}
+
+#[test]
+fn llm_006_nfr_006_d200_missing_first_batch_term_stays_enabled() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(|db, _, _, _| seed_d200_missing_publication(db, false)),
+        Some(check_d200_missing_publication),
+        None,
+        None,
+    );
+}
+
+#[test]
+fn llm_006_nfr_006_d200_missing_middle_batch_stays_enabled() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(|db, _, _, _| seed_d200_missing_publication(db, true)),
+        Some(check_d200_missing_publication),
+        None,
+        None,
+    );
+}
+
+#[test]
+fn llm_006_plt_011_d200_revoke_hint_keeps_the_explicit_project() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_all_cases),
+        Some(|upgraded| {
+            let engine = upgraded.env.engine();
+            let other = command(
+                &engine,
+                "project.create",
+                json!({"company_name":"另一家示例公司","short_name":"另一家"}),
+            );
+            let other_id = other["id"].as_str().expect("另一个项目 ID");
+            command(&engine, "project.use", json!({"project":other_id}));
+            let list = command(
+                &engine,
+                "llm.dictionary-list",
+                json!({"project":upgraded.project_id}),
+            );
+            let fix = list["unknown_sources"]["fix"].as_str().unwrap();
+            let selected = fix
+                .split_whitespace()
+                .skip_while(|word| *word != "--project")
+                .nth(1);
+            assert_eq!(
+                selected,
+                Some(upgraded.project_id.as_str()),
+                "显式项目的撤销提示必须绑定该项目"
+            );
+            let receipt = command(
+                &engine,
+                "doc.delete",
+                json!({"project":upgraded.project_id,"document":LIVE_DOC,"yes":true}),
+            );
+            assert_eq!(receipt["model_dictionary_notice"], list["unknown_sources"]);
+            let mut confirmation = engine
+                .confirmation("llm.dictionary-revoke", json!({"project":selected}))
+                .unwrap()
+                .expect("撤销词表需要确认");
+            assert_eq!(confirmation.params["project"], upgraded.project_id);
+            confirmation.params["yes"] = json!(true);
+            command(&engine, "llm.dictionary-revoke", confirmation.params);
+            let selected_list = command(
+                &engine,
+                "llm.dictionary-list",
+                json!({"project":upgraded.project_id}),
+            );
+            assert!(selected_list.get("unknown_sources").is_none());
+            let other_list = command(&engine, "llm.dictionary-list", json!({"project":other_id}));
+            assert_eq!(other_list["revoked"], false);
+            let projects = command(&engine, "project.list", json!({}));
+            assert_eq!(projects["current_id"], other_id);
         }),
         None,
         None,

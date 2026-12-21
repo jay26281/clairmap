@@ -314,6 +314,9 @@ export interface DeleteResult {
   retained: number;
   retained_for_note: number;
   gc_pending: number;
+  model_dictionary_stopped?: number;
+  model_dictionary_unknown?: number;
+  model_dictionary_notice?: LlmModelDictionaryUnknownSources;
 }
 
 /** `doc gc --dry-run` 的预览：只有计数，物理回收还没有。 */

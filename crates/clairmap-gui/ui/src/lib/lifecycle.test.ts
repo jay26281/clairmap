@@ -27,6 +27,19 @@ describe("删除结果的说明", () => {
   it("笔记删除带版本数", () => {
     expect(deleteSummary(result({ versions: 3, provenances: 3, deleted: 3, gc_pending: 3 }))).toMatch(/^注销了 3 个笔记版本；/);
   });
+
+  // REQ: LLM-006
+  it("显示注销停用与未知词条计数并带上撤销项目，零时省略", () => {
+    const notice = {
+      count: 2,
+      message: "2 条旧词条来源未知，注销资料不会停用它们。",
+      fix: "要停用整个项目模型词表，请运行 clairmap llm dictionary-revoke --project project-b 并确认。",
+    };
+    const receipt = { ...result({}), model_dictionary_stopped: 1, model_dictionary_notice: notice };
+    expect(deleteSummary(receipt)).toContain("从这份资料收进模型词表的 1 条词条已停用。");
+    expect(deleteSummary(receipt)).toContain(notice.message + notice.fix);
+    expect(deleteSummary({ ...receipt, model_dictionary_stopped: 0, model_dictionary_notice: undefined })).toBe(deleteSummary(result({})));
+  });
 });
 
 describe("回收预览", () => {

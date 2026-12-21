@@ -642,6 +642,7 @@ export const zhCN = {
   "delete.summary.retained": "{count} 份资料因还有别的出处而保留",
   "delete.summary.retained.note": "{count} 份资料因还有别的出处而保留（其中 {note} 份有笔记在用）",
   "delete.summary.gc": "{count} 个加密对象等待回收",
+  "delete.summary.dictionary.stopped": "从这份资料收进模型词表的 {count} 条词条已停用。",
   "gc.title": "回收预览",
   "gc.hint": "删除资料后，加密对象只登记为待回收；这里预览有多少可以回收。物理回收还没有做，暂时不能执行。",
   "gc.run": "预览可回收的对象",

@@ -83,6 +83,35 @@ pub(super) fn readable(view: &Query<'_>, job: &JobRow, current: &Input) -> Resul
         && store::completed_for_generation(view, &job.job_id, current.generation)?)
 }
 
+pub(crate) struct LegacyDictionaryJob {
+    pub(super) id: String,
+    pub(crate) document: String,
+    pub(crate) completed_hlc: i64,
+    pub(crate) header: bool,
+    pub(crate) generation: Option<u32>,
+}
+
+/// 供 ext@3 升级核对旧词表的完整性。缺少输入证明时，调用方不能排除该资料。
+pub(crate) fn legacy_dictionary_jobs(
+    view: &Query<'_>,
+    after: i64,
+) -> Result<Vec<LegacyDictionaryJob>, SqlError> {
+    if !crate::infra::db::has_migration(view, "llm", 3)? {
+        return Ok(Vec::new());
+    }
+    let mut jobs = store::legacy_dictionary_jobs(view, after)?;
+    for job in &mut jobs {
+        if let Some(saved) = meta_get(view, &input_key(&job.id))? {
+            // 代次记录不一致或无法解码，都不能用于排除某词。
+            job.generation = serde_json::from_str::<Input>(&saved)
+                .ok()
+                .map(|input| input.generation)
+                .filter(|&generation| job.generation.is_none_or(|old| old == generation));
+        }
+    }
+    Ok(jobs)
+}
+
 /// 调用方已撤掉资料的最后一个活输入；按文档 ID 取消任务、退役候选。对象、其它资料、全局模板不动。
 /// 调用方负责审计并在同一事务更新权威生命周期（历史或删除）。
 #[allow(dead_code, reason = "10b 将在资料退役事务中调用")]
