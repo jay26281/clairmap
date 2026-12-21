@@ -313,6 +313,7 @@ mod tests {
                     unavailable: false,
                 })
                 .collect(),
+            documents: documents.iter().cloned().collect(),
             evidence_counts: Vec::new(),
             evidence_count: documents.len() as u64,
             document_count: documents

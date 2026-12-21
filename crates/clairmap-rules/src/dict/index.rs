@@ -175,6 +175,15 @@ impl Dictionaries {
         Self::default()
     }
 
+    /// 风险检测复用抽取的词典索引，无须装配抽取规则。
+    pub fn for_risk(
+        dictionaries: &BTreeMap<String, Dictionary>,
+        registry: &PlatformRegistry,
+        vocab: &Vocab,
+    ) -> Self {
+        build(dictionaries, Some(registry), vocab, &LoadLimits::USER).0
+    }
+
     /// 生效的词典：（ID，版本），按 ID 排序。
     pub fn ids(&self) -> impl Iterator<Item = (&str, &str)> {
         self.ids

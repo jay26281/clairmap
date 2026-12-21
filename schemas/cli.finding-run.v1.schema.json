@@ -38,9 +38,19 @@
       "type": "boolean"
     },
     "pending": {
+      "description": "当前可推进的资料待办。",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "waiting_upstream": {
+      "description": "发布等待所涉及的资料数，按资料去重。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "yielded": {
       "type": "boolean"
