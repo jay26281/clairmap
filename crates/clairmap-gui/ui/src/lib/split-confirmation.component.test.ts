@@ -1,0 +1,272 @@
+import { mount, tick, unmount } from "svelte";
+import { fromStore, writable } from "svelte/store";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import Findings from "../pages/Findings.svelte";
+import QaChat from "./components/QaChat.svelte";
+import { t, type MessageKey } from "./i18n";
+import type { QaAbout, QaConversation } from "./qa";
+import type { Route } from "./state.svelte";
+
+const { call, callStreaming, pickPaths } = vi.hoisted(() => ({
+  call: vi.fn(), callStreaming: vi.fn(), pickPaths: vi.fn(),
+}));
+
+vi.mock("./state.svelte", async () => {
+  const { fromStore, writable } = await import("svelte/store");
+  const route = fromStore(writable<Route>({ page: "findings", filters: {} }));
+  function setRoute(next: Route) { route.current = next; }
+  return {
+    app: { currentId: "project", job: null, get route() { return route.current; } },
+    available: (name: string) => ["llm.config-list", "finding.export"].includes(name),
+    availableAll: () => true,
+    call, callStreaming,
+    cancelCall: vi.fn(),
+    currentRules: () => ({ names: [], content: [] }),
+    entityType: vi.fn(),
+    findingRunning: () => false,
+    goBack: vi.fn(),
+    goForward: vi.fn(),
+    hasArg: () => false,
+    navigate: setRoute,
+    openOverlay: vi.fn(),
+    projectArchived: () => false,
+    pushNotice: vi.fn(),
+    replaceRoute: setRoute,
+    setInspectorOpen: vi.fn(),
+    startFindingRun: vi.fn(),
+    withProject: (params: object) => ({ ...params, project: "project" }),
+  };
+});
+vi.mock("./pipeline-state.svelte", () => ({ anyPaused: () => false, currentStatus: () => null }));
+vi.mock("./ipc", () => ({ pickPaths }));
+
+const rejected = {
+  ok: false, notices: [], suggestions: [],
+  error: {
+    code: "ENTITY_ID_SPLIT", message: "编号涉及拆分",
+    advice: {
+      code: "entity.split_reassigned_id", message: "请确认当前一方",
+      params: { can_confirm_current: true, successor_entity_ids: ["ent_0123456789abcdef0123456789abcdef"] },
+    },
+  },
+};
+const conversation: QaConversation = {
+  project_id: "project", conversation_id: "conversation", title: "项目问答", turn_count: 0,
+  created_hlc: { wall_ms: 0, counter: 0 }, updated_hlc: { wall_ms: 0, counter: 0 },
+};
+const entity: QaAbout = { type: "entity", id: "ent_abcdef0123456789abcdef0123456789" };
+
+beforeEach(async () => {
+  const { replaceRoute } = await import("./state.svelte");
+  replaceRoute({ page: "findings", filters: {} });
+  pickPaths.mockReset().mockResolvedValue(["example.csv"]);
+  callStreaming.mockReset().mockResolvedValue(rejected);
+  const ok = (data?: unknown) => ({ ok: true, notices: [], suggestions: [], data });
+  call.mockReset().mockImplementation(async (name: string) => {
+    switch (name) {
+      case "llm.config-list": return ok({ configs: [
+        { name: "external", kind: "online", is_default: true }, { name: "local", kind: "local" },
+      ] });
+      case "qa.create": return ok(conversation);
+      case "qa.show": return ok({ conversation, turns: [] });
+      case "qa.list": return ok({ conversations: [conversation] });
+      case "finding.list": return ok();
+      case "finding.export": return rejected;
+      default: throw new Error(`测试未设置命令 ${name}`);
+    }
+  });
+});
+
+function descendants(root: Node): HTMLElement[] {
+  return Array.from(root.childNodes).flatMap((child) => [
+    ...(child instanceof Element ? [child as HTMLElement] : []), ...descendants(child),
+  ]);
+}
+
+function button(root: Node, key: MessageKey): HTMLElement | undefined {
+  return descendants(root).find((element) => element.tagName === "BUTTON" && element.textContent?.trim() === t(key));
+}
+
+function click(root: Node, key: MessageKey): void {
+  const control = button(root, key);
+  if (!control) throw new Error(`没有按钮：${t(key)}`);
+  control.click();
+}
+
+function labeled<T extends HTMLElement>(root: Node, key: MessageKey): T {
+  const control = descendants(root).find((element) => element.getAttribute("aria-label") === t(key));
+  if (!control) throw new Error(`没有控件：${t(key)}`);
+  return control as T;
+}
+
+function editValue(control: HTMLSelectElement | HTMLTextAreaElement, value: string, event: "input" | "change"): void {
+  control.value = value;
+  control.dispatchEvent(new Event(event, { bubbles: true }));
+}
+
+const confirmKey = "entity.split.use_current";
+
+function mountChat() {
+  const root = document.body.appendChild(document.createElement("div"));
+  const about = fromStore(writable<{ value: QaAbout; text: string } | null>({ value: entity, text: "测试实体" }));
+  const chat = mount(QaChat, { target: root, props: {
+    get about() { return about.current; }, onClearAbout: () => { about.current = null; },
+  } });
+  return { root, chat };
+}
+
+async function sendOriginalQuestion(root: Node) {
+  await vi.waitFor(() => expect(descendants(root).some((element) => element.tagName === "SELECT")).toBe(true));
+  const model = labeled<HTMLSelectElement>(root, "qa.model");
+  const draft = labeled<HTMLTextAreaElement>(root, "qa.input");
+  editValue(model, "external", "change");
+  editValue(draft, "原题", "input");
+  await tick();
+  click(root, "qa.send");
+  await vi.waitFor(() => expect(callStreaming).toHaveBeenCalledTimes(1));
+  expect(qaArgs()).toEqual({
+    project: "project", conversation_id: "conversation", question: "原题", config: "external", about: entity,
+  });
+  return { model, draft };
+}
+
+function qaArgs() {
+  expect(callStreaming.mock.lastCall?.[0]).toBe("qa.ask");
+  return callStreaming.mock.lastCall?.[1] as Record<string, unknown> | undefined;
+}
+
+// REQ: ERS-005
+describe("问答组件的确认重试", () => {
+  test.each([
+    { name: "改模型", config: "local", question: "原题", about: entity },
+    { name: "改题", config: "external", question: "新题", about: entity },
+    { name: "清实体", config: "external", question: "原题", about: undefined },
+  ])("$name 后收起旧确认，从当前输入发起新请求", async ({ config, question, about }) => {
+    const { root, chat } = mountChat();
+    try {
+      const { model, draft } = await sendOriginalQuestion(root);
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      if (config !== "external") editValue(model, config, "change");
+      if (question !== "原题") editValue(draft, question, "input");
+      if (!about) {
+        const clear = descendants(root).find((element) => element.getAttribute("title") === t("qa.about.clear"));
+        expect(clear).toBeDefined();
+        clear!.click();
+      }
+      await tick();
+      expect(button(root, confirmKey)).toBeUndefined();
+
+      if (config !== "external" || question !== "原题") {
+        if (config !== "external") editValue(model, "external", "change");
+        else editValue(draft, "原题", "input");
+        await tick();
+        expect(Boolean(button(root, confirmKey)), "恢复原输入后不能恢复旧确认").toBe(false);
+        if (config !== "external") editValue(model, config, "change");
+        else editValue(draft, question, "input");
+        await tick();
+      }
+      expect(root.textContent).not.toContain(rejected.error.message);
+      expect(callStreaming).toHaveBeenCalledTimes(1);
+
+      click(root, "qa.send");
+      await vi.waitFor(() => expect(callStreaming).toHaveBeenCalledTimes(2));
+      expect(qaArgs()).toEqual({
+        project: "project", conversation_id: "conversation", config, question, ...(about ? { about } : {}),
+      });
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+    } finally {
+      await unmount(chat);
+      root.remove();
+    }
+  });
+
+  test("回包前改题，旧拒绝不覆盖新题或恢复确认", async () => {
+    let reply!: (outcome: typeof rejected) => void;
+    callStreaming.mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+    const { root, chat } = mountChat();
+    try {
+      const { draft } = await sendOriginalQuestion(root);
+      editValue(draft, "新题", "input");
+      await tick();
+      reply(rejected);
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("qa.list", expect.anything()));
+      await tick();
+      expect(draft.value).toBe("新题");
+      expect(button(root, confirmKey)).toBeUndefined();
+      expect(callStreaming).toHaveBeenCalledTimes(1);
+    } finally {
+      await unmount(chat);
+      root.remove();
+    }
+  });
+});
+
+function setExportValues(root: Node, checked: boolean): void {
+  const checkbox = descendants(root).find((element) => element.getAttribute("type") === "checkbox"
+    && element.parentNode?.textContent?.includes(t("findings.export.values"))) as HTMLInputElement | undefined;
+  if (!checkbox) throw new Error(`没有控件：${t("findings.export.values")}`);
+  checkbox.checked = checked;
+  checkbox.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function exportCalls() { return call.mock.calls.filter(([name]) => name === "finding.export"); }
+
+// REQ: ERS-005
+describe("发现页的导出确认", () => {
+  test("取消包含原值使旧确认失效，恢复选项也不会恢复旧确认", async () => {
+    const root = document.body.appendChild(document.createElement("div"));
+    const page = mount(Findings, { target: root });
+    try {
+      click(root, "findings.export");
+      await tick();
+      click(root, "findings.export.run");
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      expect(exportCalls()).toEqual([["finding.export", { project: "project", out: "example.csv" }]]);
+
+      setExportValues(root, false);
+      await tick();
+      expect(button(root, confirmKey)).toBeUndefined();
+      setExportValues(root, true);
+      await tick();
+      expect(Boolean(button(root, confirmKey)), "恢复包含原值后不能恢复旧确认").toBe(false);
+      expect(exportCalls()).toHaveLength(1);
+
+      setExportValues(root, false);
+      await tick();
+      click(root, "findings.export.run");
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      expect(exportCalls().at(-1)).toEqual(["finding.export", { project: "project", out: "example.csv", without_values: true }]);
+      click(root, confirmKey);
+      await vi.waitFor(() => expect(exportCalls()).toHaveLength(3));
+      expect(exportCalls().at(-1)).toEqual(["finding.export", { project: "project", out: "example.csv", without_values: true, current: true }]);
+    } finally {
+      await unmount(page);
+      root.remove();
+    }
+  });
+
+  test("改筛选使旧确认失效，重新导出使用当前筛选", async () => {
+    const root = document.body.appendChild(document.createElement("div"));
+    const page = mount(Findings, { target: root });
+    try {
+      click(root, "findings.export");
+      await tick();
+      click(root, "findings.export.run");
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      const checkbox = descendants(root).find((element) => element.getAttribute("type") === "checkbox"
+        && element.parentNode?.textContent?.includes(t("findings.filter.model_only"))) as HTMLInputElement | undefined;
+      expect(checkbox).toBeDefined();
+      checkbox!.checked = true;
+      checkbox!.dispatchEvent(new Event("change", { bubbles: true }));
+      await tick();
+      expect(button(root, confirmKey)).toBeUndefined();
+      expect(exportCalls()).toHaveLength(1);
+      click(root, "findings.export.run");
+      await vi.waitFor(() => expect(exportCalls()).toHaveLength(2));
+      expect(exportCalls().at(-1)).toEqual(["finding.export", { project: "project", out: "example.csv", model_only: true }]);
+    } finally {
+      await unmount(page);
+      root.remove();
+    }
+  });
+});
