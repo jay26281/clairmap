@@ -1,4 +1,5 @@
-// ERS-005：拒绝后的确认只适用于用户刚刚核对的请求。
+// REQ: ERS-005
+// 拒绝后的确认只适用于用户刚刚核对的请求。
 import { parse } from "svelte/compiler";
 import { ScriptTarget, transpileModule } from "typescript";
 import { describe, expect, it, vi } from "vitest";
@@ -10,7 +11,11 @@ import type { QaAbout } from "./qa";
 const splitError = {
   code: "ENTITY_ID_SPLIT",
   message: "编号涉及拆分",
-  advice: { code: "entity.split_reassigned_id", message: "确认当前一方", params: { can_confirm_current: true } },
+  advice: {
+    code: "entity.split_reassigned_id",
+    message: "确认当前一方",
+    params: { can_confirm_current: true, successor_entity_ids: ["ent_0123456789abcdef0123456789abcdef"] },
+  },
 };
 const rejected = { ok: false, error: splitError, notices: [], suggestions: [] };
 const sent = vi.hoisted(() => vi.fn());
