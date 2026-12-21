@@ -5,12 +5,14 @@
 import type { DocTarget, Route } from "./state.svelte";
 import { app, available, availableAll, call, callStreaming, cancelCall, navigate, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
 import type { Outcome } from "./ipc";
+import { canConfirmCurrent } from "./notices";
 import { t } from "./i18n";
 import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } from "./qa-source";
 import type { DocDetail, DocList, LocateWindow } from "./commands";
 
-type Failure = { code: string; message: string; hint?: string } | null;
+type Failure = NonNullable<Outcome<unknown>["error"]> | null;
+type AskRequest = { question: string; retry_of?: string; about?: QaAbout; config?: string; current?: boolean };
 
 export const qa = $state({
   project: null as string | null,
@@ -25,6 +27,7 @@ export const qa = $state({
   token: null as string | null,
   /** 发出去被拒（没开始）的题目放回输入框（“保留题目”）。 */
   restore: null as string | null,
+  currentRetry: null as { project: string; conversation: string; request: AskRequest } | null,
   error: null as Failure,
   busy: false,
   /** 点开引用后核心说已失效的：轮 ID + 引用 ID。 */
@@ -94,6 +97,7 @@ function sync(): QaSource | null {
     qa.turnsCursor = undefined;
     qa.live = null;
     qa.token = null;
+    qa.currentRetry = null;
     qa.error = null;
     qa.gone = {};
     qa.preview = null;
@@ -195,7 +199,15 @@ export async function retry(turn: QaTurn): Promise<boolean> {
   return send({ retry_of: turn.turn_id, question: turn.question });
 }
 
-async function send(request: { question: string; retry_of?: string; about?: QaAbout; config?: string }): Promise<boolean> {
+export async function retryCurrent(): Promise<boolean> {
+  const pending = qa.currentRetry;
+  if (!pending || !same(pending.project) || pending.conversation !== qa.current) {
+    return false;
+  }
+  return send({ ...pending.request, current: true });
+}
+
+async function send(request: AskRequest): Promise<boolean> {
   const source = sync();
   const project = qa.project;
   if (!source || !project || qa.live || qa.busy) {
@@ -204,6 +216,7 @@ async function send(request: { question: string; retry_of?: string; about?: QaAb
   qa.busy = true;
   qa.error = null;
   qa.restore = null;
+  qa.currentRetry = null;
   let conversation = qa.current;
   if (conversation === null) {
     const created = await source.create(titleOf(request.question));
@@ -222,12 +235,18 @@ async function send(request: { question: string; retry_of?: string; about?: QaAb
   qa.live = live;
   qa.token = token();
   const params = request.retry_of
-    ? { conversation_id: conversation, retry_of: request.retry_of, ...(request.config ? { config: request.config } : {}) }
+    ? {
+        conversation_id: conversation,
+        retry_of: request.retry_of,
+        ...(request.config ? { config: request.config } : {}),
+        ...(request.current ? { current: true } : {}),
+      }
     : {
         conversation_id: conversation,
         question: request.question,
         ...(request.about ? { about: request.about } : {}),
         ...(request.config ? { config: request.config } : {}),
+        ...(request.current ? { current: true } : {}),
       };
   const outcome: Outcome<QaTurn | QaTerminal> = await source.ask(
     params,
@@ -260,8 +279,13 @@ async function send(request: { question: string; retry_of?: string; about?: QaAb
   }
   await loadConversations();
   // 刷新会清掉错误：被拒的说明放在刷新之后。
-  if (rejected && same(project)) {
-    qa.error = rejected;
+  if (same(project) && qa.current === conversation) {
+    if (canConfirmCurrent(outcome.error)) {
+      qa.currentRetry = { project, conversation, request };
+      qa.error = outcome.error ?? null;
+    } else if (rejected) {
+      qa.error = rejected;
+    }
   }
   return true;
 }

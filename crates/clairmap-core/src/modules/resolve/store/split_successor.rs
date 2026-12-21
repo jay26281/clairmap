@@ -27,6 +27,13 @@ pub(in crate::modules::resolve) fn supports(
     matching_supports(view, "s.basis_entity_id=?1", basis)
 }
 
+pub(in crate::modules::resolve) fn supports_for_effective(
+    view: &Query<'_>,
+    id: &str,
+) -> Result<Option<Vec<SplitSupport>>, SqlError> {
+    matching_supports(view, "s.effective_entity_id=?1", id)
+}
+
 pub(in crate::modules::resolve) fn supports_for_slots(
     view: &Query<'_>,
     slots: &[SupportSlot],

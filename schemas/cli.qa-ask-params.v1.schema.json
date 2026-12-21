@@ -767,6 +767,11 @@
     "conversation_id": {
       "type": "string"
     },
+    "current": {
+      "default": false,
+      "description": "明确选择拆分去向存疑时的当前一方。重试也须单独选择。",
+      "type": "boolean"
+    },
     "project": {
       "type": [
         "string",

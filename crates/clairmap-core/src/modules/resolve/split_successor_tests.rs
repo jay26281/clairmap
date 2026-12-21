@@ -44,26 +44,28 @@ fn register(project: &TestProject, engine: &Engine, authors: &[&str]) -> Vec<Per
     recompute(engine);
     documents
         .into_iter()
-        .map(|doc| {
-            let listed = ok(
-                engine,
-                "mention.list",
-                json!({"doc":doc,"entity_type":"person"}),
-            );
-            let mut mentions: Vec<_> = listed["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|row| row["id"].as_str().unwrap().to_owned())
-                .collect();
-            mentions.sort();
-            assert!(!mentions.is_empty());
-            let created = ok(engine, "entity.create", json!({"mention":mentions[0]}));
-            let id = created["basis_entity_ids"][0].as_str().unwrap().to_owned();
-            ok(engine, "entity.confirm", json!({"id":id}));
-            Person { id, mentions }
-        })
+        .map(|doc| register_document(engine, &doc))
         .collect()
+}
+
+fn register_document(engine: &Engine, doc: &str) -> Person {
+    let listed = ok(
+        engine,
+        "mention.list",
+        json!({"doc":doc,"entity_type":"person"}),
+    );
+    let mut mentions: Vec<_> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect();
+    mentions.sort();
+    assert!(!mentions.is_empty());
+    let created = ok(engine, "entity.create", json!({"mention":mentions[0]}));
+    let id = created["basis_entity_ids"][0].as_str().unwrap().to_owned();
+    ok(engine, "entity.confirm", json!({"id":id}));
+    Person { id, mentions }
 }
 
 struct Person {
@@ -251,8 +253,8 @@ fn ers_005_split_old_id_that_is_canonical_warns_on_read_and_refuses_writes() {
         );
     }
     assert!(!path.exists());
-    let notice = format!("这个编号在拆分时换了指向，原先那一方现在是 {successor}");
-    assert!(notices.contains(&notice));
+    let notice = format!("编号 {root} 在拆分时换了指向，原先那一方现在是 {successor}。");
+    assert!(notices.iter().any(|message| message.contains(&notice)));
     for (command, args) in [
         ("graph.neighbors", json!({"entity":[root]})),
         ("relation.list", json!({"entity":root})),
@@ -261,7 +263,13 @@ fn ers_005_split_old_id_that_is_canonical_warns_on_read_and_refuses_writes() {
         ("finding.marks", json!({"entity":[root]})),
     ] {
         ok(&engine, command, args);
-        assert!(engine.take_notices().contains(&notice), "{command}");
+        assert!(
+            engine
+                .take_notices()
+                .iter()
+                .any(|message| message.contains(&notice)),
+            "{command}"
+        );
     }
     for (name, args) in [
         ("entity.merge", json!({"a":root,"b":other.id})),
@@ -389,24 +397,25 @@ fn ers_005_split_old_id_keeps_partial_support_and_reports_both_destinations_when
 }
 
 #[test]
-fn ers_005_split_canonical_id_with_support_on_both_sides_refuses_ambiguous_writes() {
+fn ers_005_split_canonical_id_with_same_value_on_both_sides_stays_writable() {
     let project = TestProject::new();
     let engine = project.env.engine();
     let [a, b] = ip_people(&project, &engine);
     let root = merge(&engine, &a, &b, false);
     let successor = split(&engine, &root, &a.mentions[..1]);
     assert_eq!(detail(&engine, &root)["entity"]["id"], root);
+    assert_eq!(
+        detail(&engine, &successor)["evidence"][0]["mention_id"],
+        a.mentions[0]
+    );
     assert!(
         engine
             .take_notices()
             .iter()
-            .any(|notice| notice.contains("原先的登记可能分布在"))
+            .any(|notice| notice.contains(&root) && notice.contains("拆出过 1 条"))
     );
-    let mut destinations = [root.clone(), successor];
-    destinations.sort();
-    expect_split(&engine, "entity.reject", json!({"id":root}), &destinations);
-    ok(&engine, "entity.confirm", json!({"id":b.id}));
-    assert_eq!(detail(&engine, &root)["entity"]["state"], "confirmed");
+    ok(&engine, "entity.reject", json!({"id":root}));
+    assert_eq!(detail(&engine, &root)["entity"]["state"], "rejected");
 }
 
 #[test]
@@ -421,7 +430,11 @@ fn ers_005_resplit_rejects_reads_and_writes_using_the_intermediate_id() {
     let root = merge(&engine, a, b, false);
     let intermediate = split(&engine, &root, &b.mentions);
     assert!(a.id < intermediate);
-    ok(&engine, "entity.merge", json!({"a":a.id,"b":intermediate}));
+    ok(
+        &engine,
+        "entity.merge",
+        json!({"a":a.id,"b":intermediate,"current":true}),
+    );
     assert_eq!(detail(&engine, &intermediate)["entity"]["id"], a.id);
     let successor = split(&engine, &root, &b.mentions);
     // 在断言前执行两条命令，使基线同时覆盖读与写。
@@ -464,11 +477,19 @@ fn ers_005_resplit_keeps_intermediate_id_until_its_last_support_moves() {
     let mut mentions = b.mentions.clone();
     mentions.extend(c.mentions.iter().cloned());
     let intermediate = split(&engine, &root, &mentions);
-    ok(&engine, "entity.merge", json!({"a":a.id,"b":intermediate}));
+    ok(
+        &engine,
+        "entity.merge",
+        json!({"a":a.id,"b":intermediate,"current":true}),
+    );
 
     let first = split(&engine, &root, &b.mentions);
     assert_eq!(detail(&engine, &intermediate)["entity"]["id"], a.id);
-    ok(&engine, "entity.confirm", json!({"id":intermediate}));
+    ok(
+        &engine,
+        "entity.confirm",
+        json!({"id":intermediate,"current":true}),
+    );
 
     let second = split(&engine, &root, &c.mentions);
     let mut successors = [first, second];
@@ -518,8 +539,261 @@ fn ers_005_finding_export_refuses_split_id_before_creating_file() {
         &engine,
         "finding.export",
         json!({
-            "entity":successor,"format":"json","without_values":true,"out":path,
+            "entity":successor,"format":"json","without_values":true,"out":path,"current":true,
         }),
     );
     assert!(path.is_file());
+}
+
+fn ip_note(project: &TestProject, engine: &Engine, label: &str, ip: &str) -> (Person, Value) {
+    let text = format!("{label} 节点 {ip}");
+    let note = ok(engine, "note.add", json!({"text":text,"no_parse":true}));
+    let doc = note["document_id"].as_str().unwrap();
+    graph::stage_paragraphs(&project.session, doc, 1, false, &[&text]);
+    recompute(engine);
+    let id = ok(engine, "entity.list", json!({"doc":doc,"type":"ip"}))["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mention = ok(
+        engine,
+        "mention.list",
+        json!({"doc":doc,"entity_type":"ip"}),
+    )["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (
+        Person {
+            id,
+            mentions: vec![mention],
+        },
+        note,
+    )
+}
+
+fn ip_pair(project: &TestProject, engine: &Engine) -> [(Person, Value, &'static str); 2] {
+    let mut pair = ["198.51.100.42", "198.51.100.77"].map(|ip| {
+        let (person, note) = ip_note(project, engine, "首份资料", ip);
+        ok(engine, "entity.confirm", json!({"id":person.id}));
+        (person, note, ip)
+    });
+    pair.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+    pair
+}
+
+fn revise_without_ip(engine: &Engine, note: &Value, project: Option<&TestProject>) {
+    let history = ok(engine, "note.history", json!({"note":note["note_id"]}));
+    let text = "本次修订移除节点信息";
+    let edited = ok(
+        engine,
+        "note.edit",
+        json!({"note":note["note_id"],"base_version":history["versions"][0]["version_id"],
+        "text":text,"no_parse":true}),
+    );
+    if let Some(project) = project {
+        let doc = edited["document_id"].as_str().unwrap();
+        graph::stage_paragraphs(&project.session, doc, 1, false, &[text]);
+    }
+    recompute(engine);
+}
+
+pub(crate) fn split_pair_losing_successor(
+    project: &TestProject,
+    engine: &Engine,
+    publish_replacement: bool,
+) -> (String, String) {
+    let [(a, _, _), (b, old_note, _)] = ip_pair(project, engine);
+    let root = merge(engine, &a, &b, false);
+    split(engine, &root, &b.mentions);
+    revise_without_ip(engine, &old_note, publish_replacement.then_some(project));
+    (root, b.id)
+}
+
+#[test]
+fn ers_005_split_history_blocks_old_id_after_successor_loses_support() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let (root, old_id) = split_pair_losing_successor(&project, &engine, false);
+    let shown = engine.run_command("entity.show", json!({"id":old_id}));
+    let notices = engine.take_notices();
+    let rejected = engine.run_command("entity.reject", json!({"id":old_id}));
+    assert_eq!(
+        rejected.err().map(|error| error.code),
+        Some(clairmap_contracts::cli::ErrorCode::EntityIdSplit)
+    );
+    assert!(shown.is_ok());
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains(&old_id) && notice.contains("去向无法确认"))
+    );
+    assert_eq!(detail(&engine, &root)["entity"]["state"], "confirmed");
+
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("findings.json");
+    let args = json!({"entity":old_id,"out":path,"format":"json","without_values":true});
+    let error = engine
+        .run_command("finding.export", args.clone())
+        .unwrap_err();
+    let params = error.advice.unwrap().params;
+    assert_eq!(params["current_entity_id"], root);
+    assert_eq!(params["can_confirm_current"], true);
+    assert_eq!(params["successor_entity_ids"], json!([root]));
+    assert!(!path.exists());
+    let mut confirmed = args;
+    confirmed["current"] = json!(true);
+    ok(&engine, "finding.export", confirmed);
+    assert!(path.is_file());
+    ok(
+        &engine,
+        "entity.reject",
+        json!({"id":old_id,"current":true}),
+    );
+    assert_eq!(detail(&engine, &root)["entity"]["state"], "rejected");
+    let events = crate::modules::audit::list_events(&project.session.db).unwrap();
+    for action in ["export", "entity_decision"] {
+        assert!(events.iter().any(|event| {
+            event.action == action
+                && event
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail["confirmed_current_side"] == true)
+        }));
+    }
+}
+
+#[test]
+fn ers_005_split_later_duplicate_ip_keeps_original_value_writable() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let [(a, _, ip), (b, _, _)] = ip_pair(&project, &engine);
+    let root = merge(&engine, &a, &b, false);
+    let (later, _) = ip_note(&project, &engine, "新增资料", ip);
+    assert_eq!(later.id, root);
+    let _ = split(&engine, &root, &later.mentions);
+    assert!(
+        detail(&engine, &root)["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["mention_id"] == a.mentions[0])
+    );
+    engine.take_notices();
+    let confirmed = engine.run_command("entity.confirm", json!({"id":root}));
+    assert_eq!(confirmed.err().map(|error| error.code), None);
+    assert!(
+        engine
+            .take_notices()
+            .iter()
+            .any(|notice| notice.contains(&root) && notice.contains("拆出过 1 条"))
+    );
+    ok(&engine, "entity.reject", json!({"id":root}));
+    assert_eq!(detail(&engine, &root)["entity"]["state"], "rejected");
+}
+
+#[test]
+fn ers_005_split_omits_current_side_when_its_evidence_is_retired() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let [(a, _, _), (b, kept_note, _)] = ip_pair(&project, &engine);
+    let root = merge(&engine, &a, &b, false);
+    let successor = split(&engine, &root, &a.mentions);
+    revise_without_ip(&engine, &kept_note, None);
+    assert_eq!(detail(&engine, &root)["entity"]["retired"], true);
+    let error = engine
+        .run_command("entity.reject", json!({"id":root}))
+        .unwrap_err();
+    assert_eq!(
+        error.code,
+        clairmap_contracts::cli::ErrorCode::EntityIdSplit
+    );
+    let advice = error.advice.unwrap();
+    assert!(
+        !advice.params.contains_key("current_entity_id"),
+        "退役一方不能标为当前编号"
+    );
+    assert_eq!(advice.params["successor_entity_ids"], json!([successor]));
+}
+
+#[test]
+fn ers_005_split_keeps_writes_when_manual_birth_slot_stays() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let mut people = ["甲资料", "乙资料"].map(|text| {
+        let note = ok(
+            &engine,
+            "note.add",
+            json!({"text":format!("林知遥\n{text}"),"no_parse":true}),
+        );
+        let doc = note["document_id"].as_str().unwrap();
+        graph::stage_model_blocks(
+            &project.session,
+            doc,
+            1,
+            false,
+            &[
+                (
+                    None,
+                    BlockKind::Metadata {
+                        name: "author".into(),
+                    },
+                    "林知遥",
+                ),
+                (None, BlockKind::Paragraph, text),
+            ],
+        );
+        recompute(&engine);
+        register_document(&engine, doc)
+    });
+    people.sort_by(|a, b| a.id.cmp(&b.id));
+    let [a, b] = people;
+    let root = merge(&engine, &a, &b, false);
+    let successor = split(&engine, &root, &b.mentions);
+    assert_eq!(
+        detail(&engine, &root)["evidence"][0]["mention_id"],
+        a.mentions[0]
+    );
+    assert_eq!(
+        detail(&engine, &successor)["evidence"][0]["mention_id"],
+        b.mentions[0]
+    );
+    engine.take_advice();
+    ok(
+        &engine,
+        "graph.neighbors",
+        json!({"entity":[root,successor]}),
+    );
+    let ids: std::collections::BTreeSet<_> = engine
+        .take_advice()
+        .into_iter()
+        .filter(|advice| advice.code == super::REASSIGNED_ID_ADVICE)
+        .map(|advice| {
+            advice.params["requested_entity_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(ids, [root.clone(), successor.clone()].into());
+    engine.take_advice();
+    for operation in ["entity.confirm", "entity.reject"] {
+        ok(&engine, operation, json!({"id":root}));
+        assert!(
+            engine
+                .take_advice()
+                .iter()
+                .any(|advice| advice.message.contains("拆出过 1 条")
+                    && advice.params["requested_entity_id"] == root)
+        );
+    }
+    assert_eq!(detail(&engine, &root)["entity"]["state"], "rejected");
+    let blocked = engine
+        .run_command("entity.reject", json!({"id":b.id,"current":true}))
+        .unwrap_err();
+    assert_eq!(
+        blocked.code,
+        clairmap_contracts::cli::ErrorCode::EntityIdSplit
+    );
+    assert_eq!(detail(&engine, &successor)["entity"]["state"], "candidate");
 }

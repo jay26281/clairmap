@@ -591,6 +591,8 @@ pub enum FindingExportRows {
 }
 
 filter_params!(FindingExportParams {
+    #[serde(default)]
+    pub current: bool,
     pub out: String,
     #[serde(default)]
     pub format: FindingExportFormat,

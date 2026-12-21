@@ -24,7 +24,7 @@ use crate::{
         ids::HmacIds,
     },
     modules::{
-        self, graph, project,
+        self, graph, project, resolve,
         rsk::{self, Error, Filter, ReadContext, RunOptions},
     },
     risk_read::RiskRules,
@@ -96,6 +96,7 @@ static EXPORT: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
         ArgSpec::option("rows", "行粒度", "每个发现或每处证据一行")
             .choices(&["finding", "evidence"]),
         ArgSpec::flag("without_values", "省略值字段"),
+        entity::CURRENT,
     ]);
     args
 });
@@ -183,6 +184,9 @@ fn check_id(id: &str) -> Result<(), CommandError> {
 
 fn validate_export(params: &FindingExportParams) -> Result<(), CommandError> {
     validate_scope(params.doc.as_deref(), params.entity.as_deref())?;
+    if params.current && params.entity.is_none() {
+        return Err(CommandError::usage("--current 需要 --entity"));
+    }
     if params.out.is_empty() {
         return Err(CommandError::usage("请指定导出目标"));
     }
@@ -274,6 +278,7 @@ fn read<T>(
                     engine,
                     ctx.graph,
                     entity_ids.iter().map(String::as_str),
+                    ctx.ids,
                     ctx.project,
                     || Ok(ctx.signer),
                 )
@@ -484,6 +489,7 @@ fn export(
     let path = Path::new(&p.out);
     let ids = HmacIds::new(session.keys.id_key());
     let mut created = false;
+    let mut split_notice = None;
     let rows = runtime
         .global
         .read(|g| {
@@ -492,10 +498,13 @@ fn export(
                     if let Some(id) = p.entity.as_deref()
                         && let Some(split) = ctx
                             .graph
-                            .split_id(id, ctx.project, || Ok(ctx.signer))
+                            .split_id(id, ctx.ids, ctx.project, || Ok(ctx.signer))
                             .map_err(rsk::snapshot_error)?
                     {
-                        return Ok(Err(entity::split_id_error(split)));
+                        if !split.permits(p.current) {
+                            return Ok(Err(entity::split_id_error(split)));
+                        }
+                        split_notice = Some(split);
                     }
                     let filter = normalized(ctx, Filter::from(&p))?;
                     let file =
@@ -557,6 +566,12 @@ fn export(
                 ("include_gone", usize::from(p.include_gone)),
             ],
         );
+    if split_notice
+        .as_ref()
+        .is_some_and(resolve::SplitId::can_confirm_current)
+    {
+        detail = detail.flag("confirmed_current_side", true);
+    }
     let outcome = match &rows {
         Ok(Ok(count)) => {
             detail = detail.count("items", *count);
@@ -588,6 +603,9 @@ fn export(
             error(err)
         }
     })??;
+    if let Some(split) = &split_notice {
+        engine.push_advice(entity::split_notice(split, &session.id));
+    }
     Ok(Reply::ok(FindingExportResult {
         items,
         format: p.format,

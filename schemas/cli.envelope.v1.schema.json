@@ -140,7 +140,14 @@
             "properties": {
               "params": {
                 "properties": {
+                  "can_confirm_current": {
+                    "type": "boolean"
+                  },
                   "current_entity_id": {
+                    "pattern": "^ent_[0-9a-f]{32}$",
+                    "type": "string"
+                  },
+                  "requested_entity_id": {
                     "pattern": "^ent_[0-9a-f]{32}$",
                     "type": "string"
                   },
@@ -149,7 +156,6 @@
                       "pattern": "^ent_[0-9a-f]{32}$",
                       "type": "string"
                     },
-                    "minItems": 1,
                     "type": "array",
                     "uniqueItems": true
                   }

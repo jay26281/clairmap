@@ -778,6 +778,7 @@ export const zhCN = {
   "qa.ask.document": "问这份资料（问答面板）",
   "qa.ask.object": "就这个条目问模型（问答面板）",
   "qa.ask.model": "问模型",
+  "entity.split.use_current": "确认按当前一方重试",
   "qa.about.named.relation": "关系：{name}",
   "qa.earlier": "更早的几轮",
   "qa.retried": "重新生成",

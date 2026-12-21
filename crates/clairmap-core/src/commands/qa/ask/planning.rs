@@ -261,6 +261,9 @@ impl Run<'_> {
                 turn.counts.read_bytes += tool_bytes as u64;
                 turn.counts.truncated |= flags;
                 checked?;
+                for notice in delivery.notices {
+                    self.engine.push_advice(notice);
+                }
                 turn.counts.admitted_bytes += admitted_bytes as u64;
                 turn.queries.push(QaQuerySummary {
                     tool: call.name.clone(),

@@ -762,3 +762,125 @@ fn llm_007_qa_incomplete_stream_cannot_commit_a_buffered_end_frame() {
     let shown = command(&engine, "qa.show", json!({"conversation_id":conversation}));
     assert!(shown["turns"][0].get("answer").is_none());
 }
+
+#[test]
+fn ers_005_qa_model_and_receipt_get_notice_when_tool_queries_reassigned_id() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let selected_id = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let model_id = selected_id.clone();
+    let server = FakeServer::start(move |req, index| {
+        if req.body["stream"] == true {
+            answer(false, citation(&req.body, false).as_deref())
+        } else if index == 0 {
+            let id = model_id.lock().unwrap();
+            let entity = json!({"id":id.as_str(),"limit":1});
+            let relations = json!({"entity":id.as_str(),"limit":1});
+            raw(&json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
+                {"type":"function","id":"call1","function":{"name":"entity_show","arguments":entity.to_string()}},
+                {"type":"function","id":"call2","function":{"name":"relation_list","arguments":relations.to_string()}}
+            ]}}]}).to_string(), "application/json")
+        } else {
+            no_calls(false)
+        }
+    });
+    add_config(&engine, "qa-fixture", &server.base_url(), json!({}));
+    let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
+    let (x, _, successor) = crate::modules::resolve::split_pair(&project, &engine, true);
+    *selected_id.lock().unwrap() = x.clone();
+    let reply = engine
+        .run_command(
+            "qa.ask",
+            json!({"conversation_id":conversation,
+        "question":format!("核对人员 {x} 的证据")}),
+        )
+        .unwrap();
+    let seen = server.seen();
+    for id in ["call1", "call2"] {
+        let packet = seen
+            .iter()
+            .flat_map(|req| req.body["messages"].as_array().unwrap())
+            .find(|message| message["role"] == "tool" && message["tool_call_id"] == id)
+            .and_then(|message| message["content"].as_str())
+            .expect("模型应收到工具回包");
+        assert!(
+            packet.contains("换了指向") && packet.contains(&x) && packet.contains(&successor),
+            "模型收到的工具回包应同时说明旧号和新号"
+        );
+    }
+    assert!(
+        engine
+            .take_notices()
+            .iter()
+            .any(|notice| notice.contains("换了指向")
+                && notice.contains(&x)
+                && notice.contains(&successor)),
+        "用户应收到换向提示"
+    );
+    assert_eq!(reply.data["status"], "completed");
+}
+
+#[test]
+fn ers_005_qa_current_confirmation_is_audited_and_not_inherited_by_retry() {
+    use clairmap_contracts::{
+        audit::{AuditAction, Via},
+        cli::ErrorCode,
+    };
+
+    let project = TestProject::new();
+    let engine = project.env.engine().with_via(Via::Gui);
+    let server = FakeServer::start(|request, _| {
+        if request.body["stream"] == true {
+            answer(false, None)
+        } else {
+            no_calls(false)
+        }
+    });
+    add_config(&engine, "qa-current", &server.base_url(), json!({}));
+    let (root, old_id) =
+        crate::modules::resolve::split_pair_losing_successor(&project, &engine, true);
+    let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
+    let mut args = json!({"conversation_id":conversation,"config":"qa-current","question":QUESTION,
+        "about":{"type":"entity","id":old_id}});
+    let error = engine.run_command("qa.ask", args.clone()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::EntityIdSplit);
+    let advice = error.advice.unwrap();
+    assert_eq!(advice.params["can_confirm_current"], true);
+    assert_eq!(advice.params["current_entity_id"], root);
+    assert!(server.seen().is_empty());
+    args["current"] = json!(true);
+    let accepted = engine
+        .run_command("qa.ask", args)
+        .expect("首问应按确认的当前一方执行");
+    assert!(accepted.error.is_none(), "{:?}", accepted.error);
+    let accepted = accepted.data;
+    assert_eq!(accepted["status"], "completed");
+    let before_retry = server.seen().len();
+    let mut retry = json!({"conversation_id":conversation,"retry_of":accepted["turn_id"]});
+    let blocked = engine.run_command("qa.ask", retry.clone()).unwrap_err();
+    assert_eq!(blocked.code, ErrorCode::EntityIdSplit);
+    assert_eq!(server.seen().len(), before_retry);
+    retry["current"] = json!(true);
+    let confirmed_retry = engine
+        .run_command("qa.ask", retry)
+        .expect("重试应按再次确认的当前一方执行");
+    assert!(
+        confirmed_retry.error.is_none(),
+        "{:?}",
+        confirmed_retry.error
+    );
+    let confirmed_retry = confirmed_retry.data;
+    assert_eq!(confirmed_retry["status"], "completed");
+    assert_eq!(confirmed_retry["retry_of"], accepted["turn_id"]);
+    let events = list_events(&project.session.db).unwrap();
+    for action in [AuditAction::QaTurn, AuditAction::QaSend] {
+        let action = crate::infra::db::enum_text(&action).unwrap();
+        assert!(events.iter().any(|event| {
+            event.action == action
+                && event
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail["confirmed_current_side"] == true)
+        }));
+    }
+}

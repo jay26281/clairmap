@@ -1,6 +1,9 @@
 //! 把单条人工意图冻结为签名载荷；重放用抽取事实确定引用，不从旧图谱恢复事实。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use clairmap_contracts::common::{Hlc, Span};
 use clairmap_contracts::entity::{
@@ -22,7 +25,7 @@ use super::decision_error;
 use super::intent::{EntityDecisionError as Error, EntityIntent};
 use super::read::full_id;
 use super::replay::{self, CandidateLock, Replay, ReplayError, ReplayInput, SupportSlot};
-use super::split_successor;
+use super::split_successor::{self, SplitId};
 use super::store;
 use crate::infra::crypto::keystore::{ClientIdentity, derive::hex_encode};
 use crate::infra::db::{DbError, Query, parse_enum};
@@ -46,6 +49,7 @@ pub(in crate::modules) struct Prepared {
     pub(in crate::modules) warnings: Vec<EntityDecisionWarning>,
     pub(in crate::modules) affected_documents: BTreeSet<String>,
     pub(in crate::modules) evidence_count: Option<usize>,
+    pub(in crate::modules) split_notices: Vec<SplitId>,
 }
 
 /// 只向重放器提供确实存在的 S 提及定位。已验签的旧修订仍用其提交代次，不能用现在的载荷冒充。
@@ -125,7 +129,7 @@ pub(in crate::modules) fn load_replay(
             _ => {}
         }
     }
-    replay::replay(
+    let mut replay = replay::replay(
         ReplayInput {
             identities: current_identities,
             evidence: &witnesses.refs.into_values().collect::<Vec<_>>(),
@@ -137,7 +141,51 @@ pub(in crate::modules) fn load_replay(
     .map_err(|error| match error {
         ReplayError::Budget => Error::Budget,
         ReplayError::Integrity | ReplayError::Dependency => Error::Integrity,
-    })
+    })?;
+    for verified in &signed {
+        let envelope = verified.envelope();
+        match &envelope.payload {
+            DecisionPayload::CreateSoft { entity }
+                if replay.outcomes.get(&envelope.id) == Some(&replay::Outcome::Applied) =>
+            {
+                replay.manual_birth_slots.insert(
+                    entity.id.clone(),
+                    entity
+                        .supports
+                        .iter()
+                        .map(|s| SupportSlot::new(&entity.id, &s.evidence, &s.role))
+                        .collect(),
+                );
+            }
+            DecisionPayload::Split {
+                original,
+                separated_from,
+                new_entity,
+                moves,
+            } => {
+                let moved = replay
+                    .partition_slots
+                    .get(&new_entity.id)
+                    .map_or(0, Vec::len);
+                let involved: BTreeSet<_> = original
+                    .iter()
+                    .chain(separated_from)
+                    .chain([new_entity])
+                    .map(|identity| &identity.id)
+                    .chain(
+                        moves
+                            .iter()
+                            .flat_map(|m| [&m.basis_entity_id, &m.from_entity_id]),
+                    )
+                    .collect();
+                for id in involved {
+                    *replay.split_history.entry(id.clone()).or_default() += moved;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(replay)
 }
 
 struct Witnesses<'a, 'db> {
@@ -672,7 +720,10 @@ pub(in crate::modules) fn alias_id(ids: &HmacIds, owner: &str, mention: &str) ->
 
 struct Scope<'a> {
     view: &'a Query<'a>,
+    ids: &'a HmacIds,
     replay: &'a Replay,
+    current: bool,
+    split_notices: RefCell<Vec<SplitId>>,
 }
 
 impl Scope<'_> {
@@ -682,19 +733,35 @@ impl Scope<'_> {
 
     fn basis(&self, id: &str) -> Result<&DecisionIdentity> {
         check_id(id, "ent_")?;
-        let basis = if let Some(basis) = self.replay.identities.get(id) {
-            basis
-        } else {
-            let row = store::lookup(self.view, id)?.ok_or(Error::NotFound)?;
-            self.replay
-                .identities
-                .get(&row.member.id)
-                .ok_or(Error::Conflict)?
-        };
-        if let Some(split) = split_successor::for_write(self.view, self.replay, &basis.id)? {
-            return Err(Error::SplitId(split));
+        if self.replay.split_history.is_empty()
+            && let Some(basis) = self.replay.identities.get(id)
+        {
+            return Ok(basis);
         }
-        Ok(basis)
+        let row = store::lookup(self.view, id)?;
+        if let Some(split) =
+            split_successor::classify(self.view, self.ids, self.replay, id, row.as_ref())?
+        {
+            let split = split.admit(self.current)?;
+            let target = if split.can_confirm_current() {
+                let current = split.current.as_deref().ok_or(Error::Integrity)?;
+                Some(self.identity(current)?)
+            } else {
+                None
+            };
+            self.split_notices.borrow_mut().push(split);
+            if let Some(target) = target {
+                return Ok(target);
+            }
+        }
+        if let Some(basis) = self.replay.identities.get(id) {
+            return Ok(basis);
+        }
+        let row = row.ok_or(Error::NotFound)?;
+        self.replay
+            .identities
+            .get(&row.member.id)
+            .ok_or(Error::Conflict)
     }
 
     fn canonical(&self, id: &str) -> Result<&str> {
@@ -742,6 +809,7 @@ impl Prepared {
             warnings: Vec::new(),
             affected_documents: BTreeSet::new(),
             evidence_count: None,
+            split_notices: Vec::new(),
         }
     }
 
@@ -1143,8 +1211,24 @@ pub(in crate::modules) fn prepare(
     intent: EntityIntent,
     replay: &Replay,
     wall_ms: u64,
+    current: bool,
 ) -> Result<Prepared> {
-    let scope = Scope { view, replay };
+    let scope = Scope {
+        view,
+        ids,
+        replay,
+        current,
+        split_notices: RefCell::new(Vec::new()),
+    };
+    let mut result = prepare_intent(&scope, intent, wall_ms)?;
+    result.split_notices = scope.split_notices.into_inner();
+    Ok(result)
+}
+
+fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Result<Prepared> {
+    let Scope {
+        view, ids, replay, ..
+    } = *scope;
     match intent {
         EntityIntent::Create { mention } => {
             let fact = load_mention(view, &mention)?;
@@ -1228,7 +1312,7 @@ pub(in crate::modules) fn prepare(
             result.class_documents(view, right)?;
             Ok(result)
         }
-        EntityIntent::Split { id, mentions } => split(&scope, &id, mentions, wall_ms),
+        EntityIntent::Split { id, mentions } => split(scope, &id, mentions, wall_ms),
         EntityIntent::CannotLink { a, b } => {
             let (a, b) = (scope.basis(&a)?, scope.basis(&b)?);
             if a.entity_type != b.entity_type
@@ -1260,8 +1344,8 @@ pub(in crate::modules) fn prepare(
             result.class_documents(view, root)?;
             Ok(result)
         }
-        EntityIntent::AliasAdd { id, mention } => add_alias(&scope, ids, &id, &mention),
-        EntityIntent::AliasRemove { id, alias } => remove_alias(&scope, ids, &id, alias),
+        EntityIntent::AliasAdd { id, mention } => add_alias(scope, ids, &id, &mention),
+        EntityIntent::AliasRemove { id, alias } => remove_alias(scope, ids, &id, alias),
         EntityIntent::SelectMention {
             mention,
             clear,
@@ -1406,7 +1490,7 @@ mod tests {
                 let key = SelectionKey { location: location(BLOCK, Span { start: 3, end: 8 }), slot: Slot::Verified(&token) };
                 assert_eq!(locks[&key].identity, Identity::Unsupported);
             }).unwrap();
-            let result = prepare(view, &ids, EntityIntent::SelectMention { mention: MENTION.into(), clear: true, operation: Some(SECOND.into()) }, &replay, 123).unwrap();
+            let result = prepare(view, &ids, EntityIntent::SelectMention { mention: MENTION.into(), clear: true, operation: Some(SECOND.into()) }, &replay, 123, false).unwrap();
             assert!(matches!(result.payload,
                 DecisionPayload::ClearCandidateSelection { key: CandidateSelectionKey { slot: CandidateSelectionSlot::Verified { token: saved }, .. }, selection_id }
                 if saved == token && selection_id == SECOND));

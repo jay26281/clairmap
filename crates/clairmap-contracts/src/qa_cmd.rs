@@ -85,6 +85,9 @@ pub struct QaDeleteParams {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = ask_choices)]
 pub struct QaAskParams {
+    /// 明确选择拆分去向存疑时的当前一方。重试也须单独选择。
+    #[serde(default)]
+    pub current: bool,
     pub project: Option<String>,
     pub conversation_id: String,
     #[schemars(extend("x-untrusted" = true))]

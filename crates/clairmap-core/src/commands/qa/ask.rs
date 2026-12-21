@@ -29,7 +29,7 @@ use super::{
 use crate::{
     commands::{
         QaSink,
-        entity::decision_error,
+        entity::{decision_error, split_notice},
         ingest::write_session,
         lifecycle::mutation_lock,
         qa_tools::{Proof, Tools, proof_key},
@@ -37,6 +37,7 @@ use crate::{
     infra::{
         crypto::keystore::ClientIdentity,
         db::{AuditDetail, Db, DbError, OpError, OpSpec, Query, SqlError, WriteError},
+        ids::HmacIds,
     },
     modules::{
         llm::qa::Model,
@@ -65,9 +66,24 @@ fn check_about(
     session: &ProjectSession,
     signer: &ClientIdentity,
     about: Option<&QaAbout>,
-) -> Result<(), EntityDecisionError> {
+    current: bool,
+) -> Result<Option<resolve::SplitId>, EntityDecisionError> {
     if let Some(QaAbout::Entity { id }) = about {
-        resolve::check_split_id(view, &session.id, signer, id)?;
+        let ids = HmacIds::new(session.keys.id_key());
+        return resolve::check_split_id(view, &ids, &session.id, signer, id, current);
+    }
+    Ok(None)
+}
+
+fn check_confirmed_target(
+    split: Option<resolve::SplitId>,
+    confirmed: Option<&str>,
+) -> Result<(), EntityDecisionError> {
+    if let Some(split) = split
+        && split.can_confirm_current()
+        && split.current.as_deref() != confirmed
+    {
+        return Err(EntityDecisionError::SplitId(split));
     }
     Ok(())
 }
@@ -76,15 +92,16 @@ fn check_about_read(
     session: &ProjectSession,
     signer: &ClientIdentity,
     about: Option<&QaAbout>,
-) -> Result<(), CommandError> {
+    current: bool,
+) -> Result<Option<resolve::SplitId>, CommandError> {
     if matches!(about, Some(QaAbout::Entity { .. })) {
-        session
+        return session
             .db
-            .read(|view| Ok(check_about(view, session, signer, about)))
+            .read(|view| Ok(check_about(view, session, signer, about, current)))
             .map_err(storage)?
-            .map_err(decision_error)?;
+            .map_err(decision_error);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn about_write_error(error: WriteError<EntityDecisionError>) -> CommandError {
@@ -126,7 +143,16 @@ pub(super) fn run(
     let about = params
         .about
         .or_else(|| old.as_ref().and_then(|old| old.turn.about.clone()));
-    check_about_read(&session, &runtime.client, about.as_ref())?;
+    if params.current && !matches!(about, Some(QaAbout::Entity { .. })) {
+        return Err(CommandError::usage(
+            "--current 需要实体锚点或带实体锚点的原轮",
+        ));
+    }
+    let split = check_about_read(&session, &runtime.client, about.as_ref(), params.current)?;
+    let confirmed = split
+        .as_ref()
+        .filter(|split| split.can_confirm_current())
+        .and_then(|split| split.current.as_deref());
     let name = params
         .config
         .as_deref()
@@ -185,7 +211,13 @@ pub(super) fn run(
     let deadline = time + MAX_TIME;
     let mut prompts = PromptHistory::load(&session, &turn, old.as_ref(), &tools, deadline, &stop)
         .or_else(|error| {
-        check_about_read(&session, &runtime.client, turn.about.as_ref())?;
+        let now = check_about_read(
+            &session,
+            &runtime.client,
+            turn.about.as_ref(),
+            params.current,
+        )?;
+        check_confirmed_target(now, confirmed).map_err(decision_error)?;
         Err(error)
     })?;
     let mut detail = AuditDetail::new()
@@ -194,6 +226,11 @@ pub(super) fn run(
         .label("destination", kind(turn.model.destination));
     if let Some(retry) = &turn.retry_of {
         detail = detail.id("retry_of", retry);
+    }
+    if let Some(id) = confirmed {
+        detail = detail
+            .flag("confirmed_current_side", true)
+            .id("current_entity_id", id);
     }
     let mut op = {
         // 先登记长操作再放开生命周期锁，归档和删除会看到这个栅栏。
@@ -222,12 +259,14 @@ pub(super) fn run(
                 }
             })?;
         if let Err(error) = op.write(|tx| {
-            check_about(
+            let now = check_about(
                 &tx.query_view(),
                 &session,
                 &runtime.client,
                 turn.about.as_ref(),
+                params.current,
             )?;
+            check_confirmed_target(now, confirmed)?;
             qa::start(tx, op.id(), &turn, model.revision(), &prompts.context)
                 .map_err(EntityDecisionError::from)
         }) {
@@ -241,6 +280,9 @@ pub(super) fn run(
         op
     };
 
+    if let Some(split) = &split {
+        engine.push_advice(split_notice(split, &session.id));
+    }
     let mut events = Events::new(&turn, sink);
     events.started();
     let cancelled = Arc::new(AtomicBool::new(stop.load(Ordering::Relaxed)));
@@ -270,6 +312,9 @@ pub(super) fn run(
             }
         });
         let mut run = Run {
+            engine,
+            confirmed,
+            current: params.current,
             global: &runtime.global,
             session: &session,
             signer: &runtime.client,
@@ -444,6 +489,15 @@ impl PromptHistory {
                     }
                 })?;
             let mut hint = anchor(&prepared.proof);
+            if !prepared.notices.is_empty() {
+                hint["notices"] = json!(
+                    prepared
+                        .notices
+                        .iter()
+                        .map(|notice| &notice.message)
+                        .collect::<Vec<_>>()
+                );
+            }
             let mut citation = None;
             if let Some(text) = prepared.selected_text {
                 let id = citation_id(&turn.turn_id, result.sources.len());
@@ -589,6 +643,9 @@ fn anchor(proof: &Proof) -> Value {
 }
 
 struct Run<'a> {
+    engine: &'a Engine,
+    confirmed: Option<&'a str>,
+    current: bool,
     global: &'a Db,
     session: &'a ProjectSession,
     signer: &'a ClientIdentity,

@@ -425,10 +425,10 @@ fn ers_005_mcp_relation_read_carries_reassigned_entity_notice() {
     assert_eq!(&fallback, structured);
     assert_eq!(structured["untrusted"], true);
     assert!(structured["data"]["items"].is_array());
-    assert_eq!(
-        content[1]["text"],
-        format!("这个编号在拆分时换了指向，原先那一方现在是 {successor}")
-    );
+    let notice = content[1]["text"].as_str().unwrap();
+    assert!(notice.contains(&format!(
+        "编号 {id} 在拆分时换了指向，原先那一方现在是 {successor}。"
+    )));
     client.finish();
 }
 

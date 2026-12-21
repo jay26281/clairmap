@@ -99,6 +99,10 @@
       },
       "type": "array"
     },
+    "current": {
+      "default": false,
+      "type": "boolean"
+    },
     "doc": {
       "type": [
         "string",

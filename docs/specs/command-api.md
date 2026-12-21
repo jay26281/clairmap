@@ -87,9 +87,11 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 | `QA_MODEL_FAILED` | 12 | 问答的模型调用、工具角色或输出校验失败（提议，第 17 节） |
 | `QA_TIMEOUT` | 13 | 问答超出硬截止或连接／流空闲时限（提议，第 17 节） |
 | `QA_LIMIT` | 14 | 会话累积限额用尽或必需的单轮输入放不下（提议，第 17 节） |
-| `ENTITY_ID_SPLIT` | 15 | 旧实体编号的活支持已全部拆到其他实体（第 15.2 节） |
+| `ENTITY_ID_SPLIT` | 15 | 实体编号涉及拆分，其原指向已经迁出或去向存疑（第 15.2 节） |
 
 退出码一经发布不再改变含义，新增错误码只能追加。
+
+`ENTITY_ID_SPLIT` 的 `error.advice.params.successor_entity_ids` 只列已核实的编号，没有能核实的编号时是空数组。数组第一项可能就是请求的旧编号，调用方应核对 `entity show` 的提示，由用户选择后再重试。只有 `can_confirm_current: true` 才能明确选当前一方（CLI 用 `--current`、统一参数用 `current: true`）。旧客户端只判断非零退出码时仍能判断失败。穷举退出码或按旧版严格 v1 Schema（如 `fe032213`）校验的客户端需要补兜底或升级，旧版 Schema 不接受 `ENTITY_ID_SPLIT`。
 
 `extract run`、`search index-run`、`pipeline run`（第 18.5 节）、`finding run`（第 19.5 节）和 `llm test` 被 Ctrl-C 中断并优雅收尾时以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。优雅收尾时命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
 
@@ -1165,12 +1167,12 @@ clairmap dict remove example.customer-words --from-project
 | `graph neighbors <实体 ID…>` | 读 | `entity` 为 1 至 50 个起点；`--depth 1\|2`、`--type <关系类型>`（可重复）、`--state candidate\|confirmed\|rejected`、`--max-nodes <节点数>` | `cli.graph-neighbors` | — |
 | `graph summary` | 读 | `--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--limit`、`--cursor` | `cli.graph-summary` | — |
 | `entity create <提及 ID>` | 写 | `mention` 必填；从候选软类型建立有证实体，无自由值输入 | `cli.entity-decision-result` | `entity_decision` / `create_soft` |
-| `entity merge <A> <B>` | 写 | `a`、`b` 必填；同类型，存在 `cannot_link` 时提示原有决定，但不阻止人工合并 | 同上 | `entity_decision` / `merge` |
-| `entity split <实体 ID>` | 写 | `id` 必填；`--mention <提及 ID>` 可重复，至少一次，须为当前类的非空真子集；同行同解释的多来源证据按组搬移，校验展开后仍为真子集 | 同上 | `entity_decision` / `split` |
-| `entity cannot-link <A> <B>` | 写 | `a`、`b` 必填；同类型、不同等价类 | 同上 | `entity_decision` / `cannot_link` |
-| `entity confirm <实体 ID>`、`entity reject <实体 ID>` | 写 | `id` 必填 | 同上 | `entity_decision` / `confirm`、`reject` |
-| `entity alias-add <实体 ID> <提及 ID>` | 写 | `id`、`mention` 必填；用提及的名称与出处，不接收文本或凭据 | 同上 | `entity_decision` / `alias_add` |
-| `entity alias-remove <实体 ID> <别名 ID>` | 写 | `id`、`alias` 必填；不删除来源 | 同上 | `entity_decision` / `alias_remove` |
+| `entity merge <A> <B>` | 写 | `a`、`b` 必填；同类型，存在 `cannot_link` 时提示原有决定，但不阻止人工合并；`--current` | 同上 | `entity_decision` / `merge` |
+| `entity split <实体 ID>` | 写 | `id` 必填；`--mention <提及 ID>` 可重复，至少一次，须为当前类的非空真子集；同行同解释的多来源证据按组搬移，校验展开后仍为真子集；`--current` | 同上 | `entity_decision` / `split` |
+| `entity cannot-link <A> <B>` | 写 | `a`、`b` 必填；同类型、不同等价类；`--current` | 同上 | `entity_decision` / `cannot_link` |
+| `entity confirm <实体 ID>`、`entity reject <实体 ID>` | 写 | `id` 必填；`--current` | 同上 | `entity_decision` / `confirm`、`reject` |
+| `entity alias-add <实体 ID> <提及 ID>` | 写 | `id`、`mention` 必填；用提及的名称与出处，不接收文本或凭据；`--current` | 同上 | `entity_decision` / `alias_add` |
+| `entity alias-remove <实体 ID> <别名 ID>` | 写 | `id`、`alias` 必填；不删除来源；`--current` | 同上 | `entity_decision` / `alias_remove` |
 | `entity select-mention <提及 ID>` | 写 | `mention` 必填；`--clear` 清除该竞争位置的锁，可用已退役旧提及；`--operation <选择操作 ID>` 在同提及多槽时精确定位（仅与 `--clear` 一起）；不带 `--clear` 时须是唯一可选的当前候选槽 | 同上 | `entity_decision` / `select_candidate` 或 `clear_candidate_selection` |
 | `entity selection <提及 ID>` | 读（仅标识和状态，不披露值） | `mention` 必填，允许已退役 ID；`--operation <选择操作 ID>` 可消除多槽歧义 | `cli.entity-selection` | — |
 
@@ -1192,9 +1194,10 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **详情** `cli.entity-show`：`entity`、可选 `requested_id`（若旧 ID/并入 ID 跳转）、已知成员 ID、名称别名及其来源提及/出处定位、旧 ID 别名、证据页、可选 `next_cursor`、`projection`。显式 ID 可查已驳回或退役；标状态而不是返回一条貌似活跃的记录。别名、成员可用同一个分段详情游标分页（固定段序：证据、别名、基础成员），不内联整张关系表；用 `relation list --entity` 导航。
 - **选择状态** `cli.entity-selection`：`mention_id`、`state`（`automatic`、`selected`、`pending`）、可选 `selected_type` / `selected_mention_id` / `operation_id`；目标消失时可查旧 ID，按 D149 暂不以另一种类型进图；原解释重现时自动恢复，用户也可清除锁定。只返回状态和 ID，不返回原值或区间，也不打通图与抽取模块的私有表。
 - **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID 和结果规范 ID。选择锁定不等于 `confirm`。
-- 并入的非规范基础成员活支持全部移到别的类后，`entity show` 及所有接受实体 ID 的实体写命令均返回 `ENTITY_ID_SPLIT`（退出码 15），提示“这个编号已经拆分，请用 <新编号>”。JSON 的 `error.advice.params.successor_entity_ids` 是按编号排序去重的数组，列出活支持所在类的当前规范 ID。调用方选用新编号重试。部分拆出时，仍有活支持留在原类的非规范旧编号继续按原类解析。
-- 合回再拆时，已退役的中间分区沿生效的支持分配追到当前后继。`finding export --entity` 创建文件前检查旧编号。`qa ask --about entity:<实体 ID>` 和继承该主题的重试在保存问答轮前检查，每次向模型发送前再复查。命中时沿用同一错误码和后继数组。
-- 拆分后，旧编号仍是原类的规范 ID，而该编号自己的登记支持已迁出时，同样拒绝上述写入、导出和问答。`error.advice.params.current_entity_id` 标明旧编号现在指向的一方，`successor_entity_ids` 同时列出这一方和已核实的后继。原登记分布在多方或去向尚未核实时仍拒绝，提示核对证据。按编号读取仍返回当前指向的结果，并提示旧编号在拆分时换了指向。单独的确定性身份拆开重复证据后，若仍保有已核实的原支持，继续使用原编号。
+- **拆分涉及的编号**以已验签的拆分决定认定。人工登记的出生槽必须仍有效，且全部留在编号当前指向的一方。确定性身份只需当前一方有一条有效支持，其规范值和规范化版本能算回该编号（ERS-010）。这两种情形允许照常写入，按编号读写时都会提示“拆出过 N 条支持”。合回再拆时，从生效的分配沿支持槽追到现在，已退役的中间 ID 也受此规则保护。
+- **指向已迁出的读操作**以 `entity show` 为准。已退役的非规范旧号能核实后继时返回 `ENTITY_ID_SPLIT`（退出码 15），提示“这个编号已经拆分，请用 <新编号>”。旧号仍指向原类或去向暂无法核实时，读取照常返回当前投影，并在提示里写明请求的编号与已核实的去向。批量查询逐个给出提示。问答的 `entity_show`、`relation_list` 把提示同时交给模型和调用者。能确认非规范旧号的原指向已迁出时，问答工具只返回提示。
+- **去向迁出或存疑的写操作**返回 `ENTITY_ID_SPLIT`。JSON 的 `error.advice.params.requested_entity_id` 标明请求编号，`successor_entity_ids` 是排序去重的已核实编号数组，可为空。旧号仍为原类的规范 ID 时，数组也可包含旧号。只有核实当前投影一方仍有有效支持时才提供 `current_entity_id`。去向无法确认时按 `entity show` 的提示选。若还有活跃的当前一方，`can_confirm_current: true` 表示可明确用 `--current` 按当前投影执行，成功确认记录在现有审计的 `confirmed_current_side` 字段。双编号命令对每个编号核对，参数只作用于去向存疑且仍有当前一方的编号。
+- **导出与问答**也遵循上述规则。`finding export --entity` 在建文件前和取数使用同一快照。`qa ask --about entity:<实体 ID>` 和继承实体主题的重试在保存轮次前及每次向模型发送前复查。`--current` 必须在要执行的那一次明确给出，问答重试不继承先前的确认。桌面在这两个入口提供同样的确认重试按钮。
 
 ### 15.3 关系与共用分页
 
@@ -1378,7 +1381,7 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 | `qa show <会话ID> [--turn <轮ID> \| --limit N [--cursor <游标>]]` | 只读 | 单轮用于复核或对照。历史按创建 HLC、ID 取最近页（默认 20，1–100），适配层可在页内按正序呈现 | `cli.qa-show`，会话、轮列表、可选下一页游标 |
 | `qa rename <会话ID> --title <标题>` | 写 | 与创建使用同一标题约束 | `cli.qa-conversation` |
 | `qa delete <会话ID> [--yes]` | 破坏性 | 按第 4 节确认，GUI 由 Rust 弹框。存活轮存在时报冲突 | `cli.qa-delete`，会话 ID、`deleted` |
-| `qa ask <会话ID> [--stdin \| --retry <轮ID>] [--config <名称>] [--about <类型:ID>]` | 写、长操作 | 新问题从 stdin 或交互输入。`--retry` 和新问题、`--about` 互斥。缺省模型配置见下文 | `cli.qa-turn`，另有 `cli.qa-stream-event` |
+| `qa ask <会话ID> [--stdin \| --retry <轮ID>] [--config <名称>] [--about <类型:ID>] [--current]` | 写、长操作 | 新问题从 stdin 或交互输入。`--retry` 和新问题、`--about` 互斥。`--current` 用于实体主题去向存疑（第 15.2 节）。缺省模型配置见下文 | `cli.qa-turn`，另有 `cli.qa-stream-event` |
 | `qa cancel <轮ID>` | 写 | 请求停止当前项目中的对应轮。请求已登记、已登记过或已结束各有状态，可重复调用 | `cli.qa-cancel`，轮 ID、`state=requested\|already_requested\|finished` |
 | `qa cite <轮ID> <引用ID>` | 只读 | 使用存下来的原锚点重新鉴权和定位，无任意路径或重搜项 | `cli.qa-citation`，`state=exact\|unavailable`，可用时给来源类型、对象 ID 和 `SourceLocation`，并返回可选的原文 `window` |
 
@@ -1496,7 +1499,7 @@ clairmap pipeline retry --segment parse --all
 | `finding show <发现 ID>` | 读 | `id` 必填；`--limit`、`--cursor`（证据分页） | `cli.finding-show` | — |
 | `finding marks` | 读 | `--entity <实体 ID>`（可重复）或 `--doc <文档 ID>`（可重复），二者选一，至多 500 个 | `cli.finding-marks` | — |
 | `finding decide <发现 ID…>` | 写 | `id` 1 至 1000 个；`--as confirmed\|fixed\|false-positive\|accepted\|reopen` 必填；`--reason <原因代码>`（`fixed`、`false-positive`、`accepted` 必填）；`--note <备注>`（至多 1 KiB）；`--until <日期>`（只与 `accepted` 一起） | `cli.finding-decide-result` | `finding_decision` |
-| `finding export` | 写 | `--out <文件>` 必填；`--format csv\|json`（缺省 `csv`）；`--rows finding\|evidence`（缺省 `finding`）；`--without-values`；与 `finding list` 相同的筛选（不含 `--limit`、`--cursor`、`--sort`） | `cli.finding-export-result` | `export` |
+| `finding export` | 写 | `--out <文件>` 必填；`--format csv\|json`（缺省 `csv`）；`--rows finding\|evidence`（缺省 `finding`）；`--without-values`；有实体筛选时可用 `--current`（第 15.2 节）；与 `finding list` 相同的筛选（不含 `--limit`、`--cursor`、`--sort`） | `cli.finding-export-result` | `export` |
 | `finding run` | 写（长操作） | 可选其一：`--all`、`--stale`、`--retry-failed`；`--budget-secs <秒>`（缺省不限） | `cli.finding-run` | `risk_analyze` |
 
 ```text

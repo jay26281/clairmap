@@ -8,7 +8,7 @@
   import type { LlmConfigList } from "../commands";
   import { label, t } from "../i18n";
   import { answerText, canCopy, citationNumbers, conditionsText, answerLabel, toolName, type QaAbout, type QaTurn } from "../qa";
-  import { ask, goneKey, goToSource, loadEarlier, openCitation, qa, retry, stop } from "../qa-state.svelte";
+  import { ask, goneKey, goToSource, loadEarlier, openCitation, qa, retry, retryCurrent, stop } from "../qa-state.svelte";
   import { windowParts } from "../graph";
   import { available, call, navigate, projectArchived, pushNotice } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
@@ -290,6 +290,13 @@
 
   <div class="qa-composer">
     <ErrorBox error={qa.error} />
+    {#if qa.error && qa.currentRetry && qa.currentRetry.conversation === qa.current}
+      <button type="button" disabled={qa.busy || projectArchived()} onclick={async () => {
+        const question = qa.currentRetry?.request.question;
+        if (draft === question) draft = "";
+        await retryCurrent();
+      }}>{t("entity.split.use_current")}</button>
+    {/if}
     {#if about}
       <div class="qa-about">
         <span class="muted">{t("qa.about")}</span>

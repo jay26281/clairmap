@@ -41,9 +41,11 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
             json!([successor])
         );
 
+        let mut uncertain = envelope.clone();
+        uncertain["error"]["advice"]["params"] = json!({"successor_entity_ids":[]});
+        assert_matches_schema("cli.envelope", &uncertain);
         for invalid in [
             json!({}),
-            json!({"successor_entity_ids":[]}),
             json!({"successor_entity_ids":[successor, successor]}),
             json!({"successor_entity_ids":[42]}),
         ] {
@@ -53,6 +55,16 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
         }
     }
     assert!(!path.exists());
+    let uncertain = s
+        .run(&["entity", "confirm", successor, "--json"])
+        .exits(15)
+        .envelope();
+    assert_eq!(
+        uncertain["error"]["advice"]["params"]["can_confirm_current"],
+        true
+    );
+    s.run(&["entity", "confirm", successor, "--current", "--json"])
+        .exits(0);
     assert_eq!(
         s.json_data(&["entity", "show", a])["entity"]["state"],
         "confirmed"
@@ -65,18 +77,16 @@ fn ers_005_reassigned_cli_warns_on_read_and_reports_both_current_ids() {
     s.init();
     let (root, x, successor) = split_entity_pair(&s, true);
     assert_eq!(root, x);
-    let notice = format!("这个编号在拆分时换了指向，原先那一方现在是 {successor}");
+    let notice = format!("编号 {x} 在拆分时换了指向，原先那一方现在是 {successor}。");
     let plain = s.run(&["entity", "show", &x]).exits(0);
     assert!(plain.stderr.contains(&notice) || plain.stdout.contains(&notice));
     let shown = s.run(&["entity", "show", &x, "--json"]).exits(0).envelope();
     assert_eq!(shown["data"]["entity"]["id"], x);
-    assert!(
-        shown["advice"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|advice| { advice["message"] == notice })
-    );
+    assert!(shown["advice"].as_array().unwrap().iter().any(|advice| {
+        advice["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(&notice))
+    }));
 
     let text = s.run(&["entity", "reject", &x]).exits(15);
     assert!(text.stderr.contains(&x));

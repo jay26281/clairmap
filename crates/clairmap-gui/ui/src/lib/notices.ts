@@ -2,7 +2,7 @@
 // 界面按代码配中文按钮；同类的只留最新一条，图谱这类过一会儿自己消失。认不出的代码照写核心的 message。
 // 普通文字提示（如主密钥的位置与备份建议）照原文显示、不自动消失。
 
-import type { CommandAdvice } from "./ipc";
+import type { CommandAdvice, Outcome } from "./ipc";
 
 /** 提示条上可以做的事。 */
 export type NoticeAction =
@@ -61,6 +61,12 @@ export function presentAdvice(advice: CommandAdvice): PresentedNotice {
     case "llm.provide_key":
     case "llm.configure_self_hosted":
       return { key: advice.code, text: advice.message, sticky: true, action: { kind: "models", config } };
+    case "entity.split_reassigned_id":
+      return {
+        key: `entity.split:${text(advice, "project") ?? ""}:${text(advice, "requested_entity_id") ?? ""}`,
+        text: advice.message,
+        sticky: true,
+      };
     case "extract.retry_failed":
       return { key: "extract", text: advice.message, sticky: false, action: { kind: "retry_failed" } };
     case "extract.continue":
@@ -68,6 +74,11 @@ export function presentAdvice(advice: CommandAdvice): PresentedNotice {
     default:
       return { key: advice.code, text: advice.message, sticky: true };
   }
+}
+
+/** 只在核心复核了当前一方并明确给出出路时允许手动重试。 */
+export function canConfirmCurrent(error: Outcome<unknown>["error"]): boolean {
+  return error?.code === "ENTITY_ID_SPLIT" && error.advice?.params?.can_confirm_current === true;
 }
 
 /** 普通文字提示：照原文，不自动消失。 */

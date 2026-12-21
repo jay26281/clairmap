@@ -11,8 +11,8 @@ use clairmap_contracts::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    Failure, Run, about_write_error, check_about, check_about_read, class, decision_error, elapsed,
-    encode_sources, kind, new_id, storage,
+    Failure, Run, about_write_error, check_about, check_about_read, check_confirmed_target, class,
+    decision_error, elapsed, encode_sources, kind, new_id, storage,
 };
 use crate::{
     infra::db::{AuditDetail, OpSpec, SqlError, WriteError, hex_lower},
@@ -71,7 +71,10 @@ impl Run<'_> {
                 return false;
             }
             if let Err(reason) = self.check_sources() {
-                match check_about_read(self.session, self.signer, turn.about.as_ref()) {
+                match check_about_read(self.session, self.signer, turn.about.as_ref(), self.current)
+                    .and_then(|split| {
+                        check_confirmed_target(split, self.confirmed).map_err(decision_error)
+                    }) {
                     Err(error) if error.code == ErrorCode::EntityIdSplit => {
                         split_error = Some(error);
                         denial = Some(QaReason::SourceChanged);
@@ -90,24 +93,31 @@ impl Run<'_> {
             };
             let digest = hex_lower(&Sha256::digest(body.as_bytes()));
             let written = self.session.db.write(spec().detail(detail()), |tx| {
-                check_about(
+                let split = check_about(
                     &tx.query_view(),
                     self.session,
                     self.signer,
                     turn.about.as_ref(),
+                    self.current,
                 )?;
+                let confirmed = split
+                    .as_ref()
+                    .is_some_and(|split| split.can_confirm_current());
+                check_confirmed_target(split, self.confirmed)?;
                 // 取消标记若先提交，整个准入事务回滚。
                 if !qa::admit(tx, turn, &id, self.model.revision(), body, &digest, &values)? {
                     return Err(SqlError::invalid_input("问答已经停止").into());
                 }
-                tx.set_detail(
-                    detail()
-                        .label("status", "admitted")
-                        .label("address", address_label(address))
-                        .count("request_bytes", body.len() as u64)
-                        .count("source_count", values.len() as u64)
-                        .count("project_items", values.len() as u64 + 1),
-                );
+                let mut audit = detail()
+                    .label("status", "admitted")
+                    .label("address", address_label(address))
+                    .count("request_bytes", body.len() as u64)
+                    .count("source_count", values.len() as u64)
+                    .count("project_items", values.len() as u64 + 1);
+                if confirmed {
+                    audit = audit.flag("confirmed_current_side", true);
+                }
+                tx.set_detail(audit);
                 Ok(())
             });
             match written {

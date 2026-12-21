@@ -42,6 +42,7 @@
   } from "../lib/findings";
   import { timeText } from "../lib/format";
   import { pickPaths } from "../lib/ipc";
+  import { canConfirmCurrent } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
   import { backgroundDoesRisk } from "../lib/pipeline";
@@ -391,16 +392,37 @@
   let exportForm = $state<{ format: ExportFormat; rows: ExportRows; withValues: boolean }>({ format: "csv", rows: "finding", withValues: true });
   let exporting = $state(false);
   let exportError = $state<Failure>(null);
+  let exportRetry = $state<(Record<string, unknown> & { project?: string }) | null>(null);
+
+  function toggleExport(): void {
+    exportOpen = !exportOpen;
+    exportError = null;
+    exportRetry = null;
+  }
 
   async function runExport(): Promise<void> {
+    const project = app.currentId;
     exportError = null;
+    exportRetry = null;
     const [out] = await pickPaths(exportForm.format === "csv" ? "save-csv" : "save-json");
-    if (!out) {
+    if (!out || project !== app.currentId || !exportOpen) {
       return;
     }
+    await writeExport(withProject(exportParams(filters, (arg) => hasArg("finding.export", arg), out, exportForm)));
+  }
+
+  async function writeExport(params: Record<string, unknown> & { project?: string }): Promise<void> {
+    exportRetry = null;
+    exportError = null;
     exporting = true;
-    const outcome = await call<FindingExportResult>("finding.export", withProject(exportParams(filters, (arg) => hasArg("finding.export", arg), out, exportForm)));
+    const outcome = await call<FindingExportResult>("finding.export", params);
     exporting = false;
+    if (params.project !== app.currentId || !exportOpen) {
+      return;
+    }
+    if (canConfirmCurrent(outcome.error)) {
+      exportRetry = params;
+    }
     exportError = outcome.ok ? null : (outcome.error ?? null);
     const data = outcome.data;
     if (outcome.ok && data) {
@@ -628,7 +650,7 @@
           {#each SORTS as sort (sort)}<option value={sort}>{label("findings.sort", sort)}</option>{/each}
         </select>
         {#if exportOn}
-          <button type="button" class="sm" aria-expanded={exportOpen} onclick={() => (exportOpen = !exportOpen)}>{t("findings.export")}</button>
+          <button type="button" class="sm" aria-expanded={exportOpen} onclick={toggleExport}>{t("findings.export")}</button>
         {/if}
         {#if examplesOn}
           <select aria-label={t("findings.filter.examples")} value={filters.examples ?? "include"} onchange={(event) => setFilter({ examples: event.currentTarget.value === "include" ? undefined : (event.currentTarget.value as FindingFilters["examples"]) })}>
@@ -679,9 +701,16 @@
           {#if !exportForm.withValues}<div class="muted small">{t("findings.export.values.off")}</div>{/if}
           <div class="row">
             <button type="button" class="primary" disabled={exporting} onclick={runExport}>{exporting ? t("findings.export.busy") : t("findings.export.run")}</button>
-            <button type="button" class="link" onclick={() => (exportOpen = false)}>{t("findings.export.cancel")}</button>
+            <button type="button" class="link" onclick={toggleExport}>{t("findings.export.cancel")}</button>
           </div>
           <ErrorBox error={exportError} />
+          {#if exportRetry && exportRetry.project === app.currentId}
+            <button type="button" disabled={exporting} onclick={() => {
+              if (exportRetry && exportRetry.project === app.currentId) {
+                void writeExport({ ...exportRetry, current: true });
+              }
+            }}>{t("entity.split.use_current")}</button>
+          {/if}
         </div>
       </div>
     {/if}
