@@ -164,6 +164,7 @@ fn run() -> Result<()> {
         "sandbox-matrix" => sandbox_matrix::run(&root, rest),
         "checks" => quick_checks(&root),
         "ci" => ci(&root, rest),
+        "ci-list-test-args" => ci_list_test_args(rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -373,6 +374,31 @@ fn append_test_filters(
     if !full {
         args.extend(["--skip".to_string(), SLOW_TEST_PREFIX.to_string()]);
     }
+}
+
+/// 临时验收入口：给逐名比对脚本提供同一份 Cargo 参数。
+fn ci_list_test_args(rest: &[String]) -> Result<()> {
+    let full = has_flag(rest, "--full");
+    let shard = TestShard::parse(rest)?;
+    let os = sandbox_matrix::Os::current();
+    let mut workspace = workspace_test_args(true, full, os);
+    append_test_filters(&mut workspace, full, os, shard);
+    let workers: Vec<_> = if shard.is_none_or(|shard| shard.k == 1) {
+        sandbox_matrix::worker_test_steps(os, true, &sandbox_matrix::musl_target(), full)
+            .into_iter()
+            .map(|mut args| {
+                append_test_filters(&mut args, full, os, None);
+                args
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    println!(
+        "{}",
+        serde_json::json!({"workspace": workspace, "workers": workers})
+    );
+    Ok(())
 }
 
 /// 秒级检查：格式、Schema、本体、需求、架构、追溯。`cargo xtask ci` 的开头与 `cargo xtask checks` 都走这里，

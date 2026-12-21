@@ -19,6 +19,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      validation:
+        description: 全档逐名核对
+        type: choice
+        options: [standard, observe]
+        default: standard
 
 permissions:
   contents: read
@@ -290,6 +296,11 @@ jobs:
           name: traceability
           path: target/traceability.md
           if-no-files-found: ignore
+
+  test-inventory:
+    name: 工作区与 worker 测试清单
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && inputs.validation == 'observe'
+    uses: ./.github/workflows/test-inventory.yml
 
   # 一次性运行器上的 Linux 沙箱用例（规范第 16.2、16.3 节）：root 的前置由下面的 sudo 步骤做，xtask 只核对、不满足即失败；
   # 测试本身以运行器的普通用户身份运行。
