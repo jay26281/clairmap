@@ -112,6 +112,14 @@ pub(crate) fn legacy_dictionary_jobs(
     Ok(jobs)
 }
 
+/// 历史分类也算。旧版发布正文时使用的是当时的分类。
+pub(crate) fn legacy_inventory_classification(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<bool, SqlError> {
+    store::legacy_inventory_classification(view, document)
+}
+
 /// 调用方已撤掉资料的最后一个活输入；按文档 ID 取消任务、退役候选。对象、其它资料、全局模板不动。
 /// 调用方负责审计并在同一事务更新权威生命周期（历史或删除）。
 #[allow(dead_code, reason = "10b 将在资料退役事务中调用")]

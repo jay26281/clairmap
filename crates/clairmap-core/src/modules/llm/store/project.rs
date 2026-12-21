@@ -180,6 +180,20 @@ pub(crate) fn legacy_dictionary_jobs(
     )
 }
 
+/// 旧版只有模型归为台账的资料可从正文或笔记分析收词。
+pub(crate) fn legacy_inventory_classification(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<bool, SqlError> {
+    view.query_i64(
+        "SELECT EXISTS (SELECT 1 FROM llm_candidate
+         WHERE document_id = ?1 AND task = 'classify' AND kind = 'classification'
+           AND label = 'category' AND value = 'inventory' AND state = 'accepted')",
+        &[document.into()],
+    )
+    .map(|exists| exists != 0)
+}
+
 /// 最近的任务（含已结束的），至多 `limit` 条，新的在前。
 pub(crate) fn recent_jobs(view: &Query<'_>, limit: u32) -> Result<Vec<JobRow>, SqlError> {
     view.query_all(

@@ -92,6 +92,20 @@ pub(crate) struct SourceReplacement<'a> {
     pub(crate) column_hints: &'a [ColumnHint],
 }
 
+/// 表头映射可发布的资料格，返回表块序号和列号。
+pub(super) fn header_data_cell(block: &parse::IrBlock) -> Option<(u32, u32)> {
+    let BlockKind::TableCell {
+        row: 1..,
+        column,
+        row_span: 1,
+        col_span: 1,
+    } = block.kind
+    else {
+        return None;
+    };
+    Some((block.parent_seq?, column))
+}
+
 /// 在生产者结束任务的审计事务内替换一个固定分区；调用方须先核对该提交仍是该分区最新的任务版本，
 /// 包括空替换。解析代次改变或已无当前 IR 时返回 `false`，不更新、不退役；无效事实让整个事务回滚。
 /// 与规则共用同事务派生接缝；无完整规则基线时也登记事实版本。
@@ -168,16 +182,8 @@ pub(crate) fn replace_source_mentions(
                     .filter(|value| !value.trim().is_empty())
                     .ok_or_else(|| SqlError::row_shape(0))?;
                 let header = if let Some(col) = &m.column {
-                    let BlockKind::TableCell {
-                        row: 1..,
-                        column,
-                        row_span: 1,
-                        col_span: 1,
-                    } = block.kind
-                    else {
-                        return Err(SqlError::row_shape(0));
-                    };
-                    let parent = block.parent_seq.ok_or_else(|| SqlError::row_shape(0))?;
+                    let (parent, column) =
+                        header_data_cell(&block).ok_or_else(|| SqlError::row_shape(0))?;
                     if let std::collections::btree_map::Entry::Vacant(entry) =
                         tables.entry((parent, column))
                     {

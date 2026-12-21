@@ -542,9 +542,8 @@ fn legacy_model_terms(
     Ok(terms)
 }
 
-/// 同一代中有表头收词证据，还需独立检查该词的其他潜在活来源。
-/// 提及可被替换、撤销或漏存。对有生产任务却没有该词发布证据的活资料，
-/// 只有完整且同代的输入能排除它；其中出现同词，或输入已无法复核，都算缺证。
+/// 逐词检查其他潜在活来源。解析记录独立于模型提及和完成任务，
+/// 两种模型记录同时缺失时，仍核对该资料的可发布输入。
 fn mark_missing_legacy_sources(
     view: &Query<'_>,
     terms: &mut BTreeMap<String, LegacyModelTerm>,
@@ -557,71 +556,99 @@ fn mark_missing_legacy_sources(
             .or_default()
             .push(job);
     }
-    for (document, jobs) in by_document {
-        if ingest::document_visibility(view, document)?
-            .is_some_and(|visibility| visibility != ingest::DocumentVisibility::Current)
-        {
-            continue;
-        }
-        let mut pending: BTreeMap<_, _> = terms
-            .iter_mut()
-            .filter(|(_, term)| {
-                term.has_source_evidence && !term.publications.contains_key(document)
-            })
-            .map(|(key, term)| (key.as_str(), term))
-            .collect();
-        if pending.is_empty() {
-            continue;
-        }
-        let Some(head) = parse::current_ir(view, document)?.filter(|head| {
-            jobs.iter()
-                .all(|job| job.generation == Some(head.generation))
-        }) else {
-            for term in pending.into_values() {
-                term.has_source_evidence = false;
-            }
-            continue;
+    let mut after = String::new();
+    while terms.values().any(|term| term.has_source_evidence) {
+        let page = parse::legacy_model_inputs_after(view, &after, 256)?;
+        let Some((last, _)) = page.last() else {
+            break;
         };
-        let header = jobs.iter().any(|job| job.header);
-        let body = jobs.iter().any(|job| !job.header);
-        let mut after = None;
-        let mut read = 0;
-        while !pending.is_empty() {
-            let blocks = parse::ir_blocks_after(view, document, head.generation, after, 256)?;
-            let Some(last) = blocks.last() else {
-                break;
-            };
-            after = Some(last.seq);
-            read += blocks.len() as u64;
-            for block in blocks {
-                match block.kind {
-                    BlockKind::TableCell { .. } if header => {
-                        if let Some(key) = model_term_key(block.text.trim())
-                            && let Some(term) = pending.remove(key.as_str())
-                        {
-                            term.has_source_evidence = false;
-                        }
+        after.clone_from(last);
+        for (document, superseded) in page {
+            let jobs = by_document.remove(document.as_str()).unwrap_or_default();
+            check_legacy_source_input(view, terms, &document, &jobs, superseded)?;
+        }
+    }
+    // 也检查已完成任务找不到已解析资料的情形。
+    for (document, jobs) in by_document {
+        check_legacy_source_input(view, terms, document, &jobs, false)?;
+    }
+    Ok(())
+}
+
+fn check_legacy_source_input(
+    view: &Query<'_>,
+    terms: &mut BTreeMap<String, LegacyModelTerm>,
+    document: &str,
+    jobs: &[&llm::LegacyDictionaryJob],
+    superseded: bool,
+) -> Result<(), SqlError> {
+    if ingest::document_visibility(view, document)?
+        .is_some_and(|visibility| visibility != ingest::DocumentVisibility::Current)
+    {
+        return Ok(());
+    }
+    let mut pending: BTreeMap<_, _> = terms
+        .iter_mut()
+        .filter(|(_, term)| term.has_source_evidence && !term.publications.contains_key(document))
+        .map(|(key, term)| (key.as_str(), term))
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    // 被取代的输入可能已删块，当前输入无法补证旧一代是否含有该词。
+    let Some(head) = parse::current_ir(view, document)?.filter(|head| {
+        !superseded
+            && head.blocks > 0
+            && jobs
+                .iter()
+                .all(|job| job.generation == Some(head.generation))
+    }) else {
+        for term in pending.into_values() {
+            term.has_source_evidence = false;
+        }
+        return Ok(());
+    };
+    let body =
+        jobs.iter().any(|job| !job.header) || llm::legacy_inventory_classification(view, document)?;
+    let mut after = None;
+    let mut read = 0;
+    while !pending.is_empty() {
+        let blocks = parse::ir_blocks_after(view, document, head.generation, after, 256)?;
+        let Some(last) = blocks.last() else {
+            break;
+        };
+        after = Some(last.seq);
+        read += blocks.len() as u64;
+        for block in blocks {
+            match block.kind {
+                BlockKind::TableCell { .. }
+                    if super::source::header_data_cell(&block).is_some() =>
+                {
+                    if let Some(key) = model_term_key(block.text.trim())
+                        && let Some(term) = pending.remove(key.as_str())
+                    {
+                        term.has_source_evidence = false;
                     }
-                    BlockKind::Table { .. } | BlockKind::TableCell { .. } => {}
-                    _ if body => {
-                        let text = fold_model_term(&block.text);
-                        pending.retain(|key, term| {
-                            if text.contains(*key) {
-                                term.has_source_evidence = false;
-                                false
-                            } else {
-                                true
-                            }
-                        });
-                    }
-                    _ => {}
                 }
+                BlockKind::Table { .. } | BlockKind::TableCell { .. } => {}
+                _ if body => {
+                    let text = fold_model_term(&block.text);
+                    pending.retain(|key, term| {
+                        if text.contains(*key) {
+                            term.has_source_evidence = false;
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+                _ => {}
             }
         }
-        if read != head.blocks {
-            for term in pending.into_values() {
-                term.has_source_evidence = false;
-            }
+    }
+    if read != head.blocks {
+        for term in pending.into_values() {
+            term.has_source_evidence = false;
         }
     }
     Ok(())

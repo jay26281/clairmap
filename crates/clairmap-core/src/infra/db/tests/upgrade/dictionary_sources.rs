@@ -819,6 +819,74 @@ fn llm_006_nfr_006_rework_a_later_write_does_not_hide_the_missing_first_publicat
     );
 }
 
+#[test]
+fn llm_006_nfr_006_header_label_cannot_keep_an_old_term_enabled() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(|db, keys, client, id| {
+            seed_screenshot_case(db, keys, client, id);
+            write_fixture(db, AuditAction::Import, |tx| seed_file(tx, LIVE_DOC));
+            write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+                old_header_publication(tx, LIVE_DOC, "person", &[CONTROL])?;
+                assert_eq!(
+                    tx.execute(
+                        "UPDATE prs_block SET text=?1 WHERE document_id=?2 AND seq=1",
+                        &[DELETED.into(), LIVE_DOC.into()],
+                    )?,
+                    1
+                );
+                old_dictionary(tx, PERSON, "person", PERSON_TITLE, &[DELETED, CONTROL])
+            });
+        }),
+        Some(|upgraded| {
+            let engine = upgraded.env.engine();
+            let list = command(
+                &engine,
+                "llm.dictionary-list",
+                json!({"project":upgraded.project_id}),
+            );
+            assert_eq!(
+                list["unknown_sources"]["count"].as_u64().unwrap_or(0),
+                0,
+                "列名与词条同名时仍能确认来源"
+            );
+            let rows = upgraded.session.db.read(states).unwrap();
+            assert!(rows.contains(&(DELETED.into(), false, Some("来源资料已注销".into()))));
+            assert_hits(
+                &engine,
+                upgraded,
+                &format!("{DELETED}\n{CONTROL}"),
+                &[CONTROL],
+            );
+        }),
+        None,
+        None,
+    );
+}
+
+#[test]
+fn llm_006_nfr_006_missing_first_publication_and_job_keep_term_enabled() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(|db, keys, client, id| {
+            seed_missing_first_publisher_with_later_write(db, keys, client, id);
+            write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+                assert_eq!(
+                    tx.execute(
+                        "DELETE FROM llm_job WHERE document_id=?1",
+                        &[LIVE_DOC.into()]
+                    )?,
+                    1
+                );
+                Ok(())
+            });
+        }),
+        Some(check_d200_missing_publication),
+        None,
+        None,
+    );
+}
+
 fn seed_d200_missing_publication(db: &Db, missing_middle_batch: bool) {
     write_fixture(db, AuditAction::Import, |tx| {
         for doc in [LIVE_DOC, FIRST_DOC, DELETED_DOC, MIDDLE_DOC] {

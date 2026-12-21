@@ -6,7 +6,7 @@ const { call, callBackground } = vi.hoisted(() => ({ call: vi.fn(), callBackgrou
 vi.mock("../lib/state.svelte", async (original) => ({
   ...await original<typeof import("../lib/state.svelte")>(),
   app: { currentId: "project", job: null },
-  available: (name: string) => name === "llm.dictionary-list",
+  available: (name: string) => name === "llm.dictionary-list" || name === "llm.dictionary-resume",
   call,
   callBackground,
   navigate: vi.fn(),
@@ -16,19 +16,12 @@ vi.mock("../lib/state.svelte", async (original) => ({
   withProject: (params: Record<string, unknown>) => ({ ...params, project: "project" }),
 }));
 
-// REQ: LLM-006
-test("在别的窗口撤销词表后，分析页定时更新来源未知提示", async () => {
-  const message = "2 条旧词条来源未知，注销资料不会停用它们。";
-  let revoked = false;
-  const respond = async (name: string) => {
-    if (name === "llm.queue") return { ok: true };
-    if (name === "llm.dictionary-list") {
-      return { ok: true, data: revoked ? {} : { unknown_sources: { count: 2, message, fix: "撤销词表提示" } } };
-    }
-    throw new Error(`测试未设置命令 ${name}`);
-  };
-  call.mockImplementation(respond);
-  callBackground.mockImplementation(respond);
+const message = "2 条旧词条来源未知，注销资料不会停用它们。";
+const collecting = "模型词表照常收集。";
+const beforeRevoke = { ok: true, data: { revoked: false, unknown_sources: { count: 2, message, fix: "撤销词表提示" } } };
+const afterRevoke = { ok: true, data: { revoked: true } };
+
+async function withPage(check: (root: HTMLElement) => Promise<void>): Promise<void> {
   vi.useFakeTimers();
   const root = document.createElement("div");
   document.body.appendChild(root);
@@ -36,15 +29,102 @@ test("在别的窗口撤销词表后，分析页定时更新来源未知提示",
   try {
     await vi.advanceTimersByTimeAsync(0);
     await tick();
+    await check(root);
+  } finally {
+    await unmount(view);
+    root.remove();
+    vi.useRealTimers();
+  }
+}
+
+function findButton(root: Node, label: string): HTMLButtonElement | undefined {
+  if (root instanceof Element && root.tagName === "BUTTON" && root.textContent?.trim() === label) {
+    return root as HTMLButtonElement;
+  }
+  for (const child of Array.from(root.childNodes)) {
+    const found = findButton(child, label);
+    if (found) return found;
+  }
+}
+
+// REQ: LLM-006
+test("在别的窗口撤销词表后，分析页定时更新来源未知提示", async () => {
+  let revoked = false;
+  const respond = async (name: string) => {
+    if (name === "llm.queue") return { ok: true };
+    if (name === "llm.dictionary-list") {
+      return revoked ? afterRevoke : beforeRevoke;
+    }
+    throw new Error(`测试未设置命令 ${name}`);
+  };
+  call.mockImplementation(respond);
+  callBackground.mockImplementation(respond);
+  await withPage(async (root) => {
     expect(root.textContent).toContain(message);
     revoked = true;
     await vi.advanceTimersByTimeAsync(10000);
     await tick();
     expect(root.textContent).not.toContain(message);
     expect(callBackground).toHaveBeenCalledWith("llm.dictionary-list", { project: "project" });
-  } finally {
-    await unmount(view);
-    root.remove();
-    vi.useRealTimers();
-  }
+  });
+});
+
+// REQ: LLM-006
+test("本页恢复收集后，另一窗口撤销会刷新词表状态", async () => {
+  let revoked = false;
+  const respond = async (name: string) => {
+    if (name === "llm.queue") return { ok: true };
+    if (name === "llm.dictionary-resume") return { ok: true, data: { revoked: false, changed: true } };
+    if (name === "llm.dictionary-list") return revoked ? afterRevoke : beforeRevoke;
+    throw new Error(`测试未设置命令 ${name}`);
+  };
+  call.mockImplementation(respond);
+  callBackground.mockImplementation(respond);
+  await withPage(async (root) => {
+    const resume = findButton(root, "恢复收集");
+    expect(resume).toBeDefined();
+    resume?.click();
+    await vi.advanceTimersByTimeAsync(0);
+    await tick();
+    expect(root.textContent).toContain(collecting);
+    revoked = true;
+    await vi.advanceTimersByTimeAsync(10000);
+    await tick();
+    expect(root.textContent).not.toContain(message);
+    expect(root.textContent).not.toContain(collecting);
+  });
+});
+
+// REQ: LLM-006
+test("词表查询比轮询间隔慢时，已返回的撤销结果仍会更新计数", async () => {
+  call.mockImplementation(async (name: string) => name === "llm.queue" ? { ok: true } : beforeRevoke);
+  callBackground.mockImplementation((name: string) => name === "llm.queue"
+    ? Promise.resolve({ ok: true })
+    : new Promise((resolve) => setTimeout(() => resolve(afterRevoke), 11000)));
+  await withPage(async (root) => {
+    expect(root.textContent).toContain(message);
+    await vi.advanceTimersByTimeAsync(21000);
+    await tick();
+    expect(root.textContent).not.toContain(message);
+  });
+});
+
+// REQ: LLM-006
+test("迟到的旧词表结果不会覆盖已采用的撤销结果", async () => {
+  call.mockImplementation(async (name: string) => name === "llm.queue" ? { ok: true } : beforeRevoke);
+  let reads = 0;
+  callBackground.mockImplementation((name: string) => {
+    if (name === "llm.queue") return Promise.resolve({ ok: true });
+    return ++reads === 1
+      ? new Promise((resolve) => setTimeout(() => resolve(beforeRevoke), 11000))
+      : Promise.resolve(afterRevoke);
+  });
+  await withPage(async (root) => {
+    expect(root.textContent).toContain(message);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(root.textContent).not.toContain(message);
+    await vi.advanceTimersByTimeAsync(1000);
+    await tick();
+    expect(root.textContent).not.toContain(message);
+  });
 });

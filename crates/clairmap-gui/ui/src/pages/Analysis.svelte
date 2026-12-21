@@ -21,9 +21,10 @@
   let showAll = $state(false);
   let error = $state<Problem>(null);
   let busy = $state(false);
-  let dictionary = $state<LlmModelDictionaryChange | null>(null);
+  let dictionary = $state<{ revoked: boolean; unchanged?: boolean } | null>(null);
   let dictionaryNotice = $state<LlmModelDictionaryUnknownSources>();
   let dictionaryRead = 0;
+  let dictionaryApplied = 0;
   let names = $state<Record<string, string>>({});
 
   const archived = $derived(projectArchived());
@@ -96,9 +97,14 @@
       return;
     }
     const read = ++dictionaryRead;
-    const outcome = await (background ? callBackground : call)<{ unknown_sources?: LlmModelDictionaryUnknownSources }>("llm.dictionary-list", withProject({}));
-    if (read === dictionaryRead && outcome.ok) {
-      dictionaryNotice = outcome.data?.unknown_sources;
+    const outcome = await (background ? callBackground : call)<{ revoked: boolean; unknown_sources?: LlmModelDictionaryUnknownSources }>("llm.dictionary-list", withProject({}));
+    if (read > dictionaryApplied && outcome.ok && outcome.data) {
+      dictionaryApplied = read;
+      const { revoked, unknown_sources } = outcome.data;
+      dictionaryNotice = unknown_sources;
+      if (dictionary?.revoked !== revoked) {
+        dictionary = { revoked };
+      }
     }
   }
 
@@ -112,9 +118,12 @@
       return;
     }
     error = outcome.ok ? null : (outcome.error ?? null);
-    dictionary = outcome.data ?? dictionary;
     if (outcome.data) {
-      if (outcome.data.revoked) {
+      const { revoked, changed } = outcome.data;
+      dictionary = { revoked, unchanged: !changed };
+      // 已完成的写入作废在它之前发出的词表读取，再发一次读取核对状态。
+      dictionaryApplied = ++dictionaryRead;
+      if (revoked) {
         dictionaryNotice = undefined;
       }
       void loadDictionary();
@@ -265,7 +274,7 @@
       </div>
       {#if dictionary}
         <div class="box">
-          {t(dictionary.revoked ? "analysis.dictionary.revoked" : "analysis.dictionary.collecting")}{#if !dictionary.changed}{t("analysis.dictionary.unchanged")}{/if}
+          {t(dictionary.revoked ? "analysis.dictionary.revoked" : "analysis.dictionary.collecting")}{#if dictionary.unchanged}{t("analysis.dictionary.unchanged")}{/if}
         </div>
       {/if}
     </section>

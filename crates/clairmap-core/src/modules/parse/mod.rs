@@ -1581,6 +1581,21 @@ pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<Stri
     store::current_documents(view, limit)
 }
 
+/// 分页读取曾有可发布文本块的资料，同时标明是否曾取代一代有块的输入。
+pub(crate) fn legacy_model_inputs_after(
+    view: &Query<'_>,
+    after: &str,
+    limit: u32,
+) -> Result<Vec<(String, bool)>, SqlError> {
+    view.query_all(
+        "SELECT document_id, MAX(state = 'superseded') FROM prs_result
+         WHERE document_id > ?1 AND blocks > 0 AND state IN ('current', 'superseded')
+         GROUP BY document_id ORDER BY document_id LIMIT ?2",
+        &[after.into(), limit.into()],
+        |row| Ok((row.get_text(0)?, row.get_i64(1)? != 0)),
+    )
+}
+
 /// HLC 的打包值 → RFC 3339（UTC，毫秒），与导入报告同一写法。
 fn hlc_text(packed: i64) -> String {
     crate::modules::ingest::rfc3339_hlc(packed)
