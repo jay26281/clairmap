@@ -35,14 +35,14 @@
 //!   `[…] ; …` 结合这段样本判定：有方括号时间标签或符合多行日志时间特征时计为日志，其余按带注释的节名处理。
 //!   节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
 //! - TSV 只看前 60 个非空完整行，无制表符的整行注释不计。至少两行同宽、至少两列，同宽的行达到三分之二才算表格。
-//! - `.conf` 的其他配置特征都未成立时，有效的 `requirepass` 和另外两种 Redis 专用指令可相互印证，交给 INI 解析器。
-
-use std::collections::BTreeSet;
+//!   行首缩进和行尾空白不提供列证据。排除带级别的短日志和配置指令，日期在其他列时仍可作为表格数据。
+//! - `.conf` 的其他配置特征都未成立时，单参数 `requirepass` 和另外两种参数有效的 Redis 专用指令可相互印证；
+//!   按第一个空白切开指令和值，仍记为 `ini`。
 
 use clairmap_contracts::ir::TextEncoding;
 use clairmap_contracts::worker::MagicFamily;
 
-use super::config::ConfigFormat;
+use super::config::{ConfigFormat, redis};
 use super::parsers::TextParser;
 use super::table::TableFormat;
 use super::{connection, keys, magic, plain, table};
@@ -228,8 +228,9 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
         // `.conf`、`.cfg`、`.cnf`、没有扩展名：按内容特征。
         if matches!(hint, "" | "conf" | "cfg" | "cnf")
             && let Some(format) = smells_like_config(head, encoding).or_else(|| {
-                (hint == "conf" && looks_like_redis_conf(&feature_text, whole_input))
-                    .then_some(ConfigFormat::Ini)
+                (hint == "conf"
+                    && redis::looks_like_conf(complete_nonempty_lines(&feature_text, whole_input)))
+                .then_some(ConfigFormat::Redis)
             })
         {
             return Decision::Parse {
@@ -245,8 +246,7 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
             let log = plain::looks_like_log(&feature_text);
             sniffed_log = hint.is_empty() && log;
             // .txt 的配置特征只用于排除表格，原有纯文本读法照常兜底。
-            if !log
-                && looks_like_tsv(&feature_text, whole_input)
+            if looks_like_tsv(&feature_text, whole_input)
                 && (hint.is_empty() || smells_like_config(head, encoding).is_none())
             {
                 return Decision::Parse {
@@ -382,48 +382,92 @@ fn complete_nonempty_lines(text: &str, complete: bool) -> impl Iterator<Item = &
 }
 
 fn looks_like_tsv(text: &str, complete: bool) -> bool {
-    let mut tabs: Vec<_> = complete_nonempty_lines(text, complete)
+    let rows: Vec<_> = complete_nonempty_lines(text, complete)
+        .map(str::trim)
         .filter(|line| {
-            let start = line.trim_start();
             line.contains('\t')
-                || !(start.starts_with(['#', ';'])
-                    || start.starts_with("//")
-                    || start.starts_with("--"))
+                || !(line.starts_with(['#', ';'])
+                    || line.starts_with("//")
+                    || line.starts_with("--"))
         })
+        .collect();
+    let mut tabs: Vec<_> = rows
+        .iter()
         .map(|line| table::count_unquoted_delimiters(line, '\t'))
         .collect();
     tabs.sort_unstable();
     // 容许表头前的一行说明或少数行缺尾列，同宽的行仍须足以区分偶尔出现的制表符。
-    tabs.chunk_by(|left, right| left == right)
+    if !tabs
+        .chunk_by(|left, right| left == right)
         .any(|same| same[0] > 0 && same.len() >= 2 && same.len() * 3 >= tabs.len() * 2)
+    {
+        return false;
+    }
+    let log_lines = rows.iter().filter(|line| tabbed_log_line(line)).count();
+    let nginx_lines = rows.iter().filter(|line| tabbed_nginx_line(line)).count();
+    if (log_lines >= 2 && log_lines * 2 > rows.len())
+        || (nginx_lines >= 2 && nginx_lines * 2 > rows.len())
+        || redis::looks_like_conf(rows.iter().copied())
+    {
+        return false;
+    }
+    // 日期可能只是后面的数据列。用首列核对常规日志形状，纯文本兜底仍看原来的完整行。
+    let first_columns = rows
+        .iter()
+        .map(|line| line.split_once('\t').map_or(*line, |(first, _)| first))
+        .collect::<Vec<_>>()
+        .join("\n");
+    !plain::looks_like_log(&first_columns)
 }
 
-fn looks_like_redis_conf(text: &str, complete: bool) -> bool {
-    // 三种不同的指令才足以区分 Redis 配置与单行说明，bind、port 等通用键不作佐证。
-    const DIRECTIVES: &[&str] = &[
-        "appendfsync",
-        "appendonly",
-        "databases",
-        "dbfilename",
-        "masterauth",
-        "maxmemory",
-        "maxmemory-policy",
-        "protected-mode",
-        "replicaof",
-        "requirepass",
-    ];
-    let mut found = BTreeSet::new();
-    for line in complete_nonempty_lines(text, complete) {
-        if let Some((key, value)) = line.trim_start().split_once(char::is_whitespace)
-            && !value.trim().is_empty()
-            && let Some(&directive) = DIRECTIVES
-                .iter()
-                .find(|item| key.eq_ignore_ascii_case(item))
-        {
-            found.insert(directive);
-        }
+fn tabbed_log_line(line: &str) -> bool {
+    fn level(field: &str) -> bool {
+        let field = field.trim().trim_matches(['[', ']']);
+        [
+            "TRACE", "DEBUG", "INFO", "WARN", "WARNING", "ERROR", "FATAL", "NOTICE", "CRITICAL",
+            "ALERT", "EMERG",
+        ]
+        .iter()
+        .any(|label| field.eq_ignore_ascii_case(label))
     }
-    found.contains("requirepass") && found.len() >= 3
+
+    let Some((first, rest)) = line.split_once('\t') else {
+        return false;
+    };
+    let first = first.trim();
+    if first.starts_with('[') && first.ends_with(']') && level(first) {
+        return true;
+    }
+    plain::line_has_stamp(first.as_bytes())
+        && (first
+            .split_ascii_whitespace()
+            .next_back()
+            .is_some_and(level)
+            || rest.split_once('\t').is_some_and(|(label, _)| level(label)))
+}
+
+fn tabbed_nginx_line(line: &str) -> bool {
+    let Some((key, value)) = line.split_once('\t') else {
+        return false;
+    };
+    matches!(
+        key.trim(),
+        "user"
+            | "worker_processes"
+            | "worker_connections"
+            | "pid"
+            | "error_log"
+            | "access_log"
+            | "listen"
+            | "server_name"
+            | "root"
+            | "include"
+            | "proxy_pass"
+            | "keepalive_timeout"
+    ) && value
+        .trim()
+        .strip_suffix(';')
+        .is_some_and(|argument| !argument.trim().is_empty())
 }
 
 /// 内容特征：是哪种结构化配置格式；不像为 `None`（按纯文本）。规则见模块文档。
@@ -668,6 +712,66 @@ mod tests {
             } => (parser, detected, encoding, extension_mismatch),
             other => panic!("不该是 {other:?}"),
         }
+    }
+
+    #[test]
+    fn prs_002_bug_24_review_edge_tabs_do_not_create_columns() {
+        let cases = [
+            "\t第一段。\n\n\t第二段。\n\n\t第三段。\n",
+            "\t甲|乙\n\t丙|丁\n",
+            "第一行\t \n第二行\t \n",
+        ];
+        let actual = cases.map(|input| parse_of(input.as_bytes(), Some("txt")).1);
+        assert_eq!(actual, ["text", "text", "text"], "边缘制表符不提供列证据");
+    }
+
+    #[test]
+    fn prs_002_bug_24_review_short_tabbed_logs_stay_text() {
+        let cases: [(&[u8], _); 2] = [
+            (b"[INFO]\tstarted\n[WARN]\tretry\n[ERROR]\tfailed", None),
+            (
+                b"2026-10-17 10:00:00\tINFO\tstart\n2026-10-17 10:00:01\tWARN\tretry",
+                Some("txt"),
+            ),
+        ];
+        let actual = cases.map(|(input, hint)| parse_of(input, hint).1);
+        assert_eq!(actual, ["text", "text"], "带日志级别的短记录应排除 TSV");
+    }
+
+    #[test]
+    fn prs_002_bug_24_review_dates_in_a_column_are_table_data() {
+        let input = "姓名\t日期\n张三\t2026-10-17\n李四\t2026-10-18\n王五\t2026-10-19\n";
+        for hint in [None, Some("txt")] {
+            assert_eq!(parse_of(input.as_bytes(), hint).1, "tsv");
+        }
+    }
+
+    #[test]
+    fn prs_002_bug_24_review_tabbed_directives_are_not_table_rows() {
+        let nginx = b"user\twww-data;\nworker_processes\tauto;\npid\t/run/nginx.pid;\n";
+        let redis = b"requirepass\tsample-value\nmaxmemory\t100mb\nappendonly\tyes\n";
+        let actual = [
+            parse_of(nginx, None).1,
+            parse_of(nginx, Some("txt")).1,
+            parse_of(redis, None).1,
+            parse_of(redis, Some("txt")).1,
+            parse_of(redis, Some("conf")).1,
+        ];
+        assert_eq!(actual, ["text", "text", "text", "text", "ini"]);
+    }
+
+    #[test]
+    fn prs_002_bug_24_review_redis_sniff_validates_directive_arguments() {
+        let cases = [
+            "requirepass sets the login password\nmaxmemory limits memory usage\nappendonly controls the log\n",
+            "requirepass sets the login password\nmaxmemory 100mb\nappendonly yes\n",
+            "requirepass sample-value\nmaxmemory giant\nappendonly yes\n",
+            "requirepass sample-value\nmaxmemory 100mb\nappendonly sometimes\n",
+            "requirepass sample-value\nmaxmemory 100mb\nappendonly yes\nport serves clients\n",
+            "requirepass sample-value\nmaxmemory 100mb\nappendonly yes\nport 6380\n",
+        ];
+        let actual = cases.map(|text| parse_of(text.as_bytes(), Some("conf")).1);
+        assert_eq!(actual, ["text", "text", "text", "text", "text", "ini"]);
     }
 
     #[test]

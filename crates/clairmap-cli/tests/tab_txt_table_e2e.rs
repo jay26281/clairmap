@@ -261,14 +261,11 @@ fn prs_002_tab_txt_matches_explicit_tsv_for_all_import_orders() {
 }
 
 #[test]
+#[ignore = "手工运行：设置 CLAIRMAP_TEST_PROD_WORKER_EXE 和 CLAIRMAP_TEST_LEGACY_WORKER_EXE（ec7bd111）"]
 fn prs_008_old_tab_txt_is_recognised_on_reparse() {
-    let Some(worker) = production_worker() else {
-        return;
-    };
-    let Some(old) = std::env::var_os("CLAIRMAP_TEST_LEGACY_WORKER_EXE") else {
-        eprintln!("跳过：未设置 CLAIRMAP_TEST_LEGACY_WORKER_EXE（ec7bd111 的生产 worker）");
-        return;
-    };
+    let worker = production_worker().expect("请设置 CLAIRMAP_TEST_PROD_WORKER_EXE");
+    let old = std::env::var_os("CLAIRMAP_TEST_LEGACY_WORKER_EXE")
+        .expect("请设置 CLAIRMAP_TEST_LEGACY_WORKER_EXE（ec7bd111 的生产 worker）");
     let sandbox = Sandbox::with_worker("tab-txt-reparse", Path::new(&old));
     sandbox.init();
     let project = project(&sandbox, "旧 TXT 升级");
@@ -418,4 +415,56 @@ fn ext_006_redis_requirepass_from_nested_archive_is_a_credential() {
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0]["type"], "plaintext_credential");
     assert_eq!(findings[0]["severity"], "high");
+}
+
+#[test]
+fn ext_006_redis_whitespace_preserves_credential_punctuation() {
+    let Some(worker) = production_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("redis-arguments", &worker);
+    sandbox.init();
+    let project = project(&sandbox, "Redis 指令参数");
+    let values = ["sample:value", "sample=="];
+    let paths = values.map(|value| {
+        let name = if value.ends_with('=') {
+            "equals.conf"
+        } else {
+            "colon.conf"
+        };
+        let content = format!("maxmemory 100mb\nappendonly yes\nrequirepass\t{value}\n");
+        write_file(&sandbox.src(), name, content.as_bytes())
+    });
+    let summary = sandbox.import_ok(
+        &[&paths[0], &paths[1]],
+        &["--project", &project, "--no-ocr", "--until", "extract"],
+    );
+    assert_eq!(summary["counts"]["imported"], 2);
+    for (path, value) in paths.iter().zip(values) {
+        let doc = summary["items"]
+            .as_array()
+            .expect("导入条目")
+            .iter()
+            .find(|item| {
+                item["path"]
+                    .as_str()
+                    .and_then(|path| Path::new(path).file_name())
+                    == path.file_name()
+            })
+            .and_then(|item| item["document_id"].as_str())
+            .expect("配置文档 ID");
+        let result = sandbox.json_data(&[
+            "mention",
+            "list",
+            "--doc",
+            doc,
+            "--entity-type",
+            "credential",
+            "--project",
+            &project,
+        ]);
+        let items = result["items"].as_array().expect("凭据提及");
+        assert_eq!(items.len(), 1);
+        assert!(items[0]["raw"].as_str() == Some(value), "应完整抽取配置值");
+    }
 }

@@ -234,6 +234,10 @@ fn rels(relationships: &[(&str, &str, &str, bool)]) -> Vec<u8> {
 /// 一份内容齐全的 xlsx：三张工作表（隐藏、深度隐藏）、隐藏行列、批注、文档属性、定义名称、嵌入对象与图片、
 /// 超链接、外部工作簿链接、数据连接、公式外部引用、保护标志。
 fn xlsx_sample() -> Vec<u8> {
+    zip_of(&xlsx_sample_parts())
+}
+
+fn xlsx_sample_parts() -> Vec<(String, Vec<u8>, bool)> {
     let mut entries = Vec::new();
     part(
         &mut entries,
@@ -371,7 +375,54 @@ fn xlsx_sample() -> Vec<u8> {
         "xl/media/image1.png",
         b"\x89PNG\r\n\x1a\nIMAGE",
     );
-    zip_of(&entries)
+    entries
+}
+
+#[test]
+fn prs_001_custom_properties_apply_the_cap_after_sorting() {
+    use std::fmt::Write as _;
+
+    for empty_name in [false, true] {
+        let mut xml = String::from(
+            r#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">"#,
+        );
+        for index in (0..MAX_CUSTOM_PROPERTIES + 2).rev() {
+            let value = if index == 0 { "" } else { "示例属性" };
+            write!(
+                xml,
+                r#"<property pid="{}" name="K{index:04}"><vt:lpwstr>{value}</vt:lpwstr></property>"#,
+                index + 2,
+            )
+            .expect("写入自定义属性");
+        }
+        if empty_name {
+            xml.push_str(
+                r#"<property pid="2000" name=""><vt:lpwstr>无名属性的值</vt:lpwstr></property>"#,
+            );
+        }
+        xml.push_str("</Properties>");
+        let mut parts = xlsx_sample_parts();
+        part(&mut parts, "docProps/custom.xml", xml.as_bytes());
+        let input = zip_of(&parts);
+        let first = run_workbook(&input, WorkbookFormat::Ooxml);
+        let second = run_workbook(&input, WorkbookFormat::Ooxml);
+        let keys: Vec<_> = first
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Metadata { name } => name.strip_prefix("custom."),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<_> = empty_name
+            .then(String::new)
+            .into_iter()
+            .chain((1..MAX_CUSTOM_PROPERTIES - usize::from(empty_name)).map(|i| format!("K{i:04}")))
+            .collect();
+        // 空值 K0000 占名额但不发块；没有键名的非空值仍能读到。
+        assert_eq!(keys, expected);
+        assert!(first.blocks == second.blocks, "两次发块的顺序与内容应一致");
+    }
 }
 
 /// 带一个伪造的 `xl/vbaProject.bin` 的 xlsx：宏标记为真；VBA 读不出来时标 partial_failure。

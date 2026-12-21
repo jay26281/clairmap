@@ -636,6 +636,28 @@ mod tests {
     }
 
     #[test]
+    fn prs_003_bug_24_review_redis_preserves_value_and_source_span() {
+        let exact = ["sample:value", "sample==", "sample\\", "\"sample value\""].map(|value| {
+            let text = format!("maxmemory 100mb\nappendonly yes\nrequirepass {value}\n");
+            let task = task_for(text.as_bytes(), Some("conf"));
+            let (head, done, blocks) = run_fake(text.as_bytes(), &task, 0);
+            assert_eq!(head.expect("ir-head").format.detected, "ini");
+            assert_eq!(done.status, DoneStatus::Ok);
+            blocks.iter().any(|block| {
+                matches!(&block.kind, BlockKind::KeyValue { key } if key == "requirepass")
+                    && block.text == value
+                    && block.locator.source_span.is_some_and(|span| {
+                        text.get(span.start as usize..span.end as usize) == Some(value)
+                    })
+            })
+        });
+        assert_eq!(
+            exact, [true; 4],
+            "值与原文区间应保留冒号、等号、反斜杠和引号参数"
+        );
+    }
+
+    #[test]
     fn prs_003_pkcs8_with_long_bmp_friendly_name_is_binary() {
         // OpenSSL 生成的 Ed25519 测试密钥，含 PKCS#9 friendlyName（BMPString）。
         let input = include_bytes!("keys/fixtures/long-friendly-name.p8");
