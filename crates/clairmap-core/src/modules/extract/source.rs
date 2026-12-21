@@ -14,7 +14,7 @@ use clairmap_rules::ids::mention_id_with;
 use clairmap_rules::noise::{NoiseContext, NoiseVerdict};
 
 use super::{ColumnHint, ExtractCommit, FactProducer, commit, store};
-use crate::infra::db::{SqlError, Tx};
+use crate::infra::db::{Query, SqlError, Tx};
 use crate::modules::{note, parse};
 
 const EXTRACTOR: &str = "clairmap.llm";
@@ -473,6 +473,15 @@ pub(super) fn merge_existing_model_hosts(tx: &mut Tx<'_>, doc: &str) -> Result<(
         store::retire_duplicate_host(tx, &model)?;
     }
     Ok(())
+}
+
+/// 为模板保存读取旧版的退役证据。调用方核对表头块与当前解析代次的归属。
+pub(crate) fn retired_model_headers_since(
+    view: &Query<'_>,
+    document: &str,
+    after: i64,
+) -> Result<HashMap<String, i64>, SqlError> {
+    store::retired_model_headers_since(view, document, EXTRACTOR, VERSION, after)
 }
 
 /// 撤销一个表头块拥有的模型提及，并还原同列规则提及的基础置信度；不退役规则提及。

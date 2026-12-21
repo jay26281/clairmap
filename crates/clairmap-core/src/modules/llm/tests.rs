@@ -30,6 +30,9 @@ use crate::modules::project;
 use crate::runtime::test_support::Env;
 use crate::{Engine, ProgressPhase};
 
+#[path = "template_drop_tests.rs"]
+mod template_drop_tests;
+
 // ---------------------------------------------------------------------------------------------
 // 假模型服务
 // ---------------------------------------------------------------------------------------------
@@ -1328,14 +1331,18 @@ fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locall
         confirm(),
         LlmTemplateSaveResult {
             columns: 2,
-            changed: true
+            changed: true,
+            removed_columns: Vec::new(),
+            restored_columns: Vec::new(),
         }
     );
     assert_eq!(
         confirm(),
         LlmTemplateSaveResult {
             columns: 2,
-            changed: false
+            changed: false,
+            removed_columns: Vec::new(),
+            restored_columns: Vec::new(),
         }
     );
 

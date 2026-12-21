@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "LlmTemplateColumn": {
+      "description": "模板确认范围内的一列，只有物理列号、已核对的类型与排除标记。",
+      "properties": {
+        "column": {
+          "description": "从 1 起算的物理列号。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "description": "映射类型。",
+          "type": "string"
+        },
+        "user_excluded": {
+          "description": "这次由用户手动排除，且原本会保存。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "column",
+        "label"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:clairmap:schema:cli.llm-template-preview-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "只读预览，供用户在确认前选择要保存的列。",
+  "properties": {
+    "columns": {
+      "description": "默认拟保存的列数。",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "if_columns": {
+      "description": "本次预览的列范围，作为确认保存的 `if_columns` 传回。",
+      "type": "string"
+    },
+    "included_columns": {
+      "description": "默认拟保存的列。",
+      "items": {
+        "$ref": "#/$defs/LlmTemplateColumn"
+      },
+      "type": "array"
+    },
+    "removed_columns": {
+      "description": "默认排除的列。",
+      "items": {
+        "$ref": "#/$defs/LlmTemplateColumn"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "columns",
+    "included_columns",
+    "removed_columns",
+    "if_columns"
+  ],
+  "title": "LlmTemplatePreviewResult",
+  "type": "object"
+}
