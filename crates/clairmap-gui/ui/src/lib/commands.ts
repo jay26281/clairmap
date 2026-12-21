@@ -1075,6 +1075,8 @@ export interface LlmQueueReport {
   paused: boolean;
   jobs: LlmJobView[];
   changed: number;
+  /** 输入已变（如重新解析）、当前没有候选、也没有新任务的资料份数；旧版核心不给，按 0。 */
+  stale_done?: number;
   eta_seconds?: number;
 }
 
@@ -1113,8 +1115,11 @@ export interface LlmCandidate {
 
 export interface LlmJobResult {
   job: LlmJobView;
+  /** 通过落地核对的候选数（不等于判为真）。 */
   accepted: number;
   rejected: number;
+  /** 结论为拿不准的命中判断数；旧版核心不给，按 0。 */
+  uncertain?: number;
   calls: number;
   output_tokens?: number;
   candidates: LlmCandidate[];

@@ -7,7 +7,7 @@
   import { timeText } from "../format";
   import { label, t } from "../i18n";
   import { BATCH_TYPE } from "../registry";
-  import { app, cancelCall, navigate, projectById, projectLabel, startParse } from "../state.svelte";
+  import { app, cancelCall, navigate, projectArchived, projectById, projectLabel, startAnalysis, startParse } from "../state.svelte";
   import Icon from "./Icon.svelte";
   import Overlay from "./Overlay.svelte";
   import PipelineSection from "./PipelineSection.svelte";
@@ -20,18 +20,26 @@
   const jobProject = $derived(app.job ? projectById(app.job.projectId) : null);
 
   // 模型任务的进度事件只是当前这个任务的块数：另取整个队列的进度，任务在跑时每 3 秒刷新一次。
+  // 打开面板时也取一次，看有没有“输入已变、当前没有候选”的资料（stale_done）；任务结束时再取一次。
   let queue = $state<LlmQueueReport | null>(null);
   const queued = $derived(queue ? queueProgress(queue.jobs) : null);
   const llmRunning = $derived(app.job?.kind === "llm" && app.job.projectId === app.currentId);
+  const stale = $derived(queue?.stale_done ?? 0);
+  let opened = false;
   $effect(() => {
-    if (!llmRunning || !available("llm.queue")) {
+    if (!available("llm.queue") || app.currentId === null) {
       return;
     }
     // 打开面板时取一次算用户发起的；之后每 3 秒的定时刷新是后台查询，不让闲置计时重新开始（负责人 2026-12-17 定）。
     const refresh = (background: boolean): void => {
       void (background ? callBackground : call)<LlmQueueReport>("llm.queue", withProject({})).then((outcome) => (queue = outcome.data ?? queue));
     };
-    refresh(false);
+    // 只有打开面板时那一次算用户发起的；任务开始、结束带出的重取是后台查询。
+    refresh(opened);
+    opened = true;
+    if (!llmRunning) {
+      return;
+    }
     const timer = setInterval(() => refresh(true), 3000);
     return () => clearInterval(timer);
   });
@@ -97,6 +105,16 @@
     <PipelineSection {source} />
   {:else}
     <div class="muted">{t("pipeline.pending.core")}</div>
+  {/if}
+  {#if stale > 0}
+    <!-- 输入已变的资料（ADR-0045 D155）：只给入口，不自动重跑；入口与语义分析页的一样，是 llm run --all。 -->
+    <div class="row">
+      <span>{t("analysis.stale", { count: stale })}</span>
+      {#if available("llm.run")}
+        <button type="button" class="sm" disabled={projectArchived() || app.job !== null} onclick={() => void startAnalysis({ all: true })}>{t("analysis.stale.rerun")}</button>
+      {/if}
+    </div>
+    <div class="muted small">{t("analysis.stale.cost")}</div>
   {/if}
 
   <h3>{t("activity.recent")}</h3>

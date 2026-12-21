@@ -1,7 +1,7 @@
 // 模型服务的显示与表单（gui.md 6.14 的“模型”、LLM-001、LLM-003、LLM-008）：档位、去向、速度、剩余时间的写法，
 // 与“加一个模型配置”的参数整理。API Key 不经这里：它只在输入框里，提交时直接交给 callWithPassword（LLM-001、红线 8）。
 
-import type { LlmCandidate, LlmConfigView, LlmJobView, LlmKind } from "./commands";
+import type { LlmCandidate, LlmConfigView, LlmJobResult, LlmJobView, LlmKind } from "./commands";
 
 /** 档位：能力档加资源级，如“2B 档”；没测过、也没手动指定时为空。 */
 export function tierText(config: Pick<LlmConfigView, "tier" | "resource_level">): string {
@@ -50,13 +50,32 @@ export function elapsedText(seconds: number): string {
   return `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`;
 }
 
-/** 队列的总进度：没结束的任务里已做完的块与总块数。 */
+/**
+ * 队列的总进度：没结束的任务里已做完的块与总块数。只有正在处理的任务算已做的块：暂停后回到排队的任务
+ * 恢复时从第 0 块重做（llm.md 第 114 行），按 0 计，和核心估时“按 M 块全算”同一口径，恢复后进度不会往回退。
+ */
 export function queueProgress(jobs: LlmJobView[]): { active: number; done: number; total: number } {
   const open = jobs.filter((job) => job.state === "queued" || job.state === "running" || job.state === "paused");
   return {
     active: open.length,
-    done: open.reduce((sum, job) => sum + job.chunks_done, 0),
+    done: open.reduce((sum, job) => sum + (job.state === "running" ? job.chunks_done : 0), 0),
     total: open.reduce((sum, job) => sum + job.chunks_total, 0),
+  };
+}
+
+/** 暂停前做了的块数：排队中（暂停后回到排队）且做过几块的任务给出 N，否则为空。恢复后这些块要重做。 */
+export function pausedChunks(job: LlmJobView): number | null {
+  return (job.state === "queued" || job.state === "paused") && job.chunks_done > 0 ? job.chunks_done : null;
+}
+
+/** 一次 llm.run 的完成计数：失败的任务本轮未发布，它的通过数与拿不准数不计入总数。 */
+export function runCounts(results: LlmJobResult[]): { done: number; failed: number; accepted: number; uncertain: number } {
+  const published = results.filter((result) => result.job.state !== "failed");
+  return {
+    done: published.length,
+    failed: results.length - published.length,
+    accepted: published.reduce((sum, result) => sum + result.accepted, 0),
+    uncertain: published.reduce((sum, result) => sum + (result.uncertain ?? 0), 0),
   };
 }
 
