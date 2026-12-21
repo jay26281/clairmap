@@ -3,10 +3,11 @@
 // REQ: GRF-007
 import { describe, expect, it } from "vitest";
 
-import { decideParams, type FindingItem, type FindingShow } from "./findings";
+import { decideParams, type FindingItem, type FindingList, type FindingShow } from "./findings";
 import {
   applyDecided,
   batchDraftAfterPicks,
+  changedSincePick,
   detailMatches,
   draftAfterDecide,
   draftForAction,
@@ -14,9 +15,11 @@ import {
   decideNoticeKey,
   initialDraft,
   jumpStillCurrent,
+  listAfterLoad,
   offPageCount,
   pickedIds,
   removePicked,
+  syncRowFromDetail,
   togglePicked,
   type DecideDrafts,
 } from "./finding-drafts";
@@ -203,5 +206,68 @@ describe("#301 处置成功的提示按动作写，回执同时回填“其他�
     expect(rows.map((row) => row.state)).toEqual(["confirmed", "false_positive"]);
     expect(detail.finding.state).toBe("confirmed");
     expect(detail.related.map((row) => row.state)).toEqual(["false_positive", "new"]);
+  });
+});
+
+describe("#303 别处改了状态，焦点回来、重新可见时重读", () => {
+  function page(items: FindingItem[], next?: string): FindingList {
+    return { items, coverage: { projection: "current", risk: "current", pending_documents: 0, stale_findings: 0 }, ...(next ? { next_cursor: next } : {}) } as FindingList;
+  }
+
+  it("焦点回来、重新可见都重读同一页列表、统计与详情，勾选与草稿不动", async () => {
+    const source = await readText("../pages/Findings.svelte");
+    expect(source).toMatch(/<svelte:window[^>]*onfocus=\{refreshOnReturn\}/);
+    expect(source).toMatch(/<svelte:document onvisibilitychange=\{onVisibility\} \/>/);
+    const visible = source.slice(source.indexOf("function onVisibility"));
+    expect(visible.slice(0, visible.indexOf("\n  }\n"))).toMatch(/document\.visibilityState === "visible"[\s\S]*refreshOnReturn\(\)/);
+    const body = source.slice(source.indexOf("function refreshOnReturn"));
+    const fn = body.slice(0, body.indexOf("\n  }\n"));
+    expect(fn).toMatch(/loadList\(pageCursor\)/);
+    expect(fn).toMatch(/loadStats\(\)/);
+    expect(fn).toMatch(/loadDetail\(selected\)/);
+    expect(fn).not.toMatch(/picked|drafts|setPicked/);
+  });
+
+  it("重读失败时留旧列表、旧游标并给错误，不清空", () => {
+    const prev = { list: page([item("f1")], "c3"), cursor: "c2" };
+    const failed = listAfterLoad(prev, "c2", { ok: false, error: { code: "IO", message: "读不到" } });
+    expect(failed.list?.items.map((entry) => entry.id)).toEqual(["f1"]);
+    expect(failed.cursor).toBe("c2");
+    expect(failed.error?.code).toBe("IO");
+    // 翻页失败：页码不能已经翻过去、内容还是旧页
+    const next = listAfterLoad(prev, "c3", { ok: false, error: { code: "IO", message: "读不到" } });
+    expect(next.cursor).toBe("c2");
+    const ok = listAfterLoad(prev, "c2", { ok: true, data: page([item("f1", { state: "confirmed" })]) });
+    expect(ok.list?.items[0]?.state).toBe("confirmed");
+    expect(ok.error).toBeNull();
+  });
+
+  it("重读之后跨页名单不丢、条数不变；已勾的条目状态或处置变了被标出", () => {
+    let picked = togglePicked([], item("f1"));
+    picked = togglePicked(picked, item("f2"));
+    picked = togglePicked(picked, item("f9"));
+    const fresh = [item("f1", { state: "confirmed", disposition: { disposition: "confirmed" } }), item("f2")];
+    expect(pickedIds(picked)).toEqual(["f1", "f2", "f9"]);
+    expect(offPageCount(picked, fresh)).toBe(1);
+    expect([...changedSincePick(picked, fresh)]).toEqual(["f1"]);
+    const reason = [item("f2", { state: "accepted", disposition: { disposition: "accepted", reason: "business_need" } })];
+    const accepted = togglePicked([], reason[0]!);
+    expect([...changedSincePick(accepted, [item("f2", { state: "accepted", disposition: { disposition: "accepted", reason: "compensating_control" } })])]).toEqual(["f2"]);
+  });
+
+  it("详情读到后回填同编号的列表行，列表行与详情一致", () => {
+    const rows = [item("f1"), item("f2")];
+    const shown: FindingShow = {
+      finding: item("f1", { state: "confirmed", disposition: { disposition: "confirmed" }, new_evidence_since_decision: 2 }) as FindingShow["finding"],
+      impact: [],
+      non_client_impact: [],
+      evidence: [],
+      evidence_counts: [],
+      decisions: [],
+      related: [],
+    };
+    expect(syncRowFromDetail(rows, shown)).toBe(true);
+    expect(rows[0]).toMatchObject({ state: "confirmed", disposition: { disposition: "confirmed" }, new_evidence_since_decision: 2 });
+    expect(rows[1]?.state).toBe("new");
   });
 });

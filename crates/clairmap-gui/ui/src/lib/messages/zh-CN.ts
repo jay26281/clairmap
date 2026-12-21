@@ -1641,6 +1641,7 @@ export const zhCN = {
   "findings.batch.clear": "取消选择",
   "findings.batch.offpage": "其中 {count} 条不在本页。",
   "findings.batch.remove": "从名单里移除",
+  "findings.batch.changed": "勾选后有了新决定",
   "findings.batch.limit": "一次至多处置 1000 条。",
   "findings.detail.type": "类型",
   "findings.detail.severity": "严重度",

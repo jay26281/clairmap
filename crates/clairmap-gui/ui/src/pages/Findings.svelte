@@ -42,6 +42,7 @@
   import {
     applyDecided,
     batchDraftAfterPicks,
+    changedSincePick,
     detailMatches,
     draftAfterDecide,
     draftForAction,
@@ -49,9 +50,11 @@
     decideNoticeKey,
     initialDraft,
     jumpStillCurrent,
+    listAfterLoad,
     offPageCount,
     pickedIds,
     removePicked,
+    syncRowFromDetail,
     togglePicked,
     type DecideDrafts,
     type PickedEntry,
@@ -113,7 +116,10 @@
       return;
     }
     const outcome = await call<FindingStats>("finding.stats", withProject({}));
-    stats = outcome.data ?? null;
+    // 没读到时留着上一次的计数（重读失败不清空）
+    if (outcome.ok) {
+      stats = outcome.data ?? null;
+    }
   }
   function statCount(list: { code: string; count: number }[] | undefined, code: string): number {
     return list?.find((entry) => entry.code === code)?.count ?? 0;
@@ -135,9 +141,11 @@
     if (mine !== listSeq) {
       return;
     }
-    list = outcome.data ?? null;
-    listError = outcome.ok ? null : (outcome.error ?? null);
-    pageCursor = cursor;
+    // 没读到时留着旧的一页与旧游标，只报错（#303）
+    const next = listAfterLoad({ list, cursor: pageCursor }, cursor, outcome);
+    list = next.list;
+    pageCursor = next.cursor;
+    listError = next.error;
     listLoading = false;
   }
 
@@ -195,6 +203,8 @@
     return picked.some((entry) => entry.id === id);
   }
   const offPage = $derived(offPageCount(picked, list?.items));
+  /** 勾选之后有了新决定的条目：只提醒，不拦（#303）。 */
+  const changedPicks = $derived(changedSincePick(picked, list?.items ?? []));
 
   // —— 详情 ——
   let detail = $state<FindingShow | null>(null);
@@ -209,10 +219,13 @@
     if (mine !== detailSeq) {
       return;
     }
-    detail = outcome.data ?? null;
+    // 重读同一条失败时留着读到过的详情，只报错
+    detail = outcome.data ?? (detailMatches(detail, id) ? detail : null);
     detailError = outcome.ok ? null : (outcome.error ?? null);
-    if (detail) {
-      void loadEvidence(detail.evidence, detail.evidence_counts);
+    if (outcome.data) {
+      // 列表行与详情一致：同编号的行改成详情里的状态与处置（#303）
+      syncRowFromDetail(list?.items, outcome.data);
+      void loadEvidence(outcome.data.evidence, outcome.data.evidence_counts);
     }
   }
 
@@ -246,7 +259,27 @@
   });
 
   function select(id: string): void {
+    if (id === selected) {
+      // 再点同一行：路由不变，照样重读一次详情
+      void loadDetail(id);
+      return;
+    }
     setRoute({ selected: id });
+  }
+
+  // —— 别处改了状态（命令行、另一个窗口）：拿回焦点、重新可见时重读（#303） ——
+  // 重读当前这一页（保留游标）、统计与详情；名单与两份草稿不动。不轮询。
+  function refreshOnReturn(): void {
+    void loadList(pageCursor);
+    void loadStats();
+    if (selected) {
+      void loadDetail(selected);
+    }
+  }
+  function onVisibility(): void {
+    if (document.visibilityState === "visible") {
+      refreshOnReturn();
+    }
   }
 
   // —— 证据：文件名与原文片段 ——
@@ -470,7 +503,8 @@
   });
 </script>
 
-<svelte:window bind:innerWidth={width} />
+<svelte:window bind:innerWidth={width} onfocus={refreshOnReturn} />
+<svelte:document onvisibilitychange={onVisibility} />
 
 {#snippet severityTag(severity: string)}
   <span class={`tag risk-${severity}`}>{label("finding.severity", severity)}</span>
@@ -731,6 +765,7 @@
               <span class="ell grow">{entry.title}</span>
               <span class="mono muted small">{entry.id}</span>
               <span class={`tag finding-${entry.state}`}>{label("finding.state", entry.state)}</span>
+              {#if changedPicks.has(entry.id)}<span class="tag warn-tag">{t("findings.batch.changed")}</span>{/if}
               <button type="button" class="icon-button" title={t("findings.batch.remove")} aria-label={t("findings.batch.remove")} onclick={() => setPicked(removePicked(picked, entry.id))}><Icon name="close" size={12} /></button>
             </li>
           {/each}

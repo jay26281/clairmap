@@ -1,6 +1,6 @@
 // 发现页的处置草稿与批量名单（gui.md 第 13.36 节）：单条与批量各用各的草稿，批量名单记下勾选时的样子。
 // 这里只放不依赖界面状态的纯函数，页面（pages/Findings.svelte）调用它们，测试直接测它们。
-import type { DecideAction, Disposition, DispositionReason, FindingItem, FindingShow, FindingState, Severity } from "./findings";
+import type { DecideAction, Disposition, DispositionReason, FindingItem, FindingList, FindingShow, FindingState, Severity } from "./findings";
 import type { MessageKey } from "./i18n";
 
 /**
@@ -133,6 +133,79 @@ export function applyDecided(rows: readonly FindingItem[] | undefined, detail: F
       row.state = state;
       changed += 1;
     }
+  }
+  return changed;
+}
+
+// —— 别处改了状态：重读与对比 ——
+
+/** 一页列表与它的游标。 */
+export interface ListPage {
+  list: FindingList | null;
+  cursor: string | undefined;
+}
+
+/**
+ * 读列表回来之后的样子（#303）：读到了就换成新的一页和它的游标；没读到（重读或翻页失败）
+ * 留着旧的一页和旧游标、给出错误，不清空、不写“没有发现”，页码也不会翻过去而内容还是旧页。
+ */
+export function listAfterLoad(
+  prev: ListPage,
+  requested: string | undefined,
+  outcome: { ok: boolean; data?: FindingList; error?: { code: string; message: string; hint?: string } },
+): ListPage & { error: { code: string; message: string; hint?: string } | null } {
+  if (outcome.ok && outcome.data) {
+    return { list: outcome.data, cursor: requested, error: null };
+  }
+  return { list: prev.list, cursor: prev.cursor, error: outcome.error ?? null };
+}
+
+function sameDecision(entry: PickedEntry, row: FindingItem): boolean {
+  return (
+    entry.state === row.state &&
+    entry.disposition?.disposition === row.disposition?.disposition &&
+    entry.disposition?.reason === row.disposition?.reason
+  );
+}
+
+/**
+ * 名单里勾选之后有了新决定的条目（#303）：在新读到的行里找得到、状态或处置与勾选时不同。
+ * 只用来提醒，不拦提交；找不到的（不在本页）不动。
+ */
+export function changedSincePick(picked: readonly PickedEntry[], rows: readonly FindingItem[]): Set<string> {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const changed = new Set<string>();
+  for (const entry of picked) {
+    const row = byId.get(entry.id);
+    if (row && !sameDecision(entry, row)) {
+      changed.add(entry.id);
+    }
+  }
+  return changed;
+}
+
+/**
+ * 详情读到之后，把同编号的列表行改成详情里的样子（状态、处置与标记），列表行与详情一致（#303）；返回改没改。
+ * 合并过的发现按请求的编号找行。
+ */
+export function syncRowFromDetail(rows: readonly FindingItem[] | undefined, detail: FindingShow): boolean {
+  const ids = new Set([detail.finding.id, ...(detail.requested_id ? [detail.requested_id] : [])]);
+  const fresh = detail.finding;
+  let changed = false;
+  for (const row of rows ?? []) {
+    if (!ids.has(row.id)) {
+      continue;
+    }
+    row.state = fresh.state;
+    if (fresh.disposition) {
+      row.disposition = { ...fresh.disposition };
+    } else {
+      delete row.disposition;
+    }
+    row.new_evidence_since_decision = fresh.new_evidence_since_decision;
+    row.acceptance_expired = fresh.acceptance_expired;
+    row.stale = fresh.stale;
+    changed = true;
   }
   return changed;
 }
