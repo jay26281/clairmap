@@ -257,14 +257,14 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
         // 超过配置文档上限就不再往下读：反正要退回行组分块（调用方从头流式处理）。先读完整个输入再判断会让
         // 内存随输入线性涨——1 GiB 的 `.json` 会一直读到取数配额用尽（最多输入长度的 16 倍）
         if raw.len() > common::MAX_DOCUMENT_BYTES {
-            return Ok(ConfigOutcome::Fallback);
+            return Ok(ConfigOutcome::fallback(Vec::new()));
         }
     }
     // 配额用尽时没读的字节：只在真的按配置解析成功时才计为略去（退回行组分块时由调用方从头处理）
     let unread = source.unread();
     // 配置文件不会到 1 GiB；真有这么大就不按配置解析（退回行组分块，那里是流式的）
     if raw.len() > common::MAX_DOCUMENT_BYTES {
-        return Ok(ConfigOutcome::Fallback);
+        return Ok(ConfigOutcome::fallback(Vec::new()));
     }
     let decoded = common::decode(&raw, encoding);
     let invalid = decoded.invalid;
@@ -297,12 +297,15 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     let lines = common::LineIndex::new(&text);
     if !collect(&text, &lines, format, &mut collected) {
         // 一个块都没发过：调用方从头按纯文本重来，并标 partial_failure
-        return Ok(ConfigOutcome::Fallback);
+        return Ok(ConfigOutcome::fallback(collected.external_refs));
     }
     let structured_count = collected.blocks.len();
     if let Some(missing) = collected.coverage.missing(&text, format) {
         if missing.needs_plain_text() {
-            return Ok(ConfigOutcome::CoverageFallback(missing));
+            return Ok(ConfigOutcome::Fallback {
+                missing: Some(missing),
+                external: collected.external_refs,
+            });
         }
         collected.quality.push(QualityFlag::PartialFailure);
         let coverage = std::mem::take(&mut collected.coverage);
@@ -379,10 +382,20 @@ fn collect(
 pub(crate) enum ConfigOutcome {
     /// 成功：计数、质量标记、外部引用（只记录，PRS-005）。
     Parsed(TextOutcome, Vec<WireExternalRef>),
-    /// 解析失败：调用方按 `clairmap.text` 的行组分块重来，并标 `partial_failure`。
-    Fallback,
-    /// 源文未完全交代。提示只携带首个未交代行号和总行数。
-    CoverageFallback(coverage::MissingLines),
+    /// 调用方按行组分块重来，另外发出已经确定的外部引用。
+    Fallback {
+        missing: Option<coverage::MissingLines>,
+        external: Vec<WireExternalRef>,
+    },
+}
+
+impl ConfigOutcome {
+    fn fallback(external: Vec<WireExternalRef>) -> Self {
+        Self::Fallback {
+            missing: None,
+            external,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -533,8 +546,11 @@ mod tests {
     fn parsed(outcome: Result<ConfigOutcome, ConnError>) -> (TextOutcome, Vec<WireExternalRef>) {
         match outcome.expect("会话不该出错") {
             ConfigOutcome::Parsed(outcome, refs) => (outcome, refs),
-            ConfigOutcome::Fallback => panic!("应当解析成功"),
-            ConfigOutcome::CoverageFallback(missing) => panic!(
+            ConfigOutcome::Fallback { missing: None, .. } => panic!("应当解析成功"),
+            ConfigOutcome::Fallback {
+                missing: Some(missing),
+                ..
+            } => panic!(
                 "逐行核对失败：首个未交代行 {}，共 {} 行",
                 missing.first, missing.count
             ),
@@ -544,7 +560,7 @@ mod tests {
     fn assert_fallback(outcome: Result<ConfigOutcome, ConnError>, blocks: &[WireBlock]) {
         assert!(matches!(
             outcome.expect("会话不该出错"),
-            ConfigOutcome::Fallback
+            ConfigOutcome::Fallback { missing: None, .. }
         ));
         assert!(blocks.is_empty(), "失败时不得产出半份结果");
     }
@@ -614,7 +630,7 @@ mod tests {
             assert!(
                 matches!(
                     outcome.unwrap(),
-                    ConfigOutcome::CoverageFallback(missing)
+                    ConfigOutcome::Fallback { missing: Some(missing), .. }
                         if missing.first == first && missing.count == 1
                 ),
                 "该格式应报告未被出块交代的源文：{format:?}"
@@ -656,12 +672,42 @@ mod tests {
                 pairs,
                 [
                     ("used".into(), "true".into()),
-                    ("array".into(), "[]".into()),
-                    ("object".into(), "{}".into())
+                    ("array".into(), "".into()),
+                    ("object".into(), "".into())
                 ],
                 "{format:?}"
             );
         }
+    }
+
+    #[test]
+    fn prs_007_properties_coverage_preserves_crlf_continuations_and_escaped_backslashes() {
+        let (outcome, blocks) = run(
+            ConfigFormat::Properties,
+            "path=C:\\\\\r\njoined=one,\\\r\n  two\\\\\r\nlast=ok\r\n",
+        );
+        let (outcome, _) = parsed(outcome);
+        let values = key_values(&blocks);
+        assert!(outcome.quality.is_empty());
+        assert_eq!(
+            values.iter().map(|v| v.1.as_str()).collect::<Vec<_>>(),
+            ["C:\\", "one,two\\", "ok"]
+        );
+        assert_eq!((values[1].2, values[1].3), (2, 3));
+    }
+
+    #[test]
+    fn prs_007_yaml_alias_coverage_preserves_the_source_name() {
+        let (outcome, blocks) = run(
+            ConfigFormat::Yaml,
+            "first: &example value\nalias: *example\na: 1\nb: 2\nc: 3\nd: 4\n",
+        );
+        parsed(outcome);
+        assert!(
+            key_values(&blocks)
+                .iter()
+                .any(|v| v.0 == "alias" && v.1 == "*example")
+        );
     }
 
     // REQ: PRS-007
@@ -1252,7 +1298,10 @@ mod tests {
                 &task,
             )
         };
-        assert!(matches!(outcome.unwrap(), ConfigOutcome::Fallback));
+        assert!(matches!(
+            outcome.unwrap(),
+            ConfigOutcome::Fallback { missing: None, .. }
+        ));
     }
 
     // REQ: PRS-003
@@ -1319,7 +1368,10 @@ mod tests {
                 &task,
             )
         };
-        assert!(matches!(outcome.unwrap(), ConfigOutcome::Fallback));
+        assert!(matches!(
+            outcome.unwrap(),
+            ConfigOutcome::Fallback { missing: None, .. }
+        ));
         assert!(
             source.handed <= common::MAX_DOCUMENT_BYTES + chunk,
             "只读到超过上限的那一块：{} 字节",

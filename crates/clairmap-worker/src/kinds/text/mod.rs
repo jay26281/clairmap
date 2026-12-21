@@ -285,8 +285,8 @@ where
                         parser_truncated.saturating_add(outcome.stats.truncated_texts);
                     quality.extend(outcome.quality);
                 }
-                fallback => {
-                    if let config::ConfigOutcome::CoverageFallback(missing) = fallback {
+                config::ConfigOutcome::Fallback { missing, external } => {
+                    if let Some(missing) = missing {
                         emitter.emit(sink, missing.notice("按纯文本处理"))?;
                     }
                     // 退回 `clairmap.text` 的行组分块：从头再读一遍。
@@ -298,6 +298,9 @@ where
                         parser_truncated.saturating_add(outcome.stats.truncated_texts);
                     quality.extend(outcome.quality);
                     push_flag(&mut quality, QualityFlag::PartialFailure);
+                    if !external.is_empty() {
+                        emitter.refs(sink, external)?;
+                    }
                 }
             }
         }

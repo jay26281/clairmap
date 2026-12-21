@@ -46,9 +46,6 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             let content_end = end + trailing - usize::from(odd);
             logical.extend_from_slice(&bytes[start..content_end]);
             if !odd || pos >= bytes.len() {
-                if odd {
-                    // 文件在续行上结束：那个反斜杠是最后一个字节
-                }
                 logical_end = content_end;
                 break;
             }

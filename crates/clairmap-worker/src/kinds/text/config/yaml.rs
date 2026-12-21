@@ -1,7 +1,7 @@
 //! YAML（`clairmap.config`）：`saphyr-parser` 的事件（非递归、带字节位置的 `Span`）加自写的注释扫描。
 //!
 //! - 每个叶子标量一个 `key_value`：映射的键进路径（点连接），序列元素是 `[i]`；块标量（`|`、`>`）是叶子；
-//! - 没有叶子的命名流式容器保留原文和键路径；
+//! - 没有叶子的命名流式容器保留键路径和定位，空文本表示没有标量值；
 //! - 嵌套（映射 / 序列的层级）超过 [`CONFIG_MAX_DEPTH`]、扫描错误：失败（整份退回行组分块）；
 //! - 注释：`saphyr-parser` 不产出注释事件，所以这里另扫一遍——每行找一个不在单引号、双引号或块标量内部的 `#`
 //!   （须在行首或空白之后），到行尾为止是一条 `paragraph`；
@@ -112,8 +112,15 @@ impl<'a> Collector<'a> {
                     (Some(b'['), Some(b']')) | (Some(b'{'), Some(b'}'))
                 )
             {
-                // 空流式容器没有标量事件。用容器原文保留它的键，包括只有空子容器的情形。
-                common::emit_leaf(self.out, self.lines, &self.path, raw, start, closing + 1);
+                // 定界符是语法，注释由扫描器单独出段落。容器区间只用于定位。
+                common::emit_labeled_leaf(
+                    self.out,
+                    self.lines,
+                    &self.path,
+                    None,
+                    "",
+                    start..closing + 1,
+                );
             }
             if self.out.accounted_blocks() > before {
                 self.out.coverage.mark(key_start..key_end);

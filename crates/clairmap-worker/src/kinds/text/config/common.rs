@@ -470,10 +470,11 @@ pub(crate) fn emit_leaf(
     start: usize,
     end: usize,
 ) {
+    out.coverage.mark(start..end);
     emit_labeled_leaf(out, lines, path, None, value, start..end);
 }
 
-/// 配对语法用标签覆盖末段。源定位与旧键路径仍来自值所在的块。
+/// 配对语法用标签覆盖末段。源定位可以跨过不属于值的内容，由调用方标记实际已交代的区间。
 pub(crate) fn emit_labeled_leaf(
     out: &mut Collected,
     lines: &LineIndex,
@@ -482,7 +483,6 @@ pub(crate) fn emit_labeled_leaf(
     value: &str,
     range: std::ops::Range<usize>,
 ) {
-    out.coverage.mark(range.clone());
     if out.full() {
         out.note_omitted(value.len());
         return;

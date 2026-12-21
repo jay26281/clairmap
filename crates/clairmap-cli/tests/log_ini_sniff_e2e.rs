@@ -21,6 +21,351 @@ fn sandbox_with_prod_worker(tag: &str) -> Option<Sandbox> {
 }
 
 #[test]
+fn prs_007_eq_assignments_keep_review_configs_structured() {
+    let Some(sandbox) = sandbox_with_prod_worker("config-ratio-bands") else {
+        return;
+    };
+    // 第五遍初验的 20 份配置。口令用合成值替换。
+    let cases = [
+        (
+            "profile.ini",
+            "[profile team/dev]\nregion=west\nclient_secret=VALUE\noutput=json",
+            3,
+        ),
+        (
+            "service.ini",
+            "[service@blue]\nport=8450\nsecret=VALUE\nuser=ops\ntls=on",
+            4,
+        ),
+        (
+            "tenant.ini",
+            "[tenant]\nserver=app.invalid\npassword=VALUE\noptions[]=keepalive\ntimeout=30",
+            4,
+        ),
+        (
+            "mirror.ini",
+            "[mirror]\nbaseurl=local\nmirror[0]=node\nsecret=VALUE\nverify=true\npriority=2",
+            5,
+        ),
+        (
+            "datasource.ini",
+            "[datasource]\nusername=ops\npassword=VALUE\n[optional]",
+            2,
+        ),
+        (
+            "paths.ini",
+            "[storage]\nname=cache\nsecret=VALUE\npath=/srv/cache\npermissions=private\n[aliases]",
+            4,
+        ),
+        (
+            "php.ini",
+            "[client]\nusername=ops\npassword=VALUE\nhost=local\nflags[]=compact\nflags[]=tls\nport=9000",
+            6,
+        ),
+        (
+            "standard.ini",
+            "[app]\n\n; Maintenance note: x=y\n# active profile\npassword=VALUE\nmode=stable",
+            2,
+        ),
+        (
+            "winscp.ini",
+            "[Sessions\\ops%20qa]\nHostName=test.invalid\nUserName=viewer\nPassword=VALUE\nPortNumber=2222",
+            4,
+        ),
+        (
+            "winscp-long.ini",
+            "[Sessions\\ops%20qa]\nHostName=lab.invalid\nUserName=viewer\nPassword=VALUE\nPortNumber=2222\nFSProtocol=2\nPingInterval=60",
+            6,
+        ),
+        (
+            "session.xsh",
+            "[CONNECTION:AUTHENTICATION]\nUserName=viewer\nPassword=VALUE\nMethod=PASSWORD\n[CONNECTION:PROXY]",
+            3,
+        ),
+        (
+            "session-long.xsh",
+            "[CONNECTION]\nHost=dev.invalid\nPort=2222\n[CONNECTION:AUTHENTICATION]\nUserName=viewer\nPassword=VALUE\n[CONNECTION:PROXY]",
+            4,
+        ),
+        (
+            "bookmarks.mxtsessions",
+            "[Bookmarks]\nSubRep=Team\nImgNum=42\nqa@node=ssh\n[Credentials]\nPassword=VALUE",
+            4,
+        ),
+        (
+            "backup.mxtsessions",
+            "[Bookmarks]\nSubRep=Lab\nqa@node=ssh\n[Credentials]\nPassword=VALUE",
+            3,
+        ),
+        (
+            "proxy.conf",
+            "[proxy]\nserver=qa.invalid\nshared_secret=VALUE\n[failover]",
+            2,
+        ),
+        (
+            "radius.conf",
+            "[client:lab]\nsecret=VALUE\nport=1812\nmode=safe\n[backup]",
+            3,
+        ),
+        (
+            "client.conf",
+            "[client]\nsecret=VALUE\nport=4422\nmode=dev\naddress[0]=localhost\nsecure=yes",
+            5,
+        ),
+        (
+            "pool.conf",
+            "[pool]\nuser=ops\npassword=VALUE\nserver=qa.invalid\n[pool@standby]\nserver=reserve.invalid\nmode=cold",
+            5,
+        ),
+        (
+            "cluster.conf",
+            "[cluster]\nclient_secret=VALUE\npeer[0]=test.invalid\npeer[1]=test2.invalid\nretry=2\nmode=manual\nport=8989\nkeepalive=1",
+            7,
+        ),
+        (
+            "plain.conf",
+            "[backup]\nuser=viewer\npassword=VALUE\nretry=3",
+            3,
+        ),
+    ];
+    let mut paths = Vec::new();
+    use std::fmt::Write as _;
+    for (index, (name, text, _)) in cases.iter().enumerate() {
+        let mut input = String::new();
+        if name.ends_with(".conf") {
+            for line in 0..44 {
+                let comment = if line % 2 == 0 { '#' } else { ';' };
+                writeln!(
+                    input,
+                    "{comment} archived profile {line:02} {}",
+                    "note = optional; ".repeat(10)
+                )
+                .unwrap();
+            }
+        }
+        let fake = if name.ends_with(".xsh") {
+            format!("xAuazQlp2m64Demo20{index:02}==")
+        } else {
+            format!("ExampleQap{index:02}Z489")
+        };
+        writeln!(input, "{}", text.replace("VALUE", &fake)).unwrap();
+        paths.push(write_file(&sandbox.src(), name, input.as_bytes()));
+    }
+    let imported = sandbox.import_ok(&paths.iter().map(PathBuf::as_path).collect::<Vec<_>>(), &[]);
+    let mut failures = Vec::new();
+    for (name, _, keys) in cases {
+        let doc = imported_document(&imported, name);
+        let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+        let blocks = detail["content"]["blocks"].as_array().expect("正文块");
+        let actual = blocks
+            .iter()
+            .filter(|b| b["kind"]["type"] == "key_value")
+            .count();
+        let credentials = mentions_of(&sandbox, doc, "credential");
+        if actual != keys || credentials != 1 {
+            failures.push((name, actual, keys, credentials));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "配置、实际键、预期键、凭据：{failures:?}"
+    );
+}
+
+#[test]
+fn prs_007_log_labels_dont_supply_ini_keys() {
+    let Some(sandbox) = sandbox_with_prod_worker("ini-log-labels") else {
+        return;
+    };
+    let cases = [
+        (
+            "warn.conf",
+            "[WARN];retry\nid=23\nstate=ready\njob=9\nrc=22\n[db]\n",
+            "WARN.",
+        ),
+        (
+            "omitted.conf",
+            "[WARN];retry\nid=23\nstate=ready\nDISCONNECT\nRESTART\n[db]\n",
+            "WARN.",
+        ),
+        (
+            "clock.ini",
+            "[03]\nid=23\nstate=ready\njob=9\nrc=22\nnext=yes\ntask=1\nlast=8\n",
+            "03.",
+        ),
+        (
+            "short-clock.ini",
+            "[3:15];retry\nid=23\nstate=ready\njob=9\nrc=22\nnext=yes\ntask=1\nlast=8\n",
+            "3:15.",
+        ),
+        (
+            "critical.ini",
+            "[CRITICAL]\nid=23\nstate=ready\njob=9\nrc=22\nnext=yes\ntask=1\nlast=8\n",
+            "CRITICAL.",
+        ),
+    ];
+    for (name, input, prefix) in cases {
+        let path = write_file(&sandbox.src(), name, input.as_bytes());
+        let imported = sandbox.import_ok(&[&path], &[]);
+        let doc = imported_document(&imported, name);
+        let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+        let blocks = detail["content"]["blocks"].as_array().expect("正文块");
+        assert!(
+            !blocks.iter().any(|b| b["kind"]["key"]
+                .as_str()
+                .is_some_and(|k| k.starts_with(prefix))),
+            "{name} 从伪节派生了键"
+        );
+    }
+}
+
+#[test]
+fn ext_006_named_empty_config_collections_do_not_create_credentials() {
+    let Some(sandbox) = sandbox_with_prod_worker("empty-config-collections") else {
+        return;
+    };
+    let cases = [
+        (
+            "empty.json",
+            "{\"password\": [], \"secret\": {}, \"nested\": {\"password\": [[], {}]}}",
+        ),
+        (
+            "empty.yaml",
+            "password: []\nsecret: {}\nnested:\n  password: [[], {}]\n",
+        ),
+        (
+            "commented.yaml",
+            "password: [ # 192.0.2.89\n  ]\nsecret: {}\n",
+        ),
+    ];
+    let paths: Vec<_> = cases
+        .iter()
+        .map(|(name, text)| write_file(&sandbox.src(), name, text.as_bytes()))
+        .collect();
+    let imported = sandbox.import_ok(&paths.iter().map(PathBuf::as_path).collect::<Vec<_>>(), &[]);
+    let mut failures = Vec::new();
+    for (name, _) in cases {
+        let doc = imported_document(&imported, name);
+        let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+        let blocks = detail["content"]["blocks"].as_array().expect("正文块");
+        let keys = blocks
+            .iter()
+            .filter(|b| b["kind"]["type"] == "key_value" && b["text"] == "")
+            .count();
+        let credentials = mentions_of(&sandbox, doc, "credential");
+        let ips = mentions_of(&sandbox, doc, "ip");
+        let comments = blocks
+            .iter()
+            .filter(|b| {
+                b["kind"]["type"] == "paragraph"
+                    && b["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("192.0.2.89"))
+            })
+            .count();
+        let expected = if name == "commented.yaml" {
+            (2, 0, 1, 1)
+        } else {
+            (3, 0, 0, 0)
+        };
+        if (keys, credentials, ips, comments) != expected {
+            failures.push((name, keys, credentials, ips, comments));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "文件、空值键、凭据、IP、IP 注释：{failures:?}"
+    );
+}
+
+#[test]
+fn prs_005_xml_coverage_fallback_keeps_external_ref_warning() {
+    let Some(sandbox) = sandbox_with_prod_worker("xml-fallback-ref") else {
+        return;
+    };
+    let input = "<?xml-stylesheet href=\"https://assets.example.invalid/one.xsl\"?>\n<?xml-model href=\"MarkModel.rng\"?>\n<root>ok</root>\n";
+    let path = write_file(&sandbox.src(), "style.xml", input.as_bytes());
+    let imported = sandbox.import_ok(&[&path], &[]);
+    let doc = imported_document(&imported, "style.xml");
+    let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+    let blocks = detail["content"]["blocks"].as_array().expect("正文块");
+    assert!(blocks.iter().any(|b| {
+        b["kind"]["name"] == "config.line_coverage"
+            && b["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("按纯文本处理"))
+    }));
+    assert_eq!(
+        imported["parse"]["warnings"]["external_refs"], 1,
+        "导入告警应保留样式表引用"
+    );
+}
+
+#[test]
+fn prs_007_xml_and_dotenv_coverage_keeps_actual_source_content() {
+    let Some(sandbox) = sandbox_with_prod_worker("config-coverage-markers") else {
+        return;
+    };
+    let cases = [
+        (
+            "pi.xml",
+            "<root>start\n<?processing MarkIgnored?>\nend</root>\n",
+            "MarkIgnored",
+        ),
+        (
+            "close.xml",
+            "<root>\n<MarkEmpty></MarkEmpty>\n<other>ok</other>\n</root>\n",
+            "MarkEmpty",
+        ),
+        (
+            "quote.env",
+            "APP=\"hello\" # MarkComment\nNEXT=ok\n",
+            "MarkComment",
+        ),
+    ];
+    let paths: Vec<_> = cases
+        .iter()
+        .map(|(name, text, _)| write_file(&sandbox.src(), name, text.as_bytes()))
+        .collect();
+    let imported = sandbox.import_ok(&paths.iter().map(PathBuf::as_path).collect::<Vec<_>>(), &[]);
+    let mut failures = Vec::new();
+    for (name, _, marker) in cases {
+        let doc = imported_document(&imported, name);
+        let found = sandbox.json_data(&["search", "text", marker, "--doc", doc]);
+        if found["hits"].as_array().expect("检索结果").is_empty() {
+            failures.push(name);
+        }
+    }
+    assert!(failures.is_empty(), "源文标记查不到：{failures:?}");
+}
+
+fn imported_document<'a>(imported: &'a Value, name: &str) -> &'a str {
+    imported["items"]
+        .as_array()
+        .expect("导入项")
+        .iter()
+        .find_map(|item| {
+            let path = item["path"].as_str()?;
+            if Path::new(path).file_name()?.to_str()? == name {
+                item["document_id"].as_str()
+            } else {
+                None
+            }
+        })
+        .expect("文档 ID")
+}
+
+fn mentions_of(sandbox: &Sandbox, doc: &str, kind: &str) -> usize {
+    let mentions = sandbox.json_data(&["mention", "list", "--doc", doc, "--limit", "1000"]);
+    mentions["items"]
+        .as_array()
+        .expect("提及列表")
+        .iter()
+        .filter(|item| item["type"] == kind)
+        .count()
+}
+
+#[test]
 fn ext_006_securecrt_description_keeps_the_session_credential_searchable() {
     // REQ: PRS-007
     let Some(sandbox) = sandbox_with_prod_worker("securecrt-description") else {
@@ -103,7 +448,7 @@ fn prs_007_unowned_ini_sections_fall_back_with_a_line_count_and_searchable_body(
             2,
         ),
         ("clock-short", "[WARN];retry\n\n[16:52]\nid=53", 1, 2),
-        ("empty-last.cnf", "[TRACE]; closed\nid: 98\n[db]\n", 3, 1),
+        ("empty-last.cnf", "[TRACE]; closed\nid: 98\n[db]\n", 1, 2),
         ("clock-inline.conf", "[DEBUG];done\n[06:41]\nstep: 63", 1, 2),
     ];
     for (name, input, first, count) in cases {
@@ -167,23 +512,29 @@ fn prs_007_ini_line_coverage_preserves_keys_up_to_the_ratio_limit() {
         "[layout{compatibility}]",
         "[layout{extra}]",
         "[layout{future}]",
+        "[layout{preview}]",
     ];
     // 统计非空正文行，独立注释不影响比例。
     let cases = [
-        ("below.ini", 2, 10, true),    // 2/13
-        ("at.ini", 1, 4, true),        // 1/6
-        ("above.ini", 1, 3, false),    // 1/5
-        ("majority.ini", 3, 1, false), // 3/5
+        ("below.ini", 2, 10, " ", true),     // 2/13
+        ("at.ini", 1, 4, " ", true),         // 1/6
+        ("above.ini", 1, 3, " ", false),     // 本应略去的裸行不把 1/5 稀释到 1/6
+        ("majority.ini", 3, 1, " ", false),  // 3/5
+        ("at-half.ini", 3, 2, "=", true),    // 3/6
+        ("over-half.ini", 4, 2, "=", false), // 4/7
     ];
-    for (name, missing, keys, supplement) in cases {
+    for (name, missing, keys, separator, supplement) in cases {
         let mut input = String::from("# 兼容性对照\n\n");
         for line in &unknown[..missing] {
             input.push_str(line);
             input.push('\n');
         }
+        if name == "above.ini" {
+            input.push_str("DISCONNECT\n");
+        }
         input.push_str("[db]\n");
         for index in 0..keys {
-            input.push_str(&format!("field{index}=value{index}\n"));
+            input.push_str(&format!("field{index}{separator}value{index}\n"));
         }
         let path = write_file(&sandbox.src(), name, input.as_bytes());
         let imported = sandbox.import_ok(&[&path], &[]);

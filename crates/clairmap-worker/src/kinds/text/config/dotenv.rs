@@ -49,31 +49,27 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         };
         let key = line[..at].trim().to_owned();
         let value_raw = line[at + 1..].trim();
-        let (value, inner_quote) = match (value_raw.chars().next(), value_raw.chars().last()) {
-            (Some('"'), Some('"')) if value_raw.len() >= 2 => {
-                (unescape_double(&value_raw[1..value_raw.len() - 1]), true)
-            }
-            (Some('\''), Some('\'')) if value_raw.len() >= 2 => {
-                (value_raw[1..value_raw.len() - 1].to_owned(), true)
-            }
-            _ => {
-                // 引号外：空白后跟 # 是注释
-                let cut = value_raw
-                    .find(" #")
-                    .or_else(|| value_raw.find("\t#"))
-                    .unwrap_or(value_raw.len());
-                (value_raw[..cut].trim_end().to_owned(), false)
-            }
+        let quoted_end = quoted_end(value_raw);
+        let (value, span_len) = if let Some(end) = quoted_end {
+            let inner = &value_raw[1..end - 1];
+            let decoded = if value_raw.starts_with('"') {
+                unescape_double(inner)
+            } else {
+                inner.to_owned()
+            };
+            (decoded, end)
+        } else {
+            let cut = value_raw
+                .find(" #")
+                .or_else(|| value_raw.find("\t#"))
+                .unwrap_or(value_raw.len());
+            let value = value_raw[..cut].trim_end();
+            (value.to_owned(), value.len())
         };
         let value_start =
             lead + at + 1 + (line[at + 1..].len() - line[at + 1..].trim_start().len());
         // 引号去掉后值的文本不含引号，但 span 仍覆盖带引号的原文（值在源文件里的样子）
-        let value_end =
-            if value_raw.len() >= 2 && matches!(value_raw.chars().next(), Some('"') | Some('\'')) {
-                value_start + value_raw.len()
-            } else {
-                value_start + value.len()
-            };
+        let value_end = value_start + span_len;
         emit(
             out,
             lines,
@@ -83,13 +79,38 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             value_end.min(line_end),
         );
         out.coverage.mark(i..value_start);
-        if value_raw.len() == value.len() || inner_quote {
-            out.coverage
-                .mark(value_start..value_start + value_raw.len());
+        if quoted_end.is_some() {
+            let tail = &value_raw[span_len..];
+            if let Some(comment) = tail.trim_start().strip_prefix('#') {
+                let start = value_end + tail.len() - tail.trim_start().len();
+                out.comment(tail.trim_start(), start, start + 1 + comment.len(), lines);
+            }
         }
         keys += 1;
     }
     keys > 0
+}
+
+/// 引号后的空白及注释不属于值的源区间。
+fn quoted_end(raw: &str) -> Option<usize> {
+    let mut bytes = raw.bytes();
+    let quote = bytes.next().filter(|ch| matches!(ch, b'"' | b'\''))?;
+    let mut escaped = false;
+    for (index, byte) in bytes.enumerate() {
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' && quote == b'"' {
+            escaped = true;
+        } else if byte == quote {
+            let end = index + 2;
+            let suffix = &raw[end..];
+            return (suffix.is_empty()
+                || (suffix.starts_with(char::is_whitespace)
+                    && suffix.trim_start().starts_with('#')))
+            .then_some(end);
+        }
+    }
+    None
 }
 
 fn emit(out: &mut Collected, lines: &LineIndex, key: &str, value: &str, start: usize, end: usize) {

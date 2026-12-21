@@ -4,7 +4,7 @@
 //! 语法错误、超过 [`CONFIG_MAX_DEPTH`]、字符串里的代理项不合法、数字不合 JSON：都是失败（整份退回行组分块）。
 //! 字符串按 JSON 转义解出（`\uXXXX` 合成一个字符；不合法的代理项是失败），其余值的文本就是原文切片。
 //! 顶层的标量（`"x"`、`1`）也记一个键值，键为空串。
-//! 没有叶子的命名容器以原文作为值，保留它的键路径和定位。
+//! 没有叶子的命名容器保留键路径和定位，空文本表示没有标量值。
 //!
 //! JSON 没有注释，所以不产出注释块。
 
@@ -294,9 +294,9 @@ fn object(
         if !value(text, bytes, i, lines, out, stack, path) {
             return false;
         }
-        // 没有任何叶子的命名容器也要保留键和容器原文。
+        // 容器语法没有标量值。保留键与定位，不能把括号交给值匹配器。
         if out.accounted_blocks() == before {
-            common::emit_leaf(out, lines, path, &text[value_start..*i], value_start, *i);
+            common::emit_leaf(out, lines, path, "", value_start, *i);
         }
         out.coverage.mark(key_start..key_end);
         path.pop();

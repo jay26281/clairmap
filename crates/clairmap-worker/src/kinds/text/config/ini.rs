@@ -68,6 +68,17 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             );
             continue;
         }
+        let line_str = &text[line_start + lead..line_start + lead + body.len()];
+        if log_prefix(line_str) {
+            out.coverage.ini_log_prefix();
+            if body[0] == b'[' {
+                section = common::KeyPath::default();
+                section.set_record(FieldRecordKind::Section, line_start + lead);
+                section_header = None;
+            }
+            // 此行交由逐行核对保留，方括号标签不参与派生键路径。
+            continue;
+        }
         if body[0] == b'[' {
             let inner = &body[1..];
             section_header = None;
@@ -118,15 +129,16 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         }
 
         // 键值分隔：第一个 `=` 或 `:`；都没有时第一个空白
-        let line_str = String::from_utf8_lossy(body).into_owned();
         let sep = line_str
             .find(['=', ':'])
             .or_else(|| line_str.find(char::is_whitespace));
         let Some(at) = sep else {
             // 没有分隔符的行多半是散落的文字，记一次省略。
             out.note_omitted(line_str.len());
-            out.coverage
-                .mark(line_start + lead..line_start + lead + body.len());
+            out.coverage.omit_line(
+                common::line_number(lines, line_start) as usize - 1,
+                line_start + lead..line_start + lead + body.len(),
+            );
             continue;
         };
         let (k, v) = line_str.split_at(at);
@@ -158,6 +170,9 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         });
         let value_start = line_start + lead + value_offset;
         let explicit_assignment = line_str.as_bytes()[at] == b'=';
+        if explicit_assignment && bare_name(&key) && !key.contains([' ', '\t']) && !out.full() {
+            out.coverage.ini_assignment();
+        }
         if bare_name(&key)
             || quoted_name(&key)
             || (explicit_assignment && !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()))
@@ -168,7 +183,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             }
         }
         if lead == 0
-            && let Some((end, next)) = securecrt_description_end(&line_str, &text[pos..])
+            && let Some((end, next)) = securecrt_description_end(line_str, &text[pos..])
         {
             common::emit_leaf(
                 out,
@@ -211,31 +226,77 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
 }
 
 /// 返回描述续文的结束位置和下一条记录的起点，均相对于续文的开头。
-/// 只有声明的行数全部匹配时才消费续文，避免错误的行数吞掉后续字段。
+/// 行数与缩进不一致时按实际的缩进正文恢复，在下一条会话字段之前停止。
 fn securecrt_description_end(header: &str, rest: &str) -> Option<(usize, usize)> {
-    let count = header.strip_prefix("Z:\"Description\"=")?;
-    if count.len() != 8 || !count.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let count = u32::from_str_radix(count, 16).ok()?;
-    if count == 0 {
-        return None;
-    }
-
-    let mut rows = rest.split_inclusive('\n');
+    header.strip_prefix("Z:\"Description\"=")?;
     let mut end = 0;
     let mut next = 0;
-    for _ in 0..count {
-        let row = rows.next()?;
+    for row in rest.split_inclusive('\n') {
         let line = row.strip_suffix('\n').unwrap_or(row);
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if !line.starts_with([' ', '\t']) {
-            return None;
+        if !line.starts_with([' ', '\t']) || securecrt_field(line.trim_start()) {
+            break;
         }
         end = next + line.len();
         next += row.len();
     }
-    Some((end, next))
+    (next > 0).then_some((end, next))
+}
+
+fn securecrt_field(line: &str) -> bool {
+    matches!(line.as_bytes(), [b'S' | b'D' | b'B' | b'Z', b':', b'"', ..])
+        && line[3..].contains("\"=")
+}
+
+fn log_prefix(line: &str) -> bool {
+    let bracketed = line.starts_with('[');
+    let prefix = line.strip_prefix('[').unwrap_or(line).trim_start();
+    let label = prefix
+        .split([' ', '\t', ']', ':', ';'])
+        .next()
+        .unwrap_or("");
+    if [
+        "TRACE",
+        "DEBUG",
+        "INFO",
+        "WARN",
+        "WARNING",
+        "ERROR",
+        "FATAL",
+        "NOTICE",
+        "CRITICAL",
+        "ALERT",
+        "EMERG",
+        "EMERGENCY",
+        "SEVERE",
+    ]
+    .iter()
+    .any(|level| label.eq_ignore_ascii_case(level))
+        || (bracketed && label.eq_ignore_ascii_case("OK"))
+    {
+        return true;
+    }
+    // 方括号内纯数字、时分、ISO 日期和常见访问日志日期都不是节名。
+    if bracketed
+        && prefix.split_once(']').is_some_and(|(name, _)| {
+            let name = name.trim();
+            (1..=2).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        return true;
+    }
+    let digit = |at: usize| prefix.as_bytes().get(at).is_some_and(u8::is_ascii_digit);
+    let at = |at: usize| prefix.as_bytes().get(at).copied().unwrap_or(0);
+    let hour_width = if digit(1) { 2 } else { 1 };
+    (digit(0) && at(hour_width) == b':' && digit(hour_width + 1) && digit(hour_width + 2))
+        || ((0..4).all(digit)
+            && matches!(at(4), b'-' | b'/')
+            && digit(5)
+            && digit(6)
+            && at(7) == at(4)
+            && digit(8)
+            && digit(9))
+        || (digit(0) && digit(1) && at(2) == b'/' && at(6) == b'/' && digit(7) && digit(8))
 }
 
 fn bare_name(name: &str) -> bool {
@@ -289,25 +350,23 @@ mod tests {
     use clairmap_contracts::ir::QualityFlag;
 
     #[test]
-    fn prs_007_securecrt_description_requires_all_declared_rows() {
-        let rows = " 第一行\r\n \r\n S:\"样例描述\"=第三行";
-        let rest = format!("{rows}\r\nS:\"Hostname\"=lab.example");
-        assert_eq!(
-            securecrt_description_end("Z:\"Description\"=00000003", &rest),
-            Some((rows.len(), rows.len() + 2))
-        );
-        assert_eq!(
-            securecrt_description_end("Z:\"Description\"=00000004", &rest),
-            None
-        );
-        assert_eq!(
-            securecrt_description_end("Z:\"Description\"=00000000", rows),
-            None
-        );
-        assert_eq!(
-            securecrt_description_end("Z:\"Description\"=00000004", rows),
-            None
-        );
+    fn prs_007_securecrt_description_does_not_consume_fields_when_count_is_wrong() {
+        let rows = " 第一行\r\n \r\n 末条路径=C:\\";
+        for (size, indent) in [("00000004", " "), ("00000002", ""), ("broken", "")] {
+            let text =
+                format!("Z:\"Description\"={size}\r\n{rows}\r\n{indent}S:\"Hostname\"=lab.example");
+            let mut out = Collected::default();
+            out.max_blocks = 8;
+            out.max_bytes = 1024;
+            assert!(parse(&text, &LineIndex::new(&text), &mut out));
+            assert_eq!(out.blocks.len(), 2);
+            assert_eq!(
+                out.blocks[0].spec.text,
+                format!("\"Description\"={size}\r\n{rows}")
+            );
+            assert_eq!(out.blocks[1].spec.text, "\"Hostname\"=lab.example");
+            assert_eq!(out.blocks[1].spec.locator.line_start, Some(5));
+        }
     }
 
     #[test]
