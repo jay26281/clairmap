@@ -91,7 +91,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 
 退出码一经发布不再改变含义，新增错误码只能追加。
 
-`ENTITY_ID_SPLIT` 的 `error.advice.params.successor_entity_ids` 只列已核实的编号，没有能核实的编号时是空数组。数组第一项可能就是请求的旧编号，调用方应核对 `entity show` 的提示，由用户选择后再重试。只有 `can_confirm_current: true` 才能明确选当前一方（CLI 用 `--current`、统一参数用 `current: true`）。旧客户端只判断非零退出码时仍能判断失败。穷举退出码或按旧版严格 v1 Schema（如 `fe032213`）校验的客户端需要补兜底或升级，旧版 Schema 不接受 `ENTITY_ID_SPLIT`。
+`ENTITY_ID_SPLIT` 的 `error.advice.params.successor_entity_ids` 只列已核实的编号，没有能核实的编号时是空数组。数组第一项可能就是请求的旧编号，调用方应核对 `entity show` 的提示，由用户选择后再重试。只有 `can_confirm_current: true` 才能明确选当前一方（CLI 用 `--current`、统一参数用 `current: true`）。Schema 要求提供确认时带有 `current_entity_id` 或至少一个已核实的后继。旧客户端只判断非零退出码时仍能判断失败。穷举退出码或按旧版严格 v1 Schema（如 `fe032213`）校验的客户端需要补兜底或升级，旧版 Schema 不接受 `ENTITY_ID_SPLIT`。
 
 `extract run`、`search index-run`、`pipeline run`（第 18.5 节）、`finding run`（第 19.5 节）和 `llm test` 被 Ctrl-C 中断并优雅收尾时以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。优雅收尾时命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
 
@@ -1196,8 +1196,8 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID 和结果规范 ID。选择锁定不等于 `confirm`。
 - **拆分涉及的编号**以已验签的拆分决定认定。人工登记的出生槽必须仍有效，且全部留在编号当前指向的一方。确定性身份只需当前一方有一条有效支持，其规范值和规范化版本能算回该编号（ERS-010）。这两种情形允许照常写入，按编号读写时都会提示“拆出过 N 条支持”。合回再拆时，从生效的分配沿支持槽追到现在，已退役的中间 ID 也受此规则保护。
 - **指向已迁出的读操作**以 `entity show` 为准。已退役的非规范旧号能核实后继时返回 `ENTITY_ID_SPLIT`（退出码 15），提示“这个编号已经拆分，请用 <新编号>”。旧号仍指向原类或去向暂无法核实时，读取照常返回当前投影，并在提示里写明请求的编号与已核实的去向。批量查询逐个给出提示。问答的 `entity_show`、`relation_list` 把提示同时交给模型和调用者。能确认非规范旧号的原指向已迁出时，问答工具只返回提示。
-- **去向迁出或存疑的写操作**返回 `ENTITY_ID_SPLIT`。JSON 的 `error.advice.params.requested_entity_id` 标明请求编号，`successor_entity_ids` 是排序去重的已核实编号数组，可为空。旧号仍为原类的规范 ID 时，数组也可包含旧号。只有核实当前投影一方仍有有效支持时才提供 `current_entity_id`。去向无法确认时按 `entity show` 的提示选。若还有活跃的当前一方，`can_confirm_current: true` 表示可明确用 `--current` 按当前投影执行，成功确认记录在现有审计的 `confirmed_current_side` 字段。双编号命令对每个编号核对，参数只作用于去向存疑且仍有当前一方的编号。
-- **导出与问答**也遵循上述规则。`finding export --entity` 在建文件前和取数使用同一快照。`qa ask --about entity:<实体 ID>` 和继承实体主题的重试在保存轮次前及每次向模型发送前复查。`--current` 必须在要执行的那一次明确给出，问答重试不继承先前的确认。桌面在这两个入口提供同样的确认重试按钮。
+- **去向迁出或存疑的写操作**返回 `ENTITY_ID_SPLIT`。JSON 的 `error.advice.params.requested_entity_id` 标明请求编号，`successor_entity_ids` 是排序去重的已核实编号数组，可为空。旧号仍为原类的规范 ID 时，数组也可包含旧号。只有核实当前投影一方仍有有效支持时才提供 `current_entity_id`。去向无法确认时按 `entity show` 的提示选。若还有活跃的当前一方，`can_confirm_current: true` 表示可明确用 `--current` 按当前投影执行，成功确认记录在现有审计的 `confirmed_current_side` 字段。双编号命令对每个编号核对，参数只作用于去向存疑且仍有当前一方的编号。写事务先拒绝已核实迁出的编号，再对可执行操作应用文档预算。
+- **导出与问答**也遵循上述规则。`finding export --entity` 在建文件前和取数使用同一快照。`qa ask --about entity:<实体 ID>` 和继承实体主题的重试在保存轮次前及每次向模型发送前复查。`--current` 必须在要执行的那一次明确给出，问答重试不继承先前的确认。桌面在这两个入口提供同样的确认重试按钮。改动问答的题目、模型、实体，或改动导出的筛选和选项后，旧确认失效，下一次执行重新复核。
 
 ### 15.3 关系与共用分页
 

@@ -139,6 +139,16 @@
           "advice": {
             "properties": {
               "params": {
+                "if": {
+                  "properties": {
+                    "can_confirm_current": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "can_confirm_current"
+                  ]
+                },
                 "properties": {
                   "can_confirm_current": {
                     "type": "boolean"
@@ -162,7 +172,23 @@
                 },
                 "required": [
                   "successor_entity_ids"
-                ]
+                ],
+                "then": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "current_entity_id"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "successor_entity_ids": {
+                          "minItems": 1
+                        }
+                      }
+                    }
+                  ]
+                }
               }
             },
             "required": [

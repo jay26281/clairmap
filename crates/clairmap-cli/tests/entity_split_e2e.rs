@@ -110,3 +110,32 @@ fn ers_005_reassigned_cli_warns_on_read_and_reports_both_current_ids() {
     rejected["error"]["advice"]["params"]["current_entity_id"] = json!(42);
     assert!(!schema_errors("cli.envelope", &rejected).is_empty());
 }
+
+#[test]
+fn ers_005_split_schema_requires_a_target_when_confirmation_is_offered() {
+    let id = "ent_0123456789abcdef0123456789abcdef";
+    let envelope = |params| {
+        json!({
+            "schema_version":1,
+            "ok":false,
+            "error":{
+                "code":"ENTITY_ID_SPLIT",
+                "message":"编号涉及拆分",
+                "advice":{"code":"entity.split_reassigned_id","message":"核对当前编号","params":params}
+            }
+        })
+    };
+    for params in [
+        json!({"successor_entity_ids":[]}),
+        json!({"can_confirm_current":false,"successor_entity_ids":[]}),
+        json!({"can_confirm_current":true,"current_entity_id":id,"successor_entity_ids":[]}),
+        json!({"can_confirm_current":true,"successor_entity_ids":[id]}),
+    ] {
+        assert_matches_schema("cli.envelope", &envelope(params));
+    }
+    let impossible = envelope(json!({"can_confirm_current":true,"successor_entity_ids":[]}));
+    assert!(
+        !schema_errors("cli.envelope", &impossible).is_empty(),
+        "无当前编号和后继时，Schema 应拒绝确认"
+    );
+}

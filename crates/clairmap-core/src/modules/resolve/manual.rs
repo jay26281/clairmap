@@ -179,7 +179,11 @@ pub(in crate::modules) fn load_replay(
                     )
                     .collect();
                 for id in involved {
-                    *replay.split_history.entry(id.clone()).or_default() += moved;
+                    replay.split_history.entry(id.clone()).or_default();
+                }
+                // 只有拆分前的原类失去了这些支持。分隔约束涉及的另一方也需复核旧号。
+                for identity in original {
+                    *replay.split_history.entry(identity.id.clone()).or_default() += moved;
                 }
             }
             _ => {}

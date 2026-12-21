@@ -3,12 +3,13 @@
   // 问答页与问答面板共用；状态在 lib/qa-state.svelte.ts。
   // 回答、问题、查询条件都来自模型、用户或资料：一律经 SafeText 渲染（文本节点）；引用只是编号按钮，点开经 qa.cite 复查后才跳转。
   // QA4：流式的段到了就显示，整轮提交之后才能复制。
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
 
   import type { LlmConfigList } from "../commands";
   import { label, t } from "../i18n";
   import { answerText, canCopy, citationNumbers, conditionsText, answerLabel, toolName, type QaAbout, type QaTurn } from "../qa";
-  import { ask, goneKey, goToSource, loadEarlier, openCitation, qa, retry, retryCurrent, stop } from "../qa-state.svelte";
+  import { ask, canRetryCurrent, goneKey, goToSource, invalidateCurrentRetry, loadEarlier, openCitation, qa, retry, retryCurrent, stop } from "../qa-state.svelte";
+  import { confirmationKey } from "../notices";
   import { windowParts } from "../graph";
   import { available, call, navigate, projectArchived, pushNotice } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
@@ -76,10 +77,29 @@
   const noModel = $derived(models !== null && models.configs.length === 0);
   const small = $derived(chosen?.tier !== undefined && chosen.tier <= 1);
 
-  // 被拒（还没开始）的题目放回输入框。
+  const owner = Symbol();
+  function composerOptions() {
+    return { owner, about: about?.value, config: config || undefined };
+  }
+
+  function edited(): void {
+    invalidateCurrentRetry(owner);
+  }
+
+  let previousAbout = untrack(() => confirmationKey({ about: about?.value }));
   $effect(() => {
-    if (qa.restore !== null) {
-      draft = qa.restore;
+    const nextAbout = confirmationKey({ about: about?.value });
+    if (previousAbout !== nextAbout) {
+      edited();
+      previousAbout = nextAbout;
+    }
+  });
+  onDestroy(edited);
+
+  // 被拒的题目只放回发出它的输入框。
+  $effect(() => {
+    if (qa.restore?.owner === owner) {
+      draft = qa.restore.question;
       qa.restore = null;
     }
   });
@@ -87,6 +107,7 @@
   // 命令框“问模型：……”带来的题目：放进输入框，光标放到末尾，由用户回车发出。
   $effect(() => {
     if (qa.pendingQuestion !== null) {
+      edited();
       draft = qa.pendingQuestion;
       qa.pendingQuestion = null;
       void tick().then(() => {
@@ -103,7 +124,7 @@
     }
     // 发出即清空输入（问题不留在界面状态里）。
     draft = "";
-    await ask(question, { ...(about ? { about: about.value } : {}), ...(config ? { config } : {}) });
+    await ask(question, composerOptions());
   }
 
   function onKeydown(event: KeyboardEvent): void {
@@ -205,7 +226,7 @@
         <div class="muted">{t("qa.start.hint")}</div>
         {#if !compact}
           {#each STARTERS as key (key)}
-            <button type="button" class="qa-starter" onclick={() => (draft = t(key))}>{t(key)}</button>
+            <button type="button" class="qa-starter" onclick={() => { edited(); draft = t(key); }}>{t(key)}</button>
           {/each}
         {/if}
       </div>
@@ -260,7 +281,7 @@
             <button type="button" class="link" onclick={() => copy(turn)}>{t("qa.copy")}</button>
           {/if}
           {#if !qa.live && !projectArchived()}
-            <button type="button" class="link" onclick={() => retry(turn)}>{t("qa.retry")}</button>
+            <button type="button" class="link" onclick={() => retry(turn, composerOptions())}>{t("qa.retry")}</button>
           {/if}
         </div>
       </div>
@@ -290,11 +311,14 @@
 
   <div class="qa-composer">
     <ErrorBox error={qa.error} />
-    {#if qa.error && qa.currentRetry && qa.currentRetry.conversation === qa.current}
+    {#if qa.error && canRetryCurrent({ ...composerOptions(), question: draft })}
       <button type="button" disabled={qa.busy || projectArchived()} onclick={async () => {
-        const question = qa.currentRetry?.request.question;
-        if (draft === question) draft = "";
-        await retryCurrent();
+        const composer = { ...composerOptions(), question: draft };
+        if (canRetryCurrent(composer)) {
+          const sending = retryCurrent(composer);
+          draft = "";
+          await sending;
+        }
       }}>{t("entity.split.use_current")}</button>
     {/if}
     {#if about}
@@ -302,7 +326,7 @@
         <span class="muted">{t("qa.about")}</span>
         <span class="tag"><SafeText value={about.text} /></span>
         {#if onClearAbout}
-          <button type="button" class="icon-button" title={t("qa.about.clear")} onclick={onClearAbout}><Icon name="close" size={12} /></button>
+          <button type="button" class="icon-button" title={t("qa.about.clear")} onclick={() => { edited(); onClearAbout?.(); }}><Icon name="close" size={12} /></button>
         {/if}
       </div>
     {/if}
@@ -314,11 +338,12 @@
       aria-label={t("qa.input")}
       placeholder={t("qa.input.placeholder")}
       disabled={projectArchived() || noModel}
+      oninput={edited}
       onkeydown={onKeydown}
     ></textarea>
     <div class="row">
       {#if models && models.configs.length > 1}
-        <select bind:value={config} aria-label={t("qa.model")}>
+        <select bind:value={config} onchange={edited} aria-label={t("qa.model")}>
           <option value="">{t("qa.model.default")}</option>
           {#each models.configs as entry (entry.name)}
             <option value={entry.name}>{entry.name}{entry.kind !== "local" ? ` · ${t("qa.egress")}` : ""}</option>

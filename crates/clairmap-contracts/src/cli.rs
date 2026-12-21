@@ -124,6 +124,16 @@ impl CommandAdvice {
             "required": ["params"],
             "properties": {"params": {
                 "required": ["successor_entity_ids"],
+                "if": {
+                    "required": ["can_confirm_current"],
+                    "properties": {"can_confirm_current": {"const": true}}
+                },
+                "then": {
+                    "anyOf": [
+                        {"required": ["current_entity_id"]},
+                        {"properties": {"successor_entity_ids": {"minItems": 1}}}
+                    ]
+                },
                 "properties": {
                     "successor_entity_ids": {
                         "type": "array",

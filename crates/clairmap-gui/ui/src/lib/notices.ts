@@ -81,6 +81,15 @@ export function canConfirmCurrent(error: Outcome<unknown>["error"]): boolean {
   return error?.code === "ENTITY_ID_SPLIT" && error.advice?.params?.can_confirm_current === true;
 }
 
+/** 比较确认前后的参数时，按字段名排序，避免把键顺序当成编辑。 */
+export function confirmationKey(value: object): string {
+  return JSON.stringify(value, (_, item: unknown) =>
+    item !== null && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, (item as Record<string, unknown>)[key]]))
+      : item,
+  );
+}
+
 /** 普通文字提示：照原文，不自动消失。 */
 export function presentNotice(text: string): PresentedNotice {
   return { text, sticky: true };

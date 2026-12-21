@@ -797,3 +797,85 @@ fn ers_005_split_keeps_writes_when_manual_birth_slot_stays() {
     );
     assert_eq!(detail(&engine, &successor)["entity"]["state"], "candidate");
 }
+
+#[test]
+fn ers_005_retired_id_error_precedes_the_class_document_budget() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let [(a, _, ip), (b, _, _)] = ip_pair(&project, &engine);
+    let root = merge(&engine, &a, &b, false);
+    let successor = split(&engine, &root, &b.mentions);
+
+    for number in 0..64 {
+        let text = format!("资料第{number}份 节点 {ip}");
+        let note = ok(&engine, "note.add", json!({"text":text,"no_parse":true}));
+        graph::stage_paragraphs(
+            &project.session,
+            note["document_id"].as_str().unwrap(),
+            1,
+            false,
+            &[&text],
+        );
+    }
+    recompute(&engine);
+    let count = project
+        .session
+        .db
+        .read(|view| Ok(super::store::decision_documents(view, &[&b.id])?.len()))
+        .unwrap();
+    assert_eq!(count, 65);
+    let error = engine
+        .run_command("entity.reject", json!({"id":b.id}))
+        .unwrap_err();
+    assert_eq!(
+        error.code.exit_code(),
+        15,
+        "旧号的拆分错误优先于当前类的预算"
+    );
+    assert_eq!(
+        error.advice.unwrap().params["successor_entity_ids"],
+        json!([successor])
+    );
+    let allowed = engine
+        .run_command("entity.reject", json!({"id":a.id}))
+        .unwrap_err();
+    assert_eq!(allowed.code.exit_code(), 4);
+}
+
+#[test]
+fn ers_005_split_count_only_increments_for_the_class_that_loses_support() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let mut people = register(&project, &engine, &["周望舒", "林知遥", "顾景行"]);
+    people.sort_by(|a, b| a.id.cmp(&b.id));
+    let [a, b, d] = people.as_slice() else {
+        panic!("三位人员")
+    };
+    merge(&engine, b, d, false);
+    merge(&engine, a, b, false);
+    let mut both = b.mentions.clone();
+    both.extend(d.mentions.iter().cloned());
+    let c = split(&engine, &a.id, &both);
+    let read_count = || {
+        engine.take_advice();
+        let evidence = detail(&engine, &a.id)["evidence"].clone();
+        let message = engine
+            .take_advice()
+            .into_iter()
+            .find(|notice| notice.params["requested_entity_id"] == a.id)
+            .unwrap()
+            .message;
+        (evidence, message)
+    };
+    let (before, count) = read_count();
+    assert!(count.contains("拆出过 2 条"), "{count}");
+    ok(
+        &engine,
+        "entity.split",
+        json!({"id":c,"mention":b.mentions,"current":true}),
+    );
+    recompute(&engine);
+    let (after, count) = read_count();
+    assert_eq!(before, after);
+    assert!(count.contains("拆出过 2 条"), "{count}");
+}

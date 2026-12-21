@@ -5,7 +5,7 @@
 import type { DocTarget, Route } from "./state.svelte";
 import { app, available, availableAll, call, callStreaming, cancelCall, navigate, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
 import type { Outcome } from "./ipc";
-import { canConfirmCurrent } from "./notices";
+import { canConfirmCurrent, confirmationKey } from "./notices";
 import { t } from "./i18n";
 import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } from "./qa-source";
@@ -13,6 +13,8 @@ import type { DocDetail, DocList, LocateWindow } from "./commands";
 
 type Failure = NonNullable<Outcome<unknown>["error"]> | null;
 type AskRequest = { question: string; retry_of?: string; about?: QaAbout; config?: string; current?: boolean };
+export type QaComposer = { owner: symbol; question: string; about?: QaAbout; config?: string };
+type ComposerOptions = Omit<QaComposer, "question">;
 
 export const qa = $state({
   project: null as string | null,
@@ -26,8 +28,8 @@ export const qa = $state({
   live: null as LiveTurn | null,
   token: null as string | null,
   /** 发出去被拒（没开始）的题目放回输入框（“保留题目”）。 */
-  restore: null as string | null,
-  currentRetry: null as { project: string; conversation: string; request: AskRequest } | null,
+  restore: null as Pick<QaComposer, "owner" | "question"> | null,
+  currentRetry: null as { project: string; conversation: string; owner: symbol; key: string; request: AskRequest } | null,
   error: null as Failure,
   busy: false,
   /** 点开引用后核心说已失效的：轮 ID + 引用 ID。 */
@@ -42,6 +44,24 @@ export const qa = $state({
 });
 
 let mock: QaSource | null = null;
+let confirmationOwner: symbol | undefined;
+let confirmationRevision = 0;
+
+export function invalidateCurrentRetry(owner = confirmationOwner): void {
+  if (confirmationOwner !== owner) {
+    return;
+  }
+  confirmationRevision += 1;
+  qa.restore = null;
+  if (qa.currentRetry) {
+    qa.currentRetry = null;
+    qa.error = null;
+  }
+}
+
+function composerKey({ question, about, config }: QaComposer): string {
+  return confirmationKey({ question, about, config });
+}
 
 
 /** 问答的数据来源：核心有全部 qa.* 时用核心；走查构建（--mode qa-mock）用模拟；都没有时为 null，入口不出现。 */
@@ -97,7 +117,7 @@ function sync(): QaSource | null {
     qa.turnsCursor = undefined;
     qa.live = null;
     qa.token = null;
-    qa.currentRetry = null;
+    invalidateCurrentRetry();
     qa.error = null;
     qa.gone = {};
     qa.preview = null;
@@ -132,6 +152,7 @@ export async function openConversation(id: string | null): Promise<void> {
   const source = sync();
   const project = qa.project;
   if (qa.current !== id) {
+    invalidateCurrentRetry();
     qa.turns = [];
     qa.turnsCursor = undefined;
     qa.conversation = null;
@@ -190,29 +211,45 @@ function token(): string {
 }
 
 /** 提问。没有当前对话时先建一个（标题取题目第一行的前 30 个字）。返回是否已发出。 */
-export async function ask(question: string, options: { about?: QaAbout; config?: string } = {}): Promise<boolean> {
-  return send({ question, ...options });
+export async function ask(question: string, options: ComposerOptions): Promise<boolean> {
+  const { about, config } = options;
+  return send({ question, about, config }, { ...options, question });
 }
 
-/** 重新生成：用原题新建一轮（核心缺省沿用原轮的模型配置），旧轮留着对照。 */
-export async function retry(turn: QaTurn): Promise<boolean> {
-  return send({ retry_of: turn.turn_id, question: turn.question });
+/** 重新生成：缺省沿用原轮模型配置，旧轮留着对照。 */
+export async function retry(turn: QaTurn, options: ComposerOptions): Promise<boolean> {
+  const { config } = options;
+  return send({ retry_of: turn.turn_id, question: turn.question, config }, { ...options, question: turn.question });
 }
 
-export async function retryCurrent(): Promise<boolean> {
+export function canRetryCurrent(composer: QaComposer): boolean {
   const pending = qa.currentRetry;
-  if (!pending || !same(pending.project) || pending.conversation !== qa.current) {
+  return pending !== null && pending.owner === composer.owner &&
+    same(pending.project) && pending.conversation === qa.current &&
+    pending.key === composerKey(composer);
+}
+
+export async function retryCurrent(composer: QaComposer): Promise<boolean> {
+  const pending = qa.currentRetry;
+  if (!pending || !canRetryCurrent(composer)) {
+    invalidateCurrentRetry(composer.owner);
     return false;
   }
-  return send({ ...pending.request, current: true });
+  const { question, about, config } = composer;
+  const request = pending.request.retry_of ? pending.request : { question, about, config };
+  return send({ ...request, current: true }, composer);
 }
 
-async function send(request: AskRequest): Promise<boolean> {
+async function send(request: AskRequest, composer: QaComposer): Promise<boolean> {
   const source = sync();
   const project = qa.project;
   if (!source || !project || qa.live || qa.busy) {
     return false;
   }
+  const { owner } = composer;
+  const key = composerKey(composer);
+  const revision = ++confirmationRevision;
+  confirmationOwner = owner;
   qa.busy = true;
   qa.error = null;
   qa.restore = null;
@@ -222,7 +259,9 @@ async function send(request: AskRequest): Promise<boolean> {
     const created = await source.create(titleOf(request.question));
     if (!same(project) || !created.data) {
       qa.error = created.error ?? null;
-      qa.restore = request.retry_of ? null : request.question;
+      if (same(project) && revision === confirmationRevision && !request.retry_of) {
+        qa.restore = { owner, question: request.question };
+      }
       qa.busy = false;
       return false;
     }
@@ -271,20 +310,19 @@ async function send(request: AskRequest): Promise<boolean> {
   // 已经提交的一轮，失败原因在历史里那一轮上显示，不再另报错误；没开始就被拒的（如来源已变、不能重新生成），
   // 报错并把题目放回输入框，可以改一改当新问题再问。重新生成被拒也一样放回。
   const rejected = !outcome.ok && outcome.data === undefined && accepted === null ? (outcome.error ?? null) : null;
-  if (rejected) {
-    qa.restore = request.question;
-  }
   if (qa.current === conversation) {
     await openConversation(conversation);
   }
   await loadConversations();
   // 刷新会清掉错误：被拒的说明放在刷新之后。
-  if (same(project) && qa.current === conversation) {
+  if (same(project) && qa.current === conversation && revision === confirmationRevision) {
     if (canConfirmCurrent(outcome.error)) {
-      qa.currentRetry = { project, conversation, request };
+      qa.currentRetry = { project, conversation, owner, key, request };
       qa.error = outcome.error ?? null;
+      qa.restore = { owner, question: request.question };
     } else if (rejected) {
       qa.error = rejected;
+      qa.restore = { owner, question: request.question };
     }
   }
   return true;
