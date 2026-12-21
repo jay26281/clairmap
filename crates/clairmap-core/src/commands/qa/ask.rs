@@ -98,7 +98,7 @@ fn denied_confirmation(
     match session.db.record_event(
         OpSpec::new(ACTION, session.via)
             .target(conversation)
-            .detail(AuditDetail::new().label("confirmation_result", reason.label())),
+            .detail(reason.audit(AuditDetail::new())),
         Outcome::Failure,
     ) {
         Ok(_) => reason.error(),
@@ -143,6 +143,19 @@ pub(super) fn run(
         .interrupt()
         .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let (runtime, session) = write_session(engine, params.project.as_deref(), ACTION)?;
+    let ids = HmacIds::new(session.keys.id_key());
+    let proof = params
+        .current
+        .then(|| {
+            split_confirmation::take(
+                engine,
+                &session.id,
+                &ids,
+                params.current_confirmation.as_deref(),
+            )
+        })
+        .transpose()
+        .map_err(|reason| denied_confirmation(&session, &params.conversation_id, reason))?;
     let mut tools = Tools::new(engine, &session.id)?;
     let old = match params.retry_of.as_deref() {
         Some(id) => Some(
@@ -154,16 +167,24 @@ pub(super) fn run(
                     t.turn.conversation_id == params.conversation_id
                         && t.turn.status != QaTurnStatus::Running
                 })
-                .ok_or_else(not_found)?,
+                .ok_or_else(|| {
+                    if proof.is_some() {
+                        denied_confirmation(&session, &params.conversation_id, Rejection::Question)
+                    } else {
+                        not_found()
+                    }
+                })?,
         ),
         None => None,
     };
     let about = params
         .about
         .or_else(|| old.as_ref().and_then(|old| old.turn.about.clone()));
-    if params.current && !matches!(about, Some(QaAbout::Entity { .. })) {
-        return Err(CommandError::usage(
-            "--current 需要实体锚点或带实体锚点的原轮",
+    if proof.is_some() && !matches!(about, Some(QaAbout::Entity { .. })) {
+        return Err(denied_confirmation(
+            &session,
+            &params.conversation_id,
+            Rejection::Entity,
         ));
     }
     let (split, refused) = match session
@@ -180,17 +201,24 @@ pub(super) fn run(
         .map_err(storage)?
     {
         Ok(split) => (split, false),
+        Err(EntityDecisionError::SplitId(_)) if proof.is_some() => {
+            return Err(denied_confirmation(
+                &session,
+                &params.conversation_id,
+                Rejection::Entity,
+            ));
+        }
         Err(EntityDecisionError::SplitId(split)) if split.can_confirm_current() => {
             (Some(split), true)
         }
         Err(error) => return Err(decision_error(error)),
     };
     let confirmable = split.as_ref().filter(|split| split.can_confirm_current());
-    if params.current && params.current_confirmation.is_none() {
+    if proof.is_some() && confirmable.is_none() {
         return Err(denied_confirmation(
             &session,
             &params.conversation_id,
-            Rejection::Missing,
+            Rejection::Entity,
         ));
     }
     let name = params
@@ -199,7 +227,7 @@ pub(super) fn run(
         .or_else(|| old.as_ref().map(|old| old.turn.model.config_name.as_str()));
     let mut model = Model::load(&runtime.global, name).map_err(|_| {
         if params.current {
-            denied_confirmation(&session, &params.conversation_id, Rejection::Mismatch)
+            denied_confirmation(&session, &params.conversation_id, Rejection::Model)
         } else if refused {
             split_request_error(split.clone().expect("待核实的拆分"), None)
         } else if old.is_some() && params.config.is_none() {
@@ -213,7 +241,7 @@ pub(super) fn run(
             .with_template(&old.turn.model.template_version)
             .map_err(|reason| {
                 if params.current {
-                    denied_confirmation(&session, &params.conversation_id, Rejection::Mismatch)
+                    denied_confirmation(&session, &params.conversation_id, Rejection::Model)
                 } else {
                     error(reason)
                 }
@@ -229,7 +257,7 @@ pub(super) fn run(
             return Err(denied_confirmation(
                 &session,
                 &params.conversation_id,
-                Rejection::Mismatch,
+                Rejection::Model,
             ));
         }
         return Err(error(QaReason::ConfigurationChanged));
@@ -248,37 +276,32 @@ pub(super) fn run(
         .or_else(|| old.as_ref().map(|old| old.turn.question.clone()))
         .map(|question| question.trim().to_owned())
         .ok_or_else(|| CommandError::usage("缺少问题"))?;
-    let binding = confirmable
-        .map(|split| {
-            split_confirmation::Request::new(
-                "qa.ask",
-                split,
-                json!([
-                    params.conversation_id,
-                    params.retry_of,
-                    question,
-                    model.confirmation_target(),
-                    snapshot.protocol,
-                    snapshot.destination
-                ]),
-            )
-        })
-        .transpose()?;
-    if refused || params.current {
-        let ids = HmacIds::new(session.keys.id_key());
-        if refused {
-            let credential = binding.as_ref().expect("待核实的请求").issue(&ids)?;
-            return Err(split_request_error(
-                split.expect("待核实的拆分"),
-                Some(credential),
-            ));
-        }
-        split_confirmation::verify(
-            &ids,
-            params.current_confirmation.as_deref(),
-            binding.as_ref(),
+    let binding = confirmable.map(|split| {
+        split_confirmation::Request::qa(
+            split,
+            json!([
+                model.confirmation_target(),
+                snapshot.protocol,
+                snapshot.destination
+            ]),
+            json!([params.conversation_id, params.retry_of, question,]),
         )
-        .map_err(|reason| denied_confirmation(&session, &params.conversation_id, reason))?;
+    });
+    if refused {
+        let credential =
+            binding
+                .as_ref()
+                .expect("待核实的请求")
+                .issue(engine, &session.id, &ids)?;
+        return Err(split_request_error(
+            split.expect("待核实的拆分"),
+            Some(credential),
+        ));
+    }
+    if let Some(proof) = proof {
+        proof
+            .verify(&ids, binding.as_ref())
+            .map_err(|reason| denied_confirmation(&session, &params.conversation_id, reason))?;
     }
     let confirmed = confirmable.and_then(|split| split.current.as_deref());
     let mut turn = QaTurn {
@@ -301,13 +324,22 @@ pub(super) fn run(
     let deadline = time + MAX_TIME;
     let mut prompts = PromptHistory::load(&session, &turn, old.as_ref(), &tools, deadline, &stop)
         .or_else(|error| {
-        let now = check_about_read(
+        let unchanged = check_about_read(
             &session,
             &runtime.client,
             turn.about.as_ref(),
             params.current,
-        )?;
-        check_confirmed_target(now, confirmed).map_err(decision_error)?;
+        )
+        .and_then(|now| check_confirmed_target(now, confirmed).map_err(decision_error));
+        unchanged.map_err(|error| {
+            if params.current
+                && matches!(error.code, ErrorCode::EntityIdSplit | ErrorCode::Conflict)
+            {
+                denied_confirmation(&session, &turn.conversation_id, Rejection::Entity)
+            } else {
+                error
+            }
+        })?;
         Err(error)
     })?;
     let mut detail = AuditDetail::new()
@@ -322,7 +354,7 @@ pub(super) fn run(
             return Err(denied_confirmation(
                 &session,
                 &turn.conversation_id,
-                Rejection::Mismatch,
+                Rejection::Model,
             ));
         }
         detail = detail
@@ -368,6 +400,19 @@ pub(super) fn run(
             qa::start(tx, op.id(), &turn, model.revision(), &prompts.context)
                 .map_err(EntityDecisionError::from)
         }) {
+            if params.current
+                && matches!(
+                    &error,
+                    WriteError::Op(EntityDecisionError::SplitId(_) | EntityDecisionError::Conflict)
+                )
+            {
+                op.abort_with(
+                    "confirmation_mismatch",
+                    Rejection::Entity.audit(AuditDetail::new()),
+                )
+                .map_err(storage)?;
+                return Err(Rejection::Entity.error());
+            }
             let class = match &error {
                 WriteError::Op(error) => error.error_class(),
                 _ => "qa_start",
@@ -432,14 +477,7 @@ pub(super) fn run(
     let (reason, rejection) = match result {
         Ok(()) => (None, None),
         Err(Failure::Stop(reason)) => (Some(reason), None),
-        Err(Failure::Rejected(error)) => {
-            let reason = if error.code == ErrorCode::Conflict {
-                QaReason::ConfigurationChanged
-            } else {
-                QaReason::SourceChanged
-            };
-            (Some(reason), Some(error))
-        }
+        Err(Failure::Rejected(reason, error)) => (Some(reason), Some(error)),
         Err(Failure::Storage(error)) => return Err(error),
     };
     let proofs: Vec<_> = prompts
@@ -766,7 +804,7 @@ struct Run<'a> {
 
 enum Failure {
     Stop(QaReason),
-    Rejected(CommandError),
+    Rejected(QaReason, CommandError),
     Storage(CommandError),
 }
 

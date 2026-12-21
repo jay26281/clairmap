@@ -468,26 +468,48 @@ fn engine_command(
         Ok(true) => watch_interrupt(context, spec.name, || {
             engine.run_command_confirmed_by_human(spec.name, params)
         }),
-        Ok(false) if spec.name == "qa.ask" => watch_interrupt(context, spec.name, || {
-            engine.run_command_with_qa_stream(spec.name, params, |event| {
-                if let Some(painter) = context.painter
-                    && let Some(text) = render::qa::progress(&event)
-                {
-                    painter.refresh(&text);
-                }
-                if !context.json
-                    && !preview_closed
-                    && let Some(text) = render::qa::preview(&event, &mut preview_started)
-                    && let Err(error) = context.terminal.io.write_preview(&text)
-                {
-                    preview_closed = true;
-                    if !is_closed_pipe(&error) {
-                        preview_error = Some(error.kind());
+        Ok(false) => {
+            let retry = (!context.json
+                && !context.quiet
+                && console.interactive()
+                && matches!(spec.name, "qa.ask" | "finding.export")
+                && params["current"] != true)
+                .then(|| params.clone());
+            let mut execute = |params| {
+                watch_interrupt(context, spec.name, || {
+                    if spec.name != "qa.ask" {
+                        return engine.run_command(spec.name, params);
                     }
-                }
-            })
-        }),
-        Ok(false) => watch_interrupt(context, spec.name, || engine.run_command(spec.name, params)),
+                    engine.run_command_with_qa_stream(spec.name, params, |event| {
+                        if let Some(painter) = context.painter
+                            && let Some(text) = render::qa::progress(&event)
+                        {
+                            painter.refresh(&text);
+                        }
+                        if !context.json
+                            && !preview_closed
+                            && let Some(text) = render::qa::preview(&event, &mut preview_started)
+                            && let Err(error) = context.terminal.io.write_preview(&text)
+                        {
+                            preview_closed = true;
+                            if !is_closed_pipe(&error) {
+                                preview_error = Some(error.kind());
+                            }
+                        }
+                    })
+                })
+            };
+            let result = execute(params);
+            if let (Err(error), Some(mut params)) = (&result, retry)
+                && confirm::confirm_split_current(console, error, &mut params)
+            {
+                engine.take_advice();
+                engine.take_notices();
+                execute(params)
+            } else {
+                result
+            }
+        }
         Err(error) => Err(error),
     };
     if let Some(painter) = context.painter {

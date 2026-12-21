@@ -48,7 +48,7 @@ const rejected = {
       code: "entity.split_reassigned_id", message: "请确认当前一方",
       params: {
         can_confirm_current: true, successor_entity_ids: ["ent_0123456789abcdef0123456789abcdef"],
-        current_confirmation: "A".repeat(43),
+        current_confirmation: "A".repeat(75),
       },
     },
   },
@@ -250,13 +250,13 @@ describe("问答组件的确认重试", () => {
       await vi.waitFor(() => expect(Boolean(button(root, confirmKey)), "其他窗口改了实际默认模型").toBe(false));
       expect(callStreaming).toHaveBeenCalledTimes(1);
       const fresh = structuredClone(rejected);
-      fresh.error.advice.params.current_confirmation = "B".repeat(42) + "A";
+      fresh.error.advice.params.current_confirmation = "B".repeat(74) + "A";
       callStreaming.mockResolvedValueOnce(fresh).mockResolvedValueOnce(ok());
       click(root, "qa.send");
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
       click(root, confirmKey);
       await vi.waitFor(() => expect(callStreaming).toHaveBeenCalledTimes(3));
-      expect(qaArgs()).toMatchObject({ about: entity, current: true, current_confirmation: "B".repeat(42) + "A" });
+      expect(qaArgs()).toMatchObject({ about: entity, current: true, current_confirmation: "B".repeat(74) + "A" });
     } finally {
       await unmount(chat);
       root.remove();

@@ -1197,7 +1197,8 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **拆分涉及的编号**以已验签的拆分决定认定。人工登记的出生槽必须仍有效，且全部留在编号当前指向的一方。确定性身份只需当前一方有一条有效支持，其规范值和规范化版本能算回该编号（ERS-010）。这两种情形允许照常写入，按编号读写时都会提示“拆出过 N 条支持”。合回再拆时，从生效的分配沿支持槽追到现在，已退役的中间 ID 也受此规则保护。
 - **指向已迁出的读操作**以 `entity show` 为准。已退役的非规范旧号能核实后继时返回 `ENTITY_ID_SPLIT`（退出码 15），提示“这个编号已经拆分，请用 <新编号>”。旧号仍指向原类或去向暂无法核实时，读取照常返回当前投影，并在提示里写明请求的编号与已核实的去向。批量查询逐个给出提示。问答的 `entity_show`、`relation_list` 把提示同时交给模型和调用者。能确认非规范旧号的原指向已迁出时，问答工具只返回提示。
 - **去向迁出或存疑的写操作**返回 `ENTITY_ID_SPLIT`。JSON 的 `error.advice.params.requested_entity_id` 标明请求编号，`successor_entity_ids` 是排序去重的已核实编号数组，可为空。旧号仍为原类的规范 ID 时，数组也可包含旧号。只有核实当前投影一方仍有有效支持时才提供 `current_entity_id`。去向无法确认时按 `entity show` 的提示选。若还有活跃的当前一方，`can_confirm_current: true` 表示可明确用 `--current` 按当前投影执行，成功确认记录在现有审计的 `confirmed_current_side` 字段。双编号命令对每个编号核对，参数只作用于去向存疑且仍有当前一方的编号。写事务先拒绝已核实迁出或尚未获准的存疑编号，再对可执行操作应用文档预算。
-- **导出与问答**也遵循上述规则。CLI 先用原参数加 `--json` 发起，核对拆分错误后取 `error.advice.params.current_confirmation`，用相同业务参数加 `--current --current-confirmation=<凭据>` 重试。统一命令参数是 `current: true` 和 `current_confirmation`。显式回传使每次确认对应自己的请求，适用于多个进程或窗口。缺失凭据或核对失败返回 `CONFLICT`（退出码 4），移除两个确认参数后按当前输入重新执行即可取得新的提示。审计的 `confirmation_result` 记录 `verified`、`missing` 或 `mismatch`。
+- **导出与问答**也遵循上述规则。凭据归本项目和签发它的桌面窗口或 CLI 进程所有，五分钟到期。同一作用域内第一次提交有效凭据时即消耗它。CLI 在交互终端显示拆分提示，输入 `yes` 后在同一次调用中回传。`--json`、`--quiet` 和非交互运行直接交付错误。统一命令参数是 `current: true` 和从 `error.advice.params.current_confirmation` 取得的 `current_confirmation`。CLI 回包中的凭据不能从另一次进程调用带回。
+- 缺少凭据或核对失败返回 `CONFLICT`（退出码 4）。错误和审计用 `confirmation_reason` 说明模型配置、题目、实体、导出选项、过期、已用过或项目与客户端不匹配等原因。审计的 `confirmation_result` 记录 `verified`、`missing` 或 `mismatch`，拒绝时仅记录原因类别。用户在当前客户端重新发起请求即可核对新的提示。
 - `finding export --entity` 在建文件前的取数快照内按实体去向、筛选、选项和目标文件核对凭据。`qa ask --about entity:<实体 ID>` 和继承实体主题的重试按题目、原轮及实体去向和实际模型配置核对凭据，模型配置包含 ID、端点与版本。问答在保存轮次前核对，每次向模型发送前复核实体和模型，重新生成也须取得自己的凭据。桌面在这两个入口提供同样的确认重试按钮。当前表单或实际模型变化后应重新核对。
 
 ### 15.3 关系与共用分页
@@ -1382,7 +1383,7 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 | `qa show <会话ID> [--turn <轮ID> \| --limit N [--cursor <游标>]]` | 只读 | 单轮用于复核或对照。历史按创建 HLC、ID 取最近页（默认 20，1–100），适配层可在页内按正序呈现 | `cli.qa-show`，会话、轮列表、可选下一页游标 |
 | `qa rename <会话ID> --title <标题>` | 写 | 与创建使用同一标题约束 | `cli.qa-conversation` |
 | `qa delete <会话ID> [--yes]` | 破坏性 | 按第 4 节确认，GUI 由 Rust 弹框。存活轮存在时报冲突 | `cli.qa-delete`，会话 ID、`deleted` |
-| `qa ask <会话ID> [--stdin \| --retry <轮ID>] [--config <名称>] [--about <类型:ID>] [--current --current-confirmation=<凭据>]` | 写、长操作 | 新问题从 stdin 或交互输入。`--retry` 和新问题、`--about` 互斥。实体主题去向存疑的确认见第 15.2 节。缺省模型配置见下文 | `cli.qa-turn`，另有 `cli.qa-stream-event` |
+| `qa ask <会话ID> [--stdin \| --retry <轮ID>] [--config <名称>] [--about <类型:ID>]` | 写、长操作 | 新问题从 stdin 或交互输入。`--retry` 和新问题、`--about` 互斥。实体主题去向存疑时可在本次交互调用内确认（第 15.2 节）。缺省模型配置见下文 | `cli.qa-turn`，另有 `cli.qa-stream-event` |
 | `qa cancel <轮ID>` | 写 | 请求停止当前项目中的对应轮。请求已登记、已登记过或已结束各有状态，可重复调用 | `cli.qa-cancel`，轮 ID、`state=requested\|already_requested\|finished` |
 | `qa cite <轮ID> <引用ID>` | 只读 | 使用存下来的原锚点重新鉴权和定位，无任意路径或重搜项 | `cli.qa-citation`，`state=exact\|unavailable`，可用时给来源类型、对象 ID 和 `SourceLocation`，并返回可选的原文 `window` |
 
@@ -1500,7 +1501,7 @@ clairmap pipeline retry --segment parse --all
 | `finding show <发现 ID>` | 读 | `id` 必填；`--limit`、`--cursor`（证据分页） | `cli.finding-show` | — |
 | `finding marks` | 读 | `--entity <实体 ID>`（可重复）或 `--doc <文档 ID>`（可重复），二者选一，至多 500 个 | `cli.finding-marks` | — |
 | `finding decide <发现 ID…>` | 写 | `id` 1 至 1000 个；`--as confirmed\|fixed\|false-positive\|accepted\|reopen` 必填；`--reason <原因代码>`（`fixed`、`false-positive`、`accepted` 必填）；`--note <备注>`（至多 1 KiB）；`--until <日期>`（只与 `accepted` 一起） | `cli.finding-decide-result` | `finding_decision` |
-| `finding export` | 写 | `--out <文件>` 必填；`--format csv\|json`（缺省 `csv`）；`--rows finding\|evidence`（缺省 `finding`）；`--without-values`；实体筛选去向存疑时可用 `--current --current-confirmation=<凭据>`（第 15.2 节）；与 `finding list` 相同的筛选（不含 `--limit`、`--cursor`、`--sort`） | `cli.finding-export-result` | `export` |
+| `finding export` | 写 | `--out <文件>` 必填；`--format csv\|json`（缺省 `csv`）；`--rows finding\|evidence`（缺省 `finding`）；`--without-values`；实体筛选去向存疑时可在本次交互调用内确认（第 15.2 节）；与 `finding list` 相同的筛选（不含 `--limit`、`--cursor`、`--sort`） | `cli.finding-export-result` | `export` |
 | `finding run` | 写（长操作） | 可选其一：`--all`、`--stale`、`--retry-failed`；`--budget-secs <秒>`（缺省不限） | `cli.finding-run` | `risk_analyze` |
 
 ```text

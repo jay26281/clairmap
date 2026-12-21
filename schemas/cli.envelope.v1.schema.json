@@ -154,7 +154,7 @@
                     "type": "boolean"
                   },
                   "current_confirmation": {
-                    "pattern": "^[A-Za-z0-9_-]{43}$",
+                    "pattern": "^[A-Za-z0-9_-]{75}$",
                     "type": "string"
                   },
                   "current_entity_id": {

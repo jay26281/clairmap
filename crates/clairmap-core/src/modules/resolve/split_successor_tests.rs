@@ -675,17 +675,14 @@ fn ers_005_export_confirmation_binds_filters_values_and_destination() {
     let path = out.path().join("findings.json");
     let alternative = out.path().join("different.json");
     let args = json!({"entity":entity,"out":path,"format":"json","without_values":true});
-    let split = engine
-        .run_command("finding.export", args.clone())
-        .unwrap_err();
-    assert_eq!(split.code, ErrorCode::EntityIdSplit);
-    let key = split
-        .advice
-        .unwrap()
-        .params
-        .get("current_confirmation")
-        .cloned();
-    let mut confirmed = args;
+    let issue = || {
+        let split = engine
+            .run_command("finding.export", args.clone())
+            .unwrap_err();
+        assert_eq!(split.code, ErrorCode::EntityIdSplit);
+        split.advice.unwrap().params["current_confirmation"].clone()
+    };
+    let mut confirmed = args.clone();
     confirmed["current"] = json!(true);
     assert_eq!(
         engine
@@ -696,13 +693,13 @@ fn ers_005_export_confirmation_binds_filters_values_and_destination() {
         "未给凭据不能建文件"
     );
     assert!(!path.exists());
-    confirmed["current_confirmation"] = key.expect("应签发确认凭据");
     for (field, value) in [
         ("without_values", json!(false)),
         ("model_only", json!(true)),
         ("out", json!(alternative)),
     ] {
         let mut changed = confirmed.clone();
+        changed["current_confirmation"] = issue();
         changed[field] = value;
         let error = engine.run_command("finding.export", changed).unwrap_err();
         assert_eq!(
@@ -710,10 +707,30 @@ fn ers_005_export_confirmation_binds_filters_values_and_destination() {
             ErrorCode::Conflict,
             "变更 {field} 时应拒绝旧确认"
         );
+        assert_eq!(
+            error.advice.unwrap().params["confirmation_reason"],
+            "export_options"
+        );
         assert!(!path.exists() && !alternative.exists());
     }
-    ok(&engine, "finding.export", confirmed);
+    confirmed["current_confirmation"] = issue();
+    let other = project
+        .env
+        .engine()
+        .with_via(clairmap_contracts::audit::Via::Gui)
+        .with_confirmation_window("another-window");
+    let rejected = other
+        .run_command("finding.export", confirmed.clone())
+        .unwrap_err();
+    assert_eq!(
+        rejected.advice.unwrap().params["confirmation_reason"],
+        "project_or_client"
+    );
+    assert!(!path.exists());
+    ok(&engine, "finding.export", confirmed.clone());
     assert!(path.is_file());
+    let replay = engine.run_command("finding.export", confirmed).unwrap_err();
+    assert_eq!(replay.advice.unwrap().params["confirmation_reason"], "used");
     let audit = crate::modules::audit::list_events(&project.session.db).unwrap();
     for outcome in ["missing", "mismatch", "verified"] {
         assert!(audit.iter().any(|event| {
@@ -722,6 +739,15 @@ fn ers_005_export_confirmation_binds_filters_values_and_destination() {
                     .detail
                     .as_ref()
                     .is_some_and(|detail| detail["confirmation_result"] == outcome)
+        }));
+    }
+    for reason in ["export_options", "project_or_client", "used"] {
+        assert!(audit.iter().any(|event| {
+            event.action == "export"
+                && event
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail["confirmation_reason"] == reason)
         }));
     }
 }
@@ -908,36 +934,52 @@ fn ers_005_retired_id_error_precedes_the_class_document_budget() {
 
     revise_without_ip(&engine, &original_note, None);
     let reject = |docs| {
+        // 直接数这一类在预算索引里的活跃资料，避免 65 条的预算探测上限掩盖 66 的夹具。
         let count = project
             .session
             .db
-            .read(|view| Ok(super::store::decision_documents(view, &[&b.id])?.len()))
+            .read(|view| {
+                view.query_row(
+                    "SELECT count(DISTINCT s.document_id) FROM ers_entity_mention s \
+                 JOIN ers_entity e ON e.id=coalesce(s.partition_entity_id,s.basis_entity_id) \
+                 WHERE e.canonical_id=?1 AND s.deleted=0",
+                    &[(&root).into()],
+                    |row| row.get_i64(0),
+                )
+            })
             .unwrap();
         assert_eq!(count, docs);
         let error = engine
             .run_command("entity.reject", json!({"id":b.id}))
             .unwrap_err();
-        assert_eq!(
+        (
             error.code.exit_code(),
-            15,
-            "存疑编号在 {docs} 份资料时先返回拆分错误"
-        );
-        assert_eq!(error.advice.unwrap().params["current_entity_id"], root);
+            error
+                .advice
+                .map(|advice| advice.params["current_entity_id"].clone()),
+        )
     };
     // 先核对 64 份的对照组，随后重新给原类补一份资料。
     revise_without_ip(&engine, &last_note, None);
-    reject(64);
-    let text = format!("补回一份资料 节点 {ip}");
-    let note = ok(&engine, "note.add", json!({"text":text,"no_parse":true}));
-    graph::stage_paragraphs(
-        &project.session,
-        note["document_id"].as_str().unwrap(),
-        1,
-        false,
-        &[&text],
+    let mut observed = vec![reject(64)];
+    for docs in [65, 66] {
+        let text = format!("补到{docs}份资料 节点 {ip}");
+        let note = ok(&engine, "note.add", json!({"text":text,"no_parse":true}));
+        graph::stage_paragraphs(
+            &project.session,
+            note["document_id"].as_str().unwrap(),
+            1,
+            false,
+            &[&text],
+        );
+        recompute(&engine);
+        observed.push(reject(docs));
+    }
+    assert_eq!(
+        observed,
+        vec![(15, Some(json!(root))); 3],
+        "64、65、66 份资料的存疑编号都应先返回拆分错误"
     );
-    recompute(&engine);
-    reject(65);
     let budget = engine
         .run_command("entity.reject", json!({"id":b.id,"current":true}))
         .unwrap_err();

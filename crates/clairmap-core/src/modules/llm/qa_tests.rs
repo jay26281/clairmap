@@ -55,7 +55,19 @@ fn raw(body: &str, mime: &str) -> Answer {
 #[test]
 fn ers_005_split_confirmation_binds_effective_default_and_question() {
     let project = TestProject::new();
-    let engine = project.env.engine();
+    let qa_window = || {
+        project
+            .env
+            .engine()
+            .with_via(clairmap_contracts::audit::Via::Gui)
+            .with_confirmation_window("qa-window")
+    };
+    let engine = qa_window();
+    let settings = project
+        .env
+        .engine()
+        .with_via(clairmap_contracts::audit::Via::Gui)
+        .with_confirmation_window("settings-window");
     let server = || {
         FakeServer::start(|request, _| {
             if request.body["stream"] == true {
@@ -92,12 +104,12 @@ fn ers_005_split_confirmation_binds_effective_default_and_question() {
         confirmed["current_confirmation"] = key;
     }
 
-    command(&engine, "llm.config-default", json!({"name":"hosted"}));
+    command(&settings, "llm.config-default", json!({"name":"hosted"}));
     command(&engine, "pipeline.run", json!({}));
     command(&engine, "finding.run", json!({"all":true}));
     command(&engine, "pipeline.run", json!({}));
     let before = hosted.seen().len();
-    let result = engine.run_command("qa.ask", confirmed.clone());
+    let result = qa_window().run_command("qa.ask", confirmed.clone());
     assert_eq!(
         hosted.seen().len() - before,
         0,
@@ -106,17 +118,23 @@ fn ers_005_split_confirmation_binds_effective_default_and_question() {
     let error = result.unwrap_err();
     assert_eq!(error.code, ErrorCode::Conflict);
     assert!(error.message.contains("请重新确认"));
+    assert_eq!(
+        error.advice.unwrap().params["confirmation_reason"],
+        "model_configuration"
+    );
 
     command(&engine, "llm.config-default", json!({"name":"local"}));
     let local_before = local.seen().len();
     let mut changed_question = confirmed.clone();
+    let split = engine.run_command("qa.ask", args.clone()).unwrap_err();
+    changed_question["current_confirmation"] =
+        split.advice.unwrap().params["current_confirmation"].clone();
     changed_question["question"] = json!("改写后的虚构问题");
+    let rejected = engine.run_command("qa.ask", changed_question).unwrap_err();
+    assert_eq!(rejected.code, ErrorCode::Conflict);
     assert_eq!(
-        engine
-            .run_command("qa.ask", changed_question)
-            .unwrap_err()
-            .code,
-        ErrorCode::Conflict
+        rejected.advice.unwrap().params["confirmation_reason"],
+        "question"
     );
     assert_eq!(local.seen().len(), local_before);
     let mut missing = args.clone();
@@ -154,6 +172,15 @@ fn ers_005_split_confirmation_binds_effective_default_and_question() {
                     .detail
                     .as_ref()
                     .is_some_and(|detail| detail["confirmation_result"] == outcome)
+        }));
+    }
+    for reason in ["model_configuration", "question"] {
+        assert!(audit.iter().any(|event| {
+            event.action == action
+                && event
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail["confirmation_reason"] == reason)
         }));
     }
 }

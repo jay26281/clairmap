@@ -156,6 +156,7 @@ fn engine_for(
 ) -> Engine {
     let engine = Engine::new()
         .with_via(Via::Gui)
+        .with_confirmation_window(window.label())
         .with_parse_prompts(Arc::new(GuiPrompts {
             window: window.clone(),
         }));

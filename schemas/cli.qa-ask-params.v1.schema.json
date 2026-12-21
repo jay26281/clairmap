@@ -784,7 +784,7 @@
     },
     "current_confirmation": {
       "description": "本次拆分拒绝签发的凭据，只确认匹配的请求。",
-      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "pattern": "^[A-Za-z0-9_-]{75}$",
       "type": [
         "string",
         "null"
@@ -820,7 +820,7 @@
   "then": {
     "properties": {
       "current_confirmation": {
-        "pattern": "^[A-Za-z0-9_-]{43}$",
+        "pattern": "^[A-Za-z0-9_-]{75}$",
         "type": "string"
       }
     },

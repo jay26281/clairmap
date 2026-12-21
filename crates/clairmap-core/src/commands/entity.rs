@@ -570,7 +570,9 @@ fn split_failure(split: resolve::SplitId, confirmation: SplitConfirmation) -> Co
                     advice = advice.with_param("can_confirm_current", true);
                 }
                 SplitConfirmation::Bound(Some(credential)) => {
-                    advice.message.push_str("确认指的是当前这一方时，用 --json 取得确认凭据，再以同样的参数加 --current 与 --current-confirmation=<凭据> 重试。");
+                    advice
+                        .message
+                        .push_str("确认指的是当前这一方时，请在本窗口或本次交互命令中确认重试。");
                     advice = advice
                         .with_param("can_confirm_current", true)
                         .with_param(super::split_confirmation::FIELD, credential);

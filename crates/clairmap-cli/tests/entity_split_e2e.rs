@@ -95,12 +95,12 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
     assert!(!path.exists());
     let confirmation_arg = format!("--current-confirmation={confirmation}");
     confirmed.push(&confirmation_arg);
-    let mut modified = confirmed.clone();
-    modified.retain(|arg| *arg != "--without-values");
-    s.run(&modified).exits(4);
+    let other_client = s.run(&confirmed).exits(4).envelope();
+    assert_eq!(
+        other_client["error"]["advice"]["params"]["confirmation_reason"],
+        "project_or_client"
+    );
     assert!(!path.exists());
-    s.run(&confirmed).exits(0);
-    assert!(path.is_file());
 }
 
 #[test]
@@ -181,7 +181,7 @@ fn ers_005_split_schema_requires_a_target_when_confirmation_is_offered() {
         ),
     ] {
         assert!(!schema_errors(schema, &input).is_empty());
-        input["current_confirmation"] = json!("A".repeat(43));
+        input["current_confirmation"] = json!("A".repeat(75));
         assert_matches_schema(schema, &input);
         input["current_confirmation"] = json!(null);
         assert!(!schema_errors(schema, &input).is_empty());

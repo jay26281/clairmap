@@ -186,7 +186,7 @@ fn check_id(id: &str) -> Result<(), CommandError> {
 
 fn validate_export(params: &FindingExportParams) -> Result<(), CommandError> {
     validate_scope(params.doc.as_deref(), params.entity.as_deref())?;
-    if params.current && params.entity.is_none() {
+    if params.current && params.entity.is_none() && params.current_confirmation.is_none() {
         return Err(CommandError::usage("--current 需要 --entity"));
     }
     if params.out.is_empty() {
@@ -493,12 +493,29 @@ fn export(
     let ids = HmacIds::new(session.keys.id_key());
     let mut created = false;
     let mut split_notice = None;
-    let mut confirmation_result = None;
+    let mut confirmed = false;
+    let mut confirmation_rejection = None;
     let rows = runtime
         .global
         .read(|g| {
             Ok(session.db.read(|v| {
                 Ok(snapshot(v, g, &session.id, &ids, &runtime.client, |ctx| {
+                    let proof = if p.current {
+                        match split_confirmation::take(
+                            engine,
+                            &session.id,
+                            &ids,
+                            p.current_confirmation.as_deref(),
+                        ) {
+                            Ok(proof) => Some(proof),
+                            Err(reason) => {
+                                confirmation_rejection = Some(reason);
+                                return Ok(Err(reason.error()));
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     let split = p
                         .entity
                         .as_deref()
@@ -521,10 +538,11 @@ fn export(
                     };
                     if let Some(split) = &split
                         && !split.permits(p.current)
+                        && proof.is_none()
                     {
                         let credential = match request
                             .as_ref()
-                            .map(|request| request.issue(&ids))
+                            .map(|request| request.issue(engine, &session.id, &ids))
                             .transpose()
                         {
                             Ok(credential) => credential,
@@ -532,15 +550,11 @@ fn export(
                         };
                         return Ok(Err(entity::split_request_error(split.clone(), credential)));
                     }
-                    if p.current {
-                        match split_confirmation::verify(
-                            &ids,
-                            p.current_confirmation.as_deref(),
-                            request.as_ref(),
-                        ) {
-                            Ok(()) => confirmation_result = Some("verified"),
+                    if let Some(proof) = proof {
+                        match proof.verify(&ids, request.as_ref()) {
+                            Ok(()) => confirmed = true,
                             Err(reason) => {
-                                confirmation_result = Some(reason.label());
+                                confirmation_rejection = Some(reason);
                                 return Ok(Err(reason.error()));
                             }
                         }
@@ -606,11 +620,13 @@ fn export(
                 ("include_gone", usize::from(p.include_gone)),
             ],
         );
-    if let Some(result) = confirmation_result {
-        detail = detail.label("confirmation_result", result);
+    if let Some(reason) = confirmation_rejection {
+        detail = reason.audit(detail);
     }
-    if confirmation_result == Some("verified") {
-        detail = detail.flag("confirmed_current_side", true);
+    if confirmed {
+        detail = detail
+            .flag("confirmed_current_side", true)
+            .label("confirmation_result", "verified");
     }
     let outcome = match &rows {
         Ok(Ok(count)) => {
@@ -670,7 +686,10 @@ fn export_confirmation(
         fields.remove(field);
     }
     let path = serde_json::to_value(path).map_err(|_| split_confirmation::unavailable())?;
-    split_confirmation::Request::new("finding.export", split, serde_json::json!([path, scope]))
+    Ok(split_confirmation::Request::export(
+        split,
+        serde_json::json!([path, scope]),
+    ))
 }
 
 #[cfg(any(test, feature = "test-support"))]

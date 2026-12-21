@@ -11,7 +11,7 @@ const splitError = {
     code: "entity.split_reassigned_id",
     message: "确认当前一方",
     params: { can_confirm_current: true, successor_entity_ids: ["ent_0123456789abcdef0123456789abcdef"],
-      current_confirmation: "A".repeat(43) },
+      current_confirmation: "A".repeat(75) },
   },
 };
 const rejected = { ok: false, error: splitError, notices: [], suggestions: [] };
@@ -68,7 +68,7 @@ describe("ERS-005 问答确认", () => {
     expect(await confirm(original)).toBe(true);
     expect(sent).toHaveBeenLastCalledWith("qa.ask", {
       project: "project", conversation_id: "conversation", question: original.question,
-      config: original.config, about, current: true, current_confirmation: "A".repeat(43),
+      config: original.config, about, current: true, current_confirmation: "A".repeat(75),
     });
   });
 

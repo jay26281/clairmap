@@ -11,7 +11,7 @@ use crate::entity::ProjectionStatus;
 /// 输出信封格式版本。
 pub const ENVELOPE_VERSION: u32 = 1;
 
-pub(crate) const CONFIRMATION_PATTERN: &str = "^[A-Za-z0-9_-]{43}$";
+pub(crate) const CONFIRMATION_PATTERN: &str = "^[A-Za-z0-9_-]{75}$";
 
 pub(crate) fn confirmation_params_schema(schema: &mut schemars::Schema) {
     schema.insert(
