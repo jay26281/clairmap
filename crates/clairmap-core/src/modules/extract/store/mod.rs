@@ -26,6 +26,7 @@ pub(super) use self::dict::set_dict_source as set_dict_source_for_test;
 pub(super) use self::dict::{
     DictRow as StoredDictRow, DictTable, ModelTermRemoval, dict_tombstone,
     dictionaries as stored_dicts, dictionary as stored_dict, discard_model_sources,
+    legacy_dictionary_reset, legacy_dictionary_revision, legacy_model_publications,
     model_term_removals, model_term_statuses, retire_model_sources, unknown_model_term_count,
     upsert_dict, upsert_model_source,
 };

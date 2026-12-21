@@ -160,17 +160,20 @@ pub(crate) fn upsert_model_source(
     key: &str,
     text: &str,
     document: &str,
+    source_deleted: bool,
 ) -> Result<(), SqlError> {
     let client = tx.client_id().to_string();
     let hlc = tx.hlc_packed();
     tx.execute(
-        "INSERT INTO ext_model_dict_source (dict_id, term_key, term_text, document_id, created_by, created_hlc)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO ext_model_dict_source (dict_id, term_key, term_text, document_id,
+                                            created_by, created_hlc, deleted, source_deleted)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
          ON CONFLICT(dict_id, term_key, document_id) DO UPDATE SET
-             term_text=excluded.term_text, deleted=0, source_deleted=0,
+             term_text=excluded.term_text, deleted=excluded.deleted, source_deleted=excluded.source_deleted,
              updated_by=?5, updated_hlc=?6
-         WHERE deleted<>0 OR term_text<>excluded.term_text",
-        &[dictionary.into(), key.into(), text.into(), document.into(), client.as_str().into(), hlc.into()],
+         WHERE deleted<>excluded.deleted OR source_deleted<>excluded.source_deleted
+               OR term_text<>excluded.term_text",
+        &[dictionary.into(), key.into(), text.into(), document.into(), client.as_str().into(), hlc.into(), source_deleted.into()],
     )?;
     Ok(())
 }
@@ -251,5 +254,86 @@ pub(crate) fn model_term_statuses(
          GROUP BY term_key ORDER BY term_key",
         &[dictionary.into()],
         |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_i64(2)? != 0)),
+    )
+}
+
+pub(crate) struct LegacyDictionaryRevision {
+    pub(crate) created_hlc: i64,
+    pub(crate) created_by: String,
+    pub(crate) written_hlc: i64,
+    pub(crate) written_by: String,
+}
+
+/// 旧版合并词典保存的两次写入修订。这里只读旧列，供 ext@3 迁移使用。
+pub(crate) fn legacy_dictionary_revision(
+    view: &Query<'_>,
+    dictionary: &str,
+) -> Result<Option<LegacyDictionaryRevision>, SqlError> {
+    view.query_opt(
+        "SELECT created_hlc, created_by,
+                COALESCE(updated_hlc, created_hlc), COALESCE(updated_by, created_by)
+         FROM ext_project_dict WHERE dict_id=?1 AND deleted=0 AND enabled=1",
+        &[dictionary.into()],
+        |row| {
+            Ok(LegacyDictionaryRevision {
+                created_hlc: row.get_i64(0)?,
+                created_by: row.get_text(1)?,
+                written_hlc: row.get_i64(2)?,
+                written_by: row.get_text(3)?,
+            })
+        },
+    )
+}
+
+pub(crate) fn legacy_dictionary_reset(
+    view: &Query<'_>,
+    sentinel: &str,
+) -> Result<Option<i64>, SqlError> {
+    view.query_opt(
+        "SELECT COALESCE(updated_hlc, created_hlc) FROM ext_project_dict WHERE dict_id=?1",
+        &[sentinel.into()],
+        |row| row.get_i64(0),
+    )
+}
+
+/// 实际发布的模型提及。只有表头发布能用作精确的旧库收词证据。
+pub(crate) struct LegacyModelPublication {
+    pub(crate) id: String,
+    pub(crate) document: String,
+    pub(crate) raw: String,
+    pub(crate) created_hlc: i64,
+    pub(crate) created_by: String,
+    pub(crate) from_header: bool,
+}
+
+pub(crate) fn legacy_model_publications(
+    view: &Query<'_>,
+    kind: &str,
+    after: &str,
+) -> Result<Vec<LegacyModelPublication>, SqlError> {
+    view.query_all(
+        "SELECT m.mention_id, m.document_id, m.raw, m.created_hlc, m.created_by,
+                EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.attributes)
+                                                    THEN m.attributes ELSE '[]' END) a
+                        WHERE a.type='object' AND a.value->>'name'='source_partition'
+                          AND a.value->>'value'='header_map')
+                AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.attributes)
+                                                        THEN m.attributes ELSE '[]' END) a
+                            WHERE a.type='object' AND a.value->>'name'='model_column')
+         FROM ext_mention m
+         WHERE m.mention_id>?2 AND m.entity_type=?1 AND m.extractor_id='clairmap.llm'
+           AND m.extractor_version='1' AND m.parts IS NULL
+         ORDER BY m.mention_id LIMIT 256",
+        &[kind.into(), after.into()],
+        |row| {
+            Ok(LegacyModelPublication {
+                id: row.get_text(0)?,
+                document: row.get_text(1)?,
+                raw: row.get_text(2)?,
+                created_hlc: row.get_i64(3)?,
+                created_by: row.get_text(4)?,
+                from_header: row.get_i64(5)? != 0,
+            })
+        },
     )
 }

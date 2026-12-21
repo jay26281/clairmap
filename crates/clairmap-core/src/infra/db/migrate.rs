@@ -525,6 +525,8 @@ fn apply_group(
         for (module, step) in applied_now {
             record_event(core, tx, module, step, backed_up)?;
         }
+        #[cfg(test)]
+        pause_at(PausePoint::BeforeCommit);
         Ok(index)
     });
     match result {

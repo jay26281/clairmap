@@ -40,6 +40,7 @@ const CRASH_EXIT: i32 = 42;
 pub(in crate::infra::db) enum PausePoint {
     BeforeBackup,
     BetweenSteps,
+    BeforeCommit,
 }
 
 struct Pause {
@@ -84,14 +85,22 @@ fn upgrade_paused(
     point: PausePoint,
     wait: impl FnOnce() + 'static,
 ) -> Db {
+    with_migration_pause(point, wait, || upgrade(dir, client))
+}
+
+pub(in crate::infra::db) fn with_migration_pause<T>(
+    point: PausePoint,
+    wait: impl FnOnce() + 'static,
+    run: impl FnOnce() -> T,
+) -> T {
     let pause = Pause {
         point,
         wait: Box::new(wait),
     };
     PAUSE.with(|slot| assert!(slot.replace(Some(pause)).is_none()));
-    let db = upgrade(dir, client);
+    let result = run();
     PAUSE.with(|slot| assert!(slot.take().is_none(), "升级经过了指定同步点"));
-    db
+    result
 }
 
 type MigrationRecord = (String, i64, String, String, i64, String, String);

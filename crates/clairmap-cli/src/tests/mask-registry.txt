@@ -57,6 +57,7 @@ llm.config-default
 llm.config-list
 llm.config-remove
 llm.config-show
+llm.dictionary-list
 llm.dictionary-resume
 llm.dictionary-revoke
 llm.hw

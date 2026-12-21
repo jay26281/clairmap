@@ -30,9 +30,10 @@ use clairmap_rules::pack::{LoadLimits, text_digest};
 use super::ruleset::{SignatureState, dictionary_signature_state};
 use super::store::{self, DictTable, StoredDictRow};
 use crate::infra::db::{
-    AuditDetail, Db, DbError, OpSpec, Query, SqlError, Tx, WriteError, has_migration, hex_lower,
-    is_safe_token,
+    AuditDetail, Db, DbError, OpSpec, Query, SqlError, Tx, WriteError, enum_text, has_migration,
+    hex_lower, is_safe_token,
 };
+use crate::modules::ingest;
 
 /// 官方保留的词典 ID 前缀（与规则包相同）。
 const OFFICIAL_PREFIX: &str = "clairmap.";
@@ -375,7 +376,7 @@ pub(crate) fn collect_model_dictionary<'a>(
         }
         for (key, text) in sources {
             if incoming.contains_key(&key) {
-                store::upsert_model_source(tx, id, &key, &text, document)?;
+                store::upsert_model_source(tx, id, &key, &text, document, false)?;
             }
         }
         for entry in old_terms {
@@ -404,6 +405,141 @@ pub(crate) fn collect_model_dictionary<'a>(
         added += changed;
     }
     Ok(added)
+}
+
+struct LegacyModelTerm {
+    text: String,
+    present_at_creation: bool,
+    proven_since: i64,
+    // 同词的模型发布记录无法证明进入这代词典时，修订为空。
+    publications: BTreeMap<String, Option<i64>>,
+}
+
+/// ext@3 的初始化函数。词典改写、来源和迁移记录由同一个升级事务提交。
+pub(super) fn backfill_model_dictionary_sources(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    if model_dictionary_revoked(&tx.query_view())? {
+        return Ok(());
+    }
+    for spec in MODEL_DICTIONARIES {
+        let Some((mut dictionary, _)) = read_model_dictionary(&tx.query_view(), spec)? else {
+            continue;
+        };
+        let terms = legacy_model_terms(&tx.query_view(), &dictionary, spec.0)?;
+        let mut stopped = BTreeSet::new();
+        for (key, term) in terms {
+            if backfill_model_term(tx, spec.1, &key, term)? {
+                stopped.insert(key);
+            }
+        }
+        if !stopped.is_empty() {
+            dictionary.entries.retain(|entry| {
+                !model_term_key(&entry.key).is_some_and(|key| stopped.contains(&key))
+            });
+            save_effective_model_dictionary(tx, &dictionary)?;
+        }
+    }
+    Ok(())
+}
+
+fn legacy_model_terms(
+    view: &Query<'_>,
+    dictionary: &Dictionary,
+    kind: EntityType,
+) -> Result<BTreeMap<String, LegacyModelTerm>, SqlError> {
+    let mut terms: BTreeMap<_, _> = dictionary
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                model_term_key(&entry.key)?,
+                LegacyModelTerm {
+                    text: entry.key.clone(),
+                    present_at_creation: false,
+                    proven_since: 0,
+                    publications: BTreeMap::new(),
+                },
+            ))
+        })
+        .collect();
+    let revision = store::legacy_dictionary_revision(view, &dictionary.id)?
+        .ok_or_else(|| SqlError::row_shape(0))?;
+    let reset = store::legacy_dictionary_reset(view, MODEL_REVOKED_ID)?.unwrap_or(0);
+    let can_use_creation =
+        revision.created_hlc > reset && revision.created_by == revision.written_by;
+    let kind = enum_text(&kind).ok_or_else(|| SqlError::row_shape(0))?;
+    let mut after = String::new();
+    loop {
+        let page = store::legacy_model_publications(view, &kind, &after)?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        after.clone_from(&last.id);
+        for publication in page {
+            if publication.created_hlc <= reset {
+                continue;
+            }
+            let raw = publication.raw.trim();
+            let Some(term) = model_term_key(raw).and_then(|key| terms.get_mut(&key)) else {
+                continue;
+            };
+            // inventory 等其他发布也可能贡献词条。早期实现没记是否收录，只保留
+            // 这种可能性，防止把另一个资料的来源当成不存在。
+            let exact = publication.from_header
+                && raw == term.text
+                && publication.created_by == revision.written_by;
+            term.present_at_creation |=
+                can_use_creation && exact && publication.created_hlc == revision.created_hlc;
+            let stamp = exact.then_some(publication.created_hlc);
+            let previous = term.publications.entry(publication.document).or_default();
+            *previous = (*previous).max(stamp);
+        }
+    }
+    for term in terms.values_mut() {
+        // 同一代在新增时始终保留匹配键排序靠前的词条。一个仍生效的词条若在
+        // 首次写入时已收录，中间没有整层重置，就没有经历挤出后恢复。否则只
+        // 从最近一次写入证明当时已经生效，早于这次写入的记录无法精确归属。
+        term.proven_since = if term.present_at_creation {
+            revision.created_hlc
+        } else {
+            revision.written_hlc
+        };
+    }
+    Ok(terms)
+}
+
+/// 返回新增来源是否全部已注销。证据有缺口时只记来源未知，保持旧词条生效。
+fn backfill_model_term(
+    tx: &mut Tx<'_>,
+    dictionary: &str,
+    key: &str,
+    term: LegacyModelTerm,
+) -> Result<bool, SqlError> {
+    let view = tx.query_view();
+    let mut sources = Vec::new();
+    for (document, stamp) in term.publications {
+        let Some(stamp) = stamp.filter(|&hlc| hlc >= term.proven_since) else {
+            sources.clear();
+            break;
+        };
+        let retired = if let Some(epoch) = ingest::location_document(&view, &document)? {
+            // 同一内容重新交回沿用资料 ID，但发布记录属于较早的生命周期。
+            epoch.hlc.pack().map_err(|_| SqlError::row_shape(0))? > stamp
+        } else if ingest::document_visibility(&view, &document)?.is_some() {
+            true
+        } else {
+            sources.clear();
+            break;
+        };
+        sources.push((document, retired));
+    }
+    if sources.is_empty() {
+        store::upsert_model_source(tx, dictionary, key, &term.text, "", false)?;
+        return Ok(false);
+    }
+    for (document, retired) in &sources {
+        store::upsert_model_source(tx, dictionary, key, &term.text, document, *retired)?;
+    }
+    Ok(sources.iter().all(|(_, retired)| *retired))
 }
 
 /// 跟随资料注销计划冻结词表变更。在同一写事务中复核并应用。
@@ -463,6 +599,12 @@ pub(crate) fn plan_model_dictionary_deletion<'a>(
 }
 
 pub(crate) fn model_dictionary_list(view: &Query<'_>) -> Result<LlmModelDictionaryList, SqlError> {
+    if !has_migration(view, "ext", 1)? {
+        return Ok(LlmModelDictionaryList {
+            revoked: false,
+            items: Vec::new(),
+        });
+    }
     let revoked = model_dictionary_revoked(view)?;
     let mut items = Vec::new();
     if revoked {

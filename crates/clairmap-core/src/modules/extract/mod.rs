@@ -153,6 +153,10 @@ const PROJECT_TABLES: &[TableSpec] = &[
     TableSpec::table("ext_ruleset", TableClass::L),
     TableSpec::table("ext_project_dict", TableClass::S),
     TableSpec::table("ext_relaxed_candidate", TableClass::D),
+    TableSpec::table("ext_model_dict_source", TableClass::S).initialize_at(
+        dict::MODEL_DICTIONARY_SOURCE_VERSION,
+        dict::backfill_model_dictionary_sources,
+    ),
 ];
 
 /// 本模块在全局库里的表与类别（见 `migrations/0001_ext_global.sql` 的头注释）。
@@ -176,6 +180,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 2,
             name: "relaxed",
             sql: include_str!("migrations/0002_relaxed.sql"),
+        },
+        Migration {
+            version: dict::MODEL_DICTIONARY_SOURCE_VERSION,
+            name: "model_dictionary_sources",
+            sql: include_str!("migrations/0003_model_dictionary_sources.sql"),
         },
     ],
 };
