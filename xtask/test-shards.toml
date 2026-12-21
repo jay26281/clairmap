@@ -1,18 +1,14 @@
 # 工作区测试用时分配表。每行是一片的正向名称过滤词，先命中者优先。
 # 末片接收其余名称。新增名称按相同规则定片，不推动已有测试换片。
 #
-# Windows 两轮实测峰值为 52.9 / 70.0 / 64.7 / 60.8 分钟。以这些峰值
-# 为基线，用历史日志按 libtest 四线程重放迁移的用例，估算各二进制的增减。
-# 两个最长的命令慢测一起迁回第四片，保留并行；流水线长测和导入命令组
-# 迁到第一片，Schema 长测和部分命令组迁到第二片。估算四片约 64 / 64 / 64 / 64。
+# Windows 全档实测为 72.6 / 47.2 / 51.5 / 50.6 分钟。结合门禁演练中
+# 未注入分片的用时，用历史日志按 libtest 四线程重放迁移用例。
+# 流水线长测迁到第三片，导入命令组和三条 CLI 单测归第四片。
+# 估算为 59.6 / 58.0 / 59.7 / 60.8 分钟，历史样本重放的峰值约 63.4 分钟。
 windows = [
   [
     "modules::extract", "modules::project", "modules::search",
-    "doctor::tests", "commands::rule_tests", "commands::ingest_tests::",
-    "slow_ci_plt_019_one_import_catches_up_all_five_segments",
-    "tests::slow_ci_plt_009_no_registered_command_prompts_without_a_terminal_and_destructive_ones_demand_yes",
-    "tests::plt_018_progress_advances_monotonically_while_a_larger_import_runs",
-    "tests::config::sec_012_masking_help_matches_output_fields_when_the_setting_changes",
+    "doctor::tests", "commands::rule_tests",
   ],
   [
     "modules::ingest", "infra::sandbox", "modules::parse", "slow_ci_ing_", "slow_ci_nfr_005",
@@ -23,6 +19,7 @@ windows = [
     "modules::graph", "modules::llm", "modules::rsk", "modules::resolve", "grf_", "llm_",
     "commands::parse::", "commands::key_tests::",
     "commands::project_tests::", "commands::dict_tests::",
+    "slow_ci_plt_019_one_import_catches_up_all_five_segments",
   ],
 ]
 
