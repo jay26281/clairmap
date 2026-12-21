@@ -1609,6 +1609,20 @@ pub(crate) fn location_block(
     store::block_by_id(view, document, generation, block_id).map(|row| row.map(ir_block))
 }
 
+#[cfg(test)]
+pub(crate) fn append_block_text_for_test(
+    tx: &mut Tx<'_>,
+    document: &str,
+    generation: u32,
+    block_id: &str,
+    suffix: &str,
+) -> Result<usize, SqlError> {
+    tx.execute(
+        "UPDATE prs_block SET text=text || ?4 WHERE document_id=?1 AND generation=?2 AND block_id=?3",
+        &[document.into(), generation.into(), block_id.into(), suffix.into()],
+    )
+}
+
 /// 当前代的解析状态与已识别格式，供导航摘要读取。
 pub(crate) fn navigation_state(
     view: &Query<'_>,

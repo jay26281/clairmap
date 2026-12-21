@@ -1,5 +1,5 @@
 use super::*;
-use crate::modules::ingest::test_support::TestProject;
+use crate::modules::ingest::test_support::{TestProject, write_tx};
 use crate::test_support::publish_relaxed_mentions;
 use serde_json::json;
 
@@ -166,10 +166,26 @@ fn prv_003_relaxed_and_strict_mentions_reject_mismatched_text() {
 #[test]
 fn prv_003_relaxed_and_strict_mentions_charge_the_shared_evidence_budget() {
     let fixture = Fixture::new();
-    for id in [&fixture.rule, &fixture.relaxed] {
+    let ids = [&fixture.rule, &fixture.relaxed];
+    let before = ids.map(|id| {
         let mut budget = EvidenceBudget::default();
         assert!(fixture.check(id, true, 0, &mut budget).unwrap().is_some());
-        assert!(budget.0 >= BODY.len());
+        budget.0
+    });
+    // 只延长同一块原文，固定解析代、提及、图谱支持和命中区间。
+    let suffix = " 补充正文。".repeat(120);
+    write_tx(&fixture.project.session, |tx| {
+        let loc =
+            extract::evidence_location(&tx.query_view(), &fixture.relaxed)?.expect("已有测试提及");
+        let updated =
+            parse::append_block_text_for_test(tx, &fixture.document, 0, &loc.block_id, &suffix)?;
+        assert_eq!(updated, 1);
+        Ok::<_, SqlError>(())
+    });
+    for (id, original_cost) in ids.into_iter().zip(before) {
+        let mut budget = EvidenceBudget::default();
+        assert!(fixture.check(id, true, 0, &mut budget).unwrap().is_some());
+        assert_eq!(budget.0, original_cost + suffix.len());
         let mut boundary = EvidenceBudget(MAX_EVIDENCE_BYTES - budget.0);
         assert!(fixture.check(id, true, 0, &mut boundary).unwrap().is_some());
         assert_eq!(boundary.0, MAX_EVIDENCE_BYTES);

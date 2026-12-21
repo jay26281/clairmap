@@ -631,6 +631,9 @@ structure!(
         pub until: Option<String>,
         #[serde(default)]
         pub acceptance_expired: bool,
+        /// 证据位置是否不可用，仅证据行提供。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub unavailable: Option<bool>,
     }
 );
 

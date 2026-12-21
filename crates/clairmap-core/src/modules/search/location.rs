@@ -807,6 +807,40 @@ fn rule_input_current(
         || extract::verified_extraction(global, snap.view, &fp)?)
 }
 
+/// 在发现读取快照中按原文定位的同一套条件复核已对上修订的提及。
+pub(crate) fn mention_available(
+    snap: &Snapshot<'_, '_>,
+    global: &Query<'_>,
+    project: &str,
+    id: &str,
+    loc: &extract::EvidenceLocation,
+) -> ReadResult<bool> {
+    let document = &loc.document_id;
+    let Some(epoch) = ingest::location_document(snap.view, document)? else {
+        return Ok(false);
+    };
+    let Some(generation) = parse::search_generation(snap.view, document)? else {
+        return Ok(false);
+    };
+    let scope = Scope {
+        project,
+        document,
+        epoch,
+    };
+    let rule_current = rule_input_current(snap, global, document, generation)?;
+    Ok(checked_mention(
+        snap,
+        &scope,
+        generation,
+        id,
+        (&loc.block_id, loc.span, &loc.parts),
+        mention_revision(loc.revision, &loc.revision_by)?,
+        rule_current,
+        &mut EvidenceBudget::default(),
+    )?
+    .is_some())
+}
+
 fn mark_pending(out: &mut DocLocate) {
     if out.projection.state == ProjectionState::Current {
         out.projection = ProjectionStatus {

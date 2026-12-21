@@ -48,6 +48,9 @@ pub(crate) fn write(
             header.push("value");
         }
         header.extend(["disposition", "until", "acceptance_expired"]);
+        if params.rows == FindingExportRows::Evidence {
+            header.push("unavailable");
+        }
         csv_write(writer, header)?;
     } else {
         write!(writer, "[").map_err(|_| Error::Internal)?;
@@ -88,6 +91,7 @@ pub(crate) fn write(
                 disposition: summary.disposition.map(|summary| summary.disposition),
                 until,
                 acceptance_expired: summary.acceptance_expired,
+                unavailable: None,
             };
             if params.rows == FindingExportRows::Finding {
                 write_row(writer, params, &row, &mut count)?;
@@ -119,6 +123,7 @@ pub(crate) fn write(
                             .or_else(|| subject_value.clone());
                     }
                     context.verify_evidence(&mut evidence, first)?;
+                    row.unavailable = Some(evidence.unavailable);
                     row.evidence = Some(evidence);
                     write_row(writer, params, &row, &mut count)?;
                 }
@@ -157,12 +162,12 @@ fn write_row(
         ];
         if let Some(evidence) = &row.evidence {
             let (block, start, end) = match &evidence.reference {
-                EvidenceRef::Mention { block_id, span, .. } => (
+                EvidenceRef::Mention { block_id, span, .. } if !evidence.unavailable => (
                     block_id.clone(),
                     span.start.to_string(),
                     span.end.to_string(),
                 ),
-                EvidenceRef::ExternalReference { block_id, .. } => (
+                EvidenceRef::ExternalReference { block_id, .. } if !evidence.unavailable => (
                     block_id.clone().unwrap_or_default(),
                     String::new(),
                     String::new(),
@@ -193,6 +198,9 @@ fn write_row(
             row.until.clone().unwrap_or_default(),
             row.acceptance_expired.to_string(),
         ]);
+        if let Some(unavailable) = row.unavailable {
+            fields.push(unavailable.to_string());
+        }
         csv_write(writer, fields.iter().map(String::as_str))?;
     } else {
         if *count > 0 {
@@ -359,6 +367,7 @@ mod tests {
                 assert_eq!(row["evidence_count"], 286);
                 assert_eq!(row["document_count"], 28);
                 assert_eq!(row.get("value").is_some(), with_values);
+                assert_eq!(row["unavailable"], true);
                 let document = row["evidence"]["reference"]["document_id"]
                     .as_str()
                     .unwrap();
@@ -370,11 +379,12 @@ mod tests {
             assert_eq!(fields.contains(&"\"value\""), with_values);
             assert_eq!(fields[9..=10], ["\"evidence_count\"", "\"document_count\""]);
             assert_eq!(fields[13], "\"document_id\"");
+            assert_eq!(fields.last().copied(), Some("\"unavailable\""));
             for line in lines {
                 // 测试资料的这些列只含固定标识、计数与空值，含逗号的引用 JSON 在后面。
                 let fields: Vec<_> = line.splitn(15, ',').collect();
                 assert_eq!(fields[9..=10], ["\"286\"", "\"28\""]);
-                let old_fields = line.strip_suffix(",\"\",\"\",\"false\"").unwrap();
+                let old_fields = line.strip_suffix(",\"\",\"\",\"false\",\"true\"").unwrap();
                 assert_eq!(old_fields.ends_with(",\"\""), with_values);
                 *counts
                     .entry(fields[13].trim_matches('"').to_owned())
@@ -427,6 +437,9 @@ mod tests {
                     expected_header.push("value");
                 }
                 expected_header.extend(["disposition", "until", "acceptance_expired"]);
+                if rows == "evidence" {
+                    expected_header.push("unavailable");
+                }
                 let expected_header = expected_header
                     .iter()
                     .map(|field| format!("\"{field}\""))
@@ -443,14 +456,12 @@ mod tests {
                 assert_eq!(
                     lines.next(),
                     Some(expected_header.as_str()),
-                    "导出只在旧列后追加处置列"
+                    "处置列顺序固定，证据可用性列追加在末尾"
                 );
-                assert!(
-                    lines
-                        .next()
-                        .unwrap()
-                        .ends_with(&format!(",\"accepted\",\"{until}\",\"false\""))
-                );
+                let availability = if rows == "evidence" { ",\"true\"" } else { "" };
+                assert!(lines.next().unwrap().ends_with(&format!(
+                    ",\"accepted\",\"{until}\",\"false\"{availability}"
+                )));
 
                 params["format"] = json!("json");
                 let (_, output) = export(
@@ -468,9 +479,13 @@ mod tests {
                 assert_eq!(row["disposition"], "accepted");
                 assert_eq!(row["until"], until);
                 assert_eq!(row["acceptance_expired"], false);
+                assert_eq!(
+                    row.get("unavailable"),
+                    (rows == "evidence").then_some(&Value::Bool(true))
+                );
 
                 let mut legacy = row.as_object().unwrap().clone();
-                for field in ["disposition", "until", "acceptance_expired"] {
+                for field in ["disposition", "until", "acceptance_expired", "unavailable"] {
                     legacy.remove(field);
                 }
                 let legacy: FindingExportRow =
@@ -479,6 +494,7 @@ mod tests {
                 assert_eq!(legacy.disposition, None);
                 assert_eq!(legacy.until, None);
                 assert!(!legacy.acceptance_expired);
+                assert_eq!(legacy.unavailable, None);
             }
         }
     }

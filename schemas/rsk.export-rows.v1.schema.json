@@ -387,6 +387,13 @@
         "type": {
           "$ref": "#/$defs/FindingType"
         },
+        "unavailable": {
+          "description": "证据位置是否不可用，仅证据行提供。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "until": {
           "format": "date",
           "type": [

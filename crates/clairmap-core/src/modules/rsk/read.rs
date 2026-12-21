@@ -10,10 +10,14 @@ use super::{Error, decision, run::snapshot_error, store};
 use crate::{
     infra::{
         crypto::keystore::{ClientIdentity, Secret32},
-        db::Query,
+        db::{Query, SqlError},
         ids::HmacIds,
     },
-    modules::{extract, ingest, parse, resolve::Snapshot},
+    modules::{
+        extract, ingest, parse,
+        resolve::{ReadError, Snapshot},
+        search::location,
+    },
     risk_read,
 };
 
@@ -411,7 +415,21 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                         return Err(Error::Integrity);
                     }
                     evidence.retired |= loc.retired;
-                    parse::current_ir(view, document_id)?.is_none_or(|_| evidence.retired)
+                    evidence.retired
+                        || evidence.unavailable
+                        || !location::mention_available(
+                            self.graph,
+                            self.global,
+                            self.project,
+                            mention_id,
+                            loc,
+                        )
+                        .map_err(|error| match error {
+                            ReadError::Sql(ref sql) if *sql == SqlError::row_shape(0) => {
+                                Error::Integrity
+                            }
+                            error => snapshot_error(error),
+                        })?
                 } else {
                     true
                 }
