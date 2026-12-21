@@ -150,6 +150,59 @@ export function toggleEntityType(filters: NavFilters, type: string): NavFilters 
 /** `doc.list` 与 `doc.facets` 的新筛选字段（D177）：只有核心开放了的才传（参数级能力发现）。 */
 export const NEW_LIST_FIELDS = ["format_group", "dir", "dir_direct", "entity_category", "entity_type", "tag", "category", "sensitivity"] as const;
 
+/** 一条生效的导航条件（#272）：多选的分面每个取值一条。导航收起时列表上方据此列出胶囊，可逐条去掉。 */
+export interface ActiveNavFilter {
+  field: (typeof NEW_LIST_FIELDS)[number];
+  value: string;
+}
+
+/** 生效的导航条件，按导航字段的先后（批次另有自己的胶囊，不在这里）。 */
+export function activeNavFilters(filters: NavFilters): ActiveNavFilter[] {
+  const active: ActiveNavFilter[] = [];
+  for (const field of NEW_LIST_FIELDS) {
+    const value = filters[field];
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        active.push({ field, value: item });
+      }
+    } else if (typeof value === "string" && value !== "") {
+      active.push({ field, value });
+    } else if (value === true) {
+      active.push({ field, value: "true" });
+    }
+  }
+  return active;
+}
+
+/** 去掉一条导航条件，返回新的筛选（不改原对象）；去掉目录时连“只看本层”一起去掉。 */
+export function removeNavFilter<T extends NavFilters>(filters: T, item: ActiveNavFilter): T {
+  const next: T = { ...filters };
+  const current = filters[item.field];
+  if (Array.isArray(current)) {
+    const rest = current.filter((value) => value !== item.value);
+    (next as Record<string, unknown>)[item.field] = rest.length > 0 ? rest : undefined;
+  } else {
+    (next as Record<string, unknown>)[item.field] = undefined;
+  }
+  if (item.field === "dir") {
+    next.dir_direct = undefined;
+  }
+  return next;
+}
+
+/** 列表算不算“筛选了”（#272）：种类、状态、类型、来源、名称之外，导航条件与批次任一生效也算；空状态据此写“没有符合筛选条件的资料”。 */
+export function listFiltered(filters: NavFilters & { kind?: string; type?: string[]; name?: string }): boolean {
+  return Boolean(
+    filters.kind ||
+      filters.status?.length ||
+      filters.type?.length ||
+      filters.source ||
+      filters.name ||
+      filters.batch ||
+      activeNavFilters(filters).length > 0,
+  );
+}
+
 /** 把导航筛选换成命令参数：`supported` 判断某个新字段核心开放了没有；没开放的新字段不传，记进 `skipped`。 */
 export function navParams(filters: NavFilters, supported: (field: string) => boolean): { params: Record<string, unknown>; skipped: string[] } {
   const params: Record<string, unknown> = {};
