@@ -2,7 +2,10 @@
 
 mod common;
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use common::{Sandbox, sha256_hex, write_file};
 use serde_json::{Value, json};
@@ -281,4 +284,352 @@ fn prs_001_large_ini_omission_preserves_the_following_key() {
             );
         }
     }
+}
+
+type IniBlock<'a> = (u64, Option<&'a str>, &'a str);
+
+enum ExpectedContent<'a> {
+    Original(&'a str),
+    Ini {
+        blocks: &'a [IniBlock<'a>],
+        omitted_bytes: u64,
+    },
+}
+
+struct PreservationCase<'a> {
+    name: String,
+    input: &'a str,
+    query: &'a str,
+    expected: ExpectedContent<'a>,
+}
+
+// 第三遍评审的分号日志探针。最后一列为无后缀时的识别结果。
+const SEMICOLON_PROBES: &[(&str, &str, &str, &str)] = &[
+    (
+        "clock",
+        "[10:00:00] ; ok\nstep=1\n[10:00:01] ; done\nstep=2",
+        "[10:00:00]",
+        "text",
+    ),
+    (
+        "mid",
+        "[WARN] a; b\nstep=1\n[INFO] c; d\nstep=2",
+        "[WARN]",
+        "text",
+    ),
+    (
+        "both",
+        "[10:00:00] ; ok\nstep=1\n[WARN] a; b\nstep=2",
+        "[WARN]",
+        "text",
+    ),
+    (
+        "iso",
+        "[2026-10-17T10:00:00.123Z] ; ok\nstep=1\n[2026-10-17T10:00:01.123Z] ; end\nstep=2",
+        "[2026-10-17T10:00:00.123Z]",
+        "text",
+    ),
+    (
+        "apache",
+        "[17/Oct/2026:10:00:00 +0800] ; ok\nstep=1\n[17/Oct/2026:10:00:01 +0800] ; end\nstep=2",
+        "[17/Oct/2026:10:00:00 +0800]",
+        "text",
+    ),
+    (
+        "mixed",
+        "[10:00:00] start\n[WARN] ; retry\n[10:00:01]\nnext_retry=10:00:02\nstatus=pending",
+        "[10:00:01]",
+        "log",
+    ),
+    (
+        "mixed-control",
+        "[10:00:00] start\n[WARN] retry; soon\n[10:00:01]\nnext_retry=10:00:02\nstatus=pending",
+        "[10:00:01]",
+        "log",
+    ),
+    (
+        "mixed-plain",
+        "[10:00:00] ; ok\n[WARN] ; retry\n[10:00:01]\n10:00:02 retrying\n10:00:03 done",
+        "[10:00:01]",
+        "log",
+    ),
+    (
+        "separated",
+        "[INFO];10:00:00;start\n[WARN];10:00:01;retry\n[ERROR];10:00:02;timeout\nstatus=failed",
+        "[WARN]",
+        "log",
+    ),
+    (
+        "padded",
+        "[INFO] ; 10:00:00 start\n[WARN] ; 10:00:01 retry\n[ERROR] ; 10:00:02 timeout\nstatus=failed",
+        "[WARN]",
+        "log",
+    ),
+    (
+        "level-time",
+        "[INFO 10:00:00] ; start\n[WARN 10:00:01] ; retry\n[ERROR 10:00:02] ; timeout\nstatus=failed",
+        "[WARN 10:00:01]",
+        "log",
+    ),
+    (
+        "mixed-equals",
+        "[10:00:00] ; ok\nstep=1\n[WARN] ; retry\nstep=2",
+        "[10:00:00]",
+        "text",
+    ),
+    (
+        "both-extra",
+        "[10:00:00] ; ok\n[WARN] a; b\n[ERROR] ; retry\nfrom=10:00:00\nto=10:00:01",
+        "[WARN]",
+        "log",
+    ),
+];
+
+const EARLIER_LOGS: &[(&str, &str, &str, &str)] = &[
+    (
+        "single-section",
+        "导出操作记录\n[2026-10-17 08:00:00] 开始\n[状态]\n[2026-10-17 08:00:01] user=example\n[2026-10-17 08:00:02] 结束\n",
+        "[状态]",
+        "log",
+    ),
+    (
+        "prose-first",
+        "[标签] 开始\n[状态]\n[标记]\n[标签] user=example\n[标签] 结束\n",
+        "[标记]",
+        "text",
+    ),
+    (
+        "section-first",
+        "[状态]\n[标签] 开始\n[标签] value=one [另一个标签]\n[标签] 继续\n[标签] 结束\n",
+        "[状态]",
+        "text",
+    ),
+];
+
+#[test]
+fn prs_002_document_lines_survive_sniffing_and_reach_search() {
+    // REQ: PRS-007
+    let large = "x".repeat(950_000);
+    let long_suffix = format!("[main] {large}\nport=1234\n");
+    let long_bare = format!("[main]\n{large}\nport=1234\n");
+    let suffix_blocks = [(1, None, &large[..65_536]), (2, Some("main.port"), "1234")];
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for hint in ["", ".conf", ".cfg", ".cnf"] {
+        // 同一原件按不同扩展名导入独立的库，避免按内容去重沿用首个解析结果。
+        let Some(sandbox) = sandbox_with_prod_worker("log-line-preservation") else {
+            return;
+        };
+        sandbox
+            .run(&["config", "set", "sandbox.max_output_mb", "1"])
+            .success();
+        let mut cases = vec![PreservationCase {
+            name: format!("short{hint}"),
+            input: "# demo\n[db] ; note\nport=5432",
+            query: "; note",
+            expected: ExpectedContent::Ini {
+                blocks: &[
+                    (1, None, "demo"),
+                    (2, None, "; note"),
+                    (3, Some("db.port"), "5432"),
+                ],
+                omitted_bytes: 0,
+            },
+        }];
+        for &(name, input, query, bare_format) in SEMICOLON_PROBES
+            .iter()
+            .filter(|(name, ..)| {
+                matches!(hint, "" | ".conf") || matches!(*name, "both" | "mixed" | "separated")
+            })
+            .chain(EARLIER_LOGS)
+        {
+            cases.push(PreservationCase {
+                name: format!("{name}{hint}"),
+                input,
+                query,
+                expected: ExpectedContent::Original(if hint.is_empty() {
+                    bare_format
+                } else {
+                    "text"
+                }),
+            });
+        }
+        if hint.is_empty() {
+            cases.extend([
+                PreservationCase {
+                    name: "dated-log".to_owned(),
+                    input: "[2026-10-17 10:00:00] start\n[2026-10-17 10:00:01]\n[2026-10-17 10:00:02] end\n[2026-10-17 10:00:03]\nstatus=ok",
+                    query: "[2026-10-17 10:00:01]",
+                    expected: ExpectedContent::Original("log"),
+                },
+                PreservationCase {
+                    name: "dated-log.conf".to_owned(),
+                    input: "[2026-10-17 10:00:00] start\nstep=1\n[2026-10-17 10:00:01]\nstep=2",
+                    query: "[2026-10-17 10:00:01]",
+                    expected: ExpectedContent::Original("text"),
+                },
+                PreservationCase {
+                    name: "mixed-clock".to_owned(),
+                    input: "[10:00:00] start\n[10:00:01]\n[10:00:02] end\n[10:00:03]\nstatus=ok\n",
+                    query: "[10:00:01]",
+                    expected: ExpectedContent::Original("log"),
+                },
+                PreservationCase {
+                    name: "mixed-step.conf".to_owned(),
+                    input: "[10:00:00] start\nstep=1\n[10:00:01] end\nstep=2\n",
+                    query: "[10:00:01]",
+                    expected: ExpectedContent::Original("text"),
+                },
+                PreservationCase {
+                    name: "short-tail.ini".to_owned(),
+                    input: "[main]  searchable suffix\r\nport=1234\r\n",
+                    query: "searchable",
+                    expected: ExpectedContent::Ini {
+                        blocks: &[(1, None, "searchable suffix"), (2, Some("main.port"), "1234")],
+                        omitted_bytes: 0,
+                    },
+                },
+                PreservationCase {
+                    name: "long-tail.ini".to_owned(),
+                    input: &long_suffix,
+                    query: "1234",
+                    expected: ExpectedContent::Ini {
+                        blocks: &suffix_blocks,
+                        omitted_bytes: 884_464,
+                    },
+                },
+                PreservationCase {
+                    name: "long-bare.ini".to_owned(),
+                    input: &long_bare,
+                    query: "1234",
+                    expected: ExpectedContent::Ini {
+                        blocks: &[(3, Some("main.port"), "1234")],
+                        omitted_bytes: 950_000,
+                    },
+                },
+            ]);
+        }
+        let short_key: Option<(&str, &str, &[IniBlock<'_>])> = match hint {
+            ".cfg" => Some(("[db]\nport 5432\n", "5432", &[(2, Some("db.port"), "5432")])),
+            ".cnf" => Some(("[db]\nport:5432\n", "5432", &[(2, Some("db.port"), "5432")])),
+            ".conf" => Some((
+                "[db]\nServer Name=demo\n",
+                "demo",
+                &[(2, Some("db.Server Name"), "demo")],
+            )),
+            _ => None,
+        };
+        if let Some((input, query, blocks)) = short_key {
+            cases.push(PreservationCase {
+                name: format!("short-key{hint}"),
+                input,
+                query,
+                expected: ExpectedContent::Ini {
+                    blocks,
+                    omitted_bytes: 0,
+                },
+            });
+        }
+        checked += check_preservation_cases(&sandbox, &cases, &mut failures);
+    }
+    assert_eq!(checked, 58, "38 份评审样例和 20 份此前回归输入");
+    assert!(
+        failures.is_empty(),
+        "{}/{} 份未满足正文与检索断言：\n{}",
+        failures.len(),
+        checked,
+        failures.join("\n")
+    );
+}
+
+fn check_preservation_cases(
+    sandbox: &Sandbox,
+    cases: &[PreservationCase<'_>],
+    failures: &mut Vec<String>,
+) -> usize {
+    let paths: Vec<_> = cases
+        .iter()
+        .map(|case| write_file(&sandbox.src(), &case.name, case.input.as_bytes()))
+        .collect();
+    let paths: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+    let imported = sandbox.import_ok(&paths, &[]);
+    assert_eq!(
+        imported["counts"]["imported"].as_u64(),
+        Some(cases.len() as u64)
+    );
+    let items = imported["items"].as_array().expect("导入条目");
+    for case in cases {
+        let item = items
+            .iter()
+            .find(|item| {
+                item["path"]
+                    .as_str()
+                    .and_then(|path| Path::new(path).file_name()?.to_str())
+                    == Some(case.name.as_str())
+            })
+            .expect("样本在导入条目中");
+        let doc = item["document_id"].as_str().expect("文档 ID");
+        let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+        let detected = detail["parse"]["detected"].as_str().unwrap_or("");
+        let blocks = detail["content"]["blocks"].as_array().expect("正文块列表");
+        let found = sandbox
+            .run_stdin(
+                &["search", "text", "--stdin", "--doc", doc, "--json"],
+                case.query.as_bytes(),
+            )
+            .success()
+            .data();
+        let hits = found["hits"].as_array().expect("检索结果").len();
+        let omitted = detail["parse"]["omitted_bytes"]
+            .as_u64()
+            .expect("省略字节数");
+        let (format, body_ok, expected_omitted) = match case.expected {
+            ExpectedContent::Original(format) => {
+                let body: String = blocks
+                    .iter()
+                    .map(|block| block["text"].as_str().expect("块文本"))
+                    .collect();
+                (format, body == case.input, 0)
+            }
+            ExpectedContent::Ini {
+                blocks: expected,
+                omitted_bytes,
+            } => {
+                // 真 INI 对照逐行核对解析后的注释、尾文和键值。节名由键路径表示。
+                let body_ok = blocks.len() == expected.len()
+                    && blocks
+                        .iter()
+                        .zip(expected)
+                        .all(|(block, &(line, key, text))| {
+                            let kind = if key.is_some() {
+                                "key_value"
+                            } else {
+                                "paragraph"
+                            };
+                            block["locator"]["line_start"] == line
+                                && block["locator"]["line_end"] == line
+                                && block["kind"]["type"] == kind
+                                && block["kind"]["key"].as_str() == key
+                                && block["text"] == text
+                        });
+                ("ini", body_ok, omitted_bytes)
+            }
+        };
+        let truncated = detail["parse"]["quality"]
+            .as_array()
+            .is_some_and(|flags| flags.iter().any(|flag| flag == "truncated"));
+        if detected != format
+            || !body_ok
+            || hits != 1
+            || omitted != expected_omitted
+            || (expected_omitted == 0 && detail["parse"]["omitted_blocks"] != 0)
+            || truncated != (expected_omitted > 0)
+        {
+            failures.push(format!(
+                "{}：识别 {detected}（预期 {format}），正文一致 {body_ok}，命中 {hits}，省略字节 {omitted}（预期 {expected_omitted}）",
+                case.name
+            ));
+        }
+    }
+    cases.len()
 }

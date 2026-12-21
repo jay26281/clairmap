@@ -31,7 +31,8 @@
 //! - 非空、非注释的行里，`key: value` / `key:`（`:` 后是空白或行尾）占多数且没有 `=` → yaml；
 //! - `[section]` 或多数行是 `key = value` → ini（properties / .env 只按扩展名）。
 //! - INI 嗅探核对前 60 个非空、非注释行：方括号日志行（`[…] 正文` 或方括号内以时间戳起头）达到半数时按文本处理，避免混合日志里的赋值行主导判定。
-//!   节名可带分号注释。节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
+//!   `[…] ; …` 结合这段样本判定：有方括号时间标签或符合多行日志时间特征时计为日志，其余按带注释的节名处理。
+//!   节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
 
 use clairmap_contracts::ir::TextEncoding;
 use clairmap_contracts::worker::MagicFamily;
@@ -428,22 +429,32 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
     let mut section = 0;
     let mut section_keys = 0;
     let mut bracketed_log_lines = 0;
+    let mut semicolon_lines = 0;
+    let mut has_clock_label = false;
     let mut lines = 0;
-    let candidates = text.lines().map(str::trim).filter(|line| {
-        !line.is_empty()
-            && !line.starts_with('#')
-            && !line.starts_with("//")
-            && !line.starts_with(';')
-            && !line.starts_with("--")
-    });
-    for line in candidates.take(60) {
+    let candidates = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && !line.starts_with('#')
+                && !line.starts_with("//")
+                && !line.starts_with(';')
+                && !line.starts_with("--")
+        })
+        .take(60);
+    for line in candidates.clone() {
         lines += 1;
         if let Some((name, tail)) = brackets(line) {
-            let is_section = section_name(name) && (tail.is_empty() || tail.starts_with(';'));
-            if clock_label(name) || (!is_section && !tail.is_empty()) {
+            if clock_label(name) {
+                has_clock_label = true;
                 bracketed_log_lines += 1;
-            } else if is_section {
-                section += 1;
+            } else if section_name(name) && tail.starts_with(';') {
+                semicolon_lines += 1;
+            } else if tail.is_empty() {
+                section += usize::from(section_name(name));
+            } else {
+                bracketed_log_lines += 1;
             }
             continue;
         }
@@ -473,6 +484,15 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
                 colon += 1
             }
             _ => {}
+        }
+    }
+    if semicolon_lines > 0 {
+        if has_clock_label
+            || super::plain::looks_like_log(&candidates.collect::<Vec<_>>().join("\n"))
+        {
+            bracketed_log_lines += semicolon_lines;
+        } else {
+            section += semicolon_lines;
         }
     }
     if lines == 0 || bracketed_log_lines * 2 >= lines {
