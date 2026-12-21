@@ -15,6 +15,7 @@ use clairmap_contracts::{
 
 use super::{
     ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope, entity,
+    split_confirmation,
 };
 use crate::{
     Engine,
@@ -97,6 +98,7 @@ static EXPORT: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
             .choices(&["finding", "evidence"]),
         ArgSpec::flag("without_values", "省略值字段"),
         entity::CURRENT,
+        split_confirmation::ARG,
     ]);
     args
 });
@@ -486,26 +488,64 @@ fn export(
         session.db.set_statement_cache_capacity(96);
         session.db.set_reader_page_cache_kib(8 * 1024);
     }
-    let path = Path::new(&p.out);
+    let absolute = std::path::absolute(Path::new(&p.out)).map_err(|_| error(Error::Usage))?;
+    let path = absolute.as_path();
     let ids = HmacIds::new(session.keys.id_key());
     let mut created = false;
     let mut split_notice = None;
+    let mut confirmation_result = None;
     let rows = runtime
         .global
         .read(|g| {
             Ok(session.db.read(|v| {
                 Ok(snapshot(v, g, &session.id, &ids, &runtime.client, |ctx| {
-                    if let Some(id) = p.entity.as_deref()
-                        && let Some(split) = ctx
-                            .graph
-                            .split_id(id, ctx.ids, ctx.project, || Ok(ctx.signer))
-                            .map_err(rsk::snapshot_error)?
+                    let split = p
+                        .entity
+                        .as_deref()
+                        .map(|id| {
+                            ctx.graph
+                                .split_id(id, ctx.ids, ctx.project, || Ok(ctx.signer))
+                                .map_err(rsk::snapshot_error)
+                        })
+                        .transpose()?
+                        .flatten();
+                    let request = if let Some(split) = &split
+                        && split.can_confirm_current()
                     {
-                        if !split.permits(p.current) {
-                            return Ok(Err(entity::split_id_error(split)));
+                        match export_confirmation(&p, path, split) {
+                            Ok(request) => Some(request),
+                            Err(error) => return Ok(Err(error)),
                         }
-                        split_notice = Some(split);
+                    } else {
+                        None
+                    };
+                    if let Some(split) = &split
+                        && !split.permits(p.current)
+                    {
+                        let credential = match request
+                            .as_ref()
+                            .map(|request| request.issue(&ids))
+                            .transpose()
+                        {
+                            Ok(credential) => credential,
+                            Err(error) => return Ok(Err(error)),
+                        };
+                        return Ok(Err(entity::split_request_error(split.clone(), credential)));
                     }
+                    if p.current {
+                        match split_confirmation::verify(
+                            &ids,
+                            p.current_confirmation.as_deref(),
+                            request.as_ref(),
+                        ) {
+                            Ok(()) => confirmation_result = Some("verified"),
+                            Err(reason) => {
+                                confirmation_result = Some(reason.label());
+                                return Ok(Err(reason.error()));
+                            }
+                        }
+                    }
+                    split_notice = split;
                     let filter = normalized(ctx, Filter::from(&p))?;
                     let file =
                         clairmap_platform::create_private_file_best_effort(path).map_err(|e| {
@@ -566,10 +606,10 @@ fn export(
                 ("include_gone", usize::from(p.include_gone)),
             ],
         );
-    if split_notice
-        .as_ref()
-        .is_some_and(resolve::SplitId::can_confirm_current)
-    {
+    if let Some(result) = confirmation_result {
+        detail = detail.label("confirmation_result", result);
+    }
+    if confirmation_result == Some("verified") {
         detail = detail.flag("confirmed_current_side", true);
     }
     let outcome = match &rows {
@@ -577,8 +617,13 @@ fn export(
             detail = detail.count("items", *count);
             Outcome::Success
         }
-        Ok(Err(_)) => {
-            detail = detail.label("error_class", "entity_id_split");
+        Ok(Err(error)) => {
+            let class = if error.code == ErrorCode::EntityIdSplit {
+                "entity_id_split"
+            } else {
+                "export_confirmation"
+            };
+            detail = detail.label("error_class", class);
             Outcome::Failure
         }
         Err(e) => {
@@ -612,6 +657,20 @@ fn export(
         rows: p.rows,
         with_values: !p.without_values,
     }))
+}
+
+fn export_confirmation(
+    params: &FindingExportParams,
+    path: &Path,
+    split: &resolve::SplitId,
+) -> Result<split_confirmation::Request, CommandError> {
+    let mut scope = serde_json::to_value(params).map_err(|_| split_confirmation::unavailable())?;
+    let fields = scope.as_object_mut().expect("导出参数是对象");
+    for field in ["project", "current", split_confirmation::FIELD, "out"] {
+        fields.remove(field);
+    }
+    let path = serde_json::to_value(path).map_err(|_| split_confirmation::unavailable())?;
+    split_confirmation::Request::new("finding.export", split, serde_json::json!([path, scope]))
 }
 
 #[cfg(any(test, feature = "test-support"))]

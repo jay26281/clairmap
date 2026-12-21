@@ -38,6 +38,7 @@ mod relation;
 mod rule;
 mod runtime_log;
 mod search;
+mod split_confirmation;
 mod system;
 
 #[cfg(test)]

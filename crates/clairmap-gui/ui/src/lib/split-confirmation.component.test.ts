@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import Findings from "../pages/Findings.svelte";
 import QaChat from "./components/QaChat.svelte";
 import { t, type MessageKey } from "./i18n";
-import type { QaAbout, QaConversation } from "./qa";
+import type { QaAbout, QaConversation, QaTurn } from "./qa";
 import type { Route } from "./state.svelte";
 
 const { call, callStreaming, pickPaths } = vi.hoisted(() => ({
@@ -46,7 +46,10 @@ const rejected = {
     code: "ENTITY_ID_SPLIT", message: "编号涉及拆分",
     advice: {
       code: "entity.split_reassigned_id", message: "请确认当前一方",
-      params: { can_confirm_current: true, successor_entity_ids: ["ent_0123456789abcdef0123456789abcdef"] },
+      params: {
+        can_confirm_current: true, successor_entity_ids: ["ent_0123456789abcdef0123456789abcdef"],
+        current_confirmation: "A".repeat(43),
+      },
     },
   },
 };
@@ -55,23 +58,39 @@ const conversation: QaConversation = {
   created_hlc: { wall_ms: 0, counter: 0 }, updated_hlc: { wall_ms: 0, counter: 0 },
 };
 const entity: QaAbout = { type: "entity", id: "ent_abcdef0123456789abcdef0123456789" };
+const credential = rejected.error.advice.params.current_confirmation;
+const originalTurn: QaTurn = {
+  project_id: "project", conversation_id: "conversation", turn_id: "original",
+  question: "原题", about: entity, status: "cancelled", egress_attempted: false, elapsed_ms: 1,
+  model: { config_id: "self-hosted", config_name: "external", protocol: "openai", model: "model",
+    destination: "self-hosted", structured: "strict_parse", template_version: "qa-7" },
+  counts: { model_attempts: 0, tool_attempts: 0, read_bytes: 0, admitted_bytes: 0, truncated: false, citation_count: 0 },
+  citations: [], queries: [],
+};
+
+let activeDefault: "external" | "local";
+let shownTurns: QaTurn[];
+const ok = (data?: unknown) => ({ ok: true, notices: [], suggestions: [], data });
 
 beforeEach(async () => {
   const { replaceRoute } = await import("./state.svelte");
-  replaceRoute({ page: "findings", filters: {} });
+  replaceRoute({ page: "findings", filters: { entity: entity.id } });
+  activeDefault = "local";
+  shownTurns = [];
   pickPaths.mockReset().mockResolvedValue(["example.csv"]);
-  callStreaming.mockReset().mockResolvedValue(rejected);
-  const ok = (data?: unknown) => ({ ok: true, notices: [], suggestions: [], data });
-  call.mockReset().mockImplementation(async (name: string) => {
+  callStreaming.mockReset().mockImplementation(async (_name: string, args) =>
+    args.about?.type === "entity" || args.retry_of === originalTurn.turn_id ? rejected : ok());
+  call.mockReset().mockImplementation(async (name: string, args) => {
     switch (name) {
-      case "llm.config-list": return ok({ configs: [
-        { name: "external", kind: "online", is_default: true }, { name: "local", kind: "local" },
+      case "llm.config-list": return ok({ default: activeDefault, configs: [
+        { name: "external", kind: "self-hosted", is_default: activeDefault === "external", base_url: "external" },
+        { name: "local", kind: "local", is_default: activeDefault === "local", base_url: "local" },
       ] });
       case "qa.create": return ok(conversation);
-      case "qa.show": return ok({ conversation, turns: [] });
+      case "qa.show": return ok({ conversation, turns: shownTurns });
       case "qa.list": return ok({ conversations: [conversation] });
       case "finding.list": return ok();
-      case "finding.export": return rejected;
+      case "finding.export": return args.entity === entity.id ? rejected : ok({ items: 0, with_values: false });
       default: throw new Error(`测试未设置命令 ${name}`);
     }
   });
@@ -115,17 +134,17 @@ function mountChat() {
   return { root, chat };
 }
 
-async function sendOriginalQuestion(root: Node) {
+async function sendOriginalQuestion(root: Node, config: string | undefined = "external") {
   await vi.waitFor(() => expect(descendants(root).some((element) => element.tagName === "SELECT")).toBe(true));
   const model = labeled<HTMLSelectElement>(root, "qa.model");
   const draft = labeled<HTMLTextAreaElement>(root, "qa.input");
-  editValue(model, "external", "change");
+  if (config) editValue(model, config, "change");
   editValue(draft, "原题", "input");
   await tick();
   click(root, "qa.send");
   await vi.waitFor(() => expect(callStreaming).toHaveBeenCalledTimes(1));
   expect(qaArgs()).toEqual({
-    project: "project", conversation_id: "conversation", question: "原题", config: "external", about: entity,
+    project: "project", conversation_id: "conversation", question: "原题", ...(config ? { config } : {}), about: entity,
   });
   return { model, draft };
 }
@@ -173,7 +192,8 @@ describe("问答组件的确认重试", () => {
       expect(qaArgs()).toEqual({
         project: "project", conversation_id: "conversation", config, question, ...(about ? { about } : {}),
       });
-      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      if (about) await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      else expect(button(root, confirmKey)).toBeUndefined();
     } finally {
       await unmount(chat);
       root.remove();
@@ -199,7 +219,107 @@ describe("问答组件的确认重试", () => {
       root.remove();
     }
   });
+
+  test("开始前只改模型，保留未改写的问题和拒绝说明", async () => {
+    let reply!: (outcome: typeof rejected) => void;
+    callStreaming.mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+    const { root, chat } = mountChat();
+    try {
+      const { model, draft } = await sendOriginalQuestion(root);
+      editValue(model, "local", "change");
+      await tick();
+      reply(rejected);
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("qa.list", expect.anything()));
+      await tick();
+      expect(draft.value).toBe("原题");
+      expect(root.textContent).toContain(rejected.error.message);
+      expect(button(root, confirmKey)).toBeUndefined();
+    } finally {
+      await unmount(chat);
+      root.remove();
+    }
+  });
+
+  test("另一个窗口换默认配置后收起旧确认，从新请求取得凭据", async () => {
+    const { root, chat } = mountChat();
+    try {
+      await sendOriginalQuestion(root, "");
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      activeDefault = "external";
+      window.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() => expect(Boolean(button(root, confirmKey)), "其他窗口改了实际默认模型").toBe(false));
+      expect(callStreaming).toHaveBeenCalledTimes(1);
+      const fresh = structuredClone(rejected);
+      fresh.error.advice.params.current_confirmation = "B".repeat(42) + "A";
+      callStreaming.mockResolvedValueOnce(fresh).mockResolvedValueOnce(ok());
+      click(root, "qa.send");
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      click(root, confirmKey);
+      await vi.waitFor(() => expect(callStreaming).toHaveBeenCalledTimes(3));
+      expect(qaArgs()).toMatchObject({ about: entity, current: true, current_confirmation: "B".repeat(42) + "A" });
+    } finally {
+      await unmount(chat);
+      root.remove();
+    }
+  });
+
+  test("原轮使用自托管，改选应用默认后重新生成和确认走本地", async () => {
+    shownTurns = [originalTurn];
+    const { openConversation } = await import("./qa-state.svelte");
+    await openConversation(conversation.conversation_id);
+    const { root, chat } = mountChat();
+    const local = await listenOnLoopback();
+    const hosted = await listenOnLoopback();
+    try {
+      callStreaming.mockImplementation(async (_name: string, args) => {
+        if (args.retry_of !== originalTurn.turn_id) throw new Error("需要继承原轮的实体锚点");
+        if (!args.current) return rejected;
+        const target = args.config === "local" ? local : hosted;
+        for (const phase of ["plan", "answer"]) {
+          await fetch(target.url, { method: "POST", body: phase });
+        }
+        return ok();
+      });
+      await vi.waitFor(() => expect(button(root, "qa.retry")).toBeDefined());
+      const model = labeled<HTMLSelectElement>(root, "qa.model");
+      editValue(model, "external", "change");
+      click(root, "qa.retry");
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      const defaultOption = Array.from(model.options).find((option) => option.textContent?.includes(t("qa.model.default")));
+      expect(defaultOption).toBeDefined();
+      editValue(model, defaultOption!.value, "change");
+      await tick();
+      expect(button(root, confirmKey)).toBeUndefined();
+      click(root, "qa.retry");
+      await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
+      click(root, confirmKey);
+      await vi.waitFor(() => expect(local.count() + hosted.count()).toBe(2));
+      expect({ local: local.count(), selfHosted: hosted.count() }).toEqual({ local: 2, selfHosted: 0 });
+      expect(qaArgs()).toMatchObject({ retry_of: originalTurn.turn_id, config: "local", current: true, current_confirmation: credential });
+    } finally {
+      await unmount(chat);
+      root.remove();
+      await Promise.all([local.close(), hosted.close()]);
+    }
+  });
 });
+
+async function listenOnLoopback() {
+  const module = "node:http";
+  const { createServer } = await import(/* @vite-ignore */ module) as {
+    createServer(handler: (request: unknown, response: { end(): void }) => void): {
+      listen(port: number, host: string, callback: () => void): void;
+      address(): { port: number };
+      close(callback: () => void): void;
+    };
+  };
+  let count = 0;
+  const server = createServer((_request, response) => { count += 1; response.end(); });
+  const host = "127.0.0.1";
+  await new Promise<void>((resolve) => server.listen(0, host, resolve));
+  return { url: `http://${host}:${server.address().port}`, count: () => count,
+    close: () => new Promise<void>((resolve) => server.close(resolve)) };
+}
 
 function setExportValues(root: Node, checked: boolean): void {
   const checkbox = descendants(root).find((element) => element.getAttribute("type") === "checkbox"
@@ -221,7 +341,7 @@ describe("发现页的导出确认", () => {
       await tick();
       click(root, "findings.export.run");
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
-      expect(exportCalls()).toEqual([["finding.export", { project: "project", out: "example.csv" }]]);
+      expect(exportCalls()).toEqual([["finding.export", { project: "project", out: "example.csv", entity: entity.id }]]);
 
       setExportValues(root, false);
       await tick();
@@ -235,10 +355,11 @@ describe("发现页的导出确认", () => {
       await tick();
       click(root, "findings.export.run");
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
-      expect(exportCalls().at(-1)).toEqual(["finding.export", { project: "project", out: "example.csv", without_values: true }]);
+      expect(exportCalls().at(-1)).toEqual(["finding.export", { project: "project", out: "example.csv", entity: entity.id, without_values: true }]);
       click(root, confirmKey);
       await vi.waitFor(() => expect(exportCalls()).toHaveLength(3));
-      expect(exportCalls().at(-1)).toEqual(["finding.export", { project: "project", out: "example.csv", without_values: true, current: true }]);
+      expect(exportCalls().at(-1)).toEqual(["finding.export", { project: "project", out: "example.csv", entity: entity.id,
+        without_values: true, current: true, current_confirmation: credential }]);
     } finally {
       await unmount(page);
       root.remove();
@@ -263,7 +384,7 @@ describe("发现页的导出确认", () => {
       expect(exportCalls()).toHaveLength(1);
       click(root, "findings.export.run");
       await vi.waitFor(() => expect(exportCalls()).toHaveLength(2));
-      expect(exportCalls().at(-1)).toEqual(["finding.export", { project: "project", out: "example.csv", model_only: true }]);
+      expect(exportCalls().at(-1)).toEqual(["finding.export", { project: "project", out: "example.csv", entity: entity.id, model_only: true }]);
     } finally {
       await unmount(page);
       root.remove();

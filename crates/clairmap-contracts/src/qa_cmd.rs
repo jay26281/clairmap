@@ -84,10 +84,14 @@ pub struct QaDeleteParams {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = ask_choices)]
+#[schemars(transform = crate::cli::confirmation_params_schema)]
 pub struct QaAskParams {
     /// 明确选择拆分去向存疑时的当前一方。重试也须单独选择。
     #[serde(default)]
     pub current: bool,
+    /// 本次拆分拒绝签发的凭据，只确认匹配的请求。
+    #[schemars(extend("pattern" = crate::cli::CONFIRMATION_PATTERN))]
+    pub current_confirmation: Option<String>,
     pub project: Option<String>,
     pub conversation_id: String,
     #[schemars(extend("x-untrusted" = true))]

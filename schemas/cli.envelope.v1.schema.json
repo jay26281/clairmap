@@ -153,6 +153,10 @@
                   "can_confirm_current": {
                     "type": "boolean"
                   },
+                  "current_confirmation": {
+                    "pattern": "^[A-Za-z0-9_-]{43}$",
+                    "type": "string"
+                  },
                   "current_entity_id": {
                     "pattern": "^ent_[0-9a-f]{32}$",
                     "type": "string"

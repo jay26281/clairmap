@@ -42,7 +42,7 @@
   } from "../lib/findings";
   import { timeText } from "../lib/format";
   import { pickPaths } from "../lib/ipc";
-  import { canConfirmCurrent, confirmationKey } from "../lib/notices";
+  import { confirmationKey, currentConfirmation } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
   import { backgroundDoesRisk } from "../lib/pipeline";
@@ -392,7 +392,7 @@
   let exportForm = $state<{ format: ExportFormat; rows: ExportRows; withValues: boolean }>({ format: "csv", rows: "finding", withValues: true });
   let exporting = $state(false);
   let exportError = $state<Failure>(null);
-  let exportRetry = $state<{ scope: string; out: string } | null>(null);
+  let exportRetry = $state<{ scope: string; out: string; credential: string } | null>(null);
   let exportRevision = 0;
 
   function exportScope(): string {
@@ -445,17 +445,19 @@
       invalidateExportConfirmation();
       return;
     }
-    await writeExport(pending.out, true);
+    await writeExport(pending.out, pending.credential);
   }
 
-  async function writeExport(out: string, current = false): Promise<void> {
+  async function writeExport(out: string, credential?: string): Promise<void> {
     const scope = exportScope();
     const revision = exportRevision;
     exportRetry = null;
     exportError = null;
     exporting = true;
     const params = withProject(exportParams(filters, (arg) => hasArg("finding.export", arg), out, exportForm));
-    const outcome = await call<FindingExportResult>("finding.export", { ...params, ...(current ? { current: true } : {}) });
+    const outcome = await call<FindingExportResult>("finding.export", {
+      ...params, ...(credential ? { current: true, current_confirmation: credential } : {}),
+    });
     exporting = false;
     if (params.project !== app.currentId || !exportOpen) {
       return;
@@ -465,8 +467,9 @@
       pushNotice(t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items }), { sticky: false });
       exportOpen = false;
     } else if (revision === exportRevision && scope === exportScope()) {
-      if (canConfirmCurrent(outcome.error)) {
-        exportRetry = { scope, out };
+      const credential = currentConfirmation(outcome.error);
+      if (credential) {
+        exportRetry = { scope, out, credential };
       }
       exportError = outcome.error ?? null;
     }

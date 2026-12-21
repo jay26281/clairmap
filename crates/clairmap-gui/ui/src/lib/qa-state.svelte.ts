@@ -5,14 +5,14 @@
 import type { DocTarget, Route } from "./state.svelte";
 import { app, available, availableAll, call, callStreaming, cancelCall, navigate, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
 import type { Outcome } from "./ipc";
-import { canConfirmCurrent, confirmationKey } from "./notices";
+import { confirmationKey, currentConfirmation } from "./notices";
 import { t } from "./i18n";
 import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } from "./qa-source";
 import type { DocDetail, DocList, LocateWindow } from "./commands";
 
 type Failure = NonNullable<Outcome<unknown>["error"]> | null;
-type AskRequest = { question: string; retry_of?: string; about?: QaAbout; config?: string; current?: boolean };
+type AskRequest = { question: string; retry_of?: string; about?: QaAbout; config?: string; current_confirmation?: string };
 export type QaComposer = { owner: symbol; question: string; about?: QaAbout; config?: string };
 type ComposerOptions = Omit<QaComposer, "question">;
 
@@ -29,7 +29,7 @@ export const qa = $state({
   token: null as string | null,
   /** 发出去被拒（没开始）的题目放回输入框（“保留题目”）。 */
   restore: null as Pick<QaComposer, "owner" | "question"> | null,
-  currentRetry: null as { project: string; conversation: string; owner: symbol; key: string; request: AskRequest } | null,
+  currentRetry: null as { project: string; conversation: string; owner: symbol; key: string; request: AskRequest; credential: string } | null,
   error: null as Failure,
   busy: false,
   /** 点开引用后核心说已失效的：轮 ID + 引用 ID。 */
@@ -46,13 +46,19 @@ export const qa = $state({
 let mock: QaSource | null = null;
 let confirmationOwner: symbol | undefined;
 let confirmationRevision = 0;
+let draftRevision = 0;
+let activeRequest: symbol | undefined;
 
-export function invalidateCurrentRetry(owner = confirmationOwner): void {
+export function invalidateCurrentRetry(owner = confirmationOwner, change: "draft" | "selection" | "scope" = "draft"): void {
   if (confirmationOwner !== owner) {
     return;
   }
   confirmationRevision += 1;
-  qa.restore = null;
+  if (change !== "selection") {
+    draftRevision += 1;
+    qa.restore = null;
+  }
+  if (change === "scope") activeRequest = undefined;
   if (qa.currentRetry) {
     qa.currentRetry = null;
     qa.error = null;
@@ -117,7 +123,7 @@ function sync(): QaSource | null {
     qa.turnsCursor = undefined;
     qa.live = null;
     qa.token = null;
-    invalidateCurrentRetry();
+    invalidateCurrentRetry(undefined, "scope");
     qa.error = null;
     qa.gone = {};
     qa.preview = null;
@@ -152,7 +158,7 @@ export async function openConversation(id: string | null): Promise<void> {
   const source = sync();
   const project = qa.project;
   if (qa.current !== id) {
-    invalidateCurrentRetry();
+    invalidateCurrentRetry(undefined, "scope");
     qa.turns = [];
     qa.turnsCursor = undefined;
     qa.conversation = null;
@@ -237,7 +243,7 @@ export async function retryCurrent(composer: QaComposer): Promise<boolean> {
   }
   const { question, about, config } = composer;
   const request = pending.request.retry_of ? pending.request : { question, about, config };
-  return send({ ...request, current: true }, composer);
+  return send({ ...request, current_confirmation: pending.credential }, composer);
 }
 
 async function send(request: AskRequest, composer: QaComposer): Promise<boolean> {
@@ -249,6 +255,9 @@ async function send(request: AskRequest, composer: QaComposer): Promise<boolean>
   const { owner } = composer;
   const key = composerKey(composer);
   const revision = ++confirmationRevision;
+  const draftAtSend = draftRevision;
+  const requestId = Symbol();
+  activeRequest = requestId;
   confirmationOwner = owner;
   qa.busy = true;
   qa.error = null;
@@ -259,7 +268,7 @@ async function send(request: AskRequest, composer: QaComposer): Promise<boolean>
     const created = await source.create(titleOf(request.question));
     if (!same(project) || !created.data) {
       qa.error = created.error ?? null;
-      if (same(project) && revision === confirmationRevision && !request.retry_of) {
+      if (same(project) && activeRequest === requestId && draftAtSend === draftRevision && !request.retry_of) {
         qa.restore = { owner, question: request.question };
       }
       qa.busy = false;
@@ -273,19 +282,22 @@ async function send(request: AskRequest, composer: QaComposer): Promise<boolean>
   const live = liveTurn(project, conversation, request.question);
   qa.live = live;
   qa.token = token();
+  const confirmed = request.current_confirmation
+    ? { current: true, current_confirmation: request.current_confirmation }
+    : {};
   const params = request.retry_of
     ? {
         conversation_id: conversation,
         retry_of: request.retry_of,
         ...(request.config ? { config: request.config } : {}),
-        ...(request.current ? { current: true } : {}),
+        ...confirmed,
       }
     : {
         conversation_id: conversation,
         question: request.question,
         ...(request.about ? { about: request.about } : {}),
         ...(request.config ? { config: request.config } : {}),
-        ...(request.current ? { current: true } : {}),
+        ...confirmed,
       };
   const outcome: Outcome<QaTurn | QaTerminal> = await source.ask(
     params,
@@ -315,14 +327,12 @@ async function send(request: AskRequest, composer: QaComposer): Promise<boolean>
   }
   await loadConversations();
   // 刷新会清掉错误：被拒的说明放在刷新之后。
-  if (same(project) && qa.current === conversation && revision === confirmationRevision) {
-    if (canConfirmCurrent(outcome.error)) {
-      qa.currentRetry = { project, conversation, owner, key, request };
-      qa.error = outcome.error ?? null;
-      qa.restore = { owner, question: request.question };
-    } else if (rejected) {
-      qa.error = rejected;
-      qa.restore = { owner, question: request.question };
+  if (same(project) && qa.current === conversation && activeRequest === requestId && rejected) {
+    qa.error = rejected;
+    if (draftAtSend === draftRevision) qa.restore = { owner, question: request.question };
+    const credential = currentConfirmation(rejected);
+    if (credential && revision === confirmationRevision) {
+      qa.currentRetry = { project, conversation, owner, key, request, credential };
     }
   }
   return true;

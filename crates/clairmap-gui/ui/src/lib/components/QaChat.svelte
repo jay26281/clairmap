@@ -68,23 +68,50 @@
 
   const STARTERS = ["qa.starter.accounts", "qa.starter.hosts", "qa.starter.findings"] as const;
 
-  if (available("llm.config-list")) {
-    untrack(() => void call<LlmConfigList>("llm.config-list", {}).then((outcome) => (models = outcome.data ?? null)));
-  }
-
-  const chosen = $derived(models?.configs.find((entry) => (config === "" ? entry.is_default : entry.name === config)) ?? null);
+  const defaultChoice = "@default";
+  const defaultModel = $derived(models?.configs.find((entry) => entry.is_default));
+  const selectedConfig = $derived(config === defaultChoice ? defaultModel?.name : config || undefined);
+  const chosen = $derived(selectedConfig ? models?.configs.find((entry) => entry.name === selectedConfig) : defaultModel);
   /** 没配模型：问答没法用（模拟数据源时不拦）。 */
-  const noModel = $derived(models !== null && models.configs.length === 0);
+  const noModel = $derived((models !== null && models.configs.length === 0) || (config === defaultChoice && !defaultModel));
   const small = $derived(chosen?.tier !== undefined && chosen.tier <= 1);
 
   const owner = Symbol();
+  let modelRead = 0;
   function composerOptions() {
-    return { owner, about: about?.value, config: config || undefined };
+    return { owner, about: about?.value, config: selectedConfig };
   }
 
-  function edited(): void {
-    invalidateCurrentRetry(owner);
+  function edited(change: "selection" | "draft" = "selection"): void {
+    invalidateCurrentRetry(owner, change);
   }
+
+  async function refreshModels(): Promise<boolean> {
+    if (!available("llm.config-list")) return true;
+    const request = ++modelRead;
+    const outcome = await call<LlmConfigList>("llm.config-list", {});
+    if (request !== modelRead) return false;
+    if (!outcome.data) {
+      edited();
+      return false;
+    }
+    if (models !== null && confirmationKey(models) !== confirmationKey(outcome.data)) edited();
+    models = outcome.data;
+    return true;
+  }
+
+  function refreshOnFocus(): void { void refreshModels(); }
+  $effect(() => {
+    if (!available("llm.config-list")) return;
+    untrack(refreshOnFocus);
+    window.addEventListener("focus", refreshOnFocus);
+    return () => window.removeEventListener("focus", refreshOnFocus);
+  });
+  $effect(() => {
+    if (qa.currentRetry?.owner !== owner || !available("llm.config-list")) return;
+    const timer = setInterval(refreshOnFocus, 2000);
+    return () => clearInterval(timer);
+  });
 
   let previousAbout = untrack(() => confirmationKey({ about: about?.value }));
   $effect(() => {
@@ -94,7 +121,10 @@
       previousAbout = nextAbout;
     }
   });
-  onDestroy(edited);
+  onDestroy(() => {
+    modelRead += 1;
+    invalidateCurrentRetry(owner, "scope");
+  });
 
   // 被拒的题目只放回发出它的输入框。
   $effect(() => {
@@ -107,7 +137,7 @@
   // 命令框“问模型：……”带来的题目：放进输入框，光标放到末尾，由用户回车发出。
   $effect(() => {
     if (qa.pendingQuestion !== null) {
-      edited();
+      edited("draft");
       draft = qa.pendingQuestion;
       qa.pendingQuestion = null;
       void tick().then(() => {
@@ -119,12 +149,18 @@
 
   async function send(text = draft): Promise<void> {
     const question = text.trim();
-    if (question === "" || qa.live || qa.busy || projectArchived()) {
+    if (question === "" || qa.live || qa.busy || projectArchived() || noModel) {
       return;
     }
+    if (config === defaultChoice && (!await refreshModels() || config !== defaultChoice || text !== draft || noModel)) return;
     // 发出即清空输入（问题不留在界面状态里）。
     draft = "";
     await ask(question, composerOptions());
+  }
+
+  async function regenerate(turn: QaTurn): Promise<void> {
+    if (config === defaultChoice && (!await refreshModels() || config !== defaultChoice || noModel)) return;
+    await retry(turn, composerOptions());
   }
 
   function onKeydown(event: KeyboardEvent): void {
@@ -226,7 +262,7 @@
         <div class="muted">{t("qa.start.hint")}</div>
         {#if !compact}
           {#each STARTERS as key (key)}
-            <button type="button" class="qa-starter" onclick={() => { edited(); draft = t(key); }}>{t(key)}</button>
+            <button type="button" class="qa-starter" onclick={() => { edited("draft"); draft = t(key); }}>{t(key)}</button>
           {/each}
         {/if}
       </div>
@@ -281,7 +317,7 @@
             <button type="button" class="link" onclick={() => copy(turn)}>{t("qa.copy")}</button>
           {/if}
           {#if !qa.live && !projectArchived()}
-            <button type="button" class="link" onclick={() => retry(turn, composerOptions())}>{t("qa.retry")}</button>
+            <button type="button" class="link" disabled={noModel} onclick={() => regenerate(turn)}>{t("qa.retry")}</button>
           {/if}
         </div>
       </div>
@@ -313,6 +349,8 @@
     <ErrorBox error={qa.error} />
     {#if qa.error && canRetryCurrent({ ...composerOptions(), question: draft })}
       <button type="button" disabled={qa.busy || projectArchived()} onclick={async () => {
+        const pending = qa.currentRetry;
+        if (!await refreshModels() || pending !== qa.currentRetry) return;
         const composer = { ...composerOptions(), question: draft };
         if (canRetryCurrent(composer)) {
           const sending = retryCurrent(composer);
@@ -338,13 +376,14 @@
       aria-label={t("qa.input")}
       placeholder={t("qa.input.placeholder")}
       disabled={projectArchived() || noModel}
-      oninput={edited}
+      oninput={() => edited("draft")}
       onkeydown={onKeydown}
     ></textarea>
     <div class="row">
-      {#if models && models.configs.length > 1}
-        <select bind:value={config} onchange={edited} aria-label={t("qa.model")}>
-          <option value="">{t("qa.model.default")}</option>
+      {#if models && models.configs.length > 0}
+        <select bind:value={config} onchange={() => edited()} aria-label={t("qa.model")}>
+          <option value="">{t("qa.model.inherit")}</option>
+          {#if defaultModel}<option value={defaultChoice}>{t("qa.model.default")} · {defaultModel.name}</option>{/if}
           {#each models.configs as entry (entry.name)}
             <option value={entry.name}>{entry.name}{entry.kind !== "local" ? ` · ${t("qa.egress")}` : ""}</option>
           {/each}

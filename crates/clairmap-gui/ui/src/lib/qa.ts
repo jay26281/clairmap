@@ -184,6 +184,7 @@ export interface QaAskParams {
   question?: string;
   retry_of?: string;
   current?: boolean;
+  current_confirmation?: string;
   about?: QaAbout;
 }
 

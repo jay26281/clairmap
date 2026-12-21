@@ -715,6 +715,16 @@
   "$id": "urn:clairmap:schema:cli.qa-ask-params:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "if": {
+    "properties": {
+      "current": {
+        "const": true
+      }
+    },
+    "required": [
+      "current"
+    ]
+  },
   "oneOf": [
     {
       "properties": {
@@ -772,6 +782,14 @@
       "description": "明确选择拆分去向存疑时的当前一方。重试也须单独选择。",
       "type": "boolean"
     },
+    "current_confirmation": {
+      "description": "本次拆分拒绝签发的凭据，只确认匹配的请求。",
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "project": {
       "type": [
         "string",
@@ -799,6 +817,17 @@
   "required": [
     "conversation_id"
   ],
+  "then": {
+    "properties": {
+      "current_confirmation": {
+        "pattern": "^[A-Za-z0-9_-]{43}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "current_confirmation"
+    ]
+  },
   "title": "QaAskParams",
   "type": "object"
 }

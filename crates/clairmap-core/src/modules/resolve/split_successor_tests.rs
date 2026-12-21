@@ -535,13 +535,13 @@ fn ers_005_finding_export_refuses_split_id_before_creating_file() {
         std::slice::from_ref(&successor),
     );
     assert!(!path.exists());
-    ok(
-        &engine,
-        "finding.export",
-        json!({
-            "entity":successor,"format":"json","without_values":true,"out":path,"current":true,
-        }),
-    );
+    let mut args = json!({"entity":successor,"format":"json","without_values":true,"out":path});
+    let blocked = engine
+        .run_command("finding.export", args.clone())
+        .unwrap_err();
+    args["current"] = json!(true);
+    args["current_confirmation"] = blocked.advice.unwrap().params["current_confirmation"].clone();
+    ok(&engine, "finding.export", args);
     assert!(path.is_file());
 }
 
@@ -643,6 +643,7 @@ fn ers_005_split_history_blocks_old_id_after_successor_loses_support() {
     assert!(!path.exists());
     let mut confirmed = args;
     confirmed["current"] = json!(true);
+    confirmed["current_confirmation"] = params["current_confirmation"].clone();
     ok(&engine, "finding.export", confirmed);
     assert!(path.is_file());
     ok(
@@ -659,6 +660,68 @@ fn ers_005_split_history_blocks_old_id_after_successor_loses_support() {
                     .detail
                     .as_ref()
                     .is_some_and(|detail| detail["confirmed_current_side"] == true)
+        }));
+    }
+}
+
+#[test]
+fn ers_005_export_confirmation_binds_filters_values_and_destination() {
+    use clairmap_contracts::cli::ErrorCode;
+
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let (_, entity) = split_pair_losing_successor(&project, &engine, false);
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("findings.json");
+    let alternative = out.path().join("different.json");
+    let args = json!({"entity":entity,"out":path,"format":"json","without_values":true});
+    let split = engine
+        .run_command("finding.export", args.clone())
+        .unwrap_err();
+    assert_eq!(split.code, ErrorCode::EntityIdSplit);
+    let key = split
+        .advice
+        .unwrap()
+        .params
+        .get("current_confirmation")
+        .cloned();
+    let mut confirmed = args;
+    confirmed["current"] = json!(true);
+    assert_eq!(
+        engine
+            .run_command("finding.export", confirmed.clone())
+            .err()
+            .map(|e| e.code),
+        Some(ErrorCode::Conflict),
+        "未给凭据不能建文件"
+    );
+    assert!(!path.exists());
+    confirmed["current_confirmation"] = key.expect("应签发确认凭据");
+    for (field, value) in [
+        ("without_values", json!(false)),
+        ("model_only", json!(true)),
+        ("out", json!(alternative)),
+    ] {
+        let mut changed = confirmed.clone();
+        changed[field] = value;
+        let error = engine.run_command("finding.export", changed).unwrap_err();
+        assert_eq!(
+            error.code,
+            ErrorCode::Conflict,
+            "变更 {field} 时应拒绝旧确认"
+        );
+        assert!(!path.exists() && !alternative.exists());
+    }
+    ok(&engine, "finding.export", confirmed);
+    assert!(path.is_file());
+    let audit = crate::modules::audit::list_events(&project.session.db).unwrap();
+    for outcome in ["missing", "mismatch", "verified"] {
+        assert!(audit.iter().any(|event| {
+            event.action == "export"
+                && event
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail["confirmation_result"] == outcome)
         }));
     }
 }
@@ -802,10 +865,11 @@ fn ers_005_split_keeps_writes_when_manual_birth_slot_stays() {
 fn ers_005_retired_id_error_precedes_the_class_document_budget() {
     let project = TestProject::new();
     let engine = project.env.engine();
-    let [(a, _, ip), (b, _, _)] = ip_pair(&project, &engine);
+    let [(a, _, ip), (b, original_note, _)] = ip_pair(&project, &engine);
     let root = merge(&engine, &a, &b, false);
     let successor = split(&engine, &root, &b.mentions);
 
+    let mut last_note = Value::Null;
     for number in 0..64 {
         let text = format!("资料第{number}份 节点 {ip}");
         let note = ok(&engine, "note.add", json!({"text":text,"no_parse":true}));
@@ -816,6 +880,7 @@ fn ers_005_retired_id_error_precedes_the_class_document_budget() {
             false,
             &[&text],
         );
+        last_note = note;
     }
     recompute(&engine);
     let count = project
@@ -840,6 +905,43 @@ fn ers_005_retired_id_error_precedes_the_class_document_budget() {
         .run_command("entity.reject", json!({"id":a.id}))
         .unwrap_err();
     assert_eq!(allowed.code.exit_code(), 4);
+
+    revise_without_ip(&engine, &original_note, None);
+    let reject = |docs| {
+        let count = project
+            .session
+            .db
+            .read(|view| Ok(super::store::decision_documents(view, &[&b.id])?.len()))
+            .unwrap();
+        assert_eq!(count, docs);
+        let error = engine
+            .run_command("entity.reject", json!({"id":b.id}))
+            .unwrap_err();
+        assert_eq!(
+            error.code.exit_code(),
+            15,
+            "存疑编号在 {docs} 份资料时先返回拆分错误"
+        );
+        assert_eq!(error.advice.unwrap().params["current_entity_id"], root);
+    };
+    // 先核对 64 份的对照组，随后重新给原类补一份资料。
+    revise_without_ip(&engine, &last_note, None);
+    reject(64);
+    let text = format!("补回一份资料 节点 {ip}");
+    let note = ok(&engine, "note.add", json!({"text":text,"no_parse":true}));
+    graph::stage_paragraphs(
+        &project.session,
+        note["document_id"].as_str().unwrap(),
+        1,
+        false,
+        &[&text],
+    );
+    recompute(&engine);
+    reject(65);
+    let budget = engine
+        .run_command("entity.reject", json!({"id":b.id,"current":true}))
+        .unwrap_err();
+    assert_eq!(budget.code.exit_code(), 4);
 }
 
 #[test]

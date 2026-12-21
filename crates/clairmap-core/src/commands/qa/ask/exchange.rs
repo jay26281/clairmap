@@ -62,7 +62,14 @@ impl Run<'_> {
         let mut audit_error = None;
         let mut split_error = None;
         let mut admitted = false;
+        let mut confirmation_changed = false;
         let mut before = |address| {
+            if self.current && !self.model.current_for(self.global, self.model_selector) {
+                confirmation_changed = true;
+                split_error = Some(super::Rejection::Mismatch.error());
+                denial = Some(QaReason::ConfigurationChanged);
+                return false;
+            }
             let refusal = self.checkpoint().err().or_else(|| {
                 (!self.model.current(self.global)).then_some(QaReason::ConfigurationChanged)
             });
@@ -115,7 +122,9 @@ impl Run<'_> {
                     .count("source_count", values.len() as u64)
                     .count("project_items", values.len() as u64 + 1);
                 if confirmed {
-                    audit = audit.flag("confirmed_current_side", true);
+                    audit = audit
+                        .flag("confirmed_current_side", true)
+                        .label("confirmation_result", "verified");
                 }
                 tx.set_detail(audit);
                 Ok(())
@@ -189,16 +198,17 @@ impl Run<'_> {
         if !admitted {
             let denied = reason.unwrap_or(QaReason::ModelFailed);
             reason = Some(denied);
+            let mut denied_detail = detail()
+                .label("status", "denied")
+                .label("reason", class(denied));
+            if confirmation_changed {
+                denied_detail = denied_detail.label("confirmation_result", "mismatch");
+            }
             self.session
                 .db
-                .write_recording_failure(
-                    spec().detail(
-                        detail()
-                            .label("status", "denied")
-                            .label("reason", class(denied)),
-                    ),
-                    |tx| qa::reject(tx, turn, &id, self.model.revision()),
-                )
+                .write_recording_failure(spec().detail(denied_detail), |tx| {
+                    qa::reject(tx, turn, &id, self.model.revision())
+                })
                 .map_err(storage)?;
         }
         if let Some(error) = split_error {

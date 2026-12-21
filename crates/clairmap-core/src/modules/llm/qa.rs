@@ -108,9 +108,30 @@ impl Model {
     }
 
     pub(crate) fn current(&self, global: &Db) -> bool {
-        config::find(global, Some(&self.row.name)).is_ok_and(|row| {
-            row.config_id == self.row.config_id && row.tested_hlc == self.row.tested_hlc
+        self.current_for(global, Some(&self.row.name))
+    }
+
+    pub(crate) fn current_for(&self, global: &Db, name: Option<&str>) -> bool {
+        config::find(global, name).is_ok_and(|row| {
+            row.config_id == self.row.config_id
+                && row.base_url == self.row.base_url
+                && row.model == self.row.model
+                && row.kind == self.row.kind
+                && row.protocol == self.row.protocol
+                && row.created_hlc == self.row.created_hlc
+                && row.tested_hlc == self.row.tested_hlc
         })
+    }
+
+    /// 配置的实际地址和版本，只用于在当前进程核对请求。
+    pub(crate) fn confirmation_target(&self) -> (&str, &str, &str, i64, &str) {
+        (
+            &self.row.config_id,
+            &self.row.base_url,
+            &self.row.model,
+            self.revision(),
+            self.template,
+        )
     }
 
     pub(crate) fn request(&self, messages: &[Value], tools: &[Value], answer: bool) -> Value {

@@ -79,6 +79,7 @@ pub(super) fn decision_documents(
     ids: &crate::infra::ids::HmacIds,
     intent: &EntityIntent,
     replay: &Replay,
+    current: bool,
 ) -> Result<Vec<String>, EntityDecisionError> {
     let requested = match intent {
         EntityIntent::Merge { a, b } | EntityIntent::CannotLink { a, b } => {
@@ -91,13 +92,12 @@ pub(super) fn decision_documents(
         | EntityIntent::AliasRemove { id, .. } => vec![id.as_str()],
         EntityIntent::Create { .. } | EntityIntent::SelectMention { .. } => Vec::new(),
     };
-    // 已核实迁出的编号在文档预算前拒绝。其余情形仍由 Scope::basis
-    // 在收集了当前文档的身份见证后作最终判定。
+    // 在展开文档前拒绝已迁出或尚未获准的存疑编号。获准的操作仍受预算和写入复核约束。
     if !replay.split_history.is_empty() {
         for &id in &requested {
             let basis = store::lookup(view, id)?;
             if let Some(split) = split_successor::classify(view, ids, replay, id, basis.as_ref())?
-                && split.redirected
+                && !split.permits(current)
             {
                 return Err(EntityDecisionError::SplitId(split));
             }

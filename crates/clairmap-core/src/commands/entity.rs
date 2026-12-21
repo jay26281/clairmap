@@ -537,6 +537,22 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
 }
 
 pub(super) fn split_id_error(split: resolve::SplitId) -> CommandError {
+    split_failure(split, SplitConfirmation::Direct)
+}
+
+pub(super) fn split_request_error(
+    split: resolve::SplitId,
+    credential: Option<String>,
+) -> CommandError {
+    split_failure(split, SplitConfirmation::Bound(credential))
+}
+
+enum SplitConfirmation {
+    Direct,
+    Bound(Option<String>),
+}
+
+fn split_failure(split: resolve::SplitId, confirmation: SplitConfirmation) -> CommandError {
     let former = split.former.iter().cloned().collect::<Vec<_>>().join("、");
     let mut destinations = split.former.clone();
     let advice = if split.read_redirect() {
@@ -546,10 +562,21 @@ pub(super) fn split_id_error(split: resolve::SplitId) -> CommandError {
         destinations.extend(split.current.iter().cloned());
         let mut advice = split_notice(&split, "");
         if split.can_confirm_current() {
-            advice
-                .message
-                .push_str("确认指的是当前这一方时，加 --current 再执行。");
-            advice = advice.with_param("can_confirm_current", true);
+            match confirmation {
+                SplitConfirmation::Direct => {
+                    advice
+                        .message
+                        .push_str("确认指的是当前这一方时，加 --current 再执行。");
+                    advice = advice.with_param("can_confirm_current", true);
+                }
+                SplitConfirmation::Bound(Some(credential)) => {
+                    advice.message.push_str("确认指的是当前这一方时，用 --json 取得确认凭据，再以同样的参数加 --current 与 --current-confirmation=<凭据> 重试。");
+                    advice = advice
+                        .with_param("can_confirm_current", true)
+                        .with_param(super::split_confirmation::FIELD, credential);
+                }
+                SplitConfirmation::Bound(None) => {}
+            }
         }
         advice
     };

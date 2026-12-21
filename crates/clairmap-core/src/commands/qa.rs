@@ -42,6 +42,7 @@ const ASK_ARGS: &[ArgSpec] = &[
     CONVERSATION,
     ArgSpec::flag("stdin", "从标准输入读取 UTF-8 问题"),
     super::entity::CURRENT,
+    super::split_confirmation::ARG,
     ArgSpec::option("retry", "轮ID", "使用原轮的问题与上下文边界"),
     ArgSpec::option("config", "名称", "模型配置名"),
     ArgSpec::option(

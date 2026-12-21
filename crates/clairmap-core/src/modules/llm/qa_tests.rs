@@ -52,6 +52,112 @@ fn raw(body: &str, mime: &str) -> Answer {
     )
 }
 
+#[test]
+fn ers_005_split_confirmation_binds_effective_default_and_question() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let server = || {
+        FakeServer::start(|request, _| {
+            if request.body["stream"] == true {
+                answer(false, None)
+            } else {
+                no_calls(false)
+            }
+        })
+    };
+    let local = server();
+    let hosted = server();
+    add_config(&engine, "local", &local.base_url(), json!({"kind":"local"}));
+    add_config(
+        &engine,
+        "hosted",
+        &hosted.base_url(),
+        json!({"kind":"self-hosted"}),
+    );
+    command(&engine, "llm.config-default", json!({"name":"local"}));
+    let (_, entity) = crate::modules::resolve::split_pair_losing_successor(&project, &engine, true);
+    let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
+    let args = json!({"conversation_id":conversation,"question":QUESTION,"about":{"type":"entity","id":entity}});
+    let split = engine.run_command("qa.ask", args.clone()).unwrap_err();
+    assert_eq!(split.code, ErrorCode::EntityIdSplit);
+    let key = split
+        .advice
+        .unwrap()
+        .params
+        .get("current_confirmation")
+        .cloned();
+    let mut confirmed = args.clone();
+    confirmed["current"] = json!(true);
+    if let Some(key) = key {
+        confirmed["current_confirmation"] = key;
+    }
+
+    command(&engine, "llm.config-default", json!({"name":"hosted"}));
+    command(&engine, "pipeline.run", json!({}));
+    command(&engine, "finding.run", json!({"all":true}));
+    command(&engine, "pipeline.run", json!({}));
+    let before = hosted.seen().len();
+    let result = engine.run_command("qa.ask", confirmed.clone());
+    assert_eq!(
+        hosted.seen().len() - before,
+        0,
+        "默认模型变更后，旧确认不能向新端点发请求"
+    );
+    let error = result.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.message.contains("请重新确认"));
+
+    command(&engine, "llm.config-default", json!({"name":"local"}));
+    let local_before = local.seen().len();
+    let mut changed_question = confirmed.clone();
+    changed_question["question"] = json!("改写后的虚构问题");
+    assert_eq!(
+        engine
+            .run_command("qa.ask", changed_question)
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(local.seen().len(), local_before);
+    let mut missing = args.clone();
+    missing["current"] = json!(true);
+    assert_eq!(
+        engine.run_command("qa.ask", missing).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+
+    let mut named = args;
+    named["config"] = json!("local");
+    let split = engine.run_command("qa.ask", named.clone()).unwrap_err();
+    let replacement = split.advice.unwrap().params["current_confirmation"].clone();
+    named["current"] = json!(true);
+    named["current_confirmation"] = replacement;
+    add_config(
+        &engine,
+        "local",
+        &hosted.base_url(),
+        json!({"kind":"self-hosted","replace":true}),
+    );
+    let before = hosted.seen().len();
+    assert_eq!(
+        engine.run_command("qa.ask", named).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(hosted.seen().len(), before);
+    let audit = list_events(&project.session.db).unwrap();
+    let action =
+        crate::infra::db::enum_text(&clairmap_contracts::audit::AuditAction::QaTurn).unwrap();
+    for outcome in ["missing", "mismatch"] {
+        assert!(audit.iter().any(|event| {
+            event.action == action
+                && event
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail["confirmation_result"] == outcome)
+        }));
+    }
+}
+
 fn tool_call(anthropic: bool) -> Answer {
     let input = json!({"query":KEYWORD});
     let message = if anthropic {
@@ -829,14 +935,25 @@ fn ers_005_qa_current_confirmation_is_audited_and_not_inherited_by_retry() {
 
     let project = TestProject::new();
     let engine = project.env.engine().with_via(Via::Gui);
-    let server = FakeServer::start(|request, _| {
-        if request.body["stream"] == true {
-            answer(false, None)
-        } else {
-            no_calls(false)
-        }
-    });
-    add_config(&engine, "qa-current", &server.base_url(), json!({}));
+    let server = || {
+        FakeServer::start(|request, _| {
+            if request.body["stream"] == true {
+                answer(false, None)
+            } else {
+                no_calls(false)
+            }
+        })
+    };
+    let hosted = server();
+    let local = server();
+    add_config(
+        &engine,
+        "qa-current",
+        &hosted.base_url(),
+        json!({"kind":"self-hosted"}),
+    );
+    add_config(&engine, "local", &local.base_url(), json!({"kind":"local"}));
+    command(&engine, "llm.config-default", json!({"name":"local"}));
     let (root, old_id) =
         crate::modules::resolve::split_pair_losing_successor(&project, &engine, true);
     let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
@@ -847,20 +964,24 @@ fn ers_005_qa_current_confirmation_is_audited_and_not_inherited_by_retry() {
     let advice = error.advice.unwrap();
     assert_eq!(advice.params["can_confirm_current"], true);
     assert_eq!(advice.params["current_entity_id"], root);
-    assert!(server.seen().is_empty());
+    assert!(hosted.seen().is_empty());
     args["current"] = json!(true);
+    args["current_confirmation"] = advice.params["current_confirmation"].clone();
     let accepted = engine
         .run_command("qa.ask", args)
         .expect("首问应按确认的当前一方执行");
     assert!(accepted.error.is_none(), "{:?}", accepted.error);
     let accepted = accepted.data;
     assert_eq!(accepted["status"], "completed");
-    let before_retry = server.seen().len();
-    let mut retry = json!({"conversation_id":conversation,"retry_of":accepted["turn_id"]});
+    let before_retry = hosted.seen().len();
+    let mut retry =
+        json!({"conversation_id":conversation,"retry_of":accepted["turn_id"],"config":"local"});
     let blocked = engine.run_command("qa.ask", retry.clone()).unwrap_err();
     assert_eq!(blocked.code, ErrorCode::EntityIdSplit);
-    assert_eq!(server.seen().len(), before_retry);
+    assert_eq!(hosted.seen().len(), before_retry);
+    assert!(local.seen().is_empty());
     retry["current"] = json!(true);
+    retry["current_confirmation"] = blocked.advice.unwrap().params["current_confirmation"].clone();
     let confirmed_retry = engine
         .run_command("qa.ask", retry)
         .expect("重试应按再次确认的当前一方执行");
@@ -872,15 +993,17 @@ fn ers_005_qa_current_confirmation_is_audited_and_not_inherited_by_retry() {
     let confirmed_retry = confirmed_retry.data;
     assert_eq!(confirmed_retry["status"], "completed");
     assert_eq!(confirmed_retry["retry_of"], accepted["turn_id"]);
+    assert_eq!(hosted.seen().len(), before_retry);
+    assert_eq!(local.seen().len(), 2);
     let events = list_events(&project.session.db).unwrap();
     for action in [AuditAction::QaTurn, AuditAction::QaSend] {
         let action = crate::infra::db::enum_text(&action).unwrap();
         assert!(events.iter().any(|event| {
             event.action == action
-                && event
-                    .detail
-                    .as_ref()
-                    .is_some_and(|detail| detail["confirmed_current_side"] == true)
+                && event.detail.as_ref().is_some_and(|detail| {
+                    detail["confirmed_current_side"] == true
+                        && detail["confirmation_result"] == "verified"
+                })
         }));
     }
 }

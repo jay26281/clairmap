@@ -125,8 +125,8 @@ codes!(RiskRunMode {
 
 macro_rules! structure {
     ($(#[$meta:meta])* $name:ident { $($fields:tt)* }) => {
-        $(#[$meta])*
         #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+        $(#[$meta])*
         #[serde(deny_unknown_fields)]
         pub struct $name { $($fields)* }
     };
@@ -375,8 +375,8 @@ pub enum FindingExamples {
 }
 
 macro_rules! filter_params {
-    ($name:ident { $($extra:tt)* }) => {
-        structure!($name {
+    ($(#[$meta:meta])* $name:ident { $($extra:tt)* }) => {
+        structure!($(#[$meta])* $name {
             pub project: Option<String>,
             #[serde(default, rename = "type")]
             pub finding_type: Vec<FindingType>,
@@ -590,9 +590,14 @@ pub enum FindingExportRows {
     Evidence,
 }
 
-filter_params!(FindingExportParams {
+filter_params!(
+    #[schemars(transform = crate::cli::confirmation_params_schema)]
+    FindingExportParams {
     #[serde(default)]
     pub current: bool,
+    /// 本次拆分拒绝签发的凭据，只确认匹配的导出。
+    #[schemars(extend("pattern" = crate::cli::CONFIRMATION_PATTERN))]
+    pub current_confirmation: Option<String>,
     pub out: String,
     #[serde(default)]
     pub format: FindingExportFormat,

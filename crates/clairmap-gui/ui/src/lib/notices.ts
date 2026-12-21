@@ -81,6 +81,11 @@ export function canConfirmCurrent(error: Outcome<unknown>["error"]): boolean {
   return error?.code === "ENTITY_ID_SPLIT" && error.advice?.params?.can_confirm_current === true;
 }
 
+export function currentConfirmation(error: Outcome<unknown>["error"]): string | undefined {
+  const credential = error?.advice?.params?.current_confirmation;
+  return canConfirmCurrent(error) && typeof credential === "string" ? credential : undefined;
+}
+
 /** 比较确认前后的参数时，按字段名排序，避免把键顺序当成编辑。 */
 export function confirmationKey(value: object): string {
   return JSON.stringify(value, (_, item: unknown) =>

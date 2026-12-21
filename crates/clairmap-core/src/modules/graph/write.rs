@@ -330,7 +330,7 @@ pub(crate) fn apply_entity_decision(
                 let prior = resolve::load_replay(&view, &session.id, key, &[])?;
                 let ruleset = super::rule_version::current(global, &view)?.unwrap_or_default();
                 let mut identities = Vec::new();
-                for doc in resolve::decision_documents(&view, &ids, &intent, &prior)? {
+                for doc in resolve::decision_documents(&view, &ids, &intent, &prior, current)? {
                     let generation = maintenance::document_current(&view, &doc, &ruleset)?
                         .ok_or(EntityDecisionError::Conflict)?;
                     identities.extend(document_identities(&view, &ids, &prior, &doc, generation)?);

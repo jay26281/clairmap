@@ -11,6 +11,22 @@ use crate::entity::ProjectionStatus;
 /// 输出信封格式版本。
 pub const ENVELOPE_VERSION: u32 = 1;
 
+pub(crate) const CONFIRMATION_PATTERN: &str = "^[A-Za-z0-9_-]{43}$";
+
+pub(crate) fn confirmation_params_schema(schema: &mut schemars::Schema) {
+    schema.insert(
+        "if".into(),
+        serde_json::json!({"required":["current"], "properties":{"current":{"const": true}}}),
+    );
+    schema.insert(
+        "then".into(),
+        serde_json::json!({
+            "required":["current_confirmation"],
+            "properties":{"current_confirmation":{"type":"string","pattern":CONFIRMATION_PATTERN}}
+        }),
+    );
+}
+
 /// `--json` 时 stdout 输出的信封。
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Envelope {
@@ -142,7 +158,8 @@ impl CommandAdvice {
                     },
                     "current_entity_id": {"type": "string", "pattern": "^ent_[0-9a-f]{32}$"},
                     "requested_entity_id": {"type": "string", "pattern": "^ent_[0-9a-f]{32}$"},
-                    "can_confirm_current": {"type": "boolean"}
+                    "can_confirm_current": {"type": "boolean"},
+                    "current_confirmation": {"type":"string", "pattern": CONFIRMATION_PATTERN}
                 }
             }}
         }}

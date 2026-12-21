@@ -69,6 +69,38 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
         s.json_data(&["entity", "show", a])["entity"]["state"],
         "confirmed"
     );
+
+    let export = [
+        "finding",
+        "export",
+        "--entity",
+        successor,
+        "--out",
+        path.to_str().unwrap(),
+        "--without-values",
+        "--json",
+    ];
+    let preflight = s.run(&export).exits(15).envelope();
+    assert_matches_schema("cli.envelope", &preflight);
+    let confirmation = preflight["error"]["advice"]["params"]["current_confirmation"]
+        .as_str()
+        .unwrap();
+    let mut confirmed = export.to_vec();
+    confirmed.push("--current");
+    s.run(&confirmed).exits(4);
+    assert!(!path.exists());
+    let mut invalid = confirmed.clone();
+    invalid.push("--current-confirmation=invalid");
+    s.run(&invalid).exits(4);
+    assert!(!path.exists());
+    let confirmation_arg = format!("--current-confirmation={confirmation}");
+    confirmed.push(&confirmation_arg);
+    let mut modified = confirmed.clone();
+    modified.retain(|arg| *arg != "--without-values");
+    s.run(&modified).exits(4);
+    assert!(!path.exists());
+    s.run(&confirmed).exits(0);
+    assert!(path.is_file());
 }
 
 #[test]
@@ -138,4 +170,20 @@ fn ers_005_split_schema_requires_a_target_when_confirmation_is_offered() {
         !schema_errors("cli.envelope", &impossible).is_empty(),
         "无当前编号和后继时，Schema 应拒绝确认"
     );
+    for (schema, mut input) in [
+        (
+            "cli.qa-ask-params",
+            json!({"conversation_id":id,"question":"示例问题","about":{"type":"entity","id":id},"current":true}),
+        ),
+        (
+            "cli.finding-export-params",
+            json!({"out":"findings.csv","entity":id,"current":true}),
+        ),
+    ] {
+        assert!(!schema_errors(schema, &input).is_empty());
+        input["current_confirmation"] = json!("A".repeat(43));
+        assert_matches_schema(schema, &input);
+        input["current_confirmation"] = json!(null);
+        assert!(!schema_errors(schema, &input).is_empty());
+    }
 }

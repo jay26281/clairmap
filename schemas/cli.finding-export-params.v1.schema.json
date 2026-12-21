@@ -91,6 +91,16 @@
   "$id": "urn:clairmap:schema:cli.finding-export-params:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "if": {
+    "properties": {
+      "current": {
+        "const": true
+      }
+    },
+    "required": [
+      "current"
+    ]
+  },
   "properties": {
     "band": {
       "default": [],
@@ -102,6 +112,14 @@
     "current": {
       "default": false,
       "type": "boolean"
+    },
+    "current_confirmation": {
+      "description": "本次拆分拒绝签发的凭据，只确认匹配的导出。",
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "doc": {
       "type": [
@@ -179,6 +197,17 @@
   "required": [
     "out"
   ],
+  "then": {
+    "properties": {
+      "current_confirmation": {
+        "pattern": "^[A-Za-z0-9_-]{43}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "current_confirmation"
+    ]
+  },
   "title": "FindingExportParams",
   "type": "object"
 }
