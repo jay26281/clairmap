@@ -3,7 +3,7 @@
 // REQ: GRF-007
 import { describe, expect, it } from "vitest";
 
-import { decideParams, type FindingItem, type FindingList, type FindingShow } from "./findings";
+import { decideParams, type FindingItem, type FindingList, type FindingShow, type FindingStats } from "./findings";
 import {
   applyDecided,
   auditFindingRoute,
@@ -14,6 +14,7 @@ import {
   draftForAction,
   draftsOnSelect,
   decideNoticeKey,
+  goneEmptyHint,
   initialDraft,
   jumpStillCurrent,
   listAfterLoad,
@@ -322,5 +323,36 @@ describe("#308 再登记会让新增证据从新决定算起：只提醒、不�
     expect(form).toMatch(/newEvidenceHint\(detail\?\.finding\)/);
     expect(form).toMatch(/newEvidenceCount\(picked, list\?\.items \?\? \[\]\)/);
     expect(form).toMatch(/disabled=\{deciding \|\| formParams\(ids, kind\) === null\}/);
+  });
+});
+
+describe("#270 #317 文案", () => {
+  it("#270 空的处置历史写“本发现编号暂无处置记录。”", () => {
+    expect(t("findings.detail.history.none")).toBe("本发现编号暂无处置记录。");
+  });
+
+  it("#317 重算回执的“消失”写明已处置的仍按“已处置”列出", () => {
+    const text = t("findings.run.done", { documents: 3, new: 0, changed: 1, gone: 4, pending: 0 });
+    expect(text).toContain("消失 4");
+    expect(text).toContain("已处置的仍按“已处置”列出");
+  });
+
+  it("#317 按“已消失”筛出 0 条、项目里有已处置的发现时提示改看“已处置”", () => {
+    const coverage = { projection: "current", risk: "current", pending_documents: 0, stale_findings: 0 } as const;
+    const empty = { items: [], coverage } as FindingList;
+    const stats = (fixed: number): FindingStats => ({
+      by_type: [],
+      by_severity: [],
+      by_band: [],
+      by_state: fixed ? [{ code: "fixed", count: fixed }] : [],
+      excluded: [],
+      coverage,
+    });
+    expect(goneEmptyHint({ state: "gone" }, empty, stats(4))).toBe(true);
+    expect(goneEmptyHint({ state: "gone" }, empty, stats(0))).toBe(false);
+    expect(goneEmptyHint({ state: "fixed" }, empty, stats(4))).toBe(false);
+    expect(goneEmptyHint({ state: "gone" }, { ...empty, items: [item("f1", { state: "gone" })] }, stats(4))).toBe(false);
+    expect(goneEmptyHint({ state: "gone" }, null, stats(4))).toBe(false);
+    expect(t("findings.empty.gone_fixed")).toContain("改看“已处置”");
   });
 });

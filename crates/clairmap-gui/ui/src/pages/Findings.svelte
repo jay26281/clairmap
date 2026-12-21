@@ -48,6 +48,7 @@
     draftForAction,
     draftsOnSelect,
     decideNoticeKey,
+    goneEmptyHint,
     initialDraft,
     jumpStillCurrent,
     listAfterLoad,
@@ -788,6 +789,13 @@
       {:else}
         {#if !listLoading}
           <div class="empty">{coverage && coverage.risk !== "current" ? t("findings.empty.partial") : t("findings.empty")}</div>
+          <!-- 已处置的发现证据都没了仍按“已处置”列出，按“已消失”筛不出来（#317） -->
+          {#if goneEmptyHint(filters, list, stats)}
+            <div class="box notice">
+              {t("findings.empty.gone_fixed")}
+              <button type="button" class="link" onclick={() => setFilter({ state: "fixed" })}>{t("findings.empty.gone_fixed.open")}</button>
+            </div>
+          {/if}
         {/if}
       {/each}
     </div>

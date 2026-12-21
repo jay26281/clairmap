@@ -1,6 +1,17 @@
 // 发现页的处置草稿与批量名单（gui.md 第 13.36 节）：单条与批量各用各的草稿，批量名单记下勾选时的样子。
 // 这里只放不依赖界面状态的纯函数，页面（pages/Findings.svelte）调用它们，测试直接测它们。
-import type { DecideAction, Disposition, DispositionReason, FindingItem, FindingList, FindingShow, FindingState, Severity } from "./findings";
+import type {
+  DecideAction,
+  Disposition,
+  DispositionReason,
+  FindingFilters,
+  FindingItem,
+  FindingList,
+  FindingShow,
+  FindingState,
+  FindingStats,
+  Severity,
+} from "./findings";
 import type { LogEntry } from "./commands";
 import type { MessageKey } from "./i18n";
 
@@ -248,4 +259,18 @@ export function newEvidenceCount(picked: readonly PickedEntry[], rows: readonly 
     const row = byId.get(entry.id);
     return (row ? (row.new_evidence_since_decision ?? 0) : (entry.newEvidence ?? 0)) > 0;
   }).length;
+}
+
+// —— 按“已消失”筛不出已处置的（#317） ——
+
+/**
+ * 按“已消失”筛出 0 条、但项目里有“已处置”的发现时，提示改看“已处置”：已处置的发现证据都没了
+ * 仍按“已处置”列出（findings.md 状态表），按“已消失”筛不出来。界面拿不到逐条的计算状态，
+ * 所以按项目里有没有“已处置”的发现来给，只是提示。
+ */
+export function goneEmptyHint(filters: FindingFilters, list: FindingList | null, stats: FindingStats | null): boolean {
+  if (filters.state !== "gone" || !list || list.items.length > 0) {
+    return false;
+  }
+  return (stats?.by_state.find((entry) => entry.code === "fixed")?.count ?? 0) > 0;
 }
