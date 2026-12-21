@@ -1,12 +1,12 @@
 {
   "no_ocr": true,
   "overall": {
-    "hits": 8491,
-    "matched": 14318,
-    "mentions": 103302,
+    "hits": 8567,
+    "matched": 14395,
+    "mentions": 104086,
     "planted": 13775,
-    "precision": 13.860331842558711,
-    "recall": 61.64065335753176
+    "precision": 13.829909882212785,
+    "recall": 62.19237749546279
   },
   "types": [
     {
@@ -19,12 +19,12 @@
       "type": "access_key"
     },
     {
-      "hits": 701,
-      "matched": 1042,
-      "mentions": 2223,
+      "hits": 763,
+      "matched": 1104,
+      "mentions": 2483,
       "planted": 1525,
-      "precision": 46.873594242015294,
-      "recall": 45.967213114754095,
+      "precision": 44.46234393878373,
+      "recall": 50.032786885245905,
       "type": "account"
     },
     {
@@ -82,12 +82,12 @@
       "type": "connection_string"
     },
     {
-      "hits": 1485,
-      "matched": 1682,
-      "mentions": 1990,
+      "hits": 1486,
+      "matched": 1684,
+      "mentions": 1992,
       "planted": 2149,
-      "precision": 84.52261306532664,
-      "recall": 69.10190786412285,
+      "precision": 84.53815261044177,
+      "recall": 69.14844113541182,
       "type": "credential"
     },
     {
@@ -102,9 +102,9 @@
     {
       "hits": 76,
       "matched": 316,
-      "mentions": 528,
+      "mentions": 790,
       "planted": 187,
-      "precision": 59.84848484848485,
+      "precision": 40.0,
       "recall": 40.64171122994652,
       "type": "department"
     },
@@ -181,12 +181,12 @@
       "type": "password_hash"
     },
     {
-      "hits": 786,
-      "matched": 1241,
-      "mentions": 9375,
+      "hits": 799,
+      "matched": 1254,
+      "mentions": 9631,
       "planted": 2300,
-      "precision": 13.237333333333334,
-      "recall": 34.17391304347826,
+      "precision": 13.02045478143495,
+      "recall": 34.73913043478261,
       "type": "person"
     },
     {
@@ -219,7 +219,7 @@
     {
       "hits": 0,
       "matched": 0,
-      "mentions": 1996,
+      "mentions": 2000,
       "planted": 0,
       "precision": 0.0,
       "recall": 0.0,
