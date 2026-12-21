@@ -33,6 +33,9 @@ fn model_dictionary_list(data: &serde_json::Value) -> Option<String> {
         return Some("模型词表没有词条。\n".into());
     }
     let mut text = String::new();
+    if let Some(notice) = list.unknown_sources {
+        text.push_str(&format!("{}{}\n", notice.message, notice.fix));
+    }
     for term in list.items {
         let state = if term.enabled { "启用" } else { "停用" };
         let reason = term.reason.map_or_else(String::new, |reason| {

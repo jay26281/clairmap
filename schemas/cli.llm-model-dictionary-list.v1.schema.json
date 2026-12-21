@@ -341,6 +341,28 @@
         "enabled"
       ],
       "type": "object"
+    },
+    "LlmModelDictionaryUnknownSources": {
+      "description": "来源未知的计数与处理办法，供词表列表、自检和注销回执共用。",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fix": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "count",
+        "message",
+        "fix"
+      ],
+      "type": "object"
     }
   },
   "$id": "urn:clairmap:schema:cli.llm-model-dictionary-list:v1",
@@ -355,6 +377,17 @@
     },
     "revoked": {
       "type": "boolean"
+    },
+    "unknown_sources": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LlmModelDictionaryUnknownSources"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "已升级项目中仍生效且来源未知的旧词条提示。"
     }
   },
   "required": [

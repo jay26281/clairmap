@@ -3,7 +3,8 @@
   // 项目的模型词表撤销与恢复收集。分析的入口在资料的检视器“语义分析”里（llm run --document）。
   import { onDestroy, untrack } from "svelte";
 
-  import type { DocDetail, LlmConfigList, LlmJobView, LlmModelDictionaryChange, LlmQueueReport } from "../lib/commands";
+  import type { DocDetail, LlmConfigList, LlmJobView, LlmModelDictionaryChange, LlmModelDictionaryUnknownSources, LlmQueueReport } from "../lib/commands";
+  import DictionarySourceNotice from "../lib/components/DictionarySourceNotice.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
@@ -21,6 +22,8 @@
   let error = $state<Problem>(null);
   let busy = $state(false);
   let dictionary = $state<LlmModelDictionaryChange | null>(null);
+  let dictionaryNotice = $state<LlmModelDictionaryUnknownSources>();
+  let dictionaryRead = 0;
   let names = $state<Record<string, string>>({});
 
   const archived = $derived(projectArchived());
@@ -88,6 +91,17 @@
     await control("llm.queue-cancel", { all: true }, t("analysis.cancelled.all"));
   }
 
+  async function loadDictionary(): Promise<void> {
+    if (!available("llm.dictionary-list")) {
+      return;
+    }
+    const read = ++dictionaryRead;
+    const outcome = await call<{ unknown_sources?: LlmModelDictionaryUnknownSources }>("llm.dictionary-list", withProject({}));
+    if (read === dictionaryRead && outcome.ok) {
+      dictionaryNotice = outcome.data?.unknown_sources;
+    }
+  }
+
   /** 撤销词表是破坏性命令：确认框由 Rust 一侧弹出；恢复收集直接执行。 */
   async function changeDictionary(resumeIt: boolean): Promise<void> {
     busy = true;
@@ -99,6 +113,12 @@
     }
     error = outcome.ok ? null : (outcome.error ?? null);
     dictionary = outcome.data ?? dictionary;
+    if (outcome.data) {
+      if (outcome.data.revoked) {
+        dictionaryNotice = undefined;
+      }
+      void loadDictionary();
+    }
   }
 
   // 一直刷新：有任务在跑或排着时每 3 秒，空闲时每 10 秒（命令行或别的窗口入队的任务也能看到）。
@@ -123,6 +143,7 @@
   });
 
   void load();
+  void loadDictionary();
   if (available("llm.config-list")) {
     void call<LlmConfigList>("llm.config-list", {}).then((outcome) => (models = outcome.data ?? null));
   }
@@ -226,10 +247,11 @@
     {/if}
   </section>
 
-  {#if available("llm.dictionary-revoke") || available("llm.dictionary-resume")}
+  {#if available("llm.dictionary-list") || available("llm.dictionary-revoke") || available("llm.dictionary-resume")}
     <section class="card">
       <div class="card-head"><h2>{t("analysis.dictionary")}</h2></div>
       <div class="muted">{t("analysis.dictionary.hint")}</div>
+      <DictionarySourceNotice notice={dictionaryNotice} />
       <div class="row queue-actions">
         {#if available("llm.dictionary-revoke")}
           <button type="button" class="sm" disabled={archived || busy} onclick={() => changeDictionary(false)}>{t("analysis.dictionary.revoke")}</button>

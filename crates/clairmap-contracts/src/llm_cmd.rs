@@ -928,6 +928,27 @@ pub struct LlmModelDictionaryChange {
 pub struct LlmModelDictionaryList {
     pub revoked: bool,
     pub items: Vec<LlmModelDictionaryTerm>,
+    /// 已升级项目中仍生效且来源未知的旧词条提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_sources: Option<LlmModelDictionaryUnknownSources>,
+}
+
+/// 来源未知的计数与处理办法，供词表列表、自检和注销回执共用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmModelDictionaryUnknownSources {
+    pub count: u64,
+    pub message: String,
+    pub fix: String,
+}
+
+impl LlmModelDictionaryUnknownSources {
+    pub fn from_count(count: u64) -> Option<Self> {
+        (count > 0).then(|| Self {
+            count,
+            message: format!("{count} 条旧词条来源未知，注销资料不会停用它们。"),
+            fix: "要停用整个项目模型词表，请运行 clairmap llm dictionary-revoke 并确认。".into(),
+        })
+    }
 }
 
 /// 单个生效或因来源注销而停用的词条。

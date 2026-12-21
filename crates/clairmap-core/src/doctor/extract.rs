@@ -6,6 +6,7 @@
 //! - `RULE_PACK_UNSIGNED`：导入的包没有有效的官方签名（提示；能提醒就不拒绝，D96 第 3 点）；
 //! - `EXTRACT_STALE`：有文档按旧规则集指纹抽取（警告；建议 `extract run --stale`）；
 //! - `EXTRACT_META_NEWER`：项目库的 `canon_v` 或 `ontology_revision` 比程序新，抽取不可用（错误；其余功能照常）；
+//! - `MODEL_DICTIONARY_UNKNOWN_SOURCES`：当前项目还有来源未知的旧词条，只给条数和撤销办法（提示）；
 //! - `YARA_ENGINE_UNAVAILABLE`：生效的规则集里有 YARA 规则，但 `yara` 种类的 worker 在沙箱里起不来（警告；文档不做 YARA
 //!   分类，抽取照常；ADR-0039 D92）。没有启用的 YARA 规则时不报。
 //!
@@ -62,6 +63,16 @@ pub(super) fn check(locations: &Locations, out: &mut Vec<DoctorFinding>) -> bool
         }
         project::open_project_db_inspect(&master, data_dir, &project_id).ok()
     });
+    if let Some(project) = &project
+        && let Ok(Some(notice)) = project.read(extract::model_dictionary_unknown_sources)
+    {
+        out.push(finding(
+            codes::MODEL_DICTIONARY_UNKNOWN_SOURCES,
+            FindingLevel::Info,
+            notice.message,
+            &notice.fix,
+        ));
+    }
     // 装配一次规则集（与抽取用同一个入口：有当前项目时连项目库一起，词典与项目层的启停才看得全）。带项目装配不出
     // （项目库读失败，或装配返回错误）时退回只按全局库装配：导入包的检查照常给出，只是看不到项目层的内容；
     // 项目库的问题由别的检查报。

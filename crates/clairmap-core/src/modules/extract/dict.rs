@@ -18,7 +18,9 @@ use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::dictionary::{
     DICTIONARY_VERSION, DictEntry, Dictionary, DictionaryKind, PlatformRegistry, Vocabulary,
 };
-use clairmap_contracts::llm_cmd::{LlmModelDictionaryList, LlmModelDictionaryTerm};
+use clairmap_contracts::llm_cmd::{
+    LlmModelDictionaryList, LlmModelDictionaryTerm, LlmModelDictionaryUnknownSources,
+};
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::rule_cmd::{
     DictImportResult, DictList, DictRemoveResult, DictRow, DictScope, PackIssue, PackIssueCode,
@@ -646,12 +648,17 @@ pub(crate) fn model_dictionary_list(view: &Query<'_>) -> Result<LlmModelDictiona
         return Ok(LlmModelDictionaryList {
             revoked: false,
             items: Vec::new(),
+            unknown_sources: None,
         });
     }
     let revoked = model_dictionary_revoked(view)?;
     let mut items = Vec::new();
     if revoked {
-        return Ok(LlmModelDictionaryList { revoked, items });
+        return Ok(LlmModelDictionaryList {
+            revoked,
+            items,
+            unknown_sources: None,
+        });
     }
     let has_sources = has_migration(view, "ext", MODEL_DICTIONARY_SOURCE_VERSION)?;
     for spec in MODEL_DICTIONARIES {
@@ -691,7 +698,28 @@ pub(crate) fn model_dictionary_list(view: &Query<'_>) -> Result<LlmModelDictiona
             );
         }
     }
-    Ok(LlmModelDictionaryList { revoked, items })
+    let unknown_sources = if has_sources {
+        LlmModelDictionaryUnknownSources::from_count(store::unknown_model_term_count(view)?)
+    } else {
+        None
+    };
+    Ok(LlmModelDictionaryList {
+        revoked,
+        items,
+        unknown_sources,
+    })
+}
+
+/// 只在已有来源表的项目库里计数，供只读自检使用。
+pub(crate) fn model_dictionary_unknown_sources(
+    view: &Query<'_>,
+) -> Result<Option<LlmModelDictionaryUnknownSources>, SqlError> {
+    if !has_migration(view, "ext", MODEL_DICTIONARY_SOURCE_VERSION)? {
+        return Ok(None);
+    }
+    Ok(LlmModelDictionaryUnknownSources::from_count(
+        store::unknown_model_term_count(view)?,
+    ))
 }
 
 /// 当前项目是否显式撤销过且未恢复。哨兵是独立的未墓碑行，不参与规则加载。

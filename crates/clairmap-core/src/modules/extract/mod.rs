@@ -78,12 +78,14 @@ pub(crate) use self::commit::{
 };
 #[allow(unused_imports, reason = "资料生命周期编排接入时分发")]
 pub(crate) use self::commit::{FactChange, FactChangeHook, publication_hook};
+#[cfg(feature = "test-support")]
+pub(crate) use self::dict::collect_model_dictionary as collect_model_dictionary_fixture;
 #[cfg(test)]
 pub(crate) use self::dict::set_dict_source_for_test;
 pub(crate) use self::dict::{
     DictAdminError, MODEL_DICTIONARY_STOP_LIMIT, ModelDictionaryDeletion, import_dict,
-    list as dict_list, model_dictionary_list, plan_model_dictionary_deletion, remove_dict,
-    resume_model_dictionary, revoke_model_dictionary,
+    list as dict_list, model_dictionary_list, model_dictionary_unknown_sources,
+    plan_model_dictionary_deletion, remove_dict, resume_model_dictionary, revoke_model_dictionary,
 };
 pub(crate) use self::graph_read::{
     EvidenceLocation, GraphInput, GraphMention, complete_graph_input,

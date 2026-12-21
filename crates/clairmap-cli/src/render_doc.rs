@@ -19,6 +19,7 @@ use clairmap_contracts::entity::ProjectionState;
 use clairmap_contracts::extract_cmd::DocExtraction;
 use clairmap_contracts::ingest::{DeleteResult, DocGcResult};
 use clairmap_contracts::ir::{BlockKind, HiddenReason, OcrState, TextOrigin};
+use clairmap_contracts::llm_cmd::LlmModelDictionaryUnknownSources;
 use clairmap_contracts::location::{DocLocate, LocateState, LocateWindow, SourceLocation};
 use clairmap_contracts::parse_cmd::codes;
 use clairmap_contracts::parse_cmd::{
@@ -71,10 +72,11 @@ pub(super) fn render_deletion(result: DeleteResult) -> String {
             "从这份资料收进模型词表的 {count} 条词条已停用。\n"
         ));
     }
-    if let Some(count) = result.model_dictionary_unknown.filter(|&count| count > 0) {
-        text.push_str(&format!(
-            "另有 {count} 条旧词条来源未知，不受影响，要停用请用 llm dictionary-revoke。\n"
-        ));
+    if let Some(notice) = result
+        .model_dictionary_unknown
+        .and_then(LlmModelDictionaryUnknownSources::from_count)
+    {
+        text.push_str(&format!("{}{}\n", notice.message, notice.fix));
     }
     text
 }

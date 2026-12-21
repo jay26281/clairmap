@@ -309,6 +309,47 @@ fn llm_006_nfr_006_397_upgrades_proven_deleted_and_unknown_sources() {
     super::run_point_with_legacy(OLD, Some(seed_all_cases), Some(check_all_cases), None, None);
 }
 
+#[test]
+fn llm_006_nfr_006_plt_011_397_unknown_source_notice_after_upgrade() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_all_cases),
+        Some(|upgraded| {
+            let engine = upgraded.env.engine();
+            let list = command(
+                &engine,
+                "llm.dictionary-list",
+                json!({"project":upgraded.project_id}),
+            );
+            let notice = &list["unknown_sources"];
+            assert_eq!(notice["count"], 2);
+            for word in [MISSING, AMBIGUOUS] {
+                assert!(!notice.to_string().contains(word));
+            }
+            // 冻结点的当前项目是另一份归档，切到刚升级的项目再自检。
+            command(
+                &engine,
+                "project.use",
+                json!({"project":upgraded.project_id}),
+            );
+            let reply = engine
+                .run_command("doctor", json!({}))
+                .expect("运行 doctor");
+            let finding = reply.data["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["code"] == "MODEL_DICTIONARY_UNKNOWN_SOURCES")
+                .expect("doctor 应提示当前项目的旧词条");
+            assert_eq!(finding["message"], notice["message"]);
+            assert_eq!(finding["fix"], notice["fix"]);
+            assert!(finding.get("path").is_none());
+        }),
+        None,
+        None,
+    );
+}
+
 fn read_old_project<T>(
     env: &Env,
     dir: &Path,

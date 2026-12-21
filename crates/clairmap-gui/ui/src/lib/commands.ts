@@ -91,6 +91,7 @@ export const COMMANDS = [
   "llm.queue-resume",
   "llm.queue-cancel",
   "llm.candidates",
+  "llm.dictionary-list",
   "llm.dictionary-revoke",
   "llm.dictionary-resume",
   "llm.column-revoke",
@@ -1152,6 +1153,13 @@ export interface LlmTemplateSaveResult {
 export interface LlmModelDictionaryChange {
   revoked: boolean;
   changed: boolean;
+}
+
+/** 词表列表中的来源未知提示。只包含计数、说明与撤销命令。 */
+export interface LlmModelDictionaryUnknownSources {
+  count: number;
+  message: string;
+  fix: string;
 }
 
 // —— 图谱的只读命令（#61） ——

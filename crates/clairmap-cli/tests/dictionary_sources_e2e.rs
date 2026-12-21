@@ -1,0 +1,71 @@
+//! #397 第 11 条的 CLI 验收。
+
+mod common;
+
+use clairmap_core::test_support::seed_unknown_model_dictionary;
+use common::Sandbox;
+use serde_json::json;
+
+const MESSAGE: &str = "2 条旧词条来源未知，注销资料不会停用它们。";
+const FIX: &str = "要停用整个项目模型词表，请运行 clairmap llm dictionary-revoke 并确认。";
+const TERMS: [&str; 2] = ["沈雨浦", "梁沐芃"];
+const CODE: &str = "MODEL_DICTIONARY_UNKNOWN_SOURCES";
+
+#[test]
+fn llm_006_plt_011_397_unknown_source_notice_in_cli_text_and_json() {
+    let sandbox = Sandbox::new("dictionary-source-notice");
+    sandbox.init();
+    let assert_absent = || {
+        let list = sandbox.json_data(&["llm", "dictionary-list"]);
+        assert!(list.get("unknown_sources").is_none());
+        let text = sandbox.run(&["llm", "dictionary-list"]).success();
+        assert!(!text.stdout.contains("注销资料不会停用它们"));
+        let report = sandbox
+            .run(&["doctor", "--json"])
+            .doctor_clean_outside_sandbox();
+        assert!(
+            report.data()["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["code"] != CODE)
+        );
+    };
+    assert_absent();
+
+    seed_unknown_model_dictionary(&sandbox.engine(), &TERMS);
+    let text = sandbox.run(&["llm", "dictionary-list"]).success();
+    assert_eq!(
+        text.stdout.lines().next(),
+        Some(format!("{MESSAGE}{FIX}").as_str()),
+    );
+    let list = sandbox.json_data(&["llm", "dictionary-list"]);
+    assert_eq!(
+        list["unknown_sources"],
+        json!({"count": 2, "message": MESSAGE, "fix": FIX})
+    );
+    let report = sandbox
+        .run(&["doctor", "--json"])
+        .doctor_clean_outside_sandbox();
+    let data = report.data();
+    let finding = data["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["code"] == CODE)
+        .expect("doctor 应提示来源未知");
+    assert_eq!(finding["message"], MESSAGE);
+    assert_eq!(finding["fix"], FIX);
+    let text = sandbox.run(&["doctor"]);
+    assert!(text.stdout.contains(MESSAGE));
+    assert!(text.stdout.contains(FIX));
+    for term in TERMS {
+        assert!(!text.stdout.contains(term));
+        assert!(!report.stdout.contains(term));
+    }
+
+    sandbox
+        .run(&["llm", "dictionary-revoke", "--yes"])
+        .success();
+    assert_absent();
+}
