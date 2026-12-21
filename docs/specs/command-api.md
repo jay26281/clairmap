@@ -1191,6 +1191,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **选择状态** `cli.entity-selection`：`mention_id`、`state`（`automatic`、`selected`、`pending`）、可选 `selected_type` / `selected_mention_id` / `operation_id`；目标消失时可查旧 ID，按 D149 暂不以另一种类型进图；原解释重现时自动恢复，用户也可清除锁定。只返回状态和 ID，不返回原值或区间，也不打通图与抽取模块的私有表。
 - **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID 和结果规范 ID。选择锁定不等于 `confirm`。
 - 并入的非规范基础成员活支持全部移到别的类后，`entity show` 及所有接受实体 ID 的实体写命令均返回 `ENTITY_ID_SPLIT`（退出码 15），提示“这个编号已经拆分，请用 <新编号>”。JSON 的 `error.advice.params.successor_entity_ids` 是按编号排序去重的数组，列出活支持所在类的当前规范 ID。调用方选用新编号重试。旧成员在原类仍有活支持，或者该编号仍是原类的规范 ID 时，继续按原类解析。
+- 合回再拆时，已退役的中间分区沿生效的支持分配追到当前后继。`finding export --entity` 创建文件前检查旧编号。`qa ask --about entity:<实体 ID>` 和继承该主题的重试在保存问答轮前检查，每次向模型发送前再复查。命中时沿用同一错误码和后继数组。
 
 ### 15.3 关系与共用分页
 

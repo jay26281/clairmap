@@ -473,6 +473,15 @@ fn export(
         .read(|g| {
             Ok(session.db.read(|v| {
                 Ok(snapshot(v, g, &session.id, &ids, &runtime.client, |ctx| {
+                    if let Some(id) = p.entity.as_deref() {
+                        let successors = ctx
+                            .graph
+                            .split_successor_ids(id, &session.id, || Ok(runtime.client.as_ref()))
+                            .map_err(rsk::snapshot_error)?;
+                        if !successors.is_empty() {
+                            return Ok(Err(entity::split_id_error(successors)));
+                        }
+                    }
                     let filter = normalized(ctx, Filter::from(&p))?;
                     let file =
                         clairmap_platform::create_private_file_best_effort(path).map_err(|e| {
@@ -489,7 +498,7 @@ fn export(
                         .flush()
                         .and_then(|()| writer.get_ref().sync_all())
                         .map_err(|_| Error::Internal)?;
-                    Ok(count)
+                    Ok(Ok(count))
                 }))
             }))
         })
@@ -534,9 +543,13 @@ fn export(
             ],
         );
     let outcome = match &rows {
-        Ok(count) => {
+        Ok(Ok(count)) => {
             detail = detail.count("items", *count);
             Outcome::Success
+        }
+        Ok(Err(_)) => {
+            detail = detail.label("error_class", "entity_id_split");
+            Outcome::Failure
         }
         Err(e) => {
             detail = detail.label("error_class", crate::infra::db::OpError::error_class(e));
@@ -559,7 +572,7 @@ fn export(
         } else {
             error(err)
         }
-    })?;
+    })??;
     Ok(Reply::ok(FindingExportResult {
         items,
         format: p.format,

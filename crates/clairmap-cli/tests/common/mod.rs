@@ -647,6 +647,18 @@ fn check_schema(root: &Value, schema: &Value, value: &Value, at: &str, errors: &
         }
         return;
     }
+    if let Some(condition) = schema.get("if") {
+        let mut condition_errors = Vec::new();
+        check_schema(root, condition, value, at, &mut condition_errors);
+        let branch = if condition_errors.is_empty() {
+            "then"
+        } else {
+            "else"
+        };
+        if let Some(branch) = schema.get(branch) {
+            check_schema(root, branch, value, at, errors);
+        }
+    }
     for keyword in ["anyOf", "oneOf"] {
         if let Some(options) = schema.get(keyword).and_then(Value::as_array) {
             let any = options.iter().any(|option| {
@@ -704,9 +716,25 @@ fn check_schema(root: &Value, schema: &Value, value: &Value, at: &str, errors: &
             }
         }
     }
-    if let (Some(items), Some(list)) = (schema.get("items"), value.as_array()) {
-        for (index, child) in list.iter().enumerate() {
-            check_schema(root, items, child, &format!("{at}[{index}]"), errors);
+    if let Some(list) = value.as_array() {
+        if schema["minItems"]
+            .as_u64()
+            .is_some_and(|min| (list.len() as u64) < min)
+        {
+            errors.push(format!("{at}：元素少于下限"));
+        }
+        if schema["uniqueItems"] == true
+            && list
+                .iter()
+                .enumerate()
+                .any(|(i, item)| list[..i].contains(item))
+        {
+            errors.push(format!("{at}：元素重复"));
+        }
+        if let Some(items) = schema.get("items") {
+            for (index, child) in list.iter().enumerate() {
+                check_schema(root, items, child, &format!("{at}[{index}]"), errors);
+            }
         }
     }
 }

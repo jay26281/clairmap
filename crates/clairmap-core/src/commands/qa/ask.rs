@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::text::has_visible_char as visible;
 use clairmap_contracts::{
-    audit::AuditAction,
+    audit::{AuditAction, Via},
     cli::{CommandAdvice, ErrorCode},
     llm_cmd::LlmKind,
     qa_cmd::*,
@@ -29,15 +29,20 @@ use super::{
 use crate::{
     commands::{
         QaSink,
+        entity::decision_error,
         ingest::write_session,
         lifecycle::mutation_lock,
         qa_tools::{Proof, Tools, proof_key},
     },
-    infra::db::{AuditDetail, Db, DbError, OpSpec, SqlError},
+    infra::{
+        crypto::keystore::ClientIdentity,
+        db::{AuditDetail, Db, DbError, OpError, OpSpec, Query, SqlError, WriteError},
+    },
     modules::{
         llm::qa::Model,
         project::ProjectSession,
         qa::{self, StoredTurn},
+        resolve::{self, EntityDecisionError},
     },
 };
 
@@ -52,6 +57,44 @@ pub(super) fn validate(params: &QaAskParams) -> Result<(), CommandError> {
         _ => Err(CommandError::usage(
             "请提供有可见字符且不超过 8 KiB 的新问题，或单独指定原轮 ID",
         )),
+    }
+}
+
+fn check_about(
+    view: &Query<'_>,
+    session: &ProjectSession,
+    signer: &ClientIdentity,
+    about: Option<&QaAbout>,
+) -> Result<(), EntityDecisionError> {
+    if let Some(QaAbout::Entity { id }) = about {
+        resolve::check_split_id(view, &session.id, signer, id)?;
+    }
+    Ok(())
+}
+
+fn check_about_read(
+    session: &ProjectSession,
+    signer: &ClientIdentity,
+    about: Option<&QaAbout>,
+) -> Result<(), CommandError> {
+    if matches!(about, Some(QaAbout::Entity { .. })) {
+        session
+            .db
+            .read(|view| Ok(check_about(view, session, signer, about)))
+            .map_err(storage)?
+            .map_err(decision_error)?;
+    }
+    Ok(())
+}
+
+fn about_write_error(error: WriteError<EntityDecisionError>) -> CommandError {
+    match error {
+        WriteError::Op(EntityDecisionError::Sql(error)) => storage(error),
+        WriteError::Op(error) => decision_error(error),
+        WriteError::Db(error) => storage(error),
+        WriteError::Audit(audit) | WriteError::OpAndAudit { audit, .. } => {
+            storage(DbError::Audit(audit))
+        }
     }
 }
 
@@ -80,6 +123,10 @@ pub(super) fn run(
         ),
         None => None,
     };
+    let about = params
+        .about
+        .or_else(|| old.as_ref().and_then(|old| old.turn.about.clone()));
+    check_about_read(&session, &runtime.client, about.as_ref())?;
     let name = params
         .config
         .as_deref()
@@ -118,9 +165,6 @@ pub(super) fn run(
         .or_else(|| old.as_ref().map(|old| old.turn.question.clone()))
         .map(|question| question.trim().to_owned())
         .ok_or_else(|| CommandError::usage("缺少问题"))?;
-    let about = params
-        .about
-        .or_else(|| old.as_ref().and_then(|old| old.turn.about.clone()));
     let mut turn = QaTurn {
         project_id: session.id.clone(),
         conversation_id: params.conversation_id,
@@ -139,7 +183,11 @@ pub(super) fn run(
         queries: Vec::new(),
     };
     let deadline = time + MAX_TIME;
-    let mut prompts = PromptHistory::load(&session, &turn, old.as_ref(), &tools, deadline, &stop)?;
+    let mut prompts = PromptHistory::load(&session, &turn, old.as_ref(), &tools, deadline, &stop)
+        .or_else(|error| {
+        check_about_read(&session, &runtime.client, turn.about.as_ref())?;
+        Err(error)
+    })?;
     let mut detail = AuditDetail::new()
         .id("turn_id", &turn.turn_id)
         .id("config_id", &turn.model.config_id)
@@ -173,8 +221,23 @@ pub(super) fn run(
                     storage(err)
                 }
             })?;
-        op.write(|tx| qa::start(tx, op.id(), &turn, model.revision(), &prompts.context))
-            .map_err(storage)?;
+        if let Err(error) = op.write(|tx| {
+            check_about(
+                &tx.query_view(),
+                &session,
+                &runtime.client,
+                turn.about.as_ref(),
+            )?;
+            qa::start(tx, op.id(), &turn, model.revision(), &prompts.context)
+                .map_err(EntityDecisionError::from)
+        }) {
+            let class = match &error {
+                WriteError::Op(error) => error.error_class(),
+                _ => "qa_start",
+            };
+            op.abort(class).map_err(storage)?;
+            return Err(about_write_error(error));
+        }
         op
     };
 
@@ -209,6 +272,7 @@ pub(super) fn run(
         let mut run = Run {
             global: &runtime.global,
             session: &session,
+            signer: &runtime.client,
             model: &model,
             tools: &mut tools,
             deadline,
@@ -221,9 +285,10 @@ pub(super) fn run(
         result
     });
 
-    let reason = match result {
-        Ok(()) => None,
-        Err(Failure::Stop(reason)) => Some(reason),
+    let (reason, rejection) = match result {
+        Ok(()) => (None, None),
+        Err(Failure::Stop(reason)) => (Some(reason), None),
+        Err(Failure::Rejected(error)) => (Some(QaReason::SourceChanged), Some(error)),
         Err(Failure::Storage(error)) => return Err(error),
     };
     let proofs: Vec<_> = prompts
@@ -240,7 +305,9 @@ pub(super) fn run(
     } else {
         (None, None)
     };
-    let reason = if cancelled.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+    let reason = if rejection.is_some() {
+        reason
+    } else if cancelled.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
         Some(QaReason::Cancelled)
     } else if Instant::now() >= deadline {
         Some(QaReason::Timeout)
@@ -305,6 +372,13 @@ pub(super) fn run(
     }
 
     let terminal = events.finished(&turn);
+    if let Some(error) = rejection {
+        // 桌面对已登记的轮次显示历史终态，单独用提示栏交付新编号。
+        if engine.via == Via::Gui {
+            engine.push_notices(vec![error.message.clone()]);
+        }
+        return Reply::qa_failed(terminal, error.info());
+    }
     match turn.reason {
         Some(reason) if reason != QaReason::Cancelled => {
             Reply::qa_failed(terminal, error(reason).info())
@@ -517,6 +591,7 @@ fn anchor(proof: &Proof) -> Value {
 struct Run<'a> {
     global: &'a Db,
     session: &'a ProjectSession,
+    signer: &'a ClientIdentity,
     model: &'a Model,
     tools: &'a mut Tools,
     deadline: Instant,
@@ -527,6 +602,7 @@ struct Run<'a> {
 
 enum Failure {
     Stop(QaReason),
+    Rejected(CommandError),
     Storage(CommandError),
 }
 

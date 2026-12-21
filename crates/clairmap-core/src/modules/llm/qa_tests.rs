@@ -300,6 +300,162 @@ fn llm_010_qa_retries_create_separate_turns() {
 }
 
 #[test]
+fn ers_005_qa_ask_and_retry_refuse_split_about_before_saving() {
+    use crate::infra::db::{AuditDetail, OpSpec, SqlError};
+    use crate::modules::{llm::qa::Model, qa};
+    use clairmap_contracts::qa_cmd::{QaAbout, QaCounts, QaReason, QaTurn, QaTurnStatus};
+
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let (_, b, successor) = crate::modules::resolve::split_pair(&project, &engine);
+    let server = FakeServer::start(|request, _| {
+        if request.body["stream"] == true {
+            answer(false, None)
+        } else {
+            no_calls(false)
+        }
+    });
+    add_config(&engine, "qa-split", &server.base_url(), json!({}));
+    let created = command(&engine, "qa.create", json!({}));
+    let conversation = created["conversation_id"].as_str().unwrap();
+    let model = Model::load(&project.runtime.global, Some("qa-split")).unwrap();
+    let mut previous = QaTurn {
+        project_id: project.project_id.clone(),
+        conversation_id: conversation.into(),
+        turn_id: crate::infra::ids::uuid_v7().unwrap(),
+        retry_of: None,
+        question: QUESTION.into(),
+        about: Some(QaAbout::Entity { id: b.clone() }),
+        status: QaTurnStatus::Running,
+        model: model.snapshot(),
+        egress_attempted: false,
+        reason: None,
+        elapsed_ms: 0,
+        counts: QaCounts::default(),
+        answer: None,
+        citations: Vec::new(),
+        queries: Vec::new(),
+    };
+    // 留下一轮旧版已保存且已终止的问答，重试须继承它的主题。
+    let mut op = project
+        .session
+        .db
+        .begin_op(
+            OpSpec::new(
+                clairmap_contracts::audit::AuditAction::QaTurn,
+                project.session.via,
+            )
+            .target(conversation),
+        )
+        .unwrap();
+    op.write(|tx| qa::start(tx, op.id(), &previous, model.revision(), &[]))
+        .unwrap();
+    previous.status = QaTurnStatus::Failed;
+    previous.reason = Some(QaReason::ModelFailed);
+    op.abort_with_before("model_failed", AuditDetail::new(), |tx| {
+        qa::finish(tx, &mut previous, &[], || {
+            crate::infra::ids::uuid_v7().map_err(|_| SqlError::id_unavailable())
+        })
+    })
+    .unwrap();
+    let gui = project
+        .env
+        .engine()
+        .with_via(clairmap_contracts::audit::Via::Gui);
+    let new_turn = gui.run_command(
+        "qa.ask",
+        json!({"conversation_id":conversation,
+        "question":QUESTION,"about":{"type":"entity","id":b},"config":"qa-split"}),
+    );
+    let retry = engine.run_command(
+        "qa.ask",
+        json!({
+            "conversation_id":conversation,"retry_of":previous.turn_id,
+        }),
+    );
+    let codes = [&new_turn, &retry].map(|r| match r {
+        Err(error) => Some(error.code),
+        Ok(reply) => reply.error.as_ref().map(|error| error.code),
+    });
+    assert_eq!(codes, [Some(ErrorCode::EntityIdSplit); 2]);
+    for error in [new_turn.unwrap_err(), retry.unwrap_err()] {
+        assert_eq!(
+            error.advice.unwrap().params["successor_entity_ids"],
+            json!([successor])
+        );
+    }
+    let show = command(&engine, "qa.show", json!({"conversation_id":conversation}));
+    assert_eq!(show["turns"].as_array().unwrap().len(), 1);
+    assert!(server.seen().is_empty());
+}
+
+#[test]
+fn ers_005_qa_refuses_send_if_about_splits_after_turn_started() {
+    use clairmap_contracts::ir::BlockKind;
+
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let server = FakeServer::start(|_, _| no_calls(false));
+    add_config(&engine, "qa-split", &server.base_url(), json!({}));
+    let dir = tempfile::tempdir().unwrap();
+    let docs = ["测试节点 198.51.100.42", "测试节点 198.51.100.77"].map(|text| {
+        let path = dir.path().join(format!("{text}.txt"));
+        std::fs::write(&path, text).unwrap();
+        accuracy::import(
+            &engine,
+            &project.session,
+            &path,
+            [(BlockKind::Paragraph, text.to_owned())],
+        )
+    });
+    command(&engine, "pipeline.run", json!({}));
+    let mut ids = docs.map(|doc| {
+        let entities = command(&engine, "entity.list", json!({"doc":doc,"type":"ip"}));
+        entities["items"][0]["id"].as_str().unwrap().to_owned()
+    });
+    ids.sort();
+    let [a, b] = ids;
+    let detail = command(&engine, "entity.show", json!({"id":b}));
+    let mention = detail["evidence"][0]["mention_id"].as_str().unwrap();
+    command(&engine, "entity.merge", json!({"a":a,"b":b}));
+    command(&engine, "pipeline.run", json!({}));
+    let created = command(&engine, "qa.create", json!({}));
+    let conversation = created["conversation_id"].as_str().unwrap();
+
+    let mut successor = None;
+    let gui = project
+        .env
+        .engine()
+        .with_via(clairmap_contracts::audit::Via::Gui);
+    let reply = gui
+        .run_command_with_qa_stream(
+            "qa.ask",
+            json!({"conversation_id":conversation,"question":QUESTION,
+                "about":{"type":"entity","id":b},"config":"qa-split"}),
+            |event| {
+                if matches!(event, QaStreamEvent::Started { .. }) {
+                    let split =
+                        command(&engine, "entity.split", json!({"id":a,"mention":[mention]}));
+                    successor = Some(split["basis_entity_ids"][1].clone());
+                }
+            },
+        )
+        .unwrap_or_else(|error| panic!("问答未进入发送准入，类别 {:?}", error.code));
+    let successor = successor.expect("已登记的问答轮次与拆分");
+    let error = reply.error.expect("发送前应拒绝旧编号");
+    assert_eq!(error.code, ErrorCode::EntityIdSplit);
+    assert!(gui.take_notices().contains(&error.message));
+    assert_eq!(
+        error.advice.unwrap().params["successor_entity_ids"],
+        json!([successor])
+    );
+    assert!(server.seen().is_empty());
+    let show = command(&engine, "qa.show", json!({"conversation_id":conversation}));
+    assert_eq!(show["turns"][0]["status"], "failed");
+    assert_eq!(show["turns"][0]["egress_attempted"], false);
+}
+
+#[test]
 fn log_003_qa_audit_failure_prevents_send() {
     let project = TestProject::new();
     let server = model(false);

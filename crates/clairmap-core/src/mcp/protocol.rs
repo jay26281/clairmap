@@ -387,11 +387,15 @@ mod tests {
             CommandAdvice::new("entity.use_split_successor", "可打开新编号的详情核对证据。")
                 .with_param("successor_entity_ids", json!([successor])),
         );
-        let tool = tool_error(error);
+        let tool = tool_error(tools::command_error("entity.show", error));
         let payload: Value =
             serde_json::from_str(tool["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(tool["isError"], true);
         assert_eq!(payload["code"], "ENTITY_ID_SPLIT");
+        assert_eq!(
+            payload["message"],
+            format!("这个编号已经拆分，请用 {successor}")
+        );
         assert_eq!(
             payload["advice"]["params"]["successor_entity_ids"],
             json!([successor])

@@ -4,20 +4,25 @@ use std::time::Instant;
 
 use clairmap_contracts::{
     audit::AuditAction,
+    cli::ErrorCode,
     llm_cmd::AddressClass,
     qa_cmd::{QaReason, QaTurn},
 };
 use sha2::{Digest, Sha256};
 
-use super::{Failure, Run, class, elapsed, encode_sources, kind, new_id, storage};
+use super::{
+    Failure, Run, about_write_error, check_about, check_about_read, class, decision_error, elapsed,
+    encode_sources, kind, new_id, storage,
+};
 use crate::{
-    infra::db::{AuditDetail, OpSpec, SqlError, hex_lower},
+    infra::db::{AuditDetail, OpSpec, SqlError, WriteError, hex_lower},
     modules::{
         llm::{
             dispatch::{Dispatch, Lane},
             qa::{SendError, Usage},
         },
         qa,
+        resolve::EntityDecisionError,
     },
 };
 
@@ -55,17 +60,25 @@ impl Run<'_> {
         let stop = || self.checkpoint().is_err();
         let mut denial = None;
         let mut audit_error = None;
+        let mut split_error = None;
         let mut admitted = false;
         let mut before = |address| {
-            let refusal = self
-                .checkpoint()
-                .err()
-                .or_else(|| {
-                    (!self.model.current(self.global)).then_some(QaReason::ConfigurationChanged)
-                })
-                .or_else(|| self.check_sources().err());
+            let refusal = self.checkpoint().err().or_else(|| {
+                (!self.model.current(self.global)).then_some(QaReason::ConfigurationChanged)
+            });
             if let Some(reason) = refusal {
                 denial = Some(reason);
+                return false;
+            }
+            if let Err(reason) = self.check_sources() {
+                match check_about_read(self.session, self.signer, turn.about.as_ref()) {
+                    Err(error) if error.code == ErrorCode::EntityIdSplit => {
+                        split_error = Some(error);
+                        denial = Some(QaReason::SourceChanged);
+                    }
+                    Err(error) => audit_error = Some(error),
+                    Ok(()) => denial = Some(reason),
+                }
                 return false;
             }
             let values = match encode_sources(self.sources) {
@@ -76,27 +89,36 @@ impl Run<'_> {
                 }
             };
             let digest = hex_lower(&Sha256::digest(body.as_bytes()));
-            let written = self.session.db.write(
-                spec().detail(
+            let written = self.session.db.write(spec().detail(detail()), |tx| {
+                check_about(
+                    &tx.query_view(),
+                    self.session,
+                    self.signer,
+                    turn.about.as_ref(),
+                )?;
+                // 取消标记若先提交，整个准入事务回滚。
+                if !qa::admit(tx, turn, &id, self.model.revision(), body, &digest, &values)? {
+                    return Err(SqlError::invalid_input("问答已经停止").into());
+                }
+                tx.set_detail(
                     detail()
                         .label("status", "admitted")
                         .label("address", address_label(address))
                         .count("request_bytes", body.len() as u64)
                         .count("source_count", values.len() as u64)
                         .count("project_items", values.len() as u64 + 1),
-                ),
-                |tx| {
-                    // 取消标记若先提交，整个准入事务回滚。
-                    match qa::admit(tx, turn, &id, self.model.revision(), body, &digest, &values)? {
-                        true => Ok(()),
-                        false => Err(SqlError::invalid_input("问答已经停止")),
-                    }
-                },
-            );
+                );
+                Ok(())
+            });
             match written {
                 Ok(()) => {
                     admitted = true;
                     true
+                }
+                Err(WriteError::Op(error @ EntityDecisionError::SplitId(_))) => {
+                    split_error = Some(decision_error(error));
+                    denial = Some(QaReason::SourceChanged);
+                    false
                 }
                 Err(error) => {
                     if matches!(
@@ -109,7 +131,7 @@ impl Run<'_> {
                     ) {
                         denial = Some(QaReason::Cancelled);
                     } else {
-                        audit_error = Some(storage(error));
+                        audit_error = Some(about_write_error(error));
                     }
                     false
                 }
@@ -168,6 +190,9 @@ impl Run<'_> {
                     |tx| qa::reject(tx, turn, &id, self.model.revision()),
                 )
                 .map_err(storage)?;
+        }
+        if let Some(error) = split_error {
+            return Err(Failure::Rejected(error));
         }
         Ok((
             Exchange {

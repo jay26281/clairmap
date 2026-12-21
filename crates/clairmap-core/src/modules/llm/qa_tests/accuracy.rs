@@ -39,7 +39,7 @@ fn key_value(key: &str, value: &str) -> (BlockKind, String) {
 }
 
 /// 提交已知的块边界，使用正常的 IR 发布、索引失效和活证据路径。
-fn import(
+pub(super) fn import(
     engine: &Engine,
     session: &ProjectSession,
     path: &Path,

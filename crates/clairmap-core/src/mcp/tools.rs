@@ -229,6 +229,17 @@ fn fixed_error(code: ErrorCode) -> CommandError {
     )
 }
 
+pub(super) fn command_error(name: &str, error: CommandError) -> CommandError {
+    match (name, error.code, error.message.as_str()) {
+        // 固定提示不含游标或资料内容，可以原样送给客户端。
+        ("finding.list", ErrorCode::Usage, rsk::INVALID_LIST_CURSOR_MESSAGE)
+        | ("finding.list", ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE) => error,
+        // 拆分错误只附核心已核对的实体编号。
+        (_, ErrorCode::EntityIdSplit, _) => error,
+        _ => fixed_error(error.code),
+    }
+}
+
 fn authorized_project(
     engine: &Engine,
     profile: &McpClientConfig,
@@ -407,14 +418,7 @@ impl<'a> Service<'a> {
         engine.mcp_access = Some(access);
         let reply = engine
             .run_command(spec.name, Value::Object(args))
-            .map_err(|err| match (spec.name, err.code, err.message.as_str()) {
-                // 这两条固定提示不含游标或项目内容，可让客户端按提示重新翻页。
-                ("finding.list", ErrorCode::Usage, rsk::INVALID_LIST_CURSOR_MESSAGE)
-                | ("finding.list", ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE) => err,
-                // 拆分错误只附核心已核对的实体编号。
-                (_, ErrorCode::EntityIdSplit, _) => err,
-                _ => fixed_error(err.code),
-            })?;
+            .map_err(|err| command_error(spec.name, err))?;
         if let Some(error) = reply.error {
             return Err(fixed_error(error.code));
         }

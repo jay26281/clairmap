@@ -71,6 +71,17 @@ struct Person {
     mentions: Vec<String>,
 }
 
+pub(crate) fn split_pair(project: &TestProject, engine: &Engine) -> (String, String, String) {
+    let mut people = register(project, engine, &["林知遥", "周望舒"]);
+    people.sort_by(|a, b| a.id.cmp(&b.id));
+    let [a, b] = people.as_slice() else {
+        panic!("两位人员")
+    };
+    let root = merge(engine, a, b, false);
+    let successor = split(engine, &root, &b.mentions);
+    (root, b.id.clone(), successor)
+}
+
 fn merge(engine: &Engine, a: &Person, b: &Person, cannot_link: bool) -> String {
     if cannot_link {
         ok(engine, "entity.cannot-link", json!({"a":a.id,"b":b.id}));
@@ -285,4 +296,118 @@ fn ers_005_split_old_id_keeps_partial_support_and_reports_both_destinations_when
     expect_split(&engine, "entity.show", json!({"id":b.id}), &successors);
     expect_split(&engine, "entity.reject", json!({"id":b.id}), &successors);
     assert_eq!(detail(&engine, &a.id)["entity"]["state"], "confirmed");
+}
+
+#[test]
+fn ers_005_resplit_rejects_reads_and_writes_using_the_intermediate_id() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let mut people = register(&project, &engine, &["林知遥", "周望舒"]);
+    people.sort_by(|a, b| a.id.cmp(&b.id));
+    let [a, b] = people.as_slice() else {
+        panic!("两位人员")
+    };
+    let root = merge(&engine, a, b, false);
+    let intermediate = split(&engine, &root, &b.mentions);
+    assert!(a.id < intermediate);
+    ok(&engine, "entity.merge", json!({"a":a.id,"b":intermediate}));
+    assert_eq!(detail(&engine, &intermediate)["entity"]["id"], a.id);
+    let successor = split(&engine, &root, &b.mentions);
+    // 在断言前执行两条命令，使基线同时覆盖读与写。
+    let show = crate::commands::with_test_read_budget(None, || {
+        engine.run_command("entity.show", json!({"id":intermediate}))
+    });
+    let reject = engine.run_command("entity.reject", json!({"id":intermediate}));
+    let codes = [&show, &reject].map(|r| r.as_ref().err().map(|e| e.code));
+    assert_eq!(
+        codes,
+        [Some(clairmap_contracts::cli::ErrorCode::EntityIdSplit); 2]
+    );
+    for error in [show.unwrap_err(), reject.unwrap_err()] {
+        assert_eq!(
+            error.advice.unwrap().params["successor_entity_ids"],
+            json!([successor])
+        );
+    }
+    expect_split(
+        &engine,
+        "entity.show",
+        json!({"id":b.id}),
+        std::slice::from_ref(&successor),
+    );
+    assert_eq!(detail(&engine, &a.id)["entity"]["state"], "confirmed");
+}
+
+#[test]
+fn ers_005_resplit_keeps_intermediate_id_until_its_last_support_moves() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let mut people = register(&project, &engine, &["林知遥", "周望舒", "赵明川"]);
+    people.sort_by(|a, b| a.id.cmp(&b.id));
+    let [a, b, c] = people.as_slice() else {
+        panic!("三位人员")
+    };
+    merge(&engine, b, c, false);
+    let root = merge(&engine, a, b, false);
+    let mut mentions = b.mentions.clone();
+    mentions.extend(c.mentions.iter().cloned());
+    let intermediate = split(&engine, &root, &mentions);
+    ok(&engine, "entity.merge", json!({"a":a.id,"b":intermediate}));
+
+    let first = split(&engine, &root, &b.mentions);
+    assert_eq!(detail(&engine, &intermediate)["entity"]["id"], a.id);
+    ok(&engine, "entity.confirm", json!({"id":intermediate}));
+
+    let second = split(&engine, &root, &c.mentions);
+    let mut successors = [first, second];
+    successors.sort();
+    expect_split(
+        &engine,
+        "entity.show",
+        json!({"id":intermediate}),
+        &successors,
+    );
+    expect_split(
+        &engine,
+        "entity.reject",
+        json!({"id":intermediate}),
+        &successors,
+    );
+    assert_eq!(detail(&engine, &a.id)["entity"]["state"], "confirmed");
+}
+
+#[test]
+fn ers_005_finding_export_refuses_split_id_before_creating_file() {
+    let project = TestProject::new();
+    let engine = project.env.engine();
+    let mut people = register(&project, &engine, &["林知遥", "周望舒"]);
+    people.sort_by(|a, b| a.id.cmp(&b.id));
+    let [a, b] = people.as_slice() else {
+        panic!("两位人员")
+    };
+    let root = merge(&engine, a, b, false);
+    let successor = split(&engine, &root, &b.mentions);
+    let output = tempfile::tempdir().unwrap();
+    let path = output.path().join("findings.json");
+    let gui = project
+        .env
+        .engine()
+        .with_via(clairmap_contracts::audit::Via::Gui);
+    expect_split(
+        &gui,
+        "finding.export",
+        json!({
+            "entity":b.id,"format":"json","without_values":true,"out":path,
+        }),
+        std::slice::from_ref(&successor),
+    );
+    assert!(!path.exists());
+    ok(
+        &engine,
+        "finding.export",
+        json!({
+            "entity":successor,"format":"json","without_values":true,"out":path,
+        }),
+    );
+    assert!(path.is_file());
 }

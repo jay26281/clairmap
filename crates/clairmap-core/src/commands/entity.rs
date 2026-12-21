@@ -486,6 +486,8 @@ pub(super) fn entity_counts(
 fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, CommandError> {
     check_id(&p.id, "ent_")?;
     let limit = page_limit(p.limit)?;
+    let (target, loc, master) = open_read_with_registry(engine, p.project.as_deref())?;
+    let project = target.project.clone();
     let request = ReadCommand {
         name: "entity.show",
         list: false,
@@ -493,11 +495,15 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
         cursor: p.cursor.as_deref(),
         scope: json!({"id":p.id}),
     };
-    let reply = read_detail(
+    let reply = read_target_detail(
         engine,
+        target,
         request,
         |snap, start| {
-            let successors = snap.split_successor_ids(&p.id)?;
+            let successors = snap.split_successor_ids(&p.id, &project, || {
+                load_client(&loc.data_dir.path, &master)
+                    .map_err(|_| crate::infra::db::SqlError::row_shape(0).into())
+            })?;
             if !successors.is_empty() {
                 return Ok(Some((Err(split_id_error(successors)), None)));
             }
@@ -522,7 +528,7 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
     })
 }
 
-fn split_id_error(successors: Vec<String>) -> CommandError {
+pub(super) fn split_id_error(successors: Vec<String>) -> CommandError {
     CommandError::new(
         ErrorCode::EntityIdSplit,
         format!("这个编号已经拆分，请用 {}", successors.join("、")),
@@ -533,7 +539,7 @@ fn split_id_error(successors: Vec<String>) -> CommandError {
     )
 }
 
-fn decision_error(error: EntityDecisionError) -> CommandError {
+pub(super) fn decision_error(error: EntityDecisionError) -> CommandError {
     if let EntityDecisionError::SplitId(successors) = error {
         return split_id_error(successors);
     }
@@ -815,6 +821,13 @@ struct ReadTarget {
 }
 
 fn open_read(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, CommandError> {
+    open_read_with_registry(engine, explicit).map(|(target, _, _)| target)
+}
+
+fn open_read_with_registry(
+    engine: &Engine,
+    explicit: Option<&str>,
+) -> Result<(ReadTarget, Locations, MasterKey), CommandError> {
     if !matches!(engine.via, Via::Cli | Via::Gui) && engine.mcp_access.is_none() {
         return Err(CommandError::new(
             ErrorCode::Denied,
@@ -824,7 +837,7 @@ fn open_read(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, Comm
     let (loc, master, global) = inspect_registry(engine)?;
     let target = inspect_target(&loc, &master, global, explicit)?;
     engine.check_mcp_project(explicit, &target.project)?;
-    Ok(target)
+    Ok((target, loc, master))
 }
 
 fn inspect_registry(engine: &Engine) -> Result<(Locations, MasterKey, ReadOnlyDb), CommandError> {
@@ -920,12 +933,29 @@ fn read_with_documents<T>(
         &Position,
     ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
 ) -> Result<(T, Option<String>, String), CommandError> {
+    let target = open_read(engine, request.project)?;
+    read_target_with_documents(engine, target, request, doc, descendants, query)
+}
+
+fn read_target_with_documents<T>(
+    engine: &Engine,
+    target: ReadTarget,
+    request: ReadCommand<'_>,
+    doc: Option<&str>,
+    descendants: bool,
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        Option<&str>,
+        &[String],
+        &Position,
+    ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
+) -> Result<(T, Option<String>, String), CommandError> {
     let ReadTarget {
         mut db,
         mut global,
         project,
         ids,
-    } = open_read(engine, request.project)?;
+    } = target;
     let previous = request.cursor.map(|text| decode(&ids, text)).transpose()?;
     let deadline = Some(Instant::now() + GRAPH_READ_TIME);
     #[cfg(test)]
@@ -1075,11 +1105,26 @@ pub(super) fn read_detail<T>(
     ) -> resolve::ReadResult<Option<(T, Option<Position>)>>,
     set_cursor: impl FnOnce(&mut T, Option<String>),
 ) -> Result<Reply<T>, CommandError> {
-    let ((item, projection), cursor, project) = read(engine, request, None, |snap, _, start| {
-        let (item, next) =
-            query(snap, start)?.map_or((None, None), |(item, next)| (Some(item), next));
-        Ok((Some((item, snap.projection())), next))
-    })?;
+    let target = open_read(engine, request.project)?;
+    read_target_detail(engine, target, request, query, set_cursor)
+}
+
+fn read_target_detail<T>(
+    engine: &Engine,
+    target: ReadTarget,
+    request: ReadCommand<'_>,
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        &Position,
+    ) -> resolve::ReadResult<Option<(T, Option<Position>)>>,
+    set_cursor: impl FnOnce(&mut T, Option<String>),
+) -> Result<Reply<T>, CommandError> {
+    let ((item, projection), cursor, project) =
+        read_target_with_documents(engine, target, request, None, false, |snap, _, _, start| {
+            let (item, next) =
+                query(snap, start)?.map_or((None, None), |(item, next)| (Some(item), next));
+            Ok((Some((item, snap.projection())), next))
+        })?;
     if let Some(mut item) = item {
         set_cursor(&mut item, cursor);
         return Ok(Reply::ok(item));

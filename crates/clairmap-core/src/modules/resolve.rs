@@ -41,6 +41,9 @@ pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
 pub(crate) use read::{entities_for_documents, entity_page};
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
+pub(crate) use split_successor::check_split_id;
+#[cfg(test)]
+pub(crate) use split_successor_tests::split_pair;
 #[cfg(test)]
 pub(crate) use test_support::{FIXTURE_LEGACY, seed_named_peer, seed_read_fixture, seed_read_peer};
 
