@@ -5,17 +5,24 @@ mod common;
 use std::{fs, path::PathBuf};
 
 use common::{Sandbox, sha256_hex, write_file};
-use serde_json::Value;
+use serde_json::{Value, json};
+
+fn sandbox_with_prod_worker(tag: &str) -> Option<Sandbox> {
+    let Some(worker) = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE") else {
+        eprintln!("跳过：没有设置 CLAIRMAP_TEST_PROD_WORKER_EXE（生产构建的 worker）");
+        return None;
+    };
+    let sandbox = Sandbox::with_worker(tag, &PathBuf::from(worker));
+    sandbox.init();
+    Some(sandbox)
+}
 
 #[test]
 fn prs_002_finance_bank_bzip2_log_keeps_all_lines_searchable() {
     // REQ: PRS-007
-    let Some(worker) = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE") else {
-        eprintln!("跳过：没有设置 CLAIRMAP_TEST_PROD_WORKER_EXE（生产构建的 worker）");
+    let Some(sandbox) = sandbox_with_prod_worker("log-ini-sniff") else {
         return;
     };
-    let sandbox = Sandbox::with_worker("log-ini-sniff", &PathBuf::from(worker));
-    sandbox.init();
 
     // finance-bank.py 生成的原样本，清单下标从零起。只复制压缩件，明文留在内存中。
     let corpus =
@@ -75,6 +82,7 @@ fn prs_002_finance_bank_bzip2_log_keeps_all_lines_searchable() {
         blocks.len()
     );
     assert_eq!(parse["parser_id"], "clairmap.text");
+    assert_eq!(parse["detected"], "log");
     assert_eq!(parse["omitted_blocks"], 0);
     assert_eq!(parse["omitted_bytes"], 0);
     assert_eq!(body.lines().count(), 46);
@@ -130,6 +138,70 @@ fn prs_002_finance_bank_bzip2_log_keeps_all_lines_searchable() {
         })
         .collect();
     // 原反馈的 TXT 对照确认了第一种值的精确提及。
-    assert!(matched[0] > 0, "第一种标注口令应有提及");
+    assert!(matched[0] > 0, "第一种标注口令应有精确提及");
     eprintln!("两种标注口令各自的精确提及数：{matched:?}");
+}
+
+#[test]
+fn prs_001_ini_section_suffix_is_visible_and_searchable() {
+    // REQ: PRS-007
+    let Some(sandbox) = sandbox_with_prod_worker("ini-section-suffix") else {
+        return;
+    };
+    let suffix = "searchable suffix";
+    let input = format!("[main]  {suffix}\r\nport=1234\r\n");
+    let path = write_file(&sandbox.src(), "section.ini", input.as_bytes());
+    let imported = sandbox.import_ok(&[&path], &[]);
+    let doc = imported["items"][0]["document_id"]
+        .as_str()
+        .expect("文档 ID");
+    let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+    let blocks = detail["content"]["blocks"].as_array().expect("正文块列表");
+    assert!(
+        blocks.iter().any(|block| {
+            block["kind"]["type"] == "paragraph"
+                && block["text"] == suffix
+                && block["locator"]["line_start"] == 1
+                && block["locator"]["line_end"] == 1
+                && block["locator"]["source_span"]
+                    == json!({"start": "[main]  ".len(), "end": "[main]  ".len() + suffix.len()})
+        }),
+        "节名尾文应在 doc show 的第一行正文块中"
+    );
+    let hits = sandbox.json_data(&["search", "text", "searchable", "--doc", doc]);
+    assert!(!hits["hits"].as_array().expect("检索结果").is_empty());
+}
+
+#[test]
+fn prs_001_large_ini_omission_preserves_the_following_key() {
+    let Some(sandbox) = sandbox_with_prod_worker("ini-output-budget") else {
+        return;
+    };
+    sandbox
+        .run(&["config", "set", "sandbox.max_output_mb", "1"])
+        .success();
+    let large = "x".repeat(950_000);
+    for (name, separator) in [("suffix.ini", " "), ("bare.ini", "\n")] {
+        let input = format!("[main]{separator}{large}\nport=1234\n");
+        let path = write_file(&sandbox.src(), name, input.as_bytes());
+        let imported = sandbox.import_ok(&[&path], &["--until", "parse"]);
+        let doc = imported["items"][0]["document_id"]
+            .as_str()
+            .expect("文档 ID");
+        let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
+        assert_eq!(detail["parse"]["detected"], "ini", "{name}");
+        let blocks = detail["content"]["blocks"].as_array().expect("正文块列表");
+        assert!(
+            blocks.iter().any(|block| {
+                block["kind"]["type"] == "key_value"
+                    && block["kind"]["key"] == "main.port"
+                    && block["text"] == "1234"
+            }),
+            "{name} 应保留 main.port 键，实际块数 {}",
+            blocks.len()
+        );
+        if separator == "\n" {
+            assert_eq!(detail["parse"]["omitted_bytes"], large.len() as u64);
+        }
+    }
 }

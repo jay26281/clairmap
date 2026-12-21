@@ -4,7 +4,7 @@
 //! - `key = value`、`key: value`、`key value`（第一个分隔符之前是键）；键两端的空白去掉，值两端的空白去掉；
 //! - 注释：行首（去空白后）的 `;` 或 `#`；行内注释只认“空白后跟 `;`”——行内 `#` 不算（值里常见 `#`，如颜色）；
 //! - 续行（值以 `\\` 结尾）：下一行接在值的后面（不换行），直到不以 `\\` 结尾的行；
-//! - 拼不对的 `[`：当节名（到行尾），**不失败**；节名后有文字、行里没有分隔符，各记一次省略；
+//! - 拼不对的 `[`：当节名（到行尾），**不失败**；`]` 后的文字产出为正文段落，没有分隔符的行记一次省略；
 //!   只有整份文件一个键值都读不出时才算失败（调用方退回行组分块）；
 //! - 节名层数超过 [`CONFIG_MAX_DEPTH`]：失败。
 
@@ -70,9 +70,11 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             let inner = match inner.iter().position(|b| *b == b']') {
                 Some(at) => {
                     let tail = String::from_utf8_lossy(&inner[at + 1..]);
-                    let tail = tail.trim();
-                    if !tail.is_empty() {
-                        out.note_omitted(tail.len());
+                    let content = tail.trim();
+                    if !content.is_empty() {
+                        let start =
+                            line_start + lead + at + 2 + (tail.len() - tail.trim_start().len());
+                        out.comment(content, start, start + content.len(), lines);
                     }
                     &inner[..at]
                 }
@@ -188,18 +190,25 @@ mod tests {
     use clairmap_contracts::ir::QualityFlag;
 
     #[test]
-    fn prs_001_ini_reports_unparsed_section_suffix_and_bare_line() {
+    fn prs_001_ini_preserves_section_suffix_and_reports_bare_line() {
         let text = "[main] 尾文\r\n  散文  \r\n[child] \t\r\n\r\nkey = value\r\n";
         let mut out = Collected::default();
         out.max_blocks = 16;
         out.max_bytes = 1024;
 
         assert!(parse(text, &LineIndex::new(text), &mut out));
-        assert_eq!(out.omitted, 2, "节名尾文和无分隔符的行各计一次");
-        assert_eq!(out.omitted_bytes, ("尾文".len() + "散文".len()) as u64);
+        assert_eq!(out.omitted, 1, "只略去无分隔符的行");
+        assert_eq!(out.omitted_bytes, "散文".len() as u64);
         assert!(out.quality.contains(&QualityFlag::Truncated));
-        assert_eq!(out.blocks.len(), 1);
-        let spec = &out.blocks[0].spec;
+        assert_eq!(out.blocks.len(), 2);
+        let tail = &out.blocks[0].spec;
+        assert!(matches!(
+            tail.kind,
+            clairmap_contracts::ir::BlockKind::Paragraph
+        ));
+        assert_eq!(tail.text, "尾文");
+        assert_eq!(tail.locator.line_start, Some(1));
+        let spec = &out.blocks[1].spec;
         assert!(matches!(
             &spec.kind,
             clairmap_contracts::ir::BlockKind::KeyValue { key } if key == "child.key"

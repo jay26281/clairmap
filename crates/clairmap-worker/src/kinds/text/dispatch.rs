@@ -30,7 +30,8 @@
 //! - `<` 开头：前 1 KiB 里出现 `<plist` → plist，否则 xml；
 //! - 非空、非注释的行里，`key: value` / `key:`（`:` 后是空白或行尾）占多数且没有 `=` → yaml；
 //! - `[section]` 或多数行是 `key = value` → ini（properties / .env 只按扩展名）。
-//! - INI 嗅探核对前 60 个非空、非注释行：`[…] 正文` 过半时按文本处理；有独立节名时，节名与键值行合计须过半且至少有一条键值行，避免零星日志标签定整份格式，同时认出一节一键的短 INI。
+//! - INI 嗅探核对前 60 个非空、非注释行：方括号日志行（`[…] 正文` 或方括号内以 `HH:MM:SS` 起头）达到半数时按文本处理，避免混合日志里的赋值行主导判定。
+//!   有独立节名时，节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
 
 use clairmap_contracts::ir::TextEncoding;
 use clairmap_contracts::worker::MagicFamily;
@@ -346,6 +347,23 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
         !name.is_empty() && !name.contains([',', '{', '}', '"', '[', '\\'])
     }
 
+    fn clock_label(name: &str) -> bool {
+        matches!(
+            name.as_bytes(),
+            [
+                b'0'..=b'9',
+                b'0'..=b'9',
+                b':',
+                b'0'..=b'9',
+                b'0'..=b'9',
+                b':',
+                b'0'..=b'9',
+                b'0'..=b'9',
+                ..
+            ]
+        )
+    }
+
     let text = head_text(head, encoding);
     let first = text.trim_start();
     if first.is_empty() {
@@ -383,7 +401,7 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
     let mut equals = 0;
     let mut section = 0;
     let mut section_keys = 0;
-    let mut bracketed_prose = 0;
+    let mut bracketed_log_lines = 0;
     let mut lines = 0;
     let candidates = text.lines().map(str::trim).filter(|line| {
         !line.is_empty()
@@ -395,12 +413,19 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
     for line in candidates.take(60) {
         lines += 1;
         if let Some((name, tail)) = brackets(line) {
-            if !tail.is_empty() {
-                bracketed_prose += 1;
+            if !tail.is_empty() || clock_label(name) {
+                bracketed_log_lines += 1;
             } else if section_name(name) {
                 section += 1;
             }
             continue;
+        }
+        // 有节名佐证时，采用 INI 解析器的宽松分隔方式。
+        let ini_key_end = line
+            .find(['=', ':'])
+            .or_else(|| line.find(char::is_whitespace));
+        if ini_key_end.is_some_and(|end| !line[..end].trim().is_empty()) {
+            section_keys += 1;
         }
         let key_end = line.find(['=', ':']);
         let Some(key_end) = key_end else {
@@ -422,17 +447,8 @@ pub(crate) fn smells_like_config(head: &[u8], encoding: TextEncoding) -> Option<
             }
             _ => {}
         }
-        // 有节名佐证时，分隔符前的空白也可以是 INI 键值的排版。
-        let key = key.trim_end();
-        if !key.is_empty()
-            && !key.contains(char::is_whitespace)
-            && !key.starts_with(['"', '\''])
-            && (sep == b'=' || rest.is_empty() || rest.starts_with(char::is_whitespace))
-        {
-            section_keys += 1;
-        }
     }
-    if lines == 0 || bracketed_prose * 2 > lines {
+    if lines == 0 || bracketed_log_lines * 2 >= lines {
         return None;
     }
     if (section > 0 && section_keys > 0 && (section + section_keys) * 2 > lines)
@@ -753,6 +769,100 @@ mod tests {
                     "{name}，扩展名 {hint:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn prs_002_mixed_logs_keep_all_lines_under_both_ini_rules() {
+        use crate::kinds::text::tests::{run_fake, task_for};
+
+        for (hint, input, format) in [
+            (
+                None,
+                "[10:00:00] start\n[10:00:01]\n[10:00:02] end\n[10:00:03]\nstatus=ok\n",
+                "log",
+            ),
+            (
+                Some("conf"),
+                "[10:00:00] start\nstep=1\n[10:00:01] end\nstep=2\n",
+                "text",
+            ),
+        ] {
+            let task = task_for(input.as_bytes(), hint);
+            let (head, _, blocks) = run_fake(input.as_bytes(), &task, 0);
+            let head = head.expect("ir-head");
+            let body: String = blocks.iter().map(|block| block.text.as_str()).collect();
+            assert_eq!(
+                body, input,
+                "混合日志应保留所有行，扩展名 {hint:?}，识别为 {}",
+                head.format.detected
+            );
+            assert_eq!(head.format.detected, format, "{hint:?}");
+        }
+    }
+
+    #[test]
+    fn prs_002_short_ini_retains_its_section_key_path() {
+        use crate::kinds::text::tests::{run_fake, task_for};
+        use clairmap_contracts::ir::BlockKind;
+
+        for (hint, line, key) in [
+            ("cfg", "port 5432", "db.port"),
+            ("cnf", "port:5432", "db.port"),
+            ("conf", "Server Name=demo", "db.Server Name"),
+        ] {
+            let input = format!("[db]\n{line}\n");
+            let task = task_for(input.as_bytes(), Some(hint));
+            let (head, _, blocks) = run_fake(input.as_bytes(), &task, 0);
+            assert_eq!(head.expect("ir-head").format.detected, "ini", ".{hint}");
+            assert!(
+                blocks.iter().any(|block| matches!(
+                    &block.kind,
+                    BlockKind::KeyValue { key: found } if found == key
+                )),
+                ".{hint} 应保留键 {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn prs_002_ini_probe_checks_sixty_effective_lines() {
+        let mut input = "[日志] 运行\n# 注释\nstep=1\n; 注释\n".repeat(29);
+        input.push_str("// 注释\nstep=2\n");
+        assert_eq!(
+            smells_like_config(input.as_bytes(), TextEncoding::Utf8),
+            Some(ConfigFormat::Ini),
+            "第 59 个有效行：等号行过半"
+        );
+        input.push_str("-- 注释\n[日志] 完成\n");
+        assert_eq!(
+            smells_like_config(input.as_bytes(), TextEncoding::Utf8),
+            None,
+            "第 60 个有效行：方括号正文恰好半数"
+        );
+        input.push_str("step=3\n");
+        assert_eq!(
+            smells_like_config(input.as_bytes(), TextEncoding::Utf8),
+            None,
+            "第 61 个有效行不能改变结果"
+        );
+    }
+
+    #[test]
+    fn prs_002_single_scalar_json_arrays_are_not_ini_sections() {
+        use crate::kinds::text::tests::{run_fake, task_for};
+        use clairmap_contracts::ir::BlockKind;
+
+        for (input, value) in [("[1]", "1"), ("[true]", "true")] {
+            for hint in [None, Some("conf")] {
+                assert_ne!(parse_of(input.as_bytes(), hint).1, "ini");
+            }
+            let task = task_for(input.as_bytes(), Some("json"));
+            let (head, _, blocks) = run_fake(input.as_bytes(), &task, 0);
+            assert_eq!(head.expect("ir-head").format.detected, "json");
+            assert_eq!(blocks.len(), 1);
+            assert!(matches!(&blocks[0].kind, BlockKind::KeyValue { key } if key == "[0]"));
+            assert_eq!(blocks[0].text, value);
         }
     }
 

@@ -179,7 +179,8 @@ pub(crate) struct Collected {
     /// 上限：块数与文本总字节（来自 `task.limits`）。
     pub(crate) max_blocks: usize,
     pub(crate) max_bytes: usize,
-    bytes: usize,
+    /// 已收集的内容所用的输出预算。
+    output_bytes: usize,
     /// 因上限没有攒的块数。
     pub(crate) omitted: u32,
     /// 略去的字节数：因上限没有攒的块的文本长度，加上键、值、注释、外部引用目标被截掉的部分
@@ -266,20 +267,20 @@ impl Collected {
 
     /// 到上限了：之后的块只计略去。
     pub(crate) fn full(&self) -> bool {
-        self.blocks.len() >= self.max_blocks || self.bytes >= self.max_bytes
+        self.blocks.len() >= self.max_blocks || self.output_bytes >= self.max_bytes
     }
 
+    /// 略去的内容独立统计，只在实际收集内容时扣除输出预算。
     pub(crate) fn note_omitted(&mut self, bytes: usize) {
         self.omitted = self.omitted.saturating_add(1);
         self.omitted_bytes = self.omitted_bytes.saturating_add(bytes as u64);
-        self.bytes = self.bytes.saturating_add(bytes);
         if !self.quality.contains(&QualityFlag::Truncated) {
             self.quality.push(QualityFlag::Truncated);
         }
     }
 
     fn account(&mut self, text_len: usize) {
-        self.bytes = self.bytes.saturating_add(text_len);
+        self.output_bytes = self.output_bytes.saturating_add(text_len);
     }
 
     pub(crate) fn note_truncation(&mut self) {
