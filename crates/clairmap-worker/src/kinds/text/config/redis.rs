@@ -68,9 +68,8 @@ fn scan(text: &str, mut visit: impl FnMut(usize, &str, Option<(&str, &str)>)) ->
             visit(start, line, None);
             continue;
         }
-        let Some((key, value)) = line.split_once([' ', '\t']) else {
-            return false;
-        };
+        // Redis 7.x 的部分多参数指令允许零个参数。
+        let (key, value) = line.split_once([' ', '\t']).unwrap_or((line, ""));
         let value = value.trim_start();
         // 等号开头或单独的冒号是明确赋值。保留值内部的分隔符与 IPv6 的双冒号。
         if value.starts_with('=')

@@ -459,6 +459,59 @@ fn prs_002_grf_002_redis_path_descriptions_and_invalid_event_flags_stay_text() {
 }
 
 #[test]
+fn prs_002_grf_002_redis_rejects_invalid_parameters_even_with_other_evidence() {
+    let inventory = |count| {
+        let addresses = (1..=count)
+            .map(|n| format!("192.0.2.{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "# Listener inventory\nbind {addresses}\nport 6379\ndaemonize yes\nrequirepass optional\n"
+        )
+    };
+    let reports = [
+        ("bind", inventory(17), inventory(16)),
+        (
+            "shutdown",
+            "# Supported shutdown options\nrequirepass optional\nshutdown-on-sigterm save nosave\n"
+                .into(),
+            "# Supported shutdown options\nrequirepass optional\nshutdown-on-sigterm save now\n"
+                .into(),
+        ),
+        (
+            "quota",
+            "# Client quota table\nrequirepass optional\nmaxmemory-clients 05%\n".into(),
+            "# Client quota table\nrequirepass optional\nmaxmemory-clients 5%\n".into(),
+        ),
+        (
+            "listpack",
+            "# Limits by build\nrequirepass optional\nset-max-listpack-entries +32\n".into(),
+            "# Limits by build\nrequirepass optional\nset-max-listpack-entries 32\n".into(),
+        ),
+    ];
+    for (name, invalid, valid) in reports {
+        // 四种合法版本共享示例值，独立项目避免把它们连成一条口令复用发现。
+        let Some(sandbox) = production(name) else {
+            return;
+        };
+        let extra_evidence = format!("{invalid}rdbcompression yes\n");
+        let cases = [
+            ("original.conf", invalid, false),
+            ("with-evidence.conf", extra_evidence, false),
+            ("legal.conf", valid, true),
+        ]
+        .map(|(name, text, valid)| Case {
+            name,
+            input: text.into_bytes(),
+            format: if valid { "ini" } else { "text" },
+            credentials: usize::from(valid),
+            other_findings: usize::from(valid),
+        });
+        check_cases(&sandbox, &cases);
+    }
+}
+
+#[test]
 fn ext_006_grf_002_short_redis_daemon_configuration_is_recognized() {
     let Some(sandbox) = production("redis-short-daemon") else {
         return;

@@ -178,6 +178,7 @@ fn prs_005_redis_include_with_double_equals_keeps_values() {
 fn prs_002_redis_typed_arguments_and_cross_version_aliases() {
     let valid = [
         "replicaof cache-01.example.invalid. 6379",
+        "replicaof example.invalid 0",
         "slaveof no one",
         "loadmodule ./demo.so MODE \"test mode\"",
         "bind * -::1",
@@ -203,7 +204,6 @@ fn prs_002_redis_typed_arguments_and_cross_version_aliases() {
     ];
     let invalid = [
         "replicaof cache..example.invalid 6379",
-        "replicaof example.invalid 0",
         "tls-auth-clients required",
         "tls-protocols \"TLSv1.2 unknown\"",
         "loadmodule ./demo.so MODE \"test mode",
@@ -308,6 +308,17 @@ fn prs_002_redis_requires_context_for_generic_settings() {
     ] {
         assert_text(&format!("requirepass fabricated\n{directive}"));
     }
+}
+
+#[test]
+fn prs_002_redis_rewrite_empty_percentiles_remain_valid_without_evidence() {
+    let input = "requirepass foobared\nlatency-tracking-info-percentiles \"\"\n";
+    assert_text(input);
+    let with_evidence = format!("{input}appendonly yes\n");
+    assert_eq!(
+        chosen(with_evidence.as_bytes(), Some("conf")).1,
+        Some(ConfigFormat::Redis)
+    );
 }
 
 #[test]
