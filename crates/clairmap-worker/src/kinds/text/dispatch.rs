@@ -18,6 +18,7 @@
 //!      没有扩展名时再看是不是日志（`plain::looks_like_log`）：是 → `detected = log`。
 //!    - 切片 5 轨道 K（D66 第 4、5 点）：`.conf` / `.cfg` / `.cnf` / 没有扩展名的文本先认 WireGuard
 //!      （`[Interface]` / `[Peer]` 加 WireGuard 的键）与 ssh_config（`Host` 行加 OpenSSH 关键字），都不是再按配置格式；
+//!      `.conf` 在通用配置嗅探之前核对整份 Redis 指令，识别后报 `ini`；
 //!      没有扩展名或 `.txt` 的文本里出现 PEM 块、PuTTY ppk、`known_hosts` / `authorized_keys` 行时交给 `clairmap.keys`。
 //! 4. `extension_mismatch`：声明的扩展名属于某个已知二进制族（`magic::extension_family`），而识别出的是另一个族 → 真；
 //!    声明的是二进制族的扩展名而内容是文本（`.pdf` 实为文本）→ 真；文本类之间不算。
@@ -37,7 +38,7 @@
 use clairmap_contracts::ir::TextEncoding;
 use clairmap_contracts::worker::MagicFamily;
 
-use super::config::ConfigFormat;
+use super::config::{ConfigFormat, redis};
 use super::parsers::TextParser;
 use super::table::TableFormat;
 use super::{connection, keys, magic};
@@ -218,10 +219,13 @@ pub(crate) fn choose(head: &[u8], hint: Option<&str>, input_len: u64) -> Decisio
             };
         }
     }
-    // `.conf`、`.cfg`、`.cnf`、没有扩展名：按内容特征
-    if matches!(hint, "" | "conf" | "cfg" | "cnf")
-        && let Some(format) = smells_like_config(head, encoding)
-    {
+    // Redis 的值可以带冒号、等号，先核对整份再让通用嗅探看这些分隔符。
+    let config = match hint {
+        "conf" if redis::matches_input(head, encoding, input_len) => Some(ConfigFormat::Redis),
+        "" | "conf" | "cfg" | "cnf" => smells_like_config(head, encoding),
+        _ => None,
+    };
+    if let Some(format) = config {
         return Decision::Parse {
             parser: TextParser::Config,
             detected: format.as_str().to_string(),
