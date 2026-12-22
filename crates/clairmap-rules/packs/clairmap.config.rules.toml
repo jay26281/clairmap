@@ -114,7 +114,11 @@ category = "credential"
 severity = "high"
 produces = "credential"
 confidence = 0.7
-exclude = ['^(?i:true|false|null|none)$']
+# 选项说明与模板的整值占位词，含单引号和双引号包住的写法。
+exclude = [
+    '\A(?i:true|false|null|none|optional|required|foobared|<(?:master-)?password>|changeme|placeholder|example)\z',
+    '''\A(?i:'(?:true|false|null|none|optional|required|foobared|<(?:master-)?password>|changeme|placeholder|example)'|"(?:true|false|null|none|optional|required|foobared|<(?:master-)?password>|changeme|placeholder|example)")\z''',
+]
 
 [rules.matcher]
 type = "key_value"
