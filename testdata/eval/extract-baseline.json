@@ -2,10 +2,10 @@
   "no_ocr": true,
   "overall": {
     "hits": 8492,
-    "matched": 14320,
-    "mentions": 103308,
+    "matched": 14319,
+    "mentions": 103307,
     "planted": 13775,
-    "precision": 13.861462810237349,
+    "precision": 13.860628999002971,
     "recall": 61.64791288566243
   },
   "types": [
@@ -146,10 +146,10 @@
     },
     {
       "hits": 1348,
-      "matched": 3533,
-      "mentions": 25571,
+      "matched": 3532,
+      "mentions": 25570,
       "planted": 1483,
-      "precision": 13.816432677642641,
+      "precision": 13.813062182244819,
       "recall": 90.8968307484828,
       "type": "ip"
     },
