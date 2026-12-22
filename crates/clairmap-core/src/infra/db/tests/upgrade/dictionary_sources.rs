@@ -584,7 +584,7 @@ fn configure_model_dictionary_fixture(engine: &Engine) {
     );
 }
 
-fn assert_hits(engine: &Engine, upgraded: &Upgraded, words: &str, expected: &[&str]) {
+fn assert_hits(engine: &Engine, upgraded: &Upgraded, words: &str, expected: &[&str]) -> String {
     configure_model_dictionary_fixture(engine);
     let path = upgraded.env.root().join("截图.bmp");
     std::fs::write(&path, "合成截图占位").unwrap();
@@ -600,6 +600,7 @@ fn assert_hits(engine: &Engine, upgraded: &Upgraded, words: &str, expected: &[&s
         parse::seed_stable_current_text(tx, doc, &[("paragraph", None, words, None)])
     });
     assert_dictionary_hits(engine, upgraded, doc, expected);
+    doc.to_owned()
 }
 
 fn assert_dictionary_hits(engine: &Engine, upgraded: &Upgraded, doc: &str, expected: &[&str]) {
@@ -2046,7 +2047,7 @@ fn check_evidence_gate(upgraded: &Upgraded, missing: &str) {
         assert!(detail.get("model_dictionary_notice").is_none());
         assert!(listing.get("unknown_sources").is_none());
         assert!(rows.contains(&(DELETED.into(), false, Some("来源资料已注销".into()))));
-        assert_hits(
+        let screenshot = assert_hits(
             &engine,
             upgraded,
             &format!("{DELETED}\n{CONTROL}"),
@@ -2063,12 +2064,7 @@ fn check_evidence_gate(upgraded: &Upgraded, missing: &str) {
                 )?;
                 Ok(())
             });
-            assert_hits(
-                &engine,
-                upgraded,
-                &format!("{DELETED}\n{CONTROL}"),
-                &[CONTROL, DELETED],
-            );
+            assert_dictionary_hits(&engine, upgraded, &screenshot, &[CONTROL, DELETED]);
         }
         return;
     }
