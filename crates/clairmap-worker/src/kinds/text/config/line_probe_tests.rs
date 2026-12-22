@@ -193,8 +193,12 @@ fn prs_007_ini_bare_lines_do_not_dilute_a_log_into_structure() {
     // 若把散行计进分母就成了 1 对 6，这份日志会被当成配置。
     let log = "[WARN];retry\nid=23\nstate=ready\nDISCONNECT\nRESTART\nRECONNECT\n";
     let input = log.as_bytes();
-    let (head, _, blocks) = run_fake(input, &task_for(input, Some("ini")), 0);
-    assert_ne!(head.expect("ir-head").format.detected, "ini");
+    let (_, done, blocks) = run_fake(input, &task_for(input, Some("ini")), 0);
+    assert!(
+        done.quality
+            .contains(&clairmap_contracts::ir::QualityFlag::PartialFailure),
+        "应退回纯文本"
+    );
     assert!(
         blocks
             .iter()
