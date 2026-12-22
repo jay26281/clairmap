@@ -8,10 +8,10 @@ import QaChat from "./components/QaChat.svelte";
 import type { LlmConfigView } from "./commands";
 import { t, type MessageKey } from "./i18n";
 import type { QaAbout, QaConversation, QaTurn } from "./qa";
-import type { Route } from "./state.svelte";
+import { withStreamNotices, type Route } from "./state.svelte";
 
-const { call, callBackground, callStreaming, pickPaths } = vi.hoisted(() => ({
-  call: vi.fn(), callBackground: vi.fn(), callStreaming: vi.fn(), pickPaths: vi.fn(),
+const { call, callBackground, callStreaming, pickPaths, streamNotices } = vi.hoisted(() => ({
+  call: vi.fn(), callBackground: vi.fn(), callStreaming: vi.fn(), pickPaths: vi.fn(), streamNotices: vi.fn(),
 }));
 
 vi.mock("./state.svelte", async () => {
@@ -25,7 +25,7 @@ vi.mock("./state.svelte", async () => {
     call,
     callBackground,
     hasProjectOutput: () => true,
-    withStreamNotices: (request: Promise<unknown>) => request,
+    withStreamNotices: streamNotices,
     cancelCall: vi.fn(),
     currentRules: () => ({ names: [], content: [] }),
     entityType: vi.fn(),
@@ -95,6 +95,7 @@ beforeEach(async () => {
   const { newConversation } = await import("./qa-state.svelte");
   await newConversation();
   pickPaths.mockReset().mockResolvedValue(["example.csv"]);
+  streamNotices.mockReset().mockImplementation((request: Promise<unknown>) => request);
   callStreaming.mockReset().mockImplementation(async (_name: string, args) =>
     args.about?.type === "entity" || args.retry_of === originalTurn.turn_id ? rejected : ok());
   call.mockReset().mockImplementation(async (name: string, args) => {
@@ -292,7 +293,7 @@ describe("问答发送绑定屏幕上的模型目标", () => {
     }
   });
 
-  test("聚焦读取尚在途中时目标变更，补读完成后第二次提交即可发送", async () => {
+  test("聚焦读取尚在途中时目标变更，补读后首次恢复发送就显示新去向", async () => {
     const { openConversation } = await import("./qa-state.svelte");
     await openConversation(conversation.conversation_id);
     const { root, chat } = mountChat(null);
@@ -340,8 +341,16 @@ describe("问答发送绑定屏幕上的模型目标", () => {
       enter(draft);
       expect(callStreaming).toHaveBeenCalledTimes(1);
       finishRefresh(current);
-      await vi.waitFor(() =>
-        expect(modelBadge(button(root, "qa.send")!)?.getAttribute("data-qa-model-id")).toBe("external-id"));
+      await vi.waitFor(() => expect(button(root, "qa.send")).toHaveProperty("disabled", false));
+      const model = labeled<HTMLSelectElement>(root, "qa.model");
+      const defaultOption = Array.from(model.options).find((entry) => entry.value === "@default");
+      const badge = modelBadge(button(root, "qa.send")!);
+      expect(defaultOption?.textContent?.trim()).toBe(`${t("qa.model.default")} · external`);
+      expect(badge?.getAttribute("data-qa-model-id")).toBe("external-id");
+      expect(badge?.textContent?.trim().replace(/\s+/g, " ")).toBe(`${t("qa.egress")} · external`);
+      expect(root.textContent).toContain(changed.error.message);
+      expect(callStreaming).toHaveBeenCalledTimes(1);
+      expect(receipts).toEqual([]);
       await clickReady(root, "qa.send");
       expect(callStreaming).toHaveBeenCalledTimes(2);
       expect(receipts).toEqual(["原题"]);
@@ -350,6 +359,43 @@ describe("问答发送绑定屏幕上的模型目标", () => {
       finishFocus(ok({ configs: [] }));
       finishRefresh(ok({ configs: [] }));
       await unmount(chat);
+      root.remove();
+    }
+  });
+
+  test("具名导入接入的测试按钮只能观察已发起的请求，原题只发一次", async () => {
+    const { withStreamNotices: receiveNotices } = await vi.importActual<typeof import("./state.svelte")>("./state.svelte");
+    streamNotices.mockImplementation(receiveNotices);
+    const model = await listenOnLoopback();
+    const { root, chat } = mountChat(null);
+    try {
+      const result = ok();
+      callStreaming.mockImplementation(async (_name, args) => {
+        await fetch(model.url, { method: "POST", body: args.question });
+        return result;
+      });
+      editValue(labeled<HTMLTextAreaElement>(root, "qa.input"), "原题", "input");
+      await clickReady(root, "qa.send");
+      await vi.waitFor(() => expect(streamNotices).toHaveBeenCalledTimes(1));
+      const request = streamNotices.mock.lastCall![0];
+      expect(request).toBeInstanceOf(Promise);
+
+      const observe = document.createElement("button");
+      observe.type = "button";
+      observe.textContent = "查看本次发送结果";
+      const observed: Promise<unknown>[] = [];
+      observe.addEventListener("click", () => { observed.push(withStreamNotices(request)); });
+      root.appendChild(observe);
+      observe.click();
+      observe.click();
+
+      expect(observed).toHaveLength(2);
+      expect(await Promise.all(observed)).toEqual([result, result]);
+      expect(callStreaming.mock.calls.map(([, args]) => args.question)).toEqual(["原题"]);
+      expect(model.bodies()).toEqual(["原题"]);
+    } finally {
+      await unmount(chat);
+      await model.close();
       root.remove();
     }
   });

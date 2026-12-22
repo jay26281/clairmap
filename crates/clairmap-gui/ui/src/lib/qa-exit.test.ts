@@ -71,9 +71,11 @@ function publishesGlobal(node: ts.Node, path: string): boolean {
 }
 
 // 唯一出口检查核对命令字面量、受限模块的静态和动态导入、已知发送入口的越界引用和别名，以及出口导出项。
-// 向全局属性发布数据或回调也会被拒绝，避免换一个局部名称就能留用发送回调和参数。
+// 这项检查也会拒绝直接向全局属性发布数据或回调。
 // 这项检查无法可靠判定运行时拼接出的命令名、计算得到的属性名或 eval 生成的代码。
-// 通用 IPC 仍会按白名单校验命令，Rust 桥仍要求问答走专属流式通道。其余动态写法由代码评审检查。
+// 新写的入口是否绕过唯一出口，包括用具名导入或全局别名接入的入口，由代码评审核对。
+// 提示处理只接收已发起请求的 Promise，这些入口从提示处理拿不到能再次发送的回调。
+// 通用 IPC 仍会按白名单校验命令，Rust 桥仍要求问答走专属流式通道。
 function violations(files: Record<string, string>): string[] {
   const issues: string[] = [];
   const owners = new Map<string, readonly string[]>([
