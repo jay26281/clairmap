@@ -527,7 +527,14 @@ fn mcp_006_stdio_unknown_dictionary_revocation_is_scoped() {
                 .unwrap()
                 .contains("清除未知来源登记")
         );
-        assert!(scoped["description"].as_str().unwrap().contains("重新分析"));
+        let undo = tools
+            .iter()
+            .find(|tool| tool["name"] == "llm_dictionary_undo_upgrade")
+            .expect("公开撤回升级停用工具");
+        for tool in [scoped, undo] {
+            let description = tool["description"].as_str().unwrap();
+            assert!(description.contains(clairmap_contracts::llm_cmd::MODEL_DICTIONARY_REANALYSIS));
+        }
         assert_eq!(
             scoped["inputSchema"]["properties"]["unknown_only"]["const"],
             true

@@ -1,7 +1,8 @@
-//! #397 第 11 条的 CLI 验收。
+//! 验证词表来源未知提示在 CLI、自检与结构化输出中一致，并在清除后消失。
 
 mod common;
 
+use clairmap_contracts::llm_cmd::MODEL_DICTIONARY_REANALYSIS;
 use clairmap_core::test_support::seed_unknown_model_dictionary;
 use common::Sandbox;
 use serde_json::json;
@@ -17,8 +18,12 @@ fn llm_006_plt_011_397_unknown_source_notice_in_cli_text_and_json() {
     let projects = sandbox.json_data(&["project", "list"]);
     let project = projects["current_id"].as_str().expect("当前项目");
     let fix = format!(
-        "清除未知来源登记，请运行 clairmap llm dictionary-revoke --project {project} --unknown-only 并确认。将停用所有没有明确在用来源的未知旧词条，其中可能有仍在用的词。已有明确在用来源的词条继续生效。仍在用的词可通过重新分析原资料收回。"
+        "清除未知来源登记，请运行 clairmap llm dictionary-revoke --project {project} --unknown-only 并确认。将停用所有没有明确在用来源的未知旧词条，其中可能有仍在用的词。已有明确在用来源的词条继续生效。{MODEL_DICTIONARY_REANALYSIS}"
     );
+    for task in ["header_map", "block_extract", "note_extract"] {
+        assert!(fix.contains(&format!("llm run --document <资料> --task {task}")));
+    }
+    assert!(fix.contains("already_done"));
     let assert_absent = || {
         let list = sandbox.json_data(&["llm", "dictionary-list"]);
         assert!(list.get("unknown_sources").is_none());

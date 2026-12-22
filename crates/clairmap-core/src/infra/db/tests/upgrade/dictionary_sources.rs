@@ -502,6 +502,74 @@ fn llm_006_sec_011_upgrade_undo_confirmation_allows_a_smaller_set() {
 }
 
 #[test]
+fn llm_006_upgrade_undo_preserves_the_existing_dictionary_at_capacity() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(|db, _, _, _| {
+            write_fixture(db, AuditAction::Import, |tx| {
+                seed_file(tx, LIVE_DOC)?;
+                seed_file(tx, DELETED_DOC)
+            });
+            write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+                old_header_publication(tx, DELETED_DOC, "person", &[DELETED, MIDDLE])?;
+                old_dictionary(tx, PERSON, "person", PERSON_TITLE, &[DELETED, MIDDLE])
+            });
+            old_delete(db, DELETED_DOC);
+        }),
+        Some(|upgraded| {
+            use clairmap_contracts::ontology::EntityType;
+            use std::collections::BTreeSet;
+
+            let engine = upgraded.env.engine();
+            let project = &upgraded.project_id;
+            let args = json!({"project":project});
+            let before = command(&engine, "llm.dictionary-list", args.clone());
+            assert_eq!(before["upgrade"]["stopped"], 2);
+            assert_eq!(before["upgrade"]["restorable"], 2);
+
+            let words: Vec<_> = (0..127).map(|i| format!("name-{i:03}")).collect();
+            write_fixture(&upgraded.session.db, AuditAction::LlmQueueChange, |tx| {
+                assert_eq!(
+                    extract::collect_model_dictionary_fixture(
+                        tx,
+                        LIVE_DOC,
+                        words.iter().map(|word| (EntityType::Person, word.as_str())),
+                    )?,
+                    127
+                );
+                Ok(())
+            });
+
+            let result = command(
+                &engine,
+                "llm.dictionary-undo-upgrade",
+                json!({"project":project,"yes":true}),
+            );
+            assert_eq!(result["restored"], 1, "两条中只能恢复一条");
+            let after = command(&engine, "llm.dictionary-list", args);
+            let enabled: BTreeSet<_> = after["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["kind"] == "person" && row["enabled"] == true)
+                .map(|row| row["text"].as_str().unwrap())
+                .collect();
+            assert_eq!(enabled.len(), 128, "姓名词典须仍能完整读出");
+            assert!(words.iter().all(|word| enabled.contains(word.as_str())));
+            let expected: Vec<_> = enabled.into_iter().collect();
+            assert_hits(
+                &engine,
+                upgraded,
+                &format!("{}\n{DELETED}\n{MIDDLE}", words.join("\n")),
+                &expected,
+            );
+        }),
+        None,
+        None,
+    );
+}
+
+#[test]
 fn llm_006_upgrade_notice_keeps_stale_hint_when_dictionary_is_full() {
     super::run_point_with_legacy(
         OLD,
@@ -710,7 +778,7 @@ fn assert_dictionary_hits(engine: &Engine, upgraded: &Upgraded, doc: &str, expec
         engine,
         "mention.list",
         json!({
-            "project":upgraded.project_id,"doc":doc,"entity_type":"person"
+            "project":upgraded.project_id,"doc":doc,"entity_type":"person","limit":200
         }),
     );
     let mut model_hits: Vec<_> = mentions["items"]
@@ -1399,7 +1467,8 @@ fn llm_006_sec_011_revoke_unknown_only_keeps_known_and_collection() {
             );
             assert!(confirmation.text.contains("恢复收集无法找回已清除的旧登记"));
             assert!(confirmation.text.contains("可能有仍在用的词"));
-            assert!(confirmation.text.contains("重新分析原资料收回"));
+            assert!(confirmation.text.contains("--task header_map"));
+            assert!(confirmation.text.contains("already_done"));
             assert!(!confirmation.text.contains(MISSING) && !confirmation.text.contains(AMBIGUOUS));
             confirmation.params["yes"] = json!(true);
             let result = command(

@@ -972,6 +972,15 @@ pub struct LlmModelDictionaryUpgrade {
 
 pub const MODEL_DICTIONARY_UPGRADE_ADVICE: &str = "MODEL_DICTIONARY_UPGRADE_STOPPED";
 pub const UPGRADE_UNDO_MAY_SHRINK: &str = "执行前若别处已改动词条，实际恢复数可能减少。";
+pub const MODEL_DICTIONARY_REANALYSIS: &str = concat!(
+    "仍在用的词可通过重新分析原资料收回。请在原资料所属项目单独运行收词任务。",
+    "表头用 clairmap llm run --document <资料> --task header_map，",
+    "正文文件用 clairmap llm run --document <资料> --task block_extract，",
+    "随手记用 clairmap llm run --document <资料> --task note_extract。",
+    "在桌面打开资料检视器，在“语义分析”的“任务”中选“表头映射”或“块抽取”，再点“语义分析”。",
+    "随手记的“笔记抽取”请用命令行。",
+    "资料、模型和模板没变时，不指定任务会以 already_done 跳过。重跑时请取消时间预算。",
+);
 
 impl LlmModelDictionaryUpgrade {
     const STALE_HINT: &str = "已有的命中要 extract run --stale 后才退役。";
@@ -1003,6 +1012,10 @@ impl LlmModelDictionaryUpgrade {
                 Self::STALE_HINT
             );
         }
+        if restorable > 0 {
+            // 桌面在状态区显示重跑办法，旁边的按钮直接发起撤回。
+            message.push_str(MODEL_DICTIONARY_REANALYSIS);
+        }
         Self {
             stopped,
             restorable,
@@ -1010,10 +1023,10 @@ impl LlmModelDictionaryUpgrade {
             fix: if restorable > 0 {
                 let undo = Self::undo_command(project);
                 format!(
-                    "运行 {undo} 并确认，预计最多恢复 {restorable} 条为来源未知。{UPGRADE_UNDO_MAY_SHRINK}也可重新分析原资料收回词条。"
+                    "运行 {undo} 并确认，预计最多恢复 {restorable} 条为来源未知。{UPGRADE_UNDO_MAY_SHRINK}"
                 )
             } else {
-                "可重新分析原资料收回仍在用的词条。".into()
+                MODEL_DICTIONARY_REANALYSIS.into()
             },
         }
     }
@@ -1050,7 +1063,7 @@ pub struct LlmModelDictionaryUnknownSources {
 pub const MODEL_DICTIONARY_EVIDENCE_INCOMPLETE: &str = "证据不全，按来源未知处理";
 
 /// CLI 和桌面确认、词表提示、MCP 工具共用的处理后果。
-pub const MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT: &str = "将停用所有没有明确在用来源的未知旧词条，其中可能有仍在用的词。已有明确在用来源的词条继续生效。仍在用的词可通过重新分析原资料收回。";
+pub const MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT: &str = "将停用所有没有明确在用来源的未知旧词条，其中可能有仍在用的词。已有明确在用来源的词条继续生效。";
 
 impl LlmModelDictionaryUnknownSources {
     /// 项目参数使用核心解析后的项目 ID，切换当前项目后仍指向同一份词表。
@@ -1059,7 +1072,7 @@ impl LlmModelDictionaryUnknownSources {
             count,
             message: format!("{count} 条旧词条来源未知，注销资料不会停用它们。"),
             fix: format!(
-                "清除未知来源登记，请运行 clairmap llm dictionary-revoke --project {project_id} --unknown-only 并确认。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}"
+                "清除未知来源登记，请运行 clairmap llm dictionary-revoke --project {project_id} --unknown-only 并确认。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}{MODEL_DICTIONARY_REANALYSIS}"
             ),
         })
     }

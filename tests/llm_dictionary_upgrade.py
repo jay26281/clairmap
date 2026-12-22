@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""用旧版 CLI、真实 worker 和固定表头响应复验 #397 的跨版本资料生命周期。"""
+"""用旧版 CLI、真实 worker 和固定模型响应复验 #397 的跨版本资料生命周期。
+
+此脚本未接入 CI。修改旧库升级、模型词表撤回或重跑提示后，在交付前手动复验。
+从仓库根目录运行：
+  python3 tests/llm_dictionary_upgrade.py --old-cli <旧版 CLI> --old-worker <旧版 worker> \
+    --new-cli <新版 CLI> --new-worker <新版 worker> --case normal-recollect-upgrade-stopped
+旧版使用 b38aa5c5，worker 使用可在沙箱运行的生产构建。省去 --case 跑完整跨版本集，
+同时给 --template-cli 指定支持模板选列的 ext@2 CLI。已安装前端依赖时，可用
+--local-regressions 单独跑本地的核心、CLI 和桌面组件回归。
+"""
 
 import argparse
 from contextlib import contextmanager
@@ -25,6 +34,7 @@ NAME = "秦海澜"
 CONTROL = "赵其澜"
 FIRST = "蒋雨瑶"
 RULE = "dict/clairmap.model-dictionary.person"
+BODY_MARKER = "合成正文收词探针"
 
 
 class HeaderHandler(BaseHTTPRequestHandler):
@@ -38,7 +48,9 @@ class HeaderHandler(BaseHTTPRequestHandler):
             response = {"category": "inventory", "sensitivity": "internal", "signals": []}
         else:
             assert "信息抽取器" in messages[0]["content"]
-            response = {"entities": []}
+            content = messages[-1]["content"]
+            entities = [{"type": "person", "text": NAME}] if BODY_MARKER in content and NAME in content else []
+            response = {"entities": entities}
         content = json.dumps(response)
         chunk = {"choices": [{"index": 0, "delta": {"content": content}}]}
         body = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
@@ -570,6 +582,35 @@ def recollect_upgrade_stopped(project, new_cli):
     assert listing["upgrade"]["message"] == "升级停用了 1 条词条。"
     term, = [row for row in listing["items"] if row["text"] == NAME]
     assert term["enabled"] and not term.get("reason") and project.scan("重做分析后") == {NAME}
+    assert project.delete(document)["deleted"] == 1
+    assert project.run("llm", "dictionary-undo-upgrade", "--yes")["restored"] == 0, "撤回不应复活后来重新收录再停用的词条"
+    term = project.upgrade(new_cli)[NAME]
+    assert not term["enabled"] and term["reason"] == "来源资料已注销", "再次注销后的词条仍应停用"
+    assert not project.scan("交回重做分析再注销后撤回")
+    print("交回、重做分析、再次注销后：撤回恢复 0 条，词仍停用，重抽命中 0", flush=True)
+
+
+def explicit_recollect(project, new_cli, task):
+    if task == "header_map":
+        path = project.table("单选表头任务")
+    else:
+        path = project.root / "单选正文抽取.txt"
+        path.write_text(f"{BODY_MARKER}\n{NAME}\n", encoding="utf-8")
+    document = project.import_(path)
+    project.analyze(document, "classify")
+    project.analyze(document, task)
+    assert project.scan_old("清空前") == {NAME}
+    assert project.upgrade(new_cli)[NAME]["enabled"]
+    # 整层撤销再恢复收集，清除词表但保持同一份资料、模型和模板。
+    project.run("llm", "dictionary-revoke", "--yes")
+    project.run("llm", "dictionary-resume")
+    all_tasks = project.run("llm", "run", "--document", document, "--config", "map")
+    assert any(skip["task"] == task and skip["code"] == "already_done" for skip in all_tasks["skipped"]), f"未指定任务时应跳过已完成的 {task}"
+    assert not project.scan("未单选任务"), "未重跑收词任务时词条不应恢复命中"
+    project.analyze(document, task)
+    assert project.upgrade(new_cli)[NAME]["enabled"]
+    assert project.scan("单选任务后") == {NAME}, f"显式重跑 {task} 后应从词表命中一条"
+    print(f"{task}：不带 --task 时 already_done，命中 0；单选任务后命中 1", flush=True)
 
 
 UPGRADE_ADVICE = "MODEL_DICTIONARY_UPGRADE_STOPPED"
@@ -968,6 +1009,8 @@ CASES = {
     "normal-analysis-republish": partial(normal_operations, operation="analysis-republish"),
     "normal-migration": partial(normal_operations, operation="migration"),
     "normal-recollect-upgrade-stopped": recollect_upgrade_stopped,
+    "explicit-recollect-header": partial(explicit_recollect, task="header_map"),
+    "explicit-recollect-body": partial(explicit_recollect, task="block_extract"),
     "upgrade-receipts": upgrade_receipts,
     "upgrade-mcp-receipts": upgrade_mcp_receipts,
     "same-named-projects": same_named_projects,
@@ -1036,6 +1079,7 @@ CORE_CASES = {
     "升级后的未知计数提示": "unknown_source_notice_after_upgrade",
     "撤回升级停用的确认与审计": "undo_upgrade_stop_is_confirmed_and_audited",
     "别处先重收或撤回，确认范围缩小": "upgrade_undo_confirmation_allows_a_smaller_set",
+    "只剩一个空位时撤回保留原有 127 条": "upgrade_undo_preserves_the_existing_dictionary_at_capacity",
     "词表满额仍提示未撤回词条重抽": "upgrade_notice_keeps_stale_hint_when_dictionary_is_full",
     "后来单独撤销的词条不可由升级撤回复活": "undo_upgrade_stop_never_overrides_a_later_dictionary_revoke",
     "补登途中退出": "reopen_after_interrupted_source_backfill",

@@ -25,7 +25,7 @@ const afterRevoke = { ok: true, data: { revoked: true } };
 test("桌面提示升级停用与重抽，并通过确认命令撤回", async () => {
   const history = "升级停用了 1 条词条。";
   const stale = "已有的命中要 extract run --stale 后才退役。";
-  const reanalyze = "可重新分析原资料收回仍在用的词条。";
+  const reanalyze = "在桌面打开资料检视器，在“语义分析”的“任务”中选“表头映射”或“块抽取”，再点“语义分析”。随手记的“笔记抽取”请用命令行。";
   let restored = false;
   let read = false;
   const respond = async (name: string, params: Record<string, unknown>) => {
@@ -34,7 +34,7 @@ test("桌面提示升级停用与重抽，并通过确认命令撤回", async ()
       const upgrade = read ? {
         stopped: 1,
         restorable: restored ? 0 : 1,
-        message: restored ? history : `${history}${stale}`,
+        message: restored ? history : `${history}${stale}${reanalyze}`,
         fix: restored ? reanalyze : "运行 clairmap llm dictionary-undo-upgrade --project project 并确认。",
       } : undefined;
       read = true;
@@ -54,6 +54,7 @@ test("桌面提示升级停用与重抽，并通过确认命令撤回", async ()
     await tick();
     expect(root.textContent).toContain(history);
     expect(root.textContent).toContain(stale);
+    expect(root.textContent).toContain(reanalyze);
     expect(root.textContent).not.toContain("--project project");
     const button = findButton(root, label);
     expect(button).toBeDefined();

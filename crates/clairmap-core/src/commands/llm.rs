@@ -22,7 +22,7 @@ use clairmap_contracts::llm_cmd::{
     LlmModelDictionaryChange, LlmModelDictionaryList, LlmQueueCancelParams, LlmQueueControlParams,
     LlmQueueParams, LlmQueueReport, LlmRunParams, LlmRunReport, LlmTemplatePreviewParams,
     LlmTemplatePreviewResult, LlmTemplateSaveParams, LlmTemplateSaveResult, LlmTestParams,
-    LlmTestReport, MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT,
+    LlmTestReport, MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT, MODEL_DICTIONARY_REANALYSIS,
 };
 use serde_json::{Value, json};
 
@@ -781,7 +781,7 @@ fn dictionary_revoke_confirmation(
         let discarded = plan.discarded;
         return Ok(Confirmation {
             text: format!(
-                "项目 {target} 将清除 {discarded} 条未知来源登记，预计只停用 {stopped} 条旧词条。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}恢复收集无法找回已清除的旧登记。"
+                "项目 {target} 将清除 {discarded} 条未知来源登记，预计只停用 {stopped} 条旧词条。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}恢复收集无法找回已清除的旧登记。{MODEL_DICTIONARY_REANALYSIS}"
             ),
             params: json!({"project": record.id, "unknown_only": true, "yes": params.yes, "if_plan": if_plan}),
         });

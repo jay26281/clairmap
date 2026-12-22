@@ -9,7 +9,9 @@ use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clairmap_contracts::audit::{AuditAction, Outcome, Via};
 use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use clairmap_contracts::ingest::{ImportParams, ImportReport};
-use clairmap_contracts::llm_cmd::MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT;
+use clairmap_contracts::llm_cmd::{
+    MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT, MODEL_DICTIONARY_REANALYSIS,
+};
 use clairmap_contracts::mcp::{
     McpClientConfig, McpJobAccepted, McpJobState, McpJobStatus, McpPipelineStatus, McpToolOutput,
     McpUpload,
@@ -150,10 +152,16 @@ pub(super) fn list() -> Value {
             ),
             _ => (spec.output.expect("已登记命令的输出"), spec.summary),
         };
-        let description = if name == "llm_dictionary_revoke_unknown" {
-            format!("{description}。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}")
-        } else {
-            description.to_owned()
+        let description = match name.as_str() {
+            "llm_dictionary_revoke_unknown" => {
+                format!(
+                    "{description}。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}{MODEL_DICTIONARY_REANALYSIS}"
+                )
+            }
+            "llm_dictionary_undo_upgrade" => {
+                format!("{description}。{MODEL_DICTIONARY_REANALYSIS}")
+            }
+            _ => description.to_owned(),
         };
         let mut data = schema(output);
         embed(&mut data, "/properties/data");
