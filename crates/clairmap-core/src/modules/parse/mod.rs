@@ -1319,6 +1319,25 @@ pub(crate) fn is_current_generation(
     .map(|found| found.is_some())
 }
 
+/// 批量找出解析结果已换代的发布输入。
+pub(crate) fn replaced_risk_generations(
+    view: &Query<'_>,
+    published: &[(String, u32)],
+) -> Result<Vec<String>, SqlError> {
+    if published.is_empty() {
+        return Ok(Vec::new());
+    }
+    let inputs = serde_json::to_string(published).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT json_extract(j.value,'$[0]') FROM json_each(?1) j
+         WHERE NOT EXISTS (SELECT 1 FROM prs_result p
+           WHERE p.document_id=json_extract(j.value,'$[0]')
+             AND p.generation=json_extract(j.value,'$[1]') AND p.state='current')",
+        &[inputs.as_str().into()],
+        |row| row.get_text(0),
+    )
+}
+
 /// 有当前 IR 的文档 ID，按 ID 升序、键集分页（`extract run --all` 用）：`after` 之后（不含）的至多 `limit` 个。
 #[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
 pub(crate) fn documents_with_ir(

@@ -417,6 +417,7 @@ pub(super) fn document_queue(
 pub(super) struct UpstreamWait {
     pub document: String,
     pub generation: u64,
+    pub account_support: bool,
 }
 
 pub(super) fn record_upstream_wait(
@@ -431,6 +432,7 @@ pub(super) fn record_upstream_wait(
     let value = encode(&serde_json::json!({
         "document": wait.document,
         "generation": wait.generation,
+        "account_support": wait.account_support,
         "fingerprint": fingerprint,
         "stamp": item.stamp,
     }))?;
@@ -452,6 +454,7 @@ pub(super) struct RecordedWait {
     pub(super) kind: String,
     pub(super) id: String,
     pub(super) document: String,
+    pub(super) account_support: bool,
 }
 
 pub(super) fn upstream_waits(
@@ -466,7 +469,8 @@ pub(super) fn upstream_waits(
     // 资料沿 0008 的部分索引读，实体沿以 kind 开头的主键读。
     let select = |kind| {
         format!(
-            "SELECT kind,scope_id,json_extract(upstream_wait,'$.document') FROM rsk_pending
+            "SELECT kind,scope_id,json_extract(upstream_wait,'$.document'),
+                    coalesce(json_extract(upstream_wait,'$.account_support'),0) FROM rsk_pending
              WHERE kind='{kind}' AND error_class IS NULL AND upstream_wait IS NOT NULL
                AND {ELIGIBLE} AND queued_hlc=json_extract(upstream_wait,'$.stamp')
                AND json_extract(upstream_wait,'$.fingerprint')=?2
@@ -481,6 +485,7 @@ pub(super) fn upstream_waits(
                 kind: row.get_text(0)?,
                 id: row.get_text(1)?,
                 document: row.get_text(2)?,
+                account_support: row.get_i64(3)? != 0,
             })
         },
     )

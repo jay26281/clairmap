@@ -19,7 +19,7 @@ use super::{Error, decision, store};
 use crate::{
     infra::{
         crypto::keystore::ClientIdentity,
-        db::{AuditDetail, Db, OpHandle, OpSpec, Query, Tx},
+        db::{AuditDetail, Db, OpHandle, OpSpec, Query, SqlError, Tx},
         ids::HmacIds,
     },
     modules::{
@@ -75,7 +75,7 @@ pub(crate) struct RunOptions<'a> {
 
 struct Prepared {
     generation: u64,
-    inputs: Vec<String>,
+    inputs: PreparedInputs,
     keys: BTreeMap<String, BTreeSet<String>>,
     affected: BTreeSet<String>,
     prior_findings: Vec<String>,
@@ -86,10 +86,79 @@ struct Prepared {
     by_id: BTreeMap<String, usize>,
 }
 
+struct PreparedInputs {
+    documents: Vec<String>,
+    account_supports: Vec<String>,
+}
+
+impl PreparedInputs {
+    fn ready(&self, view: &Query<'_>, global: &Query<'_>) -> Result<bool, SqlError> {
+        Ok(
+            graph::risk_waiting_documents(view, global, &self.documents)?.is_empty()
+                && graph::risk_waiting_account_documents(view, global, &self.account_supports)?
+                    .is_empty(),
+        )
+    }
+}
+
+#[cfg(test)]
+pub(super) fn check_account_support_write_fence(
+    session: &ProjectSession,
+    global: &Db,
+    document: &str,
+    replace_parse: impl FnOnce(),
+) {
+    let ids = HmacIds::new(session.keys.id_key());
+    let prepared = global
+        .read(|global| {
+            Ok(session.db.read(|view| {
+                let rules = RiskRules::load(global, view)?;
+                let ready = store::pending(view, true, BATCH_SIZE, None, None)?;
+                Ok(prepare(
+                    view,
+                    global,
+                    &ids,
+                    &rules,
+                    &ready,
+                    &mut None,
+                    || false,
+                ))
+            }))
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        prepared
+            .inputs
+            .account_supports
+            .iter()
+            .any(|doc| doc == document)
+    );
+    replace_parse();
+    global
+        .read(|global| {
+            Ok(session
+                .db
+                .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+                    let view = tx.query_view();
+                    assert_eq!(
+                        graph::publication_generation(&view)? as u64,
+                        prepared.generation
+                    );
+                    assert!(!prepared.inputs.ready(&view, global)?);
+                    Ok::<_, SqlError>(())
+                }))
+        })
+        .unwrap()
+        .unwrap();
+}
+
 impl Prepared {
     fn new(
         generation: u64,
-        inputs: Vec<String>,
+        inputs: PreparedInputs,
         keys: BTreeMap<String, BTreeSet<String>>,
         affected: BTreeSet<String>,
         prior_findings: Vec<String>,
@@ -569,7 +638,7 @@ fn process(
                 if RiskRules::fingerprint(global, &view)? != rules.fingerprint
                     || (ready.iter().any(|item| item.planned)
                         && !store::state(&view)?.approved(&rules.fingerprint))
-                    || !graph::risk_waiting_documents(&view, global, &prepared.inputs)?.is_empty()
+                    || !prepared.inputs.ready(&view, global)?
                 {
                     return Err(Error::Busy);
                 }
@@ -864,6 +933,7 @@ fn prepare(
         *upstream_wait = Some(store::UpstreamWait {
             document,
             generation: snapshot.generation,
+            account_support: false,
         });
         return Ok(None);
     }
@@ -872,20 +942,15 @@ fn prepare(
             .map_err(analysis_read_error)?;
         snapshot.include(related);
     }
-    // 补入的账号支持只用于判定。它的资料换版时，也不能用暂缺的支持撤下发现。
-    let account_inputs: Vec<_> = snapshot
-        .account_support_documents
-        .iter()
-        .filter(|doc| !documents.contains(doc) && inputs.binary_search(doc).is_err())
-        .cloned()
-        .collect();
-    if let Some(document) = graph::risk_waiting_documents(view, global, &account_inputs)?
+    let account_supports: Vec<_> = snapshot.account_support_documents.iter().cloned().collect();
+    if let Some(document) = graph::risk_waiting_account_documents(view, global, &account_supports)?
         .into_iter()
         .next()
     {
         *upstream_wait = Some(store::UpstreamWait {
             document,
             generation: snapshot.generation,
+            account_support: true,
         });
         return Ok(None);
     }
@@ -912,7 +977,10 @@ fn prepare(
         }
         Ok(Some(Prepared::new(
             snapshot.generation,
-            documents.into_iter().chain(inputs).collect(),
+            PreparedInputs {
+                documents: documents.into_iter().chain(inputs).collect(),
+                account_supports,
+            },
             keys,
             affected,
             prior_findings,
