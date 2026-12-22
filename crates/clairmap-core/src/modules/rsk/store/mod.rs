@@ -702,12 +702,19 @@ pub(super) fn input_documents(
         .collect())
 }
 
-pub(super) fn account_dependent_entities(
+#[derive(Default)]
+pub(super) struct AccountDependencies {
+    pub(super) documents: Vec<String>,
+    pub(super) entities: Vec<String>,
+}
+
+pub(super) fn account_dependencies(
     view: &Query<'_>,
     accounts: &[String],
-) -> Result<Vec<String>, SqlError> {
+) -> Result<AccountDependencies, SqlError> {
+    let mut dependencies = AccountDependencies::default();
     if accounts.is_empty() {
-        return Ok(Vec::new());
+        return Ok(dependencies);
     }
     let keys = encode(
         &accounts
@@ -715,16 +722,25 @@ pub(super) fn account_dependent_entities(
             .map(|id| format!("e:{id}"))
             .collect::<Vec<_>>(),
     )?;
-    view.query_all(
+    let rows = view.query_all(
         "WITH account_docs AS (
             SELECT DISTINCT s.document_id FROM json_each(?1) j
             CROSS JOIN rsk_input_scope s INDEXED BY rsk_input_scope_key ON s.scope_key=j.value
-         ) SELECT DISTINCT s.scope_key FROM account_docs d
+         ) SELECT 0,document_id FROM account_docs
+         UNION ALL SELECT DISTINCT 1,s.scope_key FROM account_docs d
          CROSS JOIN rsk_input_scope s ON s.document_id=d.document_id
          WHERE s.scope_key LIKE 'e:%'",
         &[keys.as_str().into()],
-        |row| row.get_text(0),
-    )
+        |row| Ok((row.get_i64(0)? != 0, row.get_text(1)?)),
+    )?;
+    for (entity, key) in rows {
+        if entity {
+            dependencies.entities.push(key);
+        } else {
+            dependencies.documents.push(key);
+        }
+    }
+    Ok(dependencies)
 }
 
 pub(super) fn update_input_keys(

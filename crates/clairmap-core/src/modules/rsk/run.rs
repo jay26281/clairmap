@@ -89,6 +89,7 @@ struct Prepared {
 struct PreparedInputs {
     documents: Vec<String>,
     account_supports: Vec<String>,
+    account_documents: Vec<String>,
 }
 
 impl PreparedInputs {
@@ -884,7 +885,8 @@ fn prepare(
         .collect();
     let edited_accounts = resolve::risk_edited_accounts(view, &candidates)?;
     // 账号值的变化也要重算以凭据为锚点的发现。原发现可能已消失，改版资料也可能从未含有口令。
-    affected.extend(store::account_dependent_entities(view, &edited_accounts)?);
+    let account_dependencies = store::account_dependencies(view, &edited_accounts)?;
+    affected.extend(account_dependencies.entities);
     let org_keys: BTreeSet<_> = affected
         .iter()
         .filter(|key| key.starts_with("o:"))
@@ -912,8 +914,10 @@ fn prepare(
             .first()
             .is_some_and(|item| item.stale)
             .then_some(rules.fingerprint.as_str()),
+        &store::encode(&account_dependencies.documents)?,
     )?;
     let mut input_docs: BTreeSet<_> = documents.iter().cloned().collect();
+    input_docs.extend(account_dependencies.documents.iter().cloned());
     for (kind, value) in store::finding_dependencies(view, &prior_findings)? {
         if kind == "d" {
             input_docs.insert(value);
@@ -987,6 +991,7 @@ fn prepare(
             PreparedInputs {
                 documents: documents.into_iter().chain(inputs).collect(),
                 account_supports,
+                account_documents: account_dependencies.documents,
             },
             keys,
             affected,
@@ -1025,6 +1030,20 @@ fn apply(
     if !stale {
         for id in docs {
             selected.extend(prepared.by_document.get(id).into_iter().flatten());
+        }
+        // 隐藏内容按资料成发现，其中的账号是否高权限可以由另一份资料的支持决定。
+        for doc in &prepared.inputs.account_documents {
+            selected.extend(
+                prepared
+                    .by_document
+                    .get(doc)
+                    .into_iter()
+                    .flatten()
+                    .filter(|index| {
+                        prepared.detection.findings[**index].finding_type
+                            == FindingType::SensitiveHiddenContent
+                    }),
+            );
         }
         for id in entities {
             selected.extend(

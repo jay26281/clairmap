@@ -918,6 +918,97 @@ fn assert_merged_account_waits_for_support(extracted: bool, failed: bool) {
 }
 
 #[test]
+fn grf_002_grf_008_account_change_refreshes_its_hidden_document_finding() {
+    use clairmap_contracts::ir::BlockKind;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let add = |text, kind| {
+        let note = command(&engine, "note.add", json!({"text":text,"no_parse":true}));
+        let doc = note["document_id"].as_str().unwrap().to_owned();
+        graph::stage_model_blocks(&session, &doc, 1, false, &[(None, kind, text)]);
+        doc
+    };
+    let first = add("username=admin", BlockKind::Paragraph);
+    let hidden = add(
+        "username=fictviewer",
+        BlockKind::Metadata {
+            name: "account".into(),
+        },
+    );
+    let publish = || {
+        graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+            command(
+                &engine,
+                "pipeline.run",
+                json!({"segment":["extract","graph"]}),
+            );
+        });
+    };
+    publish();
+    let account = |doc| {
+        command(&engine, "entity.list", json!({"type":"account","doc":doc}))["items"][0]["id"]
+            .clone()
+    };
+    command(
+        &engine,
+        "entity.merge",
+        json!({"a":account(&first),"b":account(&hidden)}),
+    );
+    let finding = || {
+        command(
+            &engine,
+            "finding.list",
+            json!({"type":["sensitive_hidden_content"],"include_gone":true}),
+        )["items"][0]
+            .clone()
+    };
+    command(&engine, "finding.run", json!({"all":true}));
+    let active = finding();
+    assert_eq!(active["subkind"], "hidden_pii_general");
+    assert_eq!(active["state"], "new");
+
+    graph::stage_paragraphs(&session, &first, 2, false, &["测试样本·虚拟数据已更新"]);
+    publish();
+    assert_eq!(
+        command(&engine, "finding.run", json!({}))["caught_up"],
+        true
+    );
+    let incremental = finding();
+    assert_eq!(
+        command(&engine, "finding.run", json!({"all":true}))["caught_up"],
+        true
+    );
+    let full = finding();
+    assert_eq!(full["state"], "gone");
+    for key in ["id", "state", "severity", "confidence", "evidence_count"] {
+        assert_eq!(incremental[key], full[key], "隐藏内容发现的字段 {key}");
+    }
+
+    graph::stage_paragraphs(&session, &first, 3, false, &["username=admin"]);
+    publish();
+    assert_eq!(
+        command(&engine, "finding.run", json!({}))["caught_up"],
+        true
+    );
+    let revived = finding();
+    assert_eq!(revived["id"], active["id"]);
+    assert_eq!(revived["state"], "new");
+    assert_eq!(
+        command(&engine, "finding.run", json!({"all":true}))["caught_up"],
+        true
+    );
+    let full = finding();
+    for key in ["id", "state", "severity", "confidence", "evidence_count"] {
+        assert_eq!(revived[key], full[key], "复现后的隐藏内容发现字段 {key}");
+    }
+}
+
+#[test]
 fn plt_019_grf_008_parallel_relation_limit_does_not_stall_risk_queue() {
     use serde_json::json;
     use std::time::Duration;
