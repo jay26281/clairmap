@@ -22,6 +22,7 @@ use crate::modules::{extract, ingest, parse};
 use super::*;
 
 mod overview;
+mod stale_dict;
 mod xref;
 
 const EDGE: &str = "rel_11111111111111111111111111111111";
