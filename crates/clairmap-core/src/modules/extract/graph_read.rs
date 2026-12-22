@@ -375,6 +375,72 @@ pub(crate) fn graph_mention(view: &Query<'_>, id: &str) -> Result<Option<GraphMe
     )
 }
 
+/// 只批取调用方给出的账号提及。解析代和载荷修订仍由支持的拥有方核对。
+pub(crate) struct RiskAccountMention {
+    pub(crate) id: String,
+    pub(crate) document: String,
+    pub(crate) normalized: Option<String>,
+    pub(crate) attributes: Vec<AttributePair>,
+    pub(crate) confidence: f32,
+    pub(crate) created_hlc: i64,
+    pub(crate) revision: i64,
+    pub(crate) revision_by: String,
+    pub(crate) example: bool,
+}
+
+pub(crate) fn risk_account_mentions(
+    view: &Query<'_>,
+    ids: &std::collections::BTreeSet<&str>,
+) -> Result<Vec<RiskAccountMention>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT m.mention_id,m.document_id,m.normalized,m.attributes,m.confidence,m.created_hlc,
+                coalesce(m.updated_hlc,m.created_hlc),coalesce(m.updated_by,m.created_by),m.example
+         FROM json_each(?1) j CROSS JOIN ext_mention m ON m.mention_id=j.value
+         WHERE m.entity_type='account' AND m.deleted=0 AND m.partial=0",
+        &[ids.as_str().into()],
+        |row| {
+            let confidence = row.get_f64(4)?;
+            if !(0.0..=1.0).contains(&confidence) {
+                return Err(SqlError::row_shape(4));
+            }
+            Ok(RiskAccountMention {
+                id: row.get_text(0)?,
+                document: row.get_text(1)?,
+                normalized: row.get_opt_text(2)?,
+                attributes: serde_json::from_str(&row.get_text(3)?)
+                    .map_err(|_| SqlError::row_shape(3))?,
+                confidence: confidence as f32,
+                created_hlc: row.get_i64(5)?,
+                revision: row.get_i64(6)?,
+                revision_by: row.get_text(7)?,
+                example: row.get_i64(8)? != 0,
+            })
+        },
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn set_risk_mention_fixture(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    retired: bool,
+    example: bool,
+    partial: bool,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE ext_mention SET deleted=?2,example=?3,partial=?4
+         WHERE document_id=?1 AND entity_type='account'",
+        &[
+            document.into(),
+            retired.into(),
+            example.into(),
+            partial.into(),
+        ],
+    )?;
+    Ok(())
+}
+
 /// 核对抽取、图谱的规则指纹时使用登记元数据。
 /// 摘要覆盖已登记内容；修订还区分被替换、停用再启用以及恢复旧快照的情形。
 pub(super) fn rule_inputs(
