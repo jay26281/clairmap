@@ -23,12 +23,13 @@ use super::net::http::{self, HttpError, Limits};
 use super::net::url;
 use super::probe::{CLASSIFY_CASES, EXTRACT_CASES};
 use super::test_http::{Answer, FakeServer, Seen};
-use crate::infra::db::{AuditDetail, OpSpec};
+use crate::infra::db::{AuditDetail, OpSpec, SqlError, Tx};
 use crate::modules::audit::{EventSummary, list_events};
 use crate::modules::project;
 use crate::runtime::test_support::Env;
 use crate::{Engine, ProgressPhase};
 
+mod dictionary_delete;
 #[path = "template_drop_tests.rs"]
 mod template_drop_tests;
 
@@ -257,6 +258,12 @@ fn seed_text(
     document_id: &str,
     blocks: &[(&str, Option<&str>, &str, Option<u32>)],
 ) {
+    seed_parse(engine, |tx| {
+        crate::modules::parse::seed_current_text(tx, document_id, blocks)
+    });
+}
+
+fn seed_parse(engine: &Engine, seed: impl FnOnce(&mut Tx<'_>) -> Result<(), SqlError>) {
     let runtime = engine.runtime().expect("状态");
     let db = project::open_project_db(&runtime.project_env(), &runtime.default_project_id)
         .expect("项目库");
@@ -264,7 +271,7 @@ fn seed_text(
         OpSpec::new(AuditAction::LlmQueueChange, Via::Cli)
             .target(runtime.default_project_id.clone())
             .detail(AuditDetail::new().label("op", "test_seed")),
-        |tx| crate::modules::parse::seed_current_text(tx, document_id, blocks),
+        seed,
     )
     .expect("写解析结果");
 }

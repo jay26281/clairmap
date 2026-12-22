@@ -1319,6 +1319,25 @@ pub(crate) fn is_current_generation(
     .map(|found| found.is_some())
 }
 
+/// 批量找出解析结果已换代的发布输入。
+pub(crate) fn replaced_risk_generations(
+    view: &Query<'_>,
+    published: &[(String, u32)],
+) -> Result<Vec<String>, SqlError> {
+    if published.is_empty() {
+        return Ok(Vec::new());
+    }
+    let inputs = serde_json::to_string(published).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT json_extract(j.value,'$[0]') FROM json_each(?1) j
+         WHERE NOT EXISTS (SELECT 1 FROM prs_result p
+           WHERE p.document_id=json_extract(j.value,'$[0]')
+             AND p.generation=json_extract(j.value,'$[1]') AND p.state='current')",
+        &[inputs.as_str().into()],
+        |row| row.get_text(0),
+    )
+}
+
 /// 有当前 IR 的文档 ID，按 ID 升序、键集分页（`extract run --all` 用）：`after` 之后（不含）的至多 `limit` 个。
 #[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
 pub(crate) fn documents_with_ir(
@@ -1542,18 +1561,32 @@ pub(crate) fn current_text_blocks(
     if result.state != RESULT_CURRENT {
         return Ok(None);
     }
-    let rows = store::list_blocks(view, document_id, result.generation, 0, limit)?;
-    Ok(Some(
-        rows.into_iter()
-            .map(|row| TextBlock {
-                seq: row.seq,
-                block_id: row.block_id,
-                parent_seq: row.parent_seq,
-                kind: row.kind,
-                text: row.text,
-            })
-            .collect(),
-    ))
+    Ok(Some(text_blocks_at(
+        view,
+        document_id,
+        result.generation,
+        limit,
+    )?))
+}
+
+/// 指定解析代次的同一文本投影，供旧词表升级核对仍可能参与收词的输入。
+pub(crate) fn text_blocks_at(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    limit: u32,
+) -> Result<Vec<TextBlock>, SqlError> {
+    let rows = store::list_blocks(view, document_id, generation, 0, limit)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| TextBlock {
+            seq: row.seq,
+            block_id: row.block_id,
+            parent_seq: row.parent_seq,
+            kind: row.kind,
+            text: row.text,
+        })
+        .collect())
 }
 
 /// 测试：直接写一代 `current` 的解析结果（见 [`store::seed_current_text`]）。
@@ -1563,12 +1596,66 @@ pub(crate) fn seed_current_text(
     document_id: &str,
     blocks: &[(&str, Option<&str>, &str, Option<u32>)],
 ) -> Result<(), SqlError> {
-    store::seed_current_text(tx, document_id, blocks)
+    store::seed_current_text(tx, document_id, blocks, false)
+}
+
+/// 重交同一夹具资料时按文档和块序号复用块 ID，模拟真实解析器。
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn seed_stable_current_text(
+    tx: &mut Tx<'_>,
+    document_id: &str,
+    blocks: &[(&str, Option<&str>, &str, Option<u32>)],
+) -> Result<(), SqlError> {
+    store::seed_current_text(tx, document_id, blocks, true)
 }
 
 /// 有当前解析结果的文档（给 `llm run --all`）。同一文档后来又有了新代次的，[`current_text_blocks`] 会再核对。
 pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<String>, SqlError> {
     store::current_documents(view, limit)
+}
+
+/// 分页读取曾发布解析输入的资料，并报告是否有未能排除的历史缺口。
+pub(crate) fn legacy_model_inputs_after(
+    view: &Query<'_>,
+    after: &str,
+    reset: (i64, Option<&str>),
+    limit: u32,
+) -> Result<Vec<(String, bool)>, SqlError> {
+    let mut summaries: BTreeMap<_, _> =
+        store::legacy_model_inputs_after(view, after, reset, limit)?
+            .into_iter()
+            .map(|(document, generation, incomplete)| (document, (generation, incomplete)))
+            .collect();
+    for (document, generation) in jobs::published_parse_generations_after(view, after, limit)? {
+        let (last, incomplete) = summaries.entry(document).or_insert((0, true));
+        *incomplete |= generation > *last;
+    }
+    Ok(summaries
+        .into_iter()
+        .take(limit as usize)
+        .map(|(document, (_, incomplete))| (document, incomplete))
+        .collect())
+}
+
+/// 解析摘要与任务独立验证。早于另一类证明的记录无法覆盖最后一次已发布输入。
+pub(crate) fn legacy_dictionary_parse_evidence(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<(bool, bool), SqlError> {
+    let summary = store::legacy_dictionary_summary_generation(view, document)?;
+    let task = jobs::legacy_dictionary_parse_generation(view, document)?;
+    Ok((
+        summary.is_some() && summary >= task,
+        task.is_some() && task >= summary,
+    ))
+}
+
+/// 分页核实历史后，逐代返回仍有效的解析结果及声明块数。
+pub(crate) fn legacy_model_current_generations(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Vec<(u32, u64)>, SqlError> {
+    store::legacy_model_current_generations(view, document)
 }
 
 /// HLC 的打包值 → RFC 3339（UTC，毫秒），与导入报告同一写法。

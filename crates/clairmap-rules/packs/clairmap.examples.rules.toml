@@ -353,6 +353,12 @@ method = "prefix"
 value = "Gu5t9xGARNpq86cd98joQYCN3"
 description = "腾讯云签名文档示例 SecretKey（文档里掩码为 Gu5t9xGARNpq86cd98joQYCN3*******，登记可见前缀）"
 
+[[example_ranges]]
+type = "credential"
+method = "exact"
+value = "foobared"
+description = "Redis 官方 redis.conf 模板的 requirepass 示例口令"
+
 # ---------------------------------------------------------------------------------------------
 # 应用标识：安卓文档的示例包名、微信开放平台与微信支付文档里反复出现的示例 AppID
 # ---------------------------------------------------------------------------------------------

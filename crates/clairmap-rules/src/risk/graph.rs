@@ -116,13 +116,11 @@ pub(super) fn privileged_accounts<'a, 'rule>(
         if kind != E::Account || !mentions.iter().any(|m| index.qualified(m)) {
             continue;
         }
-        let Some(entities) = index.canonical_entities.get(id) else {
+        if !index.canonical_entities.contains_key(id) {
             continue;
-        };
+        }
         let mut signals = Vec::new();
-        if entities
-            .iter()
-            .any(|e| attr(e.attributes, "privileged") == Some("true"))
+        if index.account_supports(id).any(|support| support.privileged)
             || mentions
                 .iter()
                 .any(|m| index.qualified(m) && attr(m.attributes, "privileged") == Some("true"))
@@ -130,7 +128,7 @@ pub(super) fn privileged_accounts<'a, 'rule>(
             signals.push(S::PrivilegedAttr);
         }
         for rule in &rules {
-            signals.extend(privilege_signals(index, pack, rule, id, entities));
+            signals.extend(privilege_signals(index, pack, rule, id));
         }
         signals.sort_unstable();
         signals.dedup();
@@ -167,17 +165,17 @@ fn privilege_signals<'a>(
     pack: &LoadedRiskPack,
     rule: &RiskRule,
     id: &'a str,
-    entities: &[Entity<'a>],
 ) -> Vec<S> {
     let refs = &rule.lists;
-    let names: Vec<_> = entities
-        .iter()
-        .filter_map(|entity| entity.value.map(username))
+    let names: Vec<_> = index
+        .account_supports(id)
+        .filter_map(|support| support.username)
         .collect();
-    let root_account = entities.iter().any(|e| {
-        attr(e.attributes, "account_kind") == Some("cloud_console")
-            && e.value
-                .is_some_and(|name| username(name).eq_ignore_ascii_case("root"))
+    let root_account = index.account_supports(id).any(|support| {
+        support.cloud_console
+            && support
+                .username
+                .is_some_and(|name| name.eq_ignore_ascii_case("root"))
     });
     let name_signal = if root_account
         || names

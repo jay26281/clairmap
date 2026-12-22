@@ -737,6 +737,59 @@ pub(crate) fn current_documents(view: &Query<'_>, limit: u32) -> Result<Vec<Stri
     )
 }
 
+/// 成功提交下一代与取代已有输入在同一事务。只有紧接的一代由同一客户端写入，
+/// 且先于该客户端重置词表，才排除被其替代的输入。
+pub(super) fn legacy_model_inputs_after(
+    view: &Query<'_>,
+    after: &str,
+    (reset_hlc, reset_client): (i64, Option<&str>),
+    limit: u32,
+) -> Result<Vec<(String, u32, bool)>, SqlError> {
+    view.query_all(
+        r#"SELECT old.document_id, MAX(old.generation),
+           MIN(old.generation) <> 0 OR MAX(old.generation) <> COUNT(*) - 1
+           OR MAX(CASE WHEN old.state = 'current' THEN
+                 old.blocks = 0 OR old.parser_id IS NULL
+                 OR instr(coalesce(old.quality, ''), '"password_required"') > 0
+               ELSE old.state <> 'superseded' OR NOT EXISTS (
+                 SELECT 1 FROM prs_result next
+                 WHERE next.document_id = old.document_id AND next.generation = old.generation + 1
+                   AND next.state IN ('current', 'superseded') AND next.parser_id IS NOT NULL
+                   AND next.blocks > 0 AND instr(coalesce(next.quality, ''), '"password_required"') = 0
+                   AND next.created_by = old.created_by AND next.created_by = ?3
+                   AND next.created_hlc > old.created_hlc AND next.created_hlc < ?2
+               ) END)
+         FROM prs_result old
+         WHERE old.document_id > ?1
+         GROUP BY old.document_id ORDER BY old.document_id LIMIT ?4"#,
+        &[after.into(), reset_hlc.into(), reset_client.into(), limit.into()],
+        |row| Ok((row.get_text(0)?, to_u32(row.get_i64(1)?), row.get_i64(2)? != 0)),
+    )
+}
+
+pub(super) fn legacy_dictionary_summary_generation(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Option<u32>, SqlError> {
+    view.query_opt(
+        "SELECT generation FROM prs_result WHERE document_id=?1 ORDER BY generation DESC LIMIT 1",
+        &[document.into()],
+        |row| Ok(to_u32(row.get_i64(0)?)),
+    )
+}
+
+pub(super) fn legacy_model_current_generations(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Vec<(u32, u64)>, SqlError> {
+    view.query_all(
+        "SELECT generation, blocks FROM prs_result
+         WHERE document_id=?1 AND state='current' ORDER BY generation",
+        &[document.into()],
+        |row| Ok((to_u32(row.get_i64(0)?), to_u64(row.get_i64(1)?))),
+    )
+}
+
 /// 文档的全部代次，按代次升序（测试读回核对代次与取代）。
 #[cfg_attr(not(test), allow(dead_code, reason = "测试读回核对代次与取代"))]
 pub(crate) fn list_results(
@@ -1110,6 +1163,7 @@ pub(crate) fn seed_current_text(
     tx: &mut Tx<'_>,
     document_id: &str,
     blocks: &[(&str, Option<&str>, &str, Option<u32>)],
+    stable_ids: bool,
 ) -> Result<(), SqlError> {
     let generation = tx
         .query_opt(
@@ -1137,7 +1191,12 @@ pub(crate) fn seed_current_text(
         ],
     )?;
     for (seq, (kind, attrs, text, parent)) in blocks.iter().enumerate() {
-        let block_id = crate::infra::ids::uuid_v7().map_err(|_| SqlError::row_shape(0))?;
+        let block_id = if stable_ids {
+            let ordinal = u32::try_from(seq).map_err(|_| SqlError::row_shape(0))?;
+            crate::infra::sandbox::validate::block_id(document_id, "test@0", "{}", ordinal)
+        } else {
+            crate::infra::ids::uuid_v7().map_err(|_| SqlError::row_shape(0))?
+        };
         tx.execute(
             "INSERT INTO prs_block (document_id, generation, seq, block_id, parent_seq, kind, attrs, text, origin) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'native')",

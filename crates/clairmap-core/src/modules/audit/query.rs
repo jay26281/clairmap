@@ -60,3 +60,11 @@ pub(crate) fn page_events(
 ) -> Result<Vec<EventSummary>, SqlError> {
     store::page_events(view, filter, page)
 }
+
+/// 迁移使用的模型证据事件。每个动作按 `seq` 分页，动作之间不保证顺序。
+pub(crate) fn for_each_model_evidence(
+    view: &Query<'_>,
+    visit: impl FnMut(i64, Option<&str>, Option<&serde_json::Value>),
+) -> Result<(), SqlError> {
+    store::for_each_model_evidence(view, visit)
+}

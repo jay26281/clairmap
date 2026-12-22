@@ -78,17 +78,25 @@ pub(crate) use self::commit::{
 };
 #[allow(unused_imports, reason = "资料生命周期编排接入时分发")]
 pub(crate) use self::commit::{FactChange, FactChangeHook, publication_hook};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use self::dict::collect_model_dictionary as collect_model_dictionary_fixture;
 #[cfg(test)]
 pub(crate) use self::dict::set_dict_source_for_test;
 pub(crate) use self::dict::{
-    DictAdminError, import_dict, list as dict_list, remove_dict, resume_model_dictionary,
-    revoke_model_dictionary,
+    DictAdminError, MODEL_DICTIONARY_SOURCE_VERSION, MODEL_DICTIONARY_STOP_LIMIT,
+    ModelDictionaryDeletion, import_dict, list as dict_list, model_dictionary_list,
+    model_dictionary_revoked, model_dictionary_unknown_sources, model_dictionary_upgrade_notice,
+    model_dictionary_upgrade_receipt, plan_model_dictionary_deletion,
+    plan_model_dictionary_upgrade_undo, remove_dict, resume_model_dictionary,
+    revoke_model_dictionary, unknown_model_revoke_plan,
 };
+#[cfg(test)]
+pub(crate) use self::graph_read::set_risk_mention_fixture;
 pub(crate) use self::graph_read::{
     EvidenceLocation, GraphInput, GraphMention, complete_graph_input,
     complete_rule_input as complete_rule_snapshot, evidence_at_block, evidence_location,
     graph_input, graph_mention, graph_mention_budget_exceeded, graph_mentions, has_mentions,
-    near_hosts,
+    near_hosts, risk_account_mentions,
 };
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
@@ -155,6 +163,10 @@ const PROJECT_TABLES: &[TableSpec] = &[
     TableSpec::table("ext_ruleset", TableClass::L),
     TableSpec::table("ext_project_dict", TableClass::S),
     TableSpec::table("ext_relaxed_candidate", TableClass::D),
+    TableSpec::table("ext_model_dict_source", TableClass::S).initialize_at(
+        dict::MODEL_DICTIONARY_SOURCE_VERSION,
+        dict::backfill_model_dictionary_sources,
+    ),
 ];
 
 /// 本模块在全局库里的表与类别（见 `migrations/0001_ext_global.sql` 的头注释）。
@@ -178,6 +190,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 2,
             name: "relaxed",
             sql: include_str!("migrations/0002_relaxed.sql"),
+        },
+        Migration {
+            version: dict::MODEL_DICTIONARY_SOURCE_VERSION,
+            name: "model_dictionary_sources",
+            sql: include_str!("migrations/0003_model_dictionary_sources.sql"),
         },
     ],
 };

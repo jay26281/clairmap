@@ -29,12 +29,14 @@
 //! 全部生命周期操作都要持有 [`LifecycleLock`]：调用方传入锁的引用，证明没有别的进程在同时处理项目，
 //! 这也是“`creating` 的项目一定是崩溃留下的”这一判断的依据。
 
+use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clairmap_contracts::audit::{AuditAction, Via};
+use clairmap_contracts::cli::CommandAdvice;
 use sha2::{Digest, Sha256};
 
 use super::error::ProjectError;
@@ -70,6 +72,8 @@ pub(crate) struct ProjectEnv<'a> {
     /// 审计检查点的签名能力（LOG-002）：可写的项目会话带上它，会话结束时项目链满阈值就补一个检查点；
     /// 为 `None` 时（启动恢复、测试）不补。只能签名、取公钥指纹，拿不到私钥。
     pub(crate) signer: Option<Arc<dyn CheckpointSigner>>,
+    /// 打开项目库实际提交升级时，向命令回执报告一次。
+    pub(crate) advice: Option<&'a std::sync::Mutex<Vec<clairmap_contracts::cli::CommandAdvice>>>,
 }
 
 /// 默认项目是新建的还是已有的。
@@ -144,18 +148,70 @@ fn open_db_with_keys(
     keys: &ProjectKeys,
     project_id: &str,
 ) -> Result<Db, ProjectError> {
+    open_db_with_timeout(env, dir, keys, project_id, None)
+}
+
+thread_local! {
+    static UPGRADE_ADVICE: RefCell<Option<Vec<CommandAdvice>>> = const { RefCell::new(None) };
+}
+
+/// MCP 请求和后台导入共用运行时，升级回执随实际执行的请求或任务交付。
+pub(crate) fn capture_upgrade_advice<T>(operation: impl FnOnce() -> T) -> (T, Vec<CommandAdvice>) {
+    struct Restore(Option<Vec<CommandAdvice>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            UPGRADE_ADVICE.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(UPGRADE_ADVICE.replace(Some(Vec::new())));
+    let result = operation();
+    (result, UPGRADE_ADVICE.take().unwrap_or_default())
+}
+
+fn open_db_with_timeout(
+    env: &ProjectEnv<'_>,
+    dir: &Path,
+    keys: &ProjectKeys,
+    project_id: &str,
+    busy_timeout: Option<std::time::Duration>,
+) -> Result<Db, ProjectError> {
     let kind = DbKind::Project {
         project_id: project_id.to_string(),
     };
     let modules = project_db_modules(&kind);
     let key = keys.db_key();
-    Ok(Db::open(
+    let mut options = OpenOptions::new(kind, env.client_id).via(env.via);
+    if let Some(timeout) = busy_timeout {
+        options = options.busy_timeout(timeout);
+    }
+    let db = Db::open(
         &dir.join(PROJECT_DB_FILE),
         &key,
-        OpenOptions::new(kind, env.client_id).via(env.via),
+        options,
         Arc::new(SqlAuditor::new()),
         &modules,
-    )?)
+    )?;
+    if let Some(advice) = env.advice
+        && db.applied_migration(
+            "ext",
+            crate::modules::extract::MODEL_DICTIONARY_SOURCE_VERSION,
+        )
+        && let Ok(Some(receipt)) = db.read(|view| {
+            crate::modules::extract::model_dictionary_upgrade_receipt(view, project_id)
+        })
+    {
+        UPGRADE_ADVICE.with_borrow_mut(|current| {
+            if let Some(current) = current {
+                current.push(receipt);
+            } else {
+                advice
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(receipt);
+            }
+        });
+    }
+    Ok(db)
 }
 
 /// 打开一个项目的库：读 `project.key`、解出 DEK、派生项目库密钥，打开并（按需）迁移。
@@ -175,20 +231,7 @@ pub(super) fn open_project_parts_with_busy_timeout(
 ) -> Result<(PathBuf, ProjectKeys, Db), ProjectError> {
     let dir = checked_dir(env, project_id)?;
     let keys = open_project_keys(env.master, &dir, project_id)?;
-    let kind = DbKind::Project {
-        project_id: project_id.to_string(),
-    };
-    let modules = project_db_modules(&kind);
-    let key = keys.db_key();
-    let db = Db::open(
-        &dir.join(PROJECT_DB_FILE),
-        &key,
-        OpenOptions::new(kind, env.client_id)
-            .via(env.via)
-            .busy_timeout(busy_timeout),
-        Arc::new(SqlAuditor::new()),
-        &modules,
-    )?;
+    let db = open_db_with_timeout(env, &dir, &keys, project_id, Some(busy_timeout))?;
     Ok((dir, keys, db))
 }
 

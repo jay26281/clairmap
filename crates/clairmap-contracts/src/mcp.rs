@@ -105,6 +105,9 @@ pub struct McpToolOutput {
     #[schemars(extend("const" = true))]
     pub untrusted: bool,
     pub data: serde_json::Value,
+    /// 本次操作实际提交的升级提示，独立于命令数据。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advice: Vec<crate::cli::CommandAdvice>,
 }
 
 /// `job_status` 的任务选择条件，叠加在 `pipeline.status` 的参数上。

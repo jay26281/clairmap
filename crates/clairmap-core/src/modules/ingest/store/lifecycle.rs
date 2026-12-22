@@ -4,6 +4,28 @@ use crate::infra::db::{Query, SqlError, Tx};
 
 use super::super::DocumentVisibility;
 
+pub(crate) fn documents_matching_revision(
+    view: &Query<'_>,
+    hlc: i64,
+    client: &str,
+    has_lifecycle: bool,
+) -> Result<Vec<String>, SqlError> {
+    let known_epoch = if has_lifecycle {
+        " OR EXISTS (SELECT 1 FROM ing_doc_lifecycle l WHERE l.document_id=d.document_id
+                     AND l.epoch_hlc=?1 AND l.epoch_by=?2)"
+    } else {
+        ""
+    };
+    view.query_all(
+        &format!(
+            "SELECT d.document_id FROM ing_document d
+                  WHERE (d.created_hlc=?1 AND d.created_by=?2){known_epoch}"
+        ),
+        &[hlc.into(), client.into()],
+        |row| row.get_text(0),
+    )
+}
+
 #[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct Origin {
     pub(crate) id: String,

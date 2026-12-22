@@ -252,6 +252,8 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
             "ingest_path",
             "job_status",
             "list_projects",
+            "llm_dictionary_revoke_unknown",
+            "llm_dictionary_undo_upgrade",
             "preview_block",
             "search"
         ]
@@ -455,4 +457,203 @@ fn wait_for_job(client: &mut Client, project: &str, job: &str) -> Value {
         assert!(Instant::now() < deadline, "任务应在时限内收尾");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+// REQ: MCP-002, MCP-005, MCP-008, LLM-006, SEC-011
+#[test]
+fn mcp_006_stdio_unknown_dictionary_revocation_is_scoped() {
+    use clairmap_core::test_support::{
+        seed_model_dictionary_source, seed_unknown_model_dictionary,
+    };
+
+    const TOOL: &str = "llm_dictionary_revoke_unknown";
+    let sandbox = Sandbox::new("mcp-dictionary-scope");
+    let (allowed, forbidden) = setup(&sandbox);
+    enable(&sandbox);
+    sandbox.json_data(&[
+        "llm",
+        "config-add",
+        "fixture",
+        "--protocol",
+        "openai",
+        "--base-url",
+        "http://127.0.0.1:9/v1",
+        "--model",
+        "fixture",
+        "--tier",
+        "1",
+    ]);
+    for (modern, known) in [(false, "钟青岚"), (true, "初青岚")] {
+        const UNKNOWN: &str = "钟若岚";
+        let engine = sandbox.engine();
+        let marker = format!("{known}\n{UNKNOWN}");
+        let note = engine
+            .run_command("note.add", json!({"text":marker,"no_parse":true}))
+            .unwrap()
+            .data;
+        let document = note["document_id"].as_str().expect("测试笔记资料");
+        seed_unknown_model_dictionary(&engine, &[UNKNOWN, known]);
+        seed_model_dictionary_source(&engine, document, &marker, known);
+        let hits = || {
+            sandbox.json_data(&["extract", "run", "--doc", document]);
+            sandbox.json_data(&[
+                "mention",
+                "list",
+                "--doc",
+                document,
+                "--entity-type",
+                "person",
+            ])["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["rule"] == "dict/clairmap.model-dictionary.person")
+                .map(|row| row["raw"].as_str().unwrap().to_owned())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            hits(),
+            [UNKNOWN.to_owned(), known.to_owned()].into_iter().collect()
+        );
+        let mut client = Client::start(&sandbox, PROFILE, modern);
+        let handshake = client.handshake();
+        assert!(handshake["result"].is_object());
+        if modern {
+            assert_eq!(handshake["result"]["supportedVersions"][0], MODERN);
+        } else {
+            assert_eq!(handshake["result"]["protocolVersion"], LEGACY);
+        }
+        let list = client.request("tools/list", json!({}));
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let scoped = tools
+            .iter()
+            .find(|tool| tool["name"] == TOOL)
+            .expect("公开局部撤销工具");
+        assert!(
+            scoped["description"]
+                .as_str()
+                .unwrap()
+                .contains("清除未知来源登记")
+        );
+        let undo = tools
+            .iter()
+            .find(|tool| tool["name"] == "llm_dictionary_undo_upgrade")
+            .expect("公开撤回升级停用工具");
+        for tool in [scoped, undo] {
+            let description = tool["description"].as_str().unwrap();
+            assert!(description.contains(clairmap_contracts::llm_cmd::MODEL_DICTIONARY_REANALYSIS));
+        }
+        assert_eq!(
+            scoped["inputSchema"]["properties"]["unknown_only"]["const"],
+            true
+        );
+        assert!(tools.iter().all(|tool| !matches!(
+            tool["name"].as_str(),
+            Some("llm_dictionary-revoke" | "llm_dictionary_revoke")
+        )));
+        let denied = client.tool(TOOL, json!({"project":allowed,"unknown_only":true}));
+        assert_eq!(denied["isError"], true);
+        let packet: Value =
+            serde_json::from_str(denied["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(packet["code"], "USAGE");
+        client.denied(TOOL, json!({"project":allowed,"yes":true}));
+        client.denied(
+            TOOL,
+            json!({"project":allowed,"unknown_only":false,"yes":true}),
+        );
+        client.denied(
+            TOOL,
+            json!({"project":forbidden,"unknown_only":true,"yes":true}),
+        );
+        for name in ["llm_dictionary-revoke", "llm_dictionary_revoke"] {
+            let result = client.request(
+                "tools/call",
+                json!({"name":name,"arguments":{"project":allowed,"yes":true}}),
+            );
+            assert_eq!(result["error"]["code"], -32602);
+        }
+        let result = client.data(
+            TOOL,
+            json!({"project":allowed,"unknown_only":true,"yes":true}),
+        );
+        assert_eq!(
+            result,
+            json!({"revoked":false,"changed":true,"discarded_unknown":2,"stopped_unknown":1})
+        );
+        assert_eq!(hits(), [known.to_owned()].into_iter().collect());
+        assert_eq!(
+            client.data(
+                TOOL,
+                json!({"project":allowed,"unknown_only":true,"yes":true})
+            ),
+            json!({"revoked":false,"changed":false,"discarded_unknown":0,"stopped_unknown":0})
+        );
+        assert_eq!(hits(), [known.to_owned()].into_iter().collect());
+        let undo = "llm_dictionary_undo_upgrade";
+        let registered = tools
+            .iter()
+            .find(|tool| tool["name"] == undo)
+            .expect("已登记撤回升级停用");
+        assert_eq!(
+            registered["inputSchema"]["properties"]["yes"]["const"],
+            true
+        );
+        let unconfirmed = client.tool(undo, json!({"project":allowed}));
+        assert_eq!(unconfirmed["isError"], true);
+        client.denied(undo, json!({"project":forbidden,"yes":true}));
+        assert_eq!(
+            client.data(undo, json!({"project":allowed,"yes":true})),
+            json!({"restored":0})
+        );
+        client.finish();
+    }
+    let events = sandbox.json_data(&[
+        "log",
+        "query",
+        "--project",
+        &allowed,
+        "--action",
+        "rule_change",
+        "--via",
+        "mcp",
+    ]);
+    let events = events["events"].as_array().unwrap();
+    let (undo, events): (Vec<_>, Vec<_>) = events
+        .iter()
+        .partition(|event| event["detail"]["op"] == "model_dictionary_undo_upgrade");
+    assert_eq!(undo.len(), 2);
+    assert!(undo.iter().all(|event| event["detail"]["restored"] == 0));
+    assert_eq!(events.len(), 4);
+    for (event, (discarded, stopped)) in events.iter().zip([(0, 0), (2, 1), (0, 0), (2, 1)]) {
+        assert_eq!(event["detail"]["op"], "model_dictionary_revoke_unknown");
+        assert_eq!(event["detail"]["stopped"], stopped);
+        assert_eq!(event["detail"]["unknown_discarded"], discarded);
+        assert!(
+            !["钟若岚", "钟青岚", "初青岚"]
+                .iter()
+                .any(|word| event.to_string().contains(word))
+        );
+    }
+    let other = sandbox.json_data(&[
+        "log",
+        "query",
+        "--project",
+        &forbidden,
+        "--action",
+        "rule_change",
+        "--via",
+        "mcp",
+    ]);
+    assert_eq!(other["total"], 0);
+    let global = sandbox.json_data(&[
+        "log", "query", "--global", "--action", "mcp_call", "--via", "mcp",
+    ]);
+    assert!(
+        global["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["detail"]["tool"] == TOOL
+                && event["detail"]["error_class"] == "denied")
+    );
 }

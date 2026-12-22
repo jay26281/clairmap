@@ -26,9 +26,10 @@ pub(super) use publish::{
 pub(crate) use read::entity_stats_page;
 pub(crate) use read::{
     EntityFilter, EntityPredicate, EntityRanking, EvidenceFilter, LiveEntityFilter, Page,
-    PageBudget, Position, ReadError, ReadResult, Snapshot, canonical_id, entity_detail,
-    entity_page_with, fold_entity_query, live_entity_page, prime_risk_labels, ranked_entity_page,
-    risk_assignments, risk_label, risk_members,
+    PageBudget, Position, ReadError, ReadResult, RiskAccountSupport, Snapshot, canonical_id,
+    entity_detail, entity_page_with, fold_entity_query, live_entity_page, prime_risk_labels,
+    ranked_entity_page, risk_account_supports, risk_assignments, risk_edited_accounts, risk_label,
+    risk_members,
 };
 pub(in crate::modules) use read::{LocationGroup, LocationGroupKind, entities_at_mention};
 pub(super) use read::{
@@ -44,6 +45,16 @@ pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 pub(crate) use split_successor::{REASSIGNED_ID_ADVICE, SplitId, check_split_id};
 #[cfg(test)]
 pub(crate) use split_successor_tests::{split_ip_pair, split_pair, split_pair_losing_successor};
+#[cfg(test)]
+pub(crate) fn set_risk_support_fixture(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    retired: bool,
+    generation: u32,
+    revision_delta: i64,
+) -> Result<(), crate::infra::db::SqlError> {
+    store::set_risk_support_fixture(tx, document, retired, generation, revision_delta)
+}
 #[cfg(test)]
 pub(crate) use test_support::{FIXTURE_LEGACY, seed_named_peer, seed_read_fixture, seed_read_peer};
 

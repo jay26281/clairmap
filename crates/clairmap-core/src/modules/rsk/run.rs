@@ -19,13 +19,13 @@ use super::{Error, decision, store};
 use crate::{
     infra::{
         crypto::keystore::ClientIdentity,
-        db::{AuditDetail, Db, OpHandle, OpSpec, Query, Tx},
+        db::{AuditDetail, Db, OpHandle, OpSpec, Query, SqlError, Tx},
         ids::HmacIds,
     },
     modules::{
         graph,
         project::{LifecycleLock, ProjectSession},
-        resolve::ReadError,
+        resolve::{self, ReadError},
     },
     risk_read::{RiskRules, RiskSnapshot},
 };
@@ -75,7 +75,7 @@ pub(crate) struct RunOptions<'a> {
 
 struct Prepared {
     generation: u64,
-    inputs: Vec<String>,
+    inputs: PreparedInputs,
     keys: BTreeMap<String, BTreeSet<String>>,
     affected: BTreeSet<String>,
     prior_findings: Vec<String>,
@@ -86,10 +86,80 @@ struct Prepared {
     by_id: BTreeMap<String, usize>,
 }
 
+struct PreparedInputs {
+    documents: Vec<String>,
+    account_supports: Vec<String>,
+    account_documents: Vec<String>,
+}
+
+impl PreparedInputs {
+    fn ready(&self, view: &Query<'_>, global: &Query<'_>) -> Result<bool, SqlError> {
+        Ok(
+            graph::risk_waiting_documents(view, global, &self.documents)?.is_empty()
+                && graph::risk_waiting_account_documents(view, global, &self.account_supports)?
+                    .is_empty(),
+        )
+    }
+}
+
+#[cfg(test)]
+pub(super) fn check_account_support_write_fence(
+    session: &ProjectSession,
+    global: &Db,
+    document: &str,
+    replace_parse: impl FnOnce(),
+) {
+    let ids = HmacIds::new(session.keys.id_key());
+    let prepared = global
+        .read(|global| {
+            Ok(session.db.read(|view| {
+                let rules = RiskRules::load(global, view)?;
+                let ready = store::pending(view, true, BATCH_SIZE, None, None)?;
+                Ok(prepare(
+                    view,
+                    global,
+                    &ids,
+                    &rules,
+                    &ready,
+                    &mut None,
+                    || false,
+                ))
+            }))
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        prepared
+            .inputs
+            .account_supports
+            .iter()
+            .any(|doc| doc == document)
+    );
+    replace_parse();
+    global
+        .read(|global| {
+            Ok(session
+                .db
+                .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+                    let view = tx.query_view();
+                    assert_eq!(
+                        graph::publication_generation(&view)? as u64,
+                        prepared.generation
+                    );
+                    assert!(!prepared.inputs.ready(&view, global)?);
+                    Ok::<_, SqlError>(())
+                }))
+        })
+        .unwrap()
+        .unwrap();
+}
+
 impl Prepared {
     fn new(
         generation: u64,
-        inputs: Vec<String>,
+        inputs: PreparedInputs,
         keys: BTreeMap<String, BTreeSet<String>>,
         affected: BTreeSet<String>,
         prior_findings: Vec<String>,
@@ -569,7 +639,7 @@ fn process(
                 if RiskRules::fingerprint(global, &view)? != rules.fingerprint
                     || (ready.iter().any(|item| item.planned)
                         && !store::state(&view)?.approved(&rules.fingerprint))
-                    || !graph::risk_waiting_documents(&view, global, &prepared.inputs)?.is_empty()
+                    || !prepared.inputs.ready(&view, global)?
                 {
                     return Err(Error::Busy);
                 }
@@ -809,6 +879,14 @@ fn prepare(
         })
         .map_err(|_| Error::Integrity)?;
     affected.extend(keys.values().flatten().cloned());
+    let candidates: Vec<_> = affected
+        .iter()
+        .filter_map(|key| key.strip_prefix("e:"))
+        .collect();
+    let edited_accounts = resolve::risk_edited_accounts(view, &candidates)?;
+    // 账号值的变化也要重算以凭据为锚点的发现。原发现可能已消失，改版资料也可能从未含有口令。
+    let account_dependencies = store::account_dependencies(view, &edited_accounts)?;
+    affected.extend(account_dependencies.entities);
     let org_keys: BTreeSet<_> = affected
         .iter()
         .filter(|key| key.starts_with("o:"))
@@ -836,8 +914,10 @@ fn prepare(
             .first()
             .is_some_and(|item| item.stale)
             .then_some(rules.fingerprint.as_str()),
+        &store::encode(&account_dependencies.documents)?,
     )?;
     let mut input_docs: BTreeSet<_> = documents.iter().cloned().collect();
+    input_docs.extend(account_dependencies.documents.iter().cloned());
     for (kind, value) in store::finding_dependencies(view, &prior_findings)? {
         if kind == "d" {
             input_docs.insert(value);
@@ -864,6 +944,7 @@ fn prepare(
         *upstream_wait = Some(store::UpstreamWait {
             document,
             generation: snapshot.generation,
+            account_support: false,
         });
         return Ok(None);
     }
@@ -871,6 +952,18 @@ fn prepare(
         let related = RiskSnapshot::load(view, global, ids, &inputs, &stopped)
             .map_err(analysis_read_error)?;
         snapshot.include(related);
+    }
+    let account_supports: Vec<_> = snapshot.account_support_documents.iter().cloned().collect();
+    if let Some(document) = graph::risk_waiting_account_documents(view, global, &account_supports)?
+        .into_iter()
+        .next()
+    {
+        *upstream_wait = Some(store::UpstreamWait {
+            document,
+            generation: snapshot.generation,
+            account_support: true,
+        });
+        return Ok(None);
     }
     snapshot.with_facts(rules.dictionaries(), |facts| {
         let facts = facts.facts();
@@ -895,7 +988,11 @@ fn prepare(
         }
         Ok(Some(Prepared::new(
             snapshot.generation,
-            documents.into_iter().chain(inputs).collect(),
+            PreparedInputs {
+                documents: documents.into_iter().chain(inputs).collect(),
+                account_supports,
+                account_documents: account_dependencies.documents,
+            },
             keys,
             affected,
             prior_findings,
@@ -933,6 +1030,20 @@ fn apply(
     if !stale {
         for id in docs {
             selected.extend(prepared.by_document.get(id).into_iter().flatten());
+        }
+        // 隐藏内容按资料成发现，其中的账号是否高权限可以由另一份资料的支持决定。
+        for doc in &prepared.inputs.account_documents {
+            selected.extend(
+                prepared
+                    .by_document
+                    .get(doc)
+                    .into_iter()
+                    .flatten()
+                    .filter(|index| {
+                        prepared.detection.findings[**index].finding_type
+                            == FindingType::SensitiveHiddenContent
+                    }),
+            );
         }
         for id in entities {
             selected.extend(

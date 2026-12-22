@@ -80,6 +80,20 @@ pub(super) fn current_epoch(
     Ok(state(view, document)?.and_then(|(_, epoch)| epoch))
 }
 
+/// 从旧模型输入证明反查可能的资料。一次入库可共用修订，须保留所有匹配者。
+pub(crate) fn legacy_model_revision_documents(
+    view: &Query<'_>,
+    revision: &EvidenceRevision,
+) -> Result<Vec<String>, SqlError> {
+    let hlc = revision.hlc.pack().map_err(|_| SqlError::row_shape(0))?;
+    super::store::lifecycle::documents_matching_revision(
+        view,
+        hlc,
+        &revision.client_id,
+        installed(view)?,
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn visibility_fixture(
     tx: &mut crate::infra::db::Tx<'_>,
