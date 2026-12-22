@@ -27,7 +27,7 @@ impl Case {
 
     /// 一份等着抽取的资料，带一处明文口令与一个词表里的人名。
     fn add(&self, n: usize) -> String {
-        let body = format!("node-{n:03} 的 operator 口令是 Vk7#Fiction{n:03}。登记人{PERSON}");
+        let body = format!("node-{n:03} 的 op{n:03} 口令是 Vk7#Fiction{n:03}。登记人{PERSON}");
         let added = self.run("note.add", json!({"text": body, "no_parse": true}));
         let doc = added["document_id"].as_str().unwrap().to_owned();
         stage_paragraphs(&self.p.session, &doc, 1, false, &[&body]);
