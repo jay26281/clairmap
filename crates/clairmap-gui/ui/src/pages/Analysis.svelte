@@ -3,7 +3,8 @@
   // 项目的模型词表撤销与恢复收集。分析的入口在资料的检视器“语义分析”里（llm run --document）。
   import { onDestroy, untrack } from "svelte";
 
-  import type { DocDetail, LlmConfigList, LlmJobView, LlmModelDictionaryChange, LlmQueueReport } from "../lib/commands";
+  import type { DocDetail, LlmConfigList, LlmJobView, LlmModelDictionaryChange, LlmModelDictionaryUnknownSources, LlmModelDictionaryUpgrade, LlmQueueReport } from "../lib/commands";
+  import DictionarySourceNotice from "../lib/components/DictionarySourceNotice.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
@@ -20,7 +21,11 @@
   let showAll = $state(false);
   let error = $state<Problem>(null);
   let busy = $state(false);
-  let dictionary = $state<LlmModelDictionaryChange | null>(null);
+  let dictionary = $state<{ revoked: boolean; unchanged?: boolean } | null>(null);
+  let dictionaryNotice = $state<LlmModelDictionaryUnknownSources>();
+  let dictionaryUpgrade = $state<LlmModelDictionaryUpgrade>();
+  let dictionaryRead = 0;
+  let dictionaryApplied = 0;
   let names = $state<Record<string, string>>({});
 
   const archived = $derived(projectArchived());
@@ -88,17 +93,63 @@
     await control("llm.queue-cancel", { all: true }, t("analysis.cancelled.all"));
   }
 
-  /** 撤销词表是破坏性命令：确认框由 Rust 一侧弹出；恢复收集直接执行。 */
-  async function changeDictionary(resumeIt: boolean): Promise<void> {
+  async function loadDictionary(background = false): Promise<void> {
+    if (!available("llm.dictionary-list")) {
+      return;
+    }
+    const read = ++dictionaryRead;
+    const outcome = await (background ? callBackground : call)<{ revoked: boolean; unknown_sources?: LlmModelDictionaryUnknownSources; upgrade?: LlmModelDictionaryUpgrade }>("llm.dictionary-list", withProject({}));
+    if (read > dictionaryApplied && outcome.ok && outcome.data) {
+      dictionaryApplied = read;
+      const { revoked, unknown_sources, upgrade } = outcome.data;
+      dictionaryNotice = unknown_sources;
+      dictionaryUpgrade = upgrade;
+      if (dictionary?.revoked !== revoked) {
+        dictionary = { revoked };
+      }
+    }
+  }
+
+  async function undoDictionaryUpgrade(): Promise<void> {
     busy = true;
-    const outcome = await call<LlmModelDictionaryChange>(resumeIt ? "llm.dictionary-resume" : "llm.dictionary-revoke", withProject({}));
+    const outcome = await call<{ restored: number }>("llm.dictionary-undo-upgrade", withProject({}));
     busy = false;
     if (outcome.error?.code === "DENIED") {
       pushNotice(outcome.error.message, { sticky: false });
       return;
     }
     error = outcome.ok ? null : (outcome.error ?? null);
-    dictionary = outcome.data ?? dictionary;
+    if (outcome.data) {
+      dictionaryApplied = ++dictionaryRead;
+      dictionaryUpgrade = undefined;
+      pushNotice(t("analysis.dictionary.restoredUpgrade", { restored: outcome.data.restored }), { sticky: false });
+      void loadDictionary();
+    }
+  }
+
+  /** 撤销词表是破坏性命令：确认框由 Rust 一侧弹出；恢复收集直接执行。 */
+  async function changeDictionary(resumeIt: boolean, unknownOnly = false): Promise<void> {
+    busy = true;
+    const outcome = await call<LlmModelDictionaryChange>(resumeIt ? "llm.dictionary-resume" : "llm.dictionary-revoke", withProject(unknownOnly ? { unknown_only: true } : {}));
+    busy = false;
+    if (outcome.error?.code === "DENIED") {
+      pushNotice(outcome.error.message, { sticky: false });
+      return;
+    }
+    error = outcome.ok ? null : (outcome.error ?? null);
+    if (outcome.data) {
+      const { revoked, changed, stopped_unknown, discarded_unknown } = outcome.data;
+      dictionary = { revoked, unchanged: !changed && !unknownOnly };
+      // 已完成的写入作废在它之前发出的词表读取，再发一次读取核对状态。
+      dictionaryApplied = ++dictionaryRead;
+      if (revoked || unknownOnly) {
+        dictionaryNotice = undefined;
+      }
+      if (stopped_unknown !== undefined && discarded_unknown !== undefined) {
+        pushNotice(t("analysis.dictionary.unknownStopped", { discarded: discarded_unknown, stopped: stopped_unknown }), { sticky: false });
+      }
+      void loadDictionary();
+    }
   }
 
   // 一直刷新：有任务在跑或排着时每 3 秒，空闲时每 10 秒（命令行或别的窗口入队的任务也能看到）。
@@ -112,7 +163,10 @@
           clearInterval(timer);
         }
         period = wanted;
-        timer = setInterval(() => void load(true), wanted);
+        timer = setInterval(() => {
+          void load(true);
+          void loadDictionary(true);
+        }, wanted);
       }
     });
   });
@@ -123,6 +177,7 @@
   });
 
   void load();
+  void loadDictionary();
   if (available("llm.config-list")) {
     void call<LlmConfigList>("llm.config-list", {}).then((outcome) => (models = outcome.data ?? null));
   }
@@ -226,12 +281,25 @@
     {/if}
   </section>
 
-  {#if available("llm.dictionary-revoke") || available("llm.dictionary-resume")}
+  {#if available("llm.dictionary-list") || available("llm.dictionary-revoke") || available("llm.dictionary-resume")}
     <section class="card">
       <div class="card-head"><h2>{t("analysis.dictionary")}</h2></div>
       <div class="muted">{t("analysis.dictionary.hint")}</div>
+      <DictionarySourceNotice notice={dictionaryNotice} />
+      {#if dictionaryUpgrade}
+        <div class="box" role="status">
+          {dictionaryUpgrade.message}
+          {#if !dictionaryUpgrade.restorable}{dictionaryUpgrade.fix}{/if}
+        </div>
+      {/if}
       <div class="row queue-actions">
+        {#if dictionaryUpgrade?.restorable && available("llm.dictionary-undo-upgrade")}
+          <button type="button" class="sm" disabled={archived || busy} onclick={undoDictionaryUpgrade}>{t("analysis.dictionary.undoUpgrade")}</button>
+        {/if}
         {#if available("llm.dictionary-revoke")}
+          {#if dictionaryNotice}
+            <button type="button" class="sm" disabled={archived || busy} onclick={() => changeDictionary(false, true)}>{t("analysis.dictionary.revokeUnknown")}</button>
+          {/if}
           <button type="button" class="sm" disabled={archived || busy} onclick={() => changeDictionary(false)}>{t("analysis.dictionary.revoke")}</button>
         {/if}
         {#if available("llm.dictionary-resume")}
@@ -240,7 +308,7 @@
       </div>
       {#if dictionary}
         <div class="box">
-          {t(dictionary.revoked ? "analysis.dictionary.revoked" : "analysis.dictionary.collecting")}{#if !dictionary.changed}{t("analysis.dictionary.unchanged")}{/if}
+          {t(dictionary.revoked ? "analysis.dictionary.revoked" : "analysis.dictionary.collecting")}{#if dictionary.unchanged}{t("analysis.dictionary.unchanged")}{/if}
         </div>
       {/if}
     </section>

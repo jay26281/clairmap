@@ -3,6 +3,16 @@ import { describe, expect, it } from "vitest";
 import { actionLabel, canConfirmCurrent, presentAdvice, presentNotice } from "./notices";
 
 describe("core advice", () => {
+  it("升级一次性通知显示停用条数，词表页提供撤回与当前重抽状态", () => {
+    // REQ: LLM-006
+    const notice = presentAdvice({
+      code: "MODEL_DICTIONARY_UPGRADE_STOPPED",
+      message: "升级停用了 1 条词条。运行 clairmap llm dictionary-undo-upgrade --project fixture。运行 extract run --stale。",
+      params: { project: "fixture", stopped: 1 },
+    });
+    expect(notice).toMatchObject({ text: "升级停用了 1 条词条。可在模型词表查看详情。", sticky: false });
+  });
+
   it("graph advice becomes one transient notice with a Chinese button, keyed by family", () => {
     const pending = presentAdvice({
       code: "graph.republish_stale",
