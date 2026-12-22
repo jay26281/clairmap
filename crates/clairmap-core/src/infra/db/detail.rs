@@ -155,6 +155,16 @@ impl AuditDetail {
         self.put(key, value)
     }
 
+    /// 仅写入固定的迁移结论，不接收任何项目文本。
+    pub(crate) fn model_dictionary_evidence_incomplete(self) -> Self {
+        self.put(
+            "model_dictionary_notice",
+            Ok(Value::from(
+                clairmap_contracts::llm_cmd::MODEL_DICTIONARY_EVIDENCE_INCOMPLETE,
+            )),
+        )
+    }
+
     /// ID：UUID、确定性 ID、密钥 ID 等，字符集 `[A-Za-z0-9._:-]`，最长 128。
     pub(crate) fn id(self, key: &'static str, value: &str) -> Self {
         let value = if is_safe_token(value) {

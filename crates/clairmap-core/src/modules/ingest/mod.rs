@@ -73,7 +73,9 @@ pub(crate) use deletion::{
 };
 #[cfg(test)]
 pub(crate) use lifecycle::visibility_fixture;
-pub(crate) use lifecycle::{DocumentVisibility, document_visibility};
+pub(crate) use lifecycle::{
+    DocumentVisibility, document_visibility, legacy_model_revision_documents,
+};
 pub(crate) use search_facts::*;
 #[cfg(test)]
 mod tests;

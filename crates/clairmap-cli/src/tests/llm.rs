@@ -76,7 +76,7 @@ fn llm_006_cli_uses_the_interrupt_flag_and_returns_the_partial_report() {
 }
 
 #[test]
-fn sec_011_llm_001_cli_requires_confirmation_to_remove_a_config_or_revoke_the_dictionary() {
+fn sec_011_llm_001_cli_requires_confirmation_for_llm_destructive_commands() {
     let temp = TempDir::new("llm-confirm");
     let add = [
         "clairmap",
@@ -96,6 +96,7 @@ fn sec_011_llm_001_cli_requires_confirmation_to_remove_a_config_or_revoke_the_di
     for command in [
         &["clairmap", "llm", "config-remove", "fake"][..],
         &["clairmap", "llm", "dictionary-revoke"][..],
+        &["clairmap", "llm", "dictionary-undo-upgrade"][..],
     ] {
         let denied = clairmap_io(&temp, &no_terminal, &io, command);
         assert_eq!(denied.code, 2);
