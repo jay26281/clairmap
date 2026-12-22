@@ -10,8 +10,8 @@ import { t, type MessageKey } from "./i18n";
 import type { QaAbout, QaConversation, QaTurn } from "./qa";
 import type { Route } from "./state.svelte";
 
-const { call, callStreaming, pickPaths } = vi.hoisted(() => ({
-  call: vi.fn(), callStreaming: vi.fn(), pickPaths: vi.fn(),
+const { call, callBackground, callStreaming, pickPaths } = vi.hoisted(() => ({
+  call: vi.fn(), callBackground: vi.fn(), callStreaming: vi.fn(), pickPaths: vi.fn(),
 }));
 
 vi.mock("./state.svelte", async () => {
@@ -23,6 +23,7 @@ vi.mock("./state.svelte", async () => {
     available: (name: string) => ["llm.config-list", "finding.export"].includes(name),
     availableAll: () => true,
     call,
+    callBackground,
     hasProjectOutput: () => true,
     withStreamNotices: (execute: () => Promise<unknown>) => execute(),
     cancelCall: vi.fn(),
@@ -110,6 +111,7 @@ beforeEach(async () => {
       default: throw new Error(`测试未设置命令 ${name}`);
     }
   });
+  callBackground.mockReset().mockImplementation((...args) => call.getMockImplementation()!(...args));
 });
 
 function descendants(root: Node): HTMLElement[] {
@@ -692,6 +694,104 @@ describe("问答组件的确认重试", () => {
       await Promise.all([local.close(), hosted.close()]);
     }
   });
+});
+
+// REQ: SEC-006
+test("待确认只做后台读取，凭据到期后停止轮询", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  const { root, chat } = mountChat();
+  try {
+    const { draft } = await sendOriginalQuestion(root, "");
+    await vi.waitFor(() => expect(button(root, confirmKey)).toHaveProperty("disabled", false));
+    call.mockClear();
+    callBackground.mockClear();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(call.mock.calls.filter(([name]) => name === "llm.config-list")).toHaveLength(0);
+    expect(callBackground).toHaveBeenCalledWith("llm.config-list", {});
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    const reads = callBackground.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(26 * 60_000);
+    expect(callBackground).toHaveBeenCalledTimes(reads);
+    expect(button(root, confirmKey)).toBeUndefined();
+    expect(draft.value).toBe("原题");
+    expect(callStreaming).toHaveBeenCalledTimes(1);
+  } finally {
+    await unmount(chat);
+    root.remove();
+    vi.useRealTimers();
+  }
+});
+
+// REQ: LLM-002
+test("两秒的定时刷新串行等待 2.5 秒的读取，凭据有效时可以确认发送", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  const { root, chat } = mountChat();
+  try {
+    await sendOriginalQuestion(root, "");
+    await vi.waitFor(() => expect(button(root, confirmKey)).toHaveProperty("disabled", false));
+    const respond = call.getMockImplementation()!;
+    let total = 0;
+    let inflight = 0;
+    let parallel = 0;
+    call.mockImplementation(async (name, args) => {
+      if (name !== "llm.config-list") return respond(name, args);
+      total += 1;
+      parallel = Math.max(parallel, ++inflight);
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      inflight -= 1;
+      return respond(name, args);
+    });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect([total, parallel]).toEqual([1, 1]);
+    expect(button(root, confirmKey)).toHaveProperty("disabled", true);
+    await vi.advanceTimersByTimeAsync(600);
+    await clickReady(root, confirmKey);
+    expect(callStreaming).toHaveBeenCalledTimes(2);
+    expect(qaArgs()).toMatchObject({
+      expected_model: { config_id: "local-id" }, current: true, current_confirmation: credential,
+    });
+  } finally {
+    await unmount(chat);
+    root.remove();
+    vi.useRealTimers();
+  }
+});
+
+// REQ: SEC-006
+// REQ: LLM-002
+test("首读超时后可由用户主动重读，旧回包不能更改已核实的去向", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  const respond = call.getMockImplementation()!;
+  let completeFirst!: (value: unknown) => void;
+  const hanging = new Promise((resolve) => { completeFirst = resolve; });
+  let reads = 0;
+  call.mockImplementation((name, args) =>
+    name === "llm.config-list" && ++reads === 1 ? hanging : respond(name, args));
+  const { root, chat } = mountChat(null);
+  try {
+    const draft = labeled<HTMLTextAreaElement>(root, "qa.input");
+    editValue(draft, "原题", "input");
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(button(root, "qa.model.refresh")).toBeDefined();
+    expect(button(root, "qa.send")).toHaveProperty("disabled", true);
+    enter(draft);
+    expect(callStreaming).not.toHaveBeenCalled();
+    expect(reads).toBe(1);
+    call.mockClear();
+    click(root, "qa.model.refresh");
+    await vi.waitFor(() => expect(button(root, "qa.send")).toHaveProperty("disabled", false));
+    expect(call).toHaveBeenCalledWith("llm.config-list", {});
+    expect(reads).toBe(2);
+    completeFirst(ok({ configs: [] }));
+    await tick();
+    expect(modelBadge(button(root, "qa.send")!)?.getAttribute("data-qa-model-id")).toBe("local-id");
+    expect(draft.value).toBe("原题");
+  } finally {
+    completeFirst(ok({ configs: [] }));
+    await unmount(chat);
+    root.remove();
+    vi.useRealTimers();
+  }
 });
 
 async function listenOnLoopback() {

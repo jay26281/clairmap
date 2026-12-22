@@ -31,7 +31,47 @@ function restrictedDependency(specifier: string): boolean {
   return /(?:^|\/)(?:ipc|qa-send|qa-state\.svelte)(?:\.ts)?$/.test(path) || path.startsWith("@tauri-apps/");
 }
 
+function unwrap(expression: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression)
+    || ts.isTypeAssertionExpression(expression) || ts.isNonNullExpression(expression)
+    || ts.isSatisfiesExpression(expression)) {
+    expression = expression.expression;
+  }
+  return expression;
+}
+
+function isGlobal(expression: ts.Expression): boolean {
+  let root = unwrap(expression);
+  while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = unwrap(root.expression);
+  return ts.isIdentifier(root) && ["window", "globalThis", "self"].includes(root.text);
+}
+
+function publishesGlobal(node: ts.Node, path: string): boolean {
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+    && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+    const target = unwrap(node.left);
+    // 布局 worker 的消息入口只接收布局请求。
+    if (path === "./layout.worker.ts" && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isPropertyAccessExpression(target)
+      && ts.isIdentifier(target.expression) && target.expression.text === "self" && target.name.text === "onmessage") {
+      return false;
+    }
+    return (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) && isGlobal(target);
+  }
+  if (!ts.isCallExpression(node) || !node.arguments[0]) return false;
+  const callee = unwrap(node.expression);
+  if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee)) return false;
+  const host = unwrap(callee.expression);
+  if (!ts.isIdentifier(host)) return false;
+  const name = ts.isPropertyAccessExpression(callee) ? callee.name.text
+    : ts.isStringLiteralLike(callee.argumentExpression) ? callee.argumentExpression.text : undefined;
+  if (!name) return false;
+  return (host.text === "Object" && ["assign", "defineProperty", "defineProperties"].includes(name)
+    || host.text === "Reflect" && ["defineProperty", "set"].includes(name)) && isGlobal(node.arguments[0]);
+}
+
 // 唯一出口检查核对命令字面量、受限模块的静态和动态导入、已知发送入口的越界引用和别名，以及出口导出项。
+// 向全局属性发布数据或回调也会被拒绝，避免换一个局部名称就能留用发送回调和参数。
 // 这项检查无法可靠判定运行时拼接出的命令名、计算得到的属性名或 eval 生成的代码。
 // 通用 IPC 仍会按白名单校验命令，Rust 桥仍要求问答走专属流式通道。其余动态写法由代码评审检查。
 function violations(files: Record<string, string>): string[] {
@@ -71,6 +111,7 @@ function violations(files: Record<string, string>): string[] {
       }
 
       function visit(node: ts.Node): void {
+        if (publishesGlobal(node, path)) fail(`不得写入全局属性：${node.getText(source)}`);
         if (path !== exit && ts.isStringLiteralLike(node) && node.text === askCommand) fail(askCommand);
         if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
           const specifier = node.arguments[0];
@@ -122,6 +163,17 @@ function violations(files: Record<string, string>): string[] {
         if (value.type === "ImportExpression") {
           const source = value.source as { type?: string; value?: unknown } | undefined;
           checkDynamicImport(source?.type === "Literal" ? source.value : undefined);
+        }
+        if ((value.type === "AssignmentExpression" || value.type === "CallExpression")
+          && typeof value.start === "number" && typeof value.end === "number") {
+          const expression = text.slice(value.start, value.end);
+          if (/\b(?:window|globalThis|self)\b/.test(expression)) {
+            const snippet = ts.createSourceFile(path, `(${expression})`, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+            const statement = snippet.statements[0];
+            if (statement && ts.isExpressionStatement(statement) && publishesGlobal(unwrap(statement.expression), path)) {
+              fail(`不得写入全局属性：${expression}`);
+            }
+          }
         }
         if (value.type === "Identifier" && typeof value.name === "string" && owners.has(value.name)) fail(value.name);
         for (const child of Object.values(value)) inspectTemplate(child);
@@ -187,4 +239,27 @@ test("检查挡住用动态模块依赖和模板类型取得底层 IPC", () => {
     '</script>',
   ].join("\n")));
   expect(violations(files)).toContainEqual(expect.stringContaining("动态导入"));
+});
+
+// REQ: LLM-002
+test.each([
+  "window.repeatLastQuestion = callback;",
+  "globalThis.lastQuestionArgs = params;",
+  "self['lastQuestionArgs'] = params;",
+  "Object.assign(window, { callback, params });",
+  "Object.defineProperty(globalThis, 'callback', { value: callback });",
+  "Reflect.defineProperty(self, 'params', { value: params });",
+])("检查拦住向全局发布回调或参数 %s", (publication) => {
+  const file = "./qa-state.svelte.ts";
+  const files = change(file, (source) => `${source}
+function fixture(callback: () => void, params: object) { ${publication} }
+`);
+  expect(violations(files)).toContainEqual(expect.stringContaining("全局属性"));
+});
+
+// REQ: LLM-002
+test("组件模板的事件入口也不能发布全局回调", () => {
+  const files = change(panel, (source) => source.replace("  <QaChat compact",
+    '  <button type="button" onclick={() => { window.repeatLastQuestion = () => {}; }}>夹具</button>\n  <QaChat compact'));
+  expect(violations(files)).toContainEqual(expect.stringContaining("全局属性"));
 });

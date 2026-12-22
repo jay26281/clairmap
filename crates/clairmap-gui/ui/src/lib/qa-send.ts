@@ -14,6 +14,20 @@ function dispatch(params: QaAskParams, onEvent: (event: QaStreamEvent) => void, 
   }));
 }
 
-export function sendWithDisplayedTarget(owner: symbol, intent: Parameters<typeof runDisplayedQaRequest>[1]): Promise<boolean> {
-  return runDisplayedQaRequest(owner, intent, dispatch);
+export async function sendWithDisplayedTarget(owner: symbol, intent: Parameters<typeof runDisplayedQaRequest>[1]): Promise<boolean> {
+  // 此回调只属于当次显示核对，开始发送或退出后都作废。
+  let canDispatch = true;
+  try {
+    return await runDisplayedQaRequest(owner, intent, (params, onEvent, token) => {
+      if (!canDispatch) {
+        return Promise.resolve({
+          ok: false, error: { code: "CONFLICT", message: "这次问答发送已结束，请重新核对去向。" }, notices: [], suggestions: [],
+        });
+      }
+      canDispatch = false;
+      return dispatch(params, onEvent, token);
+    });
+  } finally {
+    canDispatch = false;
+  }
 }

@@ -27,6 +27,8 @@ type DisplayedComposer = Omit<QaComposer, "owner"> & DispatchOptions & { clearDr
 type ReadDisplay = (inheritedConfigId?: string) => DisplayedComposer | undefined;
 type SendIntent = { kind: "ask" } | { kind: "regenerate"; turnId: string } | { kind: "confirm" };
 type SendQuestion = (params: QaAskParams, onEvent: (event: QaStreamEvent) => void, token: string) => Promise<Outcome<QaTurn | QaTerminal>>;
+// 与核心签发的凭据有效期一致。核心仍以签发时间为准。
+const currentConfirmationLifetimeMs = 5 * 60_000;
 
 const displays = new Map<symbol, { project: string | null; read: ReadDisplay }>();
 
@@ -49,7 +51,7 @@ export const qa = $state({
   token: null as string | null,
   /** 发出去被拒（没开始）的题目放回输入框（“保留题目”）。 */
   restore: null as Pick<QaComposer, "owner" | "question"> | null,
-  currentRetry: null as { project: string; conversation: string; owner: symbol; key: string; request: AskRequest; credential: string } | null,
+  currentRetry: null as { project: string; conversation: string; owner: symbol; key: string; request: AskRequest; credential: string; expiresAt: number } | null,
   error: null as Failure,
   busy: false,
   /** 点开引用后核心说已失效的：轮 ID + 引用 ID。 */
@@ -243,6 +245,7 @@ function token(): string {
 export function canRetryCurrent(composer: QaComposer & Partial<Pick<DispatchOptions, "expectedModel">>): boolean {
   const pending = qa.currentRetry;
   return pending !== null && pending.owner === composer.owner &&
+    Date.now() < pending.expiresAt &&
     same(pending.project) && pending.conversation === qa.current &&
     pending.key === composerKey(composer) &&
     (!composer.expectedModel || confirmationKey(pending.request.expected_model) === confirmationKey(composer.expectedModel));
@@ -339,6 +342,7 @@ async function send(
     },
     qa.token,
   );
+  const expiresAt = Date.now() + currentConfirmationLifetimeMs;
   qa.busy = false;
   qa.token = null;
   if (!same(project)) {
@@ -365,7 +369,7 @@ async function send(
     if (draftAtSend === draftRevision) qa.restore = { owner, question: request.question };
     const credential = currentConfirmation(rejected);
     if (credential && revision === confirmationRevision) {
-      qa.currentRetry = { project, conversation, owner, key, request, credential };
+      qa.currentRetry = { project, conversation, owner, key, request, credential, expiresAt };
     }
   }
   return true;
