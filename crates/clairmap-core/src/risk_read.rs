@@ -160,6 +160,7 @@ mod tests {
             value: mention.row.normalized.clone(),
             attributes: mention.row.attributes.clone(),
             confidence: mention.row.confidence,
+            example: mention.row.example,
         }
     }
 
@@ -181,7 +182,7 @@ mod tests {
                         (left.into(), account("root", Some("current-user@host"))),
                         (right.into(), account("root", Some("other-user@host"))),
                     ]),
-                    account_supports: BTreeMap::from([("root".into(), BTreeSet::new())]),
+                    account_supports: BTreeMap::from([("root".into(), AccountSupports::default())]),
                     mentions: vec![local],
                     ..RiskSnapshot::default()
                 };
@@ -264,8 +265,8 @@ mod tests {
         secret_entity.kind = EntityType::Credential;
         let left = support("left-support", "doc-a", "left", "?doc:doc-a#same-user");
         let account_supports = BTreeMap::from([
-            ("left".into(), BTreeSet::new()),
-            ("right".into(), BTreeSet::new()),
+            ("left".into(), AccountSupports::default()),
+            ("right".into(), AccountSupports::default()),
         ]);
         let supports = [
             account_support(&left, "left"),
@@ -371,7 +372,7 @@ mod tests {
                 .read(|global| {
                     Ok(p.session.db.read(|view| {
                         Ok(graph::with_risk_snapshot(view, global, |snapshot| {
-                            let mut counts = (0, 0);
+                            let mut counts = (0, 0, 0);
                             resolve::risk_account_supports(
                                 snapshot,
                                 [canonical].into_iter(),
@@ -379,6 +380,7 @@ mod tests {
                                 |support| {
                                     if support.document == first {
                                         counts.0 += 1;
+                                        counts.2 += usize::from(support.example);
                                     }
                                     if support.document == many {
                                         counts.1 += 1;
@@ -394,7 +396,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
         };
-        assert_eq!(read(), (1, 260), "支持跨页时须全部读到");
+        assert_eq!(read(), (1, 260, 0), "支持跨页时须全部读到");
         for (label, retired, generation, revision_delta) in [
             ("退役支持", true, 1, 0),
             ("解析代次不符", false, 2, 0),
@@ -403,30 +405,101 @@ mod tests {
             write_tx(&p.session, |tx| {
                 resolve::set_risk_support_fixture(tx, &first, retired, generation, revision_delta)
             });
-            assert_eq!(read(), (0, 260), "{label}不能提供账号值");
+            assert_eq!(read(), (0, 260, 0), "{label}不能提供账号值");
             write_tx(&p.session, |tx| {
                 resolve::set_risk_support_fixture(tx, &first, false, 1, -revision_delta)
             });
         }
-        for (label, retired, example, partial) in [
-            ("退役提及", true, false, false),
-            ("示例提及", false, true, false),
-            ("不完整提及", false, false, true),
-        ] {
+        for (label, retired, partial) in [("退役提及", true, false), ("不完整提及", false, true)]
+        {
             write_tx(&p.session, |tx| {
-                extract::set_risk_mention_fixture(tx, &first, retired, example, partial)
+                extract::set_risk_mention_fixture(tx, &first, retired, false, partial)
             });
-            assert_eq!(read(), (0, 260), "{label}不能提供账号值");
+            assert_eq!(read(), (0, 260, 0), "{label}不能提供账号值");
             write_tx(&p.session, |tx| {
                 extract::set_risk_mention_fixture(tx, &first, false, false, false)
             });
         }
-        assert_eq!(read(), (1, 260));
+        write_tx(&p.session, |tx| {
+            extract::set_risk_mention_fixture(tx, &first, false, true, false)
+        });
+        assert_eq!(read(), (1, 260, 1), "示例提及随示例标记交给账号取值");
         write_tx(&p.session, |tx| {
             ingest::retire_visibility(tx, &first, DocumentVisibility::History)?;
             graph::invalidate_historical_document(tx, &first)
         });
-        assert_eq!(read(), (0, 260), "历史资料不能提供账号值");
+        assert_eq!(read(), (0, 260, 0), "历史资料不能提供账号值");
+    }
+
+    #[test]
+    fn grf_002_split_restores_current_example_only_account_name() {
+        use crate::modules::ingest::test_support::{TestProject, write_tx};
+        use serde_json::json;
+
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let command = |name, args| engine.run_command(name, args).unwrap().data;
+        let add = |text: &str| {
+            let note = command("note.add", json!({"text":text,"no_parse":true}));
+            let doc = note["document_id"].as_str().unwrap().to_owned();
+            graph::stage_paragraphs(&p.session, &doc, 1, false, &[text]);
+            doc
+        };
+        let example = add("username=fictexamplereader");
+        let ordinary = add("username=fictcurrentreader");
+        graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+            command("pipeline.run", json!({"segment":["extract","graph"]}));
+        });
+        write_tx(&p.session, |tx| {
+            extract::set_risk_mention_fixture(tx, &example, false, true, false)
+        });
+        let account = |doc: &str| {
+            command("entity.list", json!({"type":"account","doc":doc}))["items"][0]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let snapshot = || {
+            let ids = HmacIds::new(p.session.keys.id_key());
+            p.runtime
+                .global
+                .read(|global| {
+                    Ok(p.session.db.read(|view| {
+                        Ok(RiskSnapshot::load(
+                            view,
+                            global,
+                            &ids,
+                            &[example.clone(), ordinary.clone()],
+                            || false,
+                        ))
+                    }))
+                })
+                .unwrap()
+                .unwrap()
+                .unwrap()
+        };
+
+        let left = account(&example);
+        let right = account(&ordinary);
+        let detail = command("entity.show", json!({"id":left}));
+        let mention = detail["evidence"][0]["mention_id"].as_str().unwrap();
+        let example_value = detail["entity"]["normalized"].as_str().unwrap();
+        let ordinary_detail = command("entity.show", json!({"id":right}));
+        let ordinary_value = ordinary_detail["entity"]["normalized"].as_str().unwrap();
+        account_value_is(&snapshot(), &left, Some(example_value));
+
+        let merged = command("entity.merge", json!({"a":left,"b":right}));
+        let merged = merged["canonical_entity_ids"][0].as_str().unwrap();
+        let together = snapshot();
+        account_value_is(&together, merged, Some(ordinary_value));
+        together.with_facts(&Dictionaries::default(), |reader| {
+            let supports = &reader.facts().account_supports.unwrap()[merged];
+            assert_eq!(supports.len(), 1, "混合支持只采用非示例用户名");
+            assert_eq!(supports[0].username, Some("fictcurrentreader"));
+        });
+
+        command("entity.split", json!({"id":merged,"mention":[mention]}));
+        account_value_is(&snapshot(), &account(&example), Some(example_value));
     }
 }
 
@@ -623,6 +696,13 @@ struct AccountName {
     cloud_console: bool,
 }
 
+#[derive(Default)]
+struct AccountSupports {
+    has_non_example: bool,
+    names: BTreeSet<AccountName>,
+    values: BTreeMap<String, AccountValue>,
+}
+
 struct Mention {
     row: GraphMention,
     entity: Option<String>,
@@ -655,8 +735,7 @@ struct Relation {
 #[derive(Default)]
 pub(crate) struct RiskSnapshot {
     entities: BTreeMap<String, Entity>,
-    account_supports: BTreeMap<String, BTreeSet<AccountName>>,
-    account_values: BTreeMap<String, AccountValue>,
+    account_supports: BTreeMap<String, AccountSupports>,
     pub account_support_documents: BTreeSet<String>,
     mentions: Vec<Mention>,
     relations: Vec<Relation>,
@@ -940,7 +1019,6 @@ impl RiskSnapshot {
         self.entities.append(&mut related.entities);
         // 两份快照来自同一事务，同一账号的支持在各自读取时已补齐。
         self.account_supports.append(&mut related.account_supports);
-        self.account_values.append(&mut related.account_values);
         self.account_support_documents
             .append(&mut related.account_support_documents);
         self.legacy.append(&mut related.legacy);
@@ -978,15 +1056,23 @@ impl RiskSnapshot {
         }
     }
 
-    /// 逐条合格支持更新代表值，并去重高权限判定所需的名称和属性。
+    /// 每个规范账号优先采用非示例支持，整组都是示例时保留示例上的名称。
     fn record_account_support(&mut self, support: RiskAccountSupport) -> Result<(), SqlError> {
         let canonical = support.canonical.as_str();
-        let names = self
+        let account = self
             .account_supports
             .get_mut(canonical)
             .ok_or_else(|| SqlError::row_shape(0))?;
+        if support.example && account.has_non_example {
+            return Ok(());
+        }
+        if !support.example && !account.has_non_example {
+            account.has_non_example = true;
+            account.names.clear();
+            account.values.clear();
+        }
         let fact = AccountSupportFact::from_value(support.value.as_deref(), &support.attributes);
-        names.insert(AccountName {
+        account.names.insert(AccountName {
             username: fact.username.map(str::to_owned),
             scoped: fact.scoped,
             privileged: fact.privileged,
@@ -1012,7 +1098,7 @@ impl RiskSnapshot {
                 Reverse(support.document.as_str()),
                 Reverse(support.mention.as_str()),
             );
-            if self.account_values.get(id).is_none_or(|choice| {
+            if account.values.get(id).is_none_or(|choice| {
                 let (preferred, scoped, confidence, document, mention) = &choice.priority;
                 priority
                     > (
@@ -1023,7 +1109,7 @@ impl RiskSnapshot {
                         Reverse(mention.0.as_str()),
                     )
             }) {
-                self.account_values.insert(
+                account.values.insert(
                     id.into(),
                     AccountValue {
                         value: value.into(),
@@ -1053,6 +1139,7 @@ impl RiskSnapshot {
                 (
                     id.as_str(),
                     supports
+                        .names
                         .iter()
                         .map(|support| AccountSupportFact {
                             username: support.username.as_deref(),
@@ -1072,11 +1159,10 @@ impl RiskSnapshot {
                 canonical_id: &row.canonical,
                 kind: row.kind,
                 value: match row.kind {
-                    EntityType::Account if self.account_supports.contains_key(&row.canonical) => {
-                        self.account_values
-                            .get(id)
-                            .map(|choice| choice.value.as_str())
-                    }
+                    EntityType::Account => match self.account_supports.get(&row.canonical) {
+                        Some(account) => account.values.get(id).map(|choice| choice.value.as_str()),
+                        None => row.value.as_deref(),
+                    },
                     EntityType::Credential
                     | EntityType::PrivateKey
                     | EntityType::AccessKey

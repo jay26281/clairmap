@@ -289,11 +289,12 @@ impl<'a> Index<'a> {
             .or_else(|| self.canonical_entities.get(id)?.first().copied())
     }
 
+    fn current_account_supports(&self, id: &str) -> Option<&'a [AccountSupportFact<'a>]> {
+        self.facts.account_supports?.get(id).map(Vec::as_slice)
+    }
+
     pub fn account_supports(&self, id: &str) -> impl Iterator<Item = AccountSupportFact<'a>> + '_ {
-        let current = self
-            .facts
-            .account_supports
-            .and_then(|supports| supports.get(id));
+        let current = self.current_account_supports(id);
         current.into_iter().flatten().copied().chain(
             self.canonical_entities
                 .get(id)
@@ -302,6 +303,19 @@ impl<'a> Index<'a> {
                 .flatten()
                 .map(|entity| AccountSupportFact::from_value(entity.value, entity.attributes)),
         )
+    }
+
+    pub fn weak_password_usernames(&self, id: &str) -> impl Iterator<Item = &'a str> + '_ {
+        let current = self.current_account_supports(id);
+        let representative = current
+            .is_none()
+            .then(|| self.entity(id)?.value.map(super::graph::username))
+            .flatten();
+        current
+            .into_iter()
+            .flatten()
+            .filter_map(|support| support.username)
+            .chain(representative)
     }
 
     pub fn state_allows(&self, item: Mention<'_>) -> bool {

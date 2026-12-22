@@ -385,6 +385,7 @@ pub(crate) struct RiskAccountMention {
     pub(crate) created_hlc: i64,
     pub(crate) revision: i64,
     pub(crate) revision_by: String,
+    pub(crate) example: bool,
 }
 
 pub(crate) fn risk_account_mentions(
@@ -394,9 +395,9 @@ pub(crate) fn risk_account_mentions(
     let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(
         "SELECT m.mention_id,m.document_id,m.normalized,m.attributes,m.confidence,m.created_hlc,
-                coalesce(m.updated_hlc,m.created_hlc),coalesce(m.updated_by,m.created_by)
+                coalesce(m.updated_hlc,m.created_hlc),coalesce(m.updated_by,m.created_by),m.example
          FROM json_each(?1) j CROSS JOIN ext_mention m ON m.mention_id=j.value
-         WHERE m.entity_type='account' AND m.deleted=0 AND m.example=0 AND m.partial=0",
+         WHERE m.entity_type='account' AND m.deleted=0 AND m.partial=0",
         &[ids.as_str().into()],
         |row| {
             let confidence = row.get_f64(4)?;
@@ -413,6 +414,7 @@ pub(crate) fn risk_account_mentions(
                 created_hlc: row.get_i64(5)?,
                 revision: row.get_i64(6)?,
                 revision_by: row.get_text(7)?,
+                example: row.get_i64(8)? != 0,
             })
         },
     )

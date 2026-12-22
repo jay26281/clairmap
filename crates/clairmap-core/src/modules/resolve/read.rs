@@ -618,6 +618,7 @@ pub(crate) struct RiskAccountSupport {
     pub(crate) value: Option<String>,
     pub(crate) attributes: Vec<clairmap_contracts::ontology::AttributePair>,
     pub(crate) confidence: f32,
+    pub(crate) example: bool,
 }
 
 /// 在同一读事务中逐页交付合格支持，资料发布证明沿用图谱读快照。
@@ -687,10 +688,10 @@ pub(crate) fn risk_account_supports<'a>(
                 )?;
                 if !matches
                     || slot.generation != generation
-                    || mention.attributes.iter().any(|attribute| {
-                        matches!(attribute.name.as_str(), "example" | "partial")
-                            && attribute.value == "true"
-                    })
+                    || mention
+                        .attributes
+                        .iter()
+                        .any(|attribute| attribute.name == "partial" && attribute.value == "true")
                 {
                     continue;
                 }
@@ -702,6 +703,10 @@ pub(crate) fn risk_account_supports<'a>(
                     value: mention.normalized.clone(),
                     attributes: mention.attributes.clone(),
                     confidence: mention.confidence,
+                    example: mention.example
+                        || mention.attributes.iter().any(|attribute| {
+                            attribute.name == "example" && attribute.value == "true"
+                        }),
                 })?;
             }
             if !more {

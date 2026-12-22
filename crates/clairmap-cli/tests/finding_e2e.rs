@@ -356,6 +356,122 @@ fn grf_002_weak_password_uses_the_current_account_after_split() {
     assert_eq!(current[0]["subkind"], "equals_account");
 }
 
+fn equals_account_findings(sandbox: &Sandbox) -> usize {
+    active_findings(sandbox, "default_or_weak_password")
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["subkind"] == "equals_account")
+        .count()
+}
+
+#[test]
+fn grf_002_equals_account_uses_every_current_username_in_either_order() {
+    for reverse in [false, true] {
+        let Some(sandbox) = production("equals-current-usernames") else {
+            return;
+        };
+        // 每份资料的口令只匹配另一边的用户名，第二个口令带规则包中的后缀。
+        let fixtures = [
+            ("a.json", "fictwillowoperator", "fictsprucereviewer@123"),
+            ("b.json", "fictsprucereviewer", "fictwillowoperator"),
+        ];
+        let order = if reverse { [1, 0] } else { [0, 1] };
+        let [left, right] = order.map(|i| {
+            let (file, user, password) = fixtures[i];
+            let doc = import_account(&sandbox, file, user, password);
+            account_in_document(&sandbox, &doc)
+        });
+        recompute_findings(&sandbox, true);
+        assert_eq!(equals_account_findings(&sandbox), 0);
+        let merged = sandbox.json_data(&["entity", "merge", &left.id, &right.id]);
+        for all in [false, true] {
+            recompute_findings(&sandbox, all);
+            assert_eq!(
+                equals_account_findings(&sandbox),
+                2,
+                "合并后两个当前用户名都应参与 equals_account"
+            );
+        }
+        let canonical = merged["canonical_entity_ids"][0].as_str().unwrap();
+        sandbox.json_data(&["entity", "split", canonical, "--mention", &left.mention]);
+        for all in [false, true] {
+            recompute_findings(&sandbox, all);
+            assert_eq!(
+                equals_account_findings(&sandbox),
+                0,
+                "拆开后只用各自的用户名"
+            );
+        }
+    }
+}
+
+#[test]
+fn grf_002_example_account_split_preserves_d190_findings() {
+    let Some(sandbox) = production("split-example-account") else {
+        return;
+    };
+    let pack = sandbox.src().join("fixture-account-examples.rules.toml");
+    std::fs::write(
+        &pack,
+        r#"
+format_version = 1
+id = "fixture.account-examples"
+name = "虚构示例账号"
+version = "1.0.0"
+rules = []
+
+[[example_ranges]]
+type = "account"
+method = "exact"
+value = "fict-example-reader@192.0.2.81"
+description = "虚构示例用户名"
+"#,
+    )
+    .unwrap();
+    sandbox.run(&["rule", "import", &path_arg(&pack)]).success();
+    let example = import_scoped_account(
+        &sandbox,
+        "sample.json",
+        "fict-example-reader",
+        "xxx",
+        Some("192.0.2.81"),
+    );
+    let ordinary = import_account(&sandbox, "ordinary.json", "fictcurrentreader", "");
+    let sample_account = account_in_document(&sandbox, &example);
+    let ordinary_account = account_in_document(&sandbox, &ordinary);
+    let mentions = sandbox.json_data(&["mention", "list", "--doc", &example, "--mask"]);
+    let accounts: Vec<_> = mentions["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|mention| mention["type"] == "account")
+        .collect();
+    assert_eq!(accounts.len(), 1);
+    assert!(
+        accounts[0]["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag == "example")
+    );
+
+    recompute_findings(&sandbox, true);
+    let before = finding_state(&sandbox);
+    let listed = active_findings(&sandbox, "plaintext_credential");
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["example_only"], true);
+    assert_eq!(listed[0]["severity"], "medium");
+    merge_then_split_account(&sandbox, &sample_account, &ordinary_account);
+    assert_eq!(
+        finding_state(&sandbox),
+        before,
+        "只含示例的资料拆开后继续按 D190 判定"
+    );
+    recompute_findings(&sandbox, true);
+    assert_eq!(finding_state(&sandbox), before);
+}
+
 #[derive(Debug, PartialEq)]
 struct FindingState {
     id: String,
