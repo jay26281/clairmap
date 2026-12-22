@@ -180,17 +180,32 @@ pub struct ExtractStatus {
 /// 旧版提示做的规则命中判断（`hit_judge`）的提醒。已有结果不变，重抽之后不再沿用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OutdatedJudgements {
-    /// 至多有几份资料要重跑。只看判断缓存，命中已经不在的资料也算在内。
+    /// 至多有几份资料要重跑。没有逐处核对，命中已经不在的资料也算在内；`blocked` 里的不算。
     pub documents: u64,
+    /// 现在没法重判的资料，按原因计数。照命令做完以后，这些仍会留着。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<OutdatedJudgementBlockCount>,
     /// 列出逐份要跑的命令。
     pub command: String,
 }
 
+/// 一种原因下现在没法重判的资料数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgementBlockCount {
+    pub reason: OutdatedJudgementBlock,
+    pub count: u64,
+}
+
 impl OutdatedJudgements {
-    pub fn new(documents: u64, project: Option<&str>) -> Self {
+    pub fn new(
+        documents: u64,
+        blocked: Vec<OutdatedJudgementBlockCount>,
+        project: Option<&str>,
+    ) -> Self {
         let project = project_option(project);
         Self {
             documents,
+            blocked,
             command: format!("clairmap extract status{project} --outdated-judgements"),
         }
     }
@@ -211,12 +226,14 @@ pub struct OutdatedJudgementList {
     pub unpublished: u64,
     /// 要重跑的资料，至多 20 份。
     pub items: Vec<OutdatedJudgementDocument>,
-    /// 核对过的资料里，旧记录对应的命中都已不在、只要重抽一次清掉的份数。
+    /// 核对过的资料里，旧记录对应的命中都已不在、重抽一次就不再提示的份数。
     pub leftover_documents: u64,
     /// 其中前 20 份与各自要跑的命令。
     pub leftovers: Vec<OutdatedJudgementLeftover>,
-    /// 核对过的资料里，按当前规则抽取仍不完整（截断或有丢弃）、重判不了的份数。旧记录保留。
-    pub incomplete_documents: u64,
+    /// 现在没法重判的份数，不算进 `documents`。旧记录保留，以后抽得完整时再提示重判。
+    pub blocked_documents: u64,
+    /// 其中前 20 份与各自的原因。
+    pub blocked: Vec<OutdatedJudgementBlocked>,
 }
 
 impl OutdatedJudgementList {
@@ -246,8 +263,30 @@ pub struct OutdatedJudgementDocument {
 pub struct OutdatedJudgementLeftover {
     /// 文档 ID。
     pub document_id: String,
-    /// 重抽一次就清掉。
+    /// 重抽一次就不再提示。
     pub command: String,
+}
+
+/// 一份现在重判不了的资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgementBlocked {
+    /// 文档 ID。
+    pub document_id: String,
+    pub reason: OutdatedJudgementBlock,
+}
+
+/// 旧判断现在重判不了的原因。
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OutdatedJudgementBlock {
+    /// 没有解析结果。
+    NotParsed,
+    /// 按当前规则抽取，结果被截断或有丢弃。
+    ExtractIncomplete,
+    /// 按当前规则抽取，放宽扫描没做完。
+    RelaxedIncomplete,
 }
 
 fn project_option(project: Option<&str>) -> String {

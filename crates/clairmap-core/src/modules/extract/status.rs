@@ -8,8 +8,8 @@ use clairmap_contracts::common::{Evidence, Span};
 use clairmap_contracts::extract_cmd::{
     DocExtraction, ExtractStatus, FlagCounts, MentionDetail, MentionDisplayV1, MentionFlag,
     MentionList, MentionListParams, MentionProjectionVersion, MentionRow, MentionShowOutput,
-    OutdatedJudgementDocument, OutdatedJudgementLeftover, OutdatedJudgementList,
-    OutdatedJudgements, TagCount, TypeCount,
+    OutdatedJudgementBlockCount, OutdatedJudgementBlocked, OutdatedJudgementDocument,
+    OutdatedJudgementLeftover, OutdatedJudgementList, OutdatedJudgements, TagCount, TypeCount,
 };
 use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention, MentionPart};
 use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
@@ -102,19 +102,35 @@ pub(crate) fn status_configured(
         db_canon_v: meta_number(view, "canon_v")?,
         db_ontology_revision: meta_number(view, "ontology_revision")?,
         yara_rules: active.ruleset.yara_rules().len() as u32,
-        outdated_judgements: outdated_judgements(view)?,
+        outdated_judgements: outdated_judgements(view, global, options)?,
         outdated_judgement_list: None,
     })
 }
 
-/// 旧版提示做的模型判断，只看判断缓存。逐份核对见 [`outdated_judgement_list`]。
-fn outdated_judgements(view: &Query<'_>) -> Result<Option<OutdatedJudgements>, SqlError> {
-    let documents = super::judgement::legacy_documents(view)?.len() as u64;
-    if documents == 0 {
+/// 旧版提示做的模型判断，只看判断缓存与抽取状态。逐份核对见 [`outdated_judgement_list`]。
+fn outdated_judgements(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    options: RulesetOptions,
+) -> Result<Option<OutdatedJudgements>, SqlError> {
+    let revision = super::rule_version::global_rule_revision(global)?;
+    let found = super::judgement::legacy_documents(view, (&revision, options))?;
+    if found.open.is_empty() && found.blocked.is_empty() {
         return Ok(None);
     }
+    let mut blocked = std::collections::BTreeMap::new();
+    for (_, reason) in &found.blocked {
+        *blocked.entry(*reason).or_default() += 1;
+    }
     let project = meta_get(view, "project_id")?;
-    Ok(Some(OutdatedJudgements::new(documents, project.as_deref())))
+    Ok(Some(OutdatedJudgements::new(
+        found.open.len() as u64,
+        blocked
+            .into_iter()
+            .map(|(reason, count)| OutdatedJudgementBlockCount { reason, count })
+            .collect(),
+        project.as_deref(),
+    )))
 }
 
 /// 逐份核对：哪几份要重跑、按什么顺序跑。没有时为空。
@@ -126,7 +142,7 @@ pub(crate) fn outdated_judgement_list(
     let revision = super::rule_version::global_rule_revision(global)?;
     let limit = OutdatedJudgementList::LISTED;
     let found = super::judgement::outdated(view, (&revision, options), limit)?;
-    if found.items.is_empty() && found.leftovers.is_empty() && found.incomplete == 0 {
+    if found.items.is_empty() && found.leftovers.is_empty() && found.blocked.is_empty() {
         return Ok(None);
     }
     // 写上项目 ID，切换当前项目之后照抄命令仍指向这个项目。
@@ -141,7 +157,16 @@ pub(crate) fn outdated_judgement_list(
         unjudged: sum(|state| state.unjudged),
         unpublished: sum(|state| state.unpublished),
         leftover_documents: found.leftovers.len() as u64,
-        incomplete_documents: found.incomplete,
+        blocked_documents: found.blocked.len() as u64,
+        blocked: found
+            .blocked
+            .into_iter()
+            .take(limit)
+            .map(|(document_id, reason)| OutdatedJudgementBlocked {
+                document_id,
+                reason,
+            })
+            .collect(),
         items: found
             .items
             .into_iter()

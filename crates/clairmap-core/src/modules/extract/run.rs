@@ -36,6 +36,7 @@ use clairmap_rules::engine::{
 
 use super::backend::{MatchBackend, RulesetBackend};
 use super::commit::{self, ExtractCommit, FactProducer};
+use super::judgement::Coverage;
 use super::rule_version::{RuleProof, save_extraction};
 use super::ruleset::{RulesetOptions, active_ruleset_with_options};
 use super::store::{self, DocState};
@@ -1337,10 +1338,12 @@ fn commit_batch(
         if publish_replayed {
             relaxed::publish_true(tx, &scan, on_commit)?;
         }
-        // 放宽候选也写全了才清理。没做完的扫描按空集合提交，那时对不上不等于命中不在。
-        if complete && matches!(relaxed, RelaxedScan::Complete(_) | RelaxedScan::Skipped) {
-            super::judgement::drop_unused_legacy(tx, document_id, generation)?;
-        }
+        let coverage = match relaxed {
+            _ if !complete => Coverage::Partial,
+            RelaxedScan::Complete(_) | RelaxedScan::Skipped => Coverage::Full,
+            RelaxedScan::Truncated | RelaxedScan::Failed(_) => Coverage::StrictOnly,
+        };
+        super::judgement::settle_legacy(tx, document_id, generation, coverage)?;
         if complete {
             crate::modules::llm::run::retry_stale_judgement(tx, document_id, generation)?;
         }
@@ -2224,13 +2227,21 @@ mod tests {
             blocks(DOC_A, &["192.0.2.1", "口令 → Invented!"]),
             Vec::new(),
         );
+        // 旧版判断还提不提示；提示的话，是不是现在重判不了。
         let legacy = || {
             with_view(session, |view| {
-                super::super::judgement::read(view, DOC_A)
-                    .expect("读判断缓存")
-                    .has_legacy()
+                let text = meta_get(view, &format!("ext_hit_judgement_cache_v1:{DOC_A}"))
+                    .expect("读判断缓存")?;
+                Some(if text.contains(r#""hold":"blocked""#) {
+                    "blocked"
+                } else if text.contains(r#""hold":"unused""#) {
+                    "unused"
+                } else {
+                    "open"
+                })
             })
         };
+        let mut before = None;
         for (scan, key) in [
             (None, "relaxed_truncated"),
             (Some(ExtractError::Timeout), "relaxed_timeout"),
@@ -2257,8 +2268,9 @@ mod tests {
                 with_view(session, |view| pending_levels(view, DOC_A).expect("待判断")),
                 [1]
             );
-            // 旧版判断里和当前命中都对不上的条目：完整扫描清掉，没做完的扫描不能动它。
-            assert!(!legacy(), "完整扫描之后没有用不上的旧条目");
+            // 和当前命中都对不上的旧版判断：完整扫描之后不再提示，没做完的扫描说不准，照旧提示。
+            assert_eq!(legacy(), before, "完整扫描之后不提示用不上的旧条目");
+            before = Some("unused");
             session
                 .db
                 .write(OpSpec::new(AuditAction::Extract, session.via), |tx| {
@@ -2301,7 +2313,11 @@ mod tests {
                     .expect("候选已清空"))
                 .is_empty()
             );
-            assert!(legacy(), "放宽候选没写全，不能清理旧条目");
+            assert_eq!(
+                legacy(),
+                Some("blocked"),
+                "放宽候选没写全，说明现在重判不了"
+            );
             let events = extract_events(session);
             assert_eq!(events.last().expect("抽取结束").1[key], 1);
         }

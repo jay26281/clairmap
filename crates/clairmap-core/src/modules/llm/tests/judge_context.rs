@@ -1,7 +1,8 @@
 //! 命中判断送出的上下文只含命中所在行，并且按类型给误报说明。
 
 use clairmap_contracts::extract_cmd::{
-    ExtractStatus, ExtractSummary, MentionList, OutdatedJudgementList, OutdatedJudgements,
+    ExtractStatus, ExtractSummary, MentionList, OutdatedJudgementBlock, OutdatedJudgementList,
+    OutdatedJudgements,
 };
 use clairmap_contracts::ir::BlockKind;
 
@@ -421,17 +422,19 @@ fn llm_006_failed_or_cancelled_judgements_keep_the_notice() {
     assert_eq!(fixture.outdated(), None);
 }
 
-/// 换掉一份资料的正文，原来的命中不再存在，也还没重抽。
-fn replace_text(engine: &Engine, doc: &str) {
+const NO_HITS: &str = "换过的正文，没有口令。";
+
+/// 换掉一份资料的正文，还没重抽。
+fn replace_text(engine: &Engine, doc: &str, generation: u32, text: &str) {
     let rt = engine.runtime().unwrap();
     let session =
         project::open_session_for_write(&rt.project_env(), &rt.default_project_id).unwrap();
     crate::modules::graph::stage_model_blocks(
         &session,
         doc,
-        2,
+        generation,
         false,
-        &[(None, BlockKind::Paragraph, "换过的正文，没有口令。")],
+        &[(None, BlockKind::Paragraph, text)],
     );
 }
 
@@ -480,7 +483,7 @@ fn llm_006_documents_without_the_judged_hits_are_skipped_and_can_be_cleared() {
     let real = docs.pop().expect("排在最后的一份");
     // 抽取会把排着的一起做完，所以全部判过之后再换正文。
     for doc in &docs {
-        replace_text(&fixture.engine, doc);
+        replace_text(&fixture.engine, doc, 2, NO_HITS);
     }
     assert_eq!(notice(&fixture.engine).unwrap().documents, 22);
 
@@ -496,43 +499,93 @@ fn llm_006_documents_without_the_judged_hits_are_skipped_and_can_be_cleared() {
 }
 
 #[test]
-fn llm_006_unused_entries_go_with_the_first_extraction_and_waiting_ones_stay() {
-    // 同一份资料里一处命中没了、一处还在：重抽只清掉没了的那处，暂不发布的放宽命中还等着重判。
+fn llm_006_unused_entries_go_quiet_and_come_back_with_the_hit() {
+    // 一处命中没了、一处还在：重抽之后只提示还在的那处，暂不发布的放宽命中不能跟着没了。
     let fixture = upgraded();
-    let rt = fixture.engine.runtime().unwrap();
-    let session =
-        project::open_session_for_write(&rt.project_env(), &rt.default_project_id).unwrap();
-    let entries = || {
-        let key = format!("ext_hit_judgement_cache_v1:{}", fixture.doc);
-        let text = session
-            .db
-            .read(|view| crate::infra::db::meta_get(view, &key))
-            .unwrap()
-            .unwrap();
-        serde_json::from_str::<serde_json::Map<String, Value>>(&text)
-            .unwrap()
-            .len()
-    };
-    assert_eq!(entries(), 2);
     let kept = format!("这次口令我觉得应继续沿用旧值 {PUBLISHED}，随后轮换。");
-    crate::modules::graph::stage_model_blocks(
-        &session,
-        &fixture.doc,
-        2,
-        false,
-        &[(None, BlockKind::Paragraph, &kept)],
-    );
-    let list = fixture.outdated().expect("要有提示");
-    assert!(list.items.is_empty() || list.items[0].needs_extract);
-    let _: Value = ok(&fixture.engine, "extract.run", json!({"doc": fixture.doc}));
+    replace_text(&fixture.engine, &fixture.doc, 2, &kept);
+    let extract = || {
+        let _: Value = ok(&fixture.engine, "extract.run", json!({"doc": fixture.doc}));
+    };
+    extract();
     assert!(!fixture.published());
-    assert_eq!(entries(), 1);
     let list = fixture.outdated().expect("放宽命中还没重判");
     assert_eq!((list.documents, list.hits, list.unpublished), (1, 1, 1));
     let [command] = list.items[0].commands.as_slice() else {
         panic!("已经重抽过，只剩判断一步");
     };
+
+    // 命中全没了就不再提示；同样的命中回来，还没重判，提示也要回来。
+    replace_text(&fixture.engine, &fixture.doc, 3, NO_HITS);
+    extract();
+    assert_eq!(fixture.outdated(), None);
+    replace_text(&fixture.engine, &fixture.doc, 4, &kept);
+    extract();
+    assert!(!fixture.published());
+    assert_eq!(fixture.outdated().as_ref(), Some(&list));
+
     follow(&fixture.engine, command);
+    assert!(fixture.published());
+    assert_eq!(fixture.outdated(), None);
+}
+
+#[test]
+fn llm_006_documents_that_cannot_be_judged_again_are_counted_apart() {
+    let fixture = upgraded();
+    let rt = fixture.engine.runtime().unwrap();
+    let session =
+        project::open_session_for_write(&rt.project_env(), &rt.default_project_id).unwrap();
+    let write = |change: &dyn Fn(&mut Tx<'_>) -> Result<(), SqlError>| {
+        session
+            .db
+            .write(OpSpec::new(AuditAction::Extract, session.via), |tx| {
+                change(tx)
+            })
+            .unwrap();
+    };
+    let counts = || {
+        let notice = notice(&fixture.engine).expect("旧判断保留");
+        let blocked: Vec<_> = notice.blocked.iter().map(|b| (b.reason, b.count)).collect();
+        (notice.documents, blocked)
+    };
+    let extract = || {
+        let _: Value = ok(&fixture.engine, "extract.run", json!({"doc": fixture.doc}));
+    };
+    let only_blocked = |reason| {
+        assert_eq!(counts(), (0, vec![(reason, 1)]));
+        let list = fixture.outdated().expect("写明原因");
+        assert_eq!((list.documents, list.leftover_documents), (0, 0));
+        assert!(list.items.is_empty());
+        assert_eq!(list.blocked_documents, 1);
+        assert_eq!(list.blocked[0].document_id, fixture.doc);
+        assert_eq!(list.blocked[0].reason, reason);
+    };
+
+    extract();
+    assert_eq!(counts(), (1, vec![]));
+    write(&|tx| crate::modules::extract::settle_unfinished_judgements_for_test(tx, &fixture.doc));
+    only_blocked(OutdatedJudgementBlock::RelaxedIncomplete);
+
+    // 旧版程序抽的、结果被截断的，缓存里没有标记，也认得出来。
+    extract();
+    assert_eq!(counts(), (1, vec![]));
+    write(&|tx| {
+        tx.execute(
+            "UPDATE ext_doc_state SET truncated = 1 WHERE document_id = ?1",
+            &[fixture.doc.as_str().into()],
+        )?;
+        Ok(())
+    });
+    only_blocked(OutdatedJudgementBlock::ExtractIncomplete);
+
+    // 抽得完整了，又提示重判；照做完就没有了。
+    extract();
+    let list = fixture.outdated().expect("等着重判");
+    assert_eq!((list.documents, list.hits), (1, 2));
+    assert_eq!(list.blocked_documents, 0);
+    for command in &list.items[0].commands {
+        follow(&fixture.engine, command);
+    }
     assert!(fixture.published());
     assert_eq!(fixture.outdated(), None);
 }

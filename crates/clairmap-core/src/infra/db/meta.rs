@@ -20,23 +20,21 @@ pub(crate) fn meta_get(view: &Query<'_>, key: &str) -> Result<Option<String>, Sq
     )
 }
 
-/// 按键的顺序列出前缀下、值合乎 `keep` 的键。值逐个看过就放掉，不一起留在内存里。前缀以 `:` 结尾。
-pub(crate) fn meta_keys_where(
+/// 按键的顺序看前缀下的每个键，列出 `pick` 对值给出结果的那些。值逐个看过就放掉，不一起留在内存里。
+/// 前缀以 `:` 结尾。
+pub(crate) fn meta_scan<T>(
     view: &Query<'_>,
     prefix: &str,
-    keep: impl Fn(&str) -> Result<bool, SqlError>,
-) -> Result<Vec<String>, SqlError> {
+    pick: impl Fn(&str) -> Result<Option<T>, SqlError>,
+) -> Result<Vec<(String, T)>, SqlError> {
     // `;` 是 `:` 的下一个字符，这样范围两头都走主键。
     let end = format!("{};", prefix.trim_end_matches(':'));
     let rows = view.query_all(
         "SELECT key, value FROM sys_meta WHERE key > ?1 AND key < ?2 ORDER BY key",
         &[Param::from(prefix), Param::from(end.as_str())],
-        |row| {
-            Ok(if keep(&row.get_text(1)?)? {
-                Some(row.get_text(0)?)
-            } else {
-                None
-            })
+        |row| match pick(&row.get_text(1)?)? {
+            Some(found) => Ok(Some((row.get_text(0)?, found))),
+            None => Ok(None),
         },
     )?;
     Ok(rows.into_iter().flatten().collect())
