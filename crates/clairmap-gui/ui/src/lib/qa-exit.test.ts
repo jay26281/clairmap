@@ -31,6 +31,9 @@ function restrictedDependency(specifier: string): boolean {
   return /(?:^|\/)(?:ipc|qa-send|qa-state\.svelte)(?:\.ts)?$/.test(path) || path.startsWith("@tauri-apps/");
 }
 
+// 唯一出口检查核对命令字面量、受限模块的静态和动态导入、已知发送入口的越界引用和别名，以及出口导出项。
+// 这项检查无法可靠判定运行时拼接出的命令名、计算得到的属性名或 eval 生成的代码。
+// 通用 IPC 仍会按白名单校验命令，Rust 桥仍要求问答走专属流式通道。其余动态写法由代码评审检查。
 function violations(files: Record<string, string>): string[] {
   const issues: string[] = [];
   const owners = new Map<string, readonly string[]>([
