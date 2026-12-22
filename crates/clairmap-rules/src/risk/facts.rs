@@ -99,8 +99,21 @@ pub trait PasswordValues {
 
 #[derive(Clone, Copy)]
 pub struct AccountSupportFact<'a> {
-    pub value: Option<&'a str>,
-    pub attributes: &'a [AttributePair],
+    pub username: Option<&'a str>,
+    pub scoped: bool,
+    pub privileged: bool,
+    pub cloud_console: bool,
+}
+
+impl<'a> AccountSupportFact<'a> {
+    pub fn from_value(value: Option<&'a str>, attributes: &[AttributePair]) -> Self {
+        Self {
+            username: value.map(super::graph::username),
+            scoped: value.is_some_and(|value| !value.starts_with("?doc:") && value.contains('@')),
+            privileged: attr(attributes, "privileged") == Some("true"),
+            cloud_console: attr(attributes, "account_kind") == Some("cloud_console"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -287,10 +300,7 @@ impl<'a> Index<'a> {
                 .filter(|_| current.is_none())
                 .into_iter()
                 .flatten()
-                .map(|entity| AccountSupportFact {
-                    value: entity.value,
-                    attributes: entity.attributes,
-                }),
+                .map(|entity| AccountSupportFact::from_value(entity.value, entity.attributes)),
         )
     }
 

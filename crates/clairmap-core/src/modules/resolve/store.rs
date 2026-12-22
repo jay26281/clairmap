@@ -252,17 +252,73 @@ pub(super) fn risk_edited_accounts(view: &Query<'_>, ids: &str) -> Result<Vec<St
     )
 }
 
-/// 同批读取人工合拆涉及的规范账号的全部活跃支持，分区先于基础身份。
+#[derive(Clone, Default)]
+pub(super) struct RiskSupportPosition {
+    pub(super) account: String,
+    pub(super) document: String,
+    pub(super) mention: String,
+    role: String,
+    basis: String,
+}
+
+pub(super) struct RiskSupportSlot {
+    pub(super) position: RiskSupportPosition,
+    pub(super) member: String,
+    pub(super) generation: u32,
+    pub(super) revision: u64,
+    pub(super) revision_by: Option<String>,
+    pub(super) ingest_hlc: Option<i64>,
+}
+
+/// 按活跃支持索引分页。页键包含原始支持槽的全部排序字段。
 pub(super) fn risk_account_supports(
     view: &Query<'_>,
     ids: &str,
-) -> Result<Vec<(String, String, Support)>, SqlError> {
+    after: &RiskSupportPosition,
+    limit: u32,
+) -> Result<Vec<RiskSupportSlot>, SqlError> {
     view.query_all(
-        &format!("SELECT {SUPPORT},s.effective_entity_id,coalesce(s.partition_entity_id,s.basis_entity_id)
-            FROM json_each(?1) j CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_effective
-              ON s.effective_entity_id=j.value AND s.deleted=0"),
-        &[ids.into()],
-        |r| Ok((r.get_text(10)?, r.get_text(11)?, support(r)?)),
+        "SELECT s.effective_entity_id,s.document_id,s.mention_id,s.support_role,s.basis_entity_id,
+                coalesce(s.partition_entity_id,s.basis_entity_id),s.evidence_generation,
+                s.payload_revision,s.payload_revision_by,s.ingest_hlc
+         FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
+         WHERE s.effective_entity_id IN (SELECT value FROM json_each(?1)) AND s.deleted=0
+           AND (s.effective_entity_id,s.document_id,s.mention_id,s.support_role,s.basis_entity_id)
+                > (?2,?3,?4,?5,?6)
+         ORDER BY s.effective_entity_id,s.document_id,s.mention_id,s.support_role,s.basis_entity_id
+         LIMIT ?7",
+        &[
+            ids.into(),
+            after.account.as_str().into(),
+            after.document.as_str().into(),
+            after.mention.as_str().into(),
+            after.role.as_str().into(),
+            after.basis.as_str().into(),
+            limit.into(),
+        ],
+        |row| {
+            let position = RiskSupportPosition {
+                account: row.get_text(0)?,
+                document: row.get_text(1)?,
+                mention: row.get_text(2)?,
+                role: row.get_text(3)?,
+                basis: row.get_text(4)?,
+            };
+            if !full_id(&position.document, "doc_")
+                || !full_id(&position.mention, "men_")
+                || !super::read::valid_role(&position.role)
+            {
+                return Err(SqlError::row_shape(1));
+            }
+            Ok(RiskSupportSlot {
+                position,
+                member: row.get_text(5)?,
+                generation: u32::try_from(row.get_i64(6)?).map_err(|_| SqlError::row_shape(6))?,
+                revision: u64::try_from(row.get_i64(7)?).map_err(|_| SqlError::row_shape(7))?,
+                revision_by: row.get_opt_text(8)?,
+                ingest_hlc: row.get_opt_i64(9)?,
+            })
+        },
     )
 }
 

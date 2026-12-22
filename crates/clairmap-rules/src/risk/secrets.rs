@@ -418,10 +418,7 @@ pub(super) fn privileged_account<'a, Error>(
         let subkind = if impact.bound_secret {
             "with_secret"
         } else if impact.client_targets().next().is_some()
-            || index
-                .account_supports(id)
-                .filter_map(|support| support.value)
-                .any(|value| !value.starts_with("?doc:") && value.contains('@'))
+            || index.account_supports(id).any(|support| support.scoped)
             || mentions.iter().any(|m| {
                 index
                     .property(m, "scope")

@@ -120,9 +120,7 @@ pub(super) fn privileged_accounts<'a, 'rule>(
             continue;
         }
         let mut signals = Vec::new();
-        if index
-            .account_supports(id)
-            .any(|support| attr(support.attributes, "privileged") == Some("true"))
+        if index.account_supports(id).any(|support| support.privileged)
             || mentions
                 .iter()
                 .any(|m| index.qualified(m) && attr(m.attributes, "privileged") == Some("true"))
@@ -171,13 +169,13 @@ fn privilege_signals<'a>(
     let refs = &rule.lists;
     let names: Vec<_> = index
         .account_supports(id)
-        .filter_map(|support| support.value.map(username))
+        .filter_map(|support| support.username)
         .collect();
     let root_account = index.account_supports(id).any(|support| {
-        attr(support.attributes, "account_kind") == Some("cloud_console")
+        support.cloud_console
             && support
-                .value
-                .is_some_and(|name| username(name).eq_ignore_ascii_case("root"))
+                .username
+                .is_some_and(|name| name.eq_ignore_ascii_case("root"))
     });
     let name_signal = if root_account
         || names

@@ -175,22 +175,22 @@ mod tests {
                 if reverse {
                     supports.reverse();
                 }
-                RiskSnapshot {
+                let mut snapshot = RiskSnapshot {
                     entities: BTreeMap::from([
                         ("root".into(), account("root", Some("old-user@host"))),
                         (left.into(), account("root", Some("current-user@host"))),
                         (right.into(), account("root", Some("other-user@host"))),
                     ]),
-                    account_supports: BTreeMap::from([(
-                        "root".into(),
-                        supports
-                            .into_iter()
-                            .map(|mention| account_support(mention, "root"))
-                            .collect(),
-                    )]),
+                    account_supports: BTreeMap::from([("root".into(), BTreeSet::new())]),
                     mentions: vec![local],
                     ..RiskSnapshot::default()
+                };
+                for support in supports {
+                    snapshot
+                        .record_account_support(account_support(support, "root"))
+                        .unwrap();
                 }
+                snapshot
             };
             for reverse in [false, true] {
                 let mut a = part(
@@ -212,10 +212,8 @@ mod tests {
                 account_value_is(&a, right, Some("other-user@host"));
                 let mut own = support("third", "doc-c", "root", "old-user@host");
                 own.row.confidence = 0.7;
-                a.account_supports
-                    .get_mut("root")
-                    .unwrap()
-                    .push(account_support(&own, "root"));
+                a.record_account_support(account_support(&own, "root"))
+                    .unwrap();
                 account_value_is(&a, "root", Some("old-user@host"));
             }
         }
@@ -266,16 +264,15 @@ mod tests {
         secret_entity.kind = EntityType::Credential;
         let left = support("left-support", "doc-a", "left", "?doc:doc-a#same-user");
         let account_supports = BTreeMap::from([
-            ("left".into(), vec![account_support(&left, "left")]),
-            (
-                "right".into(),
-                (!right.row.retired)
-                    .then(|| account_support(&right, "right"))
-                    .into_iter()
-                    .collect(),
-            ),
+            ("left".into(), BTreeSet::new()),
+            ("right".into(), BTreeSet::new()),
         ]);
-        RiskSnapshot {
+        let supports = [
+            account_support(&left, "left"),
+            account_support(&right, "right"),
+        ];
+        let take = if right.row.retired { 1 } else { 2 };
+        let mut snapshot = RiskSnapshot {
             entities: BTreeMap::from([
                 ("left".into(), account("left", Some("?doc:doc-a#same-user"))),
                 (
@@ -297,7 +294,11 @@ mod tests {
             ],
             documents: vec!["doc-a".into(), "doc-b".into()],
             ..RiskSnapshot::default()
+        };
+        for support in supports.into_iter().take(take) {
+            snapshot.record_account_support(support).unwrap();
         }
+        snapshot
     }
 
     fn assert_no_cross_account_reuse(snapshot: &RiskSnapshot) {
@@ -329,6 +330,132 @@ mod tests {
         let snapshot = reuse_with_account_support(right);
         account_value_is(&snapshot, "right", None);
         assert_no_cross_account_reuse(&snapshot);
+    }
+
+    #[test]
+    fn grf_002_account_support_query_pages_and_filters_current_proofs() {
+        use crate::{
+            infra::db::OpSpec,
+            modules::ingest::{self, DocumentVisibility, test_support::TestProject},
+        };
+        use clairmap_contracts::audit::AuditAction;
+        use serde_json::json;
+
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let command = |name, args| engine.run_command(name, args).unwrap().data;
+        let add = |paragraphs: &[&str]| {
+            let note = command(
+                "note.add",
+                json!({"text":paragraphs.join("\n"),"no_parse":true}),
+            );
+            let doc = note["document_id"].as_str().unwrap().to_owned();
+            graph::stage_paragraphs(&p.session, &doc, 1, false, paragraphs);
+            doc
+        };
+        let first = add(&["账号 admin"]);
+        let many = add(&["账号 fictviewer"; 260]);
+        graph::with_test_run_budget(std::time::Duration::from_secs(60), || {
+            command("pipeline.run", json!({"segment":["extract","graph"]}));
+        });
+        let account = |doc| {
+            command("entity.list", json!({"type":"account","doc":doc}))["items"][0]["id"].clone()
+        };
+        let merged = command(
+            "entity.merge",
+            json!({"a":account(&first),"b":account(&many)}),
+        );
+        let canonical = merged["canonical_entity_ids"][0].as_str().unwrap();
+        let read = || {
+            p.runtime
+                .global
+                .read(|global| {
+                    Ok(p.session.db.read(|view| {
+                        Ok(graph::with_risk_snapshot(view, global, |snapshot| {
+                            let mut counts = (0, 0);
+                            resolve::risk_account_supports(
+                                snapshot,
+                                [canonical].into_iter(),
+                                &|| false,
+                                |support| {
+                                    if support.document == first {
+                                        counts.0 += 1;
+                                    }
+                                    if support.document == many {
+                                        counts.1 += 1;
+                                    }
+                                    Ok(())
+                                },
+                            )?;
+                            Ok(counts)
+                        }))
+                    }))
+                })
+                .unwrap()
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(read(), (1, 260), "支持跨页时须全部读到");
+        let write = |sql: &str| {
+            p.session
+                .db
+                .write(
+                    OpSpec::new(AuditAction::GraphProject, p.session.via),
+                    |tx| {
+                        tx.execute(sql, &[first.as_str().into()])?;
+                        Ok::<_, SqlError>(())
+                    },
+                )
+                .unwrap();
+        };
+        for (label, change, restore) in [
+            (
+                "退役支持",
+                "UPDATE ers_entity_mention SET deleted=1 WHERE document_id=?1",
+                "UPDATE ers_entity_mention SET deleted=0 WHERE document_id=?1",
+            ),
+            (
+                "解析代次不符",
+                "UPDATE ers_entity_mention SET evidence_generation=2 WHERE document_id=?1",
+                "UPDATE ers_entity_mention SET evidence_generation=1 WHERE document_id=?1",
+            ),
+            (
+                "载荷修订不符",
+                "UPDATE ers_entity_mention SET payload_revision=payload_revision+1 WHERE document_id=?1",
+                "UPDATE ers_entity_mention SET payload_revision=payload_revision-1 WHERE document_id=?1",
+            ),
+            (
+                "退役提及",
+                "UPDATE ext_mention SET deleted=1 WHERE document_id=?1",
+                "UPDATE ext_mention SET deleted=0 WHERE document_id=?1",
+            ),
+            (
+                "示例提及",
+                "UPDATE ext_mention SET example=1 WHERE document_id=?1",
+                "UPDATE ext_mention SET example=0 WHERE document_id=?1",
+            ),
+            (
+                "不完整提及",
+                "UPDATE ext_mention SET partial=1 WHERE document_id=?1",
+                "UPDATE ext_mention SET partial=0 WHERE document_id=?1",
+            ),
+        ] {
+            write(change);
+            assert_eq!(read(), (0, 260), "{label}不能提供账号值");
+            write(restore);
+        }
+        assert_eq!(read(), (1, 260));
+        p.session
+            .db
+            .write(
+                OpSpec::new(AuditAction::DocumentDelete, p.session.via),
+                |tx| {
+                    ingest::retire_visibility(tx, &first, DocumentVisibility::History)?;
+                    graph::invalidate_historical_document(tx, &first)
+                },
+            )
+            .unwrap();
+        assert_eq!(read(), (0, 260), "历史资料不能提供账号值");
     }
 }
 
@@ -512,9 +639,17 @@ struct Entity {
     rejected: bool,
 }
 
-struct AccountValue<'a> {
-    value: &'a str,
-    priority: (bool, bool, f32, Reverse<&'a str>, Reverse<&'a str>),
+struct AccountValue {
+    value: String,
+    priority: (bool, bool, f32, Reverse<String>, Reverse<String>),
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct AccountName {
+    username: Option<String>,
+    scoped: bool,
+    privileged: bool,
+    cloud_console: bool,
 }
 
 struct Mention {
@@ -549,7 +684,8 @@ struct Relation {
 #[derive(Default)]
 pub(crate) struct RiskSnapshot {
     entities: BTreeMap<String, Entity>,
-    account_supports: BTreeMap<String, Vec<RiskAccountSupport>>,
+    account_supports: BTreeMap<String, BTreeSet<AccountName>>,
+    account_values: BTreeMap<String, AccountValue>,
     pub account_support_documents: BTreeSet<String>,
     mentions: Vec<Mention>,
     relations: Vec<Relation>,
@@ -778,19 +914,14 @@ impl RiskSnapshot {
             );
         }
         if !snapshot.account_supports.is_empty() {
-            let batch = resolve::risk_account_supports(
+            let accounts: Vec<_> = snapshot.account_supports.keys().cloned().collect();
+            let documents = resolve::risk_account_supports(
                 graph,
-                snapshot.account_supports.keys().map(String::as_str),
+                accounts.iter().map(String::as_str),
                 stopped,
+                |support| snapshot.record_account_support(support),
             )?;
-            snapshot.account_support_documents.extend(batch.documents);
-            for support in batch.supports {
-                snapshot
-                    .account_supports
-                    .get_mut(&support.canonical)
-                    .ok_or_else(|| SqlError::row_shape(0))?
-                    .push(support);
-            }
+            snapshot.account_support_documents.extend(documents);
         }
         for (canonical, alias) in members.legacy {
             snapshot.legacy.entry(canonical).or_default().push(alias);
@@ -838,6 +969,7 @@ impl RiskSnapshot {
         self.entities.append(&mut related.entities);
         // 两份快照来自同一事务，同一账号的支持在各自读取时已补齐。
         self.account_supports.append(&mut related.account_supports);
+        self.account_values.append(&mut related.account_values);
         self.account_support_documents
             .append(&mut related.account_support_documents);
         self.legacy.append(&mut related.legacy);
@@ -875,39 +1007,67 @@ impl RiskSnapshot {
         }
     }
 
-    /// 按账号的完整当前支持选择复用与弱口令判定所用的代表值。
-    fn account_values(&self) -> BTreeMap<&str, AccountValue<'_>> {
-        let mut choices = BTreeMap::new();
-        for support in self.account_supports.values().flatten() {
-            let Some(value) = support.value.as_deref().filter(|value| !value.is_empty()) else {
+    /// 逐条合格支持更新代表值，并去重高权限判定所需的名称和属性。
+    fn record_account_support(&mut self, support: RiskAccountSupport) -> Result<(), SqlError> {
+        let canonical = support.canonical.as_str();
+        let names = self
+            .account_supports
+            .get_mut(canonical)
+            .ok_or_else(|| SqlError::row_shape(0))?;
+        let fact = AccountSupportFact::from_value(support.value.as_deref(), &support.attributes);
+        names.insert(AccountName {
+            username: fact.username.map(str::to_owned),
+            scoped: fact.scoped,
+            privileged: fact.privileged,
+            cloud_console: fact.cloud_console,
+        });
+        let Some(value) = support.value.as_deref().filter(|value| !value.is_empty()) else {
+            return Ok(());
+        };
+        let member = support.member.as_str();
+        for id in std::iter::once(canonical).chain((member != canonical).then_some(member)) {
+            let Some(entity) = self
+                .entities
+                .get(id)
+                .filter(|row| row.canonical == canonical)
+            else {
                 continue;
             };
-            let member = support.member.as_str();
-            let canonical = support.canonical.as_str();
-            for id in std::iter::once(canonical).chain((member != canonical).then_some(member)) {
-                let Some(entity) = self
-                    .entities
-                    .get(id)
-                    .filter(|entity| entity.canonical == canonical)
-                else {
-                    continue;
-                };
-                let priority = (
-                    entity.value.as_deref() == Some(value),
-                    !value.starts_with("?doc:") && value.contains('@'),
-                    support.confidence,
-                    Reverse(support.document.as_str()),
-                    Reverse(support.mention.as_str()),
+            let preferred = entity.value.as_deref() == Some(value);
+            let priority = (
+                preferred,
+                fact.scoped,
+                support.confidence,
+                Reverse(support.document.as_str()),
+                Reverse(support.mention.as_str()),
+            );
+            if self.account_values.get(id).is_none_or(|choice| {
+                let (preferred, scoped, confidence, document, mention) = &choice.priority;
+                priority
+                    > (
+                        *preferred,
+                        *scoped,
+                        *confidence,
+                        Reverse(document.0.as_str()),
+                        Reverse(mention.0.as_str()),
+                    )
+            }) {
+                self.account_values.insert(
+                    id.into(),
+                    AccountValue {
+                        value: value.into(),
+                        priority: (
+                            preferred,
+                            fact.scoped,
+                            support.confidence,
+                            Reverse(support.document.clone()),
+                            Reverse(support.mention.clone()),
+                        ),
+                    },
                 );
-                let choice = choices
-                    .entry(id)
-                    .or_insert(AccountValue { value, priority });
-                if priority > choice.priority {
-                    *choice = AccountValue { value, priority };
-                }
             }
         }
-        choices
+        Ok(())
     }
 
     pub fn with_facts<T>(
@@ -915,7 +1075,6 @@ impl RiskSnapshot {
         dictionaries: &Dictionaries,
         use_facts: impl FnOnce(&dyn RiskRead) -> T,
     ) -> T {
-        let account_values = self.account_values();
         let account_supports: BTreeMap<_, _> = self
             .account_supports
             .iter()
@@ -925,8 +1084,10 @@ impl RiskSnapshot {
                     supports
                         .iter()
                         .map(|support| AccountSupportFact {
-                            value: support.value.as_deref(),
-                            attributes: &support.attributes,
+                            username: support.username.as_deref(),
+                            scoped: support.scoped,
+                            privileged: support.privileged,
+                            cloud_console: support.cloud_console,
                         })
                         .collect(),
                 )
@@ -941,7 +1102,9 @@ impl RiskSnapshot {
                 kind: row.kind,
                 value: match row.kind {
                     EntityType::Account if self.account_supports.contains_key(&row.canonical) => {
-                        account_values.get(id.as_str()).map(|choice| choice.value)
+                        self.account_values
+                            .get(id)
+                            .map(|choice| choice.value.as_str())
                     }
                     EntityType::Credential
                     | EntityType::PrivateKey
