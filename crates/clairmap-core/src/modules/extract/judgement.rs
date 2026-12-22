@@ -8,8 +8,8 @@ use clairmap_rules::engine::CandidateMention;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{ExtractCommit, commit, relaxed::RelaxVerdict, store};
-use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_keys, meta_set};
+use super::{ExtractCommit, FactProducer, RulesetOptions, commit, relaxed::RelaxVerdict, store};
+use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_keys_where, meta_set};
 use crate::modules::llm::{HIT_JUDGE_LABEL_CHARS, HIT_JUDGE_TEMPLATE_REVISION, judge_window};
 use crate::modules::parse;
 
@@ -242,6 +242,30 @@ impl Cache {
         });
     }
 
+    /// 还等着重判的旧条目的指纹：对得上当前一处命中，而这一处没有新判断。
+    fn waiting(&self, blocks: &Blocks, spots: &[Spot]) -> HashSet<String> {
+        spots
+            .iter()
+            .filter_map(|spot| {
+                let block = blocks.get(&spot.block)?;
+                let new = fingerprint(block, &spot.raw, spot.span, &spot.rule)?;
+                self.latest(&new)
+                    .is_none()
+                    .then(|| legacy_fingerprint(block, &spot.raw, spot.span, &spot.rule))?
+            })
+            .collect()
+    }
+
+    /// 去掉用不上的旧条目，只留 `waiting` 里的。返回去掉的条数。
+    fn drop_unused_legacy(&mut self, waiting: &HashSet<String>) -> usize {
+        let before = self.0.len();
+        self.0.retain(|key, entry| {
+            entry.revision == Some(HIT_JUDGE_TEMPLATE_REVISION)
+                || waiting.contains(key.split(':').next().unwrap_or_default())
+        });
+        before - self.0.len()
+    }
+
     pub(super) fn get<'a>(
         &'a self,
         block: &ContextBlock,
@@ -309,6 +333,105 @@ fn strict_spots(view: &Query<'_>, doc: &str) -> Result<Vec<Spot>, SqlError> {
     Ok(spots)
 }
 
+/// 一份资料的全部命中：普通命中，加放宽候选（含还没判断、暂不发布的）。
+struct Spots {
+    strict: Vec<Spot>,
+    relaxed: Vec<Spot>,
+    blocks: Blocks,
+}
+
+fn all_spots(view: &Query<'_>, doc: &str, generation: u32) -> Result<Spots, SqlError> {
+    let strict = strict_spots(view, doc)?;
+    let relaxed = super::relaxed::spots(view, doc)?;
+    let ids = strict.iter().chain(&relaxed).map(|s| s.block.as_str());
+    let blocks = blocks(view, doc, generation, ids.collect())?;
+    Ok(Spots {
+        strict,
+        relaxed,
+        blocks,
+    })
+}
+
+impl Spots {
+    fn waiting(&self, cache: &Cache) -> HashSet<String> {
+        let mut keys = cache.waiting(&self.blocks, &self.strict);
+        keys.extend(cache.waiting(&self.blocks, &self.relaxed));
+        keys
+    }
+}
+
+/// 重抽写入新结果的同一个事务里，清掉和当前命中都对不上的旧条目，免得提示一直挂着。
+/// 调用方要保证普通命中与放宽候选都已经写全：放宽扫描没做完时候选是空的，不能据此清理。
+pub(super) fn drop_unused_legacy(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    generation: u32,
+) -> Result<(), SqlError> {
+    let view = tx.query_view();
+    let mut cache = read(&view, doc)?;
+    if !cache.has_legacy() {
+        return Ok(());
+    }
+    let spots = all_spots(&view, doc, generation)?;
+    // 命中没取全，或者有命中找不到块，就说不准哪条用不上。
+    if spots.strict.len() >= store::RULE_HIT_LIMIT
+        || spots
+            .strict
+            .iter()
+            .chain(&spots.relaxed)
+            .any(|spot| !spots.blocks.contains_key(&spot.block))
+    {
+        return Ok(());
+    }
+    if cache.drop_unused_legacy(&spots.waiting(&cache)) > 0 {
+        cache.save(tx, doc)?;
+    }
+    Ok(())
+}
+
+/// 缓存文本里有没有旧修订的条目。只看修订号，别的内容跳过，给 `extract status` 用。
+fn text_has_legacy(text: &str) -> Result<bool, SqlError> {
+    #[derive(Deserialize)]
+    struct Mark {
+        #[serde(default)]
+        revision: Option<u32>,
+    }
+    struct Any;
+    impl<'de> serde::de::Visitor<'de> for Any {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("判断缓存")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            use serde::de::IgnoredAny;
+            while let Some((_, mark)) = map.next_entry::<IgnoredAny, Mark>()? {
+                if mark.revision != Some(HIT_JUDGE_TEMPLATE_REVISION) {
+                    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+    }
+    serde::Deserializer::deserialize_map(&mut serde_json::Deserializer::from_str(text), Any)
+        .map_err(|_| SqlError::row_shape(0))
+}
+
+/// 还在用的资料里，判断缓存留有旧条目的，按资料 ID 排。只读缓存，不读块、不算指纹，
+/// 所以可能多算：旧条目对应的命中也许已经不在了。
+pub(super) fn legacy_documents(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    let mut found = Vec::new();
+    for key in meta_keys_where(view, META_PREFIX, text_has_legacy)? {
+        let doc = key.strip_prefix(META_PREFIX).unwrap_or_default();
+        if crate::modules::ingest::search_document(view, doc)? {
+            found.push(doc.to_owned());
+        }
+    }
+    Ok(found)
+}
+
 /// 一份资料里还等着重判的旧判断。
 #[derive(Default)]
 pub(super) struct Outdated {
@@ -318,62 +441,101 @@ pub(super) struct Outdated {
     pub(super) unjudged: u64,
     /// 退回的里面，原先判真、现在因此不再发布的放宽命中。
     pub(super) unpublished: u64,
-    /// 还有旧判断在起作用，要先重抽。
-    pub(super) in_use: bool,
+    /// 要先重抽：旧判断还在起作用，抽取过期，或者留有要清掉的旧条目。
+    pub(super) needs_extract: bool,
+    /// 没有解析结果，或者按当前规则抽过、结果仍不完整：现在重判不了。
+    pub(super) incomplete: bool,
 }
 
-fn outdated_document(view: &Query<'_>, doc: &str) -> Result<Outdated, SqlError> {
+fn outdated_document(
+    view: &Query<'_>,
+    doc: &str,
+    active: (&str, RulesetOptions),
+) -> Result<Outdated, SqlError> {
     let mut out = Outdated::default();
     let cache = read(view, doc)?;
-    if !cache.has_legacy() || !crate::modules::ingest::search_document(view, doc)? {
-        return Ok(out);
-    }
     let Some(head) = parse::current_ir(view, doc)? else {
+        // 没有解析结果，重抽也写不进东西。
+        out.incomplete = true;
         return Ok(out);
     };
-    let strict = strict_spots(view, doc)?;
-    let relaxed = super::relaxed::spots(view, doc)?;
-    let ids = strict.iter().chain(&relaxed).map(|s| s.block.as_str());
-    let blocks = blocks(view, doc, head.generation, ids.collect())?;
-    for spot in &strict {
-        let Some(verdict) = cache.outdated(&blocks, spot) else {
+    let input = super::graph_read::graph_input(view, doc, head.generation)?;
+    let current = match &input.rule {
+        Some((_, fp)) if input.latest_done => {
+            super::rule_version::extraction_project_current(view, fp, Some(active))?
+        }
+        _ => false,
+    };
+    let dropped = input
+        .producers
+        .get(&FactProducer::Rules)
+        .is_some_and(|rules| rules.storage_dropped > 0);
+    out.incomplete = current && (input.truncated || dropped);
+    let spots = all_spots(view, doc, head.generation)?;
+    let waiting = spots.waiting(&cache);
+    out.needs_extract = !current
+        || cache.0.iter().any(|(key, entry)| {
+            entry.revision != Some(HIT_JUDGE_TEMPLATE_REVISION)
+                && !waiting.contains(key.split(':').next().unwrap_or_default())
+        });
+    for spot in &spots.strict {
+        let Some(verdict) = cache.outdated(&spots.blocks, spot) else {
             continue;
         };
         out.hits += 1;
-        out.in_use |= spot.applied;
+        out.needs_extract |= spot.applied;
         // “拿不准”本来就不动分数，没有可退回的。
         out.unjudged += u64::from(!spot.applied && verdict != RelaxVerdict::Uncertain);
     }
-    for spot in &relaxed {
-        let Some(verdict) = cache.outdated(&blocks, spot) else {
+    for spot in &spots.relaxed {
+        let Some(verdict) = cache.outdated(&spots.blocks, spot) else {
             continue;
         };
         out.hits += 1;
-        out.in_use |= spot.applied;
+        out.needs_extract |= spot.applied;
         out.unjudged += u64::from(!spot.applied);
         out.unpublished += u64::from(!spot.applied && verdict == RelaxVerdict::True);
     }
     Ok(out)
 }
 
-/// 逐份资料列出还等着重判的旧判断，按资料 ID 排。只看留有判断缓存的资料。
-pub(super) fn outdated(view: &Query<'_>) -> Result<Vec<(String, Outdated)>, SqlError> {
-    const PAGE: u32 = 512;
-    let mut found = Vec::new();
-    let mut after = META_PREFIX.to_owned();
-    loop {
-        let keys = meta_keys(view, META_PREFIX, &after, PAGE)?;
-        for doc in keys.iter().filter_map(|key| key.strip_prefix(META_PREFIX)) {
-            let state = outdated_document(view, doc)?;
-            if state.hits > 0 {
-                found.push((doc.to_owned(), state));
-            }
+/// 逐份核对的结果。
+#[derive(Default)]
+pub(super) struct OutdatedList {
+    /// 要重跑的资料，按资料 ID 排，凑满上限为止。
+    pub(super) items: Vec<(String, Outdated)>,
+    /// 看过的资料里，旧条目对应的命中都已不在、只要重抽一次清掉的。
+    pub(super) leftovers: Vec<String>,
+    /// 看过的资料里，抽取结果不完整、重判不了的份数。
+    pub(super) incomplete: u64,
+    /// 还没看的份数。为 0 就是查完了。
+    pub(super) unchecked: u64,
+}
+
+/// 逐份核对要重跑的资料：命中已经不在的跳过、接着往下找，凑满 `limit` 份或查完为止。
+pub(super) fn outdated(
+    view: &Query<'_>,
+    active: (&str, RulesetOptions),
+    limit: usize,
+) -> Result<OutdatedList, SqlError> {
+    let mut list = OutdatedList::default();
+    let docs = legacy_documents(view)?;
+    let total = docs.len();
+    for (index, doc) in docs.into_iter().enumerate() {
+        if list.items.len() == limit {
+            list.unchecked = (total - index) as u64;
+            break;
         }
-        match keys.last() {
-            Some(last) if keys.len() == PAGE as usize => after.clone_from(last),
-            _ => return Ok(found),
+        let state = outdated_document(view, &doc, active)?;
+        if state.incomplete {
+            list.incomplete += 1;
+        } else if state.hits > 0 {
+            list.items.push((doc, state));
+        } else {
+            list.leftovers.push(doc);
         }
     }
+    Ok(list)
 }
 
 fn flag(verdict: RelaxVerdict) -> Option<bool> {
@@ -396,7 +558,7 @@ pub(crate) fn verified_rule_task(
     view: &Query<'_>,
     doc: &str,
     generation: u32,
-    active: Option<(&str, super::RulesetOptions)>,
+    active: Option<(&str, RulesetOptions)>,
 ) -> Result<Option<String>, SqlError> {
     let Some((task, fp)) = super::graph_read::complete_rule_input(view, doc, generation)? else {
         return Ok(None);
@@ -572,13 +734,14 @@ pub(crate) fn age_for_test(tx: &mut Tx<'_>, doc: &str) -> Result<usize, SqlError
     let generation = parse::current_ir(&view, doc)?
         .expect("已有解析结果")
         .generation;
-    let mut spots = strict_spots(&view, doc)?;
-    spots.extend(super::relaxed::spots(&view, doc)?);
-    let ids = spots.iter().map(|s| s.block.as_str()).collect();
-    let blocks = blocks(&view, doc, generation, ids)?;
+    let Spots {
+        strict,
+        relaxed,
+        blocks,
+    } = all_spots(&view, doc, generation)?;
     let cache = read(&view, doc)?;
     let mut old = BTreeMap::new();
-    for spot in &spots {
+    for spot in strict.iter().chain(&relaxed) {
         let block = &blocks[&spot.block];
         let new = fingerprint(block, &spot.raw, spot.span, &spot.rule).expect("新指纹");
         let key = legacy_fingerprint(block, &spot.raw, spot.span, &spot.rule).expect("旧指纹");
@@ -681,6 +844,20 @@ fn llm_006_legacy_judgements_are_recognised_and_read_without_a_revision() {
     assert!(!serde_json::to_string(&old.0).unwrap().contains("revision"));
     let new = read(r#"{"k:m":{"task":"t","verdict":"true","stamp":1,"revision":3,"later":0}}"#);
     assert!(!new.has_legacy());
+
+    // `extract status` 只看修订号的快查，和整份读的结论一样。
+    let entry = |revision: &str| format!(r#"{{"task":"t","verdict":"true","stamp":1{revision}}}"#);
+    let (old, new) = (entry(""), entry(r#","revision":3"#));
+    for (text, legacy) in [
+        ("{}".to_owned(), false),
+        (format!(r#"{{"a:m":{new},"b:m":{new}}}"#), false),
+        (format!(r#"{{"a:m":{old},"b:m":{new}}}"#), true),
+        (format!(r#"{{"a:m":{new},"b:m":{old}}}"#), true),
+    ] {
+        assert_eq!(text_has_legacy(&text).unwrap(), legacy, "{text}");
+        assert_eq!(read(&text).has_legacy(), legacy, "{text}");
+    }
+    assert!(text_has_legacy("[]").is_err());
 }
 
 /// 两处旧指纹相同、新指纹不同时，只重判了一处，旧条目要留下。

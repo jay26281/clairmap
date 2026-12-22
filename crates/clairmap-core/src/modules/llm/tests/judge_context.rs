@@ -1,8 +1,9 @@
 //! 命中判断送出的上下文只含命中所在行，并且按类型给误报说明。
 
 use clairmap_contracts::extract_cmd::{
-    ExtractStatus, ExtractSummary, MentionList, OutdatedJudgements,
+    ExtractStatus, ExtractSummary, MentionList, OutdatedJudgementList, OutdatedJudgements,
 };
+use clairmap_contracts::ir::BlockKind;
 
 use super::*;
 
@@ -262,8 +263,8 @@ impl Upgraded {
         self.mentions().iter().any(|(_, raw, _)| raw == PUBLISHED)
     }
 
-    fn outdated(&self) -> Option<OutdatedJudgements> {
-        ok::<ExtractStatus>(&self.engine, "extract.status", json!({})).outdated_judgements
+    fn outdated(&self) -> Option<OutdatedJudgementList> {
+        outdated(&self.engine)
     }
 
     fn judge(&self) -> LlmRunReport {
@@ -273,6 +274,39 @@ impl Upgraded {
             json!({"document": self.doc, "task": "hit_judge"}),
         )
     }
+}
+
+/// 不带开关的 `extract status` 那一句。
+fn notice(engine: &Engine) -> Option<OutdatedJudgements> {
+    let status: ExtractStatus = ok(engine, "extract.status", json!({}));
+    assert_eq!(status.outdated_judgement_list, None);
+    status.outdated_judgements
+}
+
+/// 照那一句给的命令逐份核对。那一句不在时，也不该再列出什么。
+fn outdated(engine: &Engine) -> Option<OutdatedJudgementList> {
+    let Some(notice) = notice(engine) else {
+        let status: ExtractStatus = ok(
+            engine,
+            "extract.status",
+            json!({"outdated_judgements": true}),
+        );
+        assert_eq!(status.outdated_judgement_list, None);
+        return None;
+    };
+    let project = notice
+        .command
+        .strip_prefix("clairmap extract status --project ")
+        .and_then(|rest| rest.strip_suffix(" --outdated-judgements"))
+        .expect("提示给的命令");
+    let status: ExtractStatus = ok(
+        engine,
+        "extract.status",
+        json!({"project": project, "outdated_judgements": true}),
+    );
+    let list = status.outdated_judgement_list.expect("有提示就有去处");
+    assert!(list.documents <= notice.documents);
+    Some(list)
 }
 
 /// 照抄提示里的一条命令执行。
@@ -387,15 +421,122 @@ fn llm_006_failed_or_cancelled_judgements_keep_the_notice() {
     assert_eq!(fixture.outdated(), None);
 }
 
+/// 换掉一份资料的正文，原来的命中不再存在，也还没重抽。
+fn replace_text(engine: &Engine, doc: &str) {
+    let rt = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_write(&rt.project_env(), &rt.default_project_id).unwrap();
+    crate::modules::graph::stage_model_blocks(
+        &session,
+        doc,
+        1,
+        false,
+        &[(None, BlockKind::Paragraph, "换过的正文，没有口令。")],
+    );
+}
+
 #[test]
-fn llm_006_only_the_first_twenty_documents_are_listed() {
+fn llm_006_a_full_batch_is_listed_and_the_next_one_follows() {
     let fixture = upgraded();
-    for n in 1..=OutdatedJudgements::LISTED {
+    for n in 1..=OutdatedJudgementList::LISTED {
         let doc = judged_note(&fixture.engine, n);
         assert_eq!(age(&fixture.engine, &doc), 2);
     }
-    let notice = fixture.outdated().expect("要有提示");
-    assert_eq!(notice.documents, 21);
-    assert_eq!(notice.hits, 42);
-    assert_eq!(notice.items.len(), 20);
+    assert_eq!(notice(&fixture.engine).unwrap().documents, 21);
+    let list = fixture.outdated().expect("要有提示");
+    // 凑满一批就停：份数是上限，条数只合计列出的 20 份。
+    assert_eq!((list.complete, list.documents), (false, 21));
+    assert_eq!((list.items.len(), list.hits), (20, 40));
+    assert!(list.items.iter().all(|item| item.hits == 2));
+    assert_eq!(list.leftover_documents, 0);
+
+    let first: Vec<_> = list.items.iter().map(|i| i.document_id.clone()).collect();
+    assert!(first.is_sorted());
+    for command in list.items.iter().flat_map(|item| &item.commands) {
+        follow(&fixture.engine, command);
+    }
+    // 做完一批再看，列下一批；列不满就是查完了，份数准确。
+    let list = fixture.outdated().expect("还有一份");
+    assert_eq!((list.complete, list.documents), (true, 1));
+    assert_eq!((list.items.len(), list.hits), (1, 2));
+    assert!(!first.contains(&list.items[0].document_id));
+    for command in &list.items[0].commands {
+        follow(&fixture.engine, command);
+    }
+    assert_eq!(fixture.outdated(), None);
+}
+
+#[test]
+fn llm_006_documents_without_the_judged_hits_are_skipped_and_can_be_cleared() {
+    // 前 21 份的命中都不在了，最后一份才真要重判：跳过前面的，照样找得到它。
+    let fixture = upgraded();
+    replace_text(&fixture.engine, &fixture.doc);
+    for n in 1..=OutdatedJudgementList::LISTED {
+        let doc = judged_note(&fixture.engine, n);
+        assert_eq!(age(&fixture.engine, &doc), 2);
+        replace_text(&fixture.engine, &doc);
+    }
+    let real = judged_note(&fixture.engine, 99);
+    assert_eq!(age(&fixture.engine, &real), 2);
+    assert_eq!(notice(&fixture.engine).unwrap().documents, 22);
+
+    let list = fixture.outdated().expect("要有提示");
+    assert_eq!((list.complete, list.documents, list.hits), (true, 1, 2));
+    assert_eq!(list.items[0].document_id, real);
+    assert_eq!((list.leftover_documents, list.leftovers.len()), (21, 20));
+    for command in &list.items[0].commands {
+        follow(&fixture.engine, command);
+    }
+    let list = fixture.outdated().expect("还有要清掉的旧记录");
+    assert_eq!((list.documents, list.items.len()), (0, 0));
+    for item in &list.leftovers {
+        follow(&fixture.engine, &item.command);
+    }
+    let list = fixture.outdated().expect("还剩一份");
+    assert_eq!(list.leftover_documents, 1);
+    // 重抽就清掉，不靠判断，也不用另外的命令。
+    let _: Value = ok(&fixture.engine, "extract.run", json!({"all": true}));
+    assert_eq!(fixture.outdated(), None);
+}
+
+#[test]
+fn llm_006_unused_entries_go_with_the_first_extraction_and_waiting_ones_stay() {
+    // 同一份资料里一处命中没了、一处还在：重抽只清掉没了的那处，暂不发布的放宽命中还等着重判。
+    let fixture = upgraded();
+    let rt = fixture.engine.runtime().unwrap();
+    let session =
+        project::open_session_for_write(&rt.project_env(), &rt.default_project_id).unwrap();
+    let entries = || {
+        let key = format!("ext_hit_judgement_cache_v1:{}", fixture.doc);
+        let text = session
+            .db
+            .read(|view| crate::infra::db::meta_get(view, &key))
+            .unwrap()
+            .unwrap();
+        serde_json::from_str::<serde_json::Map<String, Value>>(&text)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(entries(), 2);
+    let kept = format!("这次口令我觉得应继续沿用旧值 {PUBLISHED}，随后轮换。");
+    crate::modules::graph::stage_model_blocks(
+        &session,
+        &fixture.doc,
+        1,
+        false,
+        &[(None, BlockKind::Paragraph, &kept)],
+    );
+    let list = fixture.outdated().expect("要有提示");
+    assert!(list.items.is_empty() || list.items[0].needs_extract);
+    let _: Value = ok(&fixture.engine, "extract.run", json!({"doc": fixture.doc}));
+    assert!(!fixture.published());
+    assert_eq!(entries(), 1);
+    let list = fixture.outdated().expect("放宽命中还没重判");
+    assert_eq!((list.documents, list.hits, list.unpublished), (1, 1, 1));
+    let [command] = list.items[0].commands.as_slice() else {
+        panic!("已经重抽过，只剩判断一步");
+    };
+    follow(&fixture.engine, command);
+    assert!(fixture.published());
+    assert_eq!(fixture.outdated(), None);
 }

@@ -1337,6 +1337,10 @@ fn commit_batch(
         if publish_replayed {
             relaxed::publish_true(tx, &scan, on_commit)?;
         }
+        // 放宽候选也写全了才清理。没做完的扫描按空集合提交，那时对不上不等于命中不在。
+        if complete && matches!(relaxed, RelaxedScan::Complete(_) | RelaxedScan::Skipped) {
+            super::judgement::drop_unused_legacy(tx, document_id, generation)?;
+        }
         if complete {
             crate::modules::llm::run::retry_stale_judgement(tx, document_id, generation)?;
         }
@@ -2220,6 +2224,13 @@ mod tests {
             blocks(DOC_A, &["192.0.2.1", "口令 → Invented!"]),
             Vec::new(),
         );
+        let legacy = || {
+            with_view(session, |view| {
+                super::super::judgement::read(view, DOC_A)
+                    .expect("读判断缓存")
+                    .has_legacy()
+            })
+        };
         for (scan, key) in [
             (None, "relaxed_truncated"),
             (Some(ExtractError::Timeout), "relaxed_timeout"),
@@ -2246,6 +2257,18 @@ mod tests {
                 with_view(session, |view| pending_levels(view, DOC_A).expect("待判断")),
                 [1]
             );
+            // 旧版判断里和当前命中都对不上的条目：完整扫描清掉，没做完的扫描不能动它。
+            assert!(!legacy(), "完整扫描之后没有用不上的旧条目");
+            session
+                .db
+                .write(OpSpec::new(AuditAction::Extract, session.via), |tx| {
+                    meta_set(
+                        tx,
+                        &format!("ext_hit_judgement_cache_v1:{DOC_A}"),
+                        r#"{"unused:m":{"task":"t","verdict":"true","stamp":1}}"#,
+                    )
+                })
+                .expect("放一条旧条目");
             let backend = RelaxedFaultBackend {
                 strict: FakeBackend::new(1, |id, block| {
                     if block.seq == 0 {
@@ -2278,6 +2301,7 @@ mod tests {
                     .expect("候选已清空"))
                 .is_empty()
             );
+            assert!(legacy(), "放宽候选没写全，不能清理旧条目");
             let events = extract_events(session);
             assert_eq!(events.last().expect("抽取结束").1[key], 1);
         }

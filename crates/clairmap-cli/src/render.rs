@@ -20,7 +20,7 @@ use clairmap_contracts::config_cmd::{
 };
 use clairmap_contracts::extract_cmd::{
     ExtractStatus, ExtractSummary, ExtractTrigger, ExtractUnavailable, MentionDetail, MentionFlag,
-    MentionList, MentionShowOutput, OutdatedJudgements,
+    MentionList, MentionShowOutput, OutdatedJudgementList,
 };
 use clairmap_contracts::ingest::{
     BatchCounts, BatchInfo, BatchList, DocumentDetail, DocumentList, DocumentLocation,
@@ -2291,44 +2291,65 @@ fn extract_summary(summary: &ExtractSummary) -> String {
     out
 }
 
-/// `extract status` 的文本输出。
-/// 旧版提示做的模型判断：几份、退回多少条、逐份按顺序跑什么。
-fn outdated_judgements(outdated: &OutdatedJudgements) -> String {
-    let mut out = format!(
-        "模型判断：{} 份资料的模型判断是旧版做的，要重跑（{} 处命中）。已有结果不变，重抽后旧判断不再沿用\n",
-        outdated.documents, outdated.hits
-    );
-    if outdated.unjudged > 0 {
-        out.push_str(&format!("  已退回未判断：{} 条", outdated.unjudged));
-        if outdated.unpublished > 0 {
-            out.push_str(&format!(
-                "，其中 {} 条原先判真的放宽命中暂不列为提及",
-                outdated.unpublished
-            ));
-        }
-        out.push('\n');
-    }
-    out.push_str("  逐份按顺序运行：\n");
-    for item in &outdated.items {
-        for (index, command) in item.commands.iter().enumerate() {
-            let mark = if index == 0 { "- " } else { "  " };
-            out.push_str(&format!(
-                "  {mark}{}. {}\n",
-                index + 1,
-                safe_display(command)
-            ));
-        }
-    }
-    if outdated.documents > outdated.items.len() as u64 {
+/// 逐份核对旧版判断的结果：几份、这几份合计退回多少条、逐份按顺序跑什么。
+fn outdated_judgement_list(list: &OutdatedJudgementList) -> String {
+    let returned = |unjudged: u64, unpublished: u64| match (unjudged, unpublished) {
+        (0, _) => String::new(),
+        (_, 0) => format!("，已退回未判断 {unjudged} 条"),
+        _ => format!(
+            "，已退回未判断 {unjudged} 条（其中 {unpublished} 条原先判真的放宽命中暂不列为提及）"
+        ),
+    };
+    let mut out = String::new();
+    if !list.items.is_empty() {
         out.push_str(&format!(
-            "  共 {} 份，只列了前 {} 份\n",
-            outdated.documents,
-            outdated.items.len()
+            "模型判断：{}{} 份资料的模型判断是旧版做的，要重跑。已有结果不变，重抽后旧判断不再沿用\n",
+            if list.complete { "" } else { "至多 " },
+            list.documents
+        ));
+        out.push_str(&format!(
+            "  以下 {} 份合计：{} 处命中{}。逐份按顺序运行：\n",
+            list.items.len(),
+            list.hits,
+            returned(list.unjudged, list.unpublished)
+        ));
+        for item in &list.items {
+            out.push_str(&format!(
+                "  - {}：{} 处命中{}\n",
+                safe_display(&item.document_id),
+                item.hits,
+                returned(item.unjudged, item.unpublished)
+            ));
+            for (index, command) in item.commands.iter().enumerate() {
+                out.push_str(&format!("    {}. {}\n", index + 1, safe_display(command)));
+            }
+        }
+        if !list.complete {
+            out.push_str("  后面的还没核对。做完这一批再运行本命令，会列出下一批\n");
+        }
+    }
+    if list.leftover_documents > 0 {
+        out.push_str(&format!(
+            "模型判断：另有 {} 份资料只剩用不上的旧记录（对应的命中已经不在），不用重判，重抽一次就清掉：\n",
+            list.leftover_documents
+        ));
+        for item in &list.leftovers {
+            out.push_str(&format!("  - {}\n", safe_display(&item.command)));
+        }
+        if list.leftover_documents > list.leftovers.len() as u64 {
+            out.push_str(&format!("  只列了前 {} 份\n", list.leftovers.len()));
+        }
+    }
+    if list.incomplete_documents > 0 {
+        out.push_str(&format!(
+            "模型判断：另有 {} 份资料的抽取结果不完整，现在不能重判，旧记录保留\n",
+            list.incomplete_documents
         ));
     }
     out
 }
 
+/// `extract status` 的文本输出。
 fn extract_status(status: &ExtractStatus) -> String {
     let mut out = String::new();
     let labels: &[(&str, &str)] = &[
@@ -2424,8 +2445,15 @@ fn extract_status(status: &ExtractStatus) -> String {
     if status.yara_rules > 0 {
         out.push_str(&format!("启用的 YARA 规则：{}\n", status.yara_rules));
     }
-    if let Some(outdated) = &status.outdated_judgements {
-        out.push_str(&outdated_judgements(outdated));
+    if let Some(list) = &status.outdated_judgement_list {
+        out.push_str(&outdated_judgement_list(list));
+    } else if let Some(outdated) = &status.outdated_judgements {
+        out.push_str(&format!(
+            "模型判断：至多 {} 份资料的模型判断是旧版做的，要重跑。已有结果不变，重抽后旧判断不再沿用\n  \
+             查看逐份要跑的命令：{}\n",
+            outdated.documents,
+            safe_display(&outdated.command)
+        ));
     }
     out
 }

@@ -20,24 +20,26 @@ pub(crate) fn meta_get(view: &Query<'_>, key: &str) -> Result<Option<String>, Sq
     )
 }
 
-/// 按前缀分页列键，不读值。`after` 是上一页最后一个键，从头列时给前缀本身。前缀以 `:` 结尾。
-pub(crate) fn meta_keys(
+/// 按键的顺序列出前缀下、值合乎 `keep` 的键。值逐个看过就放掉，不一起留在内存里。前缀以 `:` 结尾。
+pub(crate) fn meta_keys_where(
     view: &Query<'_>,
     prefix: &str,
-    after: &str,
-    limit: u32,
+    keep: impl Fn(&str) -> Result<bool, SqlError>,
 ) -> Result<Vec<String>, SqlError> {
     // `;` 是 `:` 的下一个字符，这样范围两头都走主键。
     let end = format!("{};", prefix.trim_end_matches(':'));
-    view.query_all(
-        "SELECT key FROM sys_meta WHERE key > ?1 AND key < ?2 ORDER BY key LIMIT ?3",
-        &[
-            Param::from(after),
-            Param::from(end.as_str()),
-            Param::from(i64::from(limit)),
-        ],
-        |row| row.get_text(0),
-    )
+    let rows = view.query_all(
+        "SELECT key, value FROM sys_meta WHERE key > ?1 AND key < ?2 ORDER BY key",
+        &[Param::from(prefix), Param::from(end.as_str())],
+        |row| {
+            Ok(if keep(&row.get_text(1)?)? {
+                Some(row.get_text(0)?)
+            } else {
+                None
+            })
+        },
+    )?;
+    Ok(rows.into_iter().flatten().collect())
 }
 
 /// 写一个键：已有且值相同则什么也不写（返回 `false`）；否则写入并返回 `true`。

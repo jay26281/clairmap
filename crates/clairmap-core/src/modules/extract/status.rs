@@ -8,7 +8,8 @@ use clairmap_contracts::common::{Evidence, Span};
 use clairmap_contracts::extract_cmd::{
     DocExtraction, ExtractStatus, FlagCounts, MentionDetail, MentionDisplayV1, MentionFlag,
     MentionList, MentionListParams, MentionProjectionVersion, MentionRow, MentionShowOutput,
-    OutdatedJudgementDocument, OutdatedJudgements, TagCount, TypeCount,
+    OutdatedJudgementDocument, OutdatedJudgementLeftover, OutdatedJudgementList,
+    OutdatedJudgements, TagCount, TypeCount,
 };
 use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention, MentionPart};
 use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
@@ -102,27 +103,68 @@ pub(crate) fn status_configured(
         db_ontology_revision: meta_number(view, "ontology_revision")?,
         yara_rules: active.ruleset.yara_rules().len() as u32,
         outdated_judgements: outdated_judgements(view)?,
+        outdated_judgement_list: None,
     })
 }
 
-/// 旧版提示做的模型判断：重抽后不再沿用，要告诉用户哪几份重跑、按什么顺序跑。没有时为空。
+/// 旧版提示做的模型判断，只看判断缓存。逐份核对见 [`outdated_judgement_list`]。
 fn outdated_judgements(view: &Query<'_>) -> Result<Option<OutdatedJudgements>, SqlError> {
-    let found = super::judgement::outdated(view)?;
-    if found.is_empty() {
+    let documents = super::judgement::legacy_documents(view)?.len() as u64;
+    if documents == 0 {
+        return Ok(None);
+    }
+    let project = meta_get(view, "project_id")?;
+    Ok(Some(OutdatedJudgements::new(documents, project.as_deref())))
+}
+
+/// 逐份核对：哪几份要重跑、按什么顺序跑。没有时为空。
+pub(crate) fn outdated_judgement_list(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    options: RulesetOptions,
+) -> Result<Option<OutdatedJudgementList>, SqlError> {
+    let revision = super::rule_version::global_rule_revision(global)?;
+    let limit = OutdatedJudgementList::LISTED;
+    let found = super::judgement::outdated(view, (&revision, options), limit)?;
+    if found.items.is_empty() && found.leftovers.is_empty() && found.incomplete == 0 {
         return Ok(None);
     }
     // 写上项目 ID，切换当前项目之后照抄命令仍指向这个项目。
     let project = meta_get(view, "project_id")?;
-    Ok(Some(OutdatedJudgements {
-        documents: found.len() as u64,
-        hits: found.iter().map(|(_, state)| state.hits).sum(),
-        unjudged: found.iter().map(|(_, state)| state.unjudged).sum(),
-        unpublished: found.iter().map(|(_, state)| state.unpublished).sum(),
+    let sum = |field: fn(&super::judgement::Outdated) -> u64| {
+        found.items.iter().map(|(_, state)| field(state)).sum()
+    };
+    Ok(Some(OutdatedJudgementList {
+        complete: found.unchecked == 0,
+        documents: found.items.len() as u64 + found.unchecked,
+        hits: sum(|state| state.hits),
+        unjudged: sum(|state| state.unjudged),
+        unpublished: sum(|state| state.unpublished),
+        leftover_documents: found.leftovers.len() as u64,
+        incomplete_documents: found.incomplete,
         items: found
+            .items
             .into_iter()
-            .take(OutdatedJudgements::LISTED)
-            .map(|(doc, state)| {
-                OutdatedJudgementDocument::new(doc, project.as_deref(), state.in_use)
+            .map(|(doc, state)| OutdatedJudgementDocument {
+                commands: OutdatedJudgementDocument::commands(
+                    &doc,
+                    project.as_deref(),
+                    state.needs_extract,
+                ),
+                document_id: doc,
+                needs_extract: state.needs_extract,
+                hits: state.hits,
+                unjudged: state.unjudged,
+                unpublished: state.unpublished,
+            })
+            .collect(),
+        leftovers: found
+            .leftovers
+            .into_iter()
+            .take(limit)
+            .map(|doc| OutdatedJudgementLeftover {
+                command: OutdatedJudgementDocument::extract_command(&doc, project.as_deref()),
+                document_id: doc,
             })
             .collect(),
     }))

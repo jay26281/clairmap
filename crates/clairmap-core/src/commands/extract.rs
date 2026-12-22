@@ -75,7 +75,13 @@ const EXTRACT_RUN_ARGS: &[ArgSpec] = &[
     ),
 ];
 
-const EXTRACT_STATUS_ARGS: &[ArgSpec] = &[PROJECT_ARG];
+const EXTRACT_STATUS_ARGS: &[ArgSpec] = &[
+    PROJECT_ARG,
+    ArgSpec::flag(
+        "outdated_judgements",
+        "逐份核对旧版提示做的模型判断，列出要重跑的资料与命令（要读正文块，比不带时慢）",
+    ),
+];
 
 /// 抽取、提及与规则命令的定义，顺序即完整帮助中的顺序（组顺序是 `extract`、`mention`、`rule`）。
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -124,6 +130,10 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             Example {
                 note: "以 JSON 输出，便于脚本与 agent 读取",
                 command: "clairmap extract status --json",
+            },
+            Example {
+                note: "升级后，列出模型判断要重跑的资料和逐份的命令",
+                command: "clairmap extract status --outdated-judgements",
             },
         ])
         .effect(Effect::ReadOnly)
@@ -360,9 +370,14 @@ fn extract_status(
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
     let options = ruleset_options(&runtime)?;
     let nested = session.db.read(|project| {
-        Ok(runtime
-            .global
-            .read(|global| extract::status_configured(project, global, options)))
+        Ok(runtime.global.read(|global| {
+            let mut status = extract::status_configured(project, global, options)?;
+            if params.outdated_judgements && status.outdated_judgements.is_some() {
+                status.outdated_judgement_list =
+                    extract::outdated_judgement_list(project, global, options)?;
+            }
+            Ok(status)
+        }))
     });
     match nested {
         Ok(Ok(status)) => Ok(status),

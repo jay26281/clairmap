@@ -132,6 +132,9 @@ pub struct ExtractStatusParams {
     /// 命令级项目覆盖；缺省为当前项目。
     #[serde(default)]
     pub project: Option<String>,
+    /// 逐份核对旧版提示做的模型判断，列出要重跑的资料与命令。要读正文块，比缺省的查询慢。
+    #[serde(default)]
+    pub outdated_judgements: bool,
 }
 
 /// `extract status` 的输出（只读）。
@@ -169,25 +172,55 @@ pub struct ExtractStatus {
     /// 旧版提示做的模型判断，要重跑；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outdated_judgements: Option<OutdatedJudgements>,
+    /// 逐份核对的结果。只在要求时给；没有要处理的资料时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outdated_judgement_list: Option<OutdatedJudgementList>,
 }
 
-/// 旧版提示做的规则命中判断（`hit_judge`）。已有结果不变，重抽之后不再沿用。
+/// 旧版提示做的规则命中判断（`hit_judge`）的提醒。已有结果不变，重抽之后不再沿用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OutdatedJudgements {
-    /// 要重跑的资料总数。
+    /// 至多有几份资料要重跑。只看判断缓存，命中已经不在的资料也算在内。
     pub documents: u64,
-    /// 这些资料里只有旧判断的命中数。
+    /// 列出逐份要跑的命令。
+    pub command: String,
+}
+
+impl OutdatedJudgements {
+    pub fn new(documents: u64, project: Option<&str>) -> Self {
+        let project = project_option(project);
+        Self {
+            documents,
+            command: format!("clairmap extract status{project} --outdated-judgements"),
+        }
+    }
+}
+
+/// 逐份核对旧版判断的结果，按资料 ID 排。`hits`、`unjudged`、`unpublished` 只合计 `items` 里的资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgementList {
+    /// 全部查完了。为假时凑满一批就停了，后面的还没核对。
+    pub complete: bool,
+    /// 要重跑的资料数。查完时准确；没查完时是上限，含还没核对的。
+    pub documents: u64,
+    /// 列出的资料里只有旧判断的命中数。
     pub hits: u64,
     /// 其中重抽后已经退回未判断的条数。
     pub unjudged: u64,
     /// 退回的里面，原先判真、因此暂不发布的放宽命中数。
     pub unpublished: u64,
-    /// 逐份资料要跑的命令，至多列前 20 份。
+    /// 要重跑的资料，至多 20 份。
     pub items: Vec<OutdatedJudgementDocument>,
+    /// 核对过的资料里，旧记录对应的命中都已不在、只要重抽一次清掉的份数。
+    pub leftover_documents: u64,
+    /// 其中前 20 份与各自要跑的命令。
+    pub leftovers: Vec<OutdatedJudgementLeftover>,
+    /// 核对过的资料里，按当前规则抽取仍不完整（截断或有丢弃）、重判不了的份数。旧记录保留。
+    pub incomplete_documents: u64,
 }
 
-impl OutdatedJudgements {
-    /// 至多列出的资料数。
+impl OutdatedJudgementList {
+    /// 一批至多列出的资料数。
     pub const LISTED: usize = 20;
 }
 
@@ -196,28 +229,48 @@ impl OutdatedJudgements {
 pub struct OutdatedJudgementDocument {
     /// 文档 ID。
     pub document_id: String,
-    /// 旧判断还在起作用，要先重抽。
+    /// 要先重抽。
     pub needs_extract: bool,
+    /// 只有旧判断的命中数。
+    pub hits: u64,
+    /// 其中重抽后已经退回未判断的条数。
+    pub unjudged: u64,
+    /// 退回的里面，原先判真、因此暂不发布的放宽命中数。
+    pub unpublished: u64,
     /// 按顺序运行的命令。
     pub commands: Vec<String>,
 }
 
+/// 一份只剩用不上的旧记录的资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgementLeftover {
+    /// 文档 ID。
+    pub document_id: String,
+    /// 重抽一次就清掉。
+    pub command: String,
+}
+
+fn project_option(project: Option<&str>) -> String {
+    project.map_or_else(String::new, |id| format!(" --project {id}"))
+}
+
 impl OutdatedJudgementDocument {
+    pub fn extract_command(document_id: &str, project: Option<&str>) -> String {
+        let project = project_option(project);
+        format!("clairmap extract run{project} --doc {document_id}")
+    }
+
     /// 已经判真发布的放宽命中不会直接重判，要先重抽退回候选，再重跑判断。
-    pub fn new(document_id: String, project: Option<&str>, needs_extract: bool) -> Self {
-        let project = project.map_or_else(String::new, |id| format!(" --project {id}"));
-        let mut commands = Vec::new();
-        if needs_extract {
-            commands.push(format!("clairmap extract run{project} --doc {document_id}"));
-        }
-        commands.push(format!(
-            "clairmap llm run{project} --document {document_id} --task hit_judge"
-        ));
-        Self {
-            document_id,
-            needs_extract,
-            commands,
-        }
+    pub fn commands(document_id: &str, project: Option<&str>, needs_extract: bool) -> Vec<String> {
+        let judge = format!(
+            "clairmap llm run{} --document {document_id} --task hit_judge",
+            project_option(project)
+        );
+        needs_extract
+            .then(|| Self::extract_command(document_id, project))
+            .into_iter()
+            .chain([judge])
+            .collect()
     }
 }
 
@@ -729,9 +782,11 @@ mod tests {
             db_ontology_revision: None,
             yara_rules: 0,
             outdated_judgements: None,
+            outdated_judgement_list: None,
         };
         let value = serde_json::to_value(&status).expect("序列化");
         assert!(value.get("outdated_judgements").is_none());
+        assert!(value.get("outdated_judgement_list").is_none());
         assert_eq!(value["mentions"][0]["type"], "ip");
         assert_eq!(
             value["flags"],
