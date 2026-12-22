@@ -50,12 +50,12 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clairmap_contracts::audit::{AuditAction, Via};
-use clairmap_contracts::cli::ErrorCode;
+use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use clairmap_contracts::keystore::CipherSuite;
 use clairmap_contracts::system::{
     ClientInfo, FileInfo, InitReport, InitStatus, InitStep, InitStepResult, LocationInfo,
@@ -393,6 +393,7 @@ pub(crate) struct Runtime {
     /// 加载时的默认项目的 ID。默认项目转正（`project set`）后会有新的默认项目，这个字段不更新；
     /// 需要“现在的默认项目”时查注册表（`project::find_default_project`、`project::current`）。
     pub(crate) default_project_id: String,
+    pub(crate) project_advice: Mutex<Vec<CommandAdvice>>,
     /// 这次加载做了哪些初始化步骤。
     steps: Vec<InitStepResult>,
     /// 启动恢复处理的项目个数。
@@ -411,6 +412,7 @@ impl Runtime {
             data_dir: &self.locations.data_dir.path,
             via: self.via,
             signer: Some(self.checkpoint_signer()),
+            advice: Some(&self.project_advice),
         }
     }
 
@@ -800,6 +802,7 @@ fn fast_open(locations: &Locations, via: Via) -> Result<Option<Runtime>, Runtime
         default_project_id,
         recovered_projects: 0,
         warnings: Vec::new(),
+        project_advice: Mutex::default(),
     }))
 }
 
@@ -1021,6 +1024,7 @@ fn slow_open(locations: &Locations, via: Via) -> Result<(Runtime, Vec<String>), 
         via,
         // 启动恢复与默认项目不打开可写的项目会话，不需要签名能力
         signer: None,
+        advice: None,
     };
     let recovery: RecoveryReport = project::recover_pending(&env, &lock)?;
     notices.extend(recovery_notices(&recovery));
@@ -1108,6 +1112,7 @@ fn slow_open(locations: &Locations, via: Via) -> Result<(Runtime, Vec<String>), 
         steps,
         recovered_projects: recovery.total(),
         warnings,
+        project_advice: Mutex::default(),
     };
     Ok((runtime, notices))
 }

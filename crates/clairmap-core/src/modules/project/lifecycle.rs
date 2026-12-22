@@ -70,6 +70,8 @@ pub(crate) struct ProjectEnv<'a> {
     /// 审计检查点的签名能力（LOG-002）：可写的项目会话带上它，会话结束时项目链满阈值就补一个检查点；
     /// 为 `None` 时（启动恢复、测试）不补。只能签名、取公钥指纹，拿不到私钥。
     pub(crate) signer: Option<Arc<dyn CheckpointSigner>>,
+    /// 打开项目库实际提交升级时，向命令回执报告一次。
+    pub(crate) advice: Option<&'a std::sync::Mutex<Vec<clairmap_contracts::cli::CommandAdvice>>>,
 }
 
 /// 默认项目是新建的还是已有的。
@@ -144,18 +146,53 @@ fn open_db_with_keys(
     keys: &ProjectKeys,
     project_id: &str,
 ) -> Result<Db, ProjectError> {
+    open_db_with_timeout(env, dir, keys, project_id, None)
+}
+
+fn open_db_with_timeout(
+    env: &ProjectEnv<'_>,
+    dir: &Path,
+    keys: &ProjectKeys,
+    project_id: &str,
+    busy_timeout: Option<std::time::Duration>,
+) -> Result<Db, ProjectError> {
     let kind = DbKind::Project {
         project_id: project_id.to_string(),
     };
     let modules = project_db_modules(&kind);
     let key = keys.db_key();
-    Ok(Db::open(
+    let mut options = OpenOptions::new(kind, env.client_id).via(env.via);
+    if let Some(timeout) = busy_timeout {
+        options = options.busy_timeout(timeout);
+    }
+    let db = Db::open(
         &dir.join(PROJECT_DB_FILE),
         &key,
-        OpenOptions::new(kind, env.client_id).via(env.via),
+        options,
         Arc::new(SqlAuditor::new()),
         &modules,
-    )?)
+    )?;
+    if let Some(advice) = env.advice
+        && db.applied_migration(
+            "ext",
+            crate::modules::extract::MODEL_DICTIONARY_SOURCE_VERSION,
+        )
+        && let Ok(Some(notice)) = db
+            .read(|view| crate::modules::extract::model_dictionary_upgrade_notice(view, project_id))
+    {
+        advice
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(
+                clairmap_contracts::cli::CommandAdvice::new(
+                    "MODEL_DICTIONARY_UPGRADE_STOPPED",
+                    notice.message,
+                )
+                .with_param("project", project_id)
+                .with_param("stopped", notice.stopped),
+            );
+    }
+    Ok(db)
 }
 
 /// 打开一个项目的库：读 `project.key`、解出 DEK、派生项目库密钥，打开并（按需）迁移。
@@ -175,20 +212,7 @@ pub(super) fn open_project_parts_with_busy_timeout(
 ) -> Result<(PathBuf, ProjectKeys, Db), ProjectError> {
     let dir = checked_dir(env, project_id)?;
     let keys = open_project_keys(env.master, &dir, project_id)?;
-    let kind = DbKind::Project {
-        project_id: project_id.to_string(),
-    };
-    let modules = project_db_modules(&kind);
-    let key = keys.db_key();
-    let db = Db::open(
-        &dir.join(PROJECT_DB_FILE),
-        &key,
-        OpenOptions::new(kind, env.client_id)
-            .via(env.via)
-            .busy_timeout(busy_timeout),
-        Arc::new(SqlAuditor::new()),
-        &modules,
-    )?;
+    let db = open_db_with_timeout(env, &dir, &keys, project_id, Some(busy_timeout))?;
     Ok((dir, keys, db))
 }
 

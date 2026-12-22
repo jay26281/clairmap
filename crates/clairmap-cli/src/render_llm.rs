@@ -5,10 +5,11 @@
 
 use clairmap_contracts::llm_cmd::{
     AddressClass, LlmCandidate, LlmCandidateList, LlmColumnRevokeResult, LlmConfigAddResult,
-    LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigView, LlmHardware,
-    LlmJobResult, LlmJobView, LlmKind, LlmModelDictionaryChange, LlmModelDictionaryList,
-    LlmProtocol, LlmQueueReport, LlmRunReport, LlmTemplateColumn, LlmTemplatePreviewResult,
-    LlmTemplateSaveResult, LlmTestReport, LlmWarning, StructuredMode, TierSource,
+    LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigView,
+    LlmDictionaryUndoUpgradeResult, LlmHardware, LlmJobResult, LlmJobView, LlmKind,
+    LlmModelDictionaryChange, LlmModelDictionaryList, LlmProtocol, LlmQueueReport, LlmRunReport,
+    LlmTemplateColumn, LlmTemplatePreviewResult, LlmTemplateSaveResult, LlmTestReport, LlmWarning,
+    StructuredMode, TierSource,
 };
 use clairmap_core::text::safe_display;
 
@@ -23,17 +24,23 @@ pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("llm.dictionary-list", model_dictionary_list),
     ("llm.dictionary-revoke", model_dictionary_change),
     ("llm.dictionary-resume", model_dictionary_change),
+    ("llm.dictionary-undo-upgrade", model_dictionary_undo_upgrade),
 ];
 
 fn model_dictionary_list(data: &serde_json::Value) -> Option<String> {
     let list: LlmModelDictionaryList = serde_json::from_value(data.clone()).ok()?;
+    let mut text = String::new();
+    if let Some(notice) = list.upgrade {
+        text.push_str(&format!("{}{}\n", notice.message, notice.fix));
+    }
     if list.revoked {
-        return Some("模型词表已撤销。\n".into());
+        text.push_str("模型词表已撤销。\n");
+        return Some(text);
     }
     if list.items.is_empty() {
-        return Some("模型词表没有词条。\n".into());
+        text.push_str("模型词表没有词条。\n");
+        return Some(text);
     }
-    let mut text = String::new();
     if let Some(notice) = list.unknown_sources {
         text.push_str(&format!("{}{}\n", notice.message, notice.fix));
     }
@@ -45,6 +52,11 @@ fn model_dictionary_list(data: &serde_json::Value) -> Option<String> {
         text.push_str(&format!("{}  {state}{reason}\n", safe_display(&term.text)));
     }
     Some(text)
+}
+
+fn model_dictionary_undo_upgrade(data: &serde_json::Value) -> Option<String> {
+    let result: LlmDictionaryUndoUpgradeResult = serde_json::from_value(data.clone()).ok()?;
+    Some(format!("已恢复 {} 条升级时停用的词条。\n", result.restored))
 }
 
 fn model_dictionary_change(data: &serde_json::Value) -> Option<String> {

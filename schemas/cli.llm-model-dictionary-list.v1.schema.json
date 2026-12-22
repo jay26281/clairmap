@@ -363,6 +363,34 @@
         "fix"
       ],
       "type": "object"
+    },
+    "LlmModelDictionaryUpgrade": {
+      "description": "词表列表与自检共用的升级提示。",
+      "properties": {
+        "fix": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "restorable": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stopped": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "stopped",
+        "restorable",
+        "message",
+        "fix"
+      ],
+      "type": "object"
     }
   },
   "$id": "urn:clairmap:schema:cli.llm-model-dictionary-list:v1",
@@ -388,6 +416,17 @@
         }
       ],
       "description": "已升级项目中仍生效且来源未知的旧词条提示。"
+    },
+    "upgrade": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LlmModelDictionaryUpgrade"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "升级时自动停用的词条数和撤回办法，只含计数和固定提示。"
     }
   },
   "required": [

@@ -1318,6 +1318,7 @@ impl GlobalHandles {
             data_dir: &self.data_dir,
             via: Via::Cli,
             signer: None,
+            advice: None,
         }
     }
 

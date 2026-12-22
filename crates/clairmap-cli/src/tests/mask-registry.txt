@@ -60,6 +60,7 @@ llm.config-show
 llm.dictionary-list
 llm.dictionary-resume
 llm.dictionary-revoke
+llm.dictionary-undo-upgrade
 llm.hw
 llm.queue
 llm.queue-cancel

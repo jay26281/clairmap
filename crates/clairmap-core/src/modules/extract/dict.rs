@@ -30,8 +30,12 @@ use clairmap_rules::engine::{RulesetInput, compile};
 use clairmap_rules::pack::{LoadLimits, text_digest};
 
 mod evidence;
+mod upgrade_stop;
 
 use evidence::{LegacyEvidence, legacy_evidence_gate};
+pub(crate) use upgrade_stop::{
+    model_dictionary_upgrade_notice, plan_model_dictionary_upgrade_undo,
+};
 
 use super::ruleset::{SignatureState, dictionary_signature_state};
 use super::store::{self, DictTable, StoredDictRow};
@@ -48,7 +52,7 @@ const OFFICIAL_PREFIX: &str = "clairmap.";
 const MODEL_DICTIONARY_PREFIX: &str = "clairmap.model-dictionary.";
 const MODEL_REVOKED_ID: &str = "clairmap.model-dictionary.revoked";
 const MODEL_DICTIONARY_VERSION: &str = "1.0.0";
-pub(super) const MODEL_DICTIONARY_SOURCE_VERSION: u32 = 3;
+pub(crate) const MODEL_DICTIONARY_SOURCE_VERSION: u32 = 3;
 /// 本地回灌限额，比用户词典更严。每类最多 128 项，能走关键词字面量门控。
 const MODEL_TERM_LIMIT: usize = 128;
 pub(crate) const MODEL_DICTIONARY_STOP_LIMIT: usize = MODEL_DICTIONARIES.len() * MODEL_TERM_LIMIT;
@@ -441,6 +445,7 @@ pub(super) fn backfill_model_dictionary_sources(tx: &mut Tx<'_>) -> Result<(), S
     }
     let evidence = legacy_evidence_gate(&tx.query_view())?;
     evidence.record(tx)?;
+    let mut stopped_count = 0;
     for (spec, mut dictionary) in dictionaries {
         let terms = legacy_model_terms(&tx.query_view(), &dictionary, spec.0, &evidence)?;
         let mut stopped = BTreeSet::new();
@@ -452,6 +457,7 @@ pub(super) fn backfill_model_dictionary_sources(tx: &mut Tx<'_>) -> Result<(), S
             crate::infra::db::pause_at(crate::infra::db::PausePoint::ModelSourcesBackfilled);
         }
         if !stopped.is_empty() {
+            stopped_count += stopped.len() as u64;
             dictionary.entries.retain(|entry| {
                 !model_term_key(&entry.key).is_some_and(|key| stopped.contains(&key))
             });
@@ -460,6 +466,7 @@ pub(super) fn backfill_model_dictionary_sources(tx: &mut Tx<'_>) -> Result<(), S
             crate::infra::db::pause_at(crate::infra::db::PausePoint::ModelDictionaryStopped);
         }
     }
+    upgrade_stop::record(tx, stopped_count)?;
     Ok(())
 }
 
@@ -838,15 +845,18 @@ pub(crate) fn model_dictionary_list(
             revoked: false,
             items: Vec::new(),
             unknown_sources: None,
+            upgrade: None,
         });
     }
     let revoked = model_dictionary_revoked(view)?;
+    let upgrade = model_dictionary_upgrade_notice(view, project_id)?;
     let mut items = Vec::new();
     if revoked {
         return Ok(LlmModelDictionaryList {
             revoked,
             items,
             unknown_sources: None,
+            upgrade,
         });
     }
     let has_sources = has_migration(view, "ext", MODEL_DICTIONARY_SOURCE_VERSION)?;
@@ -892,6 +902,7 @@ pub(crate) fn model_dictionary_list(
         revoked,
         items,
         unknown_sources,
+        upgrade,
     })
 }
 

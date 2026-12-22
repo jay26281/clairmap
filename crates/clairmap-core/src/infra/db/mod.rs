@@ -108,6 +108,7 @@ pub(crate) struct Db {
     reader: Mutex<Connection>,
     core: Core,
     warnings: Vec<DbWarning>,
+    migrations_applied: Vec<migrate::AppliedMigration>,
     /// 测试：同时打开着的项目库计数（`live.rs`），在两个连接都关闭之后才减去。
     #[cfg(test)]
     _live: live::LiveHandle,
@@ -174,7 +175,7 @@ impl Db {
 
         // 用新的独占连接挡住仍打开的旧程序，保留到密文备份与迁移审计提交后。
         // 关闭普通 writer 本身后才可抢独占锁；另一个迁移进程抢先完成时 run 会复核版本。
-        if migrate::needs_search_fence(&core, migrations)? {
+        let migrations_applied = if migrate::needs_search_fence(&core, migrations)? {
             let writer = core
                 .writer
                 .get_mut()
@@ -184,7 +185,7 @@ impl Db {
             drop(std::mem::replace(&mut writer.conn, placeholder()?));
             writer.conn =
                 open::open_writer(path, key, opts.secure_delete, opts.busy_timeout, true, true)?;
-            migrate::run(&core, migrations)?;
+            let applied = migrate::run(&core, migrations)?;
             let writer = core
                 .writer
                 .get_mut()
@@ -198,9 +199,10 @@ impl Db {
                 true,
                 false,
             )?;
+            applied
         } else {
-            migrate::run(&core, migrations)?;
-        }
+            migrate::run(&core, migrations)?
+        };
         let ready = {
             let guard = core.lock_writer();
             core.auditor.ready(&Query::on_writer(&guard.conn))?
@@ -214,11 +216,17 @@ impl Db {
             reader: Mutex::new(reader),
             core,
             warnings: Vec::new(),
+            migrations_applied,
             #[cfg(test)]
             _live: live,
         };
         db.warnings = db.recover_open_ops(opts.search_maintenance)?.warnings;
         Ok(db)
+    }
+
+    /// 只报告本次打开实际提交的步骤，其他连接先完成的迁移不重复报回执。
+    pub(crate) fn applied_migration(&self, module: &str, version: u32) -> bool {
+        self.migrations_applied.contains(&(module, version))
     }
 
     /// 唯一的单事务写入口：业务写入与审计事件在同一个事务里提交，或一起回滚（ADR-0028 第 2 条）。

@@ -253,6 +253,7 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
             "job_status",
             "list_projects",
             "llm_dictionary_revoke_unknown",
+            "llm_dictionary_undo_upgrade",
             "preview_block",
             "search"
         ]
@@ -551,6 +552,22 @@ fn mcp_006_stdio_unknown_dictionary_revocation_is_scoped() {
             json!({"revoked":false,"changed":false,"discarded_unknown":0,"stopped_unknown":0})
         );
         assert_eq!(hits(), [known.to_owned()].into_iter().collect());
+        let undo = "llm_dictionary_undo_upgrade";
+        let registered = tools
+            .iter()
+            .find(|tool| tool["name"] == undo)
+            .expect("已登记撤回升级停用");
+        assert_eq!(
+            registered["inputSchema"]["properties"]["yes"]["const"],
+            true
+        );
+        let unconfirmed = client.tool(undo, json!({"project":allowed}));
+        assert_eq!(unconfirmed["isError"], true);
+        client.denied(undo, json!({"project":forbidden,"yes":true}));
+        assert_eq!(
+            client.data(undo, json!({"project":allowed,"yes":true})),
+            json!({"restored":0})
+        );
         client.finish();
     }
     let events = sandbox.json_data(&[
@@ -564,6 +581,11 @@ fn mcp_006_stdio_unknown_dictionary_revocation_is_scoped() {
         "mcp",
     ]);
     let events = events["events"].as_array().unwrap();
+    let (undo, events): (Vec<_>, Vec<_>) = events
+        .iter()
+        .partition(|event| event["detail"]["op"] == "model_dictionary_undo_upgrade");
+    assert_eq!(undo.len(), 2);
+    assert!(undo.iter().all(|event| event["detail"]["restored"] == 0));
     assert_eq!(events.len(), 4);
     for (event, (discarded, stopped)) in events.iter().zip([(0, 0), (2, 1), (0, 0), (2, 1)]) {
         assert_eq!(event["detail"]["op"], "model_dictionary_revoke_unknown");

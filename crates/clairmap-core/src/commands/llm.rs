@@ -18,10 +18,11 @@ use clairmap_contracts::llm_cmd::{
     LlmCandidateList, LlmCandidatesParams, LlmColumnRevokeParams, LlmColumnRevokeResult,
     LlmConfigAddParams, LlmConfigAddResult, LlmConfigChangeResult, LlmConfigDetail, LlmConfigList,
     LlmConfigListParams, LlmConfigRemoveParams, LlmConfigTargetParams, LlmDictionaryRevokeParams,
-    LlmHardware, LlmHwParams, LlmModelDictionaryChange, LlmModelDictionaryList,
-    LlmQueueCancelParams, LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams,
-    LlmRunReport, LlmTemplatePreviewParams, LlmTemplatePreviewResult, LlmTemplateSaveParams,
-    LlmTemplateSaveResult, LlmTestParams, LlmTestReport, MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT,
+    LlmDictionaryUndoUpgradeParams, LlmDictionaryUndoUpgradeResult, LlmHardware, LlmHwParams,
+    LlmModelDictionaryChange, LlmModelDictionaryList, LlmQueueCancelParams, LlmQueueControlParams,
+    LlmQueueParams, LlmQueueReport, LlmRunParams, LlmRunReport, LlmTemplatePreviewParams,
+    LlmTemplatePreviewResult, LlmTemplateSaveParams, LlmTemplateSaveResult, LlmTestParams,
+    LlmTestReport, MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT,
 };
 use serde_json::{Value, json};
 
@@ -85,6 +86,11 @@ const DICTIONARY_REVOKE_ARGS: &[ArgSpec] = &[
     ArgSpec::flag("unknown_only", "清除未知来源登记，继续收集"),
     YES_ARG,
     ArgSpec::option("if_plan", "计划戳", "要求停用对象没有超出确认范围"),
+];
+const DICTIONARY_UNDO_UPGRADE_ARGS: &[ArgSpec] = &[
+    PROJECT_ARG,
+    YES_ARG,
+    ArgSpec::option("if_plan", "计划戳", "要求恢复对象没有超出确认范围"),
 ];
 
 const TEST_ARGS: &[ArgSpec] = &[
@@ -451,6 +457,20 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             json!({ "yes": true })
         })
         .confirm(dictionary_revoke_confirmation),
+        CommandSpec::engine(
+            "llm.dictionary-undo-upgrade",
+            "恢复升级自动停用的模型词条为来源未知",
+            |engine, params: LlmDictionaryUndoUpgradeParams| model_dictionary_undo_upgrade(engine, &params).map(Reply::ok),
+        )
+        .mcp("llm_dictionary_undo_upgrade")
+        .args(DICTIONARY_UNDO_UPGRADE_ARGS)
+        .examples(&[Example {note: "撤回升级停用", command: "clairmap llm dictionary-undo-upgrade --yes"}])
+        .effect(Effect::Destructive).scope(Scope::Project).audit(&[AuditAction::RuleChange]).needs_state()
+        .sample(|engine, scratch| {
+            sample_project_only(engine, scratch);
+            json!({"yes": true})
+        })
+        .confirm(dictionary_undo_upgrade_confirmation),
         CommandSpec::engine(
             "llm.dictionary-resume",
             "恢复自动收集模型词表，不恢复已经撤销的词条",
@@ -1210,6 +1230,89 @@ fn model_dictionary_revoke_unknown(
                     stopped_unknown: Some(stopped),
                     discarded_unknown: Some(discarded),
                 })
+            },
+        )
+        .map_err(|error| LlmError::from(error).into())
+}
+
+fn pin_dictionary_upgrade_undo<'a>(
+    session: &project::ProjectSession,
+    restoring: impl Iterator<Item = (&'a str, &'a str)>,
+    provided: Option<&str>,
+) -> Result<String, LlmError> {
+    super::lifecycle::pinned_model_term_plan(
+        session,
+        ("undo-model-dictionary-upgrade", "restoring-model-term"),
+        &session.id,
+        &(),
+        restoring,
+        provided,
+    )
+    .map_err(|error| {
+        if matches!(error, crate::modules::ingest::IngestError::Conflict { .. }) {
+            LlmError::Conflict("恢复计划已变化，请重新预览后再确认".into())
+        } else {
+            LlmError::Db(error.to_string())
+        }
+    })
+}
+
+fn dictionary_undo_upgrade_confirmation(
+    engine: &Engine,
+    params: &Value,
+) -> Result<Confirmation, CommandError> {
+    let params: LlmDictionaryUndoUpgradeParams = serde_json::from_value(params.clone())
+        .map_err(|_| CommandError::usage("撤回升级停用的参数无效"))?;
+    let (runtime, target) = super::project::target(engine, params.project.as_deref())?;
+    let record = target.record;
+    if record.state == project::ProjectState::Archived {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "归档项目只读，请先解归档",
+        ));
+    }
+    let session = project::open_session_for_read(&runtime.project_env(), &record.id)
+        .map_err(super::project::command_error)?;
+    let plan = session
+        .db
+        .read(extract::plan_model_dictionary_upgrade_undo)
+        .map_err(LlmError::from)?;
+    let if_plan =
+        pin_dictionary_upgrade_undo(&session, plan.restoring(), params.if_plan.as_deref())?;
+    let count = plan.restoring().count();
+    Ok(Confirmation {
+        text: format!(
+            "项目 {} 将恢复 {count} 条升级时停用的旧词条，登记为来源未知，可能重新产生抽取命中。",
+            record.id
+        ),
+        params: json!({"project": record.id, "yes": params.yes, "if_plan": if_plan}),
+    })
+}
+
+fn model_dictionary_undo_upgrade(
+    engine: &Engine,
+    params: &LlmDictionaryUndoUpgradeParams,
+) -> Result<LlmDictionaryUndoUpgradeResult, CommandError> {
+    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::RuleChange)?;
+    const OP: &str = "model_dictionary_undo_upgrade";
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RuleChange, session.via)
+                .target(&session.id)
+                .detail(AuditDetail::new().label("op", OP)),
+            |tx| -> Result<LlmDictionaryUndoUpgradeResult, LlmError> {
+                let plan = extract::plan_model_dictionary_upgrade_undo(&tx.query_view())?;
+                if let Some(stamp) = params.if_plan.as_deref() {
+                    pin_dictionary_upgrade_undo(&session, plan.restoring(), Some(stamp))?;
+                }
+                let restored = plan.apply(tx)?;
+                tx.set_detail(
+                    AuditDetail::new()
+                        .label("op", OP)
+                        .count("restored", restored),
+                );
+                Ok(LlmDictionaryUndoUpgradeResult { restored })
             },
         )
         .map_err(|error| LlmError::from(error).into())

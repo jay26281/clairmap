@@ -160,6 +160,7 @@ pub mod codes {
     pub const LLM_CONFIG_NOTICE: &str = "LLM_CONFIG_NOTICE";
     /// 当前项目有升级后继续生效的来源未知旧词条（提示）。
     pub const MODEL_DICTIONARY_UNKNOWN_SOURCES: &str = "MODEL_DICTIONARY_UNKNOWN_SOURCES";
+    pub const MODEL_DICTIONARY_UPGRADE_STOPPED: &str = "MODEL_DICTIONARY_UPGRADE_STOPPED";
     /// 已发布的迁移备份与它的回滚适用范围（提示）。
     pub const MIGRATION_BACKUP: &str = "MIGRATION_BACKUP";
 
@@ -218,6 +219,7 @@ pub mod codes {
         OCR_CACHE,
         LLM_CONFIG_NOTICE,
         MODEL_DICTIONARY_UNKNOWN_SOURCES,
+        MODEL_DICTIONARY_UPGRADE_STOPPED,
         MIGRATION_BACKUP,
         PDF_KIND_UNAVAILABLE,
         RULE_PACK_INVALID,

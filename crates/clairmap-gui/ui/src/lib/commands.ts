@@ -93,6 +93,7 @@ export const COMMANDS = [
   "llm.candidates",
   "llm.dictionary-list",
   "llm.dictionary-revoke",
+  "llm.dictionary-undo-upgrade",
   "llm.dictionary-resume",
   "llm.column-revoke",
   "llm.template-preview",
@@ -1179,6 +1180,13 @@ export interface LlmModelDictionaryChange {
 /** 词表列表中的来源未知提示。只包含计数、说明与撤销命令。 */
 export interface LlmModelDictionaryUnknownSources {
   count: number;
+  message: string;
+  fix: string;
+}
+
+export interface LlmModelDictionaryUpgrade {
+  stopped: number;
+  restorable: number;
   message: string;
   fix: string;
 }

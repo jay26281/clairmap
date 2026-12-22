@@ -285,6 +285,30 @@ pub(crate) fn model_term_statuses(
     )
 }
 
+/// 只有仍保留升级事务原样墓碑的词条可以撤回，之后收录、停用或手工撤销的记录都排除。
+pub(crate) fn upgrade_stopped_model_terms(
+    view: &Query<'_>,
+    dictionary: &str,
+    revision: i64,
+    client: &str,
+    limit: usize,
+) -> Result<Vec<(String, String)>, SqlError> {
+    view.query_all(
+        "SELECT term_key, min(term_text) FROM ext_model_dict_source WHERE dict_id=?1
+         GROUP BY term_key
+         HAVING min(created_hlc=?2 AND created_by=?3 AND updated_hlc IS NULL
+                    AND deleted=1 AND source_deleted=1)=1
+         ORDER BY term_key LIMIT ?4",
+        &[
+            dictionary.into(),
+            revision.into(),
+            client.into(),
+            (limit as i64).into(),
+        ],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+    )
+}
+
 pub(crate) struct LegacyDictionaryRevision {
     pub(crate) created_hlc: i64,
     pub(crate) created_by: String,

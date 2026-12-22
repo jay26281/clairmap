@@ -3,7 +3,7 @@
   // 项目的模型词表撤销与恢复收集。分析的入口在资料的检视器“语义分析”里（llm run --document）。
   import { onDestroy, untrack } from "svelte";
 
-  import type { DocDetail, LlmConfigList, LlmJobView, LlmModelDictionaryChange, LlmModelDictionaryUnknownSources, LlmQueueReport } from "../lib/commands";
+  import type { DocDetail, LlmConfigList, LlmJobView, LlmModelDictionaryChange, LlmModelDictionaryUnknownSources, LlmModelDictionaryUpgrade, LlmQueueReport } from "../lib/commands";
   import DictionarySourceNotice from "../lib/components/DictionarySourceNotice.svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
@@ -23,6 +23,7 @@
   let busy = $state(false);
   let dictionary = $state<{ revoked: boolean; unchanged?: boolean } | null>(null);
   let dictionaryNotice = $state<LlmModelDictionaryUnknownSources>();
+  let dictionaryUpgrade = $state<LlmModelDictionaryUpgrade>();
   let dictionaryRead = 0;
   let dictionaryApplied = 0;
   let names = $state<Record<string, string>>({});
@@ -97,14 +98,32 @@
       return;
     }
     const read = ++dictionaryRead;
-    const outcome = await (background ? callBackground : call)<{ revoked: boolean; unknown_sources?: LlmModelDictionaryUnknownSources }>("llm.dictionary-list", withProject({}));
+    const outcome = await (background ? callBackground : call)<{ revoked: boolean; unknown_sources?: LlmModelDictionaryUnknownSources; upgrade?: LlmModelDictionaryUpgrade }>("llm.dictionary-list", withProject({}));
     if (read > dictionaryApplied && outcome.ok && outcome.data) {
       dictionaryApplied = read;
-      const { revoked, unknown_sources } = outcome.data;
+      const { revoked, unknown_sources, upgrade } = outcome.data;
       dictionaryNotice = unknown_sources;
+      dictionaryUpgrade = upgrade;
       if (dictionary?.revoked !== revoked) {
         dictionary = { revoked };
       }
+    }
+  }
+
+  async function undoDictionaryUpgrade(): Promise<void> {
+    busy = true;
+    const outcome = await call<{ restored: number }>("llm.dictionary-undo-upgrade", withProject({}));
+    busy = false;
+    if (outcome.error?.code === "DENIED") {
+      pushNotice(outcome.error.message, { sticky: false });
+      return;
+    }
+    error = outcome.ok ? null : (outcome.error ?? null);
+    if (outcome.data) {
+      dictionaryApplied = ++dictionaryRead;
+      dictionaryUpgrade = undefined;
+      pushNotice(t("analysis.dictionary.restoredUpgrade", { restored: outcome.data.restored }), { sticky: false });
+      void loadDictionary();
     }
   }
 
@@ -267,7 +286,16 @@
       <div class="card-head"><h2>{t("analysis.dictionary")}</h2></div>
       <div class="muted">{t("analysis.dictionary.hint")}</div>
       <DictionarySourceNotice notice={dictionaryNotice} />
+      {#if dictionaryUpgrade}
+        <div class="box" role="status">
+          {dictionaryUpgrade.message}
+          {#if !dictionaryUpgrade.restorable}{dictionaryUpgrade.fix}{/if}
+        </div>
+      {/if}
       <div class="row queue-actions">
+        {#if dictionaryUpgrade?.restorable && available("llm.dictionary-undo-upgrade")}
+          <button type="button" class="sm" disabled={archived || busy} onclick={undoDictionaryUpgrade}>{t("analysis.dictionary.undoUpgrade")}</button>
+        {/if}
         {#if available("llm.dictionary-revoke")}
           {#if dictionaryNotice}
             <button type="button" class="sm" disabled={archived || busy} onclick={() => changeDictionary(false, true)}>{t("analysis.dictionary.revokeUnknown")}</button>

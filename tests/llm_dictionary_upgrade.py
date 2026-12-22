@@ -85,10 +85,10 @@ class Project:
             "--model", "fixture-4b", "--tier", "1",
         )
 
-    def run(self, *args):
+    def run(self, *args, input_=None):
         completed = subprocess.run(
             [self.cli, *args, "--json"], env=self.env, check=False,
-            capture_output=True, timeout=120,
+            input=input_, capture_output=True, timeout=120,
         )
         reply = json.loads(completed.stdout)
         if not reply["ok"]:
@@ -430,6 +430,146 @@ def shared_reparsed(project, new_cli, *, recollect):
     assert project.scan("最后来源注销后") == set()
 
 
+def normal_operations(project, new_cli, *, operation):
+    if operation in ("archive", "project-delete"):
+        chosen = project.run("project", "create", "--company-name", "合成企业", "--short-name", "合成")
+        project.run("project", "use", chosen["id"])
+    active_path = project.table("共享的在用来源")
+    active = project.import_(active_path)
+    project.collect(active)
+    other = project.table("共享的注销来源")
+    with other.open("a", encoding="utf-8") as table:
+        table.write(f"{FIRST},合成对照\n")
+    removed = project.import_(other)
+    project.collect(removed)
+    reference = project.import_(project.table("在用对照", CONTROL))
+    project.collect(reference)
+    assert project.delete(removed)["deleted"] == 1
+
+    if operation == "reparse":
+        before = project.run("doc", "show", active, "--content")["content"]["generation"]
+        project.run("doc", "reparse", active, "--until", "parse")
+        assert project.run("doc", "show", active, "--content")["content"]["generation"] == before + 1
+    elif operation == "cleanup":
+        project.run("doc", "gc", "--dry-run")
+        project.run("parse", "clear-cache")
+        project.run("password", "add", "--stdin", "--until", "parse", input_=b"fixture-password\n")
+        assert project.run("password", "remove", "--all")["removed"] == 1
+    elif operation == "queue":
+        path = project.root / "待取消.txt"
+        path.write_text("一段合成的待分析文本。", encoding="utf-8")
+        document = project.import_(path)
+        for cancel_all in (False, True):
+            queued = project.run("llm", "run", "--document", document, "--task", "classify", "--enqueue-only")
+            assert queued["enqueued"] == 1
+            tasks = project.run("llm", "queue")["jobs"]
+            task, = [job for job in tasks if job["document_id"] == document and job["state"] == "queued"]
+            cancel = ("--all",) if cancel_all else (task["job_id"],)
+            assert project.run("llm", "queue-cancel", *cancel)["changed"] == 1
+    elif operation == "archive":
+        project_id = project.run("project", "list")["current_id"]
+        assert project.run("project", "archive", "--project", project_id)["project"]["status"] == "archived"
+        archived = project.snapshot(project.root.parent / "normal-ops-archived")
+        archived.cli = new_cli
+        archive_rows = archived.run("llm", "dictionary-list", "--project", project_id)["items"]
+        assert any(row["text"] == NAME and row["enabled"] for row in archive_rows)
+        audit = archived.run("log", "query", "--project", project_id, "--action", "db_migrate")
+        events = audit.get("events", audit.get("items", []))
+        assert not any(
+            detail.get("module") == "ext" and detail.get("to_version") == 3
+            for detail in (event.get("detail") or {} for event in events)
+        )
+        assert project.run("project", "unarchive", "--project", project_id)["project"]["status"] == "active"
+        project.run("project", "use", project_id)
+    elif operation == "project-delete":
+        project_id = project.run("project", "list")["current_id"]
+        project.run("project", "delete", "--project", project_id, "--yes")
+        assert all(row["id"] != project_id for row in project.run("project", "list")["projects"])
+        project.cli = new_cli
+        assert project.run("project", "list")["current_id"] != project_id
+        assert not project.run("llm", "dictionary-list")["items"]
+        return
+    elif operation == "column-revoke":
+        header, = [row["block_id"] for row in project.run("llm", "candidates", active)["candidates"]
+                   if row["kind"] == "column"]
+        assert project.run("llm", "column-revoke", active, header)["retired"] == 1
+        assert not any(row.get("rule") == "header_map" for row in project.mentions(active))
+    elif operation == "note":
+        text = "一段合成笔记。"
+        original = project.run("note", "add", "--text", text)
+        shared = project.root / "文件和笔记.txt"
+        shared.write_text(text, encoding="utf-8")
+        assert project.import_(shared) == original["document_id"]
+        versions = project.run("note", "history", original["note_id"])["versions"]
+        project.run("note", "edit", original["note_id"], "--base-version", versions[0]["version_id"],
+                    "--text", "一段新版本的合成笔记。")
+        project.run("note", "delete", original["note_id"], "--yes")
+    elif operation == "note-switch":
+        note = project.run("note", "add", "--text", active_path.read_text(encoding="utf-8"))
+        assert note["document_id"] == active, "文件和笔记应共用已收词的资料"
+        removal = project.delete(active)
+        assert removal["deleted"] == 0 and removal["retained_for_note"] == 1
+        assert project.run("note", "show", note["note_id"])["version"]["document_id"] == active
+    elif operation == "rule-reextract":
+        project.run("extract", "run", "--doc", active)
+        project.run("extract", "run", "--stale")
+    elif operation == "analysis-republish":
+        project.collect(active)
+
+    assert project.scan_old("正常操作后升级前") == {NAME, CONTROL}
+    assert (2, 3) not in project.ext_upgrades()
+    rows = project.upgrade(new_cli)
+    assert rows[NAME]["enabled"] and rows[CONTROL]["enabled"], f"正常操作后误停在用词条：{operation}"
+    assert project.scan("正常操作后升级") == {NAME, CONTROL}
+    assert project.run("log", "verify")["summary"]["broken"] == 0, "升级后审计链应完整"
+
+
+def recollect_upgrade_stopped(project, new_cli):
+    path = project.table("待重新收词的来源")
+    document = project.import_(path)
+    project.collect(document)
+    assert project.delete(document)["deleted"] == 1
+    probe = project.root / "早先已抽取的截图文字.txt"
+    probe.write_text(f"合成识别文字\n{NAME}\n", encoding="utf-8")
+    existing = project.import_(probe)
+    project.run("extract", "run", "--doc", existing)
+
+    def existing_hits():
+        return {row["raw"] for row in project.mentions(existing) if row.get("rule") == RULE}
+
+    assert existing_hits() == {NAME}
+    project.cli = new_cli
+    # 第一次打开旧库要把迁移提示放进命令回执，之后打开不重复报回执。
+    def read_listing():
+        return json.loads(subprocess.run(
+            [project.cli, "llm", "dictionary-list", "--json"], env=project.env,
+            capture_output=True, check=True, timeout=120,
+        ).stdout)
+
+    first = read_listing()
+    assert first["data"]["upgrade"]["stopped"] == 1
+    message = "已有的命中要 extract run --stale 后才退役"
+    advice = [item for item in first["advice"] if item["code"] == "MODEL_DICTIONARY_UPGRADE_STOPPED"]
+    assert len(advice) == 1 and message in advice[0]["message"]
+    assert not any(item["code"] == "MODEL_DICTIONARY_UPGRADE_STOPPED" for item in read_listing().get("advice", []))
+    rows = project.upgrade(new_cli)
+    assert not rows[NAME]["enabled"]
+    assert existing_hits() == {NAME}, "升级不直接退役已有命中"
+    project.run("extract", "run", "--stale")
+    assert not existing_hits(), "显式重抽才退役已有命中"
+    undone = project.snapshot(project.root.parent / "normal-ops-undo")
+    assert undone.run("llm", "dictionary-undo-upgrade", "--yes")["restored"] == 1
+    assert undone.upgrade(new_cli)[NAME]["reason"] == "来源未知"
+    assert undone.scan("撤回升级停用") == {NAME}
+    assert project.import_(path) == document
+    assert not project.upgrade(new_cli)[NAME]["enabled"]
+    project.collect(document)
+    listing = project.run("llm", "dictionary-list")
+    assert listing["upgrade"]["restorable"] == 0
+    term, = [row for row in listing["items"] if row["text"] == NAME]
+    assert term["enabled"] and not term.get("reason") and project.scan("重做分析后") == {NAME}
+
+
 def same_named_projects(project, new_cli):
     ids = []
     for label in ("甲", "乙"):
@@ -650,9 +790,10 @@ CASES = {
     "independent-publication": independent_publication,
     "minimal-proven-and-unknown": minimal_proven_and_unknown,
     "mixed-proven-and-unknown": mixed_proven_and_unknown,
-    "oversized-old-table": oversized_old_table,  # 已接受的代价
-    "dropped-template-column": dropped_template_column,  # 已接受的代价
-    "structured-body": structured_body,  # 已接受的代价
+    # 已接受的保守保留。三种正常情形的旧词都记来源未知、继续命中。
+    "oversized-old-table": oversized_old_table,
+    "dropped-template-column": dropped_template_column,
+    "structured-body": structured_body,
     "reset": reset,
     "deleted": deleted_with_control,
     "middle": middle,
@@ -676,6 +817,19 @@ CASES = {
     "vertical-data": partial(rejected_table, rows=[["姓名", "组别"], [(NAME, VERTICAL), "甲"], [("", VERTICAL_CONTINUATION), "乙"]]),
     "shared-reparse": partial(shared_reparsed, recollect=False),
     "shared-reanalyze": partial(shared_reparsed, recollect=True),
+    "normal-delete": partial(normal_operations, operation="delete"),
+    "normal-reparse": partial(normal_operations, operation="reparse"),
+    "normal-cleanup": partial(normal_operations, operation="cleanup"),
+    "normal-queue": partial(normal_operations, operation="queue"),
+    "normal-archive": partial(normal_operations, operation="archive"),
+    "normal-project-delete": partial(normal_operations, operation="project-delete"),
+    "normal-column-revoke": partial(normal_operations, operation="column-revoke"),
+    "normal-note": partial(normal_operations, operation="note"),
+    "normal-note-switch": partial(normal_operations, operation="note-switch"),
+    "normal-rule-reextract": partial(normal_operations, operation="rule-reextract"),
+    "normal-analysis-republish": partial(normal_operations, operation="analysis-republish"),
+    "normal-migration": partial(normal_operations, operation="migration"),
+    "normal-recollect-upgrade-stopped": recollect_upgrade_stopped,
     "same-named-projects": same_named_projects,
     "promoted-default-project": promoted_default_project,
     "same-named-new-projects": same_named_projects,
@@ -702,7 +856,7 @@ CORE_CASES = {
     "仅存正文候选墓碑": "evidence_gate_body_candidate_only",
     "升级前已正常导入截图": "evidence_gate_screenshot_imported_before_upgrade",
     "仅留可关联的表头审计": "evidence_gate_header_audit_only",
-    "表头审计无法关联的已知代价": "evidence_gate_unmatched_audit",
+    "人为删记录才会出现，已接受：表头审计无法关联，词条停用，重新分析后恢复": "evidence_gate_unmatched_audit",
     "可关联但路径不明的旧模型调用审计": "evidence_gate_call_audit_unknown_path",
     "只带资料 ID 的模型调用审计": "evidence_gate_document_call_audit_without_detail",
     "未分析资料缺解析任务": "evidence_gate_unanalysed_missing_task",
@@ -740,6 +894,8 @@ CORE_CASES = {
     "一千词条升级耗时上限": "upgrade_times_a_thousand_old_terms",
     "旧库截图命中与在用对照": "old_table_deleted_before_upgrade_does_not_match_screenshot",
     "升级后的未知计数提示": "unknown_source_notice_after_upgrade",
+    "撤回升级停用的确认与审计": "undo_upgrade_stop_is_confirmed_and_audited",
+    "后来单独撤销的词条不可由升级撤回复活": "undo_upgrade_stop_never_overrides_a_later_dictionary_revoke",
     "补登途中退出": "reopen_after_interrupted_source_backfill",
     "写入停用后退出": "reopen_after_interrupted_source_backfill",
     "记录迁移后提交前退出": "reopen_after_interrupted_source_backfill",
@@ -765,6 +921,7 @@ CORE_CASES = {
 }
 
 DESKTOP_CASES = (
+    "桌面提示升级停用与重抽，并通过确认命令撤回",
     "只停用来源未知旧词条并保持收集",
     "在别的窗口撤销词表后，分析页定时更新来源未知提示",
     "本页恢复收集后，另一窗口撤销会刷新词表状态",

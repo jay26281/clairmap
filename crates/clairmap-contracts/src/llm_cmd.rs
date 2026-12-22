@@ -833,6 +833,14 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<LlmTemplateSaveResult>("cli.llm-template-save-result", ENVELOPE_VERSION),
         contract::<LlmModelDictionaryChange>("cli.llm-model-dictionary-change", ENVELOPE_VERSION),
         contract::<LlmModelDictionaryList>("cli.llm-model-dictionary-list", ENVELOPE_VERSION),
+        contract::<LlmDictionaryUndoUpgradeParams>(
+            "cli.llm-dictionary-undo-upgrade-params",
+            ENVELOPE_VERSION,
+        ),
+        contract::<LlmDictionaryUndoUpgradeResult>(
+            "cli.llm-dictionary-undo-upgrade-result",
+            ENVELOPE_VERSION,
+        ),
     ]
 }
 
@@ -945,6 +953,56 @@ pub struct LlmModelDictionaryList {
     /// 已升级项目中仍生效且来源未知的旧词条提示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unknown_sources: Option<LlmModelDictionaryUnknownSources>,
+    /// 升级时自动停用的词条数和撤回办法，只含计数和固定提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<LlmModelDictionaryUpgrade>,
+}
+
+/// 词表列表与自检共用的升级提示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmModelDictionaryUpgrade {
+    pub stopped: u64,
+    pub restorable: u64,
+    pub message: String,
+    pub fix: String,
+}
+
+impl LlmModelDictionaryUpgrade {
+    pub fn new(stopped: u64, restorable: u64, project: &str) -> Self {
+        Self {
+            stopped,
+            restorable,
+            message: format!(
+                "升级停用了 {stopped} 条词条。已有的命中要 extract run --stale 后才退役。"
+            ),
+            fix: if restorable > 0 {
+                format!(
+                    "运行 clairmap llm dictionary-undo-upgrade --project {project} 并确认，可恢复其中 {restorable} 条为来源未知。也可重新分析原资料收回词条。"
+                )
+            } else {
+                "可重新分析原资料收回仍在用的词条。".into()
+            },
+        }
+    }
+}
+
+/// 撤回一个项目的升级停用，需要确认。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LlmDictionaryUndoUpgradeParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub yes: bool,
+    /// 交互确认固定的恢复计划，不含词条原文。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_plan: Option<String>,
+}
+
+/// 撤回实际恢复的条数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmDictionaryUndoUpgradeResult {
+    pub restored: u64,
 }
 
 /// 来源未知的计数与处理办法，供词表列表、自检和注销回执共用。

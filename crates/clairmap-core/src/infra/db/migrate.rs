@@ -435,8 +435,14 @@ pub(super) fn needs_search_fence(
     Ok(!applied.is_empty() && !applied.contains_key("sch"))
 }
 
+/// 本次打开提交的模块键与版本。
+pub(super) type AppliedMigration = (&'static str, u32);
+
 /// 执行全部待迁移的步骤。`modules` 不含 `sys`（测试构建见 [`with_sys`]）。
-pub(super) fn run(core: &Core, modules: &[&ModuleMigrations]) -> Result<(), DbError> {
+pub(super) fn run(
+    core: &Core,
+    modules: &[&ModuleMigrations],
+) -> Result<Vec<AppliedMigration>, DbError> {
     let all = with_sys(modules);
     validate_definitions(&all)?;
     check_identity(core)?;
@@ -458,7 +464,7 @@ pub(super) fn run(core: &Core, modules: &[&ModuleMigrations]) -> Result<(), DbEr
         })
         .collect();
     if pending.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let target = target_version(&all);
@@ -468,18 +474,21 @@ pub(super) fn run(core: &Core, modules: &[&ModuleMigrations]) -> Result<(), DbEr
     if !applied.is_empty()
         && backup_before_migration(core, &pending, &all, &backup)? == BackupStatus::UpToDate
     {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let mut next = 0;
+    let mut applied_here = Vec::new();
     while next < pending.len() {
-        next = apply_group(core, &pending, next, &all, &target, &backup)?;
+        let (index, applied) = apply_group(core, &pending, next, &all, &target, &backup)?;
+        next = index;
+        applied_here.extend(applied);
         #[cfg(test)]
         if next < pending.len() {
             pause_at(PausePoint::BetweenSteps);
         }
     }
-    Ok(())
+    Ok(applied_here)
 }
 
 /// 在一个写事务里执行从 `start` 起的步骤，直到审计链可用（或步骤用完）。返回下一个待处理的下标。
@@ -490,8 +499,8 @@ fn apply_group(
     modules: &[&ModuleMigrations],
     target: &str,
     backup: &BackupLocation<'_>,
-) -> Result<usize, DbError> {
-    let result = core.run_tx(None, true, |tx| -> Result<usize, DbError> {
+) -> Result<(usize, Vec<AppliedMigration>), DbError> {
+    let result = core.run_tx(None, true, |tx| {
         let mut applied_now = Vec::new();
         let mut index = start;
         let mut ready = false;
@@ -513,7 +522,7 @@ fn apply_group(
             }
         }
         let Some(upgrade) = upgrade else {
-            return Ok(index);
+            return Ok((index, Vec::new()));
         };
         if !ready {
             return Err(MigrationError::AuditNotInitialized.into());
@@ -522,12 +531,14 @@ fn apply_group(
         let backed_up = upgrade.start.as_deref().is_some_and(|start| {
             super::backups::has_published_backup(&backup.dir, &backup.file_name, start)
         });
+        let mut committed = Vec::with_capacity(applied_now.len());
         for (module, step, detail) in applied_now {
             record_event(core, tx, module, step, backed_up, detail)?;
+            committed.push((module.module, step.version));
         }
         #[cfg(test)]
         pause_at(PausePoint::BeforeCommit);
-        Ok(index)
+        Ok((index, committed))
     });
     match result {
         Ok(next) => Ok(next),

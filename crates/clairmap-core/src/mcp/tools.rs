@@ -125,21 +125,24 @@ pub(super) fn list() -> Value {
                     "查看流水线进度，可按任务 ID 查看本次导入的报告",
                 )
             }
-            "llm_dictionary_revoke_unknown" => {
+            "llm_dictionary_revoke_unknown" | "llm_dictionary_undo_upgrade" => {
                 input["properties"]
                     .as_object_mut()
                     .expect("命令参数对象")
                     .remove("if_plan");
-                input["properties"]["unknown_only"] = json!({"type": "boolean", "const": true});
                 input["properties"]["yes"] = json!({"type": "boolean", "const": true});
-                input["required"]
+                let required = input["required"]
                     .as_array_mut()
-                    .expect("项目工具已要求项目 ID")
-                    .extend([json!("unknown_only"), json!("yes")]);
-                (
-                    spec.output.expect("已登记命令的输出"),
-                    "在获授权的项目中清除未知来源登记，需显式确认",
-                )
+                    .expect("项目工具已要求项目 ID");
+                required.push(json!("yes"));
+                let description = if name == "llm_dictionary_revoke_unknown" {
+                    required.push(json!("unknown_only"));
+                    input["properties"]["unknown_only"] = json!({"type": "boolean", "const": true});
+                    "在获授权的项目中清除未知来源登记，需显式确认"
+                } else {
+                    "在获授权的项目中把升级自动停用的词条恢复为来源未知，需显式确认"
+                };
+                (spec.output.expect("已登记命令的输出"), description)
             }
             "list_projects" => (
                 spec.output.expect("已登记命令的输出"),

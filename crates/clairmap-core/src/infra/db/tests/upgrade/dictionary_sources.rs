@@ -358,6 +358,112 @@ fn llm_006_nfr_006_plt_011_397_unknown_source_notice_after_upgrade() {
     );
 }
 
+#[test]
+fn llm_006_sec_011_plt_011_undo_upgrade_stop_is_confirmed_and_audited() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_all_cases),
+        Some(|upgraded| {
+            let engine = upgraded.env.engine();
+            let args = json!({"project":upgraded.project_id});
+            let list = command(&engine, "llm.dictionary-list", args.clone());
+            let notice = &list["upgrade"];
+            assert_eq!(notice["stopped"], 2);
+            assert_eq!(notice["restorable"], 2);
+            assert!(
+                notice["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("已有的命中要 extract run --stale 后才退役")
+            );
+            for word in [DELETED, MIDDLE] {
+                assert!(!notice.to_string().contains(word));
+            }
+            command(&engine, "project.use", args.clone());
+            let doctor = engine.run_command("doctor", json!({})).unwrap();
+            let finding = doctor.data["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["code"] == "MODEL_DICTIONARY_UPGRADE_STOPPED")
+                .unwrap();
+            assert_eq!(finding["message"], notice["message"]);
+            assert_eq!(finding["fix"], notice["fix"]);
+
+            let action = "llm.dictionary-undo-upgrade";
+            assert!(engine.run_command(action, args.clone()).is_err());
+            let mut confirmation = engine.confirmation(action, args.clone()).unwrap().unwrap();
+            assert_eq!(confirmation.params["project"], upgraded.project_id);
+            assert!(confirmation.text.contains("将恢复 2 条"));
+            assert!(!confirmation.text.contains(DELETED));
+            confirmation.params["yes"] = json!(true);
+            assert_eq!(command(&engine, action, confirmation.params)["restored"], 2);
+            assert_eq!(
+                command(
+                    &engine,
+                    action,
+                    json!({"project":upgraded.project_id,"yes":true})
+                )["restored"],
+                0
+            );
+            let rows = upgraded.session.db.read(states).unwrap();
+            for word in [DELETED, MIDDLE] {
+                assert!(rows.contains(&(word.into(), true, Some("来源未知".into()))));
+            }
+            assert_hits(
+                &engine,
+                upgraded,
+                &format!("{DELETED}\n{MIDDLE}\n{CONTROL}"),
+                &[MIDDLE, CONTROL, DELETED],
+            );
+            let audit = command(
+                &engine,
+                "log.query",
+                json!({"project":upgraded.project_id,"action":["rule_change"]}),
+            );
+            assert!(
+                audit["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["detail"]["op"] == "model_dictionary_undo_upgrade"
+                        && row["detail"]["restored"] == 2)
+            );
+            assert!(!audit.to_string().contains(DELETED));
+            let listing = command(&engine, "llm.dictionary-list", args);
+            assert_eq!(listing["upgrade"]["stopped"], 2);
+            assert_eq!(listing["upgrade"]["restorable"], 0);
+        }),
+        None,
+        None,
+    );
+}
+
+#[test]
+fn llm_006_undo_upgrade_stop_never_overrides_a_later_dictionary_revoke() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_screenshot_case),
+        Some(|upgraded| {
+            let engine = upgraded.env.engine();
+            let args = json!({"project":upgraded.project_id,"yes":true});
+            command(&engine, "llm.dictionary-revoke", args.clone());
+            command(
+                &engine,
+                "llm.dictionary-resume",
+                json!({"project":upgraded.project_id}),
+            );
+            assert_eq!(
+                command(&engine, "llm.dictionary-undo-upgrade", args)["restored"],
+                0
+            );
+            assert!(upgraded.session.db.read(states).unwrap().is_empty());
+        }),
+        None,
+        None,
+    );
+}
+
 fn read_old_project<T>(
     env: &Env,
     dir: &Path,
@@ -444,6 +550,7 @@ fn verify_interruption(env: &Env, project_id: &str, point: &str) -> std::path::P
             )?,
             0
         );
+        assert!(meta_get(view, "ext.model_dictionary_upgrade_stop")?.is_none());
         Ok((meta_get(view, "migration_upgrade")?, states(view)?))
     };
     let snapshot = dir.join("backups").join(&backup[0]);
@@ -1935,7 +2042,6 @@ fn check_evidence_gate(upgraded: &Upgraded, missing: &str) {
             | "unanalysed_retired"
             | "candidate_header_audit"
     ) {
-        // 审计只剩任务 ID 且没有映射时，资料落入未分析路径。这是已知代价。
         assert_eq!(detail["model_dictionary_evidence"], "complete", "{missing}");
         assert!(detail.get("model_dictionary_notice").is_none());
         assert!(listing.get("unknown_sources").is_none());
@@ -1946,6 +2052,24 @@ fn check_evidence_gate(upgraded: &Upgraded, missing: &str) {
             &format!("{DELETED}\n{CONTROL}"),
             &[CONTROL],
         );
+        if missing == "unmatched_audit" {
+            // 审计只剩无法关联的任务 ID，资料按未分析处理，目标词误停。
+            // 只有人为删除非审计记录才会出现，已接受。重新分析同一份资料后走实际收词入口。
+            write_fixture(&upgraded.session.db, AuditAction::LlmQueueChange, |tx| {
+                extract::collect_model_dictionary_fixture(
+                    tx,
+                    LIVE_DOC,
+                    [(clairmap_contracts::ontology::EntityType::Person, DELETED)],
+                )?;
+                Ok(())
+            });
+            assert_hits(
+                &engine,
+                upgraded,
+                &format!("{DELETED}\n{CONTROL}"),
+                &[CONTROL, DELETED],
+            );
+        }
         return;
     }
     assert_eq!(

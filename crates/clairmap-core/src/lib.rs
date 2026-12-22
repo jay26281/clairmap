@@ -266,7 +266,17 @@ impl Engine {
 
     /// 取走结构化的一次性提示。需要代码的适配层先调用此方法，再取普通文字提示。
     pub fn take_advice(&self) -> Vec<clairmap_contracts::cli::CommandAdvice> {
-        std::mem::take(&mut *self.advice.lock().unwrap_or_else(PoisonError::into_inner))
+        let mut advice =
+            std::mem::take(&mut *self.advice.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(runtime) = self.loaded_runtime() {
+            advice.extend(std::mem::take(
+                &mut *runtime
+                    .project_advice
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            ));
+        }
+        advice
     }
 
     pub(crate) fn push_advice(&self, advice: clairmap_contracts::cli::CommandAdvice) {

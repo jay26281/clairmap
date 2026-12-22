@@ -75,6 +75,17 @@ pub(super) fn check(locations: &Locations, out: &mut Vec<DoctorFinding>) -> bool
             &notice.fix,
         ));
     }
+    if let Some((id, project)) = &project
+        && let Ok(Some(notice)) =
+            project.read(|view| extract::model_dictionary_upgrade_notice(view, id))
+    {
+        out.push(finding(
+            codes::MODEL_DICTIONARY_UPGRADE_STOPPED,
+            FindingLevel::Info,
+            notice.message,
+            &notice.fix,
+        ));
+    }
     // 装配一次规则集（与抽取用同一个入口：有当前项目时连项目库一起，词典与项目层的启停才看得全）。带项目装配不出
     // （项目库读失败，或装配返回错误）时退回只按全局库装配：导入包的检查照常给出，只是看不到项目层的内容；
     // 项目库的问题由别的检查报。

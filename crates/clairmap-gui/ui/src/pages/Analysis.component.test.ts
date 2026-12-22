@@ -6,7 +6,7 @@ const { call, callBackground, pushNotice } = vi.hoisted(() => ({ call: vi.fn(), 
 vi.mock("../lib/state.svelte", async (original) => ({
   ...await original<typeof import("../lib/state.svelte")>(),
   app: { currentId: "project", job: null },
-  available: (name: string) => name === "llm.dictionary-list" || name === "llm.dictionary-resume" || name === "llm.dictionary-revoke",
+  available: (name: string) => ["llm.dictionary-list", "llm.dictionary-resume", "llm.dictionary-revoke", "llm.dictionary-undo-upgrade"].includes(name),
   call,
   callBackground,
   navigate: vi.fn(),
@@ -20,6 +20,49 @@ const message = "2 条旧词条来源未知，注销资料不会停用它们。"
 const collecting = "模型词表照常收集。";
 const beforeRevoke = { ok: true, data: { revoked: false, unknown_sources: { count: 2, message, fix: "撤销词表提示" } } };
 const afterRevoke = { ok: true, data: { revoked: true } };
+
+// REQ: LLM-006, SEC-011
+test("桌面提示升级停用与重抽，并通过确认命令撤回", async () => {
+  const advice = "升级停用了 1 条词条。已有的命中要 extract run --stale 后才退役。";
+  const reanalyze = "可重新分析原资料收回仍在用的词条。";
+  let restored = false;
+  let read = false;
+  const respond = async (name: string, params: Record<string, unknown>) => {
+    if (name === "llm.queue") return { ok: true };
+    if (name === "llm.dictionary-list") {
+      const upgrade = read ? {
+        stopped: 1,
+        restorable: restored ? 0 : 1,
+        message: advice,
+        fix: restored ? reanalyze : "运行 clairmap llm dictionary-undo-upgrade --project project 并确认。",
+      } : undefined;
+      read = true;
+      return { ok: true, data: { revoked: false, upgrade } };
+    }
+    expect(name).toBe("llm.dictionary-undo-upgrade");
+    expect(params).toEqual({ project: "project" });
+    restored = true;
+    return { ok: true, data: { restored: 1 } };
+  };
+  call.mockImplementation(respond);
+  callBackground.mockImplementation(respond);
+  await withPage(async (root) => {
+    const label = "撤回升级停用";
+    expect(findButton(root, label)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10000);
+    await tick();
+    expect(root.textContent).toContain(advice);
+    expect(root.textContent).not.toContain("--project project");
+    const button = findButton(root, label);
+    expect(button).toBeDefined();
+    button?.click();
+    await vi.advanceTimersByTimeAsync(0);
+    await tick();
+    expect(pushNotice).toHaveBeenCalledWith("已恢复 1 条升级时停用的词条。", { sticky: false });
+    expect(findButton(root, label)).toBeUndefined();
+    expect(root.textContent).toContain(reanalyze);
+  });
+});
 
 async function withPage(check: (root: HTMLElement) => Promise<void>): Promise<void> {
   vi.useFakeTimers();
