@@ -345,6 +345,232 @@
       ],
       "type": "object"
     },
+    "OutdatedJudgementBlock": {
+      "description": "旧判断现在重判不了的原因。",
+      "oneOf": [
+        {
+          "const": "not_parsed",
+          "description": "没有解析结果。",
+          "type": "string"
+        },
+        {
+          "const": "extract_incomplete",
+          "description": "按当前规则抽取，结果被截断或有丢弃。",
+          "type": "string"
+        },
+        {
+          "const": "relaxed_incomplete",
+          "description": "按当前规则抽取，放宽扫描没做完。",
+          "type": "string"
+        }
+      ]
+    },
+    "OutdatedJudgementBlockCount": {
+      "description": "一种原因下现在没法重判的资料数。",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "$ref": "#/$defs/OutdatedJudgementBlock"
+        }
+      },
+      "required": [
+        "reason",
+        "count"
+      ],
+      "type": "object"
+    },
+    "OutdatedJudgementBlocked": {
+      "description": "一份现在重判不了的资料。",
+      "properties": {
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/OutdatedJudgementBlock"
+        }
+      },
+      "required": [
+        "document_id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "OutdatedJudgementDocument": {
+      "description": "一份要重跑判断的资料。",
+      "properties": {
+        "commands": {
+          "description": "按顺序运行的命令。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "hits": {
+          "description": "只有旧判断的命中数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needs_extract": {
+          "description": "要先重抽。",
+          "type": "boolean"
+        },
+        "unjudged": {
+          "description": "其中重抽后已经退回未判断的条数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unpublished": {
+          "description": "退回的里面，原先判真、因此暂不发布的放宽命中数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "document_id",
+        "needs_extract",
+        "hits",
+        "unjudged",
+        "unpublished",
+        "commands"
+      ],
+      "type": "object"
+    },
+    "OutdatedJudgementLeftover": {
+      "description": "一份只剩用不上的旧记录的资料。",
+      "properties": {
+        "command": {
+          "description": "重抽一次就不再提示。",
+          "type": "string"
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "command"
+      ],
+      "type": "object"
+    },
+    "OutdatedJudgementList": {
+      "description": "逐份核对旧版判断的结果，按资料 ID 排。`hits`、`unjudged`、`unpublished` 只合计 `items` 里的资料。",
+      "properties": {
+        "blocked": {
+          "description": "其中前 20 份与各自的原因。",
+          "items": {
+            "$ref": "#/$defs/OutdatedJudgementBlocked"
+          },
+          "type": "array"
+        },
+        "blocked_documents": {
+          "description": "现在没法重判的份数，不算进 `documents`。旧记录保留，以后抽得完整时再提示重判。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "complete": {
+          "description": "全部查完了。为假时凑满一批就停了，后面的还没核对。",
+          "type": "boolean"
+        },
+        "documents": {
+          "description": "要重跑的资料数。查完时准确；没查完时是上限，含还没核对的。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hits": {
+          "description": "列出的资料里只有旧判断的命中数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "description": "要重跑的资料，至多 20 份。",
+          "items": {
+            "$ref": "#/$defs/OutdatedJudgementDocument"
+          },
+          "type": "array"
+        },
+        "leftover_documents": {
+          "description": "核对过的资料里，旧记录对应的命中都已不在、重抽一次就不再提示的份数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "leftovers": {
+          "description": "其中前 20 份与各自要跑的命令。",
+          "items": {
+            "$ref": "#/$defs/OutdatedJudgementLeftover"
+          },
+          "type": "array"
+        },
+        "unjudged": {
+          "description": "其中重抽后已经退回未判断的条数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unpublished": {
+          "description": "退回的里面，原先判真、因此暂不发布的放宽命中数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "complete",
+        "documents",
+        "hits",
+        "unjudged",
+        "unpublished",
+        "items",
+        "leftover_documents",
+        "leftovers",
+        "blocked_documents",
+        "blocked"
+      ],
+      "type": "object"
+    },
+    "OutdatedJudgements": {
+      "description": "旧版提示做的规则命中判断（`hit_judge`）的提醒。已有结果不变，重抽之后不再沿用。",
+      "properties": {
+        "blocked": {
+          "description": "现在没法重判的资料，按原因计数。照命令做完以后，这些仍会留着。",
+          "items": {
+            "$ref": "#/$defs/OutdatedJudgementBlockCount"
+          },
+          "type": "array"
+        },
+        "command": {
+          "description": "列出逐份要跑的命令。",
+          "type": "string"
+        },
+        "documents": {
+          "description": "至多有几份资料要重跑。没有逐处核对，命中已经不在的资料也算在内；`blocked` 里的不算。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "documents",
+        "command"
+      ],
+      "type": "object"
+    },
     "ReasonCount": {
       "description": "一种失败原因的任务数。",
       "properties": {
@@ -504,6 +730,28 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
+    },
+    "outdated_judgement_list": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OutdatedJudgementList"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "逐份核对的结果。只在要求时给；没有要处理的资料时省略。"
+    },
+    "outdated_judgements": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OutdatedJudgements"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "旧版提示做的模型判断，要重跑；没有时省略。"
     },
     "ruleset": {
       "description": "当前规则集的指纹（64 位小写十六进制）。",
