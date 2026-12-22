@@ -554,7 +554,8 @@ mod tests {
 
         let preface = "第一句说明\r\n第二句说明\r\n\r\n";
         let header = "姓名\t部门\t城市";
-        let original = format!("{preface}{header}\r\n甲\t一组\t苏州\r\n乙\t二组\t北京\r\n");
+        let records = "甲\t一组\t苏州\r\n乙\t二组\t北京\r\n".repeat(5);
+        let original = format!("{preface}{header}\r\n{records}");
         let mut le = vec![0xff, 0xfe];
         le.extend(original.encode_utf16().flat_map(u16::to_le_bytes));
         let mut be = vec![0xfe, 0xff];
@@ -564,7 +565,7 @@ mod tests {
                 let (head, done, blocks) = run_fake(input, &task_for(input, hint), 1);
                 assert_eq!(head.expect("解析头").format.detected, "tsv");
                 assert_eq!(done.status, DoneStatus::Ok);
-                assert_eq!(done.stats.blocks, 11);
+                assert_eq!(done.stats.blocks, 35);
                 let text_of = |index: usize| {
                     let span = blocks[index].locator.source_span.expect("原文区间");
                     &original[span.start as usize..span.end as usize]
@@ -576,12 +577,12 @@ mod tests {
                 assert!(matches!(
                     blocks[1].kind,
                     BlockKind::Table {
-                        rows: 3,
+                        rows: 11,
                         columns: 3
                     }
                 ));
                 assert_eq!(blocks[1].locator.line_start, Some(4));
-                assert_eq!(blocks[1].locator.line_end, Some(6));
+                assert_eq!(blocks[1].locator.line_end, Some(14));
                 assert_eq!(text_of(1), &original[preface.len()..]);
                 assert!(matches!(
                     blocks[2].kind,

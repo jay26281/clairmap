@@ -285,14 +285,16 @@ fn prs_002_account_mentions_follow_the_table_admission_rules() {
     let sandbox = Sandbox::with_worker("account-table-admission", &worker);
     sandbox.init();
     let two_columns = b"Account\tDepartment\nuser.one\tSales\nuser.two\tHR\n".as_slice();
-    let quoted_headers = "\"账号\"\t姓名\t部门\nuser.one\t甲\tSales\nuser.two\t乙\tHR\n".as_bytes();
-    let three_columns = "账号\t姓名\t状态\nuser.one\t甲\tactive\nuser.two\t\tinactive\nuser.three\t\tactive\nuser.four\t\tactive\n".as_bytes();
+    let quoted_headers = "\"账号\"\t姓名\t部门\nuser.one\t甲\tSales\nuser.two\t乙\tHR\n".to_owned()
+        + &"\t\tSales\n".repeat(8);
+    let three_columns = "账号\t姓名\t状态\nuser.one\t甲\tactive\nuser.two\t\tinactive\nuser.three\t\tactive\nuser.four\t\tactive\n".to_owned()
+        + &"\t\tactive\n".repeat(6);
     for (name, bytes, detected, count) in [
         ("accounts.txt", two_columns, "text", 0),
         ("accounts.tsv", two_columns, "tsv", 2),
-        ("quoted.txt", quoted_headers, "text", 0),
-        ("quoted.tsv", quoted_headers, "tsv", 2),
-        ("three-columns.txt", three_columns, "tsv", 4),
+        ("quoted.txt", quoted_headers.as_bytes(), "text", 0),
+        ("quoted.tsv", quoted_headers.as_bytes(), "tsv", 2),
+        ("three-columns.txt", three_columns.as_bytes(), "tsv", 4),
     ] {
         let project = project(&sandbox, name);
         let path = write_file(&sandbox.src(), name, bytes);
@@ -576,4 +578,65 @@ fn ext_006_configuration_reference_keeps_text_without_credentials() {
             .expect("明文凭据发现")
             .is_empty()
     );
+}
+
+#[test]
+fn ext_006_tab_separated_directives_and_logs_keep_text_mentions() {
+    let Some(worker) = production_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("tab-separated-directives-and-logs", &worker);
+    sandbox.init();
+    let project = project(&sandbox, "制表符指令和日志");
+    let cases = [
+        (
+            "access.txt",
+            "host\tapp\tall\t192.0.2.0/24\tpassword\rhostnossl\tapp\tall\t198.51.100.0/24\treject\rhostssl\tapp\tall\t203.0.113.0/24\tscram-sha-256\r",
+        ),
+        (
+            "environment",
+            "SetEnv\tHOST\tmail\r\nSetEnv\tPORT\t25\r\nSetEnv\tMODE\tprod\r\n",
+        ),
+        (
+            "web-directives.txt",
+            "SetEnv\tUSER\tservice\nAddType\ttext/plain\t.txt\nAddLanguage\ten\t.en\n",
+        ),
+        (
+            "events",
+            "INFO\t1710000000.100\tmail\tlogin\nWARN\t1710000001.200\tmail\tretry\nERROR\t1710000003.001\tmail\tfailed\n",
+        ),
+    ];
+    let paths = cases.map(|(name, content)| write_file(&sandbox.src(), name, content.as_bytes()));
+    import(
+        &sandbox,
+        &project,
+        &paths.each_ref().map(PathBuf::as_path),
+        paths.len() as u64,
+        0,
+    );
+    let listing = sandbox.json_data(&["doc", "list", "--project", &project]);
+    let docs = listing["documents"].as_array().expect("文档清单");
+    assert_eq!(docs.len(), cases.len());
+    for doc in docs {
+        let name = doc["first_file_name"].as_str().expect("文件名");
+        let id = doc["document_id"].as_str().expect("文档 ID");
+        let detail = sandbox.json_data(&["doc", "show", id, "--project", &project]);
+        assert_eq!(detail["parse"]["detected"], "text", "{name}");
+        for entity_type in ["credential", "host", "account"] {
+            let mentions = sandbox.json_data(&[
+                "mention",
+                "list",
+                "--doc",
+                id,
+                "--entity-type",
+                entity_type,
+                "--project",
+                &project,
+            ]);
+            assert!(
+                mentions["items"].as_array().expect("提及清单").is_empty(),
+                "{name} 不应出现 {entity_type} 提及"
+            );
+        }
+    }
 }

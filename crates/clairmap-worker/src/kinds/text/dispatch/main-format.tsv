@@ -1,4 +1,4 @@
-main	1364be6dbd5d0a6b164ba4621992d23ae938c77a
+main	4d66d1d6ca4438c4c933966a8926ff83525c4bb1
 传统 INI	conf	fea18b97bff6e60d0e396c4781fe2dc5453d05187b086bcbb8401581372b43d6	Config	ini	Some(Ini)	None
 无后缀配置优先	-	54a3355aa61ba6975d70c81a606a69a70bf9cd5b944d423edea3320b92044067	Config	ini	Some(Ini)	None
 TXT 的配置形状否决 TSV	txt	54a3355aa61ba6975d70c81a606a69a70bf9cd5b944d423edea3320b92044067	Text	text	None	None
@@ -272,23 +272,65 @@ CRLF 三列去掉赋值	txt	32d2469c1eb66d3b0f028257b8217190f0a878ad328aef32de71
 已知表头配置前言两行	txt	39cfc58ff2a5ee27693343ace9607f26a266105b587350499352e23c77b73bf6	Text	text	None	None
 已知表头纯 CR 配置前言两行	txt	6f43d87c69bf2fd7a2e5480c041e0e2810849d52565c1bd07438dd2c06707393	Text	text	None	None
 足够的已知列名	txt	d525444762975f1824ddacbd5bad62bf95228078d6d7d1ebdbabd04964d7107f	Text	text	None	None
+足够的已知列名 十行	txt	3fc33d1be1c209104559f9af432b193ec17c3b9b654236a39f7f7a42c2684ede	Text	text	None	None
 同时有已知列名与空列名	txt	be80e208052a010a07878c4ed9dd80fac4a22f11133768dbb3a6c732535c3657	Text	text	None	None
+同时有已知列名与空列名 十行	txt	ed4fbefe09f827540f5827a0806b21e7edbbfccea668b408c214e45a249b7e0c	Text	text	None	None
 同时有已知列名与重名	txt	70fc60f15b88ff076fa75a4b2ae9245bd83ae1e266816befddf2b053503aedc1	Text	text	None	None
+同时有已知列名与重名 十行	txt	48af8a1360c967be39e58d502af9cedb2c1c0d020729ea83fccea66c12c0f6dd	Text	text	None	None
 同时有已知列名与十六字符列名	txt	33a7ff0f61066bd5bdcc5cee9185a5b934df57efb0765e7f7e6ddb0491df5a55	Text	text	None	None
+同时有已知列名与十六字符列名 十行	txt	f0db6950e7e2ae1e5285f57f0d71f2ed9c7fdb3410c694c364d793da0491900a	Text	text	None	None
 同时有已知列名与十七字符列名	txt	969c934dbb6822cc57ee9aeb54b49cdb582f31e7936f543e7a585162667d1934	Text	text	None	None
+同时有已知列名与十七字符列名 十行	txt	8d8e0cf23ba11b8e45a5508e7da47772bf77785a39e843d0b59c38d8d49df1c4	Text	text	None	None
 同时有已知列名与数字列名	txt	0908080a20fbf6fcfcd4af6eed6a81364dbc02e1df36970aee81fc9a99cc11b9	Text	text	None	None
+同时有已知列名与数字列名 十行	txt	b36b2d6c197e330c73530a284dd3eb694f34ebf39faa0f0d8d251988cbd27965	Text	text	None	None
 同时有已知列名与方括号开头	txt	31fc0002c897820cbfa9a6a8c3e0339abfbb41ee58f85cee1986741187374f3b	Text	text	None	None
+同时有已知列名与方括号开头 十行	txt	394eb42edc9a1b685f7e36c1db094f83fb852eba71cbbdbadfc2b1774e65680b	Text	text	None	None
 同时有已知列名与内置方括号	txt	61d3164c0c574b8aed36f8ddae0613c763ca04a54edaf1798300e34f9b886a84	Text	text	None	None
+同时有已知列名与内置方括号 十行	txt	3228f746035c6a23652d1f116ee3eef6016a47b8056136e4faed9cadd6684480	Text	text	None	None
 同时有已知列名与注释表头	txt	95d4c7940496fa40953fd344b2af679dc0b24953d25908a2c1458efc45ccf08a	Text	text	None	None
+同时有已知列名与注释表头 十行	txt	5459c1da4aa6f716a72a9fcfbf92d7032ac5ff0790486f38db71ca5379f7ef88	Text	text	None	None
 同时有已知列名与等号	txt	96fea8c262d53f62cd67925c465e231f61d1e53a39ed35dd8baae5f0fb69a953	Text	text	None	None
+同时有已知列名与等号 十行	txt	f70c002c7825228be27c04685e51f16d5a2c634bbd27649c75b7d4d12a415359	Text	text	None	None
 同时有已知列名与冒号	txt	bcd8243f2e35e7fd7e5cc947341ff7a5c83b2095c306ec6dd37abc3aee03cf31	Text	text	None	None
+同时有已知列名与冒号 十行	txt	82dda5561ef068bbda7796b06f3a6b9410eadfa8faaf68690ffb9db4d4a71397	Text	text	None	None
 同时有已知列名与分号	txt	1472439ceedd966a3ef2ced678febade3413cbac39c785aac3003aeb4f56fe21	Text	text	None	None
+同时有已知列名与分号 十行	txt	f2f2a7337640eb62c00b9ccae74844bd45b90d2102670e9395241ffc3155eabf	Text	text	None	None
 同时有已知列名与美元符号	txt	8cf47493052cb3d02e0e29ace7304acca2bea3e390970d411da1cbb001e49782	Text	text	None	None
+同时有已知列名与美元符号 十行	txt	f55ec8c925ed7169a227ce3731bcf4a424da04083480679cb5abf2c96172207d	Text	text	None	None
 同时有已知列名与左花括号	txt	4f448e35470d5f00a563cf2e8d9ecd33688ce2aca5fa19677d91647e888bdcb6	Text	text	None	None
+同时有已知列名与左花括号 十行	txt	5b8b3029dc358325f9864ba0fe62594a16fb7be4f5d3b0149478752aabc04cc1	Text	text	None	None
 同时有已知列名与右花括号	txt	ab34c5ce7d631d6bbc5af24f9384d62eb73f5065e23d348657bd2dcb5633740f	Text	text	None	None
+同时有已知列名与右花括号 十行	txt	a55e238868cea899540fb212b5b21ef2a7e04662a467b2a9a499e0f770f87fdf	Text	text	None	None
 同时有已知列名与井号	txt	9ec20e194cab287a74794adce47860f9e59f81a150be8696299ed4e949863154	Text	text	None	None
+同时有已知列名与井号 十行	txt	cf4aa417c3b619742869fb2e657de75c6ddc7974e33e59cd327fe5ea09854ae1	Text	text	None	None
 同时有已知列名与双引号	txt	6407d7ca3c9bcc31a94ff6e550075d61a0d730cd52d129207816823db302fa9b	Text	text	None	None
+同时有已知列名与双引号 十行	txt	cd8b2ae553b5c096d00d30009f137702a6788236ea8c7b9ec6175a66602769aa	Text	text	None	None
 同时有已知列名与单引号	txt	b8e7742c24f3fb2be0e52cdb03406f87257b15973fbc3bc9db3c4cadd1437553	Text	text	None	None
+同时有已知列名与单引号 十行	txt	bae3ee1e85cfd98208ad2226bb4a20d38258f9727280aa106040bae33eac7e8a	Text	text	None	None
+恰好十行数据	txt	ddc1c046bb8ed3e6bb304f90f7947305b6546d16e4191bed3b2b36833c7e764f	Text	text	None	None
+恰好九行数据	txt	46187487a79956942817f768dffcb12dd4a4102830ec3aa8f018f0e6827c7d78	Text	text	None	None
+十行时末行复现非已知列名	txt	8bb6612ade492b9e6d27b21bfe5ccfb45aa85eb41f10dd2c2eb1fb7bb0a4813a	Text	text	None	None
+十行时引号内复现列名	txt	41cc3f51ddefc2576f25019338d379d24c1169a6773ee7a6942fffcdb5f6280f	Text	text	None	None
+十行时列名只出现在另一列	txt	41be1d1cbdeffba380c5f590588b44ad3fbeae8dc18c2b4fd5012fb607733388	Text	text	None	None
+十行但只有两列	txt	e32d8ad07a4572a3db25182721fda011601cee5bfb8de3bd4e2dd132f3c81bb1	Text	text	None	None
+十行但只有一格已知列名	txt	fbfe31f2fc0d4a27ca161faf1c66a07cd53abd570b035af6e908455921a9e180	Text	text	None	None
+十行数据格的引号闭合	txt	e306e8b78e84c7c3d395456fd497c1629cb61b407449ce6d7307d269f21cf188	Text	text	None	None
+十行数据格的引号未闭合	txt	2b9ef199c643ab8c2747abb07ad39d57333defc4454def8a19c7565d5973bfe1	Text	text	None	None
+十行含同宽注释	txt	1d25318e5b6a08fc6d4c35a0c252828987389abae905ca11eff26c8fc11595a7	Text	text	None	None
+十行三行前言	txt	497562e9c45801eb0120eb47f3aa3ecf6df8d487d7e2d7468c5d8b0e61dd66f3	Text	text	None	None
+十行四行前言	txt	5b60fc3e563ded27579282572d9ae2501beec6ddb574f5885fffa845974593ca	Text	text	None	None
+十行前言二百字符	txt	8594446b2b563fc9ed173aa2393edd22bee8b5b07374301f4f785465994da4be	Text	text	None	None
+十行前言二百零一字符	txt	5891ec4025e02fdfc7fd522e1b9f5ce38e64ce1b0bb49956925821e12edfd87a	Text	text	None	None
+十行只有原分行的配置证据	txt	10e1baa57df6934ba76c59db9afa74c24405ef28d3cf578406dfd7ec0a9fb721	Text	text	None	None
+十行只有统一换行的配置证据	txt	039be3fea30ddd5ede8cc6813e9d42748ede11540669132907e2686bad702a6c	Text	text	None	None
+十行只有原分行的日志证据	txt	f5a695d32979f621b53c622616cbc6f16c59c613608db84f404918d1fc4f3edc	Text	text	None	None
+十行只有统一换行的日志证据	txt	573d9a350ddbc0e5609527c982f962259ead304dbbd9e305cae729787f2f8f6e	Text	text	None	None
+十行日志加两行前言	txt	4ff97dbcf92f48a510c3636ed341b5a5aa8d2ed09be89d7caa40b467e03c7451	Text	text	None	None
+十行日志加三行前言	txt	768fbb6ff16870e459ade07a458087b963ac83be3ff4857106c14d152ad5b9a5	Text	text	None	None
+十行配置加两行前言	txt	fa9e79a5968e5be07cbf522b4f1477c0ab2207f6505f97d398f5c2a7b790e0b4	Text	text	None	None
+十行纯 CR 配置加两行前言	txt	324ce1f60e1a60c8f00eb01403c60548bdb611bade8f9d4be957ed223a7be5a0	Text	text	None	None
+十行带全角已知列名	txt	539f007164333c2f058a4f3b1aa0a9db6f2bc2ecdf152fd4173103957ab2f7b4	Text	text	None	None
+十行带证件号后缀列名	txt	248a712215b4098e00c5a1cafb9872ada69b4e8c715d199bf891c5896ca3fa21	Text	text	None	None
 AddType 三列 txt CR	txt	5c422fafe85749abb8139b22838678f3cdf248e084001ed9d3872165d419ca14	Text	text	None	None
 AddType 三列 无后缀 CR	-	5c422fafe85749abb8139b22838678f3cdf248e084001ed9d3872165d419ca14	Text	text	None	None
 AddType 三列 txt LF	txt	99534da1471427394342f635de7eee07c2463d8bcbfc9491dc38c9a9a0a2c1c9	Text	text	None	None
@@ -361,3 +403,87 @@ Unix 时间戳日志 无后缀 CRLF	-	eae865f5e62d27d3ddd4d8ec2d84c661bf383ff219
 评审配置前言两行 无后缀 LF	-	4e05bd72e464d249be2fb79a74000013f422d7ae85ea1f2c39ca0df549afe53c	Text	text	None	None
 评审配置前言两行 txt CRLF	txt	9c7667363be5029eccbc56a2239aab5ad926cba71317502853036870ec7d1c9c	Text	text	None	None
 评审配置前言两行 无后缀 CRLF	-	9c7667363be5029eccbc56a2239aab5ad926cba71317502853036870ec7d1c9c	Text	text	None	None
+访问配置 txt CR	txt	1c0d67362566dfd799030971e8cd9175f5f95bc8188c2406ee3b297b2987d1e7	Text	text	None	None
+访问配置 无后缀 CR	-	1c0d67362566dfd799030971e8cd9175f5f95bc8188c2406ee3b297b2987d1e7	Text	text	None	None
+访问配置 txt LF	txt	5edf5c68f9288fd1d58a76f83aa0326a731877fd0f62bafc5bbf7e9cc07b22a4	Text	text	None	None
+访问配置 无后缀 LF	-	5edf5c68f9288fd1d58a76f83aa0326a731877fd0f62bafc5bbf7e9cc07b22a4	Text	text	None	None
+访问配置 txt CRLF	txt	5e8cb508971e870f183f3c27546efc7582a9cb27bba31c78d5088cdff7e898b3	Text	text	None	None
+访问配置 无后缀 CRLF	-	5e8cb508971e870f183f3c27546efc7582a9cb27bba31c78d5088cdff7e898b3	Text	text	None	None
+SetEnv 的 HOST 和 mail txt CR	txt	41e1c706f91e02ec47784577a4f96cc2a29f9136a4b6eab94d0805fb311cb200	Text	text	None	None
+SetEnv 的 HOST 和 mail 无后缀 CR	-	41e1c706f91e02ec47784577a4f96cc2a29f9136a4b6eab94d0805fb311cb200	Text	text	None	None
+SetEnv 的 HOST 和 mail txt LF	txt	1ff7b10ba3b15dabe2feab84c91d1b5e782a096fa8e6dcb961acee9e9d8e46c8	Text	text	None	None
+SetEnv 的 HOST 和 mail 无后缀 LF	-	1ff7b10ba3b15dabe2feab84c91d1b5e782a096fa8e6dcb961acee9e9d8e46c8	Text	text	None	None
+SetEnv 的 HOST 和 mail txt CRLF	txt	898a9c69c69b65001506391b8c8de3cd6a2290ab2826ec835c4de37904ea10ea	Text	text	None	None
+SetEnv 的 HOST 和 mail 无后缀 CRLF	-	898a9c69c69b65001506391b8c8de3cd6a2290ab2826ec835c4de37904ea10ea	Text	text	None	None
+SetEnv 只将 mail 换成 mx txt CR	txt	d51837d13c8901ece9b5ed358351a4bf8223942803a614d4d5be498c8e6c77a1	Text	text	None	None
+SetEnv 只将 mail 换成 mx 无后缀 CR	-	d51837d13c8901ece9b5ed358351a4bf8223942803a614d4d5be498c8e6c77a1	Text	text	None	None
+SetEnv 只将 mail 换成 mx txt LF	txt	d3b038647b30efe518e79f574f5bffbb30283b5c386ffd67b6c078419cc6f859	Text	text	None	None
+SetEnv 只将 mail 换成 mx 无后缀 LF	-	d3b038647b30efe518e79f574f5bffbb30283b5c386ffd67b6c078419cc6f859	Text	text	None	None
+SetEnv 只将 mail 换成 mx txt CRLF	txt	e01ca6ad2e1de54bc01c29c3855516a1fd63ed19925120d434cef857339050d0	Text	text	None	None
+SetEnv 只将 mail 换成 mx 无后缀 CRLF	-	e01ca6ad2e1de54bc01c29c3855516a1fd63ed19925120d434cef857339050d0	Text	text	None	None
+SetEnv AddType AddLanguage 混合 txt CR	txt	33fda3fb059c5663b7c4ad59f5120d3c72a4b59c9d399b01e24900d8db32a976	Text	text	None	None
+SetEnv AddType AddLanguage 混合 无后缀 CR	-	33fda3fb059c5663b7c4ad59f5120d3c72a4b59c9d399b01e24900d8db32a976	Text	text	None	None
+SetEnv AddType AddLanguage 混合 txt LF	txt	5793d967b710f3547616257487dc889adcb55705e716c63607886f6c3f477a9a	Text	text	None	None
+SetEnv AddType AddLanguage 混合 无后缀 LF	-	5793d967b710f3547616257487dc889adcb55705e716c63607886f6c3f477a9a	Text	text	None	None
+SetEnv AddType AddLanguage 混合 txt CRLF	txt	e7d737b95e49f5ff6c95c16767699bc3034c7e0549b92f4dba39bf52d8a51235	Text	text	None	None
+SetEnv AddType AddLanguage 混合 无后缀 CRLF	-	e7d737b95e49f5ff6c95c16767699bc3034c7e0549b92f4dba39bf52d8a51235	Text	text	None	None
+Match User 指令 txt CR	txt	80dc9f7333b3d1e8cab3a7d5fba5cb3bb809224be071ab9442682ab6c9e95d9b	Text	text	None	None
+Match User 指令 无后缀 CR	-	80dc9f7333b3d1e8cab3a7d5fba5cb3bb809224be071ab9442682ab6c9e95d9b	Text	text	None	None
+Match User 指令 txt LF	txt	bc81bedb3aa5e4a92417be05666dcc49e1c1300166254efbcda03388b9078422	Text	text	None	None
+Match User 指令 无后缀 LF	-	bc81bedb3aa5e4a92417be05666dcc49e1c1300166254efbcda03388b9078422	Text	text	None	None
+Match User 指令 txt CRLF	txt	f945b7e96edda534e2d01f0c157894fe4c2c68a8147da689632a76df909af43e	Text	text	None	None
+Match User 指令 无后缀 CRLF	-	f945b7e96edda534e2d01f0c157894fe4c2c68a8147da689632a76df909af43e	Text	text	None	None
+hosts 首行含 mail 和 server txt CR	txt	37124f792d656ff27ccb6310333e244910b5a677d3d9fe473898ef1e26770bc1	Text	text	None	None
+hosts 首行含 mail 和 server 无后缀 CR	-	37124f792d656ff27ccb6310333e244910b5a677d3d9fe473898ef1e26770bc1	Text	text	None	None
+hosts 首行含 mail 和 server txt LF	txt	bc88fa8f06b6f4e12530e97849f861c305ec05d97b18cc8fc737e412b565143b	Text	text	None	None
+hosts 首行含 mail 和 server 无后缀 LF	-	bc88fa8f06b6f4e12530e97849f861c305ec05d97b18cc8fc737e412b565143b	Text	text	None	None
+hosts 首行含 mail 和 server txt CRLF	txt	cb5b571baa0309b656fdf99a75c2d6a313d89eaf65e7a91beb4bfe4db7e34dbb	Text	text	None	None
+hosts 首行含 mail 和 server 无后缀 CRLF	-	cb5b571baa0309b656fdf99a75c2d6a313d89eaf65e7a91beb4bfe4db7e34dbb	Text	text	None	None
+backend pool txt CR	txt	ca09cf817131308a58df11b94967cc5be4192cdcb0e2711434c48c409274f2a0	Text	text	None	None
+backend pool 无后缀 CR	-	ca09cf817131308a58df11b94967cc5be4192cdcb0e2711434c48c409274f2a0	Text	text	None	None
+backend pool txt LF	txt	fbe401c2d32392c325c71fec196fb1f47add63aa1308c8392af19b44bdac9059	Text	text	None	None
+backend pool 无后缀 LF	-	fbe401c2d32392c325c71fec196fb1f47add63aa1308c8392af19b44bdac9059	Text	text	None	None
+backend pool txt CRLF	txt	91f61f59152b8f47f793a668482a2e292e8425b7c57600ba228919dacaf3daaf	Text	text	None	None
+backend pool 无后缀 CRLF	-	91f61f59152b8f47f793a668482a2e292e8425b7c57600ba228919dacaf3daaf	Text	text	None	None
+四列紧凑时间日志 txt CR	txt	692358ef28df09293d1a0431fcec8c67e94d6f91965144b309d54767fdc5d711	Text	text	None	None
+四列紧凑时间日志 无后缀 CR	-	692358ef28df09293d1a0431fcec8c67e94d6f91965144b309d54767fdc5d711	Text	text	None	None
+四列紧凑时间日志 txt LF	txt	44a798c5703adf3605bdb3bbe3751485d9e1bb545b7a52ab3d18096b049cac5a	Text	text	None	None
+四列紧凑时间日志 无后缀 LF	-	44a798c5703adf3605bdb3bbe3751485d9e1bb545b7a52ab3d18096b049cac5a	Text	text	None	None
+四列紧凑时间日志 txt CRLF	txt	09a6c694e8b093d2817b7aae454a740f73d2c8e9be26141651a1f7e7e880046e	Text	text	None	None
+四列紧凑时间日志 无后缀 CRLF	-	09a6c694e8b093d2817b7aae454a740f73d2c8e9be26141651a1f7e7e880046e	Text	text	None	None
+四列日志只将 login 换成 started txt CR	txt	142c91bd2e4589f56bca64b5d853790988ea2f9d0772ea440235484454c3a935	Text	text	None	None
+四列日志只将 login 换成 started 无后缀 CR	-	142c91bd2e4589f56bca64b5d853790988ea2f9d0772ea440235484454c3a935	Text	text	None	None
+四列日志只将 login 换成 started txt LF	txt	9b777bc19d0ce582a49ee60680dd58fb005e39365920652eed8355a0d7182651	Text	text	None	None
+四列日志只将 login 换成 started 无后缀 LF	-	9b777bc19d0ce582a49ee60680dd58fb005e39365920652eed8355a0d7182651	Text	text	None	None
+四列日志只将 login 换成 started txt CRLF	txt	f45c39600f80b7e37ec366abd52aeb393e8f16851b41687ad2caf2ec7d818599	Text	text	None	None
+四列日志只将 login 换成 started 无后缀 CRLF	-	f45c39600f80b7e37ec366abd52aeb393e8f16851b41687ad2caf2ec7d818599	Text	text	None	None
+四列 Unix 时间戳日志 txt CR	txt	997e85014d8fa0078bdfb707db5b36bb905da7ab69de095db5a037c7b8a96dad	Text	text	None	None
+四列 Unix 时间戳日志 无后缀 CR	-	997e85014d8fa0078bdfb707db5b36bb905da7ab69de095db5a037c7b8a96dad	Text	text	None	None
+四列 Unix 时间戳日志 txt LF	txt	93014304fa935da237378fd17b49ba9f1e60852288ebc0bbff07fc2fba8d8f38	Text	text	None	None
+四列 Unix 时间戳日志 无后缀 LF	-	93014304fa935da237378fd17b49ba9f1e60852288ebc0bbff07fc2fba8d8f38	Text	text	None	None
+四列 Unix 时间戳日志 txt CRLF	txt	71abf4cf925704970f3eb3e44354d43c7bfbcc38effc46fe0b0614c83678b8e1	Text	text	None	None
+四列 Unix 时间戳日志 无后缀 CRLF	-	71abf4cf925704970f3eb3e44354d43c7bfbcc38effc46fe0b0614c83678b8e1	Text	text	None	None
+含 user 和 login 的三列日志 txt CR	txt	15529716054d4d508d47c1e34963b2c281c38d6622b3e0154c49f36613a5b1cf	Text	text	None	None
+含 user 和 login 的三列日志 无后缀 CR	-	15529716054d4d508d47c1e34963b2c281c38d6622b3e0154c49f36613a5b1cf	Text	text	None	None
+含 user 和 login 的三列日志 txt LF	txt	53c4fa04c06b8f93a7a07891729d3cd317a9ee81ec650c55934afa7e98dca1f2	Text	text	None	None
+含 user 和 login 的三列日志 无后缀 LF	-	53c4fa04c06b8f93a7a07891729d3cd317a9ee81ec650c55934afa7e98dca1f2	Text	text	None	None
+含 user 和 login 的三列日志 txt CRLF	txt	122232c502c6b25f3aecb954ecd6cf86b4d5233f998d87857b00dcc5d03edb8a	Text	text	None	None
+含 user 和 login 的三列日志 无后缀 CRLF	-	122232c502c6b25f3aecb954ecd6cf86b4d5233f998d87857b00dcc5d03edb8a	Text	text	None	None
+user host command 表 txt CR	txt	1e423d46ea2027983f69c79acd354feb1df709446305b31606adb8b8179b08ff	Text	text	None	None
+user host command 表 无后缀 CR	-	1e423d46ea2027983f69c79acd354feb1df709446305b31606adb8b8179b08ff	Text	text	None	None
+user host command 表 txt LF	txt	1e628b6266b9e76a3b4edc92473a75682368ddc81448da43bda5e837af43e122	Text	text	None	None
+user host command 表 无后缀 LF	-	1e628b6266b9e76a3b4edc92473a75682368ddc81448da43bda5e837af43e122	Text	text	None	None
+user host command 表 txt CRLF	txt	052170b67565aaba84c7015cf1b1b895584024aa62b30b19cb10864c922ffcf6	Text	text	None	None
+user host command 表 无后缀 CRLF	-	052170b67565aaba84c7015cf1b1b895584024aa62b30b19cb10864c922ffcf6	Text	text	None	None
+ip port service 表 txt CR	txt	e8445940bc61b0de06022385b985198f500630572a8e23c33dcceb9e9501fcb6	Text	text	None	None
+ip port service 表 无后缀 CR	-	e8445940bc61b0de06022385b985198f500630572a8e23c33dcceb9e9501fcb6	Text	text	None	None
+ip port service 表 txt LF	txt	b1fbcdc65742c28bf275bdd45401b89d174143390654368c545daf63eb1da265	Text	text	None	None
+ip port service 表 无后缀 LF	-	b1fbcdc65742c28bf275bdd45401b89d174143390654368c545daf63eb1da265	Text	text	None	None
+ip port service 表 txt CRLF	txt	c99458e2c1e7730572d74a08bfae45259880b00cf5ee7799d103cfde7e7d77e3	Text	text	None	None
+ip port service 表 无后缀 CRLF	-	c99458e2c1e7730572d74a08bfae45259880b00cf5ee7799d103cfde7e7d77e3	Text	text	None	None
+name value type 保持文本 txt CR	txt	eb5356425f61f79c6e6a3f28e688ec92b3422c9cede705b2093e3314ecc5c4bd	Text	text	None	None
+name value type 保持文本 无后缀 CR	-	eb5356425f61f79c6e6a3f28e688ec92b3422c9cede705b2093e3314ecc5c4bd	Text	text	None	None
+name value type 保持文本 txt LF	txt	28319054e80941c6845db48fd5f3ff8655897cb8db0c91589aef7585c1be0007	Text	text	None	None
+name value type 保持文本 无后缀 LF	-	28319054e80941c6845db48fd5f3ff8655897cb8db0c91589aef7585c1be0007	Text	text	None	None
+name value type 保持文本 txt CRLF	txt	c2314d19b1fe4c1ca72a4f71e3eb9284e65d03369a29242cfedef5ea1fa42843	Text	text	None	None
+name value type 保持文本 无后缀 CRLF	-	c2314d19b1fe4c1ca72a4f71e3eb9284e65d03369a29242cfedef5ea1fa42843	Text	text	None	None

@@ -35,7 +35,8 @@
 //! - INI 嗅探核对前 60 个非空、非注释行：方括号日志行（`[…] 正文` 或方括号内以时间戳起头）达到半数时按文本处理，避免混合日志里的赋值行主导判定。
 //!   `[…] ; …` 结合这段样本判定：有方括号时间标签或符合多行日志时间特征时计为日志，其余按带注释的节名处理。
 //!   节名与键值行合计须过半且至少有一条键值行，键值支持等号、冒号和空白分隔，以认出一节一键的短 INI。
-//! - TSV 须在前 60 个非空完整行里至少有三行，每行原始制表符数相同且至少有两个制表符。整行注释会排除 TSV。
+//! - TSV 从候选表头起抽样最多 60 个非空完整行，须至少有十行数据；每行原始制表符数相同且至少有两个制表符。
+//!   整行注释会排除 TSV。
 //!   一列或两列沿用原分流。
 //! - 按内容转 TSV 时，表头前允许最多 3 行无制表符的前言，每行最多 200 个字符，足以保留短声明，又限制了从普通文本向后找表头的范围。
 //!   显式 TSV 从文件开头读。
@@ -46,6 +47,7 @@
 //!   每个列名最多 16 个字符，给常见字段名留出空间，同时排除带制表符的长说明和日志正文。
 //! - 表头至少有两格是内置规则已知的列名。缺少已知列名的三列及以上表沿用原分流。
 //!   用户自定义规则包提供的列名不参与 worker 嗅探。规则仍可从文本中识别值。
+//! - 抽样中若有数据格重复所在列的列名，则沿用原分流。比较时去掉 TSV 引用和外侧空白，保留大小写。
 //! - TSV 准入在整个抽样前缀与去掉前言后的正文中分别核对配置和日志特征，并补查单独 CR 换行。
 //!   任一检查命中都沿用原分流。
 //!
@@ -77,6 +79,7 @@ pub(crate) mod detected {
 const SNIFF_TEXT_BYTES: usize = 64 * 1024;
 const SNIFF_TEXT_LINES: usize = 200;
 const STRUCTURED_SNIFF_LINES: usize = 60;
+const TSV_MIN_DATA_ROWS: usize = 10;
 const TSV_HEADER_MAX_CHARS: usize = 16;
 const TSV_PREFACE_MAX_LINES: u32 = 3;
 const TSV_PREFACE_MAX_CHARS: usize = 200;
@@ -475,21 +478,30 @@ fn tsv_start(text: &str, complete: bool) -> Option<TableStart> {
         return None;
     }
 
-    let mut records = 1;
+    let mut records = 0;
     for row in rows
         .filter(|line| !line.trim().is_empty())
         .take(STRUCTURED_SNIFF_LINES - 1)
     {
-        if is_comment_row(row)
-            || count_tabs(row) != tabs
-            || (row.contains('"')
-                && table::tsv_columns(row).is_none_or(|fields| fields.len() != width))
-        {
+        if is_comment_row(row) || count_tabs(row) != tabs {
             return None;
+        }
+        let fields = table::tsv_columns(row)?;
+        if fields.len() != width {
+            return None;
+        }
+        for (field, name) in fields.into_iter().zip(header.split('\t').map(str::trim)) {
+            let value = field
+                .strip_prefix('"')
+                .and_then(|quoted| quoted.strip_suffix('"'))
+                .unwrap_or(field);
+            if value.trim() == name {
+                return None;
+            }
         }
         records += 1;
     }
-    (records >= 3).then_some(TableStart { offset, line })
+    (records >= TSV_MIN_DATA_ROWS).then_some(TableStart { offset, line })
 }
 
 fn count_tabs(row: &str) -> usize {
@@ -755,7 +767,9 @@ mod tests {
 
     #[test]
     fn prs_002_tabular_text_only_counts_complete_nonempty_head_lines() {
-        let first = "姓名\t部门\t小组\n甲\t乙\t一组\n丙\t丁\t二组".as_bytes();
+        let nine = "姓名\t部门\t小组\n".to_owned() + &"甲\t乙\t一组\n".repeat(9) + "\n";
+        let first = format!("{nine}丙\t丁\t二组");
+        let first = first.as_bytes();
         assert_eq!(parse_of(first, Some("txt")).1, "tsv");
         assert!(matches!(
             super::choose(first, Some("txt"), first.len() as u64 + 1),
@@ -764,10 +778,7 @@ mod tests {
                 ..
             }
         ));
-        let truncated_by_bytes = format!(
-            "姓名\t部门\t小组\n甲\t乙\t一组\n丙\t丁\t{}",
-            "x".repeat(SNIFF_TEXT_BYTES)
-        );
+        let truncated_by_bytes = format!("{nine}丙\t丁\t{}", "x".repeat(SNIFF_TEXT_BYTES));
         assert_eq!(
             parse_of(truncated_by_bytes.as_bytes(), Some("txt")).1,
             "text"
@@ -779,7 +790,8 @@ mod tests {
     #[test]
     fn prs_002_inferred_tsv_locates_the_header_in_decoded_bytes() {
         let preface = "导出说明\r\n第二行😀\r第三行\n";
-        let text = format!("{preface}姓名\t部门\t小组\r甲\t技术\t一组\r\n乙\t行政\t二组\n");
+        let data = "甲\t技术\t一组\r\n乙\t行政\t二组\n".repeat(5);
+        let text = format!("{preface}姓名\t部门\t小组\r{data}");
         let mut le = vec![0xff, 0xfe];
         le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
         let mut be = vec![0xfe, 0xff];

@@ -3,7 +3,7 @@
 
 use super::{Decision, choose};
 
-const MAIN_REVISION: &str = "1364be6dbd5d0a6b164ba4621992d23ae938c77a";
+const MAIN_REVISION: &str = "4d66d1d6ca4438c4c933966a8926ff83525c4bb1";
 
 type Case<'a> = (&'a str, &'a [u8], Option<&'a str>, bool);
 
@@ -133,8 +133,8 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("空行分隔的缩进段落", "\t第一段。\n\n\t第二段。\n\n\t第三段。\n".as_bytes(), Some("txt"), false),
             ("缩进的竖线分隔文本", "\t甲|乙\n\t丙|丁\n".as_bytes(), Some("txt"), false),
             ("行尾 Tab 空白", "第一行\t \n第二行\t \n".as_bytes(), Some("txt"), false),
-            ("末列间歇缺值", "账号\t姓名\t部门\nuser.one\t甲\t\nuser.two\t乙\t行政\nuser.three\t丙\t\n".as_bytes(), Some("txt"), true),
-            ("首列交替留空的层级表", "部门\t姓名\t状态\n研发\t甲\t在职\n\t乙\t在职\n\t丙\t在职\n行政\t丁\t离职\n\t戊\t在职\n".as_bytes(), Some("txt"), true),
+            ("末列间歇缺值", "账号\t姓名\t部门\nuser.one\t甲\t\nuser.two\t乙\t行政\nuser.three\t丙\t\n".as_bytes(), Some("txt"), false),
+            ("首列交替留空的层级表", "部门\t姓名\t状态\n研发\t甲\t在职\n\t乙\t在职\n\t丙\t在职\n行政\t丁\t离职\n\t戊\t在职\n".as_bytes(), Some("txt"), false),
             ("首尾引号内的制表符", "\"甲\t乙\"\t值\t\"一\t二\"\r\"丙\t丁\"\t数\t\"三\t四\"\r".as_bytes(), Some("txt"), false),
             ("全表首列空", "\t甲\t乙\r\n\t丙\t丁\r\n\t戊\t己\r\n".as_bytes(), Some("txt"), false),
             ("全表末列空，前面有标题", "目录\n甲\t乙\t \n丙\t丁\t\n戊\t己\t\n".as_bytes(), Some("txt"), false),
@@ -235,9 +235,9 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("R19", "# 支持情况，非配置\nrequirepass 可选\nmasterauth 可选\nrename-command 不支持\n".as_bytes(), Some("conf"), false),
             ("R20", "requirepass fake\nmaxmemory 100mb\nappendonly yes\nrename-command DEL \"unterminated\n".as_bytes(), Some("conf"), false),
             ("T1", "账号\t\t部门\ruser.one\t\tSales\r\nuser.two\t\tHR\n".as_bytes(), Some("txt"), false),
-            ("T2", "账号\t姓名\t状态\nuser.one\t甲\tactive\nuser.two\t\tinactive\nuser.three\t\tactive\nuser.four\t\tactive\n".as_bytes(), Some("txt"), true),
-            ("T3", "账号\t姓名\t状态\nuser.one\t甲\t在职\nuser.two\t\t离职\nuser.three\t\t在职\nuser.four\t\t在职\n".as_bytes(), Some("txt"), true),
-            ("T4", "账号\t姓名\t状态\nuser.one\t甲\tactive\nuser.two\t乙\tinactive\nuser.three\t\tactive\nuser.four\t\tactive\n".as_bytes(), Some("txt"), true),
+            ("T2", "账号\t姓名\t状态\nuser.one\t甲\tactive\nuser.two\t\tinactive\nuser.three\t\tactive\nuser.four\t\tactive\n".as_bytes(), Some("txt"), false),
+            ("T3", "账号\t姓名\t状态\nuser.one\t甲\t在职\nuser.two\t\t离职\nuser.three\t\t在职\nuser.four\t\t在职\n".as_bytes(), Some("txt"), false),
+            ("T4", "账号\t姓名\t状态\nuser.one\t甲\tactive\nuser.two\t乙\tinactive\nuser.three\t\tactive\nuser.four\t\tactive\n".as_bytes(), Some("txt"), false),
             ("T5", "账号\t姓名\t状态\nuser.one\t甲\tactive\nuser.two\t甲\nuser.three\t乙\nuser.four\t丙\tactive\nuser.five\t丁\tactive\n".as_bytes(), Some("txt"), false),
             ("G1", "proxy_set_header\tHost\t$host;\nadd_header\tX-Flag\ton;\nset\t$mode\tlive;\n".as_bytes(), None, false),
             ("G3", "worker_processes\tauto;\n# owner\tops team\n# service\tinternal only\nhttp\t{\n".as_bytes(), Some("txt"), false),
@@ -267,7 +267,7 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             // 前言、表头字符和换行／编码边界。
             ("三行前言", "说明一\n说明二\n说明三\n账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
             ("四行前言", "说明一\n说明二\n说明三\n说明四\n账号\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
-            ("前言没有 Tab", "使用说明\n账号\t部门\t姓名\n甲\t技术\t李四\n乙\t行政\t张三\n".as_bytes(), None, true),
+            ("前言没有 Tab", "使用说明\n账号\t部门\t姓名\n甲\t技术\t李四\n乙\t行政\t张三\n".as_bytes(), None, false),
             ("前言含一个 Tab", "使用\t说明\n账号\t部门\t姓名\n甲\t技术\t李四\n乙\t行政\t张三\n".as_bytes(), None, false),
             ("前言恰好两百字符", preface_at_limit.as_bytes(), Some("txt"), false),
             ("前言超过上限一字符", preface_over_limit.as_bytes(), Some("txt"), false),
@@ -328,22 +328,22 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("混合换行去掉日志时间", b"node\tlevel\tmessage\nnode-a\tINFO\tstart\rnode\tOK\tnext\rnode\tOK\tnext\nnode-b\tINFO\tretry\rnode\tOK\tnext\rnode\tOK\tnext\n", Some("txt"), false),
             ("纯 CR 去掉日志时间", b"service\tINFO\tstarted\rnode-a\tINFO\tcontinue\rnode-b\tWARN\tretry\rnode-c\tERROR\tfailed\r", None, false),
             ("规整两列", "姓名\t部门\n甲\t技术\n乙\t行政\n".as_bytes(), Some("txt"), false),
-            ("同表加一列", triple.as_bytes(), Some("txt"), true),
+            ("同表加一列", triple.as_bytes(), Some("txt"), false),
             ("同三列表少一行", "姓名\t部门\t小组\n甲\t技术\t一组\n".as_bytes(), Some("txt"), false),
             ("三列首行是同宽注释", "//姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
             ("三列表内有同宽注释", "姓名\t部门\t小组\n甲\t技术\t一组\n#乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
-            ("三列数据的引号闭合", "姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t\"二组\"\n".as_bytes(), Some("txt"), true),
+            ("三列数据的引号闭合", "姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t\"二组\"\n".as_bytes(), Some("txt"), false),
             ("三列数据的引号未闭合", "姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t\"二组\n".as_bytes(), Some("txt"), false),
             ("三列第六十行异宽", triple_sixty.as_bytes(), Some("txt"), false),
             ("三列第六十一行异宽", triple_sixty_one.as_bytes(), Some("txt"), true),
-            ("三列前言恰好三行", "前一\n前二\n前三\n姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), true),
+            ("三列前言恰好三行", "前一\n前二\n前三\n姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
             ("三列前言恰好四行", "前一\n前二\n前三\n前四\n姓名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
-            ("三列前言恰好两百字符", triple_long_preface.as_bytes(), Some("txt"), true),
+            ("三列前言恰好两百字符", triple_long_preface.as_bytes(), Some("txt"), false),
             ("三列前言超长一字符", triple_overlong_preface.as_bytes(), Some("txt"), false),
-            ("三列 UTF-16LE BOM 与 CRLF", &triple_le, Some("txt"), true),
-            ("三列 UTF-16BE BOM 与 CR", &triple_be, None, true),
-            ("三列纯 CR", triple_cr.as_bytes(), Some("txt"), true),
-            ("三列 CRLF", triple_crlf.as_bytes(), Some("txt"), true),
+            ("三列 UTF-16LE BOM 与 CRLF", &triple_le, Some("txt"), false),
+            ("三列 UTF-16BE BOM 与 CR", &triple_be, None, false),
+            ("三列纯 CR", triple_cr.as_bytes(), Some("txt"), false),
+            ("三列 CRLF", triple_crlf.as_bytes(), Some("txt"), false),
             ("三列有一个空列名", "\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
             ("三列有重名", "部门\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
             ("三列列名十六字符", "abcdefghijklmnop\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
@@ -361,24 +361,24 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             ("三列表头含双引号", "姓\"名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
             ("三列表头含单引号", "姓'名\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
             // 含已知列名的正反例单独核对其余准入条件。
-            ("表头有三个已知列名", "账号\t姓名\t部门\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), true),
+            ("表头有三个已知列名", "账号\t姓名\t部门\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
             ("表头没有已知列名", "甲\t乙\t丙\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
             ("表头仅一个已知列名", "账号\t乙\t丙\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
-            ("表头恰好两个已知列名", "账号\t姓名\t丙\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), true),
-            ("全角英文与全角冒号列名", " ＵＳＥＲ： \tＤｅｐａｒｔｍｅｎｔ\t分组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), None, true),
-            ("证件号后缀列名", "客户的证件号\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), true),
-            ("有已知列名的中间空格引用", "姓名\t编号\t城市\r\n张三\t\"\"\t杭州\r李四\t\"\"\t苏州".as_bytes(), Some("txt"), true),
-            ("有已知列名且只有级别词的真表", "状态\t姓名\t编号\nINFO\t张三\t2\r\nWARN\t李四\t3\rERROR\t王五\t1".as_bytes(), Some("txt"), true),
-            ("有已知列名且数据含分号", "账号\t部门\t备注\rtoken-a\t组甲\t说明一;\nitem-b\t组乙\t说明二;\r\njob-c\t组丙\t说明三;".as_bytes(), Some("txt"), true),
-            ("有已知列名且数据首格重复", "编号\t部门\t状态\r\nsensor-1\t南区\t启用\rsensor-1\t北区\t停用\nsensor-1\t东区\t启用".as_bytes(), Some("txt"), true),
+            ("表头恰好两个已知列名", "账号\t姓名\t丙\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("全角英文与全角冒号列名", " ＵＳＥＲ： \tＤｅｐａｒｔｍｅｎｔ\t分组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), None, false),
+            ("证件号后缀列名", "客户的证件号\t部门\t小组\n甲\t技术\t一组\n乙\t行政\t二组\n".as_bytes(), Some("txt"), false),
+            ("有已知列名的中间空格引用", "姓名\t编号\t城市\r\n张三\t\"\"\t杭州\r李四\t\"\"\t苏州".as_bytes(), Some("txt"), false),
+            ("有已知列名且只有级别词的真表", "状态\t姓名\t编号\nINFO\t张三\t2\r\nWARN\t李四\t3\rERROR\t王五\t1".as_bytes(), Some("txt"), false),
+            ("有已知列名且数据含分号", "账号\t部门\t备注\rtoken-a\t组甲\t说明一;\nitem-b\t组乙\t说明二;\r\njob-c\t组丙\t说明三;".as_bytes(), Some("txt"), false),
+            ("有已知列名且数据首格重复", "编号\t部门\t状态\r\nsensor-1\t南区\t启用\rsensor-1\t北区\t停用\nsensor-1\t东区\t启用".as_bytes(), Some("txt"), false),
             ("有已知列名仅原分行有配置证据", "模式\t账号\t部门\rworkers\t4\tB\ntimeout=30\t#seconds\tC\n".as_bytes(), Some("txt"), false),
-            ("有已知列名的混合换行去掉赋值", "模式\t账号\t部门\rworkers\t4\tB\ntimeout-30\t#seconds\tC\n".as_bytes(), Some("txt"), true),
+            ("有已知列名的混合换行去掉赋值", "模式\t账号\t部门\rworkers\t4\tB\ntimeout-30\t#seconds\tC\n".as_bytes(), Some("txt"), false),
             ("有已知列名仅统一换行有配置证据", "配置 参数\t部门\t姓名\rmode=fast\tA\t使用\rlevel=info\tB\t停用\r".as_bytes(), Some("txt"), false),
-            ("有已知列名的纯 CR 配置去掉赋值", "配置 参数\t部门\t姓名\rmode-fast\tA\t使用\rlevel-info\tB\t停用\r".as_bytes(), Some("txt"), true),
+            ("有已知列名的纯 CR 配置去掉赋值", "配置 参数\t部门\t姓名\rmode-fast\tA\t使用\rlevel-info\tB\t停用\r".as_bytes(), Some("txt"), false),
             ("有已知列名仅原分行有日志证据", "状态\t部门\t姓名\n12:00:01\tINFO\tstart\rnode\tOK\tnext\rnode\tOK\tnext\n12:00:02\tINFO\tretry\rnode\tOK\tnext\rnode\tOK\tnext\n".as_bytes(), Some("txt"), false),
-            ("有已知列名的混合换行去掉时间", "状态\t部门\t姓名\nnode-a\tINFO\tstart\rnode\tOK\tnext\rnode\tOK\tnext\nnode-b\tINFO\tretry\rnode\tOK\tnext\rnode\tOK\tnext\n".as_bytes(), Some("txt"), true),
+            ("有已知列名的混合换行去掉时间", "状态\t部门\t姓名\nnode-a\tINFO\tstart\rnode\tOK\tnext\rnode\tOK\tnext\nnode-b\tINFO\tretry\rnode\tOK\tnext\rnode\tOK\tnext\n".as_bytes(), Some("txt"), false),
             ("有已知列名仅统一换行有日志证据", "状态\t部门\t姓名\r10:00:01\tINFO\tcontinue\r10:00:02\tWARN\tretry\r10:00:03\tERROR\tfailed\r".as_bytes(), Some("txt"), false),
-            ("有已知列名的纯 CR 去掉时间", "状态\t部门\t姓名\rnode-a\tINFO\tcontinue\rnode-b\tWARN\tretry\rnode-c\tERROR\tfailed\r".as_bytes(), Some("txt"), true),
+            ("有已知列名的纯 CR 去掉时间", "状态\t部门\t姓名\rnode-a\tINFO\tcontinue\rnode-b\tWARN\tretry\rnode-c\tERROR\tfailed\r".as_bytes(), Some("txt"), false),
             ("已知表头日志前言一行", body_log_short.as_bytes(), Some("txt"), false),
             ("已知表头日志前言两行", body_log_long.as_bytes(), Some("txt"), false),
             ("已知表头配置前言一行", body_config_short.as_bytes(), Some("txt"), false),
@@ -422,8 +422,139 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
             name.to_owned(),
             format!("{header}\n{known_rows}"),
             Some("txt"),
+            false,
+        ));
+        variants.push((
+            format!("{name} 十行"),
+            format!("{header}\n{}", known_rows.repeat(5)),
+            Some("txt"),
             expected,
         ));
+    }
+    let label_rows = known_rows.repeat(5);
+    let ten = format!("姓名\t部门\t小组\n{label_rows}");
+    let nine = format!("姓名\t部门\t小组\n{}", "甲\t技术\t一组\n".repeat(9));
+    let repeated_header = format!("{nine}乙\t行政\t小组\n");
+    let raw_log_rows = format!(
+        "12:00:01\tINFO\tstart\r{}node\tOK\tnext\n12:00:02\tINFO\tretry\r{}node\tOK\tnext\n",
+        "node\tOK\tnext\r".repeat(3),
+        "node\tOK\tnext\r".repeat(3),
+    );
+    let stamped_rows = "2026-10-17\tINFO\tstarted\n".repeat(8) + &"node\tOK\tnext\n".repeat(2);
+    let config_rows = "workers=4\tlimit\tprocesses\ntimeout=30\tlimit\tseconds\n".repeat(3)
+        + &"level-info\tflag\tyes\n".repeat(4);
+    let labeled_log = format!("日期\t部门\t备注\n{stamped_rows}");
+    let labeled_config = format!("说明 字段\t账号\t部门\n{config_rows}");
+    for (name, input, expected) in [
+        ("恰好十行数据", ten.clone(), true),
+        ("恰好九行数据", nine, false),
+        ("十行时末行复现非已知列名", repeated_header, false),
+        (
+            "十行时引号内复现列名",
+            ten.replacen("甲\t技术\t一组", "甲\t\"部门\"\t一组", 1),
+            false,
+        ),
+        (
+            "十行时列名只出现在另一列",
+            ten.replacen("甲\t技术\t一组", "部门\t技术\t一组", 1),
+            true,
+        ),
+        (
+            "十行但只有两列",
+            format!("姓名\t部门\n{}", "甲\t技术\n".repeat(10)),
+            false,
+        ),
+        (
+            "十行但只有一格已知列名",
+            format!("账号\t乙\t丙\n{label_rows}"),
+            false,
+        ),
+        (
+            "十行数据格的引号闭合",
+            ten.replacen("甲\t技术\t一组", "甲\t技术\t\"一组\"", 1),
+            true,
+        ),
+        (
+            "十行数据格的引号未闭合",
+            ten.replacen("甲\t技术\t一组", "甲\t技术\t\"一组", 1),
+            false,
+        ),
+        (
+            "十行含同宽注释",
+            ten.replacen("甲\t技术\t一组", "#甲\t技术\t一组", 1),
+            false,
+        ),
+        ("十行三行前言", format!("前一\n前二\n前三\n{ten}"), true),
+        (
+            "十行四行前言",
+            format!("前一\n前二\n前三\n前四\n{ten}"),
+            false,
+        ),
+        (
+            "十行前言二百字符",
+            format!("{}\n{ten}", "说".repeat(200)),
+            true,
+        ),
+        (
+            "十行前言二百零一字符",
+            format!("{}\n{ten}", "说".repeat(201)),
+            false,
+        ),
+        (
+            "十行只有原分行的配置证据",
+            format!(
+                "模式\t账号\t部门\r{}workers\t4\tB\ntimeout=30\t#seconds\tC\n",
+                "workers\t4\tB\r".repeat(8)
+            ),
+            false,
+        ),
+        (
+            "十行只有统一换行的配置证据",
+            labeled_config.replace('\n', "\r"),
+            false,
+        ),
+        (
+            "十行只有原分行的日志证据",
+            format!("状态\t部门\t姓名\n{raw_log_rows}"),
+            false,
+        ),
+        (
+            "十行只有统一换行的日志证据",
+            labeled_log.replace('\n', "\r"),
+            false,
+        ),
+        (
+            "十行日志加两行前言",
+            format!("Report\nService\n{labeled_log}"),
+            false,
+        ),
+        (
+            "十行日志加三行前言",
+            format!("Report\nService\nActivity\n{labeled_log}"),
+            false,
+        ),
+        (
+            "十行配置加两行前言",
+            format!("Report\nService\n{labeled_config}"),
+            false,
+        ),
+        (
+            "十行纯 CR 配置加两行前言",
+            format!("Report\nService\n{labeled_config}").replace('\n', "\r"),
+            false,
+        ),
+        (
+            "十行带全角已知列名",
+            format!(" ＵＳＥＲ： \tＤｅｐａｒｔｍｅｎｔ\t分组\n{label_rows}"),
+            true,
+        ),
+        (
+            "十行带证件号后缀列名",
+            format!("客户的证件号\t部门\t小组\n{label_rows}"),
+            true,
+        ),
+    ] {
+        variants.push((name.to_owned(), input, Some("txt"), expected));
     }
     for (name, input) in [
         (
@@ -462,6 +593,50 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
         ("评审日志前言三行", review_log_long.as_str()),
         ("评审配置前言一行", review_config_short.as_str()),
         ("评审配置前言两行", review_config_long.as_str()),
+        (
+            "访问配置",
+            "host\tapp\tall\t192.0.2.0/24\tpassword\nhostnossl\tapp\tall\t198.51.100.0/24\treject\nhostssl\tapp\tall\t203.0.113.0/24\tscram-sha-256\n",
+        ),
+        (
+            "SetEnv 的 HOST 和 mail",
+            "SetEnv\tHOST\tmail\nSetEnv\tPORT\t25\nSetEnv\tMODE\tprod\n",
+        ),
+        (
+            "SetEnv 只将 mail 换成 mx",
+            "SetEnv\tHOST\tmx\nSetEnv\tPORT\t25\nSetEnv\tMODE\tprod\n",
+        ),
+        (
+            "SetEnv AddType AddLanguage 混合",
+            "SetEnv\tUSER\tservice\nAddType\ttext/plain\t.txt\nAddLanguage\ten\t.en\n",
+        ),
+        (
+            "Match User 指令",
+            "Match\tUser\tservice\nAllowUsers\tapp\tadmin\nDenyUsers\tguest\ttest\n",
+        ),
+        (
+            "hosts 首行含 mail 和 server",
+            "192.0.2.10\tmail\tserver\n192.0.2.11\ttwo.example\ttwo\n192.0.2.12\tthree.example\tthree\n",
+        ),
+        (
+            "backend pool",
+            "backend pool\nserver\tmail\t192.0.2.10\nserver\tapp\t192.0.2.11\nserver\tapi\t192.0.2.12\n",
+        ),
+        (
+            "四列紧凑时间日志",
+            "INFO\t20261221T120000Z\tmail\tlogin\nWARN\t20261221T120001Z\tmail\tretry\nERROR\t20261221T120002Z\tmail\tfailed\n",
+        ),
+        (
+            "四列日志只将 login 换成 started",
+            "INFO\t20261221T120000Z\tmail\tstarted\nWARN\t20261221T120001Z\tmail\tretry\nERROR\t20261221T120002Z\tmail\tfailed\n",
+        ),
+        (
+            "四列 Unix 时间戳日志",
+            "INFO\t1710000000.100\tmail\tlogin\nWARN\t1710000001.200\tmail\tretry\nERROR\t1710000003.001\tmail\tfailed\n",
+        ),
+        (
+            "含 user 和 login 的三列日志",
+            "20261221T120000Z\tuser\tlogin\n20261221T120001Z\tuser\tlogout\n20261221T120002Z\tuser\tlogin\n",
+        ),
     ] {
         for (ending, separator) in [("CR", "\r"), ("LF", "\n"), ("CRLF", "\r\n")] {
             for hint in [Some("txt"), None] {
@@ -471,6 +646,37 @@ fn with_cases<T>(run: impl FnOnce(&[Case<'_>]) -> T) -> T {
                     input.replace('\n', separator),
                     hint,
                     false,
+                ));
+            }
+        }
+    }
+    for (name, input, expected) in [
+        (
+            "user host command 表",
+            "user\thost\tcommand\n".to_owned()
+                + &"alice\tapp01\tstatus\nbob\tapp02\tdate\n".repeat(5),
+            true,
+        ),
+        (
+            "ip port service 表",
+            "ip\tport\tservice\n".to_owned()
+                + &"192.0.2.1\t80\thttp\n192.0.2.2\t22\tssh\n".repeat(5),
+            true,
+        ),
+        (
+            "name value type 保持文本",
+            "name\tvalue\ttype\n".to_owned() + &"workers\t4\tint\nmode\tfast\ttext\n".repeat(5),
+            false,
+        ),
+    ] {
+        for (ending, separator) in [("CR", "\r"), ("LF", "\n"), ("CRLF", "\r\n")] {
+            for hint in [Some("txt"), None] {
+                let suffix = hint.unwrap_or("无后缀");
+                variants.push((
+                    format!("{name} {suffix} {ending}"),
+                    input.replace('\n', separator),
+                    hint,
+                    expected,
                 ));
             }
         }
