@@ -388,6 +388,100 @@ fn ext_008_grf_002_sshpass_env_example_is_reported() {
 }
 
 #[test]
+fn prs_002_grf_002_redis_leaves_explicit_assignments_to_original_parser() {
+    let Some(sandbox) = production("redis-explicit-assignments") else {
+        return;
+    };
+    let empty = b"# Settings\nrequirepass =\naclfile =\n";
+    let path = write_file(&sandbox.src(), "empty-assignments.conf", empty);
+    let doc = import(&sandbox, &path);
+    let detail = sandbox.json_data(&["doc", "show", &doc, "--content"]);
+    assert_eq!(detail["parse"]["detected"], "ini");
+    let blocks = detail["content"]["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 3);
+    for (block, key) in blocks[1..].iter().zip(["requirepass", "aclfile"]) {
+        assert_eq!(block["kind"]["type"], "key_value");
+        assert_eq!(block["kind"]["key"], key);
+        assert!(block["text"] == "");
+    }
+    assert_eq!(
+        credentials(&sandbox, &doc)["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    run_findings(&sandbox);
+    assert_eq!(
+        findings(&sandbox, &doc)["items"].as_array().unwrap().len(),
+        0
+    );
+
+    for (name, input, detected) in [
+        (
+            "equals.conf",
+            "requirepass =changeme\naclfile =disabled\n",
+            "ini",
+        ),
+        (
+            "colon.conf",
+            "requirepass: changeme\naclfile: disabled\n",
+            "yaml",
+        ),
+    ] {
+        // 独立项目让风险结果只反映这一份资料。
+        let case = production(name).unwrap();
+        let path = write_file(&case.src(), name, input.as_bytes());
+        let doc = import(&case, &path);
+        let detail = case.json_data(&["doc", "show", &doc]);
+        assert_eq!(detail["parse"]["detected"], detected);
+        assert_example_finding(&case, &doc, "changeme");
+    }
+}
+
+#[test]
+fn prs_002_grf_002_redis_path_descriptions_and_invalid_event_flags_stay_text() {
+    let Some(sandbox) = production("redis-review-descriptions") else {
+        return;
+    };
+    let cases = [
+        ("path-matrix.conf", "# Feature support matrix (documentation only)\nrequirepass disabled\naclfile disabled\n"),
+        ("quoted-path-matrix.conf", "# Field descriptions\nrequirepass \"Password for login\"\ncluster-config-file \"Name of the cluster configuration file\"\n"),
+        ("event-flags-matrix.conf", "# Compatibility report\nrequirepass unavailable\nnotify-keyspace-events on\n"),
+    ].map(|(name, input)| Case {
+        name,
+        input: input.as_bytes().to_vec(),
+        format: "text",
+        credentials: 0,
+        other_findings: 0,
+    });
+    check_cases(&sandbox, &cases);
+}
+
+#[test]
+fn ext_006_grf_002_short_redis_daemon_configuration_is_recognized() {
+    let Some(sandbox) = production("redis-short-daemon") else {
+        return;
+    };
+    let password = format!("Nm{}Qx!", 28514637);
+    let text = format!("bind 127.0.0.1\nport 6379\ndaemonize yes\nrequirepass {password}\n");
+    let path = write_file(&sandbox.src(), "redis.conf", text.as_bytes());
+    let doc = import(&sandbox, &path);
+    let detail = sandbox.json_data(&["doc", "show", &doc]);
+    assert_eq!(detail["parse"]["detected"], "ini");
+    let got = credentials(&sandbox, &doc);
+    let mentions = got["items"].as_array().unwrap();
+    assert_eq!(mentions.len(), 1);
+    assert!(mentions[0]["raw"] == password);
+    run_findings(&sandbox);
+    let got = findings(&sandbox, &doc);
+    let items = got["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["type"], "plaintext_credential");
+    assert_eq!(items[0]["severity"], "high");
+}
+
+#[test]
 fn ext_006_grf_002_full_redis_config_with_and_without_password() {
     let Some(sandbox) = production("redis-full-config") else {
         return;

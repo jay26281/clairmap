@@ -57,6 +57,9 @@ plain_cases! {
         "# 注释\r\n".repeat(240)
     ),
     prs_002_unclosed_rename: "requirepass fabricated\nmaxmemory 100mb\nrename-command DEL \"unterminated\n",
+    prs_002_redis_explained_acl_file: "# Feature support matrix (documentation only)\nrequirepass disabled\naclfile disabled\n",
+    prs_002_redis_explained_cluster_file: "# Field descriptions\nrequirepass \"Password for login\"\ncluster-config-file \"Name of the cluster configuration file\"\n",
+    prs_002_redis_invalid_event_flags: "# Compatibility report\nrequirepass unavailable\nnotify-keyspace-events on\n",
 }
 
 #[test]
@@ -176,12 +179,17 @@ fn prs_002_redis_typed_arguments_and_cross_version_aliases() {
     let valid = [
         "replicaof cache-01.example.invalid. 6379",
         "slaveof no one",
+        "loadmodule ./demo.so MODE \"test mode\"",
         "bind * -::1",
+        "bind * -::*",
+        "bind \"\"",
         "client-output-buffer-limit normal 0 0 0 replica 16mb 8mb 30",
+        "client-output-buffer-limit \"normal 0 0 0\"",
         "include \"config files/*.conf\"",
         "maxmemory 1073741824",
         "maxmemory-clients 5%",
         "save 900 1 300 100",
+        "save \"900 1 300 10\"",
         "tls-auth-clients optional",
         "tls-protocols \"TLSv1.2 TLSv1.3\"",
         "tls-ca-cert-file ca/example.pem",
@@ -191,12 +199,14 @@ fn prs_002_redis_typed_arguments_and_cross_version_aliases() {
         "unixsocketperm 770",
         "server-cpulist 0-7:2,11",
         "oom-score-adj-values 0 200 800",
+        "notify-keyspace-events AKEg$lshzxetmdn",
     ];
     let invalid = [
         "replicaof cache..example.invalid 6379",
         "replicaof example.invalid 0",
         "tls-auth-clients required",
         "tls-protocols \"TLSv1.2 unknown\"",
+        "loadmodule ./demo.so MODE \"test mode",
         "maxmemory 1.5gb",
         "maxmemory-clients 101%",
         "save 1 2 3",
@@ -206,6 +216,7 @@ fn prs_002_redis_typed_arguments_and_cross_version_aliases() {
         "client-output-buffer-limit normal 0 0",
         "tcp-backlog 2147483648",
         "unixsocketperm 790",
+        "notify-keyspace-events KEon",
     ];
     let base = "requirepass fabricated\nrdbcompression yes\n";
     for line in valid {
@@ -220,6 +231,101 @@ fn prs_002_redis_typed_arguments_and_cross_version_aliases() {
         let input = format!("{base}{line}\n");
         assert_eq!(chosen(input.as_bytes(), Some("conf")).1, None, "{line}");
     }
+}
+
+#[test]
+fn prs_002_redis_defers_to_explicit_assignments() {
+    for (text, detected, format) in [
+        (
+            "# Settings\nrequirepass =\naclfile =\n",
+            "ini",
+            ConfigFormat::Ini,
+        ),
+        (
+            "requirepass =changeme\naclfile =disabled\n",
+            "ini",
+            ConfigFormat::Ini,
+        ),
+        (
+            "requirepass: changeme\naclfile: disabled\n",
+            "yaml",
+            ConfigFormat::Yaml,
+        ),
+        ("requirepass :\naclfile :\n", "yaml", ConfigFormat::Yaml),
+        (
+            "[cache]\nrequirepass : changeme\naclfile : disabled\n",
+            "ini",
+            ConfigFormat::Ini,
+        ),
+    ] {
+        assert_eq!(
+            chosen(text.as_bytes(), Some("conf")),
+            (detected.into(), Some(format))
+        );
+    }
+    for text in [
+        "requirepass sample:value==\nbind ::1\nappendonly yes\n",
+        "requirepass \"=sample:value==\"\nbind ::1\nappendonly yes\n",
+        "requirepass :sample=value==\nbind ::1\nappendonly yes\n",
+    ] {
+        assert_eq!(
+            chosen(text.as_bytes(), Some("conf")).1,
+            Some(ConfigFormat::Redis)
+        );
+    }
+}
+
+#[test]
+fn prs_002_redis_requires_context_for_generic_settings() {
+    for directive in [
+        "bind 127.0.0.1",
+        "daemonize yes",
+        "daemonize no",
+        "dir /var/example",
+        "save 900 1",
+        "loglevel warning",
+        "supervised systemd",
+        "aclfile local.acl",
+        "dbfilename dump.rdb",
+        "cluster-announce-hostname node.example.invalid",
+        "bind-source-addr \"\"",
+    ] {
+        assert_text(&format!("requirepass fabricated\n{directive}\n"));
+    }
+    for directive in ["aclfile /etc/cache.acl", "cluster-config-file ./nodes.conf"] {
+        let text = format!("requirepass fabricated\n{directive}\n");
+        assert_eq!(
+            chosen(text.as_bytes(), Some("conf")).1,
+            Some(ConfigFormat::Redis)
+        );
+    }
+    for directive in [
+        "bind * -::*\nport 6379\ndaemonize yes\n",
+        "bind \"\"\nport 6379\ndaemonize yes\n",
+        "bind localhost\nport 6379\ndaemonize yes\n",
+        "bind 127.0.0.1\nport 0\ndaemonize yes\n",
+        "bind 127.0.0.1\nport 6379\ndaemonize yes\ndaemonize no\n",
+    ] {
+        assert_text(&format!("requirepass fabricated\n{directive}"));
+    }
+}
+
+#[test]
+fn prs_002_redis_blank_comments_do_not_consume_blocks() {
+    let input = b"#   \r\n#\rrequirepass synthetic\nappendonly yes\n";
+    let mut task = task_for(input, Some("conf"));
+    task.limits.max_blocks = 1;
+    let run = run_fake_full(input, &task, 5);
+    assert_eq!(run.blocks.len(), 1);
+    let block = &run.blocks[0];
+    assert!(matches!(&block.kind, BlockKind::KeyValue { key } if key == "requirepass"));
+    assert_eq!(block.locator.line_start, Some(3));
+
+    let text = "# \r\n##\r#!\nrequirepass synthetic\nappendonly yes\n";
+    assert_slices(text.as_bytes(), text, &[2, 3, 4, 5]);
+    let run = run_fake_full(text.as_bytes(), &task_for(text.as_bytes(), Some("conf")), 5);
+    assert_eq!(run.blocks[0].text, "#");
+    assert_eq!(run.blocks[1].text, "!");
 }
 
 #[test]

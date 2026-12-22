@@ -32,6 +32,7 @@ enum Shape {
     Bindings,
     HostPort,
     ClientMemory,
+    LoadModule,
     Rename,
     Save,
     BufferLimits,
@@ -92,8 +93,8 @@ const DIRECTIVES: &[(&str, Shape, Role)] = &[
     ("aof-timestamp-enabled", YesNo, Evidence),
     ("aof-use-rdb-preamble", YesNo, Evidence),
     ("aof_rewrite_cpulist", CpuList, Other),
-    ("appenddirname", Filename, Evidence),
-    ("appendfilename", Filename, Evidence),
+    ("appenddirname", Filename, Other),
+    ("appendfilename", Filename, Other),
     (
         "appendfsync",
         Choice(&["always", "everysec", "no"]),
@@ -119,7 +120,7 @@ const DIRECTIVES: &[(&str, Shape, Role)] = &[
     ("cluster-allow-reads-when-down", YesNo, Evidence),
     ("cluster-allow-replica-migration", YesNo, Evidence),
     ("cluster-announce-bus-port", Port, Evidence),
-    ("cluster-announce-hostname", HostOrEmpty, Evidence),
+    ("cluster-announce-hostname", HostOrEmpty, Other),
     ("cluster-announce-human-nodename", TokenOrEmpty, Other),
     ("cluster-announce-ip", IpOrEmpty, Evidence),
     ("cluster-announce-port", Port, Evidence),
@@ -144,7 +145,7 @@ const DIRECTIVES: &[(&str, Shape, Role)] = &[
     ("crash-memcheck-enabled", YesNo, Evidence),
     ("daemonize", YesNo, Other),
     ("databases", PositiveInt, Evidence),
-    ("dbfilename", Filename, Evidence),
+    ("dbfilename", Filename, Other),
     ("dir", Path, Other),
     ("disable-thp", YesNo, Other),
     ("dynamic-hz", YesNo, Evidence),
@@ -196,6 +197,7 @@ const DIRECTIVES: &[(&str, Shape, Role)] = &[
     ("list-max-ziplist-entries", Size(0, I64_MAX_U), Evidence),
     ("list-max-ziplist-size", Integer(I32_MIN, I32_MAX), Evidence),
     ("list-max-ziplist-value", Size(0, I64_MAX_U), Evidence),
+    ("loadmodule", LoadModule, Other),
     ("locale-collate", TokenOrEmpty, Other),
     ("logfile", PathOrEmpty, Other),
     (
@@ -364,10 +366,51 @@ pub(super) fn validate(key: &str, value: &str) -> Option<Role> {
         })
         .ok()?;
     let (_, shape, role) = DIRECTIVES[index];
-    shape.matches(value).then_some(role)
+    if !shape.matches(value) {
+        return None;
+    }
+    Some(if role == Evidence && !shape.supplies_evidence(value) {
+        Other
+    } else {
+        role
+    })
+}
+
+/// 单项都是通用设置。三项一起才佐证短配置显式启用了后台 TCP 服务。
+#[derive(Default)]
+pub(super) struct DaemonListener {
+    ip_bindings: bool,
+    tcp_port: bool,
+    daemonized: bool,
+}
+
+impl DaemonListener {
+    /// 同一指令重复时，最后一项有效。这里只在该行通过形状校验后调用。
+    pub(super) fn observe(&mut self, key: &str, value: &str) {
+        if key.eq_ignore_ascii_case("bind") {
+            self.ip_bindings =
+                all_args(value, |arg| binding_address(arg).parse::<IpAddr>().is_ok());
+        } else if key.eq_ignore_ascii_case("port") {
+            self.tcp_port = single(value).and_then(unsigned).is_some_and(|n| n > 0);
+        } else if key.eq_ignore_ascii_case("daemonize") {
+            self.daemonized = single(value).is_some_and(|arg| arg.eq_ignore_ascii_case("yes"));
+        }
+    }
+
+    pub(super) fn supplies_evidence(&self) -> bool {
+        self.ip_bindings && self.tcp_port && self.daemonized
+    }
 }
 
 impl Shape {
+    fn supplies_evidence(self, value: &str) -> bool {
+        match self {
+            PathOrEmpty => single(value).is_some_and(explicit_path),
+            IpOrEmpty | KeyspaceEvents => single(value).is_some_and(|arg| !arg.is_empty()),
+            _ => true,
+        }
+    }
+
     fn matches(self, value: &str) -> bool {
         match self {
             YesNo => single(value).is_some_and(|arg| one_of(arg, &["yes", "no"])),
@@ -395,12 +438,15 @@ impl Shape {
             IpOrEmpty => {
                 single(value).is_some_and(|arg| arg.is_empty() || arg.parse::<IpAddr>().is_ok())
             }
-            Bindings => all_args(value, |arg| {
-                let address = arg.strip_prefix('-').unwrap_or(arg);
-                address == "*"
-                    || address.eq_ignore_ascii_case("localhost")
-                    || address.parse::<IpAddr>().is_ok()
-            }),
+            Bindings => {
+                single(value) == Some("")
+                    || all_args(value, |arg| {
+                        let address = binding_address(arg);
+                        matches!(address, "*" | "::*")
+                            || address.eq_ignore_ascii_case("localhost")
+                            || address.parse::<IpAddr>().is_ok()
+                    })
+            }
             HostPort => replica(value),
             ClientMemory => single(value).is_some_and(|arg| {
                 if let Some(percent) = arg.strip_suffix('%') {
@@ -409,6 +455,10 @@ impl Shape {
                     bytes(arg).is_some_and(|n| n <= I64_MAX_U)
                 }
             }),
+            LoadModule => {
+                let mut args = arguments(value);
+                args.next().is_some_and(|arg| arg.is_ok_and(path)) && args.all(|arg| arg.is_ok())
+            }
             Rename => rename(value),
             Save => save(value),
             BufferLimits => buffer_limits(value),
@@ -428,8 +478,9 @@ impl Shape {
             Percentiles => all_args(value, |arg| {
                 arg.parse::<f64>().is_ok_and(|n| (0.0..=100.0).contains(&n))
             }),
+            // 官方 src/notify.c 的 keyspaceEventsStringToFlags。较早版本没有 t、m、d、n。
             KeyspaceEvents => single(value)
-                .is_some_and(|arg| arg.bytes().all(|b| b"KEg$lshztdxeAmnoci".contains(&b))),
+                .is_some_and(|arg| arg.bytes().all(|b| b"Ag$lshzxeKEtmdn".contains(&b))),
         }
     }
 }
@@ -437,6 +488,19 @@ impl Shape {
 fn path(arg: &str) -> bool {
     // 路径可以是相对的，可含通配符和成对引号包住的空白，只核对文本。
     !arg.trim_ascii().is_empty()
+}
+
+fn explicit_path(arg: &str) -> bool {
+    !arg.contains(char::is_whitespace)
+        && (arg.starts_with('/')
+            || arg.starts_with("./")
+            || arg.starts_with(".\\")
+            || arg.starts_with("\\\\")
+            || matches!(arg.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()))
+}
+
+fn binding_address(arg: &str) -> &str {
+    arg.strip_prefix('-').unwrap_or(arg)
 }
 
 fn arguments(mut input: &str) -> impl Iterator<Item = Result<&str, ()>> {
@@ -571,14 +635,14 @@ fn rename(value: &str) -> bool {
 }
 
 fn save(value: &str) -> bool {
-    let mut args = arguments(value);
-    let Some(Ok(first)) = args.next() else {
-        return false;
-    };
-    if first.is_empty() {
-        return args.next().is_none();
+    let single_arg = single(value);
+    if single_arg == Some("") {
+        return true;
     }
-    let mut args = std::iter::once(Ok(first)).chain(args);
+    let mut args = arguments(single_arg.unwrap_or(value)).peekable();
+    if args.peek().is_none() {
+        return false;
+    }
     while let Some(seconds) = args.next() {
         if !seconds.is_ok_and(|n| integer(n, 1, i64::MAX))
             || !args
@@ -592,7 +656,7 @@ fn save(value: &str) -> bool {
 }
 
 fn buffer_limits(value: &str) -> bool {
-    let mut args = arguments(value).peekable();
+    let mut args = arguments(single(value).unwrap_or(value)).peekable();
     if args.peek().is_none() {
         return false;
     }
@@ -625,4 +689,35 @@ fn cpu_list(value: &str) -> bool {
             step.is_none() && unsigned(range).is_some()
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prs_002_explanatory_words_are_not_redis_evidence() {
+        let probes = [
+            "disabled",
+            "on",
+            "off",
+            "optional",
+            "unavailable",
+            "string",
+            "none",
+            "\"Name of the option\"",
+            "=",
+        ];
+        for &(key, _, _) in DIRECTIVES {
+            for value in probes {
+                let evidence = validate(key, value) == Some(Evidence);
+                // 这些值中，只有 Redis 的这个正式枚举值可以佐证。
+                assert_eq!(
+                    evidence,
+                    (key, value) == ("repl-diskless-load", "disabled"),
+                    "{key} {value}"
+                );
+            }
+        }
+    }
 }

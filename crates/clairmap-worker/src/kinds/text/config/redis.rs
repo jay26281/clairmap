@@ -55,6 +55,7 @@ fn lines(mut text: &str) -> impl Iterator<Item = &str> {
 fn scan(text: &str, mut visit: impl FnMut(usize, &str, Option<(&str, &str)>)) -> bool {
     let mut has_password = false;
     let mut has_evidence = false;
+    let mut daemon = directives::DaemonListener::default();
     let mut offset = 0;
     for raw in lines(text) {
         let line = raw.trim();
@@ -71,14 +72,25 @@ fn scan(text: &str, mut visit: impl FnMut(usize, &str, Option<(&str, &str)>)) ->
             return false;
         };
         let value = value.trim_start();
+        // 等号开头或单独的冒号是明确赋值。保留值内部的分隔符与 IPv6 的双冒号。
+        if value.starts_with('=')
+            || value
+                .strip_prefix(':')
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            return false;
+        }
         let Some(role) = directives::validate(key, value) else {
             return false;
         };
         has_password |= role == directives::Role::Password;
         has_evidence |= role == directives::Role::Evidence;
+        if !has_evidence {
+            daemon.observe(key, value);
+        }
         visit(start, line, Some((key, value)));
     }
-    has_password && has_evidence
+    has_password && (has_evidence || daemon.supplies_evidence())
 }
 
 pub(super) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool {
@@ -94,7 +106,9 @@ pub(super) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         } else {
             let comment = line[1..].trim_start();
             out.coverage.mark(start..start + 1);
-            out.comment(comment, end - comment.len(), end, lines);
+            if !comment.is_empty() {
+                out.comment(comment, end - comment.len(), end, lines);
+            }
         }
     })
 }
