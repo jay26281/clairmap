@@ -1336,6 +1336,46 @@ fn ers_005_qa_model_and_receipt_get_notice_when_tool_queries_reassigned_id() {
 }
 
 #[test]
+fn ers_005_qa_renews_expired_desktop_confirmation_without_sending() {
+    use clairmap_contracts::{audit::Via, cli::ErrorCode};
+
+    let project = TestProject::new();
+    let engine = project.env.engine().with_via(Via::Gui);
+    let model = FakeServer::start(|request, _| {
+        if request.body["stream"] == true {
+            answer(false, None)
+        } else {
+            no_calls(false)
+        }
+    });
+    add_config(&engine, "local", &model.base_url(), json!({"kind":"local"}));
+    let (current, old_id) =
+        crate::modules::resolve::split_pair_losing_successor(&project, &engine, true);
+    let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
+    let mut args = json!({"conversation_id":conversation,"config":"local","question":QUESTION,
+        "about":{"type":"entity","id":old_id},"expected_model":model_target(&engine, "local", false)});
+    crate::commands::expire_next_confirmation_for_test();
+    let first = engine.run_command("qa.ask", args.clone()).unwrap_err();
+    assert_eq!(first.code, ErrorCode::EntityIdSplit);
+    let stale = first.advice.unwrap().params["current_confirmation"].clone();
+    args["current"] = json!(true);
+    args["current_confirmation"] = stale.clone();
+    let expired = engine.run_command("qa.ask", args.clone()).unwrap_err();
+    assert_eq!(expired.code, ErrorCode::Conflict);
+    assert_eq!(expired.message, "确认已过期，请重新确认");
+    let params = expired.advice.unwrap().params;
+    assert_eq!(params["confirmation_reason"], "expired");
+    assert_eq!(params["current_entity_id"], current);
+    assert!(model.seen().is_empty());
+    assert!(params["current_confirmation"].is_string());
+    assert!(params["current_confirmation"] != stale);
+    args["current_confirmation"] = params["current_confirmation"].clone();
+    let reply = engine.run_command("qa.ask", args).unwrap();
+    assert_eq!(reply.data["status"], "completed");
+    assert_eq!(model.seen().len(), 2);
+}
+
+#[test]
 fn ers_005_qa_current_confirmation_is_audited_and_not_inherited_by_retry() {
     use clairmap_contracts::{
         audit::{AuditAction, Via},

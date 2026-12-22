@@ -8,7 +8,7 @@ use std::{
 };
 
 use clairmap_contracts::{
-    audit::{AuditAction, Outcome},
+    audit::{AuditAction, Outcome, Via},
     cli::ErrorCode,
     finding::*,
 };
@@ -502,10 +502,15 @@ fn export(
         p.current_confirmation.as_deref(),
     );
     let mut confirmation_rejection = proof.as_ref().err().copied();
+    let expired = split_confirmation::Rejection::Expired;
+    let renewing = confirmation_rejection == Some(expired) && engine.via == Via::Gui && p.current;
+    let proof = if renewing { Ok(None) } else { proof };
     let prepared = proof
         .map_err(split_confirmation::Rejection::error)
         .and_then(|proof| {
-            if proof.is_some() {
+            if renewing {
+                validate_export(&p).map_err(|_| expired.error())?;
+            } else if proof.is_some() {
                 validate_export(&p)?;
             }
             let path = std::path::absolute(Path::new(&p.out)).map_err(|_| error(Error::Usage))?;
@@ -542,8 +547,7 @@ fn export(
                             None
                         };
                         if let Some(split) = &split
-                            && !split.permits(p.current)
-                            && proof.is_none()
+                            && (renewing || (!split.permits(p.current) && proof.is_none()))
                         {
                             let confirmation = match request
                                 .as_ref()
@@ -553,10 +557,19 @@ fn export(
                                 Ok(confirmation) => confirmation,
                                 Err(error) => return Ok(Err(error)),
                             };
-                            return Ok(Err(entity::split_request_error(
-                                split.clone(),
-                                confirmation,
-                            )));
+                            let error = match (renewing, confirmation) {
+                                (true, Some(confirmation)) => {
+                                    entity::expired_split_confirmation(split.clone(), confirmation)
+                                }
+                                (true, None) => expired.error(),
+                                (false, confirmation) => {
+                                    entity::split_request_error(split.clone(), confirmation)
+                                }
+                            };
+                            return Ok(Err(error));
+                        }
+                        if renewing {
+                            return Ok(Err(expired.error()));
                         }
                         if let Some(proof) = proof {
                             match proof.verify(&ids, request.as_ref()) {

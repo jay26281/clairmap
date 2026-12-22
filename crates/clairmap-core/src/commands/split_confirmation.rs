@@ -34,6 +34,16 @@ const TOKEN_CHARS: usize = 75;
 const LABEL: &str = "split-confirmation-session-v2";
 type Tag = [u8; TAG_BYTES];
 
+#[cfg(test)]
+thread_local! {
+    static EXPIRE_NEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn expire_next_confirmation_for_test() {
+    EXPIRE_NEXT.with(|flag| flag.set(true));
+}
+
 pub(super) struct Request {
     entity: Value,
     inputs: Inputs,
@@ -222,7 +232,14 @@ impl Ledger {
         request: &Request,
         now: u64,
     ) -> Result<(String, u64), CommandError> {
-        let expires = now.checked_add(LIFETIME_MS).ok_or_else(unavailable)?;
+        let lifetime = LIFETIME_MS;
+        #[cfg(test)]
+        let lifetime = if EXPIRE_NEXT.with(|flag| flag.replace(false)) {
+            0
+        } else {
+            lifetime
+        };
+        let expires = now.checked_add(lifetime).ok_or_else(unavailable)?;
         let nonce = uuid_v7().map_err(|_| unavailable())?;
         let nonce = uuid::Uuid::try_parse(&nonce).map_err(|_| unavailable())?;
         let mut bytes = [0; TOKEN_BYTES];

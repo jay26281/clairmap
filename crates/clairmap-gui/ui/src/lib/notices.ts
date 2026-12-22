@@ -79,7 +79,10 @@ export function presentAdvice(advice: CommandAdvice): PresentedNotice {
 
 /** 只在核心复核了当前一方并明确给出出路时允许手动重试。 */
 export function canConfirmCurrent(error: Outcome<unknown>["error"]): boolean {
-  return error?.code === "ENTITY_ID_SPLIT" && error.advice?.params?.can_confirm_current === true;
+  const advice = error?.advice;
+  if (advice?.params?.can_confirm_current !== true) return false;
+  return error?.code === "ENTITY_ID_SPLIT" || (error?.code === "CONFLICT"
+    && advice.code === "entity.confirmation_rejected" && advice.params.confirmation_reason === "expired");
 }
 
 export function currentConfirmation(error: Outcome<unknown>["error"]): string | undefined {

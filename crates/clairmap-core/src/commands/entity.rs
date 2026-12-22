@@ -547,6 +547,19 @@ pub(super) fn split_request_error(
     split_failure(split, SplitConfirmation::Bound(confirmation))
 }
 
+pub(super) fn expired_split_confirmation(
+    split: resolve::SplitId,
+    confirmation: super::split_confirmation::Issued,
+) -> CommandError {
+    let split = split_request_error(split, Some(confirmation));
+    let mut expired = super::split_confirmation::Rejection::Expired.error();
+    expired.message = "确认已过期，请重新确认".into();
+    if let (Some(advice), Some(split_advice)) = (&mut expired.advice, split.advice) {
+        advice.params.extend(split_advice.params);
+    }
+    expired.with_hint(split.message)
+}
+
 enum SplitConfirmation {
     Direct,
     Bound(Option<super::split_confirmation::Issued>),

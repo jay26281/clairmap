@@ -237,8 +237,20 @@ pub(super) fn run(
         &ids,
         params.current,
         params.current_confirmation.as_deref(),
-    )
-    .map_err(|reason| denied_confirmation(&session, &params.conversation_id, reason))?;
+    );
+    let renewing =
+        matches!(proof, Err(Rejection::Expired)) && engine.via == Via::Gui && params.current;
+    let proof = if renewing {
+        record_denial(
+            &session,
+            &params.conversation_id,
+            Rejection::Expired.audit(AuditDetail::new()),
+        )?;
+        validate(&params).map_err(|_| Rejection::Expired.error())?;
+        None
+    } else {
+        proof.map_err(|reason| denied_confirmation(&session, &params.conversation_id, reason))?
+    };
     if proof.is_some()
         && let Err(error) = validate(&params)
     {
@@ -298,7 +310,7 @@ pub(super) fn run(
                 &session,
                 &runtime.client,
                 about.as_ref(),
-                params.current,
+                params.current && !renewing,
             ))
         })
         .map_err(storage)?
@@ -314,8 +326,12 @@ pub(super) fn run(
         Err(EntityDecisionError::SplitId(split)) if split.can_confirm_current() => {
             (Some(split), true)
         }
+        Err(_) if renewing => return Err(Rejection::Expired.error()),
         Err(error) => return Err(decision_error(error)),
     };
+    if renewing && !refused {
+        return Err(Rejection::Expired.error());
+    }
     let confirmable = split.as_ref().filter(|split| split.can_confirm_current());
     if proof.is_some() && confirmable.is_none() {
         return Err(denied_confirmation(
@@ -423,10 +439,12 @@ pub(super) fn run(
                 .as_ref()
                 .expect("待核实的请求")
                 .issue(engine, &session.id, &ids, time)?;
-        return Err(split_request_error(
-            split.expect("待核实的拆分"),
-            Some(confirmation),
-        ));
+        let split = split.expect("待核实的拆分");
+        return Err(if renewing {
+            entity::expired_split_confirmation(split, confirmation)
+        } else {
+            split_request_error(split, Some(confirmation))
+        });
     }
     if let Some(proof) = proof {
         if !target_is_current() {

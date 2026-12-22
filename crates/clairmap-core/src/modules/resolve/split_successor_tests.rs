@@ -611,6 +611,40 @@ pub(crate) fn split_pair_losing_successor(
 }
 
 #[test]
+fn ers_005_export_renews_expired_desktop_confirmation_without_creating_file() {
+    use clairmap_contracts::{audit::Via, cli::ErrorCode};
+
+    let project = TestProject::new();
+    let engine = project.env.engine().with_via(Via::Gui);
+    let (current, old_id) = split_pair_losing_successor(&project, &engine, false);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("findings.json");
+    let mut args = json!({"entity":old_id,"out":path,"format":"json","without_values":true});
+    crate::commands::expire_next_confirmation_for_test();
+    let first = engine
+        .run_command("finding.export", args.clone())
+        .unwrap_err();
+    assert_eq!(first.code, ErrorCode::EntityIdSplit);
+    let stale = first.advice.unwrap().params["current_confirmation"].clone();
+    args["current"] = json!(true);
+    args["current_confirmation"] = stale.clone();
+    let expired = engine
+        .run_command("finding.export", args.clone())
+        .unwrap_err();
+    assert_eq!(expired.code, ErrorCode::Conflict);
+    assert_eq!(expired.message, "确认已过期，请重新确认");
+    let params = expired.advice.unwrap().params;
+    assert_eq!(params["confirmation_reason"], "expired");
+    assert_eq!(params["current_entity_id"], current);
+    assert!(!path.exists());
+    assert!(params["current_confirmation"].is_string());
+    assert!(params["current_confirmation"] != stale);
+    args["current_confirmation"] = params["current_confirmation"].clone();
+    ok(&engine, "finding.export", args);
+    assert!(path.is_file());
+}
+
+#[test]
 fn ers_005_split_history_blocks_old_id_after_successor_loses_support() {
     let project = TestProject::new();
     let engine = project.env.engine();

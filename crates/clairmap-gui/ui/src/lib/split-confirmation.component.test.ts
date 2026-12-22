@@ -997,6 +997,73 @@ function setExportValues(root: Node, checked: boolean): void {
 function exportCalls() { return call.mock.calls.filter(([name]) => name === "finding.export"); }
 
 // REQ: ERS-005
+test.each(["问答", "导出"] as const)("核心拒绝过期的%s确认，当次提示且再确认一次即完成", async (command) => {
+  const replacement = "B".repeat(74) + "A";
+  const expired = { ...splitWithNumbers, error: {
+    code: "CONFLICT", message: "确认已过期，请重新确认",
+    hint: splitWithNumbers.error.message,
+    advice: { code: "entity.confirmation_rejected", message: "确认已过期，请重新确认", params: {
+      ...splitWithNumbers.error.advice.params, confirmation_reason: "expired", current_confirmation: replacement,
+    } },
+  } };
+  const answered: QaTurn = { ...originalTurn, turn_id: "answered", status: "completed" };
+  const { qa } = await import("./qa-state.svelte");
+  const requests = () => command === "问答" ? callStreaming.mock.calls : exportCalls();
+  const respond = call.getMockImplementation()!;
+  let completed = 0;
+  function outcome(args: { current?: boolean; current_confirmation?: string }) {
+    if (!args.current) return splitWithNumbers;
+    if (args.current_confirmation === credential) return expired;
+    expect(args.current_confirmation).toBe(replacement);
+    completed += 1;
+    if (command === "导出") return ok({ items: 1, with_values: true });
+    shownTurns = [answered];
+    return ok(answered);
+  }
+  const root = document.body.appendChild(document.createElement("div"));
+  let component;
+  try {
+    if (command === "问答") {
+      callStreaming.mockImplementation(async (_name, args) => outcome(args));
+      component = mount(QaChat, { target: root, props: { about: { value: entity, text: "原实体" } } });
+      await sendOriginalQuestion(root, "");
+    } else {
+      call.mockImplementation(async (name, args) => name === "finding.export" ? outcome(args) : respond(name, args));
+      component = mount(Findings, { target: root });
+      click(root, "findings.export");
+      await tick();
+      click(root, "findings.export.run");
+    }
+    await clickReady(root, confirmKey);
+    await vi.waitFor(() => expect(root.textContent).toContain("确认已过期，请重新确认"));
+    expect(completed).toBe(0);
+    expect(requests()).toHaveLength(2);
+    for (const id of [entity.id, currentEntityId, successorEntityId]) expect(root.textContent).toContain(id);
+    expect(root.textContent).not.toContain(credential);
+    expect(root.textContent).not.toContain(replacement);
+    if (command === "问答") {
+      expect(qa.currentRetry?.credential).toBe(replacement);
+      expect(qa.error?.advice?.params?.current_confirmation).toBeUndefined();
+      expect(labeled<HTMLTextAreaElement>(root, "qa.input").value).toBe("原题");
+    }
+    await clickReady(root, confirmKey);
+    await vi.waitFor(() => {
+      if (command === "问答") expect(qa.turns).toContainEqual(answered);
+      else expect(button(root, "findings.export.run")).toBeUndefined();
+    });
+    expect(completed).toBe(1);
+    expect(button(root, confirmKey)).toBeUndefined();
+    const args = requests().map(([, params]) => params);
+    expect(args).toEqual([args[0], { ...args[0], current: true, current_confirmation: credential },
+      { ...args[0], current: true, current_confirmation: replacement }]);
+    expect(args[0]).not.toHaveProperty("current_confirmation");
+  } finally {
+    if (component) await unmount(component);
+    root.remove();
+  }
+});
+
+// REQ: ERS-005
 describe.each(["问答", "导出"] as const)("%s使用核心签发的截止时刻", (command) => {
   test.each(["交付延迟六秒", "系统回拨一秒", "收到时已过期", "休眠后可见", "休眠后聚焦", "计时器提前触发"] as const)(
     "%s也会保留编号并清除确认，无需点击", async (scenario) => {
