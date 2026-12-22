@@ -548,12 +548,7 @@ pub(crate) fn risk_assignments(
     doc: &str,
     mentions: &[extract::GraphMention],
 ) -> ReadResult<Vec<(String, EntityType, String)>> {
-    let location = snap.document(doc)?;
-    let Some(generation) = location
-        .published
-        .map(|proof| proof.generation)
-        .filter(|generation| Some(*generation) == location.located)
-    else {
+    let Some(generation) = risk_generation(snap, doc)? else {
         return Ok(Vec::new());
     };
     let mentions: HashMap<_, _> = mentions
@@ -565,25 +560,161 @@ pub(crate) fn risk_assignments(
         let Some(mention) = mentions.get(support.mention.as_str()) else {
             continue;
         };
-        if support
-            .ingest_hlc
-            .is_some_and(|hlc| hlc != mention.created_hlc)
-        {
-            return Err(SqlError::row_shape(0).into());
+        let matches = RiskMentionRevision {
+            document: &mention.document_id,
+            created_hlc: mention.created_hlc,
+            revision: mention.revision,
+            by: &mention.revision_by,
         }
-        if !support.historical
-            && support.generation == generation
-            && !mention.retired
-            && u64::try_from(mention.revision).ok() == Some(support.revision)
-            && support
-                .revision_by
-                .as_ref()
-                .is_none_or(|by| by == &mention.revision_by)
-        {
+        .matches(
+            &support.document,
+            support.ingest_hlc,
+            support.revision,
+            support.revision_by.as_deref(),
+        )?;
+        if matches && !support.historical && support.generation == generation && !mention.retired {
             output.push((support.mention, kind, canonical));
         }
     }
     Ok(output)
+}
+
+fn risk_generation(snap: &Snapshot<'_, '_>, doc: &str) -> ReadResult<Option<u32>> {
+    let location = snap.document(doc)?;
+    Ok(location
+        .published
+        .map(|proof| proof.generation)
+        .filter(|generation| Some(*generation) == location.located))
+}
+
+struct RiskMentionRevision<'a> {
+    document: &'a str,
+    created_hlc: i64,
+    revision: i64,
+    by: &'a str,
+}
+
+impl RiskMentionRevision<'_> {
+    fn matches(
+        &self,
+        document: &str,
+        ingest_hlc: Option<i64>,
+        revision: u64,
+        revision_by: Option<&str>,
+    ) -> ReadResult<bool> {
+        if document != self.document || ingest_hlc.is_some_and(|hlc| hlc != self.created_hlc) {
+            return Err(SqlError::row_shape(0).into());
+        }
+        Ok(u64::try_from(self.revision).ok() == Some(revision)
+            && revision_by.is_none_or(|by| by == self.by))
+    }
+}
+
+pub(crate) struct RiskAccountSupport {
+    pub(crate) canonical: String,
+    pub(crate) member: String,
+    pub(crate) document: String,
+    pub(crate) mention: String,
+    pub(crate) value: Option<String>,
+    pub(crate) attributes: Vec<clairmap_contracts::ontology::AttributePair>,
+    pub(crate) confidence: f32,
+    pub(crate) example: bool,
+}
+
+/// 在同一读事务中逐页交付合格支持，资料发布证明沿用图谱读快照。
+pub(crate) fn risk_account_supports<'a>(
+    snap: &Snapshot<'_, '_>,
+    accounts: impl Iterator<Item = &'a str>,
+    stopped: &impl Fn() -> bool,
+    mut visit: impl FnMut(RiskAccountSupport) -> Result<(), SqlError>,
+) -> ReadResult<Vec<String>> {
+    const ACCOUNTS_PER_QUERY: usize = 32;
+    const SUPPORTS_PER_PAGE: u32 = 256;
+    let accounts: Vec<_> = accounts.collect();
+    let mut generations = HashMap::new();
+    for accounts in accounts.chunks(ACCOUNTS_PER_QUERY) {
+        let ids = serde_json::to_string(accounts).map_err(|_| SqlError::row_shape(0))?;
+        let mut after = store::RiskSupportPosition::default();
+        loop {
+            if stopped() {
+                return Err(ReadError::Budget);
+            }
+            let mut rows =
+                store::risk_account_supports(snap.view, &ids, &after, SUPPORTS_PER_PAGE + 1)?;
+            if rows.is_empty() {
+                break;
+            }
+            let more = rows.len() > SUPPORTS_PER_PAGE as usize;
+            rows.truncate(SUPPORTS_PER_PAGE as usize);
+            let mention_ids = rows
+                .iter()
+                .map(|row| row.position.mention.as_str())
+                .collect();
+            let mentions: HashMap<_, _> = extract::risk_account_mentions(snap.view, &mention_ids)?
+                .into_iter()
+                .map(|mention| (mention.id.clone(), mention))
+                .collect();
+            if more {
+                after = rows.last().expect("有下一页时本页已填满").position.clone();
+            }
+            for slot in rows {
+                if stopped() {
+                    return Err(ReadError::Budget);
+                }
+                let position = slot.position;
+                let generation = if let Some(&generation) = generations.get(&position.document) {
+                    generation
+                } else {
+                    let generation = risk_generation(snap, &position.document)?;
+                    generations.insert(position.document.clone(), generation);
+                    generation
+                };
+                let (Some(generation), Some(mention)) =
+                    (generation, mentions.get(&position.mention))
+                else {
+                    continue;
+                };
+                let matches = RiskMentionRevision {
+                    document: &mention.document,
+                    created_hlc: mention.created_hlc,
+                    revision: mention.revision,
+                    by: &mention.revision_by,
+                }
+                .matches(
+                    &position.document,
+                    slot.ingest_hlc,
+                    slot.revision,
+                    slot.revision_by.as_deref(),
+                )?;
+                if !matches
+                    || slot.generation != generation
+                    || mention
+                        .attributes
+                        .iter()
+                        .any(|attribute| attribute.name == "partial" && attribute.value == "true")
+                {
+                    continue;
+                }
+                visit(RiskAccountSupport {
+                    canonical: position.account,
+                    member: slot.member,
+                    document: position.document,
+                    mention: position.mention,
+                    value: mention.normalized.clone(),
+                    attributes: mention.attributes.clone(),
+                    confidence: mention.confidence,
+                    example: mention.example
+                        || mention.attributes.iter().any(|attribute| {
+                            attribute.name == "example" && attribute.value == "true"
+                        }),
+                })?;
+            }
+            if !more {
+                break;
+            }
+        }
+    }
+    Ok(generations.into_keys().collect())
 }
 
 pub(crate) struct RiskMembers {
@@ -606,6 +737,17 @@ pub(crate) fn risk_members(
         members: store::risk_members(snap.view, &ids)?,
         legacy: store::risk_legacy(snap.view, &ids)?,
     })
+}
+
+pub(crate) fn risk_edited_accounts(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<Vec<String>, SqlError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    store::risk_edited_accounts(view, &ids)
 }
 
 pub(crate) fn prime_risk_labels(snap: &Snapshot<'_, '_>, ids: &[&str]) -> ReadResult<()> {
