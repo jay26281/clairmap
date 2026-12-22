@@ -1,4 +1,4 @@
-//! Redis 6.0、6.2、7.0、7.2、7.4 模板的指令名与参数形状。
+//! Redis 3.x、5.x、6.x、7.x 的指令名与参数形状。
 //! 通用指令和不具备类型的参数只参与逐行核对。
 
 use std::net::IpAddr;
@@ -192,7 +192,10 @@ const DIRECTIVES: &[(&str, Shape, Role)] = &[
         Integer(I32_MIN, I32_MAX),
         Evidence,
     ),
+    // Redis 3.0 的两项阈值可带单位，3.2 改为有符号的 size。
+    ("list-max-ziplist-entries", Size(0, I64_MAX_U), Evidence),
     ("list-max-ziplist-size", Integer(I32_MIN, I32_MAX), Evidence),
+    ("list-max-ziplist-value", Size(0, I64_MAX_U), Evidence),
     ("locale-collate", TokenOrEmpty, Other),
     ("logfile", PathOrEmpty, Other),
     (
@@ -200,6 +203,7 @@ const DIRECTIVES: &[(&str, Shape, Role)] = &[
         Choice(&["debug", "verbose", "notice", "warning", "nothing"]),
         Other,
     ),
+    ("lua-replicate-commands", YesNo, Evidence),
     ("lua-time-limit", NonnegativeLong, Evidence),
     ("masterauth", Token, Password),
     ("masteruser", TokenOrEmpty, Other),

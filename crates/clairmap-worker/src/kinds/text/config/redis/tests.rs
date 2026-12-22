@@ -137,7 +137,7 @@ fn ing_010_redis_utf16_bom_and_mixed_newlines() {
         .chain(text.encode_utf16().flat_map(u16::to_be_bytes))
         .collect();
     for input in [&le, &be] {
-        assert_slices(input, text, &[1, 2, 3, 4, 5]);
+        assert_slices(input, text, &[2, 3, 4, 5]);
     }
 }
 
@@ -187,6 +187,7 @@ fn prs_002_redis_typed_arguments_and_cross_version_aliases() {
         "tls-ca-cert-file ca/example.pem",
         "list-max-ziplist-size -2",
         "cluster-slave-validity-factor 7",
+        "slave-read-only yes",
         "unixsocketperm 770",
         "server-cpulist 0-7:2,11",
         "oom-score-adj-values 0 200 800",
@@ -218,5 +219,34 @@ fn prs_002_redis_typed_arguments_and_cross_version_aliases() {
     for line in invalid {
         let input = format!("{base}{line}\n");
         assert_eq!(chosen(input.as_bytes(), Some("conf")).1, None, "{line}");
+    }
+}
+
+#[test]
+fn prs_002_redis_legacy_typed_directives_supply_evidence() {
+    for (valid, invalid) in [
+        (
+            "list-max-ziplist-entries 384",
+            "list-max-ziplist-entries -1",
+        ),
+        (
+            "list-max-ziplist-value 1kb",
+            "list-max-ziplist-value 18446744073709551615gb",
+        ),
+        (
+            "lua-replicate-commands no",
+            "lua-replicate-commands optional",
+        ),
+    ] {
+        let input = format!("requirepass fabricated\n{valid}\n");
+        assert_eq!(
+            chosen(input.as_bytes(), Some("conf")).1,
+            Some(ConfigFormat::Redis),
+            "{valid}"
+        );
+        // 已有独立佐证，仍须核对旧指令的参数形状。
+        assert_text(&format!(
+            "requirepass fabricated\nrdbcompression yes\n{invalid}\n"
+        ));
     }
 }
