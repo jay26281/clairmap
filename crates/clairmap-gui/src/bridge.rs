@@ -346,6 +346,9 @@ fn execute_inner(
     if stream.is_some() && (!streams(spec) || password.is_some()) {
         return Outcome::failed(&CommandError::usage("这条命令没有输出流。"), Vec::new());
     }
+    if streams(spec) && stream.is_none() {
+        return Outcome::failed(&CommandError::usage("这条命令需要输出流。"), Vec::new());
+    }
     let result = confirm(engine, spec, &mut params, dialogs).and_then(|human| {
         if let Some(sink) = stream {
             // 流式命令（qa.ask）不是破坏性的，也不要人确认；万一将来要，宁可不执行。
@@ -871,6 +874,7 @@ mod tests {
 
     use clairmap_contracts::audit::Via;
     use clairmap_contracts::cli::ErrorCode;
+    use clairmap_core::test_support::{LoopbackModel, ModelFixtureResponse};
     use clairmap_core::{Engine, PathOverrides, ProgressEvent, ProgressPhase};
     use serde_json::{Value, json};
 
@@ -1256,6 +1260,66 @@ mod tests {
         assert_eq!(error.message, "这条命令没有输出流。");
         assert_eq!(events, 0);
         assert!(outcome.data.is_none());
+    }
+
+    fn qa_request(env: &Env, model: &LoopbackModel) -> Value {
+        let dialogs = Scripted::new(false);
+        let project = env.create_project();
+        let base_url = model.base_url();
+        let added = env.run(
+            "llm.config-add",
+            json!({"name":"fixture","protocol":"openai","base_url":base_url,"model":"m"}),
+            &dialogs,
+        );
+        assert!(added.ok);
+        let configs = env.run("llm.config-list", json!({}), &dialogs);
+        let config_id = configs.data.expect("模型列表")["configs"][0]["config_id"].clone();
+        assert!(config_id.is_string());
+        let conversation = env.run("qa.create", json!({"project":project}), &dialogs);
+        let conversation = conversation.data.expect("对话")["conversation_id"].clone();
+        assert!(conversation.is_string());
+        json!({
+            "project":project,"conversation_id":conversation,"question":"夹具问题",
+            "expected_model":{"config_id":config_id,"base_url":base_url,"use_default":true}
+        })
+    }
+
+    #[test]
+    fn llm_007_gui_refuses_qa_through_the_ordinary_bridge_even_with_the_right_target() {
+        let env = Env::new();
+        let model = LoopbackModel::start(|_, _| ModelFixtureResponse::Raw(Vec::new()));
+        let args = qa_request(&env, &model);
+        let outcome = env.run("qa.ask", args, &Scripted::new(false));
+        assert_eq!(
+            outcome.error.expect("应拒绝无输出流的调用").code,
+            ErrorCode::Usage
+        );
+        assert_eq!(model.seen().len(), 0);
+    }
+
+    #[test]
+    fn llm_002_gui_dynamic_stream_without_displayed_target_sends_nothing() {
+        let env = Env::new();
+        let model = LoopbackModel::start(|_, _| ModelFixtureResponse::Raw(Vec::new()));
+        let mut args = qa_request(&env, &model);
+        args.as_object_mut().unwrap().remove("expected_model");
+        let name = ["qa", "ask"].join(".");
+        let mut events = 0;
+        let outcome = execute_streaming(
+            &env.engine(),
+            &name,
+            args,
+            &Scripted::new(false),
+            &mut |_| events += 1,
+        );
+        let error = outcome.error.expect("应拒绝没有显示目标的调用");
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert_eq!(
+            error.advice.expect("目标变化提示").code,
+            "qa.model_target_changed"
+        );
+        assert_eq!(events, 0);
+        assert_eq!(model.seen().len(), 0);
     }
 
     // REQ: LLM-007

@@ -9,6 +9,8 @@ use serde::de::DeserializeOwned;
 use super::read::{MAX_SCAN, MAX_SUPPORTS, Support, full_id, sources};
 use crate::infra::db::{Query, Row, SqlError, parse_enum};
 
+pub(super) mod split_successor;
+
 pub(super) struct Basis {
     pub(super) member: EntityMember,
     pub(super) canonical_id: String,

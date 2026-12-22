@@ -40,7 +40,7 @@ pub(crate) use read::{
     with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use sample::sample_graph_command;
+pub(crate) use sample::{sample_graph_command, stage_fixture_note};
 pub(crate) use summary_cache::{summarize_batch, summary_due, totals};
 pub(crate) use write::{
     GraphMaintenance, apply_entity_decision, entity_selection, maintain_batch, maintain_session,

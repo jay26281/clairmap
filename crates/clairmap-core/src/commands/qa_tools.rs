@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::{Duration, Instant};
 
-use clairmap_contracts::cli::ErrorCode;
+use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use clairmap_contracts::location::{LocateWindow, SourceLocation};
 use clairmap_contracts::qa_cmd::{QaAbout, QaGap, QaSourceKind};
 use clairmap_contracts::search::SearchExcerpt;
@@ -85,6 +85,7 @@ pub(crate) struct Proof {
 }
 
 pub(crate) struct PreparedAbout {
+    pub(crate) notices: Vec<CommandAdvice>,
     pub(crate) proof: Proof,
     pub(crate) selected_text: Option<String>,
 }
@@ -131,6 +132,7 @@ impl Evidence {
 
 #[derive(Default)]
 pub(super) struct Page {
+    pub(super) notices: Vec<CommandAdvice>,
     pub(super) rows: Vec<Evidence>,
     pub(super) gaps: Vec<QaGap>,
     pub(super) truncated: bool,
@@ -188,6 +190,7 @@ struct Cursor {
 }
 
 pub(crate) struct Delivery {
+    pub(crate) notices: Vec<CommandAdvice>,
     /// 只用于配对的工具结果。调用者先审计准入，再进入模型请求。
     pub(crate) json: Vec<u8>,
     pub(crate) evidence: Vec<Evidence>,

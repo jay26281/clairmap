@@ -3,8 +3,12 @@
 import { describe, expect, it } from "vitest";
 
 import type { Outcome } from "./ipc";
-import { applyEvent, isTurn, liveTurn, type QaStreamEvent, type QaTurn } from "./qa";
+import { applyEvent, isTurn, liveTurn, type QaAskParams, type QaStreamEvent, type QaTurn } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS } from "./qa-source";
+
+function mockRequest(params: Omit<QaAskParams, "expected_model">): QaAskParams {
+  return { ...params, expected_model: { config_id: "mock", base_url: "", use_default: true } };
+}
 
 function source() {
   return mockSource({
@@ -16,32 +20,24 @@ function source() {
 
 describe("核心来源", () => {
   // REQ: LLM-007
-  it("八条 qa.* 命令都带当前项目；提问只把题目放在 params.question，停止与复查各用 qa.cancel、qa.cite", async () => {
+  it("会话维护命令都带当前项目，停止与复查各用 qa.cancel、qa.cite", async () => {
     const calls: { name: string; params: object; token?: string }[] = [];
     const call = async <T>(name: string, params: object, token?: string): Promise<Outcome<T>> => {
       calls.push({ name, params, ...(token ? { token } : {}) });
       return { ok: true, notices: [], suggestions: [] };
     };
-    const stream = async <T, E>(name: string, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> => {
-      onEvent({ type: "started" } as E);
-      return call<T>(name, params, token);
-    };
-    const core = coreSource(call, stream, (params) => ({ ...params, project: "p1" }));
+    const core = coreSource(call, (params) => ({ ...params, project: "p1" }));
     await core.list();
     await core.create("标题");
     await core.show("c1");
     await core.rename("c1", "新标题");
     await core.remove("c1");
-    const events: unknown[] = [];
-    await core.ask({ conversation_id: "c1", question: "哪些主机？" }, (event) => events.push(event), "tok");
-    expect(events).toHaveLength(1);
     await core.cancel("t1");
     await core.cite("t1", "cit");
     expect(calls.map((entry) => entry.name)).toEqual([...QA_COMMANDS]);
     expect(calls.every((entry) => (entry.params as { project?: string }).project === "p1")).toBe(true);
-    expect(calls[5]).toEqual({ name: "qa.ask", params: { conversation_id: "c1", question: "哪些主机？", project: "p1" }, token: "tok" });
-    expect(calls[6]?.params).toEqual({ turn_id: "t1", project: "p1" });
-    expect(calls[7]?.params).toEqual({ turn_id: "t1", citation_id: "cit", project: "p1" });
+    expect(calls[5]?.params).toEqual({ turn_id: "t1", project: "p1" });
+    expect(calls[6]?.params).toEqual({ turn_id: "t1", citation_id: "cit", project: "p1" });
   });
 });
 
@@ -50,7 +46,7 @@ describe("模拟来源", () => {
     const mock = source();
     const conversation = (await mock.create()).data!;
     const events: QaStreamEvent[] = [];
-    const outcome = await mock.ask({ conversation_id: conversation.conversation_id, question: "哪些账号？" }, (event) => events.push(event), "tok");
+    const outcome = await mock.ask(mockRequest({ conversation_id: conversation.conversation_id, question: "哪些账号？" }), (event) => events.push(event), "tok");
     expect(events[0]?.type).toBe("started");
     expect(events.at(-1)?.type).toBe("finished");
     expect(events.map((event) => event.seq)).toEqual(events.map((_, index) => index + 1));
@@ -73,7 +69,7 @@ describe("模拟来源", () => {
     const conversation = (await mock.create()).data!;
     let turnId = "";
     const pending = mock.ask(
-      { conversation_id: conversation.conversation_id, question: "慢慢答" },
+      mockRequest({ conversation_id: conversation.conversation_id, question: "慢慢答" }),
       (event) => {
         if (event.type === "started") {
           turnId = event.turn_id;
@@ -91,15 +87,15 @@ describe("模拟来源", () => {
   it("失败与证据不足都是已提交的终态（失败与核心一样回错误加终态摘要，整轮在历史里）；同一对话不能并行两轮", async () => {
     const mock = source();
     const conversation = (await mock.create()).data!;
-    const failed = await mock.ask({ conversation_id: conversation.conversation_id, question: "这次会失败" }, () => {}, "t");
+    const failed = await mock.ask(mockRequest({ conversation_id: conversation.conversation_id, question: "这次会失败" }), () => {}, "t");
     expect(failed.ok).toBe(false);
     expect(isTurn(failed.data)).toBe(false);
     expect([failed.data?.status, failed.data?.reason]).toEqual(["failed", "model_failed"]);
     expect((await mock.show(conversation.conversation_id)).data!.turns[0]!.status).toBe("failed");
-    const thin = (await mock.ask({ conversation_id: conversation.conversation_id, question: "证据不足的问题" }, () => {}, "t")).data as QaTurn;
+    const thin = (await mock.ask(mockRequest({ conversation_id: conversation.conversation_id, question: "证据不足的问题" }), () => {}, "t")).data as QaTurn;
     expect(thin.answer?.kind).toBe("insufficient");
-    const first = mock.ask({ conversation_id: conversation.conversation_id, question: "一" }, () => {}, "t");
-    const second = await mock.ask({ conversation_id: conversation.conversation_id, question: "二" }, () => {}, "t");
+    const first = mock.ask(mockRequest({ conversation_id: conversation.conversation_id, question: "一" }), () => {}, "t");
+    const second = await mock.ask(mockRequest({ conversation_id: conversation.conversation_id, question: "二" }), () => {}, "t");
     expect(second.error?.code).toBe("CONFLICT");
     await first;
   });
@@ -107,7 +103,7 @@ describe("模拟来源", () => {
   it("复查引用：可用的给原文定位，已失效的照实说“来源已不可用”", async () => {
     const mock = source();
     const conversation = (await mock.create()).data!;
-    const turn = (await mock.ask({ conversation_id: conversation.conversation_id, question: "哪些账号？" }, () => {}, "t")).data as QaTurn;
+    const turn = (await mock.ask(mockRequest({ conversation_id: conversation.conversation_id, question: "哪些账号？" }), () => {}, "t")).data as QaTurn;
     const [first, , third] = turn.citations;
     const exact = (await mock.cite(turn.turn_id, first!.citation_id)).data!;
     expect(exact.state === "exact" && exact.location.type === "block" && exact.location.range).toEqual({ start: 0, end: 6 });

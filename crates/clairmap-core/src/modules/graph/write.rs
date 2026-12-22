@@ -123,7 +123,8 @@ fn maintain_with_mode(
             Err(
                 EntityDecisionError::Usage
                 | EntityDecisionError::AlreadyMerged
-                | EntityDecisionError::AmbiguousSelection,
+                | EntityDecisionError::AmbiguousSelection
+                | EntityDecisionError::SplitId(_),
             ) => Err(ProjectionFailure::InvalidInput),
         },
     )?;
@@ -313,7 +314,8 @@ pub(crate) fn apply_entity_decision(
     session: &ProjectSession,
     runtime: &Runtime,
     intent: EntityIntent,
-) -> Result<EntityDecisionResult, EntityDecisionError> {
+    current: bool,
+) -> Result<(EntityDecisionResult, Vec<resolve::SplitId>), EntityDecisionError> {
     let ids = HmacIds::new(session.keys.id_key());
     let key = &runtime.client;
     let op = operation(&intent);
@@ -328,7 +330,7 @@ pub(crate) fn apply_entity_decision(
                 let prior = resolve::load_replay(&view, &session.id, key, &[])?;
                 let ruleset = super::rule_version::current(global, &view)?.unwrap_or_default();
                 let mut identities = Vec::new();
-                for doc in resolve::decision_documents(&view, &intent)? {
+                for doc in resolve::decision_documents(&view, &ids, &intent, &prior, current)? {
                     let generation = maintenance::document_current(&view, &doc, &ruleset)?
                         .ok_or(EntityDecisionError::Conflict)?;
                     identities.extend(document_identities(&view, &ids, &prior, &doc, generation)?);
@@ -338,7 +340,8 @@ pub(crate) fn apply_entity_decision(
                 } else {
                     resolve::load_replay(&view, &session.id, key, &identities)?
                 };
-                let prepared = resolve::prepare(&view, &ids, intent, &before, tx.hlc().wall_ms)?;
+                let prepared =
+                    resolve::prepare(&view, &ids, intent, &before, tx.hlc().wall_ms, current)?;
                 let mut docs = Vec::new();
                 for doc in &prepared.affected_documents {
                     if let Some(generation) = maintenance::document_current(&view, doc, &ruleset)? {
@@ -381,6 +384,13 @@ pub(crate) fn apply_entity_decision(
                 if let Some(count) = prepared.evidence_count {
                     detail = detail.count("evidence_count", count as u64);
                 }
+                if prepared
+                    .split_notices
+                    .iter()
+                    .any(resolve::SplitId::can_confirm_current)
+                {
+                    detail = detail.flag("confirmed_current_side", true);
+                }
                 tx.set_detail(detail);
                 let canonical_entity_ids: std::collections::BTreeSet<_> = prepared
                     .basis_entity_ids
@@ -407,16 +417,19 @@ pub(crate) fn apply_entity_decision(
                     ),
                     _ => None,
                 };
-                Ok(EntityDecisionResult {
-                    operation_id: id,
-                    operation: op,
-                    basis_entity_ids: prepared.basis_entity_ids,
-                    canonical_entity_ids: canonical_entity_ids.into_iter().collect(),
-                    alias_id: prepared.alias_id,
-                    mention_id: prepared.mention_id,
-                    warnings: prepared.warnings,
-                    selection_state,
-                })
+                Ok((
+                    EntityDecisionResult {
+                        operation_id: id,
+                        operation: op,
+                        basis_entity_ids: prepared.basis_entity_ids,
+                        canonical_entity_ids: canonical_entity_ids.into_iter().collect(),
+                        alias_id: prepared.alias_id,
+                        mention_id: prepared.mention_id,
+                        warnings: prepared.warnings,
+                        selection_state,
+                    },
+                    prepared.split_notices,
+                ))
             });
             Ok(result)
         })

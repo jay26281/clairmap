@@ -234,6 +234,62 @@ fn ers_005_ext_012_entity_selection_round_trips_through_cli() {
 }
 
 #[test]
+fn ers_005_export_split_confirmation_retries_in_the_same_terminal_call() {
+    let temp = TempDir::new("split-confirmation-terminal");
+    let engine = Engine::with_overrides(PathOverrides {
+        key_dir: Some(temp.0.join("keys")),
+        data_dir: Some(temp.0.join("data")),
+    })
+    .without_clairmap_env();
+    let pair = commands::find("entity.merge").unwrap().sample.unwrap()(&engine, &temp.0);
+    let mut ids = [pair["a"].as_str().unwrap(), pair["b"].as_str().unwrap()];
+    ids.sort_unstable();
+    let [root, other] = ids;
+    let shown = engine
+        .run_command("entity.show", serde_json::json!({"id":other}))
+        .unwrap()
+        .data;
+    let mentions = shown["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["mention_id"])
+        .collect::<Vec<_>>();
+    engine
+        .run_command("entity.merge", serde_json::json!({"a":root,"b":other}))
+        .unwrap();
+    let split = engine
+        .run_command(
+            "entity.split",
+            serde_json::json!({"id":root,"mention":mentions}),
+        )
+        .unwrap()
+        .data;
+    let entity = split["basis_entity_ids"][1].as_str().unwrap();
+    let out = temp.arg("findings.csv");
+    let args = [
+        "clairmap",
+        "finding",
+        "export",
+        "--entity",
+        entity,
+        "--out",
+        &out,
+        "--without-values",
+    ];
+
+    let declined = ScriptedConsole::interactive(&["no"]);
+    assert_eq!(clairmap(&temp, &declined, &args).code, 15);
+    assert_eq!(declined.asked(), 1);
+    assert!(!std::path::Path::new(&out).exists());
+    let yes = ScriptedConsole::interactive(&["yes"]);
+    let result = clairmap(&temp, &yes, &args);
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    assert_eq!(yes.asked(), 1);
+    assert!(std::path::Path::new(&out).is_file());
+}
+
+#[test]
 fn prj_006_entity_decisions_target_project_and_deny_writes_after_archive() {
     let temp = TempDir::new("entity-decision-project");
     let project = create_project(&temp, "实体决定测试公司", "实体决定");

@@ -48,7 +48,12 @@ fn access_error(id: &Value, error: CommandError) -> Value {
 }
 
 fn tool_error(error: CommandError) -> Value {
-    let safe = json!({"code":error.code,"message":error.message});
+    let mut safe = json!({"code":error.code,"message":error.message});
+    if error.code == ErrorCode::EntityIdSplit
+        && let Some(advice) = error.advice
+    {
+        safe["advice"] = json!(advice);
+    }
     json!({"isError":true, "content":[{"type":"text", "text":safe.to_string()}]})
 }
 
@@ -368,6 +373,34 @@ pub(super) fn serve(engine: Engine, profile: Option<&str>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ers_005_tool_error_carries_split_successors() {
+        use clairmap_contracts::cli::CommandAdvice;
+
+        let successor = "ent_00000000000000000000000000000001";
+        let error = CommandError::new(
+            ErrorCode::EntityIdSplit,
+            format!("这个编号已经拆分，请用 {successor}"),
+        )
+        .with_advice(
+            CommandAdvice::new("entity.use_split_successor", "可打开新编号的详情核对证据。")
+                .with_param("successor_entity_ids", json!([successor])),
+        );
+        let tool = tool_error(tools::command_error("entity.show", error));
+        let payload: Value =
+            serde_json::from_str(tool["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(tool["isError"], true);
+        assert_eq!(payload["code"], "ENTITY_ID_SPLIT");
+        assert_eq!(
+            payload["message"],
+            format!("这个编号已经拆分，请用 {successor}")
+        );
+        assert_eq!(
+            payload["advice"]["params"]["successor_entity_ids"],
+            json!([successor])
+        );
+    }
 
     #[test]
     fn mcp_001_cancel_notification_marks_only_the_matching_pending_request() {
