@@ -719,6 +719,13 @@ fn check_schema(root: &Value, schema: &Value, value: &Value, at: &str, errors: &
     {
         errors.push(format!("{at}：{number} 小于下限 {minimum}"));
     }
+    if let (Some(maximum), Some(number)) = (
+        schema.get("maximum").and_then(Value::as_f64),
+        value.as_f64(),
+    ) && number > maximum
+    {
+        errors.push(format!("{at}：{number} 大于上限 {maximum}"));
+    }
     if let Some(object) = value.as_object() {
         let mut check_required = |required: &Value| {
             for name in required

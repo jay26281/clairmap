@@ -66,7 +66,7 @@ describe("ERS-005 问答确认", () => {
     qa.current = "conversation";
     display(original);
     await sendWithDisplayedTarget(owner, { kind: "ask" });
-    expect(qa.currentRetry).not.toBeNull();
+    expect(qa.requestFailure?.retry).toBeDefined();
     expect(canRetryCurrent(edited)).toBe(false);
     display(edited);
     expect(await sendWithDisplayedTarget(owner, { kind: "confirm" })).toBe(false);
@@ -98,8 +98,8 @@ describe("ERS-005 问答确认", () => {
       project: "project", conversation_id: "conversation", question: original.question,
       config: original.config, about, expected_model: routing.expectedModel, current: true, current_confirmation: "A".repeat(75),
     }, expect.any(Function), expect.any(String));
-    expect(qa.currentRetry?.credential).toBe(freshCredential);
-    expect(qa.currentRetry?.request).not.toHaveProperty("current_confirmation");
+    expect(qa.requestFailure?.retry?.credential).toBe(freshCredential);
+    expect(qa.requestFailure?.retry?.request).not.toHaveProperty("current_confirmation");
   });
 
   it("发送意图不能替换标记里的目标，销毁显示后也不能发送", async () => {
@@ -124,6 +124,6 @@ describe("ERS-005 问答确认", () => {
     finish(rejected);
     await request;
     expect(qa.restore).toBeNull();
-    expect(qa.currentRetry).toBeNull();
+    expect(qa.requestFailure?.retry).toBeUndefined();
   });
 });

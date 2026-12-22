@@ -545,6 +545,60 @@ fn ers_005_split_schema_requires_a_target_when_confirmation_is_offered() {
 }
 
 #[test]
+fn ers_005_expired_renewal_schema_checks_confirmation_deadline() {
+    let envelope = |reason, code, mut params: serde_json::Value| {
+        params["confirmation_reason"] = json!(reason);
+        json!({"ok":false,"error":{"code":"CONFLICT","message":"确认被拒绝",
+            "advice":{"code":code,"message":"请重新核对","params":params}}})
+    };
+    let advice = "entity.confirmation_rejected";
+    let mut renewed = json!({"can_confirm_current":true,
+        "successor_entity_ids":["ent_0123456789abcdef0123456789abcdef"],
+        "current_confirmation":"A".repeat(75),"current_confirmation_deadline_ms":302_250});
+    assert_matches_schema(
+        "cli.envelope",
+        &envelope("expired", advice, renewed.clone()),
+    );
+    for invalid in [
+        json!(-1),
+        json!(12.5),
+        json!("302250"),
+        json!(9_007_199_254_740_992_u64),
+    ] {
+        renewed["current_confirmation_deadline_ms"] = invalid;
+        assert!(
+            !schema_errors(
+                "cli.envelope",
+                &envelope("expired", advice, renewed.clone())
+            )
+            .is_empty()
+        );
+    }
+    renewed["current_confirmation_deadline_ms"] = json!(302_250);
+    renewed
+        .as_object_mut()
+        .unwrap()
+        .remove("current_confirmation");
+    assert!(!schema_errors("cli.envelope", &envelope("expired", advice, renewed)).is_empty());
+    assert_matches_schema("cli.envelope", &envelope("expired", advice, json!({})));
+    assert_matches_schema("cli.envelope", &envelope("used", advice, json!({})));
+    assert_matches_schema(
+        "cli.envelope",
+        &envelope(
+            "expired",
+            "fixture.other_conflict",
+            json!({
+                "current_confirmation_deadline_ms": "原有建议中的其他值"
+            }),
+        ),
+    );
+    assert_matches_schema(
+        "cli.envelope",
+        &json!({"ok":false,"error":{"code":"CONFLICT","message":"项目重名"}}),
+    );
+}
+
+#[test]
 fn ers_005_cli_help_explains_interactive_confirmation() {
     let s = Sandbox::new("split-help");
     for command in [["qa", "ask"], ["finding", "export"]] {

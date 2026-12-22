@@ -133,10 +133,30 @@ impl CommandAdvice {
     }
 }
 
+fn split_advice_condition() -> Value {
+    let renewal_fields =
+        ["current_confirmation", "current_confirmation_deadline_ms"].map(|field| {
+            serde_json::json!({
+                "required": ["confirmation_reason", field],
+                "properties": {"confirmation_reason": {"const": "expired"}}
+            })
+        });
+    serde_json::json!({"anyOf": [
+        {"properties": {"code": {"const": "ENTITY_ID_SPLIT"}}},
+        {"required": ["advice"], "properties": {
+            "code": {"const": "CONFLICT"},
+            "advice": {"type": "object", "required": ["code", "params"], "properties": {
+                "code": {"const": "entity.confirmation_rejected"},
+                "params": {"type": "object", "anyOf": renewal_fields}
+            }}
+        }}
+    ]})
+}
+
 /// 错误信息。`message` 与 `hint` 不得包含明文内容或凭据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(extend(
-    "if" = serde_json::json!({"properties": {"code": {"const": "ENTITY_ID_SPLIT"}}}),
+    "if" = split_advice_condition(),
     "then" = serde_json::json!({
         "required": ["advice"],
         "properties": {"advice": {

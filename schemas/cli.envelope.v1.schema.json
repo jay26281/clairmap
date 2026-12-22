@@ -96,11 +96,64 @@
     "ErrorInfo": {
       "description": "错误信息。`message` 与 `hint` 不得包含明文内容或凭据。",
       "if": {
-        "properties": {
-          "code": {
-            "const": "ENTITY_ID_SPLIT"
+        "anyOf": [
+          {
+            "properties": {
+              "code": {
+                "const": "ENTITY_ID_SPLIT"
+              }
+            }
+          },
+          {
+            "properties": {
+              "advice": {
+                "properties": {
+                  "code": {
+                    "const": "entity.confirmation_rejected"
+                  },
+                  "params": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "confirmation_reason": {
+                            "const": "expired"
+                          }
+                        },
+                        "required": [
+                          "confirmation_reason",
+                          "current_confirmation"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "confirmation_reason": {
+                            "const": "expired"
+                          }
+                        },
+                        "required": [
+                          "confirmation_reason",
+                          "current_confirmation_deadline_ms"
+                        ]
+                      }
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "code",
+                  "params"
+                ],
+                "type": "object"
+              },
+              "code": {
+                "const": "CONFLICT"
+              }
+            },
+            "required": [
+              "advice"
+            ]
           }
-        }
+        ]
       },
       "properties": {
         "advice": {

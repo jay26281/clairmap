@@ -93,7 +93,8 @@
   const small = $derived(chosen?.tier !== undefined && chosen.tier <= 1);
 
   const owner = Symbol();
-  const pendingRetry = $derived(qa.currentRetry?.owner === owner ? qa.currentRetry : null);
+  const requestFailure = $derived(qa.requestFailure?.owner === owner ? qa.requestFailure : null);
+  const pendingRetry = $derived(requestFailure?.retry);
   const retryTarget = $derived(pendingRetry ? displayedModel(pendingRetry.request.inheritedConfigId) : undefined);
   let modelRead = 0;
   let refreshQueued = false;
@@ -163,7 +164,9 @@
         continue;
       }
       const next = outcome?.ok ? outcome.data ?? null : null;
-      if (!next || (models !== null && modelSettings(models) !== modelSettings(next))) edited();
+      if (!next || (models !== null && modelSettings(models) !== modelSettings(next))) {
+        invalidateCurrentRetry(owner, "models");
+      }
       waitForTargetPaint();
       models = next;
       modelReadFailed = next === null;
@@ -183,7 +186,7 @@
     const pending = pendingRetry;
     if (!pending) return;
     return watchConfirmationDeadline(pending.expiresAt, () => {
-      if (qa.currentRetry === pending) expireCurrentRetry(owner);
+      if (qa.requestFailure?.retry === pending) expireCurrentRetry(owner);
     });
   });
   $effect(() => {
@@ -438,7 +441,8 @@
 
   <div class="qa-composer">
     <ErrorBox error={qa.error} />
-    {#if qa.error && canRetryCurrent({ ...composerOptions(), question: draft })}
+    <ErrorBox error={requestFailure?.error} />
+    {#if canRetryCurrent({ ...composerOptions(), question: draft })}
       <div class="row">
         <button type="button" disabled={!retryTarget || qa.busy || projectArchived() || paintingTarget} onclick={confirmRetry}>{t("entity.split.use_current")}</button>
         {#if retryTarget}{@render modelTarget(retryTarget)}{/if}
