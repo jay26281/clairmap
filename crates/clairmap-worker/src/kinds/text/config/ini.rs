@@ -379,14 +379,19 @@ mod tests {
         assert_eq!((out.omitted, out.omitted_bytes), (0, 0));
         assert!(out.quality.is_empty());
         assert_eq!(out.blocks.len(), 3);
-        for (block, text, line) in [(0, "尾文", 1), (1, "散文", 2)] {
+        for (block, body, line) in [(0, "尾文", 1), (1, "散文", 2)] {
             let spec = &out.blocks[block].spec;
             assert!(matches!(
                 spec.kind,
                 clairmap_contracts::ir::BlockKind::Paragraph
             ));
-            assert_eq!(spec.text, text);
-            assert_eq!(spec.locator.line_start, Some(line));
+            assert_eq!(spec.text, body);
+            let span = spec.locator.source_span.unwrap();
+            assert_eq!(&text[span.start as usize..span.end as usize], body);
+            assert_eq!(
+                (spec.locator.line_start, spec.locator.line_end),
+                (Some(line), Some(line))
+            );
         }
         let spec = &out.blocks[2].spec;
         assert!(matches!(

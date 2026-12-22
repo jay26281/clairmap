@@ -208,6 +208,43 @@ fn prs_007_ini_bare_lines_do_not_dilute_a_log_into_structure() {
     assert!(raw_missing(log, &blocks).is_empty(), "正文应保留全文");
 }
 
+/// 走完整的解码路径：BOM 不进文本，行尾是 CRLF，散行是中文，最后一行没有换行。
+#[test]
+fn prs_001_ini_bare_line_location_with_bom_crlf_and_no_final_newline() {
+    let text = "[客户]\r\nhost = 10.0.0.1\r\n  待确认的说明 \r\nport = 22\r\n末行散文";
+    let input = [b"\xEF\xBB\xBF".as_slice(), text.as_bytes()].concat();
+    let (head, done, blocks) = run_fake(&input, &task_for(&input, Some("ini")), 0);
+    assert_eq!(head.unwrap().format.detected, "ini");
+    assert_eq!(
+        (done.stats.omitted_blocks, done.stats.omitted_bytes),
+        (0, 0)
+    );
+    let bare: Vec<_> = blocks
+        .iter()
+        .filter(|block| matches!(block.kind, BlockKind::Paragraph))
+        .map(|block| {
+            let span = block.locator.source_span.unwrap();
+            assert_eq!(
+                &text[span.start as usize..span.end as usize],
+                block.text,
+                "偏移按去掉 BOM 之后的文本算"
+            );
+            (
+                block.text.as_str(),
+                block.locator.line_start,
+                block.locator.line_end,
+            )
+        })
+        .collect();
+    assert_eq!(
+        bare,
+        [
+            ("待确认的说明", Some(3), Some(3)),
+            ("末行散文", Some(5), Some(5))
+        ]
+    );
+}
+
 #[test]
 #[ignore = "手工量测评测配置的逐行核对耗时"]
 fn prs_007_measure_config_coverage_on_corpus() {
