@@ -470,32 +470,28 @@ fn llm_006_a_full_batch_is_listed_and_the_next_one_follows() {
 fn llm_006_documents_without_the_judged_hits_are_skipped_and_can_be_cleared() {
     // 前 21 份的命中都不在了，最后一份才真要重判：跳过前面的，照样找得到它。
     let fixture = upgraded();
-    replace_text(&fixture.engine, &fixture.doc);
-    for n in 1..=OutdatedJudgementList::LISTED {
+    let mut docs = vec![fixture.doc.clone()];
+    for n in 1..=OutdatedJudgementList::LISTED + 1 {
         let doc = judged_note(&fixture.engine, n);
         assert_eq!(age(&fixture.engine, &doc), 2);
-        replace_text(&fixture.engine, &doc);
+        docs.push(doc);
     }
-    let real = judged_note(&fixture.engine, 99);
-    assert_eq!(age(&fixture.engine, &real), 2);
+    docs.sort();
+    let real = docs.pop().expect("排在最后的一份");
+    // 抽取会把排着的一起做完，所以全部判过之后再换正文。
+    for doc in &docs {
+        replace_text(&fixture.engine, doc);
+    }
     assert_eq!(notice(&fixture.engine).unwrap().documents, 22);
 
     let list = fixture.outdated().expect("要有提示");
     assert_eq!((list.complete, list.documents, list.hits), (true, 1, 2));
     assert_eq!(list.items[0].document_id, real);
     assert_eq!((list.leftover_documents, list.leftovers.len()), (21, 20));
-    for command in &list.items[0].commands {
+    let cleared = list.leftovers.iter().map(|item| &item.command);
+    for command in cleared.chain(&list.items[0].commands) {
         follow(&fixture.engine, command);
     }
-    let list = fixture.outdated().expect("还有要清掉的旧记录");
-    assert_eq!((list.documents, list.items.len()), (0, 0));
-    for item in &list.leftovers {
-        follow(&fixture.engine, &item.command);
-    }
-    let list = fixture.outdated().expect("还剩一份");
-    assert_eq!(list.leftover_documents, 1);
-    // 重抽就清掉，不靠判断，也不用另外的命令。
-    let _: Value = ok(&fixture.engine, "extract.run", json!({"all": true}));
     assert_eq!(fixture.outdated(), None);
 }
 
