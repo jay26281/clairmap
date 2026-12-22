@@ -344,6 +344,10 @@ description = "卡组织公开测试卡号"
 - **一次命中**依次过 `max_len`（超长丢弃并计数）、`exclude`、掩码判定、校验器、`min_entropy`，再产出草稿。号码类（手机号、身份证、银行卡）的值里含 `*`、`•`、`×` 的是掩码值：不过校验器，产出带 `partial = true` 的提及，规范值为空（EXT-012）。
 - **时限**：每份文档有时限（`extract.doc_timeout_secs`），引擎在块与块之间、单元里每条规则之前检查，超时整份不提交（按时间截断不确定）。单块文本上限 1 MiB。
 - **停用的规则**照常编译，只是不参与抽取（样例与 `rule test` 要用）。
+- **SQL 注释**：引擎按规则名对下面几处另作处理，用户规则包里的规则不受影响。只看当前块，不记跨块状态，拿不准就当没注释、口令照报。
+  - `clairmap.credential` 的 `cred.sql-user-identified-by`、`cred.sql-mysql-identified-by`、`cred.sql-set-password`、`cred.sql-create-login` 四条：值整个落在“确定的块注释”里时不产出（任何种类的块都一样）。
+  - 确定的块注释：`/*` 是所在行第一个非空白字符，同一块里有收尾的 `*/`、收尾之后同一行只剩空白或一个分号，中间没有另一个 `/*`；`/*!`、`/*M!` 开头的不算（MySQL、MariaDB 会执行）。
+  - SQL 代码块里，其他规则认出的 `CREATE LOGIN`、`ALTER LOGIN` 语句口令：整条语句在行首为 `--` 或 `#` 的行上，或在确定的块注释里时不产出；`0x… HASHED` 与 `IDENTIFIED BY PASSWORD '*…'` 的哈希不当口令。
 
 ### 9.5 限额（EXT-004，裁决 V3；正则的单条限额与预算按 V6 的实测改定）
 

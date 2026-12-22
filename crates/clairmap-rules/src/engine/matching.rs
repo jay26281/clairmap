@@ -36,7 +36,8 @@ use super::rule::{
     AttributeSource, CompiledKeyValue, CompiledKeywords, CompiledNested, CompiledRegex,
     CompiledRule, KEYWORD_SHARD_PATTERNS, Matcher, capture, capture_text, first_captures,
 };
-use super::session::{FedBlock, SqlComments, is_sql_code};
+use super::session::FedBlock;
+use super::sql_comment::{closed_block_comments, enclosing};
 use super::util::{
     floor_char_boundary, key_last_segment, key_prefix, shannon_entropy, trimmed_span,
 };
@@ -134,7 +135,8 @@ pub(crate) struct UnitRun<'a> {
     pub drafts: Vec<Draft>,
     pub tag_hits: Vec<TagHit>,
     pub stats: RunStats,
-    sql_comments: &'a SqlComments,
+    /// 最近一次扫过注释的块：`(块下标, 确定是注释的区间)`。
+    sql_comments: Option<(usize, Vec<Range<usize>>)>,
     /// 最近一次拼接的文本：`(块下标, 拼接长度, 文本, 下一块的起点)`。
     join_cache: Option<(usize, usize, String, usize)>,
 }
@@ -338,12 +340,7 @@ fn push_attribute(list: &mut Vec<AttributePair>, name: &str, value: &str) {
 }
 
 impl<'a> UnitRun<'a> {
-    pub(super) fn new(
-        rs: &'a Compiled,
-        buffer: &'a [FedBlock],
-        unit: Range<usize>,
-        sql_comments: &'a SqlComments,
-    ) -> Self {
+    pub(crate) fn new(rs: &'a Compiled, buffer: &'a [FedBlock], unit: Range<usize>) -> Self {
         Self {
             rs,
             buffer,
@@ -356,7 +353,7 @@ impl<'a> UnitRun<'a> {
             drafts: Vec::new(),
             tag_hits: Vec::new(),
             stats: RunStats::default(),
-            sql_comments,
+            sql_comments: None,
             join_cache: None,
         }
     }
@@ -366,6 +363,20 @@ impl<'a> UnitRun<'a> {
             Some(deadline) if Instant::now() >= deadline => Err(ExtractError::Timeout),
             _ => Ok(()),
         }
+    }
+
+    /// 第 `k` 块里的 `span` 是不是整个落在确定的块注释里。
+    fn in_sql_comment(&mut self, k: usize, span: Span) -> bool {
+        if self
+            .sql_comments
+            .as_ref()
+            .is_none_or(|(block, _)| *block != k)
+        {
+            self.sql_comments = Some((k, closed_block_comments(&self.buffer[k].text)));
+        }
+        self.sql_comments.as_ref().is_some_and(|(_, comments)| {
+            enclosing(comments, span.start as usize..span.end as usize).is_some()
+        })
     }
 
     /// 限制放宽会话中尚未去重的临时草稿，并在单个匹配器连续产出命中时查时限。
@@ -668,7 +679,7 @@ impl<'a> UnitRun<'a> {
     ) -> Result<(), ExtractError> {
         let base = rule.base_confidence();
         let value_group = regex.value_group.unwrap_or(0);
-        // 这几条规则的正则里有一支只消耗块注释、不捕获口令。
+        // 这几条规则认的是 SQL 语句：整个值落在确定的块注释里时不产出。行注释由正则的行首锚点挡住。
         let sql_password_rule = matches!(
             rule.reference.as_str(),
             "clairmap.credential/cred.sql-user-identified-by"
@@ -676,7 +687,6 @@ impl<'a> UnitRun<'a> {
                 | "clairmap.credential/cred.sql-set-password"
                 | "clairmap.credential/cred.sql-create-login"
         );
-        let sql_password = sql_password_rule && is_sql_code(&self.buffer[k].kind);
         // 抽取值就是整条命中、又没有嵌套与来自捕获组的属性时，只找整条命中，不解捕获组。
         let hits = if rule.whole_value_only() {
             RegexHits::Whole(regex.regex.find_iter(text))
@@ -697,14 +707,13 @@ impl<'a> UnitRun<'a> {
                 |captures| Groups::Captures { captures, text },
             );
             // 抽取值组是空的（可选组没有参与）时取整个匹配；抽取值整个落在下一块的留给下一块。
-            let captured = captures
+            let value = match captures
                 .as_ref()
                 .and_then(|captures| capture(captures, value_group))
-                .filter(|group| !group.is_empty());
-            if sql_password_rule && captured.is_none() {
-                continue;
-            }
-            let value = captured.unwrap_or(overall);
+            {
+                Some(group) if !group.is_empty() => group,
+                _ => overall,
+            };
             if value.start() >= cut {
                 break;
             }
@@ -712,11 +721,7 @@ impl<'a> UnitRun<'a> {
             else {
                 continue;
             };
-            if sql_password
-                && captured.is_some()
-                && self
-                    .sql_comments
-                    .overlaps(self.buffer, k, located.span, &located.parts)
+            if sql_password_rule && located.parts.is_empty() && self.in_sql_comment(k, located.span)
             {
                 self.stats.suppressed += 1;
                 continue;

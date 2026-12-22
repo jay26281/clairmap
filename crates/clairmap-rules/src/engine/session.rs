@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use clairmap_contracts::common::Span;
 use clairmap_contracts::ir::{BlockKind, ExternalRefKind, HiddenReason, TextOrigin};
-use clairmap_contracts::ontology::{AttributePair, CANON_VERSION, EntityType, MentionPart};
+use clairmap_contracts::ontology::{AttributePair, CANON_VERSION, EntityType};
 use clairmap_contracts::rulepack::RelaxLevel;
 
 use super::draft::{Draft, MentionKey, Neighbors, PendingKey, Role, ScopeChoice, is_scoped};
@@ -59,166 +59,6 @@ pub(crate) struct FedBlock {
     pub(super) password_sheet: bool,
     pub origin: TextOrigin,
     pub confidence: Option<f32>,
-}
-
-pub(super) fn is_sql_code(kind: &BlockKind) -> bool {
-    matches!(kind, BlockKind::Code { language: Some(language) } if language == "sql")
-}
-
-/// 连续的 SQL IR 块共用注释状态。区间只保留到对应单元的候选收尾结束。
-#[derive(Default)]
-pub(super) struct SqlComments {
-    state: SqlCommentState,
-    previous: Option<SqlSource>,
-    spans: HashMap<u32, Vec<Span>>,
-}
-
-struct SqlSource {
-    seq: u32,
-    parent: Option<u32>,
-    member: Option<String>,
-    end: u32,
-}
-
-impl SqlComments {
-    fn feed(&mut self, block: &BlockInput<'_>) {
-        if !is_sql_code(block.kind) {
-            self.previous = None;
-            self.state = SqlCommentState::default();
-            return;
-        }
-        if !self.previous.as_ref().is_some_and(|previous| {
-            previous.seq.checked_add(1) == Some(block.seq)
-                && previous.parent == block.parent_seq
-                && previous.member == block.locator.member
-                && block
-                    .locator
-                    .source_span
-                    .is_some_and(|span| span.start == previous.end)
-        }) {
-            self.state = SqlCommentState::default();
-        }
-        self.previous = block.locator.source_span.map(|span| SqlSource {
-            seq: block.seq,
-            parent: block.parent_seq,
-            member: block.locator.member.clone(),
-            end: span.end,
-        });
-
-        let spans = self.state.scan(block.text);
-        if !spans.is_empty() {
-            self.spans.insert(block.seq, spans);
-        }
-    }
-
-    pub(super) fn overlaps(
-        &self,
-        buffer: &[FedBlock],
-        block: usize,
-        span: Span,
-        parts: &[MentionPart],
-    ) -> bool {
-        self.overlapping_span(buffer[block].seq, span).is_some()
-            || parts.iter().zip(&buffer[block + 1..]).any(|(part, next)| {
-                part.block_id == next.block_id
-                    && self.overlapping_span(next.seq, part.span).is_some()
-            })
-    }
-
-    pub(super) fn overlapping_span(&self, seq: u32, span: Span) -> Option<Span> {
-        let comments = self.spans.get(&seq)?;
-        let first = comments.partition_point(|comment| comment.end <= span.start);
-        comments
-            .get(first)
-            .copied()
-            .filter(|comment| span.start < span.end && comment.start < span.end)
-    }
-}
-
-/// 只追踪 SQL 注释和保护其中定界符的引号。状态可停在拆到两个块里的定界符中间。
-#[derive(Clone, Copy, Default)]
-enum SqlCommentState {
-    #[default]
-    Code,
-    Word,
-    Slash,
-    Dash,
-    Hash,
-    Quoted(u8),
-    Escaped(u8),
-    QuoteEnd(u8),
-    LineComment,
-    BlockComment,
-    BlockStar,
-}
-
-impl SqlCommentState {
-    fn in_comment(self) -> bool {
-        matches!(
-            self,
-            Self::LineComment | Self::BlockComment | Self::BlockStar
-        )
-    }
-
-    fn advance(self, byte: u8) -> Self {
-        match (self, byte) {
-            (Self::Slash, b'*') => Self::BlockComment,
-            (Self::Dash, b'-') => Self::LineComment,
-            // 保留 SQL Server 的 #临时表标识符。井号后有水平空白时按 MySQL 注释看。
-            (Self::Hash, b' ' | b'\t') => Self::LineComment,
-            (Self::LineComment, b'\n' | b'\r') => Self::Code,
-            (Self::LineComment, _) => Self::LineComment,
-            (Self::BlockStar, b'/') => Self::Code,
-            (Self::BlockComment | Self::BlockStar, b'*') => Self::BlockStar,
-            (Self::BlockComment | Self::BlockStar, _) => Self::BlockComment,
-            (Self::Quoted(end), b'\\') if end != b']' => Self::Escaped(end),
-            (Self::Quoted(end), byte) if byte == end => Self::QuoteEnd(end),
-            (Self::QuoteEnd(end), byte) if byte == end => Self::Quoted(end),
-            (Self::Quoted(end) | Self::Escaped(end), _) => Self::Quoted(end),
-            (_, b'/') => Self::Slash,
-            (_, b'-') => Self::Dash,
-            (_, b'#') if !matches!(self, Self::Word) => Self::Hash,
-            (_, b'[') => Self::Quoted(b']'),
-            (_, b'\'' | b'"' | b'\x60') => Self::Quoted(byte),
-            (_, byte)
-                if byte.is_ascii_alphanumeric()
-                    || matches!(byte, b'_' | b'$' | b'#')
-                    || !byte.is_ascii() =>
-            {
-                Self::Word
-            }
-            _ => Self::Code,
-        }
-    }
-
-    fn scan(&mut self, text: &str) -> Vec<Span> {
-        let mut spans = Vec::new();
-        let mut start = 0;
-        for (offset, byte) in text.bytes().enumerate() {
-            let previous = *self;
-            *self = previous.advance(byte);
-            match (previous.in_comment(), self.in_comment()) {
-                (false, true) => start = offset.saturating_sub(1),
-                (true, false) => {
-                    let end = offset + usize::from(matches!(previous, Self::BlockStar));
-                    if start < end {
-                        spans.push(Span {
-                            start: start as u32,
-                            end: end as u32,
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-        if self.in_comment() && start < text.len() {
-            spans.push(Span {
-                start: start as u32,
-                end: text.len() as u32,
-            });
-        }
-        spans
-    }
 }
 
 /// 会话为什么停了。
@@ -344,7 +184,6 @@ pub struct ExtractSession<'r> {
     keep_tag_hits: bool,
     tables: Tables,
     apk_metadata: bool,
-    pub(super) sql_comments: SqlComments,
     /// 上一块是以“口令”“密码”标签收尾的原生段落时它的序号：紧跟其后的修订块按这个标签的值看。
     password_label_before: Option<u32>,
 }
@@ -389,7 +228,6 @@ impl<'r> ExtractSession<'r> {
             keep_tag_hits,
             tables: Tables::default(),
             apk_metadata: false,
-            sql_comments: SqlComments::default(),
             password_label_before: None,
         }
     }
@@ -432,7 +270,6 @@ impl<'r> ExtractSession<'r> {
             // 已经停了（候选数到上限）：后面的块只计数，不再缓冲。
             return Ok(());
         }
-        self.sql_comments.feed(block);
         // “口令”后面的值被修订删掉或改写（Word 修订）时，修订块单独成块：按紧挨着的标签当键值看。
         let revised_value = matches!(block.kind, BlockKind::Revision { .. })
             && self
@@ -687,7 +524,7 @@ impl<'r> ExtractSession<'r> {
         self.check_deadline()?;
         let range = unit.range.clone();
         let neighbors = unit.neighbors.clone();
-        let mut run = UnitRun::new(self.rs, &self.buffer, range.clone(), &self.sql_comments);
+        let mut run = UnitRun::new(self.rs, &self.buffer, range.clone());
         run.only = self.only.as_deref();
         run.deadline = self.budget.deadline;
         run.relaxed = self.rs.level != RelaxLevel::L0 && self.only.is_none();
@@ -701,7 +538,7 @@ impl<'r> ExtractSession<'r> {
                 return Err(error);
             }
         };
-        // 匹配阶段压掉或丢掉的候选也计入总数。
+        // 匹配阶段就丢掉的（超长、校验器不过、落在 SQL 注释里）也算进候选数：candidates = 留下的 + suppressed + 丢弃的 + 重复的。
         self.stats.candidates +=
             run.stats.dropped_oversize + run.stats.dropped_invalid + run.stats.suppressed;
         self.stats.dropped_oversize += run.stats.dropped_oversize;
@@ -715,11 +552,6 @@ impl<'r> ExtractSession<'r> {
         } = run;
         self.record_tags(tag_hits);
         self.finalize_drafts(drafts, &range, &neighbors)?;
-        for block in &self.buffer[range.clone()] {
-            if is_sql_code(&block.kind) {
-                self.sql_comments.spans.remove(&block.seq);
-            }
-        }
         if truncated {
             self.truncated = true;
             self.stopped = Stop::Truncated;

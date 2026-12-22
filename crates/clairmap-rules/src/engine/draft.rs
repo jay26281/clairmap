@@ -27,7 +27,8 @@ use clairmap_contracts::rulepack::RelaxLevel;
 use regex::Regex;
 
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
-use super::session::{FedBlock, Stop, is_sql_code};
+use super::session::{FedBlock, Stop};
+use super::sql_comment::{closed_block_comments, enclosing, is_line_comment, is_sql_code};
 use super::support;
 use super::util::{hidden_reason_name, key_last_segment, key_prefix, line_range};
 use super::{CandidateMention, EXTERNAL_REF_RULE, ExtractError, ExtractSession};
@@ -946,20 +947,13 @@ impl ExtractSession<'_> {
             })
         {
             let sql_noise = is_sql_code(&block.kind)
-                && (self
-                    .sql_comments
-                    .overlapping_span(block.seq, draft.span)
-                    .and_then(|comment| {
-                        let start = line_start.max(comment.start as usize);
-                        text.get(start..draft.span.start as usize)
-                    })
-                    .is_some_and(|prefix| COMMENTED_LOGIN_PASSWORD.is_match(prefix))
-                    || (draft.parts.is_empty()
-                        && sql_password_hash(
-                            &text[line_start..line_end],
-                            draft.span.start as usize - line_start
-                                ..draft.span.end as usize - line_start,
-                        )));
+                && draft.parts.is_empty()
+                && (commented_login(text, line_start, draft.span)
+                    || sql_password_hash(
+                        &text[line_start..line_end],
+                        draft.span.start as usize - line_start
+                            ..draft.span.end as usize - line_start,
+                    ));
             if sql_noise
                 || text
                     .get(line_start..draft.span.start as usize)
@@ -1424,6 +1418,9 @@ impl ExtractSession<'_> {
 }
 
 // 注释内的登录语句示例不产出配置口令；“初始口令统一为…”一类说明仍按披露抽取。
+static LOGIN_STATEMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i-u:(?:CREATE|ALTER)[ \t]+LOGIN[ \t])").expect("SQL 登录语句开头")
+});
 static COMMENTED_LOGIN_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i-u:(?:^|;)[ \t]*(?:(?:--|/\*|#|\*)[ \t]*)?(?:CREATE|ALTER)[ \t]+LOGIN[ \t]+)",
@@ -1440,6 +1437,27 @@ fn ends_with_sql_words(text: &str, words: &[&str]) -> bool {
             .next()
             .is_some_and(|token| token.eq_ignore_ascii_case(word))
     })
+}
+
+/// 口令是不是一条注释掉的登录语句里的：整行注释，或者整条语句在一段确定的块注释里。
+fn commented_login(text: &str, line_start: usize, span: Span) -> bool {
+    let (start, end) = (span.start as usize, span.end as usize);
+    let Some(line) = text.get(line_start..start) else {
+        return false;
+    };
+    let is_login = |from: usize| {
+        text.get(from..start)
+            .is_some_and(|prefix| COMMENTED_LOGIN_PASSWORD.is_match(prefix))
+    };
+    if is_line_comment(line) {
+        return is_login(line_start);
+    }
+    // 先认语句再扫注释：绝大多数口令前面不是登录语句。
+    if !LOGIN_STATEMENT.is_match(line) {
+        return false;
+    }
+    let comments = closed_block_comments(text);
+    enclosing(&comments, start..end).is_some_and(|comment| is_login(line_start.max(comment.start)))
 }
 
 /// SQL 语句里的哈希限定词与完整字面量。通用规则可能只捕获到 0x 哈希的前缀。

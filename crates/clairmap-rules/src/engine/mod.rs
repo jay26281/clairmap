@@ -36,6 +36,7 @@ mod prose;
 pub(crate) mod qr;
 pub(crate) mod rule;
 pub(crate) mod session;
+mod sql_comment;
 mod structure;
 pub mod support;
 mod util;

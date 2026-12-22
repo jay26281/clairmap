@@ -188,7 +188,7 @@ ALTER USER ignored IDENTIFIED BY 'password';
 }
 
 #[test]
-fn ext_008_import_mysql_ignores_password_inside_comment_across_ir_blocks() {
+fn ext_008_import_mysql_reports_password_inside_comment_across_ir_blocks() {
     let Some(worker) = worker() else {
         return;
     };
@@ -237,10 +237,12 @@ fn ext_008_import_mysql_ignores_password_inside_comment_across_ir_blocks() {
         "--entity-type",
         "credential",
     ]);
-    assert_eq!(items(&listed).len(), 1, "只有注释结束后的语句应产出口令");
-    assert_eq!(
-        rule_of(&items(&listed)[0]),
-        "clairmap.credential/cred.sql-mysql-identified-by"
+    // 引擎只看当前块：跨块的注释确认不了，里面的语句照报（宁可多报，不漏真口令）。
+    assert_eq!(items(&listed).len(), 2);
+    assert!(
+        items(&listed)
+            .iter()
+            .all(|row| rule_of(row) == "clairmap.credential/cred.sql-mysql-identified-by")
     );
 }
 
