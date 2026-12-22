@@ -18,7 +18,7 @@ fn production(tag: &str) -> Option<Sandbox> {
 }
 
 fn import(sandbox: &Sandbox, path: &Path) -> String {
-    let imported = sandbox.json_data(&["import", "--no-ocr", "--until", "graph", &path_arg(path)]);
+    let imported = sandbox.json_data(&["import", "--no-ocr", &path_arg(path)]);
     imported["items"][0]["document_id"]
         .as_str()
         .expect("文档 ID")
