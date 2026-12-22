@@ -459,6 +459,42 @@ fn prs_002_grf_002_redis_path_descriptions_and_invalid_event_flags_stay_text() {
 }
 
 #[test]
+fn prs_002_grf_002_redis_rejects_invalid_cluster_human_nodename() {
+    let Some(sandbox) = production("redis-invalid-cluster-nodename") else {
+        return;
+    };
+    check_cases(
+        &sandbox,
+        &[Case {
+            name: "cluster-nodename.conf",
+            input: b"# Option support matrix (documentation only)\nrequirepass optional\nmasterauth required\ncluster-announce-human-nodename <node-name>\nrdbcompression yes\n".to_vec(),
+            format: "text",
+            credentials: 0,
+            other_findings: 0,
+        }],
+    );
+}
+
+#[test]
+fn prs_002_grf_002_redis_preserves_unicode_indentation_in_directive_names() {
+    let Some(sandbox) = production("redis-unicode-indentation") else {
+        return;
+    };
+    check_cases(
+        &sandbox,
+        &[Case {
+            name: "unicode-indentation.conf",
+            input: "# 参数说明\n\u{3000}requirepass optional\nrdbcompression yes\n"
+                .as_bytes()
+                .to_vec(),
+            format: "text",
+            credentials: 0,
+            other_findings: 0,
+        }],
+    );
+}
+
+#[test]
 fn prs_002_grf_002_redis_rejects_invalid_parameters_even_with_other_evidence() {
     let inventory = |count| {
         let addresses = (1..=count)

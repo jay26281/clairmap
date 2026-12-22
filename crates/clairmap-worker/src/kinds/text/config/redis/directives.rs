@@ -29,6 +29,7 @@ enum Shape {
     PathOrEmpty,
     Filename,
     HostOrEmpty,
+    HumanNodename,
     IpOrEmpty,
     Bindings,
     HostPort,
@@ -144,7 +145,7 @@ const DIRECTIVES: &[(&str, Shape, Role)] = &[
     ("cluster-allow-replica-migration", YesNo, Evidence),
     ("cluster-announce-bus-port", LEGACY_PORT, Evidence),
     ("cluster-announce-hostname", HostOrEmpty, Other),
-    ("cluster-announce-human-nodename", TokenOrEmpty, Other),
+    ("cluster-announce-human-nodename", HumanNodename, Other),
     ("cluster-announce-ip", IpOrEmpty, Evidence),
     ("cluster-announce-port", LEGACY_PORT, Evidence),
     ("cluster-announce-tls-port", Port, Evidence),
@@ -531,6 +532,11 @@ impl Shape {
             }),
             // config.c/isValidAnnouncedHostname 校验字面值，anet.c/anetResolve 解析网络地址。
             HostOrEmpty => single(value).as_deref().is_some_and(announced_hostname),
+            // Redis 7.4.7 cluster.c/isValidAuxString、isValidAuxChar。
+            HumanNodename => single(value).is_some_and(|arg| {
+                arg.bytes()
+                    .all(|b| !b"!#$%&()*+:;<>?@[]^{|}~\0".contains(&b))
+            }),
             IpOrEmpty => single(value).is_some_and(|arg| arg.is_empty() || ip_literal(&arg)),
             Bindings => bindings(value),
             HostPort => replica(value),

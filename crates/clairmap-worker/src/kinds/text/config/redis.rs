@@ -58,8 +58,11 @@ fn scan(text: &str, mut visit: impl FnMut(usize, &str, Option<(&str, &str)>)) ->
     let mut daemon = directives::DaemonListener::default();
     let mut offset = 0;
     for raw in lines(text) {
-        let line = raw.trim();
-        let start = offset + raw.len() - raw.trim_start().len();
+        // Redis 的 config.c/loadServerConfigFromString 只裁去这些 ASCII 字符。
+        const LINE_WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+        let unindented = raw.trim_start_matches(LINE_WHITESPACE);
+        let line = unindented.trim_end_matches(LINE_WHITESPACE);
+        let start = offset + raw.len() - unindented.len();
         offset += raw.len();
         if line.is_empty() {
             continue;
@@ -70,7 +73,7 @@ fn scan(text: &str, mut visit: impl FnMut(usize, &str, Option<(&str, &str)>)) ->
         }
         // Redis 7.x 的部分多参数指令允许零个参数。
         let (key, value) = line.split_once([' ', '\t']).unwrap_or((line, ""));
-        let value = value.trim_start();
+        let value = value.trim();
         // 等号开头或单独的冒号是明确赋值。保留值内部的分隔符与 IPv6 的双冒号。
         if value.starts_with('=')
             || value
@@ -94,7 +97,8 @@ fn scan(text: &str, mut visit: impl FnMut(usize, &str, Option<(&str, &str)>)) ->
 
 pub(super) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool {
     scan(text, |start, line, directive| {
-        let end = start + line.len();
+        // 值和注释仍沿用原来的正文区间，保留参数两侧的空白处理。
+        let end = start + line.trim_end().len();
         if let Some((key, value)) = directive {
             let value_start = end - value.len();
             let mut path = KeyPath::default();
@@ -103,7 +107,7 @@ pub(super) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             out.coverage.mark(start..value_start);
             common::emit_leaf(out, lines, &path, value, value_start, end);
         } else {
-            let comment = line[1..].trim_start();
+            let comment = line[1..].trim();
             out.coverage.mark(start..start + 1);
             if !comment.is_empty() {
                 out.comment(comment, end - comment.len(), end, lines);
