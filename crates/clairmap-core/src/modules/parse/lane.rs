@@ -77,6 +77,8 @@ pub(crate) struct InputSpec {
     /// 声明的扩展名：规范化后的小写 ASCII 字母与数字，至多 16 个字符；没有为 `None`（规范第 7.5 节：取最早一条出处的扩展名；
     /// 随手记固定给 `md`，D52 第 9 点）。
     pub(crate) format_hint: Option<String>,
+    /// 文件名里真实的扩展名，填 IR 的声明扩展名（D201）；没有用户指定时与 `format_hint` 相同。
+    pub(crate) declared_extension: Option<String>,
     /// 按扩展名查种类声明选定的 worker 种类（查不到用登记的缺省种类 `text`，D51 第 3 点）。
     pub(crate) worker_kind: WorkerKind,
     /// 该种类是不是容器类（可以回传子文件）；非容器类的 `max_children` 为 0。
@@ -508,6 +510,7 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
             input_sha256: spec.sha256,
             input_len: spec.plain_len,
             format_hint: spec.format_hint.clone(),
+            declared_extension: spec.declared_extension.clone(),
             limits: task_limits(
                 config.max_output_mb,
                 spec.plain_len,
@@ -650,7 +653,7 @@ impl<'v, D: Dispatcher<'v>> Lane for DispatcherLane<'v, '_, D> {
         let declared = self
             .inputs
             .input(&claimed.subject_id)?
-            .and_then(|spec| spec.format_hint);
+            .and_then(|spec| spec.declared_extension);
         super::commit_unsupported(tx, claimed, outcome, family, declared.as_deref())
             .map_err(|error| super::store_reason(&error))
     }

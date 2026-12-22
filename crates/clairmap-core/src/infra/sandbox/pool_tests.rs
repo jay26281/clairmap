@@ -446,6 +446,7 @@ pub(super) fn dispatch<'v>(
         input_sha256: input.sha256,
         input_len: input.len,
         format_hint: Some("txt".into()),
+        declared_extension: Some("txt".into()),
         limits: limits(spec.container),
         wall_clock,
         depth: 0,
@@ -901,6 +902,7 @@ fn kind_input(input: &Stored, subject_id: &str) -> Result<Option<InputSpec>, Rea
         plain_len: input.len,
         sha256,
         format_hint: Some("txt".into()),
+        declared_extension: Some("txt".into()),
         worker_kind: test_kind(kind),
         container: spec.container,
     }))
@@ -959,7 +961,8 @@ impl TreeInputs<'_> {
             object_id: input.object_id,
             plain_len: input.plain_len,
             sha256: input.sha256,
-            format_hint: input.format_hint,
+            format_hint: input.format_hint.clone(),
+            declared_extension: input.format_hint,
             worker_kind: kind,
             container: spec.container,
         }))

@@ -876,7 +876,7 @@ pub(crate) struct Identity<'a> {
     pub(crate) size: u64,
     /// 该 worker 种类登记的解析器及其版本。
     pub(crate) parsers: &'a [ParserInfo],
-    /// 声明扩展名（核心规范化过的 `format_hint`）。
+    /// 声明扩展名（核心按文件名规范化过的真实扩展名）。
     pub(crate) declared_extension: Option<&'a str>,
 }
 

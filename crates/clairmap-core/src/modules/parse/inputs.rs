@@ -54,6 +54,7 @@ impl<'a> SessionInputs<'a> {
             object_id: input.object_id,
             plain_len: input.plain_len,
             sha256: input.sha256,
+            declared_extension: format_hint.clone(),
             format_hint,
             worker_kind,
             container,
