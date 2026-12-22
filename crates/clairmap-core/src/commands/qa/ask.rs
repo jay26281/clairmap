@@ -4,7 +4,8 @@ mod answer;
 mod exchange;
 mod planning;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Range;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -17,6 +18,7 @@ use clairmap_contracts::{
     audit::{AuditAction, Outcome, Via},
     cli::{CommandAdvice, ErrorCode},
     llm_cmd::LlmKind,
+    location::SourceLocation,
     qa_cmd::*,
 };
 use serde_json::{Value, json};
@@ -634,6 +636,10 @@ pub(super) fn run(
             }
         });
         let mut run = Run {
+            scope: selected_documents(turn.about.as_ref()),
+            history: std::mem::take(&mut prompts.history),
+            trimmed_turns: 0,
+            trimmed_records: 0,
             engine,
             confirmed,
             current: params.current,
@@ -764,11 +770,56 @@ fn discard(turn: &mut QaTurn, reason: QaReason, status: QaTurnStatus) {
     turn.counts.citation_count = 0;
 }
 
+/// 本轮选中的资料。只有“关于”指向资料或原文选区时限定范围；提及、实体、关系和不带“关于”的提问不限。
+fn selected_documents(about: Option<&QaAbout>) -> Option<BTreeSet<String>> {
+    match about? {
+        QaAbout::Document { id } => Some(BTreeSet::from([id.clone()])),
+        QaAbout::SourceLocation { location } => {
+            Some(BTreeSet::from([document_of(location).to_owned()]))
+        }
+        QaAbout::SourceLocations { locations } => Some(
+            locations
+                .iter()
+                .map(|location| document_of(location).to_owned())
+                .collect(),
+        ),
+        QaAbout::Mention { .. } | QaAbout::Entity { .. } | QaAbout::Relation { .. } => None,
+    }
+}
+
+fn document_of(location: &SourceLocation) -> &str {
+    match location {
+        SourceLocation::Block { document_id, .. }
+        | SourceLocation::Provenance { document_id, .. }
+        | SourceLocation::Note { document_id, .. } => document_id,
+    }
+}
+
+/// 证据能否在本轮引用。按它引用的原文算属于哪份资料；定不出的，有选中范围时不算在内。
+fn in_scope(scope: Option<&BTreeSet<String>>, proof: &Proof) -> bool {
+    let Some(scope) = scope else {
+        return true;
+    };
+    let mut anchors = proof.location.iter().chain(&proof.row_locations).peekable();
+    if anchors.peek().is_none() {
+        return proof.source_type == QaSourceKind::Document && scope.contains(&proof.object_id);
+    }
+    anchors.all(|location| scope.contains(document_of(location)))
+}
+
+/// 一轮历史在来源表里占的位置，和随它发给模型的证据条数。
+struct HistoryTurn {
+    sources: Range<usize>,
+    records: usize,
+}
+
 struct PromptHistory {
     context: Vec<String>,
     messages: Vec<Value>,
     sources: Vec<Source>,
     gaps: Vec<QaGap>,
+    /// 与开头的历史消息一一对应，最早的在前。
+    history: VecDeque<HistoryTurn>,
 }
 
 impl PromptHistory {
@@ -785,7 +836,9 @@ impl PromptHistory {
             messages: Vec::new(),
             sources: Vec::new(),
             gaps: Vec::new(),
+            history: VecDeque::new(),
         };
+        let scope = selected_documents(turn.about.as_ref());
         let history_deadline = deadline.min(Instant::now() + Duration::from_secs(2));
         let mut remaining = (context_bytes(&turn.model) / 3).min(8192);
         // 停止或失败的轮没有交付答案，保留当时的上下文边界，但无需依赖废弃的尝试结果。
@@ -855,8 +908,14 @@ impl PromptHistory {
                 .map_err(storage)?
         };
         let mut seen = BTreeMap::new();
+        // 单元测试可按线程放开问答读库的期限（见 `test_support::ReadDeadline`），轮次之间的检查一并跟随。
+        #[cfg(test)]
+        let turn_deadline = crate::test_support::read_deadline(history_deadline);
+        #[cfg(not(test))]
+        let turn_deadline = Some(history_deadline);
         for id in ids.iter().take(8) {
-            if stop.load(Ordering::Relaxed) || Instant::now() >= history_deadline {
+            if stop.load(Ordering::Relaxed) || turn_deadline.is_some_and(|at| Instant::now() >= at)
+            {
                 push_gap(&mut result.gaps, QaGap::ContextTruncated);
                 break;
             }
@@ -871,7 +930,9 @@ impl PromptHistory {
             else {
                 continue;
             };
-            let sources = decode_sources(&old)?;
+            // 换了选中的资料之后，范围外的历史证据不发给模型，也不再作为本轮的依赖。
+            let mut sources = decode_sources(&old)?;
+            sources.retain(|source| in_scope(scope.as_ref(), &source.proof));
             let requested: Vec<_> = sources
                 .iter()
                 .map(|source| {
@@ -924,6 +985,7 @@ impl PromptHistory {
                 }
                 inherited.push(source);
             }
+            let record_count = records.len();
             let message = json!({"role":"user","content":json!({
                 "history_question":old.turn.question,"untrusted":true,"evidence":records
             }).to_string()});
@@ -936,7 +998,13 @@ impl PromptHistory {
             seen = prior;
             result.context.push(id.clone());
             result.messages.push(message);
+            let start = result.sources.len();
             result.sources.extend(inherited);
+            // 从新到旧处理，插到前面后最早的一轮排在最前。
+            result.history.push_front(HistoryTurn {
+                sources: start..result.sources.len(),
+                records: record_count,
+            });
         }
         if ids.len() > 8 {
             push_gap(&mut result.gaps, QaGap::ContextTruncated);
@@ -981,6 +1049,12 @@ struct Run<'a> {
     cancelled: Arc<AtomicBool>,
     sources: &'a mut Vec<Source>,
     gaps: Vec<QaGap>,
+    /// 本轮选中的资料；引用只能落在里面。
+    scope: Option<BTreeSet<String>>,
+    /// 还在请求里的历史轮次，最早的在前。
+    history: VecDeque<HistoryTurn>,
+    trimmed_turns: usize,
+    trimmed_records: usize,
 }
 
 enum Failure {
@@ -1023,6 +1097,7 @@ impl Run<'_> {
         events: &mut Events<'_>,
     ) -> Result<(), Failure> {
         self.plan(turn, messages, events)?;
+        self.report_trimmed_history();
         self.answer(turn, messages, events)?;
         self.checkpoint()?;
         Ok(())

@@ -2,11 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use clairmap_contracts::qa_cmd::*;
+use clairmap_contracts::{cli::CommandAdvice, qa_cmd::*};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Events, Failure, Run, Source, context_bytes, push_gap, visible};
+use super::{Events, Failure, Run, Source, context_bytes, in_scope, push_gap, visible};
 use crate::{commands::qa_tools::input::bounded_object, modules::llm::qa::Stream};
 
 const MAX_OUTPUT: usize = 32 * 1024;
@@ -32,13 +32,16 @@ struct Frames {
     segments: Vec<QaSegment>,
     kind: Option<QaAnswerKind>,
     insufficient: bool,
+    /// 因引用了选中范围外的原文而整段丢掉的段数。
+    out_of_scope: usize,
 }
 
 impl Frames {
+    /// `emit` 返回 `false` 表示这一段不能发布，整段丢掉并记证据不足。
     fn feed(
         &mut self,
         text: &str,
-        emit: &mut dyn FnMut(&QaSegment) -> Result<(), QaReason>,
+        emit: &mut dyn FnMut(&QaSegment) -> Result<bool, QaReason>,
     ) -> Result<(), QaReason> {
         self.bytes += text.len();
         if self.bytes > MAX_OUTPUT {
@@ -58,7 +61,7 @@ impl Frames {
     fn line(
         &mut self,
         row: &str,
-        emit: &mut dyn FnMut(&QaSegment) -> Result<(), QaReason>,
+        emit: &mut dyn FnMut(&QaSegment) -> Result<bool, QaReason>,
     ) -> Result<(), QaReason> {
         if self.kind.is_some() {
             return Err(QaReason::InvalidOutput);
@@ -83,8 +86,12 @@ impl Frames {
                     return Err(QaReason::InvalidOutput);
                 }
                 let segment = QaSegment { text, citation_ids };
-                emit(&segment)?;
-                self.segments.push(segment);
+                if emit(&segment)? {
+                    self.segments.push(segment);
+                } else {
+                    self.insufficient = true;
+                    self.out_of_scope += 1;
+                }
             }
             Frame::End { kind } => self.kind = Some(kind),
         }
@@ -94,7 +101,7 @@ impl Frames {
     // 只有传输与模型协议都正常结束时，才验证末尾无换行的一帧。
     fn seal(
         &mut self,
-        emit: &mut dyn FnMut(&QaSegment) -> Result<(), QaReason>,
+        emit: &mut dyn FnMut(&QaSegment) -> Result<bool, QaReason>,
     ) -> Result<QaAnswerKind, QaReason> {
         if !self.pending.is_empty() {
             let last = std::mem::take(&mut self.pending);
@@ -252,6 +259,17 @@ impl Run<'_> {
                         .collect();
                     turn.counts.citation_count = turn.citations.len() as u32;
                     turn.answer = Some(answer);
+                    // 缺口类型里只有“证据不足”，原因用提示带出。
+                    if frames.out_of_scope > 0 {
+                        let segments = frames.out_of_scope;
+                        self.engine.push_advice(
+                            CommandAdvice::new(
+                                "qa.citation_out_of_scope",
+                                format!("有 {segments} 段回答的引用不在选中的资料里，已整段去掉。"),
+                            )
+                            .with_param("segments", segments),
+                        );
+                    }
                     return Ok(());
                 }
                 Err(QaReason::InvalidOutput) if round == 0 && frames.segments.is_empty() => {}
@@ -261,7 +279,8 @@ impl Run<'_> {
         Err(QaReason::InvalidOutput.into())
     }
 
-    fn publish(&self, segment: &QaSegment, events: &mut Events<'_>) -> Result<(), QaReason> {
+    /// 句柄须本轮签发、原文仍有效、落在选中的资料里。范围外的返回 `false`，不发布。
+    fn publish(&self, segment: &QaSegment, events: &mut Events<'_>) -> Result<bool, QaReason> {
         self.checkpoint()?;
         let selected: Vec<Source> = segment
             .citation_ids
@@ -274,9 +293,16 @@ impl Run<'_> {
                     .ok_or(QaReason::InvalidOutput)
             })
             .collect::<Result<_, _>>()?;
+        if !selected
+            .iter()
+            .all(|source| in_scope(self.scope.as_ref(), &source.proof))
+        {
+            return Ok(false);
+        }
         super::check(self.tools, &selected, self.deadline, &self.cancelled)?;
         self.checkpoint()?;
-        events.segment(segment, &self.session.db, &self.cancelled)
+        events.segment(segment, &self.session.db, &self.cancelled)?;
+        Ok(true)
     }
 }
 

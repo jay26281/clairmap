@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 #[path = "qa_tests/accuracy.rs"]
 mod accuracy;
+#[path = "qa_tests/scope.rs"]
+mod scope;
 
 const KEYWORD: &str = "虚构验收节点";
 const QUESTION: &str = "虚构验收问题标记乙";
