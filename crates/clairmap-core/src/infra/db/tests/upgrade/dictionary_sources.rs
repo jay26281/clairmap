@@ -394,7 +394,8 @@ fn llm_006_sec_011_plt_011_undo_upgrade_stop_is_confirmed_and_audited() {
             assert!(engine.run_command(action, args.clone()).is_err());
             let mut confirmation = engine.confirmation(action, args.clone()).unwrap().unwrap();
             assert_eq!(confirmation.params["project"], upgraded.project_id);
-            assert!(confirmation.text.contains("将恢复 2 条"));
+            assert!(confirmation.text.contains("预计最多恢复 2 条"));
+            assert!(confirmation.text.contains("执行前"));
             assert!(!confirmation.text.contains(DELETED));
             confirmation.params["yes"] = json!(true);
             assert_eq!(command(&engine, action, confirmation.params)["restored"], 2);
@@ -433,6 +434,101 @@ fn llm_006_sec_011_plt_011_undo_upgrade_stop_is_confirmed_and_audited() {
             let listing = command(&engine, "llm.dictionary-list", args);
             assert_eq!(listing["upgrade"]["stopped"], 2);
             assert_eq!(listing["upgrade"]["restorable"], 0);
+            assert_eq!(listing["upgrade"]["message"], "升级停用了 2 条词条。");
+            let doctor = engine.run_command("doctor", json!({})).unwrap();
+            let finding = doctor.data["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["code"] == "MODEL_DICTIONARY_UPGRADE_STOPPED")
+                .unwrap();
+            assert_eq!(finding["message"], listing["upgrade"]["message"]);
+        }),
+        None,
+        None,
+    );
+}
+
+#[test]
+fn llm_006_sec_011_upgrade_undo_confirmation_allows_a_smaller_set() {
+    fn check(upgraded: &Upgraded, recollect_one: bool) {
+        let engine = upgraded.env.engine();
+        let other = upgraded.env.engine();
+        let project = &upgraded.project_id;
+        let action = "llm.dictionary-undo-upgrade";
+        let mut confirmation = engine
+            .confirmation(action, json!({"project":project}))
+            .unwrap()
+            .unwrap();
+        assert!(confirmation.text.contains("预计最多恢复 2 条"));
+        if recollect_one {
+            write_fixture(&upgraded.session.db, AuditAction::LlmQueueChange, |tx| {
+                extract::collect_model_dictionary_fixture(
+                    tx,
+                    LIVE_DOC,
+                    [(clairmap_contracts::ontology::EntityType::Person, DELETED)],
+                )?;
+                Ok(())
+            });
+            let list = command(&other, "llm.dictionary-list", json!({"project":project}));
+            assert_eq!(list["upgrade"]["restorable"], 1);
+            assert!(
+                list["upgrade"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("仍停用 1 条")
+            );
+        } else {
+            assert_eq!(
+                command(&other, action, json!({"project":project,"yes":true}))["restored"],
+                2
+            );
+        }
+        confirmation.params["yes"] = json!(true);
+        assert_eq!(
+            command(&engine, action, confirmation.params)["restored"],
+            u64::from(recollect_one)
+        );
+        let list = command(&other, "llm.dictionary-list", json!({"project":project}));
+        assert_eq!(list["upgrade"]["message"], "升级停用了 2 条词条。");
+    }
+    let checks: [fn(&Upgraded); 2] = [
+        |upgraded| check(upgraded, true),
+        |upgraded| check(upgraded, false),
+    ];
+    for check in checks {
+        super::run_point_with_legacy(OLD, Some(seed_all_cases), Some(check), None, None);
+    }
+}
+
+#[test]
+fn llm_006_upgrade_notice_keeps_stale_hint_when_dictionary_is_full() {
+    super::run_point_with_legacy(
+        OLD,
+        Some(seed_screenshot_case),
+        Some(|upgraded| {
+            write_fixture(&upgraded.session.db, AuditAction::LlmQueueChange, |tx| {
+                let words: Vec<_> = (0..128).map(|i| format!("name-{i:03}")).collect();
+                let terms = words.iter().map(|word| {
+                    (
+                        clairmap_contracts::ontology::EntityType::Person,
+                        word.as_str(),
+                    )
+                });
+                assert_eq!(
+                    extract::collect_model_dictionary_fixture(tx, LIVE_DOC, terms)?,
+                    128
+                );
+                Ok(())
+            });
+            let list = command(
+                &upgraded.env.engine(),
+                "llm.dictionary-list",
+                json!({"project":upgraded.project_id}),
+            );
+            assert_eq!(list["upgrade"]["restorable"], 0);
+            let message = list["upgrade"]["message"].as_str().unwrap();
+            assert!(message.contains("仍停用 1 条") && message.contains("extract run --stale"));
         }),
         None,
         None,

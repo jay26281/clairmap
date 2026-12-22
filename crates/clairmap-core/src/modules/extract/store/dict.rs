@@ -309,6 +309,22 @@ pub(crate) fn upgrade_stopped_model_terms(
     )
 }
 
+/// 仅供提示统计。可恢复数量受词表容量等条件限制，不能据此判断是否仍有停用词条。
+pub(crate) fn upgrade_stop_notice_keys(
+    view: &Query<'_>,
+    dictionary: &str,
+    revision: i64,
+    client: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT term_key FROM ext_model_dict_source WHERE dict_id=?1
+         AND created_hlc=?2 AND created_by=?3 AND updated_hlc IS NULL
+         AND deleted=1 AND source_deleted=1",
+        &[dictionary.into(), revision.into(), client.into()],
+        |row| row.get_text(0),
+    )
+}
+
 pub(crate) struct LegacyDictionaryRevision {
     pub(crate) created_hlc: i64,
     pub(crate) created_by: String,

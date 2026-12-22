@@ -51,11 +51,31 @@ pub(crate) fn model_dictionary_upgrade_notice(
         return Ok(None);
     };
     let plan = plan(view, &stop)?;
+    let mut remaining = 0;
+    for spec in MODEL_DICTIONARIES {
+        let enabled: BTreeSet<_> = read_model_dictionary(view, spec)?
+            .into_iter()
+            .flat_map(|(dictionary, _)| dictionary.entries)
+            .filter_map(|entry| model_term_key(&entry.key))
+            .collect();
+        remaining += store::upgrade_stop_notice_keys(view, spec.1, stop.revision, &stop.client)?
+            .into_iter()
+            .filter(|key| !enabled.contains(key))
+            .count() as u64;
+    }
     Ok(Some(LlmModelDictionaryUpgrade::new(
         stop.stopped,
+        remaining,
         plan.restoring().count() as u64,
         project_id,
     )))
+}
+
+pub(crate) fn model_dictionary_upgrade_receipt(
+    view: &Query<'_>,
+    project_id: &str,
+) -> Result<Option<clairmap_contracts::cli::CommandAdvice>, SqlError> {
+    Ok(read(view)?.map(|stop| LlmModelDictionaryUpgrade::first_advice(stop.stopped, project_id)))
 }
 
 #[derive(Default)]

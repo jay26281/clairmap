@@ -48,7 +48,12 @@ fn access_error(id: &Value, error: CommandError) -> Value {
 }
 
 fn tool_error(error: CommandError) -> Value {
-    let safe = json!({"code":error.code,"message":error.message});
+    let mut safe = json!({"code":error.code,"message":error.message});
+    if let Some(advice) = error.advice
+        && advice.code == clairmap_contracts::llm_cmd::MODEL_DICTIONARY_UPGRADE_ADVICE
+    {
+        safe["advice"] = json!([advice]);
+    }
     json!({"isError":true, "content":[{"type":"text", "text":safe.to_string()}]})
 }
 

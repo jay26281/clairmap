@@ -34,7 +34,8 @@ mod upgrade_stop;
 
 use evidence::{LegacyEvidence, legacy_evidence_gate};
 pub(crate) use upgrade_stop::{
-    model_dictionary_upgrade_notice, plan_model_dictionary_upgrade_undo,
+    model_dictionary_upgrade_notice, model_dictionary_upgrade_receipt,
+    plan_model_dictionary_upgrade_undo,
 };
 
 use super::ruleset::{SignatureState, dictionary_signature_state};

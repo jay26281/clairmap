@@ -23,7 +23,8 @@ const afterRevoke = { ok: true, data: { revoked: true } };
 
 // REQ: LLM-006, SEC-011
 test("桌面提示升级停用与重抽，并通过确认命令撤回", async () => {
-  const advice = "升级停用了 1 条词条。已有的命中要 extract run --stale 后才退役。";
+  const history = "升级停用了 1 条词条。";
+  const stale = "已有的命中要 extract run --stale 后才退役。";
   const reanalyze = "可重新分析原资料收回仍在用的词条。";
   let restored = false;
   let read = false;
@@ -33,7 +34,7 @@ test("桌面提示升级停用与重抽，并通过确认命令撤回", async ()
       const upgrade = read ? {
         stopped: 1,
         restorable: restored ? 0 : 1,
-        message: advice,
+        message: restored ? history : `${history}${stale}`,
         fix: restored ? reanalyze : "运行 clairmap llm dictionary-undo-upgrade --project project 并确认。",
       } : undefined;
       read = true;
@@ -51,7 +52,8 @@ test("桌面提示升级停用与重抽，并通过确认命令撤回", async ()
     expect(findButton(root, label)).toBeUndefined();
     await vi.advanceTimersByTimeAsync(10000);
     await tick();
-    expect(root.textContent).toContain(advice);
+    expect(root.textContent).toContain(history);
+    expect(root.textContent).toContain(stale);
     expect(root.textContent).not.toContain("--project project");
     const button = findButton(root, label);
     expect(button).toBeDefined();
@@ -61,6 +63,8 @@ test("桌面提示升级停用与重抽，并通过确认命令撤回", async ()
     expect(pushNotice).toHaveBeenCalledWith("已恢复 1 条升级时停用的词条。", { sticky: false });
     expect(findButton(root, label)).toBeUndefined();
     expect(root.textContent).toContain(reanalyze);
+    expect(root.textContent).toContain(history);
+    expect(root.textContent).not.toContain(stale);
   });
 });
 

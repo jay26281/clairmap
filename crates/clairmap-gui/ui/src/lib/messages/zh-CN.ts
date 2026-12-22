@@ -732,6 +732,8 @@ export const zhCN = {
   "nav.analysis": "语义分析",
   "nav.qa": "问答",
   "notice.extract": "重新整理图谱",
+  "notice.dictionaryUpgradeStopped": "升级停用了 {count} 条词条。可在模型词表查看详情。",
+  "notice.dictionaryUpgraded": "可在模型词表查看升级结果。",
   "notice.backfill": "补建图谱",
   "notice.models": "去模型设置",
   "notice.test.quick": "测试连通",

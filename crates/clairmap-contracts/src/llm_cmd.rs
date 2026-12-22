@@ -967,17 +967,47 @@ pub struct LlmModelDictionaryUpgrade {
     pub fix: String,
 }
 
+pub const MODEL_DICTIONARY_UPGRADE_ADVICE: &str = "MODEL_DICTIONARY_UPGRADE_STOPPED";
+pub const UPGRADE_UNDO_MAY_SHRINK: &str = "执行前若别处已改动词条，实际恢复数可能减少。";
+
 impl LlmModelDictionaryUpgrade {
-    pub fn new(stopped: u64, restorable: u64, project: &str) -> Self {
+    const STALE_HINT: &str = "已有的命中要 extract run --stale 后才退役。";
+
+    fn undo_command(project: &str) -> String {
+        format!("clairmap llm dictionary-undo-upgrade --project {project}")
+    }
+
+    pub fn first_advice(stopped: u64, project: &str) -> crate::cli::CommandAdvice {
+        let undo = Self::undo_command(project);
+        crate::cli::CommandAdvice::new(
+            MODEL_DICTIONARY_UPGRADE_ADVICE,
+            format!(
+                "升级停用了 {stopped} 条词条。运行 {undo} 并确认可撤回。{}",
+                Self::STALE_HINT
+            ),
+        )
+        .with_param("project", project)
+        .with_param("stopped", stopped)
+    }
+
+    pub fn new(stopped: u64, remaining: u64, restorable: u64, project: &str) -> Self {
+        let mut message = format!("升级停用了 {stopped} 条词条。");
+        if remaining > 0 {
+            use std::fmt::Write;
+            let _ = write!(
+                message,
+                "其中仍停用 {remaining} 条。这些词条{}",
+                Self::STALE_HINT
+            );
+        }
         Self {
             stopped,
             restorable,
-            message: format!(
-                "升级停用了 {stopped} 条词条。已有的命中要 extract run --stale 后才退役。"
-            ),
+            message,
             fix: if restorable > 0 {
+                let undo = Self::undo_command(project);
                 format!(
-                    "运行 clairmap llm dictionary-undo-upgrade --project {project} 并确认，可恢复其中 {restorable} 条为来源未知。也可重新分析原资料收回词条。"
+                    "运行 {undo} 并确认，预计最多恢复 {restorable} 条为来源未知。{UPGRADE_UNDO_MAY_SHRINK}也可重新分析原资料收回词条。"
                 )
             } else {
                 "可重新分析原资料收回仍在用的词条。".into()

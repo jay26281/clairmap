@@ -3,6 +3,7 @@
 // 普通文字提示（如主密钥的位置与备份建议）照原文显示、不自动消失。
 
 import type { CommandAdvice } from "./ipc";
+import { t } from "./i18n";
 
 /** 提示条上可以做的事。 */
 export type NoticeAction =
@@ -41,6 +42,13 @@ function text(advice: CommandAdvice, key: string): string | undefined {
 export function presentAdvice(advice: CommandAdvice): PresentedNotice {
   const config = text(advice, "config");
   switch (advice.code) {
+    case "MODEL_DICTIONARY_UPGRADE_STOPPED": {
+      const count = advice.params?.stopped;
+      const message = typeof count === "number"
+        ? t("notice.dictionaryUpgradeStopped", { count })
+        : t("notice.dictionaryUpgraded");
+      return { key: advice.code, text: message, sticky: false };
+    }
     case "graph.projection_updated":
       return { key: "graph", text: advice.message, sticky: false };
     case "graph.republish_stale":

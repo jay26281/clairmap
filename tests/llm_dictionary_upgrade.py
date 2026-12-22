@@ -560,14 +560,152 @@ def recollect_upgrade_stopped(project, new_cli):
     undone = project.snapshot(project.root.parent / "normal-ops-undo")
     assert undone.run("llm", "dictionary-undo-upgrade", "--yes")["restored"] == 1
     assert undone.upgrade(new_cli)[NAME]["reason"] == "来源未知"
+    assert undone.run("llm", "dictionary-list")["upgrade"]["message"] == "升级停用了 1 条词条。"
     assert undone.scan("撤回升级停用") == {NAME}
     assert project.import_(path) == document
     assert not project.upgrade(new_cli)[NAME]["enabled"]
     project.collect(document)
     listing = project.run("llm", "dictionary-list")
     assert listing["upgrade"]["restorable"] == 0
+    assert listing["upgrade"]["message"] == "升级停用了 1 条词条。"
     term, = [row for row in listing["items"] if row["text"] == NAME]
     assert term["enabled"] and not term.get("reason") and project.scan("重做分析后") == {NAME}
+
+
+UPGRADE_ADVICE = "MODEL_DICTIONARY_UPGRADE_STOPPED"
+
+
+def assert_upgrade_advice(envelope, project_id):
+    matches = [item for item in envelope.get("advice", []) if item["code"] == UPGRADE_ADVICE]
+    assert len(matches) == 1, "首次回执应带一条独立升级提示"
+    notice = matches[0]
+    assert notice["params"]["stopped"] == 1
+    assert notice["params"]["project"] == project_id
+    assert f"llm dictionary-undo-upgrade --project {project_id}" in notice["message"], "首次回执缺撤回命令"
+    assert "extract run --stale" in notice["message"] and NAME not in notice["message"]
+
+
+def upgrade_receipts(project, new_cli):
+    document = project.import_(project.table("升级回执来源"))
+    project.collect(document, classify=False)
+    project.delete(document)
+    project_id = project.run("project", "list")["current_id"]
+    for command in (["doc", "list"], ["llm", "queue", "--all"]):
+        branch = project.snapshot(project.root.parent / f"receipt-{command[0]}")
+        args = [new_cli, *command, "--json"]
+        first = subprocess.run(args, env=branch.env, capture_output=True, text=True, check=True, timeout=120)
+        second = subprocess.run(args, env=branch.env, capture_output=True, text=True, check=True, timeout=120)
+        assert_upgrade_advice(json.loads(first.stdout), project_id)
+        assert "升级停用了" not in first.stderr
+        assert "advice" not in json.loads(second.stdout)
+    for as_json in (False, True):
+        branch = project.snapshot(project.root.parent / f"receipt-{as_json}")
+        args = [new_cli, "llm", "dictionary-undo-upgrade", "--project", project_id, "--yes"]
+        if as_json:
+            args.append("--json")
+        first = subprocess.run(args, env=branch.env, capture_output=True, text=True, check=True, timeout=120)
+        second = subprocess.run(args, env=branch.env, capture_output=True, text=True, check=True, timeout=120)
+        if as_json:
+            packet = json.loads(first.stdout)
+            assert packet["data"] == {"restored": 1}
+            assert_upgrade_advice(packet, project_id)
+            assert "升级停用了" not in first.stderr
+            packet = json.loads(second.stdout)
+            assert packet["data"] == {"restored": 0} and "advice" not in packet
+        else:
+            assert "已恢复 1 条" in first.stdout and "升级停用了" not in first.stdout
+            assert "升级停用了 1 条" in first.stderr and "extract run --stale" in first.stderr
+            assert f"llm dictionary-undo-upgrade --project {project_id}" in first.stderr, "首次文本回执缺撤回命令"
+            assert "升级停用了" not in second.stderr
+    branch = project.snapshot(project.root.parent / "receipt-conflict")
+    reply = subprocess.run([new_cli, "llm", "dictionary-undo-upgrade", "--yes", "--json",
+                            "--project", project_id, "--if-plan", "stale"],
+                           env=branch.env, text=True, capture_output=True, timeout=120)
+    packet = json.loads(reply.stdout)
+    assert reply.returncode != 0 and "data" not in packet
+    assert_upgrade_advice(packet, project_id)
+
+
+def upgrade_mcp_receipts(project, new_cli):
+    document = project.import_(project.table("协议回执来源"))
+    project.collect(document, classify=False)
+    project.delete(document)
+    project_id = project.run("project", "list")["current_id"]
+    config = Path(project.env["CLAIRMAP_DATA_DIR"]) / "config.toml"
+    with config.open("a", encoding="utf-8") as stream:
+        stream.write(f"\n[mcp.clients.upgrade_fixture]\nprojects = [{json.dumps(project_id)}]\n")
+    confirm_cli(project, "config", "set", "mcp.plaintext_confirmed", "true")
+    for version in ("2025-11-25", "2026-07-28"):
+        for background in (False, True):
+            branch = project.snapshot(project.root.parent / f"mcp-{version}-{background}")
+            with subprocess.Popen([new_cli, "mcp", "--client", "upgrade_fixture"], env=branch.env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    check_mcp_upgrade(child, version, project_id, background)
+                    child.stdin.close()
+                    assert child.wait(timeout=30) == 0
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+            branch.cli = new_cli
+            events = branch.run("log", "query", "--via", "mcp", "--action", "rule_change")["events"]
+            assert [row["detail"]["restored"] for row in events
+                    if row["detail"]["op"] == "model_dictionary_undo_upgrade"] == [0, 1]
+            assert branch.scan("协议撤回后") == {NAME}
+
+
+def check_mcp_upgrade(child, version, project_id, background):
+    next_id = 0
+
+    def send(frame):
+        child.stdin.write(json.dumps({"jsonrpc": "2.0", **frame}).encode() + b"\n")
+        child.stdin.flush()
+
+    def rpc(method, params):
+        nonlocal next_id
+        next_id += 1
+        if version == "2026-07-28":
+            params["_meta"] = {"io.modelcontextprotocol/protocolVersion": version,
+                               "io.modelcontextprotocol/clientCapabilities": {},
+                               "io.modelcontextprotocol/clientInfo": {"name": "fixture", "version": "1"}}
+        send({"method": method, "id": next_id, "params": params})
+        assert select.select([child.stdout], [], [], 35)[0], "等候 MCP 回执超时"
+        frame = json.loads(child.stdout.readline())
+        assert frame["id"] == next_id
+        return frame["result"]
+
+    def call(name, **args):
+        reply = rpc("tools/call", {"name": name, "arguments": {"project": project_id, **args}})
+        packet = reply["structuredContent"]
+        assert json.loads(reply["content"][0]["text"]) == packet
+        return packet
+
+    if version == "2025-11-25":
+        assert rpc("initialize", {"protocolVersion": version, "capabilities": {},
+                                  "clientInfo": {"name": "fixture", "version": "1"}})["protocolVersion"] == version
+        send({"method": "notifications/initialized"})
+    else:
+        assert version in rpc("server/discover", {})["supportedVersions"]
+    if background:
+        launch = call("ingest_path", file_name="fixture.txt", content_base64="Zml4dHVyZQo=")
+        assert "advice" not in launch
+        job_id = launch["data"]["job_id"]
+        for _ in range(60):
+            first = call("job_status", job_id=job_id)
+            if first["data"]["job"]["state"] != "running":
+                break
+            time.sleep(0.25)
+        assert first["data"]["job"]["state"] == "completed"
+        assert_upgrade_advice(first, project_id)
+        assert "advice" not in call("job_status", job_id=job_id)
+    else:
+        first = call("llm_dictionary_revoke_unknown", unknown_only=True, yes=True)
+        assert first["data"]["stopped_unknown"] == 0
+        assert_upgrade_advice(first, project_id)
+    first = call("llm_dictionary_undo_upgrade", yes=True)
+    assert first["data"] == {"restored": 1} and "advice" not in first
+    again = call("llm_dictionary_undo_upgrade", yes=True)
+    assert again["data"] == {"restored": 0} and "advice" not in again
 
 
 def same_named_projects(project, new_cli):
@@ -712,9 +850,9 @@ def structured_body(project, new_cli):
     check_accepted_uncertainty(project, new_cli, original, 2)
 
 
-def save_template_with_confirmation(project, document, candidate):
+def confirm_cli(project, *args):
     master, terminal = pty.openpty()
-    command = [project.cli, "llm", "template-save", document, candidate, "--drop-column", "2"]
+    command = [project.cli, *args]
     try:
         with subprocess.Popen(command, env=project.env, stdin=terminal, stdout=terminal, stderr=terminal) as child:
             os.close(terminal)
@@ -733,7 +871,7 @@ def save_template_with_confirmation(project, document, candidate):
                         os.write(master, b"yes\n")
                         break
                 else:
-                    raise AssertionError("等待模板保存确认超时")
+                    raise AssertionError("等待 CLI 确认超时")
                 assert "输入 yes".encode() in output
                 assert child.wait(timeout=45) == 0
             finally:
@@ -754,7 +892,7 @@ def dropped_template_column(project, new_cli):
     candidates = project.run("llm", "candidates", doc)["candidates"]
     headers = [row for row in candidates if row["task"] == "header_map"]
     assert len(headers) == 2
-    save_template_with_confirmation(project, doc, headers[0]["candidate_id"])
+    confirm_cli(project, "llm", "template-save", doc, headers[0]["candidate_id"], "--drop-column", "2")
     path.write_text(f"经办人,候补人\n{CONTROL},{NAME}\n", encoding="utf-8")
     retained = project.import_(path)
     project.analyze(retained, "classify")
@@ -830,6 +968,8 @@ CASES = {
     "normal-analysis-republish": partial(normal_operations, operation="analysis-republish"),
     "normal-migration": partial(normal_operations, operation="migration"),
     "normal-recollect-upgrade-stopped": recollect_upgrade_stopped,
+    "upgrade-receipts": upgrade_receipts,
+    "upgrade-mcp-receipts": upgrade_mcp_receipts,
     "same-named-projects": same_named_projects,
     "promoted-default-project": promoted_default_project,
     "same-named-new-projects": same_named_projects,
@@ -895,6 +1035,8 @@ CORE_CASES = {
     "旧库截图命中与在用对照": "old_table_deleted_before_upgrade_does_not_match_screenshot",
     "升级后的未知计数提示": "unknown_source_notice_after_upgrade",
     "撤回升级停用的确认与审计": "undo_upgrade_stop_is_confirmed_and_audited",
+    "别处先重收或撤回，确认范围缩小": "upgrade_undo_confirmation_allows_a_smaller_set",
+    "词表满额仍提示未撤回词条重抽": "upgrade_notice_keeps_stale_hint_when_dictionary_is_full",
     "后来单独撤销的词条不可由升级撤回复活": "undo_upgrade_stop_never_overrides_a_later_dictionary_revoke",
     "补登途中退出": "reopen_after_interrupted_source_backfill",
     "写入停用后退出": "reopen_after_interrupted_source_backfill",

@@ -1282,8 +1282,9 @@ fn dictionary_undo_upgrade_confirmation(
     let count = plan.restoring().count();
     Ok(Confirmation {
         text: format!(
-            "项目 {} 将恢复 {count} 条升级时停用的旧词条，登记为来源未知，可能重新产生抽取命中。",
-            record.id
+            "项目 {} 预计最多恢复 {count} 条升级时停用的旧词条，登记为来源未知，可能重新产生抽取命中。{}",
+            record.id,
+            clairmap_contracts::llm_cmd::UPGRADE_UNDO_MAY_SHRINK
         ),
         params: json!({"project": record.id, "yes": params.yes, "if_plan": if_plan}),
     })

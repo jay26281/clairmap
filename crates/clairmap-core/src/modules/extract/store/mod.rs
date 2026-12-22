@@ -29,7 +29,8 @@ pub(super) use self::dict::{
     discard_unknown_model_sources, legacy_dictionary_reset, legacy_dictionary_revision,
     legacy_dictionary_source_documents, legacy_model_publication_paths, legacy_model_publications,
     model_term_removals, model_term_statuses, retire_model_sources, unknown_model_term_count,
-    unknown_model_terms_to_stop, upgrade_stopped_model_terms, upsert_dict, upsert_model_source,
+    unknown_model_terms_to_stop, upgrade_stop_notice_keys, upgrade_stopped_model_terms,
+    upsert_dict, upsert_model_source,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use self::mention::write_mentions;

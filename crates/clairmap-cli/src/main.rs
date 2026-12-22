@@ -567,11 +567,10 @@ fn engine_command(
     stderr.extend(
         notice_advice
             .iter()
-            .filter(|item| {
-                !matches!(
-                    item.code.as_str(),
-                    "HIGH_THROUGHPUT_ON" | "HIGH_THROUGHPUT_ENV"
-                )
+            .filter(|item| match item.code.as_str() {
+                "HIGH_THROUGHPUT_ON" | "HIGH_THROUGHPUT_ENV" => false,
+                clairmap_contracts::llm_cmd::MODEL_DICTIONARY_UPGRADE_ADVICE => !context.json,
+                _ => true,
             })
             .map(|item| format!("{}\n", advice::text(item))),
     );

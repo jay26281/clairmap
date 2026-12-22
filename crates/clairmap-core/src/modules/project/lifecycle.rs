@@ -29,12 +29,14 @@
 //! 全部生命周期操作都要持有 [`LifecycleLock`]：调用方传入锁的引用，证明没有别的进程在同时处理项目，
 //! 这也是“`creating` 的项目一定是崩溃留下的”这一判断的依据。
 
+use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clairmap_contracts::audit::{AuditAction, Via};
+use clairmap_contracts::cli::CommandAdvice;
 use sha2::{Digest, Sha256};
 
 use super::error::ProjectError;
@@ -149,6 +151,23 @@ fn open_db_with_keys(
     open_db_with_timeout(env, dir, keys, project_id, None)
 }
 
+thread_local! {
+    static UPGRADE_ADVICE: RefCell<Option<Vec<CommandAdvice>>> = const { RefCell::new(None) };
+}
+
+/// MCP 请求和后台导入共用运行时，升级回执随实际执行的请求或任务交付。
+pub(crate) fn capture_upgrade_advice<T>(operation: impl FnOnce() -> T) -> (T, Vec<CommandAdvice>) {
+    struct Restore(Option<Vec<CommandAdvice>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            UPGRADE_ADVICE.replace(self.0.take());
+        }
+    }
+    let _restore = Restore(UPGRADE_ADVICE.replace(Some(Vec::new())));
+    let result = operation();
+    (result, UPGRADE_ADVICE.take().unwrap_or_default())
+}
+
 fn open_db_with_timeout(
     env: &ProjectEnv<'_>,
     dir: &Path,
@@ -177,20 +196,20 @@ fn open_db_with_timeout(
             "ext",
             crate::modules::extract::MODEL_DICTIONARY_SOURCE_VERSION,
         )
-        && let Ok(Some(notice)) = db
-            .read(|view| crate::modules::extract::model_dictionary_upgrade_notice(view, project_id))
+        && let Ok(Some(receipt)) = db.read(|view| {
+            crate::modules::extract::model_dictionary_upgrade_receipt(view, project_id)
+        })
     {
-        advice
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(
-                clairmap_contracts::cli::CommandAdvice::new(
-                    "MODEL_DICTIONARY_UPGRADE_STOPPED",
-                    notice.message,
-                )
-                .with_param("project", project_id)
-                .with_param("stopped", notice.stopped),
-            );
+        UPGRADE_ADVICE.with_borrow_mut(|current| {
+            if let Some(current) = current {
+                current.push(receipt);
+            } else {
+                advice
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(receipt);
+            }
+        });
     }
     Ok(db)
 }
