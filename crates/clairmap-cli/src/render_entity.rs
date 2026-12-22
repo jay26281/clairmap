@@ -154,6 +154,7 @@ fn render_show(data: &Value) -> Option<String> {
     let result: EntityShow = serde_json::from_value(data.clone()).ok()?;
     let mut out = projection_header(result.projection);
     entity_summary(&mut out, &result.entity);
+    recovery_hint(&mut out, &result);
     if let Some(requested_id) = &result.requested_id {
         let _ = writeln!(out, "  请求的实体 ID：{}", safe_display(requested_id));
     }
@@ -215,6 +216,29 @@ fn render_show(data: &Value) -> Option<String> {
     Some(out)
 }
 
+/// 人工登记的实体没有别的来源可重建；提及还在时，重抽那一份资料会重新核对证据。
+fn recovery_hint(out: &mut String, shown: &EntityShow) {
+    if !shown.entity.retired || shown.entity.identity_kind != EntityIdentityKind::ManualSoft {
+        return;
+    }
+    let documents: std::collections::BTreeSet<_> = shown
+        .evidence
+        .iter()
+        .map(|item| item.document_id.as_str())
+        .collect();
+    if documents.is_empty() {
+        return;
+    }
+    out.push_str("  资料没改过、提及还在的，重抽这份资料可以找回：\n");
+    for document in documents {
+        let _ = writeln!(
+            out,
+            "    clairmap extract run --doc {}",
+            safe_display(document)
+        );
+    }
+}
+
 fn entity_summary(out: &mut String, entity: &EntitySummary) {
     let _ = writeln!(
         out,
@@ -225,9 +249,17 @@ fn entity_summary(out: &mut String, entity: &EntitySummary) {
         retired_label(entity.retired),
         safe_display(&entity.label),
     );
-    write_summary_meta(
+    let state = if entity.retired {
+        format!(
+            "已退役，没有有效证据（人工状态：{}）",
+            state_label(entity.state)
+        )
+    } else {
+        state_label(entity.state).to_string()
+    };
+    write_meta(
         out,
-        entity.state,
+        &state,
         &entity.sources,
         entity.confidence,
         entity.evidence_count,
@@ -317,6 +349,14 @@ fn source_label(source: Source) -> &'static str {
     }
 }
 
+fn state_label(state: Status) -> &'static str {
+    match state {
+        Status::Candidate => "候选",
+        Status::Confirmed => "已确认",
+        Status::Rejected => "已驳回",
+    }
+}
+
 pub(super) fn write_summary_meta(
     out: &mut String,
     state: Status,
@@ -324,11 +364,16 @@ pub(super) fn write_summary_meta(
     confidence: f32,
     evidence_count: u64,
 ) {
-    let state = match state {
-        Status::Candidate => "候选",
-        Status::Confirmed => "已确认",
-        Status::Rejected => "已驳回",
-    };
+    write_meta(out, state_label(state), sources, confidence, evidence_count);
+}
+
+fn write_meta(
+    out: &mut String,
+    state: &str,
+    sources: &[Source],
+    confidence: f32,
+    evidence_count: u64,
+) {
     let sources = if sources.is_empty() {
         "—".to_string()
     } else {
@@ -451,6 +496,51 @@ mod tests {
         assert!(selection.contains("选择的类型："));
         assert!(selection.contains("选择的提及 ID：men_selected"));
         assert!(selection.contains("选择操作 ID：operation"));
+    }
+
+    #[test]
+    fn ers_005_retired_entity_says_so_and_names_the_recovery_command() {
+        let render = |kind: &str, retired: bool| {
+            text(
+                "entity.show",
+                &json!({
+                    "entity": {
+                        "id": "ent_1",
+                        "type": "person",
+                        "identity_kind": kind,
+                        "label": "林知遥",
+                        "state": "confirmed",
+                        "sources": ["model", "human"],
+                        "confidence": 1.0,
+                        "evidence_count": 1,
+                        "retired": retired,
+                    },
+                    "evidence": [{
+                        "mention_id": "men_1",
+                        "document_id": "doc_1",
+                        "parts": [],
+                        "role": "direct",
+                        "source": "model",
+                        "evidence_generation": 1,
+                        "payload_revision": {"wall_ms": 100, "counter": 3},
+                        "retired": retired,
+                        "unavailable": false,
+                    }],
+                    "aliases": [],
+                    "members": [],
+                    "projection": {"state": "current"},
+                }),
+            )
+        };
+        let command = "clairmap extract run --doc doc_1";
+        let out = render("manual_soft", true);
+        assert!(out.contains("状态：已退役，没有有效证据（人工状态：已确认）"));
+        assert!(out.contains(command));
+        let live = render("manual_soft", false);
+        assert!(live.contains("状态：已确认；"));
+        assert!(!live.contains("退役") && !live.contains(command));
+        // 自动身份随抽取重建，不给找回命令。
+        assert!(!render("deterministic", true).contains(command));
     }
 
     #[test]
