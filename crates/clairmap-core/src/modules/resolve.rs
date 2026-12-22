@@ -9,6 +9,9 @@ mod manual;
 mod publish;
 mod read;
 mod replay;
+mod split_successor;
+#[cfg(test)]
+mod split_successor_tests;
 mod store;
 #[cfg(test)]
 mod test_support;
@@ -20,13 +23,14 @@ pub(super) use publish::{
     Assignment, DocProjectionInput, VerifiedAnchor, current_identities, project_document,
     projection_budget_exceeded, refresh_replay,
 };
-pub(crate) use read::entities_at_mention;
 pub(crate) use read::entity_stats_page;
 pub(crate) use read::{
     EntityFilter, EntityPredicate, EntityRanking, EvidenceFilter, LiveEntityFilter, Page,
     PageBudget, Position, ReadError, ReadResult, Snapshot, canonical_id, entity_detail,
-    entity_page_with, fold_entity_query, live_entity_page, ranked_entity_page,
+    entity_page_with, fold_entity_query, live_entity_page, prime_risk_labels, ranked_entity_page,
+    risk_assignments, risk_label, risk_members,
 };
+pub(in crate::modules) use read::{LocationGroup, LocationGroupKind, entities_at_mention};
 pub(super) use read::{
     MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, PublishedDocument, Support, collect_page, endpoint,
     full_id, inspect_supports, live_relation_endpoint, prime_live_relation_endpoints, sources,
@@ -37,6 +41,9 @@ pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
 pub(crate) use read::{entities_for_documents, entity_page};
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
+pub(crate) use split_successor::{REASSIGNED_ID_ADVICE, SplitId, check_split_id};
+#[cfg(test)]
+pub(crate) use split_successor_tests::{split_pair, split_pair_losing_successor};
 #[cfg(test)]
 pub(crate) use test_support::{FIXTURE_LEGACY, seed_named_peer, seed_read_fixture, seed_read_peer};
 
@@ -66,12 +73,15 @@ pub(super) fn decision_error(error: DecisionError) -> EntityDecisionError {
     }
 }
 
-/// 仅用本机派生索引限定待复核的文档，不把已发布身份当作重放输入。
+/// 先从已验签的重放结果核实选择器，再用派生索引限定待复核的文档。
 pub(super) fn decision_documents(
     view: &crate::infra::db::Query<'_>,
+    ids: &crate::infra::ids::HmacIds,
     intent: &EntityIntent,
+    replay: &Replay,
+    current: bool,
 ) -> Result<Vec<String>, EntityDecisionError> {
-    let ids = match intent {
+    let requested = match intent {
         EntityIntent::Merge { a, b } | EntityIntent::CannotLink { a, b } => {
             vec![a.as_str(), b.as_str()]
         }
@@ -82,7 +92,18 @@ pub(super) fn decision_documents(
         | EntityIntent::AliasRemove { id, .. } => vec![id.as_str()],
         EntityIntent::Create { .. } | EntityIntent::SelectMention { .. } => Vec::new(),
     };
-    let docs = store::decision_documents(view, &ids)?;
+    // 在展开文档前拒绝已迁出或尚未获准的存疑编号。获准的操作仍受预算和写入复核约束。
+    if !replay.split_history.is_empty() {
+        for &id in &requested {
+            let basis = store::lookup(view, id)?;
+            if let Some(split) = split_successor::classify(view, ids, replay, id, basis.as_ref())?
+                && !split.permits(current)
+            {
+                return Err(EntityDecisionError::SplitId(split));
+            }
+        }
+    }
+    let docs = store::decision_documents(view, &requested)?;
     if docs.len() > 64 {
         return Err(EntityDecisionError::Budget);
     }

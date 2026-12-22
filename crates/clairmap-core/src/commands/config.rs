@@ -1,7 +1,7 @@
 //! 配置命令：`config get`、`config set`、`config unset`、`config list`
 //! （ARC-013 的全局文件层与本机层面的读取、SEC-012、LOG-001；规则全文见 docs/specs/command-api.md 第 11 节）。
 //!
-//! 读取只看本机层面（缺省、数据目录里的 `config.toml`、环境变量 `CLAIRMAP_…`），不含项目层，不需要主密钥与全局库
+//! 配置值只按本机层面计算（缺省、数据目录里的 `config.toml`、环境变量 `CLAIRMAP_…`），不需要主密钥与全局库
 //! （所以不会触发初始化）；输出给出每个键的来源层。项目层的命令在 `commands/project.rs`（`project config-set` / `config-unset`）。
 //! 写入要记审计事件，所以需要全局状态（`needs_state`）：
 //!
@@ -39,6 +39,9 @@ use crate::infra::db::{AuditDetail, OpSpec, WriteError};
 use crate::modules::project::LifecycleLock;
 use crate::runtime::Runtime;
 
+pub(super) const MASK_SCOPE_NOTICE: &str =
+    "查看受 display.mask_secrets 影响的命令：clairmap config set --help";
+
 /// 命令组。
 pub(super) const GROUPS: &[Group] = &[Group {
     name: "config",
@@ -70,13 +73,13 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::engine(
             "config.get",
-            "查看一个配置键的生效值",
+            "查看一个配置键在本机层面的生效值，项目层用 project show 查看",
             |engine, params: ConfigGetParams| get(engine, &params).map(Reply::ok),
         )
         .args(GET_ARGS)
         .examples(&[
             Example {
-                note: "查看遮挡模式是否开启",
+                note: "查看本机层面的遮挡设置",
                 command: "clairmap config get display.mask_secrets",
             },
             Example {
@@ -94,7 +97,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .args(SET_ARGS)
         .examples(&[
             Example {
-                note: "开启遮挡模式（切换会记入审计；遮挡输出本身随切片 9 生效，目前只记下这个设置）",
+                note: "在本机层面开启遮挡模式（切换会记入审计，覆盖范围见上方清单）",
                 command: "clairmap config set display.mask_secrets true",
             },
             Example {
@@ -128,7 +131,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .sample(sample_unset),
         CommandSpec::engine(
             "config.list",
-            "列出全部配置键、生效值与是否显式设置",
+            "列出本机层面的配置键、生效值与是否显式设置，项目层用 project show 查看",
             |engine, _: ConfigListParams| list(engine).map(Reply::ok),
         )
         .examples(&[
@@ -296,6 +299,22 @@ fn get(engine: &Engine, params: &ConfigGetParams) -> Result<ConfigEntry, Command
     Ok(resolved.entry(info))
 }
 
+impl Engine {
+    /// 人读提示使用的项目层信息。只查已有的注册表，打不开时仍可照常显示本机配置。
+    pub fn current_project_has_mask_setting(&self) -> bool {
+        self.locations()
+            .ok()
+            .and_then(|locations| crate::runtime::open_search_registry(&locations).ok())
+            .and_then(|(_, registry)| crate::modules::project::search_current(&registry, None).ok())
+            .is_some_and(|project| {
+                project
+                    .values
+                    .iter()
+                    .any(|(key, _)| key == MASK_SECRETS_KEY)
+            })
+    }
+}
+
 fn list(engine: &Engine) -> Result<ConfigList, CommandError> {
     let locations = engine.locations()?;
     let resolved = local(engine, &locations.data_dir.path)?;
@@ -324,7 +343,11 @@ fn set(engine: &Engine, params: &ConfigSetParams) -> Result<ConfigChangeResult, 
         }));
     }
     let value = config::parse_value(info, &params.value).map_err(|error| command_error(&error))?;
-    change(engine, info, &Change::Set(value))
+    let result = change(engine, info, &Change::Set(value))?;
+    if info.path == MASK_SECRETS_KEY && engine.via == clairmap_contracts::audit::Via::Cli {
+        engine.push_notices(vec![MASK_SCOPE_NOTICE.to_string()]);
+    }
+    Ok(result)
 }
 
 fn check_local_human_entry(engine: &Engine, info: &KeyInfo) -> Result<(), CommandError> {

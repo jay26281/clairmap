@@ -1,6 +1,6 @@
 // 资料导航与分类的数据来源选择与分类表缓存（gui.md 第 6.4、6.17 节）。
 
-import { app, availableAll, call, withProject } from "./state.svelte";
+import { app, availableAll, call, callBackground, withProject } from "./state.svelte";
 import { coreSource, mockSource, NAVIGATION_COMMANDS, type ClassList, type NavigationSource } from "./navigation";
 
 let mock: NavigationSource | null = null;
@@ -16,7 +16,11 @@ export function navigationSource(): NavigationSource | null {
     return mock;
   }
   if (availableAll(NAVIGATION_COMMANDS)) {
-    core ??= coreSource((name, params) => call(name, params), withProject);
+    core ??= coreSource(
+      (name, params) => call(name, params),
+      withProject,
+      (name, params) => callBackground(name, params),
+    );
     return core;
   }
   return null;

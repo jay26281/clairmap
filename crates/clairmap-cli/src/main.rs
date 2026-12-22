@@ -443,9 +443,21 @@ fn engine_command(
     };
     let engine = &engine;
     // 影响呈现的参数现在取出（只取有没有）：参数随后移交给引擎，笔记正文不再多复制一份。
-    let invocation = render::Invocation::of(spec.name, &params);
+    let mut invocation = render::Invocation::of(spec.name, &params);
+    let search_mask_probe = (!context.json && spec.name == "search.project-text").then(|| {
+        serde_json::json!({
+            "query": params["query"].as_str().and_then(|query| query.split_whitespace().next()),
+            "doc": params["document"],
+            "limit": 1,
+        })
+    });
     let mut hints = Vec::new();
     let console = context.terminal.console;
+    let qa_ask = spec.name == "qa.ask";
+    let qa_from_stdin = qa_ask && params["stdin"] == true;
+    let split_confirmation = qa_ask || spec.name == "finding.export";
+    let can_prompt_split =
+        split_confirmation && !context.json && !context.quiet && console.interactive();
     let mut preview_error = None;
     let mut preview_closed = false;
     let mut preview_started = false;
@@ -461,26 +473,43 @@ fn engine_command(
         Ok(true) => watch_interrupt(context, spec.name, || {
             engine.run_command_confirmed_by_human(spec.name, params)
         }),
-        Ok(false) if spec.name == "qa.ask" => watch_interrupt(context, spec.name, || {
-            engine.run_command_with_qa_stream(spec.name, params, |event| {
-                if let Some(painter) = context.painter
-                    && let Some(text) = render::qa::progress(&event)
-                {
-                    painter.refresh(&text);
-                }
-                if !context.json
-                    && !preview_closed
-                    && let Some(text) = render::qa::preview(&event, &mut preview_started)
-                    && let Err(error) = context.terminal.io.write_preview(&text)
-                {
-                    preview_closed = true;
-                    if !is_closed_pipe(&error) {
-                        preview_error = Some(error.kind());
+        Ok(false) => {
+            let retry = (can_prompt_split && params["current"] != true).then(|| params.clone());
+            let mut execute = |params| {
+                watch_interrupt(context, spec.name, || {
+                    if spec.name != "qa.ask" {
+                        return engine.run_command(spec.name, params);
                     }
-                }
-            })
-        }),
-        Ok(false) => watch_interrupt(context, spec.name, || engine.run_command(spec.name, params)),
+                    engine.run_command_with_qa_stream(spec.name, params, |event| {
+                        if let Some(painter) = context.painter
+                            && let Some(text) = render::qa::progress(&event)
+                        {
+                            painter.refresh(&text);
+                        }
+                        if !context.json
+                            && !preview_closed
+                            && let Some(text) = render::qa::preview(&event, &mut preview_started)
+                            && let Err(error) = context.terminal.io.write_preview(&text)
+                        {
+                            preview_closed = true;
+                            if !is_closed_pipe(&error) {
+                                preview_error = Some(error.kind());
+                            }
+                        }
+                    })
+                })
+            };
+            let result = execute(params);
+            if let (Err(error), Some(mut params)) = (&result, retry)
+                && confirm::confirm_split_current(console, error, &mut params)
+            {
+                engine.take_advice();
+                engine.take_notices();
+                execute(params)
+            } else {
+                result
+            }
+        }
         Err(error) => Err(error),
     };
     if let Some(painter) = context.painter {
@@ -495,8 +524,27 @@ fn engine_command(
                 "project.stats" | "client.info" | "search.index-status"
             ));
     let mut output = match result {
-        Ok(reply) => {
+        Ok(mut reply) => {
+            if qa_ask && let Some(error) = &mut reply.error {
+                advice::explain_split_retry(error.code, error.advice.as_deref_mut(), qa_from_stdin);
+            }
+            if let Some(mut probe) = search_mask_probe
+                && let Some(project) = render::search::window_limited_project(&reply.data)
+            {
+                // 项目全文交付原值，覆盖状态里的 masked 恒为 false。用同项目的只读检索确认后续命令的遮挡状态。
+                probe["project"] = Value::from(project);
+                invocation.project_text_follow_up_mask = engine
+                    .run_command("search.text", probe)
+                    .ok()
+                    .and_then(|reply| render::search::single_project_mask(&reply.data))
+                    .unwrap_or(true);
+            }
             let qa_cancelled = spec.name == "qa.ask" && reply.data["status"] == "cancelled";
+            let project_mask_override = !context.json
+                && spec.name == "config.get"
+                && reply.error.is_none()
+                && reply.data["key"] == "display.mask_secrets"
+                && engine.current_project_has_mask_setting();
             let interrupted = reply.error.is_none()
                 && (reply.data.get("interrupted").and_then(Value::as_bool) == Some(true)
                     || qa_cancelled);
@@ -508,6 +556,9 @@ fn engine_command(
                 invocation,
                 &notice_advice,
             );
+            if project_mask_override {
+                output.stdout.push_str("当前项目设置了 display.mask_secrets。运行 clairmap project show 查看项目层的设置。\n");
+            }
             // 被 Ctrl-C 中断、优雅收尾的运行：结果照常输出（`--json` 的信封仍是 ok，`data.interrupted` 为真），退出码按 shell
             // 的约定是 130（128 + SIGINT；Unix 上由 SIGTERM 触发时是 143）。错误码表（command-api.md 第 3 节）里没有中断：
             // 它不是命令失败，而是用户叫停；脚本据退出码就能知道还有任务留在队列里。
@@ -522,7 +573,12 @@ fn engine_command(
             }
             output
         }
-        Err(error) => error_output_with_advice(&error, context.json, &notice_advice),
+        Err(mut error) => {
+            if split_confirmation && !can_prompt_split {
+                advice::explain_split_retry(error.code, error.advice.as_deref_mut(), qa_from_stdin);
+            }
+            error_output_with_advice(&error, context.json, &notice_advice)
+        }
     };
     // JSON 保留结构化警告。文本模式下把高吞吐警告集中到状态和交互终端。
     let mut stderr = String::new();
@@ -971,15 +1027,29 @@ fn error_output_with_advice(
 
 /// 错误在 stderr 的文本：说明在上，修复建议在下。
 fn error_text(error: &ErrorInfo) -> String {
-    let mut text = format!("{}\n", error.message);
-    if let Some(item) = &error.advice {
-        text.push_str(&advice::text(item));
-        text.push('\n');
-    } else if let Some(hint) = &error.hint {
-        text.push_str(hint);
-        text.push('\n');
+    let Some(item) = &error.advice else {
+        return error.hint.as_ref().map_or_else(
+            || format!("{}\n", error.message),
+            |hint| format!("{}\n{hint}\n", error.message),
+        );
+    };
+    let advice = advice::text(item);
+    if error.code == ErrorCode::EntityIdSplit {
+        let prefix = "这个编号已经拆分。";
+        if let Some(detail) = error.message.strip_prefix(prefix)
+            && advice.starts_with(detail)
+        {
+            return format!("{prefix}{advice}\n");
+        }
+        // 已迁出旧号的标题直接给出新号。开轮后的重新发起提示由建议完整交付。
+        if item.code == "entity.use_split_successor"
+            && let Some((title, detail)) = error.message.split_once(" 请")
+            && advice.contains(&format!(" 请{detail}"))
+        {
+            return format!("{title}\n{advice}\n");
+        }
     }
-    text
+    format!("{}\n{advice}\n", error.message)
 }
 
 fn usage_error(hint: &help::Hint, json: bool) -> Output {
@@ -5283,11 +5353,13 @@ mod tests {
     // 末尾是每条开发线都会去追加的同一个位置。文件里 `use super::*;` 就能用到上面的辅助函数。
     // 一行一个文件，按字母顺序。
     mod classify;
+    mod config;
     mod doc_locate;
     mod entity;
     mod finding;
     mod graph;
     mod llm;
+    mod mention;
     mod note_versions;
     mod pipeline;
     mod qa;

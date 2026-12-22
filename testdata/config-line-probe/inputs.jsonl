@@ -1,0 +1,336 @@
+{"name":"log-000.ini","text":"\n[WARN] ; done\nstep 4\n[2026-11-30 09:38:44]","lost_at_base":true,"lost_at_both":true}
+{"name":"log-001","text":"[WARN] closed; next\n[07:23]\n[WARN] retry\n# debug mode\n\nstate=pending","lost_at_base":false,"lost_at_both":false}
+{"name":"log-002.txt","text":"[DEBUG];reset\r\nrc=43\r\n[03:47:11Z]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-003.cnf","text":"[22:12:42Z] ; retry\r\n[WARN]\r\n; debug mode\r\n[14:45:39] retry\r\nstatus=ready","lost_at_base":false,"lost_at_both":false}
+{"name":"log-004","text":"05:16:16,021 WARN send\n\n[WARN] ; 20:38:30Z;done\n[OK];09:56:25.501;stop\nstatus=pending","lost_at_base":false,"lost_at_both":false}
+{"name":"log-005.log","text":"[2026-02-28T13:39:57.075-05:00];closed\n[TRACE];2026-11-30 15:06:41;done\n[OK];01:52:15,021;stop\nresult:pending","lost_at_base":false,"lost_at_both":false}
+{"name":"log-006.cnf","text":"[ERROR 19:28] ; done\nstep: 93\n# run 11\nresult:sent\n[14:38:45]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-007.ini","text":"[2026-11-30 20:35:29];closed\nrc = 20\nstate=ready\n; backup\n[2026/12/02 14:31:40]\n","lost_at_base":true,"lost_at_both":true}
+{"name":"log-008","text":"[WARN];closed\n[04:18:48,021]\njob = 41\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-009.cfg","text":"[TRACE]; start\r\nstep:58\r\n[2026/12/02 15:58:21]\r\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-010.cfg","text":"[ERROR] ;start\nrc 68\n[07:52:51,021]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-011.cnf","text":"[WARN 2026-11-30 23:34:01] ; retry\n[WARN] ;10:48:07.501;done\n[OK];06:01:36Z;stop\nstatus=ready\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-012","text":"# run 11\r\n[ERROR] ; 2026/12/02 19:54:07;ok\r\n[ERROR] ; wait\r\n[15:54:37Z]\r\nstep=29\r\nnext=04:05:51,021\n","lost_at_base":true,"lost_at_both":false}
+{"name":"log-013.log","text":"2026-11-30 09:00:49 TRACE ok\n[12/Dec/2026:07:36:47 +0800]\n[TRACE] retry\nresult:ready","lost_at_base":false,"lost_at_both":false}
+{"name":"log-014.ini","text":"[WARN];ok\r\nstep 2\r\n[10:47]\n","lost_at_base":true,"lost_at_both":true}
+{"name":"log-015","text":"[INFO] start; next\r\n[INFO];06:56:42;done\r\n# maintenance\r\n[OK];19:17:44.501;stop\r\nstatus=ready","lost_at_base":false,"lost_at_both":false}
+{"name":"log-016.log","text":"\n[ERROR] ;send\nid=48\n[08:11:33]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-017","text":"# backup\n[INFO 2026/12/02 22:10:14] ; ok\n[2026/12/02 14:24:29]\n[INFO] retry\nstate=ready","lost_at_base":true,"lost_at_both":false}
+{"name":"log-018.ini","text":"[02:44:22] ; reset\n[TRACE]\n\n[12:54:15+02:00] retry\nresult:pending","lost_at_base":true,"lost_at_both":true}
+{"name":"log-019.cfg","text":"[TRACE] retry; next\n[TRACE] ;07:06:07.501;done\n[OK];17:27:45;stop\nstatus=sent\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-020.cnf","text":"[00:31:59Z] done\n[ERROR] ; wait\n[18:04:04+02:00]\nrc=96\nnext=2026-02-28T10:59:31.075-05:00","lost_at_base":false,"lost_at_both":false}
+{"name":"log-021.log","text":"[ERROR] ;send\r\n[2026-02-28T02:37:45.075-05:00]\r\nid=7","lost_at_base":false,"lost_at_both":false}
+{"name":"log-022.cfg","text":"[06:05:56.501] retry\n[WARN] ; wait\n[2026-11-30 23:31:28]\nrc:71\nnext=06:45:19\n# run 11\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-023.cnf","text":"[01:45:31.501] ; ok\n[22:08:37Z]\n[INFO] retry\nstatus=sent","lost_at_base":false,"lost_at_both":false}
+{"name":"log-024.ini","text":"[WARN]; start\r\n[2026/12/02 05:08:43]\r\n\r\njob=58\n","lost_at_base":true,"lost_at_both":true}
+{"name":"log-025.txt","text":"[TRACE] ;2026/12/02 14:44:50;start\r\n[TRACE] ;10:02:20;done\r\n[OK];20:20:22.501;stop\r\nstate=sent\r\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-026.conf","text":"[DEBUG];done\n[06:41]\nstep: 63","lost_at_base":false,"lost_at_both":false}
+{"name":"log-027.ini","text":"; backup\n[ERROR 17:13] ; closed\n[ERROR] ; wait\n[04:05:00,021]\n\nstep: 65\nnext=17:07:29.501\n","lost_at_base":true,"lost_at_both":true}
+{"name":"log-028","text":"; run 11\n[2026-02-28T18:07:21.075-05:00] reset\n[DEBUG] ;2026-11-30 12:50:03;done\n[OK];04:46:55;stop\nstate=ready\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-029.conf","text":"[ERROR] send; next\n\n[ERROR] ; wait\n[12/Dec/2026:03:53:24 +0800]\njob: 61\nnext=2026-11-30 13:32:40\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-030.cfg","text":"[DEBUG];23:01:49Z;done\n[21:24:25,021]\n[DEBUG] retry\nstate=pending\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-031.log","text":"\n[2026-11-30 09:00:49]; reset\n[ERROR]\n[02:36] retry\nstatus=sent\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-032.conf","text":"2026/12/02 23:08:51 INFO start\r\n\r\n[INFO]; 05:47:58+02:00;done\r\n[OK];00:08;stop\r\nstatus=pending","lost_at_base":false,"lost_at_both":false}
+{"name":"log-033.ini","text":"[INFO 09:29:52Z] ; send\r\n[17:21:58,021] id=31\r\n[INFO] stop\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-034.cnf","text":"[TRACE];closed\r\nrc = 29\r\n[19:55:07Z]","lost_at_base":false,"lost_at_both":false}
+{"name":"log-035.log","text":"[ERROR] ; reset\r\nrc: 4\r\n[12/Dec/2026:02:58:59 +0800]","lost_at_base":false,"lost_at_both":false}
+{"name":"log-036.log","text":"[01:19:35.501] send\n[TRACE] ; wait\n[2026-02-28T23:59:58.075-05:00]\nid=7\nnext=2026/12/02 08:05:15","lost_at_base":false,"lost_at_both":false}
+{"name":"log-037.conf","text":"03:55:37Z INFO closed\n; debug mode\nid = 44\nstate=pending\n[12/Dec/2026:00:14:22 +0800]","lost_at_base":true,"lost_at_both":false}
+{"name":"log-038.ini","text":"[2026/12/02 06:30:15] ; done\n\n[DEBUG]\n[23:10] retry\nstatus=ready","lost_at_base":true,"lost_at_both":true}
+{"name":"log-039.ini","text":"[10:49] start\r\n[TRACE] ; wait\r\n[17:38:47Z]\r\nrc=22\r\n\r\n# run 11\r\nnext=2026-11-30 15:33:38\n","lost_at_base":true,"lost_at_both":true}
+{"name":"log-040.conf","text":"[INFO 14:40:33+02:00] ; retry\n[2026-02-28T22:25:39.075-05:00]\n[INFO] retry\nstatus=ready","lost_at_base":false,"lost_at_both":false}
+{"name":"log-041.conf","text":"[20:38:59Z] ok\n[18:13:39,021]\n[ERROR] retry\nstatus=ready\n; debug mode\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-042.conf","text":"[WARN]; done\n[17:56:39.501]\njob:24","lost_at_base":false,"lost_at_both":false}
+{"name":"log-043","text":"[2026-11-30 04:50:28];reset\n; backup\n[DEBUG] ; wait\n[15:04:04.501]\njob: 79\nnext=2026-02-28T17:08:52.075-05:00","lost_at_base":false,"lost_at_both":false}
+{"name":"log-044.conf","text":"[DEBUG 2026-11-30 03:48:22] ; closed\n[14:33:26Z] id=31\n[DEBUG] stop","lost_at_base":false,"lost_at_both":false}
+{"name":"log-045.cfg","text":"[01:40:31] ; start\r\n[10:59:02.501] id=31\r\n[INFO] stop\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-046.cfg","text":"[21:56:44+02:00] start\n[ERROR] ; 06:57:47.501;done\n[OK];21:30:58,021;stop\nstatus=sent","lost_at_base":false,"lost_at_both":false}
+{"name":"log-047.ini","text":"[05:31:48] ; start\n\n# run 11\n[WARN]\n[14:35] retry\nstatus=pending","lost_at_base":true,"lost_at_both":true}
+{"name":"log-048.cfg","text":"[04:37:51Z] done\nid=26\nresult:pending\n\n# maintenance\n[2026/12/02 17:04:16]","lost_at_base":false,"lost_at_both":false}
+{"name":"log-049.txt","text":"[WARN];ok\n[2026-02-28T09:37:00.075-05:00]\nid 17","lost_at_base":false,"lost_at_both":false}
+{"name":"log-050.ini","text":"[WARN 18:31:53.501] ; ok\r\n[WARN] ;2026-02-28T04:20:17.075-05:00;done\r\n[OK];04:53:21+02:00;stop\r\nstatus=ready","lost_at_base":true,"lost_at_both":true}
+{"name":"log-051.ini","text":"\r\n[15:18:24] ;send\r\n[TRACE]\r\n[2026-02-28T14:30:48.075-05:00] retry\r\nstate=pending\n","lost_at_base":true,"lost_at_both":true}
+{"name":"log-052.txt","text":"[02:20:32]; ok\n[TRACE]\n\n[20:50:23,021] retry\nstate=pending","lost_at_base":false,"lost_at_both":false}
+{"name":"log-053.cnf","text":"[INFO];closed\r\n[02:10]\r\nstep: 33","lost_at_base":false,"lost_at_both":false}
+{"name":"log-054.conf","text":"[TRACE]; 13:08:36+02:00;closed\r\n[TRACE] ; wait\r\n[19:05:23,021]\r\nrc = 63\r\n; debug mode\r\nnext=12/Dec/2026:13:52:04 +0800\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-055.cnf","text":"[WARN]; send\r\n; backup\r\n\r\n[14:49:26+02:00]\r\nrc: 28\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-056","text":"[DEBUG] ; 23:29:07+02:00;ok\n[DEBUG] ; 02:00:48;done\n[OK];12/Dec/2026:14:39:07 +0800;stop\nstatus=ready\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-057.cfg","text":"[TRACE] ;closed\n\njob:12\n[04:48:16.501]\n; backup","lost_at_base":false,"lost_at_both":false}
+{"name":"log-058.txt","text":"[11:05:12,021]; closed\r\n\r\n[TRACE]\r\n[21:00:23] retry\r\nstatus=sent\r\n; maintenance\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-059","text":"[WARN];retry\n\n[16:52]\nid=53","lost_at_base":false,"lost_at_both":false}
+{"name":"log-060.cnf","text":"01:41 INFO reset\r\n[12/Dec/2026:14:56:28 +0800] id=31\r\n[INFO] stop\r\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-061","text":"[DEBUG] ;closed\r\n[12/Dec/2026:22:46:30 +0800]\r\nrc: 18\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-062.log","text":"[2026-11-30 09:40:41] send\n# backup\n[17:18:33+02:00] id=31\n[DEBUG] stop\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-063.log","text":"[TRACE 09:12:06] ; start\n# maintenance\nstep: 46\n\nstate=pending\n[21:32:11Z]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-064.conf","text":"[ERROR] ;ok\r\njob = 28\r\n# run 11\r\n[05:19:04.501]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-065.cnf","text":"[2026-02-28T15:39:56.075-05:00] done\nstep:10\nstate=pending\n[2026/12/02 04:56:26]\n\n; maintenance","lost_at_base":false,"lost_at_both":false}
+{"name":"log-066.log","text":"[WARN];done\r\n[11:12:52+02:00]\r\nrc=55\r\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-067.txt","text":"[DEBUG] ; 2026-02-28T19:21:39.075-05:00;ok\n\n[03:17:28.501] id=31\n[DEBUG] stop","lost_at_base":false,"lost_at_both":false}
+{"name":"log-068.ini","text":"[WARN 19:18] ; closed\r\n[WARN] ; wait\r\n[2026-11-30 17:47:20]\r\nid=14\r\nnext=2026-11-30 08:16:19","lost_at_base":true,"lost_at_both":true}
+{"name":"log-069","text":"\r\n09:59:07 TRACE closed\r\njob = 21\r\nresult:sent\r\n[12/Dec/2026:05:25:40 +0800]\n","lost_at_base":true,"lost_at_both":false}
+{"name":"log-070.cfg","text":"[WARN];start\n[06:11:39+02:00]\nrc = 14\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-071.cfg","text":"[2026-02-28T07:33:37.075-05:00];start\r\n\r\n[WARN];10:20:10+02:00;done\r\n[OK];2026-11-30 09:11:36;stop\r\nstatus=ready\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-072.conf","text":"[DEBUG];reset\n\n; debug mode\nrc=64\n[2026-02-28T21:17:23.075-05:00]","lost_at_base":false,"lost_at_both":false}
+{"name":"log-073.txt","text":"\n17:41:51Z TRACE ok\n[TRACE]; 2026-11-30 21:46:18;done\n# maintenance\n[OK];2026/12/02 11:13:06;stop\nstate=ready\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-074.log","text":"[2026-11-30 17:37:43] start\n[DEBUG]; 08:53:06;done\n[OK];05:43:31+02:00;stop\n; backup\nstatus=sent\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-075.conf","text":"\r\n[ERROR 2026-02-28T04:18:07.075-05:00] ; retry\r\n[ERROR] ; 09:15:02+02:00;done\r\n[OK];02:49:52,021;stop\r\nstate=sent\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-076.cnf","text":"\r\n17:55 INFO ok\r\n[INFO];22:18:49,021;done\r\n[OK];20:49:50+02:00;stop\r\nresult:sent","lost_at_base":false,"lost_at_both":false}
+{"name":"log-077.txt","text":"[WARN 07:26:00] ; done\r\n[01:48:46+02:00] id=31\r\n[WARN] stop","lost_at_base":false,"lost_at_both":false}
+{"name":"log-078","text":"[12/Dec/2026:06:44:29 +0800] retry\nrc: 2\nstatus=pending\n[17:31:49]\n; run 11\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-079.conf","text":"[WARN] send; next\n[23:48:13.501]\n[WARN] retry\nstate=sent\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-080.cfg","text":"[14:57:30.501] done\njob 34\nstate=sent\n# maintenance\n[12/Dec/2026:12:49:01 +0800]\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-081.ini","text":"[TRACE] closed; next\n# debug mode\n[12:13]\n[TRACE] retry\nstatus=pending","lost_at_base":true,"lost_at_both":true}
+{"name":"log-082.ini","text":"[TRACE] ;reset\r\nid: 83\r\n[18:26:23]","lost_at_base":true,"lost_at_both":true}
+{"name":"log-083","text":"[14:46:08,021] ok\n[22:10:40.501]\n[TRACE] retry\nstate=sent\n# backup","lost_at_base":false,"lost_at_both":false}
+{"name":"log-084.txt","text":"[ERROR 06:48:59Z] ; reset\r\n[ERROR] ; wait\r\n[10:06:01+02:00]\r\njob 39\r\n\r\nnext=2026/12/02 11:38:40","lost_at_base":false,"lost_at_both":false}
+{"name":"log-085.txt","text":"[WARN];send\r\nrc:3\r\n\r\n[16:40:35,021]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-086.cnf","text":"[ERROR 2026-11-30 00:27:13] ; done\n[ERROR] ; 14:50:02.501;done\n[OK];2026/12/02 08:12:25;stop\nstate=sent\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-087.conf","text":"[17:36];reset\n\n[INFO] ; wait\n[06:02:05]\nrc 62\nnext=02:11:35.501\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-088.cfg","text":"2026-02-28T18:59:13.075-05:00 INFO closed\nstep: 80\nstate=ready\n[11:47:07+02:00]\n","lost_at_base":true,"lost_at_both":false}
+{"name":"log-089.txt","text":"[ERROR] ; 06:21:21+02:00;start\r\n; debug mode\r\n[2026-11-30 20:34:19]\r\n[ERROR] retry\r\nstatus=ready\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-090.cnf","text":"[2026/12/02 14:01:06] ;retry\n[03:47:57.501] id=31\n[INFO] stop\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-091.log","text":"\n[23:40] retry\n[22:00:53,021]\n[ERROR] retry\nstate=ready\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-092.log","text":"\n[DEBUG] ; retry\nrc 74\n[2026/12/02 23:46:54]","lost_at_base":false,"lost_at_both":false}
+{"name":"log-093.txt","text":"[DEBUG] ;send\n\n[12/Dec/2026:13:12:46 +0800]\njob 81","lost_at_base":false,"lost_at_both":false}
+{"name":"log-094","text":"[21:29:21] reset\n[05:12:09+02:00]\n[TRACE] retry\nstatus=sent\n; run 11\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-095.txt","text":"\n# backup\n[DEBUG] ; 03:26:55.501;send\n[10:32:50Z] id=31\n[DEBUG] stop","lost_at_base":false,"lost_at_both":false}
+{"name":"log-096.cnf","text":"[12/Dec/2026:08:21:36 +0800] retry\n; debug mode\n[DEBUG] ; wait\n[05:40:06Z]\nrc: 50\nnext=04:53:08","lost_at_base":false,"lost_at_both":false}
+{"name":"log-097.txt","text":"[INFO];send\n[20:20:19,021]\nid=88\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-098.cfg","text":"[DEBUG] ;closed\n[12/Dec/2026:06:39:13 +0800]\nstep:95\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-099.txt","text":"[19:21:33,021] closed\n[06:03:47+02:00]\n[INFO] retry\n# debug mode\nstatus=pending","lost_at_base":false,"lost_at_both":false}
+{"name":"log-100.cfg","text":"\n[INFO 12:13:29Z] ; done\n[02:15:37.501]\n[INFO] retry\nresult:pending","lost_at_base":false,"lost_at_both":false}
+{"name":"log-101.ini","text":"[03:35] closed\r\n[2026-02-28T22:55:46.075-05:00]\r\n[DEBUG] retry\r\n; run 11\r\nstate=ready","lost_at_base":true,"lost_at_both":true}
+{"name":"log-102","text":"[WARN] ;ok\n[2026-02-28T16:37:19.075-05:00]\nrc 1\n; backup\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-103.log","text":"[ERROR 2026-02-28T20:29:52.075-05:00] ; closed\r\n; run 11\r\n[2026/12/02 21:07:04] id=31\r\n[ERROR] stop","lost_at_base":false,"lost_at_both":false}
+{"name":"log-104.cnf","text":"[WARN];reset\nrc:39\n[2026-02-28T05:20:18.075-05:00]","lost_at_base":false,"lost_at_both":false}
+{"name":"log-105.log","text":"[TRACE];2026/12/02 16:41:50;ok\r\n[TRACE] ; wait\r\n[2026-11-30 23:01:58]\r\nrc:9\r\nnext=2026-11-30 05:06:25\r\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-106.cnf","text":"[INFO];2026-02-28T11:24:13.075-05:00;closed\r\n\r\n[INFO] ; wait\r\n[22:44:13+02:00]\r\njob=77\r\nnext=2026-11-30 11:09:33\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-107.conf","text":"[ERROR 19:10:01] ; ok\n[20:35:10,021]\n[ERROR] retry\nresult:ready\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-108.log","text":"[14:48:53Z] ;done\nstep=59\nstatus=ready\n[12/Dec/2026:08:45:00 +0800]","lost_at_base":false,"lost_at_both":false}
+{"name":"log-109.conf","text":"\n[15:08:21,021] ;ok\n[INFO]\n[18:05:20+02:00] retry\nresult:pending\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-110.txt","text":"[WARN 23:46] ; done\njob 74\nstate=pending\n[2026/12/02 17:24:51]\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"log-111.cfg","text":"\n[INFO] ; start\nid=57\n[2026-02-28T21:35:41.075-05:00]","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-000.ini","text":"[db]\nport 38151\ntimeout 34","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-001.ini","text":"[server]\nport 22554\ntimeout 945\n[schedule]\nbegin=02:22:24+02:00\n# run 11\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-002.cnf","text":"\r\n[proxy]\r\nport=31526\r\ntimeout = 203","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-003.cnf","text":"[queue] ;configuration\nport: 49910\ntimeout: 685\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-004","text":"\r\n[db]\r\nport = 47294\r\ntimeout=770\r\n[schedule]\r\nbegin=18:47:50.501","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-005","text":"[cache] ; active profile\r\nport:31873\r\ntimeout=894\r\n[schedule]\r\nbegin=2026-11-30 06:19:11\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-006.ini","text":"\r\n[worker]\r\nport=56289\r\ntimeout 256\r\n; run 11\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-007.conf","text":"[db]\nport = 9623\ntimeout = 53\n\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-008.cnf","text":"[server] ; active profile\nport 18171\ntimeout 828\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-009.ini","text":"[server]\nport: 8791\ntimeout 70\n[schedule]\nbegin=2026-02-28T21:24:11.075-05:00\n; debug mode\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-010.log","text":"[server]\r\n# run 11\r\nport 39338\r\ntimeout = 197\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-011.ini","text":"[queue];configuration\r\n\r\nport 51292\r\ntimeout = 335\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-012.ini","text":"[cache] ;configuration\n\nport: 30011\ntimeout=623\n[schedule]\nbegin=2026/12/02 19:51:05","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-013.txt","text":"# run 11\n[server] ;configuration\nport = 54108\ntimeout 378\n\n[schedule]\nbegin=01:10:56Z","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-014.txt","text":"[server] ; active profile\r\nport=52273\r\ntimeout=633","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-015.log","text":"[server] ; active profile\nport = 40273\n; maintenance\ntimeout 962\n[schedule]\nbegin=17:00\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-016","text":"[db]\r\nport 6433\r\ntimeout 842\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-017.cfg","text":"[proxy]\r\nport:11366\r\ntimeout: 921\r\n[schedule]\r\nbegin=2026-11-30 06:57:30\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-018.txt","text":"[proxy]\n# maintenance\nport:18788\ntimeout 450\n[schedule]\nbegin=2026-02-28T01:27:28.075-05:00\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-019.txt","text":"[worker]\n\nport:6279\ntimeout 931\n[schedule]\nbegin=02:33\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-020.cfg","text":"[db] ; active profile\nport 32914\ntimeout = 263\n[schedule]\nbegin=12/Dec/2026:22:04:49 +0800\n# maintenance\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-021.conf","text":"[server]\nport=59715\ntimeout=822\n[schedule]\nbegin=22:42:40Z\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-022.ini","text":"[worker] ; configuration\nport:57135\n# maintenance\n\ntimeout 54\n[schedule]\nbegin=2026/12/02 02:22:19","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-023.cnf","text":"[queue]\nport:64429\ntimeout = 428\n[schedule]\nbegin=06:23:03Z\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-024.cfg","text":"[proxy]\n\nport: 14520\ntimeout=317","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-025.conf","text":"\n[proxy];configuration\nport 58741\ntimeout = 554\n[schedule]\nbegin=08:13:40.501","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-026.conf","text":"[queue] ; active profile\r\nport 28002\r\ntimeout: 953\r\n\r\n[schedule]\r\nbegin=2026-11-30 04:08:36\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-027.conf","text":"[worker]\nport: 49925\ntimeout: 73\n[schedule]\nbegin=2026/12/02 01:13:51\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-028.cnf","text":"[queue] ; active profile\r\n; maintenance\r\nport = 44062\r\ntimeout = 858\r\n[schedule]\r\nbegin=11:42:47","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-029","text":"[queue] ;configuration\r\n# debug mode\r\nport:43737\r\ntimeout = 29\r\n[schedule]\r\nbegin=2026/12/02 19:09:43","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-030.txt","text":"[queue]\r\nport = 50250\r\ntimeout = 322\r\n\r\n[schedule]\r\nbegin=12:11:05.501\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-031.cfg","text":"[cache]\r\nport: 11247\r\ntimeout=268\r\n[schedule]\r\nbegin=2026-02-28T15:01:53.075-05:00","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-032.cnf","text":"[cache]\nport:43320\n# backup\ntimeout=142","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-033.conf","text":"[proxy] ; active profile\nport 24437\n; backup\ntimeout 752\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-034.cfg","text":"\n[db]\nport = 5761\ntimeout: 614\n[schedule]\nbegin=18:23:29.501","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-035.cfg","text":"[queue]\nport = 62113\ntimeout 979\n[schedule]\nbegin=00:38\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-036.cnf","text":"[db] ; active profile\nport = 62046\ntimeout = 882\n[schedule]\n\nbegin=12:25","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-037.ini","text":"[cache]\nport 64271\ntimeout 848\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-038.log","text":"[proxy] ; configuration\nport:35268\ntimeout = 481\n[schedule]\n# debug mode\nbegin=2026-02-28T08:47:22.075-05:00\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-039.cnf","text":"[server] ; configuration\n; debug mode\nport 50480\ntimeout 619\n[schedule]\nbegin=2026/12/02 01:48:04","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-040.cfg","text":"[proxy]\nport = 17188\ntimeout=66","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-041.txt","text":"[server]\r\nport: 44456\r\ntimeout = 305\r\n[schedule]\r\nbegin=12/Dec/2026:20:26:28 +0800","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-042","text":"[cache]\nport 14653\ntimeout: 557","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-043.txt","text":"[proxy]\nport:14744\ntimeout=926\n[schedule]\nbegin=13:48:36,021","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-044.ini","text":"[server]\nport = 2694\ntimeout = 903\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-045.log","text":"[server] ; active profile\r\nport: 4475\r\ntimeout: 98\r\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-046","text":"# maintenance\n[server]\nport=16370\ntimeout 857\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-047.cnf","text":"[proxy] ;configuration\r\nport = 7959\r\ntimeout: 526\r\n\r\n[schedule]\r\nbegin=22:22","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-048.ini","text":"\n[db]\nport: 3800\n; maintenance\ntimeout: 486\n[schedule]\nbegin=23:12\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-049.conf","text":"[worker]\r\nport: 44956\r\ntimeout=938","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-050.cnf","text":"[worker]\nport 19211\ntimeout = 562\n[schedule]\n# run 11\nbegin=12/Dec/2026:01:00:48 +0800","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-051.cnf","text":"# debug mode\r\n[db]\r\nport=47888\r\ntimeout 399","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-052.log","text":"[server]; configuration\r\n\r\nport: 13631\r\ntimeout: 206\r\n[schedule]\r\nbegin=18:57:29","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-053.log","text":"[queue] ; configuration\nport:25537\n\ntimeout: 941\n[schedule]\nbegin=08:40:20+02:00","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-054","text":"[worker]\nport:37231\ntimeout=926\n[schedule]\nbegin=19:12\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-055.txt","text":"[server]\r\nport: 61462\r\n; maintenance\r\ntimeout 705","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-056.conf","text":"[queue];configuration\nport=2012\ntimeout: 717\n[schedule]\nbegin=12/Dec/2026:13:27:04 +0800\n; maintenance\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-057.log","text":"[proxy]\n# run 11\nport: 62184\ntimeout: 289\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-058.log","text":"; backup\n[worker] ; active profile\nport=11292\ntimeout = 74","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-059.txt","text":"[queue] ; active profile\nport: 7644\ntimeout = 831","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-060","text":"[db]\nport = 19524\n\ntimeout = 873","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-061.cnf","text":"# debug mode\n\n[proxy]\nport=49756\ntimeout = 344\n[schedule]\nbegin=2026/12/02 19:37:32","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-062.cfg","text":"[server] ; active profile\r\n\r\nport = 50742\r\ntimeout: 511","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-063.ini","text":"[queue] ; active profile\r\nport:18606\r\ntimeout = 806\r\n[schedule]\r\nbegin=22:53:09.501\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-064.log","text":"[queue]; configuration\r\nport=25681\r\ntimeout = 652\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-065.cfg","text":"[server]\r\nport: 57917\r\ntimeout=939\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-066","text":"[worker]\nport = 53133\ntimeout 201\n[schedule]\nbegin=03:32:07\n# run 11\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-067","text":"[server]\nport = 52460\n\ntimeout = 459\n[schedule]\nbegin=13:13:30Z\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-068.cnf","text":"[cache] ;configuration\nport:6491\n\ntimeout=743","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-069.log","text":"[server] ; active profile\nport 4040\ntimeout = 539\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-070.conf","text":"[proxy] ; configuration\nport: 1569\ntimeout = 111\n[schedule]\nbegin=20:11:08\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-071.txt","text":"[server];configuration\nport:54084\ntimeout 291","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-072.cfg","text":"[server] ; active profile\r\nport=44117\r\ntimeout: 524\r\n# maintenance\r\n\r\n[schedule]\r\nbegin=12:10:37+02:00\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-073.conf","text":"[db]\nport:55030\ntimeout 503\n[schedule]\nbegin=02:45:20+02:00\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-074.ini","text":"[queue]\nport 29652\n\ntimeout: 310\n[schedule]\nbegin=2026-02-28T22:41:16.075-05:00","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-075","text":"[queue]\nport: 59336\ntimeout=835\n[schedule]\nbegin=15:14:35.501\n# debug mode","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-076.ini","text":"[proxy]\n; backup\nport: 55966\ntimeout: 360\n[schedule]\nbegin=12/Dec/2026:16:37:31 +0800\n\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-077.conf","text":"[worker]\nport 13708\ntimeout=268\n[schedule]\n# maintenance\nbegin=19:30:45Z\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-078.log","text":"# run 11\n[server]; configuration\nport:57430\ntimeout=78\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-079.cfg","text":"[worker]\nport 21192\ntimeout 671\n# backup\n[schedule]\nbegin=00:27:56Z\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-080.conf","text":"[db] ; active profile\nport=25731\ntimeout=471\n[schedule]\nbegin=2026/12/02 00:38:00","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-081.log","text":"[worker] ; configuration\nport=42936\ntimeout = 417\n[schedule]\nbegin=13:45:10+02:00\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-082.conf","text":"[db]\r\nport 14691\r\ntimeout = 942\r\n\r\n[schedule]\r\nbegin=2026-02-28T22:44:57.075-05:00\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-083.log","text":"[cache]\nport 44544\ntimeout = 135\n[schedule]\n; run 11\nbegin=2026/12/02 10:47:01\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-084.txt","text":"[worker]\r\nport=14081\r\ntimeout = 426\r\n[schedule]\r\nbegin=2026-11-30 03:27:49\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-085.cfg","text":"[worker]\r\n; backup\r\nport=33751\r\ntimeout = 659\r\n\r\n[schedule]\r\nbegin=06:17:08.501\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-086.txt","text":"[server] ; active profile\r\nport: 34824\r\n\r\ntimeout = 502\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-087.ini","text":"# run 11\n[worker]\n\nport: 34129\ntimeout: 131","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-088.txt","text":"[queue] ;configuration\n\nport=7086\n; maintenance\ntimeout=960\n[schedule]\nbegin=2026-02-28T06:13:08.075-05:00","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-089","text":"[worker]\r\nport: 12995\r\ntimeout = 931\r\n[schedule]\r\nbegin=2026-02-28T04:11:20.075-05:00","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-090.txt","text":"[db]\r\nport = 59028\r\n# run 11\r\ntimeout=841\r\n[schedule]\r\nbegin=2026/12/02 11:58:59","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-091","text":"; debug mode\n[worker]; configuration\nport: 21854\ntimeout=253\n[schedule]\n\nbegin=2026/12/02 08:50:34\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-092.conf","text":"# backup\n[db] ; active profile\nport:28827\ntimeout 60\n[schedule]\nbegin=14:31:21,021","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-093.cfg","text":"[db] ;configuration\nport:11692\ntimeout=666\n[schedule]\nbegin=19:54","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-094","text":"[queue]; configuration\r\nport: 65341\r\ntimeout = 196\r\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-095.conf","text":"[queue]\r\nport: 55386\r\ntimeout 285\r\n[schedule]\r\nbegin=16:35:59,021\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-096.txt","text":"[proxy] ; active profile\nport:31329\ntimeout=944\n\n[schedule]\nbegin=12:29:03+02:00","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-097.log","text":"[queue];configuration\nport = 21531\n\ntimeout=214\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-098.cfg","text":"[db] ; configuration\n# maintenance\nport: 2467\ntimeout: 958","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-099.ini","text":"[queue] ;configuration\nport: 16937\ntimeout = 461\n[schedule]\n\nbegin=02:28:46,021\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-100.cnf","text":"[cache];configuration\r\nport:27605\r\ntimeout = 781\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-101.ini","text":"\n[db] ; active profile\nport:65161\ntimeout = 299\n[schedule]\nbegin=2026-02-28T08:15:50.075-05:00","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-102.cfg","text":"[db] ;configuration\nport: 2007\ntimeout 934\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-103.cnf","text":"[server] ; active profile\nport:46136\n; backup\ntimeout=662\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-104.conf","text":"[server]\n# debug mode\n\nport:21187\ntimeout = 905\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-105.log","text":"[worker]\nport=26029\ntimeout = 611\n","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-106.cnf","text":"; maintenance\n[cache]\nport 14598\ntimeout=343\n[schedule]\nbegin=10:13:06+02:00\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-107.cfg","text":"[queue]\nport 15536\ntimeout = 881\n# debug mode\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-108","text":"[worker]\nport=8961\n; backup\ntimeout: 387\n[schedule]\nbegin=2026/12/02 13:07:06\n","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-109","text":"[server]\r\nport=52677\r\ntimeout=195","lost_at_base":true,"lost_at_both":true}
+{"name":"ini-110.log","text":"[worker] ; configuration\r\n; run 11\r\n\r\nport: 22364\r\ntimeout=440","lost_at_base":false,"lost_at_both":false}
+{"name":"ini-111.txt","text":"[proxy]\n\nport=2761\n# debug mode\ntimeout: 661\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-000","text":"[DEBUG 2026-02-28T17:03:24.075-05:00] ; closed\nrc:53\nDISCONNECT\n\nstatus=sent\n[server]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-001.conf","text":"[server];note\n# debug mode\n[DEBUG 21:03:00+02:00] ; retry\njob: 98","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-002.txt","text":"[TRACE]; closed\nstep: 68\n# backup\n[cache]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-003.cfg","text":"; maintenance\r\n[2026/12/02 12:14:14] send\r\n[server]\r\nstep:33\r\nresult:sent\r\n[11:16:45Z]","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-004.ini","text":"[db];note\n12/Dec/2026:01:35:58 +0800 TRACE start\njob 14","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-005.txt","text":"20:00:36,021 DEBUG closed\n# maintenance\n[worker]\nrc:64\nstatus=sent\n[07:46:08+02:00]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-006.log","text":"[TRACE] retry; next\n[12:31:28.501]\n[cache]\nid 54\nstatus=ready\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-007","text":"[queue]\njob = 82\n[DEBUG 2026/12/02 00:08:46] ; send\n# backup\n[11:33:34]\nresult:pending","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-008.conf","text":"15:55:10+02:00 INFO send\n[03:55:25]\n\n[server]\nstep 81\nstate=pending\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-009.cfg","text":"rc:40\n[INFO 11:22:23+02:00] ; closed\n[INFO]\nstatus=pending\n[16:26:35Z]","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-010.log","text":"[INFO];reset\n[2026/12/02 13:54:29]\n[proxy]\nrc 41\n\nresult:pending","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-011.txt","text":"id=49\r\n20:02:56,021 ERROR closed\r\n[ERROR]\r\n\r\nstate=ready\r\n[2026/12/02 17:03:52]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-012.log","text":"[23:23] ; closed\n; debug mode\njob:2\nstate=ready\n[ERROR]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-013.ini","text":"[18:10:53.501] ;done\r\nid = 26\r\nstate=pending\r\n\r\n[WARN]","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-014","text":"[worker]\njob: 82\n2026/12/02 16:06:28 INFO ok\n[21:13:45+02:00]\n\nstate=ready\n# maintenance\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-015","text":"[ERROR 2026-02-28T06:46:18.075-05:00] ; retry\r\n[cache]\r\nid: 17\r\n\r\nstatus=pending\r\n# debug mode\r\n[2026-11-30 06:23:05]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-016.log","text":"\r\n; debug mode\r\n[WARN]; start\r\nrc = 74\r\n[server]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-017.log","text":"[2026-02-28T21:23:51.075-05:00];start\n\nid:64\nDISCONNECT\nresult:ready\n[db]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-018.conf","text":"[08:52:06Z] closed\nrc = 43\nresult:pending\nretry=2026-11-30 00:03:38\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-019","text":"[db];note\n19:37:43.501 DEBUG ok\n\nstep 52\n; maintenance\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-020.cnf","text":"[WARN] ; 12/Dec/2026:07:42:55 +0800;send\n\nstep: 25\nstate=pending\nretry=21:49\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-021","text":"[queue] ;note\n[21:29:29Z] ok\nrc=84","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-022.cnf","text":"[12/Dec/2026:06:32:09 +0800] ; ok\r\nstep: 29\r\nstate=sent\r\n[WARN]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-023.ini","text":"rc: 27\n[13:16] retry\n[TRACE]\nstatus=pending\n[12/Dec/2026:00:26:23 +0800]\n\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-024.conf","text":"[23:10:35.501] start\n[11:53:00,021]\n[db]\nid=92\nstatus=pending\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-025.cfg","text":"04:01 ERROR reset\r\njob: 21\r\nDISCONNECT\r\n\r\nstate=pending\r\n[queue]\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-026.cfg","text":"[server]\nrc=16\n[2026-11-30 02:20:00] retry\n\n[04:22:52Z]\nresult:ready\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-027.log","text":"[WARN];14:12:32Z;retry\n\n[cache]\nstep 94\nstate=pending\n[04:37:09]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-028.cfg","text":"; backup\n[DEBUG] ; ok\nrc=22\n[queue]\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-029.conf","text":"[10:55:31+02:00] ok\r\nstep = 98\r\nresult:ready\r\nretry=12:10:49,021","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-030.cfg","text":"2026-11-30 18:54:31 WARN send\n; run 11\n[2026/12/02 02:19:34]\n[server]\nid 64\nresult:ready\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-031.ini","text":"[12/Dec/2026:06:47:25 +0800] done\n[10:15:49,021]\n[cache]\njob 38\nresult:sent","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-032","text":"[20:15:29] closed\njob:77\nresult:ready\n# maintenance\nretry=05:44:33.501\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-033.cnf","text":"[TRACE]; closed\nid: 98\n[db]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-034.txt","text":"[TRACE] send; next\r\nstep:2\r\nresult:sent\r\nretry=15:33:04+02:00","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-035.cfg","text":"[DEBUG 2026-02-28T23:39:18.075-05:00] ; reset\nid: 50\nDISCONNECT\nstate=ready\n[queue]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-036.txt","text":"[WARN 00:27:54] ; start\nid=18\nDISCONNECT\nresult:pending\n# maintenance\n[db]\n\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-037","text":"job=69\n2026-02-28T06:25:31.075-05:00 TRACE start\n[TRACE]\nstate=sent\n[20:43:59.501]\n; run 11\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-038.txt","text":"# debug mode\n[18:10:17,021] ; start\n[12/Dec/2026:06:33:01 +0800]\n[cache]\njob: 48\nresult:ready","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-039.conf","text":"[db]\nstep=96\n[DEBUG 09:27:35] ; ok\n[07:17:37+02:00]\nstate=ready\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-040.log","text":"[10:48:54];send\njob:72\nresult:pending\n[INFO]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-041.cnf","text":"[12:00:38Z] reset\nid=98\nresult:pending\n; debug mode\nretry=17:59:09Z","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-042.txt","text":"[DEBUG];21:03:08,021;reset\nrc:39\nstatus=ready\n; debug mode\nretry=20:07","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-043","text":"[2026-02-28T16:12:07.075-05:00] ok\n[20:43]\n[server]\njob: 24\nstatus=ready\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-044.txt","text":"[DEBUG];2026-02-28T10:41:16.075-05:00;closed\n[12/Dec/2026:01:42:42 +0800]\n[cache]\n\nid 55\nstatus=sent\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-045.log","text":"[ERROR];send\nid = 79\n[proxy]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-046.cfg","text":"[server]\r\n# run 11\r\njob:72\r\n2026-02-28T18:25:22.075-05:00 INFO done\r\n[2026/12/02 09:05:38]\r\n\r\nresult:ready\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-047.txt","text":"[WARN]; done\n; maintenance\njob 63\n[db]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-048.log","text":"[server]; note\n[INFO 2026-02-28T04:58:02.075-05:00] ; reset\n\njob = 73\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-049.cnf","text":"[2026/12/02 04:00:27] send\r\n[11:19]\r\n[db]\r\nstep: 83\r\nstatus=pending\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-050.log","text":"[ERROR] ;send\r\n[07:23:03+02:00]\r\n[proxy]\r\nstep = 84\r\n; run 11\r\nstate=ready\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-051.conf","text":"[DEBUG] ;start\n[02:37:40]\n[db]\n\nstep = 84\nstate=pending","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-052.conf","text":"id: 74\n[11:18:53+02:00];done\n[WARN]\nresult:pending\n[23:57:03+02:00]\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-053.cnf","text":"[DEBUG];start\njob = 20\n[proxy]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-054.log","text":"[ERROR]; 03:42:00Z;closed\njob 85\nDISCONNECT\nresult:ready\n[worker]\n# backup","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-055","text":"# backup\r\n[00:48:51+02:00] send\r\njob=63\r\nresult:ready\r\nretry=03:28:23","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-056.conf","text":"[04:03:52+02:00];closed\njob 20\nresult:sent\n[DEBUG]\n# debug mode\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-057.conf","text":"[22:18:12.501];start\n\njob: 53\nresult:pending\n[WARN]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-058.cfg","text":"[18:09:40+02:00];start\n[2026/12/02 05:49:39]\n[cache]\njob:12\nstatus=pending","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-059.txt","text":"[12/Dec/2026:17:00:47 +0800]; closed\n\nid = 98\nstate=ready\n[DEBUG]\n# maintenance\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-060.cfg","text":"[23:37:26] ok\r\nid 40\r\nstatus=ready\r\nretry=11:40:48.501\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-061.ini","text":"[2026-11-30 22:31:56] ;ok\n[12/Dec/2026:03:52:48 +0800]\n[cache]\njob=92\nstatus=sent","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-062.cnf","text":"[ERROR] ;closed\r\nrc = 33\r\n[worker]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-063.conf","text":"23:38:18+02:00 ERROR done\r\n[ERROR]\r\n[db]\r\n\r\njob:37\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-064.cfg","text":"; debug mode\r\n[INFO]; 12/Dec/2026:19:14:19 +0800;closed\r\nrc=23\r\nDISCONNECT\r\nstatus=sent\r\n\r\n[queue]","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-065.cfg","text":"[2026/12/02 23:54:53];closed\nstep: 92\n; run 11\nstatus=sent\n[ERROR]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-066.conf","text":"[ERROR] ;closed\n[2026/12/02 23:40:22]\n[queue]\nid:11\nresult:sent\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-067.ini","text":"[proxy] ;note\n[2026-02-28T22:16:27.075-05:00] ;done\nid:19","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-068.cnf","text":"\n[2026-11-30 21:25:48] ; closed\njob 27\nresult:pending\nretry=2026/12/02 01:08:10","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-069.cnf","text":"[INFO] reset; next\r\n# debug mode\r\nrc: 87\r\n\r\nDISCONNECT\r\nresult:pending\r\n[queue]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-070.log","text":"[2026/12/02 22:56:18] send\n[19:42:25Z]\n[proxy]\njob:91\n\nresult:sent","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-071.conf","text":"; maintenance\n[16:18:20,021]; send\n[12/Dec/2026:02:14:28 +0800]\n[db]\nid=6\nstate=ready\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-072.cfg","text":"[ERROR]; 18:38:01,021;closed\r\nrc 24\r\nstatus=sent\r\nretry=05:12:22.501\r\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-073.txt","text":"# run 11\nid 93\n[21:59:55,021] start\n[WARN]\nstatus=sent\n[07:26]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-074.txt","text":"rc: 79\n[12/Dec/2026:04:01:18 +0800] reset\n[TRACE]\nresult:sent\n[00:09:03Z]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-075","text":"[20:49:17+02:00] ;done\n[cache]\nid 55\nresult:pending\n[2026-11-30 13:23:07]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-076.ini","text":"; run 11\n[INFO] ; retry\n[12:17:59]\n[server]\nstep = 6\n\nstate=sent\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-077.txt","text":"[server]\r\nrc = 60\r\n[WARN 03:11:56Z] ; reset\r\n[2026/12/02 04:32:47]\r\n\r\nstate=pending\r\n# maintenance\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-078.cnf","text":"12/Dec/2026:09:03:58 +0800 WARN ok\nstep 16\n; run 11\nresult:sent\nretry=12/Dec/2026:08:11:54 +0800","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-079.ini","text":"[2026-02-28T09:52:22.075-05:00]; start\nstep: 72\nresult:sent\n[INFO]\n; debug mode","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-080.ini","text":"[WARN] reset; next\n# run 11\n[12/Dec/2026:05:15:11 +0800]\n[cache]\nid=45\nstate=ready","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-081.ini","text":"\n[DEBUG]; retry\nrc 96\n[queue]\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-082","text":"[worker]; note\r\n[2026-11-30 06:07:09]; retry\r\njob=27\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-083.ini","text":"12:49:22Z WARN ok\r\nrc=81\r\nDISCONNECT\r\nresult:sent\r\n[queue]\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-084.log","text":"07:10:05.501 INFO closed\r\njob: 24\r\nresult:ready\r\n\r\nretry=2026-11-30 14:54:33\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-085.cnf","text":"[cache]\nstep=28\n\n[INFO 2026-02-28T15:54:28.075-05:00] ; reset\n[08:34:34+02:00]\nstate=sent\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-086","text":"[DEBUG 2026-11-30 16:04:46] ; reset\n[07:00:31Z]\n[server]\njob 53\nstate=pending\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-087.txt","text":"[12/Dec/2026:16:28:06 +0800] ; done\n; backup\n\n[14:34:12]\n[proxy]\nid: 63\nstate=pending","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-088","text":"[2026-11-30 17:22:26];closed\nrc = 92\nresult:ready\nretry=2026-02-28T11:39:36.075-05:00\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-089.ini","text":"job: 69\n[04:02:53Z] start\n[ERROR]\nstatus=sent\n[15:31:50Z]","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-090.cfg","text":"\r\n[worker];note\r\n[WARN] closed; next\r\n# debug mode\r\nid: 23\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-091.ini","text":"[2026-11-30 23:03:40] done\r\n# backup\r\nstep: 2\r\nDISCONNECT\r\nresult:pending\r\n[db]\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-092.ini","text":"[WARN];ok\nstep 64\n[queue]\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-093.conf","text":"[21:00:26,021]; send\nrc = 4\nstate=ready\n[INFO]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-094.ini","text":"[2026-02-28T15:42:13.075-05:00] send\r\n[13:58:01.501]\r\n[server]\r\nstep: 78\r\n\r\nresult:pending\n","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-095.ini","text":"job=67\n; backup\n[04:02:45];done\n[INFO]\nstate=pending\n\n[16:22:28.501]","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-096.txt","text":"[18:10]; reset\njob=46\n# debug mode\nstate=sent\n[TRACE]\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-097.log","text":"2026-02-28T14:39:32.075-05:00 WARN reset\nrc = 94\nDISCONNECT\nstatus=ready\n[worker]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-098.cnf","text":"[WARN] retry; next\r\njob 16\r\nDISCONNECT\r\nstate=ready\r\n[proxy]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-099.cfg","text":"[03:29:21Z] done\r\n[ERROR]\r\n[server]\r\nstep = 20","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-100.cnf","text":"[19:05:07,021] ;closed\nrc = 56\nstatus=ready\nretry=2026-11-30 04:55:06\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-101","text":"[2026-11-30 10:02:20] ; reset\n[INFO]\n[db]\n# backup\njob=30","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-102.log","text":"\n[10:35:35+02:00];retry\n[DEBUG]\n[cache]\nid = 63\n","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-103.log","text":"[2026/12/02 00:23:35]; send\nrc:49\nresult:pending\n[DEBUG]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-104.txt","text":"[14:30:40] ; ok\nrc=94\nstate=ready\n\n[TRACE]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-105.cnf","text":"[09:02:03,021] send\n[INFO]\n[proxy]\njob=66","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-106.conf","text":"\n[01:42:30.501] ; done\njob: 96\nstatus=pending\n[ERROR]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-107","text":"[2026-11-30 12:21:06] ok\nstep: 75\nstatus=pending\nretry=02:47","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-108.cfg","text":"\n[ERROR 00:47:32] ; done\n# backup\njob 73\nDISCONNECT\nstate=pending\n[db]","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-109.cnf","text":"# run 11\r\n[ERROR];start\r\n\r\nrc 23\r\n[worker]","lost_at_base":true,"lost_at_both":true}
+{"name":"mixed-110.cnf","text":"[ERROR] ;ok\n\n[23:37:38,021]\n[cache]\nid:95\n; debug mode\nstatus=pending","lost_at_base":false,"lost_at_both":false}
+{"name":"mixed-111.conf","text":"[WARN];2026-11-30 03:48:30;closed\nid: 92\nDISCONNECT\nresult:sent\n[cache]\n","lost_at_base":false,"lost_at_both":false}

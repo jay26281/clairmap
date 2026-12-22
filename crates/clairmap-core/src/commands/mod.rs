@@ -38,6 +38,9 @@ mod relation;
 mod rule;
 mod runtime_log;
 mod search;
+mod split_confirmation;
+#[cfg(test)]
+pub(crate) use split_confirmation::expire_next_confirmation_for_test;
 mod system;
 
 #[cfg(test)]
@@ -958,6 +961,11 @@ pub enum ProgressPhase {
     /// 图谱投影（ADR-0052 D175 第 5 点；后台流水线新增的变体，现有字段的含义不变）：`completed` 是已投影的资料数，
     /// `files_seen` 是已知总数（`total`）。
     Projecting {
+        /// 已知总数。
+        total: u64,
+    },
+    /// 风险分析（ADR-0053 D184）。以资料为单位报告本次推进进度。
+    AssessingRisk {
         /// 已知总数。
         total: u64,
     },

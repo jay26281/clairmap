@@ -1,11 +1,11 @@
-// 与 Rust 一侧通信的唯一出口：整个前端只有这个文件调用 invoke 与 listen。
+// 与 Rust 一侧通信的通用出口。问答发送另走 qa-send.ts 的专属通道。
 // 界面登记的进程内命令只有六个：通用命令入口、带口令的通用入口、命令清单（能力发现）、显示规则、系统的文件选择框、
 // 取消一次进行中的调用（crates/clairmap-gui/src/app.rs）。
-// 问答的流式事件走通用入口这次调用专属的通道（ADR-0050 第 2 节）：不是新的进程内命令，也不是全局事件。
 
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+import { COMMANDS, type CommandName } from "./command-names";
 import type { ProjectionStatus } from "./commands";
 import type { DisplayRules } from "./safe-text";
 
@@ -18,6 +18,8 @@ export interface Outcome<T> {
   projection?: ProjectionStatus;
   /** 核心的一次性提示。 */
   notices: string[];
+  /** 离开页面时被摘掉的页面读取（BUG-29）：没有执行，也不当成错误。 */
+  dropped?: boolean;
   /** 注册表声明的下一步建议（命令行写法）。 */
   suggestions: string[];
   /** 核心的结构化一次性提示（如图谱投影的结果与下一步）；界面按代码显示（lib/notices.ts）。 */
@@ -58,27 +60,33 @@ interface DropPayload {
   paths?: string[];
 }
 
-export function runCommand<T>(name: string, params: object, token?: string): Promise<Outcome<T>> {
-  return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null });
+const ordinaryCommands = new Set<string>(COMMANDS);
+
+function refusedCommand<T>(): Promise<Outcome<T>> {
+  return Promise.resolve({
+    ok: false, error: { code: "USAGE", message: "这条命令不接受通用调用。" }, notices: [], suggestions: [],
+  });
 }
 
 /**
- * 带输出流执行（ADR-0050 第 2 节）：给这次调用建一条专属通道，Rust 一侧只对注册表声明了问答流的命令接受它，
- * 事件只回送给发起调用的主窗口。事件只是预览，终态以返回的结果为准。
+ * `urgent`：只读调用在后端排队（BUG-14），为真时排到队首。只给用户正等着看的读取用：预览、回资料页的名单、新页面的第一批读取。
+ * `background`：界面定时发的查询，不是用户发起的；不让后端引擎池的闲置计时重新开始（负责人 2026-12-17 定，闲置 30 分钟释放主密钥）。
+ * `queue`：普通读取的队列标签（BUG-29，按页面给）；离开页面时用 `cancelCommand(标签)` 摘掉这一页排着、还没开始的读取。
+ * 这几样都是适配层的提示，不是命令参数，不交给核心。
  */
-export function runCommandStreaming<T, E>(name: string, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
-  const stream = new Channel<E>();
-  stream.onmessage = onEvent;
-  return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null, stream });
+export function runCommand<T>(name: CommandName, params: object, token?: string, urgent = false, background = false, queue?: string): Promise<Outcome<T>> {
+  if (!ordinaryCommands.has(name)) return refusedCommand();
+  return invoke<Outcome<T>>("run_command", { name, params, token: token ?? null, urgent, background, queue: queue ?? null });
 }
 
 /** 带口令执行（PRS-006）：口令只经这一个调用交给 Rust 一侧，调用方不得把它存进任何状态。只有命令清单里标着要口令的命令接受。 */
 export function runCommandWithPassword<T>(
-  name: string,
+  name: CommandName,
   params: object,
   password: string,
   token?: string,
 ): Promise<Outcome<T>> {
+  if (!ordinaryCommands.has(name)) return refusedCommand();
   return invoke<Outcome<T>>("run_command_with_password", { name, params, password, token: token ?? null });
 }
 

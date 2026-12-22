@@ -4,20 +4,25 @@ use std::time::Instant;
 
 use clairmap_contracts::{
     audit::AuditAction,
+    cli::ErrorCode,
     llm_cmd::AddressClass,
     qa_cmd::{QaReason, QaTurn},
 };
 use sha2::{Digest, Sha256};
 
-use super::{Failure, Run, class, elapsed, encode_sources, kind, new_id, storage};
+use super::{
+    Failure, Run, about_write_error, check_about, check_about_read, check_confirmed_target, class,
+    decision_error, elapsed, encode_sources, kind, new_id, storage,
+};
 use crate::{
-    infra::db::{AuditDetail, OpSpec, SqlError, hex_lower},
+    infra::db::{AuditDetail, OpSpec, SqlError, WriteError, hex_lower},
     modules::{
         llm::{
             dispatch::{Dispatch, Lane},
             qa::{SendError, Usage},
         },
         qa,
+        resolve::EntityDecisionError,
     },
 };
 
@@ -28,6 +33,19 @@ pub(super) struct Exchange {
 }
 
 impl Run<'_> {
+    fn model_target_error(&self) -> Option<crate::commands::CommandError> {
+        if !(self.bound_target || self.current)
+            || self.model.current_for(self.global, self.model_selector)
+        {
+            return None;
+        }
+        Some(if self.bound_target {
+            super::changed_model_target(self.current)
+        } else {
+            super::Rejection::Model.error()
+        })
+    }
+
     pub(super) fn attempt(
         &self,
         turn: &QaTurn,
@@ -55,17 +73,46 @@ impl Run<'_> {
         let stop = || self.checkpoint().is_err();
         let mut denial = None;
         let mut audit_error = None;
+        let mut request_error = None;
         let mut admitted = false;
+        let mut confirmation_failure = None;
         let mut before = |address| {
-            let refusal = self
-                .checkpoint()
-                .err()
-                .or_else(|| {
-                    (!self.model.current(self.global)).then_some(QaReason::ConfigurationChanged)
-                })
-                .or_else(|| self.check_sources().err());
+            if let Some(error) = self.model_target_error() {
+                confirmation_failure = self.current.then_some(super::Rejection::Model);
+                request_error = Some(error);
+                denial = Some(QaReason::ConfigurationChanged);
+                return false;
+            }
+            let refusal = self.checkpoint().err().or_else(|| {
+                (!self.model.current(self.global)).then_some(QaReason::ConfigurationChanged)
+            });
             if let Some(reason) = refusal {
                 denial = Some(reason);
+                return false;
+            }
+            if let Err(reason) = self.check_sources() {
+                match check_about_read(self.session, self.signer, turn.about.as_ref(), self.current)
+                    .and_then(|split| {
+                        check_confirmed_target(split, self.confirmed).map_err(decision_error)
+                    }) {
+                    Err(error)
+                        if self.current
+                            && matches!(
+                                error.code,
+                                ErrorCode::EntityIdSplit | ErrorCode::Conflict
+                            ) =>
+                    {
+                        confirmation_failure = Some(super::Rejection::Entity);
+                        request_error = Some(super::Rejection::Entity.error());
+                        denial = Some(QaReason::SourceChanged);
+                    }
+                    Err(error) if error.code == ErrorCode::EntityIdSplit => {
+                        request_error = Some(error);
+                        denial = Some(QaReason::SourceChanged);
+                    }
+                    Err(error) => audit_error = Some(error),
+                    Ok(()) => denial = Some(reason),
+                }
                 return false;
             }
             let values = match encode_sources(self.sources) {
@@ -76,27 +123,53 @@ impl Run<'_> {
                 }
             };
             let digest = hex_lower(&Sha256::digest(body.as_bytes()));
-            let written = self.session.db.write(
-                spec().detail(
-                    detail()
-                        .label("status", "admitted")
-                        .label("address", address_label(address))
-                        .count("request_bytes", body.len() as u64)
-                        .count("source_count", values.len() as u64)
-                        .count("project_items", values.len() as u64 + 1),
-                ),
-                |tx| {
-                    // 取消标记若先提交，整个准入事务回滚。
-                    match qa::admit(tx, turn, &id, self.model.revision(), body, &digest, &values)? {
-                        true => Ok(()),
-                        false => Err(SqlError::invalid_input("问答已经停止")),
-                    }
-                },
-            );
+            let written = self.session.db.write(spec().detail(detail()), |tx| {
+                let split = check_about(
+                    &tx.query_view(),
+                    self.session,
+                    self.signer,
+                    turn.about.as_ref(),
+                    self.current,
+                )?;
+                let confirmed = split
+                    .as_ref()
+                    .is_some_and(|split| split.can_confirm_current());
+                check_confirmed_target(split, self.confirmed)?;
+                // 取消标记若先提交，整个准入事务回滚。
+                if !qa::admit(tx, turn, &id, self.model.revision(), body, &digest, &values)? {
+                    return Err(SqlError::invalid_input("问答已经停止").into());
+                }
+                let mut audit = detail()
+                    .label("status", "admitted")
+                    .label("address", address_label(address))
+                    .count("request_bytes", body.len() as u64)
+                    .count("source_count", values.len() as u64)
+                    .count("project_items", values.len() as u64 + 1);
+                if confirmed {
+                    audit = audit
+                        .flag("confirmed_current_side", true)
+                        .label("confirmation_result", "verified");
+                }
+                tx.set_detail(audit);
+                Ok(())
+            });
             match written {
                 Ok(()) => {
                     admitted = true;
                     true
+                }
+                Err(WriteError::Op(
+                    EntityDecisionError::SplitId(_) | EntityDecisionError::Conflict,
+                )) if self.current => {
+                    confirmation_failure = Some(super::Rejection::Entity);
+                    request_error = Some(super::Rejection::Entity.error());
+                    denial = Some(QaReason::SourceChanged);
+                    false
+                }
+                Err(WriteError::Op(error @ EntityDecisionError::SplitId(_))) => {
+                    request_error = Some(decision_error(error));
+                    denial = Some(QaReason::SourceChanged);
+                    false
                 }
                 Err(error) => {
                     if matches!(
@@ -109,7 +182,7 @@ impl Run<'_> {
                     ) {
                         denial = Some(QaReason::Cancelled);
                     } else {
-                        audit_error = Some(storage(error));
+                        audit_error = Some(about_write_error(error));
                     }
                     false
                 }
@@ -122,7 +195,11 @@ impl Run<'_> {
                 .acquire(Lane::Foreground, Some(self.deadline), &stop)
                 .map_err(|_| QaReason::ModelUnavailable)?
         };
-        let outcome = if permit.is_some() {
+        // 等到名额后、建连前核对，避免旧服务离线时由连接错误盖过目标变化。
+        let pre_connect_error = permit.as_ref().and_then(|_| self.model_target_error());
+        let outcome = if pre_connect_error.is_some() {
+            Err(SendError::Rejected)
+        } else if permit.is_some() {
             self.model.send(
                 self.global,
                 body.as_bytes(),
@@ -136,6 +213,11 @@ impl Run<'_> {
         } else {
             Err(SendError::Cancelled)
         };
+        if let Some(error) = pre_connect_error {
+            confirmation_failure = self.current.then_some(super::Rejection::Model);
+            request_error = Some(error);
+            denial = Some(QaReason::ConfigurationChanged);
+        }
         if outcome == Err(SendError::RateLimited) {
             dispatch
                 .rate_limited()
@@ -157,17 +239,32 @@ impl Run<'_> {
         if !admitted {
             let denied = reason.unwrap_or(QaReason::ModelFailed);
             reason = Some(denied);
+            let mut denied_detail = detail()
+                .label("status", "denied")
+                .label("reason", class(denied));
+            if request_error.as_ref().is_some_and(|error| {
+                error
+                    .advice
+                    .as_ref()
+                    .is_some_and(|advice| advice.code == super::MODEL_TARGET_ADVICE)
+            }) {
+                denied_detail = denied_detail.label("error_class", super::MODEL_TARGET_CHANGED);
+            }
+            if let Some(failure) = confirmation_failure {
+                denied_detail = failure.audit(denied_detail);
+            }
             self.session
                 .db
-                .write_recording_failure(
-                    spec().detail(
-                        detail()
-                            .label("status", "denied")
-                            .label("reason", class(denied)),
-                    ),
-                    |tx| qa::reject(tx, turn, &id, self.model.revision()),
-                )
+                .write_recording_failure(spec().detail(denied_detail), |tx| {
+                    qa::reject(tx, turn, &id, self.model.revision())
+                })
                 .map_err(storage)?;
+        }
+        if let Some(error) = request_error {
+            return Err(Failure::Rejected(
+                reason.unwrap_or(QaReason::SourceChanged),
+                error,
+            ));
         }
         Ok((
             Exchange {

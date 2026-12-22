@@ -60,6 +60,13 @@
             "null"
           ]
         },
+        "config_id": {
+          "description": "这一版配置的标识。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "context_tokens": {
           "description": "`llm test` 测出的可用上下文长度（token，探针确认过的最大值）。",
           "format": "uint32",

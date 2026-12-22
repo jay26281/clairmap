@@ -122,7 +122,7 @@
   </div>
 {/if}
 
-<h3>{t("entities.title", { count: mentions.rows.length })}</h3>
+<h3>{mentions.loading ? t("entities.title.loading") : t("entities.title", { count: mentions.rows.length })}</h3>
 {#if mentions.rows.length > 0}
   <div class="chip-row" role="group" aria-label={t("confidence.filter")}>
     <button type="button" class="chip" class:on={mentions.band === null} onclick={() => (mentions.band = null)}>{t("confidence.all")}</button>

@@ -1201,6 +1201,23 @@ pub(crate) fn ir_blocks_after(
     store::blocks_after(view, document_id, generation, after_seq, limit).map(ir_blocks)
 }
 
+pub(crate) struct RiskBlock {
+    pub(crate) seq: u32,
+    pub(crate) id: String,
+    pub(crate) kind: BlockKind,
+    pub(crate) hidden: Option<HiddenReason>,
+    pub(crate) origin: TextOrigin,
+}
+
+pub(crate) fn risk_blocks_after(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    after: Option<u32>,
+) -> Result<Vec<RiskBlock>, SqlError> {
+    store::risk_blocks_after(view, document, generation, after)
+}
+
 pub(crate) fn qa_body_after(
     view: &Query<'_>,
     document: &str,
@@ -1590,6 +1607,21 @@ pub(crate) fn location_block(
     block_id: &str,
 ) -> Result<Option<IrBlock>, SqlError> {
     store::block_by_id(view, document, generation, block_id).map(|row| row.map(ir_block))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pad_block_text_for_test(
+    tx: &mut Tx<'_>,
+    document: &str,
+    generation: u32,
+    block_id: &str,
+    prefix: &str,
+    suffix: &str,
+) -> Result<usize, SqlError> {
+    tx.execute(
+        "UPDATE prs_block SET text=?4 || text || ?5 WHERE document_id=?1 AND generation=?2 AND block_id=?3",
+        &[document.into(), generation.into(), block_id.into(), prefix.into(), suffix.into()],
+    )
 }
 
 /// 当前代的解析状态与已识别格式，供导航摘要读取。

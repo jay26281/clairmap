@@ -19,6 +19,15 @@
       ],
       "type": "string"
     },
+    "Disposition": {
+      "enum": [
+        "confirmed",
+        "fixed",
+        "false_positive",
+        "accepted"
+      ],
+      "type": "string"
+    },
     "EvidenceBlock": {
       "enum": [
         "body",
@@ -307,12 +316,26 @@
       "additionalProperties": false,
       "description": "导出文件中的一行；JSON 文件为这些行组成的数组。",
       "properties": {
+        "acceptance_expired": {
+          "default": false,
+          "type": "boolean"
+        },
         "anchor": {
           "$ref": "#/$defs/FindingAnchor"
         },
         "confidence": {
           "format": "float",
           "type": "number"
+        },
+        "disposition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Disposition"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "document_count": {
           "format": "uint64",
@@ -363,6 +386,20 @@
         },
         "type": {
           "$ref": "#/$defs/FindingType"
+        },
+        "unavailable": {
+          "description": "证据位置是否不可用，仅证据行提供。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "until": {
+          "format": "date",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "value": {
           "type": [

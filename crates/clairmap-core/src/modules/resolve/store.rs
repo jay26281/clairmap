@@ -9,6 +9,8 @@ use serde::de::DeserializeOwned;
 use super::read::{MAX_SCAN, MAX_SUPPORTS, Support, full_id, sources};
 use crate::infra::db::{Query, Row, SqlError, parse_enum};
 
+pub(super) mod split_successor;
+
 pub(super) struct Basis {
     pub(super) member: EntityMember,
     pub(super) canonical_id: String,
@@ -181,6 +183,57 @@ pub(super) fn live_supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Sup
         ),
         &[canonical.into(), (MAX_SUPPORTS + 1).into()],
         support,
+    )
+}
+
+pub(super) fn risk_supports(
+    view: &Query<'_>,
+    doc: &str,
+) -> Result<Vec<(String, EntityType, Support)>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {SUPPORT},s.effective_entity_id,e.entity_type
+         FROM ers_entity_mention s INDEXED BY ers_entity_mention_document
+         JOIN ers_entity e ON e.id=s.effective_entity_id
+         WHERE s.document_id=?1 AND s.deleted=0 ORDER BY s.effective_entity_id"
+        ),
+        &[doc.into()],
+        |r| Ok((r.get_text(10)?, code(r, 11)?, support(r)?)),
+    )
+}
+
+pub(crate) struct RiskMember {
+    pub(crate) canonical: String,
+    pub(crate) state: Status,
+    pub(crate) member: EntityMember,
+}
+
+pub(super) fn risk_members(view: &Query<'_>, ids: &str) -> Result<Vec<RiskMember>, SqlError> {
+    view.query_all(
+        "SELECT e.id,e.entity_type,e.identity_kind,e.canon_v,e.label,e.normalized,e.deleted,c.id,c.state
+         FROM json_each(?1) j CROSS JOIN ers_entity c ON c.id=j.value AND c.canonical_id=c.id
+         CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=c.id",
+        &[ids.into()],
+        |r| Ok(RiskMember { canonical: r.get_text(7)?, state: code(r, 8)?, member: member(r)? }),
+    )
+}
+
+pub(super) fn risk_legacy(view: &Query<'_>, ids: &str) -> Result<Vec<(String, String)>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT e.canonical_id,a.legacy_id
+         FROM json_each(?1) j CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=j.value
+         CROSS JOIN ers_alias a ON a.basis_entity_id=e.id
+         WHERE a.deleted=0 AND a.legacy_id IS NOT NULL ORDER BY e.canonical_id,a.legacy_id",
+        &[ids.into()],
+        |r| Ok((r.get_text(0)?,r.get_text(1)?)),
+    )
+}
+
+pub(super) fn risk_rejected(view: &Query<'_>, ids: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT e.canonical_id FROM json_each(?1) j CROSS JOIN ers_entity e ON e.id=j.value
+         WHERE e.state='rejected'",
+        &[ids.into()], |r| r.get_text(0),
     )
 }
 

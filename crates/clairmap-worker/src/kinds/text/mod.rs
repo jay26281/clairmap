@@ -123,7 +123,7 @@ pub(crate) struct Outcome {
     pub(crate) status: DoneStatus,
     pub(crate) redirect_to: Option<MagicFamily>,
     pub(crate) quality: Vec<QualityFlag>,
-    /// 要加到 `done.stats` 上的计数：`omitted_bytes`、`truncated_texts`。
+    /// 要加到 `done.stats` 上的计数：略去块数、略去字节数和截断文本数。
     pub(crate) stats: DoneStats,
 }
 
@@ -178,6 +178,7 @@ where
     let mut quality = Vec::new();
     // 解析器自己截掉的字节数与截断文本数（`outcome.stats`，发射器不知道）
     let mut parser_omitted = 0_u64;
+    let mut parser_omitted_blocks = 0_u32;
     let mut parser_truncated = 0_u32;
     match parser {
         parsers::TextParser::Strings => {
@@ -279,12 +280,16 @@ where
                         emitter.refs(sink, external)?;
                     }
                     parser_omitted = parser_omitted.saturating_add(outcome.stats.omitted_bytes);
+                    parser_omitted_blocks = outcome.stats.omitted_blocks;
                     parser_truncated =
                         parser_truncated.saturating_add(outcome.stats.truncated_texts);
                     quality.extend(outcome.quality);
                 }
-                config::ConfigOutcome::Fallback => {
-                    // 退回 `clairmap.text` 的行组分块：从头再读一遍
+                config::ConfigOutcome::Fallback { missing, external } => {
+                    if let Some(missing) = missing {
+                        emitter.emit(sink, missing.notice("按纯文本处理"))?;
+                    }
+                    // 退回 `clairmap.text` 的行组分块：从头再读一遍。
                     source = open()?;
                     let outcome =
                         plain::parse_line_groups(&mut source, encoding, emitter, sink, task)?;
@@ -293,6 +298,9 @@ where
                         parser_truncated.saturating_add(outcome.stats.truncated_texts);
                     quality.extend(outcome.quality);
                     push_flag(&mut quality, QualityFlag::PartialFailure);
+                    if !external.is_empty() {
+                        emitter.refs(sink, external)?;
+                    }
                 }
             }
         }
@@ -313,6 +321,7 @@ where
         redirect_to: None,
         quality,
         stats: DoneStats {
+            omitted_blocks: parser_omitted_blocks,
             omitted_bytes: parser_omitted.saturating_add(emitter.omitted_bytes()),
             truncated_texts: emitter.truncated_texts().saturating_add(parser_truncated),
             ..DoneStats::default()
@@ -392,17 +401,23 @@ pub(crate) fn done_for(
 }
 
 /// 内容层的结果加上发射器的汇总：质量标记合并去重（见模块文档）；`outcome.stats` 里的略去字节与截断文本数并入
-/// `done.stats`，有这两项时 `done.quality` 必须有 `truncated`（规范第 11.2 节）。
+/// `done.stats`；略去的块数也在这里合并。有略去或截断时 `done.quality` 必须有 `truncated`（规范第 11.2 节）。
 pub(crate) fn done_of(outcome: Outcome, summary: crate::emit::Summary) -> Done {
     let quality = merge_quality(vec![outcome.quality, summary.quality]);
     let mut stats = summary.stats;
+    stats.omitted_blocks = stats
+        .omitted_blocks
+        .saturating_add(outcome.stats.omitted_blocks);
     stats.omitted_bytes = stats
         .omitted_bytes
         .saturating_add(outcome.stats.omitted_bytes);
     stats.truncated_texts = stats
         .truncated_texts
         .saturating_add(outcome.stats.truncated_texts);
-    let quality = if outcome.stats.omitted_bytes > 0 || outcome.stats.truncated_texts > 0 {
+    let quality = if outcome.stats.omitted_blocks > 0
+        || outcome.stats.omitted_bytes > 0
+        || outcome.stats.truncated_texts > 0
+    {
         let mut quality = quality;
         push_flag(&mut quality, QualityFlag::Truncated);
         quality

@@ -96,6 +96,23 @@ impl HmacIds {
     /// 含 0x00 的输入会让不同的切分得到同一个输入串（例如 `["a\0b"]` 与 `["a", "b"]`）。
     /// 路径等可能含任意字节的输入取 `OsStr::as_encoded_bytes()`；Unix 路径不会含 0x00，Windows 路径也不会。
     pub(crate) fn labelled(&self, label: &str, parts: &[&[u8]]) -> Result<[u8; 32], IdError> {
+        Ok(self
+            .labelled_mac(label, parts)?
+            .finalize()
+            .into_bytes()
+            .into())
+    }
+
+    pub(crate) fn labelled_verifies(
+        &self,
+        label: &str,
+        parts: &[&[u8]],
+        tag: &[u8],
+    ) -> Result<bool, IdError> {
+        Ok(self.labelled_mac(label, parts)?.verify_slice(tag).is_ok())
+    }
+
+    fn labelled_mac(&self, label: &str, parts: &[&[u8]]) -> Result<Hmac<Sha256>, IdError> {
         if label.as_bytes().contains(&0) || parts.iter().any(|part| part.contains(&0)) {
             return Err(IdError::NulInPart);
         }
@@ -105,7 +122,7 @@ impl HmacIds {
             mac.update(&[0]);
             mac.update(part);
         }
-        Ok(mac.finalize().into_bytes().into())
+        Ok(mac)
     }
 
     /// 同 [`HmacIds::labelled`]，但**只有 `parts[nul_allowed]` 这一段允许含 0x00**，其余各段与标签仍不得含 0x00。

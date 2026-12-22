@@ -159,6 +159,12 @@ pub(in crate::modules) struct Replay {
     pub(in crate::modules) witnessed: BTreeSet<String>,
     pub(in crate::modules) canonical: BTreeMap<String, String>,
     pub(in crate::modules) assignments: BTreeMap<SupportSlot, Assignment>,
+    /// 胜支上每个分区曾接收的支持槽，含仍在这个分区和后来搬出的槽。
+    pub(super) partition_slots: BTreeMap<String, Vec<SupportSlot>>,
+    /// 已验签拆分涉及的编号及其已生效的搬移数，仅用于命令入口复核。
+    pub(super) split_history: BTreeMap<String, usize>,
+    /// CreateSoft 决定登记的出生槽，保留已失效的槽供复核。
+    pub(super) manual_birth_slots: BTreeMap<String, Vec<SupportSlot>>,
     pub(in crate::modules) registrations: BTreeMap<(String, String), Assignment>,
     pub(in crate::modules) entity_states: BTreeMap<String, Status>,
     pub(in crate::modules) relation_states: BTreeMap<String, Status>,
@@ -749,6 +755,11 @@ impl<'a> Calculator<'a> {
                 };
                 active.insert(rank);
                 previous = Some(e.id.as_str());
+                self.result
+                    .partition_slots
+                    .entry(new_entity.id.clone())
+                    .or_default()
+                    .push(slot.clone());
                 assignment = Some(Assignment {
                     entity_id: new_entity.id.clone(),
                     operation_id: e.id.clone(),

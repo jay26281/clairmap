@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::commands::{self, CommandSpec, Effect, Scope};
 use crate::infra::db::{AuditDetail, OpSpec};
 use crate::infra::ids::{is_uuid_v7, uuid_v7};
-use crate::modules::{ingest, project};
+use crate::modules::{ingest, project, rsk};
 use crate::{CommandError, Engine, ProgressEvent};
 
 const IMPORT: &str = "ingest_path";
@@ -229,6 +229,17 @@ fn fixed_error(code: ErrorCode) -> CommandError {
     )
 }
 
+pub(super) fn command_error(name: &str, error: CommandError) -> CommandError {
+    match (name, error.code, error.message.as_str()) {
+        // 固定提示不含游标或资料内容，可以原样送给客户端。
+        ("finding.list", ErrorCode::Usage, rsk::INVALID_LIST_CURSOR_MESSAGE)
+        | ("finding.list", ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE) => error,
+        // 拆分错误只附核心已核对的实体编号。
+        (_, ErrorCode::EntityIdSplit, _) => error,
+        _ => fixed_error(error.code),
+    }
+}
+
 fn authorized_project(
     engine: &Engine,
     profile: &McpClientConfig,
@@ -329,12 +340,13 @@ impl<'a> Service<'a> {
                     data: delivery.data,
                 })?;
                 let payload = output.to_string();
+                let bytes = payload.len() + delivery.notices.iter().map(String::len).sum::<usize>();
                 audit(
                     &self.engine,
                     summary,
                     "finished",
                     delivery.level,
-                    payload.len() as u64,
+                    bytes as u64,
                     None,
                 )?;
                 if let Some(launch) = delivery.launch
@@ -342,10 +354,14 @@ impl<'a> Service<'a> {
                 {
                     self.launch(launch);
                 }
-                Ok(json!({
-                    "content": [{"type":"text", "text":payload}],
-                    "structuredContent": output
-                }))
+                let mut content = vec![json!({"type":"text", "text":payload})];
+                content.extend(
+                    delivery
+                        .notices
+                        .into_iter()
+                        .map(|text| json!({"type":"text", "text":text})),
+                );
+                Ok(json!({"content": content, "structuredContent": output}))
             }
             Err(error) => {
                 audit(
@@ -407,7 +423,7 @@ impl<'a> Service<'a> {
         engine.mcp_access = Some(access);
         let reply = engine
             .run_command(spec.name, Value::Object(args))
-            .map_err(|err| fixed_error(err.code))?;
+            .map_err(|err| command_error(spec.name, err))?;
         if let Some(error) = reply.error {
             return Err(fixed_error(error.code));
         }
@@ -437,6 +453,12 @@ impl<'a> Service<'a> {
             data,
             level: "plaintext",
             launch: None,
+            notices: engine
+                .take_advice()
+                .into_iter()
+                .filter(|advice| advice.code == crate::modules::resolve::REASSIGNED_ID_ADVICE)
+                .map(|advice| advice.message)
+                .collect(),
         })
     }
 
@@ -504,6 +526,7 @@ impl<'a> Service<'a> {
         Ok(Delivery {
             data: encode(McpJobAccepted { job_id: id.clone() })?,
             level: "metadata",
+            notices: Vec::new(),
             launch: Some(Launch {
                 job: Arc::new(Job {
                     id,
@@ -559,6 +582,7 @@ struct Delivery {
     data: Value,
     level: &'static str,
     launch: Option<Launch>,
+    notices: Vec<String>,
 }
 
 enum Import {

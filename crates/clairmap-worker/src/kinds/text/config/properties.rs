@@ -27,6 +27,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         }
         if bytes[i] == b'#' || bytes[i] == b'!' {
             let content = String::from_utf8_lossy(&bytes[i + 1..line_end]).into_owned();
+            out.coverage.mark(i..i + 1);
             out.comment(content.trim(), i + 1, line_end, lines);
             continue;
         }
@@ -42,12 +43,10 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
                 end -= 1;
             }
             let odd = trailing % 2 == 1;
-            logical.extend_from_slice(&bytes[start..end]);
+            let content_end = end + trailing - usize::from(odd);
+            logical.extend_from_slice(&bytes[start..content_end]);
             if !odd || pos >= bytes.len() {
-                if odd {
-                    // 文件在续行上结束：那个反斜杠是最后一个字节
-                }
-                logical_end = end;
+                logical_end = content_end;
                 break;
             }
             let next_end = eol(bytes, pos);
@@ -80,6 +79,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             value_start,
             logical_end.max(value_start),
         );
+        out.coverage.mark(i..pos);
         keys += 1;
     }
     keys > 0
@@ -171,9 +171,9 @@ fn eol(bytes: &[u8], start: usize) -> usize {
 }
 
 fn next_line(bytes: &[u8], line_end: usize) -> usize {
-    if line_end < bytes.len() {
-        line_end + 1
-    } else {
-        bytes.len()
+    match &bytes[line_end..] {
+        [b'\r', b'\n', ..] => line_end + 2,
+        [b'\n', ..] => line_end + 1,
+        _ => bytes.len(),
     }
 }

@@ -72,6 +72,7 @@ pub(crate) use self::admin::{
     prepare_document_trial, show as rule_show, test_document as rule_test_document,
     test_samples as rule_test_samples, test_text as rule_test_text, toggle as rule_toggle,
 };
+pub(crate) use self::commit::mention_current_in_generation;
 pub(crate) use self::commit::{
     ExtractCommit, FactCommit, FactCoverage, FactProducer, ProducerRevision,
 };
@@ -97,21 +98,22 @@ pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::projection::document_spans;
 pub(crate) use self::rule_version::{
-    RuleProof, extraction_proof, global_rule_revision, read as stored_rule_proof,
-    verified as verified_rule_proof, verified_extraction,
+    FingerprintUse, RuleProof, cached_fingerprint, extraction_proof, global_rule_revision,
+    read as stored_rule_proof, verified as verified_rule_proof, verified_extraction,
 };
 #[cfg(test)]
 pub(crate) use self::ruleset::assembly_count;
 #[allow(unused_imports, reason = "切片 8：命令层接入入口")]
 pub(crate) use self::ruleset::{
     ActiveRuleset, OFFICIAL_RULE_KEYS, RulesetOptions, SignatureState, active_ruleset,
-    active_ruleset_with_options,
+    active_ruleset_with_options, dictionary_input, has_user_dictionaries,
 };
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::run::{
     ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, PreparedRules, run_extract,
     run_extract_committing, run_extract_configured, run_extract_with,
 };
+pub(in crate::modules) use self::status::MentionDetailPage;
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
     MENTION_MASK, count_pipeline_rules_changed, document_extraction, mention_cursor_is_valid,
@@ -140,7 +142,7 @@ pub(crate) use self::retirement::{
 };
 pub(crate) use self::source::{
     ColumnSource, ModelPartition, SourceMention, SourceReplacement, allows_model_mention,
-    replace_source_mentions, revoke_model_column,
+    replace_source_mentions, retired_model_headers_since, revoke_model_column,
 };
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};

@@ -1,8 +1,8 @@
 // 后台流水线在界面里的共享状态（gui.md 第 6.16 节）：当前项目的 `pipeline.status`、本窗口的暂停，以及刷新节奏。
 // 面板开着时每 2 秒刷新，关着时随顶栏每 5 秒；切换项目立即重取。暂停是本窗口这次打开期间的会话状态，不持久化。
 
-import { app, availableAll, call, cancelCall, foregroundBusy, onWriteDone, withProject } from "./state.svelte";
-import { afterRun, coreSource, hasWork, mockSource, PIPELINE_COMMANDS, nextBackoff, SEGMENTS, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
+import { app, availableAll, call, callBackground, cancelCall, foregroundBusy, onWriteDone, withProject } from "./state.svelte";
+import { coreSource, hasWork, mockSource, PIPELINE_COMMANDS, runLoop, SEGMENTS, type PipelineSegment, type PipelineSource, type PipelineStatus } from "./pipeline";
 import type { Outcome } from "./ipc";
 
 let mock: PipelineSource | null = null;
@@ -15,7 +15,7 @@ let core: PipelineSource | null = null;
 
 export function pipelineSource(): PipelineSource | null {
   if (availableAll(PIPELINE_COMMANDS)) {
-    core ??= coreSource(call, withProject);
+    core ??= coreSource(call, withProject, callBackground);
     return core;
   }
   if (__PIPELINE_MOCK__) {
@@ -52,6 +52,11 @@ export function isPaused(segment: PipelineSegment): boolean {
 
 export function allPaused(): boolean {
   return SEGMENTS.every((segment) => isPaused(segment));
+}
+
+/** 暂停了任意一段（含整体暂停）：这时后台调用的 `segment` 列表里没有风险段，风险段也跟着停了（R1-1）。 */
+export function anyPaused(): boolean {
+  return SEGMENTS.some((segment) => isPaused(segment));
 }
 
 export function setPaused(segment: PipelineSegment, paused: boolean): void {
@@ -129,8 +134,6 @@ export function watchPipeline(): () => void {
 
 /** 每次调用的预算（秒）。 */
 export const RUN_BUDGET_SECS = 30;
-/** 空闲时多久看一次状态。 */
-export const IDLE_MS = 5000;
 let runSeq = 0;
 
 /** 在 App 里调用一次：开始后台推进；返回停止函数。没有数据来源时什么也不做。 */
@@ -176,49 +179,31 @@ export function startRunner(): () => void {
     });
   });
 
-  const loop = async (): Promise<void> => {
-    let backoff = 0;
-    while (!stopped) {
-      const source = pipelineSource();
-      const project = app.currentId;
-      if (!source || project === null || allPaused() || foregroundBusy()) {
-        // 前台写命令在跑：不发调用（Rust 一侧已让后台让行），等它结束时唤醒。
-        await sleep(IDLE_MS);
-        continue;
-      }
-      await refreshPipeline();
-      const status = currentStatus();
-      if (!hasWork(status, isPaused)) {
-        backoff = 0;
-        await sleep(IDLE_MS);
-        continue;
-      }
-      runSeq += 1;
-      const token = `pipeline-${runSeq}`;
-      const segments = activeSegments();
-      current = { token, project };
-      const outcome = await source.run({ budget_secs: RUN_BUDGET_SECS, ...(segments.length > 0 ? { segment: segments } : {}) }, token);
-      current = null;
-      if (stopped) {
-        break;
-      }
-      await refreshPipeline();
-      const next = afterRun(outcome.ok, outcome.data);
-      if (next === "backoff") {
-        // 调用失败，或什么也没推进（别的程序占着锁）：退避再试。
-        backoff = nextBackoff(backoff);
-        await sleep(backoff);
-        continue;
-      }
-      backoff = 0;
-      if (next === "wait_foreground") {
-        // 让给了前台命令：让行是等待、不是失败。等写命令结束的唤醒，至多一个空闲间隔；
-        // 到时前台还在跑，循环开头会接着等，不发调用。
-        await sleep(IDLE_MS);
-      }
-      // 还有待办：不经过定时器，直接回到循环开头发下一次。
-    }
-  };
+  // 循环本身在 lib/pipeline.ts 的 runLoop（可在 Node 里用假时钟测）；这里接上真实的状态、调用与可唤醒的睡眠。
+  const loop = (): Promise<void> =>
+    runLoop({
+      stopped: () => stopped,
+      ready: () => pipelineSource() !== null && app.currentId !== null && !allPaused() && !foregroundBusy(),
+      refresh: async () => {
+        await refreshPipeline();
+      },
+      hasWork: () => hasWork(currentStatus(), isPaused),
+      run: async () => {
+        const source = pipelineSource();
+        const project = app.currentId;
+        if (!source || project === null) {
+          return { ok: false };
+        }
+        runSeq += 1;
+        const token = `pipeline-${runSeq}`;
+        const segments = activeSegments();
+        current = { token, project };
+        const outcome = await source.run({ budget_secs: RUN_BUDGET_SECS, ...(segments.length > 0 ? { segment: segments } : {}) }, token);
+        current = null;
+        return outcome;
+      },
+      sleep,
+    });
   void loop();
   return () => {
     stopped = true;

@@ -4,27 +4,28 @@ use std::{
     io::{BufWriter, Write},
     path::Path,
     sync::LazyLock,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use clairmap_contracts::{
-    audit::{AuditAction, Outcome},
+    audit::{AuditAction, Outcome, Via},
     cli::ErrorCode,
     finding::*,
 };
 
 use super::{
     ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope, entity,
+    split_confirmation,
 };
 use crate::{
     Engine,
     infra::{
-        crypto::keystore::{load_client, open_project_keys},
+        crypto::keystore::{MasterKey, ProjectKeys, load_client},
         db::{AuditDetail, DbKind, OpSpec, Query},
         ids::HmacIds,
     },
     modules::{
-        self, graph, project,
+        self, graph, project, resolve,
         rsk::{self, Error, Filter, ReadContext, RunOptions},
     },
     risk_read::RiskRules,
@@ -96,6 +97,8 @@ static EXPORT: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
         ArgSpec::option("rows", "行粒度", "每个发现或每处证据一行")
             .choices(&["finding", "evidence"]),
         ArgSpec::flag("without_values", "省略值字段"),
+        entity::CURRENT,
+        split_confirmation::ARG,
     ]);
     args
 });
@@ -110,7 +113,7 @@ static DECIDE: LazyLock<Vec<ArgSpec>> = LazyLock::new(|| {
         ArgSpec::option("reason", "原因", "使用与处置相配的原因")
             .choices(entity::type_choices(DispositionReason::ALL)),
         ArgSpec::option("note", "备注", "加密库中保存的备注，最多 1 KiB"),
-        ArgSpec::option("until", "日期", "接受风险到期日 YYYY-MM-DD"),
+        ArgSpec::option("until", "日期", "接受风险期限 YYYY-MM-DD，含本地当天"),
     ]
 });
 
@@ -135,7 +138,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .args(&DECIDE).audit(&[AuditAction::FindingDecision])
             .sample(|engine, _| serde_json::json!({"id":[sample_finding(engine)],"as":"confirmed"}))
             .examples(&[Example { note: "记录已更换口令", command: "clairmap finding decide fnd_0123456789abcdef0123456789abcdef --as fixed --reason rotated" }]),
-        CommandSpec::engine_checked("finding.export", "将发现或证据导出到指定文件", validate_export, &[], export)
+        CommandSpec::engine_checked("finding.export", "将发现或证据导出到指定文件", preflight_export, &[], export)
             .needs_state().scope(Scope::Project).effect(Effect::Write).local_only()
             .args(&EXPORT).audit(&[AuditAction::Export])
             .sample(|_, scratch| serde_json::json!({"out":scratch.join("findings.csv"),"without_values":true}))
@@ -148,12 +151,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn error(error: Error) -> CommandError {
+pub(super) fn error(error: Error) -> CommandError {
     let (code, message) = match error {
         Error::Usage => (ErrorCode::Usage, "风险发现参数、日期或游标无效"),
+        Error::InvalidListCursor => (ErrorCode::Usage, rsk::INVALID_LIST_CURSOR_MESSAGE),
+        Error::ListCursorStalled => (ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE),
         Error::NotFound => (ErrorCode::NotFound, "找不到指定风险发现"),
         Error::Integrity => (ErrorCode::Integrity, "风险证据或签名决定校验失败"),
         Error::Busy => (ErrorCode::Conflict, "风险分析输入变化或项目库正忙"),
+        Error::RelationLimit => (ErrorCode::Conflict, "风险证据的平行关系超过读取上限"),
         Error::Internal => (ErrorCode::Internal, "无法完成风险发现操作"),
     };
     CommandError::new(code, message)
@@ -176,6 +182,13 @@ fn validate_decision(params: &FindingDecideParams) -> Result<(), CommandError> {
 
 fn check_id(id: &str) -> Result<(), CommandError> {
     entity::check_id(id, "fnd_").map_err(|_| CommandError::usage("请提供完整的发现 ID"))
+}
+
+fn preflight_export(params: &FindingExportParams) -> Result<(), CommandError> {
+    if params.current || params.current_confirmation.is_some() {
+        return Ok(());
+    }
+    validate_export(params)
 }
 
 fn validate_export(params: &FindingExportParams) -> Result<(), CommandError> {
@@ -241,15 +254,12 @@ fn snapshot<T>(
     signer: &crate::infra::crypto::keystore::ClientIdentity,
     apply: impl FnOnce(&ReadContext<'_, '_, '_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let rules = RiskRules::load(global, view)?;
+    let fingerprint = RiskRules::fingerprint(global, view)?;
     graph::with_snapshot(view, global, |graph| {
-        Ok(apply(&ReadContext::new(
-            graph,
-            ids,
-            id,
-            &rules.fingerprint,
-            signer,
-        )))
+        Ok(
+            ReadContext::new(graph, global, ids, id, &fingerprint, signer)
+                .and_then(|context| apply(&context)),
+        )
     })
     .map_err(rsk::snapshot_error)?
 }
@@ -257,7 +267,39 @@ fn snapshot<T>(
 fn read<T>(
     engine: &Engine,
     explicit: Option<&str>,
+    entity_ids: &[String],
     apply: impl FnOnce(&ReadContext<'_, '_, '_>) -> Result<T, Error>,
+) -> Result<Reply<T>, CommandError> {
+    read_project(
+        engine,
+        explicit,
+        |keys, master, data_dir| {
+            let signer = load_client(data_dir, master)
+                .map_err(|e| super::project::command_error(e.into()))?;
+            Ok((HmacIds::new(keys.id_key()), signer))
+        },
+        |view, global, project, (ids, signer)| {
+            snapshot(view, global, project, &ids, &signer, |ctx| {
+                entity::notice_reassigned_ids(
+                    engine,
+                    ctx.graph,
+                    entity_ids.iter().map(String::as_str),
+                    ctx.ids,
+                    ctx.project,
+                    || Ok(ctx.signer),
+                )
+                .map_err(rsk::snapshot_error)?;
+                apply(ctx)
+            })
+        },
+    )
+}
+
+fn read_project<T, Prepared>(
+    engine: &Engine,
+    explicit: Option<&str>,
+    prepare: impl FnOnce(&ProjectKeys, &MasterKey, &Path) -> Result<Prepared, CommandError>,
+    apply: impl FnOnce(&Query<'_>, &Query<'_>, &str, Prepared) -> Result<T, Error>,
 ) -> Result<Reply<T>, CommandError> {
     if !super::human_entry(engine.via) && engine.mcp_access.is_none() {
         return Err(CommandError::new(
@@ -274,8 +316,9 @@ fn read<T>(
         .map_err(super::project::command_error)?
         .id;
     engine.check_mcp_project(explicit, &project)?;
-    let db = project::open_project_db_inspect(&master, &loc.data_dir.path, &project)
-        .map_err(super::project::command_error)?;
+    let (db, keys) =
+        project::open_project_db_inspect_with_keys(&master, &loc.data_dir.path, &project)
+            .map_err(super::project::command_error)?;
     let modules = modules::project_db_modules(&DbKind::Project {
         project_id: project.clone(),
     });
@@ -284,19 +327,17 @@ fn read<T>(
         return Err(error(Error::Integrity));
     }
     if !status.is_clean() {
-        return Err(CommandError::new(
-            ErrorCode::Conflict,
-            "项目库版本不匹配，请先升级项目库",
-        ));
+        let conflict = CommandError::new(ErrorCode::Conflict, "项目库版本不匹配，请先升级项目库");
+        if status.too_new.is_empty() && status.unknown_modules.is_empty() {
+            return Err(conflict.with_hint(format!(
+                "运行 clairmap project stats --project {project} 升级项目库，再重试。"
+            )));
+        }
+        return Err(conflict);
     }
-    let dir = project::project_dir(&loc.data_dir.path, &project);
-    let keys = open_project_keys(&master, &dir, &project)
-        .map_err(|e| super::project::command_error(e.into()))?;
-    let signer = load_client(&loc.data_dir.path, &master)
-        .map_err(|e| super::project::command_error(e.into()))?;
-    let ids = HmacIds::new(keys.id_key());
+    let prepared = prepare(&keys, &master, &loc.data_dir.path)?;
     let result = global
-        .read(|g| Ok(db.read(|v| Ok(snapshot(v, g, &project, &ids, &signer, apply)))))
+        .read(|g| Ok(db.read(|v| Ok(apply(v, g, &project, prepared)))))
         .map_err(|e| error(e.into()))?
         .map_err(|e| error(e.into()))?;
     if !project::search_readable(&global, &project).map_err(super::project::command_error)? {
@@ -319,7 +360,7 @@ fn normalized(context: &ReadContext<'_, '_, '_>, mut filter: Filter) -> Result<F
 fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, CommandError> {
     validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
     let limit = entity::page_limit(p.limit)?;
-    read(engine, p.project.as_deref(), |ctx| {
+    read(engine, p.project.as_deref(), p.entity.as_slice(), |ctx| {
         ctx.list(
             &normalized(ctx, Filter::from(&p))?,
             p.sort,
@@ -331,7 +372,7 @@ fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, Com
 
 fn stats(engine: &Engine, p: FindingStatsParams) -> Result<Reply<FindingStats>, CommandError> {
     validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
-    read(engine, p.project.as_deref(), |ctx| {
+    read(engine, p.project.as_deref(), p.entity.as_slice(), |ctx| {
         ctx.stats(&normalized(
             ctx,
             Filter {
@@ -347,7 +388,7 @@ fn stats(engine: &Engine, p: FindingStatsParams) -> Result<Reply<FindingStats>, 
 fn show(engine: &Engine, p: FindingShowParams) -> Result<Reply<FindingShow>, CommandError> {
     check_id(&p.id)?;
     let limit = entity::page_limit(p.limit)?;
-    read(engine, p.project.as_deref(), |ctx| {
+    read(engine, p.project.as_deref(), &[], |ctx| {
         ctx.show(&p.id, limit, p.cursor.as_deref())
     })
 }
@@ -358,15 +399,20 @@ fn marks(engine: &Engine, p: FindingMarksParams) -> Result<Reply<FindingMarks>, 
         return Err(CommandError::usage("请给一至 500 个资料 ID 或实体 ID"));
     }
     let ids = if document { &p.doc } else { &p.entity };
-    read(engine, p.project.as_deref(), |ctx| {
-        if document {
-            return ctx.marks(ids, true);
-        }
+    if document {
+        return read_project(
+            engine,
+            p.project.as_deref(),
+            |_, _, _| Ok(()),
+            |view, _, _, ()| ReadContext::marks(view, ids, true),
+        );
+    }
+    read(engine, p.project.as_deref(), ids, |ctx| {
         let canonical = ids
             .iter()
             .map(|id| ctx.canonical_entity(id))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut marks = ctx.marks(&canonical, false)?;
+        let mut marks = ctx.entity_marks(&canonical)?;
         for (mark, requested) in marks.items.iter_mut().zip(ids) {
             mark.id.clone_from(requested);
         }
@@ -420,10 +466,12 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
             mode,
             budget: p.budget_secs.map(Duration::from_secs),
             interrupt: interrupt.as_deref(),
+            yield_now: &|| engine.pipeline_should_yield(),
+            pipeline_batch_size: None,
         },
         lock,
     )
-    .map(Reply::ok)
+    .map(|outcome| Reply::ok(outcome.summary))
     .map_err(error)
 }
 
@@ -431,6 +479,7 @@ fn export(
     engine: &Engine,
     p: FindingExportParams,
 ) -> Result<Reply<FindingExportResult>, CommandError> {
+    let started = Instant::now();
     let runtime = engine.runtime()?;
     let env = runtime.project_env();
     let _lock = project::LifecycleLock::acquire(env.data_dir, Duration::from_secs(30))
@@ -439,37 +488,123 @@ fn export(
         .map_err(super::project::command_error)?;
     let session = project::open_session_for_read(&env, &selected.record.id)
         .map_err(super::project::command_error)?;
-    let path = Path::new(&p.out);
+    if p.rows == FindingExportRows::Evidence {
+        // 多行共用读快照并反复执行定位查询，保留这一批的预编译语句。
+        session.db.set_statement_cache_capacity(96);
+        session.db.set_reader_page_cache_kib(8 * 1024);
+    }
     let ids = HmacIds::new(session.keys.id_key());
+    let proof = split_confirmation::take(
+        engine,
+        &session.id,
+        &ids,
+        p.current,
+        p.current_confirmation.as_deref(),
+    );
+    let mut confirmation_rejection = proof.as_ref().err().copied();
+    let expired = split_confirmation::Rejection::Expired;
+    let renewing = confirmation_rejection == Some(expired) && engine.via == Via::Gui && p.current;
+    let proof = if renewing { Ok(None) } else { proof };
+    let prepared = proof
+        .map_err(split_confirmation::Rejection::error)
+        .and_then(|proof| {
+            if renewing {
+                validate_export(&p).map_err(|_| expired.error())?;
+            } else if proof.is_some() {
+                validate_export(&p)?;
+            }
+            let path = std::path::absolute(Path::new(&p.out)).map_err(|_| error(Error::Usage))?;
+            Ok((proof, path))
+        });
     let mut created = false;
-    let rows = runtime
-        .global
-        .read(|g| {
-            Ok(session.db.read(|v| {
-                Ok(snapshot(v, g, &session.id, &ids, &runtime.client, |ctx| {
-                    let filter = normalized(ctx, Filter::from(&p))?;
-                    let file =
-                        clairmap_platform::create_private_file_best_effort(path).map_err(|e| {
-                            if e.is_already_exists() {
-                                Error::Busy
-                            } else {
-                                Error::Usage
+    let mut split_notice = None;
+    let mut confirmed = false;
+    let rows = match &prepared {
+        Err(error) => Ok(Err(error.clone())),
+        Ok((proof, path)) => runtime
+            .global
+            .read(|g| {
+                Ok(session.db.read(|v| {
+                    Ok(snapshot(v, g, &session.id, &ids, &runtime.client, |ctx| {
+                        let split = p
+                            .entity
+                            .as_deref()
+                            .map(|id| {
+                                ctx.graph
+                                    .split_id(id, ctx.ids, ctx.project, || Ok(ctx.signer))
+                                    .map_err(rsk::snapshot_error)
+                            })
+                            .transpose()?
+                            .flatten();
+                        let request = if let Some(split) = &split
+                            && split.can_confirm_current()
+                        {
+                            match export_confirmation(&p, path, split) {
+                                Ok(request) => Some(request),
+                                Err(error) => return Ok(Err(error)),
                             }
-                        })?;
-                    created = true;
-                    let mut writer = BufWriter::new(file);
-                    let count = rsk::write_export(ctx, &filter, &p, &mut writer)?;
-                    writer
-                        .flush()
-                        .and_then(|()| writer.get_ref().sync_all())
-                        .map_err(|_| Error::Internal)?;
-                    Ok(count)
+                        } else {
+                            None
+                        };
+                        if let Some(split) = &split
+                            && (renewing || (!split.permits(p.current) && proof.is_none()))
+                        {
+                            let confirmation = match request
+                                .as_ref()
+                                .map(|request| request.issue(engine, &session.id, &ids, started))
+                                .transpose()
+                            {
+                                Ok(confirmation) => confirmation,
+                                Err(error) => return Ok(Err(error)),
+                            };
+                            let error = match (renewing, confirmation) {
+                                (true, Some(confirmation)) => {
+                                    entity::expired_split_confirmation(split.clone(), confirmation)
+                                }
+                                (true, None) => expired.error(),
+                                (false, confirmation) => {
+                                    entity::split_request_error(split.clone(), confirmation)
+                                }
+                            };
+                            return Ok(Err(error));
+                        }
+                        if renewing {
+                            return Ok(Err(expired.error()));
+                        }
+                        if let Some(proof) = proof {
+                            match proof.verify(&ids, request.as_ref()) {
+                                Ok(()) => confirmed = true,
+                                Err(reason) => {
+                                    confirmation_rejection = Some(reason);
+                                    return Ok(Err(reason.error()));
+                                }
+                            }
+                        }
+                        split_notice = split;
+                        let filter = normalized(ctx, Filter::from(&p))?;
+                        let file = clairmap_platform::create_private_file_best_effort(path)
+                            .map_err(|e| {
+                                if e.is_already_exists() {
+                                    Error::Busy
+                                } else {
+                                    Error::Usage
+                                }
+                            })?;
+                        created = true;
+                        let mut writer = BufWriter::new(file);
+                        let count = rsk::write_export(ctx, &filter, &p, &mut writer)?;
+                        writer
+                            .flush()
+                            .and_then(|()| writer.get_ref().sync_all())
+                            .map_err(|_| Error::Internal)?;
+                        Ok(Ok(count))
+                    }))
                 }))
-            }))
-        })
-        .map_err(Error::from)
-        .and_then(|r| r.map_err(Error::from))
-        .and_then(|r| r);
+            })
+            .map_err(Error::from)
+            .and_then(|r| r.map_err(Error::from))
+            .and_then(|r| r),
+    };
     let mut detail = AuditDetail::new()
         .label("scope", "findings")
         .label(
@@ -507,10 +642,27 @@ fn export(
                 ("include_gone", usize::from(p.include_gone)),
             ],
         );
+    if let Some(reason) = confirmation_rejection {
+        detail = reason.audit(detail);
+    }
+    if confirmed {
+        detail = detail
+            .flag("confirmed_current_side", true)
+            .label("confirmation_result", "verified");
+    }
     let outcome = match &rows {
-        Ok(count) => {
+        Ok(Ok(count)) => {
             detail = detail.count("items", *count);
             Outcome::Success
+        }
+        Ok(Err(error)) => {
+            let class = match error.code {
+                ErrorCode::EntityIdSplit => "entity_id_split",
+                ErrorCode::Usage => "usage",
+                _ => "export_confirmation",
+            };
+            detail = detail.label("error_class", class);
+            Outcome::Failure
         }
         Err(e) => {
             detail = detail.label("error_class", crate::infra::db::OpError::error_class(e));
@@ -524,7 +676,10 @@ fn export(
         outcome,
     );
     let result = audit.map_err(Error::from).and(rows);
-    if result.is_err() && created {
+    if result.is_err()
+        && created
+        && let Ok((_, path)) = prepared
+    {
         std::fs::remove_file(path).map_err(|_| error(Error::Internal))?;
     }
     let items = result.map_err(|err| {
@@ -533,13 +688,33 @@ fn export(
         } else {
             error(err)
         }
-    })?;
+    })??;
+    if let Some(split) = &split_notice {
+        engine.push_advice(entity::split_notice(split, &session.id));
+    }
     Ok(Reply::ok(FindingExportResult {
         items,
         format: p.format,
         rows: p.rows,
         with_values: !p.without_values,
     }))
+}
+
+fn export_confirmation(
+    params: &FindingExportParams,
+    path: &Path,
+    split: &resolve::SplitId,
+) -> Result<split_confirmation::Request, CommandError> {
+    let mut scope = serde_json::to_value(params).map_err(|_| split_confirmation::unavailable())?;
+    let fields = scope.as_object_mut().expect("导出参数是对象");
+    for field in ["project", "current", split_confirmation::FIELD, "out"] {
+        fields.remove(field);
+    }
+    let path = serde_json::to_value(path).map_err(|_| split_confirmation::unavailable())?;
+    Ok(split_confirmation::Request::export(
+        split,
+        serde_json::json!([path, scope]),
+    ))
 }
 
 #[cfg(any(test, feature = "test-support"))]

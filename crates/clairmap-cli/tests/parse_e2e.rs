@@ -979,7 +979,7 @@ fn ing_017_container_members_inherit_import_classification() {
 }
 
 #[test]
-fn slow_ci_plt_019_one_import_catches_up_all_four_segments() {
+fn slow_ci_plt_019_one_import_catches_up_all_five_segments() {
     let Some(worker) = prod_worker() else { return };
     let sandbox = Sandbox::with_worker("pipeline-import", &worker);
     sandbox.init();
@@ -1003,7 +1003,7 @@ fn slow_ci_plt_019_one_import_catches_up_all_four_segments() {
         .run_within(&["pipeline", "status", "--json"], LIMIT)
         .success()
         .data();
-    for row in status["segments"].as_array().unwrap().iter().take(4) {
+    for row in status["segments"].as_array().unwrap().iter().take(5) {
         assert_eq!(row["pending"], 0, "{row}");
         assert_eq!(row["running"], 0, "{row}");
         assert_eq!(row["failed"], 0, "{row}");
@@ -1039,7 +1039,7 @@ fn plt_019_import_until_parse_leaves_downstream_pending() {
     let segments = status["segments"].as_array().unwrap();
     assert_eq!(segments[0]["pending"], 0);
     assert!(segments[1]["pending"].as_u64().unwrap() > 0);
-    assert!(segments[3]["pending"].as_u64().unwrap() > 0);
+    assert!(segments[4]["pending"].as_u64().unwrap() > 0);
     let resumed = sandbox
         .run_within(&["pipeline", "run", "--json"], LIMIT)
         .success()
@@ -1091,5 +1091,5 @@ fn sch_001_budgeted_pipeline_builds_metadata_while_parse_has_a_backlog() {
         .data();
     let elapsed = before.elapsed();
     assert!(elapsed <= Duration::from_secs(7), "{elapsed:?}");
-    assert!(run["segments"][3]["processed"].as_u64().unwrap() > 0);
+    assert!(run["segments"][4]["processed"].as_u64().unwrap() > 0);
 }

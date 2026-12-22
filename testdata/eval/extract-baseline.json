@@ -1,12 +1,12 @@
 {
   "no_ocr": true,
   "overall": {
-    "hits": 8486,
-    "matched": 14309,
-    "mentions": 103284,
+    "hits": 8492,
+    "matched": 14320,
+    "mentions": 103308,
     "planted": 13775,
-    "precision": 13.854033538592619,
-    "recall": 61.6043557168784
+    "precision": 13.861462810237349,
+    "recall": 61.64791288566243
   },
   "types": [
     {
@@ -19,12 +19,12 @@
       "type": "access_key"
     },
     {
-      "hits": 700,
-      "matched": 1041,
-      "mentions": 2221,
+      "hits": 701,
+      "matched": 1042,
+      "mentions": 2223,
       "planted": 1525,
-      "precision": 46.87077892841062,
-      "recall": 45.90163934426229,
+      "precision": 46.873594242015294,
+      "recall": 45.967213114754095,
       "type": "account"
     },
     {
@@ -75,25 +75,25 @@
     {
       "hits": 112,
       "matched": 117,
-      "mentions": 198,
+      "mentions": 199,
       "planted": 123,
-      "precision": 59.09090909090909,
+      "precision": 58.79396984924623,
       "recall": 91.0569105691057,
       "type": "connection_string"
     },
     {
-      "hits": 1481,
-      "matched": 1674,
-      "mentions": 1982,
+      "hits": 1486,
+      "matched": 1684,
+      "mentions": 1992,
       "planted": 2149,
-      "precision": 84.46014127144299,
-      "recall": 68.91577477896696,
+      "precision": 84.53815261044177,
+      "recall": 69.14844113541182,
       "type": "credential"
     },
     {
       "hits": 0,
       "matched": 0,
-      "mentions": 127,
+      "mentions": 128,
       "planted": 0,
       "precision": 0.0,
       "recall": 0.0,
@@ -111,9 +111,9 @@
     {
       "hits": 92,
       "matched": 257,
-      "mentions": 8517,
+      "mentions": 8519,
       "planted": 110,
-      "precision": 3.017494422918868,
+      "precision": 3.0167860077473883,
       "recall": 83.63636363636364,
       "type": "domain"
     },
@@ -129,9 +129,9 @@
     {
       "hits": 217,
       "matched": 694,
-      "mentions": 1986,
+      "mentions": 1988,
       "planted": 729,
-      "precision": 34.94461228600201,
+      "precision": 34.90945674044266,
       "recall": 29.766803840877916,
       "type": "host"
     },
@@ -219,7 +219,7 @@
     {
       "hits": 0,
       "matched": 0,
-      "mentions": 1994,
+      "mentions": 2000,
       "planted": 0,
       "precision": 0.0,
       "recall": 0.0,

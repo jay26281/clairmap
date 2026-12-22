@@ -1,118 +1,11 @@
-// 前端会调用的命令：规范名取自核心的命令注册表（ARC-007）。
-// crates/clairmap-gui/src/security.rs 的测试核对这份清单里的每一项都在注册表里；
-// run 的参数类型是 CommandName，清单之外的名字过不了类型检查。
-
+import type { CommandName } from "./command-names";
 import type { ConfidenceEvidence } from "./confidence";
-import { runCommand, runCommandStreaming, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
+import { runCommand, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
-export const COMMANDS = [
-  "pipeline.status",
-  "pipeline.run",
-  "pipeline.failures",
-  "pipeline.retry",
-  "project.list",
-  "project.show",
-  "project.stats",
-  "project.create",
-  "project.use",
-  "project.set",
-  "project.archive",
-  "project.unarchive",
-  "project.delete",
-  "import",
-  "batch.list",
-  "parse.status",
-  "parse.run",
-  "doc.list",
-  "doc.show",
-  "doc.provenance",
-  "doc.reparse",
-  "doc.locate",
-  "doc.delete",
-  "doc.gc",
-  "doc.facets",
-  "class.list",
-  "doc.classify",
-  "note.add",
-  "note.edit",
-  "note.history",
-  "note.show",
-  "note.delete",
-  "qa.list",
-  "qa.create",
-  "qa.show",
-  "qa.rename",
-  "qa.delete",
-  "qa.ask",
-  "qa.cancel",
-  "qa.cite",
-  "password.add",
-  "password.list",
-  "password.remove",
-  "log.query",
-  "log.verify",
-  "config.get",
-  "config.set",
-  "config.unset",
-  "config.list",
-  "doctor",
-  "key.path",
-  "version",
-  "extract.status",
-  "extract.run",
-  "mention.list",
-  "mention.show",
-  "rule.list",
-  "rule.show",
-  "rule.test",
-  "rule.enable",
-  "rule.disable",
-  "dict.list",
-  "search.text",
-  "search.index-status",
-  "search.index-run",
-  "entity.list",
-  "entity.show",
-  "entity.stats",
-  "relation.list",
-  "relation.show",
-  "graph.neighbors",
-  "graph.summary",
-  "llm.config-list",
-  "llm.config-show",
-  "llm.config-add",
-  "llm.config-default",
-  "llm.config-remove",
-  "llm.test",
-  "llm.hw",
-  "llm.queue",
-  "llm.run",
-  "llm.queue-pause",
-  "llm.queue-resume",
-  "llm.queue-cancel",
-  "llm.candidates",
-  "llm.dictionary-revoke",
-  "llm.dictionary-resume",
-  "llm.column-revoke",
-  "llm.template-save",
-  "finding.list",
-  "finding.stats",
-  "finding.show",
-  "finding.marks",
-  "finding.decide",
-  "finding.export",
-  "finding.run",
-] as const;
+export { COMMANDS, type CommandName } from "./command-names";
 
-export type CommandName = (typeof COMMANDS)[number];
-
-export function run<T>(name: CommandName, params: object, token?: string): Promise<Outcome<T>> {
-  return runCommand<T>(name, params, token);
-}
-
-/** 带输出流执行（问答）：事件经这次调用专属的通道送来，只是预览。 */
-export function runStreaming<T, E>(name: CommandName, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
-  return runCommandStreaming<T, E>(name, params, onEvent, token);
+export function run<T>(name: CommandName, params: object, token?: string, urgent = false, background = false, queue?: string): Promise<Outcome<T>> {
+  return runCommand<T>(name, params, token, urgent, background, queue);
 }
 
 /** 带口令执行：口令只经这里交给 Rust 一侧（lib/ipc.ts），调用方用完即丢，不存进任何状态。 */
@@ -418,6 +311,8 @@ export interface ProjectDetail {
   /** 空时核心省略这两项。 */
   aliases?: string[];
   tags?: string[];
+  /** 项目层设置过的配置键（`project config-set`）。 */
+  config?: { key: string; value: unknown }[];
 }
 
 /** `project set` 的结果：没有变化时 changed 为空（核心不写库、不记审计）；默认项目补全名称即转正。 */
@@ -941,7 +836,7 @@ export interface LocateWindow {
 /** `doc locate`：exact 是原文仍是证据当时的那一版；superseded 是资料已换了代或载荷；unavailable 是找不到了。 */
 export interface DocLocate {
   state: "exact" | "superseded" | "unavailable";
-  /** 核对过的原文锚点（选区问答把它原样交给 qa.ask 的 about）。 */
+  /** 核对过的原文锚点（选区问答把它原样交给发送参数 about）。 */
   location?: import("./qa").SourceLocation;
   windows: LocateWindow[];
   projection: ProjectionStatus;
@@ -960,6 +855,7 @@ export interface LlmSpeed {
 
 /** 一套模型配置。任何输出都不含 API Key，只有 has_api_key。 */
 export interface LlmConfigView {
+  config_id?: string;
   name: string;
   protocol: "openai" | "anthropic";
   base_url: string;
@@ -1142,9 +1038,24 @@ export interface LlmColumnRevokeResult {
   retired: number;
 }
 
+export interface LlmTemplateColumn {
+  column: number;
+  label: string;
+  user_excluded?: boolean;
+}
+
+export interface LlmTemplatePreviewResult {
+  columns: number;
+  included_columns: LlmTemplateColumn[];
+  removed_columns: LlmTemplateColumn[];
+  if_columns: string;
+}
+
 export interface LlmTemplateSaveResult {
   columns: number;
   changed: boolean;
+  removed_columns?: LlmTemplateColumn[];
+  restored_columns?: LlmTemplateColumn[];
 }
 
 export interface LlmModelDictionaryChange {

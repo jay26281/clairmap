@@ -40,6 +40,8 @@ mod schema;
 mod store;
 mod template;
 pub(crate) mod template_mapping;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_http;
 #[cfg(test)]
 mod tests;
 

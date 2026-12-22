@@ -366,6 +366,12 @@ fn command_help(command: &Command, path: &[String]) -> String {
     if !summary.is_empty() {
         out.push_str(&format!("{summary}\n\n"));
     }
+    let name = path.join(".");
+    if let Some(spec) = commands::find(&name)
+        && masking(spec) == Masking::Original
+    {
+        out.push_str("这条命令给原值，不受遮挡设置影响。\n\n");
+    }
     out.push_str(&format!("用法：{}\n", usage(command, &full)));
     let arguments: Vec<&Arg> = command.get_arguments().filter(|arg| shown(arg)).collect();
     if !arguments.is_empty() {
@@ -383,7 +389,83 @@ fn command_help(command: &Command, path: &[String]) -> String {
     out.push_str(
         "\n通用选项：--json、--quiet、--key-dir、--data-dir（说明见 clairmap --help）；-h、--help 显示本命令的完整帮助\n\n",
     );
+    if name == "config.set" {
+        out.push_str(&masking_help());
+    }
+    if matches!(name.as_str(), "qa.ask" | "finding.export") {
+        out.push_str("拆分确认：用原参数在交互终端发起，看到拆分提示后输入 yes，在同一次调用内重试。\n非交互、--json 和 --quiet 调用直接交付拆分错误。凭据限本次调用，实体命令可直接使用 --current。\n");
+        if name == "qa.ask" {
+            out.push_str("从管道改为交互时，同时去掉 --stdin，在终端里重新输入问题。\n");
+        }
+        out.push('\n');
+    }
+    if name == "search.project-text" {
+        out.push_str("单份资料超过 8 个窗口时，可用 clairmap search text <词> --doc <文档> --limit 200 查看命中。\n");
+    }
+    if matches!(name.as_str(), "search.text" | "search.project-text") {
+        out.push_str("search text 每次最多 200 处，不提供游标。更多内容可用 clairmap doc show <文档> --content 按块读（开启遮挡时加 --mask），或换更具体的词。\n\n");
+    }
     push_examples(&mut out, &examples_for(&path.join(" ")));
+    out
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Masking {
+    Reveal,
+    Mask,
+    Original,
+    Unaffected,
+}
+
+pub(crate) fn masking(spec: &CommandSpec) -> Masking {
+    let has = |name| spec.args.iter().any(|arg| arg.name == name);
+    if has("reveal") {
+        Masking::Reveal
+    } else if has("mask")
+        || matches!(
+            spec.name,
+            "import" | "batch.list" | "batch.show" | "note.add" | "rule.show"
+        )
+    {
+        Masking::Mask
+    } else if matches!(
+        spec.name.split_once('.').map(|(group, _)| group),
+        Some("entity" | "relation" | "graph" | "finding")
+    ) || matches!(
+        spec.name,
+        "doc.locate"
+            | "note.history"
+            | "note.show"
+            | "qa.ask"
+            | "qa.cite"
+            | "qa.show"
+            | "search.filter"
+            | "search.project-text"
+            | "search.query"
+    ) {
+        Masking::Original
+    } else {
+        Masking::Unaffected
+    }
+}
+
+fn masking_help() -> String {
+    let mut out = String::from("受 display.mask_secrets 影响的命令\n");
+    for (coverage, label) in [
+        (Masking::Reveal, "可遮挡，可用 --reveal 查看原值"),
+        (Masking::Mask, "只遮挡"),
+        (Masking::Original, "按原值交付资料内容的入口"),
+    ] {
+        let mut names: Vec<_> = commands::registry()
+            .iter()
+            .filter(|spec| masking(spec) == coverage)
+            .map(CommandSpec::cli_path)
+            .collect();
+        names.sort_unstable();
+        let _ =
+            std::fmt::Write::write_fmt(&mut out, format_args!("  {label}：{}\n", names.join("、")));
+    }
+    out.push_str("  遮挡时，rule show 只给结构化元数据，search text 省略命中片段，导入、批次与随手记结果遮挡复制出的来源。\n  其余命令的输出也不受此设置影响。\n\n");
     out
 }
 

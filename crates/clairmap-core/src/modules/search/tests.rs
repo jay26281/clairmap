@@ -1332,6 +1332,21 @@ fn sch_001_project_text_uses_rare_group_before_common_noise() {
         document.to_owned()
     };
     let target = publish("目标.txt", &["QA4rare 用于记录", "密码示例"]);
+    let bounded = publish("单份上限.txt", &["有限窗口 虚构文本"; 9]);
+    let single = ReadDeadline::Unbounded.with(|| {
+        ok(
+            &engine,
+            "search.project-text",
+            json!({"query":"有限窗口","document":bounded}),
+        )
+    });
+    assert_eq!(single["hits"].as_array().unwrap().len(), 8);
+    assert_eq!(single["truncated"], true);
+    assert_eq!(
+        single["truncation_reasons"],
+        json!(["per_document_window_limit"])
+    );
+    assert!(single.get("next_cursor").is_none());
     // 较新的普通词命中会占满原先按 OR 倒序读取的候选额度。
     publish("普通.txt", &["password 合成示例"; 240]);
     let result = ReadDeadline::Unbounded.with(|| {
@@ -1357,6 +1372,10 @@ fn sch_001_project_text_uses_rare_group_before_common_noise() {
     });
     assert_eq!(partial["coverage"]["budget"], true);
     assert_eq!(partial["truncated"], true);
+    assert_eq!(
+        partial["truncation_reasons"],
+        json!(["per_document_window_limit", "total_limit"])
+    );
     assert_eq!(partial["hits"].as_array().unwrap().len(), 1);
     assert!(partial["next_cursor"].is_string());
 }

@@ -6,6 +6,7 @@
     FACET_ORDER,
     batchLabelTime,
     facetText,
+    facetsRefetchIsBackground,
     isPicked,
     navParams,
     toggleEntityType,
@@ -50,10 +51,16 @@
   let openEntity = $state<string | null>(null);
 
   let seq = 0;
+  /** 上次取分面时的筛选与其余条件：这次和它一样，说明只是后台补齐摘要的状态翻转了。 */
+  let lastView: string | null = null;
   $effect(() => {
     // 老项目的导航摘要补齐（summary_pending 变化）后重取一次分面，不用等用户再点。
-    const key = JSON.stringify([filters, base, summaryPending(currentStatus())]);
+    // 这一次不是用户发起的，走后台调用，不让引擎池的闲置计时重新开始。
+    const view = JSON.stringify([filters, base]);
+    const key = JSON.stringify([view, summaryPending(currentStatus())]);
     void key;
+    const background = facetsRefetchIsBackground(lastView, view);
+    lastView = view;
     const mine = ++seq;
     const timer = setTimeout(() => {
       loading = true;
@@ -67,7 +74,7 @@
           params[field] = value;
         }
       }
-      void source.facets(params).then((outcome) => {
+      void source.facets(params, background).then((outcome) => {
         if (mine !== seq) {
           return;
         }

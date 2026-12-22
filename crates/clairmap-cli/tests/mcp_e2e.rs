@@ -1,6 +1,8 @@
 //! 脚本化客户端通过真实进程验证 stdio 与本机授权。
 
 mod common;
+#[path = "mcp_e2e/template_drop.rs"]
+mod template_drop;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -8,7 +10,7 @@ use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use common::{Sandbox, assert_matches_schema, write_file};
+use common::{Sandbox, assert_matches_schema, split_entity_pair, write_file};
 use serde_json::{Value, json};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -291,6 +293,15 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
     assert_matches_schema("cli.relation-list", &rel);
     let findings = client.data("get_findings", json!({"project":allowed}));
     assert_matches_schema("cli.finding-list", &findings);
+    let invalid_cursor = client.tool(
+        "get_findings",
+        json!({"project":allowed, "cursor":"invalid-cursor"}),
+    );
+    assert_eq!(invalid_cursor["isError"], true);
+    let error: Value = serde_json::from_str(invalid_cursor["content"][0]["text"].as_str().unwrap())
+        .expect("风险发现游标的固定错误");
+    assert_eq!(error["code"], "USAGE");
+    assert_eq!(error["message"], "风险发现列表游标无效，请从第一页重新翻");
     let unknown = client.request(
         "tools/call",
         json!({"name":"finding_decide","arguments":{}}),
@@ -309,7 +320,7 @@ fn mcp_001_stdio_handshake_tool_schemas_plaintext_and_audit() {
             .iter()
             .filter(|event| event["detail"]["stage"] == "finished")
             .count(),
-        9
+        10
     );
     assert!(
         events
@@ -399,6 +410,28 @@ fn mcp_003_modern_stdio_scoped_path_and_base64_jobs() {
     other.denied("job_status", json!({"project":allowed}));
     other.finish();
     sandbox.run(&["log", "verify", "--json"]).success();
+}
+
+#[test]
+fn ers_005_mcp_relation_read_carries_reassigned_entity_notice() {
+    let sandbox = Sandbox::new("mcp-split-canonical");
+    let (project, _) = setup(&sandbox);
+    enable(&sandbox);
+    let (_, id, successor) = split_entity_pair(&sandbox, true);
+    let mut client = Client::start(&sandbox, PROFILE, false);
+    assert_eq!(client.handshake()["result"]["protocolVersion"], LEGACY);
+    let result = client.tool("get_relations", json!({"project":project,"entity":id}));
+    let structured = &result["structuredContent"];
+    let content = result["content"].as_array().unwrap();
+    let fallback: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(&fallback, structured);
+    assert_eq!(structured["untrusted"], true);
+    assert!(structured["data"]["items"].is_array());
+    let notice = content[1]["text"].as_str().unwrap();
+    assert!(notice.contains(&format!(
+        "编号 {id} 在拆分时换了指向，原先那一方现在是 {successor}。"
+    )));
+    client.finish();
 }
 
 fn wait_for_job(client: &mut Client, project: &str, job: &str) -> Value {

@@ -17,6 +17,7 @@ pub(in crate::modules::rsk) struct Finding {
     pub raw: String,
     pub first: i64,
     pub last: i64,
+    pub has_decision: bool,
 }
 
 impl Finding {
@@ -26,8 +27,10 @@ impl Finding {
 }
 
 const FIELDS: &str = "f.id,f.canonical_id,f.anchor_kind,f.anchor_key,f.finding_type,f.rule,
-    f.active,f.model_only,f.fingerprint,f.payload,
-    (SELECT min(b.created_hlc) FROM rsk_finding b WHERE b.canonical_id=f.id),f.last_seen";
+    f.active,f.model_only,f.fingerprint,
+    coalesce((SELECT b.payload FROM rsk_finding_body b WHERE b.finding_id=f.id AND b.deleted=0),f.payload),
+    (SELECT min(b.created_hlc) FROM rsk_finding b WHERE b.canonical_id=f.id),f.last_seen,
+    EXISTS(SELECT 1 FROM rsk_finding b CROSS JOIN rsk_decision d ON d.finding_id=b.id WHERE b.canonical_id=f.id)";
 
 fn parse_row(row: &Row<'_>) -> Result<Finding, SqlError> {
     let code = |col| row.get_text(col).and_then(|v| encode(&v));
@@ -46,6 +49,7 @@ fn parse_row(row: &Row<'_>) -> Result<Finding, SqlError> {
         raw: row.get_text(9)?,
         first: row.get_opt_i64(10)?.unwrap_or_default(),
         last: row.get_i64(11)?,
+        has_decision: row.get_i64(12)? != 0,
     })
 }
 
@@ -60,8 +64,40 @@ pub(in crate::modules::rsk) fn finding(
     )
 }
 
-// 接受到期在查询时生效，以同一天的 UTC 日期做整页比较。
-const STATE: &str = "CASE WHEN f.display_state='accepted' AND f.accepted_until<=?2 THEN 'new' ELSE f.display_state END";
+pub(in crate::modules::rsk) struct FindingIdentity {
+    pub canonical: String,
+    pub active: bool,
+    pub last_seen: i64,
+}
+
+pub(in crate::modules::rsk) fn identities(
+    view: &Query<'_>,
+    ids: &[String],
+) -> Result<std::collections::BTreeMap<String, FindingIdentity>, SqlError> {
+    let ids = encode(&ids)?;
+    Ok(view
+        .query_all(
+            "SELECT f.id,f.canonical_id,coalesce(c.active,f.active),coalesce(c.last_seen,f.last_seen)
+             FROM json_each(?1) j CROSS JOIN rsk_finding f ON f.id=j.value
+             LEFT JOIN rsk_finding c ON f.id<>f.canonical_id AND c.id=f.canonical_id
+             WHERE f.id=f.canonical_id OR c.id IS NOT NULL",
+            &[ids.as_str().into()],
+            |r| {
+                Ok((r.get_text(0)?, FindingIdentity {
+                    canonical: r.get_text(1)?,
+                    active: r.get_i64(2)? != 0,
+                    last_seen: r.get_i64(3)?,
+                }))
+            },
+        )?
+        .into_iter()
+        .collect())
+}
+
+// 整次读取共用本地日期。旧版可能已经把仍有效的接受风险缓存为 new，按保存的期限重新判断。
+const STATE: &str = "CASE WHEN f.active=1 AND f.accepted_until IS NOT NULL
+    THEN CASE WHEN f.accepted_until<?2 THEN 'new' ELSE 'accepted' END
+    ELSE f.display_state END";
 const FILTER: &str = "f.id=f.canonical_id AND f.deleted=0
     AND (json_array_length(?1,'$.types')=0 OR f.finding_type IN (SELECT value FROM json_each(?1,'$.types')))
     AND (json_array_length(?1,'$.severity')=0 OR f.severity IN (SELECT value FROM json_each(?1,'$.severity')))
@@ -69,9 +105,11 @@ const FILTER: &str = "f.id=f.canonical_id AND f.deleted=0
     AND (json_extract(?1,'$.rule') IS NULL OR f.rule=json_extract(?1,'$.rule'))
     AND (json_extract(?1,'$.model_only')=0 OR f.model_only=1)
     AND CASE json_extract(?1,'$.examples')
-        WHEN 'exclude' THEN coalesce(json_extract(f.payload,'$.example_only'),0)=0
-        WHEN 'only' THEN coalesce(json_extract(f.payload,'$.example_only'),0)=1
-        ELSE 1 END
+        WHEN 'include' THEN 1
+        ELSE coalesce(json_extract(coalesce(
+            (SELECT b.payload FROM rsk_finding_body b WHERE b.finding_id=f.id AND b.deleted=0),
+            f.payload),'$.example_only'),0)=(json_extract(?1,'$.examples')='only')
+        END
     AND (json_extract(?1,'$.doc') IS NULL OR
          (f.anchor_kind='document' AND f.anchor_key=json_extract(?1,'$.doc')) OR
          EXISTS(SELECT 1 FROM rsk_finding_evidence e WHERE e.finding_id=f.id
@@ -83,9 +121,11 @@ const FILTER: &str = "f.id=f.canonical_id AND f.deleted=0
          OR 'gone' IN (SELECT value FROM json_each(?1,'$.state')))";
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::modules::rsk) struct Boundary {
     pub severity: i64,
-    pub score: f64,
+    // 保留原单精度的位模式，避免游标经过 JSON 小数时改变排序边界。
+    pub score_bits: u32,
     pub last: i64,
     pub id: String,
 }
@@ -114,7 +154,8 @@ pub(in crate::modules::rsk) fn page(
           AND (json_array_length(?1,'$.state')=0 OR ({STATE}) IN (SELECT value FROM json_each(?1,'$.state')))
           AND (?3=0 OR {position}) ORDER BY {order} LIMIT ?8"),
         &[json.as_str().into(), today.into(), bound.is_some().into(),
-          bound.map_or(0, |b| b.severity).into(), bound.map_or(0.0, |b| b.score).into(),
+          bound.map_or(0, |b| b.severity).into(),
+          bound.map_or(0.0, |b| f64::from(f32::from_bits(b.score_bits))).into(),
           bound.map_or(0, |b| b.last).into(), bound.map_or("", |b| &b.id).into(), limit.into()],
         parse_row)
 }
@@ -132,29 +173,57 @@ pub(in crate::modules::rsk) fn counts(
     filter: &Filter,
     today: &str,
 ) -> Result<Vec<Count>, SqlError> {
+    let count = |r: &Row<'_>| {
+        let json = |col| r.get_text(col).and_then(|v| encode(&v));
+        Ok(Count {
+            kind: decode(&json(0)?)?,
+            severity: r.get_i64(1)?,
+            band: decode(&json(2)?)?,
+            state: decode(&json(3)?)?,
+            count: r.get_i64(4)? as u64,
+        })
+    };
+    if filter.doc.is_none() && filter.entity.is_none() {
+        if super::totals_ready(view)? {
+            return view.query_all(
+                "SELECT finding_type,severity,band,
+                   CASE WHEN display_state IN ('new','accepted') AND expiry<>''
+                        THEN CASE WHEN expiry<?2 THEN 'new' ELSE 'accepted' END
+                        ELSE display_state END,total
+                 FROM rsk_finding_totals WHERE (?1 OR display_state<>'gone')",
+                &[filter.include_gone.into(), today.into()],
+                count,
+            );
+        }
+        // 先沿覆盖索引的顺序分组。到期状态在聚合后的少量分组上转换。
+        return view.query_all(
+            &format!(
+                "SELECT f.finding_type,f.severity,f.band,({STATE}),f.total FROM (
+              SELECT finding_type,severity,band,active,display_state,accepted_until,count(*) AS total
+              FROM rsk_finding WHERE id=canonical_id AND deleted=0
+                AND (?1 OR display_state<>'gone')
+              GROUP BY finding_type,severity,band,active,display_state,accepted_until
+            ) f"
+            ),
+            &[filter.include_gone.into(), today.into()],
+            count,
+        );
+    }
     let json = encode(filter)?;
     view.query_all(
         &format!(
             "SELECT f.finding_type,f.severity,f.band,({STATE}),count(*)
-        FROM rsk_finding f WHERE {FILTER} GROUP BY 1,2,3,4"
+          FROM rsk_finding f WHERE {FILTER} GROUP BY 1,2,3,4"
         ),
         &[json.as_str().into(), today.into()],
-        |r| {
-            let json = |col| r.get_text(col).and_then(|v| encode(&v));
-            Ok(Count {
-                kind: decode(&json(0)?)?,
-                severity: r.get_i64(1)?,
-                band: decode(&json(2)?)?,
-                state: decode(&json(3)?)?,
-                count: r.get_i64(4)? as u64,
-            })
-        },
+        count,
     )
 }
 
 pub(in crate::modules::rsk) fn stale(view: &Query<'_>, fp: &str) -> Result<u64, SqlError> {
     Ok(view.query_i64(
-        "SELECT count(*) FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint<>?1",
+        "SELECT (SELECT count(*) FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint<?1)
+         + (SELECT count(*) FROM rsk_finding WHERE id=canonical_id AND active=1 AND fingerprint>?1)",
         &[fp.into()],
     )? as u64)
 }
@@ -173,15 +242,36 @@ pub(in crate::modules::rsk) fn affected(
     view: &Query<'_>,
     docs: &str,
     entities: &str,
+    targets: &str,
     stale: Option<&str>,
 ) -> Result<Vec<String>, SqlError> {
     view.query_all("SELECT id FROM rsk_finding WHERE id=canonical_id AND active=1
-          AND (?3 IS NULL OR fingerprint<>?3) AND (
-          (anchor_kind='project' AND json_array_length(?1)>0)
-          OR (anchor_kind='document' AND anchor_key IN (SELECT value FROM json_each(?1)))
-          OR id IN (SELECT e.finding_id FROM rsk_finding_evidence e WHERE e.deleted=0 AND e.document_id IN (SELECT value FROM json_each(?1)))
-          OR id IN (SELECT s.finding_id FROM rsk_finding_subject s WHERE s.deleted=0 AND s.entity_id IN (SELECT value FROM json_each(?2))))",
-        &[docs.into(), entities.into(), stale.into()], |r| r.get_text(0))
+          AND anchor_kind<>'project' AND (?4 IS NULL OR fingerprint<>?4) AND id IN (
+              SELECT id FROM rsk_finding WHERE anchor_kind='document' AND anchor_key IN (SELECT value FROM json_each(?1))
+              UNION SELECT id FROM rsk_finding WHERE anchor_kind='target' AND anchor_key IN (SELECT value FROM json_each(?3))
+              UNION SELECT finding_id FROM rsk_finding_evidence WHERE deleted=0 AND document_id IN (SELECT value FROM json_each(?1))
+              UNION SELECT finding_id FROM rsk_finding_subject WHERE deleted=0 AND entity_id IN (SELECT value FROM json_each(?2)))",
+        &[docs.into(), entities.into(), targets.into(), stale.into()], |r| r.get_text(0))
+}
+
+pub(in crate::modules::rsk) fn finding_dependencies(
+    view: &Query<'_>,
+    findings: &[String],
+) -> Result<Vec<(String, String)>, SqlError> {
+    if findings.is_empty() {
+        return Ok(Vec::new());
+    }
+    let findings = encode(&findings)?;
+    view.query_all(
+        "SELECT 'e',s.entity_id FROM json_each(?1) j CROSS JOIN rsk_finding_subject s
+         ON s.finding_id=j.value WHERE s.role='subject' AND s.deleted=0
+         UNION SELECT 't',f.anchor_key FROM json_each(?1) j CROSS JOIN rsk_finding f
+         ON f.id=j.value WHERE f.anchor_kind='target'
+         UNION SELECT 'd',e.document_id FROM json_each(?1) j CROSS JOIN rsk_finding_evidence e
+         ON e.finding_id=j.value WHERE e.deleted=0 AND e.document_id IS NOT NULL",
+        &[findings.as_str().into()],
+        |r| Ok((r.get_text(0)?, r.get_text(1)?)),
+    )
 }
 
 pub(in crate::modules::rsk) fn evidence(
@@ -211,6 +301,27 @@ pub(in crate::modules::rsk) fn since(
         &[id.into(), time.into()])? as u64)
 }
 
+pub(in crate::modules::rsk) fn with_new_evidence(
+    view: &Query<'_>,
+    ids: &std::collections::BTreeSet<&str>,
+    time: i64,
+) -> Result<std::collections::BTreeSet<String>, SqlError> {
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let json = encode(&ids)?;
+    Ok(view
+        .query_all(
+            "SELECT j.value FROM json_each(?1) j WHERE EXISTS (
+            SELECT 1 FROM rsk_finding_evidence e
+            WHERE e.finding_id=j.value AND e.deleted=0 AND e.created_hlc>?2)",
+            &[json.as_str().into(), time.into()],
+            |row| row.get_text(0),
+        )?
+        .into_iter()
+        .collect())
+}
+
 pub(in crate::modules::rsk) struct Envelope {
     pub id: String,
     pub client: String,
@@ -223,12 +334,13 @@ pub(in crate::modules::rsk) struct Envelope {
 pub(in crate::modules::rsk) fn envelopes(
     view: &Query<'_>,
     id: &str,
+    limit: i64,
 ) -> Result<Vec<Envelope>, SqlError> {
     view.query_all(
         "SELECT d.id,d.client_id,d.seq,d.finding_id,d.hlc,d.envelope
         FROM rsk_decision d JOIN rsk_finding f ON f.id=d.finding_id
-        WHERE f.canonical_id=?1 ORDER BY d.hlc DESC,d.client_id DESC,d.seq DESC",
-        &[Param::from(id)],
+        WHERE f.canonical_id=?1 ORDER BY d.hlc DESC,d.client_id DESC,d.seq DESC LIMIT ?2",
+        &[Param::from(id), limit.into()],
         |r| {
             Ok(Envelope {
                 id: r.get_text(0)?,
@@ -246,12 +358,18 @@ pub(in crate::modules::rsk) fn related(
     view: &Query<'_>,
     row: &Finding,
 ) -> Result<Vec<Finding>, SqlError> {
-    view.query_all(&format!("SELECT {FIELDS} FROM rsk_finding f WHERE f.id=f.canonical_id AND f.id<>?1
-        AND f.active=1 AND f.anchor_kind=?2 AND (f.anchor_key=?3 OR EXISTS (
-            SELECT 1 FROM rsk_finding_subject source JOIN rsk_finding_subject other
-            ON other.entity_id=source.entity_id WHERE source.finding_id=?1 AND other.finding_id=f.id
-            AND source.role='subject' AND other.role='subject' AND source.deleted=0 AND other.deleted=0))
-        ORDER BY f.severity DESC,f.id LIMIT 50"),
+    // 固定从锚点候选出发，避免按锚点类型遍历整个项目的发现。
+    view.query_all(&format!("WITH candidates(id) AS (
+            SELECT a.id FROM rsk_finding a WHERE a.anchor_kind=?2 AND a.anchor_key=?3
+            UNION SELECT other.finding_id FROM rsk_finding_subject source CROSS JOIN rsk_finding_subject other
+            ON other.entity_id=source.entity_id WHERE source.finding_id=?1
+            AND source.role='subject' AND other.role='subject' AND source.deleted=0 AND other.deleted=0
+        ), ranked AS (
+            SELECT f.id,f.severity FROM candidates c CROSS JOIN rsk_finding f ON f.id=c.id
+            WHERE f.id=f.canonical_id AND f.id<>?1 AND f.active=1 AND f.anchor_kind=?2
+            ORDER BY f.severity DESC,f.id LIMIT 50
+        ) SELECT {FIELDS} FROM ranked r CROSS JOIN rsk_finding f ON f.id=r.id
+        ORDER BY r.severity DESC,r.id"),
         &[row.id.as_str().into(), row.anchor.kind.as_str().into(), row.anchor.key.as_str().into()], parse_row)
 }
 
@@ -270,8 +388,14 @@ pub(in crate::modules::rsk) fn marks(
         "SELECT DISTINCT s.entity_id AS subject,s.finding_id AS id FROM rsk_finding_subject s
           WHERE s.deleted=0 AND s.entity_id IN (SELECT value FROM json_each(?1))"
     };
-    view.query_all(&format!("SELECT m.subject,f.severity,count(*) FROM ({join}) m
-        JOIN rsk_finding f ON f.id=m.id WHERE f.id=f.canonical_id AND f.display_state NOT IN ('gone','false_positive')
-        GROUP BY m.subject,f.severity ORDER BY m.subject,f.severity DESC"), &[json.as_str().into()],
-        |row| Ok((row.get_text(0)?, row.get_i64(1)?, row.get_i64(2)? as u64)))
+    view.query_all(
+        &format!(
+            "WITH marks AS MATERIALIZED (SELECT * FROM ({join}) ORDER BY id)
+        SELECT m.subject,f.severity,count(*) FROM marks m
+        CROSS JOIN rsk_finding f ON f.id=m.id WHERE f.id=f.canonical_id AND f.display_state NOT IN ('gone','false_positive')
+        GROUP BY m.subject,f.severity ORDER BY m.subject,f.severity DESC"
+        ),
+        &[json.as_str().into()],
+        |row| Ok((row.get_text(0)?, row.get_i64(1)?, row.get_i64(2)? as u64)),
+    )
 }

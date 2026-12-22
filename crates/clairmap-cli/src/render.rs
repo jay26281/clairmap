@@ -294,18 +294,20 @@ const RENDERERS: &[(&str, Renderer)] = &[
                             safe_display(&evidence.block_id)
                         ));
                     }
-                    out.push_str(&mention_list(
-                        &MentionList {
-                            items: detail
-                                .candidates
-                                .into_iter()
-                                .chain(detail.children)
-                                .collect(),
-                            next_cursor: None,
-                            masked: true,
-                        },
-                        false,
-                    ));
+                    if !detail.candidates.is_empty() || !detail.children.is_empty() {
+                        out.push_str(&mention_list(
+                            &MentionList {
+                                items: detail
+                                    .candidates
+                                    .into_iter()
+                                    .chain(detail.children)
+                                    .collect(),
+                                next_cursor: None,
+                                masked: true,
+                            },
+                            false,
+                        ));
+                    }
                     out
                 }
             })
@@ -504,6 +506,10 @@ pub(crate) struct Invocation {
     doc_filter: bool,
     /// `doc show` 带了 `--content`：输出里没有内容页时说明原因（暂不支持、失败、还没解析），否则只给一句怎么取内容。
     content: bool,
+    /// `search text` 带了 `--doc`，有更多命中时可以建议按块读指定文档。
+    search_document: bool,
+    /// `search project-text` 超出单份资料的窗口上限时，后续查看命令用的遮挡状态。
+    pub(crate) project_text_follow_up_mask: bool,
     /// 核心已给出无法核对遮挡覆盖的提示。
     pub(crate) incomplete_mention_mask: bool,
 }
@@ -530,6 +536,9 @@ impl Invocation {
                     .get("content")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+            search_document: command == "search.text"
+                && params.get("doc").is_some_and(Value::is_string),
+            project_text_follow_up_mask: false,
             incomplete_mention_mask: false,
         }
     }
@@ -572,6 +581,9 @@ pub(crate) fn text_for(command: &str, data: &Value, invocation: Invocation) -> S
             json.push('\n');
             json
         });
+    if let Some(guidance) = search::truncation_guidance(command, data, invocation) {
+        text.push_str(&guidance);
+    }
     if let Some(summary) = data
         .get("pipeline")
         .and_then(|value| serde_json::from_value(value.clone()).ok())
@@ -1091,7 +1103,7 @@ fn config_list(list: &ConfigList) -> String {
         .iter()
         .any(|entry| entry.source == ConfigSource::Environment);
     let mut text = format!(
-        "配置文件：{}（{}）\n",
+        "本机层面配置文件：{}（{}）\n项目层设置请运行 clairmap project show 查看。\n",
         list.path,
         match (list.exists, from_env) {
             (true, _) => "已存在",
@@ -3144,6 +3156,12 @@ pub(crate) fn progress_line(event: &ProgressEvent) -> String {
             event.completed, total
         );
     }
+    if let ProgressPhase::AssessingRisk { total } = event.phase {
+        return format!(
+            "正在分析风险：已处理 {} / {} 份资料",
+            event.completed, total
+        );
+    }
     if let ProgressPhase::Indexing { total } = event.phase {
         return format!("正在编入索引：已完成 {} / {} 项", event.completed, total);
     }
@@ -3156,6 +3174,7 @@ pub(crate) fn progress_line(event: &ProgressEvent) -> String {
         | ProgressPhase::Extracting { .. }
         | ProgressPhase::Analyzing { .. }
         | ProgressPhase::Projecting { .. }
+        | ProgressPhase::AssessingRisk { .. }
         | ProgressPhase::Indexing { .. } => {
             unreachable!("上面已处理")
         }
@@ -3836,7 +3855,7 @@ mod tests {
             entries: vec![entry, unset, threads],
         });
         assert!(
-            list.starts_with("配置文件：D:\\data\\config.toml（不存在，全部取缺省值）\n"),
+            list.starts_with("本机层面配置文件：D:\\data\\config.toml（不存在，全部取缺省值）\n"),
             "{list}"
         );
         assert!(
@@ -4046,8 +4065,9 @@ mod tests {
             entries: vec![entry.clone()],
         });
         assert!(
-            missing
-                .starts_with("配置文件：config.toml（不存在；没有被环境变量设置的键取缺省值）\n"),
+            missing.starts_with(
+                "本机层面配置文件：config.toml（不存在；没有被环境变量设置的键取缺省值）\n"
+            ),
             "{missing}"
         );
         assert!(!missing.contains("全部取缺省值"), "{missing}");
@@ -4060,7 +4080,7 @@ mod tests {
             }],
         });
         assert!(
-            defaults.starts_with("配置文件：config.toml（不存在，全部取缺省值）\n"),
+            defaults.starts_with("本机层面配置文件：config.toml（不存在，全部取缺省值）\n"),
             "{defaults}"
         );
     }
