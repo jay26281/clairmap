@@ -932,7 +932,10 @@ pub(super) fn emit_properties<Sink: IrSink, Children: ChildSink>(
             out.metadata(name, value)?;
         }
     }
-    for (key, value) in props.custom_properties.iter().take(MAX_CUSTOM_PROPERTIES) {
+    // 同一位置的元数据块按发块顺序派生 ID，先排序再截取以稳定块号和入选的属性。
+    let mut custom: Vec<_> = props.custom_properties.iter().collect();
+    custom.sort_unstable_by_key(|(key, _)| *key);
+    for (key, value) in custom.into_iter().take(MAX_CUSTOM_PROPERTIES) {
         if !value.is_empty() {
             out.metadata(&format!("custom.{key}"), value)?;
         }
