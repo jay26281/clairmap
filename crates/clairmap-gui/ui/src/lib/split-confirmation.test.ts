@@ -81,7 +81,13 @@ describe("ERS-005 问答确认", () => {
   });
 
   it("题目、模型和实体一致时可以显式确认", async () => {
-    sent.mockReset().mockResolvedValue(rejected);
+    const freshCredential = "B".repeat(75);
+    sent.mockReset().mockResolvedValueOnce(rejected).mockResolvedValueOnce({
+      ...rejected,
+      error: { ...splitError, advice: {
+        ...splitError.advice, params: { ...splitError.advice.params, current_confirmation: freshCredential },
+      } },
+    });
     qa.project = "project";
     qa.current = "conversation";
     display(original);
@@ -92,6 +98,8 @@ describe("ERS-005 问答确认", () => {
       project: "project", conversation_id: "conversation", question: original.question,
       config: original.config, about, expected_model: routing.expectedModel, current: true, current_confirmation: "A".repeat(75),
     }, expect.any(Function), expect.any(String));
+    expect(qa.currentRetry?.credential).toBe(freshCredential);
+    expect(qa.currentRetry?.request).not.toHaveProperty("current_confirmation");
   });
 
   it("发送意图不能替换标记里的目标，销毁显示后也不能发送", async () => {

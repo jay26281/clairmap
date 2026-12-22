@@ -74,6 +74,15 @@ const conversation: QaConversation = {
 };
 const entity: QaAbout = { type: "entity", id: "ent_abcdef0123456789abcdef0123456789" };
 const credential = rejected.error.advice.params.current_confirmation;
+const currentEntityId = "ent_11111111111111111111111111111111";
+const successorEntityId = rejected.error.advice.params.successor_entity_ids[0]!;
+const splitWithNumbers = { ...rejected, error: {
+  ...rejected.error,
+  message: `编号 ${entity.id} 涉及拆分。当前投影指向 ${currentEntityId}。另核实了 ${successorEntityId}。确认指的是当前这一方时，请在本窗口或本次交互命令中确认重试。`,
+  advice: { ...rejected.error.advice, params: { ...rejected.error.advice.params,
+    requested_entity_id: entity.id, current_entity_id: currentEntityId,
+  } },
+} };
 const originalTurn: QaTurn = {
   project_id: "project", conversation_id: "conversation", turn_id: "original",
   question: "原题", about: entity, status: "cancelled", egress_attempted: false, elapsed_ms: 1,
@@ -700,43 +709,35 @@ describe("问答组件的确认重试", () => {
     }
   });
 
-  test("回包前改题，旧拒绝不覆盖新题或恢复确认", async () => {
-    let reply!: (outcome: typeof rejected) => void;
+  test.each(["题目", "模型"] as const)("回包前改%s，立即丢弃旧凭据和确认指引，到期后只保留编号说明", async (field) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const { qa } = await import("./qa-state.svelte");
+    let reply!: (outcome: typeof splitWithNumbers) => void;
     callStreaming.mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
     const { root, chat } = mountChat();
     try {
-      const { draft } = await sendOriginalQuestion(root);
-      editValue(draft, "新题", "input");
+      const { model, draft } = await sendOriginalQuestion(root);
+      if (field === "题目") editValue(draft, "新题", "input");
+      else editValue(model, "local-id", "change");
       await tick();
-      reply(rejected);
-      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("qa.list", expect.anything()));
-      await tick();
-      expect(draft.value).toBe("新题");
+      reply(splitWithNumbers);
+      await vi.waitFor(() => expect(qa.error?.code).toBe("ENTITY_ID_SPLIT"));
+      const savedOnReply = qa.error?.advice?.params?.current_confirmation;
+      const advisedOnReply = root.textContent?.includes("确认重试");
+      await vi.advanceTimersByTimeAsync(5 * 60_000 + 2000);
+      expect(qa.error?.advice?.params?.current_confirmation).toBeUndefined();
+      expect(savedOnReply).toBeUndefined();
+      expect(advisedOnReply).toBe(false);
+      expect(qa.currentRetry).toBeNull();
+      expect(draft.value).toBe(field === "题目" ? "新题" : "原题");
+      expect(root.textContent).not.toContain("确认重试");
+      for (const id of [entity.id, currentEntityId, successorEntityId]) expect(root.textContent).toContain(id);
       expect(button(root, confirmKey)).toBeUndefined();
       expect(callStreaming).toHaveBeenCalledTimes(1);
     } finally {
       await unmount(chat);
       root.remove();
-    }
-  });
-
-  test("开始前只改模型，保留未改写的问题和拒绝说明", async () => {
-    let reply!: (outcome: typeof rejected) => void;
-    callStreaming.mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
-    const { root, chat } = mountChat();
-    try {
-      const { model, draft } = await sendOriginalQuestion(root);
-      editValue(model, "local-id", "change");
-      await tick();
-      reply(rejected);
-      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("qa.list", expect.anything()));
-      await tick();
-      expect(draft.value).toBe("原题");
-      expect(root.textContent).toContain(rejected.error.message);
-      expect(button(root, confirmKey)).toBeUndefined();
-    } finally {
-      await unmount(chat);
-      root.remove();
+      vi.useRealTimers();
     }
   });
 
@@ -809,17 +810,11 @@ test("待确认只做后台读取，凭据到期后停止轮询", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   const { root, chat } = mountChat();
   try {
-    const current = "ent_11111111111111111111111111111111";
-    const successor = rejected.error.advice.params.successor_entity_ids[0]!;
-    callStreaming.mockResolvedValueOnce({ ...rejected, error: {
-      ...rejected.error,
-      message: `编号 ${entity.id} 涉及拆分。当前投影指向 ${current}。另核实了 ${successor}。确认指的是当前这一方时，请在本窗口或本次交互命令中确认重试。`,
-      advice: { ...rejected.error.advice, params: { ...rejected.error.advice.params,
-        requested_entity_id: entity.id, current_entity_id: current,
-      } },
-    } });
+    const { qa } = await import("./qa-state.svelte");
+    callStreaming.mockResolvedValueOnce(splitWithNumbers);
     const { draft } = await sendOriginalQuestion(root, "");
     await vi.waitFor(() => expect(button(root, confirmKey)).toHaveProperty("disabled", false));
+    expect(qa.error?.advice?.params?.current_confirmation).toBeUndefined();
     call.mockClear();
     callBackground.mockClear();
     await vi.advanceTimersByTimeAsync(2000);
@@ -832,13 +827,60 @@ test("待确认只做后台读取，凭据到期后停止轮询", async () => {
     expect(button(root, confirmKey)).toBeUndefined();
     expect(root.textContent).toContain("确认已到期，请重新发起");
     expect(root.textContent).not.toContain("确认重试");
-    for (const id of [entity.id, current, successor]) expect(root.textContent).toContain(id);
+    expect(qa.currentRetry).toBeNull();
+    expect(qa.error?.advice?.params?.current_confirmation).toBeUndefined();
+    for (const id of [entity.id, currentEntityId, successorEntityId]) expect(root.textContent).toContain(id);
     expect(draft.value).toBe("原题");
     expect(callStreaming).toHaveBeenCalledTimes(1);
   } finally {
     await unmount(chat);
     root.remove();
     vi.useRealTimers();
+  }
+});
+
+// REQ: LLM-002
+test("聚焦读取在途时合并后续聚焦，补读一次再显示最新模型", async () => {
+  const { root, chat } = mountChat(null);
+  let finishFocus!: (result: unknown) => void;
+  let finishRefresh!: (result: unknown) => void;
+  const focus = new Promise((resolve) => { finishFocus = resolve; });
+  const refresh = new Promise((resolve) => { finishRefresh = resolve; });
+  let reads = 0;
+  try {
+    const draft = labeled<HTMLTextAreaElement>(root, "qa.input");
+    editValue(draft, "原题", "input");
+    await vi.waitFor(() => expect(button(root, "qa.send")).toHaveProperty("disabled", false));
+    expect(modelBadge(button(root, "qa.send")!)?.getAttribute("data-qa-model-id")).toBe("local-id");
+    const respond = call.getMockImplementation()!;
+    const stale = await respond("llm.config-list", {});
+    callBackground.mockImplementation((name, args) => {
+      if (name !== "llm.config-list") return respond(name, args);
+      return ++reads === 1 ? focus : refresh;
+    });
+    window.dispatchEvent(new Event("focus"));
+    activeDefault = "external";
+    const current = await respond("llm.config-list", {});
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+    expect(reads).toBe(1);
+
+    finishFocus(stale);
+    await vi.waitFor(() => expect(reads).toBe(2));
+    expect(button(root, "qa.send")).toHaveProperty("disabled", true);
+    enter(draft);
+    expect(callStreaming).not.toHaveBeenCalled();
+    finishRefresh(current);
+    await vi.waitFor(() => expect(button(root, "qa.send")).toHaveProperty("disabled", false));
+    expect(modelBadge(button(root, "qa.send")!)?.getAttribute("data-qa-model-id")).toBe("external-id");
+    expect(draft.value).toBe("原题");
+    expect(reads).toBe(2);
+    expect(callStreaming).not.toHaveBeenCalled();
+  } finally {
+    finishFocus(ok({ configs: [] }));
+    finishRefresh(ok({ configs: [] }));
+    await unmount(chat);
+    root.remove();
   }
 });
 
@@ -955,6 +997,41 @@ function exportCalls() { return call.mock.calls.filter(([name]) => name === "fin
 
 // REQ: ERS-005
 describe("发现页的导出确认", () => {
+  test.each(["计时器到期", "休眠期间越过期限"] as const)("%s后点击不能提交过期导出凭据", async (mode) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const respond = call.getMockImplementation()!;
+    call.mockImplementation((name, args) =>
+      name === "finding.export" ? Promise.resolve(splitWithNumbers) : respond(name, args));
+    const root = document.body.appendChild(document.createElement("div"));
+    const page = mount(Findings, { target: root });
+    try {
+      click(root, "findings.export");
+      await tick();
+      click(root, "findings.export.run");
+      await vi.waitFor(() => expect(button(root, confirmKey)).toHaveProperty("disabled", false));
+      const retry = button(root, confirmKey)!;
+      if (mode === "计时器到期") {
+        await vi.advanceTimersByTimeAsync(5 * 60_000 + 1);
+        expect(button(root, confirmKey)).toBeUndefined();
+      } else {
+        // 模拟休眠时墙钟已过期限，而回到窗口时到期回调还没运行。
+        vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
+        expect(button(root, confirmKey)).toBe(retry);
+      }
+      retry.click();
+      await tick();
+      expect(exportCalls()).toHaveLength(1);
+      expect(button(root, confirmKey)).toBeUndefined();
+      expect(root.textContent).toContain("确认已到期，请重新发起");
+      expect(root.textContent).not.toContain("确认重试");
+      for (const id of [entity.id, currentEntityId, successorEntityId]) expect(root.textContent).toContain(id);
+    } finally {
+      await unmount(page);
+      root.remove();
+      vi.useRealTimers();
+    }
+  });
+
   test("取消包含原值使旧确认失效，恢复选项也不会恢复旧确认", async () => {
     const root = document.body.appendChild(document.createElement("div"));
     const page = mount(Findings, { target: root });

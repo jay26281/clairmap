@@ -141,10 +141,10 @@
 
   const modelReadTimeoutMs = 10_000;
 
-  async function refreshModels(reason: "background" | "user" | "required" = "background"): Promise<void> {
+  async function refreshModels(reason: "background" | "focus" | "user" | "required" = "background"): Promise<void> {
     if (!available("llm.config-list")) return;
     if (loadingModels) {
-      if (reason === "required") refreshQueued = true;
+      if (reason === "required" || reason === "focus") refreshQueued = true;
       return;
     }
     const request = ++modelRead;
@@ -156,7 +156,7 @@
       const outcome = await Promise.race([read<LlmConfigList>("llm.config-list", {}).catch(() => null), timeout]);
       clearTimeout(timer);
       if (request !== modelRead) return;
-      // 这次读取在核心提示目标变化前就开始了，略过它的回包，等补读核实去向再放行。
+      // 这次读取在新的核对请求前就开始了，略过旧回包，等补读核实去向再放行。
       if (refreshQueued) {
         refreshQueued = false;
         read = callBackground;
@@ -172,10 +172,10 @@
     }
   }
 
-  function refreshOnFocus(): void { void refreshModels(); }
+  function refreshOnFocus(): void { void refreshModels("focus"); }
   $effect(() => {
     if (!available("llm.config-list")) return;
-    untrack(refreshOnFocus);
+    untrack(() => { void refreshModels(); });
     window.addEventListener("focus", refreshOnFocus);
     return () => window.removeEventListener("focus", refreshOnFocus);
   });

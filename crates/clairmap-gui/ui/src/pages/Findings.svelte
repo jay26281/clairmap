@@ -41,8 +41,8 @@
     resumeOffered,
   } from "../lib/findings";
   import { timeText } from "../lib/format";
-  import { pickPaths } from "../lib/ipc";
-  import { confirmationKey, currentConfirmation } from "../lib/notices";
+  import { pickPaths, type Outcome } from "../lib/ipc";
+  import { canConfirmCurrent, confirmationKey, currentConfirmation, currentConfirmationLifetimeMs, splitConfirmationSummary, withoutConfirmationCredential } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
   import { backgroundDoesRisk } from "../lib/pipeline";
@@ -247,6 +247,7 @@
   let alive = true;
   onDestroy(() => {
     alive = false;
+    invalidateExportConfirmation();
   });
 
   async function loadEvidence(evidence: FindingEvidence[], counts: { document_id: string }[]): Promise<void> {
@@ -391,8 +392,8 @@
   let exportOpen = $state(false);
   let exportForm = $state<{ format: ExportFormat; rows: ExportRows; withValues: boolean }>({ format: "csv", rows: "finding", withValues: true });
   let exporting = $state(false);
-  let exportError = $state<Failure>(null);
-  let exportRetry = $state<{ scope: string; out: string; credential: string } | null>(null);
+  let exportError = $state<Outcome<FindingExportResult>["error"] | null>(null);
+  let exportRetry = $state<{ scope: string; out: string; credential: string; expiresAt: number } | null>(null);
   let exportRevision = 0;
 
   function exportScope(): string {
@@ -412,6 +413,22 @@
       invalidateExportConfirmation();
     }
     previousExportScope = scope;
+  });
+
+  function expireExportConfirmation(): boolean {
+    if (!exportRetry || Date.now() < exportRetry.expiresAt) return false;
+    exportRetry = null;
+    if (exportError && canConfirmCurrent(exportError)) exportError = splitConfirmationSummary(exportError, true);
+    return true;
+  }
+
+  $effect(() => {
+    const pending = exportRetry;
+    if (!pending) return;
+    const timer = setTimeout(() => {
+      if (exportRetry === pending) expireExportConfirmation();
+    }, Math.max(0, pending.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
   });
 
   function changeExportForm(patch: Partial<typeof exportForm>): void {
@@ -436,12 +453,14 @@
   }
 
   function canRetryExport(): boolean {
-    return exportRetry !== null && exportRetry.scope === exportScope();
+    return exportRetry !== null && Date.now() < exportRetry.expiresAt && exportRetry.scope === exportScope();
   }
 
   async function retryExport(): Promise<void> {
+    if (expireExportConfirmation()) return;
     const pending = exportRetry;
-    if (!pending || !canRetryExport()) {
+    if (!pending || exporting) return;
+    if (pending.scope !== exportScope()) {
       invalidateExportConfirmation();
       return;
     }
@@ -469,9 +488,9 @@
     } else if (revision === exportRevision && scope === exportScope()) {
       const credential = currentConfirmation(outcome.error);
       if (credential) {
-        exportRetry = { scope, out, credential };
+        exportRetry = { scope, out, credential, expiresAt: Date.now() + currentConfirmationLifetimeMs };
       }
-      exportError = outcome.error ?? null;
+      exportError = outcome.error ? withoutConfirmationCredential(outcome.error) : null;
     }
   }
 

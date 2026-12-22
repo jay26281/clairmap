@@ -3,6 +3,7 @@
 // 普通文字提示（如主密钥的位置与备份建议）照原文显示、不自动消失。
 
 import type { CommandAdvice, Outcome } from "./ipc";
+import { t } from "./i18n";
 
 /** 提示条上可以做的事。 */
 export type NoticeAction =
@@ -84,6 +85,33 @@ export function canConfirmCurrent(error: Outcome<unknown>["error"]): boolean {
 export function currentConfirmation(error: Outcome<unknown>["error"]): string | undefined {
   const credential = error?.advice?.params?.current_confirmation;
   return canConfirmCurrent(error) && typeof credential === "string" ? credential : undefined;
+}
+
+// 与核心签发的凭据有效期一致。核心仍以签发时间为准。
+export const currentConfirmationLifetimeMs = 5 * 60_000;
+
+type CommandFailure = NonNullable<Outcome<unknown>["error"]>;
+
+/** 待确认项持有凭据，供显示的错误只保留可呈现的信息。 */
+export function withoutConfirmationCredential(error: CommandFailure): CommandFailure {
+  const advice = error.advice;
+  if (!advice?.params || !("current_confirmation" in advice.params)) return error;
+  const { current_confirmation: _credential, ...params } = advice.params;
+  return { ...error, advice: { ...advice, params } };
+}
+
+/** 确认失效后，用结构化编号说明拆分情况。 */
+export function splitConfirmationSummary(error: CommandFailure, expired = false): CommandFailure {
+  const advice = error.advice;
+  const requested = advice && text(advice, "requested_entity_id");
+  const current = advice && text(advice, "current_entity_id");
+  const successors: unknown = advice?.params?.successor_entity_ids;
+  const others = Array.isArray(successors)
+    ? successors.filter((id): id is string => typeof id === "string" && id !== current) : [];
+  let message = requested ? t("qa.split.requested", { id: requested }) : t("qa.split");
+  if (current) message += t("qa.split.current", { id: current });
+  if (others.length) message += t("qa.split.verified", { ids: others.join("、") });
+  return { code: error.code, message, ...(expired ? { hint: t("qa.split.expired") } : {}) };
 }
 
 /** 比较确认前后的参数时，按字段名排序，避免把键顺序当成编辑。 */

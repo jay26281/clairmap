@@ -5,7 +5,7 @@
 import type { DocTarget, Route } from "./state.svelte";
 import { app, available, availableAll, call, cancelCall, hasProjectOutput, navigate, projectArchived, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
 import type { Outcome } from "./ipc";
-import { confirmationKey, currentConfirmation } from "./notices";
+import { canConfirmCurrent, confirmationKey, currentConfirmation, currentConfirmationLifetimeMs, splitConfirmationSummary, withoutConfirmationCredential } from "./notices";
 import { t } from "./i18n";
 import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaAskParams, type QaConversation, type QaModelTarget, type QaStreamEvent, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } from "./qa-source";
@@ -19,7 +19,6 @@ type AskRequest = {
   config?: string;
   inheritedConfigId?: string;
   expected_model: QaModelTarget;
-  current_confirmation?: string;
 };
 type QaComposer = { owner: symbol; question: string; about?: QaAbout; config?: string; selection: string };
 type DispatchOptions = { expectedModel: QaModelTarget; refreshTarget: () => Promise<void> };
@@ -27,8 +26,6 @@ type DisplayedComposer = Omit<QaComposer, "owner"> & DispatchOptions & { clearDr
 type ReadDisplay = (inheritedConfigId?: string) => DisplayedComposer | undefined;
 type SendIntent = { kind: "ask" } | { kind: "regenerate"; turnId: string } | { kind: "confirm" };
 type SendQuestion = (params: QaAskParams, onEvent: (event: QaStreamEvent) => void, token: string) => Promise<Outcome<QaTurn | QaTerminal>>;
-// 与核心签发的凭据有效期一致。核心仍以签发时间为准。
-const currentConfirmationLifetimeMs = 5 * 60_000;
 
 const displays = new Map<symbol, { project: string | null; read: ReadDisplay }>();
 
@@ -92,19 +89,7 @@ export function expireCurrentRetry(owner: symbol): void {
   if (!pending || pending.owner !== owner || Date.now() < pending.expiresAt) return;
   qa.currentRetry = null;
   const error = qa.error;
-  if (!error || currentConfirmation(error) !== pending.credential) return;
-
-  // 用结构化编号继续说明拆分情况，同时替换原来的确认指引。
-  const params = error.advice?.params;
-  const requested = params?.requested_entity_id;
-  const current = params?.current_entity_id;
-  const successors: unknown = params?.successor_entity_ids;
-  const others = Array.isArray(successors)
-    ? successors.filter((id): id is string => typeof id === "string" && id !== current) : [];
-  let message = typeof requested === "string" ? t("qa.split.requested", { id: requested }) : t("qa.split");
-  if (typeof current === "string") message += t("qa.split.current", { id: current });
-  if (others.length) message += t("qa.split.verified", { ids: others.join("、") });
-  qa.error = { code: error.code, message, hint: t("qa.split.expired") };
+  if (error && canConfirmCurrent(error)) qa.error = splitConfirmationSummary(error, true);
 }
 
 function composerKey({ question, about, selection }: QaComposer): string {
@@ -277,6 +262,7 @@ export async function runDisplayedQaRequest(owner: symbol, intent: SendIntent, s
   const project = qa.project;
   if (!source || !project || qa.live || qa.busy || projectArchived()) return false;
 
+  if (intent.kind === "confirm") expireCurrentRetry(owner);
   const pending = intent.kind === "confirm" ? qa.currentRetry : null;
   if (intent.kind === "confirm" && pending?.owner !== owner) return false;
   const turn = intent.kind === "regenerate" ? qa.turns.find((entry) => entry.turn_id === intent.turnId) : undefined;
@@ -296,14 +282,14 @@ export async function runDisplayedQaRequest(owner: symbol, intent: SendIntent, s
     expected_model: shown.expectedModel,
     retry_of: turn?.turn_id ?? pending?.request.retry_of,
     inheritedConfigId,
-    current_confirmation: pending?.credential,
   };
   if (!turn) shown.clearDraft();
-  return send(request, composer, source, project, sendQuestion);
+  return send(request, composer, source, project, sendQuestion, pending?.credential);
 }
 
 async function send(
   request: AskRequest, composer: QaComposer & DispatchOptions, source: QaSource, project: string, sendQuestion: SendQuestion,
+  confirmedCredential?: string,
 ): Promise<boolean> {
   const { owner } = composer;
   const key = composerKey(composer);
@@ -337,7 +323,7 @@ async function send(
   qa.token = token();
   const routing = {
     ...(request.config ? { config: request.config } : {}),
-    ...(request.current_confirmation ? { current: true, current_confirmation: request.current_confirmation } : {}),
+    ...(confirmedCredential ? { current: true, current_confirmation: confirmedCredential } : {}),
     expected_model: request.expected_model,
   };
   const params: QaAskParams = request.retry_of
@@ -385,12 +371,16 @@ async function send(
   await loadConversations();
   // 刷新会清掉错误：被拒的说明放在刷新之后。
   if (same(project) && qa.current === conversation && activeRequest === requestId && rejected) {
-    qa.error = rejected;
     if (draftAtSend === draftRevision) qa.restore = { owner, question: request.question };
     const credential = currentConfirmation(rejected);
-    if (credential && revision === confirmationRevision) {
+    const unchanged = revision === confirmationRevision;
+    const expired = Date.now() >= expiresAt;
+    if (credential && unchanged && !expired) {
       qa.currentRetry = { project, conversation, owner, key, request, credential, expiresAt };
     }
+    qa.error = credential && (!unchanged || expired)
+      ? splitConfirmationSummary(rejected, unchanged && expired)
+      : withoutConfirmationCredential(rejected);
   }
   return true;
 }
