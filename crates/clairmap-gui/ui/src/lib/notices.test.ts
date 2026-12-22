@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { actionLabel, presentAdvice, presentNotice } from "./notices";
+import { actionLabel, canConfirmCurrent, presentAdvice, presentNotice } from "./notices";
 
 describe("core advice", () => {
+  it("升级一次性通知显示停用条数，词表页提供撤回与当前重抽状态", () => {
+    // REQ: LLM-006
+    const notice = presentAdvice({
+      code: "MODEL_DICTIONARY_UPGRADE_STOPPED",
+      message: "升级停用了 1 条词条。运行 clairmap llm dictionary-undo-upgrade --project fixture。运行 extract run --stale。",
+      params: { project: "fixture", stopped: 1 },
+    });
+    expect(notice).toMatchObject({ text: "升级停用了 1 条词条。可在模型词表查看详情。", sticky: false });
+  });
+
   it("graph advice becomes one transient notice with a Chinese button, keyed by family", () => {
     const pending = presentAdvice({
       code: "graph.republish_stale",
@@ -44,6 +54,26 @@ describe("core advice", () => {
       quick: true,
     });
     expect(presentAdvice({ code: "llm.provide_key", message: "需要 Key。" }).action).toEqual({ kind: "models", config: undefined });
+  });
+
+  it("ERS-005 keeps split notices separate by project and requested ID", () => {
+    const advice = (project: string, requested_entity_id: string) => ({
+      code: "entity.split_reassigned_id",
+      message: `${requested_entity_id} 的去向无法确认`,
+      params: { project, requested_entity_id },
+    });
+    const first = presentAdvice(advice("project-1", "X"));
+    const second = presentAdvice(advice("project-1", "Y"));
+    const third = presentAdvice(advice("project-2", "X"));
+    expect(new Set([first.key, second.key, third.key]).size).toBe(3);
+    expect(presentAdvice(advice("project-1", "X")).key).toBe(first.key);
+  });
+
+  it("ERS-005 offers current-side retry only when core allows it", () => {
+    const advice = { code: "entity.split_reassigned_id", message: "核对当前一方", params: {} };
+    const error = { code: "ENTITY_ID_SPLIT", message: advice.message, advice };
+    expect(canConfirmCurrent(error)).toBe(false);
+    expect(canConfirmCurrent({ ...error, advice: { ...advice, params: { can_confirm_current: true } } })).toBe(true);
   });
 
   it("unknown codes show the core's message, and plain notices stay until dismissed", () => {

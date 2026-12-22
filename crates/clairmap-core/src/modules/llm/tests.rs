@@ -4,11 +4,9 @@
 //! 假服务按请求里的资料“装作”一个听话的模型：抽取请求里出现了哪些已知的写法就给哪些实体，分类按内置样例给类别；
 //! 另有几种故意出错的回答（不是 JSON、编造实体、被注入、超长输出、重定向、迟迟不答）。
 
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::{AuditAction, Via};
@@ -24,24 +22,20 @@ use zeroize::Zeroizing;
 use super::net::http::{self, HttpError, Limits};
 use super::net::url;
 use super::probe::{CLASSIFY_CASES, EXTRACT_CASES};
-use crate::infra::db::{AuditDetail, OpSpec};
+use super::test_http::{Answer, FakeServer, Seen};
+use crate::infra::db::{AuditDetail, OpSpec, SqlError, Tx};
 use crate::modules::audit::{EventSummary, list_events};
 use crate::modules::project;
 use crate::runtime::test_support::Env;
 use crate::{Engine, ProgressPhase};
 
+mod dictionary_delete;
+#[path = "template_drop_tests.rs"]
+mod template_drop_tests;
+
 // ---------------------------------------------------------------------------------------------
 // 假模型服务
 // ---------------------------------------------------------------------------------------------
-
-/// 假服务收到的一个请求。
-#[derive(Debug, Clone)]
-pub(super) struct Seen {
-    path: String,
-    /// 请求行与请求头的原文。
-    head: String,
-    body: Value,
-}
 
 impl Seen {
     fn header(&self, name: &str) -> Option<String> {
@@ -89,151 +83,6 @@ impl Seen {
             "extract"
         }
     }
-}
-
-/// 假服务对一个请求的处理。
-pub(super) enum Answer {
-    /// 原样写回的 HTTP 响应（含状态行与头）。
-    Raw(Vec<u8>),
-    /// 写回响应头后什么也不发，连接保持到时长结束（或服务停止）。
-    Silent(Duration),
-}
-
-type Handler = dyn Fn(&Seen, usize) -> Answer + Send + Sync;
-
-pub(super) struct FakeServer {
-    addr: SocketAddr,
-    seen: Arc<Mutex<Vec<Seen>>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl FakeServer {
-    pub(super) fn start(handler: impl Fn(&Seen, usize) -> Answer + Send + Sync + 'static) -> Self {
-        Self::start_with_concurrency(false, handler)
-    }
-
-    fn start_with_concurrency(
-        concurrent: bool,
-        handler: impl Fn(&Seen, usize) -> Answer + Send + Sync + 'static,
-    ) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("监听回环端口");
-        listener.set_nonblocking(true).expect("非阻塞");
-        let addr = listener.local_addr().expect("端口");
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let handler: Arc<Handler> = Arc::new(handler);
-        let thread = {
-            let seen = Arc::clone(&seen);
-            let stop = Arc::clone(&stop);
-            std::thread::spawn(move || {
-                let count = AtomicUsize::new(0);
-                std::thread::scope(|scope| {
-                    while !stop.load(Ordering::Relaxed) {
-                        match listener.accept() {
-                            Ok((stream, _)) => {
-                                let index = count.fetch_add(1, Ordering::Relaxed);
-                                if concurrent {
-                                    let (seen, handler, stop) = (&seen, &handler, &stop);
-                                    scope.spawn(move || {
-                                        serve(stream, seen, &**handler, index, stop)
-                                    });
-                                } else {
-                                    serve(stream, &seen, &*handler, index, &stop);
-                                }
-                            }
-                            Err(_) => std::thread::sleep(Duration::from_millis(5)),
-                        }
-                    }
-                });
-            })
-        };
-        Self {
-            addr,
-            seen,
-            stop,
-            thread: Some(thread),
-        }
-    }
-
-    pub(super) fn base_url(&self) -> String {
-        format!("http://{}/v1", self.addr)
-    }
-
-    pub(super) fn seen(&self) -> Vec<Seen> {
-        self.seen.lock().expect("锁").clone()
-    }
-}
-
-impl Drop for FakeServer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn serve(
-    mut stream: TcpStream,
-    seen: &Mutex<Vec<Seen>>,
-    handler: &Handler,
-    index: usize,
-    stop: &AtomicBool,
-) {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut buffer = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let header_end = loop {
-        if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
-            break position + 4;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return,
-            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
-        }
-    };
-    let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-    let length: usize = head
-        .lines()
-        .find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            if key.trim().eq_ignore_ascii_case("content-length") {
-                value.trim().parse().ok()
-            } else {
-                None
-            }
-        })
-        .unwrap_or(0);
-    while buffer.len() < header_end + length {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return,
-            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
-        }
-    }
-    let path = head
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or_default()
-        .to_string();
-    let body =
-        serde_json::from_slice(&buffer[header_end..header_end + length]).unwrap_or(Value::Null);
-    let request = Seen { path, head, body };
-    seen.lock().expect("锁").push(request.clone());
-    match handler(&request, index) {
-        Answer::Raw(bytes) => {
-            let _ = stream.write_all(&bytes);
-        }
-        Answer::Silent(hold) => {
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
-            let until = Instant::now() + hold;
-            while Instant::now() < until && !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-    }
-    let _ = stream.flush();
 }
 
 fn pieces(text: &str) -> Vec<String> {
@@ -414,6 +263,12 @@ pub(super) fn seed_text(
     document_id: &str,
     blocks: &[(&str, Option<&str>, &str, Option<u32>)],
 ) {
+    seed_parse(engine, |tx| {
+        crate::modules::parse::seed_current_text(tx, document_id, blocks)
+    });
+}
+
+fn seed_parse(engine: &Engine, seed: impl FnOnce(&mut Tx<'_>) -> Result<(), SqlError>) {
     let runtime = engine.runtime().expect("状态");
     let db = project::open_project_db(&runtime.project_env(), &runtime.default_project_id)
         .expect("项目库");
@@ -421,7 +276,7 @@ pub(super) fn seed_text(
         OpSpec::new(AuditAction::LlmQueueChange, Via::Cli)
             .target(runtime.default_project_id.clone())
             .detail(AuditDetail::new().label("op", "test_seed")),
-        |tx| crate::modules::parse::seed_current_text(tx, document_id, blocks),
+        seed,
     )
     .expect("写解析结果");
 }
@@ -1333,14 +1188,18 @@ fn plg_004_llm_006_header_template_requires_human_confirmation_and_reuses_locall
         confirm(),
         LlmTemplateSaveResult {
             columns: 2,
-            changed: true
+            changed: true,
+            removed_columns: Vec::new(),
+            restored_columns: Vec::new(),
         }
     );
     assert_eq!(
         confirm(),
         LlmTemplateSaveResult {
             columns: 2,
-            changed: false
+            changed: false,
+            removed_columns: Vec::new(),
+            restored_columns: Vec::new(),
         }
     );
 

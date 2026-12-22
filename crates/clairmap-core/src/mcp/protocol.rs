@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
-use clairmap_contracts::cli::ErrorCode;
+use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use serde_json::{Value, json};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -47,8 +47,16 @@ fn access_error(id: &Value, error: CommandError) -> Value {
     output
 }
 
-fn tool_error(error: CommandError) -> Value {
-    let safe = json!({"code":error.code,"message":error.message});
+fn tool_error(error: CommandError, upgrade_advice: &[CommandAdvice]) -> Value {
+    let mut safe = json!({"code":error.code,"message":error.message});
+    if error.code == ErrorCode::EntityIdSplit
+        && let Some(advice) = error.advice
+    {
+        safe["advice"] = json!(advice);
+    }
+    if !upgrade_advice.is_empty() {
+        safe["upgrade_advice"] = json!(upgrade_advice);
+    }
     json!({"isError":true, "content":[{"type":"text", "text":safe.to_string()}]})
 }
 
@@ -88,9 +96,15 @@ impl Lifecycle {
             .as_object_mut()
             .and_then(|frame| frame.remove("params"))
             .unwrap_or_else(|| json!({}));
+        let mut upgrade_advice = Vec::new();
         if !valid || duplicate || invalid_params {
             if call {
-                let _ = service.call(params, Some(ErrorCode::Usage), &cancelled);
+                let _ = service.call(
+                    params,
+                    Some(ErrorCode::Usage),
+                    &cancelled,
+                    &mut upgrade_advice,
+                );
             }
             return if valid && id.is_null() {
                 None
@@ -107,7 +121,12 @@ impl Lifecycle {
             if method == "notifications/initialized" && self.legacy == Legacy::Initialize {
                 self.legacy = Legacy::Ready;
             } else if call {
-                let _ = service.call(params, Some(ErrorCode::Usage), &cancelled);
+                let _ = service.call(
+                    params,
+                    Some(ErrorCode::Usage),
+                    &cancelled,
+                    &mut upgrade_advice,
+                );
             }
             return None;
         }
@@ -130,7 +149,12 @@ impl Lifecycle {
             };
             if let Some(error) = error {
                 if call {
-                    let _ = service.call(params, Some(ErrorCode::Usage), &cancelled);
+                    let _ = service.call(
+                        params,
+                        Some(ErrorCode::Usage),
+                        &cancelled,
+                        &mut upgrade_advice,
+                    );
                 }
                 return Some(error);
             }
@@ -163,7 +187,12 @@ impl Lifecycle {
             "ping" => response(&id, json!({}), modern),
             "tools/list" | "tools/call" if !modern && self.legacy != Legacy::Ready => {
                 if call {
-                    let _ = service.call(params, Some(ErrorCode::Denied), &cancelled);
+                    let _ = service.call(
+                        params,
+                        Some(ErrorCode::Denied),
+                        &cancelled,
+                        &mut upgrade_advice,
+                    );
                 }
                 failure(&id, -32602, "请先完成 MCP 握手或提供有效的逐请求版本元数据")
             }
@@ -174,12 +203,12 @@ impl Lifecycle {
             },
             "tools/call" => {
                 let valid = tools::valid_call(&params);
-                match service.call(params, None, &cancelled) {
+                match service.call(params, None, &cancelled, &mut upgrade_advice) {
                     Ok(result) => response(&id, result, modern),
                     Err(error) if !valid && error.code == ErrorCode::Usage => {
                         failure(&id, -32602, "无效的 MCP 工具名或调用形态")
                     }
-                    Err(error) => response(&id, tool_error(error), modern),
+                    Err(error) => response(&id, tool_error(error, &upgrade_advice), modern),
                 }
             }
             _ => failure(&id, -32601, "MCP 方法未开放"),
@@ -368,6 +397,49 @@ pub(super) fn serve(engine: Engine, profile: Option<&str>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ers_005_tool_error_carries_split_successors() {
+        use clairmap_contracts::cli::CommandAdvice;
+
+        let successor = "ent_00000000000000000000000000000001";
+        let error = CommandError::new(
+            ErrorCode::EntityIdSplit,
+            format!("这个编号已经拆分，请用 {successor}"),
+        )
+        .with_advice(
+            CommandAdvice::new("entity.use_split_successor", "可打开新编号的详情核对证据。")
+                .with_param("successor_entity_ids", json!([successor])),
+        );
+        let tool = tool_error(tools::command_error("entity.show", error), &[]);
+        let payload: Value =
+            serde_json::from_str(tool["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(tool["isError"], true);
+        assert_eq!(payload["code"], "ENTITY_ID_SPLIT");
+        assert_eq!(
+            payload["message"],
+            format!("这个编号已经拆分，请用 {successor}")
+        );
+        assert_eq!(
+            payload["advice"]["params"]["successor_entity_ids"],
+            json!([successor])
+        );
+    }
+
+    #[test]
+    fn llm_006_mcp_error_keeps_upgrade_advice_separate() {
+        use clairmap_contracts::llm_cmd::LlmModelDictionaryUpgrade;
+
+        let error = CommandError::new(ErrorCode::EntityIdSplit, "编号已拆分").with_advice(
+            CommandAdvice::new("entity.use_split_successor", "核对新编号"),
+        );
+        let upgrade = LlmModelDictionaryUpgrade::first_advice(1, "project");
+        let tool = tool_error(error, std::slice::from_ref(&upgrade));
+        let payload: Value =
+            serde_json::from_str(tool["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["advice"]["code"], "entity.use_split_successor");
+        assert_eq!(payload["upgrade_advice"], json!([upgrade]));
+    }
 
     #[test]
     fn mcp_001_cancel_notification_marks_only_the_matching_pending_request() {

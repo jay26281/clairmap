@@ -5,7 +5,7 @@
 //!   已应用迁移的校验和变了、库内版本高于程序、库里有程序不认识的模块，都拒绝打开。
 //! - 有待迁移项且库里已有数据时，先把密文库文件复制一份备份（命名见 docs/specs/storage.md）：检查点必须完成（别的连接
 //!   暂时占着时重试到 `busy_timeout`）、复制期间持有写锁、先写临时文件再改名，同一状态已有备份时不重复生成
-//!   （见 `backup_before_migration`）。
+//!   （见 `backup_before_migration`）。另一个打开者在本次读取版本后已经推进迁移时，跳过备份。
 //! - 每一步一个写事务，在写锁内复查版本（两个进程同时启动时只有一个真正执行），每步记一条 `db_migrate` 审计事件。
 //! - 审计表由审计模块自己的迁移建立。建好之前的步骤（`sys` 的第一版）与建表那一步放在同一个事务里，
 //!   事件在建表之后补记，所以一个事件也不会丢；若全部迁移完成后审计链仍不可用（没有提供审计模块的迁移），整个事务回滚、拒绝打开。
@@ -29,6 +29,8 @@ use super::error::{
 use super::open::checkpoint_truncate_until;
 use super::registry::{TableClass, TableSpec};
 use super::sql::{Param, Query};
+#[cfg(test)]
+use super::tests::migration_backup::{PausePoint, pause_at};
 use super::time::{compact_utc, now_unix_ms, rfc3339_utc_ms};
 use super::tx::Tx;
 use crate::infra::ids::uuid_v7;
@@ -165,32 +167,172 @@ fn validate_definitions(modules: &[&ModuleMigrations]) -> Result<(), MigrationEr
 type Applied = BTreeMap<String, BTreeMap<u32, String>>;
 
 fn read_applied(core: &Core) -> Result<Applied, DbError> {
-    core.inspect(|view| {
-        let exists = view
-            .query_opt(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sys_migration'",
-                &[],
-                |row| row.get_i64(0),
-            )?
-            .is_some();
-        let mut applied = Applied::new();
-        if exists {
-            view.for_each(
-                "SELECT module, version, checksum FROM sys_migration ORDER BY module, version",
-                &[],
-                |row| {
-                    let module = row.get_text(0)?;
-                    let version = u32::try_from(row.get_i64(1)?).unwrap_or(u32::MAX);
-                    applied
-                        .entry(module)
-                        .or_default()
-                        .insert(version, row.get_text(2)?);
-                    Ok(true)
-                },
-            )?;
-        }
-        Ok(applied)
+    core.inspect(read_applied_view)
+}
+
+fn read_applied_view(view: &Query<'_>) -> Result<Applied, SqlError> {
+    let exists = view
+        .query_opt(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sys_migration'",
+            &[],
+            |row| row.get_i64(0),
+        )?
+        .is_some();
+    let mut applied = Applied::new();
+    if exists {
+        view.for_each(
+            "SELECT module, version, checksum FROM sys_migration ORDER BY module, version",
+            &[],
+            |row| {
+                let module = row.get_text(0)?;
+                let version = u32::try_from(row.get_i64(1)?).unwrap_or(u32::MAX);
+                applied
+                    .entry(module)
+                    .or_default()
+                    .insert(version, row.get_text(2)?);
+                Ok(true)
+            },
+        )?;
+    }
+    Ok(applied)
+}
+
+fn version_string(versions: impl IntoIterator<Item = (impl AsRef<str>, u32)>) -> String {
+    versions
+        .into_iter()
+        .map(|(module, version)| format!("{}-{version}", module.as_ref()))
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+fn applied_version(applied: &Applied) -> String {
+    version_string(applied.iter().filter_map(|(module, versions)| {
+        versions
+            .last_key_value()
+            .map(|(version, _)| (module, *version))
+    }))
+}
+
+fn target_version(modules: &[&ModuleMigrations]) -> String {
+    let versions: BTreeMap<_, _> = modules
+        .iter()
+        .filter_map(|module| {
+            module
+                .steps
+                .last()
+                .map(|step| (module.module, step.version))
+        })
+        .collect();
+    version_string(versions)
+}
+
+fn covers_target(version: &str, target: &str) -> bool {
+    version == target
+        || target.split('_').all(|step| {
+            let Some((module, required)) = step.split_once('-') else {
+                return false;
+            };
+            let Ok(required) = required.parse::<u32>() else {
+                return false;
+            };
+            version
+                .split('_')
+                .filter_map(|step| step.split_once('-'))
+                .any(|(name, current)| {
+                    name == module
+                        && current
+                            .parse::<u32>()
+                            .is_ok_and(|version| version >= required)
+                })
+        })
+}
+
+const MIGRATION_UPGRADE_KEY: &str = "migration_upgrade";
+
+struct MigrationUpgrade {
+    target: String,
+    start: Option<String>,
+}
+
+impl MigrationUpgrade {
+    fn read(view: &Query<'_>) -> Result<Option<Self>, SqlError> {
+        let value = super::meta::meta_get(view, MIGRATION_UPGRADE_KEY)?;
+        Ok(value.as_deref().and_then(|value| {
+            let (target, start) = value.split_once('/')?;
+            super::backups::valid_version(target).then(|| Self {
+                target: target.to_owned(),
+                start: super::backups::valid_version(start).then(|| start.to_owned()),
+            })
+        }))
+    }
+
+    fn write(&self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
+        let value = format!(
+            "{}/{}",
+            self.target,
+            self.start.as_deref().unwrap_or_default()
+        );
+        super::meta::meta_set(tx, MIGRATION_UPGRADE_KEY, &value)?;
+        Ok(())
+    }
+}
+
+/// 与当前快照一并读取已有的升级记录。调用方持有写锁。
+fn upgrade_snapshot(
+    view: &Query<'_>,
+    modules: &[&ModuleMigrations],
+) -> Result<(String, Option<MigrationUpgrade>), DbError> {
+    let applied = read_applied_view(view)?;
+    check_applied(modules, &applied)?;
+    let snapshot = applied_version(&applied);
+    let previous = if snapshot.is_empty() {
+        None
+    } else {
+        MigrationUpgrade::read(view)?
+    };
+    Ok((snapshot, previous))
+}
+
+/// 只有已达到并记录过的迁移目标才作为可用于审计和推荐的起点。
+fn upgrade_from(
+    view: &Query<'_>,
+    modules: &[&ModuleMigrations],
+    target: &str,
+) -> Result<MigrationUpgrade, DbError> {
+    let (snapshot, previous) = upgrade_snapshot(view, modules)?;
+    Ok(match previous {
+        Some(previous) if previous.target == snapshot => MigrationUpgrade {
+            target: target.to_owned(),
+            start: Some(snapshot),
+        },
+        // 并发的旧程序只执行较短的目标时，保留已开始的升级目标。
+        Some(previous) if covers_target(&previous.target, target) => previous,
+        previous => MigrationUpgrade {
+            target: target.to_owned(),
+            start: previous.and_then(|previous| previous.start),
+        },
     })
+}
+
+pub(super) fn rollback_version(
+    view: &Query<'_>,
+    modules: &[&ModuleMigrations],
+) -> Result<Option<String>, DbError> {
+    let applied = read_applied_view(view)?;
+    let all = with_sys(modules);
+    if applied.is_empty() {
+        return Ok(None);
+    }
+    check_applied(&all, &applied)?;
+    let snapshot = applied_version(&applied);
+    let Some(previous) = MigrationUpgrade::read(view)? else {
+        return Ok(None);
+    };
+    if previous.target == snapshot && snapshot != target_version(&all) {
+        Ok(Some(snapshot))
+    } else {
+        Ok(previous.start)
+    }
 }
 
 /// 校验库里已有的记录与程序内嵌的迁移相符。
@@ -293,8 +435,14 @@ pub(super) fn needs_search_fence(
     Ok(!applied.is_empty() && !applied.contains_key("sch"))
 }
 
+/// 本次打开提交的模块键与版本。
+pub(super) type AppliedMigration = (&'static str, u32);
+
 /// 执行全部待迁移的步骤。`modules` 不含 `sys`（测试构建见 [`with_sys`]）。
-pub(super) fn run(core: &Core, modules: &[&ModuleMigrations]) -> Result<(), DbError> {
+pub(super) fn run(
+    core: &Core,
+    modules: &[&ModuleMigrations],
+) -> Result<Vec<AppliedMigration>, DbError> {
     let all = with_sys(modules);
     validate_definitions(&all)?;
     check_identity(core)?;
@@ -316,19 +464,31 @@ pub(super) fn run(core: &Core, modules: &[&ModuleMigrations]) -> Result<(), DbEr
         })
         .collect();
     if pending.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
-    let backed_up = !applied.is_empty();
-    if backed_up && !backup_before_migration(core, &pending)? {
-        return Ok(());
+    let target = target_version(&all);
+    let backup = BackupLocation::for_core(core);
+    #[cfg(test)]
+    pause_at(PausePoint::BeforeBackup);
+    if !applied.is_empty()
+        && backup_before_migration(core, &pending, &all, &backup)? == BackupStatus::UpToDate
+    {
+        return Ok(Vec::new());
     }
 
     let mut next = 0;
+    let mut applied_here = Vec::new();
     while next < pending.len() {
-        next = apply_group(core, &pending, next, backed_up)?;
+        let (index, applied) = apply_group(core, &pending, next, &all, &target, &backup)?;
+        next = index;
+        applied_here.extend(applied);
+        #[cfg(test)]
+        if next < pending.len() {
+            pause_at(PausePoint::BetweenSteps);
+        }
     }
-    Ok(())
+    Ok(applied_here)
 }
 
 /// 在一个写事务里执行从 `start` 起的步骤，直到审计链可用（或步骤用完）。返回下一个待处理的下标。
@@ -336,35 +496,49 @@ fn apply_group(
     core: &Core,
     pending: &[(&ModuleMigrations, &Migration)],
     start: usize,
-    backed_up: bool,
-) -> Result<usize, DbError> {
-    let result = core.run_tx(None, true, |tx| -> Result<usize, DbError> {
-        let mut applied_now: Vec<(&ModuleMigrations, &Migration)> = Vec::new();
+    modules: &[&ModuleMigrations],
+    target: &str,
+    backup: &BackupLocation<'_>,
+) -> Result<(usize, Vec<AppliedMigration>), DbError> {
+    let result = core.run_tx(None, true, |tx| {
+        let mut applied_now = Vec::new();
         let mut index = start;
         let mut ready = false;
+        let mut upgrade = None;
         while index < pending.len() {
             let (module, step) = pending[index];
             index += 1;
             if already_applied(&tx.query_view(), module, step)? {
                 continue;
             }
+            if upgrade.is_none() {
+                upgrade = Some(upgrade_from(&tx.query_view(), modules, target)?);
+            }
             apply_step(core, tx, module, step)?;
-            applied_now.push((module, step));
+            applied_now.push((module, step, tx.take_detail().unwrap_or_default()));
             ready = core.auditor.ready(&tx.query_view())?;
             if ready {
                 break;
             }
         }
-        if applied_now.is_empty() {
-            return Ok(index);
-        }
+        let Some(upgrade) = upgrade else {
+            return Ok((index, Vec::new()));
+        };
         if !ready {
             return Err(MigrationError::AuditNotInitialized.into());
         }
-        for (module, step) in applied_now {
-            record_event(core, tx, module, step, backed_up)?;
+        upgrade.write(tx)?;
+        let backed_up = upgrade.start.as_deref().is_some_and(|start| {
+            super::backups::has_published_backup(&backup.dir, &backup.file_name, start)
+        });
+        let mut committed = Vec::with_capacity(applied_now.len());
+        for (module, step, detail) in applied_now {
+            record_event(core, tx, module, step, backed_up, detail)?;
+            committed.push((module.module, step.version));
         }
-        Ok(index)
+        #[cfg(test)]
+        pause_at(PausePoint::BeforeCommit);
+        Ok((index, committed))
     });
     match result {
         Ok(next) => Ok(next),
@@ -479,12 +653,14 @@ fn record_event(
     module: &ModuleMigrations,
     step: &Migration,
     backed_up: bool,
+    initializer_detail: AuditDetail,
 ) -> Result<(), DbError> {
     let detail = AuditDetail::new()
         .label("module", module.module)
         .count("from_version", u64::from(step.version - 1))
         .count("to_version", u64::from(step.version))
-        .flag("backup", backed_up);
+        .flag("backup", backed_up)
+        .merge(initializer_detail);
     let client_id = tx.client_id().to_string();
     let project_id = tx.project_id().map(str::to_string);
     let draft = AuditDraft {
@@ -502,7 +678,7 @@ fn record_event(
 
 /// 备份文件名的后缀；`remove_migration_backups` 按它清理。
 pub(super) const BACKUP_SUFFIX: &str = ".pre-migrate.bak";
-/// 写到一半的备份用的后缀：复制完成后才改名为 [`BACKUP_SUFFIX`]，崩溃遗留的半成品也由 `remove_migration_backups` 清理。
+/// 复制中的备份用的后缀：复制完成后才改名为 [`BACKUP_SUFFIX`]，崩溃遗留的临时文件也由 `remove_migration_backups` 清理。
 pub(super) const BACKUP_TEMP_SUFFIX: &str = ".pre-migrate.tmp";
 
 /// `<库文件>-wal` 的路径。
@@ -521,6 +697,33 @@ fn wal_len(db_path: &Path) -> io::Result<u64> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum BackupStatus {
+    UpToDate,
+    Continue,
+}
+
+struct BackupLocation<'a> {
+    dir: PathBuf,
+    file_name: std::borrow::Cow<'a, str>,
+}
+
+impl<'a> BackupLocation<'a> {
+    fn for_core(core: &'a Core) -> Self {
+        Self {
+            dir: core
+                .backup_dir
+                .clone()
+                .unwrap_or_else(|| super::default_backup_dir(&core.path)),
+            file_name: core
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or("db".into()),
+        }
+    }
+}
+
 /// 迁移前备份：把 WAL 并入主文件后复制密文文件，不产生明文（NFR-006）。
 ///
 /// 备份必须是一份一致的库，所以：
@@ -530,29 +733,22 @@ fn wal_len(db_path: &Path) -> io::Result<u64> {
 ///    自己重试（`checkpoint_truncate_until`）：多个进程同时启动时彼此的读事务与提交都很短，隔几毫秒就能做完；
 ///    期限到了仍没做完才返回 [`DbError::Busy`]、中止迁移，不留下任何备份；
 /// 2. 检查点之后持有写锁（`BEGIN IMMEDIATE`）再复制，并确认 WAL 仍是空的：其他进程拿不到写锁，主库文件不会在复制中途被改动或检查点；
-///    锁内先复查待迁移步骤，全部已提交就返回 `false`；仍有步骤待办且 WAL 不空时，放开写锁重新检查点，同样以期限为界；
+///    锁内先复查最初的待迁移步骤，全部已提交就结束迁移，部分已提交就跳过备份、继续迁移。若尚无步骤提交且 WAL 不空，
+///    放开写锁重新检查点，同样以期限为界；
 /// 3. 先写临时文件、`sync_all` 后再改名为正式备份名，复制失败（磁盘写满等）时删除临时文件，
-///    `backups/` 下的 `.pre-migrate.bak` 都是完整的备份；
+///    `.pre-migrate.bak` 都已复制完成，文件名标明快照的迁移状态；
 /// 4. 库的内容与某份已有的备份逐字节相同时（迁移反复失败、每次重新打开都会走到这里）不再生成新的，直接沿用。
 fn backup_before_migration(
     core: &Core,
     pending: &[(&ModuleMigrations, &Migration)],
-) -> Result<bool, DbError> {
+    modules: &[&ModuleMigrations],
+    backup: &BackupLocation<'_>,
+) -> Result<BackupStatus, DbError> {
     enum BackupAttempt {
-        UpToDate,
-        BackedUp,
+        Done(BackupStatus),
         RetryCheckpoint,
     }
 
-    let dir = core
-        .backup_dir
-        .clone()
-        .unwrap_or_else(|| super::default_backup_dir(&core.path));
-    let file_name = core
-        .path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "db".to_string());
     let busy = || DbError::Busy {
         path: core.path.clone(),
     };
@@ -573,12 +769,15 @@ fn backup_before_migration(
         let attempt =
             while_holding_write_lock(&guard.conn, || -> Result<BackupAttempt, DbError> {
                 let view = Query::on_writer(&guard.conn);
-                let mut has_pending = false;
+                let mut committed = 0;
                 for (module, step) in pending {
-                    has_pending |= !already_applied(&view, module, step)?;
+                    committed += usize::from(already_applied(&view, module, step)?);
                 }
-                if !has_pending {
-                    return Ok(BackupAttempt::UpToDate);
+                if committed == pending.len() {
+                    return Ok(BackupAttempt::Done(BackupStatus::UpToDate));
+                }
+                if committed > 0 {
+                    return Ok(BackupAttempt::Done(BackupStatus::Continue));
                 }
                 let wal_bytes = wal_len(&core.path).map_err(|source| DbError::Io {
                     path: wal_path(&core.path),
@@ -587,18 +786,31 @@ fn backup_before_migration(
                 if wal_bytes != 0 {
                     return Ok(BackupAttempt::RetryCheckpoint);
                 }
-                fs::create_dir_all(&dir).map_err(|source| DbError::Io {
-                    path: dir.clone(),
+                fs::create_dir_all(&backup.dir).map_err(|source| DbError::Io {
+                    path: backup.dir.clone(),
                     source,
                 })?;
                 let stamp = compact_utc(now_unix_ms());
-                publish_backup(&dir, &file_name, &stamp, &core.path)?;
-                Ok(BackupAttempt::BackedUp)
+                // 待办尚未提交且库里没有进行中的升级记录时，直接按快照版本命名。
+                let (snapshot, previous) = upgrade_snapshot(&view, modules)?;
+                let marker = if previous.is_some_and(|previous| previous.target != snapshot) {
+                    "-partial"
+                } else {
+                    ""
+                };
+                let version_tag = format!(".v{snapshot}{marker}");
+                publish_backup(
+                    &backup.dir,
+                    &backup.file_name,
+                    &stamp,
+                    &version_tag,
+                    &core.path,
+                )?;
+                Ok(BackupAttempt::Done(BackupStatus::Continue))
             })
             .map_err(|err| core.db_error(err))??;
         match attempt {
-            BackupAttempt::UpToDate => return Ok(false),
-            BackupAttempt::BackedUp => return Ok(true),
+            BackupAttempt::Done(status) => return Ok(status),
             BackupAttempt::RetryCheckpoint => {}
         }
         if Instant::now() >= deadline {
@@ -612,12 +824,13 @@ fn publish_backup(
     dir: &Path,
     file_name: &str,
     stamp: &str,
+    version_tag: &str,
     source: &Path,
 ) -> Result<PathBuf, DbError> {
     if let Some(existing) = find_identical_backup(dir, file_name, source)? {
         return Ok(existing);
     }
-    publish_with(dir, file_name, stamp, |destination| {
+    publish_with(dir, file_name, stamp, version_tag, |destination| {
         let mut input = fs::File::open(source)?;
         io::copy(&mut input, destination)?;
         Ok(())
@@ -633,9 +846,11 @@ fn publish_with(
     dir: &Path,
     file_name: &str,
     stamp: &str,
+    version_tag: &str,
     fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> Result<PathBuf, (PathBuf, io::Error)> {
-    let (mut temp_file, temp_path) = create_unique(dir, file_name, stamp, BACKUP_TEMP_SUFFIX)?;
+    let temp_suffix = format!("{version_tag}{BACKUP_TEMP_SUFFIX}");
+    let (mut temp_file, temp_path) = create_unique(dir, file_name, stamp, &temp_suffix)?;
     let written = fill(&mut temp_file).and_then(|()| temp_file.sync_all());
     drop(temp_file);
     if let Err(source) = written {
@@ -643,8 +858,9 @@ fn publish_with(
         return Err((temp_path, source));
     }
     // 正式名称：不覆盖已有的文件。持有迁移用的写锁，同一个库不会有第二个进程同时走到这里。
+    let suffix = format!("{version_tag}{BACKUP_SUFFIX}");
     for attempt in 1u32..10_000 {
-        let target = dir.join(backup_name(file_name, stamp, attempt, BACKUP_SUFFIX));
+        let target = dir.join(backup_name(file_name, stamp, attempt, &suffix));
         if target.exists() {
             continue;
         }
@@ -725,6 +941,12 @@ fn same_content(left: &Path, right: &Path) -> io::Result<bool> {
     }
 }
 
+fn matches_backup_name(entry: &fs::DirEntry, prefix: &str) -> bool {
+    let name = entry.file_name();
+    let name = name.to_string_lossy();
+    name.starts_with(prefix) && name.ends_with(BACKUP_SUFFIX)
+}
+
 /// `dir` 里是否已有这个库、内容与 `source` 逐字节相同的完整备份。先比长度，相同的才比内容。
 fn find_identical_backup(
     dir: &Path,
@@ -738,8 +960,7 @@ fn find_identical_backup(
     let wanted = fs::metadata(source).map_err(io_error(source))?.len();
     let prefix = format!("{file_name}.");
     for entry in fs::read_dir(dir).map_err(io_error(dir))?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !(name.starts_with(&prefix) && name.ends_with(BACKUP_SUFFIX)) {
+        if !matches_backup_name(&entry, &prefix) {
             continue;
         }
         let path = entry.path();
@@ -785,6 +1006,27 @@ mod tests {
                 "project.db.20261129T120000Z-3.pre-migrate.bak",
             ]
         );
+
+        // 用产品迁移定义验证版本串加最长同秒序号后的文件名仍可用于 Windows。
+        let project = Env::project_kind();
+        for (file_name, modules) in [
+            (
+                "global.db",
+                with_sys(&crate::modules::project::global_db_modules()),
+            ),
+            (
+                "project.db",
+                with_sys(&crate::modules::project_db_modules(&project)),
+            ),
+        ] {
+            let suffix = format!(".v{}-partial{BACKUP_SUFFIX}", target_version(&modules));
+            let name = backup_name(file_name, stamp, 9_999, &suffix);
+            assert!(name.encode_utf16().count() <= 255);
+            assert!(
+                name.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            );
+        }
     }
 
     fn entries(dir: &Path) -> Vec<String> {
@@ -800,12 +1042,12 @@ mod tests {
     fn nfr_006_a_backup_is_published_by_renaming_a_finished_temporary_file() {
         let dir = tempfile::tempdir().unwrap();
         let stamp = "20261129T120000Z";
-        let first = publish_with(dir.path(), "project.db", stamp, |file| {
+        let first = publish_with(dir.path(), "project.db", stamp, "", |file| {
             file.write_all(b"first")
         })
         .unwrap();
         // 同一秒内的第二份不覆盖第一份
-        let second = publish_with(dir.path(), "project.db", stamp, |file| {
+        let second = publish_with(dir.path(), "project.db", stamp, "", |file| {
             file.write_all(b"second")
         })
         .unwrap();
@@ -825,7 +1067,7 @@ mod tests {
     fn nfr_006_a_failed_copy_leaves_no_half_written_backup() {
         let dir = tempfile::tempdir().unwrap();
         let stamp = "20261129T120000Z";
-        let failure = publish_with(dir.path(), "project.db", stamp, |file| {
+        let failure = publish_with(dir.path(), "project.db", stamp, "", |file| {
             file.write_all(b"partial")?;
             Err(io::Error::other("磁盘已满（测试注入）"))
         });
@@ -845,9 +1087,11 @@ mod tests {
         fs::create_dir_all(&backups).unwrap();
         fs::write(&source, vec![7u8; 200_000]).unwrap();
 
-        let first = publish_backup(&backups, "project.db", "20261129T120000Z", &source).unwrap();
+        let first =
+            publish_backup(&backups, "project.db", "20261129T120000Z", "", &source).unwrap();
         // 内容没变：沿用，不管时间戳是什么
-        let again = publish_backup(&backups, "project.db", "20261129T120005Z", &source).unwrap();
+        let again =
+            publish_backup(&backups, "project.db", "20261129T120005Z", "", &source).unwrap();
         assert_eq!(first, again);
         assert_eq!(entries(&backups).len(), 1);
 
@@ -855,7 +1099,8 @@ mod tests {
         let mut changed = vec![7u8; 200_000];
         changed[150_000] = 8;
         fs::write(&source, &changed).unwrap();
-        let third = publish_backup(&backups, "project.db", "20261129T120010Z", &source).unwrap();
+        let third =
+            publish_backup(&backups, "project.db", "20261129T120010Z", "", &source).unwrap();
         assert_ne!(first, third);
         assert_eq!(entries(&backups).len(), 2);
         assert_eq!(fs::read(&third).unwrap(), changed);
@@ -880,7 +1125,17 @@ mod tests {
         let dir = default_backup_dir(&env.path("project.db"));
         let before = entries(&dir);
         assert_eq!(before.len(), 1);
-        assert!(!backup_before_migration(&old.core, &[(&TST_V2, step)]).expect("锁内复查版本"));
+        let audit = crate::modules::audit::migrations(&Env::project_kind());
+        assert_eq!(
+            backup_before_migration(
+                &old.core,
+                &[(&TST_V2, step)],
+                &[&SYS, audit, &TST_V2],
+                &BackupLocation::for_core(&old.core),
+            )
+            .expect("锁内复查版本"),
+            BackupStatus::UpToDate
+        );
         assert_eq!(entries(&dir), before);
     }
 

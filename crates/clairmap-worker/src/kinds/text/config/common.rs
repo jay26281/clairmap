@@ -44,7 +44,7 @@ pub(crate) fn decode(raw: &[u8], encoding: TextEncoding) -> super::super::encodi
     super::super::encoding::decode_all(raw, encoding)
 }
 
-/// 行号索引：每行起点的字节偏移（第 0 行从 0 起；只以 `\n` 分行，`\r\n` 的 `\r` 留在行尾）。
+/// 行号索引：每行起点的字节偏移（第 0 行从 0 起；默认以 `\n` 分行）。
 pub(crate) struct LineIndex {
     /// 第 `i` 行（从 0 起）的起点，末尾再放 `len + 1` 作哨兵，所以 `line_number` 可以二分。
     starts: Vec<usize>,
@@ -59,14 +59,14 @@ const CHAR_CHECKPOINT: usize = 64;
 
 impl LineIndex {
     pub(crate) fn new(text: &str) -> Self {
+        Self::from_line_ends(text, text.match_indices('\n').map(|(index, _)| index + 1))
+    }
+
+    pub(super) fn from_line_ends(text: &str, ends: impl Iterator<Item = usize>) -> Self {
         let bytes = text.as_bytes();
         let mut starts = Vec::with_capacity(64);
         starts.push(0usize);
-        for (i, b) in bytes.iter().enumerate() {
-            if *b == b'\n' {
-                starts.push(i + 1);
-            }
-        }
+        starts.extend(ends);
         starts.push(bytes.len() + 1);
         let mut char_offsets = Vec::new();
         if !text.is_ascii() {
@@ -86,7 +86,7 @@ impl LineIndex {
 
     /// 字符序号（从 0 起）换成字节偏移：纯 ASCII 时二者相同；否则从最近的检查点往后数。
     pub(crate) fn char_to_byte(&self, chars: usize) -> usize {
-        if self.char_offsets.len() <= 1 {
+        if self.char_offsets.is_empty() {
             return chars.min(self.len);
         }
         let cp = chars / CHAR_CHECKPOINT;
@@ -170,6 +170,7 @@ pub(crate) struct Pending {
 /// 这样解析一个几百万个叶子的 JSON 也不会把内存吃光。
 #[derive(Default)]
 pub(crate) struct Collected {
+    pub(crate) coverage: super::coverage::Coverage,
     pub(crate) blocks: Vec<Pending>,
     pub(crate) external_refs: Vec<WireExternalRef>,
     pub(crate) quality: Vec<QualityFlag>,
@@ -179,7 +180,8 @@ pub(crate) struct Collected {
     /// 上限：块数与文本总字节（来自 `task.limits`）。
     pub(crate) max_blocks: usize,
     pub(crate) max_bytes: usize,
-    bytes: usize,
+    /// 已收集的内容所用的输出预算。
+    output_bytes: usize,
     /// 因上限没有攒的块数。
     pub(crate) omitted: u32,
     /// 略去的字节数：因上限没有攒的块的文本长度，加上键、值、注释、外部引用目标被截掉的部分
@@ -188,6 +190,10 @@ pub(crate) struct Collected {
 }
 
 impl Collected {
+    pub(crate) fn accounted_blocks(&self) -> u64 {
+        self.blocks.len() as u64 + u64::from(self.omitted)
+    }
+
     /// 单一记录里的确定性兄弟键配对。标签只改变值块的结构证据。
     pub(crate) fn pair(&mut self, label: usize, value: usize) {
         if !self.structure {
@@ -241,6 +247,12 @@ impl Collected {
 
     /// 记一条注释（`paragraph`，文本不带注释符号本身以外的加工：各格式自己决定留不留符号）。
     pub(crate) fn comment(&mut self, text: &str, start: usize, end: usize, lines: &LineIndex) {
+        self.coverage.mark(start..end);
+        self.paragraph(text, start, end, lines);
+    }
+
+    /// 暂存正文段落，受与注释相同的块数和字节上限约束。
+    pub(crate) fn paragraph(&mut self, text: &str, start: usize, end: usize, lines: &LineIndex) {
         if self.full() {
             self.note_omitted(text.len());
             return;
@@ -266,20 +278,20 @@ impl Collected {
 
     /// 到上限了：之后的块只计略去。
     pub(crate) fn full(&self) -> bool {
-        self.blocks.len() >= self.max_blocks || self.bytes >= self.max_bytes
+        self.blocks.len() >= self.max_blocks || self.output_bytes >= self.max_bytes
     }
 
+    /// 略去的内容独立统计，只在实际收集内容时扣除输出预算。
     pub(crate) fn note_omitted(&mut self, bytes: usize) {
         self.omitted = self.omitted.saturating_add(1);
         self.omitted_bytes = self.omitted_bytes.saturating_add(bytes as u64);
-        self.bytes = self.bytes.saturating_add(bytes);
         if !self.quality.contains(&QualityFlag::Truncated) {
             self.quality.push(QualityFlag::Truncated);
         }
     }
 
     fn account(&mut self, text_len: usize) {
-        self.bytes = self.bytes.saturating_add(text_len);
+        self.output_bytes = self.output_bytes.saturating_add(text_len);
     }
 
     pub(crate) fn note_truncation(&mut self) {
@@ -458,10 +470,11 @@ pub(crate) fn emit_leaf(
     start: usize,
     end: usize,
 ) {
+    out.coverage.mark(start..end);
     emit_labeled_leaf(out, lines, path, None, value, start..end);
 }
 
-/// 配对语法用标签覆盖末段。源定位与旧键路径仍来自值所在的块。
+/// 配对语法用标签覆盖末段。源定位可以跨过不属于值的内容，由调用方标记实际已交代的区间。
 pub(crate) fn emit_labeled_leaf(
     out: &mut Collected,
     lines: &LineIndex,
@@ -532,4 +545,32 @@ pub(crate) fn to_line_end(text: &str, i: usize) -> usize {
 /// `text` 在 `i` 处是否以 `needle` 开头。
 pub(crate) fn starts_with_at(text: &str, i: usize, needle: &str) -> bool {
     text.as_bytes()[i.min(text.len())..].starts_with(needle.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::toml;
+    use super::*;
+
+    #[test]
+    fn sbx_005_toml_stops_collecting_keys_and_comments_when_output_is_full() {
+        let text = "kept = \"1234\"\nskipped = \"later\"\n# note\n";
+        let lines = LineIndex::new(text);
+        let mut out = Collected {
+            max_blocks: 8,
+            max_bytes: "kept".len() + "1234".len(),
+            ..Collected::default()
+        };
+
+        assert!(toml::parse(text, &lines, &mut out));
+        assert!(out.full());
+        assert_eq!(out.output_bytes, out.max_bytes);
+        assert_eq!(out.blocks.len(), 1);
+        let kept = &out.blocks[0].spec;
+        assert!(matches!(&kept.kind, BlockKind::KeyValue { key } if key == "kept"));
+        assert_eq!(kept.text, "1234");
+        assert_eq!(out.omitted, 2, "后续的键与注释各略去一次");
+        assert_eq!(out.omitted_bytes, ("later".len() + "note".len()) as u64);
+        assert!(out.quality.contains(&QualityFlag::Truncated));
+    }
 }

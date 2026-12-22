@@ -29,6 +29,10 @@ mod ground;
 mod lifecycle;
 #[allow(unused_imports, reason = "10b 将在资料退役事务中调用")]
 pub(crate) use lifecycle::cancel_document;
+pub(crate) use lifecycle::{
+    LegacyAnalysisPath, LegacyDictionaryJob, legacy_dictionary_analysis,
+    legacy_dictionary_body_candidates, legacy_dictionary_jobs,
+};
 pub(crate) mod hw;
 mod net;
 pub(crate) mod probe;
@@ -42,6 +46,8 @@ mod schema;
 mod store;
 mod template;
 pub(crate) mod template_mapping;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod test_http;
 #[cfg(test)]
 mod tests;
 

@@ -48,9 +48,9 @@ pub(crate) use self::lifecycle::set_state_for_tests;
 #[allow(unused_imports)]
 pub(crate) use self::lifecycle::{
     DefaultProject, Deleted, ProjectEnv, RecoveryFailure, RecoveryReport, begin_delete,
-    create_default_project, delete_project, ensure_default_project, find_default_project,
-    finish_delete, has_pending, manifest_digest, name_digest, open_project_db,
-    project_dirs_on_disk, project_size, recover_pending, registry_is_empty,
+    capture_upgrade_advice, create_default_project, delete_project, ensure_default_project,
+    find_default_project, finish_delete, has_pending, manifest_digest, name_digest,
+    open_project_db, project_dirs_on_disk, project_size, recover_pending, registry_is_empty,
 };
 #[allow(unused_imports)]
 pub(crate) use self::lifecycle::{

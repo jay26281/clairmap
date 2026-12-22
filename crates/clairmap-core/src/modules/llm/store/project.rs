@@ -2,6 +2,7 @@
 
 use clairmap_contracts::llm_cmd::LlmTask;
 
+use super::super::lifecycle::LegacyDictionaryJob;
 use super::{from_text, text};
 use crate::infra::db::{Param, Query, Row, SqlError, Tx};
 
@@ -59,10 +60,11 @@ pub(crate) struct JobRow {
     pub(crate) relation_eval: bool,
     pub(crate) bulk_scope: bool,
     pub(crate) compact_eval: bool,
+    pub(crate) updated_hlc: i64,
 }
 
 const JOB_COLUMNS: &str = "run_id, task, document_id, priority, state, pinned_config, config_name, model, template, \
-     chunks_total, chunks_done, est_tokens, error_class, created_hlc, relation_eval, bulk_scope, compact_eval";
+     chunks_total, chunks_done, est_tokens, error_class, created_hlc, relation_eval, bulk_scope, compact_eval, updated_hlc";
 
 fn job_row(row: &Row<'_>) -> Result<JobRow, SqlError> {
     Ok(JobRow {
@@ -83,6 +85,7 @@ fn job_row(row: &Row<'_>) -> Result<JobRow, SqlError> {
         relation_eval: row.get_i64(14)? != 0,
         bulk_scope: row.get_i64(15)? != 0,
         compact_eval: row.get_i64(16)? != 0,
+        updated_hlc: row.get_i64(17)?,
     })
 }
 
@@ -181,6 +184,82 @@ pub(in crate::modules::llm) fn latest_unreplaced_done(
         ),
         &[],
         job_row,
+    )
+}
+
+/// 旧版生产任务可收词的分区。注销和重跑保留已完成的任务行。
+pub(crate) fn legacy_dictionary_jobs(
+    view: &Query<'_>,
+    after: i64,
+) -> Result<Vec<LegacyDictionaryJob>, SqlError> {
+    view.query_all(
+        "SELECT run_id, document_id, updated_hlc, task = 'header_map', header_generation
+         FROM llm_job
+         WHERE state = 'done' AND updated_hlc > ?1 AND relation_eval = 0 AND compact_eval = 0
+           AND task IN ('header_map', 'block_extract', 'note_extract')",
+        &[after.into()],
+        |row| {
+            Ok(LegacyDictionaryJob {
+                id: row.get_text(0)?,
+                document: row.get_text(1)?,
+                completed_hlc: row.get_i64(2)?,
+                header: row.get_i64(3)? != 0,
+                generation: row
+                    .get_opt_i64(4)?
+                    .and_then(|value| u32::try_from(value).ok()),
+            })
+        },
+    )
+}
+
+pub(crate) struct LegacyAnalysisTrace {
+    pub(crate) document: String,
+    pub(crate) run: String,
+    pub(crate) task: String,
+    pub(crate) template: Option<String>,
+    pub(crate) candidate: Option<String>,
+    pub(crate) classified: bool,
+}
+
+/// 按任务汇集历史痕迹。候选墓碑、未成功的任务和不认识的类型都参与核对。
+pub(crate) fn legacy_analysis_traces(
+    view: &Query<'_>,
+) -> Result<Vec<LegacyAnalysisTrace>, SqlError> {
+    view.query_all(
+        "SELECT document_id, run_id, task, NULL, NULL, 0 FROM llm_job
+         UNION
+         SELECT j.document_id, c.run_id, j.task, c.template, NULL, 0
+           FROM llm_call c JOIN llm_job j ON j.run_id = c.run_id
+         UNION
+         SELECT document_id, run_id, task, NULL, kind,
+                task='classify' AND kind='classification' AND label='category' AND state='accepted'
+           FROM llm_candidate",
+        &[],
+        |row| {
+            Ok(LegacyAnalysisTrace {
+                document: row.get_text(0)?,
+                run: row.get_text(1)?,
+                task: row.get_text(2)?,
+                template: row.get_opt_text(3)?,
+                candidate: row.get_opt_text(4)?,
+                classified: row.get_i64(5)? != 0,
+            })
+        },
+    )
+}
+
+/// 同类型候选的原值可逐词排疑。其他类型只说明正文曾有已接受候选。
+pub(crate) fn legacy_dictionary_body_candidates(
+    view: &Query<'_>,
+    document: &str,
+    label: &str,
+) -> Result<Vec<Option<String>>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT CASE WHEN label = ?2 THEN value END FROM llm_candidate
+         WHERE document_id = ?1 AND deleted = 0 AND state = 'accepted'
+           AND kind = 'entity' AND task IN ('block_extract', 'note_extract')",
+        &[document.into(), label.into()],
+        |row| row.get_opt_text(0),
     )
 }
 

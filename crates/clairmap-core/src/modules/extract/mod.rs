@@ -72,16 +72,23 @@ pub(crate) use self::admin::{
     prepare_document_trial, show as rule_show, test_document as rule_test_document,
     test_samples as rule_test_samples, test_text as rule_test_text, toggle as rule_toggle,
 };
+pub(crate) use self::commit::mention_current_in_generation;
 pub(crate) use self::commit::{
     ExtractCommit, FactCommit, FactCoverage, FactProducer, ProducerRevision,
 };
 #[allow(unused_imports, reason = "资料生命周期编排接入时分发")]
 pub(crate) use self::commit::{FactChange, FactChangeHook, publication_hook};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use self::dict::collect_model_dictionary as collect_model_dictionary_fixture;
 #[cfg(test)]
 pub(crate) use self::dict::set_dict_source_for_test;
 pub(crate) use self::dict::{
-    DictAdminError, import_dict, list as dict_list, remove_dict, resume_model_dictionary,
-    revoke_model_dictionary,
+    DictAdminError, MODEL_DICTIONARY_SOURCE_VERSION, MODEL_DICTIONARY_STOP_LIMIT,
+    ModelDictionaryDeletion, import_dict, list as dict_list, model_dictionary_list,
+    model_dictionary_revoked, model_dictionary_unknown_sources, model_dictionary_upgrade_notice,
+    model_dictionary_upgrade_receipt, plan_model_dictionary_deletion,
+    plan_model_dictionary_upgrade_undo, remove_dict, resume_model_dictionary,
+    revoke_model_dictionary, unknown_model_revoke_plan,
 };
 pub(crate) use self::graph_read::{
     EvidenceLocation, GraphInput, GraphMention, complete_graph_input,
@@ -112,6 +119,7 @@ pub(crate) use self::run::{
     ExtractProgress, ExtractRequest, ExtractRunError, ExtractScope, PreparedRules, run_extract,
     run_extract_committing, run_extract_configured, run_extract_with,
 };
+pub(in crate::modules) use self::status::MentionDetailPage;
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
     MENTION_MASK, count_pipeline_rules_changed, document_extraction, mention_cursor_is_valid,
@@ -140,7 +148,7 @@ pub(crate) use self::retirement::{
 };
 pub(crate) use self::source::{
     ColumnSource, ModelPartition, SourceMention, SourceReplacement, allows_model_mention,
-    replace_source_mentions, revoke_model_column,
+    replace_source_mentions, retired_model_headers_since, revoke_model_column,
 };
 
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
@@ -153,6 +161,10 @@ const PROJECT_TABLES: &[TableSpec] = &[
     TableSpec::table("ext_ruleset", TableClass::L),
     TableSpec::table("ext_project_dict", TableClass::S),
     TableSpec::table("ext_relaxed_candidate", TableClass::D),
+    TableSpec::table("ext_model_dict_source", TableClass::S).initialize_at(
+        dict::MODEL_DICTIONARY_SOURCE_VERSION,
+        dict::backfill_model_dictionary_sources,
+    ),
 ];
 
 /// 本模块在全局库里的表与类别（见 `migrations/0001_ext_global.sql` 的头注释）。
@@ -176,6 +188,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 2,
             name: "relaxed",
             sql: include_str!("migrations/0002_relaxed.sql"),
+        },
+        Migration {
+            version: dict::MODEL_DICTIONARY_SOURCE_VERSION,
+            name: "model_dictionary_sources",
+            sql: include_str!("migrations/0003_model_dictionary_sources.sql"),
         },
     ],
 };

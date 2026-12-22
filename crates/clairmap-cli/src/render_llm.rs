@@ -5,10 +5,11 @@
 
 use clairmap_contracts::llm_cmd::{
     AddressClass, LlmCandidate, LlmCandidateList, LlmColumnRevokeResult, LlmConfigAddResult,
-    LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigView, LlmHardware,
-    LlmJobResult, LlmJobView, LlmKind, LlmModelDictionaryChange, LlmProtocol, LlmQueueReport,
-    LlmRunReport, LlmTask, LlmTemplateSaveResult, LlmTestReport, LlmWarning, StructuredMode,
-    TierSource,
+    LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigView,
+    LlmDictionaryUndoUpgradeResult, LlmHardware, LlmJobResult, LlmJobView, LlmKind,
+    LlmModelDictionaryChange, LlmModelDictionaryList, LlmProtocol, LlmQueueReport, LlmRunReport,
+    LlmTask, LlmTemplateColumn, LlmTemplatePreviewResult, LlmTemplateSaveResult, LlmTestReport,
+    LlmWarning, StructuredMode, TierSource,
 };
 use clairmap_core::text::safe_display;
 
@@ -18,13 +19,53 @@ use super::duration_text;
 /// 此后新增的命令登记在这里。
 pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("llm.column-revoke", column_revoke),
+    ("llm.template-preview", template_preview),
     ("llm.template-save", template_save),
+    ("llm.dictionary-list", model_dictionary_list),
     ("llm.dictionary-revoke", model_dictionary_change),
     ("llm.dictionary-resume", model_dictionary_change),
+    ("llm.dictionary-undo-upgrade", model_dictionary_undo_upgrade),
 ];
+
+fn model_dictionary_list(data: &serde_json::Value) -> Option<String> {
+    let list: LlmModelDictionaryList = serde_json::from_value(data.clone()).ok()?;
+    let mut text = String::new();
+    if let Some(notice) = list.upgrade {
+        text.push_str(&format!("{}{}\n", notice.message, notice.fix));
+    }
+    if list.revoked {
+        text.push_str("模型词表已撤销。\n");
+        return Some(text);
+    }
+    if list.items.is_empty() {
+        text.push_str("模型词表没有词条。\n");
+        return Some(text);
+    }
+    if let Some(notice) = list.unknown_sources {
+        text.push_str(&format!("{}{}\n", notice.message, notice.fix));
+    }
+    for term in list.items {
+        let state = if term.enabled { "启用" } else { "停用" };
+        let reason = term.reason.map_or_else(String::new, |reason| {
+            format!("（{}）", safe_display(&reason))
+        });
+        text.push_str(&format!("{}  {state}{reason}\n", safe_display(&term.text)));
+    }
+    Some(text)
+}
+
+fn model_dictionary_undo_upgrade(data: &serde_json::Value) -> Option<String> {
+    let result: LlmDictionaryUndoUpgradeResult = serde_json::from_value(data.clone()).ok()?;
+    Some(format!("已恢复 {} 条升级时停用的词条。\n", result.restored))
+}
 
 fn model_dictionary_change(data: &serde_json::Value) -> Option<String> {
     let result: LlmModelDictionaryChange = serde_json::from_value(data.clone()).ok()?;
+    if let (Some(discarded), Some(stopped)) = (result.discarded_unknown, result.stopped_unknown) {
+        return Some(format!(
+            "已清除 {discarded} 条未知来源登记，实际停用 {stopped} 条旧词条。运行 extract run --stale 退役旧命中。\n"
+        ));
+    }
     Some(
         if result.revoked {
             "模型词表已撤销；运行 extract run --stale 退役旧命中。\n"
@@ -40,13 +81,53 @@ fn column_revoke(data: &serde_json::Value) -> Option<String> {
     Some(format!("已撤销 {} 条表头映射提及\n", result.retired))
 }
 
+fn template_columns(
+    text: &mut String,
+    columns: &[LlmTemplateColumn],
+    prefix: &str,
+    suffix: impl Fn(&LlmTemplateColumn) -> &'static str,
+) {
+    use std::fmt::Write;
+
+    for entry in columns {
+        let _ = writeln!(
+            text,
+            "{prefix}：第 {} 列（{}{}）",
+            entry.column,
+            entry.name_zh(),
+            suffix(entry)
+        );
+    }
+}
+
+fn template_preview(data: &serde_json::Value) -> Option<String> {
+    let result: LlmTemplatePreviewResult = serde_json::from_value(data.clone()).ok()?;
+    let mut text = format!("默认拟保存 {} 列\n", result.columns);
+    template_columns(&mut text, &result.included_columns, "拟保存", |_| "");
+    template_columns(
+        &mut text,
+        &result.removed_columns,
+        "去掉了",
+        LlmTemplateColumn::exclusion_suffix_zh,
+    );
+    Some(text)
+}
+
 fn template_save(data: &serde_json::Value) -> Option<String> {
     let result: LlmTemplateSaveResult = serde_json::from_value(data.clone()).ok()?;
-    Some(if result.changed {
+    let mut text = if result.changed {
         format!("已保存项目映射模板（{} 列）\n", result.columns)
     } else {
         format!("项目映射模板没有变化（{} 列）\n", result.columns)
-    })
+    };
+    template_columns(
+        &mut text,
+        &result.removed_columns,
+        "去掉了",
+        LlmTemplateColumn::exclusion_suffix_zh,
+    );
+    template_columns(&mut text, &result.restored_columns, "加回了", |_| "");
+    Some(text)
 }
 
 fn kind_text(kind: LlmKind) -> &'static str {

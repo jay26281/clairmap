@@ -12,15 +12,17 @@
 //!
 //! 一个模型都没配置（0 档）时，`llm run` 入队 0 个、逐项说明跳过原因，以成功结束；其余命令照常。
 
-use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use clairmap_contracts::llm_cmd::{
     LlmCandidateList, LlmCandidatesParams, LlmColumnRevokeParams, LlmColumnRevokeResult,
     LlmConfigAddParams, LlmConfigAddResult, LlmConfigChangeResult, LlmConfigDetail, LlmConfigList,
     LlmConfigListParams, LlmConfigRemoveParams, LlmConfigTargetParams, LlmDictionaryRevokeParams,
-    LlmHardware, LlmHwParams, LlmModelDictionaryChange, LlmQueueCancelParams,
-    LlmQueueControlParams, LlmQueueParams, LlmQueueReport, LlmRunParams, LlmRunReport,
-    LlmTemplateSaveParams, LlmTemplateSaveResult, LlmTestParams, LlmTestReport,
+    LlmDictionaryUndoUpgradeParams, LlmDictionaryUndoUpgradeResult, LlmHardware, LlmHwParams,
+    LlmModelDictionaryChange, LlmModelDictionaryList, LlmQueueCancelParams, LlmQueueControlParams,
+    LlmQueueParams, LlmQueueReport, LlmRunParams, LlmRunReport, LlmTemplatePreviewParams,
+    LlmTemplatePreviewResult, LlmTemplateSaveParams, LlmTemplateSaveResult, LlmTestParams,
+    LlmTestReport, MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT, MODEL_DICTIONARY_REANALYSIS,
 };
 use serde_json::{Value, json};
 
@@ -31,10 +33,10 @@ use super::{
 };
 use crate::Engine;
 use crate::infra::db::{AuditDetail, DbError, OpSpec};
-use crate::modules::extract;
 use crate::modules::llm::config::{self, LlmError};
 use crate::modules::llm::run::{self, Models, Progress};
 use crate::modules::llm::{hw, probe, template_mapping};
+use crate::modules::{extract, project};
 
 pub(super) const GROUPS: &[Group] = &[Group {
     name: "llm",
@@ -79,7 +81,17 @@ const CONFIG_REMOVE_ARGS: &[ArgSpec] = &[
     YES_ARG,
     ArgSpec::option("if_config_id", "配置 ID", "要求配置仍是确认时的那条记录"),
 ];
-const DICTIONARY_REVOKE_ARGS: &[ArgSpec] = &[PROJECT_ARG, YES_ARG];
+const DICTIONARY_REVOKE_ARGS: &[ArgSpec] = &[
+    PROJECT_ARG,
+    ArgSpec::flag("unknown_only", "清除未知来源登记，继续收集"),
+    YES_ARG,
+    ArgSpec::option("if_plan", "计划戳", "要求停用对象没有超出确认范围"),
+];
+const DICTIONARY_UNDO_UPGRADE_ARGS: &[ArgSpec] = &[
+    PROJECT_ARG,
+    YES_ARG,
+    ArgSpec::option("if_plan", "计划戳", "要求恢复对象没有超出确认范围"),
+];
 
 const TEST_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("name", "名称", "配置名；缺省为缺省配置"),
@@ -159,7 +171,7 @@ const COLUMN_REVOKE_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
 ];
 
-const TEMPLATE_SAVE_ARGS: &[ArgSpec] = &[
+const TEMPLATE_PREVIEW_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("document", "文档", "文档 ID 或 8 位以上的前缀").required(),
     ArgSpec::positional(
         "candidate",
@@ -168,6 +180,20 @@ const TEMPLATE_SAVE_ARGS: &[ArgSpec] = &[
     )
     .required(),
     PROJECT_ARG,
+];
+
+const TEMPLATE_SAVE_ARGS: &[ArgSpec] = &[
+    TEMPLATE_PREVIEW_ARGS[0],
+    TEMPLATE_PREVIEW_ARGS[1],
+    PROJECT_ARG,
+    ArgSpec::option(
+        "keep_column",
+        "列号",
+        "加回本表已撤销的一列，从 1 起算，可重复指定",
+    )
+    .many(),
+    ArgSpec::option("drop_column", "列号", "手动排除一列，从 1 起算，可重复指定").many(),
+    ArgSpec::option("if_columns", "确认范围", "要求范围与之前取得的确认范围一致"),
 ];
 
 /// `llm` 命令的定义，顺序即完整帮助中的顺序。
@@ -398,18 +424,53 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .needs_state()
         .sample(sample_candidates),
         CommandSpec::engine(
-            "llm.dictionary-revoke",
-            "撤销模型收集的项目词表，并停止自动收集",
-            |engine, params: LlmDictionaryRevokeParams| model_dictionary_change(engine, params.project.as_deref(), false).map(Reply::ok),
+            "llm.dictionary-list",
+            "查看项目模型词表及词条状态",
+            |engine, params: LlmQueueControlParams| model_dictionary_list(engine, params.project.as_deref()).map(Reply::ok),
         )
+        .args(QUEUE_CONTROL_ARGS)
+        .examples(&[Example {note: "查看项目模型词表", command: "clairmap llm dictionary-list"}])
+        .effect(Effect::ReadOnly).scope(Scope::Project).needs_state()
+        .sample(sample_project_only),
+        CommandSpec::engine(
+            "llm.dictionary-revoke",
+            "撤销整个项目的模型词表，或清除未知来源登记",
+            |engine, params: LlmDictionaryRevokeParams| {
+                if params.unknown_only {
+                    model_dictionary_revoke_unknown(engine, &params)
+                } else if engine.via == Via::Mcp {
+                    Err(CommandError::new(ErrorCode::Denied, "MCP 只允许清除未知来源登记"))
+                } else {
+                    model_dictionary_change(engine, params.project.as_deref(), false)
+                }.map(Reply::ok)
+            },
+        )
+        .mcp("llm_dictionary_revoke_unknown")
         .args(DICTIONARY_REVOKE_ARGS)
-        .examples(&[Example {note: "撤销整个项目的模型词表层", command: "clairmap llm dictionary-revoke --yes"}])
+        .examples(&[
+            Example {note: "撤销整个项目的模型词表层", command: "clairmap llm dictionary-revoke --yes"},
+            Example {note: "清除未知来源登记", command: "clairmap llm dictionary-revoke --unknown-only"},
+        ])
         .effect(Effect::Destructive).scope(Scope::Project).audit(&[AuditAction::RuleChange]).needs_state()
         .sample(|engine, scratch| {
             sample_project_only(engine, scratch);
             json!({ "yes": true })
         })
         .confirm(dictionary_revoke_confirmation),
+        CommandSpec::engine(
+            "llm.dictionary-undo-upgrade",
+            "恢复升级自动停用的模型词条为来源未知",
+            |engine, params: LlmDictionaryUndoUpgradeParams| model_dictionary_undo_upgrade(engine, &params).map(Reply::ok),
+        )
+        .mcp("llm_dictionary_undo_upgrade")
+        .args(DICTIONARY_UNDO_UPGRADE_ARGS)
+        .examples(&[Example {note: "撤回升级停用", command: "clairmap llm dictionary-undo-upgrade --yes"}])
+        .effect(Effect::Destructive).scope(Scope::Project).audit(&[AuditAction::RuleChange]).needs_state()
+        .sample(|engine, scratch| {
+            sample_project_only(engine, scratch);
+            json!({"yes": true})
+        })
+        .confirm(dictionary_undo_upgrade_confirmation),
         CommandSpec::engine(
             "llm.dictionary-resume",
             "恢复自动收集模型词表，不恢复已经撤销的词条",
@@ -435,6 +496,17 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             args["header"] = json!("blk_00000000000000000000000000000000");
             args
         }),
+        CommandSpec::engine(
+            "llm.template-preview",
+            "预览表格映射模板默认保存与去掉的列",
+            |engine, params: LlmTemplatePreviewParams| template_preview(engine, &params).map(Reply::ok),
+        )
+        .args(TEMPLATE_PREVIEW_ARGS)
+        .examples(&[Example { note: "查看拟从模板去掉的已撤销列", command: "clairmap llm template-preview doc_0192f3c1 0192f3c1-7a2e-7b10-8c3d-5e4f60718293" }])
+        .scope(Scope::Project)
+        .local_only()
+        .needs_state()
+        .sample(|engine, _| sample_template_save(engine)),
         CommandSpec::engine(
             "llm.template-save",
             "经本人确认，将指定表格已核对的表头映射保存为本项目模板",
@@ -678,7 +750,7 @@ fn dictionary_revoke_confirmation(
 ) -> Result<Confirmation, CommandError> {
     let params: LlmDictionaryRevokeParams = serde_json::from_value(params.clone())
         .map_err(|_| CommandError::usage("模型词表撤销参数无效"))?;
-    let (_, current) = super::project::target(engine, params.project.as_deref())?;
+    let (runtime, current) = super::project::target(engine, params.project.as_deref())?;
     let record = current.record;
     let name = record
         .attrs
@@ -689,6 +761,31 @@ fn dictionary_revoke_confirmation(
         || record.id.clone(),
         |name| format!("「{name}」（{}）", record.id),
     );
+    if params.unknown_only {
+        if record.state == project::ProjectState::Archived {
+            return Err(CommandError::new(
+                ErrorCode::Denied,
+                "归档项目只读，请先解归档",
+            ));
+        }
+        let env = runtime.project_env();
+        let session = project::open_session_for_read(&env, &record.id)
+            .map_err(super::project::command_error)?;
+        let plan = session
+            .db
+            .read(extract::unknown_model_revoke_plan)
+            .map_err(LlmError::from)?;
+        let if_plan =
+            pin_unknown_dictionary_revoke(&session, plan.stopping(), params.if_plan.as_deref())?;
+        let stopped = plan.stopping().count();
+        let discarded = plan.discarded;
+        return Ok(Confirmation {
+            text: format!(
+                "项目 {target} 将清除 {discarded} 条未知来源登记，预计只停用 {stopped} 条旧词条。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}恢复收集无法找回已清除的旧登记。{MODEL_DICTIONARY_REANALYSIS}"
+            ),
+            params: json!({"project": record.id, "unknown_only": true, "yes": params.yes, "if_plan": if_plan}),
+        });
+    }
     Ok(Confirmation {
         text: format!(
             "将停止项目 {target} 的模型词表自动收集，并撤销现有模型词条。恢复收集后，已撤销的词条也无法恢复。"
@@ -922,15 +1019,32 @@ fn template_confirmation(
     args: &Value,
 ) -> Result<Option<Confirmation>, CommandError> {
     let params: LlmTemplateSaveParams = serde_json::from_value(args.clone())
-        .map_err(|_| CommandError::usage("需要文档 ID 和完整的列候选 ID"))?;
+        .map_err(|_| CommandError::usage("模板保存参数无效，需要文档 ID 和完整的列候选 ID"))?;
     template_mapping::validate_candidate_id(&params.candidate)?;
     let (_, session) = read_session(engine, params.project.as_deref())?;
     let document = run::resolve_document(&session, &params.document)?;
-    let text = template_mapping::confirmation_text(&session, &document, &params.candidate)?;
+    let (text, scope) = template_mapping::confirmation_text(&session, &document, &params)?;
     Ok(Some(Confirmation {
         text,
-        params: json!({"project": session.id, "document": document, "candidate": params.candidate}),
+        params: json!({
+            "project": session.id, "document": document, "candidate": params.candidate,
+            "keep_column": params.keep_column, "drop_column": params.drop_column, "if_columns": scope,
+        }),
     }))
+}
+
+fn template_preview(
+    engine: &Engine,
+    params: &LlmTemplatePreviewParams,
+) -> Result<LlmTemplatePreviewResult, CommandError> {
+    template_mapping::validate_candidate_id(&params.candidate)?;
+    let (_, session) = read_session(engine, params.project.as_deref())?;
+    let document = run::resolve_document(&session, &params.document)?;
+    Ok(template_mapping::preview(
+        &session,
+        &document,
+        &params.candidate,
+    )?)
 }
 
 fn template_save(
@@ -944,9 +1058,7 @@ fn template_save(
     )?;
     let document = run::resolve_document(&session, &params.document)?;
     Ok(template_mapping::save_confirmed(
-        &session,
-        &document,
-        &params.candidate,
+        &session, &document, params,
     )?)
 }
 
@@ -990,6 +1102,7 @@ fn column_revoke(
                 &params.header,
                 Some(&super::pipeline::publish_model),
             )?;
+            template_mapping::record_column_revocation(tx, &document, &params.header)?;
             Ok(())
         },
     )
@@ -1005,6 +1118,26 @@ fn column_revoke(
         );
     }
     Ok(LlmColumnRevokeResult { retired })
+}
+
+fn model_dictionary_list(
+    engine: &Engine,
+    selected: Option<&str>,
+) -> Result<LlmModelDictionaryList, CommandError> {
+    let (runtime, current) = super::project::target(engine, selected)?;
+    let env = runtime.project_env();
+    let id = &current.record.id;
+    let result = if current.record.state == project::ProjectState::Archived {
+        project::open_project_db_read_only(&env, id)
+            .map_err(super::project::command_error)?
+            .read(|view| extract::model_dictionary_list(view, id))
+    } else {
+        project::open_session_for_read(&env, id)
+            .map_err(super::project::command_error)?
+            .db
+            .read(|view| extract::model_dictionary_list(view, id))
+    };
+    Ok(result.map_err(LlmError::from)?)
 }
 
 fn model_dictionary_change(
@@ -1039,5 +1172,149 @@ fn model_dictionary_change(
     Ok(LlmModelDictionaryChange {
         revoked: !resume,
         changed,
+        stopped_unknown: None,
+        discarded_unknown: None,
     })
+}
+
+fn pin_unknown_dictionary_revoke<'a>(
+    session: &project::ProjectSession,
+    stopping: impl Iterator<Item = (&'a str, &'a str)>,
+    provided: Option<&str>,
+) -> Result<String, LlmError> {
+    super::lifecycle::pinned_model_term_plan(
+        session,
+        ("unknown-model-dictionary", "unknown-model-term"),
+        &session.id,
+        &(),
+        stopping,
+        provided,
+    )
+    .map_err(|error| {
+        if matches!(error, crate::modules::ingest::IngestError::Conflict { .. }) {
+            LlmError::Conflict("停用计划已变化，请重新预览后再确认".into())
+        } else {
+            LlmError::Db(error.to_string())
+        }
+    })
+}
+
+fn model_dictionary_revoke_unknown(
+    engine: &Engine,
+    params: &LlmDictionaryRevokeParams,
+) -> Result<LlmModelDictionaryChange, CommandError> {
+    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::RuleChange)?;
+    const OP: &str = "model_dictionary_revoke_unknown";
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RuleChange, session.via)
+                .target(session.id.clone())
+                .detail(AuditDetail::new().label("op", OP)),
+            |tx| -> Result<LlmModelDictionaryChange, LlmError> {
+                let plan = extract::unknown_model_revoke_plan(&tx.query_view())?;
+                if let Some(stamp) = params.if_plan.as_deref() {
+                    pin_unknown_dictionary_revoke(&session, plan.stopping(), Some(stamp))?;
+                }
+                let (stopped, discarded) = plan.apply(tx)?;
+                let revoked = extract::model_dictionary_revoked(&tx.query_view())?;
+                tx.set_detail(
+                    AuditDetail::new()
+                        .label("op", OP)
+                        .count("stopped", stopped)
+                        .count("unknown_discarded", discarded),
+                );
+                Ok(LlmModelDictionaryChange {
+                    revoked,
+                    changed: discarded > 0,
+                    stopped_unknown: Some(stopped),
+                    discarded_unknown: Some(discarded),
+                })
+            },
+        )
+        .map_err(|error| LlmError::from(error).into())
+}
+
+fn pin_dictionary_upgrade_undo<'a>(
+    session: &project::ProjectSession,
+    restoring: impl Iterator<Item = (&'a str, &'a str)>,
+    provided: Option<&str>,
+) -> Result<String, LlmError> {
+    super::lifecycle::pinned_model_term_plan(
+        session,
+        ("undo-model-dictionary-upgrade", "restoring-model-term"),
+        &session.id,
+        &(),
+        restoring,
+        provided,
+    )
+    .map_err(|error| {
+        if matches!(error, crate::modules::ingest::IngestError::Conflict { .. }) {
+            LlmError::Conflict("恢复计划已变化，请重新预览后再确认".into())
+        } else {
+            LlmError::Db(error.to_string())
+        }
+    })
+}
+
+fn dictionary_undo_upgrade_confirmation(
+    engine: &Engine,
+    params: &Value,
+) -> Result<Confirmation, CommandError> {
+    let params: LlmDictionaryUndoUpgradeParams = serde_json::from_value(params.clone())
+        .map_err(|_| CommandError::usage("撤回升级停用的参数无效"))?;
+    let (runtime, target) = super::project::target(engine, params.project.as_deref())?;
+    let record = target.record;
+    if record.state == project::ProjectState::Archived {
+        return Err(CommandError::new(
+            ErrorCode::Denied,
+            "归档项目只读，请先解归档",
+        ));
+    }
+    let session = project::open_session_for_read(&runtime.project_env(), &record.id)
+        .map_err(super::project::command_error)?;
+    let plan = session
+        .db
+        .read(extract::plan_model_dictionary_upgrade_undo)
+        .map_err(LlmError::from)?;
+    let if_plan =
+        pin_dictionary_upgrade_undo(&session, plan.restoring(), params.if_plan.as_deref())?;
+    let count = plan.restoring().count();
+    Ok(Confirmation {
+        text: format!(
+            "项目 {} 预计最多恢复 {count} 条升级时停用的旧词条，登记为来源未知，可能重新产生抽取命中。{}",
+            record.id,
+            clairmap_contracts::llm_cmd::UPGRADE_UNDO_MAY_SHRINK
+        ),
+        params: json!({"project": record.id, "yes": params.yes, "if_plan": if_plan}),
+    })
+}
+
+fn model_dictionary_undo_upgrade(
+    engine: &Engine,
+    params: &LlmDictionaryUndoUpgradeParams,
+) -> Result<LlmDictionaryUndoUpgradeResult, CommandError> {
+    let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::RuleChange)?;
+    const OP: &str = "model_dictionary_undo_upgrade";
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RuleChange, session.via)
+                .target(&session.id)
+                .detail(AuditDetail::new().label("op", OP)),
+            |tx| -> Result<LlmDictionaryUndoUpgradeResult, LlmError> {
+                let plan = extract::plan_model_dictionary_upgrade_undo(&tx.query_view())?;
+                if let Some(stamp) = params.if_plan.as_deref() {
+                    pin_dictionary_upgrade_undo(&session, plan.restoring(), Some(stamp))?;
+                }
+                let restored = plan.apply(tx)?;
+                tx.set_detail(
+                    AuditDetail::new()
+                        .label("op", OP)
+                        .count("restored", restored),
+                );
+                Ok(LlmDictionaryUndoUpgradeResult { restored })
+            },
+        )
+        .map_err(|error| LlmError::from(error).into())
 }

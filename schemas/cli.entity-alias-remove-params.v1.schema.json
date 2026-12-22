@@ -8,6 +8,11 @@
       "pattern": "^als_[0-9a-f]{32}$",
       "type": "string"
     },
+    "current": {
+      "default": false,
+      "description": "明确选择拆分去向存疑时的当前一方。",
+      "type": "boolean"
+    },
     "id": {
       "pattern": "^ent_[0-9a-f]{32}$",
       "type": "string"

@@ -55,6 +55,7 @@ pub struct Engine {
     /// 环境变量的来源（目录解析与配置的环境变量层都从这里读）：生产代码是进程环境，测试注入固定的一组。
     env: config::EnvSource,
     via: Via,
+    confirmation_window: String,
     /// 仅 stdio 授权分派器可设置，标记已经过项目白名单核验的原值读取入口。
     mcp_access: Option<Arc<clairmap_contracts::mcp::McpClientConfig>>,
     state: Mutex<Option<Arc<Runtime>>>,
@@ -110,6 +111,7 @@ impl Engine {
             overrides,
             env: config::EnvSource::System,
             via: Via::Cli,
+            confirmation_window: String::new(),
             mcp_access: None,
             state: Mutex::new(None),
             notices: Mutex::new(Vec::new()),
@@ -128,6 +130,13 @@ impl Engine {
     #[must_use]
     pub fn with_via(mut self, via: Via) -> Self {
         self.via = via;
+        self
+    }
+
+    /// 由桌面桥接层传入实际发起窗口的标签，供本进程内的拆分确认使用。
+    #[must_use]
+    pub fn with_confirmation_window(mut self, label: &str) -> Self {
+        self.confirmation_window = label.to_owned();
         self
     }
 
@@ -266,7 +275,17 @@ impl Engine {
 
     /// 取走结构化的一次性提示。需要代码的适配层先调用此方法，再取普通文字提示。
     pub fn take_advice(&self) -> Vec<clairmap_contracts::cli::CommandAdvice> {
-        std::mem::take(&mut *self.advice.lock().unwrap_or_else(PoisonError::into_inner))
+        let mut advice =
+            std::mem::take(&mut *self.advice.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(runtime) = self.loaded_runtime() {
+            advice.extend(std::mem::take(
+                &mut *runtime
+                    .project_advice
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            ));
+        }
+        advice
     }
 
     pub(crate) fn push_advice(&self, advice: clairmap_contracts::cli::CommandAdvice) {

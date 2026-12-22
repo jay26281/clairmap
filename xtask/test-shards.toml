@@ -1,0 +1,78 @@
+# 工作区测试用时分配表。每行是一片的正向名称过滤词，先命中者优先。
+# 末片接收其余名称。新增名称按相同规则定片，不推动已有测试换片。
+
+[filters]
+
+# Windows 全档实测为 72.6 / 47.2 / 51.5 / 50.6 分钟。结合门禁演练中
+# 未注入分片的用时，用历史日志按 libtest 四线程重放迁移用例。
+# 流水线长测迁到第三片，导入命令组和三条 CLI 单测归第四片。
+# 估算为 59.6 / 58.0 / 59.7 / 60.8 分钟，历史样本重放的峰值约 63.4 分钟。
+windows = [
+  [
+    "modules::extract", "modules::project", "modules::search",
+    "doctor::tests", "commands::rule_tests",
+  ],
+  [
+    "modules::ingest", "infra::sandbox", "modules::parse", "slow_ci_ing_", "slow_ci_nfr_005",
+    "slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema",
+    "commands::extract_tests::", "commands::config_tests::", "runtime::tests::",
+  ],
+  [
+    "modules::graph", "modules::llm", "modules::rsk", "modules::resolve", "grf_", "llm_",
+    "commands::parse::", "commands::key_tests::",
+    "commands::project_tests::", "commands::dict_tests::",
+    "slow_ci_plt_019_one_import_catches_up_all_five_segments",
+  ],
+]
+
+# Ubuntu 快档原来第二片偏重。把下面几组交给第一片，
+# 以旧快档任务时间及全档同名测试速率估算约 39 / 43 分钟。
+linux_two = [
+  [
+    "modules::ingest", "modules::extract", "doctor::tests", "modules::project",
+    "infra::sandbox", "commands::rule_tests", "modules::graph", "modules::llm",
+    "modules::parse", "modules::search", "commands::log_tests::",
+  ],
+]
+
+# Ubuntu 22.04 最新实测为 54.2 / 15.6 / 34.0 / 52.6 分钟。
+# 第一片保留风险评测和独立 worker 测试，把搜索和 Schema 移到第二片，
+# 日志组移到第三片。第四片的命令、随手记等重组也移到第二、三片。
+# 按历史逐例权重估算迁移，第一片固定开销按 43 分钟做保守估计。
+# 22.04 估算 44 / 33 / 38 / 40 分钟，24.04 复用这组分法。
+linux_full = [
+  [
+    "modules::project", "doctor::tests", "commands::rule_tests",
+  ],
+  [
+    "modules::ingest", "modules::extract", "modules::parse", "slow_ci_ing_", "slow_ci_nfr_005",
+    "commands::parse::", "infra::db::", "modules::search",
+    "commands::tests::", "commands::extract_tests::", "modules::note::",
+    "slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema",
+    "tests::slow_ci_plt_009_no_registered_command_prompts_without_a_terminal_and_destructive_ones_demand_yes",
+  ],
+  [
+    "infra::sandbox", "modules::graph", "modules::llm", "modules::rsk",
+    "commands::log_tests::", "runtime::tests::", "commands::config_tests::",
+    "slow_ci_plt_019_one_import_catches_up_all_five_segments",
+  ],
+]
+
+# 逐例用时来自历史全档日志重放，单位为秒。键由源文件及文件内的模块和函数名构成。
+# gate 只用这些记录判断是否已有逐例用时，filters 中的子串只用于定片。
+[measured_tests."crates/clairmap-cli/src/main.rs"]
+"tests::slow_ci_plt_009_no_registered_command_prompts_without_a_terminal_and_destructive_ones_demand_yes" = 158.5
+"tests::plt_018_progress_advances_monotonically_while_a_larger_import_runs" = 100.4
+
+[measured_tests."crates/clairmap-cli/src/tests/config.rs"]
+sec_012_masking_help_matches_output_fields_when_the_setting_changes = 83.3
+
+[measured_tests."crates/clairmap-cli/tests/parse_e2e.rs"]
+slow_ci_plt_019_one_import_catches_up_all_five_segments = 583.1
+
+[measured_tests."crates/clairmap-cli/tests/schema_e2e.rs"]
+slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema = 259.1
+
+[measured_tests."crates/clairmap-core/src/commands/mod.rs"]
+"tests::slow_ci_log_001_every_write_command_adds_audit_events" = 1340.6
+"tests::slow_ci_plt_005_only_commands_declaring_needs_state_create_state" = 1387.7

@@ -38,6 +38,9 @@ mod relation;
 mod rule;
 mod runtime_log;
 mod search;
+mod split_confirmation;
+#[cfg(test)]
+pub(crate) use split_confirmation::expire_next_confirmation_for_test;
 mod system;
 
 #[cfg(test)]

@@ -39,7 +39,7 @@ fn key_value(key: &str, value: &str) -> (BlockKind, String) {
 }
 
 /// 提交已知的块边界，使用正常的 IR 发布、索引失效和活证据路径。
-fn import(
+pub(super) fn import(
     engine: &Engine,
     session: &ProjectSession,
     path: &Path,
@@ -604,7 +604,11 @@ fn llm_007_qa_first_question_reports_planning_budget_without_history_gap() {
         _ => panic!("第二次规划应受上下文预算约束"),
     });
     let (engine, conversation, _) = fixture(&project, &server, false);
-    let model = Model::load(&project.runtime.global, Some("qa-fixture")).unwrap();
+    let model = Model::load(
+        &project.runtime.global,
+        crate::modules::llm::qa::ModelSelector::Name("qa-fixture"),
+    )
+    .unwrap();
     let tools = Tools::new(&engine, &project.project_id).unwrap();
     let schemas: Vec<_> = tools.advertised().map(|tool| json!(tool)).collect();
     let model_size = model
@@ -959,10 +963,13 @@ fn llm_007_qa_reads_table_rows_after_metadata_and_cites_whole_row() {
         _ => panic!("读整行只需一次工具调用"),
     });
     add_config(&engine, "qa-table", &server.base_url(), json!({"tier":2}));
-    let prior = crate::modules::llm::qa::Model::load(&project.runtime.global, Some("qa-table"))
-        .unwrap()
-        .with_template("qa-6")
-        .unwrap();
+    let prior = crate::modules::llm::qa::Model::load(
+        &project.runtime.global,
+        crate::modules::llm::qa::ModelSelector::Name("qa-table"),
+    )
+    .unwrap()
+    .with_template("qa-6")
+    .unwrap();
     let old_plan = prior.request(&[], &[], false);
     assert_eq!(prior.snapshot().template_version, "qa-6");
     assert!(!old_plan.to_string().contains("first_row_as_header"));

@@ -14,6 +14,7 @@ mod exclusive;
 mod hlc;
 mod job;
 mod migrate;
+pub(super) mod migration_backup;
 mod ops;
 mod readonly;
 mod upgrade;

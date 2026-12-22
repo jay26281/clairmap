@@ -3,14 +3,44 @@
 // 问题只在发送那一刻交给核心（`params.question`），随即清空输入；不存进任何持久的地方。
 
 import type { DocTarget, Route } from "./state.svelte";
-import { app, available, availableAll, call, callStreaming, cancelCall, navigate, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
+import { app, available, availableAll, call, cancelCall, hasProjectOutput, navigate, projectArchived, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
 import type { Outcome } from "./ipc";
+import { confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, withoutConfirmationCredential } from "./notices";
 import { t } from "./i18n";
-import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaConversation, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
+import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaAskParams, type QaConversation, type QaModelTarget, type QaStreamEvent, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } from "./qa-source";
 import type { DocDetail, DocList, LocateWindow } from "./commands";
 
-type Failure = { code: string; message: string; hint?: string } | null;
+type Failure = NonNullable<Outcome<unknown>["error"]>;
+type AskRequest = {
+  question: string;
+  retry_of?: string;
+  about?: QaAbout;
+  config?: string;
+  inheritedConfigId?: string;
+  expected_model: QaModelTarget;
+};
+type RequestFailure = {
+  project: string;
+  conversation: string | null;
+  owner: symbol;
+  error: Failure;
+  retry?: { key: string; request: AskRequest; credential: string; expiresAt: number };
+};
+type QaComposer = { owner: symbol; question: string; about?: QaAbout; config?: string; selection: string };
+type DispatchOptions = { expectedModel: QaModelTarget; refreshTarget: () => Promise<void> };
+type DisplayedComposer = Omit<QaComposer, "owner"> & DispatchOptions & { clearDraft: () => void };
+type ReadDisplay = (inheritedConfigId?: string) => DisplayedComposer | undefined;
+type SendIntent = { kind: "ask" } | { kind: "regenerate"; turnId: string } | { kind: "confirm" };
+type SendQuestion = (params: QaAskParams, onEvent: (event: QaStreamEvent) => void, token: string) => Promise<Outcome<QaTurn | QaTerminal>>;
+
+const displays = new Map<symbol, { project: string | null; read: ReadDisplay }>();
+
+/** 由画出去向标记的组件注册，发送时再读该组件的标记和输入。 */
+export function registerQaDisplay(owner: symbol, read: ReadDisplay): () => void {
+  displays.set(owner, { project: app.currentId, read });
+  return () => { displays.delete(owner); };
+}
 
 export const qa = $state({
   project: null as string | null,
@@ -24,8 +54,10 @@ export const qa = $state({
   live: null as LiveTurn | null,
   token: null as string | null,
   /** 发出去被拒（没开始）的题目放回输入框（“保留题目”）。 */
-  restore: null as string | null,
-  error: null as Failure,
+  restore: null as Pick<QaComposer, "owner" | "question"> | null,
+  /** 发起请求的组件持有说明和确认项，列表及详情读取只更新 error。 */
+  requestFailure: null as RequestFailure | null,
+  error: null as Failure | null,
   busy: false,
   /** 点开引用后核心说已失效的：轮 ID + 引用 ID。 */
   gone: {} as Record<string, true>,
@@ -38,19 +70,54 @@ export const qa = $state({
   preview: null as { turn: string; citation: string; window: LocateWindow; location: SourceLocation; source?: string } | null,
 });
 
-let mock: QaSource | null = null;
+let mock: ReturnType<typeof mockSource> | null = null;
+let confirmationOwner: symbol | undefined;
+let confirmationRevision = 0;
+let draftRevision = 0;
+let activeRequest: symbol | undefined;
+
+export function invalidateCurrentRetry(owner = confirmationOwner, change: "draft" | "selection" | "models" | "scope" = "draft"): void {
+  if (confirmationOwner !== owner) {
+    return;
+  }
+  confirmationRevision += 1;
+  if (change === "draft" || change === "scope") {
+    draftRevision += 1;
+    qa.restore = null;
+  }
+  if (change === "scope") activeRequest = undefined;
+  // 目标变化后的补读会替换模型列表，保留这次请求的原因供用户核对。
+  if (change !== "models" || qa.requestFailure?.retry) {
+    qa.requestFailure = null;
+  }
+}
+
+export function expireCurrentRetry(owner: symbol): void {
+  const failure = qa.requestFailure;
+  if (failure?.owner !== owner || !failure.retry || !confirmationExpired(failure.retry.expiresAt)) return;
+  failure.retry = undefined;
+  failure.error = splitConfirmationSummary(failure.error, true);
+}
+
+function composerKey({ question, about, selection }: QaComposer): string {
+  return confirmationKey({ question, about, selection });
+}
 
 
 /** 问答的数据来源：核心有全部 qa.* 时用核心；走查构建（--mode qa-mock）用模拟；都没有时为 null，入口不出现。 */
-export function qaSource(): QaSource | null {
-  if (availableAll(QA_COMMANDS)) {
-    return coreSource(call, callStreaming, withProject);
+function qaSource(): QaSource | null {
+  if (availableAll(QA_COMMANDS) && hasProjectOutput("cli.qa-turn")) {
+    return coreSource(call, withProject);
   }
   if (__QA_MOCK__) {
     mock ??= mockSource({ project: () => app.currentId ?? "", sample: mockSample });
     return mock;
   }
   return null;
+}
+
+export function qaUsesMock(): boolean {
+  return qaSource()?.kind === "mock";
 }
 
 export function qaReady(): boolean {
@@ -94,6 +161,7 @@ function sync(): QaSource | null {
     qa.turnsCursor = undefined;
     qa.live = null;
     qa.token = null;
+    invalidateCurrentRetry(undefined, "scope");
     qa.error = null;
     qa.gone = {};
     qa.preview = null;
@@ -128,6 +196,7 @@ export async function openConversation(id: string | null): Promise<void> {
   const source = sync();
   const project = qa.project;
   if (qa.current !== id) {
+    invalidateCurrentRetry(undefined, "scope");
     qa.turns = [];
     qa.turnsCursor = undefined;
     qa.conversation = null;
@@ -185,31 +254,70 @@ function token(): string {
   return `qa-${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** 提问。没有当前对话时先建一个（标题取题目第一行的前 30 个字）。返回是否已发出。 */
-export async function ask(question: string, options: { about?: QaAbout; config?: string } = {}): Promise<boolean> {
-  return send({ question, ...options });
+export function canRetryCurrent(composer: QaComposer & Partial<Pick<DispatchOptions, "expectedModel">>): boolean {
+  const failure = qa.requestFailure;
+  const pending = failure?.retry;
+  return failure !== null && pending !== undefined && failure.owner === composer.owner &&
+    !confirmationExpired(pending.expiresAt) &&
+    same(failure.project) && failure.conversation === qa.current &&
+    pending.key === composerKey(composer) &&
+    (!composer.expectedModel || confirmationKey(pending.request.expected_model) === confirmationKey(composer.expectedModel));
 }
 
-/** 重新生成：用原题新建一轮（核心缺省沿用原轮的模型配置），旧轮留着对照。 */
-export async function retry(turn: QaTurn): Promise<boolean> {
-  return send({ retry_of: turn.turn_id, question: turn.question });
-}
-
-async function send(request: { question: string; retry_of?: string; about?: QaAbout; config?: string }): Promise<boolean> {
+/** 仅供发送出口使用。入口只给动作与挂载实例，题目和目标从该实例读取。 */
+export async function runDisplayedQaRequest(owner: symbol, intent: SendIntent, sendQuestion: SendQuestion): Promise<boolean> {
   const source = sync();
   const project = qa.project;
-  if (!source || !project || qa.live || qa.busy) {
-    return false;
-  }
+  if (!source || !project || qa.live || qa.busy || projectArchived()) return false;
+
+  if (intent.kind === "confirm") expireCurrentRetry(owner);
+  const failure = qa.requestFailure;
+  const pending = intent.kind === "confirm" && failure?.owner === owner ? failure.retry : undefined;
+  if (intent.kind === "confirm" && !pending) return false;
+  const turn = intent.kind === "regenerate" ? qa.turns.find((entry) => entry.turn_id === intent.turnId) : undefined;
+  if (intent.kind === "regenerate" && !turn) return false;
+  const inheritedConfigId = turn?.model.config_id ?? pending?.request.inheritedConfigId;
+  const display = displays.get(owner);
+  const shown = display?.project === project ? display.read(inheritedConfigId) : undefined;
+  if (!shown) return false;
+
+  const question = turn?.question ?? shown.question.trim();
+  const composer = { ...shown, owner, question };
+  if (!question || (pending && !canRetryCurrent(composer))) return false;
+  const request: AskRequest = {
+    question,
+    about: shown.about,
+    config: shown.config,
+    expected_model: shown.expectedModel,
+    retry_of: turn?.turn_id ?? pending?.request.retry_of,
+    inheritedConfigId,
+  };
+  if (!turn) shown.clearDraft();
+  return send(request, composer, source, project, sendQuestion, pending?.credential);
+}
+
+async function send(
+  request: AskRequest, composer: QaComposer & DispatchOptions, source: QaSource, project: string, sendQuestion: SendQuestion,
+  confirmedCredential?: string,
+): Promise<boolean> {
+  const { owner } = composer;
+  const key = composerKey(composer);
+  const revision = ++confirmationRevision;
+  const draftAtSend = draftRevision;
+  const requestId = Symbol();
+  activeRequest = requestId;
+  confirmationOwner = owner;
   qa.busy = true;
-  qa.error = null;
   qa.restore = null;
+  qa.requestFailure = null;
   let conversation = qa.current;
   if (conversation === null) {
     const created = await source.create(titleOf(request.question));
     if (!same(project) || !created.data) {
-      qa.error = created.error ?? null;
-      qa.restore = request.retry_of ? null : request.question;
+      if (same(project) && activeRequest === requestId) {
+        if (created.error) qa.requestFailure = { project, conversation, owner, error: created.error };
+        if (draftAtSend === draftRevision && !request.retry_of) qa.restore = { owner, question: request.question };
+      }
       qa.busy = false;
       return false;
     }
@@ -221,15 +329,26 @@ async function send(request: { question: string; retry_of?: string; about?: QaAb
   const live = liveTurn(project, conversation, request.question);
   qa.live = live;
   qa.token = token();
-  const params = request.retry_of
-    ? { conversation_id: conversation, retry_of: request.retry_of, ...(request.config ? { config: request.config } : {}) }
+  const routing = {
+    ...(request.config ? { config: request.config } : {}),
+    ...(confirmedCredential ? { current: true, current_confirmation: confirmedCredential } : {}),
+    expected_model: request.expected_model,
+  };
+  const params: QaAskParams = request.retry_of
+    ? {
+        conversation_id: conversation,
+        retry_of: request.retry_of,
+        ...routing,
+      }
     : {
         conversation_id: conversation,
         question: request.question,
         ...(request.about ? { about: request.about } : {}),
-        ...(request.config ? { config: request.config } : {}),
+        ...routing,
       };
-  const outcome: Outcome<QaTurn | QaTerminal> = await source.ask(
+  const perform = source.kind === "mock" && mock ? mock.ask : sendQuestion;
+  const sentAt = performance.now();
+  const outcome = await perform(
     params,
     (event) => {
       if (qa.live && same(project)) {
@@ -249,20 +368,27 @@ async function send(request: { question: string; retry_of?: string; about?: QaAb
   if (outcome.ok && isTurn(outcome.data)) {
     qa.turns = mergeTurns(qa.turns, [outcome.data]);
   }
-  // 已经提交的一轮，失败原因在历史里那一轮上显示，不再另报错误；没开始就被拒的（如来源已变、不能重新生成），
-  // 报错并把题目放回输入框，可以改一改当新问题再问。重新生成被拒也一样放回。
-  const rejected = !outcome.ok && outcome.data === undefined && accepted === null ? (outcome.error ?? null) : null;
-  if (rejected) {
-    qa.restore = request.question;
+  // 退回未开轮或发送目标已变的题目，允许用户核对后再次发起。
+  const targetChanged = outcome.error?.advice?.code === "qa.model_target_changed";
+  const rejected = !outcome.ok && ((outcome.data === undefined && accepted === null) || targetChanged)
+    ? (outcome.error ?? null) : null;
+  if (qa.current === conversation && activeRequest === requestId && rejected) {
+    if (draftAtSend === draftRevision) qa.restore = { owner, question: request.question };
+    const credential = currentConfirmation(rejected);
+    const expiresAt = confirmationDeadline(rejected, sentAt);
+    const unchanged = revision === confirmationRevision;
+    const timely = expiresAt !== undefined && !confirmationExpired(expiresAt);
+    const retry = credential && unchanged && timely ? { key, request, credential, expiresAt } : undefined;
+    const error = credential && !retry
+      ? splitConfirmationSummary(rejected, !timely)
+      : withoutConfirmationCredential(rejected);
+    qa.requestFailure = { project, conversation, owner, error, retry };
+    if (targetChanged) void composer.refreshTarget();
   }
   if (qa.current === conversation) {
     await openConversation(conversation);
   }
   await loadConversations();
-  // 刷新会清掉错误：被拒的说明放在刷新之后。
-  if (rejected && same(project)) {
-    qa.error = rejected;
-  }
   return true;
 }
 

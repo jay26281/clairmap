@@ -4,7 +4,6 @@
 import {
   COMMANDS,
   run,
-  runStreaming,
   runWithPassword,
   type CommandName,
   type ConfigChange,
@@ -290,6 +289,11 @@ export function hasArg(name: CommandName, arg: string): boolean {
 
 export function availableAll(names: readonly CommandName[]): boolean {
   return names.every(available);
+}
+
+/** 专用入口按核心声明的项目输出契约发现能力。 */
+export function hasProjectOutput(output: string): boolean {
+  return Array.from(manifest.values()).some((entry) => entry.scope === "project" && entry.output === output);
 }
 
 /** 命令清单里的条目（副作用、作用域、要不要口令）。 */
@@ -671,13 +675,13 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
   return outcome;
 }
 
-/** 带输出流调用（问答）：事件经 `onEvent` 送来；结束后照常把核心的提示放进提示区。 */
-export async function callStreaming<T, E>(name: CommandName, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
+/** 处理已发起的专用流调用，在发起项目的提示区交付核心提示。 */
+export async function withStreamNotices<T>(request: Promise<Outcome<T>>): Promise<Outcome<T>> {
   const epoch = projectEpoch;
   const projectId = app.currentId;
   let outcome: Outcome<T>;
   try {
-    outcome = await runStreaming<T, E>(name, params, onEvent, token);
+    outcome = await request;
   } catch {
     outcome = channelError<T>();
   }

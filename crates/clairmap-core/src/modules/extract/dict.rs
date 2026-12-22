@@ -18,6 +18,9 @@ use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::dictionary::{
     DICTIONARY_VERSION, DictEntry, Dictionary, DictionaryKind, PlatformRegistry, Vocabulary,
 };
+use clairmap_contracts::llm_cmd::{
+    LlmModelDictionaryList, LlmModelDictionaryTerm, LlmModelDictionaryUnknownSources,
+};
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::rule_cmd::{
     DictImportResult, DictList, DictRemoveResult, DictRow, DictScope, PackIssue, PackIssueCode,
@@ -26,11 +29,22 @@ use clairmap_rules::dict::{DictLimits, parse_dictionary, select_dictionaries};
 use clairmap_rules::engine::{RulesetInput, compile};
 use clairmap_rules::pack::{LoadLimits, text_digest};
 
+mod evidence;
+mod upgrade_stop;
+
+use evidence::{LegacyEvidence, legacy_evidence_gate};
+pub(crate) use upgrade_stop::{
+    model_dictionary_upgrade_notice, model_dictionary_upgrade_receipt,
+    plan_model_dictionary_upgrade_undo,
+};
+
 use super::ruleset::{SignatureState, dictionary_signature_state};
 use super::store::{self, DictTable, StoredDictRow};
 use crate::infra::db::{
-    AuditDetail, Db, DbError, OpSpec, Query, SqlError, Tx, WriteError, hex_lower, is_safe_token,
+    AuditDetail, Db, DbError, OpSpec, Query, SqlError, Tx, WriteError, enum_text, has_migration,
+    hex_lower, is_safe_token,
 };
+use crate::modules::{ingest, llm, llm::LegacyAnalysisPath, parse};
 
 /// 官方保留的词典 ID 前缀（与规则包相同）。
 const OFFICIAL_PREFIX: &str = "clairmap.";
@@ -39,8 +53,10 @@ const OFFICIAL_PREFIX: &str = "clairmap.";
 const MODEL_DICTIONARY_PREFIX: &str = "clairmap.model-dictionary.";
 const MODEL_REVOKED_ID: &str = "clairmap.model-dictionary.revoked";
 const MODEL_DICTIONARY_VERSION: &str = "1.0.0";
+pub(crate) const MODEL_DICTIONARY_SOURCE_VERSION: u32 = 3;
 /// 本地回灌限额，比用户词典更严。每类最多 128 项，能走关键词字面量门控。
 const MODEL_TERM_LIMIT: usize = 128;
+pub(crate) const MODEL_DICTIONARY_STOP_LIMIT: usize = MODEL_DICTIONARIES.len() * MODEL_TERM_LIMIT;
 const MODEL_TERM_MAX_BYTES: usize = 192;
 
 const MODEL_DICTIONARIES: [(EntityType, &str, &str); 3] = [
@@ -333,6 +349,7 @@ pub(crate) fn remove_dict(
 /// 返回新增的有效词条数（更换同一词的原文写法也算一次）；按类型合并、去重并按固定顺序截到上限。
 pub(crate) fn collect_model_dictionary<'a>(
     tx: &mut Tx<'_>,
+    document: &str,
     terms: impl IntoIterator<Item = (EntityType, &'a str)>,
 ) -> Result<usize, SqlError> {
     require_project(tx)?;
@@ -354,6 +371,8 @@ pub(crate) fn collect_model_dictionary<'a>(
         if incoming.is_empty() {
             continue;
         }
+        let (kind, id, name) = spec;
+        let sources = incoming.clone();
         let old = read_model_dictionary(&tx.query_view(), spec)?;
         let old_terms = old
             .as_ref()
@@ -365,6 +384,18 @@ pub(crate) fn collect_model_dictionary<'a>(
             if let Some(key) = model_term_key(&entry.key) {
                 insert_model_term(&mut incoming, key, &entry.key);
                 previous.insert(entry.key.as_str());
+            }
+        }
+        for (key, text) in sources {
+            if incoming.contains_key(&key) {
+                store::upsert_model_source(tx, id, &key, &text, document, false)?;
+            }
+        }
+        for entry in old_terms {
+            if let Some(key) = model_term_key(&entry.key)
+                && !incoming.contains_key(&key)
+            {
+                store::discard_model_sources(tx, Some(id), Some(&key))?;
             }
         }
         let changed = incoming
@@ -382,11 +413,518 @@ pub(crate) fn collect_model_dictionary<'a>(
                 attributes: Vec::new(),
             })
             .collect();
-        let (kind, id, name) = spec;
         write_model_dictionary(tx, &model_dictionary(id, name, Some(kind), entries))?;
         added += changed;
     }
     Ok(added)
+}
+
+struct LegacyModelTerm {
+    text: String,
+    // 一次可证明的收录与其他尚不能排除的来源分别记录。
+    has_collection_evidence: bool,
+    has_unknown_source: bool,
+    // 同词的模型发布记录无法证明进入这代词典时，修订为空。
+    publications: BTreeMap<String, Option<i64>>,
+}
+
+/// ext@3 的初始化函数。词典改写、来源和迁移记录由同一个升级事务提交。
+pub(super) fn backfill_model_dictionary_sources(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    if model_dictionary_revoked(&tx.query_view())? {
+        return Ok(());
+    }
+    let mut dictionaries = Vec::new();
+    for spec in MODEL_DICTIONARIES {
+        if let Some((dictionary, _)) = read_model_dictionary(&tx.query_view(), spec)?
+            && !dictionary.entries.is_empty()
+        {
+            dictionaries.push((spec, dictionary));
+        }
+    }
+    if dictionaries.is_empty() {
+        return Ok(());
+    }
+    let evidence = legacy_evidence_gate(&tx.query_view())?;
+    evidence.record(tx)?;
+    let mut stopped_count = 0;
+    for (spec, mut dictionary) in dictionaries {
+        let terms = legacy_model_terms(&tx.query_view(), &dictionary, spec.0, &evidence)?;
+        let mut stopped = BTreeSet::new();
+        for (key, term) in terms {
+            if backfill_model_term(tx, spec.1, &key, term)? {
+                stopped.insert(key);
+            }
+            #[cfg(test)]
+            crate::infra::db::pause_at(crate::infra::db::PausePoint::ModelSourcesBackfilled);
+        }
+        if !stopped.is_empty() {
+            stopped_count += stopped.len() as u64;
+            dictionary.entries.retain(|entry| {
+                !model_term_key(&entry.key).is_some_and(|key| stopped.contains(&key))
+            });
+            save_effective_model_dictionary(tx, &dictionary)?;
+            #[cfg(test)]
+            crate::infra::db::pause_at(crate::infra::db::PausePoint::ModelDictionaryStopped);
+        }
+    }
+    upgrade_stop::record(tx, stopped_count)?;
+    Ok(())
+}
+
+fn legacy_model_terms(
+    view: &Query<'_>,
+    dictionary: &Dictionary,
+    kind: EntityType,
+    evidence: &LegacyEvidence,
+) -> Result<BTreeMap<String, LegacyModelTerm>, SqlError> {
+    let complete = evidence.complete();
+    let mut terms: BTreeMap<_, _> = dictionary
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            Some((
+                model_term_key(&entry.key)?,
+                LegacyModelTerm {
+                    text: entry.key.clone(),
+                    has_collection_evidence: false,
+                    has_unknown_source: !complete,
+                    publications: BTreeMap::new(),
+                },
+            ))
+        })
+        .collect();
+    let revision = store::legacy_dictionary_revision(view, &dictionary.id)?
+        .ok_or_else(|| SqlError::row_shape(0))?;
+    let (reset, reset_client) =
+        store::legacy_dictionary_reset(view, MODEL_REVOKED_ID)?.unwrap_or_default();
+    // 复活保留原创建修订。由同一客户端恢复并写入时，恢复后的发布属于本代；
+    // 跨客户端不能靠这个下界证明同代，只信末次写入及精确对应的发布。
+    let earliest =
+        if revision.created_hlc <= reset && reset_client.as_deref() == Some(&revision.written_by) {
+            reset.saturating_add(1)
+        } else if revision.created_hlc > reset && revision.created_by == revision.written_by {
+            revision.created_hlc
+        } else {
+            revision.written_hlc
+        };
+    let jobs = llm::legacy_dictionary_jobs(view, reset)?;
+    let header_publications: BTreeSet<_> = jobs
+        .iter()
+        .filter(|job| job.header)
+        .map(|job| (job.document.as_str(), job.completed_hlc))
+        .collect();
+    let kind = enum_text(&kind).ok_or_else(|| SqlError::row_shape(0))?;
+    let mut after = String::new();
+    loop {
+        let page = store::legacy_model_publications(view, &kind, &after)?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        after.clone_from(&last.id);
+        for publication in page {
+            // 墓碑是在重置前打的，这一行此后未复活。活行即使没更新，也可能在
+            // 重置后由相同结果再次发布；重置后的墓碑同样不能排除此前的复活。
+            if publication.deleted
+                && publication.created_hlc <= reset
+                && publication.updated_hlc.is_some_and(|stamp| stamp <= reset)
+                && publication.created_by == revision.written_by
+                && publication.updated_by.as_deref() == Some(revision.written_by.as_str())
+            {
+                continue;
+            }
+            let raw = publication.raw.trim();
+            let Some(key) = model_term_key(raw) else {
+                continue;
+            };
+            let Some(term) = terms.get_mut(&key) else {
+                continue;
+            };
+            // inventory 等其他发布也可能贡献词条。早期实现没记是否收录，只保留
+            // 这种可能性，防止把另一个资料的来源当成不存在。
+            let mut stamp = None;
+            let mut collected = false;
+            if publication.from_header {
+                let created = Some((publication.created_hlc, publication.created_by.as_str()));
+                // 对模型表头提及，活行的更新来自表头发布；墓碑的更新只证明退役。
+                let live_update = publication
+                    .updated_hlc
+                    .zip(publication.updated_by.as_deref())
+                    .filter(|_| !publication.deleted);
+                for (hlc, client) in created.into_iter().chain(live_update) {
+                    if client == revision.written_by
+                        && hlc >= earliest
+                        && header_publications.contains(&(publication.document.as_str(), hlc))
+                    {
+                        stamp = stamp.max(Some(hlc));
+                        collected |= hlc <= revision.written_hlc;
+                    }
+                }
+            }
+            let previous = term.publications.entry(publication.document).or_default();
+            if raw == term.text {
+                *previous = (*previous).max(stamp);
+                term.has_collection_evidence |= collected;
+            }
+        }
+    }
+    if complete {
+        mark_missing_legacy_sources(
+            view,
+            &mut terms,
+            &jobs,
+            (reset, reset_client.as_deref()),
+            &kind,
+            evidence,
+        )?;
+    }
+    Ok(terms)
+}
+
+/// 逐词检查其他潜在活来源。解析记录独立于模型提及和完成任务，
+/// 两种模型记录同时缺失时，仍核对该资料的可发布输入。
+fn mark_missing_legacy_sources(
+    view: &Query<'_>,
+    terms: &mut BTreeMap<String, LegacyModelTerm>,
+    jobs: &[llm::LegacyDictionaryJob],
+    reset: (i64, Option<&str>),
+    label: &str,
+    evidence: &LegacyEvidence,
+) -> Result<(), SqlError> {
+    let mut by_document = BTreeMap::<_, Vec<_>>::new();
+    for job in jobs {
+        by_document
+            .entry(job.document.as_str())
+            .or_default()
+            .push(job);
+    }
+    let mut after = String::new();
+    const PAGE: u32 = 256;
+    while terms
+        .values()
+        .any(|term| term.has_collection_evidence && !term.has_unknown_source)
+    {
+        let mut page: BTreeMap<_, _> = parse::legacy_model_inputs_after(view, &after, reset, PAGE)?
+            .into_iter()
+            .collect();
+        for document in evidence
+            .modelled_documents_after(&after)
+            .take(PAGE as usize)
+        {
+            page.entry(document.clone()).or_insert(true);
+        }
+        let page: Vec<_> = page.into_iter().take(PAGE as usize).collect();
+        let Some((last, _)) = page.last() else {
+            break;
+        };
+        after.clone_from(last);
+        for (document, incomplete) in page {
+            let Some(path) = evidence.path(&document) else {
+                continue;
+            };
+            let jobs = by_document
+                .get(document.as_str())
+                .map_or(&[][..], Vec::as_slice);
+            check_legacy_source_input(view, terms, &document, jobs, incomplete, label, path)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_legacy_source_input(
+    view: &Query<'_>,
+    terms: &mut BTreeMap<String, LegacyModelTerm>,
+    document: &str,
+    jobs: &[&llm::LegacyDictionaryJob],
+    incomplete: bool,
+    label: &str,
+    path: LegacyAnalysisPath,
+) -> Result<(), SqlError> {
+    if ingest::document_visibility(view, document)?
+        .is_some_and(|visibility| visibility != ingest::DocumentVisibility::Current)
+    {
+        return Ok(());
+    }
+    let mut pending: BTreeMap<_, _> = terms
+        .iter_mut()
+        .filter(|(_, term)| {
+            term.has_collection_evidence
+                && !term.has_unknown_source
+                && !term.publications.contains_key(document)
+        })
+        .map(|(key, term)| (key.as_str(), term))
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    if path == LegacyAnalysisPath::Body {
+        for value in llm::legacy_dictionary_body_candidates(view, document, label)?
+            .into_iter()
+            .flatten()
+        {
+            if let Some(key) = model_term_key(value.trim())
+                && let Some(term) = pending.remove(key.as_str())
+            {
+                term.has_unknown_source = true;
+            }
+        }
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let generations = parse::legacy_model_current_generations(view, document)?;
+    if !incomplete
+        && !generations.is_empty()
+        && jobs.iter().all(|job| {
+            generations
+                .iter()
+                .any(|(generation, _)| job.generation == Some(*generation))
+        })
+    {
+        for (generation, count) in generations {
+            let blocks = parse::text_blocks_at(
+                view,
+                document,
+                generation,
+                llm::template_mapping::BLOCK_LIMIT,
+            )?;
+            if count > 0
+                && blocks.len() as u64 == count
+                && blocks
+                    .iter()
+                    .enumerate()
+                    .all(|(index, block)| block.seq as usize == index)
+            {
+                let mentions = llm::run::replay_dictionary_headers(&blocks, label);
+                for value in super::source::replay_dictionary_values(
+                    view, document, generation, &blocks, &mentions,
+                )? {
+                    if let Some(key) = model_term_key(value.trim())
+                        && let Some(term) = pending.remove(key.as_str())
+                    {
+                        term.has_unknown_source = true;
+                    }
+                }
+                // 正文缺少当时的模型选择，只能查找潜在原文。
+                if path == LegacyAnalysisPath::Body {
+                    for block in blocks
+                        .iter()
+                        .filter_map(super::source::possible_body_source_text)
+                    {
+                        let text = fold_model_term(block);
+                        pending.retain(|key, term| {
+                            if text.contains(*key) {
+                                term.has_unknown_source = true;
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                    }
+                }
+                if pending.is_empty() {
+                    return Ok(());
+                }
+            } else {
+                for term in pending.into_values() {
+                    term.has_unknown_source = true;
+                }
+                return Ok(());
+            }
+        }
+    } else {
+        for term in pending.into_values() {
+            term.has_unknown_source = true;
+        }
+    }
+    Ok(())
+}
+
+/// 逐项补登已经证明的来源。其他资料存在缺证时，额外登记未知来源。
+fn backfill_model_term(
+    tx: &mut Tx<'_>,
+    dictionary: &str,
+    key: &str,
+    term: LegacyModelTerm,
+) -> Result<bool, SqlError> {
+    let mut unknown = term.has_unknown_source || !term.has_collection_evidence;
+    let mut live = false;
+    if term.has_collection_evidence {
+        for (document, stamp) in term.publications {
+            let Some(stamp) = stamp else {
+                unknown = true;
+                continue;
+            };
+            let view = tx.query_view();
+            let retired = if let Some(epoch) = ingest::location_document(&view, &document)? {
+                // 当前生命周期晚于能证明的发布，相同结果可能没有改写提及。
+                if epoch.hlc.pack().map_err(|_| SqlError::row_shape(0))? > stamp {
+                    unknown = true;
+                    continue;
+                }
+                false
+            } else if ingest::document_visibility(&view, &document)?.is_some() {
+                true
+            } else {
+                unknown = true;
+                continue;
+            };
+            store::upsert_model_source(tx, dictionary, key, &term.text, &document, retired)?;
+            live |= !retired;
+        }
+    }
+    if unknown {
+        store::upsert_model_source(tx, dictionary, key, &term.text, "", false)?;
+    }
+    Ok(!live && !unknown)
+}
+
+/// 跟随资料注销计划冻结词表变更。在同一写事务中复核并应用。
+pub(crate) struct ModelDictionaryDeletion {
+    documents: String,
+    terms: Vec<store::ModelTermRemoval>,
+    pub(crate) unknown: u64,
+}
+
+impl ModelDictionaryDeletion {
+    pub(crate) fn stopped(&self) -> u64 {
+        self.stopping().count() as u64
+    }
+
+    pub(crate) fn stopping(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.terms
+            .iter()
+            .filter(|term| !term.has_other_source)
+            .map(|term| (term.dictionary.as_str(), term.key.as_str()))
+    }
+
+    pub(crate) fn apply(&self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
+        if self.terms.is_empty() {
+            return Ok(());
+        }
+        store::retire_model_sources(tx, &self.documents)?;
+        for spec in MODEL_DICTIONARIES {
+            let removed: BTreeSet<_> = self
+                .terms
+                .iter()
+                .filter(|term| term.dictionary == spec.1 && !term.has_other_source)
+                .map(|term| term.key.as_str())
+                .collect();
+            if removed.is_empty() {
+                continue;
+            }
+            let Some((mut dictionary, _)) = read_model_dictionary(&tx.query_view(), spec)? else {
+                continue;
+            };
+            dictionary.entries.retain(|entry| {
+                !model_term_key(&entry.key).is_some_and(|key| removed.contains(key.as_str()))
+            });
+            save_effective_model_dictionary(tx, &dictionary)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn plan_model_dictionary_deletion<'a>(
+    view: &Query<'_>,
+    documents: impl Iterator<Item = &'a str>,
+) -> Result<ModelDictionaryDeletion, SqlError> {
+    let documents = serde_json::to_string(&documents.collect::<Vec<_>>())
+        .map_err(|_| SqlError::row_shape(0))?;
+    Ok(ModelDictionaryDeletion {
+        terms: store::model_term_removals(view, &documents)?,
+        unknown: store::unknown_model_term_count(view)?,
+        documents,
+    })
+}
+
+pub(crate) fn model_dictionary_list(
+    view: &Query<'_>,
+    project_id: &str,
+) -> Result<LlmModelDictionaryList, SqlError> {
+    if !has_migration(view, "ext", 1)? {
+        return Ok(LlmModelDictionaryList {
+            revoked: false,
+            items: Vec::new(),
+            unknown_sources: None,
+            upgrade: None,
+        });
+    }
+    let revoked = model_dictionary_revoked(view)?;
+    let upgrade = model_dictionary_upgrade_notice(view, project_id)?;
+    let mut items = Vec::new();
+    if revoked {
+        return Ok(LlmModelDictionaryList {
+            revoked,
+            items,
+            unknown_sources: None,
+            upgrade,
+        });
+    }
+    let has_sources = has_migration(view, "ext", MODEL_DICTIONARY_SOURCE_VERSION)?;
+    for spec in MODEL_DICTIONARIES {
+        let effective = read_model_dictionary(view, spec)?;
+        if has_sources {
+            let mut enabled: BTreeMap<_, _> = effective
+                .into_iter()
+                .flat_map(|(dictionary, _)| dictionary.entries)
+                .filter_map(|entry| Some((model_term_key(&entry.key)?, entry.key)))
+                .collect();
+            for (key, text, unknown) in store::model_term_statuses(view, spec.1)? {
+                let current = enabled.remove(&key);
+                let reason = if current.is_none() {
+                    Some("来源资料已注销".to_owned())
+                } else {
+                    unknown.then(|| "来源未知".to_owned())
+                };
+                items.push(LlmModelDictionaryTerm {
+                    kind: spec.0,
+                    enabled: current.is_some(),
+                    text: current.unwrap_or(text),
+                    reason,
+                });
+            }
+        } else if let Some((dictionary, _)) = effective {
+            // 旧归档库可只读打开，尚未进入升级流程。
+            items.extend(
+                dictionary
+                    .entries
+                    .into_iter()
+                    .map(|entry| LlmModelDictionaryTerm {
+                        kind: spec.0,
+                        text: entry.key,
+                        enabled: true,
+                        reason: Some("来源未知".to_owned()),
+                    }),
+            );
+        }
+    }
+    let unknown_sources = model_dictionary_unknown_sources(view, project_id)?;
+    Ok(LlmModelDictionaryList {
+        revoked,
+        items,
+        unknown_sources,
+        upgrade,
+    })
+}
+
+/// 只在已有来源表的项目库里计数，供只读自检使用。
+pub(crate) fn model_dictionary_unknown_sources(
+    view: &Query<'_>,
+    project_id: &str,
+) -> Result<Option<LlmModelDictionaryUnknownSources>, SqlError> {
+    if !has_migration(view, "ext", MODEL_DICTIONARY_SOURCE_VERSION)? {
+        return Ok(None);
+    }
+    let Some(mut notice) = LlmModelDictionaryUnknownSources::from_count(
+        store::unknown_model_term_count(view)?,
+        project_id,
+    ) else {
+        return Ok(None);
+    };
+    if let Some(message) = evidence::notice(view)? {
+        notice.message.push_str(&message);
+    }
+    Ok(Some(notice))
 }
 
 /// 当前项目是否显式撤销过且未恢复。哨兵是独立的未墓碑行，不参与规则加载。
@@ -402,11 +940,67 @@ pub(crate) fn revoke_model_dictionary(tx: &mut Tx<'_>) -> Result<bool, SqlError>
         return Ok(false);
     }
     tombstone_model_dictionaries(tx)?;
+    store::discard_model_sources(tx, None, None)?;
     write_model_dictionary(
         tx,
         &model_dictionary(MODEL_REVOKED_ID, "模型词典已撤销", None, Vec::new()),
     )?;
     Ok(true)
+}
+
+/// 有效词表的实际停用集合，供确认和写事务共用。
+pub(crate) struct UnknownModelRevoke {
+    updates: Vec<(Dictionary, Vec<String>)>,
+    pub(crate) discarded: u64,
+}
+
+impl UnknownModelRevoke {
+    pub(crate) fn stopping(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.updates.iter().flat_map(|(dictionary, keys)| {
+            keys.iter()
+                .map(|key| (dictionary.id.as_str(), key.as_str()))
+        })
+    }
+
+    pub(crate) fn apply(self, tx: &mut Tx<'_>) -> Result<(u64, u64), SqlError> {
+        require_project(tx)?;
+        let stopped = self.stopping().count() as u64;
+        for (dictionary, _) in self.updates {
+            save_effective_model_dictionary(tx, &dictionary)?;
+        }
+        let discarded = store::discard_unknown_model_sources(tx)?;
+        Ok((stopped, discarded))
+    }
+}
+
+pub(crate) fn unknown_model_revoke_plan(view: &Query<'_>) -> Result<UnknownModelRevoke, SqlError> {
+    let mut updates = Vec::new();
+    for spec in MODEL_DICTIONARIES {
+        let keys: BTreeSet<_> = store::unknown_model_terms_to_stop(view, spec.1)?
+            .into_iter()
+            .collect();
+        if !keys.is_empty()
+            && let Some((mut dictionary, _)) = read_model_dictionary(view, spec)?
+        {
+            let mut stopping = Vec::new();
+            dictionary.entries.retain(|entry| {
+                if let Some(key) = model_term_key(&entry.key)
+                    && keys.contains(&key)
+                {
+                    stopping.push(key);
+                    return false;
+                }
+                true
+            });
+            if !stopping.is_empty() {
+                updates.push((dictionary, stopping));
+            }
+        }
+    }
+    Ok(UnknownModelRevoke {
+        updates,
+        discarded: store::unknown_model_term_count(view)?,
+    })
 }
 
 /// 显式恢复从后续发布收集；只清除撤销状态、不复活任何旧词条。模型配置的启停不改变这一状态。
@@ -499,6 +1093,20 @@ fn write_model_dictionary(tx: &mut Tx<'_>, dictionary: &Dictionary) -> Result<()
     store::upsert_dict(tx, DictTable::Project, &row, &client, hlc)
 }
 
+fn save_effective_model_dictionary(
+    tx: &mut Tx<'_>,
+    dictionary: &Dictionary,
+) -> Result<(), SqlError> {
+    if dictionary.entries.is_empty() {
+        let client = tx.client_id().to_string();
+        let hlc = tx.hlc_packed();
+        store::dict_tombstone(tx, DictTable::Project, &dictionary.id, &client, hlc)?;
+        Ok(())
+    } else {
+        write_model_dictionary(tx, dictionary)
+    }
+}
+
 /// 已启用且符合内部写入形态的词典。坏行不参与扫描，不把原文放进错误消息。
 fn read_model_dictionary(
     project: &Query<'_>,
@@ -566,19 +1174,22 @@ fn insert_model_term(terms: &mut BTreeMap<String, String>, key: String, raw: &st
     }
 }
 
-fn model_term_key(raw: &str) -> Option<String> {
-    if raw.len() > MODEL_TERM_MAX_BYTES || raw.trim() != raw {
-        return None;
-    }
-    let folded: String = raw
-        .chars()
+fn fold_model_term(raw: &str) -> String {
+    raw.chars()
         .map(|ch| match ch {
             '\u{3000}' => ' ',
             '\u{ff01}'..='\u{ff5e}' => char::from_u32(u32::from(ch) - 0xfee0).unwrap_or(ch),
             _ => ch,
         })
         .map(|ch| ch.to_ascii_lowercase())
-        .collect();
+        .collect()
+}
+
+fn model_term_key(raw: &str) -> Option<String> {
+    if raw.len() > MODEL_TERM_MAX_BYTES || raw.trim() != raw {
+        return None;
+    }
+    let folded = fold_model_term(raw);
     let mut alphanumeric = 0;
     let mut alphabetic = false;
     for ch in folded.chars() {
@@ -899,6 +1510,49 @@ mod tests {
     }
 
     #[test]
+    fn llm_006_rework_evicted_term_drops_all_old_sources() {
+        let project = TestProject::new();
+        let session = &project.session;
+        let last = "zzz-fixture";
+        let words: Vec<_> = (0..MODEL_TERM_LIMIT)
+            .map(|i| format!("aaa-{i:03}"))
+            .collect();
+        let publish = |document, terms: &[String]| {
+            write_tx(session, |tx| {
+                collect_model_dictionary(
+                    tx,
+                    document,
+                    terms.iter().map(|word| (EntityType::Person, word.as_str())),
+                )
+            })
+        };
+        let retire = |document| {
+            write_tx(session, |tx| {
+                let plan =
+                    plan_model_dictionary_deletion(&tx.query_view(), std::iter::once(document))?;
+                plan.apply(tx)?;
+                Ok::<_, SqlError>(plan.stopped())
+            })
+        };
+        let one = [last.to_owned()];
+        assert_eq!(publish("fixture-old", &one), 1);
+        assert_eq!(publish("fixture-full", &words), MODEL_TERM_LIMIT);
+        assert_eq!(publish("fixture-uncapped", &one), 0);
+        assert_eq!(retire("fixture-full"), MODEL_TERM_LIMIT as u64);
+        assert_eq!(publish("fixture-reanalysed", &one), 1);
+        assert_eq!(retire("fixture-reanalysed"), 1);
+        let list = session
+            .db
+            .read(|view| model_dictionary_list(view, &session.id))
+            .unwrap();
+        assert!(
+            list.items
+                .iter()
+                .any(|term| term.text == last && !term.enabled)
+        );
+    }
+
+    #[test]
     fn llm_006_model_dictionary_is_project_local_and_revocation_is_sticky() {
         let project = TestProject::new();
         let session = &project.session;
@@ -907,6 +1561,7 @@ mod tests {
             write_tx(session, |tx| {
                 collect_model_dictionary(
                     tx,
+                    "fixture-document",
                     [
                         (EntityType::Person, " 林沐 "),
                         (EntityType::Person, "林沐"),

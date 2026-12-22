@@ -1,8 +1,40 @@
 {
+  "$defs": {
+    "CommandAdvice": {
+      "description": "适配层可按代码呈现的提示。文本可直接显示，参数只放动作所需的标识、枚举与计数。",
+      "properties": {
+        "code": {
+          "description": "稳定的提示代码，如 `llm.test_needed`。",
+          "type": "string"
+        },
+        "message": {
+          "description": "与入口无关的中文说明。",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "description": "适配层解释该代码时需要的参数。",
+          "type": "object"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    }
+  },
   "$id": "urn:clairmap:schema:mcp.tool-output:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "MCP 工具的结构化信封。项目资料及其名称作为数据交付。",
   "properties": {
+    "advice": {
+      "description": "本次操作实际提交的升级提示，独立于命令数据。",
+      "items": {
+        "$ref": "#/$defs/CommandAdvice"
+      },
+      "type": "array"
+    },
     "data": true,
     "untrusted": {
       "const": true,

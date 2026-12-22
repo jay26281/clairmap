@@ -4,6 +4,11 @@
   "additionalProperties": false,
   "description": "`entity alias-add` 的参数，只接收名称的来源提及，不接收名称文本。",
   "properties": {
+    "current": {
+      "default": false,
+      "description": "明确选择拆分去向存疑时的当前一方。",
+      "type": "boolean"
+    },
     "id": {
       "pattern": "^ent_[0-9a-f]{32}$",
       "type": "string"

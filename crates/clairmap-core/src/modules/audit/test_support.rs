@@ -84,3 +84,25 @@ pub(crate) fn break_chain_head(db: &crate::infra::db::Db) {
     )
     .expect("破坏链头");
 }
+
+/// 制造与序号相反的时间次序，并破坏指定事件的 JSON，供模型证据分页测试。
+pub(crate) fn reverse_model_evidence_test_times(db: &crate::infra::db::Db, target: &str) {
+    db.tamper_for_tests(&format!(
+        "DROP TRIGGER aud_event_no_update;
+         UPDATE aud_event SET time=printf('2025-01-01T00:00:00.%03dZ', 999-seq/3);
+         UPDATE aud_event SET detail='{{' WHERE target='{target}'"
+    ))
+    .unwrap();
+}
+
+/// 在隔离夹具里绕过 STRICT 表约束，验证查询仍拒绝错误列类型。
+pub(crate) fn tamper_model_evidence_client_type(db: &crate::infra::db::Db, target: &str) {
+    db.tamper_for_tests(&format!(
+        "DROP INDEX aud_event_action;
+         ALTER TABLE aud_event RENAME TO aud_fixture_event;
+         CREATE TABLE aud_event AS SELECT * FROM aud_fixture_event;
+         CREATE INDEX aud_event_action ON aud_event(action, seq);
+         UPDATE aud_event SET client_id=X'01' WHERE target='{target}'"
+    ))
+    .unwrap();
+}

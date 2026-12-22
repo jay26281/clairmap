@@ -1,7 +1,45 @@
 // 模型服务的显示与表单（gui.md 6.14 的“模型”、LLM-001、LLM-003、LLM-008）：档位、去向、速度、剩余时间的写法，
 // 与“加一个模型配置”的参数整理。API Key 不经这里：它只在输入框里，提交时直接交给 callWithPassword（LLM-001、红线 8）。
 
-import type { LlmCandidate, LlmConfigView, LlmJobResult, LlmJobView, LlmKind } from "./commands";
+import type { LlmCandidate, LlmConfigView, LlmJobResult, LlmJobView, LlmKind, LlmTemplateColumn, LlmTemplatePreviewResult, LlmTemplateSaveResult } from "./commands";
+import { label, t } from "./i18n";
+
+export interface TemplateSelection {
+  target: { document: string; candidate: string; project?: string };
+  data: LlmTemplatePreviewResult;
+  selectedColumns: number[];
+}
+
+/** 只为当前资料的预览生成保存参数，连同预览范围提交字符串列号差量。 */
+export function templateSaveParams(selection: TemplateSelection | null, document: string, project?: string) {
+  if (!selection || selection.target.document !== document || selection.target.project !== project) {
+    return null;
+  }
+  const { target, data, selectedColumns } = selection;
+  const included = new Set(selectedColumns);
+  return {
+    ...target,
+    if_columns: data.if_columns,
+    keep_column: data.removed_columns.filter(({ column }) => included.has(column)).map(({ column }) => String(column)),
+    drop_column: data.included_columns.filter(({ column }) => !included.has(column)).map(({ column }) => String(column)),
+  };
+}
+
+/** 兼容还没有列明细的保存回执。 */
+export function templateSaveNotice(result: LlmTemplateSaveResult): string {
+  const { columns, changed, removed_columns = [], restored_columns = [] } = result;
+  const messages = [t(changed ? "analysis.template.saved" : "analysis.template.same", { columns })];
+  const columnList = (entries: LlmTemplateColumn[]) => entries.map((entry) =>
+    t("analysis.template.column", { n: entry.column, type: label("llm.coltype", entry.label) })
+  ).join("、");
+  if (removed_columns.length > 0) {
+    messages.push(t("analysis.template.removed", { columns: columnList(removed_columns) }));
+  }
+  if (restored_columns.length > 0) {
+    messages.push(t("analysis.template.restored", { columns: columnList(restored_columns) }));
+  }
+  return messages.join(" ");
+}
 
 /** 档位：能力档加资源级，如“2B 档”；没测过、也没手动指定时为空。 */
 export function tierText(config: Pick<LlmConfigView, "tier" | "resource_level">): string {

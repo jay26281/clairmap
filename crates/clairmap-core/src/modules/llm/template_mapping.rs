@@ -1,23 +1,27 @@
 //! D117：单行表头的物理位置、样例复核与用户确认后的项目模板。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::Write;
 
-use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::audit::{AuditAction, Via};
 use clairmap_contracts::ir::BlockKind;
-use clairmap_contracts::llm_cmd::{LlmTask, LlmTemplateSaveResult};
+use clairmap_contracts::llm_cmd::{
+    LlmTask, LlmTemplateColumn, LlmTemplatePreviewResult, LlmTemplateSaveParams,
+    LlmTemplateSaveResult,
+};
 use sha2::{Digest, Sha256};
 
 use super::config::LlmError;
 use super::ground::{self, Grounded};
 use super::store::project as store;
 use super::template;
-use crate::infra::db::{AuditDetail, OpSpec, Query, SqlError, hex_lower, meta_get, meta_set};
+use crate::infra::db::{AuditDetail, OpSpec, Query, SqlError, Tx, hex_lower, meta_get, meta_set};
 use crate::infra::ids::is_uuid_v7;
 use crate::modules::extract;
 use crate::modules::parse::{self, TextBlock};
 use crate::modules::project::ProjectSession;
 
-pub(super) const BLOCK_LIMIT: u32 = 20_000;
+pub(crate) const BLOCK_LIMIT: u32 = 20_000;
 const TABLE_LIMIT: usize = 20;
 const SAMPLE_ROWS: u32 = 3;
 const MAX_COLUMNS: u32 = 1000;
@@ -149,7 +153,7 @@ impl Table {
         digest.finalize().into()
     }
 
-    fn check(&self, header: &Header, label: &str) -> Result<(), &'static str> {
+    pub(super) fn check(&self, header: &Header, label: &str) -> Result<(), &'static str> {
         if header.text.trim().is_empty() {
             return Err("empty_header");
         }
@@ -283,6 +287,67 @@ fn auto_cache_key(key: &[u8]) -> String {
 struct ConfirmationMapping {
     fingerprint: [u8; 32],
     mapping: Mapping,
+    revoked: BTreeSet<u32>,
+}
+
+const REVOKED: &str = "revoked";
+const APPLIED: &str = "applied";
+
+fn column_revocation_key(document: &str, generation: u32, header: &str) -> String {
+    format!("llm:header_revocation_v1:{document}:{generation}:{header}")
+}
+
+fn column_marker(value: &str) -> Option<(&str, i64)> {
+    let (state, revision) = value.split_once(':')?;
+    Some((state, revision.parse().ok()?))
+}
+
+/// 在撤销写事务内为当前表头登记记号，包含没有独立模型提及的列。
+pub(crate) fn record_column_revocation(
+    tx: &mut Tx<'_>,
+    document: &str,
+    header: &str,
+) -> Result<(), SqlError> {
+    let view = tx.query_view();
+    let Some(ir) = parse::current_ir(&view, document)? else {
+        return Ok(());
+    };
+    if parse::location_block(&view, document, ir.generation, header)?.is_some_and(|block| {
+        block.parent_seq.is_some()
+            && matches!(
+                block.kind,
+                BlockKind::TableCell {
+                    row: 0,
+                    row_span: 1,
+                    col_span: 1,
+                    ..
+                }
+            )
+    }) {
+        meta_set(
+            tx,
+            &column_revocation_key(document, ir.generation, header),
+            &format!("{REVOKED}:{}", tx.hlc_packed()),
+        )?;
+    }
+    Ok(())
+}
+
+/// 与表头映射重新应用同事务，只清掉这次成功应用的列的记号。
+pub(super) fn clear_reapplied_columns(
+    tx: &mut Tx<'_>,
+    document: &str,
+    generation: u32,
+    columns: &[extract::ColumnHint],
+) -> Result<(), SqlError> {
+    let value = format!("{APPLIED}:{}", tx.hlc_packed());
+    for column in columns {
+        let key = column_revocation_key(document, generation, &column.header_id);
+        if meta_get(&tx.query_view(), &key)?.is_some() {
+            meta_set(tx, &key, &value)?;
+        }
+    }
+    Ok(())
 }
 
 fn unavailable() -> LlmError {
@@ -328,6 +393,8 @@ fn load_confirmation(
         return Ok(Err(unavailable()));
     };
     let mut mapping = Mapping::new();
+    let mut revoked = BTreeSet::new();
+    let mut check_tombstones = Vec::new();
     let mut anchored = false;
     for row in &rows {
         if row.state != "accepted" || row.reason.is_some() {
@@ -338,14 +405,38 @@ fn load_confirmation(
             if mapping.insert(h.column, row.label.clone()).is_some() {
                 return Ok(Err(unavailable()));
             }
+            let key = column_revocation_key(document, input.generation, &h.block_id);
+            let marker = meta_get(view, &key)?;
+            match marker.as_deref().and_then(column_marker) {
+                Some((REVOKED, revision)) if revision > job.updated_hlc => {
+                    revoked.insert(h.column);
+                }
+                Some((APPLIED, revision)) => check_tombstones.push((h, revision)),
+                _ => check_tombstones.push((h, job.updated_hlc)),
+            }
         }
     }
     if !anchored {
         return Ok(Err(unavailable()));
     }
+    if !check_tombstones.is_empty() {
+        // 块 ID 可以跨解析代次重用。墓碑须晚于本次映射，也须晚于已有的重新应用记号。
+        let retired = extract::retired_model_headers_since(view, document, job.updated_hlc)?;
+        revoked.extend(
+            check_tombstones
+                .into_iter()
+                .filter(|(h, after)| {
+                    retired
+                        .get(&h.block_id)
+                        .is_some_and(|revision| revision > after)
+                })
+                .map(|(h, _)| h.column),
+        );
+    }
     Ok(Ok(ConfirmationMapping {
         fingerprint: table.fingerprint(),
         mapping,
+        revoked,
     }))
 }
 
@@ -356,54 +447,216 @@ pub(crate) fn validate_candidate_id(candidate: &str) -> Result<(), LlmError> {
     Ok(())
 }
 
-/// 不显示表头和样例原文，以免确认提示转写这些内容；列号与类型足以指明保存的映射。
-pub(crate) fn confirmation_text(
+struct Selection {
+    fingerprint: [u8; 32],
+    mapping: Mapping,
+    removed_columns: Vec<LlmTemplateColumn>,
+    restored_columns: Vec<LlmTemplateColumn>,
+}
+
+fn requested_columns(
+    values: &[String],
+    is_allowed: impl Fn(&u32) -> bool,
+    invalid: &str,
+) -> Result<BTreeSet<u32>, LlmError> {
+    values
+        .iter()
+        .map(|number| {
+            number
+                .parse::<u32>()
+                .ok()
+                .and_then(|column| column.checked_sub(1))
+                .filter(&is_allowed)
+                .ok_or_else(|| LlmError::Usage(invalid.into()))
+        })
+        .collect()
+}
+
+impl ConfirmationMapping {
+    fn scope(&self) -> Result<String, SqlError> {
+        serde_json::to_string(&(&self.mapping, &self.revoked)).map_err(|_| SqlError::row_shape(0))
+    }
+
+    fn select(self, keep: &[String], drop: &[String]) -> Result<Selection, LlmError> {
+        let keep = requested_columns(
+            keep,
+            |column| self.revoked.contains(column),
+            "只能加回本表已撤销的列，请用确认页中从 1 起算的列号",
+        )?;
+        let drop = requested_columns(
+            drop,
+            |column| self.mapping.contains_key(column),
+            "只能排除本表通过核对的列，请用确认页中从 1 起算的列号",
+        )?;
+        if !keep.is_disjoint(&drop) {
+            return Err(LlmError::Usage("同一列不能同时加回和排除".into()));
+        }
+        let mut selection = Selection {
+            fingerprint: self.fingerprint,
+            mapping: Mapping::new(),
+            removed_columns: Vec::new(),
+            restored_columns: Vec::new(),
+        };
+        for (column, label) in self.mapping {
+            let revoked = self.revoked.contains(&column);
+            if drop.contains(&column) || (revoked && !keep.contains(&column)) {
+                selection.removed_columns.push(LlmTemplateColumn {
+                    column: column + 1,
+                    label,
+                    user_excluded: !revoked,
+                });
+                continue;
+            }
+            if revoked {
+                selection.restored_columns.push(LlmTemplateColumn {
+                    column: column + 1,
+                    label: label.clone(),
+                    user_excluded: false,
+                });
+            }
+            selection.mapping.insert(column, label);
+        }
+        Ok(selection)
+    }
+
+    fn select_for_save(self, params: &LlmTemplateSaveParams) -> Result<Selection, LlmError> {
+        let selection = self.select(&params.keep_column, &params.drop_column)?;
+        if selection.mapping.is_empty() {
+            return Err(LlmError::Usage("保存模板至少要选择一列".into()));
+        }
+        Ok(selection)
+    }
+}
+
+pub(crate) fn preview(
     session: &ProjectSession,
     document: &str,
     candidate: &str,
-) -> Result<String, LlmError> {
+) -> Result<LlmTemplatePreviewResult, LlmError> {
     let confirmed = session
         .db
         .read(|view| load_confirmation(view, document, candidate))??;
-    let columns: Vec<_> = confirmed
+    let if_columns = confirmed.scope()?;
+    let selection = confirmed.select(&[], &[])?;
+    Ok(LlmTemplatePreviewResult {
+        columns: selection.mapping.len() as u32,
+        included_columns: selection
+            .mapping
+            .into_iter()
+            .map(|(column, label)| LlmTemplateColumn {
+                column: column + 1,
+                label,
+                user_excluded: false,
+            })
+            .collect(),
+        removed_columns: selection.removed_columns,
+        if_columns,
+    })
+}
+
+fn checked_scope(
+    confirmed: &ConfirmationMapping,
+    expected: Option<&str>,
+) -> Result<String, LlmError> {
+    let scope = confirmed.scope()?;
+    if expected.is_some_and(|expected| expected != scope) {
+        return Err(LlmError::Conflict(
+            "拟保存的列已变化，请重新核对并选择要保存的列".into(),
+        ));
+    }
+    Ok(scope)
+}
+
+/// 确认只展示列号和类型，同时固定确认时的范围。
+pub(crate) fn confirmation_text(
+    session: &ProjectSession,
+    document: &str,
+    params: &LlmTemplateSaveParams,
+) -> Result<(String, String), LlmError> {
+    let confirmed = session
+        .db
+        .read(|view| load_confirmation(view, document, &params.candidate))??;
+    let scope = checked_scope(&confirmed, params.if_columns.as_deref())?;
+    let selection = confirmed.select_for_save(params)?;
+    let columns: Vec<_> = selection
         .mapping
         .iter()
         .map(|(col, label)| format!("第 {} 列：{label}", col + 1))
         .collect();
-    Ok(format!(
+    let mut text = format!(
         "保存该表为项目映射模板（同指纹的既有模板将被替换）。其他表仅在表头匹配且当前样例通过校验时复用。\n{}",
         columns.join("；")
-    ))
+    );
+    for entry in &selection.removed_columns {
+        let _ = write!(
+            text,
+            "\n去掉了：第 {} 列（{}{}）",
+            entry.column,
+            entry.name_zh(),
+            entry.exclusion_suffix_zh()
+        );
+    }
+    for entry in &selection.restored_columns {
+        let _ = write!(
+            text,
+            "\n加回了：第 {} 列（{}）",
+            entry.column,
+            entry.name_zh()
+        );
+    }
+    if session.via == Via::Cli {
+        text.push_str("\n升级前的部分撤销可能无法识别。如需排除其他列，请取消后用 --drop-column <列号> 重新运行。");
+    }
+    Ok((text, scope))
+}
+
+fn audit_columns(columns: &[LlmTemplateColumn]) -> Vec<String> {
+    columns
+        .iter()
+        .map(|entry| format!("{}:{}", entry.column, entry.label))
+        .collect()
 }
 
 /// 唯一写入入口。确认对话框固定项目、文档与候选 ID；事务内重新加载候选和当前解析，而不是信任参数里的映射。
 pub(crate) fn save_confirmed(
     session: &ProjectSession,
     document: &str,
-    candidate: &str,
+    params: &LlmTemplateSaveParams,
 ) -> Result<LlmTemplateSaveResult, LlmError> {
     let detail = || {
         AuditDetail::new()
             .label("op", "header_template_save")
             .id("document_id", document)
-            .id("candidate_id", candidate)
+            .id("candidate_id", &params.candidate)
     };
     Ok(session.db.write(
         OpSpec::new(AuditAction::LlmQueueChange, session.via)
             .target(session.id.clone())
             .detail(detail()),
         |tx| -> Result<LlmTemplateSaveResult, LlmError> {
-            let confirmed = load_confirmation(&tx.query_view(), document, candidate)??;
+            let confirmed = load_confirmation(&tx.query_view(), document, &params.candidate)??;
+            checked_scope(&confirmed, params.if_columns.as_deref())?;
+            let selection = confirmed.select_for_save(params)?;
             let mapping =
-                serde_json::to_string(&confirmed.mapping).map_err(|_| SqlError::row_shape(0))?;
-            let changed = store::save_header_template(tx, &confirmed.fingerprint, &mapping)?;
-            let columns = confirmed.mapping.len() as u32;
+                serde_json::to_string(&selection.mapping).map_err(|_| SqlError::row_shape(0))?;
+            let changed = store::save_header_template(tx, &selection.fingerprint, &mapping)?;
+            let columns = selection.mapping.len() as u32;
             tx.set_detail(
                 detail()
                     .count("columns", u64::from(columns))
+                    .ids("removed_columns", audit_columns(&selection.removed_columns))
+                    .ids(
+                        "restored_columns",
+                        audit_columns(&selection.restored_columns),
+                    )
                     .flag("changed", changed),
             );
-            Ok(LlmTemplateSaveResult { columns, changed })
+            Ok(LlmTemplateSaveResult {
+                columns,
+                changed,
+                removed_columns: selection.removed_columns,
+                restored_columns: selection.restored_columns,
+            })
         },
     )?)
 }

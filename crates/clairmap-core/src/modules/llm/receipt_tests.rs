@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 
 use super::run::{self, Models};
 use super::store::global::TestOutcome;
+use super::test_http::FakeServer;
 use super::tests::{
-    FakeServer, add_config, calls, env_and_engine, note_with_text, ok, openai_stream,
-    project_events, seed_text,
+    add_config, calls, env_and_engine, note_with_text, ok, openai_stream, project_events, seed_text,
 };
 use crate::Engine;
 use crate::modules::project;
