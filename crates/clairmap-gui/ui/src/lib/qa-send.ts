@@ -5,13 +5,13 @@ import type { QaAskParams, QaStreamEvent, QaTerminal, QaTurn } from "./qa";
 import { runDisplayedQaRequest } from "./qa-state.svelte";
 import { withProject, withStreamNotices } from "./state.svelte";
 
-function dispatch(params: QaAskParams, onEvent: (event: QaStreamEvent) => void, token: string) {
+async function startQuestion(params: QaAskParams, onEvent: (event: QaStreamEvent) => void, token: string) {
   // 事件只回送给发起调用的主窗口，终态以命令结果为准（ADR-0050 第 2 节）。
   const stream = new Channel<QaStreamEvent>();
   stream.onmessage = onEvent;
-  return withStreamNotices(() => invoke<Outcome<QaTurn | QaTerminal>>("run_command", {
+  return invoke<Outcome<QaTurn | QaTerminal>>("run_command", {
     name: "qa.ask", params: withProject(params), token, stream,
-  }));
+  });
 }
 
 export async function sendWithDisplayedTarget(owner: symbol, intent: Parameters<typeof runDisplayedQaRequest>[1]): Promise<boolean> {
@@ -25,7 +25,8 @@ export async function sendWithDisplayedTarget(owner: symbol, intent: Parameters<
         });
       }
       canDispatch = false;
-      return dispatch(params, onEvent, token);
+      const request = startQuestion(params, onEvent, token);
+      return withStreamNotices(request);
     });
   } finally {
     canDispatch = false;

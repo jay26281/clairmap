@@ -23,7 +23,7 @@ vi.mock("./state.svelte", () => ({
   call: async () => ({ ok: true, notices: [], suggestions: [] }),
   hasProjectOutput: () => true,
   projectArchived: () => false,
-  withStreamNotices: (execute: () => Promise<unknown>) => execute(),
+  withStreamNotices: (request: Promise<unknown>) => request,
   cancelCall: vi.fn(),
   navigate: vi.fn(),
   pushNotice: vi.fn(),

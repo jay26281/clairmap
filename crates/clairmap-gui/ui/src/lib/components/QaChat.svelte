@@ -8,7 +8,7 @@
   import type { LlmConfigList, LlmConfigView } from "../commands";
   import { label, t } from "../i18n";
   import { answerText, canCopy, citationNumbers, conditionsText, answerLabel, toolName, type QaAbout, type QaTurn } from "../qa";
-  import { canRetryCurrent, goneKey, goToSource, invalidateCurrentRetry, loadEarlier, openCitation, qa, qaUsesMock, registerQaDisplay, stop } from "../qa-state.svelte";
+  import { canRetryCurrent, expireCurrentRetry, goneKey, goToSource, invalidateCurrentRetry, loadEarlier, openCitation, qa, qaUsesMock, registerQaDisplay, stop } from "../qa-state.svelte";
   import { sendWithDisplayedTarget } from "../qa-send";
   import { confirmationKey } from "../notices";
   import { windowParts } from "../graph";
@@ -96,6 +96,7 @@
   const pendingRetry = $derived(qa.currentRetry?.owner === owner ? qa.currentRetry : null);
   const retryTarget = $derived(pendingRetry ? displayedModel(pendingRetry.request.inheritedConfigId) : undefined);
   let modelRead = 0;
+  let refreshQueued = false;
   function composerOptions() {
     return { owner, about: about?.value, config: selectedConfig, selection: config };
   }
@@ -112,7 +113,7 @@
         base_url: target.base_url,
         use_default: config === defaultChoice || (!config && !inheritedConfigId),
       },
-      refreshTarget: refreshModels,
+      refreshTarget: () => refreshModels("required"),
       clearDraft: () => { draft = ""; },
     };
   });
@@ -140,22 +141,35 @@
 
   const modelReadTimeoutMs = 10_000;
 
-  async function refreshModels(userInitiated = false): Promise<void> {
-    if (loadingModels || !available("llm.config-list")) return;
+  async function refreshModels(reason: "background" | "user" | "required" = "background"): Promise<void> {
+    if (!available("llm.config-list")) return;
+    if (loadingModels) {
+      if (reason === "required") refreshQueued = true;
+      return;
+    }
     const request = ++modelRead;
     loadingModels = true;
-    const read = userInitiated ? call : callBackground;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), modelReadTimeoutMs); });
-    const outcome = await Promise.race([read<LlmConfigList>("llm.config-list", {}).catch(() => null), timeout]);
-    clearTimeout(timer);
-    if (request !== modelRead) return;
-    const next = outcome?.ok ? outcome.data ?? null : null;
-    if (!next || (models !== null && modelSettings(models) !== modelSettings(next))) edited();
-    waitForTargetPaint();
-    models = next;
-    modelReadFailed = next === null;
-    loadingModels = false;
+    let read = reason === "user" ? call : callBackground;
+    for (;;) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), modelReadTimeoutMs); });
+      const outcome = await Promise.race([read<LlmConfigList>("llm.config-list", {}).catch(() => null), timeout]);
+      clearTimeout(timer);
+      if (request !== modelRead) return;
+      // 这次读取在核心提示目标变化前就开始了，略过它的回包，等补读核实去向再放行。
+      if (refreshQueued) {
+        refreshQueued = false;
+        read = callBackground;
+        continue;
+      }
+      const next = outcome?.ok ? outcome.data ?? null : null;
+      if (!next || (models !== null && modelSettings(models) !== modelSettings(next))) edited();
+      waitForTargetPaint();
+      models = next;
+      modelReadFailed = next === null;
+      loadingModels = false;
+      return;
+    }
   }
 
   function refreshOnFocus(): void { void refreshModels(); }
@@ -169,7 +183,7 @@
     const pending = pendingRetry;
     if (!pending) return;
     const timer = setTimeout(() => {
-      if (qa.currentRetry === pending) qa.currentRetry = null;
+      if (qa.currentRetry === pending) expireCurrentRetry(owner);
     }, Math.max(0, pending.expiresAt - Date.now()));
     return () => clearTimeout(timer);
   });
@@ -456,7 +470,7 @@
         <span class="muted small">{t("qa.model.loading")}</span>
       {:else if modelReadFailed}
         <span class="muted small" role="status">{t("qa.model.read_failed")}</span>
-        <button type="button" class="link" onclick={() => { void refreshModels(true); }}>{t("qa.model.refresh")}</button>
+        <button type="button" class="link" onclick={() => { void refreshModels("user"); }}>{t("qa.model.refresh")}</button>
       {/if}
       {#if models && models.configs.length > 0}
         <select bind:value={config} onchange={() => { waitForTargetPaint(); edited(); }} aria-label={t("qa.model")}>

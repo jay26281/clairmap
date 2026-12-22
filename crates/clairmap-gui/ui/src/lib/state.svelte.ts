@@ -674,13 +674,13 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
   return outcome;
 }
 
-/** 专用流调用结束后，仍在发起项目的提示区交付核心提示。 */
-export async function withStreamNotices<T>(execute: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
+/** 处理已发起的专用流调用，在发起项目的提示区交付核心提示。 */
+export async function withStreamNotices<T>(request: Promise<Outcome<T>>): Promise<Outcome<T>> {
   const epoch = projectEpoch;
   const projectId = app.currentId;
   let outcome: Outcome<T>;
   try {
-    outcome = await execute();
+    outcome = await request;
   } catch {
     outcome = channelError<T>();
   }

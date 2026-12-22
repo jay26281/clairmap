@@ -87,6 +87,26 @@ export function invalidateCurrentRetry(owner = confirmationOwner, change: "draft
   }
 }
 
+export function expireCurrentRetry(owner: symbol): void {
+  const pending = qa.currentRetry;
+  if (!pending || pending.owner !== owner || Date.now() < pending.expiresAt) return;
+  qa.currentRetry = null;
+  const error = qa.error;
+  if (!error || currentConfirmation(error) !== pending.credential) return;
+
+  // 用结构化编号继续说明拆分情况，同时替换原来的确认指引。
+  const params = error.advice?.params;
+  const requested = params?.requested_entity_id;
+  const current = params?.current_entity_id;
+  const successors: unknown = params?.successor_entity_ids;
+  const others = Array.isArray(successors)
+    ? successors.filter((id): id is string => typeof id === "string" && id !== current) : [];
+  let message = typeof requested === "string" ? t("qa.split.requested", { id: requested }) : t("qa.split");
+  if (typeof current === "string") message += t("qa.split.current", { id: current });
+  if (others.length) message += t("qa.split.verified", { ids: others.join("、") });
+  qa.error = { code: error.code, message, hint: t("qa.split.expired") };
+}
+
 function composerKey({ question, about, selection }: QaComposer): string {
   return confirmationKey({ question, about, selection });
 }
