@@ -134,6 +134,8 @@ pub(crate) use self::column::{
 pub(crate) use self::hit::{rule_hit_counts, rule_hit_samples};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use self::judgement::age_for_test as age_judgements_for_test;
+#[cfg(test)]
+pub(crate) use self::judgement::assert_direct_blocks_match;
 pub(crate) use self::judgement::{
     apply_strict as apply_strict_judgements, cached_strict_ids as cached_strict_judgements,
     model_revision as judgement_model_revision, request_refresh as request_judgement_refresh,

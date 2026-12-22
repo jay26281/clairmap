@@ -122,43 +122,79 @@ pub(super) fn blocks(
     view: &Query<'_>,
     doc: &str,
     generation: u32,
-    mut ids: HashSet<&str>,
+    ids: HashSet<&str>,
 ) -> Result<Blocks, SqlError> {
-    use clairmap_contracts::ir::BlockKind;
-    let mut found = HashMap::new();
-    let mut headers = HashMap::new();
+    let mut picker = Picker::new(ids);
     let mut after = None;
-    while !ids.is_empty() {
+    while !picker.ids.is_empty() {
         let page = parse::ir_blocks_after(view, doc, generation, after, 64)?;
         if page.is_empty() {
             break;
         }
         for block in page {
             after = Some(block.seq);
-            if let (Some(parent), BlockKind::TableCell { row: 0, column, .. }) =
-                (block.parent_seq, &block.kind)
-            {
-                headers.entry((parent, *column)).or_insert_with(|| {
-                    let text = block.text.trim();
-                    let mut header: String = text.chars().take(HIT_JUDGE_LABEL_CHARS).collect();
-                    if text.chars().nth(HIT_JUDGE_LABEL_CHARS).is_some() {
-                        header.push('…');
-                    }
-                    header
-                });
-            }
-            if ids.remove(block.block_id.as_str()) {
-                let header = match (block.parent_seq, &block.kind) {
-                    (Some(parent), BlockKind::TableCell { column, .. }) => {
-                        headers.get(&(parent, *column)).cloned()
-                    }
-                    _ => None,
-                };
-                found.insert(block.block_id.clone(), ContextBlock { block, header });
-            }
+            picker.visit(block);
         }
     }
-    Ok(found)
+    Ok(picker.found)
+}
+
+/// 与 [`blocks`] 结果相同，只读用到的块。`extract status` 要看很多份资料时用。
+fn blocks_direct(
+    view: &Query<'_>,
+    doc: &str,
+    generation: u32,
+    ids: HashSet<&str>,
+) -> Result<Blocks, SqlError> {
+    let list: Vec<_> = ids.iter().copied().collect();
+    let mut picker = Picker::new(ids);
+    for block in parse::ir_blocks_picked(view, doc, generation, &list)? {
+        picker.visit(block);
+    }
+    Ok(picker.found)
+}
+
+/// 按到达顺序看块，留下要的，并给单元格配上所在列的表头。
+struct Picker<'a> {
+    ids: HashSet<&'a str>,
+    headers: HashMap<(u32, u32), String>,
+    found: Blocks,
+}
+
+impl<'a> Picker<'a> {
+    fn new(ids: HashSet<&'a str>) -> Self {
+        Self {
+            ids,
+            headers: HashMap::new(),
+            found: HashMap::new(),
+        }
+    }
+
+    fn visit(&mut self, block: parse::IrBlock) {
+        use clairmap_contracts::ir::BlockKind;
+        if let (Some(parent), BlockKind::TableCell { row: 0, column, .. }) =
+            (block.parent_seq, &block.kind)
+        {
+            self.headers.entry((parent, *column)).or_insert_with(|| {
+                let text = block.text.trim();
+                let mut header: String = text.chars().take(HIT_JUDGE_LABEL_CHARS).collect();
+                if text.chars().nth(HIT_JUDGE_LABEL_CHARS).is_some() {
+                    header.push('…');
+                }
+                header
+            });
+        }
+        if self.ids.remove(block.block_id.as_str()) {
+            let header = match (block.parent_seq, &block.kind) {
+                (Some(parent), BlockKind::TableCell { column, .. }) => {
+                    self.headers.get(&(parent, *column)).cloned()
+                }
+                _ => None,
+            };
+            self.found
+                .insert(block.block_id.clone(), ContextBlock { block, header });
+        }
+    }
 }
 
 impl Cache {
@@ -334,7 +370,7 @@ fn outdated_document(view: &Query<'_>, doc: &str) -> Result<Outdated, SqlError> 
     let strict = strict_spots(view, doc)?;
     let relaxed = super::relaxed::spots(view, doc)?;
     let ids = strict.iter().chain(&relaxed).map(|s| s.block.as_str());
-    let blocks = blocks(view, doc, head.generation, ids.collect())?;
+    let blocks = blocks_direct(view, doc, head.generation, ids.collect())?;
     for spot in &strict {
         let Some(verdict) = cache.outdated(&blocks, spot) else {
             continue;
@@ -563,6 +599,27 @@ pub(super) fn replay_strict<'a>(
         }
     }
     Ok(replay)
+}
+
+/// 两种读法给出同样的块与表头。
+#[cfg(test)]
+pub(crate) fn assert_direct_blocks_match(view: &Query<'_>, doc: &str) -> usize {
+    let head = parse::current_ir(view, doc).unwrap().expect("已有解析结果");
+    let all = parse::ir_blocks_after(view, doc, head.generation, None, 1000).unwrap();
+    let check = |ids: HashSet<&str>| {
+        let paged = blocks(view, doc, head.generation, ids.clone()).unwrap();
+        let direct = blocks_direct(view, doc, head.generation, ids).unwrap();
+        assert_eq!(paged.len(), direct.len());
+        for (id, left) in &paged {
+            assert!(left.block == direct[id].block && left.header == direct[id].header);
+        }
+        paged.len()
+    };
+    for block in &all {
+        assert_eq!(check(HashSet::from([block.block_id.as_str()])), 1);
+    }
+    assert_eq!(check(HashSet::from(["blk_missing"])), 0);
+    check(all.iter().map(|block| block.block_id.as_str()).collect())
 }
 
 /// 把一份资料的判断缓存改写成修订 2 留下的样子：旧指纹，条目不带修订号。返回改写的条数。

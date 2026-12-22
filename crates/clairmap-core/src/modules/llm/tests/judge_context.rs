@@ -399,3 +399,59 @@ fn llm_006_only_the_first_twenty_documents_are_listed() {
     assert_eq!(notice.hits, 42);
     assert_eq!(notice.items.len(), 20);
 }
+
+#[test]
+fn llm_006_blocks_read_by_id_match_the_paged_read() {
+    use clairmap_contracts::ir::BlockKind;
+    let (_env, engine) = env_and_engine();
+    let doc = ok::<Value>(
+        &engine,
+        "note.add",
+        json!({"text": "按块读", "no_parse": true}),
+    )["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let cell = |row, column| BlockKind::TableCell {
+        row,
+        column,
+        row_span: 1,
+        col_span: 1,
+    };
+    let table = || BlockKind::Table {
+        rows: 2,
+        columns: 2,
+    };
+    let blocks = [
+        (None, BlockKind::Paragraph, "开头"),
+        (None, table(), ""),
+        (Some(1), cell(0, 0), "账号"),
+        (Some(1), cell(0, 1), "口令"),
+        (Some(1), cell(1, 0), "甲"),
+        (Some(1), cell(1, 1), "乙"),
+        (None, table(), ""),
+        (Some(6), cell(0, 0), "另一张表"),
+        (Some(6), cell(1, 0), "丙"),
+        (
+            None,
+            BlockKind::KeyValue {
+                key: "password".into(),
+            },
+            "丁",
+        ),
+    ];
+    crate::modules::graph::stage_model_blocks(&session, &doc, 0, false, &blocks);
+    let count = session
+        .db
+        .read(|view| {
+            Ok(crate::modules::extract::assert_direct_blocks_match(
+                view, &doc,
+            ))
+        })
+        .unwrap();
+    assert_eq!(count, blocks.len());
+}
