@@ -158,8 +158,14 @@ impl LegacyEvidence {
             .all(|(_, _, count, _, _)| count.complete())
     }
 
-    pub(super) fn modelled(&self, document: &str) -> bool {
-        self.model_paths.contains_key(document)
+    pub(super) fn path(&self, document: &str) -> Option<LegacyAnalysisPath> {
+        self.model_paths.get(document).copied()
+    }
+
+    pub(super) fn modelled_documents_after(&self, after: &str) -> impl Iterator<Item = &String> {
+        self.model_paths
+            .range::<str, _>((Excluded(after), Unbounded))
+            .map(|(document, _)| document)
     }
 
     pub(super) fn record(&self, tx: &mut Tx<'_>) -> Result<(), SqlError> {

@@ -271,6 +271,32 @@ def import_screenshot(project):
     assert not any(job["document_id"] == document for job in project.run("llm", "queue", "--all")["jobs"])
 
 
+def unanalysed_scope(project, new_cli):
+    for index, term in enumerate((FIRST, NAME, CONTROL)):
+        document = project.import_(project.table(f"发布批次 {index + 1}", term))
+        project.collect(document, classify=False)
+        if term == NAME:
+            project.delete(document)
+    path = project.root / "待解析.txt"
+    path.write_text("合成样本。导入后等待第一次解析。", encoding="utf-8")
+    document = project.run("import", path, "--no-streams", "--until", "none")["items"][0]["document_id"]
+    retained = project.snapshot(project.root.parent / "unanalysed-current")
+    rows = retained.upgrade(new_cli)
+    detail = retained.ext_migrations()[(2, 3)]
+    assert detail["model_dictionary_evidence"] == "incomplete"
+    assert detail["missing_unanalysed"] == {"parse_summary": 1, "parse_task": 1}
+    assert len(rows) == 3 and all(row["reason"] == "来源未知" for row in rows.values())
+    assert NAME in retained.scan("未分析资料仍在项目中")
+
+    assert project.delete(document)["deleted"] == 1
+    rows = project.upgrade(new_cli)
+    assert project.ext_migrations()[(2, 3)]["model_dictionary_evidence"] == "complete"
+    assert len(rows) == 3 and not rows[NAME]["enabled"]
+    assert all(row.get("reason") != "来源未知" for row in rows.values())
+    assert project.scan("未分析资料已注销") == {CONTROL}
+    print("未解析且从未分析的资料：仍在项目时闸判不全、未知 3/3；注销后闸判全、未知 0/3", flush=True)
+
+
 def after_resume_fork(project, new_cli, *, reverse):
     old = project.import_(project.table("恢复前", FIRST))
     project.collect(old)
@@ -632,6 +658,7 @@ CASES = {
     "middle": middle,
     "middle-no-classification": partial(middle, classify=False),
     "middle-screenshot": partial(middle, classify=False, screenshot=True),
+    "unanalysed-scope": unanalysed_scope,
     "resume-fork-first-a": partial(after_resume_fork, reverse=False),
     "resume-fork-first-b": partial(after_resume_fork, reverse=True),
     "resume-main-first-a": partial(after_resume_fork, reverse=False),
@@ -656,6 +683,18 @@ CASES = {
 
 # 旧库夹具、事务交错和窗口状态复用已有测试。每个反例在集合里单列。
 CORE_CASES = {
+    "重分类后只余正文候选墓碑": "conservative_path_joint_tombstone",
+    "重分类后正文候选也已遗失": "conservative_path_joint_removed",
+    "部分成功的判断仅余候选": "conservative_path_partial_judgement",
+    "完整成功的判断仅余候选": "conservative_path_retained_judgement",
+    "仅有排队中的命中判断": "conservative_path_queued_judgement",
+    "新增但未列入表头白名单的任务": "conservative_path_future_task",
+    "表头任务下出现未识别的候选类型": "conservative_path_unknown_candidate",
+    "任务行遗失后经候选关联正文审计": "conservative_path_candidate_audit",
+    "任务行遗失后经候选关联表头审计": "conservative_path_candidate_header_audit",
+    "表头候选缺少可关联的表头审计": "conservative_path_unconfirmed_header_candidate",
+    "缺解析证据的当前未分析资料纳入闸": "conservative_path_unanalysed_current",
+    "缺解析证据的已注销未分析资料排除在闸外": "conservative_path_unanalysed_retired",
     "只走表头且证据齐全": "evidence_gate_header_complete",
     "表头路径缺收词": "evidence_gate_header_missing_collection",
     "表头与缺分类正文共存": "evidence_gate_mixed_missing_classification",

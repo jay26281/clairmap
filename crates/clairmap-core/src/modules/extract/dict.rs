@@ -39,7 +39,7 @@ use crate::infra::db::{
     AuditDetail, Db, DbError, OpSpec, Query, SqlError, Tx, WriteError, enum_text, has_migration,
     hex_lower, is_safe_token,
 };
-use crate::modules::{ingest, llm, parse};
+use crate::modules::{ingest, llm, llm::LegacyAnalysisPath, parse};
 
 /// 官方保留的词典 ID 前缀（与规则包相同）。
 const OFFICIAL_PREFIX: &str = "clairmap.";
@@ -598,8 +598,11 @@ fn mark_missing_legacy_sources(
         let mut page: BTreeMap<_, _> = parse::legacy_model_inputs_after(view, &after, reset, PAGE)?
             .into_iter()
             .collect();
-        for document in llm::legacy_dictionary_candidate_documents_after(view, &after, PAGE)? {
-            page.entry(document).or_insert(true);
+        for document in evidence
+            .modelled_documents_after(&after)
+            .take(PAGE as usize)
+        {
+            page.entry(document.clone()).or_insert(true);
         }
         let page: Vec<_> = page.into_iter().take(PAGE as usize).collect();
         let Some((last, _)) = page.last() else {
@@ -607,16 +610,14 @@ fn mark_missing_legacy_sources(
         };
         after.clone_from(last);
         for (document, incomplete) in page {
-            if !evidence.modelled(&document) {
+            let Some(path) = evidence.path(&document) else {
                 continue;
-            }
-            let jobs = by_document.remove(document.as_str()).unwrap_or_default();
-            check_legacy_source_input(view, terms, &document, &jobs, incomplete, label)?;
+            };
+            let jobs = by_document
+                .get(document.as_str())
+                .map_or(&[][..], Vec::as_slice);
+            check_legacy_source_input(view, terms, &document, jobs, incomplete, label, path)?;
         }
-    }
-    // 也检查已完成任务找不到已解析资料的情形。
-    for (document, jobs) in by_document {
-        check_legacy_source_input(view, terms, document, &jobs, false, label)?;
     }
     Ok(())
 }
@@ -628,6 +629,7 @@ fn check_legacy_source_input(
     jobs: &[&llm::LegacyDictionaryJob],
     incomplete: bool,
     label: &str,
+    path: LegacyAnalysisPath,
 ) -> Result<(), SqlError> {
     if ingest::document_visibility(view, document)?
         .is_some_and(|visibility| visibility != ingest::DocumentVisibility::Current)
@@ -646,13 +648,16 @@ fn check_legacy_source_input(
     if pending.is_empty() {
         return Ok(());
     }
-    let accepted_body = llm::legacy_dictionary_body_candidates(view, document, label)?;
-    let has_accepted_body = !accepted_body.is_empty();
-    for value in accepted_body.into_iter().flatten() {
-        if let Some(key) = model_term_key(value.trim())
-            && let Some(term) = pending.remove(key.as_str())
+    if path == LegacyAnalysisPath::Body {
+        for value in llm::legacy_dictionary_body_candidates(view, document, label)?
+            .into_iter()
+            .flatten()
         {
-            term.has_unknown_source = true;
+            if let Some(key) = model_term_key(value.trim())
+                && let Some(term) = pending.remove(key.as_str())
+            {
+                term.has_unknown_source = true;
+            }
         }
     }
     if pending.is_empty() {
@@ -667,9 +672,6 @@ fn check_legacy_source_input(
                 .any(|(generation, _)| job.generation == Some(*generation))
         })
     {
-        let body = has_accepted_body
-            || jobs.iter().any(|job| !job.header)
-            || llm::legacy_inventory_classification(view, document)?;
         for (generation, count) in generations {
             let blocks = parse::text_blocks_at(
                 view,
@@ -695,7 +697,7 @@ fn check_legacy_source_input(
                     }
                 }
                 // 正文缺少当时的模型选择，只能查找潜在原文。
-                if body {
+                if path == LegacyAnalysisPath::Body {
                     for block in blocks
                         .iter()
                         .filter_map(super::source::possible_body_source_text)

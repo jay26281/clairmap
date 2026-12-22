@@ -180,60 +180,39 @@ pub(crate) fn legacy_dictionary_jobs(
     )
 }
 
-/// 任一历史任务、候选或调用都可能留下路径线索。候选墓碑和未成功的正文任务
-/// 也算正文痕迹。分类证据本身须有已接受的类别结果。
-pub(crate) fn legacy_dictionary_analysis(
+pub(crate) struct LegacyAnalysisTrace {
+    pub(crate) document: String,
+    pub(crate) run: String,
+    pub(crate) task: String,
+    pub(crate) template: Option<String>,
+    pub(crate) candidate: Option<String>,
+    pub(crate) classified: bool,
+}
+
+/// 按任务汇集历史痕迹。候选墓碑、未成功的任务和不认识的类型都参与核对。
+pub(crate) fn legacy_analysis_traces(
     view: &Query<'_>,
-) -> Result<Vec<(String, bool, bool)>, SqlError> {
+) -> Result<Vec<LegacyAnalysisTrace>, SqlError> {
     view.query_all(
-        "SELECT document_id, MAX(body), MAX(classified) FROM (
-             SELECT document_id, task <> 'header_map' AS body, 0 AS classified
-               FROM llm_job WHERE task IN ('header_map','block_extract','note_extract','classify')
-             UNION ALL
-             SELECT j.document_id,
-                    NOT (j.task='header_map' AND (c.template LIKE 'header_map@%'
-                                                 OR c.template LIKE 'header_template@%')), 0
-               FROM llm_call c JOIN llm_job j ON j.run_id=c.run_id
-             UNION ALL
-             SELECT document_id, task <> 'header_map',
-                    task='classify' AND kind='classification' AND label='category' AND state='accepted'
-               FROM llm_candidate
-               WHERE task IN ('header_map','block_extract','note_extract','classify')
-         ) GROUP BY document_id",
+        "SELECT document_id, run_id, task, NULL, NULL, 0 FROM llm_job
+         UNION
+         SELECT j.document_id, c.run_id, j.task, c.template, NULL, 0
+           FROM llm_call c JOIN llm_job j ON j.run_id = c.run_id
+         UNION
+         SELECT document_id, run_id, task, NULL, kind,
+                task='classify' AND kind='classification' AND label='category' AND state='accepted'
+           FROM llm_candidate",
         &[],
-        |row| Ok((row.get_text(0)?, row.get_i64(1)? != 0, row.get_i64(2)? != 0)),
-    )
-}
-
-/// 旧版只有模型归为台账的资料可从正文或笔记分析收词。
-pub(crate) fn legacy_inventory_classification(
-    view: &Query<'_>,
-    document: &str,
-) -> Result<bool, SqlError> {
-    view.query_i64(
-        "SELECT EXISTS (SELECT 1 FROM llm_candidate
-         WHERE document_id = ?1 AND task = 'classify' AND kind = 'classification'
-           AND label = 'category' AND value = 'inventory' AND state = 'accepted')",
-        &[document.into()],
-    )
-    .map(|exists| exists != 0)
-}
-
-/// 历史候选独立于任务与解析摘要，仍可证明资料曾参与收词相关的分析。
-pub(crate) fn legacy_dictionary_candidate_documents_after(
-    view: &Query<'_>,
-    after: &str,
-    limit: u32,
-) -> Result<Vec<String>, SqlError> {
-    view.query_all(
-        "SELECT DISTINCT document_id FROM llm_candidate
-         WHERE document_id > ?1 AND state = 'accepted'
-           AND ((task = 'header_map' AND kind = 'column')
-             OR (task IN ('block_extract', 'note_extract') AND kind = 'entity')
-             OR (task = 'classify' AND kind = 'classification' AND label = 'category' AND value = 'inventory'))
-         ORDER BY document_id LIMIT ?2",
-        &[after.into(), limit.into()],
-        |row| row.get_text(0),
+        |row| {
+            Ok(LegacyAnalysisTrace {
+                document: row.get_text(0)?,
+                run: row.get_text(1)?,
+                task: row.get_text(2)?,
+                template: row.get_opt_text(3)?,
+                candidate: row.get_opt_text(4)?,
+                classified: row.get_i64(5)? != 0,
+            })
+        },
     )
 }
 

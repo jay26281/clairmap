@@ -125,37 +125,87 @@ pub(crate) struct LegacyDictionaryAnalysis {
     pub(crate) classified: bool,
 }
 
-/// 列出模型模块有痕迹的资料，并用项目审计补齐缺失的主记录。只匹配持久标识。
+struct HeaderTraceAllowlist {
+    tasks: &'static [&'static str],
+    candidates: &'static [&'static str],
+    templates: &'static [&'static str],
+    audit_operations: &'static [&'static str],
+}
+
+/// 只有这些明确的表头痕迹可以降低单条痕迹的证据要求。新类型默认走正文。
+const HEADER_TRACES: HeaderTraceAllowlist = HeaderTraceAllowlist {
+    tasks: &["header_map"],
+    candidates: &["column"],
+    templates: &["header_map", "header_template"],
+    audit_operations: &[
+        "header_template",
+        "header_cache_reuse",
+        "header_template_reuse",
+        "header_template_save",
+    ],
+};
+
+impl LegacyAnalysisPath {
+    fn from_task(task: &str) -> Self {
+        if HEADER_TRACES.tasks.contains(&task) {
+            Self::Header
+        } else {
+            Self::Body
+        }
+    }
+
+    fn from_trace(trace: &store::LegacyAnalysisTrace) -> Self {
+        if trace
+            .candidate
+            .as_deref()
+            .is_some_and(|kind| !HEADER_TRACES.candidates.contains(&kind))
+            || trace.template.as_deref().is_some_and(|template| {
+                !template.split_once('@').is_some_and(|(kind, version)| {
+                    !version.is_empty() && HEADER_TRACES.templates.contains(&kind)
+                })
+            })
+        {
+            Self::Body
+        } else {
+            Self::from_task(&trace.task)
+        }
+    }
+}
+
+#[derive(Default)]
+struct LegacyRunEvidence {
+    documents: BTreeSet<String>,
+    path: Option<LegacyAnalysisPath>,
+    header_confirmed: bool,
+}
+
+/// 列出资料一生留下的最严路径。任务可能不在，仍可用候选的 run_id 关联审计。
 pub(crate) fn legacy_dictionary_analysis(
     view: &Query<'_>,
 ) -> Result<BTreeMap<String, LegacyDictionaryAnalysis>, SqlError> {
     if !crate::infra::db::has_migration(view, "llm", 3)? {
         return Ok(BTreeMap::new());
     }
-    let mut documents: BTreeMap<_, _> = store::legacy_dictionary_analysis(view)?
-        .into_iter()
-        .map(|(document, body, classified)| {
-            let path = if body {
-                LegacyAnalysisPath::Body
-            } else {
-                LegacyAnalysisPath::Header
-            };
-            (document, LegacyDictionaryAnalysis { path, classified })
-        })
-        .collect();
-    add_legacy_audit_paths(view, &mut documents)?;
+    let mut documents = BTreeMap::new();
+    let mut runs = BTreeMap::<_, LegacyRunEvidence>::new();
+    for trace in store::legacy_analysis_traces(view)? {
+        let path = LegacyAnalysisPath::from_trace(&trace);
+        if trace.classified {
+            record_analysis(&mut documents, trace.document.clone(), path, true);
+        }
+        let run = runs.entry(trace.run).or_default();
+        run.documents.insert(trace.document);
+        run.path = run.path.max(Some(path));
+        run.header_confirmed |= trace.candidate.is_none() && path == LegacyAnalysisPath::Header;
+    }
+    add_legacy_audit_paths(view, &mut documents, runs)?;
     Ok(documents)
-}
-
-#[derive(Default)]
-struct AuditModelJob {
-    documents: BTreeSet<String>,
-    path: Option<LegacyAnalysisPath>,
 }
 
 fn add_legacy_audit_paths(
     view: &Query<'_>,
     documents: &mut BTreeMap<String, LegacyDictionaryAnalysis>,
+    mut runs: BTreeMap<String, LegacyRunEvidence>,
 ) -> Result<(), SqlError> {
     use crate::modules::audit::{EventFilter, PageSpec, page_events};
 
@@ -164,7 +214,6 @@ fn add_legacy_audit_paths(
         actions: &actions,
         ..EventFilter::default()
     };
-    let mut jobs = BTreeMap::<String, AuditModelJob>::new();
     let mut cursor: Option<(String, u64)> = None;
     loop {
         let events = page_events(
@@ -181,51 +230,48 @@ fn add_legacy_audit_paths(
         cursor = Some((last.time.clone(), last.seq));
         for event in events {
             let field = |key: &str| event.detail.as_ref()?.get(key)?.as_str();
-            let op = field("op");
-            let path = audit_analysis_path(field("task")).max(audit_analysis_path(op));
-            let document = field("document_id")
-                .filter(|id| known_document_id(id))
-                .or_else(|| event.target.as_deref().filter(|id| known_document_id(id)));
-            let document_run = document.is_some() && matches!(op, Some("enqueue" | "run"));
-            if path.is_none() && event.action != "llm_call" && !document_run {
-                continue;
-            }
-            if let Some(job) = field("job_id") {
-                let record = jobs.entry(job.to_owned()).or_default();
-                if let Some(document) = document {
-                    record.documents.insert(document.to_owned());
-                }
+            let path = field("task")
+                .map(LegacyAnalysisPath::from_task)
+                .max(field("op").and_then(audit_operation_path));
+            let targets = [field("document_id"), event.target.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter(|id| known_document_id(id));
+            if let Some(run) = field("job_id") {
+                let record = runs.entry(run.to_owned()).or_default();
+                record.documents.extend(targets.map(str::to_owned));
                 record.path = record.path.max(path);
-            } else if let Some(document) = document {
-                record_analysis(
-                    documents,
-                    document.to_owned(),
-                    path.unwrap_or(LegacyAnalysisPath::Body),
-                );
+                record.header_confirmed |= path == Some(LegacyAnalysisPath::Header);
+            } else {
+                for document in targets {
+                    record_analysis(
+                        documents,
+                        document.to_owned(),
+                        path.unwrap_or(LegacyAnalysisPath::Body),
+                        false,
+                    );
+                }
             }
         }
     }
-    for (id, mut record) in jobs {
-        if let Some(job) = store::job(view, &id)? {
-            record.documents.insert(job.document_id);
-            record.path = record
-                .path
-                .max(audit_analysis_path(Some(job.task.as_str())));
-        } else if record.documents.is_empty()
+    for (id, mut record) in runs {
+        if record.documents.is_empty()
             && let Some(saved) = meta_get(view, &input_key(&id))?
             && let Ok(input) = serde_json::from_str::<Input>(&saved)
         {
-            // 旧审计常只有任务 ID。任务行遗失时，结合尚存的输入修订反查资料。
+            // 任务和候选都没有时，用尚存的输入修订反查可能的资料。
             record
                 .documents
                 .extend(ingest::legacy_model_revision_documents(view, &input.epoch)?);
         }
+        // 只剩候选时，还须有可关联的表头审计才能确认这次任务走表头。
+        let path = if record.header_confirmed && record.path == Some(LegacyAnalysisPath::Header) {
+            LegacyAnalysisPath::Header
+        } else {
+            LegacyAnalysisPath::Body
+        };
         for document in record.documents {
-            record_analysis(
-                documents,
-                document,
-                record.path.unwrap_or(LegacyAnalysisPath::Body),
-            );
+            record_analysis(documents, document, path, false);
         }
     }
     Ok(())
@@ -237,17 +283,14 @@ fn known_document_id(id: &str) -> bool {
     })
 }
 
-fn audit_analysis_path(value: Option<&str>) -> Option<LegacyAnalysisPath> {
-    match value? {
-        "header_map"
-        | "header_template"
-        | "header_cache_reuse"
-        | "header_template_reuse"
-        | "header_template_save" => Some(LegacyAnalysisPath::Header),
-        "block_extract" | "note_extract" | "classify" | "relaxed_judgement" | "hit_judge" => {
-            Some(LegacyAnalysisPath::Body)
-        }
-        _ => None,
+fn audit_operation_path(op: &str) -> Option<LegacyAnalysisPath> {
+    if HEADER_TRACES.audit_operations.contains(&op) || HEADER_TRACES.tasks.contains(&op) {
+        Some(LegacyAnalysisPath::Header)
+    } else if matches!(op, "enqueue" | "run") {
+        // 调度动作没有声明任务种类，沿用能关联的任务或候选；仍拿不准时按正文。
+        None
+    } else {
+        Some(LegacyAnalysisPath::Body)
     }
 }
 
@@ -255,23 +298,13 @@ fn record_analysis(
     documents: &mut BTreeMap<String, LegacyDictionaryAnalysis>,
     document: String,
     path: LegacyAnalysisPath,
+    classified: bool,
 ) {
-    documents
+    let record = documents
         .entry(document)
-        .and_modify(|entry| entry.path = entry.path.max(path))
-        .or_insert(LegacyDictionaryAnalysis {
-            path,
-            classified: false,
-        });
-}
-
-/// 收词相关的历史候选可补充资料枚举。
-pub(crate) fn legacy_dictionary_candidate_documents_after(
-    view: &Query<'_>,
-    after: &str,
-    limit: u32,
-) -> Result<Vec<String>, SqlError> {
-    store::legacy_dictionary_candidate_documents_after(view, after, limit)
+        .or_insert(LegacyDictionaryAnalysis { path, classified });
+    record.path = record.path.max(path);
+    record.classified |= classified;
 }
 
 pub(crate) fn legacy_dictionary_body_candidates(
@@ -280,14 +313,6 @@ pub(crate) fn legacy_dictionary_body_candidates(
     label: &str,
 ) -> Result<Vec<Option<String>>, SqlError> {
     store::legacy_dictionary_body_candidates(view, document, label)
-}
-
-/// 历史分类也算。旧版发布正文时使用的是当时的分类。
-pub(crate) fn legacy_inventory_classification(
-    view: &Query<'_>,
-    document: &str,
-) -> Result<bool, SqlError> {
-    store::legacy_inventory_classification(view, document)
 }
 
 /// 调用方已撤掉资料的最后一个活输入；按文档 ID 取消任务、退役候选。对象、其它资料、全局模板不动。

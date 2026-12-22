@@ -1927,7 +1927,14 @@ fn check_evidence_gate(upgraded: &Upgraded, missing: &str) {
         .iter()
         .find(|row| row["detail"]["module"] == "ext" && row["detail"]["to_version"] == 3)
         .unwrap()["detail"];
-    if matches!(missing, "none" | "header_complete" | "unmatched_audit") {
+    if matches!(
+        missing,
+        "none"
+            | "header_complete"
+            | "unmatched_audit"
+            | "unanalysed_retired"
+            | "candidate_header_audit"
+    ) {
         // 审计只剩任务 ID 且没有映射时，资料落入未分析路径。这是已知代价。
         assert_eq!(detail["model_dictionary_evidence"], "complete", "{missing}");
         assert!(detail.get("model_dictionary_notice").is_none());
@@ -1960,8 +1967,14 @@ fn check_evidence_gate(upgraded: &Upgraded, missing: &str) {
     ];
     let expected = match missing {
         "summary" => [1, 0, 0, 0],
+        "unanalysed_current" => [1, 1, 0, 0],
         "parse_task" | "retired_attempt" | "unanalysed_missing_task" => [0, 1, 0, 0],
-        "classification" | "mixed_classification" | "body_mention" => [0, 0, 1, 0],
+        "classification"
+        | "mixed_classification"
+        | "body_mention"
+        | "unknown_candidate"
+        | "candidate_audit"
+        | "unconfirmed_header_candidate" => [0, 0, 1, 0],
         "collection" | "header_collection" | "header_audit" => [0, 0, 0, 1],
         "call_audit" => [0, 0, 3, 1],
         _ => [0, 0, 1, 1],
@@ -1971,7 +1984,7 @@ fn check_evidence_gate(upgraded: &Upgraded, missing: &str) {
     }
     let (path, label) = if matches!(missing, "header_collection" | "header_audit") {
         ("header", "表头路径")
-    } else if missing == "unanalysed_missing_task" {
+    } else if matches!(missing, "unanalysed_missing_task" | "unanalysed_current") {
         ("unanalysed", "未走模型分析路径")
     } else {
         ("body", "正文路径")
@@ -2083,6 +2096,237 @@ evidence_gate_test!(
 evidence_gate_test!(
     llm_006_log_003_evidence_gate_document_call_audit_without_detail,
     "document_call_audit"
+);
+
+fn seed_conservative_path(db: &Db, case: &str) {
+    seed_evidence_gate(db, "header_complete");
+    if matches!(case, "unanalysed_current" | "unanalysed_retired") {
+        write_fixture(db, AuditAction::Import, |tx| seed_file(tx, AMBIGUOUS_DOC));
+        if case == "unanalysed_retired" {
+            old_delete(db, AMBIGUOUS_DOC);
+        }
+        return;
+    }
+    if matches!(case, "joint_tombstone" | "joint_removed") {
+        write_fixture(db, AuditAction::LlmCall, |tx| {
+            tx.execute("INSERT INTO llm_job(run_id,task,document_id,priority,state,created_hlc,updated_hlc)
+                        VALUES ('old-inventory','classify',?1,1,'done',?2,?2)",
+                       &[LIVE_DOC.into(), tx.hlc_packed().into()])?;
+            tx.execute(
+                r#"INSERT INTO llm_call(call_id,run_id,chunk,attempt,config_name,protocol,model,
+                         kind,template,params,input_sha256,request,output,status,created_hlc)
+                   VALUES ('inventory-call','old-inventory',0,1,'fixture','openai','fixture',
+                           'loopback','classify@1','{}','','','{"category":"inventory"}','ok',?1)"#,
+                &[tx.hlc_packed().into()],
+            )?;
+            Ok(())
+        });
+        write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+            // 新一轮分类没有台账类别，目标词只留在旧正文里。
+            seed_parse_and_classification_evidence(tx, LIVE_DOC)?;
+            tx.execute(
+                "UPDATE llm_candidate SET value='technical' WHERE document_id=?1",
+                &[LIVE_DOC.into()],
+            )?;
+            tx.execute(
+                "UPDATE prs_block SET kind='paragraph', attrs=NULL, parent_seq=NULL, text=?2
+                        WHERE document_id=?1 AND seq=2",
+                &[LIVE_DOC.into(), DELETED.into()],
+            )?;
+            tx.execute(
+                "DELETE FROM ext_mention WHERE document_id=?1",
+                &[LIVE_DOC.into()],
+            )?;
+            if case == "joint_tombstone" {
+                old_analysis_candidate(tx, "block_extract", "entity", true)?;
+            }
+            Ok(())
+        });
+        return;
+    }
+    write_fixture(db, AuditAction::LlmQueueChange, |tx| {
+        if !matches!(
+            case,
+            "unknown_candidate"
+                | "candidate_audit"
+                | "candidate_header_audit"
+                | "unconfirmed_header_candidate"
+        ) {
+            tx.execute(
+                "DELETE FROM llm_job WHERE document_id=?1",
+                &[LIVE_DOC.into()],
+            )?;
+            tx.execute(
+                "DELETE FROM ext_mention WHERE document_id=?1",
+                &[LIVE_DOC.into()],
+            )?;
+        }
+        match case {
+            "queued_judgement" | "future_task" => {
+                let task = if case == "queued_judgement" {
+                    "hit_judge"
+                } else {
+                    "future_task"
+                };
+                tx.execute("INSERT INTO llm_job(run_id,task,document_id,priority,state,created_hlc,updated_hlc)
+                            VALUES ('queued-analysis',?1,?2,1,'queued',?3,?3)",
+                           &[task.into(), LIVE_DOC.into(), tx.hlc_packed().into()])?;
+            }
+            "partial_judgement" | "retained_judgement" => {
+                old_analysis_candidate(tx, "hit_judge", "hit_judgement", false)?;
+            }
+            "unknown_candidate" => old_analysis_candidate(tx, "header_map", "future_kind", false)?,
+            "candidate_audit" | "candidate_header_audit" | "unconfirmed_header_candidate" => {
+                old_analysis_candidate(tx, "header_map", "column", false)?
+            }
+            _ => unreachable!("未知升级夹具"),
+        }
+        Ok(())
+    });
+    if matches!(
+        case,
+        "partial_judgement" | "retained_judgement" | "candidate_audit" | "candidate_header_audit"
+    ) {
+        write_fixture(db, AuditAction::LlmCall, |tx| {
+            let detail = crate::infra::db::AuditDetail::new()
+                .id("job_id", "orphan-analysis")
+                .label("status", "ok");
+            tx.set_detail(match case {
+                "candidate_audit" => detail.label("task", "hit_judge"),
+                "candidate_header_audit" => detail.label("task", "header_map"),
+                _ => detail,
+            });
+            Ok(())
+        });
+    }
+    if matches!(case, "partial_judgement" | "retained_judgement") {
+        write_fixture(db, AuditAction::LlmCall, |tx| {
+            // 旧审计只记任务 ID；第二批结果区分任务部分失败和完整成功。
+            let status = if case == "partial_judgement" {
+                "invalid_output"
+            } else {
+                "ok"
+            };
+            tx.set_detail(
+                crate::infra::db::AuditDetail::new()
+                    .id("job_id", "orphan-analysis")
+                    .label("status", status),
+            );
+            Ok(())
+        });
+    }
+}
+
+fn old_analysis_candidate(
+    tx: &mut Tx<'_>,
+    task: &str,
+    kind: &str,
+    tombstone: bool,
+) -> Result<(), SqlError> {
+    let stamp = tx.hlc_packed();
+    let client = tx.client_id().to_owned();
+    tx.execute(
+        "INSERT INTO llm_candidate(candidate_id,run_id,call_id,document_id,task,kind,label,value,
+                 state,config_name,model,template,created_by,created_hlc,deleted)
+         VALUES('analysis-evidence','orphan-analysis','fixture-call',?1,?2,?3,'person',?4,
+                'accepted','fixture','fixture','fixture',?5,?6,?7)",
+        &[
+            LIVE_DOC.into(),
+            task.into(),
+            kind.into(),
+            DELETED.into(),
+            client.as_str().into(),
+            stamp.into(),
+            tombstone.into(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn check_conservative_path(upgraded: &Upgraded, case: &str) {
+    if matches!(case, "joint_tombstone" | "joint_removed") {
+        let engine = upgraded.env.engine();
+        let audit = command(
+            &engine,
+            "log.query",
+            json!({"project":upgraded.project_id,"action":["db_migrate"]}),
+        );
+        let ext = audit["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["detail"]["module"] == "ext" && row["detail"]["to_version"] == 3)
+            .unwrap();
+        assert_eq!(ext["detail"]["model_dictionary_evidence"], "complete");
+        let rows = upgraded.session.db.read(states).unwrap();
+        assert!(
+            rows.contains(&(DELETED.into(), true, Some("来源未知".into()))),
+            "逐词重放必须核对曾经分析过的正文：{case}"
+        );
+        assert_hits(
+            &engine,
+            upgraded,
+            &format!("{DELETED}\n{CONTROL}"),
+            &[CONTROL, DELETED],
+        );
+    } else {
+        check_evidence_gate(upgraded, case);
+    }
+}
+
+macro_rules! conservative_path_test {
+    ($name:ident, $case:literal) => {
+        #[test]
+        fn $name() {
+            super::run_point_with_legacy(
+                OLD,
+                Some(|db, _, _, _| seed_conservative_path(db, $case)),
+                Some(|upgraded| check_conservative_path(upgraded, $case)),
+                None,
+                None,
+            );
+        }
+    };
+}
+
+conservative_path_test!(llm_006_conservative_path_joint_tombstone, "joint_tombstone");
+conservative_path_test!(llm_006_conservative_path_joint_removed, "joint_removed");
+conservative_path_test!(
+    llm_006_conservative_path_partial_judgement,
+    "partial_judgement"
+);
+conservative_path_test!(
+    llm_006_conservative_path_retained_judgement,
+    "retained_judgement"
+);
+conservative_path_test!(
+    llm_006_conservative_path_queued_judgement,
+    "queued_judgement"
+);
+conservative_path_test!(llm_006_conservative_path_future_task, "future_task");
+conservative_path_test!(
+    llm_006_conservative_path_unknown_candidate,
+    "unknown_candidate"
+);
+conservative_path_test!(
+    llm_006_log_003_conservative_path_candidate_audit,
+    "candidate_audit"
+);
+conservative_path_test!(
+    llm_006_log_003_conservative_path_candidate_header_audit,
+    "candidate_header_audit"
+);
+conservative_path_test!(
+    llm_006_conservative_path_unconfirmed_header_candidate,
+    "unconfirmed_header_candidate"
+);
+conservative_path_test!(
+    llm_006_conservative_path_unanalysed_current,
+    "unanalysed_current"
+);
+conservative_path_test!(
+    llm_006_conservative_path_unanalysed_retired,
+    "unanalysed_retired"
 );
 
 fn seed_screenshot_before_upgrade(db: &Db, retain: bool) {

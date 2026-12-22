@@ -31,8 +31,7 @@ mod lifecycle;
 pub(crate) use lifecycle::cancel_document;
 pub(crate) use lifecycle::{
     LegacyAnalysisPath, LegacyDictionaryJob, legacy_dictionary_analysis,
-    legacy_dictionary_body_candidates, legacy_dictionary_candidate_documents_after,
-    legacy_dictionary_jobs, legacy_inventory_classification,
+    legacy_dictionary_body_candidates, legacy_dictionary_jobs,
 };
 pub(crate) mod hw;
 mod net;
