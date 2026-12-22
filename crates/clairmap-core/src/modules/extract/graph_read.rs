@@ -418,6 +418,27 @@ pub(crate) fn risk_account_mentions(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn set_risk_mention_fixture(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    retired: bool,
+    example: bool,
+    partial: bool,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE ext_mention SET deleted=?2,example=?3,partial=?4
+         WHERE document_id=?1 AND entity_type='account'",
+        &[
+            document.into(),
+            retired.into(),
+            example.into(),
+            partial.into(),
+        ],
+    )?;
+    Ok(())
+}
+
 /// 核对抽取、图谱的规则指纹时使用登记元数据。
 /// 摘要覆盖已登记内容；修订还区分被替换、停用再启用以及恢复旧快照的情形。
 pub(super) fn rule_inputs(

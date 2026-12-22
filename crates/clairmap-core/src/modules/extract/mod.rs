@@ -84,6 +84,8 @@ pub(crate) use self::dict::{
     DictAdminError, import_dict, list as dict_list, remove_dict, resume_model_dictionary,
     revoke_model_dictionary,
 };
+#[cfg(test)]
+pub(crate) use self::graph_read::set_risk_mention_fixture;
 pub(crate) use self::graph_read::{
     EvidenceLocation, GraphInput, GraphMention, complete_graph_input,
     complete_rule_input as complete_rule_snapshot, evidence_at_block, evidence_location,

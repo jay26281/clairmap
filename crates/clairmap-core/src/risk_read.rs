@@ -334,11 +334,10 @@ mod tests {
 
     #[test]
     fn grf_002_account_support_query_pages_and_filters_current_proofs() {
-        use crate::{
-            infra::db::OpSpec,
-            modules::ingest::{self, DocumentVisibility, test_support::TestProject},
+        use crate::modules::ingest::{
+            self, DocumentVisibility,
+            test_support::{TestProject, write_tx},
         };
-        use clairmap_contracts::audit::AuditAction;
         use serde_json::json;
 
         let p = TestProject::new();
@@ -396,65 +395,37 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(read(), (1, 260), "支持跨页时须全部读到");
-        let write = |sql: &str| {
-            p.session
-                .db
-                .write(
-                    OpSpec::new(AuditAction::GraphProject, p.session.via),
-                    |tx| {
-                        tx.execute(sql, &[first.as_str().into()])?;
-                        Ok::<_, SqlError>(())
-                    },
-                )
-                .unwrap();
-        };
-        for (label, change, restore) in [
-            (
-                "退役支持",
-                "UPDATE ers_entity_mention SET deleted=1 WHERE document_id=?1",
-                "UPDATE ers_entity_mention SET deleted=0 WHERE document_id=?1",
-            ),
-            (
-                "解析代次不符",
-                "UPDATE ers_entity_mention SET evidence_generation=2 WHERE document_id=?1",
-                "UPDATE ers_entity_mention SET evidence_generation=1 WHERE document_id=?1",
-            ),
-            (
-                "载荷修订不符",
-                "UPDATE ers_entity_mention SET payload_revision=payload_revision+1 WHERE document_id=?1",
-                "UPDATE ers_entity_mention SET payload_revision=payload_revision-1 WHERE document_id=?1",
-            ),
-            (
-                "退役提及",
-                "UPDATE ext_mention SET deleted=1 WHERE document_id=?1",
-                "UPDATE ext_mention SET deleted=0 WHERE document_id=?1",
-            ),
-            (
-                "示例提及",
-                "UPDATE ext_mention SET example=1 WHERE document_id=?1",
-                "UPDATE ext_mention SET example=0 WHERE document_id=?1",
-            ),
-            (
-                "不完整提及",
-                "UPDATE ext_mention SET partial=1 WHERE document_id=?1",
-                "UPDATE ext_mention SET partial=0 WHERE document_id=?1",
-            ),
+        for (label, retired, generation, revision_delta) in [
+            ("退役支持", true, 1, 0),
+            ("解析代次不符", false, 2, 0),
+            ("载荷修订不符", false, 1, 1),
         ] {
-            write(change);
+            write_tx(&p.session, |tx| {
+                resolve::set_risk_support_fixture(tx, &first, retired, generation, revision_delta)
+            });
             assert_eq!(read(), (0, 260), "{label}不能提供账号值");
-            write(restore);
+            write_tx(&p.session, |tx| {
+                resolve::set_risk_support_fixture(tx, &first, false, 1, -revision_delta)
+            });
+        }
+        for (label, retired, example, partial) in [
+            ("退役提及", true, false, false),
+            ("示例提及", false, true, false),
+            ("不完整提及", false, false, true),
+        ] {
+            write_tx(&p.session, |tx| {
+                extract::set_risk_mention_fixture(tx, &first, retired, example, partial)
+            });
+            assert_eq!(read(), (0, 260), "{label}不能提供账号值");
+            write_tx(&p.session, |tx| {
+                extract::set_risk_mention_fixture(tx, &first, false, false, false)
+            });
         }
         assert_eq!(read(), (1, 260));
-        p.session
-            .db
-            .write(
-                OpSpec::new(AuditAction::DocumentDelete, p.session.via),
-                |tx| {
-                    ingest::retire_visibility(tx, &first, DocumentVisibility::History)?;
-                    graph::invalidate_historical_document(tx, &first)
-                },
-            )
-            .unwrap();
+        write_tx(&p.session, |tx| {
+            ingest::retire_visibility(tx, &first, DocumentVisibility::History)?;
+            graph::invalidate_historical_document(tx, &first)
+        });
         assert_eq!(read(), (0, 260), "历史资料不能提供账号值");
     }
 }

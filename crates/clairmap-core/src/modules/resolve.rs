@@ -46,6 +46,16 @@ pub(crate) use split_successor::{REASSIGNED_ID_ADVICE, SplitId, check_split_id};
 #[cfg(test)]
 pub(crate) use split_successor_tests::{split_pair, split_pair_losing_successor};
 #[cfg(test)]
+pub(crate) fn set_risk_support_fixture(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    retired: bool,
+    generation: u32,
+    revision_delta: i64,
+) -> Result<(), crate::infra::db::SqlError> {
+    store::set_risk_support_fixture(tx, document, retired, generation, revision_delta)
+}
+#[cfg(test)]
 pub(crate) use test_support::{FIXTURE_LEGACY, seed_named_peer, seed_read_fixture, seed_read_peer};
 
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {

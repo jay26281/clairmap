@@ -322,6 +322,27 @@ pub(super) fn risk_account_supports(
     )
 }
 
+#[cfg(test)]
+pub(super) fn set_risk_support_fixture(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    retired: bool,
+    generation: u32,
+    revision_delta: i64,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE ers_entity_mention SET deleted=?2,evidence_generation=?3,
+                payload_revision=payload_revision+?4 WHERE document_id=?1",
+        &[
+            document.into(),
+            retired.into(),
+            generation.into(),
+            revision_delta.into(),
+        ],
+    )?;
+    Ok(())
+}
+
 pub(super) fn risk_legacy(view: &Query<'_>, ids: &str) -> Result<Vec<(String, String)>, SqlError> {
     view.query_all(
         "SELECT DISTINCT e.canonical_id,a.legacy_id
