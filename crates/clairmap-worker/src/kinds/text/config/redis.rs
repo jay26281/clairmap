@@ -92,8 +92,9 @@ pub(super) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             out.coverage.mark(start..value_start);
             common::emit_leaf(out, lines, &path, value, value_start, end);
         } else {
-            // 注释计入源文覆盖。模板里的说明和示例不进入抽取。
-            out.coverage.mark(start..end);
+            let comment = line[1..].trim_start();
+            out.coverage.mark(start..start + 1);
+            out.comment(comment, end - comment.len(), end, lines);
         }
     })
 }

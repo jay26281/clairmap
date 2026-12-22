@@ -137,7 +137,7 @@ fn ing_010_redis_utf16_bom_and_mixed_newlines() {
         .chain(text.encode_utf16().flat_map(u16::to_be_bytes))
         .collect();
     for input in [&le, &be] {
-        assert_slices(input, text, &[2, 3, 4, 5]);
+        assert_slices(input, text, &[1, 2, 3, 4, 5]);
     }
 }
 

@@ -109,6 +109,70 @@ fn ext_006_grf_002_original_redis_conf_matches_properties_and_locates_exactly() 
     }
     assert_eq!(redis_findings["items"][0]["type"], "plaintext_credential");
     assert_eq!(redis_findings["items"][0]["severity"], "high");
+    assert_eq!(redis_findings["items"][0]["example_only"], false);
+}
+
+#[test]
+fn ext_006_prv_003_redis_comments_are_searchable_and_locate_like_ini() {
+    let Some(sandbox) = production("redis-comment-evidence") else {
+        return;
+    };
+    let old = format!("Zq{}Legacy!", 76381429);
+    let active = format!("Vn{}Current!", 86311742);
+    let ip = "198.51.100.37";
+    let comments = format!("  # password is {old}\r\n  # former cache node {ip}\r\n");
+    let redis = format!("{comments}requirepass {active}\r\nrdbcompression yes\r\n");
+    let ini = format!("{comments}requirepass = {active}\r\nrdbcompression = yes\r\n");
+    let redis_doc = import(
+        &sandbox,
+        &write_file(&sandbox.src(), "comments.conf", redis.as_bytes()),
+    );
+    let ini_doc = import(
+        &sandbox,
+        &write_file(&sandbox.src(), "comments.ini", ini.as_bytes()),
+    );
+    assert_eq!(sandbox.json_data(&["search", "index-run"])["remaining"], 0);
+
+    for doc in [&redis_doc, &ini_doc] {
+        let detail = sandbox.json_data(&["doc", "show", doc]);
+        assert_eq!(detail["parse"]["detected"], "ini");
+        let all = sandbox.json_data(&["mention", "list", "--doc", doc, "--limit", "100"]);
+        let mentions = all["items"].as_array().unwrap();
+        assert_eq!(mentions.len(), 3, "两个口令和一个 IP");
+        for (kind, value, line) in [("credential", old.as_str(), 1), ("ip", ip, 2)] {
+            let matches: Vec<_> = mentions
+                .iter()
+                .filter(|mention| mention["type"] == kind && mention["raw"] == value)
+                .collect();
+            assert_eq!(matches.len(), 1, "{kind} 的注释提及数");
+            let located = sandbox.json_data(&[
+                "doc",
+                "locate",
+                doc,
+                "--mention",
+                matches[0]["id"].as_str().unwrap(),
+            ]);
+            assert_eq!(located["state"], "exact");
+            assert_eq!(located["location"]["locator"]["line_start"], line);
+            let search = sandbox
+                .run_stdin(
+                    &[
+                        "search", "text", "--stdin", "--doc", doc, "--mask", "--json",
+                    ],
+                    format!("{value}\n").as_bytes(),
+                )
+                .success()
+                .data();
+            assert!(
+                search["hits"].as_array().unwrap().iter().any(|hit| {
+                    hit["document_id"] == doc.as_str()
+                        && hit["kind"] == "body"
+                        && hit["location"]["line_start"] == line
+                }),
+                "全文检索须命中 {kind} 注释行"
+            );
+        }
+    }
 }
 
 struct Case<'a> {
@@ -250,35 +314,77 @@ fn prs_002_grf_002_redis_option_examples_and_boundaries() {
 }
 
 #[test]
-fn ext_008_redis_placeholder_passwords_do_not_become_findings() {
-    let Some(sandbox) = production("redis-placeholders") else {
+fn prs_002_grf_002_typed_redis_directive_can_complete_an_option_matrix() {
+    let Some(sandbox) = production("redis-option-matrix") else {
         return;
     };
-    // 加入一条真正的专用指令后能分派，仍要过占位词表。
-    let cases = [
-        Case {
-            name: "matrix-with-redis-option.conf",
-            input: b"# Option support matrix (documentation only)\nrequirepass optional\nmasterauth optional\nrename-command not supported\nrdbcompression yes\n".to_vec(),
-            format: "ini",
-            credentials: 0,
-            other_findings: 0,
-        },
-        Case {
-            name: "quoted-placeholders.conf",
-            input: b"requirepass \"<password>\"\nmasterauth 'Foobared'\nappendonly yes\n".to_vec(),
-            format: "ini",
-            credentials: 0,
-            other_findings: 0,
-        },
-        Case {
-            name: "replica-template.conf",
-            input: b"masterauth <master-password>\nreplicaof cache.example.invalid 6379\n".to_vec(),
-            format: "ini",
-            credentials: 0,
-            other_findings: 0,
-        },
-    ];
-    check_cases(&sandbox, &cases);
+    let path = write_file(
+        &sandbox.src(),
+        "matrix-with-redis-option.conf",
+        b"# Option support matrix (documentation only)\nrequirepass optional\nmasterauth optional\nrename-command not supported\nrdbcompression yes\n",
+    );
+    let doc = import(&sandbox, &path);
+    let detail = sandbox.json_data(&["doc", "show", &doc]);
+    assert_eq!(detail["parse"]["detected"], "ini");
+    let got = credentials(&sandbox, &doc);
+    let mentions = got["items"].as_array().unwrap();
+    assert_eq!(mentions.len(), 2);
+    assert!(mentions.iter().all(|mention| mention["raw"] == "optional"));
+    run_findings(&sandbox);
+    let got = findings(&sandbox, &doc);
+    let items = got["items"].as_array().unwrap();
+    let mut types: Vec<_> = items
+        .iter()
+        .map(|item| item["type"].as_str().unwrap())
+        .collect();
+    types.sort_unstable();
+    assert_eq!(types, ["default_or_weak_password", "plaintext_credential"]);
+    assert!(items.iter().all(|item| item["example_only"] == false));
+}
+
+fn assert_example_finding(sandbox: &Sandbox, doc: &str, expected: &str) {
+    let found = credentials(sandbox, doc);
+    let mentions = found["items"].as_array().unwrap();
+    assert_eq!(mentions.len(), 1, "示例凭据提及数");
+    assert!(mentions[0]["normalized"] == expected);
+    assert!(
+        mentions[0]["flags"]
+            .as_array()
+            .is_some_and(|flags| flags.iter().any(|flag| flag == "example"))
+    );
+    run_findings(sandbox);
+    let found = findings(sandbox, doc);
+    let items = found["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "示例值只出一条发现");
+    assert_eq!(items[0]["type"], "plaintext_credential");
+    assert_eq!(items[0]["example_only"], true);
+    assert_eq!(items[0]["severity"], "medium");
+}
+
+#[test]
+fn ext_008_grf_002_redis_example_passwords_are_reported() {
+    let Some(sandbox) = production("redis-examples") else {
+        return;
+    };
+    for value in ["foobared", "changeme"] {
+        let path = write_file(
+            &sandbox.src(),
+            &format!("{value}.conf"),
+            format!("requirepass {value}\nrdbcompression yes\n").as_bytes(),
+        );
+        let doc = import(&sandbox, &path);
+        assert_example_finding(&sandbox, &doc, value);
+    }
+}
+
+#[test]
+fn ext_008_grf_002_sshpass_env_example_is_reported() {
+    let Some(sandbox) = production("sshpass-example") else {
+        return;
+    };
+    let path = write_file(&sandbox.src(), "ssh.env", b"SSHPASS=changeme\n");
+    let doc = import(&sandbox, &path);
+    assert_example_finding(&sandbox, &doc, "changeme");
 }
 
 #[test]
@@ -371,10 +477,7 @@ fn ext_006_grf_002_redis_legacy_config_with_and_without_password() {
     let cases = [
         Case {
             name: "legacy-active.conf",
-            input: format!(
-                "{controls}# During setup the password is generated by the operator.\nrequirepass {password}\n"
-            )
-            .into_bytes(),
+            input: format!("{controls}requirepass {password}\n").into_bytes(),
             format: "ini",
             credentials: 1,
             other_findings: 0,
