@@ -209,6 +209,254 @@ fn import_note(sandbox: &Sandbox, name: &str, secret: &str) -> String {
         .to_owned()
 }
 
+struct AccountEvidence {
+    id: String,
+    mention: String,
+    label: String,
+}
+
+fn account_in_document(sandbox: &Sandbox, document: &str) -> AccountEvidence {
+    let list = sandbox.json_data(&["entity", "list", "--doc", document, "--type", "account"]);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    let entity = &list["items"][0];
+    let id = entity["id"].as_str().unwrap().to_owned();
+    let detail = sandbox.json_data(&["entity", "show", &id]);
+    let mention = detail["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            e["document_id"] == document && e["retired"] == false && e["unavailable"] == false
+        })
+        .expect("当前账号应有可定位的资料证据");
+    AccountEvidence {
+        id,
+        mention: mention["mention_id"].as_str().unwrap().to_owned(),
+        label: entity["label"].as_str().unwrap().to_owned(),
+    }
+}
+
+fn active_findings(sandbox: &Sandbox, kind: &str) -> Value {
+    sandbox.json_data(&["finding", "list", "--type", kind])["items"].clone()
+}
+
+fn recompute_findings(sandbox: &Sandbox, all: bool) {
+    let mut args = vec!["finding", "run"];
+    if all {
+        args.push("--all");
+    }
+    assert_eq!(sandbox.json_data(&args)["caught_up"], true);
+}
+
+fn import_account(sandbox: &Sandbox, name: &str, user: &str, password: &str) -> String {
+    let path = sandbox.src().join(name);
+    let fixture = serde_json::json!({
+        "note": "测试样本·虚拟数据",
+        "username": user,
+        "password": password,
+    });
+    std::fs::write(&path, fixture.to_string()).expect("写虚构账号资料");
+    let result = sandbox.json_data(&["import", "--no-ocr", "--until", "graph", &path_arg(&path)]);
+    assert_eq!(result["parse"]["done"], 1);
+    result["items"][0]["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn merge_then_split_account(sandbox: &Sandbox, moved: &AccountEvidence, stays: &AccountEvidence) {
+    let merge = sandbox.json_data(&["entity", "merge", &moved.id, &stays.id]);
+    recompute_findings(sandbox, false);
+    let merged = merge["canonical_entity_ids"][0].as_str().unwrap();
+    sandbox.json_data(&["entity", "split", merged, "--mention", &moved.mention]);
+    recompute_findings(sandbox, false);
+}
+
+fn write_current_account(sandbox: &Sandbox, args: &[&str]) -> Value {
+    let mut command = args.to_vec();
+    command.push("--json");
+    let result = sandbox.run(&command);
+    if result.code == 0 {
+        return result.data();
+    }
+    let reply = result.envelope();
+    assert_eq!(reply["error"]["code"], "ENTITY_ID_SPLIT");
+    assert_eq!(
+        reply["error"]["advice"]["params"]["can_confirm_current"],
+        true
+    );
+    // 调用者刚用当前证据核对了操作对象，可以显式确认当前一方。
+    command.push("--current");
+    sandbox.run(&command).success().data()
+}
+
+#[test]
+fn grf_002_privileged_account_name_follows_its_split_evidence() {
+    let Some(sandbox) = production("split-privileged") else {
+        return;
+    };
+    let admin = import_account(&sandbox, "admin.json", "admin", "Fict!4t1r9-zHx8");
+    let other = import_account(&sandbox, "operator.json", "operator", "Fict!9j6n2-eQx3");
+    let moved = account_in_document(&sandbox, &admin);
+    let stays = account_in_document(&sandbox, &other);
+    let kind = "privileged_account_exposure";
+    let assert_admin = |expected: &AccountEvidence| {
+        let current = active_findings(&sandbox, kind);
+        assert_eq!(current.as_array().unwrap().len(), 1);
+        assert_eq!(current[0]["subkind"], "with_secret");
+        assert_eq!(current[0]["subject"]["entity_id"], expected.id);
+    };
+    recompute_findings(&sandbox, true);
+    assert_admin(&moved);
+    merge_then_split_account(&sandbox, &moved, &stays);
+    let current = account_in_document(&sandbox, &admin);
+    assert_ne!(current.id, moved.id);
+    assert_admin(&current);
+}
+
+#[test]
+fn grf_002_weak_password_uses_the_current_account_after_split() {
+    let Some(sandbox) = production("split-weak-password") else {
+        return;
+    };
+    let same = "reviewer-77mx";
+    let doc = import_account(&sandbox, "same.json", same, same);
+    let other = import_account(&sandbox, "different.json", "operator", "Fict!9j6n2-eQx3");
+    let moved = account_in_document(&sandbox, &doc);
+    let stays = account_in_document(&sandbox, &other);
+    let kind = "default_or_weak_password";
+    recompute_findings(&sandbox, true);
+    let original = active_findings(&sandbox, kind);
+    assert_eq!(original.as_array().unwrap().len(), 1);
+    assert_eq!(original[0]["subkind"], "equals_account");
+    merge_then_split_account(&sandbox, &moved, &stays);
+    let current = active_findings(&sandbox, kind);
+    assert_eq!(current.as_array().unwrap().len(), 1);
+    assert_eq!(original[0]["id"], current[0]["id"]);
+    assert_eq!(current[0]["subkind"], "equals_account");
+}
+
+#[test]
+fn grf_002_grf_008_reuse_returns_after_splitting_either_account_twice() {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/risk-samples/password_reuse");
+    let paths = ["positive-0-a.json", "positive-0-b.json"].map(|name| root.join(name));
+    for split_representative in [false, true] {
+        let Some(sandbox) = production("split-reuse") else {
+            return;
+        };
+        // 两组反转导入和合并次序。按实际代表成员选择搬移方向。
+        let mut order = [&paths[0], &paths[1]];
+        if split_representative {
+            order.reverse();
+        }
+        let documents = order.map(|path| {
+            let result =
+                sandbox.json_data(&["import", "--no-ocr", "--until", "graph", &path_arg(path)]);
+            assert_eq!(result["parse"]["done"], 1);
+            result["items"][0]["document_id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        });
+        let accounts = documents
+            .each_ref()
+            .map(|doc| account_in_document(&sandbox, doc));
+        recompute_findings(&sandbox, true);
+        let kind = "password_reuse";
+        let initial = active_findings(&sandbox, kind);
+        assert_eq!(initial.as_array().unwrap().len(), 1);
+        assert_eq!(initial[0]["subkind"], "cross_account");
+        let finding_id = initial[0]["id"].as_str().unwrap();
+        let mut endpoints = [&accounts[0].id, &accounts[1].id];
+        let mut fresh_id;
+        let mut moved = 0;
+        for round in 0..2 {
+            let merge =
+                write_current_account(&sandbox, &["entity", "merge", endpoints[0], endpoints[1]]);
+            let merged = merge["canonical_entity_ids"][0].as_str().unwrap();
+            recompute_findings(&sandbox, false);
+            assert_eq!(active_findings(&sandbox, kind).as_array().unwrap().len(), 0);
+            let gone = sandbox.json_data(&["finding", "show", finding_id]);
+            assert_eq!(gone["finding"]["state"], "gone");
+            assert_eq!(
+                gone["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e["retired"] == true)
+                    .count(),
+                6
+            );
+
+            if round == 0 {
+                let representative = accounts.iter().position(|a| a.id == merged).unwrap();
+                moved = if split_representative {
+                    representative
+                } else {
+                    1 - representative
+                };
+            }
+            let receipt = write_current_account(
+                &sandbox,
+                &[
+                    "entity",
+                    "split",
+                    merged,
+                    "--mention",
+                    &accounts[moved].mention,
+                ],
+            );
+            fresh_id = receipt["canonical_entity_ids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find_map(|id| id.as_str().filter(|id| *id != merged))
+                .unwrap()
+                .to_owned();
+            endpoints = [&accounts[1 - moved].id, &fresh_id];
+            for all in [false, true] {
+                recompute_findings(&sandbox, all);
+                let current = active_findings(&sandbox, kind);
+                assert_eq!(
+                    current.as_array().unwrap().len(),
+                    1,
+                    "第 {} 轮拆分后应恢复口令复用",
+                    round + 1
+                );
+                assert_eq!(current[0]["id"], finding_id);
+                let show = sandbox.json_data(&["finding", "show", finding_id]);
+                assert_eq!(
+                    show["evidence"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|e| e["retired"] == false && e["unavailable"] == false)
+                        .count(),
+                    6
+                );
+                let impact = show["impact"].as_array().unwrap();
+                assert_eq!(
+                    impact
+                        .iter()
+                        .filter(|item| item["reference"]["role"] == "account")
+                        .count(),
+                    2
+                );
+                for (i, doc) in documents.iter().enumerate() {
+                    let current = account_in_document(&sandbox, doc);
+                    assert!(
+                        impact
+                            .iter()
+                            .any(|item| item["reference"]["id"] == current.id
+                                && item["label"] == accounts[i].label)
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn grf_008_plt_019_pipeline_refreshes_findings_after_entity_reject_and_reparse() {
     let Some(sandbox) = production("findings-reject") else {

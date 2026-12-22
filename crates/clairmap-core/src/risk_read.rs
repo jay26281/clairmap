@@ -23,7 +23,9 @@ mod tests {
     use super::*;
     use crate::infra::crypto::keystore::Secret32;
     use crate::infra::ids::HmacIds;
+    use clairmap_contracts::common::Span;
     use clairmap_contracts::finding::{AnchorKind, FindingType};
+    use clairmap_contracts::ontology::RelationType;
     use clairmap_rules::pack::PackOrigin;
     use clairmap_rules::risk::{BUILTIN_RISK_PACK, detect, load_risk_pack, stable_finding_id};
 
@@ -87,9 +89,201 @@ mod tests {
                 .unwrap()
         );
     }
+
+    fn account(canonical: &str, old_value: Option<&str>) -> Entity {
+        Entity {
+            canonical: canonical.into(),
+            kind: EntityType::Account,
+            value: old_value.map(str::to_owned),
+            attributes: Vec::new(),
+            rejected: false,
+        }
+    }
+
+    fn support(id: &str, document: &str, basis: &str, value: &str) -> Mention {
+        Mention {
+            row: GraphMention {
+                id: id.into(),
+                document_id: document.into(),
+                block_id: id.into(),
+                span: Span { start: 0, end: 4 },
+                parts: Vec::new(),
+                entity_type: EntityType::Account,
+                raw: String::new(),
+                normalized: Some(value.into()),
+                canon_v: Some(1),
+                attributes: Vec::new(),
+                parent_id: None,
+                confidence: 0.9,
+                source: Source::Rule,
+                created_hlc: 0,
+                revision: 0,
+                revision_by: String::new(),
+                retired: false,
+                example: false,
+                partial: false,
+                unbound: false,
+            },
+            entity: Some(basis.into()),
+            revision: EvidenceRevision {
+                hlc: Hlc {
+                    wall_ms: 0,
+                    counter: 0,
+                },
+                client_id: String::new(),
+            },
+            hidden: None,
+            block: EvidenceBlock::Body,
+            origin: TextOrigin::Native,
+            eligible: true,
+        }
+    }
+
+    fn account_value_is(snapshot: &RiskSnapshot, id: &str, expected: Option<&str>) {
+        snapshot.with_facts(&Dictionaries::default(), |reader| {
+            assert!(
+                reader
+                    .facts()
+                    .entities
+                    .iter()
+                    .any(|e| e.basis_id == id && e.value == expected)
+            );
+        });
+    }
+
+    #[test]
+    fn grf_002_current_account_values_are_independent_of_snapshot_and_member_order() {
+        for (left, right) in [("member-1", "member-2"), ("member-2", "member-1")] {
+            let part = |id, document, member: &str, value| RiskSnapshot {
+                entities: BTreeMap::from([
+                    ("root".into(), account("root", Some("old-user@host"))),
+                    (member.into(), account("root", Some(value))),
+                ]),
+                mentions: vec![support(id, document, member, value)],
+                ..RiskSnapshot::default()
+            };
+            for reverse in [false, true] {
+                let mut a = part("first", "doc-a", left, "current-user@host");
+                let mut b = part("second", "doc-b", right, "other-user@host");
+                if reverse {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                a.include(b);
+                let mut unknown = support("unknown", "doc-0", "root", "?doc:doc-0#uncertain-user");
+                unknown.row.confidence = 1.0;
+                a.mentions.push(unknown);
+                account_value_is(&a, "root", Some("current-user@host"));
+                account_value_is(&a, left, Some("current-user@host"));
+                account_value_is(&a, right, Some("other-user@host"));
+                let mut own = support("third", "doc-c", "root", "old-user@host");
+                own.row.confidence = 0.7;
+                a.mentions.push(own);
+                account_value_is(&a, "root", Some("old-user@host"));
+            }
+        }
+    }
+
+    fn reuse_with_account_support(right: Mention) -> RiskSnapshot {
+        let secret = "shared-credential";
+        let credential = |id, doc| {
+            let mut m = support(id, doc, secret, "");
+            m.row.entity_type = EntityType::Credential;
+            m.row.normalized = None;
+            m.row.attributes.push(AttributePair {
+                name: "credential_kind".into(),
+                value: "password".into(),
+            });
+            m
+        };
+        let relation = |id: &str, account: &str, document: &str| Relation {
+            row: RelationSummary {
+                id: id.into(),
+                relation_type: RelationType::UsesCredential,
+                from: RelationEndpoint {
+                    id: account.into(),
+                    entity_type: EntityType::Account,
+                    label: String::new(),
+                    normalized: None,
+                },
+                to: RelationEndpoint {
+                    id: secret.into(),
+                    entity_type: EntityType::Credential,
+                    label: String::new(),
+                    normalized: None,
+                },
+                state: Status::Candidate,
+                sources: vec![Source::Rule],
+                confidence: 0.9,
+                confidence_evidence: None,
+                cross_document: None,
+                records: Vec::new(),
+                evidence_count: 1,
+                base_edge_count: None,
+                retired: false,
+            },
+            documents: vec![document.into()],
+            attributes: Vec::new(),
+        };
+        let mut secret_entity = account(secret, None);
+        secret_entity.kind = EntityType::Credential;
+        RiskSnapshot {
+            entities: BTreeMap::from([
+                ("left".into(), account("left", Some("?doc:doc-a#same-user"))),
+                (
+                    "right".into(),
+                    account("right", Some("?doc:doc-b#old-user")),
+                ),
+                (secret.into(), secret_entity),
+            ]),
+            mentions: vec![
+                support("left-support", "doc-a", "left", "?doc:doc-a#same-user"),
+                right,
+                credential("secret-a", "doc-a"),
+                credential("secret-b", "doc-b"),
+            ],
+            relations: vec![
+                relation("rel-a", "left", "doc-a"),
+                relation("rel-b", "right", "doc-b"),
+            ],
+            documents: vec!["doc-a".into(), "doc-b".into()],
+            ..RiskSnapshot::default()
+        }
+    }
+
+    fn assert_no_cross_account_reuse(snapshot: &RiskSnapshot) {
+        let pack = load_risk_pack(BUILTIN_RISK_PACK, PackOrigin::Builtin).unwrap();
+        let ids = HmacIds::new(Secret32::new([23; 32]));
+        let sign = |label: &str, parts: &[&[u8]]| ids.labelled(label, parts);
+        snapshot.with_facts(&Dictionaries::default(), |reader| {
+            let results = detect(&pack, reader.facts(), &Default::default(), &sign).unwrap();
+            assert!(
+                !results
+                    .findings
+                    .iter()
+                    .any(|f| f.finding_type == FindingType::PasswordReuse
+                        && f.subkind == "cross_account")
+            );
+        });
+    }
+
+    #[test]
+    fn grf_002_same_current_username_does_not_prove_cross_account_reuse() {
+        let right = support("right-support", "doc-b", "right", "?doc:doc-b#same-user");
+        assert_no_cross_account_reuse(&reuse_with_account_support(right));
+    }
+
+    #[test]
+    fn grf_002_retired_account_support_never_supplies_an_old_username() {
+        let mut right = support("right-support", "doc-b", "right", "?doc:doc-b#other-user");
+        right.row.retired = true;
+        let snapshot = reuse_with_account_support(right);
+        account_value_is(&snapshot, "right", None);
+        assert_no_cross_account_reuse(&snapshot);
+    }
 }
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
 };
@@ -266,6 +460,11 @@ struct Entity {
     value: Option<String>,
     attributes: Vec<AttributePair>,
     rejected: bool,
+}
+
+struct AccountValue<'a> {
+    value: &'a str,
+    priority: (bool, bool, f32, Reverse<&'a str>, Reverse<&'a str>),
 }
 
 struct Mention {
@@ -599,11 +798,62 @@ impl RiskSnapshot {
         }
     }
 
+    /// 从快照已核对归属的当前提及选值。补入关联资料后按同一口径重新选。
+    fn account_values(&self) -> BTreeMap<&str, AccountValue<'_>> {
+        let mut choices = BTreeMap::new();
+        for mention in &self.mentions {
+            let row = &mention.row;
+            if row.entity_type != EntityType::Account
+                || !mention.eligible
+                || row.retired
+                || row.partial
+                || row.example
+                || !(0.0..=1.0).contains(&row.confidence)
+                || row.attributes.iter().any(|attribute| {
+                    matches!(attribute.name.as_str(), "example" | "partial")
+                        && attribute.value == "true"
+                })
+            {
+                continue;
+            }
+            let Some(value) = row.normalized.as_deref().filter(|value| !value.is_empty()) else {
+                continue;
+            };
+            let Some(basis) = mention.entity.as_deref() else {
+                continue;
+            };
+            let Some(member) = self.entities.get(basis).filter(|member| !member.rejected) else {
+                continue;
+            };
+            let canonical = member.canonical.as_str();
+            for id in std::iter::once(basis).chain((canonical != basis).then_some(canonical)) {
+                let Some(entity) = self.entities.get(id) else {
+                    continue;
+                };
+                let priority = (
+                    entity.value.as_deref() == Some(value),
+                    !value.starts_with("?doc:") && value.contains('@'),
+                    row.confidence,
+                    Reverse(row.document_id.as_str()),
+                    Reverse(row.id.as_str()),
+                );
+                let choice = choices
+                    .entry(id)
+                    .or_insert(AccountValue { value, priority });
+                if priority > choice.priority {
+                    *choice = AccountValue { value, priority };
+                }
+            }
+        }
+        choices
+    }
+
     pub fn with_facts<T>(
         &self,
         dictionaries: &Dictionaries,
         use_facts: impl FnOnce(&dyn RiskRead) -> T,
     ) -> T {
+        let account_values = self.account_values();
         let entities: Vec<_> = self
             .entities
             .iter()
@@ -611,17 +861,18 @@ impl RiskSnapshot {
                 basis_id: id,
                 canonical_id: &row.canonical,
                 kind: row.kind,
-                value: (!matches!(
-                    row.kind,
+                value: match row.kind {
+                    EntityType::Account => {
+                        account_values.get(id.as_str()).map(|choice| choice.value)
+                    }
                     EntityType::Credential
-                        | EntityType::PrivateKey
-                        | EntityType::AccessKey
-                        | EntityType::ConnectionString
-                        | EntityType::Webhook
-                        | EntityType::PasswordHash
-                ))
-                .then_some(row.value.as_deref())
-                .flatten(),
+                    | EntityType::PrivateKey
+                    | EntityType::AccessKey
+                    | EntityType::ConnectionString
+                    | EntityType::Webhook
+                    | EntityType::PasswordHash => None,
+                    _ => row.value.as_deref(),
+                },
                 attributes: &row.attributes,
                 rejected: row.rejected,
             })
