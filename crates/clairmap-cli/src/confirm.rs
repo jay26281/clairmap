@@ -78,6 +78,46 @@ fn is_yes(answer: &str) -> bool {
     answer.eq_ignore_ascii_case("yes") || answer == "是"
 }
 
+/// 确认凭据属于发出它的进程。只在当前终端明确同意后把它交回核心。
+pub(crate) fn confirm_split_current(
+    console: &dyn Console,
+    error: &CommandError,
+    params: &mut Value,
+) -> bool {
+    let Some(credential) = error
+        .advice
+        .as_ref()
+        .filter(|_| error.code == ErrorCode::EntityIdSplit)
+        .filter(|advice| {
+            advice
+                .params
+                .get("can_confirm_current")
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
+        .and_then(|advice| {
+            advice
+                .params
+                .get("current_confirmation")
+                .and_then(Value::as_str)
+        })
+    else {
+        return false;
+    };
+    let prompt = format!(
+        "{}\n输入 yes 确认按当前一方重试，输入其他内容取消：",
+        safe_display(&error.message)
+    );
+    if !console.interactive()
+        || !matches!(console.ask(&prompt), Ok(Some(answer)) if is_yes(&answer))
+    {
+        return false;
+    }
+    params["current"] = Value::Bool(true);
+    params["current_confirmation"] = Value::from(credential);
+    true
+}
+
 /// 适配层不得代为确认的调用（命令定义里的 [`CommandSpec::human_confirm`]，如 `config set sandbox.min_level L0`）的确认：
 ///
 /// - 这次调用不需要人确认：什么都不做，返回 `Ok(false)`；

@@ -41,7 +41,8 @@
     resumeOffered,
   } from "../lib/findings";
   import { timeText } from "../lib/format";
-  import { pickPaths } from "../lib/ipc";
+  import { pickPaths, type Outcome } from "../lib/ipc";
+  import { canConfirmCurrent, confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, watchConfirmationDeadline, withoutConfirmationCredential } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
   import { backgroundDoesRisk } from "../lib/pipeline";
@@ -246,6 +247,7 @@
   let alive = true;
   onDestroy(() => {
     alive = false;
+    invalidateExportConfirmation();
   });
 
   async function loadEvidence(evidence: FindingEvidence[], counts: { document_id: string }[]): Promise<void> {
@@ -390,22 +392,108 @@
   let exportOpen = $state(false);
   let exportForm = $state<{ format: ExportFormat; rows: ExportRows; withValues: boolean }>({ format: "csv", rows: "finding", withValues: true });
   let exporting = $state(false);
-  let exportError = $state<Failure>(null);
+  let exportError = $state<Outcome<FindingExportResult>["error"] | null>(null);
+  let exportRetry = $state<{ scope: string; out: string; credential: string; expiresAt: number } | null>(null);
+  let exportRevision = 0;
+
+  function exportScope(): string {
+    return confirmationKey({ project: app.currentId, filters, form: exportForm });
+  }
+
+  function invalidateExportConfirmation(): void {
+    exportRevision += 1;
+    exportRetry = null;
+    exportError = null;
+  }
+
+  let previousExportScope: string | undefined;
+  $effect(() => {
+    const scope = exportScope();
+    if (previousExportScope !== undefined && previousExportScope !== scope) {
+      invalidateExportConfirmation();
+    }
+    previousExportScope = scope;
+  });
+
+  function expireExportConfirmation(): boolean {
+    if (!exportRetry || !confirmationExpired(exportRetry.expiresAt)) return false;
+    exportRetry = null;
+    if (exportError && canConfirmCurrent(exportError)) exportError = splitConfirmationSummary(exportError, true);
+    return true;
+  }
+
+  $effect(() => {
+    const pending = exportRetry;
+    if (!pending) return;
+    return watchConfirmationDeadline(pending.expiresAt, () => {
+      if (exportRetry === pending) expireExportConfirmation();
+    });
+  });
+
+  function changeExportForm(patch: Partial<typeof exportForm>): void {
+    invalidateExportConfirmation();
+    Object.assign(exportForm, patch);
+  }
+
+  function toggleExport(): void {
+    exportOpen = !exportOpen;
+    invalidateExportConfirmation();
+  }
 
   async function runExport(): Promise<void> {
-    exportError = null;
+    invalidateExportConfirmation();
+    const scope = exportScope();
+    const revision = exportRevision;
     const [out] = await pickPaths(exportForm.format === "csv" ? "save-csv" : "save-json");
-    if (!out) {
+    if (!out || revision !== exportRevision || scope !== exportScope() || !exportOpen) {
       return;
     }
+    await writeExport(out);
+  }
+
+  function canRetryExport(): boolean {
+    return exportRetry !== null && !confirmationExpired(exportRetry.expiresAt) && exportRetry.scope === exportScope();
+  }
+
+  async function retryExport(): Promise<void> {
+    if (expireExportConfirmation()) return;
+    const pending = exportRetry;
+    if (!pending || exporting) return;
+    if (pending.scope !== exportScope()) {
+      invalidateExportConfirmation();
+      return;
+    }
+    await writeExport(pending.out, pending.credential);
+  }
+
+  async function writeExport(out: string, credential?: string): Promise<void> {
+    const scope = exportScope();
+    const revision = exportRevision;
+    exportRetry = null;
+    exportError = null;
     exporting = true;
-    const outcome = await call<FindingExportResult>("finding.export", withProject(exportParams(filters, (arg) => hasArg("finding.export", arg), out, exportForm)));
+    const params = withProject(exportParams(filters, (arg) => hasArg("finding.export", arg), out, exportForm));
+    const sentAt = performance.now();
+    const outcome = await call<FindingExportResult>("finding.export", {
+      ...params, ...(credential ? { current: true, current_confirmation: credential } : {}),
+    });
     exporting = false;
-    exportError = outcome.ok ? null : (outcome.error ?? null);
+    if (params.project !== app.currentId || !exportOpen) {
+      return;
+    }
     const data = outcome.data;
     if (outcome.ok && data) {
       pushNotice(t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items }), { sticky: false });
       exportOpen = false;
+    } else if (outcome.error && revision === exportRevision && scope === exportScope()) {
+      const error = outcome.error;
+      const credential = currentConfirmation(error);
+      const expiresAt = confirmationDeadline(error, sentAt);
+      const timely = expiresAt !== undefined && !confirmationExpired(expiresAt);
+      if (credential && timely) {
+        exportRetry = { scope, out, credential, expiresAt };
+      }
+      exportError = credential && !timely ? splitConfirmationSummary(error, true) : withoutConfirmationCredential(error);
     }
   }
 
@@ -628,7 +716,7 @@
           {#each SORTS as sort (sort)}<option value={sort}>{label("findings.sort", sort)}</option>{/each}
         </select>
         {#if exportOn}
-          <button type="button" class="sm" aria-expanded={exportOpen} onclick={() => (exportOpen = !exportOpen)}>{t("findings.export")}</button>
+          <button type="button" class="sm" aria-expanded={exportOpen} onclick={toggleExport}>{t("findings.export")}</button>
         {/if}
         {#if examplesOn}
           <select aria-label={t("findings.filter.examples")} value={filters.examples ?? "include"} onchange={(event) => setFilter({ examples: event.currentTarget.value === "include" ? undefined : (event.currentTarget.value as FindingFilters["examples"]) })}>
@@ -667,21 +755,24 @@
           <div><strong>{t("findings.export.title")}</strong> <span class="muted small">{t("findings.export.scope")}</span></div>
           <div class="chip-row wrap" role="group" aria-label={t("findings.export.format")}>
             <span class="muted">{t("findings.export.format")}</span>
-            <button type="button" class="chip" class:on={exportForm.format === "csv"} onclick={() => (exportForm.format = "csv")}>CSV</button>
-            <button type="button" class="chip" class:on={exportForm.format === "json"} onclick={() => (exportForm.format = "json")}>JSON</button>
+            <button type="button" class="chip" class:on={exportForm.format === "csv"} onclick={() => changeExportForm({ format: "csv" })}>CSV</button>
+            <button type="button" class="chip" class:on={exportForm.format === "json"} onclick={() => changeExportForm({ format: "json" })}>JSON</button>
           </div>
           <div class="chip-row wrap" role="group" aria-label={t("findings.export.rows")}>
             <span class="muted">{t("findings.export.rows")}</span>
-            <button type="button" class="chip" class:on={exportForm.rows === "finding"} onclick={() => (exportForm.rows = "finding")}>{t("findings.export.rows.finding")}</button>
-            <button type="button" class="chip" class:on={exportForm.rows === "evidence"} onclick={() => (exportForm.rows = "evidence")}>{t("findings.export.rows.evidence")}</button>
+            <button type="button" class="chip" class:on={exportForm.rows === "finding"} onclick={() => changeExportForm({ rows: "finding" })}>{t("findings.export.rows.finding")}</button>
+            <button type="button" class="chip" class:on={exportForm.rows === "evidence"} onclick={() => changeExportForm({ rows: "evidence" })}>{t("findings.export.rows.evidence")}</button>
           </div>
-          <label class="inline"><input type="checkbox" bind:checked={exportForm.withValues} /> {t("findings.export.values")}</label>
+          <label class="inline"><input type="checkbox" checked={exportForm.withValues} onchange={(event) => changeExportForm({ withValues: event.currentTarget.checked })} /> {t("findings.export.values")}</label>
           {#if !exportForm.withValues}<div class="muted small">{t("findings.export.values.off")}</div>{/if}
           <div class="row">
             <button type="button" class="primary" disabled={exporting} onclick={runExport}>{exporting ? t("findings.export.busy") : t("findings.export.run")}</button>
-            <button type="button" class="link" onclick={() => (exportOpen = false)}>{t("findings.export.cancel")}</button>
+            <button type="button" class="link" onclick={toggleExport}>{t("findings.export.cancel")}</button>
           </div>
           <ErrorBox error={exportError} />
+          {#if canRetryExport()}
+            <button type="button" disabled={exporting} onclick={retryExport}>{t("entity.split.use_current")}</button>
+          {/if}
         </div>
       </div>
     {/if}

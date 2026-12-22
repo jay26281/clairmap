@@ -24,7 +24,7 @@ use crate::modules::{audit, graph, ingest, parse as parsed, resolve, search};
 use resolve::{EvidenceFilter, Position, ReadError, ReadResult};
 use search::{location, project_text, structured};
 
-use super::super::entity::{check_id, read_error, selected_types};
+use super::super::entity::{check_id, read_error, selected_types, split_notice};
 use super::super::search::{fixed_error, structured_error};
 use super::table::Row as TableRow;
 use super::{
@@ -545,6 +545,14 @@ fn entity(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
     check_id(&params.id, "ent_")?;
     with_cursor(snap, "entity.show", &raw, |graph, position| {
         let mut page = Page::default();
+        if let Some(split) =
+            graph.split_id(&params.id, snap.ids, snap.project, snap.split_signer)?
+        {
+            page.notices.push(split_notice(&split, snap.project));
+            if split.read_redirect() {
+                return Ok((page, None));
+            }
+        }
         let Some(canonical) = resolve::canonical_id(graph, &params.id)? else {
             return Ok((page, None));
         };
@@ -612,6 +620,15 @@ fn relations(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
         .collect();
     let types = selected_types(params.relation_type, &RelationType::ALL);
     with_cursor(snap, "relation.list", &raw, |graph, position| {
+        let mut page = Page::default();
+        if let Some(id) = params.entity.as_deref()
+            && let Some(split) = graph.split_id(id, snap.ids, snap.project, snap.split_signer)?
+        {
+            page.notices.push(split_notice(&split, snap.project));
+            if split.read_redirect() {
+                return Ok((page, None));
+            }
+        }
         let filter = graph::RelationFilter {
             types: &types,
             category: params.category,
@@ -631,7 +648,6 @@ fn relations(snap: &Snapshot<'_>, raw: Value) -> Result<Page, CommandError> {
         } else {
             graph::relation_page(graph, &filter, position, limit)?
         };
-        let mut page = Page::default();
         for item in list.items {
             let Some((detail, _)) =
                 graph::relation_detail(graph, &item.id, &Position::default(), 8)?
@@ -852,6 +868,7 @@ pub(super) fn about(
     about: &QaAbout,
 ) -> Result<Option<PreparedAbout>, CommandError> {
     let mut selected_text = None;
+    let mut notices = Vec::new();
     let proof = match about {
         QaAbout::Document { id } => {
             check_id(id, "doc_")?;
@@ -885,6 +902,7 @@ pub(super) fn about(
         }
         QaAbout::Entity { id } => {
             let page = entity(snap, json!({"id":id,"limit":1}))?;
+            notices = page.notices;
             page.rows.first().map(Evidence::proof)
         }
         QaAbout::Relation { id } => {
@@ -970,6 +988,7 @@ pub(super) fn about(
     };
     Ok(proof.map(|proof| PreparedAbout {
         proof,
+        notices,
         selected_text,
     }))
 }

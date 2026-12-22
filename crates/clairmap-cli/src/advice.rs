@@ -1,8 +1,66 @@
 //! 将核心的结构化提示呈现为可复制的命令行建议。
 
-use clairmap_contracts::cli::CommandAdvice;
+use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use clairmap_core::text::safe_display;
 use serde_json::Value;
+
+pub(crate) fn explain_split_retry(
+    code: ErrorCode,
+    advice: Option<&mut CommandAdvice>,
+    qa_from_stdin: bool,
+) {
+    let Some(advice) = advice.filter(|_| code == ErrorCode::EntityIdSplit) else {
+        return;
+    };
+    let old = advice
+        .params
+        .get("requested_entity_id")
+        .and_then(entity_show);
+    let successors: Vec<_> = advice
+        .params
+        .get("successor_entity_ids")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(entity_show)
+        .filter(|command| Some(command) != old.as_ref())
+        .collect();
+    if advice
+        .params
+        .get("can_confirm_current")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        advice
+            .message
+            .push_str(" 请在交互终端里重跑这条命令（去掉 --json 和 --quiet），并按提示确认。");
+    } else {
+        advice.message.push_str(" 核对编号后，在交互终端里重跑这条命令（去掉 --json 和 --quiet），如有确认提示请按提示确认。");
+    }
+    if qa_from_stdin {
+        advice
+            .message
+            .push_str(" 同时去掉 --stdin，在终端里重新输入问题。");
+    }
+    if let Some(old) = old {
+        advice
+            .message
+            .push_str(&format!(" 在同一项目中运行 {old} 查看旧编号。"));
+    }
+    if !successors.is_empty() {
+        advice.message.push_str(&format!(
+            " 分别运行 {} 查看已核实的后继。",
+            successors.join("、")
+        ));
+    }
+}
+
+fn entity_show(value: &Value) -> Option<String> {
+    let id = value.as_str()?;
+    let hex = id.strip_prefix("ent_")?;
+    (hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("clairmap entity show {id}"))
+}
 
 pub(crate) fn text(advice: &CommandAdvice) -> String {
     let message = safe_display(&advice.message);

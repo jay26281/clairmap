@@ -24,7 +24,9 @@ use super::{
     ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope,
 };
 use crate::Engine;
-use crate::infra::crypto::keystore::{MasterKey, Secret32, load_client, open_project_keys};
+use crate::infra::crypto::keystore::{
+    ClientIdentity, MasterKey, Secret32, load_client, open_project_keys,
+};
 use crate::infra::db::{DbError, DbKind, ReadOnlyDb, SqlErrorKind};
 use crate::infra::ids::{HmacIds, is_uuid_v7};
 use crate::modules::{
@@ -118,12 +120,15 @@ const DECISION_MENTION: ArgSpec =
     ArgSpec::positional("mention", "提及 ID", "完整的来源提及 ID").required();
 const DECISION_OPERATION: ArgSpec =
     ArgSpec::option("operation", "选择操作 ID", "指定已有的选择操作以定位竞争槽");
+pub(super) const CURRENT: ArgSpec =
+    ArgSpec::flag("current", "拆分去向存疑时，确认按编号当前指向的一方执行");
 const PAIR_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("a", "实体 A", "第一个完整实体 ID").required(),
     ArgSpec::positional("b", "实体 B", "第二个完整实体 ID").required(),
     PROJECT_ARG,
+    CURRENT,
 ];
-const TARGET_ARGS: &[ArgSpec] = &[DECISION_ENTITY, PROJECT_ARG];
+const TARGET_ARGS: &[ArgSpec] = &[DECISION_ENTITY, PROJECT_ARG, CURRENT];
 
 const SPLIT_ARGS: &[ArgSpec] = &[
     DECISION_ENTITY,
@@ -131,11 +136,13 @@ const SPLIT_ARGS: &[ArgSpec] = &[
         .many()
         .required(),
     PROJECT_ARG,
+    CURRENT,
 ];
 const ALIAS_REMOVE_ARGS: &[ArgSpec] = &[
     DECISION_ENTITY,
     ArgSpec::positional("alias", "别名 ID", "完整的别名 ID").required(),
     PROJECT_ARG,
+    CURRENT,
 ];
 const SELECT_ARGS: &[ArgSpec] = &[
     DECISION_MENTION,
@@ -180,7 +187,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "entity.create",
             "用候选提及登记有证软实体",
             &[DECISION_MENTION, PROJECT_ARG],
-            |p: EntityCreateParams| (p.project, EntityIntent::Create { mention: p.mention }),
+            |p: EntityCreateParams| (p.project, false, EntityIntent::Create { mention: p.mention }),
         )
         .sample(|engine, scratch| decision_sample(engine, scratch, "create"))
         .examples(&[Example {
@@ -188,7 +195,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             command: "clairmap entity create men_0123456789abcdef0123456789abcdef",
         }]),
         decision_command("entity.merge", "合并两个同类型实体的等价类", PAIR_ARGS, |p: EntityPairParams| {
-            (p.project, EntityIntent::Merge { a: p.a, b: p.b })
+            (p.project, p.current, EntityIntent::Merge { a: p.a, b: p.b })
         })
         .sample(|engine, scratch| decision_sample(engine, scratch, "merge"))
         .examples(&[Example {
@@ -199,7 +206,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "entity.split",
             "将指定提及的证据移入新的实体分区",
             SPLIT_ARGS,
-            |p: EntitySplitParams| (p.project, EntityIntent::Split { id: p.id, mentions: p.mention }),
+            |p: EntitySplitParams| (p.project, p.current, EntityIntent::Split { id: p.id, mentions: p.mention }),
         )
         .sample(|engine, scratch| decision_sample(engine, scratch, "split"))
         .examples(&[Example {
@@ -210,7 +217,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "entity.cannot-link",
             "记录两个不同等价类不得自动合并",
             PAIR_ARGS,
-            |p: EntityPairParams| (p.project, EntityIntent::CannotLink { a: p.a, b: p.b }),
+            |p: EntityPairParams| (p.project, p.current, EntityIntent::CannotLink { a: p.a, b: p.b }),
         )
         .sample(|engine, scratch| decision_sample(engine, scratch, "cannot-link"))
         .examples(&[Example {
@@ -218,7 +225,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             command: "clairmap entity cannot-link ent_0123456789abcdef0123456789abcdef ent_abcdef0123456789abcdef0123456789",
         }]),
         decision_command("entity.confirm", "确认实体", TARGET_ARGS, |p: EntityTargetParams| {
-            (p.project, EntityIntent::Confirm { id: p.id })
+            (p.project, p.current, EntityIntent::Confirm { id: p.id })
         })
         .sample(|engine, scratch| decision_sample(engine, scratch, "confirm"))
         .examples(&[Example {
@@ -226,7 +233,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             command: "clairmap entity confirm ent_0123456789abcdef0123456789abcdef",
         }]),
         decision_command("entity.reject", "驳回实体，保留证据和历史", TARGET_ARGS, |p: EntityTargetParams| {
-            (p.project, EntityIntent::Reject { id: p.id })
+            (p.project, p.current, EntityIntent::Reject { id: p.id })
         })
         .sample(|engine, scratch| decision_sample(engine, scratch, "reject"))
         .examples(&[Example {
@@ -236,8 +243,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         decision_command(
             "entity.alias-add",
             "用来源提及为实体添加名称别名",
-            &[DECISION_ENTITY, DECISION_MENTION, PROJECT_ARG],
-            |p: EntityAliasAddParams| (p.project, EntityIntent::AliasAdd { id: p.id, mention: p.mention }),
+            &[DECISION_ENTITY, DECISION_MENTION, PROJECT_ARG, CURRENT],
+            |p: EntityAliasAddParams| (p.project, p.current, EntityIntent::AliasAdd { id: p.id, mention: p.mention }),
         )
         .sample(|engine, scratch| decision_sample(engine, scratch, "alias-add"))
         .examples(&[Example {
@@ -248,7 +255,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "entity.alias-remove",
             "停用指定别名，保留其来源",
             ALIAS_REMOVE_ARGS,
-            |p: EntityAliasRemoveParams| (p.project, EntityIntent::AliasRemove { id: p.id, alias: p.alias }),
+            |p: EntityAliasRemoveParams| (p.project, p.current, EntityIntent::AliasRemove { id: p.id, alias: p.alias }),
         )
         .sample(|engine, scratch| decision_sample(engine, scratch, "alias-remove"))
         .examples(&[Example {
@@ -260,7 +267,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "锁定提及解释或清除已有选择",
             SELECT_ARGS,
             |p: EntitySelectMentionParams| {
-                (p.project, EntityIntent::SelectMention { mention: p.mention, clear: p.clear, operation: p.operation })
+                (p.project, false, EntityIntent::SelectMention { mention: p.mention, clear: p.clear, operation: p.operation })
             },
         )
         .sample(|engine, scratch| decision_sample(engine, scratch, "select-mention"))
@@ -290,11 +297,11 @@ fn decision_command<P: DeserializeOwned + 'static>(
     name: &'static str,
     summary: &'static str,
     args: &'static [ArgSpec],
-    intent: impl Fn(P) -> (Option<String>, EntityIntent) + Send + Sync + 'static,
+    intent: impl Fn(P) -> (Option<String>, bool, EntityIntent) + Send + Sync + 'static,
 ) -> CommandSpec {
     CommandSpec::engine(name, summary, move |engine, params| {
-        let (project, intent) = intent(params);
-        decide(engine, project.as_deref(), intent)
+        let (project, current, intent) = intent(params);
+        decide(engine, project.as_deref(), intent, current)
     })
     .scope(Scope::Project)
     .effect(Effect::Write)
@@ -486,6 +493,8 @@ pub(super) fn entity_counts(
 fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, CommandError> {
     check_id(&p.id, "ent_")?;
     let limit = page_limit(p.limit)?;
+    let (target, loc, master) = open_read_with_registry(engine, p.project.as_deref())?;
+    let project = target.project.clone();
     let request = ReadCommand {
         name: "entity.show",
         list: false,
@@ -493,22 +502,166 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
         cursor: p.cursor.as_deref(),
         scope: json!({"id":p.id}),
     };
-    read_detail(
+    let reply = read_target_detail(
         engine,
+        target,
         request,
-        |snap, start| {
+        |snap, ids, start| {
+            if let Some(split) =
+                snap.split_id(&p.id, ids, &project, || read_split_signer(&loc, &master))?
+            {
+                if split.read_redirect() {
+                    return Ok(Some((Err(split_id_error(split)), None)));
+                }
+                engine.push_advice(split_notice(&split, &project));
+            }
             let Some((mut item, next)) = resolve::entity_detail(snap, &p.id, start, limit)? else {
                 return Ok(None);
             };
             item.entity.degree = Some(graph::degree(snap, &item.entity)?);
             item.projection = snap.projection();
-            Ok(Some((item, next)))
+            Ok(Some((Ok(item), next)))
         },
-        |output, cursor| output.next_cursor = cursor,
-    )
+        |output, cursor| {
+            if let Ok(item) = output {
+                item.next_cursor = cursor;
+            }
+        },
+    )?;
+    Ok(Reply {
+        data: reply.data.transpose()?,
+        error: reply.error,
+        projection: reply.projection,
+        qa_terminal: reply.qa_terminal,
+    })
 }
 
-fn decision_error(error: EntityDecisionError) -> CommandError {
+pub(super) fn split_id_error(split: resolve::SplitId) -> CommandError {
+    split_failure(split, SplitConfirmation::Direct)
+}
+
+pub(super) fn split_request_error(
+    split: resolve::SplitId,
+    confirmation: Option<super::split_confirmation::Issued>,
+) -> CommandError {
+    split_failure(split, SplitConfirmation::Bound(confirmation))
+}
+
+pub(super) fn expired_split_confirmation(
+    split: resolve::SplitId,
+    confirmation: super::split_confirmation::Issued,
+) -> CommandError {
+    let split = split_request_error(split, Some(confirmation));
+    let mut expired = super::split_confirmation::Rejection::Expired.error();
+    expired.message = "确认已过期，请重新确认".into();
+    if let (Some(advice), Some(split_advice)) = (&mut expired.advice, split.advice) {
+        advice.params.extend(split_advice.params);
+    }
+    expired.with_hint(split.message)
+}
+
+enum SplitConfirmation {
+    Direct,
+    Bound(Option<super::split_confirmation::Issued>),
+}
+
+fn split_failure(split: resolve::SplitId, confirmation: SplitConfirmation) -> CommandError {
+    let former = split.former.iter().cloned().collect::<Vec<_>>().join("、");
+    let mut destinations = split.former.clone();
+    let advice = if split.read_redirect() {
+        CommandAdvice::new("entity.use_split_successor", "可打开新编号的详情核对证据。")
+            .with_param("requested_entity_id", split.requested.as_str())
+    } else {
+        destinations.extend(split.current.iter().cloned());
+        let mut advice = split_notice(&split, "");
+        if split.can_confirm_current() {
+            match confirmation {
+                SplitConfirmation::Direct => {
+                    advice
+                        .message
+                        .push_str("确认指的是当前这一方时，加 --current 再执行。");
+                    advice = advice.with_param("can_confirm_current", true);
+                }
+                SplitConfirmation::Bound(Some(issued)) => {
+                    advice
+                        .message
+                        .push_str("确认指的是当前这一方时，请在本窗口或本次交互命令中确认重试。");
+                    advice = advice
+                        .with_param("can_confirm_current", true)
+                        .with_param(super::split_confirmation::FIELD, issued.credential)
+                        .with_param(
+                            super::split_confirmation::DEADLINE_FIELD,
+                            issued.deadline_ms,
+                        );
+                }
+                SplitConfirmation::Bound(None) => {}
+            }
+        }
+        advice
+    };
+    let message = if split.read_redirect() {
+        format!("这个编号已经拆分，请用 {former}")
+    } else {
+        format!("这个编号已经拆分。{}", advice.message)
+    };
+    CommandError::new(ErrorCode::EntityIdSplit, message)
+        .with_advice(advice.with_param("successor_entity_ids", json!(destinations)))
+}
+
+pub(super) fn split_notice(split: &resolve::SplitId, project: &str) -> CommandAdvice {
+    let requested = &split.requested;
+    let former = split.former.iter().cloned().collect::<Vec<_>>().join("、");
+    let mut message = if split.retained {
+        format!("编号 {requested} 拆出过 {} 条支持。", split.moved_count)
+    } else if split.redirected {
+        format!("编号 {requested} 在拆分时换了指向，原先那一方现在是 {former}。")
+    } else {
+        format!("编号 {requested} 涉及拆分，去向无法确认，请按 entity show 的提示选。")
+    };
+    let mut advice = CommandAdvice::new(resolve::REASSIGNED_ID_ADVICE, "");
+    if let Some(current) = &split.current {
+        if !split.retained {
+            message.push_str(&format!("当前投影指向 {current}。"));
+        }
+        advice = advice.with_param("current_entity_id", current.as_str());
+    }
+    if !split.retained && !split.redirected && !former.is_empty() {
+        message.push_str(&format!("另核实了 {former}。"));
+    }
+    advice.message = message;
+    advice = advice.with_param("requested_entity_id", requested.as_str());
+    if !project.is_empty() {
+        advice = advice.with_param("project", project);
+    }
+    advice
+}
+
+pub(super) fn notice_reassigned_ids<'id, S: std::borrow::Borrow<ClientIdentity>>(
+    engine: &Engine,
+    snap: &Snapshot<'_, '_>,
+    requested: impl IntoIterator<Item = &'id str>,
+    ids: &HmacIds,
+    project: &str,
+    signer: impl FnOnce() -> resolve::ReadResult<S>,
+) -> resolve::ReadResult<()> {
+    for split in snap.split_ids(requested, ids, project, signer)? {
+        engine.push_advice(split_notice(&split, project));
+    }
+    Ok(())
+}
+
+pub(super) fn read_split_signer(
+    loc: &Locations,
+    master: &MasterKey,
+) -> resolve::ReadResult<ClientIdentity> {
+    load_client(&loc.data_dir.path, master)
+        .map_err(|_| crate::infra::db::SqlError::row_shape(0).into())
+}
+
+pub(super) fn decision_error(error: EntityDecisionError) -> CommandError {
+    if let EntityDecisionError::SplitId(split) = error {
+        return split_id_error(split);
+    }
     CommandError::new(error.code(), error.to_string())
 }
 
@@ -532,6 +685,7 @@ fn decide(
     engine: &Engine,
     explicit: Option<&str>,
     intent: EntityIntent,
+    confirm_current: bool,
 ) -> Result<Reply<EntityDecisionResult>, CommandError> {
     if !matches!(engine.via, Via::Cli | Via::Gui) {
         return Err(CommandError::new(
@@ -549,9 +703,13 @@ fn decide(
     let session =
         project::open_session_for_write_as(&env, &current.record.id, AuditAction::EntityDecision)
             .map_err(decision_project_error)?;
-    graph::apply_entity_decision(&session, &runtime, intent)
-        .map(Reply::ok)
-        .map_err(decision_error)
+    let (result, notices) =
+        graph::apply_entity_decision(&session, &runtime, intent, confirm_current)
+            .map_err(decision_error)?;
+    for notice in notices {
+        engine.push_advice(split_notice(&notice, &session.id));
+    }
+    Ok(Reply::ok(result))
 }
 
 fn validate_intent(intent: &EntityIntent) -> Result<(), CommandError> {
@@ -787,6 +945,13 @@ struct ReadTarget {
 }
 
 fn open_read(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, CommandError> {
+    open_read_with_registry(engine, explicit).map(|(target, _, _)| target)
+}
+
+fn open_read_with_registry(
+    engine: &Engine,
+    explicit: Option<&str>,
+) -> Result<(ReadTarget, Locations, MasterKey), CommandError> {
     if !matches!(engine.via, Via::Cli | Via::Gui) && engine.mcp_access.is_none() {
         return Err(CommandError::new(
             ErrorCode::Denied,
@@ -796,7 +961,7 @@ fn open_read(engine: &Engine, explicit: Option<&str>) -> Result<ReadTarget, Comm
     let (loc, master, global) = inspect_registry(engine)?;
     let target = inspect_target(&loc, &master, global, explicit)?;
     engine.check_mcp_project(explicit, &target.project)?;
-    Ok(target)
+    Ok((target, loc, master))
 }
 
 fn inspect_registry(engine: &Engine) -> Result<(Locations, MasterKey, ReadOnlyDb), CommandError> {
@@ -880,6 +1045,39 @@ pub(super) fn read<T>(
     })
 }
 
+pub(super) fn read_for_entities<T>(
+    engine: &Engine,
+    request: ReadCommand<'_>,
+    doc: Option<&str>,
+    entity_ids: &[String],
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        &[String],
+        &Position,
+    ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
+) -> Result<(T, Option<String>, String), CommandError> {
+    let (target, loc, master) = open_read_with_registry(engine, request.project)?;
+    let project = target.project.clone();
+    read_target_with_documents(
+        engine,
+        target,
+        request,
+        doc,
+        false,
+        |snap, ids, _, docs, start| {
+            notice_reassigned_ids(
+                engine,
+                snap,
+                entity_ids.iter().map(String::as_str),
+                ids,
+                &project,
+                || read_split_signer(&loc, &master),
+            )?;
+            query(snap, docs, start)
+        },
+    )
+}
+
 fn read_with_documents<T>(
     engine: &Engine,
     request: ReadCommand<'_>,
@@ -892,12 +1090,37 @@ fn read_with_documents<T>(
         &Position,
     ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
 ) -> Result<(T, Option<String>, String), CommandError> {
+    let target = open_read(engine, request.project)?;
+    read_target_with_documents(
+        engine,
+        target,
+        request,
+        doc,
+        descendants,
+        |snap, _, root, docs, start| query(snap, root, docs, start),
+    )
+}
+
+fn read_target_with_documents<T>(
+    engine: &Engine,
+    target: ReadTarget,
+    request: ReadCommand<'_>,
+    doc: Option<&str>,
+    descendants: bool,
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        &HmacIds,
+        Option<&str>,
+        &[String],
+        &Position,
+    ) -> resolve::ReadResult<(Option<T>, Option<Position>)>,
+) -> Result<(T, Option<String>, String), CommandError> {
     let ReadTarget {
         mut db,
         mut global,
         project,
         ids,
-    } = open_read(engine, request.project)?;
+    } = target;
     let previous = request.cursor.map(|text| decode(&ids, text)).transpose()?;
     let deadline = Some(Instant::now() + GRAPH_READ_TIME);
     #[cfg(test)]
@@ -971,7 +1194,7 @@ fn read_with_documents<T>(
                         let position = previous
                             .as_ref()
                             .map_or_else(Position::default, |p| p.position.clone());
-                        let result = query(snap, root.as_deref(), &docs, &position)?;
+                        let result = query(snap, &ids, root.as_deref(), &docs, &position)?;
                         Ok((
                             result,
                             snap.generation,
@@ -1041,17 +1264,57 @@ fn read_with_documents<T>(
 pub(super) fn read_detail<T>(
     engine: &Engine,
     request: ReadCommand<'_>,
+    entity_ids: &[String],
     query: impl FnOnce(
         &Snapshot<'_, '_>,
         &Position,
     ) -> resolve::ReadResult<Option<(T, Option<Position>)>>,
     set_cursor: impl FnOnce(&mut T, Option<String>),
 ) -> Result<Reply<T>, CommandError> {
-    let ((item, projection), cursor, project) = read(engine, request, None, |snap, _, start| {
-        let (item, next) =
-            query(snap, start)?.map_or((None, None), |(item, next)| (Some(item), next));
-        Ok((Some((item, snap.projection())), next))
-    })?;
+    let (target, loc, master) = open_read_with_registry(engine, request.project)?;
+    let project = target.project.clone();
+    read_target_detail(
+        engine,
+        target,
+        request,
+        |snap, ids, start| {
+            notice_reassigned_ids(
+                engine,
+                snap,
+                entity_ids.iter().map(String::as_str),
+                ids,
+                &project,
+                || read_split_signer(&loc, &master),
+            )?;
+            query(snap, start)
+        },
+        set_cursor,
+    )
+}
+
+fn read_target_detail<T>(
+    engine: &Engine,
+    target: ReadTarget,
+    request: ReadCommand<'_>,
+    query: impl FnOnce(
+        &Snapshot<'_, '_>,
+        &HmacIds,
+        &Position,
+    ) -> resolve::ReadResult<Option<(T, Option<Position>)>>,
+    set_cursor: impl FnOnce(&mut T, Option<String>),
+) -> Result<Reply<T>, CommandError> {
+    let ((item, projection), cursor, project) = read_target_with_documents(
+        engine,
+        target,
+        request,
+        None,
+        false,
+        |snap, ids, _, _, start| {
+            let (item, next) =
+                query(snap, ids, start)?.map_or((None, None), |(item, next)| (Some(item), next));
+            Ok((Some((item, snap.projection())), next))
+        },
+    )?;
     if let Some(mut item) = item {
         set_cursor(&mut item, cursor);
         return Ok(Reply::ok(item));

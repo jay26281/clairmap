@@ -4,6 +4,11 @@
   "additionalProperties": false,
   "description": "`entity split` 的参数；重复的 `--mention` 组成数组。",
   "properties": {
+    "current": {
+      "default": false,
+      "description": "明确选择拆分去向存疑时的当前一方。",
+      "type": "boolean"
+    },
     "id": {
       "pattern": "^ent_[0-9a-f]{32}$",
       "type": "string"

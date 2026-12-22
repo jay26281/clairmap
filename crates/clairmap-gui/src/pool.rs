@@ -642,6 +642,35 @@ mod tests {
     }
 
     #[test]
+    fn sec_006_model_list_polling_releases_keys_and_manual_read_restarts_idle_timer() {
+        let clock = FakeClock::new();
+        let pool = clock.pool_with(1, Duration::from_secs(3600));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let make = || probe(&dropped);
+        let automatic = crate::bridge::call_origin("llm.config-list", true);
+        let manual = crate::bridge::call_origin("llm.config-list", false);
+        let interval = Duration::from_secs(2);
+        drop(pool.lease(false, manual, make));
+
+        let polls = IDLE_RELEASE.as_secs() / interval.as_secs();
+        for poll in 1..=polls {
+            clock.advance(interval);
+            pool.reap();
+            drop(pool.lease(false, automatic, make));
+            assert_eq!(pool.idle_count(), usize::from(poll < polls));
+        }
+
+        drop(pool.lease(false, manual, make));
+        clock.advance(IDLE_RELEASE - interval);
+        pool.reap();
+        drop(pool.lease(false, automatic, make));
+        assert_eq!(pool.idle_count(), 1);
+        clock.advance(interval);
+        pool.reap();
+        assert_eq!(pool.idle_count(), 0);
+    }
+
+    #[test]
     fn sec_006_idle_expired_engine_is_not_lent_to_the_returning_user() {
         // REQ: SEC-006
         // 独立评审复核第 1 条：回收线程没跑、也没有别的调用时，用户闲置 31 分钟后回来，借到的是新建的引擎，过期的那个已释放。

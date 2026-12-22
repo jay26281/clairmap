@@ -22,6 +22,30 @@ use tempfile::TempDir;
 /// 被测的二进制。
 pub const CLAIRMAP: &str = env!("CARGO_BIN_EXE_clairmap");
 
+/// 合并两个示例实体，再按测试需要完整拆出较大或较小编号的成员。
+pub fn split_entity_pair(sandbox: &Sandbox, smaller: bool) -> (String, String, String) {
+    let sample = clairmap_core::commands::find("entity.merge")
+        .unwrap()
+        .sample
+        .unwrap();
+    let pair = sample(&sandbox.engine(), sandbox.root());
+    let mut ids = [pair["a"].as_str().unwrap(), pair["b"].as_str().unwrap()];
+    ids.sort_unstable();
+    let [a, b] = ids;
+    let moved = if smaller { a } else { b };
+    let detail = sandbox.json_data(&["entity", "show", moved]);
+    let mut split = vec!["entity", "split", a];
+    for evidence in detail["evidence"].as_array().unwrap() {
+        split.extend(["--mention", evidence["mention_id"].as_str().unwrap()]);
+    }
+    assert!(split.len() > 3);
+    sandbox.json_data(&["entity", "confirm", a]);
+    sandbox.json_data(&["entity", "merge", a, b]);
+    let result = sandbox.json_data(&split);
+    let successor = result["basis_entity_ids"][1].as_str().unwrap();
+    (a.to_owned(), moved.to_owned(), successor.to_owned())
+}
+
 /// 单次命令的最长等待时间：超过就杀掉进程并让测试失败，免得循环链接之类的缺陷把整个测试挂住。
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(900);
 
@@ -647,6 +671,18 @@ fn check_schema(root: &Value, schema: &Value, value: &Value, at: &str, errors: &
         }
         return;
     }
+    if let Some(condition) = schema.get("if") {
+        let mut condition_errors = Vec::new();
+        check_schema(root, condition, value, at, &mut condition_errors);
+        let branch = if condition_errors.is_empty() {
+            "then"
+        } else {
+            "else"
+        };
+        if let Some(branch) = schema.get(branch) {
+            check_schema(root, branch, value, at, errors);
+        }
+    }
     for keyword in ["anyOf", "oneOf"] {
         if let Some(options) = schema.get(keyword).and_then(Value::as_array) {
             let any = options.iter().any(|option| {
@@ -683,11 +719,33 @@ fn check_schema(root: &Value, schema: &Value, value: &Value, at: &str, errors: &
     {
         errors.push(format!("{at}：{number} 小于下限 {minimum}"));
     }
+    if let (Some(maximum), Some(number)) = (
+        schema.get("maximum").and_then(Value::as_f64),
+        value.as_f64(),
+    ) && number > maximum
+    {
+        errors.push(format!("{at}：{number} 大于上限 {maximum}"));
+    }
     if let Some(object) = value.as_object() {
-        if let Some(required) = schema.get("required").and_then(Value::as_array) {
-            for name in required.iter().filter_map(Value::as_str) {
+        let mut check_required = |required: &Value| {
+            for name in required
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
                 if !object.contains_key(name) {
                     errors.push(format!("{at}：缺少必填字段 {name}"));
+                }
+            }
+        };
+        if let Some(required) = schema.get("required") {
+            check_required(required);
+        }
+        if let Some(dependencies) = schema.get("dependentRequired").and_then(Value::as_object) {
+            for (name, required) in dependencies {
+                if object.contains_key(name) {
+                    check_required(required);
                 }
             }
         }
@@ -704,9 +762,25 @@ fn check_schema(root: &Value, schema: &Value, value: &Value, at: &str, errors: &
             }
         }
     }
-    if let (Some(items), Some(list)) = (schema.get("items"), value.as_array()) {
-        for (index, child) in list.iter().enumerate() {
-            check_schema(root, items, child, &format!("{at}[{index}]"), errors);
+    if let Some(list) = value.as_array() {
+        if schema["minItems"]
+            .as_u64()
+            .is_some_and(|min| (list.len() as u64) < min)
+        {
+            errors.push(format!("{at}：元素少于下限"));
+        }
+        if schema["uniqueItems"] == true
+            && list
+                .iter()
+                .enumerate()
+                .any(|(i, item)| list[..i].contains(item))
+        {
+            errors.push(format!("{at}：元素重复"));
+        }
+        if let Some(items) = schema.get("items") {
+            for (index, child) in list.iter().enumerate() {
+                check_schema(root, items, child, &format!("{at}[{index}]"), errors);
+            }
         }
     }
 }
