@@ -192,6 +192,7 @@ pub(crate) fn view(row: &ConfigRow) -> LlmConfigView {
         _ => None,
     };
     LlmConfigView {
+        config_id: Some(row.config_id.clone()),
         name: row.name.clone(),
         protocol: row.protocol,
         base_url: row.base_url.clone(),
@@ -445,6 +446,15 @@ pub(crate) fn find(global: &Db, name: Option<&str>) -> Result<ConfigRow, LlmErro
         Some(name) => LlmError::NotFound(format!("没有名为 {name} 的模型配置")),
         None => LlmError::NotFound("还没有模型配置".into()),
     })
+}
+
+/// 按稳定的配置 ID 取配置。
+pub(crate) fn find_by_id(global: &Db, id: &str) -> Result<ConfigRow, LlmError> {
+    global
+        .read(store::list)?
+        .into_iter()
+        .find(|row| row.config_id == id)
+        .ok_or_else(|| LlmError::NotFound("模型配置已不可用".into()))
 }
 
 /// 配置的 API Key。

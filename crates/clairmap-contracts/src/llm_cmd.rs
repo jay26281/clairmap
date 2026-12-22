@@ -270,6 +270,9 @@ pub struct LlmSpeed {
 /// 一套模型配置（不含 API Key）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LlmConfigView {
+    /// 这一版配置的标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_id: Option<String>,
     /// 配置名。
     pub name: String,
     /// 协议。

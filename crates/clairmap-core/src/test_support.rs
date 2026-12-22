@@ -9,7 +9,15 @@ use clairmap_platform::AccessControl;
 use clairmap_platform::volume::test_hooks;
 
 mod relaxed_locate;
+pub use crate::modules::llm::test_http::{
+    Answer as ModelFixtureResponse, FakeServer as LoopbackModel, Seen as ModelFixtureRequest,
+};
 pub use relaxed_locate::{prepend_test_block_space, publish_relaxed_mentions};
+
+/// 给测试笔记提交解析夹具，使图谱测试可以独立于 worker。
+pub fn stage_graph_fixture_note(engine: &crate::Engine, document: &str, text: &str) {
+    crate::modules::graph::stage_fixture_note(engine, document, text);
+}
 
 /// 守卫：存活期间，当前线程看到的 `root` 及其下面的路径所在的文件系统一律是“确知没有访问控制”（按 vfat 处理）；
 /// 释放时恢复。只对当前线程、只对按路径的判定生效（Unix 上按句柄的判定不受影响）。

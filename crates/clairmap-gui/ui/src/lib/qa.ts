@@ -1,6 +1,6 @@
 // 项目问答（gui.md 第 6.18 节，ADR-0050）：契约的前端类型与纯函数。
 // 流式预览按 `QaStreamEvent` 逐条累积（只认当前项目、当前对话、本轮、严格递增的 seq）；
-// 整轮提交后以 `qa.ask` 的终态回包或 `qa.show` 为准，预览只是预览（QA4：提交后才能复制）。
+// 整轮提交后以发送调用的终态回包或 `qa.show` 为准，预览只是预览（QA4：提交后才能复制）。
 // 问题、回答、对话标题、查询条件都来自用户、资料或模型，显示一律经 SafeText。
 
 import type { Hlc, LocateWindow } from "./commands";
@@ -138,7 +138,7 @@ export interface QaTurn {
   queries: QaQuerySummary[];
 }
 
-/** 失败、超时、中断时 `qa.ask` 的回包：错误加这一轮的终态摘要（`cli.qa-terminal`），整轮从 `qa.show` 读。 */
+/** 失败、超时、中断时 发送调用的回包：错误加这一轮的终态摘要（`cli.qa-terminal`），整轮从 `qa.show` 读。 */
 export interface QaTerminal {
   project_id: string;
   conversation_id: string;
@@ -178,11 +178,20 @@ export type QaStreamEvent =
   | (StreamBase & { type: "segment"; segment: QaSegment })
   | (StreamBase & { type: "finished"; status: QaTerminalStatus; reason?: QaReason; counts: QaCounts });
 
+export interface QaModelTarget {
+  config_id: string;
+  base_url: string;
+  use_default: boolean;
+}
+
 export interface QaAskParams {
+  expected_model: QaModelTarget;
   conversation_id: string;
   config?: string;
   question?: string;
   retry_of?: string;
+  current?: boolean;
+  current_confirmation?: string;
   about?: QaAbout;
 }
 

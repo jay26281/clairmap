@@ -84,17 +84,40 @@ pub struct QaDeleteParams {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = ask_choices)]
+#[schemars(transform = crate::cli::confirmation_params_schema)]
 pub struct QaAskParams {
+    /// 明确选择拆分去向存疑时的当前一方。重试也须单独选择。
+    #[serde(default)]
+    pub current: bool,
+    /// 本次拆分拒绝签发的凭据，只确认匹配的请求。
+    #[schemars(extend("pattern" = crate::cli::CONFIRMATION_PATTERN))]
+    pub current_confirmation: Option<String>,
     pub project: Option<String>,
     pub conversation_id: String,
     #[schemars(extend("x-untrusted" = true))]
     pub config: Option<String>,
+    /// 桌面发送前显示的配置。其它适配层可省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_model: Option<QaModelTarget>,
     /// 从 CLI 的安全输入或 GUI 取得，须有可见字符，最多 8 KiB UTF-8。
     #[schemars(length(min = 1, max = 8192), extend("x-untrusted" = true))]
     pub question: Option<String>,
     /// 原轮 ID。与新问题及关于锚点互斥。
     pub retry_of: Option<String>,
     pub about: Option<QaAbout>,
+}
+
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaModelTarget {
+    /// 配置列表中的标识。同名替换会取得新标识。
+    pub config_id: String,
+    /// 配置列表中的规范化端点，与配置 ID 一起核对。桌面发送时须提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub base_url: Option<String>,
+    /// 用户看到的是应用当前默认配置，发送时也须核对默认设置。
+    pub use_default: bool,
 }
 
 fn ask_choices(schema: &mut Schema) {
