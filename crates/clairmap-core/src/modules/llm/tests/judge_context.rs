@@ -429,7 +429,7 @@ fn replace_text(engine: &Engine, doc: &str) {
     crate::modules::graph::stage_model_blocks(
         &session,
         doc,
-        1,
+        2,
         false,
         &[(None, BlockKind::Paragraph, "换过的正文，没有口令。")],
     );
@@ -522,7 +522,7 @@ fn llm_006_unused_entries_go_with_the_first_extraction_and_waiting_ones_stay() {
     crate::modules::graph::stage_model_blocks(
         &session,
         &fixture.doc,
-        1,
+        2,
         false,
         &[(None, BlockKind::Paragraph, &kept)],
     );
