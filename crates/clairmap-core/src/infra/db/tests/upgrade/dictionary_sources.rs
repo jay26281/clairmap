@@ -505,17 +505,7 @@ fn llm_006_sec_011_upgrade_undo_confirmation_allows_a_smaller_set() {
 fn llm_006_upgrade_undo_preserves_the_existing_dictionary_at_capacity() {
     super::run_point_with_legacy(
         OLD,
-        Some(|db, _, _, _| {
-            write_fixture(db, AuditAction::Import, |tx| {
-                seed_file(tx, LIVE_DOC)?;
-                seed_file(tx, DELETED_DOC)
-            });
-            write_fixture(db, AuditAction::LlmQueueChange, |tx| {
-                old_header_publication(tx, DELETED_DOC, "person", &[DELETED, MIDDLE])?;
-                old_dictionary(tx, PERSON, "person", PERSON_TITLE, &[DELETED, MIDDLE])
-            });
-            old_delete(db, DELETED_DOC);
-        }),
+        Some(seed_all_cases),
         Some(|upgraded| {
             use clairmap_contracts::ontology::EntityType;
             use std::collections::BTreeSet;
@@ -527,7 +517,7 @@ fn llm_006_upgrade_undo_preserves_the_existing_dictionary_at_capacity() {
             assert_eq!(before["upgrade"]["stopped"], 2);
             assert_eq!(before["upgrade"]["restorable"], 2);
 
-            let words: Vec<_> = (0..127).map(|i| format!("name-{i:03}")).collect();
+            let words: Vec<_> = (0..124).map(|i| format!("name-{i:03}")).collect();
             write_fixture(&upgraded.session.db, AuditAction::LlmQueueChange, |tx| {
                 assert_eq!(
                     extract::collect_model_dictionary_fixture(
@@ -535,11 +525,20 @@ fn llm_006_upgrade_undo_preserves_the_existing_dictionary_at_capacity() {
                         LIVE_DOC,
                         words.iter().map(|word| (EntityType::Person, word.as_str())),
                     )?,
-                    127
+                    124
                 );
                 Ok(())
             });
 
+            let full = command(&engine, "llm.dictionary-list", args.clone());
+            let existing: BTreeSet<_> = full["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["kind"] == "person" && row["enabled"] == true)
+                .map(|row| row["text"].as_str().unwrap())
+                .collect();
+            assert_eq!(existing.len(), 127);
             let result = command(
                 &engine,
                 "llm.dictionary-undo-upgrade",
@@ -555,12 +554,15 @@ fn llm_006_upgrade_undo_preserves_the_existing_dictionary_at_capacity() {
                 .map(|row| row["text"].as_str().unwrap())
                 .collect();
             assert_eq!(enabled.len(), 128, "姓名词典须仍能完整读出");
-            assert!(words.iter().all(|word| enabled.contains(word.as_str())));
+            assert!(existing.is_subset(&enabled));
             let expected: Vec<_> = enabled.into_iter().collect();
             assert_hits(
                 &engine,
                 upgraded,
-                &format!("{}\n{DELETED}\n{MIDDLE}", words.join("\n")),
+                &format!(
+                    "{}\n{DELETED}\n{MIDDLE}",
+                    existing.into_iter().collect::<Vec<_>>().join("\n")
+                ),
                 &expected,
             );
         }),

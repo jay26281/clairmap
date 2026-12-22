@@ -207,53 +207,48 @@ fn add_legacy_audit_paths(
     documents: &mut BTreeMap<String, LegacyDictionaryAnalysis>,
     mut runs: BTreeMap<String, LegacyRunEvidence>,
 ) -> Result<(), SqlError> {
-    use crate::modules::audit::{EventFilter, PageSpec, page_events};
+    crate::modules::audit::query::for_each_model_evidence(view, |_, target, detail| {
+        record_legacy_audit_event(documents, &mut runs, target, detail);
+    })?;
+    finish_legacy_audit_paths(view, documents, runs)
+}
 
-    let actions = ["llm_call".to_owned(), "llm_queue_change".to_owned()];
-    let filter = EventFilter {
-        actions: &actions,
-        ..EventFilter::default()
-    };
-    let mut cursor: Option<(String, u64)> = None;
-    loop {
-        let events = page_events(
-            view,
-            &filter,
-            &PageSpec {
-                newest_first: false,
-                after: cursor.as_ref().map(|(time, seq)| (time.as_str(), *seq)),
-                limit: 256,
-                offset: 0,
-            },
-        )?;
-        let Some(last) = events.last() else { break };
-        cursor = Some((last.time.clone(), last.seq));
-        for event in events {
-            let field = |key: &str| event.detail.as_ref()?.get(key)?.as_str();
-            let path = field("task")
-                .map(LegacyAnalysisPath::from_task)
-                .max(field("op").and_then(audit_operation_path));
-            let targets = [field("document_id"), event.target.as_deref()]
-                .into_iter()
-                .flatten()
-                .filter(|id| known_document_id(id));
-            if let Some(run) = field("job_id") {
-                let record = runs.entry(run.to_owned()).or_default();
-                record.documents.extend(targets.map(str::to_owned));
-                record.path = record.path.max(path);
-                record.header_confirmed |= path == Some(LegacyAnalysisPath::Header);
-            } else {
-                for document in targets {
-                    record_analysis(
-                        documents,
-                        document.to_owned(),
-                        path.unwrap_or(LegacyAnalysisPath::Body),
-                        false,
-                    );
-                }
-            }
+fn record_legacy_audit_event(
+    documents: &mut BTreeMap<String, LegacyDictionaryAnalysis>,
+    runs: &mut BTreeMap<String, LegacyRunEvidence>,
+    target: Option<&str>,
+    detail: Option<&serde_json::Value>,
+) {
+    let field = |key: &str| detail?.get(key)?.as_str();
+    let path = field("task")
+        .map(LegacyAnalysisPath::from_task)
+        .max(field("op").and_then(audit_operation_path));
+    let targets = [field("document_id"), target]
+        .into_iter()
+        .flatten()
+        .filter(|id| known_document_id(id));
+    if let Some(run) = field("job_id") {
+        let record = runs.entry(run.to_owned()).or_default();
+        record.documents.extend(targets.map(str::to_owned));
+        record.path = record.path.max(path);
+        record.header_confirmed |= path == Some(LegacyAnalysisPath::Header);
+    } else {
+        for document in targets {
+            record_analysis(
+                documents,
+                document.to_owned(),
+                path.unwrap_or(LegacyAnalysisPath::Body),
+                false,
+            );
         }
     }
+}
+
+fn finish_legacy_audit_paths(
+    view: &Query<'_>,
+    documents: &mut BTreeMap<String, LegacyDictionaryAnalysis>,
+    runs: BTreeMap<String, LegacyRunEvidence>,
+) -> Result<(), SqlError> {
     for (id, mut record) in runs {
         if record.documents.is_empty()
             && let Some(saved) = meta_get(view, &input_key(&id))?
@@ -322,4 +317,146 @@ pub(crate) fn cancel_document(tx: &mut Tx<'_>, document: &str) -> Result<u64, Sq
     let count = store::cancel_document_jobs(tx, document)?;
     store::retire_document_candidates(tx, document)?;
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::db::{AuditDetail, OpSpec};
+    use crate::modules::audit::test_support::{
+        reverse_model_evidence_test_times, tamper_model_evidence_client_type,
+    };
+    use crate::modules::audit::{EventFilter, EventSummary, PageSpec, page_events};
+    use crate::runtime::test_support::Env;
+    use clairmap_contracts::audit::{AuditAction, Via};
+    use serde_json::{Value, json};
+
+    fn old_model_events(view: &Query<'_>) -> Result<Vec<EventSummary>, SqlError> {
+        let actions = ["llm_call".to_owned(), "llm_queue_change".to_owned()];
+        let filter = EventFilter {
+            actions: &actions,
+            ..EventFilter::default()
+        };
+        let mut all: Vec<EventSummary> = Vec::new();
+        loop {
+            let events = page_events(
+                view,
+                &filter,
+                &PageSpec {
+                    newest_first: false,
+                    after: all.last().map(|row| (row.time.as_str(), row.seq)),
+                    limit: 256,
+                    offset: 0,
+                },
+            )?;
+            if events.is_empty() {
+                return Ok(all);
+            }
+            all.extend(events);
+        }
+    }
+
+    #[test]
+    fn llm_006_legacy_audit_sequence_pages_match_time_pages() {
+        let env = Env::new();
+        let engine = env.engine();
+        engine.run_command("init", Value::Null).unwrap();
+        let projects = engine.run_command("project.list", json!({})).unwrap();
+        let project_id = projects.data["current_id"].as_str().unwrap();
+        let (runtime, _) = env.open().unwrap();
+        let session =
+            crate::modules::project::open_session_for_read(&runtime.project_env(), project_id)
+                .unwrap();
+        let doc = |number| format!("doc_{number:032x}");
+
+        for number in 0..804 {
+            let action = match number % 3 {
+                0 => AuditAction::LlmCall,
+                1 => AuditAction::LlmQueueChange,
+                _ => AuditAction::Import,
+            };
+            let task = if number % 2 == 0 {
+                "header_map"
+            } else {
+                "block_extract"
+            };
+            let mut detail = AuditDetail::new().label("task", task);
+            if matches!(number, 0 | 781) {
+                detail = detail.id("job_id", "shared-job");
+            }
+            session
+                .db
+                .write(
+                    OpSpec::new(action, Via::Cli)
+                        .target(doc(number))
+                        .detail(detail),
+                    |_| Ok::<_, SqlError>(()),
+                )
+                .unwrap();
+        }
+        reverse_model_evidence_test_times(&session.db, &doc(4));
+
+        session
+            .db
+            .read(|view| {
+                let old = old_model_events(view)?;
+                assert_eq!(old.len(), 536);
+                assert!(old.windows(2).any(|rows| rows[0].time == rows[1].time));
+                assert!(old.windows(2).any(|rows| rows[0].seq > rows[1].seq));
+                let mut new = Vec::new();
+                crate::modules::audit::query::for_each_model_evidence(
+                    view,
+                    |seq, target, detail| {
+                        new.push((seq as u64, target.map(str::to_owned), detail.cloned()));
+                    },
+                )?;
+                let mut old_rows: Vec<_> = old
+                    .iter()
+                    .map(|row| (row.seq, row.target.clone(), row.detail.clone()))
+                    .collect();
+                old_rows.sort_by_key(|row| row.0);
+                new.sort_by_key(|row| row.0);
+                assert_eq!(old_rows, new);
+
+                let mut expected = BTreeMap::new();
+                let mut runs = BTreeMap::new();
+                for event in old {
+                    record_legacy_audit_event(
+                        &mut expected,
+                        &mut runs,
+                        event.target.as_deref(),
+                        event.detail.as_ref(),
+                    );
+                }
+                finish_legacy_audit_paths(view, &mut expected, runs)?;
+                let mut observed = BTreeMap::new();
+                add_legacy_audit_paths(view, &mut observed, BTreeMap::new())?;
+                assert!(observed[&doc(4)].path == LegacyAnalysisPath::Body);
+                assert!(observed[&doc(0)].path == LegacyAnalysisPath::Body);
+                assert!(observed[&doc(6)].path == LegacyAnalysisPath::Header);
+                assert!(expected.keys().eq(observed.keys()));
+                for (document, row) in expected {
+                    let actual = &observed[&document];
+                    assert!(
+                        row.path == actual.path && row.classified == actual.classified,
+                        "资料路径不一致：{document}"
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        tamper_model_evidence_client_type(&session.db, &doc(4));
+        session
+            .db
+            .read(|view| {
+                assert!(old_model_events(view).is_err());
+                assert!(
+                    crate::modules::audit::query::for_each_model_evidence(view, |_, _, _| {})
+                        .is_err()
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
 }
