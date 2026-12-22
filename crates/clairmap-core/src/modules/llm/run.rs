@@ -1919,7 +1919,9 @@ fn process(
         Vec::new()
     } else {
         match partition {
-            Some(ModelPartition::Header) => column_mentions(&document, &columns),
+            Some(ModelPartition::Header) => {
+                column_mentions(&document.blocks, document.category.as_deref(), &columns)
+            }
             Some(_) => to_source_mentions(&document, &mentions),
             None => Vec::new(),
         }
@@ -2201,7 +2203,34 @@ struct MappedColumn {
     tier: String,
 }
 
-fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceMention> {
+/// 缺少旧分析输出时，枚举该词典类型下可通过列核对的映射，并走实际的表头发布路径。
+pub(crate) fn replay_dictionary_headers(blocks: &[TextBlock], label: &str) -> Vec<SourceMention> {
+    let columns: Vec<_> = template_mapping::tables(blocks)
+        .into_iter()
+        .flat_map(|table| {
+            table
+                .header
+                .iter()
+                .filter(|header| table.check(header, label).is_ok())
+                .map(|header| MappedColumn {
+                    header_id: header.block_id.clone(),
+                    label: label.to_owned(),
+                    template: "header_map",
+                    template_version: 0,
+                    model: String::new(),
+                    tier: String::new(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    column_mentions(blocks, None, &columns)
+}
+
+fn column_mentions(
+    blocks: &[TextBlock],
+    category: Option<&str>,
+    columns: &[MappedColumn],
+) -> Vec<SourceMention> {
     use clairmap_contracts::ontology::EntityType as E;
     #[derive(Default)]
     struct RowRoles {
@@ -2221,8 +2250,7 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
     }
 
     let wanted: HashMap<_, _> = columns.iter().map(|c| (c.header_id.as_str(), c)).collect();
-    let physical: HashMap<_, _> = document
-        .blocks
+    let physical: HashMap<_, _> = blocks
         .iter()
         .filter_map(|b| {
             let BlockKind::TableCell { row: 0, column, .. } = b.kind else {
@@ -2231,8 +2259,7 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
             Some(((b.parent_seq?, column), *wanted.get(b.block_id.as_str())?))
         })
         .collect();
-    let role_columns: HashMap<_, _> = document
-        .blocks
+    let role_columns: HashMap<_, _> = blocks
         .iter()
         .filter_map(|b| {
             let BlockKind::TableCell {
@@ -2252,7 +2279,7 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
         .collect();
     let mut roles = HashMap::<_, RowRoles>::new();
     let mut samples = HashMap::<_, Vec<(u32, bool)>>::new();
-    for b in &document.blocks {
+    for b in blocks {
         let BlockKind::TableCell {
             row: row @ 1..,
             column,
@@ -2289,8 +2316,7 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
             }
         }
     }
-    document
-        .blocks
+    blocks
         .iter()
         .filter_map(|b| {
             let BlockKind::TableCell {
@@ -2334,10 +2360,7 @@ fn column_mentions(document: &Document, columns: &[MappedColumn]) -> Vec<SourceM
                         paired: roles
                             .get(&(table, row))
                             .is_some_and(|roles| roles.paired(kind)),
-                        classified: matches!(
-                            document.category.as_deref(),
-                            Some("inventory" | "configuration")
-                        ),
+                        classified: matches!(category, Some("inventory" | "configuration")),
                         ..ModelColumnSignals::default()
                     },
                 }),

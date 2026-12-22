@@ -121,6 +121,8 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 
 已迁移的提示使用 `cli.command-advice`，包含 `code`、中文回退 `message` 和可选的 `params`。CLI 文本按代码呈现相应命令。CLI JSON 信封可在 `advice` 携带图谱提示和下一步建议，在 `error.advice` 携带修复建议。模型的 `warnings[]`、`skipped[]` 和队列结果 `results[]` 可各自带 `advice`。GUI 可经 `Engine::take_advice()` 取得图谱提示，再取普通通知，经 `CommandSpec::suggestion_advice` 取得下一步建议。未识别的代码可以显示 `message`。
 
+实际提交 `ext@3` 自动停用的操作单独交付 `MODEL_DICTIONARY_UPGRADE_STOPPED`。CLI 文本写到 stderr，JSON 写到可选的信封 `advice`，其中 `params.project` 与 `params.stopped` 分别是项目 ID 和本次升级停用数。说明带绑定项目的撤回命令和 `extract run --stale`，与操作自身的 `data` 分开。后续打开由自检和词表列表报告升级历史。
+
 | 来源 | 代码与参数 |
 |---|---|
 | 模型配置与测试 | `llm.test_needed`、`llm.test_quick`、`llm.set_tier` 可带配置名 `params.config`。`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 对应配置清单、安全输入、自托管设置。 |
@@ -149,7 +151,10 @@ MCP stdio 的 `ingest_path` 受理后立即返回 `job_id`。用 `job_status` �
 - `clairmap mcp --client <配置名>` 由本机客户端启动。核心提供逐行 UTF-8 JSON-RPC。MCP `2026-07-28` 支持 `server/discover` 和逐请求版本元数据，`2025-11-25` 至 `2024-11-05` 的兼容入口使用 `initialize` 和 `notifications/initialized`。单帧上限为 2 MiB。
 - 首次使用前在本机交互终端运行 `clairmap config set mcp.plaintext_confirmed true`，阅读明文与云端风险提示后确认。状态由本机配置持久保存。服务读取配置中的 `[mcp.clients.<配置名>]`，以 `projects` 内的完整项目 ID 授权，按同一配置的 `roots` 限定本地路径。授权来自启动参数，连接对端自报的身份没有授权作用。范围外返回 `DENIED`，`list_projects` 只列客户端获准的项目。
 - 工具包括 `list_projects`（`project.list`）、`ingest_path`（`import`）、`add_note`（`note.add`）、`job_status`（`pipeline.status`）、`search`（`search.project-text`）、`get_entities`（`entity.list`）、`get_relations`（`relation.list`）、`preview_block`（`doc.locate`）。项目工具须给完整项目 ID。导入还可提交文件名和最多 1 MiB 的标准 base64 内容，正文直接写入加密对象库。普通路径须为允许根内的绝对路径，执行时复核规范路径与文件句柄。MCP 路径导入限定在同一文件系统，读取主数据流。笔记正文由调用者传入。
+- `llm_dictionary_revoke_unknown` 在获授权的项目中处理未知来源登记，使用 `llm.dictionary-revoke` 的参数和回执。调用必须给完整项目 ID、`unknown_only: true` 和 `yes: true`。整层撤销仅供本机适配层使用。MCP 调用和项目内规则变更分别记入全局链和项目链。
+- `llm_dictionary_undo_upgrade` 使用 `llm.dictionary-undo-upgrade` 的同一命令定义，在获授权的项目中撤回升级停用。调用须给完整项目 ID 和 `yes: true`。MCP 调用与项目内实际恢复的计数分别进全局链和项目链。
 - 成功结果同时提供结构化对象与内容等同的 JSON 文本块。对象含 `untrusted: true` 与 `data`，项目资料按明文返回。工具调用在全局审计链上记 `mcp_call`，交付须等审计提交。配置与调用示例见 [Agent 使用指南](../mcp-agent-guide.md)。
+- 实际提交词表升级停用时，成功的工具回执另带可选的 `structuredContent.advice`，JSON 文本块包含同一字段。操作失败时，升级提示放在错误文本块 JSON 对象的可选 `upgrade_advice` 中。异步导入的升级在后台任务执行，第一次返回该任务完成状态的 `job_status` 回执带提示。提示的结构和内容与 CLI 相同。
 
 ## 7. 帮助与提示（PLT-018）
 
@@ -273,6 +278,8 @@ $ clairmap project create --short-name 临澜科技
 | `LLM_CONFIG_NOTICE` | warning / info | 模型配置的出机提醒（M2 第一包，ADR-0041 D107）：声明为自托管的配置按现在的解析结果指向公网地址（警告：内容会以明文离开本机网络，建议 HTTPS；用的是 `http://` 时再报一条）；在线服务的配置在假名化之前只能做连通测试（提示）。每套配置每条提醒一项，只有配置名与提醒，没有 Base URL 与地址；只解析主机名，不连接。修复建议：确认服务器是自己的，改用 `https://` 时用 `llm config-add <名称> --replace` 重新加入。在线服务用 `http://` 连公网地址时同样报 `plain_http_public`。语义分析模块的迁移还没执行时不报 |
 
 - OCR 缓存的统计（切片 7，ADR-0038 D89）：报告的可选字段 `ocr_cache`（`cli.doctor-report`）：`project_id`、`entries`（缓存项数）、`lines`（文字行数）、`bytes`（缓存行 JSON 的字节数，不含库的页开销）。doctor 只读打开当前项目的 `project.db`（不迁移、不做启动恢复、不写事件），只取这三个计数；缓存是空的照常给出（计数为 0），但不报 `OCR_CACHE`。当前项目缺 `project.key` 或 `project.db`（另由 `PROJECT_KEY_MISSING`、`PROJECT_DB_MISSING` 报告）、项目库打不开、解析模块的迁移还没执行（没有缓存表）时静默跳过，`ocr_cache` 不出现。与 OCR 的其余检查不同，它不依赖沙箱检查。
+- 词表来源未知提示（D200）：当前项目已升级到 `ext@3` 且仍有来源未知的旧词条时，`doctor` 报 `MODEL_DICTIONARY_UNKNOWN_SOURCES`（info）。只读统计条数，说明注销资料不会停用这些词条，并给出绑定当前项目 ID 的 `llm dictionary-revoke --project <项目 ID> --unknown-only`。升级时项目证据不全的，提示按正文、表头和未走模型分析的路径写明缺哪些证据及各缺几份。计数为零时省略。
+- 词表升级停用提示（D200）。`doctor` 用 `MODEL_DICTIONARY_UPGRADE_STOPPED`（info）展示升级时停用的历史条数。有该批词条仍停用时，另列当前停用数并说明这些词条的已有命中须 `extract run --stale` 才退役。词表列表的 `upgrade` 字段与桌面使用相同说明，升级时没有自动停用则省略。可撤回时给出绑定项目 ID 的 `llm dictionary-undo-upgrade`。
 
 - 规则包与抽取（切片 8，ADR-0039 D94 第 6 点、D96、D99 第 1 点）。只读打开全局库与当前项目（`project use` 的上下文，没有时为默认项目）的项目库，装配一次规则集（与抽取用同一个入口）；主密钥、全局库或项目库读不出来时静默跳过，原因由状态检查报告，这里不重复报。
 
@@ -851,7 +858,10 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 - **`llm column-revoke <文档> <表头块ID>`**：撤销指定列的模型提及（ID 见 `llm candidates`）；同列规则提及恢复基础置信度但不退役，返回模型提及退役数 `retired`；记项目审计。
 - **`llm template-preview <文档> <列候选 ID>`**：只读预览项目模板范围，供 CLI 与桌面在保存前查看。输出 `cli.llm-template-preview-result`，含默认拟保存的列数 `columns`、默认拟保存的 `included_columns` 和默认去掉的 `removed_columns`，尚未计入用户加回的列。每列给从 1 起算的列号 `column` 与类型 `label`。预览同时返回 `if_columns`，供保存时核对范围。
 - **`llm template-save <文档> <列候选 ID> [--keep-column <列号>]… [--drop-column <列号>]…`**：从当前表的真实表头调用选取通过复验的映射，默认去掉当前仍已撤销的列。可重复用 `--keep-column` 加回默认去掉的列，用 `--drop-column` 手动排除通过复验的列。两者分别对应 `keep_column` 与 `drop_column` 的列号字符串数组，同一列不得同时指定。桌面可逐列勾选或取消勾选，并随勾选提交预览返回的 `if_columns`。零列选择报 `USAGE`。保存须在 CLI 或桌面由本人确认，确认文字列出最终保存、去掉和加回的列。核心在确认和写入时复核范围，变化报 `CONFLICT`，须重新核对选择。输出 `cli.llm-template-save-result`，含 `columns`、`changed`、`removed_columns` 和 `restored_columns`，手动排除原本会保存的列在回执中标 `user_excluded: true`。审计的列清单只记 `列号:类型`。MCP 不发布这两个模板工具。
-- **`llm dictionary-revoke`、`llm dictionary-resume`**：整层撤销或恢复自动收集项目模型词表，均记 `rule_change`；恢复不复活旧词条。撤销按第 4 节确认，非交互 CLI 要带 `--yes`，GUI 经 Rust 确认并使用固定的项目 ID。可重抽过期资料以退役旧词表命中。取消模型队列任务后可重新入队，撤销列后可重新分析，所以这两条直接执行。
+- **`llm dictionary-list`**：查看项目模型词条是否启用，以及“来源资料已注销”或“来源未知”等原因，支持文本和 `--json`。归档项目只读打开，尚未升级到 `ext@3` 的启用词条显示“来源未知”。已升级项目中有仍生效的来源未知旧词条时，`unknown_sources` 给出条数 `count`、说明 `message` 和撤销办法 `fix`，与 `doctor`、桌面词表提示和注销回执用语一致。计数为零时省略。
+- **`llm dictionary-revoke`、`llm dictionary-resume`**：整层撤销或恢复自动收集项目模型词表，均记 `rule_change`；恢复不复活旧词条。撤销加 `--unknown-only` 时只清除来源未知的旧词条登记，有明确在用来源的词条继续生效，词表收集设置照旧。CLI、MCP 和桌面共用参数，确认框分别列出预计清除的登记数与停用的旧词条数，说明其中可能有仍在用的词，可按下文单独重跑收词任务。恢复收集无法找回已清除的旧登记。交互确认会附带不含原文的 `if_plan`，写事务里出现确认范围之外的停用对象时要求重新确认。回执用 `discarded_unknown` 和 `stopped_unknown` 分别写实际条数，审计也只记计数。撤销按第 4 节确认，非交互 CLI 要带 `--yes`，GUI 经 Rust 确认并使用固定的项目 ID。可重抽过期资料以退役旧词表命中。取消模型队列任务后可重新入队，撤销列后可重新分析，所以这两条直接执行。
+- **`llm dictionary-undo-upgrade`**。撤回项目升级的自动停用，恢复后的词条登记为来源未知。只恢复升级留下原样墓碑的词条，按剩余容量添加。需要按第 4 节确认。确认显示“预计最多恢复 N 条”，交互时用 `if_plan` 固定所选范围。执行前若别处改动词条，剩余对象可以减少至零。对象有新增或换位时须重新确认。回执和 `rule_change` 审计的 `restored` 记录实际恢复数。
+- **重新收词**。进入原资料所属项目。表头用 `llm run --document <资料> --task header_map`，正文文件用 `llm run --document <资料> --task block_extract`，随手记用 `llm run --document <资料> --task note_extract`。资料、模型和模板都没变时，不指定任务会以 `already_done` 跳过。重跑时取消时间预算。桌面在资料检视器的“语义分析”里，把“任务”设为“表头映射”或“块抽取”，再点“语义分析”。随手记的“笔记抽取”需用命令行。CLI、自检、桌面和 MCP 工具说明使用同一份提示。
 - **不出现在输出里的**：API Key、请求体、响应体；错误说明只有类别与状态码（llm.md 第 4 节）。提示词与模型输出只存在加密的项目库里（`llm_call`）。
 
 ### 12.10 原文定位与双向跳转（PRV-003，ADR-0048 D161）
@@ -897,6 +907,7 @@ clairmap doc gc --dry-run --limit 100
 - 历史按新到旧分页（50/1–200），给稳定笔记/版本/文档标识、SHA-256、创建 HLC、`current|superseded`，不跨项目；游标依笔记的版本/权限校验，过期从首页重来。`note show` 不指定版本时取当前；返回同一份版本元数据和原文窗口（UTF-8 字节偏移，缺省 4096 字节、最大 16384、返回下一字符边界，坏偏移 `USAGE`），不会把笔记换成另一个相同文档 ID 的笔记。旧版不自动再抽取/索引。`note history/show` 在归档库只读可用，不触发迁移或修复。
 - 供后续问答复用的边界（RS4）：每次打开引用或复用上下文时，重新核对本次授权、资料可见性及 `SourceLocation` 的当下 epoch；出处、版本、解析代、提及载荷须分别核对相应权威事实。无权、墓碑、仅历史、旧 epoch 或旧支持不能从此前的引文缓存补回正文。`note show --version` 是面向本机用户的显式历史入口，其结果不是活证据，也不是自动续聊的上下文。不在本段新增问答表或接口。
 - `doc delete` 删除这份内容资料的文件出处（含作为子件的所有活文件出处），并注销因此失去最后活来源的下级；其他独立来源及笔记引用保留。同一内容仍归活笔记或有版本保留引用时按引用实际可见性输出 `retained_for_note`，不把它称为全局擦除；只有笔记来源时用 `note delete`。删除笔记注销它的所有版本和笔记出处，不影响其他笔记及独立文件。确认文本列受影响的份数/笔记版本数、共享保留数及不可从产品恢复；无 TTY 须 `--yes`，取消 `DENIED`；Rust GUI 弹确认并丢弃前端的 `yes`。确认后用核心冻结的完整 ID 与安全计划戳（共同契约的 `if_plan`，CLI 显式 `--yes` 无戳时冻结调用开始那份计划）；复核发现范围或版本变了返回 `CONFLICT`，不能悄悄扩大范围。结果含已验证目标 ID、墓碑/保留计数、回收待办，不含被删正文。原始外部文件不变；不承诺擦除加密备份、导出、问答或已另存的独立笔记。
+- 模型词表（D200）：资料注销后撤下它所贡献的词条来源。最后一个来源撤下时词条停用，原文件重新交回后须重新做表头分析才能收词。确认与回执分别显示将停用和已停用的词条数，审计记条数。确认后停用集合可以因其它资料收词而缩小，新增将停用的词条须重新确认。其他资料上的已有命中按规则集变化标为待重抽，可用 `extract run --stale` 退役。升级时仅补登能从表头分析发布记录精确证明的来源。有活来源的继续生效，来源全部已注销的停用，来源未知的照旧生效。回执用 `model_dictionary_stopped` 与 `model_dictionary_unknown` 给出计数。仍有来源未知的词条时，`model_dictionary_notice` 带同一份计数说明及绑定所选项目 ID 的撤销命令。CLI 与桌面完成提示省略为零的词表计数。
 - `doc gc --dry-run` 在同一快照复核已登记的待办和保留引用，输出 `scanned`、`reclaimable` 与 `more`，删除与释放字节计数为零。实现物理回收后，`doc gc` 只处理经复核已无保留引用的对象，以及无发布者的遗留密文孤儿/暂存；不选资料，不需要再确认，不开放给模型。需活项目，有界、可重跑。初值 `limit` 100、1–1000（总候选上限）；结果给 `op_id`、`scanned/removed/bytes_reclaimed/skipped_busy/failed`、`more`，遇物理删除失败而可安全继续时 `PARTIAL`。缺文件/遗留工作按恢复协议幂等处理，不因打开项目或执行读命令自动扫盘。
 - 删除和有变更的笔记编辑在资料事务提交后推进图谱投影，即使跳过自动解析也处理旧证据的退役。图谱在独立的审计事务里发布。遇预算或发布失败时保留待办和已经提交的资料变更。
 

@@ -62,11 +62,27 @@ pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
 
 pub(super) fn render_deletion(result: DeleteResult) -> String {
     let id = result.note_id.or(result.document_id).unwrap_or_default();
-    format!("已处理 {}：注销 {} 个出处、{} 个笔记版本，删除 {} 份资料，保留 {} 份（含 {} 份有笔记引用），登记 {} 个回收待办。
+    let mut text = format!("已处理 {}：注销 {} 个出处、{} 个笔记版本，删除 {} 份资料，保留 {} 份（含 {} 份有笔记引用），登记 {} 个回收待办。
 ",
         safe_display(&id), result.provenances, result.versions, result.deleted, result.retained,
-        result.retained_for_note, result.gc_pending)
+        result.retained_for_note, result.gc_pending);
+    if let Some(count) = result.model_dictionary_stopped.filter(|&count| count > 0) {
+        text.push_str(&format!(
+            "从这份资料收进模型词表的 {count} 条词条已停用。\n"
+        ));
+    }
+    if let Some(notice) = result
+        .model_dictionary_notice
+        .filter(|notice| notice.count > 0)
+    {
+        text.push_str(&format!("{}{}\n", notice.message, notice.fix));
+    }
+    text
 }
+
+#[cfg(test)]
+#[path = "tests/dictionary_delete_render.rs"]
+mod dictionary_delete_render;
 
 /// 表格一个单元格最多的显示列数；超过的截断，末尾标 `…`。
 const CELL_MAX_WIDTH: usize = 40;

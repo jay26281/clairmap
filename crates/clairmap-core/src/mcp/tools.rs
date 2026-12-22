@@ -7,8 +7,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use clairmap_contracts::audit::{AuditAction, Outcome, Via};
-use clairmap_contracts::cli::ErrorCode;
+use clairmap_contracts::cli::{CommandAdvice, ErrorCode};
 use clairmap_contracts::ingest::{ImportParams, ImportReport};
+use clairmap_contracts::llm_cmd::{
+    MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT, MODEL_DICTIONARY_REANALYSIS,
+};
 use clairmap_contracts::mcp::{
     McpClientConfig, McpJobAccepted, McpJobState, McpJobStatus, McpPipelineStatus, McpToolOutput,
     McpUpload,
@@ -124,11 +127,41 @@ pub(super) fn list() -> Value {
                     "查看流水线进度，可按任务 ID 查看本次导入的报告",
                 )
             }
+            "llm_dictionary_revoke_unknown" | "llm_dictionary_undo_upgrade" => {
+                input["properties"]
+                    .as_object_mut()
+                    .expect("命令参数对象")
+                    .remove("if_plan");
+                input["properties"]["yes"] = json!({"type": "boolean", "const": true});
+                let required = input["required"]
+                    .as_array_mut()
+                    .expect("项目工具已要求项目 ID");
+                required.push(json!("yes"));
+                let description = if name == "llm_dictionary_revoke_unknown" {
+                    required.push(json!("unknown_only"));
+                    input["properties"]["unknown_only"] = json!({"type": "boolean", "const": true});
+                    "在获授权的项目中清除未知来源登记，需显式确认"
+                } else {
+                    "在获授权的项目中把升级自动停用的词条恢复为来源未知，需显式确认"
+                };
+                (spec.output.expect("已登记命令的输出"), description)
+            }
             "list_projects" => (
                 spec.output.expect("已登记命令的输出"),
                 "列出该客户端可访问的项目",
             ),
             _ => (spec.output.expect("已登记命令的输出"), spec.summary),
+        };
+        let description = match name.as_str() {
+            "llm_dictionary_revoke_unknown" => {
+                format!(
+                    "{description}。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}{MODEL_DICTIONARY_REANALYSIS}"
+                )
+            }
+            "llm_dictionary_undo_upgrade" => {
+                format!("{description}。{MODEL_DICTIONARY_REANALYSIS}")
+            }
+            _ => description.to_owned(),
         };
         let mut data = schema(output);
         embed(&mut data, "/properties/data");
@@ -202,6 +235,10 @@ fn audit(
 
 fn encode(value: impl Serialize) -> Result<Value, CommandError> {
     serde_json::to_value(value).map_err(|_| fixed_error(ErrorCode::Internal))
+}
+
+fn advice_project(advice: &CommandAdvice) -> Option<&str> {
+    advice.params.get("project").and_then(Value::as_str)
 }
 
 fn usage() -> CommandError {
@@ -287,6 +324,7 @@ impl<'a> Service<'a> {
         mut params: Value,
         force_error: Option<ErrorCode>,
         cancelled: &AtomicBool,
+        upgrade_advice: &mut Vec<CommandAdvice>,
     ) -> Result<Value, CommandError> {
         let spec = params
             .get("name")
@@ -317,10 +355,17 @@ impl<'a> Service<'a> {
                     .map_or(0, |args| args.len() as u64),
             )
             .count("argument_bytes", arguments.as_ref().map_or(0, bytes));
+        let mut pending_upgrade_advice = Vec::new();
         let execution = if let Some(code) = force_error {
             Err(fixed_error(code))
         } else {
-            self.execute(spec, arguments, &summary, cancelled)
+            self.execute(
+                spec,
+                arguments,
+                &summary,
+                cancelled,
+                &mut pending_upgrade_advice,
+            )
         };
         if cancelled.load(Ordering::Relaxed) {
             audit(
@@ -338,6 +383,7 @@ impl<'a> Service<'a> {
                 let output = encode(McpToolOutput {
                     untrusted: true,
                     data: delivery.data,
+                    advice: delivery.advice,
                 })?;
                 let payload = output.to_string();
                 let bytes = payload.len() + delivery.notices.iter().map(String::len).sum::<usize>();
@@ -349,6 +395,9 @@ impl<'a> Service<'a> {
                     bytes as u64,
                     None,
                 )?;
+                if let Some(job) = delivery.job_receipt {
+                    job.lock().advice.clear();
+                }
                 if let Some(launch) = delivery.launch
                     && !cancelled.load(Ordering::Relaxed)
                 {
@@ -372,6 +421,7 @@ impl<'a> Service<'a> {
                     0,
                     Some(error.code),
                 )?;
+                upgrade_advice.extend(pending_upgrade_advice);
                 Err(error)
             }
         }
@@ -383,6 +433,7 @@ impl<'a> Service<'a> {
         arguments: Option<Value>,
         summary: &AuditDetail,
         cancelled: &AtomicBool,
+        upgrade_advice: &mut Vec<CommandAdvice>,
     ) -> Result<Delivery, CommandError> {
         let mut access = self.check_access()?;
         let (name, spec) = spec.ok_or_else(|| CommandError::usage("未知 MCP 工具"))?;
@@ -421,12 +472,30 @@ impl<'a> Service<'a> {
         }
         let mut engine = super::engine_for(&self.engine);
         engine.mcp_access = Some(access);
-        let reply = engine
-            .run_command(spec.name, Value::Object(args))
-            .map_err(|err| command_error(spec.name, err))?;
-        if let Some(error) = reply.error {
-            return Err(fixed_error(error.code));
-        }
+        let (reply, mut advice) =
+            project::capture_upgrade_advice(|| engine.run_command(spec.name, Value::Object(args)));
+        advice.retain(|receipt| {
+            project
+                .as_deref()
+                .is_some_and(|id| advice_project(receipt) == Some(id))
+        });
+        let reply =
+            reply
+                .map_err(|err| command_error(spec.name, err))
+                .and_then(|reply| match &reply.error {
+                    Some(error) => Err(fixed_error(error.code)),
+                    None => Ok(reply),
+                });
+        let reply = reply.inspect_err(|_| {
+            if !advice.is_empty()
+                && project.as_ref().is_some_and(|id| {
+                    self.check_access()
+                        .is_ok_and(|latest| latest.projects.contains(id))
+                })
+            {
+                upgrade_advice.append(&mut advice);
+            }
+        })?;
         let latest = self.check_access()?;
         if project
             .as_ref()
@@ -442,15 +511,29 @@ impl<'a> Service<'a> {
         {
             return Err(fixed_error(ErrorCode::Conflict));
         }
+        let mut job_receipt = None;
         let data = if name == STATUS {
             let pipeline =
                 serde_json::from_value(reply.data).map_err(|_| fixed_error(ErrorCode::Internal))?;
-            encode(McpPipelineStatus { pipeline, job })?
+            let status = job.as_ref().map(|job| {
+                let (status, receipts) = job.snapshot();
+                if !receipts.is_empty() {
+                    advice.extend(receipts);
+                    job_receipt = Some(Arc::clone(job));
+                }
+                status
+            });
+            encode(McpPipelineStatus {
+                pipeline,
+                job: status,
+            })?
         } else {
             reply.data
         };
         Ok(Delivery {
             data,
+            advice,
+            job_receipt,
             level: "plaintext",
             launch: None,
             notices: engine
@@ -466,14 +549,14 @@ impl<'a> Service<'a> {
         &self,
         id: Option<Value>,
         project: Option<&str>,
-    ) -> Result<Option<McpJobStatus>, CommandError> {
+    ) -> Result<Option<Arc<Job>>, CommandError> {
         match id {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(id)) => self
                 .jobs
                 .iter()
                 .find(|job| job.id == id && Some(job.project.as_str()) == project)
-                .map(|job| Some(job.snapshot()))
+                .map(|job| Some(Arc::clone(job)))
                 .ok_or_else(denied),
             _ => Err(usage()),
         }
@@ -525,6 +608,8 @@ impl<'a> Service<'a> {
         let id = uuid_v7().map_err(|_| fixed_error(ErrorCode::Internal))?;
         Ok(Delivery {
             data: encode(McpJobAccepted { job_id: id.clone() })?,
+            advice: Vec::new(),
+            job_receipt: None,
             level: "metadata",
             notices: Vec::new(),
             launch: Some(Launch {
@@ -552,7 +637,7 @@ impl<'a> Service<'a> {
         engine.mcp_access = Some(access);
         let worker = Arc::clone(&job);
         let spawn = std::thread::Builder::new().spawn(move || {
-            let completed = match input {
+            let (completed, mut advice) = project::capture_upgrade_advice(|| match input {
                 Import::Paths(args) => engine.run_command("import", args).and_then(|reply| {
                     let error = reply.error.map(|error| error.code);
                     let report = serde_json::from_value(reply.data)
@@ -562,8 +647,10 @@ impl<'a> Service<'a> {
                 Import::Upload(params, bytes) => {
                     commands::mcp_upload(&engine, params, &bytes).map(|report| (report, None))
                 }
-            };
+            });
+            advice.retain(|receipt| advice_project(receipt) == Some(worker.project.as_str()));
             let mut state = worker.lock();
+            state.advice = advice;
             match completed {
                 Ok((report, error)) => {
                     state.report = Some(report);
@@ -580,6 +667,8 @@ impl<'a> Service<'a> {
 
 struct Delivery {
     data: Value,
+    advice: Vec<CommandAdvice>,
+    job_receipt: Option<Arc<Job>>,
     level: &'static str,
     launch: Option<Launch>,
     notices: Vec<String>,
@@ -633,6 +722,7 @@ struct JobData {
     progress: Option<ProgressEvent>,
     report: Option<ImportReport>,
     error: Option<ErrorCode>,
+    advice: Vec<CommandAdvice>,
 }
 
 impl Job {
@@ -640,7 +730,7 @@ impl Job {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn snapshot(&self) -> McpJobStatus {
+    fn snapshot(&self) -> (McpJobStatus, Vec<CommandAdvice>) {
         let data = self.lock();
         let state = match (data.report.is_some(), data.error) {
             (true, None) => McpJobState::Completed,
@@ -660,14 +750,17 @@ impl Job {
                 .as_ref()
                 .map_or((0, 0, 0), |p| (p.files_seen, p.completed, p.bytes_done))
         };
-        McpJobStatus {
-            job_id: self.id.clone(),
-            state,
-            files_seen,
-            completed,
-            bytes_done,
-            report: data.report.clone(),
-            error: data.error,
-        }
+        (
+            McpJobStatus {
+                job_id: self.id.clone(),
+                state,
+                files_seen,
+                completed,
+                bytes_done,
+                report: data.report.clone(),
+                error: data.error,
+            },
+            data.advice.clone(),
+        )
     }
 }

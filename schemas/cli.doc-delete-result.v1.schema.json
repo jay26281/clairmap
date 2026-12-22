@@ -1,4 +1,28 @@
 {
+  "$defs": {
+    "LlmModelDictionaryUnknownSources": {
+      "description": "来源未知的计数与处理办法，供词表列表、自检和注销回执共用。",
+      "properties": {
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fix": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "count",
+        "message",
+        "fix"
+      ],
+      "type": "object"
+    }
+  },
   "$id": "urn:clairmap:schema:cli.doc-delete-result:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "已提交的资料删除统计。",
@@ -18,6 +42,35 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "model_dictionary_notice": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LlmModelDictionaryUnknownSources"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "来源未知时给出与词表列表、自检相同的提示。"
+    },
+    "model_dictionary_stopped": {
+      "description": "本次注销使多少条模型词条失去最后一个来源。笔记命令不返回这一项。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "model_dictionary_unknown": {
+      "description": "项目里仍生效、来源无法从旧库确认的模型词条数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "note_id": {
       "type": [

@@ -158,6 +158,9 @@ pub mod codes {
     /// 模型配置的出机提醒（LLM-002，ADR-0041 D107）：自托管配置解析到公网地址（明文离开本机网络，建议 HTTPS）、在线服务在
     /// 假名化之前不处理项目数据。只是提醒，不影响使用。
     pub const LLM_CONFIG_NOTICE: &str = "LLM_CONFIG_NOTICE";
+    /// 当前项目有升级后继续生效的来源未知旧词条（提示）。
+    pub const MODEL_DICTIONARY_UNKNOWN_SOURCES: &str = "MODEL_DICTIONARY_UNKNOWN_SOURCES";
+    pub const MODEL_DICTIONARY_UPGRADE_STOPPED: &str = "MODEL_DICTIONARY_UPGRADE_STOPPED";
     /// 已发布的迁移备份与它的回滚适用范围（提示）。
     pub const MIGRATION_BACKUP: &str = "MIGRATION_BACKUP";
 
@@ -215,6 +218,8 @@ pub mod codes {
         OCR_KIND_UNAVAILABLE,
         OCR_CACHE,
         LLM_CONFIG_NOTICE,
+        MODEL_DICTIONARY_UNKNOWN_SOURCES,
+        MODEL_DICTIONARY_UPGRADE_STOPPED,
         MIGRATION_BACKUP,
         PDF_KIND_UNAVAILABLE,
         RULE_PACK_INVALID,

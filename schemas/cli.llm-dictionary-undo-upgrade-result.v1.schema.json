@@ -1,0 +1,17 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-dictionary-undo-upgrade-result:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "撤回实际恢复的条数。",
+  "properties": {
+    "restored": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "restored"
+  ],
+  "title": "LlmDictionaryUndoUpgradeResult",
+  "type": "object"
+}
