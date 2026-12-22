@@ -347,10 +347,17 @@ impl<'a> Service<'a> {
                     .map_or(0, |args| args.len() as u64),
             )
             .count("argument_bytes", arguments.as_ref().map_or(0, bytes));
+        let mut pending_upgrade_advice = Vec::new();
         let execution = if let Some(code) = force_error {
             Err(fixed_error(code))
         } else {
-            self.execute(spec, arguments, &summary, cancelled, upgrade_advice)
+            self.execute(
+                spec,
+                arguments,
+                &summary,
+                cancelled,
+                &mut pending_upgrade_advice,
+            )
         };
         if cancelled.load(Ordering::Relaxed) {
             audit(
@@ -406,6 +413,7 @@ impl<'a> Service<'a> {
                     0,
                     Some(error.code),
                 )?;
+                upgrade_advice.extend(pending_upgrade_advice);
                 Err(error)
             }
         }
