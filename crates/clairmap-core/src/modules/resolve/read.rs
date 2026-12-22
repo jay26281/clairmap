@@ -698,6 +698,17 @@ pub(crate) fn risk_members(
     })
 }
 
+pub(crate) fn risk_edited_accounts(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<Vec<String>, SqlError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    store::risk_edited_accounts(view, &ids)
+}
+
 pub(crate) fn prime_risk_labels(snap: &Snapshot<'_, '_>, ids: &[&str]) -> ReadResult<()> {
     prime_live_relation_endpoints(snap, ids.iter().copied())
 }

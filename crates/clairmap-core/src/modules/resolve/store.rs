@@ -209,25 +209,46 @@ pub(crate) struct RiskMember {
     pub(crate) edited_account: bool,
 }
 
+// 新分区、曾搬出支持的基础成员和人工合并的目标，都可能使原规范值与现证据分开。
+// 保留已退役的搬移槽作为标记，避免最后一条支持退役后重新采用旧值。
+const RISK_EDITED_MEMBER: &str = "e.identity_kind='manual_partition' OR (
+    EXISTS(SELECT 1 FROM ers_decision WHERE kind='split') AND EXISTS(
+        SELECT 1 FROM ers_entity_mention s
+        WHERE s.basis_entity_id=e.id AND s.partition_entity_id IS NOT NULL
+    )) OR (
+    EXISTS(SELECT 1 FROM ers_decision WHERE kind='merge') AND EXISTS(
+        SELECT 1 FROM ers_decision d INDEXED BY ers_decision_entity
+        WHERE d.target_entity_id=e.id AND d.kind='merge'
+    ))";
+
 pub(super) fn risk_members(view: &Query<'_>, ids: &str) -> Result<Vec<RiskMember>, SqlError> {
-    // 新分区、曾搬出支持的基础成员和人工合并的目标，都可能使原规范值与现证据分开。
-    // 保留已退役的搬移槽作为标记，避免最后一条支持退役后重新采用旧值。
     view.query_all(
-        "SELECT e.id,e.entity_type,e.identity_kind,e.canon_v,e.label,e.normalized,e.deleted,c.id,c.state,
+        &format!("SELECT e.id,e.entity_type,e.identity_kind,e.canon_v,e.label,e.normalized,e.deleted,c.id,c.state,
              CASE WHEN c.entity_type='account' AND c.state!='rejected'
-                  AND (e.identity_kind='manual_partition' OR (
-                      EXISTS(SELECT 1 FROM ers_decision WHERE kind='split') AND EXISTS(
-                          SELECT 1 FROM ers_entity_mention s
-                          WHERE s.basis_entity_id=e.id AND s.partition_entity_id IS NOT NULL
-                      )) OR (
-                      EXISTS(SELECT 1 FROM ers_decision WHERE kind='merge') AND EXISTS(
-                          SELECT 1 FROM ers_decision d INDEXED BY ers_decision_entity
-                          WHERE d.target_entity_id=e.id AND d.kind='merge'
-                      ))) THEN 1 ELSE 0 END
+                  AND ({RISK_EDITED_MEMBER}) THEN 1 ELSE 0 END
          FROM json_each(?1) j CROSS JOIN ers_entity c ON c.id=j.value AND c.canonical_id=c.id
-         CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=c.id",
+         CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=c.id"),
         &[ids.into()],
         |r| Ok(RiskMember { canonical: r.get_text(7)?, state: code(r, 8)?, member: member(r)?, edited_account: r.get_i64(9)? != 0 }),
+    )
+}
+
+/// 资料的风险依赖索引可能仍登记着合拆前的成员 ID。
+pub(super) fn risk_edited_accounts(view: &Query<'_>, ids: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        &format!(
+            "WITH edited AS (
+            SELECT DISTINCT c.canonical_id FROM json_each(?1) j
+            CROSS JOIN ers_entity c ON c.id=j.value
+            WHERE c.entity_type='account'
+              AND EXISTS(SELECT 1 FROM ers_decision WHERE kind IN ('merge','split'))
+              AND EXISTS(SELECT 1 FROM ers_entity e INDEXED BY ers_entity_canonical
+                         WHERE e.canonical_id=c.canonical_id AND ({RISK_EDITED_MEMBER}))
+         ) SELECT m.id FROM edited c
+         CROSS JOIN ers_entity m INDEXED BY ers_entity_canonical ON m.canonical_id=c.canonical_id"
+        ),
+        &[ids.into()],
+        |row| row.get_text(0),
     )
 }
 

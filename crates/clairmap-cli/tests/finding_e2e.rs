@@ -268,8 +268,10 @@ fn import_scoped_account(
     let mut fixture = serde_json::json!({
         "note": format!("测试样本·虚拟数据 {label}"),
         "username": user,
-        "password": password,
     });
+    if !password.is_empty() {
+        fixture["password"] = password.into();
+    }
     if let Some(host) = host {
         fixture["host"] = host.into();
     }
@@ -354,7 +356,32 @@ fn grf_002_weak_password_uses_the_current_account_after_split() {
     assert_eq!(current[0]["subkind"], "equals_account");
 }
 
-fn finding_state(sandbox: &Sandbox) -> Vec<(String, String, String, String, usize)> {
+#[derive(Debug, PartialEq)]
+struct FindingState {
+    id: String,
+    kind: String,
+    subkind: String,
+    severity: String,
+    state: String,
+    confidence: Value,
+    evidence: Vec<String>,
+}
+
+impl FindingState {
+    fn outcome(&self) -> (&str, &str, &str, &str, &str, &Value, usize) {
+        (
+            &self.id,
+            &self.kind,
+            &self.subkind,
+            &self.severity,
+            &self.state,
+            &self.confidence,
+            self.evidence.len(),
+        )
+    }
+}
+
+fn finding_state(sandbox: &Sandbox) -> Vec<FindingState> {
     let list = sandbox.json_data(&["finding", "list", "--include-gone"]);
     let path = sandbox.tmp().join("finding-state.json");
     sandbox.json_data(&[
@@ -371,26 +398,151 @@ fn finding_state(sandbox: &Sandbox) -> Vec<(String, String, String, String, usiz
     ]);
     let evidence: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     std::fs::remove_file(path).unwrap();
-    let mut usable = BTreeMap::new();
+    let mut usable = BTreeMap::<_, Vec<_>>::new();
     for row in &evidence {
         if row["evidence"]["retired"] == false && row["evidence"]["unavailable"] == false {
-            *usable.entry(row["id"].as_str().unwrap()).or_insert(0) += 1;
+            let mut reference = row["evidence"]["reference"].clone();
+            assert!(reference.is_object());
+            reference.sort_all_objects();
+            usable
+                .entry(row["id"].as_str().unwrap())
+                .or_default()
+                .push(reference.to_string());
         }
     }
     let mut state = Vec::new();
     for item in list["items"].as_array().unwrap() {
         let id = item["id"].as_str().unwrap();
         let field = |key: &str| item[key].as_str().unwrap().to_owned();
-        state.push((
-            id.into(),
-            field("subkind"),
-            field("severity"),
-            field("state"),
-            usable.get(id).copied().unwrap_or_default(),
-        ));
+        let mut evidence = usable.remove(id).unwrap_or_default();
+        evidence.sort_unstable();
+        let confidence = item["confidence"].clone();
+        assert!(!confidence.is_null());
+        state.push(FindingState {
+            id: id.into(),
+            kind: field("type"),
+            subkind: field("subkind"),
+            severity: field("severity"),
+            state: field("state"),
+            confidence,
+            evidence,
+        });
     }
-    state.sort_unstable();
+    state.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     state
+}
+
+#[test]
+fn grf_002_grf_008_nested_password_reuse_refreshes_when_support_is_replaced() {
+    assert_nested_password_reuse_refreshes(true);
+}
+
+#[test]
+fn grf_002_grf_008_nested_password_reuse_refreshes_when_support_is_deleted() {
+    assert_nested_password_reuse_refreshes(false);
+}
+
+fn assert_nested_password_reuse_refreshes(edit: bool) {
+    let Some(first) = production("nested-password-support") else {
+        return;
+    };
+    let (sandbox, a, left, right, note) = std::iter::once(first)
+        .chain(std::iter::from_fn(|| production("nested-password-support")))
+        .take(32)
+        .find_map(|sandbox| {
+            let text = "测试样本·虚拟数据 A\n账号 fictoperator 主机 192.0.2.81\n";
+            let (a, note) = if edit {
+                let note = sandbox
+                    .run_stdin(&["note", "add", "--text", "-", "--json"], text.as_bytes())
+                    .success()
+                    .data();
+                (note["document_id"].as_str().unwrap().to_owned(), Some(note))
+            } else {
+                let a = import_scoped_account(
+                    &sandbox,
+                    "a.json",
+                    "fictoperator",
+                    "",
+                    Some("192.0.2.81"),
+                );
+                (a, None)
+            };
+            let b = import_nested_password(&sandbox, "B", "fictreviewer", " ", "192.0.2.50");
+            let left = account_in_document(&sandbox, &a);
+            let right = account_in_document(&sandbox, &b);
+            (left.id < right.id).then_some((sandbox, a, left, right, note))
+        })
+        .expect("取得预期顺序的账号代表成员");
+    import_nested_password(&sandbox, "C", "fictoperator", "\n", "192.0.2.51");
+    recompute_findings(&sandbox, true);
+    let reuse = active_findings(&sandbox, "password_reuse");
+    assert_eq!(reuse[0]["subkind"], "cross_account");
+    let id = reuse[0]["id"].as_str().unwrap();
+    let merged = sandbox.json_data(&["entity", "merge", &left.id, &right.id]);
+    assert_eq!(merged["canonical_entity_ids"][0], left.id);
+    recompute_findings(&sandbox, true);
+    assert_eq!(
+        active_findings(&sandbox, "password_reuse"),
+        serde_json::json!([])
+    );
+
+    if let Some(note) = note {
+        let note = note["note_id"].as_str().unwrap();
+        let history = sandbox.json_data(&["note", "history", note]);
+        let version = history["versions"][0]["version_id"].as_str().unwrap();
+        sandbox
+            .run_stdin(
+                &[
+                    "note",
+                    "edit",
+                    note,
+                    "--base-version",
+                    version,
+                    "--text",
+                    "-",
+                    "--json",
+                ],
+                "测试样本·虚拟数据 A 改版：本条不再记录任何账号。\n".as_bytes(),
+            )
+            .success();
+    } else {
+        sandbox.json_data(&["doc", "delete", &a, "--yes"]);
+    }
+    recompute_findings(&sandbox, false);
+    let incremental = finding_state(&sandbox);
+    recompute_findings(&sandbox, true);
+    let full = finding_state(&sandbox);
+    let expected = full.iter().find(|row| row.id == id).unwrap();
+    assert_eq!(expected.state, "new");
+    assert_eq!(
+        (expected.subkind.as_str(), expected.severity.as_str()),
+        if edit {
+            ("cross_account", "high")
+        } else {
+            ("suspected", "medium")
+        }
+    );
+    assert_eq!(incremental, full, "账号支持变化后，增量与全量须一致");
+}
+
+fn import_nested_password(
+    sandbox: &Sandbox,
+    side: &str,
+    user: &str,
+    separator: &str,
+    host: &str,
+) -> String {
+    let path = sandbox.src().join(format!("{side}.txt"));
+    let body = format!(
+        "测试样本·虚拟数据 {side}\n账号 {user}{separator}缓存 redis://:Fict!Nest-73nZq@{host}:6379/0\n"
+    );
+    std::fs::write(&path, body).unwrap();
+    let result = sandbox.json_data(&["import", "--no-ocr", "--until", "graph", &path_arg(&path)]);
+    assert_eq!(result["parse"]["done"], 1);
+    result["items"][0]["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 #[test]
@@ -513,7 +665,13 @@ fn assert_account_risk_agrees_after_reparsing(subsets: &[u8]) {
                 finding_state(&sandbox),
                 "{case}，重解析子集 {mask:03b}"
             );
-            assert_eq!(incremental, expected, "{case}，重解析前后判定应一致");
+            assert!(
+                incremental
+                    .iter()
+                    .map(FindingState::outcome)
+                    .eq(expected.iter().map(FindingState::outcome)),
+                "{case}，重解析前后判定应一致"
+            );
         }
     }
 }

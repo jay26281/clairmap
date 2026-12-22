@@ -702,6 +702,31 @@ pub(super) fn input_documents(
         .collect())
 }
 
+pub(super) fn account_dependent_entities(
+    view: &Query<'_>,
+    accounts: &[String],
+) -> Result<Vec<String>, SqlError> {
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keys = encode(
+        &accounts
+            .iter()
+            .map(|id| format!("e:{id}"))
+            .collect::<Vec<_>>(),
+    )?;
+    view.query_all(
+        "WITH account_docs AS (
+            SELECT DISTINCT s.document_id FROM json_each(?1) j
+            CROSS JOIN rsk_input_scope s INDEXED BY rsk_input_scope_key ON s.scope_key=j.value
+         ) SELECT DISTINCT s.scope_key FROM account_docs d
+         CROSS JOIN rsk_input_scope s ON s.document_id=d.document_id
+         WHERE s.scope_key LIKE 'e:%'",
+        &[keys.as_str().into()],
+        |row| row.get_text(0),
+    )
+}
+
 pub(super) fn update_input_keys(
     tx: &mut Tx<'_>,
     doc: &str,

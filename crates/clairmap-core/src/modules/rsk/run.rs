@@ -25,7 +25,7 @@ use crate::{
     modules::{
         graph,
         project::{LifecycleLock, ProjectSession},
-        resolve::ReadError,
+        resolve::{self, ReadError},
     },
     risk_read::{RiskRules, RiskSnapshot},
 };
@@ -878,6 +878,13 @@ fn prepare(
         })
         .map_err(|_| Error::Integrity)?;
     affected.extend(keys.values().flatten().cloned());
+    let candidates: Vec<_> = affected
+        .iter()
+        .filter_map(|key| key.strip_prefix("e:"))
+        .collect();
+    let edited_accounts = resolve::risk_edited_accounts(view, &candidates)?;
+    // 账号值的变化也要重算以凭据为锚点的发现。原发现可能已消失，改版资料也可能从未含有口令。
+    affected.extend(store::account_dependent_entities(view, &edited_accounts)?);
     let org_keys: BTreeSet<_> = affected
         .iter()
         .filter(|key| key.starts_with("o:"))
