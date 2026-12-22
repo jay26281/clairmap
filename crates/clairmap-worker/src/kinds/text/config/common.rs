@@ -44,7 +44,7 @@ pub(crate) fn decode(raw: &[u8], encoding: TextEncoding) -> super::super::encodi
     super::super::encoding::decode_all(raw, encoding)
 }
 
-/// 行号索引：每行起点的字节偏移（第 0 行从 0 起；只以 `\n` 分行，`\r\n` 的 `\r` 留在行尾）。
+/// 行号索引：每行起点的字节偏移（第 0 行从 0 起；默认以 `\n` 分行）。
 pub(crate) struct LineIndex {
     /// 第 `i` 行（从 0 起）的起点，末尾再放 `len + 1` 作哨兵，所以 `line_number` 可以二分。
     starts: Vec<usize>,
@@ -59,14 +59,14 @@ const CHAR_CHECKPOINT: usize = 64;
 
 impl LineIndex {
     pub(crate) fn new(text: &str) -> Self {
+        Self::from_line_ends(text, text.match_indices('\n').map(|(index, _)| index + 1))
+    }
+
+    pub(super) fn from_line_ends(text: &str, ends: impl Iterator<Item = usize>) -> Self {
         let bytes = text.as_bytes();
         let mut starts = Vec::with_capacity(64);
         starts.push(0usize);
-        for (i, b) in bytes.iter().enumerate() {
-            if *b == b'\n' {
-                starts.push(i + 1);
-            }
-        }
+        starts.extend(ends);
         starts.push(bytes.len() + 1);
         let mut char_offsets = Vec::new();
         if !text.is_ascii() {

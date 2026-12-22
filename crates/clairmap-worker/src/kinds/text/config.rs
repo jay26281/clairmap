@@ -44,6 +44,7 @@ mod ini;
 mod ipynb;
 mod json;
 mod properties;
+pub(super) mod redis;
 mod toml;
 mod xml;
 mod yaml;
@@ -190,6 +191,7 @@ pub(crate) enum ConfigFormat {
     Toml,
     Xml,
     Ini,
+    Redis,
     Properties,
     DotEnv,
     PlistXml,
@@ -203,7 +205,7 @@ impl ConfigFormat {
             ConfigFormat::Yaml => "yaml",
             ConfigFormat::Toml => "toml",
             ConfigFormat::Xml => "xml",
-            ConfigFormat::Ini => "ini",
+            ConfigFormat::Ini | ConfigFormat::Redis => "ini",
             ConfigFormat::Properties => "properties",
             ConfigFormat::DotEnv => "dotenv",
             ConfigFormat::PlistXml => "plist",
@@ -294,7 +296,11 @@ pub(crate) fn parse<S: Source, Sink: IrSink>(
     collected.max_blocks = task.limits.max_blocks as usize;
     collected.max_bytes = usize::try_from(task.limits.output_stop).unwrap_or(usize::MAX);
     collected.structure = emitter.structure_enabled();
-    let lines = common::LineIndex::new(&text);
+    let lines = if format == ConfigFormat::Redis {
+        common::LineIndex::from_line_ends(&text, redis::line_ends(&text))
+    } else {
+        common::LineIndex::new(&text)
+    };
     if !collect(&text, &lines, format, &mut collected) {
         // 一个块都没发过：调用方从头按纯文本重来，并标 partial_failure
         return Ok(ConfigOutcome::fallback(collected.external_refs));
@@ -372,6 +378,7 @@ fn collect(
         ConfigFormat::Xml => xml::parse(text, lines, out, false),
         ConfigFormat::PlistXml => xml::parse(text, lines, out, true),
         ConfigFormat::Ini => ini::parse(text, lines, out),
+        ConfigFormat::Redis => redis::parse(text, lines, out),
         ConfigFormat::Properties => properties::parse(text, lines, out),
         ConfigFormat::DotEnv => dotenv::parse(text, lines, out),
     }
