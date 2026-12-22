@@ -1,7 +1,7 @@
 //! 第四遍初验固定种子的逐行对照。
 
 use clairmap_contracts::ir::BlockKind;
-use clairmap_contracts::worker::{Done, WireBlock};
+use clairmap_contracts::worker::WireBlock;
 use serde::Deserialize;
 
 use super::{
@@ -81,23 +81,14 @@ fn ini_projection(text: &str, blocks: &[WireBlock]) -> bool {
     true
 }
 
-fn raw_missing<'a>(text: &'a str, blocks: &[WireBlock], done: &Done) -> Vec<&'a str> {
-    let missing: Vec<_> = text
-        .lines()
+fn raw_missing<'a>(text: &'a str, blocks: &[WireBlock]) -> Vec<&'a str> {
+    text.lines()
         .enumerate()
         .filter_map(|(index, line)| {
             (!line.trim().is_empty() && !line_present(line, index as u32 + 1, blocks))
                 .then_some(line)
         })
-        .collect();
-    // 初验语料中唯一明确允许略去的裸行，必须同时有一块和对应的字节数。
-    if missing == ["DISCONNECT"]
-        && done.stats.omitted_blocks == 1
-        && done.stats.omitted_bytes == "DISCONNECT".len() as u64
-    {
-        return Vec::new();
-    }
-    missing
+        .collect()
 }
 
 #[test]
@@ -162,7 +153,7 @@ fn prs_007_config_line_probe_accounts_for_every_nonempty_line() {
             }
             None => {}
         }
-        let missing = raw_missing(&sample.text, &blocks, &done);
+        let missing = raw_missing(&sample.text, &blocks);
         let raw_differs = !missing.is_empty();
         let projected = group == 2 && format == "ini" && ini_projection(&sample.text, &blocks);
         let lost = raw_differs && !projected;
@@ -194,6 +185,23 @@ fn prs_007_config_line_probe_accounts_for_every_nonempty_line() {
     assert_eq!(losses, [0, 0, 0], "{failures:?}");
     assert_eq!(both_lost, 0);
     assert_eq!(base_lost, 0);
+}
+
+#[test]
+fn prs_007_ini_bare_lines_do_not_dilute_a_log_into_structure() {
+    // 三条散行留成段落，但不算结构证据：未交代的 1 行对 3 行仍过线，退回纯文本。
+    // 若把散行计进分母就成了 1 对 6，这份日志会被当成配置。
+    let log = "[WARN];retry\nid=23\nstate=ready\nDISCONNECT\nRESTART\nRECONNECT\n";
+    let input = log.as_bytes();
+    let (head, _, blocks) = run_fake(input, &task_for(input, Some("ini")), 0);
+    assert_ne!(head.expect("ir-head").format.detected, "ini");
+    assert!(
+        blocks
+            .iter()
+            .all(|block| !matches!(block.kind, BlockKind::KeyValue { .. })),
+        "日志不派生键"
+    );
+    assert!(raw_missing(log, &blocks).is_empty(), "正文应保留全文");
 }
 
 #[test]
