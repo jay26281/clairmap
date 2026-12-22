@@ -226,6 +226,22 @@ fn add<'a>(
     Ok(())
 }
 
+/// 签名决定里冻结的证据与当前提及是否同一份载荷。
+///
+/// 提及 ID 已含块、区间、附加区间、类型与抽取器，原文写入后不改，所以改分、改属性或同内容复活
+/// 只换修订戳，不换证据。修订相同而客户端不同的认不出先后，不算；尚未到达本机的修订也不算。
+/// 解析代次不在这里比：调用方各有自己的当前代次。
+pub(super) fn same_payload(evidence: &DecisionEvidenceRef, fact: &GraphMention) -> bool {
+    evidence.mention_id == fact.id
+        && evidence.document_id == fact.document_id
+        && !fact.retired
+        && evidence.revision.hlc.pack().is_ok_and(|frozen| {
+            fact.created_hlc <= frozen
+                && (frozen < fact.revision
+                    || (frozen == fact.revision && evidence.revision.client_id == fact.revision_by))
+        })
+}
+
 fn matching_registration<'a>(
     replay: &'a Replay,
     fact: &GraphMention,
@@ -238,13 +254,13 @@ fn matching_registration<'a>(
         .identities
         .get(&found.entity_id)
         .ok_or_else(|| SqlError::row_shape(0))?;
-    let evidence = reference(fact, generation)?;
     Ok((witness.identity_kind == EntityIdentityKind::ManualSoft
         && witness.entity_type == fact.entity_type
-        && witness
-            .supports
-            .iter()
-            .any(|s| s.evidence == evidence && role_code(&s.role) == DIRECT))
+        && witness.supports.iter().any(|s| {
+            s.evidence.generation == generation
+                && same_payload(&s.evidence, fact)
+                && role_code(&s.role) == DIRECT
+        }))
     .then_some(witness))
 }
 

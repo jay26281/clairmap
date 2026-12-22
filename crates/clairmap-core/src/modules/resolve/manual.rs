@@ -23,6 +23,7 @@ use clairmap_rules::engine::support;
 use super::decision;
 use super::decision_error;
 use super::intent::{EntityDecisionError as Error, EntityIntent};
+use super::publish::same_payload;
 use super::read::full_id;
 use super::replay::{self, CandidateLock, Replay, ReplayError, ReplayInput, SupportSlot};
 use super::split_successor::{self, SplitId};
@@ -914,6 +915,32 @@ fn current_group(
     Ok((snapshot.parse_generation, current))
 }
 
+/// 首次搬移的支持须在原身份的见证里。人工身份只记登记时的修订，提及后来只换了修订的，
+/// 返回要补进这次决定的当前见证；重放因此仍按完全相等核对，不需要知道本机的当前修订。
+/// 一个槽搬过一次就有前序操作，不再走到这里，所以每个槽至多补一条。
+pub(super) fn moved_witness(
+    basis: &DecisionIdentity,
+    moved: &DecisionSupportMove,
+    fact: &GraphMention,
+) -> Result<Option<DecisionIdentitySupport>> {
+    let mut witnesses = basis.supports.iter().filter(|s| s.role == moved.role);
+    if witnesses.clone().any(|s| s.evidence == moved.evidence) {
+        return Ok(None);
+    }
+    if basis.identity_kind == EntityIdentityKind::ManualSoft
+        && same_payload(&moved.evidence, fact)
+        && witnesses.any(|s| {
+            s.evidence.generation == moved.evidence.generation && same_payload(&s.evidence, fact)
+        })
+    {
+        return Ok(Some(DecisionIdentitySupport {
+            role: moved.role.clone(),
+            evidence: moved.evidence.clone(),
+        }));
+    }
+    Err(Error::Integrity)
+}
+
 fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Result<Prepared> {
     if mentions.is_empty() {
         return Err(Error::Usage);
@@ -926,7 +953,7 @@ fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Re
     }
     let selected: BTreeSet<_> = mentions.iter().map(String::as_str).collect();
     let root = scope.canonical(&scope.basis(id)?.id)?;
-    let original = scope.members(root)?;
+    let mut original = scope.members(root)?;
     // 查同一事务的有效支持，再逐个核对 S 修订、冻结的身份见证和当前胜出的拆分前序。
     let rows = scope.view.query_all(
         "SELECT basis_entity_id,mention_id,support_role,document_id,evidence_generation,payload_revision,\
@@ -1042,14 +1069,14 @@ fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Re
         if !valid_assignment {
             return Err(Error::Conflict);
         }
-        if m.previous_operation_id.is_none()
-            && !scope
-                .identity(&m.basis_entity_id)?
-                .supports
-                .iter()
-                .any(|s| s.role == m.role && s.evidence == m.evidence)
-        {
-            return Err(Error::Integrity);
+        if m.previous_operation_id.is_none() {
+            let basis = original
+                .iter_mut()
+                .find(|i| i.id == m.basis_entity_id)
+                .ok_or(Error::Integrity)?;
+            if let Some(witness) = moved_witness(basis, m, &facts[&m.evidence.mention_id])? {
+                basis.supports.push(witness);
+            }
         }
         moves.push(m.clone());
     }
@@ -1256,11 +1283,7 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                         matches!(s.role, DecisionSupportRole::Direct {})
                             && group_ids.contains(&s.evidence.mention_id)
                             && s.evidence.generation == generation
-                            && group.iter().any(|m| {
-                                m.id == s.evidence.mention_id
-                                    && m.revision_by == s.evidence.revision.client_id
-                                    && s.evidence.revision.hlc.pack().ok() == Some(m.revision)
-                            })
+                            && group.iter().any(|m| same_payload(&s.evidence, m))
                     })
             }) {
                 return Err(Error::Conflict);
