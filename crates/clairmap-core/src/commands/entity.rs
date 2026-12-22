@@ -611,7 +611,9 @@ fn split_failure(split: resolve::SplitId, confirmation: SplitConfirmation) -> Co
 pub(super) fn split_notice(split: &resolve::SplitId, project: &str) -> CommandAdvice {
     let requested = &split.requested;
     let former = split.former.iter().cloned().collect::<Vec<_>>().join("、");
-    let mut message = if split.retained {
+    let mut message = if split.retained && split.moved_count == 0 {
+        format!("编号 {requested} 涉及拆分，划入的支持都在当前这一方。")
+    } else if split.retained {
         format!("编号 {requested} 拆出过 {} 条支持。", split.moved_count)
     } else if split.redirected {
         format!("编号 {requested} 在拆分时换了指向，原先那一方现在是 {former}。")

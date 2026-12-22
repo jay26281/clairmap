@@ -113,6 +113,28 @@ fn same_value(
             .is_ok_and(|id| id == requested))
 }
 
+/// 拆分新生成的编号当时划入的全部槽。并发拆分中落败的槽不在分区名单里，须按签名决定补回。
+fn received_slots(replay: &Replay, id: &str) -> Option<Vec<SupportSlot>> {
+    let mut slots: BTreeSet<_> = replay.partition_slots.get(id)?.iter().cloned().collect();
+    let signed: BTreeSet<_> = replay
+        .identities
+        .get(id)?
+        .supports
+        .iter()
+        .map(|support| SupportSlot::new("", &support.evidence, &support.role))
+        .map(|slot| (slot.mention_id, slot.role))
+        .collect();
+    // 身份见证不含基础身份，按提及和角色找回每个有签名分配的槽。
+    slots.extend(
+        replay
+            .assignments
+            .keys()
+            .filter(|slot| signed.contains(&(slot.mention_id.clone(), slot.role.clone())))
+            .cloned(),
+    );
+    Some(slots.into_iter().collect())
+}
+
 pub(super) fn classify(
     view: &Query<'_>,
     ids: &HmacIds,
@@ -163,8 +185,8 @@ pub(super) fn classify(
     }
 
     let birth = replay.manual_birth_slots.get(id);
-    let partition = replay.partition_slots.get(id);
-    let required = birth.or(partition);
+    let received = received_slots(replay, id);
+    let required = birth.or(received.as_ref());
     let rows = match required {
         Some(slots) => supports_for_slots(view, slots)?,
         None => supports(view, id)?,
@@ -197,8 +219,12 @@ pub(super) fn classify(
     }
     let complete = !present.is_empty()
         && required.is_none_or(|slots| slots.iter().all(|slot| present.contains(slot)));
-    state.retained =
-        birth.is_some() && state.current.is_some() && complete && stayed && state.former.is_empty();
+    // 没有登记或划入过支持的编号，不能凭现有支持认定没换指向。
+    state.retained = required.is_some()
+        && state.current.is_some()
+        && complete
+        && stayed
+        && state.former.is_empty();
     let start = SupportSlot {
         basis_entity_id: id.to_owned(),
         mention_id: String::new(),

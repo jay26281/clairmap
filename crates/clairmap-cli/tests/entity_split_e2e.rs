@@ -380,15 +380,56 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
         }
     }
     assert!(!path.exists());
+
+    // 新编号的支持都在当前一方，直接可用。
+    let shown = s.run(&["entity", "show", successor]).exits(0);
+    let notice = format!("编号 {successor} 涉及拆分，划入的支持都在当前这一方。");
+    assert!(shown.stderr.contains(&notice) || shown.stdout.contains(&notice));
+    s.run(&["entity", "confirm", successor, "--json"]).exits(0);
+    let direct = s.root().join("direct.json");
+    s.run(&[
+        "finding",
+        "export",
+        "--entity",
+        successor,
+        "--out",
+        direct.to_str().unwrap(),
+        "--without-values",
+        "--json",
+    ])
+    .exits(0);
+    assert!(direct.is_file());
+
+    // 合回后拆出两条，再拆走其中一条，得到去向存疑的新编号。
+    s.json_data(&["entity", "merge", a, successor]);
+    let merged = s.json_data(&["entity", "show", a]);
+    let mentions: Vec<_> = merged["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["mention_id"].as_str().unwrap())
+        .collect();
+    assert!(mentions.len() > 2);
+    let split = s.json_data(&[
+        "entity",
+        "split",
+        a,
+        "--mention",
+        mentions[0],
+        "--mention",
+        mentions[1],
+    ]);
+    let partial = split["basis_entity_ids"][1].as_str().unwrap();
+    s.json_data(&["entity", "split", partial, "--mention", mentions[0]]);
     let uncertain = s
-        .run(&["entity", "confirm", successor, "--json"])
+        .run(&["entity", "confirm", partial, "--json"])
         .exits(15)
         .envelope();
     assert_eq!(
         uncertain["error"]["advice"]["params"]["can_confirm_current"],
         true
     );
-    s.run(&["entity", "confirm", successor, "--current", "--json"])
+    s.run(&["entity", "confirm", partial, "--current", "--json"])
         .exits(0);
     assert_eq!(
         s.json_data(&["entity", "show", a])["entity"]["state"],
@@ -399,7 +440,7 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
         "finding",
         "export",
         "--entity",
-        successor,
+        partial,
         "--out",
         path.to_str().unwrap(),
         "--without-values",

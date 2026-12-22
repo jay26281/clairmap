@@ -758,6 +758,47 @@ fn llm_010_qa_retries_create_separate_turns() {
 }
 
 #[test]
+fn ers_005_qa_accepts_new_id_after_split_without_confirmation() {
+    for smaller in [false, true] {
+        let project = TestProject::new();
+        let engine = project
+            .env
+            .engine()
+            .with_via(clairmap_contracts::audit::Via::Gui);
+        let successor = crate::modules::resolve::split_ip_pair(&project, &engine, smaller);
+        let server = FakeServer::start(|request, _| {
+            if request.body["stream"] == true {
+                answer(false, None)
+            } else {
+                no_calls(false)
+            }
+        });
+        add_config(&engine, "qa-split", &server.base_url(), json!({}));
+        let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
+        let asked = engine
+            .run_command(
+                "qa.ask",
+                json!({"conversation_id":conversation,"question":QUESTION,"config":"qa-split",
+                    "about":{"type":"entity","id":successor},
+                    "expected_model":model_target(&engine, "qa-split", false)}),
+            )
+            .expect("新编号应直接提问");
+        assert!(asked.error.is_none(), "{:?}", asked.error);
+        assert_eq!(asked.data["status"], "completed");
+        assert!(!server.seen().is_empty());
+        let retried = engine
+            .run_command(
+                "qa.ask",
+                json!({"conversation_id":conversation,"retry_of":asked.data["turn_id"],
+                    "config":"qa-split","expected_model":model_target(&engine, "qa-split", false)}),
+            )
+            .expect("重试也不用确认");
+        assert!(retried.error.is_none(), "{:?}", retried.error);
+        assert_eq!(retried.data["status"], "completed");
+    }
+}
+
+#[test]
 fn ers_005_qa_ask_and_retry_refuse_split_about_before_saving() {
     assert_split_about_refused(false);
 }

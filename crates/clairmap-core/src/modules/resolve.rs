@@ -43,7 +43,7 @@ pub(crate) use read::{entities_for_documents, entity_page};
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 pub(crate) use split_successor::{REASSIGNED_ID_ADVICE, SplitId, check_split_id};
 #[cfg(test)]
-pub(crate) use split_successor_tests::{split_pair, split_pair_losing_successor};
+pub(crate) use split_successor_tests::{split_ip_pair, split_pair, split_pair_losing_successor};
 #[cfg(test)]
 pub(crate) use test_support::{FIXTURE_LEGACY, seed_named_peer, seed_read_fixture, seed_read_peer};
 
