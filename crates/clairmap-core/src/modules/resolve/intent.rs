@@ -52,6 +52,8 @@ pub(crate) enum EntityDecisionError {
     AmbiguousSelection,
     /// 要搬走的提及在登记之后才出现，签过名的登记里没有它。
     UnregisteredEvidence,
+    /// 要搬走的提及只是跟着同一格里签过名的提及归到这一方，自己没有搬移记录。
+    FollowedEvidence,
     SplitId(SplitId),
     Integrity,
     Budget,
@@ -69,6 +71,7 @@ impl EntityDecisionError {
             | Self::AlreadyMerged
             | Self::AmbiguousSelection
             | Self::UnregisteredEvidence
+            | Self::FollowedEvidence
             | Self::Budget => ErrorCode::Conflict,
             Self::Integrity => ErrorCode::Integrity,
             Self::Sql(error) | Self::Db(DbError::Sql(error)) => match error.kind() {
@@ -101,6 +104,9 @@ impl fmt::Display for EntityDecisionError {
             }
             Self::UnregisteredEvidence => {
                 "同一位置有一条提及是登记之后才出现的，原登记里没有它，目前不能随实体拆分；数据没有损坏"
+            }
+            Self::FollowedEvidence => {
+                "同一位置有一条提及是上次拆分之后才归过来的，拆分记录里没有它，暂时不能再拆；没有改动任何数据。先让这条提及退役再拆，拆完再恢复：来自表头识别的，用 llm column-revoke 撤销那一列，之后重新分析表头；来自词典的，用 dict remove 停用词典并重抽，之后重新导入"
             }
             Self::Integrity => "图谱数据或决定日志的完整性检查失败",
             Self::Budget => "图谱操作超过单次工作预算",
@@ -142,6 +148,7 @@ impl OpError for EntityDecisionError {
             Self::AlreadyMerged => "entity_already_merged",
             Self::AmbiguousSelection => "ambiguous_candidate_selection",
             Self::UnregisteredEvidence => "entity_evidence_unregistered",
+            Self::FollowedEvidence => "entity_evidence_followed",
             Self::SplitId(_) => "entity_id_split",
             Self::Integrity => "entity_decision_integrity",
             Self::Budget => "entity_decision_budget",

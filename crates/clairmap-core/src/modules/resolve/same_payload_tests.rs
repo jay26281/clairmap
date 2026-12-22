@@ -45,6 +45,15 @@ struct Sheet {
 
 impl Sheet {
     fn new(names: &[&str], dictionary: bool) -> Self {
+        let sheet = Self::bare(names, dictionary);
+        // 登记之前：表头提及已有，规则提及还没有列分数。
+        sheet.replace(1, true, false);
+        sheet.publish();
+        sheet
+    }
+
+    /// 还没分析过表头，只可能有规则提及。
+    fn bare(names: &[&str], dictionary: bool) -> Self {
         let project = TestProject::new();
         let engine = project.env.engine();
         {
@@ -79,8 +88,6 @@ impl Sheet {
             note: note["note_id"].clone(),
         };
         sheet.stage(1, names);
-        // 登记之前：表头提及已有，规则提及还没有列分数。
-        sheet.replace(1, true, false);
         sheet.publish();
         sheet
     }
@@ -220,7 +227,11 @@ impl Sheet {
     }
 
     fn register(&self, raw: &str) -> String {
-        let mention = self.mention(raw, Source::Model);
+        self.register_from(raw, Source::Model)
+    }
+
+    fn register_from(&self, raw: &str, source: Source) -> String {
+        let mention = self.mention(raw, source);
         let created = ok(&self.engine, "entity.create", json!({"mention":mention.id}));
         let id = created["basis_entity_ids"][0].as_str().unwrap().to_owned();
         ok(&self.engine, "entity.confirm", json!({"id":id}));
@@ -477,7 +488,7 @@ fn ers_005_retired_record_host_yields_its_mention_to_a_registration() {
     assert!(hosts().is_empty(), "没有记录角色就不再是记录范围主机");
     let created = ok(&engine, "entity.create", json!({"mention":mention.id}));
     let registered = created["basis_entity_ids"][0].as_str().unwrap().to_owned();
-    assert_eq!(hosts(), [registered.clone()]);
+    assert_eq!(hosts(), std::slice::from_ref(&registered));
     let attributes = serde_json::to_string(&mention.attributes).unwrap();
     touch(
         &project,
@@ -586,7 +597,11 @@ fn assert_order_free(sheet: &Sheet) {
 
 /// 界面与命令行能看到的人员全貌，重开前后逐字比较。
 fn picture(engine: &Engine, ids: &[&str]) -> Value {
-    let shown: Vec<_> = ids.iter().map(|id| pages(engine, id)).collect();
+    let mut shown: Vec<_> = ids.iter().map(|id| pages(engine, id)).collect();
+    // 游标绑定审计序号，被拒绝的操作也记审计；它不是图谱内容。
+    for page in shown.iter_mut().flatten() {
+        page.as_object_mut().unwrap().remove("next_cursor");
+    }
     json!([ok(engine, "entity.list", json!({"type":"person"})), shown])
 }
 
@@ -728,7 +743,11 @@ fn split_side_keeps_its_slot(absent: Source, present: Source) {
     switch(&sheet, absent, false);
     let root = merge(&sheet, &ids[0], &ids[1]);
     let moved = split(&sheet, &root, &person_mentions(&sheet, NAMES[1]));
-    ok(&sheet.engine, "entity.confirm", json!({"id":moved}));
+    ok(
+        &sheet.engine,
+        "entity.confirm",
+        json!({"id":moved,"current":true}),
+    );
     let sides = [(root.as_str(), NAMES[0]), (moved.as_str(), NAMES[1])];
     let check = |engine: &Engine, step: &str| {
         let mut alive = 0;
@@ -781,6 +800,432 @@ fn ers_005_split_side_keeps_its_slot_when_the_signed_rule_mention_retires() {
 #[test]
 fn ers_005_split_side_keeps_its_slot_when_the_signed_model_mention_retires() {
     split_side_keeps_its_slot(Source::Rule, Source::Model);
+}
+
+/// 重开项目、按签名重放再发布一次，每一方的活证据都不变。
+#[track_caller]
+fn assert_same_after_reopen(sheet: &Sheet, ids: &[&str]) {
+    let live = || -> Vec<_> { ids.iter().map(|id| live_mentions(sheet, id)).collect() };
+    let (before, sides, people) = (picture(&sheet.engine, ids), live(), sheet.people());
+    let reopened = sheet.project.env.engine();
+    assert_eq!(before, picture(&reopened, ids));
+    ok(&reopened, "extract.run", json!({"doc":sheet.doc}));
+    sheet.publish();
+    assert_eq!(live(), sides, "重放再发布");
+    assert_eq!(sheet.people(), people, "重放再发布");
+}
+
+fn mentions_of(sheet: &Sheet, names: &[&str]) -> BTreeSet<String> {
+    names
+        .iter()
+        .flat_map(|name| person_mentions(sheet, name))
+        .collect()
+}
+
+/// 拆出去又合回来：签过的搬移仍在，但两方是同一个人，不能留在旧去向。
+#[test]
+fn ers_005_split_side_merged_back_keeps_everything_together() {
+    let sheet = Sheet::new(&NAMES[..2], true);
+    let ids = [0, 1].map(|n| sheet.register(NAMES[n]));
+    sheet.revoke();
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let moved = split(&sheet, &root, &person_mentions(&sheet, NAMES[1]));
+    let root = merge(&sheet, &root, &moved);
+    sheet.rerun();
+    for enabled in [true, false] {
+        if !enabled {
+            dictionary(&sheet, false);
+        }
+        assert_eq!(sheet.people(), [root.clone()].into());
+        let expected = mentions_of(&sheet, &NAMES[..2]);
+        assert_eq!(expected.len(), if enabled { 4 } else { 2 });
+        assert_eq!(live_mentions(&sheet, &root), expected);
+        assert_same_after_reopen(&sheet, &[&root]);
+    }
+}
+
+/// 同一格先搬到 P 再搬到 Q：没签过的提及跟着最后生效的那次。
+#[test]
+fn ers_005_twice_moved_slot_follows_the_last_move() {
+    let sheet = Sheet::new(&NAMES, true);
+    let ids = NAMES.map(|name| sheet.register(name));
+    sheet.revoke();
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let root = merge(&sheet, &root, &ids[2]);
+    let both: Vec<_> = mentions_of(&sheet, &NAMES[1..]).into_iter().collect();
+    let first = split(&sheet, &root, &both);
+    let last = split(&sheet, &first, &person_mentions(&sheet, NAMES[2]));
+    let sides = [&*root, &*first, &*last];
+    let check = |alive: usize| {
+        for (id, name) in sides.iter().zip(&NAMES) {
+            let expected = mentions_of(&sheet, &[name]);
+            assert_eq!(expected.len(), alive);
+            assert_eq!(live_mentions(&sheet, id), expected);
+        }
+        assert_same_after_reopen(&sheet, &sides);
+    };
+    check(1);
+    sheet.rerun();
+    check(2);
+    dictionary(&sheet, false);
+    check(1);
+}
+
+/// 在刚签的拆分旁边再签一份：同样的前序、只搬 `keep` 选中的提及、去向另起一个编号。
+fn sign_rival_split(sheet: &Sheet, base: &DecisionPayload, keep: impl Fn(&str) -> bool) -> String {
+    let DecisionPayload::Split {
+        original,
+        separated_from,
+        new_entity,
+        moves,
+    } = base.clone()
+    else {
+        panic!("拆分决定")
+    };
+    let mut rival = new_entity;
+    rival.id = format!(
+        "ent_{}",
+        crate::infra::ids::uuid_v7_at(1_700_000_000_000)
+            .unwrap()
+            .replace('-', "")
+    );
+    rival
+        .supports
+        .retain(|support| keep(&support.evidence.mention_id));
+    let id = rival.id.clone();
+    let payload = DecisionPayload::Split {
+        original,
+        separated_from,
+        new_entity: rival,
+        moves: moves
+            .into_iter()
+            .filter(|item| keep(&item.evidence.mention_id))
+            .collect(),
+    };
+    write_tx(&sheet.project.session, |tx| {
+        decision::append_local(
+            tx,
+            &sheet.project.runtime.client,
+            Source::Human,
+            payload.clone(),
+        )
+        .unwrap();
+        Ok::<_, SqlError>(())
+    });
+    id
+}
+
+fn last_payload(sheet: &Sheet) -> DecisionPayload {
+    decisions(sheet).last().unwrap().envelope().payload.clone()
+}
+
+/// 被后来的拆分取代、或证据还没到齐而待定的拆分，都不能作依据。
+#[test]
+fn ers_005_superseded_or_pending_split_does_not_route_the_slot() {
+    let sheet = Sheet::new(&NAMES[..2], true);
+    let ids = [0, 1].map(|n| sheet.register(NAMES[n]));
+    sheet.revoke();
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let old = split(&sheet, &root, &person_mentions(&sheet, NAMES[1]));
+    let base = last_payload(&sheet);
+    let winner = sign_rival_split(&sheet, &base, |_| true);
+    sheet.rerun();
+    for alive in [2, 1] {
+        if alive == 1 {
+            dictionary(&sheet, false);
+        }
+        let expected = mentions_of(&sheet, &NAMES[1..2]);
+        assert_eq!(expected.len(), alive);
+        assert_eq!(live_mentions(&sheet, &winner), expected);
+        assert_eq!(
+            live_mentions(&sheet, &root),
+            mentions_of(&sheet, &NAMES[..1])
+        );
+        assert_eq!(sheet.people(), [root.clone(), winner.clone()].into());
+        assert!(!sheet.people().contains(&old));
+        assert_same_after_reopen(&sheet, &[&root, &winner]);
+    }
+
+    // 搬移引用的证据还没到本机：决定待定，不产生任何去向。
+    let DecisionPayload::Split { moves, .. } = &base else {
+        panic!("拆分决定")
+    };
+    let signed = decisions(&sheet);
+    let mut evidence = Vec::new();
+    for item in &signed {
+        references(
+            &serde_json::to_value(item.envelope()).unwrap(),
+            &mut evidence,
+        );
+    }
+    evidence.retain(|item| moves.iter().all(|m| m.evidence != *item));
+    let result = replay::replay(
+        ReplayInput {
+            identities: &[],
+            evidence: &evidence,
+            relations: &BTreeSet::new(),
+        },
+        &signed,
+    )
+    .unwrap();
+    assert!(result.assignments.is_empty());
+    assert!(matches!(
+        result.outcomes[&signed.last().unwrap().envelope().id],
+        replay::Outcome::Pending
+    ));
+}
+
+/// 同一格的两条提及被两份拆分搬去不同的人：第三条提及不归任何人，也不退回合并方。
+#[test]
+fn ers_005_slot_moved_to_two_sides_leaves_new_mentions_unowned() {
+    let sheet = Sheet::new(&NAMES[..2], true);
+    let ids = [0, 1].map(|n| sheet.register(NAMES[n]));
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let rule = sheet.mention(NAMES[1], Source::Rule).id;
+    let model = sheet.mention(NAMES[1], Source::Model).id;
+    split(&sheet, &root, &[rule.clone(), model.clone()]);
+    let base = last_payload(&sheet);
+    let left = sign_rival_split(&sheet, &base, |id| id == rule);
+    let right = sign_rival_split(&sheet, &base, |id| id == model);
+    sheet.rerun();
+    assert_eq!(live_mentions(&sheet, &left), [rule.clone()].into());
+    assert_eq!(live_mentions(&sheet, &right), [model.clone()].into());
+    // 现在每格每种来源只有一条提及；抽取器换版本后才会多一条，这里照抄一行、换个编号模拟。
+    let fresh = format!("men_{:032x}", 7);
+    write_tx(&sheet.project.session, |tx| {
+        // xtask-allow(R1): 测试模拟抽取器换版本后同一格的另一条提及，列照抄。
+        let sql = "INSERT INTO ext_mention(mention_id,document_id,block_id,span_start,span_end,\
+             entity_type,raw,extractor_id,extractor_version,confidence,attributes,example,partial,\
+             unbound,created_by,created_hlc,deleted) SELECT ?1,document_id,block_id,span_start,span_end,\
+             entity_type,raw,extractor_id,'2',confidence,attributes,example,partial,unbound,created_by,\
+             created_hlc,deleted FROM ext_mention WHERE mention_id=?2";
+        assert_eq!(
+            tx.execute(sql, &[fresh.as_str().into(), model.as_str().into()])?,
+            1
+        );
+        Ok::<_, SqlError>(())
+    });
+    ok(
+        &sheet.engine,
+        "entity.confirm",
+        json!({"id":root,"current":true}),
+    );
+    assert!(person_mentions(&sheet, NAMES[1]).contains(&fresh));
+    // 同来源的一格只发布一条，新的顶掉原来那条；它不归任何一方，签过的规则提及不受影响。
+    assert_eq!(
+        live_mentions(&sheet, &root),
+        mentions_of(&sheet, &NAMES[..1])
+    );
+    assert_eq!(live_mentions(&sheet, &left), [rule].into());
+    assert!(live_mentions(&sheet, &right).is_empty());
+    assert_eq!(sheet.people(), [root.clone(), left.clone()].into());
+    let before = picture(&sheet.engine, &[&root, &left, &right]);
+    let reopened = sheet.project.env.engine();
+    ok(
+        &reopened,
+        "entity.confirm",
+        json!({"id":root,"current":true}),
+    );
+    assert_eq!(before, picture(&reopened, &[&root, &left, &right]));
+}
+
+/// 重新解析换代后，旧一代的登记与搬移都不替新一代的提及决定归属。
+#[test]
+fn ers_005_split_of_an_older_generation_does_not_adopt_reparsed_mentions() {
+    let mut sheet = Sheet::new(&NAMES[..2], true);
+    let ids = [0, 1].map(|n| sheet.register(NAMES[n]));
+    sheet.revoke();
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    split(&sheet, &root, &person_mentions(&sheet, NAMES[1]));
+    sheet.stage(2, &NAMES[..2]);
+    for scored in [false, true] {
+        sheet.replace(2, true, scored);
+        sheet.publish();
+        assert!(sheet.people().is_empty());
+        dictionary(&sheet, scored);
+        assert!(sheet.people().is_empty());
+    }
+}
+
+/// 拆分之后那一格才第一次出现的提及：跟着拆出的一方，或者不归任何人，不能归到合并方。
+fn first_seen_after_split(registered: Source) {
+    let by_rule = registered == Source::Rule;
+    let sheet = if by_rule {
+        Sheet::bare(&NAMES[..2], true)
+    } else {
+        Sheet::new(&NAMES[..2], false)
+    };
+    assert_eq!(sheet.mentions().len(), 2, "登记时每格只有一条提及");
+    let ids = [0, 1].map(|n| sheet.register_from(NAMES[n], registered));
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let moved = split(&sheet, &root, &person_mentions(&sheet, NAMES[1]));
+    ok(
+        &sheet.engine,
+        "entity.confirm",
+        json!({"id":moved,"current":true}),
+    );
+    let fresh = if by_rule { Source::Model } else { Source::Rule };
+    switch(&sheet, fresh, true);
+    assert_eq!(sheet.mentions().iter().filter(|m| !m.retired).count(), 4);
+    for (id, name) in [(&root, NAMES[0]), (&moved, NAMES[1])] {
+        assert_eq!(live_mentions(&sheet, id), mentions_of(&sheet, &[name]));
+    }
+    assert_same_after_reopen(&sheet, &[&root, &moved]);
+    // 签过的那条退役后，新提及不在登记里，两边都不再有人；仍然不会算到合并方。
+    switch(&sheet, registered, false);
+    assert!(sheet.people().is_empty());
+    for id in [&root, &moved] {
+        assert!(live_mentions(&sheet, id).is_empty());
+    }
+    assert_same_after_reopen(&sheet, &[&root, &moved]);
+    switch(&sheet, registered, true);
+    for (id, name) in [(&root, NAMES[0]), (&moved, NAMES[1])] {
+        assert_eq!(live_mentions(&sheet, id), mentions_of(&sheet, &[name]));
+    }
+}
+
+#[test]
+fn ers_005_header_mention_first_seen_after_a_split_never_joins_the_merged_side() {
+    first_seen_after_split(Source::Rule);
+}
+
+#[test]
+fn ers_005_rule_mention_first_seen_after_a_split_never_joins_the_merged_side() {
+    first_seen_after_split(Source::Model);
+}
+
+/// 三人合并、一次拆出两人，之后表头提及复活跟着归过去；这时再拆一人目前报冲突。
+/// 固定现在的行为：什么都没改，其他人工操作照常，撤销那一列以后可以拆。
+#[test]
+fn ers_005_followed_mention_refuses_another_split_without_changing_anything() {
+    let sheet = Sheet::new(&NAMES, true);
+    let ids = NAMES.map(|name| sheet.register(name));
+    sheet.revoke();
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let root = merge(&sheet, &root, &ids[2]);
+    let both: Vec<_> = mentions_of(&sheet, &NAMES[1..]).into_iter().collect();
+    let moved = split(&sheet, &root, &both);
+    sheet.rerun();
+    let sides = [&*root, &*moved];
+    let (before, signed) = (picture(&sheet.engine, &sides), decisions(&sheet).len());
+    let refused = |mentions: &[String]| {
+        let error = sheet
+            .engine
+            .run_command(
+                "entity.split",
+                json!({"id":moved,"mention":mentions,"current":true}),
+            )
+            .map(|_| ())
+            .expect_err("目前应报冲突");
+        assert_eq!(error.code, clairmap_contracts::cli::ErrorCode::Conflict);
+        assert!(error.message.contains("上次拆分之后才归过来"));
+        assert!(error.message.contains("llm column-revoke"));
+        assert_eq!(decisions(&sheet).len(), signed);
+        assert_eq!(picture(&sheet.engine, &sides), before, "报错不改任何东西");
+    };
+    let third = person_mentions(&sheet, NAMES[2]);
+    refused(&third);
+    for one in &third {
+        refused(std::slice::from_ref(one));
+    }
+    assert_same_after_reopen(&sheet, &sides);
+    // 重抽这份资料没有用。
+    ok(&sheet.engine, "extract.run", json!({"doc":sheet.doc}));
+    refused(&third);
+
+    // 确认、驳回、加减别名照常成功。
+    for id in sides {
+        for command in ["entity.reject", "entity.confirm"] {
+            ok(&sheet.engine, command, json!({"id":id,"current":true}));
+        }
+        let shown = sheet.show(id);
+        assert_eq!(shown["entity"]["state"], "confirmed");
+        assert_eq!(shown["entity"]["retired"], false);
+    }
+    let alias = ok(
+        &sheet.engine,
+        "entity.alias-add",
+        json!({"id":moved,"mention":third[0],"current":true}),
+    );
+    ok(
+        &sheet.engine,
+        "entity.alias-remove",
+        json!({"id":moved,"alias":alias["alias_id"],"current":true}),
+    );
+    assert_eq!(
+        live_mentions(&sheet, &root),
+        mentions_of(&sheet, &NAMES[..1])
+    );
+    assert_eq!(
+        live_mentions(&sheet, &moved),
+        mentions_of(&sheet, &NAMES[1..])
+    );
+
+    // 能走的路：撤销表头识别的那一列，拆完再重跑表头。
+    sheet.revoke();
+    let last = split(&sheet, &moved, &person_mentions(&sheet, NAMES[2]));
+    sheet.rerun();
+    for (id, name) in [&root, &moved, &last].into_iter().zip(NAMES) {
+        let expected = mentions_of(&sheet, &[name]);
+        assert_eq!(expected.len(), 2);
+        assert_eq!(live_mentions(&sheet, id), expected);
+    }
+    assert_order_free(&sheet);
+}
+
+/// 对称的次序：拆分时词典停用着，之后启用，规则提及跟着归过去。先停用词典再拆就可以。
+#[test]
+fn ers_005_followed_rule_mention_splits_after_the_dictionary_is_removed() {
+    let sheet = Sheet::new(&NAMES, true);
+    let ids = NAMES.map(|name| sheet.register(name));
+    dictionary(&sheet, false);
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let root = merge(&sheet, &root, &ids[2]);
+    let both: Vec<_> = mentions_of(&sheet, &NAMES[1..]).into_iter().collect();
+    let moved = split(&sheet, &root, &both);
+    dictionary(&sheet, true);
+    let error = sheet
+        .engine
+        .run_command(
+            "entity.split",
+            json!({"id":moved,"mention":person_mentions(&sheet, NAMES[2]),"current":true}),
+        )
+        .map(|_| ())
+        .expect_err("目前应报冲突");
+    assert!(error.message.contains("dict remove"));
+    dictionary(&sheet, false);
+    let last = split(&sheet, &moved, &person_mentions(&sheet, NAMES[2]));
+    dictionary(&sheet, true);
+    for (id, name) in [&root, &moved, &last].into_iter().zip(NAMES) {
+        let expected = mentions_of(&sheet, &[name]);
+        assert_eq!(expected.len(), 2);
+        assert_eq!(live_mentions(&sheet, id), expected);
+    }
+}
+
+/// 合回去再逐个拆：同一格里没签过的那条仍然没有搬移记录，照样拆不动。
+#[test]
+fn ers_005_merging_back_does_not_unlock_a_followed_mention() {
+    let sheet = Sheet::new(&NAMES, true);
+    let ids = NAMES.map(|name| sheet.register(name));
+    sheet.revoke();
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let root = merge(&sheet, &root, &ids[2]);
+    let both: Vec<_> = mentions_of(&sheet, &NAMES[1..]).into_iter().collect();
+    let moved = split(&sheet, &root, &both);
+    sheet.rerun();
+    let root = merge(&sheet, &root, &moved);
+    let before = picture(&sheet.engine, &[&root]);
+    let error = sheet
+        .engine
+        .run_command(
+            "entity.split",
+            json!({"id":root,"mention":person_mentions(&sheet, NAMES[2]),"current":true}),
+        )
+        .map(|_| ())
+        .expect_err("目前应报冲突");
+    assert!(error.message.contains("上次拆分之后才归过来"));
+    assert_eq!(picture(&sheet.engine, &[&root]), before);
 }
 
 #[test]

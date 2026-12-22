@@ -1090,7 +1090,14 @@ fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Re
             continue;
         }
         if !valid_assignment {
-            return Err(Error::Conflict);
+            // 归在拆出的一方却没有自己的搬移，是跟着同格提及过来的；决定只能从签过名的地方接着搬。
+            return Err(
+                if m.previous_operation_id.is_none() && m.from_entity_id != m.basis_entity_id {
+                    Error::FollowedEvidence
+                } else {
+                    Error::Conflict
+                },
+            );
         }
         if m.previous_operation_id.is_none() {
             let basis = original

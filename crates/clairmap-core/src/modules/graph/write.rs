@@ -125,6 +125,7 @@ fn maintain_with_mode(
                 | EntityDecisionError::AlreadyMerged
                 | EntityDecisionError::AmbiguousSelection
                 | EntityDecisionError::UnregisteredEvidence
+                | EntityDecisionError::FollowedEvidence
                 | EntityDecisionError::SplitId(_),
             ) => Err(ProjectionFailure::InvalidInput),
         },
