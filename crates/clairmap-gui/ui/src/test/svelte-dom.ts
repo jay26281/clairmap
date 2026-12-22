@@ -49,7 +49,7 @@ class TestNode extends EventTarget {
   }
 
   cloneNode(deep: boolean): TestNode {
-    const clone = this instanceof TestElement ? new TestElement(this.nodeName)
+    const clone = this instanceof TestElement ? createElement(this.nodeName)
       : this instanceof TestText ? new TestText(this.nodeValue ?? "")
       : this instanceof TestComment ? new TestComment(this.nodeValue ?? "")
       : new TestNode(this.nodeType, this.nodeName, this.nodeValue);
@@ -99,12 +99,23 @@ class TestElement extends TestNode {
   attrs = new Map<string, string>();
   checked = false;
   disabled = false;
-  value = "";
+  private inputValue = "";
 
   constructor(name: string) { super(1, name.toUpperCase()); }
 
   get className() { return this.getAttribute("class") ?? ""; }
   set className(value: string) { this.setAttribute("class", value); }
+  readonly classList = {
+    toggle: (name: string, force: boolean) => {
+      const classes = new Set(this.className.split(/\s+/).filter(Boolean));
+      if (force) classes.add(name);
+      else classes.delete(name);
+      this.className = [...classes].join(" ");
+      return force;
+    },
+  };
+  get value() { return this.inputValue; }
+  set value(value: string) { this.inputValue = value; }
   get tagName() { return this.nodeName; }
   getAttribute(key: string) { return this.attrs.get(key) ?? null; }
   setAttribute(key: string, value: string) { this.attrs.set(key, String(value)); }
@@ -115,6 +126,60 @@ class TestElement extends TestNode {
   }
 }
 
+class TestOption extends TestElement {
+  private chosen = false;
+
+  constructor() { super("option"); }
+
+  get selected() { return this.chosen; }
+  set selected(selected: boolean) {
+    if (selected && this.parentNode instanceof TestSelect) {
+      for (const option of this.parentNode.options) option.chosen = false;
+    }
+    this.chosen = selected;
+  }
+}
+
+class TestSelect extends TestElement {
+  constructor() { super("select"); }
+
+  get options() {
+    return [...this.walk()].filter((node): node is TestOption => node instanceof TestOption);
+  }
+  get selectedIndex() { return this.options.findIndex((option) => option.selected); }
+  set selectedIndex(index: number) {
+    this.options.forEach((option, optionIndex) => { option.selected = index === optionIndex; });
+  }
+  override get value() { return this.options[this.selectedIndex]?.value ?? ""; }
+  override set value(value: string) {
+    this.selectedIndex = this.options.findIndex((option) => option.value === value);
+  }
+  querySelector(selector: string): TestOption | null {
+    switch (selector) {
+      case ":checked": return this.options[this.selectedIndex] ?? null;
+      case "[selected]": return this.options.find((option) => option.hasAttribute("selected")) ?? null;
+      case "option:not([disabled])": return this.options.find((option) => !option.disabled) ?? null;
+      default: throw new Error(`测试 DOM 不支持该选项选择器：${selector}`);
+    }
+  }
+}
+
+function createElement(name: string): TestElement {
+  switch (name.toLowerCase()) {
+    case "option": return new TestOption();
+    case "select": return new TestSelect();
+    default: return new TestElement(name);
+  }
+}
+
+// 测试中的选项在挂载时生成。Svelte 在绑定选择框时会注册观察器。
+class TestMutationObserver {
+  observe() {}
+  disconnect() {}
+}
+
+class TestMediaElement extends TestElement {}
+
 class TestDocument extends TestNode {
   body = new TestElement("body");
 
@@ -123,7 +188,7 @@ class TestDocument extends TestNode {
     this.appendChild(this.body);
   }
 
-  createElement(name: string) { return new TestElement(name); }
+  createElement(name: string) { return createElement(name); }
   createElementNS(_namespace: string, name: string) { return this.createElement(name); }
   createTextNode(data: string) { return new TestText(data); }
   createComment(data: string) { return new TestComment(data); }
@@ -136,7 +201,9 @@ export default {
   viteEnvironment: "client",
   setup(global: typeof globalThis) {
     const document = new TestDocument();
-    const globals = { document, window: { document }, Node: TestNode, Element: TestElement, Text: TestText, Comment: TestComment };
+    const window = Object.assign(new EventTarget(), { document, innerWidth: 1200 });
+    const globals = { document, window, Node: TestNode, Element: TestElement, Text: TestText,
+      Comment: TestComment, HTMLMediaElement: TestMediaElement, MutationObserver: TestMutationObserver };
     Object.assign(global, globals);
     return {
       teardown() {

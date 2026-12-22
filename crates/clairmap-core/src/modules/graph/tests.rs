@@ -1023,7 +1023,11 @@ fn ers_005_manual_split_preserves_exact_evidence_on_both_sides() {
     assert_eq!(split["evidence"][0]["retired"], false);
     assert_ne!(original["evidence"][0]["mention_id"], moved);
     assert_eq!(original["evidence"][0]["retired"], false);
-    let merged = ok(&engine, "entity.merge", json!({"a":basis,"b":new}));
+    let merged = ok(
+        &engine,
+        "entity.merge",
+        json!({"a":basis,"b":new,"current":true}),
+    );
     let minimum = [basis.as_str().unwrap(), new.as_str().unwrap()]
         .into_iter()
         .min()

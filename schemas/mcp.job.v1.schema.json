@@ -331,6 +331,11 @@
           "const": "QA_LIMIT",
           "description": "问答预算或必需输入的容量不足。",
           "type": "string"
+        },
+        {
+          "const": "ENTITY_ID_SPLIT",
+          "description": "旧实体编号的活支持已拆到其他实体。",
+          "type": "string"
         }
       ]
     },

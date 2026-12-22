@@ -137,6 +137,9 @@ pub struct EntityCreateParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EntityPairParams {
+    /// 明确选择拆分去向存疑时的当前一方。
+    #[serde(default)]
+    pub current: bool,
     #[serde(default)]
     pub project: Option<String>,
     #[schemars(pattern(r"^ent_[0-9a-f]{32}$"))]
@@ -149,6 +152,9 @@ pub struct EntityPairParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EntitySplitParams {
+    /// 明确选择拆分去向存疑时的当前一方。
+    #[serde(default)]
+    pub current: bool,
     #[serde(default)]
     pub project: Option<String>,
     #[schemars(pattern(r"^ent_[0-9a-f]{32}$"))]
@@ -161,6 +167,9 @@ pub struct EntitySplitParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EntityTargetParams {
+    /// 明确选择拆分去向存疑时的当前一方。
+    #[serde(default)]
+    pub current: bool,
     #[serde(default)]
     pub project: Option<String>,
     #[schemars(pattern(r"^ent_[0-9a-f]{32}$"))]
@@ -171,6 +180,9 @@ pub struct EntityTargetParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EntityAliasAddParams {
+    /// 明确选择拆分去向存疑时的当前一方。
+    #[serde(default)]
+    pub current: bool,
     #[serde(default)]
     pub project: Option<String>,
     #[schemars(pattern(r"^ent_[0-9a-f]{32}$"))]
@@ -183,6 +195,9 @@ pub struct EntityAliasAddParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EntityAliasRemoveParams {
+    /// 明确选择拆分去向存疑时的当前一方。
+    #[serde(default)]
+    pub current: bool,
     #[serde(default)]
     pub project: Option<String>,
     #[schemars(pattern(r"^ent_[0-9a-f]{32}$"))]

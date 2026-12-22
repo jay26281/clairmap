@@ -85,11 +85,76 @@
           "const": "QA_LIMIT",
           "description": "问答预算或必需输入的容量不足。",
           "type": "string"
+        },
+        {
+          "const": "ENTITY_ID_SPLIT",
+          "description": "旧实体编号的活支持已拆到其他实体。",
+          "type": "string"
         }
       ]
     },
     "ErrorInfo": {
       "description": "错误信息。`message` 与 `hint` 不得包含明文内容或凭据。",
+      "if": {
+        "anyOf": [
+          {
+            "properties": {
+              "code": {
+                "const": "ENTITY_ID_SPLIT"
+              }
+            }
+          },
+          {
+            "properties": {
+              "advice": {
+                "properties": {
+                  "code": {
+                    "const": "entity.confirmation_rejected"
+                  },
+                  "params": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "confirmation_reason": {
+                            "const": "expired"
+                          }
+                        },
+                        "required": [
+                          "confirmation_reason",
+                          "current_confirmation"
+                        ]
+                      },
+                      {
+                        "properties": {
+                          "confirmation_reason": {
+                            "const": "expired"
+                          }
+                        },
+                        "required": [
+                          "confirmation_reason",
+                          "current_confirmation_deadline_ms"
+                        ]
+                      }
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "code",
+                  "params"
+                ],
+                "type": "object"
+              },
+              "code": {
+                "const": "CONFLICT"
+              }
+            },
+            "required": [
+              "advice"
+            ]
+          }
+        ]
+      },
       "properties": {
         "advice": {
           "anyOf": [
@@ -122,6 +187,87 @@
         "code",
         "message"
       ],
+      "then": {
+        "properties": {
+          "advice": {
+            "properties": {
+              "params": {
+                "dependentRequired": {
+                  "current_confirmation_deadline_ms": [
+                    "current_confirmation"
+                  ]
+                },
+                "if": {
+                  "properties": {
+                    "can_confirm_current": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "can_confirm_current"
+                  ]
+                },
+                "properties": {
+                  "can_confirm_current": {
+                    "type": "boolean"
+                  },
+                  "current_confirmation": {
+                    "pattern": "^[A-Za-z0-9_-]{75}$",
+                    "type": "string"
+                  },
+                  "current_confirmation_deadline_ms": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "current_entity_id": {
+                    "pattern": "^ent_[0-9a-f]{32}$",
+                    "type": "string"
+                  },
+                  "requested_entity_id": {
+                    "pattern": "^ent_[0-9a-f]{32}$",
+                    "type": "string"
+                  },
+                  "successor_entity_ids": {
+                    "items": {
+                      "pattern": "^ent_[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "successor_entity_ids"
+                ],
+                "then": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "current_entity_id"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "successor_entity_ids": {
+                          "minItems": 1
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "required": [
+              "params"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "advice"
+        ]
+      },
       "type": "object"
     },
     "ProjectionReason": {

@@ -258,6 +258,17 @@ fn fixed_error(code: ErrorCode) -> CommandError {
     )
 }
 
+pub(super) fn command_error(name: &str, error: CommandError) -> CommandError {
+    match (name, error.code, error.message.as_str()) {
+        // 固定提示不含游标或资料内容，可以原样送给客户端。
+        ("finding.list", ErrorCode::Usage, rsk::INVALID_LIST_CURSOR_MESSAGE)
+        | ("finding.list", ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE) => error,
+        // 拆分错误只附核心已核对的实体编号。
+        (_, ErrorCode::EntityIdSplit, _) => error,
+        _ => fixed_error(error.code),
+    }
+}
+
 fn authorized_project(
     engine: &Engine,
     profile: &McpClientConfig,
@@ -305,6 +316,7 @@ impl<'a> Service<'a> {
         mut params: Value,
         force_error: Option<ErrorCode>,
         cancelled: &AtomicBool,
+        upgrade_advice: &mut Vec<CommandAdvice>,
     ) -> Result<Value, CommandError> {
         let spec = params
             .get("name")
@@ -338,7 +350,7 @@ impl<'a> Service<'a> {
         let execution = if let Some(code) = force_error {
             Err(fixed_error(code))
         } else {
-            self.execute(spec, arguments, &summary, cancelled)
+            self.execute(spec, arguments, &summary, cancelled, upgrade_advice)
         };
         if cancelled.load(Ordering::Relaxed) {
             audit(
@@ -359,12 +371,13 @@ impl<'a> Service<'a> {
                     advice: delivery.advice,
                 })?;
                 let payload = output.to_string();
+                let bytes = payload.len() + delivery.notices.iter().map(String::len).sum::<usize>();
                 audit(
                     &self.engine,
                     summary,
                     "finished",
                     delivery.level,
-                    payload.len() as u64,
+                    bytes as u64,
                     None,
                 )?;
                 if let Some(job) = delivery.job_receipt {
@@ -375,10 +388,14 @@ impl<'a> Service<'a> {
                 {
                     self.launch(launch);
                 }
-                Ok(json!({
-                    "content": [{"type":"text", "text":payload}],
-                    "structuredContent": output
-                }))
+                let mut content = vec![json!({"type":"text", "text":payload})];
+                content.extend(
+                    delivery
+                        .notices
+                        .into_iter()
+                        .map(|text| json!({"type":"text", "text":text})),
+                );
+                Ok(json!({"content": content, "structuredContent": output}))
             }
             Err(error) => {
                 audit(
@@ -400,6 +417,7 @@ impl<'a> Service<'a> {
         arguments: Option<Value>,
         summary: &AuditDetail,
         cancelled: &AtomicBool,
+        upgrade_advice: &mut Vec<CommandAdvice>,
     ) -> Result<Delivery, CommandError> {
         let mut access = self.check_access()?;
         let (name, spec) = spec.ok_or_else(|| CommandError::usage("未知 MCP 工具"))?;
@@ -445,27 +463,21 @@ impl<'a> Service<'a> {
                 .as_deref()
                 .is_some_and(|id| advice_project(receipt) == Some(id))
         });
-        let reply = reply
-            .map_err(|err| match (spec.name, err.code, err.message.as_str()) {
-                // 这两条固定提示不含游标或项目内容，可让客户端按提示重新翻页。
-                ("finding.list", ErrorCode::Usage, rsk::INVALID_LIST_CURSOR_MESSAGE)
-                | ("finding.list", ErrorCode::Internal, rsk::LIST_CURSOR_STALLED_MESSAGE) => err,
-                _ => fixed_error(err.code),
-            })
-            .and_then(|reply| match &reply.error {
-                Some(error) => Err(fixed_error(error.code)),
-                None => Ok(reply),
-            });
-        let reply = reply.map_err(|error| {
-            if let Some(receipt) = advice.pop()
+        let reply =
+            reply
+                .map_err(|err| command_error(spec.name, err))
+                .and_then(|reply| match &reply.error {
+                    Some(error) => Err(fixed_error(error.code)),
+                    None => Ok(reply),
+                });
+        let reply = reply.inspect_err(|_| {
+            if !advice.is_empty()
                 && project.as_ref().is_some_and(|id| {
                     self.check_access()
                         .is_ok_and(|latest| latest.projects.contains(id))
                 })
             {
-                error.with_advice(receipt)
-            } else {
-                error
+                upgrade_advice.append(&mut advice);
             }
         })?;
         let latest = self.check_access()?;
@@ -508,6 +520,12 @@ impl<'a> Service<'a> {
             job_receipt,
             level: "plaintext",
             launch: None,
+            notices: engine
+                .take_advice()
+                .into_iter()
+                .filter(|advice| advice.code == crate::modules::resolve::REASSIGNED_ID_ADVICE)
+                .map(|advice| advice.message)
+                .collect(),
         })
     }
 
@@ -577,6 +595,7 @@ impl<'a> Service<'a> {
             advice: Vec::new(),
             job_receipt: None,
             level: "metadata",
+            notices: Vec::new(),
             launch: Some(Launch {
                 job: Arc::new(Job {
                     id,
@@ -636,6 +655,7 @@ struct Delivery {
     job_receipt: Option<Arc<Job>>,
     level: &'static str,
     launch: Option<Launch>,
+    notices: Vec<String>,
 }
 
 enum Import {

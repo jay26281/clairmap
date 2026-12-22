@@ -2,7 +2,7 @@
 // 界面按代码配中文按钮；同类的只留最新一条，图谱这类过一会儿自己消失。认不出的代码照写核心的 message。
 // 普通文字提示（如主密钥的位置与备份建议）照原文显示、不自动消失。
 
-import type { CommandAdvice } from "./ipc";
+import type { CommandAdvice, Outcome } from "./ipc";
 import { t } from "./i18n";
 
 /** 提示条上可以做的事。 */
@@ -69,6 +69,12 @@ export function presentAdvice(advice: CommandAdvice): PresentedNotice {
     case "llm.provide_key":
     case "llm.configure_self_hosted":
       return { key: advice.code, text: advice.message, sticky: true, action: { kind: "models", config } };
+    case "entity.split_reassigned_id":
+      return {
+        key: `entity.split:${text(advice, "project") ?? ""}:${text(advice, "requested_entity_id") ?? ""}`,
+        text: advice.message,
+        sticky: true,
+      };
     case "extract.retry_failed":
       return { key: "extract", text: advice.message, sticky: false, action: { kind: "retry_failed" } };
     case "extract.continue":
@@ -76,6 +82,81 @@ export function presentAdvice(advice: CommandAdvice): PresentedNotice {
     default:
       return { key: advice.code, text: advice.message, sticky: true };
   }
+}
+
+/** 只在核心复核了当前一方并明确给出出路时允许手动重试。 */
+export function canConfirmCurrent(error: Outcome<unknown>["error"]): boolean {
+  const advice = error?.advice;
+  if (advice?.params?.can_confirm_current !== true) return false;
+  return error?.code === "ENTITY_ID_SPLIT" || (error?.code === "CONFLICT"
+    && advice.code === "entity.confirmation_rejected" && advice.params.confirmation_reason === "expired");
+}
+
+export function currentConfirmation(error: Outcome<unknown>["error"]): string | undefined {
+  const credential = error?.advice?.params?.current_confirmation;
+  return canConfirmCurrent(error) && typeof credential === "string" ? credential : undefined;
+}
+
+/** 核心从命令开始计量期限。以前端发出请求的时刻为起点，避免交付延迟延长期限。 */
+export function confirmationDeadline(error: Outcome<unknown>["error"], sentAt: number): number | undefined {
+  const offset = error?.advice?.params?.current_confirmation_deadline_ms;
+  return typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0 ? sentAt + offset : undefined;
+}
+
+export function confirmationExpired(deadline: number): boolean {
+  return performance.now() >= deadline;
+}
+
+/** 窗口休眠或计时器提前触发时，仍以单调时钟核对同一个期限。 */
+export function watchConfirmationDeadline(deadline: number, expire: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function check(): void {
+    clearTimeout(timer);
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) expire();
+    else timer = setTimeout(check, Math.min(Math.ceil(remaining), 2_147_483_647));
+  }
+  window.addEventListener("focus", check);
+  document.addEventListener("visibilitychange", check);
+  check();
+  return () => {
+    clearTimeout(timer);
+    window.removeEventListener("focus", check);
+    document.removeEventListener("visibilitychange", check);
+  };
+}
+
+type CommandFailure = NonNullable<Outcome<unknown>["error"]>;
+
+/** 待确认项持有凭据，供显示的错误只保留可呈现的信息。 */
+export function withoutConfirmationCredential(error: CommandFailure): CommandFailure {
+  const advice = error.advice;
+  if (!advice?.params || !("current_confirmation" in advice.params)) return error;
+  const { current_confirmation: _credential, current_confirmation_deadline_ms: _deadline, ...params } = advice.params;
+  return { ...error, advice: { ...advice, params } };
+}
+
+/** 确认失效后，用结构化编号说明拆分情况。 */
+export function splitConfirmationSummary(error: CommandFailure, expired = false): CommandFailure {
+  const advice = error.advice;
+  const requested = advice && text(advice, "requested_entity_id");
+  const current = advice && text(advice, "current_entity_id");
+  const successors: unknown = advice?.params?.successor_entity_ids;
+  const others = Array.isArray(successors)
+    ? successors.filter((id): id is string => typeof id === "string" && id !== current) : [];
+  let message = requested ? t("qa.split.requested", { id: requested }) : t("qa.split");
+  if (current) message += t("qa.split.current", { id: current });
+  if (others.length) message += t("qa.split.verified", { ids: others.join("、") });
+  return { code: error.code, message, ...(expired ? { hint: t("qa.split.expired") } : {}) };
+}
+
+/** 比较确认前后的参数时，按字段名排序，避免把键顺序当成编辑。 */
+export function confirmationKey(value: object): string {
+  return JSON.stringify(value, (_, item: unknown) =>
+    item !== null && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, (item as Record<string, unknown>)[key]]))
+      : item,
+  );
 }
 
 /** 普通文字提示：照原文，不自动消失。 */

@@ -9,6 +9,9 @@ use clairmap_platform::AccessControl;
 use clairmap_platform::volume::test_hooks;
 
 mod relaxed_locate;
+pub use crate::modules::llm::test_http::{
+    Answer as ModelFixtureResponse, FakeServer as LoopbackModel, Seen as ModelFixtureRequest,
+};
 pub use relaxed_locate::{prepend_test_block_space, publish_relaxed_mentions};
 
 /// 为命令行测试写入升级后来源未知的虚构人名。
@@ -65,6 +68,11 @@ pub fn seed_model_dictionary_source(
             Ok::<_, SqlError>(())
         })
         .expect("写入虚构来源及测试内容");
+}
+
+/// 给测试笔记提交解析夹具，使图谱测试可以独立于 worker。
+pub fn stage_graph_fixture_note(engine: &crate::Engine, document: &str, text: &str) {
+    crate::modules::graph::stage_fixture_note(engine, document, text);
 }
 
 /// 守卫：存活期间，当前线程看到的 `root` 及其下面的路径所在的文件系统一律是“确知没有访问控制”（按 vfat 处理）；

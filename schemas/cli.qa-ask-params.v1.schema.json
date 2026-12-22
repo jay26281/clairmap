@@ -497,6 +497,32 @@
         }
       ]
     },
+    "QaModelTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "base_url": {
+          "description": "配置列表中的规范化端点，与配置 ID 一起核对。桌面发送时须提供。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "config_id": {
+          "description": "配置列表中的标识。同名替换会取得新标识。",
+          "type": "string"
+        },
+        "use_default": {
+          "description": "用户看到的是应用当前默认配置，发送时也须核对默认设置。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "config_id",
+        "use_default"
+      ],
+      "type": "object"
+    },
     "SourceLocation": {
       "description": "原文的权威锚点。辅助定位只用于显示，不能作为权限、内容版本或身份的证明。",
       "oneOf": [
@@ -715,6 +741,23 @@
   "$id": "urn:clairmap:schema:cli.qa-ask-params:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "else": {
+    "properties": {
+      "current_confirmation": {
+        "type": "null"
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "current": {
+        "const": true
+      }
+    },
+    "required": [
+      "current"
+    ]
+  },
   "oneOf": [
     {
       "properties": {
@@ -767,6 +810,30 @@
     "conversation_id": {
       "type": "string"
     },
+    "current": {
+      "default": false,
+      "description": "明确选择拆分去向存疑时的当前一方。重试也须单独选择。",
+      "type": "boolean"
+    },
+    "current_confirmation": {
+      "description": "本次拆分拒绝签发的凭据，只确认匹配的请求。",
+      "pattern": "^[A-Za-z0-9_-]{75}$",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_model": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QaModelTarget"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "桌面发送前显示的配置。其它适配层可省略。"
+    },
     "project": {
       "type": [
         "string",
@@ -794,6 +861,17 @@
   "required": [
     "conversation_id"
   ],
+  "then": {
+    "properties": {
+      "current_confirmation": {
+        "pattern": "^[A-Za-z0-9_-]{75}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "current_confirmation"
+    ]
+  },
   "title": "QaAskParams",
   "type": "object"
 }

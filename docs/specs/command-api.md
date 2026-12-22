@@ -87,8 +87,15 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 | `QA_MODEL_FAILED` | 12 | 问答的模型调用、工具角色或输出校验失败（提议，第 17 节） |
 | `QA_TIMEOUT` | 13 | 问答超出硬截止或连接／流空闲时限（提议，第 17 节） |
 | `QA_LIMIT` | 14 | 会话累积限额用尽或必需的单轮输入放不下（提议，第 17 节） |
+| `ENTITY_ID_SPLIT` | 15 | 实体编号涉及拆分，其原指向已经迁出或去向存疑（第 15.2 节） |
 
 退出码一经发布不再改变含义，新增错误码只能追加。
+
+`ENTITY_ID_SPLIT` 的 `error.advice.params.successor_entity_ids` 只列已核实的编号，没有能核实的编号时是空数组。数组第一项可能就是请求的旧编号，调用方应核对 `entity show` 的提示，由用户选择后再重试。只有 `can_confirm_current: true` 才能明确选当前一方。Schema 要求提供确认时带有 `current_entity_id` 或至少一个已核实的后继。只判断非零退出码的旧客户端仍能判断失败。穷举退出码或按旧版严格 v1 Schema（如 `fe032213`）校验的客户端需要补兜底或升级，旧版 Schema 不接受 `ENTITY_ID_SPLIT`。
+
+`qa.model_target_changed` 是 `CONFLICT`（退出码 4）的 `error.advice.code`，沿用 v1 信封。桌面提交的模型去向无法核实或已变化时，核心拦下这次模型请求。前端保留题目并刷新配置列表和去向，等用户重新发起。列表读取失败时显示原因，暂缓发送和回车提交。
+
+实体命令可直接加 `--current`。问答和导出须在交互终端发起，看到拆分提示后输入 `yes`，由 CLI 在同一次调用内确认重试。问答从管道切换到交互时，去掉 `--stdin` 并在终端重新输入问题。非交互、`--json` 和 `--quiet` 调用直接交付错误，凭据仅在签发的进程内有效。问答与导出的统一命令参数 `current: true` 和 `current_confirmation` 必须成对提供，详见第 15.2 节。
 
 `extract run`、`search index-run`、`pipeline run`（第 18.5 节）、`finding run`（第 19.5 节）和 `llm test` 被 Ctrl-C 中断并优雅收尾时以 130 退出（由 `SIGTERM` 触发时 143），第二次 Ctrl-C 强制退出也是 130。优雅收尾时命令照常输出结果，`--json` 的信封仍是 `ok`，结果数据的 `interrupted` 为真。
 
@@ -147,7 +154,7 @@ MCP stdio 的 `ingest_path` 受理后立即返回 `job_id`。用 `job_status` �
 - `llm_dictionary_revoke_unknown` 在获授权的项目中处理未知来源登记，使用 `llm.dictionary-revoke` 的参数和回执。调用必须给完整项目 ID、`unknown_only: true` 和 `yes: true`。整层撤销仅供本机适配层使用。MCP 调用和项目内规则变更分别记入全局链和项目链。
 - `llm_dictionary_undo_upgrade` 使用 `llm.dictionary-undo-upgrade` 的同一命令定义，在获授权的项目中撤回升级停用。调用须给完整项目 ID 和 `yes: true`。MCP 调用与项目内实际恢复的计数分别进全局链和项目链。
 - 成功结果同时提供结构化对象与内容等同的 JSON 文本块。对象含 `untrusted: true` 与 `data`，项目资料按明文返回。工具调用在全局审计链上记 `mcp_call`，交付须等审计提交。配置与调用示例见 [Agent 使用指南](../mcp-agent-guide.md)。
-- 实际提交词表升级停用时，成功的工具回执另带可选的 `structuredContent.advice`，JSON 文本块包含同一字段。操作失败时提示放在错误文本块的 JSON 对象中，字段仍为可选的 `advice`。异步导入的升级在后台任务执行，第一次返回该任务完成状态的 `job_status` 回执带提示。提示的结构和内容与 CLI 相同。
+- 实际提交词表升级停用时，成功的工具回执另带可选的 `structuredContent.advice`，JSON 文本块包含同一字段。操作失败时，升级提示放在错误文本块 JSON 对象的可选 `upgrade_advice` 中。异步导入的升级在后台任务执行，第一次返回该任务完成状态的 `job_status` 回执带提示。提示的结构和内容与 CLI 相同。
 
 ## 7. 帮助与提示（PLT-018）
 
@@ -1194,12 +1201,12 @@ clairmap dict remove example.customer-words --from-project
 | `graph neighbors <实体 ID…>` | 读 | `entity` 为 1 至 50 个起点；`--depth 1\|2`、`--type <关系类型>`（可重复）、`--state candidate\|confirmed\|rejected`、`--max-nodes <节点数>` | `cli.graph-neighbors` | — |
 | `graph summary` | 读 | `--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--limit`、`--cursor` | `cli.graph-summary` | — |
 | `entity create <提及 ID>` | 写 | `mention` 必填；从候选软类型建立有证实体，无自由值输入 | `cli.entity-decision-result` | `entity_decision` / `create_soft` |
-| `entity merge <A> <B>` | 写 | `a`、`b` 必填；同类型，存在 `cannot_link` 时提示原有决定，但不阻止人工合并 | 同上 | `entity_decision` / `merge` |
-| `entity split <实体 ID>` | 写 | `id` 必填；`--mention <提及 ID>` 可重复，至少一次，须为当前类的非空真子集；同行同解释的多来源证据按组搬移，校验展开后仍为真子集 | 同上 | `entity_decision` / `split` |
-| `entity cannot-link <A> <B>` | 写 | `a`、`b` 必填；同类型、不同等价类 | 同上 | `entity_decision` / `cannot_link` |
-| `entity confirm <实体 ID>`、`entity reject <实体 ID>` | 写 | `id` 必填 | 同上 | `entity_decision` / `confirm`、`reject` |
-| `entity alias-add <实体 ID> <提及 ID>` | 写 | `id`、`mention` 必填；用提及的名称与出处，不接收文本或凭据 | 同上 | `entity_decision` / `alias_add` |
-| `entity alias-remove <实体 ID> <别名 ID>` | 写 | `id`、`alias` 必填；不删除来源 | 同上 | `entity_decision` / `alias_remove` |
+| `entity merge <A> <B>` | 写 | `a`、`b` 必填；同类型，存在 `cannot_link` 时提示原有决定，但不阻止人工合并；`--current` | 同上 | `entity_decision` / `merge` |
+| `entity split <实体 ID>` | 写 | `id` 必填；`--mention <提及 ID>` 可重复，至少一次，须为当前类的非空真子集；同行同解释的多来源证据按组搬移，校验展开后仍为真子集；`--current` | 同上 | `entity_decision` / `split` |
+| `entity cannot-link <A> <B>` | 写 | `a`、`b` 必填；同类型、不同等价类；`--current` | 同上 | `entity_decision` / `cannot_link` |
+| `entity confirm <实体 ID>`、`entity reject <实体 ID>` | 写 | `id` 必填；`--current` | 同上 | `entity_decision` / `confirm`、`reject` |
+| `entity alias-add <实体 ID> <提及 ID>` | 写 | `id`、`mention` 必填；用提及的名称与出处，不接收文本或凭据；`--current` | 同上 | `entity_decision` / `alias_add` |
+| `entity alias-remove <实体 ID> <别名 ID>` | 写 | `id`、`alias` 必填；不删除来源；`--current` | 同上 | `entity_decision` / `alias_remove` |
 | `entity select-mention <提及 ID>` | 写 | `mention` 必填；`--clear` 清除该竞争位置的锁，可用已退役旧提及；`--operation <选择操作 ID>` 在同提及多槽时精确定位（仅与 `--clear` 一起）；不带 `--clear` 时须是唯一可选的当前候选槽 | 同上 | `entity_decision` / `select_candidate` 或 `clear_candidate_selection` |
 | `entity selection <提及 ID>` | 读（仅标识和状态，不披露值） | `mention` 必填，允许已退役 ID；`--operation <选择操作 ID>` 可消除多槽歧义 | `cli.entity-selection` | — |
 
@@ -1224,7 +1231,16 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **统计** `cli.entity-stats`：`page_count`、`by_type`、`by_category`、可选 `next_cursor`、`projection`。只数有已核实活支持的规范候选与已确认实体，不数基础成员、驳回项或历史证据；每页按本体顺序列非零计数。不执行全库计数；全项目计数沿同一游标链从首页开始相加，遇到过期游标须重来，投影未完成不称总量完整。
 - **详情** `cli.entity-show`：`entity`、可选 `requested_id`（若旧 ID/并入 ID 跳转）、已知成员 ID、名称别名及其来源提及/出处定位、旧 ID 别名、证据页、可选 `next_cursor`、`projection`。显式 ID 可查已驳回或退役；标状态而不是返回一条貌似活跃的记录。别名、成员可用同一个分段详情游标分页（固定段序：证据、别名、基础成员），不内联整张关系表；用 `relation list --entity` 导航。
 - **选择状态** `cli.entity-selection`：`mention_id`、`state`（`automatic`、`selected`、`pending`）、可选 `selected_type` / `selected_mention_id` / `operation_id`；目标消失时可查旧 ID，按 D149 暂不以另一种类型进图；原解释重现时自动恢复，用户也可清除锁定。只返回状态和 ID，不返回原值或区间，也不打通图与抽取模块的私有表。
-- **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID、结果规范 ID，旧 ID 仍查原侧。选择锁定不等于 `confirm`。
+- **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID 和结果规范 ID。选择锁定不等于 `confirm`。
+- **拆分涉及的编号**以已验签的拆分决定认定。人工登记的出生槽必须仍有效，且全部留在编号当前指向的一方。确定性身份只需当前一方有一条有效支持，其规范值和规范化版本能算回该编号（ERS-010）。这两种情形允许照常写入，按编号读写时都会提示“拆出过 N 条支持”。合回再拆时，从生效的分配沿支持槽追到现在，已退役的中间 ID 也受此规则保护。
+- **指向已迁出的读操作**以 `entity show` 为准。已退役的非规范旧号能核实后继时返回 `ENTITY_ID_SPLIT`（退出码 15），提示“这个编号已经拆分，请用 <新编号>”。旧号仍指向原类或去向暂无法核实时，读取照常返回当前投影，并在提示里写明请求的编号与已核实的去向。批量查询逐个给出提示。问答的 `entity_show`、`relation_list` 把提示同时交给模型和调用者。能确认非规范旧号的原指向已迁出时，问答工具只返回提示。
+- **去向迁出或存疑的写操作**返回 `ENTITY_ID_SPLIT`。JSON 的 `error.advice.params.requested_entity_id` 标明请求编号，`successor_entity_ids` 是排序去重的已核实编号数组，可为空。旧号仍为原类的规范 ID 时，数组也可包含旧号。只有核实当前投影一方仍有有效支持时才提供 `current_entity_id`。去向无法确认时按 `entity show` 的提示选。若还有活跃的当前一方，`can_confirm_current: true` 表示可明确用 `--current` 按当前投影执行，成功确认记录在现有审计的 `confirmed_current_side` 字段。双编号命令对每个编号核对，参数只作用于去向存疑且仍有当前一方的编号。写事务先拒绝已核实迁出或尚未获准的存疑编号，再对可执行操作应用文档预算。
+- **导出与问答**也遵循上述规则。凭据归本项目和签发它的桌面窗口或 CLI 进程所有，五分钟到期。核心核实作用域后立即消耗有效凭据，即使随后业务校验失败或缺少 `current: true`。CLI 在交互终端显示拆分提示，输入 `yes` 后在同一次调用中回传。`--json`、`--quiet` 和非交互运行直接交付错误。统一命令参数 `current: true` 和从 `error.advice.params.current_confirmation` 取得的 `current_confirmation` 必须成对提供。CLI 回包中的凭据仅限同一进程使用。
+- 核心随凭据提供可选的 v1 字段 `error.advice.params.current_confirmation_deadline_ms`，单位为从该命令在核心开始执行起到凭据到期的单调毫秒数。桌面以本次请求发出时的单调时钟读数为起点换算，此截止时刻最迟与核心同时到达。收到已过期或缺少有效期限的凭据时，请重新发起。到期后清除凭据及确认入口，保留编号说明。桌面在确认点击、窗口重新可见或聚焦时复核期限。
+- 缺少凭据或核对失败返回 `CONFLICT`（退出码 4）。错误和审计用 `confirmation_reason` 说明模型配置、题目、实体、导出选项、过期、已用过或项目与客户端不匹配等原因。审计的 `confirmation_result` 记录 `verified`、`missing` 或 `mismatch`，拒绝时仅记录原因类别。用户在当前客户端重新发起请求即可核对新的提示。
+- 桌面提交的凭据已过期时，核心仍拒绝本次操作。若复核后当前一方仍可确认，同一份 `CONFLICT` 错误会附上核实的编号、新凭据和截止时刻。桌面提示「确认已过期，请重新确认」，用户再次确认后才提交新凭据。
+- `finding export --entity` 在建文件前的取数快照内按实体去向、筛选、选项和目标文件核对凭据。`qa ask --about entity:<实体 ID>` 和继承实体主题的重试按题目、原轮及实体去向和实际模型配置核对凭据，模型配置包含 ID、端点与版本。问答在保存轮次前核对，每次向模型发送前复核实体和模型，重新生成也须取得自己的凭据。桌面在这两个入口提供同样的确认重试按钮。当前表单或实际模型变化后应重新核对。
+- 已开轮的问答在发送前发现实体拆分时，退出码 15 与失败终态一并交付。通过 `entity show` 核对编号后重新发起问答。新请求若仍可确认，会一并提供 `can_confirm_current: true` 和凭据。
 
 ### 15.3 关系与共用分页
 
@@ -1408,13 +1424,14 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 | `qa show <会话ID> [--turn <轮ID> \| --limit N [--cursor <游标>]]` | 只读 | 单轮用于复核或对照。历史按创建 HLC、ID 取最近页（默认 20，1–100），适配层可在页内按正序呈现 | `cli.qa-show`，会话、轮列表、可选下一页游标 |
 | `qa rename <会话ID> --title <标题>` | 写 | 与创建使用同一标题约束 | `cli.qa-conversation` |
 | `qa delete <会话ID> [--yes]` | 破坏性 | 按第 4 节确认，GUI 由 Rust 弹框。存活轮存在时报冲突 | `cli.qa-delete`，会话 ID、`deleted` |
-| `qa ask <会话ID> [--stdin \| --retry <轮ID>] [--config <名称>] [--about <类型:ID>]` | 写、长操作 | 新问题从 stdin 或交互输入。`--retry` 和新问题、`--about` 互斥。缺省模型配置见下文 | `cli.qa-turn`，另有 `cli.qa-stream-event` |
+| `qa ask <会话ID> [--stdin \| --retry <轮ID>] [--config <名称>] [--about <类型:ID>]` | 写、长操作 | 新问题从 stdin 或交互输入。`--retry` 和新问题、`--about` 互斥。实体主题去向存疑时可在本次交互调用内确认（第 15.2 节）。缺省模型配置见下文 | `cli.qa-turn`，另有 `cli.qa-stream-event` |
 | `qa cancel <轮ID>` | 写 | 请求停止当前项目中的对应轮。请求已登记、已登记过或已结束各有状态，可重复调用 | `cli.qa-cancel`，轮 ID、`state=requested\|already_requested\|finished` |
 | `qa cite <轮ID> <引用ID>` | 只读 | 使用存下来的原锚点重新鉴权和定位，无任意路径或重搜项 | `cli.qa-citation`，`state=exact\|unavailable`，可用时给来源类型、对象 ID 和 `SourceLocation`，并返回可选的原文 `window` |
 
 - 所有实体 ID 为核心生成的完整 ID。游标由核心验证并绑定项目、列表及会话。无效或跨作用域游标给 `USAGE`。会话摘要含项目、会话 ID、标题、创建与修改时间及轮数。会话与轮次列表不含已打墓碑或无权读取的记录。两种情况用相同的查找错误。
 - `qa.ask` 的核心参数含 `conversation_id`、可选 `config`，并在 `question` 与 `retry_of` 中取其一。CLI 从非终端 stdin（`--stdin`，读至 EOF）或交互提示（无回显，结束本次输入时提交）传 UTF-8 问题。没有把问题交给 argv 的位置参数。GUI 在 `params.question` 提交，随即清空已发送的输入缓冲，不持久化到 WebView。问题至多 8 KiB UTF-8，空白或全不可见文本拒绝，入库和发送前去掉首尾空白。未经模型测试的本机或自托管配置给出 `llm.test_needed`，CLI 与 GUI 提醒先测，本轮仍可运行。可选 `about` 是同项目的资料、提及、实体、关系或可验证的原文锚点。CLI 可以传对象的完整 ID，GUI 的选区传 `SourceLocation`，通过有界活证据入口取正文。文档锚点可用 `doc_show` 读取当前正文。CLI 例：`clairmap qa ask <会话ID> --stdin --config <名称>`。新提问缺省用应用默认配置，重跑缺省沿用旧轮配置并核对修订（更换用 `--config` 显式指定）。没有自动重试旧轮或自动切换到别的提供方。
 - 文档选区沿用 `about={"type":"source_location","location":{...}}`。其中 `location.type=block`，`project_id`、`document_id`、`doc_epoch`、`generation`、`block_id` 和 `field` 取自同一生效块的 `SourceLocation`。阅读器填 `range={"start":起点,"end":终点}`，是原字段从零开始的 UTF-8 字节半开区间，有效且至多 1024 字节。正文用 `field=text`。显示用的 `block_seq`、`locator` 可以省略。核心在开轮前按同项目权限、资料修订和解析代次复核块及区间，失效时报固定的重新选择提示。复核通过的原文只在选区范围内，标为不可信资料并签发本轮引用。选区和历史共用两秒准备上限与最多 8 KiB 的编码预算，内容走同一出机准入。
+- 桌面根据 `llm.config-list` 显示配置名与实际去向。可选参数 `expected_model` 取自该列表，包含配置 ID、规范化端点 `base_url` 和是否显示应用当前默认配置的 `use_default`。桌面发送（含重试）须带上 ID 和端点，与拆分确认凭据核对同一份配置标识。显示名变化不影响核对。核心在登记轮次的写事务内核对，并在每次连接模型和写出请求之前分别复查。目标无法核实或已变更时按第 3 节返回 `qa.model_target_changed`，记下已核实的配置 ID 和拒绝原因。审计不记录题目原文和端点。其他适配层可以省略 `expected_model`。
 - `cli.qa-turn` 含项目／会话／轮 ID、可选 `retry_of`、问题及关于锚点、状态（`running\|completed\|cancelled\|timed_out\|failed\|interrupted`），模型配置 ID 与显示名、模型和有效参数、模板版本、去向与是否已有出机尝试、安全原因类别、耗时和计数。只有成功完成才有 `answer`，其 `kind=answered\|insufficient\|limited`。`segments[]` 是按顺序的陈述，每条含纯文本及一个或多个引用 ID。证据不足的固定文案和缺口用独立的状态字段交给界面。`citations[]` 提供已校验的原锚点与当前可用状态。`queries[]` 是已完成的安全查询摘要（工具名、已允许呈现的查询条件、结果数与截断状态）。条件由项目库按会话授权读取，日志不含这些值。文本字段均按 `x-untrusted` 处理。历史可以保留已失效的陈述，定位经 `qa cite` 再次验证。
 - `cli.qa-stream-event` 是按 `type` 区分的联合。公共字段 `project_id/conversation_id/turn_id/seq`。`started` 仅含 ID，`phase` 带固定阶段（等许可、查询、生成）和计数，`segment` 带一条已校验陈述及引用 ID，`finished` 在提交之后带终态、固定原因和计数。单条序列化事件至多 4 KiB。传播给 GUI 的是调用专属 IPC 通道。 核心入口为 `Engine::run_command_with_qa_stream("qa.ask", params, sink)`。它走普通注册表与入口检查，在调用线程按 `seq` 递增同步调用 `FnMut(QaStreamEvent)`，调用回调时不持有数据库事务。适配层应使用有界通道并尽快返回，丢弃事件不改变本轮终态。停止走 `qa.cancel` 或已配置的中断信号。每条 `segment` 发出前在新快照核对已提交的取消标记，读事务在调用回调前关闭。现有通用进度事件仍只有计数。通道只是预览。`run_command` 的终态回包或再查 `qa.show` 才是已保存结果。CLI 人读模式在首个有效事实段到来时显示预览提示，`--json` 保持一份终态信封。审计未成功时不发成功终态或完成内容。模型协议正常结束时，最后一个完整、合法的 JSON 帧可省略末尾换行。流异常中断时，残留行不可作为最后一帧。
 - 答案阶段的 `{"type":"insufficient"}` 表示部分问题缺少证据，该帧只允许 `type`，不发布正文段或引用。旧式正文段里的常见查无证据表述也归为同一状态。展示使用可选的 `answer.label`。有事实段和具体缺口时显示 `limited` 及缺口原因。只有证据不足结论时显示 `insufficient`。没有缺口时省略标签。`kind=answered` 表示已提交事实段，保留给既有调用方。程序不会评定回答的完整性或与题意是否相符。全文索引未就绪、有待办或失败时才标 `index_incomplete`。图谱投影、未解析资料、不可用的原文来源、可信观测条件、工具异常、结果截断、历史截断和预算各有独立缺口。块、出处或笔记的精确定位不依赖图谱完整性。
@@ -1526,7 +1543,7 @@ clairmap pipeline retry --segment parse --all
 | `finding show <发现 ID>` | 读 | `id` 必填；`--limit`、`--cursor`（证据分页） | `cli.finding-show` | — |
 | `finding marks` | 读 | `--entity <实体 ID>`（可重复）或 `--doc <文档 ID>`（可重复），二者选一，至多 500 个 | `cli.finding-marks` | — |
 | `finding decide <发现 ID…>` | 写 | `id` 1 至 1000 个；`--as confirmed\|fixed\|false-positive\|accepted\|reopen` 必填；`--reason <原因代码>`（`fixed`、`false-positive`、`accepted` 必填）；`--note <备注>`（至多 1 KiB）；`--until <日期>`（只与 `accepted` 一起） | `cli.finding-decide-result` | `finding_decision` |
-| `finding export` | 写 | `--out <文件>` 必填；`--format csv\|json`（缺省 `csv`）；`--rows finding\|evidence`（缺省 `finding`）；`--without-values`；与 `finding list` 相同的筛选（不含 `--limit`、`--cursor`、`--sort`） | `cli.finding-export-result` | `export` |
+| `finding export` | 写 | `--out <文件>` 必填；`--format csv\|json`（缺省 `csv`）；`--rows finding\|evidence`（缺省 `finding`）；`--without-values`；实体筛选去向存疑时可在本次交互调用内确认（第 15.2 节）；与 `finding list` 相同的筛选（不含 `--limit`、`--cursor`、`--sort`） | `cli.finding-export-result` | `export` |
 | `finding run` | 写（长操作） | 可选其一：`--all`、`--stale`、`--retry-failed`；`--budget-secs <秒>`（缺省不限） | `cli.finding-run` | `risk_analyze` |
 
 ```text
