@@ -43,7 +43,16 @@ vi.mock("./state.svelte", async () => {
   };
 });
 vi.mock("./pipeline-state.svelte", () => ({ anyPaused: () => false, currentStatus: () => null }));
-vi.mock("./ipc", () => ({ pickPaths, streamCommand: callStreaming }));
+vi.mock("./ipc", () => ({ pickPaths }));
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class { onmessage?: (event: unknown) => void },
+  invoke: (entry: string, { name, params, stream, token }: {
+    name: string; params: object; stream: { onmessage: (event: unknown) => void }; token: string;
+  }) => {
+    expect(entry).toBe("run_command");
+    return callStreaming(name, params, stream.onmessage, token);
+  },
+}));
 
 const rejected = {
   ok: false, notices: [], suggestions: [],
@@ -119,6 +128,12 @@ function click(root: Node, key: MessageKey): void {
   control.click();
 }
 
+async function clickReady(root: Node, key: MessageKey): Promise<void> {
+  await tick();
+  await vi.waitFor(() => expect(button(root, key)).toHaveProperty("disabled", false));
+  click(root, key);
+}
+
 function labeled<T extends HTMLElement>(root: Node, key: MessageKey): T {
   const control = descendants(root).find((element) => element.getAttribute("aria-label") === t(key));
   if (!control) throw new Error(`没有控件：${t(key)}`);
@@ -151,8 +166,7 @@ async function sendOriginalQuestion(root: Node, config: string | undefined = "ex
   const draft = labeled<HTMLTextAreaElement>(root, "qa.input");
   if (config) editValue(model, `${config}-id`, "change");
   editValue(draft, "原题", "input");
-  await tick();
-  click(root, "qa.send");
+  await clickReady(root, "qa.send");
   await vi.waitFor(() => expect(callStreaming).toHaveBeenCalledTimes(1));
   expect(qaArgs()).toMatchObject({
     project: "project", conversation_id: "conversation", question: "原题", ...(config ? { config } : {}), about: entity,
@@ -258,7 +272,7 @@ describe("问答发送绑定屏幕上的模型目标", () => {
         await fetch(hosted.url, { method: "POST", body: args.question });
         return ok();
       });
-      click(root, "qa.send");
+      await clickReady(root, "qa.send");
       await vi.waitFor(() => {
         expect(root.textContent).toContain("发送目标已变化");
         expect(draft.value).toBe("原题");
@@ -266,12 +280,43 @@ describe("问答发送绑定屏幕上的模型目标", () => {
       });
       expect(callStreaming).toHaveBeenCalledTimes(1);
       expect([local.count(), hosted.count()]).toEqual([0, 0]);
-      click(root, "qa.send");
+      await clickReady(root, "qa.send");
       await vi.waitFor(() => expect(hosted.bodies()).toEqual(["原题"]));
       expect(qaArgs()?.expected_model).toEqual({ config_id: "external-id", base_url: "https://fixture.invalid", use_default: true });
     } finally {
       await unmount(chat);
       await Promise.all([local.close(), hosted.close()]);
+      root.remove();
+    }
+  });
+
+  test.each(["发送按钮", "回车"] as const)("切换模型和%s在同一批事件时，等新去向显示再发送", async (entry) => {
+    const { openConversation } = await import("./qa-state.svelte");
+    await openConversation(conversation.conversation_id);
+    const { root, chat } = mountChat(null);
+    try {
+      const draft = labeled<HTMLTextAreaElement>(root, "qa.input");
+      editValue(draft, "原题", "input");
+      await vi.waitFor(() => expect(button(root, "qa.send")).toHaveProperty("disabled", false));
+      const model = labeled<HTMLSelectElement>(root, "qa.model");
+      const send = () => entry === "回车" ? enter(draft) : click(root, "qa.send");
+      expect(modelBadge(model)?.getAttribute("data-qa-model-id")).toBe("local-id");
+      editValue(model, "external-id", "change");
+      expect(modelBadge(model)?.getAttribute("data-qa-model-id")).toBe("local-id");
+      send();
+      expect(callStreaming).not.toHaveBeenCalled();
+      expect(draft.value).toBe("原题");
+      await vi.waitFor(() => {
+        expect(modelBadge(model)?.getAttribute("data-qa-model-id")).toBe("external-id");
+        expect(button(root, "qa.send")).toHaveProperty("disabled", false);
+      });
+      send();
+      await vi.waitFor(() => expect(callStreaming).toHaveBeenCalledTimes(1));
+      expect(qaArgs()).toMatchObject({
+        question: "原题", expected_model: { config_id: modelBadge(model)?.getAttribute("data-qa-model-id") },
+      });
+    } finally {
+      await unmount(chat);
       root.remove();
     }
   });
@@ -390,8 +435,7 @@ describe("问答组件的确认重试", () => {
       expect(egressBadge(model)).toBe(t("qa.egress"));
       editValue(model, "@default", "change");
       editValue(labeled<HTMLTextAreaElement>(root, "qa.input"), "原题", "input");
-      await tick();
-      click(root, "qa.send");
+      await clickReady(root, "qa.send");
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
       expect(qaArgs()?.config).toBe("remote");
       expect(egressBadge(model)).toBe(t("qa.egress"));
@@ -533,7 +577,7 @@ describe("问答组件的确认重试", () => {
       expect(root.textContent).not.toContain(rejected.error.message);
       expect(callStreaming).toHaveBeenCalledTimes(1);
 
-      click(root, "qa.send");
+      await clickReady(root, "qa.send");
       await vi.waitFor(() => expect(callStreaming).toHaveBeenCalledTimes(2));
       expect(qaArgs()).toMatchObject({
         project: "project", conversation_id: "conversation", config, question, ...(about ? { about } : {}),
@@ -629,14 +673,14 @@ describe("问答组件的确认重试", () => {
       await vi.waitFor(() => expect(button(root, "qa.retry")).toBeDefined());
       const model = labeled<HTMLSelectElement>(root, "qa.model");
       editValue(model, "external-id", "change");
-      click(root, "qa.retry");
+      await clickReady(root, "qa.retry");
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
       const defaultOption = Array.from(model.options).find((option) => option.textContent?.includes(t("qa.model.default")));
       expect(defaultOption).toBeDefined();
       editValue(model, defaultOption!.value, "change");
       await tick();
       expect(button(root, confirmKey)).toBeUndefined();
-      click(root, "qa.retry");
+      await clickReady(root, "qa.retry");
       await vi.waitFor(() => expect(button(root, confirmKey)).toBeDefined());
       click(root, confirmKey);
       await vi.waitFor(() => expect(local.count() + hosted.count()).toBe(2));

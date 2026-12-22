@@ -26,10 +26,14 @@ function enclosingFunction(node: ts.Node): string | undefined {
   return undefined;
 }
 
+function restrictedDependency(specifier: string): boolean {
+  const path = specifier.split(/[?#]/, 1)[0]!;
+  return /(?:^|\/)(?:ipc|qa-send|qa-state\.svelte)(?:\.ts)?$/.test(path) || path.startsWith("@tauri-apps/");
+}
+
 function violations(files: Record<string, string>): string[] {
   const issues: string[] = [];
   const owners = new Map<string, readonly string[]>([
-    ["streamCommand", [ipc, exit]],
     ["runDisplayedQaRequest", [state, exit]],
     ["registerQaDisplay", [state, chat]],
     ["sendWithDisplayedTarget", [exit, chat]],
@@ -38,6 +42,10 @@ function violations(files: Record<string, string>): string[] {
 
   for (const [path, text] of Object.entries(files)) {
     const fail = (reason: string) => issues.push(`${path}: ${reason}`);
+    function checkDynamicImport(specifier: unknown): void {
+      if (typeof specifier !== "string") fail("动态导入须使用可检查的模块名");
+      else if (restrictedDependency(specifier)) fail(`不得动态导入问答边界模块 ${specifier}`);
+    }
     const view = path.endsWith(".svelte") ? parse(text, { modern: true }) : undefined;
     const parts = view
       ? [view.instance, view.module].flatMap((script) => {
@@ -61,12 +69,20 @@ function violations(files: Record<string, string>): string[] {
 
       function visit(node: ts.Node): void {
         if (path !== exit && ts.isStringLiteralLike(node) && node.text === askCommand) fail(askCommand);
+        if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          const specifier = node.arguments[0];
+          checkDynamicImport(specifier && ts.isStringLiteralLike(specifier) ? specifier.text : undefined);
+        }
         if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
           && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)
-          && /(?:^|\/)(?:ipc|qa-send|qa-state\.svelte)(?:\.ts)?$/.test(node.moduleSpecifier.text)) {
-          const named = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : node.exportClause;
-          if (!named || (!ts.isNamedImports(named) && !ts.isNamedExports(named))) {
-            fail("问答边界模块只允许按名称导入或导出");
+          && restrictedDependency(node.moduleSpecifier.text)) {
+          const specifier = node.moduleSpecifier.text;
+          if (specifier.startsWith("@tauri-apps/") && !(path === ipc || (path === exit && specifier === "@tauri-apps/api/core"))) {
+            fail(`不得直接依赖 Tauri 模块 ${specifier}`);
+          }
+          if (!ts.isImportDeclaration(node) || node.importClause?.name
+            || !node.importClause?.namedBindings || !ts.isNamedImports(node.importClause.namedBindings)) {
+            fail(`问答边界模块只允许按名称导入 ${specifier}`);
           }
         }
         if (ts.isIdentifier(node)) {
@@ -100,6 +116,10 @@ function violations(files: Record<string, string>): string[] {
         const value = node as Record<string, unknown>;
         if (value.type === "Literal" && value.value === askCommand) fail(askCommand);
         if (value.type === "TemplateElement" && (value.value as { cooked?: string })?.cooked === askCommand) fail(askCommand);
+        if (value.type === "ImportExpression") {
+          const source = value.source as { type?: string; value?: unknown } | undefined;
+          checkDynamicImport(source?.type === "Literal" ? source.value : undefined);
+        }
         if (value.type === "Identifier" && typeof value.name === "string" && owners.has(value.name)) fail(value.name);
         for (const child of Object.values(value)) inspectTemplate(child);
       }
@@ -151,4 +171,17 @@ test("底层命令即使经常量别名也只能在出口模块引用，出口�
     .toContainEqual(expect.stringContaining("./toolbar.ts"));
   expect(violations({ ...sources, [exit]: `${sources[exit] ?? ""}\nexport const sendRaw = () => null;` }))
     .toContainEqual(expect.stringContaining("sendRaw"));
+});
+
+// REQ: LLM-002
+test("检查挡住用动态模块依赖和模板类型取得底层 IPC", () => {
+  const files = change(panel, (source) => source.replace("</script>", [
+    '  async function repeatFixture() {',
+    '    const module = await import("../ipc");',
+    '    const method: `stream${"Command"}` = `stream${"Command"}`;',
+    '    return module[method];',
+    '  }',
+    '</script>',
+  ].join("\n")));
+  expect(violations(files)).toContainEqual(expect.stringContaining("动态导入"));
 });

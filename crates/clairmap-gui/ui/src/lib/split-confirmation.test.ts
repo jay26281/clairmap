@@ -31,7 +31,15 @@ vi.mock("./state.svelte", () => ({
   withProject: (params: object) => ({ ...params, project: "project" }),
 }));
 
-vi.mock("./ipc", () => ({ streamCommand: sent }));
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class { onmessage?: (event: unknown) => void },
+  invoke: (entry: string, { name, params, stream, token }: {
+    name: string; params: object; stream: { onmessage: (event: unknown) => void }; token: string;
+  }) => {
+    expect(entry).toBe("run_command");
+    return sent(name, params, stream.onmessage, token);
+  },
+}));
 const { canRetryCurrent, invalidateCurrentRetry, qa, registerQaDisplay } = await import("./qa-state.svelte");
 const { sendWithDisplayedTarget } = await import("./qa-send");
 

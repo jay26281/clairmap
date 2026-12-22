@@ -33,6 +33,7 @@
   let config = $state("");
   let models = $state<LlmConfigList | null>(null);
   let loadingModels = $state(false);
+  let paintingTarget = $state(false);
   let modelReadFailed = $state(false);
   let input = $state<HTMLTextAreaElement | null>(null);
   let shown = $state<Record<string, boolean>>({});
@@ -100,6 +101,7 @@
   }
 
   const unmountDisplay = registerQaDisplay(owner, (inheritedConfigId) => {
+    if (paintingTarget) return undefined;
     const target = displayedModel(inheritedConfigId);
     if (!target) return undefined;
     return {
@@ -119,6 +121,16 @@
     invalidateCurrentRetry(owner, change);
   }
 
+  let targetRevision = 0;
+  function waitForTargetPaint(): void {
+    const revision = ++targetRevision;
+    paintingTarget = true;
+    // 取值函数会先看到新模型，等 DOM 的去向标记更新后才接受发送。
+    void tick().then(() => {
+      if (revision === targetRevision) paintingTarget = false;
+    });
+  }
+
   function modelSettings(list: LlmConfigList): string {
     // 配置按 ID 核对，显示名变化不影响上一次确认。
     const configs = list.configs.map(({ name: _name, ...entry }) => entry);
@@ -134,6 +146,7 @@
     if (request !== modelRead) return;
     const next = outcome?.ok ? outcome.data ?? null : null;
     if (!next || (models !== null && modelSettings(models) !== modelSettings(next))) edited();
+    waitForTargetPaint();
     models = next;
     modelReadFailed = next === null;
     loadingModels = false;
@@ -362,7 +375,7 @@
           {#if !qa.live && !projectArchived()}
             {@const target = displayedModel(turn.model.config_id)}
             <span class="row">
-              <button type="button" class="link" disabled={!target || qa.busy} onclick={() => regenerate(turn)}>{t("qa.retry")}</button>
+              <button type="button" class="link" disabled={!target || qa.busy || paintingTarget} onclick={() => regenerate(turn)}>{t("qa.retry")}</button>
               {#if target}{@render modelTarget(target)}{/if}
             </span>
           {/if}
@@ -396,7 +409,7 @@
     <ErrorBox error={qa.error} />
     {#if qa.error && canRetryCurrent({ ...composerOptions(), question: draft })}
       <div class="row">
-        <button type="button" disabled={!retryTarget || qa.busy || projectArchived()} onclick={confirmRetry}>{t("entity.split.use_current")}</button>
+        <button type="button" disabled={!retryTarget || qa.busy || projectArchived() || paintingTarget} onclick={confirmRetry}>{t("entity.split.use_current")}</button>
         {#if retryTarget}{@render modelTarget(retryTarget)}{/if}
       </div>
     {/if}
@@ -428,7 +441,7 @@
         <button type="button" class="link" onclick={refreshOnFocus}>{t("qa.model.refresh")}</button>
       {/if}
       {#if models && models.configs.length > 0}
-        <select bind:value={config} onchange={() => edited()} aria-label={t("qa.model")}>
+        <select bind:value={config} onchange={() => { waitForTargetPaint(); edited(); }} aria-label={t("qa.model")}>
           <option value="">{t("qa.model.inherit")}</option>
           {#if defaultModel}<option value={defaultChoice}>{t("qa.model.default")} · {defaultModel.name}</option>{/if}
           {#each models.configs as entry (entry.config_id ?? entry.name)}
@@ -441,7 +454,7 @@
       {#if qa.live}
         <button type="button" onclick={stop}><Icon name="pause" size={14} /> {t("qa.stop")}</button>
       {:else}
-        <button type="button" class="primary" disabled={draft.trim() === "" || qa.busy || projectArchived() || !chosen} onclick={() => send()}>{t("qa.send")}</button>
+        <button type="button" class="primary" disabled={draft.trim() === "" || qa.busy || projectArchived() || !chosen || paintingTarget} onclick={() => send()}>{t("qa.send")}</button>
       {/if}
     </div>
   </div>
