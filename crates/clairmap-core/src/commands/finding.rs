@@ -4,7 +4,7 @@ use std::{
     io::{BufWriter, Write},
     path::Path,
     sync::LazyLock,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use clairmap_contracts::{
@@ -479,6 +479,7 @@ fn export(
     engine: &Engine,
     p: FindingExportParams,
 ) -> Result<Reply<FindingExportResult>, CommandError> {
+    let started = Instant::now();
     let runtime = engine.runtime()?;
     let env = runtime.project_env();
     let _lock = project::LifecycleLock::acquire(env.data_dir, Duration::from_secs(30))
@@ -544,15 +545,18 @@ fn export(
                             && !split.permits(p.current)
                             && proof.is_none()
                         {
-                            let credential = match request
+                            let confirmation = match request
                                 .as_ref()
-                                .map(|request| request.issue(engine, &session.id, &ids))
+                                .map(|request| request.issue(engine, &session.id, &ids, started))
                                 .transpose()
                             {
-                                Ok(credential) => credential,
+                                Ok(confirmation) => confirmation,
                                 Err(error) => return Ok(Err(error)),
                             };
-                            return Ok(Err(entity::split_request_error(split.clone(), credential)));
+                            return Ok(Err(entity::split_request_error(
+                                split.clone(),
+                                confirmation,
+                            )));
                         }
                         if let Some(proof) = proof {
                             match proof.verify(&ids, request.as_ref()) {

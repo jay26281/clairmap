@@ -1373,6 +1373,12 @@ fn ers_005_qa_current_confirmation_is_audited_and_not_inherited_by_retry() {
     let advice = error.advice.unwrap();
     assert_eq!(advice.params["can_confirm_current"], true);
     assert_eq!(advice.params["current_entity_id"], root);
+    assert!(
+        advice.params["current_confirmation_deadline_ms"]
+            .as_u64()
+            .unwrap()
+            >= 299_999
+    );
     assert!(hosted.seen().is_empty());
     args["current"] = json!(true);
     args["current_confirmation"] = advice.params["current_confirmation"].clone();

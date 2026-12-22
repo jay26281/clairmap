@@ -640,6 +640,7 @@ fn ers_005_split_history_blocks_old_id_after_successor_loses_support() {
     assert_eq!(params["current_entity_id"], root);
     assert_eq!(params["can_confirm_current"], true);
     assert_eq!(params["successor_entity_ids"], json!([root]));
+    assert!(params["current_confirmation_deadline_ms"].as_u64().unwrap() >= 299_999);
     assert!(!path.exists());
     let mut confirmed = args;
     confirmed["current"] = json!(true);

@@ -144,6 +144,7 @@ impl CommandAdvice {
             "required": ["params"],
             "properties": {"params": {
                 "required": ["successor_entity_ids"],
+                "dependentRequired": {"current_confirmation_deadline_ms": ["current_confirmation"]},
                 "if": {
                     "required": ["can_confirm_current"],
                     "properties": {"can_confirm_current": {"const": true}}
@@ -163,7 +164,10 @@ impl CommandAdvice {
                     "current_entity_id": {"type": "string", "pattern": "^ent_[0-9a-f]{32}$"},
                     "requested_entity_id": {"type": "string", "pattern": "^ent_[0-9a-f]{32}$"},
                     "can_confirm_current": {"type": "boolean"},
-                    "current_confirmation": {"type":"string", "pattern": CONFIRMATION_PATTERN}
+                    "current_confirmation": {"type":"string", "pattern": CONFIRMATION_PATTERN},
+                    "current_confirmation_deadline_ms": {
+                        "type": "integer", "minimum": 0, "maximum": 9_007_199_254_740_991_u64
+                    }
                 }
             }}
         }}

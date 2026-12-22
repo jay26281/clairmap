@@ -10,7 +10,7 @@
   import { answerText, canCopy, citationNumbers, conditionsText, answerLabel, toolName, type QaAbout, type QaTurn } from "../qa";
   import { canRetryCurrent, expireCurrentRetry, goneKey, goToSource, invalidateCurrentRetry, loadEarlier, openCitation, qa, qaUsesMock, registerQaDisplay, stop } from "../qa-state.svelte";
   import { sendWithDisplayedTarget } from "../qa-send";
-  import { confirmationKey } from "../notices";
+  import { confirmationExpired, confirmationKey, watchConfirmationDeadline } from "../notices";
   import { windowParts } from "../graph";
   import { available, call, callBackground, navigate, projectArchived, pushNotice } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
@@ -182,17 +182,16 @@
   $effect(() => {
     const pending = pendingRetry;
     if (!pending) return;
-    const timer = setTimeout(() => {
+    return watchConfirmationDeadline(pending.expiresAt, () => {
       if (qa.currentRetry === pending) expireCurrentRetry(owner);
-    }, Math.max(0, pending.expiresAt - Date.now()));
-    return () => clearTimeout(timer);
+    });
   });
   $effect(() => {
     const pending = pendingRetry;
     if (!pending || loadingModels || !available("llm.config-list")) return;
     // 每次回包之后再等两秒，给核实过的去向留下可发送的时间。
     const timer = setTimeout(() => {
-      if (Date.now() < pending.expiresAt) void refreshModels();
+      if (!confirmationExpired(pending.expiresAt)) void refreshModels();
     }, 2000);
     return () => clearTimeout(timer);
   });

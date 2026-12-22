@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -24,6 +24,7 @@ use crate::{
 };
 
 pub(super) const FIELD: &str = "current_confirmation";
+pub(super) const DEADLINE_FIELD: &str = "current_confirmation_deadline_ms";
 pub(super) const ARG: ArgSpec = ArgSpec::option(FIELD, "凭据", "本客户端的拆分确认凭据");
 const LIFETIME_MS: u64 = 300_000;
 const BODY_BYTES: usize = 8 + 16;
@@ -36,6 +37,12 @@ type Tag = [u8; TAG_BYTES];
 pub(super) struct Request {
     entity: Value,
     inputs: Inputs,
+}
+
+pub(super) struct Issued {
+    pub credential: String,
+    /// 距签发命令开始执行的单调毫秒数。
+    pub deadline_ms: u64,
 }
 
 enum Inputs {
@@ -85,9 +92,16 @@ impl Request {
         engine: &Engine,
         project: &str,
         ids: &HmacIds,
-    ) -> Result<String, CommandError> {
+        command_started: Instant,
+    ) -> Result<Issued, CommandError> {
         let ledger = ledger().map_err(|_| unavailable())?;
-        ledger.issue_at(ids, Scope::new(engine, project), self, ledger.now())
+        let (credential, expires) =
+            ledger.issue_at(ids, Scope::new(engine, project), self, ledger.now())?;
+        let deadline_ms = ledger.command_deadline(expires, command_started)?;
+        Ok(Issued {
+            credential,
+            deadline_ms,
+        })
     }
 }
 
@@ -184,13 +198,30 @@ impl Ledger {
         u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    fn command_deadline(
+        &self,
+        expires: u64,
+        command_started: Instant,
+    ) -> Result<u64, CommandError> {
+        let cutoff = self
+            .start
+            .checked_add(Duration::from_millis(expires))
+            .ok_or_else(unavailable)?;
+        u64::try_from(
+            cutoff
+                .saturating_duration_since(command_started)
+                .as_millis(),
+        )
+        .map_err(|_| unavailable())
+    }
+
     fn issue_at(
         &self,
         ids: &HmacIds,
         scope: Scope<'_>,
         request: &Request,
         now: u64,
-    ) -> Result<String, CommandError> {
+    ) -> Result<(String, u64), CommandError> {
         let expires = now.checked_add(LIFETIME_MS).ok_or_else(unavailable)?;
         let nonce = uuid_v7().map_err(|_| unavailable())?;
         let nonce = uuid::Uuid::try_parse(&nonce).map_err(|_| unavailable())?;
@@ -221,7 +252,7 @@ impl Ledger {
                 proof: Some(proof),
             },
         );
-        Ok(URL_SAFE_NO_PAD.encode(bytes))
+        Ok((URL_SAFE_NO_PAD.encode(bytes), expires))
     }
 
     fn take_at(

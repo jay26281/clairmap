@@ -11,7 +11,7 @@ const splitError = {
     code: "entity.split_reassigned_id",
     message: "确认当前一方",
     params: { can_confirm_current: true, successor_entity_ids: ["ent_0123456789abcdef0123456789abcdef"],
-      current_confirmation: "A".repeat(75) },
+      current_confirmation: "A".repeat(75), current_confirmation_deadline_ms: 300_000 },
   },
 };
 const rejected = { ok: false, error: splitError, notices: [], suggestions: [] };

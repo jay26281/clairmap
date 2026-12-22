@@ -410,6 +410,12 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
     let advice = &preflight["error"]["advice"];
     assert_eq!(advice["params"]["can_confirm_current"], true);
     assert!(advice["message"].as_str().unwrap().contains("并按提示确认"));
+    assert!(
+        advice["params"]["current_confirmation_deadline_ms"]
+            .as_u64()
+            .unwrap()
+            >= 299_999
+    );
     let confirmation = preflight["error"]["advice"]["params"]["current_confirmation"]
         .as_str()
         .unwrap();
@@ -498,6 +504,19 @@ fn ers_005_split_schema_requires_a_target_when_confirmation_is_offered() {
         !schema_errors("cli.envelope", &impossible).is_empty(),
         "无当前编号和后继时，Schema 应拒绝确认"
     );
+    let mut dated = json!({"can_confirm_current":true,"successor_entity_ids":[id],
+        "current_confirmation":"A".repeat(75),"current_confirmation_deadline_ms":302_250});
+    assert_matches_schema("cli.envelope", &envelope(dated.clone()));
+    for invalid in [json!(-1), json!(12.5), json!("302250")] {
+        dated["current_confirmation_deadline_ms"] = invalid;
+        assert!(!schema_errors("cli.envelope", &envelope(dated.clone())).is_empty());
+    }
+    dated["current_confirmation_deadline_ms"] = json!(302_250);
+    dated
+        .as_object_mut()
+        .unwrap()
+        .remove("current_confirmation");
+    assert!(!schema_errors("cli.envelope", &envelope(dated)).is_empty());
     for (schema, mut input) in [
         (
             "cli.qa-ask-params",

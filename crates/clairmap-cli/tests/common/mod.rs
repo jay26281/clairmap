@@ -720,10 +720,25 @@ fn check_schema(root: &Value, schema: &Value, value: &Value, at: &str, errors: &
         errors.push(format!("{at}：{number} 小于下限 {minimum}"));
     }
     if let Some(object) = value.as_object() {
-        if let Some(required) = schema.get("required").and_then(Value::as_array) {
-            for name in required.iter().filter_map(Value::as_str) {
+        let mut check_required = |required: &Value| {
+            for name in required
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
                 if !object.contains_key(name) {
                     errors.push(format!("{at}：缺少必填字段 {name}"));
+                }
+            }
+        };
+        if let Some(required) = schema.get("required") {
+            check_required(required);
+        }
+        if let Some(dependencies) = schema.get("dependentRequired").and_then(Value::as_object) {
+            for (name, required) in dependencies {
+                if object.contains_key(name) {
+                    check_required(required);
                 }
             }
         }

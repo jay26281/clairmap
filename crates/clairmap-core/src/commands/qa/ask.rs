@@ -418,14 +418,14 @@ pub(super) fn run(
                 Some(&snapshot.config_id),
             ));
         }
-        let credential =
+        let confirmation =
             binding
                 .as_ref()
                 .expect("待核实的请求")
-                .issue(engine, &session.id, &ids)?;
+                .issue(engine, &session.id, &ids, time)?;
         return Err(split_request_error(
             split.expect("待核实的拆分"),
-            Some(credential),
+            Some(confirmation),
         ));
     }
     if let Some(proof) = proof {

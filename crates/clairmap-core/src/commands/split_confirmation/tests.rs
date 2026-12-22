@@ -36,8 +36,8 @@ fn fixture() -> (Ledger, HmacIds, Request, Scope<'static>) {
 #[test]
 fn ers_005_confirmation_expires() {
     let (ledger, ids, request, client) = fixture();
-    let token = ledger.issue_at(&ids, client, &request, 0).unwrap();
-    let fresh = ledger.issue_at(&ids, client, &request, 300_000).unwrap();
+    let (token, _) = ledger.issue_at(&ids, client, &request, 0).unwrap();
+    let (fresh, _) = ledger.issue_at(&ids, client, &request, 300_000).unwrap();
     assert_eq!(
         ledger.take_at(&ids, client, &token, 300_000).err(),
         Some(Rejection::Expired)
@@ -50,9 +50,24 @@ fn ers_005_confirmation_expires() {
 }
 
 #[test]
+fn ers_005_confirmation_deadline_matches_the_core_cutoff() {
+    let (ledger, ids, request, client) = fixture();
+    let (credential, cutoff) = ledger.issue_at(&ids, client, &request, 6_500).unwrap();
+    let command_started = ledger.start + Duration::from_millis(4_250);
+    assert_eq!(
+        ledger.command_deadline(cutoff, command_started).unwrap(),
+        302_250,
+    );
+    assert_eq!(
+        ledger.take_at(&ids, client, &credential, cutoff).err(),
+        Some(Rejection::Expired),
+    );
+}
+
+#[test]
 fn ers_005_confirmation_rejects_another_project_or_client() {
     let (ledger, ids, request, client) = fixture();
-    let token = ledger.issue_at(&ids, client, &request, 0).unwrap();
+    let (token, _) = ledger.issue_at(&ids, client, &request, 0).unwrap();
     for other in [
         scope("another-project", Via::Gui, "window"),
         scope("project", Via::Gui, "another-window"),
@@ -70,7 +85,7 @@ fn ers_005_confirmation_rejects_another_project_or_client() {
         .unwrap();
 
     let cli = scope("project", Via::Cli, "");
-    let token = ledger.issue_at(&ids, cli, &request, 0).unwrap();
+    let (token, _) = ledger.issue_at(&ids, cli, &request, 0).unwrap();
     let another_process = make_ledger("other-process");
     assert_eq!(
         another_process.take_at(&ids, cli, &token, 0).err(),
@@ -81,7 +96,7 @@ fn ers_005_confirmation_rejects_another_project_or_client() {
 #[test]
 fn ers_005_confirmation_rejects_replay() {
     let (ledger, ids, request, client) = fixture();
-    let token = ledger.issue_at(&ids, client, &request, 0).unwrap();
+    let (token, _) = ledger.issue_at(&ids, client, &request, 0).unwrap();
     let results = std::thread::scope(|threads| {
         let first = threads.spawn(|| ledger.take_at(&ids, client, &token, 1).err());
         let second = threads.spawn(|| ledger.take_at(&ids, client, &token, 1).err());
@@ -136,7 +151,7 @@ fn ers_005_confirmation_identifies_changed_items_without_value() {
         ),
     ];
     for (request, modified, expected, item, code) in changes {
-        let token = ledger.issue_at(&ids, client, request, 0).unwrap();
+        let (token, _) = ledger.issue_at(&ids, client, request, 0).unwrap();
         let reason = ledger
             .take_at(&ids, client, &token, 0)
             .unwrap()

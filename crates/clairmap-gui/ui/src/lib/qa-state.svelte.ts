@@ -5,7 +5,7 @@
 import type { DocTarget, Route } from "./state.svelte";
 import { app, available, availableAll, call, cancelCall, hasProjectOutput, navigate, projectArchived, pushNotice, setInspectorOpen, withProject } from "./state.svelte";
 import type { Outcome } from "./ipc";
-import { canConfirmCurrent, confirmationKey, currentConfirmation, currentConfirmationLifetimeMs, splitConfirmationSummary, withoutConfirmationCredential } from "./notices";
+import { canConfirmCurrent, confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, withoutConfirmationCredential } from "./notices";
 import { t } from "./i18n";
 import { applyEvent, isTurn, liveTurn, mergeTurns, type LiveTurn, type QaAbout, type QaAskParams, type QaConversation, type QaModelTarget, type QaStreamEvent, type QaTerminal, type QaTurn, type SourceLocation } from "./qa";
 import { coreSource, mockSource, QA_COMMANDS, type MockSample, type QaSource } from "./qa-source";
@@ -86,7 +86,7 @@ export function invalidateCurrentRetry(owner = confirmationOwner, change: "draft
 
 export function expireCurrentRetry(owner: symbol): void {
   const pending = qa.currentRetry;
-  if (!pending || pending.owner !== owner || Date.now() < pending.expiresAt) return;
+  if (!pending || pending.owner !== owner || !confirmationExpired(pending.expiresAt)) return;
   qa.currentRetry = null;
   const error = qa.error;
   if (error && canConfirmCurrent(error)) qa.error = splitConfirmationSummary(error, true);
@@ -250,7 +250,7 @@ function token(): string {
 export function canRetryCurrent(composer: QaComposer & Partial<Pick<DispatchOptions, "expectedModel">>): boolean {
   const pending = qa.currentRetry;
   return pending !== null && pending.owner === composer.owner &&
-    Date.now() < pending.expiresAt &&
+    !confirmationExpired(pending.expiresAt) &&
     same(pending.project) && pending.conversation === qa.current &&
     pending.key === composerKey(composer) &&
     (!composer.expectedModel || confirmationKey(pending.request.expected_model) === confirmationKey(composer.expectedModel));
@@ -339,6 +339,7 @@ async function send(
         ...routing,
       };
   const perform = source.kind === "mock" && mock ? mock.ask : sendQuestion;
+  const sentAt = performance.now();
   const outcome = await perform(
     params,
     (event) => {
@@ -348,7 +349,6 @@ async function send(
     },
     qa.token,
   );
-  const expiresAt = Date.now() + currentConfirmationLifetimeMs;
   qa.busy = false;
   qa.token = null;
   if (!same(project)) {
@@ -373,13 +373,14 @@ async function send(
   if (same(project) && qa.current === conversation && activeRequest === requestId && rejected) {
     if (draftAtSend === draftRevision) qa.restore = { owner, question: request.question };
     const credential = currentConfirmation(rejected);
+    const expiresAt = confirmationDeadline(rejected, sentAt);
     const unchanged = revision === confirmationRevision;
-    const expired = Date.now() >= expiresAt;
-    if (credential && unchanged && !expired) {
+    const timely = expiresAt !== undefined && !confirmationExpired(expiresAt);
+    if (credential && unchanged && timely) {
       qa.currentRetry = { project, conversation, owner, key, request, credential, expiresAt };
     }
-    qa.error = credential && (!unchanged || expired)
-      ? splitConfirmationSummary(rejected, unchanged && expired)
+    qa.error = credential && (!unchanged || !timely)
+      ? splitConfirmationSummary(rejected, !timely)
       : withoutConfirmationCredential(rejected);
   }
   return true;

@@ -139,6 +139,11 @@
           "advice": {
             "properties": {
               "params": {
+                "dependentRequired": {
+                  "current_confirmation_deadline_ms": [
+                    "current_confirmation"
+                  ]
+                },
                 "if": {
                   "properties": {
                     "can_confirm_current": {
@@ -156,6 +161,11 @@
                   "current_confirmation": {
                     "pattern": "^[A-Za-z0-9_-]{75}$",
                     "type": "string"
+                  },
+                  "current_confirmation_deadline_ms": {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
                   },
                   "current_entity_id": {
                     "pattern": "^ent_[0-9a-f]{32}$",

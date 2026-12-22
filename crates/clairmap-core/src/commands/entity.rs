@@ -542,14 +542,14 @@ pub(super) fn split_id_error(split: resolve::SplitId) -> CommandError {
 
 pub(super) fn split_request_error(
     split: resolve::SplitId,
-    credential: Option<String>,
+    confirmation: Option<super::split_confirmation::Issued>,
 ) -> CommandError {
-    split_failure(split, SplitConfirmation::Bound(credential))
+    split_failure(split, SplitConfirmation::Bound(confirmation))
 }
 
 enum SplitConfirmation {
     Direct,
-    Bound(Option<String>),
+    Bound(Option<super::split_confirmation::Issued>),
 }
 
 fn split_failure(split: resolve::SplitId, confirmation: SplitConfirmation) -> CommandError {
@@ -569,13 +569,17 @@ fn split_failure(split: resolve::SplitId, confirmation: SplitConfirmation) -> Co
                         .push_str("确认指的是当前这一方时，加 --current 再执行。");
                     advice = advice.with_param("can_confirm_current", true);
                 }
-                SplitConfirmation::Bound(Some(credential)) => {
+                SplitConfirmation::Bound(Some(issued)) => {
                     advice
                         .message
                         .push_str("确认指的是当前这一方时，请在本窗口或本次交互命令中确认重试。");
                     advice = advice
                         .with_param("can_confirm_current", true)
-                        .with_param(super::split_confirmation::FIELD, credential);
+                        .with_param(super::split_confirmation::FIELD, issued.credential)
+                        .with_param(
+                            super::split_confirmation::DEADLINE_FIELD,
+                            issued.deadline_ms,
+                        );
                 }
                 SplitConfirmation::Bound(None) => {}
             }

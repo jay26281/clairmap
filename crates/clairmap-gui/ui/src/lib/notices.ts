@@ -87,8 +87,34 @@ export function currentConfirmation(error: Outcome<unknown>["error"]): string | 
   return canConfirmCurrent(error) && typeof credential === "string" ? credential : undefined;
 }
 
-// 与核心签发的凭据有效期一致。核心仍以签发时间为准。
-export const currentConfirmationLifetimeMs = 5 * 60_000;
+/** 核心从命令开始计量期限。以前端发出请求的时刻为起点，避免交付延迟延长期限。 */
+export function confirmationDeadline(error: Outcome<unknown>["error"], sentAt: number): number | undefined {
+  const offset = error?.advice?.params?.current_confirmation_deadline_ms;
+  return typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0 ? sentAt + offset : undefined;
+}
+
+export function confirmationExpired(deadline: number): boolean {
+  return performance.now() >= deadline;
+}
+
+/** 窗口休眠或计时器提前触发时，仍以单调时钟核对同一个期限。 */
+export function watchConfirmationDeadline(deadline: number, expire: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function check(): void {
+    clearTimeout(timer);
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) expire();
+    else timer = setTimeout(check, Math.min(Math.ceil(remaining), 2_147_483_647));
+  }
+  window.addEventListener("focus", check);
+  document.addEventListener("visibilitychange", check);
+  check();
+  return () => {
+    clearTimeout(timer);
+    window.removeEventListener("focus", check);
+    document.removeEventListener("visibilitychange", check);
+  };
+}
 
 type CommandFailure = NonNullable<Outcome<unknown>["error"]>;
 
@@ -96,7 +122,7 @@ type CommandFailure = NonNullable<Outcome<unknown>["error"]>;
 export function withoutConfirmationCredential(error: CommandFailure): CommandFailure {
   const advice = error.advice;
   if (!advice?.params || !("current_confirmation" in advice.params)) return error;
-  const { current_confirmation: _credential, ...params } = advice.params;
+  const { current_confirmation: _credential, current_confirmation_deadline_ms: _deadline, ...params } = advice.params;
   return { ...error, advice: { ...advice, params } };
 }
 

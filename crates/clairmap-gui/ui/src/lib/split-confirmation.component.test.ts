@@ -64,6 +64,7 @@ const rejected = {
       params: {
         can_confirm_current: true, successor_entity_ids: ["ent_0123456789abcdef0123456789abcdef"],
         current_confirmation: "A".repeat(75),
+        current_confirmation_deadline_ms: 300_000,
       },
     },
   },
@@ -807,7 +808,7 @@ describe("问答组件的确认重试", () => {
 
 // REQ: SEC-006
 test("待确认只做后台读取，凭据到期后停止轮询", async () => {
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   const { root, chat } = mountChat();
   try {
     const { qa } = await import("./qa-state.svelte");
@@ -996,9 +997,93 @@ function setExportValues(root: Node, checked: boolean): void {
 function exportCalls() { return call.mock.calls.filter(([name]) => name === "finding.export"); }
 
 // REQ: ERS-005
+describe.each(["问答", "导出"] as const)("%s使用核心签发的截止时刻", (command) => {
+  test.each(["交付延迟六秒", "系统回拨一秒", "收到时已过期", "休眠后可见", "休眠后聚焦", "计时器提前触发"] as const)(
+    "%s也会保留编号并清除确认，无需点击", async (scenario) => {
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      const monotonicNow = performance.now.bind(performance);
+      const clock = vi.spyOn(performance, "now");
+      const issueAfter = 1250;
+      const delivery = scenario === "收到时已过期" ? 300_001 : scenario === "交付延迟六秒" ? 6000 : 0;
+      let dispatchedAt = 0;
+      const reply = () => {
+        dispatchedAt = monotonicNow();
+        return new Promise((resolve) => setTimeout(() => {
+          const issued = { ...splitWithNumbers, error: { ...splitWithNumbers.error, advice: {
+            ...splitWithNumbers.error.advice, params: { ...splitWithNumbers.error.advice.params,
+              current_confirmation_deadline_ms: issueAfter + 300_000,
+            },
+          } } };
+          if (delivery) setTimeout(() => resolve(issued), delivery);
+          else resolve(issued);
+        }, issueAfter));
+      };
+      const root = document.body.appendChild(document.createElement("div"));
+      const respond = call.getMockImplementation()!;
+      let component;
+      const requests = () => command === "问答" ? callStreaming.mock.calls : exportCalls();
+      try {
+        if (command === "问答") {
+          callStreaming.mockImplementation(reply);
+          component = mount(QaChat, { target: root, props: { about: { value: entity, text: "原实体" } } });
+          await sendOriginalQuestion(root, "");
+        } else {
+          call.mockImplementation((name, args) => name === "finding.export" ? reply() : respond(name, args));
+          component = mount(Findings, { target: root });
+          click(root, "findings.export");
+          await tick();
+          click(root, "findings.export.run");
+          await vi.waitFor(() => expect(requests()).toHaveLength(1));
+        }
+        const advanceTo = (offset: number) => vi.advanceTimersByTimeAsync(dispatchedAt + offset - monotonicNow());
+        await advanceTo(issueAfter + delivery);
+        if (scenario !== "收到时已过期") {
+          expect(button(root, confirmKey)).toBeDefined();
+          if (scenario === "系统回拨一秒") {
+            await advanceTo(60_000);
+            vi.setSystemTime(Date.now() - 1000);
+          }
+          if (scenario === "休眠后可见" || scenario === "休眠后聚焦") {
+            clock.mockReturnValue(dispatchedAt + issueAfter + 300_001);
+            if (scenario === "休眠后可见") document.dispatchEvent(new Event("visibilitychange"));
+            else window.dispatchEvent(new Event("focus"));
+          } else if (scenario === "计时器提前触发") {
+            clock.mockImplementation(() => monotonicNow() - 1000);
+            await advanceTo(issueAfter + 300_000);
+            expect(button(root, confirmKey)).toBeDefined();
+            await advanceTo(issueAfter + 301_001);
+          } else {
+            await advanceTo(issueAfter + 299_999);
+            expect(button(root, confirmKey)).toBeDefined();
+            await advanceTo(issueAfter + 300_000);
+          }
+        }
+        await tick();
+        expect(Boolean(button(root, confirmKey)), "到期后不再显示确认按钮").toBe(false);
+        expect(root.textContent).toContain("确认已到期，请重新发起");
+        for (const id of [entity.id, currentEntityId, successorEntityId]) expect(root.textContent).toContain(id);
+        expect(requests()).toHaveLength(1);
+        if (command === "问答") {
+          const { qa } = await import("./qa-state.svelte");
+          expect(qa.currentRetry).toBeNull();
+          expect(qa.error?.advice?.params?.current_confirmation).toBeUndefined();
+          expect(labeled<HTMLTextAreaElement>(root, "qa.input").value).toBe("原题");
+        }
+      } finally {
+        if (component) await unmount(component);
+        root.remove();
+        clock.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
+// REQ: ERS-005
 describe("发现页的导出确认", () => {
   test.each(["计时器到期", "休眠期间越过期限"] as const)("%s后点击不能提交过期导出凭据", async (mode) => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const clock = vi.spyOn(performance, "now");
     const respond = call.getMockImplementation()!;
     call.mockImplementation((name, args) =>
       name === "finding.export" ? Promise.resolve(splitWithNumbers) : respond(name, args));
@@ -1014,8 +1099,8 @@ describe("发现页的导出确认", () => {
         await vi.advanceTimersByTimeAsync(5 * 60_000 + 1);
         expect(button(root, confirmKey)).toBeUndefined();
       } else {
-        // 模拟休眠时墙钟已过期限，而回到窗口时到期回调还没运行。
-        vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
+        // 模拟已越过单调截止时刻，定时回调还没执行。
+        clock.mockReturnValue(performance.now() + 5 * 60_000 + 1);
         expect(button(root, confirmKey)).toBe(retry);
       }
       retry.click();
@@ -1028,6 +1113,7 @@ describe("发现页的导出确认", () => {
     } finally {
       await unmount(page);
       root.remove();
+      clock.mockRestore();
       vi.useRealTimers();
     }
   });
