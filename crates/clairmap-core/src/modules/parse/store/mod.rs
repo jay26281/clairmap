@@ -12,8 +12,6 @@
 
 mod ocr_cache;
 mod passwords;
-mod picked_blocks;
-pub(crate) use picked_blocks::blocks_picked;
 #[cfg(test)]
 mod tests;
 

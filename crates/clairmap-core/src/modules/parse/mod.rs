@@ -75,8 +75,6 @@ mod kinds;
 mod lane;
 mod ocr_cache;
 mod passwords;
-mod picked_blocks;
-pub(crate) use picked_blocks::ir_blocks_picked;
 mod run;
 mod store;
 #[cfg(test)]
