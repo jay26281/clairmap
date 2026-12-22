@@ -365,6 +365,94 @@ fn ext_008_sql_candidate_keeps_password_assignment_in_javascript() {
     assert!(passwords[0]["raw"] == "Cedar!329");
 }
 
+/// 导入一段代码并走到风险清单，返回口令提及原文与明文口令风险条数。
+fn import_code_credentials_and_risks(name: &str, code: &str) -> Option<(Vec<String>, usize)> {
+    let worker = worker()?;
+    let sandbox = Sandbox::with_worker("sql-password-risks", &worker);
+    sandbox.init();
+    let path = write_file(&sandbox.src(), name, code.as_bytes());
+    let report = sandbox.import_ok(&[&path], &["--no-ocr", "--until", "graph"]);
+    assert_eq!(report["parse"]["done"], 1, "必须用真实 worker 解析代码");
+    let doc = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    let mentions = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        doc,
+        "--entity-type",
+        "credential",
+    ]);
+    let mut raws: Vec<String> = items(&mentions)
+        .iter()
+        .map(|row| row["raw"].as_str().expect("口令原文").to_owned())
+        .collect();
+    raws.sort();
+    let run = sandbox.json_data(&["finding", "run", "--all"]);
+    assert_eq!(run["caught_up"], true);
+    let findings = sandbox.json_data(&["finding", "list"]);
+    let plaintext = by_type(items(&findings), "plaintext_credential").len();
+    Some((raws, plaintext))
+}
+
+#[test]
+fn ext_008_import_sql_password_starting_with_comment_marker_raises_risk() {
+    let sql = "\
+CREATE USER apps1 IDENTIFIED BY \"/*Slate#731\";
+CREATE USER 'svc_b'@'%' IDENTIFIED BY '/*Cedar#329';
+SET PASSWORD FOR 'svc_c'@'%' = '/*Birch#786';
+CREATE LOGIN app_d WITH PASSWORD = '/*Flint#683';
+/*
+CREATE USER apps_old IDENTIFIED BY \"Rowan#114\";
+*/
+";
+    let Some((raws, plaintext)) = import_code_credentials_and_risks("comment-marker.sql", sql)
+    else {
+        return;
+    };
+    assert_eq!(
+        raws,
+        ["/*Birch#786", "/*Cedar#329", "/*Flint#683", "/*Slate#731"],
+        "引号内以注释符号开头的值仍是口令，被注释掉的语句不算"
+    );
+    assert_eq!(plaintext, 4);
+}
+
+#[test]
+fn ext_008_import_sql_set_password_hash_is_not_plaintext() {
+    let digits = "2DBA98F3D5B3AEEF891F77AA00D20CBF0FCCAB2";
+    let hash = format!("*{digits}0");
+    let short = format!("*{digits}");
+    let long = format!("*{digits}07");
+    let not_hex = format!("*{digits}G");
+    let sql: String = [&hash, &short, &long, &not_hex]
+        .iter()
+        .enumerate()
+        .map(|(n, value)| format!("SET PASSWORD FOR 'svc_{n}'@'%' = '{value}';\n"))
+        .collect();
+    let Some((raws, plaintext)) = import_code_credentials_and_risks("set-password.sql", &sql)
+    else {
+        return;
+    };
+    let mut expected = [short, long, not_hex];
+    expected.sort();
+    assert_eq!(raws, expected, "只有 40 位十六进制的值按哈希排除");
+    assert_eq!(plaintext, 3);
+}
+
+#[test]
+fn ext_008_import_sql_national_string_login_password_raises_risk() {
+    let sql = "\
+CREATE LOGIN app_b WITH PASSWORD = N'Sparrow#284';
+-- CREATE LOGIN old_b WITH PASSWORD = N'Heron#552';
+";
+    let Some((raws, plaintext)) = import_code_credentials_and_risks("national-login.sql", sql)
+    else {
+        return;
+    };
+    assert_eq!(raws, ["Sparrow#284"]);
+    assert_eq!(plaintext, 1);
+}
+
 #[test]
 fn ext_002_import_text_then_mentions_listed() {
     let Some(worker) = worker() else {

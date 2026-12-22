@@ -668,14 +668,15 @@ impl<'a> UnitRun<'a> {
     ) -> Result<(), ExtractError> {
         let base = rule.base_confidence();
         let value_group = regex.value_group.unwrap_or(0);
-        let sql_password = is_sql_code(&self.buffer[k].kind)
-            && matches!(
-                rule.reference.as_str(),
-                "clairmap.credential/cred.sql-user-identified-by"
-                    | "clairmap.credential/cred.sql-mysql-identified-by"
-                    | "clairmap.credential/cred.sql-set-password"
-                    | "clairmap.credential/cred.sql-create-login"
-            );
+        // 这几条规则的正则里有一支只消耗块注释、不捕获口令。
+        let sql_password_rule = matches!(
+            rule.reference.as_str(),
+            "clairmap.credential/cred.sql-user-identified-by"
+                | "clairmap.credential/cred.sql-mysql-identified-by"
+                | "clairmap.credential/cred.sql-set-password"
+                | "clairmap.credential/cred.sql-create-login"
+        );
+        let sql_password = sql_password_rule && is_sql_code(&self.buffer[k].kind);
         // 抽取值就是整条命中、又没有嵌套与来自捕获组的属性时，只找整条命中，不解捕获组。
         let hits = if rule.whole_value_only() {
             RegexHits::Whole(regex.regex.find_iter(text))
@@ -700,6 +701,9 @@ impl<'a> UnitRun<'a> {
                 .as_ref()
                 .and_then(|captures| capture(captures, value_group))
                 .filter(|group| !group.is_empty());
+            if sql_password_rule && captured.is_none() {
+                continue;
+            }
             let value = captured.unwrap_or(overall);
             if value.start() >= cut {
                 break;
