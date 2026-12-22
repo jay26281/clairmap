@@ -151,33 +151,71 @@ mod tests {
         });
     }
 
+    fn account_support(mention: &Mention, canonical: &str) -> RiskAccountSupport {
+        RiskAccountSupport {
+            canonical: canonical.into(),
+            member: mention.entity.clone().unwrap(),
+            document: mention.row.document_id.clone(),
+            mention: mention.row.id.clone(),
+            value: mention.row.normalized.clone(),
+            attributes: mention.row.attributes.clone(),
+            confidence: mention.row.confidence,
+        }
+    }
+
     #[test]
     fn grf_002_current_account_values_are_independent_of_snapshot_and_member_order() {
         for (left, right) in [("member-1", "member-2"), ("member-2", "member-1")] {
-            let part = |id, document, member: &str, value| RiskSnapshot {
-                entities: BTreeMap::from([
-                    ("root".into(), account("root", Some("old-user@host"))),
-                    (member.into(), account("root", Some(value))),
-                ]),
-                mentions: vec![support(id, document, member, value)],
-                ..RiskSnapshot::default()
+            let left_support = support("first", "doc-a", left, "current-user@host");
+            let right_support = support("second", "doc-b", right, "other-user@host");
+            let mut unknown = support("unknown", "doc-0", "root", "?doc:doc-0#uncertain-user");
+            unknown.row.confidence = 1.0;
+            let part = |local: Mention, reverse: bool| {
+                let mut supports = [&left_support, &right_support, &unknown];
+                if reverse {
+                    supports.reverse();
+                }
+                RiskSnapshot {
+                    entities: BTreeMap::from([
+                        ("root".into(), account("root", Some("old-user@host"))),
+                        (left.into(), account("root", Some("current-user@host"))),
+                        (right.into(), account("root", Some("other-user@host"))),
+                    ]),
+                    account_supports: BTreeMap::from([(
+                        "root".into(),
+                        supports
+                            .into_iter()
+                            .map(|mention| account_support(mention, "root"))
+                            .collect(),
+                    )]),
+                    mentions: vec![local],
+                    ..RiskSnapshot::default()
+                }
             };
             for reverse in [false, true] {
-                let mut a = part("first", "doc-a", left, "current-user@host");
-                let mut b = part("second", "doc-b", right, "other-user@host");
+                let mut a = part(
+                    support("first", "doc-a", left, "current-user@host"),
+                    reverse,
+                );
+                let mut b = part(
+                    support("second", "doc-b", right, "other-user@host"),
+                    !reverse,
+                );
+                account_value_is(&a, "root", Some("current-user@host"));
+                account_value_is(&b, "root", Some("current-user@host"));
                 if reverse {
                     std::mem::swap(&mut a, &mut b);
                 }
                 a.include(b);
-                let mut unknown = support("unknown", "doc-0", "root", "?doc:doc-0#uncertain-user");
-                unknown.row.confidence = 1.0;
-                a.mentions.push(unknown);
                 account_value_is(&a, "root", Some("current-user@host"));
                 account_value_is(&a, left, Some("current-user@host"));
                 account_value_is(&a, right, Some("other-user@host"));
                 let mut own = support("third", "doc-c", "root", "old-user@host");
                 own.row.confidence = 0.7;
-                a.mentions.push(own);
+                a.account_supports
+                    .get_mut("root")
+                    .unwrap()
+                    .push(account_support(&own, "root"));
                 account_value_is(&a, "root", Some("old-user@host"));
             }
         }
@@ -226,6 +264,17 @@ mod tests {
         };
         let mut secret_entity = account(secret, None);
         secret_entity.kind = EntityType::Credential;
+        let left = support("left-support", "doc-a", "left", "?doc:doc-a#same-user");
+        let account_supports = BTreeMap::from([
+            ("left".into(), vec![account_support(&left, "left")]),
+            (
+                "right".into(),
+                (!right.row.retired)
+                    .then(|| account_support(&right, "right"))
+                    .into_iter()
+                    .collect(),
+            ),
+        ]);
         RiskSnapshot {
             entities: BTreeMap::from([
                 ("left".into(), account("left", Some("?doc:doc-a#same-user"))),
@@ -235,8 +284,9 @@ mod tests {
                 ),
                 (secret.into(), secret_entity),
             ]),
+            account_supports,
             mentions: vec![
-                support("left-support", "doc-a", "left", "?doc:doc-a#same-user"),
+                left,
                 right,
                 credential("secret-a", "doc-a"),
                 credential("secret-b", "doc-b"),
@@ -301,9 +351,9 @@ use clairmap_rules::{
     engine::arbitration::ManualSelections,
     pack::PackOrigin,
     risk::{
-        BUILTIN_RISK_PACK, DocumentFact, EntityFact, ExternalFact, LoadedRiskPack, MentionFact,
-        PasswordValues, RecordRole, RelationFact, RiskDictionary, RiskDictionaryDigest,
-        load_risk_pack, risk_ruleset_fingerprint,
+        AccountSupportFact, BUILTIN_RISK_PACK, DocumentFact, EntityFact, ExternalFact,
+        LoadedRiskPack, MentionFact, PasswordValues, RecordRole, RelationFact, RiskDictionary,
+        RiskDictionaryDigest, load_risk_pack, risk_ruleset_fingerprint,
     },
 };
 
@@ -318,7 +368,7 @@ use crate::{
         extract::{self, GraphMention},
         graph::{self, RiskReadError},
         ingest, parse,
-        resolve::{self, ReadError, Snapshot},
+        resolve::{self, ReadError, RiskAccountSupport, Snapshot},
     },
 };
 
@@ -499,6 +549,8 @@ struct Relation {
 #[derive(Default)]
 pub(crate) struct RiskSnapshot {
     entities: BTreeMap<String, Entity>,
+    account_supports: BTreeMap<String, Vec<RiskAccountSupport>>,
+    pub account_support_documents: BTreeSet<String>,
     mentions: Vec<Mention>,
     relations: Vec<Relation>,
     documents: Vec<String>,
@@ -704,6 +756,12 @@ impl RiskSnapshot {
         }
         let members = resolve::risk_members(graph, &canonicals, &unmatched)?;
         for row in members.members {
+            if row.edited_account {
+                snapshot
+                    .account_supports
+                    .entry(row.canonical.clone())
+                    .or_default();
+            }
             snapshot.entities.insert(
                 row.member.id,
                 Entity {
@@ -718,6 +776,21 @@ impl RiskSnapshot {
                     rejected: row.state == Status::Rejected,
                 },
             );
+        }
+        if !snapshot.account_supports.is_empty() {
+            let batch = resolve::risk_account_supports(
+                graph,
+                snapshot.account_supports.keys().map(String::as_str),
+                stopped,
+            )?;
+            snapshot.account_support_documents.extend(batch.documents);
+            for support in batch.supports {
+                snapshot
+                    .account_supports
+                    .get_mut(&support.canonical)
+                    .ok_or_else(|| SqlError::row_shape(0))?
+                    .push(support);
+            }
         }
         for (canonical, alias) in members.legacy {
             snapshot.legacy.entry(canonical).or_default().push(alias);
@@ -763,6 +836,10 @@ impl RiskSnapshot {
             (&a.row.document_id, &a.row.id).cmp(&(&b.row.document_id, &b.row.id))
         });
         self.entities.append(&mut related.entities);
+        // 两份快照来自同一事务，同一账号的支持在各自读取时已补齐。
+        self.account_supports.append(&mut related.account_supports);
+        self.account_support_documents
+            .append(&mut related.account_support_documents);
         self.legacy.append(&mut related.legacy);
         self.documents.append(&mut related.documents);
         self.documents.sort_unstable();
@@ -798,44 +875,29 @@ impl RiskSnapshot {
         }
     }
 
-    /// 从快照已核对归属的当前提及选值。补入关联资料后按同一口径重新选。
+    /// 按账号的完整当前支持选择复用与弱口令判定所用的代表值。
     fn account_values(&self) -> BTreeMap<&str, AccountValue<'_>> {
         let mut choices = BTreeMap::new();
-        for mention in &self.mentions {
-            let row = &mention.row;
-            if row.entity_type != EntityType::Account
-                || !mention.eligible
-                || row.retired
-                || row.partial
-                || row.example
-                || !(0.0..=1.0).contains(&row.confidence)
-                || row.attributes.iter().any(|attribute| {
-                    matches!(attribute.name.as_str(), "example" | "partial")
-                        && attribute.value == "true"
-                })
-            {
-                continue;
-            }
-            let Some(value) = row.normalized.as_deref().filter(|value| !value.is_empty()) else {
+        for support in self.account_supports.values().flatten() {
+            let Some(value) = support.value.as_deref().filter(|value| !value.is_empty()) else {
                 continue;
             };
-            let Some(basis) = mention.entity.as_deref() else {
-                continue;
-            };
-            let Some(member) = self.entities.get(basis).filter(|member| !member.rejected) else {
-                continue;
-            };
-            let canonical = member.canonical.as_str();
-            for id in std::iter::once(basis).chain((canonical != basis).then_some(canonical)) {
-                let Some(entity) = self.entities.get(id) else {
+            let member = support.member.as_str();
+            let canonical = support.canonical.as_str();
+            for id in std::iter::once(canonical).chain((member != canonical).then_some(member)) {
+                let Some(entity) = self
+                    .entities
+                    .get(id)
+                    .filter(|entity| entity.canonical == canonical)
+                else {
                     continue;
                 };
                 let priority = (
                     entity.value.as_deref() == Some(value),
                     !value.starts_with("?doc:") && value.contains('@'),
-                    row.confidence,
-                    Reverse(row.document_id.as_str()),
-                    Reverse(row.id.as_str()),
+                    support.confidence,
+                    Reverse(support.document.as_str()),
+                    Reverse(support.mention.as_str()),
                 );
                 let choice = choices
                     .entry(id)
@@ -854,6 +916,22 @@ impl RiskSnapshot {
         use_facts: impl FnOnce(&dyn RiskRead) -> T,
     ) -> T {
         let account_values = self.account_values();
+        let account_supports: BTreeMap<_, _> = self
+            .account_supports
+            .iter()
+            .map(|(id, supports)| {
+                (
+                    id.as_str(),
+                    supports
+                        .iter()
+                        .map(|support| AccountSupportFact {
+                            value: support.value.as_deref(),
+                            attributes: &support.attributes,
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
         let entities: Vec<_> = self
             .entities
             .iter()
@@ -862,7 +940,7 @@ impl RiskSnapshot {
                 canonical_id: &row.canonical,
                 kind: row.kind,
                 value: match row.kind {
-                    EntityType::Account => {
+                    EntityType::Account if self.account_supports.contains_key(&row.canonical) => {
                         account_values.get(id.as_str()).map(|choice| choice.value)
                     }
                     EntityType::Credential
@@ -978,6 +1056,7 @@ impl RiskSnapshot {
                 organization_names: &organization_names,
                 dictionaries: Some(dictionaries),
                 password: Some(self),
+                account_supports: (!account_supports.is_empty()).then_some(&account_supports),
             },
         })
     }

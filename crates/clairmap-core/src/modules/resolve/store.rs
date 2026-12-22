@@ -204,15 +204,42 @@ pub(crate) struct RiskMember {
     pub(crate) canonical: String,
     pub(crate) state: Status,
     pub(crate) member: EntityMember,
+    pub(crate) edited_account: bool,
 }
 
 pub(super) fn risk_members(view: &Query<'_>, ids: &str) -> Result<Vec<RiskMember>, SqlError> {
+    // 新分区、曾搬出支持的基础成员和人工合并的目标，都可能使原规范值与现证据分开。
+    // 保留已退役的搬移槽作为标记，避免最后一条支持退役后重新采用旧值。
     view.query_all(
-        "SELECT e.id,e.entity_type,e.identity_kind,e.canon_v,e.label,e.normalized,e.deleted,c.id,c.state
+        "SELECT e.id,e.entity_type,e.identity_kind,e.canon_v,e.label,e.normalized,e.deleted,c.id,c.state,
+             CASE WHEN c.entity_type='account' AND c.state!='rejected'
+                  AND (e.identity_kind='manual_partition' OR (
+                      EXISTS(SELECT 1 FROM ers_decision WHERE kind='split') AND EXISTS(
+                          SELECT 1 FROM ers_entity_mention s
+                          WHERE s.basis_entity_id=e.id AND s.partition_entity_id IS NOT NULL
+                      )) OR (
+                      EXISTS(SELECT 1 FROM ers_decision WHERE kind='merge') AND EXISTS(
+                          SELECT 1 FROM ers_decision d INDEXED BY ers_decision_entity
+                          WHERE d.target_entity_id=e.id AND d.kind='merge'
+                      ))) THEN 1 ELSE 0 END
          FROM json_each(?1) j CROSS JOIN ers_entity c ON c.id=j.value AND c.canonical_id=c.id
          CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=c.id",
         &[ids.into()],
-        |r| Ok(RiskMember { canonical: r.get_text(7)?, state: code(r, 8)?, member: member(r)? }),
+        |r| Ok(RiskMember { canonical: r.get_text(7)?, state: code(r, 8)?, member: member(r)?, edited_account: r.get_i64(9)? != 0 }),
+    )
+}
+
+/// 同批读取人工合拆涉及的规范账号的全部活跃支持，分区先于基础身份。
+pub(super) fn risk_account_supports(
+    view: &Query<'_>,
+    ids: &str,
+) -> Result<Vec<(String, String, Support)>, SqlError> {
+    view.query_all(
+        &format!("SELECT {SUPPORT},s.effective_entity_id,coalesce(s.partition_entity_id,s.basis_entity_id)
+            FROM json_each(?1) j CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_effective
+              ON s.effective_entity_id=j.value AND s.deleted=0"),
+        &[ids.into()],
+        |r| Ok((r.get_text(10)?, r.get_text(11)?, support(r)?)),
     )
 }
 

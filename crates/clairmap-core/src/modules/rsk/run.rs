@@ -872,6 +872,23 @@ fn prepare(
             .map_err(analysis_read_error)?;
         snapshot.include(related);
     }
+    // 补入的账号支持只用于判定。它的资料换版时，也不能用暂缺的支持撤下发现。
+    let account_inputs: Vec<_> = snapshot
+        .account_support_documents
+        .iter()
+        .filter(|doc| !documents.contains(doc) && inputs.binary_search(doc).is_err())
+        .cloned()
+        .collect();
+    if let Some(document) = graph::risk_waiting_documents(view, global, &account_inputs)?
+        .into_iter()
+        .next()
+    {
+        *upstream_wait = Some(store::UpstreamWait {
+            document,
+            generation: snapshot.generation,
+        });
+        return Ok(None);
+    }
     snapshot.with_facts(rules.dictionaries(), |facts| {
         let facts = facts.facts();
         let mut detection = detect_scoped(&rules.pack, facts, &rules.disabled, &sign)

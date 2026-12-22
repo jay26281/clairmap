@@ -548,12 +548,7 @@ pub(crate) fn risk_assignments(
     doc: &str,
     mentions: &[extract::GraphMention],
 ) -> ReadResult<Vec<(String, EntityType, String)>> {
-    let location = snap.document(doc)?;
-    let Some(generation) = location
-        .published
-        .map(|proof| proof.generation)
-        .filter(|generation| Some(*generation) == location.located)
-    else {
+    let Some(generation) = risk_generation(snap, doc)? else {
         return Ok(Vec::new());
     };
     let mentions: HashMap<_, _> = mentions
@@ -565,25 +560,120 @@ pub(crate) fn risk_assignments(
         let Some(mention) = mentions.get(support.mention.as_str()) else {
             continue;
         };
-        if support
-            .ingest_hlc
-            .is_some_and(|hlc| hlc != mention.created_hlc)
-        {
-            return Err(SqlError::row_shape(0).into());
-        }
-        if !support.historical
-            && support.generation == generation
-            && !mention.retired
-            && u64::try_from(mention.revision).ok() == Some(support.revision)
-            && support
-                .revision_by
-                .as_ref()
-                .is_none_or(|by| by == &mention.revision_by)
-        {
+        if risk_support_matches(&support, mention, generation)? {
             output.push((support.mention, kind, canonical));
         }
     }
     Ok(output)
+}
+
+fn risk_generation(snap: &Snapshot<'_, '_>, doc: &str) -> ReadResult<Option<u32>> {
+    let location = snap.document(doc)?;
+    Ok(location
+        .published
+        .map(|proof| proof.generation)
+        .filter(|generation| Some(*generation) == location.located))
+}
+
+fn risk_support_matches(
+    support: &Support,
+    mention: &extract::GraphMention,
+    generation: u32,
+) -> ReadResult<bool> {
+    if support.document != mention.document_id
+        || support
+            .ingest_hlc
+            .is_some_and(|hlc| hlc != mention.created_hlc)
+    {
+        return Err(SqlError::row_shape(0).into());
+    }
+    Ok(!support.historical
+        && support.generation == generation
+        && !mention.retired
+        && u64::try_from(mention.revision).ok() == Some(support.revision)
+        && support
+            .revision_by
+            .as_ref()
+            .is_none_or(|by| by == &mention.revision_by))
+}
+
+pub(crate) struct RiskAccountSupport {
+    pub(crate) canonical: String,
+    pub(crate) member: String,
+    pub(crate) document: String,
+    pub(crate) mention: String,
+    pub(crate) value: Option<String>,
+    pub(crate) attributes: Vec<clairmap_contracts::ontology::AttributePair>,
+    pub(crate) confidence: f32,
+}
+
+pub(crate) struct RiskAccountSupports {
+    pub(crate) documents: Vec<String>,
+    pub(crate) supports: Vec<RiskAccountSupport>,
+}
+
+/// 从同一个读事务补齐账号值的支持。支持和提及各成批读取，资料发布证明沿用图谱读快照。
+pub(crate) fn risk_account_supports<'a>(
+    snap: &Snapshot<'_, '_>,
+    accounts: impl Iterator<Item = &'a str>,
+    stopped: &impl Fn() -> bool,
+) -> ReadResult<RiskAccountSupports> {
+    const ACCOUNTS_PER_QUERY: usize = 32;
+    let accounts: Vec<_> = accounts.collect();
+    let mut generations = HashMap::new();
+    let mut supports = Vec::new();
+    for accounts in accounts.chunks(ACCOUNTS_PER_QUERY) {
+        if stopped() {
+            return Err(ReadError::Budget);
+        }
+        let ids = serde_json::to_string(accounts).map_err(|_| SqlError::row_shape(0))?;
+        let rows = store::risk_account_supports(snap.view, &ids)?;
+        let mention_ids = rows
+            .iter()
+            .map(|(_, _, support)| support.mention.as_str())
+            .collect();
+        let mentions: HashMap<_, _> = extract::risk_account_mentions(snap.view, &mention_ids)?
+            .into_iter()
+            .map(|mention| (mention.id.clone(), mention))
+            .collect();
+        for (canonical, member, support) in rows {
+            if stopped() {
+                return Err(ReadError::Budget);
+            }
+            let generation = if let Some(&generation) = generations.get(&support.document) {
+                generation
+            } else {
+                let generation = risk_generation(snap, &support.document)?;
+                generations.insert(support.document.clone(), generation);
+                generation
+            };
+            let (Some(generation), Some(mention)) = (generation, mentions.get(&support.mention))
+            else {
+                continue;
+            };
+            if !risk_support_matches(&support, mention, generation)?
+                || mention.attributes.iter().any(|attribute| {
+                    matches!(attribute.name.as_str(), "example" | "partial")
+                        && attribute.value == "true"
+                })
+            {
+                continue;
+            }
+            supports.push(RiskAccountSupport {
+                canonical,
+                member,
+                document: support.document,
+                mention: support.mention,
+                value: mention.normalized.clone(),
+                attributes: mention.attributes.clone(),
+                confidence: mention.confidence,
+            });
+        }
+    }
+    Ok(RiskAccountSupports {
+        documents: generations.into_keys().collect(),
+        supports,
+    })
 }
 
 pub(crate) struct RiskMembers {

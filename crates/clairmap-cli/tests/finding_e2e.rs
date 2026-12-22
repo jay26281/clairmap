@@ -3,7 +3,7 @@
 mod common;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -249,12 +249,30 @@ fn recompute_findings(sandbox: &Sandbox, all: bool) {
 }
 
 fn import_account(sandbox: &Sandbox, name: &str, user: &str, password: &str) -> String {
+    import_scoped_account(sandbox, name, user, password, None)
+}
+
+fn import_scoped_account(
+    sandbox: &Sandbox,
+    name: &str,
+    user: &str,
+    password: &str,
+    host: Option<&str>,
+) -> String {
     let path = sandbox.src().join(name);
-    let fixture = serde_json::json!({
-        "note": "测试样本·虚拟数据",
+    // 用不同的正文区分资料，避免文件扩展名进入抽取上下文。
+    let label = name
+        .strip_suffix(".json")
+        .unwrap_or(name)
+        .to_ascii_uppercase();
+    let mut fixture = serde_json::json!({
+        "note": format!("测试样本·虚拟数据 {label}"),
         "username": user,
         "password": password,
     });
+    if let Some(host) = host {
+        fixture["host"] = host.into();
+    }
     std::fs::write(&path, fixture.to_string()).expect("写虚构账号资料");
     let result = sandbox.json_data(&["import", "--no-ocr", "--until", "graph", &path_arg(&path)]);
     assert_eq!(result["parse"]["done"], 1);
@@ -334,6 +352,240 @@ fn grf_002_weak_password_uses_the_current_account_after_split() {
     assert_eq!(current.as_array().unwrap().len(), 1);
     assert_eq!(original[0]["id"], current[0]["id"]);
     assert_eq!(current[0]["subkind"], "equals_account");
+}
+
+fn finding_state(sandbox: &Sandbox) -> Vec<(String, String, String, String, usize)> {
+    let list = sandbox.json_data(&["finding", "list", "--include-gone"]);
+    let path = sandbox.tmp().join("finding-state.json");
+    sandbox.json_data(&[
+        "finding",
+        "export",
+        "--include-gone",
+        "--without-values",
+        "--rows",
+        "evidence",
+        "--format",
+        "json",
+        "--out",
+        &path_arg(&path),
+    ]);
+    let evidence: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let mut usable = BTreeMap::new();
+    for row in &evidence {
+        if row["evidence"]["retired"] == false && row["evidence"]["unavailable"] == false {
+            *usable.entry(row["id"].as_str().unwrap()).or_insert(0) += 1;
+        }
+    }
+    let mut state = Vec::new();
+    for item in list["items"].as_array().unwrap() {
+        let id = item["id"].as_str().unwrap();
+        let field = |key: &str| item[key].as_str().unwrap().to_owned();
+        state.push((
+            id.into(),
+            field("subkind"),
+            field("severity"),
+            field("state"),
+            usable.get(id).copied().unwrap_or_default(),
+        ));
+    }
+    state.sort_unstable();
+    state
+}
+
+#[test]
+fn grf_002_grf_008_account_risk_agrees_after_reparsing_the_last_document() {
+    assert_account_risk_agrees_after_reparsing(&[4]);
+}
+
+#[test]
+fn slow_ci_grf_002_grf_008_account_risk_agrees_after_reparsing_each_document_subset() {
+    assert_account_risk_agrees_after_reparsing(&[4, 1, 2, 3, 5, 6, 7]);
+}
+
+fn assert_account_risk_agrees_after_reparsing(subsets: &[u8]) {
+    for (case, a_name, b_name, c_name, c_host, password, split) in [
+        (
+            "same",
+            "fictoperator",
+            "fictoperator",
+            "fictoperator",
+            Some("192.0.2.82"),
+            "Fict-Only-73nZ!",
+            false,
+        ),
+        (
+            "case",
+            "FictOperator",
+            "fictoperator",
+            "fictoperator",
+            None,
+            "Fict-Only-73nZ!",
+            false,
+        ),
+        (
+            "weak",
+            "auditmarker",
+            "fictoperator",
+            "fictoperator",
+            None,
+            "auditmarker",
+            false,
+        ),
+        (
+            "false",
+            "fictoperator",
+            "fictops",
+            "fictoperator",
+            None,
+            "Fict-Only-73nZ!",
+            false,
+        ),
+        (
+            "split",
+            "admin",
+            "fictoperator",
+            "fictviewer",
+            Some("192.0.2.82"),
+            "Fict-Only-73nZ!",
+            true,
+        ),
+    ] {
+        // 复现的代表成员须是带已知作用域的 A。实体 ID 按项目隔离。
+        let Some(first) = production(case) else {
+            return;
+        };
+        let (sandbox, a, b, left, right) = std::iter::once(first)
+            .chain(std::iter::from_fn(|| production(case)))
+            .take(32)
+            .find_map(|sandbox| {
+                let a = import_scoped_account(
+                    &sandbox,
+                    "a.json",
+                    a_name,
+                    "Fict-Other-41kT!",
+                    Some("192.0.2.81"),
+                );
+                let b = import_account(&sandbox, "b.json", b_name, password);
+                let left = account_in_document(&sandbox, &a);
+                let right = account_in_document(&sandbox, &b);
+                (left.id < right.id).then_some((sandbox, a, b, left, right))
+            })
+            .unwrap_or_else(|| panic!("未取得样例 {case} 的代表成员顺序"));
+        let merge = sandbox.json_data(&["entity", "merge", &left.id, &right.id]);
+        assert_eq!(merge["canonical_entity_ids"][0], left.id);
+        recompute_findings(&sandbox, false);
+        let c = import_scoped_account(&sandbox, "c.json", c_name, password, c_host);
+        if split {
+            write_current_account(
+                &sandbox,
+                &["entity", "split", &left.id, "--mention", &left.mention],
+            );
+            let current = account_in_document(&sandbox, &a);
+            let third = account_in_document(&sandbox, &c);
+            write_current_account(&sandbox, &["entity", "merge", &current.id, &third.id]);
+        }
+        recompute_findings(&sandbox, true);
+        let expected = finding_state(&sandbox);
+        let reuse = active_findings(&sandbox, "password_reuse");
+        match case {
+            "false" => assert_eq!(reuse.as_array().unwrap().len(), 0),
+            "same" | "case" | "weak" => assert_eq!(reuse[0]["subkind"], "cross_account"),
+            _ => {}
+        }
+        if case == "weak" {
+            let weak = active_findings(&sandbox, "default_or_weak_password");
+            assert_eq!(weak[0]["subkind"], "equals_account");
+            assert_eq!(weak[0]["severity"], "high");
+        }
+        for &mask in subsets {
+            for (i, doc) in [&a, &b, &c].into_iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    let result = sandbox.json_data(&["doc", "reparse", doc, "--until", "graph"]);
+                    assert_eq!(result["done"], 1);
+                }
+            }
+            recompute_findings(&sandbox, false);
+            let incremental = finding_state(&sandbox);
+            recompute_findings(&sandbox, true);
+            assert_eq!(
+                incremental,
+                finding_state(&sandbox),
+                "{case}，重解析子集 {mask:03b}"
+            );
+            assert_eq!(incremental, expected, "{case}，重解析前后判定应一致");
+        }
+    }
+}
+
+#[test]
+fn grf_002_grf_008_account_risk_keeps_privilege_in_a_partition_with_multiple_names() {
+    for split_first in [true, false] {
+        let Some(sandbox) = production("split-privileged-third") else {
+            return;
+        };
+        let a = import_account(&sandbox, "a.json", "admin", "Fict-Only-73nZ!");
+        let b = import_account(&sandbox, "b.json", "fictuser", "Fict-Only-73nZ!");
+        let c = import_scoped_account(
+            &sandbox,
+            "c.json",
+            "fictviewer",
+            "Fict-Other-41kT!",
+            Some("192.0.2.44"),
+        );
+        let [left, right, third] = [&a, &b, &c].map(|doc| account_in_document(&sandbox, doc));
+        let assert_privilege = || {
+            let current = account_in_document(&sandbox, &a);
+            let list = active_findings(&sandbox, "privileged_account_exposure");
+            assert_eq!(
+                list.as_array().unwrap().len(),
+                1,
+                "高权限当前证据应保留发现"
+            );
+            assert_eq!(list[0]["subkind"], "with_secret");
+            assert_eq!(list[0]["severity"], "high");
+            assert_eq!(list[0]["subject"]["entity_id"], current.id);
+        };
+        recompute_findings(&sandbox, true);
+        assert_privilege();
+        sandbox.json_data(&["entity", "merge", &left.id, &right.id]);
+        if split_first {
+            let merged = account_in_document(&sandbox, &a);
+            write_current_account(
+                &sandbox,
+                &["entity", "split", &merged.id, "--mention", &left.mention],
+            );
+            recompute_findings(&sandbox, false);
+            assert_privilege();
+        }
+        let partition = account_in_document(&sandbox, &a);
+        write_current_account(&sandbox, &["entity", "merge", &partition.id, &third.id]);
+        for all in [false, true] {
+            recompute_findings(&sandbox, all);
+            assert_privilege();
+        }
+
+        if split_first {
+            continue;
+        }
+        let current = account_in_document(&sandbox, &a);
+        write_current_account(
+            &sandbox,
+            &[
+                "entity",
+                "split",
+                &current.id,
+                "--mention",
+                &left.mention,
+                "--mention",
+                &third.mention,
+            ],
+        );
+        for all in [false, true] {
+            recompute_findings(&sandbox, all);
+            assert_privilege();
+        }
+    }
 }
 
 #[test]

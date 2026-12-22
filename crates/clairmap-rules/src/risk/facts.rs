@@ -97,6 +97,12 @@ pub trait PasswordValues {
     fn password(&self, basis_id: &str) -> Option<&str>;
 }
 
+#[derive(Clone, Copy)]
+pub struct AccountSupportFact<'a> {
+    pub value: Option<&'a str>,
+    pub attributes: &'a [AttributePair],
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Facts<'a> {
     pub entities: &'a [EntityFact<'a>],
@@ -108,6 +114,8 @@ pub struct Facts<'a> {
     pub dictionaries: Option<&'a dyn RiskDictionaries>,
     /// 仅弱口令检测器调用，键为凭据的基础实体 ID。
     pub password: Option<&'a dyn PasswordValues>,
+    /// 有该规范账号键时，名称判定只使用这里的当前合格支持。
+    pub account_supports: Option<&'a BTreeMap<&'a str, Vec<AccountSupportFact<'a>>>>,
 }
 
 pub(super) type Mention<'a> = &'a MentionFact<'a>;
@@ -266,6 +274,24 @@ impl<'a> Index<'a> {
             .copied()
             .filter(|e| !e.rejected)
             .or_else(|| self.canonical_entities.get(id)?.first().copied())
+    }
+
+    pub fn account_supports(&self, id: &str) -> impl Iterator<Item = AccountSupportFact<'a>> + '_ {
+        let current = self
+            .facts
+            .account_supports
+            .and_then(|supports| supports.get(id));
+        current.into_iter().flatten().copied().chain(
+            self.canonical_entities
+                .get(id)
+                .filter(|_| current.is_none())
+                .into_iter()
+                .flatten()
+                .map(|entity| AccountSupportFact {
+                    value: entity.value,
+                    attributes: entity.attributes,
+                }),
+        )
     }
 
     pub fn state_allows(&self, item: Mention<'_>) -> bool {
