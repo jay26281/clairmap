@@ -12,6 +12,7 @@ use clairmap_rules::engine::confidence::ModelColumnSignals;
 use serde_json::{Value, json};
 
 use super::decision::{self, VerifiedDecision};
+use super::intent::EntityDecisionError;
 use super::manual::moved_witness;
 use super::publish::same_payload;
 use super::replay::{self, ReplayInput};
@@ -46,7 +47,7 @@ impl Sheet {
     fn new(names: &[&str], dictionary: bool) -> Self {
         let project = TestProject::new();
         let engine = project.env.engine();
-        if dictionary {
+        {
             let path = project.env.root().join("people.dict.toml");
             let mut body = String::from(
                 "format_version = 1\nid = \"example.people\"\nname = \"虚构人员\"\nversion = \"1.0.0\"\n\
@@ -56,11 +57,13 @@ impl Sheet {
                 body.push_str(&format!("\n[[entries]]\nkey = \"{name}\"\n"));
             }
             std::fs::write(&path, body).unwrap();
-            ok(
-                &engine,
-                "dict.import",
-                json!({"path":path,"to_project":true}),
-            );
+            if dictionary {
+                ok(
+                    &engine,
+                    "dict.import",
+                    json!({"path":path,"to_project":true}),
+                );
+            }
         }
         let note = ok(
             &engine,
@@ -390,8 +393,8 @@ fn ers_004_manual_alias_survives_a_score_change() {
     assert!(!live(&sheet));
 }
 
-#[test]
-fn ers_005_scored_record_host_cannot_be_registered_twice() {
+/// 主机清单里一台已确认的主机：项目、主机编号、它的提及。
+fn confirmed_host() -> (TestProject, String, extract::GraphMention) {
     let project = TestProject::new();
     let engine = project.env.engine();
     let note = ok(
@@ -430,7 +433,8 @@ fn ers_005_scored_record_host_cannot_be_registered_twice() {
     let listed = ok(&engine, "entity.list", json!({"type":"host"}));
     let host = &listed["items"][0];
     assert_eq!(host["identity_kind"], "record_scoped");
-    ok(&engine, "entity.confirm", json!({"id":host["id"]}));
+    let host = host["id"].as_str().unwrap().to_owned();
+    ok(&engine, "entity.confirm", json!({"id":host}));
     let mention = project
         .session
         .db
@@ -439,6 +443,13 @@ fn ers_005_scored_record_host_cannot_be_registered_twice() {
         .into_iter()
         .find(|m| m.entity_type == EntityType::Host)
         .unwrap();
+    (project, host, mention)
+}
+
+#[test]
+fn ers_005_scored_record_host_cannot_be_registered_twice() {
+    let (project, _, mention) = confirmed_host();
+    let engine = project.env.engine();
     touch(&project, &mention.id, "confidence=0.61");
     let refused = engine.run_command("entity.create", json!({"mention":mention.id}));
     assert_eq!(
@@ -446,6 +457,35 @@ fn ers_005_scored_record_host_cannot_be_registered_twice() {
         Some(clairmap_contracts::cli::ErrorCode::Conflict),
         "已确认的主机只改了分数，同一提及不能再登记成另一个"
     );
+}
+
+/// 主机失去记录角色、已经退役，提及还在：可以登记成人工实体；角色恢复后也只有登记的那一个。
+#[test]
+fn ers_005_retired_record_host_yields_its_mention_to_a_registration() {
+    let (project, host, mention) = confirmed_host();
+    let engine = project.env.engine();
+    let hosts = || -> Vec<String> {
+        ok(&engine, "entity.list", json!({"type":"host"}))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    touch(&project, &mention.id, "attributes='[]'");
+    ok(&engine, "entity.confirm", json!({"id":host}));
+    assert!(hosts().is_empty(), "没有记录角色就不再是记录范围主机");
+    let created = ok(&engine, "entity.create", json!({"mention":mention.id}));
+    let registered = created["basis_entity_ids"][0].as_str().unwrap().to_owned();
+    assert_eq!(hosts(), [registered.clone()]);
+    let attributes = serde_json::to_string(&mention.attributes).unwrap();
+    touch(
+        &project,
+        &mention.id,
+        &format!("attributes='{}'", attributes.replace('\'', "''")),
+    );
+    ok(&engine, "entity.confirm", json!({"id":registered}));
+    assert_eq!(hosts(), [registered], "角色恢复后不能变成两台");
 }
 
 fn person_mentions(sheet: &Sheet, raw: &str) -> Vec<String> {
@@ -651,6 +691,98 @@ fn ers_005_revived_mention_follows_the_side_its_twin_was_split_to() {
     assert_eq!(sheet.people().len(), 2);
 }
 
+/// 停用或重新启用人员词典并重抽这份资料；规则提及随之退役或复活。
+fn dictionary(sheet: &Sheet, enabled: bool) {
+    if enabled {
+        let path = sheet.project.env.root().join("people.dict.toml");
+        ok(
+            &sheet.engine,
+            "dict.import",
+            json!({"path":path,"to_project":true}),
+        );
+    } else {
+        ok(
+            &sheet.engine,
+            "dict.remove",
+            json!({"id":"example.people","from_project":true}),
+        );
+    }
+    ok(&sheet.engine, "extract.run", json!({"doc":sheet.doc}));
+    sheet.publish();
+}
+
+/// 让一种来源的提及全部退役或复活。
+fn switch(sheet: &Sheet, source: Source, alive: bool) {
+    match (source, alive) {
+        (Source::Model, true) => sheet.rerun(),
+        (Source::Model, false) => sheet.revoke(),
+        (_, alive) => dictionary(sheet, alive),
+    }
+}
+
+/// 拆分时 `absent` 来源的提及已退役，只签得到另一来源的那条；之后不论哪条退役、复活、改分，
+/// 被拆出的人的提及都不能算到合并方名下。
+fn split_side_keeps_its_slot(absent: Source, present: Source) {
+    let sheet = Sheet::new(&NAMES[..2], true);
+    let ids = [0, 1].map(|n| sheet.register(NAMES[n]));
+    switch(&sheet, absent, false);
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let moved = split(&sheet, &root, &person_mentions(&sheet, NAMES[1]));
+    ok(&sheet.engine, "entity.confirm", json!({"id":moved}));
+    let sides = [(root.as_str(), NAMES[0]), (moved.as_str(), NAMES[1])];
+    let check = |engine: &Engine, step: &str| {
+        let mut alive = 0;
+        for (id, name) in sides {
+            let expected: BTreeSet<_> = person_mentions(&sheet, name).into_iter().collect();
+            assert_eq!(live_mentions(&sheet, id), expected, "{step}：{name}");
+            alive += usize::from(!expected.is_empty());
+        }
+        let listed = ok(engine, "entity.list", json!({"type":"person"}));
+        let listed = listed["items"].as_array().unwrap();
+        assert_eq!(listed.len(), alive, "{step}");
+        assert!(listed.iter().all(|p| p["state"] == "confirmed"), "{step}");
+    };
+    check(&sheet.engine, "拆分");
+    for (source, alive, step) in [
+        (absent, true, "没签过的提及复活"),
+        (present, false, "签过的提及退役"),
+        (absent, false, "两条都退役"),
+        (absent, true, "只有没签过的复活"),
+    ] {
+        switch(&sheet, source, alive);
+        check(&sheet.engine, step);
+    }
+    let left = person_mentions(&sheet, NAMES[1]);
+    assert_eq!(left.len(), 1);
+    sheet.touch(&left[0], "confidence=0.61");
+    // 对合并方的决定会按签名重放并改写这份资料以外的归属，再发布这份资料。
+    ok(
+        &sheet.engine,
+        "entity.confirm",
+        json!({"id":root,"current":true}),
+    );
+    check(&sheet.engine, "没签过的提及改分");
+    // 重开项目、按签名重放再发布一次，结果一样。
+    let before = picture(&sheet.engine, &[&root, &moved]);
+    let reopened = sheet.project.env.engine();
+    assert_eq!(before, picture(&reopened, &[&root, &moved]));
+    ok(&reopened, "extract.run", json!({"doc":sheet.doc}));
+    check(&reopened, "重开后重放");
+    switch(&sheet, present, true);
+    check(&sheet.engine, "签过的提及复活");
+    assert_order_free(&sheet);
+}
+
+#[test]
+fn ers_005_split_side_keeps_its_slot_when_the_signed_rule_mention_retires() {
+    split_side_keeps_its_slot(Source::Model, Source::Rule);
+}
+
+#[test]
+fn ers_005_split_side_keeps_its_slot_when_the_signed_model_mention_retires() {
+    split_side_keeps_its_slot(Source::Rule, Source::Model);
+}
+
 #[test]
 fn ers_005_split_adds_no_witness_when_the_current_revision_is_already_signed() {
     let sheet = Sheet::new(&NAMES[..2], true);
@@ -788,7 +920,10 @@ fn assert_not_restored(change: impl FnOnce(&mut Sheet), generation: Option<u32>)
         hlc: clairmap_contracts::common::Hlc::unpack(current.revision).unwrap(),
         client_id: current.revision_by.clone(),
     };
-    assert!(moved_witness(&identity, &moved, &current).is_err());
+    assert!(matches!(
+        moved_witness(&identity, &moved, &current, |_| false),
+        Err(EntityDecisionError::Integrity)
+    ));
 }
 
 #[test]
@@ -813,6 +948,29 @@ fn ers_005_reparsed_document_does_not_restore_or_split_the_person() {
         },
         Some(2),
     );
+}
+
+/// 界面靠这一项分清两种退役：重新解析后旧证据不可用；提及退役而解析没变时仍可用。
+#[test]
+fn ers_005_retired_evidence_tells_reparse_from_a_retired_mention() {
+    for reparse in [false, true] {
+        let mut sheet = Sheet::new(&NAMES[..1], false);
+        let id = sheet.register(NAMES[0]);
+        if reparse {
+            sheet.stage(2, &NAMES[..1]);
+            sheet.replace(2, true, true);
+            sheet.publish();
+        } else {
+            sheet.revoke();
+        }
+        let shown = sheet.show(&id);
+        assert_eq!(shown["entity"]["retired"], true);
+        assert_eq!(shown["projection"]["state"], "current");
+        for item in shown["evidence"].as_array().unwrap() {
+            assert_eq!(item["retired"], true);
+            assert_eq!(item["unavailable"], reparse);
+        }
+    }
 }
 
 #[test]
@@ -852,6 +1010,248 @@ fn ers_004_manual_alias_retires_when_a_new_generation_changes_the_mention() {
     // 登记别名所在的提及会重新发布这份资料。
     ok(&sheet.engine, "entity.create", json!({"mention":alias.id}));
     assert_eq!(sheet.alias_retired(&id, &added["alias_id"]), Some(true));
+}
+
+#[test]
+fn ers_005_mention_first_seen_after_registration_explains_the_refused_split() {
+    let sheet = Sheet::new(&NAMES[..2], false);
+    let ids = [0, 1].map(|n| sheet.register(NAMES[n]));
+    // 登记时只有表头提及；规则提及后来才出现在同一格，随登记归进来。
+    dictionary(&sheet, true);
+    let late = sheet.mention(NAMES[1], Source::Rule);
+    assert!(live_mentions(&sheet, &ids[1]).contains(&late.id));
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let signed = decisions(&sheet).len();
+    let refused = sheet
+        .engine
+        .run_command(
+            "entity.split",
+            json!({"id":root,"mention":person_mentions(&sheet, NAMES[1]),"current":true}),
+        )
+        .err()
+        .unwrap();
+    assert_eq!(refused.code, clairmap_contracts::cli::ErrorCode::Conflict);
+    assert!(refused.message.contains("登记之后才出现"));
+    assert!(!refused.message.contains("完整性"));
+    assert_eq!(decisions(&sheet).len(), signed);
+}
+
+#[test]
+fn ers_005_only_registered_people_take_an_added_split_witness() {
+    let sheet = Sheet::new(&NAMES[..2], true);
+    let id = sheet.register(NAMES[0]);
+    let mention = sheet.mention(NAMES[0], Source::Rule);
+    let (identity, evidence) = frozen(&sheet, &id, &mention.id);
+    sheet.rerun();
+    let current = sheet.mention(NAMES[0], Source::Rule);
+    assert!(current.revision > mention.revision);
+    let mut moved = DecisionSupportMove {
+        basis_entity_id: id.clone(),
+        role: DecisionSupportRole::Direct {},
+        evidence,
+        from_entity_id: id,
+        previous_operation_id: None,
+    };
+    moved.evidence.revision = DecisionRevision {
+        hlc: clairmap_contracts::common::Hlc::unpack(current.revision).unwrap(),
+        client_id: current.revision_by.clone(),
+    };
+    let ask = |identity: &DecisionIdentity, fact: &extract::GraphMention, peer: bool| {
+        moved_witness(identity, &moved, fact, |_| peer)
+    };
+    let added = ask(&identity, &current, false).ok().flatten().unwrap();
+    assert!(added.evidence == moved.evidence);
+    // 自动身份的见证总是现取的，修订对不上就是数据不一致。
+    for kind in [
+        EntityIdentityKind::RecordScoped,
+        EntityIdentityKind::ManualPartition,
+    ] {
+        let mut other = identity.clone();
+        other.identity_kind = kind;
+        assert!(matches!(
+            ask(&other, &current, true),
+            Err(EntityDecisionError::Integrity)
+        ));
+    }
+    // 登记里有这条提及，但没有一份盖得住当前修订：仍是数据不一致。
+    let mut wrong = identity.clone();
+    for support in &mut wrong.supports {
+        support.evidence.generation += 1;
+    }
+    assert!(matches!(
+        ask(&wrong, &current, true),
+        Err(EntityDecisionError::Integrity)
+    ));
+    // 登记里没有这条提及：同格有登记过的，是后来才出现；没有，就是数据不一致。
+    wrong = identity;
+    wrong
+        .supports
+        .retain(|support| support.evidence.mention_id != mention.id);
+    assert!(matches!(
+        ask(&wrong, &current, true),
+        Err(EntityDecisionError::UnregisteredEvidence)
+    ));
+    assert!(matches!(
+        ask(&wrong, &current, false),
+        Err(EntityDecisionError::Integrity)
+    ));
+}
+
+#[test]
+fn ers_005_split_counts_added_witnesses_against_the_frozen_limit() {
+    let sheet = Sheet::new(&NAMES[..2], true);
+    sheet.revoke();
+    sheet.rerun();
+    let people = [0, 1].map(|n| {
+        let supports: Vec<_> = [Source::Rule, Source::Model]
+            .into_iter()
+            .flat_map(|source| {
+                let m = sheet.mention(NAMES[n], source);
+                // 第一人的规则提及带许多份较早的修订，合起来正好到冻结上限。
+                let copies = if n == 0 && source == Source::Rule {
+                    2043
+                } else {
+                    1
+                };
+                assert!(m.revision - copies > m.created_hlc);
+                (0..copies).map(move |back| DecisionIdentitySupport {
+                    role: DecisionSupportRole::Direct {},
+                    evidence: DecisionEvidenceRef {
+                        mention_id: m.id.clone(),
+                        document_id: m.document_id.clone(),
+                        generation: 1,
+                        revision: DecisionRevision {
+                            hlc: clairmap_contracts::common::Hlc::unpack(m.revision - back)
+                                .unwrap(),
+                            client_id: m.revision_by.clone(),
+                        },
+                    },
+                })
+            })
+            .collect();
+        DecisionIdentity {
+            id: format!(
+                "ent_{}",
+                crate::infra::ids::uuid_v7_at(1_700_000_000_000 + n as u64)
+                    .unwrap()
+                    .replace('-', "")
+            ),
+            entity_type: EntityType::Person,
+            identity_kind: EntityIdentityKind::ManualSoft,
+            canon_v: None,
+            supports,
+        }
+    });
+    let frozen: usize = people.iter().map(|p| 1 + p.supports.len()).sum();
+    assert_eq!(frozen, 2048);
+    write_tx(&sheet.project.session, |tx| {
+        let signer = &sheet.project.runtime.client;
+        let [left, right] = people.clone();
+        for payload in [
+            DecisionPayload::CreateSoft {
+                entity: left.clone(),
+            },
+            DecisionPayload::CreateSoft {
+                entity: right.clone(),
+            },
+            DecisionPayload::Merge {
+                left: vec![left],
+                right: vec![right],
+            },
+        ] {
+            decision::append_local(tx, signer, Source::Human, payload).unwrap();
+        }
+        Ok::<_, SqlError>(())
+    });
+    sheet.revoke();
+    sheet.rerun();
+    let root = &people[0].id;
+    assert_eq!(sheet.people(), [root.clone()].into());
+    let signed = decisions(&sheet).len();
+    let refused = sheet
+        .engine
+        .run_command(
+            "entity.split",
+            json!({"id":root,"mention":person_mentions(&sheet, NAMES[1]),"current":true}),
+        )
+        .err()
+        .unwrap();
+    assert!(refused.message.contains("超过单次工作预算"));
+    assert_eq!(decisions(&sheet).len(), signed, "签名之前就报");
+    // 没签下去，这一方仍可操作。
+    ok(&sheet.engine, "entity.confirm", json!({"id":root}));
+}
+
+#[test]
+fn ers_004_manual_alias_follows_an_unchanged_revision_across_a_reparse() {
+    let mut sheet = Sheet::new(&NAMES[..2], false);
+    let id = sheet.register(NAMES[0]);
+    let alias = sheet.mention(NAMES[1], Source::Model);
+    let added = ok(
+        &sheet.engine,
+        "entity.alias-add",
+        json!({"id":id,"mention":alias.id}),
+    );
+    sheet.stage(2, &NAMES[..2]);
+    sheet.replace(2, true, false);
+    sheet.publish();
+    let current = sheet.mention(NAMES[1], Source::Model);
+    assert_eq!(
+        (&current.id, current.revision),
+        (&alias.id, alias.revision),
+        "同样的内容重新解析，提及与修订都没变"
+    );
+    assert_eq!(sheet.alias_retired(&id, &added["alias_id"]), Some(false));
+}
+
+#[test]
+fn ers_004_manual_alias_retires_with_its_mention_and_document() {
+    let sheet = Sheet::new(&NAMES[..2], true);
+    let id = sheet.register(NAMES[0]);
+    let note = ok(
+        &sheet.engine,
+        "note.add",
+        json!({"text":NAMES[1],"no_parse":true}),
+    );
+    graph::stage_model_blocks(
+        &sheet.project.session,
+        note["document_id"].as_str().unwrap(),
+        1,
+        false,
+        &[(None, BlockKind::Paragraph, NAMES[1])],
+    );
+    ok(&sheet.engine, "extract.run", json!({}));
+    let elsewhere = sheet
+        .project
+        .session
+        .db
+        .read(|view| extract::graph_mentions(view, note["document_id"].as_str().unwrap(), 5000))
+        .unwrap()
+        .into_iter()
+        .find(|m| m.raw == NAMES[1])
+        .unwrap();
+    let [column, other] = [sheet.mention(NAMES[1], Source::Model).id, elsewhere.id].map(|m| {
+        ok(
+            &sheet.engine,
+            "entity.alias-add",
+            json!({"id":id,"mention":m}),
+        )["alias_id"]
+            .clone()
+    });
+    assert_eq!(sheet.alias_retired(&id, &column), Some(false));
+    assert_eq!(sheet.alias_retired(&id, &other), Some(false));
+    sheet.revoke();
+    sheet.assert_alive(&id, "规则提及还在");
+    assert_ne!(sheet.alias_retired(&id, &column), Some(false), "提及退役");
+    assert_eq!(sheet.alias_retired(&id, &other), Some(false));
+    ok(
+        &sheet.engine,
+        "note.delete",
+        json!({"note":note["note_id"],"yes":true}),
+    );
+    sheet.publish();
+    sheet.assert_alive(&id, "删的是另一份资料");
+    assert_ne!(sheet.alias_retired(&id, &other), Some(false), "资料删除");
 }
 
 #[test]

@@ -50,6 +50,8 @@ pub(crate) enum EntityDecisionError {
     Conflict,
     AlreadyMerged,
     AmbiguousSelection,
+    /// 要搬走的提及在登记之后才出现，签过名的登记里没有它。
+    UnregisteredEvidence,
     SplitId(SplitId),
     Integrity,
     Budget,
@@ -63,9 +65,11 @@ impl EntityDecisionError {
             Self::Usage => ErrorCode::Usage,
             Self::NotFound => ErrorCode::NotFound,
             Self::SplitId(_) => ErrorCode::EntityIdSplit,
-            Self::Conflict | Self::AlreadyMerged | Self::AmbiguousSelection | Self::Budget => {
-                ErrorCode::Conflict
-            }
+            Self::Conflict
+            | Self::AlreadyMerged
+            | Self::AmbiguousSelection
+            | Self::UnregisteredEvidence
+            | Self::Budget => ErrorCode::Conflict,
             Self::Integrity => ErrorCode::Integrity,
             Self::Sql(error) | Self::Db(DbError::Sql(error)) => match error.kind() {
                 SqlErrorKind::Busy => ErrorCode::Conflict,
@@ -94,6 +98,9 @@ impl fmt::Display for EntityDecisionError {
             Self::SplitId(_) => "这个编号已经拆分",
             Self::AmbiguousSelection => {
                 "提及对应多个竞争槽；查询或清除选择时请用 --operation 指定操作 ID"
+            }
+            Self::UnregisteredEvidence => {
+                "同一位置有一条提及是登记之后才出现的，原登记里没有它，目前不能随实体拆分；数据没有损坏"
             }
             Self::Integrity => "图谱数据或决定日志的完整性检查失败",
             Self::Budget => "图谱操作超过单次工作预算",
@@ -134,6 +141,7 @@ impl OpError for EntityDecisionError {
             Self::Conflict => "entity_decision_conflict",
             Self::AlreadyMerged => "entity_already_merged",
             Self::AmbiguousSelection => "ambiguous_candidate_selection",
+            Self::UnregisteredEvidence => "entity_evidence_unregistered",
             Self::SplitId(_) => "entity_id_split",
             Self::Integrity => "entity_decision_integrity",
             Self::Budget => "entity_decision_budget",

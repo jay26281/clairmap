@@ -142,11 +142,15 @@ fn primary(fact: &GraphMention) -> Primary<'_> {
 }
 
 fn overlap_key(fact: &GraphMention) -> Option<OverlapKey<'_>> {
+    slot_key(fact).filter(|_| eligible(fact))
+}
+
+/// 提及所在的格，不看它此刻是否有效：退役、复活、改分都不挪动位置。
+fn slot_key(fact: &GraphMention) -> Option<OverlapKey<'_>> {
     // D116 当前只发布单区间；复合规则证据与单区间模型证据不是同一解释。
     if !matches!(fact.source, Source::Rule | Source::Model)
         || !fact.parts.is_empty()
         || !independent(fact)
-        || !eligible(fact)
     {
         return None;
     }
@@ -603,7 +607,6 @@ fn ensure_basis(tx: &mut Tx<'_>, basis: &Basis, work: &mut Work) -> Result<(), S
 struct Stored {
     key: Key,
     document: String,
-    generation: u32,
     revision: i64,
     revision_by: Option<String>,
     partition: Option<String>,
@@ -612,7 +615,7 @@ struct Stored {
     deleted: bool,
 }
 
-const STORED: &str = "basis_entity_id,mention_id,support_role,document_id,evidence_generation,payload_revision,\
+const STORED: &str = "basis_entity_id,mention_id,support_role,document_id,payload_revision,\
     payload_revision_by,partition_entity_id,effective_entity_id,source,deleted";
 
 fn stored(r: &Row<'_>) -> Result<Stored, SqlError> {
@@ -623,13 +626,12 @@ fn stored(r: &Row<'_>) -> Result<Stored, SqlError> {
             role: r.get_text(2)?,
         },
         document: r.get_text(3)?,
-        generation: u32::try_from(r.get_i64(4)?).map_err(|_| SqlError::row_shape(4))?,
-        revision: r.get_i64(5)?,
-        revision_by: r.get_opt_text(6)?,
-        partition: r.get_opt_text(7)?,
-        effective: r.get_opt_text(8)?,
-        source: parse_enum(&r.get_text(9)?).ok_or_else(|| SqlError::row_shape(9))?,
-        deleted: r.get_i64(10)? != 0,
+        revision: r.get_i64(4)?,
+        revision_by: r.get_opt_text(5)?,
+        partition: r.get_opt_text(6)?,
+        effective: r.get_opt_text(7)?,
+        source: parse_enum(&r.get_text(8)?).ok_or_else(|| SqlError::row_shape(8))?,
+        deleted: r.get_i64(9)? != 0,
     })
 }
 
@@ -867,65 +869,94 @@ fn sync_canonicals(tx: &mut Tx<'_>, replay: &Replay, work: &mut Work) -> Result<
     Ok(())
 }
 
-/// 一条已出版的同槽副证不能凭旧分区继承决定。重验两份权威提及的同代定位、载荷和独立角色；
-/// 只有已签入的确切支持槽能贡献分区，多个独立分配互相冲突时不替副证选边。
+/// 一个基础身份名下已签名搬走的直接支持，连同各自的去向。提及退役后，签名的搬移仍然有效，
+/// 所以这里不看提及现在是否退役；只看还活着的，副证会在主证退役时落回被拆出的那一方。
+fn signed_moves<'r>(
+    view: &Query<'_>,
+    replay: &'r Replay,
+    basis: &str,
+    work: &mut Work,
+) -> Result<Vec<(GraphMention, &'r str)>, SqlError> {
+    let first = SupportSlot {
+        basis_entity_id: basis.into(),
+        mention_id: String::new(),
+        role: String::new(),
+    };
+    let mut moves = Vec::new();
+    for (slot, assignment) in replay
+        .assignments
+        .range(first..)
+        .take_while(|(slot, _)| slot.basis_entity_id == basis)
+        .filter(|(slot, _)| slot.role == DIRECT)
+    {
+        work.charge(1)?;
+        if let Some(fact) = extract::graph_mention(view, &slot.mention_id)? {
+            moves.push((fact, assignment.entity_id.as_str()));
+        }
+    }
+    Ok(moves)
+}
+
+/// 每一格、每种来源的去向；多个独立决定互相冲突时记 `None`，不替副证选边。
+struct SlotChoices<'a>(BTreeMap<(OverlapKey<'a>, bool), Option<&'a str>>);
+
+impl<'a> SlotChoices<'a> {
+    fn new(moves: &'a [(GraphMention, &'a str)]) -> Self {
+        let mut choices = BTreeMap::new();
+        for (fact, destination) in moves {
+            let Some(location) = slot_key(fact) else {
+                continue;
+            };
+            let choice = choices
+                .entry((location, fact.source == Source::Model))
+                .or_insert(Some(*destination));
+            if *choice != Some(*destination) {
+                *choice = None;
+            }
+        }
+        Self(choices)
+    }
+
+    /// 先认另一来源的搬移；另一来源没有签过的，认同一来源的（换过抽取器版本的提及）。
+    fn inherited(&self, fact: &GraphMention) -> Option<&'a str> {
+        let location = slot_key(fact)?;
+        let model = fact.source == Source::Model;
+        [!model, model]
+            .into_iter()
+            .find_map(|source| self.0.get(&(location, source)).copied())
+            .flatten()
+    }
+}
+
+/// 已出版的同格副证不能凭旧分区继承决定，只从签名的搬移推出去向。
 fn same_slot_partitions(
     view: &Query<'_>,
     replay: &Replay,
+    basis: &str,
     rows: &[Stored],
     skip: Option<&str>,
+    work: &mut Work,
 ) -> Result<BTreeMap<Key, String>, SqlError> {
-    if !rows.iter().any(|row| partition(replay, &row.key).is_some()) {
+    let moves = signed_moves(view, replay, basis, work)?;
+    if moves.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let mut facts = Vec::new();
+    let choices = SlotChoices::new(&moves);
+    let mut inherited = BTreeMap::new();
     for row in rows.iter().filter(|r| {
         !r.deleted
             && skip != Some(r.document.as_str())
             && r.key.role == DIRECT
-            && matches!(r.source, Source::Rule | Source::Model)
+            && partition(replay, &r.key).is_none()
     }) {
-        if let Some(fact) = extract::graph_mention(view, &row.key.mention)? {
-            if fact.document_id != row.document {
-                return Err(SqlError::row_shape(0));
-            }
-            if fact.revision == row.revision
-                && row.revision_by.as_deref() == Some(fact.revision_by.as_str())
-                && fact.source == row.source
-            {
-                facts.push((row, fact));
-            }
-        }
-    }
-    let mut choices = BTreeMap::<_, Option<&str>>::new();
-    for (row, fact) in &facts {
-        let (Some(location), Some(destination)) = (overlap_key(fact), partition(replay, &row.key))
-        else {
+        let Some(fact) = extract::graph_mention(view, &row.key.mention)? else {
             continue;
         };
-        let from_model = fact.source == Source::Model;
-        let choice = choices
-            .entry((row.generation, row.document.as_str(), location, from_model))
-            .or_insert(Some(destination));
-        if *choice != Some(destination) {
-            *choice = None;
+        if fact.document_id != row.document {
+            return Err(SqlError::row_shape(0));
         }
-    }
-    let mut inherited = BTreeMap::new();
-    for (row, fact) in &facts {
-        if partition(replay, &row.key).is_some() {
-            continue;
-        }
-        let Some(location) = overlap_key(fact) else {
-            continue;
-        };
-        if let Some(Some(destination)) = choices.get(&(
-            row.generation,
-            row.document.as_str(),
-            location,
-            fact.source != Source::Model,
-        )) {
-            inherited.insert(row.key.clone(), (*destination).into());
+        if let Some(destination) = choices.inherited(&fact) {
+            inherited.insert(row.key.clone(), destination.into());
         }
     }
     Ok(inherited)
@@ -961,7 +992,7 @@ fn remap_affected(
     for id in ids {
         let rows = by_basis(&tx.query_view(), &id)?;
         work.charge(rows.len())?;
-        let inherited = same_slot_partitions(&tx.query_view(), replay, &rows, skip)?;
+        let inherited = same_slot_partitions(&tx.query_view(), replay, &id, &rows, skip, work)?;
         for mut row in rows {
             if skip == Some(row.document.as_str()) && !row.deleted {
                 continue;
@@ -1011,44 +1042,26 @@ fn apply_document(
     retire_document_rows(tx, input.replay, &old, plan, work)?;
     let old: BTreeMap<_, _> = old.iter().map(|r| (&r.key, r)).collect();
     work.charge(plan.supports.len())?;
-    let inherited = input.replay.map(|r| {
-        // 同一已获胜的解释内若出现多项独立决定，不让代表的排序决定副证归属。
-        let mut by_group = BTreeMap::<_, Option<&str>>::new();
-        for (key, support) in &plan.supports {
-            if key.role != DIRECT {
-                continue;
-            }
-            let (Some(location), Some(destination)) = (overlap_key(support), partition(r, key))
-            else {
-                continue;
-            };
-            let choice = by_group
-                .entry((
-                    key.basis.as_str(),
-                    location,
-                    support.source == Source::Model,
-                ))
-                .or_insert(Some(destination));
-            if *choice != Some(destination) {
-                *choice = None;
+    let mut moves = BTreeMap::new();
+    if let Some(replay) = input.replay {
+        for key in plan.supports.keys() {
+            if key.role == DIRECT
+                && partition(replay, key).is_none()
+                && !moves.contains_key(key.basis.as_str())
+            {
+                let signed = signed_moves(&tx.query_view(), replay, &key.basis, work)?;
+                moves.insert(key.basis.as_str(), signed);
             }
         }
-        by_group
-    });
+    }
+    let choices: BTreeMap<_, _> = moves
+        .iter()
+        .map(|(basis, signed)| (*basis, SlotChoices::new(signed)))
+        .collect();
     for (key, support) in &plan.supports {
         let part = input.replay.and_then(|r| partition(r, key)).or_else(|| {
-            if key.role != DIRECT {
-                return None;
-            }
-            let location = overlap_key(support)?;
-            inherited
-                .as_ref()?
-                .get(&(
-                    key.basis.as_str(),
-                    location,
-                    support.source != Source::Model,
-                ))
-                .copied()
+            (key.role == DIRECT)
+                .then(|| choices.get(key.basis.as_str())?.inherited(support))
                 .flatten()
         });
         let endpoint = published_endpoint(tx, part.unwrap_or(key.basis.as_str()))?;
@@ -1393,6 +1406,33 @@ mod tests {
                 (mentions[4].id.as_str(), EntityType::Host),
             ])
         );
+    }
+
+    #[test]
+    fn ers_005_signed_moves_route_their_slot_even_after_the_mention_retires() {
+        let person = |n, source| fact(n, EntityType::Person, "测试甲", source);
+        let signed = || {
+            let mut fact = person(1, Source::Rule);
+            fact.retired = true;
+            fact
+        };
+        let moves = [(signed(), "ent_a")];
+        let choices = SlotChoices::new(&moves);
+        // 另一来源的副证、同一来源换了抽取器版本的提及，都跟着已签名的搬移走。
+        assert_eq!(choices.inherited(&person(2, Source::Model)), Some("ent_a"));
+        assert_eq!(choices.inherited(&person(3, Source::Rule)), Some("ent_a"));
+        let mut elsewhere = person(4, Source::Model);
+        elsewhere.span = Span { start: 10, end: 18 };
+        assert_eq!(choices.inherited(&elsewhere), None);
+
+        // 另一来源的决定优先；它自己有冲突时不选边。
+        let moves = [(signed(), "ent_a"), (person(5, Source::Model), "ent_b")];
+        let choices = SlotChoices::new(&moves);
+        assert_eq!(choices.inherited(&person(2, Source::Model)), Some("ent_a"));
+        assert_eq!(choices.inherited(&person(3, Source::Rule)), Some("ent_b"));
+        let moves = [(signed(), "ent_a"), (person(6, Source::Rule), "ent_b")];
+        let choices = SlotChoices::new(&moves);
+        assert_eq!(choices.inherited(&person(2, Source::Model)), None);
     }
 
     #[test]

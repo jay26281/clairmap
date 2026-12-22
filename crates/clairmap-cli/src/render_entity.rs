@@ -144,7 +144,11 @@ fn render_list(data: &Value) -> Option<String> {
         );
     }
     for entity in &result.items {
-        entity_summary(&mut out, entity);
+        entity_summary(
+            &mut out,
+            entity,
+            retirement(entity, result.projection.state),
+        );
     }
     write_cursor(&mut out, result.next_cursor.as_deref());
     Some(out)
@@ -153,8 +157,14 @@ fn render_list(data: &Value) -> Option<String> {
 fn render_show(data: &Value) -> Option<String> {
     let result: EntityShow = serde_json::from_value(data.clone()).ok()?;
     let mut out = projection_header(result.projection);
-    entity_summary(&mut out, &result.entity);
-    recovery_hint(&mut out, &result);
+    let mut retirement = retirement(&result.entity, result.projection.state);
+    if retirement == Retirement::Settled && result.evidence.iter().any(|item| !item.retired) {
+        retirement = Retirement::Unchecked;
+    }
+    entity_summary(&mut out, &result.entity, retirement);
+    if retirement == Retirement::Settled {
+        recovery_hint(&mut out, &result);
+    }
     if let Some(requested_id) = &result.requested_id {
         let _ = writeln!(out, "  请求的实体 ID：{}", safe_display(requested_id));
     }
@@ -216,46 +226,75 @@ fn render_show(data: &Value) -> Option<String> {
     Some(out)
 }
 
-/// 人工登记的实体没有别的来源可重建；提及还在时，重抽那一份资料会重新核对证据。
+/// 核心把“有一条证据变动、图谱还没追平”也标成退役。只有图谱最新、确实没有活证据才说退役。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retirement {
+    Active,
+    Unchecked,
+    Settled,
+}
+
+fn retirement(entity: &EntitySummary, state: ProjectionState) -> Retirement {
+    match (entity.retired, state) {
+        (false, _) => Retirement::Active,
+        (true, ProjectionState::Current) => Retirement::Settled,
+        (true, _) => Retirement::Unchecked,
+    }
+}
+
+/// 人工登记与人工拆出的实体没有别的来源可重建；提及还在时，重抽那一份资料会重新核对证据。
+/// 证据不可用表示资料已换过解析结果，提及是另一批，重抽认不回来。
 fn recovery_hint(out: &mut String, shown: &EntityShow) {
-    if !shown.entity.retired || shown.entity.identity_kind != EntityIdentityKind::ManualSoft {
+    let registered = shown.entity.identity_kind == EntityIdentityKind::ManualSoft;
+    if !registered && shown.entity.identity_kind != EntityIdentityKind::ManualPartition {
         return;
     }
-    let documents: std::collections::BTreeSet<_> = shown
-        .evidence
-        .iter()
-        .map(|item| item.document_id.as_str())
-        .collect();
-    if documents.is_empty() {
-        return;
+    let mut documents = std::collections::BTreeMap::<_, bool>::new();
+    for item in &shown.evidence {
+        *documents.entry(item.document_id.as_str()).or_default() |= !item.unavailable;
     }
-    out.push_str("  资料没改过、提及还在的，重抽这份资料可以找回：\n");
-    for document in documents {
+    let of = |same_parse: bool| {
+        documents
+            .iter()
+            .filter(move |(_, same)| **same == same_parse)
+            .map(|(document, _)| safe_display(document))
+    };
+    if of(true).next().is_some() {
+        out.push_str(
+            "  内容没改过、提及还在的，重抽下面的资料可以找回；抽取被截断的，重抽可能没用：\n",
+        );
+        for document in of(true) {
+            let _ = writeln!(out, "    clairmap extract run --doc {document}");
+        }
+    }
+    for document in of(false) {
         let _ = writeln!(
             out,
-            "    clairmap extract run --doc {}",
-            safe_display(document)
+            "  资料 {document} 已重新解析，由此造成的退役用 extract run 恢复不了{}。",
+            if registered {
+                "，目前也不能重新登记"
+            } else {
+                ""
+            },
         );
     }
 }
 
-fn entity_summary(out: &mut String, entity: &EntitySummary) {
+fn entity_summary(out: &mut String, entity: &EntitySummary, retirement: Retirement) {
     let _ = writeln!(
         out,
         "实体 {} {}（{}）{}：{}",
         safe_display(&entity.id),
         entity.entity_type.name_zh(),
         identity_text(entity.identity_kind, entity.canon_v),
-        retired_label(entity.retired),
+        retired_label(retirement == Retirement::Settled),
         safe_display(&entity.label),
     );
-    let state = if entity.retired {
-        format!(
-            "已退役，没有有效证据（人工状态：{}）",
-            state_label(entity.state)
-        )
-    } else {
-        state_label(entity.state).to_string()
+    let label = state_label(entity.state);
+    let state = match retirement {
+        Retirement::Active => label.to_string(),
+        Retirement::Unchecked => format!("图谱待更新，证据待核对（人工状态：{label}）"),
+        Retirement::Settled => format!("已退役，没有有效证据（人工状态：{label}）"),
     };
     write_meta(
         out,
@@ -500,7 +539,24 @@ mod tests {
 
     #[test]
     fn ers_005_retired_entity_says_so_and_names_the_recovery_command() {
-        let render = |kind: &str, retired: bool| {
+        // 每条证据：资料、是否退役、是否已换过解析结果。
+        let show = |kind: &str, retired: bool, state: &str, evidence: &[(&str, bool, bool)]| {
+            let evidence: Vec<_> = evidence
+                .iter()
+                .map(|(document, retired, unavailable)| {
+                    json!({
+                        "mention_id": "men_1",
+                        "document_id": document,
+                        "parts": [],
+                        "role": "direct",
+                        "source": "model",
+                        "evidence_generation": 1,
+                        "payload_revision": {"wall_ms": 100, "counter": 3},
+                        "retired": retired,
+                        "unavailable": unavailable,
+                    })
+                })
+                .collect();
             text(
                 "entity.show",
                 &json!({
@@ -512,35 +568,55 @@ mod tests {
                         "state": "confirmed",
                         "sources": ["model", "human"],
                         "confidence": 1.0,
-                        "evidence_count": 1,
+                        "evidence_count": evidence.len(),
                         "retired": retired,
                     },
-                    "evidence": [{
-                        "mention_id": "men_1",
-                        "document_id": "doc_1",
-                        "parts": [],
-                        "role": "direct",
-                        "source": "model",
-                        "evidence_generation": 1,
-                        "payload_revision": {"wall_ms": 100, "counter": 3},
-                        "retired": retired,
-                        "unavailable": false,
-                    }],
+                    "evidence": evidence,
                     "aliases": [],
                     "members": [],
-                    "projection": {"state": "current"},
+                    "projection": {"state": state},
                 }),
             )
         };
         let command = "clairmap extract run --doc doc_1";
-        let out = render("manual_soft", true);
-        assert!(out.contains("状态：已退役，没有有效证据（人工状态：已确认）"));
-        assert!(out.contains(command));
-        let live = render("manual_soft", false);
+        let settled = "状态：已退役，没有有效证据（人工状态：已确认）";
+        let gone = [("doc_1", true, false)];
+        for kind in ["manual_soft", "manual_partition"] {
+            let out = show(kind, true, "current", &gone);
+            assert!(out.contains(settled) && out.contains(command));
+            assert!(out.contains("抽取被截断的，重抽可能没用"));
+            assert!(!out.contains("重新解析"));
+        }
+        let live = show("manual_soft", false, "current", &[("doc_1", false, false)]);
         assert!(live.contains("状态：已确认；"));
         assert!(!live.contains("退役") && !live.contains(command));
         // 自动身份随抽取重建，不给找回命令。
-        assert!(!render("deterministic", true).contains(command));
+        assert!(!show("deterministic", true, "current", &gone).contains(command));
+
+        // 重新解析造成的退役，命令恢复不了，不给命令。
+        let reparsed = show("manual_soft", true, "current", &[("doc_1", true, true)]);
+        assert!(reparsed.contains(settled) && !reparsed.contains(command));
+        assert!(reparsed.contains(
+            "资料 doc_1 已重新解析，由此造成的退役用 extract run 恢复不了，目前也不能重新登记。"
+        ));
+        let mixed = show(
+            "manual_soft",
+            true,
+            "current",
+            &[("doc_1", true, false), ("doc_2", true, true)],
+        );
+        assert!(mixed.contains(command) && mixed.contains("资料 doc_2 已重新解析"));
+        assert!(!mixed.contains("--doc doc_2"));
+
+        // 图谱没追平，或另有活证据：不说没有证据，也不给命令。
+        let unchecked = "状态：图谱待更新，证据待核对（人工状态：已确认）";
+        for state in ["pending", "backfill_required", "failed"] {
+            let out = show("manual_soft", true, state, &gone);
+            assert!(out.contains(unchecked) && !out.contains(command), "{state}");
+        }
+        let other = [("doc_1", true, false), ("doc_2", false, false)];
+        let out = show("manual_soft", true, "current", &other);
+        assert!(out.contains(unchecked) && !out.contains(command));
     }
 
     #[test]

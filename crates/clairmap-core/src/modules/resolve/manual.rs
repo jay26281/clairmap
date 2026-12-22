@@ -869,6 +869,17 @@ fn independent(m: &GraphMention) -> bool {
             .any(|p| matches!(p.name.as_str(), "bind_group" | "bind_role" | "nested_rel"))
 }
 
+/// 已发布的投影里，这个基础身份是否还有没退役的支持。
+fn supported(view: &Query<'_>, basis: &str) -> Result<bool> {
+    Ok(view
+        .query_opt(
+            "SELECT 1 FROM ers_entity_mention WHERE basis_entity_id=?1 AND deleted=0 LIMIT 1",
+            &[basis.into()],
+            |r| r.get_i64(0),
+        )?
+        .is_some())
+}
+
 fn source_peer(a: &GraphMention, b: &GraphMention) -> bool {
     matches!(
         (a.source, b.source),
@@ -918,10 +929,13 @@ fn current_group(
 /// 首次搬移的支持须在原身份的见证里。人工身份只记登记时的修订，提及后来只换了修订的，
 /// 返回要补进这次决定的当前见证；重放因此仍按完全相等核对，不需要知道本机的当前修订。
 /// 一个槽搬过一次就有前序操作，不再走到这里，所以每个槽至多补一条。
+/// `late` 指这条提及在原身份里没有任何见证，只是跟着同一格里有见证的提及归进来的：
+/// 登记之后才出现，不是数据对不上。
 pub(super) fn moved_witness(
     basis: &DecisionIdentity,
     moved: &DecisionSupportMove,
     fact: &GraphMention,
+    late: impl Fn(&str) -> bool,
 ) -> Result<Option<DecisionIdentitySupport>> {
     let mut witnesses = basis.supports.iter().filter(|s| s.role == moved.role);
     if witnesses.clone().any(|s| s.evidence == moved.evidence) {
@@ -937,6 +951,15 @@ pub(super) fn moved_witness(
             role: moved.role.clone(),
             evidence: moved.evidence.clone(),
         }));
+    }
+    if basis.identity_kind == EntityIdentityKind::ManualSoft
+        && !basis
+            .supports
+            .iter()
+            .any(|s| s.evidence.mention_id == fact.id)
+        && basis.supports.iter().any(|s| late(&s.evidence.mention_id))
+    {
+        return Err(Error::UnregisteredEvidence);
     }
     Err(Error::Integrity)
 }
@@ -1074,11 +1097,19 @@ fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Re
                 .iter_mut()
                 .find(|i| i.id == m.basis_entity_id)
                 .ok_or(Error::Integrity)?;
-            if let Some(witness) = moved_witness(basis, m, &facts[&m.evidence.mention_id])? {
-                basis.supports.push(witness);
-            }
+            let fact = &facts[&m.evidence.mention_id];
+            let witness = moved_witness(basis, m, fact, |registered| {
+                facts
+                    .get(registered)
+                    .is_some_and(|peer| source_peer(peer, fact))
+            })?;
+            basis.supports.extend(witness);
         }
         moves.push(m.clone());
+    }
+    // 见证只增不减，补完仍须在冻结上限内，否则签下去以后这一方再也冻结不了。
+    if original.iter().map(|i| 1 + i.supports.len()).sum::<usize>() > MAX_FROZEN {
+        return Err(Error::Budget);
     }
     if moves.is_empty() || moves.len() >= locations.len() {
         return Err(Error::Conflict);
@@ -1274,7 +1305,10 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                 replay
                     .registrations
                     .contains_key(&(m.id.clone(), "direct".into()))
-            }) || replay.identities.values().any(|basis| {
+            }) {
+                return Err(Error::Conflict);
+            }
+            for basis in replay.identities.values().filter(|basis| {
                 matches!(
                     basis.identity_kind,
                     EntityIdentityKind::AnchoredSoft | EntityIdentityKind::RecordScoped
@@ -1286,7 +1320,13 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                             && group.iter().any(|m| same_payload(&s.evidence, m))
                     })
             }) {
-                return Err(Error::Conflict);
+                // 已退役的记录范围身份让得出这条提及：登记优先于记录角色，角色以后恢复也只发布登记的那一个。
+                // 锚定身份另按标识发布，不看登记，退役后让出会在标识恢复时变成两个。
+                if basis.identity_kind == EntityIdentityKind::AnchoredSoft
+                    || supported(view, &basis.id)?
+                {
+                    return Err(Error::Conflict);
+                }
             }
             if group.len() > MAX_FROZEN {
                 return Err(Error::Budget);
