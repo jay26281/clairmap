@@ -1,0 +1,28 @@
+{
+  "$id": "urn:clairmap:schema:cli.llm-dictionary-undo-upgrade-params:v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "撤回一个项目的升级停用，需要确认。",
+  "properties": {
+    "if_plan": {
+      "description": "交互确认固定的恢复计划，不含词条原文。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "yes": {
+      "default": false,
+      "type": "boolean"
+    }
+  },
+  "title": "LlmDictionaryUndoUpgradeParams",
+  "type": "object"
+}

@@ -172,6 +172,8 @@ pub(crate) fn switch_model_source(
     is_note: bool,
 ) -> Result<(), SqlError> {
     use crate::modules::{extract, graph, llm};
+    extract::plan_model_dictionary_deletion(&tx.query_view(), std::iter::once(document))?
+        .apply(tx)?;
     ingest::advance_epoch(tx, document)?;
     llm::cancel_document(tx, document)?;
     if extract::retire_previous_model_source(tx, document, is_note)? {

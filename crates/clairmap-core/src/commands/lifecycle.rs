@@ -15,7 +15,7 @@ use super::{
     YES_ARG,
 };
 use crate::Engine;
-use crate::infra::db::{AuditDetail, DbError, OpSpec, SqlError, Tx, hex_lower};
+use crate::infra::db::{AuditDetail, DbError, OpSpec, Query, SqlError, Tx, hex_lower};
 use crate::infra::ids::{HmacIds, is_uuid_v7};
 use crate::modules::{
     extract, graph, ingest, llm, note, parse,
@@ -142,6 +142,72 @@ fn pinned_plan(provided: Option<&str>, actual: String) -> Result<String, IngestE
     Ok(actual)
 }
 
+/// 确认戳绑定资料注销范围和当时将停用的词条。只允许停用集合缩小。
+/// 词条的匹配键是资料内容，戳里只放现有 ID 派生接口给出的不透明标识。
+fn pinned_document_plan(
+    session: &ProjectSession,
+    id: &str,
+    plan: &RemovalPlan,
+    dictionary: &extract::ModelDictionaryDeletion,
+    provided: Option<&str>,
+) -> Result<String, IngestError> {
+    pinned_model_term_plan(
+        session,
+        ("document", "doc-delete-model-term"),
+        id,
+        plan,
+        dictionary.stopping(),
+        provided,
+    )
+}
+
+/// 冻结停用词条集合。戳经项目密钥绑定命令和目标，确认后只接受原集合的子集。
+pub(super) fn pinned_model_term_plan<'a>(
+    session: &ProjectSession,
+    (action, term_label): (&str, &str),
+    id: &str,
+    plan: &impl serde::Serialize,
+    stopping: impl Iterator<Item = (&'a str, &'a str)>,
+    provided: Option<&str>,
+) -> Result<String, IngestError> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use std::collections::BTreeSet;
+
+    let ids = HmacIds::new(session.keys.id_key());
+    let current: BTreeSet<_> = stopping
+        .map(|(kind, key)| {
+            ids.labelled(
+                term_label,
+                &[id.as_bytes(), kind.as_bytes(), key.as_bytes()],
+            )
+        })
+        .collect::<Result<_, _>>()?;
+
+    if let Some(stamp) = provided {
+        let (tag, encoded) = stamp.split_once('.').ok_or_else(plan_changed)?;
+        if encoded.len() > extract::MODEL_DICTIONARY_STOP_LIMIT * 44
+            || plan_stamp(session, action, id, &(plan, encoded))? != tag
+        {
+            return Err(plan_changed());
+        }
+        let bytes = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|_| plan_changed())?;
+        let (approved, remainder) = bytes.as_chunks::<32>();
+        if !remainder.is_empty()
+            || current
+                .iter()
+                .any(|key| approved.binary_search(key).is_err())
+        {
+            return Err(plan_changed());
+        }
+        return Ok(stamp.to_owned());
+    }
+    let encoded = URL_SAFE_NO_PAD.encode(current.into_iter().flatten().collect::<Vec<_>>());
+    let tag = plan_stamp(session, action, id, &(plan, &encoded))?;
+    Ok(format!("{tag}.{encoded}"))
+}
+
 fn parse_confirmation<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, CommandError> {
     serde_json::from_value(params.clone()).map_err(|_| CommandError::usage("删除命令参数无效"))
 }
@@ -154,14 +220,18 @@ fn confirm_document(engine: &Engine, params: &Value) -> Result<Confirmation, Com
         params.project.as_deref(),
         AuditAction::DocumentDelete,
     )?;
-    let (id, plan) = document_plan(&session, &params.document, params.if_plan.is_some())
-        .map_err(ingest_error)?;
-    let stamp = plan_stamp(&session, "document", &id, &plan).map_err(ingest_error)?;
-    params.if_plan = Some(pinned_plan(params.if_plan.as_deref(), stamp).map_err(ingest_error)?);
+    let (id, plan, dictionary) =
+        document_plan(&session, &params.document, params.if_plan.is_some())
+            .map_err(ingest_error)?;
+    params.if_plan = Some(
+        pinned_document_plan(&session, &id, &plan, &dictionary, params.if_plan.as_deref())
+            .map_err(ingest_error)?,
+    );
     let text = format!(
-        "将注销文档 {id} 的文件出处。涉及 {} 份资料，其中 {} 份有保留引用。\n         注销后无法从产品恢复。外部原文件及父容器内的字节保留。",
+        "将注销文档 {id} 的文件出处。涉及 {} 份资料，其中 {} 份有保留引用。\n         从这份资料收进模型词表的 {} 条词条将停用。\n         注销后无法从产品恢复。外部原文件及父容器内的字节保留。",
         plan.documents(),
-        plan.retained()
+        plan.retained(),
+        dictionary.stopped(),
     );
     params.document = id;
     params.project = Some(session.id.clone());
@@ -175,15 +245,28 @@ fn document_plan(
     session: &ProjectSession,
     selector: &str,
     pinned: bool,
-) -> Result<(String, RemovalPlan), IngestError> {
+) -> Result<(String, RemovalPlan, extract::ModelDictionaryDeletion), IngestError> {
     session.db.read(|view| {
         let result = (|| {
             let id = ingest::search_resolve_document(view, selector)?;
             let plan = ingest::file_removal(view, &id)?;
-            Ok((id, plan))
+            let dictionary = dictionary_deletion(view, &plan)?;
+            Ok((id, plan, dictionary))
         })();
         Ok(current_plan(result, pinned))
     })?
+}
+
+fn dictionary_deletion(
+    view: &Query<'_>,
+    plan: &RemovalPlan,
+) -> Result<extract::ModelDictionaryDeletion, SqlError> {
+    extract::plan_model_dictionary_deletion(
+        view,
+        plan.dispositions()
+            .filter(|(_, visibility, _)| *visibility != DocumentVisibility::Current)
+            .map(|(document, _, _)| document),
+    )
 }
 
 fn current_plan<T>(result: Result<T, IngestError>, pinned: bool) -> Result<T, IngestError> {
@@ -209,18 +292,23 @@ fn delete_document(
     )?;
     let lock = mutation_lock(engine, &session, AuditAction::DocumentDelete)?;
     let run = || -> Result<_, IngestError> {
-        let (id, plan) = document_plan(&session, &params.document, params.if_plan.is_some())?;
-        let stamp = pinned_plan(
-            params.if_plan.as_deref(),
-            plan_stamp(&session, "document", &id, &plan)?,
-        )?;
+        let (id, plan, dictionary) =
+            document_plan(&session, &params.document, params.if_plan.is_some())?;
+        let stamp =
+            pinned_document_plan(&session, &id, &plan, &dictionary, params.if_plan.as_deref())?;
         let result = session.db.write(
             OpSpec::new(AuditAction::DocumentDelete, session.via).target(&id),
             |tx| {
-                let plan = current_plan(ingest::file_removal(&tx.query_view(), &id), true)?;
-                pinned_plan(Some(&stamp), plan_stamp(&session, "document", &id, &plan)?)?;
-                let mut result = apply(tx, &plan, true)?;
+                let view = tx.query_view();
+                let plan = current_plan(ingest::file_removal(&view, &id), true)?;
+                let dictionary = dictionary_deletion(&view, &plan)?;
+                pinned_document_plan(&session, &id, &plan, &dictionary, Some(&stamp))?;
+                let mut result = apply(tx, &plan, true, &dictionary)?;
                 result.document_id = Some(id.clone());
+                result.model_dictionary_stopped = Some(dictionary.stopped());
+                result.model_dictionary_unknown = Some(dictionary.unknown);
+                result.model_dictionary_notice =
+                    extract::model_dictionary_unknown_sources(&tx.query_view(), &session.id)?;
                 tx.set_detail(delete_detail(&result));
                 Ok::<_, IngestError>(result)
             },
@@ -298,8 +386,9 @@ pub(super) fn delete_note(
             |tx| {
                 let plan = current_plan(note::note_removal(&tx.query_view(), id), true)?;
                 pinned_plan(Some(&stamp), plan_stamp(&session, "note", id, &plan)?)?;
+                let dictionary = dictionary_deletion(&tx.query_view(), &plan.plan)?;
                 plan.retire(tx, id)?;
-                let mut result = apply(tx, &plan.plan, false)?;
+                let mut result = apply(tx, &plan.plan, false, &dictionary)?;
                 result.note_id = Some(id.clone());
                 result.versions = plan.versions() as u64;
                 tx.set_detail(delete_detail(&result));
@@ -315,24 +404,37 @@ pub(super) fn delete_note(
 }
 
 fn delete_detail(result: &DeleteResult) -> AuditDetail {
-    AuditDetail::new()
+    let detail = AuditDetail::new()
         .count("versions", result.versions)
         .count("provenances", result.provenances)
         .count("deleted", result.deleted)
         .count("retained", result.retained)
         .count("retained_for_note", result.retained_for_note)
-        .count("gc_pending", result.gc_pending)
+        .count("gc_pending", result.gc_pending);
+    if let (Some(stopped), Some(unknown)) = (
+        result.model_dictionary_stopped,
+        result.model_dictionary_unknown,
+    ) {
+        detail
+            .count("model_dictionary_stopped", stopped)
+            .count("model_dictionary_unknown", unknown)
+    } else {
+        detail
+    }
 }
 
 pub(super) fn retire_for_edit(tx: &mut Tx<'_>, plan: &RemovalPlan) -> Result<(), SqlError> {
-    apply(tx, plan, false).map(|_| ())
+    let dictionary = dictionary_deletion(&tx.query_view(), plan)?;
+    apply(tx, plan, false, &dictionary).map(|_| ())
 }
 
 fn apply(
     tx: &mut Tx<'_>,
     plan: &RemovalPlan,
     suppress_members: bool,
+    dictionary: &extract::ModelDictionaryDeletion,
 ) -> Result<DeleteResult, SqlError> {
+    dictionary.apply(tx)?;
     let mut result = DeleteResult {
         note_id: None,
         document_id: None,
@@ -342,6 +444,9 @@ fn apply(
         retained: 0,
         retained_for_note: 0,
         gc_pending: 0,
+        model_dictionary_stopped: None,
+        model_dictionary_unknown: None,
+        model_dictionary_notice: None,
     };
     let removed_notes = plan.removed_note_origins();
     for (document, visibility, retained_for_note) in plan.dispositions() {
