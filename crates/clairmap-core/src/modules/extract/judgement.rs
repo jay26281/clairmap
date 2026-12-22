@@ -9,10 +9,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{ExtractCommit, commit, relaxed::RelaxVerdict, store};
-use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_set};
-use crate::modules::llm::{
-    HIT_JUDGE_CONTEXT_BYTES, HIT_JUDGE_LABEL_CHARS, HIT_JUDGE_TEMPLATE_REVISION,
-};
+use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_keys, meta_set};
+use crate::modules::llm::{HIT_JUDGE_LABEL_CHARS, HIT_JUDGE_TEMPLATE_REVISION, judge_window};
 use crate::modules::parse;
 
 const MAX_ENTRIES: usize = 4096;
@@ -22,6 +20,9 @@ struct Entry {
     task: String,
     verdict: RelaxVerdict,
     stamp: i64,
+    /// 判断时的模板修订。修订 2 及更早写下的条目没有这一项，读作空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<u32>,
 }
 
 pub(super) struct Cache(BTreeMap<String, Entry>);
@@ -30,8 +31,10 @@ pub(crate) fn model_revision(config: &str, tested: Option<i64>) -> String {
     format!("{config}:{}", tested.unwrap_or_default())
 }
 
+const META_PREFIX: &str = "ext_hit_judgement_cache_v1:";
+
 fn meta_key(doc: &str) -> String {
-    format!("ext_hit_judgement_cache_v1:{doc}")
+    format!("{META_PREFIX}{doc}")
 }
 
 pub(super) struct ContextBlock {
@@ -39,26 +42,52 @@ pub(super) struct ContextBlock {
     header: Option<String>,
 }
 
+/// 当前修订的指纹。窗口与发给模型的上下文同一个取法：改了相邻行不影响，改了本行就对不上。
 fn fingerprint(context: &ContextBlock, raw: &str, span: Span, rule: &str) -> Option<String> {
-    let block = &context.block;
-    let (start, end) = (span.start as usize, span.end as usize);
     // 复合提及的原值还含附加区间。主块只提供判断窗口，完整原值单独入摘要。
-    block.text.get(start..end)?;
-    let mut left = start.saturating_sub(HIT_JUDGE_CONTEXT_BYTES);
-    let mut right = end
-        .saturating_add(HIT_JUDGE_CONTEXT_BYTES)
-        .min(block.text.len());
-    while !block.text.is_char_boundary(left) {
+    let window = judge_window(&context.block.text, span.start as usize, span.end as usize)?;
+    digest(
+        context,
+        HIT_JUDGE_TEMPLATE_REVISION,
+        [window.cut_before, window.cut_after],
+        [rule, raw, window.before, window.after],
+    )
+}
+
+/// 修订 2 的指纹，窗口跨行。只用来认出升级前留下的判断，好提示重跑；不据它沿用，也不再写入。
+fn legacy_fingerprint(context: &ContextBlock, raw: &str, span: Span, rule: &str) -> Option<String> {
+    const REVISION: u32 = 2;
+    const BYTES: usize = 60;
+    let text = context.block.text.as_str();
+    let (start, end) = (span.start as usize, span.end as usize);
+    text.get(start..end)?;
+    let mut left = start.saturating_sub(BYTES);
+    let mut right = end.saturating_add(BYTES).min(text.len());
+    while !text.is_char_boundary(left) {
         left += 1;
     }
-    while !block.text.is_char_boundary(right) {
+    while !text.is_char_boundary(right) {
         right -= 1;
     }
+    digest(
+        context,
+        REVISION,
+        [left > 0, right < text.len()],
+        [rule, raw, &text[left..start], &text[end..right]],
+    )
+}
+
+fn digest(
+    context: &ContextBlock,
+    revision: u32,
+    cut: [bool; 2],
+    [rule, raw, before, after]: [&str; 4],
+) -> Option<String> {
     let mut h = Sha256::new();
     h.update(b"clairmap/hit-judgement/v1\0");
-    h.update(HIT_JUDGE_TEMPLATE_REVISION.to_be_bytes());
-    h.update([u8::from(left > 0), u8::from(right < block.text.len())]);
-    let mut kind = serde_json::to_value(&block.kind).ok()?;
+    h.update(revision.to_be_bytes());
+    h.update(cut.map(u8::from));
+    let mut kind = serde_json::to_value(&context.block.kind).ok()?;
     kind.sort_all_objects();
     let kind = kind.to_string();
     for part in [
@@ -66,8 +95,8 @@ fn fingerprint(context: &ContextBlock, raw: &str, span: Span, rule: &str) -> Opt
         kind.as_str(),
         context.header.as_deref().unwrap_or_default(),
         raw,
-        &block.text[left..start],
-        &block.text[end..right],
+        before,
+        after,
     ] {
         h.update((part.len() as u64).to_be_bytes());
         h.update(part.as_bytes());
@@ -94,7 +123,7 @@ pub(super) fn blocks(
     doc: &str,
     generation: u32,
     mut ids: HashSet<&str>,
-) -> Result<HashMap<String, ContextBlock>, SqlError> {
+) -> Result<Blocks, SqlError> {
     use clairmap_contracts::ir::BlockKind;
     let mut found = HashMap::new();
     let mut headers = HashMap::new();
@@ -153,9 +182,64 @@ impl Cache {
                     task: task.into(),
                     verdict,
                     stamp,
+                    revision: Some(HIT_JUDGE_TEMPLATE_REVISION),
                 },
             );
         }
+    }
+
+    /// 有没有旧修订留下的条目。没有时不必读块、算指纹。
+    pub(super) fn has_legacy(&self) -> bool {
+        self.0
+            .values()
+            .any(|entry| entry.revision != Some(HIT_JUDGE_TEMPLATE_REVISION))
+    }
+
+    /// 一个指纹下最近的判断，不分模型配置。
+    fn latest(&self, key: &str) -> Option<RelaxVerdict> {
+        let prefix = format!("{key}:");
+        self.0
+            .range(prefix.clone()..)
+            .take_while(|(key, _)| key.starts_with(&prefix))
+            .max_by_key(|(_, entry)| entry.stamp)
+            .map(|(_, entry)| entry.verdict)
+    }
+
+    /// 这一处只有旧修订的判断、还没有新判断时，返回旧判断。
+    fn outdated(&self, blocks: &Blocks, spot: &Spot) -> Option<RelaxVerdict> {
+        let block = blocks.get(&spot.block)?;
+        let old = self.latest(&legacy_fingerprint(
+            block, &spot.raw, spot.span, &spot.rule,
+        )?)?;
+        let new = fingerprint(block, &spot.raw, spot.span, &spot.rule)?;
+        self.latest(&new).is_none().then_some(old)
+    }
+
+    /// 删掉已经有新判断接替的旧条目。`spots` 是这份资料当前的全部同类命中：
+    /// 还有一处没重判、又对着同一个旧条目的，条目留下，提示不能提前消失。
+    /// 只在写入新判断的事务里调用，重抽、失败与取消都不经过这里。
+    pub(super) fn retire_legacy(&mut self, blocks: &Blocks, spots: &[Spot]) {
+        let (mut replaced, mut waiting) = (HashSet::new(), HashSet::new());
+        for spot in spots {
+            let Some(block) = blocks.get(&spot.block) else {
+                continue;
+            };
+            let (Some(old), Some(new)) = (
+                legacy_fingerprint(block, &spot.raw, spot.span, &spot.rule),
+                fingerprint(block, &spot.raw, spot.span, &spot.rule),
+            ) else {
+                continue;
+            };
+            if self.latest(&new).is_some() {
+                replaced.insert(old);
+            } else {
+                waiting.insert(old);
+            }
+        }
+        self.0.retain(|key, _| {
+            let key = key.split(':').next().unwrap_or_default();
+            !replaced.contains(key) || waiting.contains(key)
+        });
     }
 
     pub(super) fn get<'a>(
@@ -185,6 +269,110 @@ impl Cache {
         let encoded = serde_json::to_string(&self.0).map_err(|_| SqlError::row_shape(0))?;
         meta_set(tx, &meta_key(doc), &encoded)?;
         Ok(())
+    }
+}
+
+pub(super) type Blocks = HashMap<String, ContextBlock>;
+
+/// 当前的一处命中，够算指纹。带原值，不实现 `Debug`。
+pub(super) struct Spot {
+    pub(super) block: String,
+    pub(super) raw: String,
+    pub(super) span: Span,
+    pub(super) rule: String,
+    /// 模型判断现在还作用在这一处上。
+    pub(super) applied: bool,
+}
+
+fn strict_spots(view: &Query<'_>, doc: &str) -> Result<Vec<Spot>, SqlError> {
+    use clairmap_contracts::extract_cmd::ConfidenceSignal;
+    use clairmap_contracts::ontology::AttributePair;
+    let mut spots = Vec::new();
+    for hit in store::rule_hit_rows(view, doc)? {
+        let Some(rule) = hit.rule else { continue };
+        let attrs: Vec<AttributePair> =
+            serde_json::from_str(&hit.attributes).map_err(|_| SqlError::row_shape(0))?;
+        spots.push(Spot {
+            block: hit.block_id,
+            raw: hit.raw,
+            span: Span {
+                start: u32::try_from(hit.span_start).map_err(|_| SqlError::row_shape(0))?,
+                end: u32::try_from(hit.span_end).map_err(|_| SqlError::row_shape(0))?,
+            },
+            rule,
+            applied: clairmap_rules::engine::confidence::explain(&attrs, hit.confidence as f32)
+                .contributions
+                .iter()
+                .any(|c| c.signal == ConfidenceSignal::Model),
+        });
+    }
+    Ok(spots)
+}
+
+/// 一份资料里还等着重判的旧判断。
+#[derive(Default)]
+pub(super) struct Outdated {
+    /// 只有旧判断的命中数。
+    pub(super) hits: u64,
+    /// 其中已经退回未判断的。
+    pub(super) unjudged: u64,
+    /// 退回的里面，原先判真、现在因此不再发布的放宽命中。
+    pub(super) unpublished: u64,
+    /// 还有旧判断在起作用，要先重抽。
+    pub(super) in_use: bool,
+}
+
+fn outdated_document(view: &Query<'_>, doc: &str) -> Result<Outdated, SqlError> {
+    let mut out = Outdated::default();
+    let cache = read(view, doc)?;
+    if !cache.has_legacy() || !crate::modules::ingest::search_document(view, doc)? {
+        return Ok(out);
+    }
+    let Some(head) = parse::current_ir(view, doc)? else {
+        return Ok(out);
+    };
+    let strict = strict_spots(view, doc)?;
+    let relaxed = super::relaxed::spots(view, doc)?;
+    let ids = strict.iter().chain(&relaxed).map(|s| s.block.as_str());
+    let blocks = blocks(view, doc, head.generation, ids.collect())?;
+    for spot in &strict {
+        let Some(verdict) = cache.outdated(&blocks, spot) else {
+            continue;
+        };
+        out.hits += 1;
+        out.in_use |= spot.applied;
+        // “拿不准”本来就不动分数，没有可退回的。
+        out.unjudged += u64::from(!spot.applied && verdict != RelaxVerdict::Uncertain);
+    }
+    for spot in &relaxed {
+        let Some(verdict) = cache.outdated(&blocks, spot) else {
+            continue;
+        };
+        out.hits += 1;
+        out.in_use |= spot.applied;
+        out.unjudged += u64::from(!spot.applied);
+        out.unpublished += u64::from(!spot.applied && verdict == RelaxVerdict::True);
+    }
+    Ok(out)
+}
+
+/// 逐份资料列出还等着重判的旧判断，按资料 ID 排。只看留有判断缓存的资料。
+pub(super) fn outdated(view: &Query<'_>) -> Result<Vec<(String, Outdated)>, SqlError> {
+    const PAGE: u32 = 512;
+    let mut found = Vec::new();
+    let mut after = META_PREFIX.to_owned();
+    loop {
+        let keys = meta_keys(view, META_PREFIX, &after, PAGE)?;
+        for doc in keys.iter().filter_map(|key| key.strip_prefix(META_PREFIX)) {
+            let state = outdated_document(view, doc)?;
+            if state.hits > 0 {
+                found.push((doc.to_owned(), state));
+            }
+        }
+        match keys.last() {
+            Some(last) if keys.len() == PAGE as usize => after.clone_from(last),
+            _ => return Ok(found),
+        }
     }
 }
 
@@ -322,6 +510,12 @@ pub(crate) fn apply_strict(
         encoded.sort_all_objects();
         changed += store::set_column_score(tx, &hit.id, score, &encoded.to_string())?;
     }
+    if cache.has_legacy() {
+        let view = tx.query_view();
+        let spots = strict_spots(&view, doc)?;
+        let ids = spots.iter().map(|s| s.block.as_str()).collect();
+        cache.retire_legacy(&self::blocks(&view, doc, generation, ids)?, &spots);
+    }
     cache.save(tx, doc)?;
     if changed > 0 {
         // 仍是同一次规则发布。更新原分区修订，不收回放宽结果。
@@ -369,6 +563,175 @@ pub(super) fn replay_strict<'a>(
         }
     }
     Ok(replay)
+}
+
+/// 把一份资料的判断缓存改写成修订 2 留下的样子：旧指纹，条目不带修订号。返回改写的条数。
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn age_for_test(tx: &mut Tx<'_>, doc: &str) -> Result<usize, SqlError> {
+    let view = tx.query_view();
+    let generation = parse::current_ir(&view, doc)?
+        .expect("已有解析结果")
+        .generation;
+    let mut spots = strict_spots(&view, doc)?;
+    spots.extend(super::relaxed::spots(&view, doc)?);
+    let ids = spots.iter().map(|s| s.block.as_str()).collect();
+    let blocks = blocks(&view, doc, generation, ids)?;
+    let cache = read(&view, doc)?;
+    let mut old = BTreeMap::new();
+    for spot in &spots {
+        let block = &blocks[&spot.block];
+        let new = fingerprint(block, &spot.raw, spot.span, &spot.rule).expect("新指纹");
+        let key = legacy_fingerprint(block, &spot.raw, spot.span, &spot.rule).expect("旧指纹");
+        for (name, entry) in cache.0.range(format!("{new}:")..format!("{new};")) {
+            let entry = Entry {
+                revision: None,
+                ..entry.clone()
+            };
+            old.insert(name.replacen(&new, &key, 1), entry);
+        }
+    }
+    let count = old.len();
+    Cache(old).save(tx, doc)?;
+    Ok(count)
+}
+
+#[cfg(test)]
+fn fixture_block(text: &str) -> ContextBlock {
+    ContextBlock {
+        block: parse::IrBlock {
+            seq: 0,
+            block_id: "fixture".into(),
+            parent_seq: None,
+            kind: clairmap_contracts::ir::BlockKind::Paragraph,
+            text: text.into(),
+            locator: Default::default(),
+            hidden: None,
+            origin: clairmap_contracts::ir::TextOrigin::Native,
+            confidence: None,
+        },
+        header: None,
+    }
+}
+
+#[cfg(test)]
+fn fixture_spot(text: &str) -> Spot {
+    let start = text.find("Fiction123").expect("夹具里的值") as u32;
+    Spot {
+        block: "fixture".into(),
+        raw: "Fiction123".into(),
+        span: Span {
+            start,
+            end: start + 10,
+        },
+        rule: "rule/a".into(),
+        applied: false,
+    }
+}
+
+/// 改了相邻行，旧判断照用；改了本行，就不能用。发出去的上下文同一个取法。
+#[cfg(test)]
+#[test]
+fn llm_006_judgement_fingerprint_follows_only_the_line_of_the_hit() {
+    let key = |text: &str| {
+        let spot = fixture_spot(text);
+        fingerprint(&fixture_block(text), &spot.raw, spot.span, &spot.rule).unwrap()
+    };
+    let base = key("上一行\n值 Fiction123 尾\n下一行");
+    for same in [
+        "换了内容、也更长的上一行\n值 Fiction123 尾\n下一行也换了",
+        "值 Fiction123 尾",
+        "甲\r\n值 Fiction123 尾\r\n",
+        "甲\r值 Fiction123 尾\r乙",
+    ] {
+        assert_eq!(key(same), base, "{same:?}");
+    }
+    for changed in ["上一行\n新值 Fiction123 尾\n下一行", "值 Fiction123 尾巴"] {
+        assert_ne!(key(changed), base, "{changed:?}");
+    }
+}
+
+/// 修订 2 的指纹取自改动之前的程序，定值不能变，否则升级后认不出旧判断。
+#[cfg(test)]
+#[test]
+fn llm_006_legacy_judgements_are_recognised_and_read_without_a_revision() {
+    let key = |block: &ContextBlock| {
+        let spot = fixture_spot(&block.block.text);
+        legacy_fingerprint(block, &spot.raw, spot.span, &spot.rule).unwrap()
+    };
+    assert_eq!(
+        key(&fixture_block("a Fiction123 z")),
+        "258590fddad3faf5504daaab4e89ca9048f0f200ab1ffb6af38d08edf7a8c289"
+    );
+    let mut wide = fixture_block(&format!(
+        "{}\n值 Fiction123 尾\r\n{}",
+        "甲".repeat(40),
+        "乙".repeat(40)
+    ));
+    wide.header = Some("列".into());
+    assert_eq!(
+        key(&wide),
+        "2731f108f54b60ca352be2da19a1adc2c00566f894f0e693f227e008632f6077"
+    );
+
+    // 旧条目缺修订号，新条目带修订号；多出不认识的字段也能读。
+    let read = |text: &str| Cache(serde_json::from_str(text).expect("读缓存"));
+    let old = read(r#"{"k:m":{"task":"t","verdict":"true","stamp":1}}"#);
+    assert!(old.has_legacy());
+    assert_eq!(old.0["k:m"].revision, None);
+    assert!(!serde_json::to_string(&old.0).unwrap().contains("revision"));
+    let new = read(r#"{"k:m":{"task":"t","verdict":"true","stamp":1,"revision":3,"later":0}}"#);
+    assert!(!new.has_legacy());
+}
+
+/// 两处旧指纹相同、新指纹不同时，只重判了一处，旧条目要留下。
+#[cfg(test)]
+#[test]
+fn llm_006_legacy_judgement_stays_until_every_hit_has_a_new_one() {
+    // 60 字节恰好取到行首和取在行中间，修订 2 看到的一样。
+    let line = format!("{} Fiction123", "a".repeat(59));
+    let texts = [format!("乙\n{line}"), format!("乙\na{line}")];
+    let spots: Vec<_> = texts
+        .iter()
+        .enumerate()
+        .map(|(n, text)| Spot {
+            block: n.to_string(),
+            ..fixture_spot(text)
+        })
+        .collect();
+    let blocks: Blocks = texts
+        .iter()
+        .enumerate()
+        .map(|(n, text)| (n.to_string(), fixture_block(text)))
+        .collect();
+    let old = |n: usize| {
+        let spot = &spots[n];
+        legacy_fingerprint(&blocks[&spot.block], &spot.raw, spot.span, &spot.rule).unwrap()
+    };
+    assert_eq!(old(0), old(1));
+    let mut cache = Cache(BTreeMap::from([(
+        format!("{}:m", old(0)),
+        Entry {
+            task: "old".into(),
+            verdict: RelaxVerdict::True,
+            stamp: 1,
+            revision: None,
+        },
+    )]));
+    for n in 0..2 {
+        assert!(cache.outdated(&blocks, &spots[n]) == Some(RelaxVerdict::True));
+        let spot = &spots[n];
+        cache.insert(
+            &blocks[&spot.block],
+            &spot.raw,
+            spot.span,
+            &spot.rule,
+            (RelaxVerdict::False, "m", "new", 2),
+        );
+        cache.retire_legacy(&blocks, &spots);
+        assert_eq!(cache.has_legacy(), n == 0);
+        assert!(cache.outdated(&blocks, spot).is_none());
+    }
+    assert_eq!(cache.0.len(), 2);
 }
 
 #[cfg(test)]

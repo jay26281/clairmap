@@ -1,0 +1,401 @@
+//! 命中判断送出的上下文只含命中所在行，并且按类型给误报说明。
+
+use clairmap_contracts::extract_cmd::{
+    ExtractStatus, ExtractSummary, MentionList, OutdatedJudgements,
+};
+
+use super::*;
+
+const MARKER: &str = "测试样本·虚拟数据";
+const HASHES: [&str; 2] = [
+    "$1$Lc2026$9HBEN48Gjc7azqsAJvt0oE",
+    "$apr1$Lc2026$CJ9rS1rzCh2hhvDqVvKWm7",
+];
+
+/// 放一段正文、抽取、判断一遍。返回回执和逐次调用的（系统提示，用户消息）。
+fn judge(text: &str, answer: &'static str) -> (MentionList, LlmRunReport, Vec<(String, String)>) {
+    let server = FakeServer::start(move |_, _| openai_stream(answer));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = note_with_text(&engine, text);
+    let _: ExtractSummary = ok(&engine, "extract.run", json!({"doc": doc}));
+    let mentions: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document": doc, "task": "hit_judge"}),
+    );
+    assert_eq!(report.results[0].job.state, "done");
+    let sent = server
+        .seen()
+        .iter()
+        .map(|request| (request.system(), request.user()))
+        .collect();
+    (mentions, report, sent)
+}
+
+fn context(user: &str) -> &str {
+    user.lines()
+        .find_map(|line| line.strip_prefix("上下文："))
+        .expect("样例带上下文")
+}
+
+#[test]
+fn llm_006_judge_context_stays_on_the_line_of_the_hit() {
+    let line = format!("{} {}", HASHES[0], HASHES[1]);
+    let (_, _, sent) = judge(&format!("{MARKER}\n{line}"), r#"{"j":"t"}"#);
+    assert_eq!(sent.len(), 2);
+    for (_, user) in &sent {
+        assert!(!user.contains(MARKER), "上下文带进了上一行：{user}");
+        let shape: Vec<_> = user
+            .lines()
+            .filter_map(|line| line.split_once('：').map(|(name, _)| name))
+            .collect();
+        assert_eq!(shape, ["类型", "结构", "样例", "值", "上下文"]);
+        // 上下文去掉标记以后，就是第 2 行里连续的一段。
+        let plain: String = context(user)
+            .chars()
+            .filter(|c| !matches!(c, '…' | '【' | '】'))
+            .collect();
+        assert!(line.contains(&plain), "上下文不在命中所在行里：{plain}");
+    }
+}
+
+#[test]
+fn llm_006_every_phone_line_gets_the_same_context_and_its_own_verdict() {
+    let phones: Vec<String> = (0..6).map(|n| format!("1392764580{n}")).collect();
+    let text = phones
+        .iter()
+        .map(|phone| format!("值班电话 {phone} 请勿外传"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (mentions, report, sent) = judge(&format!("{MARKER}\n{text}\n"), r#"{"j":"t"}"#);
+    assert_eq!(mentions.items.len(), phones.len());
+    assert_eq!(sent.len(), phones.len());
+    let same: std::collections::BTreeSet<_> = sent
+        .iter()
+        .map(|(_, user)| {
+            let phone = phones
+                .iter()
+                .find(|phone| user.contains(&format!("值：{phone}")))
+                .expect("每次调用一个号码");
+            context(user).replace(phone.as_str(), "")
+        })
+        .collect();
+    assert_eq!(same.len(), 1, "各行上下文应相同：{same:?}");
+
+    // 每个提及都拿到 true，第一处没有空缺。
+    let judged = &report.results[0].candidates;
+    assert_eq!(judged.len(), phones.len());
+    for mention in &mentions.items {
+        assert!(
+            judged
+                .iter()
+                .any(|c| c.mention_id.as_ref() == Some(&mention.id) && c.label == "true"),
+            "{} 没有判断",
+            mention.id
+        );
+    }
+}
+
+#[test]
+fn llm_006_hints_on_the_same_line_are_still_sent() {
+    let (_, _, sent) = judge("说明\n示例 13927645801 占位\n正文", r#"{"j":"f"}"#);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(context(&sent[0].1), "示例 【13927645801】 占位");
+}
+
+#[test]
+fn llm_006_hash_types_do_not_list_hashes_as_a_false_positive() {
+    let (_, _, sent) = judge(
+        &format!("{}\n\npassword: FictionOnly7Z_Kept82", HASHES[0]),
+        r#"{"j":"t"}"#,
+    );
+    let system = |kind: &str| {
+        &sent
+            .iter()
+            .find(|(_, user)| user.contains(&format!("类型：{kind}\n")))
+            .unwrap_or_else(|| panic!("没有 {kind} 的调用"))
+            .0
+    };
+    let hash = system("password_hash");
+    assert!(!hash.contains("哈希") && !hash.contains("密文"), "{hash}");
+    assert!(hash.contains("占位符") && hash.contains("测试数据"));
+    assert!(system("credential").contains("密文、哈希"));
+}
+
+/// 第 5 条的边界：换行的几种写法、块首块尾、长行、只有值、跨行的值、多字节字符。
+#[test]
+fn llm_006_judge_window_boundaries() {
+    use crate::modules::llm::{HIT_JUDGE_CONTEXT_BYTES as MAX, judge_window};
+    // 用 [ ] 标出值，返回（前文，后文，前截断，后截断）。
+    let window = |marked: &str| {
+        let start = marked.find('[').unwrap();
+        let end = marked.find(']').unwrap() - 1;
+        let text = marked.replace(['[', ']'], "");
+        let w = judge_window(&text, start, end).expect("区间有效");
+        (
+            w.before.to_owned(),
+            w.after.to_owned(),
+            w.cut_before,
+            w.cut_after,
+        )
+    };
+    let plain = |before: &str, after: &str| (before.to_owned(), after.to_owned(), false, false);
+    for marked in [
+        "上\n前[值]后\n下",
+        "上\r\n前[值]后\r\n下",
+        "上\r前[值]后\r下",
+        "前[值]后\n下",
+        "上\n前[值]后",
+    ] {
+        assert_eq!(window(marked), plain("前", "后"), "{marked:?}");
+    }
+    for marked in ["[值]", "上\n[值]\n下", "上\r\n[值]\r\n下"] {
+        assert_eq!(window(marked), plain("", ""), "{marked:?}");
+    }
+    // 值本身跨行：前文取起点那行，后文取终点那行。
+    assert_eq!(window("上\n前[一\n二]后\n下"), plain("前", "后"));
+    // 值带着行尾或行首的换行时，不取相邻行。
+    assert_eq!(window("上\n前[值\n]下"), plain("前", ""));
+    assert_eq!(window("上\r[\n值]后\n下"), plain("", "后"));
+    // 很长的一行：各截到上限。
+    let long = "x".repeat(500);
+    assert_eq!(
+        window(&format!("{long}[值]{long}")),
+        ("x".repeat(MAX), "x".repeat(MAX), true, true)
+    );
+    assert_eq!(
+        window(&format!("{}[值]{}", "x".repeat(MAX), "x".repeat(MAX))),
+        plain(&"x".repeat(MAX), &"x".repeat(MAX))
+    );
+    // 三字节的字符落在上限边上：不切坏，宁可少取。
+    let wide = format!("{}x", "甲".repeat(30));
+    let (before, _, cut, _) = window(&format!("{wide}[值]"));
+    assert_eq!((before, cut), (format!("{}x", "甲".repeat(19)), true));
+    let (_, after, _, cut) = window(&format!("[值]x{}", "甲".repeat(30)));
+    assert_eq!((after, cut), (format!("x{}", "甲".repeat(19)), true));
+    // 区间不合块文本。
+    assert_eq!(judge_window("甲乙", 1, 3), None);
+    assert_eq!(judge_window("甲乙", 3, 9), None);
+    assert_eq!(judge_window("甲乙", 6, 3), None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// 升级前留下的旧判断
+// ---------------------------------------------------------------------------------------------
+
+const PUBLISHED: &str = "FixtureGood81";
+
+struct Upgraded {
+    _env: Env,
+    engine: Engine,
+    server: FakeServer,
+    healthy: Arc<AtomicBool>,
+    doc: String,
+}
+
+/// 一处普通口令、一处靠模型判真才发布的放宽口令，都判过，再改写成旧版提示留下的样子。
+fn upgraded() -> Upgraded {
+    let healthy = Arc::new(AtomicBool::new(true));
+    let up = Arc::clone(&healthy);
+    let server = FakeServer::start(move |_, _| {
+        if up.load(Ordering::SeqCst) {
+            openai_stream(r#"{"j":"t"}"#)
+        } else {
+            openai_stream("不是 JSON")
+        }
+    });
+    let (env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = judged_note(&engine, 0);
+    assert_eq!(age(&engine, &doc), 2);
+    Upgraded {
+        _env: env,
+        engine,
+        server,
+        healthy,
+        doc,
+    }
+}
+
+fn age(engine: &Engine, doc: &str) -> usize {
+    crate::test_support::age_hit_judgements(engine, doc)
+}
+
+fn judged_note(engine: &Engine, n: usize) -> String {
+    let doc = ok::<Value>(
+        engine,
+        "note.add",
+        json!({"text": format!("升级夹具 {n}"), "no_parse": true}),
+    )["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    crate::test_support::stage_graph_fixture_note(
+        engine,
+        &doc,
+        &format!(
+            "资料 {n}\npassword: FictionOnly7Z_Kept82\n这次口令我觉得应继续沿用旧值 {PUBLISHED}，随后轮换。"
+        ),
+    );
+    let _: Value = ok(engine, "extract.run", json!({"doc": doc}));
+    let report: LlmRunReport = ok(
+        engine,
+        "llm.run",
+        json!({"document": doc, "task": "hit_judge"}),
+    );
+    assert_eq!(report.results[0].job.state, "done");
+    doc
+}
+
+impl Upgraded {
+    fn mentions(&self) -> Vec<(String, String, f32)> {
+        let list: MentionList = ok(&self.engine, "mention.list", json!({"doc": self.doc}));
+        list.items
+            .into_iter()
+            .map(|row| (row.id, row.raw, row.confidence))
+            .collect()
+    }
+
+    fn published(&self) -> bool {
+        self.mentions().iter().any(|(_, raw, _)| raw == PUBLISHED)
+    }
+
+    fn outdated(&self) -> Option<OutdatedJudgements> {
+        ok::<ExtractStatus>(&self.engine, "extract.status", json!({})).outdated_judgements
+    }
+
+    fn judge(&self) -> LlmRunReport {
+        ok(
+            &self.engine,
+            "llm.run",
+            json!({"document": self.doc, "task": "hit_judge"}),
+        )
+    }
+}
+
+/// 照抄提示里的一条命令执行。
+fn follow(engine: &Engine, command: &str) {
+    let mut words = command.split(' ');
+    assert_eq!(words.next(), Some("clairmap"));
+    let name = format!("{}.{}", words.next().unwrap(), words.next().unwrap());
+    let mut params = serde_json::Map::new();
+    while let Some(option) = words.next() {
+        let value = words.next().expect("选项都带值");
+        params.insert(option.trim_start_matches("--").to_owned(), json!(value));
+    }
+    let _: Value = ok(engine, &name, Value::Object(params));
+}
+
+#[test]
+fn llm_006_upgrade_keeps_results_and_following_both_steps_republishes_the_mention() {
+    let fixture = upgraded();
+    let before = fixture.mentions();
+    assert!(fixture.published());
+
+    // 升级本身什么都不改，只提示：先重抽，再重跑判断。
+    let notice = fixture.outdated().expect("要有提示");
+    assert_eq!((notice.documents, notice.hits), (1, 2));
+    assert_eq!((notice.unjudged, notice.unpublished), (0, 0));
+    assert_eq!(fixture.mentions(), before);
+    let [item] = notice.items.as_slice() else {
+        panic!("只有一份资料");
+    };
+    assert!(item.needs_extract && item.document_id == fixture.doc);
+    assert_eq!(item.commands.len(), 2);
+    assert!(item.commands[0].starts_with("clairmap extract run "));
+    assert!(item.commands[1].starts_with("clairmap llm run "));
+
+    // 第一步之后，放宽口令退回候选，普通口令退回基础分。
+    follow(&fixture.engine, &item.commands[0]);
+    assert!(!fixture.published());
+    assert_ne!(fixture.mentions(), before);
+    let notice = fixture.outdated().expect("重抽之后仍要提示");
+    assert_eq!((notice.documents, notice.hits), (1, 2));
+    assert_eq!((notice.unjudged, notice.unpublished), (2, 1));
+
+    // 第二步之后，同一条提及回来，提示消失。
+    follow(&fixture.engine, &item.commands[1]);
+    assert_eq!(fixture.mentions(), before);
+    assert_eq!(fixture.outdated(), None);
+
+    // 新判断能沿用：再重抽不丢，也不再提示。
+    let _: Value = ok(&fixture.engine, "extract.run", json!({"all": true}));
+    assert_eq!(fixture.mentions(), before);
+    assert_eq!(fixture.outdated(), None);
+}
+
+#[test]
+fn llm_006_an_extracted_document_is_told_only_to_judge_again() {
+    let fixture = upgraded();
+    let before = fixture.mentions();
+    let _: Value = ok(&fixture.engine, "extract.run", json!({"all": true}));
+    assert!(!fixture.published());
+    let notice = fixture.outdated().expect("要有提示");
+    assert!(!notice.items[0].needs_extract);
+    let [command] = notice.items[0].commands.as_slice() else {
+        panic!("已经重抽过，只剩判断一步");
+    };
+    follow(&fixture.engine, command);
+    assert_eq!(fixture.mentions(), before);
+    assert_eq!(fixture.outdated(), None);
+}
+
+#[test]
+fn llm_006_judging_before_extracting_keeps_the_notice() {
+    // 已发布的放宽提及不会直接重判。只跑判断时提示要留着，并且仍然从重抽开始。
+    let fixture = upgraded();
+    assert_eq!(fixture.judge().results[0].job.state, "done");
+    let notice = fixture.outdated().expect("放宽提及还没重判");
+    assert_eq!((notice.documents, notice.hits), (1, 1));
+    assert!(notice.items[0].needs_extract);
+    for command in &notice.items[0].commands {
+        follow(&fixture.engine, command);
+    }
+    assert!(fixture.published());
+    assert_eq!(fixture.outdated(), None);
+}
+
+#[test]
+fn llm_006_failed_or_cancelled_judgements_keep_the_notice() {
+    let fixture = upgraded();
+    let _: Value = ok(&fixture.engine, "extract.run", json!({"all": true}));
+    let notice = fixture.outdated().expect("要有提示");
+
+    fixture.healthy.store(false, Ordering::SeqCst);
+    let calls = fixture.server.seen().len();
+    let failed = fixture.judge();
+    assert_eq!(failed.results[0].job.state, "failed");
+    assert!(fixture.server.seen().len() > calls);
+    assert_eq!(fixture.outdated().as_ref(), Some(&notice));
+
+    let _: LlmRunReport = ok(
+        &fixture.engine,
+        "llm.run",
+        json!({"document": fixture.doc, "task": "hit_judge", "enqueue_only": true}),
+    );
+    let _: LlmQueueReport = ok(&fixture.engine, "llm.queue-cancel", json!({"all": true}));
+    assert_eq!(fixture.outdated().as_ref(), Some(&notice));
+
+    let _: Value = ok(&fixture.engine, "extract.run", json!({"all": true}));
+    assert_eq!(fixture.outdated().as_ref(), Some(&notice));
+
+    fixture.healthy.store(true, Ordering::SeqCst);
+    follow(&fixture.engine, &notice.items[0].commands[0]);
+    assert!(fixture.published());
+    assert_eq!(fixture.outdated(), None);
+}
+
+#[test]
+fn llm_006_only_the_first_twenty_documents_are_listed() {
+    let fixture = upgraded();
+    for n in 1..=OutdatedJudgements::LISTED {
+        let doc = judged_note(&fixture.engine, n);
+        assert_eq!(age(&fixture.engine, &doc), 2);
+    }
+    let notice = fixture.outdated().expect("要有提示");
+    assert_eq!(notice.documents, 21);
+    assert_eq!(notice.hits, 42);
+    assert_eq!(notice.items.len(), 20);
+}

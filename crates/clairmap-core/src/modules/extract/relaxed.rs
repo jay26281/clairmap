@@ -429,7 +429,31 @@ pub(crate) fn cache_applied(
             );
         }
     }
+    if cache.has_legacy() {
+        let view = tx.query_view();
+        let spots = spots(&view, doc)?;
+        let ids = spots.iter().map(|s| s.block.as_str()).collect();
+        let blocks = judgement::blocks(&view, doc, expected.generation, ids)?;
+        cache.retire_legacy(&blocks, &spots);
+    }
     cache.save(tx, doc)
+}
+
+/// 当前这一组放宽候选，不论判断状态，也不要求抽取任务已经做完。
+pub(super) fn spots(view: &Query<'_>, doc: &str) -> Result<Vec<judgement::Spot>, SqlError> {
+    relaxed::current(view, doc, RELAXED_LIMIT)?
+        .into_iter()
+        .map(|(row, judged)| {
+            let payload = Payload::decode(&row)?;
+            Ok(judgement::Spot {
+                block: row.block,
+                raw: payload.raw,
+                span: row.span,
+                rule: payload.rule,
+                applied: judged,
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn list(

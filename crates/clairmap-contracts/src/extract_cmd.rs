@@ -166,6 +166,59 @@ pub struct ExtractStatus {
     pub db_ontology_revision: Option<u32>,
     /// 当前启用的 YARA 规则数。
     pub yara_rules: u32,
+    /// 旧版提示做的模型判断，要重跑；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outdated_judgements: Option<OutdatedJudgements>,
+}
+
+/// 旧版提示做的规则命中判断（`hit_judge`）。已有结果不变，重抽之后不再沿用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgements {
+    /// 要重跑的资料总数。
+    pub documents: u64,
+    /// 这些资料里只有旧判断的命中数。
+    pub hits: u64,
+    /// 其中重抽后已经退回未判断的条数。
+    pub unjudged: u64,
+    /// 退回的里面，原先判真、因此暂不发布的放宽命中数。
+    pub unpublished: u64,
+    /// 逐份资料要跑的命令，至多列前 20 份。
+    pub items: Vec<OutdatedJudgementDocument>,
+}
+
+impl OutdatedJudgements {
+    /// 至多列出的资料数。
+    pub const LISTED: usize = 20;
+}
+
+/// 一份要重跑判断的资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutdatedJudgementDocument {
+    /// 文档 ID。
+    pub document_id: String,
+    /// 旧判断还在起作用，要先重抽。
+    pub needs_extract: bool,
+    /// 按顺序运行的命令。
+    pub commands: Vec<String>,
+}
+
+impl OutdatedJudgementDocument {
+    /// 已经判真发布的放宽命中不会直接重判，要先重抽退回候选，再重跑判断。
+    pub fn new(document_id: String, project: Option<&str>, needs_extract: bool) -> Self {
+        let project = project.map_or_else(String::new, |id| format!(" --project {id}"));
+        let mut commands = Vec::new();
+        if needs_extract {
+            commands.push(format!("clairmap extract run{project} --doc {document_id}"));
+        }
+        commands.push(format!(
+            "clairmap llm run{project} --document {document_id} --task hit_judge"
+        ));
+        Self {
+            document_id,
+            needs_extract,
+            commands,
+        }
+    }
 }
 
 /// 某个实体类型的提及数。
@@ -675,8 +728,10 @@ mod tests {
             db_canon_v: Some(1),
             db_ontology_revision: None,
             yara_rules: 0,
+            outdated_judgements: None,
         };
         let value = serde_json::to_value(&status).expect("序列化");
+        assert!(value.get("outdated_judgements").is_none());
         assert_eq!(value["mentions"][0]["type"], "ip");
         assert_eq!(
             value["flags"],

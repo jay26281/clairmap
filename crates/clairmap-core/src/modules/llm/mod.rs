@@ -55,9 +55,52 @@ use crate::infra::db::{Migration, ModuleMigrations, Query, SqlError, TableClass,
 
 /// D122 尚无生产准入证据。关时不扫描，也不向模型发送任何放宽样例。
 pub(crate) const RELAXATION_ADMITTED: bool = false;
-pub(crate) const HIT_JUDGE_TEMPLATE_REVISION: u32 = 2;
+pub(crate) const HIT_JUDGE_TEMPLATE_REVISION: u32 = 3;
 pub(crate) const HIT_JUDGE_CONTEXT_BYTES: usize = 60;
 pub(crate) const HIT_JUDGE_LABEL_CHARS: usize = 40;
+
+/// 判断一处命中时能看到的块文本：只在原值所在行内，前后各至多 [`HIT_JUDGE_CONTEXT_BYTES`] 字节。
+/// 发给模型的上下文和判断缓存的指纹都从这里取。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct JudgeWindow<'a> {
+    pub(crate) before: &'a str,
+    pub(crate) after: &'a str,
+    /// 行内还有更多文字，因字节上限没有取。到行首、行尾为止的不算。
+    pub(crate) cut_before: bool,
+    pub(crate) cut_after: bool,
+}
+
+/// 区间不合块文本时为空。原值跨行时，前文取起点所在行，后文取终点所在行。
+pub(crate) fn judge_window(text: &str, start: usize, end: usize) -> Option<JudgeWindow<'_>> {
+    const BREAKS: [char; 2] = ['\n', '\r'];
+    let value = text.get(start..end)?;
+    let (head, tail) = (&text[..start], &text[end..]);
+    // 原值自己以换行开头或结尾时，紧挨着的已经是相邻行。
+    let head = if value.starts_with(BREAKS) {
+        ""
+    } else {
+        &head[head.rfind(BREAKS).map_or(0, |at| at + 1)..]
+    };
+    let tail = if value.ends_with(BREAKS) {
+        ""
+    } else {
+        &tail[..tail.find(BREAKS).unwrap_or(tail.len())]
+    };
+    let mut from = head.len().saturating_sub(HIT_JUDGE_CONTEXT_BYTES);
+    while !head.is_char_boundary(from) {
+        from += 1;
+    }
+    let mut to = tail.len().min(HIT_JUDGE_CONTEXT_BYTES);
+    while !tail.is_char_boundary(to) {
+        to -= 1;
+    }
+    Some(JudgeWindow {
+        before: &head[from..],
+        after: &tail[..to],
+        cut_before: from > 0,
+        cut_after: to < tail.len(),
+    })
+}
 
 pub(crate) fn judgement_revisions(
     view: &crate::infra::db::Query<'_>,

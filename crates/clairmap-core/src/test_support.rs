@@ -75,6 +75,27 @@ pub fn stage_graph_fixture_note(engine: &crate::Engine, document: &str, text: &s
     crate::modules::graph::stage_fixture_note(engine, document, text);
 }
 
+/// 把一份资料已有的命中判断改写成旧版提示（修订 2）留下的样子，用来测升级。返回改写的条数。
+pub fn age_hit_judgements(engine: &crate::Engine, document: &str) -> usize {
+    use crate::infra::db::OpSpec;
+    use crate::modules::{extract, project};
+
+    let runtime = engine.runtime().expect("打开测试运行时");
+    let env = runtime.project_env();
+    let session =
+        project::open_session_for_write(&env, &runtime.default_project_id).expect("打开测试项目");
+    session
+        .db
+        .write(
+            OpSpec::new(
+                clairmap_contracts::audit::AuditAction::LlmQueueChange,
+                env.via,
+            ),
+            |tx| extract::age_judgements_for_test(tx, document),
+        )
+        .expect("改写判断缓存")
+}
+
 /// 守卫：存活期间，当前线程看到的 `root` 及其下面的路径所在的文件系统一律是“确知没有访问控制”（按 vfat 处理）；
 /// 释放时恢复。只对当前线程、只对按路径的判定生效（Unix 上按句柄的判定不受影响）。
 #[must_use = "守卫一释放，判定就恢复"]

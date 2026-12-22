@@ -8,7 +8,7 @@ use clairmap_contracts::common::{Evidence, Span};
 use clairmap_contracts::extract_cmd::{
     DocExtraction, ExtractStatus, FlagCounts, MentionDetail, MentionDisplayV1, MentionFlag,
     MentionList, MentionListParams, MentionProjectionVersion, MentionRow, MentionShowOutput,
-    TagCount, TypeCount,
+    OutdatedJudgementDocument, OutdatedJudgements, TagCount, TypeCount,
 };
 use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention, MentionPart};
 use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
@@ -101,7 +101,31 @@ pub(crate) fn status_configured(
         db_canon_v: meta_number(view, "canon_v")?,
         db_ontology_revision: meta_number(view, "ontology_revision")?,
         yara_rules: active.ruleset.yara_rules().len() as u32,
+        outdated_judgements: outdated_judgements(view)?,
     })
+}
+
+/// 旧版提示做的模型判断：重抽后不再沿用，要告诉用户哪几份重跑、按什么顺序跑。没有时为空。
+fn outdated_judgements(view: &Query<'_>) -> Result<Option<OutdatedJudgements>, SqlError> {
+    let found = super::judgement::outdated(view)?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    // 写上项目 ID，切换当前项目之后照抄命令仍指向这个项目。
+    let project = meta_get(view, "project_id")?;
+    Ok(Some(OutdatedJudgements {
+        documents: found.len() as u64,
+        hits: found.iter().map(|(_, state)| state.hits).sum(),
+        unjudged: found.iter().map(|(_, state)| state.unjudged).sum(),
+        unpublished: found.iter().map(|(_, state)| state.unpublished).sum(),
+        items: found
+            .into_iter()
+            .take(OutdatedJudgements::LISTED)
+            .map(|(doc, state)| {
+                OutdatedJudgementDocument::new(doc, project.as_deref(), state.in_use)
+            })
+            .collect(),
+    }))
 }
 
 /// `doc show` 的抽取一节（只读）：文档从没排过抽取任务、也没有抽取状态时为 `None`。

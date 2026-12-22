@@ -497,6 +497,14 @@ export interface ExtractStatus {
   flags: { example: number; partial: number; unbound: number };
   tags: { tag: string; count: number }[];
   yara_rules: number;
+  /** 旧版提示做的模型判断，要重跑；没有时省略。 */
+  outdated_judgements?: {
+    documents: number;
+    hits: number;
+    unjudged: number;
+    unpublished: number;
+    items: { document_id: string; needs_extract: boolean; commands: string[] }[];
+  };
 }
 
 export interface ExtractRun {

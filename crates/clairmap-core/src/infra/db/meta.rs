@@ -20,6 +20,26 @@ pub(crate) fn meta_get(view: &Query<'_>, key: &str) -> Result<Option<String>, Sq
     )
 }
 
+/// 按前缀分页列键，不读值。`after` 是上一页最后一个键，从头列时给前缀本身。前缀以 `:` 结尾。
+pub(crate) fn meta_keys(
+    view: &Query<'_>,
+    prefix: &str,
+    after: &str,
+    limit: u32,
+) -> Result<Vec<String>, SqlError> {
+    // `;` 是 `:` 的下一个字符，这样范围两头都走主键。
+    let end = format!("{};", prefix.trim_end_matches(':'));
+    view.query_all(
+        "SELECT key FROM sys_meta WHERE key > ?1 AND key < ?2 ORDER BY key LIMIT ?3",
+        &[
+            Param::from(after),
+            Param::from(end.as_str()),
+            Param::from(i64::from(limit)),
+        ],
+        |row| row.get_text(0),
+    )
+}
+
 /// 写一个键：已有且值相同则什么也不写（返回 `false`）；否则写入并返回 `true`。
 /// `key` 与 `value` 由调用方给出，值只应是版本号之类的短文本（不是资料内容）。
 #[allow(

@@ -20,7 +20,7 @@ use clairmap_contracts::config_cmd::{
 };
 use clairmap_contracts::extract_cmd::{
     ExtractStatus, ExtractSummary, ExtractTrigger, ExtractUnavailable, MentionDetail, MentionFlag,
-    MentionList, MentionShowOutput,
+    MentionList, MentionShowOutput, OutdatedJudgements,
 };
 use clairmap_contracts::ingest::{
     BatchCounts, BatchInfo, BatchList, DocumentDetail, DocumentList, DocumentLocation,
@@ -2292,6 +2292,43 @@ fn extract_summary(summary: &ExtractSummary) -> String {
 }
 
 /// `extract status` 的文本输出。
+/// 旧版提示做的模型判断：几份、退回多少条、逐份按顺序跑什么。
+fn outdated_judgements(outdated: &OutdatedJudgements) -> String {
+    let mut out = format!(
+        "模型判断：{} 份资料的模型判断是旧版做的，要重跑（{} 处命中）。已有结果不变，重抽后旧判断不再沿用\n",
+        outdated.documents, outdated.hits
+    );
+    if outdated.unjudged > 0 {
+        out.push_str(&format!("  已退回未判断：{} 条", outdated.unjudged));
+        if outdated.unpublished > 0 {
+            out.push_str(&format!(
+                "，其中 {} 条原先判真的放宽命中暂不列为提及",
+                outdated.unpublished
+            ));
+        }
+        out.push('\n');
+    }
+    out.push_str("  逐份按顺序运行：\n");
+    for item in &outdated.items {
+        for (index, command) in item.commands.iter().enumerate() {
+            let mark = if index == 0 { "- " } else { "  " };
+            out.push_str(&format!(
+                "  {mark}{}. {}\n",
+                index + 1,
+                safe_display(command)
+            ));
+        }
+    }
+    if outdated.documents > outdated.items.len() as u64 {
+        out.push_str(&format!(
+            "  共 {} 份，只列了前 {} 份\n",
+            outdated.documents,
+            outdated.items.len()
+        ));
+    }
+    out
+}
+
 fn extract_status(status: &ExtractStatus) -> String {
     let mut out = String::new();
     let labels: &[(&str, &str)] = &[
@@ -2386,6 +2423,9 @@ fn extract_status(status: &ExtractStatus) -> String {
     out.push('\n');
     if status.yara_rules > 0 {
         out.push_str(&format!("启用的 YARA 规则：{}\n", status.yara_rules));
+    }
+    if let Some(outdated) = &status.outdated_judgements {
+        out.push_str(&outdated_judgements(outdated));
     }
     out
 }

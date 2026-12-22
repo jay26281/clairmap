@@ -1,0 +1,96 @@
+//! LLM-006：升级后旧版模型判断的提示，照抄命令行里打印的命令能把放宽提及找回来。
+
+mod common;
+
+use clairmap_core::test_support::{
+    LoopbackModel, ModelFixtureResponse, age_hit_judgements, stage_graph_fixture_note,
+};
+use common::Sandbox;
+use serde_json::json;
+
+const PUBLISHED: &str = "FixtureGood81";
+
+fn answer() -> ModelFixtureResponse {
+    let chunk =
+        json!({"choices": [{"delta": {"content": "{\"j\":\"t\"}"}, "finish_reason": "stop"}]});
+    ModelFixtureResponse::Raw(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+             data: {chunk}\n\ndata: [DONE]\n\n"
+        )
+        .into_bytes(),
+    )
+}
+
+/// 文本输出里按顺序列出的命令，去掉序号。
+fn commands(text: &str) -> Vec<Vec<String>> {
+    text.lines()
+        .filter_map(|line| line.split_once(". clairmap "))
+        .map(|(_, rest)| rest.split(' ').map(str::to_owned).collect())
+        .collect()
+}
+
+#[test]
+fn llm_006_printed_commands_bring_back_the_mention_after_an_upgrade() {
+    let model = LoopbackModel::start(|_, _| answer());
+    let sandbox = Sandbox::new("hit-judge-upgrade");
+    sandbox.init();
+    sandbox.json_data(&[
+        "llm",
+        "config-add",
+        "judge",
+        "--protocol",
+        "openai",
+        "--base-url",
+        &model.base_url(),
+        "--model",
+        "fake",
+        "--tier",
+        "2A",
+    ]);
+    let doc = sandbox.json_data(&["note", "add", "升级夹具", "--no-parse"])["document_id"]
+        .as_str()
+        .expect("文档 ID")
+        .to_owned();
+    stage_graph_fixture_note(
+        &sandbox.engine(),
+        &doc,
+        &format!("这次口令我觉得应继续沿用旧值 {PUBLISHED}，随后轮换。"),
+    );
+    let run = |args: &[String]| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        sandbox.run(&args).success()
+    };
+    let status = || sandbox.run(&["extract", "status"]).success().stdout;
+    let published = || {
+        sandbox
+            .run(&["mention", "list", "--doc", &doc])
+            .success()
+            .stdout
+            .contains(PUBLISHED)
+    };
+    sandbox.run(&["extract", "run", "--doc", &doc]).success();
+    sandbox
+        .run(&["llm", "run", "--document", &doc, "--task", "hit_judge"])
+        .success();
+    assert!(published());
+    assert!(!status().contains("旧版"));
+    assert_eq!(age_hit_judgements(&sandbox.engine(), &doc), 1);
+
+    let text = status();
+    assert!(
+        text.contains("1 份资料的模型判断是旧版做的，要重跑"),
+        "{text}"
+    );
+    let steps = commands(&text);
+    assert_eq!(steps.len(), 2, "{text}");
+    run(&steps[0]);
+    assert!(!published());
+    let text = status();
+    assert!(text.contains("已退回未判断：1 条，其中 1 条"), "{text}");
+    // 重抽过的只剩判断一步，与原来的第二步相同。
+    assert_eq!(commands(&text), steps[1..], "{text}");
+    run(&steps[1]);
+    assert!(published());
+    assert!(!status().contains("旧版"));
+}

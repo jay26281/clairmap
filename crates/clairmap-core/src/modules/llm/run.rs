@@ -256,6 +256,8 @@ struct Work {
     chunk: Option<Chunk>,
     header: Option<Table>,
     judged: Vec<String>,
+    /// 判断的类型本身就是哈希：换用不把哈希列为误报的提示。
+    hash: bool,
 }
 
 fn plan(
@@ -289,6 +291,7 @@ fn plan(
                     chunk: Some(chunk),
                     header: None,
                     judged: Vec::new(),
+                    hash: false,
                 })
                 .collect()
         }
@@ -311,6 +314,7 @@ fn plan(
                     chunk: None,
                     header: Some(table),
                     judged: Vec::new(),
+                    hash: false,
                 })
             })
             .collect::<Result<Vec<_>, SqlError>>()?,
@@ -334,6 +338,7 @@ fn plan(
                     chunk: Some(chunk),
                     header: None,
                     judged: Vec::new(),
+                    hash: false,
                 })
                 .collect()
         }
@@ -342,9 +347,7 @@ fn plan(
 
 /// 判断样例里原值至多保留的字符数。
 const SAMPLE_VALUE_CHARS: usize = 120;
-use super::{
-    HIT_JUDGE_CONTEXT_BYTES as SAMPLE_CONTEXT_BYTES, HIT_JUDGE_LABEL_CHARS as SAMPLE_LABEL_CHARS,
-};
+use super::HIT_JUDGE_LABEL_CHARS as SAMPLE_LABEL_CHARS;
 
 fn clip(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
@@ -368,30 +371,15 @@ fn header_labels(blocks: &[TextBlock]) -> HashMap<(u32, u32), String> {
         .collect()
 }
 
-/// 一条判断样例（ADR-0049，D166）：原值，加原值前后一小段块文本。区间不合块文本时只给原值。
+/// 一条判断样例（ADR-0049，D166）：原值，加原值所在行里前后一小段块文本。区间不合块文本时只给原值。
 fn sample_line(raw: &str, block: &TextBlock, span: (u32, u32)) -> String {
     let value = clip(raw, SAMPLE_VALUE_CHARS);
-    let text = block.text.as_str();
-    let (start, end) = (span.0 as usize, span.1 as usize);
-    if start > end
-        || end > text.len()
-        || !text.is_char_boundary(start)
-        || !text.is_char_boundary(end)
-    {
+    let Some(window) = super::judge_window(&block.text, span.0 as usize, span.1 as usize) else {
         return format!("值：{value}");
-    }
-    let mut from = start.saturating_sub(SAMPLE_CONTEXT_BYTES);
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-    let mut to = (end + SAMPLE_CONTEXT_BYTES).min(text.len());
-    while !text.is_char_boundary(to) {
-        to -= 1;
-    }
-    let before = text[from..start].replace(['\n', '\r'], " ");
-    let after = text[end..to].replace(['\n', '\r'], " ");
-    let lead = if from > 0 { "…" } else { "" };
-    let tail = if to < text.len() { "…" } else { "" };
+    };
+    let lead = if window.cut_before { "…" } else { "" };
+    let tail = if window.cut_after { "…" } else { "" };
+    let (before, after) = (window.before, window.after);
     format!("值：{value}\n上下文：{lead}{before}【{value}】{after}{tail}")
 }
 
@@ -451,6 +439,7 @@ fn hit_judge_works(
     Ok(groups
         .into_iter()
         .map(|((_, kind, class, _), members)| {
+            let hash = template::is_hash(members[0].0.kind);
             let sample_indices = BTreeSet::from([0, members.len() / 2, members.len() - 1]);
             let label = group_label(members[0].1, &headers)
                 .map(|label| format!("{label}\n"))
@@ -466,6 +455,7 @@ fn hit_judge_works(
                 chunk: None,
                 header: None,
                 judged: members.into_iter().map(|(hit, _)| hit.id.clone()).collect(),
+                hash,
             }
         })
         .collect())
@@ -531,11 +521,12 @@ fn plan_relaxed(
                 unique,
             ))
             .or_default()
-            .push((row.id, row.raw, row.span, *block));
+            .push((row.id, row.raw, row.span, *block, row.kind));
     }
     let works = groups
         .into_iter()
         .map(|((_, kind, class, _, _), members)| {
+            let hash = template::is_hash(members[0].4);
             let label = group_label(members[0].3, &headers)
                 .map(|label| format!("{label}\n"))
                 .unwrap_or_default();
@@ -551,6 +542,7 @@ fn plan_relaxed(
                 chunk: None,
                 header: None,
                 judged: members.into_iter().map(|(id, ..)| id).collect(),
+                hash,
             }
         })
         .collect();
@@ -1684,7 +1676,9 @@ fn process(
     let mut columns = Vec::new();
     let mut relaxed_decisions = Vec::new();
     let mut strict_decisions = Vec::new();
+    let hash_template = template::hit_judge(true);
     for (index, work) in works.iter().enumerate() {
+        let template = if work.hash { &hash_template } else { &template };
         let relaxed = index >= relaxed_start;
         let mut advanced_in_call = false;
         // 暂停与取消在块与块之间生效。
@@ -1725,7 +1719,7 @@ fn process(
                     &config,
                     &target,
                     mode,
-                    &template,
+                    template,
                     job,
                     index,
                     attempt,
