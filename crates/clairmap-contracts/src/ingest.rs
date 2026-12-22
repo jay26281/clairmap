@@ -273,6 +273,28 @@ pub enum DuplicatePolicy {
     Remind,
 }
 
+/// 用户指定的读取方式（D201）：`import`、`doc reparse` 与 MCP 的小文件上传共用这一处定义。
+///
+/// 省略不等于 `auto`：省略沿用资料已存的选择，`auto` 撤回它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadAs {
+    /// 撤回指定，按最早出处的扩展名读。
+    Auto,
+    /// `.txt` 与无扩展名的文件按制表符分隔的表格（TSV）读。
+    Table,
+}
+
+impl ReadAs {
+    /// 契约里的写法，与序列化结果相同。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Table => "table",
+        }
+    }
+}
+
 /// `batch list` 按种类筛选。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -398,6 +420,10 @@ pub struct ImportParams {
     #[serde(default)]
     #[schemars(length(max = 32), inner(length(min = 1, max = 64)))]
     pub tag: Vec<String>,
+    /// 这次导入的 `.txt` 与无扩展名文件怎样读（D201）：`table` 按制表符分隔的表格读，`auto` 撤回指定；
+    /// 省略时沿用资料已存的选择。其他扩展名、压缩包成员与备用数据流不受影响。
+    #[serde(default)]
+    pub read_as: Option<ReadAs>,
 }
 
 /// `batch list` 的参数。
@@ -1423,6 +1449,47 @@ mod tests {
                 ..ImportParams::default()
             }
         );
+    }
+
+    // REQ: ARC-007（读取方式只有一处定义，三个入口的参数都引用它）
+    #[test]
+    fn arc_007_read_as_is_one_enum_shared_by_every_entry() {
+        let schemas = [
+            schema_of::<ImportParams>(),
+            schema_of::<crate::parse_cmd::DocReparseParams>(),
+            schema_of::<crate::mcp::McpUpload>(),
+        ];
+        for schema in &schemas {
+            assert_eq!(schema["$defs"]["ReadAs"], schemas[0]["$defs"]["ReadAs"]);
+            assert!(
+                property(schema, None, "read_as")
+                    .to_string()
+                    .contains("#/$defs/ReadAs")
+            );
+        }
+        for value in [ReadAs::Auto, ReadAs::Table] {
+            let params: ImportParams =
+                serde_json::from_value(json!({ "paths": ["a"], "read_as": value.as_str() }))
+                    .expect("合法取值");
+            assert_eq!(params.read_as, Some(value));
+        }
+        let omitted: ImportParams =
+            serde_json::from_value(json!({ "paths": ["a"] })).expect("可省略");
+        assert_eq!(omitted.read_as, None, "省略不等于 auto");
+        for bad in ["tsv", "Table", ""] {
+            assert!(
+                serde_json::from_value::<ImportParams>(json!({ "paths": ["a"], "read_as": bad }))
+                    .is_err(),
+                "{bad}"
+            );
+            assert!(
+                serde_json::from_value::<crate::parse_cmd::DocReparseParams>(
+                    json!({ "document": "doc_1", "read_as": bad })
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     // REQ: ING-002

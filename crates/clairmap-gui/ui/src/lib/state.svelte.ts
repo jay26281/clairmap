@@ -933,6 +933,8 @@ export interface ImportOptions {
   maxSize?: string;
   skipHidden?: boolean;
   noOcr?: boolean;
+  /** 制表符分隔的 .txt 按表格读（D201）；不勾不传，界面不传 `auto`。 */
+  readAsTable?: boolean;
   /** 按批次的人工类别（分类表里的 ID）与标签（ING-017）；核心的 import 接受这两个参数时才给。 */
   category?: string;
   tags?: string[];
@@ -961,6 +963,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
       ...(maxSize === "" ? {} : { max_size: maxSize }),
       ...(options.skipHidden ? { skip_hidden: true } : {}),
       ...(options.noOcr ? { no_ocr: true } : {}),
+      ...(options.readAsTable ? { read_as: "table" } : {}),
       ...(options.category ? { category: options.category } : {}),
       ...(options.tags?.length ? { tag: options.tags } : {}),
       ...registerOnly("import"),

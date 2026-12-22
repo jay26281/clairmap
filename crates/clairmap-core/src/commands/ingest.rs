@@ -175,7 +175,16 @@ const IMPORT_ARGS: &[ArgSpec] = &[
         "no_streams",
         "不收入 NTFS 备用数据流（Windows 上缺省把每个文件的命名数据流各收成一个文档，隐藏的内容也进库）",
     ),
+    READ_AS_ARG,
 ];
+
+/// `--read-as`（D201）：`import` 与 `doc reparse` 共用同一个选项定义（ARC-007）。
+pub(super) const READ_AS_ARG: ArgSpec = ArgSpec::option(
+    "read_as",
+    "读法",
+    "table 把 .txt 与无扩展名的文件按制表符分隔的表格读（导入文件夹时对里面全部这类文件生效，压缩包里的不算），auto 撤回指定；省略时沿用资料已存的选择，从没指定过的按普通文本读。其他扩展名不受影响",
+)
+.choices(&["auto", "table"]);
 
 const BATCH_LIST_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
@@ -410,6 +419,14 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             Example {
                 note: "内容已在库里的只提醒、不再追加出处",
                 command: r"clairmap import D:\资料 --recursive --on-duplicate remind",
+            },
+            Example {
+                note: "文件夹里的 .txt 是制表符分隔的表，按表格读",
+                command: r"clairmap import D:\资料\账号导出 --recursive --read-as table",
+            },
+            Example {
+                note: "指定错了：带同样的目录与过滤选项再导一次，全部改回",
+                command: r"clairmap import D:\资料\账号导出 --recursive --read-as auto",
             },
             Example {
                 note: "不续导中断的批次，另起一个新批次；以 JSON 输出报告",

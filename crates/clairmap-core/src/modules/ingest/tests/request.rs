@@ -1171,3 +1171,32 @@ fn mcp_003_allowed_root_check_uses_final_paths_on_windows() {
     assert!(!key(r"\\?\C:\a", r"\\?\C:\ab"));
     assert!(key(r"\\?\C:\", r"\\?\C:\x"));
 }
+
+// REQ: ING-012（D201：读取方式明写才进规范化请求；省略时与从前逐字节相同，旧的中断批次照样能续）
+#[test]
+fn ing_012_read_as_enters_the_request_only_when_given() {
+    use clairmap_contracts::ingest::ReadAs;
+    let tree = Tree::new();
+    let canonical = |read_as| {
+        let given = ImportParams {
+            read_as,
+            ..params(&[tree.plain()])
+        };
+        ImportSpec::parse(&given, &ImportConfig::default())
+            .expect("解析")
+            .canonical_json()
+            .to_string()
+    };
+    let omitted = canonical(None);
+    assert!(
+        omitted.ends_with(r#""on_duplicate":"append"}"#),
+        "末尾仍是原来的最后一项"
+    );
+    let base = omitted.strip_suffix('}').expect("对象");
+    for read_as in [ReadAs::Auto, ReadAs::Table] {
+        assert_eq!(
+            canonical(Some(read_as)),
+            format!(r#"{base},"read_as":"{}"}}"#, read_as.as_str())
+        );
+    }
+}

@@ -123,6 +123,7 @@ const REPARSE_ARGS: &[ArgSpec] = &[
     super::pipeline::UNTIL_ARG,
     ArgSpec::positional("document", "文档", "文档 ID 或前缀，规则同 doc show").required(),
     PROJECT_ARG,
+    super::ingest::READ_AS_ARG,
 ];
 
 /// 解析命令的定义，顺序即完整帮助中的顺序。`parse run` 不进简要帮助（自动解析是常态，D55 第 8 点）。
@@ -223,6 +224,14 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             Example {
                 note: "只给 ID 前缀，以 JSON 输出",
                 command: "clairmap doc reparse doc_0192f3c1 --json",
+            },
+            Example {
+                note: "这份 .txt 是制表符分隔的表，按表格重新解析",
+                command: "clairmap doc reparse doc_0192f3c1 --read-as table",
+            },
+            Example {
+                note: "撤回指定，改回原来的读法",
+                command: "clairmap doc reparse doc_0192f3c1 --read-as auto",
             },
         ])
         .effect(Effect::Write)

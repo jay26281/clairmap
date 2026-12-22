@@ -159,8 +159,13 @@ export interface ContentBlock {
   hidden?: string | null;
 }
 
+/** 用户指定的读取方式（D201）：省略是沿用已存的选择，`auto` 是撤回。 */
+export type ReadAs = "auto" | "table";
+
 export interface DocDetail {
   document: DocumentSummary;
+  /** 能不能指定按表格读，以及已存的选择（D201）；核心没给时不显示入口。 */
+  read_as?: { eligible: boolean; choice?: ReadAs | null } | null;
   /** 这份资料是哪些笔记的哪个版本（10b，核心待补；同样的内容可能被几条笔记共用）。没有时界面从路由取。 */
   notes?: { note_id: string; version_id: string; state: "current" | "superseded" }[];
   parse?: {

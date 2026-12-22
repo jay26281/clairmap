@@ -28,7 +28,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use clairmap_contracts::config::ImportConfig;
-use clairmap_contracts::ingest::{DuplicatePolicy, ImportParams, codes};
+use clairmap_contracts::ingest::{DuplicatePolicy, ImportParams, ReadAs, codes};
 use clairmap_platform::location;
 use clairmap_platform::source::{self, EntryKind, FileId, ResolvedRoot};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -543,6 +543,9 @@ struct CanonicalRequest<'a> {
     /// `--no-streams`（ADR-0036 D67）：只在为真时写出，缺省请求的规范化 JSON 与切片 5 之前相同（中断的旧批次仍能续导）。
     #[serde(skip_serializing_if = "is_false")]
     no_streams: bool,
+    /// `--read-as`（D201）：只在明写时写出，省略时规范化 JSON 与从前逐字节相同（中断的旧批次仍能续导）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read_as: Option<&'static str>,
 }
 
 #[allow(
@@ -771,6 +774,7 @@ impl ImportSpec {
             cross_mounts: params.cross_mounts,
             on_duplicate: super::content::duplicate_policy_text(on_duplicate),
             no_streams: params.no_streams,
+            read_as: params.read_as.map(ReadAs::as_str),
         })
         .map_err(|_| IngestError::Integrity {
             reason: "规范化请求无法序列化",

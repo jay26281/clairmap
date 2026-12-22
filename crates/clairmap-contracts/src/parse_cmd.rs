@@ -282,6 +282,10 @@ pub struct DocReparseParams {
     /// 界面调用时传 `none`，处理交给后台推进。
     #[serde(default)]
     pub until: Option<crate::pipeline::PipelineUntil>,
+    /// 这份资料怎样读（D201）：`table` 按制表符分隔的表格读，`auto` 撤回指定；省略时沿用已存的选择。
+    /// 只支持有 `.txt` 或无扩展名出处的资料。
+    #[serde(default)]
+    pub read_as: Option<crate::ingest::ReadAs>,
 }
 
 /// `parse clear-cache` 的参数（ADR-0038 D86 第 4 点，切片 7 新增）：清空本项目的 OCR 缓存。
