@@ -918,34 +918,51 @@ fn check_entity(
             .insert(id.to_owned(), count);
     }
     if !any {
-        // 没有资料范围可缩时只看前一批，认不出就如实说。
+        // 每份资料认出一处就够；没有资料范围可缩时只看前一批，认不出就如实说。
         const SAMPLE: u32 = 4096;
-        let supports = if filter.documents.is_empty() {
-            store::live_supports_page(snap.view, id, SAMPLE)?
-        } else {
-            store::live_supports_in(snap.view, id, filter.documents)?
+        const BATCH: u32 = 256;
+        let mut found_in = |document: Option<&str>| -> ReadResult<bool> {
+            let mut skip = 0;
+            loop {
+                let supports = match document {
+                    Some(document) => {
+                        store::live_supports_in(snap.view, id, document, skip, BATCH)?
+                    }
+                    None => store::live_supports_page(snap.view, id, skip, BATCH)?,
+                };
+                snap.prime_revisions(supports.iter().map(|support| support.mention.as_str()))?;
+                for support in &supports {
+                    if snap.document(&support.document)?.exists
+                        && let Some((false, hlc)) = support.verified(snap)?
+                        && matches(support, hlc, true)?
+                    {
+                        return Ok(true);
+                    }
+                }
+                skip += BATCH;
+                if supports.len() < BATCH as usize {
+                    return Ok(true);
+                }
+                if document.is_none() && skip >= SAMPLE {
+                    return Ok(false);
+                }
+            }
         };
-        let sampled = filter.documents.is_empty() && supports.len() == SAMPLE as usize;
-        snap.prime_revisions(supports.iter().map(|support| support.mention.as_str()))?;
-        for support in &supports {
-            // 子件极多时只再找根资料自己的那几处。
-            if matched.get()
-                && filter.document_tree
-                && filter
-                    .root_document
-                    .is_none_or(|root| root != support.document)
-            {
-                continue;
+        if filter.documents.is_empty() {
+            if !found_in(None)? && !matched.get() {
+                return Ok(None);
             }
-            if !snap.document(&support.document)?.exists {
-                continue;
+        } else {
+            for document in filter.documents {
+                // 子件极多时，认出以后只再找根资料自己的那几处。
+                if matched.get()
+                    && filter.document_tree
+                    && filter.root_document.is_none_or(|root| root != document)
+                {
+                    continue;
+                }
+                found_in(Some(document))?;
             }
-            if let Some((false, hlc)) = support.verified(snap)? {
-                matches(support, hlc, true)?;
-            }
-        }
-        if !matched.get() && sampled {
-            return Ok(None);
         }
     }
     Ok(Some(Checked {
@@ -1802,6 +1819,16 @@ pub(crate) fn live_entity_page(
         items: Vec::new(),
         next: None,
     };
+    if !with_summary && !filter.evidence.documents.is_empty() {
+        // 只问哪些资料里有它：出处极多的不必整个核一遍，直接到各份资料里各认一处。
+        let ids: Vec<_> = rows.iter().map(|basis| basis.member.id.as_str()).collect();
+        let counts = store::ranking_support_counts(snap.view, &ids)?;
+        snap.unchecked_heavy.borrow_mut().extend(
+            counts
+                .into_iter()
+                .filter(|(_, count)| *count > u64::from(snap.plain_edges())),
+        );
+    }
     let mut previous = start.clone();
     let mut bytes = 0;
     for basis in rows.into_iter().take(MAX_SCAN as usize) {
