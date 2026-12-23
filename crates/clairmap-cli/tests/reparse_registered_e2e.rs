@@ -616,3 +616,97 @@ fn ing_001_too_large_and_registered_are_told_side_by_side() {
     assert_eq!(back["read_as"]["applied"], true, "{back}");
     assert_eq!(back["registered_loss"]["total"], 1, "{back}");
 }
+
+/// 同一个人在两份资料上各登记一次，合并成一个；两份都等着补做文字识别。
+fn one_person_on_two_documents(s: &Sandbox) -> (String, String, String) {
+    let a = import(s, "a.pdf", &mixed_pdf("TEST SAMPLE alpha FICTIONAL"));
+    let b = import(s, "b.pdf", &mixed_pdf("TEST SAMPLE beta FICTIONAL"));
+    let (one, two) = (register(s, &a), register(s, &b));
+    let merged = s.json_data(&["entity", "merge", &one, &two]);
+    let person = merged["canonical_entity_ids"][0].as_str().unwrap().into();
+    (a, b, person)
+}
+
+// REQ: EXT-010, NTE-003, PRS-009
+#[test]
+fn ext_010_done_together_the_person_on_both_documents_is_listed_as_lost() {
+    let Some(s) = sandbox("both-together") else {
+        return;
+    };
+    let (_, _, person) = one_person_on_two_documents(&s);
+    let held = run(&s, &["parse", "run", "--ocr-pending", "--json"])
+        .exits(10)
+        .data()["registered_loss"]["held"]
+        .clone();
+    // 只做一份还在；两份一起做就整个失效。两样分开写。
+    assert_eq!(
+        (&held["documents"], &held["entities"], &held["retired"]),
+        (&2.into(), &1.into(), &1.into()),
+        "{held}"
+    );
+    for item in held["items"].as_array().unwrap() {
+        let row = &item["entities"][0];
+        assert_eq!(
+            (&row["entity_id"], &row["impact"], &row["together"]),
+            (
+                &person.as_str().into(),
+                &"partial".into(),
+                &"retired".into()
+            ),
+            "{held}"
+        );
+    }
+    let text = run(&s, &["parse", "run", "--ocr-pending"]).exits(10).stdout;
+    assert!(text.contains("只做这一份还在"), "{text}");
+    assert!(text.contains("一起做会整个失效"), "{text}");
+}
+
+// REQ: EXT-010, NTE-003
+#[test]
+fn ext_010_done_one_by_one_the_second_list_is_asked_again() {
+    let Some(s) = sandbox("one-by-one") else {
+        return;
+    };
+    let (a, b, person) = one_person_on_two_documents(&s);
+    let list = |doc: &str| {
+        run(&s, &["doc", "reparse", doc, "--json"]).exits(2).data()["registered_loss"]["held"]
+            .clone()
+    };
+    let with = |doc: &str, code: &Value, until: &str| {
+        run(
+            &s,
+            &[
+                "doc",
+                "reparse",
+                doc,
+                "--registered-confirmation",
+                code.as_str().unwrap(),
+                "--until",
+                until,
+                "--json",
+            ],
+        )
+    };
+    let (first, second) = (list(&a), list(&b));
+    assert_eq!(second["items"][0]["entities"][0]["impact"], "partial");
+    // 甲只排了队、还没处理完：乙已经不能再说“还在”，旧代号也不算数。
+    with(&a, &first["confirmation"], "none").success();
+    let stale = with(&b, &second["confirmation"], "all").exits(2).data();
+    let fresh = &stale["registered_loss"]["held"];
+    assert_eq!(
+        fresh["items"][0]["entities"][0]["impact"], "retired",
+        "{fresh}"
+    );
+    // 甲处理完，乙仍是整个失效。
+    run(&s, &["parse", "run", "--json"]).success();
+    assert!(!retired(&s, &person));
+    let after = with(&b, &second["confirmation"], "all").exits(2).data();
+    let after = &after["registered_loss"]["held"];
+    assert_eq!(
+        after["items"][0]["entities"][0]["impact"], "retired",
+        "{after}"
+    );
+    let done = with(&b, &after["confirmation"], "all").success().data();
+    assert_eq!(done["registered_loss"]["entities"][0]["impact"], "retired");
+    assert!(retired(&s, &person));
+}
