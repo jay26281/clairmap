@@ -1715,6 +1715,29 @@ mod tests {
     }
 
     #[test]
+    fn ext_008_sql_server_hash_needs_whole_bytes_and_a_hashed_keyword() {
+        let hash = |value: &str| sql_server_hash(value, value.find(' ').unwrap_or(value.len()));
+        assert!(hash("0x0200AB HASHED"));
+        assert!(hash("0X0200ab  hashed"));
+        assert!(!hash("0x0200A HASHED"), "十六进制位数是奇数");
+        assert!(!hash("0x HASHED"), "没有数字");
+        assert!(!hash("0200AB HASHED"), "没有 0x");
+        assert!(!hash("0x0200ABHASHED"), "关键字前要有空白");
+        assert!(!hash("0x0200AB"), "没有关键字");
+        assert!(!hash("0x0200AB HASHE"));
+        assert!(
+            !sql_server_hash("0x0200ABZZ HASHED", 10),
+            "捕获到的比十六进制部分长"
+        );
+        for tail in ["", " ", "\t", "\r", ";", ",", "-- 备注", "/* 备注 */"] {
+            assert!(hash(&format!("0x0200AB HASHED{tail}")), "{tail:?}");
+        }
+        for tail in ["X", "_", "1", "=", "-", "/"] {
+            assert!(!hash(&format!("0x0200AB HASHED{tail}")), "{tail:?}");
+        }
+    }
+
+    #[test]
     fn ext_007_namespace_prefix_comes_from_the_rule_attribute() {
         let attributes = [AttributePair {
             name: "namespace".into(),
