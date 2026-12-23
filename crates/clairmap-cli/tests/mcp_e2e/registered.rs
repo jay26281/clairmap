@@ -37,6 +37,8 @@ fn mcp_005_held_reading_changes_give_ids_and_counts_but_no_names() {
     let path = write_file(&sandbox.src(), "独家文件名.txt", body.as_bytes());
     let imported = sandbox.json_data(&["import", "--no-ocr", path.to_str().unwrap()]);
     let document = imported["items"][0]["document_id"].as_str().unwrap();
+    // 忙的机器上导入接着处理的那一段可能没做完。
+    sandbox.run(&["pipeline", "run", "--json"]).success();
     let mentions = sandbox.json_data(&["mention", "list", "--doc", document]);
     let mention = mentions["items"]
         .as_array()
