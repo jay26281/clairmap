@@ -2197,3 +2197,64 @@ fn ers_005_four_large_signed_splits_still_publish() {
     let expected: BTreeSet<_> = sides.iter().flat_map(|(a, b)| [a, b]).cloned().collect();
     assert_eq!(sheet.people(), expected);
 }
+
+/// 撤销列只退掉划入的一条提及时，拆出的新编号要确认；重跑表头后同一提及复活，又直接可用。
+#[test]
+fn ers_005_llm_006_split_new_id_is_usable_again_after_header_rerun() {
+    let sheet = Sheet::new(&NAMES[..2], true);
+    let ids = [0, 1].map(|n| sheet.register(NAMES[n]));
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let second = person_mentions(&sheet, NAMES[1]);
+    assert_eq!(second.len(), 2);
+    let new = split(&sheet, &root, &second);
+    ok(&sheet.engine, "entity.confirm", json!({"id":new}));
+
+    sheet.revoke();
+    let error = sheet
+        .engine
+        .run_command("entity.confirm", json!({"id":new}))
+        .unwrap_err();
+    assert_eq!(
+        error.code,
+        clairmap_contracts::cli::ErrorCode::EntityIdSplit
+    );
+    let params = error.advice.unwrap().params;
+    assert_eq!(params["can_confirm_current"], true);
+    assert_eq!(params["current_entity_id"], new);
+
+    sheet.rerun();
+    ok(&sheet.engine, "entity.confirm", json!({"id":new}));
+    sheet.assert_alive(&new, "重跑表头");
+    for (id, name) in [(&root, NAMES[0]), (&new, NAMES[1])] {
+        let expected: BTreeSet<_> = person_mentions(&sheet, name).into_iter().collect();
+        assert_eq!(expected.len(), 2);
+        assert_eq!(live_mentions(&sheet, id), expected);
+    }
+}
+
+/// 一位登记过的人、一位拆出的人，都只有表头提及，撤销列后一起退役，再照提示重新分析表头找回。
+pub(crate) fn people_restored_after_column_revoke(
+    prepare: impl FnOnce(&Engine),
+    retired: impl FnOnce(&Engine, &[(String, &str); 2]),
+    restored: impl FnOnce(&Engine, &[(String, &str); 2]),
+) {
+    let sheet = Sheet::new(&NAMES, false);
+    prepare(&sheet.engine);
+    // 加模型配置会改变规则输入，重算后才能登记。
+    sheet.publish();
+    let ids = NAMES.map(|name| sheet.register(name));
+    let root = merge(&sheet, &ids[1], &ids[2]);
+    let new = split(&sheet, &root, &person_mentions(&sheet, NAMES[2]));
+    ok(&sheet.engine, "entity.confirm", json!({"id":new}));
+    let people = [(ids[0].clone(), NAMES[0]), (new, NAMES[2])];
+    sheet.revoke();
+    assert!(sheet.people().is_empty());
+    retired(&sheet.engine, &people);
+    sheet.rerun();
+    for (id, _) in &people {
+        sheet.assert_alive(id, "重跑表头");
+    }
+    ok(&sheet.engine, "finding.run", json!({"all":true}));
+    ok(&sheet.engine, "pipeline.run", json!({}));
+    restored(&sheet.engine, &people);
+}

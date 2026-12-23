@@ -18,6 +18,7 @@ export const COMMANDS = [
   "project.delete",
   "import",
   "batch.list",
+  "batch.show",
   "parse.status",
   "parse.run",
   "doc.list",

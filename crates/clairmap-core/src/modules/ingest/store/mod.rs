@@ -36,7 +36,8 @@ pub(super) use self::items::{
 pub(super) use self::provenance::{
     NewProvenance, ProvenanceRow, child_documents, count_children, count_container_provenance,
     count_provenance, document_tree, earliest_container_provenance, find_provenance,
-    first_provenance, insert_import_provenance, insert_provenance, list_provenance,
+    first_file_names, first_provenance, insert_import_provenance, insert_provenance,
+    list_provenance,
 };
 
 use crate::infra::db::Param;
@@ -62,3 +63,5 @@ pub(super) fn opt_blob(value: Option<&[u8]>) -> Param<'_> {
 }
 
 pub(super) mod lifecycle;
+pub(super) mod read_as;
+pub(super) use self::read_as::Disposition;

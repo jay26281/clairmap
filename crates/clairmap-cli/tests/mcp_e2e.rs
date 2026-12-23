@@ -402,6 +402,26 @@ fn mcp_003_modern_stdio_scoped_path_and_base64_jobs() {
         status["report"]["items"][0]["path"],
         "mcp-upload://inline.txt"
     );
+    // 读法与命令行、桌面同一个参数（D201）：路径导入与小文件上传都登记，非法取值是用法错误。
+    let listed = write_file(&sandbox.src(), "名单.txt", b"name\tnote\nalpha\tone\n");
+    for arguments in [
+        json!({"project":allowed,"paths":[listed],"until":"none","read_as":"table"}),
+        json!({"project":allowed,"file_name":"上传名单.txt","content_base64":"YQliCmMJZAo=","until":"none","read_as":"table"}),
+    ] {
+        let submitted = client.data("ingest_path", arguments.clone());
+        let job_id = submitted["job_id"].as_str().expect("导入任务 ID");
+        let status = wait_for_job(&mut client, &allowed, job_id);
+        let sum = &status["report"]["read_as"];
+        assert_eq!(sum["requested"], "table");
+        assert_eq!(
+            (&sum["registered"], &sum["pending"]),
+            (&json!(1), &json!(1))
+        );
+        let mut wrong = arguments;
+        wrong["read_as"] = json!("csv");
+        let refused = client.tool("ingest_path", wrong);
+        assert_eq!(refused["isError"], true, "{refused}");
+    }
     client.finish();
 
     // 逐请求元数据允许直接调用。自报名称相同的另一个进程仍使用自己获准的配置。
@@ -433,6 +453,12 @@ fn ers_005_mcp_relation_read_carries_reassigned_entity_notice() {
     assert!(notice.contains(&format!(
         "编号 {id} 在拆分时换了指向，原先那一方现在是 {successor}。"
     )));
+    let result = client.tool(
+        "get_relations",
+        json!({"project":project,"entity":successor}),
+    );
+    let notice = result["content"][1]["text"].as_str().unwrap();
+    assert!(notice.contains(&format!("编号 {successor} 涉及拆分，支持都在当前这一方。")));
     client.finish();
 }
 

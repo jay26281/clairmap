@@ -26,6 +26,7 @@ import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAc
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
 import type { FindingRunResult } from "./findings";
+import { unpublishedText } from "./pipeline";
 
 /** 资料列表的筛选与排序（D136）：写进路由，前进后退可恢复。 */
 export interface DocFilters {
@@ -934,6 +935,8 @@ export interface ImportOptions {
   maxSize?: string;
   skipHidden?: boolean;
   noOcr?: boolean;
+  /** 制表符分隔的 .txt 按表格读（D201）；不勾不传，界面不传 `auto`。 */
+  readAsTable?: boolean;
   /** 按批次的人工类别（分类表里的 ID）与标签（ING-017）；核心的 import 接受这两个参数时才给。 */
   category?: string;
   tags?: string[];
@@ -962,6 +965,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
       ...(maxSize === "" ? {} : { max_size: maxSize }),
       ...(options.skipHidden ? { skip_hidden: true } : {}),
       ...(options.noOcr ? { no_ocr: true } : {}),
+      ...(options.readAsTable ? { read_as: "table" } : {}),
       ...(options.category ? { category: options.category } : {}),
       ...(options.tags?.length ? { tag: options.tags } : {}),
       ...registerOnly("import"),
@@ -1062,6 +1066,9 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
   });
   if (data.caught_up) {
     return done;
+  }
+  if (data.unpublished && data.pending === 0) {
+    return `${done}${unpublishedText(data.unpublished)}`;
   }
   return `${done}${backgroundRisk ? t("findings.run.more") : t("findings.run.more_manual", { pending: data.pending })}`;
 }
