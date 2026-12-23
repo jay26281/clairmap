@@ -126,7 +126,11 @@ fn maintain_with_mode(
                 | EntityDecisionError::AmbiguousSelection
                 | EntityDecisionError::UnregisteredEvidence
                 | EntityDecisionError::FollowedEvidence
-                | EntityDecisionError::SplitId(_),
+                | EntityDecisionError::SplitId(_)
+                | EntityDecisionError::AlreadyRegistered(_)
+                | EntityDecisionError::Retired(_)
+                | EntityDecisionError::MentionGone { .. }
+                | EntityDecisionError::Unsettled { .. },
             ) => Err(ProjectionFailure::InvalidInput),
         },
     )?;
@@ -311,13 +315,21 @@ fn operation(intent: &EntityIntent) -> EntityDecisionOperation {
     }
 }
 
+/// 决定做成之后要告诉用户的事。
+#[derive(Default)]
+pub(crate) struct DecisionNotices {
+    pub(crate) splits: Vec<resolve::SplitId>,
+    /// 新登记占了一处本来还能找回的旧登记。
+    pub(crate) superseded: Option<String>,
+}
+
 /// 调用方在项目生命周期锁内打开写会话；决定、派生与审计在一笔事务提交。
 pub(crate) fn apply_entity_decision(
     session: &ProjectSession,
     runtime: &Runtime,
     intent: EntityIntent,
     current: bool,
-) -> Result<(EntityDecisionResult, Vec<resolve::SplitId>), EntityDecisionError> {
+) -> Result<(EntityDecisionResult, DecisionNotices), EntityDecisionError> {
     let ids = HmacIds::new(session.keys.id_key());
     let key = &runtime.client;
     let op = operation(&intent);
@@ -334,7 +346,9 @@ pub(crate) fn apply_entity_decision(
                 let mut identities = Vec::new();
                 for doc in resolve::decision_documents(&view, &ids, &intent, &prior, current)? {
                     let generation = maintenance::document_current(&view, &doc, &ruleset)?
-                        .ok_or(EntityDecisionError::Conflict)?;
+                        .ok_or_else(|| EntityDecisionError::Unsettled {
+                            document: doc.clone(),
+                        })?;
                     identities.extend(document_identities(&view, &ids, &prior, &doc, generation)?);
                 }
                 let before = if identities.is_empty() {
@@ -354,7 +368,9 @@ pub(crate) fn apply_entity_decision(
                     if matches!(op, EntityDecisionOperation::ClearCandidateSelection) {
                         continue;
                     }
-                    return Err(EntityDecisionError::Conflict);
+                    return Err(EntityDecisionError::Unsettled {
+                        document: doc.clone(),
+                    });
                 }
                 let decision = resolve::append_local(tx, key, Source::Human, prepared.payload)
                     .map_err(resolve::decision_error)?;
@@ -430,7 +446,10 @@ pub(crate) fn apply_entity_decision(
                         warnings: prepared.warnings,
                         selection_state,
                     },
-                    prepared.split_notices,
+                    DecisionNotices {
+                        splits: prepared.split_notices,
+                        superseded: prepared.superseded,
+                    },
                 ))
             });
             Ok(result)

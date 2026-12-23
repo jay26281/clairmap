@@ -1189,6 +1189,47 @@ pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<I
     )
 }
 
+/// 这份资料有比当前更新的一代在等着解析（排队、解析中、等口令、暂缓）。旧一代在它提交之前照常可用，提交时才换掉。
+pub(crate) fn reparse_pending(view: &Query<'_>, document_id: &str) -> Result<bool, SqlError> {
+    let Some(current) = current_ir(view, document_id)? else {
+        return Ok(false);
+    };
+    Ok(jobs::latest_task(view, document_id)?.is_some_and(|task| {
+        task.generation > current.generation
+            && matches!(
+                task.state,
+                TaskState::Queued | TaskState::Running | TaskState::Blocked | TaskState::Held
+            )
+    }))
+}
+
+/// 当前一代里的这个块是不是文字识别读出来的。
+pub(crate) fn block_from_ocr(
+    view: &Query<'_>,
+    document_id: &str,
+    block_id: &str,
+) -> Result<bool, SqlError> {
+    let Some(head) = current_ir(view, document_id)? else {
+        return Ok(false);
+    };
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM prs_block WHERE document_id=?1 AND generation=?2 AND block_id=?3 AND origin='ocr')",
+        &[document_id.into(), i64::from(head.generation).into(), block_id.into()],
+    )? != 0)
+}
+
+/// 这一代解析时跳过了文字识别（关着或不可用）。
+pub(crate) fn ocr_was_skipped(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM prs_result WHERE document_id=?1 AND generation=?2 AND quality LIKE '%\"ocr_skipped\"%')",
+        &[document_id.into(), i64::from(generation).into()],
+    )? != 0)
+}
+
 /// 某一代里 `seq > after_seq` 的块，按 `seq` 升序至多 `limit` 块（键集分页；`after_seq` 为 `None` 时从头读）。
 #[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
 pub(crate) fn ir_blocks_after(
@@ -1379,7 +1420,11 @@ pub(crate) fn resume_held(tx: &mut Tx<'_>, root: Option<&str>) -> Result<u64, Sq
 }
 
 /// 重新入队与失败统计使用同一批当前任务，在写事务里再次核对资料可见性和代次。
-pub(crate) fn retry_failed(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
+/// `admit` 说不的留在失败里：重试会换掉还在用的旧一代。
+pub(crate) fn retry_failed(
+    tx: &mut Tx<'_>,
+    mut admit: impl FnMut(&str) -> bool,
+) -> Result<u64, SqlError> {
     let mut failed = Vec::new();
     visit_current_tasks(&tx.query_view(), |task| {
         if task.state == TaskState::Failed {
@@ -1389,7 +1434,7 @@ pub(crate) fn retry_failed(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
     })?;
     let mut requeued = 0;
     for (task, document) in failed {
-        if jobs::retry_failed_parse_task(tx, &task)? {
+        if admit(&document) && jobs::retry_failed_parse_task(tx, &task)? {
             crate::modules::navigation::refresh(tx, &document, false)?;
             requeued += 1;
         }
@@ -1454,21 +1499,49 @@ pub(crate) fn unsupported_requeue_possible() -> bool {
 
 /// `parse run --ocr-pending`（ADR-0037 D77 第 2 点）：生效结果带 `ocr_skipped`（OCR 关闭或不可用时解析的图片）、且最新一代
 /// 任务就是那一代并已 `done` 的文档，各以代次加一重新入队；已有新一代排队、运行或失败的不动。重解析不改文档 ID，块 ID 按
-/// locator 计算，已有的块不变，只多出 OCR 的文字行。返回重新入队的文档数。
-pub(crate) fn requeue_ocr_pending(tx: &mut Tx<'_>, limit: u64) -> Result<u64, SqlError> {
-    let rows = store::ocr_skipped_current(&tx.query_view(), limit)?;
+/// locator 计算，已有的块不变，只多出 OCR 的文字行。返回重新入队的文档数。`rows` 取自同一事务里的 [`ocr_pending`]。
+pub(crate) fn requeue_ocr_pending(
+    tx: &mut Tx<'_>,
+    rows: Vec<(String, u32)>,
+    mut admit: impl FnMut(&str) -> bool,
+) -> Result<u64, SqlError> {
     let mut requeued = 0;
     for (document_id, generation) in rows {
-        let latest = jobs::latest_task(&tx.query_view(), &document_id)?;
-        let is_latest_done = latest
-            .as_ref()
-            .is_some_and(|task| task.generation == generation && task.state == TaskState::Done);
-        if is_latest_done && jobs::requeue(tx, &document_id, generation.saturating_add(1))? {
+        if admit(&document_id) && jobs::requeue(tx, &document_id, generation.saturating_add(1))? {
             crate::modules::navigation::refresh(tx, &document_id, false)?;
             requeued += 1;
         }
     }
     Ok(requeued)
+}
+
+/// 等着补做文字识别的（文档，生效代次），按文档 ID 升序。
+pub(crate) fn ocr_pending(view: &Query<'_>) -> Result<Vec<(String, u32)>, SqlError> {
+    let mut out = Vec::new();
+    for (document_id, generation) in store::ocr_skipped_current(view, u64::MAX)? {
+        if latest_done(view, &document_id, generation)? {
+            out.push((document_id, generation));
+        }
+    }
+    Ok(out)
+}
+
+/// 这一份等着补做文字识别时给出生效代次，口径同 [`ocr_pending`]。
+pub(crate) fn ocr_pending_generation(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<u32>, SqlError> {
+    let Some(head) = current_ir(view, document_id)? else {
+        return Ok(None);
+    };
+    Ok((ocr_was_skipped(view, document_id, head.generation)?
+        && latest_done(view, document_id, head.generation)?)
+    .then_some(head.generation))
+}
+
+fn latest_done(view: &Query<'_>, document_id: &str, generation: u32) -> Result<bool, SqlError> {
+    Ok(jobs::latest_task(view, document_id)?
+        .is_some_and(|task| task.generation == generation && task.state == TaskState::Done))
 }
 
 /// `parse clear-cache`（ADR-0038 D86 第 4 点）：清空本项目的 OCR 缓存，返回删掉的项数。调用方在审计写入口的事务里调用。

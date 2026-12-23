@@ -118,6 +118,27 @@ pub(crate) fn confirm_split_current(
     true
 }
 
+/// 单份重新解析会让人工登记的实体失效：把核心列出的名单给人看，同意后带着名单代号重试。
+/// 名单在这期间变过，核心会重新列出来，调用方再问一次。
+pub(crate) fn confirm_registered(
+    console: &dyn Console,
+    list: &str,
+    code: &str,
+    params: &mut Value,
+) -> Result<(), CommandError> {
+    let prompt = format!("{list}输入 yes 仍要重新解析，输入其他内容取消：");
+    match console.ask(&prompt) {
+        Ok(Some(answer)) if is_yes(&answer) => {
+            params["registered_confirmation"] = Value::from(code);
+            Ok(())
+        }
+        _ => Err(CommandError::new(
+            ErrorCode::Denied,
+            "已取消，没有做任何改动。",
+        )),
+    }
+}
+
 /// 适配层不得代为确认的调用（命令定义里的 [`CommandSpec::human_confirm`]，如 `config set sandbox.min_level L0`）的确认：
 ///
 /// - 这次调用不需要人确认：什么都不做，返回 `Ok(false)`；

@@ -123,6 +123,9 @@ pub struct ExtractSummary {
     /// 抽取没有开始的原因；开始了（含没有任务可做）为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<ExtractUnavailable>,
+    /// 人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_loss: Option<crate::registered::RegisteredLoss>,
 }
 
 /// `extract status` 的参数（D99 第 1 点）。只读。
@@ -567,6 +570,7 @@ mod tests {
             interrupted: false,
             remaining: 0,
             unavailable: None,
+            registered_loss: None,
         }
     }
 

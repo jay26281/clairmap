@@ -1134,6 +1134,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "reparse_waiting": {
+          "description": "还没补做文字识别，因为重新解析会让这份资料上这么多个人工登记的实体失效，等用户确认；没有则省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "sensitivity": {
           "anyOf": [
             {

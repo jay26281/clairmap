@@ -104,6 +104,17 @@ pub(super) fn describe(
                         wait(&mut row, WaitCondition::SandboxUnavailable, need_worker);
                     }
                 }
+                if segment == PipelineSegment::Parse {
+                    // 解析做过一遍，但文字识别还没补：不能算在已完成里。
+                    let held = crate::commands::registered::reparse_waiting(view)?.len() as u64;
+                    if held != 0 {
+                        row.done = row
+                            .done
+                            .checked_sub(held)
+                            .ok_or_else(|| SqlError::row_shape(0))?;
+                        wait(&mut row, WaitCondition::RegisteredEntities, held);
+                    }
+                }
                 if segment == PipelineSegment::Extract {
                     row.summary_pending =
                         crate::modules::navigation::incomplete(view)?.then_some(true);

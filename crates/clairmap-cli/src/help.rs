@@ -434,8 +434,14 @@ pub(crate) fn masking(spec: &CommandSpec) -> Masking {
     ) || matches!(
         spec.name,
         "doc.locate"
+            | "doc.reparse"
+            | "extract.run"
             | "note.history"
             | "note.show"
+            | "parse.run"
+            | "password.add"
+            | "pipeline.retry"
+            | "pipeline.run"
             | "qa.ask"
             | "qa.cite"
             | "qa.show"

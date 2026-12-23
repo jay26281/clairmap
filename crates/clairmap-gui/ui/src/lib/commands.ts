@@ -100,6 +100,8 @@ export interface DocumentSummary {
   first_method?: string | null;
   first_batch_id?: string | null;
   parse_status?: string | null;
+  /** 还没补做文字识别：重新解析会影响几个人工登记的实体，等用户确认。 */
+  reparse_waiting?: number;
   provenance_count: number;
   /** 生效类别、敏感级别与标签及来源（ING-017）；值是类别 ID、级别或用户写的标签。 */
   category?: Classified<string> | null;

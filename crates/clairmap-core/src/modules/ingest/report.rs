@@ -360,6 +360,7 @@ fn document_summary(view: &Query<'_>, row: &DocumentRow) -> Result<DocumentSumma
         category: None,
         sensitivity: None,
         tags: Vec::new(),
+        reparse_waiting: None,
     };
     crate::modules::classify::fill(view, &mut summary)?;
     Ok(summary)

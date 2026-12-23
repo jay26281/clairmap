@@ -81,6 +81,8 @@ mod project;
 #[path = "render_qa.rs"]
 pub(super) mod qa;
 
+#[path = "render_registered.rs"]
+mod registered;
 #[path = "render_relation.rs"]
 mod relation;
 
@@ -590,7 +592,26 @@ pub(crate) fn text_for(command: &str, data: &Value, invocation: Invocation) -> S
     {
         text.push_str(&pipeline::summary(&summary));
     }
+    if let Some(loss) = registered::of(data) {
+        if registered::only_held(data) {
+            // 什么都没有解析，不写“解析完成”。
+            text.clear();
+        }
+        text.push_str(&registered::text(&loss));
+        if command == "parse.run"
+            && let Some(all) = loss.held.as_ref().and_then(registered::whole_batch)
+        {
+            text.push_str(&all);
+        }
+    }
     text
+}
+
+/// `doc reparse` 因人工登记的实体被留下时的说明与名单代号，供交互终端询问。
+pub(crate) fn registered_question(data: &Value) -> Option<(String, String)> {
+    let loss = registered::of(data)?;
+    let code = loss.held.as_ref()?.confirmation.clone()?;
+    Some((registered::text(&loss), code))
 }
 
 /// 版本：`detailed` 时附各契约的主版本。
@@ -1602,6 +1623,12 @@ fn doc_list(list: &DocumentList, batch_filter: bool) -> String {
             document.provenance_count,
             doc::parse_status_label(document.parse_status.as_deref())
         ));
+        if let Some(count) = document.reparse_waiting {
+            text.push_str(&format!(
+                "    还没补做文字识别：重新解析会影响 {count} 个人工登记的实体，要你确认：clairmap doc reparse {}\n",
+                document.document_id
+            ));
+        }
     }
     if last < list.page.total {
         text.push_str(&format!(

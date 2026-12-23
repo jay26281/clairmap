@@ -13,6 +13,7 @@
   import ImportPanel from "./lib/components/ImportPanel.svelte";
   import NoteDialog from "./lib/components/NoteDialog.svelte";
   import ProjectSwitcher from "./lib/components/ProjectSwitcher.svelte";
+  import RegisteredDialog from "./lib/components/RegisteredDialog.svelte";
   import QaPanel from "./lib/components/QaPanel.svelte";
   import SafeText from "./lib/components/SafeText.svelte";
   import { label, t } from "./lib/i18n";
@@ -331,6 +332,7 @@
     {#if app.overlay === "activity"}<ActivityCenter />{/if}
     {#if app.overlay === "switcher"}<ProjectSwitcher />{/if}
     {#if app.overlay === "classify"}<ClassifyDialog />{/if}
+    {#if app.overlay === "registered"}<RegisteredDialog />{/if}
 
     <div class="toasts" aria-live="polite">
       {#each app.notices as notice (notice.id)}

@@ -475,6 +475,11 @@ fn engine_command(
             engine.run_command_confirmed_by_human(spec.name, params)
         }),
         Ok(false) => {
+            let mut reparse = (spec.name == "doc.reparse"
+                && !context.json
+                && !context.quiet
+                && console.interactive())
+            .then(|| params.clone());
             let retry = (can_prompt_split && params["current"] != true).then(|| params.clone());
             let mut execute = |params| {
                 watch_interrupt(context, spec.name, || {
@@ -509,6 +514,22 @@ fn engine_command(
                 }));
                 engine.take_notices();
                 execute(params)
+            } else if let Some(params) = &mut reparse {
+                let mut result = result;
+                loop {
+                    let question = result
+                        .as_ref()
+                        .ok()
+                        .filter(|reply| reply.error.is_some())
+                        .and_then(|reply| render::registered_question(&reply.data));
+                    let Some((list, code)) = question else {
+                        break result;
+                    };
+                    if let Err(error) = confirm::confirm_registered(console, &list, &code, params) {
+                        break Err(error);
+                    }
+                    result = execute(params.clone());
+                }
             } else {
                 result
             }
@@ -1050,6 +1071,10 @@ fn error_text(error: &ErrorInfo) -> String {
         {
             return format!("{title}\n{advice}\n");
         }
+    }
+    if advice.starts_with(&error.message) {
+        // 建议就是原因加一条命令：不把原因印两遍。
+        return format!("{advice}\n");
     }
     format!("{}\n{advice}\n", error.message)
 }
@@ -4131,6 +4156,7 @@ mod tests {
             category: None,
             sensitivity: None,
             tags: Vec::new(),
+            reparse_waiting: None,
         };
         let docs = DocumentList {
             documents: vec![summary.clone()],
@@ -4910,6 +4936,7 @@ mod tests {
             category: None,
             sensitivity: None,
             tags: Vec::new(),
+            reparse_waiting: None,
         };
         let list_text = |summary: DocumentSummary| {
             let list = DocumentList {

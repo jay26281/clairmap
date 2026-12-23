@@ -652,7 +652,7 @@ clairmap project transfer-resume 01900000-0000-7000-8000-000000000006
 | `class list` | 项目 | 只读 | `--project`（ING-017） | `cli.class-list` | — |
 | `doc show` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--content`、`--limit`、`--offset`、`--mask` | `cli.doc-detail` | — |
 | `doc provenance` | 项目 | 只读 | 位置 `document`（必填）；`--project`、`--limit`、`--offset`、`--mask` | `cli.doc-provenance` | — |
-| `doc reparse` | 项目 | 写入 | 位置 `document`（必填）；`--project`、`--until`、`--read-as`（D201） | `cli.parse-run` | `parse`（第 12.7 节） |
+| `doc reparse` | 项目 | 写入 | 位置 `document`（必填）；`--project`、`--until`、`--read-as`（D201）、`--invalidate-registered`、`--registered-confirmation <代号>` | `cli.parse-run` | `parse`（第 12.7 节） |
 | `note add` | 项目 | 写入 | `--text`（`-` 读 stdin）、`--from-clipboard`、`--source`、`--on-duplicate`、`--no-parse`、`--project`；`--category`、`--tag`（可重复）（ING-017） | `cli.note-add-result` | `note_add`（单事务事件；接着的自动解析记 `parse`） |
 | `parse run` | 项目 | 写入 | `--project`、`--limit`、`--retry-failed`、`--resume-held`（可带位置 `document`）、位置 `document`、`--until` | `cli.parse-run` | `parse`（第 12.7 节） |
 | `parse status` | 项目 | 只读 | `--project`、`--failed`、`--limit`、`--offset` | `cli.parse-status` | — |
@@ -799,6 +799,8 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
 | 归档项目的导入与记笔记（含导入开始之后、登记之前被并发归档：登记后的状态复核发现，全局链记 `denied`，错误信息是归档项目的，先 `clairmap project unarchive`）；导入根在本机自己的数据目录或密钥目录之内；导入期间项目被删除 | `DENIED`（5） |
 | 对象存储或项目库的完整性问题 | `INTEGRITY`（6） |
 | 导入有失败的条目，或命中 `too_many_files`（`data` 完整） | `PARTIAL`（10） |
+| `doc reparse` 会让人工登记的实体失效而没有确认：什么都没改，名单在 `data.registered_loss.held`（第 12.7 节） | `USAGE`（2） |
+| `parse run`、`pipeline retry` 照做了没有影响的，留下了会让人工登记的实体失效的资料：名单在 `data.registered_loss.held`（第 12.7 节） | `PARTIAL`（10） |
 | `parse run` / `doc reparse`：沙箱不可用或中途停止（任务留在队列里）；本项目已有存活的解析运行、`doc reparse` 的文档最新一代仍在排队、项目库被长时间占用（都是带结果数据的失败，`data` 里 `parse_unavailable` / `conflict` 为真，第 12.7 节） | `SANDBOX_UNAVAILABLE`（7）/ `CONFLICT`（4） |
 | 磁盘写满等环境问题（提示“腾出空间后重跑同一条命令即续导”）；`storage_io`（对象存储的读写错误：导入里是连续 64 个条目都失败才升级为致命，随手记是单次失败；提示检查数据目录的权限与所在磁盘的剩余空间与健康状况，修好后重跑即续导）；剪贴板读取超时；输出写入失败（磁盘写满等，管道提前关闭除外） | `INTERNAL`（1） |
 
@@ -826,6 +828,13 @@ Get-Content -Raw -Encoding UTF8 .\访谈记录.txt | clairmap note add --text - 
   - 解析成功后沿用旧 IR 换代、重抽、图谱发布和发现重算。旧提及退役后保留历史，核验原代次、块和原文的定位失效时显示已被替代或不可用，不把旧引用接到新块。尚未完成重抽时显示派生等待状态。
   - 人工确认与驳回作用于实体决定。相同实体身份有新代的有效支持时沿用原决定，不用因换块重新确认。旧提及失去支持后退役，即使它此前支持过已确认实体。若新读法产生不同实体身份，用户须重新确认或驳回，新提及不接收旧定位。发现失去证据时退役，确认、误报等决定保留在历史里。重算仍命中同一发现 ID 时按原有处置和新增证据规则刷新，新的发现 ID 由用户重新处置。
   - 显式选择的入队或冲突审计记录固定取值、已登记与冲突计数，不记文件名、路径或内容。
+- **会让人工登记的实体失效的重新解析（EXT-010、NTE-003）**。人工登记冻结的是当时那一代的证据，资料换了代次，靠它活着的登记就失去证据。所有会给已有资料排新一代的入口都过同一道关口，判断与排队在同一个写事务里：
+  - 没有这类实体的资料照做，行为不变。
+  - `doc reparse` 没有确认时整条不做，以 `USAGE`（退出码 2）结束，信封带 `data.registered_loss.held`：`reason`（现只有 `registered_entities`）、`documents`、`entities`、`items`（每份资料的编号、名称与会受影响的实体）与名单代号 `confirmation`。实体的 `impact` 是 `retired`（整个失效）或 `partial`（还有别的证据，只少掉这份资料的）；`needs_ocr` 为真表示这处字是文字识别读出来的，而识别现在关着。确认用 `--invalidate-registered`；交互终端里先列名单再问，输入 `yes` 才做。
+  - `parse run --ocr-pending`、`parse run --retry-failed`、`pipeline retry --segment parse` 照做没有影响的，其余留下，以 `PARTIAL`（退出码 10）结束，不计入失败。补做识别时整批照做要同时带 `--invalidate-registered` 与 `--registered-confirmation <代号>`；只带前者仍旧留下并列出名单。逐份照做用 `doc reparse <文档> --invalidate-registered`。
+  - 名单代号随名单变化。确认之后、执行之前又登记了别人，代号对不上，不做并重新列出。排了新一代、还没提交的资料，`entity create` 以 `CONFLICT` 拒绝（建议代号 `entity.document_unsettled`），所以提交时失效的只会是名单上的。
+  - 留着没补做的一直看得见：`pipeline status` 的解析段报 `registered_entities`，`doc list` 的条目带 `reparse_waiting`（受影响的实体数）。两者现算，不存标记。
+  - 处理完成后，`registered_loss` 的 `total`、`entities` 写明这次失效或少了证据的实体，每处登记的 `next` 写明怎么接回：`reextract`（重抽就能连同以前的决定找回）、`register`（带 `mention_id`；`moved` 为真表示换了编号，按同样的文字找到了现在的那一处）、`find`（对不上，到提及清单里找）、`unrecognized`（资料没重新解析、只是现在认不出那一处；恢复规则、词典或模型再重抽，原来的登记连同决定自己回来）、`enable_ocr`（先打开识别并补做）、`automatic`、`source_removed`。`partial` 的登记之后再用 `entity merge` 并回还在的实体。`extract run`、`pipeline run`、`import`、`note add`、`password add` 的回执同样带它，这几条不要求确认。名称是资料内容（`x-untrusted`），不进错误文字与日志；MCP 只得到编号与个数，也不给名单代号。
 - **带数据的失败**：`parse run` / `doc reparse` 在沙箱不可用（或中途停止）时以 `SANDBOX_UNAVAILABLE`（退出码 7）结束、遇到消费运行互斥或资料已有解析任务被认领时以 `CONFLICT`（4）结束，**信封仍是 `ok = false` 而 `data` 是完整的 `cli.parse-run`**（`parse_unavailable` / `conflict` 为真，`taken` 等计数为 0），与 `import` 的 `PARTIAL` 同一形态（第 2 节）；文本输出：stderr 是错误说明与下一步建议（`doctor` 或 `parse status`），stdout 是结果数据的摘要，写“解析没有开始：…”并说明任务留在队列里（沙箱拒绝且原因是产品位置在挡不住的卷上时列出位置名），不写“解析完成”。其余错误按第 3 节与第 12.6 节。
 - **进度**：通用进度事件（阶段 `Parsing { total, remaining_secs }`，已处理数与**已知总数**——开始时是队列里的任务数，运行期间新入队的子文件累计上去、只增不减——以及按本机速度估算的剩余时间），不含名称与路径；文本输出是“正在解析：已处理 A / 已知 B 个文档，预计还要 T”（估不出剩余时间时不给）。CLI 把 `parse run`、`doc reparse` 与 `note add`（提交之后接着解析）都当长操作：stderr 是终端且没有 `--quiet` 时刷单行进度，第一个事件到来时提示一次“解析已开始。可以随时中断（Ctrl-C）：已完成的解析结果保留，其余任务留在队列里，之后导入、随手记或运行 parse run 时接着解析”（`import` 的开始提示仍是导入的那一句）；`--quiet` 不过滤引擎的一次性提示队列（第 5.4、14.6 节的解析提示照常写 stderr）。
 - **审计**：每次消费运行（含 `import` / `note add` 之后的自动消费）记 `parse` 长操作的 begin 与 done（或 failure）两条事件（`op_id`、`trigger`、计数与枚举，不含资料内容，log-events.md 第 3 节、sandbox.md 第 14.5 节）；消费运行之前的重新入队各记一条单事务的 `parse` 事件（`detail = {requeued}`），`doc reparse` 修改读法并复用原队列任务时仍记单事务的 `parse` 事件。资料任务已认领造成的拒绝记一条 `failure`（`error_class = op_conflict`）。`parse clear-cache` 记一条单事务的 `ocr_cache_clear`（`detail = {removed}`）。`parse status` 只读。没有写命令跳过审计的路径（LOG-003）。
@@ -1201,7 +1210,7 @@ clairmap dict remove example.customer-words --from-project
 | `relation show <关系 ID>` | 读 | `id` 必填；`--limit`、`--cursor` | `cli.relation-show` | — |
 | `graph neighbors <实体 ID…>` | 读 | `entity` 为 1 至 50 个起点；`--depth 1\|2`、`--type <关系类型>`（可重复）、`--state candidate\|confirmed\|rejected`、`--max-nodes <节点数>` | `cli.graph-neighbors` | — |
 | `graph summary` | 读 | `--doc <文档 ID>`、`--state candidate\|confirmed\|rejected`、`--limit`、`--cursor` | `cli.graph-summary` | — |
-| `entity create <提及 ID>` | 写 | `mention` 必填；从候选软类型建立有证实体，无自由值输入 | `cli.entity-decision-result` | `entity_decision` / `create_soft` |
+| `entity create <提及 ID>` | 写 | `mention` 必填；从候选软类型建立有证实体，无自由值输入。同一处以前的登记已经失效时可以再登记；还有效时拒绝并写明是哪个实体。旧登记重抽还能找回时附 `entity.superseded_registration` 提示，新登记的那个以后为准 | `cli.entity-decision-result` | `entity_decision` / `create_soft` |
 | `entity merge <A> <B>` | 写 | `a`、`b` 必填；同类型，存在 `cannot_link` 时提示原有决定，但不阻止人工合并；`--current` | 同上 | `entity_decision` / `merge` |
 | `entity split <实体 ID>` | 写 | `id` 必填；`--mention <提及 ID>` 可重复，至少一次，须为当前类的非空真子集；同行同解释的多来源证据按组搬移，校验展开后仍为真子集；`--current` | 同上 | `entity_decision` / `split` |
 | `entity cannot-link <A> <B>` | 写 | `a`、`b` 必填；同类型、不同等价类；`--current` | 同上 | `entity_decision` / `cannot_link` |
@@ -1231,6 +1240,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - `entity list --doc <文档 ID> --descendants` 合并本件和全部当前子件的证据，按规范实体去重。`document_count` 计本页有本件证据的实体，`descendants_only_count` 计本页只有子件证据的实体。两处都有证据时只计入前者。逐项的 `in_document` 可供调用方按类型统计，两项计数可沿同一游标链相加。其他列表请求省略这三个可选字段。
 - **统计** `cli.entity-stats`：`page_count`、`by_type`、`by_category`、可选 `next_cursor`、`projection`。只数有已核实活支持的规范候选与已确认实体，不数基础成员、驳回项或历史证据；每页按本体顺序列非零计数。不执行全库计数；全项目计数沿同一游标链从首页开始相加，遇到过期游标须重来，投影未完成不称总量完整。
 - **详情** `cli.entity-show`：`entity`、可选 `requested_id`（若旧 ID/并入 ID 跳转）、已知成员 ID、名称别名及其来源提及/出处定位、旧 ID 别名、证据页、可选 `next_cursor`、`projection`。显式 ID 可查已驳回或退役；标状态而不是返回一条貌似活跃的记录。别名、成员可用同一个分段详情游标分页（固定段序：证据、别名、基础成员），不内联整张关系表；用 `relation list --entity` 导航。
+- **已失效的实体**。类里没有任何有效证据时，确认、驳回、合并、拆分、不得合并、加别名都以 `CONFLICT` 拒绝，不留决定记录；建议代号 `entity.retired` 带 `next`（取值同第 12.7 节的 `next.action`）与 `document_id`、`mention_id`。撤销以前的决定（移除别名、清除选择）照旧能做。`entity show` 对人工登记的失效实体给出 `recovery`，能重抽找回的写在最前。
 - **选择状态** `cli.entity-selection`：`mention_id`、`state`（`automatic`、`selected`、`pending`）、可选 `selected_type` / `selected_mention_id` / `operation_id`；目标消失时可查旧 ID，按 D149 暂不以另一种类型进图；原解释重现时自动恢复，用户也可清除锁定。只返回状态和 ID，不返回原值或区间，也不打通图与抽取模块的私有表。
 - **写入** `cli.entity-decision-result`：`operation_id`、`operation`、受影响的基础与规范 ID、可选 `alias_id`、`mention_id`、`selection_state`、`warnings`（固定枚举，如既有 `cannot_link`）。不回显值或证据文字。入口以本次写快照展开左右两类的基础成员，冻结在同次操作里。已经同类的合并返回冲突并提示无需再合；不能撤开的拆分分隔也是冲突。拆分返回新基础 ID 和结果规范 ID。选择锁定不等于 `confirm`。
 - **拆分涉及的编号**以已验签的拆分决定认定。人工登记的出生槽必须仍有效，且全部留在编号当前指向的一方。确定性身份只需当前一方有一条有效支持，其规范值和规范化版本能算回该编号（ERS-010）。这两种情形允许照常写入，按编号读写时都会提示“拆出过 N 条支持”。合回再拆时，从生效的分配沿支持槽追到现在，已退役的中间 ID 也受此规则保护。
@@ -1274,7 +1284,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 |---|---|
 | 可遮挡，可用 --reveal 查看原值 | `mention list`、`mention show`、`password list`、`rule test` |
 | 只遮挡 | `batch list`、`batch show`、`doc list`、`doc provenance`、`doc show`、`import`、`note add`、`rule show`、`search text` |
-| 按原值交付资料内容的入口 | `doc locate`、`entity alias-add`、`entity alias-remove`、`entity cannot-link`、`entity confirm`、`entity create`、`entity list`、`entity merge`、`entity reject`、`entity select-mention`、`entity selection`、`entity show`、`entity split`、`entity stats`、`finding decide`、`finding export`、`finding list`、`finding marks`、`finding run`、`finding show`、`finding stats`、`graph neighbors`、`graph summary`、`note history`、`note show`、`qa ask`、`qa cite`、`qa show`、`relation list`、`relation show`、`search filter`、`search project-text`、`search query` |
+| 按原值交付资料内容的入口 | `doc locate`、`doc reparse`、`entity alias-add`、`entity alias-remove`、`entity cannot-link`、`entity confirm`、`entity create`、`entity list`、`entity merge`、`entity reject`、`entity select-mention`、`entity selection`、`entity show`、`entity split`、`entity stats`、`extract run`、`finding decide`、`finding export`、`finding list`、`finding marks`、`finding run`、`finding show`、`finding stats`、`graph neighbors`、`graph summary`、`note history`、`note show`、`parse run`、`password add`、`pipeline retry`、`pipeline run`、`qa ask`、`qa cite`、`qa show`、`relation list`、`relation show`、`search filter`、`search project-text`、`search query` |
 
 遮挡时，`rule show` 只给结构化元数据，`search text` 省略命中片段，导入、批次与随手记结果遮挡复制出的来源。其余命令的输出也不受此设置影响。资料文字作为不可信文本处理，CLI 安全转义，GUI 使用 SafeText。
 
@@ -1494,7 +1504,7 @@ clairmap pipeline retry --segment parse --all
 
 - **`cli.pipeline-status`**：整体的 `caught_up`（各段都没有可做的待办），以及每一段的：`segment`、`unit`、`total`、`done`、`running`、`pending`、`failed` 与按原因代码的 `failed_by_reason`、按条件的 `waiting`、可选的 `rate_per_min` 与 `eta_secs`、`state`。
   - `total` 是本段当前范围内的目标数（完成、进行中、待办、失败、等待之和），推进过程中随上游产出只增不减；`done` 只计当前代已完成的。
-  - `waiting` 的条件包括 `awaiting_password`（等口令）、`held`（暂缓的长树）、`sandbox_unavailable`、`llm_disabled`（自动模型分析未开启）、`llm_unavailable`（没有可用的缺省配置，或类别为 `online`）、`llm_untested`（配置未通过 `llm test`）、`llm_paused`（模型队列已暂停）、`backfill_required`（升级后需要回填，D155，用户启动）、`rules_changed`（规则已变待重抽，用户启动）。等待的项不计入失败。
+  - `waiting` 的条件包括 `awaiting_password`（等口令）、`held`（暂缓的长树）、`sandbox_unavailable`、`llm_disabled`（自动模型分析未开启）、`llm_unavailable`（没有可用的缺省配置，或类别为 `online`）、`llm_untested`（配置未通过 `llm test`）、`llm_paused`（模型队列已暂停）、`backfill_required`（升级后需要回填，D155，用户启动）、`rules_changed`（规则已变待重抽，用户启动）、`registered_entities`（还没补做文字识别，做了会让人工登记的实体失效，等用户逐份确认；这些资料不计入 `done`）。等待的项不计入失败。
   - 抽取段的 `rules_changed.count` 统计已抽取、仍使用旧规则且尚待用户启动重抽的资料，包含零命中资料。每份资料只计入一个状态。
   - `rate_per_min` 与 `eta_secs` 按本进程最近 5 分钟的完成数估算；没有样本（新开的进程、刚开始）时省略，不猜。模型段可用 LLM-009 已有的测速估算。
   - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`queued`（有可做的待办且当前没有推进者）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。界面的会话暂停由界面维护。模型队列的持久暂停用 `llm_paused` 表示。

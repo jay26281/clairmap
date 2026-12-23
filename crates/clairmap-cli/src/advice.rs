@@ -62,6 +62,41 @@ fn entity_show(value: &Value) -> Option<String> {
         .then(|| format!("clairmap entity show {id}"))
 }
 
+/// 决定被拒时，原因后面补一条能照抄的命令。
+fn decision_step(advice: &CommandAdvice, message: &str, project: &str) -> String {
+    let id = |key: &str, prefix: &str| {
+        advice.params.get(key).and_then(Value::as_str).filter(|id| {
+            id.strip_prefix(prefix)
+                .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+    };
+    let document = id("document_id", "doc_");
+    let command = match advice.code.as_str() {
+        "entity.already_registered" => {
+            id("entity_id", "ent_").map(|id| format!("clairmap entity show {id}"))
+        }
+        "entity.document_unsettled" => Some("clairmap pipeline run".to_owned()),
+        "entity.mention_gone" => document.map(|id| format!("clairmap mention list --doc {id}")),
+        _ => match advice.params.get("next").and_then(Value::as_str) {
+            Some("reextract" | "unrecognized") => document.map(|id| format!("clairmap extract run --doc {id}")),
+            Some("register") => {
+                id("mention_id", "men_").map(|id| format!("clairmap entity create {id}"))
+            }
+            Some("enable_ocr") => document.map(|id| {
+                format!(
+                    "clairmap config set ocr.enabled true，再依次运行 clairmap parse run --ocr-pending、clairmap mention list --doc {id}"
+                )
+            }),
+            Some("find") => document.map(|id| format!("clairmap mention list --doc {id}")),
+            _ => None,
+        },
+    };
+    match command {
+        Some(command) => format!("{message} 运行 {command}{project}。"),
+        None => message.to_owned(),
+    }
+}
+
 pub(crate) fn text(advice: &CommandAdvice) -> String {
     let message = safe_display(&advice.message);
     let param = |key| advice.params.get(key).and_then(Value::as_str);
@@ -96,6 +131,10 @@ pub(crate) fn text(advice: &CommandAdvice) -> String {
         "graph.retry_projection" => {
             format!("{message} 运行 clairmap extract run{project} 重试，首次回填用 --all。")
         }
+        "entity.retired"
+        | "entity.mention_gone"
+        | "entity.document_unsettled"
+        | "entity.already_registered" => decision_step(advice, &message, &project),
         "extract.continue" => format!("clairmap extract run  # {message}"),
         "extract.diagnose" | "extract.upgrade" => format!("clairmap doctor  # {message}"),
         "extract.view_mentions" => format!("clairmap mention list  # {message}"),

@@ -1,0 +1,200 @@
+//! 重新解析、重抽对人工登记的实体造成的影响：事前留下来等确认的，与事后真的失效的（EXT-010、NTE-003）。
+//!
+//! 名称来自资料，不可信也不可写日志，所以 `Debug` 只给标识。
+
+use std::fmt;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::ontology::Status;
+
+/// 人工登记的实体受到的影响。两部分分开给：已经发生的，和留下来没做、等用户确认的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredLoss {
+    /// 本次已经失效、或少了证据的实体数。
+    pub total: u64,
+    /// 其中的前若干个，按实体 ID 升序。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entities: Vec<RegisteredImpact>,
+    /// 没有列出的实体数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: u64,
+    /// 没有重新解析、等用户确认的资料；没有则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<RegisteredHold>,
+}
+
+/// 因为会让人工登记的实体失效而没有重新解析的资料。它们的旧结果照常可用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredHold {
+    /// 留下的原因；不是解析失败。
+    pub reason: HoldReason,
+    /// 留下的资料份数。
+    pub documents: u64,
+    /// 这些资料一共会影响的实体数（跨资料的同一个只算一次）。
+    pub entities: u64,
+    /// 其中的前若干份。
+    pub items: Vec<HeldDocument>,
+    /// 没有列出的资料数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: u64,
+    /// 这份名单的代号。带着它确认只对这份名单有效：之后有人新登记或名单有变，会重新列出来再问。
+    /// 不能代人确认的入口不给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(pattern(r"^[0-9a-f]{16}$"))]
+    pub confirmation: Option<String>,
+}
+
+/// 留下没有重新解析的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum HoldReason {
+    /// 会让人工登记的实体失效。
+    RegisteredEntities,
+}
+
+/// 一份留下的资料，以及它一旦重新解析会影响的实体。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HeldDocument {
+    /// 文档 ID。
+    pub document_id: String,
+    /// 首次出现时的文件名（untrusted）；随手记没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub name: Option<String>,
+    /// 会受影响的实体，前若干个。
+    pub entities: Vec<RegisteredImpact>,
+    /// 没有列出的实体数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: u64,
+}
+
+/// 一个受影响的人工登记实体。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredImpact {
+    /// 实体 ID（合并过的给规范 ID）。
+    pub entity_id: String,
+    /// 显示名（untrusted：资料内容，显示前须转义）；不交付资料内容的入口省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub name: Option<String>,
+    /// 人工状态。
+    pub state: Status,
+    /// 整个失效，还是只少了这几份资料的证据。
+    pub impact: ImpactKind,
+    /// 失去证据的资料。
+    pub documents: Vec<String>,
+    /// 证据是文字识别读出来的，而识别现在关着：重新解析后那处字会不在。
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub needs_ocr: bool,
+    /// 怎么接回来，每处登记一条；事前的名单里为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next: Vec<RegisteredNext>,
+}
+
+/// 影响的程度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactKind {
+    /// 整个失效：确认、合并、别名不会跟到重新登记的实体上。
+    Retired,
+    /// 还在，但少了这几份资料的证据。
+    Partial,
+}
+
+/// 接回一处登记的下一步。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RegisteredNext {
+    /// 做什么。
+    pub action: RecoveryAction,
+    /// 涉及的资料。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
+    /// 要登记的提及，现在就有效。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention_id: Option<String>,
+    /// 提及换了编号：按同一份资料里同类型、同样文字且只有一处对上的，登记前请核对。
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub moved: bool,
+}
+
+/// 接回失效实体的办法。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RecoveryAction {
+    /// 重抽这份资料就能连同以前的决定一起找回。
+    Reextract,
+    /// 对给出的提及重新登记。
+    Register,
+    /// 对不上现在是哪一处，到资料的提及清单里找。
+    Find,
+    /// 那处的字还在，只是现在没有认出来；恢复原来的规则、词典或模型再重抽，自己回来。
+    Unrecognized,
+    /// 先打开文字识别并补做，再重新登记。
+    EnableOcr,
+    /// 自动认出的实体，再次认出时自己回来。
+    Automatic,
+    /// 原来的资料已经不在项目里。
+    SourceRemoved,
+}
+
+impl fmt::Debug for HeldDocument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeldDocument")
+            .field("document_id", &self.document_id)
+            .field("entities", &self.entities)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for RegisteredImpact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegisteredImpact")
+            .field("entity_id", &self.entity_id)
+            .field("impact", &self.impact)
+            .field("documents", &self.documents)
+            .field("next", &self.next)
+            .finish_non_exhaustive()
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde 的签名要求引用")]
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: EXT-010
+    #[test]
+    fn ext_010_registered_impact_debug_hides_the_name() {
+        let impact = RegisteredImpact {
+            entity_id: "ent_00000000000000000000000000000001".into(),
+            name: Some("林知遥".into()),
+            state: Status::Confirmed,
+            impact: ImpactKind::Retired,
+            documents: Vec::new(),
+            needs_ocr: false,
+            next: Vec::new(),
+        };
+        let held = HeldDocument {
+            document_id: "doc_00000000000000000000000000000001".into(),
+            name: Some("值班表".into()),
+            entities: vec![impact],
+            omitted: 0,
+        };
+        let text = format!("{held:?}");
+        assert!(text.contains("ent_") && text.contains("doc_"));
+        assert!(!text.contains("林知遥") && !text.contains("值班表"));
+    }
+}

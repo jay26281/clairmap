@@ -170,6 +170,7 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
         ExtractScope::Queued
     };
     let sandbox = super::parse::sandbox_env(engine, &runtime);
+    let before = super::registered::Before::read(&session).map_err(store_failure)?;
     match run_extract(
         engine,
         &session,
@@ -179,7 +180,13 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
         sandbox,
         ruleset_options(&runtime)?,
     ) {
-        Ok(summary) => Ok(summary),
+        Ok(mut summary) => {
+            summary.registered_loss = before.loss(&runtime, &session).map_err(store_failure)?;
+            if let Some(loss) = &mut summary.registered_loss {
+                super::registered::redact(engine, loss);
+            }
+            Ok(summary)
+        }
         Err(ExtractRunError::MetaNewer) => {
             // 库由更新的程序写入：抽取拒绝运行，其余功能照常（D94 第 6 点）。结果数据里说明原因，doctor 给修法。
             Ok(unavailable_summary(
@@ -418,6 +425,7 @@ pub(super) fn unavailable_summary(
         interrupted: false,
         remaining: 0,
         unavailable: Some(reason),
+        registered_loss: None,
     }
 }
 

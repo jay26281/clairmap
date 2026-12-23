@@ -289,6 +289,11 @@
           "const": "llm_paused",
           "description": "模型队列已持久暂停。",
           "type": "string"
+        },
+        {
+          "const": "registered_entities",
+          "description": "还没补做文字识别：重新解析会让这些资料上人工登记的实体失效，等用户逐份确认（`doc reparse`）。",
+          "type": "string"
         }
       ]
     },

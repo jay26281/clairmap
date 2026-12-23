@@ -33,6 +33,7 @@ use crate::modules::{
     self, audit, graph,
     graph::{EntityDecisionError, EntityIntent},
     ingest, project,
+    resolve::Recovery,
     resolve::{self, EntityFilter, EntityRanking, EvidenceFilter, Position, ReadError, Snapshot},
 };
 use crate::paths::Locations;
@@ -520,6 +521,20 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
             };
             item.entity.degree = Some(graph::degree(snap, &item.entity)?);
             item.projection = snap.projection();
+            let recoveries = resolve::retired_recoveries(snap, &item.entity.id, &project, || {
+                read_split_signer(&loc, &master)
+            })?;
+            if !recoveries.is_empty() {
+                let mut steps: Vec<_> = recoveries
+                    .iter()
+                    .map(super::registered::next_step)
+                    .collect();
+                // 能连同以前的决定找回的写在最前。
+                steps.sort_by_key(|step| {
+                    step.action != clairmap_contracts::registered::RecoveryAction::Reextract
+                });
+                item.recovery = steps;
+            }
             Ok(Some((Ok(item), next)))
         },
         |output, cursor| {
@@ -662,7 +677,40 @@ pub(super) fn decision_error(error: EntityDecisionError) -> CommandError {
     if let EntityDecisionError::SplitId(split) = error {
         return split_id_error(split);
     }
-    CommandError::new(error.code(), error.to_string())
+    let mut out = CommandError::new(error.code(), error.to_string());
+    // 建议的文字与错误相同；命令行按参数补上能照抄的命令。
+    let advice = |code| CommandAdvice::new(code, error.to_string());
+    let advice = match &error {
+        EntityDecisionError::AlreadyRegistered(found) => {
+            advice("entity.already_registered").with_param("entity_id", found.entity.as_str())
+        }
+        EntityDecisionError::Retired(found) => {
+            retired_advice(&found.entity, &found.next, error.to_string())
+        }
+        EntityDecisionError::MentionGone { document } => {
+            advice("entity.mention_gone").with_param("document_id", document.as_str())
+        }
+        EntityDecisionError::Unsettled { document } => {
+            advice("entity.document_unsettled").with_param("document_id", document.as_str())
+        }
+        _ => return out,
+    };
+    out = out.with_advice(advice);
+    out
+}
+
+/// 失效的实体怎么接回来；只带标识与 `next` 代号。
+pub(super) fn retired_advice(entity: &str, next: &Recovery, message: String) -> CommandAdvice {
+    let mut advice = CommandAdvice::new("entity.retired", message)
+        .with_param("entity_id", entity)
+        .with_param("next", next.code());
+    if let Some(document) = next.document() {
+        advice = advice.with_param("document_id", document);
+    }
+    if let Recovery::Register { mention, .. } = next {
+        advice = advice.with_param("mention_id", mention.as_str());
+    }
+    advice
 }
 
 fn decision_project_error(error: project::ProjectError) -> CommandError {
@@ -706,8 +754,20 @@ fn decide(
     let (result, notices) =
         graph::apply_entity_decision(&session, &runtime, intent, confirm_current)
             .map_err(decision_error)?;
-    for notice in notices {
-        engine.push_advice(split_notice(&notice, &session.id));
+    if let Some(old) = &notices.superseded {
+        engine.push_advice(
+            CommandAdvice::new(
+                "entity.superseded_registration",
+                format!(
+                    "原来登记的 {old} 本来还能找回，连同确认；现在登记的是新的一个。\
+                     以后以新的为准，再重抽这份资料，原来的也不会回来，这一处不会出现两个实体。"
+                ),
+            )
+            .with_param("entity_id", old.as_str()),
+        );
+    }
+    for notice in &notices.splits {
+        engine.push_advice(split_notice(notice, &session.id));
     }
     Ok(Reply::ok(result))
 }

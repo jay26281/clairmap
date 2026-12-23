@@ -1524,6 +1524,7 @@ pub(crate) fn entity_detail(
             evidence,
             aliases,
             members,
+            recovery: Vec::new(),
             next_cursor: None,
             projection: snap.projection(),
         },

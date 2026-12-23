@@ -24,6 +24,8 @@ use crate::modules::extract::{
 use crate::modules::ingest::test_support::{TestProject, write_tx};
 use crate::modules::{graph, parse};
 
+mod reregister;
+
 const NAMES: [&str; 3] = ["林知遥", "周望舒", "陈砚秋"];
 
 fn ok(engine: &Engine, command: &str, args: Value) -> Value {

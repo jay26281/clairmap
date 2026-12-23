@@ -839,6 +839,9 @@ pub struct DocumentSummary {
     /// 生效标签及来源（ING-017）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<crate::classify::Classified<String>>,
+    /// 还没补做文字识别，因为重新解析会让这份资料上这么多个人工登记的实体失效，等用户确认；没有则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reparse_waiting: Option<u64>,
 }
 
 /// 文档的加密对象信息（本机事实，不同步）。
@@ -1776,6 +1779,7 @@ mod tests {
             category: None,
             sensitivity: None,
             tags: Vec::new(),
+            reparse_waiting: None,
         };
         let list = DocumentList {
             documents: vec![summary.clone()],

@@ -1,6 +1,7 @@
 // 界面的全局状态：路由与历史、项目、命令清单（能力发现）、浮层、提示、遮挡模式、待导入的路径、长操作与活动。
 // 长操作（导入、解析）的状态放在这里而不是页面里，切换页面时不丢。
 
+import { lossOf, mergeLoss, type RegisteredLoss } from "./registered";
 import {
   COMMANDS,
   run,
@@ -125,7 +126,7 @@ export type Route =
 export type PageId = Route["page"];
 
 /** 浮层：同时只开一个（gui.md 第 4.1 节：最多两层，第二层是系统对话框）。 */
-export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | null;
+export type Overlay = "import" | "note" | "palette" | "activity" | "switcher" | "classify" | "registered" | null;
 
 export interface Job {
   kind: "import" | "parse" | "extract" | "llm" | "finding";
@@ -506,6 +507,40 @@ function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projec
   }
 }
 
+/** 人工登记的实体失效的名单与留着没重新解析的资料（RegisteredDialog 显示）；切换项目后不显示。 */
+export const registeredView = $state({ projectId: null as string | null, loss: null as RegisteredLoss | null, seen: false });
+
+/**
+ * 任何命令（含后台推进）的结果里带了 `registered_loss`：失效了的给一条不自动消失的提示，点开看怎么重新登记；
+ * 用户自己点出来的命令留下了资料时，直接打开名单等他确认。
+ */
+function showRegistered(outcome: Outcome<unknown>, epoch: number, projectId: string | null, background: boolean): void {
+  const loss = lossOf(outcome.data);
+  if (!loss) {
+    return;
+  }
+  if (epoch !== projectEpoch) {
+    if (loss.total > 0) {
+      pushNotice(staleProjectText(projectId, t("registered.notice", { count: loss.total })), { key: `registered:${projectId ?? ""}` });
+    }
+    return;
+  }
+  // 新名单顶掉旧名单；失效了的还没看过就并在一起。
+  const unseen = registeredView.projectId === projectId && registeredView.loss && !registeredView.seen ? { ...registeredView.loss, held: undefined } : null;
+  registeredView.loss = mergeLoss(unseen, loss);
+  registeredView.projectId = projectId;
+  registeredView.seen = false;
+  if (loss.held && !background) {
+    openOverlay("registered");
+  } else if (loss.total > 0) {
+    pushNotice(t("registered.notice", { count: registeredView.loss.total }), {
+      key: `registered:${projectId ?? ""}`,
+      projectId,
+      action: { label: t("registered.view"), run: () => openOverlay("registered") },
+    });
+  }
+}
+
 /** 提示条按钮做的事；做不了（命令不在清单里）的不放按钮。 */
 /** 别的项目的提示的写法：文字前标“上一个项目（称呼）：”。 */
 function staleProjectText(projectId: string | null, text: string): string {
@@ -671,6 +706,7 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome, epoch, projectId);
+  showRegistered(outcome, epoch, projectId, background);
   done();
   return outcome;
 }
@@ -701,6 +737,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome, epoch, projectId);
+  showRegistered(outcome, epoch, projectId, false);
   done();
   return outcome;
 }

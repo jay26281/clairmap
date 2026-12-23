@@ -48,6 +48,7 @@ use clairmap_contracts::parse_cmd::{
     DocReparseParams, ParseCacheCleared, ParseClearCacheParams, ParseEstimate, ParseRunParams,
     ParseStatus, ParseStatusParams, ParseSummary,
 };
+use clairmap_contracts::registered::{RegisteredHold, RegisteredLoss};
 use clairmap_contracts::system::{MinLevelSource, ProductLocation};
 use clairmap_contracts::worker::{Missing, Reason};
 use serde_json::{Value, json};
@@ -55,6 +56,7 @@ use serde_json::{Value, json};
 use super::ingest::{ingest_error, read_session, write_session};
 use super::password::add_to_book;
 use super::project::command_error as project_command_error;
+use super::registered::{self, Consent, Gate};
 use super::{
     ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope,
     is_plain_id,
@@ -106,9 +108,20 @@ const RUN_ARGS: &[ArgSpec] = &[
     ),
     ArgSpec::flag(
         "ocr_pending",
-        "先把跳过了文字识别的图片（OCR 关闭或模型不可用时解析的）重新入队，再消费",
+        "先把跳过了文字识别的图片（OCR 关闭或模型不可用时解析的）重新入队，再消费；会让人工登记的实体失效的资料先留着并列出来",
     ),
+    ArgSpec::flag(
+        "invalidate_registered",
+        "与 --ocr-pending 同用：会让人工登记的实体失效的那几份也做；要先看过名单，再带上名单给出的 --registered-confirmation",
+    ),
+    REGISTERED_CONFIRMATION,
 ];
+
+const REGISTERED_CONFIRMATION: ArgSpec = ArgSpec::option(
+    "registered_confirmation",
+    "代号",
+    "确认时看到的名单代号；名单变过就不做，重新列出来",
+);
 
 const STATUS_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
@@ -122,6 +135,11 @@ const CLEAR_CACHE_ARGS: &[ArgSpec] = &[PROJECT_ARG];
 const REPARSE_ARGS: &[ArgSpec] = &[
     super::pipeline::UNTIL_ARG,
     ArgSpec::positional("document", "文档", "文档 ID 或前缀，规则同 doc show").required(),
+    ArgSpec::flag(
+        "invalidate_registered",
+        "这份资料上有人工登记的实体时也照做：它们会失效，确认、合并、别名要重新做",
+    ),
+    REGISTERED_CONFIRMATION,
     PROJECT_ARG,
 ];
 
@@ -537,6 +555,7 @@ pub(super) fn summary_of(trigger: Trigger, outcome: &ParseOutcome) -> ParseSumma
         // 抽取阶段的结果由命令层在自动接续之后填（ADR-0039 D93 第 4 点；s8-a4）。
         extract: None,
         pipeline: None,
+        registered_loss: None,
     }
 }
 
@@ -1023,6 +1042,11 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
             }
         )));
     }
+    if params.invalidate_registered && !params.ocr_pending {
+        return Err(CommandError::usage(
+            "--invalidate-registered 要与 --ocr-pending 同用；重新解析一份资料用 doc reparse",
+        ));
+    }
     if params.ocr_pending && params.no_ocr {
         return Err(CommandError::usage(
             "--ocr-pending 是补做文字识别，不能与 --no-ocr 同用",
@@ -1049,14 +1073,18 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
     };
     // `--retry-failed`、`--resume-held` 与 unsupported 的自动重排：消费运行之前的一个写事务（规范第 12.3、12.8 节；D51 第 6 点）。
     // 本切片没有任何族登记种类，不带 `--retry-failed` 时重排不可能做事，不开这个事务。
+    let ocr_enabled = ocr_config(engine, &runtime).enabled && !params.no_ocr;
+    let mut held = None;
     if params.retry_failed
         || params.resume_held
         || params.ocr_pending
         || parse::unsupported_requeue_possible()
     {
         let _requeued = requeue_write(&session, |tx| -> Result<u64, SqlError> {
+            // 重试与补做都会换掉还在用的旧一代：先过关口，和入队在同一个事务里。
+            let mut gate = Gate::new(&tx.query_view())?;
             let retried = if params.retry_failed {
-                parse::retry_failed(tx)?
+                parse::retry_failed(tx, |doc| gate.admit(doc))?
             } else {
                 0
             };
@@ -1067,11 +1095,24 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
             };
             // `--ocr-pending`（ADR-0037 D77 第 2 点）：OCR 被跳过的文档以新代次重新入队。
             let ocr = if params.ocr_pending {
-                parse::requeue_ocr_pending(tx, u64::MAX)?
+                let rows = parse::ocr_pending(&tx.query_view())?;
+                let documents: Vec<_> = rows.iter().map(|(doc, _)| doc.clone()).collect();
+                gate.consent(
+                    &documents,
+                    &Consent {
+                        named: false,
+                        listed: params
+                            .registered_confirmation
+                            .as_deref()
+                            .filter(|_| params.invalidate_registered),
+                    },
+                );
+                parse::requeue_ocr_pending(tx, rows, |doc| gate.admit(doc))?
             } else {
                 0
             };
             let unsupported = parse::requeue_all_unsupported(tx, u64::MAX)?;
+            held = gate.hold(&tx.query_view(), ocr_enabled)?;
             Ok(retried + resumed + ocr + unsupported)
         })
         .map_err(|error| parse_failure(ParseError::Db(error.into())))?;
@@ -1091,6 +1132,7 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
             no_ocr: params.no_ocr,
             parse_limit: params.limit.map(u64::from),
         },
+        held,
     )
 }
 
@@ -1115,6 +1157,8 @@ pub(super) fn requeue_write<E: OpError>(
 enum RequeueError {
     /// 文档最新的解析任务仍在排队或运行（规范第 12.8 节：报告已有的任务，不新建一代）。
     Pending,
+    /// 会让人工登记的实体失效，还没有得到确认。
+    Registered(Box<RegisteredHold>),
     /// SQL 失败。
     Sql(SqlError),
 }
@@ -1129,6 +1173,7 @@ impl fmt::Display for RequeueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pending => f.write_str("文档最新的解析任务仍在排队或进行中"),
+            Self::Registered(_) => f.write_str("会让人工登记的实体失效，还没有得到确认"),
             Self::Sql(error) => write!(f, "重新入队失败：{error}"),
         }
     }
@@ -1138,22 +1183,46 @@ impl OpError for RequeueError {
     fn error_class(&self) -> &'static str {
         match self {
             Self::Pending => "op_conflict",
+            Self::Registered(_) => "registered_entities",
             Self::Sql(error) => error.error_class(),
         }
     }
 }
 
-/// `doc reparse` 的重新入队结果：新建了一代（给出代次），或最新一代仍在排队 / 运行（写入口已记一条 `op_conflict` 的 failure）。
-fn reparse_requeue(session: &ProjectSession, document: &str) -> Result<Option<u32>, CommandError> {
+/// `doc reparse` 的重新入队结果。被拒的尝试写入口已记一条 failure。
+enum Reparse {
+    /// 新建了一代。
+    Queued,
+    /// 最新一代仍在排队或运行。
+    Pending,
+    /// 会让人工登记的实体失效，没有得到确认。
+    Registered(Box<RegisteredHold>),
+}
+
+fn reparse_requeue(
+    session: &ProjectSession,
+    document: &str,
+    consent: &Consent<'_>,
+    ocr_enabled: bool,
+) -> Result<Reparse, CommandError> {
     let queued = requeue_write(session, |tx| -> Result<u64, RequeueError> {
+        // 判断和入队在同一个事务里：确认之后才登记的人不会漏过去。
+        let mut gate = Gate::new(&tx.query_view())?;
+        gate.consent(&[document.to_owned()], consent);
+        let admitted = gate.admit(document);
+        let held = gate.hold(&tx.query_view(), ocr_enabled)?;
         match parse::requeue_document(tx, document)? {
-            Some(generation) => Ok(u64::from(generation)),
             None => Err(RequeueError::Pending),
+            Some(generation) => match held {
+                Some(held) if !admitted => Err(RequeueError::Registered(Box::new(held))),
+                _ => Ok(u64::from(generation)),
+            },
         }
     });
     match queued {
-        Ok(generation) => Ok(Some(u32::try_from(generation).unwrap_or(u32::MAX))),
-        Err(WriteError::Op(RequeueError::Pending)) => Ok(None),
+        Ok(_) => Ok(Reparse::Queued),
+        Err(WriteError::Op(RequeueError::Pending)) => Ok(Reparse::Pending),
+        Err(WriteError::Op(RequeueError::Registered(held))) => Ok(Reparse::Registered(held)),
         Err(WriteError::Op(RequeueError::Sql(error))) => {
             Err(parse_failure(ParseError::Db(error.into())))
         }
@@ -1164,6 +1233,19 @@ fn reparse_requeue(session: &ProjectSession, document: &str) -> Result<Option<u3
     }
 }
 
+/// 什么都没有解析的结果数据：不是冲突，也不是沙箱不可用。
+fn idle_summary(trigger: Trigger) -> ParseSummary {
+    let mut summary = not_started_summary(
+        trigger,
+        &ParseNotStarted {
+            reason: NotStarted::Conflict,
+            unprotected: Vec::new(),
+        },
+    );
+    summary.conflict = false;
+    summary
+}
+
 /// 消费运行的收尾（`parse run` / `doc reparse` 共用）：归档（登记之后复核发现）在全局链记 `denied`；成功的运行经结束前的口令提示
 /// （`resume` 再跑一次消费运行）；失败的按 [`failure_reply`]。
 fn finish_followup(
@@ -1171,6 +1253,7 @@ fn finish_followup(
     runtime: &Runtime,
     session: &ProjectSession,
     params: super::pipeline::Followup,
+    held: Option<RegisteredHold>,
 ) -> Result<Reply<ParseSummary>, CommandError> {
     use clairmap_contracts::pipeline::{PipelineSegment, SegmentState};
     let result = super::pipeline::follow(engine, runtime, session, &params)?;
@@ -1188,19 +1271,19 @@ fn finish_followup(
     {
         return Ok(not_started_reply(params.trigger, ParseError::Conflict));
     }
-    let mut summary = result.parse.unwrap_or_else(|| {
-        let mut summary = not_started_summary(
-            params.trigger,
-            &ParseNotStarted {
-                reason: NotStarted::Conflict,
-                unprotected: Vec::new(),
-            },
-        );
-        summary.conflict = false;
-        summary
-    });
-    summary.pipeline = Some(result.run);
-    Ok(Reply::ok(summary))
+    let mut summary = result.parse.unwrap_or_else(|| idle_summary(params.trigger));
+    let mut run = result.run;
+    let loss = run.registered_loss.take();
+    summary.pipeline = Some(run);
+    let error = held.as_ref().map(registered::partial);
+    summary.registered_loss = registered::with_hold(loss, held);
+    if let Some(loss) = &mut summary.registered_loss {
+        registered::redact(engine, loss);
+    }
+    Ok(match error {
+        Some(error) => Reply::failed(summary, error),
+        None => Reply::ok(summary),
+    })
 }
 
 fn parse_status(engine: &Engine, params: ParseStatusParams) -> Result<ParseStatus, CommandError> {
@@ -1259,16 +1342,35 @@ fn doc_reparse(
     let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::Parse)?;
     // 代次加一入队（规范第 12.8 节）：最新一代仍在排队或运行时不新建一代，报告已有的任务。
     let document = resolve_document(&session, &params.document)?;
-    let queued = reparse_requeue(&session, &document)?;
-    let Some(_generation) = queued else {
-        // 带结果数据的失败（`conflict` 为真）；被拒的尝试已在项目链记一条 `op_conflict` 的 failure。
-        let mut reply = not_started_reply(Trigger::Reparse, ParseError::Conflict);
-        if let Some(error) = reply.error.as_mut() {
-            error.message = "这个文档最新的解析任务仍在排队或进行中，没有新建一代".to_string();
-            error.hint = Some("稍后用 clairmap doc show 查看结果；要强行重来等它结束".to_string());
-        }
-        return Ok(reply);
+    let consent = Consent {
+        named: params.invalidate_registered,
+        listed: params.registered_confirmation.as_deref(),
     };
+    let ocr_enabled = ocr_config(engine, &runtime).enabled;
+    match reparse_requeue(&session, &document, &consent, ocr_enabled)? {
+        Reparse::Queued => {}
+        Reparse::Pending => {
+            // 带结果数据的失败（`conflict` 为真）；被拒的尝试已在项目链记一条 `op_conflict` 的 failure。
+            let mut reply = not_started_reply(Trigger::Reparse, ParseError::Conflict);
+            if let Some(error) = reply.error.as_mut() {
+                error.message = "这个文档最新的解析任务仍在排队或进行中，没有新建一代".to_string();
+                error.hint =
+                    Some("稍后用 clairmap doc show 查看结果；要强行重来等它结束".to_string());
+            }
+            return Ok(reply);
+        }
+        Reparse::Registered(held) => {
+            let error = registered::refused(&held);
+            let mut summary = idle_summary(Trigger::Reparse);
+            let mut loss = RegisteredLoss {
+                held: Some(*held),
+                ..Default::default()
+            };
+            registered::redact(engine, &mut loss);
+            summary.registered_loss = Some(loss);
+            return Ok(Reply::failed(summary, error));
+        }
+    }
     finish_followup(
         engine,
         &runtime,
@@ -1279,6 +1381,7 @@ fn doc_reparse(
             no_ocr: false,
             parse_limit: None,
         },
+        None,
     )
 }
 
@@ -2178,10 +2281,9 @@ mod doc_tests {
         assert_eq!(status.failed.unwrap().page.total, 0);
         let requeued = session
             .db
-            .write(
-                OpSpec::new(AuditAction::Parse, session.via),
-                parse::retry_failed,
-            )
+            .write(OpSpec::new(AuditAction::Parse, session.via), |tx| {
+                parse::retry_failed(tx, |_| true)
+            })
             .unwrap();
         assert_eq!(requeued, 0);
         assert!(

@@ -50,9 +50,20 @@
       "description": "文档 ID 或前缀，规则同 `doc show`。",
       "type": "string"
     },
+    "invalidate_registered": {
+      "description": "会让人工登记的实体失效的也重新解析。缺省不做：先列出会失效的实体，等确认。",
+      "type": "boolean"
+    },
     "project": {
       "default": null,
       "description": "命令级项目覆盖；缺省为当前项目。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "registered_confirmation": {
+      "description": "确认时看到的名单代号（`registered_loss.held.confirmation`）。给了就只对那份名单有效，名单变过会重新列出。",
       "type": [
         "string",
         "null"

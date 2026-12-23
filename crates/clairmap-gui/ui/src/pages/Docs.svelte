@@ -19,6 +19,7 @@
   import RelatedFindings from "../lib/components/RelatedFindings.svelte";
   import RiskMark from "../lib/components/RiskMark.svelte";
   import { FindingMarks } from "../lib/finding-marks.svelte";
+  import { lossOf } from "../lib/registered";
   import SafeText from "../lib/components/SafeText.svelte";
   import { bytesText, timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
@@ -475,7 +476,8 @@
     if (outcome.ok) {
       pushNotice(t("docs.reparse.queued"), { sticky: false });
       await refreshStats();
-    } else {
+    } else if (!lossOf(outcome.data)?.held) {
+      // 会让人工登记的实体失效时，名单已经打开，等用户在那里确认
       inspectorError = outcome.error ?? null;
     }
   }
@@ -506,7 +508,7 @@
   }
 
   function rowSummary(doc: DocumentSummary): string {
-    return bytesText(doc.size);
+    return doc.reparse_waiting ? t("docs.reparse.waiting", { count: doc.reparse_waiting }) : bytesText(doc.size);
   }
 </script>
 

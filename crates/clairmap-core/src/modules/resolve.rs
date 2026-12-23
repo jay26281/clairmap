@@ -8,6 +8,7 @@ mod intent;
 mod manual;
 mod publish;
 mod read;
+mod registered;
 mod replay;
 #[cfg(test)]
 mod same_payload_tests;
@@ -19,7 +20,7 @@ mod store;
 mod test_support;
 pub(super) use alias_write::project_aliases;
 pub(super) use decision::{DecisionError, append_local};
-pub(crate) use intent::{EntityDecisionError, EntityIntent};
+pub(crate) use intent::{EntityDecisionError, EntityIntent, Recovery};
 pub(super) use manual::{load_replay, prepare, selection, with_manual_selections};
 pub(super) use publish::{
     Assignment, DocProjectionInput, VerifiedAnchor, current_identities, project_document,
@@ -43,6 +44,9 @@ pub(super) use read::{
 pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
 pub(crate) use read::{entities_for_documents, entity_page};
+pub(crate) use registered::{
+    Impact, RegisteredSupport, impacts, live_registrations, recoveries, retired_recoveries,
+};
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 pub(crate) use split_successor::{REASSIGNED_ID_ADVICE, SplitId, check_split_id};
 #[cfg(test)]

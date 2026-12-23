@@ -146,6 +146,8 @@ pub enum WaitCondition {
     UpstreamPublication,
     /// 模型队列已持久暂停。
     LlmPaused,
+    /// 还没补做文字识别：重新解析会让这些资料上人工登记的实体失效，等用户逐份确认（`doc reparse`）。
+    RegisteredEntities,
 }
 
 /// 索引目标的失败原因（ADR-0052 D175 第 2 点；索引新补记原因）。数据库忙与锁等待不是失败，项留在待办里。
@@ -297,6 +299,9 @@ pub struct PipelineRun {
     /// 被中断（CLI 第一次 Ctrl+C）后在批边界收尾。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// 人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_loss: Option<crate::registered::RegisteredLoss>,
 }
 
 /// 一段本次的推进结果。
@@ -428,6 +433,9 @@ pub struct PipelineRetryResult {
     pub segment: PipelineSegment,
     /// 重新入队的项数；没有可重排的为 0。
     pub requeued: u64,
+    /// 人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_loss: Option<crate::registered::RegisteredLoss>,
 }
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {
@@ -551,6 +559,7 @@ mod tests {
             budget_reached: false,
             yielded: false,
             interrupted: false,
+            registered_loss: None,
         };
         let value = serde_json::to_value(&run).expect("可序列化");
         assert!(value.get("budget_reached").is_none());

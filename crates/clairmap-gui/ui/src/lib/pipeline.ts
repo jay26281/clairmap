@@ -21,7 +21,8 @@ export type WaitCondition =
   | "llm_unavailable"
   | "llm_untested"
   | "backfill_required"
-  | "rules_changed";
+  | "rules_changed"
+  | "registered_entities";
 
 export interface ReasonCount {
   reason: string;
@@ -209,8 +210,8 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   return { key: "pipeline.caught_up", vars: {} };
 }
 
-/** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`。 */
-const CONSENT_WAITS: readonly WaitCondition[] = ["rules_changed", "backfill_required"];
+/** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`；补做识别会让人工登记的实体失效的，逐份确认。 */
+const CONSENT_WAITS: readonly WaitCondition[] = ["rules_changed", "backfill_required", "registered_entities"];
 
 /** 规则变更后待重抽的资料数（抽取段的 `rules_changed`）；没有时为 0。实体页与图谱页据此说明浏览的是上次规则的结果。 */
 export function rulesChanged(status: PipelineStatus | null): number {
@@ -277,7 +278,7 @@ export function attemptTime(value: string): string | null {
 }
 
 /** 等待条件对应的动作（gui.md 第 6.16 节“等待条件”）。 */
-export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "llm_settings";
+export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "registered" | "llm_settings";
 
 export function waitAction(condition: WaitCondition): WaitAction {
   switch (condition) {
@@ -291,6 +292,8 @@ export function waitAction(condition: WaitCondition): WaitAction {
       return "backfill";
     case "rules_changed":
       return "restale";
+    case "registered_entities":
+      return "registered";
     default:
       return "llm_settings";
   }

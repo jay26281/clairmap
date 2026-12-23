@@ -1,0 +1,292 @@
+//! 人工登记的实体失去证据之后：同一处能重新登记，对失效的实体做决定不许假成功。
+
+use clairmap_contracts::cli::ErrorCode;
+
+use super::*;
+use crate::commands::CommandError;
+
+#[track_caller]
+fn refused(sheet: &Sheet, command: &str, args: Value) -> CommandError {
+    match sheet.engine.run_command(command, args) {
+        Err(error) => error,
+        Ok(reply) => panic!("{command} 应当被拒，却返回 {}", reply.data),
+    }
+}
+
+/// 内容没变、代次加一：提及编号不变，人工登记的实体失效。
+fn reparse(sheet: &mut Sheet, generation: u32, names: &[&str]) {
+    sheet.stage(generation, names);
+    sheet.replace(generation, true, true);
+    sheet.publish();
+}
+
+fn advice_param(error: &CommandError, key: &str) -> Option<String> {
+    Some(error.advice.as_ref()?.params.get(key)?.as_str()?.to_owned())
+}
+
+#[test]
+fn ext_010_ers_005_reparsed_mention_can_be_registered_again() {
+    for dictionary in [false, true] {
+        let mut sheet = Sheet::new(&NAMES[..2], dictionary);
+        let first = sheet.register(NAMES[0]);
+        let mention = sheet.mention(NAMES[0], Source::Model).id;
+        let mut before = first;
+        for generation in [2, 3] {
+            reparse(&mut sheet, generation, &NAMES[..2]);
+            assert_eq!(sheet.show(&before)["entity"]["retired"], true);
+            assert_eq!(sheet.mention(NAMES[0], Source::Model).id, mention);
+            let second = sheet.register(NAMES[0]);
+            assert_ne!(second, before);
+            assert_eq!(sheet.people(), [second.clone()].into());
+            sheet.assert_alive(&second, "重新登记之后");
+            let error = refused(&sheet, "entity.create", json!({"mention":mention}));
+            assert_eq!(error.code, ErrorCode::Conflict);
+            before = second;
+        }
+    }
+}
+
+#[test]
+fn ers_005_repeated_registration_names_the_entity_and_the_next_step() {
+    let sheet = Sheet::new(&NAMES[..1], true);
+    let id = sheet.register(NAMES[0]);
+    let signed = decisions(&sheet).len();
+    for source in [Source::Model, Source::Rule] {
+        let mention = sheet.mention(NAMES[0], source).id;
+        let error = refused(&sheet, "entity.create", json!({"mention":mention}));
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(error.message.contains(&id), "{}", error.message);
+        assert!(error.message.contains("已经登记"), "{}", error.message);
+        assert_eq!(
+            error.advice.as_ref().unwrap().code,
+            "entity.already_registered"
+        );
+        assert_eq!(
+            advice_param(&error, "entity_id").as_deref(),
+            Some(id.as_str())
+        );
+    }
+    assert_eq!(decisions(&sheet).len(), signed);
+}
+
+/// 提及没了又以原编号回来：换了代次的规则重抽、撤销词表都是这一类。
+#[test]
+fn ers_005_mention_that_went_away_and_came_back_can_be_registered_again() {
+    let sheet = Sheet::new(&NAMES[..1], false);
+    dictionary(&sheet, true);
+    let id = sheet.register_from(NAMES[0], Source::Rule);
+    dictionary(&sheet, false);
+    sheet.revoke();
+    assert!(sheet.people().is_empty());
+    let gone = refused(&sheet, "entity.confirm", json!({"id":id}));
+    assert_eq!(gone.advice.as_ref().unwrap().code, "entity.retired");
+    assert_eq!(advice_param(&gone, "next").as_deref(), Some("unrecognized"));
+    dictionary(&sheet, true);
+    sheet.rerun();
+    assert_eq!(
+        sheet.people(),
+        [id.clone()].into(),
+        "自己回来的还是原来那个"
+    );
+    sheet.assert_alive(&id, "词典恢复之后");
+    let error = refused(
+        &sheet,
+        "entity.create",
+        json!({"mention":sheet.mention(NAMES[0], Source::Rule).id}),
+    );
+    assert_eq!(
+        error.advice.as_ref().unwrap().code,
+        "entity.already_registered"
+    );
+}
+
+/// 旧版把实体弄丢、内容和代次都没变：不重抽也能登记；之后再重抽，一处仍只有一个人。
+#[test]
+fn ers_005_new_registration_and_later_reextract_leave_one_person() {
+    for dictionary in [false, true] {
+        let sheet = Sheet::new(&NAMES[..1], dictionary);
+        let old = sheet.register(NAMES[0]);
+        let mention = sheet.mention(NAMES[0], Source::Model);
+        sheet.touch(&mention.id, "confidence=0.61");
+        retire_as_older_version(&sheet, &old);
+        assert!(sheet.people().is_empty());
+        let created = sheet
+            .engine
+            .run_command("entity.create", json!({"mention":mention.id}))
+            .unwrap();
+        let new = created.data["basis_entity_ids"][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let notice = sheet.engine.take_advice();
+        assert!(
+            notice
+                .iter()
+                .any(|a| a.code == "entity.superseded_registration"
+                    && a.message
+                        .starts_with(&format!("原来登记的 {old} 本来还能找回"))),
+            "{notice:?}"
+        );
+        assert_eq!(sheet.people(), [new.clone()].into());
+        ok(&sheet.engine, "entity.confirm", json!({"id":new}));
+        ok(&sheet.engine, "extract.run", json!({"doc":sheet.doc}));
+        sheet.publish();
+        assert_eq!(sheet.people(), [new.clone()].into(), "一处不许冒出两个人");
+        sheet.assert_alive(&new, "再重抽");
+    }
+}
+
+/// 旧版发布后留下的派生状态：证据与实体都退役，决定仍在。
+fn retire_as_older_version(sheet: &Sheet, id: &str) {
+    write_tx(&sheet.project.session, |tx| {
+        tx.execute(
+            "UPDATE ers_entity_mention SET deleted=1,effective_entity_id=NULL WHERE basis_entity_id=?1",
+            &[id.into()],
+        )?;
+        tx.execute("UPDATE ers_entity SET deleted=1 WHERE id=?1", &[id.into()])?;
+        Ok::<_, SqlError>(())
+    });
+}
+
+#[test]
+fn ers_005_decisions_on_a_retired_entity_are_refused_and_leave_no_record() {
+    let mut sheet = Sheet::new(&NAMES[..3], false);
+    let ids = [0, 1].map(|n| sheet.register(NAMES[n]));
+    let alias = sheet.mention(NAMES[2], Source::Model).id;
+    let added = ok(
+        &sheet.engine,
+        "entity.alias-add",
+        json!({"id":ids[0],"mention":alias}),
+    );
+    reparse(&mut sheet, 2, &NAMES[..3]);
+    let live = sheet.register(NAMES[2]);
+    let mention = sheet.mention(NAMES[0], Source::Model).id;
+    let signed = decisions(&sheet).len();
+    for (command, args) in [
+        ("entity.confirm", json!({"id":ids[0]})),
+        ("entity.reject", json!({"id":ids[0]})),
+        ("entity.merge", json!({"a":ids[0],"b":ids[1]})),
+        ("entity.merge", json!({"a":live,"b":ids[0]})),
+        ("entity.cannot-link", json!({"a":live,"b":ids[0]})),
+        ("entity.alias-add", json!({"id":ids[0],"mention":alias})),
+        ("entity.split", json!({"id":ids[0],"mention":[mention]})),
+    ] {
+        let error = refused(&sheet, command, args);
+        assert_eq!(error.code, ErrorCode::Conflict, "{command}");
+        assert!(
+            error.message.contains("这个实体已经失效") && error.message.contains(&ids[0]),
+            "{command}: {}",
+            error.message
+        );
+        assert_eq!(error.advice.as_ref().unwrap().code, "entity.retired");
+        assert_eq!(advice_param(&error, "next").as_deref(), Some("register"));
+        assert_eq!(advice_param(&error, "mention_id"), Some(mention.clone()));
+        assert_eq!(decisions(&sheet).len(), signed, "{command} 不许留下决定");
+    }
+    // 撤销以前的决定照旧能做。
+    ok(
+        &sheet.engine,
+        "entity.alias-remove",
+        json!({"id":ids[0],"alias":added["alias_id"]}),
+    );
+    // 照提示登记能成。
+    sheet.register(NAMES[0]);
+}
+
+#[test]
+fn ers_005_decision_on_a_recoverable_entity_points_at_reextraction() {
+    let sheet = Sheet::new(&NAMES[..1], false);
+    let id = sheet.register(NAMES[0]);
+    let mention = sheet.mention(NAMES[0], Source::Model);
+    sheet.touch(&mention.id, "confidence=0.61");
+    retire_as_older_version(&sheet, &id);
+    let error = refused(&sheet, "entity.confirm", json!({"id":id}));
+    assert_eq!(advice_param(&error, "next").as_deref(), Some("reextract"));
+    assert_eq!(advice_param(&error, "document_id"), Some(sheet.doc.clone()));
+    ok(&sheet.engine, "extract.run", json!({"doc":sheet.doc}));
+    ok(&sheet.engine, "entity.confirm", json!({"id":id}));
+}
+
+/// 判断和入队在同一个写事务里核一次：确认之后、动手之前才登记的人不会被弄没；入队之后不许再登记。
+#[test]
+fn ext_010_registration_after_the_confirmation_is_never_lost() {
+    let sheet = Sheet::new(&NAMES[..3], false);
+    write_tx(&sheet.project.session, |tx| {
+        // xtask-allow(R1): 测试夹具不真的解析，只把建资料时排的那条任务置为做完
+        tx.execute("UPDATE job_task SET state='done'", &[])
+    });
+    let held = |code: Option<&str>| {
+        let reply = sheet
+            .engine
+            .run_command(
+                "doc.reparse",
+                json!({"document":sheet.doc,"registered_confirmation":code}),
+            )
+            .unwrap();
+        assert_eq!(reply.error.map(|error| error.code), Some(ErrorCode::Usage));
+        reply.data["registered_loss"]["held"].clone()
+    };
+    let first = sheet.register(NAMES[0]);
+    let seen = held(None);
+    assert_eq!(seen["entities"], 1);
+    let code = seen["confirmation"].as_str().unwrap().to_owned();
+    // 看过名单之后又登记了一个：旧代号不算数，重新列出来，一个都没弄没。
+    let second = sheet.register(NAMES[1]);
+    let again = held(Some(&code));
+    assert_eq!(again["entities"], 2);
+    assert_ne!(again["confirmation"], seen["confirmation"]);
+    assert_eq!(sheet.people(), [first.clone(), second.clone()].into());
+    // 名单没变才入队。测试环境没有沙箱，任务留在队列里，旧结果照常可用。
+    let queued = sheet
+        .engine
+        .run_command(
+            "doc.reparse",
+            json!({"document":sheet.doc,"registered_confirmation":again["confirmation"]}),
+        )
+        .unwrap();
+    assert!(
+        queued.data.get("registered_loss").is_none(),
+        "{}",
+        queued.data
+    );
+    assert_eq!(sheet.people(), [first, second].into());
+    let signed = decisions(&sheet).len();
+    let mention = sheet.mention(NAMES[2], Source::Model).id;
+    let error = refused(&sheet, "entity.create", json!({"mention":mention}));
+    assert_eq!(error.advice.unwrap().code, "entity.document_unsettled");
+    assert_eq!(decisions(&sheet).len(), signed);
+}
+
+/// 同名在一份里本来就写了两处，登记的那处没了：不许说成“挪到了”另一处。
+#[test]
+fn ext_010_a_name_already_written_elsewhere_is_not_where_it_moved() {
+    let mut sheet = Sheet::new(&[NAMES[0], NAMES[1], NAMES[0]], false);
+    let places: Vec<_> = sheet.mentions().into_iter().collect();
+    let first = &sheet.cells[0].1;
+    let mention = places.iter().find(|m| m.block_id == *first).unwrap();
+    let created = ok(
+        &sheet.engine,
+        "entity.create",
+        json!({"mention":mention.id}),
+    );
+    let id = created["basis_entity_ids"][0].as_str().unwrap().to_owned();
+    reparse(&mut sheet, 2, &[NAMES[2], NAMES[1], NAMES[0]]);
+    let shown = sheet.show(&id);
+    assert_eq!(shown["entity"]["retired"], true);
+    assert_eq!(
+        shown["recovery"][0]["action"], "find",
+        "{}",
+        shown["recovery"]
+    );
+    // 真的只挪了位置：旧的一处没了、新的一处才出现。
+    let mut sheet = Sheet::new(&NAMES[..2], false);
+    let id = sheet.register(NAMES[0]);
+    reparse(&mut sheet, 2, &[NAMES[2], NAMES[1], NAMES[0]]);
+    let shown = sheet.show(&id);
+    assert_eq!(
+        shown["recovery"][0]["action"], "register",
+        "{}",
+        shown["recovery"]
+    );
+    assert_eq!(shown["recovery"][0]["moved"], true);
+}

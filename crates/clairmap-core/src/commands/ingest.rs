@@ -1116,7 +1116,17 @@ fn doc_list(engine: &Engine, params: DocListDisplayParams) -> Result<DocumentLis
     let masked = display_mask(engine, &runtime, &session, force_mask)?;
     let mut list = session
         .db
-        .read(|view| Ok(doc_list_snapshot(view, &params)))
+        .read(|view| {
+            let mut list = match doc_list_snapshot(view, &params) {
+                Ok(list) => list,
+                Err(error) => return Ok(Err(error)),
+            };
+            let waiting = super::registered::reparse_waiting(view)?;
+            for document in &mut list.documents {
+                document.reparse_waiting = waiting.get(&document.document_id).copied();
+            }
+            Ok(Ok(list))
+        })
         .map_err(|error| ingest_error(error.into()))?
         .map_err(ingest_error)?;
     if masked {

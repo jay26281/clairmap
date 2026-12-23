@@ -333,6 +333,17 @@
           "description": "本次运行的操作 ID（审计 `op_id`）。",
           "type": "string"
         },
+        "registered_loss": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegisteredLoss"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。"
+        },
         "remaining": {
           "default": 0,
           "description": "中止或达到限制后，队列里还排着的抽取任务数（分类阶段被中断时另加还排着的分类任务数）。",
@@ -436,6 +447,67 @@
         {
           "const": "ruleset_invalid",
           "description": "当前规则集里有导入的包在当前引擎下加载失败（已停用），规则集不可用。",
+          "type": "string"
+        }
+      ]
+    },
+    "HeldDocument": {
+      "additionalProperties": false,
+      "description": "一份留下的资料，以及它一旦重新解析会影响的实体。",
+      "properties": {
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "entities": {
+          "description": "会受影响的实体，前若干个。",
+          "items": {
+            "$ref": "#/$defs/RegisteredImpact"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "首次出现时的文件名（untrusted）；随手记没有。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "omitted": {
+          "description": "没有列出的实体数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "document_id",
+        "entities"
+      ],
+      "type": "object"
+    },
+    "HoldReason": {
+      "description": "留下没有重新解析的原因。",
+      "oneOf": [
+        {
+          "const": "registered_entities",
+          "description": "会让人工登记的实体失效。",
+          "type": "string"
+        }
+      ]
+    },
+    "ImpactKind": {
+      "description": "影响的程度。",
+      "oneOf": [
+        {
+          "const": "retired",
+          "description": "整个失效：确认、合并、别名不会跟到重新登记的实体上。",
+          "type": "string"
+        },
+        {
+          "const": "partial",
+          "description": "还在，但少了这几份资料的证据。",
           "type": "string"
         }
       ]
@@ -929,6 +1001,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "registered_loss": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegisteredLoss"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。"
+        },
         "retried": {
           "description": "因可重试的原因回到 `queued` 的尝试数。",
           "format": "uint64",
@@ -1059,6 +1142,17 @@
           "description": "被中断（CLI 第一次 Ctrl+C）后在批边界收尾。",
           "type": "boolean"
         },
+        "registered_loss": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegisteredLoss"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。"
+        },
         "segments": {
           "description": "各段本次的推进结果，按推进顺序；没有推进的段也列出（处理数为 0）。",
           "items": {
@@ -1136,6 +1230,219 @@
           "type": "string"
         }
       ]
+    },
+    "RecoveryAction": {
+      "description": "接回失效实体的办法。",
+      "oneOf": [
+        {
+          "const": "reextract",
+          "description": "重抽这份资料就能连同以前的决定一起找回。",
+          "type": "string"
+        },
+        {
+          "const": "register",
+          "description": "对给出的提及重新登记。",
+          "type": "string"
+        },
+        {
+          "const": "find",
+          "description": "对不上现在是哪一处，到资料的提及清单里找。",
+          "type": "string"
+        },
+        {
+          "const": "unrecognized",
+          "description": "那处的字还在，只是现在没有认出来；恢复原来的规则、词典或模型再重抽，自己回来。",
+          "type": "string"
+        },
+        {
+          "const": "enable_ocr",
+          "description": "先打开文字识别并补做，再重新登记。",
+          "type": "string"
+        },
+        {
+          "const": "automatic",
+          "description": "自动认出的实体，再次认出时自己回来。",
+          "type": "string"
+        },
+        {
+          "const": "source_removed",
+          "description": "原来的资料已经不在项目里。",
+          "type": "string"
+        }
+      ]
+    },
+    "RegisteredHold": {
+      "additionalProperties": false,
+      "description": "因为会让人工登记的实体失效而没有重新解析的资料。它们的旧结果照常可用。",
+      "properties": {
+        "confirmation": {
+          "description": "这份名单的代号。带着它确认只对这份名单有效：之后有人新登记或名单有变，会重新列出来再问。\n不能代人确认的入口不给。",
+          "pattern": "^[0-9a-f]{16}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "documents": {
+          "description": "留下的资料份数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "entities": {
+          "description": "这些资料一共会影响的实体数（跨资料的同一个只算一次）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "items": {
+          "description": "其中的前若干份。",
+          "items": {
+            "$ref": "#/$defs/HeldDocument"
+          },
+          "type": "array"
+        },
+        "omitted": {
+          "description": "没有列出的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "$ref": "#/$defs/HoldReason",
+          "description": "留下的原因；不是解析失败。"
+        }
+      },
+      "required": [
+        "reason",
+        "documents",
+        "entities",
+        "items"
+      ],
+      "type": "object"
+    },
+    "RegisteredImpact": {
+      "additionalProperties": false,
+      "description": "一个受影响的人工登记实体。",
+      "properties": {
+        "documents": {
+          "description": "失去证据的资料。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "entity_id": {
+          "description": "实体 ID（合并过的给规范 ID）。",
+          "type": "string"
+        },
+        "impact": {
+          "$ref": "#/$defs/ImpactKind",
+          "description": "整个失效，还是只少了这几份资料的证据。"
+        },
+        "name": {
+          "description": "显示名（untrusted：资料内容，显示前须转义）；不交付资料内容的入口省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "needs_ocr": {
+          "description": "证据是文字识别读出来的，而识别现在关着：重新解析后那处字会不在。",
+          "type": "boolean"
+        },
+        "next": {
+          "description": "怎么接回来，每处登记一条；事前的名单里为空。",
+          "items": {
+            "$ref": "#/$defs/RegisteredNext"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/Status",
+          "description": "人工状态。"
+        }
+      },
+      "required": [
+        "entity_id",
+        "state",
+        "impact",
+        "documents"
+      ],
+      "type": "object"
+    },
+    "RegisteredLoss": {
+      "additionalProperties": false,
+      "description": "人工登记的实体受到的影响。两部分分开给：已经发生的，和留下来没做、等用户确认的。",
+      "properties": {
+        "entities": {
+          "description": "其中的前若干个，按实体 ID 升序。",
+          "items": {
+            "$ref": "#/$defs/RegisteredImpact"
+          },
+          "type": "array"
+        },
+        "held": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RegisteredHold"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "没有重新解析、等用户确认的资料；没有则省略。"
+        },
+        "omitted": {
+          "description": "没有列出的实体数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "本次已经失效、或少了证据的实体数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total"
+      ],
+      "type": "object"
+    },
+    "RegisteredNext": {
+      "additionalProperties": false,
+      "description": "接回一处登记的下一步。",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/RecoveryAction",
+          "description": "做什么。"
+        },
+        "document_id": {
+          "description": "涉及的资料。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mention_id": {
+          "description": "要登记的提及，现在就有效。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "moved": {
+          "description": "提及换了编号：按同一份资料里同类型、同样文字且只有一处对上的，登记前请核对。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
     },
     "SegmentRun": {
       "additionalProperties": false,
@@ -1226,6 +1533,26 @@
         }
       ]
     },
+    "Status": {
+      "description": "实体或关系的状态。",
+      "oneOf": [
+        {
+          "const": "candidate",
+          "description": "候选。",
+          "type": "string"
+        },
+        {
+          "const": "confirmed",
+          "description": "已确认。",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "已驳回。",
+          "type": "string"
+        }
+      ]
+    },
     "WaitCondition": {
       "description": "等待条件：不算失败，等人或等环境（第 18.3 节）。",
       "oneOf": [
@@ -1277,6 +1604,11 @@
         {
           "const": "llm_paused",
           "description": "模型队列已持久暂停。",
+          "type": "string"
+        },
+        {
+          "const": "registered_entities",
+          "description": "还没补做文字识别：重新解析会让这些资料上人工登记的实体失效，等用户逐份确认（`doc reparse`）。",
           "type": "string"
         }
       ]

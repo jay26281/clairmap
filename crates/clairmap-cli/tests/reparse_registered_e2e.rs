@@ -1,0 +1,411 @@
+//! 重新解析会让人工登记的实体失效：做之前留下来问，做完说清哪几个、怎么接回（EXT-010、NTE-003、PRS-009）。
+//! 需要 CLAIRMAP_TEST_PROD_WORKER_EXE 指向生产 worker；没设时跳过。样本全是虚构内容。
+
+mod common;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use common::{Run, Sandbox, path_arg, write_file};
+use serde_json::Value;
+
+const LIMIT: Duration = Duration::from_secs(120);
+const PEOPLE: &str = r#"
+format_version = 1
+id = "example.reparse-people"
+name = "虚构人名"
+version = "1.0.0"
+kind = "keywords"
+produces = "person"
+
+[[entries]]
+key = "林知遥"
+
+[[entries]]
+key = "FICTIONAL"
+"#;
+
+fn sandbox(tag: &str) -> Option<Sandbox> {
+    let worker = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file());
+    let Some(worker) = worker else {
+        eprintln!("跳过：没有设置 CLAIRMAP_TEST_PROD_WORKER_EXE");
+        return None;
+    };
+    let sandbox = Sandbox::with_worker(tag, &worker);
+    sandbox.init();
+    let dict = write_file(&sandbox.src(), "people.dict.toml", PEOPLE.as_bytes());
+    sandbox
+        .run(&["dict", "import", &path_arg(&dict), "--json"])
+        .success();
+    Some(sandbox)
+}
+
+fn import(sandbox: &Sandbox, name: &str, body: &[u8]) -> String {
+    let path = write_file(&sandbox.src(), name, body);
+    let data = sandbox
+        .run_within(&["import", "--no-ocr", &path_arg(&path), "--json"], LIMIT)
+        .success()
+        .data();
+    assert_eq!(data["parse"]["done"], 1, "{data}");
+    data["items"][0]["document_id"].as_str().unwrap().into()
+}
+
+fn mention(sandbox: &Sandbox, doc: &str) -> String {
+    let list = sandbox.json_data(&["mention", "list", "--doc", doc, "--entity-type", "person"]);
+    assert_eq!(list["items"].as_array().map(Vec::len), Some(1), "{list}");
+    list["items"][0]["id"].as_str().unwrap().into()
+}
+
+fn register(sandbox: &Sandbox, doc: &str) -> String {
+    let created = sandbox.json_data(&["entity", "create", &mention(sandbox, doc)]);
+    created["canonical_entity_ids"][0].as_str().unwrap().into()
+}
+
+fn generation(sandbox: &Sandbox, doc: &str) -> u64 {
+    sandbox.json_data(&["doc", "show", doc])["parse"]["generation"]
+        .as_u64()
+        .unwrap()
+}
+
+fn retired(sandbox: &Sandbox, entity: &str) -> bool {
+    sandbox.json_data(&["entity", "show", entity])["entity"]["retired"] == true
+}
+
+fn run(sandbox: &Sandbox, args: &[&str]) -> Run {
+    sandbox.run_within(args, LIMIT)
+}
+
+/// 一页文字加一页扫描图的 PDF。PNG 的 IDAT 就是带预测器的 Flate 数据，直接放进图片对象。
+fn mixed_pdf(line: &str) -> Vec<u8> {
+    let png = include_bytes!("../../clairmap-worker/tests/data/image/ocr-lines.png");
+    let word = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+    let (width, height, depth, color) = (word(16), word(20), png[24], png[25]);
+    let (space, colors) = match color {
+        0 => ("/DeviceGray", 1),
+        2 => ("/DeviceRGB", 3),
+        _ => panic!("样本 PNG 应是灰度或 RGB"),
+    };
+    let mut idat = Vec::new();
+    let mut at = 8;
+    while at + 8 <= png.len() {
+        let len = word(at) as usize;
+        if &png[at + 4..at + 8] == b"IDAT" {
+            idat.extend_from_slice(&png[at + 8..at + 8 + len]);
+        }
+        at += len + 12;
+    }
+    let stream = |dict: &str, body: &[u8]| {
+        let mut out = format!("<<{dict}/Length {}>>stream\n", body.len()).into_bytes();
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendstream");
+        out
+    };
+    let page = |resources: &str, content: u32| {
+        format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 640 400]/Resources<<{resources}>>/Contents {content} 0 R>>").into_bytes()
+    };
+    let objects = [
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        b"<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>>".to_vec(),
+        page("/Font<</F1 5 0 R>>", 6),
+        page("/XObject<</I 8 0 R>>", 7),
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_vec(),
+        stream(
+            "",
+            format!("BT /F1 18 Tf 40 300 Td ({line}) Tj ET").as_bytes(),
+        ),
+        stream(
+            "",
+            format!("q {width} 0 0 {height} 0 100 cm /I Do Q").as_bytes(),
+        ),
+        stream(
+            &format!(
+                "/Type/XObject/Subtype/Image/Width {width}/Height {height}/BitsPerComponent {depth}/ColorSpace{space}/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors {colors}/BitsPerComponent {depth}/Columns {width}>>"
+            ),
+            &idat,
+        ),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        pdf.extend_from_slice(object);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer<</Size {}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+// REQ: EXT-010, NTE-003
+#[test]
+fn ext_010_reparse_asks_first_and_tells_how_to_register_again() {
+    let Some(s) = sandbox("reparse-asks") else {
+        return;
+    };
+    let doc = import(
+        &s,
+        "值班.txt",
+        "【测试样本·虚拟数据】值班人：林知遥\n".as_bytes(),
+    );
+    let plain = import(
+        &s,
+        "说明.txt",
+        "【测试样本·虚拟数据】没有登记过谁\n".as_bytes(),
+    );
+    let entity = register(&s, &doc);
+    s.run(&["entity", "confirm", &entity, "--json"]).success();
+
+    // 不带参数：什么都不做，名单与确认的办法都给出来。
+    let refused = run(&s, &["doc", "reparse", &doc, "--json"]).exits(2);
+    assert_eq!(refused.error_code(), "USAGE");
+    let held = refused.data()["registered_loss"]["held"].clone();
+    assert_eq!(
+        (&held["reason"], &held["documents"], &held["entities"]),
+        (&"registered_entities".into(), &1.into(), &1.into()),
+        "{held}"
+    );
+    let row = &held["items"][0]["entities"][0];
+    assert_eq!(
+        (&row["entity_id"], &row["impact"], &row["state"]),
+        (
+            &entity.as_str().into(),
+            &"retired".into(),
+            &"confirmed".into()
+        )
+    );
+    assert_eq!(generation(&s, &doc), 0);
+    assert!(!retired(&s, &entity));
+    let text = run(&s, &["doc", "reparse", &doc]).exits(2);
+    assert!(text.stdout.contains("林知遥"), "{}", text.stdout);
+    assert!(
+        text.stdout.contains(&format!(
+            "clairmap doc reparse {doc} --invalidate-registered"
+        )),
+        "{}",
+        text.stdout
+    );
+    assert!(!text.stdout.contains("解析完成"), "{}", text.stdout);
+    // 错误文字会进日志与终端记录，不带资料里的名字。
+    assert!(!text.stderr.contains("林知遥"), "{}", text.stderr);
+
+    // 没有登记过的资料照旧。
+    let same = run(&s, &["doc", "reparse", &plain, "--json"])
+        .success()
+        .data();
+    assert!(same.get("registered_loss").is_none(), "{same}");
+
+    // 名单在这期间变了，旧代号不算数。
+    let stale = run(
+        &s,
+        &[
+            "doc",
+            "reparse",
+            &doc,
+            "--registered-confirmation",
+            "0000000000000000",
+            "--json",
+        ],
+    )
+    .exits(2);
+    assert_eq!(stale.data()["registered_loss"]["held"], held);
+
+    let done = run(
+        &s,
+        &["doc", "reparse", &doc, "--invalidate-registered", "--json"],
+    )
+    .success()
+    .data();
+    let loss = &done["registered_loss"];
+    assert_eq!(loss["total"], 1, "{done}");
+    let next = &loss["entities"][0]["next"][0];
+    assert_eq!(next["action"], "register", "{loss}");
+    assert!(retired(&s, &entity));
+    let shown = s.run(&["entity", "show", &entity]).success();
+    let command = format!(
+        "clairmap entity create {}",
+        next["mention_id"].as_str().unwrap()
+    );
+    assert!(shown.stdout.contains(&command), "{}", shown.stdout);
+    let again = s.json_data(&["entity", "create", next["mention_id"].as_str().unwrap()]);
+    assert_ne!(again["canonical_entity_ids"][0], entity.as_str());
+}
+
+// REQ: EXT-010, NTE-003
+#[test]
+fn nte_003_reparsing_one_of_two_documents_separates_partial_from_retired() {
+    let Some(s) = sandbox("reparse-partial") else {
+        return;
+    };
+    let first = import(
+        &s,
+        "甲.txt",
+        "【测试样本·虚拟数据】值班人：林知遥\n".as_bytes(),
+    );
+    let second = import(
+        &s,
+        "乙.txt",
+        "【测试样本·虚拟数据】联系人是林知遥，备用\n".as_bytes(),
+    );
+    let (a, b) = (register(&s, &first), register(&s, &second));
+    let merged = s.json_data(&["entity", "merge", &a, &b]);
+    let whole = merged["canonical_entity_ids"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let held = run(&s, &["doc", "reparse", &first, "--json"])
+        .exits(2)
+        .data();
+    let row = &held["registered_loss"]["held"]["items"][0]["entities"][0];
+    assert_eq!(row["impact"], "partial", "{held}");
+    let text = run(&s, &["doc", "reparse", &first, "--invalidate-registered"]).success();
+    assert!(text.stdout.contains("还在、但少了"), "{}", text.stdout);
+    assert!(!text.stdout.contains("整个失效了的"), "{}", text.stdout);
+    assert!(!retired(&s, &whole));
+    // 照提示接回来：先登记这份上的提及，再并到还在的实体。
+    let current = s.json_data(&["entity", "show", &whole])["entity"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        text.stdout
+            .contains(&format!("clairmap entity merge {current}")),
+        "{}",
+        text.stdout
+    );
+    let new = register(&s, &first);
+    s.run(&["entity", "merge", &current, &new, "--json"])
+        .success();
+    let documents: std::collections::BTreeSet<_> =
+        s.json_data(&["entity", "show", &current])["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["retired"] == false)
+            .map(|item| item["document_id"].as_str().unwrap().to_owned())
+            .collect();
+    assert_eq!(documents, [first, second].into());
+}
+
+// REQ: PRS-009, EXT-010, PLT-019
+#[test]
+fn prs_009_ocr_catch_up_keeps_registered_documents_visible_until_confirmed() {
+    let Some(s) = sandbox("ocr-registered") else {
+        return;
+    };
+    let a = import(&s, "a.pdf", &mixed_pdf("TEST SAMPLE alpha FICTIONAL"));
+    let b = import(&s, "b.pdf", &mixed_pdf("TEST SAMPLE beta FICTIONAL"));
+    let free = import(&s, "c.pdf", &mixed_pdf("TEST SAMPLE gamma"));
+    let one = register(&s, &a);
+
+    // 没有登记的照做，有登记的留着；第二次再跑仍然列出。
+    for (round, taken) in [(1, 2), (2, 0)] {
+        let batch = run(&s, &["parse", "run", "--ocr-pending", "--json"]).exits(10);
+        assert_eq!(batch.error_code(), "PARTIAL");
+        let data = batch.data();
+        if round == 1 || std::env::var_os("CLAIRMAP_OCR_MODELS").is_some() {
+            // 沙盒里没有模型时补做仍是“跳过”，第二次还会再排，数目不同。
+            assert!(data["taken"].as_u64().unwrap() >= taken, "{data}");
+        }
+        assert_eq!(data["failed"], 0, "{data}");
+        let held = &data["registered_loss"]["held"];
+        assert_eq!(held["items"].as_array().map(Vec::len), Some(1), "{held}");
+        assert_eq!(held["items"][0]["document_id"], a.as_str());
+        assert_eq!(generation(&s, &a), 0);
+        assert!(generation(&s, &b) > 0 && generation(&s, &free) > 0);
+        assert!(!retired(&s, &one));
+    }
+    let status = s.json_data(&["pipeline", "status"]);
+    let parse = &status["segments"][0];
+    assert!(
+        parse["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|wait| { wait["condition"] == "registered_entities" && wait["count"] == 1 }),
+        "{parse}"
+    );
+    assert_eq!(parse["state"], "waiting", "{parse}");
+    let listed = s.json_data(&["doc", "list"]);
+    for row in listed["documents"].as_array().unwrap() {
+        let waiting = row.get("reparse_waiting").and_then(Value::as_u64);
+        assert_eq!(
+            waiting,
+            (row["document_id"] == a.as_str()).then_some(1),
+            "{row}"
+        );
+    }
+    assert!(
+        s.run(&["doc", "list"])
+            .success()
+            .stdout
+            .contains("还没补做文字识别")
+    );
+
+    // 光有参数不算看过名单；名单带代号，之后又登记一个，旧代号就不算数。
+    let bare = run(
+        &s,
+        &[
+            "parse",
+            "run",
+            "--ocr-pending",
+            "--invalidate-registered",
+            "--json",
+        ],
+    )
+    .exits(10)
+    .data();
+    let code = bare["registered_loss"]["held"]["confirmation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let two = register(&s, &b);
+    let confirm = |code: &str| {
+        run(
+            &s,
+            &[
+                "parse",
+                "run",
+                "--ocr-pending",
+                "--invalidate-registered",
+                "--registered-confirmation",
+                code,
+                "--json",
+            ],
+        )
+    };
+    let models = std::env::var_os("CLAIRMAP_OCR_MODELS").is_some();
+    if models {
+        // b 已经补做过，不在名单里：代号不变，刚登记的不受影响。
+        confirm(&code);
+    } else {
+        // b 还等着补做：名单多了一个，整批重新列出，一个都不动。
+        let changed = confirm(&code).exits(10).data();
+        let held = &changed["registered_loss"]["held"];
+        assert_eq!(
+            (&held["documents"], &held["entities"]),
+            (&2.into(), &2.into()),
+            "{held}"
+        );
+        assert!(!retired(&s, &one));
+        let fresh = held["confirmation"].as_str().unwrap().to_owned();
+        let done = confirm(&fresh).success().data();
+        assert_eq!(done["registered_loss"]["total"], 2, "{done}");
+        assert!(retired(&s, &one) && retired(&s, &two));
+    }
+}

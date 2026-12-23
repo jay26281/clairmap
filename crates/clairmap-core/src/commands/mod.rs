@@ -34,6 +34,7 @@ mod project;
 mod prompts;
 mod qa;
 pub(crate) mod qa_tools;
+mod registered;
 mod relation;
 mod rule;
 mod runtime_log;

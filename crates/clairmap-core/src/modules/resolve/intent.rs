@@ -55,10 +55,108 @@ pub(crate) enum EntityDecisionError {
     /// 要搬走的提及只是跟着同一格里签过名的提及归到这一方，自己没有搬移记录。
     FollowedEvidence,
     SplitId(SplitId),
+    /// 这一处已经有实体占着，不能再登记一个。
+    AlreadyRegistered(AlreadyRegistered),
+    /// 所选实体已经没有任何有效证据，对它做决定不会有效果。
+    Retired(RetiredEntity),
+    /// 登记要用的提及已经不在了。
+    MentionGone {
+        document: String,
+    },
+    /// 资料还在解析、重抽或等图谱更新，证据可能马上要变。
+    Unsettled {
+        document: String,
+    },
     Integrity,
     Budget,
     Sql(SqlError),
     Db(DbError),
+}
+
+pub(crate) struct AlreadyRegistered {
+    pub(crate) entity: String,
+    /// 占着这一处的是按应用标识认出、现在已经失效的实体；标识恢复时它会回来。
+    pub(crate) anchored: bool,
+}
+
+pub(crate) struct RetiredEntity {
+    pub(crate) entity: String,
+    pub(crate) next: Recovery,
+}
+
+/// 已经失效的实体怎么接回来。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Recovery {
+    /// 内容和解析代次都没变，重抽这份资料就回来。
+    Reextract { document: String },
+    /// 对这条提及重新登记。`moved` 指编号换过，按同一份资料里同类型、同样文字且只有一处对上的。
+    Register {
+        document: String,
+        mention: String,
+        moved: bool,
+    },
+    /// 原来那处已经不在，到资料的提及清单里找。
+    Find { document: String },
+    /// 资料没有重新解析过，只是现在认不出那一处了（规则、词典或模型的结果变了）。
+    Unrecognized { document: String },
+    /// 那处字是文字识别读出来的，而现在这一代没有做识别。
+    EnableOcr { document: String },
+    /// 自动认出的实体，资料里再出现时自己回来。
+    Automatic,
+    /// 原来的资料已经删除。
+    SourceRemoved,
+}
+
+impl Recovery {
+    /// 提示参数 `next` 的取值。
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Reextract { .. } => "reextract",
+            Self::Register { .. } => "register",
+            Self::Find { .. } => "find",
+            Self::Unrecognized { .. } => "unrecognized",
+            Self::EnableOcr { .. } => "enable_ocr",
+            Self::Automatic => "automatic",
+            Self::SourceRemoved => "source_removed",
+        }
+    }
+
+    pub(crate) fn document(&self) -> Option<&str> {
+        match self {
+            Self::Reextract { document }
+            | Self::Register { document, .. }
+            | Self::Find { document }
+            | Self::Unrecognized { document }
+            | Self::EnableOcr { document } => Some(document),
+            Self::Automatic | Self::SourceRemoved => None,
+        }
+    }
+
+    /// 与入口无关的下一步说明，不含命令。
+    pub(crate) fn text(&self) -> &'static str {
+        match self {
+            Self::Reextract { .. } => "原来的证据还在，重抽那份资料就能连同以前的决定一起找回。",
+            Self::Register { moved: true, .. } => {
+                "它依据的那处换了编号；同一份资料里同样的文字现在只有一处，核对后可以对它重新登记成新的实体，确认、合并、别名要重新做。"
+            }
+            Self::Register { .. } => {
+                "它依据的解析结果或提及换过了；原来那处还在，可以重新登记成新的实体，确认、合并、别名要重新做。"
+            }
+            Self::Find { .. } => {
+                "它依据的提及已经不在了，对不上现在是哪一处；到那份资料的提及清单里找，再重新登记。由模型认出的名字，要等模型重新分析完才会出现在清单里。"
+            }
+            Self::Unrecognized { .. } => {
+                "它依据的那处文字还在，只是现在没有认出来（规则、词典或模型的结果变了）；恢复原来的规则、词典或模型，再重抽那份资料，它会自己回来，以前的决定也还在。"
+            }
+            Self::EnableOcr { .. } => {
+                "它依据的字是文字识别读出来的，而这份资料这次解析没有做识别；先打开文字识别并补做，再重新登记。"
+            }
+            Self::Automatic => {
+                "资料里已经没有它的有效证据；再次认出时它会自己回来，以前的决定也还在。"
+            }
+            Self::SourceRemoved => "它依据的资料已经不在项目里。",
+        }
+    }
 }
 
 impl EntityDecisionError {
@@ -72,6 +170,10 @@ impl EntityDecisionError {
             | Self::AmbiguousSelection
             | Self::UnregisteredEvidence
             | Self::FollowedEvidence
+            | Self::AlreadyRegistered(_)
+            | Self::Retired(_)
+            | Self::MentionGone { .. }
+            | Self::Unsettled { .. }
             | Self::Budget => ErrorCode::Conflict,
             Self::Integrity => ErrorCode::Integrity,
             Self::Sql(error) | Self::Db(DbError::Sql(error)) => match error.kind() {
@@ -94,6 +196,34 @@ impl EntityDecisionError {
 impl fmt::Display for EntityDecisionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::AlreadyRegistered(found) if found.anchored => {
+                return write!(
+                    f,
+                    "这一处以前按应用标识认出过实体 {}，标识恢复时它会自己回来，不能另登记一个",
+                    found.entity
+                );
+            }
+            Self::AlreadyRegistered(found) => {
+                return write!(
+                    f,
+                    "这一处已经登记为实体 {}，没有再登记一个；直接用它就行",
+                    found.entity
+                );
+            }
+            Self::Retired(found) => {
+                return write!(
+                    f,
+                    "这个实体已经失效（{}），没有记录任何决定。{}",
+                    found.entity,
+                    found.next.text()
+                );
+            }
+            Self::MentionGone { .. } => {
+                "这条提及已经不在了：资料重新解析或重抽之后，它换了编号，或原文里已经没有。到这份资料的提及清单里找现在的编号"
+            }
+            Self::Unsettled { .. } => {
+                "这份资料还在等重新解析、重抽或更新图谱，现在的决定可能马上失效，所以没有记录。先让它处理完，再重试"
+            }
             Self::Usage => "参数或所选资料不适用于此实体操作",
             Self::NotFound => "找不到指定的实体、提及、别名或选择操作",
             Self::Conflict => "当前图谱状态或证据不允许此操作；请刷新后检查",
@@ -150,6 +280,10 @@ impl OpError for EntityDecisionError {
             Self::UnregisteredEvidence => "entity_evidence_unregistered",
             Self::FollowedEvidence => "entity_evidence_followed",
             Self::SplitId(_) => "entity_id_split",
+            Self::AlreadyRegistered(_) => "entity_already_registered",
+            Self::Retired(_) => "entity_retired",
+            Self::MentionGone { .. } => "entity_mention_gone",
+            Self::Unsettled { .. } => "entity_document_unsettled",
             Self::Integrity => "entity_decision_integrity",
             Self::Budget => "entity_decision_budget",
             Self::Sql(error) => error.error_class(),
