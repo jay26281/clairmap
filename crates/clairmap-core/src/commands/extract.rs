@@ -369,12 +369,16 @@ fn extract_status(
 ) -> Result<ExtractStatus, CommandError> {
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
     let options = ruleset_options(&runtime)?;
+    let archived = project::registry_state(&runtime.project_env(), &session.id)
+        .map_err(super::project::command_error)?
+        == project::ProjectState::Archived;
     let nested = session.db.read(|project| {
         Ok(runtime.global.read(|global| {
-            let mut status = extract::status_configured(project, global, options)?;
-            if params.outdated_judgements && status.outdated_judgements.is_some() {
-                status.outdated_judgement_list =
-                    extract::outdated_judgement_list(project, global, options)?;
+            let mut status = extract::status_configured(project, global, options, archived)?;
+            if params.outdated_judgements {
+                status.outdated_judgement_list = Some(extract::outdated_judgement_list(
+                    project, global, options, archived,
+                )?);
             }
             Ok(status)
         }))
@@ -425,6 +429,8 @@ pub(super) fn unavailable_summary(
         mentions_updated: 0,
         mentions_retired: 0,
         suppressed: 0,
+        judgements_unjudged: 0,
+        judgements_unpublished: 0,
         tags_new: 0,
         tags_retired: 0,
         classify: None,

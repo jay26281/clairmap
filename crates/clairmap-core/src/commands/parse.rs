@@ -922,6 +922,8 @@ pub(super) fn merge_extract(
             first.mentions_updated += next.mentions_updated;
             first.mentions_retired += next.mentions_retired;
             first.suppressed += next.suppressed;
+            first.judgements_unjudged += next.judgements_unjudged;
+            first.judgements_unpublished += next.judgements_unpublished;
             first.tags_new += next.tags_new;
             first.tags_retired += next.tags_retired;
             first.interrupted |= next.interrupted;

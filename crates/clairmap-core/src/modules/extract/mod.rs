@@ -143,6 +143,7 @@ pub(crate) use self::judgement::{
 };
 #[cfg(test)]
 pub(crate) use self::judgement::{
+    corrupt_for_test as corrupt_judgements_for_test,
     settle_unfinished_for_test as settle_unfinished_judgements_for_test, truncate_for_test,
 };
 pub(crate) use self::relaxed::{

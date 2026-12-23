@@ -1589,6 +1589,12 @@ pub(crate) fn text_blocks_at(
         .collect())
 }
 
+/// 测试：再写一代“不支持”的结论。
+#[cfg(test)]
+pub(crate) fn seed_unsupported(tx: &mut Tx<'_>, document_id: &str) -> Result<(), SqlError> {
+    store::seed_unsupported(tx, document_id)
+}
+
 /// 测试：直接写一代 `current` 的解析结果（见 [`store::seed_current_text`]）。
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn seed_current_text(
@@ -1607,6 +1613,13 @@ pub(crate) fn seed_stable_current_text(
     blocks: &[(&str, Option<&str>, &str, Option<u32>)],
 ) -> Result<(), SqlError> {
     store::seed_current_text(tx, document_id, blocks, true)
+}
+
+/// 最近一次解析的结论是不支持的文档；[`current_text_blocks`] 对它们返回空，即使更早的解析结果还在。
+pub(crate) fn unsupported_documents(
+    view: &Query<'_>,
+) -> Result<std::collections::HashSet<String>, SqlError> {
+    store::unsupported_documents(view)
 }
 
 /// 有当前解析结果的文档（给 `llm run --all`）。同一文档后来又有了新代次的，[`current_text_blocks`] 会再核对。

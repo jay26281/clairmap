@@ -349,8 +349,23 @@
       "description": "旧判断现在重判不了的原因。",
       "oneOf": [
         {
+          "const": "project_archived",
+          "description": "项目已归档，不能重抽，也不能判断。",
+          "type": "string"
+        },
+        {
+          "const": "no_model",
+          "description": "没有能做判断的模型：没配、只有在线服务，或档位没测、不够。",
+          "type": "string"
+        },
+        {
           "const": "not_parsed",
-          "description": "没有解析结果。",
+          "description": "没有解析结果，或者最近一次解析的结论是不支持。",
+          "type": "string"
+        },
+        {
+          "const": "extract_failed",
+          "description": "最近一次抽取失败，例如超时。",
           "type": "string"
         },
         {
@@ -361,6 +376,16 @@
         {
           "const": "relaxed_incomplete",
           "description": "按当前规则抽取，放宽扫描没做完。",
+          "type": "string"
+        },
+        {
+          "const": "hits_unchecked",
+          "description": "命中太多，或有命中在正文里找不到，旧判断对不上号。",
+          "type": "string"
+        },
+        {
+          "const": "cache_unreadable",
+          "description": "判断记录损坏，读不出来。",
           "type": "string"
         }
       ]
@@ -468,6 +493,13 @@
     "OutdatedJudgementList": {
       "description": "逐份核对旧版判断的结果，按资料 ID 排。`hits`、`unjudged`、`unpublished` 只合计 `items` 里的资料。",
       "properties": {
+        "batch_commands": {
+          "description": "不逐份做、整个项目一起做时按顺序运行的命令。要重跑的不止一份时才给。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "blocked": {
           "description": "其中前 20 份与各自的原因。",
           "items": {
@@ -740,7 +772,7 @@
           "type": "null"
         }
       ],
-      "description": "逐份核对的结果。只在要求时给；没有要处理的资料时省略。"
+      "description": "逐份核对的结果。只在要求时给；没有要处理的资料时各项都是空的。"
     },
     "outdated_judgements": {
       "anyOf": [

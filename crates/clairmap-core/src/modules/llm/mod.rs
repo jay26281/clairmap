@@ -102,6 +102,13 @@ pub(crate) fn judge_window(text: &str, start: usize, end: usize) -> Option<Judge
     })
 }
 
+/// 不指定配置时，有没有能做命中判断的模型。和 `llm run` 用同一个选法。
+pub(crate) fn hit_judge_ready(global: &Query<'_>) -> Result<bool, SqlError> {
+    use clairmap_contracts::llm_cmd::LlmTask;
+    let configs = store::global::list(global)?;
+    Ok(route::choose_for_scope(&configs, LlmTask::HitJudge, None, None, false).is_ok())
+}
+
 pub(crate) fn judgement_revisions(
     view: &crate::infra::db::Query<'_>,
 ) -> Result<Vec<String>, crate::infra::db::SqlError> {

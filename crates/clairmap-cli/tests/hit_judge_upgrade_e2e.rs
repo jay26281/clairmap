@@ -105,7 +105,11 @@ fn llm_006_printed_commands_bring_back_the_mention_after_an_upgrade() {
     assert!(text.contains("以下 1 份合计：1 处命中"), "{text}");
     let steps = commands(&text);
     assert_eq!(steps.len(), 2, "{text}");
-    run(&steps[0]);
+    let receipt = run(&steps[0]).stdout;
+    assert!(
+        receipt.contains("有 1 处命中退回未判断") && receipt.contains("其中 1 处原先判真"),
+        "{receipt}"
+    );
     assert!(!published());
     let text = listed();
     assert!(text.contains("已退回未判断 1 条（其中 1 条"), "{text}");
@@ -114,4 +118,24 @@ fn llm_006_printed_commands_bring_back_the_mention_after_an_upgrade() {
     run(&steps[1]);
     assert!(published());
     assert!(!status().contains("旧版"));
+    let text = sandbox
+        .run(&["extract", "status", "--outdated-judgements"])
+        .success()
+        .stdout;
+    assert!(text.contains("没有旧版判断要重跑"), "{text}");
+
+    // 没有可用的模型：不叫用户重抽，反而提醒先别重抽。
+    assert_eq!(age_hit_judgements(&sandbox.engine(), &doc), 1);
+    sandbox
+        .run(&["llm", "config-remove", "judge", "--yes"])
+        .success();
+    let text = sandbox
+        .run(&["extract", "status", "--outdated-judgements"])
+        .success()
+        .stdout;
+    assert!(
+        text.contains("没有可用的模型") && text.contains("不要重抽"),
+        "{text}"
+    );
+    assert!(commands(&text).is_empty(), "{text}");
 }

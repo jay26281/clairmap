@@ -500,7 +500,7 @@ export interface ExtractStatus {
   /** 旧版提示做的模型判断：至多几份要重跑、几份现在没法重判、用哪条命令查看；没有时省略。 */
   outdated_judgements?: {
     documents: number;
-    blocked?: { reason: "not_parsed" | "extract_incomplete" | "relaxed_incomplete"; count: number }[];
+    blocked?: { reason: string; count: number }[];
     command: string;
   };
 }

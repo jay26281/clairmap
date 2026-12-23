@@ -102,6 +102,12 @@ pub struct ExtractSummary {
     pub mentions_retired: u64,
     /// 被降噪压掉、不落库的候选数。
     pub suppressed: u64,
+    /// 只有旧版判断、重抽后按未判断处理的命中数；没有时省略。
+    #[serde(default, skip_serializing_if = "crate::ingest::is_zero")]
+    pub judgements_unjudged: u64,
+    /// 其中原先判真、因此暂不发布的放宽命中数；没有时省略。
+    #[serde(default, skip_serializing_if = "crate::ingest::is_zero")]
+    pub judgements_unpublished: u64,
     /// 新增的文档标签数。
     pub tags_new: u64,
     /// 退役的文档标签数。
@@ -172,7 +178,7 @@ pub struct ExtractStatus {
     /// 旧版提示做的模型判断，要重跑；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outdated_judgements: Option<OutdatedJudgements>,
-    /// 逐份核对的结果。只在要求时给；没有要处理的资料时省略。
+    /// 逐份核对的结果。只在要求时给；没有要处理的资料时各项都是空的。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outdated_judgement_list: Option<OutdatedJudgementList>,
 }
@@ -234,11 +240,28 @@ pub struct OutdatedJudgementList {
     pub blocked_documents: u64,
     /// 其中前 20 份与各自的原因。
     pub blocked: Vec<OutdatedJudgementBlocked>,
+    /// 不逐份做、整个项目一起做时按顺序运行的命令。要重跑的不止一份时才给。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batch_commands: Vec<String>,
 }
 
 impl OutdatedJudgementList {
     /// 一批至多列出的资料数。
     pub const LISTED: usize = 20;
+
+    /// 没有要处理的资料。
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.leftovers.is_empty() && self.blocked.is_empty()
+    }
+
+    /// 整个项目一起做：先全部重抽，再全部判断。已有新判断的命中不会再送。
+    pub fn batch(project: Option<&str>) -> Vec<String> {
+        let project = project_option(project);
+        vec![
+            format!("clairmap extract run{project} --all"),
+            format!("clairmap llm run{project} --all --task hit_judge"),
+        ]
+    }
 }
 
 /// 一份要重跑判断的资料。
@@ -281,12 +304,22 @@ pub struct OutdatedJudgementBlocked {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum OutdatedJudgementBlock {
-    /// 没有解析结果。
+    /// 项目已归档，不能重抽，也不能判断。
+    ProjectArchived,
+    /// 没有能做判断的模型：没配、只有在线服务，或档位没测、不够。
+    NoModel,
+    /// 没有解析结果，或者最近一次解析的结论是不支持。
     NotParsed,
+    /// 最近一次抽取失败，例如超时。
+    ExtractFailed,
     /// 按当前规则抽取，结果被截断或有丢弃。
     ExtractIncomplete,
     /// 按当前规则抽取，放宽扫描没做完。
     RelaxedIncomplete,
+    /// 命中太多，或有命中在正文里找不到，旧判断对不上号。
+    HitsUnchecked,
+    /// 判断记录损坏，读不出来。
+    CacheUnreadable,
 }
 
 fn project_option(project: Option<&str>) -> String {
@@ -704,6 +737,8 @@ mod tests {
             mentions_updated: 3,
             mentions_retired: 2,
             suppressed: 7,
+            judgements_unjudged: 0,
+            judgements_unpublished: 0,
             tags_new: 1,
             tags_retired: 0,
             classify: None,
@@ -724,6 +759,7 @@ mod tests {
         assert!(value.get("classify").is_none());
         assert!(value.get("interrupted").is_none());
         assert!(value.get("unavailable").is_none());
+        assert!(value.get("judgements_unjudged").is_none());
         assert_eq!(value["remaining"], 0);
         assert_eq!(value["trigger"], "manual");
         assert_eq!(
@@ -743,6 +779,8 @@ mod tests {
         full.interrupted = true;
         full.remaining = 5;
         full.unavailable = Some(ExtractUnavailable::MetaNewer);
+        full.judgements_unjudged = 3;
+        full.judgements_unpublished = 1;
         let value = serde_json::to_value(&full).expect("序列化");
         assert_eq!(value["trigger"], "auto");
         assert_eq!(value["classify"]["skipped_size"], 1);

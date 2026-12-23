@@ -2262,6 +2262,19 @@ fn extract_summary(summary: &ExtractSummary) -> String {
         summary.tags_new,
         summary.tags_retired
     ));
+    if summary.judgements_unjudged > 0 {
+        out.push_str(&format!(
+            "  有 {} 处命中退回未判断：原来的模型判断是旧版做的，不再沿用",
+            summary.judgements_unjudged
+        ));
+        if summary.judgements_unpublished > 0 {
+            out.push_str(&format!(
+                "（其中 {} 处原先判真的放宽命中暂不列为提及）",
+                summary.judgements_unpublished
+            ));
+        }
+        out.push_str("。怎么重判：clairmap extract status --outdated-judgements\n");
+    }
     out.push_str(&format!(
         "  规则集 {}（canon_v {}）\n",
         short_fingerprint(&summary.ruleset),
@@ -2294,9 +2307,23 @@ fn extract_summary(summary: &ExtractSummary) -> String {
 
 fn blocked_reason(reason: OutdatedJudgementBlock) -> &'static str {
     match reason {
-        OutdatedJudgementBlock::NotParsed => "没有解析结果",
+        OutdatedJudgementBlock::ProjectArchived => "项目已归档",
+        OutdatedJudgementBlock::NoModel => "没有可用的模型",
+        OutdatedJudgementBlock::NotParsed => "没有可用的解析结果",
+        OutdatedJudgementBlock::ExtractFailed => "最近一次抽取失败",
         OutdatedJudgementBlock::ExtractIncomplete => "抽取结果不完整",
         OutdatedJudgementBlock::RelaxedIncomplete => "放宽扫描做不完",
+        OutdatedJudgementBlock::HitsUnchecked => "命中没有核对全",
+        OutdatedJudgementBlock::CacheUnreadable => "判断记录读不出来",
+    }
+}
+
+/// 缺模型时提醒先别重抽：旧判断一退回，没有模型就补不回来。
+fn missing_model(mut reasons: impl Iterator<Item = OutdatedJudgementBlock>) -> &'static str {
+    if reasons.any(|reason| reason == OutdatedJudgementBlock::NoModel) {
+        "  先配好能用的本地或自托管模型并测过档位（clairmap llm config-list 查看）。在那之前不要重抽这些资料，重抽后旧判断失效，靠它列出的提及会暂时没有\n"
+    } else {
+        ""
     }
 }
 
@@ -2320,6 +2347,7 @@ fn outdated_judgements(outdated: &OutdatedJudgements) -> String {
             "模型判断：有 {blocked} 份资料的旧判断现在没法重判（{}），旧记录保留\n",
             reasons.join("，")
         ));
+        out.push_str(missing_model(outdated.blocked.iter().map(|b| b.reason)));
     }
     out.push_str(&format!(
         "  查看是哪几份与要跑的命令：{}\n",
@@ -2337,6 +2365,9 @@ fn outdated_judgement_list(list: &OutdatedJudgementList) -> String {
             "，已退回未判断 {unjudged} 条（其中 {unpublished} 条原先判真的放宽命中暂不列为提及）"
         ),
     };
+    if list.is_empty() {
+        return "模型判断：没有旧版判断要重跑\n".into();
+    }
     let mut out = String::new();
     if !list.items.is_empty() {
         out.push_str(&format!(
@@ -2364,6 +2395,12 @@ fn outdated_judgement_list(list: &OutdatedJudgementList) -> String {
         if !list.complete {
             out.push_str("  后面的还没核对。做完这一批再运行本命令，会列出下一批\n");
         }
+        if !list.batch_commands.is_empty() {
+            out.push_str("  也可以整个项目一起做，按顺序运行下面两条。没判断过的资料也会送去判断；两条都做完之前，退回未判断的命中按未判断处理：\n");
+            for (index, command) in list.batch_commands.iter().enumerate() {
+                out.push_str(&format!("    {}. {}\n", index + 1, safe_display(command)));
+            }
+        }
     }
     if list.leftover_documents > 0 {
         out.push_str(&format!(
@@ -2379,9 +2416,10 @@ fn outdated_judgement_list(list: &OutdatedJudgementList) -> String {
     }
     if list.blocked_documents > 0 {
         out.push_str(&format!(
-            "模型判断：有 {} 份资料的旧判断现在没法重判，旧记录保留，以后抽得完整时再提示：\n",
+            "模型判断：有 {} 份资料的旧判断现在没法重判，旧记录保留，原因消除后再提示：\n",
             list.blocked_documents
         ));
+        out.push_str(missing_model(list.blocked.iter().map(|b| b.reason)));
         for item in &list.blocked {
             out.push_str(&format!(
                 "  - {}：{}\n",

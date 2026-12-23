@@ -7,6 +7,7 @@ use clairmap_contracts::extract_cmd::{
 use clairmap_contracts::ir::BlockKind;
 
 use super::*;
+use crate::modules::parse;
 
 const MARKER: &str = "测试样本·虚拟数据";
 const HASHES: [&str; 2] = [
@@ -292,7 +293,12 @@ fn outdated(engine: &Engine) -> Option<OutdatedJudgementList> {
             "extract.status",
             json!({"outdated_judgements": true}),
         );
-        assert_eq!(status.outdated_judgement_list, None);
+        assert!(
+            status
+                .outdated_judgement_list
+                .expect("要求了就给")
+                .is_empty()
+        );
         return None;
     };
     let project = notice
@@ -306,6 +312,7 @@ fn outdated(engine: &Engine) -> Option<OutdatedJudgementList> {
         json!({"project": project, "outdated_judgements": true}),
     );
     let list = status.outdated_judgement_list.expect("有提示就有去处");
+    assert!(!list.is_empty());
     assert!(list.documents <= notice.documents);
     Some(list)
 }
@@ -317,10 +324,47 @@ fn follow(engine: &Engine, command: &str) {
     let name = format!("{}.{}", words.next().unwrap(), words.next().unwrap());
     let mut params = serde_json::Map::new();
     while let Some(option) = words.next() {
-        let value = words.next().expect("选项都带值");
-        params.insert(option.trim_start_matches("--").to_owned(), json!(value));
+        let value = match option {
+            "--all" => json!(true),
+            _ => json!(words.next().expect("选项带值")),
+        };
+        params.insert(option.trim_start_matches("--").to_owned(), value);
     }
     let _: Value = ok(engine, &name, Value::Object(params));
+}
+
+/// 在一次写事务里改测试数据。
+fn change(engine: &Engine, change: impl Fn(&mut Tx<'_>) -> Result<(), SqlError>) {
+    let rt = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_write(&rt.project_env(), &rt.default_project_id).unwrap();
+    session
+        .db
+        .write(OpSpec::new(AuditAction::Extract, session.via), |tx| {
+            change(tx)
+        })
+        .unwrap();
+}
+
+/// 只剩现在没法重判的一份：不计入要重跑的份数，不给命令，写明原因。
+fn assert_only_blocked(fixture: &Upgraded, reason: OutdatedJudgementBlock) {
+    let notice = notice(&fixture.engine).expect("旧判断保留");
+    let blocked: Vec<_> = notice.blocked.iter().map(|b| (b.reason, b.count)).collect();
+    assert_eq!((notice.documents, blocked), (0, vec![(reason, 1)]));
+    let list = fixture.outdated().expect("写明原因");
+    assert_eq!((list.documents, list.leftover_documents), (0, 0));
+    assert!(list.items.is_empty() && list.batch_commands.is_empty());
+    assert_eq!(list.blocked_documents, 1);
+    assert_eq!(list.blocked[0].document_id, fixture.doc);
+    assert_eq!(list.blocked[0].reason, reason);
+}
+
+fn remove_config(engine: &Engine, name: &str) {
+    let _: Value = ok(
+        engine,
+        "llm.config-remove",
+        json!({"name": name, "yes": true}),
+    );
 }
 
 #[test]
@@ -532,45 +576,28 @@ fn llm_006_unused_entries_go_quiet_and_come_back_with_the_hit() {
 #[test]
 fn llm_006_documents_that_cannot_be_judged_again_are_counted_apart() {
     let fixture = upgraded();
-    let rt = fixture.engine.runtime().unwrap();
-    let session =
-        project::open_session_for_write(&rt.project_env(), &rt.default_project_id).unwrap();
-    let write = |change: &dyn Fn(&mut Tx<'_>) -> Result<(), SqlError>| {
-        session
-            .db
-            .write(OpSpec::new(AuditAction::Extract, session.via), |tx| {
-                change(tx)
-            })
-            .unwrap();
-    };
-    let counts = || {
-        let notice = notice(&fixture.engine).expect("旧判断保留");
-        let blocked: Vec<_> = notice.blocked.iter().map(|b| (b.reason, b.count)).collect();
-        (notice.documents, blocked)
+    let open = || {
+        let notice = notice(&fixture.engine).expect("等着重判");
+        assert_eq!((notice.documents, notice.blocked.len()), (1, 0));
     };
     let extract = || {
         let _: Value = ok(&fixture.engine, "extract.run", json!({"doc": fixture.doc}));
     };
-    let only_blocked = |reason| {
-        assert_eq!(counts(), (0, vec![(reason, 1)]));
-        let list = fixture.outdated().expect("写明原因");
-        assert_eq!((list.documents, list.leftover_documents), (0, 0));
-        assert!(list.items.is_empty());
-        assert_eq!(list.blocked_documents, 1);
-        assert_eq!(list.blocked[0].document_id, fixture.doc);
-        assert_eq!(list.blocked[0].reason, reason);
-    };
 
     extract();
-    assert_eq!(counts(), (1, vec![]));
-    write(&|tx| crate::modules::extract::settle_unfinished_judgements_for_test(tx, &fixture.doc));
-    only_blocked(OutdatedJudgementBlock::RelaxedIncomplete);
+    open();
+    change(&fixture.engine, |tx| {
+        crate::modules::extract::settle_unfinished_judgements_for_test(tx, &fixture.doc)
+    });
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::RelaxedIncomplete);
 
     // 旧版程序抽的、结果被截断的，缓存里没有标记，也认得出来。
     extract();
-    assert_eq!(counts(), (1, vec![]));
-    write(&|tx| crate::modules::extract::truncate_for_test(tx, &fixture.doc));
-    only_blocked(OutdatedJudgementBlock::ExtractIncomplete);
+    open();
+    change(&fixture.engine, |tx| {
+        crate::modules::extract::truncate_for_test(tx, &fixture.doc)
+    });
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::ExtractIncomplete);
 
     // 抽得完整了，又提示重判；照做完就没有了。
     extract();
@@ -582,4 +609,114 @@ fn llm_006_documents_that_cannot_be_judged_again_are_counted_apart() {
     }
     assert!(fixture.published());
     assert_eq!(fixture.outdated(), None);
+}
+
+#[test]
+fn llm_006_without_a_usable_model_nobody_is_told_to_extract_again() {
+    // 重抽会收回靠旧判断发布的提及，没有模型就补不回来，所以不能叫用户重抽。
+    let fixture = upgraded();
+    let url = fixture.server.base_url();
+    remove_config(&fixture.engine, "judge");
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::NoModel);
+    // 还没测过档位的、只能处理公开数据的在线服务，都选不出来。
+    add_config(&fixture.engine, "untested", &url, json!({"tier": null}));
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::NoModel);
+    add_config(
+        &fixture.engine,
+        "online",
+        &url,
+        json!({"tier": "4", "kind": "online"}),
+    );
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::NoModel);
+    assert!(fixture.published(), "照提示做，提及不会少");
+
+    // 有了能用的模型，再提示重跑，照做就回来。
+    add_config(&fixture.engine, "again", &url, json!({"tier": "2A"}));
+    let list = fixture.outdated().expect("能重判了");
+    assert_eq!((list.documents, list.blocked_documents), (1, 0));
+    for command in &list.items[0].commands {
+        follow(&fixture.engine, command);
+    }
+    assert!(fixture.published());
+    assert_eq!(fixture.outdated(), None);
+}
+
+#[test]
+fn llm_006_unsupported_or_failed_documents_are_not_told_to_judge_again() {
+    let fixture = upgraded();
+    // 最近一次抽取失败，旧结果还在。
+    change(&fixture.engine, |tx| {
+        crate::infra::jobs::fail_latest_for_test(
+            tx,
+            crate::infra::jobs::JobKind::Extract,
+            &fixture.doc,
+        )
+    });
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::ExtractFailed);
+    // 抽取成功了就能重判。
+    let _: Value = ok(&fixture.engine, "extract.run", json!({"doc": fixture.doc}));
+    assert_eq!(fixture.outdated().expect("能重判了").documents, 1);
+
+    // 重新解析的结论是不支持，旧的解析结果还在：判断会说没有解析结果。
+    change(&fixture.engine, |tx| {
+        parse::seed_unsupported(tx, &fixture.doc)
+    });
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::NotParsed);
+    let report = fixture.judge();
+    assert_eq!(report.skipped[0].code, "not_parsed");
+}
+
+#[test]
+fn llm_006_a_broken_cache_only_counts_against_its_own_document() {
+    let fixture = upgraded();
+    let other = judged_note(&fixture.engine, 1);
+    assert_eq!(age(&fixture.engine, &other), 2);
+    change(&fixture.engine, |tx| {
+        crate::modules::extract::corrupt_judgements_for_test(tx, &fixture.doc)
+    });
+    let list = fixture.outdated().expect("另一份照常提示");
+    assert_eq!((list.documents, list.blocked_documents), (1, 1));
+    assert_eq!(list.items[0].document_id, other);
+    assert_eq!(
+        list.blocked[0].reason,
+        OutdatedJudgementBlock::CacheUnreadable
+    );
+}
+
+#[test]
+fn llm_006_an_archived_project_is_not_told_to_judge_again() {
+    let fixture = upgraded();
+    let _: Value = ok(&fixture.engine, "project.archive", json!({}));
+    assert_only_blocked(&fixture, OutdatedJudgementBlock::ProjectArchived);
+    let _: Value = ok(&fixture.engine, "project.unarchive", json!({}));
+    assert_eq!(fixture.outdated().expect("能重判了").documents, 1);
+}
+
+#[test]
+fn llm_006_the_whole_project_can_be_done_with_two_commands() {
+    let fixture = upgraded();
+    assert!(fixture.outdated().unwrap().batch_commands.is_empty());
+    let other = judged_note(&fixture.engine, 1);
+    assert_eq!(age(&fixture.engine, &other), 2);
+    let list = fixture.outdated().expect("要有提示");
+    let [extract, judge] = list.batch_commands.as_slice() else {
+        panic!("两条命令");
+    };
+    follow(&fixture.engine, extract);
+    assert!(!fixture.published());
+    follow(&fixture.engine, judge);
+    assert!(fixture.published());
+    assert_eq!(fixture.outdated(), None);
+}
+
+#[test]
+fn llm_006_extracting_again_reports_the_hits_that_lost_their_judgement() {
+    let fixture = upgraded();
+    let extract = || {
+        let run: ExtractSummary = ok(&fixture.engine, "extract.run", json!({"doc": fixture.doc}));
+        (run.judgements_unjudged, run.judgements_unpublished)
+    };
+    assert_eq!(extract(), (2, 1));
+    fixture.judge();
+    assert_eq!(extract(), (0, 0));
 }

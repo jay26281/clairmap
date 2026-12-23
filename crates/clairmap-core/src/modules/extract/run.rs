@@ -381,6 +381,8 @@ fn run_extract_with_commit(
         mentions_updated: totals.updated,
         mentions_retired: totals.retired,
         suppressed: totals.suppressed,
+        judgements_unjudged: totals.judgements_unjudged,
+        judgements_unpublished: totals.judgements_unpublished,
         tags_new: totals.tags_inserted,
         tags_retired: totals.tags_retired,
         classify: None,
@@ -692,6 +694,8 @@ struct Totals {
     updated: u64,
     retired: u64,
     suppressed: u64,
+    judgements_unjudged: u64,
+    judgements_unpublished: u64,
     storage_dropped: u64,
     candidates_rejected: u64,
     tags_inserted: u64,
@@ -1121,6 +1125,8 @@ impl Run<'_> {
         self.totals.updated += done.totals.updated;
         self.totals.retired += done.totals.retired;
         self.totals.suppressed += done.totals.suppressed;
+        self.totals.judgements_unjudged += done.totals.judgements_unjudged;
+        self.totals.judgements_unpublished += done.totals.judgements_unpublished;
         self.totals.tags_inserted += done.totals.tags_inserted;
         self.totals.tags_retired += done.totals.tags_retired;
         self.totals.storage_dropped += done.totals.storage_dropped;
@@ -1343,7 +1349,9 @@ fn commit_batch(
             RelaxedScan::Complete(_) | RelaxedScan::Skipped => Coverage::Full,
             RelaxedScan::Truncated | RelaxedScan::Failed(_) => Coverage::StrictOnly,
         };
-        super::judgement::settle_legacy(tx, document_id, generation, coverage)?;
+        let returned = super::judgement::settle_legacy(tx, document_id, generation, coverage)?;
+        outcome.totals.judgements_unjudged += returned.unjudged;
+        outcome.totals.judgements_unpublished += returned.unpublished;
         if complete {
             crate::modules::llm::run::retry_stale_judgement(tx, document_id, generation)?;
         }

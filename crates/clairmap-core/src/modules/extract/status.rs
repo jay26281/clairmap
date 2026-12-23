@@ -8,8 +8,9 @@ use clairmap_contracts::common::{Evidence, Span};
 use clairmap_contracts::extract_cmd::{
     DocExtraction, ExtractStatus, FlagCounts, MentionDetail, MentionDisplayV1, MentionFlag,
     MentionList, MentionListParams, MentionProjectionVersion, MentionRow, MentionShowOutput,
-    OutdatedJudgementBlockCount, OutdatedJudgementBlocked, OutdatedJudgementDocument,
-    OutdatedJudgementLeftover, OutdatedJudgementList, OutdatedJudgements, TagCount, TypeCount,
+    OutdatedJudgementBlock, OutdatedJudgementBlockCount, OutdatedJudgementBlocked,
+    OutdatedJudgementDocument, OutdatedJudgementLeftover, OutdatedJudgementList,
+    OutdatedJudgements, TagCount, TypeCount,
 };
 use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention, MentionPart};
 use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
@@ -54,13 +55,14 @@ const EXTRACT_KINDS: &[JobKind] = &[JobKind::Extract, JobKind::Classify];
     reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
 )]
 pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<ExtractStatus, SqlError> {
-    status_configured(view, global, RulesetOptions::default())
+    status_configured(view, global, RulesetOptions::default(), false)
 }
 
 pub(crate) fn status_configured(
     view: &Query<'_>,
     global: &Query<'_>,
     options: RulesetOptions,
+    archived: bool,
 ) -> Result<ExtractStatus, SqlError> {
     let active = active_ruleset_with_options(global, Some(view), options)?;
     let fingerprint = hex_lower(&active.ruleset.fingerprint());
@@ -102,9 +104,21 @@ pub(crate) fn status_configured(
         db_canon_v: meta_number(view, "canon_v")?,
         db_ontology_revision: meta_number(view, "ontology_revision")?,
         yara_rules: active.ruleset.yara_rules().len() as u32,
-        outdated_judgements: outdated_judgements(view, global, options)?,
+        outdated_judgements: outdated_judgements(view, global, options, archived)?,
         outdated_judgement_list: None,
     })
+}
+
+/// 整个项目现在都不能重判的原因。这时叫用户重抽，只会收回靠旧判断发布的提及，补不回来。
+fn judging_unavailable(
+    global: &Query<'_>,
+    archived: bool,
+) -> Result<Option<OutdatedJudgementBlock>, SqlError> {
+    if archived {
+        return Ok(Some(OutdatedJudgementBlock::ProjectArchived));
+    }
+    let ready = crate::modules::llm::hit_judge_ready(global)?;
+    Ok((!ready).then_some(OutdatedJudgementBlock::NoModel))
 }
 
 /// 旧版提示做的模型判断，只看判断缓存与抽取状态。逐份核对见 [`outdated_judgement_list`]。
@@ -112,9 +126,11 @@ fn outdated_judgements(
     view: &Query<'_>,
     global: &Query<'_>,
     options: RulesetOptions,
+    archived: bool,
 ) -> Result<Option<OutdatedJudgements>, SqlError> {
     let revision = super::rule_version::global_rule_revision(global)?;
-    let found = super::judgement::legacy_documents(view, (&revision, options))?;
+    let unavailable = judging_unavailable(global, archived)?;
+    let found = super::judgement::legacy_documents(view, (&revision, options), unavailable)?;
     if found.open.is_empty() && found.blocked.is_empty() {
         return Ok(None);
     }
@@ -133,26 +149,31 @@ fn outdated_judgements(
     )))
 }
 
-/// 逐份核对：哪几份要重跑、按什么顺序跑。没有时为空。
+/// 逐份核对：哪几份要重跑、按什么顺序跑。没有要处理的资料时各项都是空的。
 pub(crate) fn outdated_judgement_list(
     view: &Query<'_>,
     global: &Query<'_>,
     options: RulesetOptions,
-) -> Result<Option<OutdatedJudgementList>, SqlError> {
+    archived: bool,
+) -> Result<OutdatedJudgementList, SqlError> {
     let revision = super::rule_version::global_rule_revision(global)?;
     let limit = OutdatedJudgementList::LISTED;
-    let found = super::judgement::outdated(view, (&revision, options), limit)?;
-    if found.items.is_empty() && found.leftovers.is_empty() && found.blocked.is_empty() {
-        return Ok(None);
-    }
+    let unavailable = judging_unavailable(global, archived)?;
+    let found = super::judgement::outdated(view, (&revision, options), unavailable, limit)?;
     // 写上项目 ID，切换当前项目之后照抄命令仍指向这个项目。
     let project = meta_get(view, "project_id")?;
     let sum = |field: fn(&super::judgement::Outdated) -> u64| {
         found.items.iter().map(|(_, state)| field(state)).sum()
     };
-    Ok(Some(OutdatedJudgementList {
+    let documents = found.items.len() as u64 + found.unchecked;
+    Ok(OutdatedJudgementList {
         complete: found.unchecked == 0,
-        documents: found.items.len() as u64 + found.unchecked,
+        documents,
+        batch_commands: if documents > 1 {
+            OutdatedJudgementList::batch(project.as_deref())
+        } else {
+            Vec::new()
+        },
         hits: sum(|state| state.hits),
         unjudged: sum(|state| state.unjudged),
         unpublished: sum(|state| state.unpublished),
@@ -192,7 +213,7 @@ pub(crate) fn outdated_judgement_list(
                 document_id: doc,
             })
             .collect(),
-    }))
+    })
 }
 
 /// `doc show` 的抽取一节（只读）：文档从没排过抽取任务、也没有抽取状态时为 `None`。
