@@ -270,6 +270,9 @@ pub struct LlmSpeed {
 /// 一套模型配置（不含 API Key）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct LlmConfigView {
+    /// 这一版配置的标识。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_id: Option<String>,
     /// 配置名。
     pub name: String,
     /// 协议。
@@ -694,6 +697,9 @@ pub struct LlmJobResult {
     pub accepted: u32,
     /// 被拒绝的候选数。
     pub rejected: u32,
+    /// 结论为拿不准的命中判断数。
+    #[serde(default)]
+    pub uncertain: u32,
     /// 模型调用次数（含重试）。
     pub calls: u32,
     /// 所有有响应的调用均提供用量时，给出生成 token 合计。
@@ -759,9 +765,15 @@ pub struct LlmDictionaryRevokeParams {
     /// 命令级项目覆盖；缺省为当前项目。
     #[serde(default)]
     pub project: Option<String>,
+    /// 清除未知来源登记，继续收集。
+    #[serde(default)]
+    pub unknown_only: bool,
     /// 确认撤销且旧词条不可恢复。
     #[serde(default)]
     pub yes: bool,
+    /// 确认时预计停用对象的不透明计划戳。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_plan: Option<String>,
 }
 
 /// `llm queue-cancel` 的参数：`job` 与 `all` 恰好给一个。
@@ -821,9 +833,20 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
         contract::<LlmCandidateList>("cli.llm-candidate-list", ENVELOPE_VERSION),
         contract::<LlmColumnRevokeParams>("cli.llm-column-revoke-params", ENVELOPE_VERSION),
         contract::<LlmColumnRevokeResult>("cli.llm-column-revoke-result", ENVELOPE_VERSION),
+        contract::<LlmTemplatePreviewParams>("cli.llm-template-preview-params", ENVELOPE_VERSION),
+        contract::<LlmTemplatePreviewResult>("cli.llm-template-preview-result", ENVELOPE_VERSION),
         contract::<LlmTemplateSaveParams>("cli.llm-template-save-params", ENVELOPE_VERSION),
         contract::<LlmTemplateSaveResult>("cli.llm-template-save-result", ENVELOPE_VERSION),
         contract::<LlmModelDictionaryChange>("cli.llm-model-dictionary-change", ENVELOPE_VERSION),
+        contract::<LlmModelDictionaryList>("cli.llm-model-dictionary-list", ENVELOPE_VERSION),
+        contract::<LlmDictionaryUndoUpgradeParams>(
+            "cli.llm-dictionary-undo-upgrade-params",
+            ENVELOPE_VERSION,
+        ),
+        contract::<LlmDictionaryUndoUpgradeResult>(
+            "cli.llm-dictionary-undo-upgrade-result",
+            ENVELOPE_VERSION,
+        ),
     ]
 }
 
@@ -920,6 +943,227 @@ pub struct LlmModelDictionaryChange {
     pub revoked: bool,
     /// 这次是否改变状态。
     pub changed: bool,
+    /// 仅在处理来源未知旧词条时返回停用数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_unknown: Option<u64>,
+    /// 仅在处理来源未知旧词条时返回清除的登记数，包括仍有在用来源的词条。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discarded_unknown: Option<u64>,
+}
+
+/// 项目模型词表。原文来自资料，不实现 `Debug`。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmModelDictionaryList {
+    pub revoked: bool,
+    pub items: Vec<LlmModelDictionaryTerm>,
+    /// 已升级项目中仍生效且来源未知的旧词条提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_sources: Option<LlmModelDictionaryUnknownSources>,
+    /// 升级时自动停用的词条数和撤回办法，只含计数和固定提示。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<LlmModelDictionaryUpgrade>,
+}
+
+/// 词表列表与自检共用的升级提示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmModelDictionaryUpgrade {
+    pub stopped: u64,
+    pub restorable: u64,
+    pub message: String,
+    pub fix: String,
+}
+
+pub const MODEL_DICTIONARY_UPGRADE_ADVICE: &str = "MODEL_DICTIONARY_UPGRADE_STOPPED";
+pub const UPGRADE_UNDO_MAY_SHRINK: &str = "执行前若别处已改动词条，实际恢复数可能减少。";
+pub const MODEL_DICTIONARY_REANALYSIS: &str = concat!(
+    "仍在用的词可通过重新分析原资料收回。请在原资料所属项目单独运行收词任务。",
+    "表头用 clairmap llm run --document <资料> --task header_map，",
+    "正文文件用 clairmap llm run --document <资料> --task block_extract，",
+    "随手记用 clairmap llm run --document <资料> --task note_extract。",
+    "在桌面打开资料检视器，在“语义分析”的“任务”中选“表头映射”或“块抽取”，再点“语义分析”。",
+    "随手记的“笔记抽取”请用命令行。",
+    "资料、模型和模板没变时，不指定任务会以 already_done 跳过。重跑时请取消时间预算。",
+);
+
+impl LlmModelDictionaryUpgrade {
+    const STALE_HINT: &str = "已有的命中要 extract run --stale 后才退役。";
+
+    fn undo_command(project: &str) -> String {
+        format!("clairmap llm dictionary-undo-upgrade --project {project}")
+    }
+
+    pub fn first_advice(stopped: u64, project: &str) -> crate::cli::CommandAdvice {
+        let undo = Self::undo_command(project);
+        crate::cli::CommandAdvice::new(
+            MODEL_DICTIONARY_UPGRADE_ADVICE,
+            format!(
+                "升级停用了 {stopped} 条词条。运行 {undo} 并确认可撤回。{}",
+                Self::STALE_HINT
+            ),
+        )
+        .with_param("project", project)
+        .with_param("stopped", stopped)
+    }
+
+    pub fn new(stopped: u64, remaining: u64, restorable: u64, project: &str) -> Self {
+        let mut message = format!("升级停用了 {stopped} 条词条。");
+        if remaining > 0 {
+            use std::fmt::Write;
+            let _ = write!(
+                message,
+                "其中仍停用 {remaining} 条。这些词条{}",
+                Self::STALE_HINT
+            );
+        }
+        if restorable > 0 {
+            // 桌面在状态区显示重跑办法，旁边的按钮直接发起撤回。
+            message.push_str(MODEL_DICTIONARY_REANALYSIS);
+        }
+        Self {
+            stopped,
+            restorable,
+            message,
+            fix: if restorable > 0 {
+                let undo = Self::undo_command(project);
+                format!(
+                    "运行 {undo} 并确认，预计最多恢复 {restorable} 条为来源未知。{UPGRADE_UNDO_MAY_SHRINK}"
+                )
+            } else {
+                MODEL_DICTIONARY_REANALYSIS.into()
+            },
+        }
+    }
+}
+
+/// 撤回一个项目的升级停用，需要确认。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LlmDictionaryUndoUpgradeParams {
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub yes: bool,
+    /// 交互确认固定的恢复计划，不含词条原文。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_plan: Option<String>,
+}
+
+/// 撤回实际恢复的条数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmDictionaryUndoUpgradeResult {
+    pub restored: u64,
+}
+
+/// 来源未知的计数与处理办法，供词表列表、自检和注销回执共用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmModelDictionaryUnknownSources {
+    pub count: u64,
+    pub message: String,
+    pub fix: String,
+}
+
+/// 升级审计及各适配层共用的固定结论。
+pub const MODEL_DICTIONARY_EVIDENCE_INCOMPLETE: &str = "证据不全，按来源未知处理";
+
+/// CLI 和桌面确认、词表提示、MCP 工具共用的处理后果。
+pub const MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT: &str = "将停用所有没有明确在用来源的未知旧词条，其中可能有仍在用的词。已有明确在用来源的词条继续生效。";
+
+impl LlmModelDictionaryUnknownSources {
+    /// 项目参数使用核心解析后的项目 ID，切换当前项目后仍指向同一份词表。
+    pub fn from_count(count: u64, project_id: &str) -> Option<Self> {
+        (count > 0).then(|| Self {
+            count,
+            message: format!("{count} 条旧词条来源未知，注销资料不会停用它们。"),
+            fix: format!(
+                "清除未知来源登记，请运行 clairmap llm dictionary-revoke --project {project_id} --unknown-only 并确认。{MODEL_DICTIONARY_CLEAR_UNKNOWN_EFFECT}{MODEL_DICTIONARY_REANALYSIS}"
+            ),
+        })
+    }
+}
+
+/// 单个生效或因来源注销而停用的词条。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmModelDictionaryTerm {
+    pub kind: crate::ontology::EntityType,
+    #[schemars(extend("x-untrusted" = true))]
+    pub text: String,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// 预览一张表的默认模板范围。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LlmTemplatePreviewParams {
+    /// 文档 ID 或前缀。
+    pub document: String,
+    /// 当前表的一条通过核对的完整列候选 ID（UUIDv7）。
+    pub candidate: String,
+    /// 命令级项目覆盖。
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+/// 模板确认范围内的一列，只有物理列号、已核对的类型与排除标记。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmTemplateColumn {
+    /// 从 1 起算的物理列号。
+    pub column: u32,
+    /// 映射类型。
+    pub label: String,
+    /// 这次由用户手动排除，且原本会保存。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_excluded: bool,
+}
+
+impl LlmTemplateColumn {
+    /// 列类型的中文显示名称。
+    pub fn name_zh(&self) -> &'static str {
+        match self.label.as_str() {
+            "person" => "人员",
+            "phone" => "手机号",
+            "email" => "邮箱",
+            "id_card" => "身份证号",
+            "bank_card" => "银行卡号",
+            "account" => "账号",
+            "credential" => "口令或密钥",
+            "ip" => "IP 地址",
+            "host" => "主机名",
+            "mac" => "MAC 地址",
+            "domain" => "域名",
+            "url" => "网址",
+            "department" => "部门",
+            "organization" => "单位",
+            "business_system" => "业务系统",
+            "address" => "地址",
+            "date" => "日期",
+            "record_number" => "编号",
+            _ => "其他",
+        }
+    }
+
+    /// 展示已排除的列时附在类型之后的说明。
+    pub fn exclusion_suffix_zh(&self) -> &'static str {
+        if self.user_excluded {
+            "，手动排除"
+        } else {
+            "，本表已撤销"
+        }
+    }
+}
+
+/// 只读预览，供用户在确认前选择要保存的列。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmTemplatePreviewResult {
+    /// 默认拟保存的列数。
+    pub columns: u32,
+    /// 默认拟保存的列。
+    pub included_columns: Vec<LlmTemplateColumn>,
+    /// 默认排除的列。
+    pub removed_columns: Vec<LlmTemplateColumn>,
+    /// 本次预览的列范围，作为确认保存的 `if_columns` 传回。
+    pub if_columns: String,
 }
 
 /// 确认保存一张表的映射。只能经交互式 CLI 或 GUI 由用户亲自确认。
@@ -930,6 +1174,15 @@ pub struct LlmTemplateSaveParams {
     pub document: String,
     /// `llm candidates` 中当前表的一条通过核对的完整列候选 ID（UUIDv7）。
     pub candidate: String,
+    /// 要加回的列号，每项为从 1 起算的整数文本。
+    #[serde(default)]
+    pub keep_column: Vec<String>,
+    /// 要手动排除的列号，每项为从 1 起算的整数文本。
+    #[serde(default)]
+    pub drop_column: Vec<String>,
+    /// 预览或确认时固定的范围。未提供时由确认流程填入。
+    #[serde(default)]
+    pub if_columns: Option<String>,
     /// 命令级项目覆盖。
     #[serde(default)]
     pub project: Option<String>,
@@ -942,4 +1195,10 @@ pub struct LlmTemplateSaveResult {
     pub columns: u32,
     /// 是否新增或替换了存储内容。
     pub changed: bool,
+    /// 本次排除的列。
+    #[serde(default)]
+    pub removed_columns: Vec<LlmTemplateColumn>,
+    /// 本次按用户选择加回的列。
+    #[serde(default)]
+    pub restored_columns: Vec<LlmTemplateColumn>,
 }

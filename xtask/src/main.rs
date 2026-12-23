@@ -21,9 +21,11 @@ mod schema;
 mod storage_rules;
 mod trace;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
 
@@ -61,6 +63,8 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         表格、自由文本，按比例埋入虚构值），单线程跑全部内置包加一个 K 词的关键词词典，报 MiB/s、
                         候选数与（--by-pack 时）各包的耗时占比；目标单核 ≥ 10 MiB/s 只标注、不让命令失败；
                         --corpus 改用本机目录里的日志文件（按日志形态切块，每个文件一份文档），输出只有数量与耗时
+  bench-risk            风险段热库基准（D184）：合成 2 万份资料，测全量及增量、列表、标记、处置的 p95
+                        冒烟规模可经 CLAIRMAP_BENCH_RISK_FILES、CLAIRMAP_BENCH_RISK_ROWS、CLAIRMAP_BENCH_RISK_SAMPLES 调整
   sandbox-matrix [--disposable-runner-i-understand] [--group all|escape|crash|core] [--expect-core-pattern pipe|file]
                         只在一次性运行器上跑的沙箱用例（ADR-0034；规范第 16.2、16.3、16.6 节）：构建带 test-kinds 的 worker，
                         设 CLAIRMAP_DISPOSABLE_RUNNER=1 与 CLAIRMAP_TEST_WORKER_EXE，跑 clairmap-platform 的 test-support（escape）与
@@ -95,12 +99,13 @@ const USAGE: &str = "用法：cargo xtask <命令>
                         可执行文件也报错（ADR-0026 补充：静态链接 C 运行库）。其他平台什么也不做
   checks                只跑秒级检查：fmt 与 schema / ontology / reqs / arch / trace（与 ci 开头的那几步是同一份定义）；
                         只改了文档的变更在 GitHub 工作流里跑它（docs-checks 任务），不构建核心、不跑 clippy 与 test
-  ci [--full] [--test-shard 1/2|2/2]
+  ci [--full] [--test-shard k/n] [--timed-test-shards]
                         缺省为 PR 快档，跳过函数名以 slow_ci_ 开头的测试。--full 跑这些测试及额外的 clippy 与 worker 构建组合
                         先检查工具链与 Perl，再跑 checks；Windows 与 macOS 还构建桌面界面前端；然后 clippy、构建两种 worker、
-                        eval-extract 与 eval-findings 样本回归、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
+                        eval-extract 与 eval-findings（快档跑样本，全档另跑行业与噪声）、工作区测试（带真实 worker）、Windows C 运行库导入检查与导入基准冒烟
                         两档都跑完整抽取语料与基线；快档的 worker 测试只跑一次（Linux 用 musl，Windows 用 MSVC，均带 test-kinds）
-                        --test-shard 按名称拆分工作区测试，两片合起来等于不分片；快档的 clippy、评测、worker 测试等共用步骤由第一片负责
+                        --test-shard 按名称拆为 2、3 或 4 片，合起来等于不分片；快档共用检查由第一片负责
+                        两片时默认沿用旧过滤条件，--timed-test-shards 改用按历史用时分配的表
                         Linux 需安装 musl Rust 目标并用 Zig 0.17 构建 UnRAR（CLAIRMAP_ZIG 或 PATH）；CI 环境下构建带 --locked";
 
 fn main() -> ExitCode {
@@ -135,6 +140,21 @@ fn run() -> Result<()> {
         "arch" => arch::run(&root),
         "bench-import" => bench::run_command(&root, rest),
         "bench-extract" => bench_extract::run_command(&root, rest),
+        "bench-risk" if rest.is_empty() => cargo(
+            &root,
+            &[
+                "test",
+                "--release",
+                "-p",
+                "clairmap-core",
+                "--lib",
+                "slow_ci_nfr_002_grf_008_risk_pipeline_benchmark",
+                "--",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ],
+        ),
         "crt-static" => crt_static_command(&root),
         "gui-ui" => gui_ui::run(&root),
         "eval-parse" => eval_parse::run_command(&root, rest),
@@ -144,6 +164,7 @@ fn run() -> Result<()> {
         "sandbox-matrix" => sandbox_matrix::run(&root, rest),
         "checks" => quick_checks(&root),
         "ci" => ci(&root, rest),
+        "ci-list-test-args" => ci_list_test_args(rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -206,14 +227,15 @@ fn check_host_toolchain() -> Result<()> {
     }
 }
 
-/// 工作区测试按 libtest 名称过滤分为两片。第一片正向匹配，第二片取补集。
+/// 工作区测试按 libtest 名称过滤，片号从 1 开始。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TestShard {
-    First,
-    Second,
+struct TestShard {
+    k: usize,
+    n: usize,
+    timed: bool,
 }
 
-/// 全档与 Linux 快档的分组。非核心测试也按同一过滤器分配。
+/// 保留既有 1/2、2/2 的分法。非核心测试也按同一过滤器分配。
 const SHARD_FILTERS: &[&str] = &[
     "modules::ingest",
     "modules::extract",
@@ -226,39 +248,71 @@ const SHARD_FILTERS: &[&str] = &[
 /// 抵消第一片移走的导入长测和第二片其余 CLI 端到端测试的耗时。
 const WINDOWS_FAST_EXTRA_FILTERS: &[&str] = &["modules::graph", "modules::llm", "modules::parse"];
 
+// filters 保存正向过滤组，最后一片接收余下名称。
+static TIMED_SHARD_FILTERS: LazyLock<BTreeMap<String, Vec<Vec<String>>>> = LazyLock::new(|| {
+    let mut table: toml::Table =
+        toml::from_str(include_str!("../test-shards.toml")).expect("读取按用时分配的测试分片表");
+    table
+        .remove("filters")
+        .expect("分片表应有 filters")
+        .try_into()
+        .expect("filters 应为按平台分组的名称过滤词")
+});
+
 /// 测试函数名的前缀。libtest 把被跳过的测试记为 filtered out。
 const SLOW_TEST_PREFIX: &str = "slow_ci_";
 
 impl TestShard {
-    /// 解析 `--test-shard` 的取值（`1/2` 或 `2/2`）；没有这个参数时返回 `None`，ci 的行为与不分片时完全相同。
+    /// 缺省不分片，出现分片参数时必须给出有效的片号与总片数。
     fn parse(args: &[String]) -> Result<Option<Self>> {
-        if !has_flag(args, "--test-shard") {
+        const USAGE: &str = "用法：--test-shard k/n，n 为 2、3 或 4，k 为 1 到 n";
+        let timed = has_flag(args, "--timed-test-shards");
+        let mut flags = args
+            .iter()
+            .enumerate()
+            .filter(|(_, arg)| *arg == "--test-shard" || arg.starts_with("--test-shard="));
+        let Some((index, flag)) = flags.next() else {
+            anyhow::ensure!(!timed, "{USAGE}");
             return Ok(None);
-        }
-        match flag_value(args, "--test-shard").as_deref() {
-            Some("1/2") => Ok(Some(Self::First)),
-            Some("2/2") => Ok(Some(Self::Second)),
-            Some(other) => bail!("--test-shard 只接受 1/2 或 2/2，收到：{other}"),
-            None => bail!("--test-shard 缺少取值（1/2 或 2/2）"),
-        }
+        };
+        anyhow::ensure!(flag == "--test-shard" && flags.next().is_none(), "{USAGE}");
+        let value = args.get(index + 1).context(USAGE)?;
+        let (k, n) = value.split_once('/').context(USAGE)?;
+        let k = k.parse::<usize>().context(USAGE)?;
+        let n = n.parse::<usize>().context(USAGE)?;
+        anyhow::ensure!((2..=4).contains(&n) && (1..=n).contains(&k), "{USAGE}");
+        Ok(Some(Self { k, n, timed }))
     }
 
     /// 附加在 `cargo test ... --` 之后的参数。
     fn test_args(self, full: bool, os: sandbox_matrix::Os) -> Vec<String> {
-        let extra = if !full && os == sandbox_matrix::Os::Windows {
-            WINDOWS_FAST_EXTRA_FILTERS
+        let groups: Vec<Vec<&str>> = if self.n == 2 && !self.timed {
+            let extra = if !full && os == sandbox_matrix::Os::Windows {
+                WINDOWS_FAST_EXTRA_FILTERS
+            } else {
+                &[]
+            };
+            vec![SHARD_FILTERS.iter().chain(extra).copied().collect()]
         } else {
-            &[]
+            let plan = match (self.n, os) {
+                (2, _) => "linux_two",
+                (_, sandbox_matrix::Os::Windows) => "windows",
+                _ => "linux_full",
+            };
+            TIMED_SHARD_FILTERS[plan][..self.n - 1]
+                .iter()
+                .map(|group| group.iter().map(String::as_str).collect())
+                .collect()
         };
-        let filters = SHARD_FILTERS.iter().chain(extra);
+
+        // 本组正向匹配，并排除前面各组。最后一片只排除前面的组。
+        let index = self.k - 1;
         let mut args = Vec::new();
-        match self {
-            Self::First => args.extend(filters.map(|word| (*word).to_string())),
-            Self::Second => {
-                for word in filters {
-                    args.extend(["--skip".to_string(), (*word).to_string()]);
-                }
-            }
+        if let Some(words) = groups.get(index) {
+            args.extend(words.iter().map(|word| (*word).to_string()));
+        }
+        for word in groups[..index].iter().flat_map(|words| words.iter()) {
+            args.extend(["--skip".to_string(), (*word).to_string()]);
         }
         args
     }
@@ -328,6 +382,31 @@ fn append_test_filters(
     }
 }
 
+/// 手动观察用，仅供 observe 的逐名比对脚本读取实际的 Cargo 参数。
+fn ci_list_test_args(rest: &[String]) -> Result<()> {
+    let full = has_flag(rest, "--full");
+    let shard = TestShard::parse(rest)?;
+    let os = sandbox_matrix::Os::current();
+    let mut workspace = workspace_test_args(true, full, os);
+    append_test_filters(&mut workspace, full, os, shard);
+    let workers: Vec<_> = if shard.is_none_or(|shard| shard.k == 1) {
+        sandbox_matrix::worker_test_steps(os, true, &sandbox_matrix::musl_target(), full)
+            .into_iter()
+            .map(|mut args| {
+                append_test_filters(&mut args, full, os, None);
+                args
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    println!(
+        "{}",
+        serde_json::json!({"workspace": workspace, "workers": workers})
+    );
+    Ok(())
+}
+
 /// 秒级检查：格式、Schema、本体、需求、架构、追溯。`cargo xtask ci` 的开头与 `cargo xtask checks` 都走这里，
 /// 两处是同一份定义。只改了文档的变更在 GitHub 工作流里只跑 `checks`（docs-checks 任务）：文档能影响的检查都在这几步里
 /// （测试里嵌入文档的 crate 由该任务另外跑它们的测试），不需要构建核心。
@@ -352,7 +431,7 @@ fn quick_checks(root: &Path) -> Result<()> {
 fn ci(root: &Path, rest: &[String]) -> Result<()> {
     let full = has_flag(rest, "--full");
     let shard = TestShard::parse(rest)?;
-    let first_or_unsharded = shard != Some(TestShard::Second);
+    let first_or_unsharded = shard.is_none_or(|shard| shard.k == 1);
     let shared_checks = full || first_or_unsharded;
     if full {
         println!("CI 全档：运行含 {SLOW_TEST_PREFIX} 标记的慢测试");
@@ -360,7 +439,7 @@ fn ci(root: &Path, rest: &[String]) -> Result<()> {
         println!("CI 快档：跳过 {SLOW_TEST_PREFIX} 标记的慢测试，libtest 计为 filtered out");
     }
     if !shared_checks {
-        println!("CI 快档第二片：clippy、抽取与风险评测及其他共用检查由第一片运行");
+        println!("CI 快档：clippy、抽取与风险评测及其他共用检查由第一片运行");
     }
     check_host_toolchain()?;
     // openssl-src 需要可用的 perl（Windows：原生 Windows Perl；Linux 与 macOS：完整 perl），
@@ -414,7 +493,7 @@ fn ci(root: &Path, rest: &[String]) -> Result<()> {
                 eval_extract::run_ci(root, worker)?;
             }
             if let Some(cli) = cli {
-                eval_findings::run_ci(root, &cli, worker)?;
+                eval_findings::run_ci(root, &cli, worker, full)?;
             }
         }
         None => println!("本平台没有生产形态的 worker，跳过抽取与风险发现的 CI 回归"),
@@ -571,60 +650,139 @@ mod tests {
     }
 
     #[test]
-    fn ci_test_shard_arg_is_optional_and_strict() {
-        let none: Vec<String> = Vec::new();
-        assert_eq!(super::TestShard::parse(&none).unwrap(), None);
-        let first = vec!["--test-shard".to_string(), "1/2".to_string()];
-        assert_eq!(
-            super::TestShard::parse(&first).unwrap(),
-            Some(super::TestShard::First)
-        );
-        let second = vec!["--test-shard".to_string(), "2/2".to_string()];
-        assert_eq!(
-            super::TestShard::parse(&second).unwrap(),
-            Some(super::TestShard::Second)
-        );
-        for bad in [
-            vec!["--test-shard".to_string(), "3/4".to_string()],
-            vec!["--test-shard".to_string()],
+    fn arc_010_ci_test_shard_arg_is_optional_and_strict() {
+        assert_eq!(super::TestShard::parse(&[]).unwrap(), None);
+        for value in [
+            "0/3", "4/3", "1/0", "a/b", "1/3/4", "1/1", "1/5", "--full", "",
         ] {
-            assert!(super::TestShard::parse(&bad).is_err(), "{bad:?}");
+            let mut args = vec!["--test-shard".into()];
+            if !value.is_empty() {
+                args.push(value.into());
+            }
+            let error = super::TestShard::parse(&args).unwrap_err().to_string();
+            assert!(error.contains("--test-shard k/n"), "{args:?}: {error}");
         }
+        assert!(super::TestShard::parse(&["--test-shard=0/3".into()]).is_err());
+        assert!(super::TestShard::parse(&["--timed-test-shards".into()]).is_err());
+        assert!(
+            super::TestShard::parse(&["--test-shard".into(), "1/2".into(), "--test-shard".into()])
+                .is_err()
+        );
+    }
+
+    fn shard_args(
+        k: u8,
+        n: u8,
+        full: bool,
+        os: super::sandbox_matrix::Os,
+        timed: bool,
+    ) -> Vec<String> {
+        let mut flags = vec!["--test-shard".into(), format!("{k}/{n}")];
+        if timed {
+            flags.push("--timed-test-shards".into());
+        }
+        let shard = super::TestShard::parse(&flags).unwrap().unwrap();
+        let mut args = Vec::new();
+        super::append_test_filters(&mut args, full, os, Some(shard));
+        args
+    }
+
+    #[test]
+    fn arc_010_ci_two_shards_keep_the_original_arguments() {
+        use super::sandbox_matrix::Os;
+
+        for os in [Os::Linux, Os::Windows] {
+            for full in [false, true] {
+                let mut words = vec![
+                    "modules::ingest",
+                    "modules::extract",
+                    "doctor::tests",
+                    "modules::project",
+                    "infra::sandbox",
+                    "commands::rule_tests",
+                ];
+                if !full && os == Os::Windows {
+                    words.extend(["modules::graph", "modules::llm", "modules::parse"]);
+                }
+                let mut first = vec!["--"];
+                first.extend(words.iter().copied());
+                let mut second = vec!["--"];
+                second.extend(words.into_iter().flat_map(|word| ["--skip", word]));
+                if !full {
+                    first.extend(["--skip", "slow_ci_"]);
+                    second.extend(["--skip", "slow_ci_"]);
+                }
+                assert_eq!(shard_args(1, 2, full, os, false), first);
+                assert_eq!(shard_args(2, 2, full, os, false), second);
+            }
+        }
+    }
+
+    // libtest 正向词之间取并集，命中任意 --skip 就排除。
+    fn libtest_selects(args: &[String], name: &str) -> bool {
+        let mut args = args.iter().skip(1);
+        let mut positives = Vec::new();
+        while let Some(arg) = args.next() {
+            if arg == "--skip" {
+                if name.contains(args.next().unwrap()) {
+                    return false;
+                }
+            } else {
+                positives.push(arg);
+            }
+        }
+        positives.is_empty() || positives.into_iter().any(|word| name.contains(word))
     }
 
     #[test]
     fn arc_010_ci_shards_are_complementary_in_each_mode() {
         use super::sandbox_matrix::Os;
 
-        for os in [Os::Linux, Os::Windows] {
+        for os in [Os::Linux, Os::Windows, Os::Other] {
             for full in [false, true] {
-                let mut first = Vec::new();
-                super::append_test_filters(&mut first, full, os, Some(super::TestShard::First));
-                let mut second = Vec::new();
-                super::append_test_filters(&mut second, full, os, Some(super::TestShard::Second));
-                assert_eq!(first.remove(0), "--");
-                assert_eq!(second.remove(0), "--");
-                if !full {
-                    assert_eq!(first.pop().as_deref(), Some(super::SLOW_TEST_PREFIX));
-                    assert_eq!(first.pop().as_deref(), Some("--skip"));
-                    assert_eq!(second.pop().as_deref(), Some(super::SLOW_TEST_PREFIX));
-                    assert_eq!(second.pop().as_deref(), Some("--skip"));
-                }
-                assert!(!first.is_empty() && first.iter().all(|filter| !filter.is_empty()));
-                let (excluded, remainder) = second.as_chunks::<2>();
-                assert!(remainder.is_empty());
-                assert_eq!(excluded.len(), first.len());
-                for (filter, [skip, excluded]) in first.iter().zip(excluded) {
-                    assert_eq!(skip, "--skip");
-                    assert_eq!(filter, excluded);
+                let mut unsharded = Vec::new();
+                super::append_test_filters(&mut unsharded, full, os, None);
+                for (n, timed) in [(2, false), (2, true), (3, true), (4, true)] {
+                    let shards: Vec<_> =
+                        (1..=n).map(|k| shard_args(k, n, full, os, timed)).collect();
+                    let words: std::collections::BTreeSet<_> = shards
+                        .iter()
+                        .flatten()
+                        .filter(|arg| !arg.starts_with('-') && arg.as_str() != "slow_ci_")
+                        .collect();
+                    for left in &words {
+                        for right in &words {
+                            for prefix in ["", "slow_ci_"] {
+                                let name = format!("{left}::{prefix}{right}_test");
+                                let count = shards
+                                    .iter()
+                                    .filter(|args| libtest_selects(args, &name))
+                                    .count();
+                                assert_eq!(
+                                    count,
+                                    usize::from(libtest_selects(&unsharded, &name)),
+                                    "{os:?} full={full} n={n} {name}",
+                                );
+                            }
+                        }
+                    }
+                    assert_eq!(
+                        shards
+                            .iter()
+                            .position(|args| libtest_selects(args, "a_new_unmatched_test")),
+                        Some(usize::from(n - 1)),
+                    );
+                    for group in &shards[..usize::from(n - 1)] {
+                        assert!(!group[1].starts_with('-'), "{os:?} {group:?}");
+                    }
+                    if n > 2 {
+                        let overlap = format!("{}::{}::a_test", shards[0][1], shards[1][1]);
+                        assert!(libtest_selects(&shards[0], &overlap));
+                        assert!(!libtest_selects(&shards[1], &overlap));
+                    }
                 }
             }
         }
-        let mut unsharded = Vec::new();
-        super::append_test_filters(&mut unsharded, true, Os::Linux, None);
-        assert!(unsharded.is_empty());
-        super::append_test_filters(&mut unsharded, false, Os::Linux, None);
-        assert_eq!(unsharded, ["--", "--skip", super::SLOW_TEST_PREFIX]);
     }
 
     #[test]
@@ -677,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    fn arc_012_ci_runs_finding_samples_after_extraction_on_the_first_shard() {
+    fn arc_012_ci_runs_fast_and_full_findings_after_extraction_on_the_first_shard() {
         let root = super::workspace_root();
         let source = std::fs::read_to_string(root.join("xtask/src/main.rs")).expect("读取 main.rs");
         let body = source
@@ -689,6 +847,10 @@ mod tests {
         let extract = body.find("eval_extract::run_ci").unwrap();
         let findings = body.find("eval_findings::run_ci").unwrap();
         assert!(build < extract && extract < findings);
+        assert!(body[findings..].starts_with("eval_findings::run_ci(root, &cli, worker, full)"));
+        let evaluator = std::fs::read_to_string(root.join("xtask/src/eval_findings.rs"))
+            .expect("读取 eval_findings.rs");
+        assert!(evaluator.contains("if full { \"all\" } else { \"samples\" }"));
         assert!(
             body[..build]
                 .trim_end()

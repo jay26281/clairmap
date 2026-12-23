@@ -114,6 +114,21 @@ impl std::fmt::Debug for ReadOnlyDb {
 }
 
 impl ReadOnlyDb {
+    /// 仅列出正式备份的文件名。存在完整且版本已知的备份时才查询回滚起点。
+    pub(crate) fn migration_backups(
+        path: &Path,
+        rollback_version: impl FnOnce() -> Option<String>,
+    ) -> Vec<super::backups::MigrationBackup> {
+        super::backups::list_migration_backups(path, rollback_version)
+    }
+
+    pub(crate) fn migration_rollback_version(
+        &self,
+        modules: &[&ModuleMigrations],
+    ) -> Result<Option<String>, DbError> {
+        self.read(|view| Ok(super::migrate::rollback_version(view, modules)))?
+    }
+
     /// 只读打开已有的库并核对它的身份（类别与项目）。
     ///
     /// - 库文件不存在、或不是 WAL 模式的加密库：[`DbError::CannotOpen`] / [`DbError::Integrity`]（后者不区分密钥错与文件坏）；

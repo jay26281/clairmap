@@ -11,6 +11,26 @@ use crate::entity::ProjectionStatus;
 /// 输出信封格式版本。
 pub const ENVELOPE_VERSION: u32 = 1;
 
+pub(crate) const CONFIRMATION_PATTERN: &str = "^[A-Za-z0-9_-]{75}$";
+
+pub(crate) fn confirmation_params_schema(schema: &mut schemars::Schema) {
+    schema.insert(
+        "if".into(),
+        serde_json::json!({"required":["current"], "properties":{"current":{"const": true}}}),
+    );
+    schema.insert(
+        "then".into(),
+        serde_json::json!({
+            "required":["current_confirmation"],
+            "properties":{"current_confirmation":{"type":"string","pattern":CONFIRMATION_PATTERN}}
+        }),
+    );
+    schema.insert(
+        "else".into(),
+        serde_json::json!({"properties":{"current_confirmation":{"type":"null"}}}),
+    );
+}
+
 /// `--json` 时 stdout 输出的信封。
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Envelope {
@@ -113,8 +133,66 @@ impl CommandAdvice {
     }
 }
 
+fn split_advice_condition() -> Value {
+    let renewal_fields =
+        ["current_confirmation", "current_confirmation_deadline_ms"].map(|field| {
+            serde_json::json!({
+                "required": ["confirmation_reason", field],
+                "properties": {"confirmation_reason": {"const": "expired"}}
+            })
+        });
+    serde_json::json!({"anyOf": [
+        {"properties": {"code": {"const": "ENTITY_ID_SPLIT"}}},
+        {"required": ["advice"], "properties": {
+            "code": {"const": "CONFLICT"},
+            "advice": {"type": "object", "required": ["code", "params"], "properties": {
+                "code": {"const": "entity.confirmation_rejected"},
+                "params": {"type": "object", "anyOf": renewal_fields}
+            }}
+        }}
+    ]})
+}
+
 /// 错误信息。`message` 与 `hint` 不得包含明文内容或凭据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(extend(
+    "if" = split_advice_condition(),
+    "then" = serde_json::json!({
+        "required": ["advice"],
+        "properties": {"advice": {
+            "type": "object",
+            "required": ["params"],
+            "properties": {"params": {
+                "required": ["successor_entity_ids"],
+                "dependentRequired": {"current_confirmation_deadline_ms": ["current_confirmation"]},
+                "if": {
+                    "required": ["can_confirm_current"],
+                    "properties": {"can_confirm_current": {"const": true}}
+                },
+                "then": {
+                    "anyOf": [
+                        {"required": ["current_entity_id"]},
+                        {"properties": {"successor_entity_ids": {"minItems": 1}}}
+                    ]
+                },
+                "properties": {
+                    "successor_entity_ids": {
+                        "type": "array",
+                        "uniqueItems": true,
+                        "items": {"type": "string", "pattern": "^ent_[0-9a-f]{32}$"}
+                    },
+                    "current_entity_id": {"type": "string", "pattern": "^ent_[0-9a-f]{32}$"},
+                    "requested_entity_id": {"type": "string", "pattern": "^ent_[0-9a-f]{32}$"},
+                    "can_confirm_current": {"type": "boolean"},
+                    "current_confirmation": {"type":"string", "pattern": CONFIRMATION_PATTERN},
+                    "current_confirmation_deadline_ms": {
+                        "type": "integer", "minimum": 0, "maximum": 9_007_199_254_740_991_u64
+                    }
+                }
+            }}
+        }}
+    })
+))]
 pub struct ErrorInfo {
     /// 错误码。
     pub code: ErrorCode,
@@ -156,6 +234,8 @@ pub enum ErrorCode {
     QaTimeout,
     /// 问答预算或必需输入的容量不足。
     QaLimit,
+    /// 旧实体编号的活支持已拆到其他实体。
+    EntityIdSplit,
 }
 
 impl ErrorCode {
@@ -174,6 +254,7 @@ impl ErrorCode {
             Self::QaModelFailed => 12,
             Self::QaTimeout => 13,
             Self::QaLimit => 14,
+            Self::EntityIdSplit => 15,
         }
     }
 }
@@ -246,6 +327,7 @@ mod tests {
             (ErrorCode::QaModelFailed, "QA_MODEL_FAILED", 12),
             (ErrorCode::QaTimeout, "QA_TIMEOUT", 13),
             (ErrorCode::QaLimit, "QA_LIMIT", 14),
+            (ErrorCode::EntityIdSplit, "ENTITY_ID_SPLIT", 15),
         ];
         let mut seen = std::collections::HashSet::new();
         for (code, name, exit) in table {

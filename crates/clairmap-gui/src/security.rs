@@ -89,6 +89,13 @@ mod tests {
         out
     }
 
+    fn frontend_release_sources() -> impl Iterator<Item = (String, String)> {
+        // Vitest 的夹具可以声明回环服务的地址，发布源码仍按完整的禁止清单检查。
+        frontend_sources()
+            .into_iter()
+            .filter(|(path, _)| !path.ends_with(".test.ts"))
+    }
+
     #[test]
     fn prv_002_gui_navigation_stays_on_the_bundled_page() {
         for allowed in [
@@ -312,7 +319,7 @@ mod tests {
             "WebSocket",
             "window.open",
         ];
-        for (path, text) in frontend_sources() {
+        for (path, text) in frontend_release_sources() {
             for needle in forbidden {
                 assert!(!text.contains(needle), "{path} 里出现了 {needle}");
             }
@@ -336,9 +343,9 @@ mod tests {
         assert!(read("build.rs").contains(r#"include_str!("windows-app-manifest.xml")"#));
     }
 
-    /// 前端声明的命令清单（`ui/src/lib/commands.ts` 里 `COMMANDS` 的各项）。
+    /// 前端通用命令清单（`ui/src/lib/command-names.ts` 里 `COMMANDS` 的各项）。
     fn frontend_commands() -> BTreeSet<String> {
-        let text = read("ui/src/lib/commands.ts");
+        let text = read("ui/src/lib/command-names.ts");
         let start = text
             .find("export const COMMANDS = [")
             .expect("COMMANDS 清单");
@@ -363,12 +370,30 @@ mod tests {
                 .unwrap_or_else(|| panic!("前端声明的命令 {name} 不在注册表里"));
             assert!(spec.is_engine(), "{name} 只存在于命令行");
         }
-        // 与 Rust 一侧通信的出口只有 `lib/ipc.ts`：别的文件不得直接调用 invoke 或 listen，也不得绕过 `run`
-        // （它的参数类型是清单里的名字，清单之外的命令过不了类型检查）直接调用 runCommand。
-        for (path, text) in frontend_sources() {
-            if path != "src/lib/ipc.ts" {
+        let qa = commands::find("qa.ask").expect("问答发送出口的命令已登记");
+        assert_eq!(qa.stream_output(), Some("cli.qa-stream-event"));
+        assert_eq!(
+            commands::registry()
+                .iter()
+                .filter(|spec| spec.output == Some("cli.qa-turn"))
+                .map(|spec| spec.name)
+                .collect::<Vec<_>>(),
+            [qa.name],
+        );
+        assert!(!declared.contains(qa.name));
+        // 通用调用和事件监听归 ipc.ts，问答流归 qa-send.ts。前端的模块依赖另由 qa-exit.test.ts 核对。
+        for (path, text) in frontend_release_sources() {
+            if path == "src/lib/qa-send.ts" {
+                assert!(text.contains("\"qa.ask\""), "问答出口须使用注册的规范名");
+                for needle in ["listen(", "listen<", "@tauri-apps/api/event"] {
+                    assert!(!text.contains(needle), "问答出口不注册全局监听：{needle}");
+                }
+            } else if path != "src/lib/ipc.ts" {
                 for needle in ["invoke(", "invoke<", "listen(", "listen<", "@tauri-apps/"] {
-                    assert!(!text.contains(needle), "{path} 绕过了 lib/ipc.ts：{needle}");
+                    assert!(
+                        !text.contains(needle),
+                        "{path} 绕过了桌面的 IPC 模块：{needle}"
+                    );
                 }
             }
             if path != "src/lib/ipc.ts" && path != "src/lib/commands.ts" {
@@ -433,9 +458,12 @@ mod tests {
             1,
             "只有进度事件发给主窗口"
         );
-        // 前端：只有 lib/ipc.ts 建通道（别的文件连 @tauri-apps 都不许引，见 arc_007 的测试）。
-        let ipc = read("ui/src/lib/ipc.ts");
-        assert!(ipc.contains("new Channel<"), "lib/ipc.ts 建调用专属的通道");
+        let qa = read("ui/src/lib/qa-send.ts");
+        assert!(qa.contains("new Channel<"), "问答出口建调用专属的通道");
+        assert!(
+            !read("ui/src/lib/ipc.ts").contains("new Channel<"),
+            "通用入口不建问答通道"
+        );
     }
 
     #[test]

@@ -146,11 +146,12 @@ describe("问答（gui.md 第 6.18 节）", () => {
     expect(registry.visiblePages().map((page) => page.id)).not.toContain("qa");
     expect(registry.actionForKey(key({ key: "j", ctrlKey: true }))).toBeNull();
 
-    await startWith(["project.list", "project.use", ...QA_COMMANDS.slice(1)]);
+    await startWith(["project.list", "project.use", ...QA_COMMANDS]);
     state.app.currentId = "p1";
     expect(qaState.qaReady()).toBe(false);
 
-    await startWith(["project.list", "project.use", ...QA_COMMANDS]);
+    manifest.push(entry("qa.ask", { effect: "write", output: "cli.qa-turn" }));
+    await state.start();
     state.app.currentId = "p1";
     expect(qaState.qaReady()).toBe(true);
     expect(registry.visiblePages().map((page) => page.id)).toContain("qa");

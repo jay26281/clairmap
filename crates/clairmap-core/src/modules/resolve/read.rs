@@ -18,7 +18,10 @@ use super::store::{self, Basis};
 use crate::infra::db::{Query, SqlError, enum_text};
 use crate::modules::{extract, ingest};
 
+mod location;
 mod ranked;
+use location::{LocationBlocks, LocationGroups};
+pub(in crate::modules) use location::{LocationGroup, LocationGroupKind, entities_at_mention};
 pub(crate) use ranked::{EntityRanking, fold as fold_entity_query, ranked_entity_page};
 
 /// 只在条目边界让出；硬中断标志专用于 SQLite 在组装一条记录时触及期限。
@@ -67,6 +70,9 @@ pub(crate) struct Snapshot<'a, 'db> {
     live_endpoints: RefCell<HashMap<String, Option<LiveEndpoint>>>,
     live_endpoint_bytes: Cell<usize>,
     mentions: RefCell<HashMap<String, Option<Rc<extract::EvidenceLocation>>>>,
+    mention_bytes: Cell<usize>,
+    location_groups: RefCell<LocationGroups>,
+    location_blocks: RefCell<LocationBlocks>,
     stale: Cell<bool>,
     old_rules: Cell<bool>,
     page_budget: Option<&'a PageBudget<'a>>,
@@ -102,6 +108,9 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             live_endpoints: RefCell::default(),
             live_endpoint_bytes: Cell::new(0),
             mentions: RefCell::default(),
+            mention_bytes: Cell::new(0),
+            location_groups: RefCell::default(),
+            location_blocks: RefCell::default(),
             stale: Cell::new(false),
             old_rules: Cell::new(false),
             page_budget,
@@ -143,14 +152,31 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         Ok(result)
     }
 
-    fn mention(&self, id: &str) -> ReadResult<Option<Rc<extract::EvidenceLocation>>> {
+    pub(in crate::modules) fn mention(
+        &self,
+        id: &str,
+    ) -> ReadResult<Option<Rc<extract::EvidenceLocation>>> {
         if let Some(hit) = self.mentions.borrow().get(id) {
             return Ok(hit.clone());
         }
         let value = extract::evidence_location(self.view, id)?.map(Rc::new);
         let mut mentions = self.mentions.borrow_mut();
-        if mentions.len() < 512 {
+        let size = 256
+            + id.len()
+            + value.as_ref().map_or(0, |loc| {
+                loc.document_id.len()
+                    + loc.block_id.len()
+                    + loc.revision_by.len()
+                    + loc
+                        .parts
+                        .iter()
+                        .map(|part| 64 + part.block_id.len())
+                        .sum::<usize>()
+            });
+        let bytes = self.mention_bytes.get().saturating_add(size);
+        if mentions.len() < 4096 && bytes <= 4 * 1024 * 1024 {
             mentions.insert(id.to_owned(), value.clone());
+            self.mention_bytes.set(bytes);
         }
         Ok(value)
     }
@@ -515,6 +541,234 @@ fn inspect_supports_with(
 /// 完整基础 ID 或旧 ID → 规范 ID；不返回无证或已删资料派生的占位身份。
 pub(crate) fn canonical_id(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<Option<String>> {
     Ok(endpoint(snap, id)?.map(|e| e.id))
+}
+
+pub(crate) fn risk_assignments(
+    snap: &Snapshot<'_, '_>,
+    doc: &str,
+    mentions: &[extract::GraphMention],
+) -> ReadResult<Vec<(String, EntityType, String)>> {
+    let Some(generation) = risk_generation(snap, doc)? else {
+        return Ok(Vec::new());
+    };
+    let mentions: HashMap<_, _> = mentions
+        .iter()
+        .map(|mention| (mention.id.as_str(), mention))
+        .collect();
+    let mut output = Vec::new();
+    for (canonical, kind, support) in store::risk_supports(snap.view, doc)? {
+        let Some(mention) = mentions.get(support.mention.as_str()) else {
+            continue;
+        };
+        let matches = RiskMentionRevision {
+            document: &mention.document_id,
+            created_hlc: mention.created_hlc,
+            revision: mention.revision,
+            by: &mention.revision_by,
+        }
+        .matches(
+            &support.document,
+            support.ingest_hlc,
+            support.revision,
+            support.revision_by.as_deref(),
+        )?;
+        if matches && !support.historical && support.generation == generation && !mention.retired {
+            output.push((support.mention, kind, canonical));
+        }
+    }
+    Ok(output)
+}
+
+fn risk_generation(snap: &Snapshot<'_, '_>, doc: &str) -> ReadResult<Option<u32>> {
+    let location = snap.document(doc)?;
+    Ok(location
+        .published
+        .map(|proof| proof.generation)
+        .filter(|generation| Some(*generation) == location.located))
+}
+
+struct RiskMentionRevision<'a> {
+    document: &'a str,
+    created_hlc: i64,
+    revision: i64,
+    by: &'a str,
+}
+
+impl RiskMentionRevision<'_> {
+    fn matches(
+        &self,
+        document: &str,
+        ingest_hlc: Option<i64>,
+        revision: u64,
+        revision_by: Option<&str>,
+    ) -> ReadResult<bool> {
+        if document != self.document || ingest_hlc.is_some_and(|hlc| hlc != self.created_hlc) {
+            return Err(SqlError::row_shape(0).into());
+        }
+        Ok(u64::try_from(self.revision).ok() == Some(revision)
+            && revision_by.is_none_or(|by| by == self.by))
+    }
+}
+
+pub(crate) struct RiskAccountSupport {
+    pub(crate) canonical: String,
+    pub(crate) member: String,
+    pub(crate) document: String,
+    pub(crate) mention: String,
+    pub(crate) value: Option<String>,
+    pub(crate) attributes: Vec<clairmap_contracts::ontology::AttributePair>,
+    pub(crate) confidence: f32,
+    pub(crate) example: bool,
+}
+
+/// 在同一读事务中逐页交付合格支持，资料发布证明沿用图谱读快照。
+pub(crate) fn risk_account_supports<'a>(
+    snap: &Snapshot<'_, '_>,
+    accounts: impl Iterator<Item = &'a str>,
+    stopped: &impl Fn() -> bool,
+    mut visit: impl FnMut(RiskAccountSupport) -> Result<(), SqlError>,
+) -> ReadResult<Vec<String>> {
+    const ACCOUNTS_PER_QUERY: usize = 32;
+    const SUPPORTS_PER_PAGE: u32 = 256;
+    let accounts: Vec<_> = accounts.collect();
+    let mut generations = HashMap::new();
+    for accounts in accounts.chunks(ACCOUNTS_PER_QUERY) {
+        let ids = serde_json::to_string(accounts).map_err(|_| SqlError::row_shape(0))?;
+        let mut after = store::RiskSupportPosition::default();
+        loop {
+            if stopped() {
+                return Err(ReadError::Budget);
+            }
+            let mut rows =
+                store::risk_account_supports(snap.view, &ids, &after, SUPPORTS_PER_PAGE + 1)?;
+            if rows.is_empty() {
+                break;
+            }
+            let more = rows.len() > SUPPORTS_PER_PAGE as usize;
+            rows.truncate(SUPPORTS_PER_PAGE as usize);
+            let mention_ids = rows
+                .iter()
+                .map(|row| row.position.mention.as_str())
+                .collect();
+            let mentions: HashMap<_, _> = extract::risk_account_mentions(snap.view, &mention_ids)?
+                .into_iter()
+                .map(|mention| (mention.id.clone(), mention))
+                .collect();
+            if more {
+                after = rows.last().expect("有下一页时本页已填满").position.clone();
+            }
+            for slot in rows {
+                if stopped() {
+                    return Err(ReadError::Budget);
+                }
+                let position = slot.position;
+                let generation = if let Some(&generation) = generations.get(&position.document) {
+                    generation
+                } else {
+                    let generation = risk_generation(snap, &position.document)?;
+                    generations.insert(position.document.clone(), generation);
+                    generation
+                };
+                let (Some(generation), Some(mention)) =
+                    (generation, mentions.get(&position.mention))
+                else {
+                    continue;
+                };
+                let matches = RiskMentionRevision {
+                    document: &mention.document,
+                    created_hlc: mention.created_hlc,
+                    revision: mention.revision,
+                    by: &mention.revision_by,
+                }
+                .matches(
+                    &position.document,
+                    slot.ingest_hlc,
+                    slot.revision,
+                    slot.revision_by.as_deref(),
+                )?;
+                if !matches
+                    || slot.generation != generation
+                    || mention
+                        .attributes
+                        .iter()
+                        .any(|attribute| attribute.name == "partial" && attribute.value == "true")
+                {
+                    continue;
+                }
+                visit(RiskAccountSupport {
+                    canonical: position.account,
+                    member: slot.member,
+                    document: position.document,
+                    mention: position.mention,
+                    value: mention.normalized.clone(),
+                    attributes: mention.attributes.clone(),
+                    confidence: mention.confidence,
+                    example: mention.example
+                        || mention.attributes.iter().any(|attribute| {
+                            attribute.name == "example" && attribute.value == "true"
+                        }),
+                })?;
+            }
+            if !more {
+                break;
+            }
+        }
+    }
+    Ok(generations.into_keys().collect())
+}
+
+pub(crate) struct RiskMembers {
+    pub(crate) members: Vec<store::RiskMember>,
+    pub(crate) legacy: Vec<(String, String)>,
+}
+
+pub(crate) fn risk_members(
+    snap: &Snapshot<'_, '_>,
+    canonicals: &BTreeSet<String>,
+    unmatched: &BTreeSet<String>,
+) -> ReadResult<RiskMembers> {
+    let mut canonicals = canonicals.clone();
+    if !unmatched.is_empty() {
+        let ids = serde_json::to_string(unmatched).map_err(|_| SqlError::row_shape(0))?;
+        canonicals.extend(store::risk_rejected(snap.view, &ids)?);
+    }
+    let ids = serde_json::to_string(&canonicals).map_err(|_| SqlError::row_shape(0))?;
+    Ok(RiskMembers {
+        members: store::risk_members(snap.view, &ids)?,
+        legacy: store::risk_legacy(snap.view, &ids)?,
+    })
+}
+
+pub(crate) fn risk_edited_accounts(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<Vec<String>, SqlError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    store::risk_edited_accounts(view, &ids)
+}
+
+pub(crate) fn prime_risk_labels(snap: &Snapshot<'_, '_>, ids: &[&str]) -> ReadResult<()> {
+    prime_live_relation_endpoints(snap, ids.iter().copied())
+}
+
+pub(crate) fn risk_label(
+    snap: &Snapshot<'_, '_>,
+    id: &str,
+) -> ReadResult<Option<RelationEndpoint>> {
+    if let Some((label, _)) = live_relation_endpoint(snap, id)? {
+        return Ok(Some(label));
+    }
+    // 未通过活证据检查的实体仍沿正式的历史可见性口径读取。
+    let Some(basis) = known_basis(snap, id)? else {
+        return Ok(None);
+    };
+    if summary_evidence(snap, &basis, &EvidenceFilter::default(), true)?.is_some() {
+        return Ok(Some(relation_endpoint(basis)?.0));
+    }
+    Ok(None)
 }
 
 fn known_basis(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<Option<Basis>> {
@@ -1287,73 +1541,4 @@ pub(in crate::modules) fn sources(text: &str) -> Result<Vec<Source>, SqlError> {
         .iter()
         .map(|code| crate::infra::db::parse_enum(code).ok_or_else(|| SqlError::row_shape(0)))
         .collect()
-}
-
-/// 只返回指定提及直接支撑的活规范实体，不采用同文档的其他提及或类标签。
-pub(crate) fn entities_at_mention(
-    snap: &Snapshot<'_, '_>,
-    document: &str,
-    generation: u32,
-    mention: &str,
-    charge: &mut impl FnMut(usize) -> ReadResult<()>,
-) -> ReadResult<Vec<clairmap_contracts::location::LocatedGraphItem>> {
-    use clairmap_contracts::location::{LocatedGraphItem, LocatedSupport};
-
-    if snap
-        .document(document)?
-        .published
-        .is_none_or(|proof| proof.old_rules || proof.generation != generation)
-    {
-        snap.stale.set(true);
-        return Ok(Vec::new());
-    }
-    let ids = store::entities_at_mention(snap.view, mention)?;
-    if ids.len() > 16 {
-        return Err(ReadError::Budget);
-    }
-    let mut items = Vec::new();
-    for id in ids {
-        let basis = store::basis(snap.view, &id)?.ok_or_else(|| SqlError::row_shape(0))?;
-        if basis.canonical_id != id {
-            return Err(SqlError::row_shape(0).into());
-        }
-        if basis.member.retired || basis.member.entity_type.phase() != OntologyPhase::M1 {
-            continue;
-        }
-        let all_supports = store::supports(snap.view, &id)?;
-        charge(all_supports.len() * 512)?;
-        let (matched, retired, count) =
-            inspect_supports_with(snap, &all_supports, false, |e, live| {
-                charge(128 * e.parts.len())?;
-                Ok(live && e.mention_id == mention)
-            })?;
-        if !matched || retired || count == 0 {
-            continue;
-        }
-        let mut supports = Vec::new();
-        for support in all_supports.into_iter().filter(|s| s.mention == mention) {
-            charge(512)?;
-            if let Some(e) = support
-                .checked(snap)?
-                .filter(|e| !e.retired && !e.unavailable && e.payload_revision_by.is_some())
-            {
-                supports.push(LocatedSupport {
-                    mention_id: e.mention_id,
-                    source: e.source,
-                    role: e.role,
-                });
-            }
-        }
-        if supports.len() > 64 {
-            return Err(ReadError::Budget);
-        }
-        if !supports.is_empty() {
-            items.push(LocatedGraphItem {
-                id,
-                state: basis.state,
-                supports,
-            });
-        }
-    }
-    Ok(items)
 }

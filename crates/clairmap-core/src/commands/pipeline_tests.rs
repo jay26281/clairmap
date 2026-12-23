@@ -28,7 +28,7 @@ fn plt_019_until_all_only_selects_steps_with_a_runner() {
         parse_limit: None,
     };
     assert_eq!(followup.segments(), &IMPLEMENTED_SEGMENTS);
-    assert!(!followup.segments().contains(&PipelineSegment::Risk));
+    assert!(followup.segments().contains(&PipelineSegment::Risk));
     assert!(followup.segments().contains(&PipelineSegment::Llm));
 }
 
@@ -68,13 +68,13 @@ fn plt_019_pipeline_skips_an_index_reservation_without_auditing() {
         .unwrap()
         .unwrap();
     let busy = command(&engine, "pipeline.run", json!({"segment":["index"]}));
-    assert_eq!(busy["segments"][3]["state"], "waiting_lock");
-    assert_eq!(busy["segments"][3]["remaining"], 1);
+    assert_eq!(busy["segments"][4]["state"], "waiting_lock");
+    assert_eq!(busy["segments"][4]["remaining"], 1);
     assert_eq!(list_events(&session.db).unwrap().len(), before);
 
     drop(reservation);
     let resumed = command(&engine, "pipeline.run", json!({"segment":["index"]}));
-    assert_eq!(resumed["segments"][3]["processed"], 1);
+    assert_eq!(resumed["segments"][4]["processed"], 1);
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn sch_001_pipeline_keeps_the_index_batch_committed_when_interrupted() {
     command(&engine, "import", json!({"paths":[source], "until":"none"}));
     let result = command(&engine, "pipeline.run", json!({"segment":["index"]}));
     assert_eq!(result["interrupted"], true);
-    assert_eq!(result["segments"][3]["processed"], 1);
+    assert_eq!(result["segments"][4]["processed"], 1);
     let status = command(&engine, "search.index-status", json!({}));
     assert_eq!(status["pending"], 0);
     assert_eq!(status["failed"], 0);
@@ -178,7 +178,7 @@ fn sch_001_pipeline_finishes_an_index_scan_with_no_unregistered_targets() {
         )
         .unwrap();
     let before = command(&engine, "pipeline.status", json!({}));
-    assert_eq!(before["segments"][3]["pending"], 0);
+    assert_eq!(before["segments"][4]["pending"], 0);
     assert_eq!(before["caught_up"], false);
     let run = command(&engine, "pipeline.run", json!({"segment":["index"]}));
     assert_eq!(run["caught_up"], true);
@@ -199,7 +199,7 @@ fn plt_019_status_distinguishes_queued_and_live_index_work() {
             if matches!(progress.phase, ProgressPhase::Indexing { .. }) && progress.completed != 0 {
                 let engine = weak.upgrade().unwrap();
                 let status = command(&engine, "pipeline.status", json!({}));
-                *seen.lock().unwrap() = Some(status["segments"][3]["state"].clone());
+                *seen.lock().unwrap() = Some(status["segments"][4]["state"].clone());
             }
         })
     });
@@ -208,7 +208,7 @@ fn plt_019_status_distinguishes_queued_and_live_index_work() {
     command(&engine, "import", json!({"paths":[source], "until":"none"}));
     let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
     let index_state =
-        || command(&engine, "pipeline.status", json!({}))["segments"][3]["state"].clone();
+        || command(&engine, "pipeline.status", json!({}))["segments"][4]["state"].clone();
     assert_eq!(index_state(), "queued");
 
     let op = session
@@ -245,9 +245,82 @@ fn plt_019_bounded_round_gives_index_a_slice_before_parse_and_honors_yield() {
     std::fs::write(&source, "测试样本·虚拟资料").unwrap();
     command(&engine, "import", json!({"paths":[source], "until":"none"}));
     let result = command(&engine, "pipeline.run", json!({"budget_secs":5}));
-    assert_eq!(result["segments"][3]["processed"], 1);
+    assert_eq!(result["segments"][4]["processed"], 1);
     assert_eq!(result["segments"][0]["processed"], 0);
     assert_eq!(result["yielded"], true);
+}
+
+#[test]
+fn plt_019_grf_008_index_progresses_with_risk_backlog() {
+    let env = Env::new();
+    let signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let engine = env
+        .engine()
+        .with_pipeline_yield(signal.clone())
+        .with_progress(move |event| {
+            if matches!(event.phase, ProgressPhase::Indexing { .. }) && event.completed > 0 {
+                signal.store(true, Ordering::Relaxed);
+            }
+        });
+    let source = env.root().join("synthetic.txt");
+    std::fs::write(&source, "测试样本·虚拟资料").unwrap();
+    let imported = command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let id = imported["items"][0]["document_id"].as_str().unwrap();
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    session
+        .db
+        .write(OpSpec::new(AuditAction::GraphProject, session.via), |tx| {
+            rsk::enqueue_document(tx, id, "projection")
+        })
+        .unwrap();
+    let report = command(
+        &engine,
+        "pipeline.run",
+        json!({"segment":["risk","index"],"budget_secs":5}),
+    );
+    let segments = report["segments"].as_array().unwrap();
+    let segment = |name| segments.iter().find(|row| row["segment"] == name).unwrap();
+    assert_eq!(segment("index")["processed"], 1);
+    assert_eq!(segment("risk")["remaining"], 1);
+    assert_eq!(report["yielded"], true);
+}
+
+#[test]
+fn plt_019_grf_008_catchup_flushes_risk_tail_after_index_advances() {
+    let env = Env::new();
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = std::sync::Arc::clone(&progress);
+    let engine = env.engine().with_progress(move |event| {
+        if event.completed == 0 {
+            return;
+        }
+        let phase = match event.phase {
+            ProgressPhase::AssessingRisk { .. } => "risk",
+            ProgressPhase::Indexing { .. } => "index",
+            _ => return,
+        };
+        observed.lock().unwrap().push(phase);
+    });
+    let source = env.root().join("synthetic.txt");
+    let body = "测试样本·虚拟资料。巡检地址 192.0.2.23:8443/tcp";
+    std::fs::write(&source, body).unwrap();
+    let imported = command(&engine, "import", json!({"paths":[source], "until":"none"}));
+    let id = imported["items"][0]["document_id"].as_str().unwrap();
+    let (_, session) = crate::commands::ingest::read_session(&engine, None).unwrap();
+    graph::stage_paragraphs(&session, id, 0, false, &[body]);
+    let report = command(
+        &engine,
+        "pipeline.run",
+        json!({"segment":["extract","graph","risk","index"]}),
+    );
+    let segments = report["segments"].as_array().unwrap();
+    let segment = |name| segments.iter().find(|row| row["segment"] == name).unwrap();
+    assert_eq!(segment("graph")["processed"], 1);
+    assert_eq!(segment("risk")["processed"], 1);
+    assert_eq!(segment("risk")["remaining"], 0);
+    let progress = progress.lock().unwrap();
+    assert_eq!(progress.first(), Some(&"index"));
+    assert!(progress.contains(&"risk"));
 }
 
 #[test]
@@ -280,7 +353,7 @@ fn plt_019_cooperative_resume_takes_the_next_stage_after_yield() {
     let first = command(&engine, "pipeline.run", selected.clone());
     assert_eq!(first["yielded"], true);
     assert_eq!(first["segments"][2]["processed"], 0);
-    assert!(first["segments"][3]["processed"].as_u64().unwrap() > 0);
+    assert!(first["segments"][4]["processed"].as_u64().unwrap() > 0);
 
     let source = env.root().join("second.txt");
     std::fs::write(&source, "测试样本·另有索引待办").unwrap();
@@ -289,8 +362,8 @@ fn plt_019_cooperative_resume_takes_the_next_stage_after_yield() {
     let second = command(&engine, "pipeline.run", selected);
     assert_eq!(second["yielded"], true);
     assert_eq!(second["segments"][2]["processed"], 1);
-    assert_eq!(second["segments"][3]["processed"], 0);
-    assert!(second["segments"][3]["remaining"].as_u64().unwrap() > 0);
+    assert_eq!(second["segments"][4]["processed"], 0);
+    assert!(second["segments"][4]["remaining"].as_u64().unwrap() > 0);
 }
 
 #[test]
@@ -326,7 +399,7 @@ fn plt_019_budgeted_pipeline_yields_to_a_database_writer() {
         (result, took)
     });
     let result = result.unwrap().data;
-    assert_eq!(result["segments"][3]["state"], "waiting_lock");
-    assert_eq!(result["segments"][3]["processed"], 0);
+    assert_eq!(result["segments"][4]["state"], "waiting_lock");
+    assert_eq!(result["segments"][4]["processed"], 0);
     assert!(took < Duration::from_secs(5), "{took:?}");
 }

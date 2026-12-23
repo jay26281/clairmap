@@ -57,14 +57,17 @@ llm.config-default
 llm.config-list
 llm.config-remove
 llm.config-show
+llm.dictionary-list
 llm.dictionary-resume
 llm.dictionary-revoke
+llm.dictionary-undo-upgrade
 llm.hw
 llm.queue
 llm.queue-cancel
 llm.queue-pause
 llm.queue-resume
 llm.run
+llm.template-preview
 llm.template-save
 llm.test
 log.query

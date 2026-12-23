@@ -1,7 +1,45 @@
 // 模型服务的显示与表单（gui.md 6.14 的“模型”、LLM-001、LLM-003、LLM-008）：档位、去向、速度、剩余时间的写法，
 // 与“加一个模型配置”的参数整理。API Key 不经这里：它只在输入框里，提交时直接交给 callWithPassword（LLM-001、红线 8）。
 
-import type { LlmCandidate, LlmConfigView, LlmJobView, LlmKind } from "./commands";
+import type { LlmCandidate, LlmConfigView, LlmJobResult, LlmJobView, LlmKind, LlmTemplateColumn, LlmTemplatePreviewResult, LlmTemplateSaveResult } from "./commands";
+import { label, t } from "./i18n";
+
+export interface TemplateSelection {
+  target: { document: string; candidate: string; project?: string };
+  data: LlmTemplatePreviewResult;
+  selectedColumns: number[];
+}
+
+/** 只为当前资料的预览生成保存参数，连同预览范围提交字符串列号差量。 */
+export function templateSaveParams(selection: TemplateSelection | null, document: string, project?: string) {
+  if (!selection || selection.target.document !== document || selection.target.project !== project) {
+    return null;
+  }
+  const { target, data, selectedColumns } = selection;
+  const included = new Set(selectedColumns);
+  return {
+    ...target,
+    if_columns: data.if_columns,
+    keep_column: data.removed_columns.filter(({ column }) => included.has(column)).map(({ column }) => String(column)),
+    drop_column: data.included_columns.filter(({ column }) => !included.has(column)).map(({ column }) => String(column)),
+  };
+}
+
+/** 兼容还没有列明细的保存回执。 */
+export function templateSaveNotice(result: LlmTemplateSaveResult): string {
+  const { columns, changed, removed_columns = [], restored_columns = [] } = result;
+  const messages = [t(changed ? "analysis.template.saved" : "analysis.template.same", { columns })];
+  const columnList = (entries: LlmTemplateColumn[]) => entries.map((entry) =>
+    t("analysis.template.column", { n: entry.column, type: label("llm.coltype", entry.label) })
+  ).join("、");
+  if (removed_columns.length > 0) {
+    messages.push(t("analysis.template.removed", { columns: columnList(removed_columns) }));
+  }
+  if (restored_columns.length > 0) {
+    messages.push(t("analysis.template.restored", { columns: columnList(restored_columns) }));
+  }
+  return messages.join(" ");
+}
 
 /** 档位：能力档加资源级，如“2B 档”；没测过、也没手动指定时为空。 */
 export function tierText(config: Pick<LlmConfigView, "tier" | "resource_level">): string {
@@ -50,13 +88,52 @@ export function elapsedText(seconds: number): string {
   return `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`;
 }
 
-/** 队列的总进度：没结束的任务里已做完的块与总块数。 */
+/**
+ * 队列的总进度：没结束的任务里已做完的块与总块数。只有正在处理的任务算已做的块：暂停后回到排队的任务
+ * 恢复时从第 0 块重做（llm.md 第 114 行），按 0 计，和核心估时“按 M 块全算”同一口径，恢复后进度不会往回退。
+ */
 export function queueProgress(jobs: LlmJobView[]): { active: number; done: number; total: number } {
   const open = jobs.filter((job) => job.state === "queued" || job.state === "running" || job.state === "paused");
   return {
     active: open.length,
-    done: open.reduce((sum, job) => sum + job.chunks_done, 0),
+    done: open.reduce((sum, job) => sum + (job.state === "running" ? job.chunks_done : 0), 0),
     total: open.reduce((sum, job) => sum + job.chunks_total, 0),
+  };
+}
+
+/** 上次做了的块数：做过几块又回到排队的任务（暂停，或没等到发送许可）给出 N，否则为空。这些块要重做。 */
+export function pausedChunks(job: LlmJobView): number | null {
+  return (job.state === "queued" || job.state === "paused") && job.chunks_done > 0 ? job.chunks_done : null;
+}
+
+export interface RunCounts {
+  done: number;
+  failed: number;
+  /** 命中判断以外的任务：通过落地核对的候选数。 */
+  accepted: number;
+  /** 命中判断的任务数与三种结论的条数。 */
+  judged: number;
+  judgedTrue: number;
+  judgedFalse: number;
+  uncertain: number;
+}
+
+/**
+ * 一次 llm.run 的完成计数。只有状态是 done 的任务算完成：失败的单独计，退回排队的与已取消的都不算。
+ * 命中判断的“通过”是判为真，和其他任务的“通过落地核对”不是一回事，分开加。
+ */
+export function runCounts(results: LlmJobResult[]): RunCounts {
+  const done = results.filter((result) => result.job.state === "done");
+  const judged = done.filter((result) => result.job.task === "hit_judge");
+  const sum = (list: LlmJobResult[], pick: (result: LlmJobResult) => number): number => list.reduce((total, result) => total + pick(result), 0);
+  return {
+    done: done.length,
+    failed: results.filter((result) => result.job.state === "failed").length,
+    accepted: sum(done.filter((result) => result.job.task !== "hit_judge"), (result) => result.accepted),
+    judged: judged.length,
+    judgedTrue: sum(judged, (result) => result.accepted),
+    judgedFalse: sum(judged, (result) => result.rejected),
+    uncertain: sum(judged, (result) => result.uncertain ?? 0),
   };
 }
 

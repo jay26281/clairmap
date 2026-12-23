@@ -48,11 +48,15 @@ pub(crate) fn write(
             header.push("value");
         }
         header.extend(["disposition", "until", "acceptance_expired"]);
+        if params.rows == FindingExportRows::Evidence {
+            header.push("unavailable");
+        }
         csv_write(writer, header)?;
     } else {
         write!(writer, "[").map_err(|_| Error::Internal)?;
     }
     let mut after = None;
+    let mut last_filename: Option<(String, String)> = None;
     loop {
         let (findings, next) = context.page(filter, FindingSort::Severity, after.as_ref(), 128)?;
         for finding in findings {
@@ -88,6 +92,7 @@ pub(crate) fn write(
                 disposition: summary.disposition.map(|summary| summary.disposition),
                 until,
                 acceptance_expired: summary.acceptance_expired,
+                unavailable: None,
             };
             if params.rows == FindingExportRows::Finding {
                 write_row(writer, params, &row, &mut count)?;
@@ -101,6 +106,16 @@ pub(crate) fn write(
                 if evidence.is_empty() {
                     break;
                 }
+                let details = context.evidence_details(
+                    evidence
+                        .iter()
+                        .map(|(_, evidence, _)| evidence)
+                        .filter(|evidence| {
+                            filter.doc.as_deref().is_none_or(|doc| {
+                                store::evidence_document(&evidence.reference) == Some(doc)
+                            })
+                        }),
+                )?;
                 for (key, mut evidence, first) in evidence {
                     // 跳过的证据也推进游标，即使整页都没有符合条件的行。
                     position = key;
@@ -112,13 +127,21 @@ pub(crate) fn write(
                     {
                         continue;
                     }
-                    row.filename = document.map(|doc| context.filename(doc)).transpose()?;
+                    row.filename = if let Some(doc) = document {
+                        if last_filename.as_ref().is_none_or(|(id, _)| id != doc) {
+                            last_filename = Some((doc.to_owned(), context.filename(doc)?));
+                        }
+                        last_filename.as_ref().map(|(_, filename)| filename.clone())
+                    } else {
+                        None
+                    };
                     if !params.without_values {
                         row.value = context
                             .reference_label(&evidence.reference)?
                             .or_else(|| subject_value.clone());
                     }
-                    context.verify_evidence(&mut evidence, first)?;
+                    context.verify_evidence(&mut evidence, first, &details)?;
+                    row.unavailable = Some(evidence.unavailable);
                     row.evidence = Some(evidence);
                     write_row(writer, params, &row, &mut count)?;
                 }
@@ -157,12 +180,12 @@ fn write_row(
         ];
         if let Some(evidence) = &row.evidence {
             let (block, start, end) = match &evidence.reference {
-                EvidenceRef::Mention { block_id, span, .. } => (
+                EvidenceRef::Mention { block_id, span, .. } if !evidence.unavailable => (
                     block_id.clone(),
                     span.start.to_string(),
                     span.end.to_string(),
                 ),
-                EvidenceRef::ExternalReference { block_id, .. } => (
+                EvidenceRef::ExternalReference { block_id, .. } if !evidence.unavailable => (
                     block_id.clone().unwrap_or_default(),
                     String::new(),
                     String::new(),
@@ -193,6 +216,9 @@ fn write_row(
             row.until.clone().unwrap_or_default(),
             row.acceptance_expired.to_string(),
         ]);
+        if let Some(unavailable) = row.unavailable {
+            fields.push(unavailable.to_string());
+        }
         csv_write(writer, fields.iter().map(String::as_str))?;
     } else {
         if *count > 0 {
@@ -313,6 +339,7 @@ mod tests {
                     unavailable: false,
                 })
                 .collect(),
+            documents: documents.iter().cloned().collect(),
             evidence_counts: Vec::new(),
             evidence_count: documents.len() as u64,
             document_count: documents
@@ -358,6 +385,7 @@ mod tests {
                 assert_eq!(row["evidence_count"], 286);
                 assert_eq!(row["document_count"], 28);
                 assert_eq!(row.get("value").is_some(), with_values);
+                assert_eq!(row["unavailable"], true);
                 let document = row["evidence"]["reference"]["document_id"]
                     .as_str()
                     .unwrap();
@@ -369,11 +397,12 @@ mod tests {
             assert_eq!(fields.contains(&"\"value\""), with_values);
             assert_eq!(fields[9..=10], ["\"evidence_count\"", "\"document_count\""]);
             assert_eq!(fields[13], "\"document_id\"");
+            assert_eq!(fields.last().copied(), Some("\"unavailable\""));
             for line in lines {
                 // 测试资料的这些列只含固定标识、计数与空值，含逗号的引用 JSON 在后面。
                 let fields: Vec<_> = line.splitn(15, ',').collect();
                 assert_eq!(fields[9..=10], ["\"286\"", "\"28\""]);
-                let old_fields = line.strip_suffix(",\"\",\"\",\"false\"").unwrap();
+                let old_fields = line.strip_suffix(",\"\",\"\",\"false\",\"true\"").unwrap();
                 assert_eq!(old_fields.ends_with(",\"\""), with_values);
                 *counts
                     .entry(fields[13].trim_matches('"').to_owned())
@@ -426,6 +455,9 @@ mod tests {
                     expected_header.push("value");
                 }
                 expected_header.extend(["disposition", "until", "acceptance_expired"]);
+                if rows == "evidence" {
+                    expected_header.push("unavailable");
+                }
                 let expected_header = expected_header
                     .iter()
                     .map(|field| format!("\"{field}\""))
@@ -442,14 +474,12 @@ mod tests {
                 assert_eq!(
                     lines.next(),
                     Some(expected_header.as_str()),
-                    "导出只在旧列后追加处置列"
+                    "处置列顺序固定，证据可用性列追加在末尾"
                 );
-                assert!(
-                    lines
-                        .next()
-                        .unwrap()
-                        .ends_with(&format!(",\"accepted\",\"{until}\",\"false\""))
-                );
+                let availability = if rows == "evidence" { ",\"true\"" } else { "" };
+                assert!(lines.next().unwrap().ends_with(&format!(
+                    ",\"accepted\",\"{until}\",\"false\"{availability}"
+                )));
 
                 params["format"] = json!("json");
                 let (_, output) = export(
@@ -467,9 +497,13 @@ mod tests {
                 assert_eq!(row["disposition"], "accepted");
                 assert_eq!(row["until"], until);
                 assert_eq!(row["acceptance_expired"], false);
+                assert_eq!(
+                    row.get("unavailable"),
+                    (rows == "evidence").then_some(&Value::Bool(true))
+                );
 
                 let mut legacy = row.as_object().unwrap().clone();
-                for field in ["disposition", "until", "acceptance_expired"] {
+                for field in ["disposition", "until", "acceptance_expired", "unavailable"] {
                     legacy.remove(field);
                 }
                 let legacy: FindingExportRow =
@@ -478,6 +512,7 @@ mod tests {
                 assert_eq!(legacy.disposition, None);
                 assert_eq!(legacy.until, None);
                 assert!(!legacy.acceptance_expired);
+                assert_eq!(legacy.unavailable, None);
             }
         }
     }
@@ -644,6 +679,38 @@ mod tests {
                 (b, format!("mnt_{:032x}", 1536))
             ]
         );
+    }
+
+    #[test]
+    fn rpt_001_unavailable_external_reference_clears_csv_navigation() {
+        let document = document_id(0);
+        let block = "blk_00000000000000000000000000000001";
+        let row: FindingExportRow = serde_json::from_value(json!({
+            "id": "fnd_00000000000000000000000000000001",
+            "type": "external_reference_honeytoken", "subkind": "hyperlink",
+            "severity": "medium", "score": 1.0, "confidence": 0.8, "state": "new",
+            "anchor": {"kind": "document", "key": document},
+            "evidence_count": 1, "document_count": 1, "unavailable": true,
+            "evidence": {
+                "role": "location", "hidden": "text", "unavailable": true,
+                "reference": {"kind": "external_reference", "document_id": document,
+                    "ref_kind": "hyperlink", "target_key": "fixture-target", "block_id": block}
+            }
+        }))
+        .unwrap();
+        let params = serde_json::from_value(json!({
+            "out": "evidence.csv", "rows": "evidence", "without_values": true
+        }))
+        .unwrap();
+        let mut output = Vec::new();
+        write_row(&mut output, &params, &row, &mut 0).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(
+            output.split(',').skip(14).take(4).collect::<Vec<_>>(),
+            ["\"\"", "\"\"", "\"\"", "\"text\""]
+        );
+        assert!(output.contains(&format!("\"\"block_id\"\":\"\"{block}\"\"")));
+        assert!(output.ends_with(",\"true\"\r\n"));
     }
 
     #[test]

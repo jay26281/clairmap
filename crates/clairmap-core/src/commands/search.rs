@@ -363,6 +363,12 @@ impl ReadTarget {
         project::project_dir(&self.locations.data_dir.path, &self.project)
     }
 
+    pub(super) fn split_signer(
+        &self,
+    ) -> crate::modules::resolve::ReadResult<crate::infra::crypto::keystore::ClientIdentity> {
+        super::entity::read_split_signer(&self.locations, &self.master)
+    }
+
     pub(super) fn keys(&self) -> Result<ProjectKeys, CommandError> {
         open_project_keys(&self.master, &self.dir(), &self.project)
             .map_err(|error| project_error(error.into()))

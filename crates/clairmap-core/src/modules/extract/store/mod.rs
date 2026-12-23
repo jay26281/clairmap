@@ -24,19 +24,25 @@ mod state;
 pub(super) use self::dict::set_dict_source as set_dict_source_for_test;
 #[allow(unused_imports, reason = "计数类型只在 store 内返回，调用方按字段读")]
 pub(super) use self::dict::{
-    DictRow as StoredDictRow, DictTable, dict_tombstone, dictionaries as stored_dicts,
-    dictionary as stored_dict, upsert_dict,
+    DictRow as StoredDictRow, DictTable, ModelTermRemoval, dict_tombstone,
+    dictionaries as stored_dicts, dictionary as stored_dict, discard_model_sources,
+    discard_unknown_model_sources, legacy_dictionary_reset, legacy_dictionary_revision,
+    legacy_dictionary_source_documents, legacy_model_publication_paths, legacy_model_publications,
+    model_term_removals, model_term_statuses, retire_model_sources, unknown_model_term_count,
+    unknown_model_terms_to_stop, upgrade_stop_notice_keys, upgrade_stopped_model_terms,
+    upsert_dict, upsert_model_source,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use self::mention::write_mentions;
 #[allow(unused_imports, reason = "计数类型只在 store 内返回，调用方按字段读")]
 pub(super) use self::mention::{
-    MENTION_RAW_MAX_BYTES, MentionDelta, PageQuery, StoredMention, TagDelta, YaraTag,
-    active_for_document, children_of, column_score_rows, count_mentions_by_type,
-    duplicate_model_hosts, flag_counts, independent_credential, mention_by_id, mention_page,
-    retire_duplicate_host, retire_mentions, retire_model_column, retire_tags, rule_hit_counts,
-    rule_hit_rows, same_span_candidates, set_column_score, tag_counts, write_doc_tags,
-    write_mention_partition, write_rule_mentions, write_yara_tags,
+    MENTION_RAW_MAX_BYTES, MentionDelta, MentionDetailRows, PageQuery, StoredMention, TagDelta,
+    YaraTag, active_for_document, children_of, column_score_rows, count_mentions_by_type,
+    duplicate_model_hosts, flag_counts, independent_credential, mention_by_id, mention_detail_rows,
+    mention_page, retire_duplicate_host, retire_mentions, retire_model_column, retire_tags,
+    retired_model_headers_since, rule_hit_counts, rule_hit_rows, same_span_candidates,
+    set_column_score, tag_counts, write_doc_tags, write_mention_partition, write_rule_mentions,
+    write_yara_tags,
 };
 pub(super) use self::rules::{
     ImportedPackRow, imported_pack, imported_pack_count, imported_packs, overrides, pack_exists,

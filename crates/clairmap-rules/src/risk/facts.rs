@@ -97,6 +97,25 @@ pub trait PasswordValues {
     fn password(&self, basis_id: &str) -> Option<&str>;
 }
 
+#[derive(Clone, Copy)]
+pub struct AccountSupportFact<'a> {
+    pub username: Option<&'a str>,
+    pub scoped: bool,
+    pub privileged: bool,
+    pub cloud_console: bool,
+}
+
+impl<'a> AccountSupportFact<'a> {
+    pub fn from_value(value: Option<&'a str>, attributes: &[AttributePair]) -> Self {
+        Self {
+            username: value.map(super::graph::username),
+            scoped: value.is_some_and(|value| !value.starts_with("?doc:") && value.contains('@')),
+            privileged: attr(attributes, "privileged") == Some("true"),
+            cloud_console: attr(attributes, "account_kind") == Some("cloud_console"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Facts<'a> {
     pub entities: &'a [EntityFact<'a>],
@@ -108,6 +127,8 @@ pub struct Facts<'a> {
     pub dictionaries: Option<&'a dyn RiskDictionaries>,
     /// 仅弱口令检测器调用，键为凭据的基础实体 ID。
     pub password: Option<&'a dyn PasswordValues>,
+    /// 有该规范账号键时，名称判定只使用这里的当前合格支持。
+    pub account_supports: Option<&'a BTreeMap<&'a str, Vec<AccountSupportFact<'a>>>>,
 }
 
 pub(super) type Mention<'a> = &'a MentionFact<'a>;
@@ -266,6 +287,35 @@ impl<'a> Index<'a> {
             .copied()
             .filter(|e| !e.rejected)
             .or_else(|| self.canonical_entities.get(id)?.first().copied())
+    }
+
+    fn current_account_supports(&self, id: &str) -> Option<&'a [AccountSupportFact<'a>]> {
+        self.facts.account_supports?.get(id).map(Vec::as_slice)
+    }
+
+    pub fn account_supports(&self, id: &str) -> impl Iterator<Item = AccountSupportFact<'a>> + '_ {
+        let current = self.current_account_supports(id);
+        current.into_iter().flatten().copied().chain(
+            self.canonical_entities
+                .get(id)
+                .filter(|_| current.is_none())
+                .into_iter()
+                .flatten()
+                .map(|entity| AccountSupportFact::from_value(entity.value, entity.attributes)),
+        )
+    }
+
+    pub fn weak_password_usernames(&self, id: &str) -> impl Iterator<Item = &'a str> + '_ {
+        let current = self.current_account_supports(id);
+        let representative = current
+            .is_none()
+            .then(|| self.entity(id)?.value.map(super::graph::username))
+            .flatten();
+        current
+            .into_iter()
+            .flatten()
+            .filter_map(|support| support.username)
+            .chain(representative)
     }
 
     pub fn state_allows(&self, item: Mention<'_>) -> bool {

@@ -3,14 +3,16 @@
   // 问答页与问答面板共用；状态在 lib/qa-state.svelte.ts。
   // 回答、问题、查询条件都来自模型、用户或资料：一律经 SafeText 渲染（文本节点）；引用只是编号按钮，点开经 qa.cite 复查后才跳转。
   // QA4：流式的段到了就显示，整轮提交之后才能复制。
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
 
-  import type { LlmConfigList } from "../commands";
+  import type { LlmConfigList, LlmConfigView } from "../commands";
   import { label, t } from "../i18n";
   import { answerText, canCopy, citationNumbers, conditionsText, answerLabel, toolName, type QaAbout, type QaTurn } from "../qa";
-  import { ask, goneKey, goToSource, loadEarlier, openCitation, qa, retry, stop } from "../qa-state.svelte";
+  import { canRetryCurrent, expireCurrentRetry, goneKey, goToSource, invalidateCurrentRetry, loadEarlier, openCitation, qa, qaUsesMock, registerQaDisplay, stop } from "../qa-state.svelte";
+  import { sendWithDisplayedTarget } from "../qa-send";
+  import { confirmationExpired, confirmationKey, watchConfirmationDeadline } from "../notices";
   import { windowParts } from "../graph";
-  import { available, call, navigate, projectArchived, pushNotice } from "../state.svelte";
+  import { available, call, callBackground, navigate, projectArchived, pushNotice } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
   import SafeText from "./SafeText.svelte";
@@ -30,6 +32,9 @@
   let draft = $state("");
   let config = $state("");
   let models = $state<LlmConfigList | null>(null);
+  let loadingModels = $state(false);
+  let paintingTarget = $state(false);
+  let modelReadFailed = $state(false);
   let input = $state<HTMLTextAreaElement | null>(null);
   let shown = $state<Record<string, boolean>>({});
   let scroller = $state<HTMLDivElement | null>(null);
@@ -67,19 +72,151 @@
 
   const STARTERS = ["qa.starter.accounts", "qa.starter.hosts", "qa.starter.findings"] as const;
 
-  if (available("llm.config-list")) {
-    untrack(() => void call<LlmConfigList>("llm.config-list", {}).then((outcome) => (models = outcome.data ?? null)));
+  const defaultChoice = "@default";
+  const defaultModel = $derived(models?.configs.find((entry) => entry.is_default));
+  const selectedConfig = $derived(config === defaultChoice
+    ? defaultModel?.name : models?.configs.find((entry) => entry.config_id === config)?.name);
+  type DisplayedModel = Pick<LlmConfigView, "name" | "kind" | "tier" | "base_url"> & { config_id: string };
+  const mockModel: DisplayedModel = { name: "qa-mock", kind: "local", config_id: "qa-mock", base_url: "" };
+
+  function displayedModel(inheritedConfigId?: string): DisplayedModel | undefined {
+    if (loadingModels) return undefined;
+    if (!available("llm.config-list") && qaUsesMock()) return mockModel;
+    const id = config || inheritedConfigId;
+    const entry = !id || config === defaultChoice ? defaultModel : models?.configs.find((item) => item.config_id === id);
+    return entry?.config_id && entry.base_url
+      ? { name: entry.name, kind: entry.kind, tier: entry.tier, config_id: entry.config_id, base_url: entry.base_url }
+      : undefined;
   }
 
-  const chosen = $derived(models?.configs.find((entry) => (config === "" ? entry.is_default : entry.name === config)) ?? null);
-  /** 没配模型：问答没法用（模拟数据源时不拦）。 */
-  const noModel = $derived(models !== null && models.configs.length === 0);
+  const chosen = $derived(displayedModel());
   const small = $derived(chosen?.tier !== undefined && chosen.tier <= 1);
 
-  // 被拒（还没开始）的题目放回输入框。
+  const owner = Symbol();
+  const requestFailure = $derived(qa.requestFailure?.owner === owner ? qa.requestFailure : null);
+  const pendingRetry = $derived(requestFailure?.retry);
+  const retryTarget = $derived(pendingRetry ? displayedModel(pendingRetry.request.inheritedConfigId) : undefined);
+  let modelRead = 0;
+  let refreshQueued = false;
+  function composerOptions() {
+    return { owner, about: about?.value, config: selectedConfig, selection: config };
+  }
+
+  const unmountDisplay = registerQaDisplay(owner, (inheritedConfigId) => {
+    if (paintingTarget) return undefined;
+    const target = displayedModel(inheritedConfigId);
+    if (!target) return undefined;
+    return {
+      question: draft,
+      ...composerOptions(),
+      expectedModel: {
+        config_id: target.config_id,
+        base_url: target.base_url,
+        use_default: config === defaultChoice || (!config && !inheritedConfigId),
+      },
+      refreshTarget: () => refreshModels("required"),
+      clearDraft: () => { draft = ""; },
+    };
+  });
+
+  function edited(change: "selection" | "draft" = "selection"): void {
+    invalidateCurrentRetry(owner, change);
+  }
+
+  let targetRevision = 0;
+  function waitForTargetPaint(): void {
+    const revision = ++targetRevision;
+    paintingTarget = true;
+    // 取值函数会先看到新模型，等 DOM 的去向标记更新后才接受发送。
+    void tick().then(() => {
+      if (revision === targetRevision) paintingTarget = false;
+    });
+  }
+
+  function modelSettings(list: LlmConfigList): string {
+    // 配置按 ID 核对，显示名变化不影响上一次确认。
+    const configs = list.configs.map(({ name: _name, ...entry }) => entry);
+    configs.sort((a, b) => (a.config_id ?? "").localeCompare(b.config_id ?? ""));
+    return confirmationKey(configs);
+  }
+
+  const modelReadTimeoutMs = 10_000;
+
+  async function refreshModels(reason: "background" | "focus" | "user" | "required" = "background"): Promise<void> {
+    if (!available("llm.config-list")) return;
+    if (loadingModels) {
+      if (reason === "required" || reason === "focus") refreshQueued = true;
+      return;
+    }
+    const request = ++modelRead;
+    loadingModels = true;
+    let read = reason === "user" ? call : callBackground;
+    for (;;) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), modelReadTimeoutMs); });
+      const outcome = await Promise.race([read<LlmConfigList>("llm.config-list", {}).catch(() => null), timeout]);
+      clearTimeout(timer);
+      if (request !== modelRead) return;
+      // 这次读取在新的核对请求前就开始了，略过旧回包，等补读核实去向再放行。
+      if (refreshQueued) {
+        refreshQueued = false;
+        read = callBackground;
+        continue;
+      }
+      const next = outcome?.ok ? outcome.data ?? null : null;
+      if (!next || (models !== null && modelSettings(models) !== modelSettings(next))) {
+        invalidateCurrentRetry(owner, "models");
+      }
+      waitForTargetPaint();
+      models = next;
+      modelReadFailed = next === null;
+      loadingModels = false;
+      return;
+    }
+  }
+
+  function refreshOnFocus(): void { void refreshModels("focus"); }
   $effect(() => {
-    if (qa.restore !== null) {
-      draft = qa.restore;
+    if (!available("llm.config-list")) return;
+    untrack(() => { void refreshModels(); });
+    window.addEventListener("focus", refreshOnFocus);
+    return () => window.removeEventListener("focus", refreshOnFocus);
+  });
+  $effect(() => {
+    const pending = pendingRetry;
+    if (!pending) return;
+    return watchConfirmationDeadline(pending.expiresAt, () => {
+      if (qa.requestFailure?.retry === pending) expireCurrentRetry(owner);
+    });
+  });
+  $effect(() => {
+    const pending = pendingRetry;
+    if (!pending || loadingModels || !available("llm.config-list")) return;
+    // 每次回包之后再等两秒，给核实过的去向留下可发送的时间。
+    const timer = setTimeout(() => {
+      if (!confirmationExpired(pending.expiresAt)) void refreshModels();
+    }, 2000);
+    return () => clearTimeout(timer);
+  });
+
+  let previousAbout = untrack(() => confirmationKey({ about: about?.value }));
+  $effect(() => {
+    const nextAbout = confirmationKey({ about: about?.value });
+    if (previousAbout !== nextAbout) {
+      edited();
+      previousAbout = nextAbout;
+    }
+  });
+  onDestroy(() => {
+    unmountDisplay();
+    modelRead += 1;
+    invalidateCurrentRetry(owner, "scope");
+  });
+
+  // 被拒的题目只放回发出它的输入框。
+  $effect(() => {
+    if (qa.restore?.owner === owner) {
+      draft = qa.restore.question;
       qa.restore = null;
     }
   });
@@ -87,6 +224,7 @@
   // 命令框“问模型：……”带来的题目：放进输入框，光标放到末尾，由用户回车发出。
   $effect(() => {
     if (qa.pendingQuestion !== null) {
+      edited("draft");
       draft = qa.pendingQuestion;
       qa.pendingQuestion = null;
       void tick().then(() => {
@@ -96,14 +234,16 @@
     }
   });
 
-  async function send(text = draft): Promise<void> {
-    const question = text.trim();
-    if (question === "" || qa.live || qa.busy || projectArchived()) {
-      return;
-    }
-    // 发出即清空输入（问题不留在界面状态里）。
-    draft = "";
-    await ask(question, { ...(about ? { about: about.value } : {}), ...(config ? { config } : {}) });
+  async function send(): Promise<void> {
+    await sendWithDisplayedTarget(owner, { kind: "ask" });
+  }
+
+  async function regenerate(turn: QaTurn): Promise<void> {
+    await sendWithDisplayedTarget(owner, { kind: "regenerate", turnId: turn.turn_id });
+  }
+
+  async function confirmRetry(): Promise<void> {
+    await sendWithDisplayedTarget(owner, { kind: "confirm" });
   }
 
   function onKeydown(event: KeyboardEvent): void {
@@ -151,6 +291,13 @@
   });
 </script>
 
+{#snippet modelTarget(model: DisplayedModel)}
+  <span class="tag" class:warn={model.kind !== "local"} data-qa-model-id={model.config_id}>
+    {t(model.kind === "local" ? "llm.kind.local" : "qa.egress")} · <SafeText value={model.name} />
+  </span>
+{/snippet}
+
+
 {#snippet citations(turn: QaTurn | null, ids: string[], numbers: Map<string, number>)}
   {#each ids as id (id)}
     {@const gone = turn !== null && (qa.gone[goneKey(turn.turn_id, id)] || turn.citations.some((entry) => entry.citation_id === id && entry.state === "unavailable"))}
@@ -195,7 +342,7 @@
 
 <div class="qa-chat" class:compact>
   <div class="qa-turns" bind:this={scroller} onscroll={onScroll}>
-    {#if noModel}
+    {#if models?.configs.length === 0}
       <div class="empty center column">
         <div>{t("qa.no.model")}</div>
         <button type="button" onclick={() => navigate({ page: "settings", section: "models" })}>{t("qa.no.model.go")}</button>
@@ -205,7 +352,7 @@
         <div class="muted">{t("qa.start.hint")}</div>
         {#if !compact}
           {#each STARTERS as key (key)}
-            <button type="button" class="qa-starter" onclick={() => (draft = t(key))}>{t(key)}</button>
+            <button type="button" class="qa-starter" onclick={() => { edited("draft"); draft = t(key); }}>{t(key)}</button>
           {/each}
         {/if}
       </div>
@@ -260,7 +407,11 @@
             <button type="button" class="link" onclick={() => copy(turn)}>{t("qa.copy")}</button>
           {/if}
           {#if !qa.live && !projectArchived()}
-            <button type="button" class="link" onclick={() => retry(turn)}>{t("qa.retry")}</button>
+            {@const target = displayedModel(turn.model.config_id)}
+            <span class="row">
+              <button type="button" class="link" disabled={!target || qa.busy || paintingTarget} onclick={() => regenerate(turn)}>{t("qa.retry")}</button>
+              {#if target}{@render modelTarget(target)}{/if}
+            </span>
           {/if}
         </div>
       </div>
@@ -290,12 +441,19 @@
 
   <div class="qa-composer">
     <ErrorBox error={qa.error} />
+    <ErrorBox error={requestFailure?.error} />
+    {#if canRetryCurrent({ ...composerOptions(), question: draft })}
+      <div class="row">
+        <button type="button" disabled={!retryTarget || qa.busy || projectArchived() || paintingTarget} onclick={confirmRetry}>{t("entity.split.use_current")}</button>
+        {#if retryTarget}{@render modelTarget(retryTarget)}{/if}
+      </div>
+    {/if}
     {#if about}
       <div class="qa-about">
         <span class="muted">{t("qa.about")}</span>
         <span class="tag"><SafeText value={about.text} /></span>
         {#if onClearAbout}
-          <button type="button" class="icon-button" title={t("qa.about.clear")} onclick={onClearAbout}><Icon name="close" size={12} /></button>
+          <button type="button" class="icon-button" title={t("qa.about.clear")} onclick={() => { edited(); onClearAbout?.(); }}><Icon name="close" size={12} /></button>
         {/if}
       </div>
     {/if}
@@ -306,25 +464,32 @@
       rows={compact ? 3 : 2}
       aria-label={t("qa.input")}
       placeholder={t("qa.input.placeholder")}
-      disabled={projectArchived() || noModel}
+      disabled={projectArchived()}
+      oninput={() => edited("draft")}
       onkeydown={onKeydown}
     ></textarea>
     <div class="row">
-      {#if models && models.configs.length > 1}
-        <select bind:value={config} aria-label={t("qa.model")}>
-          <option value="">{t("qa.model.default")}</option>
-          {#each models.configs as entry (entry.name)}
-            <option value={entry.name}>{entry.name}{entry.kind !== "local" ? ` · ${t("qa.egress")}` : ""}</option>
+      {#if loadingModels}
+        <span class="muted small">{t("qa.model.loading")}</span>
+      {:else if modelReadFailed}
+        <span class="muted small" role="status">{t("qa.model.read_failed")}</span>
+        <button type="button" class="link" onclick={() => { void refreshModels("user"); }}>{t("qa.model.refresh")}</button>
+      {/if}
+      {#if models && models.configs.length > 0}
+        <select bind:value={config} onchange={() => { waitForTargetPaint(); edited(); }} aria-label={t("qa.model")}>
+          <option value="">{t("qa.model.inherit")}</option>
+          {#if defaultModel}<option value={defaultChoice}>{t("qa.model.default")} · {defaultModel.name}</option>{/if}
+          {#each models.configs as entry (entry.config_id ?? entry.name)}
+            <option value={entry.config_id} disabled={!entry.config_id || !entry.base_url}>{entry.name}{entry.kind !== "local" ? ` · ${t("qa.egress")}` : ""}</option>
           {/each}
         </select>
-      {:else if chosen && chosen.kind !== "local"}
-        <span class="tag warn">{t("qa.egress")}</span>
       {/if}
+      {#if chosen}{@render modelTarget(chosen)}{/if}
       <span class="spacer"></span>
       {#if qa.live}
         <button type="button" onclick={stop}><Icon name="pause" size={14} /> {t("qa.stop")}</button>
       {:else}
-        <button type="button" class="primary" disabled={draft.trim() === "" || qa.busy || projectArchived() || noModel} onclick={() => send()}>{t("qa.send")}</button>
+        <button type="button" class="primary" disabled={draft.trim() === "" || qa.busy || projectArchived() || !chosen || paintingTarget} onclick={() => send()}>{t("qa.send")}</button>
       {/if}
     </div>
   </div>

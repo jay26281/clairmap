@@ -331,6 +331,11 @@
           "const": "QA_LIMIT",
           "description": "问答预算或必需输入的容量不足。",
           "type": "string"
+        },
+        {
+          "const": "ENTITY_ID_SPLIT",
+          "description": "旧实体编号的活支持已拆到其他实体。",
+          "type": "string"
         }
       ]
     },
@@ -1423,6 +1428,11 @@
         {
           "const": "rules_changed",
           "description": "规则已变，待重抽：由用户启动 `extract run --stale`。",
+          "type": "string"
+        },
+        {
+          "const": "upstream_publication",
+          "description": "风险段所需资料等抽取或图谱重新发布。",
           "type": "string"
         },
         {

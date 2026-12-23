@@ -7,9 +7,27 @@
       "description": "这次是否改变状态。",
       "type": "boolean"
     },
+    "discarded_unknown": {
+      "description": "仅在处理来源未知旧词条时返回清除的登记数，包括仍有在用来源的词条。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "revoked": {
       "description": "已撤销（不加载、不收集）。",
       "type": "boolean"
+    },
+    "stopped_unknown": {
+      "description": "仅在处理来源未知旧词条时返回停用数。",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     }
   },
   "required": [

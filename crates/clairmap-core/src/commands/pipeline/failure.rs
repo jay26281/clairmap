@@ -81,6 +81,9 @@ fn failure_rows(view: &Query<'_>, segment: PipelineSegment) -> Result<Vec<Failur
     match segment {
         PipelineSegment::Index => sch::pipeline_failures(view),
         PipelineSegment::Llm => super::llm::run::pipeline_failures(view),
+        PipelineSegment::Risk if table(view, "rsk_pending")? => {
+            super::rsk::pipeline::failures(view)
+        }
         PipelineSegment::Graph if table(view, "grf_doc_projection")? => {
             graph::pipeline_failures(view)
         }
@@ -90,6 +93,8 @@ fn failure_rows(view: &Query<'_>, segment: PipelineSegment) -> Result<Vec<Failur
 
 fn reason_text(reason: &str) -> &'static str {
     match reason {
+        "input_unreadable" => "风险分析的输入不可读",
+        "relation_limit" => "风险证据的平行关系超过读取上限",
         "source_unavailable" => "索引来源不可用",
         "ir_unreadable" => "解析结果不可读或不完整",
         "target_too_large" => "索引目标超过上限",
@@ -115,6 +120,7 @@ fn reason_text(reason: &str) -> &'static str {
         "needs_tier" => "模型能力或资源不足以处理该任务",
         "not_parsed" => "资料还没有有效的解析结果",
         "stale_document" | "stale_extract" => "资料或抽取结果已更新",
+        "document_block_limit" => "资料的解析块超过模型任务的处理上限",
         "no_eligible_blocks" => "资料没有可交给模型的内容块",
         "partial_output" => "部分模型调用未生成合格结果",
         "partial_parse" => "解析结果不完整，图谱无法发布",
@@ -171,7 +177,13 @@ pub(super) fn failures(
                 .take(limit)
                 .map(|r| {
                     Ok(PipelineFailure {
-                        file_name: ingest::pipeline_file_name(view, &r.document)?,
+                        file_name: if segment == PipelineSegment::Risk {
+                            None
+                        } else {
+                            ingest::pipeline_file_name(view, &r.document)?
+                        },
+                        job_id: (segment == PipelineSegment::Llm || r.document.is_empty())
+                            .then_some(r.id),
                         document_id: r.document,
                         last_attempt_at: u64::try_from(r.stamp >> 16)
                             .ok()
@@ -181,7 +193,6 @@ pub(super) fn failures(
                         retryable: retryable(segment, &r.reason),
                         reason_text: reason_text(&r.reason).to_string(),
                         reason: r.reason,
-                        job_id: (segment == PipelineSegment::Llm).then_some(r.id),
                         channel: r.channel,
                     })
                 })
@@ -262,7 +273,7 @@ pub(super) fn retry(
         None
     };
     let mut spec = OpSpec::new(action(segment), session.via).target(&session.id);
-    if segment == PipelineSegment::Index {
+    if matches!(segment, PipelineSegment::Index | PipelineSegment::Risk) {
         spec = spec.detail(AuditDetail::new().label("mode", "retry_failed"));
     }
     let requeued = session
@@ -283,13 +294,14 @@ pub(super) fn retry(
                     }
                     PipelineSegment::Extract => jobs::retry_pipeline_task(tx, &row.id)?,
                     PipelineSegment::Graph => graph::retry_pipeline_document(tx, &row.document)?,
+                    PipelineSegment::Risk => super::rsk::pipeline::retry_failure(tx, &row)?,
                     PipelineSegment::Index => sch::retry_target(tx, &row)?,
                     PipelineSegment::Llm => super::llm::run::retry_pipeline(tx, &row.id)?,
                     _ => false,
                 });
             }
             let mut detail = AuditDetail::new().count("requeued", changed);
-            if segment == PipelineSegment::Index {
+            if matches!(segment, PipelineSegment::Index | PipelineSegment::Risk) {
                 detail = detail.label("mode", "retry_failed");
             }
             tx.set_detail(detail);

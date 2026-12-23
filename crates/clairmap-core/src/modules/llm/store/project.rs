@@ -2,6 +2,7 @@
 
 use clairmap_contracts::llm_cmd::LlmTask;
 
+use super::super::lifecycle::LegacyDictionaryJob;
 use super::{from_text, text};
 use crate::infra::db::{Param, Query, Row, SqlError, Tx};
 
@@ -59,10 +60,11 @@ pub(crate) struct JobRow {
     pub(crate) relation_eval: bool,
     pub(crate) bulk_scope: bool,
     pub(crate) compact_eval: bool,
+    pub(crate) updated_hlc: i64,
 }
 
 const JOB_COLUMNS: &str = "run_id, task, document_id, priority, state, pinned_config, config_name, model, template, \
-     chunks_total, chunks_done, est_tokens, error_class, created_hlc, relation_eval, bulk_scope, compact_eval";
+     chunks_total, chunks_done, est_tokens, error_class, created_hlc, relation_eval, bulk_scope, compact_eval, updated_hlc";
 
 fn job_row(row: &Row<'_>) -> Result<JobRow, SqlError> {
     Ok(JobRow {
@@ -83,6 +85,7 @@ fn job_row(row: &Row<'_>) -> Result<JobRow, SqlError> {
         relation_eval: row.get_i64(14)? != 0,
         bulk_scope: row.get_i64(15)? != 0,
         compact_eval: row.get_i64(16)? != 0,
+        updated_hlc: row.get_i64(17)?,
     })
 }
 
@@ -152,6 +155,82 @@ pub(crate) fn completed_for_generation(
     .map(|row| row.flatten() == Some(i64::from(generation)))
 }
 
+/// 旧版生产任务可收词的分区。注销和重跑保留已完成的任务行。
+pub(crate) fn legacy_dictionary_jobs(
+    view: &Query<'_>,
+    after: i64,
+) -> Result<Vec<LegacyDictionaryJob>, SqlError> {
+    view.query_all(
+        "SELECT run_id, document_id, updated_hlc, task = 'header_map', header_generation
+         FROM llm_job
+         WHERE state = 'done' AND updated_hlc > ?1 AND relation_eval = 0 AND compact_eval = 0
+           AND task IN ('header_map', 'block_extract', 'note_extract')",
+        &[after.into()],
+        |row| {
+            Ok(LegacyDictionaryJob {
+                id: row.get_text(0)?,
+                document: row.get_text(1)?,
+                completed_hlc: row.get_i64(2)?,
+                header: row.get_i64(3)? != 0,
+                generation: row
+                    .get_opt_i64(4)?
+                    .and_then(|value| u32::try_from(value).ok()),
+            })
+        },
+    )
+}
+
+pub(crate) struct LegacyAnalysisTrace {
+    pub(crate) document: String,
+    pub(crate) run: String,
+    pub(crate) task: String,
+    pub(crate) template: Option<String>,
+    pub(crate) candidate: Option<String>,
+    pub(crate) classified: bool,
+}
+
+/// 按任务汇集历史痕迹。候选墓碑、未成功的任务和不认识的类型都参与核对。
+pub(crate) fn legacy_analysis_traces(
+    view: &Query<'_>,
+) -> Result<Vec<LegacyAnalysisTrace>, SqlError> {
+    view.query_all(
+        "SELECT document_id, run_id, task, NULL, NULL, 0 FROM llm_job
+         UNION
+         SELECT j.document_id, c.run_id, j.task, c.template, NULL, 0
+           FROM llm_call c JOIN llm_job j ON j.run_id = c.run_id
+         UNION
+         SELECT document_id, run_id, task, NULL, kind,
+                task='classify' AND kind='classification' AND label='category' AND state='accepted'
+           FROM llm_candidate",
+        &[],
+        |row| {
+            Ok(LegacyAnalysisTrace {
+                document: row.get_text(0)?,
+                run: row.get_text(1)?,
+                task: row.get_text(2)?,
+                template: row.get_opt_text(3)?,
+                candidate: row.get_opt_text(4)?,
+                classified: row.get_i64(5)? != 0,
+            })
+        },
+    )
+}
+
+/// 同类型候选的原值可逐词排疑。其他类型只说明正文曾有已接受候选。
+pub(crate) fn legacy_dictionary_body_candidates(
+    view: &Query<'_>,
+    document: &str,
+    label: &str,
+) -> Result<Vec<Option<String>>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT CASE WHEN label = ?2 THEN value END FROM llm_candidate
+         WHERE document_id = ?1 AND deleted = 0 AND state = 'accepted'
+           AND kind = 'entity' AND task IN ('block_extract', 'note_extract')",
+        &[document.into(), label.into()],
+        |row| row.get_opt_text(0),
+    )
+}
+
 /// 最近的任务（含已结束的），至多 `limit` 条，新的在前。
 pub(crate) fn recent_jobs(view: &Query<'_>, limit: u32) -> Result<Vec<JobRow>, SqlError> {
     view.query_all(
@@ -218,6 +297,26 @@ pub(crate) fn latest_job_for(
     )
 }
 
+/// 同一文档、同一任务最近一次以 `error_class` 失败的正式任务。
+pub(in crate::modules::llm) fn latest_failed_job(
+    view: &Query<'_>,
+    document_id: &str,
+    task: LlmTask,
+    error_class: &str,
+) -> Result<Option<String>, SqlError> {
+    view.query_opt(
+        "SELECT run_id FROM llm_job WHERE document_id = ?1 AND task = ?2 AND state = 'failed' \
+         AND error_class = ?3 AND relation_eval = 0 AND compact_eval = 0 \
+         ORDER BY created_hlc DESC, run_id DESC LIMIT 1",
+        &[
+            Param::from(document_id),
+            Param::from(task.as_str()),
+            Param::from(error_class),
+        ],
+        |row| row.get_text(0),
+    )
+}
+
 /// 短笔记和按文件处理的长笔记写同一分区；较旧的另一任务不能覆盖较新的发布。
 pub(crate) fn newer_publication_exists(
     view: &Query<'_>,
@@ -243,7 +342,7 @@ pub(crate) fn start_job(
     est_tokens: i64,
 ) -> Result<bool, SqlError> {
     let hlc = tx.hlc_packed();
-    Ok(tx.execute(
+    let started = tx.execute(
         "UPDATE llm_job SET state = 'running', config_name = ?2, model = ?3, template = ?4, \
          chunks_total = ?5, chunks_done = 0, est_tokens = ?6, error_class = NULL, updated_hlc = ?7 \
          WHERE run_id = ?1 AND state IN ('queued', 'running')",
@@ -256,11 +355,15 @@ pub(crate) fn start_job(
             Param::from(est_tokens),
             Param::from(hlc),
         ],
-    )? > 0)
+    )? > 0;
+    if started {
+        retire_job_candidates(tx, job_id)?;
+    }
+    Ok(started)
 }
 
-/// 表头重做从头开始，不让暂停前的候选与本次真实调用或本地复用结果混在一起。
-pub(crate) fn restart_header_job(
+/// 表头任务记录当前规划所用的解析代。
+pub(crate) fn set_header_generation(
     tx: &mut Tx<'_>,
     job_id: &str,
     generation: u32,
@@ -269,6 +372,11 @@ pub(crate) fn restart_header_job(
         "UPDATE llm_job SET header_generation = ?2 WHERE run_id = ?1",
         &[Param::from(job_id), Param::from(i64::from(generation))],
     )?;
+    Ok(())
+}
+
+/// 同一任务从头重做时退役上一轮候选，保留各轮调用。
+fn retire_job_candidates(tx: &mut Tx<'_>, job_id: &str) -> Result<(), SqlError> {
     let client = tx.client_id().to_string();
     let hlc = tx.hlc_packed();
     tx.execute(
@@ -338,7 +446,7 @@ pub(crate) fn estimate_job(
 pub(crate) fn requeue_job(tx: &mut Tx<'_>, job_id: &str) -> Result<(), SqlError> {
     let hlc = tx.hlc_packed();
     tx.execute(
-        "UPDATE llm_job SET state = 'queued', chunks_done = 0, updated_hlc = ?2 WHERE run_id = ?1 AND state = 'running'",
+        "UPDATE llm_job SET state = 'queued', updated_hlc = ?2 WHERE run_id = ?1 AND state = 'running'",
         &[Param::from(job_id), Param::from(hlc)],
     )?;
     Ok(())

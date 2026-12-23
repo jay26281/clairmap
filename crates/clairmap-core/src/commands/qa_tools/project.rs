@@ -28,6 +28,9 @@ pub(in crate::commands) struct Snapshot<'a> {
     pub(in crate::commands) ids: &'a HmacIds,
     pub(in crate::commands) dir: &'a Path,
     pub(in crate::commands) keys: &'a ProjectKeys,
+    pub(super) split_signer: &'a dyn Fn() -> crate::modules::resolve::ReadResult<
+        crate::infra::crypto::keystore::ClientIdentity,
+    >,
     pub(super) deadline: Option<Instant>,
     pub(super) read_budget: &'a ReadBudget,
 }
@@ -134,6 +137,7 @@ fn snapshots<R>(
                     ids: &ids,
                     dir: &dir,
                     keys: &keys,
+                    split_signer: &|| target.split_signer(),
                     deadline,
                     read_budget: budget,
                 }))
@@ -168,6 +172,8 @@ struct Packet<'a> {
     more: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_cursor: Option<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notices: Vec<&'a str>,
     records: &'a [Evidence],
 }
 
@@ -195,6 +201,11 @@ pub(super) fn encode(
                 page.more
             },
             next_cursor,
+            notices: page
+                .notices
+                .iter()
+                .map(|notice| notice.message.as_str())
+                .collect(),
             records: &rows,
         };
         let json = serde_json::to_vec(&packet).map_err(|_| invalid_registry())?;
@@ -208,6 +219,7 @@ pub(super) fn encode(
             return Ok(Delivery {
                 json,
                 evidence: rows,
+                notices: page.notices,
                 bytes_read,
                 truncated,
                 gaps: page.gaps,

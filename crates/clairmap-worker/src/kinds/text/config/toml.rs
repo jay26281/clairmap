@@ -8,6 +8,7 @@
 //! - 空表（没有键）不产出。
 
 use clairmap_contracts::ir::FieldRecordKind;
+use std::ops::Range;
 use toml_edit::{Document, Item, Value};
 
 use super::CONFIG_MAX_DEPTH;
@@ -18,7 +19,10 @@ enum Task<'a> {
     Table(KeyPath, &'a toml_edit::Table),
     ArrayOfTables(KeyPath, &'a toml_edit::ArrayOfTables),
     Value(KeyPath, &'a Value),
+    KeySpan(Range<usize>, u64),
 }
+
+type Work<'a> = Vec<(Option<Range<usize>>, Task<'a>)>;
 
 struct Walker<'a> {
     text: &'a str,
@@ -37,10 +41,13 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
         out,
         failed: false,
     };
-    let mut stack: Vec<Task<'_>> = vec![Task::Table(KeyPath::default(), document.as_table())];
-    while let Some(task) = stack.pop() {
+    let mut stack = vec![(None, Task::Table(KeyPath::default(), document.as_table()))];
+    while let Some((span, task)) = stack.pop() {
         if walker.failed {
             return false;
+        }
+        if let Some(span) = span {
+            stack.push((None, Task::KeySpan(span, walker.out.accounted_blocks())));
         }
         walker.run(task, &mut stack);
     }
@@ -50,6 +57,7 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
     for (start, end) in scan_comments(text) {
         if let Some(body) = text.get(start + 1..end) {
             out.comment(body.trim(), start + 1, end, lines);
+            out.coverage.mark(start..start + 1);
         }
     }
     true
@@ -68,25 +76,28 @@ fn push_index(path: &KeyPath, index: usize) -> KeyPath {
 }
 
 impl<'a> Walker<'a> {
-    fn run(&mut self, task: Task<'a>, stack: &mut Vec<Task<'a>>) {
+    fn run(&mut self, task: Task<'a>, stack: &mut Work<'a>) {
         match task {
             Task::Table(mut path, table) => {
                 if path.is_empty() {
                     path.set_record(FieldRecordKind::Section, 0);
                 } else if let Some(span) = table.span() {
                     path.set_record(FieldRecordKind::Section, span.start);
+                    stack.push((None, Task::KeySpan(span, self.out.accounted_blocks())));
                 } else {
                     path.restore_record(None);
                 }
                 // 反着压，弹出来的顺序才与源文件一致（indexmap 保插入序）
                 for (key, item) in table.iter().collect::<Vec<_>>().into_iter().rev() {
                     let next = push_key(&path, key);
-                    match item {
-                        Item::Value(value) => stack.push(Task::Value(next, value)),
-                        Item::Table(sub) => stack.push(Task::Table(next, sub)),
-                        Item::ArrayOfTables(array) => stack.push(Task::ArrayOfTables(next, array)),
-                        Item::None => {}
-                    }
+                    // 用子树自己的计数判定键是否由叶子交代，不能借后续兄弟的块抵账。
+                    let task = match item {
+                        Item::Value(value) => Task::Value(next, value),
+                        Item::Table(sub) => Task::Table(next, sub),
+                        Item::ArrayOfTables(array) => Task::ArrayOfTables(next, array),
+                        Item::None => continue,
+                    };
+                    stack.push((table.key(key).and_then(toml_edit::Key::span), task));
                 }
             }
             Task::ArrayOfTables(path, array) => {
@@ -94,7 +105,7 @@ impl<'a> Walker<'a> {
                 for (i, item) in items.into_iter().enumerate().rev() {
                     let next = push_index(&path, i);
                     // 每个数组元素自己的表头注释在它的 decor 前缀里
-                    stack.push(Task::Table(next, item));
+                    stack.push((None, Task::Table(next, item)));
                 }
             }
             Task::Value(mut path, value) => {
@@ -108,7 +119,10 @@ impl<'a> Walker<'a> {
                             path.set_record(FieldRecordKind::Object, span.start);
                         }
                         for (key, inner) in inline.iter().collect::<Vec<_>>().into_iter().rev() {
-                            stack.push(Task::Value(push_key(&path, key), inner));
+                            stack.push((
+                                inline.key(key).and_then(toml_edit::Key::span),
+                                Task::Value(push_key(&path, key), inner),
+                            ));
                         }
                     }
                     Value::Array(array) => {
@@ -118,10 +132,15 @@ impl<'a> Walker<'a> {
                             if let Some(span) = inner.span() {
                                 next.set_record(FieldRecordKind::ArrayElement, span.start);
                             }
-                            stack.push(Task::Value(next, inner));
+                            stack.push((None, Task::Value(next, inner)));
                         }
                     }
                     _ => self.emit_value(&path, value),
+                }
+            }
+            Task::KeySpan(span, before) => {
+                if self.out.accounted_blocks() > before {
+                    self.out.coverage.mark(span);
                 }
             }
         }

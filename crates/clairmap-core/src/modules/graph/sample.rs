@@ -40,65 +40,7 @@ fn sample(engine: &Engine, operation: &str) -> Value {
     let doc = note::add_note(&session, body, &Default::default())
         .expect("图谱示例文档")
         .document_id;
-    let sha = "4".repeat(64);
-    let blocks = body
-        .lines()
-        .enumerate()
-        .map(|(i, text)| {
-            let locator = Locator {
-                line_start: Some(i as u32 + 1),
-                line_end: Some(i as u32 + 1),
-                ..Locator::default()
-            };
-            AcceptedBlock {
-                index: i as u32,
-                id: block_id(&sha, "clairmap.text@1", &locator_jcs(&locator), 0),
-                parent: None,
-                kind: BlockKind::Paragraph,
-                text: text.into(),
-                locator,
-                hidden: None,
-                origin: TextOrigin::Native,
-                confidence: None,
-            }
-        })
-        .collect::<Vec<_>>();
-    let model_block = blocks[3].id.clone();
-    let mut staged = StagedIr {
-        head: AcceptedHead {
-            sha256: sha,
-            size: body.len() as u64,
-            detected: "text".into(),
-            declared_extension: Some("txt".into()),
-            extension_mismatch: false,
-            encoding: None,
-            parser: ParserInfo {
-                id: "clairmap.text".into(),
-                version: "1".into(),
-            },
-        },
-        quality: Vec::new(),
-        stats: DoneStats {
-            blocks: 4,
-            ..Default::default()
-        },
-        blocks: StagedBlocks::Memory(blocks),
-        children: Vec::new(),
-        external_refs: Vec::new(),
-    };
-    session
-        .db
-        .write(OpSpec::new(AuditAction::Parse, session.via), |tx| {
-            jobs::enqueue_once(tx, JobKind::Parse, &doc, 1)?;
-            let task = jobs::latest_task_of(&tx.query_view(), JobKind::Parse, &doc)?
-                .ok_or_else(|| SqlError::row_shape(0))?;
-            let claimed = jobs::claim(tx, &task.task_id, "fixture-parse")?
-                .ok_or_else(|| SqlError::row_shape(0))?;
-            let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
-            jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
-            parse::commit_staged(tx, &claimed, &outcome, &mut staged)
-        })
-        .expect("提交示例 IR");
+    let model_block = stage_sample_text(&session, &doc, body, "4".repeat(64));
     let extracted = engine
         .run_command("extract.run", json!({}))
         .expect("抽取图谱示例");
@@ -193,4 +135,83 @@ fn sample(engine: &Engine, operation: &str) -> Value {
         "select-mention" | "selection" => json!({"mention":mention}),
         _ => unreachable!("未知示例动作"),
     }
+}
+
+pub(crate) fn stage_fixture_note(engine: &Engine, doc: &str, body: &str) {
+    use sha2::{Digest, Sha256};
+
+    let runtime = engine.runtime().expect("初始化图谱夹具");
+    let session =
+        project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+            .expect("打开测试项目");
+    let sha = crate::infra::db::hex_lower(&Sha256::digest(body.as_bytes()));
+    stage_sample_text(&session, doc, body, sha);
+}
+
+fn stage_sample_text(
+    session: &project::ProjectSession,
+    doc: &str,
+    body: &str,
+    sha: String,
+) -> String {
+    let blocks = body
+        .lines()
+        .enumerate()
+        .map(|(i, text)| {
+            let locator = Locator {
+                line_start: Some(i as u32 + 1),
+                line_end: Some(i as u32 + 1),
+                ..Locator::default()
+            };
+            AcceptedBlock {
+                index: i as u32,
+                id: block_id(&sha, "clairmap.text@1", &locator_jcs(&locator), 0),
+                parent: None,
+                kind: BlockKind::Paragraph,
+                text: text.into(),
+                locator,
+                hidden: None,
+                origin: TextOrigin::Native,
+                confidence: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    let last_block = blocks.last().expect("夹具需有正文").id.clone();
+    let block_count = blocks.len() as u32;
+    let mut staged = StagedIr {
+        head: AcceptedHead {
+            sha256: sha,
+            size: body.len() as u64,
+            detected: "text".into(),
+            declared_extension: Some("txt".into()),
+            extension_mismatch: false,
+            encoding: None,
+            parser: ParserInfo {
+                id: "clairmap.text".into(),
+                version: "1".into(),
+            },
+        },
+        quality: Vec::new(),
+        stats: DoneStats {
+            blocks: block_count,
+            ..Default::default()
+        },
+        blocks: StagedBlocks::Memory(blocks),
+        children: Vec::new(),
+        external_refs: Vec::new(),
+    };
+    session
+        .db
+        .write(OpSpec::new(AuditAction::Parse, session.via), |tx| {
+            jobs::enqueue_once(tx, JobKind::Parse, doc, 1)?;
+            let task = jobs::latest_task_of(&tx.query_view(), JobKind::Parse, doc)?
+                .ok_or_else(|| SqlError::row_shape(0))?;
+            let claimed = jobs::claim(tx, &task.task_id, "fixture-parse")?
+                .ok_or_else(|| SqlError::row_shape(0))?;
+            let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
+            jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
+            parse::commit_staged(tx, &claimed, &outcome, &mut staged)
+        })
+        .expect("提交示例 IR");
+    last_block
 }

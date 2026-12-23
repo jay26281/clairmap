@@ -10,10 +10,14 @@ use super::{Error, decision, run::snapshot_error, store};
 use crate::{
     infra::{
         crypto::keystore::{ClientIdentity, Secret32},
-        db::Query,
+        db::{Query, SqlError},
         ids::HmacIds,
     },
-    modules::{extract, ingest, parse, resolve::Snapshot},
+    modules::{
+        extract, ingest, parse,
+        resolve::{ReadError, Snapshot},
+        search::location::MentionAvailability,
+    },
     risk_read,
 };
 
@@ -46,6 +50,8 @@ impl Filter {
 
 pub(crate) struct ReadContext<'a, 'view, 'db> {
     pub graph: &'a Snapshot<'view, 'db>,
+    global: &'a Query<'a>,
+    mention_availability: MentionAvailability<'a, 'view, 'db>,
     pub ids: &'a HmacIds,
     pub project: &'a str,
     pub fingerprint: &'a str,
@@ -56,6 +62,7 @@ pub(crate) struct ReadContext<'a, 'view, 'db> {
 impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
     pub fn new(
         graph: &'a Snapshot<'view, 'db>,
+        global: &'a Query<'a>,
         ids: &'a HmacIds,
         project: &'a str,
         fingerprint: &'a str,
@@ -63,6 +70,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
     ) -> Result<Self, Error> {
         Ok(Self {
             graph,
+            global,
+            mention_availability: MentionAvailability::new(graph, global),
             ids,
             project,
             fingerprint,
@@ -73,39 +82,41 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
 
     pub fn coverage(&self) -> Result<FindingCoverage, Error> {
         let view = self.graph.view;
+        let projection = self.graph.projection().state;
         let state = store::state(view)?;
+        let approved = state.approved(self.fingerprint);
+        let (_, failed) = store::pending_counts(view)?;
+        let due = store::due(view, approved)?;
+        let work = if due {
+            super::pipeline::pending_work(view, self.global, approved, self.fingerprint)?
+        } else {
+            Default::default()
+        };
+        let upstream = work.waiting_document_count();
         let stale_findings = store::stale(view, self.fingerprint)?;
-        let (pending, failed) = store::pending_counts(view)?;
-        let risk = if state
-            .target_fingerprint
-            .as_deref()
-            .is_some_and(|fp| fp != self.fingerprint)
-        {
-            RiskCoverage::RulesChanged
-        } else if pending + failed > 0 {
+        let risk = if due || failed != 0 {
             RiskCoverage::Pending
         } else {
-            match state.fingerprint {
-                None if ingest::search_document_count_after(view, "")? > 0 => {
-                    RiskCoverage::BackfillRequired
-                }
-                Some(fp) if fp != self.fingerprint || stale_findings > 0 => {
-                    RiskCoverage::RulesChanged
-                }
-                Some(_)
-                    if state.graph_generation != i64::try_from(self.graph.generation).ok()
-                        || self.graph.projection().state
-                            != clairmap_contracts::entity::ProjectionState::Current =>
-                {
-                    RiskCoverage::Pending
-                }
-                _ => RiskCoverage::Current,
+            // 图谱已追平且无可运行资料时，失效的资料已经过风险随动。
+            // 图谱正在换版时仍逐份核对，旧摘要可能尚未撤下。
+            let backfill = if projection == clairmap_contracts::entity::ProjectionState::Current {
+                crate::modules::graph::published_risk_count(view)? > store::indexed_count(view)?
+            } else {
+                super::pipeline::status_for(view, self.fingerprint)?.backfill != 0
+            };
+            if backfill || state.project_pii_recheck {
+                RiskCoverage::BackfillRequired
+            } else if stale_findings != 0 {
+                RiskCoverage::RulesChanged
+            } else {
+                RiskCoverage::Current
             }
         };
         Ok(FindingCoverage {
-            projection: self.graph.projection().state,
+            projection,
             risk,
-            pending_documents: pending,
+            pending_documents: work.ready_documents,
+            waiting_upstream: (upstream != 0).then_some(upstream),
             stale_findings,
         })
     }
@@ -173,6 +184,12 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         if next_cursor.is_some() && next_cursor.as_deref() == cursor {
             return Err(Error::ListCursorStalled);
         }
+        let ids = rows
+            .iter()
+            .filter(|row| row.anchor.kind == AnchorKind::Entity)
+            .map(|row| row.anchor.key.as_str())
+            .collect::<Vec<_>>();
+        crate::modules::resolve::prime_risk_labels(self.graph, &ids).map_err(snapshot_error)?;
         let items = rows
             .iter()
             .map(|row| self.summary(row, None))
@@ -214,7 +231,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
     fn entity_label(
         &self,
         id: &str,
-    ) -> Result<Option<clairmap_contracts::entity::EntitySummary>, Error> {
+    ) -> Result<Option<clairmap_contracts::relation::RelationEndpoint>, Error> {
         risk_read::entity_label(self.graph, id).map_err(snapshot_error)
     }
 
@@ -232,20 +249,15 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         history: Option<&[FindingDecisionHistory]>,
     ) -> Result<(FindingItem, Option<String>), Error> {
         let owned;
-        let history = match history {
-            Some(history) => history,
-            None => {
-                owned = decision::history(self.graph.view, self.project, &row.id, self.signer)?;
-                &owned
+        let latest = match history {
+            Some(history) => history.first(),
+            None if row.has_decision => {
+                owned = decision::latest(self.graph.view, self.project, &row.id, self.signer)?;
+                owned.as_ref()
             }
+            None => None,
         };
-        let states = decision::display(
-            self.graph.view,
-            &row.id,
-            row.active,
-            history.first(),
-            &self.today,
-        )?;
+        let states = decision::display(self.graph.view, &row.id, row.active, latest, &self.today)?;
         let payload = row.payload()?;
         let subject = match row.anchor.kind {
             AnchorKind::Entity => {
@@ -377,10 +389,27 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         }
     }
 
+    pub(super) fn evidence_details<'e>(
+        &self,
+        evidence: impl Iterator<Item = &'e FindingEvidence>,
+    ) -> Result<extract::MentionDetailPage<'view, 'db>, Error> {
+        let mut ids = evidence
+            .filter(|evidence| !evidence.unavailable && !evidence.retired)
+            .filter_map(|evidence| match &evidence.reference {
+                EvidenceRef::Mention { mention_id, .. } => Some(mention_id.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(extract::MentionDetailPage::new(self.graph.view, &ids)?)
+    }
+
     pub(super) fn verify_evidence(
         &self,
         evidence: &mut FindingEvidence,
         created: i64,
+        details: &extract::MentionDetailPage<'_, '_>,
     ) -> Result<(), Error> {
         evidence.first_seen = Some(decision::time(created)?);
         let view = self.graph.view;
@@ -393,7 +422,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 revision,
             } => {
                 let packed = revision.hlc.pack().map_err(|_| Error::Integrity)?;
-                let location = extract::evidence_location(view, mention_id)?;
+                let location = self.graph.mention(mention_id).map_err(snapshot_error)?;
                 if let Some(loc) = location.as_ref().filter(|loc| {
                     i64::try_from(loc.revision).ok() == Some(packed)
                         && loc.revision_by == revision.client_id
@@ -405,7 +434,19 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                         return Err(Error::Integrity);
                     }
                     evidence.retired |= loc.retired;
-                    parse::current_ir(view, document_id)?.is_none_or(|_| evidence.retired)
+                    if evidence.retired || evidence.unavailable {
+                        true
+                    } else {
+                        match self.mention_availability.check(mention_id, loc, details) {
+                            Ok(available) => !available,
+                            // 定位预算属单条证据，超限时保留同一批的其余证据。
+                            Err(ReadError::Budget) => true,
+                            Err(ReadError::Sql(sql)) if sql == SqlError::row_shape(0) => {
+                                return Err(Error::Integrity);
+                            }
+                            Err(error) => return Err(snapshot_error(error)),
+                        }
+                    }
                 } else {
                     true
                 }
@@ -445,14 +486,29 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         } else {
             None
         };
+        let details = self.evidence_details(page.iter().map(|(_, evidence, _)| evidence))?;
         let evidence = page
             .into_iter()
             .map(|(_, mut item, first)| {
-                self.verify_evidence(&mut item, first)?;
+                self.verify_evidence(&mut item, first, &details)?;
                 Ok(item)
             })
             .collect::<Result<_, Error>>()?;
         let payload = row.payload()?;
+        let related = store::related(view, &row)?;
+        let labels: Vec<_> = std::iter::once(&row)
+            .chain(&related)
+            .filter(|item| item.anchor.kind == AnchorKind::Entity)
+            .map(|item| item.anchor.key.as_str())
+            .chain(
+                payload
+                    .impact
+                    .iter()
+                    .filter(|item| item.entity_type.is_some())
+                    .map(|item| item.id.as_str()),
+            )
+            .collect();
+        crate::modules::resolve::prime_risk_labels(self.graph, &labels).map_err(snapshot_error)?;
         let mut impact = Vec::new();
         let mut non_client_impact = Vec::new();
         for reference in payload.impact {
@@ -471,7 +527,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         }
         let decisions = decision::history(view, self.project, &row.id, self.signer)?;
         let summary = self.summary(&row, Some(&decisions))?;
-        let related = store::related(view, &row)?
+        let related = related
             .iter()
             .map(|r| self.summary(r, None))
             .collect::<Result<_, _>>()?;
@@ -519,37 +575,42 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             (count > 0).then_some(FindingCount { code: band, count })
         })
         .collect();
-        let excluded = store::exclusions(
-            self.graph.view,
-            filter.doc.as_deref(),
-            filter.entity.as_deref(),
-        )?
-        .into_iter()
-        .map(|(code, count)| FindingCount { code, count })
-        .collect();
+        let complete = !store::state(self.graph.view)?.project_pii_recheck;
+        let excluded = if complete {
+            store::exclusions(
+                self.graph.view,
+                filter.doc.as_deref(),
+                filter.entity.as_deref(),
+            )?
+            .into_iter()
+            .map(|(code, count)| FindingCount { code, count })
+            .collect()
+        } else {
+            Vec::new()
+        };
         Ok(FindingStats {
             by_type: group(&counts, |row| row.kind),
             by_severity: group(&counts, |row| severity(row.severity)),
             by_band,
             by_state: group(&counts, |row| row.state),
             excluded,
+            exclusions_complete: (!complete).then_some(false),
             coverage: self.coverage()?,
         })
     }
 
-    pub fn marks(&self, ids: &[String], document: bool) -> Result<FindingMarks, Error> {
-        let all = store::marks(self.graph.view, ids, document)?;
+    pub fn marks(view: &Query<'_>, ids: &[String], document: bool) -> Result<FindingMarks, Error> {
+        let mut by_id: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for (id, level, count) in store::marks(view, ids, document)? {
+            by_id.entry(id).or_default().push(FindingCount {
+                code: severity(level),
+                count,
+            });
+        }
         let items = ids
             .iter()
             .map(|id| {
-                let by_severity: Vec<_> = all
-                    .iter()
-                    .filter(|(key, ..)| key == id)
-                    .map(|(_, level, count)| FindingCount {
-                        code: severity(*level),
-                        count: *count,
-                    })
-                    .collect();
+                let by_severity = by_id.get(id).cloned().unwrap_or_default();
                 FindingMark {
                     id: id.clone(),
                     highest: by_severity.iter().map(|row| row.code).max(),
@@ -558,6 +619,10 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             })
             .collect();
         Ok(FindingMarks { items })
+    }
+
+    pub fn entity_marks(&self, ids: &[String]) -> Result<FindingMarks, Error> {
+        Self::marks(self.graph.view, ids, false)
     }
 
     pub fn document_id(&self, id: &str) -> Result<String, Error> {
@@ -666,14 +731,16 @@ mod tests {
                     .db
                     .read(|view| {
                         graph::with_snapshot(view, global, |graph| {
-                            let ctx = ReadContext {
+                            let mut ctx = ReadContext::new(
                                 graph,
-                                ids: &hmac_ids,
-                                project: &session.id,
-                                fingerprint: "test",
-                                signer: &runtime.client,
-                                today: "2026-01-01".into(),
-                            };
+                                global,
+                                &hmac_ids,
+                                &session.id,
+                                "test",
+                                &runtime.client,
+                            )
+                            .unwrap();
+                            ctx.today = "2026-01-01".into();
                             assert_cursor_pages(&ctx, &ids);
                             Ok(())
                         })

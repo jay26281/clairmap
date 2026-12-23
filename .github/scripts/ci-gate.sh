@@ -60,6 +60,235 @@ judge() {
   return "$failed"
 }
 
+# needs.test.result 只汇总已创建的片。自测也核对矩阵完整性和测试步骤。
+self_test_matrix() {
+  python3 -I - "$(dirname -- "${BASH_SOURCE[0]}")/../workflows/ci.yml" <<'PY'
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+
+workflow_path = Path(sys.argv[1]).resolve()
+workflow = workflow_path.read_text(encoding="utf-8")
+jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S))
+test_job = jobs.get("test", "")
+# 矩阵由三个 JSON 分支定义，gate 使用行内 needs。
+matrix = re.search(
+    r"^ +include: \$\{\{ fromJSON\(github\.event_name == 'pull_request'\s+"
+    r"&& '(\[[^']+\])'\s+\|\| github\.event_name == 'push'\s+"
+    r"&& '(\[[^']+\])'\s+\|\| '(\[[^']+\])'\) \}\}$",
+    test_job,
+    re.M,
+)
+gate = re.search(r"^ +needs: \[([^\]]*)\]$", jobs.get("gate", ""), re.M)
+if matrix is None or gate is None:
+    sys.exit("自测不符：无法读取 ci.yml 的 test 矩阵或 gate.needs")
+
+expected = {
+    "pull_request": {"ubuntu-24.04": 2, "windows-2022": 4},
+    "push": {"ubuntu-22.04": 4, "ubuntu-24.04": 4, "windows-2022": 4},
+    "workflow_dispatch": {"ubuntu-24.04": 4, "windows-2022": 4},
+}
+rows = {
+    event: json.loads(encoded)
+    for event, encoded in zip(expected, matrix.groups(), strict=True)
+}
+needs = {job.strip() for job in gate[1].split(",")}
+
+
+def matrix_error(rows, needs):
+    if "test" not in needs:
+        return "gate.needs 缺少 test"
+    for event, platforms in expected.items():
+        required = Counter(
+            (os, k, n) for os, n in platforms.items() for k in range(1, n + 1)
+        )
+        actual = Counter((row["os"], row["k"], row["n"]) for row in rows[event])
+        if actual != required:
+            return f"{event} 缺少 {list((required - actual).elements())}，多出 {list((actual - required).elements())}"
+    return None
+
+
+def test_commands(job):
+    for step in re.findall(r"^      - (.*?)(?=^      - |\Z)", job, re.M | re.S):
+        command = re.search(r"^(?:        )?run: (cargo xtask ci(?=[ \t]|$)[^\n]*)$", step, re.M)
+        if command:
+            yield step, command[1]
+
+
+def test_step_error(job):
+    commands = list(test_commands(job))
+    if len(commands) != 1:
+        return "test 矩阵必须恰好有一个 cargo xtask ci 步骤"
+    step, command = commands[0]
+    condition = re.search(r"^(?:        )?if:[ \t]*(.*)$", step, re.M)
+    if condition and not re.fullmatch(r"\s*(?:success\(\)|\$\{\{\s*success\(\)\s*\}\})\s*", condition[1]):
+        return "cargo xtask ci 步骤不得附加跳过条件"
+    shard_options = re.findall(r"(?:^|\s)--test-shard(?=\s|=|$)", command)
+    shard = re.search(
+        r"\s--test-shard\s+\$\{\{\s*format\(\s*'\{0\}/\{1\}'\s*,\s*matrix\.k\s*,\s*matrix\.n\s*\)"
+        r"\s*\}\}(?=\s|$)",
+        command,
+    )
+    if len(shard_options) != 1 or not shard:
+        return "cargo xtask ci 必须用 --test-shard 传入本片的 matrix.k/matrix.n"
+    return None
+
+
+if error := matrix_error(rows, needs):
+    sys.exit(f"自测不符：{error}")
+if error := test_step_error(test_job):
+    sys.exit(f"自测不符：{error}")
+pr = rows["pull_request"]
+middle = {"os": "windows-2022", "k": 3, "n": 4}
+missing = [row for row in pr if row != middle]
+duplicate = missing + [{"os": "windows-2022", "k": 2, "n": 4}]
+for label, trial, trial_needs in [
+    ("少了中间一片", {**rows, "pull_request": missing}, needs),
+    ("有重复片", {**rows, "pull_request": duplicate}, needs),
+    ("gate.needs 缺少 test", rows, needs - {"test"}),
+]:
+    if matrix_error(trial, trial_needs) is None:
+        sys.exit(f"自测不符：{label} 应当失败")
+_, ci_command = next(test_commands(test_job))
+run_line = f"run: {ci_command}"
+for label, replacement in [
+    ("测试步骤跳过第三片", f"if: matrix.k != 3\n        {run_line}"),
+    ("测试步骤传入固定片号", run_line.replace("matrix.k", "1")),
+]:
+    if test_step_error(test_job.replace(run_line, replacement, 1)) is None:
+        sys.exit(f"自测不符：{label} 应当失败")
+print(f"矩阵自测通过（{len(rows)} 个事件、{sum(map(len, rows.values()))} 个分片、5 个反例）")
+
+# 只为新测试发用时表提示。名称已经命中一个组时，照常分给该组。
+rust_noise = re.compile(
+    r'//[^\n]*|/\*|r(?P<hashes>#{0,255})"[\s\S]*?"(?P=hashes)'
+    r'|"(?:\\[\s\S]|[^"\\])*"'
+    r"|'(?:\\(?:u\{[^}]*\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])'"
+)
+block_comment = re.compile(r"/\*|\*/")
+rust_structure = re.compile(
+    r"#\[(?:\w+::)*test(?:\([^\n]*\))?\]\s*"
+    r"(?:#\[[^\n]*\]\s*)*"
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?P<test>(?:r#)?\w+)\b"
+    r"|\bmod\s+(?P<module>(?:r#)?\w+)\s*\{"
+    r"|(?P<open>\{)|\}",
+    re.M,
+)
+
+
+def rust_code(source):
+    # 去掉注释与字面量里的大括号，保留属性之间的换行。
+    parts = []
+    offset = 0
+    while match := rust_noise.search(source, offset):
+        end = match.end()
+        if match[0] == "/*":
+            depth = 1
+            for delimiter in block_comment.finditer(source, end):
+                depth += 1 if delimiter[0] == "/*" else -1
+                if depth == 0:
+                    end = delimiter.end()
+                    break
+            else:
+                end = len(source)
+        parts.extend((source[offset:match.start()], re.sub(r"[^\n]", " ", source[match.start():end])))
+        offset = end
+    parts.append(source[offset:])
+    return "".join(parts)
+
+
+def rust_test_names(source):
+    scopes, names = [], set()
+    for token in rust_structure.finditer(rust_code(source)):
+        if module := token["module"]:
+            scopes.append(module.removeprefix("r#"))
+        elif token["open"]:
+            scopes.append(None)
+        elif test := token["test"]:
+            names.add("::".join([scope for scope in scopes if scope] + [test.removeprefix("r#")]))
+        elif scopes:
+            scopes.pop()
+    return names
+
+
+def new_unmeasured_tests(path, before, after, table):
+    added = rust_test_names(after) - rust_test_names(before)
+    recorded = table["measured_tests"].get(path, {})
+    return {(path, name) for name in added - recorded.keys()}
+
+
+sample_path = "crates/example/src/tests.rs"
+sample = "mod previous { #[test] fn check_value() {} }\n"
+sample_after = sample + """
+/* { /* } */ } */
+mod other {
+    const FIXTURE: &str = r#"{ #[test] fn false_positive() {}"#;
+    #[test]
+    #[cfg(unix)]
+    fn ingest() {}
+}
+mod next { #[test] fn check_value() {} }
+"""
+sample_table = {
+    "filters": {"linux_full": [["modules::ingest"]]},
+    "measured_tests": {"crates/another/src/tests.rs": {"next::check_value": 1.0}},
+}
+expected_new = {(sample_path, "other::ingest"), (sample_path, "next::check_value")}
+if new_unmeasured_tests(sample_path, sample, sample_after, sample_table) != expected_new:
+    sys.exit("自测不符：应提醒 other::ingest 和 next::check_value，不应误读注释和字面量")
+sample_table["measured_tests"][sample_path] = {"next::check_value": 1.0}
+if new_unmeasured_tests(sample_path, sample, sample_after, sample_table) != {(sample_path, "other::ingest")}:
+    sys.exit("自测不符：只有同文件同模块的同名逐例记录可以免除提醒")
+print("新增测试提醒自测通过（模块过滤与逐例记录按文件区分）")
+
+
+def shard_warning(message):
+    escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::warning title=分片用时表::{escaped}")
+
+if base := os.environ.get("SHARD_DIFF_BASE"):
+    root = workflow_path.parents[2]
+    if not base.strip("0"):
+        base = "origin/main"
+
+    def git_output(description, *args):
+        try:
+            proc = subprocess.run(
+                ["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
+            )
+            if proc.returncode == 0:
+                return proc.stdout
+        except (OSError, UnicodeError):
+            pass
+        shard_warning(f"Git 读取{description}失败，新增测试提醒未完成。")
+        return None
+
+    table = tomllib.loads((root / "xtask/test-shards.toml").read_text(encoding="utf-8"))
+    changed = git_output(
+        "变更文件", "diff", "--name-status", "--no-renames", "--diff-filter=AMT",
+        "-z", base, "HEAD", "--", "crates", "xtask",
+    )
+    unmeasured = set()
+    if changed:
+        fields = changed.removesuffix("\0").split("\0")
+        for status, path in zip(fields[::2], fields[1::2], strict=True):
+            if not path.endswith(".rs"):
+                continue
+            before = "" if status == "A" else git_output(f"基线文件 {path}", "show", f"{base}:{path}")
+            after = git_output(f"当前文件 {path}", "show", f"HEAD:{path}")
+            if before is not None and after is not None:
+                unmeasured.update(new_unmeasured_tests(path, before, after, table))
+    if unmeasured:
+        names = "、".join(f"{path}::{name}" for path, name in sorted(unmeasured)[:8])
+        shard_warning(f"新增 {len(unmeasured)} 条未逐例定权的测试（{names}）。按名称规则定片，请核对耗时并更新分配表。")
+PY
+}
+
 # 自测：每一行是“期望（pass / fail）| 事件 | docs_only | gui_only | 各任务的结果”。
 self_test() {
   local cases=(
@@ -74,6 +303,7 @@ self_test() {
     "pass|workflow_dispatch|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=success supply-chain=success"
     # 任何一个失败或被取消
     "fail|pull_request|false|false|changes=success docs-checks=skipped test=failure sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=success"
+    "fail|workflow_dispatch|false|false|changes=success docs-checks=skipped test=cancelled sandbox-matrix=success windows-2022-checks=success supply-chain=success"
     "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=success windows-2022-checks=failure supply-chain=success"
     "fail|push|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=cancelled windows-2022-checks=success supply-chain=success"
     "fail|pull_request|false|false|changes=success docs-checks=skipped test=success sandbox-matrix=skipped windows-2022-checks=skipped supply-chain=failure"
@@ -119,6 +349,7 @@ self_test() {
     return 1
   fi
   echo "自测通过（${#cases[@]} 例）"
+  self_test_matrix
 }
 
 if [ "${1:-}" = --self-test ]; then

@@ -286,6 +286,39 @@ fn target_key<Error>(
     Ok(hex_prefix(&digest))
 }
 
+pub(super) fn input_target_key<Error>(
+    hmac: &super::FindingHmac<'_, Error>,
+    document: &str,
+    structural: Option<K>,
+    target: &str,
+) -> Result<String, Error> {
+    target_key(
+        hmac,
+        document,
+        structural,
+        host(target, structural).as_deref(),
+    )
+}
+
+pub(super) fn mention_target_key<'a, Error>(
+    index: &Index<'a>,
+    mention: Mention<'a>,
+    hmac: &super::FindingHmac<'_, Error>,
+) -> Result<Option<String>, Error> {
+    if !matches!(mention.kind, E::Url | E::Domain | E::FileShare) {
+        return Ok(None);
+    }
+    let structural = index.property(mention, "ref_kind").and_then(mention_ref);
+    if structural.is_none() && mention.kind == E::FileShare {
+        return Ok(None);
+    }
+    mention
+        .value
+        .or_else(|| index.entity(entity_key(mention))?.value)
+        .map(|value| input_target_key(hmac, mention.document, structural, value))
+        .transpose()
+}
+
 type Group<'a> = (Candidate<'a>, bool);
 
 fn collect<'a, Error>(

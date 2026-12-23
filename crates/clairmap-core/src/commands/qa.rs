@@ -41,6 +41,8 @@ const ASK_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
     CONVERSATION,
     ArgSpec::flag("stdin", "从标准输入读取 UTF-8 问题"),
+    super::entity::CURRENT,
+    super::split_confirmation::ARG,
     ArgSpec::option("retry", "轮ID", "使用原轮的问题与上下文边界"),
     ArgSpec::option("config", "名称", "模型配置名"),
     ArgSpec::option(
@@ -120,7 +122,7 @@ fn ask() -> CommandSpec {
     let mut spec = CommandSpec::engine_with_stream(
         "qa.ask",
         "提问或重新生成一轮回答",
-        ask::validate,
+        ask::preflight,
         &[],
         ask::run,
     )
@@ -146,6 +148,7 @@ fn ask() -> CommandSpec {
 fn ask_cli_schema(schema: &mut Value) {
     let properties = schema["properties"].as_object_mut().expect("问答参数字段");
     properties.remove("question");
+    properties.remove("expected_model");
     let retry = properties.remove("retry_of").expect("重跑轮次字段");
     properties.insert("retry".into(), retry);
     properties.insert("stdin".into(), json!({"type": "boolean"}));

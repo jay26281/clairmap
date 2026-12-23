@@ -9,6 +9,8 @@ use serde::de::DeserializeOwned;
 use super::read::{MAX_SCAN, MAX_SUPPORTS, Support, full_id, sources};
 use crate::infra::db::{Query, Row, SqlError, parse_enum};
 
+pub(super) mod split_successor;
+
 pub(super) struct Basis {
     pub(super) member: EntityMember,
     pub(super) canonical_id: String,
@@ -181,6 +183,182 @@ pub(super) fn live_supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Sup
         ),
         &[canonical.into(), (MAX_SUPPORTS + 1).into()],
         support,
+    )
+}
+
+pub(super) fn risk_supports(
+    view: &Query<'_>,
+    doc: &str,
+) -> Result<Vec<(String, EntityType, Support)>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {SUPPORT},s.effective_entity_id,e.entity_type
+         FROM ers_entity_mention s INDEXED BY ers_entity_mention_document
+         JOIN ers_entity e ON e.id=s.effective_entity_id
+         WHERE s.document_id=?1 AND s.deleted=0 ORDER BY s.effective_entity_id"
+        ),
+        &[doc.into()],
+        |r| Ok((r.get_text(10)?, code(r, 11)?, support(r)?)),
+    )
+}
+
+pub(crate) struct RiskMember {
+    pub(crate) canonical: String,
+    pub(crate) state: Status,
+    pub(crate) member: EntityMember,
+    pub(crate) edited_account: bool,
+}
+
+// 新分区、曾搬出支持的基础成员和人工合并的目标，都可能使原规范值与现证据分开。
+// 保留已退役的搬移槽作为标记，避免最后一条支持退役后重新采用旧值。
+const RISK_EDITED_MEMBER: &str = "e.identity_kind='manual_partition' OR (
+    EXISTS(SELECT 1 FROM ers_decision WHERE kind='split') AND EXISTS(
+        SELECT 1 FROM ers_entity_mention s
+        WHERE s.basis_entity_id=e.id AND s.partition_entity_id IS NOT NULL
+    )) OR (
+    EXISTS(SELECT 1 FROM ers_decision WHERE kind='merge') AND EXISTS(
+        SELECT 1 FROM ers_decision d INDEXED BY ers_decision_entity
+        WHERE d.target_entity_id=e.id AND d.kind='merge'
+    ))";
+
+pub(super) fn risk_members(view: &Query<'_>, ids: &str) -> Result<Vec<RiskMember>, SqlError> {
+    view.query_all(
+        &format!("SELECT e.id,e.entity_type,e.identity_kind,e.canon_v,e.label,e.normalized,e.deleted,c.id,c.state,
+             CASE WHEN c.entity_type='account' AND c.state!='rejected'
+                  AND ({RISK_EDITED_MEMBER}) THEN 1 ELSE 0 END
+         FROM json_each(?1) j CROSS JOIN ers_entity c ON c.id=j.value AND c.canonical_id=c.id
+         CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=c.id"),
+        &[ids.into()],
+        |r| Ok(RiskMember { canonical: r.get_text(7)?, state: code(r, 8)?, member: member(r)?, edited_account: r.get_i64(9)? != 0 }),
+    )
+}
+
+/// 资料的风险依赖索引可能仍登记着合拆前的成员 ID。
+pub(super) fn risk_edited_accounts(view: &Query<'_>, ids: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        &format!(
+            "WITH edited AS (
+            SELECT DISTINCT c.canonical_id FROM json_each(?1) j
+            CROSS JOIN ers_entity c ON c.id=j.value
+            WHERE c.entity_type='account'
+              AND EXISTS(SELECT 1 FROM ers_decision WHERE kind IN ('merge','split'))
+              AND EXISTS(SELECT 1 FROM ers_entity e INDEXED BY ers_entity_canonical
+                         WHERE e.canonical_id=c.canonical_id AND ({RISK_EDITED_MEMBER}))
+         ) SELECT m.id FROM edited c
+         CROSS JOIN ers_entity m INDEXED BY ers_entity_canonical ON m.canonical_id=c.canonical_id"
+        ),
+        &[ids.into()],
+        |row| row.get_text(0),
+    )
+}
+
+#[derive(Clone, Default)]
+pub(super) struct RiskSupportPosition {
+    pub(super) account: String,
+    pub(super) document: String,
+    pub(super) mention: String,
+    role: String,
+    basis: String,
+}
+
+pub(super) struct RiskSupportSlot {
+    pub(super) position: RiskSupportPosition,
+    pub(super) member: String,
+    pub(super) generation: u32,
+    pub(super) revision: u64,
+    pub(super) revision_by: Option<String>,
+    pub(super) ingest_hlc: Option<i64>,
+}
+
+/// 按活跃支持索引分页。页键包含原始支持槽的全部排序字段。
+pub(super) fn risk_account_supports(
+    view: &Query<'_>,
+    ids: &str,
+    after: &RiskSupportPosition,
+    limit: u32,
+) -> Result<Vec<RiskSupportSlot>, SqlError> {
+    view.query_all(
+        "SELECT s.effective_entity_id,s.document_id,s.mention_id,s.support_role,s.basis_entity_id,
+                coalesce(s.partition_entity_id,s.basis_entity_id),s.evidence_generation,
+                s.payload_revision,s.payload_revision_by,s.ingest_hlc
+         FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
+         WHERE s.effective_entity_id IN (SELECT value FROM json_each(?1)) AND s.deleted=0
+           AND (s.effective_entity_id,s.document_id,s.mention_id,s.support_role,s.basis_entity_id)
+                > (?2,?3,?4,?5,?6)
+         ORDER BY s.effective_entity_id,s.document_id,s.mention_id,s.support_role,s.basis_entity_id
+         LIMIT ?7",
+        &[
+            ids.into(),
+            after.account.as_str().into(),
+            after.document.as_str().into(),
+            after.mention.as_str().into(),
+            after.role.as_str().into(),
+            after.basis.as_str().into(),
+            limit.into(),
+        ],
+        |row| {
+            let position = RiskSupportPosition {
+                account: row.get_text(0)?,
+                document: row.get_text(1)?,
+                mention: row.get_text(2)?,
+                role: row.get_text(3)?,
+                basis: row.get_text(4)?,
+            };
+            if !full_id(&position.document, "doc_")
+                || !full_id(&position.mention, "men_")
+                || !super::read::valid_role(&position.role)
+            {
+                return Err(SqlError::row_shape(1));
+            }
+            Ok(RiskSupportSlot {
+                position,
+                member: row.get_text(5)?,
+                generation: u32::try_from(row.get_i64(6)?).map_err(|_| SqlError::row_shape(6))?,
+                revision: u64::try_from(row.get_i64(7)?).map_err(|_| SqlError::row_shape(7))?,
+                revision_by: row.get_opt_text(8)?,
+                ingest_hlc: row.get_opt_i64(9)?,
+            })
+        },
+    )
+}
+
+#[cfg(test)]
+pub(super) fn set_risk_support_fixture(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    retired: bool,
+    generation: u32,
+    revision_delta: i64,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE ers_entity_mention SET deleted=?2,evidence_generation=?3,
+                payload_revision=payload_revision+?4 WHERE document_id=?1",
+        &[
+            document.into(),
+            retired.into(),
+            generation.into(),
+            revision_delta.into(),
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn risk_legacy(view: &Query<'_>, ids: &str) -> Result<Vec<(String, String)>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT e.canonical_id,a.legacy_id
+         FROM json_each(?1) j CROSS JOIN ers_entity e INDEXED BY ers_entity_canonical ON e.canonical_id=j.value
+         CROSS JOIN ers_alias a ON a.basis_entity_id=e.id
+         WHERE a.deleted=0 AND a.legacy_id IS NOT NULL ORDER BY e.canonical_id,a.legacy_id",
+        &[ids.into()],
+        |r| Ok((r.get_text(0)?,r.get_text(1)?)),
+    )
+}
+
+pub(super) fn risk_rejected(view: &Query<'_>, ids: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT e.canonical_id FROM json_each(?1) j CROSS JOIN ers_entity e ON e.id=j.value
+         WHERE e.state='rejected'",
+        &[ids.into()], |r| r.get_text(0),
     )
 }
 

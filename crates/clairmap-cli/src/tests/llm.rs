@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "llm_template_drop.rs"]
+mod template_drop;
+
 // REQ: LLM-001
 // REQ: LOG-004
 // REQ: PLT-009
@@ -73,7 +76,7 @@ fn llm_006_cli_uses_the_interrupt_flag_and_returns_the_partial_report() {
 }
 
 #[test]
-fn sec_011_llm_001_cli_requires_confirmation_to_remove_a_config_or_revoke_the_dictionary() {
+fn sec_011_llm_001_cli_requires_confirmation_for_llm_destructive_commands() {
     let temp = TempDir::new("llm-confirm");
     let add = [
         "clairmap",
@@ -93,6 +96,7 @@ fn sec_011_llm_001_cli_requires_confirmation_to_remove_a_config_or_revoke_the_di
     for command in [
         &["clairmap", "llm", "config-remove", "fake"][..],
         &["clairmap", "llm", "dictionary-revoke"][..],
+        &["clairmap", "llm", "dictionary-undo-upgrade"][..],
     ] {
         let denied = clairmap_io(&temp, &no_terminal, &io, command);
         assert_eq!(denied.code, 2);
@@ -192,4 +196,55 @@ fn plt_018_llm_008_cli_renders_portable_advice_as_commands() {
             .all(|item| !item["message"].as_str().unwrap().contains("clairmap "))
     );
     assert!(extract.stderr.contains("clairmap extract status"));
+}
+
+#[test]
+fn llm_009_pause_receipts_and_help_explain_restart_from_zero() {
+    let job = serde_json::json!({
+        "job_id": "test-job", "document_id": "test-doc", "task":"block_extract",
+        "state":"queued", "priority":"normal", "config":"model",
+        "chunks_done":2, "chunks_total":3, "created_at":"2026-12-20T00:00:00Z"
+    });
+    let run = serde_json::json!({
+        "enqueued":1, "paused":true, "remaining":1,
+        "results":[{"job":job, "accepted":2, "rejected":0,"calls":2,"candidates":[]}]
+    });
+    let queue = serde_json::json!({"jobs":[job],"paused":true,"changed":1});
+    for (command, data) in [("llm.run", run), ("llm.queue-pause", queue)] {
+        let shown = crate::render::text(command, &data);
+        assert!(shown.contains("上次做了 2/3 块"));
+        assert!(shown.contains("从第 0 块重做"));
+    }
+    let temp = TempDir::new("llm-pause-help");
+    let help = plain(&temp, &["clairmap", "llm", "queue-pause", "--help"]);
+    assert!(help.stdout.contains("从第 0 块重做"));
+    assert!(crate::render::LLM_START_HINT.contains("从第 0 块重做"));
+    assert!(!crate::render::LLM_START_HINT.contains("已完成的块的结果保留"));
+}
+
+#[test]
+fn llm_009_run_text_shows_uncertain_and_withholds_failed_pass_count() {
+    let mut report = serde_json::json!({
+        "enqueued":1, "paused":false, "remaining":0,
+        "results":[{
+            "job": {
+                "job_id":"test-job", "document_id":"test-doc", "task":"hit_judge",
+                "state":"done", "priority":"normal", "config":"model",
+                "chunks_done":3, "chunks_total":3, "created_at":"2026-12-20T00:00:00Z"
+            },
+            "accepted":1, "rejected":1, "uncertain":1, "calls":3, "candidates":[]
+        }]
+    });
+    let shown = crate::render::text("llm.run", &report);
+    assert!(shown.contains("通过 1 条，拒绝 1 条，拿不准 1 条"));
+    assert!(shown.contains("通过＝判为真，拒绝＝疑似误报"));
+    assert!(!shown.contains("不等于判为真"));
+    report["results"][0]["job"]["task"] = serde_json::json!("block_extract");
+    let shown = crate::render::text("llm.run", &report);
+    assert!(shown.contains("通过指通过落地核对，不等于判为真"));
+    assert!(!shown.contains("疑似误报"));
+    report["results"][0]["job"]["state"] = serde_json::json!("failed");
+    let shown = crate::render::text("llm.run", &report);
+    assert!(shown.contains("失败，本轮未发布"));
+    assert!(!shown.contains("通过 1 条"));
 }

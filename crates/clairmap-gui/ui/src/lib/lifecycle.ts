@@ -28,7 +28,16 @@ export function deleteSummary(result: DeleteResult): string {
   if (result.gc_pending > 0) {
     parts.push(t("delete.summary.gc", { count: result.gc_pending }));
   }
-  return parts.join("；") + "。";
+  const summary = [parts.join("；") + "。"];
+  const stopped = result.model_dictionary_stopped ?? 0;
+  if (stopped > 0) {
+    summary.push(t("delete.summary.dictionary.stopped", { count: stopped }));
+  }
+  const notice = result.model_dictionary_notice;
+  if (notice && notice.count > 0) {
+    summary.push(notice.message + notice.fix);
+  }
+  return summary.join(" ");
 }
 
 /** 回收预览的说明：查了几项、可回收几项；没查完（`more`）时说“至少”。 */

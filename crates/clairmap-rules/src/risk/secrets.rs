@@ -8,7 +8,7 @@ use clairmap_contracts::finding::{
 use clairmap_contracts::ontology::{EntityType as E, RelationType as R};
 
 use super::facts::{Index, Mention, evidence};
-use super::graph::{Impact, Privileges, eligible_secret, username};
+use super::graph::{Impact, Privileges, eligible_secret};
 use super::{Candidate, Key, RuleContext};
 
 fn key<'a>(index: &Index<'a>, mentions: &[Mention<'a>]) -> Key<'a> {
@@ -418,12 +418,7 @@ pub(super) fn privileged_account<'a, Error>(
         let subkind = if impact.bound_secret {
             "with_secret"
         } else if impact.client_targets().next().is_some()
-            || index.canonical_entities.get(id).is_some_and(|entities| {
-                entities.iter().any(|e| {
-                    e.value
-                        .is_some_and(|value| !value.starts_with("?doc:") && value.contains('@'))
-                })
-            })
+            || index.account_supports(id).any(|support| support.scoped)
             || mentions.iter().any(|m| {
                 index
                     .property(m, "scope")
@@ -490,6 +485,37 @@ fn organization_password(value: &str, org: &str) -> bool {
             .all(|c| c.is_ascii_digit() || c.is_ascii_punctuation())
 }
 
+pub(super) fn organization_stems(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .char_indices()
+        .rev()
+        .take(6)
+        .take_while(|(_, ch)| ch.is_ascii_digit() || ch.is_ascii_punctuation())
+        .map(|(offset, _)| &value[..offset])
+}
+
+pub(super) fn organization_key<Error>(
+    hmac: &super::FindingHmac<'_, Error>,
+    value: &str,
+) -> Result<Option<String>, Error> {
+    let length = value.chars().count();
+    if length < 3 {
+        return Ok(None);
+    }
+    let folded: String = value.chars().flat_map(char::to_lowercase).collect();
+    let folded =
+        base64::Engine::encode(&base64::prelude::BASE64_URL_SAFE_NO_PAD, folded.as_bytes());
+    hmac(
+        "finding",
+        &[
+            b"organization-stem",
+            length.to_string().as_bytes(),
+            folded.as_bytes(),
+        ],
+    )
+    .map(|digest| Some(format!("o:{}", super::hex_prefix(&digest))))
+}
+
 fn weak_shape(value: &str, keyboard: &[String]) -> bool {
     let len = value.chars().count();
     let mut classes = 0;
@@ -550,7 +576,7 @@ fn weak_signals<'a>(
     context: &RuleContext<'a, '_, impl Sized>,
     m: Mention<'a>,
     value: Option<&str>,
-    accounts: &[&str],
+    usernames: &[&str],
 ) -> Vec<(&'static str, S)> {
     use super::WeakTier;
     let index = context.index;
@@ -570,8 +596,7 @@ fn weak_signals<'a>(
             found.push(("documented_default", S::DocumentedDefault));
         }
         let suffix = context.pack.entries(refs.password_suffixes.as_deref());
-        if accounts.iter().any(|account| {
-            let user = username(account);
+        if usernames.iter().any(|&user| {
             !user.is_empty()
                 && (fold_eq(value, user)
                     || suffix.iter().any(|s| {
@@ -652,9 +677,9 @@ pub(super) fn weak_password<'a, Error>(
             continue;
         }
         let impact = bind(index, id, &mentions);
-        let accounts: Vec<_> = impact
+        let usernames: Vec<_> = impact
             .client_accounts(index)
-            .filter_map(|id| index.entity(id)?.value)
+            .flat_map(|id| index.weak_password_usernames(id))
             .collect();
         let mut signals = BTreeMap::new();
         let mut support = Vec::new();
@@ -670,7 +695,7 @@ pub(super) fn weak_password<'a, Error>(
                 continue;
             }
             evaluated = true;
-            let found = weak_signals(context, mention, value, &accounts);
+            let found = weak_signals(context, mention, value, &usernames);
             if !found.is_empty() {
                 support.push(mention);
                 signals.extend(found);

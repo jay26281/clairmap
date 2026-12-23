@@ -38,10 +38,23 @@
     {
       "additionalProperties": false,
       "properties": {
+        "budget_reached": {
+          "description": "风险分析因预算结束本次推进时为真，其他情形及旧事件省略。",
+          "type": "boolean"
+        },
         "documents": {
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "failed": {
+          "description": "本次标记失败的待办数（资料和实体）；没有失败时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "findings_changed": {
           "format": "uint64",
@@ -58,6 +71,15 @@
           "minimum": 0,
           "type": "integer"
         },
+        "first_batch_fetch_ms": {
+          "description": "从风险分析起表到第一次取得非空待办批的毫秒数。未取得批次时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "mode": {
           "$ref": "#/$defs/RiskRunMode"
         },
@@ -72,6 +94,15 @@
         "phase": {
           "const": "done",
           "type": "string"
+        },
+        "rules_load_ms": {
+          "description": "本次装配风险规则和词典的毫秒数。旧事件省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [

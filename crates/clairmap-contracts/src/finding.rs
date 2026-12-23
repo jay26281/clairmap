@@ -125,8 +125,8 @@ codes!(RiskRunMode {
 
 macro_rules! structure {
     ($(#[$meta:meta])* $name:ident { $($fields:tt)* }) => {
-        $(#[$meta])*
         #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+        $(#[$meta])*
         #[serde(deny_unknown_fields)]
         pub struct $name { $($fields)* }
     };
@@ -348,7 +348,11 @@ pub enum RiskCoverage {
 structure!(FindingCoverage {
     pub projection: ProjectionState,
     pub risk: RiskCoverage,
+    /// 当前可推进的资料待办。
     pub pending_documents: u64,
+    /// 发布等待所涉及的资料数，按资料去重。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_upstream: Option<u64>,
     pub stale_findings: u64,
 });
 
@@ -371,8 +375,8 @@ pub enum FindingExamples {
 }
 
 macro_rules! filter_params {
-    ($name:ident { $($extra:tt)* }) => {
-        structure!($name {
+    ($(#[$meta:meta])* $name:ident { $($extra:tt)* }) => {
+        structure!($(#[$meta])* $name {
             pub project: Option<String>,
             #[serde(default, rename = "type")]
             pub finding_type: Vec<FindingType>,
@@ -433,6 +437,9 @@ structure!(FindingStats {
     pub by_band: Vec<FindingCount<ConfidenceBand>>,
     pub by_state: Vec<FindingCount<FindingState>>,
     pub excluded: Vec<FindingCount<ExclusionReason>>,
+    /// 排除统计仍待复核时为 false，此时 excluded 为空；统计完整时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusions_complete: Option<bool>,
     pub coverage: FindingCoverage,
 });
 
@@ -583,7 +590,14 @@ pub enum FindingExportRows {
     Evidence,
 }
 
-filter_params!(FindingExportParams {
+filter_params!(
+    #[schemars(transform = crate::cli::confirmation_params_schema)]
+    FindingExportParams {
+    #[serde(default)]
+    pub current: bool,
+    /// 本次拆分拒绝签发的凭据，只确认匹配的导出。
+    #[schemars(extend("pattern" = crate::cli::CONFIRMATION_PATTERN))]
+    pub current_confirmation: Option<String>,
     pub out: String,
     #[serde(default)]
     pub format: FindingExportFormat,
@@ -624,6 +638,9 @@ structure!(
         pub until: Option<String>,
         #[serde(default)]
         pub acceptance_expired: bool,
+        /// 证据位置是否不可用，仅证据行提供。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub unavailable: Option<bool>,
     }
 );
 
@@ -651,7 +668,11 @@ structure!(FindingRun {
     pub findings_new: u64,
     pub findings_changed: u64,
     pub findings_gone: u64,
+    /// 当前可推进的资料待办。
     pub pending: u64,
+    /// 发布等待所涉及的资料数，按资料去重。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_upstream: Option<u64>,
     pub failed: u64,
     pub caught_up: bool,
     pub interrupted: bool,

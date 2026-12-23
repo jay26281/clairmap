@@ -426,6 +426,47 @@ pub(crate) fn retire_model_column(
     )? as u64)
 }
 
+/// 只读较新的退役修订。规则接管可以退役模型提及，同时让该列继续支持活跃的规则提及。
+pub(in super::super) fn retired_model_headers_since(
+    view: &Query<'_>,
+    document: &str,
+    extractor: &str,
+    version: &str,
+    after: i64,
+) -> Result<HashMap<String, i64>, SqlError> {
+    view.query_all(
+        "WITH retired AS ( \
+             SELECT json_extract(c.value, '$.value') AS header, max(m.updated_hlc) AS revision \
+             FROM ext_mention m JOIN json_each(m.attributes) c \
+             WHERE m.document_id = ?1 AND m.extractor_id = ?2 AND m.extractor_version = ?3 \
+               AND json_extract(c.value, '$.name') = 'model_column' \
+               AND EXISTS (SELECT 1 FROM json_each(m.attributes) p \
+                   WHERE json_extract(p.value, '$.name') = 'source_partition' \
+                     AND json_extract(p.value, '$.value') = 'header_map') \
+             GROUP BY header HAVING min(m.deleted) = 1 AND max(m.updated_hlc) > ?4 \
+         ), live_support AS ( \
+             SELECT DISTINCT json_extract( \
+                 CASE WHEN json_valid(a.value ->> '$.value') THEN a.value ->> '$.value' END, \
+                 '$.header') AS header \
+             FROM ext_mention r JOIN json_each(r.attributes) a \
+             WHERE r.document_id = ?1 AND r.extractor_id = ?5 AND r.deleted = 0 \
+               AND a.value ->> '$.name' = ?6 \
+         ) \
+         SELECT retired.header, retired.revision FROM retired \
+         LEFT JOIN live_support USING (header) WHERE live_support.header IS NULL",
+        &[
+            document.into(),
+            extractor.into(),
+            version.into(),
+            after.into(),
+            clairmap_rules::ENGINE_ID.into(),
+            super::super::column::SCORE_ATTRIBUTE.into(),
+        ],
+        |row| Ok((row.get_text(0)?, row.get_i64(1)?)),
+    )
+    .map(|headers| headers.into_iter().collect())
+}
+
 /// 整份资料或一个已有精确归属证明的生产分区。不从块 ID 推算解析代次。
 pub(in super::super) fn retire_mentions(
     tx: &mut Tx<'_>,
@@ -882,6 +923,47 @@ pub(crate) fn mention_page(
         }
     }
     Ok(rows)
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::modules::extract) struct MentionDetailRows {
+    pub(in crate::modules::extract) candidates: bool,
+    pub(in crate::modules::extract) children: bool,
+}
+
+/// 按页复用两个存在性查询。匹配谓词与下面的逐条读取相同；子提及仍由逐条读取核对文档可见性。
+pub(in crate::modules::extract) fn mention_detail_rows(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<HashMap<String, MentionDetailRows>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    Ok(view
+        .query_all(
+            "SELECT source.mention_id,
+                EXISTS (SELECT 1 FROM ext_mention AS candidate
+                        WHERE candidate.document_id = source.document_id
+                          AND candidate.block_id = source.block_id
+                          AND candidate.span_start = source.span_start
+                          AND candidate.span_end = source.span_end
+                          AND candidate.mention_id <> source.mention_id
+                          AND candidate.deleted = 0),
+                EXISTS (SELECT 1 FROM ext_mention AS child
+                        WHERE child.parent_id = source.mention_id AND child.deleted = 0)
+             FROM json_each(?1) AS ids
+             JOIN ext_mention AS source ON source.mention_id = ids.value",
+            &[Param::from(ids.as_str())],
+            |row| {
+                Ok((
+                    row.get_text(0)?,
+                    MentionDetailRows {
+                        candidates: row.get_i64(1)? != 0,
+                        children: row.get_i64(2)? != 0,
+                    },
+                ))
+            },
+        )?
+        .into_iter()
+        .collect())
 }
 
 /// `mention show` 的同区间其他候选：同一文档、同一块、同一区间上别的提及（生效的），按类型与提及 ID 排序。

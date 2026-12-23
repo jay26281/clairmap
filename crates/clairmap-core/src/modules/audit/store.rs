@@ -105,13 +105,13 @@ pub(super) fn qa_data_revision(view: &Query<'_>) -> Result<u64, SqlError> {
     u64::try_from(revision).map_err(|_| SqlError::row_shape(0))
 }
 
-/// 图谱游标只关心可能触及图谱、证据和规则配置的事件；搜索维护和问答审计不改变这些输入。
+/// 图谱游标只关心可能触及图谱、证据和规则配置的事件。检索、风险和问答的派生事件不改变这些输入。
 pub(super) fn graph_data_revision(view: &Query<'_>) -> Result<u64, SqlError> {
     let revision = view.query_i64(
         "SELECT COALESCE(MAX(seq), 0) FROM aud_event
          WHERE action NOT IN (
-             'search_index', 'qa_conversation_change', 'qa_turn', 'qa_cancel', 'qa_tool',
-             'qa_send', 'llm_dispatch'
+             'search_index', 'risk_analyze', 'finding_decision',
+             'qa_conversation_change', 'qa_turn', 'qa_cancel', 'qa_tool', 'qa_send', 'llm_dispatch'
          ) AND (action <> 'llm_call' OR (CASE WHEN json_valid(detail) THEN json_extract(detail, '$.exchange_id') END) IS NULL)
            AND (action <> 'graph_project' OR (CASE WHEN json_valid(detail) THEN json_extract(detail, '$.op') END) IS NOT 'overview_summary')",
         &[],
@@ -178,6 +178,68 @@ pub(super) fn page_events(
                 .and_then(|text| serde_json::from_str::<Value>(&text).ok()),
         })
     })
+}
+
+const MODEL_EVIDENCE_PAGE: &str = "SELECT seq, time, client_id, project_id, via, action, outcome, target, detail \
+     FROM aud_event INDEXED BY aud_event_action \
+     WHERE action = ?1 AND seq >= ?2 ORDER BY seq LIMIT 256";
+
+/// 两种动作各自按序号扫描。升级只会合并证据，无需归并两个动作的顺序。
+pub(super) fn for_each_model_evidence(
+    view: &Query<'_>,
+    mut visit: impl FnMut(i64, Option<&str>, Option<&Value>),
+) -> Result<(), SqlError> {
+    // xtask-allow(R1): llm_call 用作 aud_event.action 的筛选值。
+    for action in ["llm_call", "llm_queue_change"] {
+        let mut start = i64::MIN;
+        loop {
+            let mut last = None;
+            view.for_each(MODEL_EVIDENCE_PAGE, &[action.into(), start.into()], |row| {
+                let seq = row.get_i64(0)?;
+                // 与按时间的查询校验相同的列，即使升级只用 target 和 detail。
+                row.get_text(1)?;
+                row.get_text(2)?;
+                row.get_opt_text(3)?;
+                row.get_text(4)?;
+                row.get_text(5)?;
+                row.get_text(6)?;
+                let target = row.get_opt_text(7)?;
+                let detail = row
+                    .get_opt_text(8)?
+                    .and_then(|text| serde_json::from_str(&text).ok());
+                visit(seq, target.as_deref(), detail.as_ref());
+                last = Some(seq);
+                Ok(true)
+            })?;
+            let Some(next) = last.and_then(|seq| seq.checked_add(1)) else {
+                break;
+            };
+            start = next;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn log_007_model_evidence_pages_seek_the_action_sequence_index() {
+    let db = super::tests::Env::new().open_project();
+    for start in [i64::MIN, 257] {
+        let plan = db
+            .read(|view| {
+                view.query_all(
+                    &format!("EXPLAIN QUERY PLAN {MODEL_EVIDENCE_PAGE}"),
+                    // xtask-allow(R1): llm_call 用作执行计划夹具的动作参数。
+                    &["llm_call".into(), start.into()],
+                    |row| row.get_text(3),
+                )
+            })
+            .unwrap();
+        println!("起点 {start}：{plan:?}");
+        assert_eq!(plan.len(), 1);
+        assert!(plan[0].starts_with("SEARCH aud_event USING INDEX aud_event_action"));
+        assert!(plan[0].contains("action=? AND seq>?"));
+    }
 }
 
 /// 只读视图读取链头；表不存在或链头缺失时返回 `None`。

@@ -4,7 +4,6 @@
 import {
   COMMANDS,
   run,
-  runStreaming,
   runWithPassword,
   type CommandName,
   type ConfigChange,
@@ -21,6 +20,7 @@ import {
 } from "./commands";
 import { newToken } from "./format";
 import { sumEntityStats, type EntityTotals } from "./graph";
+import { runCounts } from "./llm";
 import { t } from "./i18n";
 import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAction, type PresentedNotice } from "./notices";
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
@@ -289,6 +289,11 @@ export function hasArg(name: CommandName, arg: string): boolean {
 
 export function availableAll(names: readonly CommandName[]): boolean {
   return names.every(available);
+}
+
+/** 专用入口按核心声明的项目输出契约发现能力。 */
+export function hasProjectOutput(output: string): boolean {
+  return Array.from(manifest.values()).some((entry) => entry.scope === "project" && entry.output === output);
 }
 
 /** 命令清单里的条目（副作用、作用域、要不要口令）。 */
@@ -670,13 +675,13 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
   return outcome;
 }
 
-/** 带输出流调用（问答）：事件经 `onEvent` 送来；结束后照常把核心的提示放进提示区。 */
-export async function callStreaming<T, E>(name: CommandName, params: object, onEvent: (event: E) => void, token?: string): Promise<Outcome<T>> {
+/** 处理已发起的专用流调用，在发起项目的提示区交付核心提示。 */
+export async function withStreamNotices<T>(request: Promise<Outcome<T>>): Promise<Outcome<T>> {
   const epoch = projectEpoch;
   const projectId = app.currentId;
   let outcome: Outcome<T>;
   try {
-    outcome = await runStreaming<T, E>(name, params, onEvent, token);
+    outcome = await request;
   } catch {
     outcome = channelError<T>();
   }
@@ -1106,10 +1111,13 @@ export async function startAnalysis(params: object = {}): Promise<Outcome<LlmRun
   const { outcome, projectId } = await runJob<LlmRunReport>("llm", "llm.run", withProject(params));
   const report = outcome.data;
   if (report) {
-    const accepted = report.results.reduce((sum, result) => sum + result.accepted, 0);
-    const text = report.paused
-      ? t("activity.llm.paused", { done: report.results.length, remaining: report.remaining })
-      : t("activity.llm.done", { done: report.results.length, accepted, skipped: report.skipped?.length ?? 0 });
+    // 失败的任务（如块数超限）本轮未发布：不算完成，另起一句写明（#180）；命中判断的三种结论单独一句（#212）。
+    const counts = runCounts(report.results);
+    const text = (report.paused
+      ? t("activity.llm.paused", { done: counts.done, remaining: report.remaining })
+      : t("activity.llm.done", { done: counts.done, accepted: counts.accepted, skipped: report.skipped?.length ?? 0 })
+        + (counts.judged > 0 ? t("activity.llm.done.judged", { yes: counts.judgedTrue, no: counts.judgedFalse, uncertain: counts.uncertain }) : ""))
+      + (counts.failed > 0 ? t("activity.llm.done.failed", { failed: counts.failed }) : "");
     pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } }, projectId);
   } else {
     pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);

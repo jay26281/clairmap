@@ -93,6 +93,31 @@ fn grf_009_cross_document_publishes_evidence_and_withdraws_on_lifecycle_changes(
         )["items"],
         json!([])
     );
+    // REQ: GRF-008
+    let runtime = engine.runtime().unwrap();
+    let documents = [memo_doc.to_owned(), ledger_doc.clone()];
+    runtime
+        .global
+        .read(|global| {
+            Ok(p.session.db.read(|view| {
+                Ok(crate::modules::graph::with_risk_snapshot(
+                    view,
+                    global,
+                    |snapshot| {
+                        let relations =
+                            crate::modules::graph::risk_relations(snapshot, &documents, &|| false)?;
+                        assert!(relations.iter().all(|row| {
+                            row.relation.relation_type
+                                != clairmap_contracts::ontology::RelationType::UsesCredential
+                        }));
+                        Ok(())
+                    },
+                ))
+            }))
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
     for doc in [memo_doc, ledger_doc.as_str()] {
         assert_eq!(
             ok(
