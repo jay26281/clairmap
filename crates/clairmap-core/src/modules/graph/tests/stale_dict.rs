@@ -274,20 +274,52 @@ fn plt_019_llm_006_reextract_hint_names_the_dictionary_and_goes_away() {
     assert_eq!(risk["done"], 3, "{risk}");
 }
 
-/// 没有过模型词表的项目改了规则，提示与原来一样，不多一句。
+/// 没有过模型词表的项目，追平时什么都不提示；改了规则，各处的说法与原来一样，不提词表。
 #[test]
 fn plt_019_projects_without_model_terms_get_no_reextract_hint() {
     let case = Case::new();
     case.add(1);
     case.pipeline();
+    // 自检里关于重抽的说明。测试环境缺别的部件，自检带着错误返回，只看报告。
+    let doctor = || {
+        let report = case.engine.run_command("doctor", Value::Null).unwrap();
+        report.data["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["code"] == "EXTRACT_STALE")
+            .map(|row| row["message"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let no_hint = || {
+        case.engine.take_advice();
+        for name in ["pipeline.status", "pipeline.run"] {
+            let data = case.run(name, json!({}));
+            assert!(data.get("reextract").is_none(), "{name} {data}");
+        }
+        for name in ["finding.run", "finding.list", "extract.status"] {
+            case.run(name, json!({}));
+        }
+        let advice = case.engine.take_advice();
+        assert!(advice.iter().all(|row| row.code != "extract.reextract"));
+        let status = case.run("extract.status", json!({}));
+        assert!(status.get("stale_reasons").is_none(), "{status}");
+    };
+    no_hint();
+    assert_eq!(case.stale(), 0);
+    assert!(doctor().is_empty());
+
     case.run(
         "rule.disable",
         json!({"target": "clairmap.network/net.ipv4-private"}),
     );
     case.pipeline();
-    let status = case.run("pipeline.status", json!({}));
-    assert_eq!(waits(&segment(&status, "extract"), "rules_changed"), 1);
-    assert!(status.get("reextract").is_none(), "{status}");
+    no_hint();
+    assert_eq!(waits(&case.segment("extract"), "rules_changed"), 1);
+    assert_eq!(
+        doctor(),
+        ["有 1 份文档按旧规则集指纹抽取：规则包或词典变化后，它们的结果可能已经过时"]
+    );
 }
 
 /// 带与不带词表的结果各两份，换着次序跑，发布状态和风险编号都不变。
