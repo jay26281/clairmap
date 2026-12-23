@@ -274,6 +274,22 @@ impl Linked {
         assert_eq!(added, 1);
     }
 
+    /// 只跑图谱，到它不再排队。换规则后要装配规则集，机器忙时一次运行可能做不完。
+    fn graph(&self) {
+        for _ in 0..20 {
+            ok(&self.engine, "pipeline.run", json!({"segment": ["graph"]}));
+            let status = ok(&self.engine, "pipeline.status", json!({}));
+            let rows = status["segments"].as_array().unwrap();
+            if rows
+                .iter()
+                .any(|row| row["segment"] == "graph" && row["state"] != "queued")
+            {
+                return;
+            }
+        }
+        panic!("图谱停不下来");
+    }
+
     /// 流水线跑到图谱与风险都不再排队。
     fn settle(&self) {
         for _ in 0..20 {
@@ -361,7 +377,7 @@ fn grf_009_cross_document_survives_rule_changes_until_reextraction() {
         let before = case.edges();
         assert_eq!(case.risk_queue(), 0);
         change(&case);
-        drive(&case.engine);
+        case.graph();
         assert_eq!(case.edges(), before, "{name}：只跑图谱");
         assert_eq!(case.risk_queue(), 0, "{name}：旧资料又排进了风险");
         case.settle();
@@ -415,13 +431,13 @@ fn grf_009_cross_document_still_drops_deleted_documents_after_rule_changes() {
     for (name, change) in RULE_CHANGES {
         let case = Linked::new();
         change(&case);
-        drive(&case.engine);
+        case.graph();
         ok(
             &case.engine,
             "note.delete",
             json!({"note": case.ledger_note, "yes": true}),
         );
-        drive(&case.engine);
+        case.graph();
         assert_eq!(cross(&case.engine), json!([]), "{name}");
         let live = case.p.session.db.read(|view| {
             view.query_i64(
