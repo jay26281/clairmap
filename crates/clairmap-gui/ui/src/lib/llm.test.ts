@@ -41,7 +41,7 @@ describe("llm display", () => {
   });
 
   it("llm_009_paused_job_counts_from_chunk_zero", () => {
-    // 暂停在 3/8 的任务回到排队：汇总按 0 计（恢复后从第 0 块重做），单独给出“暂停前做了 3 块”。
+    // 暂停在 3/8 的任务回到排队：汇总按 0 计（恢复后从第 0 块重做），单独给出“上次做了 3 块”。
     const paused = job("queued", 3, 8);
     expect(queueProgress([paused])).toEqual({ active: 1, done: 0, total: 8 });
     expect(pausedChunks(paused)).toBe(3);
@@ -53,23 +53,28 @@ describe("llm display", () => {
     expect(pausedChunks(job("done", 8, 8))).toBeNull();
   });
 
-  it("llm_004_run_counts_skip_failed_jobs_and_carry_uncertain", () => {
-    const result = (state: string, accepted: number, uncertain?: number): LlmJobResult => ({
-      job: job(state, 0, 1),
+  it("llm_004_run_counts_only_done_jobs_and_split_judgements", () => {
+    const result = (state: string, accepted: number, task: LlmJobView["task"] = "block_extract", uncertain?: number): LlmJobResult => ({
+      job: { ...job(state, 0, 1), task },
       accepted,
       rejected: 1,
       ...(uncertain === undefined ? {} : { uncertain }),
       calls: 1,
       candidates: [],
     });
-    // 失败的任务（如块数超限）本轮未发布：它的通过数不进总数；旧版核心没有 uncertain，按 0。
-    expect(runCounts([result("done", 2, 1), result("failed", 5, 4), result("done", 3)])).toEqual({
-      done: 2,
-      failed: 1,
-      accepted: 5,
-      uncertain: 1,
-    });
-    expect(runCounts([])).toEqual({ done: 0, failed: 0, accepted: 0, uncertain: 0 });
+    // 只有 done 算完成：失败的单独计，暂停时退回排队的与已取消的两边都不算，它们的条数也不进总数。
+    // 命中判断的“通过”是判为真，不混进通过落地核对的候选；旧版核心没有 uncertain，按 0。
+    expect(
+      runCounts([
+        result("done", 2),
+        result("done", 4, "hit_judge", 1),
+        result("done", 3, "hit_judge"),
+        result("failed", 5),
+        result("queued", 6),
+        result("cancelled", 7, "hit_judge", 8),
+      ]),
+    ).toEqual({ done: 3, failed: 1, accepted: 2, judged: 2, judgedTrue: 7, judgedFalse: 2, uncertain: 1 });
+    expect(runCounts([])).toEqual({ done: 0, failed: 0, accepted: 0, judged: 0, judgedTrue: 0, judgedFalse: 0, uncertain: 0 });
   });
 });
 

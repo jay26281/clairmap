@@ -101,19 +101,39 @@ export function queueProgress(jobs: LlmJobView[]): { active: number; done: numbe
   };
 }
 
-/** 暂停前做了的块数：排队中（暂停后回到排队）且做过几块的任务给出 N，否则为空。恢复后这些块要重做。 */
+/** 上次做了的块数：做过几块又回到排队的任务（暂停，或没等到发送许可）给出 N，否则为空。这些块要重做。 */
 export function pausedChunks(job: LlmJobView): number | null {
   return (job.state === "queued" || job.state === "paused") && job.chunks_done > 0 ? job.chunks_done : null;
 }
 
-/** 一次 llm.run 的完成计数：失败的任务本轮未发布，它的通过数与拿不准数不计入总数。 */
-export function runCounts(results: LlmJobResult[]): { done: number; failed: number; accepted: number; uncertain: number } {
-  const published = results.filter((result) => result.job.state !== "failed");
+export interface RunCounts {
+  done: number;
+  failed: number;
+  /** 命中判断以外的任务：通过落地核对的候选数。 */
+  accepted: number;
+  /** 命中判断的任务数与三种结论的条数。 */
+  judged: number;
+  judgedTrue: number;
+  judgedFalse: number;
+  uncertain: number;
+}
+
+/**
+ * 一次 llm.run 的完成计数。只有状态是 done 的任务算完成：失败的单独计，退回排队的与已取消的都不算。
+ * 命中判断的“通过”是判为真，和其他任务的“通过落地核对”不是一回事，分开加。
+ */
+export function runCounts(results: LlmJobResult[]): RunCounts {
+  const done = results.filter((result) => result.job.state === "done");
+  const judged = done.filter((result) => result.job.task === "hit_judge");
+  const sum = (list: LlmJobResult[], pick: (result: LlmJobResult) => number): number => list.reduce((total, result) => total + pick(result), 0);
   return {
-    done: published.length,
-    failed: results.length - published.length,
-    accepted: published.reduce((sum, result) => sum + result.accepted, 0),
-    uncertain: published.reduce((sum, result) => sum + (result.uncertain ?? 0), 0),
+    done: done.length,
+    failed: results.filter((result) => result.job.state === "failed").length,
+    accepted: sum(done.filter((result) => result.job.task !== "hit_judge"), (result) => result.accepted),
+    judged: judged.length,
+    judgedTrue: sum(judged, (result) => result.accepted),
+    judgedFalse: sum(judged, (result) => result.rejected),
+    uncertain: sum(judged, (result) => result.uncertain ?? 0),
   };
 }
 

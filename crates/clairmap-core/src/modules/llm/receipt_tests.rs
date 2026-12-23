@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 use super::run::{self, Models};
 use super::store::global::TestOutcome;
+use super::store::project as store;
+use super::template_mapping::BLOCK_LIMIT;
 use super::test_http::FakeServer;
 use super::tests::{
     add_config, calls, env_and_engine, note_with_text, ok, openai_stream, project_events, seed_text,
@@ -46,10 +48,7 @@ fn llm_009_block_limit_fails_before_any_model_call() {
     );
     blocks.push(("paragraph", None, "张三负责运维。", None));
     let complete = blocks.len();
-    blocks.resize(
-        super::template_mapping::BLOCK_LIMIT as usize + 1,
-        ("paragraph", None, "", None),
-    );
+    blocks.resize(BLOCK_LIMIT as usize + 1, ("paragraph", None, "", None));
     seed_text(&engine, &doc, &blocks);
     let run =
         |task| -> LlmRunReport { ok(&engine, "llm.run", json!({"document":doc,"task":task})) };
@@ -100,6 +99,18 @@ fn llm_009_restart_replaces_candidates_but_keeps_both_rounds_of_calls() {
     let rt = engine.runtime().expect("状态");
     let session = project::open_session_for_write(&rt.project_env(), &rt.default_project_id)
         .expect("项目会话");
+    let live_candidates = |job: &str| -> Vec<String> {
+        session
+            .db
+            .read(|view| store::candidates_of_job(view, job))
+            .expect("候选")
+            .into_iter()
+            .map(|row| row.candidate_id)
+            .collect()
+    };
+    let first_job = &baseline.results[0].job.job_id;
+    let first_candidates = live_candidates(first_job);
+    assert_eq!(first_candidates.len(), 5);
     let models = Models::load(&rt.global).expect("模型配置");
     let paused = run::run(
         &session,
@@ -128,6 +139,13 @@ fn llm_009_restart_replaces_candidates_but_keeps_both_rounds_of_calls() {
         (result.accepted, result.candidates.len()),
         (baseline.results[0].accepted, 5),
         "同一任务恢复后通过数和未删候选数"
+    );
+    assert_ne!(&result.job.job_id, first_job);
+    assert_eq!(live_candidates(&result.job.job_id).len(), 5);
+    assert_eq!(
+        live_candidates(first_job),
+        first_candidates,
+        "重做只清本次任务的候选，同一资料先前完成的任务不受影响"
     );
 }
 
@@ -373,7 +391,7 @@ fn llm_009_paused_receipt_retains_progress_but_queue_eta_and_budget_cover_the_wh
 }
 
 #[test]
-fn llm_009_queue_counts_reparsed_input_until_a_new_task_is_queued() {
+fn llm_009_reparsed_input_hides_old_candidates_until_rerun() {
     let server = FakeServer::start(|_, _| {
         openai_stream(r#"{"entities":[{"type":"person","text":"张三"}]}"#)
     });
@@ -383,8 +401,6 @@ fn llm_009_queue_counts_reparsed_input_until_a_new_task_is_queued() {
     let params = json!({"document":doc,"task":"note_extract"});
     let report: LlmRunReport = ok(&engine, "llm.run", params.clone());
     assert_eq!(report.results[0].accepted, 1);
-    let queue = || -> Value { ok(&engine, "llm.queue", json!({})) };
-    assert_eq!(queue()["stale_done"], 0);
 
     seed_text(
         &engine,
@@ -393,22 +409,100 @@ fn llm_009_queue_counts_reparsed_input_until_a_new_task_is_queued() {
     );
     let candidates: Value = ok(&engine, "llm.candidates", json!({"document":doc}));
     assert_eq!(candidates["candidates"], json!([]));
-    assert_eq!(queue()["stale_done"], 1);
-
-    let enqueued: LlmRunReport = ok(
-        &engine,
-        "llm.run",
-        json!({
-            "document":doc,"task":"note_extract","enqueue_only":true
-        }),
-    );
-    assert_eq!(enqueued.enqueued, 1);
-    assert_eq!(queue()["stale_done"], 0);
-    let queued: Value = ok(&engine, "llm.queue", json!({}));
-    let job = &queued["jobs"][0]["job_id"];
-    ok::<Value>(&engine, "llm.queue-cancel", json!({"job":job}));
-    assert_eq!(queue()["stale_done"], 1);
     let rerun: LlmRunReport = ok(&engine, "llm.run", params);
     assert_eq!(rerun.results[0].accepted, 1);
-    assert_eq!(queue()["stale_done"], 0);
+    let candidates: Value = ok(&engine, "llm.candidates", json!({"document":doc}));
+    assert_eq!(candidates["candidates"].as_array().map(Vec::len), Some(1));
+}
+
+/// 前面是给定的块，后面用空段落补到 `total` 块。
+fn padded<'a>(
+    blocks: &[(&'a str, Option<&'a str>, &'a str, Option<u32>)],
+    total: usize,
+) -> Vec<(&'a str, Option<&'a str>, &'a str, Option<u32>)> {
+    let mut blocks = blocks.to_vec();
+    blocks.resize(total, ("paragraph", None, "", None));
+    blocks
+}
+
+#[test]
+fn llm_009_document_at_exactly_the_block_limit_is_processed() {
+    let server = FakeServer::start(|_, _| {
+        openai_stream(r#"{"entities":[{"type":"person","text":"张三"}]}"#)
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(
+        &engine,
+        "boundary",
+        &server.base_url(),
+        json!({"tier":"1A"}),
+    );
+    let doc = note_with_text(&engine, "块数边界夹具");
+    let text = [("paragraph", None, "张三负责运维。", None)];
+    seed_text(&engine, &doc, &padded(&text, BLOCK_LIMIT as usize));
+    let report: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document":doc,"task":"block_extract"}),
+    );
+    assert_eq!(report.results[0].job.state, "done");
+    assert_eq!(
+        (report.results[0].calls, report.results[0].accepted),
+        (1, 1)
+    );
+}
+
+#[test]
+fn llm_009_over_limit_documents_skip_unsuitable_tasks_and_fail_once_per_input() {
+    let server = FakeServer::start(|_, _| {
+        openai_stream(r#"{"category":"configuration","signals":[],"sensitivity":"internal"}"#)
+    });
+    let (_env, engine) = env_and_engine();
+    // 批量块抽取还看资源级。
+    add_config(&engine, "limits", &server.base_url(), json!({"tier":"2B"}));
+    let over = BLOCK_LIMIT as usize + 1;
+    let text = [("paragraph", None, "张三负责运维。", None)];
+    let run = |params: Value| -> LlmRunReport { ok(&engine, "llm.run", params) };
+    let all = |task: &str| run(json!({"all":true,"task":task}));
+    let limit_skip = |report: &LlmRunReport, phrase: &str| {
+        assert_eq!(
+            (report.enqueued, report.results.len(), report.skipped.len()),
+            (0, 0, 1)
+        );
+        let skip = &report.skipped[0];
+        assert_eq!(skip.code, "not_applicable");
+        let advice = skip.advice.as_ref().expect("跳过说明");
+        assert_eq!(advice.code, "llm.block_limit");
+        assert!(advice.message.contains(phrase), "{}", advice.message);
+    };
+
+    // 分类为配置的资料本来就不做块抽取，没有表格的不做表头映射：超限也只是跳过。
+    let doc = note_with_text(&engine, "超限配置夹具");
+    seed_text(&engine, &doc, &padded(&text, over));
+    let classified = run(json!({"document":doc,"task":"classify"}));
+    assert_eq!(classified.results[0].job.state, "done");
+    for _ in 0..2 {
+        limit_skip(&all("block_extract"), "没有可用于模型抽取的文字");
+        limit_skip(&all("header_map"), "没有可映射的表头");
+    }
+
+    // 重新解析后分类失效，块抽取变为适用：同一输入只失败一次，指定资料重跑也一样。
+    seed_text(&engine, &doc, &padded(&text, over));
+    let calls_before = server.seen().len();
+    for _ in 0..2 {
+        let failed = all("block_extract");
+        assert_eq!((failed.enqueued, failed.results.len()), (1, 1));
+        assert_eq!(
+            failed.results[0].job.error.as_deref(),
+            Some("document_block_limit")
+        );
+        limit_skip(&all("block_extract"), "已因此失败过");
+        limit_skip(
+            &run(json!({"document":doc,"task":"block_extract"})),
+            "已因此失败过",
+        );
+        // 又一次解析是新的输入，可以再报一次。
+        seed_text(&engine, &doc, &padded(&text, over));
+    }
+    assert_eq!(server.seen().len(), calls_before);
 }

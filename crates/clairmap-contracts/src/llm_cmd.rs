@@ -800,9 +800,6 @@ pub struct LlmQueueReport {
     pub jobs: Vec<LlmJobView>,
     /// 这次操作涉及的任务数（`queue-cancel` 取消的、`queue-pause` 停下的；`llm queue` 为 0）。
     pub changed: u32,
-    /// 有已过期的任务结果、还没有对应新任务的资料数。
-    #[serde(default)]
-    pub stale_done: u32,
     /// 未结束任务的预计耗时（秒）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eta_seconds: Option<u64>,

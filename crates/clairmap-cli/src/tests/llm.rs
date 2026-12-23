@@ -209,13 +209,12 @@ fn llm_009_pause_receipts_and_help_explain_restart_from_zero() {
         "enqueued":1, "paused":true, "remaining":1,
         "results":[{"job":job, "accepted":2, "rejected":0,"calls":2,"candidates":[]}]
     });
-    let queue = serde_json::json!({"jobs":[job],"paused":true,"changed":1,"stale_done":1});
-    for (command, data) in [("llm.run", run), ("llm.queue-pause", queue.clone())] {
+    let queue = serde_json::json!({"jobs":[job],"paused":true,"changed":1});
+    for (command, data) in [("llm.run", run), ("llm.queue-pause", queue)] {
         let shown = crate::render::text(command, &data);
-        assert!(shown.contains("暂停前做了 2/3 块"));
+        assert!(shown.contains("上次做了 2/3 块"));
         assert!(shown.contains("从第 0 块重做"));
     }
-    assert!(crate::render::text("llm.queue", &queue).contains("1 份资料输入已变，当前没有候选"));
     let temp = TempDir::new("llm-pause-help");
     let help = plain(&temp, &["clairmap", "llm", "queue-pause", "--help"]);
     assert!(help.stdout.contains("从第 0 块重做"));
@@ -238,7 +237,12 @@ fn llm_009_run_text_shows_uncertain_and_withholds_failed_pass_count() {
     });
     let shown = crate::render::text("llm.run", &report);
     assert!(shown.contains("通过 1 条，拒绝 1 条，拿不准 1 条"));
-    assert!(shown.contains("通过落地核对"));
+    assert!(shown.contains("通过＝判为真，拒绝＝疑似误报"));
+    assert!(!shown.contains("不等于判为真"));
+    report["results"][0]["job"]["task"] = serde_json::json!("block_extract");
+    let shown = crate::render::text("llm.run", &report);
+    assert!(shown.contains("通过指通过落地核对，不等于判为真"));
+    assert!(!shown.contains("疑似误报"));
     report["results"][0]["job"]["state"] = serde_json::json!("failed");
     let shown = crate::render::text("llm.run", &report);
     assert!(shown.contains("失败，本轮未发布"));

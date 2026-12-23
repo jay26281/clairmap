@@ -153,13 +153,6 @@
     "paused": {
       "description": "队列是否处于暂停状态。",
       "type": "boolean"
-    },
-    "stale_done": {
-      "default": 0,
-      "description": "有已过期的任务结果、还没有对应新任务的资料数。",
-      "format": "uint32",
-      "minimum": 0,
-      "type": "integer"
     }
   },
   "required": [

@@ -1111,12 +1111,13 @@ export async function startAnalysis(params: object = {}): Promise<Outcome<LlmRun
   const { outcome, projectId } = await runJob<LlmRunReport>("llm", "llm.run", withProject(params));
   const report = outcome.data;
   if (report) {
-    // 失败的任务（如块数超限）本轮未发布：通过数不进总数，另起一句写明（#180）；拿不准单独计（#212）。
+    // 失败的任务（如块数超限）本轮未发布：不算完成，另起一句写明（#180）；命中判断的三种结论单独一句（#212）。
     const counts = runCounts(report.results);
-    const text = report.paused
-      ? t("activity.llm.paused", { done: report.results.length, remaining: report.remaining })
-      : t("activity.llm.done", { done: counts.done, accepted: counts.accepted, uncertain: counts.uncertain, skipped: report.skipped?.length ?? 0 })
-        + (counts.failed > 0 ? t("activity.llm.done.failed", { failed: counts.failed }) : "");
+    const text = (report.paused
+      ? t("activity.llm.paused", { done: counts.done, remaining: report.remaining })
+      : t("activity.llm.done", { done: counts.done, accepted: counts.accepted, skipped: report.skipped?.length ?? 0 })
+        + (counts.judged > 0 ? t("activity.llm.done.judged", { yes: counts.judgedTrue, no: counts.judgedFalse, uncertain: counts.uncertain }) : ""))
+      + (counts.failed > 0 ? t("activity.llm.done.failed", { failed: counts.failed }) : "");
     pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } }, projectId);
   } else {
     pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);

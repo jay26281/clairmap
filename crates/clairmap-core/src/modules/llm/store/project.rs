@@ -144,13 +144,6 @@ pub(crate) fn completed_for_generation(
     job: &str,
     generation: u32,
 ) -> Result<bool, SqlError> {
-    Ok(completed_generation(view, job)? == Some(i64::from(generation)))
-}
-
-pub(in crate::modules::llm) fn completed_generation(
-    view: &Query<'_>,
-    job: &str,
-) -> Result<Option<i64>, SqlError> {
     view.query_opt(
         "SELECT COALESCE(j.header_generation,
             (SELECT json_extract(c.params, '$.parse_generation') FROM llm_call c
@@ -159,32 +152,7 @@ pub(in crate::modules::llm) fn completed_generation(
         &[Param::from(job)],
         |row| row.get_opt_i64(0),
     )
-    .map(Option::flatten)
-}
-
-/// 每份资料每种任务的最近一次正式完成记录，排除已有较新任务在处理的记录。
-pub(in crate::modules::llm) fn latest_unreplaced_done(
-    view: &Query<'_>,
-) -> Result<Vec<JobRow>, SqlError> {
-    view.query_all(
-        &format!(
-            "SELECT {JOB_COLUMNS} FROM (
-                 SELECT {JOB_COLUMNS}, row_number() OVER (
-                     PARTITION BY document_id, task ORDER BY created_hlc DESC, run_id DESC
-                 ) AS recency
-                 FROM llm_job WHERE state = 'done' AND relation_eval = 0 AND compact_eval = 0
-             ) AS done
-             WHERE recency = 1 AND NOT EXISTS (
-                 SELECT 1 FROM llm_job AS pending
-                 WHERE pending.document_id = done.document_id AND pending.task = done.task
-                   AND pending.state IN ('queued', 'running')
-                   AND pending.relation_eval = 0 AND pending.compact_eval = 0
-                   AND (pending.created_hlc, pending.run_id) > (done.created_hlc, done.run_id)
-             )"
-        ),
-        &[],
-        job_row,
-    )
+    .map(|row| row.flatten() == Some(i64::from(generation)))
 }
 
 /// 旧版生产任务可收词的分区。注销和重跑保留已完成的任务行。
@@ -326,6 +294,26 @@ pub(crate) fn latest_job_for(
             Param::from(only_done),
         ],
         job_row,
+    )
+}
+
+/// 同一文档、同一任务最近一次以 `error_class` 失败的正式任务。
+pub(in crate::modules::llm) fn latest_failed_job(
+    view: &Query<'_>,
+    document_id: &str,
+    task: LlmTask,
+    error_class: &str,
+) -> Result<Option<String>, SqlError> {
+    view.query_opt(
+        "SELECT run_id FROM llm_job WHERE document_id = ?1 AND task = ?2 AND state = 'failed' \
+         AND error_class = ?3 AND relation_eval = 0 AND compact_eval = 0 \
+         ORDER BY created_hlc DESC, run_id DESC LIMIT 1",
+        &[
+            Param::from(document_id),
+            Param::from(task.as_str()),
+            Param::from(error_class),
+        ],
+        |row| row.get_text(0),
     )
 }
 

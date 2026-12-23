@@ -71,6 +71,8 @@ use crate::modules::project::ProjectSession;
 pub(crate) const NOTE_MAX_CHARS: u32 = 2000;
 /// `--notes` 与 `--all` 一次至多选这么多文档。
 const SELECT_LIMIT: u32 = 10_000;
+/// 解析块超过 `BLOCK_LIMIT` 时的失败类别。
+const DOCUMENT_BLOCK_LIMIT: &str = "document_block_limit";
 /// 调用输出存进 `llm_call.output` 的上限（字符）。
 const OUTPUT_KEEP: usize = 64 * 1024;
 
@@ -184,12 +186,17 @@ impl Document {
         !self.complete && matches!(task, LlmTask::BlockExtract | LlmTask::HeaderMap)
     }
 
+    fn no_table_advice(&self, message: &str) -> CommandAdvice {
+        if self.complete {
+            CommandAdvice::new("llm.no_table_headers", message)
+        } else {
+            block_limit_advice("已读取的部分没有可映射的表头")
+        }
+    }
+
     fn empty_block_advice(&self) -> CommandAdvice {
         if !self.complete {
-            return CommandAdvice::new(
-                "llm.block_limit",
-                "读取解析块达到上限，已读取的部分没有可用于模型抽取的文字。",
-            );
+            return block_limit_advice("已读取的部分没有可用于模型抽取的文字");
         }
         let (code, message) = if !self.blocks.iter().any(|block| {
             !matches!(block.kind, BlockKind::Table { .. }) && !block.text.trim().is_empty()
@@ -220,6 +227,13 @@ impl Document {
         };
         CommandAdvice::new(code, message)
     }
+}
+
+fn block_limit_advice(reason: &str) -> CommandAdvice {
+    CommandAdvice::new(
+        "llm.block_limit",
+        format!("资料的解析块超过 {BLOCK_LIMIT} 块上限，{reason}。"),
+    )
 }
 
 fn natural_text(block: &TextBlock) -> bool {
@@ -694,6 +708,19 @@ fn bulk_documents(session: &ProjectSession) -> Result<Vec<String>, LlmError> {
     Ok(ids.into_iter().collect())
 }
 
+/// 这份资料的同一输入是否已因块数超限失败过。
+fn block_limit_failed_before(
+    view: &Query<'_>,
+    document: &Document,
+    task: LlmTask,
+) -> Result<bool, SqlError> {
+    let Some(job) = store::latest_failed_job(view, &document.id, task, DOCUMENT_BLOCK_LIMIT)?
+    else {
+        return Ok(false);
+    };
+    Ok(Input::of_job(view, &job)?.as_ref() == Some(&document.input))
+}
+
 /// 入队（见模块说明）。
 fn enqueue(
     session: &ProjectSession,
@@ -808,14 +835,13 @@ fn enqueue(
             0
         };
         for task in candidates {
-            let exceeds_limit = document.exceeds_block_limit(task);
-            if task == LlmTask::HeaderMap && !document.has_table() && !exceeds_limit {
+            if task == LlmTask::HeaderMap && !document.has_table() {
                 skipped.push(route::skip_with_advice(
                     task,
                     Some(&document.id),
                     "not_applicable",
                     None,
-                    CommandAdvice::new("llm.no_table_headers", "文档里没有可映射表头的表格。"),
+                    document.no_table_advice("文档里没有可映射表头的表格。"),
                 ));
                 continue;
             }
@@ -892,18 +918,6 @@ fn enqueue(
                 ));
                 continue;
             }
-            if exceeds_limit {
-                // 仍入队，让消费阶段写失败回执。
-                planned.push((
-                    document.id.clone(),
-                    task,
-                    0,
-                    0,
-                    value,
-                    document.input.clone(),
-                ));
-                continue;
-            }
             let (works, needs_extraction) = session
                 .db
                 .read(|view| {
@@ -944,9 +958,7 @@ fn enqueue(
                     LlmTask::HitJudge => {
                         CommandAdvice::new("llm.no_rule_hits", "没有适合模型判断的规则命中。")
                     }
-                    LlmTask::HeaderMap => {
-                        CommandAdvice::new("llm.no_table_headers", "没有可映射的单行表头。")
-                    }
+                    LlmTask::HeaderMap => document.no_table_advice("没有可映射的单行表头。"),
                     _ => CommandAdvice::new("llm.no_text", "解析结果没有非空文字。"),
                 };
                 skipped.push(route::skip_with_advice(
@@ -958,11 +970,35 @@ fn enqueue(
                 ));
                 continue;
             }
+            let exceeds_limit = document.exceeds_block_limit(task);
+            // 同一输入再跑仍会超限，不再添一条失败记录。
+            if exceeds_limit
+                && !(params.relation_eval || params.compact_eval)
+                && session
+                    .db
+                    .read(|view| block_limit_failed_before(view, &document, task))
+                    .map_err(db_error)?
+            {
+                skipped.push(route::skip_with_advice(
+                    task,
+                    Some(&document.id),
+                    "not_applicable",
+                    None,
+                    block_limit_advice("同一份解析结果已因此失败过，这次没有再排队"),
+                ));
+                continue;
+            }
+            // 超限的任务不会调用模型：估算记 0，由消费阶段写失败回执。
+            let (tokens, chunks) = if exceeds_limit {
+                (0, 0)
+            } else {
+                (estimate(&works), works.len() as u64)
+            };
             planned.push((
                 document.id.clone(),
                 task,
-                estimate(&works),
-                works.len() as u64,
+                tokens,
+                chunks,
                 value,
                 document.input.clone(),
             ));
@@ -1560,7 +1596,7 @@ fn process(
                 return Ok(None);
             };
             if document.exceeds_block_limit(job.task) {
-                return Ok(Some(Err("document_block_limit")));
+                return Ok(Some(Err(DOCUMENT_BLOCK_LIMIT)));
             }
             let rule_task = if job.task == LlmTask::HitJudge {
                 extract::verified_judgement_rule_task(
@@ -1927,9 +1963,7 @@ fn process(
             warming_up: false,
         });
     }
-    let (state, class) = end.unwrap_or(if document.exceeds_block_limit(job.task) {
-        (store::FAILED, Some("document_block_limit"))
-    } else if total > 0 && gave_up == total {
+    let (state, class) = end.unwrap_or(if total > 0 && gave_up == total {
         (store::FAILED, Some("invalid_output"))
     } else if gave_up > 0 && !job.relation_eval && !job.compact_eval {
         (store::FAILED, Some("partial_output"))
@@ -3211,26 +3245,6 @@ pub(crate) fn run(
     })
 }
 
-/// 同一份资料即使有多种任务需要重跑，也只数一次。
-fn stale_done_count(view: &Query<'_>) -> Result<u32, SqlError> {
-    let mut stale_documents = HashSet::new();
-    for job in store::latest_unreplaced_done(view)? {
-        if stale_documents.contains(&job.document_id) {
-            continue;
-        }
-        let Some(current) = Input::current(view, &job.document_id)? else {
-            continue;
-        };
-        if !lifecycle::readable(view, &job, &current)?
-            && (Input::of_job(view, &job.job_id)?.is_some()
-                || store::completed_generation(view, &job.job_id)?.is_some())
-        {
-            stale_documents.insert(job.document_id);
-        }
-    }
-    Ok(u32::try_from(stale_documents.len()).unwrap_or(u32::MAX))
-}
-
 /// `llm queue`：没结束的任务（`all` 时另带最近 50 个已结束的）。
 pub(crate) fn queue_report(
     session: &ProjectSession,
@@ -3238,7 +3252,7 @@ pub(crate) fn queue_report(
     all: bool,
     changed: u32,
 ) -> Result<LlmQueueReport, LlmError> {
-    let (paused, open, recent, stale_done) = session
+    let (paused, open, recent) = session
         .db
         .read(|view| {
             let recent = if all {
@@ -3246,12 +3260,7 @@ pub(crate) fn queue_report(
             } else {
                 Vec::new()
             };
-            Ok((
-                store::paused(view)?,
-                store::open_jobs(view)?,
-                recent,
-                stale_done_count(view)?,
-            ))
+            Ok((store::paused(view)?, store::open_jobs(view)?, recent))
         })
         .map_err(db_error)?;
     let mut jobs: Vec<LlmJobView> = open
@@ -3275,7 +3284,6 @@ pub(crate) fn queue_report(
         paused,
         jobs,
         changed,
-        stale_done,
         eta_seconds,
     })
 }

@@ -547,9 +547,11 @@ fn job_result(result: &LlmJobResult) -> String {
         "    {} 次调用，通过 {} 条，拒绝 {} 条，拿不准 {} 条\n",
         result.calls, result.accepted, result.rejected, result.uncertain
     ));
-    if result.job.task == LlmTask::HitJudge {
-        text.push_str("    候选通过指通过落地核对，不等于判为真。\n");
-    }
+    text.push_str(if result.job.task == LlmTask::HitJudge {
+        "    通过＝判为真，拒绝＝疑似误报。\n"
+    } else {
+        "    通过指通过落地核对，不等于判为真。\n"
+    });
     if let Some(comparison) = &result.comparison {
         text.push_str(&format!(
             "    与上次（{}）相比：相同 {}，新增 {}，消失 {}\n",
@@ -583,7 +585,7 @@ fn job_result(result: &LlmJobResult) -> String {
 
 fn pause_progress(job: &LlmJobView) -> String {
     format!(
-        "    暂停前做了 {}/{} 块，恢复后从第 0 块重做。\n",
+        "    上次做了 {}/{} 块，恢复后从第 0 块重做。\n",
         job.chunks_done, job.chunks_total
     )
 }
@@ -654,12 +656,6 @@ pub(super) fn queue_report(report: &LlmQueueReport) -> String {
         if report.paused && job.state == "queued" && job.chunks_done > 0 {
             text.push_str(&pause_progress(job));
         }
-    }
-    if report.stale_done > 0 {
-        text.push_str(&format!(
-            "{} 份资料输入已变，当前没有候选。用 clairmap llm run --document <文档> --task <任务> 重跑。\n",
-            report.stale_done
-        ));
     }
     if let Some(eta) = report.eta_seconds {
         text.push_str(&format!("预计还要 {}\n", duration_text(eta)));

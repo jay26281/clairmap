@@ -12,7 +12,7 @@
   import { label, t } from "../lib/i18n";
   import { etaText, pausedChunks, queueProgress } from "../lib/llm";
   import { DOCUMENT_TYPE } from "../lib/registry";
-  import { app, available, call, callBackground, navigate, projectArchived, pushNotice, resumeAnalysis, startAnalysis, withProject } from "../lib/state.svelte";
+  import { app, available, call, callBackground, navigate, projectArchived, pushNotice, resumeAnalysis, withProject } from "../lib/state.svelte";
 
   type Problem = { code: string; message: string; hint?: string } | null;
 
@@ -80,20 +80,6 @@
   async function resume(): Promise<void> {
     const run = resumeAnalysis();
     // 处理队列是长操作：先刷新一次，让“已暂停”马上消失；结束后再刷新。
-    setTimeout(() => void load(), 500);
-    const outcome = await run;
-    if (outcome && !outcome.ok) {
-      error = outcome.error ?? null;
-    }
-    await load();
-  }
-
-  /**
-   * 输入已变（如重新解析）、当前没有候选的资料（llm queue 的 stale_done）：只给入口，不自动重跑（ADR-0045 D155）。
-   * 份数不带资料清单，所以入口是 llm run --all：核心跳过输入没变的已完成任务，没分析过的资料也会一起排队。
-   */
-  async function rerunStale(): Promise<void> {
-    const run = startAnalysis({ all: true });
     setTimeout(() => void load(), 500);
     const outcome = await run;
     if (outcome && !outcome.ok) {
@@ -235,15 +221,6 @@
       {#if queue.paused}
         <div class="muted small">{t("analysis.paused")}</div>
       {/if}
-      {#if (queue.stale_done ?? 0) > 0}
-        <div class="row">
-          <span>{t("analysis.stale", { count: queue.stale_done ?? 0 })}</span>
-          {#if available("llm.run")}
-            <button type="button" class="sm" disabled={archived || app.job !== null} onclick={rerunStale}>{t("analysis.stale.rerun")}</button>
-          {/if}
-        </div>
-        <div class="muted small">{t("analysis.stale.cost")}</div>
-      {/if}
       <div class="row queue-actions">
         {#if available("llm.queue-resume")}
           <button type="button" class="primary sm" disabled={archived || app.job !== null || (!queue.paused && progress.active === 0)} onclick={resume}>
@@ -290,7 +267,7 @@
                   {#if job.error}<div class="muted small"><SafeText value={job.error} mode="content" /></div>{/if}
                 </td>
                 <td>
-                  <!-- 暂停后回到排队的任务恢复时从第 0 块重做：不写裸的 N/M，免得恢复后看着像退回了 0/M -->
+                  <!-- 做过几块又回到排队的任务从第 0 块重做：不写裸的 N/M，免得恢复后看着像退回了 0/M -->
                   {#if pausedChunks(job) !== null}
                     {t("analysis.progress.paused", { done: job.chunks_done, total: job.chunks_total })}
                     <div class="muted small">{t("analysis.progress.redo")}</div>
