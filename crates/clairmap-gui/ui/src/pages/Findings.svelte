@@ -142,7 +142,9 @@
   let listLoading = $state(false);
   let listSeq = 0;
   /** 眼前的 `list` 与 `pageCursor` 属于哪组筛选。 */
-  let listKey: string | null = null;
+  let listKey = $state<string | null>(null);
+  /** 换了筛选、新的还没读到：眼前还是旧筛选的行，淡显、不能勾进名单。 */
+  const listOutdated = $derived(list !== null && listKey !== filterKey);
 
   /**
    * 读一页列表。游标只对它自己那组筛选有效：眼前的列表是别的筛选的（换了筛选、新的还没读到）时，
@@ -518,14 +520,14 @@
       const inPlace = alive && (kind === "single" ? selected === target : picked.some((entry) => ids.includes(entry.id)));
       if (inPlace) {
         decideErrors[kind] = error;
-      } else if (error) {
-        // 提交的那一条、那一批已经不在眼前：不写到别的发现下面，另给一条提示
+      }
+      if (error && (!inPlace || (kind === "batch" && stacked))) {
+        // 提交的那一条、那一批已经不在眼前（不写到别的发现下面），或窄窗口里批量栏被详情盖住：另给一条提示
         pushNotice(t("findings.decide.failed", { count: ids.length, message: error.message }));
       }
       return;
     }
     // 等回执时用户可能已换详情、改了草稿、另勾了几条：只收走这次提交的，后写的、后勾的不动
-    const untouched = sameDraft(sent, drafts[kind]);
     const count = outcome.data?.items.length ?? ids.length;
     // 核心给出了处置后的显示状态：先改在列表与详情上，再在后台重取（读取可能要几秒）
     const states = new Map((outcome.data?.items ?? []).map((entry) => [entry.id, entry.state]));
@@ -535,16 +537,14 @@
       // 处置详情里的这一条不动名单
       if (selected === target) {
         decideErrors.single = null;
-        if (untouched) {
-          drafts.single = draftAfterDecide(drafts.single, kind);
+        if (sameDraft(sent, drafts.single)) {
+          drafts.single = draftAfterDecide(drafts.single);
         }
       }
     } else {
       decideErrors.batch = null;
-      picked = picked.filter((entry) => !ids.includes(entry.id));
-      if (picked.length === 0 && untouched) {
-        drafts.batch = draftAfterDecide(drafts.batch, kind);
-      }
+      // 名单收空时批量草稿一律回初始（#285），还有后勾的就留着
+      setPicked(picked.filter((entry) => !ids.includes(entry.id)));
     }
     noteChanges([...(list?.items ?? []), ...(detail ? [detail.finding, ...detail.related] : [])].filter((row) => states.has(row.id)));
     void Promise.all([loadList(pageCursor), loadStats(), ...(selected ? [loadDetail(selected)] : [])]);
@@ -716,7 +716,7 @@
   {@const value = subjectText(item.subject)}
   <div class="finding-row">
     {#if decideOn && pickable}
-      <input type="checkbox" class="row-pick" aria-label={t("findings.select.row")} checked={isPicked(item.id)} onchange={() => togglePick(item)} />
+      <input type="checkbox" class="row-pick" aria-label={t("findings.select.row")} checked={isPicked(item.id)} disabled={listOutdated} onchange={() => togglePick(item)} />
     {/if}
     <button type="button" class="item" class:on={item.id === selected} onclick={() => select(item.id)}>
       <span class="item-main">
@@ -974,7 +974,8 @@
       </div>
     {/if}
 
-    <div class="rows">
+    {#if listOutdated}<div class="muted small" role="status">{t("app.loading")}</div>{/if}
+    <div class="rows" class:outdated={listOutdated}>
       {#each list?.items ?? [] as item (item.id)}
         {@render findingRow(item, true)}
       {:else}

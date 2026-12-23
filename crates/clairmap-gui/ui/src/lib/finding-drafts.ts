@@ -100,14 +100,14 @@ export function draftsOnSelect(drafts: DecideDrafts): DecideDrafts {
   return { single: initialDraft(), batch: drafts.batch };
 }
 
-/** 名单变了之后的批量草稿：名单清空（取消选择、换筛选、逐条移除到空）才回初始，增减成员保留（#285）。 */
+/** 名单变了之后的批量草稿：名单清空（取消选择、换筛选、逐条移除到空、提交后收空）才回初始，增减成员保留（#285）。 */
 export function batchDraftAfterPicks(draft: DecideDraft, picked: readonly PickedEntry[]): DecideDraft {
   return picked.length === 0 ? initialDraft() : draft;
 }
 
-/** 提交成功之后的草稿：批量的回初始；单条的保留动作、清掉原因、备注与到期日。 */
-export function draftAfterDecide(draft: DecideDraft, kind: keyof DecideDrafts): DecideDraft {
-  return kind === "batch" ? initialDraft() : { action: draft.action, reason: "", note: "", until: "" };
+/** 单条提交成功之后的草稿：保留动作、清掉原因、备注与到期日（批量的随名单收空回初始，见 batchDraftAfterPicks）。 */
+export function draftAfterDecide(draft: DecideDraft): DecideDraft {
+  return { action: draft.action, reason: "", note: "", until: "" };
 }
 
 // —— 详情与当前选中的对得上 ——

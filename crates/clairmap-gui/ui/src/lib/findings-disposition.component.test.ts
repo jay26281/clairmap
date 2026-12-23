@@ -258,6 +258,34 @@ describe("换筛选后的读取与重读的先后（#303）", () => {
     expect(listPane().textContent).not.toContain(t("findings.empty"));
   });
 
+  test("换筛选、新的还没读到：旧行淡显、写“正在读取”、不能勾；读到后恢复", async () => {
+    await start(page(["a1"]));
+    const boxes = (): boolean[] => all((element) => hasClass(element, "row-pick")).map((element) => (element as HTMLInputElement).disabled);
+    const faded = (): boolean => all((element) => hasClass(element, "outdated"), listPane()).length > 0;
+    expect([boxes(), faded()]).toEqual([[false], false]);
+    await filterState("confirmed");
+    expect(listed()).toEqual(["a1"]);
+    expect([boxes(), faded()]).toEqual([[true], true]);
+    expect(listPane().textContent).toContain(t("app.loading"));
+    await answer("finding.list", ok(page(["b1"])));
+    expect([boxes(), faded()]).toEqual([[false], false]);
+    expect(listPane().textContent).not.toContain(t("app.loading"));
+  });
+
+  test("筛选 A→B→A，B 的回执后到：留 A 的结果，之后的重读仍是 A 的第一页", async () => {
+    await onSecondPage();
+    await filterState("confirmed");
+    await press(only(all((element) => element.getAttribute("aria-label") === t("findings.filter.state")), "状态筛选"), t("findings.filter.state.default"));
+    const [b, a] = pending("finding.list");
+    expect([b?.params.state, a?.params.state]).toEqual([["confirmed"], undefined]);
+    await answer("finding.list", ok(page(["a1"], "A2")), a);
+    await answer("finding.list", ok(page(["b1"], "B2")), b);
+    expect(listed()).toEqual(["a1"]);
+    await refocus();
+    expect(pending("finding.list")[0]?.params.state).toBeUndefined();
+    expect(pending("finding.list")[0]?.params.cursor).toBeUndefined();
+  });
+
   test("读到了、确实没有时照旧写“没有符合条件的发现”", async () => {
     await start(page([]));
     expect(listPane().textContent).toContain(t("findings.empty"));
@@ -349,7 +377,7 @@ describe("等处置回执时用户又动了手（#282、#283、#285）", () => {
     expect(noteIn(batchBar()!).value).toBe("新的一批");
   });
 
-  test("批量：名单收空而草稿没改过，回初始；改过的留给下一批", async () => {
+  test("批量：名单收空，草稿就回初始，等回执时改过的也不留给下一批", async () => {
     await start(page(["f1", "f2"]));
     await pick("f1");
     await write(batchBar()!, "第一批");
@@ -363,7 +391,23 @@ describe("等处置回执时用户又动了手（#282、#283、#285）", () => {
     await answer("finding.decide", decided("f2"));
     expect(batchBar()).toBeUndefined();
     await pick("f2");
-    expect(noteIn(batchBar()!).value).toBe("后写的");
+    expect(noteIn(batchBar()!).value).toBe("");
+  });
+
+  test("窄窗口里批量栏被详情盖住：批量失败另给提示，回到列表时报错还在批量栏", async () => {
+    Object.assign(window, { innerWidth: 1000 });
+    try {
+      await start(page(["f1", "f2"]));
+      await pick("f2");
+      await batchSubmit(1);
+      await onDetail("f1");
+      expect(listPane().hidden || listPane().hasAttribute("hidden")).toBe(true);
+      await answer("finding.decide", failed("批量没成"));
+      expect(pushNotice).toHaveBeenCalledWith(t("findings.decide.failed", { count: 1, message: "批量没成" }));
+      expect(batchBar()!.textContent).toContain("批量没成");
+    } finally {
+      Object.assign(window, { innerWidth: 1200 });
+    }
   });
 
   test("回执一到就改列表行的状态，不等重读", async () => {
@@ -528,6 +572,20 @@ describe("证据的分页与重读（#303）", () => {
     await answer("finding.show", ok(show("f1", { evidence: [evidence("d2")], next_cursor: "N3" })));
     expect(docs()).toEqual(["d1", "d2"]);
     expect(pending("finding.show")).toHaveLength(0);
+  });
+
+  test("多页重读到一半换了详情：旧的后到也不接上，不再往下读", async () => {
+    await twoPages();
+    await refocus();
+    await answer("finding.show", ok(show("f1", { evidence: [evidence("d1")], next_cursor: "N2" })));
+    const [half] = pending("finding.show");
+    expect(half?.params.cursor).toBe("N2");
+    await goTo({ page: "findings", filters: {}, selected: "f2" });
+    await answer("finding.show", ok(show("f2", { evidence: [evidence("d5")], next_cursor: "X2" })), pending("finding.show")[1]);
+    await answer("finding.show", ok(show("f1", { evidence: [evidence("d2")], next_cursor: "N3" })), half);
+    expect(docs()).toEqual(["d5"]);
+    expect(pending("finding.show")).toHaveLength(0);
+    expect(only(all((element) => hasClass(element, "dhead-title")), "详情标题").textContent).toBe("标题 f2");
   });
 
   test("换到别的发现：从第 1 页读起，不带上一条展开的页数", async () => {

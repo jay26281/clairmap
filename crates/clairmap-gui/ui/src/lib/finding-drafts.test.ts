@@ -122,10 +122,9 @@ describe("#282 #283 #285 单条与批量各用各的草稿", () => {
     expect(batchDraftAfterPicks(draft, [])).toEqual(initialDraft());
   });
 
-  it("批量提交成功后批量草稿回初始；单条提交后保留动作、清掉其余", () => {
+  it("单条提交后保留动作、清掉其余", () => {
     const draft = { ...draftForAction(initialDraft(), "accepted"), reason: "business_need" as const, note: "批注", until: "2027-03-31" };
-    expect(draftAfterDecide(draft, "batch")).toEqual(initialDraft());
-    expect(draftAfterDecide(draft, "single")).toEqual({ action: "accepted", reason: "", note: "", until: "" });
+    expect(draftAfterDecide(draft)).toEqual({ action: "accepted", reason: "", note: "", until: "" });
   });
 
   it("等回执期间有没有改过草稿，四项都比", () => {
