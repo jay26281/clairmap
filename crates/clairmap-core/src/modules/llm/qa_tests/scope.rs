@@ -1,11 +1,13 @@
 //! 换了选中的资料之后，历史证据与引用只在新选中的范围里。
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use clairmap_contracts::ir::BlockKind;
 
 use super::accuracy::{import, publish};
 use super::*;
+use crate::commands::qa_tools::{Proof, Tools};
 use crate::test_support::ReadDeadline;
 
 /// 两份资料各自独有的原文。检索词两份都命中，模型因此能从工具结果里拿到另一份的句柄。
@@ -1022,6 +1024,50 @@ fn answer_overhead(pair: &mut Pair) -> usize {
     sized(requests.last().unwrap()) - QUESTION.len()
 }
 
+fn stored_sources(pair: &Pair, turn: &Value) -> Vec<Value> {
+    let session = &pair.project.session;
+    session
+        .db
+        .read(|view| crate::modules::qa::turn(view, &session.id, turn["turn_id"].as_str().unwrap()))
+        .unwrap()
+        .unwrap()
+        .sources
+}
+
+/// 一轮记下的依赖各属哪份资料。
+fn dependencies(pair: &Pair, turn: &Value) -> Vec<String> {
+    stored_sources(pair, turn)
+        .iter()
+        .map(|source| source["proof"]["object_id"].as_str().unwrap().into())
+        .collect()
+}
+
+/// 这一轮的依赖是否全部仍然可用。追问复用历史和重试前用的就是这项复核。
+fn still_usable(pair: &Pair, turn: &Value) -> bool {
+    let proofs: Vec<Proof> = stored_sources(pair, turn)
+        .into_iter()
+        .map(|source| serde_json::from_value(source["proof"].clone()).unwrap())
+        .collect();
+    let tools = Tools::new(&pair.engine, &pair.project.session.id).unwrap();
+    ReadDeadline::Unbounded.with(|| {
+        tools
+            .check_proofs(
+                &proofs,
+                Instant::now() + Duration::from_secs(10),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap()
+    })
+}
+
+fn retire(pair: &Pair, document: &str) {
+    command(
+        &pair.engine,
+        "doc.delete",
+        json!({"document":document,"yes":true}),
+    );
+}
+
 #[test]
 fn llm_007_qa_oversized_answer_drops_the_oldest_history() {
     let mut pair = long_pair(1650);
@@ -1080,21 +1126,13 @@ fn llm_007_qa_oversized_answer_drops_the_oldest_history() {
     assert_eq!(dropped.params["turns"], 1);
     assert_eq!(dropped.params["records"], 1);
     // 从没发给模型的来源不记为本轮的依赖。
-    let session = &pair.project.session;
-    let stored = session
-        .db
-        .read(|view| crate::modules::qa::turn(view, &session.id, turn["turn_id"].as_str().unwrap()))
-        .unwrap()
-        .unwrap();
-    let kept: Vec<_> = stored
-        .sources
-        .iter()
-        .map(|source| source["proof"]["object_id"].as_str().unwrap())
-        .collect();
+    let kept = dependencies(&pair, &turn);
     assert!(
         !kept.is_empty() && kept.iter().all(|id| *id == pair.second),
         "依赖 {kept:?}"
     );
+    assert_eq!(cited_documents(&turn), std::slice::from_ref(&pair.second));
+    let session = &pair.project.session;
     // 被裁掉的原文不进审计与运行日志。
     let audit = list_events(&session.db).unwrap();
     assert!(audit.iter().all(|event| {
@@ -1106,31 +1144,33 @@ fn llm_007_qa_oversized_answer_drops_the_oldest_history() {
     let log = std::fs::read_to_string(pair.project.env.data_dir().join("logs").join("runtime.log"))
         .expect("运行日志");
     assert!(log.contains("qa.ask") && !log.contains(OLDEST));
-}
-
-/// 一轮记下的依赖各属哪份资料。
-fn dependencies(pair: &Pair, turn: &Value) -> Vec<String> {
-    let session = &pair.project.session;
-    let stored = session
-        .db
-        .read(|view| crate::modules::qa::turn(view, &session.id, turn["turn_id"].as_str().unwrap()))
-        .unwrap()
-        .unwrap();
-    stored
-        .sources
-        .iter()
-        .map(|source| source["proof"]["object_id"].as_str().unwrap().into())
-        .collect()
+    // 甲不在依赖里：注销甲不影响这一轮。
+    assert!(still_usable(&pair, &turn));
+    retire(&pair, &pair.first);
+    assert!(still_usable(&pair, &turn));
 }
 
 #[test]
-fn llm_007_qa_trimming_keeps_what_a_later_turn_inherited() {
+fn llm_007_qa_oversized_answer_keeps_what_a_later_turn_inherited() {
     let mut pair = long_pair(1650);
     let overhead = answer_overhead(&mut pair);
     cite_one(&pair, &pair.first, OLDEST);
     // 第二轮带着甲的历史问，它的回答是看着甲写的。
-    let second_request = cite_one(&pair, &pair.second, NEWER);
+    let (second_turn, mut second_requests) = pair.ask(
+        None,
+        Script {
+            tool: show(&pair.second),
+            cite: vec![NEWER],
+        },
+    );
+    let second_request = second_requests.remove(0);
     assert!(second_request.to_string().contains(OLDEST));
+    // 依赖里有甲，引用来源只列真引用的乙。
+    assert!(dependencies(&pair, &second_turn).contains(&pair.first));
+    assert_eq!(
+        cited_documents(&second_turn),
+        std::slice::from_ref(&pair.second)
+    );
     let history = history_size(&second_request);
     let question = "问".repeat((LIMIT - overhead - history * 3 / 2).min(8190) / 3);
     let (turn, requests) = pair.ask_question(
@@ -1150,6 +1190,11 @@ fn llm_007_qa_trimming_keeps_what_a_later_turn_inherited() {
         dependencies(&pair, &turn),
         [pair.first.as_str(), pair.second.as_str()]
     );
+    assert_eq!(cited_documents(&turn), std::slice::from_ref(&pair.second));
+    // 注销甲以后这一轮跟着失效。
+    assert!(still_usable(&pair, &turn));
+    retire(&pair, &pair.first);
+    assert!(!still_usable(&pair, &turn));
 }
 
 #[test]
