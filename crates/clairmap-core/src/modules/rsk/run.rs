@@ -19,7 +19,7 @@ use super::{Error, decision, store};
 use crate::{
     infra::{
         crypto::keystore::ClientIdentity,
-        db::{AuditDetail, Db, OpHandle, OpSpec, Query, SqlError, Tx},
+        db::{AuditDetail, Db, OpHandle, OpSpec, Query, SqlError, Tx, now_unix_ms},
         ids::HmacIds,
     },
     modules::{
@@ -35,6 +35,10 @@ const BATCH_SIZE: u32 = 32;
 const SHARED_PLACES: u32 = 1024;
 /// 找同一个热门值的待办时，往后最多看这么多项。
 const SHARED_SCAN: u32 = 256;
+/// 含热门值的资料最多让别的资料先算这么久。
+const SHARED_WAIT: Duration = Duration::from_secs(5 * 60);
+/// 热门资料插队一批以后，至少让别的资料算这么久。
+const SHARED_GAP: Duration = Duration::from_secs(60);
 
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -68,6 +72,27 @@ pub(super) fn with_test_shared_places<T>(least: u32, f: impl FnOnce() -> T) -> T
     let result = f();
     TEST_SHARED_PLACES.set(before);
     result
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SHARED_WAIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn with_test_shared_wait<T>(time: Duration, f: impl FnOnce() -> T) -> T {
+    let before = TEST_SHARED_WAIT.replace(Some(time));
+    let result = f();
+    TEST_SHARED_WAIT.set(before);
+    result
+}
+
+fn shared_wait() -> Duration {
+    #[cfg(test)]
+    if let Some(time) = TEST_SHARED_WAIT.get() {
+        return time;
+    }
+    SHARED_WAIT
 }
 
 fn shared_places() -> u32 {
@@ -582,9 +607,15 @@ fn process(
                     }
                     if pipeline && !single {
                         let position = after.as_ref();
-                        batch = session.db.read(|view| {
+                        let grouped = session.db.read(|view| {
                             group_shared(view, approved, waiting, position, batch, options)
                         })?;
+                        if grouped.jumped {
+                            op.write(|tx| {
+                                store::save_shared_run(tx, now_unix_ms()).map_err(Error::from)
+                            })?;
+                        }
+                        batch = grouped.batch;
                         if batch.is_empty() {
                             break;
                         }
@@ -883,8 +914,19 @@ fn refresh_project_pii(
     }
 }
 
+/// 这一轮先算哪些。
+#[derive(Default)]
+struct Grouped {
+    batch: Vec<store::Pending>,
+    /// 含热门值的插在别的资料前面算，要记下时刻，下次隔一会儿才轮到。
+    jumped: bool,
+}
+
 /// 一批里有热门值时：队里别的资料先算，不在它后面干等；只剩含它的，就尽量凑成一大批只算一次。
 /// 图谱还在发布、又没凑满时给空批，等下一轮。没有热门值时原样返回。
+///
+/// 一直有新资料进来时也要轮到它们：凑满一批，或最早一份等够 [`SHARED_WAIT`]，就先算一批；
+/// 两批之间至少隔 [`SHARED_GAP`]，让别的资料也有得算。
 fn group_shared(
     view: &Query<'_>,
     approved: bool,
@@ -892,7 +934,11 @@ fn group_shared(
     after: Option<&store::QueuePosition>,
     batch: Vec<store::Pending>,
     options: &RunOptions<'_>,
-) -> Result<Vec<store::Pending>, SqlError> {
+) -> Result<Grouped, SqlError> {
+    let keep = |batch| Grouped {
+        batch,
+        jumped: false,
+    };
     let documents = |items: &[store::Pending]| {
         items
             .iter()
@@ -900,39 +946,75 @@ fn group_shared(
             .map(|item| item.id.clone())
             .collect::<Vec<_>>()
     };
-    let ids = documents(&batch);
-    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
-    if ids.is_empty() {
-        return Ok(batch);
-    }
-    let shared = resolve::risk_shared_entities(view, &ids, shared_places())?;
-    let shared = store::input_entities(view, &shared)?;
+    let hot_values = |items: &[store::Pending]| -> Result<Vec<String>, SqlError> {
+        let ids = documents(items);
+        let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let shared = resolve::risk_shared_entities(view, &ids, shared_places())?;
+        store::input_entities(view, &shared)
+    };
+    let shared = hot_values(&batch)?;
     if shared.is_empty() {
-        return Ok(batch);
+        return Ok(keep(batch));
     }
     let stale = batch.first().is_some_and(|item| item.stale);
     let size = batch.len().max(1);
-    let mut queue = store::pending(view, approved, SHARED_SCAN, after, waiting)?;
-    if let Some(end) = queue.iter().position(|item| item.stale != stale) {
-        queue.truncate(end);
+    let mut others = store::pending(view, approved, SHARED_SCAN, after, waiting)?;
+    if let Some(end) = others.iter().position(|item| item.stale != stale) {
+        others.truncate(end);
     }
-    let ids = documents(&queue);
-    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
-    let with: BTreeSet<_> = resolve::risk_documents_with(view, &ids, &shared)?
-        .into_iter()
-        .collect();
-    let (mut hot, mut others): (Vec<_>, Vec<_>) = queue.into_iter().partition(|item| {
-        with.contains(&item.id) || (item.kind == "entity" && shared.contains(&item.id))
-    });
+    let mut hot = Vec::new();
+    let mut found = shared;
+    // 挪开一个热门值以后，排在前面的可能含另一个热门值；一并攒着，不当成无关资料小批小批地算。
+    while !found.is_empty() {
+        let ids = documents(&others);
+        let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+        let with: BTreeSet<_> = resolve::risk_documents_with(view, &ids, &found)?
+            .into_iter()
+            .collect();
+        let (more, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(|item| {
+            with.contains(&item.id) || (item.kind == "entity" && found.contains(&item.id))
+        });
+        others = rest;
+        if more.is_empty() {
+            break;
+        }
+        hot.extend(more);
+        found = hot_values(&others[..others.len().min(size)])?;
+    }
+    hot.sort_unstable_by(|a, b| (a.stamp, &a.kind, &a.id).cmp(&(b.stamp, &b.kind, &b.id)));
+    let full = hot.len() >= BATCH_SIZE as usize;
+    let now = now_unix_ms();
+    let passed = |since: u64, time: Duration| {
+        // 本机时钟往回拨过时不无限等。
+        now.checked_sub(since)
+            .is_none_or(|passed| passed >= time.as_millis() as u64)
+    };
+    let waited = hot
+        .iter()
+        .map(|item| item.stamp >> 16)
+        .min()
+        .and_then(|at| u64::try_from(at).ok())
+        .is_none_or(|at| passed(at, shared_wait()));
     if !others.is_empty() {
+        let rested = store::shared_run(view)?.is_none_or(|at| passed(at, SHARED_GAP));
+        if rested && (full || waited) {
+            hot.truncate(BATCH_SIZE as usize);
+            return Ok(Grouped {
+                batch: hot,
+                jumped: true,
+            });
+        }
         others.truncate(size);
-        return Ok(others);
+        return Ok(keep(others));
     }
-    if options.graph_busy && hot.len() < BATCH_SIZE as usize {
-        return Ok(Vec::new());
+    if options.graph_busy && !full && !waited {
+        return Ok(Grouped::default());
     }
     hot.truncate(BATCH_SIZE as usize);
-    Ok(hot)
+    Ok(keep(hot))
 }
 
 fn split_batch(batches: &mut Vec<Vec<store::Pending>>, mut batch: Vec<store::Pending>) {

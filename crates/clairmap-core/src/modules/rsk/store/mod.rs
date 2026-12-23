@@ -115,6 +115,18 @@ pub(super) fn save_scan_checkpoint(
     Ok(())
 }
 
+const SHARED_RUN: &str = "rsk_shared_run_v1";
+
+/// 上一次让热门资料先算是什么时候（Unix 毫秒）。
+pub(super) fn shared_run(view: &Query<'_>) -> Result<Option<u64>, SqlError> {
+    Ok(meta_get(view, SHARED_RUN)?.and_then(|text| text.parse().ok()))
+}
+
+pub(super) fn save_shared_run(tx: &mut Tx<'_>, at: u64) -> Result<(), SqlError> {
+    meta_set(tx, SHARED_RUN, &at.to_string())?;
+    Ok(())
+}
+
 // 授权的重算计划随规则指纹失效。上游提交登记的工作始终可以推进。
 const ELIGIBLE: &str = "(reason NOT IN ('all','stale') OR ?1)";
 
