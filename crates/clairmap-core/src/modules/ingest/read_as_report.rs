@@ -185,12 +185,18 @@ impl Facts {
             .iter()
             .filter_map(|document| document.task.clone())
             .collect();
-        let mut readings = readings::of_tasks(view, &tasks)?;
+        let untasked: Vec<String> = documents
+            .iter()
+            .filter(|document| document.task.is_none())
+            .map(|document| document.document.clone())
+            .collect();
+        let mut by_task = readings::of_tasks(view, &tasks)?;
+        let mut latest = readings::latest_of(view, &untasked)?;
         let mut outcomes = BTreeMap::new();
         for found in documents {
             let reading = match &found.task {
-                Some(task) => readings.remove(task),
-                None => readings::latest(view, &found.document)?,
+                Some(task) => by_task.remove(task),
+                None => latest.remove(&found.document),
             };
             outcomes.insert(
                 found.document.clone(),
@@ -291,15 +297,16 @@ fn summary(
     out.inapplicable = columns::inapplicable_documents(view, batch)?;
     if requested == ReadAs::Table {
         out.archive_txt_not_inherited = columns::member_txt_provenances(view, batch)?;
-        for archive in columns::archives(view, batch, ARCHIVE_EXTENSIONS)? {
-            let waiting = readings::latest(view, &archive)?.is_some_and(|reading| {
+        let archives = columns::archives(view, batch, ARCHIVE_EXTENSIONS)?;
+        out.archives_pending = readings::latest_of(view, &archives)?
+            .values()
+            .filter(|reading| {
                 matches!(
                     reading.state,
                     TaskState::Queued | TaskState::Running | TaskState::Blocked | TaskState::Held
                 )
-            });
-            out.archives_pending += u64::from(waiting);
-        }
+            })
+            .count() as u64;
     }
     Ok(out)
 }
@@ -316,16 +323,23 @@ fn other_readings(
 ) -> Result<BTreeMap<String, &'static str>, SqlError> {
     let mut out = BTreeMap::new();
     let mut seen = BTreeSet::new();
-    for (document, path, outcome) in columns::duplicate_readings(view, batch)? {
+    let duplicates = columns::duplicate_readings(view, batch)?;
+    let documents: Vec<String> = duplicates
+        .iter()
+        .map(|(document, ..)| document.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let naturals = read_as::natural_tables(view, &documents)?;
+    for (document, path, outcome, chosen) in duplicates {
         let as_table = matches!(hint_of(&path).as_deref(), Some("csv" | "tsv"));
         if !seen.insert((document.clone(), as_table)) {
             continue;
         }
-        let natural = read_as::natural_table(view, &document)?;
+        let natural = naturals.get(&document).copied();
         let found = if as_table {
             // 以 .csv、.tsv 交来，库里那份既不是按扩展名、也不是按指定读成表格。
-            (natural.is_none() && !read_as::reads_as_table(view, &document)?)
-                .then_some(reason::READ_AS_TEXT)
+            (natural.is_none() && !chosen).then_some(reason::READ_AS_TEXT)
         } else if outcome.as_deref() == Some(outcome::UNCHANGED) {
             // 最早的出处是 .csv、.tsv，照旧；.tsv 与要求的“按表格读”本来就一样，不必提。
             match (natural, requested) {

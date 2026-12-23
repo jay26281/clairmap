@@ -217,6 +217,44 @@ fn prs_008_an_unchanged_reading_changed_later_is_reported() {
     assert_eq!(row.command.as_deref(), Some(expected.as_str()));
 }
 
+// REQ: ING-005（D201：一批里有好几份资料时，各说各的读法，不串到别的资料上）
+#[test]
+fn ing_005_several_documents_each_report_their_own_reading() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let (first, again) = (Tree::new(), Tree::new());
+    // 最早的出处分别是 .csv、.tsv、.txt；正文各不相同，都再以 .txt 与 .csv 交来一次。
+    for (index, name) in ["a.csv", "b.tsv", "c.txt"].into_iter().enumerate() {
+        let body = [TABLE, format!("行{index}\tx\n").as_bytes()].concat();
+        first.write(name, &body);
+        again.write(&format!("{}.txt", &name[..1]), &body);
+        again.write(&format!("again-{}.csv", &name[..1]), &body);
+    }
+    run(session, &first, None);
+    run(session, &again, Some(ReadAs::Table));
+    // c 已经按表格读：以 .csv 交来的那一条不必提醒；a 是 .csv，说明指定不起作用；b 本来就一样。
+    let report = receipt(session, &run(session, &again, Some(ReadAs::Table)));
+    let reasons = |name: &str| item(&report, name).reason;
+    assert_eq!(reasons("a.txt").as_deref(), Some("table_by_file_name"));
+    assert_eq!(reasons("b.txt"), None);
+    assert_eq!(reasons("c.txt"), None);
+    assert_eq!(report.read_as.expect("汇总").unchanged, 3);
+
+    // 改回文本之后，只有 c 以 .csv 交来的那一条要提醒。
+    run(session, &again, Some(ReadAs::Auto));
+    let report = receipt(session, &run(session, &again, None));
+    let told: Vec<&str> = report
+        .items
+        .iter()
+        .filter(|item| {
+            let reason = item.read_as.as_ref().and_then(|row| row.reason.as_deref());
+            reason == Some("read_as_text")
+        })
+        .map(|item| item.path.rsplit(['/', '\\']).next().unwrap_or(&item.path))
+        .collect();
+    assert_eq!(told, ["again-c.csv", "c.txt"]);
+}
+
 // REQ: ING-001（D201：整批撤回要带齐原来的选项；有一处不能原样照抄就不给命令，写明原因）
 #[test]
 fn ing_001_the_undo_command_is_exact_or_absent_with_a_reason() {

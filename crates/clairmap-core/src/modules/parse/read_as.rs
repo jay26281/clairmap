@@ -74,6 +74,23 @@ pub(crate) fn latest(view: &Query<'_>, document: &str) -> Result<Option<TaskRead
     Ok(readings(view, vec![task])?.into_values().next())
 }
 
+/// 多份资料各自最近一代任务的读法事实，按资料 ID；没有任务的不在结果里。
+pub(crate) fn latest_of(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<BTreeMap<String, TaskReading>, SqlError> {
+    let tasks = jobs::latest_tasks(view, documents)?;
+    let subjects: Vec<(String, String)> = tasks
+        .iter()
+        .map(|task| (task.subject_id.clone(), task.task_id.clone()))
+        .collect();
+    let mut found = readings(view, tasks)?;
+    Ok(subjects
+        .into_iter()
+        .filter_map(|(document, task)| Some((document, found.remove(&task)?)))
+        .collect())
+}
+
 /// 资料当前生效（最近一次成功）的结果的读法摘要。
 pub(crate) fn current(view: &Query<'_>, document: &str) -> Result<Option<Published>, SqlError> {
     store::current_reading(view, document)

@@ -6,6 +6,8 @@
 //! - 任务已经在运行：输入规格可能已经取走，不改选择，报冲突；
 //! - 其余：存下选择并在同一事务里排新的一代。
 
+use std::collections::BTreeMap;
+
 use clairmap_contracts::ingest::ReadAs;
 
 use super::parse_input::hint_of;
@@ -58,14 +60,28 @@ pub(super) fn natural_table(
     view: &Query<'_>,
     document: &str,
 ) -> Result<Option<&'static str>, SqlError> {
-    let hint = store::first_provenance(view, document, None)?
+    Ok(store::first_provenance(view, document, None)?
         .and_then(|first| first.file_name)
-        .and_then(|name| hint_of(&name));
-    Ok(match hint.as_deref() {
+        .and_then(|name| table_by_name(&name)))
+}
+
+/// 多份资料的 [`natural_table`]，按资料 ID；不是表格的不在结果里。
+pub(super) fn natural_tables(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<BTreeMap<String, &'static str>, SqlError> {
+    Ok(store::first_file_names(view, documents)?
+        .into_iter()
+        .filter_map(|(document, name)| Some((document, table_by_name(&name)?)))
+        .collect())
+}
+
+fn table_by_name(name: &str) -> Option<&'static str> {
+    match hint_of(name).as_deref() {
         Some("csv") => Some("csv"),
         Some("tsv") => Some("tsv"),
         _ => None,
-    })
+    }
 }
 
 /// 导入登记一份资料的显式读法（出处已写入）。`pending` 是本组还没写进库的初代任务。

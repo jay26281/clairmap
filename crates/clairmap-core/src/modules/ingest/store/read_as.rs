@@ -175,8 +175,8 @@ pub(crate) fn inapplicable_documents(view: &Query<'_>, batch: &str) -> Result<u6
     )?))
 }
 
-/// 重复条目：（资料，这次的路径，处置）。
-pub(crate) type DuplicateReading = (String, String, Option<String>);
+/// 重复条目：（资料，这次的路径，处置，现在是否存着 `table`）。
+pub(crate) type DuplicateReading = (String, String, Option<String>, bool);
 
 /// 可能“内容早已在库、读法不同”的条目。只取重复项里以 `.csv`、`.tsv` 交来的，和读法没有变化的。
 pub(crate) fn duplicate_readings(
@@ -184,12 +184,21 @@ pub(crate) fn duplicate_readings(
     batch: &str,
 ) -> Result<Vec<DuplicateReading>, SqlError> {
     view.query_all(
-        "SELECT document_id, path, read_as_outcome FROM ing_item \
-         WHERE batch_id = ?1 AND status = 'duplicate' AND document_id IS NOT NULL \
-           AND (read_as_outcome = 'unchanged' OR path LIKE '%.csv' OR path LIKE '%.tsv') \
-         ORDER BY document_id, seq, item_key",
-        &[batch.into()],
-        |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_opt_text(2)?)),
+        "SELECT i.document_id, i.path, i.read_as_outcome, \
+                coalesce(d.deleted = 0 AND d.read_as = ?2, 0) \
+         FROM ing_item i LEFT JOIN ing_document d ON d.document_id = i.document_id \
+         WHERE i.batch_id = ?1 AND i.status = 'duplicate' AND i.document_id IS NOT NULL \
+           AND (i.read_as_outcome = 'unchanged' OR i.path LIKE '%.csv' OR i.path LIKE '%.tsv') \
+         ORDER BY i.document_id, i.seq, i.item_key",
+        &[batch.into(), ReadAs::Table.as_str().into()],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                row.get_text(1)?,
+                row.get_opt_text(2)?,
+                row.get_i64(3)? == 1,
+            ))
+        },
     )
 }
 
