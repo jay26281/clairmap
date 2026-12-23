@@ -33,8 +33,17 @@ fn ok(engine: &Engine, command: &str, args: Value) -> Value {
     reply.data
 }
 
+fn code(kind: EntityType) -> String {
+    serde_json::to_value(kind)
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 /// 一张带“接收人”列的表。词典开着时，同一格另有一条不带列分数的规则提及。
 struct Sheet {
+    kind: EntityType,
     project: TestProject,
     engine: Engine,
     doc: String,
@@ -54,14 +63,19 @@ impl Sheet {
 
     /// 还没分析过表头，只可能有规则提及。
     fn bare(names: &[&str], dictionary: bool) -> Self {
+        Self::of(EntityType::Person, names, dictionary)
+    }
+
+    fn of(kind: EntityType, names: &[&str], dictionary: bool) -> Self {
         let project = TestProject::new();
         let engine = project.env.engine();
         {
             let path = project.env.root().join("people.dict.toml");
             let mut body = String::from(
                 "format_version = 1\nid = \"example.people\"\nname = \"虚构人员\"\nversion = \"1.0.0\"\n\
-                 kind = \"keywords\"\nproduces = \"person\"\n",
+                 kind = \"keywords\"\nproduces = ",
             );
+            body.push_str(&format!("\"{}\"\n", code(kind)));
             for name in names {
                 body.push_str(&format!("\n[[entries]]\nkey = \"{name}\"\n"));
             }
@@ -80,6 +94,7 @@ impl Sheet {
             json!({"text":names.join("\n"),"no_parse":true}),
         );
         let mut sheet = Self {
+            kind,
             doc: note["document_id"].as_str().unwrap().to_owned(),
             project,
             engine,
@@ -145,10 +160,10 @@ impl Sheet {
                     start: 0,
                     end: raw.len() as u32,
                 },
-                kind: EntityType::Person,
+                kind: self.kind,
                 column: Some(ColumnSource {
                     header_id: self.header.clone(),
-                    label: "person".into(),
+                    label: code(self.kind),
                     signals: ModelColumnSignals::default(),
                 }),
                 template: "header_map.columns".into(),
@@ -160,7 +175,7 @@ impl Sheet {
         let hints: Vec<_> = scored
             .then(|| ColumnHint {
                 header_id: self.header.clone(),
-                label: "person".into(),
+                label: code(self.kind),
             })
             .into_iter()
             .collect();
@@ -215,7 +230,7 @@ impl Sheet {
             .read(|view| extract::graph_mentions(view, &self.doc, 5000))
             .unwrap()
             .into_iter()
-            .filter(|m| m.entity_type == EntityType::Person)
+            .filter(|m| m.entity_type == self.kind)
             .collect()
     }
 
@@ -1479,6 +1494,17 @@ fn ers_005_mention_first_seen_after_registration_explains_the_refused_split() {
     assert!(refused.message.contains("登记之后才出现"));
     assert!(!refused.message.contains("完整性"));
     assert_eq!(decisions(&sheet).len(), signed);
+
+    // 先让后来的那条退役，就能拆；拆完再恢复，它跟着各自的一方。
+    dictionary(&sheet, false);
+    let moved = split(&sheet, &root, &person_mentions(&sheet, NAMES[1]));
+    dictionary(&sheet, true);
+    for (id, name) in [(&root, NAMES[0]), (&moved, NAMES[1])] {
+        let expected = mentions_of(&sheet, &[name]);
+        assert_eq!(expected.len(), 2);
+        assert_eq!(live_mentions(&sheet, id), expected);
+    }
+    assert_same_after_reopen(&sheet, &[&root, &moved]);
 }
 
 #[test]
@@ -1779,6 +1805,31 @@ fn ers_005_single_document_extract_recovers_a_person_retired_by_an_older_version
 }
 
 /// 几百人都改过分的一类，一次拆出一半：决定不超限，后续决定仍可做。
+/// 与逐人登记同样内容的身份，供直接签决定用。
+fn registered_person(id: String, mentions: &[&extract::GraphMention]) -> DecisionIdentity {
+    DecisionIdentity {
+        id,
+        entity_type: EntityType::Person,
+        identity_kind: EntityIdentityKind::ManualSoft,
+        canon_v: None,
+        supports: mentions
+            .iter()
+            .map(|m| DecisionIdentitySupport {
+                role: DecisionSupportRole::Direct {},
+                evidence: DecisionEvidenceRef {
+                    mention_id: m.id.clone(),
+                    document_id: m.document_id.clone(),
+                    generation: 1,
+                    revision: DecisionRevision {
+                        hlc: clairmap_contracts::common::Hlc::unpack(m.revision).unwrap(),
+                        client_id: m.revision_by.clone(),
+                    },
+                },
+            })
+            .collect(),
+    }
+}
+
 #[test]
 fn ers_005_large_scored_class_splits_within_decision_limits() {
     let names: Vec<_> = (0..300)
@@ -1807,29 +1858,9 @@ fn ers_005_large_scored_class_splits_within_decision_limits() {
     let people: Vec<_> = groups
         .values()
         .zip(1_700_000_000_000..)
-        .map(|(group, at)| DecisionIdentity {
-            id: format!(
-                "ent_{}",
-                crate::infra::ids::uuid_v7_at(at).unwrap().replace('-', "")
-            ),
-            entity_type: EntityType::Person,
-            identity_kind: EntityIdentityKind::ManualSoft,
-            canon_v: None,
-            supports: group
-                .iter()
-                .map(|m| DecisionIdentitySupport {
-                    role: DecisionSupportRole::Direct {},
-                    evidence: DecisionEvidenceRef {
-                        mention_id: m.id.clone(),
-                        document_id: m.document_id.clone(),
-                        generation: 1,
-                        revision: DecisionRevision {
-                            hlc: clairmap_contracts::common::Hlc::unpack(m.revision).unwrap(),
-                            client_id: m.revision_by.clone(),
-                        },
-                    },
-                })
-                .collect(),
+        .map(|(group, at)| {
+            let id = crate::infra::ids::uuid_v7_at(at).unwrap();
+            registered_person(format!("ent_{}", id.replace('-', "")), group)
         })
         .collect();
     write_tx(&sheet.project.session, |tx| {
@@ -1884,4 +1915,213 @@ fn ers_005_large_scored_class_splits_within_decision_limits() {
         );
     }
     assert_order_free(&sheet);
+}
+
+/// 账号的编号由值算出，不靠登记，所以换代以后仍是同两个账号；去向只看签过名的搬移。
+/// `present` 是拆分时签到的来源，`by_root` 表示拆走的正好是规范编号自己的那个账号。
+fn account_split_side_keeps_its_slot(present: Source, by_root: bool) {
+    let absent = if present == Source::Rule {
+        Source::Model
+    } else {
+        Source::Rule
+    };
+    let names = ["fixture_ops", "fixture_pay"];
+    let mut sheet = Sheet::of(EntityType::Account, &names, true);
+    sheet.replace(1, true, false);
+    sheet.publish();
+    assert_eq!(sheet.mentions().len(), 4, "每格一条词典提及、一条表头提及");
+    switch(&sheet, absent, false);
+    let owner = |sheet: &Sheet, name: &str| {
+        let listed = ok(&sheet.engine, "entity.list", json!({"type":"account"}));
+        listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .find(|id| live_mentions(sheet, id) == mentions_of(sheet, &[name]))
+            .unwrap()
+    };
+    let ids = names.map(|name| owner(&sheet, name));
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let gone = usize::from((ids[1] == root) == by_root);
+    let (stay, gone) = (names[1 - gone], names[gone]);
+    let moved = split(&sheet, &root, &person_mentions(&sheet, gone));
+    let check = |sheet: &Sheet, step: &str| {
+        assert_eq!(
+            live_mentions(sheet, &root),
+            mentions_of(sheet, &[stay]),
+            "{step}：留下的一方"
+        );
+        assert_eq!(
+            live_mentions(sheet, &moved),
+            mentions_of(sheet, &[gone]),
+            "{step}：拆出的一方"
+        );
+        assert_same_after_reopen(sheet, &[&root, &moved]);
+    };
+    check(&sheet, "拆分");
+    for (source, alive, step) in [
+        (absent, true, "另一来源出现"),
+        (present, false, "签过的提及退役"),
+        (present, true, "签过的提及复活"),
+    ] {
+        switch(&sheet, source, alive);
+        check(&sheet, step);
+    }
+
+    // 内容没变的重新解析：编号不变，代次换了。
+    sheet.stage(2, &names);
+    sheet.publish();
+    sheet.replace(2, true, true);
+    sheet.publish();
+    assert_eq!(sheet.mentions().iter().filter(|m| !m.retired).count(), 4);
+    check(&sheet, "换代，两条都在");
+    match present {
+        Source::Model => sheet.revoke(),
+        _ => dictionary(&sheet, false),
+    }
+    let left = mentions_of(&sheet, &[gone]);
+    assert_eq!(left.len(), 1);
+    assert_eq!(
+        live_mentions(&sheet, &root),
+        mentions_of(&sheet, &[stay]),
+        "换代后签过的提及退役，剩下的不能算到留下的一方"
+    );
+    assert!(
+        live_mentions(&sheet, &moved).is_empty(),
+        "旧一代的搬移也不替新一代的提及决定去向"
+    );
+    assert_same_after_reopen(&sheet, &[&root, &moved]);
+    match present {
+        Source::Model => {
+            sheet.replace(2, true, true);
+            sheet.publish();
+        }
+        _ => dictionary(&sheet, true),
+    }
+    check(&sheet, "签过的提及复活");
+
+    // 两方再合回去：不论哪一代，都在一起。
+    let root = merge(&sheet, &root, &moved);
+    match present {
+        Source::Model => sheet.revoke(),
+        _ => dictionary(&sheet, false),
+    }
+    assert_eq!(live_mentions(&sheet, &root), mentions_of(&sheet, &names));
+}
+
+#[test]
+fn ers_005_account_split_from_the_header_mention_keeps_its_slot() {
+    account_split_side_keeps_its_slot(Source::Model, false);
+    account_split_side_keeps_its_slot(Source::Model, true);
+}
+
+#[test]
+fn ers_005_account_split_from_the_dictionary_mention_keeps_its_slot() {
+    account_split_side_keeps_its_slot(Source::Rule, false);
+    account_split_side_keeps_its_slot(Source::Rule, true);
+}
+
+/// 同一格先后登记过两个人：以后登记的为准，先登记的那个不会随提及复活顶掉它。
+#[test]
+fn ers_005_later_registration_of_the_same_slot_stays_in_charge() {
+    let sheet = Sheet::new(&NAMES[..1], false);
+    let first = sheet.register(NAMES[0]);
+    dictionary(&sheet, true);
+    sheet.revoke();
+    assert!(sheet.people().is_empty(), "登记里没有后来的规则提及");
+    let second = sheet.register_from(NAMES[0], Source::Rule);
+    assert_ne!(first, second);
+    assert_eq!(sheet.people(), [second.clone()].into());
+    sheet.rerun();
+    assert_eq!(sheet.people(), [second.clone()].into());
+    sheet.assert_alive(&second, "表头提及复活");
+    assert_eq!(
+        live_mentions(&sheet, &second),
+        mentions_of(&sheet, &NAMES[..1])
+    );
+    assert!(live_mentions(&sheet, &first).is_empty());
+    assert_same_after_reopen(&sheet, &[&first, &second]);
+}
+
+/// 四次大拆分都已签过名：每次发布都要重放它们，工作量不能按人数相乘。
+/// 直接签决定、不经命令发布，等于在旧版里签完再换新版。
+#[test]
+fn ers_005_four_large_signed_splits_still_publish() {
+    const SPLITS: usize = 4;
+    const MOVED: usize = 150;
+    let digit = |n: usize| ["清", "望", "听", "知", "砚", "舒", "澜", "秋", "遥", "和"][n % 10];
+    let names: Vec<_> = (0..SPLITS * (MOVED + 1))
+        .map(|n| {
+            let family = ["林", "周", "陈", "许", "沈", "江", "顾"][n / 100];
+            format!("{family}{}{}", digit(n / 10), digit(n))
+        })
+        .collect();
+    let refs: Vec<_> = names.iter().map(String::as_str).collect();
+    let sheet = Sheet::new(&refs, true);
+    let mentions = sheet.mentions();
+    assert_eq!(mentions.len(), names.len() * 2);
+    let mut groups = std::collections::BTreeMap::<String, Vec<_>>::new();
+    for m in &mentions {
+        groups.entry(m.raw.clone()).or_default().push(m);
+    }
+    let allocate = |at| {
+        let id = crate::infra::ids::uuid_v7_at(at).unwrap();
+        format!("ent_{}", id.replace('-', ""))
+    };
+    let people: Vec<_> = groups
+        .values()
+        .zip(1_700_000_000_000..)
+        .map(|(group, at)| registered_person(allocate(at), group))
+        .collect();
+    let signer = &sheet.project.runtime.client;
+    let mut sides = Vec::new();
+    write_tx(&sheet.project.session, |tx| {
+        let mut sign = |payload| {
+            decision::append_local(tx, signer, Source::Human, payload).unwrap();
+        };
+        for entity in &people {
+            sign(DecisionPayload::CreateSoft {
+                entity: entity.clone(),
+            });
+        }
+        for (class, at) in people.chunks(MOVED + 1).zip(1_710_000_000_000..) {
+            let (left, right) = class.split_at(1);
+            sign(DecisionPayload::Merge {
+                left: left.to_vec(),
+                right: right.to_vec(),
+            });
+            let moves: Vec<_> = right
+                .iter()
+                .flat_map(|p| {
+                    p.supports.iter().map(|s| DecisionSupportMove {
+                        basis_entity_id: p.id.clone(),
+                        role: s.role.clone(),
+                        evidence: s.evidence.clone(),
+                        from_entity_id: p.id.clone(),
+                        previous_operation_id: None,
+                    })
+                })
+                .collect();
+            let new_entity = DecisionIdentity {
+                id: allocate(at),
+                entity_type: EntityType::Person,
+                identity_kind: EntityIdentityKind::ManualPartition,
+                canon_v: None,
+                supports: right.iter().flat_map(|p| p.supports.clone()).collect(),
+            };
+            sides.push((left[0].id.clone(), new_entity.id.clone()));
+            sign(DecisionPayload::Split {
+                original: class.to_vec(),
+                separated_from: Vec::new(),
+                new_entity,
+                moves,
+            });
+        }
+        Ok::<_, SqlError>(())
+    });
+    ok(&sheet.engine, "extract.run", json!({"doc":sheet.doc}));
+    sheet.publish();
+    let expected: BTreeSet<_> = sides.iter().flat_map(|(a, b)| [a, b]).cloned().collect();
+    assert_eq!(sheet.people(), expected);
 }
