@@ -44,9 +44,11 @@ pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
 pub(crate) use read::{entities_for_documents, entity_page};
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
+#[cfg(test)]
+pub(crate) use same_payload_tests::people_restored_after_column_revoke;
 pub(crate) use split_successor::{REASSIGNED_ID_ADVICE, SplitId, check_split_id};
 #[cfg(test)]
-pub(crate) use split_successor_tests::{split_pair, split_pair_losing_successor};
+pub(crate) use split_successor_tests::{split_ip_pair, split_pair, split_pair_losing_successor};
 #[cfg(test)]
 pub(crate) fn set_risk_support_fixture(
     tx: &mut crate::infra::db::Tx<'_>,

@@ -1417,6 +1417,10 @@ pub(super) fn execute<L: Lane>(
         exposed_volumes: prepared.exposed_volumes.len() as u64,
         held,
         children_published,
+        read_as_table: session
+            .db
+            .read(|view| super::read_as::tables_read_by(view, op.id()))
+            .unwrap_or_default(),
     };
     let outcome = ParseOutcome {
         op_id: op.id().to_string(),

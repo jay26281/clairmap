@@ -1,7 +1,7 @@
 //! 从内存接收小文件。与本地路径导入共用对象准备、文档判重、解析入队与批次报告。
 
 use clairmap_contracts::audit::AuditAction;
-use clairmap_contracts::ingest::{DuplicatePolicy, ImportReport, codes};
+use clairmap_contracts::ingest::{DuplicatePolicy, ImportReport, ReadAs, codes};
 
 use super::content::{self, ContentContext, FileOrigin, ProvenanceKind};
 use super::report::{self, RunExtras};
@@ -17,6 +17,7 @@ pub(crate) fn run_upload(
     bytes: &[u8],
     source: Option<&str>,
     on_duplicate: DuplicatePolicy,
+    read_as: Option<ReadAs>,
 ) -> Result<ImportReport, IngestError> {
     let source = source.map(normalize_source).transpose()?.flatten();
     let batch_id = uuid_v7()?;
@@ -25,6 +26,8 @@ pub(crate) fn run_upload(
     let item = content::file_item_ids(&ids, &batch_id, path.as_bytes())?;
     let prepared = content::prepare_bytes(session, bytes)?;
     let spec = OpSpec::new(AuditAction::Import, session.via).target(&batch_id);
+    // 回执要拿明写的读法与实际派发的核对（D201）；没有明写时和从前一样不记请求。
+    let request = read_as.map(|value| serde_json::json!({ "read_as": value.as_str() }).to_string());
     session.db.write(spec, |tx| -> Result<(), IngestError> {
         let now = i64::try_from(tx.hlc().wall_ms).unwrap_or(i64::MAX);
         store::insert_batch(
@@ -106,24 +109,35 @@ pub(crate) fn run_upload(
                 finished_ms: now,
             },
         )?;
+        let requested = read_as.filter(|_| super::read_as::supports_name(name));
+        if let Some(requested) = requested {
+            super::read_as::register_item(
+                tx,
+                &batch_id,
+                &item.item_key,
+                &prepared.document_id,
+                requested,
+                None,
+            )?;
+        }
         store::insert_run(
             tx,
             &NewRun {
                 batch_id: &batch_id,
                 state: codes::state::DONE,
-                request: None,
+                request: request.as_deref(),
                 request_key: None,
                 started_ms: now,
                 finished_ms: Some(now),
                 counts,
             },
         )?;
-        tx.set_detail(
-            AuditDetail::new()
-                .label("method", "mcp_upload")
-                .count("files", 1)
-                .count("bytes", prepared.size),
-        );
+        let detail = AuditDetail::new()
+            .label("method", "mcp_upload")
+            .count("files", 1)
+            .count("bytes", prepared.size);
+        let detail = super::read_as::audit(&tx.query_view(), &batch_id, read_as, detail)?;
+        tx.set_detail(detail);
         Ok(())
     })?;
     report::import_report(

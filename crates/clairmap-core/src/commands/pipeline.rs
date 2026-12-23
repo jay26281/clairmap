@@ -350,6 +350,7 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
             })
             .collect(),
         caught_up: status.caught_up,
+        unpublished: status.unpublished,
         budget_reached: false,
         yielded: false,
         interrupted: false,
@@ -1160,6 +1161,7 @@ fn drive(
                 describe(
                     v,
                     global,
+                    &session.id,
                     archived,
                     worker,
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
@@ -1185,6 +1187,7 @@ fn drive(
         run: PipelineRun {
             segments: results.into(),
             caught_up: end.status.caught_up,
+            unpublished: end.status.unpublished,
             budget_reached: budget_now(),
             yielded: engine.pipeline_should_yield(),
             interrupted: interrupted_now(),

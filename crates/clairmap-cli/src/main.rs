@@ -8,6 +8,7 @@ mod advice;
 mod confirm;
 mod help;
 mod render;
+mod render_read_as;
 mod stdio;
 mod tree;
 
@@ -4061,6 +4062,7 @@ mod tests {
             document_id: Some(format!("doc_{}", "ab".repeat(16))),
             provenance_id: None,
             duplicate_of: Some(hostile_info()),
+            read_as: None,
         };
         let lossy = ImportItem {
             path_lossy: true,
@@ -4090,6 +4092,7 @@ mod tests {
             limits_hit: vec![HOSTILE.to_string()],
             parse: None,
             pipeline: None,
+            read_as: None,
         };
         let value = serde_json::to_value(&report).expect("序列化");
         for command in ["import", "batch.show"] {
@@ -4158,6 +4161,7 @@ mod tests {
             hints: None,
             extraction: None,
             notes: None,
+            read_as: None,
         };
         let shown = render::text("doc.show", &serde_json::to_value(&detail).expect("序列化"));
         assert_no_raw_control(&shown, "doc.show");
@@ -4883,6 +4887,7 @@ mod tests {
             limits_hit: Vec::new(),
             parse: None,
             pipeline: None,
+            read_as: None,
         };
         let shown = render::text(
             "batch.show",
@@ -4934,6 +4939,7 @@ mod tests {
                 hints: None,
                 extraction: None,
                 notes: None,
+                read_as: None,
             };
             render::text("doc.show", &serde_json::to_value(&detail).expect("序列化"))
         };
@@ -4988,6 +4994,7 @@ mod tests {
                     document_id: Some(format!("doc_{}", "ab".repeat(16))),
                     provenance_id: None,
                     duplicate_of: Some(info),
+                    read_as: None,
                 }],
                 omitted: 0,
                 page: PageInfo {
@@ -5000,6 +5007,7 @@ mod tests {
                 limits_hit: Vec::new(),
                 parse: None,
                 pipeline: None,
+                read_as: None,
             };
             render::text("import", &serde_json::to_value(&report).expect("序列化"))
         };

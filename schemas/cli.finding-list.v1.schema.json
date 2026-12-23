@@ -392,6 +392,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "unpublished": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnpublishedHint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "图谱放不下新结果、连累风险停住的资料；没有时省略。"
+        },
         "waiting_upstream": {
           "description": "发布等待所涉及的资料数，按资料去重。",
           "format": "uint64",
@@ -754,6 +765,123 @@
           "type": "string"
         }
       ]
+    },
+    "SplitTable": {
+      "additionalProperties": false,
+      "description": "太大的表怎么拆。",
+      "properties": {
+        "cells": {
+          "description": "一份资料最多放得下的单元格数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "columns": {
+          "description": "这份表有几列；还没读完时省略。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rows": {
+          "description": "按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cells"
+      ],
+      "type": "object"
+    },
+    "UnpublishedDocument": {
+      "additionalProperties": false,
+      "description": "图谱放不下新结果的一份资料。",
+      "properties": {
+        "command": {
+          "description": "改回来的完整命令；不是因为指定了读法的没有。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "file_name": {
+          "description": "首次出处的文件名（untrusted）；没有时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "reason": {
+          "description": "原因代码，与 `pipeline failures --segment graph` 的相同。",
+          "type": "string"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitTable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "按表格读的太大时怎么拆；拆了没用的省略。"
+        }
+      },
+      "required": [
+        "document_id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "UnpublishedHint": {
+      "additionalProperties": false,
+      "description": "图谱放不下新结果的资料：它们自己的风险停在上一次，写着同一口令等内容的别的资料也跟着停住，直到改回来。",
+      "properties": {
+        "documents": {
+          "description": "是哪几份，至多 [`UnpublishedHint::LISTED`] 份，能改回来的在前。",
+          "items": {
+            "$ref": "#/$defs/UnpublishedDocument"
+          },
+          "type": "array"
+        },
+        "tables": {
+          "description": "其中用户指定按表格读的，改回原来的读法就能恢复。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "这样的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting_risk": {
+          "description": "写着同一口令等内容、风险也跟着停住的别的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "tables",
+        "waiting_risk",
+        "documents"
+      ],
+      "type": "object"
     }
   },
   "$id": "urn:clairmap:schema:cli.finding-list:v1",
