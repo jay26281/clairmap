@@ -1041,11 +1041,8 @@ fn ext_010_listing_is_refused_when_reparsing_would_be() {
     let (world, _) = merged_with_recognized(EntityType::Person, false);
     write_tx(&world.project.session, |tx| {
         parse::requeue_document(tx, &world.docs[0].id)?;
-        // xtask-allow(R1): 测试夹具要直接摆出任务的状态
-        tx.execute(
-            "UPDATE job_task SET state='running' WHERE state='queued'",
-            &[],
-        )
+        let task = crate::infra::jobs::latest_task(&tx.query_view(), &world.docs[0].id)?.unwrap();
+        crate::infra::jobs::claim(tx, &task.task_id, "fixture-parse")
     });
     let reply = world
         .engine
