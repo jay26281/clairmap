@@ -58,6 +58,7 @@ export interface PipelineStatus {
  * 后台流水线会不会自己接着做风险分析（BUG-11）：只看核心报来的 `pipeline.status` 里有没有风险段（`risk`），
  * 有、没关掉、也不在等条件（授权、规则更新这类要用户点的）时才算会。核心还没把风险段接进流水线时不报这一段，一律算不会；
  * 状态还没取到时也算不会。界面只在算会的时候写“后台会接着做”。
+ * 例外：`rules_changed` 的计数为 0 时没有要用户点的，剩下的都在待办里，后台会做完。
  *
  * `anyPaused`：用户暂停了任意一段时，后台调用的 `segment` 列表来自 `SEGMENTS`，里面没有风险段，等于风险段也跟着停了，
  * 这时算不会（R1-1 验收第 3 条）。不把风险段带进 `segment` 列表：PR 144 合并之前核心不认这个值。
@@ -71,7 +72,7 @@ export function backgroundDoesRisk(status: PipelineStatus | null, anyPaused = fa
   if (!segment) {
     return false;
   }
-  return segment.state !== "disabled" && segment.state !== "waiting" && (segment.waiting?.length ?? 0) === 0;
+  return segment.state !== "disabled" && segment.state !== "waiting" && (segment.waiting ?? []).every((wait) => wait.condition === "rules_changed" && wait.count === 0);
 }
 
 export interface SegmentRun {
@@ -143,6 +144,8 @@ export interface Overall {
   active: boolean;
   /** 等用户同意才开始的资料数（规则变更待重抽、升级后待回填）：核心把它们算作已追平，界面单独提示。 */
   consent: number;
+  /** 风险规则变了、旧结果还没重算：面板不画风险段，只用来不写“已全部处理完”。没有这种情况时不给。 */
+  riskRules?: true;
   /**
    * 计数都已追平、只在做收尾整理的段（导航摘要或图谱总览统计补齐中的 `summary_pending`，检索索引补建时的扫描）：
    * 这时不写“处理中 N / N”，按段写在做什么。有段还有待办时为空。
@@ -182,7 +185,8 @@ export function overall(status: PipelineStatus): Overall {
   }
   const busy = segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
   const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
-  return { done, total, failed, active: !status.caught_up, consent, upkeep };
+  const riskRules = status.segments.some((segment) => isRisk(segment) && segment.waiting?.some((wait) => wait.condition === "rules_changed"));
+  return { done, total, failed, active: !status.caught_up, consent, ...(riskRules ? { riskRules } : {}), upkeep };
 }
 
 /** 没有待办、却还在推进的段：摘要待补齐，或核心报运行中 / 排队中（检索索引补建时的扫描）。 */
@@ -206,7 +210,7 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   if (total.consent > 0) {
     return { key: "pipeline.consent", vars: { count: total.consent.toLocaleString() } };
   }
-  return { key: "pipeline.caught_up", vars: {} };
+  return { key: total.riskRules ? "pipeline.risk_rules" : "pipeline.caught_up", vars: {} };
 }
 
 /** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`。 */

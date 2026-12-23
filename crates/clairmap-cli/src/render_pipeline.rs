@@ -40,11 +40,11 @@ fn state(state: SegmentState) -> &'static str {
     }
 }
 
-fn waiting(out: &mut String, segment: PipelineSegment, items: &[WaitCount]) {
+fn waiting(out: &mut String, segment: PipelineSegment, items: &[WaitCount], pending: u64) {
     for item in items {
         if segment == PipelineSegment::Risk && item.condition == WaitCondition::RulesChanged {
-            // 计数为 0：全部重算已经开始，剩下的在待办里。
-            super::finding::rules_changed(out, item.count, item.count == 0);
+            // 计数为 0：要重算的都在待办里，或只差项目级的。
+            super::finding::rules_changed(out, item.count, item.count == 0, pending);
             continue;
         }
         let (description, advice) = match item.condition {
@@ -106,7 +106,12 @@ fn render_status(data: &Value) -> Option<String> {
         if row.segment == PipelineSegment::Risk && row.failed != 0 {
             super::finding::failures(&mut out, row.failed);
         }
-        waiting(&mut out, row.segment, &row.waiting);
+        waiting(
+            &mut out,
+            row.segment,
+            &row.waiting,
+            row.pending + row.running,
+        );
     }
     Some(out)
 }
@@ -135,7 +140,7 @@ pub(super) fn summary(run: &PipelineRun) -> String {
                 row.segment.as_str()
             );
         }
-        waiting(&mut out, row.segment, &row.waiting);
+        waiting(&mut out, row.segment, &row.waiting, row.remaining);
     }
     for (flag, text) in [
         (run.budget_reached, "本次运行预算已到"),

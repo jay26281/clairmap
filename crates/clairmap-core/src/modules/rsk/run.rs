@@ -247,6 +247,9 @@ fn schedule(
     if state.approved(&rules.fingerprint)
         && state.mode.as_deref() == Some(mode.as_str())
         && store::has_plan(&view, mode.as_str())?
+        // 计划里只剩等上游或失败的几份时，别的资料可能又按另一版规则算过。
+        && (mode != RiskRunMode::All
+            || super::pipeline::OtherRules::load(&view, true, &rules.fingerprint)?.unplanned == 0)
     {
         return Ok(());
     }
@@ -276,13 +279,6 @@ fn schedule(
         } else {
             mode
         };
-    if mode == RiskRunMode::All
-        && state.fingerprint.as_deref() == Some(&rules.fingerprint)
-        && store::stale(&tx.query_view(), &rules.fingerprint)? != 0
-    {
-        // 规则改过又改回来：记录相同而结果有新有旧，做完之前不算按现在的规则算过。
-        store::record_rules(tx, None)?;
-    }
     store::set_mode(tx, approved_mode, &rules.fingerprint, graph_generation)?;
     Ok(())
 }
@@ -660,7 +656,6 @@ fn process(
                     return Err(Error::Busy);
                 }
                 store::initialize_totals(tx)?;
-                store::record_starting_rules(tx, &ready, &rules.fingerprint)?;
                 let mut changes = apply(
                     tx,
                     session,
@@ -678,6 +673,7 @@ fn process(
                             &item.id,
                             prepared.profiles.get(&item.id),
                             prepared.detection.document_exclusions.get(&item.id),
+                            (!stale).then_some(rules.fingerprint.as_str()),
                         )?;
                     }
                 }
@@ -698,6 +694,9 @@ fn process(
                     )? {
                         if recheck {
                             store::set_project_pii_recheck(tx, false)?;
+                        }
+                        if !stale || recheck {
+                            store::record_project_pii_rules(tx, &rules.fingerprint)?;
                         }
                         changes.0 += created;
                         changes.1 += changed;
@@ -730,8 +729,7 @@ fn process(
                     && !store::has_plan(&view, "stale")?;
                 let more = store::due(&view, approved)?;
                 if !more {
-                    // 只补旧发现的计划够不着没有发现的资料，做完不算整个项目按新规则算过。
-                    let replace = finished && state.recalculating(&rules.fingerprint);
+                    let replace = finished || state.fingerprint.is_none();
                     store::finish_batch(
                         tx,
                         replace.then_some(rules.fingerprint.as_str()),
@@ -796,41 +794,8 @@ fn process(
             Ok::<_, Error>(())
         })?;
     }
-    finish_recalculation(op, &session.db, global, rules)?;
     outcome.scan_advanced = save_checkpoint && checkpoint != store::ScanCheckpoint::default();
     Ok(outcome)
-}
-
-/// 全部重算把能算的都算完就算做完。
-///
-/// 还在等上游和失败的几份留在计划里，另行报告；发布或重试以后按同一版规则算，不必再授权。
-fn finish_recalculation(
-    op: &OpHandle<'_>,
-    db: &Db,
-    global: &Db,
-    rules: &RiskRules,
-) -> Result<(), Error> {
-    let unfinished = |state: &store::State| {
-        state.recalculating(&rules.fingerprint)
-            && state.fingerprint.as_deref() != Some(&rules.fingerprint)
-    };
-    if !db.read(|view| Ok(unfinished(&store::state(view)?)))? {
-        return Ok(());
-    }
-    global.read(|global| {
-        Ok(op.write(|tx| {
-            let view = tx.query_view();
-            if !unfinished(&store::state(&view)?)
-                || super::pipeline::pending_work(&view, global, true, &rules.fingerprint)?
-                    .runnable()
-            {
-                return Ok(());
-            }
-            store::record_rules(tx, Some(&rules.fingerprint))?;
-            Ok::<_, Error>(())
-        }))
-    })??;
-    Ok(())
 }
 
 fn refresh_project_pii(

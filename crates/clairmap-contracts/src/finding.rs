@@ -346,8 +346,10 @@ pub enum RiskCoverage {
 }
 
 structure!(RiskRulesChanged {
-    /// 全部重算已经开始、还没做完。
+    /// 要重算的都已在待办里，不必再启动。
     pub recalculating: bool,
+    /// 还没按现在的规则算过、也没有待办的资料数，要用户启动全部重算；`recalculating` 时为 0。
+    pub documents: u64,
 });
 
 structure!(FindingCoverage {

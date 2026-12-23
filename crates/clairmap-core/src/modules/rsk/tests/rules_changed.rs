@@ -8,10 +8,13 @@ use serde_json::{Value, json};
 use super::{command, risk_row, stage_risk_document};
 use crate::{
     infra::db::{OpSpec, SqlError},
-    modules::{project, rsk::store},
+    modules::{
+        ingest, project,
+        rsk::{RunOptions, store},
+    },
     runtime::test_support::Env,
 };
-use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::{audit::AuditAction, finding::RiskRunMode};
 
 fn session(engine: &crate::Engine) -> project::ProjectSession {
     let runtime = engine.runtime().unwrap();
@@ -35,7 +38,8 @@ fn computed_by_old_rules(session: &project::ProjectSession) {
     sql(
         session,
         &[
-            "UPDATE rsk_state SET fingerprint='old'",
+            "UPDATE rsk_doc_profile SET rules_fingerprint='old'",
+            "UPDATE rsk_state SET project_rules_fingerprint='old'",
             "UPDATE rsk_finding SET fingerprint='old'",
         ],
     );
@@ -65,11 +69,20 @@ fn coverage(engine: &crate::Engine) -> Value {
     command(engine, "finding.list", json!({}))["coverage"].clone()
 }
 
-fn recorded(session: &project::ProjectSession) -> Option<String> {
+/// 各份资料记下的规则，去重。
+fn recorded(session: &project::ProjectSession) -> std::collections::BTreeSet<Option<String>> {
     session
         .db
-        .read(|view| Ok(store::state(view)?.fingerprint))
+        .read(|view| {
+            view.query_all(
+                "SELECT DISTINCT rules_fingerprint FROM rsk_doc_profile WHERE indexed=1",
+                &[],
+                |row| row.get_opt_text(0),
+            )
+        })
         .unwrap()
+        .into_iter()
+        .collect()
 }
 
 fn interrupted(env: &Env) -> crate::Engine {
@@ -86,10 +99,11 @@ fn assert_prompted(engine: &crate::Engine, documents: u64) {
     );
     let coverage = coverage(engine);
     assert_eq!(coverage["risk"], "rules_changed");
-    assert_eq!(coverage["rules_changed"], json!({"recalculating":false}));
+    let expected = json!({"recalculating":false,"documents":documents});
+    assert_eq!(coverage["rules_changed"], expected);
     let run = command(engine, "finding.run", json!({}));
     assert_eq!(run["caught_up"], false);
-    assert_eq!(run["rules_changed"], json!({"recalculating":false}));
+    assert_eq!(run["rules_changed"], expected);
 }
 
 fn assert_quiet(engine: &crate::Engine) {
@@ -162,7 +176,8 @@ fn grf_008_changed_rules_prompt_without_any_finding_and_survive_incremental_work
     // 新资料按新规则算，旧资料仍要重算。
     stage_quiet_document(&engine, &session, 2);
     command(&engine, "pipeline.run", json!({"segment":["risk"]}));
-    assert_prompted(&engine, 2);
+    assert_eq!(risk_row(&engine)["done"], 1);
+    assert_prompted(&engine, 1);
 
     command(&engine, "finding.run", json!({"all":true}));
     assert_quiet(&engine);
@@ -199,7 +214,7 @@ fn grf_008_interrupted_recalculation_keeps_the_prompt_and_resumes_either_way() {
         computed_by_old_rules(&session);
         let stopped = command(&interrupted(&env), "finding.run", json!({"all":true}));
         assert_eq!(stopped["interrupted"], true);
-        let started = json!({"recalculating":true});
+        let started = json!({"recalculating":true,"documents":0});
         assert_eq!(stopped["rules_changed"], started);
         let shown = coverage(&engine);
         assert_eq!(shown["risk"], "pending");
@@ -247,19 +262,19 @@ fn grf_008_full_recalculation_finishes_while_a_document_waits_upstream() {
     command(&engine, "finding.run", json!({}));
     let current = recorded(&session);
     for (generation, old) in [
-        (2, "UPDATE rsk_state SET fingerprint='old'"),
-        (3, "UPDATE rsk_state SET fingerprint=NULL"),
+        (2, "UPDATE rsk_doc_profile SET rules_fingerprint='old'"),
+        (3, "UPDATE rsk_doc_profile SET rules_fingerprint=NULL"),
     ] {
         sql(&session, &[old, "UPDATE rsk_finding SET fingerprint='old'"]);
         block_upstream(&engine, &session, &blocked, generation);
         let stale = command(&engine, "finding.run", json!({"stale":true}));
         let all = command(&engine, "finding.run", json!({"all":true}));
-        assert_eq!(recorded(&session), current, "能算的都算完就算做完");
+        assert!(recorded(&session).is_superset(&current));
         // 还在等的另外写，不混进规则变了。
         assert_eq!(all["waiting_upstream"], 1);
         assert_eq!(all["caught_up"], false);
         assert!(all.get("rules_changed").is_none(), "{all}");
-        assert_eq!(stale["rules_changed"], json!({"recalculating":false}));
+        assert_eq!(stale["rules_changed"]["recalculating"], false);
         let shown = coverage(&engine);
         assert_eq!(shown["waiting_upstream"], 1);
         assert!(shown.get("rules_changed").is_none(), "{shown}");
@@ -290,7 +305,7 @@ fn grf_008_failed_documents_are_reported_apart_from_changed_rules() {
     let engine = env.engine();
     let session = session(&engine);
     // 失败的那份原来就有发现：它的旧发现还在，也不能让提示一直留着。
-    stage_risk_document(&engine, &session, 1);
+    let failing = stage_risk_document(&engine, &session, 1);
     stage_quiet_document(&engine, &session, 2);
     command(&engine, "finding.run", json!({}));
     computed_by_old_rules(&session);
@@ -299,7 +314,8 @@ fn grf_008_failed_documents_are_reported_apart_from_changed_rules() {
         session
             .db
             .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
-                let queued = store::pending(&tx.query_view(), true, 1, None, None)?;
+                let mut queued = store::pending(&tx.query_view(), true, 10, None, None)?;
+                queued.retain(|item| item.id == failing);
                 store::fail(tx, &queued, "relation_limit")
             })
             .unwrap()
@@ -321,11 +337,21 @@ fn grf_008_failed_documents_are_reported_apart_from_changed_rules() {
     // 失败期间规则又变，仍要提示。
     sql(
         &session,
-        &["UPDATE rsk_state SET fingerprint='old',target_fingerprint='old'"],
+        &[
+            "UPDATE rsk_doc_profile SET rules_fingerprint='old'",
+            "UPDATE rsk_state SET target_fingerprint='old'",
+        ],
     );
     assert_eq!(
         coverage(&engine)["rules_changed"],
-        json!({"recalculating":false})
+        json!({"recalculating":false,"documents":1})
+    );
+    // 失败的那份只计入失败，不再算进旧结果。
+    let risk = risk_row(&engine);
+    assert_eq!(risk["total"], 2);
+    assert_eq!(
+        risk["waiting"],
+        json!([{"condition":"rules_changed","count":1}])
     );
     command(&interrupted(&env), "finding.run", json!({"all":true}));
     assert_eq!(fail_first(), 1);
@@ -350,7 +376,16 @@ fn grf_008_empty_and_retired_projects_do_not_prompt() {
     command(&engine, "finding.run", json!({}));
     computed_by_old_rules(&session);
     assert_prompted(&engine, 1);
-    command(&engine, "doc.delete", json!({"document":doc,"yes":true}));
+    session
+        .db
+        .write(
+            OpSpec::new(AuditAction::DocumentDelete, session.via),
+            |tx| {
+                ingest::retire_visibility(tx, &doc, ingest::DocumentVisibility::Deleted)?;
+                crate::modules::graph::invalidate_removed_document(tx, &doc)
+            },
+        )
+        .unwrap();
     command(&engine, "pipeline.run", json!({}));
     assert_quiet(&engine);
     stage_quiet_document(&engine, &session, 2);
@@ -367,10 +402,10 @@ fn grf_008_first_analysis_never_prompts_but_a_later_rule_change_does() {
     stage_quiet_document(&engine, &session, 2);
     let stopped = command(&interrupted(&env), "finding.run", json!({}));
     assert!(stopped.get("rules_changed").is_none());
-    assert!(recorded(&session).is_none());
+    assert!(recorded(&session).is_empty());
     assert!(coverage(&engine).get("rules_changed").is_none());
 
-    // 只做完第一批就停下：另一份暂时标成失败，模拟这一轮没有收尾。
+    // 只做完一份就停下：另一份暂时标成失败。
     session
         .db
         .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
@@ -381,13 +416,12 @@ fn grf_008_first_analysis_never_prompts_but_a_later_rule_change_does() {
     let partial = command(&engine, "finding.run", json!({}));
     assert_eq!(partial["documents"], 1);
     assert!(partial.get("rules_changed").is_none());
-    assert!(recorded(&session).is_some(), "第一批就记下按哪版规则算");
     assert!(coverage(&engine).get("rules_changed").is_none());
 
     super::change_risk_dictionary(&session);
     assert_eq!(
         coverage(&engine)["rules_changed"],
-        json!({"recalculating":false})
+        json!({"recalculating":false,"documents":1})
     );
 }
 
@@ -398,26 +432,638 @@ fn grf_008_unrecorded_rules_prompt_only_when_documents_were_analyzed() {
     let session = session(&engine);
     stage_quiet_document(&engine, &session, 1);
     command(&engine, "finding.run", json!({}));
-    // 旧版只在一轮全部做完时记规则，一直有资料在等上游的项目留着空值。
-    sql(&session, &["UPDATE rsk_state SET fingerprint=NULL"]);
+    // 旧版没有逐份记，升级后留空。
+    sql(
+        &session,
+        &["UPDATE rsk_doc_profile SET rules_fingerprint=NULL"],
+    );
     assert_prompted(&engine, 1);
     stage_quiet_document(&engine, &session, 2);
     command(&engine, "pipeline.run", json!({"segment":["risk"]}));
-    assert!(recorded(&session).is_none(), "普通增量不得冒充整个项目");
-    assert_prompted(&engine, 2);
+    assert_eq!(recorded(&session).len(), 2, "普通增量只记自己算过的");
+    assert_prompted(&engine, 1);
+    command(&engine, "finding.run", json!({"all":true}));
+    assert_quiet(&engine);
+}
+
+/// 按流水线的分批方式跑，算完一批就停。
+fn one_batch(
+    env: &Env,
+    session: &project::ProjectSession,
+    mode: RiskRunMode,
+) -> clairmap_contracts::finding::FindingRun {
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let project_env = runtime.project_env();
+    let lock =
+        project::LifecycleLock::acquire(project_env.data_dir, std::time::Duration::from_secs(30))
+            .unwrap();
+    crate::modules::rsk::run::with_test_pipeline_attempts(1, || {
+        crate::modules::rsk::run(
+            session,
+            &runtime.global,
+            &runtime.client,
+            RunOptions {
+                mode,
+                budget: None,
+                interrupt: None,
+                yield_now: &|| false,
+                pipeline_batch_size: Some(1),
+            },
+            lock,
+        )
+        .unwrap()
+        .summary
+    })
+}
+
+#[test]
+fn grf_008_recalculation_stopped_after_a_batch_keeps_the_old_record() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    stage_quiet_document(&engine, &session, 1);
+    stage_quiet_document(&engine, &session, 2);
+    command(&engine, "finding.run", json!({}));
+    computed_by_old_rules(&session);
+    let first = one_batch(&env, &session, RiskRunMode::All);
+    assert_eq!(first.documents, 1);
+    assert!(first.budget_reached);
+    let old = std::collections::BTreeSet::from([Some("old".to_owned())]);
+    assert_eq!(recorded(&session).len(), 2);
+    assert!(recorded(&session).is_superset(&old));
+    let shown = coverage(&engine);
+    assert_eq!(shown["pending_documents"], 1);
+    assert_eq!(
+        shown["rules_changed"],
+        json!({"recalculating":true,"documents":0})
+    );
+    let risk = risk_row(&engine);
+    assert_eq!(risk["done"], 1);
+    assert_eq!(risk["total"], 2);
+    command(&engine, "finding.run", json!({}));
+    assert_quiet(&engine);
+}
+
+#[test]
+fn grf_008_recalculation_stopped_before_the_graph_check_is_not_finished() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    stage_quiet_document(&engine, &session, 1);
+    command(&engine, "finding.run", json!({}));
+    computed_by_old_rules(&session);
+    // 换了内置规则包的版本第一次打开时，图谱的规则证明要先刷新，所有资料都暂时算作等上游。
+    sql(
+        &session,
+        &["UPDATE sys_meta SET value='' WHERE key='grf_rule_proof_v1'"],
+    );
+    let stopped = command(&interrupted(&env), "finding.run", json!({"all":true}));
+    assert_eq!(stopped["interrupted"], true);
+    assert_eq!(stopped["documents"], 0);
+    assert_eq!(
+        recorded(&session),
+        [Some("old".to_owned())].into(),
+        "一份都没算，不能记成按新规则算过"
+    );
+    assert_eq!(stopped["caught_up"], false);
+    assert_eq!(stopped["waiting_upstream"], 1);
     command(&engine, "finding.run", json!({"all":true}));
     assert_quiet(&engine);
 }
 
 #[test]
-fn grf_008_remaining_old_findings_prompt_even_if_the_project_record_is_current() {
-    // 旧发现还在、项目记录却已是新规则的，照旧按发现提示。
+fn grf_008_recalculation_finishes_when_its_last_document_fails() {
     let env = Env::new();
     let engine = env.engine();
     let session = session(&engine);
-    stage_risk_document(&engine, &session, 1);
-    stage_quiet_document(&engine, &session, 2);
-    command(&engine, "finding.run", json!({"all":true}));
-    sql(&session, &["UPDATE rsk_finding SET fingerprint='old'"]);
+    let broken = stage_risk_document(&engine, &session, 1);
+    command(&engine, "finding.run", json!({}));
+    let id = command(&engine, "finding.list", json!({"doc":broken}))["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    command(
+        &engine,
+        "finding.decide",
+        json!({"id":[id],"as":"confirmed"}),
+    );
+    computed_by_old_rules(&session);
+    sql(
+        &session,
+        &["UPDATE rsk_decision SET envelope=json_set(envelope,'$.signature','invalid')"],
+    );
+    assert!(
+        engine
+            .run_command("finding.run", json!({"all":true}))
+            .is_err()
+    );
+    // 清单要核对处置的签名，这里读统计。
+    let shown = command(&engine, "finding.stats", json!({}))["coverage"].clone();
+    assert_eq!(shown["failed"], 1);
+    assert!(shown.get("rules_changed").is_none(), "{shown}");
+}
+
+#[test]
+fn grf_008_archived_projects_are_not_told_to_recalculate() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    stage_quiet_document(&engine, &session, 1);
+    command(&engine, "finding.run", json!({}));
+    computed_by_old_rules(&session);
     assert_prompted(&engine, 1);
+    drop(session);
+    command(&engine, "project.archive", json!({}));
+    let shown = coverage(&engine);
+    assert_eq!(shown["risk"], "rules_changed", "状态照实给");
+    assert!(shown.get("rules_changed").is_none(), "{shown}");
+    command(&engine, "project.unarchive", json!({}));
+    assert_prompted(&engine, 1);
+}
+
+/// 项目级的大量个人信息按哪版规则算的。
+fn project_rules(session: &project::ProjectSession) -> Option<String> {
+    session
+        .db
+        .read(|view| {
+            view.query_row(
+                "SELECT project_rules_fingerprint FROM rsk_state",
+                &[],
+                |row| row.get_opt_text(0),
+            )
+        })
+        .unwrap()
+}
+
+/// 两份资料，合起来才够大量个人信息。
+fn stage_split_pii(
+    engine: &crate::Engine,
+    session: &project::ProjectSession,
+) -> Vec<(String, Vec<String>)> {
+    (0..2)
+        .map(|half| {
+            let samples: Vec<_> = (0..60)
+                .map(|n| format!("联系电话：1587513{:04}", half * 60 + n))
+                .collect();
+            let note = command(
+                engine,
+                "note.add",
+                json!({"text":format!("个人信息资料 {half}"),"no_parse":true}),
+            );
+            let doc = note["document_id"].as_str().unwrap().to_owned();
+            stage_texts(session, &doc, 1, &samples);
+            (doc, samples)
+        })
+        .collect()
+}
+
+fn stage_texts(session: &project::ProjectSession, doc: &str, generation: u32, texts: &[String]) {
+    let paragraphs: Vec<_> = texts.iter().map(String::as_str).collect();
+    crate::modules::graph::stage_paragraphs(session, doc, generation, false, &paragraphs);
+}
+
+fn pipeline(engine: &crate::Engine, args: Value) -> Value {
+    crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(120), || {
+        crate::modules::rsk::run::with_test_pipeline_attempts(128, || {
+            command(engine, "pipeline.run", args)
+        })
+    })
+}
+
+/// 发现、状态、严重度、处置与证据的全部存储内容。
+fn stored(session: &project::ProjectSession) -> Vec<(String, i64, i64, String, String)> {
+    session
+        .db
+        .read(|view| {
+            view.query_all(
+                "SELECT id,active,severity,display_state FROM rsk_finding ORDER BY id",
+                &[],
+                |row| {
+                    Ok((
+                        row.get_text(0)?,
+                        row.get_i64(1)?,
+                        row.get_i64(2)?,
+                        row.get_text(3)?,
+                    ))
+                },
+            )?
+            .into_iter()
+            .map(|(id, active, severity, state)| {
+                let evidence = store::evidence(view, &id, "", 1000, active != 0)?;
+                let evidence: Vec<_> = evidence.into_iter().map(|row| (row.0, row.1)).collect();
+                Ok((id, active, severity, state, store::encode(&evidence)?))
+            })
+            .collect::<Result<Vec<_>, SqlError>>()
+        })
+        .unwrap()
+}
+
+#[test]
+fn grf_008_extraction_after_a_rule_change_clears_the_prompt_like_a_full_recalculation() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    // 第 10 与 13 份的虚构口令相同，另两份合起来才够大量个人信息。
+    stage_risk_document(&engine, &session, 10);
+    stage_risk_document(&engine, &session, 13);
+    stage_quiet_document(&engine, &session, 1);
+    stage_split_pii(&engine, &session);
+    pipeline(&engine, json!({"segment":["extract","graph"]}));
+    command(&engine, "finding.run", json!({"all":true}));
+    let list = command(&engine, "finding.list", json!({}));
+    let of = |kind: &str| {
+        let items = list["items"].as_array().unwrap();
+        let item = items.iter().find(|item| item["type"] == kind);
+        item.unwrap_or_else(|| panic!("{kind} {items:?}"))["id"].clone()
+    };
+    of("bulk_pii_exposure");
+    command(
+        &engine,
+        "finding.decide",
+        json!({"id":[of("password_reuse")],"as":"fixed","reason":"access_restricted"}),
+    );
+    let expected = stored(&session);
+
+    // 旧规则漏掉的跨资料发现已消失，资料没有逐份记录。
+    computed_by_old_rules(&session);
+    sql(
+        &session,
+        &[
+            "UPDATE rsk_doc_profile SET rules_fingerprint=NULL",
+            "UPDATE rsk_state SET project_rules_fingerprint=NULL",
+        ],
+    );
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            let reuse = tx.query_view().query_all(
+                "SELECT id FROM rsk_finding WHERE active=1 AND finding_type='password_reuse'",
+                &[],
+                |row| row.get_text(0),
+            )?;
+            for id in reuse {
+                assert!(store::retire(tx, &id)?);
+            }
+            Ok::<_, crate::modules::rsk::Error>(())
+        })
+        .unwrap();
+    super::change_risk_dictionary(&session);
+    assert_eq!(
+        coverage(&engine)["rules_changed"],
+        json!({"recalculating":false,"documents":5})
+    );
+
+    crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(120), || {
+        command(&engine, "extract.run", json!({"stale":true}))
+    });
+    pipeline(&engine, json!({}));
+    assert_quiet(&engine);
+    let extracted = stored(&session);
+    assert_eq!(extracted, expected, "漏掉的按原编号回来，其余不变");
+    command(&engine, "finding.run", json!({"all":true}));
+    assert_eq!(stored(&session), extracted, "和全部重算逐条相同");
+}
+
+#[test]
+fn grf_008_restored_rules_still_recalculate_documents_computed_in_between() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    let blocked = stage_quiet_document(&engine, &session, 1);
+    stage_quiet_document(&engine, &session, 2);
+    command(&engine, "finding.run", json!({}));
+    computed_by_old_rules(&session);
+    block_upstream(&engine, &session, &blocked, 2);
+    command(&engine, "finding.run", json!({"all":true}));
+    assert!(coverage(&engine).get("rules_changed").is_none());
+    // 计划里只剩等上游的一份；另一份期间按别的规则算过，规则又改了回来。
+    sql(
+        &session,
+        &["UPDATE rsk_doc_profile SET rules_fingerprint='between'"],
+    );
+    assert_eq!(
+        coverage(&engine)["rules_changed"],
+        json!({"recalculating":false,"documents":1})
+    );
+    command(&engine, "finding.run", json!({"all":true}));
+    assert!(coverage(&engine).get("rules_changed").is_none());
+}
+
+#[test]
+fn grf_008_documents_untouched_by_extraction_keep_the_prompt() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    stage_quiet_document(&engine, &session, 1);
+    stage_risk_document(&engine, &session, 10);
+    command(&engine, "finding.run", json!({"all":true}));
+    super::change_risk_dictionary(&session);
+    // 这一份已按现在的抽取规则抽过，重抽轮不到它；风险结果却是旧规则的。
+    stage_risk_document(&engine, &session, 11);
+    pipeline(&engine, json!({}));
+    computed_by_old_rules(&session);
+    assert_prompted(&engine, 3);
+
+    crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(120), || {
+        command(&engine, "extract.run", json!({"stale":true}))
+    });
+    pipeline(&engine, json!({}));
+    assert_prompted(&engine, 1);
+    command(&engine, "finding.run", json!({"all":true}));
+    assert_quiet(&engine);
+}
+
+#[test]
+fn grf_008_project_pii_is_recalculated_before_the_prompt_clears() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    let docs = stage_split_pii(&engine, &session);
+    pipeline(&engine, json!({"segment":["extract","graph"]}));
+    command(&engine, "finding.run", json!({"all":true}));
+    let current = project_rules(&session);
+    assert!(current.is_some());
+    let expected = stored(&session);
+    computed_by_old_rules(&session);
+
+    // 只算完一份：项目级的还混着旧结果，不能记成算过。
+    one_batch(&env, &session, RiskRunMode::All);
+    assert_eq!(recorded(&session).len(), 2);
+    assert_eq!(project_rules(&session).as_deref(), Some("old"));
+
+    // 算完的那份又换版：另一份算完时项目级的只能推后。
+    let done = session
+        .db
+        .read(|view| {
+            view.query_row(
+                "SELECT document_id FROM rsk_doc_profile WHERE rules_fingerprint IS NOT 'old'",
+                &[],
+                |row| row.get_text(0),
+            )
+        })
+        .unwrap();
+    let (doc, texts) = docs.iter().find(|(doc, _)| *doc == done).unwrap();
+    stage_texts(&session, doc, 2, texts);
+    pipeline(&engine, json!({"segment":["extract"]}));
+    let waiting = command(&engine, "finding.run", json!({}));
+    assert_eq!(recorded(&session).len(), 1, "两份都记成新规则了");
+    assert_eq!(project_rules(&session).as_deref(), Some("old"));
+    assert_eq!(waiting["caught_up"], false);
+    assert_eq!(waiting["waiting_upstream"], 1);
+
+    pipeline(&engine, json!({}));
+    command(&engine, "finding.run", json!({}));
+    assert_eq!(project_rules(&session), current);
+    assert_quiet(&engine);
+    assert_eq!(stored(&session), expected);
+
+    // 项目级的还排着复核时提示在；没有排着的复核时由贡献它的资料带着重算。
+    sql(
+        &session,
+        &["UPDATE rsk_state SET project_rules_fingerprint='old',project_pii_recheck=1"],
+    );
+    assert_eq!(
+        coverage(&engine)["rules_changed"],
+        json!({"recalculating":true,"documents":0})
+    );
+    assert_eq!(
+        risk_row(&engine)["waiting"],
+        json!([{"condition":"rules_changed","count":0}])
+    );
+    command(&engine, "finding.run", json!({}));
+    assert_quiet(&engine);
+    sql(
+        &session,
+        &["UPDATE rsk_state SET project_rules_fingerprint='old'"],
+    );
+    assert_prompted(&engine, 2);
+    command(&engine, "finding.run", json!({"all":true}));
+    assert_quiet(&engine);
+}
+
+/// 三份资料共用一个虚构口令。
+fn stage_shared_password(
+    engine: &crate::Engine,
+    session: &project::ProjectSession,
+) -> Vec<(String, String)> {
+    (0..3)
+        .map(|n| {
+            let body = format!(
+                "测试样本·虚拟数据 {n}\nusername=shared-{n}\npassword=Synthetic-Shared-u73!"
+            );
+            let note = command(engine, "note.add", json!({"text":body,"no_parse":true}));
+            let doc = note["document_id"].as_str().unwrap().to_owned();
+            stage_texts(session, &doc, 1, std::slice::from_ref(&body));
+            pipeline(engine, json!({"segment":["extract","graph"]}));
+            (doc, body)
+        })
+        .collect()
+}
+
+/// 按发现类型取编号与它记下的规则。
+fn finding_rules(session: &project::ProjectSession, kind: &str) -> Vec<(String, String)> {
+    session
+        .db
+        .read(|view| {
+            view.query_all(
+                "SELECT id,fingerprint FROM rsk_finding WHERE active=1 AND finding_type=?1",
+                &[kind.into()],
+                |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+            )
+        })
+        .unwrap()
+}
+
+/// 整个项目的大量个人信息，不含单份资料的。
+fn project_pii(session: &project::ProjectSession) -> Vec<String> {
+    session
+        .db
+        .read(|view| {
+            view.query_all(
+                "SELECT id FROM rsk_finding WHERE active=1 AND anchor_kind='project'",
+                &[],
+                |row| row.get_text(0),
+            )
+        })
+        .unwrap()
+}
+
+fn retire(session: &project::ProjectSession, id: &str) {
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            assert!(store::retire(tx, id)?);
+            Ok::<_, crate::modules::rsk::Error>(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn grf_008_shared_password_recalculated_in_batches_matches_a_full_run() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    let docs = stage_shared_password(&engine, &session);
+    command(&engine, "finding.run", json!({"all":true}));
+    let expected = stored(&session);
+    let reuse = finding_rules(&session, "password_reuse");
+    assert_eq!(reuse.len(), 1);
+
+    // 旧规则漏掉了复用。一批一份，算完一份停一次。
+    computed_by_old_rules(&session);
+    retire(&session, &reuse[0].0);
+    for left in [2, 1] {
+        one_batch(&env, &session, RiskRunMode::All);
+        let shown = coverage(&engine);
+        assert_eq!(shown["pending_documents"], left);
+        assert_eq!(
+            shown["rules_changed"],
+            json!({"recalculating":true,"documents":0})
+        );
+    }
+    one_batch(&env, &session, RiskRunMode::All);
+    assert_quiet(&engine);
+    assert_eq!(stored(&session), expected);
+
+    // 有一份等上游：共用口令的都等它，复用仍是旧的，不写已追平。
+    computed_by_old_rules(&session);
+    let (doc, body) = &docs[1];
+    stage_texts(&session, doc, 2, std::slice::from_ref(body));
+    pipeline(&engine, json!({"segment":["extract"]}));
+    let waiting = command(&engine, "finding.run", json!({"all":true}));
+    assert_eq!(waiting["caught_up"], false);
+    assert_eq!(waiting["waiting_upstream"], 3);
+    assert_eq!(finding_rules(&session, "password_reuse")[0].1, "old");
+    assert_eq!(recorded(&session), [Some("old".to_owned())].into());
+    pipeline(&engine, json!({}));
+    assert_quiet(&engine);
+    assert_eq!(stored(&session), expected);
+
+    // 有一份失败：一直报失败、不写已追平；重试成功以后和全部重算相同。
+    computed_by_old_rules(&session);
+    command(&interrupted(&env), "finding.run", json!({"all":true}));
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            let mut queued = store::pending(&tx.query_view(), true, 10, None, None)?;
+            queued.retain(|item| item.id == *doc);
+            store::fail(tx, &queued, "relation_limit")
+        })
+        .unwrap();
+    let failed = command(&engine, "finding.run", json!({}));
+    assert_eq!(failed["caught_up"], false);
+    assert_eq!(failed["failed"], 1);
+    let shown = coverage(&engine);
+    assert_eq!(shown["failed"], 1);
+    assert_eq!(shown["risk"], "pending");
+    assert!(recorded(&session).contains(&Some("old".to_owned())));
+    command(&engine, "finding.run", json!({"retry_failed":true}));
+    assert_quiet(&engine);
+    assert_eq!(stored(&session), expected);
+    command(&engine, "finding.run", json!({"all":true}));
+    assert_eq!(stored(&session), expected);
+}
+
+#[test]
+fn grf_008_rules_changed_again_midway_leave_no_current_record() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    stage_split_pii(&engine, &session);
+    pipeline(&engine, json!({"segment":["extract","graph"]}));
+    command(&engine, "finding.run", json!({"all":true}));
+    let first = project_rules(&session);
+    computed_by_old_rules(&session);
+    one_batch(&env, &session, RiskRunMode::All);
+    super::change_risk_dictionary(&session);
+    // 算过的那份是上一版的，两份都要再算。
+    assert_eq!(
+        coverage(&engine)["rules_changed"],
+        json!({"recalculating":false,"documents":2})
+    );
+    assert_eq!(project_rules(&session).as_deref(), Some("old"));
+    crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(120), || {
+        command(&engine, "extract.run", json!({"stale":true}))
+    });
+    one_batch(&env, &session, RiskRunMode::All);
+    assert_eq!(project_rules(&session).as_deref(), Some("old"));
+    assert_eq!(
+        coverage(&engine)["rules_changed"],
+        json!({"recalculating":true,"documents":0})
+    );
+    command(&engine, "finding.run", json!({"all":true}));
+    assert!(coverage(&engine).get("rules_changed").is_none());
+    let last = project_rules(&session);
+    assert!(last.is_some() && last != first);
+    assert_eq!(recorded(&session), [last].into());
+}
+
+#[test]
+fn grf_008_little_pii_and_removed_contributors_do_not_hold_the_prompt() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    let docs = stage_split_pii(&engine, &session);
+    pipeline(&engine, json!({"segment":["extract","graph"]}));
+    command(&engine, "finding.run", json!({"all":true}));
+    let current = project_rules(&session);
+    assert_eq!(project_pii(&session).len(), 1);
+    let remove = |doc: &str| {
+        session
+            .db
+            .write(
+                OpSpec::new(AuditAction::DocumentDelete, session.via),
+                |tx| {
+                    ingest::retire_visibility(tx, doc, ingest::DocumentVisibility::Deleted)?;
+                    crate::modules::graph::invalidate_removed_document(tx, doc)
+                },
+            )
+            .unwrap();
+        pipeline(&engine, json!({}));
+    };
+
+    // 旧结果里注销一份：另一份还没算，项目级的不能记成算过。
+    computed_by_old_rules(&session);
+    remove(&docs[0].0);
+    assert_eq!(project_rules(&session).as_deref(), Some("old"));
+    assert!(project_pii(&session).is_empty());
+    assert_prompted(&engine, 1);
+
+    // 剩下的不够大量，照样算过就消失。
+    command(&engine, "finding.run", json!({"all":true}));
+    assert_eq!(project_rules(&session), current);
+    assert_quiet(&engine);
+
+    // 算完一份、注销没算的那份以后，剩下的都是新规则的。
+    let texts: Vec<_> = (0..60)
+        .map(|n| format!("联系电话：1587514{n:04}"))
+        .collect();
+    let note = command(
+        &engine,
+        "note.add",
+        json!({"text":"个人信息资料丙","no_parse":true}),
+    );
+    let extra = note["document_id"].as_str().unwrap().to_owned();
+    stage_texts(&session, &extra, 1, &texts);
+    pipeline(&engine, json!({}));
+    assert_quiet(&engine);
+    sql(
+        &session,
+        &[
+            &format!(
+                "UPDATE rsk_doc_profile SET rules_fingerprint='old' WHERE document_id='{extra}'"
+            ),
+            "UPDATE rsk_state SET project_rules_fingerprint='old'",
+        ],
+    );
+    assert_prompted(&engine, 1);
+    remove(&extra);
+    assert_eq!(project_rules(&session), current);
+    assert_quiet(&engine);
+
+    // 贡献个人信息的全注销以后没有可算的。
+    computed_by_old_rules(&session);
+    remove(&docs[1].0);
+    assert_quiet(&engine);
 }

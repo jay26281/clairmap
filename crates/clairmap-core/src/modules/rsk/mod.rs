@@ -83,6 +83,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             name: "upstream_wait",
             sql: include_str!("migrations/0008_upstream_wait.sql"),
         },
+        Migration {
+            version: 9,
+            name: "document_rules",
+            sql: include_str!("migrations/0009_document_rules.sql"),
+        },
     ],
 };
 

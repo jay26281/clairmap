@@ -748,13 +748,20 @@
     "RiskRulesChanged": {
       "additionalProperties": false,
       "properties": {
+        "documents": {
+          "description": "还没按现在的规则算过、也没有待办的资料数，要用户启动全部重算；`recalculating` 时为 0。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "recalculating": {
-          "description": "全部重算已经开始、还没做完。",
+          "description": "要重算的都已在待办里，不必再启动。",
           "type": "boolean"
         }
       },
       "required": [
-        "recalculating"
+        "recalculating",
+        "documents"
       ],
       "type": "object"
     },

@@ -109,8 +109,10 @@ export interface FindingItem {
 
 /** 风险规则变了、旧结果还没重算完；旧核心不给，没有这种情况时也不给。 */
 export interface RiskRulesChanged {
-  /** 全部重算已经开始、还没做完。 */
+  /** 要重算的都已在待办里，不必再启动。 */
   recalculating: boolean;
+  /** 还没按现在的规则算过、也没有待办的资料数。 */
+  documents: number;
 }
 
 export interface FindingCoverage {
@@ -237,11 +239,8 @@ export function rulesChangedMode(coverage: FindingCoverage): RulesChangedMode | 
   if (change?.recalculating) {
     return "resume";
   }
-  // 新核心在 `pending` 时也照实给 `rules_changed`；`stale_findings` 可能只剩失败或等上游的几份。
-  if (coverage.risk === "pending") {
-    return change ? "all" : null;
-  }
-  return change || coverage.risk === "rules_changed" || coverage.stale_findings > 0 ? "all" : null;
+  // 不看 `stale_findings`：剩下的旧发现可能在等上游或失败，再全部重算也消不掉。
+  return change || coverage.risk === "rules_changed" ? "all" : null;
 }
 
 /**

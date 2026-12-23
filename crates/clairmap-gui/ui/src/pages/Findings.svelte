@@ -629,15 +629,15 @@
       </div>
     {:else if rulesMode === "all"}
       <div class="box notice">
-        <div>{t("findings.coverage.rules_changed")}</div>
+        <div>{t("findings.coverage.rules_changed", { count: (coverage.rules_changed?.documents ?? 0).toLocaleString() })}</div>
         {#if runAll}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.recalculate")}</button></div>{/if}
       </div>
-    {:else if coverage.risk === "pending" && !(coverage.failed && coverage.pending_documents === 0)}
+    {:else if coverage.risk === "pending" && (rulesMode === "resume" || !(coverage.failed && coverage.pending_documents === 0))}
       <!-- 停下、让开或没做完之后核心记成 pending；后台不做风险分析时没人会接着做，所以不在跑时总给“继续”（BUG-11）。 -->
       <div class="box notice">
         <div>
-          {#if rulesMode === "resume"}{t("findings.coverage.rules_resuming")}{/if}
-          {t(backgroundRisk ? "findings.coverage.pending" : "findings.coverage.pending_idle", { count: coverage.pending_documents.toLocaleString() })}
+          {#if rulesMode === "resume"}{t(coverage.pending_documents > 0 ? "findings.coverage.rules_resuming" : "findings.coverage.rules_project")}{/if}
+          {#if rulesMode !== "resume" || coverage.pending_documents > 0}{t(backgroundRisk ? "findings.coverage.pending" : "findings.coverage.pending_idle", { count: coverage.pending_documents.toLocaleString() })}{/if}
           {#if backgroundRisk}<button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>{/if}
         </div>
         {#if runResume && resumeOffered(coverage, running)}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("resume")}>{t("findings.run.resume")}</button></div>{/if}

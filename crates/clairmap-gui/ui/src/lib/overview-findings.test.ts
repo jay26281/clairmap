@@ -52,6 +52,13 @@ describe("概览的风险发现按覆盖状态写", () => {
     expect(text(null)).toBe(t("overview.findings.loading"));
   });
 
+  it("grf_008_规则变了又只剩失败的，先说规则，不写“还有 0 份”", () => {
+    const failed = { risk: "pending" as const, failed: 2, rules_changed: { recalculating: false, documents: 3 } };
+    expect(overviewFindingsText(stats(failed)).key).toBe("overview.findings.rules");
+    expect(overviewFindingsText(stats(failed, 4)).key).toBe("overview.findings.partial.rules");
+    expect(overviewFindingsText(stats({ risk: "pending", pending_documents: 3, rules_changed: { recalculating: true, documents: 0 } })).key).toBe("overview.findings.pending");
+  });
+
   it("grf_008_没追平时有已算出的发现照常列数目，并注明还没分析完", () => {
     for (const coverage of [{ risk: "pending" as const, pending_documents: 2 }, { risk: "backfill_required" as const }, { projection: "pending" as const }]) {
       const view = overviewFindingsText(stats(coverage, 4));

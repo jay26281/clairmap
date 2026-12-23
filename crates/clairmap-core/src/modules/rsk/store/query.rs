@@ -238,6 +238,21 @@ pub(in crate::modules::rsk) fn stale_documents(
         &[fp.into()], |r| r.get_text(0))
 }
 
+/// 旧规则的发现涉及的已分析资料，不含项目级的发现。
+pub(super) fn stale_indexed_documents(view: &Query<'_>, fp: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT p.document_id FROM rsk_finding f
+           JOIN rsk_finding_evidence e ON e.finding_id=f.id AND e.deleted=0
+           JOIN rsk_doc_profile p ON p.document_id=e.document_id AND p.indexed=1
+         WHERE f.id=f.canonical_id AND f.active=1 AND f.fingerprint<>?1 AND f.anchor_kind<>'project'
+         UNION SELECT p.document_id FROM rsk_finding f
+           JOIN rsk_doc_profile p ON p.document_id=f.anchor_key AND p.indexed=1
+         WHERE f.id=f.canonical_id AND f.active=1 AND f.fingerprint<>?1 AND f.anchor_kind='document'",
+        &[fp.into()],
+        |r| r.get_text(0),
+    )
+}
+
 pub(in crate::modules::rsk) fn affected(
     view: &Query<'_>,
     docs: &str,

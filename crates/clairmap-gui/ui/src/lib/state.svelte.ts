@@ -1065,7 +1065,7 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
   // 这次该做的做完了，没追平是因为有失败的，或旧结果还没按新规则重算：不写“这次没做完”。
   if (data.pending === 0 && (data.failed > 0 || (data.rules_changed && !data.rules_changed.recalculating))) {
     const failures = data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "";
-    return `${done}${failures}${data.rules_changed && !data.rules_changed.recalculating ? t("findings.run.rules") : ""}`;
+    return `${done}${failures}${data.rules_changed && !data.rules_changed.recalculating ? t("findings.run.rules", { count: data.rules_changed.documents.toLocaleString() }) : ""}`;
   }
   return `${done}${backgroundRisk ? t("findings.run.more") : t("findings.run.more_manual", { pending: data.pending })}`;
 }

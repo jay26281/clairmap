@@ -666,6 +666,30 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         seed_project: PIPELINE_FAILURE_SEED,
         check: check_risk_1,
     },
+    FreezePoint {
+        name: "risk_document_rules",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 9),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: PIPELINE_FAILURE_SEED,
+        check: check_risk_1,
+    },
 ];
 
 /// 已经登记过的冻结点：（名称，全局库版本，项目库版本，种子 SQL 的摘要）。**只追加，已有的行不得修改。**
@@ -1175,6 +1199,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("nav", 1),
             ("cls", 1),
             ("rsk", 8),
+        ],
+        0xd423_eb4f_d828_3f80,
+    ),
+    (
+        "risk_document_rules",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 4),
+            ("nte", 2),
+            ("prs", 3),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 9),
         ],
         0xd423_eb4f_d828_3f80,
     ),
@@ -4072,4 +4118,77 @@ fn nfr_006_risk_v6_nonempty_upgrades_through_v7_and_v8() {
 #[test]
 fn nfr_006_upgrade_from_model_dictionary_sources_keeps_project_data() {
     run_point("model_dictionary_sources");
+}
+
+#[test]
+fn nfr_006_upgrade_from_risk_document_rules_keeps_project_data() {
+    run_point("risk_document_rules");
+}
+
+/// 升级只加列：旧结果留着，每份资料按哪版规则算的留空，等用户启动重算。
+#[test]
+fn nfr_006_grf_008_risk_v8_results_upgrade_without_a_rule_record() {
+    let env = Env::new();
+    let path = env.root().join("risk-v8.db");
+    let kind = DbKind::Project {
+        project_id: OTHER_PROJECT.to_owned(),
+    };
+    let current = current_project(&kind);
+    let open_at = |name| {
+        let point = FREEZE_POINTS
+            .iter()
+            .find(|point| point.name == name)
+            .unwrap();
+        let modules = frozen_modules(&current, point.project);
+        Db::open(
+            &path,
+            &[0x41; 32],
+            OpenOptions::new(kind.clone(), OTHER_PROJECT),
+            Arc::new(SqlAuditor::new()),
+            &modules.iter().collect::<Vec<_>>(),
+        )
+        .unwrap()
+    };
+    let old = open_at("model_dictionary_sources");
+    seed(
+        &old,
+        AuditAction::RiskAnalyze,
+        &[
+            r#"INSERT INTO rsk_doc_profile(document_id,input_revision,counters,exclusions,indexed)
+             VALUES ('doc_v8','revision-v8','{"a":1}','{}',1)"#,
+            "UPDATE rsk_state SET fingerprint='fingerprint-v8' WHERE key='project'",
+        ],
+        OTHER_PROJECT,
+    );
+    let rows = |db: &Db| {
+        db.read(|view| {
+            view.query_row(
+                "SELECT json_array(document_id,input_revision,counters,exclusions,indexed,
+                   (SELECT fingerprint FROM rsk_state WHERE key='project')) FROM rsk_doc_profile",
+                &[],
+                |row| row.get_text(0),
+            )
+        })
+        .unwrap()
+    };
+    let before = rows(&old);
+    let steps = migrations(&old).len();
+    drop(old);
+
+    let upgraded = open_at("risk_document_rules");
+    assert_eq!(
+        &migrations(&upgraded)[steps..],
+        &[("rsk".to_owned(), 8, 9, true)]
+    );
+    assert_eq!(rows(&upgraded), before);
+    assert_eq!(
+        upgraded
+            .read(|view| view.query_row(
+                "SELECT rules_fingerprint,project_rules_fingerprint FROM rsk_doc_profile JOIN rsk_state",
+                &[],
+                |row| Ok((row.get_opt_text(0)?, row.get_opt_text(1)?)),
+            ))
+            .unwrap(),
+        (None, None)
+    );
 }

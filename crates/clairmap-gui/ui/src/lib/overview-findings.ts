@@ -29,6 +29,10 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
   if (!coverage) {
     return { counts, key: counts ? null : "overview.findings.none", vars: {} };
   }
+  // 规则变了而没开始重算时先说规则：这时的待办数可能是 0（只剩失败的），做完它们也不算完。
+  if (coverage.risk === "pending" && coverage.rules_changed && !coverage.rules_changed.recalculating) {
+    return { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
+  }
   switch (coverage.risk) {
     case "backfill_required":
       return { counts, key: counts ? "overview.findings.partial" : "overview.findings.never", vars: {} };
@@ -39,7 +43,7 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
     default:
       break;
   }
-  if (coverage.stale_findings > 0 || coverage.rules_changed) {
+  if (coverage.rules_changed) {
     return { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
   }
   if (coverage.projection !== "current") {

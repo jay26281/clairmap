@@ -59,14 +59,16 @@ fn row(out: &mut String, item: &FindingItem, truncate: bool) {
     }
 }
 
-/// 风险规则变了、旧结果还没重算完时的说明与命令。`documents` 为 0 时不写份数。
-pub(super) fn rules_changed(out: &mut String, documents: u64, recalculating: bool) {
+/// 风险规则变了、旧结果还没重算完时的说明与命令。`documents` 为 0 时不写份数，`pending` 是待办里可推进的份数。
+pub(super) fn rules_changed(out: &mut String, documents: u64, recalculating: bool, pending: u64) {
     if !recalculating {
         out.push_str("  风险规则已变，旧结果还要全部重算一次，结果可能不全");
         if documents != 0 {
-            let _ = write!(out, "，共 {documents} 份资料");
+            let _ = write!(out, "，还差 {documents} 份资料");
         }
         out.push_str(" · clairmap finding run --all\n");
+    } else if pending == 0 {
+        out.push_str("  风险规则已变，各份资料都已重算，还差汇总整个项目的大量个人信息 · clairmap finding run\n");
     } else {
         out.push_str("  风险规则已变，重算还没做完，接着做 · clairmap finding run --all\n");
     }
@@ -76,7 +78,7 @@ pub(super) fn rules_changed(out: &mut String, documents: u64, recalculating: boo
 pub(super) fn failures(out: &mut String, count: u64) {
     let _ = write!(
         out,
-        "  有 {count} 份风险分析失败，查看原因 · clairmap pipeline failures --segment risk\n  处理后重试 · clairmap finding run --retry-failed\n",
+        "  有 {count} 项风险分析失败，查看原因 · clairmap pipeline failures --segment risk\n  处理后重试 · clairmap finding run --retry-failed\n",
     );
 }
 
@@ -91,7 +93,12 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
     }
     out.push('\n');
     if let Some(change) = &item.rules_changed {
-        rules_changed(out, 0, change.recalculating);
+        rules_changed(
+            out,
+            change.documents,
+            change.recalculating,
+            item.pending_documents,
+        );
     }
     if let Some(count) = item.failed {
         failures(out, count);
@@ -324,7 +331,12 @@ fn run(value: &Value) -> Option<String> {
         failures(&mut out, value.failed);
     }
     if let Some(change) = &value.rules_changed {
-        rules_changed(&mut out, 0, change.recalculating);
+        rules_changed(
+            &mut out,
+            change.documents,
+            change.recalculating,
+            value.pending,
+        );
     }
     Some(out)
 }

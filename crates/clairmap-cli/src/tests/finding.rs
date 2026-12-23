@@ -103,21 +103,24 @@ fn grf_008_changed_rules_name_a_command_that_clears_the_prompt() {
         !run(serde_json::Value::Null).contains("规则已变"),
         "旧回执照常读取"
     );
-    let prompt = run(serde_json::json!({"recalculating": false}));
-    assert!(prompt.contains("clairmap finding run --all"));
+    let prompt = run(serde_json::json!({"recalculating": false, "documents": 3}));
+    assert!(prompt.contains("还差 3 份资料 · clairmap finding run --all"));
     assert!(!prompt.contains("--stale"));
-    assert!(run(serde_json::json!({"recalculating": true})).contains("clairmap finding run --all"));
+    // 只差项目级的那一步时写明是哪一步，不写“还差 0 份”。
+    let resume = run(serde_json::json!({"recalculating": true, "documents": 0}));
+    assert!(resume.contains("还差汇总整个项目的大量个人信息 · clairmap finding run\n"));
+    assert!(!resume.contains("还差 0"));
 
     let list = render::text(
         "finding.list",
         &serde_json::json!({"items": [], "coverage": {
             "projection": "current", "risk": "rules_changed", "pending_documents": 0,
-            "stale_findings": 0, "failed": 2, "rules_changed": {"recalculating": false}
+            "stale_findings": 0, "failed": 2, "rules_changed": {"recalculating": false, "documents": 3}
         }}),
     );
     assert!(list.contains("clairmap finding run --all"));
     // 失败的与规则变化分开写，各给各的命令。
-    assert!(list.contains("有 2 份风险分析失败"));
+    assert!(list.contains("有 2 项风险分析失败"));
     assert!(list.contains("clairmap finding run --retry-failed"));
 
     let status = |count: u64, failed: u64| {
@@ -141,12 +144,15 @@ fn grf_008_changed_rules_name_a_command_that_clears_the_prompt() {
     assert!(failed.contains("clairmap finding run --retry-failed"));
     assert!(!failed.contains("--all"), "再跑全部重算不会重试失败的");
 
-    let pipeline = render::text(
-        "pipeline.run",
-        &serde_json::json!({"caught_up": true, "segments": [{
-            "segment": "risk", "processed": 0, "failed": 0, "remaining": 0, "state": "waiting",
-            "waiting": [{"condition": "rules_changed", "count": 0}]
-        }]}),
-    );
-    assert!(pipeline.contains("clairmap finding run --all"));
+    let pipeline = |remaining: u64| {
+        render::text(
+            "pipeline.run",
+            &serde_json::json!({"caught_up": true, "segments": [{
+                "segment": "risk", "processed": 0, "failed": 0, "remaining": remaining,
+                "state": "waiting", "waiting": [{"condition": "rules_changed", "count": 0}]
+            }]}),
+        )
+    };
+    assert!(pipeline(3).contains("重算还没做完，接着做 · clairmap finding run --all"));
+    assert!(pipeline(0).contains("还差汇总整个项目的大量个人信息 · clairmap finding run\n"));
 }
