@@ -745,7 +745,7 @@
       "oneOf": [
         {
           "const": "first_column_only",
-          "description": "只有第一列有内容：多半不是表格，配置里的口令可能认不出。",
+          "description": "只有第一列有内容：多半不是表格，口令、私钥可能认不出。",
           "type": "string"
         },
         {

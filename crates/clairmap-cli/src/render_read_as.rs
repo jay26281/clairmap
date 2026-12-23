@@ -9,7 +9,7 @@ use clairmap_contracts::read_as::{
 use clairmap_core::text::safe_display;
 
 const TABLE_BY_FILE_NAME: &str = "最早是以 .csv 或 .tsv 导入的，照旧按那个格式读";
-const FIRST_COLUMN_ONLY: &str = "只有第一列有内容，配置里的口令可能认不出";
+const FIRST_COLUMN_ONLY: &str = "只有第一列有内容，口令、私钥可能认不出";
 
 fn read_as_label(value: ReadAs) -> &'static str {
     match value {

@@ -777,7 +777,7 @@ fn ing_001_the_receipt_tells_what_happened_and_how_to_undo() {
     for part in [
         "按表格读了 2 份",
         "不适用 1 份",
-        "只有第一列有内容，配置里的口令可能认不出",
+        "只有第一列有内容，口令、私钥可能认不出",
         "要整批改回：clairmap import",
         "--read-as auto",
     ] {

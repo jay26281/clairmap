@@ -16,7 +16,7 @@ fn is_zero(value: &u64) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TableContent {
-    /// 只有第一列有内容：多半不是表格，配置里的口令可能认不出。
+    /// 只有第一列有内容：多半不是表格，口令、私钥可能认不出。
     FirstColumnOnly,
     /// 其他列也有内容。
     OtherColumns,

@@ -105,6 +105,9 @@ test("资料页写明按用户指定读成表格，只有第一列有内容时�
   await settle();
   expect(root.textContent).toContain(t("docs.read.table"));
   expect(root.textContent).toContain(t("docs.read.first_column"));
+  for (const key of ["docs.read.first_column", "docs.read.first_column.partial", "batch.read.first_column"] as const) {
+    expect(t(key)).toContain("只有第一列有内容，口令、私钥可能认不出");
+  }
   await unmount(view);
 });
 
