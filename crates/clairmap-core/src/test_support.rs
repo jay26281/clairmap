@@ -84,6 +84,10 @@ pub fn age_hit_judgements(engine: &crate::Engine, document: &str) -> usize {
     let env = runtime.project_env();
     let session =
         project::open_session_for_write(&env, &runtime.default_project_id).expect("打开测试项目");
+    let words = runtime
+        .global
+        .read(extract::required_words)
+        .expect("规则的必需词");
     session
         .db
         .write(
@@ -91,7 +95,7 @@ pub fn age_hit_judgements(engine: &crate::Engine, document: &str) -> usize {
                 clairmap_contracts::audit::AuditAction::LlmQueueChange,
                 env.via,
             ),
-            |tx| extract::age_judgements_for_test(tx, document),
+            |tx| extract::age_judgements_for_test(tx, document, &words),
         )
         .expect("改写判断缓存")
 }

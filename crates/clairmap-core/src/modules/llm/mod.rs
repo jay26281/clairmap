@@ -102,6 +102,29 @@ pub(crate) fn judge_window(text: &str, start: usize, end: usize) -> Option<Judge
     })
 }
 
+/// 规则靠命中前后的必需词才成立、而那个词不在命中所在行里时，它所在的那一行：词前后各至多
+/// [`HIT_JUDGE_CONTEXT_BYTES`] 字节，截断处写省略号，必需词总在里面。`name` 是键名或列名，里面有必需词时也不带。
+/// 发给模型的样例和判断缓存的指纹都从这里取。
+pub(crate) fn judge_label(
+    words: &clairmap_rules::engine::RequiredWords,
+    rule: &str,
+    text: &str,
+    hit: std::ops::Range<usize>,
+    name: &str,
+) -> Option<String> {
+    let word = words.beside(rule, text, hit, name)?;
+    let line = judge_window(text, word.start, word.end)?;
+    let cut = |cut| if cut { "…" } else { "" };
+    Some(format!(
+        "{}{}{}{}{}",
+        cut(line.cut_before),
+        line.before,
+        &text[word],
+        line.after,
+        cut(line.cut_after)
+    ))
+}
+
 /// 不指定配置时，有没有能做命中判断的模型。和 `llm run` 用同一个选法。
 pub(crate) fn hit_judge_ready(global: &Query<'_>) -> Result<bool, SqlError> {
     use clairmap_contracts::llm_cmd::LlmTask;

@@ -1,6 +1,7 @@
 //! D122：放宽层候选独立保管；判断不接受模型提供的原值、坐标或 ID。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use clairmap_contracts::{
     extract_cmd::{RelaxedItem, RelaxedList, RelaxedView},
@@ -8,7 +9,9 @@ use clairmap_contracts::{
     rulepack::RelaxLevel,
 };
 use clairmap_rules::{
-    engine::{CONTEXTUAL_PASSWORD_RULE, CandidateMention, RelaxedCandidate, confidence},
+    engine::{
+        CONTEXTUAL_PASSWORD_RULE, CandidateMention, RelaxedCandidate, RequiredWords, confidence,
+    },
     ids::mention_id_with,
 };
 use serde::{Deserialize, Serialize};
@@ -137,6 +140,7 @@ pub(super) fn replace_scan(
     scan: &Scan<'_>,
     candidates: &[RelaxedCandidate],
     revisions: &[String],
+    words: &Arc<RequiredWords>,
 ) -> Result<bool, SqlError> {
     let doc = scan.doc;
     if candidates.len() > RELAXED_LIMIT as usize {
@@ -158,6 +162,7 @@ pub(super) fn replace_scan(
                 .iter()
                 .map(|c| c.mention.block_id.as_str())
                 .collect(),
+            words,
         )?
     };
     let mut publish = false;
@@ -392,6 +397,7 @@ pub(crate) fn cache_applied(
     task: &str,
     revision: &str,
     decisions: &[(String, RelaxVerdict)],
+    words: &Arc<RequiredWords>,
 ) -> Result<(), SqlError> {
     let decisions: HashMap<_, _> = decisions
         .iter()
@@ -416,6 +422,7 @@ pub(crate) fn cache_applied(
         doc,
         expected.generation,
         rows.iter().map(|r| r.block.as_str()).collect(),
+        words,
     )?;
     for row in rows {
         let payload = Payload::decode(&row)?;
@@ -433,7 +440,7 @@ pub(crate) fn cache_applied(
         let view = tx.query_view();
         let spots = spots(&view, doc)?;
         let ids = spots.iter().map(|s| s.block.as_str()).collect();
-        let blocks = judgement::blocks(&view, doc, expected.generation, ids)?;
+        let blocks = judgement::blocks(&view, doc, expected.generation, ids, words)?;
         cache.retire_legacy(&blocks, &spots);
     }
     cache.save(tx, doc)

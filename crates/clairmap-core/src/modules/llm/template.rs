@@ -311,7 +311,7 @@ pub(crate) fn hit_judge(hash: bool) -> Template {
         variant: "",
         revision: super::HIT_JUDGE_TEMPLATE_REVISION,
         system: format!(
-            "给你同一组规则命中的几条样例：原值、所在的键名或列名、前后一小段原文。判断这组命中是不是真的属于给出的类型（例如真实的口令或账号，而不是示例值、占位符、{digest}测试数据或文档里的说明文字）。证据明确且都符合才返回 t，证据明确且明显是误报才返回 f，混合、缺少足够证据或不能确定一律返回 u。不要复述资料，不要给出值。只返回 JSON 对象 {{\"j\": \"t\"}}、{{\"j\": \"f\"}} 或 {{\"j\": \"u\"}}。{DATA_RULE}"
+            "给你同一组规则命中的几条样例：原值、所在的键名或列名、前后一小段原文；有“标签行”的，是原值旁边让规则命中的那一行。判断这组命中是不是真的属于给出的类型（例如真实的口令或账号，而不是示例值、占位符、{digest}测试数据或文档里的说明文字）。证据明确且都符合才返回 t，证据明确且明显是误报才返回 f，混合、缺少足够证据或不能确定一律返回 u。不要复述资料，不要给出值。只返回 JSON 对象 {{\"j\": \"t\"}}、{{\"j\": \"f\"}} 或 {{\"j\": \"u\"}}。{DATA_RULE}"
         ),
         schema: json!({"type":"object", "required":["j"], "additionalProperties":false, "properties":{"j":{"type":"string", "enum":["t","f","u"]}}}),
         schema_name: "hit_judge",

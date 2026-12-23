@@ -720,3 +720,123 @@ fn llm_006_extracting_again_reports_the_hits_that_lost_their_judgement() {
     fixture.judge();
     assert_eq!(extract(), (0, 0));
 }
+
+fn label(user: &str) -> Option<&str> {
+    user.lines().find_map(|line| line.strip_prefix("标签行："))
+}
+
+/// 只有上一行写着“口令”的一处：带上那一行，标题与测试标记不带；重抽时按同一个指纹沿用判断。
+#[test]
+fn llm_006_the_line_that_made_the_rule_match_is_sent_along() {
+    let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = note_with_text(
+        &engine,
+        &format!("{MARKER}\n值班交接\n新的口令如下\n{PUBLISHED}\n请及时轮换"),
+    );
+    let extract = || {
+        let _: ExtractSummary = ok(&engine, "extract.run", json!({"doc": doc}));
+        let list: MentionList = ok(&engine, "mention.list", json!({"doc": doc}));
+        list.items.iter().any(|item| item.raw == PUBLISHED)
+    };
+    assert!(!extract());
+    let _: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document": doc, "task": "hit_judge"}),
+    );
+    let sent = server.seen();
+    assert_eq!(sent.len(), 1);
+    let user = sent[0].user();
+    assert_eq!(label(&user), Some("新的口令如下"));
+    assert_eq!(context(&user), format!("【{PUBLISHED}】"));
+    for other in [MARKER, "值班交接", "请及时轮换"] {
+        assert!(!user.contains(other), "带进了别的行：{user}");
+    }
+    assert!(extract(), "重抽后判断照用");
+}
+
+#[test]
+fn llm_006_a_line_without_the_required_word_is_never_sent_along() {
+    // 本行就有必需词的，和没有必需词的规则，都不带相邻行。
+    let near = format!("{MARKER}\n旧口令作废\n这次口令沿用 {PUBLISHED} 不变\n口令须保密");
+    for text in [near, format!("{MARKER} 口令\n值班电话 13927645801")] {
+        let (_, _, sent) = judge(&text, r#"{"j":"t"}"#);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(label(&sent[0].1), None, "{}", sent[0].1);
+        assert!(!sent[0].1.contains(MARKER));
+    }
+}
+
+#[test]
+fn llm_006_label_line_is_bounded_and_keeps_the_required_word() {
+    use crate::modules::llm::{HIT_JUDGE_CONTEXT_BYTES as MAX, judge_label};
+    let words = clairmap_rules::engine::RequiredWords::default();
+    let near = clairmap_rules::engine::CONTEXTUAL_PASSWORD_RULE;
+    assert_eq!(judge_label(&words, near, "口令\nFic1", 7..11, ""), None);
+    let rt_words = {
+        let (_env, engine) = env_and_engine();
+        let rt = engine.runtime().unwrap();
+        rt.global
+            .read(crate::modules::extract::required_words)
+            .unwrap()
+    };
+    let of = |text: &str, name: &str| {
+        let start = text.find("Fic1").unwrap();
+        judge_label(&rt_words, near, text, start..start + 4, name)
+    };
+    let line = format!("{}口令{}", "前".repeat(60), "后".repeat(25));
+    let label = of(&format!("{line}\nFic1"), "").expect("带上");
+    assert!(label.starts_with('…') && label.ends_with('…'), "{label}");
+    assert!(label.contains("前口令后"), "{label}");
+    assert!(label.len() <= 2 * MAX + "口令……".len());
+    // 键名、列名里已经有必需词，不用再带。
+    assert_eq!(of("口令如下\nFic1", "初始密码"), None);
+    assert_eq!(of("口令如下\nFic1", "备注").as_deref(), Some("口令如下"));
+}
+
+/// 导入的规则有同样写法，自动照办。
+#[test]
+fn llm_006_imported_rules_with_required_words_send_their_line_too() {
+    const PACK: &str = r#"
+format_version = 1
+id = "example.label-line"
+name = "标签行测试规则"
+version = "1.0.0"
+
+[[rules]]
+id = "devserial"
+name = "虚构的设备序列号"
+category = "device"
+severity = "info"
+produces = "device_serial"
+[rules.matcher]
+type = "regex"
+pattern = "ZTB5DEV-[0-9A-Z]{6}"
+[rules.context]
+required = ["盘点"]
+window = 60
+[[rules.examples.positive]]
+text = "盘点 ZTB5DEV-A1B2C3"
+expect = "ZTB5DEV-A1B2C3"
+[[rules.examples.negative]]
+text = "没有设备"
+"#;
+    let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    let (env, engine) = env_and_engine();
+    let path = env.root().join("example.label-line.rules.toml");
+    std::fs::write(&path, PACK).unwrap();
+    let _: Value = ok(&engine, "rule.import", json!({"path": path}));
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = note_with_text(&engine, &format!("{MARKER}\n本月盘点结果\nZTB5DEV-A1B2C3"));
+    let _: ExtractSummary = ok(&engine, "extract.run", json!({"doc": doc}));
+    let _: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document": doc, "task": "hit_judge"}),
+    );
+    let sent = server.seen();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(label(&sent[0].user()), Some("本月盘点结果"));
+}

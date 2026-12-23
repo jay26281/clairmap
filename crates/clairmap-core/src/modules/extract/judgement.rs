@@ -11,8 +11,12 @@ use sha2::{Digest, Sha256};
 
 use super::{ExtractCommit, FactProducer, RulesetOptions, commit, relaxed::RelaxVerdict, store};
 use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_scan, meta_set};
-use crate::modules::llm::{HIT_JUDGE_LABEL_CHARS, HIT_JUDGE_TEMPLATE_REVISION, judge_window};
+use crate::modules::llm::{
+    HIT_JUDGE_LABEL_CHARS, HIT_JUDGE_TEMPLATE_REVISION, judge_label, judge_window,
+};
 use crate::modules::parse;
+use clairmap_rules::engine::RequiredWords;
+use std::sync::Arc;
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -62,17 +66,24 @@ fn meta_key(doc: &str) -> String {
 pub(super) struct ContextBlock {
     block: parse::IrBlock,
     header: Option<String>,
+    words: Arc<RequiredWords>,
 }
 
-/// 当前修订的指纹。窗口与发给模型的上下文同一个取法：改了相邻行不影响，改了本行就对不上。
+/// 当前修订的指纹。窗口与标签行都和发给模型的同一个取法：改了本行或标签行就对不上，改别的相邻行不影响。
 fn fingerprint(context: &ContextBlock, raw: &str, span: Span, rule: &str) -> Option<String> {
     // 复合提及的原值还含附加区间。主块只提供判断窗口，完整原值单独入摘要。
-    let window = judge_window(&context.block.text, span.start as usize, span.end as usize)?;
+    let (text, hit) = (&context.block.text, span.start as usize..span.end as usize);
+    let window = judge_window(text, hit.start, hit.end)?;
+    let name = match &context.block.kind {
+        clairmap_contracts::ir::BlockKind::KeyValue { key } => key,
+        _ => context.header.as_deref().unwrap_or_default(),
+    };
     digest(
         context,
         HIT_JUDGE_TEMPLATE_REVISION,
         [window.cut_before, window.cut_after],
         [rule, raw, window.before, window.after],
+        judge_label(&context.words, rule, text, hit, name).as_deref(),
     )
 }
 
@@ -96,6 +107,7 @@ fn legacy_fingerprint(context: &ContextBlock, raw: &str, span: Span, rule: &str)
         REVISION,
         [left > 0, right < text.len()],
         [rule, raw, &text[left..start], &text[end..right]],
+        None,
     )
 }
 
@@ -104,6 +116,7 @@ fn digest(
     revision: u32,
     cut: [bool; 2],
     [rule, raw, before, after]: [&str; 4],
+    label: Option<&str>,
 ) -> Option<String> {
     let mut h = Sha256::new();
     h.update(b"clairmap/hit-judgement/v1\0");
@@ -119,7 +132,10 @@ fn digest(
         raw,
         before,
         after,
-    ] {
+    ]
+    .into_iter()
+    .chain(label)
+    {
         h.update((part.len() as u64).to_be_bytes());
         h.update(part.as_bytes());
     }
@@ -147,6 +163,7 @@ pub(super) fn blocks(
     doc: &str,
     generation: u32,
     mut ids: HashSet<&str>,
+    words: &Arc<RequiredWords>,
 ) -> Result<Blocks, SqlError> {
     use clairmap_contracts::ir::BlockKind;
     let mut found = HashMap::new();
@@ -178,7 +195,14 @@ pub(super) fn blocks(
                     }
                     _ => None,
                 };
-                found.insert(block.block_id.clone(), ContextBlock { block, header });
+                found.insert(
+                    block.block_id.clone(),
+                    ContextBlock {
+                        block,
+                        header,
+                        words: Arc::clone(words),
+                    },
+                );
             }
         }
     }
@@ -370,11 +394,16 @@ struct Spots {
     blocks: Blocks,
 }
 
-fn all_spots(view: &Query<'_>, doc: &str, generation: u32) -> Result<Spots, SqlError> {
+fn all_spots(
+    view: &Query<'_>,
+    doc: &str,
+    generation: u32,
+    words: &Arc<RequiredWords>,
+) -> Result<Spots, SqlError> {
     let strict = strict_spots(view, doc)?;
     let relaxed = super::relaxed::spots(view, doc)?;
     let ids = strict.iter().chain(&relaxed).map(|s| s.block.as_str());
-    let blocks = blocks(view, doc, generation, ids.collect())?;
+    let blocks = blocks(view, doc, generation, ids.collect(), words)?;
     Ok(Spots {
         strict,
         relaxed,
@@ -433,13 +462,14 @@ pub(super) fn settle_legacy(
     doc: &str,
     generation: u32,
     coverage: Coverage,
+    words: &Arc<RequiredWords>,
 ) -> Result<Outdated, SqlError> {
     let view = tx.query_view();
     let mut cache = read(&view, doc)?;
     if !cache.has_legacy() {
         return Ok(Outdated::default());
     }
-    let spots = all_spots(&view, doc, generation)?;
+    let spots = all_spots(&view, doc, generation, words)?;
     let returned = spots.tally(&cache);
     let mut waiting = HashSet::new();
     let mut rest = Hold::Blocked;
@@ -635,6 +665,7 @@ fn outdated_document(
     view: &Query<'_>,
     doc: &str,
     active: (&str, RulesetOptions),
+    words: &Arc<RequiredWords>,
 ) -> Result<Option<Outdated>, SqlError> {
     let text = meta_get(view, &meta_key(doc))?.unwrap_or_else(|| "{}".into());
     let Some(cache) = decode(&text) else {
@@ -643,7 +674,7 @@ fn outdated_document(
     let Some(head) = parse::current_ir(view, doc)? else {
         return Ok(Some(Outdated::default()));
     };
-    let spots = all_spots(view, doc, head.generation)?;
+    let spots = all_spots(view, doc, head.generation, words)?;
     let waiting = spots.waiting(&cache);
     let mut out = spots.tally(&cache);
     out.needs_extract |= verified_rule_task(view, doc, head.generation, Some(active))?.is_none()
@@ -673,6 +704,7 @@ pub(super) fn outdated(
     view: &Query<'_>,
     active: (&str, RulesetOptions),
     unavailable: Option<OutdatedJudgementBlock>,
+    words: &Arc<RequiredWords>,
     limit: usize,
 ) -> Result<OutdatedList, SqlError> {
     let docs = legacy_documents(view, active, unavailable)?;
@@ -686,7 +718,7 @@ pub(super) fn outdated(
             list.unchecked = (total - index) as u64;
             break;
         }
-        let Some(state) = outdated_document(view, &doc, active)? else {
+        let Some(state) = outdated_document(view, &doc, active, words)? else {
             let unreadable = OutdatedJudgementBlock::CacheUnreadable;
             list.blocked.push((doc, unreadable));
             continue;
@@ -739,6 +771,7 @@ pub(crate) fn cached_strict_ids(
     doc: &str,
     generation: u32,
     revision: &str,
+    words: &Arc<RequiredWords>,
 ) -> Result<HashSet<String>, SqlError> {
     let cache = read(view, doc)?;
     if cache.is_empty() {
@@ -750,6 +783,7 @@ pub(crate) fn cached_strict_ids(
         doc,
         generation,
         hits.iter().map(|hit| hit.block_id.as_str()).collect(),
+        words,
     )?;
     let revisions = [revision.to_owned()];
     Ok(hits
@@ -783,6 +817,7 @@ pub(crate) fn apply_strict(
     revision: &str,
     task: &str,
     decisions: &[(String, RelaxVerdict)],
+    words: &Arc<RequiredWords>,
     on_commit: Option<&ExtractCommit<'_>>,
 ) -> Result<bool, SqlError> {
     let view = tx.query_view();
@@ -802,6 +837,7 @@ pub(crate) fn apply_strict(
         doc,
         generation,
         hits.iter().map(|hit| hit.block_id.as_str()).collect(),
+        words,
     )?;
     let mut cache = read(&view, doc)?;
     let mut changed = 0;
@@ -838,7 +874,7 @@ pub(crate) fn apply_strict(
         let view = tx.query_view();
         let spots = strict_spots(&view, doc)?;
         let ids = spots.iter().map(|s| s.block.as_str()).collect();
-        cache.retire_legacy(&self::blocks(&view, doc, generation, ids)?, &spots);
+        cache.retire_legacy(&self::blocks(&view, doc, generation, ids, words)?, &spots);
     }
     cache.save(tx, doc)?;
     if changed > 0 {
@@ -853,6 +889,7 @@ pub(super) fn replay_strict<'a>(
     doc: &str,
     generation: u32,
     revisions: &[String],
+    words: &Arc<RequiredWords>,
     mentions: &'a [CandidateMention],
 ) -> Result<Cow<'a, [CandidateMention]>, SqlError> {
     let mut replay = Cow::Borrowed(mentions);
@@ -868,6 +905,7 @@ pub(super) fn replay_strict<'a>(
         doc,
         generation,
         mentions.iter().map(|m| m.block_id.as_str()).collect(),
+        words,
     )?;
     for (index, m) in mentions
         .iter()
@@ -891,7 +929,11 @@ pub(super) fn replay_strict<'a>(
 
 /// 把一份资料的判断缓存改写成修订 2 留下的样子：旧指纹，条目不带修订号。返回改写的条数。
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn age_for_test(tx: &mut Tx<'_>, doc: &str) -> Result<usize, SqlError> {
+pub(crate) fn age_for_test(
+    tx: &mut Tx<'_>,
+    doc: &str,
+    words: &Arc<RequiredWords>,
+) -> Result<usize, SqlError> {
     let view = tx.query_view();
     let generation = parse::current_ir(&view, doc)?
         .expect("已有解析结果")
@@ -900,7 +942,7 @@ pub(crate) fn age_for_test(tx: &mut Tx<'_>, doc: &str) -> Result<usize, SqlError
         strict,
         relaxed,
         blocks,
-    } = all_spots(&view, doc, generation)?;
+    } = all_spots(&view, doc, generation, words)?;
     let cache = read(&view, doc)?;
     let mut old = BTreeMap::new();
     for spot in strict.iter().chain(&relaxed) {
@@ -923,7 +965,7 @@ pub(crate) fn age_for_test(tx: &mut Tx<'_>, doc: &str) -> Result<usize, SqlError
 /// 当作最近一次抽取没做完，给旧条目标上处境。
 #[cfg(test)]
 pub(crate) fn settle_unfinished_for_test(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
-    settle_legacy(tx, doc, 0, Coverage::Partial).map(|_| ())
+    settle_legacy(tx, doc, 0, Coverage::Partial, &Default::default()).map(|_| ())
 }
 
 /// 把一份资料的判断缓存写坏。
@@ -958,6 +1000,7 @@ fn fixture_block(text: &str) -> ContextBlock {
             confidence: None,
         },
         header: None,
+        words: Default::default(),
     }
 }
 
@@ -995,6 +1038,39 @@ fn llm_006_judgement_fingerprint_follows_only_the_line_of_the_hit() {
     }
     for changed in ["上一行\n新值 Fiction123 尾\n下一行", "值 Fiction123 尾巴"] {
         assert_ne!(key(changed), base, "{changed:?}");
+    }
+}
+
+/// 靠旁边那一行里的必需词命中的：改了那一行，旧判断不能用；改别的相邻行照样能用。
+#[cfg(test)]
+#[test]
+fn llm_006_judgement_fingerprint_follows_the_label_line() {
+    let words = super::ruleset::builtin_required_words();
+    let near = clairmap_rules::engine::CONTEXTUAL_PASSWORD_RULE;
+    let key = |rule: &str, text: &str| {
+        let spot = fixture_spot(text);
+        let mut block = fixture_block(text);
+        block.words = Arc::clone(&words);
+        fingerprint(&block, &spot.raw, spot.span, rule).unwrap()
+    };
+    let base = key(near, "交接\n新的口令如下\nFiction123\n结尾");
+    for same in [
+        "换了\n新的口令如下\nFiction123\n也换了",
+        "新的口令如下\r\nFiction123",
+        "新的口令如下\nFiction123\n\n旧的口令作废",
+    ] {
+        assert_eq!(key(near, same), base, "{same:?}");
+    }
+    for changed in [
+        "交接\n旧的口令如下\nFiction123\n结尾",
+        "交接\n新的如下\nFiction123\n结尾",
+        "新的口令如下\nFiction123 口令\n结尾",
+    ] {
+        assert_ne!(key(near, changed), base, "{changed:?}");
+    }
+    // 没有必需词的规则、本行就有必需词的命中，都不看相邻行。
+    for (rule, line) in [("rule/a", "Fiction123"), (near, "口令 Fiction123")] {
+        assert_eq!(key(rule, &format!("新的口令如下\n{line}")), key(rule, line));
     }
 }
 
@@ -1128,6 +1204,7 @@ fn llm_006_ext_012_cache_keys_include_rule_context_and_configuration_revision() 
             confidence: None,
         },
         header: None,
+        words: Default::default(),
     };
     let mut cache = Cache(BTreeMap::new());
     let old = model_revision("fixture", Some(1));

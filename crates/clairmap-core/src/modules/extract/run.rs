@@ -31,7 +31,7 @@ use clairmap_contracts::ontology::{CANON_VERSION, EntityType, ONTOLOGY_REVISION}
 use clairmap_contracts::worker::{AttemptResult, Reason};
 use clairmap_rules::engine::{
     BlockInput, Budget, CandidateMention, ExternalRefInput, ExtractError, Extraction,
-    RelaxedCandidate,
+    RelaxedCandidate, RequiredWords,
 };
 
 use super::backend::{MatchBackend, RulesetBackend};
@@ -229,6 +229,7 @@ pub(crate) fn run_extract_committing(
 
 pub(crate) struct PreparedRules {
     backend: RulesetBackend,
+    words: Arc<RequiredWords>,
     pub(crate) proof: RuleProof,
 }
 
@@ -241,7 +242,12 @@ impl PreparedRules {
     ) -> Result<Self, SqlError> {
         let (active, proof) = assemble_in(global, project, options)?;
         let backend = RulesetBackend::new(active.ruleset, active.composition, options.relax_level);
-        Ok(Self { backend, proof })
+        let words = super::ruleset::required_words(global)?;
+        Ok(Self {
+            backend,
+            words,
+            proof,
+        })
     }
 
     pub(crate) fn run(
@@ -260,7 +266,10 @@ impl PreparedRules {
             progress,
             on_commit,
             Some(self.proof.clone()),
-            revisions,
+            Replay {
+                revisions,
+                words: Arc::clone(&self.words),
+            },
         )
     }
 }
@@ -290,7 +299,15 @@ pub(crate) fn run_extract_with(
     backend: &dyn MatchBackend,
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
 ) -> Result<ExtractSummary, ExtractRunError> {
-    run_extract_with_commit(session, request, backend, progress, None, None, Vec::new())
+    run_extract_with_commit(
+        session,
+        request,
+        backend,
+        progress,
+        None,
+        None,
+        Replay::default(),
+    )
 }
 
 fn run_extract_with_commit(
@@ -300,7 +317,7 @@ fn run_extract_with_commit(
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
     on_commit: Option<&ExtractCommit<'_>>,
     proof: Option<RuleProof>,
-    judgement_revisions: Vec<String>,
+    replay: Replay,
 ) -> Result<ExtractSummary, ExtractRunError> {
     // 库里的规范化版本或本体修订号比程序的大：不登记长操作、不写任何东西（D94 第 6 点）。
     check_meta(&session.db)?;
@@ -327,7 +344,7 @@ fn run_extract_with_commit(
         context: CommitContext {
             ids: crate::infra::ids::HmacIds::new(session.keys.id_key()),
             proof,
-            judgement_revisions,
+            replay,
             fingerprint: fingerprint.clone(),
             engine_version: composition.engine_version.clone(),
             packs_json: serde_json::to_string(&composition.packs).unwrap_or_else(|_| "[]".into()),
@@ -675,10 +692,17 @@ fn thread_count(configured: u32) -> usize {
 // 协调线程：认领、派给匹配线程、按文档批量提交
 // ---------------------------------------------------------------------------------------------
 
+/// 重抽时沿用已有判断要用的：现有模型配置的修订，和各规则的必需词。
+#[derive(Default)]
+struct Replay {
+    revisions: Vec<String>,
+    words: Arc<RequiredWords>,
+}
+
 /// 提交一批结果时不变的上下文。
 struct CommitContext {
     ids: crate::infra::ids::HmacIds,
-    judgement_revisions: Vec<String>,
+    replay: Replay,
     proof: Option<RuleProof>,
     fingerprint: String,
     engine_version: String,
@@ -1289,7 +1313,8 @@ fn commit_batch(
             &tx.query_view(),
             document_id,
             generation,
-            &context.judgement_revisions,
+            &context.replay.revisions,
+            &context.replay.words,
             &extraction.mentions,
         )?;
         let rule_mentions = super::derived_keys::prepare(rule_mentions, &context.ids);
@@ -1329,7 +1354,8 @@ fn commit_batch(
             tx,
             &scan,
             if complete { relaxed.candidates() } else { &[] },
-            &context.judgement_revisions,
+            &context.replay.revisions,
+            &context.replay.words,
         )?;
         let rejected = extraction.stats.dropped_oversize + extraction.stats.dropped_invalid;
         commit::notify(
@@ -1349,7 +1375,13 @@ fn commit_batch(
             RelaxedScan::Complete(_) | RelaxedScan::Skipped => Coverage::Full,
             RelaxedScan::Truncated | RelaxedScan::Failed(_) => Coverage::StrictOnly,
         };
-        let returned = super::judgement::settle_legacy(tx, document_id, generation, coverage)?;
+        let returned = super::judgement::settle_legacy(
+            tx,
+            document_id,
+            generation,
+            coverage,
+            &context.replay.words,
+        )?;
         outcome.totals.judgements_unjudged += returned.unjudged;
         outcome.totals.judgements_unpublished += returned.unpublished;
         if complete {
@@ -3563,7 +3595,7 @@ mod tests {
         );
         let context = CommitContext {
             ids: crate::infra::ids::HmacIds::new(p.session.keys.id_key()),
-            judgement_revisions: Vec::new(),
+            replay: Replay::default(),
             proof: None,
             fingerprint: "0".repeat(64),
             engine_version: "1".into(),

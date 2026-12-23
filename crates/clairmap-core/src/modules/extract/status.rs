@@ -159,7 +159,13 @@ pub(crate) fn outdated_judgement_list(
     let revision = super::rule_version::global_rule_revision(global)?;
     let limit = OutdatedJudgementList::LISTED;
     let unavailable = judging_unavailable(global, archived)?;
-    let found = super::judgement::outdated(view, (&revision, options), unavailable, limit)?;
+    let found = super::judgement::outdated(
+        view,
+        (&revision, options),
+        unavailable,
+        &super::ruleset::required_words(global)?,
+        limit,
+    )?;
     // 写上项目 ID，切换当前项目之后照抄命令仍指向这个项目。
     let project = meta_get(view, "project_id")?;
     let sum = |field: fn(&super::judgement::Outdated) -> u64| {
