@@ -530,8 +530,8 @@ fn cases() -> Vec<(String, String, Vec<String>)> {
         ("ms-hexn", "CREATE LOGIN a WITH PASSWORD = N'{v}';", hex),
         (
             "ms-word",
-            "CREATE LOGIN a WITH PASSWORD = '{v} HASHED';",
-            hex,
+            "CREATE LOGIN a WITH PASSWORD = '{v}';",
+            "0x0200A1B2C3D4E5F60718293A4B5C6D7E8F90 HASHED",
         ),
         ("pg", "CREATE ROLE a LOGIN PASSWORD '{v}';", like),
     ] {
