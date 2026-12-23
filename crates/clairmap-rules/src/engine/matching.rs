@@ -37,7 +37,7 @@ use super::rule::{
     CompiledRule, KEYWORD_SHARD_PATTERNS, Matcher, capture, capture_text, first_captures,
 };
 use super::session::FedBlock;
-use super::sql_comment::{closed_block_comments, in_block_comment, is_sql_code};
+use super::sql_comment::{Comments, is_sql_code};
 use super::util::{
     floor_char_boundary, key_last_segment, key_prefix, shannon_entropy, trimmed_span,
 };
@@ -135,8 +135,8 @@ pub(crate) struct UnitRun<'a> {
     pub drafts: Vec<Draft>,
     pub tag_hits: Vec<TagHit>,
     pub stats: RunStats,
-    /// 最近一次扫过注释的块：`(块下标, 确定是注释的区间)`。
-    sql_comments: Option<(usize, Vec<Range<usize>>)>,
+    /// 最近一次判过注释的块：`(块下标, 判断结果)`。
+    sql_comments: Option<(usize, Comments)>,
     /// 最近一次拼接的文本：`(块下标, 拼接长度, 文本, 下一块的起点)`。
     join_cache: Option<(usize, usize, String, usize)>,
 }
@@ -376,11 +376,11 @@ impl<'a> UnitRun<'a> {
             .as_ref()
             .is_none_or(|(block, _)| *block != k)
         {
-            self.sql_comments = Some((k, closed_block_comments(&block.text)));
+            self.sql_comments = Some((k, Comments::default()));
         }
-        self.sql_comments.as_ref().is_some_and(|(_, comments)| {
+        self.sql_comments.as_mut().is_some_and(|(_, comments)| {
             let span = span.start as usize..span.end as usize;
-            in_block_comment(&block.text, comments, span).is_some()
+            comments.block_comment(&block.text, span).is_some()
         })
     }
 
