@@ -57,7 +57,7 @@ impl Seen {
             .to_string()
     }
 
-    fn user(&self) -> String {
+    pub(super) fn user(&self) -> String {
         let messages = self.body["messages"]
             .as_array()
             .cloned()
@@ -71,7 +71,7 @@ impl Seen {
             .to_string()
     }
 
-    fn task(&self) -> &'static str {
+    pub(super) fn task(&self) -> &'static str {
         let system = self.system();
         if system.contains("文档分类器") {
             "classify"
@@ -94,7 +94,7 @@ fn pieces(text: &str) -> Vec<String> {
 }
 
 /// OpenAI 兼容的流式回答（分几段发出，带用量与速度）。
-fn openai_stream(text: &str) -> Answer {
+pub(super) fn openai_stream(text: &str) -> Answer {
     let mut body = String::new();
     for piece in pieces(text) {
         let event = json!({"choices": [{"delta": {"content": piece}}]});
@@ -212,7 +212,7 @@ fn obedient(request: &Seen) -> String {
 // 命令层的辅助
 // ---------------------------------------------------------------------------------------------
 
-fn ok<T: DeserializeOwned>(engine: &Engine, name: &str, params: Value) -> T {
+pub(super) fn ok<T: DeserializeOwned>(engine: &Engine, name: &str, params: Value) -> T {
     let reply = engine
         .run_command(name, params)
         .unwrap_or_else(|error| panic!("{name} 失败：{error}"));
@@ -220,7 +220,12 @@ fn ok<T: DeserializeOwned>(engine: &Engine, name: &str, params: Value) -> T {
     serde_json::from_value(reply.data).unwrap_or_else(|error| panic!("{name} 的结果：{error}"))
 }
 
-fn add_config(engine: &Engine, name: &str, base_url: &str, extra: Value) -> LlmConfigAddResult {
+pub(super) fn add_config(
+    engine: &Engine,
+    name: &str,
+    base_url: &str,
+    extra: Value,
+) -> LlmConfigAddResult {
     let mut params = json!({
         "name": name,
         "protocol": "openai",
@@ -241,7 +246,7 @@ fn add_config(engine: &Engine, name: &str, base_url: &str, extra: Value) -> LlmC
 }
 
 /// 一条随手记，并给它写一代“已解析”的结果（核心测试里没有 worker）。返回文档 ID。
-fn note_with_text(engine: &Engine, text: &str) -> String {
+pub(super) fn note_with_text(engine: &Engine, text: &str) -> String {
     let reply = engine
         .run_command("note.add", json!({ "text": text }))
         .expect("note.add");
@@ -253,7 +258,7 @@ fn note_with_text(engine: &Engine, text: &str) -> String {
     document_id
 }
 
-fn seed_text(
+pub(super) fn seed_text(
     engine: &Engine,
     document_id: &str,
     blocks: &[(&str, Option<&str>, &str, Option<u32>)],
@@ -276,7 +281,7 @@ fn seed_parse(engine: &Engine, seed: impl FnOnce(&mut Tx<'_>) -> Result<(), SqlE
     .expect("写解析结果");
 }
 
-fn project_events(engine: &Engine) -> Vec<EventSummary> {
+pub(super) fn project_events(engine: &Engine) -> Vec<EventSummary> {
     let runtime = engine.runtime().expect("状态");
     let db = project::open_project_db(&runtime.project_env(), &runtime.default_project_id)
         .expect("项目库");
@@ -287,7 +292,7 @@ fn global_events(engine: &Engine) -> Vec<EventSummary> {
     list_events(&engine.runtime().expect("状态").global).expect("全局链")
 }
 
-fn calls(events: &[EventSummary]) -> Vec<&EventSummary> {
+pub(super) fn calls(events: &[EventSummary]) -> Vec<&EventSummary> {
     events
         .iter()
         .filter(|event| event.action == "llm_call")
@@ -311,7 +316,7 @@ fn notes_extract() -> Value {
     json!({ "notes": true, "task": "note_extract" })
 }
 
-fn env_and_engine() -> (Env, Engine) {
+pub(super) fn env_and_engine() -> (Env, Engine) {
     let env = Env::new();
     let engine = env.engine();
     engine.run_command("init", Value::Null).expect("初始化");
