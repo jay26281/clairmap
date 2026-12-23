@@ -5,7 +5,9 @@ mod common;
 use std::sync::{Arc, OnceLock};
 
 use clairmap_core::test_support::{LoopbackModel, ModelFixtureResponse, stage_graph_fixture_note};
-use common::{Run, Sandbox, assert_matches_schema, schema_errors, split_entity_pair};
+use common::{
+    Run, Sandbox, assert_matches_schema, path_arg, schema_errors, split_entity_pair, write_file,
+};
 use serde_json::json;
 
 #[test]
@@ -185,6 +187,90 @@ fn llm_002_qa_desktop_default_changed_by_another_process_sends_nothing() {
     assert!(hosted.seen().is_empty());
     let history = sandbox.json_data(&["qa", "show", conversation.as_str().unwrap()]);
     assert_eq!(history["turns"], json!([]));
+}
+
+/// 注销再导入后照提示去做：到实体清单里按名称找到，再确认成功。
+#[test]
+fn ers_005_split_id_hints_lead_to_a_usable_id_after_reimport() {
+    const KEPT: &str = "欧阳志远";
+    const MOVED: &str = "上官文博";
+    const BY_NAME: &str = "请到实体清单里按名称找";
+    let Some(worker) = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE") else {
+        eprintln!("跳过：没有设置 CLAIRMAP_TEST_PROD_WORKER_EXE（生产构建的 worker）");
+        return;
+    };
+    // 注销划入的一方后，这个人另成一个编号；注销留下的一方后，新编号恢复。
+    for moved_deleted in [true, false] {
+        let s = Sandbox::with_worker("split-reimport", std::path::Path::new(&worker));
+        s.init();
+        let files = [(KEPT, "13912345078"), (MOVED, "13812345079")].map(|(name, phone)| {
+            let body = format!("姓名,手机号码\n{name},{phone}\n");
+            write_file(&s.src(), &format!("{phone}.csv"), body.as_bytes())
+        });
+        let import = |index: usize| {
+            let data = s.json_data(&["import", &path_arg(&files[index]), "--source", "虚构"]);
+            s.json_data(&["pipeline", "run"]);
+            data["items"][0]["document_id"].as_str().unwrap().to_owned()
+        };
+        let docs = [import(0), import(1)];
+        let people = docs.each_ref().map(|doc| {
+            let listed = s.json_data(&["mention", "list", "--doc", doc, "--entity-type", "person"]);
+            let items = listed["items"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "{listed}");
+            let mention = items[0]["id"].as_str().unwrap().to_owned();
+            let created = s.json_data(&["entity", "create", &mention]);
+            let id = created["basis_entity_ids"][0].as_str().unwrap().to_owned();
+            (id, mention)
+        });
+        let [(kept, _), (moved, mention)] = &people;
+        let merged = s.json_data(&["entity", "merge", kept, moved]);
+        let root = merged["canonical_entity_ids"][0].as_str().unwrap();
+        let split = s.json_data(&["entity", "split", root, "--mention", mention]);
+        let new = split["basis_entity_ids"][1].as_str().unwrap();
+        s.json_data(&["entity", "confirm", new]);
+
+        let out = path_arg(&s.root().join("findings.csv"));
+        let refused = |wanted: &str| {
+            let mut export = vec!["finding", "export", "--entity", new];
+            export.extend(["--out", &out, "--without-values"]);
+            for args in [
+                vec!["entity", "confirm", new],
+                vec!["entity", "confirm", new, "--current"],
+                export,
+            ] {
+                let text = s.run(&args).exits(15).stderr;
+                assert!(text.contains(wanted), "{text}");
+                assert!(text.contains(BY_NAME), "{text}");
+                assert!(!text.contains("entity show"), "{text}");
+                assert!(!text.contains("重跑"), "{text}");
+                assert!(!text.contains("--current"), "{text}");
+            }
+            let shown = s.run(&["entity", "show", new]).stderr;
+            assert!(shown.contains(wanted), "{shown}");
+        };
+        let deleted = usize::from(moved_deleted);
+        s.json_data(&["doc", "delete", &docs[deleted], "--yes"]);
+        s.json_data(&["pipeline", "run"]);
+        refused("资料已注销");
+        import(deleted);
+        if moved_deleted {
+            refused("这个编号已经没有有效证据");
+        }
+
+        let found = s.json_data(&["entity", "list", "--type", "person", "--query", MOVED]);
+        let items = found["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "{found}");
+        let id = items[0]["id"].as_str().unwrap();
+        s.run(&["entity", "confirm", id]).exits(0);
+        let shown = s.json_data(&["entity", "show", id]);
+        assert_eq!(shown["entity"]["state"], "confirmed");
+        if moved_deleted {
+            assert_ne!(id, new);
+        } else {
+            // 恢复后原来的新编号直接能用。
+            s.run(&["entity", "confirm", new]).exits(0);
+        }
+    }
 }
 
 fn check_qa_split_retry_text(text: &str, old: &str, destination: &str) {
@@ -380,26 +466,70 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
         }
     }
     assert!(!path.exists());
+
+    // 新编号的支持都在当前一方，直接可用。
+    let shown = s.run(&["entity", "show", successor]).exits(0);
+    let notice = format!("编号 {successor} 涉及拆分，支持都在当前这一方。");
+    assert!(shown.stderr.contains(&notice) || shown.stdout.contains(&notice));
+    s.run(&["entity", "confirm", successor, "--json"]).exits(0);
+    let direct = s.root().join("direct.json");
+    s.run(&[
+        "finding",
+        "export",
+        "--entity",
+        successor,
+        "--out",
+        direct.to_str().unwrap(),
+        "--without-values",
+        "--json",
+    ])
+    .exits(0);
+    assert!(direct.is_file());
+
+    // 合回后拆出两条，再拆走其中一条，得到去向存疑的新编号。
+    // 证据按提及编号排，次序不固定；给 a 留一条它自己的，免得碰巧把 a 整个拆走。
+    let own = s.json_data(&["entity", "show", a]);
+    let kept = own["evidence"][0]["mention_id"].as_str().unwrap();
+    s.json_data(&["entity", "merge", a, successor]);
+    let merged = s.json_data(&["entity", "show", a]);
+    let mentions: Vec<_> = merged["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["mention_id"].as_str().unwrap())
+        .filter(|mention| *mention != kept)
+        .collect();
+    assert_eq!(mentions.len(), 2);
+    let split = s.json_data(&[
+        "entity",
+        "split",
+        a,
+        "--mention",
+        mentions[0],
+        "--mention",
+        mentions[1],
+    ]);
+    let partial = split["basis_entity_ids"][1].as_str().unwrap();
+    s.json_data(&["entity", "split", partial, "--mention", mentions[0]]);
+    let state = |id: &str| s.json_data(&["entity", "show", id])["entity"]["state"].clone();
+    assert_eq!(state(partial), "candidate");
     let uncertain = s
-        .run(&["entity", "confirm", successor, "--json"])
+        .run(&["entity", "confirm", partial, "--json"])
         .exits(15)
         .envelope();
     assert_eq!(
         uncertain["error"]["advice"]["params"]["can_confirm_current"],
         true
     );
-    s.run(&["entity", "confirm", successor, "--current", "--json"])
+    s.run(&["entity", "confirm", partial, "--current", "--json"])
         .exits(0);
-    assert_eq!(
-        s.json_data(&["entity", "show", a])["entity"]["state"],
-        "confirmed"
-    );
+    assert_eq!(state(partial), "confirmed");
 
     let export = [
         "finding",
         "export",
         "--entity",
-        successor,
+        partial,
         "--out",
         path.to_str().unwrap(),
         "--without-values",
