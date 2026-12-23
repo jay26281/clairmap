@@ -4,6 +4,10 @@ use super::*;
 use crate::modules::llm::qa::{self as protocol, ReadingWatch};
 use crate::test_support::{IdleLimit, TurnElapsed};
 use clairmap_contracts::llm_cmd::LlmProtocol;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 fn line(value: &Value) -> Vec<u8> {
     format!("data: {value}\n\n").into_bytes()
@@ -337,6 +341,49 @@ fn llm_007_qa_answer_asks_for_progress_only_when_planning_proved_it() {
     for request in requests {
         assert_eq!(request.body["return_progress"], true);
     }
+}
+
+#[test]
+fn llm_007_qa_cancel_while_the_model_is_reading_closes_the_connection() {
+    let project = TestProject::new();
+    let closed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&closed);
+    let server = FakeServer::start(move |_, _| {
+        let progress = json!({"choices":[],"prompt_progress":{"total":200,"processed":80}});
+        Answer::UntilClosed(line(&progress), Arc::clone(&flag))
+    });
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let asker = scope.spawn(|| {
+            engine
+                .run_command_with_qa_stream(
+                    "qa.ask",
+                    json!({"conversation_id":conversation,"question":QUESTION}),
+                    move |event| {
+                        if let QaStreamEvent::Phase {
+                            turn_id,
+                            reading: Some(reading),
+                            ..
+                        } = event
+                        {
+                            send.send((turn_id, reading.percent)).unwrap();
+                        }
+                    },
+                )
+                .unwrap()
+        });
+        let (turn, percent) = recv.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(percent, Some(40));
+        assert!(!closed.load(Ordering::Relaxed));
+        let at = Instant::now();
+        command(&project.env.engine(), "qa.cancel", json!({"turn_id":turn}));
+        while !closed.load(Ordering::Relaxed) && at.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(closed.load(Ordering::Relaxed), "停止后 2 秒内应关掉连接");
+        assert_eq!(asker.join().unwrap().data["status"], "cancelled");
+    });
 }
 
 fn parsed(response: &Value) -> Vec<(String, String, Vec<u8>)> {
