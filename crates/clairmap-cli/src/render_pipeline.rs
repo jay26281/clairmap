@@ -200,3 +200,34 @@ fn render_retry(data: &Value) -> Option<String> {
         result.requeued
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: PLT-019
+    #[test]
+    fn plt_019_risk_wait_says_when_reextraction_is_what_it_waits_for() {
+        let render = |segment, waiting_risk| {
+            let mut out = String::new();
+            let hint = ReextractHint {
+                rules_changed: 1,
+                waiting_risk,
+                ..Default::default()
+            };
+            let wait = WaitCount {
+                condition: WaitCondition::UpstreamPublication,
+                count: 1,
+            };
+            waiting(&mut out, segment, &[wait], Some(&hint));
+            out
+        };
+        assert_eq!(
+            render(PipelineSegment::Risk, 1),
+            "  等待有关联的旧资料重抽 1 项 · clairmap extract run --stale\n"
+        );
+        let generic = "  等待抽取或图谱重新发布 1 项 · clairmap pipeline status\n";
+        assert_eq!(render(PipelineSegment::Risk, 0), generic);
+        assert_eq!(render(PipelineSegment::Graph, 1), generic);
+    }
+}

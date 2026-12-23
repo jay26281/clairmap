@@ -21,7 +21,8 @@ export type WaitCondition =
   | "llm_unavailable"
   | "llm_untested"
   | "backfill_required"
-  | "rules_changed";
+  | "rules_changed"
+  | "upstream_publication";
 
 export interface ReasonCount {
   reason: string;
@@ -208,7 +209,8 @@ export function overall(status: PipelineStatus): Overall {
     done += segment.done;
     total += segment.total;
     failed += segment.failed;
-    consent += (segment.waiting ?? []).filter((wait) => CONSENT_WAITS.includes(wait.condition)).reduce((sum, wait) => sum + wait.count, 0);
+    // 图谱段等重抽的资料已经数在抽取段里。
+    consent += (segment.waiting ?? []).filter((wait) => CONSENT_WAITS.includes(wait.condition) && !(segment.segment === "graph" && wait.condition === "rules_changed")).reduce((sum, wait) => sum + wait.count, 0);
   }
   const busy = segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
   const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
@@ -309,8 +311,11 @@ export function attemptTime(value: string): string | null {
 /** 等待条件对应的动作（gui.md 第 6.16 节“等待条件”）。 */
 export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "llm_settings";
 
-export function waitAction(condition: WaitCondition): WaitAction {
+export function waitAction(condition: WaitCondition): WaitAction | null {
   switch (condition) {
+    case "upstream_publication":
+      // 等别的资料发布，用户没有要做的。
+      return null;
     case "awaiting_password":
       return "password";
     case "held":

@@ -209,13 +209,13 @@
       {#if segment.summary_pending && (segment.segment === "extract" || segment.segment === "graph")}
         <div class="muted small">{t(`pipeline.upkeep.${segment.segment}`)}</div>
       {/if}
-      <!-- 重抽提示已经写在上面，抽取段不再重复“规则已变”那一行。 -->
-      {#each (segment.waiting ?? []).filter((wait) => !(status.reextract && segment.segment === "extract" && wait.condition === "rules_changed")) as wait (wait.condition)}
+      <!-- 重抽提示已经写在上面，各段不再重复“规则已变”那一行。 -->
+      {#each (segment.waiting ?? []).filter((wait) => !(status.reextract && wait.condition === "rules_changed")) as wait (wait.condition)}
         {@const action = waitAction(wait.condition)}
         {#if shown !== "disabled" || wait.condition === "llm_disabled"}
           <div class="pipe-wait">
             <span>{waitText(wait)}</span>
-            {#if actionReady(action)}
+            {#if action && actionReady(action)}
               <button type="button" class="sm" class:primary={action === "backfill" || action === "restale"} disabled={(action === "backfill" || action === "restale") && app.job !== null} onclick={() => runAction(action)}>
                 {t(`pipeline.action.${action}` as "pipeline.action.held")}
               </button>

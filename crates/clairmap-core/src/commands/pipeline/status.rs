@@ -25,7 +25,15 @@ fn unit(segment: PipelineSegment) -> SegmentUnit {
 }
 
 fn wait(row: &mut SegmentStatus, condition: WaitCondition, count: u64) {
-    row.waiting.push(WaitCount { condition, count });
+    // 每种条件只报一条，界面按条件取文案与动作。
+    match row
+        .waiting
+        .iter_mut()
+        .find(|wait| wait.condition == condition)
+    {
+        Some(wait) => wait.count += count,
+        None => row.waiting.push(WaitCount { condition, count }),
+    }
 }
 
 pub(super) struct Snapshot {

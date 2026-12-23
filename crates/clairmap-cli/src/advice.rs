@@ -110,3 +110,20 @@ pub(crate) fn text(advice: &CommandAdvice) -> String {
         _ => message,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: PLT-019、LLM-006
+    #[test]
+    fn plt_019_llm_006_reextract_advice_is_a_command_for_that_project() {
+        let advice = CommandAdvice::new("extract.reextract", "还有 2 份没用上模型词表。")
+            .with_param("project", "01a2a206-3c61-7788-b2a2-97acc78883cd");
+        assert_eq!(
+            text(&advice),
+            "还有 2 份没用上模型词表。 运行 clairmap extract run --stale \
+             --project 01a2a206-3c61-7788-b2a2-97acc78883cd。"
+        );
+    }
+}

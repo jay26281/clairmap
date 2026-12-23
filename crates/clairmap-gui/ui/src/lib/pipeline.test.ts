@@ -83,6 +83,9 @@ describe("后台流水线的换算", () => {
       ],
     };
     expect(overall(changed)).toMatchObject({ active: false, consent: 345 });
+    // 图谱段在等的就是抽取段那些，不重复数。
+    const both = { ...changed, segments: changed.segments.map((row) => (row.segment === "graph" ? { ...row, waiting: [{ condition: "rules_changed" as const, count: 343 }] } : row)) };
+    expect(overall(both).consent).toBe(343);
     expect(rulesChanged(changed)).toBe(343);
     expect(rulesChanged(status)).toBe(0);
     expect(rulesChanged(null)).toBe(0);
@@ -93,6 +96,7 @@ describe("后台流水线的换算", () => {
     expect(waitAction("rules_changed")).toBe("restale");
     expect(waitAction("awaiting_password")).toBe("password");
     expect(waitAction("held")).toBe("held");
+    expect(waitAction("upstream_publication")).toBeNull();
     expect(waitAction("sandbox_unavailable")).toBe("doctor");
     expect(waitAction("llm_disabled")).toBe("llm_settings");
     expect(waitAction("llm_untested")).toBe("llm_settings");
