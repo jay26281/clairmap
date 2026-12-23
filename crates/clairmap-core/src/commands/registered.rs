@@ -372,7 +372,7 @@ pub(super) fn refused(held: &RegisteredHold) -> ErrorInfo {
 /// 导入照做了，只有这些没改读法。
 pub(super) fn unread(held: &RegisteredHold) -> String {
     format!(
-        "有 {} 份资料的读法没有改：改读法要重新解析，会影响 {} 个人工登记的实体，要你逐份确认才做；其余的已照做",
+        "{} 份没改读法，因为上面有人工登记的人：改读法要重新解析，会影响其中 {} 个，要你逐份确认才做；其余的已照做",
         held.documents, held.entities
     )
 }

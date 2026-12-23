@@ -1113,7 +1113,7 @@ fn import_reply(
     }
     let id = report.batch.batch_id.as_str();
     let hint = if !incomplete {
-        None
+        Some("名单与逐份确认的命令在结果里".to_string())
     } else if failed > 0 && is_plain_id(id) {
         Some(format!(
             "运行 clairmap batch show {id} --status failed 查看失败的条目与原因，修好后重新导入这些路径"

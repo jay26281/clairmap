@@ -471,6 +471,31 @@ fn prs_008_changing_the_reading_keeps_registered_documents_until_confirmed() {
     assert_eq!((choice(&doc), choice(&free)), (Value::Null, "table".into()));
     assert!(!retired(&s, &entity));
 
+    // 提示说清为什么没改，不说成条目失败。
+    let error = batch.envelope()["error"]["message"].to_string();
+    assert!(
+        error.contains("1 份没改读法，因为上面有人工登记的人"),
+        "{error}"
+    );
+    assert!(!error.contains("失败"), "{error}");
+    assert_eq!(data["counts"]["failed"], 0);
+
+    // 原样再导入一次还是留着，不会悄悄改掉。
+    let repeated = again("table").exits(10).data();
+    assert_eq!(
+        (
+            &repeated["read_as"]["registered"],
+            &repeated["read_as"]["unchanged"],
+            &repeated["read_as"]["registered_entities"]
+        ),
+        (&0.into(), &1.into(), &1.into()),
+        "{repeated}"
+    );
+    assert_eq!(&repeated["registered_loss"]["held"], held);
+    assert_eq!((generation(&s, &doc), generation(&s, &free)), (0, 1));
+    assert_eq!(choice(&doc), Value::Null);
+    assert!(!retired(&s, &entity));
+
     // 之后在批次里还看得见；给人看的回执列出名字、读法与能照抄的命令。
     let id = data["batch"]["batch_id"].as_str().unwrap();
     let shown = s.run(&["batch", "show", id]).success().stdout;
