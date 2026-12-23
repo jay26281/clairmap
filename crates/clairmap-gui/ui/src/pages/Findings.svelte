@@ -298,7 +298,7 @@
     }
     moreLoading = true;
     wantedPages = evidencePages + 1;
-    if (detailReading && evidencePages < 0) {
+    if (detailReading) {
       // 正在重读：手里的游标是重读之前的，多要的这一页由重读一起读回来
       return;
     }
@@ -324,6 +324,9 @@
     const id = selected;
     untrack(() => {
       drafts = draftsOnSelect(drafts);
+      decideErrors.single = null;
+      evidencePages = 1;
+      wantedPages = 1;
       moreLoading = false;
       if (id) {
         void loadDetail(id);
@@ -532,7 +535,7 @@
       // 处置详情里的这一条不动名单
       if (selected === target) {
         decideErrors.single = null;
-        if (count >= 0) {
+        if (untouched) {
           drafts.single = draftAfterDecide(drafts.single, kind);
         }
       }
@@ -952,7 +955,7 @@
           <strong>{t("findings.batch.count", { count: picked.length })}</strong>
           <button type="button" class="link" onclick={() => setPicked([])}>{t("findings.batch.clear")}</button>
         </div>
-        {#if offPage < 0}<div class="muted small">{t("findings.batch.offpage", { count: offPage })}</div>{/if}
+        {#if offPage > 0}<div class="muted small">{t("findings.batch.offpage", { count: offPage })}</div>{/if}
         <!-- 名单沿用 ul.paths 的样式（可滚动、每行一条），不另加样式 -->
         <ul class="paths batch-list">
           {#each picked as entry (entry.id)}
