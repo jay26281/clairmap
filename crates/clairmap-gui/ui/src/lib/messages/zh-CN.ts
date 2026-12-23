@@ -1723,6 +1723,7 @@ export const zhCN = {
   "findings.decide.reopened": "已恢复 {count} 条。",
   "findings.decide.new_evidence": "提交后，新增证据从这次处置算起。",
   "findings.decide.invalid": "请先选原因；备注不能超过 1 KB。",
+  "findings.decide.failed": "刚才提交的 {count} 条没有处置成功：{message}",
   "findings.decide.archived": "归档项目不能处置。",
   "finding.type.plaintext_credential": "明文凭据暴露",
   "finding.type.password_reuse": "口令复用",
