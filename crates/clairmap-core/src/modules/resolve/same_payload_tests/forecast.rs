@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::ir::{QualityFlag, TextOrigin};
 
 use super::*;
@@ -119,18 +120,33 @@ const HOSTS: [&str; 3] = ["ebankdb51", "ebankdb52", "ebankdb53"];
 impl World {
     fn new(seed: u64) -> Self {
         let mut rng = Rng(seed);
-        let project = TestProject::new();
-        let engine = project.env.engine();
         let kind = if rng.chance(50) {
             EntityType::Person
         } else {
             EntityType::Host
         };
-        let names = if kind == EntityType::Person {
+        let mut world = Self::empty(rng, kind);
+        let _ = writeln!(world.story, "seed {seed} {kind:?}");
+        let count = 1 + world.rng.below(3);
+        for n in 0..count {
+            world.random_document(n);
+        }
+        world.publish();
+        world
+    }
+
+    fn names(kind: EntityType) -> [&'static str; 3] {
+        if kind == EntityType::Person {
             NAMES
         } else {
             HOSTS
-        };
+        }
+    }
+
+    fn empty(rng: Rng, kind: EntityType) -> Self {
+        let project = TestProject::new();
+        let engine = project.env.engine();
+        let names = Self::names(kind);
         // 词典只收两个：剩下那个只能靠表头认出来。
         let mut dict = format!(
             "format_version = 1\nid = \"example.names\"\nname = \"虚构名字\"\nversion = \"1.0.0\"\n\
@@ -147,7 +163,8 @@ impl World {
             "dict.import",
             json!({"path":path,"to_project":true}),
         );
-        let mut world = Self {
+        crate::commands::set_test_ocr(true);
+        Self {
             rng,
             project,
             engine,
@@ -155,19 +172,13 @@ impl World {
             docs: Vec::new(),
             ocr: true,
             said: BTreeMap::new(),
-            story: format!("seed {seed} {kind:?}\n"),
+            story: String::new(),
             tally: Tally::default(),
-        };
-        crate::commands::set_test_ocr(true);
-        let count = 1 + world.rng.below(3);
-        for n in 0..count {
-            world.import(n, &names);
         }
-        world.publish();
-        world
     }
 
-    fn import(&mut self, n: usize, names: &[&'static str; 3]) {
+    fn random_document(&mut self, n: usize) {
+        let names = Self::names(self.kind);
         let count = 2 + self.rng.below(3);
         let lines: Vec<_> = (0..count)
             .map(|at| {
@@ -184,6 +195,11 @@ impl World {
                 }
             })
             .collect();
+        let table = self.rng.chance(75);
+        self.import(n, lines, table);
+    }
+
+    fn import(&mut self, n: usize, lines: Vec<Line>, table: bool) {
         let path = self.project.env.root().join(format!("{n}.txt"));
         std::fs::write(&path, format!("【测试样本·虚拟数据】{n}\n")).unwrap();
         let report = ok(
@@ -195,7 +211,6 @@ impl World {
             .as_str()
             .unwrap()
             .to_owned();
-        let table = self.rng.chance(75);
         if table {
             ok(
                 &self.engine,
@@ -843,4 +858,190 @@ fn ext_010_nte_003_whoever_is_lost_was_listed_before() {
     }
     assert!(broken.is_empty(), "{} 个人没列过就失效了", broken.len());
     assert!(total.lost > 0 && total.redone > 0);
+}
+
+/// 登记第二行那个名字，再和第一行自动认出的合并：登记的人全部证据都在这一份里。
+fn merged_with_recognized(kind: EntityType, ocr: bool) -> (World, String) {
+    let mut world = World::empty(Rng(1), kind);
+    let person = kind == EntityType::Person;
+    let line = |name, beside: &str, ocr| Line {
+        name,
+        beside: beside.into(),
+        ocr,
+    };
+    let lines = if person {
+        vec![
+            line(NAMES[0], "13800138001", ocr),
+            line(NAMES[0], "", false),
+        ]
+    } else {
+        // 第三个不在词典里，只有模型认出表头才有；第一个写在备注里，只有词典认得。
+        vec![line(HOSTS[2], "正常", false), line(HOSTS[0], "", false)]
+    };
+    world.import(0, lines, true);
+    world.publish();
+    let auto = world.alive();
+    assert_eq!(auto.len(), 1, "自动认出一个");
+    let mut mentions = world.mentions(0);
+    mentions.retain(|m| m.raw == if person { NAMES[0] } else { HOSTS[0] });
+    let created = mentions
+        .iter()
+        .find_map(|m| world.attempt("entity.create", json!({"mention":m.id})))
+        .unwrap();
+    let merged = ok(
+        &world.engine,
+        "entity.merge",
+        json!({"a":created["canonical_entity_ids"][0],"b":auto[0],"current":true}),
+    );
+    let whole = merged["canonical_entity_ids"][0].as_str().unwrap().into();
+    (world, whole)
+}
+
+fn held(world: &World, args: Value) -> Value {
+    let mut args = args;
+    args["document"] = world.docs[0].id.clone().into();
+    args["list_registered"] = true.into();
+    ok(&world.engine, "doc.reparse", args)["registered_loss"]["held"].clone()
+}
+
+fn redo(world: &World, mut args: Value, code: &Value) -> Option<ErrorCode> {
+    args["document"] = world.docs[0].id.clone().into();
+    args["registered_confirmation"] = code.clone();
+    args["until"] = "none".into();
+    let reply = world.engine.run_command("doc.reparse", args).unwrap();
+    reply.error.map(|error| error.code)
+}
+
+/// 改了读法，自动认出的不能指望再认出来：一律写“会失效”。
+#[test]
+fn ext_010_changing_the_reading_loses_a_person_merged_with_a_recognized_one() {
+    let (mut world, whole) = merged_with_recognized(EntityType::Person, false);
+    let same = held(&world, json!({}));
+    let changed = held(&world, json!({"read_as":"auto"}));
+    let impact = |held: &Value| held["items"][0]["entities"][0]["impact"].clone();
+    assert_eq!(
+        (impact(&same), impact(&changed)),
+        ("possible".into(), "retired".into())
+    );
+    assert_eq!(
+        (&changed["retired"], &same["possible"]),
+        (&1.into(), &1.into())
+    );
+    // 两种读法影响不同，代号不能混用；识别能不能用也一样。
+    let args = json!({"read_as":"auto"});
+    assert_eq!(
+        redo(&world, args.clone(), &same["confirmation"]),
+        Some(ErrorCode::Usage)
+    );
+    crate::commands::set_test_ocr(false);
+    assert_eq!(
+        redo(&world, args.clone(), &changed["confirmation"]),
+        Some(ErrorCode::Usage)
+    );
+    crate::commands::set_test_ocr(true);
+    assert_eq!(redo(&world, args, &changed["confirmation"]), None);
+    world.docs[0].table = false;
+    world.stage(0, true);
+    world.publish();
+    assert!(world.now(&whole).1, "改读法之后整个失效");
+}
+
+/// 不改读法，重新认出来就还在：写“可能失效”，做完说一句都还在。
+#[test]
+fn ext_010_same_reading_brings_a_recognized_person_back() {
+    let (mut world, whole) = merged_with_recognized(EntityType::Person, false);
+    let list = held(&world, json!({}));
+    let row = &list["items"][0]["entities"][0];
+    assert_eq!(row["impact"], "possible", "{list}");
+    assert!(row.get("needs_model").is_none(), "{list}");
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    world.stage(0, true);
+    let done = ok(&world.engine, "extract.run", json!({}));
+    assert!(!world.now(&whole).1);
+    assert_eq!(done["registered_loss"]["kept"], 1, "{done}");
+    // 说过一次就不再说。
+    let again = ok(&world.engine, "extract.run", json!({}));
+    assert!(again.get("registered_loss").is_none(), "{again}");
+}
+
+/// 靠模型认出表头才有的：模型重跑完以前先是失效的，事前要写明。
+#[test]
+fn ext_010_model_recognized_person_is_gone_until_the_model_reruns() {
+    let (mut world, whole) = merged_with_recognized(EntityType::Host, false);
+    let list = held(&world, json!({}));
+    let row = &list["items"][0]["entities"][0];
+    assert_eq!(
+        (&row["impact"], &row["needs_model"]),
+        (&"possible".into(), &true.into()),
+        "{list}"
+    );
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    world.stage(0, false);
+    world.publish();
+    assert!(world.now(&whole).1, "模型还没重跑");
+    world.model(0);
+    world.publish();
+    assert!(!world.now(&whole).1, "模型重跑完就回来");
+}
+
+/// 识别从开到关：靠识别读出来的字认出的，不能指望再认出来。
+#[test]
+fn ext_010_ocr_turned_off_loses_a_person_recognized_from_a_picture() {
+    let (mut world, whole) = merged_with_recognized(EntityType::Person, true);
+    let on = held(&world, json!({}));
+    world.ocr = false;
+    crate::commands::set_test_ocr(false);
+    let off = held(&world, json!({}));
+    let rows = [&on, &off].map(|list| list["items"][0]["entities"][0].clone());
+    assert_eq!(
+        (&rows[0]["impact"], &rows[1]["impact"]),
+        (&"possible".into(), &"retired".into())
+    );
+    assert_eq!(rows[1]["needs_ocr"], true, "{off}");
+    assert_eq!(redo(&world, json!({}), &off["confirmation"]), None);
+    world.stage(0, true);
+    world.publish();
+    assert!(world.now(&whole).1);
+}
+
+/// 登记早就失效、只靠自动认出的证据活着的人，再改读法同样要先列出来。
+#[test]
+fn ext_010_a_person_whose_registration_is_already_gone_is_still_listed() {
+    let (mut world, whole) = merged_with_recognized(EntityType::Person, false);
+    let list = held(&world, json!({}));
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    world.stage(0, true);
+    world.publish();
+    assert!(!world.now(&whole).1);
+    let list = held(&world, json!({"read_as":"auto"}));
+    assert_eq!(
+        list["items"][0]["entities"][0]["impact"], "retired",
+        "{list}"
+    );
+}
+
+/// 真做会被拒的，只列也照样拒，不给用不上的名单与代号。
+#[test]
+fn ext_010_listing_is_refused_when_reparsing_would_be() {
+    let (world, _) = merged_with_recognized(EntityType::Person, false);
+    write_tx(&world.project.session, |tx| {
+        parse::requeue_document(tx, &world.docs[0].id)?;
+        // xtask-allow(R1): 测试夹具要直接摆出任务的状态
+        tx.execute(
+            "UPDATE job_task SET state='running' WHERE state='queued'",
+            &[],
+        )
+    });
+    let reply = world
+        .engine
+        .run_command(
+            "doc.reparse",
+            json!({"document":world.docs[0].id,"list_registered":true}),
+        )
+        .unwrap();
+    assert_eq!(
+        reply.error.map(|error| error.code),
+        Some(ErrorCode::Conflict)
+    );
+    assert!(reply.data.get("registered_loss").is_none());
 }

@@ -914,3 +914,71 @@ fn nte_003_editing_a_note_is_not_held_and_the_new_version_can_be_registered() {
     assert_ne!(again, person);
     assert!(!retired(&s, &again));
 }
+
+// REQ: EXT-010, PRS-008
+#[test]
+fn prs_008_reading_change_lists_a_person_kept_only_by_recognized_evidence() {
+    let Some(s) = sandbox("read-as-merged") else {
+        return;
+    };
+    let path = write_file(
+        &s.src(),
+        "名册.txt",
+        "姓名\t手机号\n林知遥\t13800138001\n沈雨浦\t13800138002\n林知遥\t\n".as_bytes(),
+    );
+    let made = run(
+        &s,
+        &[
+            "import",
+            "--no-ocr",
+            &path_arg(&path),
+            "--read-as",
+            "table",
+            "--json",
+        ],
+    )
+    .success()
+    .data();
+    let doc = made["items"][0]["document_id"].as_str().unwrap();
+    let id = |value: &Value| value.as_str().unwrap().to_owned();
+    // 有手机号的那行自动建了人；另一行只有名字，人工登记，再合并。
+    let auto = s.json_data(&["entity", "list", "--type", "person"]);
+    let auto = auto["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["label"] == "林知遥")
+        .map(|item| id(&item["id"]))
+        .expect("有手机号的那行自动建了人");
+    let listed = s.json_data(&["mention", "list", "--doc", doc, "--entity-type", "person"]);
+    let created = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["raw"] == "林知遥")
+        .map(|item| s.run(&["entity", "create", &id(&item["id"]), "--json"]))
+        .find(|run| run.code == 0)
+        .expect("只有名字的那行可以登记")
+        .data();
+    let created = id(&created["canonical_entity_ids"][0]);
+    let whole = s.json_data(&["entity", "merge", &created, &auto]);
+    let whole = id(&whole["canonical_entity_ids"][0]);
+
+    let same = run(&s, &["doc", "reparse", doc]).exits(2).stdout;
+    assert!(same.contains("可能失效，重新认出来就还在"), "{same}");
+    let args = ["doc", "reparse", doc, "--read-as", "auto", "--json"];
+    let held = run(&s, &args).exits(2).data()["registered_loss"]["held"].clone();
+    assert_eq!(
+        held["items"][0]["entities"][0]["impact"], "retired",
+        "{held}"
+    );
+    let code = id(&held["confirmation"]);
+    let mut args = args.to_vec();
+    args.extend(["--registered-confirmation", &code]);
+    let done = run(&s, &args).success().data();
+    assert_eq!(
+        done["registered_loss"]["entities"][0]["impact"], "retired",
+        "{done}"
+    );
+    assert!(retired(&s, &whole));
+}
