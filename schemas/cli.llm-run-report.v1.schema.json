@@ -207,6 +207,13 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "uncertain": {
+          "default": 0,
+          "description": "结论为拿不准的命中判断数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
