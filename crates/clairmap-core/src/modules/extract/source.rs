@@ -92,6 +92,147 @@ pub(crate) struct SourceReplacement<'a> {
     pub(crate) column_hints: &'a [ColumnHint],
 }
 
+struct SourceBlock<'a> {
+    id: &'a str,
+    parent: Option<u32>,
+    kind: &'a BlockKind,
+    text: &'a str,
+}
+
+impl<'a> From<&'a parse::IrBlock> for SourceBlock<'a> {
+    fn from(block: &'a parse::IrBlock) -> Self {
+        Self {
+            id: &block.block_id,
+            parent: block.parent_seq,
+            kind: &block.kind,
+            text: &block.text,
+        }
+    }
+}
+
+impl<'a> From<&'a parse::TextBlock> for SourceBlock<'a> {
+    fn from(block: &'a parse::TextBlock) -> Self {
+        Self {
+            id: &block.block_id,
+            parent: block.parent_seq,
+            kind: &block.kind,
+            text: &block.text,
+        }
+    }
+}
+
+fn access_column(partition: ModelPartition, mention: &SourceMention) -> bool {
+    partition == ModelPartition::Header
+        && mention
+            .column
+            .as_ref()
+            .is_some_and(|column| super::column::access_type(&column.label) == Some(mention.kind))
+}
+
+fn body_source_kind(kind: &BlockKind) -> bool {
+    !matches!(kind, BlockKind::Table { .. } | BlockKind::TableCell { .. })
+}
+
+pub(super) fn possible_body_source_text(block: &parse::TextBlock) -> Option<&str> {
+    body_source_kind(&block.kind).then_some(block.text.as_str())
+}
+
+type HeaderLookup = BTreeMap<(u32, u32), Option<(String, bool)>>;
+
+/// 从解析库读出列的物理表头，再用发布与升级共用的资格检查核对提及原文。
+fn checked_source_value<'a>(
+    view: &crate::infra::db::Query<'_>,
+    document: &str,
+    generation: u32,
+    partition: ModelPartition,
+    block: SourceBlock<'a>,
+    mention: &SourceMention,
+    headers: &mut HeaderLookup,
+) -> Result<Option<&'a str>, SqlError> {
+    let header = if let (Some(_), Some(parent), BlockKind::TableCell { column, .. }) =
+        (&mention.column, block.parent, block.kind)
+    {
+        let key = (parent, *column);
+        if let std::collections::btree_map::Entry::Vacant(slot) = headers.entry(key) {
+            slot.insert(lookup_header(view, document, generation, parent, *column)?);
+        }
+        headers[&key].as_ref()
+    } else {
+        None
+    };
+    Ok(source_value(partition, block, mention, header))
+}
+
+fn source_value<'a>(
+    partition: ModelPartition,
+    block: SourceBlock<'a>,
+    mention: &SourceMention,
+    header: Option<&(String, bool)>,
+) -> Option<&'a str> {
+    let access = access_column(partition, mention);
+    if block.id != mention.block_id || !(allows_model_mention(mention.kind) || access) {
+        return None;
+    }
+    let raw = block
+        .text
+        .get(mention.span.start as usize..mention.span.end as usize)
+        .filter(|value| !value.trim().is_empty())?;
+    let valid = if let Some(col) = &mention.column {
+        partition == ModelPartition::Header
+            && matches!(
+                block.kind,
+                BlockKind::TableCell {
+                    row: 1..,
+                    row_span: 1,
+                    col_span: 1,
+                    ..
+                }
+            )
+            && header.is_some_and(|(id, known)| id == &col.header_id && !(access && *known))
+            && super::column::candidate_type(&col.label) == Some(mention.kind)
+            && super::column::column_value_fits(&col.label, raw)
+            && block.text.trim() == raw
+    } else {
+        partition != ModelPartition::Header && body_source_kind(block.kind)
+    };
+    valid.then_some(raw)
+}
+
+fn dictionary_value(raw: &str) -> Option<&str> {
+    (raw.len() <= store::MENTION_RAW_MAX_BYTES).then_some(raw)
+}
+
+/// 重放已通过整表和样例核对的候选，仅返回可能交给词表的原文，不发布提及。
+pub(super) fn replay_dictionary_values<'a>(
+    view: &crate::infra::db::Query<'_>,
+    document: &str,
+    generation: u32,
+    blocks: &'a [parse::TextBlock],
+    mentions: &[SourceMention],
+) -> Result<Vec<&'a str>, SqlError> {
+    let mut headers = HeaderLookup::new();
+    let mut values = Vec::new();
+    for mention in mentions {
+        let index = blocks
+            .binary_search_by_key(&mention.block_seq, |block| block.seq)
+            .map_err(|_| SqlError::row_shape(0))?;
+        if let Some(raw) = checked_source_value(
+            view,
+            document,
+            generation,
+            ModelPartition::Header,
+            (&blocks[index]).into(),
+            mention,
+            &mut headers,
+        )?
+        .and_then(dictionary_value)
+        {
+            values.push(raw);
+        }
+    }
+    Ok(values)
+}
+
 /// 在生产者结束任务的审计事务内替换一个固定分区；调用方须先核对该提交仍是该分区最新的任务版本，
 /// 包括空替换。解析代次改变或已无当前 IR 时返回 `false`，不更新、不退役；无效事实让整个事务回滚。
 /// 与规则共用同事务派生接缝；无完整规则基线时也登记事实版本。
@@ -119,7 +260,7 @@ pub(crate) fn replace_source_mentions(
     if partition != ModelPartition::Header && is_note != (partition == ModelPartition::Note) {
         return Err(SqlError::row_shape(0));
     }
-    let mut tables = BTreeMap::new();
+    let mut headers = HeaderLookup::new();
     let mut ordered: Vec<_> = mentions.iter().collect();
     ordered.sort_by_key(|mention| mention.block_seq);
     let mut candidates = BTreeMap::new();
@@ -154,62 +295,18 @@ pub(crate) fn replace_source_mentions(
             }
             while let Some(m) = ordered.get(offset).filter(|m| m.block_seq == block.seq) {
                 offset += 1;
-                let access_column = partition == ModelPartition::Header
-                    && m.column.as_ref().is_some_and(|column| {
-                        super::column::access_type(&column.label) == Some(m.kind)
-                    });
-                if block.block_id != m.block_id || !(allows_model_mention(m.kind) || access_column)
-                {
-                    return Err(SqlError::row_shape(0));
-                }
-                let raw = block
-                    .text
-                    .get(m.span.start as usize..m.span.end as usize)
-                    .filter(|value| !value.trim().is_empty())
-                    .ok_or_else(|| SqlError::row_shape(0))?;
-                let header = if let Some(col) = &m.column {
-                    let BlockKind::TableCell {
-                        row: 1..,
-                        column,
-                        row_span: 1,
-                        col_span: 1,
-                    } = block.kind
-                    else {
-                        return Err(SqlError::row_shape(0));
-                    };
-                    let parent = block.parent_seq.ok_or_else(|| SqlError::row_shape(0))?;
-                    if let std::collections::btree_map::Entry::Vacant(entry) =
-                        tables.entry((parent, column))
-                    {
-                        // 用限定的表头窗口复核所属列；不依据模型输出的列序号写库。
-                        let header =
-                            lookup_header(&view, document_id, parse_generation, parent, column)?;
-                        entry.insert(header);
-                    }
-                    if partition != ModelPartition::Header
-                        || !tables[&(parent, column)]
-                            .as_ref()
-                            .is_some_and(|(id, known)| {
-                                id == &col.header_id && !(access_column && *known)
-                            })
-                        || super::column::candidate_type(&col.label) != Some(m.kind)
-                        || !super::column::column_value_fits(&col.label, raw)
-                        || block.text.trim() != raw
-                    {
-                        return Err(SqlError::row_shape(0));
-                    }
-                    Some(col.header_id.as_str())
-                } else {
-                    if partition == ModelPartition::Header
-                        || matches!(
-                            block.kind,
-                            BlockKind::Table { .. } | BlockKind::TableCell { .. }
-                        )
-                    {
-                        return Err(SqlError::row_shape(0));
-                    }
-                    None
-                };
+                let access_column = access_column(partition, m);
+                let raw = checked_source_value(
+                    &view,
+                    document_id,
+                    parse_generation,
+                    partition,
+                    (&block).into(),
+                    m,
+                    &mut headers,
+                )?
+                .ok_or_else(|| SqlError::row_shape(0))?;
+                let header = m.column.as_ref().map(|column| column.header_id.as_str());
                 if header.is_some()
                     && m.kind == EntityType::Host
                     && strict.contains(&(
@@ -317,10 +414,10 @@ pub(crate) fn replace_source_mentions(
     if collect_terms {
         super::dict::collect_model_dictionary(
             tx,
+            document_id,
             candidates
                 .iter()
-                .filter(|m| m.raw.len() <= store::MENTION_RAW_MAX_BYTES)
-                .map(|m| (m.entity_type, m.raw.as_str())),
+                .filter_map(|m| dictionary_value(&m.raw).map(|raw| (m.entity_type, raw))),
         )?;
     }
     let delta = store::write_mention_partition(
@@ -619,6 +716,89 @@ mod tests {
             ));
             Ok(())
         });
+    }
+
+    #[test]
+    fn llm_006_header_replay_and_publication_share_source_qualification() {
+        let project = TestProject::new();
+        let session = &project.session;
+        let fixture = project.env.root().join("replay.txt");
+        std::fs::write(&fixture, "合成来源").unwrap();
+        let reply = project
+            .env
+            .engine()
+            .run_command(
+                "import",
+                serde_json::json!({"paths":[fixture],"no_parse":true}),
+            )
+            .unwrap();
+        assert!(reply.error.is_none());
+        let docs = session
+            .db
+            .read(|view| crate::modules::ingest::search_document_ids(view, "", 1))
+            .unwrap();
+        let doc = docs.first().expect("合成资料");
+        const WORD: &str = "林晓岚";
+        write_tx(session, |tx| {
+            parse::seed_current_text(
+                tx,
+                doc,
+                &[
+                    ("table", Some(r#"{"rows":2,"columns":1}"#), "", None),
+                    (
+                        "table_cell",
+                        Some(r#"{"row":0,"column":0,"row_span":1,"col_span":1}"#),
+                        "姓名",
+                        Some(0),
+                    ),
+                    (
+                        "table_cell",
+                        Some(r#"{"row":1,"column":0,"row_span":1,"col_span":1}"#),
+                        WORD,
+                        Some(0),
+                    ),
+                ],
+            )
+        });
+        let (generation, candidates, replayed) = session
+            .db
+            .read(|view| {
+                let generation = parse::current_ir(view, doc)?.expect("解析代").generation;
+                let blocks = parse::current_text_blocks(view, doc, 16)?.expect("表格");
+                let candidates =
+                    crate::modules::llm::run::replay_dictionary_headers(&blocks, "person");
+                let replayed =
+                    replay_dictionary_values(view, doc, generation, &blocks, &candidates)?
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>();
+                Ok((generation, candidates, replayed))
+            })
+            .unwrap();
+        let published = write_tx(session, |tx| -> Result<_, SqlError> {
+            let result = replace_source_mentions(
+                tx,
+                SourceReplacement {
+                    document_id: doc,
+                    parse_generation: generation,
+                    partition: ModelPartition::Header,
+                    mentions: &candidates,
+                    collect_terms: false,
+                    column_hints: &[],
+                },
+                None,
+            );
+            let values = store::active_for_document(&tx.query_view(), doc, 16)?
+                .into_iter()
+                .map(|mention| mention.raw)
+                .collect::<Vec<_>>();
+            Ok((result.is_ok_and(|applied| applied), values))
+        });
+        assert_eq!(published.1, replayed, "发布与重放的资格核对结果必须一致");
+        assert!(
+            published.0 && replayed.len() == 1 && replayed[0] == WORD,
+            "合格的数据格应通过同一资格核对"
+        );
     }
 
     #[test]

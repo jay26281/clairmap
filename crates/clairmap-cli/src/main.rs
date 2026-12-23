@@ -461,6 +461,7 @@ fn engine_command(
     let mut preview_error = None;
     let mut preview_closed = false;
     let mut preview_started = false;
+    let mut notice_advice = Vec::new();
     let result = match prepare_input(spec, &mut params, context, &mut hints)
         .and_then(|()| confirm::confirm_by_human(engine, spec, &mut params, console))
         .and_then(|human| {
@@ -503,7 +504,9 @@ fn engine_command(
             if let (Err(error), Some(mut params)) = (&result, retry)
                 && confirm::confirm_split_current(console, error, &mut params)
             {
-                engine.take_advice();
+                notice_advice.extend(engine.take_advice().into_iter().filter(|item| {
+                    item.code == clairmap_contracts::llm_cmd::MODEL_DICTIONARY_UPGRADE_ADVICE
+                }));
                 engine.take_notices();
                 execute(params)
             } else {
@@ -515,7 +518,7 @@ fn engine_command(
     if let Some(painter) = context.painter {
         painter.finish();
     }
-    let notice_advice = engine.take_advice();
+    notice_advice.extend(engine.take_advice());
     let notices = engine.take_notices();
     let status = spec.effect == clairmap_core::commands::Effect::ReadOnly
         && (spec.name.ends_with(".status")
@@ -597,11 +600,10 @@ fn engine_command(
     stderr.extend(
         notice_advice
             .iter()
-            .filter(|item| {
-                !matches!(
-                    item.code.as_str(),
-                    "HIGH_THROUGHPUT_ON" | "HIGH_THROUGHPUT_ENV"
-                )
+            .filter(|item| match item.code.as_str() {
+                "HIGH_THROUGHPUT_ON" | "HIGH_THROUGHPUT_ENV" => false,
+                clairmap_contracts::llm_cmd::MODEL_DICTIONARY_UPGRADE_ADVICE => !context.json,
+                _ => true,
             })
             .map(|item| format!("{}\n", advice::text(item))),
     );

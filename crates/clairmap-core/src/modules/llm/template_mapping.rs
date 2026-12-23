@@ -21,7 +21,7 @@ use crate::modules::extract;
 use crate::modules::parse::{self, TextBlock};
 use crate::modules::project::ProjectSession;
 
-pub(super) const BLOCK_LIMIT: u32 = 20_000;
+pub(crate) const BLOCK_LIMIT: u32 = 20_000;
 const TABLE_LIMIT: usize = 20;
 const SAMPLE_ROWS: u32 = 3;
 const MAX_COLUMNS: u32 = 1000;
@@ -153,7 +153,7 @@ impl Table {
         digest.finalize().into()
     }
 
-    fn check(&self, header: &Header, label: &str) -> Result<(), &'static str> {
+    pub(super) fn check(&self, header: &Header, label: &str) -> Result<(), &'static str> {
         if header.text.trim().is_empty() {
             return Err("empty_header");
         }

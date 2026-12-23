@@ -152,3 +152,291 @@ fn row_of(row: &crate::infra::db::Row<'_>) -> Result<DictRow, SqlError> {
         enabled: row.get_i64(6)? != 0,
     })
 }
+
+/// 同一词条可以在多份资料中收录。空的资料 ID 只表示升级前的来源未知。
+pub(crate) fn upsert_model_source(
+    tx: &mut Tx<'_>,
+    dictionary: &str,
+    key: &str,
+    text: &str,
+    document: &str,
+    source_deleted: bool,
+) -> Result<(), SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    tx.execute(
+        "INSERT INTO ext_model_dict_source (dict_id, term_key, term_text, document_id,
+                                            created_by, created_hlc, deleted, source_deleted)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+         ON CONFLICT(dict_id, term_key, document_id) DO UPDATE SET
+             term_text=excluded.term_text, deleted=excluded.deleted, source_deleted=excluded.source_deleted,
+             updated_by=?5, updated_hlc=?6
+         WHERE deleted<>excluded.deleted OR source_deleted<>excluded.source_deleted
+               OR term_text<>excluded.term_text",
+        &[dictionary.into(), key.into(), text.into(), document.into(), client.as_str().into(), hlc.into(), source_deleted.into()],
+    )?;
+    Ok(())
+}
+
+pub(crate) struct ModelTermRemoval {
+    pub(crate) dictionary: String,
+    pub(crate) key: String,
+    pub(crate) has_other_source: bool,
+}
+
+/// 已排序的注销范围。来源未知的旧词条没有资料 ID，不会被任何资料的注销选中。
+pub(crate) fn model_term_removals(
+    view: &Query<'_>,
+    documents: &str,
+) -> Result<Vec<ModelTermRemoval>, SqlError> {
+    view.query_all(
+        "WITH targets(id) AS (SELECT value FROM json_each(?1))
+         SELECT s.dict_id, s.term_key,
+                EXISTS (SELECT 1 FROM ext_model_dict_source a
+                        WHERE a.dict_id=s.dict_id AND a.term_key=s.term_key AND a.deleted=0
+                          AND a.document_id NOT IN (SELECT id FROM targets))
+         FROM ext_model_dict_source s WHERE s.deleted=0 AND s.document_id IN (SELECT id FROM targets)
+         GROUP BY s.dict_id, s.term_key ORDER BY s.dict_id, s.term_key",
+        &[documents.into()],
+        |row| Ok(ModelTermRemoval {
+            dictionary: row.get_text(0)?,
+            key: row.get_text(1)?,
+            has_other_source: row.get_i64(2)? != 0,
+        }),
+    )
+}
+
+pub(crate) fn unknown_model_term_count(view: &Query<'_>) -> Result<u64, SqlError> {
+    let count = view.query_i64(
+        "SELECT count(*) FROM ext_model_dict_source WHERE document_id='' AND deleted=0",
+        &[],
+    )?;
+    u64::try_from(count).map_err(|_| SqlError::row_shape(0))
+}
+
+/// 有未知来源登记且没有其他在用来源的匹配键。
+pub(crate) fn unknown_model_terms_to_stop(
+    view: &Query<'_>,
+    dictionary: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT old.term_key FROM ext_model_dict_source old
+         WHERE old.dict_id=?1 AND old.document_id='' AND old.deleted=0
+           AND NOT EXISTS (
+               SELECT 1 FROM ext_model_dict_source live WHERE live.dict_id=old.dict_id
+                 AND live.term_key=old.term_key AND live.document_id<>'' AND live.deleted=0
+           ) ORDER BY old.term_key",
+        &[dictionary.into()],
+        |row| row.get_text(0),
+    )
+}
+
+/// 只对未知来源登记打普通墓碑。已证实的来源与因资料注销停用的记录不变。
+pub(crate) fn discard_unknown_model_sources(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    let discarded = tx.execute(
+        "UPDATE ext_model_dict_source SET deleted=1, updated_by=?1, updated_hlc=?2
+         WHERE document_id='' AND deleted=0",
+        &[client.as_str().into(), hlc.into()],
+    )?;
+    u64::try_from(discarded).map_err(|_| SqlError::row_shape(0))
+}
+
+pub(crate) fn retire_model_sources(tx: &mut Tx<'_>, documents: &str) -> Result<(), SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    tx.execute(
+        "UPDATE ext_model_dict_source SET deleted=1, source_deleted=1, updated_by=?2, updated_hlc=?3
+         WHERE deleted=0 AND document_id IN (SELECT value FROM json_each(?1))",
+        &[documents.into(), client.as_str().into(), hlc.into()],
+    )?;
+    Ok(())
+}
+
+/// 整层撤销或超限挤出的词条走普通墓碑，不标成因来源注销而停用。
+pub(crate) fn discard_model_sources(
+    tx: &mut Tx<'_>,
+    dictionary: Option<&str>,
+    key: Option<&str>,
+) -> Result<(), SqlError> {
+    let client = tx.client_id().to_string();
+    let hlc = tx.hlc_packed();
+    tx.execute(
+        "UPDATE ext_model_dict_source SET deleted=1, source_deleted=0, updated_by=?3, updated_hlc=?4
+         WHERE (?1 IS NULL OR dict_id=?1) AND (?2 IS NULL OR term_key=?2)
+           AND (deleted=0 OR source_deleted=1)",
+        &[dictionary.into(), key.into(), client.as_str().into(), hlc.into()],
+    )?;
+    Ok(())
+}
+
+/// 列出仍有登记的词条，附上已停用词条的写法和旧词条的来源未知状态。
+pub(crate) fn model_term_statuses(
+    view: &Query<'_>,
+    dictionary: &str,
+) -> Result<Vec<(String, String, bool)>, SqlError> {
+    view.query_all(
+        "SELECT term_key, min(term_text), max(document_id='' AND deleted=0)
+         FROM ext_model_dict_source WHERE dict_id=?1 AND (deleted=0 OR source_deleted=1)
+         GROUP BY term_key ORDER BY term_key",
+        &[dictionary.into()],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_i64(2)? != 0)),
+    )
+}
+
+/// 只有仍保留升级事务原样墓碑的词条可以撤回，之后收录、停用或手工撤销的记录都排除。
+pub(crate) fn upgrade_stopped_model_terms(
+    view: &Query<'_>,
+    dictionary: &str,
+    revision: i64,
+    client: &str,
+    limit: usize,
+) -> Result<Vec<(String, String)>, SqlError> {
+    view.query_all(
+        "SELECT term_key, min(term_text) FROM ext_model_dict_source WHERE dict_id=?1
+         GROUP BY term_key
+         HAVING min(created_hlc=?2 AND created_by=?3 AND updated_hlc IS NULL
+                    AND deleted=1 AND source_deleted=1)=1
+         ORDER BY term_key LIMIT ?4",
+        &[
+            dictionary.into(),
+            revision.into(),
+            client.into(),
+            (limit as i64).into(),
+        ],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+    )
+}
+
+/// 仅供提示统计。可恢复数量受词表容量等条件限制，不能据此判断是否仍有停用词条。
+pub(crate) fn upgrade_stop_notice_keys(
+    view: &Query<'_>,
+    dictionary: &str,
+    revision: i64,
+    client: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT term_key FROM ext_model_dict_source WHERE dict_id=?1
+         AND created_hlc=?2 AND created_by=?3 AND updated_hlc IS NULL
+         AND deleted=1 AND source_deleted=1",
+        &[dictionary.into(), revision.into(), client.into()],
+        |row| row.get_text(0),
+    )
+}
+
+pub(crate) struct LegacyDictionaryRevision {
+    pub(crate) created_hlc: i64,
+    pub(crate) created_by: String,
+    pub(crate) written_hlc: i64,
+    pub(crate) written_by: String,
+}
+
+/// 旧版合并词典保存的两次写入修订。这里只读旧列，供 ext@3 迁移使用。
+pub(crate) fn legacy_dictionary_revision(
+    view: &Query<'_>,
+    dictionary: &str,
+) -> Result<Option<LegacyDictionaryRevision>, SqlError> {
+    view.query_opt(
+        "SELECT created_hlc, created_by,
+                COALESCE(updated_hlc, created_hlc), COALESCE(updated_by, created_by)
+         FROM ext_project_dict WHERE dict_id=?1 AND deleted=0 AND enabled=1",
+        &[dictionary.into()],
+        |row| {
+            Ok(LegacyDictionaryRevision {
+                created_hlc: row.get_i64(0)?,
+                created_by: row.get_text(1)?,
+                written_hlc: row.get_i64(2)?,
+                written_by: row.get_text(3)?,
+            })
+        },
+    )
+}
+
+pub(crate) fn legacy_dictionary_reset(
+    view: &Query<'_>,
+    sentinel: &str,
+) -> Result<Option<(i64, Option<String>)>, SqlError> {
+    view.query_opt(
+        "SELECT COALESCE(updated_hlc, created_hlc),
+                CASE WHEN updated_hlc IS NULL THEN created_by ELSE updated_by END
+         FROM ext_project_dict WHERE dict_id=?1",
+        &[sentinel.into()],
+        |row| Ok((row.get_i64(0)?, row.get_opt_text(1)?)),
+    )
+}
+
+/// 实际发布的模型提及。只有表头发布能用作精确的旧库收词证据。
+pub(crate) struct LegacyModelPublication {
+    pub(crate) id: String,
+    pub(crate) document: String,
+    pub(crate) raw: String,
+    pub(crate) created_hlc: i64,
+    pub(crate) created_by: String,
+    pub(crate) from_header: bool,
+    pub(crate) updated_hlc: Option<i64>,
+    pub(crate) updated_by: Option<String>,
+    pub(crate) deleted: bool,
+}
+
+/// 只在分区明确为表头时按表头处理。丢失或冲突的模型分区也算正文痕迹。
+pub(crate) fn legacy_model_publication_paths(
+    view: &Query<'_>,
+) -> Result<Vec<(String, bool)>, SqlError> {
+    view.query_all(
+        "SELECT m.document_id, MAX(NOT (
+            SELECT COUNT(*)=1 AND COALESCE(MAX(a.value->>'value')='header_map', 0)
+            FROM json_each(CASE WHEN json_valid(m.attributes) THEN m.attributes ELSE '[]' END) a
+            WHERE a.type='object' AND a.value->>'name'='source_partition'
+         )) FROM ext_mention m WHERE m.extractor_id='clairmap.llm' GROUP BY m.document_id",
+        &[],
+        |row| Ok((row.get_text(0)?, row.get_i64(1)? != 0)),
+    )
+}
+
+/// 指向实际资料的来源登记也是表头痕迹，包含曾登记后撤下的来源。
+pub(crate) fn legacy_dictionary_source_documents(
+    view: &Query<'_>,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT document_id FROM ext_model_dict_source WHERE document_id<>''",
+        &[],
+        |row| row.get_text(0),
+    )
+}
+
+pub(crate) fn legacy_model_publications(
+    view: &Query<'_>,
+    kind: &str,
+    after: &str,
+) -> Result<Vec<LegacyModelPublication>, SqlError> {
+    view.query_all(
+        "SELECT m.mention_id, m.document_id, m.raw, m.created_hlc, m.created_by,
+                EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.attributes)
+                                                    THEN m.attributes ELSE '[]' END) a
+                        WHERE a.type='object' AND a.value->>'name'='source_partition'
+                          AND a.value->>'value'='header_map')
+                AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.attributes)
+                                                        THEN m.attributes ELSE '[]' END) a
+                            WHERE a.type='object' AND a.value->>'name'='model_column'),
+                m.updated_hlc, m.updated_by, m.deleted
+         FROM ext_mention m
+         WHERE m.mention_id>?2 AND m.entity_type=?1 AND m.extractor_id='clairmap.llm'
+           AND m.extractor_version='1' AND m.parts IS NULL
+         ORDER BY m.mention_id LIMIT 256",
+        &[kind.into(), after.into()],
+        |row| {
+            Ok(LegacyModelPublication {
+                id: row.get_text(0)?,
+                document: row.get_text(1)?,
+                raw: row.get_text(2)?,
+                created_hlc: row.get_i64(3)?,
+                created_by: row.get_text(4)?,
+                from_header: row.get_i64(5)? != 0,
+                updated_hlc: row.get_opt_i64(6)?,
+                updated_by: row.get_opt_text(7)?,
+                deleted: row.get_i64(8)? != 0,
+            })
+        },
+    )
+}

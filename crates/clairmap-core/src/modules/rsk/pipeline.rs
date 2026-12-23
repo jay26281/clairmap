@@ -150,9 +150,21 @@ pub(super) fn pending_work(
         .into_iter()
         .collect();
     // 证明刷新或资料退役可能不改变图谱代次，仍按当下的发布状态核对阻塞资料。
-    let blocked: BTreeSet<_> = graph::risk_waiting_documents(view, global, &sources)?
+    let mut blocked: BTreeSet<_> = graph::risk_waiting_documents(view, global, &sources)?
         .into_iter()
         .collect();
+    let account_sources: Vec<_> = recorded
+        .iter()
+        .filter(|wait| wait.account_support && !blocked.contains(&wait.document))
+        .map(|wait| wait.document.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    blocked.extend(graph::risk_waiting_account_documents(
+        view,
+        global,
+        &account_sources,
+    )?);
 
     // 已经有上一版的证据依赖无需逐份重新准备。项目级个人信息有独立的复核范围。
     let republishing = graph::risk_republishing_documents(view)?;

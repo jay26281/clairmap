@@ -26,7 +26,8 @@ pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
     published_risk_count, published_risk_inputs, refresh_rule_proof, retry_pipeline_document,
-    risk_input, risk_republishing_documents, risk_waiting_documents, rule_proof_due,
+    risk_input, risk_republishing_documents, risk_waiting_account_documents,
+    risk_waiting_documents, rule_proof_due,
 };
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::{

@@ -1597,6 +1597,36 @@ pub(crate) fn risk_waiting_documents(
     current_risk_sources(view, candidates)
 }
 
+/// 解析提交可以先于抽取通知。此时登记仍指向已发布的旧代，账号的完整支持须等新代发布。
+pub(crate) fn risk_waiting_account_documents(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    docs: &[String],
+) -> Result<Vec<String>, SqlError> {
+    let mut waiting = risk_waiting_documents(view, global, docs)?;
+    if docs.is_empty() {
+        return Ok(waiting);
+    }
+    let docs = serde_json::to_string(docs).map_err(|_| SqlError::row_shape(0))?;
+    let published = view.query_all(
+        "SELECT p.document_id,p.published_generation FROM json_each(?1) j
+         CROSS JOIN grf_doc_projection p ON p.document_id=j.value
+         WHERE p.state='current' AND p.published_generation IS NOT NULL",
+        &[docs.as_str().into()],
+        |row| {
+            let generation = u32::try_from(row.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?;
+            Ok((row.get_text(0)?, generation))
+        },
+    )?;
+    waiting.extend(current_risk_sources(
+        view,
+        parse::replaced_risk_generations(view, &published)?,
+    )?);
+    waiting.sort_unstable();
+    waiting.dedup();
+    Ok(waiting)
+}
+
 /// 有上一版的待发布资料，供风险段查找已登记的证据依赖。
 pub(crate) fn risk_republishing_documents(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
     let candidates = view.query_all(

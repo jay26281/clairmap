@@ -244,14 +244,17 @@ pub(in crate::modules::rsk) fn affected(
     entities: &str,
     targets: &str,
     stale: Option<&str>,
+    account_documents: &str,
 ) -> Result<Vec<String>, SqlError> {
     view.query_all("SELECT id FROM rsk_finding WHERE id=canonical_id AND active=1
           AND anchor_kind<>'project' AND (?4 IS NULL OR fingerprint<>?4) AND id IN (
               SELECT id FROM rsk_finding WHERE anchor_kind='document' AND anchor_key IN (SELECT value FROM json_each(?1))
+              UNION SELECT id FROM rsk_finding WHERE anchor_kind='document' AND finding_type='sensitive_hidden_content'
+                AND anchor_key IN (SELECT value FROM json_each(?5))
               UNION SELECT id FROM rsk_finding WHERE anchor_kind='target' AND anchor_key IN (SELECT value FROM json_each(?3))
               UNION SELECT finding_id FROM rsk_finding_evidence WHERE deleted=0 AND document_id IN (SELECT value FROM json_each(?1))
               UNION SELECT finding_id FROM rsk_finding_subject WHERE deleted=0 AND entity_id IN (SELECT value FROM json_each(?2)))",
-        &[docs.into(), entities.into(), targets.into(), stale.into()], |r| r.get_text(0))
+        &[docs.into(), entities.into(), targets.into(), stale.into(), account_documents.into()], |r| r.get_text(0))
 }
 
 pub(in crate::modules::rsk) fn finding_dependencies(

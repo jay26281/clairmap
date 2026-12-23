@@ -210,6 +210,9 @@ export interface DeleteResult {
   retained: number;
   retained_for_note: number;
   gc_pending: number;
+  model_dictionary_stopped?: number;
+  model_dictionary_unknown?: number;
+  model_dictionary_notice?: LlmModelDictionaryUnknownSources;
 }
 
 /** `doc gc --dry-run` 的预览：只有计数，物理回收还没有。 */
@@ -1064,8 +1067,24 @@ export interface LlmTemplateSaveResult {
 }
 
 export interface LlmModelDictionaryChange {
+  stopped_unknown?: number;
+  discarded_unknown?: number;
   revoked: boolean;
   changed: boolean;
+}
+
+/** 词表列表中的来源未知提示。只包含计数、说明与撤销命令。 */
+export interface LlmModelDictionaryUnknownSources {
+  count: number;
+  message: string;
+  fix: string;
+}
+
+export interface LlmModelDictionaryUpgrade {
+  stopped: number;
+  restorable: number;
+  message: string;
+  fix: string;
 }
 
 // —— 图谱的只读命令（#61） ——
