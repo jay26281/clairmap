@@ -48,7 +48,13 @@ fn llm_006_printed_commands_bring_back_the_mention_after_an_upgrade() {
         "--tier",
         "2A",
     ]);
-    let doc = sandbox.json_data(&["note", "add", "升级夹具", "--no-parse"])["document_id"]
+    let doc = sandbox
+        .run_stdin(
+            &["note", "add", "--text", "-", "--no-parse", "--json"],
+            "升级夹具".as_bytes(),
+        )
+        .success()
+        .data()["document_id"]
         .as_str()
         .expect("文档 ID")
         .to_owned();
