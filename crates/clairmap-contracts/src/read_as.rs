@@ -49,13 +49,16 @@ pub struct SplitTable {
     /// 按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
+    /// 还没抽取完，行数或格数只按单元格算，抽取完可能要再少一些；算准了的省略。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub estimated: bool,
 }
 
 impl SplitTable {
     /// 与入口无关的中文说明，各处的“太大的表”都用这一句。
     #[must_use]
     pub fn message(&self) -> String {
-        match (self.columns, self.rows) {
+        let mut out = match (self.columns, self.rows) {
             (Some(columns), Some(rows)) => {
                 format!("这份表有 {columns} 列，可以拆成每份大约 {rows} 行以内的几个文件再导入")
             }
@@ -63,7 +66,11 @@ impl SplitTable {
                 "可以拆成几个文件再导入，每份不超过 {} 格（行数乘列数）",
                 self.cells
             ),
+        };
+        if self.estimated {
+            out.push_str("；内容还没抽取完，到时可能要再少一些");
         }
+        out
     }
 }
 

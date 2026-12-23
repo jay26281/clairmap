@@ -785,6 +785,10 @@
             "null"
           ]
         },
+        "estimated": {
+          "description": "还没抽取完，行数或格数只按单元格算，抽取完可能要再少一些；算准了的省略。",
+          "type": "boolean"
+        },
         "rows": {
           "description": "按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。",
           "format": "uint64",
@@ -805,7 +809,7 @@
       "description": "图谱放不下新结果的一份资料。",
       "properties": {
         "command": {
-          "description": "改回来的完整命令；不是因为指定了读法的没有。",
+          "description": "改回来的完整命令；不是因为指定了读法放不下的没有。",
           "type": [
             "string",
             "null"
@@ -826,6 +830,10 @@
         "reason": {
           "description": "原因代码，与 `pipeline failures --segment graph` 的相同。",
           "type": "string"
+        },
+        "reprocessing": {
+          "description": "正在重新处理，上面的原因是上一次的。",
+          "type": "boolean"
         },
         "split": {
           "anyOf": [
@@ -856,8 +864,14 @@
           },
           "type": "array"
         },
+        "reprocessing": {
+          "description": "其中正在重新处理的（解析或抽取任务还没做完），处理完才知道结果；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "tables": {
-          "description": "其中用户指定按表格读的，改回原来的读法就能恢复。",
+          "description": "其中用户指定按表格读、图谱放不下的，改回原来的读法就能恢复。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

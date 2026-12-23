@@ -641,7 +641,7 @@
         {#if runResume && resumeOffered(coverage, running)}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("resume")}>{t("findings.run.resume")}</button></div>{/if}
       </div>
     {/if}
-    <UnpublishedBox />
+    <UnpublishedBox hint={coverage.unpublished} />
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
     {/if}

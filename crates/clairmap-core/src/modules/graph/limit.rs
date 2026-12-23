@@ -6,6 +6,12 @@ use super::maintenance::FAILED_PROJECTION;
 use crate::infra::db::{Query, SqlError};
 use crate::modules::{extract, parse};
 
+/// 图谱放不下时登记的原因代码。
+pub(crate) const OVER_LIMIT: &str = "budget_exceeded";
+
+/// 一份表格最多的格数：表格自己占一块。
+const MAX_CELLS: u64 = extract::MAX_BLOCKS - 1;
+
 /// 平均一格连同分隔符不少于几个字节，只用来在读完之前估“可能太大”。
 const CELL_BYTES: u64 = 4;
 
@@ -58,9 +64,10 @@ pub(crate) fn over_limit(
 
 fn cells_only() -> SplitTable {
     SplitTable {
-        cells: extract::MAX_BLOCKS,
+        cells: MAX_CELLS,
         columns: None,
         rows: None,
+        estimated: true,
     }
 }
 
@@ -73,7 +80,8 @@ pub(crate) fn split_table(
     let Some(head) = parse::current_ir(view, document)? else {
         return Ok(None);
     };
-    let mentions = if extract::graph_input(view, document, head.generation)?.latest_done {
+    let extracted = extract::graph_input(view, document, head.generation)?.latest_done;
+    let mentions = if extracted {
         extract::mention_count(view, document)?
     } else {
         0
@@ -81,15 +89,18 @@ pub(crate) fn split_table(
     if head.blocks <= extract::MAX_BLOCKS && mentions <= extract::MAX_MENTIONS.into() {
         return Ok(None);
     }
-    Ok(parse::table_columns(view, document, head.generation)?
-        .map(|columns| split(head.blocks, mentions, columns)))
+    Ok(
+        parse::table_columns(view, document, head.generation)?.map(|columns| SplitTable {
+            estimated: !extracted,
+            ..split(head.blocks, mentions, columns)
+        }),
+    )
 }
 
 /// 内容块与提及哪个先到上限就按哪个算行数，扣掉表头再往下取整到两位有效数字。
 fn split(blocks: u64, mentions: u64, columns: u32) -> SplitTable {
     let width = u64::from(columns.max(1));
-    // 表格自己占一块。
-    let by_cells = extract::MAX_BLOCKS.saturating_sub(1) / width;
+    let by_cells = MAX_CELLS / width;
     let actual = (blocks.saturating_sub(1) / width).max(1);
     let by_mentions = (u64::from(extract::MAX_MENTIONS) * actual)
         .checked_div(mentions)
@@ -101,16 +112,22 @@ fn split(blocks: u64, mentions: u64, columns: u32) -> SplitTable {
     }
     rows -= rows % unit;
     SplitTable {
-        cells: extract::MAX_BLOCKS,
+        cells: MAX_CELLS,
         columns: Some(columns),
         rows: Some(rows),
+        estimated: false,
     }
 }
 
 fn refused(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
-    Ok(unpublished(view)?
-        .iter()
-        .any(|row| row.document == document && row.reason == "budget_exceeded"))
+    if !crate::infra::db::has_migration(view, "grf", 1)? {
+        return Ok(false);
+    }
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM grf_doc_projection
+                       WHERE document_id=?1 AND state='pending' AND reason=?2)",
+        &[document.into(), OVER_LIMIT.into()],
+    )? != 0)
 }
 
 fn published(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
@@ -151,6 +168,23 @@ pub(crate) fn unpublished(view: &Query<'_>) -> Result<Vec<Unpublished>, SqlError
             })
         },
     )
+}
+
+/// 直接登记一次没能更新，测说明文字用。
+#[cfg(test)]
+pub(crate) fn set_failure_for_tests(
+    tx: &mut crate::infra::db::Tx<'_>,
+    document: &str,
+    reason: &str,
+    published: Option<&str>,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "INSERT INTO grf_doc_projection (document_id,published_input,state,reason)
+         VALUES (?1,?2,'pending',?3) ON CONFLICT (document_id) DO UPDATE
+         SET published_input=excluded.published_input,reason=excluded.reason",
+        &[document.into(), published.into(), reason.into()],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

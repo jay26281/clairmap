@@ -48,6 +48,10 @@ pub(super) fn unpublished(out: &mut String, hint: Option<&UnpublishedHint>) {
     let _ = writeln!(out, "注意：{}", hint.message());
     for item in &hint.documents {
         let name = safe_display(item.file_name.as_deref().unwrap_or(&item.document_id));
+        if item.reprocessing {
+            let _ = writeln!(out, "  {name}：正在重新处理，处理完才知道结果");
+            continue;
+        }
         let _ = match &item.command {
             Some(command) => writeln!(
                 out,

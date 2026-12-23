@@ -172,7 +172,7 @@
   {/if}
 </div>
 <div class="muted small">{t("pipeline.pause.session")}</div>
-<UnpublishedBox />
+<UnpublishedBox hint={status?.unpublished} />
 
 {#if status}
   {#each shownSegments(status) as segment (segment.segment)}

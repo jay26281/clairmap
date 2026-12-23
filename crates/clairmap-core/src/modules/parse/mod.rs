@@ -1257,7 +1257,7 @@ pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<I
     )
 }
 
-/// 表格有几列：看这一代开头的一段单元格里最靠右的一列；没有单元格的为 `None`。
+/// 表格有几列：看这一代开头的一段单元格，取最多的行有的列数，个别特别宽的行不算；没有单元格的为 `None`。
 pub(crate) fn table_columns(
     view: &Query<'_>,
     document_id: &str,
@@ -1265,9 +1265,12 @@ pub(crate) fn table_columns(
 ) -> Result<Option<u32>, SqlError> {
     Ok(view
         .query_opt(
-            "SELECT max(json_extract(attrs,'$.column')) FROM (SELECT kind,attrs FROM prs_block \
-             WHERE document_id=?1 AND generation=?2 ORDER BY seq LIMIT 4096) \
-             WHERE kind='table_cell'",
+            "SELECT last FROM ( \
+               SELECT max(json_extract(attrs,'$.column')) AS last FROM ( \
+                 SELECT kind,parent_seq,attrs FROM prs_block \
+                 WHERE document_id=?1 AND generation=?2 ORDER BY seq LIMIT 4096) \
+               WHERE kind='table_cell' GROUP BY parent_seq,json_extract(attrs,'$.row')) \
+             GROUP BY last ORDER BY count(*) DESC,last DESC LIMIT 1",
             &[document_id.into(), generation.into()],
             |row| row.get_opt_i64(0),
         )?

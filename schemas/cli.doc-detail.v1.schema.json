@@ -2650,6 +2650,10 @@
             "null"
           ]
         },
+        "estimated": {
+          "description": "还没抽取完，行数或格数只按单元格算，抽取完可能要再少一些；算准了的省略。",
+          "type": "boolean"
+        },
         "rows": {
           "description": "按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。",
           "format": "uint64",

@@ -17,6 +17,7 @@ import {
   shownSegments,
   shownState,
   summaryPending,
+  splitText,
   unpublishedText,
   waitAction,
   type PipelineRun,
@@ -52,6 +53,9 @@ describe("后台流水线的换算", () => {
     const held = overall({ caught_up: false, segments, unpublished });
     expect(held).toMatchObject({ active: false, held: true });
     expect(overallMessage(held, false).key).toBe("pipeline.held");
+    // 不是指定读法造成的，核心照旧算追平，界面也不写已全部处理完
+    const other = overall({ caught_up: true, segments, unpublished: { ...unpublished, tables: 0 } });
+    expect(overallMessage(other, false).key).toBe("pipeline.held");
     // 别的段还有活时照旧写处理中
     expect(overall({ ...status, unpublished }).active).toBe(true);
     const text = unpublishedText(unpublished);
@@ -59,6 +63,16 @@ describe("后台流水线的换算", () => {
       expect(text).toContain(part);
     }
     expect(unpublishedText(undefined)).toBe("");
+    // 正在重新处理的单独说，不算进“没能更新”
+    const again = unpublishedText({ total: 1, tables: 0, reprocessing: 1, waiting_risk: 0, documents: [] });
+    expect(again).toBe("1 份资料正在重新处理。");
+  });
+
+  it("拆表的办法：没抽取完时说明到时可能要再少", () => {
+    const split = { cells: 19_999, columns: 5, rows: 3_900 };
+    expect(splitText(split)).toContain("每份大约 3,900 行以内");
+    expect(splitText(split)).not.toContain("抽取完");
+    expect(splitText({ ...split, estimated: true })).toContain("可能要再少一些");
   });
 
   it("索引进度 = 已发布 /（已发布 + 待办 + 进行中），向下取整，追平或不适用时不提示", () => {

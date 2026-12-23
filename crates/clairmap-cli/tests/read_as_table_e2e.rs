@@ -645,6 +645,8 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     for row in 0..2_100 {
         table.push_str(&format!("{row}\t1\t2\t3\t4\t5\t6\t7\t8\t9\n"));
     }
+    // 个别特别宽的行不当作这份表的列数。
+    table.push_str(&format!("{}wide\n", "\t".repeat(59)));
     let big = write_file(&sandbox.src(), "big.txt", table.as_bytes());
     let peers = [1, 2, 3].map(|n| write_file(&sandbox.src(), &format!("p{n}.ini"), &ini(n)));
     import(&sandbox, &id, &[&big, &peers[0]], &[], 2, 0);
@@ -686,7 +688,7 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     let receipt = run(&["doc", "reparse", &document, "--read-as", "table"]);
     assert_eq!(
         receipt["read_as"]["over_limit"],
-        json!({"certain": true, "holds_others": true, "split": {"cells": 20_000, "columns": 10, "rows": 1_900}})
+        json!({"certain": true, "holds_others": true, "split": {"cells": 19_999, "columns": 10, "rows": 1_900}})
     );
     let revert = format!("clairmap doc reparse {document} --read-as auto --project {id}");
 
@@ -731,6 +733,15 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
         assert!(!text.contains("图谱 · 已追平") && !text.contains("风险 · 已追平"));
     }
 
+    // 遮挡显示时，导入回执里的这份说明不带文件名，用文档 ID 称呼。
+    run(&["project", "config-set", "display.mask_secrets", "true"]);
+    let again = peers[0].to_str().expect("路径");
+    let receipt = run(&["import", again]);
+    let item = &receipt["pipeline"]["unpublished"]["documents"][0];
+    assert_eq!(item["document_id"], document.as_str(), "{receipt}");
+    assert!(item.get("file_name").is_none(), "{item}");
+    run(&["project", "config-set", "display.mask_secrets", "false"]);
+
     // 照命令改回来、再跑一轮流水线：编号与处置不变，卡住期间来的也补上，之后来的照常。
     let args = command_args(&revert);
     let args: Vec<&str> = args[1..].iter().map(String::as_str).collect();
@@ -760,7 +771,7 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     assert!(batch["read_as"].get("over_limit_holding").is_none());
     assert_eq!(
         batch["items"][0]["read_as"]["over_limit"],
-        json!({"certain": true, "holds_others": false, "split": {"cells": 20_000, "columns": 10, "rows": 1_900}})
+        json!({"certain": true, "holds_others": false, "split": {"cells": 19_999, "columns": 10, "rows": 1_900}})
     );
     // 照说的行数拆开就放得下。
     let half = "a\tb\tc\td\te\tf\tg\th\ti\tj\n".to_string()

@@ -436,7 +436,7 @@ fn summarize(
                 && state.backfill == 0
                 && state.stale == 0;
             let unpublished = super::unpublished::hint(view, &session.id)?;
-            let caught_up = caught_up && unpublished.as_ref().is_none_or(|hint| hint.tables == 0);
+            let caught_up = caught_up && unpublished.as_ref().is_none_or(|hint| !hint.unsettled());
             Ok((
                 state.pending,
                 state.upstream,
