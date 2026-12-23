@@ -1108,6 +1108,50 @@ fn llm_007_qa_oversized_answer_drops_the_oldest_history() {
     assert!(log.contains("qa.ask") && !log.contains(OLDEST));
 }
 
+/// 一轮记下的依赖各属哪份资料。
+fn dependencies(pair: &Pair, turn: &Value) -> Vec<String> {
+    let session = &pair.project.session;
+    let stored = session
+        .db
+        .read(|view| crate::modules::qa::turn(view, &session.id, turn["turn_id"].as_str().unwrap()))
+        .unwrap()
+        .unwrap();
+    stored
+        .sources
+        .iter()
+        .map(|source| source["proof"]["object_id"].as_str().unwrap().into())
+        .collect()
+}
+
+#[test]
+fn llm_007_qa_trimming_keeps_what_a_later_turn_inherited() {
+    let mut pair = long_pair(1650);
+    let overhead = answer_overhead(&mut pair);
+    cite_one(&pair, &pair.first, OLDEST);
+    // 第二轮带着甲的历史问，它的回答是看着甲写的。
+    let second_request = cite_one(&pair, &pair.second, NEWER);
+    assert!(second_request.to_string().contains(OLDEST));
+    let history = history_size(&second_request);
+    let question = "问".repeat((LIMIT - overhead - history * 3 / 2).min(8190) / 3);
+    let (turn, requests) = pair.ask_question(
+        &question,
+        None,
+        Script {
+            tool: None,
+            cite: vec![OLDEST, NEWER],
+        },
+    );
+    // 第三轮裁掉第一轮：甲的原文没有发出去，经第二轮继承的依赖仍在。
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].to_string().contains(OLDEST));
+    assert_eq!(texts(&turn), [format!("事实：{NEWER}")]);
+    assert!(codes(&pair.advice()).contains(&"qa.history_trimmed"));
+    assert_eq!(
+        dependencies(&pair, &turn),
+        [pair.first.as_str(), pair.second.as_str()]
+    );
+}
+
 #[test]
 fn llm_007_qa_oversized_answer_after_tools_drops_the_oldest_history() {
     const MIDDLE: &str = "虚构验收节点居中一轮原文子寅";
