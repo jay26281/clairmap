@@ -1471,14 +1471,64 @@ fn ers_004_manual_alias_retires_when_a_new_generation_changes_the_mention() {
     assert_eq!(sheet.alias_retired(&id, &added["alias_id"]), Some(true));
 }
 
-#[test]
-fn ers_005_mention_first_seen_after_registration_explains_the_refused_split() {
-    let sheet = Sheet::new(&NAMES[..2], false);
-    let ids = [0, 1].map(|n| sheet.register(NAMES[n]));
-    // 登记时只有表头提及；规则提及后来才出现在同一格，随登记归进来。
-    dictionary(&sheet, true);
-    let late = sheet.mention(NAMES[1], Source::Rule);
-    assert!(live_mentions(&sheet, &ids[1]).contains(&late.id));
+/// 同一格后来才出现的那条提及从哪来。
+#[derive(Clone, Copy, PartialEq)]
+enum Late {
+    Dictionary,
+    Header,
+    Pack,
+}
+
+impl Late {
+    /// 按报错给的办法让这条提及出现或退役。
+    fn set(self, sheet: &Sheet, present: bool) {
+        match self {
+            Self::Dictionary => return dictionary(sheet, present),
+            Self::Header => return switch(sheet, Source::Model, present),
+            Self::Pack => {}
+        }
+        let command = if present {
+            "rule.enable"
+        } else {
+            "rule.disable"
+        };
+        ok(
+            &sheet.engine,
+            command,
+            json!({"target":"example.names/name"}),
+        );
+        ok(&sheet.engine, "extract.run", json!({"doc":sheet.doc}));
+        sheet.publish();
+    }
+}
+
+fn first_seen_after_registration(late: Late) {
+    let sheet = Sheet::new(&NAMES[..2], late == Late::Header);
+    let (seen, source) = if late == Late::Header {
+        sheet.revoke();
+        (Source::Rule, Source::Model)
+    } else {
+        (Source::Model, Source::Rule)
+    };
+    if late == Late::Pack {
+        let path = sheet.project.env.root().join("names.rules.toml");
+        let [a, b, _] = NAMES;
+        let pack = format!(
+            "format_version = 1\nid = \"example.names\"\nname = \"虚构姓名\"\nversion = \"1.0.0\"\n\
+             [[rules]]\nid = \"name\"\nname = \"虚构姓名\"\ncategory = \"identity\"\nseverity = \"info\"\n\
+             produces = \"person\"\n[rules.matcher]\ntype = \"regex\"\npattern = \"{a}|{b}\"\n\
+             [[rules.examples.positive]]\ntext = \"{a}\"\nexpect = \"{a}\"\n\
+             [[rules.examples.negative]]\ntext = \"没有\"\n"
+        );
+        std::fs::write(&path, pack).unwrap();
+        ok(&sheet.engine, "rule.import", json!({"path":path}));
+        late.set(&sheet, false);
+    }
+    let ids = [0, 1].map(|n| sheet.register_from(NAMES[n], seen));
+    // 登记时只有一条提及；另一条后来才出现在同一格，随登记归进来。
+    late.set(&sheet, true);
+    let added = sheet.mention(NAMES[1], source);
+    assert!(live_mentions(&sheet, &ids[1]).contains(&added.id));
     let root = merge(&sheet, &ids[0], &ids[1]);
     let signed = decisions(&sheet).len();
     let refused = sheet
@@ -1491,19 +1541,37 @@ fn ers_005_mention_first_seen_after_registration_explains_the_refused_split() {
         .unwrap();
     assert_eq!(refused.code, clairmap_contracts::cli::ErrorCode::Conflict);
     assert!(refused.message.contains("登记之后才出现"));
+    for way in ["llm column-revoke", "dict remove", "rule disable"] {
+        assert!(refused.message.contains(way), "{way}");
+    }
     assert!(!refused.message.contains("完整性"));
     assert_eq!(decisions(&sheet).len(), signed);
 
-    // 先让后来的那条退役，就能拆；拆完再恢复，它跟着各自的一方。
-    dictionary(&sheet, false);
+    // 照报错的办法：先让后来的那条退役，就能拆；拆完再恢复，它跟着各自的一方。
+    late.set(&sheet, false);
     let moved = split(&sheet, &root, &person_mentions(&sheet, NAMES[1]));
-    dictionary(&sheet, true);
+    late.set(&sheet, true);
     for (id, name) in [(&root, NAMES[0]), (&moved, NAMES[1])] {
         let expected = mentions_of(&sheet, &[name]);
         assert_eq!(expected.len(), 2);
         assert_eq!(live_mentions(&sheet, id), expected);
     }
     assert_same_after_reopen(&sheet, &[&root, &moved]);
+}
+
+#[test]
+fn ers_005_mention_first_seen_after_registration_explains_the_refused_split() {
+    first_seen_after_registration(Late::Dictionary);
+}
+
+#[test]
+fn ers_005_header_mention_after_registration_splits_once_the_column_is_revoked() {
+    first_seen_after_registration(Late::Header);
+}
+
+#[test]
+fn ers_005_pack_mention_after_registration_splits_once_the_rule_is_disabled() {
+    first_seen_after_registration(Late::Pack);
 }
 
 #[test]
