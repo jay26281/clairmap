@@ -1188,3 +1188,119 @@ fn profiles(facts: clairmap_rules::risk::Facts<'_>) -> BTreeMap<String, store::P
     }
     rows
 }
+
+/// 小实验：一组旧决定照算以后，哪几条发现会消失、降级。
+/// 在一个写事务里照真实路径做决定、重算风险，记下结果后整笔回滚，不靠推。
+#[cfg(test)]
+pub(super) mod rehearsal {
+    use super::*;
+    use crate::infra::db::OpError;
+
+    pub(in crate::modules::rsk) type Rows = BTreeMap<String, (bool, i64)>;
+
+    /// 事务只能靠报错回滚，所以结果从错误里带出来。
+    #[derive(Debug)]
+    enum Rollback {
+        Done(Rows),
+        Failed(String),
+    }
+
+    impl std::fmt::Display for Rollback {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("只试算，不提交")
+        }
+    }
+
+    impl std::error::Error for Rollback {}
+
+    impl OpError for Rollback {
+        fn error_class(&self) -> &'static str {
+            "rehearsal"
+        }
+    }
+
+    impl From<Error> for Rollback {
+        fn from(error: Error) -> Self {
+            Self::Failed(format!("{error:?}"))
+        }
+    }
+
+    impl From<SqlError> for Rollback {
+        fn from(error: SqlError) -> Self {
+            Self::Failed(error.to_string())
+        }
+    }
+
+    pub(in crate::modules::rsk) fn rows(view: &Query<'_>) -> Result<Rows, SqlError> {
+        Ok(view
+            .query_all(
+                "SELECT id,active,severity FROM rsk_finding WHERE deleted=0 AND id=canonical_id",
+                &[],
+                |r| Ok((r.get_text(0)?, (r.get_i64(1)? != 0, r.get_i64(2)?))),
+            )?
+            .into_iter()
+            .collect())
+    }
+
+    pub(in crate::modules::rsk) fn rehearse(
+        session: &ProjectSession,
+        global: &Db,
+        signer: &ClientIdentity,
+        decide: impl FnOnce(&mut Tx<'_>, &Query<'_>) -> Result<(), String>,
+    ) -> Result<Rows, String> {
+        let ids = HmacIds::new(session.keys.id_key());
+        let op = session
+            .db
+            .begin_op(OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id))
+            .map_err(|e| e.to_string())?;
+        let result = global
+            .read(|global| {
+                Ok(op.write(|tx| -> Result<(), Rollback> {
+                    decide(tx, global).map_err(Rollback::Failed)?;
+                    let rules = RiskRules::load(global, &tx.query_view())?;
+                    loop {
+                        let ready =
+                            store::pending(&tx.query_view(), true, BATCH_SIZE * 3, None, None)?;
+                        if ready.is_empty() {
+                            break;
+                        }
+                        let prepared = prepare(
+                            &tx.query_view(),
+                            global,
+                            &ids,
+                            &rules,
+                            &ready,
+                            &mut None,
+                            || false,
+                        )?
+                        .ok_or_else(|| Rollback::Failed("还有资料在等上游".into()))?;
+                        let fingerprint = &rules.fingerprint;
+                        store::initialize_totals(tx)?;
+                        apply(tx, session, signer, &ready, &prepared, fingerprint, false)?;
+                        for item in ready.iter().filter(|item| item.kind == "document") {
+                            store::update_input_keys(tx, &item.id, prepared.keys.get(&item.id))?;
+                            store::update_profile(
+                                tx,
+                                &item.id,
+                                prepared.profiles.get(&item.id),
+                                prepared.detection.document_exclusions.get(&item.id),
+                            )?;
+                        }
+                        store::remove_pending(tx, &ready)?;
+                        if prepared.affected.contains("project_pii") {
+                            refresh_project_pii(tx, global, session, signer, &ids, &rules, false)?;
+                        }
+                    }
+                    Err(Rollback::Done(rows(&tx.query_view())?))
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        op.finish(AuditDetail::new()).map_err(|e| e.to_string())?;
+        match result {
+            Err(crate::infra::db::WriteError::Op(Rollback::Done(rows))) => Ok(rows),
+            Err(crate::infra::db::WriteError::Op(Rollback::Failed(error))) => Err(error),
+            Err(error) => Err(error.to_string()),
+            Ok(()) => unreachable!("试算一律回滚"),
+        }
+    }
+}

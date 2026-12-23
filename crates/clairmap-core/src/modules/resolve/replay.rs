@@ -150,6 +150,8 @@ pub(in crate::modules) enum Outcome {
     Pending,
     Superseded,
     Blocked,
+    /// 引用都认得，但要等用户点，先不生效。
+    Held,
 }
 
 /// 待定拆分引用的资料与当时划入的槽。
@@ -198,7 +200,7 @@ impl Work {
     }
 }
 
-fn automatic(i: &DecisionIdentity) -> bool {
+pub(super) fn automatic(i: &DecisionIdentity) -> bool {
     matches!(
         i.identity_kind,
         EntityIdentityKind::AnchoredSoft
@@ -207,7 +209,7 @@ fn automatic(i: &DecisionIdentity) -> bool {
     )
 }
 
-fn order(e: &DecisionEnvelope) -> (bool, Hlc, &str, &str) {
+pub(super) fn order(e: &DecisionEnvelope) -> (bool, Hlc, &str, &str) {
     (e.source == Source::Human, e.hlc, &e.client_id, &e.id)
 }
 
@@ -218,7 +220,7 @@ fn same_identity(a: &DecisionIdentity, b: &DecisionIdentity) -> bool {
         && a.canon_v == b.canon_v
 }
 
-fn identity_refs(p: &DecisionPayload) -> Vec<&DecisionIdentity> {
+pub(super) fn identity_refs(p: &DecisionPayload) -> Vec<&DecisionIdentity> {
     match p {
         DecisionPayload::CreateSoft { .. } => vec![],
         DecisionPayload::Merge { left, right } => left.iter().chain(right).collect(),
@@ -242,7 +244,7 @@ fn identity_refs(p: &DecisionPayload) -> Vec<&DecisionIdentity> {
     }
 }
 
-fn birth(p: &DecisionPayload) -> Option<&DecisionIdentity> {
+pub(super) fn birth(p: &DecisionPayload) -> Option<&DecisionIdentity> {
     match p {
         DecisionPayload::CreateSoft { entity } => Some(entity),
         DecisionPayload::Split { new_entity, .. } => Some(new_entity),
@@ -405,12 +407,28 @@ pub(in crate::modules) fn replay(
     input: ReplayInput<'_>,
     decisions: &[VerifiedDecision],
 ) -> Result<Replay> {
+    replay_held(input, decisions, &BTreeSet::new())
+}
+
+/// `held` 里的合并、确认、驳回不起作用。`held` 里的拆分不搬证据，也不分隔；
+/// 它发出的编号仍认得，以它为前序的拆分改接到它自己的前序上。
+pub(super) fn replay_held(
+    input: ReplayInput<'_>,
+    decisions: &[VerifiedDecision],
+    held: &BTreeSet<String>,
+) -> Result<Replay> {
     let mut work = Work(8_000_000);
     work.add(decisions.len())?;
     work.add(input.evidence.len())?;
     work.add(input.identities.len())?;
     let ordered = sorted(decisions)?;
-    Calculator::new(input, &ordered, work)?.run(&ordered)
+    let mut calculator = Calculator::new(input, &ordered, work)?;
+    calculator.held = ordered
+        .iter()
+        .enumerate()
+        .filter_map(|(rank, e)| held.contains(&e.id).then_some(rank))
+        .collect();
+    calculator.run(&ordered)
 }
 
 struct Calculator<'a> {
@@ -419,6 +437,7 @@ struct Calculator<'a> {
     operations: BTreeMap<&'a str, (usize, &'a DecisionPayload)>,
     births: BTreeMap<&'a str, usize>,
     ready: BTreeSet<usize>,
+    held: BTreeSet<usize>,
     automatic_ids: BTreeSet<&'a str>,
     relations: &'a BTreeSet<String>,
     result: Replay,
@@ -505,6 +524,7 @@ impl<'a> Calculator<'a> {
             operations,
             births,
             ready: BTreeSet::new(),
+            held: BTreeSet::new(),
             automatic_ids,
             relations: input.relations,
             result: Replay {
@@ -598,7 +618,13 @@ impl<'a> Calculator<'a> {
                 self.result.outcomes.insert(e.id.clone(), Outcome::Pending);
                 continue;
             }
-            self.ready.insert(rank);
+            // 出生仍要登记，后面的记录写着这个编号。
+            if self.held.contains(&rank) {
+                self.result.outcomes.insert(e.id.clone(), Outcome::Held);
+            }
+            if birth(p).is_some() || !self.held.contains(&rank) {
+                self.ready.insert(rank);
+            }
             if let Some(i) = birth(p) {
                 for s in &i.supports {
                     self.facts.add_witness(i, s);
@@ -742,15 +768,42 @@ impl<'a> Calculator<'a> {
         }
     }
 
+    /// 跳过没生效的前序，直到一条生效的，或回到最初的编号。
+    fn effective_previous<'b>(
+        &self,
+        ordered: &[&'b DecisionEnvelope],
+        m: &'b DecisionSupportMove,
+    ) -> Result<Option<&'b str>> {
+        let slot = SupportSlot::moved(m);
+        let mut previous = m.previous_operation_id.as_deref();
+        while let Some(id) = previous {
+            let (rank, _) = self.operations.get(id).ok_or(ReplayError::Integrity)?;
+            if !self.held.contains(rank) {
+                break;
+            }
+            let DecisionPayload::Split { moves, .. } = &ordered[*rank].payload else {
+                return Err(ReplayError::Integrity);
+            };
+            previous = moves
+                .iter()
+                .find(|old| SupportSlot::moved(old) == slot)
+                .ok_or(ReplayError::Dependency)?
+                .previous_operation_id
+                .as_deref();
+        }
+        Ok(previous)
+    }
+
     fn split(&mut self, ordered: &[&DecisionEnvelope]) -> Result<BTreeMap<Pair, usize>> {
         let mut children = BTreeMap::<SupportSlot, BTreeMap<Option<&str>, usize>>::new();
-        for &rank in &self.ready {
+        for &rank in self.ready.difference(&self.held) {
             if let DecisionPayload::Split { moves, .. } = &ordered[rank].payload {
                 for m in moves {
+                    let previous = self.effective_previous(ordered, m)?;
                     children
                         .entry(SupportSlot::moved(m))
                         .or_default()
-                        .insert(m.previous_operation_id.as_deref(), rank);
+                        .insert(previous, rank);
                 }
             }
         }
@@ -781,16 +834,31 @@ impl<'a> Calculator<'a> {
             }
         }
         let mut pairs = BTreeMap::new();
-        for &rank in &self.ready {
+        for &rank in self.ready.difference(&self.held) {
             let e = ordered[rank];
             if let DecisionPayload::Split {
                 original,
                 separated_from,
                 new_entity,
-                ..
+                moves,
             } = &e.payload
             {
                 let outcome = if active.contains(&rank) {
+                    // 前序没生效时，证据是从更早的地方搬来的，和那里也要分开。
+                    if !self.held.is_empty() {
+                        for m in moves {
+                            let from = match self.effective_previous(ordered, m)? {
+                                Some(id) => match self.operations.get(id) {
+                                    Some((_, DecisionPayload::Split { new_entity, .. })) => {
+                                        &new_entity.id
+                                    }
+                                    _ => return Err(ReplayError::Integrity),
+                                },
+                                None => &m.basis_entity_id,
+                            };
+                            pairs.insert(pair(from, &new_entity.id), rank);
+                        }
+                    }
                     for i in original.iter().chain(separated_from) {
                         pairs.insert(pair(&i.id, &new_entity.id), rank);
                     }

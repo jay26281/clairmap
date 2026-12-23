@@ -45,6 +45,8 @@ pub(crate) use read::{
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::{sample_graph_command, stage_fixture_note};
 pub(crate) use summary_cache::{summarize_batch, summary_due, totals};
+#[cfg(test)]
+pub(in crate::modules) use write::rehearse_decision;
 pub(crate) use write::{
     GraphMaintenance, apply_entity_decision, entity_selection, maintain_batch, maintain_session,
 };

@@ -471,3 +471,45 @@ pub(crate) fn entity_selection(
     let replay = resolve::load_replay(view, project, signer, &[])?;
     resolve::selection(view, ids, &replay, mention, operation)
 }
+
+/// 在调用方的写事务里照真实路径做一次决定，不提交。给“照算会少哪几条发现”的小实验用。
+#[cfg(test)]
+pub(in crate::modules) fn rehearse_decision(
+    tx: &mut Tx<'_>,
+    global: &Query<'_>,
+    session: &ProjectSession,
+    key: &ClientIdentity,
+    intent: EntityIntent,
+) -> Result<(), EntityDecisionError> {
+    let ids = HmacIds::new(session.keys.id_key());
+    let view = tx.query_view();
+    let ruleset = super::rule_version::current(global, &view)?.unwrap_or_default();
+    let before = resolve::load_replay(&view, &session.id, key, &[])?;
+    let prepared = resolve::prepare(&view, &ids, intent, &before, tx.hlc().wall_ms, false)?;
+    resolve::append_local(tx, key, Source::Human, prepared.payload)
+        .map_err(resolve::decision_error)?;
+    let after = resolve::load_replay(&tx.query_view(), &session.id, key, &[])?;
+    resolve::refresh_replay(tx, &after)?;
+    for doc in &prepared.affected_documents {
+        let generation = maintenance::document_current(&tx.query_view(), doc, &ruleset)?
+            .ok_or(EntityDecisionError::Conflict)?;
+        publish_document(
+            tx,
+            &ids,
+            key,
+            doc,
+            generation,
+            Publication::Local { removed: false },
+        )?;
+    }
+    maintenance::advance_graph_generation(tx)?;
+    let entities: std::collections::BTreeSet<_> = prepared
+        .basis_entity_ids
+        .iter()
+        .flat_map(|id| [&before, &after].map(|r| r.canonical.get(id).unwrap_or(id).clone()))
+        .chain(prepared.basis_entity_ids.iter().cloned())
+        .collect();
+    let entities: Vec<_> = entities.into_iter().collect();
+    crate::modules::rsk::enqueue(tx, &[], &entities, "entity_decision")?;
+    Ok(())
+}
