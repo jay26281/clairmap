@@ -5,7 +5,7 @@
 //! - 注释：行首（去空白后）的 `;` 或 `#`；行内注释只认“空白后跟 `;`”，也单独出块；值里的 `#` 原样保留；
 //! - 续行（值以 `\\` 结尾）：下一行接在值的后面（不换行），直到不以 `\\` 结尾的行；
 //! - SecureCRT 的 `Z:"Description"` 声明十六进制行数，缩进的描述续文随值保留；
-//! - 拼不对的 `[`：当节名（到行尾），**不失败**；`]` 后的文字产出为正文段落，没有分隔符的行记一次省略；
+//! - 拼不对的 `[`：当节名（到行尾），**不失败**；`]` 后的文字和没有分隔符的行都产出为正文段落；
 //!   无键值的节名不能由键路径交代，入口核对时补存原文，未交代内容过多时退回行组分块；
 //! - 节名层数超过 [`CONFIG_MAX_DEPTH`]：失败。
 
@@ -133,12 +133,11 @@ pub(crate) fn parse(text: &str, lines: &LineIndex, out: &mut Collected) -> bool 
             .find(['=', ':'])
             .or_else(|| line_str.find(char::is_whitespace));
         let Some(at) = sep else {
-            // 没有分隔符的行多半是散落的文字，记一次省略。
-            out.note_omitted(line_str.len());
-            out.coverage.omit_line(
-                common::line_number(lines, line_start) as usize - 1,
-                line_start + lead..line_start + lead + body.len(),
-            );
+            // 没有分隔符的行多半是散落的文字：原位留成正文段落，但不算结构证据。
+            let start = line_start + lead;
+            out.comment(line_str, start, start + line_str.len(), lines);
+            out.coverage
+                .bare_line(common::line_number(lines, line_start) as usize - 1);
             continue;
         };
         let (k, v) = line_str.split_at(at);
@@ -370,25 +369,31 @@ mod tests {
     }
 
     #[test]
-    fn prs_001_ini_preserves_section_suffix_and_reports_bare_line() {
+    fn prs_001_ini_preserves_section_suffix_and_bare_line() {
         let text = "[main] 尾文\r\n  散文  \r\n[child] \t\r\n\r\nkey = value\r\n";
         let mut out = Collected::default();
         out.max_blocks = 16;
         out.max_bytes = 1024;
 
         assert!(parse(text, &LineIndex::new(text), &mut out));
-        assert_eq!(out.omitted, 1, "只略去无分隔符的行");
-        assert_eq!(out.omitted_bytes, "散文".len() as u64);
-        assert!(out.quality.contains(&QualityFlag::Truncated));
-        assert_eq!(out.blocks.len(), 2);
-        let tail = &out.blocks[0].spec;
-        assert!(matches!(
-            tail.kind,
-            clairmap_contracts::ir::BlockKind::Paragraph
-        ));
-        assert_eq!(tail.text, "尾文");
-        assert_eq!(tail.locator.line_start, Some(1));
-        let spec = &out.blocks[1].spec;
+        assert_eq!((out.omitted, out.omitted_bytes), (0, 0));
+        assert!(out.quality.is_empty());
+        assert_eq!(out.blocks.len(), 3);
+        for (block, body, line) in [(0, "尾文", 1), (1, "散文", 2)] {
+            let spec = &out.blocks[block].spec;
+            assert!(matches!(
+                spec.kind,
+                clairmap_contracts::ir::BlockKind::Paragraph
+            ));
+            assert_eq!(spec.text, body);
+            let span = spec.locator.source_span.unwrap();
+            assert_eq!(&text[span.start as usize..span.end as usize], body);
+            assert_eq!(
+                (spec.locator.line_start, spec.locator.line_end),
+                (Some(line), Some(line))
+            );
+        }
+        let spec = &out.blocks[2].spec;
         assert!(matches!(
             &spec.kind,
             clairmap_contracts::ir::BlockKind::KeyValue { key } if key == "child.key"
@@ -401,5 +406,26 @@ mod tests {
             &LineIndex::new(text),
             &mut Collected::default()
         ));
+    }
+
+    #[test]
+    fn prs_001_ini_bare_line_over_budget_is_still_omitted() {
+        let long = "x".repeat(common::MAX_COMMENT_BYTES + 3);
+        let text = format!("[main]\n{long}\nkey = value\n");
+        let mut out = Collected::default();
+        out.max_blocks = 16;
+        out.max_bytes = 1 << 20;
+        assert!(parse(&text, &LineIndex::new(&text), &mut out));
+        assert_eq!(out.blocks[0].spec.text.len(), common::MAX_COMMENT_BYTES);
+        assert_eq!(out.omitted_bytes, 3, "超出单段上限的部分仍记省略");
+        assert!(out.quality.contains(&QualityFlag::Truncated));
+
+        let text = "key = value\n}\n";
+        let mut out = Collected::default();
+        out.max_blocks = 1;
+        out.max_bytes = 1024;
+        assert!(parse(text, &LineIndex::new(text), &mut out));
+        assert_eq!((out.omitted, out.omitted_bytes), (1, 1), "块数用尽仍记省略");
+        assert!(out.quality.contains(&QualityFlag::Truncated));
     }
 }
