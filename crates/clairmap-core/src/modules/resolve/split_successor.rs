@@ -41,6 +41,8 @@ pub(crate) struct SplitId {
     pub redirected: bool,
     /// 拆分因资料注销而不再生效。
     pub withdrawn: Option<Withdrawn>,
+    /// 已发布的支持里一条都查不到。查到了但暂时核不实的不算。只用来选提示。
+    pub no_support: bool,
     retains_number: bool,
 }
 
@@ -206,12 +208,15 @@ pub(super) fn classify(
         retained: false,
         redirected: false,
         withdrawn: withdrawn(view, replay, id)?,
+        no_support: false,
         retains_number: root == Some(id),
     };
 
+    let mut current_empty = root.is_none();
     if let Some(root) = root
         && let Some(rows) = supports_for_effective(view, root)?
     {
+        current_empty = rows.is_empty();
         for row in rows {
             if active_support(view, replay, &row)? {
                 state.current = Some(root.to_owned());
@@ -236,6 +241,7 @@ pub(super) fn classify(
     let Some(rows) = rows else {
         return Ok(Some(state));
     };
+    state.no_support = current_empty && rows.is_empty();
     let mut present = BTreeSet::new();
     let mut stayed = false;
     for row in rows {

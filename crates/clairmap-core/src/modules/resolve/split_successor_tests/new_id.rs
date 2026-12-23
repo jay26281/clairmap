@@ -13,6 +13,7 @@ use crate::infra::{db::OpSpec, ids::HmacIds};
 use crate::modules::resolve;
 
 const GONE: &str = "去向无法确认";
+const BY_NAME: &str = "请到实体清单里按名称找";
 
 /// 甲一份资料，乙两份资料，合并后把乙整体拆出，`new` 是乙的新编号。
 struct Case {
@@ -260,7 +261,9 @@ impl Case {
     fn withdrawn(&self, id: &str, reason: &str) -> String {
         let check = |message: &str| -> String {
             assert!(message.contains(reason), "{message}");
-            assert!(message.contains("重新导入同一份资料可以恢复"), "{message}");
+            assert!(message.contains(BY_NAME), "{message}");
+            assert!(message.contains("可能另成一个编号"), "{message}");
+            assert!(!message.contains("--current"), "{message}");
             assert!(!message.contains("去向无法确认，请"), "{message}");
             let (_, rest) = message.split_once("留下的支持现在归 ").expect("说明归属");
             rest.split_once('，').unwrap().0.to_owned()
@@ -393,6 +396,15 @@ fn ers_005_split_new_id_needs_confirmation_after_part_of_its_support_retires() {
             .engine
             .run_command("entity.confirm", json!({"id":case.new,"current":true}))
             .unwrap_err();
+        // 没有可选的去向，不再让人去看 entity show。
+        assert!(
+            error
+                .message
+                .contains(&format!("这个编号已经没有有效证据，{BY_NAME}")),
+            "{}",
+            error.message
+        );
+        assert!(!error.message.contains(GONE), "{}", error.message);
         assert!(
             !error
                 .advice

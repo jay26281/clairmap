@@ -12,6 +12,10 @@ pub(crate) fn explain_split_retry(
     let Some(advice) = advice.filter(|_| code == ErrorCode::EntityIdSplit) else {
         return;
     };
+    // 没有当前一方也没有后继时，重跑或查看旧编号都没有用，核心的说明已写出路。
+    if advice.params.get("successor_entity_ids") == Some(&Value::Array(Vec::new())) {
+        return;
+    }
     let old = advice
         .params
         .get("requested_entity_id")

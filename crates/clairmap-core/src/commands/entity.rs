@@ -625,7 +625,7 @@ pub(super) fn split_notice(split: &resolve::SplitId, project: &str) -> CommandAd
         };
         let mut message = format!(
             "编号 {requested} 涉及拆分，{document}，这次拆分不再生效。\
-             重新导入同一份资料可以恢复，恢复后若仍提示去向无法确认，每次操作按提示确认当前一方（命令行加 --current）。"
+             重新导入同一份资料后，这个编号可能恢复，也可能另成一个编号，请到实体清单里按名称找。"
         );
         if !withdrawn.remaining.is_empty() {
             let remaining = withdrawn.remaining.iter().cloned().collect::<Vec<_>>();
@@ -641,6 +641,8 @@ pub(super) fn split_notice(split: &resolve::SplitId, project: &str) -> CommandAd
             ));
         }
         message
+    } else if split.no_support {
+        format!("编号 {requested} 涉及拆分，这个编号已经没有有效证据，请到实体清单里按名称找。")
     } else {
         format!("编号 {requested} 涉及拆分，去向无法确认，请按 entity show 的提示选。")
     };
