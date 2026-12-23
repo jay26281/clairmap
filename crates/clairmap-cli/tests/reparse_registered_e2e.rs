@@ -61,6 +61,8 @@ fn import(sandbox: &Sandbox, name: &str, body: &[u8]) -> String {
         .success()
         .data();
     assert_eq!(data["parse"]["done"], 1, "{data}");
+    // 忙的机器上导入接着处理的那一段可能没做完。
+    run(sandbox, &["pipeline", "run"]);
     data["items"][0]["document_id"].as_str().unwrap().into()
 }
 
