@@ -129,7 +129,7 @@ pub(in crate::modules) use self::status::MentionDetailPage;
 pub(crate) use self::status::{
     MENTION_MASK, count_pipeline_rules_changed, document_extraction, fingerprint_counts,
     mention_cursor_is_valid, mention_detail, mention_page, mention_page_with_coverage,
-    mention_show_output, stale_reasons, status, status_configured,
+    mention_show_output, reextract_hint, stale_reasons, status, status_configured,
 };
 
 pub(crate) use self::column::{

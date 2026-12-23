@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use clairmap_contracts::pipeline::{
     PipelineFailures, PipelineRetryResult, PipelineRun, PipelineSegment, PipelineStatus,
-    SegmentState, WaitCondition, WaitCount,
+    ReextractHint, SegmentState, WaitCondition, WaitCount,
 };
 use clairmap_core::text::safe_display;
 use serde_json::Value;
@@ -40,7 +40,12 @@ fn state(state: SegmentState) -> &'static str {
     }
 }
 
-fn waiting(out: &mut String, segment: PipelineSegment, items: &[WaitCount]) {
+fn waiting(
+    out: &mut String,
+    segment: PipelineSegment,
+    items: &[WaitCount],
+    reextract: Option<&ReextractHint>,
+) {
     for item in items {
         let (description, advice) = match item.condition {
             WaitCondition::AwaitingPassword => ("等待口令", "clairmap password add"),
@@ -55,6 +60,12 @@ fn waiting(out: &mut String, segment: PipelineSegment, items: &[WaitCount]) {
             WaitCondition::BackfillRequired => ("等待确认回填", "clairmap extract run --all"),
             WaitCondition::RulesChanged => {
                 ("规则已变，等待确认重抽", "clairmap extract run --stale")
+            }
+            WaitCondition::UpstreamPublication
+                if segment == PipelineSegment::Risk
+                    && reextract.is_some_and(|hint| hint.waiting_risk != 0) =>
+            {
+                ("等待有关联的旧资料重抽", "clairmap extract run --stale")
             }
             WaitCondition::UpstreamPublication => {
                 ("等待抽取或图谱重新发布", "clairmap pipeline status")
@@ -101,7 +112,12 @@ fn render_status(data: &Value) -> Option<String> {
             }
             out.push('\n');
         }
-        waiting(&mut out, row.segment, &row.waiting);
+        waiting(
+            &mut out,
+            row.segment,
+            &row.waiting,
+            result.reextract.as_ref(),
+        );
     }
     Some(out)
 }
@@ -130,7 +146,7 @@ pub(super) fn summary(run: &PipelineRun) -> String {
                 row.segment.as_str()
             );
         }
-        waiting(&mut out, row.segment, &row.waiting);
+        waiting(&mut out, row.segment, &row.waiting, run.reextract.as_ref());
     }
     for (flag, text) in [
         (run.budget_reached, "本次运行预算已到"),

@@ -21,7 +21,7 @@ use crate::{
     Engine,
     infra::{
         crypto::keystore::{MasterKey, ProjectKeys, load_client},
-        db::{AuditDetail, DbKind, OpSpec, Query},
+        db::{AuditDetail, DbKind, OpSpec, Query, SqlError},
         ids::HmacIds,
     },
     modules::{
@@ -361,12 +361,17 @@ fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, Com
     validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
     let limit = entity::page_limit(p.limit)?;
     read(engine, p.project.as_deref(), p.entity.as_slice(), |ctx| {
-        ctx.list(
+        let list = ctx.list(
             &normalized(ctx, Filter::from(&p))?,
             p.sort,
             limit,
             p.cursor.as_deref(),
-        )
+        )?;
+        if let Some(coverage) = &list.coverage {
+            let waiting = coverage.waiting_upstream.unwrap_or(0);
+            advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting)?;
+        }
+        Ok(list)
     })
 }
 
@@ -471,8 +476,32 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
         },
         lock,
     )
-    .map(|outcome| Reply::ok(outcome.summary))
+    .and_then(|outcome| {
+        let waiting = outcome.summary.waiting_upstream.unwrap_or(0);
+        runtime.global.read(|global| {
+            Ok(session
+                .db
+                .read(|view| advise_reextract(engine, view, global, &session.id, waiting)))
+        })??;
+        Ok(Reply::ok(outcome.summary))
+    })
     .map_err(error)
+}
+
+/// 发现不全可能是因为资料值得重抽，在结果后面提示。
+fn advise_reextract(
+    engine: &Engine,
+    view: &Query<'_>,
+    global: &Query<'_>,
+    project: &str,
+    waiting_risk: u64,
+) -> Result<(), SqlError> {
+    if engine.via == Via::Cli
+        && let Some(hint) = super::pipeline::reextract(view, global, waiting_risk)?
+    {
+        super::pipeline::advise_reextract(engine, project, &hint);
+    }
+    Ok(())
 }
 
 fn export(
@@ -692,6 +721,13 @@ fn export(
     if let Some(split) = &split_notice {
         engine.push_advice(entity::split_notice(split, &session.id));
     }
+    // 导出已经写好，提示取不到也不算失败。
+    let _ = runtime.global.read(|global| {
+        Ok(session.db.read(|view| {
+            let waiting = rsk::pipeline::status(view, global)?.upstream;
+            advise_reextract(engine, view, global, &session.id, waiting)
+        }))
+    });
     Ok(Reply::ok(FindingExportResult {
         items,
         format: p.format,

@@ -31,6 +31,7 @@ use crate::runtime::Runtime;
 mod failure;
 mod preparation;
 mod status;
+pub(super) use status::{advise_reextract, reextract};
 
 use failure::{failures, retry};
 use status::{describe, snapshot, status, worker_available};
@@ -350,6 +351,7 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
             })
             .collect(),
         caught_up: status.caught_up,
+        reextract: status.reextract,
         budget_reached: false,
         yielded: false,
         interrupted: false,
@@ -357,6 +359,17 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
 }
 
 fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, CommandError> {
+    let (project, run) = run_project(engine, params)?;
+    if let Some(hint) = &run.reextract {
+        advise_reextract(engine, &project, hint);
+    }
+    Ok(run)
+}
+
+fn run_project(
+    engine: &Engine,
+    params: PipelineRunParams,
+) -> Result<(String, PipelineRun), CommandError> {
     let started = Instant::now();
     if params.budget_secs == Some(0) || params.segment.len() > PipelineSegment::ALL.len() {
         return Err(CommandError::usage("预算须为正数，最多选 6 个段"));
@@ -391,7 +404,7 @@ fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, Comman
         result.interrupted = interrupted();
         result.yielded = engine.pipeline_should_yield();
         result.budget_reached = can_work && budget_reached();
-        return Ok(result);
+        return Ok((project_id, result));
     }
     let runtime = engine.runtime()?;
     let env = runtime.project_env();
@@ -414,7 +427,7 @@ fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, Comman
             result.interrupted = interrupted();
             result.yielded = engine.pipeline_should_yield();
             result.budget_reached = budget_reached();
-            return Ok(result);
+            return Ok((project_id, result));
         }
         Err(error) => return Err(super::project::command_error(error)),
     };
@@ -424,10 +437,10 @@ fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, Comman
         no_ocr: false,
         parse_limit: None,
     };
-    Ok(drive(
+    let result = drive(
         engine, &runtime, &session, selected, &follow, deadline, true,
-    )?
-    .run)
+    )?;
+    Ok((project_id, result.run))
 }
 
 pub(super) fn follow(
@@ -1206,6 +1219,7 @@ fn drive(
         run: PipelineRun {
             segments: results.into(),
             caught_up: end.status.caught_up,
+            reextract: end.status.reextract,
             budget_reached: budget_now(),
             yielded: engine.pipeline_should_yield(),
             interrupted: interrupted_now(),

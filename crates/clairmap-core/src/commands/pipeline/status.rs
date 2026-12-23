@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use crate::infra::db::{GraphReservation, IndexReservation};
 use crate::infra::jobs::JobKind;
-use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::audit::{AuditAction, Via};
+use clairmap_contracts::cli::CommandAdvice;
 use clairmap_contracts::entity::ProjectionState;
 use clairmap_contracts::parse_cmd::ReasonCount;
 use clairmap_contracts::pipeline::*;
@@ -236,6 +237,24 @@ pub(super) fn describe(
         };
         segments.push(row);
     }
+    let reextract = if archived {
+        None
+    } else {
+        let count = |segment, condition| {
+            segments
+                .iter()
+                .filter(|row: &&SegmentStatus| row.segment == segment)
+                .flat_map(|row| &row.waiting)
+                .filter(|wait| wait.condition == condition)
+                .map(|wait| wait.count)
+                .sum()
+        };
+        reextract(
+            view,
+            global,
+            count(PipelineSegment::Risk, WaitCondition::UpstreamPublication),
+        )?
+    };
     Ok(Snapshot {
         status: PipelineStatus {
             caught_up: !index_scanning
@@ -250,6 +269,7 @@ pub(super) fn describe(
                                     .any(|w| w.condition == WaitCondition::UpstreamPublication)))
                 }),
             segments,
+            reextract,
         },
         index_scanning,
     })
@@ -264,7 +284,11 @@ pub(super) fn status(
     engine: &Engine,
     params: PipelineStatusParams,
 ) -> Result<PipelineStatus, CommandError> {
-    snapshot(engine, params.project.as_deref()).map(|(_, snapshot)| snapshot.status)
+    let (project, snapshot) = snapshot(engine, params.project.as_deref())?;
+    if let Some(hint) = &snapshot.status.reextract {
+        advise_reextract(engine, &project, hint);
+    }
+    Ok(snapshot.status)
 }
 
 pub(super) fn snapshot(
@@ -340,4 +364,44 @@ pub(super) fn stale_documents(
     // 图谱已经证明过的指纹直接用，不必再装配规则集。
     let valid = graph::valid_fingerprints(view, global)?;
     ext::count_pipeline_rules_changed(view, global, valid.as_deref())
+}
+
+/// 重抽可以改善什么。规则证明还没补齐时分不清原因，等流水线补上再说。
+/// `waiting_risk` 是风险段等上游的份数，图谱还有待办或失败时不能都算到重抽头上。
+pub(in crate::commands) fn reextract(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    waiting_risk: u64,
+) -> Result<Option<ReextractHint>, SqlError> {
+    if !table(view, "ext_doc_state")? || !table(view, "grf_projection_state")? {
+        return Ok(None);
+    }
+    let Some(valid) = graph::valid_fingerprints(view, global)? else {
+        return Ok(None);
+    };
+    let changed = ext::count_pipeline_rules_changed(view, global, Some(&valid))?;
+    let mut hint = ext::reextract_hint(view, global, &valid, changed)?;
+    if let Some(hint) = &mut hint
+        && hint.rules_changed != 0
+    {
+        let graph = graph::pipeline_counts(view)?;
+        if graph.pending == 0 && graph.failed.is_empty() {
+            hint.waiting_risk = waiting_risk;
+        }
+    }
+    Ok(hint)
+}
+
+/// 资料值得重抽时，在命令结果后面写明原因与份数。界面另从流水线状态里取，不重复弹。
+pub(in crate::commands) fn advise_reextract(engine: &Engine, project: &str, hint: &ReextractHint) {
+    if engine.via != Via::Cli {
+        return;
+    }
+    engine.push_advice(
+        CommandAdvice::new("extract.reextract", hint.message())
+            .with_param("project", project)
+            .with_param("rules_changed", hint.rules_changed)
+            .with_param("missing_model_terms", hint.missing_model_terms)
+            .with_param("waiting_risk", hint.waiting_risk),
+    );
 }

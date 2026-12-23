@@ -5,7 +5,7 @@
 //   按契约的形状给出逐步推进的进度、几种等待条件与失败项，用于先把面板、顶栏、检索与实体页的提示做完。
 // 两者都没有时没有来源：面板退回原来的写法（本窗口任务与最近批次），加一句“待核心更新”。
 
-import type { MessageKey } from "./i18n";
+import { t, type MessageKey } from "./i18n";
 import type { Outcome } from "./ipc";
 
 export type PipelineSegment = "parse" | "extract" | "graph" | "index" | "llm";
@@ -52,6 +52,36 @@ export interface SegmentStatus {
 export interface PipelineStatus {
   caught_up: boolean;
   segments: SegmentStatus[];
+  /** 模型词表变过或没用上，重抽可以改善；没有这种资料时不报。 */
+  reextract?: ReextractHint;
+}
+
+export interface ReextractHint {
+  rules_changed: number;
+  missing_model_terms: number;
+  /** 变过的词典与规则：ID 是用户自己起的，只经 SafeText 显示；模型词表另有中文名。 */
+  changed?: { id: string; name?: string }[];
+  waiting_risk: number;
+}
+
+/** 重抽提示的一句话（gui.md 第 6.16 节），各部分只在份数不为 0 时写；没有可写的为空。 */
+export function reextractText(hint: ReextractHint | undefined): string {
+  if (!hint) {
+    return "";
+  }
+  const count = (value: number): string => value.toLocaleString();
+  const parts: string[] = [];
+  if (hint.rules_changed > 0) {
+    const names = (hint.changed ?? []).map((source) => source.name ?? source.id).join("、");
+    parts.push(t("reextract.changed", { names: names === "" ? t("reextract.rules") : names, count: count(hint.rules_changed) }));
+    if (hint.waiting_risk > 0) {
+      parts.push(t("reextract.waiting", { count: count(hint.waiting_risk) }));
+    }
+  }
+  if (hint.missing_model_terms > 0) {
+    parts.push(t("reextract.missing", { count: count(hint.missing_model_terms) }));
+  }
+  return parts.join("");
 }
 
 /**

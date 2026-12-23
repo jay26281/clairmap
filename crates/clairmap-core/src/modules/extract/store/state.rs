@@ -279,6 +279,48 @@ pub(crate) fn fingerprint_counts(view: &Query<'_>) -> Result<Vec<(String, u64)>,
     )
 }
 
+/// 这一时刻之后变过的项目词典 ID，停用与删除的也算。
+pub(crate) fn project_dicts_changed_since(
+    project: &Query<'_>,
+    hlc: i64,
+) -> Result<Vec<String>, SqlError> {
+    project.query_all(
+        "SELECT dict_id FROM ext_project_dict
+         WHERE coalesce(updated_hlc, created_hlc) > ?1 ORDER BY dict_id",
+        &[hlc.into()],
+        |row| row.get_text(0),
+    )
+}
+
+/// 这一时刻之后变过的全局词典、规则包与规则开关，停用与删除的也算。
+pub(crate) fn global_rules_changed_since(
+    global: &Query<'_>,
+    hlc: i64,
+) -> Result<Vec<String>, SqlError> {
+    global.query_all(
+        "SELECT dict_id FROM ext_dictionary WHERE coalesce(updated_hlc, created_hlc) > ?1
+         UNION SELECT pack_id FROM ext_rule_pack WHERE coalesce(updated_hlc, created_hlc) > ?1
+         UNION SELECT rule_ref FROM ext_rule_override
+           WHERE coalesce(updated_hlc, created_hlc) > ?1
+         ORDER BY 1",
+        &[hlc.into()],
+        |row| row.get_text(0),
+    )
+}
+
+/// 按这些指纹以外的规则抽取的资料里，最早一次抽取的时刻。
+pub(crate) fn oldest_extraction_outside(
+    view: &Query<'_>,
+    fingerprints: &str,
+) -> Result<Option<i64>, SqlError> {
+    view.query_row(
+        "SELECT min(extracted_hlc) FROM ext_doc_state WHERE task_id <> ''
+         AND ruleset_fp NOT IN (SELECT value FROM json_each(?1))",
+        &[fingerprints.into()],
+        |row| row.get_opt_i64(0),
+    )
+}
+
 pub(crate) fn rule_fingerprints(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
     view.query_all(
         "SELECT DISTINCT ruleset_fp FROM ext_doc_state WHERE task_id <> ''",

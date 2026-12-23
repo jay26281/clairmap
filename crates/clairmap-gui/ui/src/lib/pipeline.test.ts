@@ -13,6 +13,7 @@ import {
   nextBackoff,
   overall,
   overallMessage,
+  reextractText,
   rulesChanged,
   shownSegments,
   shownState,
@@ -135,6 +136,25 @@ describe("后台流水线的换算", () => {
     expect(etaParts(30)).toEqual({ unit: "lt_minute", value: 0 });
     expect(etaParts(600)).toEqual({ unit: "minutes", value: 10 });
     expect(etaParts(5400)).toEqual({ unit: "hours", value: 1.5 });
+  });
+});
+
+describe("重抽提示", () => {
+  const person = { id: "clairmap.model-dictionary.person", name: "模型词表（姓名）" };
+
+  it("写明哪份词表变了、多少份在等，做完就没有", () => {
+    expect(reextractText({ rules_changed: 12, missing_model_terms: 2, changed: [person], waiting_risk: 1 })).toBe(
+      "模型词表（姓名）变过，12 份资料要重抽。1 份资料的风险在等它们。还有 2 份没用上模型词表，重抽后可能认出更多。",
+    );
+    expect(reextractText(undefined)).toBe("");
+  });
+
+  it("只是没用上词表时不写规则变过，也不写在等", () => {
+    expect(reextractText({ rules_changed: 0, missing_model_terms: 3, waiting_risk: 0 })).toBe("还有 3 份没用上模型词表，重抽后可能认出更多。");
+  });
+
+  it("找不到是哪一份时写规则", () => {
+    expect(reextractText({ rules_changed: 5, missing_model_terms: 0, waiting_risk: 0 })).toBe("规则变过，5 份资料要重抽。");
   });
 });
 

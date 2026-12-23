@@ -101,6 +101,9 @@ pub(crate) fn text(advice: &CommandAdvice) -> String {
         "extract.model_dictionary_broken" => {
             format!("{message} 撤销用 clairmap llm dictionary-revoke{project}。")
         }
+        "extract.reextract" => {
+            format!("{message} 运行 clairmap extract run --stale{project}。")
+        }
         "extract.view_mentions" => format!("clairmap mention list  # {message}"),
         "extract.retry_failed" => format!("clairmap extract run --retry-failed  # {message}"),
         "extract.view_status" => format!("clairmap extract status  # {message}"),

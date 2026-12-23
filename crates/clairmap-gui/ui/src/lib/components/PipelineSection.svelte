@@ -23,6 +23,7 @@
   import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
+  import ReextractBox from "./ReextractBox.svelte";
   import SafeText from "./SafeText.svelte";
   import type { Failure } from "../graph-source";
 
@@ -171,6 +172,7 @@
   {/if}
 </div>
 <div class="muted small">{t("pipeline.pause.session")}</div>
+<ReextractBox />
 
 {#if status}
   {#each shownSegments(status) as segment (segment.segment)}
@@ -207,7 +209,8 @@
       {#if segment.summary_pending && (segment.segment === "extract" || segment.segment === "graph")}
         <div class="muted small">{t(`pipeline.upkeep.${segment.segment}`)}</div>
       {/if}
-      {#each segment.waiting ?? [] as wait (wait.condition)}
+      <!-- 重抽提示已经写在上面，抽取段不再重复“规则已变”那一行。 -->
+      {#each (segment.waiting ?? []).filter((wait) => !(status.reextract && segment.segment === "extract" && wait.condition === "rules_changed")) as wait (wait.condition)}
         {@const action = waitAction(wait.condition)}
         {#if shown !== "disabled" || wait.condition === "llm_disabled"}
           <div class="pipe-wait">

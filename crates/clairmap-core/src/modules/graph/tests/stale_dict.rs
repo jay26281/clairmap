@@ -193,6 +193,177 @@ fn plt_019_llm_006_mixed_results_settle_or_say_what_they_wait_for() {
     assert_ne!(risk["state"], "queued", "{risk}");
 }
 
+/// 几处写的份数相同，换了词表时说明是哪一份、多少份在等，重抽以后提示消失。
+#[test]
+fn plt_019_llm_006_reextract_hint_names_the_dictionary_and_goes_away() {
+    let case = mixed();
+    case.pipeline();
+    // 命令带出的提示；没有时为空。
+    let advice = |name: &str| {
+        case.engine.take_advice();
+        case.run(name, json!({}));
+        case.engine
+            .take_advice()
+            .into_iter()
+            .find(|advice| advice.code == "extract.reextract")
+            .map(|advice| (advice.message, advice.params))
+    };
+    let hint = |name: &str| case.run(name, json!({})).get("reextract").cloned();
+    let missing = json!({"rules_changed": 0, "missing_model_terms": 1, "waiting_risk": 0});
+    assert_eq!(hint("pipeline.status"), Some(missing.clone()));
+    assert_eq!(hint("pipeline.run"), Some(missing));
+    for name in [
+        "pipeline.status",
+        "pipeline.run",
+        "finding.run",
+        "finding.list",
+    ] {
+        let (message, params) = advice(name).unwrap();
+        assert_eq!(message, "还有 1 份没用上模型词表，重抽后可能认出更多。");
+        assert_eq!(params["missing_model_terms"], 1);
+        assert!(params["project"].is_string());
+    }
+    let reasons = case.run("extract.status", json!({}))["stale_reasons"].clone();
+    assert_eq!(reasons["missing_model_terms"], 1);
+
+    // 收进新词，再交一份与旧资料有关联的。
+    let third = case.add(3);
+    case.add_term(&third, "闻人未晞");
+    // 机器忙时一次运行里风险可能一批都没轮到，跑到它不再排队为止。
+    for _ in 0..10 {
+        case.pipeline();
+        if case.segment("risk")["state"] != "queued" {
+            break;
+        }
+    }
+    let status = case.run("pipeline.status", json!({}));
+    case.show("收进新词以后");
+    let changed = &status["reextract"];
+    assert_eq!(changed["rules_changed"], 1, "{changed}");
+    assert_eq!(changed["missing_model_terms"], 2, "{changed}");
+    assert_eq!(
+        changed["changed"],
+        json!([{"id": "clairmap.model-dictionary.person", "name": "模型词表（姓名）"}])
+    );
+    let waiting = waits(&segment(&status, "risk"), "upstream_publication");
+    assert_eq!(changed["waiting_risk"], waiting, "{status}");
+    assert!(waiting > 0, "夹具须有资料在等旧资料");
+    let (message, _) = advice("finding.list").unwrap();
+    assert_eq!(
+        message,
+        format!(
+            "模型词表（姓名）变过，1 份资料要重抽，{waiting} 份资料的风险在等它们。\
+             还有 2 份没用上模型词表，重抽后可能认出更多。"
+        )
+    );
+
+    case.run("extract.run", json!({"stale": true}));
+    case.pipeline();
+    for name in ["pipeline.status", "pipeline.run"] {
+        assert_eq!(hint(name), None, "{name}");
+    }
+    for name in [
+        "pipeline.status",
+        "pipeline.run",
+        "finding.run",
+        "finding.list",
+    ] {
+        assert!(advice(name).is_none(), "{name}");
+    }
+    let risk = case.segment("risk");
+    assert_eq!(risk["done"], 3, "{risk}");
+}
+
+/// 没有过模型词表的项目改了规则，提示与原来一样，不多一句。
+#[test]
+fn plt_019_projects_without_model_terms_get_no_reextract_hint() {
+    let case = Case::new();
+    case.add(1);
+    case.pipeline();
+    case.run(
+        "rule.disable",
+        json!({"target": "clairmap.network/net.ipv4-private"}),
+    );
+    case.pipeline();
+    let status = case.run("pipeline.status", json!({}));
+    assert_eq!(waits(&segment(&status, "extract"), "rules_changed"), 1);
+    assert!(status.get("reextract").is_none(), "{status}");
+}
+
+/// 带与不带词表的结果各两份，换着次序跑，发布状态和风险编号都不变。
+#[test]
+fn plt_019_llm_006_command_order_does_not_change_publications_or_findings() {
+    let case = Case::new();
+    case.add_model();
+    let first = case.add(1);
+    case.add_term(&first, PERSON);
+    case.add(2);
+    case.run("extract.run", json!({}));
+    case.pipeline();
+    case.add(3);
+    case.add(4);
+    case.pipeline();
+    let snapshot = || {
+        let ids: std::collections::BTreeSet<_> = case.run("finding.list", json!({}))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect();
+        (case.facts(), ids, case.segment("graph")["done"].clone())
+    };
+    let before = snapshot();
+    assert_eq!(before.2, 4);
+    assert_eq!(case.stale(), 2, "夹具须两种结果各两份");
+    for order in [
+        ["pipeline.run", "extract.run", "finding.run"],
+        ["finding.run", "pipeline.run", "extract.run"],
+        ["extract.run", "finding.run", "pipeline.run"],
+    ] {
+        for command in order {
+            case.run(command, json!({}));
+            assert_eq!(snapshot(), before, "{order:?} 跑到 {command}");
+        }
+    }
+}
+
+/// 没用上词表的资料先出了风险、用户做了处置，重抽以后编号与处置都在。
+#[test]
+fn plt_019_llm_006_reextraction_keeps_findings_and_decisions() {
+    let case = mixed();
+    case.pipeline();
+    let findings = || {
+        case.run("finding.list", json!({}))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let disposition = row["disposition"].clone();
+                (row["id"].clone(), disposition, row["state"].clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    for (index, (id, ..)) in findings().into_iter().enumerate() {
+        let decision = if index % 2 == 0 {
+            json!({"id": [id], "as": "confirmed"})
+        } else {
+            json!({"id": [id], "as": "fixed", "reason": "rotated"})
+        };
+        case.run("finding.decide", decision);
+    }
+    let mut before = findings();
+    assert!(before.len() >= 2 && before.iter().all(|row| !row.1.is_null()));
+    assert_eq!(case.stale(), 1);
+    case.run("extract.run", json!({"stale": true}));
+    case.pipeline();
+    assert_eq!(case.stale(), 0);
+    let mut after = findings();
+    for rows in [&mut before, &mut after] {
+        rows.sort_by_key(|row| row.0.to_string());
+    }
+    assert_eq!(after, before);
+}
+
 /// 新交的资料没用上词表，其中的明文口令仍要马上报出来，已有的那份也不能因此停住。
 #[test]
 fn plt_019_llm_006_new_document_reports_risks_beside_dictionary_results() {

@@ -22,6 +22,7 @@ use clairmap_contracts::llm_cmd::{
     LlmModelDictionaryList, LlmModelDictionaryTerm, LlmModelDictionaryUnknownSources,
 };
 use clairmap_contracts::ontology::EntityType;
+use clairmap_contracts::pipeline::ChangedRuleSource;
 use clairmap_contracts::rule_cmd::{
     DictImportResult, DictList, DictRemoveResult, DictRow, DictScope, PackIssue, PackIssueCode,
 };
@@ -1031,6 +1032,29 @@ pub(crate) fn has_model_dictionary(project: &Query<'_>) -> Result<bool, SqlError
         }
     }
     Ok(false)
+}
+
+/// 在这一时刻之后变过的词典、规则包与规则，模型词表另给名称。
+pub(crate) fn changed_since(
+    project: &Query<'_>,
+    global: &Query<'_>,
+    hlc: i64,
+) -> Result<Vec<ChangedRuleSource>, SqlError> {
+    Ok(store::project_dicts_changed_since(project, hlc)?
+        .into_iter()
+        .chain(store::global_rules_changed_since(global, hlc)?)
+        .filter(|id| id != MODEL_REVOKED_ID)
+        .map(|id| {
+            let name = MODEL_DICTIONARIES
+                .iter()
+                .find(|(_, model, _)| *model == id)
+                .map(|(_, _, name)| {
+                    let kind = name.rsplit('：').next().unwrap_or_default();
+                    format!("模型词表（{kind}）")
+                });
+            ChangedRuleSource { id, name }
+        })
+        .collect())
 }
 
 /// 收词会改写词表，先确认现有的读得出来，免得用新词盖掉读不出的旧词。

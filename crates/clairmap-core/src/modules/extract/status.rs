@@ -12,6 +12,7 @@ use clairmap_contracts::extract_cmd::{
 };
 use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention, MentionPart};
 use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
+use clairmap_contracts::pipeline::ReextractHint;
 
 use super::projection::{SensitiveSpans, document_spans, parts};
 use super::rule_version::{FingerprintUse, cached_fingerprint};
@@ -703,10 +704,15 @@ pub(crate) fn count_pipeline_rules_changed(
             stale.push(fingerprint);
         }
     }
-    if stale.is_empty() {
+    count_completed(view, &stale)
+}
+
+/// 按这些指纹抽完、没在排队重抽的资料数。
+fn count_completed(view: &Query<'_>, fingerprints: &[String]) -> Result<u64, SqlError> {
+    if fingerprints.is_empty() {
         return Ok(0);
     }
-    let fingerprints = serde_json::to_string(&stale).map_err(|_| SqlError::row_shape(0))?;
+    let fingerprints = serde_json::to_string(fingerprints).map_err(|_| SqlError::row_shape(0))?;
     const PAGE: u32 = 512;
     let mut after = String::new();
     let mut count = 0;
@@ -722,6 +728,38 @@ pub(crate) fn count_pipeline_rules_changed(
         after.clone_from(last);
     }
     Ok(count)
+}
+
+/// 重抽可以改善什么。`valid` 是已证明的有效指纹，用户重抽所用的在最前，`rules_changed` 按同一组
+/// 指纹数出。模型词表从没生效过的项目返回空，提示与没有词表功能时一样。
+pub(crate) fn reextract_hint(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    valid: &[String],
+    rules_changed: u64,
+) -> Result<Option<ReextractHint>, SqlError> {
+    let missing = count_completed(view, valid.get(1..).unwrap_or_default())?;
+    if rules_changed + missing == 0 {
+        return Ok(None);
+    }
+    let changed = if rules_changed == 0 {
+        Vec::new()
+    } else {
+        let valid = serde_json::to_string(valid).map_err(|_| SqlError::row_shape(0))?;
+        store::oldest_extraction_outside(view, &valid)?.map_or_else(
+            || Ok(Vec::new()),
+            |hlc| super::dict::changed_since(view, global, hlc),
+        )?
+    };
+    if !super::has_model_dictionary(view)? && !changed.iter().any(|source| source.name.is_some()) {
+        return Ok(None);
+    }
+    Ok(Some(ReextractHint {
+        rules_changed,
+        missing_model_terms: missing,
+        changed,
+        waiting_risk: 0,
+    }))
 }
 
 fn fingerprint_current(

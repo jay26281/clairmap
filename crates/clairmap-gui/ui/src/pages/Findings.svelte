@@ -5,6 +5,7 @@
   import { onDestroy, untrack } from "svelte";
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import ReextractBox from "../lib/components/ReextractBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
   import type { DocDetail, DocLocate } from "../lib/commands";
   import { confidenceText } from "../lib/confidence";
@@ -640,6 +641,7 @@
         {#if runResume && resumeOffered(coverage, running)}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("resume")}>{t("findings.run.resume")}</button></div>{/if}
       </div>
     {/if}
+    <ReextractBox />
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
     {/if}
