@@ -59,8 +59,22 @@ impl Case {
         assert_eq!(added, 1);
     }
 
+    /// 跑流水线，到图谱与风险都不再排队为止。两段按时间切片，机器忙时一次运行可能轮不完。
     fn pipeline(&self) -> Value {
-        self.run("pipeline.run", json!({}))
+        for _ in 0..20 {
+            let data = self.run("pipeline.run", json!({}));
+            let status = self.run("pipeline.status", json!({}));
+            if ["graph", "risk"]
+                .iter()
+                .all(|name| segment(&status, name)["state"] != "queued")
+            {
+                return data;
+            }
+        }
+        panic!(
+            "跑了 20 次仍在排队：{}",
+            self.run("pipeline.status", json!({}))
+        );
     }
 
     fn segment(&self, name: &str) -> Value {
@@ -229,13 +243,7 @@ fn plt_019_llm_006_reextract_hint_names_the_dictionary_and_goes_away() {
     // 收进新词，再交一份与旧资料有关联的。
     let third = case.add(3);
     case.add_term(&third, "闻人未晞");
-    // 机器忙时一次运行里风险可能一批都没轮到，跑到它不再排队为止。
-    for _ in 0..10 {
-        case.pipeline();
-        if case.segment("risk")["state"] != "queued" {
-            break;
-        }
-    }
+    case.pipeline();
     let status = case.run("pipeline.status", json!({}));
     case.show("收进新词以后");
     let changed = &status["reextract"];
