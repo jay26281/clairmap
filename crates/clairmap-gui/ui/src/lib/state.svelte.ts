@@ -1,7 +1,7 @@
 // 界面的全局状态：路由与历史、项目、命令清单（能力发现）、浮层、提示、遮挡模式、待导入的路径、长操作与活动。
 // 长操作（导入、解析）的状态放在这里而不是页面里，切换页面时不丢。
 
-import { lossOf, mergeLoss, type RegisteredLoss } from "./registered";
+import { heldAfter, lossOf, mergeLoss, type RegisteredLoss } from "./registered";
 import {
   COMMANDS,
   run,
@@ -515,9 +515,10 @@ export const registeredView = $state({ projectId: null as string | null, loss: n
  * 任何命令（含后台推进）的结果里带了 `registered_loss`：失效了的给一条不自动消失的提示，点开看怎么重新登记；
  * 用户自己点出来的命令留下了资料时，直接打开名单等他确认。
  */
-function showRegistered(outcome: Outcome<unknown>, epoch: number, projectId: string | null, background: boolean): void {
+function showRegistered(name: CommandName, params: object, outcome: Outcome<unknown>, epoch: number, projectId: string | null, background: boolean): void {
   const loss = lossOf(outcome.data);
-  if (!loss) {
+  // 只列名单的查询由名单自己处理，不弹出来。
+  if (!loss || (params as { list_registered?: boolean }).list_registered) {
     return;
   }
   if (epoch !== projectEpoch) {
@@ -526,9 +527,10 @@ function showRegistered(outcome: Outcome<unknown>, epoch: number, projectId: str
     }
     return;
   }
-  // 新名单顶掉旧名单；失效了的还没看过就并在一起。
-  const unseen = registeredView.projectId === projectId && registeredView.loss && !registeredView.seen ? { ...registeredView.loss, held: undefined } : null;
-  registeredView.loss = mergeLoss(unseen, loss);
+  // 失效了的还没看过就并在一起；留着没做的，新结果没提就还留着。
+  const before = registeredView.projectId === projectId ? registeredView.loss : null;
+  const merged = mergeLoss(before && !registeredView.seen ? { ...before, held: undefined } : null, loss);
+  registeredView.loss = { ...merged, held: heldAfter(before?.held, loss.held, name === "doc.reparse") };
   registeredView.projectId = projectId;
   registeredView.seen = false;
   if (loss.held && !background) {
@@ -707,7 +709,7 @@ async function callWith<T>(name: CommandName, params: object, token: string | un
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome, epoch, projectId);
-  showRegistered(outcome, epoch, projectId, background);
+  showRegistered(name, params, outcome, epoch, projectId, background);
   done();
   return outcome;
 }
@@ -738,7 +740,7 @@ export async function callWithPassword<T>(name: CommandName, params: object, pas
     outcome = channelError<T>();
   }
   pushCoreNotices(outcome, epoch, projectId);
-  showRegistered(outcome, epoch, projectId, false);
+  showRegistered(name, params, outcome, epoch, projectId, false);
   done();
   return outcome;
 }

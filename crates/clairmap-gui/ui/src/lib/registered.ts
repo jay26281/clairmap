@@ -18,7 +18,10 @@ export interface RegisteredImpact {
   /** 资料里的文字，不可信，只经 SafeText 显示。 */
   name?: string;
   state: string;
+  /** 事前的名单里按只做这一份算。 */
   impact: "retired" | "partial";
+  /** 和名单里其余资料一起做时的影响；与只做这一份相同则没有。 */
+  together?: "retired" | "partial";
   documents: string[];
   needs_ocr?: boolean;
   next?: RegisteredNext[];
@@ -31,15 +34,19 @@ export interface HeldDocument {
   read_as?: ReadAs;
   entities: RegisteredImpact[];
   omitted?: number;
+  /** 只做这一份的代号；现在不能确认的没有。 */
+  confirmation?: string;
 }
 
 export interface RegisteredHold {
-  reason: "registered_entities";
+  reason: "registered_entities" | "ocr_unavailable";
   documents: number;
   entities: number;
+  /** 全部一起做会整个失效的个数。 */
+  retired?: number;
   items: HeldDocument[];
   omitted?: number;
-  /** 名单代号：确认时带回去，名单变过核心就不做、重新列出来。 */
+  /** 整张名单一起做的代号：确认时带回去，名单变过核心就不做、重新列出来。只能逐份做的没有。 */
   confirmation?: string;
 }
 
@@ -47,6 +54,8 @@ export interface RegisteredLoss {
   total: number;
   entities: RegisteredImpact[];
   omitted?: number;
+  /** 所在项目：照抄的命令带上它。 */
+  project?: string;
   held?: RegisteredHold;
 }
 
@@ -70,24 +79,62 @@ export function mergeLoss(before: RegisteredLoss | null, next: RegisteredLoss): 
     total: before.total + next.total,
     entities: [...before.entities, ...next.entities],
     omitted: (before.omitted ?? 0) + (next.omitted ?? 0),
+    ...(next.project ?? before.project ? { project: next.project ?? before.project } : {}),
     ...(next.held ?? before.held ? { held: next.held ?? before.held } : {}),
   };
 }
 
+/**
+ * 名单里的一份换成新列出来的，或做完了拿掉（`next` 为空）。其余几份留着；整批的个数与代号按旧名单算的，不再给。
+ * 一份都不剩时为 undefined。
+ */
+export function replaceHeld(held: RegisteredHold, document: string, next?: HeldDocument): RegisteredHold | undefined {
+  const items = held.items.flatMap((item) => (item.document_id === document ? (next ? [next] : []) : [item]));
+  const documents = held.documents - (held.items.length - items.length);
+  if (documents <= 0) {
+    return undefined;
+  }
+  const listed = new Set(items.flatMap((item) => item.entities.map((impact) => impact.entity_id))).size;
+  const partly = (held.omitted ?? 0) > 0 || items.some((item) => (item.omitted ?? 0) > 0);
+  return {
+    reason: held.reason,
+    documents,
+    entities: partly ? held.entities : listed,
+    items: items.map((item) => ({ ...item, entities: item.entities.map(({ together: _, ...impact }) => impact) })),
+    ...(held.omitted ? { omitted: held.omitted } : {}),
+  };
+}
+
+/**
+ * 一条命令的结果之后，留着没做的名单是什么。结果里没写的不等于没有了：后台推进、逐份确认都只说自己那一段。
+ * 单份重新解析只换它自己那一份；批量的给的是整张新名单。
+ */
+export function heldAfter(before: RegisteredHold | undefined, next: RegisteredHold | undefined, single: boolean): RegisteredHold | undefined {
+  if (!next || !before) {
+    return next ?? before;
+  }
+  const item = next.items[0];
+  if (single && item && before.items.length > 1 && before.items.some((entry) => entry.document_id === item.document_id)) {
+    return replaceHeld(before, item.document_id, item);
+  }
+  return next;
+}
+
 /** 接回一处登记要照抄的命令；桌面还没有登记的入口。 */
-export function nextCommands(impact: RegisteredImpact, next: RegisteredNext): string[] {
+export function nextCommands(impact: RegisteredImpact, next: RegisteredNext, project?: string): string[] {
+  const at = project ? ` --project ${project}` : "";
   const doc = next.document_id ?? "";
-  const merge = impact.impact === "partial" ? [`clairmap entity merge ${impact.entity_id} <新登记的实体 ID>`] : [];
+  const merge = impact.impact === "partial" ? [`clairmap entity merge ${impact.entity_id} <新登记的实体 ID>${at}`] : [];
   switch (next.action) {
     case "reextract":
     case "unrecognized":
-      return [`clairmap extract run --doc ${doc}`];
+      return [`clairmap extract run --doc ${doc}${at}`];
     case "register":
-      return [`clairmap entity create ${next.mention_id ?? ""}`, ...merge];
+      return [`clairmap entity create ${next.mention_id ?? ""}${at}`, ...merge];
     case "enable_ocr":
-      return ["clairmap config set ocr.enabled true", "clairmap parse run --ocr-pending", `clairmap mention list --doc ${doc}`];
+      return ["clairmap config set ocr.enabled true", `clairmap parse run --ocr-pending${at}`, `clairmap mention list --doc ${doc}${at}`];
     case "find":
-      return [`clairmap mention list --doc ${doc}`, "clairmap entity create <提及 ID>", ...merge];
+      return [`clairmap mention list --doc ${doc}${at}`, `clairmap entity create <提及 ID>${at}`, ...merge];
     default:
       return [];
   }

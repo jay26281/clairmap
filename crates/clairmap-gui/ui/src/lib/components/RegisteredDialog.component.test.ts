@@ -6,10 +6,11 @@ const mocks = vi.hoisted(() => ({
   call: vi.fn(),
   closeOverlay: vi.fn(),
   startParse: vi.fn(),
+  app: { currentId: "project" as string, job: null },
   registeredView: { projectId: "project", loss: null as unknown, seen: false },
 }));
 vi.mock("../state.svelte", () => ({
-  app: { currentId: "project", job: null },
+  app: mocks.app,
   call: mocks.call,
   closeOverlay: mocks.closeOverlay,
   currentRules: () => ({ names: [], content: [] }),
@@ -29,10 +30,12 @@ const held = (documents: string[]) => ({
     reason: "registered_entities",
     documents: documents.length,
     entities: documents.length,
+    retired: 1,
     confirmation: "0123456789abcdef",
     items: documents.map((id, at) => ({
       document_id: id,
       name: `${id}.txt`,
+      confirmation: `code_${id}`,
       entities: [{ entity_id: `ent_${at}`, name: "林知遥", state: "confirmed", impact: at === 0 ? "retired" : "partial", documents: [id] }],
     })),
   },
@@ -45,7 +48,11 @@ function buttons(root: Node, text: string): HTMLElement[] {
   ]);
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.app.currentId = "project";
+  mocks.registeredView.projectId = "project";
+});
 
 // REQ: EXT-010, NTE-003
 test("重新解析前列出会失效的实体；取消什么都不做，确认时带回名单代号", async () => {
@@ -61,7 +68,7 @@ test("重新解析前列出会失效的实体；取消什么都不做，确认�
   expect(mocks.call).not.toHaveBeenCalled();
   buttons(target, "仍要重新解析这一份")[0]!.click();
   await tick();
-  expect(mocks.call).toHaveBeenCalledWith("doc.reparse", { document: "doc_1", registered_confirmation: "0123456789abcdef", project: "project" });
+  expect(mocks.call).toHaveBeenCalledWith("doc.reparse", { document: "doc_1", registered_confirmation: "code_doc_1", project: "project" });
   await unmount(component);
 });
 
@@ -77,7 +84,7 @@ test("改读法留下的资料写明要改成什么，确认时把读法带回�
     expect(target.textContent).toContain(text);
     buttons(target, "仍要重新解析这一份")[0]!.click();
     await tick();
-    expect(mocks.call).toHaveBeenLastCalledWith("doc.reparse", { document: "doc_1", read_as: readAs, registered_confirmation: "0123456789abcdef", project: "project" });
+    expect(mocks.call).toHaveBeenLastCalledWith("doc.reparse", { document: "doc_1", read_as: readAs, registered_confirmation: "code_doc_1", project: "project" });
     await unmount(component);
   }
 });
@@ -94,5 +101,104 @@ test("整批照做要先看到一共影响几个，带名单代号；逐份只�
   expect(all!.textContent).toContain("影响 2 个实体");
   all!.click();
   expect(mocks.startParse).toHaveBeenCalledWith({ ocr_pending: true, invalidate_registered: true, registered_confirmation: "0123456789abcdef" });
+  await unmount(component);
+});
+
+const flush = async (): Promise<void> => {
+  for (let at = 0; at < 12; at += 1) {
+    await tick();
+  }
+};
+
+// REQ: EXT-010, NTE-003
+test("逐份确认带那一份自己的代号；做完一份，其余几份重新列，影响与代号都换成新的", async () => {
+  mocks.registeredView.loss = held(["doc_1", "doc_2"]);
+  const relisted = held(["doc_2"]);
+  relisted.held.items[0]!.confirmation = "code_new";
+  mocks.call.mockImplementation((_name: string, params: { list_registered?: boolean }) =>
+    Promise.resolve({ ok: true, notices: [], suggestions: [], ...(params.list_registered ? { data: { registered_loss: relisted } } : {}) }));
+  let target = document.createElement("div");
+  let component = mount(RegisteredDialog, { target });
+  await tick();
+  buttons(target, "仍要重新解析这一份")[0]!.click();
+  await flush();
+  expect(mocks.call.mock.calls).toEqual([
+    ["doc.reparse", { document: "doc_1", registered_confirmation: "code_doc_1", project: "project" }],
+    ["doc.reparse", { document: "doc_2", list_registered: true, project: "project" }],
+  ]);
+  const left = (mocks.registeredView.loss as unknown as typeof relisted).held;
+  expect(left.items.map((item) => [item.document_id, item.confirmation, item.entities[0]!.impact])).toEqual([["doc_2", "code_new", "retired"]]);
+  expect(left.confirmation).toBeUndefined();
+  expect(mocks.closeOverlay).not.toHaveBeenCalled();
+  await unmount(component);
+  // 名单换成新的之后，再确认用的是新代号。
+  target = document.createElement("div");
+  component = mount(RegisteredDialog, { target });
+  await tick();
+  expect(target.textContent).toContain("会整个失效");
+  buttons(target, "仍要重新解析这一份")[0]!.click();
+  await tick();
+  expect(mocks.call).toHaveBeenLastCalledWith("doc.reparse", { document: "doc_2", registered_confirmation: "code_new", project: "project" });
+  await unmount(component);
+});
+
+// REQ: EXT-010, NTE-003
+test("同一个人在两份上：写明只做一份还在、一起做整个失效", async () => {
+  const loss = held(["doc_1", "doc_2"]);
+  for (const item of loss.held.items) {
+    Object.assign(item.entities[0]!, { impact: "partial", together: "retired" });
+  }
+  mocks.registeredView.loss = loss;
+  const target = document.createElement("div");
+  const component = mount(RegisteredDialog, { target });
+  await tick();
+  expect(target.textContent).toContain("全部一起做，其中 1 个会整个失效");
+  expect(target.textContent).toContain("只做这一份还在");
+  expect(target.textContent).toContain("和其余的一起做会整个失效");
+  await unmount(component);
+});
+
+// REQ: EXT-010
+test("等命令回来时换了项目或关了名单：不关别人的浮层，也不动别的项目的名单", async () => {
+  for (const leave of ["project", "close"] as const) {
+    vi.clearAllMocks();
+    mocks.app.currentId = "project";
+    mocks.registeredView.projectId = "project";
+    mocks.registeredView.loss = held(["doc_1"]);
+    let answer: (value: unknown) => void = () => {};
+    mocks.call.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const target = document.createElement("div");
+    const component = mount(RegisteredDialog, { target });
+    await tick();
+    buttons(target, "仍要重新解析这一份")[0]!.click();
+    await tick();
+    const other = held(["doc_9"]);
+    if (leave === "project") {
+      mocks.app.currentId = "other";
+      mocks.registeredView.projectId = "other";
+      mocks.registeredView.loss = other;
+    } else {
+      await unmount(component);
+    }
+    answer({ ok: true, notices: [], suggestions: [] });
+    await flush();
+    expect(mocks.closeOverlay).not.toHaveBeenCalled();
+    if (leave === "project") {
+      expect(mocks.registeredView.loss).toEqual(other);
+      expect(mocks.call).toHaveBeenCalledOnce();
+      await unmount(component);
+    }
+  }
+});
+
+// REQ: PRS-009
+test("没有识别模型时写明先装模型，不给确认的按钮", async () => {
+  const loss = held(["doc_1", "doc_2"]);
+  mocks.registeredView.loss = { ...loss, held: { ...loss.held, reason: "ocr_unavailable", confirmation: undefined, items: loss.held.items.map((item) => ({ ...item, confirmation: undefined })) } };
+  const target = document.createElement("div");
+  const component = mount(RegisteredDialog, { target });
+  await tick();
+  expect(target.textContent).toContain("先装好模型");
+  expect(buttons(target, "重新解析")).toEqual([]);
   await unmount(component);
 });

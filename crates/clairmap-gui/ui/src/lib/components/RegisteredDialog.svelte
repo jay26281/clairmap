@@ -3,7 +3,7 @@
   // 名单与代号都来自核心；名单在这期间变过，核心不做并给出新名单，这里换成新的再问一次。
   import { onDestroy } from "svelte";
   import { label, t } from "../i18n";
-  import { nextCommands, type HeldDocument } from "../registered";
+  import { lossOf, nextCommands, replaceHeld, type HeldDocument } from "../registered";
   import { app, call, closeOverlay, projectArchived, pushNotice, refreshStats, registerOnly, registeredView, startParse, withProject } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Overlay from "./Overlay.svelte";
@@ -17,48 +17,90 @@
 
   let busy = $state(false);
   let error = $state<Failure>(null);
+  let open = true;
+  onDestroy(() => {
+    open = false;
+  });
 
   const loss = $derived(registeredView.projectId === app.currentId ? registeredView.loss : null);
   const held = $derived(loss?.held);
-  /** 只有一份时用整张名单的代号：看过之后又登记了别人，核心会重新列出来。 */
-  const single = $derived(held?.documents === 1 && held.items.length === 1);
+
+  /** 等命令回来的这段时间里，用户可能换了项目：那时名单与浮层都是别人的，不动。 */
+  function mine(project: string | null): boolean {
+    return app.currentId === project && registeredView.projectId === project;
+  }
+
+  function replace(document: string, next?: HeldDocument): void {
+    const current = registeredView.loss;
+    if (current?.held) {
+      registeredView.loss = { ...current, held: replaceHeld(current.held, document, next) };
+    }
+  }
 
   async function one(item: HeldDocument): Promise<void> {
+    if (!item.confirmation) {
+      return;
+    }
+    const project = app.currentId;
     busy = true;
     error = null;
+    // 带这一份自己的代号：看过之后影响变了，核心不做、重新列出来，名单换成新的再问。
     const outcome = await call("doc.reparse", withProject({
       document: item.document_id,
       ...(item.read_as ? { read_as: item.read_as } : {}),
-      ...(single && held?.confirmation ? { registered_confirmation: held.confirmation } : { invalidate_registered: true }),
+      registered_confirmation: item.confirmation,
       ...registerOnly("doc.reparse"),
     }));
-    busy = false;
     if (!outcome.ok) {
+      busy = false;
       error = outcome.error ?? null;
       return;
     }
-    pushNotice(t("docs.reparse.queued"), { sticky: false });
-    const left = held?.items.filter((entry) => entry.document_id !== item.document_id) ?? [];
-    if (held && left.length > 0) {
-      // 名单变了，整批的代号作废；其余的仍可逐份做。
-      registeredView.loss = { ...loss!, held: { ...held, items: left, documents: held.documents - 1, confirmation: undefined } };
-    } else {
+    pushNotice(t("docs.reparse.queued"), { sticky: false, projectId: project });
+    if (mine(project)) {
+      replace(item.document_id);
+      await refresh(project);
+    }
+    busy = false;
+    if (open && mine(project) && !registeredView.loss?.held && !registeredView.loss?.total) {
       registeredView.loss = null;
       closeOverlay();
     }
     await refreshStats();
   }
 
+  /** 做完一份，同一个人在别的资料上的“还在”可能不再成立：其余几份重新列一遍，代号也换新的。 */
+  async function refresh(project: string | null): Promise<void> {
+    for (const item of registeredView.loss?.held?.items ?? []) {
+      const outcome = await call("doc.reparse", withProject({
+        document: item.document_id,
+        ...(item.read_as ? { read_as: item.read_as } : {}),
+        list_registered: true,
+      }));
+      if (!mine(project)) {
+        return;
+      }
+      const next = lossOf(outcome.data)?.held?.items[0];
+      if (next) {
+        replace(item.document_id, next);
+      }
+    }
+  }
+
   async function all(): Promise<void> {
     if (!held?.confirmation) {
       return;
     }
+    const project = app.currentId;
     busy = true;
     error = null;
     const outcome = await startParse({ ocr_pending: true, invalidate_registered: true, registered_confirmation: held.confirmation });
     busy = false;
     if (outcome && !outcome.ok) {
       error = outcome.error ?? null;
+    } else if (outcome && mine(project) && registeredView.loss) {
+      // 整批都做了，名单上没有剩下的。
+      registeredView.loss = { ...registeredView.loss, held: undefined };
     }
   }
 </script>
@@ -67,6 +109,8 @@
   <ErrorBox {error} />
   {#if held}
     <p>{t("registered.held", { documents: held.documents, entities: held.entities })}</p>
+    {#if held.documents > 1 && held.retired !== undefined}<p>{t("registered.held.together", { retired: held.retired })}</p>{/if}
+    {#if held.reason === "ocr_unavailable"}<p>{t("registered.no_model")}</p>{/if}
     {#each held.items as item (item.document_id)}
       <div class="box">
         <strong>{#if item.name}<SafeText value={item.name} />{:else}<span class="mono">{item.document_id}</span>{/if}</strong>
@@ -74,13 +118,15 @@
         <ul>
           {#each item.entities as impact (impact.entity_id)}
             <li>
-              <SafeText value={impact.name ?? impact.entity_id} /> · {t(`registered.will.${impact.impact}`)}
+              <SafeText value={impact.name ?? impact.entity_id} /> · {t(`registered.will.${impact.impact === "partial" && impact.together === "retired" ? "together" : impact.impact}`)}
               {#if impact.needs_ocr}<div class="muted small">{t("registered.needs_ocr")}</div>{/if}
             </li>
           {/each}
         </ul>
         {#if item.omitted}<div class="muted small">{t("registered.omitted", { count: item.omitted })}</div>{/if}
-        <button type="button" class="sm danger" disabled={busy || projectArchived()} onclick={() => one(item)}>{t("registered.reparse.one")}</button>
+        {#if item.confirmation}
+          <button type="button" class="sm danger" disabled={busy || projectArchived()} onclick={() => one(item)}>{t("registered.reparse.one")}</button>
+        {/if}
       </div>
     {/each}
     {#if held.omitted}<div class="muted small">{t("registered.omitted.documents", { count: held.omitted })}</div>{/if}
@@ -101,7 +147,7 @@
         <div class="muted small mono">{impact.entity_id}</div>
         {#each impact.next ?? [] as next, at (at)}
           <div>{label("registered.next", next.action)}{#if next.moved}{t("registered.moved")}{/if}</div>
-          {#each nextCommands(impact, next) as command (command)}
+          {#each nextCommands(impact, next, loss.project) as command (command)}
             <div class="mono small">{command}</div>
           {/each}
         {/each}

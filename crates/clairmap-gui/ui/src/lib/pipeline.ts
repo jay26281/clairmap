@@ -22,7 +22,9 @@ export type WaitCondition =
   | "llm_untested"
   | "backfill_required"
   | "rules_changed"
-  | "registered_entities";
+  | "registered_entities"
+  | "registered_ocr_disabled"
+  | "registered_ocr_unavailable";
 
 export interface ReasonCount {
   reason: string;
@@ -193,6 +195,8 @@ export interface Overall {
   active: boolean;
   /** 等用户同意才开始的资料数（规则变更待重抽、升级后待回填）：核心把它们算作已追平，界面单独提示。 */
   consent: number;
+  /** 上面有人工登记、还没补做文字识别的资料数，而识别现在做不了：眼下没有要同意的，但也不能写“已全部处理完”。没有时不带。 */
+  unread?: number;
   /**
    * 计数都已追平、只在做收尾整理的段（导航摘要或图谱总览统计补齐中的 `summary_pending`，检索索引补建时的扫描）：
    * 这时不写“处理中 N / N”，按段写在做什么。有段还有待办时为空。
@@ -221,6 +225,7 @@ export function overall(status: PipelineStatus): Overall {
   let total = 0;
   let failed = 0;
   let consent = 0;
+  let unread = 0;
   // 顶栏的数字只数面板上画出来的段（R1-1，`claude/gui-risk-stage` 合入时去掉）；是否在做（active）照核心的 caught_up。
   const segments = shownSegments(status);
   for (const segment of segments) {
@@ -230,7 +235,8 @@ export function overall(status: PipelineStatus): Overall {
     done += segment.done;
     total += segment.total;
     failed += segment.failed;
-    consent += (segment.waiting ?? []).filter((wait) => CONSENT_WAITS.includes(wait.condition)).reduce((sum, wait) => sum + wait.count, 0);
+    consent += countOf(segment, CONSENT_WAITS);
+    unread += countOf(segment, UNREAD_WAITS);
   }
   const busy = segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
   const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
@@ -238,7 +244,11 @@ export function overall(status: PipelineStatus): Overall {
   if (status.unpublished && !status.caught_up && !working) {
     return { done, total, failed, active: false, consent, upkeep, held: true };
   }
-  return { done, total, failed, active: !status.caught_up, consent, upkeep };
+  return { done, total, failed, active: !status.caught_up, consent, upkeep, ...(unread > 0 ? { unread } : {}) };
+}
+
+function countOf(segment: SegmentStatus, conditions: readonly WaitCondition[]): number {
+  return (segment.waiting ?? []).filter((wait) => conditions.includes(wait.condition)).reduce((sum, wait) => sum + wait.count, 0);
 }
 
 /** 没有待办、却还在推进的段：摘要待补齐，或核心报运行中 / 排队中（检索索引补建时的扫描）。 */
@@ -262,11 +272,17 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   if (total.consent > 0) {
     return { key: "pipeline.consent", vars: { count: total.consent.toLocaleString() } };
   }
+  if (total.unread && !total.held) {
+    return { key: "pipeline.unread", vars: { count: total.unread.toLocaleString() } };
+  }
   return { key: total.held ? "pipeline.held" : "pipeline.caught_up", vars: {} };
 }
 
 /** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`；补做识别会让人工登记的实体失效的，逐份确认。 */
 const CONSENT_WAITS: readonly WaitCondition[] = ["rules_changed", "backfill_required", "registered_entities"];
+
+/** 识别关着或没有模型时，同样的资料没有要确认的。 */
+const UNREAD_WAITS: readonly WaitCondition[] = ["registered_ocr_disabled", "registered_ocr_unavailable"];
 
 /** 规则变更后待重抽的资料数（抽取段的 `rules_changed`）；没有时为 0。实体页与图谱页据此说明浏览的是上次规则的结果。 */
 export function rulesChanged(status: PipelineStatus | null): number {
@@ -342,6 +358,8 @@ export function waitAction(condition: WaitCondition): WaitAction {
     case "held":
       return "held";
     case "sandbox_unavailable":
+    case "registered_ocr_disabled":
+    case "registered_ocr_unavailable":
       return "doctor";
     case "backfill_required":
       return "backfill";
