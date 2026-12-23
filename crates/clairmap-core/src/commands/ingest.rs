@@ -976,6 +976,15 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
         super::runtime_log::RuntimeLog::new(runtime.locations.data_dir.path.clone(), config.log);
     let no_parse = params.no_parse;
     let no_ocr = params.no_ocr;
+    // 回执里重新导入的命令要带上同样的接续选项（D201）。
+    let mut follow = match (no_parse, params.until) {
+        (true, _) => " --no-parse".to_string(),
+        (false, Some(until)) => super::parse::until_option(until),
+        (false, None) => String::new(),
+    };
+    if no_ocr {
+        follow.push_str(" --no-ocr");
+    }
     let mut request = import_request(&runtime, &session, params, config.import);
     if let Some(access) = &engine.mcp_access {
         request.allowed_roots = Some(access.roots.iter().map(std::path::PathBuf::from).collect());
@@ -1000,6 +1009,8 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
                     },
                 )
             };
+            let mut outcome = outcome;
+            fill_read_as(&session, &mut outcome.report, &follow)?;
             let mut reply = import_reply(outcome, parsed, masked);
             if let Some(report) = &mut reply.data {
                 report.pipeline = pipeline;
@@ -1044,6 +1055,7 @@ pub(crate) fn mcp_upload(
         bytes,
         params.source.as_deref(),
         params.on_duplicate.unwrap_or(config.import.on_duplicate),
+        params.read_as,
     )
     .map_err(ingest_error)?;
     drop(lock);
@@ -1058,6 +1070,7 @@ pub(crate) fn mcp_upload(
             parse_limit: None,
         },
     );
+    fill_read_as(&session, &mut report, "")?;
     super::log::checkpoint_global_chain(engine);
     Ok(report)
 }
@@ -1105,6 +1118,22 @@ fn import_reply(
     Reply::failed(report, error)
 }
 
+/// 读法的汇总与逐条回执（D201）：接续解析之后再算，按关联任务的实际结果说。
+fn fill_read_as(
+    session: &ProjectSession,
+    report: &mut ImportReport,
+    follow: &str,
+) -> Result<(), CommandError> {
+    let context = ingest::read_as_report::CommandContext {
+        project: &session.id,
+        follow,
+    };
+    session
+        .db
+        .read(|view| ingest::read_as_report::fill(view, report, &context))
+        .map_err(|error| ingest_error(error.into()))
+}
+
 fn batch_list(engine: &Engine, params: &BatchListParams) -> Result<BatchList, CommandError> {
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
     let masked = display_mask(engine, &runtime, &session, false)?;
@@ -1121,6 +1150,7 @@ fn batch_show(engine: &Engine, params: &BatchShowParams) -> Result<ImportReport,
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
     let masked = display_mask(engine, &runtime, &session, false)?;
     let mut report = ingest::batch_report(&session, params).map_err(ingest_error)?;
+    fill_read_as(&session, &mut report, "")?;
     if masked {
         mask_import_report(&mut report);
     }
@@ -1324,6 +1354,10 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
         .map_err(|error| {
             CommandError::new(ErrorCode::Internal, format!("项目库操作失败：{error}"))
         })?;
+    detail.read_as = session
+        .db
+        .read(|view| ingest::read_as_report::document(view, document))
+        .map_err(|error| ingest_error(error.into()))?;
     if masked {
         mask_document_summary(&mut detail.document);
         if let Some(entry) = &mut detail.first_provenance {
@@ -1418,9 +1452,18 @@ pub(super) fn mask_duplicate(duplicate: &mut DuplicateInfo) {
 
 fn mask_import_report(report: &mut ImportReport) {
     mask_batch_info(&mut report.batch);
+    if let Some(read_as) = &mut report.read_as {
+        read_as.undo_command = None;
+    }
     for item in &mut report.items {
         mask_text(&mut item.path);
         item.path_raw_b64 = None;
+        // 重新导入的命令带着资料路径，遮挡之后没法照抄，不给；逐份重解析的命令只有 ID。
+        if let Some(read_as) = &mut item.read_as {
+            read_as
+                .command
+                .take_if(|command| command.starts_with("clairmap import "));
+        }
         if let Some(duplicate) = &mut item.duplicate_of {
             mask_duplicate(duplicate);
         }

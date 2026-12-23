@@ -79,6 +79,8 @@ pub(crate) struct InputSpec {
     pub(crate) format_hint: Option<String>,
     /// 文件名里真实的扩展名，填 IR 的声明扩展名（D201）；没有用户指定时与 `format_hint` 相同。
     pub(crate) declared_extension: Option<String>,
+    /// 用户指定按表格读（D201）：派发时的快照，成功提交时记进结果行。
+    pub(crate) read_as_table: bool,
     /// 按扩展名查种类声明选定的 worker 种类（查不到用登记的缺省种类 `text`，D51 第 3 点）。
     pub(crate) worker_kind: WorkerKind,
     /// 该种类是不是容器类（可以回传子文件）；非容器类的 `max_children` 为 0。
@@ -300,6 +302,8 @@ pub(crate) struct DispatcherLane<'v, 'r, D> {
     password_ids: HashMap<String, Vec<Option<String>>>,
     /// 每个已取回结果的任务的 `done.password_index`（`next` 记下，`commit` / `commit_blocked` 读）。
     password_index: HashMap<String, Option<u32>>,
+    /// 每个已派发任务是不是按用户指定的表格读的（D201）。
+    read_as_table: HashMap<String, bool>,
     /// 写 OCR 缓存的通道（D86 第 4 点）：发送端随派发交给会话，接收端在这里；收到的项先放进 `ocr_waiting`，由消费循环
     /// 在一个写事务里写库。
     ocr_sender: mpsc::Sender<OcrCacheEntry>,
@@ -342,6 +346,7 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
             expand: ExpandBatch::new(),
             password_ids: HashMap::new(),
             password_index: HashMap::new(),
+            read_as_table: HashMap::new(),
             ocr_sender,
             ocr_receiver,
             ocr_waiting: Vec::new(),
@@ -463,6 +468,8 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
             .open_ranged(&spec.object_id, spec.plain_len)
             .map_err(|error| vault_reason(&error))?;
         self.budgets.insert(task.task_id.clone(), budget);
+        self.read_as_table
+            .insert(task.task_id.clone(), spec.read_as_table);
         // 候选口令（`task.passwords`，D63 第 1 点）：只发给容器类种类；口令本为空且没有 AppID 候选时不带。wxapkg 任务另把
         // 出处路径里的小程序 AppID 放在最前（D70 第 6 点）。同时记下每个候选对应的口令本条目 ID，`done.password_index`
         // 按它换算成条目再记成功（口令本在任务进行中可能被改，下标会对错条目）。
@@ -632,7 +639,12 @@ impl<'v, D: Dispatcher<'v>> Lane for DispatcherLane<'v, '_, D> {
                 Err(Reason::Internal)
             };
         };
-        super::commit_staged(tx, claimed, outcome, &mut ir)
+        let read_as_table = self
+            .read_as_table
+            .get(&claimed.task_id)
+            .copied()
+            .unwrap_or_default();
+        super::commit_staged_read_as(tx, claimed, outcome, &mut ir, read_as_table)
             .map_err(|error| super::store_reason(&error))?;
         self.note_password(tx, &claimed.task_id)?;
         // 子文件发布为对象并登记成文档（D61 第 1 点；同一个写事务）。
@@ -690,6 +702,7 @@ impl<'v, D: Dispatcher<'v>> Lane for DispatcherLane<'v, '_, D> {
         self.budgets.remove(task_id);
         self.password_ids.remove(task_id);
         self.password_index.remove(task_id);
+        self.read_as_table.remove(task_id);
     }
 
     fn settle_run(&mut self, tx: &mut Tx<'_>) -> Result<u64, Reason> {

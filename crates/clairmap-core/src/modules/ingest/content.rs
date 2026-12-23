@@ -523,6 +523,11 @@ impl ImportGroup {
         }
     }
 
+    /// 本组还没写进库的初代解析任务。
+    pub(super) fn pending_parse(&self) -> &jobs::ParseEnqueue {
+        &self.parse
+    }
+
     pub(super) fn finish(mut self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
         self.parse.flush(tx)?;
         self.navigation.refresh(tx)

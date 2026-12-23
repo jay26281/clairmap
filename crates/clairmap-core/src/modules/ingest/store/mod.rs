@@ -62,3 +62,5 @@ pub(super) fn opt_blob(value: Option<&[u8]>) -> Param<'_> {
 }
 
 pub(super) mod lifecycle;
+pub(super) mod read_as;
+pub(super) use self::read_as::Disposition;

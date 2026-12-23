@@ -578,6 +578,7 @@ pub(crate) struct ImportSpec {
     pub(crate) fresh: bool,
     /// 收入 NTFS 备用数据流（没有 `--no-streams`，ADR-0036 D67）。
     pub(crate) streams: bool,
+    read_as: Option<ReadAs>,
     /// 报告里每种状态最多列出的条目数。
     pub(crate) max_items: u32,
     /// 并行读取线程数。
@@ -789,6 +790,7 @@ impl ImportSpec {
             on_duplicate,
             fresh: params.fresh,
             streams: !params.no_streams,
+            read_as: params.read_as,
             max_items,
             io_threads: effective_io_threads(config.io_threads, available),
             limits: Limits::new(max_files),
@@ -874,6 +876,7 @@ impl ImportSpec {
             batch_source: self.batch_source,
             fresh: self.fresh,
             streams: self.streams && allowed.is_none(),
+            read_as: self.read_as,
             scoped: allowed.is_some(),
             max_items: self.max_items,
             io_threads: self.io_threads,
@@ -1015,6 +1018,8 @@ pub(crate) struct ImportPlan {
     pub(crate) fresh: bool,
     /// 收入 NTFS 备用数据流（没有 `--no-streams`，ADR-0036 D67；非 Windows 上没有流，开关无效果）。
     pub(crate) streams: bool,
+    /// 用户指定的读法（D201）；没有给为 `None`，不动资料已存的选择。
+    pub(crate) read_as: Option<ReadAs>,
     /// 对 MCP 逐次验证源路径，不读取备用数据流。
     pub(crate) scoped: bool,
     /// 报告里每种状态最多列出的条目数。

@@ -42,9 +42,17 @@ impl<'a> SessionInputs<'a> {
         let (Some(input), Some(origin)) = (input, origin) else {
             return Ok(None);
         };
-        let format_hint = match origin {
+        let declared_extension = match origin {
             DocumentOrigin::Note => Some(NOTE_FORMAT_HINT.to_string()),
             DocumentOrigin::File => input.format_hint,
+        };
+        // 用户指定按表格读的，只换交给解析的格式提示；声明的扩展名仍是真实文件名的（D201）。
+        let read_as_table =
+            ingest::reads_as_table(view, subject_id).map_err(|_| Reason::Internal)?;
+        let format_hint = if read_as_table {
+            Some(ingest::TABLE_HINT.to_string())
+        } else {
+            declared_extension.clone()
         };
         let worker_kind = kind_for_extension(format_hint.as_deref());
         let container = kind_spec(&worker_kind)
@@ -54,8 +62,9 @@ impl<'a> SessionInputs<'a> {
             object_id: input.object_id,
             plain_len: input.plain_len,
             sha256: input.sha256,
-            declared_extension: format_hint.clone(),
+            declared_extension,
             format_hint,
+            read_as_table,
             worker_kind,
             container,
         }))

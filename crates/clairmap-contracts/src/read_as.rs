@@ -1,0 +1,196 @@
+//! 用户指定的读取方式（D201）在各输出里的回执：导入与批次的汇总和逐条、`doc reparse`、`doc show`。
+//!
+//! 参数的枚举是 [`ReadAs`]。规范见 docs/specs/command-api.md 第 12.2、12.6、12.7 节。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::common::is_false;
+use crate::ingest::ReadAs;
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// 按表格读完之后，有内容的单元格落在哪里。只在用户指定且实际读成 TSV 的代次上有。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TableContent {
+    /// 只有第一列有内容：多半不是表格，配置里的口令可能认不出。
+    FirstColumnOnly,
+    /// 其他列也有内容。
+    OtherColumns,
+    /// 没有非空单元格（空文件、全空表）。
+    Empty,
+}
+
+/// 条目的处置（[`ItemReadAs::outcome`]）。只追加，读取方容忍未知值。
+pub mod outcome {
+    /// 选择已登记，由关联的解析任务按它读。
+    pub const REGISTERED: &str = "registered";
+    /// 读法没有变化，没有为它排任务。
+    pub const UNCHANGED: &str = "unchanged";
+    /// 资料正在解析，选择没有记下。
+    pub const CONFLICT: &str = "conflict";
+    /// 选项对这个文件不起作用。
+    pub const INAPPLICABLE: &str = "inapplicable";
+    /// 没有给选项；内容已在库里，按另一种读法读。
+    pub const EXISTING: &str = "existing";
+}
+
+/// 固定原因（[`ItemReadAs::reason`]）。只追加，读取方容忍未知值。
+pub mod reason {
+    /// 资料正在解析。
+    pub const PARSING: &str = "parsing";
+    /// 文件名不是 `.txt`，也不是没有扩展名。
+    pub const FILE_NAME: &str = "file_name";
+    /// 登记之后又被后一次选择替换，没有按这次的要求读。
+    pub const REPLACED: &str = "replaced";
+    /// 按表格交给了解析，实际识别成别的格式。
+    pub const NOT_TABLE: &str = "not_table";
+    /// 最早的出处是 `.csv` 或 `.tsv`，照旧按它读。
+    pub const TABLE_BY_FILE_NAME: &str = "table_by_file_name";
+    /// 内容早已在库里，仍按文本读。
+    pub const READ_AS_TEXT: &str = "read_as_text";
+}
+
+/// 一批导入的读法汇总（`cli.import-report` 的 `read_as`）。除注明的以外都是资料数，按资料去重，不受分页影响。
+///
+/// 没有给选项、也没有“内容已在库而读法不同”的资料时，整个对象不出现。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReadAsSummary {
+    /// 本批明写的读法；没有给时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<ReadAs>,
+    /// 选择已登记的。
+    pub registered: u64,
+    /// 读法没有变化的。
+    pub unchanged: u64,
+    /// 已登记而解析还没结束的（排队、运行、等口令、暂缓）。
+    pub pending: u64,
+    /// 本批登记之后实际按表格读完的。
+    pub parsed_as_table: u64,
+    /// 已登记而关联的解析失败或不支持的。
+    pub failed: u64,
+    /// 正在解析、选择没有记下的。
+    pub conflicts: u64,
+    /// 选项对它不起作用的。
+    pub inapplicable: u64,
+    /// 内容已在库里、按另一种读法读的。
+    pub existing_other_reading: u64,
+    /// 已登记，后来又被后一次选择替换的。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub replaced: u64,
+    /// 读法没有变化、而上一代解析是失败的；不算本批的解析失败。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub previous_failed: u64,
+    /// 本批关联的解析结果里只有第一列有内容的。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub first_column_only: u64,
+    /// 本批压缩包（含嵌套）里已登记的 `.txt` 成员出处条数：它们没有继承本批的指定。只在 `table` 时统计。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub archive_txt_not_inherited: u64,
+    /// 本批里还没展开完的压缩包数；大于 0 时上一项只覆盖已登记的成员。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub archives_pending: u64,
+    /// 整批改回原来读法的完整命令：同样的目录与过滤条件，加 `--read-as auto`（可能含资料路径，untrusted）。
+    /// 只在本批指定了 `table` 时有；路径不能无损照抄时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub undo_command: Option<String>,
+}
+
+/// 一个条目的读法回执（`items[].read_as`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ItemReadAs {
+    /// 处置，见 [`outcome`]。
+    #[schemars(extend("examples" = ["registered", "unchanged", "conflict", "inapplicable", "existing"]))]
+    pub outcome: String,
+    /// 没有生效的固定原因，见 [`reason`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("examples" = ["parsing", "file_name", "replaced", "not_table", "table_by_file_name", "read_as_text"]))]
+    pub reason: Option<String>,
+    /// 关联的解析代次；沿用原任务时是原代次。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u32>,
+    /// 关联任务的状态；处置是 `unchanged` 时是最近一代的状态。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("examples" = ["queued", "running", "done", "failed", "unsupported", "blocked", "held"]))]
+    pub state: Option<String>,
+    /// 单元格情况。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_content: Option<TableContent>,
+    /// 关联的结果被截断，单元格情况只针对已解析的部分。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partial: bool,
+    /// 要改的话可以照抄的完整命令（可能含资料路径，untrusted）。路径不能无损照抄时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub command: Option<String>,
+}
+
+/// `doc reparse` 的读法回执（`cli.parse-run` 的 `read_as`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ParseRunReadAs {
+    /// 目标文档。
+    pub document_id: String,
+    /// 这次明写的读法。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<ReadAs>,
+    /// 任务（与明写的选择）已登记。
+    pub registered: bool,
+    /// 目标代次。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u32>,
+    /// 沿用了还没认领的原任务，没有新建一代。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reused: bool,
+    /// 目标代次的任务状态。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// 目标代次已经按这次明写的读法解析完成。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub applied: bool,
+    /// 没有按要求读的固定原因：`replaced`、`not_table` 或 `table_by_file_name`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// 实际解析成的格式（untrusted）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub detected: Option<String>,
+    /// 单元格情况。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_content: Option<TableContent>,
+    /// 结果被截断，单元格情况只针对已解析的部分。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partial: bool,
+}
+
+/// `doc show` 的读法一节。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DocReadAs {
+    /// 能不能指定读法：至少有一条 `.txt` 或无扩展名的有效文件出处。
+    pub eligible: bool,
+    /// 已存的选择；从没指定过或已撤回时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<ReadAs>,
+    /// 已存的选择不起作用的固定原因：最早的出处是 `.csv`、`.tsv` 的为 `table_by_file_name`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// 当前生效的结果确实是按用户指定读成的表格。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub applied: bool,
+    /// 当前生效结果的代次；还没有结果时为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u32>,
+    /// 生效结果的单元格情况。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_content: Option<TableContent>,
+    /// 生效结果被截断，单元格情况只针对已解析的部分。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partial: bool,
+    /// 已存的选择还没有生效时，最近一代任务的状态。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("examples" = ["queued", "running", "failed", "unsupported", "blocked", "held"]))]
+    pub waiting: Option<String>,
+}

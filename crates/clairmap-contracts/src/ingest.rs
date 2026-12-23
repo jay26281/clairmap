@@ -790,6 +790,9 @@ pub struct ImportItem {
     /// 重复项的首次出现（`duplicate`）：首次导入时间、原文件名、批次与来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<DuplicateInfo>,
+    /// 读法回执（D201）：明写了读法时每份资料都有；没有写时只有“内容已在库、读法不同”的有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_as: Option<crate::read_as::ItemReadAs>,
 }
 
 /// 内容已在库里时，它第一次是什么时候、以什么名字、从哪里进来的（ING-004、NTE-002）。
@@ -995,6 +998,9 @@ pub struct ImportReport {
     /// 本次命令接续流水线的各段摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<crate::pipeline::PipelineRun>,
+    /// 本批的读法汇总（D201）；`batch show` 也有，不受筛选与分页影响。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_as: Option<crate::read_as::ReadAsSummary>,
 }
 
 /// 批次列表里的一行：批次与它的计数。
@@ -1059,6 +1065,9 @@ pub struct DocumentDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub notes: Option<Vec<DocumentNote>>,
+    /// 用户指定的读法（D201）：能否指定、已存的选择与当前生效的读法。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_as: Option<crate::read_as::DocReadAs>,
 }
 
 /// `doc show` 中引用此文档的一个笔记版本。
@@ -1307,6 +1316,7 @@ mod tests {
             document_id: Some(format!("doc_{}", "ab".repeat(16))),
             provenance_id: Some(format!("prv_{}", "cd".repeat(16))),
             duplicate_of: None,
+            read_as: None,
         }
     }
 
@@ -1712,6 +1722,7 @@ mod tests {
             limits_hit: Vec::new(),
             parse: None,
             pipeline: None,
+            read_as: None,
         };
         let value = serde_json::to_value(&report).expect("序列化");
         let object = value.as_object().expect("对象");
@@ -1874,6 +1885,7 @@ mod tests {
             hints: None,
             extraction: None,
             notes: None,
+            read_as: None,
         };
         let value = serde_json::to_value(&detail).expect("序列化");
         assert!(value.get("first_provenance").is_none());

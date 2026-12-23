@@ -903,6 +903,7 @@ fn kind_input(input: &Stored, subject_id: &str) -> Result<Option<InputSpec>, Rea
         sha256,
         format_hint: Some("txt".into()),
         declared_extension: Some("txt".into()),
+        read_as_table: false,
         worker_kind: test_kind(kind),
         container: spec.container,
     }))
@@ -963,6 +964,7 @@ impl TreeInputs<'_> {
             sha256: input.sha256,
             format_hint: input.format_hint.clone(),
             declared_extension: input.format_hint,
+            read_as_table: false,
             worker_kind: kind,
             container: spec.container,
         }))

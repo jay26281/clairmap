@@ -182,6 +182,9 @@ pub struct ParseSummary {
     /// 本次命令接续流水线的各段摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<crate::pipeline::PipelineRun>,
+    /// `doc reparse` 的读法回执（D201）；其他命令没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_as: Option<crate::read_as::ParseRunReadAs>,
 }
 
 /// 一次消费运行的耗时估算（[`ParseSummary::estimate`]，ADR-0036 D62 第 3 点）。只有有界整数与枚举。
@@ -672,6 +675,7 @@ mod tests {
             estimate: None,
             extract: None,
             pipeline: None,
+            read_as: None,
         }
     }
 

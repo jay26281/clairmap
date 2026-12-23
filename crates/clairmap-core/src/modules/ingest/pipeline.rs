@@ -1376,6 +1376,10 @@ fn apply_ready(
         mark_source_changed(tx, apply, now_ms, place, previous, delta)?;
         return Ok(false);
     }
+    // 读法只对文件本身生效，备用数据流不继承（D201）。
+    let read_as = apply.plan.read_as.filter(|_| {
+        origin.method != method::STREAM && super::read_as::supports_name(origin.file_name)
+    });
     let root = &apply.plan.roots[item.root];
     let recorded = record_import_content(
         tx,
@@ -1429,6 +1433,16 @@ fn apply_ready(
             finished_ms: now_ms,
         },
     )?;
+    if let Some(requested) = read_as {
+        super::read_as::register_item(
+            tx,
+            apply.batch_id,
+            place.item_key,
+            &ready.prepared.document_id,
+            requested,
+            Some(registration.pending_parse()),
+        )?;
+    }
     delta.repaired += u64::from(ready.prepared.object.repaired);
     if counted {
         delta.files_seen += 1;

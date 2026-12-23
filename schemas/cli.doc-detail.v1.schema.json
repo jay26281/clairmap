@@ -972,6 +972,80 @@
       },
       "type": "object"
     },
+    "DocReadAs": {
+      "description": "`doc show` 的读法一节。",
+      "properties": {
+        "applied": {
+          "description": "当前生效的结果确实是按用户指定读成的表格。",
+          "type": "boolean"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadAs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "已存的选择；从没指定过或已撤回时为空。"
+        },
+        "eligible": {
+          "description": "能不能指定读法：至少有一条 `.txt` 或无扩展名的有效文件出处。",
+          "type": "boolean"
+        },
+        "generation": {
+          "description": "当前生效结果的代次；还没有结果时为空。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "partial": {
+          "description": "生效结果被截断，单元格情况只针对已解析的部分。",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "已存的选择不起作用的固定原因：最早的出处是 `.csv`、`.tsv` 的为 `table_by_file_name`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "table_content": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableContent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "生效结果的单元格情况。"
+        },
+        "waiting": {
+          "description": "已存的选择还没有生效时，最近一代任务的状态。",
+          "examples": [
+            "queued",
+            "running",
+            "failed",
+            "unsupported",
+            "blocked",
+            "held"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "eligible"
+      ],
+      "type": "object"
+    },
     "DocumentHints": {
       "additionalProperties": false,
       "description": "`doc show` 的提示（ADR-0036 D62 第 3 点、D63 第 5 点）。没有可提示的整个对象不出现，为 0 的项也不出现。\n字段名里没有 password：`DocumentDetail` 的字段名受 `sec_006_*` 测试约束。",
@@ -2343,6 +2417,21 @@
         }
       ]
     },
+    "ReadAs": {
+      "description": "用户指定的读取方式（D201）：`import`、`doc reparse` 与 MCP 的小文件上传共用这一处定义。\n\n省略不等于 `auto`：省略沿用资料已存的选择，`auto` 撤回它。",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "撤回指定，按最早出处的扩展名读。",
+          "type": "string"
+        },
+        {
+          "const": "table",
+          "description": "`.txt` 与无扩展名的文件按制表符分隔的表格（TSV）读。",
+          "type": "string"
+        }
+      ]
+    },
     "Reason": {
       "description": "失败原因（规范第 8.9、12.5 节）：尝试记录的 `reason`、`job_task.error_class`、审计 detail 的计数键共用。",
       "oneOf": [
@@ -2495,6 +2584,26 @@
         "end"
       ],
       "type": "object"
+    },
+    "TableContent": {
+      "description": "按表格读完之后，有内容的单元格落在哪里。只在用户指定且实际读成 TSV 的代次上有。",
+      "oneOf": [
+        {
+          "const": "first_column_only",
+          "description": "只有第一列有内容：多半不是表格，配置里的口令可能认不出。",
+          "type": "string"
+        },
+        {
+          "const": "other_columns",
+          "description": "其他列也有内容。",
+          "type": "string"
+        },
+        {
+          "const": "empty",
+          "description": "没有非空单元格（空文件、全空表）。",
+          "type": "string"
+        }
+      ]
     },
     "TestKind": {
       "description": "测试种类的标识：test_ 开头，只存在于测试构建里；生产核心从不启动。",
@@ -2712,6 +2821,17 @@
         }
       ],
       "description": "最新一代的解析摘要（状态、解析器与版本、识别出的格式与编码、是否与扩展名不符、质量标记、块数）；没有结果行为空。"
+    },
+    "read_as": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DocReadAs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "用户指定的读法（D201）：能否指定、已存的选择与当前生效的读法。"
     }
   },
   "required": [
