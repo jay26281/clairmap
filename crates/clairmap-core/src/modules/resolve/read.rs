@@ -84,6 +84,8 @@ pub(crate) struct Snapshot<'a, 'db> {
     yielded: Cell<bool>,
     started: Instant,
     count_time: Cell<Duration>,
+    /// 列表用：核对证据超过这么久，出处极多的实体就不再逐条核。
+    check_time: Cell<Option<Duration>>,
 }
 
 /// 相连关系极多的实体，数到这时还没数完就不再数，余下的时间留给别的内容。
@@ -95,6 +97,20 @@ pub(crate) const MAX_PLAIN_EDGES: u32 = 4096;
 #[cfg(test)]
 thread_local! {
     static TEST_COUNTING: Cell<Option<(u32, usize)>> = const { Cell::new(None) };
+    static TEST_CHECK_TIME: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// 测试把列表核对证据的时限调小。
+#[cfg(test)]
+pub(crate) fn with_test_check_time<T>(time: Duration, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Duration>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_CHECK_TIME.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_CHECK_TIME.replace(Some(time)));
+    f()
 }
 
 /// 测试不等真时间、也不造几千条边：超过 `plain` 条就算多，第 `checks + 1` 次问“还数不数”时当作到点。
@@ -160,12 +176,35 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             yielded: Cell::new(false),
             started: Instant::now(),
             count_time: Cell::new(COUNT_TIME),
+            check_time: Cell::new(None),
         }
     }
 
     /// 从快照开始算起，最多数这么久的相连关系。
     pub(crate) fn limit_counting(&self, time: Duration) {
         self.count_time.set(time);
+    }
+
+    /// 从快照开始算起，这么久以后不再逐条核对极多的出处，整页要先出来。
+    pub(crate) fn limit_checking(&self, time: Duration) {
+        #[cfg(test)]
+        let time = TEST_CHECK_TIME.get().unwrap_or(time);
+        self.check_time.set(Some(time));
+    }
+
+    pub(in crate::modules) fn checking_exhausted(&self) -> bool {
+        self.check_time
+            .get()
+            .is_some_and(|time| self.started.elapsed() >= time)
+    }
+
+    /// 出错是因为这次读取到了时限，不是库有问题。
+    pub(in crate::modules) fn out_of_time(&self, error: &ReadError) -> bool {
+        match error {
+            ReadError::Budget => true,
+            ReadError::Sql(_) => self.page_budget.is_some_and(|b| (b.sql_interrupted)()),
+            _ => false,
+        }
     }
 
     pub(in crate::modules) fn plain_edges(&self) -> u32 {
@@ -711,9 +750,13 @@ pub(in crate::modules) fn inspect_supports(
     filter: &EvidenceFilter<'_>,
     historical: bool,
 ) -> ReadResult<(bool, bool, u64)> {
-    inspect_verified(snap, supports, historical, |support, hlc, eligible| {
-        Ok(eligible && filter.matches_support(support, hlc)?)
-    })
+    inspect_verified(
+        snap,
+        supports,
+        historical,
+        false,
+        |support, hlc, eligible| Ok(eligible && filter.matches_support(support, hlc)?),
+    )
 }
 
 /// 逐条给出带定位的证据；只要数目的用 `inspect_verified`。
@@ -743,10 +786,16 @@ fn inspect_verified(
     snap: &Snapshot<'_, '_>,
     supports: &[Support],
     historical: bool,
+    unrestricted: bool,
     mut matches: impl FnMut(&Support, i64, bool) -> ReadResult<bool>,
 ) -> ReadResult<(bool, bool, u64)> {
     let mut found = Inspected::default();
+    let huge = !historical && unrestricted && supports.len() > snap.plain_edges() as usize;
     for batch in supports.chunks(4096) {
+        if huge && !found.stale && snap.checking_exhausted() {
+            // 核到一半到了时限：核过的都对，其余按发布时登记的算，整页先出来。
+            return Ok((true, false, supports.len() as u64));
+        }
         snap.prime_revisions(batch.iter().map(|support| support.mention.as_str()))?;
         for support in batch {
             let checked = |support: &Support| {
@@ -1111,6 +1160,16 @@ fn summary_evidence(
     if basis.member.entity_type.phase() != OntologyPhase::M1 {
         return Ok(None);
     }
+    if !historical && filter.is_unrestricted() && snap.checking_exhausted() {
+        // 时间已经用掉，先看登记了多少处；极多的不再读出来核。
+        let id = basis.member.id.as_str();
+        let count = store::ranking_support_counts(snap.view, &[id])?
+            .remove(id)
+            .unwrap_or_default();
+        if count > u64::from(snap.plain_edges()) {
+            return Ok(Some((count, false, None)));
+        }
+    }
     let supports = if historical {
         store::supports(snap.view, &basis.member.id)?
     } else {
@@ -1127,14 +1186,19 @@ fn evidence_summary(
     historical: bool,
 ) -> ReadResult<Option<(u64, bool, Option<bool>)>> {
     let mut in_document = filter.root_document.map(|_| false);
-    let (matched, retired, evidence_count) =
-        inspect_verified(snap, supports, historical, |support, hlc, eligible| {
+    let (matched, retired, evidence_count) = inspect_verified(
+        snap,
+        supports,
+        historical,
+        filter.is_unrestricted(),
+        |support, hlc, eligible| {
             let matched = eligible && filter.matches_support(support, hlc)?;
             if matched && filter.root_document == Some(support.document.as_str()) {
                 in_document = Some(true);
             }
             Ok(matched)
-        })?;
+        },
+    )?;
     let retired = retired || basis.member.retired;
     // 重聚合后若仍无活证，缓存标签可能来自某个已真删除的旧支持；不把剩余历史当成它的授权。
     if retired && historical {

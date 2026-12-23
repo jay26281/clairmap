@@ -1084,20 +1084,43 @@ pub(crate) fn count_heavy_entities(
             [] => return Ok(()),
             // 只为排先后，一个就不必数。
             [id] => vec![(*id).to_owned()],
+            _ if snap.checking_exhausted() => ids.iter().map(|id| (*id).to_owned()).collect(),
             _ => split_by_size(snap, &ids)?.1,
         }
     };
+    let mut out_of_time = false;
     for id in heavy {
         let Some(item) = items.iter_mut().find(|item| item.id == id) else {
             continue;
         };
         let related = related && item.entity_type.category() == EntityCategory::Credential;
+        if out_of_time || snap.checking_exhausted() {
+            uncounted(item, related);
+            continue;
+        }
         if !related && snap.counting_exhausted() {
             break;
         }
-        count_entity(snap, item, related, || snap.counting_exhausted())?;
+        match count_entity(snap, item, related, || snap.counting_exhausted()) {
+            // 别的行都有数了，不因为补数到了时限让整页打不开。
+            Err(error) if snap.out_of_time(&error) => {
+                uncounted(item, related);
+                out_of_time = true;
+            }
+            result => result?,
+        }
     }
     Ok(())
+}
+
+/// 一条也没来得及数的：只标“没数完”，口令所属也不能看成没有。
+fn uncounted(item: &mut EntitySummary, related: bool) {
+    item.degree = None;
+    item.degree_incomplete = true;
+    item.related = related.then(|| EntityRelated {
+        counts_incomplete: true,
+        ..Default::default()
+    });
 }
 
 fn count_entity(

@@ -28,8 +28,6 @@ pub(super) use publish::{
     projection_budget_exceeded, refresh_replay,
 };
 pub(crate) use read::entity_stats_page;
-#[cfg(test)]
-pub(crate) use read::with_test_counting;
 pub(crate) use read::{
     EntityFilter, EntityPredicate, EntityRanking, EvidenceFilter, LiveEntityFilter,
     MAX_PLAIN_EDGES, Page, PageBudget, Position, ReadError, ReadResult, RiskAccountSupport,
@@ -47,6 +45,8 @@ pub(super) use read::{
 pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
 pub(crate) use read::{entities_for_documents, entity_page};
+#[cfg(test)]
+pub(crate) use read::{with_test_check_time, with_test_counting};
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 pub(crate) use split_successor::{REASSIGNED_ID_ADVICE, SplitId, check_split_id};
 #[cfg(test)]

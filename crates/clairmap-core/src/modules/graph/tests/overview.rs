@@ -243,6 +243,34 @@ fn ers_002_grf_001_entity_list_related_endpoints_preserve_account_scope() {
             }
         }
     }
+    // 库还没读进内存、核对证据就把时间用完时，整页照常出：别的行不变，这一个写明没数完。
+    for params in [
+        json!({"include_related":true}),
+        json!({"include_related":true,"sort":"evidence_desc"}),
+        json!({"include_related":true,"sort":"degree_desc"}),
+    ] {
+        let page = resolve::with_test_check_time(std::time::Duration::ZERO, || {
+            counting(1_000, "entity.list", params.clone())
+        });
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), whole["items"].as_array().unwrap().len());
+        for row in items {
+            let full = whole["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|full| full["id"] == row["id"])
+                .unwrap();
+            if row["id"] != credential {
+                assert_eq!(row, full, "{params}");
+                continue;
+            }
+            assert_eq!(row["evidence_count"], full["evidence_count"]);
+            assert!(row.get("degree").is_none());
+            assert_eq!(row["degree_incomplete"], true);
+            assert_eq!(row["related"]["counts_incomplete"], true);
+        }
+    }
     // 时限够时和平常一样，一条不差。
     assert_eq!(
         counting(1_000, "entity.list", json!({"include_related":true})),

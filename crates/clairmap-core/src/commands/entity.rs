@@ -393,6 +393,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
             let enrich =
                 |item: &mut EntitySummary| graph::enrich_entity_list(snap, item, p.include_related);
             snap.limit_counting(LIST_COUNT_TIME);
+            snap.limit_checking(LIST_CHECK_TIME);
             let mut page = if p.category.is_some() && types.is_empty() {
                 resolve::Page {
                     items: Vec::new(),
@@ -1019,6 +1020,8 @@ const READ_PAGES_KIB: u32 = 64 * 1024;
 const GRAPH_READ_TIME: Duration = Duration::from_secs(15);
 /// 列表要先出来：相连关系极多的实体，数到这时还没数完就标明，不让整页等它。
 const LIST_COUNT_TIME: Duration = Duration::from_millis(1800);
+/// 库还没读进内存、磁盘又慢时，几万处证据核不完；到这时不再逐条核，留足时间把整页给出来。
+const LIST_CHECK_TIME: Duration = Duration::from_secs(6);
 const PAGE_RESERVE: Duration = Duration::from_millis(200);
 
 #[cfg(test)]
