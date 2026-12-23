@@ -63,7 +63,7 @@ impl SupportSlot {
         }
     }
 
-    fn moved(m: &DecisionSupportMove) -> Self {
+    pub(super) fn moved(m: &DecisionSupportMove) -> Self {
         Self::new(&m.basis_entity_id, &m.evidence, &m.role)
     }
 }
@@ -152,6 +152,14 @@ pub(in crate::modules) enum Outcome {
     Blocked,
 }
 
+/// 待定拆分引用的资料与当时划入的槽。
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct PendingSplit {
+    pub(super) slots: Vec<SupportSlot>,
+    pub(super) received: BTreeSet<String>,
+    pub(super) others: BTreeSet<String>,
+}
+
 #[derive(Default, PartialEq, Eq)]
 pub(in crate::modules) struct Replay {
     pub(in crate::modules) identities: BTreeMap<String, DecisionIdentity>,
@@ -163,6 +171,9 @@ pub(in crate::modules) struct Replay {
     pub(super) partition_slots: BTreeMap<String, Vec<SupportSlot>>,
     /// 已验签拆分涉及的编号及其已生效的搬移数，仅用于命令入口复核。
     pub(super) split_history: BTreeMap<String, usize>,
+    /// 还不能生效的拆分，按它新生成的编号登记。只供提示说明原因：重放结束后才填，
+    /// 不进签名、不落库，也不影响归属和重放结果。
+    pub(super) pending_splits: BTreeMap<String, PendingSplit>,
     /// CreateSoft 决定登记的出生槽，保留已失效的槽供复核。
     pub(super) manual_birth_slots: BTreeMap<String, Vec<SupportSlot>>,
     pub(in crate::modules) registrations: BTreeMap<(String, String), Assignment>,

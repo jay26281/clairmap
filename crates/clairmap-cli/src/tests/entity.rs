@@ -258,21 +258,63 @@ fn ers_005_export_split_confirmation_retries_in_the_same_terminal_call() {
     engine
         .run_command("entity.merge", serde_json::json!({"a":root,"b":other}))
         .unwrap();
-    let split = engine
-        .run_command(
-            "entity.split",
-            serde_json::json!({"id":root,"mention":mentions}),
-        )
+    let run_split = |id: &str, mentions: &[&serde_json::Value]| {
+        let split = engine
+            .run_command(
+                "entity.split",
+                serde_json::json!({"id":id,"mention":mentions}),
+            )
+            .unwrap()
+            .data;
+        split["basis_entity_ids"][1].as_str().unwrap().to_owned()
+    };
+    let entity = run_split(root, &mentions);
+
+    // 拆分新生成的编号直接导出，一次都不问。
+    let direct = temp.arg("direct.csv");
+    let silent = ScriptedConsole::interactive(&[]);
+    let result = clairmap(
+        &temp,
+        &silent,
+        &[
+            "clairmap",
+            "finding",
+            "export",
+            "--entity",
+            &entity,
+            "--out",
+            &direct,
+            "--without-values",
+        ],
+    );
+    assert_eq!(result.code, 0, "{}", result.stderr);
+    assert_eq!(silent.asked(), 0);
+    assert!(std::path::Path::new(&direct).is_file());
+
+    // 合回后拆出两条，再拆走其中一条，剩下的新编号去向存疑，仍要确认。
+    engine
+        .run_command("entity.merge", serde_json::json!({"a":root,"b":entity}))
+        .unwrap();
+    let merged = engine
+        .run_command("entity.show", serde_json::json!({"id":root}))
         .unwrap()
         .data;
-    let entity = split["basis_entity_ids"][1].as_str().unwrap();
+    let mentions = merged["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["mention_id"])
+        .collect::<Vec<_>>();
+    assert!(mentions.len() > 2);
+    let entity = run_split(root, &mentions[..2]);
+    run_split(&entity, &mentions[..1]);
     let out = temp.arg("findings.csv");
     let args = [
         "clairmap",
         "finding",
         "export",
         "--entity",
-        entity,
+        &entity,
         "--out",
         &out,
         "--without-values",
