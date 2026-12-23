@@ -243,6 +243,7 @@ fn retirement(entity: &EntitySummary, state: ProjectionState) -> Retirement {
 }
 
 /// 人工登记与人工拆出的实体没有别的来源可重建；提及还在时，重抽那一份资料会重新核对证据。
+/// 模型的提及不随重抽复活，撤销过的列要重新分析表头。
 /// 证据不可用表示资料已换过解析结果，提及是另一批，重抽认不回来。
 fn recovery_hint(out: &mut String, shown: &EntityShow) {
     let registered = shown.entity.identity_kind == EntityIdentityKind::ManualSoft;
@@ -265,6 +266,22 @@ fn recovery_hint(out: &mut String, shown: &EntityShow) {
         );
         for document in of(true) {
             let _ = writeln!(out, "    clairmap extract run --doc {document}");
+        }
+        let from_model: std::collections::BTreeSet<_> = shown
+            .evidence
+            .iter()
+            .filter(|item| item.source == Source::Model && !item.unavailable)
+            .map(|item| item.document_id.as_str())
+            .collect();
+        if !from_model.is_empty() {
+            out.push_str("  因撤销列退役的，重抽找不回，要重新分析表头：\n");
+        }
+        for document in from_model {
+            let _ = writeln!(
+                out,
+                "    clairmap llm run --document {} --task header_map",
+                safe_display(document)
+            );
         }
     }
     for document in of(false) {
@@ -540,7 +557,11 @@ mod tests {
     #[test]
     fn ers_005_retired_entity_says_so_and_names_the_recovery_command() {
         // 每条证据：资料、是否退役、是否已换过解析结果。
-        let show = |kind: &str, retired: bool, state: &str, evidence: &[(&str, bool, bool)]| {
+        let show_from = |source: &str,
+                         kind: &str,
+                         retired: bool,
+                         state: &str,
+                         evidence: &[(&str, bool, bool)]| {
             let evidence: Vec<_> = evidence
                 .iter()
                 .map(|(document, retired, unavailable)| {
@@ -549,7 +570,7 @@ mod tests {
                         "document_id": document,
                         "parts": [],
                         "role": "direct",
-                        "source": "model",
+                        "source": source,
                         "evidence_generation": 1,
                         "payload_revision": {"wall_ms": 100, "counter": 3},
                         "retired": retired,
@@ -578,7 +599,11 @@ mod tests {
                 }),
             )
         };
+        let show = |kind: &str, retired: bool, state: &str, evidence: &[(&str, bool, bool)]| {
+            show_from("model", kind, retired, state, evidence)
+        };
         let command = "clairmap extract run --doc doc_1";
+        let header = "clairmap llm run --document doc_1 --task header_map";
         let settled = "状态：已退役，没有有效证据（人工状态：已确认）";
         let gone = [("doc_1", true, false)];
         for kind in ["manual_soft", "manual_partition"] {
@@ -586,16 +611,23 @@ mod tests {
             assert!(out.contains(settled) && out.contains(command));
             assert!(out.contains("抽取被截断的，重抽可能没用"));
             assert!(!out.contains("重新解析"));
+            // 表头带出的提及，重抽找不回撤销过的列。
+            assert!(out.contains("因撤销列退役的，重抽找不回，要重新分析表头"));
+            assert!(out.contains(header));
         }
+        let by_rule = show_from("rule", "manual_soft", true, "current", &gone);
+        assert!(by_rule.contains(command) && !by_rule.contains("表头"));
         let live = show("manual_soft", false, "current", &[("doc_1", false, false)]);
         assert!(live.contains("状态：已确认；"));
-        assert!(!live.contains("退役") && !live.contains(command));
+        assert!(!live.contains("退役") && !live.contains(command) && !live.contains(header));
         // 自动身份随抽取重建，不给找回命令。
         assert!(!show("deterministic", true, "current", &gone).contains(command));
 
         // 重新解析造成的退役，命令恢复不了，不给命令。
         let reparsed = show("manual_soft", true, "current", &[("doc_1", true, true)]);
-        assert!(reparsed.contains(settled) && !reparsed.contains(command));
+        assert!(
+            reparsed.contains(settled) && !reparsed.contains(command) && !reparsed.contains(header)
+        );
         assert!(reparsed.contains(
             "资料 doc_1 已重新解析，由此造成的退役用 extract run 恢复不了，目前也不能重新登记。"
         ));
@@ -606,7 +638,8 @@ mod tests {
             &[("doc_1", true, false), ("doc_2", true, true)],
         );
         assert!(mixed.contains(command) && mixed.contains("资料 doc_2 已重新解析"));
-        assert!(!mixed.contains("--doc doc_2"));
+        assert!(mixed.contains(header));
+        assert!(!mixed.contains("--doc doc_2") && !mixed.contains("--document doc_2"));
 
         // 图谱没追平，或另有活证据：不说没有证据，也不给命令。
         let unchecked = "状态：图谱待更新，证据待核对（人工状态：已确认）";
