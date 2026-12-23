@@ -112,7 +112,7 @@ pub(super) fn count_only_notice(view: &Query<'_>) -> Result<BTreeMap<String, i64
     let mut output: BTreeMap<String, i64> = decode(&text)?;
     let decided = view.query_all(
         "SELECT j.key FROM json_each(?1) j WHERE EXISTS(
-           SELECT 1 FROM rsk_decision d WHERE d.finding_id=j.key AND d.created_hlc>j.value)",
+           SELECT 1 FROM rsk_decision d WHERE d.finding_id=j.key AND d.hlc>j.value)",
         &[text.as_str().into()],
         |row| row.get_text(0),
     )?;

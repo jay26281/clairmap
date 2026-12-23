@@ -588,3 +588,23 @@ fn grf_007_value_moved_to_another_category_is_not_new() {
     command(&w.engine, "finding.run", json!({"all":true}));
     assert_eq!(w.state(&id), unchanged());
 }
+
+#[test]
+fn grf_007_value_that_becomes_another_entity_is_new() {
+    let w = World::new();
+    let doc = w.add("改了类型就是另一个实体");
+    let phones: Vec<_> = (0..70u32)
+        .map(|n| format!("手机：139{:04}{:04}", 2100 + n * 7, 3101 + n * 13))
+        .collect();
+    parse(&w, &doc, 1, "名单", &phones);
+    w.settle();
+    let id = w.id(&doc, "bulk_pii_exposure");
+    w.fix(&id);
+    // 类型是实体身份的一部分：以前计入的是另一个实体，现在这个没有计入过。
+    w.tamper(
+        "UPDATE rsk_counted_value SET entity_id='ent_00000000000000000000000000000001'
+         WHERE entity_id=(SELECT min(entity_id) FROM rsk_counted_value)",
+    );
+    command(&w.engine, "finding.run", json!({"all":true}));
+    assert_eq!(w.state(&id), recurred(1));
+}
