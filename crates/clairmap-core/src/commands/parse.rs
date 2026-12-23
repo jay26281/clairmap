@@ -362,6 +362,21 @@ pub(super) fn ocr_config(engine: &Engine, runtime: &Runtime) -> OcrConfig {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_OCR: std::cell::Cell<Option<OcrReady>> = const { std::cell::Cell::new(None) };
+}
+
+/// 测试：本线程里当作识别能用（`true`）或没有模型（`false`）；测试环境里没有真的模型。
+#[cfg(test)]
+pub(crate) fn set_test_ocr(ready: bool) {
+    TEST_OCR.set(Some(if ready {
+        OcrReady::Ready
+    } else {
+        OcrReady::NoModel
+    }));
+}
+
 /// 文字识别现在能不能做。`verify` 时逐份核对模型的哈希，与 worker 预加载时同一张表；否则只看文件在不在（状态每隔几秒查一次）。
 pub(super) fn ocr_ready(
     enabled: bool,
@@ -371,6 +386,10 @@ pub(super) fn ocr_ready(
     use crate::doctor::ocr::model_state;
     use clairmap_contracts::ocr::{MODEL_DIR, MODELS};
     use clairmap_contracts::system::OcrModelState;
+    #[cfg(test)]
+    if let Some(ready) = TEST_OCR.get() {
+        return ready;
+    }
     if !enabled {
         return OcrReady::Disabled;
     }

@@ -28,6 +28,8 @@ mod mention;
 mod navigation;
 mod note;
 mod parse;
+#[cfg(test)]
+pub(crate) use parse::set_test_ocr;
 mod password;
 pub(crate) mod pipeline;
 mod project;

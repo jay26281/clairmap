@@ -1,0 +1,827 @@
+//! 事前名单的规矩（EXT-010、NTE-003）：重新解析做完，整个失效的人一定在用户确认过的名单里写过“会”或“可能”失效。
+//!
+//! 随机组合：登记、自动认出、模型认出、合并、拆分、别名，一到三份资料，逐份做、整批做、排着做、改读法、识别开关，
+//! 看名单与确认之间又登记、又注销。命令都走真的，只有沙箱里的解析由夹具代做。
+//! `CLAIRMAP_FORECAST_GROUPS` 改组数，`CLAIRMAP_FORECAST_SEED` 改起始编号；缺省只跑很短的一段。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use clairmap_contracts::ir::{QualityFlag, TextOrigin};
+
+use super::*;
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        // splitmix64
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % n as u64).unwrap()
+    }
+
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
+        if items.is_empty() {
+            None
+        } else {
+            Some(&items[self.below(items.len())])
+        }
+    }
+}
+
+/// 一行：名字，旁边那格（手机号或备注），是不是文字识别读出来的。
+struct Line {
+    name: &'static str,
+    beside: String,
+    ocr: bool,
+}
+
+struct Doc {
+    id: String,
+    lines: Vec<Line>,
+    /// 用户选的读法。
+    table: bool,
+    deleted: bool,
+}
+
+/// 名单里的程度。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Said {
+    Will,
+    May,
+}
+
+#[derive(Default, Debug)]
+struct Tally {
+    groups: usize,
+    /// 换代的次数、其中整个失效的人。
+    redone: usize,
+    lost: usize,
+    /// 写过“会”/“可能”的人，和其中做完还在的。
+    will: usize,
+    will_kept: usize,
+    may: usize,
+    may_kept: usize,
+    /// 旧代号被拒、重新列过的次数。
+    relisted: usize,
+    /// 每种情形真的走到过几次：测试造得不够要看得出来。
+    seen: BTreeMap<&'static str, usize>,
+    broken: Vec<String>,
+}
+
+impl Tally {
+    fn saw(&mut self, what: &'static str) {
+        *self.seen.entry(what).or_default() += 1;
+    }
+
+    fn add(&mut self, other: Self) {
+        self.groups += other.groups;
+        self.redone += other.redone;
+        self.lost += other.lost;
+        self.will += other.will;
+        self.will_kept += other.will_kept;
+        self.may += other.may;
+        self.may_kept += other.may_kept;
+        self.relisted += other.relisted;
+        for (what, count) in other.seen {
+            *self.seen.entry(what).or_default() += count;
+        }
+        self.broken.extend(other.broken);
+    }
+}
+
+struct World {
+    rng: Rng,
+    project: TestProject,
+    engine: Engine,
+    kind: EntityType,
+    docs: Vec<Doc>,
+    ocr: bool,
+    /// 确认过的名单里写过的人；没有资料排着时清掉。
+    said: BTreeMap<String, Said>,
+    story: String,
+    tally: Tally,
+}
+
+const HOSTS: [&str; 3] = ["ebankdb51", "ebankdb52", "ebankdb53"];
+
+impl World {
+    fn new(seed: u64) -> Self {
+        let mut rng = Rng(seed);
+        let project = TestProject::new();
+        let engine = project.env.engine();
+        let kind = if rng.chance(50) {
+            EntityType::Person
+        } else {
+            EntityType::Host
+        };
+        let names = if kind == EntityType::Person {
+            NAMES
+        } else {
+            HOSTS
+        };
+        // 词典只收两个：剩下那个只能靠表头认出来。
+        let mut dict = format!(
+            "format_version = 1\nid = \"example.names\"\nname = \"虚构名字\"\nversion = \"1.0.0\"\n\
+             kind = \"keywords\"\nproduces = \"{}\"\n",
+            code(kind)
+        );
+        for name in &names[..2] {
+            let _ = write!(dict, "\n[[entries]]\nkey = \"{name}\"\n");
+        }
+        let path = project.env.root().join("names.dict.toml");
+        std::fs::write(&path, dict).unwrap();
+        ok(
+            &engine,
+            "dict.import",
+            json!({"path":path,"to_project":true}),
+        );
+        let mut world = Self {
+            rng,
+            project,
+            engine,
+            kind,
+            docs: Vec::new(),
+            ocr: true,
+            said: BTreeMap::new(),
+            story: format!("seed {seed} {kind:?}\n"),
+            tally: Tally::default(),
+        };
+        crate::commands::set_test_ocr(true);
+        let count = 1 + world.rng.below(3);
+        for n in 0..count {
+            world.import(n, &names);
+        }
+        world.publish();
+        world
+    }
+
+    fn import(&mut self, n: usize, names: &[&'static str; 3]) {
+        let count = 2 + self.rng.below(3);
+        let lines: Vec<_> = (0..count)
+            .map(|at| {
+                let beside = match (self.kind, self.rng.chance(50)) {
+                    (EntityType::Person, true) => format!("1380013{n}{at}{at}{at}"),
+                    (_, false) => String::new(),
+                    _ => "正常".into(),
+                };
+                Line {
+                    // 主机靠模型认出表头：那一格空着、名字写在备注里的，才只有词典认得。
+                    name: names[self.rng.below(3)],
+                    beside,
+                    ocr: self.rng.chance(30),
+                }
+            })
+            .collect();
+        let path = self.project.env.root().join(format!("{n}.txt"));
+        std::fs::write(&path, format!("【测试样本·虚拟数据】{n}\n")).unwrap();
+        let report = ok(
+            &self.engine,
+            "import",
+            json!({"paths":[path],"no_parse":true}),
+        );
+        let id = report["items"][0]["document_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let table = self.rng.chance(75);
+        if table {
+            ok(
+                &self.engine,
+                "doc.reparse",
+                json!({"document":id,"read_as":"table","until":"none"}),
+            );
+        }
+        let _ = writeln!(
+            self.story,
+            "资料{n} {} {}",
+            if table { "表格" } else { "文本" },
+            lines
+                .iter()
+                .map(|l| format!(
+                    "[{}|{}{}]",
+                    l.name,
+                    l.beside,
+                    if l.ocr { "|识别" } else { "" }
+                ))
+                .collect::<String>()
+        );
+        self.docs.push(Doc {
+            id,
+            lines,
+            table,
+            deleted: false,
+        });
+        self.stage(n, true);
+    }
+
+    /// 排着的代次；没有排着的为空。
+    fn queued(&self, n: usize) -> Option<u32> {
+        self.project
+            .session
+            .db
+            .read(|view| {
+                Ok(
+                    crate::infra::jobs::latest_task(view, &self.docs[n].id)?.and_then(|task| {
+                        (task.state == crate::infra::jobs::TaskState::Queued)
+                            .then_some(task.generation)
+                    }),
+                )
+            })
+            .unwrap()
+    }
+
+    /// 夹具代替沙箱：把排着的那一代做完。识别不能用时没有识别的字。
+    fn stage(&mut self, n: usize, headers: bool) {
+        let generation = self.queued(n).expect("要有排着的一代");
+        let doc = &self.docs[n];
+        let (ocr, table, person) = (self.ocr, doc.table, self.kind == EntityType::Person);
+        let mut blocks: Vec<(Option<u32>, BlockKind, String, TextOrigin)> = Vec::new();
+        let mut cells = Vec::new();
+        let mut quality = Vec::new();
+        if !ocr && doc.lines.iter().any(|line| line.ocr) {
+            quality.push(QualityFlag::OcrSkipped);
+        }
+        let cell = |row: usize, column| BlockKind::TableCell {
+            row: row as u32,
+            column,
+            row_span: 1,
+            col_span: 1,
+        };
+        if table {
+            let native = TextOrigin::Native;
+            blocks.push((
+                None,
+                BlockKind::Table {
+                    rows: doc.lines.len() as u32 + 1,
+                    columns: 2,
+                },
+                String::new(),
+                native,
+            ));
+            let titles = if person {
+                ["姓名", "手机号"]
+            } else {
+                ["所在机子", "备注"]
+            };
+            for (column, title) in titles.into_iter().enumerate() {
+                blocks.push((Some(0), cell(0, column as u32), title.into(), native));
+            }
+        }
+        for (row, line) in doc.lines.iter().enumerate() {
+            if line.ocr && !ocr {
+                continue;
+            }
+            let origin = if line.ocr {
+                TextOrigin::Ocr
+            } else {
+                TextOrigin::Native
+            };
+            // 主机：备注那格空着的行，名字写在备注里，只有词典认得。
+            let (first, second) = if person || !line.beside.is_empty() {
+                (line.name.to_owned(), line.beside.clone())
+            } else {
+                (String::new(), format!("{} 已下架", line.name))
+            };
+            if table {
+                cells.push((blocks.len(), first.clone()));
+                blocks.push((Some(0), cell(row + 1, 0), first, origin));
+                blocks.push((Some(0), cell(row + 1, 1), second, origin));
+            } else {
+                blocks.push((
+                    None,
+                    BlockKind::Paragraph,
+                    format!("{first}\t{second}"),
+                    origin,
+                ));
+            }
+        }
+        let borrowed: Vec<_> = blocks
+            .iter()
+            .map(|(parent, kind, text, origin)| (*parent, kind.clone(), text.as_str(), *origin))
+            .collect();
+        graph::stage_sourced_blocks(
+            &self.project.session,
+            &doc.id,
+            generation,
+            quality,
+            &borrowed,
+        );
+        if headers && table && !person {
+            self.model(n);
+        }
+    }
+
+    /// 模型重跑完：表头“所在机子”认作主机。
+    fn model(&self, n: usize) {
+        let doc = &self.docs[n];
+        let (generation, blocks) = self
+            .project
+            .session
+            .db
+            .read(|view| {
+                let generation = parse::current_ir(view, &doc.id)?.unwrap().generation;
+                Ok((
+                    generation,
+                    parse::ir_blocks_after(view, &doc.id, generation, None, 100)?,
+                ))
+            })
+            .unwrap();
+        if !matches!(blocks[0].kind, BlockKind::Table { .. }) {
+            return;
+        }
+        let header = blocks[1].block_id.clone();
+        let mentions: Vec<_> = blocks
+            .iter()
+            .filter(|b| {
+                matches!(b.kind, BlockKind::TableCell { row, column: 0, .. } if row > 0)
+                    && !b.text.is_empty()
+            })
+            .map(|b| SourceMention {
+                block_seq: b.seq,
+                block_id: b.block_id.clone(),
+                span: clairmap_contracts::common::Span {
+                    start: 0,
+                    end: b.text.len() as u32,
+                },
+                kind: self.kind,
+                column: Some(ColumnSource {
+                    header_id: header.clone(),
+                    label: code(self.kind),
+                    signals: ModelColumnSignals::default(),
+                }),
+                template: "header_map.columns".into(),
+                template_version: 1,
+                model: "fixture".into(),
+                tier: "1A".into(),
+            })
+            .collect();
+        write_tx(&self.project.session, |tx| {
+            extract::replace_source_mentions(
+                tx,
+                SourceReplacement {
+                    document_id: &doc.id,
+                    parse_generation: generation,
+                    partition: ModelPartition::Header,
+                    mentions: &mentions,
+                    collect_terms: false,
+                    column_hints: &[],
+                },
+                Some(&graph::invalidate_document),
+            )?;
+            Ok::<_, SqlError>(())
+        });
+    }
+
+    fn publish(&self) {
+        ok(&self.engine, "extract.run", json!({}));
+    }
+
+    fn alive(&self) -> Vec<String> {
+        ok(
+            &self.engine,
+            "entity.list",
+            json!({"type":code(self.kind),"limit":1000}),
+        )["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// 现在归的实体与是不是已经失效。
+    fn now(&self, id: &str) -> (String, bool) {
+        let shown = ok(&self.engine, "entity.show", json!({"id":id}));
+        (
+            shown["entity"]["id"].as_str().unwrap().into(),
+            shown["entity"]["retired"] == true,
+        )
+    }
+
+    /// 里面有没有人工登记或拆分出来的一方；没有的不在规矩里。
+    fn manual(&self, id: &str) -> bool {
+        self.project
+            .session
+            .db
+            .read(|view| {
+                view.query_i64(
+                    "SELECT EXISTS(SELECT 1 FROM ers_entity WHERE canonical_id=?1 \
+                     AND identity_kind IN ('manual_soft','manual_partition'))",
+                    &[id.into()],
+                )
+            })
+            .unwrap()
+            != 0
+    }
+
+    fn live(&self) -> Vec<usize> {
+        (0..self.docs.len())
+            .filter(|n| !self.docs[*n].deleted)
+            .collect()
+    }
+
+    fn attempt(&mut self, command: &str, args: Value) -> Option<Value> {
+        let done = match crate::commands::with_test_read_budget(None, || {
+            self.engine.run_command(command, args.clone())
+        }) {
+            Ok(reply) if reply.error.is_none() => Some(reply.data),
+            _ => None,
+        };
+        let _ = writeln!(
+            self.story,
+            "{command} {args} -> {}",
+            if done.is_some() { "成" } else { "拒" }
+        );
+        done
+    }
+
+    fn mentions(&self, n: usize) -> Vec<extract::GraphMention> {
+        self.project
+            .session
+            .db
+            .read(|view| extract::graph_mentions(view, &self.docs[n].id, 5000))
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.entity_type == self.kind && !m.retired)
+            .collect()
+    }
+
+    /// 用户随手做的一个决定；被拒也算走过。
+    fn decide(&mut self) {
+        let docs = self.live();
+        let Some(&n) = self.rng.pick(&docs) else {
+            return;
+        };
+        let mentions: Vec<_> = self.mentions(n).into_iter().map(|m| m.id).collect();
+        let alive = self.alive();
+        let mention = self.rng.pick(&mentions).cloned();
+        let (one, other) = (
+            self.rng.pick(&alive).cloned(),
+            self.rng.pick(&alive).cloned(),
+        );
+        match self.rng.below(100) {
+            0..40 => {
+                let Some(mention) = mention else { return };
+                if self
+                    .attempt("entity.create", json!({"mention":mention}))
+                    .is_some()
+                {
+                    self.tally.saw("登记");
+                }
+            }
+            40..72 => {
+                let (Some(one), Some(other)) = (one, other) else {
+                    return;
+                };
+                if one != other
+                    && self
+                        .attempt("entity.merge", json!({"a":one,"b":other,"current":true}))
+                        .is_some()
+                {
+                    self.tally.saw("合并");
+                }
+            }
+            72..88 => {
+                let Some(one) = one else { return };
+                let shown = ok(&self.engine, "entity.show", json!({"id":one}));
+                let own: Vec<_> = shown["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e["retired"] == false)
+                    .filter_map(|e| e["mention_id"].as_str().map(str::to_owned))
+                    .collect();
+                if let Some(mention) = self.rng.pick(&own).cloned()
+                    && self
+                        .attempt(
+                            "entity.split",
+                            json!({"id":one,"mention":[mention],"current":true}),
+                        )
+                        .is_some()
+                {
+                    self.tally.saw("拆分");
+                }
+            }
+            88..94 => {
+                if let Some(one) = one {
+                    self.attempt("entity.confirm", json!({"id":one,"current":true}));
+                }
+            }
+            _ => {
+                if let (Some(one), Some(mention)) = (one, mention)
+                    && self
+                        .attempt("entity.alias-add", json!({"id":one,"mention":mention}))
+                        .is_some()
+                {
+                    self.tally.saw("别名");
+                }
+            }
+        }
+    }
+
+    /// 名单里写过“会”“可能”的人；“还在、少了证据”的不算写过。
+    fn told(held: &Value, together: bool) -> Vec<(String, Said)> {
+        held["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|item| item["entities"].as_array().unwrap())
+            .filter_map(|entity| {
+                let said = match entity.get("together").filter(|_| together) {
+                    Some(said) => said,
+                    None => &entity["impact"],
+                };
+                let said = match said.as_str().unwrap() {
+                    "retired" => Said::Will,
+                    "partial" => return None,
+                    _ => Said::May,
+                };
+                Some((entity["entity_id"].as_str().unwrap().to_owned(), said))
+            })
+            .collect()
+    }
+
+    /// 看名单与确认之间，别处又动了一下。
+    fn meanwhile(&mut self, target: usize) {
+        match self.rng.below(100) {
+            0..55 => {}
+            55..80 => {
+                self.tally.saw("中途又做决定");
+                self.decide();
+            }
+            80..90 => {
+                self.ocr = !self.ocr;
+                crate::commands::set_test_ocr(self.ocr);
+                let _ = writeln!(self.story, "中途识别能用={}", self.ocr);
+                self.tally.saw("中途开关识别");
+            }
+            _ => {
+                let others: Vec<_> = self.live().into_iter().filter(|n| *n != target).collect();
+                if let Some(&n) = self.rng.pick(&others) {
+                    self.delete(n);
+                    self.tally.saw("中途注销");
+                }
+            }
+        }
+    }
+
+    fn delete(&mut self, n: usize) {
+        let id = self.docs[n].id.clone();
+        if self
+            .attempt("doc.delete", json!({"document":id,"yes":true}))
+            .is_some()
+        {
+            self.docs[n].deleted = true;
+            self.publish();
+        }
+    }
+
+    /// 重新解析一份：先看名单，照名单上的代号确认；代号不算数就按新列的再来。返回有没有排上。
+    fn one(&mut self, n: usize) -> bool {
+        let id = self.docs[n].id.clone();
+        let read_as = self
+            .rng
+            .chance(35)
+            .then(|| if self.docs[n].table { "auto" } else { "table" });
+        let mut args = json!({"document":id,"until":"none"});
+        if let Some(read_as) = read_as {
+            args["read_as"] = read_as.into();
+            self.tally.saw("改读法");
+        }
+        let mut look = args.clone();
+        look["list_registered"] = true.into();
+        look.as_object_mut().unwrap().remove("until");
+        let listed = ok(&self.engine, "doc.reparse", look);
+        let mut held = listed["registered_loss"]["held"].clone();
+        self.meanwhile(n);
+        for round in 0..4 {
+            args["registered_confirmation"] = held["confirmation"].clone();
+            let reply = self
+                .engine
+                .run_command("doc.reparse", args.clone())
+                .unwrap();
+            let _ = writeln!(
+                self.story,
+                "重做资料{n} {read_as:?} 名单 {:?} -> {:?}",
+                Self::told(&held, false),
+                reply.error.as_ref().map(|e| e.code)
+            );
+            if reply.error.is_none() {
+                self.said.extend(Self::told(&held, false));
+                if let Some(read_as) = read_as {
+                    self.docs[n].table = read_as == "table";
+                }
+                return true;
+            }
+            let again = reply.data["registered_loss"]["held"].clone();
+            if again.is_null() {
+                return false;
+            }
+            if round == 0 && !held.is_null() {
+                self.tally.relisted += 1;
+            }
+            held = again;
+        }
+        panic!("名单一直对不上\n{}", self.story);
+    }
+
+    /// 整批补做识别：看名单，照整批的代号确认。
+    fn batch(&mut self) {
+        let mut code = Value::Null;
+        let mut held = Value::Null;
+        for round in 0..3 {
+            let mut args = json!({"ocr_pending":true,"until":"none"});
+            if !code.is_null() {
+                args["invalidate_registered"] = true.into();
+                args["registered_confirmation"] = code.clone();
+            }
+            let before: Vec<_> = (0..self.docs.len()).map(|n| self.queued(n)).collect();
+            let reply = self.engine.run_command("parse.run", args).unwrap();
+            let took: Vec<_> = (0..self.docs.len())
+                .filter(|n| before[*n].is_none() && self.queued(*n).is_some())
+                .collect();
+            let again = reply.data["registered_loss"]["held"].clone();
+            let _ = writeln!(
+                self.story,
+                "整批补做 第{round}次 排上 {took:?} 名单 {:?} 又留下 {:?}",
+                Self::told(&held, true),
+                Self::told(&again, true)
+            );
+            if !took.is_empty() {
+                self.tally.saw("整批补做排上");
+            }
+            if again.is_null() {
+                self.said.extend(Self::told(&held, true));
+                if round > 0 {
+                    self.tally.saw("整批确认");
+                }
+                return;
+            }
+            held = again;
+            code = held["confirmation"].clone();
+            if code.is_null() {
+                return;
+            }
+            self.meanwhile(usize::MAX);
+        }
+    }
+
+    /// 做完一份排着的：对照换代前后，整个没了的人都要写过。
+    fn finish(&mut self, n: usize) {
+        let before: Vec<_> = self
+            .alive()
+            .into_iter()
+            .filter(|id| self.manual(id))
+            .collect();
+        let headers = self.rng.chance(50);
+        self.stage(n, headers);
+        self.publish();
+        self.tally.redone += 1;
+        let _ = writeln!(self.story, "做完资料{n} 模型重跑={headers}");
+        self.check(&before, n);
+        if !headers {
+            self.tally.saw("模型还没重跑");
+            self.model(n);
+            self.publish();
+        }
+        if (0..self.docs.len()).any(|n| self.queued(n).is_some()) {
+            return;
+        }
+        // 都做完了：写过的人里有几个其实还在。
+        let mut counted = BTreeSet::new();
+        for (id, said) in std::mem::take(&mut self.said) {
+            let (current, retired) = self.now(&id);
+            if !counted.insert(current) {
+                continue;
+            }
+            let (total, kept) = match said {
+                Said::Will => (&mut self.tally.will, &mut self.tally.will_kept),
+                Said::May => (&mut self.tally.may, &mut self.tally.may_kept),
+            };
+            *total += 1;
+            *kept += usize::from(!retired);
+        }
+    }
+
+    fn check(&mut self, before: &[String], n: usize) {
+        let said: BTreeSet<_> = self
+            .said
+            .keys()
+            .flat_map(|id| [id.clone(), self.now(id).0])
+            .collect();
+        for id in before {
+            let (current, retired) = self.now(id);
+            if !retired {
+                continue;
+            }
+            self.tally.lost += 1;
+            if !said.contains(id) && !said.contains(&current) {
+                let _ = writeln!(self.story, "!! {id} 整个失效了，名单里没写过");
+                self.tally
+                    .broken
+                    .push(format!("做完资料{n}\n{}", self.story));
+            }
+        }
+    }
+
+    fn run(mut self) -> Tally {
+        self.tally.groups = 1;
+        for _ in 0..3 + self.rng.below(6) {
+            self.decide();
+        }
+        for _ in 0..1 + self.rng.below(4) {
+            if self.rng.chance(20) {
+                self.ocr = !self.ocr;
+                crate::commands::set_test_ocr(self.ocr);
+                let _ = writeln!(self.story, "识别能用={}", self.ocr);
+            }
+            if self.ocr && self.rng.chance(35) {
+                self.batch();
+            } else {
+                let docs = self.live();
+                for _ in 0..1 + self.rng.below(2) {
+                    if let Some(&n) = self.rng.pick(&docs)
+                        && !self.docs[n].deleted
+                    {
+                        self.one(n);
+                    }
+                }
+            }
+            if self.rng.chance(30) {
+                self.decide();
+            }
+            // 排着的有时先不做，和下一轮的混在一起。
+            let mut queued: Vec<_> = self
+                .live()
+                .into_iter()
+                .filter(|n| self.queued(*n).is_some())
+                .collect();
+            if queued.len() > 1 {
+                self.tally.saw("几份一起排着");
+            }
+            while !queued.is_empty() && !self.rng.chance(20) {
+                let at = self.rng.below(queued.len());
+                self.finish(queued.swap_remove(at));
+            }
+            if self.rng.chance(40) {
+                self.decide();
+            }
+        }
+        for n in self.live() {
+            if self.queued(n).is_some() {
+                self.finish(n);
+            }
+        }
+        self.tally
+    }
+}
+
+fn setting(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(default)
+}
+
+#[test]
+fn ext_010_nte_003_whoever_is_lost_was_listed_before() {
+    let groups = setting("CLAIRMAP_FORECAST_GROUPS", 24);
+    let first = setting("CLAIRMAP_FORECAST_SEED", 1);
+    let workers = setting("CLAIRMAP_FORECAST_THREADS", 2);
+    let mut total = Tally::default();
+    std::thread::scope(|scope| {
+        let running: Vec<_> = (0..workers)
+            .map(|worker| {
+                scope.spawn(move || {
+                    let mut tally = Tally::default();
+                    for seed in (first + worker..first + groups).step_by(workers as usize) {
+                        tally.add(World::new(seed).run());
+                    }
+                    tally
+                })
+            })
+            .collect();
+        for tally in running {
+            total.add(tally.join().unwrap());
+        }
+    });
+    let broken = std::mem::take(&mut total.broken);
+    println!("{total:#?}\n没列过就失效的 {}", broken.len());
+    for story in broken.iter().take(6) {
+        println!("----\n{story}");
+    }
+    assert!(broken.is_empty(), "{} 个人没列过就失效了", broken.len());
+    assert!(total.lost > 0 && total.redone > 0);
+}

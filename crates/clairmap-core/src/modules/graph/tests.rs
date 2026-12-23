@@ -140,9 +140,29 @@ pub(crate) fn stage_model_blocks(
     truncated: bool,
     blocks: &[(Option<u32>, BlockKind, &str)],
 ) {
+    let quality = if truncated {
+        vec![QualityFlag::Truncated]
+    } else {
+        Vec::new()
+    };
+    let native: Vec<_> = blocks
+        .iter()
+        .map(|(parent, kind, text)| (*parent, kind.clone(), *text, TextOrigin::Native))
+        .collect();
+    stage_sourced_blocks(session, doc, generation, quality, &native);
+}
+
+/// 同 [`stage_model_blocks`]，另给每块的文字来源与质量标记。已经排着的那一代直接做完。
+pub(crate) fn stage_sourced_blocks(
+    session: &crate::modules::project::ProjectSession,
+    doc: &str,
+    generation: u32,
+    quality: Vec<QualityFlag>,
+    blocks: &[(Option<u32>, BlockKind, &str, TextOrigin)],
+) {
     let body = blocks
         .iter()
-        .map(|(_, _, text)| *text)
+        .map(|(_, _, text, _)| *text)
         .collect::<Vec<_>>()
         .join("\n");
     let sha = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(body.as_bytes()));
@@ -159,11 +179,7 @@ pub(crate) fn stage_model_blocks(
                 version: "1".into(),
             },
         },
-        quality: if truncated {
-            vec![QualityFlag::Truncated]
-        } else {
-            Vec::new()
-        },
+        quality,
         stats: DoneStats {
             blocks: blocks.len() as u32,
             ..Default::default()
@@ -172,7 +188,7 @@ pub(crate) fn stage_model_blocks(
             blocks
                 .iter()
                 .enumerate()
-                .map(|(index, (parent, kind, text))| {
+                .map(|(index, (parent, kind, text, origin))| {
                     let locator = Locator {
                         line_start: Some(index as u32 + 1),
                         line_end: Some(index as u32 + 1),
@@ -186,7 +202,7 @@ pub(crate) fn stage_model_blocks(
                         text: (*text).into(),
                         locator,
                         hidden: None,
-                        origin: TextOrigin::Native,
+                        origin: *origin,
                         confidence: None,
                     }
                 })
