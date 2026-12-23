@@ -363,6 +363,74 @@ fn ext_010_registration_names_what_the_pending_reparse_waits_for() {
     }
 }
 
+/// 等不到的三种状态：登记、确认、驳回、合并、拆分都以退出码 4 拒绝，写明先做哪一步，不留决定。
+#[test]
+fn ers_005_decisions_name_the_step_that_waiting_cannot_replace() {
+    for (needs, words) in [
+        ("retry_extract", "上次抽取失败了"),
+        ("reextract", "还没按现在的重抽"),
+        ("incomplete", "没有完整读进来"),
+    ] {
+        let sheet = Sheet::new(&[NAMES[0], NAMES[1], NAMES[2], "顾明远"], false);
+        let ids = [0, 1].map(|n| sheet.register(NAMES[n]));
+        let root = merge(&sheet, &ids[0], &ids[1]);
+        let part = person_mentions(&sheet, NAMES[1]);
+        let free = sheet.mention("顾明远", Source::Model).id;
+        let third = sheet.register(NAMES[2]);
+        match needs {
+            "retry_extract" => write_tx(&sheet.project.session, |tx| {
+                // xtask-allow(R1): 测试夹具要直接摆出任务的状态
+                tx.execute(
+                    "UPDATE job_task SET state='failed' WHERE kind='extract'",
+                    &[],
+                )?;
+                Ok::<_, SqlError>(())
+            }),
+            "reextract" => {
+                let path = sheet.project.env.root().join("people.dict.toml");
+                ok(
+                    &sheet.engine,
+                    "dict.import",
+                    json!({"path":path,"to_project":true}),
+                );
+            }
+            _ => write_tx(&sheet.project.session, |tx| {
+                // xtask-allow(R1): 测试夹具要直接摆出没抽全的状态
+                tx.execute("UPDATE ext_doc_state SET truncated=1", &[])?;
+                Ok::<_, SqlError>(())
+            }),
+        }
+        let signed = decisions(&sheet).len();
+        for (command, args) in [
+            ("entity.create", json!({"mention":free})),
+            ("entity.confirm", json!({"id":root})),
+            ("entity.reject", json!({"id":root})),
+            ("entity.merge", json!({"a":root,"b":third})),
+            ("entity.split", json!({"id":root,"mention":part})),
+        ] {
+            let error = refused(&sheet, command, args);
+            assert_eq!(
+                error.code.exit_code(),
+                4,
+                "{needs} {command}：{}",
+                error.message
+            );
+            assert!(
+                error.message.contains(words),
+                "{command}：{}",
+                error.message
+            );
+            assert_eq!(
+                advice_param(&error, "needs").as_deref(),
+                Some(needs),
+                "{command}"
+            );
+            assert_eq!(advice_param(&error, "document_id"), Some(sheet.doc.clone()));
+        }
+        assert_eq!(decisions(&sheet).len(), signed, "{needs}：不许留下决定");
+    }
+}
+
 /// 拆分出来的一方失效之后，也要写明怎么接回。
 #[test]
 fn ers_005_retired_split_side_shows_how_to_register_again() {
