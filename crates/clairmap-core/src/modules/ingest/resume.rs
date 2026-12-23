@@ -103,13 +103,25 @@ pub(super) fn run_import(
         Ok(finished) => {
             // 长操作的收尾事务也可能撞上数据库忙：与组提交共用同一套重试（`finish_by_ref` 不消费句柄，失败后还能再来）。
             let mut op = op;
+            let detail = match session.db.read(|view| {
+                super::read_as::audit(
+                    view,
+                    &batch_id,
+                    plan.read_as,
+                    finish_detail(&finished.counts),
+                )
+            }) {
+                Ok(detail) => detail,
+                Err(error) => {
+                    let error = IngestError::from(error);
+                    close_failed(op, &error, faults);
+                    return Err(error);
+                }
+            };
             let closed = retry_busy(
                 faults.busy_policy(),
                 session.db.path(),
-                || {
-                    op.finish_by_ref(finish_detail(&finished.counts))
-                        .map_err(IngestError::from)
-                },
+                || op.finish_by_ref(detail.clone()).map_err(IngestError::from),
                 || progress(finished.last.clone()),
             );
             if let Err(error) = closed {
@@ -135,7 +147,14 @@ pub(super) fn run_import(
             Ok(ImportOutcome { report })
         }
         Err(error) => {
-            close_failed(op, &error, faults);
+            // 中断之前已经提交的登记也记进失败事件；读不出来就只记失败本身。
+            let detail = session
+                .db
+                .read(|view| {
+                    super::read_as::audit(view, &batch_id, plan.read_as, AuditDetail::new())
+                })
+                .unwrap_or_default();
+            close_failed_with(op, &error, faults, detail);
             Err(error)
         }
     }
@@ -151,6 +170,16 @@ fn protected_set(session: &ProjectSession, request: &ImportRequest) -> Protected
 
 /// 失败收尾：记 `failure`，批次留在可续状态。测试里模拟的进程被杀不记任何事件（登记与锁文件原样留下）。
 fn close_failed(op: OpHandle<'_>, error: &IngestError, faults: Faults<'_>) {
+    close_failed_with(op, error, faults, AuditDetail::new());
+}
+
+/// 同 [`close_failed`]，另带常量键的计数。
+fn close_failed_with(
+    op: OpHandle<'_>,
+    error: &IngestError,
+    faults: Faults<'_>,
+    detail: AuditDetail,
+) {
     #[cfg(test)]
     if faults.crashed() {
         op.simulate_crash();
@@ -158,7 +187,7 @@ fn close_failed(op: OpHandle<'_>, error: &IngestError, faults: Faults<'_>) {
     }
     let _ = faults;
     // 记不上也没关系：下次打开项目库时启动恢复会补记。
-    let _ = op.abort(error.class());
+    let _ = op.abort_with(error.class(), detail);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -183,6 +212,9 @@ fn begin_detail(
         .count("roots", plan.given.len() as u64)
         .flag("recursive", plan.filter.recursive)
         .label("on_duplicate", duplicate_policy_text(plan.on_duplicate));
+    if let Some(read_as) = plan.read_as {
+        detail = detail.label("read_as", read_as.as_str());
+    }
     if let Some(category) = &plan.category {
         detail = detail.id("category", category);
     }

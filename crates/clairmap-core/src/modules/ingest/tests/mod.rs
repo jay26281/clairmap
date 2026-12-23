@@ -6,7 +6,8 @@
 //!   `fault`（崩溃点表 F1–F12 与五条不变量、重做与归档复核）、`report`（批次与文档的只读查询、一致性检查）；
 //! - 数据库忙与并发：`busy`（忙时重试到期限、占住写锁的集成测试）、`multiprocess`（4 个进程同时导入同一个项目）；
 //! - 只读视图与计数的补充：`views`（未知状态、含糊匹配的总数、`dirs_not_recursive`、首次来源）；
-//! - 子文件成为文档（切片 5）：`children`（成员出处、expand 批次、所在位置、doc list --parent）；`streams`（NTFS 备用数据流，D67）。
+//! - 子文件成为文档（切片 5）：`children`（成员出处、expand 批次、所在位置、doc list --parent）；`streams`（NTFS 备用数据流，D67）；
+//! - `read_as`：用户指定的读取方式（D201）。
 //!
 //! 业务模块的测试代码也受 `cargo xtask arch` 的 R1 约束：这里只引用 `ing_` 的表。
 
@@ -23,6 +24,8 @@ mod isolation;
 mod locked;
 mod multiprocess;
 mod pipeline;
+mod read_as;
+mod read_as_receipt;
 mod redaction;
 mod report;
 mod request;

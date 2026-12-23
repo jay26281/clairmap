@@ -54,6 +54,21 @@
           "type": "string"
         }
       ]
+    },
+    "ReadAs": {
+      "description": "用户指定的读取方式（D201）：`import`、`doc reparse` 与 MCP 的小文件上传共用这一处定义。\n\n省略不等于 `auto`：省略沿用资料已存的选择，`auto` 撤回它。",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "撤回指定，按最早出处的扩展名读。",
+          "type": "string"
+        },
+        {
+          "const": "table",
+          "description": "`.txt` 与无扩展名的文件按制表符分隔的表格（TSV）读。",
+          "type": "string"
+        }
+      ]
     }
   },
   "$id": "urn:clairmap:schema:mcp.upload:v1",
@@ -90,6 +105,17 @@
         "string",
         "null"
       ]
+    },
+    "read_as": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReadAs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "提交的 `.txt` 或无扩展名文件怎样读，规则同 `import`（D201）。"
     },
     "source": {
       "type": [

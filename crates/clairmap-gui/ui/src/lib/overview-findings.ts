@@ -33,6 +33,9 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
     case "backfill_required":
       return { counts, key: counts ? "overview.findings.partial" : "overview.findings.never", vars: {} };
     case "pending":
+      if (coverage.unpublished && coverage.pending_documents === 0) {
+        return { counts, key: counts ? "overview.findings.partial.held" : "overview.findings.held", vars: {} };
+      }
       return { counts, key: counts ? "overview.findings.partial.pending" : "overview.findings.pending", vars: pending };
     case "rules_changed":
       return { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };

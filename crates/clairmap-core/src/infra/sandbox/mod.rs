@@ -275,6 +275,8 @@ pub(crate) struct Dispatch<'v> {
     pub(crate) input_len: u64,
     /// 声明的扩展名：核心规范化后的小写 ASCII 字母与数字，至多 16 个字符（`worker.task.format_hint`）；没有为 `None`。
     pub(crate) format_hint: Option<String>,
+    /// 文件名里真实的扩展名（D201）：只在核心一侧用，填 `ir-head` 的声明扩展名；不发给 worker。没有用户指定时与 `format_hint` 相同。
+    pub(crate) declared_extension: Option<String>,
     /// 本任务的限额（`worker.task.limits`，规范第 6.2、8.5 节）：消费循环按配置、固定值与子文件预算（单任务与整棵树的剩余额度）算好。
     pub(crate) limits: TaskLimits,
     /// 本任务的墙钟时限：`sandbox.timeout_secs` + 输入每 MiB 1 秒，总上限 4 小时。从发出 `task` 起算，到收到 `done` 止。

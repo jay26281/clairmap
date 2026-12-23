@@ -273,8 +273,10 @@ pub(crate) struct TaskContext<'a> {
     pub(crate) input_sha256: [u8; 32],
     /// 输入明文的字节数（库里的记录）：`task.input_len`、取数越界检查与 `ir-head.size` 的核对值。
     pub(crate) input_len: u64,
-    /// 声明的扩展名（核心规范化过的小写 ASCII 字母与数字）。
+    /// 派发提示（`task.format_hint`，核心规范化过的小写 ASCII 字母与数字）。
     pub(crate) format_hint: Option<&'a str>,
+    /// 真实的声明扩展名（D201）：填 `ir-head` 的声明扩展名，不写进 `task` 帧。
+    pub(crate) declared_extension: Option<&'a str>,
     /// 本任务的限额（`task.limits`）。
     pub(crate) limits: TaskLimits,
     /// 该 worker 种类是否是容器类（可以回传子文件）。非容器类发 `child` 是协议违规，容器类超过 `limits.max_children` 是
@@ -301,6 +303,7 @@ impl std::fmt::Debug for TaskContext<'_> {
             .field("task_id", &self.task_id)
             .field("input_len", &self.input_len)
             .field("format_hint", &self.format_hint)
+            .field("declared_extension", &self.declared_extension)
             .field("limits", &self.limits)
             .field("container", &self.container)
             .field("ocr", &self.ocr)
@@ -505,7 +508,7 @@ impl<'a, C> TaskSession<'a, C> {
             sha256: ctx.input_sha256,
             size: ctx.input_len,
             parsers: ctx.parsers,
-            declared_extension: ctx.format_hint,
+            declared_extension: ctx.declared_extension,
         };
         Self {
             ctx,
