@@ -1,6 +1,8 @@
 // 人工登记的实体因重新解析、重抽失效（gui.md 第 6.16 节，command-api.md 的 `registered_loss`）：契约形状与界面要的换算。
 // 判断都在核心：留下哪几份、会失效哪几个、怎么接回；界面只照着显示，不另算一套，也不代人确认。
 
+import type { ReadAs } from "./commands";
+
 export type RecoveryAction = "reextract" | "register" | "find" | "unrecognized" | "enable_ocr" | "automatic" | "source_removed";
 
 export interface RegisteredNext {
@@ -25,6 +27,8 @@ export interface RegisteredImpact {
 export interface HeldDocument {
   document_id: string;
   name?: string;
+  /** 要改成的读法（D201）；确认时照样带回去。 */
+  read_as?: ReadAs;
   entities: RegisteredImpact[];
   omitted?: number;
 }
@@ -53,7 +57,7 @@ function record(value: unknown): Record<string, unknown> | null {
 /** 命令结果里的 `registered_loss`：命令自己的，或导入、填口令接着解析的那一份。没有时为 null。 */
 export function lossOf(data: unknown): RegisteredLoss | null {
   const root = record(data);
-  const found = record(root?.registered_loss) ?? record(record(root?.parse)?.registered_loss);
+  const found = [root, record(root?.parse), record(root?.pipeline)].map((part) => record(part?.registered_loss)).find((loss) => loss);
   return found ? (found as unknown as RegisteredLoss) : null;
 }
 

@@ -409,3 +409,185 @@ fn prs_009_ocr_catch_up_keeps_registered_documents_visible_until_confirmed() {
         assert!(retired(&s, &one) && retired(&s, &two));
     }
 }
+
+/// 回执里照抄的命令，去掉程序名；读法与项目都在里面。
+fn arguments(command: &str) -> Vec<&str> {
+    command.split_whitespace().skip(1).collect()
+}
+
+// REQ: PRS-008, EXT-010, NTE-003
+#[test]
+fn prs_008_changing_the_reading_keeps_registered_documents_until_confirmed() {
+    let Some(s) = sandbox("read-as-registered") else {
+        return;
+    };
+    let body = |who: &str| format!("栏一\t栏二\n【测试样本·虚拟数据】\t{who}\n");
+    let doc = import(&s, "甲.txt", body("林知遥").as_bytes());
+    let free = import(&s, "乙.txt", body("没有登记过谁").as_bytes());
+    let entity = register(&s, &doc);
+    let paths = ["甲.txt", "乙.txt"].map(|name| path_arg(&s.src().join(name)));
+    let again = |read_as: &str| {
+        run(
+            &s,
+            &[
+                "import",
+                "--no-ocr",
+                &paths[0],
+                &paths[1],
+                "--read-as",
+                read_as,
+                "--json",
+            ],
+        )
+    };
+    let choice = |doc: &str| s.json_data(&["doc", "show", doc])["read_as"]["choice"].clone();
+
+    // 整批导入：没有登记的照改，有登记的留着，选择也没有记下。
+    let batch = again("table").exits(10);
+    assert_eq!(batch.error_code(), "PARTIAL");
+    let data = batch.data();
+    assert_eq!(
+        (
+            &data["read_as"]["registered"],
+            &data["read_as"]["registered_entities"]
+        ),
+        (&1.into(), &1.into()),
+        "{data}"
+    );
+    let held = &data["registered_loss"]["held"];
+    assert_eq!(held["documents"], 1, "{data}");
+    assert_eq!(
+        (
+            &held["items"][0]["document_id"],
+            &held["items"][0]["read_as"]
+        ),
+        (&doc.as_str().into(), &"table".into())
+    );
+    assert_eq!(
+        held["items"][0]["entities"][0]["entity_id"],
+        entity.as_str()
+    );
+    assert_eq!((generation(&s, &doc), generation(&s, &free)), (0, 1));
+    assert_eq!((choice(&doc), choice(&free)), (Value::Null, "table".into()));
+    assert!(!retired(&s, &entity));
+
+    // 之后在批次里还看得见；给人看的回执列出名字、读法与能照抄的命令。
+    let id = data["batch"]["batch_id"].as_str().unwrap();
+    let shown = s.run(&["batch", "show", id]).success().stdout;
+    let command = format!("clairmap doc reparse {doc} --read-as table --project ");
+    assert!(shown.contains(&command), "{shown}");
+    let text = run(
+        &s,
+        &[
+            "import",
+            "--no-ocr",
+            &paths[0],
+            &paths[1],
+            "--read-as",
+            "table",
+        ],
+    )
+    .exits(10);
+    for part in [
+        "林知遥",
+        "整个失效",
+        "--read-as table --invalidate-registered --project",
+    ] {
+        assert!(text.stdout.contains(part), "{part}\n{}", text.stdout);
+    }
+    assert!(!text.stderr.contains("林知遥"), "{}", text.stderr);
+
+    // 照命令改：先列名单，确认才做；改回文本同一条规矩。
+    let mut entity = entity;
+    for (step, read_as) in ["table", "auto"].into_iter().enumerate() {
+        let step = step as u64;
+        let before = choice(&doc);
+        let refused = run(
+            &s,
+            &["doc", "reparse", &doc, "--read-as", read_as, "--json"],
+        )
+        .exits(2)
+        .data();
+        let held = &refused["registered_loss"]["held"];
+        assert_eq!(held["items"][0]["read_as"], read_as, "{refused}");
+        assert_eq!(refused["read_as"]["registered"], false, "{refused}");
+        assert_eq!((choice(&doc), generation(&s, &doc)), (before, step));
+        let code = held["confirmation"].as_str().unwrap();
+        let done = run(
+            &s,
+            &[
+                "doc",
+                "reparse",
+                &doc,
+                "--read-as",
+                read_as,
+                "--registered-confirmation",
+                code,
+                "--json",
+            ],
+        )
+        .success()
+        .data();
+        assert_eq!(done["read_as"]["applied"], true, "{done}");
+        assert_eq!(done["registered_loss"]["total"], 1, "{done}");
+        assert!(retired(&s, &entity));
+        assert_eq!(generation(&s, &doc), step + 1);
+        entity = register(&s, &doc);
+    }
+
+    // 读法没变的不重新解析，登记也不受影响。
+    let same = again("auto").success().data();
+    assert!(same.get("registered_loss").is_none(), "{same}");
+    assert!(!retired(&s, &entity));
+}
+
+/// 两万多格的表，调试构建在忙的机器上要几分钟。
+fn slow(sandbox: &Sandbox, args: &[&str]) -> Run {
+    sandbox.run_within(args, Duration::from_secs(600))
+}
+
+// REQ: PRS-008, ING-001, EXT-010
+#[test]
+fn ing_001_too_large_and_registered_are_told_side_by_side() {
+    let Some(s) = sandbox("read-as-both") else {
+        return;
+    };
+    let mut table = "【测试样本·虚拟数据】值班人\t林知遥\n".to_string();
+    for row in 0..2_100 {
+        table.push_str(&format!(
+            "{row}\t100\t200\t300\t400\t500\t600\t700\t800\t900\n"
+        ));
+    }
+    let doc = import(&s, "大表.txt", table.as_bytes());
+    let entity = register(&s, &doc);
+    let path = path_arg(&s.src().join("大表.txt"));
+
+    // 确认之前：会失效的人和放不下都写明，读法没有改。
+    let held = slow(&s, &["import", "--no-ocr", &path, "--read-as", "table"]).exits(10);
+    for part in ["读法没有改", "图谱可能放不下", "林知遥", "整个失效"] {
+        assert!(held.stdout.contains(part), "{part}\n{}", held.stdout);
+    }
+    assert!(!retired(&s, &entity));
+
+    // 确认之后：这份的图谱没有更新，登记还停在旧的一代上，只写放不下和怎么改回。
+    let done = slow(
+        &s,
+        &[
+            "doc",
+            "reparse",
+            &doc,
+            "--read-as",
+            "table",
+            "--invalidate-registered",
+        ],
+    )
+    .success();
+    for part in ["图谱放不下", "--read-as auto"] {
+        assert!(done.stdout.contains(part), "{part}\n{}", done.stdout);
+    }
+    let command = format!("doc reparse {doc} --read-as auto --invalidate-registered --json");
+    let back = slow(&s, &arguments(&format!("clairmap {command}"))).success();
+    let back = back.data();
+    assert_eq!(back["read_as"]["applied"], true, "{back}");
+    assert_eq!(back["registered_loss"]["total"], 1, "{back}");
+}

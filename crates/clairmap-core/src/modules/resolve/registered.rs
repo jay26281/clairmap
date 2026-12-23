@@ -69,6 +69,14 @@ pub(crate) fn live_registrations(
     Ok(view.query_all(LIVE, &[], support)?.into_iter().collect())
 }
 
+/// 这份资料上还有没有活着的登记；与 [`live_registrations`] 同一个口径。
+pub(crate) fn has_registrations(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        &format!("SELECT EXISTS({LIVE} AND s.document_id=?1)"),
+        &[document.into()],
+    )? != 0)
+}
+
 /// `lost` 这些登记没了以后，各实体是整个失效还是只少几份证据。`lost` 可以还活着（事前估计），也可以已经没了。
 pub(crate) fn impacts(
     view: &Query<'_>,

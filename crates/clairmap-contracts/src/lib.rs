@@ -38,6 +38,7 @@ pub mod pipeline;
 pub mod plugin;
 pub mod project;
 pub mod qa_cmd;
+pub mod read_as;
 pub mod registered;
 pub mod relation;
 pub mod riskpack;

@@ -20,17 +20,23 @@ pub(super) fn of(data: &Value) -> Option<RegisteredLoss> {
     .find_map(|value| serde_json::from_value(value.clone()).ok())
 }
 
+/// 结果里写明的项目 ID；没有写的命令沿用当前项目。
+pub(super) fn project(data: &Value) -> Option<&str> {
+    data.pointer("/read_as/project").and_then(Value::as_str)
+}
+
 /// 只有留着没做的那一部分。
 pub(super) fn only_held(data: &Value) -> bool {
     of(data).is_some_and(|loss| loss.held.is_some() && loss.total == 0)
         && data.get("op_id").and_then(Value::as_str) == Some("")
 }
 
-pub(super) fn text(loss: &RegisteredLoss) -> String {
+/// `project` 是结果里写明的项目；有就带进要照抄的命令。
+pub(super) fn text(loss: &RegisteredLoss, project: Option<&str>) -> String {
     let mut out = String::new();
     done(&mut out, loss);
     if let Some(held) = &loss.held {
-        hold(&mut out, held);
+        hold(&mut out, held, project);
     }
     out
 }
@@ -142,7 +148,7 @@ pub(super) fn step(out: &mut String, next: &RegisteredNext, indent: &str) {
     };
 }
 
-fn hold(out: &mut String, held: &RegisteredHold) {
+fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
     if held.documents > 1 {
         let _ = writeln!(
             out,
@@ -184,8 +190,14 @@ fn hold(out: &mut String, held: &RegisteredHold) {
         }
         let _ = writeln!(
             out,
-            "  仍要重新解析这一份：clairmap doc reparse {} --invalidate-registered",
-            safe_display(&item.document_id)
+            "  仍要重新解析这一份：clairmap doc reparse {}{} --invalidate-registered{}",
+            safe_display(&item.document_id),
+            item.read_as
+                .map(|value| format!(" --read-as {}", value.as_str()))
+                .unwrap_or_default(),
+            project
+                .map(|id| format!(" --project {}", safe_display(id)))
+                .unwrap_or_default()
         );
     }
     if held.omitted > 0 {
@@ -232,7 +244,7 @@ mod tests {
                 "items":[{"document_id":DOC,"name":"值班表.csv","entities":[row("retired", json!([]))]}]}
         }))
         .unwrap();
-        let text = super::text(&loss);
+        let text = super::text(&loss, None);
         assert!(!text.contains('\u{202e}'), "{text}");
         for part in [
             "整个失效了的",

@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::audit::Via;
 use clairmap_contracts::cli::{ErrorCode, ErrorInfo};
+use clairmap_contracts::ingest::ReadAs;
 use clairmap_contracts::registered::{
     HeldDocument, HoldReason, ImpactKind, RecoveryAction, RegisteredHold, RegisteredImpact,
     RegisteredLoss, RegisteredNext,
@@ -94,6 +95,7 @@ impl Gate {
             items.push(HeldDocument {
                 document_id: document.clone(),
                 name: crate::modules::ingest::pipeline_file_name(view, document)?,
+                read_as: None,
                 entities: impacts
                     .into_iter()
                     .take(MAX_ENTITIES)
@@ -115,6 +117,37 @@ impl Gate {
             confirmation: Some(list_code(&all)),
         }))
     }
+}
+
+/// 这些资料要改成的读法写进名单：确认时照样带上。
+pub(super) fn with_read_as(held: &mut RegisteredHold, read_as: Option<ReadAs>) {
+    for item in &mut held.items {
+        item.read_as = read_as;
+    }
+}
+
+/// 导入带 `--read-as` 时留着没改读法的资料（D201）。确认只能逐份做，所以多于一份时不给整张名单的代号。
+pub(super) fn import_hold(
+    view: &Query<'_>,
+    documents: &[String],
+    read_as: ReadAs,
+    ocr_enabled: bool,
+) -> Result<Option<RegisteredHold>, SqlError> {
+    if documents.is_empty() {
+        return Ok(None);
+    }
+    let mut gate = Gate::new(view)?;
+    for document in documents {
+        gate.admit(document);
+    }
+    let mut held = gate.hold(view, ocr_enabled)?;
+    if let Some(held) = &mut held {
+        with_read_as(held, Some(read_as));
+        if held.documents > 1 {
+            held.confirmation = None;
+        }
+    }
+    Ok(held)
 }
 
 /// 还没补做文字识别、因为会让人工登记的实体失效而留着的资料，各会影响几处登记。
@@ -334,6 +367,14 @@ pub(super) fn refused(held: &RegisteredHold) -> ErrorInfo {
         hint: None,
         advice: None,
     }
+}
+
+/// 导入照做了，只有这些没改读法。
+pub(super) fn unread(held: &RegisteredHold) -> String {
+    format!(
+        "有 {} 份资料的读法没有改：改读法要重新解析，会影响 {} 个人工登记的实体，要你逐份确认才做；其余的已照做",
+        held.documents, held.entities
+    )
 }
 
 /// 批量的做了一部分：没有影响的照做，其余留着。

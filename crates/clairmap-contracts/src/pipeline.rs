@@ -202,6 +202,77 @@ pub struct PipelineStatus {
     pub caught_up: bool,
     /// 各段的状态，按推进顺序。
     pub segments: Vec<SegmentStatus>,
+    /// 图谱放不下新结果、连累风险停住的资料；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpublished: Option<UnpublishedHint>,
+}
+
+/// 图谱放不下新结果的资料：它们自己的风险停在上一次，写着同一口令等内容的别的资料也跟着停住，直到改回来。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnpublishedHint {
+    /// 这样的资料数。
+    pub total: u64,
+    /// 其中用户指定按表格读的，改回原来的读法就能恢复。
+    pub tables: u64,
+    /// 写着同一口令等内容、风险也跟着停住的别的资料数。
+    pub waiting_risk: u64,
+    /// 是哪几份，至多 [`UnpublishedHint::LISTED`] 份，能改回来的在前。
+    pub documents: Vec<UnpublishedDocument>,
+}
+
+/// 图谱放不下新结果的一份资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnpublishedDocument {
+    /// 文档 ID。
+    pub document_id: String,
+    /// 首次出处的文件名（untrusted）；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub file_name: Option<String>,
+    /// 原因代码，与 `pipeline failures --segment graph` 的相同。
+    pub reason: String,
+    /// 改回来的完整命令；不是因为指定了读法的没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// 按表格读的太大时怎么拆；拆了没用的省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<crate::read_as::SplitTable>,
+}
+
+impl UnpublishedHint {
+    /// 最多列出的资料数。
+    pub const LISTED: usize = 20;
+
+    /// 与入口无关的中文说明，不含文件名与命令。
+    #[must_use]
+    pub fn message(&self) -> String {
+        let mut out = String::new();
+        if self.tables != 0 {
+            out.push_str(&format!(
+                "{} 份按表格读的资料图谱放不下，它们的风险没有更新",
+                self.tables
+            ));
+        }
+        let rest = self.total - self.tables.min(self.total);
+        if rest != 0 {
+            if !out.is_empty() {
+                out.push('；');
+            }
+            out.push_str(&format!(
+                "{rest} 份资料没能更新到图谱，它们的风险停在上一次"
+            ));
+        }
+        if self.waiting_risk != 0 {
+            out.push_str(&format!(
+                "；写着同一口令等内容的另外 {} 份资料，风险也停住了",
+                self.waiting_risk
+            ));
+        }
+        out.push('。');
+        out
+    }
 }
 
 /// 一段的进度、失败与等待条件。
@@ -290,6 +361,9 @@ pub struct PipelineRun {
     pub segments: Vec<SegmentRun>,
     /// 结束时各段都没有可做的待办。
     pub caught_up: bool,
+    /// 同 `pipeline status` 的 `unpublished`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpublished: Option<UnpublishedHint>,
     /// 因预算到期在批边界收尾。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub budget_reached: bool,
@@ -556,6 +630,7 @@ mod tests {
                 waiting: Vec::new(),
             }],
             caught_up: true,
+            unpublished: None,
             budget_reached: false,
             yielded: false,
             interrupted: false,

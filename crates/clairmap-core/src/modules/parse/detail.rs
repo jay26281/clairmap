@@ -93,6 +93,8 @@ pub(super) struct Summary<'a> {
     pub(super) held: u64,
     /// 本次运行展开并发布为文档的子文件数（D61 第 1 点；以前记在 `expand` 批次自己的收尾事件里）。
     pub(super) children_published: u64,
+    /// 本次运行里按用户指定读成表格的份数（D201）；没有时不写这个键。
+    pub(super) read_as_table: u64,
 }
 
 impl Summary<'_> {
@@ -109,6 +111,9 @@ impl Summary<'_> {
             .count("exposed_volumes", self.exposed_volumes)
             .count("held", self.held)
             .count("children_published", self.children_published);
+        if self.read_as_table > 0 {
+            detail = detail.count("read_as_table", self.read_as_table);
+        }
         match self.net_basis {
             Some(basis) => detail.label("net_basis", net_basis_label(basis)),
             None => detail,

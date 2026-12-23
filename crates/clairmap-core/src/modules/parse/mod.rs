@@ -75,6 +75,7 @@ mod kinds;
 mod lane;
 mod ocr_cache;
 mod passwords;
+pub(crate) mod read_as;
 mod run;
 mod store;
 #[cfg(test)]
@@ -154,6 +155,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 3,
             name: "ocr_cache",
             sql: include_str!("migrations/0003_ocr_cache.sql"),
+        },
+        Migration {
+            version: 4,
+            name: "read_as",
+            sql: include_str!("migrations/0004_read_as.sql"),
         },
     ],
 };
@@ -407,13 +413,34 @@ pub(crate) fn run_parse<'v, D: Dispatcher<'v>>(
 ///    上一代的 `unsupported` 行同样让位（删掉，它没有块）；`superseded` 的更旧各行不动。
 ///
 /// 不改任务表：那由 `jobs::finish_with_budget` 在同一事务的前面做了。本函数不读 `ing_` / `job_` 表（排抽取任务只写 `job_` 表）。
-pub(crate) fn commit_staged(
+///
+/// `read_as_table` 是派发时的快照：用户指定按表格读（D201）。读法摘要与 IR 在同一事务写下。
+pub(crate) fn commit_staged_read_as(
     tx: &mut Tx<'_>,
     claimed: &Claimed,
     outcome: &AttemptOutcome,
     ir: &mut StagedIr<'_>,
+    read_as_table: bool,
 ) -> Result<(), SqlError> {
-    write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, true)?;
+    // 边界要与被取代的那一代比较，先于写入与取代读出。
+    let from = store::read_as_boundary(
+        &tx.query_view(),
+        &claimed.subject_id,
+        claimed.generation,
+        read_as_table,
+    )?;
+    let cells = write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, true)?;
+    let content = (read_as_table && ir.head.detected == "tsv").then(|| cells.content());
+    if read_as_table || from.is_some() {
+        store::set_read_as(
+            tx,
+            &claimed.subject_id,
+            claimed.generation,
+            read_as_table,
+            from,
+            content,
+        )?;
+    }
     // IR 写入成功之后、在同一个写事务里排抽取任务（ADR-0039 D93 第 2 点）：解析模块只多这一行，不依赖抽取模块。
     // 已有排队的抽取任务时不重复入队；`unsupported`、`blocked` 的结果没有可抽取的当前代，不入队。
     jobs::enqueue_next(tx, jobs::JobKind::Extract, &claimed.subject_id)?;
@@ -425,6 +452,44 @@ pub(crate) fn commit_staged(
     Ok(())
 }
 
+/// 同 [`commit_staged_read_as`]，按默认规则派发的结果（示例数据与测试用）。
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn commit_staged(
+    tx: &mut Tx<'_>,
+    claimed: &Claimed,
+    outcome: &AttemptOutcome,
+    ir: &mut StagedIr<'_>,
+) -> Result<(), SqlError> {
+    commit_staged_read_as(tx, claimed, outcome, ir, false)
+}
+
+/// 逐块落库时顺带记下的单元格情况（D201）：有没有非空单元格、有没有落在第一列之后的。
+#[derive(Debug, Default, Clone, Copy)]
+struct TableCells {
+    any: bool,
+    later: bool,
+}
+
+impl TableCells {
+    fn note(&mut self, kind: &BlockKind, text: &str) {
+        if let BlockKind::TableCell { column, .. } = kind
+            && !text.is_empty()
+        {
+            self.any = true;
+            self.later |= *column > 0;
+        }
+    }
+
+    /// `prs_result.read_as_table_content` 的取值。
+    fn content(self) -> &'static str {
+        match (self.any, self.later) {
+            (_, true) => "other_columns",
+            (true, false) => "first_column_only",
+            (false, false) => "empty",
+        }
+    }
+}
+
 /// 把暂存的 IR 写进 `prs_*` 的公共部分（[`commit_staged`] 与 [`commit_blocked`] 共用）：结果行、逐块的 `prs_block`、
 /// `prs_external_ref`；`supersede` 为真时把上一代改成 `superseded` 并删它的块。
 fn write_staged(
@@ -434,7 +499,7 @@ fn write_staged(
     ir: &mut StagedIr<'_>,
     state: &str,
     supersede: bool,
-) -> Result<(), SqlError> {
+) -> Result<TableCells, SqlError> {
     let document_id = claimed.subject_id.as_str();
     let generation = claimed.generation;
     let quality = serde_json::to_string(&ir.quality).unwrap_or_else(|_| "[]".to_string());
@@ -459,12 +524,14 @@ fn write_staged(
             external_refs: ir.external_refs.len() as u64,
         },
     )?;
+    let mut cells = TableCells::default();
     let mut batch = store::BlockBatch::new();
     for block in ir
         .iter_blocks()
         .map_err(|_| corrupt("prs_block", "暂存读回失败"))?
     {
         let block = block.map_err(|_| corrupt("prs_block", "暂存读回失败"))?;
+        cells.note(&block.kind, &block.text);
         batch.add(
             tx,
             &store::NewBlock {
@@ -499,7 +566,7 @@ fn write_staged(
     if supersede {
         supersede_previous(tx, document_id, generation)?;
     }
-    Ok(())
+    Ok(cells)
 }
 
 /// 任务以 `unsupported` 结束且 worker 给出了识别出的族（D51 第 5 点）：写一行没有块的结果行（状态 `unsupported`，`detected` 是族名，
@@ -559,7 +626,8 @@ pub(crate) fn commit_blocked(
         ir.quality.push(QualityFlag::PasswordRequired);
     }
     // 与 `commit_staged` 相同的写入，但不取代上一代：旧一代的结果原样保留，`doc show` 仍显示旧一代。
-    write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, false)
+    // 等口令的结果不记读法，也不推进读法的边界（D201）。
+    write_staged(tx, claimed, outcome, ir, RESULT_CURRENT, false).map(|_| ())
 }
 
 /// 补上口令之后以新代次重新入队（ADR-0036 D63 第 4 点，`password add` 之后调用）：把本项目 `blocked` 的任务里“最新一代仍是
@@ -1228,6 +1296,24 @@ pub(crate) fn ocr_was_skipped(
         "SELECT EXISTS(SELECT 1 FROM prs_result WHERE document_id=?1 AND generation=?2 AND quality LIKE '%\"ocr_skipped\"%')",
         &[document_id.into(), i64::from(generation).into()],
     )? != 0)
+}
+
+/// 表格有几列：看这一代开头的一段单元格里最靠右的一列；没有单元格的为 `None`。
+pub(crate) fn table_columns(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+) -> Result<Option<u32>, SqlError> {
+    Ok(view
+        .query_opt(
+            "SELECT max(json_extract(attrs,'$.column')) FROM (SELECT kind,attrs FROM prs_block \
+             WHERE document_id=?1 AND generation=?2 ORDER BY seq LIMIT 4096) \
+             WHERE kind='table_cell'",
+            &[document_id.into(), generation.into()],
+            |row| row.get_opt_i64(0),
+        )?
+        .flatten()
+        .map(|last| store::to_u32(last).saturating_add(1)))
 }
 
 /// 某一代里 `seq > after_seq` 的块，按 `seq` 升序至多 `limit` 块（键集分页；`after_seq` 为 `None` 时从头读）。

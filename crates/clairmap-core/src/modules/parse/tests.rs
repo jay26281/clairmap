@@ -1372,6 +1372,8 @@ impl Inputs for FakeInputs {
             plain_len: 10,
             sha256: [1; 32],
             format_hint: Some("txt".into()),
+            declared_extension: Some("txt".into()),
+            read_as_table: false,
             worker_kind: WorkerKind::Test(TestKind::new("test_echo").unwrap()),
             container: false,
         }))

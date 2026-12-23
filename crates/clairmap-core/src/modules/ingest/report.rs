@@ -295,6 +295,7 @@ fn import_item(view: &Query<'_>, row: &ItemRow) -> Result<ImportItem, IngestErro
         document_id: row.document_id.clone(),
         provenance_id: row.provenance_id.clone(),
         duplicate_of,
+        read_as: None,
     })
 }
 
@@ -422,6 +423,8 @@ pub(super) fn import_report(
             // 自动消费的结果由命令层（轨道 C）填；导入模块自己不解析
             parse: None,
             pipeline: None,
+            read_as: None,
+            registered_loss: None,
         }))
     })?
 }
@@ -470,6 +473,8 @@ pub(super) fn batch_report(
             limits_hit: Vec::new(),
             parse: None,
             pipeline: None,
+            read_as: None,
+            registered_loss: None,
         }))
     })?
 }
@@ -708,6 +713,7 @@ pub(super) fn document_detail(
             // 抽取一节由命令层经 `modules::extract::document_extraction` 填（s8-a4）。
             extraction: None,
             notes: (!notes.is_empty()).then_some(notes),
+            read_as: None,
         }))
     })?
 }

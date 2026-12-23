@@ -3,6 +3,7 @@
 use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
 
 mod derive;
+mod limit;
 mod maintenance;
 mod overview;
 mod read;
@@ -23,6 +24,7 @@ pub(crate) use tests::{
 mod write;
 mod xref;
 pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
+pub(crate) use limit::{may_exceed, over_limit, split_table, unpublished};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
     published_risk_count, published_risk_inputs, refresh_rule_proof, retry_pipeline_document,

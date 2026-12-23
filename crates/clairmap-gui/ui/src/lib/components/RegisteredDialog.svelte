@@ -28,6 +28,7 @@
     error = null;
     const outcome = await call("doc.reparse", withProject({
       document: item.document_id,
+      ...(item.read_as ? { read_as: item.read_as } : {}),
       ...(single && held?.confirmation ? { registered_confirmation: held.confirmation } : { invalidate_registered: true }),
       ...registerOnly("doc.reparse"),
     }));
@@ -69,6 +70,7 @@
     {#each held.items as item (item.document_id)}
       <div class="box">
         <strong>{#if item.name}<SafeText value={item.name} />{:else}<span class="mono">{item.document_id}</span>{/if}</strong>
+        {#if item.read_as}<span class="tag">{t(`registered.read_as.${item.read_as}`)}</span>{/if}
         <ul>
           {#each item.entities as impact (impact.entity_id)}
             <li>

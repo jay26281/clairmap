@@ -61,6 +61,8 @@ mod lifecycle;
 #[allow(unused_imports)]
 mod parse_input;
 mod pipeline;
+mod read_as;
+pub(crate) mod read_as_report;
 mod report;
 mod request;
 mod resume;
@@ -119,6 +121,9 @@ pub(crate) use self::fault::{Effect, Fault, FaultPlan};
 #[allow(unused_imports)]
 pub(crate) use self::parse_input::{
     DocumentOrigin, ParseInput, document_origin, extension_of, parse_input, retained_input,
+};
+pub(crate) use self::read_as::{
+    Reparse, TABLE_HINT, reads_as_table, reparse, revertible, waiting_consent,
 };
 /// HLC → RFC 3339 文本（处理链与导入报告同一写法；解析模块用）。
 #[allow(unused_imports)]
@@ -237,6 +242,11 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 4,
             name: "lifecycle",
             sql: include_str!("migrations/0004_lifecycle.sql"),
+        },
+        Migration {
+            version: 5,
+            name: "read_as",
+            sql: include_str!("migrations/0005_read_as.sql"),
         },
     ],
 };

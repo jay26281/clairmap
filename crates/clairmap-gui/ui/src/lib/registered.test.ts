@@ -9,6 +9,8 @@ const loss = (...ids: string[]): RegisteredLoss => ({ total: ids.length, entitie
 test("命令自己的与接着解析的 registered_loss 都认得，没有时为 null", () => {
   expect(lossOf({ registered_loss: loss("ent_1") })?.total).toBe(1);
   expect(lossOf({ parse: { registered_loss: loss("ent_1") } })?.total).toBe(1);
+  // 导入接着处理时弄没的，和留着没改读法的。
+  expect(lossOf({ parse: {}, pipeline: { registered_loss: loss("ent_1") } })?.total).toBe(1);
   expect(lossOf({ taken: 1 })).toBeNull();
   expect(lossOf(undefined)).toBeNull();
 });

@@ -415,9 +415,60 @@ pub(crate) fn extension_mismatch(declared: Option<&str>, detected_family: MagicF
     }
 }
 
+/// 用户指定按表格读的（D201）：worker 是按换过的格式提示比的，这里拿文件真实的扩展名重新比，规则与 worker 相同。
+/// `detected` 是 IR 头里的格式名：细分到格式的按它所在的族比，认不出的二进制说不上不符。
+pub(crate) fn declared_mismatch(declared: Option<&str>, detected: &str) -> bool {
+    let family = match detected {
+        "unknown" => return false,
+        "xlsx" | "ods" | "vsdx" | "ofd" => Some(MagicFamily::Zip),
+        "xls" | "msg" => Some(MagicFamily::Ole),
+        // 整体加密的 Office 2007+ 带着原来的扩展名是正常情形，其余按 OLE 比。
+        "encrypted_office" => match (declared, family_for_extension(declared)) {
+            (_, Some(MagicFamily::Docx | MagicFamily::Pptx))
+            | (Some("xlsx" | "xlsm" | "xlsb"), _) => return false,
+            _ => Some(MagicFamily::Ole),
+        },
+        name => serde_json::from_value(serde_json::Value::from(name)).ok(),
+    };
+    match family {
+        Some(family) if family != MagicFamily::Text => extension_mismatch(declared, family),
+        // 识别为文本而声明成二进制格式（`.pdf` 实为文本）。
+        _ => family_for_extension(declared).is_some(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // REQ: PRS-002（D201：指定按表格读时，不符与否看真实的扩展名，两个方向都要对）
+    #[test]
+    fn prs_002_a_chosen_reading_is_compared_by_the_declared_extension() {
+        for (declared, detected, expected) in [
+            (Some("zip"), "zip", false),
+            (Some("xlsx"), "xlsx", false),
+            (Some("doc"), "doc", false),
+            (Some("docx"), "encrypted_office", false),
+            (Some("xlsx"), "encrypted_office", false),
+            (Some("txt"), "encrypted_office", true),
+            (Some("txt"), "zip", true),
+            (Some("txt"), "seven_zip", true),
+            (Some("zip"), "docx", true),
+            (Some("pdf"), "tsv", true),
+            (Some("zip"), "text", true),
+            (Some("txt"), "tsv", false),
+            (Some("log"), "tsv", false),
+            (None, "zip", false),
+            (None, "tsv", false),
+            (Some("zip"), "unknown", false),
+        ] {
+            assert_eq!(
+                declared_mismatch(declared, detected),
+                expected,
+                "{declared:?} {detected}"
+            );
+        }
+    }
 
     // REQ: PRS-002
     #[test]

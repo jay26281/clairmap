@@ -333,6 +333,16 @@
           "type": "string"
         }
       ]
+    },
+    "SelectionInactiveReason": {
+      "description": "位置选择失效的原因。",
+      "oneOf": [
+        {
+          "const": "read_as_changed",
+          "description": "资料改过读法，选择所依据的提及属于改之前的读法。",
+          "type": "string"
+        }
+      ]
     }
   },
   "$id": "urn:clairmap:schema:cli.entity-selection:v1",
@@ -340,6 +350,17 @@
   "additionalProperties": false,
   "description": "提及竞争位置的选择状态，不携带原文、值或区间。",
   "properties": {
+    "inactive_reason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SelectionInactiveReason"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "保留的选择为什么不再参与仲裁；只在状态为 `pending` 时可能有。"
+    },
     "mention_id": {
       "type": "string"
     },

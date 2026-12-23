@@ -67,6 +67,9 @@ pub struct HeldDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-untrusted" = true))]
     pub name: Option<String>,
+    /// 要改成的读法（D201）；确认时照样带上（`doc reparse --read-as`）。没有改读法则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_as: Option<crate::ingest::ReadAs>,
     /// 会受影响的实体，前若干个。
     pub entities: Vec<RegisteredImpact>,
     /// 没有列出的实体数。
@@ -190,6 +193,7 @@ mod tests {
         let held = HeldDocument {
             document_id: "doc_00000000000000000000000000000001".into(),
             name: Some("值班表".into()),
+            read_as: None,
             entities: vec![impact],
             omitted: 0,
         };

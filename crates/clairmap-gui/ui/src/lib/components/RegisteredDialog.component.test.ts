@@ -65,6 +65,23 @@ test("重新解析前列出会失效的实体；取消什么都不做，确认�
   await unmount(component);
 });
 
+// REQ: PRS-008
+test("改读法留下的资料写明要改成什么，确认时把读法带回去", async () => {
+  for (const [readAs, text] of [["table", "改成按表格读"], ["auto", "改回原来的读法"]] as const) {
+    const loss = held(["doc_1"]);
+    mocks.registeredView.loss = { ...loss, held: { ...loss.held, items: [{ ...loss.held.items[0]!, read_as: readAs }] } };
+    mocks.call.mockResolvedValue({ ok: true, notices: [], suggestions: [] });
+    const target = document.createElement("div");
+    const component = mount(RegisteredDialog, { target });
+    await tick();
+    expect(target.textContent).toContain(text);
+    buttons(target, "仍要重新解析这一份")[0]!.click();
+    await tick();
+    expect(mocks.call).toHaveBeenLastCalledWith("doc.reparse", { document: "doc_1", read_as: readAs, registered_confirmation: "0123456789abcdef", project: "project" });
+    await unmount(component);
+  }
+});
+
 // REQ: PRS-009
 test("整批照做要先看到一共影响几个，带名单代号；逐份只对那一份", async () => {
   mocks.registeredView.loss = held(["doc_1", "doc_2"]);

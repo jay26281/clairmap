@@ -4,7 +4,7 @@
   // 筛选与排序是 doc.list 的参数（D136）；视图“导入记录”列出批次（batch.list）。
   import { onDestroy, tick, untrack } from "svelte";
 
-  import type { BatchList, DeleteResult, DocDetail, DocList, DocumentSummary, LlmCandidate, ProvenanceList } from "../lib/commands";
+  import type { BatchList, DeleteResult, DocDetail, DocList, DocumentSummary, LlmCandidate, ProvenanceList, ReadAs } from "../lib/commands";
   import DocAnalysis from "../lib/components/DocAnalysis.svelte";
   import ChildEntities from "../lib/components/ChildEntities.svelte";
   import DocEntities from "../lib/components/DocEntities.svelte";
@@ -16,6 +16,8 @@
   import Icon from "../lib/components/Icon.svelte";
   import NotePanel from "../lib/components/NotePanel.svelte";
   import Pager from "../lib/components/Pager.svelte";
+  import ReadAsActions from "../lib/components/ReadAsActions.svelte";
+  import ReadAsBatch from "../lib/components/ReadAsBatch.svelte";
   import RelatedFindings from "../lib/components/RelatedFindings.svelte";
   import RiskMark from "../lib/components/RiskMark.svelte";
   import { FindingMarks } from "../lib/finding-marks.svelte";
@@ -469,9 +471,9 @@
     setFilters({});
   }
 
-  async function reparse(id: string): Promise<void> {
+  async function reparse(id: string, readAs?: ReadAs): Promise<void> {
     reparseBusy = true;
-    const outcome = await call("doc.reparse", withProject({ document: id, ...registerOnly("doc.reparse") }));
+    const outcome = await call("doc.reparse", withProject({ document: id, ...(readAs ? { read_as: readAs } : {}), ...registerOnly("doc.reparse") }));
     reparseBusy = false;
     if (outcome.ok) {
       pushNotice(t("docs.reparse.queued"), { sticky: false });
@@ -562,6 +564,9 @@
             </span>
           {/if}
         </div>
+      {/if}
+      {#if filters.batch}
+        <ReadAsBatch batch={filters.batch} />
       {/if}
       {#if !filters.parent}
         <div class="filters">
@@ -717,6 +722,7 @@
           <div class="chip-row wrap">
             {#if available("doc.reparse")}
               <button type="button" class="sm" disabled={reparseBusy || projectArchived()} onclick={() => reparse(selected)}><Icon name="parse" size={14} /> {t("docs.reparse")}</button>
+              <ReadAsActions doc={selected} disabled={reparseBusy || projectArchived()} onReparse={(readAs) => reparse(selected, readAs)} />
             {/if}
             <!-- 只有笔记出处的资料不能按资料删（核心要求改用 note delete，在“笔记”分页） -->
             {#if available("doc.delete") && provenance?.provenance.some((entry) => entry.method !== "note")}

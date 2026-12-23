@@ -185,6 +185,9 @@ pub struct ParseSummary {
     /// 人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_loss: Option<crate::registered::RegisteredLoss>,
+    /// `doc reparse` 的读法回执（D201）；其他命令没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_as: Option<crate::read_as::ParseRunReadAs>,
 }
 
 /// 一次消费运行的耗时估算（[`ParseSummary::estimate`]，ADR-0036 D62 第 3 点）。只有有界整数与枚举。
@@ -298,6 +301,10 @@ pub struct DocReparseParams {
     /// 确认时看到的名单代号（`registered_loss.held.confirmation`）。给了就只对那份名单有效，名单变过会重新列出。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_confirmation: Option<String>,
+    /// 这份资料怎样读（D201）：`table` 按制表符分隔的表格读，`auto` 撤回指定；省略时沿用已存的选择。
+    /// 只支持有 `.txt` 或无扩展名出处的资料。
+    #[serde(default)]
+    pub read_as: Option<crate::ingest::ReadAs>,
 }
 
 /// `parse clear-cache` 的参数（ADR-0038 D86 第 4 点，切片 7 新增）：清空本项目的 OCR 缓存。
@@ -685,6 +692,7 @@ mod tests {
             extract: None,
             pipeline: None,
             registered_loss: None,
+            read_as: None,
         }
     }
 

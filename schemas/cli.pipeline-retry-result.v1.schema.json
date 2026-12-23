@@ -28,6 +28,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "read_as": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadAs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "要改成的读法（D201）；确认时照样带上（`doc reparse --read-as`）。没有改读法则省略。"
         }
       },
       "required": [
@@ -92,6 +103,21 @@
         {
           "const": "risk",
           "description": "风险：从事实快照推导发现（ADR-0053 D184）。",
+          "type": "string"
+        }
+      ]
+    },
+    "ReadAs": {
+      "description": "用户指定的读取方式（D201）：`import`、`doc reparse` 与 MCP 的小文件上传共用这一处定义。\n\n省略不等于 `auto`：省略沿用资料已存的选择，`auto` 撤回它。",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "撤回指定，按最早出处的扩展名读。",
+          "type": "string"
+        },
+        {
+          "const": "table",
+          "description": "`.txt` 与无扩展名的文件按制表符分隔的表格（TSV）读。",
           "type": "string"
         }
       ]

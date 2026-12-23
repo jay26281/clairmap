@@ -45,7 +45,8 @@ pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
 pub(crate) use read::{entities_for_documents, entity_page};
 pub(crate) use registered::{
-    Impact, RegisteredSupport, impacts, live_registrations, recoveries, retired_recoveries,
+    Impact, RegisteredSupport, has_registrations, impacts, live_registrations, recoveries,
+    retired_recoveries,
 };
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 pub(crate) use split_successor::{REASSIGNED_ID_ADVICE, SplitId, check_split_id};
