@@ -323,6 +323,7 @@ fn entity_summary(out: &mut String, entity: &EntitySummary, retirement: Retireme
         &entity.sources,
         entity.confidence,
         entity.evidence_count,
+        entity.evidence_count_incomplete,
     );
     if let Some(degree) = entity.degree {
         let _ = writeln!(out, "  相连关系：{degree} 条");
@@ -429,8 +430,16 @@ pub(super) fn write_summary_meta(
     sources: &[Source],
     confidence: f32,
     evidence_count: u64,
+    incomplete: bool,
 ) {
-    write_meta(out, state_label(state), sources, confidence, evidence_count);
+    write_meta(
+        out,
+        state_label(state),
+        sources,
+        confidence,
+        evidence_count,
+        incomplete,
+    );
 }
 
 fn write_meta(
@@ -439,6 +448,7 @@ fn write_meta(
     sources: &[Source],
     confidence: f32,
     evidence_count: u64,
+    incomplete: bool,
 ) {
     let sources = if sources.is_empty() {
         "—".to_string()
@@ -452,8 +462,13 @@ fn write_meta(
     };
     let _ = writeln!(
         out,
-        "  状态：{state}；来源：{sources}；置信度 {}；证据 {evidence_count} 条",
+        "  状态：{state}；来源：{sources}；置信度 {}；证据 {evidence_count} 条{}",
         super::extract::score_text(confidence),
+        if incomplete {
+            "（登记的数，太多，没逐条核完）"
+        } else {
+            ""
+        },
     );
 }
 

@@ -372,6 +372,11 @@
     moreLoading = false;
   }
 
+  /** 证据数；太多、没逐条核完时说明这是登记的数。 */
+  function evidenceText(item: EntitySummary): string {
+    return t(item.evidence_count_incomplete ? "graph.evidence.count.incomplete" : "graph.evidence.count", { count: item.evidence_count });
+  }
+
   /** 关系行的副行：类型、证据数，聚合了几条基础关系时再加“合并 N 条”。 */
   function relationSub(item: RelationSummary): string {
     const parts = [typeName(item.type), t("graph.evidence.count", { count: item.evidence_count })];
@@ -774,6 +779,9 @@
         {/if}
       </div>
     {/if}
+    {#if view === "entities" && entities?.order_estimated}
+      <div class="muted small">{t("entities.sort.estimated")}</div>
+    {/if}
     <div class="chip-row wrap list-chips" role="group" aria-label={t("graph.filter.state")}>
       <button type="button" class="chip" class:on={!route.state} title={t("graph.filter.state.default")} onclick={() => setRoute({ state: undefined, selected: undefined }, false)}>{t("graph.filter.state.default")}</button>
       {#each STATES as state (state)}
@@ -902,7 +910,7 @@
             <dd><code>{summary.id}</code></dd>
           </dl>
 
-          <div class="section-title">{t("graph.detail.evidence", { count: summary.evidence_count })}</div>
+          <div class="section-title">{t(summary.evidence_count_incomplete ? "graph.detail.evidence.incomplete" : "graph.detail.evidence", { count: summary.evidence_count })}</div>
           {#if locateBusy}<div class="muted small">{t("graph.evidence.locate.busy")}</div>{/if}
           {@render evidenceList(entity.evidence)}
           <!-- 详情的游标依次分页证据、别名、成员：证据还没取全时按钮紧跟证据；证据取全了，剩下的是别名与成员，按钮挪到详情末尾 -->
@@ -1006,7 +1014,7 @@
             <dt>{t("graph.detail.id")}</dt>
             <dd><code>{summary.id}</code></dd>
           </dl>
-          <div class="section-title">{t("graph.detail.evidence", { count: summary.evidence_count })}</div>
+          <div class="section-title">{t("evidence_count_incomplete" in summary && summary.evidence_count_incomplete ? "graph.detail.evidence.incomplete" : "graph.detail.evidence", { count: summary.evidence_count })}</div>
           {#if locateBusy}<div class="muted small">{t("graph.evidence.locate.busy")}</div>{/if}
           {#if groups.length > 1 || (summary.base_edge_count ?? 1) > 1}
             <!-- 聚合关系：证据按所属的基础关系分段 -->
@@ -1040,7 +1048,7 @@
         {@render stateTag(item.state, item.retired)}
       </span>
       <span class="item-sub"
-        ><span class="ell">{typeName(item.type)} · {t("graph.evidence.count", { count: item.evidence_count })}</span><span class="spacer"></span><span
+        ><span class="ell">{typeName(item.type)} · {evidenceText(item)}</span><span class="spacer"></span><span
           class={`tag band-${bandOfScore(item.confidence)}`}
           title={t("graph.confidence", { value: percent(item.confidence) })}>{label("confidence.band", bandOfScore(item.confidence))}</span
         ></span

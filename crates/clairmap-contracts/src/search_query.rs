@@ -59,6 +59,9 @@ pub struct SearchQuery {
     /// 与图投影覆盖分开报告的能力缺口。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<SearchQueryGap>,
+    /// 出处太多、这次查询核不完而越过的实体；下一页从它后面接着查，用 `entity show` 单独看它。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_entity_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

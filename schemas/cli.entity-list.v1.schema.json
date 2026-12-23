@@ -107,6 +107,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "evidence_count_incomplete": {
+          "description": "出处太多，时限内没逐条核完；此时 `evidence_count` 是图谱发布时登记的处数。",
+          "type": "boolean"
+        },
         "id": {
           "type": "string"
         },
@@ -671,6 +675,10 @@
         "string",
         "null"
       ]
+    },
+    "order_estimated": {
+      "description": "按相连关系数排序时，关系太多、来不及逐个数，先后是按估数排的；每行的 `degree` 仍是现数的。",
+      "type": "boolean"
     },
     "projection": {
       "$ref": "#/$defs/ProjectionStatus"

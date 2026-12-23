@@ -1,5 +1,7 @@
 //! 实体值匹配和排序使用同一只读快照。游标只记最后经过的实体 ID。
 
+use std::time::Duration;
+
 use clairmap_contracts::entity::EntitySort::{self, *};
 use clairmap_contracts::extract_cmd::ConfidenceBand;
 
@@ -10,6 +12,10 @@ use super::{
 use crate::modules::graph;
 
 const BATCH: u32 = 512;
+/// 逐个数关系时批小些，到时限能及时停。
+const EXACT_BATCH: u32 = 128;
+/// 首页逐个数关系最多数这么久，翻页时放宽一倍。
+const RANK_TIME: Duration = Duration::from_secs(4);
 const MAX_RANK_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) fn fold(text: &str) -> String {
@@ -57,9 +63,24 @@ pub(crate) fn ranked_entity_page(
     let mut after = String::new();
     let mut bytes = 0;
     let by_degree = matches!(sort, Some(DegreeAsc | DegreeDesc));
-    let exact = by_degree && graph::degrees_rankable(snap)?;
+    // 游标的段记着这一轮是不是按估数排的，翻页时照旧，不中途换排法。
+    let rough = u8::from(by_degree) * start.segment;
+    let mut exact = by_degree && rough == 0 && graph::degrees_rankable(snap)?;
+    let time = if start.key.is_empty() {
+        RANK_TIME
+    } else {
+        2 * RANK_TIME
+    };
     loop {
         snap.check_budget()?;
+        if exact && snap.ranking_exhausted(time) {
+            // 逐个数来不及了：从头按估数排，不把两种数混在一起比。
+            exact = false;
+            after.clear();
+            ranked.clear();
+            bytes = 0;
+        }
+        let batch = if exact { EXACT_BATCH } else { BATCH };
         let rows = store::entities(
             snap.view,
             &after,
@@ -67,12 +88,12 @@ pub(crate) fn ranked_entity_page(
             state.as_deref(),
             filter.include_retired,
             filter.evidence.documents,
-            BATCH,
+            batch,
         )?;
         if let Some(last) = rows.last() {
             after.clone_from(&last.member.id);
         }
-        let tail = rows.len() < BATCH as usize;
+        let tail = rows.len() < batch as usize;
         let mut pending = Vec::new();
         for basis in rows.into_iter().filter(|basis| {
             basis.member.entity_type.phase() == OntologyPhase::M1
@@ -159,12 +180,12 @@ pub(crate) fn ranked_entity_page(
                 }
                 Some(EvidenceAsc | EvidenceDesc) => {
                     // 历史支持的计数要以对应提及是否仍可读为准。
-                    let Some((count, _, _)) =
+                    let Some(found) =
                         summary_evidence(snap, &basis, &filter.evidence, filter.include_retired)?
                     else {
                         continue;
                     };
-                    Key::Metric(count)
+                    Key::Metric(found.count)
                 }
                 Some(DegreeAsc | DegreeDesc) => match degrees.get(id) {
                     Some(count) => Key::Degree(*count, true),
@@ -198,6 +219,8 @@ pub(crate) fn ranked_entity_page(
             break;
         }
     }
+    let segment = u8::from(by_degree && !exact);
+    snap.order_estimated.set(by_degree && !exact);
     let descending = matches!(
         sort,
         Some(EvidenceDesc | ValueDesc | ConfidenceDesc | DegreeDesc)
@@ -212,7 +235,7 @@ pub(crate) fn ranked_entity_page(
     });
     let offset = match start.key.as_slice() {
         [] if start.segment == 0 => 0,
-        [id] if start.segment == 0 && full_id(id, "ent_") => {
+        [id] if start.segment <= u8::from(by_degree) && full_id(id, "ent_") => {
             ranked
                 .iter()
                 .position(|row| row.id == *id)
@@ -243,7 +266,7 @@ pub(crate) fn ranked_entity_page(
                 }
                 enrich(item)?;
             }
-            Ok((Position::new(0, vec![row.id]), item))
+            Ok((Position::new(segment, vec![row.id]), item))
         },
         start,
         false,

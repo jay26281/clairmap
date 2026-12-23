@@ -311,6 +311,13 @@ fn render_query(data: &Value) -> Option<String> {
                 "达到本页工作预算；可以接续。\n",
         });
     }
+    for id in &result.skipped_entity_ids {
+        let _ = writeln!(
+            out,
+            "实体 {0} 的证据太多，这次没核完，已越过；可用 clairmap entity show {0} 单独看。",
+            safe_display(id)
+        );
+    }
     for item in &result.items {
         let _ = writeln!(
             out,
@@ -325,6 +332,7 @@ fn render_query(data: &Value) -> Option<String> {
             &item.sources,
             item.confidence,
             item.evidence_count,
+            item.evidence_count_incomplete,
         );
         if let Some(normalized) = &item.normalized {
             let _ = writeln!(out, "  规范值：{}", safe_display(normalized));

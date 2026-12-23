@@ -186,6 +186,56 @@ pub(super) fn live_supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Sup
     )
 }
 
+/// 前 `limit` 处活跃证据；处数极多时先认一认有没有要找的。
+pub(super) fn live_supports_page(
+    view: &Query<'_>,
+    canonical: &str,
+    limit: u32,
+) -> Result<Vec<Support>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {SUPPORT} FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
+                  WHERE s.effective_entity_id=?1 AND s.deleted=0 LIMIT {limit}"
+        ),
+        &[canonical.into()],
+        support,
+    )
+}
+
+/// 只取指定资料里的活跃证据。
+pub(super) fn live_supports_in(
+    view: &Query<'_>,
+    canonical: &str,
+    documents: &[String],
+) -> Result<Vec<Support>, SqlError> {
+    let documents = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        &format!(
+            "SELECT {SUPPORT} FROM json_each(?2) j
+                  CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_document
+                    ON s.document_id=j.value AND s.effective_entity_id=?1 AND s.deleted=0"
+        ),
+        &[canonical.into(), documents.as_str().into()],
+        support,
+    )
+}
+
+/// 只取一条提及对一个实体的活跃证据。
+pub(super) fn live_supports_at(
+    view: &Query<'_>,
+    canonical: &str,
+    mention: &str,
+) -> Result<Vec<Support>, SqlError> {
+    view.query_all(
+        &format!(
+            "SELECT {SUPPORT} FROM ers_entity_mention s INDEXED BY ers_entity_mention_mention
+                  WHERE s.mention_id=?2 AND s.effective_entity_id=?1 AND s.deleted=0"
+        ),
+        &[canonical.into(), mention.into()],
+        support,
+    )
+}
+
 pub(super) fn risk_supports(
     view: &Query<'_>,
     doc: &str,

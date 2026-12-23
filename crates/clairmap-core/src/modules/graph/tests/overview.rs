@@ -697,7 +697,7 @@ fn grf_005_pipeline_backfills_exact_overview_totals_and_preserves_read_cursors()
     });
     let first = ok(&engine, "graph.summary", json!({"limit":1}));
     assert!(first["total_entities"].is_null());
-    assert_eq!(first["totals_pending"], true);
+    assert_eq!(first["totals_missing"], "counting");
     let status = ok(&engine, "pipeline.status", json!({}));
     let graph = status["segments"]
         .as_array()
@@ -711,7 +711,7 @@ fn grf_005_pipeline_backfills_exact_overview_totals_and_preserves_read_cursors()
     let summary = ok(&engine, "graph.summary", json!({"limit":1}));
     let relations = ok(&engine, "relation.list", json!({}));
     assert_eq!(summary["total_entities"], 2);
-    assert!(summary["totals_pending"].is_null());
+    assert!(summary["totals_missing"].is_null());
     assert_eq!(relations["items"][0]["base_edge_count"], 2);
     assert_eq!(
         summary["total_relations"],
@@ -730,14 +730,272 @@ fn grf_005_pipeline_backfills_exact_overview_totals_and_preserves_read_cursors()
     let next_doc = note["document_id"].as_str().unwrap();
     stage_body(&f.p, next_doc, 0, false, text);
     ok(&engine, "extract.run", json!({"doc":next_doc}));
-    // 图谱变了而总数没重算：写明还没更新，不给旧数。
+    // 图谱变了而总数没重算：写明还在算，不给旧数。
     let behind = ok(&engine, "graph.summary", json!({}));
     assert!(behind["total_relations"].is_null());
-    assert_eq!(behind["totals_pending"], true);
+    assert_eq!(behind["totals_missing"], "counting");
     ok(&engine, "pipeline.run", json!({"segment":["graph"]}));
     let refreshed = ok(&engine, "graph.summary", json!({}));
     assert_eq!(refreshed["total_entities"], 4);
     assert_eq!(refreshed["total_relations"], 2);
+
+    // 有资料没能进图谱：跑多少次流水线都不会算，原因要分开写。
+    write_tx(&f.p.session, |tx| {
+        tx.execute(
+            "UPDATE grf_doc_projection SET state='pending', reason='failed' WHERE document_id=?1",
+            &[next_doc.into()],
+        )?;
+        tx.execute(
+            "UPDATE grf_projection_state SET phase='pending', reason='failed',
+               published_documents=published_documents-1, pending_documents=1 WHERE key='project'",
+            &[],
+        )
+    });
+    let failed = ok(&engine, "graph.summary", json!({}));
+    assert!(failed["total_entities"].is_null());
+    assert_eq!(failed["totals_missing"], "graph_failed");
+}
+
+/// 总数分很多片算、热门端点沿用前面各片核过的结果时，与一次算完、与逐页列出来的数一样。
+#[test]
+fn grf_005_totals_in_many_slices_reuse_checked_hot_endpoints() {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let lines: Vec<_> = (0..300)
+        .map(|n| format!("username=slice-{n:03} password=SyntheticOnly-Lane9c-Example"))
+        .collect();
+    let lines: Vec<_> = lines.iter().map(String::as_str).collect();
+    let note = ok(
+        &engine,
+        "note.add",
+        json!({"text":"很多账号同一个虚构口令","no_parse":true}),
+    );
+    let doc = note["document_id"].as_str().unwrap();
+    stage_paragraphs(&p.session, doc, 1, false, &lines);
+    crate::modules::graph::with_test_run_budget(Duration::from_secs(600), || {
+        ok(&engine, "extract.run", json!({}))
+    });
+    const KEY: &str = "grf_overview_totals_v1";
+    let slice = |limit: u32| {
+        let calls = Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() > limit
+        };
+        let deadline = Instant::now() + Duration::from_secs(600);
+        crate::modules::graph::summarize_batch(&p.session, &p.runtime, deadline, &stop).unwrap();
+        let text = p
+            .session
+            .db
+            .read(|view| crate::infra::db::meta_get(view, KEY));
+        serde_json::from_str::<serde_json::Value>(&text.unwrap().unwrap()).unwrap()
+    };
+    let (mut slices, mut reused) = (0, 0);
+    let many = loop {
+        let saved = slice(60);
+        slices += 1;
+        assert!(slices < 1_000, "每片都要有进展");
+        if saved["nodes"].is_null() && saved["edges"].is_null() {
+            break saved;
+        }
+        reused += usize::from(saved.get("heavy").is_some());
+    };
+    assert!(
+        slices > 3 && reused > 1,
+        "{slices} 片，{reused} 片带着核过的热门端点"
+    );
+    let mut fresh = many.clone();
+    fresh["nodes"] = json!("");
+    fresh["edges"] = json!("");
+    fresh["entities"] = json!(0);
+    fresh["relations"] = json!(0);
+    write_tx(&p.session, |tx| {
+        crate::infra::db::meta_set(tx, KEY, &fresh.to_string())
+    });
+    let once = slice(u32::MAX);
+    for field in ["entities", "relations", "unavailable"] {
+        assert_eq!(many[field], once[field], "{field}");
+    }
+    for (name, field) in [("entity.list", "entities"), ("relation.list", "relations")] {
+        let (mut count, mut cursor) = (0, serde_json::Value::Null);
+        loop {
+            let page = ok(&engine, name, json!({"limit":1000,"cursor":cursor}));
+            count += page["items"].as_array().unwrap().len();
+            cursor = page["next_cursor"].clone();
+            if cursor.is_null() {
+                break;
+            }
+        }
+        assert_eq!(once[field], count, "{name}");
+    }
+}
+
+/// 一个值出处极多、核对证据又把时间用完时，凡是会碰到它的命令都照常给出内容，并标明没逐条核完。
+#[test]
+fn ers_002_grf_001_heavy_values_open_everywhere_when_checking_runs_out() {
+    use std::time::Duration;
+
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let secret = "password = SyntheticOnly-Lane9c-Example";
+    let docs: Vec<_> = (0..4)
+        .map(|n| {
+            document(
+                &p,
+                &engine,
+                &format!("节点 198.51.100.{n} 端口 8443/tcp\n{secret}"),
+            )
+        })
+        .collect();
+    ok(&engine, "extract.run", json!({}));
+    let listed = ok(&engine, "entity.list", json!({"type":"credential"}));
+    let hot = listed["items"][0].clone();
+    assert_eq!(hot["evidence_count"], 4);
+    let id = hot["id"].as_str().unwrap();
+    // 超过两处就算极多，核对时间一开始就用完。
+    let late = |name: &str, params: serde_json::Value| {
+        resolve::with_test_check_time(Duration::ZERO, || {
+            resolve::with_test_counting(2, 1_000, || ok(&engine, name, params))
+        })
+    };
+    let marked = |item: &serde_json::Value| {
+        assert_eq!(item["evidence_count"], 4);
+        assert_eq!(
+            item["evidence_count_incomplete"], true,
+            "出处数也要标没核完"
+        );
+        assert_eq!(item["label"], hot["label"]);
+    };
+    let find = |page: &serde_json::Value| {
+        let items = page["items"].as_array().unwrap();
+        items.iter().find(|item| item["id"] == id).cloned()
+    };
+    for params in [
+        json!({}),
+        json!({"sort":"evidence_desc","include_related":true}),
+        json!({"doc":docs[2]}),
+        json!({"doc":docs[2],"descendants":true,"sort":"evidence_desc"}),
+    ] {
+        let whole = ok(&engine, "entity.list", params.clone());
+        let page = late("entity.list", params.clone());
+        assert_eq!(
+            page["items"].as_array().unwrap().len(),
+            whole["items"].as_array().unwrap().len(),
+            "{params}"
+        );
+        let row = find(&page).unwrap();
+        marked(&row);
+        assert_eq!(row["in_document"], find(&whole).unwrap()["in_document"]);
+        for item in page["items"].as_array().unwrap() {
+            assert!(item["id"] == id || item.get("evidence_count_incomplete").is_none());
+        }
+    }
+    // 筛到的资料里没有它的证据时，没核完也不能把它放进来。
+    let other = document(&p, &engine, "节点 198.51.100.77 端口 443/tcp");
+    ok(&engine, "extract.run", json!({}));
+    assert!(find(&late("entity.list", json!({"doc":other}))).is_none());
+
+    let shown = late("entity.show", json!({"id":id}));
+    marked(&shown["entity"]);
+    let whole = ok(&engine, "entity.show", json!({"id":id}));
+    assert!(whole["entity"].get("evidence_count_incomplete").is_none());
+    for part in ["evidence", "aliases", "members"] {
+        assert_eq!(shown[part], whole[part]);
+    }
+    for (name, params) in [
+        ("graph.neighbors", json!({"entity":[id]})),
+        ("relation.list", json!({"entity":id})),
+        ("relation.list", json!({})),
+        ("search.filter", json!({"entity_type":["credential"]})),
+        ("doc.locate", {
+            let mention = whole["evidence"][0]["mention_id"].clone();
+            json!({"document":whole["evidence"][0]["document_id"],"mention":mention})
+        }),
+    ] {
+        assert_eq!(
+            late(name, params.clone()),
+            ok(&engine, name, params),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        late("search.filter", json!({"entity_type":["credential"]}))["documents"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    // 关系清单第一行就连着它，也能一页一页翻完。
+    let mut seen = Vec::new();
+    let mut cursor = serde_json::Value::Null;
+    loop {
+        let page = late("relation.list", json!({"limit":1,"cursor":cursor}));
+        seen.extend(page["items"].as_array().unwrap().clone());
+        cursor = page["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    assert_eq!(
+        json!(seen),
+        ok(&engine, "relation.list", json!({}))["items"]
+    );
+
+    let mut found = Vec::new();
+    let mut cursor = serde_json::Value::Null;
+    loop {
+        let page = late("search.query", json!({"limit":1,"cursor":cursor}));
+        found.extend(page["items"].as_array().unwrap().clone());
+        cursor = page["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    let whole = ok(&engine, "search.query", json!({}));
+    assert_eq!(found.len(), whole["items"].as_array().unwrap().len());
+    marked(found.iter().find(|item| item["id"] == id).unwrap());
+}
+
+/// 按关系数排序来不及逐个数时改按估数排：写明，翻页不重不漏，每行的数仍是真的。
+#[test]
+fn ers_002_degree_order_falls_back_to_estimates_and_keeps_paging() {
+    use std::time::Duration;
+
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    for n in 0..3 {
+        let body = format!("节点 198.51.100.{n} 端口 8443/tcp\n节点 198.51.100.{n} 端口 443/tcp");
+        document(&p, &engine, &body);
+    }
+    ok(&engine, "extract.run", json!({}));
+    let whole = ok(&engine, "entity.list", json!({"sort":"degree_desc"}));
+    assert!(whole.get("order_estimated").is_none());
+    let mut rows = Vec::new();
+    let mut cursor = serde_json::Value::Null;
+    for page in 0.. {
+        let params = json!({"sort":"degree_desc","limit":2,"cursor":cursor});
+        // 只有第一页来不及；后面时间够了也照第一页的排法接着翻。
+        let reply = if page == 0 {
+            resolve::with_test_check_time(Duration::ZERO, || ok(&engine, "entity.list", params))
+        } else {
+            ok(&engine, "entity.list", params)
+        };
+        assert_eq!(reply["order_estimated"], true);
+        rows.extend(reply["items"].as_array().unwrap().clone());
+        cursor = reply["next_cursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    let sorted = |rows: &[serde_json::Value]| {
+        let mut rows = rows.to_vec();
+        rows.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+        rows
+    };
+    assert_eq!(sorted(&rows), sorted(whole["items"].as_array().unwrap()));
 }
 
 #[test]

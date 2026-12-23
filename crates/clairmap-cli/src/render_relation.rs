@@ -93,6 +93,7 @@ pub(super) fn relation_summary(out: &mut String, relation: &RelationSummary) {
         &relation.sources,
         relation.confidence,
         relation.evidence_count,
+        false,
     );
     super::extract::write_confidence(out, relation.confidence_evidence.as_ref());
     if let Some(xref) = &relation.cross_document {

@@ -107,12 +107,28 @@ pub struct GraphSummary {
     /// 无筛选首页上，与关系列表同口径的全项目活跃聚合边数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_relations: Option<u64>,
-    /// 无筛选首页上，全项目总数还没按当前图谱算完；不给旧数，流水线会接着算。
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub totals_pending: bool,
+    /// 无筛选首页上没有全项目总数的原因；不给旧数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totals_missing: Option<GraphTotalsMissing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub projection: ProjectionStatus,
+}
+
+/// 全项目总数为什么没有。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphTotalsMissing {
+    /// 图谱已经更新完，总数还在算，流水线会接着算。
+    Counting,
+    /// 图谱还没更新完，要等它更新完才算。
+    GraphPending,
+    /// 有资料没能进图谱，处理好这些资料之前不会算。
+    GraphFailed,
+    /// 还有资料是按以前的规则抽取的，按当前规则更新完才算。
+    OutdatedRules,
+    /// 这一版图谱算不出总数，下次更新后重算。
+    Unavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

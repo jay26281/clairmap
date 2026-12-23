@@ -786,7 +786,12 @@ fn adjacency(
                 && matching_state(edge.state, state)
                 && (types.is_empty() || types.contains(&edge.ty))
         });
-        for (key, item) in verified_live_edges(snap, &rows)? {
+        let verified = match verified_live_edges(snap, &rows) {
+            // 读到一半到了时限：前面核过的照给，说明没数完。
+            Err(error) if !groups.is_empty() && snap.out_of_time(&error) => break false,
+            verified => verified?,
+        };
+        for (key, item) in verified {
             if item.from.id != id && item.to.id != id {
                 continue;
             }
@@ -966,8 +971,12 @@ pub(crate) fn degree(snap: &Snapshot<'_, '_>, entity: &EntitySummary) -> ReadRes
     }
     let id = entity.id.as_str();
     let heavy = is_heavy(snap, id)?;
-    let rows = adjacency(snap, id, &[], None, || heavy && snap.counting_exhausted())?;
-    Ok(rows.complete.then_some(rows.edges.len() as u64))
+    match adjacency(snap, id, &[], None, || heavy && snap.counting_exhausted()) {
+        Ok(rows) => Ok(rows.complete.then_some(rows.edges.len() as u64)),
+        // 详情别的内容都有了，不因为关系没数完让整份打不开。
+        Err(error) if heavy && snap.out_of_time(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// 一批实体里数得全的那些的相连关系数。没给出的（边太多，或同一对之间的边太多）由调用方另数或标明。

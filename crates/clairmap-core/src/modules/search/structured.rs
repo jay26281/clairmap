@@ -401,6 +401,9 @@ pub(crate) fn live_operation(project: &Path, global: &Path) -> bool {
     project_has_live_ops(project).unwrap_or(true) || project_has_live_ops(global).unwrap_or(true)
 }
 
+/// 一次查询共两秒。核对证据用掉这么久以后，出处极多的实体按登记的处数算，不停在原处。
+pub(crate) const CHECK_TIME: Duration = Duration::from_millis(700);
+
 pub(crate) fn run_query(
     view: &Query<'_>,
     global: &Query<'_>,
@@ -492,8 +495,9 @@ pub(crate) fn run_query_with_evidence(
         bytes = new_bytes;
         Instant::now() <= until
     };
-    let ((page, budget_stopped), generation, projection) =
+    let ((page, budget_stopped, skipped), generation, projection) =
         graph::with_snapshot(view, global, |snap| {
+            snap.limit_checking(CHECK_TIME);
             if previous
                 .as_ref()
                 .is_some_and(|p| p.graph != snap.generation)
@@ -549,6 +553,7 @@ pub(crate) fn run_query_with_evidence(
             next_cursor,
             projection,
             gaps,
+            skipped_entity_ids: skipped.into_iter().collect(),
         },
         evidence,
     ))
@@ -580,7 +585,7 @@ pub(super) fn documents_with_entity(
             },
             predicate: EntityPredicate::Any,
         };
-        let (page, budget_stopped) =
+        let (page, budget_stopped, _) =
             resolve::live_entity_page(snap, &filter, &start, 128, false, &mut charge)?;
         for item in page.items {
             for doc in item.documents {
@@ -952,7 +957,7 @@ mod tests {
                         },
                         predicate,
                     };
-                    let (page, cut) = resolve::live_entity_page(
+                    let (page, cut, _) = resolve::live_entity_page(
                         &snap,
                         &filter,
                         &Position::default(),
@@ -1066,7 +1071,7 @@ mod tests {
                     predicate: EntityPredicate::CredentialKind("password"),
                 };
                 let mut left = 2;
-                let (page, cut) = resolve::live_entity_page(
+                let (page, cut, _) = resolve::live_entity_page(
                     &snap,
                     &filter,
                     &Position::default(),
@@ -1081,11 +1086,26 @@ mod tests {
                 assert!(cut && page.items.is_empty());
                 let start = page.next.unwrap();
                 assert_eq!(start.key, [NOISE]);
-                let (page, cut) =
+                let (page, cut, _) =
                     resolve::live_entity_page(&snap, &filter, &start, 50, true, |_, _| true)
                         .unwrap();
                 assert!(!cut);
                 assert_eq!(page.items[0].summary.as_ref().unwrap().id, CREDS);
+                // 第一个就核不完的：出处极多就越过并报出编号，不停在原处；不多的照旧报错。
+                let stuck = |plain| {
+                    let mut left = 1;
+                    resolve::with_test_counting(plain, 0, || {
+                        resolve::live_entity_page(&snap, &filter, &start, 50, true, |r, _| {
+                            left -= i64::from(r);
+                            left >= -1
+                        })
+                    })
+                };
+                let (page, cut, skipped) = stuck(0).unwrap();
+                assert!(cut && page.items.is_empty());
+                assert_eq!(skipped.as_deref(), Some(CREDS));
+                assert_eq!(page.next.unwrap().key, [CREDS]);
+                assert!(matches!(stuck(1_000), Err(ReadError::Budget)));
                 Ok(())
             })
             .unwrap();

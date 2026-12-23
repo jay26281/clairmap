@@ -72,6 +72,8 @@ pub(crate) struct Snapshot<'a, 'db> {
     live_endpoint_bytes: Cell<usize>,
     /// 本快照（或同一输入版本的前几片）逐条核过、出处很多的实体与出处数。
     checked_heavy: RefCell<BTreeMap<String, u64>>,
+    /// 到时限没核完的实体与登记的出处数；本快照里不再重核。
+    unchecked_heavy: RefCell<BTreeMap<String, u64>>,
     mentions: RefCell<HashMap<String, Option<Rc<extract::EvidenceLocation>>>>,
     mention_bytes: Cell<usize>,
     /// 成批查来的提及修订，只用来核对证据；装满就整批换掉。
@@ -84,8 +86,10 @@ pub(crate) struct Snapshot<'a, 'db> {
     yielded: Cell<bool>,
     started: Instant,
     count_time: Cell<Duration>,
-    /// 列表用：核对证据超过这么久，出处极多的实体就不再逐条核。
+    /// 核对证据超过这么久，出处极多的实体就不再逐条核。
     check_time: Cell<Option<Duration>>,
+    /// 这一页是按相连关系的估数排的。
+    order_estimated: Cell<bool>,
 }
 
 /// 相连关系极多的实体，数到这时还没数完就不再数，余下的时间留给别的内容。
@@ -165,6 +169,7 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             live_endpoints: RefCell::default(),
             live_endpoint_bytes: Cell::new(0),
             checked_heavy: RefCell::default(),
+            unchecked_heavy: RefCell::default(),
             mentions: RefCell::default(),
             mention_bytes: Cell::new(0),
             revisions: RefCell::default(),
@@ -177,6 +182,7 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             started: Instant::now(),
             count_time: Cell::new(COUNT_TIME),
             check_time: Cell::new(None),
+            order_estimated: Cell::new(false),
         }
     }
 
@@ -190,6 +196,17 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         #[cfg(test)]
         let time = TEST_CHECK_TIME.get().unwrap_or(time);
         self.check_time.set(Some(time));
+    }
+
+    /// 按关系数排序逐个数了这么久还没数完，就改按估数排。
+    pub(in crate::modules) fn ranking_exhausted(&self, time: Duration) -> bool {
+        #[cfg(test)]
+        let time = TEST_CHECK_TIME.get().unwrap_or(time);
+        self.check_time.get().is_some() && self.started.elapsed() >= time
+    }
+
+    pub(crate) fn order_estimated(&self) -> bool {
+        self.order_estimated.get()
     }
 
     pub(in crate::modules) fn checking_exhausted(&self) -> bool {
@@ -434,10 +451,6 @@ impl EvidenceFilter<'_> {
             }
             _ => Ok(()),
         }
-    }
-
-    pub(in crate::modules) fn matches(&self, e: &GraphEvidence) -> bool {
-        self.matches_parts(&e.document_id, e.source, e.observed_ms, e.ingest_hlc)
     }
 
     fn matches_support(&self, support: &Support, created_hlc: i64) -> ReadResult<bool> {
@@ -750,13 +763,14 @@ pub(in crate::modules) fn inspect_supports(
     filter: &EvidenceFilter<'_>,
     historical: bool,
 ) -> ReadResult<(bool, bool, u64)> {
-    inspect_verified(
+    let found = inspect_verified(
         snap,
         supports,
         historical,
-        false,
+        || false,
         |support, hlc, eligible| Ok(eligible && filter.matches_support(support, hlc)?),
-    )
+    )?;
+    Ok(found.unwrap_or_default().finish(historical))
 }
 
 /// 逐条给出带定位的证据；只要数目的用 `inspect_verified`。
@@ -782,19 +796,18 @@ fn inspect_supports_with(
 }
 
 /// 只核对证据是否仍算数。提及成批查，一个值有几万处出处时不逐条查库。
+/// `stop` 在每批之前问一次；给真时返回空，由调用方决定没核完的怎么办。
 fn inspect_verified(
     snap: &Snapshot<'_, '_>,
     supports: &[Support],
     historical: bool,
-    unrestricted: bool,
+    stop: impl Fn() -> bool,
     mut matches: impl FnMut(&Support, i64, bool) -> ReadResult<bool>,
-) -> ReadResult<(bool, bool, u64)> {
+) -> ReadResult<Option<Inspected>> {
     let mut found = Inspected::default();
-    let huge = !historical && unrestricted && supports.len() > snap.plain_edges() as usize;
     for batch in supports.chunks(4096) {
-        if huge && !found.stale && snap.checking_exhausted() {
-            // 核到一半到了时限：核过的都对，其余按发布时登记的算，整页先出来。
-            return Ok((true, false, supports.len() as u64));
+        if !found.stale && stop() {
+            return Ok(None);
         }
         snap.prime_revisions(batch.iter().map(|support| support.mention.as_str()))?;
         for support in batch {
@@ -807,11 +820,145 @@ fn inspect_verified(
                     .transpose()
             };
             if !found.add(snap, support, checked)? {
-                return Ok((false, true, 0));
+                return Ok(Some(Inspected {
+                    stale: true,
+                    ..Default::default()
+                }));
             }
         }
     }
-    Ok(found.finish(historical))
+    Ok(Some(found))
+}
+
+/// 一个实体的证据核对结果。
+struct Checked {
+    matched: bool,
+    retired: bool,
+    count: u64,
+    /// 逐条核过。为假时 `count` 是图谱发布时登记的处数，筛选范围以内的仍核过。
+    complete: bool,
+}
+
+/// 核对一个实体的证据。处数极多、又到了时限的不再逐条核：处数取登记的，只核筛选范围以内的。
+/// 筛选范围也认不出来时给空。4,096 处以内的一律逐条核完。
+fn check_entity(
+    snap: &Snapshot<'_, '_>,
+    id: &str,
+    filter: &EvidenceFilter<'_>,
+    historical: bool,
+    any: bool,
+    charge: &mut impl FnMut(usize) -> ReadResult<()>,
+    mut matches: impl FnMut(&Support, i64, bool) -> ReadResult<bool>,
+) -> ReadResult<Option<Checked>> {
+    // 核到一半停下时，已经命中的仍算数。
+    let matched = Cell::new(any);
+    let mut matches = |support: &Support, hlc, eligible| {
+        let hit = matches(support, hlc, eligible)?;
+        matched.set(matched.get() || hit);
+        Ok(hit)
+    };
+    let verified = (!historical)
+        .then(|| snap.checked_heavy.borrow().get(id).copied())
+        .flatten();
+    let known = match verified {
+        Some(count) => Some((count, true)),
+        None => {
+            let noted = snap.unchecked_heavy.borrow().get(id).copied();
+            let registered = match noted {
+                Some(count) => Some(count),
+                // 先看登记了多少处，极多的不再读出来。
+                None if snap.checking_exhausted() => registered_supports(snap, id)?
+                    .filter(|count| *count > u64::from(snap.plain_edges())),
+                None => None,
+            };
+            registered.map(|count| (count, false))
+        }
+    };
+    let (count, complete) = match known {
+        Some(known) => {
+            charge(known.0 as usize)?;
+            known
+        }
+        None => {
+            let supports = if historical {
+                store::supports(snap.view, id)?
+            } else {
+                store::live_supports(snap.view, id)?
+            };
+            charge(supports.len())?;
+            let live = || {
+                supports
+                    .iter()
+                    .filter(|support| !support.historical)
+                    .count()
+            };
+            let huge = supports.len() > snap.plain_edges() as usize
+                && live() > snap.plain_edges() as usize;
+            let stop = || huge && snap.checking_exhausted();
+            if let Some(found) = inspect_verified(snap, &supports, historical, stop, &mut matches)?
+            {
+                let live = found.live;
+                let (found_match, retired, count) = found.finish(historical);
+                if !retired {
+                    snap.note_checked(id, live);
+                }
+                return Ok(Some(Checked {
+                    matched: found_match,
+                    retired,
+                    count,
+                    complete: true,
+                }));
+            }
+            (live() as u64, false)
+        }
+    };
+    if !complete {
+        snap.unchecked_heavy
+            .borrow_mut()
+            .insert(id.to_owned(), count);
+    }
+    if !any {
+        // 没有资料范围可缩时只看前一批，认不出就如实说。
+        const SAMPLE: u32 = 4096;
+        let supports = if filter.documents.is_empty() {
+            store::live_supports_page(snap.view, id, SAMPLE)?
+        } else {
+            store::live_supports_in(snap.view, id, filter.documents)?
+        };
+        let sampled = filter.documents.is_empty() && supports.len() == SAMPLE as usize;
+        snap.prime_revisions(supports.iter().map(|support| support.mention.as_str()))?;
+        for support in &supports {
+            // 子件极多时只再找根资料自己的那几处。
+            if matched.get()
+                && filter.document_tree
+                && filter
+                    .root_document
+                    .is_none_or(|root| root != support.document)
+            {
+                continue;
+            }
+            if !snap.document(&support.document)?.exists {
+                continue;
+            }
+            if let Some((false, hlc)) = support.verified(snap)? {
+                matches(support, hlc, true)?;
+            }
+        }
+        if !matched.get() && sampled {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Checked {
+        matched: matched.get(),
+        retired: false,
+        count,
+        complete,
+    }))
+}
+
+/// 图谱发布时登记的活跃出处数。
+fn registered_supports(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<Option<u64>> {
+    Ok(store::ranking_support_counts(snap.view, &[id])?.remove(id))
 }
 
 #[derive(Default)]
@@ -1140,15 +1287,21 @@ fn summarize(
     historical: bool,
 ) -> ReadResult<Option<EntitySummary>> {
     summary_evidence(snap, basis, filter, historical)?
-        .map(|(count, retired, in_document)| {
-            if !retired && filter.is_unrestricted() {
-                snap.note_checked(&basis.member.id, count);
-            }
-            let mut item = make_summary(snap, basis, count, retired)?;
-            item.in_document = in_document;
+        .map(|found| {
+            let mut item = make_summary(snap, basis, found.count, found.retired)?;
+            item.in_document = found.in_document;
+            item.evidence_count_incomplete = !found.complete;
             Ok(item)
         })
         .transpose()
+}
+
+struct SummaryEvidence {
+    count: u64,
+    retired: bool,
+    in_document: Option<bool>,
+    /// 逐条核过；为假时 `count` 是登记的处数。
+    complete: bool,
 }
 
 fn summary_evidence(
@@ -1156,41 +1309,19 @@ fn summary_evidence(
     basis: &Basis,
     filter: &EvidenceFilter<'_>,
     historical: bool,
-) -> ReadResult<Option<(u64, bool, Option<bool>)>> {
+) -> ReadResult<Option<SummaryEvidence>> {
     if basis.member.entity_type.phase() != OntologyPhase::M1 {
         return Ok(None);
     }
-    if !historical && filter.is_unrestricted() && snap.checking_exhausted() {
-        // 时间已经用掉，先看登记了多少处；极多的不再读出来核。
-        let id = basis.member.id.as_str();
-        let count = store::ranking_support_counts(snap.view, &[id])?
-            .remove(id)
-            .unwrap_or_default();
-        if count > u64::from(snap.plain_edges()) {
-            return Ok(Some((count, false, None)));
-        }
-    }
-    let supports = if historical {
-        store::supports(snap.view, &basis.member.id)?
-    } else {
-        store::live_supports(snap.view, &basis.member.id)?
-    };
-    evidence_summary(snap, basis, &supports, filter, historical)
-}
-
-fn evidence_summary(
-    snap: &Snapshot<'_, '_>,
-    basis: &Basis,
-    supports: &[Support],
-    filter: &EvidenceFilter<'_>,
-    historical: bool,
-) -> ReadResult<Option<(u64, bool, Option<bool>)>> {
+    let id = basis.member.id.as_str();
     let mut in_document = filter.root_document.map(|_| false);
-    let (matched, retired, evidence_count) = inspect_verified(
+    let checked = check_entity(
         snap,
-        supports,
+        id,
+        filter,
         historical,
         filter.is_unrestricted(),
+        &mut |_| Ok(()),
         |support, hlc, eligible| {
             let matched = eligible && filter.matches_support(support, hlc)?;
             if matched && filter.root_document == Some(support.document.as_str()) {
@@ -1198,20 +1329,33 @@ fn evidence_summary(
             }
             Ok(matched)
         },
-    )?;
-    let retired = retired || basis.member.retired;
+    )?
+    .ok_or(ReadError::Budget)?;
+    let retired = checked.retired || basis.member.retired;
     // 重聚合后若仍无活证，缓存标签可能来自某个已真删除的旧支持；不把剩余历史当成它的授权。
     if retired && historical {
-        for support in supports {
+        for support in store::supports(snap.view, id)? {
             if !snap.document(&support.document)?.exists {
                 return Ok(None);
             }
         }
     }
-    if !matched || evidence_count == 0 || (retired && !historical) {
+    if !checked.matched || checked.count == 0 || (retired && !historical) {
         return Ok(None);
     }
-    Ok(Some((evidence_count, retired, in_document)))
+    Ok(Some(SummaryEvidence {
+        count: checked.count,
+        retired,
+        in_document,
+        complete: checked.complete,
+    }))
+}
+
+/// 成批取来的端点证据是否仍算数。
+fn live_evidence(snap: &Snapshot<'_, '_>, basis: &Basis, supports: &[Support]) -> ReadResult<bool> {
+    let (matched, retired, count) =
+        inspect_supports(snap, supports, &EvidenceFilter::default(), false)?;
+    Ok(matched && count != 0 && !retired && !basis.member.retired)
 }
 
 /// 活边只需要已复核端点的身份、显示名和状态，不读取规范值或别名。
@@ -1231,11 +1375,10 @@ pub(in crate::modules) fn live_relation_endpoint(
             heavy = true;
             return Ok(Some(relation_endpoint(basis)?));
         }
-        let Some((count, ..)) = summary_evidence(snap, &basis, &EvidenceFilter::default(), false)?
-        else {
+        let Some(found) = summary_evidence(snap, &basis, &EvidenceFilter::default(), false)? else {
             return Ok(None);
         };
-        heavy = count > HEAVY_SUPPORTS as u64;
+        heavy = found.count > HEAVY_SUPPORTS as u64;
         Ok::<_, ReadError>(Some(relation_endpoint(basis)?))
     })()?;
     cache_live_endpoint(snap, id.to_owned(), value.clone(), heavy);
@@ -1291,10 +1434,13 @@ pub(in crate::modules) fn prime_live_relation_endpoints<'a>(
 ) -> ReadResult<()> {
     let cache = snap.live_endpoints.borrow();
     let checked = snap.checked_heavy.borrow();
+    let unchecked = snap.unchecked_heavy.borrow();
     let missing: BTreeSet<_> = ids
-        .filter(|id| !cache.contains_key(*id) && !checked.contains_key(*id))
+        .filter(|id| {
+            !cache.contains_key(*id) && !checked.contains_key(*id) && !unchecked.contains_key(*id)
+        })
         .collect();
-    drop((cache, checked));
+    drop((cache, checked, unchecked));
     if missing.len() <= 1 {
         return Ok(());
     }
@@ -1310,9 +1456,8 @@ pub(in crate::modules) fn prime_live_relation_endpoints<'a>(
     for (basis, supports) in inputs {
         let id = basis.member.id.clone();
         let heavy = supports.len() > HEAVY_SUPPORTS;
-        let evidence = EvidenceFilter::default();
         let value = if basis.member.entity_type.phase() == OntologyPhase::M1
-            && evidence_summary(snap, &basis, &supports, &evidence, false)?.is_some()
+            && live_evidence(snap, &basis, &supports)?
         {
             Some(relation_endpoint(basis)?)
         } else {
@@ -1345,6 +1490,7 @@ fn make_summary(
         sources: basis.sources.clone(),
         confidence: basis.confidence,
         evidence_count,
+        evidence_count_incomplete: false,
         in_document: None,
         retired,
         degree: None,
@@ -1618,7 +1764,8 @@ fn matches_payload(
 }
 
 /// 搜索专用的活跃支持页。可只取匹配文档，不构造标签、别名或展示摘要。
-/// 预算回调由调用方跨批次/项目共享；只在已完成一个键后继续，预算绝不吞掉未核对的键。
+/// 预算回调由调用方跨批次/项目共享；只在已完成一个键后继续，预算绝不吞掉未核对的键：
+/// 本页第一个就因出处太多而核不完时，越过它并另给出它的编号。
 pub(crate) fn live_entity_page(
     snap: &Snapshot<'_, '_>,
     filter: &LiveEntityFilter<'_>,
@@ -1626,7 +1773,7 @@ pub(crate) fn live_entity_page(
     limit: u32,
     with_summary: bool,
     mut charge: impl FnMut(u32, usize) -> bool,
-) -> ReadResult<(Page<LiveEntityMatch>, bool)> {
+) -> ReadResult<(Page<LiveEntityMatch>, bool, Option<String>)> {
     filter.evidence.validate()?;
     let after = match start.key.as_slice() {
         [] if start.segment == 0 => "",
@@ -1660,7 +1807,7 @@ pub(crate) fn live_entity_page(
     for basis in rows.into_iter().take(MAX_SCAN as usize) {
         if page.items.len() >= limit as usize {
             page.next = Some(previous);
-            return Ok((page, false));
+            return Ok((page, false, None));
         }
         let key = Position::new(0, vec![basis.member.id.clone()]);
         let checked = (|| -> ReadResult<Option<LiveEntityMatch>> {
@@ -1676,42 +1823,65 @@ pub(crate) fn live_entity_page(
             {
                 return Ok(None);
             }
-            let supports = store::supports(snap.view, &member.id)?;
-            // 每条使用一条图记录、一次提及回查；文档/代次查询在快照内缓存。
-            let charged = charged_supports(supports.len());
-            if !charge((charged as u32) * 2, 512 * charged) {
-                return Err(ReadError::Budget);
-            }
             let mut evidence = None;
             let mut documents = BTreeSet::new();
-            let (_, retired, count) =
-                inspect_supports_with(snap, &supports, false, |e, eligible| {
-                    if !charge(0, e.parts.len() * 128) {
-                        return Err(ReadError::Budget);
+            let charge = RefCell::new(&mut charge);
+            let checked = check_entity(
+                snap,
+                &member.id,
+                &filter.evidence,
+                false,
+                false,
+                &mut |supports| {
+                    // 每条使用一条图记录、一次提及回查；文档/代次查询在快照内缓存。
+                    let charged = charged_supports(supports);
+                    if (charge.borrow_mut())((charged as u32) * 2, 512 * charged) {
+                        Ok(())
+                    } else {
+                        Err(ReadError::Budget)
                     }
+                },
+                |support, hlc, eligible| {
                     if !eligible
-                        || e.unavailable
-                        || !filter.evidence.matches(e)
+                        || !filter.evidence.matches_support(support, hlc)?
                         || (with_summary && !documents.is_empty())
-                        || documents.contains(&e.document_id)
-                        || !matches_payload(snap, e, filter.predicate, &mut charge)?
+                        || documents.contains(&support.document)
                     {
                         return Ok(false);
                     }
-                    documents.insert(e.document_id.clone());
+                    // 只有要给出的那几条才取定位。
+                    let Some(e) = support.checked(snap)? else {
+                        return Ok(false);
+                    };
+                    if !(charge.borrow_mut())(0, e.parts.len() * 128) {
+                        return Err(ReadError::Budget);
+                    }
+                    if e.unavailable
+                        || !matches_payload(snap, &e, filter.predicate, &mut **charge.borrow_mut())?
+                    {
+                        return Ok(false);
+                    }
+                    documents.insert(support.document.clone());
                     if with_summary && snap.view.is_bounded() {
-                        evidence = Some(e.clone());
+                        evidence = Some(e);
                     }
                     Ok(true)
-                })?;
-            if retired || documents.is_empty() {
+                },
+            )?
+            .ok_or(ReadError::Budget)?;
+            if checked.retired || documents.is_empty() {
                 return Ok(None);
             }
+            let summary = with_summary
+                .then(|| make_summary(snap, &basis, checked.count, false))
+                .transpose()?
+                .map(|mut summary| {
+                    summary.evidence_count_incomplete = !checked.complete;
+                    summary
+                });
             Ok(Some(LiveEntityMatch {
                 evidence,
-                summary: with_summary
-                    .then(|| make_summary(snap, &basis, count, false))
-                    .transpose()?,
+                summary,
                 documents,
             }))
         })();
@@ -1727,7 +1897,7 @@ pub(crate) fn live_entity_page(
                     }
                     if bytes + size > 512 * 1024 {
                         page.next = Some(previous);
-                        return Ok((page, false));
+                        return Ok((page, false, None));
                     }
                     bytes += size;
                 }
@@ -1736,14 +1906,23 @@ pub(crate) fn live_entity_page(
             Ok(None) => {}
             Err(ReadError::Budget) if previous != *start => {
                 page.next = Some(previous);
-                return Ok((page, true));
+                return Ok((page, true, None));
+            }
+            // 本页第一个就核不完：处数极多的越过并说明是哪一个，不让每次重试都停在同一处。
+            Err(ReadError::Budget)
+                if with_summary
+                    && registered_supports(snap, &basis.member.id)?
+                        .is_some_and(|count| count > u64::from(snap.plain_edges())) =>
+            {
+                page.next = Some(key);
+                return Ok((page, true, Some(basis.member.id)));
             }
             Err(error) => return Err(error),
         }
         previous = key;
     }
     page.next = more.then_some(previous);
-    Ok((page, false))
+    Ok((page, false, None))
 }
 
 #[derive(Serialize)]

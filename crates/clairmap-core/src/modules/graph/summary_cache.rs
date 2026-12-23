@@ -5,8 +5,11 @@ use std::time::Instant;
 
 use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::entity::ProjectionState;
+use clairmap_contracts::graph::GraphTotalsMissing;
 use serde::{Deserialize, Serialize};
 
+use super::limit::unpublished;
+use super::maintenance::pipeline_due;
 use super::read::{RelationFilter, with_page_budget};
 use super::{overview, store};
 use crate::infra::db::{
@@ -101,19 +104,40 @@ fn input(view: &Query<'_>, generation: u64) -> Result<Input, SqlError> {
     })
 }
 
-pub(crate) fn totals(snap: &Snapshot<'_, '_>) -> Result<Option<(u64, u64)>, SqlError> {
+/// 全项目总数；没有时给原因。
+pub(crate) fn totals(
+    snap: &Snapshot<'_, '_>,
+) -> Result<Result<(u64, u64), GraphTotalsMissing>, SqlError> {
+    let (_, projection) = store::coverage(snap.view)?;
+    if projection.state != ProjectionState::Current {
+        let failed = projection.state != ProjectionState::BackfillRequired
+            && !pipeline_due(snap.view)?
+            && !unpublished(snap.view)?.is_empty();
+        return Ok(Err(if failed {
+            GraphTotalsMissing::GraphFailed
+        } else {
+            GraphTotalsMissing::GraphPending
+        }));
+    }
+    if snap.generation != 0 && (snap.ruleset_fingerprint.is_none() || snap.uses_old_rules()) {
+        return Ok(Err(GraphTotalsMissing::OutdatedRules));
+    }
+    // 图谱本身是全的，只是这一页核到了刚变动的证据。
     if snap.projection().state != ProjectionState::Current {
-        return Ok(None);
+        return Ok(Err(GraphTotalsMissing::GraphPending));
     }
     if snap.generation == 0 {
-        return Ok(Some((0, 0)));
+        return Ok(Ok((0, 0)));
     }
-    if snap.ruleset_fingerprint.is_none() {
-        return Ok(None);
-    }
-    Ok(saved(snap.view, &input(snap.view, snap.generation)?)?
-        .filter(|summary| summary.finished() && !summary.unavailable)
-        .map(|summary| (summary.entities, summary.relations)))
+    Ok(
+        match saved(snap.view, &input(snap.view, snap.generation)?)?
+            .filter(|summary| summary.finished())
+        {
+            None => Err(GraphTotalsMissing::Counting),
+            Some(summary) if summary.unavailable => Err(GraphTotalsMissing::Unavailable),
+            Some(summary) => Ok((summary.entities, summary.relations)),
+        },
+    )
 }
 
 pub(crate) fn summary_due(view: &Query<'_>, global: &Query<'_>) -> Result<bool, SqlError> {

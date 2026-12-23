@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use clairmap_contracts::graph::{GraphNeighbors, GraphSummary};
+use clairmap_contracts::graph::{GraphNeighbors, GraphSummary, GraphTotalsMissing};
 use clairmap_core::text::safe_display;
 use serde_json::Value;
 
@@ -57,11 +57,27 @@ fn summary(data: &Value) -> Option<String> {
     if let Some((entities, relations)) = result.total_entities.zip(result.total_relations) {
         let _ = writeln!(out, "全项目共 {entities} 个节点、{relations} 条聚合关系。");
     }
-    if result.totals_pending {
-        let _ = writeln!(
-            out,
-            "全项目总数还没更新，运行 clairmap pipeline run 会接着算；下面只是这一页现数出来的。"
-        );
+    if let Some(missing) = result.totals_missing {
+        let why = match missing {
+            GraphTotalsMissing::Counting => {
+                "全项目总数还没算完，运行 clairmap pipeline run 会接着算"
+            }
+            GraphTotalsMissing::GraphPending => {
+                "图谱还没更新完，全项目总数要等它更新完才算，运行 clairmap pipeline run 会接着做"
+            }
+            GraphTotalsMissing::GraphFailed => {
+                "有资料没能进图谱，处理好之前不会算全项目总数，只跑 pipeline run 没有用；\
+                 用 clairmap pipeline failures --segment graph 看是哪几份、为什么"
+            }
+            GraphTotalsMissing::OutdatedRules => {
+                "规则换过，全项目总数要等图谱按当前规则更新完才算；先运行 clairmap pipeline run，\
+                 仍是这样就用 clairmap extract run --stale 按当前规则重抽"
+            }
+            GraphTotalsMissing::Unavailable => {
+                "这一版图谱的证据还在变动，算不出全项目总数，下次图谱更新后会重算"
+            }
+        };
+        let _ = writeln!(out, "{why}；下面只是这一页现数出来的。");
     }
     let node_count: u64 = result.by_type.iter().map(|row| row.count).sum();
     let edge_count: u64 = result.by_relation.iter().map(|row| row.count).sum();

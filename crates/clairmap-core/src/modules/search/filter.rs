@@ -553,6 +553,7 @@ pub(super) fn text_snapshot(
     };
     if selectors.graph() {
         graph::with_snapshot(view, global, |snap| {
+            snap.limit_checking(structured::CHECK_TIME);
             run(Some(snap)).map_err(ReadError::from)
         })
         .map_err(read_sql)
@@ -846,7 +847,10 @@ pub(crate) fn documents(
         Ok((page, graph, snapshot.map(Snapshot::projection)))
     };
     let (page, graph, projection) = if selectors.graph() {
-        graph::with_snapshot(view, global, |snap| run(Some(snap)))
+        graph::with_snapshot(view, global, |snap| {
+            snap.limit_checking(structured::CHECK_TIME);
+            run(Some(snap))
+        })
     } else {
         run(None)
     }

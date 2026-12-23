@@ -238,6 +238,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "evidence_count_incomplete": {
+          "description": "出处太多，时限内没逐条核完；此时 `evidence_count` 是图谱发布时登记的处数。",
+          "type": "boolean"
+        },
         "id": {
           "type": "string"
         },

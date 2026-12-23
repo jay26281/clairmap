@@ -354,6 +354,9 @@ pub struct EntityCategoryCount {
 #[serde(deny_unknown_fields)]
 pub struct EntityList {
     pub items: Vec<EntitySummary>,
+    /// 按相连关系数排序时，关系太多、来不及逐个数，先后是按估数排的；每行的 `degree` 仍是现数的。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub order_estimated: bool,
     /// `--descendants` 时，本页中由根资料提供证据的实体数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_count: Option<u64>,
@@ -406,6 +409,9 @@ pub struct EntitySummary {
     #[schemars(range(min = 0.0, max = 1.0))]
     pub confidence: f32,
     pub evidence_count: u64,
+    /// 出处太多，时限内没逐条核完；此时 `evidence_count` 是图谱发布时登记的处数。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub evidence_count_incomplete: bool,
     /// `--descendants` 时，本条实体是否由根资料提供证据。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_document: Option<bool>,

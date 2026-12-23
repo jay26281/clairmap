@@ -393,7 +393,6 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
             let enrich =
                 |item: &mut EntitySummary| graph::enrich_entity_list(snap, item, p.include_related);
             snap.limit_counting(LIST_COUNT_TIME);
-            snap.limit_checking(LIST_CHECK_TIME);
             let mut page = if p.category.is_some() && types.is_empty() {
                 resolve::Page {
                     items: Vec::new(),
@@ -423,6 +422,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
                         .map(|count| page.items.len() as u64 - count),
                     document_count,
                     items: page.items,
+                    order_estimated: snap.order_estimated(),
                     next_cursor: None,
                     projection: snap.projection(),
                 }),
@@ -1056,7 +1056,7 @@ const GRAPH_READ_TIME: Duration = Duration::from_secs(15);
 /// 列表要先出来：相连关系极多的实体，数到这时还没数完就标明，不让整页等它。
 const LIST_COUNT_TIME: Duration = Duration::from_millis(1800);
 /// 库还没读进内存、磁盘又慢时，几万处证据核不完；到这时不再逐条核，留足时间把整页给出来。
-const LIST_CHECK_TIME: Duration = Duration::from_secs(6);
+const GRAPH_CHECK_TIME: Duration = Duration::from_secs(6);
 const PAGE_RESERVE: Duration = Duration::from_millis(200);
 
 #[cfg(test)]
@@ -1230,6 +1230,7 @@ fn read_target_with_documents<T>(
                     global_view,
                     request.list.then_some(&page_budget),
                     |snap| {
+                        snap.limit_checking(GRAPH_CHECK_TIME);
                         if previous.as_ref().is_some_and(|p| {
                             p.graph != snap.generation
                                 || p.project_revision != project_revision
@@ -1279,15 +1280,15 @@ fn read_target_with_documents<T>(
     });
     db.clear_deadline().map_err(fixed_error)?;
     global.clear_deadline().map_err(fixed_error)?;
-    let completed_list = request.list && matches!(&result, Ok(Ok(Ok(_))));
+    // 已经算出来的照给：到时限没数完的，结果里自己标着。
+    let completed = matches!(&result, Ok(Ok(Ok(_))));
     #[cfg(test)]
     let force_show_timeout = !request.list && injected == Some(Some(0));
     #[cfg(not(test))]
     let force_show_timeout = false;
-    if !completed_list
-        && (force_show_timeout
-            || budget.load(Ordering::Relaxed)
-            || deadline.is_some_and(|at| Instant::now() > at))
+    if force_show_timeout
+        || !completed
+            && (budget.load(Ordering::Relaxed) || deadline.is_some_and(|at| Instant::now() > at))
     {
         return Err(CommandError::new(
             ErrorCode::Conflict,

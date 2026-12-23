@@ -736,6 +736,8 @@ export interface EntitySummary {
   degree?: number;
   /** 相连的边太多，时限内没数完：此时没有 `degree`，不能当作 0。 */
   degree_incomplete?: boolean;
+  /** 证据太多，没逐条核完；`evidence_count` 是图谱发布时登记的处数。 */
+  evidence_count_incomplete?: boolean;
   /** 凭据类实体关联的主机与账号，各至多 3 个，加总数（`--include_related`，核心 #120）。 */
   related?: EntityRelated | null;
 }
@@ -751,6 +753,8 @@ export interface EntityRelated {
 
 export interface EntityList {
   items: EntitySummary[];
+  /** 按相连关系数排序时，先后是按估数排的。 */
+  order_estimated?: boolean;
   /** `--descendants` 时本页由根资料提供证据的实体数（核心 #139）；按页给，沿游标相加。 */
   document_count?: number;
   /** `--descendants` 时本页仅在子件有证据的实体数（核心 #139）。 */
@@ -1173,6 +1177,6 @@ export interface GraphSummary {
    */
   total_entities?: number;
   total_relations?: number;
-  /** 总数还没按当前图谱算完；这时不给旧数，界面沿游标现数。 */
-  totals_pending?: boolean;
+  /** 没有总数的原因；这时不给旧数，界面沿游标现数。 */
+  totals_missing?: "counting" | "graph_pending" | "graph_failed" | "outdated_rules" | "unavailable";
 }

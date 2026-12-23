@@ -1299,7 +1299,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 规则换版期间，浏览继续展示仍有可核对资料和解析代次的上次完整发布，覆盖状态为 `pending`，并附 `graph.previous_rules` 提示。新一轮规则抽取提交后，在图谱发布前保留上一版图中仍有活资料支撑的条目，已改动的证据位置标为不可用。问答和原文定位只核对当前发布。
 
-投影状态的 `pending` 计尚待处理的资料，`failed` 另计失败资料。回填扫描完成、没有可消费的待办且有失败资料时，状态为 `failed`，`pending` 为 0。查询继续交付可核对的图谱，覆盖仍不完整。用 `pipeline failures --segment graph` 查看原因，用 `pipeline retry --segment graph` 登记重试。
+投影状态的 `pending` 计尚待处理的资料，`failed` 另计失败资料。回填扫描完成、没有可消费的待办且有失败资料时，状态为 `failed`，`pending` 为 0。查询继续交付可核对的图谱，覆盖仍不完整。用 `pipeline failures --segment graph` 查看原因，用 `pipeline retry --segment graph` 登记重试（放不下的见第 18.6 节）。
 
 ### 15.8 图谱邻域、总览与度数
 
@@ -1309,11 +1309,11 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - 展开沿关系的任一方向，返回边仍保留本体方向。`--type` 和 `--state` 筛边，缺省只用活跃候选与确认关系。先按规范 ID 排起点，再广度优先，每步按聚合边代表 ID 选择新节点。返回节点按访问次序，边按代表 ID 排序，含所有已返回节点之间符合筛选的聚合边，字段与关系列表相同（含 `base_edge_count`）。
 - `nodes` 给 `id`、`type`、`category`、`label`、`state`、`degree` 和 `remaining_neighbors`。这里的度数计符合本次边筛选的全部相连聚合边，包含边另一端未出现在结果中的情况。`remaining_neighbors` 按未列出的不同规范邻居计数，平行边只贡献一个邻居。到达指定深度的边界节点也返回此计数。`truncated` 在节点上限挡住了指定深度内的节点时为真；边界本来就处于展开深度之外的邻居由余数表示。
 - **实体列表与详情的度数**。新响应中的 `degree` 按默认活跃候选与确认的相连聚合边计数，与列表的文档、类别、类型、状态筛选无关；退役或驳回实体的度数为 0。投影未完成时，度数只计本次核实的边，须结合 `projection` 解读。字段在 v1 契约中可选，以兼容旧响应。
-- **数不完时**。基础边不超过 4,096 条的实体一律数全。更多的（例如全公司都在用的一个口令）在整页其余条目都有数以后，从少到多地数：列表数到读取开始后约 1.8 秒，详情、邻域与问答工具数到约 9 秒。到时还没数完，或单点基础边超过 50,000 条、同一对端点之间的基础边超过 256 条时，列表与详情省略 `degree` 并给 `degree_incomplete: true`；邻域节点给 `counts_incomplete: true`，这时 `degree` 与 `remaining_neighbors` 是“至少”，`truncated` 为真；`related` 给 `counts_incomplete: true`，两个总数是“至少”，样例照给。列表核对证据用掉约 6 秒还没完时（库刚打开、磁盘慢），出处超过 4,096 处的实体不再逐条核，`evidence_count` 取图谱发布时登记的处数，并照上面标明没数完，整页照常给出。没数完不等于 0，也不等于没有关联。调用方不得把它当 0 显示、排序或判断有无。核心按 `degree` 排序时，没数全的按去重后的基础边估数排，总不小于 4,096；全项目的基础边超过 16,384 条时，一次读取核不完，全部按这个估数排先后，每一行的 `degree` 仍是现数的。同一批资料下估数不变，翻页不错位。
+- **数不完时**。基础边不超过 4,096 条的实体一律数全。更多的（例如全公司都在用的一个口令）在整页其余条目都有数以后，从少到多地数：列表数到读取开始后约 1.8 秒，邻域数到约 6 秒，详情与问答工具数到约 9 秒。到时还没数完，或单点基础边超过 50,000 条、同一对端点之间的基础边超过 256 条时，列表与详情省略 `degree` 并给 `degree_incomplete: true`；邻域节点给 `counts_incomplete: true`，这时 `degree` 与 `remaining_neighbors` 是“至少”，`truncated` 为真；`related` 给 `counts_incomplete: true`，两个总数是“至少”，样例照给。本章的读命令核对证据用掉约 6 秒还没完时（库刚打开、磁盘慢），出处超过 4,096 处的实体不再逐条核：`evidence_count` 取图谱发布时登记的处数并给 `evidence_count_incomplete: true`，按资料筛选时只核范围内的那几处，内容照常给出。没数完不等于 0，也不等于没有关联。调用方不得把它当 0 显示、排序或判断有无。核心按 `degree` 排序时，没数全的按去重后的基础边估数排，总不小于 4,096；全项目的基础边超过 16,384 条，或逐个数超过约 4 秒时，一次读取核不完，全部按这个估数排先后并给 `order_estimated: true`，每一行的 `degree` 仍是现数的。同一批资料下估数不变，续页沿用首页的排法，翻页不错位。
 - **凭据的关联端点**。`entity list --include-related` 的 `related.hosts` 和 `related.accounts` 中，端点有唯一规范值时带 `normalized`。有系统作用域的账号沿用 `用户名@系统标识`，待定作用域沿用 `?doc:<文档 ID>#用户名`。显示时按不可信文本处理。
 - **总览**。`graph summary` 与 `entity stats` 共用活跃证据校验和实体计数规则。默认计有已核实活证据的候选及确认规范实体；边按关系列表的规则聚合，一组计一条，基础边重复只增加证据与 `base_edge_count`。端点须是活跃候选或确认实体。`--state candidate` / `confirmed` 分别筛实体自身和基础边的状态；`rejected` 页的统计为空。显式 `--doc` 可用完整文档 ID 或前缀，实体计数要求该文档提供活支持，边计数要求该文档提供活边证据。
 - 总览在同一个快照内按两条键集分别分页核对实体和边，首页即可给出两类统计。`by_category` 与 `by_type` 报同批节点的两种统计，`by_relation` 按 `from_category`、关系 `type`、`to_category` 报本批聚合边数。对称关系仍按规范 ID 排列端点。首页两类核对后各自最多计入 50 个结果。续页两类各自的计数由 `--limit` 控制，缺省 50，正整数，上限 1000。页可能为空但有 `next_cursor`。全项目或筛选范围内的统计从首页沿同一游标链逐页按键求和；任一页的 `projection` 未完成即表示覆盖仍不完整。游标用项目 ID 密钥作 HMAC 认证，绑定命令、项目、文档、状态和快照代次，并沿用 15.3 节的错误约定。
-- 无筛选首页在后台统计已覆盖当前图谱时，同时给出可选的 `total_entities`、`total_relations`。两项按上述证据口径预计算，旧项目由流水线图谱段分批补齐，补齐期间该段带 `summary_pending`。证据或图谱变化后省略旧总量并给出 `totals_pending`，表示总数还没更新，流水线图谱段会接着算；分组统计继续走原游标。只读查询不补建摘要。
+- 无筛选首页在后台统计已覆盖当前图谱时，同时给出可选的 `total_entities`、`total_relations`。两项按上述证据口径预计算，旧项目由流水线图谱段分批补齐，补齐期间该段带 `summary_pending`。没有总数时给原因 `totals_missing`，不给旧数：`counting` 总数还在算，流水线图谱段会接着算；`graph_pending` 图谱还没更新完；`graph_failed` 有资料没能进图谱，处理好之前不会算；`outdated_rules` 还有资料是按以前的规则抽的；`unavailable` 这一版图谱算不出，下次更新后重算。分组统计继续走原游标。只读查询不补建摘要。
 - **工作预算**。项目打开、首次初始化和版本检查完成后才开始 15 秒读取期限，项目与全局 SQL 都受同一期限约束。读侧核对发布时的规则输入证明。分页查询预留末尾 200 毫秒以便交付，能推进时以 `pending` / `budget_exceeded` 以及续读游标返回已核实条目。邻域与单个度数中的邻接最多核对 50,000 条基础行，一次邻接保留的标签最多 16 MiB，邻域节点和边的编码内容合计最多 16 MiB。邻域节点相连的边数不完时照“数不完时”返回已核对的部分；此外邻域超出工作预算或详情超时时返回可重试的 `CONFLICT`。节点上限截断走正常结果，和工作预算耗尽相互独立。
 
 ## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044、ADR-0048）
@@ -1397,6 +1397,8 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 - 返回 `items: EntitySummary[]`、可选 `next_cursor`、`projection` 及可选 `gaps[]`。一条为一个规范实体，按完整规范 ID 稳定序。`--state candidate|confirmed|rejected` 复用 9b 的实体审阅状态，缺省为活跃候选或确认；无活支持的历史项不进查询。`--evidence-source rule|plugin|model|human` 指一条实际证据的来源，确认决定不把证据改成 `human`。`--doc` 接受文档 ID 或第 14 章前缀；进读接缝后用完整 ID。
 - `--attr` 只支持显式实体类型上的已登记、实际有生产者的证据属性，等值，至多 8 项，不支持任意键、范围、正则或表达式；缺值不匹配。初版至少校验 `credential_kind` 等结构属性；过滤键的清单随接口 PR 按实际产物冻结，不假装实现全部本体词表。重复同键报 `USAGE`。`--normalized` 为已登记的非秘密确定性实体类型的**完整规范值**（初版至少 `ip`），按现行 `canon_v` 与经验证的成员/支持比较，不在命令层重造规范化逻辑；与 `--attr` 一起用也必须同一条当前证据成立。不会把一条支持的属性、另一条的来源/时间拼成命中。CLI 参数不新增口令/API 密钥入口；未支持的选择器报 `USAGE`，不返回传入的值。
 - 观测时间参数成对，RFC3339 UTC（至毫秒）；证据入库参数为成对 `wall_ms:counter`（非负，范围同 `Hlc`），两组互斥。区间 `[from, until)`，下界须小于上界；无此可信时间不匹配。证据入库 HLC 不是导入时间。参数字符串只作共同传输形状，核心一次校验转换。`--limit` 缺省 50、范围 1–200；页可能为空却有下一页。游标走 9b 的失效规则，筛选值只参与域分隔的带密钥绑定，不能从游标读出或离线验证低熵选择器。投影非 `current` 时空页不表示无匹配。`gaps` 独立说明 `trusted_observation_provider_unavailable`（选了观测时间，当前版本没有可信观测生产者；仍可比较权威支持上已有的观测值）和 `work_budget_exhausted`（已核实部分可交付，按键集位置继续）。
+
+- 出处超过 4,096 处的实体成批核对；核对用掉约 0.7 秒还没完的不再逐条核，`evidence_count` 取登记的处数并给 `evidence_count_incomplete: true`。还要逐条看属性才知道匹不匹配、而这次看不完的，越过它并在 `skipped_entity_ids` 给出编号，同时带 `work_budget_exhausted`；下一页从它后面接着查，不停在原处。`search filter` 与 `doc locate` 按同一规则核对。
 
 #### `search filter`
 
@@ -1507,7 +1509,7 @@ clairmap pipeline retry --segment parse --all
   - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`queued`（有可做的待办且当前没有推进者）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。界面的会话暂停由界面维护。模型队列的持久暂停用 `llm_paused` 表示。
   - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending: true`。后台调度也用它识别可自动推进的工作，抽取任务数可以同时为零。 图谱段以 `xref_pending` 给待重算的锚点桶数，以 `xref_skipped` 分原因计数；旧项目补齐跨文件摘要时同时给 `xref_backfill: true` 和 `summary_pending: true`。只变更跨文件评分时，等待条件是 `rules_changed`，已有关系按旧规则显示；可用 `extract run --stale` 同意重算桶。
 - **失败的记法**：每一段的失败项记“原因代码 + 固定措辞的中文说明”。原因代码是各段稳定的枚举（解析、抽取、模型沿用已有的失败原因与 `error_class`，图谱沿用 `grf_doc_projection.reason`，索引新增，至少区分 `source_unavailable`、`ir_unreadable`、`target_too_large`、`integrity`、`internal`）；说明由核心按代码取自固定文案表，不拼接资料内容、文件名、路径或底层错误文本（SEC-006、LOG-004）。数据库忙、锁等待不是失败，项留在待办里。
-- **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
+- **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明；图谱放不下的写明超的是哪道上限、现在多少）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
 
 ### 18.4 模型段的条件
 
@@ -1531,6 +1533,7 @@ clairmap pipeline retry --segment parse --all
 ### 18.6 `pipeline retry`
 
 - 按各段原有的重试接口重新排队：解析同 `parse run --retry-failed`（按 `--doc` 时只重排这些资料最新一代的失败任务），抽取同 `extract run --retry-failed`，图谱重排未发布的投影，索引同 `search index-run --retry-failed`，模型重排失败的任务。只登记、不消费；之后由界面后台或 `pipeline run` 处理。
+- 图谱放不下的（`budget_exceeded`）重来还是超，`retryable` 为假，`--all` 不带上它们；用 `--doc` 或 `--reason budget_exceeded` 点名时照办。新版放开过一道上限的，第一次 `pipeline run` 自动重来一次，同一道只重来一次。换回旧版又因这道上限失败、再换到新版的，不再自动重来，须点名重试。
 - 审计沿用各模块的重新入队事件（如解析的单事务 `parse` 事件 `detail = {requeued}`）。没有可重排的项照常成功、计数为 0。归档项目只允许 `--segment index`，其余段 `DENIED`。
 - 输出 `cli.pipeline-retry-result`：`requeued`。
 

@@ -107,6 +107,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "evidence_count_incomplete": {
+          "description": "出处太多，时限内没逐条核完；此时 `evidence_count` 是图谱发布时登记的处数。",
+          "type": "boolean"
+        },
         "id": {
           "type": "string"
         },
@@ -677,6 +681,13 @@
     },
     "projection": {
       "$ref": "#/$defs/ProjectionStatus"
+    },
+    "skipped_entity_ids": {
+      "description": "出处太多、这次查询核不完而越过的实体；下一页从它后面接着查，用 `entity show` 单独看它。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

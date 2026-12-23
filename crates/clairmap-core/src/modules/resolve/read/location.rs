@@ -7,7 +7,8 @@ use clairmap_contracts::location::{LocatedGraphItem, LocatedSupport};
 use clairmap_contracts::ontology::{OntologyPhase, Status};
 
 use super::{
-    ReadError, ReadResult, Snapshot, Support, charged_supports, inspect_supports_with, store,
+    EvidenceFilter, ReadError, ReadResult, Snapshot, Support, charged_supports, check_entity,
+    inspect_supports_with, registered_supports, store,
 };
 use crate::infra::db::SqlError;
 use crate::modules::parse;
@@ -199,12 +200,44 @@ pub(in crate::modules) fn entities_at_mention(
     }
     let mut items = Vec::new();
     let kind = LocationGroupKind::Entity;
+    let basis_of = |id: &str| -> ReadResult<store::Basis> {
+        let basis = store::basis(snap.view, id)?.ok_or_else(|| SqlError::row_shape(0))?;
+        if basis.canonical_id != id {
+            return Err(SqlError::row_shape(0).into());
+        }
+        Ok(basis)
+    };
     for id in ids {
-        let group = snap.location_group(kind, &id, charge, |charge| {
-            let basis = store::basis(snap.view, &id)?.ok_or_else(|| SqlError::row_shape(0))?;
-            if basis.canonical_id != id {
-                return Err(SqlError::row_shape(0).into());
+        if registered_supports(snap, &id)?
+            .is_some_and(|count| count > u64::from(snap.plain_edges()))
+        {
+            // 处数极多的不把整组读成定位：实体是否仍有效成批核，定位只取这条提及自己的。
+            let basis = basis_of(&id)?;
+            if basis.member.retired || basis.member.entity_type.phase() != OntologyPhase::M1 {
+                continue;
             }
+            let filter = EvidenceFilter::default();
+            let live = check_entity(
+                snap,
+                &id,
+                &filter,
+                false,
+                true,
+                &mut |supports| charge(charged_supports(supports) * 512),
+                |_, _, eligible| Ok(eligible),
+            )?
+            .is_some_and(|found| found.matched && !found.retired && found.count != 0);
+            if live {
+                let supports = store::live_supports_at(snap.view, &id, mention)?;
+                let (mut group, _) =
+                    LocationGroup::inspect(snap, &supports, |parts| charge(128 * parts))?;
+                group.state = Some(basis.state);
+                items.extend(group.item(id, mention, kind, charge)?);
+            }
+            continue;
+        }
+        let group = snap.location_group(kind, &id, charge, |charge| {
+            let basis = basis_of(&id)?;
             if basis.member.retired || basis.member.entity_type.phase() != OntologyPhase::M1 {
                 return Ok(LocationGroup::default());
             }
