@@ -24,6 +24,14 @@ use crate::modules::{extract, ingest, parse};
 pub(crate) const REASSIGNED_ID_ADVICE: &str = "entity.split_reassigned_id";
 
 #[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Withdrawn {
+    /// 注销的是划入的资料，不是拆分时引用的其他资料。
+    pub received: bool,
+    /// 划入的支持里仍有效的，现在归哪些编号。
+    pub remaining: BTreeSet<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SplitId {
     pub requested: String,
     pub current: Option<String>,
@@ -31,6 +39,12 @@ pub(crate) struct SplitId {
     pub moved_count: usize,
     pub retained: bool,
     pub redirected: bool,
+    /// 拆分因资料注销而不再生效。
+    pub withdrawn: Option<Withdrawn>,
+    /// 已发布的支持里一条都查不到。查到了但暂时核不实的不算。只用来选提示。
+    pub no_support: bool,
+    /// 没有支持，但当时的提及只是退役、资料没换过解析结果，`entity show` 会列出找回的办法。只用来选提示。
+    pub restorable: bool,
     retains_number: bool,
 }
 
@@ -113,6 +127,86 @@ fn same_value(
             .is_ok_and(|id| id == requested))
 }
 
+/// 拆分新生成的编号当时划入的全部槽。并发拆分中落败的槽不在分区名单里，须按签名决定补回。
+fn received_slots(replay: &Replay, id: &str) -> Option<Vec<SupportSlot>> {
+    let mut slots: BTreeSet<_> = replay.partition_slots.get(id)?.iter().cloned().collect();
+    let signed: BTreeSet<_> = replay
+        .identities
+        .get(id)?
+        .supports
+        .iter()
+        .map(|support| SupportSlot::new("", &support.evidence, &support.role))
+        .map(|slot| (slot.mention_id, slot.role))
+        .collect();
+    // 身份见证不含基础身份，按提及和角色找回每个有签名分配的槽。
+    slots.extend(
+        replay
+            .assignments
+            .keys()
+            .filter(|slot| signed.contains(&(slot.mention_id.clone(), slot.role.clone())))
+            .cloned(),
+    );
+    Some(slots.into_iter().collect())
+}
+
+/// 与 `entity show` 列出找回办法的条件一致：人工身份，提及退役了，资料仍是当时的解析结果。
+fn restorable(view: &Query<'_>, replay: &Replay, id: &str) -> Result<bool, Error> {
+    let Some(identity) = replay.identities.get(id).filter(|identity| {
+        matches!(
+            identity.identity_kind,
+            EntityIdentityKind::ManualSoft | EntityIdentityKind::ManualPartition
+        )
+    }) else {
+        return Ok(false);
+    };
+    for support in &identity.supports {
+        let evidence = &support.evidence;
+        if extract::evidence_location(view, &evidence.mention_id)?
+            .is_some_and(|loc| loc.retired && loc.document_id == evidence.document_id)
+            && matches!(
+                ingest::document_visibility(view, &evidence.document_id)?,
+                Some(ingest::DocumentVisibility::Current)
+            )
+            && parse::current_ir(view, &evidence.document_id)?
+                .is_some_and(|ir| ir.generation == evidence.generation)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 拆分决定待定时，只有查实引用的资料已注销才说明原因。
+fn withdrawn(view: &Query<'_>, replay: &Replay, id: &str) -> Result<Option<Withdrawn>, Error> {
+    let Some(pending) = replay.pending_splits.get(id) else {
+        return Ok(None);
+    };
+    let any_deleted = |documents: &BTreeSet<String>| -> Result<bool, Error> {
+        for document in documents {
+            if ingest::document_visibility(view, document)?
+                == Some(ingest::DocumentVisibility::Deleted)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let received = any_deleted(&pending.received)?;
+    if !received && !any_deleted(&pending.others)? {
+        return Ok(None);
+    }
+    let mut remaining = BTreeSet::new();
+    for row in supports_for_slots(view, &pending.slots)?.unwrap_or_default() {
+        if active_support(view, replay, &row)? {
+            remaining.insert(row.effective);
+        }
+    }
+    Ok(Some(Withdrawn {
+        received,
+        remaining,
+    }))
+}
+
 pub(super) fn classify(
     view: &Query<'_>,
     ids: &HmacIds,
@@ -142,12 +236,17 @@ pub(super) fn classify(
         moved_count,
         retained: false,
         redirected: false,
+        withdrawn: withdrawn(view, replay, id)?,
+        no_support: false,
+        restorable: false,
         retains_number: root == Some(id),
     };
 
+    let mut current_empty = root.is_none();
     if let Some(root) = root
         && let Some(rows) = supports_for_effective(view, root)?
     {
+        current_empty = rows.is_empty();
         for row in rows {
             if active_support(view, replay, &row)? {
                 state.current = Some(root.to_owned());
@@ -163,8 +262,8 @@ pub(super) fn classify(
     }
 
     let birth = replay.manual_birth_slots.get(id);
-    let partition = replay.partition_slots.get(id);
-    let required = birth.or(partition);
+    let received = received_slots(replay, id);
+    let required = birth.or(received.as_ref());
     let rows = match required {
         Some(slots) => supports_for_slots(view, slots)?,
         None => supports(view, id)?,
@@ -172,6 +271,8 @@ pub(super) fn classify(
     let Some(rows) = rows else {
         return Ok(Some(state));
     };
+    state.no_support = current_empty && rows.is_empty();
+    state.restorable = state.no_support && restorable(view, replay, id)?;
     let mut present = BTreeSet::new();
     let mut stayed = false;
     for row in rows {
@@ -197,8 +298,11 @@ pub(super) fn classify(
     }
     let complete = !present.is_empty()
         && required.is_none_or(|slots| slots.iter().all(|slot| present.contains(slot)));
+    // 没有登记或划入过支持的编号，不能凭现有支持认定没换指向。
+    // `complete` 保证至少有一条有效支持，`former` 为空时它们就都在当前一方。
+    // 一类支持超过 MAX_SUPPORTS（4096）条时查不出当前一方，只有这时 `current` 单独起作用。
     state.retained =
-        birth.is_some() && state.current.is_some() && complete && stayed && state.former.is_empty();
+        required.is_some() && state.current.is_some() && complete && state.former.is_empty();
     let start = SupportSlot {
         basis_entity_id: id.to_owned(),
         mention_id: String::new(),
