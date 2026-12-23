@@ -2079,50 +2079,51 @@ fn ers_005_four_large_signed_splits_still_publish() {
         .collect();
     let signer = &sheet.project.runtime.client;
     let mut sides = Vec::new();
-    write_tx(&sheet.project.session, |tx| {
-        let mut sign = |payload| {
+    // 每条决定各用一个事务，先后才分得清。
+    let sign = |payload| {
+        write_tx(&sheet.project.session, |tx| {
             decision::append_local(tx, signer, Source::Human, payload).unwrap();
-        };
-        for entity in &people {
-            sign(DecisionPayload::CreateSoft {
-                entity: entity.clone(),
-            });
-        }
-        for (class, at) in people.chunks(MOVED + 1).zip(1_710_000_000_000..) {
-            let (left, right) = class.split_at(1);
-            sign(DecisionPayload::Merge {
-                left: left.to_vec(),
-                right: right.to_vec(),
-            });
-            let moves: Vec<_> = right
-                .iter()
-                .flat_map(|p| {
-                    p.supports.iter().map(|s| DecisionSupportMove {
-                        basis_entity_id: p.id.clone(),
-                        role: s.role.clone(),
-                        evidence: s.evidence.clone(),
-                        from_entity_id: p.id.clone(),
-                        previous_operation_id: None,
-                    })
+            Ok::<_, SqlError>(())
+        });
+    };
+    for entity in &people {
+        sign(DecisionPayload::CreateSoft {
+            entity: entity.clone(),
+        });
+    }
+    for (class, at) in people.chunks(MOVED + 1).zip(1_710_000_000_000..) {
+        let (left, right) = class.split_at(1);
+        sign(DecisionPayload::Merge {
+            left: left.to_vec(),
+            right: right.to_vec(),
+        });
+        let moves: Vec<_> = right
+            .iter()
+            .flat_map(|p| {
+                p.supports.iter().map(|s| DecisionSupportMove {
+                    basis_entity_id: p.id.clone(),
+                    role: s.role.clone(),
+                    evidence: s.evidence.clone(),
+                    from_entity_id: p.id.clone(),
+                    previous_operation_id: None,
                 })
-                .collect();
-            let new_entity = DecisionIdentity {
-                id: allocate(at),
-                entity_type: EntityType::Person,
-                identity_kind: EntityIdentityKind::ManualPartition,
-                canon_v: None,
-                supports: right.iter().flat_map(|p| p.supports.clone()).collect(),
-            };
-            sides.push((left[0].id.clone(), new_entity.id.clone()));
-            sign(DecisionPayload::Split {
-                original: class.to_vec(),
-                separated_from: Vec::new(),
-                new_entity,
-                moves,
-            });
-        }
-        Ok::<_, SqlError>(())
-    });
+            })
+            .collect();
+        let new_entity = DecisionIdentity {
+            id: allocate(at),
+            entity_type: EntityType::Person,
+            identity_kind: EntityIdentityKind::ManualPartition,
+            canon_v: None,
+            supports: right.iter().flat_map(|p| p.supports.clone()).collect(),
+        };
+        sides.push((left[0].id.clone(), new_entity.id.clone()));
+        sign(DecisionPayload::Split {
+            original: class.to_vec(),
+            separated_from: Vec::new(),
+            new_entity,
+            moves,
+        });
+    }
     ok(&sheet.engine, "extract.run", json!({"doc":sheet.doc}));
     sheet.publish();
     let expected: BTreeSet<_> = sides.iter().flat_map(|(a, b)| [a, b]).cloned().collect();
