@@ -10,7 +10,7 @@
   import SafeText from "../lib/components/SafeText.svelte";
   import { timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
-  import { etaText, queueProgress } from "../lib/llm";
+  import { etaText, pausedChunks, queueProgress } from "../lib/llm";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { app, available, call, callBackground, navigate, projectArchived, pushNotice, resumeAnalysis, withProject } from "../lib/state.svelte";
 
@@ -218,6 +218,9 @@
       {#if progress.total > 0}
         <div class="seg-bar"><i style:width="{(progress.done / progress.total) * 100}%" style:background="var(--accent)"></i></div>
       {/if}
+      {#if queue.paused}
+        <div class="muted small">{t("analysis.paused")}</div>
+      {/if}
       <div class="row queue-actions">
         {#if available("llm.queue-resume")}
           <button type="button" class="primary sm" disabled={archived || app.job !== null || (!queue.paused && progress.active === 0)} onclick={resume}>
@@ -263,7 +266,15 @@
                   <span class={`tag state-${job.state}`}>{label("llm.state", job.state)}</span>
                   {#if job.error}<div class="muted small"><SafeText value={job.error} mode="content" /></div>{/if}
                 </td>
-                <td>{job.chunks_done} / {job.chunks_total}</td>
+                <td>
+                  <!-- 做过几块又回到排队的任务从第 0 块重做：不写裸的 N/M，免得恢复后看着像退回了 0/M -->
+                  {#if pausedChunks(job) !== null}
+                    {t("analysis.progress.paused", { done: job.chunks_done, total: job.chunks_total })}
+                    <div class="muted small">{t("analysis.progress.redo")}</div>
+                  {:else}
+                    {job.chunks_done} / {job.chunks_total}
+                  {/if}
+                </td>
                 <td class="muted">{OPEN.has(job.state) ? etaText(job.eta_seconds) : ""}</td>
                 <td class="mono"><SafeText value={job.config} /></td>
                 <td>

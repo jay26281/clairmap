@@ -38,6 +38,8 @@ mod net;
 pub(crate) mod probe;
 mod protocol;
 pub(crate) mod qa;
+#[cfg(test)]
+mod receipt_tests;
 mod route;
 pub(crate) mod run;
 mod schema;
