@@ -36,12 +36,29 @@ pub(crate) fn risk_projection_current(
     view: &Query<'_>,
     global: &Query<'_>,
 ) -> Result<bool, SqlError> {
-    let fp = if store::has_projection_documents(view)? {
-        rule_version::current(global, view)?
+    let rules = if store::has_projection_documents(view)? {
+        rule_version::valid(global, view)?
     } else {
-        None
+        Default::default()
     };
-    Ok(projection_for_read(view, fp.as_deref(), false)?.1.state == ProjectionState::Current)
+    Ok(projection_for_read(view, &rules, false)?.1.state == ProjectionState::Current)
+}
+
+/// 当前有效的规则指纹。证明不齐时为空，由调用方自己核对。
+pub(crate) fn valid_fingerprints(
+    view: &Query<'_>,
+    global: &Query<'_>,
+) -> Result<Option<Vec<String>>, SqlError> {
+    Ok(rule_version::complete(global, view)?.map(rule_version::ValidRules::into_fingerprints))
+}
+
+/// 按当前仍有效的规则抽取。有模型词表的项目带不带词表的两个指纹都算。
+pub(crate) fn rule_input_valid(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    fingerprint: &str,
+) -> Result<bool, SqlError> {
+    Ok(rule_version::valid(global, view)?.contains(fingerprint))
 }
 
 /// 在同一个项目快照中连续调用 resolve/graph 查询；不允许缓存此上下文跨事务。
@@ -83,15 +100,13 @@ fn read_snapshot<T, E: From<SqlError>>(
     f: impl FnOnce(&Snapshot<'_, '_>) -> Result<T, E>,
 ) -> Result<T, E> {
     let tracked = store::has_projection_documents(view)?;
-    let proof = tracked
-        .then(|| rule_version::stored(view))
-        .transpose()?
-        .flatten();
-    let fp = match &proof {
-        Some(proof) if proof.matches(global, view)? => Some(proof.fingerprint.as_str()),
-        _ => None,
+    let rules = if tracked {
+        rule_version::valid(global, view)?
+    } else {
+        Default::default()
     };
-    let (generation, status) = projection_for_read(view, fp, report_failures)?;
+    let proved = tracked && rule_version::stored(view)?.is_some();
+    let (generation, status) = projection_for_read(view, &rules, report_failures)?;
     let check_location = |doc: &str| {
         if maintenance::history_only(view, doc)? {
             Ok(None)
@@ -100,20 +115,20 @@ fn read_snapshot<T, E: From<SqlError>>(
         }
     };
     let check = |doc: &str, located: Option<u32>| {
-        if let Some(fp) = fp
-            && let Some(published) = maintenance::published_for_read(view, doc, fp, located)?
+        if !rules.is_empty()
+            && let Some(published) = maintenance::published_for_read(view, doc, &rules, located)?
         {
             return Ok(Some(published));
         }
-        if browse && proof.is_some() {
-            return maintenance::previous_publication(view, doc, fp, located);
+        if browse && proved {
+            return maintenance::previous_publication(view, doc, &rules, located);
         }
         Ok(None)
     };
     f(&Snapshot::new(
         view,
         generation,
-        fp,
+        rules.target(),
         status,
         &check,
         &check_location,
@@ -123,12 +138,12 @@ fn read_snapshot<T, E: From<SqlError>>(
 
 fn projection_for_read(
     view: &Query<'_>,
-    fp: Option<&str>,
+    rules: &rule_version::ValidRules,
     report_failures: bool,
 ) -> Result<(u64, ProjectionStatus), SqlError> {
-    let (generation, mut status) = maintenance::status(view, fp, report_failures)?;
+    let (generation, mut status) = maintenance::status(view, Some(rules), report_failures)?;
     // 没有能对齐的版本时，即使所有老版本都是零命中，也不能说最新图为空。
-    if fp.is_none()
+    if rules.is_empty()
         && status.state != ProjectionState::BackfillRequired
         && store::has_current_documents(view)?
     {

@@ -26,6 +26,10 @@ pub(crate) struct GraphMaintenance {
     pub(crate) published: u64,
     pub(crate) failed: u64,
     pub(crate) xref_worked: bool,
+    /// 写下过新的进展。
+    pub(crate) advanced: bool,
+    /// 补过规则证明。
+    pub(crate) certified: bool,
     pub(crate) projection: clairmap_contracts::entity::ProjectionStatus,
 }
 
@@ -58,7 +62,7 @@ pub(crate) fn maintain_batch(
     maintain_with_mode(
         session,
         runtime,
-        Some(extract::RulesetOptions::default()),
+        None,
         stopped,
         maintenance::MaintenanceMode::Pipeline { deadline },
     )
@@ -131,17 +135,18 @@ fn maintain_with_mode(
     let expired = || stopped() || Instant::now() >= deadline;
     let mut xref_worked = false;
     if !expired() && (session.db.read(xref::due)? || explicit) {
-        let fingerprint = runtime.global.read(|global| {
+        // 缺一份证明就会漏算另一半资料的关联，等补齐再算。
+        let rules = runtime.global.read(|global| {
             Ok(session
                 .db
-                .read(|view| super::rule_version::current(global, view)))
+                .read(|view| super::rule_version::complete(global, view)))
         })??;
-        if let Some(fingerprint) = fingerprint {
+        if let Some(rules) = rules {
             xref_worked = xref::maintain(
                 &session.db,
                 session.via,
                 &session.id,
-                &fingerprint,
+                &rules,
                 explicit,
                 &expired,
                 |tx, document, generation| {
@@ -168,6 +173,8 @@ fn maintain_with_mode(
         failed: run.failed,
         projection: run.projection,
         xref_worked,
+        advanced: run.advanced || xref_worked,
+        certified: run.certified,
     })
 }
 
@@ -328,10 +335,10 @@ pub(crate) fn apply_entity_decision(
             let result = session.db.write(spec, |tx| {
                 let view = tx.query_view();
                 let prior = resolve::load_replay(&view, &session.id, key, &[])?;
-                let ruleset = super::rule_version::current(global, &view)?.unwrap_or_default();
+                let rules = super::rule_version::valid(global, &view)?;
                 let mut identities = Vec::new();
                 for doc in resolve::decision_documents(&view, &ids, &intent, &prior, current)? {
-                    let generation = maintenance::document_current(&view, &doc, &ruleset)?
+                    let generation = maintenance::document_current(&view, &doc, &rules)?
                         .ok_or(EntityDecisionError::Conflict)?;
                     identities.extend(document_identities(&view, &ids, &prior, &doc, generation)?);
                 }
@@ -344,7 +351,7 @@ pub(crate) fn apply_entity_decision(
                     resolve::prepare(&view, &ids, intent, &before, tx.hlc().wall_ms, current)?;
                 let mut docs = Vec::new();
                 for doc in &prepared.affected_documents {
-                    if let Some(generation) = maintenance::document_current(&view, doc, &ruleset)? {
+                    if let Some(generation) = maintenance::document_current(&view, doc, &rules)? {
                         docs.push((doc, generation));
                         continue;
                     }

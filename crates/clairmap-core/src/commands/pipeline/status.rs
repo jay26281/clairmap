@@ -135,6 +135,17 @@ pub(super) fn describe(
                     if xref.rules_changed {
                         wait(&mut row, WaitCondition::RulesChanged, 0);
                     }
+                    let waiting = graph::waiting_publications(view, global)?;
+                    if waiting.rules_changed != 0 {
+                        wait(&mut row, WaitCondition::RulesChanged, waiting.rules_changed);
+                    }
+                    if waiting.upstream != 0 {
+                        wait(
+                            &mut row,
+                            WaitCondition::UpstreamPublication,
+                            waiting.upstream,
+                        );
+                    }
                     if counts.projection.state == ProjectionState::BackfillRequired {
                         wait(&mut row, WaitCondition::BackfillRequired, 0);
                     }
@@ -326,5 +337,7 @@ pub(super) fn stale_documents(
     if archived || !table(view, "ext_doc_state")? {
         return Ok(0);
     }
-    ext::count_pipeline_rules_changed(view, global)
+    // 图谱已经证明过的指纹直接用，不必再装配规则集。
+    let valid = graph::valid_fingerprints(view, global)?;
+    ext::count_pipeline_rules_changed(view, global, valid.as_deref())
 }

@@ -30,10 +30,15 @@ impl Case {
 
     /// 一份等着抽取的资料，带一处明文口令与一个词表里的人名。
     fn add(&self, n: usize) -> String {
-        let body = format!("node-{n:03} 的 op{n:03} 口令是 Vk7#Fiction{n:03}。登记人{PERSON}");
+        self.add_text(&format!(
+            "node-{n:03} 的 op{n:03} 口令是 Vk7#Fiction{n:03}。登记人{PERSON}"
+        ))
+    }
+
+    fn add_text(&self, body: &str) -> String {
         let added = self.run("note.add", json!({"text": body, "no_parse": true}));
         let doc = added["document_id"].as_str().unwrap().to_owned();
-        stage_paragraphs(&self.p.session, &doc, 1, false, &[&body]);
+        stage_paragraphs(&self.p.session, &doc, 1, false, &[body]);
         doc
     }
 
@@ -148,12 +153,22 @@ fn mixed() -> Case {
 }
 
 #[test]
-fn plt_019_llm_006_extract_and_pipeline_agree_on_documents_to_reextract() {
+fn plt_019_llm_006_missing_terms_are_not_a_rule_change() {
     let case = mixed();
     case.pipeline();
     case.show("自动接续第二份之后");
-    assert_eq!(case.stale(), 1);
-    assert_eq!(waits(&case.segment("extract"), "rules_changed"), 1);
+    let status = case.run("extract.status", json!({}));
+    assert_eq!(status["documents_stale"], 1);
+    assert_eq!(
+        status["stale_reasons"],
+        json!({"rules_changed": 0, "missing_model_terms": 1})
+    );
+    // 没用上词表的照常发布，流水线各段都不等它。
+    for name in ["extract", "graph", "risk"] {
+        let row = case.segment(name);
+        assert_eq!(waits(&row, "rules_changed"), 0, "{row}");
+        assert_eq!(row["done"], 2, "{row}");
+    }
 }
 
 #[test]
@@ -181,6 +196,16 @@ fn plt_019_llm_006_mixed_results_settle_or_say_what_they_wait_for() {
 /// 新交的资料没用上词表，其中的明文口令仍要马上报出来，已有的那份也不能因此停住。
 #[test]
 fn plt_019_llm_006_new_document_reports_risks_beside_dictionary_results() {
+    new_document_reports_risks(true);
+}
+
+/// 两份资料没有相同的人名和账号，也不能互相等。
+#[test]
+fn plt_019_llm_006_unrelated_new_document_reports_risks_beside_dictionary_results() {
+    new_document_reports_risks(false);
+}
+
+fn new_document_reports_risks(shared: bool) {
     let case = Case::new();
     case.add_model();
     let first = case.add(1);
@@ -195,7 +220,11 @@ fn plt_019_llm_006_new_document_reports_risks_beside_dictionary_results() {
     };
     let before = findings(&first);
     assert!(before > 0, "夹具须报出明文口令");
-    let second = case.add(2);
+    let second = if shared {
+        case.add(2)
+    } else {
+        case.add_text("另一台 host-other 的 deploy 口令是 Qx9#Fiction-other。")
+    };
     case.pipeline();
     case.show("只跑流水线");
     assert!(findings(&second) > 0, "新交的那份没有报出风险");
@@ -249,9 +278,12 @@ fn llm_006_removing_the_model_keeps_dictionary_results() {
 fn unfinished(documents: usize, budget: Duration) -> Case {
     let case = Case::new();
     case.add_model();
+    // 只有第一份带词表里的人名。全都带的话，每发布一批都要牵连全部资料重算风险，调试版跑得很慢。
     let first = case.add(1);
     for n in 2..=documents {
-        case.add(n);
+        case.add_text(&format!(
+            "node-{n:03} 的 op{n:03} 口令是 Vk7#Fiction{n:03}。"
+        ));
     }
     case.pipeline();
     case.show("收词之前");
@@ -264,15 +296,20 @@ fn unfinished(documents: usize, budget: Duration) -> Case {
 }
 
 #[test]
-fn plt_019_llm_006_pipeline_alone_finishes_a_large_dictionary_project() {
-    const DOCUMENTS: usize = 300;
-    let case = unfinished(DOCUMENTS, Duration::from_millis(1500));
+fn plt_019_llm_006_pipeline_alone_finishes_an_unfinished_dictionary_project() {
+    // 卡住与份数无关，只看一次命令做不做得完。份数取得比一页扫描多，时限取得做不完。
+    const DOCUMENTS: usize = 40;
+    let case = unfinished(DOCUMENTS, Duration::from_millis(400));
+    let started = std::time::Instant::now();
     let before = case.segment("graph")["done"].as_u64().unwrap();
     assert!(before < DOCUMENTS as u64, "夹具须留下没发布的资料");
     assert_eq!(case.stale(), 0, "夹具须已全部重抽");
     for round in 1..=3 {
         case.pipeline();
-        case.show(&format!("第 {round} 次 pipeline run"));
+        case.show(&format!(
+            "第 {round} 次 pipeline run，累计 {:?}",
+            started.elapsed()
+        ));
     }
     let graph = case.segment("graph");
     assert_eq!(graph["done"], DOCUMENTS as u64, "{graph}");
@@ -334,9 +371,229 @@ fn plt_019_interrupted_backfill_restarts_when_rules_change() {
         case.pipeline();
         case.show(&format!("第 {round} 次 pipeline run"));
     }
-    let (target, _, _) = case.facts();
-    assert_ne!(target, Some(old), "扫描应改按当前规则继续");
+    assert_eq!(waits(&case.segment("extract"), "rules_changed"), 40);
+    // 重抽之前上一版仍可浏览，但不能说已是最新。
+    let list = case.run("entity.list", json!({}));
+    assert!(!list["items"].as_array().unwrap().is_empty());
+    assert_eq!(list["projection"]["state"], "pending", "{list}");
     let graph = case.segment("graph");
     assert_eq!(graph["pending"], 0, "{graph}");
     assert_ne!(graph["state"], "queued", "{graph}");
+    case.run("extract.run", json!({"stale": true}));
+    case.pipeline();
+    let (target, _, _) = case.facts();
+    assert_ne!(target, Some(old), "重抽之后目标应换成当前规则");
+    assert_eq!(case.segment("graph")["done"], 40);
+}
+
+/// 按旧词表抽的资料，词表撤销或换了内容以后不再算有效，图谱和风险都写明在等什么。
+#[test]
+fn plt_019_llm_006_results_of_a_replaced_dictionary_are_no_longer_valid() {
+    for revoke in [true, false] {
+        let case = mixed();
+        case.pipeline();
+        let before = case.run("finding.list", json!({}))["items"].clone();
+        if revoke {
+            case.run("llm.dictionary-revoke", json!({"yes": true}));
+        } else {
+            let doc = case.add(3);
+            case.add_term(&doc, "闻人未晞");
+        }
+        let settled = if revoke { 1 } else { 2 };
+        for round in 1..=2 {
+            case.pipeline();
+            case.show(&format!("撤销={revoke}，第 {round} 次 pipeline run"));
+        }
+        let extract = case.segment("extract");
+        assert_eq!(waits(&extract, "rules_changed"), 1, "{extract}");
+        let projection = case.run("entity.list", json!({}))["projection"].clone();
+        assert_eq!(projection["state"], "pending", "不能说图谱已是最新");
+        // 不带词表抽的那份规则没变，已有的风险也都留着。
+        let after = case.run("finding.list", json!({}))["items"].clone();
+        for old in before.as_array().unwrap() {
+            assert!(
+                after
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|new| new["id"] == old["id"])
+            );
+        }
+        case.run("extract.run", json!({"stale": true}));
+        case.pipeline();
+        let graph = case.segment("graph");
+        assert_eq!(graph["done"], settled + 1, "{graph}");
+        assert_eq!(graph["state"], "idle", "{graph}");
+        assert_eq!(case.stale(), 0);
+        let (target, _, _) = case.facts();
+        let status = case.run("extract.status", json!({}));
+        assert_eq!(status["ruleset"], json!(target.unwrap()));
+    }
+}
+
+/// 两种结果混着时，除了没认出的人名，风险与统一重抽一遍逐条相同。
+#[test]
+fn plt_019_llm_006_mixed_results_match_a_full_reextraction() {
+    const SECOND: &str = "闻人未晞";
+    let case = Case::new();
+    case.add_model();
+    let first = case.add(1);
+    case.add_term(&first, PERSON);
+    let term = case.add_text(&format!("名单：{SECOND}"));
+    case.add_term(&term, SECOND);
+    with_test_run_budget(Duration::from_secs(600), || {
+        case.run("extract.run", json!({}));
+        case.pipeline();
+    });
+    // 账号与前一份相同，口令不同；另有一个前一份没有的人名。
+    case.add_text(&format!(
+        "node-001 的 op001 口令是 Vk7#Fiction777。登记人{SECOND}"
+    ));
+    case.add(3);
+    case.pipeline();
+    assert_eq!(case.stale(), 2);
+    let findings = || {
+        let mut rows = case.run("finding.list", json!({}))["items"]
+            .as_array()
+            .unwrap()
+            .clone();
+        for row in &mut rows {
+            // 重抽会更新最近一次看到的时刻，其余字段都要相同。
+            row.as_object_mut().unwrap().remove("last_seen").unwrap();
+        }
+        rows.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+        rows
+    };
+    // 每份资料里每种实体各有几处提及。
+    let mentions = || {
+        case.p
+            .session
+            .db
+            .read(|view| {
+                view.query_all(
+                    // xtask-allow(R1): 测试比较两次抽取的提及
+                    "SELECT document_id, entity_type, count(*) FROM ext_mention \
+                     GROUP BY 1,2 ORDER BY 1,2",
+                    &[],
+                    |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_i64(2)?)),
+                )
+            })
+            .unwrap()
+    };
+    let (mixed_findings, mixed_mentions) = (findings(), mentions());
+    assert!(mixed_findings.len() >= 3);
+    case.run("extract.run", json!({"stale": true}));
+    case.pipeline();
+    assert_eq!(case.stale(), 0);
+    let unified = findings();
+    for (mixed, unified) in mixed_findings.iter().zip(&unified) {
+        if mixed != unified {
+            println!("不同的风险：\n  混合 {mixed}\n  统一 {unified}");
+        }
+    }
+    assert_eq!(unified, mixed_findings);
+    let extra: Vec<_> = mentions()
+        .into_iter()
+        .filter(|row| !mixed_mentions.contains(row))
+        .collect();
+    println!("统一重抽后多出的提及：{extra:?}");
+    assert_eq!(extra.len(), 2, "两份各多认出一个人名");
+    assert!(extra.iter().all(|row| row.1 == "person" && row.2 == 1));
+}
+
+/// 追平以后再跑什么也不写，也不再装配规则集。
+#[test]
+fn plt_019_llm_006_settled_project_does_no_further_work() {
+    let case = mixed();
+    case.pipeline();
+    case.pipeline();
+    let generation = || {
+        case.p
+            .session
+            .db
+            .read(crate::modules::graph::publication_generation)
+            .unwrap()
+    };
+    let (before, assemblies) = (generation(), extract::assembly_count());
+    for _ in 0..5 {
+        case.pipeline();
+        case.run("finding.run", json!({}));
+    }
+    assert_eq!(generation(), before);
+    assert_eq!(extract::assembly_count(), assemblies);
+    assert_eq!(case.segment("graph")["state"], "idle");
+}
+
+/// 规则改了又改回去，等着的资料重新算有效，只跑流水线就能发布。
+#[test]
+fn plt_019_waiting_documents_publish_when_their_rules_return() {
+    let case = Case::new();
+    let target = json!({"target": "clairmap.network/net.ipv4-private"});
+    case.add(1);
+    case.pipeline();
+    case.add(2);
+    case.run("pipeline.run", json!({"segment": ["extract"]}));
+    case.run("rule.disable", target.clone());
+    case.pipeline();
+    let graph = case.segment("graph");
+    assert_eq!(waits(&graph, "rules_changed"), 1, "{graph}");
+    assert_eq!(graph["state"], "waiting", "{graph}");
+    case.run("rule.enable", target);
+    case.pipeline();
+    let graph = case.segment("graph");
+    assert_eq!(graph["done"], 2, "{graph}");
+    assert_eq!(graph["state"], "idle", "{graph}");
+}
+
+/// 别处一直在改规则时，一次运行也有终点。改动停下以后照常追平或写明等待。
+#[test]
+fn plt_019_pipeline_ends_while_rules_keep_changing() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let case = mixed();
+    for n in 3..=12 {
+        case.add(n);
+    }
+    case.run("pipeline.run", json!({"segment": ["extract"]}));
+    let (running, changes) = (AtomicBool::new(true), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let engine = case.p.env.engine();
+            while running.load(Ordering::Relaxed) {
+                for name in ["rule.disable", "rule.enable"] {
+                    let reply = engine
+                        .run_command(name, json!({"target": "clairmap.network/net.ipv4-private"}));
+                    if reply.is_ok_and(|reply| reply.error.is_none()) {
+                        changes.fetch_add(1, Ordering::Relaxed);
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        while changes.load(Ordering::Relaxed) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for _ in 0..3 {
+            let (before, started) = (changes.load(Ordering::Relaxed), std::time::Instant::now());
+            // 忙时可能报锁冲突，这里只看有没有终点。
+            let reply = with_test_read_budget(None, || {
+                case.engine
+                    .run_command("pipeline.run", json!({"segment": ["graph", "risk"]}))
+            });
+            println!(
+                "改了 {} 次规则，用时 {:?}，成功 {}",
+                changes.load(Ordering::Relaxed) - before,
+                started.elapsed(),
+                reply.is_ok_and(|reply| reply.error.is_none()),
+            );
+        }
+        running.store(false, Ordering::Relaxed);
+    });
+    assert!(
+        changes.load(Ordering::Relaxed) >= 3,
+        "夹具须在运行中改到规则"
+    );
+    case.pipeline();
+    let graph = case.segment("graph");
+    assert_eq!(graph["done"], 12, "{graph}");
+    assert_eq!(graph["state"], "idle", "{graph}");
 }

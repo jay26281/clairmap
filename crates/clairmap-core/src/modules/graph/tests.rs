@@ -60,6 +60,8 @@ pub(crate) fn stage_partial_publication(
     second: &str,
 ) {
     let spec = || OpSpec::new(AuditAction::GraphProject, session.via);
+    // 换证明时会把规则有效的资料重新排上，先补齐才留得住下面摆出的状态。
+    refresh_rule_proof(&session.db, &runtime.global, session.via).unwrap();
     session
         .db
         .write(spec(), |tx| {

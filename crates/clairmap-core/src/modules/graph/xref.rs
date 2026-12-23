@@ -433,6 +433,18 @@ pub(crate) fn pipeline_status(view: &Query<'_>) -> Result<PipelineXrefStatus, Sq
     })
 }
 
+/// 全部重新计算。超过上限的资料没有可算的内容，除外。
+pub(super) fn recalculate(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    if crate::infra::db::has_migration(&tx.query_view(), "grf", 3)? {
+        tx.execute(
+            "UPDATE grf_xref_bucket SET pending=1,pending_revision=pending_revision+1
+             WHERE diagnostics<>'{\"too_many_document_buckets\":1}'",
+            &[],
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn rules_changed(view: &Query<'_>) -> Result<bool, SqlError> {
     Ok(meta_get(view, PROOF)?.is_some_and(|proof| proof != VERSION))
 }
@@ -451,7 +463,7 @@ pub(super) fn due(view: &Query<'_>) -> Result<bool, SqlError> {
 /// 只在当前快照中缓存资料证明，每份资料至多核对一次。
 struct Live<'a, 's> {
     view: &'a Query<'s>,
-    fingerprint: &'a str,
+    rules: &'a super::rule_version::ValidRules,
     generations: BTreeMap<String, Option<u32>>,
 }
 
@@ -467,7 +479,7 @@ impl Live<'_, '_> {
                         && !maintenance::history_only(self.view, doc)?
                     {
                         let located = parse::search_generation(self.view, doc)?;
-                        maintenance::published_for_read(self.view, doc, self.fingerprint, located)?
+                        maintenance::published_for_read(self.view, doc, self.rules, located)?
                             .map(|p| p.generation)
                     } else {
                         None
@@ -665,13 +677,13 @@ fn increment(diagnostics: &mut Diagnostics, reason: &'static str) {
 
 fn calculate(
     view: &Query<'_>,
-    fingerprint: &str,
+    rules: &super::rule_version::ValidRules,
     bucket: &str,
 ) -> Result<(Vec<DerivedEdge>, Diagnostics), SqlError> {
     let mut diagnostics = Diagnostics::new();
     let mut live = Live {
         view,
-        fingerprint,
+        rules,
         generations: BTreeMap::new(),
     };
     let descriptors = view.query_all(
@@ -960,7 +972,7 @@ pub(super) fn maintain(
     db: &Db,
     via: Via,
     project: &str,
-    fingerprint: &str,
+    rules: &super::rule_version::ValidRules,
     explicit: bool,
     stopped: &dyn Fn() -> bool,
     backfill: impl Fn(&mut Tx<'_>, &str, u32) -> Result<(), SqlError>,
@@ -975,9 +987,9 @@ pub(super) fn maintain(
             return Ok(false);
         }
         db.write(spec(), |tx| {
-            tx.execute("UPDATE grf_xref_bucket SET pending=1,pending_revision=pending_revision+1 WHERE diagnostics<>'{\"too_many_document_buckets\":1}'", &[])?;
-            meta_set(tx,PROOF,VERSION)?;
-            Ok::<_,SqlError>(())
+            recalculate(tx)?;
+            meta_set(tx, PROOF, VERSION)?;
+            Ok::<_, SqlError>(())
         })?;
         worked = true;
     }
@@ -986,8 +998,7 @@ pub(super) fn maintain(
             let after = meta_get(&tx.query_view(), SCAN)?.unwrap_or_default();
             let page = maintenance::xref_backfill_page(&tx.query_view(), &after)?;
             for (doc, generation) in &page {
-                if maintenance::document_current(&tx.query_view(), doc, fingerprint)?
-                    == Some(*generation)
+                if maintenance::document_current(&tx.query_view(), doc, rules)? == Some(*generation)
                 {
                     backfill(tx, doc, *generation)?;
                 }
@@ -1014,7 +1025,7 @@ pub(super) fn maintain(
             let Some((bucket, revision)) = next else {
                 return Ok(None);
             };
-            let (edges, diagnostics) = calculate(view, fingerprint, &bucket)?;
+            let (edges, diagnostics) = calculate(view, rules, &bucket)?;
             Ok(Some((bucket, revision, edges, diagnostics)))
         })?
         else {

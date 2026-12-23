@@ -81,7 +81,7 @@ pub(crate) fn stale_reasons(
     for (used, count) in counts.iter().filter(|(used, _)| used != current) {
         // 有证明就不必装配。旧项目没有证明时，按不带词表的选项算一次。
         let plain = super::rule_version::extraction_proof(global, view, used)?.is_some()
-            || *used == plain_fingerprint(view, global)?;
+            || *used == assembled_fingerprint(view, global, RulesetOptions::default())?;
         if plain {
             reasons.missing_model_terms += count;
         } else {
@@ -91,9 +91,11 @@ pub(crate) fn stale_reasons(
     Ok(Some(reasons))
 }
 
-/// 自动抽取所用的指纹，不带模型词表。
-fn plain_fingerprint(view: &Query<'_>, global: &Query<'_>) -> Result<String, SqlError> {
-    let options = RulesetOptions::default();
+fn assembled_fingerprint(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    options: RulesetOptions,
+) -> Result<String, SqlError> {
     cached_fingerprint(global, view, FingerprintUse::Extraction(options), || {
         let active = active_ruleset_with_options(global, Some(view), options)?;
         Ok(hex_lower(&active.ruleset.fingerprint()))
@@ -684,33 +686,20 @@ fn decode_cursor(text: &str) -> Result<(String, String, i64, String), SqlError> 
     ))
 }
 
+/// 规则在抽取之后变过的资料数。带不带模型词表的两个指纹都算当前规则，只是没用上词表的不计。
+/// `valid` 是已经证明过的全部有效指纹，没有时在这里核对。
 pub(crate) fn count_pipeline_rules_changed(
     view: &Query<'_>,
     global: &Query<'_>,
+    valid: Option<&[String]>,
 ) -> Result<u64, SqlError> {
-    let mut compiled = Vec::new();
     let mut stale = Vec::new();
     for fingerprint in store::rule_fingerprints(view)? {
-        let proof = super::rule_version::stored_extraction_proof(view, &fingerprint)?;
-        if let Some(proof) = &proof
-            && proof.matches(global, view)?
-        {
-            continue;
-        }
-        // 按生成该批结果的选项比较，项目可以同时有自动和手工抽取的产物。
-        let options = proof.map_or_else(RulesetOptions::default, |proof| proof.options);
-        if !compiled.iter().any(|(used, _)| *used == options) {
-            let fingerprint =
-                cached_fingerprint(global, view, FingerprintUse::Extraction(options), || {
-                    let current = active_ruleset_with_options(global, Some(view), options)?;
-                    Ok(hex_lower(&current.ruleset.fingerprint()))
-                })?;
-            compiled.push((options, fingerprint));
-        }
-        if !compiled
-            .iter()
-            .any(|(used, current)| *used == options && *current == fingerprint)
-        {
+        let current = match valid {
+            Some(valid) => valid.contains(&fingerprint),
+            None => fingerprint_current(view, global, &fingerprint)?,
+        };
+        if !current {
             stale.push(fingerprint);
         }
     }
@@ -733,6 +722,38 @@ pub(crate) fn count_pipeline_rules_changed(
         after.clone_from(last);
     }
     Ok(count)
+}
+
+fn fingerprint_current(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    fingerprint: &str,
+) -> Result<bool, SqlError> {
+    let proof = super::rule_version::stored_extraction_proof(view, fingerprint)?;
+    if let Some(proof) = &proof
+        && proof.matches(global, view)?
+    {
+        return Ok(true);
+    }
+    // 没有词条时带不带词表是同一套规则，只装配一次。
+    let layered = super::has_model_dictionary(view)?;
+    let mut options = proof.map_or_else(RulesetOptions::default, |proof| proof.options);
+    options.model_dictionary &= layered;
+    let mut candidates = vec![options, RulesetOptions::default()];
+    if layered {
+        candidates.push(RulesetOptions {
+            model_dictionary: true,
+            ..options
+        });
+    }
+    for (index, options) in candidates.iter().enumerate() {
+        if !candidates[..index].contains(options)
+            && assembled_fingerprint(view, global, *options)? == fingerprint
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
