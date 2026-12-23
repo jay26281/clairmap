@@ -305,6 +305,16 @@ describe("风险段先不画（R1-1，PR 144 合并前的防护）", () => {
     expect(upkeep.upkeep).toEqual([]);
   });
 
+  it("plt_019_only_risk_left_says_so：别的都做完、只剩风险时写明在算风险，不写“处理中 N / N”", () => {
+    const parse = seg({ segment: "parse", total: 1, done: 1, state: "idle" });
+    const total = overall({ caught_up: false, segments: [parse, risk({ state: "running", waiting: [], pending: 28, running: 4 })] });
+    expect(overallMessage(total, false)).toEqual({ key: "pipeline.risk", vars: { count: "32" } });
+    expect(overallMessage(total, true).key).toBe("pipeline.overall.paused");
+    // 等同意的、前面还有活的都不这么写
+    expect(overall({ caught_up: false, segments: [parse, risk({ waiting: riskWaits })] }).risk).toBeUndefined();
+    expect(overall({ caught_up: false, segments: [{ ...parse, pending: 1 }, risk({ state: "running", waiting: [] })] }).risk).toBeUndefined();
+  });
+
   it("plt_019_risk_waits_raise_no_notice：风险段的规则更新不触发“规则已变、待重抽”的提示", () => {
     expect(rulesChanged({ caught_up: false, segments: [risk({ waiting: [{ condition: "rules_changed", count: 5 }] })] })).toBe(0);
   });

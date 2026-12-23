@@ -525,6 +525,8 @@ struct DriveContext<'a> {
     cooperative: bool,
     risk_batch_size: u32,
     wait_for_risk_batch: bool,
+    /// 这次也推进图谱段；只推进风险段时不等图谱。
+    with_graph: bool,
 }
 
 impl DriveContext<'_> {
@@ -780,6 +782,8 @@ fn batch(
                 return Ok(Batch::Waiting);
             }
             let interrupt = engine.interrupt();
+            let graph_busy =
+                context.with_graph && session.db.read(graph::pipeline_due).map_err(db_error)?;
             // 以最近速率给风险写批留出一部分时间片用于收尾。
             let batch_size = engine
                 .pipeline_rate(&session.id, segment)
@@ -795,6 +799,7 @@ fn batch(
                     interrupt: interrupt.as_deref(),
                     yield_now: &|| engine.pipeline_should_yield(),
                     pipeline_batch_size: Some(batch_size),
+                    graph_busy,
                 },
                 lock,
             );
@@ -926,6 +931,7 @@ fn drive(
         cooperative: stoppable,
         risk_batch_size: if bounded { 8 } else { 32 },
         wait_for_risk_batch: false,
+        with_graph: selected.contains(&PipelineSegment::Graph),
     };
     let env = runtime.project_env();
     let archived = project::registry_state(&env, &session.id)

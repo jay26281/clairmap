@@ -1330,6 +1330,7 @@ fn grf_008_project_pii_keeps_fixed_finding_between_risk_batches() {
                     interrupt: None,
                     yield_now: &|| false,
                     pipeline_batch_size: Some(1),
+                    graph_busy: false,
                 },
                 lock,
             )
@@ -2158,6 +2159,7 @@ fn plt_019_grf_008_risk_slice_wraps_to_queue_head_only_once() {
                 interrupt: None,
                 yield_now: &|| false,
                 pipeline_batch_size: Some(1),
+                graph_busy: false,
             },
             lock,
         )
@@ -2170,6 +2172,82 @@ fn plt_019_grf_008_risk_slice_wraps_to_queue_head_only_once() {
         !result.budget_reached,
         "回到队首发现阻塞后应收尾，不能重复回绕耗尽预算"
     );
+}
+
+/// 热门值一动就要把含它的资料全部重判：别的资料先算，含它的攒成一批只算一次。
+#[test]
+fn plt_019_grf_008_documents_sharing_a_hot_value_wait_for_each_other_not_the_rest() {
+    use serde_json::json;
+    use std::time::Duration;
+
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    for n in [10, 13] {
+        stage_risk_document(&engine, &session, n);
+    }
+    command(&engine, "finding.run", json!({}));
+    // 第 16、19 份与前面两份同一个虚构口令；第 2、3 份各用各的。
+    let docs = [16, 2, 19, 3].map(|n| stage_risk_document(&engine, &session, n));
+    let waiting = || {
+        let items = session
+            .db
+            .read(|view| store::pending(view, true, 16, None, None))
+            .unwrap();
+        items
+            .into_iter()
+            .filter(|item| item.kind == "document")
+            .map(|item| item.id)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(waiting(), docs.iter().cloned().collect());
+    let batch = |size, graph_busy| {
+        let env = runtime.project_env();
+        let lock = project::LifecycleLock::acquire(env.data_dir, Duration::from_secs(30)).unwrap();
+        super::run::with_test_shared_places(2, || {
+            super::run::with_test_pipeline_attempts(1, || {
+                super::run(
+                    &session,
+                    &runtime.global,
+                    &runtime.client,
+                    RunOptions {
+                        mode: RiskRunMode::Incremental,
+                        budget: None,
+                        interrupt: None,
+                        yield_now: &|| false,
+                        pipeline_batch_size: Some(size),
+                        graph_busy,
+                    },
+                    lock,
+                )
+                .unwrap()
+                .summary
+                .documents
+            })
+        })
+    };
+    let hot: std::collections::BTreeSet<_> = [docs[0].clone(), docs[2].clone()].into();
+    assert_eq!(batch(2, true), 2);
+    assert_eq!(waiting(), hot, "排在前面的热门资料不挡住别的资料");
+    assert_eq!(batch(2, true), 0);
+    assert_eq!(waiting(), hot, "图谱还在发布时先攒着");
+    assert_eq!(batch(1, false), 2, "发布完合成一批，不逐份重算");
+    assert!(waiting().is_empty());
+
+    let findings = || {
+        let mut items = command(&engine, "finding.list", json!({"limit":100}))["items"].clone();
+        for item in items.as_array_mut().unwrap() {
+            // 全部重算会更新最近核对的时刻，与内容无关。
+            item.as_object_mut().unwrap().remove("last_seen");
+        }
+        items
+    };
+    let incremental = findings();
+    command(&engine, "finding.run", json!({"all":true}));
+    assert_eq!(findings(), incremental);
 }
 
 #[test]

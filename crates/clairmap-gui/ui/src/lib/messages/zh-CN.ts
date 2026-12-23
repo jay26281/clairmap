@@ -499,6 +499,7 @@ export const zhCN = {
   "pipeline.upkeep.extract": "正在补齐资料导航的统计",
   "pipeline.upkeep.graph": "正在整理图谱总览",
   "pipeline.upkeep.index": "正在核对检索索引",
+  "pipeline.risk": "正在算风险，还有 {count} 份资料",
   "pipeline.upkeep.many": "正在整理汇总统计",
   "pipeline.failed": "{count} 项失败",
   "pipeline.pause": "暂停",

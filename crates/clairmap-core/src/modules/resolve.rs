@@ -35,7 +35,7 @@ pub(crate) use read::{
     MAX_PLAIN_EDGES, Page, PageBudget, Position, ReadError, ReadResult, RiskAccountSupport,
     Snapshot, canonical_id, entity_detail, entity_page_with, fold_entity_query, live_entity_page,
     prime_risk_labels, ranked_entity_page, risk_account_supports, risk_assignments,
-    risk_edited_accounts, risk_label, risk_members,
+    risk_documents_with, risk_edited_accounts, risk_label, risk_members, risk_shared_entities,
 };
 pub(in crate::modules) use read::{LocationGroup, LocationGroupKind, entities_at_mention};
 pub(super) use read::{

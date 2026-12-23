@@ -31,6 +31,10 @@ use crate::{
 };
 
 const BATCH_SIZE: u32 = 32;
+/// 一个值的出处到这么多，含它的资料每批都要把它的全部出处重判一遍；拆小批只会多算几遍。
+const SHARED_PLACES: u32 = 1024;
+/// 找同一个热门值的待办时，往后最多看这么多项。
+const SHARED_SCAN: u32 = 256;
 
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -54,6 +58,27 @@ thread_local! {
 }
 
 #[cfg(test)]
+thread_local! {
+    static TEST_SHARED_PLACES: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn with_test_shared_places<T>(least: u32, f: impl FnOnce() -> T) -> T {
+    let before = TEST_SHARED_PLACES.replace(Some(least));
+    let result = f();
+    TEST_SHARED_PLACES.set(before);
+    result
+}
+
+fn shared_places() -> u32 {
+    #[cfg(test)]
+    if let Some(least) = TEST_SHARED_PLACES.get() {
+        return least;
+    }
+    SHARED_PLACES
+}
+
+#[cfg(test)]
 pub(super) fn with_test_pipeline_attempts<T>(limit: u32, f: impl FnOnce() -> T) -> T {
     struct Reset(Option<u32>);
     impl Drop for Reset {
@@ -71,6 +96,8 @@ pub(crate) struct RunOptions<'a> {
     pub interrupt: Option<&'a AtomicBool>,
     pub yield_now: &'a dyn Fn() -> bool,
     pub pipeline_batch_size: Option<u32>,
+    /// 图谱还在发布资料：含热门值的先攒着，等发布完合起来算一次。
+    pub graph_busy: bool,
 }
 
 struct Prepared {
@@ -529,11 +556,8 @@ fn process(
         let ready = match batches.pop() {
             Some(batch) => batch,
             None => {
-                let limit = if std::mem::take(&mut single_next) {
-                    1
-                } else {
-                    batch_size
-                };
+                let single = std::mem::take(&mut single_next);
+                let limit = if single { 1 } else { batch_size };
                 let mut batch = session
                     .db
                     .read(|view| store::pending(view, approved, limit, after.as_ref(), waiting))?;
@@ -544,6 +568,15 @@ fn process(
                     // 旧规则授权与正常增量不共用写入范围。
                     if let Some(end) = batch.iter().position(|item| item.stale != first.stale) {
                         batch.truncate(end);
+                    }
+                    if pipeline && !single {
+                        let position = after.as_ref();
+                        batch = session.db.read(|view| {
+                            group_shared(view, approved, waiting, position, batch, options)
+                        })?;
+                        if batch.is_empty() {
+                            break;
+                        }
                     }
                     after = batch.last().map(store::Pending::position);
                 } else {
@@ -837,6 +870,58 @@ fn refresh_project_pii(
     } else {
         Ok(Some((0, 0, u64::from(store::retire(tx, &id)?))))
     }
+}
+
+/// 一批里有热门值时：队里别的资料先算，不在它后面干等；只剩含它的，就尽量凑成一大批只算一次。
+/// 图谱还在发布、又没凑满时给空批，等下一轮。没有热门值时原样返回。
+fn group_shared(
+    view: &Query<'_>,
+    approved: bool,
+    waiting: Option<&str>,
+    after: Option<&store::QueuePosition>,
+    batch: Vec<store::Pending>,
+    options: &RunOptions<'_>,
+) -> Result<Vec<store::Pending>, SqlError> {
+    let documents = |items: &[store::Pending]| {
+        items
+            .iter()
+            .filter(|item| item.kind == "document")
+            .map(|item| item.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let ids = documents(&batch);
+    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+    if ids.is_empty() {
+        return Ok(batch);
+    }
+    let shared = resolve::risk_shared_entities(view, &ids, shared_places())?;
+    let shared = store::input_entities(view, &shared)?;
+    if shared.is_empty() {
+        return Ok(batch);
+    }
+    let stale = batch.first().is_some_and(|item| item.stale);
+    let size = batch.len().max(1);
+    let mut queue = store::pending(view, approved, SHARED_SCAN, after, waiting)?;
+    if let Some(end) = queue.iter().position(|item| item.stale != stale) {
+        queue.truncate(end);
+    }
+    let ids = documents(&queue);
+    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+    let with: BTreeSet<_> = resolve::risk_documents_with(view, &ids, &shared)?
+        .into_iter()
+        .collect();
+    let (mut hot, mut others): (Vec<_>, Vec<_>) = queue.into_iter().partition(|item| {
+        with.contains(&item.id) || (item.kind == "entity" && shared.contains(&item.id))
+    });
+    if !others.is_empty() {
+        others.truncate(size);
+        return Ok(others);
+    }
+    if options.graph_busy && hot.len() < BATCH_SIZE as usize {
+        return Ok(Vec::new());
+    }
+    hot.truncate(BATCH_SIZE as usize);
+    Ok(hot)
 }
 
 fn split_batch(batches: &mut Vec<Vec<store::Pending>>, mut batch: Vec<store::Pending>) {

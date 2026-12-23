@@ -683,6 +683,23 @@ pub(super) fn input_keys(view: &Query<'_>, docs: &[String]) -> Result<BTreeSet<S
         .collect())
 }
 
+/// 其中真是风险输入的那些。部门名、单位名出现得再多也不牵动别的资料。
+pub(super) fn input_entities(
+    view: &Query<'_>,
+    entities: &[String],
+) -> Result<Vec<String>, SqlError> {
+    if entities.is_empty() {
+        return Ok(Vec::new());
+    }
+    view.query_all(
+        "SELECT j.value FROM json_each(?1) j WHERE EXISTS(
+           SELECT 1 FROM rsk_input_scope s INDEXED BY rsk_input_scope_key
+            WHERE s.scope_key='e:'||j.value)",
+        &[encode(&entities)?.as_str().into()],
+        |row| row.get_text(0),
+    )
+}
+
 pub(super) fn input_documents(
     view: &Query<'_>,
     keys: &BTreeSet<String>,

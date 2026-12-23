@@ -1024,6 +1024,26 @@ pub(crate) fn risk_edited_accounts(
     store::risk_edited_accounts(view, &ids)
 }
 
+/// 这些资料里出处极多的实体：一动就要把含它的资料全部重判，合着算一次比逐份算省得多。
+pub(crate) fn risk_shared_entities(
+    view: &Query<'_>,
+    documents: &[&str],
+    least: u32,
+) -> Result<Vec<String>, SqlError> {
+    let documents = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    store::shared_entities(view, &documents, least)
+}
+
+pub(crate) fn risk_documents_with(
+    view: &Query<'_>,
+    documents: &[&str],
+    entities: &[String],
+) -> Result<Vec<String>, SqlError> {
+    let documents = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    let entities = serde_json::to_string(entities).map_err(|_| SqlError::row_shape(1))?;
+    store::documents_with_entities(view, &documents, &entities)
+}
+
 pub(crate) fn prime_risk_labels(snap: &Snapshot<'_, '_>, ids: &[&str]) -> ReadResult<()> {
     prime_live_relation_endpoints(snap, ids.iter().copied())
 }

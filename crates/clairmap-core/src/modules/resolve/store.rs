@@ -482,6 +482,43 @@ pub(super) fn ranking_support_counts(
     ).map(|rows| rows.into_iter().collect())
 }
 
+/// 这些资料里的实体，哪些的活跃出处不少于 `least` 处。
+pub(super) fn shared_entities(
+    view: &Query<'_>,
+    documents: &str,
+    least: u32,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        &format!(
+            "WITH ids(id) AS (
+               SELECT DISTINCT s.effective_entity_id FROM json_each(?1) j
+                 CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_document
+                   ON s.document_id=j.value AND s.effective_entity_id IS NOT NULL)
+             SELECT id FROM ids WHERE {least}=(SELECT count(*) FROM (
+               SELECT 1 FROM ers_entity_mention x INDEXED BY ers_entity_mention_effective
+                WHERE x.effective_entity_id=ids.id LIMIT {least}))"
+        ),
+        &[documents.into()],
+        |row| row.get_text(0),
+    )
+}
+
+/// 这些资料里，哪些含有所给实体中的任何一个。
+pub(super) fn documents_with_entities(
+    view: &Query<'_>,
+    documents: &str,
+    entities: &str,
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT j.value FROM json_each(?1) j WHERE EXISTS(
+           SELECT 1 FROM json_each(?2) e
+             CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_document
+               ON s.document_id=j.value AND s.effective_entity_id=e.value)",
+        &[documents.into(), entities.into()],
+        |row| row.get_text(0),
+    )
+}
+
 pub(super) fn aliases(
     view: &Query<'_>,
     canonical: &str,
