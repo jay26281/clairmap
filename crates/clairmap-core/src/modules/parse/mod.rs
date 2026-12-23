@@ -1189,6 +1189,15 @@ pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<I
     )
 }
 
+/// 生效结果是不是在识别关着或不可用时解析的，图片还等着补做。
+pub(crate) fn ocr_skipped(view: &Query<'_>, document_id: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM prs_result WHERE document_id = ?1 AND state = 'current' \
+         AND quality LIKE '%\"ocr_skipped\"%')",
+        &[crate::infra::db::Param::from(document_id)],
+    )? != 0)
+}
+
 /// 某一代里 `seq > after_seq` 的块，按 `seq` 升序至多 `limit` 块（键集分页；`after_seq` 为 `None` 时从头读）。
 #[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
 pub(crate) fn ir_blocks_after(

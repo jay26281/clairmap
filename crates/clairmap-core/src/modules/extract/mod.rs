@@ -72,12 +72,12 @@ pub(crate) use self::admin::{
     prepare_document_trial, show as rule_show, test_document as rule_test_document,
     test_samples as rule_test_samples, test_text as rule_test_text, toggle as rule_toggle,
 };
-pub(crate) use self::commit::mention_current_in_generation;
 pub(crate) use self::commit::{
     ExtractCommit, FactCommit, FactCoverage, FactProducer, ProducerRevision,
 };
 #[allow(unused_imports, reason = "资料生命周期编排接入时分发")]
 pub(crate) use self::commit::{FactChange, FactChangeHook, publication_hook};
+pub(crate) use self::commit::{mention_current_in_generation, model_ran};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use self::dict::collect_model_dictionary as collect_model_dictionary_fixture;
 #[cfg(test)]
@@ -93,10 +93,10 @@ pub(crate) use self::dict::{
 #[cfg(test)]
 pub(crate) use self::graph_read::set_risk_mention_fixture;
 pub(crate) use self::graph_read::{
-    EvidenceLocation, EvidenceMention, GraphInput, GraphMention, complete_graph_input,
-    complete_rule_input as complete_rule_snapshot, evidence_at_block, evidence_location,
-    evidence_mentions, graph_input, graph_mention, graph_mention_budget_exceeded, graph_mentions,
-    has_mentions, near_hosts, risk_account_mentions,
+    EvidenceLocation, EvidenceMention, GraphInput, GraphMention, block_mentions,
+    complete_graph_input, complete_rule_input as complete_rule_snapshot, document_has_mentions,
+    evidence_at_block, evidence_location, evidence_mentions, graph_input, graph_mention,
+    graph_mention_budget_exceeded, graph_mentions, has_mentions, near_hosts, risk_account_mentions,
 };
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]

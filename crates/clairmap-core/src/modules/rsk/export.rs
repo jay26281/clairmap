@@ -99,6 +99,7 @@ pub(crate) fn write(
                 continue;
             }
             let mut position = String::new();
+            let mut unplaced = None;
             let subject_value = row.value.clone();
             loop {
                 let evidence =
@@ -141,6 +142,15 @@ pub(crate) fn write(
                             .or_else(|| subject_value.clone());
                     }
                     context.verify_evidence(&mut evidence, first, &details)?;
+                    if evidence.unplaced {
+                        if unplaced.is_none() {
+                            unplaced = Some(context.unplaced_documents(&row.id)?);
+                        }
+                        super::read::keep_unplaced(
+                            &mut evidence,
+                            unplaced.as_ref().unwrap_or(&Default::default()),
+                        );
+                    }
                     row.unavailable = Some(evidence.unavailable);
                     row.evidence = Some(evidence);
                     write_row(writer, params, &row, &mut count)?;

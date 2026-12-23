@@ -1046,6 +1046,12 @@ export function findingRunning(): boolean {
  * 否则写明要点“继续风险分析”。
  */
 export function findingRunText(data: FindingRunResult, backgroundRisk: boolean): string {
+  const ids = data.count_only ?? [];
+  const text = findingRunProgress(data, backgroundRisk);
+  return ids.length === 0 ? text : `${text}${t("findings.run.count_only", { count: ids.length, ids: ids.join("、") })}`;
+}
+
+function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): string {
   if (data.interrupted) {
     return t("findings.run.stopped", { documents: data.documents, pending: data.pending });
   }

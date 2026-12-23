@@ -20,19 +20,21 @@ const DECISIONS: [(&str, Option<&str>); 4] = [
     ("confirmed", None),
 ];
 
-struct World {
-    engine: Engine,
-    session: project::ProjectSession,
+pub(super) struct World {
+    pub(super) engine: Engine,
+    pub(super) session: project::ProjectSession,
+    /// 资料编号到笔记编号，注销时用。
+    notes: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
     _env: Env,
 }
 
 /// 运行时拼出口令，仓库里不留像真口令的字面量。
-fn secret(n: u32) -> String {
+pub(super) fn secret(n: u32) -> String {
     format!("password=Synthetic-{}-{n}-u73!", "Reparse")
 }
 
 impl World {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let env = Env::new();
         let engine = env.engine();
         let runtime = engine.runtime().unwrap();
@@ -42,27 +44,30 @@ impl World {
         Self {
             engine,
             session,
+            notes: Default::default(),
             _env: env,
         }
     }
 
-    fn add(&self, name: &str) -> String {
-        command(
+    pub(super) fn add(&self, name: &str) -> String {
+        let note = command(
             &self.engine,
             "note.add",
             json!({"text":name,"no_parse":true}),
-        )["document_id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        );
+        let text = |field: &str| note[field].as_str().unwrap().to_owned();
+        self.notes
+            .borrow_mut()
+            .insert(text("document_id"), text("note_id"));
+        text("document_id")
     }
 
     /// 换一代解析结果。块编号由全文摘要算出，正文多一段就全部换编号。
-    fn parse(&self, doc: &str, generation: u32, paragraphs: &[&str]) {
+    pub(super) fn parse(&self, doc: &str, generation: u32, paragraphs: &[&str]) {
         graph::stage_paragraphs(&self.session, doc, generation, false, paragraphs);
     }
 
-    fn publish(&self) {
+    pub(super) fn publish(&self) {
         graph::with_test_run_budget(Duration::from_secs(120), || {
             command(
                 &self.engine,
@@ -72,7 +77,7 @@ impl World {
         });
     }
 
-    fn settle(&self) {
+    pub(super) fn settle(&self) {
         self.publish();
         command(&self.engine, "finding.run", json!({}));
     }
@@ -83,13 +88,14 @@ impl World {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|item| item["type"] == kind);
+            .filter(|item| item["type"] == kind && item["subject"]["kind"] != "project");
         let item = items.next().expect("应有这一类发现").clone();
-        assert!(items.next().is_none(), "同类发现只应有一条");
+        let rest: Vec<_> = items.collect();
+        assert!(rest.is_empty(), "同类发现只应有一条：{item} {rest:?}");
         item
     }
 
-    fn id(&self, doc: &str, kind: &str) -> String {
+    pub(super) fn id(&self, doc: &str, kind: &str) -> String {
         self.finding(doc, kind)["id"].as_str().unwrap().to_owned()
     }
 
@@ -101,16 +107,16 @@ impl World {
         command(&self.engine, "finding.decide", args);
     }
 
-    fn fix(&self, id: &str) {
+    pub(super) fn fix(&self, id: &str) {
         self.decide(id, "fixed", Some("access_restricted"));
     }
 
-    fn show(&self, id: &str) -> Value {
+    pub(super) fn show(&self, id: &str) -> Value {
         command(&self.engine, "finding.show", json!({"id":id,"limit":1000}))
     }
 
     /// 状态与“处置后新增证据”的处数。
-    fn state(&self, id: &str) -> (String, u64) {
+    pub(super) fn state(&self, id: &str) -> (String, u64) {
         let item = self.show(id)["finding"].clone();
         (
             item["state"].as_str().unwrap().to_owned(),
@@ -135,11 +141,11 @@ impl World {
     }
 }
 
-fn unchanged() -> (String, u64) {
+pub(super) fn unchanged() -> (String, u64) {
     ("fixed".into(), 0)
 }
 
-fn recurred(count: u64) -> (String, u64) {
+pub(super) fn recurred(count: u64) -> (String, u64) {
     ("recurred".into(), count)
 }
 
@@ -354,12 +360,15 @@ fn grf_008_many_occurrences_renumber_cleanly_and_one_more_counts_once() {
 impl World {
     /// 把同一口令的一处拆出去，返回两边的实体编号。
     fn split_one(&self, finding: &str) -> (String, String) {
-        let shown = self.show(finding);
-        let mention = shown["evidence"][0]["reference"]["mention_id"]
+        let mention = self.show(finding)["evidence"][0]["reference"]["mention_id"]
             .as_str()
             .unwrap()
             .to_owned();
-        let entity = shown["finding"]["anchor"]["key"]
+        self.split(finding, &mention)
+    }
+
+    fn split(&self, finding: &str, mention: &str) -> (String, String) {
+        let entity = self.show(finding)["finding"]["anchor"]["key"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -403,7 +412,165 @@ fn grf_008_withdrawn_occurrence_never_lends_its_time_to_a_new_one() {
     );
 }
 
+#[test]
+fn grf_008_occurrence_withdrawn_after_renumbering_still_leaves_the_new_one_new() {
+    let w = World::new();
+    let text = secret(7);
+    let doc = w.add("换了编号，算风险之前又拆出一处");
+    w.parse(&doc, 1, &[&text]);
+    w.settle();
+    let id = w.id(&doc, "plaintext_credential");
+    w.fix(&id);
+    w.parse(&doc, 2, &["换编号", &text, "中间一段", &text]);
+    w.publish();
+    let mentions = command(
+        &w.engine,
+        "mention.list",
+        json!({"doc":doc,"entity_type":"credential"}),
+    );
+    let renumbered = mentions["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["retired"] == false)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!w.keys(&id).iter().any(|key| key.contains(&renumbered)));
+    w.split(&id, &renumbered);
+    w.settle();
+    assert_eq!(w.rows(&id).len(), 1);
+    assert_eq!(w.state(&id), recurred(1));
+}
+
+#[test]
+fn grf_008_document_deleted_and_imported_again_keeps_the_disposition() {
+    let w = World::new();
+    let text = secret(8);
+    let doc = w.add("注销后又导入");
+    w.parse(&doc, 1, &[&text, "中间一段", &text]);
+    w.settle();
+    let id = w.id(&doc, "plaintext_credential");
+    w.fix(&id);
+    w.delete(&doc);
+    w.settle();
+    assert_eq!(w.add("注销后又导入"), doc);
+    // 再导入时解析器已换版，编号整批不同。
+    w.parse(&doc, 2, &["换编号", &text, "中间一段", &text]);
+    w.settle();
+    assert_eq!(w.rows(&id).len(), 2);
+    assert_eq!(w.state(&id), unchanged());
+}
+
+#[test]
+fn grf_008_document_imported_again_is_strict_about_later_misses() {
+    let w = World::new();
+    let text = secret(9);
+    let doc = w.add("注销过一次，后来又少读");
+    w.parse(&doc, 1, &[&text, "中间一段", &text]);
+    w.settle();
+    let id = w.id(&doc, "plaintext_credential");
+    w.fix(&id);
+    w.delete(&doc);
+    w.settle();
+    w.add("注销过一次，后来又少读");
+    w.parse(&doc, 2, &["换编号", &text, "中间一段", &text]);
+    w.settle();
+    assert_eq!(w.state(&id), unchanged());
+    // 注销那次已经接回，之后的少读照常只认位置。
+    w.parse(&doc, 3, &["少读", &text]);
+    w.settle();
+    w.parse(&doc, 4, &["读全", &text, "中间一段", &text]);
+    w.settle();
+    assert_eq!(w.state(&id), recurred(1));
+}
+
+#[test]
+fn grf_008_scanned_occurrence_returns_by_count_only_when_recognition_was_skipped() {
+    for (skipped, expected) in [(true, unchanged()), (false, recurred(1))] {
+        let w = World::new();
+        let text = secret(14);
+        let doc = w.add("扫描件");
+        w.parse(&doc, 1, &["第一页", &text]);
+        w.settle();
+        let id = w.id(&doc, "plaintext_credential");
+        w.fix(&id);
+        // 夹具只会写文本块，这里把来源改成识别文字。
+        w.tamper("UPDATE rsk_finding_evidence SET payload=json_set(payload,'$.origin','ocr')");
+        w.parse(&doc, 2, &["别的页照常有字"]);
+        if skipped {
+            // xtask-allow(R1): 只在测试里造“识别关着”的状态，夹具没有写质量标记的入口。
+            w.tamper("UPDATE prs_result SET quality='[\"ocr_skipped\"]' WHERE state='current'");
+        }
+        w.settle();
+        w.parse(&doc, 3, &["第五页", &text]);
+        w.settle();
+        assert_eq!(w.state(&id), expected, "识别没做：{skipped}");
+    }
+}
+
+#[test]
+fn grf_008_merged_then_separated_findings_keep_their_dispositions() {
+    let w = World::new();
+    let texts = [secret(15), secret(16)];
+    let docs = [w.add("甲"), w.add("乙")];
+    for (doc, text) in docs.iter().zip(&texts) {
+        w.parse(doc, 1, &["正文", text]);
+    }
+    w.settle();
+    let ids = docs.each_ref().map(|doc| w.id(doc, "plaintext_credential"));
+    ids.iter().for_each(|id| w.fix(id));
+    let entity = |id: &String| w.show(id)["finding"]["anchor"]["key"].clone();
+    let pair = json!({"a":entity(&ids[0]),"b":entity(&ids[1])});
+    let merged = command(&w.engine, "entity.merge", pair);
+    let root = merged["canonical_entity_ids"][0].clone();
+    w.settle();
+    for (doc, text) in docs.iter().zip(&texts) {
+        w.parse(doc, 2, &["换编号", "多一段", text]);
+    }
+    w.settle();
+    let kept = w.id(&docs[0], "plaintext_credential");
+    assert_eq!(kept, w.id(&docs[1], "plaintext_credential"), "已经合成一条");
+    assert_eq!(w.state(&kept), unchanged());
+    let evidence = w.show(&kept)["evidence"].clone();
+    assert_eq!(evidence.as_array().unwrap().len(), 2);
+    let mention = evidence[1]["reference"]["mention_id"].clone();
+    // 拆出的一处换了新的实体编号，成为另一条发现；留下的一条处置照旧。
+    command(
+        &w.engine,
+        "entity.split",
+        json!({"id":root,"mention":[mention]}),
+    );
+    w.settle();
+    let list = command(&w.engine, "finding.list", json!({}));
+    let mut states: Vec<_> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "plaintext_credential")
+        .map(|item| item["state"].as_str().unwrap())
+        .collect();
+    states.sort_unstable();
+    states.dedup();
+    assert_eq!(
+        states,
+        ["fixed", "new"],
+        "拆出的是新的一条，已处置的不变复现"
+    );
+    assert_eq!(w.state(&kept), unchanged());
+}
+
 impl World {
+    pub(super) fn tamper(&self, sql: &str) {
+        self.session.db.tamper_for_tests(sql).unwrap();
+    }
+
+    pub(super) fn delete(&self, doc: &str) {
+        let note = self.notes.borrow()[doc].clone();
+        command(&self.engine, "note.delete", json!({"note":note,"yes":true}));
+    }
+
     /// 改写成旧版留下的样子：换编号当成新增写入，规则指纹也是旧的。
     fn as_left_by_old_version(&self) {
         for sql in [
@@ -412,6 +579,7 @@ impl World {
                SELECT 1 FROM rsk_finding_evidence o WHERE o.finding_id=e.finding_id
                  AND o.deleted=1 AND o.updated_hlc=e.last_seen)",
             "UPDATE rsk_finding SET fingerprint='old'",
+            "UPDATE rsk_finding_evidence SET absent=NULL",
         ] {
             self.session.db.tamper_for_tests(sql).unwrap();
         }
@@ -580,4 +748,128 @@ fn grf_008_model_occurrence_waits_for_the_model_to_run_again() {
     w.publish();
     persist();
     assert_eq!(w.state(&id), recurred(1), "多出来的一处照旧提示");
+}
+
+#[test]
+fn grf_008_rule_update_does_not_undo_a_correct_recurrence() {
+    let w = World::new();
+    let text = secret(17);
+    let doc = w.add("新版判对的复现");
+    w.parse(&doc, 1, &[&text, "中间一段", &text]);
+    w.settle();
+    let id = w.id(&doc, "plaintext_credential");
+    w.fix(&id);
+    w.parse(&doc, 2, &["少读", &text]);
+    w.settle();
+    w.parse(&doc, 3, &["读全", &text, "中间一段", &text]);
+    w.settle();
+    assert_eq!(w.state(&id), recurred(1));
+    w.tamper("UPDATE rsk_finding SET fingerprint='old'");
+    command(&w.engine, "finding.run", json!({"all":true}));
+    assert_eq!(w.state(&id), recurred(1), "只认回旧版写的行");
+}
+
+#[test]
+fn grf_008_export_marks_evidence_like_the_detail_view() {
+    let w = World::new();
+    let text = secret(18);
+    let doc = w.add("导出与详情");
+    w.parse(&doc, 1, &[&text, "中间一段", &text]);
+    w.settle();
+    let id = w.id(&doc, "plaintext_credential");
+    w.fix(&id);
+    w.parse(&doc, 2, &["少读", &text]);
+    w.settle();
+    w.parse(&doc, 3, &["读全", &text, "中间一段", &text]);
+    w.settle();
+    let dir = tempfile::tempdir().unwrap();
+    let marks = |items: Vec<Value>| -> BTreeSet<String> {
+        items
+            .iter()
+            .map(|item| {
+                format!(
+                    "{} {} {}",
+                    item["reference"]["mention_id"], item["unplaced"], item["first_seen"]
+                )
+            })
+            .collect()
+    };
+    let compare = |name: &str| {
+        let file = dir.path().join(name);
+        command(
+            &w.engine,
+            "finding.export",
+            json!({"out":file,"format":"json","rows":"evidence","without_values":true}),
+        );
+        let rows: Vec<Value> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let exported = rows
+            .iter()
+            .filter(|row| row["id"] == id.as_str())
+            .map(|row| row["evidence"].clone())
+            .collect();
+        let shown = w.show(&id)["evidence"].as_array().unwrap().clone();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(marks(exported), marks(shown.clone()));
+        shown.iter().filter(|item| item["unplaced"] == true).count()
+    };
+    assert_eq!(compare("before.json"), 2, "两处都指不准");
+    w.fix(&id);
+    assert_eq!(compare("after.json"), 0, "再处置以后不再提示");
+}
+
+#[test]
+fn grf_008_skipped_recognition_returns_after_another_document_was_calculated() {
+    let w = World::new();
+    let text = secret(19);
+    let docs = [w.add("先算的一份"), w.add("扫描的一份")];
+    w.parse(&docs[0], 1, &["甲", &text]);
+    w.parse(&docs[1], 1, &["第一页", &text]);
+    w.settle();
+    let id = w.id(&docs[0], "plaintext_credential");
+    assert_eq!(w.rows(&id).len(), 2);
+    w.fix(&id);
+    w.tamper(&format!(
+        "UPDATE rsk_finding_evidence SET payload=json_set(payload,'$.origin','ocr') WHERE document_id='{}'",
+        docs[1]
+    ));
+    w.parse(&docs[1], 2, &["别的页照常有字"]);
+    w.tamper(&format!(
+        // xtask-allow(R1): 只在测试里造“识别关着”的状态，夹具没有写质量标记的入口。
+        "UPDATE prs_result SET quality='[\"ocr_skipped\"]' WHERE state='current' AND document_id='{}'",
+        docs[1]
+    ));
+    w.settle();
+    assert_eq!(w.rows(&id).len(), 1);
+    // 补做已经抽取完、还没算，另一份资料先把这条发现算了一遍。
+    w.parse(&docs[1], 3, &["第五页", &text]);
+    w.publish();
+    w.tamper(&format!(
+        // xtask-allow(R1): 只取抽取时刻的最大值，用来造先后次序。
+        "UPDATE rsk_finding_evidence SET last_seen=(SELECT max(coalesce(updated_hlc,created_hlc))+1 FROM ext_mention)
+         WHERE finding_id='{id}'"
+    ));
+    w.settle();
+    assert_eq!(w.rows(&id).len(), 2);
+    assert_eq!(w.state(&id), unchanged());
+}
+
+#[test]
+fn grf_008_document_deleted_right_after_upgrade_is_recovered_first() {
+    let w = World::new();
+    let text = secret(20);
+    let doc = w.add("旧版错成复现，升级后先注销");
+    w.parse(&doc, 1, &["甲", &text]);
+    w.settle();
+    let id = w.id(&doc, "plaintext_credential");
+    w.fix(&id);
+    w.parse(&doc, 2, &["甲又一段", &text]);
+    w.settle();
+    w.as_left_by_old_version();
+    assert_eq!(w.state(&id), recurred(1));
+    w.delete(&doc);
+    w.settle();
+    w.add("旧版错成复现，升级后先注销");
+    w.parse(&doc, 3, &["再导入", &text]);
+    w.settle();
+    assert_eq!(w.state(&id), unchanged());
 }

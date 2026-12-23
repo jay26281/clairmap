@@ -1302,6 +1302,13 @@
       "additionalProperties": false,
       "description": "一段本次的推进结果。",
       "properties": {
+        "count_only": {
+          "description": "风险段：换版后头一次计算只核了处数、没逐个核的已处置发现，含义同 `finding run`。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "failed": {
           "description": "本次新出现的失败项数。",
           "format": "uint64",

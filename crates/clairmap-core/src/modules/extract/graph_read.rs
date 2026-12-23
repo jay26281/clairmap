@@ -474,6 +474,100 @@ pub(super) fn rule_inputs(
     Ok(inputs)
 }
 
+/// 判断两条证据是不是同一处时要看的提及事实，含已退役的。
+/// 不实现 Debug：带原值，只在写风险结果时的内存里用。
+pub(crate) struct EvidenceMention {
+    pub(crate) document_id: String,
+    pub(crate) block_id: String,
+    pub(crate) span: Span,
+    pub(crate) entity_type: EntityType,
+    pub(crate) raw: String,
+    pub(crate) normalized: Option<String>,
+    pub(crate) revision: i64,
+    /// 重新抽取后不再有这一处的时刻。
+    pub(crate) retired_at: Option<i64>,
+    /// 资料已换代，这一处还在等同一抽取方重跑。
+    pub(crate) superseded: bool,
+    pub(crate) model: bool,
+}
+
+/// 这份资料现在有没有在用的提及。
+pub(crate) fn document_has_mentions(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM ext_mention WHERE document_id=?1 AND deleted=0)",
+        &[document.into()],
+    )? != 0)
+}
+
+/// 这些块里在用的提及编号。
+pub(crate) fn block_mentions(
+    view: &Query<'_>,
+    blocks: &std::collections::BTreeSet<&str>,
+) -> Result<Vec<String>, SqlError> {
+    if blocks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let blocks = serde_json::to_string(blocks).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT m.mention_id FROM json_each(?1) j CROSS JOIN ext_mention m ON m.block_id=j.value
+         WHERE m.deleted=0",
+        &[blocks.as_str().into()],
+        |row| row.get_text(0),
+    )
+}
+
+pub(crate) fn evidence_mentions(
+    view: &Query<'_>,
+    ids: &std::collections::BTreeSet<&str>,
+) -> Result<std::collections::BTreeMap<String, EvidenceMention>, SqlError> {
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    let rows = view.query_all(
+        &format!(
+            "SELECT {MENTION} FROM json_each(?1) j CROSS JOIN ext_mention ON mention_id=j.value"
+        ),
+        &[ids.as_str().into()],
+        |row| Ok((graph_mention_row(row)?, row.get_text(13)?)),
+    )?;
+    let mut heads = std::collections::BTreeMap::new();
+    let mut output = std::collections::BTreeMap::new();
+    for (row, extractor) in rows {
+        let model = row.source == Source::Model;
+        let superseded = if model && !row.retired {
+            if !heads.contains_key(&row.document_id) {
+                let generation = crate::modules::parse::current_ir(view, &row.document_id)?
+                    .map(|head| head.generation);
+                let revisions = super::commit::revisions(view, &row.document_id)?;
+                heads.insert(row.document_id.clone(), (generation, revisions));
+            }
+            let (generation, revisions) = &heads[&row.document_id];
+            generation.is_none_or(|generation| {
+                !super::commit::mention_current(&extractor, &row.attributes, revisions, generation)
+            })
+        } else {
+            false
+        };
+        output.insert(
+            row.id,
+            EvidenceMention {
+                document_id: row.document_id,
+                block_id: row.block_id,
+                span: row.span,
+                entity_type: row.entity_type,
+                raw: row.raw,
+                normalized: row.normalized,
+                revision: row.revision,
+                retired_at: row.retired.then_some(row.revision),
+                superseded,
+                model,
+            },
+        );
+    }
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,71 +613,4 @@ mod tests {
             Ok(())
         });
     }
-}
-
-/// 判断两条证据是不是同一处时要看的提及事实，含已退役的。
-/// 不实现 Debug：带原值，只在写风险结果时的内存里用。
-pub(crate) struct EvidenceMention {
-    pub(crate) block_id: String,
-    pub(crate) span: Span,
-    pub(crate) entity_type: EntityType,
-    pub(crate) raw: String,
-    pub(crate) normalized: Option<String>,
-    pub(crate) revision: i64,
-    /// 重新抽取后不再有这一处的时刻。
-    pub(crate) retired_at: Option<i64>,
-    /// 资料已换代，这一处还在等同一抽取方重跑。
-    pub(crate) superseded: bool,
-    pub(crate) model: bool,
-}
-
-pub(crate) fn evidence_mentions(
-    view: &Query<'_>,
-    ids: &std::collections::BTreeSet<&str>,
-) -> Result<std::collections::BTreeMap<String, EvidenceMention>, SqlError> {
-    if ids.is_empty() {
-        return Ok(Default::default());
-    }
-    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
-    let rows = view.query_all(
-        &format!(
-            "SELECT {MENTION} FROM json_each(?1) j CROSS JOIN ext_mention ON mention_id=j.value"
-        ),
-        &[ids.as_str().into()],
-        |row| Ok((graph_mention_row(row)?, row.get_text(13)?)),
-    )?;
-    let mut heads = std::collections::BTreeMap::new();
-    let mut output = std::collections::BTreeMap::new();
-    for (row, extractor) in rows {
-        let model = row.source == Source::Model;
-        let superseded = if model && !row.retired {
-            if !heads.contains_key(&row.document_id) {
-                let generation = crate::modules::parse::current_ir(view, &row.document_id)?
-                    .map(|head| head.generation);
-                let revisions = super::commit::revisions(view, &row.document_id)?;
-                heads.insert(row.document_id.clone(), (generation, revisions));
-            }
-            let (generation, revisions) = &heads[&row.document_id];
-            generation.is_none_or(|generation| {
-                !super::commit::mention_current(&extractor, &row.attributes, revisions, generation)
-            })
-        } else {
-            false
-        };
-        output.insert(
-            row.id,
-            EvidenceMention {
-                block_id: row.block_id,
-                span: row.span,
-                entity_type: row.entity_type,
-                raw: row.raw,
-                normalized: row.normalized,
-                revision: row.revision,
-                retired_at: row.retired.then_some(row.revision),
-                superseded,
-                model,
-            },
-        );
-    }
-    Ok(output)
 }

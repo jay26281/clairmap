@@ -692,6 +692,9 @@ structure!(FindingRun {
     pub interrupted: bool,
     pub budget_reached: bool,
     pub yielded: bool,
+    /// 换版后头一次计算，旧结果没留计入名单又超过样例上限，只核了处数、没逐个核的已处置发现。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub count_only: Vec<String>,
 });
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {

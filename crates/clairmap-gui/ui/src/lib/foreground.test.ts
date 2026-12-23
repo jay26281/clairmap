@@ -202,6 +202,9 @@ describe("风险分析是前台长任务（BUG-11）", () => {
     expect(state.findingRunText({ ...yielded, yielded: false }, true)).toContain("后台会接着做");
     // 做完了不写
     expect(state.findingRunText(result, true)).not.toContain("后台会接着做");
+    // 换版后头一次只核了处数的，写明是哪几条
+    expect(state.findingRunText(result, true)).not.toContain("只核了处数");
+    expect(state.findingRunText({ ...result, count_only: ["fnd_a", "fnd_b"] }, true)).toContain("fnd_a、fnd_b");
   });
 
   it("plt_019 结束时才问后台会不会接着做，不给时按不会", async () => {

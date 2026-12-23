@@ -213,6 +213,7 @@ pub(crate) fn retire_visibility(
     store::set_visibility(tx, document, visibility)?;
     crate::modules::rsk::enqueue_document(tx, document, "visibility")?;
     if visibility == DocumentVisibility::Deleted {
+        crate::modules::rsk::forget_document(tx, document)?;
         store::set_deleted(tx, document, true)?;
         return store::queue_gc(tx, document);
     }

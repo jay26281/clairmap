@@ -300,6 +300,9 @@ pub(in crate::modules::rsk) fn since(
     id: &str,
     time: i64,
 ) -> Result<u64, SqlError> {
+    if let Some(count) = super::counted::since(view, id, time)? {
+        return Ok(count);
+    }
     Ok(view.query_i64("SELECT count(*) FROM rsk_finding_evidence WHERE finding_id=?1 AND deleted=0 AND created_hlc>?2",
         &[id.into(), time.into()])? as u64)
 }

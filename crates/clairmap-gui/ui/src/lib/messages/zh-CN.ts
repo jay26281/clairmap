@@ -1648,6 +1648,7 @@ export const zhCN = {
   "findings.run.resume": "继续风险分析",
   "findings.run.busy": "正在分析…",
   "findings.run.done": "风险分析：处理 {documents} 份资料，新增 {new}，变化 {changed}，消失 {gone}；剩余 {pending}。",
+  "findings.run.count_only": "有 {count} 条已处置的只核了处数，没逐个核（旧版没有留下计入名单，只有这一次），编号：{ids}。",
   "findings.run.more": "这次没做完，后台会接着做。",
   "findings.run.more_manual": "这次没做完，还剩 {pending} 份，点“继续风险分析”接着做。",
   "findings.run.yielded": "资料还在后台处理，风险分析先让开了：保存了 {documents} 份，还剩 {pending} 份。资料处理完后点“继续风险分析”接着做。",

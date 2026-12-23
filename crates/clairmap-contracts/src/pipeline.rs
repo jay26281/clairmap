@@ -319,6 +319,9 @@ pub struct SegmentRun {
     /// 结束时按条件计数的等待项。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<WaitCount>,
+    /// 风险段：换版后头一次计算只核了处数、没逐个核的已处置发现，含义同 `finding run`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub count_only: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -546,6 +549,7 @@ mod tests {
                 state: SegmentState::Idle,
                 op_id: None,
                 waiting: Vec::new(),
+                count_only: Vec::new(),
             }],
             caught_up: true,
             budget_reached: false,

@@ -5,15 +5,15 @@
 //!
 //! 只在这份资料最近一次计入的那一批里找旧的一处。用户撤下的、已由新编号接替的都不参与。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use clairmap_contracts::finding::{EvidenceRef, FindingEvidence};
-use clairmap_contracts::{common::Span, finding::EvidenceRole, ir::TextOrigin};
+use clairmap_contracts::{common::Span, finding::EvidenceRole};
 use clairmap_rules::risk::FindingDraft;
 
 use super::{decode, encode, enum_code, evidence_key};
 use crate::infra::db::{Query, SqlError};
-use crate::modules::{extract, graph, resolve};
+use crate::modules::{extract, graph, ingest, parse, resolve};
 
 /// `last_seen` 为此值的证据行已由新编号接替，它的首次出现时间已经移交。
 const SUCCEEDED: i64 = 0;
@@ -26,6 +26,8 @@ struct Row {
     first: i64,
     gone: Option<i64>,
     last: i64,
+    /// 撤下时这类内容整个没有；空是旧版写的行。
+    absent: Option<bool>,
 }
 
 #[derive(Default)]
@@ -60,6 +62,8 @@ struct New {
     group: Group,
     place: Option<(String, Span)>,
     revision: i64,
+    /// 已被用户撤下，不在这次的证据里，只用来占掉它接替的那一处。
+    withdrawn: bool,
 }
 
 struct Matched {
@@ -72,6 +76,7 @@ fn overlaps(a: &Option<(String, Span)>, b: &Option<(String, Span)>) -> bool {
 }
 
 /// 先配位置相同或重叠的，其余按处数配。旧的多时取较晚的时间，宁可多提醒。
+/// 用户撤下的新编号先占掉一处旧的，免得真新增接走它的时间。
 /// 返回配对，以及指不准是哪一处的新证据。
 fn pair(old: &[Old], new: &[New]) -> (Vec<Matched>, BTreeSet<usize>) {
     let mut groups: BTreeMap<&Group, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
@@ -85,35 +90,63 @@ fn pair(old: &[Old], new: &[New]) -> (Vec<Matched>, BTreeSet<usize>) {
     }
     let mut output = Vec::new();
     let mut unplaced = BTreeSet::new();
-    for (mut old_items, mut new_items) in groups.into_values() {
+    for (mut old_items, new_items) in groups.into_values() {
         if old_items.is_empty() {
             continue;
         }
+        let mut blocks: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for &n in &new_items {
+            if let Some((block, _)) = &new[n].place {
+                blocks.entry(block).or_default().push(n);
+            }
+        }
+        let mut taken = BTreeSet::new();
         old_items.retain(|&o| {
-            let found = new_items.iter().position(|&n| {
-                new[n].revision > old[o].after && overlaps(&old[o].place, &new[n].place)
-            });
-            if let Some(position) = found {
-                output.push(Matched {
-                    old: o,
-                    new: new_items.remove(position),
+            let found = old[o]
+                .place
+                .as_ref()
+                .and_then(|(block, _)| blocks.get_mut(block.as_str()))
+                .and_then(|items| {
+                    let position = items.iter().position(|&n| {
+                        new[n].revision > old[o].after && overlaps(&old[o].place, &new[n].place)
+                    })?;
+                    Some(items.remove(position))
                 });
+            if let Some(n) = found {
+                taken.insert(n);
+                output.push(Matched { old: o, new: n });
             }
             found.is_none()
         });
         old_items.retain(|&o| !old[o].place_only);
-        old_items.sort_by_key(|&o| std::cmp::Reverse((old[o].first, old[o].row)));
+        old_items.sort_by_key(|&o| (old[o].first, old[o].row));
         let earliest = old_items.iter().map(|&o| old[o].after).min();
+        let (gone, left): (Vec<_>, Vec<_>) = new_items
+            .into_iter()
+            .filter(|n| !taken.contains(n))
+            .partition(|&n| new[n].withdrawn);
+        let mut left = VecDeque::from(left);
+        for n in gone {
+            if let Some(position) = old_items
+                .iter()
+                .position(|&o| new[n].revision > old[o].after)
+            {
+                output.push(Matched {
+                    old: old_items.remove(position),
+                    new: n,
+                });
+            }
+        }
         let mut times = BTreeSet::new();
         let mut counted = Vec::new();
-        for o in old_items {
-            let Some(position) = new_items
+        for o in old_items.into_iter().rev() {
+            let Some(n) = left
                 .iter()
                 .position(|&n| new[n].revision > old[o].after)
+                .and_then(|position| left.remove(position))
             else {
                 continue;
             };
-            let n = new_items.remove(position);
             times.insert(old[o].first);
             counted.push(n);
             output.push(Matched { old: o, new: n });
@@ -121,7 +154,7 @@ fn pair(old: &[Old], new: &[New]) -> (Vec<Matched>, BTreeSet<usize>) {
         if counted.is_empty() {
             continue;
         }
-        let extra: Vec<_> = new_items
+        let extra: Vec<_> = left
             .into_iter()
             .filter(|&n| earliest.is_some_and(|after| new[n].revision > after))
             .collect();
@@ -246,39 +279,57 @@ fn renumbered(facts: &Facts, evidence: &FindingEvidence, gone: i64) -> bool {
 /// 上次计算时就已经不在的旧证据，这次能不能按处数配。
 ///
 /// 中间少读过的只认位置，认不出就算新增。例外是整类内容当时还没处理：模型还没重跑，
-/// 或者这份资料的识别文字一处都没有（识别关着、还没补做）。那不是少读，补上后照常配。
-fn returns_by_count(facts: &Facts, evidence: &FindingEvidence, last: i64, ocr_seen: bool) -> bool {
+/// 或撤下时已记下这份资料注销了、识别关着还没补做。那不是少读，补上后照常配。
+fn returns_by_count(facts: &Facts, evidence: &FindingEvidence, row: &Row) -> bool {
     let EvidenceRef::Mention { .. } = &evidence.reference else {
         // 关系与外部引用的身份不含位置，配得上就是同一条。
         return true;
     };
-    facts.mention(evidence).is_some_and(|item| {
-        if item.model {
-            item.retired_at.is_none_or(|at| at > last)
-        } else {
-            evidence.origin == Some(TextOrigin::Ocr) && !ocr_seen
-        }
+    row.absent == Some(true)
+        || facts
+            .mention(evidence)
+            .is_some_and(|item| item.model && item.retired_at.is_none_or(|at| at > row.last))
+}
+
+const ROW: &str = "SELECT e.finding_id,e.reference_key,e.document_id,e.payload,e.created_hlc,
+   CASE WHEN e.deleted=1 THEN coalesce(e.updated_hlc,e.created_hlc) END,e.last_seen,e.absent";
+
+fn row(row: &crate::infra::db::Row<'_>) -> Result<Row, SqlError> {
+    Ok(Row {
+        finding: row.get_text(0)?,
+        key: row.get_text(1)?,
+        document: row.get_opt_text(2)?,
+        payload: row.get_text(3)?,
+        first: row.get_i64(4)?,
+        gone: row.get_opt_i64(5)?,
+        last: row.get_i64(6)?,
+        absent: row.get_opt_i64(7)?.map(|absent| absent != 0),
     })
 }
 
 fn rows(view: &Query<'_>, ids: &BTreeSet<&str>) -> Result<Vec<Row>, SqlError> {
     view.query_all(
-        "SELECT e.finding_id,e.reference_key,e.document_id,e.payload,e.created_hlc,
-           CASE WHEN e.deleted=1 THEN coalesce(e.updated_hlc,e.created_hlc) END,e.last_seen
-         FROM json_each(?1) j CROSS JOIN rsk_finding_evidence e ON e.finding_id=j.value
-         ORDER BY e.finding_id,e.reference_key",
+        &format!(
+            "{ROW} FROM json_each(?1) j CROSS JOIN rsk_finding_evidence e ON e.finding_id=j.value
+             WHERE e.last_seen<>{SUCCEEDED} ORDER BY e.finding_id,e.reference_key"
+        ),
         &[encode(ids)?.as_str().into()],
-        |row| {
-            Ok(Row {
-                finding: row.get_text(0)?,
-                key: row.get_text(1)?,
-                document: row.get_opt_text(2)?,
-                payload: row.get_text(3)?,
-                first: row.get_i64(4)?,
-                gone: row.get_opt_i64(5)?,
-                last: row.get_i64(6)?,
-            })
-        },
+        row,
+    )
+}
+
+/// 项目级发现的证据横跨全部资料，只取一份资料的须走索引；在用的与撤下的各有一个。
+fn document_rows(view: &Query<'_>, id: &str, doc: &str) -> Result<Vec<Row>, SqlError> {
+    view.query_all(
+        &format!(
+            "{ROW} FROM rsk_finding_evidence e INDEXED BY rsk_finding_evidence_document
+             WHERE e.document_id=?2 AND e.finding_id=?1 AND e.deleted=0
+             UNION ALL
+             {ROW} FROM rsk_finding_evidence e INDEXED BY rsk_finding_evidence_retired
+             WHERE e.document_id=?2 AND e.finding_id=?1 AND e.deleted=1"
+        ),
+        &[id.into(), doc.into()],
+        row,
     )
 }
 
@@ -339,6 +390,7 @@ fn recover(view: &Query<'_>, finding: &str, rows: &mut [Row]) -> Result<(), SqlE
     let gone: BTreeSet<_> = own.iter().filter_map(|&i| rows[i].gone).collect();
     let steps: BTreeSet<_> = own
         .iter()
+        .filter(|&&i| rows[i].absent.is_none())
         .map(|&i| rows[i].first)
         .filter(|time| gone.contains(time))
         .collect();
@@ -359,17 +411,20 @@ fn recover(view: &Query<'_>, finding: &str, rows: &mut [Row]) -> Result<(), SqlE
     for step in steps {
         let mut old = Vec::new();
         let mut new = Vec::new();
+        let mut new_rows = Vec::new();
         for (&i, evidence) in &parsed {
             let Some(place) = facts.place(evidence)? else {
                 continue;
             };
-            if written[&i] == step {
+            if written[&i] == step && rows[i].absent.is_none() {
                 new.push(New {
                     key: rows[i].key.clone(),
                     group: place.group,
                     place: place.at,
                     revision: place.revision,
+                    withdrawn: false,
                 });
+                new_rows.push(i);
             } else if rows[i].gone == Some(step)
                 && rows[i].last != SUCCEEDED
                 && !is_withdrawn(&withdrawn, evidence)
@@ -393,19 +448,44 @@ fn recover(view: &Query<'_>, finding: &str, rows: &mut [Row]) -> Result<(), SqlE
             *balance.entry(item.group.clone()).or_default() -= 1;
         }
         old.retain(|item| balance[&item.group] >= 0);
+        new_rows = new_rows
+            .into_iter()
+            .zip(&new)
+            .filter(|(_, item)| balance[&item.group] >= 0)
+            .map(|(i, _)| i)
+            .collect();
         new.retain(|item| balance[&item.group] >= 0);
         let (matched, _) = pair(&old, &new);
         let mut times = Vec::new();
         for item in matched {
-            times.push((new[item.new].key.clone(), old[item.old].first));
+            times.push((new_rows[item.new], old[item.old].first));
         }
-        for (key, first) in times {
-            if let Some(&i) = own.iter().find(|&&i| rows[i].key == key)
-                && first < rows[i].first
-            {
-                rows[i].first = first;
-            }
+        for (i, first) in times {
+            rows[i].first = rows[i].first.min(first);
         }
+    }
+    Ok(())
+}
+
+/// 旧版写的行在这条发现头一次被改写或撤下之前认回，只做一次。
+pub(super) fn restore(tx: &mut crate::infra::db::Tx<'_>, id: &str) -> Result<(), SqlError> {
+    let changed: Vec<_> = {
+        let view = tx.query_view();
+        let mut rows = rows(&view, &BTreeSet::from([id]))?;
+        let before: Vec<_> = rows.iter().map(|row| row.first).collect();
+        recover(&view, id, &mut rows)?;
+        rows.into_iter()
+            .zip(before)
+            .filter(|(row, before)| row.first != *before)
+            .map(|(row, _)| (row.key, row.first))
+            .collect()
+    };
+    if !changed.is_empty() {
+        tx.execute(
+            "UPDATE rsk_finding_evidence AS e SET created_hlc=json_extract(j.value,'$[1]')
+             FROM json_each(?2) j WHERE e.finding_id=?1 AND e.reference_key=json_extract(j.value,'$[0]')",
+            &[id.into(), encode(&changed)?.as_str().into()],
+        )?;
     }
     Ok(())
 }
@@ -433,15 +513,15 @@ pub(super) fn plan(
     draft: &FindingDraft,
     ids: &BTreeSet<&str>,
     now: i64,
-    upgraded: bool,
 ) -> Result<Plan, SqlError> {
     let mut rows = rows(view, ids)?;
     let mut plan = Plan::default();
     if rows.is_empty() {
         return Ok(plan);
     }
-    if upgraded {
-        recover(view, &draft.id, &mut rows)?;
+    // 拆开合并时，先写的一条会在同一事务里撤下另一条，那不算早已不在。
+    for row in rows.iter_mut().filter(|row| row.gone == Some(now)) {
+        row.gone = None;
     }
     let sources = sources(view, ids)?;
     let mut latest: BTreeMap<(&str, Option<&str>), i64> = BTreeMap::new();
@@ -498,38 +578,31 @@ pub(super) fn plan(
     )?;
     let items: Vec<_> = gone.iter().map(|(i, e)| (e, rows[*i].last)).collect();
     let withdrawn = withdrawn(view, &facts, &items)?;
-    // 上次计算时还有识别文字的资料，只在有旧证据早已不在时才需要看。
-    let mut ocr_seen = BTreeSet::new();
-    if gone.iter().any(|(index, _)| rows[*index].gone.is_some()) {
-        for row in rows.iter().filter(|row| row.gone.is_none()) {
-            if decode::<FindingEvidence>(&row.payload)?.origin == Some(TextOrigin::Ocr) {
-                ocr_seen.insert((row.finding.as_str(), row.document.as_deref()));
-            }
-        }
-    }
     let mut old = Vec::new();
     for (index, evidence) in &gone {
         let row = &rows[*index];
         let eligible = !is_withdrawn(&withdrawn, evidence)
-            && renumbered(&facts, evidence, row.gone.unwrap_or(now));
+            && (renumbered(&facts, evidence, row.gone.unwrap_or(now))
+                || row.absent == Some(true)
+                    && facts
+                        .mention(evidence)
+                        .is_some_and(|item| item.retired_at.is_some()));
         if eligible && let Some(place) = facts.place(evidence)? {
             old.push(Old {
                 row: *index,
                 group: place.group,
                 place: place.at,
                 first: row.first,
-                after: row.last,
-                place_only: row.gone.is_some()
-                    && !returns_by_count(
-                        &facts,
-                        evidence,
-                        row.last,
-                        ocr_seen.contains(&(row.finding.as_str(), row.document.as_deref())),
-                    ),
+                // 整类内容不在期间，别的资料可能已把计算时刻往前推，要从撤下那一刻算起。
+                after: match row.gone {
+                    Some(gone) if row.absent == Some(true) => gone,
+                    _ => row.last,
+                },
+                place_only: row.gone.is_some() && !returns_by_count(&facts, evidence, row),
             });
         }
     }
-    let new = fresh
+    let mut new = fresh
         .into_iter()
         .filter_map(|(key, evidence)| {
             facts
@@ -540,15 +613,24 @@ pub(super) fn plan(
                         group: place.group,
                         place: place.at,
                         revision: place.revision,
+                        withdrawn: false,
                     })
                 })
                 .transpose()
         })
         .collect::<Result<Vec<_>, _>>()?;
+    new.extend(successors(view, draft, &gone, &old)?);
     let (matched, unplaced) = pair(&old, &new);
     let mut used = BTreeSet::new();
     for item in matched {
         let row = &rows[old[item.old].row];
+        used.insert(item.old);
+        if row.finding == draft.id {
+            plan.succeeded.push(row.key.clone());
+        }
+        if new[item.new].withdrawn {
+            continue;
+        }
         let key = &new[item.new].key;
         let first = own
             .get(key.as_str())
@@ -556,10 +638,6 @@ pub(super) fn plan(
         plan.first.insert(key.clone(), first);
         if is_unplaced(&row.payload)? {
             plan.unplaced.insert(key.clone());
-        }
-        used.insert(item.old);
-        if row.finding == draft.id {
-            plan.succeeded.push(row.key.clone());
         }
     }
     plan.unplaced
@@ -571,6 +649,64 @@ pub(super) fn plan(
         .map(|(_, item)| rows[item.row].key.clone())
         .collect();
     Ok(plan)
+}
+
+/// 旧的几处换了编号，新编号在这次计算之前又被用户撤下的。它们不在这次的证据里，但占着旧的处数。
+fn successors(
+    view: &Query<'_>,
+    draft: &FindingDraft,
+    gone: &[(usize, FindingEvidence)],
+    old: &[Old],
+) -> Result<Vec<New>, SqlError> {
+    let Some(since) = old.iter().map(|item| item.after).min() else {
+        return Ok(Vec::new());
+    };
+    let (mut ids, places) = resolve::touched_mentions(view, since)?;
+    let blocks: BTreeSet<_> = places.iter().map(|(_, block)| block.as_str()).collect();
+    ids.extend(extract::block_mentions(view, &blocks)?);
+    for evidence in gone.iter().map(|(_, item)| item).chain(&draft.evidence) {
+        if let EvidenceRef::Mention { mention_id, .. } = &evidence.reference {
+            ids.remove(mention_id);
+        }
+    }
+    let mentions = extract::evidence_mentions(view, &ids.iter().map(String::as_str).collect())?;
+    let live: Vec<_> = mentions
+        .iter()
+        .filter(|(_, item)| item.retired_at.is_none() && !item.superseded)
+        .collect();
+    let places: Vec<_> = live
+        .iter()
+        .map(|(id, item)| resolve::MentionPlace {
+            id,
+            document: &item.document_id,
+            block: &item.block_id,
+            span: item.span,
+            since,
+        })
+        .collect();
+    let withdrawn = resolve::withdrawn_mentions(view, &places)?;
+    let groups: BTreeSet<_> = old.iter().map(|item| &item.group).collect();
+    let roles: BTreeSet<_> = groups.iter().map(|group| group.0).collect();
+    let mut output = Vec::new();
+    for (id, item) in live {
+        if !withdrawn.contains(id) {
+            continue;
+        }
+        let (kind, value) = value(item)?;
+        for role in &roles {
+            let group = Group(*role, item.document_id.clone(), kind.clone(), value.clone());
+            if groups.contains(&group) {
+                output.push(New {
+                    key: String::new(),
+                    group,
+                    place: Some((item.block_id.clone(), item.span)),
+                    revision: item.revision,
+                    withdrawn: true,
+                });
+            }
+        }
+    }
+    Ok(output)
 }
 
 pub(super) fn is_unplaced(payload: &str) -> Result<bool, SqlError> {
@@ -595,6 +731,124 @@ pub(super) fn settle(
         }
     }
     Ok(())
+}
+
+/// 记下撤下的证据当时是不是整类内容都没有。`docs` 是这一批算完的资料，`findings` 是这次写过或撤下的发现。
+/// 须在全部发现写完之后、同一事务里调用。
+pub(in crate::modules::rsk) fn mark_absent(
+    tx: &mut crate::infra::db::Tx<'_>,
+    docs: &BTreeSet<&str>,
+    findings: &BTreeSet<&str>,
+) -> Result<(), SqlError> {
+    let now = tx.hlc_packed();
+    let touched: BTreeSet<_> = tx
+        .query_all(
+            "SELECT DISTINCT e.document_id FROM json_each(?1) j
+             CROSS JOIN rsk_finding_evidence e ON e.finding_id=j.value
+             WHERE e.deleted=1 AND e.updated_hlc=?2 AND e.document_id IS NOT NULL",
+            &[encode(findings)?.as_str().into(), now.into()],
+            |row| row.get_text(0),
+        )?
+        .into_iter()
+        .collect();
+    for doc in docs
+        .iter()
+        .copied()
+        .chain(touched.iter().map(String::as_str))
+        .collect::<BTreeSet<_>>()
+    {
+        let (deleted, skipped, empty, model_waits) = {
+            let view = tx.query_view();
+            (
+                ingest::document_visibility(&view, doc)?
+                    != Some(ingest::DocumentVisibility::Current),
+                parse::ocr_skipped(&view, doc)?,
+                !extract::document_has_mentions(&view, doc)?,
+                !extract::model_ran(&view, doc)?,
+            )
+        };
+        // 再导入后还没抽取完、模型还没重跑的，仍算不在；别的资料还没轮到算，只记这次刚撤下的。
+        tx.execute(
+            "UPDATE rsk_finding_evidence AS e SET absent=n.value FROM (
+               SELECT finding_id,reference_key,CASE WHEN ?3 OR (?4 AND json_extract(payload,'$.origin')='ocr')
+                 OR (absent=1 AND (?5 OR (?7 AND json_extract(payload,'$.source')='model'))) THEN 1 ELSE 0 END AS value
+               FROM rsk_finding_evidence INDEXED BY rsk_finding_evidence_retired
+               WHERE document_id=?1 AND deleted=1 AND last_seen<>0 AND (?6 OR updated_hlc=?2)) n
+             WHERE e.finding_id=n.finding_id AND e.reference_key=n.reference_key
+               AND e.absent IS NOT n.value AND (e.absent IS NOT 0 OR e.updated_hlc=?2)",
+            &[
+                doc.into(),
+                now.into(),
+                deleted.into(),
+                skipped.into(),
+                empty.into(),
+                docs.contains(doc).into(),
+                model_waits.into(),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// 一份资料里仍算数的一处证据：类型与原值，以及首次出现时间。带原值，不实现 Debug。
+pub(super) struct Listed {
+    pub mention: Option<String>,
+    pub value: Option<(String, String)>,
+    pub first: i64,
+}
+
+/// 一条发现在一份资料里列出的证据，旧版错记的时间先认回。须在改动证据之前读。
+pub(super) fn listed(view: &Query<'_>, id: &str, doc: &str) -> Result<Vec<Listed>, SqlError> {
+    let mut rows = document_rows(view, id, doc)?;
+    recover(view, id, &mut rows)?;
+    // 上次计算时整份都不在（注销过，或那次没读出来）的，拿最后计入的那一批做底。
+    if rows.iter().any(|row| row.gone.is_none()) {
+        rows.retain(|row| row.gone.is_none());
+    } else {
+        let last = rows.iter().map(|row| row.last).max();
+        rows.retain(|row| Some(row.last) == last);
+    }
+    let evidence = rows
+        .iter()
+        .map(|row| decode::<FindingEvidence>(&row.payload))
+        .collect::<Result<Vec<_>, _>>()?;
+    let facts = Facts::load(view, evidence.iter())?;
+    evidence
+        .iter()
+        .zip(&rows)
+        .map(|(evidence, row)| {
+            Ok(Listed {
+                mention: match &evidence.reference {
+                    EvidenceRef::Mention { mention_id, .. } => Some(mention_id.clone()),
+                    _ => None,
+                },
+                value: facts.mention(evidence).map(value).transpose()?,
+                first: row.first,
+            })
+        })
+        .collect()
+}
+
+fn value(item: &extract::EvidenceMention) -> Result<(String, String), SqlError> {
+    let value = item.normalized.as_ref().unwrap_or(&item.raw).clone();
+    Ok((enum_code(&item.entity_type)?, value))
+}
+
+/// 实体类型与原值，只在内存里比较。
+pub(super) type Value = (String, String);
+
+/// 提及编号到类型与原值，以及它是不是因重新抽取没了。
+pub(super) fn values(
+    view: &Query<'_>,
+    ids: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, (Value, bool)>, SqlError> {
+    extract::evidence_mentions(view, ids)?
+        .iter()
+        .map(|(id, item)| {
+            let gone = item.retired_at.is_some() || item.superseded;
+            Ok((id.clone(), (value(item)?, gone)))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -637,6 +891,7 @@ mod tests {
             group: group(),
             place: at(block, start),
             revision,
+            withdrawn: false,
         }
     }
 
@@ -677,6 +932,68 @@ mod tests {
             (vec![], vec![]),
             "认不出的算新增"
         );
+    }
+
+    #[test]
+    fn grf_008_relations_and_external_references_are_recognised_after_renumbering() {
+        let evidence = |reference: serde_json::Value| -> FindingEvidence {
+            serde_json::from_value(serde_json::json!({"reference":reference,"role":"support"}))
+                .unwrap()
+        };
+        let relation = |id: &str| evidence(serde_json::json!({"kind":"relation","relation_id":id}));
+        let external = |block: &str, target: &str| {
+            evidence(
+                serde_json::json!({"kind":"external_reference","document_id":"doc",
+                "ref_kind":"external_image","target_key":target,"block_id":block}),
+            )
+        };
+        let identity = |group: &str, rejected| graph::RelationIdentity {
+            group: group.into(),
+            rejected,
+        };
+        let facts = Facts {
+            mentions: BTreeMap::new(),
+            relations: BTreeMap::from([
+                ("old".into(), identity("甲到乙", false)),
+                ("new".into(), identity("甲到乙", false)),
+                ("else".into(), identity("甲到丙", false)),
+                ("refused".into(), identity("甲到乙", true)),
+            ]),
+        };
+        let group = |item: &FindingEvidence| facts.place(item).ok().flatten().unwrap().group;
+        assert!(group(&relation("old")) == group(&relation("new")));
+        assert!(group(&relation("old")) != group(&relation("else")));
+        assert!(renumbered(&facts, &relation("old"), 1));
+        assert!(
+            !renumbered(&facts, &relation("refused"), 1),
+            "驳回的不拿来配"
+        );
+        assert!(group(&external("a", "t1")) == group(&external("b", "t1")));
+        assert!(group(&external("a", "t1")) != group(&external("b", "t2")));
+        assert!(renumbered(&facts, &external("a", "t1"), 1));
+    }
+
+    #[test]
+    fn grf_008_withdrawn_successor_takes_the_old_one_first() {
+        let away = New {
+            withdrawn: true,
+            ..new("x", 0, 200)
+        };
+        // 两处都对不上位置：撤下的那处占掉旧的，剩下的是真新增。
+        assert_eq!(
+            matched(&[old(0, "a", 10)], &[new("y", 0, 200), away]),
+            (vec![(0, 1)], vec![])
+        );
+    }
+
+    #[test]
+    fn grf_008_twenty_thousand_occurrences_pair_without_quadratic_work() {
+        const N: usize = 20_000;
+        let olds: Vec<_> = (0..N).map(|i| old(i, &format!("a{i}"), 10)).collect();
+        let news: Vec<_> = (0..=N).map(|i| new(&format!("b{i}"), 0, 200)).collect();
+        let (pairs, unplaced) = matched(&olds, &news);
+        assert_eq!(pairs.len(), N);
+        assert_eq!(unplaced.len(), N + 1);
     }
 
     #[test]

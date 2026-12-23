@@ -284,6 +284,21 @@ fn export(value: &Value) -> Option<String> {
     ))
 }
 
+/// 换版后头一次计算的说明，`finding run` 与流水线回执共用。
+pub(super) fn count_only(out: &mut String, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "有 {} 条只核了处数，没逐个核：旧版没有留下计入名单，只有这一次。用 clairmap finding show 看这几条：",
+        ids.len()
+    );
+    for id in ids {
+        let _ = writeln!(out, "  {}", safe_display(id));
+    }
+}
+
 fn run(value: &Value) -> Option<String> {
     let value: FindingRun = serde_json::from_value(value.clone()).ok()?;
     let mut out = format!(
@@ -304,6 +319,7 @@ fn run(value: &Value) -> Option<String> {
     if value.yielded {
         out.push_str("等待图谱或项目写入完成，可续跑\n");
     }
+    count_only(&mut out, &value.count_only);
     if let Some(count) = value.waiting_upstream {
         let _ = writeln!(out, "等上游发布 {count} 份资料");
     }

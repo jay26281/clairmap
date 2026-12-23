@@ -131,6 +131,7 @@ pub(super) fn summary(run: &PipelineRun) -> String {
             );
         }
         waiting(&mut out, row.segment, &row.waiting);
+        super::finding::count_only(&mut out, &row.count_only);
     }
     for (flag, text) in [
         (run.budget_reached, "本次运行预算已到"),

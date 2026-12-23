@@ -220,6 +220,8 @@ export interface FindingRunResult {
   budget_reached?: boolean;
   /** 资料在这次分析的同时还在变（后台在推进前面几段），分析先让开（rsk::run）。 */
   yielded?: boolean;
+  /** 换版后头一次计算只核了处数、没逐个核的已处置发现。 */
+  count_only?: string[];
 }
 
 /**

@@ -35,6 +35,15 @@ pub(crate) struct Filter {
     pub include_gone: bool,
 }
 
+/// 库里的标记说明写结果时分不清；当前处置之后没有新增的，不再提示。详情与导出同一口径。
+pub(super) fn keep_unplaced(item: &mut FindingEvidence, documents: &BTreeSet<String>) {
+    item.unplaced &=
+        store::evidence_document(&item.reference).is_some_and(|doc| documents.contains(doc));
+    if item.unplaced {
+        item.first_seen = None;
+    }
+}
+
 impl Filter {
     pub fn normalize(&mut self) {
         self.types.sort_unstable();
@@ -460,6 +469,19 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         Ok(())
     }
 
+    /// 当前处置之后还有分不清哪一处是新增的资料。
+    pub(super) fn unplaced_documents(&self, id: &str) -> Result<BTreeSet<String>, Error> {
+        let view = self.graph.view;
+        let decisions = decision::history(view, self.project, id, self.signer)?;
+        Ok(match decision::decided_at(&decisions)? {
+            Some(time) => store::unplaced(view, id, time)?
+                .into_iter()
+                .map(|item| item.document_id)
+                .collect(),
+            None => BTreeSet::new(),
+        })
+    }
+
     pub fn show(&self, id: &str, limit: u32, cursor: Option<&str>) -> Result<FindingShow, Error> {
         let view = self.graph.view;
         let row = store::finding(view, id)?.ok_or(Error::NotFound)?;
@@ -492,19 +514,15 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             Some(time) => store::unplaced(view, &row.id, time)?,
             None => Vec::new(),
         };
-        let unplaced: BTreeSet<_> = unplaced_evidence
+        let unplaced = unplaced_evidence
             .iter()
-            .map(|item| item.document_id.as_str())
+            .map(|item| item.document_id.clone())
             .collect();
         let evidence = page
             .into_iter()
             .map(|(_, mut item, first)| {
                 self.verify_evidence(&mut item, first, &details)?;
-                item.unplaced &= store::evidence_document(&item.reference)
-                    .is_some_and(|doc| unplaced.contains(doc));
-                if item.unplaced {
-                    item.first_seen = None;
-                }
+                keep_unplaced(&mut item, &unplaced);
                 Ok(item)
             })
             .collect::<Result<_, Error>>()?;

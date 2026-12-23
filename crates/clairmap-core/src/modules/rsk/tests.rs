@@ -1,4 +1,5 @@
 mod bench;
+mod counted;
 mod reparse;
 
 use clairmap_contracts::{
