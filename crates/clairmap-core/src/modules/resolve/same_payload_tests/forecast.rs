@@ -401,13 +401,27 @@ impl World {
             .collect()
     }
 
-    /// 现在归的实体与是不是已经失效。
+    /// 现在归的实体与是不是已经失效：全部成员都没有活着的证据。
     fn now(&self, id: &str) -> (String, bool) {
-        let shown = ok(&self.engine, "entity.show", json!({"id":id}));
-        (
-            shown["entity"]["id"].as_str().unwrap().into(),
-            shown["entity"]["retired"] == true,
-        )
+        self.project
+            .session
+            .db
+            .read(|view| {
+                let current = view
+                    .query_opt(
+                        "SELECT canonical_id FROM ers_entity WHERE id=?1",
+                        &[id.into()],
+                        |row| row.get_text(0),
+                    )?
+                    .unwrap_or_else(|| id.to_owned());
+                let alive = view.query_i64(
+                    "SELECT EXISTS(SELECT 1 FROM ers_entity e JOIN ers_entity_mention s \
+                     ON s.effective_entity_id=e.id WHERE e.canonical_id=?1 AND s.deleted=0)",
+                    &[current.as_str().into()],
+                )?;
+                Ok((current, alive == 0))
+            })
+            .unwrap()
     }
 
     /// 里面有没有人工登记或拆分出来的一方；没有的不在规矩里。
@@ -797,6 +811,7 @@ fn setting(name: &str, default: u64) -> u64 {
 
 #[test]
 fn ext_010_nte_003_whoever_is_lost_was_listed_before() {
+    let began = std::time::Instant::now();
     let groups = setting("CLAIRMAP_FORECAST_GROUPS", 24);
     let first = setting("CLAIRMAP_FORECAST_SEED", 1);
     let workers = setting("CLAIRMAP_FORECAST_THREADS", 2);
@@ -818,7 +833,11 @@ fn ext_010_nte_003_whoever_is_lost_was_listed_before() {
         }
     });
     let broken = std::mem::take(&mut total.broken);
-    println!("{total:#?}\n没列过就失效的 {}", broken.len());
+    println!(
+        "{total:#?}\n没列过就失效的 {}，用时 {:?}",
+        broken.len(),
+        began.elapsed()
+    );
     for story in broken.iter().take(6) {
         println!("----\n{story}");
     }
