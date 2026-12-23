@@ -1032,7 +1032,8 @@ struct Tally {
     faults: BTreeMap<&'static str, (usize, usize, Vec<Step>)>,
 }
 
-fn survey(seeds: std::ops::Range<u64>, spread: Spread) -> Tally {
+/// `causes` 时每一样都缩短、都和不注销的对照；平时只管不许有的那几样。
+fn survey(seeds: std::ops::Range<u64>, spread: Spread, causes: bool) -> Tally {
     let mut tally = Tally::default();
     for seed in seeds {
         let walk = stroll(seed, spread);
@@ -1042,7 +1043,12 @@ fn survey(seeds: std::ops::Range<u64>, spread: Spread) -> Tally {
             tally.listed += usize::from(!review.items.is_empty());
             tally.rounds = tally.rounds.max(review.rounds);
         }
-        let faults: BTreeSet<_> = walk.faults.iter().copied().collect();
+        let faults: BTreeSet<_> = walk
+            .faults
+            .iter()
+            .copied()
+            .filter(|fault| causes || NEVER.contains(fault))
+            .collect();
         if faults.is_empty() {
             continue;
         }
@@ -1312,7 +1318,7 @@ fn ers_005_frozen_rules_keep_their_recorded_conclusions() {
 #[test]
 fn ers_005_random_walks_never_wake_old_decisions_or_touch_others() {
     for spread in [Spread::Any, Spread::Mixed] {
-        let tally = survey(1..301, spread);
+        let tally = survey(1..301, spread, false);
         assert!(tally.listed > 50, "名单几乎都是空的，没有测到东西");
         for (fault, (n, _, steps)) in tally.faults {
             assert!(
@@ -1428,7 +1434,7 @@ fn walk_count() -> u64 {
 #[ignore = "长量随机，手动跑"]
 fn ers_005_long_walks_report_every_fault() {
     for spread in [Spread::Any, Spread::Mixed] {
-        let tally = survey(1..walk_count() + 1, spread);
+        let tally = survey(1..walk_count() + 1, spread, true);
         println!(
             "{spread:?}：{} 串 {} 步，名单不空 {}，最多 {} 轮",
             tally.walks, tally.steps, tally.listed, tally.rounds

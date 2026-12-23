@@ -1191,6 +1191,7 @@ fn profiles(facts: clairmap_rules::risk::Facts<'_>) -> BTreeMap<String, store::P
 
 /// 小实验：一组旧决定照算以后，哪几条发现会消失、降级。
 /// 在一个写事务里照真实路径做决定、重算风险，记下结果后整笔回滚，不靠推。
+/// 审计里只留一条，`mode` 写 `rehearsal`，和真的重算分得开。
 #[cfg(test)]
 pub(super) mod rehearsal {
     use super::*;
@@ -1242,21 +1243,32 @@ pub(super) mod rehearsal {
             .collect())
     }
 
+    /// 试算的结果和占着写锁的时间。
+    #[derive(Debug)]
+    pub(in crate::modules::rsk) struct Rehearsal {
+        pub(in crate::modules::rsk) rows: Rows,
+        pub(in crate::modules::rsk) decided: Duration,
+        pub(in crate::modules::rsk) locked: Duration,
+    }
+
+    /// `leaving` 在算完、回滚之前调用，测试用它模拟这时被杀。
     pub(in crate::modules::rsk) fn rehearse(
         session: &ProjectSession,
         global: &Db,
         signer: &ClientIdentity,
+        decisions: u64,
         decide: impl FnOnce(&mut Tx<'_>, &Query<'_>) -> Result<(), String>,
-    ) -> Result<Rows, String> {
+        leaving: impl FnOnce(),
+    ) -> Result<Rehearsal, String> {
         let ids = HmacIds::new(session.keys.id_key());
-        let op = session
-            .db
-            .begin_op(OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id))
-            .map_err(|e| e.to_string())?;
-        let result = global
+        let mut decided = Duration::ZERO;
+        let mut started = Instant::now();
+        let error = global
             .read(|global| {
-                Ok(op.write(|tx| -> Result<(), Rollback> {
+                Ok(session.db.rehearse(|tx| {
+                    started = Instant::now();
                     decide(tx, global).map_err(Rollback::Failed)?;
+                    decided = started.elapsed();
                     let rules = RiskRules::load(global, &tx.query_view())?;
                     loop {
                         let ready =
@@ -1291,16 +1303,35 @@ pub(super) mod rehearsal {
                             refresh_project_pii(tx, global, session, signer, &ids, &rules, false)?;
                         }
                     }
-                    Err(Rollback::Done(rows(&tx.query_view())?))
+                    let rows = rows(&tx.query_view())?;
+                    leaving();
+                    Err(Rollback::Done(rows))
                 }))
             })
             .map_err(|e| e.to_string())?;
-        op.finish(AuditDetail::new()).map_err(|e| e.to_string())?;
-        match result {
-            Err(crate::infra::db::WriteError::Op(Rollback::Done(rows))) => Ok(rows),
-            Err(crate::infra::db::WriteError::Op(Rollback::Failed(error))) => Err(error),
-            Err(error) => Err(error.to_string()),
-            Ok(()) => unreachable!("试算一律回滚"),
-        }
+        let locked = started.elapsed();
+        let rows = match error {
+            crate::infra::db::WriteError::Op(Rollback::Done(rows)) => Ok(rows),
+            crate::infra::db::WriteError::Op(Rollback::Failed(error)) => Err(error),
+            error => Err(error.to_string()),
+        }?;
+        session
+            .db
+            .record_event(
+                OpSpec::new(AuditAction::RiskAnalyze, session.via)
+                    .target(&session.id)
+                    .detail(
+                        AuditDetail::new()
+                            .label("mode", "rehearsal")
+                            .count("decisions", decisions),
+                    ),
+                clairmap_contracts::audit::Outcome::Success,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(Rehearsal {
+            rows,
+            decided,
+            locked,
+        })
     }
 }

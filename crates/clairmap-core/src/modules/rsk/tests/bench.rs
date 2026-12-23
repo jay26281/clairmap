@@ -14,7 +14,7 @@ fn document_ids(first: usize, end: usize) -> Vec<String> {
     (first..end).map(|n| format!("doc_{n:032x}")).collect()
 }
 
-fn stage(
+pub(super) fn stage(
     session: &crate::modules::project::ProjectSession,
     first: usize,
     end: usize,
