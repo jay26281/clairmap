@@ -773,6 +773,17 @@
           ],
           "type": "string"
         },
+        "over_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "太大、图谱放不下（或可能放不下）时出现。"
+        },
         "partial": {
           "description": "关联的结果被截断，单元格情况只针对已解析的部分。",
           "type": "boolean"
@@ -1005,6 +1016,25 @@
         }
       ]
     },
+    "OverLimit": {
+      "additionalProperties": false,
+      "description": "按表格读的这份资料太大，图谱放不下：它的风险不会更新。",
+      "properties": {
+        "certain": {
+          "description": "已经算出来确实超过；为假时还没读完或没抽取完，只是可能超过。",
+          "type": "boolean"
+        },
+        "holds_others": {
+          "description": "它以前发布过：写着同一口令等内容的别的资料，风险也会停住，直到它改回来。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "certain",
+        "holds_others"
+      ],
+      "type": "object"
+    },
     "PageInfo": {
       "description": "分页信息。",
       "properties": {
@@ -1100,6 +1130,17 @@
             "integer",
             "null"
           ]
+        },
+        "over_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "太大、图谱放不下（或可能放不下）时出现。"
         },
         "partial": {
           "description": "结果被截断，单元格情况只针对已解析的部分。",
@@ -1443,6 +1484,17 @@
           },
           "type": "array"
         },
+        "unpublished": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnpublishedHint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "同 `pipeline status` 的 `unpublished`。"
+        },
         "yielded": {
           "description": "因调用方的让行信号在批边界收尾（界面前台命令优先）。",
           "type": "boolean"
@@ -1570,6 +1622,24 @@
         },
         "inapplicable": {
           "description": "选项对它不起作用的。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "over_limit": {
+          "description": "本批按表格读的里面，已经算出太大、图谱放不下的：它们的风险不会更新。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "over_limit_holding": {
+          "description": "上面两项里以前发布过的：写着同一口令等内容的别的资料，风险也会跟着停住。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "over_limit_possible": {
+          "description": "还没读完或没抽取完、可能太大的。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1766,6 +1836,78 @@
           "type": "string"
         }
       ]
+    },
+    "UnpublishedDocument": {
+      "additionalProperties": false,
+      "description": "图谱放不下新结果的一份资料。",
+      "properties": {
+        "command": {
+          "description": "改回来的完整命令；不是因为指定了读法的没有。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "file_name": {
+          "description": "首次出处的文件名（untrusted）；没有时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "reason": {
+          "description": "原因代码，与 `pipeline failures --segment graph` 的相同。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "UnpublishedHint": {
+      "additionalProperties": false,
+      "description": "图谱放不下新结果的资料：它们自己的风险停在上一次，写着同一口令等内容的别的资料也跟着停住，直到改回来。",
+      "properties": {
+        "documents": {
+          "description": "是哪几份，至多 [`UnpublishedHint::LISTED`] 份，能改回来的在前。",
+          "items": {
+            "$ref": "#/$defs/UnpublishedDocument"
+          },
+          "type": "array"
+        },
+        "tables": {
+          "description": "其中用户指定按表格读的，改回原来的读法就能恢复。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "这样的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting_risk": {
+          "description": "写着同一口令等内容、风险也跟着停住的别的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "tables",
+        "waiting_risk",
+        "documents"
+      ],
+      "type": "object"
     },
     "WaitCondition": {
       "description": "等待条件：不算失败，等人或等环境（第 18.3 节）。",

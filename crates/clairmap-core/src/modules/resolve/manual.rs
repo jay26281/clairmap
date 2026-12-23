@@ -38,7 +38,7 @@ const MAX_DOCUMENTS: usize = 64;
 const MAX_FROZEN: usize = 2048;
 const MAX_REFS: usize = 80_000;
 const MAX_WITNESS_PARTS: usize = 250_000;
-const MAX_MENTIONS: u32 = 20_000;
+const MAX_MENTIONS: u32 = extract::DOCUMENT_LIMIT;
 
 type Result<T> = std::result::Result<T, Error>;
 

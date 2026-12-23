@@ -29,7 +29,7 @@
       if (outcome.data) {
         reading = outcome.data.read_as ?? null;
       }
-      if (reading?.waiting === "queued" || reading?.waiting === "running") {
+      if (reading?.waiting === "queued" || reading?.waiting === "running" || (reading?.applied && reading.over_limit?.certain === false)) {
         timer = setTimeout(() => void load(callBackground), REFRESH_MS);
       }
     };
@@ -71,4 +71,7 @@
 {/if}
 {#if reading?.applied && reading.table_content === "first_column_only"}
   <p class="hint">{t(reading.partial ? "docs.read.first_column.partial" : "docs.read.first_column")}</p>
+{/if}
+{#if reading?.over_limit}
+  <p class="hint">{t(reading.over_limit.certain ? "docs.read.over_limit" : "docs.read.over_limit.possible")}{reading.over_limit.holds_others ? t("docs.read.over_limit.holding") : ""}{t("docs.read.over_limit.revert")}</p>
 {/if}

@@ -118,6 +118,23 @@ test("资料页写明按用户指定读成表格，只有第一列有内容时�
   await unmount(view);
 });
 
+test("表太大时资料页写明后果并提醒改回，会不会连累别的资料分开写", async () => {
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  for (const [certain, holds_others] of [[true, true], [false, false]] as const) {
+    call.mockResolvedValue({
+      ok: true,
+      data: { read_as: { eligible: true, choice: "table", applied: certain, over_limit: { certain, holds_others } } },
+    });
+    const view = mount(ReadAsActions, { target: root, props: { doc: "doc_1", disabled: false, onReparse: vi.fn() } });
+    await settle();
+    expect(root.textContent).toContain(t(certain ? "docs.read.over_limit" : "docs.read.over_limit.possible"));
+    expect(root.textContent?.includes("写着同一口令的别的资料也会停住")).toBe(holds_others);
+    expect(root.textContent).toContain(t("docs.read.over_limit.revert"));
+    await unmount(view);
+  }
+});
+
 test("批次反馈给出数量、提醒与整批改回的命令；没有读法汇总时什么都不显示", async () => {
   const undo = 'clairmap import "D:/资料" --recursive --read-as auto --project p';
   call.mockResolvedValue({
@@ -126,6 +143,7 @@ test("批次反馈给出数量、提醒与整批改回的命令；没有读法�
       read_as: {
         requested: "table", registered: 3, unchanged: 1, pending: 0, parsed_as_table: 2, failed: 1, conflicts: 1,
         inapplicable: 4, existing_other_reading: 0, first_column_only: 1, undo_command: undo,
+        over_limit: 2, over_limit_possible: 3, over_limit_holding: 1,
       },
     },
   });
@@ -137,6 +155,7 @@ test("批次反馈给出数量、提醒与整批改回的命令；没有读法�
   for (const [key, count] of [
     ["batch.read.done", 2], ["batch.read.registered", 3], ["batch.read.unchanged", 1], ["batch.read.failed", 1],
     ["batch.read.inapplicable", 4], ["batch.read.conflicts", 1], ["batch.read.first_column", 1],
+    ["batch.read.over_limit", 2], ["batch.read.over_limit.possible", 3], ["batch.read.over_limit.holding", 1],
   ] as const) {
     expect(text).toContain(t(key, { count }));
   }

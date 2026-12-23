@@ -622,6 +622,146 @@ fn prs_008_a_large_single_column_file_is_pointed_out() {
     );
 }
 
+// REQ: ING-001、RSK-005、PRS-008（D201：表格太大、图谱放不下时，当场说清、一直看得到，照给的命令改回来就恢复）
+#[test]
+fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
+    let Some(worker) = production_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("read-as-over-limit", &worker);
+    sandbox.init();
+    let id = project(&sandbox, "大表");
+    let scope = ["--project", id.as_str()];
+    let run = |args: &[&str]| {
+        let args: Vec<&str> = args.iter().copied().chain(scope).collect();
+        sandbox.json_data(&args)
+    };
+    let secret = "Zt48vQm7Lw2x";
+    let ini = |n: u32| {
+        format!("[db]\nhost = 10.99.1.{n}\nuser = svc_{n}\npassword = {secret}\n").into_bytes()
+    };
+    // 前两行按文本也认得出口令；后面只用来凑单元格，超过 2 万格。
+    let mut table = format!("password = {secret}\tuser = svc_big\n");
+    for row in 0..2_100 {
+        table.push_str(&format!("{row}\t1\t2\t3\t4\t5\t6\t7\t8\t9\n"));
+    }
+    let big = write_file(&sandbox.src(), "big.txt", table.as_bytes());
+    let peers = [1, 2, 3].map(|n| write_file(&sandbox.src(), &format!("p{n}.ini"), &ini(n)));
+    import(&sandbox, &id, &[&big, &peers[0]], &[], 2, 0);
+    run(&["finding", "run", "--all"]);
+    let findings = || -> BTreeMap<String, (String, u64)> {
+        run(&["finding", "list", "--include-gone", "--limit", "100"])["items"]
+            .as_array()
+            .expect("发现")
+            .iter()
+            .filter(|item| item["type"] == "password_reuse")
+            .map(|item| {
+                (
+                    item["id"].as_str().expect("发现 ID").to_owned(),
+                    (
+                        item["state"].as_str().expect("状态").to_owned(),
+                        item["document_count"].as_u64().expect("份数"),
+                    ),
+                )
+            })
+            .collect()
+    };
+    let before = findings();
+    let finding = before.keys().next().expect("两份资料共用口令").clone();
+    assert_eq!(before[&finding].1, 2);
+    run(&["finding", "decide", &finding, "--as", "confirmed"]);
+    let before = findings();
+    assert_eq!(run(&["pipeline", "status"])["caught_up"], true);
+    let listed = run(&["doc", "list"]);
+    let document = listed["documents"]
+        .as_array()
+        .expect("清单")
+        .iter()
+        .find(|row| row["first_file_name"] == "big.txt")
+        .and_then(|row| row["document_id"].as_str())
+        .expect("大表")
+        .to_owned();
+
+    // 当场说清：太大、会连累别的资料、怎么改回来。
+    let receipt = run(&["doc", "reparse", &document, "--read-as", "table"]);
+    assert_eq!(
+        receipt["read_as"]["over_limit"],
+        json!({"certain": true, "holds_others": true})
+    );
+    let revert = format!("clairmap doc reparse {document} --read-as auto --project {id}");
+
+    // 卡住期间再来一份，一直写着是哪一份、连累几份、怎么改回来，不算追平。
+    import(&sandbox, &id, &[&peers[1]], &[], 1, 0);
+    let held = |value: &Value, waiting: u64| {
+        let hint = &value["unpublished"];
+        assert_eq!(
+            (&hint["total"], &hint["tables"]),
+            (&json!(1), &json!(1)),
+            "{value}"
+        );
+        assert_eq!(hint["waiting_risk"], waiting, "{value}");
+        assert_eq!(hint["documents"][0]["file_name"], "big.txt");
+        assert_eq!(hint["documents"][0]["command"], revert.as_str());
+    };
+    let status = run(&["pipeline", "status"]);
+    assert_eq!(status["caught_up"], false);
+    held(&status, 2);
+    for segment in status["segments"].as_array().expect("各段") {
+        if segment["segment"] == "graph" || segment["segment"] == "risk" {
+            assert_eq!(segment["state"], "waiting", "{segment}");
+        }
+    }
+    let list = run(&["finding", "list"]);
+    held(&list["coverage"], 2);
+    assert_ne!(list["coverage"]["risk"], "current");
+    let analyzed = run(&["finding", "run", "--all"]);
+    assert_eq!(analyzed["caught_up"], false);
+    held(&analyzed, 2);
+    for args in [&["pipeline", "status"][..], &["finding", "list"]] {
+        let args: Vec<&str> = args.iter().copied().chain(scope).collect();
+        let text = sandbox.run(&args).success().combined();
+        for part in ["big.txt", "另外 2 份资料", revert.as_str()] {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
+        assert!(!text.contains("图谱 · 已追平") && !text.contains("风险 · 已追平"));
+    }
+
+    // 照命令改回来、再跑一轮流水线：编号与处置不变，卡住期间来的也补上，之后来的照常。
+    let args = command_args(&revert);
+    let args: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+    sandbox.json_data(&args);
+    run(&["pipeline", "run"]);
+    let after = findings();
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(after[&finding].0, before[&finding].0, "处置不变");
+    assert_eq!(after[&finding].1, 3, "卡住期间来的那份补上了");
+    let status = run(&["pipeline", "status"]);
+    assert_eq!(status["caught_up"], true, "{status}");
+    assert!(status.get("unpublished").is_none());
+    import(&sandbox, &id, &[&peers[2]], &[], 1, 0);
+    assert_eq!(findings()[&finding].1, 4);
+
+    // 第一次就按表格读的：自己的风险出不来，但不连累别的资料。
+    table.push_str("only here\n");
+    let first = write_file(&sandbox.src(), "first.txt", table.as_bytes());
+    let batch = sandbox.import_ok(
+        &[&first],
+        &["--project", &id, "--no-ocr", "--read-as", "table"],
+    );
+    assert_eq!(batch["read_as"]["over_limit"], 1);
+    assert!(batch["read_as"].get("over_limit_holding").is_none());
+    assert_eq!(
+        batch["items"][0]["read_as"]["over_limit"],
+        json!({"certain": true, "holds_others": false})
+    );
+    let status = run(&["pipeline", "status"]);
+    assert_eq!(status["unpublished"]["waiting_risk"], 0);
+    assert_eq!(status["caught_up"], false);
+}
+
 // REQ: ING-005、PRS-008（D201：先交 .tsv 的，指定不起作用；各处都这样说，不说成被替换或不是表格）
 #[test]
 fn ing_005_a_document_first_seen_as_tsv_says_the_choice_has_no_effect() {

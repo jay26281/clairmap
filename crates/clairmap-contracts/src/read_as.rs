@@ -24,6 +24,16 @@ pub enum TableContent {
     Empty,
 }
 
+/// 按表格读的这份资料太大，图谱放不下：它的风险不会更新。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OverLimit {
+    /// 已经算出来确实超过；为假时还没读完或没抽取完，只是可能超过。
+    pub certain: bool,
+    /// 它以前发布过：写着同一口令等内容的别的资料，风险也会停住，直到它改回来。
+    pub holds_others: bool,
+}
+
 /// 条目的处置（[`ItemReadAs::outcome`]）。只追加，读取方容忍未知值。
 pub mod outcome {
     /// 选择已登记，由关联的解析任务按它读。
@@ -99,6 +109,15 @@ pub struct ReadAsSummary {
     /// 本批关联的解析结果里只有第一列有内容的。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub first_column_only: u64,
+    /// 本批按表格读的里面，已经算出太大、图谱放不下的：它们的风险不会更新。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub over_limit: u64,
+    /// 还没读完或没抽取完、可能太大的。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub over_limit_possible: u64,
+    /// 上面两项里以前发布过的：写着同一口令等内容的别的资料，风险也会跟着停住。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub over_limit_holding: u64,
     /// 本批压缩包（含嵌套）里已登记的 `.txt` 成员出处条数：它们没有继承本批的指定。只在 `table` 时统计。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub archive_txt_not_inherited: u64,
@@ -139,6 +158,9 @@ pub struct ItemReadAs {
     /// 关联的结果被截断，单元格情况只针对已解析的部分。
     #[serde(default, skip_serializing_if = "is_false")]
     pub partial: bool,
+    /// 太大、图谱放不下（或可能放不下）时出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_limit: Option<OverLimit>,
     /// 要改的话可以照抄的完整命令（可能含资料路径，untrusted）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-untrusted" = true))]
@@ -186,6 +208,9 @@ pub struct ParseRunReadAs {
     /// 结果被截断，单元格情况只针对已解析的部分。
     #[serde(default, skip_serializing_if = "is_false")]
     pub partial: bool,
+    /// 太大、图谱放不下（或可能放不下）时出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_limit: Option<OverLimit>,
 }
 
 /// `doc show` 的读法一节。
@@ -213,6 +238,9 @@ pub struct DocReadAs {
     /// 生效结果被截断，单元格情况只针对已解析的部分。
     #[serde(default, skip_serializing_if = "is_false")]
     pub partial: bool,
+    /// 太大、图谱放不下（或可能放不下）时出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_limit: Option<OverLimit>,
     /// 已存的选择还没有生效时，最近一代任务的状态。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("examples" = ["queued", "running", "failed", "unsupported", "blocked", "held"]))]

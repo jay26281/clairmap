@@ -1003,6 +1003,17 @@
             "null"
           ]
         },
+        "over_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "太大、图谱放不下（或可能放不下）时出现。"
+        },
         "partial": {
           "description": "生效结果被截断，单元格情况只针对已解析的部分。",
           "type": "boolean"
@@ -2163,6 +2174,25 @@
           "type": "string"
         }
       ]
+    },
+    "OverLimit": {
+      "additionalProperties": false,
+      "description": "按表格读的这份资料太大，图谱放不下：它的风险不会更新。",
+      "properties": {
+        "certain": {
+          "description": "已经算出来确实超过；为假时还没读完或没抽取完，只是可能超过。",
+          "type": "boolean"
+        },
+        "holds_others": {
+          "description": "它以前发布过：写着同一口令等内容的别的资料，风险也会停住，直到它改回来。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "certain",
+        "holds_others"
+      ],
+      "type": "object"
     },
     "PageInfo": {
       "description": "分页信息。",

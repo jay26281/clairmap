@@ -4,12 +4,27 @@
 
 use clairmap_contracts::ingest::ReadAs;
 use clairmap_contracts::read_as::{
-    DocReadAs, ItemReadAs, ParseRunReadAs, ReadAsSummary, TableContent, no_command, outcome, reason,
+    DocReadAs, ItemReadAs, OverLimit, ParseRunReadAs, ReadAsSummary, TableContent, no_command,
+    outcome, reason,
 };
 use clairmap_core::text::safe_display;
 
 const TABLE_BY_FILE_NAME: &str = "最早是以 .csv 或 .tsv 导入的，照旧按那个格式读";
 const FIRST_COLUMN_ONLY: &str = "只有第一列有内容，口令、私钥可能认不出";
+
+/// 太大的后果。只有以前发布过的才会连累别的资料，第一次就放不下的不会。
+fn over_limit(limit: OverLimit) -> &'static str {
+    match (limit.certain, limit.holds_others) {
+        (true, true) => {
+            "这份表太大，图谱放不下：它的风险不会更新，写着同一口令的别的资料也会停住，直到改回来"
+        }
+        (true, false) => "这份表太大，图谱放不下：它的风险不会更新",
+        (false, true) => {
+            "这份表可能太大、图谱放不下：那样它的风险不会更新，写着同一口令的别的资料也会停住，直到改回来"
+        }
+        (false, false) => "这份表可能太大、图谱放不下：那样它的风险不会更新",
+    }
+}
 
 fn read_as_label(value: ReadAs) -> &'static str {
     match value {
@@ -99,6 +114,26 @@ pub(crate) fn summary(summary: &ReadAsSummary, batch: &str) -> String {
                 summary.first_column_only
             ));
         }
+        let holding = if summary.over_limit_holding > 0 {
+            format!(
+                "；其中 {} 份会让写着同一口令的别的资料也停住",
+                summary.over_limit_holding
+            )
+        } else {
+            String::new()
+        };
+        match (summary.over_limit, summary.over_limit_possible) {
+            (0, 0) => {}
+            (0, possible) => line(format!(
+                "{possible} 份可能太大、图谱放不下，那样它们的风险不会更新{holding}；算出来以后见 clairmap pipeline status，改回文本见逐条命令"
+            )),
+            (certain, 0) => line(format!(
+                "{certain} 份太大，图谱放不下，它们的风险不会更新{holding}；要改回文本见逐条命令"
+            )),
+            (certain, possible) => line(format!(
+                "{certain} 份太大，图谱放不下，它们的风险不会更新；另有 {possible} 份可能太大{holding}；要改回文本见逐条命令"
+            )),
+        }
         if summary.archive_txt_not_inherited > 0 {
             line(format!(
                 "压缩包里的 .txt 有 {} 条没有继承这次的指定，可逐份运行 clairmap doc reparse <文档ID> --read-as table --project {project}",
@@ -148,8 +183,23 @@ pub(crate) fn item(receipt: &ItemReadAs) -> String {
         (_, Some(reason::REPLACED)) => "后来又改了读法，现在不是这次指定的".to_string(),
         (_, Some(reason::NOT_TABLE)) => "按表格交给了解析，实际识别成别的格式".to_string(),
         (_, Some(reason::TABLE_BY_FILE_NAME)) => TABLE_BY_FILE_NAME.to_string(),
-        (_, Some(reason::READ_AS_TEXT)) => "内容早已在库里，仍按文本读".to_string(),
+        (_, Some(reason::READ_AS_TEXT)) => match receipt.over_limit {
+            Some(limit) => format!(
+                "内容早已在库里，仍按文本读；{}。仍要改按表格读",
+                over_limit(limit)
+            ),
+            None => "内容早已在库里，仍按文本读".to_string(),
+        },
         (outcome::INAPPLICABLE, _) => "读法选项对这个文件不起作用".to_string(),
+        _ if receipt.over_limit.is_some() => {
+            let first = if receipt.table_content == Some(TableContent::FirstColumnOnly) {
+                format!("{FIRST_COLUMN_ONLY}；")
+            } else {
+                String::new()
+            };
+            let limit = receipt.over_limit.map(over_limit).unwrap_or_default();
+            format!("{first}{limit}；要改回文本")
+        }
         (outcome::UNCHANGED, _) if state == Some("failed") => {
             "读法没有变化，上一代解析失败；要重试".to_string()
         }
@@ -213,6 +263,7 @@ pub(crate) fn run(receipt: &ParseRunReadAs) -> String {
         &document,
         &project,
     ));
+    out.push_str(&limit_hint(receipt.over_limit, &document, &project));
     out
 }
 
@@ -251,7 +302,21 @@ pub(crate) fn detail(detail: &DocReadAs, document: &str) -> String {
         &document,
         &safe_display(&detail.project),
     ));
+    out.push_str(&limit_hint(
+        detail.over_limit,
+        &document,
+        &safe_display(&detail.project),
+    ));
     out
+}
+
+fn limit_hint(limit: Option<OverLimit>, document: &str, project: &str) -> String {
+    limit.map_or_else(String::new, |limit| {
+        format!(
+            "提示：{}；要改回文本：clairmap doc reparse {document} --read-as auto --project {project}\n",
+            over_limit(limit)
+        )
+    })
 }
 
 fn content_hint(

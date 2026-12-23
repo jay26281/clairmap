@@ -74,6 +74,9 @@ export interface ReadAsSummary {
   replaced?: number;
   previous_failed?: number;
   first_column_only?: number;
+  over_limit?: number;
+  over_limit_possible?: number;
+  over_limit_holding?: number;
   archive_txt_not_inherited?: number;
   archives_pending?: number;
   /** 整批改回的命令行（含资料路径）。 */
@@ -199,6 +202,8 @@ export interface DocDetail {
     waiting?: string | null;
     table_content?: string | null;
     partial?: boolean;
+    /** 太大、图谱放不下（`certain` 为假是只能估）；`holds_others` 是写着同一口令的别的资料也会停住。 */
+    over_limit?: { certain: boolean; holds_others: boolean } | null;
   } | null;
   /** 这份资料是哪些笔记的哪个版本（10b，核心待补；同样的内容可能被几条笔记共用）。没有时界面从路由取。 */
   notes?: { note_id: string; version_id: string; state: "current" | "superseded" }[];

@@ -5,7 +5,7 @@
 //   按契约的形状给出逐步推进的进度、几种等待条件与失败项，用于先把面板、顶栏、检索与实体页的提示做完。
 // 两者都没有时没有来源：面板退回原来的写法（本窗口任务与最近批次），加一句“待核心更新”。
 
-import type { MessageKey } from "./i18n";
+import { t, type MessageKey } from "./i18n";
 import type { Outcome } from "./ipc";
 
 export type PipelineSegment = "parse" | "extract" | "graph" | "index" | "llm";
@@ -52,6 +52,38 @@ export interface SegmentStatus {
 export interface PipelineStatus {
   caught_up: boolean;
   segments: SegmentStatus[];
+  /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
+  unpublished?: UnpublishedHint;
+}
+
+export interface UnpublishedHint {
+  total: number;
+  /** 其中用户指定按表格读的，改回文本就能恢复。 */
+  tables: number;
+  /** 风险也跟着停住的别的资料数。 */
+  waiting_risk: number;
+  /** 文件名是资料里的文字，只经 SafeText 显示。 */
+  documents: { document_id: string; file_name?: string; reason: string; command?: string }[];
+}
+
+/** 上面这种资料的一句话（gui.md 第 6.16 节），各部分只在份数不为 0 时写；没有可写的为空。 */
+export function unpublishedText(hint: UnpublishedHint | undefined): string {
+  if (!hint) {
+    return "";
+  }
+  const count = (value: number): string => value.toLocaleString();
+  const rest = hint.total - hint.tables;
+  const parts: string[] = [];
+  if (hint.tables > 0) {
+    parts.push(t("unpublished.tables", { count: count(hint.tables) }));
+  }
+  if (rest > 0) {
+    parts.push(t("unpublished.rest", { count: count(rest) }));
+  }
+  if (hint.waiting_risk > 0) {
+    parts.push(t("unpublished.waiting", { count: count(hint.waiting_risk) }));
+  }
+  return parts.join("");
 }
 
 /**
@@ -148,6 +180,8 @@ export interface Overall {
    * 这时不写“处理中 N / N”，按段写在做什么。有段还有待办时为空。
    */
   upkeep: PipelineSegment[];
+  /** 没有活可做了，但有资料图谱放不下、风险停住（`unpublished`）：既不是处理中，也不是已全部处理完。没有时不带。 */
+  held?: boolean;
 }
 
 /** 风险段（核心 PR 144 起报的 `risk`）。 */
@@ -182,6 +216,10 @@ export function overall(status: PipelineStatus): Overall {
   }
   const busy = segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
   const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
+  const working = busy || upkeep.length > 0 || status.segments.some((segment) => isRisk(segment) && (segment.state === "queued" || segment.state === "running"));
+  if (status.unpublished && !status.caught_up && !working) {
+    return { done, total, failed, active: false, consent, upkeep, held: true };
+  }
   return { done, total, failed, active: !status.caught_up, consent, upkeep };
 }
 
@@ -206,7 +244,7 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   if (total.consent > 0) {
     return { key: "pipeline.consent", vars: { count: total.consent.toLocaleString() } };
   }
-  return { key: "pipeline.caught_up", vars: {} };
+  return { key: total.held ? "pipeline.held" : "pipeline.caught_up", vars: {} };
 }
 
 /** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`。 */

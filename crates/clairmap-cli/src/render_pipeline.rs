@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use clairmap_contracts::pipeline::{
     PipelineFailures, PipelineRetryResult, PipelineRun, PipelineSegment, PipelineStatus,
-    SegmentState, WaitCondition, WaitCount,
+    SegmentState, UnpublishedHint, WaitCondition, WaitCount,
 };
 use clairmap_core::text::safe_display;
 use serde_json::Value;
@@ -37,6 +37,32 @@ fn state(state: SegmentState) -> &'static str {
         SegmentState::Waiting => "等待条件",
         SegmentState::Disabled => "未启用",
         _ => "未知",
+    }
+}
+
+/// 图谱放不下新结果的资料：哪几份、连累几份、怎么改回来。流水线与风险清单共用。
+pub(super) fn unpublished(out: &mut String, hint: Option<&UnpublishedHint>) {
+    let Some(hint) = hint else {
+        return;
+    };
+    let _ = writeln!(out, "注意：{}", hint.message());
+    for item in &hint.documents {
+        let name = safe_display(item.file_name.as_deref().unwrap_or(&item.document_id));
+        let _ = match &item.command {
+            Some(command) => writeln!(
+                out,
+                "  {name}：改回原来的读法 {}，再运行 clairmap pipeline run",
+                safe_display(command)
+            ),
+            None => writeln!(
+                out,
+                "  {name}：原因见 clairmap pipeline failures --segment graph"
+            ),
+        };
+    }
+    let more = hint.total.saturating_sub(hint.documents.len() as u64);
+    if more != 0 {
+        let _ = writeln!(out, "  另有 {more} 份没有列出");
     }
 }
 
@@ -103,6 +129,7 @@ fn render_status(data: &Value) -> Option<String> {
         }
         waiting(&mut out, row.segment, &row.waiting);
     }
+    unpublished(&mut out, result.unpublished.as_ref());
     Some(out)
 }
 
@@ -132,6 +159,7 @@ pub(super) fn summary(run: &PipelineRun) -> String {
         }
         waiting(&mut out, row.segment, &row.waiting);
     }
+    unpublished(&mut out, run.unpublished.as_ref());
     for (flag, text) in [
         (run.budget_reached, "本次运行预算已到"),
         (run.yielded, "本次运行已让行"),

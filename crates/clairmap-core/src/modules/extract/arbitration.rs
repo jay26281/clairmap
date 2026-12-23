@@ -17,9 +17,20 @@ use crate::infra::ids::HmacIds;
 use crate::infra::jobs::{self, JobKind, TaskState};
 use crate::modules::parse;
 
-const MAX_DOCUMENT_ROWS: u32 = 20_000;
-const MAX_BLOCKS: u64 = 20_000;
+/// 一份资料发布进图谱的上限：内容块（表格一格算一块）与提及各不超过这么多。图谱、实体与导入回执都用这一个数。
+pub(crate) const DOCUMENT_LIMIT: u32 = 20_000;
+const MAX_DOCUMENT_ROWS: u32 = DOCUMENT_LIMIT;
+const MAX_BLOCKS: u64 = DOCUMENT_LIMIT as u64;
 const MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
+
+/// 当前提及是不是多到仲裁不做。
+pub(crate) fn exceeds_document_limit(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT count(*) FROM (SELECT 1 FROM ext_mention \
+         WHERE document_id=?1 AND deleted=0 LIMIT ?2)",
+        &[document.into(), (DOCUMENT_LIMIT + 1).into()],
+    )? > i64::from(DOCUMENT_LIMIT))
+}
 
 /// 已提交且与当前代次对应的派生结论；不是一份新的事实表。
 #[derive(Clone, PartialEq, Eq)]

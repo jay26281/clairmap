@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::ingest::{ImportItem, ImportReport, ReadAs};
 use clairmap_contracts::read_as::{
-    DocReadAs, ItemReadAs, ParseRunReadAs, ReadAsSummary, TableContent, no_command,
+    DocReadAs, ItemReadAs, OverLimit, ParseRunReadAs, ReadAsSummary, TableContent, no_command,
     outcome as shown, reason,
 };
 
@@ -17,6 +17,7 @@ use super::read_as::{self, outcome};
 use super::store::{self, read_as as columns};
 use crate::infra::db::{Query, SqlError};
 use crate::infra::jobs::TaskState;
+use crate::modules::graph;
 use crate::modules::parse::read_as::{self as readings, TaskReading};
 
 /// 按文件名认的压缩包，只用来回答“还有没有没展开完的”；真正的识别在 worker 里。
@@ -119,8 +120,9 @@ pub(crate) fn fill(
     let request = request_of(view, &batch)?;
     let requested = requested_of(request.as_ref());
     let documents = columns::batch_documents(view, &batch)?;
-    let facts = Facts::load(view, &documents)?;
+    let mut facts = Facts::load(view, &documents)?;
     let other = other_readings(view, &batch, requested)?;
+    facts.measure(view, requested, &other)?;
     if requested.is_none() && other.is_empty() {
         return Ok(());
     }
@@ -163,6 +165,8 @@ pub(crate) fn fill(
 /// 登记过处置的资料与它们关联（没有变化的取最近一代）的任务。
 struct Facts {
     outcomes: BTreeMap<String, Fact>,
+    /// 按表格读太大（或可能太大）的，按资料 ID。
+    limits: BTreeMap<String, OverLimit>,
 }
 
 struct Fact {
@@ -207,7 +211,76 @@ impl Facts {
                 },
             );
         }
-        Ok(Self { outcomes })
+        Ok(Self {
+            outcomes,
+            limits: BTreeMap::new(),
+        })
+    }
+
+    /// 算出按表格读的里面哪些图谱放不下。建议“改按表格读”的那些还没有按表格读过，也按大小估，免得劝人改出问题来。
+    fn measure(
+        &mut self,
+        view: &Query<'_>,
+        requested: Option<ReadAs>,
+        other: &BTreeMap<String, &'static str>,
+    ) -> Result<(), SqlError> {
+        let mut asked: BTreeMap<String, bool> = other
+            .iter()
+            .filter(|(_, why)| **why == reason::READ_AS_TEXT)
+            .map(|(document, _)| (document.clone(), false))
+            .collect();
+        if requested == Some(ReadAs::Table) {
+            for (document, fact) in &self.outcomes {
+                if let Some(parsed) = reads_table(fact.reading.as_ref(), fact.table) {
+                    asked.insert(document.clone(), parsed);
+                }
+            }
+        }
+        let ids: Vec<String> = asked.keys().cloned().collect();
+        for (document, bytes) in columns::large_sizes(view, &ids)? {
+            if let Some(found) = limit_of(view, &document, asked[&document], bytes)? {
+                self.limits.insert(document, found);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 要不要按表格估大小：已经读成表格的为真，等着按表格读的为假，别的不用。
+fn reads_table(reading: Option<&TaskReading>, chosen: bool) -> Option<bool> {
+    match progress(ReadAs::Table, reading, chosen) {
+        Progress::Applied => Some(true),
+        Progress::Waiting => Some(false),
+        Progress::NotTable | Progress::Replaced | Progress::Failed => None,
+    }
+}
+
+fn limit_of(
+    view: &Query<'_>,
+    document: &str,
+    parsed: bool,
+    bytes: u64,
+) -> Result<Option<OverLimit>, SqlError> {
+    Ok(
+        graph::over_limit(view, document, parsed, bytes)?.map(|found| OverLimit {
+            certain: found.certain,
+            holds_others: found.holds_others,
+        }),
+    )
+}
+
+/// 一份资料按表格读放不放得下；`parsed` 的意思同 [`reads_table`]。
+fn document_limit(
+    view: &Query<'_>,
+    document: &str,
+    parsed: Option<bool>,
+) -> Result<Option<OverLimit>, SqlError> {
+    let Some(parsed) = parsed else {
+        return Ok(None);
+    };
+    match columns::large_sizes(view, &[document.to_string()])?.remove(document) {
+        Some(bytes) => limit_of(view, document, parsed, bytes),
+        None => Ok(None),
     }
 }
 
@@ -293,6 +366,17 @@ fn summary(
             outcome::CONFLICT => out.conflicts += 1,
             _ => {}
         }
+    }
+    for (document, limit) in &facts.limits {
+        if !facts.outcomes.contains_key(document) || other.contains_key(document) {
+            continue;
+        }
+        if limit.certain {
+            out.over_limit += 1;
+        } else {
+            out.over_limit_possible += 1;
+        }
+        out.over_limit_holding += u64::from(limit.holds_others);
     }
     out.inapplicable = columns::inapplicable_documents(view, batch)?;
     if requested == ReadAs::Table {
@@ -385,6 +469,7 @@ fn item_receipt(
         state: None,
         table_content: None,
         partial: false,
+        over_limit: facts.limits.get(document).copied(),
         command: None,
         command_unavailable: None,
     };
@@ -464,6 +549,9 @@ fn item_receipt(
                 }
             }
         },
+    }
+    if receipt.over_limit.is_some() && receipt.command.is_none() && revise.is_none() {
+        revise = Some(ReadAs::Auto);
     }
     if let Some(read_as) = revise {
         receipt.command = commands.revise(read_as)?;
@@ -574,6 +662,11 @@ pub(crate) fn document(
     };
     let applied = current.as_ref().is_some_and(readings::Published::is_table);
     let by_file_name = table && read_as::natural_table(view, document)?.is_some();
+    let reads = if applied && wanted {
+        Some(true)
+    } else {
+        (wanted && waiting.is_some()).then_some(false)
+    };
     Ok(Some(DocReadAs {
         project: project.to_string(),
         eligible: read_as::eligible(view, document)?,
@@ -583,6 +676,7 @@ pub(crate) fn document(
         generation: current.as_ref().map(|current| current.generation),
         table_content: current.as_ref().and_then(|current| current.content),
         partial: applied && current.as_ref().is_some_and(|current| current.partial),
+        over_limit: document_limit(view, document, reads)?,
         waiting,
     }))
 }
@@ -609,6 +703,7 @@ pub(crate) fn reparse_receipt(
         detected: None,
         table_content: None,
         partial: false,
+        over_limit: None,
     };
     let reading = readings::of_generation(view, document, generation)?;
     if requested == Some(ReadAs::Table) && read_as::natural_table(view, document)?.is_some() {
@@ -621,6 +716,10 @@ pub(crate) fn reparse_receipt(
             Progress::NotTable => receipt.reason = Some(reason::NOT_TABLE.to_string()),
             Progress::Replaced => receipt.reason = Some(reason::REPLACED.to_string()),
             Progress::Waiting | Progress::Failed => {}
+        }
+        if requested == ReadAs::Table {
+            receipt.over_limit =
+                document_limit(view, document, reads_table(reading.as_ref(), chosen))?;
         }
     }
     if let Some(reading) = reading {

@@ -18,7 +18,7 @@ use crate::infra::db::{Query, Row, SqlError, Tx, enum_text, hex_lower, parse_enu
 use crate::infra::ids::HmacIds;
 use crate::modules::extract::{self, GraphMention};
 
-const MAX_DOCUMENT_MENTIONS: usize = 20_000;
+const MAX_DOCUMENT_MENTIONS: usize = extract::DOCUMENT_LIMIT as usize;
 const MAX_AFFECTED: usize = 40_000;
 const MAX_WORK_SUPPORTS: usize = 160_000;
 const DIRECT: &str = "direct";

@@ -1331,6 +1331,7 @@ fn doc_reparse(
                 detected: None,
                 table_content: None,
                 partial: false,
+                over_limit: None,
             });
         }
         return Ok(reply);

@@ -122,7 +122,7 @@ pub(crate) use self::fault::{Effect, Fault, FaultPlan};
 pub(crate) use self::parse_input::{
     DocumentOrigin, ParseInput, document_origin, extension_of, parse_input, retained_input,
 };
-pub(crate) use self::read_as::{Reparse, TABLE_HINT, reads_as_table, reparse};
+pub(crate) use self::read_as::{Reparse, TABLE_HINT, reads_as_table, reparse, revertible};
 /// HLC → RFC 3339 文本（处理链与导入报告同一写法；解析模块用）。
 #[allow(unused_imports)]
 pub(crate) use self::report::{navigation_batch_starts, rfc3339_hlc};

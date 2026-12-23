@@ -100,7 +100,9 @@ pub(crate) use self::graph_read::{
 };
 
 #[allow(unused_imports, reason = "9b 消费派生结果；不提前注册图谱命令")]
-pub(crate) use self::arbitration::{ArbitrationSnapshot, arbitrate_document};
+pub(crate) use self::arbitration::{
+    ArbitrationSnapshot, DOCUMENT_LIMIT, arbitrate_document, exceeds_document_limit,
+};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::classify::{CompileCheck, SandboxEnv, after_extract, compile_check, drain};
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]

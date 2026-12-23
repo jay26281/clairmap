@@ -6,7 +6,7 @@
 //! - 任务已经在运行：输入规格可能已经取走，不改选择，报冲突；
 //! - 其余：存下选择并在同一事务里排新的一代。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::ingest::ReadAs;
 
@@ -48,6 +48,23 @@ pub(crate) fn eligible(view: &Query<'_>, document: &str) -> Result<bool, SqlErro
 /// 这份资料现在是不是按用户指定读成表格。
 pub(crate) fn reads_as_table(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
     Ok(columns::chosen_table(view, document)? && choice_applies(view, document)?)
+}
+
+/// 里面哪些现在按用户指定读成表格、又能用 `doc reparse --read-as auto` 改回来。
+pub(crate) fn revertible(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<BTreeSet<String>, SqlError> {
+    if documents.is_empty() || !crate::infra::db::has_migration(view, "ing", 5)? {
+        return Ok(BTreeSet::new());
+    }
+    let mut out = BTreeSet::new();
+    for document in columns::chosen_among(view, documents)? {
+        if choice_applies(view, &document)? && eligible(view, &document)? {
+            out.insert(document);
+        }
+    }
+    Ok(out)
 }
 
 /// 最早出处已经是 CSV 或 TSV 的，沿用原读法，指定不起作用。

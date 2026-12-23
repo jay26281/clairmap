@@ -1,5 +1,7 @@
 //! 用户指定的读取方式（D201）在 `ing_document` 与 `ing_item` 里的列（迁移 0005）。
 
+use std::collections::BTreeMap;
+
 use clairmap_contracts::ingest::{ReadAs, codes::method};
 
 use super::to_u64;
@@ -15,6 +17,41 @@ pub(crate) fn chosen_table(view: &Query<'_>, document: &str) -> Result<bool, Sql
          WHERE document_id = ?1 AND deleted = 0 AND read_as = ?2)",
         &[document.into(), ReadAs::Table.as_str().into()],
     )? == 1)
+}
+
+/// 里面存着 `table` 的资料。
+pub(crate) fn chosen_among(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<Vec<String>, SqlError> {
+    let ids = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT d.document_id FROM json_each(?1) j CROSS JOIN ing_document d \
+           ON d.document_id = j.value WHERE d.deleted = 0 AND d.read_as = ?2",
+        &[ids.as_str().into(), ReadAs::Table.as_str().into()],
+        |row| row.get_text(0),
+    )
+}
+
+/// 各资料的字节数，只取图谱可能放不下的。
+pub(crate) fn large_sizes(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<BTreeMap<String, u64>, SqlError> {
+    if documents.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let ids = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    Ok(view
+        .query_all(
+            "SELECT d.document_id, d.size FROM json_each(?1) j CROSS JOIN ing_document d \
+               ON d.document_id = j.value WHERE d.deleted = 0",
+            &[ids.as_str().into()],
+            |row| Ok((row.get_text(0)?, to_u64(row.get_i64(1)?))),
+        )?
+        .into_iter()
+        .filter(|(_, size)| crate::modules::graph::may_exceed(*size))
+        .collect())
 }
 
 /// 存下选择：`table` 写入，`auto` 写回 NULL。
