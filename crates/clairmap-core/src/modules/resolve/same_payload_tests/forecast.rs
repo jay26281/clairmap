@@ -880,19 +880,25 @@ fn merged_with_recognized(kind: EntityType, ocr: bool) -> (World, String) {
     };
     let lines = if person {
         vec![
-            line(NAMES[0], "13800138001", ocr),
+            line(NAMES[0], "13800138001", false),
             line(NAMES[0], "", false),
         ]
     } else {
         // 第三个不在词典里，只有模型认出表头才有；第一个写在备注里，只有词典认得。
-        vec![line(HOSTS[2], "正常", false), line(HOSTS[0], "", false)]
+        // 识别读出来的字规则不自动认成实体，只有表头这一路。
+        vec![line(HOSTS[2], "正常", ocr), line(HOSTS[0], "", false)]
     };
     world.import(0, lines, true);
     world.publish();
     let auto = world.alive();
     assert_eq!(auto.len(), 1, "自动认出一个");
     let mut mentions = world.mentions(0);
-    mentions.retain(|m| m.raw == if person { NAMES[0] } else { HOSTS[0] });
+    let shown = ok(&world.engine, "entity.show", json!({"id":auto[0]}));
+    let own = shown["evidence"].as_array().unwrap();
+    mentions.retain(|m| {
+        m.raw == if person { NAMES[0] } else { HOSTS[0] }
+            && own.iter().all(|e| e["mention_id"] != m.id.as_str())
+    });
     let created = mentions
         .iter()
         .find_map(|m| world.attempt("entity.create", json!({"mention":m.id})))
@@ -996,7 +1002,7 @@ fn ext_010_model_recognized_person_is_gone_until_the_model_reruns() {
 /// 识别从开到关：靠识别读出来的字认出的，不能指望再认出来。
 #[test]
 fn ext_010_ocr_turned_off_loses_a_person_recognized_from_a_picture() {
-    let (mut world, whole) = merged_with_recognized(EntityType::Person, true);
+    let (mut world, whole) = merged_with_recognized(EntityType::Host, true);
     let on = held(&world, json!({}));
     world.ocr = false;
     crate::commands::set_test_ocr(false);

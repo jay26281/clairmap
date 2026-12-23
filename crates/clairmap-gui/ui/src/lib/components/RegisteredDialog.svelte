@@ -110,7 +110,7 @@
   <ErrorBox {error} />
   {#if held}
     <p>{t("registered.held", { documents: held.documents, entities: held.entities })}</p>
-    {#if held.documents > 1 && (held.retired !== undefined || held.possible !== undefined)}<p>{t("registered.held.together", { retired: held.retired, possible: held.possible ?? 0 })}</p>{/if}
+    {#if held.documents > 1 && (held.retired !== undefined || held.possible !== undefined)}<p>{t("registered.held.together", { retired: held.retired ?? 0, possible: held.possible ?? 0 })}</p>{/if}
     {#if held.reason === "ocr_unavailable"}<p>{t("registered.no_model")}</p>{/if}
     {#each held.items as item (item.document_id)}
       <div class="box">
