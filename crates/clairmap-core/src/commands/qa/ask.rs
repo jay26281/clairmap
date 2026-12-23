@@ -894,7 +894,8 @@ impl PromptHistory {
         // 停止或失败的轮没有交付答案，保留当时的上下文边界，但无需依赖废弃的尝试结果。
         if let Some(previous) = previous.filter(|old| old.turn.status == QaTurnStatus::Completed) {
             let sources = decode_sources(previous)?;
-            check(tools, &sources, history_deadline, stop).map_err(error)?;
+            check(tools, &sources, history_deadline, stop)
+                .map_err(|reason| retry_error(session, &sources, reason))?;
         }
         let mut about_hint = None;
         if let Some(about) = turn.about.as_ref() {
@@ -1002,9 +1003,11 @@ impl PromptHistory {
             let windows =
                 match tools.history_windows(&requested, history_deadline, Arc::clone(stop)) {
                     Ok(Some(windows)) => windows,
-                    Ok(None) if previous.is_some() => return Err(error(QaReason::SourceChanged)),
+                    Ok(None) if previous.is_some() => {
+                        return Err(retry_error(session, &sources, QaReason::SourceChanged));
+                    }
                     Err(failure) if previous.is_some() => {
-                        return Err(error(proof_reason(&failure)));
+                        return Err(retry_error(session, &sources, proof_reason(&failure)));
                     }
                     _ => {
                         push_gap(&mut result.gaps, QaGap::ContextTruncated);
@@ -1242,6 +1245,37 @@ fn class(reason: QaReason) -> &'static str {
         QaReason::ModelUnavailable => "model_unavailable",
         QaReason::ModelFailed => "model_failed",
         QaReason::InvalidOutput => "invalid_output",
+    }
+}
+
+/// 重试要读的依赖复核不过时：其中有资料已经注销就直说，别的原因照旧。
+fn retry_error(session: &ProjectSession, sources: &[Source], reason: QaReason) -> CommandError {
+    if reason != QaReason::SourceChanged {
+        return error(reason);
+    }
+    let retired = session.db.read(|view| {
+        for source in sources {
+            let proof = &source.proof;
+            let anchors = proof.location.iter().chain(&proof.row_locations);
+            let whole =
+                (proof.source_type == QaSourceKind::Document).then_some(proof.object_id.as_str());
+            for document in anchors.map(document_of).chain(whole) {
+                if ingest::document_visibility(view, document)?
+                    == Some(ingest::DocumentVisibility::Deleted)
+                {
+                    return Ok::<_, SqlError>(true);
+                }
+            }
+        }
+        Ok(false)
+    });
+    match retired {
+        Ok(true) => CommandError::new(
+            ErrorCode::Conflict,
+            "这段对话里有一份资料已注销，这一轮不能重试。请重新问一遍。",
+        ),
+        Ok(false) => error(reason),
+        Err(failure) => storage(failure),
     }
 }
 

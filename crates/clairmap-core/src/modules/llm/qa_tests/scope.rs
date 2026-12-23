@@ -8,6 +8,7 @@ use clairmap_contracts::ir::BlockKind;
 use super::accuracy::{import, publish};
 use super::*;
 use crate::commands::qa_tools::{Proof, Tools};
+use crate::modules::ingest::{DocumentVisibility, test_support::write_tx, visibility_fixture};
 use crate::test_support::ReadDeadline;
 
 /// 两份资料各自独有的原文。检索词两份都命中，模型因此能从工具结果里拿到另一份的句柄。
@@ -1068,6 +1069,109 @@ fn retire(pair: &Pair, document: &str) {
     );
 }
 
+fn retry(pair: &Pair, turn: &Value) -> crate::CommandError {
+    ReadDeadline::Unbounded
+        .with(|| {
+            pair.engine.run_command(
+                "qa.ask",
+                json!({"conversation_id":pair.conversation,"retry_of":turn["turn_id"]}),
+            )
+        })
+        .expect_err("重试应被拒")
+}
+
+/// 重试被拒；原回答还在、没有多出一轮；同一段对话接着问乙照常能答，甲的原文不再发出去。
+/// 返回拒绝时给的话。
+fn refused_retry(pair: &Pair, turn: &Value, turns: usize) -> String {
+    let refused = retry(pair, turn);
+    // 不落新的一轮，也就没有另外的原因代码：错误码是 CONFLICT，退出码 4。
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert_eq!(refused.code.exit_code(), 4);
+    let shown = command(
+        &pair.engine,
+        "qa.show",
+        json!({"conversation_id":pair.conversation}),
+    );
+    let shown = shown["turns"].as_array().unwrap();
+    assert_eq!(shown.len(), turns);
+    let kept = shown
+        .iter()
+        .find(|item| item["turn_id"] == turn["turn_id"])
+        .unwrap();
+    assert_eq!(kept["answer"], turn["answer"]);
+    assert_eq!(kept["citations"][0]["state"], "exact");
+    let (next, requests) = pair.ask(
+        None,
+        Script {
+            tool: show(&pair.second),
+            cite: vec![NEWER],
+        },
+    );
+    assert_eq!(texts(&next), [format!("事实：{NEWER}")]);
+    assert_eq!(cited_documents(&next), std::slice::from_ref(&pair.second));
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.to_string().contains(OLDEST))
+    );
+    refused.message
+}
+
+const RETIRED_RETRY: &str = "这段对话里有一份资料已注销，这一轮不能重试。请重新问一遍。";
+
+/// 问题长到规划放不下两轮历史：裁历史的两种做法下，下面几样都要成立。
+#[test]
+fn llm_007_qa_refused_retry_keeps_the_answer_and_new_questions_still_work() {
+    let pair = long_pair(900);
+    let first_request = cite_one(&pair, &pair.first, OLDEST);
+    let second_request = cite_one(&pair, &pair.second, NEWER);
+    let history = history_size(&second_request);
+    let question = question_with_slack(&first_request, history * 3 / 2);
+    let (turn, _) = pair.ask_question(
+        &question,
+        None,
+        Script {
+            tool: None,
+            cite: vec![NEWER],
+        },
+    );
+    assert_eq!(texts(&turn), [format!("事实：{NEWER}")]);
+    retire(&pair, &pair.first);
+    refused_retry(&pair, &turn, 3);
+}
+
+#[test]
+fn llm_007_qa_retry_says_retired_only_when_a_source_was_retired() {
+    for retired in [true, false] {
+        let pair = Pair::new(2);
+        let (turn, _) = pair.ask(
+            None,
+            Script {
+                tool: show(&pair.first),
+                cite: vec![FIRST],
+            },
+        );
+        if retired {
+            retire(&pair, &pair.first);
+        } else {
+            // 别的原因让来源不可用（这里是退出当前版本）：话照旧。
+            write_tx(&pair.project.session, |tx| {
+                visibility_fixture(tx, &pair.first, DocumentVisibility::History)
+            });
+        }
+        let refused = retry(&pair, &turn);
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert_eq!(
+            refused.message,
+            if retired {
+                RETIRED_RETRY
+            } else {
+                "问答来源已变化，请另提新问题"
+            }
+        );
+    }
+}
+
 #[test]
 fn llm_007_qa_oversized_answer_drops_the_oldest_history() {
     let mut pair = long_pair(1650);
@@ -1148,6 +1252,8 @@ fn llm_007_qa_oversized_answer_drops_the_oldest_history() {
     assert!(still_usable(&pair, &turn));
     retire(&pair, &pair.first);
     assert!(still_usable(&pair, &turn));
+    // 重试要重读被裁掉的最早一轮，仍会被拒。
+    assert_eq!(refused_retry(&pair, &turn, 3), RETIRED_RETRY);
 }
 
 #[test]
