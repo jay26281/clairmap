@@ -395,6 +395,36 @@
         }
       ]
     },
+    "OverLimit": {
+      "additionalProperties": false,
+      "description": "图谱放不下按表格读的这份资料：它的风险不会更新。",
+      "properties": {
+        "certain": {
+          "description": "已经算出来确实超过；为假时还没读完或没抽取完，只是可能超过。",
+          "type": "boolean"
+        },
+        "holds_others": {
+          "description": "它以前发布过：写着同一口令等内容的别的资料，风险也会停住，直到它改回来。",
+          "type": "boolean"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitTable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "拆成几份就放得下；拆了没用的、说不准的省略。"
+        }
+      },
+      "required": [
+        "certain",
+        "holds_others"
+      ],
+      "type": "object"
+    },
     "ParseEstimate": {
       "additionalProperties": false,
       "description": "一次消费运行的耗时估算（[`ParseSummary::estimate`]，ADR-0036 D62 第 3 点）。只有有界整数与枚举。",
@@ -431,6 +461,105 @@
         "confirm_minutes",
         "basis",
         "long_trees"
+      ],
+      "type": "object"
+    },
+    "ParseRunReadAs": {
+      "description": "`doc reparse` 的读法回执（`cli.parse-run` 的 `read_as`）。",
+      "properties": {
+        "applied": {
+          "description": "目标代次已经按这次明写的读法解析完成。",
+          "type": "boolean"
+        },
+        "detected": {
+          "description": "实际解析成的格式（untrusted）。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "document_id": {
+          "description": "目标文档。",
+          "type": "string"
+        },
+        "generation": {
+          "description": "目标代次。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "over_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "太大、图谱放不下（或可能放不下）时出现。"
+        },
+        "partial": {
+          "description": "结果被截断，单元格情况只针对已解析的部分。",
+          "type": "boolean"
+        },
+        "project": {
+          "description": "所在项目的 ID，给要照抄的命令用。",
+          "type": "string"
+        },
+        "reason": {
+          "description": "没有按要求读的固定原因：`replaced`、`not_table` 或 `table_by_file_name`。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registered": {
+          "description": "任务（与明写的选择）已登记。",
+          "type": "boolean"
+        },
+        "requested": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadAs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "这次明写的读法。"
+        },
+        "reused": {
+          "description": "沿用了还没认领的原任务，没有新建一代。",
+          "type": "boolean"
+        },
+        "state": {
+          "description": "目标代次的任务状态。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "table_content": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableContent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "单元格情况。"
+        }
+      },
+      "required": [
+        "project",
+        "document_id",
+        "registered"
       ],
       "type": "object"
     },
@@ -493,6 +622,17 @@
             "$ref": "#/$defs/SegmentRun"
           },
           "type": "array"
+        },
+        "unpublished": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnpublishedHint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "同 `pipeline status` 的 `unpublished`。"
         },
         "yielded": {
           "description": "因调用方的让行信号在批边界收尾（界面前台命令优先）。",
@@ -561,6 +701,21 @@
         {
           "const": "key",
           "description": "密钥目录。",
+          "type": "string"
+        }
+      ]
+    },
+    "ReadAs": {
+      "description": "用户指定的读取方式（D201）：`import`、`doc reparse` 与 MCP 的小文件上传共用这一处定义。\n\n省略不等于 `auto`：省略沿用资料已存的选择，`auto` 撤回它。",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "撤回指定，按最早出处的扩展名读。",
+          "type": "string"
+        },
+        {
+          "const": "table",
+          "description": "`.txt` 与无扩展名的文件按制表符分隔的表格（TSV）读。",
           "type": "string"
         }
       ]
@@ -653,6 +808,143 @@
           "type": "string"
         }
       ]
+    },
+    "SplitTable": {
+      "additionalProperties": false,
+      "description": "太大的表怎么拆。",
+      "properties": {
+        "cells": {
+          "description": "一份资料最多放得下的单元格数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "columns": {
+          "description": "这份表有几列；还没读完时省略。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rows": {
+          "description": "按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cells"
+      ],
+      "type": "object"
+    },
+    "TableContent": {
+      "description": "按表格读完之后，有内容的单元格落在哪里。只在用户指定且实际读成 TSV 的代次上有。",
+      "oneOf": [
+        {
+          "const": "first_column_only",
+          "description": "只有第一列有内容：多半不是表格，口令、私钥可能认不出。",
+          "type": "string"
+        },
+        {
+          "const": "other_columns",
+          "description": "其他列也有内容。",
+          "type": "string"
+        },
+        {
+          "const": "empty",
+          "description": "没有非空单元格（空文件、全空表）。",
+          "type": "string"
+        }
+      ]
+    },
+    "UnpublishedDocument": {
+      "additionalProperties": false,
+      "description": "图谱放不下新结果的一份资料。",
+      "properties": {
+        "command": {
+          "description": "改回来的完整命令；不是因为指定了读法的没有。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "file_name": {
+          "description": "首次出处的文件名（untrusted）；没有时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "reason": {
+          "description": "原因代码，与 `pipeline failures --segment graph` 的相同。",
+          "type": "string"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitTable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "按表格读的太大时怎么拆；拆了没用的省略。"
+        }
+      },
+      "required": [
+        "document_id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "UnpublishedHint": {
+      "additionalProperties": false,
+      "description": "图谱放不下新结果的资料：它们自己的风险停在上一次，写着同一口令等内容的别的资料也跟着停住，直到改回来。",
+      "properties": {
+        "documents": {
+          "description": "是哪几份，至多 [`UnpublishedHint::LISTED`] 份，能改回来的在前。",
+          "items": {
+            "$ref": "#/$defs/UnpublishedDocument"
+          },
+          "type": "array"
+        },
+        "tables": {
+          "description": "其中用户指定按表格读的，改回原来的读法就能恢复。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "这样的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting_risk": {
+          "description": "写着同一口令等内容、风险也跟着停住的别的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "tables",
+        "waiting_risk",
+        "documents"
+      ],
+      "type": "object"
     },
     "WaitCondition": {
       "description": "等待条件：不算失败，等人或等环境（第 18.3 节）。",
@@ -859,6 +1151,17 @@
         }
       ],
       "description": "本次命令接续流水线的各段摘要。"
+    },
+    "read_as": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ParseRunReadAs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "`doc reparse` 的读法回执（D201）；其他命令没有。"
     },
     "redirected": {
       "description": "结果为 `redirected` 的尝试数。",

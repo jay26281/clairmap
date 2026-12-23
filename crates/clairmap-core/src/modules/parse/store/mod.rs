@@ -24,6 +24,7 @@ pub(super) use self::passwords::{
     insert_password, list_passwords, mark_password_success, touch_password,
 };
 
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use clairmap_contracts::ir::{
@@ -321,6 +322,132 @@ pub(crate) fn insert_result(tx: &mut Tx<'_>, result: &NewResult<'_>) -> Result<(
         &params,
     )?;
     Ok(())
+}
+
+/// 写成功代次的读法摘要（D201；与结果行同一事务）。
+pub(super) fn set_read_as(
+    tx: &mut Tx<'_>,
+    document: &str,
+    generation: u32,
+    table: bool,
+    from: Option<u32>,
+    content: Option<&str>,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE prs_result SET read_as = ?3, read_as_from_generation = ?4, \
+         read_as_table_content = ?5 WHERE document_id = ?1 AND generation = ?2",
+        &[
+            Param::from(document),
+            Param::from(i64::from(generation)),
+            Param::from(table.then_some("table")),
+            Param::from(from.map(i64::from)),
+            Param::from(content),
+        ],
+    )?;
+    Ok(())
+}
+
+/// 本代读法的起始代次：与将被取代的成功代次同读法时沿用它的值，不同时是本代。等口令的结果行也是 `current`，但它没有
+/// 切换读法，跳过。注销过的没有生效代次，与注销前最后成功的一代比。没有上一个成功代次时，指定过读法的从本代算起，默认读法不设边界。
+pub(super) fn read_as_boundary(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+    table: bool,
+) -> Result<Option<u32>, SqlError> {
+    let previous = view.query_opt(
+        "SELECT read_as IS NOT NULL, read_as_from_generation FROM prs_result \
+         WHERE document_id = ?1 AND generation < ?2 AND state IN ('current', 'superseded') \
+           AND parser_id IS NOT NULL \
+           AND (quality IS NULL OR instr(quality, '\"password_required\"') = 0) \
+         ORDER BY state = 'current' DESC, generation DESC LIMIT 1",
+        &[Param::from(document), Param::from(i64::from(generation))],
+        |row| Ok((row.get_i64(0)? != 0, row.get_opt_i64(1)?.map(to_u32))),
+    )?;
+    Ok(match previous {
+        Some((same, from)) if same == table => from,
+        Some(_) => Some(generation),
+        None => table.then_some(generation),
+    })
+}
+
+const READING_COLUMNS: &str = "document_id, generation, read_as IS NOT NULL, detected, \
+     read_as_table_content, quality, omitted_blocks";
+
+fn reading_row(row: &Row<'_>) -> Result<(String, super::read_as::Published), SqlError> {
+    let quality = row.get_opt_text(5)?;
+    Ok((
+        row.get_text(0)?,
+        super::read_as::Published {
+            generation: to_u32(row.get_i64(1)?),
+            table: row.get_i64(2)? != 0,
+            detected: row.get_opt_text(3)?,
+            content: super::read_as::content_of(row.get_opt_text(4)?),
+            partial: super::read_as::is_partial(quality.as_deref(), row.get_i64(6)?),
+        },
+    ))
+}
+
+/// 各（文档，代次）的读法摘要；旧代让位之后摘要行还在，照样读得到。
+pub(super) fn published_readings(
+    view: &Query<'_>,
+    generations: &[(&str, u32)],
+) -> Result<BTreeMap<(String, u32), super::read_as::Published>, SqlError> {
+    let mut out = BTreeMap::new();
+    for chunk in generations.chunks(500) {
+        let keys = serde_json::to_string(chunk).map_err(|_| SqlError::row_shape(0))?;
+        let rows = view.query_all(
+            &format!(
+                "SELECT {READING_COLUMNS} FROM json_each(?1) j CROSS JOIN prs_result \
+                 ON document_id = json_extract(j.value, '$[0]') \
+                 AND generation = json_extract(j.value, '$[1]')"
+            ),
+            &[keys.as_str().into()],
+            reading_row,
+        )?;
+        out.extend(
+            rows.into_iter()
+                .map(|(document, row)| ((document, row.generation), row)),
+        );
+    }
+    Ok(out)
+}
+
+/// 当前生效的结果记着的读法起始代次。
+pub(super) fn current_read_as_from(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Option<u32>, SqlError> {
+    Ok(view
+        .query_opt(
+            "SELECT read_as_from_generation FROM prs_result \
+             WHERE document_id = ?1 AND state = 'current' \
+               AND (quality IS NULL OR instr(quality, '\"password_required\"') = 0) \
+             ORDER BY generation DESC LIMIT 1",
+            &[document.into()],
+            |row| row.get_opt_i64(0),
+        )?
+        .flatten()
+        .map(to_u32))
+}
+
+/// 当前生效的结果的读法摘要；等口令的行也是 `current`，但不是成功的结果，跳过。
+pub(super) fn current_reading(
+    view: &Query<'_>,
+    document: &str,
+) -> Result<Option<super::read_as::Published>, SqlError> {
+    Ok(view
+        .query_opt(
+            &format!(
+                "SELECT {READING_COLUMNS} FROM prs_result \
+                 WHERE document_id = ?1 AND state = 'current' \
+                   AND (quality IS NULL OR instr(quality, '\"password_required\"') = 0) \
+                 ORDER BY generation DESC LIMIT 1"
+            ),
+            &[document.into()],
+            reading_row,
+        )?
+        .map(|(_, reading)| reading))
 }
 
 pub(super) fn retire_document(tx: &mut Tx<'_>, document: &str) -> Result<(), SqlError> {

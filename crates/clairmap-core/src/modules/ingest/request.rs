@@ -28,7 +28,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use clairmap_contracts::config::ImportConfig;
-use clairmap_contracts::ingest::{DuplicatePolicy, ImportParams, codes};
+use clairmap_contracts::ingest::{DuplicatePolicy, ImportParams, ReadAs, codes};
 use clairmap_platform::location;
 use clairmap_platform::source::{self, EntryKind, FileId, ResolvedRoot};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
@@ -543,6 +543,9 @@ struct CanonicalRequest<'a> {
     /// `--no-streams`（ADR-0036 D67）：只在为真时写出，缺省请求的规范化 JSON 与切片 5 之前相同（中断的旧批次仍能续导）。
     #[serde(skip_serializing_if = "is_false")]
     no_streams: bool,
+    /// `--read-as`（D201）：只在明写时写出，省略时规范化 JSON 与从前逐字节相同（中断的旧批次仍能续导）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read_as: Option<&'static str>,
 }
 
 #[allow(
@@ -575,6 +578,7 @@ pub(crate) struct ImportSpec {
     pub(crate) fresh: bool,
     /// 收入 NTFS 备用数据流（没有 `--no-streams`，ADR-0036 D67）。
     pub(crate) streams: bool,
+    read_as: Option<ReadAs>,
     /// 报告里每种状态最多列出的条目数。
     pub(crate) max_items: u32,
     /// 并行读取线程数。
@@ -771,6 +775,7 @@ impl ImportSpec {
             cross_mounts: params.cross_mounts,
             on_duplicate: super::content::duplicate_policy_text(on_duplicate),
             no_streams: params.no_streams,
+            read_as: params.read_as.map(ReadAs::as_str),
         })
         .map_err(|_| IngestError::Integrity {
             reason: "规范化请求无法序列化",
@@ -785,6 +790,7 @@ impl ImportSpec {
             on_duplicate,
             fresh: params.fresh,
             streams: !params.no_streams,
+            read_as: params.read_as,
             max_items,
             io_threads: effective_io_threads(config.io_threads, available),
             limits: Limits::new(max_files),
@@ -870,6 +876,7 @@ impl ImportSpec {
             batch_source: self.batch_source,
             fresh: self.fresh,
             streams: self.streams && allowed.is_none(),
+            read_as: self.read_as,
             scoped: allowed.is_some(),
             max_items: self.max_items,
             io_threads: self.io_threads,
@@ -1011,6 +1018,8 @@ pub(crate) struct ImportPlan {
     pub(crate) fresh: bool,
     /// 收入 NTFS 备用数据流（没有 `--no-streams`，ADR-0036 D67；非 Windows 上没有流，开关无效果）。
     pub(crate) streams: bool,
+    /// 用户指定的读法（D201）；没有给为 `None`，不动资料已存的选择。
+    pub(crate) read_as: Option<ReadAs>,
     /// 对 MCP 逐次验证源路径，不读取备用数据流。
     pub(crate) scoped: bool,
     /// 报告里每种状态最多列出的条目数。

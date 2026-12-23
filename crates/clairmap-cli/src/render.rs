@@ -1374,10 +1374,14 @@ fn item_line(item: &ImportItem) -> String {
         }
         _ => item.reason.as_deref().map(reason_label).unwrap_or_default(),
     };
-    if detail.is_empty() {
+    let line = if detail.is_empty() {
         format!("  {kind}{path}\n")
     } else {
         format!("  {kind}{path}  {detail}\n")
+    };
+    match &item.read_as {
+        Some(read_as) => line + &crate::render_read_as::item(read_as),
+        None => line,
     }
 }
 
@@ -1476,6 +1480,12 @@ fn import_report(report: &ImportReport) -> String {
     }
     for limit in &report.limits_hit {
         text.push_str(&format!("命中限额：{}\n", limit_label(limit)));
+    }
+    if let Some(read_as) = &report.read_as {
+        text.push_str(&crate::render_read_as::summary(
+            read_as,
+            &report.batch.batch_id,
+        ));
     }
     let sections = [
         (codes::status::IMPORTED, "新增"),
@@ -1768,6 +1778,12 @@ fn doc_show(detail: &DocumentDetail, content_requested: bool) -> String {
             }
         }
     }
+    if let Some(read_as) = &detail.read_as {
+        text.push_str(&crate::render_read_as::detail(
+            read_as,
+            &document.document_id,
+        ));
+    }
     // 抽取一节（ADR-0039 D99 第 1 点）：从没排过抽取任务时没有。
     if let Some(extraction) = &detail.extraction {
         text.push_str(&doc::extraction(extraction));
@@ -1979,6 +1995,9 @@ fn product_location_label(location: ProductLocation) -> &'static str {
 ///   有失败时一行失败原因的计数；因 `--limit` 停下且队列不空时提醒再运行一次。
 fn parse_summary(summary: &ParseSummary) -> String {
     let mut out = String::new();
+    if let Some(read_as) = &summary.read_as {
+        out.push_str(&crate::render_read_as::run(read_as));
+    }
     if summary.parse_unavailable {
         out.push_str(&format!(
             "解析没有开始（{}）：沙箱不可用，任务留在队列里（运行 clairmap doctor 查看原因与修复建议）\n",

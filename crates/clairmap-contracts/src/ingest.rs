@@ -273,6 +273,28 @@ pub enum DuplicatePolicy {
     Remind,
 }
 
+/// 用户指定的读取方式（D201）：`import`、`doc reparse` 与 MCP 的小文件上传共用这一处定义。
+///
+/// 省略不等于 `auto`：省略沿用资料已存的选择，`auto` 撤回它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadAs {
+    /// 撤回指定，按最早出处的扩展名读。
+    Auto,
+    /// `.txt` 与无扩展名的文件按制表符分隔的表格（TSV）读。
+    Table,
+}
+
+impl ReadAs {
+    /// 契约里的写法，与序列化结果相同。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Table => "table",
+        }
+    }
+}
+
 /// `batch list` 按种类筛选。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -398,6 +420,10 @@ pub struct ImportParams {
     #[serde(default)]
     #[schemars(length(max = 32), inner(length(min = 1, max = 64)))]
     pub tag: Vec<String>,
+    /// 这次导入的 `.txt` 与无扩展名文件怎样读（D201）：`table` 按制表符分隔的表格读，`auto` 撤回指定；
+    /// 省略时沿用资料已存的选择。其他扩展名、压缩包成员与备用数据流不受影响。
+    #[serde(default)]
+    pub read_as: Option<ReadAs>,
 }
 
 /// `batch list` 的参数。
@@ -764,6 +790,9 @@ pub struct ImportItem {
     /// 重复项的首次出现（`duplicate`）：首次导入时间、原文件名、批次与来源。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<DuplicateInfo>,
+    /// 读法回执（D201）：明写了读法时每份资料都有；没有写时只有“内容已在库、读法不同”的有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_as: Option<crate::read_as::ItemReadAs>,
 }
 
 /// 内容已在库里时，它第一次是什么时候、以什么名字、从哪里进来的（ING-004、NTE-002）。
@@ -969,6 +998,9 @@ pub struct ImportReport {
     /// 本次命令接续流水线的各段摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<crate::pipeline::PipelineRun>,
+    /// 本批的读法汇总（D201）；`batch show` 也有，不受筛选与分页影响。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_as: Option<crate::read_as::ReadAsSummary>,
 }
 
 /// 批次列表里的一行：批次与它的计数。
@@ -1033,6 +1065,9 @@ pub struct DocumentDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1))]
     pub notes: Option<Vec<DocumentNote>>,
+    /// 用户指定的读法（D201）：能否指定、已存的选择与当前生效的读法。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_as: Option<crate::read_as::DocReadAs>,
 }
 
 /// `doc show` 中引用此文档的一个笔记版本。
@@ -1281,6 +1316,7 @@ mod tests {
             document_id: Some(format!("doc_{}", "ab".repeat(16))),
             provenance_id: Some(format!("prv_{}", "cd".repeat(16))),
             duplicate_of: None,
+            read_as: None,
         }
     }
 
@@ -1432,6 +1468,47 @@ mod tests {
                 ..ImportParams::default()
             }
         );
+    }
+
+    // REQ: ARC-007（读取方式只有一处定义，三个入口的参数都引用它）
+    #[test]
+    fn arc_007_read_as_is_one_enum_shared_by_every_entry() {
+        let schemas = [
+            schema_of::<ImportParams>(),
+            schema_of::<crate::parse_cmd::DocReparseParams>(),
+            schema_of::<crate::mcp::McpUpload>(),
+        ];
+        for schema in &schemas {
+            assert_eq!(schema["$defs"]["ReadAs"], schemas[0]["$defs"]["ReadAs"]);
+            assert!(
+                property(schema, None, "read_as")
+                    .to_string()
+                    .contains("#/$defs/ReadAs")
+            );
+        }
+        for value in [ReadAs::Auto, ReadAs::Table] {
+            let params: ImportParams =
+                serde_json::from_value(json!({ "paths": ["a"], "read_as": value.as_str() }))
+                    .expect("合法取值");
+            assert_eq!(params.read_as, Some(value));
+        }
+        let omitted: ImportParams =
+            serde_json::from_value(json!({ "paths": ["a"] })).expect("可省略");
+        assert_eq!(omitted.read_as, None, "省略不等于 auto");
+        for bad in ["tsv", "Table", ""] {
+            assert!(
+                serde_json::from_value::<ImportParams>(json!({ "paths": ["a"], "read_as": bad }))
+                    .is_err(),
+                "{bad}"
+            );
+            assert!(
+                serde_json::from_value::<crate::parse_cmd::DocReparseParams>(
+                    json!({ "document": "doc_1", "read_as": bad })
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     // REQ: ING-002
@@ -1645,6 +1722,7 @@ mod tests {
             limits_hit: Vec::new(),
             parse: None,
             pipeline: None,
+            read_as: None,
         };
         let value = serde_json::to_value(&report).expect("序列化");
         let object = value.as_object().expect("对象");
@@ -1807,6 +1885,7 @@ mod tests {
             hints: None,
             extraction: None,
             notes: None,
+            read_as: None,
         };
         let value = serde_json::to_value(&detail).expect("序列化");
         assert!(value.get("first_provenance").is_none());

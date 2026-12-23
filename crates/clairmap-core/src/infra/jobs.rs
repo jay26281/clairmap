@@ -240,6 +240,15 @@ impl ParseEnqueue {
         Ok(())
     }
 
+    /// 本组已登记而还没写进库的任务 ID。
+    pub(crate) fn task_of(&self, document: &str) -> Option<&str> {
+        self.pending
+            .iter()
+            .rev()
+            .find(|(_, pending)| pending == document)
+            .map(|(task, _)| task.as_str())
+    }
+
     pub(crate) fn flush(&mut self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
         for group in self.pending.chunks(256) {
             let rows = serde_json::to_string(group).map_err(|_| SqlError::row_shape(0))?;
@@ -1199,6 +1208,15 @@ pub(crate) fn missing_flags(missing: &BTreeSet<Missing>) -> AuditDetail {
         })
 }
 
+/// 一次消费运行里成功结束的任务。
+pub(crate) fn tasks_done_by(view: &Query<'_>, op_id: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT task_id FROM job_attempt WHERE op_id = ?1 AND result = 'done'",
+        &[Param::from(op_id)],
+        |row| row.get_text(0),
+    )
+}
+
 /// 按操作 ID 从尝试记录汇总计数（规范第 14.5 节）。未结束的尝试只计入 `taken`。
 ///
 /// `retried`：结果为 `failed`、原因可重试、且算上这一次该任务已计入的尝试数小于 [`MAX_ATTEMPTS`] 的尝试（即任务因此回到了队列）；
@@ -1343,6 +1361,15 @@ pub(crate) fn latest_task(
     latest_task_of(view, JobKind::Parse, subject_id)
 }
 
+/// 这份资料有没有任何一代解析任务在运行（较早的一代可能还在跑，只看最新一代会漏掉）。
+pub(crate) fn parse_running(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM job_task \
+         WHERE kind = 'parse' AND subject_id = ?1 AND state = 'running')",
+        &[document.into()],
+    )? == 1)
+}
+
 /// 同 [`latest_task`]，按任务种类（抽取模块用它查某份文档最新一代的抽取任务，`doc show` 的抽取一节）。
 pub(crate) fn latest_task_of(
     view: &Query<'_>,
@@ -1439,6 +1466,39 @@ pub(crate) fn latest_tasks(
             placeholders.join(", ")
         );
         out.extend(view.query_all(&sql, &params, latest_task_from_row)?);
+    }
+    Ok(out)
+}
+
+/// 一份资料某一代的解析任务。
+pub(crate) fn parse_task_of(
+    view: &Query<'_>,
+    document: &str,
+    generation: u32,
+) -> Result<Option<LatestTask>, SqlError> {
+    view.query_opt(
+        "SELECT task_id, subject_id, generation, state, attempts, error_class FROM job_task \
+         WHERE kind = 'parse' AND subject_id = ?1 AND generation = ?2",
+        &[document.into(), Param::from(i64::from(generation))],
+        latest_task_from_row,
+    )
+}
+
+/// 按任务 ID 取解析任务（不限最新一代）；不认识的不在结果里。
+pub(crate) fn parse_tasks(
+    view: &Query<'_>,
+    task_ids: &[String],
+) -> Result<Vec<LatestTask>, SqlError> {
+    let mut out = Vec::new();
+    for chunk in task_ids.chunks(500) {
+        let ids = serde_json::to_string(chunk).map_err(|_| SqlError::row_shape(0))?;
+        out.extend(view.query_all(
+            "SELECT t.task_id, t.subject_id, t.generation, t.state, t.attempts, t.error_class \
+             FROM json_each(?1) j CROSS JOIN job_task t ON t.task_id = j.value \
+             WHERE t.kind = 'parse'",
+            &[ids.as_str().into()],
+            latest_task_from_row,
+        )?);
     }
     Ok(out)
 }

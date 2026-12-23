@@ -1,5 +1,6 @@
 import type { CommandName } from "./command-names";
 import type { ConfidenceEvidence } from "./confidence";
+import type { SplitTable } from "./pipeline";
 import { runCommand, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
 export { COMMANDS, type CommandName } from "./command-names";
@@ -60,6 +61,31 @@ export interface ImportItem {
   document_id?: string | null;
 }
 
+/** 一批导入的读法汇总（D201）；没有指定、也没有读法不同的旧资料时核心不给。 */
+export interface ReadAsSummary {
+  requested?: ReadAs | null;
+  registered: number;
+  unchanged: number;
+  pending: number;
+  parsed_as_table: number;
+  failed: number;
+  conflicts: number;
+  inapplicable: number;
+  existing_other_reading: number;
+  replaced?: number;
+  previous_failed?: number;
+  first_column_only?: number;
+  over_limit?: number;
+  over_limit_possible?: number;
+  over_limit_holding?: number;
+  archive_txt_not_inherited?: number;
+  archives_pending?: number;
+  /** 整批改回的命令行（含资料路径）。 */
+  undo_command?: string | null;
+  /** 该给而给不出上面那条命令的原因：`path`、`hidden`。 */
+  undo_unavailable?: string | null;
+}
+
 export interface ImportReport {
   batch: { batch_id: string; state: string; source?: string | null };
   counts: {
@@ -76,6 +102,7 @@ export interface ImportReport {
   omitted?: number;
   resumed?: boolean;
   parse?: ParseSummary | null;
+  read_as?: ReadAsSummary | null;
 }
 
 export interface ParseStatus {
@@ -159,8 +186,26 @@ export interface ContentBlock {
   hidden?: string | null;
 }
 
+/** 用户指定的读取方式（D201）：省略是沿用已存的选择，`auto` 是撤回。 */
+export type ReadAs = "auto" | "table";
+
 export interface DocDetail {
   document: DocumentSummary;
+  /** 能不能指定按表格读，以及已存的选择（D201）；核心没给时不显示入口。 */
+  read_as?: {
+    eligible: boolean;
+    choice?: ReadAs | null;
+    /** 选择不起作用的固定原因：最早是以 .csv、.tsv 导入的。 */
+    reason?: string | null;
+    /** 现在的结果就是按用户指定读成的表格。 */
+    applied?: boolean;
+    /** 选择还没有生效时，等着的任务状态。 */
+    waiting?: string | null;
+    table_content?: string | null;
+    partial?: boolean;
+    /** 太大、图谱放不下（`certain` 为假是只能估）；`holds_others` 是写着同一口令的别的资料也会停住。 */
+    over_limit?: { certain: boolean; holds_others: boolean; split?: SplitTable } | null;
+  } | null;
   /** 这份资料是哪些笔记的哪个版本（10b，核心待补；同样的内容可能被几条笔记共用）。没有时界面从路由取。 */
   notes?: { note_id: string; version_id: string; state: "current" | "superseded" }[];
   parse?: {

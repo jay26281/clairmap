@@ -44,10 +44,12 @@ use clairmap_contracts::audit::AuditAction;
 use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::config::{OcrConfig, ParseConfig, SandboxConfig, SandboxLevel};
 use clairmap_contracts::extract_cmd::ExtractSummary;
+use clairmap_contracts::ingest::ReadAs;
 use clairmap_contracts::parse_cmd::{
     DocReparseParams, ParseCacheCleared, ParseClearCacheParams, ParseEstimate, ParseRunParams,
     ParseStatus, ParseStatusParams, ParseSummary,
 };
+use clairmap_contracts::read_as::ParseRunReadAs;
 use clairmap_contracts::system::{MinLevelSource, ProductLocation};
 use clairmap_contracts::worker::{Missing, Reason};
 use serde_json::{Value, json};
@@ -68,7 +70,7 @@ use crate::infra::sandbox::{
 };
 use crate::infra::vault::Vault;
 use crate::modules::extract as extract_mod;
-use crate::modules::ingest::StateProbe;
+use crate::modules::ingest::{self, Reparse, StateProbe};
 use crate::modules::parse::{self, ParseError, ParseOutcome, ParseRequest, SessionInputs, Trigger};
 use crate::modules::project::{self, ProjectError, ProjectSession};
 use crate::runtime::Runtime;
@@ -123,6 +125,7 @@ const REPARSE_ARGS: &[ArgSpec] = &[
     super::pipeline::UNTIL_ARG,
     ArgSpec::positional("document", "文档", "文档 ID 或前缀，规则同 doc show").required(),
     PROJECT_ARG,
+    super::ingest::READ_AS_ARG,
 ];
 
 /// 解析命令的定义，顺序即完整帮助中的顺序。`parse run` 不进简要帮助（自动解析是常态，D55 第 8 点）。
@@ -223,6 +226,14 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             Example {
                 note: "只给 ID 前缀，以 JSON 输出",
                 command: "clairmap doc reparse doc_0192f3c1 --json",
+            },
+            Example {
+                note: "这份 .txt 是制表符分隔的表，按表格重新解析",
+                command: "clairmap doc reparse doc_0192f3c1 --read-as table",
+            },
+            Example {
+                note: "撤回指定，改回原来的读法",
+                command: "clairmap doc reparse doc_0192f3c1 --read-as auto",
             },
         ])
         .effect(Effect::Write)
@@ -537,6 +548,7 @@ pub(super) fn summary_of(trigger: Trigger, outcome: &ParseOutcome) -> ParseSumma
         // 抽取阶段的结果由命令层在自动接续之后填（ADR-0039 D93 第 4 点；s8-a4）。
         extract: None,
         pipeline: None,
+        read_as: None,
     }
 }
 
@@ -1112,11 +1124,13 @@ pub(super) fn requeue_write<E: OpError>(
     )
 }
 
-/// `doc reparse` 的重新入队事务里的失败：最新一代仍在排队或运行（不新建一代；被拒的尝试照导入的互斥拒绝记 `op_conflict`），
-/// 或 SQL 失败。
+/// `doc reparse` 的登记事务里的失败：任务已在运行（什么也不改；被拒的尝试照导入的互斥拒绝记 `op_conflict`），
+/// 资料不能指定读法，或 SQL 失败。
 enum RequeueError {
-    /// 文档最新的解析任务仍在排队或运行（规范第 12.8 节：报告已有的任务，不新建一代）。
-    Pending,
+    /// 文档的解析任务已被认领（D201：选择不记下，也不新建一代）。
+    Running,
+    /// 指定了读法，而资料没有适用的出处。
+    NotEligible,
     /// SQL 失败。
     Sql(SqlError),
 }
@@ -1130,7 +1144,8 @@ impl From<SqlError> for RequeueError {
 impl fmt::Display for RequeueError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Pending => f.write_str("文档最新的解析任务仍在排队或进行中"),
+            Self::Running => f.write_str("文档的解析任务仍在进行中"),
+            Self::NotEligible => f.write_str("资料不能指定读法"),
             Self::Sql(error) => write!(f, "重新入队失败：{error}"),
         }
     }
@@ -1139,23 +1154,46 @@ impl fmt::Display for RequeueError {
 impl OpError for RequeueError {
     fn error_class(&self) -> &'static str {
         match self {
-            Self::Pending => "op_conflict",
+            Self::Running => "op_conflict",
+            Self::NotEligible => "usage",
             Self::Sql(error) => error.error_class(),
         }
     }
 }
 
-/// `doc reparse` 的重新入队结果：新建了一代（给出代次），或最新一代仍在排队 / 运行（写入口已记一条 `op_conflict` 的 failure）。
-fn reparse_requeue(session: &ProjectSession, document: &str) -> Result<Option<u32>, CommandError> {
-    let queued = requeue_write(session, |tx| -> Result<u64, RequeueError> {
-        match parse::requeue_document(tx, document)? {
-            Some(generation) => Ok(u64::from(generation)),
-            None => Err(RequeueError::Pending),
-        }
-    });
+/// `doc reparse` 的登记：选择与任务在同一个写事务里（D201）。返回目标代次与是否沿用原任务；任务已在运行时为空
+/// （写入口已记一条 `op_conflict` 的 failure）。审计里的 `requeued` 是目标代次，沿用原任务时另记 `reused`。
+fn reparse_requeue(
+    session: &ProjectSession,
+    document: &str,
+    read_as: Option<ReadAs>,
+) -> Result<Option<(u32, bool)>, CommandError> {
+    let queued = session.db.write(
+        OpSpec::new(AuditAction::Parse, session.via).target(session.id.clone()),
+        |tx| -> Result<(u32, bool), RequeueError> {
+            let (generation, reused) = match ingest::reparse(tx, document, read_as)? {
+                Reparse::Queued { generation, reused } => (generation, reused),
+                Reparse::Running => return Err(RequeueError::Running),
+                Reparse::NotEligible => return Err(RequeueError::NotEligible),
+            };
+            let mut detail = AuditDetail::new().count("requeued", u64::from(generation));
+            if reused {
+                detail = detail.flag("reused", true);
+            }
+            if let Some(read_as) = read_as {
+                detail = detail.label("read_as", read_as.as_str());
+            }
+            tx.set_detail(detail);
+            Ok((generation, reused))
+        },
+    );
     match queued {
-        Ok(generation) => Ok(Some(u32::try_from(generation).unwrap_or(u32::MAX))),
-        Err(WriteError::Op(RequeueError::Pending)) => Ok(None),
+        Ok(target) => Ok(Some(target)),
+        Err(WriteError::Op(RequeueError::Running)) => Ok(None),
+        Err(WriteError::Op(RequeueError::NotEligible)) => Err(CommandError::usage(
+            "这份资料不能指定读法：只支持有 .txt 或无扩展名出处的文件",
+        )
+        .with_hint("随手记与备用数据流不支持；其他文件按扩展名读，可用 clairmap doc show 查看")),
         Err(WriteError::Op(RequeueError::Sql(error))) => {
             Err(parse_failure(ParseError::Db(error.into())))
         }
@@ -1259,19 +1297,48 @@ fn doc_reparse(
     params: DocReparseParams,
 ) -> Result<Reply<ParseSummary>, CommandError> {
     let (runtime, session) = write_session(engine, params.project.as_deref(), AuditAction::Parse)?;
-    // 代次加一入队（规范第 12.8 节）：最新一代仍在排队或运行时不新建一代，报告已有的任务。
+    // 还没认领的任务沿用原代次，其余代次加一入队；已在运行的报冲突（规范第 12.8 节、D201）。
     let document = resolve_document(&session, &params.document)?;
-    let queued = reparse_requeue(&session, &document)?;
-    let Some(_generation) = queued else {
+    let Some((generation, reused)) = reparse_requeue(&session, &document, params.read_as)? else {
         // 带结果数据的失败（`conflict` 为真）；被拒的尝试已在项目链记一条 `op_conflict` 的 failure。
         let mut reply = not_started_reply(Trigger::Reparse, ParseError::Conflict);
         if let Some(error) = reply.error.as_mut() {
-            error.message = "这个文档最新的解析任务仍在排队或进行中，没有新建一代".to_string();
-            error.hint = Some("稍后用 clairmap doc show 查看结果；要强行重来等它结束".to_string());
+            error.message = if params.read_as.is_some() {
+                "这份资料正在解析，读法的选择没有记下，也没有新建一代"
+            } else {
+                "这份资料正在解析，没有新建一代"
+            }
+            .to_string();
+            let read_as = params
+                .read_as
+                .map(|value| format!(" --read-as {}", value.as_str()))
+                .unwrap_or_default();
+            let until = params.until.map(until_option).unwrap_or_default();
+            error.hint = Some(format!(
+                "等当前解析结束后再执行：clairmap doc reparse {document}{read_as} --project {}{until}",
+                session.id
+            ));
+        }
+        if let Some(summary) = reply.data.as_mut() {
+            summary.read_as = Some(ParseRunReadAs {
+                project: session.id.clone(),
+                document_id: document,
+                requested: params.read_as,
+                registered: false,
+                generation: None,
+                reused: false,
+                state: Some(jobs::TaskState::Running.as_str().to_string()),
+                applied: false,
+                reason: None,
+                detected: None,
+                table_content: None,
+                partial: false,
+                over_limit: None,
+            });
         }
         return Ok(reply);
     };
-    finish_followup(
+    let mut reply = finish_followup(
         engine,
         &runtime,
         &session,
@@ -1281,7 +1348,31 @@ fn doc_reparse(
             no_ocr: false,
             parse_limit: None,
         },
-    )
+    )?;
+    if let Some(summary) = reply.data.as_mut() {
+        let receipt = session
+            .db
+            .read(|view| {
+                ingest::read_as_report::reparse_receipt(
+                    view,
+                    &session.id,
+                    &document,
+                    params.read_as,
+                    generation,
+                    reused,
+                )
+            })
+            .map_err(|error| parse_failure(ParseError::Db(error)))?;
+        summary.read_as = Some(receipt);
+    }
+    Ok(reply)
+}
+
+/// 命令里的 ` --until <段>`；写进给用户照抄的命令。
+pub(super) fn until_option(until: clairmap_contracts::pipeline::PipelineUntil) -> String {
+    crate::infra::db::enum_text(&until)
+        .map(|until| format!(" --until {until}"))
+        .unwrap_or_default()
 }
 
 /// 文档 ID 或前缀 → 完整 ID（规则同 `doc show`；含糊时 `CONFLICT` 并列出候选）。只插值 ID。
@@ -2779,10 +2870,10 @@ mod tests {
         reply(engine, name, params).0
     }
 
-    /// `doc reparse`：最新一代仍在排队时不新建一代，报告已有的任务（`CONFLICT`，`conflict` 为真）；最新一代已结束时
-    /// 代次加一入队再消费（`trigger` 是 `reparse`），找不到文档是 `NOT_FOUND`。
+    /// `doc reparse`：还没认领的任务沿用原代次再消费；最新一代已结束时代次加一入队再消费（`trigger` 是 `reparse`）；
+    /// 已在运行时什么也不改（`CONFLICT`，`conflict` 为真），给出可以原样重来的命令；找不到文档是 `NOT_FOUND`。
     #[test]
-    fn prs_008_doc_reparse_enqueues_a_new_generation_or_reports_the_pending_task() {
+    fn prs_008_doc_reparse_reuses_a_queued_task_or_enqueues_a_new_generation() {
         let env = Env::new();
         let engine = env.engine();
         let root = corpus(&env);
@@ -2805,20 +2896,20 @@ mod tests {
             .code,
             ErrorCode::NotFound
         );
-        // 仍在排队：不新建一代。
+        // 仍在排队：沿用原代次并去消费（这里沙箱不可用），不新建一代。
         let (summary, error): (ParseSummary, _) =
             reply(&engine, "doc.reparse", json!({ "document": documents[0] }));
-        let error = error.expect("带结果的失败");
-        assert_eq!(error.code, ErrorCode::Conflict);
-        assert!(error.message.contains("仍在排队或进行中"));
-        assert!(summary.conflict && !summary.parse_unavailable);
-        assert_eq!(summary.trigger, "reparse");
+        assert_eq!(
+            error.expect("沙箱不可用").code,
+            ErrorCode::SandboxUnavailable
+        );
+        assert_not_started(&summary, "reparse");
         assert_eq!(latest(&engine, &documents[0]), ("queued".into(), 0, 0));
-        // 被拒的尝试留痕：一条 op_conflict 的 failure，没有消费运行（没有 begin）。
         let events = parse_events(&engine);
-        assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(events[0].0, "failure");
-        assert_eq!(events[0].1["error_class"], "op_conflict");
+        assert_eq!(events.len(), 3, "{events:?}");
+        assert_eq!(events[0].0, "success");
+        assert_eq!(events[0].1, json!({ "requeued": 0, "reused": true }));
+        assert_eq!(events[1].1["trigger"], "reparse");
 
         // 最新一代已结束：代次加一入队（一条 requeued 的单事务事件），再消费。
         fail_task(&engine, &documents[1]);
@@ -2834,16 +2925,83 @@ mod tests {
         assert_not_started(&summary, "reparse");
         assert_eq!(latest(&engine, &documents[1]), ("queued".into(), 1, 0));
         let events = parse_events(&engine);
-        assert_eq!(events.len(), 4, "{events:?}");
-        assert_eq!(events[1].1["requeued"], 1);
-        assert_eq!(events[1].0, "success");
-        assert_eq!(events[2].1["trigger"], "reparse");
+        assert_eq!(events.len(), 6, "{events:?}");
+        assert_eq!(events[3].1, json!({ "requeued": 1 }));
+        assert_eq!(events[3].0, "success");
+        assert_eq!(events[4].1["trigger"], "reparse");
         // 新一代在排队：再 reparse 不新建。
         let (_again, error): (ParseSummary, _) =
             reply(&engine, "doc.reparse", json!({ "document": &documents[1] }));
-        assert_eq!(error.expect("冲突").code, ErrorCode::Conflict);
+        assert_eq!(
+            error.expect("沙箱不可用").code,
+            ErrorCode::SandboxUnavailable
+        );
         assert_eq!(latest(&engine, &documents[1]), ("queued".into(), 1, 0));
-        assert_eq!(parse_events(&engine).len(), 5, "又一次 op_conflict");
+        assert_eq!(parse_events(&engine).len(), 9);
+    }
+
+    /// `doc reparse` 遇到已在运行的任务：不改选择、不新建一代，留一条 `op_conflict`，给出带原参数的完整命令。
+    #[test]
+    fn prs_008_doc_reparse_reports_a_running_task_with_the_full_retry_command() {
+        let env = Env::new();
+        let engine = env.engine();
+        let root = corpus(&env);
+        let first: ImportReport = ok(
+            &engine,
+            "import",
+            json!({ "paths": [text(&root)], "recursive": true, "no_parse": true }),
+        );
+        let document = first
+            .items
+            .iter()
+            .filter(|item| item.path.ends_with(".txt"))
+            .find_map(|item| item.document_id.clone())
+            .expect("有 .txt 资料");
+        let session = session(&engine);
+        session
+            .db
+            .write(
+                OpSpec::new(AuditAction::Import, session.via),
+                |tx| -> Result<(), SqlError> {
+                    let task = jobs::latest_task(&tx.query_view(), &document)?
+                        .ok_or_else(|| SqlError::row_shape(0))?;
+                    jobs::claim(tx, &task.task_id, "test-running")?
+                        .ok_or_else(|| SqlError::row_shape(1))?;
+                    Ok(())
+                },
+            )
+            .expect("认领");
+        for (params, tail) in [
+            (json!({ "document": document }), String::new()),
+            (
+                json!({ "document": document, "read_as": "table", "until": "parse" }),
+                " --until parse".to_string(),
+            ),
+        ] {
+            let (summary, error): (ParseSummary, _) = reply(&engine, "doc.reparse", params);
+            let error = error.expect("带结果的失败");
+            assert_eq!(error.code, ErrorCode::Conflict);
+            let read_as = if tail.is_empty() {
+                ""
+            } else {
+                " --read-as table"
+            };
+            assert_eq!(error.message.contains("选择没有记下"), !tail.is_empty());
+            let command = format!(
+                "clairmap doc reparse {document}{read_as} --project {}{tail}",
+                session.id
+            );
+            assert!(error.hint.expect("提示").ends_with(&command));
+            assert!(summary.conflict && !summary.parse_unavailable);
+            assert_eq!(summary.trigger, "reparse");
+        }
+        assert_eq!(latest(&engine, &document), ("running".into(), 0, 0));
+        let events = parse_events(&engine);
+        assert_eq!(events.len(), 2, "没有消费运行：{events:?}");
+        for event in &events {
+            assert_eq!(event.0, "failure");
+            assert_eq!(event.1["error_class"], "op_conflict");
+        }
     }
 
     /// `parse status`：各状态的任务数、`--failed` 的清单（失败文档的 ID、状态、原因、代次、尝试次数）、`running` 由存活的
