@@ -28,7 +28,7 @@ use regex::Regex;
 
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
 use super::session::{FedBlock, Stop};
-use super::sql_comment::{closed_block_comments, enclosing, is_line_comment, is_sql_code};
+use super::sql_comment::{closed_block_comments, in_block_comment, is_line_comment, is_sql_code};
 use super::support;
 use super::util::{hidden_reason_name, key_last_segment, key_prefix, line_range};
 use super::{CandidateMention, EXTERNAL_REF_RULE, ExtractError, ExtractSession};
@@ -1442,22 +1442,30 @@ fn ends_with_sql_words(text: &str, words: &[&str]) -> bool {
 /// 口令是不是一条注释掉的登录语句里的：整行注释，或者整条语句在一段确定的块注释里。
 fn commented_login(text: &str, line_start: usize, span: Span) -> bool {
     let (start, end) = (span.start as usize, span.end as usize);
-    let Some(line) = text.get(line_start..start) else {
+    let (Some(before), Some(after)) = (text.get(line_start..start), text.get(start..)) else {
+        return false;
+    };
+    // 单独的 `\r` 也换行：整行注释不能盖到它后面去。
+    let line_start = line_start + before.rfind('\r').map_or(0, |at| at + 1);
+    let line_end = start + after.find(['\r', '\n']).unwrap_or(after.len());
+    let (Some(line), Some(prefix)) = (text.get(line_start..line_end), text.get(line_start..start))
+    else {
         return false;
     };
     let is_login = |from: usize| {
         text.get(from..start)
             .is_some_and(|prefix| COMMENTED_LOGIN_PASSWORD.is_match(prefix))
     };
-    if is_line_comment(line) {
+    if is_line_comment(line, start - line_start) {
         return is_login(line_start);
     }
     // 先认语句再扫注释：绝大多数口令前面不是登录语句。
-    if !LOGIN_STATEMENT.is_match(line) {
+    if !LOGIN_STATEMENT.is_match(prefix) {
         return false;
     }
     let comments = closed_block_comments(text);
-    enclosing(&comments, start..end).is_some_and(|comment| is_login(line_start.max(comment.start)))
+    in_block_comment(text, &comments, start..end)
+        .is_some_and(|comment| is_login(line_start.max(comment.start)))
 }
 
 /// SQL 语句里的哈希限定词与完整字面量。通用规则可能只捕获到 0x 哈希的前缀。

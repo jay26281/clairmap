@@ -37,7 +37,7 @@ use super::rule::{
     CompiledRule, KEYWORD_SHARD_PATTERNS, Matcher, capture, capture_text, first_captures,
 };
 use super::session::FedBlock;
-use super::sql_comment::{closed_block_comments, enclosing};
+use super::sql_comment::{closed_block_comments, in_block_comment, is_sql_code};
 use super::util::{
     floor_char_boundary, key_last_segment, key_prefix, shannon_entropy, trimmed_span,
 };
@@ -365,17 +365,22 @@ impl<'a> UnitRun<'a> {
         }
     }
 
-    /// 第 `k` 块里的 `span` 是不是整个落在确定的块注释里。
+    /// 第 `k` 块是 SQL 代码块，且 `span` 整个落在确定的块注释里。
     fn in_sql_comment(&mut self, k: usize, span: Span) -> bool {
+        let block = &self.buffer[k];
+        if !is_sql_code(&block.kind) {
+            return false;
+        }
         if self
             .sql_comments
             .as_ref()
             .is_none_or(|(block, _)| *block != k)
         {
-            self.sql_comments = Some((k, closed_block_comments(&self.buffer[k].text)));
+            self.sql_comments = Some((k, closed_block_comments(&block.text)));
         }
         self.sql_comments.as_ref().is_some_and(|(_, comments)| {
-            enclosing(comments, span.start as usize..span.end as usize).is_some()
+            let span = span.start as usize..span.end as usize;
+            in_block_comment(&block.text, comments, span).is_some()
         })
     }
 
@@ -679,7 +684,7 @@ impl<'a> UnitRun<'a> {
     ) -> Result<(), ExtractError> {
         let base = rule.base_confidence();
         let value_group = regex.value_group.unwrap_or(0);
-        // 这几条规则认的是 SQL 语句：整个值落在确定的块注释里时不产出。行注释由正则的行首锚点挡住。
+        // 这几条规则认的是 SQL 语句：SQL 代码块里整个值落在确定的块注释里时不产出。行注释由正则的行首锚点挡住。
         let sql_password_rule = matches!(
             rule.reference.as_str(),
             "clairmap.credential/cred.sql-user-identified-by"

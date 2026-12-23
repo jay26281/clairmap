@@ -34,13 +34,23 @@ fn ruleset() -> Ruleset {
     ruleset
 }
 
+fn code(language: &str) -> BlockKind {
+    BlockKind::Code {
+        language: Some(language.into()),
+    }
+}
+
 /// 一段 SQL 当一个代码块抽取，返回认出的口令原文。
 fn credentials(ruleset: &Ruleset, sql: &str) -> BTreeSet<String> {
     let text = leak(&format!("{sql}\n"));
-    let block = InputBlock::paragraph("blk_0", text).kind(BlockKind::Code {
-        language: Some("sql".into()),
-    });
-    run(ruleset, &[block])
+    extracted(
+        ruleset,
+        &[InputBlock::paragraph("blk_0", text).kind(code("sql"))],
+    )
+}
+
+fn extracted(ruleset: &Ruleset, blocks: &[InputBlock<'_>]) -> BTreeSet<String> {
+    run(ruleset, blocks)
         .mentions
         .into_iter()
         .filter(|mention| mention.entity_type == EntityType::Credential)
@@ -243,6 +253,96 @@ fn cases() -> Vec<(String, String, Vec<String>)> {
             &[password],
         );
     }
+    // 注释在行中间就关掉了，后面的语句会执行。
+    for (name, statement, password) in STATEMENTS {
+        for (id, closer) in [("dash", "-- */"), ("hash", "# */"), ("text", "旧账号 */")] {
+            add(
+                format!("{id}-close-{name}"),
+                format!("/*\n{closer} {statement}"),
+                &[password],
+            );
+        }
+        // `/*/` 收掉上一段注释：两条都要认。
+        let old = format!("{password}9");
+        add(
+            format!("slash-close-{name}"),
+            format!(
+                "/*\n{}\n/*/\n{statement}\n--*/",
+                statement.replace(password, &old)
+            ),
+            &[password, &old],
+        );
+        // 行首的 `/*` 是引号里的一行，或折行命令的下一行：后面的 `--*/` 只是行注释。
+        add(
+            format!("quoted-opener-{name}"),
+            format!("INSERT INTO t VALUES ('a\n/* b');\n{statement}\n--*/"),
+            &[password],
+        );
+        add(
+            format!("continued-{name}"),
+            format!("HOST rm -f -\n/*.tmp\n{statement}\n--*/"),
+            &[password],
+        );
+    }
+    add(
+        "neg-blk-set".into(),
+        "/*\nSET PASSWORD FOR app_ro = 'Vb9#mole-53';\n*/".into(),
+        &[],
+    );
+    add(
+        "neg-blk-many".into(),
+        "/*\n-- 只读账号\nCREATE USER 'a'@'%' IDENTIFIED BY 'Vb9#mole-54';\nCREATE USER 'b'@'%' IDENTIFIED BY 'Vb9#mole-55';\n*/".into(),
+        &[],
+    );
+    // 同一行的第二条语句不能把第一条顶掉（第二条两边都认不出）。
+    for (name, statement, password) in &STATEMENTS[..2] {
+        let second = statement.replace(password, &format!("{password}9"));
+        add(
+            format!("same-line-{name}"),
+            format!("{statement} /* x */ {second}"),
+            &[password],
+        );
+    }
+    // 语句里空白很多。Oracle 规则要求 "identified" 在口令前 2048 个字节内。
+    for blanks in [70, 500, 2000] {
+        let gap = " ".repeat(blanks);
+        add(
+            format!("gap-{blanks}"),
+            format!("CREATE USER app_ro IDENTIFIED BY{gap}\"Vb9#mole-56\";"),
+            &["Vb9#mole-56"],
+        );
+    }
+    // 整个值是脚本变量或格式占位的不认；像口令的照认。
+    for (at, (value, secret)) in [
+        ("$(DB_PASSWORD)", false),
+        ("%s%s", false),
+        ("%s%d", false),
+        ("$DB_PWD", false),
+        ("$MYSQL_PASSWORD", false),
+        ("@APP_SECRET@", false),
+        ("@DB_PW_1@", false),
+        ("$ummer2024", true),
+        ("@Abc123@", true),
+        ("$HOME_DIR", true),
+        ("@VERSION@", true),
+        ("$(Ab)1234", true),
+        ("%s#Vb9mole", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let want: &[&str] = if secret { &[value] } else { &[] };
+        add(
+            format!("var-my-{at}"),
+            format!("CREATE USER 'a'@'%' IDENTIFIED BY '{value}';"),
+            want,
+        );
+        add(
+            format!("var-set-{at}"),
+            format!("SET PASSWORD FOR 'a'@'%' = '{value}';"),
+            want,
+        );
+    }
     cases
 }
 
@@ -288,4 +388,41 @@ fn ext_008_sql_statements_survive_in_the_block_middle() {
 #[test]
 fn ext_008_sql_statements_survive_at_the_block_tail() {
     check("块尾", |sql| format!("{}{sql}", filler(26)));
+}
+
+/// 注释过滤只在 SQL 代码块里生效：别的文件里同样的写法照旧认。
+#[test]
+fn ext_008_sql_comment_filter_leaves_other_files_alone() {
+    let ruleset = ruleset();
+    let login = "# CREATE LOGIN app_ro WITH PASSWORD = 'Vb9#mole-57';\n";
+    let user = "/*\nCREATE USER app_ro IDENTIFIED BY \"Vb9#mole-58\";\n*/\n";
+    for (text, password) in [(login, "Vb9#mole-57"), (user, "Vb9#mole-58")] {
+        assert!(credentials(&ruleset, text).is_empty(), "SQL 代码块里不认");
+        for kind in [BlockKind::Paragraph, code("shell"), code("python")] {
+            let got = extracted(&ruleset, &[InputBlock::paragraph("blk_0", text).kind(kind)]);
+            assert_eq!(got, BTreeSet::from([password.to_string()]));
+        }
+    }
+}
+
+/// 口令被分块切开时不做注释过滤。
+#[test]
+fn ext_008_sql_comment_filter_skips_passwords_split_across_blocks() {
+    let ruleset = ruleset();
+    let head = "-- CREATE LOGIN app_ro WITH PASSWORD = 'Vb9#mo";
+    let tail = "le-59';\n";
+    let whole = format!("{head}{tail}");
+    assert!(
+        credentials(&ruleset, &whole).is_empty(),
+        "整行注释，一块里不认"
+    );
+    let at = head.len() as u32;
+    let first = InputBlock::paragraph("blk_0", head)
+        .kind(code("sql"))
+        .source_span(0, at);
+    let second = InputBlock::paragraph("blk_1", tail)
+        .kind(code("sql"))
+        .source_span(at, at + tail.len() as u32);
+    let got = extracted(&ruleset, &[first, second]);
+    assert_eq!(got.len(), 1, "跨块的口令照认");
 }
