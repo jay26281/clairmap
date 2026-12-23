@@ -736,7 +736,8 @@ fn fingerprint_current(
         return Ok(true);
     }
     // 没有词条时带不带词表是同一套规则，只装配一次。
-    let layered = super::has_model_dictionary(view)?;
+    // 词表读不出来时带词表的结果核对不了，按规则已变计，状态照常返回。
+    let layered = super::has_model_dictionary(view)? && super::check_model_dictionary(view).is_ok();
     let mut options = proof.map_or_else(RulesetOptions::default, |proof| proof.options);
     options.model_dictionary &= layered;
     let mut candidates = vec![options, RulesetOptions::default()];

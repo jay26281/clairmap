@@ -307,6 +307,18 @@ fn llm_006_unreadable_dictionary_stops_reextraction_and_keeps_results() {
     let next = case.add(2);
     case.extract_plain(ExtractScope::Queued);
     assert_eq!(case.people(&next), 0);
+    // 状态照样看得到，新资料照样进图谱。
+    case.run("pipeline.status", json!({}));
+    case.run("pipeline.run", json!({"segment": ["graph"]}));
+    let status = case.run("pipeline.status", json!({}));
+    let graph = status["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["segment"] == "graph")
+        .unwrap();
+    assert!(graph["done"].as_u64().unwrap() >= 1, "{graph}");
+    assert_eq!(graph["pending"], 0, "{graph}");
     // 整层撤销是出路。
     case.run("llm.dictionary-revoke", json!({"yes": true}));
     case.run("extract.run", json!({"stale": true}));
