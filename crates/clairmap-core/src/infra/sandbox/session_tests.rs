@@ -124,10 +124,11 @@ impl ChildStage for MemStager {
     }
 }
 
-/// 落库替身：只计数。
+/// 落库替身：只计数，另记下声明扩展名。
 #[derive(Default)]
 struct Counter {
     heads: u32,
+    declared: Option<String>,
     blocks: u32,
     child_refs: u32,
     external_refs: u32,
@@ -135,8 +136,9 @@ struct Counter {
 }
 
 impl IrSink for Counter {
-    fn head(&mut self, _: AcceptedHead) -> Result<(), Reason> {
+    fn head(&mut self, head: AcceptedHead) -> Result<(), Reason> {
         self.heads += 1;
+        self.declared = head.declared_extension;
         Ok(())
     }
     fn block(&mut self, _: AcceptedBlock) -> Result<(), Reason> {
@@ -313,6 +315,9 @@ struct Setup {
     planner: Option<FakePlanner>,
     /// YARA 规则源码清单（切片 8，ADR-0039 D92）：有它的是分类任务。
     yara: Option<clairmap_contracts::worker::YaraTask>,
+    /// 派发提示（写进 `task` 帧）与核心填的真实扩展名。
+    hint: &'static str,
+    declared: Option<&'static str>,
 }
 
 /// `ocr-plan` 的替身：缓存里的项、`ocr-plan` 声明的未命中数、按页续期的次数与会话交来的识别结果。
@@ -367,6 +372,8 @@ impl Default for Setup {
             ocr: None,
             planner: None,
             yara: None,
+            hint: "txt",
+            declared: Some("txt"),
         }
     }
 }
@@ -377,7 +384,8 @@ fn run_with(script: Script, mut setup: Setup) -> Run {
         task_id: "01900000-0000-7000-8000-000000000000",
         input_sha256: input_sha(),
         input_len: INPUT.len() as u64,
-        format_hint: Some("txt"),
+        format_hint: Some(setup.hint),
+        declared_extension: setup.declared,
         limits: setup.limits,
         structure: false,
         container: setup.container,
@@ -489,6 +497,35 @@ fn sbx_006_a_full_task_session_reaches_done() {
     assert_eq!(task.format_hint.as_deref(), Some("txt"));
     assert_eq!(frames[1], (FrameKind::Data, INPUT[..10].to_vec()));
     assert_eq!(frames[2], (FrameKind::Data, INPUT[30..].to_vec()));
+}
+
+// REQ: PRS-002（用户指定按表格读：worker 收到的与同内容的 .tsv 一样，IR 头里仍是文件名里真实的扩展名）
+#[test]
+fn prs_002_a_reading_hint_never_replaces_the_declared_extension() {
+    let head = head_json();
+    let session = |declared| {
+        run_with(
+            Script::default()
+                .read(0, 10)
+                .json(FrameKind::IrHead, head.clone())
+                .blocks(0, 1)
+                .done_ok(1, 0, 0),
+            Setup {
+                hint: "tsv",
+                declared,
+                ..Setup::default()
+            },
+        )
+    };
+    let tsv = session(Some("tsv"));
+    assert_eq!(tsv.end.ending, Ending::Done);
+    for declared in [Some("txt"), None] {
+        let forced = session(declared);
+        assert_eq!(forced.end.ending, Ending::Done);
+        assert_eq!(forced.sent, tsv.sent, "发给 worker 的字节完全相同");
+        assert_eq!(forced.sink.declared.as_deref(), declared);
+    }
+    assert_eq!(tsv.sink.declared.as_deref(), Some("tsv"));
 }
 
 #[test]

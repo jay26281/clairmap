@@ -2021,3 +2021,161 @@ fn prs_007_commit_blocked_keeps_the_previous_generation_and_marks_password_requi
     assert_eq!(head_only.blocks, 0);
     assert_eq!(head_only.state, "current");
 }
+
+/// 一个只有给定单元格的表格结果；`detected` 由用例给。
+fn table_ir(detected: &str, cells: &[(u32, u32, &str)]) -> StagedIr<'static> {
+    let mut kinds = vec![(
+        BlockKind::Table {
+            rows: 9,
+            columns: 9,
+        },
+        "",
+        None,
+    )];
+    for (row, column, text) in cells {
+        let kind = BlockKind::TableCell {
+            row: *row,
+            column: *column,
+            row_span: 1,
+            col_span: 1,
+        };
+        kinds.push((kind, *text, Some(0)));
+    }
+    let blocks = kinds
+        .into_iter()
+        .enumerate()
+        .map(|(index, (kind, text, parent))| AcceptedBlock {
+            index: index as u32,
+            id: format!("blk_{index:032x}"),
+            parent,
+            kind,
+            text: text.into(),
+            locator: Locator::default(),
+            hidden: None,
+            origin: TextOrigin::Native,
+            confidence: None,
+        })
+        .collect();
+    let mut ir = staged(blocks, Vec::new());
+    ir.head = head(detected, Some(TextEncoding::Utf8), Some("txt"));
+    ir
+}
+
+/// 提交 `DOC_A` 的一代，返回（读法，起始代次，单元格情况）。
+fn commit_read_as(
+    project: &TestProject,
+    generation: u32,
+    table: bool,
+    ir: StagedIr<'static>,
+) -> (Option<String>, Option<i64>, Option<String>) {
+    let claimed = enqueue_and_claim(project, DOC_A, generation);
+    let mut ir = ir;
+    write_tx(&project.session, |tx| {
+        let outcome = outcome(AttemptResult::Done);
+        jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
+        super::super::commit_staged_read_as(tx, &claimed, &outcome, &mut ir, table)
+    });
+    read_as_of(project, generation)
+}
+
+fn read_as_of(
+    project: &TestProject,
+    generation: u32,
+) -> (Option<String>, Option<i64>, Option<String>) {
+    project
+        .session
+        .db
+        .read(|view| {
+            view.query_opt(
+                "SELECT read_as, read_as_from_generation, read_as_table_content FROM prs_result \
+                 WHERE document_id = ?1 AND generation = ?2",
+                &[DOC_A.into(), i64::from(generation).into()],
+                |row| {
+                    Ok((
+                        row.get_opt_text(0)?,
+                        row.get_opt_i64(1)?,
+                        row.get_opt_text(2)?,
+                    ))
+                },
+            )
+        })
+        .expect("读")
+        .expect("结果行")
+}
+
+// REQ: PRS-008（D201：成功代次记读法、起始代次与非空单元格的位置；旧代让位，摘要留着）
+#[test]
+fn prs_008_read_as_summary_follows_successful_generations() {
+    let project = TestProject::new();
+    let text = |value: &str| Some(value.to_string());
+    let first_only = || table_ir("tsv", &[(0, 0, "a"), (0, 1, ""), (1, 0, "b")]);
+
+    let gen0 = commit_read_as(&project, 0, false, table_ir("text", &[(0, 1, "x")]));
+    assert_eq!(gen0, (None, None, None), "默认读法不记");
+    let gen1 = commit_read_as(&project, 1, true, first_only());
+    assert_eq!(gen1, (text("table"), Some(1), text("first_column_only")));
+    let gen2 = commit_read_as(
+        &project,
+        2,
+        true,
+        table_ir("tsv", &[(0, 0, "a"), (3, 1, " ")]),
+    );
+    assert_eq!(gen2, (text("table"), Some(1), text("other_columns")));
+    let gen3 = commit_read_as(&project, 3, true, table_ir("tsv", &[(0, 1, "")]));
+    assert_eq!(gen3, (text("table"), Some(1), text("empty")));
+    // 指定了表格，实际识别成别的格式：不给单元格摘要。
+    let gen4 = commit_read_as(&project, 4, true, table_ir("text", &[(0, 0, "a")]));
+    assert_eq!(gen4, (text("table"), Some(1), None));
+
+    // 等口令的一代不记读法，也不推进边界。
+    let blocked = enqueue_and_claim(&project, DOC_A, 5);
+    write_tx(&project.session, |tx| {
+        let outcome = outcome(AttemptResult::Blocked);
+        jobs::finish_with_budget(tx, &blocked, &outcome, TreeBudget::ABSOLUTE)?;
+        commit_blocked(tx, &blocked, &outcome, &mut first_only())
+    });
+    assert_eq!(read_as_of(&project, 5), (None, None, None));
+    let gen6 = commit_read_as(&project, 6, true, first_only());
+    assert_eq!(gen6.1, Some(1));
+
+    // 撤回：从本代起算，之后同读法沿用。
+    let gen7 = commit_read_as(&project, 7, false, table_ir("text", &[]));
+    assert_eq!(gen7, (None, Some(7), None));
+    let gen8 = commit_read_as(&project, 8, false, table_ir("text", &[]));
+    assert_eq!(gen8, (None, Some(7), None));
+
+    // 注销之后没有生效代次：与注销前最后成功的一代比，读法变了照样从新的一代算起。
+    let gen9 = commit_read_as(&project, 9, true, first_only());
+    assert_eq!(gen9.1, Some(9));
+    write_tx(&project.session, |tx| {
+        tx.execute(
+            "UPDATE prs_result SET state = 'superseded' WHERE document_id = ?1",
+            &[DOC_A.into()],
+        )
+    });
+    let gen10 = commit_read_as(&project, 10, false, table_ir("text", &[]));
+    assert_eq!(gen10, (None, Some(10), None));
+
+    // 旧代让位的规则不变，摘要还能读到。
+    let current = |generation| {
+        project
+            .session
+            .db
+            .read(|view| is_current_generation(view, DOC_A, generation))
+            .expect("读")
+    };
+    assert!(current(10) && (0..10).all(|generation| !current(generation)));
+    // 风险判定按“发布时的那一代还是不是当前代”决定要不要等：换过读法的旧代都要等，新代不用。
+    let replaced = |generation: u32| {
+        project
+            .session
+            .db
+            .read(|view| {
+                super::super::replaced_risk_generations(view, &[(DOC_A.into(), generation)])
+            })
+            .expect("读")
+    };
+    assert!((0..10).all(|generation| replaced(generation) == [DOC_A]));
+    assert!(replaced(10).is_empty());
+    assert_eq!(read_as_of(&project, 1), gen1);
+}

@@ -704,8 +704,12 @@ fn verify_interruption(env: &Env, project_id: &str, point: &str) -> std::path::P
     assert_eq!(status.code(), Some(CRASH_EXIT), "{point}");
 
     let dir = project::project_dir(&env.data_dir(), project_id);
-    let backup = backups(&dir, project::PROJECT_DB_FILE);
-    assert_eq!(backup.len(), 1);
+    // 续跑时库里已有部分步骤，另留一份带 `-partial` 的快照（storage.md 第 6.4 节），内容不变就沿用；起点的完整备份只有一份。
+    let (partial, backup): (Vec<_>, Vec<_>) = backups(&dir, project::PROJECT_DB_FILE)
+        .into_iter()
+        .partition(|name| name.contains("-partial."));
+    assert_eq!(backup.len(), 1, "起点的完整备份");
+    assert_eq!(partial.len(), usize::from(point != "backfill"), "{point}");
     let path = dir.join(project::PROJECT_DB_FILE);
     let old = |view: &Query<'_>| -> Result<_, SqlError> {
         assert!(!has_migration(view, "ext", 3)?);
@@ -717,13 +721,36 @@ fn verify_interruption(env: &Env, project_id: &str, point: &str) -> std::path::P
             0
         );
         assert!(meta_get(view, "ext.model_dictionary_upgrade_stop")?.is_none());
-        Ok((meta_get(view, "migration_upgrade")?, states(view)?))
+        let applied = view.query_all(
+            "SELECT module, version FROM sys_migration ORDER BY module, version",
+            &[],
+            |row| Ok((row.get_text(0)?, row.get_i64(1)?)),
+        )?;
+        Ok((meta_get(view, "migration_upgrade")?, states(view)?, applied))
     };
     let snapshot = dir.join("backups").join(&backup[0]);
+    let (live, live_terms, live_steps) = read_old_project(env, &dir, project_id, &path, old);
+    let (origin, origin_terms, mut origin_steps) =
+        read_old_project(env, &dir, project_id, &snapshot, old);
+    assert_eq!(live_terms, origin_terms, "词条补登随未提交事务回滚");
+    // 每步迁移各自提交：排在这一步前面的（`ing`、`prs` 的读法列）已经提交，不多不少；升级起点随第一步登记，仍指向原备份。
+    origin_steps.extend([("ing".to_owned(), 5), ("prs".to_owned(), 4)]);
+    origin_steps.sort_unstable();
+    assert_eq!(live_steps, origin_steps, "只多了排在前面的两步");
+    let origin = origin.expect("备份里的版本登记");
+    let origin = origin.strip_suffix('/').expect("备份取自升级之前");
+    let mut target: Vec<_> = super::FREEZE_POINTS
+        .last()
+        .expect("冻结点清单")
+        .project
+        .iter()
+        .map(|(module, version)| format!("{module}-{version}"))
+        .collect();
+    target.sort_unstable();
     assert_eq!(
-        read_old_project(env, &dir, project_id, &path, old),
-        read_old_project(env, &dir, project_id, &snapshot, old),
-        "词条补登与升级起点均随未提交事务回滚"
+        live.expect("升级登记"),
+        format!("{}/{origin}", target.join("_")),
+        "目标是这次升级的全部步骤，起点仍是原备份的版本"
     );
     snapshot
 }

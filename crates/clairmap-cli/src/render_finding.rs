@@ -69,6 +69,7 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
         let _ = write!(out, "，等上游发布 {count} 份");
     }
     out.push('\n');
+    super::pipeline::unpublished(out, item.unpublished.as_ref());
 }
 
 fn list(value: &Value) -> Option<String> {
@@ -293,5 +294,6 @@ fn run(value: &Value) -> Option<String> {
     if let Some(count) = value.waiting_upstream {
         let _ = writeln!(out, "等上游发布 {count} 份资料");
     }
+    super::pipeline::unpublished(&mut out, value.unpublished.as_ref());
     Some(out)
 }

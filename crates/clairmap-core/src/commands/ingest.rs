@@ -43,6 +43,7 @@ use clairmap_contracts::location::{DocLocate, DocLocateParams};
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::parse_cmd::{ContentBlock, ParseSummary};
 use clairmap_contracts::project::{AttentionCounts, ProjectStats, ProjectTargetParams, StateCount};
+use clairmap_contracts::read_as::no_command;
 use serde_json::{Value, json};
 
 use super::project::{command_error as project_command_error, target};
@@ -175,7 +176,16 @@ const IMPORT_ARGS: &[ArgSpec] = &[
         "no_streams",
         "不收入 NTFS 备用数据流（Windows 上缺省把每个文件的命名数据流各收成一个文档，隐藏的内容也进库）",
     ),
+    READ_AS_ARG,
 ];
+
+/// `--read-as`（D201）：`import` 与 `doc reparse` 共用同一个选项定义（ARC-007）。
+pub(super) const READ_AS_ARG: ArgSpec = ArgSpec::option(
+    "read_as",
+    "读法",
+    "table 把 .txt 与无扩展名的文件按制表符分隔的表格读（导入文件夹时对里面全部这类文件生效，压缩包里的不算），auto 撤回指定；省略时沿用资料已存的选择，从没指定过的按普通文本读。其他扩展名不受影响。已在库里的资料读法变了会重新解析，在它上面人工登记的人员会失效，暂时不能重新登记",
+)
+.choices(&["auto", "table"]);
 
 const BATCH_LIST_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
@@ -410,6 +420,14 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             Example {
                 note: "内容已在库里的只提醒、不再追加出处",
                 command: r"clairmap import D:\资料 --recursive --on-duplicate remind",
+            },
+            Example {
+                note: "文件夹里的 .txt 是制表符分隔的表，按表格读",
+                command: r"clairmap import D:\资料\账号导出 --recursive --read-as table",
+            },
+            Example {
+                note: "指定错了：带同样的目录与过滤选项再导一次，全部改回",
+                command: r"clairmap import D:\资料\账号导出 --recursive --read-as auto",
             },
             Example {
                 note: "不续导中断的批次，另起一个新批次；以 JSON 输出报告",
@@ -959,6 +977,15 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
         super::runtime_log::RuntimeLog::new(runtime.locations.data_dir.path.clone(), config.log);
     let no_parse = params.no_parse;
     let no_ocr = params.no_ocr;
+    // 回执里重新导入的命令要带上同样的接续选项（D201）。
+    let mut follow = match (no_parse, params.until) {
+        (true, _) => " --no-parse".to_string(),
+        (false, Some(until)) => super::parse::until_option(until),
+        (false, None) => String::new(),
+    };
+    if no_ocr {
+        follow.push_str(" --no-ocr");
+    }
     let mut request = import_request(&runtime, &session, params, config.import);
     if let Some(access) = &engine.mcp_access {
         request.allowed_roots = Some(access.roots.iter().map(std::path::PathBuf::from).collect());
@@ -983,6 +1010,8 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
                     },
                 )
             };
+            let mut outcome = outcome;
+            fill_read_as(&session, &mut outcome.report, &follow)?;
             let mut reply = import_reply(outcome, parsed, masked);
             if let Some(report) = &mut reply.data {
                 report.pipeline = pipeline;
@@ -1027,6 +1056,7 @@ pub(crate) fn mcp_upload(
         bytes,
         params.source.as_deref(),
         params.on_duplicate.unwrap_or(config.import.on_duplicate),
+        params.read_as,
     )
     .map_err(ingest_error)?;
     drop(lock);
@@ -1041,6 +1071,7 @@ pub(crate) fn mcp_upload(
             parse_limit: None,
         },
     );
+    fill_read_as(&session, &mut report, "")?;
     super::log::checkpoint_global_chain(engine);
     Ok(report)
 }
@@ -1088,6 +1119,22 @@ fn import_reply(
     Reply::failed(report, error)
 }
 
+/// 读法的汇总与逐条回执（D201）：接续解析之后再算，按关联任务的实际结果说。
+fn fill_read_as(
+    session: &ProjectSession,
+    report: &mut ImportReport,
+    follow: &str,
+) -> Result<(), CommandError> {
+    let context = ingest::read_as_report::CommandContext {
+        project: &session.id,
+        follow,
+    };
+    session
+        .db
+        .read(|view| ingest::read_as_report::fill(view, report, &context))
+        .map_err(|error| ingest_error(error.into()))
+}
+
 fn batch_list(engine: &Engine, params: &BatchListParams) -> Result<BatchList, CommandError> {
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
     let masked = display_mask(engine, &runtime, &session, false)?;
@@ -1104,6 +1151,7 @@ fn batch_show(engine: &Engine, params: &BatchShowParams) -> Result<ImportReport,
     let (runtime, session) = read_session(engine, params.project.as_deref())?;
     let masked = display_mask(engine, &runtime, &session, false)?;
     let mut report = ingest::batch_report(&session, params).map_err(ingest_error)?;
+    fill_read_as(&session, &mut report, "")?;
     if masked {
         mask_import_report(&mut report);
     }
@@ -1307,6 +1355,10 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
         .map_err(|error| {
             CommandError::new(ErrorCode::Internal, format!("项目库操作失败：{error}"))
         })?;
+    detail.read_as = session
+        .db
+        .read(|view| ingest::read_as_report::document(view, &session.id, document))
+        .map_err(|error| ingest_error(error.into()))?;
     if masked {
         mask_document_summary(&mut detail.document);
         if let Some(entry) = &mut detail.first_provenance {
@@ -1401,9 +1453,23 @@ pub(super) fn mask_duplicate(duplicate: &mut DuplicateInfo) {
 
 fn mask_import_report(report: &mut ImportReport) {
     mask_batch_info(&mut report.batch);
+    if let Some(read_as) = &mut report.read_as
+        && read_as.undo_command.take().is_some()
+    {
+        read_as.undo_unavailable = Some(no_command::HIDDEN.to_string());
+    }
     for item in &mut report.items {
         mask_text(&mut item.path);
         item.path_raw_b64 = None;
+        // 重新导入的命令带着资料路径，遮挡之后没法照抄，不给；逐份重解析的命令只有 ID。
+        if let Some(read_as) = &mut item.read_as
+            && read_as
+                .command
+                .take_if(|command| command.starts_with("clairmap import "))
+                .is_some()
+        {
+            read_as.command_unavailable = Some(no_command::HIDDEN.to_string());
+        }
         if let Some(duplicate) = &mut item.duplicate_of {
             mask_duplicate(duplicate);
         }

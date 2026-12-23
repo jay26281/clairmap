@@ -290,6 +290,17 @@ pub struct EntitySelection {
     pub selected_mention_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
+    /// 保留的选择为什么不再参与仲裁；只在状态为 `pending` 时可能有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_reason: Option<SelectionInactiveReason>,
+}
+
+/// 位置选择失效的原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionInactiveReason {
+    /// 资料改过读法，选择所依据的提及属于改之前的读法。
+    ReadAsChanged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -2,6 +2,7 @@
 // 类型、列表参数、处置与原因的配套。页面在 pages/Findings.svelte。
 
 import type { CommandName, Hlc, ProjectionStatus, Span } from "./commands";
+import type { UnpublishedHint } from "./pipeline";
 
 export const FINDING_TYPES = [
   "plaintext_credential",
@@ -112,6 +113,8 @@ export interface FindingCoverage {
   risk: "current" | "pending" | "backfill_required" | "rules_changed";
   pending_documents: number;
   stale_findings: number;
+  /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
+  unpublished?: UnpublishedHint;
 }
 
 export interface FindingList {
@@ -212,6 +215,7 @@ export interface FindingRunResult {
   pending: number;
   failed: number;
   caught_up: boolean;
+  unpublished?: UnpublishedHint;
   interrupted: boolean;
   /** 时间预算用完（界面不设预算，按契约留着）。 */
   budget_reached?: boolean;
