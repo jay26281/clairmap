@@ -1141,6 +1141,30 @@ fn llm_007_qa_refused_retry_keeps_the_answer_and_new_questions_still_work() {
 }
 
 #[test]
+fn llm_007_qa_retry_says_retired_when_the_failed_turn_was_about_that_document() {
+    let pair = Pair::new(2);
+    // 规划给出认不出的调用，这一轮失败，没有依赖可核。
+    *pair.script.lock().unwrap() = Script {
+        tool: Some(json!({"type":"nonsense"})),
+        cite: Vec::new(),
+    };
+    let failed = ReadDeadline::Unbounded
+        .with(|| {
+            pair.engine.run_command(
+                "qa.ask",
+                json!({"conversation_id":pair.conversation,"question":QUESTION,
+                    "about":document(&pair.first)}),
+            )
+        })
+        .unwrap();
+    assert_eq!(failed.data["status"], "failed");
+    retire(&pair, &pair.first);
+    let refused = retry(&pair, &failed.data);
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert_eq!(refused.message, RETIRED_RETRY);
+}
+
+#[test]
 fn llm_007_qa_retry_says_retired_only_when_a_source_was_retired() {
     for retired in [true, false] {
         let pair = Pair::new(2);

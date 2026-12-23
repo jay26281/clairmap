@@ -907,15 +907,36 @@ impl PromptHistory {
             } else {
                 deadline
             };
-            let prepared = tools
-                .about(about, about_deadline, Arc::clone(stop))?
-                .ok_or_else(|| {
-                    if selection {
-                        CommandError::new(ErrorCode::Conflict, "问答选区已变化或不可用，请重新选择")
-                    } else {
-                        error(QaReason::SourceChanged)
+            let prepared = match tools.about(about, about_deadline, Arc::clone(stop)) {
+                Ok(Some(prepared)) => prepared,
+                outcome => {
+                    let failure = outcome.err();
+                    let reason = failure
+                        .as_ref()
+                        .map_or(QaReason::SourceChanged, proof_reason);
+                    // 停止或失败的轮没有依赖可核，“关于”本身就是已注销的资料时也照样直说。
+                    if previous.is_some()
+                        && let Some(selected) = selected_documents(Some(about))
+                        && let Some(refused) = retired_notice(
+                            session,
+                            &selected.iter().map(String::as_str).collect::<Vec<_>>(),
+                            reason,
+                        )
+                    {
+                        return Err(refused);
                     }
-                })?;
+                    return Err(failure.unwrap_or_else(|| {
+                        if selection {
+                            CommandError::new(
+                                ErrorCode::Conflict,
+                                "问答选区已变化或不可用，请重新选择",
+                            )
+                        } else {
+                            error(QaReason::SourceChanged)
+                        }
+                    }));
+                }
+            };
             let mut hint = anchor(&prepared.proof);
             if result.scope.is_some()
                 && let Some(rule) = citation_rule(&turn.model.template_version)
@@ -1250,32 +1271,45 @@ fn class(reason: QaReason) -> &'static str {
 
 /// 重试要读的依赖复核不过时：其中有资料已经注销就直说，别的原因照旧。
 fn retry_error(session: &ProjectSession, sources: &[Source], reason: QaReason) -> CommandError {
-    if reason != QaReason::SourceChanged {
-        return error(reason);
-    }
-    let retired = session.db.read(|view| {
-        for source in sources {
+    let documents: Vec<_> = sources
+        .iter()
+        .flat_map(|source| {
             let proof = &source.proof;
             let anchors = proof.location.iter().chain(&proof.row_locations);
             let whole =
                 (proof.source_type == QaSourceKind::Document).then_some(proof.object_id.as_str());
-            for document in anchors.map(document_of).chain(whole) {
-                if ingest::document_visibility(view, document)?
-                    == Some(ingest::DocumentVisibility::Deleted)
-                {
-                    return Ok::<_, SqlError>(true);
-                }
+            anchors.map(document_of).chain(whole)
+        })
+        .collect();
+    retired_notice(session, &documents, reason).unwrap_or_else(|| error(reason))
+}
+
+/// 来源变了、且这些资料里有已经注销的，给出直说的话；其余情形为 `None`。
+fn retired_notice(
+    session: &ProjectSession,
+    documents: &[&str],
+    reason: QaReason,
+) -> Option<CommandError> {
+    if reason != QaReason::SourceChanged {
+        return None;
+    }
+    let retired = session.db.read(|view| {
+        for document in documents {
+            if ingest::document_visibility(view, document)?
+                == Some(ingest::DocumentVisibility::Deleted)
+            {
+                return Ok::<_, SqlError>(true);
             }
         }
         Ok(false)
     });
     match retired {
-        Ok(true) => CommandError::new(
+        Ok(true) => Some(CommandError::new(
             ErrorCode::Conflict,
             "这段对话里有一份资料已注销，这一轮不能重试。请重新问一遍。",
-        ),
-        Ok(false) => error(reason),
-        Err(failure) => storage(failure),
+        )),
+        Ok(false) => None,
+        Err(failure) => Some(storage(failure)),
     }
 }
 
