@@ -345,13 +345,17 @@ fn published_input(
     rules: &ValidRules,
 ) -> Result<Option<ProjectionInput>, SqlError> {
     check_document(doc)?;
-    view.query_opt(
-        "SELECT published_input FROM grf_doc_projection WHERE document_id=?1 AND state='current' \
-         AND pending_input IS NULL AND reason IS NULL
-         AND published_ruleset IN (SELECT value FROM json_each(?2))",
-        &[doc.into(), (&rules.json()?).into()],
-        |row| ProjectionInput::decode(&row.get_text(0)?),
-    )
+    // 读图时逐份调用。指纹取出来再比，放进 SQL 的集合里每次都要建一张临时表。
+    let input = view.query_opt(
+        "SELECT published_ruleset,published_input FROM grf_doc_projection WHERE document_id=?1 \
+         AND state='current' AND pending_input IS NULL AND reason IS NULL",
+        &[doc.into()],
+        |row| match row.get_opt_text(0)? {
+            Some(fp) if rules.contains(&fp) => ProjectionInput::decode(&row.get_text(1)?).map(Some),
+            _ => Ok(None),
+        },
+    )?;
+    Ok(input.flatten())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1689,20 +1693,24 @@ pub(crate) fn risk_waiting_documents(
         return Ok(Vec::new());
     }
     // 没有证明时集合为空，已发布的都要等。
-    let rules = rule_version::valid(global, view)?.json()?;
+    let rules = rule_version::valid(global, view)?;
     let docs = serde_json::to_string(docs).map_err(|_| SqlError::row_shape(0))?;
     let candidates = view.query_all(
         &format!(
-            "SELECT p.document_id FROM json_each(?1) j CROSS JOIN grf_doc_projection p
-               ON p.document_id=j.value
-             WHERE (p.state='current' AND coalesce(p.published_ruleset,'')
-                      NOT IN (SELECT value FROM json_each(?2)))
+            "SELECT p.document_id,p.state='current',p.published_ruleset
+             FROM json_each(?1) j CROSS JOIN grf_doc_projection p ON p.document_id=j.value
+             WHERE p.state='current'
                 OR (p.state='pending' AND (p.published_input IS NOT NULL
                     OR coalesce(p.reason, 'queued') NOT IN ({FAILED_PROJECTION})))"
         ),
-        &[docs.as_str().into(), rules.as_str().into()],
-        |row| row.get_text(0),
+        &[docs.as_str().into()],
+        |row| {
+            let valid =
+                row.get_i64(1)? != 0 && row.get_opt_text(2)?.is_some_and(|fp| rules.contains(&fp));
+            Ok((!valid).then_some(row.get_text(0)?))
+        },
     )?;
+    let candidates = candidates.into_iter().flatten().collect();
     current_risk_sources(view, candidates)
 }
 
