@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use clairmap_contracts::common::Hlc;
 use clairmap_contracts::entity::{
@@ -73,12 +74,40 @@ pub(crate) struct Snapshot<'a, 'db> {
     checked_heavy: RefCell<BTreeMap<String, u64>>,
     mentions: RefCell<HashMap<String, Option<Rc<extract::EvidenceLocation>>>>,
     mention_bytes: Cell<usize>,
+    /// 成批查来的提及修订，只用来核对证据；装满就整批换掉。
+    revisions: RefCell<HashMap<String, extract::EvidenceRevision>>,
     location_groups: RefCell<LocationGroups>,
     location_blocks: RefCell<LocationBlocks>,
     stale: Cell<bool>,
     old_rules: Cell<bool>,
     page_budget: Option<&'a PageBudget<'a>>,
     yielded: Cell<bool>,
+    started: Instant,
+    count_time: Cell<Duration>,
+}
+
+/// 相连关系极多的实体，数到这时还没数完就不再数，余下的时间留给别的内容。
+const COUNT_TIME: Duration = Duration::from_secs(9);
+
+/// 基础边不超过这么多的实体一律数全；再多的（全公司都在用的口令）数到时限为止。
+pub(crate) const MAX_PLAIN_EDGES: u32 = 4096;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_COUNTING: Cell<Option<(u32, usize)>> = const { Cell::new(None) };
+}
+
+/// 测试不等真时间、也不造几千条边：超过 `plain` 条就算多，第 `checks + 1` 次问“还数不数”时当作到点。
+#[cfg(test)]
+pub(crate) fn with_test_counting<T>(plain: u32, checks: usize, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<(u32, usize)>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_COUNTING.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_COUNTING.replace(Some((plain, checks))));
+    f()
 }
 
 struct CachedEndpoint {
@@ -122,13 +151,64 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             checked_heavy: RefCell::default(),
             mentions: RefCell::default(),
             mention_bytes: Cell::new(0),
+            revisions: RefCell::default(),
             location_groups: RefCell::default(),
             location_blocks: RefCell::default(),
             stale: Cell::new(false),
             old_rules: Cell::new(false),
             page_budget,
             yielded: Cell::new(false),
+            started: Instant::now(),
+            count_time: Cell::new(COUNT_TIME),
         }
+    }
+
+    /// 从快照开始算起，最多数这么久的相连关系。
+    pub(crate) fn limit_counting(&self, time: Duration) {
+        self.count_time.set(time);
+    }
+
+    pub(in crate::modules) fn plain_edges(&self) -> u32 {
+        #[cfg(test)]
+        if let Some((plain, _)) = TEST_COUNTING.get() {
+            return plain;
+        }
+        MAX_PLAIN_EDGES
+    }
+
+    pub(in crate::modules) fn counting_exhausted(&self) -> bool {
+        #[cfg(test)]
+        if let Some((plain, checks)) = TEST_COUNTING.get() {
+            TEST_COUNTING.set(Some((plain, checks.saturating_sub(1))));
+            return checks == 0;
+        }
+        self.started.elapsed() >= self.count_time.get()
+    }
+
+    /// 成批取这些提及的修订；没取到的（不存在、或装不下）仍由 `mention` 逐条查。
+    pub(in crate::modules) fn prime_revisions<'s>(
+        &self,
+        ids: impl Iterator<Item = &'s str>,
+    ) -> ReadResult<()> {
+        const MAX: usize = 16_384;
+        let ids: BTreeSet<_> = ids.take(MAX).collect();
+        let mut revisions = self.revisions.borrow_mut();
+        let mut missing: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| !revisions.contains_key(*id))
+            .collect();
+        if missing.len() <= 1 {
+            return Ok(());
+        }
+        if revisions.len() + missing.len() > MAX {
+            revisions.clear();
+            missing = ids.into_iter().collect();
+        }
+        for batch in missing.chunks(2048) {
+            revisions.extend(extract::evidence_revisions(self.view, batch)?);
+        }
+        Ok(())
     }
 
     /// 接着上一片用：这些实体在同一输入版本下已逐条核过证据，不再重核。
@@ -318,22 +398,48 @@ impl EvidenceFilter<'_> {
     }
 
     pub(in crate::modules) fn matches(&self, e: &GraphEvidence) -> bool {
+        self.matches_parts(&e.document_id, e.source, e.observed_ms, e.ingest_hlc)
+    }
+
+    fn matches_support(&self, support: &Support, created_hlc: i64) -> ReadResult<bool> {
+        let ingested = Hlc::unpack(created_hlc).map_err(|_| SqlError::row_shape(0))?;
+        Ok(self.matches_parts(
+            &support.document,
+            support.source,
+            support.observed_ms,
+            Some(ingested),
+        ))
+    }
+
+    fn matches_parts(
+        &self,
+        document: &str,
+        source: Source,
+        observed_ms: Option<i64>,
+        ingest_hlc: Option<Hlc>,
+    ) -> bool {
         (self.documents.is_empty()
             || if self.document_tree {
-                self.documents.binary_search(&e.document_id).is_ok()
+                self.documents
+                    .binary_search_by(|id| id.as_str().cmp(document))
+                    .is_ok()
             } else {
-                self.documents.contains(&e.document_id)
+                self.documents.iter().any(|id| id == document)
             })
-            && self.source.is_none_or(|source| e.source == source)
+            && self.source.is_none_or(|wanted| source == wanted)
             && match self.time {
                 TimeRange::Any => true,
-                TimeRange::Observed { from_ms, until_ms } => e
-                    .observed_ms
-                    .is_some_and(|ms| (from_ms..until_ms).contains(&ms)),
+                TimeRange::Observed { from_ms, until_ms } => {
+                    observed_ms.is_some_and(|ms| (from_ms..until_ms).contains(&ms))
+                }
                 TimeRange::Ingested { from, until } => {
-                    e.ingest_hlc.is_some_and(|hlc| (from..until).contains(&hlc))
+                    ingest_hlc.is_some_and(|hlc| (from..until).contains(&hlc))
                 }
             }
+    }
+
+    fn is_unrestricted(&self) -> bool {
+        self.documents.is_empty() && self.source.is_none() && matches!(self.time, TimeRange::Any)
     }
 }
 
@@ -464,44 +570,99 @@ pub(in crate::modules) struct Support {
     pub(crate) historical: bool,
 }
 
+/// 核对一条支持所需的提及事实；定位查询与成批查询共用同一套判断。
+struct MentionRevision<'a> {
+    document: &'a str,
+    created_hlc: i64,
+    revision: u64,
+    by: &'a str,
+    retired: bool,
+}
+
+/// 一条支持相对当前发布与当前提及的状况。
+struct SupportState {
+    retired: bool,
+    locatable: bool,
+}
+
 impl Support {
+    fn state(
+        &self,
+        snap: &Snapshot<'_, '_>,
+        check: DocumentCheck,
+        mention: &MentionRevision<'_>,
+    ) -> ReadResult<SupportState> {
+        if mention.document != self.document {
+            return Err(SqlError::row_shape(0).into());
+        }
+        let published = check.published;
+        let input_matches = published.is_some_and(|proof| proof.generation == self.generation);
+        if self
+            .ingest_hlc
+            .is_some_and(|hlc| hlc != mention.created_hlc)
+        {
+            return Err(SqlError::row_shape(0).into());
+        }
+        let payload_changed = mention.retired
+            || mention.revision != self.revision
+            || self
+                .revision_by
+                .as_deref()
+                .is_some_and(|by| mention.by != by);
+        // 换规则后的新提及可能已提交，而上一批图谱仍在发布。浏览可保留旧图，
+        // 其已变动的证据不再提供定位，不能用新提及冒充旧载荷。
+        let replacing = input_matches && published.is_some_and(|proof| proof.replacing_rules);
+        let retired = self.historical || !input_matches || (payload_changed && !replacing);
+        if retired && !self.historical {
+            snap.stale.set(true);
+        }
+        Ok(SupportState {
+            retired,
+            locatable: check.located == Some(self.generation) && !(replacing && payload_changed),
+        })
+    }
+
+    /// 只核对还算不算数，不取定位；给出是否退役与提及的入库时间。
+    fn verified(&self, snap: &Snapshot<'_, '_>) -> ReadResult<Option<(bool, i64)>> {
+        let check = snap.document(&self.document)?;
+        if !check.exists {
+            return Ok(None);
+        }
+        if let Some(found) = snap.revisions.borrow().get(&self.mention) {
+            let state = self.state(
+                snap,
+                check,
+                &MentionRevision {
+                    document: &found.document_id,
+                    created_hlc: found.created_hlc,
+                    revision: found.revision,
+                    by: &found.revision_by,
+                    retired: found.retired,
+                },
+            )?;
+            return Ok(Some((state.retired, found.created_hlc)));
+        }
+        let Some(loc) = snap.mention(&self.mention)? else {
+            return Ok(None);
+        };
+        let state = self.state(snap, check, &MentionRevision::of(&loc))?;
+        Ok(Some((state.retired, loc.created_hlc)))
+    }
+
     pub(in crate::modules) fn checked(
         &self,
         snap: &Snapshot<'_, '_>,
     ) -> ReadResult<Option<GraphEvidence>> {
-        let DocumentCheck {
-            exists,
-            published,
-            located,
-        } = snap.document(&self.document)?;
-        if !exists {
+        let check = snap.document(&self.document)?;
+        if !check.exists {
             return Ok(None);
         }
         let Some(loc) = snap.mention(&self.mention)? else {
             // 不用无证占位替代权威事实。
             return Ok(None);
         };
-        if loc.document_id != self.document {
-            return Err(SqlError::row_shape(0).into());
-        }
-        let input_matches = published.is_some_and(|proof| proof.generation == self.generation);
-        if self.ingest_hlc.is_some_and(|hlc| hlc != loc.created_hlc) {
-            return Err(SqlError::row_shape(0).into());
-        }
-        let payload_changed = loc.retired
-            || loc.revision != self.revision
-            || self
-                .revision_by
-                .as_deref()
-                .is_some_and(|by| loc.revision_by != by);
-        // 换规则后的新提及可能已提交，而上一批图谱仍在发布。浏览可保留旧图，
-        // 其已变动的证据不再提供定位，不能用新提及冒充旧载荷。
-        let replacing = input_matches && published.is_some_and(|proof| proof.replacing_rules);
-        let retired = self.historical || !input_matches || (payload_changed && !replacing);
-        let locatable = located == Some(self.generation) && !(replacing && payload_changed);
-        if retired && !self.historical {
-            snap.stale.set(true);
-        }
+        let SupportState { retired, locatable } =
+            self.state(snap, check, &MentionRevision::of(&loc))?;
         // 已被同代抽取更新的提及仍有不可变的定位；换 IR 后不能拿当前块或窗冒充旧证据。
         Ok(Some(GraphEvidence {
             base_relation_id: None,
@@ -530,6 +691,18 @@ impl Support {
     }
 }
 
+impl<'a> MentionRevision<'a> {
+    fn of(loc: &'a extract::EvidenceLocation) -> Self {
+        Self {
+            document: &loc.document_id,
+            created_hlc: loc.created_hlc,
+            revision: loc.revision,
+            by: &loc.revision_by,
+            retired: loc.retired,
+        }
+    }
+}
+
 /// 至少有权威提及才允许读历史；任何失效的活跃贡献使整个聚合退出普通查询。
 /// 已删文档的摘要可能仍含其标签或属性，在 10b 墓碑接线前连历史也保守隐藏。
 pub(in crate::modules) fn inspect_supports(
@@ -538,47 +711,105 @@ pub(in crate::modules) fn inspect_supports(
     filter: &EvidenceFilter<'_>,
     historical: bool,
 ) -> ReadResult<(bool, bool, u64)> {
-    inspect_supports_with(snap, supports, historical, |e, eligible| {
-        Ok(eligible && filter.matches(e))
+    inspect_verified(snap, supports, historical, |support, hlc, eligible| {
+        Ok(eligible && filter.matches_support(support, hlc)?)
     })
 }
 
+/// 逐条给出带定位的证据；只要数目的用 `inspect_verified`。
 fn inspect_supports_with(
     snap: &Snapshot<'_, '_>,
     supports: &[Support],
     historical: bool,
     mut matches: impl FnMut(&GraphEvidence, bool) -> ReadResult<bool>,
 ) -> ReadResult<(bool, bool, u64)> {
-    let mut stale = false;
-    let mut matched = false;
-    let mut live = 0;
-    let mut total = 0;
+    let mut found = Inspected::default();
     for support in supports {
-        let exists = snap.document(&support.document)?.exists;
-        if !exists {
-            if support.historical {
-                continue; // 已重投影的墓碑不再污染有其他活证据的摘要。
-            }
-            snap.stale.set(true);
+        let checked = |support: &Support| {
+            support
+                .checked(snap)?
+                .map(|e| Ok((e.retired, matches(&e, historical || !e.retired)?)))
+                .transpose()
+        };
+        if !found.add(snap, support, checked)? {
             return Ok((false, true, 0));
         }
-        if let Some(e) = support.checked(snap)? {
-            total += 1;
-            live += u64::from(!e.retired);
-            stale |= !support.historical && e.retired;
-            // 即使已经命中，仍核对聚合的其余活跃支持，不能输出有陈旧贡献的摘要。
-            matched |= matches(&e, historical || !e.retired)?;
-        } else if !support.historical {
-            snap.stale.set(true);
-            stale = true;
+    }
+    Ok(found.finish(historical))
+}
+
+/// 只核对证据是否仍算数。提及成批查，一个值有几万处出处时不逐条查库。
+fn inspect_verified(
+    snap: &Snapshot<'_, '_>,
+    supports: &[Support],
+    historical: bool,
+    mut matches: impl FnMut(&Support, i64, bool) -> ReadResult<bool>,
+) -> ReadResult<(bool, bool, u64)> {
+    let mut found = Inspected::default();
+    for batch in supports.chunks(4096) {
+        snap.prime_revisions(batch.iter().map(|support| support.mention.as_str()))?;
+        for support in batch {
+            let checked = |support: &Support| {
+                support
+                    .verified(snap)?
+                    .map(|(retired, hlc)| {
+                        Ok((retired, matches(support, hlc, historical || !retired)?))
+                    })
+                    .transpose()
+            };
+            if !found.add(snap, support, checked)? {
+                return Ok((false, true, 0));
+            }
         }
     }
-    let retired = stale || live == 0;
-    Ok((
-        matched,
-        retired,
-        if retired || historical { total } else { live },
-    ))
+    Ok(found.finish(historical))
+}
+
+#[derive(Default)]
+struct Inspected {
+    stale: bool,
+    matched: bool,
+    live: u64,
+    total: u64,
+}
+
+impl Inspected {
+    /// 活跃支持的资料已不在时给假：整个聚合不能再读。
+    fn add(
+        &mut self,
+        snap: &Snapshot<'_, '_>,
+        support: &Support,
+        check: impl FnOnce(&Support) -> ReadResult<Option<(bool, bool)>>,
+    ) -> ReadResult<bool> {
+        if !snap.document(&support.document)?.exists {
+            if support.historical {
+                return Ok(true); // 已重投影的墓碑不再污染有其他活证据的摘要。
+            }
+            snap.stale.set(true);
+            return Ok(false);
+        }
+        if let Some((retired, matched)) = check(support)? {
+            self.total += 1;
+            self.live += u64::from(!retired);
+            self.stale |= !support.historical && retired;
+            // 即使已经命中，仍核对聚合的其余活跃支持，不能输出有陈旧贡献的摘要。
+            self.matched |= matched;
+        } else if !support.historical {
+            snap.stale.set(true);
+            self.stale = true;
+        }
+        Ok(true)
+    }
+
+    fn finish(self, historical: bool) -> (bool, bool, u64) {
+        let retired = self.stale || self.live == 0;
+        let count = if retired || historical {
+            self.total
+        } else {
+            self.live
+        };
+        (self.matched, retired, count)
+    }
 }
 
 /// 完整基础 ID 或旧 ID → 规范 ID；不返回无证或已删资料派生的占位身份。
@@ -841,6 +1072,9 @@ fn summarize(
 ) -> ReadResult<Option<EntitySummary>> {
     summary_evidence(snap, basis, filter, historical)?
         .map(|(count, retired, in_document)| {
+            if !retired && filter.is_unrestricted() {
+                snap.note_checked(&basis.member.id, count);
+            }
             let mut item = make_summary(snap, basis, count, retired)?;
             item.in_document = in_document;
             Ok(item)
@@ -874,9 +1108,9 @@ fn evidence_summary(
 ) -> ReadResult<Option<(u64, bool, Option<bool>)>> {
     let mut in_document = filter.root_document.map(|_| false);
     let (matched, retired, evidence_count) =
-        inspect_supports_with(snap, supports, historical, |e, eligible| {
-            let matched = eligible && filter.matches(e);
-            if matched && filter.root_document == Some(e.document_id.as_str()) {
+        inspect_verified(snap, supports, historical, |support, hlc, eligible| {
+            let matched = eligible && filter.matches_support(support, hlc)?;
+            if matched && filter.root_document == Some(support.document.as_str()) {
                 in_document = Some(true);
             }
             Ok(matched)
@@ -984,6 +1218,11 @@ pub(in crate::modules) fn prime_live_relation_endpoints<'a>(
     let Some(inputs) = store::live_endpoint_inputs(snap.view, &missing)? else {
         return Ok(());
     };
+    snap.prime_revisions(
+        inputs
+            .iter()
+            .flat_map(|(_, supports)| supports.iter().map(|support| support.mention.as_str())),
+    )?;
     for (basis, supports) in inputs {
         let id = basis.member.id.clone();
         let heavy = supports.len() > HEAVY_SUPPORTS;
@@ -1025,6 +1264,7 @@ fn make_summary(
         in_document: None,
         retired,
         degree: None,
+        degree_incomplete: false,
         related: None,
     })
 }
@@ -1126,11 +1366,12 @@ pub(crate) fn entity_page_with(
             });
             if let Some(item) = &mut item {
                 if let Some(degrees) = &degrees {
-                    item.degree = Some(if item.retired || item.state == Status::Rejected {
-                        0
+                    // 没有数的（相连关系太多）留空，由 `enrich` 标明。
+                    item.degree = if item.retired || item.state == Status::Rejected {
+                        Some(0)
                     } else {
-                        degrees.get(&item.id).copied().unwrap_or(0)
-                    });
+                        degrees.get(&item.id).copied()
+                    };
                 }
                 enrich(item)?;
             }

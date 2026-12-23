@@ -22,8 +22,8 @@ use super::{
 use crate::infra::db::{Query, SqlError, enum_text};
 use crate::modules::parse;
 use crate::modules::resolve::{
-    self, EvidenceFilter, LocationGroup, LocationGroupKind, MAX_SCAN, Page, Position, ReadError,
-    ReadResult, Snapshot, Support, collect_page, full_id, inspect_supports,
+    self, EvidenceFilter, LocationGroup, LocationGroupKind, MAX_PLAIN_EDGES, MAX_SCAN, Page,
+    Position, ReadError, ReadResult, Snapshot, Support, collect_page, full_id, inspect_supports,
 };
 
 /// 本机发布覆盖（初始空图的发布代次为 0）；实体和关系查询另核对所用证据的实时权威状态。
@@ -680,30 +680,106 @@ pub(super) fn relation_page_with<T: serde::Serialize>(
     )
 }
 
+/// 一个实体的相连关系。没数完时 `edges` 只是已核实的一部分，不能当作总数。
+#[derive(Default)]
+pub(super) struct Adjacent {
+    pub(super) edges: Vec<RelationSummary>,
+    pub(super) complete: bool,
+}
+
+/// 实体与它的基础边条数。
+type Sizes = Vec<(String, u32)>;
+
+/// 按基础边多少分成两批：数得全的，与从少到多排好、可能数不完的。
+fn split_by_size(snap: &Snapshot<'_, '_>, ids: &[&str]) -> ReadResult<(Sizes, Vec<String>)> {
+    let (plain, heavy): (Vec<_>, Vec<_>) =
+        store::incident_sizes(snap.view, ids, MAX_INCIDENT_ROWS as u32)?
+            .into_iter()
+            .partition(|(_, size)| *size <= snap.plain_edges());
+    let mut heavy = heavy;
+    heavy.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+    Ok((plain, heavy.into_iter().map(|(id, _)| id).collect()))
+}
+
+/// 边是不是多得可能数不完；只数到分界为止。
+fn is_heavy(snap: &Snapshot<'_, '_>, id: &str) -> ReadResult<bool> {
+    let plain = snap.plain_edges();
+    let sizes = store::incident_sizes(snap.view, &[id], plain + 1)?;
+    Ok(sizes.iter().any(|(_, size)| *size > plain))
+}
+
+/// 每批的基础边合起来有限，成批读取不因个别实体边多而反复重扫。
+fn pack(sizes: &[(String, u32)]) -> Vec<Vec<&str>> {
+    let mut batches: Vec<Vec<&str>> = Vec::new();
+    let mut total = 0;
+    for (id, size) in sizes {
+        if batches.is_empty() || total + size > 2 * MAX_PLAIN_EDGES {
+            batches.push(Vec::new());
+            total = 0;
+        }
+        total += size;
+        if let Some(batch) = batches.last_mut() {
+            batch.push(id);
+        }
+    }
+    batches
+}
+
+/// 一批实体各自的相连关系。边多的单独数，从少到多，数不完的不拖累别的。
+pub(super) fn adjacency_for(
+    snap: &Snapshot<'_, '_>,
+    ids: &[&str],
+    types: &[RelationType],
+    state: Option<Status>,
+) -> ReadResult<HashMap<String, Adjacent>> {
+    let (plain, heavy) = split_by_size(snap, ids)?;
+    let mut found = HashMap::new();
+    for batch in pack(&plain) {
+        if let Some(mut rows) = adjacency_batch(snap, &batch, types, state)? {
+            found.extend(batch.iter().map(|id| {
+                let edges = rows.remove(*id).unwrap_or_default();
+                let complete = true;
+                ((*id).to_owned(), Adjacent { edges, complete })
+            }));
+        } else {
+            for id in batch {
+                snap.check_budget()?;
+                found.insert(id.to_owned(), adjacency(snap, id, types, state, || false)?);
+            }
+        }
+    }
+    for id in heavy {
+        let rows = adjacency(snap, &id, types, state, || snap.counting_exhausted())?;
+        found.insert(id, rows);
+    }
+    Ok(found)
+}
+
 /// 一次按端点索引扫描基础边；与列表共用证据校验、分组键和合并规则。
-/// 度数和邻域需要完整的一点邻接，不能把截断页当成邻接总量。
-pub(super) fn adjacency(
+/// 至少读一批；`stop` 或硬上限让它停下时，明说没数完，不把截断的当成总量。
+fn adjacency(
     snap: &Snapshot<'_, '_>,
     id: &str,
     types: &[RelationType],
     state: Option<Status>,
-    mut charge: impl FnMut() -> ReadResult<()>,
-) -> ReadResult<Vec<RelationSummary>> {
+    stop: impl Fn() -> bool,
+) -> ReadResult<Adjacent> {
     let mut after = String::new();
     let mut groups: HashMap<GroupKey, Group> = HashMap::new();
     let mut scanned = 0;
     let mut label_bytes = 0;
-    loop {
-        charge()?;
-        let mut rows = store::incident_edges(snap.view, id, &after)?;
-        let more = rows.len() > MAX_SCAN as usize;
-        rows.truncate(MAX_SCAN as usize);
+    // 第一批小些，时限已过的也很快给出几个可看的。
+    let mut scan = MAX_SCAN.min(snap.plain_edges());
+    let complete = 'read: loop {
+        let mut rows = store::incident_edges(snap.view, id, &after, scan)?;
+        let more = rows.len() > scan as usize;
+        rows.truncate(scan as usize);
         if let Some(last) = rows.last() {
             after.clone_from(&last.id);
         }
         scanned += rows.len();
         if scanned > MAX_INCIDENT_ROWS {
-            return Err(ReadError::Budget);
+            break false;
         }
         rows.retain(|edge| {
             !edge.retired
@@ -716,27 +792,34 @@ pub(super) fn adjacency(
             }
             match groups.entry(key) {
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.get_mut().add(item)?
+                    match entry.get_mut().add(item) {
+                        Err(ReadError::Budget) => break 'read false,
+                        added => added?,
+                    }
                 }
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     label_bytes += item.from.label.len() + item.to.label.len();
                     if label_bytes > MAX_GRAPH_BYTES {
-                        return Err(ReadError::Budget);
+                        break 'read false;
                     }
                     entry.insert(Group::new(item));
                 }
             }
         }
         if !more {
-            break;
+            break true;
         }
-    }
+        if stop() {
+            break false;
+        }
+        scan = 512;
+    };
     let mut edges = groups
         .into_values()
         .map(|group| group.finish().0)
         .collect::<Vec<_>>();
     edges.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-    Ok(edges)
+    Ok(Adjacent { edges, complete })
 }
 
 fn verified_live_edges(
@@ -751,6 +834,13 @@ fn verified_live_edges(
         None
     };
     let Some(batch) = batch else {
+        if rows.len() > 1 {
+            // 这批边的证据合起来太多：分两半再取，不退回逐条。
+            let (left, right) = rows.split_at(rows.len() / 2);
+            let mut verified = verified_live_edges(snap, left)?;
+            verified.extend(verified_live_edges(snap, right)?);
+            return Ok(verified);
+        }
         let mut verified = Vec::new();
         for edge in rows {
             if let Some(item) = summary(snap, edge, &filter, false)? {
@@ -759,6 +849,12 @@ fn verified_live_edges(
         }
         return Ok(verified);
     };
+    snap.prime_revisions(
+        batch
+            .values()
+            .flatten()
+            .map(|support| support.mention.as_str()),
+    )?;
     let mut supported = Vec::new();
     for edge in rows
         .iter()
@@ -786,8 +882,8 @@ fn verified_live_edges(
     Ok(verified)
 }
 
-/// 同一层的一批节点共用端点索引查询和活证据校验。高扇出时退回逐点读取。
-pub(super) fn adjacency_batch(
+/// 一批节点共用端点索引查询和活证据校验。高扇出时退回逐点读取。
+fn adjacency_batch(
     snap: &Snapshot<'_, '_>,
     ids: &[&str],
     types: &[RelationType],
@@ -863,19 +959,61 @@ pub(super) fn adjacency_batch(
     Ok(Some(by_node))
 }
 
-pub(crate) fn degree(snap: &Snapshot<'_, '_>, entity: &EntitySummary) -> ReadResult<u64> {
+/// 相连关系数；太多、到时限没数完时给空，不给数到一半的数。
+pub(crate) fn degree(snap: &Snapshot<'_, '_>, entity: &EntitySummary) -> ReadResult<Option<u64>> {
     if entity.retired || entity.state == Status::Rejected {
-        return Ok(0);
+        return Ok(Some(0));
     }
-    Ok(adjacency(snap, &entity.id, &[], None, || Ok(()))?.len() as u64)
+    let id = entity.id.as_str();
+    let heavy = is_heavy(snap, id)?;
+    let rows = adjacency(snap, id, &[], None, || heavy && snap.counting_exhausted())?;
+    Ok(rows.complete.then_some(rows.edges.len() as u64))
 }
 
+/// 一批实体里数得全的那些的相连关系数。没给出的（边太多，或同一对之间的边太多）由调用方另数或标明。
 pub(crate) fn list_degrees(
     snap: &Snapshot<'_, '_>,
     ids: &[&str],
 ) -> ReadResult<HashMap<String, u64>> {
-    let requested: HashSet<_> = ids.iter().copied().collect();
+    let (plain, _) = split_by_size(snap, ids)?;
     let mut degrees = HashMap::new();
+    for batch in pack(&plain) {
+        match plain_degrees(snap, &batch) {
+            Ok(found) => degrees.extend(found),
+            Err(ReadError::Budget) => {
+                for id in batch {
+                    snap.check_budget()?;
+                    let rows = adjacency(snap, id, &[], None, || false)?;
+                    if rows.complete {
+                        degrees.insert(id.to_owned(), rows.edges.len() as u64);
+                    }
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(degrees)
+}
+
+/// 排序用：各实体有多少条关系的估数。同一批资料下总是同一个数，翻页不会错位。
+pub(crate) fn rough_degrees(
+    snap: &Snapshot<'_, '_>,
+    ids: &[&str],
+) -> ReadResult<HashMap<String, u64>> {
+    Ok(store::rough_degrees(snap.view, ids)?.into_iter().collect())
+}
+
+/// 全项目关系多到一次读取核不完时，按相连关系数排序只能用估数；这一页显示的数仍逐行现数。
+const MAX_RANKED_EDGES: u32 = 16_384;
+
+pub(crate) fn degrees_rankable(snap: &Snapshot<'_, '_>) -> ReadResult<bool> {
+    Ok(!store::more_relations_than(snap.view, MAX_RANKED_EDGES)?)
+}
+
+fn plain_degrees(snap: &Snapshot<'_, '_>, ids: &[&str]) -> ReadResult<HashMap<String, u64>> {
+    let requested: HashSet<_> = ids.iter().copied().collect();
+    // 一条关系也没有的也给 0，好与没数的分开。
+    let mut degrees: HashMap<_, _> = ids.iter().map(|id| ((*id).to_owned(), 0)).collect();
     let mut groups = HashMap::<GroupKey, u32>::new();
     let mut after = String::new();
     loop {
@@ -906,26 +1044,78 @@ pub(crate) fn list_degrees(
     }
 }
 
+/// 列表一行的相连关系数与凭据的主机、账号。边太多的先只标上“没数完”，
+/// 整页别的行都有数以后，由 `count_heavy_entities` 用余下的时间补。
 pub(crate) fn enrich_entity_list(
     snap: &Snapshot<'_, '_>,
     item: &mut EntitySummary,
     related: bool,
 ) -> ReadResult<()> {
-    if !related || item.entity_type.category() != EntityCategory::Credential {
-        if item.degree.is_none() {
-            item.degree = Some(degree(snap, item)?);
-        }
+    let related = related && item.entity_type.category() == EntityCategory::Credential;
+    if item.retired || item.state == Status::Rejected {
+        item.degree = Some(0);
+        item.related = related.then(EntityRelated::default);
         return Ok(());
     }
-    let edges = if item.retired || item.state == Status::Rejected {
-        Vec::new()
-    } else {
-        adjacency(snap, &item.id, &[], None, || snap.check_budget())?
+    if item.degree.is_some() && !related {
+        return Ok(());
+    }
+    if is_heavy(snap, &item.id)? {
+        item.degree = None;
+        item.degree_incomplete = true;
+        return Ok(());
+    }
+    count_entity(snap, item, related, || false)
+}
+
+/// 补数一页里边太多的实体，从少到多；到时限还没数完的保留“没数完”。
+pub(crate) fn count_heavy_entities(
+    snap: &Snapshot<'_, '_>,
+    items: &mut [EntitySummary],
+    related: bool,
+) -> ReadResult<()> {
+    let heavy = {
+        let ids: Vec<_> = items
+            .iter()
+            .filter(|item| item.degree_incomplete)
+            .map(|item| item.id.as_str())
+            .collect();
+        match ids.as_slice() {
+            [] => return Ok(()),
+            // 只为排先后，一个就不必数。
+            [id] => vec![(*id).to_owned()],
+            _ => split_by_size(snap, &ids)?.1,
+        }
     };
-    item.degree = Some(edges.len() as u64);
+    for id in heavy {
+        let Some(item) = items.iter_mut().find(|item| item.id == id) else {
+            continue;
+        };
+        let related = related && item.entity_type.category() == EntityCategory::Credential;
+        if !related && snap.counting_exhausted() {
+            break;
+        }
+        count_entity(snap, item, related, || snap.counting_exhausted())?;
+    }
+    Ok(())
+}
+
+fn count_entity(
+    snap: &Snapshot<'_, '_>,
+    item: &mut EntitySummary,
+    related: bool,
+    stop: impl Fn() -> bool,
+) -> ReadResult<()> {
+    let rows = adjacency(snap, &item.id, &[], None, &stop)?;
+    item.degree = rows.complete.then_some(rows.edges.len() as u64);
+    item.degree_incomplete = !rows.complete;
+    if !related {
+        return Ok(());
+    }
+    let mut complete = rows.complete;
     let mut hosts = BTreeMap::new();
     let mut accounts = BTreeMap::new();
-    for edge in edges {
+    for edge in rows.edges {
         if edge.relation_type == RelationType::UsesCredential && edge.to.id == item.id {
             match edge.from.entity_type {
                 EntityType::Host => {
@@ -938,15 +1128,26 @@ pub(crate) fn enrich_entity_list(
             }
         }
     }
-    // 本体的 has_account 连接主机与账号。从已证实使用该凭据的账号向上找一跳。
-    for account in accounts.keys() {
-        let owners = adjacency(snap, account, &[RelationType::HasAccount], None, || {
-            snap.check_budget()
-        })?;
-        for edge in owners {
-            if edge.to.id == *account && edge.from.entity_type == EntityType::Host {
-                hosts.insert(edge.from.id.clone(), edge.from);
+    // 本体的 has_account 连接主机与账号。从已证实使用该凭据的账号向上找一跳；
+    // 账号成批查，先查一小批，保证总有几个可看。
+    let ids: Vec<_> = accounts.keys().map(String::as_str).collect();
+    let mut rest = ids.as_slice();
+    let mut size = 32;
+    while !rest.is_empty() {
+        let (batch, tail) = rest.split_at(rest.len().min(size));
+        rest = tail;
+        size = 512;
+        for (account, owners) in adjacency_for(snap, batch, &[RelationType::HasAccount], None)? {
+            complete &= owners.complete;
+            for edge in owners.edges {
+                if edge.to.id == account && edge.from.entity_type == EntityType::Host {
+                    hosts.insert(edge.from.id.clone(), edge.from);
+                }
             }
+        }
+        if !rest.is_empty() && stop() {
+            complete = false;
+            break;
         }
     }
     let mut related = EntityRelated {
@@ -954,6 +1155,7 @@ pub(crate) fn enrich_entity_list(
         account_count: accounts.len() as u64,
         hosts: hosts.into_values().take(3).collect(),
         accounts: accounts.into_values().take(3).collect(),
+        counts_incomplete: !complete,
     };
     // 只为实际交付的端点取值，邻接扫描仍使用轻量端点。
     for endpoint in related.hosts.iter_mut().chain(&mut related.accounts) {

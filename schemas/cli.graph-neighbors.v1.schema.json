@@ -529,6 +529,10 @@
         "category": {
           "$ref": "#/$defs/EntityCategory"
         },
+        "counts_incomplete": {
+          "description": "相连的边太多，时限内没数完；此时 `degree` 与 `remaining_neighbors` 都是“至少”。",
+          "type": "boolean"
+        },
         "degree": {
           "description": "满足本次关系筛选的所有相连聚合边数。",
           "format": "uint64",

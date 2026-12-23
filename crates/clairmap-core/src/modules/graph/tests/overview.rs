@@ -200,6 +200,76 @@ fn ers_002_grf_001_entity_list_related_endpoints_preserve_account_scope() {
             related[items][0]["id"].as_str().unwrap() < related[items][1]["id"].as_str().unwrap()
         );
     }
+
+    // 超过 2 条就算多，一问就到点：只有这一个口令没数完，同页别的行照样有真数。
+    let counting =
+        |checks, name, params| resolve::with_test_counting(2, checks, || ok(&engine, name, params));
+    let whole = ok(&engine, "entity.list", json!({"include_related":true}));
+    for params in [
+        json!({"include_related":true}),
+        json!({"include_related":true,"sort":"evidence_desc"}),
+        json!({"include_related":true,"sort":"degree_desc"}),
+        json!({"include_related":true,"sort":"degree_asc"}),
+        json!({"category":"credential","limit":50}),
+        json!({"category":"identity","limit":50}),
+    ] {
+        let page = counting(0, "entity.list", params.clone());
+        let items = page["items"].as_array().unwrap();
+        assert!(!items.is_empty());
+        for (place, row) in items.iter().enumerate() {
+            let full = whole["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|full| full["id"] == row["id"])
+                .unwrap();
+            if row["id"] != credential {
+                assert_eq!(row["degree"], full["degree"], "{params}");
+                assert!(row.get("degree_incomplete").is_none());
+                continue;
+            }
+            assert!(row.get("degree").is_none(), "没数完不给数，也不给 0");
+            assert_eq!(row["degree_incomplete"], true);
+            if params["include_related"] == true {
+                let related = &row["related"];
+                assert_eq!(related["counts_incomplete"], true);
+                assert!(!related["accounts"].as_array().unwrap().is_empty());
+            }
+            // 按关系数排时排在多的那一头，不当成 0。
+            match params["sort"].as_str() {
+                Some("degree_desc") => assert_eq!(place, 0),
+                Some("degree_asc") => assert_eq!(place, items.len() - 1),
+                _ => {}
+            }
+        }
+    }
+    // 时限够时和平常一样，一条不差。
+    assert_eq!(
+        counting(1_000, "entity.list", json!({"include_related":true})),
+        whole
+    );
+    let shown = counting(0, "entity.show", json!({"id":credential}));
+    assert!(shown["entity"].get("degree").is_none());
+    assert_eq!(shown["entity"]["degree_incomplete"], true);
+
+    let near = json!({"entity":[credential]});
+    let part = counting(0, "graph.neighbors", near.clone());
+    assert_eq!(part["truncated"], true);
+    let node = &part["nodes"][0];
+    assert_eq!(node["counts_incomplete"], true);
+    let seen = node["degree"].as_u64().unwrap();
+    assert!((1..5).contains(&seen), "只是至少：{seen}");
+    for other in &part["nodes"].as_array().unwrap()[1..] {
+        assert!(other.get("counts_incomplete").is_none());
+        assert!(other["degree"].as_u64().unwrap() > 0);
+    }
+    // 能给的边是完整的一条，不是聚合到一半的。
+    let near_whole = ok(&engine, "graph.neighbors", near.clone());
+    let edges = near_whole["edges"].as_array().unwrap();
+    for edge in part["edges"].as_array().unwrap() {
+        assert!(edges.contains(edge));
+    }
+    assert_eq!(counting(1_000, "graph.neighbors", near), near_whole);
 }
 
 #[test]

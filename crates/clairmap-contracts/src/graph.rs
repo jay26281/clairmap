@@ -73,6 +73,9 @@ pub struct GraphNode {
     pub degree: u64,
     /// 满足本次筛选、但未列入节点数组的不同邻居数。
     pub remaining_neighbors: u64,
+    /// 相连的边太多，时限内没数完；此时 `degree` 与 `remaining_neighbors` 都是“至少”。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counts_incomplete: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

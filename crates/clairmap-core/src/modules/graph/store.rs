@@ -144,15 +144,72 @@ pub(super) fn incident_edges(
     view: &Query<'_>,
     id: &str,
     after: &str,
+    scan: u32,
 ) -> Result<Vec<Edge>, SqlError> {
+    // 条数直接写进语句：绑定的 LIMIT 每次执行都会让 SQLite 重编译一遍，一页页读时占去三成时间。
+    let limit = scan + 1;
     view.query_all(
         &format!("SELECT {COLS} FROM grf_relation r WHERE r.id IN (\
-            SELECT id FROM (SELECT id FROM grf_relation WHERE from_entity_id=?1 AND id>?2 AND deleted=0 ORDER BY id LIMIT ?3) \
-            UNION SELECT id FROM (SELECT id FROM grf_relation WHERE to_entity_id=?1 AND id>?2 AND deleted=0 ORDER BY id LIMIT ?3)\
-            ) ORDER BY r.id LIMIT ?3"),
-        &[id.into(), after.into(), (MAX_SCAN + 1).into()],
+            SELECT id FROM (SELECT id FROM grf_relation WHERE from_entity_id=?1 AND id>?2 AND deleted=0 ORDER BY id LIMIT {limit}) \
+            UNION SELECT id FROM (SELECT id FROM grf_relation WHERE to_entity_id=?1 AND id>?2 AND deleted=0 ORDER BY id LIMIT {limit})\
+            ) ORDER BY r.id LIMIT {limit}"),
+        &[id.into(), after.into()],
         edge,
     )
+}
+
+/// 各实体有多少条活的基础边（两端分别数到 `cap` 为止），用来估数它要读多少。
+pub(super) fn incident_sizes(
+    view: &Query<'_>,
+    ids: &[&str],
+    cap: u32,
+) -> Result<Vec<(String, u32)>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        &format!(
+            "SELECT j.value,
+            (SELECT count(*) FROM (SELECT 1 FROM grf_relation INDEXED BY grf_relation_from
+               WHERE from_entity_id=j.value AND deleted=0 LIMIT {cap}))
+          + (SELECT count(*) FROM (SELECT 1 FROM grf_relation INDEXED BY grf_relation_to
+               WHERE to_entity_id=j.value AND deleted=0 LIMIT {cap}))
+         FROM json_each(?1) j"
+        ),
+        &[ids.as_str().into()],
+        |row| {
+            let size = u32::try_from(row.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?;
+            Ok((row.get_text(0)?, size))
+        },
+    )
+}
+
+/// 相连关系的大致条数：同类、同方向、同一对端只算一条，不逐条核对证据。只用来排先后，不作数目给人看。
+pub(super) fn rough_degrees(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<Vec<(String, u64)>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT j.value, (SELECT count(*) FROM (SELECT DISTINCT relation_type, to_entity_id
+                   FROM grf_relation INDEXED BY grf_relation_from
+                   WHERE from_entity_id=j.value AND deleted=0 AND state!='rejected'))
+              + (SELECT count(*) FROM (SELECT DISTINCT relation_type, from_entity_id
+                   FROM grf_relation INDEXED BY grf_relation_to
+                   WHERE to_entity_id=j.value AND deleted=0 AND state!='rejected'))
+         FROM json_each(?1) j",
+        &[ids.as_str().into()],
+        |row| {
+            let count = u64::try_from(row.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?;
+            Ok((row.get_text(0)?, count))
+        },
+    )
+}
+
+/// 全项目的基础边是否多于 `most` 条；数到分界为止。
+pub(super) fn more_relations_than(view: &Query<'_>, most: u32) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        &format!("SELECT count(*) FROM (SELECT 1 FROM grf_relation LIMIT {most}+1)"),
+        &[],
+    )? > i64::from(most))
 }
 
 /// 批量沿两个端点索引读取基础边，每条基础边一行。
@@ -172,25 +229,21 @@ pub(super) fn incident_for_nodes(
     scan: u32,
 ) -> Result<Vec<Edge>, SqlError> {
     let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    let limit = scan + 1;
     view.query_all(
         &format!(
             "WITH candidates(id) AS (
             SELECT r.id FROM json_each(?1) j
               CROSS JOIN grf_relation r INDEXED BY grf_relation_from ON r.from_entity_id=j.value
-              WHERE r.id>?2 AND r.deleted=0 AND ((?4 IS NULL AND r.state!='rejected') OR r.state=?4)
+              WHERE r.id>?2 AND r.deleted=0 AND ((?3 IS NULL AND r.state!='rejected') OR r.state=?3)
             UNION
             SELECT r.id FROM json_each(?1) j
               CROSS JOIN grf_relation r INDEXED BY grf_relation_to ON r.to_entity_id=j.value
-              WHERE r.id>?2 AND r.deleted=0 AND ((?4 IS NULL AND r.state!='rejected') OR r.state=?4)
+              WHERE r.id>?2 AND r.deleted=0 AND ((?3 IS NULL AND r.state!='rejected') OR r.state=?3)
          ) SELECT {COLS} FROM candidates c JOIN grf_relation r ON c.id=r.id
-           ORDER BY r.id LIMIT ?3"
+           ORDER BY r.id LIMIT {limit}"
         ),
-        &[
-            ids.as_str().into(),
-            after.into(),
-            (scan + 1).into(),
-            state.into(),
-        ],
+        &[ids.as_str().into(), after.into(), state.into()],
         edge,
     )
 }
@@ -286,9 +339,9 @@ pub(super) fn supports_for_edges(
     let rows = view.query_all(
         &format!(
             "SELECT {EVIDENCE}, relation_id FROM json_each(?1) j
-                  CROSS JOIN grf_relation_evidence ON relation_id=j.value LIMIT ?2"
+                  CROSS JOIN grf_relation_evidence ON relation_id=j.value LIMIT {LIMIT}+1"
         ),
-        &[ids.as_str().into(), (LIMIT + 1).into()],
+        &[ids.as_str().into()],
         |row| Ok((row.get_text(10)?, support(row)?)),
     )?;
     if rows.len() > LIMIT as usize {

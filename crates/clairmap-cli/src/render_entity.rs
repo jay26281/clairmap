@@ -322,6 +322,8 @@ fn entity_summary(out: &mut String, entity: &EntitySummary, retirement: Retireme
     );
     if let Some(degree) = entity.degree {
         let _ = writeln!(out, "  相连关系：{degree} 条");
+    } else if entity.degree_incomplete {
+        out.push_str("  相连关系：太多，没数完\n");
     }
     if let Some(normalized) = &entity.normalized {
         let _ = writeln!(out, "  规范值：{}", safe_display(normalized));
@@ -331,7 +333,11 @@ fn entity_summary(out: &mut String, entity: &EntitySummary, retirement: Retireme
             ("关联主机", related.host_count, &related.hosts),
             ("关联账号", related.account_count, &related.accounts),
         ] {
-            let _ = writeln!(out, "  {label} {count} 个");
+            if related.counts_incomplete {
+                let _ = writeln!(out, "  {label}：太多，没数完（至少 {count} 个）");
+            } else {
+                let _ = writeln!(out, "  {label} {count} 个");
+            }
             for example in examples {
                 let _ = writeln!(
                     out,

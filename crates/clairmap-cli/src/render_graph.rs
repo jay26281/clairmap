@@ -20,18 +20,29 @@ fn neighbors(data: &Value) -> Option<String> {
         result.nodes.len(),
         result.edges.len()
     );
-    if result.truncated {
+    if result.nodes.iter().any(|node| node.counts_incomplete) {
+        out.push_str("有的节点相连关系太多，没数完，只列出已核对的一部分。\n");
+    } else if result.truncated {
         out.push_str("已达到节点上限，仍有可展开的邻居。\n");
     }
     for node in result.nodes {
+        let counts = if node.counts_incomplete {
+            format!(
+                "相连关系太多，没数完（至少 {} 条，未列邻居至少 {} 个）",
+                node.degree, node.remaining_neighbors
+            )
+        } else {
+            format!(
+                "相连关系 {} 条，未列邻居 {} 个",
+                node.degree, node.remaining_neighbors
+            )
+        };
         let _ = writeln!(
             out,
-            "  {} {}：{}（相连关系 {} 条，未列邻居 {} 个）",
+            "  {} {}：{}（{counts}）",
             safe_display(&node.id),
             node.entity_type.name_zh(),
             safe_display(&node.label),
-            node.degree,
-            node.remaining_neighbors,
         );
     }
     for relation in result.edges {

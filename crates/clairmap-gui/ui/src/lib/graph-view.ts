@@ -22,6 +22,8 @@ export interface EntityNode {
   degree?: number;
   /** 最近一次 `graph neighbors` 说它还有几个邻居没列出来。 */
   remaining?: number;
+  /** 相连的边太多，没数完：`degree` 与 `remaining` 都是“至少”。 */
+  incomplete?: boolean;
 }
 
 /** 总览里的一个大类：还没放出它的实体；点开再放。 */
@@ -100,13 +102,14 @@ function addRelation(view: GraphView, relation: RelationSummary): void {
 /** 记下 `graph neighbors` 给的节点信息（大类、相连的边数）；画布上还没有的节点不加。 */
 export function setNodeInfo(
   view: GraphView,
-  nodes: readonly (Pick<GraphNodeInfo, "id" | "category" | "degree"> & { remaining_neighbors?: number })[],
+  nodes: readonly (Pick<GraphNodeInfo, "id" | "category" | "degree"> & { remaining_neighbors?: number; counts_incomplete?: boolean })[],
 ): void {
   for (const info of nodes) {
     const node = view.nodes.get(info.id);
     if (node?.kind === "entity") {
       node.category = info.category;
       node.degree = info.degree;
+      node.incomplete = info.counts_incomplete === true;
       if (info.remaining_neighbors !== undefined) {
         node.remaining = info.remaining_neighbors;
       }
@@ -118,8 +121,9 @@ export function setNodeInfo(
  * 节点上写“展开 N 个邻居”的 N：展开过的为 0；`graph neighbors` 说过还有几个邻居没列出来就用它（`exact`）；
  * 否则只知道还有几条相连的关系没放上画布（相连边数减去画布上连着它的边）。同一个邻居可能有几种关系，
  * 这个数不等于邻居数，所以 `exact` 为假：界面写“还有 N 条关系”，不写成 N 个邻居。不知道边数时为 null。
+ * 相连的边太多、没数完时 `atLeast` 为真，N 是“至少”，为 0 也不代表没有。
  */
-export function expandable(view: GraphView, id: string): { count: number; exact: boolean } | null {
+export function expandable(view: GraphView, id: string): { count: number; exact: boolean; atLeast?: true } | null {
   const node = view.nodes.get(id);
   if (node?.kind !== "entity") {
     return null;
@@ -128,7 +132,7 @@ export function expandable(view: GraphView, id: string): { count: number; exact:
     return { count: 0, exact: true };
   }
   if (node.remaining !== undefined) {
-    return { count: node.remaining, exact: true };
+    return node.incomplete ? { count: node.remaining, exact: false, atLeast: true } : { count: node.remaining, exact: true };
   }
   const hidden = hiddenEdges(view, id);
   return hidden === null ? null : { count: hidden, exact: false };

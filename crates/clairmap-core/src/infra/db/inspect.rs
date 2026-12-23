@@ -149,6 +149,19 @@ impl ReadOnlyDb {
         Ok(db)
     }
 
+    /// 一次读取要来回翻很多页时，留下读过的页，不反复解密；语句也留着。大小是上限，仅作用于本连接。
+    pub(crate) fn keep_pages(&self, kib: u32) {
+        self.conn.set_prepared_statement_cache_capacity(64);
+        let _ = super::authorizer::internal(|| {
+            self.conn.pragma_update(None, "cache_size", -i64::from(kib))
+        });
+        // 缺省下绑定值可能影响查询计划，同一句每换一次参数就重新编译一遍；一次读取要跑成千上万句。
+        let _ = self.conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG,
+            true,
+        );
+    }
+
     pub(super) fn path(&self) -> &Path {
         &self.path
     }

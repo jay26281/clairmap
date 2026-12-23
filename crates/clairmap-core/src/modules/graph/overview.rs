@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use clairmap_contracts::graph::{GraphNeighbors, GraphNode, GraphRelationCount};
 use clairmap_contracts::ontology::{EntityCategory, RelationType, Status};
 
-use super::read::{
-    MAX_GRAPH_BYTES, RelationFilter, adjacency, adjacency_batch, relation_page_with,
-};
+use super::read::{Adjacent, MAX_GRAPH_BYTES, RelationFilter, adjacency_for, relation_page_with};
 use crate::infra::db::SqlError;
 use crate::modules::resolve::{
     self, MAX_SCAN, MAX_SUMMARY_SCAN, Page, Position, ReadError, ReadResult, Snapshot,
@@ -40,6 +38,9 @@ pub(crate) fn neighbors(
     let mut nodes = Vec::new();
     let mut edges = BTreeMap::new();
     let mut visible: HashMap<String, HashSet<String>> = HashMap::new();
+    // 没数完的节点：已见到的邻居，与先不放出的边（只聚合了一部分）。
+    let mut partial: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut partial_edges = BTreeMap::new();
     let mut bytes = 0;
     const NODE_BATCH: usize = 64;
     while let Some(&(_, distance)) = queue.front() {
@@ -50,14 +51,14 @@ pub(crate) fn neighbors(
             .count();
         let layer: Vec<_> = queue.drain(..len).map(|(id, _)| id).collect();
         let ids: Vec<_> = layer.iter().map(String::as_str).collect();
-        let mut adjacent = adjacency_batch(snap, &ids, types, state)?;
+        let mut adjacent = adjacency_for(snap, &ids, types, state)?;
         for id in layer {
             let (entity, entity_state) = resolve::live_relation_endpoint(snap, &id)?
                 .ok_or_else(|| SqlError::row_shape(0))?;
-            let incident = match &mut adjacent {
-                Some(batch) => batch.remove(&id).unwrap_or_default(),
-                None => adjacency(snap, &id, types, state, || snap.check_budget())?,
-            };
+            let Adjacent {
+                edges: incident,
+                complete,
+            } = adjacent.remove(&id).ok_or_else(|| SqlError::row_shape(0))?;
             let degree = incident.len() as u64;
             let mut distinct = HashSet::new();
             for edge in incident {
@@ -72,6 +73,13 @@ pub(crate) fn neighbors(
                     && selected.insert(other.id.clone())
                 {
                     queue.push_back((other.id.clone(), distance + 1));
+                }
+                if !complete {
+                    // 同组的边可能还有没读到的。另一端数全时由它给出完整的一条，否则最后补这一条。
+                    if selected.contains(&other.id) {
+                        partial_edges.entry(edge.id.clone()).or_insert(edge);
+                    }
+                    continue;
                 }
                 // 若另一端稍后加入，它被扫描时仍能找到这条边。
                 if selected.contains(&other.id) && !edges.contains_key(&edge.id) {
@@ -95,9 +103,23 @@ pub(crate) fn neighbors(
                 state: entity_state,
                 degree,
                 remaining_neighbors: distinct.len() as u64,
+                counts_incomplete: !complete,
             };
+            if !complete {
+                partial.insert(node.id.clone(), distinct);
+            }
             charge_output(&mut bytes, &node)?;
             nodes.push((node, distance));
+        }
+    }
+
+    for (id, edge) in partial_edges {
+        if let std::collections::btree_map::Entry::Vacant(entry) = edges.entry(id) {
+            let (from, to) = (&edge.from.id, &edge.to.id);
+            visible.entry(from.clone()).or_default().insert(to.clone());
+            visible.entry(to.clone()).or_default().insert(from.clone());
+            charge_output(&mut bytes, &edge)?;
+            entry.insert(edge);
         }
     }
 
@@ -106,8 +128,13 @@ pub(crate) fn neighbors(
         .into_iter()
         .map(|(mut node, distance)| {
             if let Some(neighbors) = visible.remove(&node.id) {
-                node.remaining_neighbors -= neighbors.len() as u64;
+                node.remaining_neighbors = match partial.get(&node.id) {
+                    // 别的节点可能带出它还没数到的邻居。
+                    Some(seen) => seen.difference(&neighbors).count() as u64,
+                    None => node.remaining_neighbors - neighbors.len() as u64,
+                };
             }
+            truncated |= node.counts_incomplete;
             truncated |= distance < depth && node.remaining_neighbors > 0;
             node
         })

@@ -29,6 +29,8 @@ enum Key {
     Id,
     Value(String),
     Metric(u64),
+    /// 相连关系数，与是不是准数。没数全的按估数排，不当成 0。
+    Degree(u64, bool),
 }
 
 struct Candidate {
@@ -54,6 +56,8 @@ pub(crate) fn ranked_entity_page(
     let mut ranked = Vec::new();
     let mut after = String::new();
     let mut bytes = 0;
+    let by_degree = matches!(sort, Some(DegreeAsc | DegreeDesc));
+    let exact = by_degree && graph::degrees_rankable(snap)?;
     loop {
         snap.check_budget()?;
         let rows = store::entities(
@@ -123,8 +127,18 @@ pub(crate) fn ranked_entity_page(
         } else {
             Default::default()
         };
-        let degrees = if matches!(sort, Some(DegreeAsc | DegreeDesc)) {
+        let degrees = if exact {
             graph::list_degrees(snap, &ids)?
+        } else {
+            Default::default()
+        };
+        let rough = if by_degree {
+            let missing: Vec<_> = ids
+                .iter()
+                .copied()
+                .filter(|id| !degrees.contains_key(*id))
+                .collect();
+            graph::rough_degrees(snap, &missing)?
         } else {
             Default::default()
         };
@@ -152,7 +166,19 @@ pub(crate) fn ranked_entity_page(
                     };
                     Key::Metric(count)
                 }
-                Some(DegreeAsc | DegreeDesc) => Key::Metric(degrees.get(id).copied().unwrap_or(0)),
+                Some(DegreeAsc | DegreeDesc) => match degrees.get(id) {
+                    Some(count) => Key::Degree(*count, true),
+                    None => {
+                        let count = *rough.get(id).ok_or_else(|| SqlError::row_shape(0))?;
+                        // 没数全的排在数得全的后面，不与它们混着比。
+                        let least = if exact {
+                            u64::from(snap.plain_edges())
+                        } else {
+                            0
+                        };
+                        Key::Degree(count.max(least), false)
+                    }
+                },
             };
             bytes += size_of::<Candidate>()
                 + id.len()
@@ -212,9 +238,7 @@ pub(crate) fn ranked_entity_page(
                     })
                 });
             if let Some(item) = &mut item {
-                if matches!(sort, Some(DegreeAsc | DegreeDesc))
-                    && let Key::Metric(count) = row.key
-                {
+                if let Key::Degree(count, true) = row.key {
                     item.degree = Some(count);
                 }
                 enrich(item)?;

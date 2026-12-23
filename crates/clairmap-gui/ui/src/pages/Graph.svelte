@@ -118,7 +118,7 @@
   }
 
   /** 检视器里“展开 N 个邻居”的 N（视图变了就重算）。 */
-  function expandableNow(id: string): { count: number; exact: boolean } | null {
+  function expandableNow(id: string): ReturnType<typeof expandable> {
     void version;
     return expandable(view, id);
   }
@@ -245,7 +245,7 @@
     // 还没展开、还有邻居的节点在名字下面写“+N”（检视器里是“展开 N 个邻居”）；只知道关系数时只写“+”。
     // 两行标签要换行，库的省略号就不起作用了：名字先在这里截短。
     const left = expandable(view, node.id);
-    const more = left && left.count > 0 ? (left.exact ? `+${left.count}` : "+") : "";
+    const more = left && (left.count > 0 || left.atLeast) ? (left.exact ? `+${left.count}` : "+") : "";
     const states = [...view.edges.values()].filter((edge) => edge.source === node.id || edge.target === node.id).map((edge) => edge.state);
     return {
       group: "nodes",
@@ -640,7 +640,12 @@
     addInduced(view, linked.relations);
     setNodeInfo(
       view,
-      linked.nodes.filter((node) => entities.includes(node.id)).map((node) => ({ id: node.id, category: node.category, degree: node.degree })),
+      linked.nodes.filter((node) => entities.includes(node.id)).map((node) => ({
+        id: node.id,
+        category: node.category,
+        degree: node.degree,
+        ...(node.counts_incomplete ? { remaining_neighbors: node.remaining_neighbors, counts_incomplete: true } : {}),
+      })),
     );
   }
 
@@ -890,7 +895,9 @@
             <button type="button" disabled={busy} onclick={() => expand(selectedNode.id)}>
               {selectedNode.expanded
                 ? t("graph.view.expand.again")
-                : left && left.count > 0
+                : left?.atLeast
+                  ? t("graph.view.expand.incomplete", { count: left.count })
+                  : left && left.count > 0
                   ? t(left.exact ? "graph.view.expand.count" : "graph.view.expand.relations", { count: left.count })
                   : t("graph.view.expand")}
             </button>

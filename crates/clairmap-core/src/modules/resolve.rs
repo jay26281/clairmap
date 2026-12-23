@@ -28,12 +28,14 @@ pub(super) use publish::{
     projection_budget_exceeded, refresh_replay,
 };
 pub(crate) use read::entity_stats_page;
+#[cfg(test)]
+pub(crate) use read::with_test_counting;
 pub(crate) use read::{
-    EntityFilter, EntityPredicate, EntityRanking, EvidenceFilter, LiveEntityFilter, Page,
-    PageBudget, Position, ReadError, ReadResult, RiskAccountSupport, Snapshot, canonical_id,
-    entity_detail, entity_page_with, fold_entity_query, live_entity_page, prime_risk_labels,
-    ranked_entity_page, risk_account_supports, risk_assignments, risk_edited_accounts, risk_label,
-    risk_members,
+    EntityFilter, EntityPredicate, EntityRanking, EvidenceFilter, LiveEntityFilter,
+    MAX_PLAIN_EDGES, Page, PageBudget, Position, ReadError, ReadResult, RiskAccountSupport,
+    Snapshot, canonical_id, entity_detail, entity_page_with, fold_entity_query, live_entity_page,
+    prime_risk_labels, ranked_entity_page, risk_account_supports, risk_assignments,
+    risk_edited_accounts, risk_label, risk_members,
 };
 pub(in crate::modules) use read::{LocationGroup, LocationGroupKind, entities_at_mention};
 pub(super) use read::{

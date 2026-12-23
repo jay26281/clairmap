@@ -1047,11 +1047,12 @@
       >
       {#if where !== undefined}
         <span class="item-sub related-line">
-          {#if where.hosts.length === 0 && where.accounts.length === 0}
+          {#if where.hosts.length === 0 && where.accounts.length === 0 && !where.incomplete}
             <span class="tag">{t("entities.related.none")}</span>
           {:else}
-            {#if where.hosts.length > 0}<span class="ell">{t("entities.related.host")} <SafeText value={where.hosts.join("、")} />{#if where.moreHosts > 0}{` ${t("entities.related.more", { count: where.moreHosts })}`}{/if}</span>{/if}
-            {#if where.accounts.length > 0}<span class="ell">{t("entities.related.account")} <SafeText value={where.accounts.join("、")} />{#if where.moreAccounts > 0}{` ${t("entities.related.more", { count: where.moreAccounts })}`}{/if}</span>{/if}
+            {#if where.hosts.length > 0}<span class="ell">{t("entities.related.host")} <SafeText value={where.hosts.join("、")} />{#if !where.incomplete && where.moreHosts > 0}{` ${t("entities.related.more", { count: where.moreHosts })}`}{/if}</span>{/if}
+            {#if where.accounts.length > 0}<span class="ell">{t("entities.related.account")} <SafeText value={where.accounts.join("、")} />{#if !where.incomplete && where.moreAccounts > 0}{` ${t("entities.related.more", { count: where.moreAccounts })}`}{/if}</span>{/if}
+            {#if where.incomplete}<span class="tag">{t("entities.related.incomplete")}</span>{/if}
           {/if}
         </span>
       {/if}

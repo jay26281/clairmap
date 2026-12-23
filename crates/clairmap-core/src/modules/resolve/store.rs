@@ -403,9 +403,9 @@ pub(super) fn live_supports_for(
             "SELECT {SUPPORT}, s.effective_entity_id
                   FROM json_each(?1) j
                   CROSS JOIN ers_entity_mention s INDEXED BY ers_entity_mention_effective
-                    ON s.effective_entity_id=j.value AND s.deleted=0 LIMIT ?2"
+                    ON s.effective_entity_id=j.value AND s.deleted=0 LIMIT {LIMIT}+1"
         ),
-        &[ids.as_str().into(), ((LIMIT + 1) as u32).into()],
+        &[ids.as_str().into()],
         |row| Ok((row.get_text(10)?, support(row)?)),
     )?;
     if rows.len() > LIMIT {
@@ -467,6 +467,7 @@ pub(super) fn matching_member_values(
 }
 
 /// 任何失效的活跃支持都会使整行退出普通列表。通过详情复核的条目，其排序键就是这个计数。
+/// 发布时墓碑的有效身份一律置空，只数索引就够，不必逐条回表看 `deleted`。
 pub(super) fn ranking_support_counts(
     view: &Query<'_>,
     ids: &[&str],
@@ -474,7 +475,7 @@ pub(super) fn ranking_support_counts(
     let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(
         "SELECT j.value, (SELECT count(*) FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
-                         WHERE s.effective_entity_id=j.value AND s.deleted=0)
+                         WHERE s.effective_entity_id=j.value)
          FROM json_each(?1) j",
         &[ids.as_str().into()],
         |r| Ok((r.get_text(0)?, u64::try_from(r.get_i64(1)?).map_err(|_| SqlError::row_shape(1))?)),

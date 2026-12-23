@@ -399,15 +399,18 @@ pub struct EntitySummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_document: Option<bool>,
     pub retired: bool,
-    /// 活跃候选与确认的相连聚合边数。
+    /// 活跃候选与确认的相连聚合边数；太多、没数完时不给。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub degree: Option<u64>,
+    /// 相连的边太多，时限内没数完；此时不给 `degree`，不能当作 0。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub degree_incomplete: bool,
     /// 凭据类实体的关联主机和账号，按规范实体 ID 去重。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub related: Option<EntityRelated>,
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EntityRelated {
     #[schemars(length(max = 3))]
@@ -416,6 +419,9 @@ pub struct EntityRelated {
     #[schemars(length(max = 3))]
     pub accounts: Vec<RelationEndpoint>,
     pub account_count: u64,
+    /// 相连的边太多，时限内没数完；此时两个总数都是“至少”。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub counts_incomplete: bool,
 }
 
 /// 基础实体 ID 的生成方式，不是实体状态。

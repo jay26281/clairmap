@@ -392,7 +392,8 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
             };
             let enrich =
                 |item: &mut EntitySummary| graph::enrich_entity_list(snap, item, p.include_related);
-            let page = if p.category.is_some() && types.is_empty() {
+            snap.limit_counting(LIST_COUNT_TIME);
+            let mut page = if p.category.is_some() && types.is_empty() {
                 resolve::Page {
                     items: Vec::new(),
                     next: None,
@@ -408,6 +409,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
                     p.category.is_some() && limit > 32 && !p.include_related && !p.include_retired;
                 resolve::entity_page_with(snap, &filter, start, limit, batch_degrees, enrich)?
             };
+            graph::count_heavy_entities(snap, &mut page.items, p.include_related)?;
             let document_count = p.descendants.then(|| {
                 page.items
                     .iter()
@@ -518,7 +520,8 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
             let Some((mut item, next)) = resolve::entity_detail(snap, &p.id, start, limit)? else {
                 return Ok(None);
             };
-            item.entity.degree = Some(graph::degree(snap, &item.entity)?);
+            item.entity.degree = graph::degree(snap, &item.entity)?;
+            item.entity.degree_incomplete = item.entity.degree.is_none();
             item.projection = snap.projection();
             Ok(Some((Ok(item), next)))
         },
@@ -987,6 +990,7 @@ fn inspect_target(
         .id;
     let db = project::open_project_db_inspect(master, &loc.data_dir.path, &project)
         .map_err(project_error)?;
+    db.keep_pages(READ_PAGES_KIB);
     let dir = project::project_dir(&loc.data_dir.path, &project);
     let keys = open_project_keys(master, &dir, &project).map_err(|e| project_error(e.into()))?;
     let modules = modules::project_db_modules(&DbKind::Project {
@@ -1010,7 +1014,11 @@ fn inspect_target(
     })
 }
 
+/// 一个值有几万处出处时，核对它要翻遍全项目的提及；缺省的 2 MB 装不下，同一页会解密很多遍。
+const READ_PAGES_KIB: u32 = 64 * 1024;
 const GRAPH_READ_TIME: Duration = Duration::from_secs(15);
+/// 列表要先出来：相连关系极多的实体，数到这时还没数完就标明，不让整页等它。
+const LIST_COUNT_TIME: Duration = Duration::from_millis(1800);
 const PAGE_RESERVE: Duration = Duration::from_millis(200);
 
 #[cfg(test)]

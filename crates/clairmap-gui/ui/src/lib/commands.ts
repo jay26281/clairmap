@@ -689,6 +689,8 @@ export interface EntitySummary {
   retired: boolean;
   /** 活跃的候选与已确认的相连聚合边数（核心 #61 起）。 */
   degree?: number;
+  /** 相连的边太多，时限内没数完：此时没有 `degree`，不能当作 0。 */
+  degree_incomplete?: boolean;
   /** 凭据类实体关联的主机与账号，各至多 3 个，加总数（`--include_related`，核心 #120）。 */
   related?: EntityRelated | null;
 }
@@ -698,6 +700,8 @@ export interface EntityRelated {
   host_count: number;
   accounts: RelationEndpoint[];
   account_count: number;
+  /** 没数完：两个总数都是“至少”。 */
+  counts_incomplete?: boolean;
 }
 
 export interface EntityList {
@@ -1099,6 +1103,8 @@ export interface GraphNodeInfo {
   degree: number;
   /** 满足筛选、但不在这次节点数组里的不同邻居数。 */
   remaining_neighbors: number;
+  /** 相连的边太多，没数完：上面两个数都是“至少”。 */
+  counts_incomplete?: boolean;
 }
 
 export interface GraphNeighbors {

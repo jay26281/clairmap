@@ -19,6 +19,41 @@ pub(crate) struct EvidenceLocation {
     pub(crate) retired: bool,
 }
 
+/// 核对证据是否仍是当时那一版只要这几项，不带定位。
+pub(crate) struct EvidenceRevision {
+    pub(crate) document_id: String,
+    pub(crate) created_hlc: i64,
+    pub(crate) revision: u64,
+    pub(crate) revision_by: String,
+    pub(crate) retired: bool,
+}
+
+/// 成批查提及的当前载荷修订（含墓碑）；不存在的不返回。
+pub(crate) fn evidence_revisions(
+    view: &Query<'_>,
+    ids: &[&str],
+) -> Result<Vec<(String, EvidenceRevision)>, SqlError> {
+    let ids = serde_json::to_string(ids).map_err(|_| SqlError::row_shape(0))?;
+    view.query_all(
+        "SELECT m.mention_id, m.document_id, m.created_hlc, \
+         coalesce(m.updated_hlc, m.created_hlc), coalesce(m.updated_by, m.created_by), m.deleted \
+         FROM json_each(?1) j CROSS JOIN ext_mention m ON m.mention_id = j.value",
+        &[ids.as_str().into()],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                EvidenceRevision {
+                    document_id: row.get_text(1)?,
+                    created_hlc: row.get_i64(2)?,
+                    revision: u64::try_from(row.get_i64(3)?).map_err(|_| SqlError::row_shape(3))?,
+                    revision_by: row.get_text(4)?,
+                    retired: row.get_i64(5)? != 0,
+                },
+            ))
+        },
+    )
+}
+
 /// 按完整 ID 查不可变定位及当前载荷修订（含墓碑）。不在此证明解析块仍可用。
 pub(crate) fn evidence_location(
     view: &Query<'_>,
