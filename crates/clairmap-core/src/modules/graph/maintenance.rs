@@ -472,11 +472,21 @@ fn write_document(
 }
 
 /// 旧版把常见的值超过四千多处也登记成超限。放开以后，旧的超限失败自动重来一次；
-/// 重来仍超限的照常登记，不再自动重来。做没做过记在项目里，不改失败码，旧版照样认得。
-const LIMIT_RETRY_DONE: &str = "grf_limit_retry_v1";
+/// 重来仍超限的照常登记，不再自动重来。为放开哪几道上限重来过记在项目里，不改失败码，
+/// 旧版照样认得。以后再放开一道，在 [`LIFTED_LIMITS`] 末尾加一个名字即可。
+const LIMITS_RETRIED: &str = "grf_limits_retried";
+/// 历版放开过的上限。名字写进项目，只增不改。
+const LIFTED_LIMITS: &[&str] = &["value_supports_4096"];
+
+fn limits_retried(view: &Query<'_>) -> Result<bool, SqlError> {
+    let done = meta_get(view, LIMITS_RETRIED)?.unwrap_or_default();
+    Ok(LIFTED_LIMITS
+        .iter()
+        .all(|limit| done.split(',').any(|name| name == *limit)))
+}
 
 fn limit_retry_due(view: &Query<'_>) -> Result<bool, SqlError> {
-    Ok(meta_get(view, LIMIT_RETRY_DONE)?.is_none()
+    Ok(!limits_retried(view)?
         && view.query_i64(
             "SELECT EXISTS (SELECT 1 FROM grf_doc_projection WHERE state='pending' AND reason='budget_exceeded')",
             &[],
@@ -484,14 +494,14 @@ fn limit_retry_due(view: &Query<'_>) -> Result<bool, SqlError> {
 }
 
 fn requeue_old_limits(tx: &mut Tx<'_>) -> Result<(), SqlError> {
-    if meta_get(&tx.query_view(), LIMIT_RETRY_DONE)?.is_some() {
+    if limits_retried(&tx.query_view())? {
         return Ok(());
     }
     tx.execute(
         "UPDATE grf_doc_projection SET reason='queued' WHERE state='pending' AND reason='budget_exceeded'",
         &[],
     )?;
-    meta_set(tx, LIMIT_RETRY_DONE, "1")?;
+    meta_set(tx, LIMITS_RETRIED, &LIFTED_LIMITS.join(","))?;
     Ok(())
 }
 
@@ -2071,6 +2081,19 @@ mod tests {
         assert_eq!((after.done, after.pending), (1, 0));
         assert_eq!(after.failed[0].reason, "budget_exceeded");
         assert_eq!(p.session.db.read(pipeline_failures).unwrap().len(), 1);
+        assert!(!due());
+        // 记的是放开过哪几道上限：以后再放开一道，还会再自动重来一次。
+        write_tx(&p.session, |tx| {
+            meta_set(tx, LIMITS_RETRIED, "another_limit")
+        });
+        assert!(due());
+        write_tx(&p.session, |tx| {
+            meta_set(
+                tx,
+                LIMITS_RETRIED,
+                &format!("another_limit,{}", LIFTED_LIMITS[0]),
+            )
+        });
         assert!(!due());
         run();
         assert_eq!(calls.get(), 2, "重来过仍超限的不再自动重试");
