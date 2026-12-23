@@ -220,3 +220,52 @@ test("失效的太多没有全列时，写明一共几个、列了几个、没�
   expect(target.textContent).toContain("clairmap entity create men_1 --project project");
   await unmount(component);
 });
+
+// REQ: EXT-010, NTE-003
+test("名单分组写：会失效的在前，可能失效的写明重新认出来就还在，靠模型的写要等模型重跑完", async () => {
+  const loss = held(["doc_1"]);
+  const row = loss.held.items[0]!.entities[0]!;
+  const entities = [
+    { ...row, entity_id: "ent_may", name: "苏晓岚", impact: "possible", needs_model: true },
+    { ...row, entity_id: "ent_will", impact: "retired" },
+  ];
+  mocks.registeredView.loss = { ...loss, held: { ...loss.held, items: [{ ...loss.held.items[0]!, entities }] } };
+  const target = document.createElement("div");
+  const component = mount(RegisteredDialog, { target });
+  await tick();
+  const text = target.textContent ?? "";
+  const order = ["会整个失效", "林知遥", "可能失效，重新认出来就还在", "苏晓岚", "要等模型重跑完"].map((part) => text.indexOf(part));
+  expect(order.every((at) => at >= 0)).toBe(true);
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+  await unmount(component);
+});
+
+// REQ: EXT-010
+test("做完一份之后，不用再问的那几份从名单里拿掉；没查成的留着", async () => {
+  for (const ok of [true, false]) {
+    vi.clearAllMocks();
+    mocks.registeredView.loss = held(["doc_1", "doc_2"]);
+    mocks.call.mockImplementation((_name: string, params: { list_registered?: boolean }) =>
+      Promise.resolve({ ok: params.list_registered ? ok : true, notices: [], suggestions: [] }));
+    const target = document.createElement("div");
+    const component = mount(RegisteredDialog, { target });
+    await tick();
+    buttons(target, "仍要重新解析这一份")[0]!.click();
+    await flush();
+    const left = mocks.registeredView.loss as ReturnType<typeof held> | null;
+    expect(left?.held?.items.map((item) => item.document_id)).toEqual(ok ? undefined : ["doc_2"]);
+    expect(mocks.closeOverlay).toHaveBeenCalledTimes(ok ? 1 : 0);
+    await unmount(component);
+  }
+});
+
+// REQ: EXT-010
+test("可能失效的做完都还在时写一句，不列成失效", async () => {
+  mocks.registeredView.loss = { total: 0, entities: [], kept: 3 };
+  const target = document.createElement("div");
+  const component = mount(RegisteredDialog, { target });
+  await tick();
+  expect(target.textContent).toContain("3 个重新认出来了，都还在");
+  expect(target.textContent).not.toContain("失效了或少了证据");
+  await unmount(component);
+});
