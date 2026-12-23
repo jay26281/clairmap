@@ -1377,6 +1377,77 @@ fn ers_005_qa_model_and_receipt_get_notice_when_tool_queries_reassigned_id() {
     assert_eq!(reply.data["status"], "completed");
 }
 
+/// 因撤销列退役的人，重新分析表头找回后再问，答得上来，交给模型的状态仍是“已确认”。
+#[test]
+fn ers_005_llm_006_qa_answers_about_people_restored_by_header_rerun() {
+    let selected = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let model_id = selected.clone();
+    let server = FakeServer::start(move |req, _| {
+        let reference = citation(&req.body, false);
+        if req.body["stream"] == true {
+            answer(false, reference.as_deref())
+        } else if reference.is_some() {
+            no_calls(false)
+        } else {
+            let args = json!({"id":model_id.lock().unwrap().as_str(),"limit":5});
+            raw(&json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
+                {"type":"function","id":"call1","function":{"name":"entity_show","arguments":args.to_string()}}
+            ]}}]}).to_string(), "application/json")
+        }
+    });
+    let about = |engine: &Engine, id: &str, name: &str| {
+        let conversation = command(engine, "qa.create", json!({}))["conversation_id"].clone();
+        json!({"conversation_id":conversation,"question":format!("核对人员 {name} 的状态"),
+            "about":{"type":"entity","id":id}})
+    };
+    crate::modules::resolve::people_restored_after_column_revoke(
+        |engine| {
+            add_config(engine, "qa-fixture", &server.base_url(), json!({}));
+        },
+        |engine, [_, (split, name)]| {
+            // 拆出的编号此时没有有效证据，不外送。
+            let error = engine
+                .run_command("qa.ask", about(engine, split, name))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::EntityIdSplit);
+            assert!(error.message.contains("没有有效证据"), "{}", error.message);
+            assert!(server.seen().is_empty());
+        },
+        |engine, people| {
+            for (id, name) in people {
+                selected.lock().unwrap().clone_from(id);
+                let before = server.seen().len();
+                let reply = engine
+                    .run_command("qa.ask", about(engine, id, name))
+                    .expect("找回后不用确认就能提问");
+                assert!(reply.error.is_none(), "{:?}", reply.error);
+                assert_eq!(reply.data["status"], "completed", "{}", reply.data);
+                let seen = server.seen();
+                let packet = seen[before..]
+                    .iter()
+                    .flat_map(|req| req.body["messages"].as_array().unwrap())
+                    .find(|message| message["role"] == "tool" && message["tool_call_id"] == "call1")
+                    .and_then(|message| message["content"].as_str())
+                    .expect("模型应收到工具回包");
+                assert!(packet.contains(id.as_str()), "{packet}");
+                assert!(packet.contains(name), "{packet}");
+                assert!(packet.contains("\"state\":\"confirmed\""), "{packet}");
+                assert!(!packet.contains("\"retired\":true"), "{packet}");
+                // 有出处的段落才算答上来了。
+                assert!(
+                    citation(&seen.last().unwrap().body, false).is_some(),
+                    "{packet}"
+                );
+                assert!(
+                    reply.data.to_string().contains("虚构事实标记甲"),
+                    "{}",
+                    reply.data
+                );
+            }
+        },
+    );
+}
+
 #[test]
 fn ers_005_qa_renews_expired_desktop_confirmation_without_sending() {
     use clairmap_contracts::{audit::Via, cli::ErrorCode};
