@@ -27,6 +27,8 @@ export interface PickedEntry {
   disposition?: { disposition: Disposition; reason?: DispositionReason };
   /** 勾选时已知的“上次处置之后新增的证据”条数（#308）。 */
   newEvidence?: number;
+  /** 勾选后读到过状态或处置与勾选时不同（#303）；翻页后仍记得。 */
+  changed?: boolean;
 }
 
 /** 一条发现在勾选这一刻的样子。 */
@@ -88,6 +90,11 @@ export function draftForAction(draft: DecideDraft, action: DecideAction): Decide
   return { action, reason: "", note: draft.note, until: action === "accepted" ? draft.until : "" };
 }
 
+/** 两份草稿填的内容是不是一样（等回执期间有没有改过）。 */
+export function sameDraft(a: DecideDraft, b: DecideDraft): boolean {
+  return a.action === b.action && a.reason === b.reason && a.note === b.note && a.until === b.until;
+}
+
 /** 换详情时：只有单条的草稿回初始，批量的草稿不动（#282、#283）。 */
 export function draftsOnSelect(drafts: DecideDrafts): DecideDrafts {
   return { single: initialDraft(), batch: drafts.batch };
@@ -98,7 +105,7 @@ export function batchDraftAfterPicks(draft: DecideDraft, picked: readonly Picked
   return picked.length === 0 ? initialDraft() : draft;
 }
 
-/** 提交成功之后的草稿：批量的回初始（名单也清空）；单条的保留动作、清掉原因、备注与到期日。 */
+/** 提交成功之后的草稿：批量的回初始；单条的保留动作、清掉原因、备注与到期日。 */
 export function draftAfterDecide(draft: DecideDraft, kind: keyof DecideDrafts): DecideDraft {
   return kind === "batch" ? initialDraft() : { action: draft.action, reason: "", note: "", until: "" };
 }
@@ -184,19 +191,16 @@ function sameDecision(entry: PickedEntry, row: FindingItem): boolean {
 }
 
 /**
- * 名单里勾选之后有了新决定的条目（#303）：在新读到的行里找得到、状态或处置与勾选时不同。
- * 只用来提醒，不拦提交；找不到的（不在本页）不动。
+ * 把勾选后状态有变化的条目记在名单上（#303）：在读到的行里找得到、状态或处置与勾选时不同。变化不一定来自新决定
+ * （重算、接受风险到期也会变）。只用来提醒，不拦提交；找不到的（不在本页）不动，记过的不因翻页消失。
  */
-export function changedSincePick(picked: readonly PickedEntry[], rows: readonly FindingItem[]): Set<string> {
+export function rememberChanges(picked: PickedEntry[], rows: readonly FindingItem[]): PickedEntry[] {
   const byId = new Map(rows.map((row) => [row.id, row]));
-  const changed = new Set<string>();
-  for (const entry of picked) {
+  const differs = (entry: PickedEntry): boolean => {
     const row = byId.get(entry.id);
-    if (row && !sameDecision(entry, row)) {
-      changed.add(entry.id);
-    }
-  }
-  return changed;
+    return !entry.changed && row !== undefined && !sameDecision(entry, row);
+  };
+  return picked.some(differs) ? picked.map((entry) => (differs(entry) ? { ...entry, changed: true } : entry)) : picked;
 }
 
 /**

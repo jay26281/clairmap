@@ -1,5 +1,5 @@
 // 发现页处置小批（试用反馈 #281、#282、#283、#285、#284、#301、#303、#305、#308、#270）。
-// 前端测试不渲染组件：逻辑在 lib/finding-drafts.ts 的纯函数里测，模板与事件挂载照 overview-findings.test.ts 读源码来测。
+// 这里测 lib/finding-drafts.ts 的纯函数，少数模板与事件挂载读源码来测；页面上的先后次序与接线在 findings-disposition.component.test.ts 里渲染组件来测。
 // REQ: GRF-007
 import { describe, expect, it } from "vitest";
 
@@ -8,7 +8,6 @@ import {
   applyDecided,
   auditFindingRoute,
   batchDraftAfterPicks,
-  changedSincePick,
   detailMatches,
   draftAfterDecide,
   draftForAction,
@@ -22,7 +21,9 @@ import {
   newEvidenceHint,
   offPageCount,
   pickedIds,
+  rememberChanges,
   removePicked,
+  sameDraft,
   syncRowFromDetail,
   togglePicked,
   type DecideDrafts,
@@ -127,6 +128,14 @@ describe("#282 #283 #285 单条与批量各用各的草稿", () => {
     expect(draftAfterDecide(draft, "single")).toEqual({ action: "accepted", reason: "", note: "", until: "" });
   });
 
+  it("等回执期间有没有改过草稿，四项都比", () => {
+    const draft = { ...draftForAction(initialDraft(), "accepted"), reason: "business_need" as const, note: "批注", until: "2027-03-31" };
+    expect(sameDraft(draft, { ...draft })).toBe(true);
+    for (const patch of [{ action: "fixed" }, { reason: "" }, { note: "改过" }, { until: "" }] as const) {
+      expect(sameDraft(draft, { ...draft, ...patch })).toBe(false);
+    }
+  });
+
   it("按钮写“处置这一条”“处置已选的 N 条”", () => {
     expect(t("findings.decide.submit.one")).toBe("处置这一条");
     expect(t("findings.decide.submit.batch", { count: 3 })).toBe("处置已选的 3 条");
@@ -172,7 +181,7 @@ describe("#284 换详情的读取期间，旧详情不能提交、不能跳原�
     expect(source).toMatch(/\{#if current\}\s*\{#each detail\.evidence as item/);
     const open = source.slice(source.indexOf("async function openEvidence"), source.indexOf("function openSubject"));
     const afterLocate = open.slice(open.indexOf('await call<DocLocate>("doc.locate"'));
-    expect(afterLocate).toMatch(/if \(!jumpStillCurrent\(ticket, \{ selected, step: jumpStep \}\)\) \{\s*return;/);
+    expect(afterLocate).toMatch(/if \(!alive \|\| !jumpStillCurrent\(ticket, \{ selected, step: jumpStep \}\)\) \{\s*return;/);
   });
 });
 
@@ -255,10 +264,15 @@ describe("#303 别处改了状态，焦点回来、重新可见时重读", () =>
     const fresh = [item("f1", { state: "confirmed", disposition: { disposition: "confirmed" } }), item("f2")];
     expect(pickedIds(picked)).toEqual(["f1", "f2", "f9"]);
     expect(offPageCount(picked, fresh)).toBe(1);
-    expect([...changedSincePick(picked, fresh)]).toEqual(["f1"]);
+    const changed = (list: ReturnType<typeof togglePicked>): string[] => list.filter((entry) => entry.changed).map((entry) => entry.id);
+    const noted = rememberChanges(picked, fresh);
+    expect(changed(noted)).toEqual(["f1"]);
+    // 翻到别的页（读到的行里没有它）仍记得
+    expect(changed(rememberChanges(noted, [item("f3")]))).toEqual(["f1"]);
     const reason = [item("f2", { state: "accepted", disposition: { disposition: "accepted", reason: "business_need" } })];
     const accepted = togglePicked([], reason[0]!);
-    expect([...changedSincePick(accepted, [item("f2", { state: "accepted", disposition: { disposition: "accepted", reason: "compensating_control" } })])]).toEqual(["f2"]);
+    expect(changed(rememberChanges(accepted, [item("f2", { state: "accepted", disposition: { disposition: "accepted", reason: "compensating_control" } })]))).toEqual(["f2"]);
+    expect(t("findings.batch.changed")).toBe("勾选后状态有变化");
   });
 
   it("详情读到后回填同编号的列表行，列表行与详情一致", () => {
@@ -333,10 +347,11 @@ describe("#270 #317 文案", () => {
     expect(t("findings.detail.history.none")).toBe("本发现编号暂无处置记录。");
   });
 
-  it("#317 重算回执的“消失”写明已处置的仍按“已处置”列出", () => {
-    const text = t("findings.run.done", { documents: 3, new: 0, changed: 1, gone: 4, pending: 0 });
+  it("#317 重算回执的“消失”写明已处置的仍按“已处置”列出；消失 0 条时不带这段说明", () => {
+    const text = t("findings.run.done.gone", { documents: 3, new: 0, changed: 1, gone: 4, pending: 0 });
     expect(text).toContain("消失 4");
     expect(text).toContain("已处置的仍按“已处置”列出");
+    expect(t("findings.run.done", { documents: 3, new: 0, changed: 1, gone: 0, pending: 0 })).toBe("风险分析：处理 3 份资料，新增 0，变化 1，消失 0；剩余 0。");
   });
 
   it("#317 按“已消失”筛出 0 条、项目里有已处置的发现时提示改看“已处置”", () => {
@@ -355,6 +370,6 @@ describe("#270 #317 文案", () => {
     expect(goneEmptyHint({ state: "fixed" }, empty, stats(4))).toBe(false);
     expect(goneEmptyHint({ state: "gone" }, { ...empty, items: [item("f1", { state: "gone" })] }, stats(4))).toBe(false);
     expect(goneEmptyHint({ state: "gone" }, null, stats(4))).toBe(false);
-    expect(t("findings.empty.gone_fixed")).toContain("改看“已处置”");
+    expect(t("findings.empty.gone_fixed")).toBe("如果发现已处置，证据没了也仍列在“已处置”里，可以去那里找。");
   });
 });

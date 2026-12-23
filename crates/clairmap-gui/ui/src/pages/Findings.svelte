@@ -42,7 +42,6 @@
   import {
     applyDecided,
     batchDraftAfterPicks,
-    changedSincePick,
     detailMatches,
     draftAfterDecide,
     draftForAction,
@@ -56,7 +55,9 @@
     newEvidenceHint,
     offPageCount,
     pickedIds,
+    rememberChanges,
     removePicked,
+    sameDraft,
     syncRowFromDetail,
     togglePicked,
     type DecideDrafts,
@@ -82,6 +83,8 @@
 
   const route = $derived<FindingsRoute>(app.route.page === "findings" ? app.route : { page: "findings", filters: {} });
   const filters = $derived<FindingFilters>(route.filters ?? {});
+  /** 筛选的内容（不看对象是不是同一个）：列表属于哪组筛选、名单要不要清空都按它认。 */
+  const filterKey = $derived(confirmationKey(filters));
   const selected = $derived(route.selected ?? null);
 
   let width = $state(1200);
@@ -109,19 +112,21 @@
         delete next[key];
       }
     }
-    setPicked([]);
     setRoute({ filters: next, selected: undefined }, false);
   }
 
   // —— 计数（finding stats） ——
   let stats = $state<FindingStats | null>(null);
+  let statsSeq = 0;
   async function loadStats(): Promise<void> {
     if (!available("finding.stats")) {
       return;
     }
+    statsSeq += 1;
+    const mine = statsSeq;
     const outcome = await call<FindingStats>("finding.stats", withProject({}));
-    // 没读到时留着上一次的计数（重读失败不清空）
-    if (outcome.ok) {
+    // 没读到时留着上一次的计数（重读失败不清空）；先发后到的旧计数不盖掉新的
+    if (outcome.ok && mine === statsSeq) {
       stats = outcome.data ?? null;
     }
   }
@@ -136,27 +141,46 @@
   let listError = $state<Failure>(null);
   let listLoading = $state(false);
   let listSeq = 0;
+  /** 眼前的 `list` 与 `pageCursor` 属于哪组筛选。 */
+  let listKey: string | null = null;
 
-  /** `fresh`：换了筛选后的第一次读取，没读到时不留旧筛选的结果。 */
-  async function loadList(cursor?: string, fresh = false): Promise<void> {
+  /**
+   * 读一页列表。游标只对它自己那组筛选有效：眼前的列表是别的筛选的（换了筛选、新的还没读到）时，
+   * 不论谁来调（换筛选、拿回焦点、处置回执），都不带旧游标、没读到时也不留旧页。
+   */
+  async function loadList(cursor?: string): Promise<void> {
     listSeq += 1;
     const mine = listSeq;
+    const key = filterKey;
+    const prev = listKey === key ? { list, cursor: pageCursor } : { list: null, cursor: undefined };
+    const requested = listKey === key ? cursor : undefined;
     listLoading = true;
-    const outcome = await call<FindingList>("finding.list", withProject(listParams(filters, (arg) => hasArg("finding.list", arg), PAGE, cursor)));
+    const outcome = await call<FindingList>("finding.list", withProject(listParams(filters, (arg) => hasArg("finding.list", arg), PAGE, requested)));
     if (mine !== listSeq) {
       return;
     }
     // 重读、翻页没读到时留着旧的一页与旧游标，只报错（#303）；换了筛选没读到时不留旧筛选的结果
-    const next = listAfterLoad(fresh ? { list: null, cursor: undefined } : { list, cursor: pageCursor }, cursor, outcome);
+    const next = listAfterLoad(prev, requested, outcome);
+    listKey = key;
     list = next.list;
     pageCursor = next.cursor;
     listError = next.error;
     listLoading = false;
+    noteChanges(outcome.data?.items ?? []);
   }
 
+  // 筛选变了就从第一页读起。不论从哪里变的（这一页的条件、左栏“发现”、后退），内容真的变了才清空批量名单（#285）；
+  // 后退回来筛选没变时名单与草稿都留着。
+  let pickedKey = untrack(() => filterKey);
   $effect(() => {
     void JSON.stringify(filters);
-    untrack(() => void loadList(undefined, true));
+    untrack(() => {
+      if (pickedKey !== filterKey) {
+        pickedKey = filterKey;
+        setPicked([]);
+      }
+      void loadList();
+    });
   });
   void loadStats();
 
@@ -200,6 +224,9 @@
   function setPicked(next: PickedEntry[]): void {
     picked = next;
     drafts.batch = batchDraftAfterPicks(drafts.batch, next);
+    if (next.length === 0) {
+      decideErrors.batch = null;
+    }
   }
   function togglePick(item: FindingItem): void {
     setPicked(togglePicked(picked, item));
@@ -208,43 +235,86 @@
     return picked.some((entry) => entry.id === id);
   }
   const offPage = $derived(offPageCount(picked, list?.items));
-  /** 勾选之后有了新决定的条目：只提醒，不拦（#303）。 */
-  const changedPicks = $derived(changedSincePick(picked, list?.items ?? []));
+  /** 把勾选后状态有变化的条目记在名单上：只提醒，不拦；翻页后仍记得（#303）。只拿刚读到的行来比，不拿可能已过时的详情。 */
+  function noteChanges(rows: readonly FindingItem[]): void {
+    picked = rememberChanges(picked, rows);
+  }
 
   // —— 详情 ——
   let detail = $state<FindingShow | null>(null);
   let detailError = $state<Failure>(null);
   let detailSeq = 0;
+  /** 有一次整份的详情读取没回来（换详情或重读）。 */
+  let detailReading = false;
   let moreLoading = $state(false);
+  /** 详情里已展开几页证据，与想要展开几页：重读把想要的页数一起读回来，不收回第 1 页、不漏中间的页。 */
+  let evidencePages = 1;
+  let wantedPages = 1;
 
   async function loadDetail(id: string): Promise<void> {
     detailSeq += 1;
     const mine = detailSeq;
+    detailReading = true;
     const outcome = await call<FindingShow>("finding.show", withProject({ id }));
     if (mine !== detailSeq) {
       return;
     }
+    let shown = outcome.data;
+    let error = outcome.ok ? null : (outcome.error ?? null);
+    let pages = 1;
+    // 游标用这一次重读给的，不用重读之前的；读的途中点了“再加载一些”，wantedPages 会变大，接着读
+    while (shown?.next_cursor && pages < wantedPages) {
+      const more = await call<FindingShow>("finding.show", withProject({ id, cursor: shown.next_cursor }));
+      if (mine !== detailSeq) {
+        return;
+      }
+      if (!more.data) {
+        error = more.error ?? null;
+        break;
+      }
+      shown = { ...shown, evidence: [...shown.evidence, ...more.data.evidence], next_cursor: more.data.next_cursor };
+      pages += 1;
+    }
+    detailReading = false;
+    moreLoading = false;
+    if (shown) {
+      evidencePages = pages;
+    }
+    wantedPages = evidencePages;
     // 重读同一条失败时留着读到过的详情，只报错
-    detail = outcome.data ?? (detailMatches(detail, id) ? detail : null);
-    detailError = outcome.ok ? null : (outcome.error ?? null);
-    if (outcome.data) {
+    detail = shown ?? (detailMatches(detail, id) ? detail : null);
+    detailError = error;
+    if (shown) {
       // 列表行与详情一致：同编号的行改成详情里的状态与处置（#303）
-      syncRowFromDetail(list?.items, outcome.data);
-      void loadEvidence(outcome.data.evidence, outcome.data.evidence_counts);
+      syncRowFromDetail(list?.items, shown);
+      noteChanges([shown.finding]);
+      void loadEvidence(shown.evidence, shown.evidence_counts);
     }
   }
 
   async function moreEvidence(): Promise<void> {
-    if (!detail?.next_cursor || !selected) {
+    if (!detail?.next_cursor || !selected || moreLoading) {
       return;
     }
     moreLoading = true;
-    const mine = detailSeq;
-    const outcome = await call<FindingShow>("finding.show", withProject({ id: selected, cursor: detail.next_cursor }));
-    moreLoading = false;
-    if (mine !== detailSeq || !outcome.data || !detail) {
+    wantedPages = evidencePages + 1;
+    if (detailReading) {
+      // 正在重读：手里的游标是重读之前的，多要的这一页由重读一起读回来
       return;
     }
+    const mine = detailSeq;
+    const outcome = await call<FindingShow>("finding.show", withProject({ id: selected, cursor: detail.next_cursor }));
+    if (mine !== detailSeq) {
+      // 等的时候开始了重读或换了详情：重读按 wantedPages 读，这一页不再接上去
+      return;
+    }
+    moreLoading = false;
+    if (!outcome.data || !detail) {
+      wantedPages = evidencePages;
+      detailError = outcome.error ?? null;
+      return;
+    }
+    evidencePages = wantedPages;
     detail.evidence = [...detail.evidence, ...outcome.data.evidence];
     detail.next_cursor = outcome.data.next_cursor;
     void loadEvidence(outcome.data.evidence, []);
@@ -254,9 +324,15 @@
     const id = selected;
     untrack(() => {
       drafts = draftsOnSelect(drafts);
+      decideErrors.single = null;
+      evidencePages = 1;
+      wantedPages = 1;
+      moreLoading = false;
       if (id) {
         void loadDetail(id);
       } else {
+        detailSeq += 1;
+        detailReading = false;
         detail = null;
         detailError = null;
       }
@@ -347,14 +423,14 @@
   async function openEvidence(item: FindingEvidence, key: string): Promise<void> {
     const ref = item.reference;
     jumpStep += 1;
-    // 读原文位置要等一会儿：回来时选中的发现变了、或又点了别的证据，就不跳（#284）
+    // 读原文位置要等一会儿：回来时已离开这一页、选中的发现变了、或又点了别的证据，就不跳（#284）
     const ticket = { selected, step: jumpStep };
     if (ref.kind === "mention") {
       let snippet = snippets[key];
       const params = evidenceLocateParams(item, app.currentId);
       if (snippet?.state !== "exact" && snippet?.state !== "superseded" && params && available("doc.locate")) {
         const outcome = await call<DocLocate>("doc.locate", params);
-        if (!jumpStillCurrent(ticket, { selected, step: jumpStep })) {
+        if (!alive || !jumpStillCurrent(ticket, { selected, step: jumpStep })) {
           return;
         }
         const data = outcome.data;
@@ -414,7 +490,8 @@
   type DraftKind = keyof DecideDrafts;
   let drafts = $state<DecideDrafts>({ single: initialDraft(), batch: initialDraft() });
   let deciding = $state(false);
-  let decideError = $state<Failure>(null);
+  /** 处置的报错也各归各的：单条的换详情就清，批量的名单清空就清。 */
+  let decideErrors = $state<Record<DraftKind, Failure>>({ single: null, batch: null });
   function formParams(ids: string[], kind: DraftKind): Record<string, unknown> | null {
     return decideParams(ids, drafts[kind].action, drafts[kind]);
   }
@@ -426,28 +503,50 @@
   async function decide(ids: string[], kind: DraftKind): Promise<void> {
     // 点击这一刻的动作：提示按它写，不在等回执之后再读草稿（#301）
     const action = drafts[kind].action;
+    const sent = $state.snapshot(drafts[kind]);
+    const target = selected;
     const params = formParams(ids, kind);
     if (!params) {
-      decideError = { code: "USAGE", message: t("findings.decide.invalid") };
+      decideErrors[kind] = { code: "USAGE", message: t("findings.decide.invalid") };
       return;
     }
     deciding = true;
     const outcome = await call<FindingDecideResult>("finding.decide", withProject(params));
     deciding = false;
-    decideError = outcome.ok ? null : (outcome.error ?? null);
     if (!outcome.ok) {
+      const error = outcome.error ?? null;
+      const inPlace = alive && (kind === "single" ? selected === target : picked.some((entry) => ids.includes(entry.id)));
+      if (inPlace) {
+        decideErrors[kind] = error;
+      } else if (error) {
+        // 提交的那一条、那一批已经不在眼前：不写到别的发现下面，另给一条提示
+        pushNotice(t("findings.decide.failed", { count: ids.length, message: error.message }));
+      }
       return;
     }
+    // 等回执时用户可能已换详情、改了草稿、另勾了几条：只收走这次提交的，后写的、后勾的不动
+    const untouched = sameDraft(sent, drafts[kind]);
     const count = outcome.data?.items.length ?? ids.length;
     // 核心给出了处置后的显示状态：先改在列表与详情上，再在后台重取（读取可能要几秒）
     const states = new Map((outcome.data?.items ?? []).map((entry) => [entry.id, entry.state]));
     applyDecided(list?.items, detail, states);
     pushNotice(t(decideNoticeKey(action), { count }), { sticky: false });
-    drafts[kind] = draftAfterDecide(drafts[kind], kind);
-    // 只有批量提交清空名单；处置详情里的这一条不动名单
-    if (kind === "batch") {
-      setPicked([]);
+    if (kind === "single") {
+      // 处置详情里的这一条不动名单
+      if (selected === target) {
+        decideErrors.single = null;
+        if (untouched) {
+          drafts.single = draftAfterDecide(drafts.single, kind);
+        }
+      }
+    } else {
+      decideErrors.batch = null;
+      picked = picked.filter((entry) => !ids.includes(entry.id));
+      if (picked.length === 0 && untouched) {
+        drafts.batch = draftAfterDecide(drafts.batch, kind);
+      }
     }
+    noteChanges([...(list?.items ?? []), ...(detail ? [detail.finding, ...detail.related] : [])].filter((row) => states.has(row.id)));
     void Promise.all([loadList(pageCursor), loadStats(), ...(selected ? [loadDetail(selected)] : [])]);
   }
 
@@ -674,7 +773,7 @@
           <span class="muted small">{kind === "single" ? t("findings.decide.new_evidence") : t("findings.batch.new_evidence", { count: newEvidence })}</span>
         {/if}
       </div>
-      <ErrorBox error={decideError} />
+      <ErrorBox error={decideErrors[kind]} />
     </div>
   {/if}
 {/snippet}
@@ -865,7 +964,7 @@
               <span class="ell grow">{entry.title}</span>
               <span class="mono muted small">{entry.id}</span>
               <span class={`tag finding-${entry.state}`}>{label("finding.state", entry.state)}</span>
-              {#if changedPicks.has(entry.id)}<span class="tag warn-tag">{t("findings.batch.changed")}</span>{/if}
+              {#if entry.changed}<span class="tag warn-tag">{t("findings.batch.changed")}</span>{/if}
               <button type="button" class="icon-button" title={t("findings.batch.remove")} aria-label={t("findings.batch.remove")} onclick={() => setPicked(removePicked(picked, entry.id))}><Icon name="close" size={12} /></button>
             </li>
           {/each}
@@ -879,7 +978,8 @@
       {#each list?.items ?? [] as item (item.id)}
         {@render findingRow(item, true)}
       {:else}
-        {#if !listLoading}
+        <!-- 没读到（报错在上面）不等于没有 -->
+        {#if !listLoading && (list || !listError)}
           <div class="empty">{coverage && coverage.risk !== "current" ? t("findings.empty.partial") : t("findings.empty")}</div>
           <!-- 已处置的发现证据都没了仍按“已处置”列出，按“已消失”筛不出来（#317） -->
           {#if goneEmptyHint(filters, list, stats)}
