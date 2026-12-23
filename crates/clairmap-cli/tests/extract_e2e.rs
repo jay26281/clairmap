@@ -170,6 +170,9 @@ ALTER USER ignored IDENTIFIED BY 'password';
         "Maple!264",
         "Flint!683",
         "Slate!731",
+        // 多行注释里自成一行的语句照认。
+        "Mica!658",
+        "Garnet!832",
     ];
     for (index, value) in expected.iter().enumerate() {
         assert_eq!(
@@ -237,7 +240,7 @@ fn ext_008_import_mysql_reports_password_inside_comment_across_ir_blocks() {
         "--entity-type",
         "credential",
     ]);
-    // 引擎只看当前块：跨块的注释确认不了，里面的语句照报（宁可多报，不漏真口令）。
+    // 引擎不判断注释，里面的语句照报（宁可多报，不漏真口令）。
     assert_eq!(items(&listed).len(), 2);
     assert!(
         items(&listed)
@@ -407,10 +410,16 @@ CREATE USER apps_old IDENTIFIED BY \"Rowan#114\";
     };
     assert_eq!(
         raws,
-        ["/*Birch#786", "/*Cedar#329", "/*Flint#683", "/*Slate#731"],
-        "引号内以注释符号开头的值仍是口令，被注释掉的语句不算"
+        [
+            "/*Birch#786",
+            "/*Cedar#329",
+            "/*Flint#683",
+            "/*Slate#731",
+            "Rowan#114"
+        ],
+        "引号内以注释符号开头的值仍是口令，多行注释里自成一行的语句也认"
     );
-    assert_eq!(plaintext, 4);
+    assert_eq!(plaintext, 5);
 }
 
 #[test]
