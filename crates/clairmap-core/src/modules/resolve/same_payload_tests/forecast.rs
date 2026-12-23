@@ -837,7 +837,16 @@ fn ext_010_nte_003_whoever_is_lost_was_listed_before() {
                 scope.spawn(move || {
                     let mut tally = Tally::default();
                     for seed in (first + worker..first + groups).step_by(workers as usize) {
-                        tally.add(World::new(seed).run());
+                        let start = std::time::Instant::now();
+                        let world = World::new(seed);
+                        let built = start.elapsed();
+                        let one = world.run();
+                        println!(
+                            "组 {seed} 搭建 {built:?} 共 {:?} 没列过 {}",
+                            start.elapsed(),
+                            one.broken.len()
+                        );
+                        tally.add(one);
                     }
                     tally
                 })
