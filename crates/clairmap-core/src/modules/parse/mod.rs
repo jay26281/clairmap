@@ -1257,25 +1257,123 @@ pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<I
     )
 }
 
-/// 表格有几列：看这一代开头的一段单元格，取最多的行有的列数，个别特别宽的行不算；没有单元格的为 `None`。
-pub(crate) fn table_columns(
+/// 一份表格的形状。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TableShape {
+    /// 几列：看开头的一段单元格，取最多的行有的列数，个别特别宽的行不算。只用来显示，算行数不用它。
+    pub(crate) columns: u32,
+    /// 第一行（当作表头）的位置：所在表格的到达序号与行号。
+    pub(crate) header: (u32, u32),
+    /// 第一行有几个单元格。
+    pub(crate) header_cells: u64,
+}
+
+/// 第一张表格的形状；没有单元格的为 `None`。
+pub(crate) fn table_shape(
     view: &Query<'_>,
     document_id: &str,
     generation: u32,
-) -> Result<Option<u32>, SqlError> {
+) -> Result<Option<TableShape>, SqlError> {
+    let key = [document_id.into(), generation.into()];
+    let first = view.query_opt(
+        "SELECT seq,parent_seq,json_extract(attrs,'$.row') FROM prs_block \
+         WHERE document_id=?1 AND generation=?2 AND kind='table_cell' AND parent_seq IS NOT NULL \
+         ORDER BY seq LIMIT 1",
+        &key,
+        |row| Ok((row.get_i64(0)?, row.get_i64(1)?, row.get_i64(2)?)),
+    )?;
+    let Some((seq, table, header)) = first else {
+        return Ok(None);
+    };
+    // 开头一大段都不是单元格时看不出列数。
+    let columns = view.query_opt(
+        "SELECT last FROM ( \
+           SELECT max(json_extract(attrs,'$.column')) AS last FROM ( \
+             SELECT kind,parent_seq,attrs FROM prs_block \
+             WHERE document_id=?1 AND generation=?2 ORDER BY seq LIMIT 4096) \
+           WHERE kind='table_cell' GROUP BY parent_seq,json_extract(attrs,'$.row')) \
+         GROUP BY last ORDER BY count(*) DESC,last DESC LIMIT 1",
+        &key,
+        |row| row.get_i64(0),
+    )?;
+    let Some(last) = columns else {
+        return Ok(None);
+    };
+    let header_cells = view.query_i64(
+        "SELECT coalesce( \
+           (SELECT seq FROM prs_block WHERE document_id=?1 AND generation=?2 AND seq>?3 \
+            AND NOT (kind='table_cell' AND parent_seq=?4 AND json_extract(attrs,'$.row')=?5) \
+            ORDER BY seq LIMIT 1), \
+           (SELECT max(seq)+1 FROM prs_block WHERE document_id=?1 AND generation=?2)) - ?3",
+        &[
+            document_id.into(),
+            generation.into(),
+            seq.into(),
+            table.into(),
+            header.into(),
+        ],
+    )?;
+    Ok(Some(TableShape {
+        columns: store::to_u32(last).saturating_add(1),
+        header: (store::to_u32(table), store::to_u32(header)),
+        header_cells: store::to_u64(header_cells),
+    }))
+}
+
+/// 同一张表里连续 `cells + 1` 个单元格最少跨几行：每 `step` 块取一个起点，只做点查，不整表扫描。
+/// 起点不在取样处的那些段都包含某个取样段，所以取样段要比真正要问的短 `step` 格。没有这么长的一段时为 `None`。
+pub(crate) fn fewest_rows_spanned(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    blocks: u64,
+    cells: u64,
+    step: u64,
+) -> Result<Option<u64>, SqlError> {
+    let number = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
     Ok(view
         .query_opt(
-            "SELECT last FROM ( \
-               SELECT max(json_extract(attrs,'$.column')) AS last FROM ( \
-                 SELECT kind,parent_seq,attrs FROM prs_block \
-                 WHERE document_id=?1 AND generation=?2 ORDER BY seq LIMIT 4096) \
-               WHERE kind='table_cell' GROUP BY parent_seq,json_extract(attrs,'$.row')) \
-             GROUP BY last ORDER BY count(*) DESC,last DESC LIMIT 1",
-            &[document_id.into(), generation.into()],
+            "WITH RECURSIVE start(n) AS ( \
+               SELECT 0 UNION ALL SELECT n+?5 FROM start WHERE n+?5<?3) \
+             SELECT min(json_extract(b.attrs,'$.row')-json_extract(a.attrs,'$.row')) \
+             FROM start CROSS JOIN prs_block a CROSS JOIN prs_block b \
+             WHERE a.document_id=?1 AND a.generation=?2 AND a.seq=n AND a.kind='table_cell' \
+               AND b.document_id=?1 AND b.generation=?2 AND b.seq=n+?4 AND b.kind='table_cell' \
+               AND a.parent_seq=b.parent_seq",
+            &[
+                document_id.into(),
+                generation.into(),
+                number(blocks).into(),
+                number(cells).into(),
+                number(step).into(),
+            ],
             |row| row.get_opt_i64(0),
         )?
         .flatten()
-        .map(|last| store::to_u32(last).saturating_add(1)))
+        .map(store::to_u64))
+}
+
+/// 这些块各在哪张表的哪一行，按表与行排好；不是单元格的不在里面，重复的块照样重复。
+pub(crate) fn rows_of_cells(
+    view: &Query<'_>,
+    document_id: &str,
+    generation: u32,
+    blocks: &[String],
+) -> Result<Vec<(u32, u32)>, SqlError> {
+    let mut rows = Vec::with_capacity(blocks.len());
+    for part in blocks.chunks(5_000) {
+        let ids = serde_json::to_string(part).map_err(|_| SqlError::row_shape(0))?;
+        rows.extend(view.query_all(
+            "SELECT b.parent_seq,json_extract(b.attrs,'$.row') \
+             FROM json_each(?3) j CROSS JOIN prs_block b \
+             WHERE b.document_id=?1 AND b.generation=?2 AND b.block_id=j.value \
+               AND b.kind='table_cell' AND b.parent_seq IS NOT NULL",
+            &[document_id.into(), generation.into(), ids.as_str().into()],
+            |row| Ok((store::to_u32(row.get_i64(0)?), store::to_u32(row.get_i64(1)?))),
+        )?);
+    }
+    rows.sort_unstable();
+    Ok(rows)
 }
 
 /// 某一代里 `seq > after_seq` 的块，按 `seq` 升序至多 `limit` 块（键集分页；`after_seq` 为 `None` 时从头读）。

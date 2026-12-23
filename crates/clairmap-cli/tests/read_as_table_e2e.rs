@@ -761,7 +761,15 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     assert_eq!(findings()[&finding].1, 4);
 
     // 第一次就按表格读的：自己的风险出不来，但不连累别的资料。
-    table.push_str("only here\n");
+    // 备注列四成的行有内容：按“最多的行有几列”去除会多给行数，照拆仍放不下。
+    let header = "a\tb\tc\td\te\tf\tg\th\ti\tj\n";
+    let rows: Vec<String> = (0..2_200)
+        .map(|row| {
+            let note = if row % 5 < 2 { "note" } else { "" };
+            format!("{row}\t1\t2\t3\t4\t5\t6\t7\t8\t{note}\n")
+        })
+        .collect();
+    let table = format!("{header}{}", rows.concat());
     let first = write_file(&sandbox.src(), "first.txt", table.as_bytes());
     let batch = sandbox.import_ok(
         &[&first],
@@ -771,17 +779,18 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     assert!(batch["read_as"].get("over_limit_holding").is_none());
     assert_eq!(
         batch["items"][0]["read_as"]["over_limit"],
-        json!({"certain": true, "holds_others": false, "split": {"cells": 19_999, "columns": 10, "rows": 1_900}})
+        json!({"certain": true, "holds_others": false, "split": {"cells": 19_999, "columns": 9, "rows": 2_100}})
     );
-    // 照说的行数拆开就放得下。
-    let half = "a\tb\tc\td\te\tf\tg\th\ti\tj\n".to_string()
-        + &"1\t1\t1\t1\t1\t1\t1\t1\t1\t1\n".repeat(1_900);
-    let half = write_file(&sandbox.src(), "half.txt", half.as_bytes());
-    let batch = sandbox.import_ok(
-        &[&half],
-        &["--project", &id, "--no-ocr", "--read-as", "table"],
-    );
-    assert!(batch["read_as"].get("over_limit").is_none(), "{batch}");
+    // 照说的行数真的拆开，每一份都放得下。
+    for (n, part) in rows.chunks(2_100).enumerate() {
+        let part = format!("{header}{}", part.concat());
+        let part = write_file(&sandbox.src(), &format!("part{n}.txt"), part.as_bytes());
+        let batch = sandbox.import_ok(
+            &[&part],
+            &["--project", &id, "--no-ocr", "--read-as", "table"],
+        );
+        assert!(batch["read_as"].get("over_limit").is_none(), "{batch}");
+    }
     let status = run(&["pipeline", "status"]);
     assert_eq!(status["unpublished"]["total"], 1);
     assert_eq!(status["unpublished"]["waiting_risk"], 0);

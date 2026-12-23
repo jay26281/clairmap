@@ -43,10 +43,10 @@ pub struct OverLimit {
 pub struct SplitTable {
     /// 一份资料最多放得下的单元格数。
     pub cells: u64,
-    /// 这份表有几列；还没读完时省略。
+    /// 这份表多数行有几列，只用来显示；还没读完时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<u32>,
-    /// 按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。
+    /// 按内容最密的一段算，每份大约多少行以内（不含表头）；还没读完时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
     /// 还没抽取完，行数或格数只按单元格算，抽取完可能要再少一些；算准了的省略。

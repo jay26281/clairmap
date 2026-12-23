@@ -32,6 +32,15 @@ pub(crate) fn mention_count(view: &Query<'_>, document: &str) -> Result<u64, Sql
     .map(i64::unsigned_abs)
 }
 
+/// 每条生效提及所在的块；一块有几条就出现几次。
+pub(crate) fn mention_blocks(view: &Query<'_>, document: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT block_id FROM ext_mention WHERE document_id=?1 AND deleted=0",
+        &[document.into()],
+        |row| row.get_text(0),
+    )
+}
+
 /// 已提交且与当前代次对应的派生结论；不是一份新的事实表。
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ArbitrationSnapshot {

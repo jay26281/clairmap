@@ -34,7 +34,15 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
       return { counts, key: counts ? "overview.findings.partial" : "overview.findings.never", vars: {} };
     case "pending":
       if (coverage.unpublished && coverage.pending_documents === 0) {
-        return { counts, key: counts ? "overview.findings.partial.held" : "overview.findings.held", vars: {} };
+        // 说法与流水线面板的提示一致：先说放不下的，再说正在重新处理的，剩下的是别的失败。
+        const { tables, reprocessing = 0 } = coverage.unpublished;
+        if (tables > 0) {
+          return { counts, key: counts ? "overview.findings.partial.held" : "overview.findings.held", vars: {} };
+        }
+        if (reprocessing > 0) {
+          return { counts, key: counts ? "overview.findings.partial.reprocessing" : "overview.findings.reprocessing", vars: {} };
+        }
+        return { counts, key: counts ? "overview.findings.partial.failed" : "overview.findings.failed", vars: {} };
       }
       return { counts, key: counts ? "overview.findings.partial.pending" : "overview.findings.pending", vars: pending };
     case "rules_changed":
