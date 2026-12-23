@@ -136,6 +136,34 @@ impl IdleLimit {
     }
 }
 
+/// 仅在当前线程让问答把一轮当作已经过了这么久，测试整轮时限不用真等。
+#[cfg(test)]
+pub(crate) enum TurnElapsed {}
+
+#[cfg(test)]
+thread_local! {
+    static TURN_ELAPSED: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+#[cfg(test)]
+impl TurnElapsed {
+    pub(crate) fn with<T>(elapsed: std::time::Duration, run: impl FnOnce() -> T) -> T {
+        struct Reset(std::time::Duration);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TURN_ELAPSED.set(self.0);
+            }
+        }
+        let _reset = Reset(TURN_ELAPSED.replace(elapsed));
+        run()
+    }
+
+    pub(crate) fn current() -> std::time::Duration {
+        TURN_ELAPSED.get()
+    }
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) enum ReadDeadline {

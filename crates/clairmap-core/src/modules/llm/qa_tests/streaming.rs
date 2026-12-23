@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::modules::llm::qa as protocol;
-use crate::test_support::IdleLimit;
+use crate::test_support::{IdleLimit, TurnElapsed};
 use clairmap_contracts::llm_cmd::LlmProtocol;
 
 fn line(value: &Value) -> Vec<u8> {
@@ -228,6 +228,70 @@ fn llm_007_qa_context_overflow_is_not_retried_and_says_it_does_not_fit() {
     assert!(!error.message.contains("虚构的超限说明"));
     assert_eq!(reply.data["reason"], "budget_exceeded");
     assert_eq!(server.seen().len(), 1);
+}
+
+/// 把这一轮当作已经过了 `elapsed` 再问，返回回包。
+fn ask_after(engine: &Engine, conversation: &str, elapsed: u64) -> crate::CommandReply {
+    TurnElapsed::with(Duration::from_secs(elapsed), || {
+        engine.run_command(
+            "qa.ask",
+            json!({"conversation_id":conversation,"question":QUESTION}),
+        )
+    })
+    .unwrap()
+}
+
+#[test]
+fn llm_007_qa_turn_limit_is_six_minutes_only_for_a_local_model() {
+    // 本机：过了 200 秒的照常答完，过了 6 分钟的断。自托管：过了 180 秒就断。
+    // 在线模型做不了项目问答，按类别取时限与自托管相同。
+    for (kind, elapsed, expected) in [
+        ("local", 200, None),
+        ("local", 361, Some(6)),
+        ("self-hosted", 200, Some(3)),
+    ] {
+        let project = TestProject::new();
+        let server = model(false);
+        let (engine, conversation, _) = fixture(&project, &server, false);
+        add_config(&engine, "qa-kind", &server.base_url(), json!({"kind":kind}));
+        let reply = TurnElapsed::with(Duration::from_secs(elapsed), || {
+            engine.run_command(
+                "qa.ask",
+                json!({"conversation_id":conversation,"question":QUESTION,"config":"qa-kind"}),
+            )
+        })
+        .unwrap();
+        match expected {
+            None => assert_eq!(reply.data["status"], "completed", "{kind} {elapsed}"),
+            Some(minutes) => {
+                assert_eq!(reply.data["status"], "timed_out", "{kind} {elapsed}");
+                let error = reply.error.expect("应报超时");
+                assert_eq!(error.code, ErrorCode::QaTimeout);
+                assert!(
+                    error
+                        .message
+                        .starts_with(&format!("整轮时间用完（上限 {minutes} 分钟）"))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn llm_007_qa_turn_limit_says_how_far_it_got() {
+    let project = TestProject::new();
+    // 查过一次之后，下一次请求一直不回；整轮只剩几秒。
+    let server = FakeServer::start(|_, index| match index {
+        0 => tool_call(false),
+        _ => Answer::Silent(Duration::from_secs(15)),
+    });
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    let reply = ask_after(&engine, &conversation, 352);
+    let error = reply.error.expect("应报超时");
+    assert!(error.message.contains("整轮时间用完"), "{}", error.message);
+    assert!(error.message.contains("决定查什么"), "{}", error.message);
+    assert!(error.message.contains("查询 1 次"), "{}", error.message);
+    assert!(!error.message.contains("没有回应"));
 }
 
 fn parsed(response: &Value) -> Vec<(String, String, Vec<u8>)> {

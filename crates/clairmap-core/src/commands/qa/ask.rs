@@ -52,6 +52,15 @@ use crate::{
 };
 
 const MAX_TIME: Duration = Duration::from_secs(180);
+/// 本机模型冷启动的首问要几分钟，只对它放宽；自托管与在线照旧。
+const LOCAL_MAX_TIME: Duration = Duration::from_secs(360);
+
+fn turn_limit(kind: LlmKind) -> Duration {
+    match kind {
+        LlmKind::Local => LOCAL_MAX_TIME,
+        LlmKind::SelfHosted | LlmKind::Online => MAX_TIME,
+    }
+}
 const ACTION: AuditAction = AuditAction::QaTurn;
 const MODEL_TARGET_CHANGED: &str = "model_target_changed";
 const MODEL_TARGET_ADVICE: &str = "qa.model_target_changed";
@@ -481,7 +490,13 @@ pub(super) fn run(
         citations: Vec::new(),
         queries: Vec::new(),
     };
-    let deadline = time + MAX_TIME;
+    let limit = turn_limit(turn.model.destination);
+    let deadline = time + limit;
+    // 单元测试把“这一轮已经过了多久”拨过去，不真等。
+    #[cfg(test)]
+    let deadline = deadline
+        .checked_sub(crate::test_support::TurnElapsed::current())
+        .unwrap_or(time);
     let mut prompts = PromptHistory::load(&session, &turn, old.as_ref(), &tools, deadline, &stop)
         .or_else(|error| {
         let unchanged = check_about_read(
@@ -757,7 +772,17 @@ pub(super) fn run(
     }
     match turn.reason {
         Some(reason) if reason != QaReason::Cancelled => {
-            Reply::qa_failed(terminal, error(reason).info())
+            let failure = if reason == QaReason::Timeout && Instant::now() >= deadline {
+                let failure = time_up(limit, events.reached, &turn.counts);
+                // 桌面的历史终态只有固定类别，做到哪一步走提示栏。
+                if engine.via == Via::Gui {
+                    engine.push_notices(vec![failure.message.clone()]);
+                }
+                failure
+            } else {
+                error(reason)
+            };
+            Reply::qa_failed(terminal, failure.info())
         }
         _ => Ok(Reply::ok(turn)),
     }
@@ -1289,6 +1314,25 @@ fn retry_error(session: &ProjectSession, sources: &[Source], reason: QaReason) -
     }
 }
 
+/// 整轮时间用完：写明上限与做到哪一步，和“模型没有回应”分开说。
+fn time_up(limit: Duration, reached: Option<QaPhase>, counts: &QaCounts) -> CommandError {
+    let step = match reached {
+        None => "还没向模型发出请求",
+        Some(QaPhase::Waiting) => "模型在决定查什么，还没开始作答",
+        Some(QaPhase::Querying) => "正在查询项目资料",
+        Some(QaPhase::Generating) => "正在生成回答",
+    };
+    CommandError::new(
+        ErrorCode::QaTimeout,
+        format!(
+            "整轮时间用完（上限 {} 分钟）。做到：{step}；模型请求 {} 次，查询 {} 次。",
+            limit.as_secs() / 60,
+            counts.model_attempts,
+            counts.tool_attempts
+        ),
+    )
+}
+
 fn error(reason: QaReason) -> CommandError {
     let (code, text) = match reason {
         QaReason::Timeout => (ErrorCode::QaTimeout, "问答超过本轮工作期限"),
@@ -1314,6 +1358,8 @@ struct Events<'a> {
     turn: String,
     seq: u64,
     sink: QaSink<'a>,
+    /// 最近报过的阶段。
+    reached: Option<QaPhase>,
 }
 
 impl<'a> Events<'a> {
@@ -1324,6 +1370,7 @@ impl<'a> Events<'a> {
             turn: turn.turn_id.clone(),
             seq: 0,
             sink,
+            reached: None,
         }
     }
 
@@ -1338,6 +1385,7 @@ impl<'a> Events<'a> {
     }
 
     fn phase(&mut self, phase: QaPhase, counts: &QaCounts) {
+        self.reached = Some(phase);
         self.seq += 1;
         (self.sink)(QaStreamEvent::Phase {
             project_id: self.project.clone(),
