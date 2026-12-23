@@ -42,16 +42,12 @@ impl Run<'_> {
         while turn.counts.model_attempts < PLAN_REQUESTS {
             self.checkpoint()?;
             let limit = context_bytes(&turn.model);
-            let mut request = self.model.request(messages, &tools, false).to_string();
-            // 超限先从最早的轮次裁历史证据。工具结果回来之后，裁光也放不下就不裁：
-            // 作答的请求不带工具说明，原来的历史还放得下。
-            if request.len() > limit
-                && (turn.counts.tool_attempts == 0
-                    || self.size_without_history(messages, &tools) <= limit)
-            {
-                while request.len() > limit && self.trim_history(messages) {
-                    request = self.model.request(messages, &tools, false).to_string();
-                }
+            let mut request = self.planning_request(messages, &tools);
+            // 超限时规划的请求从最早的轮次起略去历史。`messages` 不动：作答的请求不带工具说明，
+            // 另按完整历史重建。
+            while request.len() > limit && self.planning_skip < self.history.len() {
+                self.planning_skip += 1;
+                request = self.planning_request(messages, &tools);
             }
             if request.len() > limit {
                 push_gap(&mut self.gaps, QaGap::BudgetExceeded);
@@ -63,6 +59,8 @@ impl Run<'_> {
                 }
                 return Ok(());
             }
+            // 略过的轮数只增不减，第一次发出的请求带的历史最多。
+            self.planning_sent_skip.get_or_insert(self.planning_skip);
             turn.counts.model_attempts += 1;
             events.phase(QaPhase::Waiting, &turn.counts);
             let mut response = Vec::new();
@@ -111,8 +109,9 @@ impl Run<'_> {
             events.phase(QaPhase::Querying, &turn.counts);
             let mut group = Vec::new();
             let mut room = context_bytes(&turn.model).saturating_sub(
+                // 按规划看到的历史算余量：新查到的结果优先于最早的历史。
                 self.model
-                    .request(messages, &[], true)
+                    .request(&messages[self.planning_skip..], &[], true)
                     .to_string()
                     .len()
                     .saturating_add(512),
@@ -141,41 +140,10 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn size_without_history(&self, messages: &[Value], tools: &[Value]) -> usize {
+    fn planning_request(&self, messages: &[Value], tools: &[Value]) -> String {
         self.model
-            .request(&messages[self.history.len()..], tools, false)
+            .request(&messages[self.planning_skip..], tools, false)
             .to_string()
-            .len()
-    }
-
-    /// 去掉请求里最早的一轮历史。没有可去的返回 `false`。
-    fn trim_history(&mut self, messages: &mut Vec<Value>) -> bool {
-        let Some(old) = self.history.pop_front() else {
-            return false;
-        };
-        messages.remove(0);
-        // 句柄作废但来源不移位：工具结果的句柄按来源个数签发，移位会撞号。
-        for source in &mut self.sources[old.sources] {
-            source.citation = None;
-        }
-        self.trimmed_turns += 1;
-        self.trimmed_records += old.records;
-        true
-    }
-
-    pub(super) fn report_trimmed_history(&self) {
-        let (turns, records) = (self.trimmed_turns, self.trimmed_records);
-        if turns == 0 {
-            return;
-        }
-        self.engine.push_advice(
-            CommandAdvice::new(
-                "qa.history_trimmed",
-                format!("为放下本轮请求，去掉了前 {turns} 轮的历史证据（共 {records} 条）。"),
-            )
-            .with_param("turns", turns)
-            .with_param("records", records),
-        );
     }
 
     fn tool(

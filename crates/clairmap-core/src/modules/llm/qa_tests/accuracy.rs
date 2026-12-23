@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use clairmap_contracts::ir::{BlockKind, Locator, ParserInfo, TextOrigin};
+use clairmap_contracts::ir::{BlockKind, ChildRelation, Locator, ParserInfo, TextOrigin};
 use clairmap_contracts::worker::{AttemptResult, DoneStats};
 use sha2::{Digest, Sha256};
 
@@ -10,7 +10,10 @@ use crate::infra::db::hex_lower;
 use crate::infra::jobs::{self, JobKind, TreeBudget};
 use crate::infra::sandbox::validate::{AcceptedBlock, AcceptedHead, block_id, locator_jcs};
 use crate::infra::sandbox::{AttemptOutcome, StagedBlocks, StagedIr};
-use crate::modules::{ingest::test_support::write_tx, parse, project::ProjectSession};
+use crate::infra::vault::Expect;
+use crate::modules::ingest::test_support::{ids_of, vault_of, write_tx};
+use crate::modules::ingest::{ChildInput, ChildSpec, ExpandBatch, record_children};
+use crate::modules::{parse, project::ProjectSession};
 use crate::test_support::ReadDeadline;
 
 use super::*;
@@ -52,7 +55,19 @@ pub(super) fn import(
     );
     let doc = report["items"][0]["document_id"].as_str().unwrap();
     let bytes = std::fs::read(path).expect("读验收夹具");
-    let sha = hex_lower(&Sha256::digest(&bytes));
+    publish(session, doc, &bytes, blocks, &[]);
+    doc.into()
+}
+
+/// 给已登记的资料发布正文块。`members`（名字、内容）同时登记成它的压缩包成员，返回成员的资料 ID。
+pub(super) fn publish(
+    session: &ProjectSession,
+    doc: &str,
+    bytes: &[u8],
+    blocks: impl IntoIterator<Item = (BlockKind, String)>,
+    members: &[(&str, &str)],
+) -> Vec<String> {
+    let sha = hex_lower(&Sha256::digest(bytes));
     let accepted: Vec<_> = blocks
         .into_iter()
         .enumerate()
@@ -97,15 +112,43 @@ pub(super) fn import(
         children: Vec::new(),
         external_refs: Vec::new(),
     };
+    let vault = vault_of(session);
+    let ids = ids_of(session);
+    let inputs: Vec<_> = members
+        .iter()
+        .map(|(name, content)| {
+            let sha256: [u8; 32] = Sha256::digest(content.as_bytes()).into();
+            let expect = Expect {
+                sha256,
+                len: content.len() as u64,
+            };
+            ChildInput {
+                staged: vault
+                    .stage_stream(&ids.object_id(&sha256), content.as_bytes(), expect)
+                    .expect("暂存成员"),
+                sha256,
+                size: content.len() as u64,
+                spec: ChildSpec {
+                    name,
+                    name_raw: None,
+                    relation: ChildRelation::ArchiveMember,
+                    modified: None,
+                },
+            }
+        })
+        .collect();
     write_tx(session, |tx| {
         jobs::enqueue_once(tx, JobKind::Parse, doc, 0)?;
         let task = jobs::latest_task_of(&tx.query_view(), JobKind::Parse, doc)?.unwrap();
         let claimed = jobs::claim(tx, &task.task_id, "qa-fixture")?.unwrap();
         let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
         jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
-        parse::commit_staged(tx, &claimed, &outcome, &mut ir)
-    });
-    doc.into()
+        parse::commit_staged(tx, &claimed, &outcome, &mut ir)?;
+        record_children(tx, &ids, &claimed, &mut ExpandBatch::new(), inputs)
+    })
+    .into_iter()
+    .map(|child| child.document_id)
+    .collect()
 }
 
 fn import_paragraphs(engine: &Engine, session: &ProjectSession, path: &Path) -> String {
@@ -395,7 +438,7 @@ fn llm_007_llm_010_qa_accuracy_first_four_acceptance_questions() {
                 json!({"conversation_id":conversation,"question":question}),
             );
             assert_eq!(turn["status"], "completed");
-            assert_eq!(turn["model"]["template_version"], "qa-7");
+            assert_eq!(turn["model"]["template_version"], "qa-8");
             assert_eq!(turn["model"]["retrieval"]["synonym_version"], "synonyms-v1");
             assert_eq!(
                 turn["answer"]["kind"],

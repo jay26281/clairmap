@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use clairmap_contracts::ir::BlockKind;
 
-use super::accuracy::import;
+use super::accuracy::{import, publish};
 use super::*;
 use crate::test_support::ReadDeadline;
 
@@ -15,13 +15,13 @@ const SECOND: &str = "虚构验收节点乙份独有原文戊己";
 /// 一轮里假模型要做的事。
 #[derive(Default, Clone)]
 struct Script {
-    /// 规划阶段调用的工具；`None` 时直接结束规划。
+    /// 规划阶段调用的工具（数组表示一次调用几个）；`None` 时直接结束规划。
     tool: Option<Value>,
-    /// 每个标记出一个事实段，引用能看到的、原文含该标记的那条证据。
+    /// 每个标记出一个事实段，引用能看到的、原文含该标记的那条证据；`甲+乙` 是一段引用两条。
     cite: Vec<&'static str>,
 }
 
-/// 请求里模型看得见的证据：工具结果的记录与历史证据。
+/// 请求里模型看得见的证据：工具结果的记录、历史证据与选区。
 fn evidence(body: &Value) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for message in body["messages"].as_array().unwrap() {
@@ -31,6 +31,13 @@ fn evidence(body: &Value) -> Vec<(String, String)> {
         let Ok(packet) = serde_json::from_str::<Value>(content) else {
             continue;
         };
+        let selection = &packet["about"]["selection"];
+        if let (Some(id), Some(text)) = (
+            selection["citation_id"].as_str(),
+            selection["text"].as_str(),
+        ) {
+            found.push((id.to_owned(), text.to_owned()));
+        }
         for key in ["records", "evidence"] {
             for record in packet[key].as_array().into_iter().flatten() {
                 if let (Some(id), Some(text)) = (
@@ -58,7 +65,8 @@ fn scripted(script: Arc<Mutex<Script>>) -> FakeServer {
             return match script.tool {
                 Some(tool) if !called => raw(
                     &json!({"choices":[{"finish_reason":"tool_calls",
-                        "message":{"role":"assistant","tool_calls":[tool]}}]})
+                        "message":{"role":"assistant",
+                            "tool_calls":if tool.is_array() { tool } else { json!([tool]) }}}]})
                     .to_string(),
                     "application/json",
                 ),
@@ -70,8 +78,14 @@ fn scripted(script: Arc<Mutex<Script>>) -> FakeServer {
             .cite
             .iter()
             .filter_map(|marker| {
-                let (id, _) = seen.iter().find(|(_, text)| text.contains(marker))?;
-                Some(json!({"type":"segment","text":format!("事实：{marker}"),"citation_ids":[id]}))
+                let ids: Vec<_> = marker
+                    .split('+')
+                    .map(|part| {
+                        let (id, _) = seen.iter().find(|(_, text)| text.contains(part))?;
+                        Some(id)
+                    })
+                    .collect::<Option<_>>()?;
+                Some(json!({"type":"segment","text":format!("事实：{marker}"),"citation_ids":ids}))
             })
             .collect();
         let kind = if frames.is_empty() {
@@ -99,6 +113,18 @@ fn search_both() -> Option<Value> {
         "search_project-text",
         json!({"query":"虚构验收节点","limit":8}),
     )
+}
+
+const BUNDLE: &str = "虚构验收包外层说明原文子丑";
+const MEMBER: &str = "虚构验收包直接成员原文寅卯";
+const INNER: &str = "虚构验收包内层说明原文辰巳";
+const DEEP: &str = "虚构验收包最深成员原文午未";
+
+struct Bundle {
+    root: String,
+    member: String,
+    inner: String,
+    deep: String,
 }
 
 struct Pair {
@@ -149,6 +175,75 @@ impl Pair {
             conversation,
             first,
             second,
+        }
+    }
+
+    /// 再导入一份资料。
+    fn add(&self, name: &str, text: &str) -> String {
+        let path = self.project.env.root().join(name);
+        std::fs::write(&path, text).expect("写夹具");
+        let document = import(
+            &self.engine,
+            &self.project.session,
+            &path,
+            [(BlockKind::Paragraph, text.to_owned())],
+        );
+        command(&self.engine, "search.index-run", json!({}));
+        document
+    }
+
+    /// 同一项目里另开一段对话。
+    fn restart(&mut self) {
+        let conversation = command(&self.engine, "qa.create", json!({}));
+        self.conversation = conversation["conversation_id"].as_str().unwrap().into();
+    }
+
+    /// 另开一段对话，先由 `seed` 写入记录。
+    fn restart_on(&self, seed: impl FnOnce(&str)) -> String {
+        let conversation = command(&self.engine, "qa.create", json!({}));
+        let conversation: String = conversation["conversation_id"].as_str().unwrap().into();
+        seed(&conversation);
+        conversation
+    }
+
+    /// 导入一个容器：`bundle.zip` 里有 `member.txt` 和 `inner.zip`，后者里有 `deep.txt`。
+    fn bundle(&self) -> Bundle {
+        let path = self.project.env.root().join("bundle.zip");
+        std::fs::write(&path, BUNDLE).expect("写夹具");
+        let session = &self.project.session;
+        let report = command(
+            &self.engine,
+            "import",
+            json!({"project":session.id,"paths":[path],"no_parse":true}),
+        );
+        let root: String = report["items"][0]["document_id"].as_str().unwrap().into();
+        let paragraph = |text: &str| [(BlockKind::Paragraph, text.to_owned())];
+        let [member, inner] = publish(
+            session,
+            &root,
+            BUNDLE.as_bytes(),
+            paragraph(BUNDLE),
+            &[("member.txt", MEMBER), ("inner.zip", INNER)],
+        )
+        .try_into()
+        .unwrap();
+        publish(session, &member, MEMBER.as_bytes(), paragraph(MEMBER), &[]);
+        let [deep] = publish(
+            session,
+            &inner,
+            INNER.as_bytes(),
+            paragraph(INNER),
+            &[("deep.txt", DEEP)],
+        )
+        .try_into()
+        .unwrap();
+        publish(session, &deep, DEEP.as_bytes(), paragraph(DEEP), &[]);
+        command(&self.engine, "search.index-run", json!({}));
+        Bundle {
+            root,
+            member,
+            inner,
+            deep,
         }
     }
 
@@ -390,7 +485,7 @@ fn history_size(second_request: &Value) -> usize {
 }
 
 #[test]
-fn llm_007_qa_oversized_planning_drops_the_oldest_history_first_and_still_queries() {
+fn llm_007_qa_oversized_planning_skips_the_oldest_history_and_still_queries() {
     let pair = long_pair(900);
     let first_request = cite_one(&pair, &pair.first, OLDEST);
     let second_request = cite_one(&pair, &pair.second, NEWER);
@@ -409,23 +504,21 @@ fn llm_007_qa_oversized_planning_drops_the_oldest_history_first_and_still_querie
     let planning = requests[0].to_string();
     assert!(planning.contains(NEWER) && !planning.contains(OLDEST));
     assert_eq!(turn["counts"]["tool_attempts"], 1);
-    assert_eq!(texts(&turn), [format!("事实：{NEWER}")]);
+    // 只有规划略过了最早一轮；作答放得下，历史是全的，也就没有裁剪可说。
+    let answer = requests.last().unwrap().to_string();
+    assert!(answer.contains(OLDEST) && answer.contains(NEWER));
+    assert_eq!(
+        texts(&turn),
+        [format!("事实：{OLDEST}"), format!("事实：{NEWER}")]
+    );
     assert!(
-        requests
-            .iter()
-            .all(|request| !request.to_string().contains(OLDEST))
+        !turn["answer"]["gaps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("context_truncated"))
     );
     let advice = pair.advice();
-    let dropped = advice
-        .iter()
-        .find(|item| item.code == "qa.history_trimmed")
-        .expect("要说明去掉了历史证据");
-    assert_eq!(
-        dropped.message,
-        "为放下本轮请求，去掉了前 1 轮的历史证据（共 1 条）。"
-    );
-    assert_eq!(dropped.params["turns"], 1);
-    assert_eq!(dropped.params["records"], 1);
+    assert!(!advice.iter().any(|item| item.code == "qa.history_trimmed"));
     assert!(!advice.iter().any(|item| item.code == "qa.not_searched"));
     let audit = list_events(&pair.project.session.db).unwrap();
     assert!(audit.iter().all(|event| {
@@ -440,7 +533,7 @@ fn llm_007_qa_oversized_planning_drops_the_oldest_history_first_and_still_querie
 fn llm_007_qa_planning_that_cannot_fit_says_nothing_was_searched() {
     let pair = long_pair(600);
     let first_request = cite_one(&pair, &pair.first, OLDEST);
-    // 不带历史也超限，但不带工具说明的作答请求还放得下。
+    // 不带历史规划也放不下：这一轮没查资料。作答不带工具说明，连历史放得下。
     let fixed = sized(&first_request) - QUESTION.len();
     let question = "问".repeat((LIMIT - fixed) / 3 + 100);
     let (turn, requests) = pair.ask_question(
@@ -453,15 +546,11 @@ fn llm_007_qa_planning_that_cannot_fit_says_nothing_was_searched() {
     );
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["stream"], true);
-    assert!(!requests[0].to_string().contains(OLDEST));
+    assert!(requests[0].to_string().contains(OLDEST));
     assert_eq!(turn["counts"]["tool_attempts"], 0);
-    assert_eq!(turn["answer"]["kind"], "insufficient");
-    assert!(
-        turn["answer"]["gaps"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("budget_exceeded"))
-    );
+    assert_eq!(texts(&turn), [format!("事实：{OLDEST}")]);
+    assert_eq!(turn["answer"]["kind"], "limited");
+    assert_eq!(turn["answer"]["gaps"], json!(["budget_exceeded"]));
     let advice = pair.advice();
     assert!(
         advice
@@ -469,7 +558,7 @@ fn llm_007_qa_planning_that_cannot_fit_says_nothing_was_searched() {
             .any(|item| item.code == "qa.not_searched"
                 && item.message.contains("这一轮没有查资料"))
     );
-    assert!(advice.iter().any(|item| item.code == "qa.history_trimmed"));
+    assert!(!advice.iter().any(|item| item.code == "qa.history_trimmed"));
 }
 
 #[test]
@@ -498,5 +587,565 @@ fn llm_007_qa_history_is_kept_for_the_answer_when_dropping_it_cannot_help_planni
             .advice()
             .iter()
             .any(|item| item.code == "qa.history_trimmed")
+    );
+}
+
+#[test]
+fn llm_007_qa_answer_keeps_history_that_only_a_later_planning_round_had_to_drop() {
+    // 第一次规划带着历史放得下；查回另一份之后放不下。作答的请求不带工具说明，两份都要在。
+    let mut pair = Pair::with_texts(1, [format!("{OLDEST}{}", "字".repeat(500)), NEWER.into()]);
+    let first_request = cite_one(&pair, &pair.first, OLDEST);
+    let (_, probe) = pair.ask(None, Script::default());
+    let history = history_size(&probe[0]);
+    pair.restart();
+    cite_one(&pair, &pair.first, OLDEST);
+    let question = question_with_slack(&first_request, history + 300);
+    let (turn, requests) = pair.ask_question(
+        &question,
+        None,
+        Script {
+            tool: show(&pair.second),
+            cite: vec![OLDEST, NEWER],
+        },
+    );
+    assert_eq!(turn["counts"]["tool_attempts"], 1);
+    let answer = requests.last().unwrap().to_string();
+    assert!(answer.contains(OLDEST) && answer.contains(NEWER));
+    assert_eq!(
+        texts(&turn),
+        [format!("事实：{OLDEST}"), format!("事实：{NEWER}")]
+    );
+}
+
+#[test]
+fn llm_007_qa_selected_container_covers_its_members_at_every_depth() {
+    let pair = Pair::new(2);
+    let bundle = pair.bundle();
+    for (document_id, text) in [(&bundle.member, MEMBER), (&bundle.deep, DEEP)] {
+        let (turn, _) = pair.ask(
+            document(&bundle.root),
+            Script {
+                tool: show(document_id),
+                cite: vec![text],
+            },
+        );
+        assert_eq!(cited_documents(&turn), std::slice::from_ref(document_id));
+    }
+}
+
+fn codes(advice: &[clairmap_contracts::cli::CommandAdvice]) -> Vec<&str> {
+    advice.iter().map(|item| item.code.as_str()).collect()
+}
+
+/// 发给模型的“关于”信息。
+fn about_of(request: &Value) -> Value {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| serde_json::from_str::<Value>(message["content"].as_str()?).ok())
+        .find_map(|packet| packet.get("about").cloned())
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn llm_007_qa_scoped_insufficient_answer_says_how_to_look_elsewhere() {
+    let pair = Pair::new(2);
+    let nothing = || Script {
+        tool: None,
+        cite: Vec::new(),
+    };
+    let (turn, _) = pair.ask(document(&pair.first), nothing());
+    assert_eq!(turn["answer"]["kind"], "insufficient");
+    let advice = pair.advice();
+    let scoped = advice
+        .iter()
+        .find(|item| item.code == "qa.scope_insufficient")
+        .expect("要说明只看了选中的资料");
+    assert_eq!(
+        scoped.message,
+        "只看了选中的资料，要查别处请去掉“关于”（命令行是 --about）再问。"
+    );
+    // 问整个项目而证据不足，没有范围可说。
+    let (turn, _) = pair.ask(None, nothing());
+    assert_eq!(turn["answer"]["kind"], "insufficient");
+    assert!(!codes(&pair.advice()).contains(&"qa.scope_insufficient"));
+    // 桌面上不提命令行参数。
+    let desktop = pair
+        .project
+        .env
+        .engine()
+        .with_via(clairmap_contracts::audit::Via::Gui);
+    *pair.script.lock().unwrap() = Script {
+        tool: search_both(),
+        cite: vec![SECOND],
+    };
+    let ask = || {
+        ReadDeadline::Unbounded.with(|| {
+            command(
+                &desktop,
+                "qa.ask",
+                json!({"conversation_id":pair.conversation,"question":QUESTION,
+                    "about":{"type":"document","id":pair.first},
+                    "expected_model":model_target(&desktop, "qa-scope", false)}),
+            )
+        })
+    };
+    assert_eq!(ask()["status"], "completed");
+    let advice = desktop.take_advice();
+    let out = advice
+        .iter()
+        .find(|item| item.code == "qa.citation_out_of_scope")
+        .expect("要说明引用为什么被去掉");
+    assert_eq!(
+        out.message,
+        "有 1 段回答的引用不在选中的资料里，已整段去掉。要问别处，去掉“关于”再问整个项目。"
+    );
+    // 已经说了引用被去掉，不再重复一条。
+    assert!(!codes(&advice).contains(&"qa.scope_insufficient"));
+}
+
+#[test]
+fn llm_007_qa_scoped_turn_tells_the_model_it_may_only_cite_the_selection() {
+    let pair = Pair::new(2);
+    let (turn, requests) = pair.ask(document(&pair.first), Script::default());
+    assert_eq!(turn["model"]["template_version"], "qa-8");
+    for request in &requests {
+        let rule = about_of(request)["citation_rule"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(rule.contains("只能引用选中的资料"));
+        assert!(rule.contains("不要说别处没有"));
+    }
+    let (_, requests) = pair.ask(None, Script::default());
+    assert!(
+        requests
+            .iter()
+            .all(|request| about_of(request)["citation_rule"].is_null())
+    );
+}
+
+#[test]
+fn llm_007_qa_turn_stored_by_the_older_template_continues_within_scope() {
+    use crate::infra::db::{AuditDetail, OpSpec, SqlError};
+    use crate::modules::{llm::qa as model, qa};
+
+    let mut pair = Pair::new(2);
+    // 旧版的轮：选中乙，来源里却带着历史里甲的原文。用一轮不限范围、两份都引用的真实记录改造。
+    let (asked, _) = pair.ask(
+        None,
+        Script {
+            tool: search_both(),
+            cite: vec![FIRST, SECOND],
+        },
+    );
+    let session = &pair.project.session;
+    let stored = session
+        .db
+        .read(|view| qa::turn(view, &session.id, asked["turn_id"].as_str().unwrap()))
+        .unwrap()
+        .unwrap();
+    let loaded = model::Model::load(
+        &pair.project.runtime.global,
+        model::ModelSelector::Name("qa-scope"),
+    )
+    .unwrap()
+    .with_template("qa-7")
+    .unwrap();
+    let conversation = pair.restart_on(|conversation| {
+        let mut old = stored.turn.clone();
+        old.turn_id = crate::infra::ids::uuid_v7().unwrap();
+        old.conversation_id = conversation.into();
+        old.about =
+            Some(serde_json::from_value(json!({"type":"document","id":pair.second})).unwrap());
+        old.model = loaded.snapshot();
+        let done = old.clone();
+        old.status = clairmap_contracts::qa_cmd::QaTurnStatus::Running;
+        old.answer = None;
+        old.citations.clear();
+        let mut op = session
+            .db
+            .begin_op(
+                OpSpec::new(clairmap_contracts::audit::AuditAction::QaTurn, session.via)
+                    .target(conversation),
+            )
+            .unwrap();
+        op.write(|tx| qa::start(tx, op.id(), &old, loaded.revision(), &[]))
+            .unwrap();
+        let mut done = done;
+        op.finish_by_ref_with(AuditDetail::new(), |tx| {
+            qa::finish(tx, &mut done, &stored.sources, || {
+                crate::infra::ids::uuid_v7().map_err(|_| SqlError::id_unavailable())
+            })
+        })
+        .unwrap();
+    });
+    pair.conversation = conversation;
+    let previous = command(
+        &pair.engine,
+        "qa.show",
+        json!({"conversation_id":pair.conversation}),
+    );
+    let previous = previous["turns"][0]["turn_id"].clone();
+    // 接着问：旧轮里甲的原文不再发出去。
+    let (turn, requests) = pair.ask(
+        document(&pair.second),
+        Script {
+            tool: None,
+            cite: vec![FIRST, SECOND],
+        },
+    );
+    assert!(!requests[0].to_string().contains(FIRST));
+    assert_eq!(texts(&turn), [format!("事实：{SECOND}")]);
+    // 重跑旧轮沿用旧模板，不加新说明，范围照样过滤。
+    *pair.script.lock().unwrap() = Script {
+        tool: show(&pair.second),
+        cite: vec![SECOND],
+    };
+    let before = pair.server.seen().len();
+    let retry = ReadDeadline::Unbounded.with(|| {
+        command(
+            &pair.engine,
+            "qa.ask",
+            json!({"conversation_id":pair.conversation,"retry_of":previous}),
+        )
+    });
+    assert_eq!(retry["status"], "completed", "{}", retry["reason"]);
+    assert_eq!(retry["model"]["template_version"], "qa-7");
+    for request in pair.server.seen().iter().skip(before) {
+        assert!(about_of(&request.body)["citation_rule"].is_null());
+    }
+}
+
+#[test]
+fn llm_007_qa_container_selection_stops_at_the_selected_member() {
+    let pair = Pair::new(2);
+    let bundle = pair.bundle();
+    let all = || Script {
+        tool: tool(
+            "search_project-text",
+            json!({"query":"虚构验收包","limit":8}),
+        ),
+        cite: vec![BUNDLE, MEMBER, INNER, DEEP],
+    };
+    // 选内层包：它和它的子件；不含外层和同级。
+    let (turn, _) = pair.ask(document(&bundle.inner), all());
+    assert_eq!(
+        texts(&turn),
+        [format!("事实：{INNER}"), format!("事实：{DEEP}")]
+    );
+    // 只选包里一份：只算那一份。
+    let (turn, _) = pair.ask(document(&bundle.member), all());
+    assert_eq!(texts(&turn), [format!("事实：{MEMBER}")]);
+    // 从子件换到它的容器，子件的历史照旧可用。
+    let (turn, _) = pair.ask(
+        document(&bundle.root),
+        Script {
+            tool: None,
+            cite: vec![MEMBER, DEEP],
+        },
+    );
+    let mut cited = cited_documents(&turn);
+    cited.sort();
+    let mut both = [bundle.member.clone(), bundle.deep.clone()];
+    both.sort();
+    assert_eq!(cited, both);
+    // 反过来只留那一份的。
+    let (turn, requests) = pair.ask(
+        document(&bundle.deep),
+        Script {
+            tool: None,
+            cite: vec![MEMBER, DEEP],
+        },
+    );
+    assert!(!requests[0].to_string().contains(MEMBER));
+    assert_eq!(texts(&turn), [format!("事实：{DEEP}")]);
+}
+
+#[test]
+fn llm_007_qa_removed_member_leaves_the_container_selection() {
+    let pair = Pair::new(2);
+    let bundle = pair.bundle();
+    let (turn, _) = pair.ask(
+        document(&bundle.root),
+        Script {
+            tool: show(&bundle.member),
+            cite: vec![MEMBER],
+        },
+    );
+    assert_eq!(cited_documents(&turn), std::slice::from_ref(&bundle.member));
+    command(
+        &pair.engine,
+        "doc.delete",
+        json!({"document":bundle.member,"yes":true}),
+    );
+    command(&pair.engine, "search.index-run", json!({}));
+    let (turn, requests) = pair.ask(
+        document(&bundle.root),
+        Script {
+            tool: show(&bundle.deep),
+            cite: vec![MEMBER, DEEP],
+        },
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.to_string().contains(MEMBER))
+    );
+    assert_eq!(texts(&turn), [format!("事实：{DEEP}")]);
+}
+
+#[test]
+fn llm_007_qa_multiple_selections_shut_out_a_third_document() {
+    const THIRD: &str = "虚构验收节点丙份独有原文申酉";
+    let pair = Pair::new(2);
+    pair.add("third.txt", THIRD);
+    let anchors = [(&pair.first, FIRST), (&pair.second, SECOND)].map(|(id, marker)| {
+        let (turn, _) = pair.ask(
+            None,
+            Script {
+                tool: show(id),
+                cite: vec![marker],
+            },
+        );
+        turn["citations"][0]["location"].clone()
+    });
+    let (turn, requests) = pair.ask(
+        Some(json!({"type":"source_locations","locations":anchors})),
+        Script {
+            tool: search_both(),
+            cite: vec![FIRST, SECOND, THIRD],
+        },
+    );
+    assert!(requests.last().unwrap().to_string().contains(THIRD));
+    assert_eq!(
+        texts(&turn),
+        [format!("事实：{FIRST}"), format!("事实：{SECOND}")]
+    );
+    assert!(codes(&pair.advice()).contains(&"qa.citation_out_of_scope"));
+}
+
+#[test]
+fn llm_007_qa_history_returns_after_switching_back() {
+    let pair = Pair::new(2);
+    for (id, marker) in [(&pair.first, FIRST), (&pair.second, SECOND)] {
+        pair.ask(
+            document(id),
+            Script {
+                tool: show(id),
+                cite: vec![marker],
+            },
+        );
+    }
+    let (turn, requests) = pair.ask(
+        document(&pair.first),
+        Script {
+            tool: None,
+            cite: vec![FIRST, SECOND],
+        },
+    );
+    assert!(!requests[0].to_string().contains(SECOND));
+    assert_eq!(cited_documents(&turn), std::slice::from_ref(&pair.first));
+}
+
+#[test]
+fn llm_007_qa_segment_citing_inside_and_outside_is_dropped_whole() {
+    let pair = Pair::new(2);
+    let joined: &'static str = Box::leak(format!("{FIRST}+{SECOND}").into_boxed_str());
+    let (turn, _) = pair.ask(
+        document(&pair.first),
+        Script {
+            tool: search_both(),
+            cite: vec![joined, FIRST],
+        },
+    );
+    assert_eq!(texts(&turn), [format!("事实：{FIRST}")]);
+    assert_eq!(cited_documents(&turn), std::slice::from_ref(&pair.first));
+    let advice = pair.advice();
+    let out = advice
+        .iter()
+        .find(|item| item.code == "qa.citation_out_of_scope")
+        .unwrap();
+    assert_eq!(out.params["segments"], 1);
+}
+
+#[test]
+fn llm_007_qa_history_selection_spanning_two_documents_is_narrowed() {
+    let pair = Pair::new(2);
+    let anchors = [(&pair.first, FIRST), (&pair.second, SECOND)].map(|(id, marker)| {
+        let (turn, _) = pair.ask(
+            None,
+            Script {
+                tool: show(id),
+                cite: vec![marker],
+            },
+        );
+        turn["citations"][0]["location"].clone()
+    });
+    let mut pair = pair;
+    pair.restart();
+    // 一条引用的选区同时落在两份资料里。
+    let (turn, _) = pair.ask(
+        Some(json!({"type":"source_locations","locations":anchors})),
+        Script {
+            tool: None,
+            cite: vec![FIRST],
+        },
+    );
+    assert_eq!(
+        turn["citations"][0]["row_locations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let (turn, requests) = pair.ask(
+        document(&pair.second),
+        Script {
+            tool: None,
+            cite: vec![SECOND],
+        },
+    );
+    assert!(requests[0].to_string().contains(SECOND));
+    assert!(!requests[0].to_string().contains(FIRST));
+    assert_eq!(cited_documents(&turn), std::slice::from_ref(&pair.second));
+    let rows = turn["citations"][0]["row_locations"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["document_id"], pair.second.as_str());
+}
+
+/// 不带历史的作答请求除问题以外占的字节数。
+fn answer_overhead(pair: &mut Pair) -> usize {
+    let (_, requests) = pair.ask(None, Script::default());
+    pair.restart();
+    sized(requests.last().unwrap()) - QUESTION.len()
+}
+
+#[test]
+fn llm_007_qa_oversized_answer_drops_the_oldest_history() {
+    let mut pair = long_pair(1650);
+    let overhead = answer_overhead(&mut pair);
+    command(
+        &pair.engine,
+        "config.set",
+        json!({"key":"log.level","value":"trace"}),
+    );
+    cite_one(&pair, &pair.first, OLDEST);
+    let second_request = cite_one(&pair, &pair.second, NEWER);
+    // 连作答也只放得下一轮历史：规划没发出过任何请求。
+    let history = history_size(&second_request);
+    let question = "问".repeat((LIMIT - overhead - history * 3 / 2).min(8190) / 3);
+    assert!(
+        overhead + question.len() + history * 2 > LIMIT,
+        "夹具太小：固定部分 {overhead}，历史每轮 {history}"
+    );
+    let (turn, requests) = pair.ask_question(
+        &question,
+        None,
+        Script {
+            tool: None,
+            cite: vec![OLDEST, NEWER],
+        },
+    );
+    assert_eq!(requests.len(), 1);
+    assert!(sized(&requests[0]) <= LIMIT);
+    let answer = requests[0].to_string();
+    assert!(answer.contains(NEWER) && !answer.contains(OLDEST));
+    assert_eq!(texts(&turn), [format!("事实：{NEWER}")]);
+    assert_eq!(
+        turn["answer"]["gaps"],
+        json!(["budget_exceeded", "context_truncated"])
+    );
+    let advice = pair.advice();
+    let dropped = advice
+        .iter()
+        .find(|item| item.code == "qa.history_trimmed")
+        .expect("要说明去掉了历史证据");
+    assert_eq!(
+        dropped.message,
+        "为放下本轮请求，去掉了较早 1 轮对话的历史证据（共 1 条）。"
+    );
+    assert_eq!(dropped.params["turns"], 1);
+    assert_eq!(dropped.params["records"], 1);
+    // 从没发给模型的来源不记为本轮的依赖。
+    let session = &pair.project.session;
+    let stored = session
+        .db
+        .read(|view| crate::modules::qa::turn(view, &session.id, turn["turn_id"].as_str().unwrap()))
+        .unwrap()
+        .unwrap();
+    let kept: Vec<_> = stored
+        .sources
+        .iter()
+        .map(|source| source["proof"]["object_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, [pair.second.as_str()]);
+    // 被裁掉的原文不进审计与运行日志。
+    let audit = list_events(&session.db).unwrap();
+    assert!(audit.iter().all(|event| {
+        !event
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.to_string().contains(OLDEST))
+    }));
+    let log = std::fs::read_to_string(pair.project.env.data_dir().join("logs").join("runtime.log"))
+        .expect("运行日志");
+    assert!(log.contains("qa.ask") && !log.contains(OLDEST));
+}
+
+#[test]
+fn llm_007_qa_oversized_answer_after_tools_drops_the_oldest_history() {
+    const MIDDLE: &str = "虚构验收节点居中一轮原文子寅";
+    const FOUND: &str = "虚构验收节点新查到的原文卯辰";
+    const ALSO: &str = "虚构验收节点另一份新查到巳午";
+    // 三轮历史要都在读历史的余量之内，查回的两份再把作答顶过上限。
+    let pad = "字".repeat(200);
+    let large = "字".repeat(480);
+    let pair = Pair::with_texts(1, [format!("{OLDEST}{pad}"), format!("{MIDDLE}{pad}")]);
+    let newer = pair.add("newer.txt", &format!("{NEWER}{pad}"));
+    let found = pair.add("found.txt", &format!("{FOUND}{large}"));
+    let also = pair.add("also.txt", &format!("{ALSO}{large}"));
+    let first_request = cite_one(&pair, &pair.first, OLDEST);
+    cite_one(&pair, &pair.second, MIDDLE);
+    cite_one(&pair, &newer, NEWER);
+    // 规划裁光历史才放得下；查回两份之后，作答也放不下全部历史。
+    let question = question_with_slack(&first_request, 100);
+    let shows: Vec<Value> = [("call1", &found), ("call2", &also)]
+        .iter()
+        .map(|(id, document)| {
+            let args = json!({"document":document,"limit":4});
+            json!({"type":"function","id":id,
+                "function":{"name":"doc_show","arguments":args.to_string()}})
+        })
+        .collect();
+    let (turn, requests) = pair.ask_question(
+        &question,
+        None,
+        Script {
+            tool: Some(json!(shows)),
+            cite: vec![OLDEST, NEWER, FOUND],
+        },
+    );
+    let sizes: Vec<_> = requests.iter().map(sized).collect();
+    assert_eq!(turn["counts"]["tool_attempts"], 2);
+    let answer = requests.last().unwrap();
+    assert!(sized(answer) <= LIMIT);
+    let answer = answer.to_string();
+    assert!(!answer.contains(OLDEST), "请求大小 {sizes:?}");
+    assert!(answer.contains(NEWER) && answer.contains(FOUND));
+    assert_eq!(
+        texts(&turn),
+        [format!("事实：{NEWER}"), format!("事实：{FOUND}")]
+    );
+    assert!(
+        turn["answer"]["gaps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("context_truncated"))
+    );
+    assert!(
+        codes(&pair.advice()).contains(&"qa.history_trimmed"),
+        "请求大小 {sizes:?}"
     );
 }

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use clairmap_contracts::{cli::CommandAdvice, qa_cmd::*};
+use clairmap_contracts::{audit::Via, cli::CommandAdvice, qa_cmd::*};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -163,10 +163,7 @@ impl Run<'_> {
         messages: &[Value],
         events: &mut Events<'_>,
     ) -> Result<(), Failure> {
-        let request = self.model.request(messages, &[], true).to_string();
-        if request.len() > context_bytes(&turn.model) {
-            return Err(QaReason::BudgetExceeded.into());
-        }
+        let request = self.answer_request(turn, messages)?;
         for round in 0..=1 {
             turn.counts.model_attempts += 1;
             events.phase(QaPhase::Generating, &turn.counts);
@@ -258,20 +255,8 @@ impl Run<'_> {
                         })
                         .collect();
                     turn.counts.citation_count = turn.citations.len() as u32;
+                    self.report_scope(&answer, frames.out_of_scope);
                     turn.answer = Some(answer);
-                    // 缺口类型里只有“证据不足”，原因用提示带出。
-                    if frames.out_of_scope > 0 {
-                        let segments = frames.out_of_scope;
-                        self.engine.push_advice(
-                            CommandAdvice::new(
-                                "qa.citation_out_of_scope",
-                                format!(
-                                    "有 {segments} 段回答的引用不在选中的资料里，已整段去掉。要问别处，去掉“关于”（命令行是 --about）再问整个项目。"
-                                ),
-                            )
-                            .with_param("segments", segments),
-                        );
-                    }
                     return Ok(());
                 }
                 Err(QaReason::InvalidOutput) if round == 0 && frames.segments.is_empty() => {}
@@ -279,6 +264,88 @@ impl Run<'_> {
             }
         }
         Err(QaReason::InvalidOutput.into())
+    }
+
+    /// 限定了资料而答不全时说明原因和绕法：缺口类型里只有“证据不足”，用提示带出。
+    fn report_scope(&self, answer: &QaAnswer, segments: usize) {
+        // 桌面上没有命令行参数可说。
+        let about = if self.engine.via == Via::Gui {
+            "“关于”"
+        } else {
+            "“关于”（命令行是 --about）"
+        };
+        if segments > 0 {
+            self.engine.push_advice(
+                CommandAdvice::new(
+                    "qa.citation_out_of_scope",
+                    format!(
+                        "有 {segments} 段回答的引用不在选中的资料里，已整段去掉。要问别处，去掉{about}再问整个项目。"
+                    ),
+                )
+                .with_param("segments", segments),
+            );
+        } else if self.scope.is_some() && answer.gaps.contains(&QaGap::InsufficientEvidence) {
+            self.engine.push_advice(CommandAdvice::new(
+                "qa.scope_insufficient",
+                format!("只看了选中的资料，要查别处请去掉{about}再问。"),
+            ));
+        }
+    }
+
+    /// 作答的请求带完整历史；超限时才从最早的轮次裁历史证据。裁掉的句柄作废，
+    /// 规划也没带过的来源没有发给模型，不再算本轮的依赖。
+    fn answer_request(&mut self, turn: &QaTurn, messages: &[Value]) -> Result<String, QaReason> {
+        let limit = context_bytes(&turn.model);
+        let mut skip = 0;
+        let mut request = self.model.request(messages, &[], true).to_string();
+        while request.len() > limit && skip < self.history.len() {
+            skip += 1;
+            request = self.model.request(&messages[skip..], &[], true).to_string();
+        }
+        if request.len() > limit {
+            return Err(QaReason::BudgetExceeded);
+        }
+        let unsent = self
+            .planning_sent_skip
+            .unwrap_or(self.history.len())
+            .min(skip);
+        for old in self.history.iter().take(skip) {
+            for source in &mut self.sources[old.sources.clone()] {
+                source.citation = None;
+            }
+        }
+        // 历史从新到旧排进来源表，最早几轮的来源连在一起。删在它们后面的只有工具结果，
+        // 按句柄查找，不按位置。
+        if unsent > 0 {
+            let from = self.history[unsent - 1].sources.start;
+            let to = self.history[0].sources.end;
+            self.sources.drain(from..to);
+        }
+        if skip > 0 {
+            push_gap(&mut self.gaps, QaGap::ContextTruncated);
+        }
+        // 没带证据的轮不算进提示的数字。
+        let (turns, records) = self
+            .history
+            .iter()
+            .take(skip)
+            .filter(|old| old.records > 0)
+            .fold((0, 0), |(turns, records), old| {
+                (turns + 1, records + old.records)
+            });
+        if turns > 0 {
+            self.engine.push_advice(
+                CommandAdvice::new(
+                    "qa.history_trimmed",
+                    format!(
+                        "为放下本轮请求，去掉了较早 {turns} 轮对话的历史证据（共 {records} 条）。"
+                    ),
+                )
+                .with_param("turns", turns)
+                .with_param("records", records),
+            );
+        }
+        Ok(request)
     }
 
     /// 句柄须本轮签发、原文仍有效、落在选中的资料里。范围外的返回 `false`，不发布。
