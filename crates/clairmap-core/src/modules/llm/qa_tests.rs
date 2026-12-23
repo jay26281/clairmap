@@ -1377,7 +1377,7 @@ fn ers_005_qa_model_and_receipt_get_notice_when_tool_queries_reassigned_id() {
     assert_eq!(reply.data["status"], "completed");
 }
 
-/// 因撤销列退役的人，重新分析表头找回后再问，答得上来，交给模型的状态仍是“已确认”。
+/// 因撤销列退役的人，重新分析表头找回后再问，答得上来、有出处，图谱里仍是“已确认”。
 #[test]
 fn ers_005_llm_006_qa_answers_about_people_restored_by_header_rerun() {
     let selected = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
@@ -1439,18 +1439,21 @@ fn ers_005_llm_006_qa_answers_about_people_restored_by_header_rerun() {
                     .expect("模型应收到工具回包");
                 assert!(packet.contains(id.as_str()), "{packet}");
                 assert!(packet.contains(name), "{packet}");
-                assert!(packet.contains("\"state\":\"confirmed\""), "{packet}");
-                assert!(!packet.contains("\"retired\":true"), "{packet}");
                 // 有出处的段落才算答上来了。
                 assert!(
                     citation(&seen.last().unwrap().body, false).is_some(),
                     "{packet}"
                 );
-                assert!(
-                    reply.data.to_string().contains("虚构事实标记甲"),
+                assert_eq!(
+                    reply.data["answer"]["segments"][0]["text"], "虚构事实标记甲",
                     "{}",
                     reply.data
                 );
+                assert_eq!(reply.data["citations"].as_array().unwrap().len(), 1);
+                // 问答的工具只交原文与出处，不带人工状态；状态在图谱里核。
+                let shown = command(engine, "entity.show", json!({"id":id}));
+                assert_eq!(shown["entity"]["state"], "confirmed");
+                assert_eq!(shown["entity"]["retired"], false);
             }
         },
     );
