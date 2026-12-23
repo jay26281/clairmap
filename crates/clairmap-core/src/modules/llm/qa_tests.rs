@@ -1410,7 +1410,15 @@ fn ers_005_llm_006_qa_answers_about_people_restored_by_header_rerun() {
                 .run_command("qa.ask", about(engine, split, name))
                 .unwrap_err();
             assert_eq!(error.code, ErrorCode::EntityIdSplit);
-            assert!(error.message.contains("没有有效证据"), "{}", error.message);
+            // 清单里此时也找不到，要指出 entity show 里有找回的办法。
+            assert!(
+                error.message.contains(
+                    "这个编号已经没有有效证据，请到实体清单里按名称找；\
+                     找不到，用 entity show 看这个编号怎么找回。"
+                ),
+                "{}",
+                error.message
+            );
             assert!(server.seen().is_empty());
         },
         |engine, people| {

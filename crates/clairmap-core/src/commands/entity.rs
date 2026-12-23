@@ -642,7 +642,14 @@ pub(super) fn split_notice(split: &resolve::SplitId, project: &str) -> CommandAd
         }
         message
     } else if split.no_support {
-        format!("编号 {requested} 涉及拆分，这个编号已经没有有效证据，请到实体清单里按名称找。")
+        let restore = if split.restorable {
+            "；找不到，用 entity show 看这个编号怎么找回"
+        } else {
+            ""
+        };
+        format!(
+            "编号 {requested} 涉及拆分，这个编号已经没有有效证据，请到实体清单里按名称找{restore}。"
+        )
     } else {
         format!("编号 {requested} 涉及拆分，去向无法确认，请按 entity show 的提示选。")
     };

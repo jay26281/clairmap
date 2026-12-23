@@ -43,6 +43,8 @@ pub(crate) struct SplitId {
     pub withdrawn: Option<Withdrawn>,
     /// 已发布的支持里一条都查不到。查到了但暂时核不实的不算。只用来选提示。
     pub no_support: bool,
+    /// 没有支持，但当时的提及只是退役、资料没换过解析结果，`entity show` 会列出找回的办法。只用来选提示。
+    pub restorable: bool,
     retains_number: bool,
 }
 
@@ -147,6 +149,33 @@ fn received_slots(replay: &Replay, id: &str) -> Option<Vec<SupportSlot>> {
     Some(slots.into_iter().collect())
 }
 
+/// 与 `entity show` 列出找回办法的条件一致：人工身份，提及退役了，资料仍是当时的解析结果。
+fn restorable(view: &Query<'_>, replay: &Replay, id: &str) -> Result<bool, Error> {
+    let Some(identity) = replay.identities.get(id).filter(|identity| {
+        matches!(
+            identity.identity_kind,
+            EntityIdentityKind::ManualSoft | EntityIdentityKind::ManualPartition
+        )
+    }) else {
+        return Ok(false);
+    };
+    for support in &identity.supports {
+        let evidence = &support.evidence;
+        if extract::evidence_location(view, &evidence.mention_id)?
+            .is_some_and(|loc| loc.retired && loc.document_id == evidence.document_id)
+            && matches!(
+                ingest::document_visibility(view, &evidence.document_id)?,
+                Some(ingest::DocumentVisibility::Current)
+            )
+            && parse::current_ir(view, &evidence.document_id)?
+                .is_some_and(|ir| ir.generation == evidence.generation)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// 拆分决定待定时，只有查实引用的资料已注销才说明原因。
 fn withdrawn(view: &Query<'_>, replay: &Replay, id: &str) -> Result<Option<Withdrawn>, Error> {
     let Some(pending) = replay.pending_splits.get(id) else {
@@ -209,6 +238,7 @@ pub(super) fn classify(
         redirected: false,
         withdrawn: withdrawn(view, replay, id)?,
         no_support: false,
+        restorable: false,
         retains_number: root == Some(id),
     };
 
@@ -242,6 +272,7 @@ pub(super) fn classify(
         return Ok(Some(state));
     };
     state.no_support = current_empty && rows.is_empty();
+    state.restorable = state.no_support && restorable(view, replay, id)?;
     let mut present = BTreeSet::new();
     let mut stayed = false;
     for row in rows {

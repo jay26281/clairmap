@@ -396,11 +396,11 @@ fn ers_005_split_new_id_needs_confirmation_after_part_of_its_support_retires() {
             .engine
             .run_command("entity.confirm", json!({"id":case.new,"current":true}))
             .unwrap_err();
-        // 没有可选的去向，不再让人去看 entity show。
+        // 笔记换了内容，entity show 也给不出找回的办法，不让人去看。
         assert!(
             error
                 .message
-                .contains(&format!("这个编号已经没有有效证据，{BY_NAME}")),
+                .contains(&format!("这个编号已经没有有效证据，{BY_NAME}。")),
             "{}",
             error.message
         );
