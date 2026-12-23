@@ -202,3 +202,21 @@ test("没有识别模型时写明先装模型，不给确认的按钮", async ()
   expect(buttons(target, "重新解析")).toEqual([]);
   await unmount(component);
 });
+
+// REQ: EXT-010
+test("失效的太多没有全列时，写明一共几个、列了几个、没列的怎么看", async () => {
+  mocks.registeredView.loss = {
+    total: 52,
+    omitted: 51,
+    project: "project",
+    entities: [{ entity_id: "ent_1", name: "林知遥", state: "confirmed", impact: "retired", documents: ["doc_1"], next: [{ action: "register", document_id: "doc_1", mention_id: "men_1" }] }],
+  };
+  const target = document.createElement("div");
+  const component = mount(RegisteredDialog, { target });
+  await tick();
+  expect(target.textContent).toContain("一共 52 个");
+  expect(target.textContent).toContain("上面列了 1 个，另有 51 个没有列出");
+  expect(target.textContent).toContain("clairmap entity list --include-retired --project project");
+  expect(target.textContent).toContain("clairmap entity create men_1 --project project");
+  await unmount(component);
+});

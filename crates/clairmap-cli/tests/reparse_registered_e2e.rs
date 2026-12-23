@@ -799,3 +799,114 @@ fn ext_010_done_one_by_one_the_second_list_is_asked_again() {
     assert_eq!(done["registered_loss"]["entities"][0]["impact"], "retired");
     assert!(retired(&s, &person));
 }
+
+// REQ: EXT-010, NTE-003
+#[test]
+fn ext_010_more_than_fifty_lost_still_tell_how_to_register_the_listed_ones() {
+    const PEOPLE_COUNT: usize = 52;
+    const LISTED: usize = 50;
+    let Some(s) = sandbox("reparse-many") else {
+        return;
+    };
+    let names: Vec<_> = "甲乙丙丁戊己庚"
+        .chars()
+        .flat_map(|a| "春夏秋冬晨昏昼夜".chars().map(move |b| format!("虚{a}{b}")))
+        .take(PEOPLE_COUNT)
+        .collect();
+    let mut dict = PEOPLE.replace("example.reparse-people", "example.reparse-many");
+    let mut body = String::from("【测试样本·虚拟数据】\n");
+    for name in &names {
+        dict.push_str(&format!("\n[[entries]]\nkey = \"{name}\"\n"));
+        body.push_str(&format!("值班人：{name}\n\n"));
+    }
+    let dict = write_file(&s.src(), "many.dict.toml", dict.as_bytes());
+    s.run(&["dict", "import", &path_arg(&dict), "--json"])
+        .success();
+    let doc = import(&s, "名册.txt", body.as_bytes());
+    let mentions = s.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        &doc,
+        "--entity-type",
+        "person",
+        "--limit",
+        "100",
+    ]);
+    let mentions = mentions["items"].as_array().unwrap();
+    assert_eq!(mentions.len(), PEOPLE_COUNT, "{mentions:?}");
+    let people: std::collections::BTreeSet<_> = mentions
+        .iter()
+        .map(|item| {
+            let made = s.json_data(&["entity", "create", item["id"].as_str().unwrap()]);
+            made["canonical_entity_ids"][0].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(people.len(), PEOPLE_COUNT);
+
+    let args = ["doc", "reparse", &doc, "--invalidate-registered"];
+    let text = run(&s, &args).success().stdout;
+    let shown = text.matches("重新登记：clairmap entity create ").count();
+    assert_eq!(shown, LISTED, "{text}");
+    assert!(
+        text.contains(
+            "一共 52 个，上面列了 50 个，另有 2 个没有列出：clairmap entity list --include-retired --project "
+        ),
+        "{text}"
+    );
+
+    // 照“没列的怎么看”去看：52 个都在，每个都说得出怎么登记回来。
+    let all = s.json_data(&["entity", "list", "--include-retired", "--limit", "1000"]);
+    let gone: std::collections::BTreeSet<_> = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["retired"] == true)
+        .map(|item| item["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(people.is_subset(&gone), "{all}");
+    let unlisted: Vec<_> = people.iter().filter(|id| !text.contains(*id)).collect();
+    assert_eq!(unlisted.len(), PEOPLE_COUNT - LISTED);
+    for id in unlisted {
+        let shown = s.run(&["entity", "show", id]).success().stdout;
+        assert!(shown.contains("clairmap entity create men_"), "{shown}");
+    }
+}
+
+// REQ: NTE-003, EXT-010
+#[test]
+fn nte_003_editing_a_note_is_not_held_and_the_new_version_can_be_registered() {
+    let Some(s) = sandbox("note-edit") else {
+        return;
+    };
+    let stdin = |args: &[&str], text: &str| s.run_stdin(args, text.as_bytes()).success().data();
+    let note = stdin(
+        &["note", "add", "--text", "-", "--json"],
+        "【测试样本·虚拟数据】值班人：林知遥\n",
+    );
+    let id = note["note_id"].as_str().unwrap();
+    let person = register(&s, note["document_id"].as_str().unwrap());
+    let history = s.json_data(&["note", "history", id]);
+    let base = history["versions"][0]["version_id"].as_str().unwrap();
+    let edit = [
+        "note",
+        "edit",
+        id,
+        "--base-version",
+        base,
+        "--text",
+        "-",
+        "--json",
+    ];
+    // 规范写明的例外：不留下来问，也不写进 `registered_loss`。
+    let same = stdin(&edit, "【测试样本·虚拟数据】值班人：林知遥\n");
+    assert_eq!(same["unchanged"], true, "{same}");
+    assert!(!retired(&s, &person));
+    let edited = stdin(&edit, "【测试样本·虚拟数据】改过，值班人：林知遥\n");
+    assert!(!edited.to_string().contains("registered_loss"), "{edited}");
+    assert!(retired(&s, &person));
+    // 要保留的，在新版本上重新登记。
+    let again = register(&s, edited["document_id"].as_str().unwrap());
+    assert_ne!(again, person);
+    assert!(!retired(&s, &again));
+}

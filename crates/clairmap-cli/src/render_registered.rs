@@ -99,7 +99,9 @@ fn done(out: &mut String, loss: &RegisteredLoss) {
     if loss.omitted > 0 {
         let _ = writeln!(
             out,
-            "  另有 {} 个没有列出：clairmap entity list --include-retired{project}",
+            "  一共 {} 个，上面列了 {} 个，另有 {} 个没有列出：clairmap entity list --include-retired{project}",
+            loss.total,
+            loss.entities.len(),
             loss.omitted
         );
     }
@@ -266,7 +268,8 @@ mod tests {
     fn ext_010_loss_text_separates_retired_partial_and_held() {
         let row = |impact: &str, next: serde_json::Value| json!({"entity_id":ENTITY,"name":"林知\u{202e}遥","state":"confirmed","impact":impact,"documents":[DOC],"next":next});
         let loss = serde_json::from_value(json!({
-            "total":2,
+            "total":53,
+            "omitted":51,
             "entities":[
                 row("retired", json!([{"action":"register","document_id":DOC,"mention_id":MENTION}])),
                 row("partial", json!([{"action":"register","document_id":DOC,"mention_id":MENTION,"moved":true}])),
@@ -283,6 +286,9 @@ mod tests {
             "还在、但少了下面资料的证据的",
             &format!("clairmap entity create {MENTION} --project {PROJECT}"),
             "换了编号",
+            &format!(
+                "一共 53 个，上面列了 2 个，另有 51 个没有列出：clairmap entity list --include-retired --project {PROJECT}"
+            ),
             &format!("clairmap entity merge {ENTITY} <新登记的实体 ID> --project {PROJECT}"),
             &format!(
                 "clairmap doc reparse {DOC} --registered-confirmation fedcba9876543210 --project {PROJECT}"

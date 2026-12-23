@@ -153,6 +153,9 @@
         {/each}
       </div>
     {/each}
-    {#if loss.omitted}<div class="muted small">{t("registered.omitted", { count: loss.omitted })}</div>{/if}
+    {#if loss.omitted}
+      <div>{t("registered.omitted.done", { shown: loss.entities.length, count: loss.omitted })}</div>
+      <div class="mono small">clairmap entity list --include-retired{loss.project ? ` --project ${loss.project}` : ""}</div>
+    {/if}
   {/if}
 </Overlay>
