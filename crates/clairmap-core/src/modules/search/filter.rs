@@ -692,14 +692,17 @@ fn document_page(
     };
     let limit = selectors.input.limit.unwrap_or(50) as usize;
     // 每页至多扫 1024 个文档；保留上次已核完的位置，即使一个命中也没有。
-    for _ in 0..16 {
+    // 要核图谱证据的先从小批起：有出处极多的实体时，一大批核不完就一份也给不出。
+    let mut batch = if snapshot.is_some() { 8 } else { PAGE };
+    let mut scanned = 0;
+    while scanned < 1024 {
         let mut ids = Vec::new();
         let deadline = budget.deadline;
         let mut load = || {
             ids = match doc {
                 Some(id) if after.is_empty() => vec![id.to_owned()],
                 Some(_) => Vec::new(),
-                None => ingest::search_document_ids(view, &after, PAGE)?,
+                None => ingest::search_document_ids(view, &after, batch)?,
             };
             if !budget.charge(ids.len() as u32, 128 * ids.len()) {
                 return Err(ReadError::Budget);
@@ -742,7 +745,9 @@ fn document_page(
                 budget: false,
             });
         }
-        let at_end = ids.len() < PAGE as usize;
+        let at_end = ids.len() < batch as usize;
+        scanned += ids.len();
+        batch = (batch * 2).min(PAGE);
         for id in ids {
             if let Some(Some((doc, state))) = facts.docs.remove(&id) {
                 let row = SearchFilterDocument {
