@@ -309,12 +309,12 @@ fn ext_008_sql_candidate_ignores_inline_block_commented_login() {
 }
 
 #[test]
-fn ext_008_sql_candidate_ignores_multiline_block_commented_login() {
+fn ext_008_sql_candidate_keeps_multiline_block_commented_login() {
     let sql = format!("/*\n{COMMENTED_LOGIN}\n*/\n");
     let Some(mentions) = import_code_mentions("multiline-block-comment.sql", &sql) else {
         return;
     };
-    assert_eq!(by_type(items(&mentions), "credential").len(), 0);
+    assert_eq!(by_type(items(&mentions), "credential").len(), 1);
 }
 
 #[test]

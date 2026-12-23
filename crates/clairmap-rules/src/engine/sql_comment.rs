@@ -1,14 +1,17 @@
-//! SQL 里“确定注释掉了”的判断。只看当前块，不记状态。
+//! SQL 里“注释掉的登录语句”的判断。只看口令所在的那一行。
 //!
-//! 漏掉真口令比多报一条注释里的示例严重得多，拿不准的一律照报。块注释只认这一种：
-//! `/*` 是所在行第一个非空白字符（`/*!`、`/*M!`、`/*/` 除外，上一行也没有用 `-`、`\` 折行），
-//! 同一块里有收尾的 `*/`、收尾在行末，中间没有另一个 `/*`。整行注释是 `--`、`#` 开头、行里没有 `*/`
-//! 的行。两种都还要过 [`first_quoted`] 一关：`/*`、`--` 也可能只是多行引号里的字符。
+//! 漏掉真口令比多报一条注释里的示例严重得多，拿不准的一律照报。算注释的只有整行：`--`、`#` 开头、
+//! 行里没有 `*/` 的行；整段 `/* … */` 就在这一行、前面只有空白、后面只有空白或分号、中间没有另一个
+//! `/*` 的行（`/*!`、`/*+`、`/*M!`、`/*/` 开头的除外）。多行的块注释不认：行首的 `/*` 是不是注释的
+//! 开头要看前面整篇，它可能只是字符串、带引号的名字里的字符，认错了就把要执行的语句丢掉了。
+//! 两种整行注释都还要过 [`first_quoted`] 一关：`--`、`/*` 也可能只是多行引号里的字符。
 //!
-//! 压缩成一行的脚本，一行里可以有上万个口令。同一行、同一段注释的结果记在 [`Comments`] 里，
-//! 只扫一遍；每个口令各扫一遍会随行长成平方增长，抽取超时后整份文档什么也留不下。
+//! 四条 SQL 账号语句规则只认行首开头的语句，注释行本来就匹配不上；这里管的是通用规则认出的口令。
+//!
+//! 压缩成一行的脚本，一行里可以有上万个口令。每一行的结果记在 [`Comments`] 里，只扫一遍；每个口令
+//! 各扫一遍会随行长成平方增长，抽取超时后整份文档什么也留不下。
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use clairmap_contracts::ir::BlockKind;
@@ -17,14 +20,11 @@ pub(super) fn is_sql_code(kind: &BlockKind) -> bool {
     matches!(kind, BlockKind::Code { language: Some(language) } if language == "sql")
 }
 
-/// 一个块里的注释判断。传给各方法的 `text` 一直是同一个块的文本。
+/// 一个块里查过的行。传给各方法的 `text` 一直是同一个块的文本。
 #[derive(Default)]
 pub(super) struct Comments {
-    blocks: Option<Vec<Range<usize>>>,
-    /// 查过的行，按行首排。
+    /// 按行首排。
     lines: BTreeMap<usize, Line>,
-    /// `(注释开头之后, 扫到哪里)` -> [`first_quoted`] 在这段文本上的结果。
-    quoted: HashMap<(usize, usize), Option<usize>>,
     /// 累计扫过的字节数。
     #[cfg(test)]
     pub(super) scanned: usize,
@@ -33,39 +33,37 @@ pub(super) struct Comments {
 #[derive(Clone, Copy)]
 struct Line {
     end: usize,
-    /// 整行注释时是 `--`、`#` 后面的位置。
-    marker: Option<usize>,
+    /// 整行是注释时才有。
+    comment: Option<Comment>,
+}
+
+#[derive(Clone, Copy)]
+struct Comment {
+    /// 开头的 `--`、`#`、`/*` 后面的位置。
+    origin: usize,
+    /// 行尾，或收尾的 `*/`。
+    close: usize,
+    /// [`first_quoted`] 在 `origin..close` 上的结果。
+    quoted_from: Option<usize>,
 }
 
 impl Comments {
-    /// `span` 整个落在一段确定的块注释里时，返回那段注释。
-    pub(super) fn block_comment(&mut self, text: &str, span: Range<usize>) -> Option<Range<usize>> {
-        if self.blocks.is_none() {
-            self.count(text.len());
-            self.blocks = Some(closed_block_comments(text));
+    /// 值 `span` 整个在一行注释里时，返回那一行的行首。
+    pub(super) fn commented_line(&mut self, text: &str, span: Range<usize>) -> Option<usize> {
+        let (start, line) = self.line(text, span.start);
+        let comment = line.comment?;
+        if span.start < comment.origin || span.end > comment.close {
+            return None;
         }
-        let comments = self.blocks.as_deref()?;
-        let after = comments.partition_point(|comment| comment.start < span.start);
-        let comment = comments[..after].last()?.clone();
-        (span.start >= comment.start + 2
-            && span.end + 2 <= comment.end
-            && !self.quoted(text, comment.start + 2, comment.end, span.start))
-        .then_some(comment)
+        let whole = text.get(comment.origin..comment.close)?;
+        let end = span.start - comment.origin;
+        // 记下的结果是整段扫出来的；切在一个字中间时，前半截可能成了关键字。
+        let quoted = comment.quoted_from.is_some_and(|from| from <= end)
+            || cut_keyword(whole, end) && first_quoted(&whole[..end]).is_some();
+        (!quoted).then_some(start)
     }
 
-    /// 口令是不是在整行注释里；`value` 是口令的起点。
-    /// 行里有 `*/` 时不算：前面有没收尾的 `/*` 的话，注释到 `*/` 就结束了，后面的语句会执行。
-    pub(super) fn line_comment(&mut self, text: &str, value: usize) -> bool {
-        let (_, line) = self.line(text, value);
-        line.marker
-            .is_some_and(|marker| marker <= value && !self.quoted(text, marker, line.end, value))
-    }
-
-    /// `at` 所在行的行首；单独的 `\r` 也换行，整行注释不能盖到它后面去。
-    pub(super) fn line_start(&mut self, text: &str, at: usize) -> usize {
-        self.line(text, at).0
-    }
-
+    /// `at` 所在的行与行首；单独的 `\r` 也换行，整行注释不能盖到它后面去。
     fn line(&mut self, text: &str, at: usize) -> (usize, Line) {
         if let Some((&start, &line)) = self.lines.range(..=at).next_back()
             && at <= line.end
@@ -83,40 +81,18 @@ impl Comments {
             .position(|&byte| matches!(byte, b'\n' | b'\r'))
             .map_or(bytes.len(), |found| at + found);
         self.count(end - start);
-        let content = &text[start..end];
-        let trimmed = content.trim_ascii_start();
-        let opener = if trimmed.starts_with("--") {
-            Some(2)
-        } else {
-            trimmed.starts_with('#').then_some(1)
-        };
-        let marker = opener
-            .filter(|_| !content.contains("*/"))
-            .map(|length| end - trimmed.len() + length);
-        let line = Line { end, marker };
+        let comment = whole_line_comment(&text[start..end]).map(|inside| {
+            let (origin, close) = (start + inside.start, start + inside.end);
+            self.count(close - origin);
+            Comment {
+                origin,
+                close,
+                quoted_from: first_quoted(&text[origin..close]),
+            }
+        });
+        let line = Line { end, comment };
         self.lines.insert(start, line);
         (start, line)
-    }
-
-    /// `text[origin..value]` 是注释开头到口令之间的文本：按 [`first_quoted`]，口令是不是可能会执行。
-    /// `limit` 是这一行、这段注释的终点；从 `origin` 到它只扫一遍。
-    fn quoted(&mut self, text: &str, origin: usize, limit: usize, value: usize) -> bool {
-        let Some(whole) = text.get(origin..limit) else {
-            return false;
-        };
-        let from = match self.quoted.get(&(origin, limit)) {
-            Some(&from) => from,
-            None => {
-                self.count(whole.len());
-                let from = first_quoted(whole);
-                self.quoted.insert((origin, limit), from);
-                from
-            }
-        };
-        let end = value - origin;
-        // 切在一个字中间时，前半截可能成了关键字，整段扫出来的结果不管这种情况。
-        from.is_some_and(|from| from <= end)
-            || cut_keyword(whole, end) && first_quoted(&whole[..end]).is_some()
     }
 
     #[cfg_attr(not(test), allow(clippy::unused_self))]
@@ -128,62 +104,30 @@ impl Comments {
     }
 }
 
-/// 当前块里形态上是注释的区间，从 `/*` 起到 `*/` 止，按起点排列、互不重叠。对文本长度是线性的。
-/// 落在区间里的值是不是真的注释掉了，由 [`Comments::block_comment`] 判。
-fn closed_block_comments(text: &str) -> Vec<Range<usize>> {
-    let mut comments: Vec<Range<usize>> = Vec::new();
-    // 下一个 `*/` 与下一个 `/*` 的位置，只向后移动。
-    let mut close = 0;
-    let mut open = 0;
-    let mut line_start = 0;
-    let mut continued = false;
-    for line in text.split_inclusive(['\n', '\r']) {
-        let first = line_start + (line.len() - line.trim_ascii_start().len());
-        line_start += line.len();
-        // `\r\n` 的第二段是空行，不打断折行。
-        let after_continuation = continued;
-        if line != "\n" {
-            continued = continues_next_line(line);
+/// 整行都是注释时，返回注释开头之后到收尾之前的区间（相对行首）。
+fn whole_line_comment(line: &str) -> Option<Range<usize>> {
+    let trimmed = line.trim_ascii_start();
+    let indent = line.len() - trimmed.len();
+    if let Some(body) = trimmed.strip_prefix("/*") {
+        // `/*!`、`/*M!` 数据库会执行，`/*+` 是提示；`/*/` 在别的注释里是收尾。
+        if body.starts_with(['!', '+', '/']) || body.starts_with("M!") {
+            return None;
         }
-        if comments.last().is_some_and(|comment| first < comment.end) {
-            continue;
-        }
-        let Some(body) = text.get(first..).and_then(|rest| rest.strip_prefix("/*")) else {
-            continue;
-        };
-        // `/*/` 在注释里是收掉上一段的 `*/`；折行的下一行是上一行命令的一部分。
-        if body.starts_with(['!', '/']) || body.starts_with("M!") || after_continuation {
-            continue;
-        }
-        let from = first + 2;
-        if close < from {
-            let Some(found) = text[from..].find("*/") else {
-                break;
-            };
-            close = from + found;
-        }
-        if open < from {
-            open = text[from..]
-                .find("/*")
-                .map_or(text.len(), |found| from + found);
-        }
-        // 中间还有 `/*`（含 `/*/` 这种与收尾共用星号的）：这个开头可能只是路径或字符串里的字符。
-        if open <= close {
-            continue;
-        }
-        let end = close + 2;
-        let tail = text[end..].split(['\n', '\r']).next().unwrap_or_default();
-        if matches!(tail.trim_ascii(), "" | ";") {
-            comments.push(first..end);
-        }
+        let close = body.find("*/")?;
+        // 中间还有 `/*`（含与收尾共用星号的 `/*/`）：开头那个可能只是路径或字符串里的字符。
+        let alone =
+            !body[..=close].contains("/*") && matches!(body[close + 2..].trim_ascii(), "" | ";");
+        return alone.then(|| indent + 2..indent + 2 + close);
     }
-    comments
-}
-
-/// 客户端命令（`HOST`、`!`）可以用行末的 `-`、`\` 接到下一行。注释行末尾的横线不算。
-fn continues_next_line(line: &str) -> bool {
-    let line = line.trim_ascii();
-    line.ends_with(['-', '\\']) && !line.starts_with("--") && !line.starts_with('#')
+    let marker = if trimmed.starts_with("--") {
+        2
+    } else if trimmed.starts_with('#') {
+        1
+    } else {
+        return None;
+    };
+    // 行里有 `*/`：前面有没收尾的 `/*` 的话，注释到 `*/` 就结束了，后面的语句会执行。
+    (!line.contains("*/")).then(|| indent + marker..line.len())
 }
 
 const KEYWORDS: [&[u8]; 4] = [b"CREATE", b"ALTER", b"SET", b"GRANT"];
@@ -254,7 +198,7 @@ fn is_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-/// 从 `from` 起按代码读（`comments` 为真时跳过注释），返回引号外第一个语句关键字的终点。
+/// 从 `from` 起按代码读同一行（`comments` 为真时跳过注释），返回引号外第一个语句关键字的终点。
 fn statement_in_code(
     bytes: &[u8],
     mut from: usize,
@@ -267,10 +211,7 @@ fn statement_in_code(
             from = quoted_end(bytes, from + 1, byte, backslash)?;
         } else if comments && (rest.starts_with(b"--") || byte == b'#' && starts_word(bytes, from))
         {
-            from += rest
-                .iter()
-                .position(|&b| matches!(b, b'\n' | b'\r'))
-                .unwrap_or(rest.len());
+            return None;
         } else if comments && rest.starts_with(b"/*") && !rest.starts_with(b"/*!") {
             from += rest[2..].windows(2).position(|pair| pair == b"*/")? + 4;
         } else if is_word(byte) {
@@ -291,15 +232,14 @@ fn statement_in_code(
 
 #[cfg(test)]
 mod tests {
-    use super::super::util::floor_char_boundary;
     use super::*;
 
-    /// 抽取时会不会因为注释丢掉标记 `PW`：块注释与整行注释任一条成立。
+    /// 抽取时会不会因为注释丢掉标记 `PW`。
     fn dropped(block: &str) -> bool {
         let start = block.find("PW").expect("样例里有标记");
-        let mut comments = Comments::default();
-        comments.block_comment(block, start..start + 2).is_some()
-            || comments.line_comment(block, start)
+        Comments::default()
+            .commented_line(block, start..start + 2)
+            .is_some()
     }
 
     #[test]
@@ -308,19 +248,12 @@ mod tests {
             "/* PW */",
             "  \t/* PW */  ",
             "/* PW */;\nSELECT 1;",
-            "/*\nPW\n*/",
-            "/*\r\nPW\r\n*/\r\n",
-            "/*\rPW\r*/\r",
-            "SELECT 1;\n/** 说明\n * PW\n **/\nSELECT 2;",
-            "/* a */\n/*\nPW\n*/",
-            "/*+ PW */",
-            "--------\n/*\nPW\n*/",
-            "/*\nCREATE USER 'a'@'%' IDENTIFIED BY 'x';\nCREATE USER 'b' IDENTIFIED BY 'PW';\n*/",
-            "/*\n-- 只读账号\nCREATE USER a IDENTIFIED BY \"x\";\nCREATE USER b IDENTIFIED BY \"PW\";\n*/",
-            "/*\nCREATE USER 'a' IDENTIFIED BY 'p#1';\nCREATE USER 'b' IDENTIFIED BY 'PW#2';\n*/",
+            "SELECT 1;\r\n/** 说明 PW **/\r\nSELECT 2;",
+            "SELECT 1;\r/* PW */\rSELECT 2;",
             "-- CREATE LOGIN a WITH PASSWORD = 'PW';",
             "  # CREATE LOGIN a WITH PASSWORD = 'PW';",
             "#PW",
+            "/*\n-- PW\n*/",
         ] {
             assert!(dropped(text), "{text:?}");
         }
@@ -329,6 +262,21 @@ mod tests {
     #[test]
     fn ext_008_sql_uncertain_comment_keeps_the_password() {
         for text in [
+            // 多行的块注释。
+            "/*\nPW\n*/",
+            "/*\r\nPW\r\n*/\r\n",
+            "/*\rPW\r*/\r",
+            "SELECT 1;\n/** 说明\n * PW\n **/\nSELECT 2;",
+            "/* PW\n*/",
+            "/*\nPW */",
+            "--------\n/*\nPW\n*/",
+            // 优化提示。
+            "/*+ PW */",
+            // 收尾后面同一行还有语句，或中间还有 `/*`、`*/`。
+            "/* a */ /* PW */",
+            "/* PW */ SELECT 1;",
+            "/* a /* PW */",
+            "/* x */ PW */",
             // 没有收尾。
             "/*\nPW",
             // 行中间起头。
@@ -379,16 +327,19 @@ mod tests {
             assert!(!dropped(text), "{text:?}");
         }
         // 值跨过收尾。
-        let text = "/*\nPW*/";
-        assert!(Comments::default().block_comment(text, 3..7).is_none());
+        assert!(
+            Comments::default()
+                .commented_line("/* PW*/", 3..7)
+                .is_none()
+        );
     }
 
-    /// 记下来的结果要和每次从头扫一遍相同：随机拼一段文本，任取切点比两种算法。
+    /// 按行记下来的结果要和每个口令单独扫一遍相同：随机拼一行注释，逐个位置比。
     #[test]
     fn ext_008_sql_cached_quote_check_matches_a_fresh_scan() {
-        const PIECES: [&str; 24] = [
-            "'", "\"", "`", "$$", "$q$", "\\", "--", "#", "/*", "*/", "/*!", "\n", "\r", " ", ";",
-            "CREATE", "Alter", "SET", "GRANT", "x", "_", "1", "口", "-",
+        const PIECES: [&str; 20] = [
+            "'", "\"", "`", "$$", "$q$", "\\", "--", "#", "/*!", " ", ";", "CREATE", "Alter",
+            "SET", "GRANT", "x", "_", "1", "口", "-",
         ];
         let mut state = 0x2545_F491_4F6C_DD1D_u64;
         let mut pick = |bound: usize| {
@@ -397,32 +348,34 @@ mod tests {
             state ^= state << 17;
             (state % bound as u64) as usize
         };
-        let mut quoted = 0;
-        for _ in 0..20_000 {
-            let text: String = (0..1 + pick(24))
+        let (mut quoted, mut commented) = (0, 0);
+        for at in 0..20_000 {
+            let body: String = (0..1 + pick(24))
                 .map(|_| PIECES[pick(PIECES.len())])
                 .collect();
-            let origin = floor_char_boundary(&text, pick(text.len()));
+            let (open, close) = [("-- ", ""), ("/* ", " */")][at % 2];
+            let text = format!("{open}{body}{close}");
+            if whole_line_comment(&text).is_none() {
+                continue;
+            }
+            let origin = 2;
             let mut comments = Comments::default();
-            for value in (origin..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+            for value in (origin..=open.len() + body.len()).filter(|&at| text.is_char_boundary(at))
+            {
                 let fresh = first_quoted(&text[origin..value]).is_some();
                 assert_eq!(
-                    comments.quoted(&text, origin, text.len(), value),
+                    comments.commented_line(&text, value..value).is_none(),
                     fresh,
-                    "{text:?} {origin}..{value}"
+                    "{text:?} {value}"
                 );
                 quoted += usize::from(fresh);
+                commented += usize::from(!fresh);
             }
         }
-        assert!(quoted > 1000, "随机文本要能比到两种结果：{quoted}");
-    }
-
-    #[test]
-    fn ext_008_sql_comment_scan_is_linear_on_many_openers() {
-        let text = "/*\n".repeat(200_000);
-        assert!(closed_block_comments(&text).is_empty());
-        let nested = format!("{}*/", "/*\n".repeat(200_000));
-        assert_eq!(closed_block_comments(&nested).len(), 1);
+        assert!(
+            quoted > 1000 && commented > 1000,
+            "随机文本要能比到两种结果：{quoted} {commented}"
+        );
     }
 
     // 下面是穷举：用整行拼出脚本，和照数据库注释、引号规则写的对照比。
@@ -532,42 +485,16 @@ mod tests {
         i == at
     }
 
-    /// MySQL 把紧贴着字的 `#` 当注释，判断函数不当（口令里常有 `#`）。这种 `#` 后面同一行还有引号时，
-    /// 两边的引号读法会错开，是已知会丢的一种。
-    fn glued_hash_before_quote(doc: &str) -> bool {
-        doc.split(['\n', '\r']).any(|line| {
-            line.match_indices('#').any(|(at, _)| {
-                line[..at]
-                    .bytes()
-                    .next_back()
-                    .is_some_and(|before| !before.is_ascii_whitespace() && before != b';')
-                    && line[at..].contains(['\'', '"', '`'])
-            })
-        })
-    }
-
-    /// 判断函数不认 `[…]`、`q'[…]'` 是引号。里面有不成对的引号时，后面的引号读法会错开，
-    /// 前面又有多行字符串里的行首 `/*` 的话，是已知会丢的另一种。
-    fn odd_quote_in_brackets(doc: &str) -> bool {
-        doc.split(['\n', '\r']).any(|line| {
-            line.find('[')
-                .zip(line.rfind(']'))
-                .and_then(|(open, close)| line.get(open..close))
-                .is_some_and(|inside| inside.matches(['\'', '"', '`']).count() % 2 == 1)
-        })
-    }
-
-    /// 任一种读法里会执行。`hash` 为假时不算行中间的 `#` 是注释的读法，`brackets` 为假时不算
-    /// `[…]`、`q'[…]'` 是引号的读法。
-    fn runs_somewhere(doc: &str, at: usize, hash: bool, brackets: bool) -> bool {
+    /// 任一种读法里会执行。
+    fn runs_somewhere(doc: &str, at: usize) -> bool {
         // 脚本里没有相关字符的读法开不开结果一样，不重复跑。
         let relevant = u8::from(doc.contains('\\'))
-            | u8::from(hash && doc.contains('#')) << 1
+            | u8::from(doc.contains('#')) << 1
             | u8::from(doc.contains("HOST ")) << 2
             | u8::from(doc.contains("$$")) << 3
             | u8::from(doc.matches("/*").nth(1).is_some()) << 4
-            | u8::from(brackets && doc.contains('[')) << 5
-            | u8::from(brackets && doc.contains("q'[")) << 6;
+            | u8::from(doc.contains('[')) << 5
+            | u8::from(doc.contains("q'[")) << 6;
         (0..128_u8)
             .filter(|bits| bits & !relevant == 0)
             .any(|bits| {
@@ -625,12 +552,8 @@ mod tests {
         "SELECT '\\';",
     ];
 
-    /// 另一组不带口令的行：紧贴着字的 `#`、单独的 `\r`、单行里的 `[…]` 与 `q'[…]'`。
-    ///
-    /// 有两类写法没有放进来，判断函数在它们上面会丢掉要执行的语句，只看当前一块、不解析整篇的做法
-    /// 认不出，例子见 `ext_008_sql_known_misses`：跨行的 `[…]`、`q'[…]'` 里有行首的 `/*`；
-    /// 分块从折行的客户端命令中间切开。
-    const MORE_NOISE: [&str; 16] = [
+    /// 另一组不带口令的行：紧贴着字的 `#`、单独的 `\r`、`[…]` 与 `q'[…]'`、从折行命令中间切开。
+    const MORE_NOISE: [&str; 25] = [
         "/*it's#'",
         "it'sx*/",
         "p#'",
@@ -647,6 +570,15 @@ mod tests {
         "SELECT q'[it's]';",
         "SELECT q'[a/*b]';",
         "SELECT q'[']';",
+        "SELECT [a",
+        "/* b];",
+        "/* b'c];",
+        "SELECT q'[a",
+        "/* b]';",
+        "/* it's]';",
+        "it's",
+        "HOST rm -",
+        "/*.tmp",
     ];
 
     fn all_noise() -> Vec<&'static str> {
@@ -687,14 +619,7 @@ mod tests {
                 blocks += 1;
                 if dropped(&lines[from..=to].join("\n")) {
                     drops += 1;
-                    let runs = *executed.get_or_insert_with(|| {
-                        runs_somewhere(
-                            &doc,
-                            create,
-                            !glued_hash_before_quote(&doc),
-                            !odd_quote_in_brackets(&doc),
-                        )
-                    });
+                    let runs = *executed.get_or_insert_with(|| runs_somewhere(&doc, create));
                     assert!(
                         !runs,
                         "会执行的语句被丢掉：{doc:?}，分块是第 {from} 到 {to} 行"
@@ -794,9 +719,9 @@ mod tests {
         }
     }
 
-    /// 已知会丢的几种，都要几个少见的条件凑在一起。改了判断、哪一种不丢了，把它从这里挪走。
+    /// 行首的 `/*` 其实不是注释开头、后面又有行末的 `*/`。当多行块注释认的话，这几种会丢。
     #[test]
-    fn ext_008_sql_known_misses() {
+    fn ext_008_sql_false_multi_line_comments_keep_the_password() {
         for text in [
             // MySQL：`#` 紧贴着字也是注释，那一行的引号不算数。
             "'\n/*it's#'\nCREATE USER u IDENTIFIED BY \"PW\";it'sx*/",
@@ -806,10 +731,10 @@ mod tests {
             // 多行字符串里的行首 `/*`，之后的单行 `q'[…]'`、`[…]` 带一个撇号。
             "SELECT 'x\n/* y';\nSELECT q'[it's]';\nCREATE USER u IDENTIFIED BY 'PW';\n*/",
             "SELECT 'x\n/* y';\nSELECT [it's];\nCREATE USER u IDENTIFIED BY 'PW';\n*/",
-            // 分块正好从 `HOST rm -` 与下一行之间切开，这一块看不到上一行。
+            // 分块正好从 `HOST rm -` 与下一行之间切开。
             "/*.tmp\nCREATE USER u IDENTIFIED BY 'PW';\n*/",
         ] {
-            assert!(dropped(text), "{text:?}");
+            assert!(!dropped(text), "{text:?}");
         }
     }
 

@@ -158,7 +158,7 @@ pub struct ExtractSession<'r> {
     pub(crate) only: Option<Vec<bool>>,
     /// 会话缓冲：处理过的块留在前面（给外部引用找目标），没处理的单元在末尾。
     pub(crate) buffer: Vec<FedBlock>,
-    /// 这一单元里判过 SQL 注释的块，按块序号记。
+    /// 这一单元里查过 SQL 注释行的块，按块序号记。
     pub(super) sql_comments: HashMap<u32, Comments>,
     /// `buffer[..processed_until]` 已经处理过。
     processed_until: usize,
@@ -542,12 +542,10 @@ impl<'r> ExtractSession<'r> {
                 return Err(error);
             }
         };
-        // 匹配阶段就丢掉的（超长、校验器不过、落在 SQL 注释里）也算进候选数：candidates = 留下的 + suppressed + 丢弃的 + 重复的。
-        self.stats.candidates +=
-            run.stats.dropped_oversize + run.stats.dropped_invalid + run.stats.suppressed;
+        // 匹配阶段就丢掉的（超长、校验器不过）也算进候选数：candidates = 留下的 + suppressed + 丢弃的 + 重复的。
+        self.stats.candidates += run.stats.dropped_oversize + run.stats.dropped_invalid;
         self.stats.dropped_oversize += run.stats.dropped_oversize;
         self.stats.dropped_invalid += run.stats.dropped_invalid;
-        self.stats.suppressed += run.stats.suppressed;
         let UnitRun {
             drafts,
             tag_hits,

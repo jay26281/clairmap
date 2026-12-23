@@ -37,7 +37,6 @@ use super::rule::{
     CompiledRule, KEYWORD_SHARD_PATTERNS, Matcher, capture, capture_text, first_captures,
 };
 use super::session::FedBlock;
-use super::sql_comment::{Comments, is_sql_code};
 use super::util::{
     floor_char_boundary, key_last_segment, key_prefix, shannon_entropy, trimmed_span,
 };
@@ -59,7 +58,6 @@ pub(crate) struct TagHit {
 pub(crate) struct RunStats {
     pub dropped_oversize: u64,
     pub dropped_invalid: u64,
-    pub suppressed: u64,
 }
 
 /// 一次匹配落在哪里：主区间在哪一块、附加区间在哪一块、显示用的原文、交给校验与规范化的值。
@@ -135,8 +133,6 @@ pub(crate) struct UnitRun<'a> {
     pub drafts: Vec<Draft>,
     pub tag_hits: Vec<TagHit>,
     pub stats: RunStats,
-    /// 最近一次判过注释的块：`(块下标, 判断结果)`。
-    sql_comments: Option<(usize, Comments)>,
     /// 最近一次拼接的文本：`(块下标, 拼接长度, 文本, 下一块的起点)`。
     join_cache: Option<(usize, usize, String, usize)>,
 }
@@ -353,7 +349,6 @@ impl<'a> UnitRun<'a> {
             drafts: Vec::new(),
             tag_hits: Vec::new(),
             stats: RunStats::default(),
-            sql_comments: None,
             join_cache: None,
         }
     }
@@ -363,25 +358,6 @@ impl<'a> UnitRun<'a> {
             Some(deadline) if Instant::now() >= deadline => Err(ExtractError::Timeout),
             _ => Ok(()),
         }
-    }
-
-    /// 第 `k` 块是 SQL 代码块，且 `span` 整个落在确定的块注释里。
-    fn in_sql_comment(&mut self, k: usize, span: Span) -> bool {
-        let block = &self.buffer[k];
-        if !is_sql_code(&block.kind) {
-            return false;
-        }
-        if self
-            .sql_comments
-            .as_ref()
-            .is_none_or(|(block, _)| *block != k)
-        {
-            self.sql_comments = Some((k, Comments::default()));
-        }
-        self.sql_comments.as_mut().is_some_and(|(_, comments)| {
-            let span = span.start as usize..span.end as usize;
-            comments.block_comment(&block.text, span).is_some()
-        })
     }
 
     /// 限制放宽会话中尚未去重的临时草稿，并在单个匹配器连续产出命中时查时限。
@@ -684,14 +660,6 @@ impl<'a> UnitRun<'a> {
     ) -> Result<(), ExtractError> {
         let base = rule.base_confidence();
         let value_group = regex.value_group.unwrap_or(0);
-        // 这几条规则认的是 SQL 语句：SQL 代码块里整个值落在确定的块注释里时不产出。行注释由正则的行首锚点挡住。
-        let sql_password_rule = matches!(
-            rule.reference.as_str(),
-            "clairmap.credential/cred.sql-user-identified-by"
-                | "clairmap.credential/cred.sql-mysql-identified-by"
-                | "clairmap.credential/cred.sql-set-password"
-                | "clairmap.credential/cred.sql-create-login"
-        );
         // 抽取值就是整条命中、又没有嵌套与来自捕获组的属性时，只找整条命中，不解捕获组。
         let hits = if rule.whole_value_only() {
             RegexHits::Whole(regex.regex.find_iter(text))
@@ -726,11 +694,6 @@ impl<'a> UnitRun<'a> {
             else {
                 continue;
             };
-            if sql_password_rule && located.parts.is_empty() && self.in_sql_comment(k, located.span)
-            {
-                self.stats.suppressed += 1;
-                continue;
-            }
             let mut confidence = base;
             if let Some(context) = &rule.context {
                 let (required_ok, keyword_hit) = context.check(

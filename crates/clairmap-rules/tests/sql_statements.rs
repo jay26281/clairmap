@@ -149,11 +149,16 @@ fn cases() -> Vec<(String, String, Vec<String>)> {
         ] {
             add(format!("{id}-{name}"), sql, &[password]);
         }
-        // 注释掉的语句：PostgreSQL 的这种写法由通用规则认，注释里照样报（主线如此）。
+        // 多行块注释里的照报；整行注释掉的不认。PostgreSQL 的这种写法由通用规则认，照样报（主线如此）。
+        add(
+            format!("blk-ml-{name}"),
+            format!("/*\n{statement}\n*/"),
+            &[password],
+        );
         let commented: &[&str] = if name == "pg" { &[password] } else { &[] };
         add(
             format!("neg-blk-{name}"),
-            format!("/*\n{statement}\n*/"),
+            format!("/* {statement} */"),
             commented,
         );
         add(
@@ -161,6 +166,24 @@ fn cases() -> Vec<(String, String, Vec<String>)> {
             format!("-- {statement}"),
             commented,
         );
+        // 行首的 `/*` 其实不是注释开头、后面又有行末的 `*/`。
+        for (at, shape) in [
+            "SELECT '\n/*it's#'\n{s}it'sx*/",
+            "SELECT [a\n/* b];\n{s}\n*/",
+            "SELECT q'[a\n/* it's]';\n{s}\n*/",
+            "SELECT 'x\n/* y';\nSELECT q'[it's]';\n{s}\n*/",
+            "SELECT 'x\n/* y';\nSELECT [it's];\n{s}\n*/",
+            "HOST rm -\n/*.tmp\n{s}\n*/",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            add(
+                format!("shape{at}-{name}"),
+                shape.replace("{s}", statement),
+                &[password],
+            );
+        }
     }
     add(
         "exec-ml-dq".into(),
@@ -285,14 +308,14 @@ fn cases() -> Vec<(String, String, Vec<String>)> {
         );
     }
     add(
-        "neg-blk-set".into(),
+        "blk-ml-set".into(),
         "/*\nSET PASSWORD FOR app_ro = 'Vb9#mole-53';\n*/".into(),
-        &[],
+        &["Vb9#mole-53"],
     );
     add(
-        "neg-blk-many".into(),
+        "blk-ml-many".into(),
         "/*\n-- 只读账号\nCREATE USER 'a'@'%' IDENTIFIED BY 'Vb9#mole-54';\nCREATE USER 'b'@'%' IDENTIFIED BY 'Vb9#mole-55';\n*/".into(),
-        &[],
+        &["Vb9#mole-54", "Vb9#mole-55"],
     );
     // 同一行的第二条语句不能把第一条顶掉（第二条两边都认不出）。
     for (name, statement, password) in &STATEMENTS[..2] {
@@ -395,8 +418,8 @@ fn ext_008_sql_statements_survive_at_the_block_tail() {
 fn ext_008_sql_comment_filter_leaves_other_files_alone() {
     let ruleset = ruleset();
     let login = "# CREATE LOGIN app_ro WITH PASSWORD = 'Vb9#mole-57';\n";
-    let user = "/*\nCREATE USER app_ro IDENTIFIED BY \"Vb9#mole-58\";\n*/\n";
-    for (text, password) in [(login, "Vb9#mole-57"), (user, "Vb9#mole-58")] {
+    let block = "/* CREATE LOGIN app_ro WITH PASSWORD = 'Vb9#mole-58'; */\n";
+    for (text, password) in [(login, "Vb9#mole-57"), (block, "Vb9#mole-58")] {
         assert!(credentials(&ruleset, text).is_empty(), "SQL 代码块里不认");
         for kind in [BlockKind::Paragraph, code("shell"), code("python")] {
             let got = extracted(&ruleset, &[InputBlock::paragraph("blk_0", text).kind(kind)]);

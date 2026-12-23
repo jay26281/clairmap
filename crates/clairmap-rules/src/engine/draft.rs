@@ -1442,22 +1442,16 @@ fn ends_with_sql_words(text: &str, words: &[&str]) -> bool {
     })
 }
 
-/// 口令是不是一条注释掉的登录语句里的：整行注释，或者整条语句在一段确定的块注释里。
-/// 一行里可以有上万条这样的语句，每一步都只看口令前面的这一条，整行、整段的扫描由 `comments` 记着。
+/// 口令是不是一条注释掉的登录语句里的：整行注释，或者整段 `/* … */` 就在这一行。
+/// 一行里可以有上万条这样的语句，每一步都只看口令前面的这一条，整行的扫描由 `comments` 记着。
 fn commented_login(comments: &mut Comments, text: &str, span: Span) -> bool {
     let (start, end) = (span.start as usize, span.end as usize);
     // 先认语句再判注释：绝大多数口令前面不是登录语句。
     let Some(name_end) = login_name_end(text, start) else {
         return false;
     };
-    let line_start = comments.line_start(text, start);
-    let from = if comments.line_comment(text, start) {
-        line_start
-    } else {
-        match comments.block_comment(text, start..end) {
-            Some(comment) => line_start.max(comment.start),
-            None => return false,
-        }
+    let Some(from) = comments.commented_line(text, start..end) else {
+        return false;
     };
     let window = login_window(text, from, name_end);
     comments.count(start - window);
