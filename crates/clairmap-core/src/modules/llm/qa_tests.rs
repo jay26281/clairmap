@@ -760,6 +760,48 @@ fn llm_010_qa_retries_create_separate_turns() {
 }
 
 #[test]
+fn ers_005_qa_accepts_new_id_after_split_without_confirmation() {
+    for smaller in [false, true] {
+        let project = TestProject::new();
+        let engine = project
+            .env
+            .engine()
+            .with_via(clairmap_contracts::audit::Via::Gui);
+        let server = FakeServer::start(|request, _| {
+            if request.body["stream"] == true {
+                answer(false, None)
+            } else {
+                no_calls(false)
+            }
+        });
+        add_config(&engine, "qa-split", &server.base_url(), json!({}));
+        // 先加配置再造数据：配置变了，规则输入要重算后证据才可引用。
+        let successor = crate::modules::resolve::split_ip_pair(&project, &engine, smaller);
+        let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
+        let asked = engine
+            .run_command(
+                "qa.ask",
+                json!({"conversation_id":conversation,"question":QUESTION,"config":"qa-split",
+                    "about":{"type":"entity","id":successor},
+                    "expected_model":model_target(&engine, "qa-split", false)}),
+            )
+            .expect("新编号应直接提问");
+        assert!(asked.error.is_none(), "{:?}", asked.error);
+        assert_eq!(asked.data["status"], "completed");
+        assert!(!server.seen().is_empty());
+        let retried = engine
+            .run_command(
+                "qa.ask",
+                json!({"conversation_id":conversation,"retry_of":asked.data["turn_id"],
+                    "config":"qa-split","expected_model":model_target(&engine, "qa-split", false)}),
+            )
+            .expect("重试也不用确认");
+        assert!(retried.error.is_none(), "{:?}", retried.error);
+        assert_eq!(retried.data["status"], "completed");
+    }
+}
+
+#[test]
 fn ers_005_qa_ask_and_retry_refuse_split_about_before_saving() {
     assert_split_about_refused(false);
 }
@@ -1335,6 +1377,88 @@ fn ers_005_qa_model_and_receipt_get_notice_when_tool_queries_reassigned_id() {
         "用户应收到换向提示"
     );
     assert_eq!(reply.data["status"], "completed");
+}
+
+/// 因撤销列退役的人，重新分析表头找回后再问，答得上来、有出处，图谱里仍是“已确认”。
+#[test]
+fn ers_005_llm_006_qa_answers_about_people_restored_by_header_rerun() {
+    let selected = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let model_id = selected.clone();
+    let server = FakeServer::start(move |req, _| {
+        let reference = citation(&req.body, false);
+        if req.body["stream"] == true {
+            answer(false, reference.as_deref())
+        } else if reference.is_some() {
+            no_calls(false)
+        } else {
+            let args = json!({"id":model_id.lock().unwrap().as_str(),"limit":5});
+            raw(&json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
+                {"type":"function","id":"call1","function":{"name":"entity_show","arguments":args.to_string()}}
+            ]}}]}).to_string(), "application/json")
+        }
+    });
+    let about = |engine: &Engine, id: &str, name: &str| {
+        let conversation = command(engine, "qa.create", json!({}))["conversation_id"].clone();
+        json!({"conversation_id":conversation,"question":format!("核对人员 {name} 的状态"),
+            "about":{"type":"entity","id":id}})
+    };
+    crate::modules::resolve::people_restored_after_column_revoke(
+        |engine| {
+            add_config(engine, "qa-fixture", &server.base_url(), json!({}));
+        },
+        |engine, [_, (split, name)]| {
+            // 拆出的编号此时没有有效证据，不外送。
+            let error = engine
+                .run_command("qa.ask", about(engine, split, name))
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::EntityIdSplit);
+            // 清单里此时也找不到，要指出 entity show 里有找回的办法。
+            assert!(
+                error.message.contains(
+                    "这个编号已经没有有效证据，请到实体清单里按名称找；\
+                     找不到，用 entity show 看这个编号怎么找回。"
+                ),
+                "{}",
+                error.message
+            );
+            assert!(server.seen().is_empty());
+        },
+        |engine, people| {
+            for (id, name) in people {
+                selected.lock().unwrap().clone_from(id);
+                let before = server.seen().len();
+                let reply = engine
+                    .run_command("qa.ask", about(engine, id, name))
+                    .expect("找回后不用确认就能提问");
+                assert!(reply.error.is_none(), "{:?}", reply.error);
+                assert_eq!(reply.data["status"], "completed", "{}", reply.data);
+                let seen = server.seen();
+                let packet = seen[before..]
+                    .iter()
+                    .flat_map(|req| req.body["messages"].as_array().unwrap())
+                    .find(|message| message["role"] == "tool" && message["tool_call_id"] == "call1")
+                    .and_then(|message| message["content"].as_str())
+                    .expect("模型应收到工具回包");
+                assert!(packet.contains(id.as_str()), "{packet}");
+                assert!(packet.contains(name), "{packet}");
+                // 有出处的段落才算答上来了。
+                assert!(
+                    citation(&seen.last().unwrap().body, false).is_some(),
+                    "{packet}"
+                );
+                assert_eq!(
+                    reply.data["answer"]["segments"][0]["text"], "虚构事实标记甲",
+                    "{}",
+                    reply.data
+                );
+                assert_eq!(reply.data["citations"].as_array().unwrap().len(), 1);
+                // 问答的工具只交原文与出处，不带人工状态；状态在图谱里核。
+                let shown = command(engine, "entity.show", json!({"id":id}));
+                assert_eq!(shown["entity"]["state"], "confirmed");
+                assert_eq!(shown["entity"]["retired"], false);
+            }
+        },
+    );
 }
 
 #[test]

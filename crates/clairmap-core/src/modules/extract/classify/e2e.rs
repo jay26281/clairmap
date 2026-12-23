@@ -1243,6 +1243,7 @@ fn log_004_classify_errors_carry_no_rule_source() {
         input_sha256: [0; 32],
         input_len: 0,
         format_hint: None,
+        declared_extension: None,
         limits,
         structure: false,
         container: false,

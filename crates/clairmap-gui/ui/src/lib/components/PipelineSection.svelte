@@ -24,6 +24,7 @@
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
   import SafeText from "./SafeText.svelte";
+  import UnpublishedBox from "./UnpublishedBox.svelte";
   import type { Failure } from "../graph-source";
 
   let { source }: { source: PipelineSource } = $props();
@@ -171,6 +172,7 @@
   {/if}
 </div>
 <div class="muted small">{t("pipeline.pause.session")}</div>
+<UnpublishedBox />
 
 {#if status}
   {#each shownSegments(status) as segment (segment.segment)}

@@ -611,10 +611,45 @@ fn split_failure(split: resolve::SplitId, confirmation: SplitConfirmation) -> Co
 pub(super) fn split_notice(split: &resolve::SplitId, project: &str) -> CommandAdvice {
     let requested = &split.requested;
     let former = split.former.iter().cloned().collect::<Vec<_>>().join("、");
-    let mut message = if split.retained {
+    let mut message = if split.retained && split.moved_count == 0 {
+        format!("编号 {requested} 涉及拆分，支持都在当前这一方。")
+    } else if split.retained {
         format!("编号 {requested} 拆出过 {} 条支持。", split.moved_count)
     } else if split.redirected {
         format!("编号 {requested} 在拆分时换了指向，原先那一方现在是 {former}。")
+    } else if let Some(withdrawn) = &split.withdrawn {
+        let document = if withdrawn.received {
+            "有一份划入的资料已注销"
+        } else {
+            "拆分时用到的一份资料已注销"
+        };
+        let mut message = format!(
+            "编号 {requested} 涉及拆分，{document}，这次拆分不再生效。\
+             重新导入同一份资料后，这个编号可能恢复，也可能另成一个编号，请到实体清单里按名称找。"
+        );
+        if !withdrawn.remaining.is_empty() {
+            let remaining = withdrawn.remaining.iter().cloned().collect::<Vec<_>>();
+            let target = match remaining.as_slice() {
+                [only] => only.as_str(),
+                _ => "<编号>",
+            };
+            message.push_str(&format!(
+                "留下的支持现在归 {}，若和另一方合在了一起，可在那个编号上再拆一次：\
+                 clairmap entity split {target} --mention <提及 ID>（多条就重复 --mention）。\
+                 再拆后请改用新拆出的编号。",
+                remaining.join("、")
+            ));
+        }
+        message
+    } else if split.no_support {
+        let restore = if split.restorable {
+            "；找不到，用 entity show 看这个编号怎么找回"
+        } else {
+            ""
+        };
+        format!(
+            "编号 {requested} 涉及拆分，这个编号已经没有有效证据，请到实体清单里按名称找{restore}。"
+        )
     } else {
         format!("编号 {requested} 涉及拆分，去向无法确认，请按 entity show 的提示选。")
     };

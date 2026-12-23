@@ -442,6 +442,8 @@ pub(crate) struct Recorded {
     pub(crate) batch_id: Option<String>,
     /// 内容已存在时，首次出处的信息（首次导入时间、原文件名、批次、来源）。
     pub(crate) duplicate_of: Option<DuplicateInfo>,
+    /// 这条出处让注销或归档的资料恢复了；只有文件导入区分，其他入口一律为假。
+    pub(crate) restored: bool,
 }
 
 /// 首次出处的摘要。`exclude` 是要排除的出处 ID（刚写的自己）。
@@ -523,6 +525,11 @@ impl ImportGroup {
         }
     }
 
+    /// 本组还没写进库的初代解析任务。
+    pub(super) fn pending_parse(&self) -> &jobs::ParseEnqueue {
+        &self.parse
+    }
+
     pub(super) fn finish(mut self, tx: &mut Tx<'_>) -> Result<(), SqlError> {
         self.parse.flush(tx)?;
         self.navigation.refresh(tx)
@@ -572,6 +579,7 @@ fn record(
             ordinal,
             origin,
         } => {
+            let mut restored = false;
             let provenance_id = if writes_provenance {
                 let new_origin = NewProvenance {
                     provenance_id: origin.provenance_id,
@@ -595,7 +603,8 @@ fn record(
                     zone_raw: origin.zone_raw,
                 };
                 let inserted = if let Some(group) = group {
-                    let (inserted, restored) = store::insert_import_provenance(
+                    let inserted;
+                    (inserted, restored) = store::insert_import_provenance(
                         tx,
                         &new_origin,
                         group.navigation.classified_batch(),
@@ -638,6 +647,7 @@ fn record(
                 provenance_id,
                 batch_id: Some(batch_id.to_string()),
                 duplicate_of,
+                restored,
             })
         }
         ProvenanceKind::Note { note_id, ids } => {
@@ -649,6 +659,7 @@ fn record(
                     provenance_id: None,
                     batch_id: None,
                     duplicate_of,
+                    restored: false,
                 });
             }
             let batch_id = uuid_v7()?;
@@ -747,6 +758,7 @@ fn record(
                 provenance_id: Some(item.provenance_id),
                 batch_id: Some(batch_id),
                 duplicate_of,
+                restored: false,
             })
         }
     }

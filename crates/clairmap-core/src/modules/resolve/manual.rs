@@ -11,7 +11,7 @@ use clairmap_contracts::entity::{
     CandidateSelectionSlot, DecisionAliasBasis, DecisionEvidencePart, DecisionEvidenceRef,
     DecisionIdentity, DecisionIdentitySupport, DecisionPayload, DecisionRevision,
     DecisionSupportMove, DecisionSupportRole, DecisionTarget, EntityDecisionWarning,
-    EntityIdentityKind, EntitySelection, EntitySelectionState,
+    EntityIdentityKind, EntitySelection, EntitySelectionState, SelectionInactiveReason,
 };
 use clairmap_contracts::ontology::{IdScheme, MentionPart, OntologyPhase, Source};
 use clairmap_rules::engine::arbitration::{
@@ -25,7 +25,9 @@ use super::decision_error;
 use super::intent::{EntityDecisionError as Error, EntityIntent};
 use super::publish::same_payload;
 use super::read::full_id;
-use super::replay::{self, CandidateLock, Replay, ReplayError, ReplayInput, SupportSlot};
+use super::replay::{
+    self, CandidateLock, PendingSplit, Replay, ReplayError, ReplayInput, SupportSlot,
+};
 use super::split_successor::{self, SplitId};
 use super::store;
 use crate::infra::crypto::keystore::{ClientIdentity, derive::hex_encode};
@@ -38,7 +40,7 @@ const MAX_DOCUMENTS: usize = 64;
 const MAX_FROZEN: usize = 2048;
 const MAX_REFS: usize = 80_000;
 const MAX_WITNESS_PARTS: usize = 250_000;
-const MAX_MENTIONS: u32 = 20_000;
+const MAX_MENTIONS: u32 = extract::MAX_MENTIONS;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -181,6 +183,24 @@ pub(in crate::modules) fn load_replay(
                     .collect();
                 for id in involved {
                     replay.split_history.entry(id.clone()).or_default();
+                }
+                if replay.outcomes.get(&envelope.id) == Some(&replay::Outcome::Pending) {
+                    replay.pending_splits.insert(
+                        new_entity.id.clone(),
+                        PendingSplit {
+                            slots: moves.iter().map(SupportSlot::moved).collect(),
+                            received: moves
+                                .iter()
+                                .map(|m| m.evidence.document_id.clone())
+                                .collect(),
+                            others: original
+                                .iter()
+                                .chain(separated_from)
+                                .flat_map(|identity| &identity.supports)
+                                .map(|support| support.evidence.document_id.clone())
+                                .collect(),
+                        },
+                    );
                 }
                 // 只有拆分前的原类失去了这些支持。分隔约束涉及的另一方也需复核旧号。
                 for identity in original {
@@ -598,6 +618,21 @@ fn manual_selections<T>(
     Ok(f(&selections))
 }
 
+/// 改过读法之后，按旧读法的证据做的选择退出仲裁（D201）：以后改回原读法也不再算数。没有选择的资料不查库。
+fn retain_same_reading(
+    view: &Query<'_>,
+    document: &str,
+    locks: &mut Vec<&CandidateLock>,
+) -> Result<()> {
+    if locks.is_empty() {
+        return Ok(());
+    }
+    if let Some(from) = parse::read_as::boundary(view, document)? {
+        locks.retain(|lock| lock.interpretation.evidence.generation >= from);
+    }
+    Ok(())
+}
+
 pub(in crate::modules) fn with_manual_selections<T>(
     view: &Query<'_>,
     ids: &HmacIds,
@@ -605,11 +640,12 @@ pub(in crate::modules) fn with_manual_selections<T>(
     document: &str,
     f: impl FnOnce(&ManualSelections<'_>) -> T,
 ) -> Result<T> {
-    let locks = replay
+    let mut locks = replay
         .candidate_locks
         .values()
         .filter(|l| l.key.document_id == document)
         .collect::<Vec<_>>();
+    retain_same_reading(view, document, &mut locks)?;
     manual_selections(view, ids, document, &locks, f)
 }
 
@@ -668,6 +704,7 @@ pub(in crate::modules) fn selection(
         selected_type: None,
         selected_mention_id: None,
         operation_id: None,
+        inactive_reason: None,
     };
     let Some(lock) = find_lock(view, replay, mention, operation)? else {
         return Ok(result);
@@ -676,6 +713,14 @@ pub(in crate::modules) fn selection(
     result.selected_type = Some(lock.interpretation.entity_type);
     result.selected_mention_id = Some(lock.interpretation.evidence.mention_id.clone());
     result.operation_id = Some(lock.operation_id.clone());
+    if parse::read_as::boundary(view, &lock.key.document_id)?
+        .is_some_and(|from| lock.interpretation.evidence.generation < from)
+    {
+        // 原提及属于改之前的读法，不给可以跳转的提及 ID；操作 ID 仍可用来清除。
+        result.selected_mention_id = None;
+        result.inactive_reason = Some(SelectionInactiveReason::ReadAsChanged);
+        return Ok(result);
+    }
     if lock.pending || !matches!(lock.key.slot, CandidateSelectionSlot::Default {}) {
         return Ok(result);
     }
@@ -1453,7 +1498,8 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                     .candidate_locks
                     .values()
                     .filter(|l| l.key.document_id == fact.document_id && l.key != key);
-                let locks = rivals.chain([&proposed]).collect::<Vec<_>>();
+                let mut locks = rivals.chain([&proposed]).collect::<Vec<_>>();
+                retain_same_reading(view, &fact.document_id, &mut locks)?;
                 let trial = manual_selections(view, ids, &fact.document_id, &locks, |locks| {
                     extract::arbitrate_document(view, &fact.document_id, ids, locks)
                 })??
