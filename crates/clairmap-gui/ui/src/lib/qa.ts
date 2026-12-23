@@ -208,6 +208,8 @@ export interface LiveTurn {
   question: string;
   turn_id: string | null;
   seq: number;
+  /** 发问的时刻（毫秒）：已等的秒数从这里算，页面切走再回来不从头数。 */
+  started_at: number;
   phase: QaPhase | null;
   /** 模型服务还在读提示时有值。 */
   reading: QaReading | null;
@@ -217,7 +219,7 @@ export interface LiveTurn {
 }
 
 export function liveTurn(project: string, conversation: string, question: string): LiveTurn {
-  return { project_id: project, conversation_id: conversation, question, turn_id: null, seq: 0, phase: null, reading: null, counts: null, segments: [], finished: null };
+  return { project_id: project, conversation_id: conversation, question, turn_id: null, seq: 0, started_at: Date.now(), phase: null, reading: null, counts: null, segments: [], finished: null };
 }
 
 /**

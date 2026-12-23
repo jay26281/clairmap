@@ -270,21 +270,10 @@
     return (ms / 1000).toFixed(1);
   }
 
-  // 进行中的一轮：界面自己计时（核心的用时要到结束才有），每 0.5 秒刷新（试用评测第 4 节第 8 条）。
-  let liveStart = $state(0);
+  // 进行中的一轮：界面自己计时（核心的用时要到结束才有），从发问时刻算，每 0.5 秒刷新（试用评测第 4 节第 8 条）。
   let now = $state(Date.now());
-  let liveKey = "";
   $effect(() => {
-    const live = qa.live;
-    const key = live ? `${live.conversation_id}|${live.question}|${live.seq === 0 ? "new" : ""}` : "";
-    if (!live) {
-      liveKey = "";
-      return;
-    }
-    if (liveKey === "" || (key !== liveKey && live.seq === 0)) {
-      liveKey = key;
-      liveStart = Date.now();
-    }
+    if (!qa.live) return;
     now = Date.now();
     const timer = setInterval(() => (now = Date.now()), 500);
     return () => clearInterval(timer);
@@ -431,7 +420,7 @@
               <span>{live.phase ? label("qa.phase", live.phase) : t("qa.phase.start")}</span>
             {/if}
             {#if live.counts && live.counts.tool_attempts > 0}<span class="muted">{t("qa.live.tools", { count: live.counts.tool_attempts })}</span>{/if}
-            <span class="muted">{t("qa.elapsed", { seconds: seconds(Math.max(0, now - liveStart)) })}</span>
+            <span class="muted">{t("qa.elapsed", { seconds: seconds(Math.max(0, now - live.started_at)) })}</span>
           </div>
           {#if live.reading}
             <div class="muted small">{t("qa.phase.reading.why")}</div>
