@@ -11,9 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::{ExtractCommit, FactProducer, RulesetOptions, commit, relaxed::RelaxVerdict, store};
 use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_scan, meta_set};
-use crate::modules::llm::{
-    HIT_JUDGE_LABEL_CHARS, HIT_JUDGE_TEMPLATE_REVISION, judge_label, judge_window,
-};
+use crate::modules::llm::{HIT_JUDGE_LABEL_CHARS, HIT_JUDGE_TEMPLATE_REVISION, judge_window};
 use crate::modules::parse;
 use clairmap_rules::engine::RequiredWords;
 use std::sync::Arc;
@@ -69,21 +67,21 @@ pub(super) struct ContextBlock {
     words: Arc<RequiredWords>,
 }
 
-/// 当前修订的指纹。窗口与标签行都和发给模型的同一个取法：改了本行或标签行就对不上，改别的相邻行不影响。
+/// 当前修订的指纹。窗口与发给模型的上下文同一个取法：改了送出去的那一段就对不上，改别处不影响。
 fn fingerprint(context: &ContextBlock, raw: &str, span: Span, rule: &str) -> Option<String> {
     // 复合提及的原值还含附加区间。主块只提供判断窗口，完整原值单独入摘要。
-    let (text, hit) = (&context.block.text, span.start as usize..span.end as usize);
-    let window = judge_window(text, hit.start, hit.end)?;
     let name = match &context.block.kind {
         clairmap_contracts::ir::BlockKind::KeyValue { key } => key,
         _ => context.header.as_deref().unwrap_or_default(),
     };
+    let hit = span.start as usize..span.end as usize;
+    let window = judge_window(&context.words, rule, &context.block.text, hit, name)?;
     digest(
         context,
         HIT_JUDGE_TEMPLATE_REVISION,
         [window.cut_before, window.cut_after],
-        [rule, raw, window.before, window.after],
-        judge_label(&context.words, rule, text, hit, name).as_deref(),
+        [rule, raw, &window.before, &window.after],
+        window.beside,
     )
 }
 
@@ -107,7 +105,7 @@ fn legacy_fingerprint(context: &ContextBlock, raw: &str, span: Span, rule: &str)
         REVISION,
         [left > 0, right < text.len()],
         [rule, raw, &text[left..start], &text[end..right]],
-        None,
+        false,
     )
 }
 
@@ -116,7 +114,7 @@ fn digest(
     revision: u32,
     cut: [bool; 2],
     [rule, raw, before, after]: [&str; 4],
-    label: Option<&str>,
+    beside: bool,
 ) -> Option<String> {
     let mut h = Sha256::new();
     h.update(b"clairmap/hit-judgement/v1\0");
@@ -134,7 +132,8 @@ fn digest(
         after,
     ]
     .into_iter()
-    .chain(label)
+    // 两种取法的提示不全相同，判断不能互相沿用。
+    .chain(beside.then_some("beside"))
     {
         h.update((part.len() as u64).to_be_bytes());
         h.update(part.as_bytes());
@@ -1041,10 +1040,10 @@ fn llm_006_judgement_fingerprint_follows_only_the_line_of_the_hit() {
     }
 }
 
-/// 靠旁边那一行里的必需词命中的：改了那一行，旧判断不能用；改别的相邻行照样能用。
+/// 靠旁边的行才命中的，送出去的那一段越过行界：改了 60 字节以内的相邻行，旧判断不能用。
 #[cfg(test)]
 #[test]
-fn llm_006_judgement_fingerprint_follows_the_label_line() {
+fn llm_006_judgement_fingerprint_follows_what_is_sent() {
     let words = super::ruleset::builtin_required_words();
     let near = clairmap_rules::engine::CONTEXTUAL_PASSWORD_RULE;
     let key = |rule: &str, text: &str| {
@@ -1053,18 +1052,25 @@ fn llm_006_judgement_fingerprint_follows_the_label_line() {
         block.words = Arc::clone(&words);
         fingerprint(&block, &spot.raw, spot.span, rule).unwrap()
     };
+    let far = "x".repeat(60);
+    let base = key(
+        near,
+        &format!("甲\n新的口令如下{far}\nFiction123\n结尾{far}"),
+    );
+    assert_eq!(
+        key(
+            near,
+            &format!("乙乙\n旧的口令如下{far}\nFiction123\n结尾{far}乙")
+        ),
+        base,
+        "没送出去的不影响"
+    );
     let base = key(near, "交接\n新的口令如下\nFiction123\n结尾");
-    for same in [
-        "换了\n新的口令如下\nFiction123\n也换了",
-        "新的口令如下\r\nFiction123",
-        "新的口令如下\nFiction123\n\n旧的口令作废",
-    ] {
-        assert_eq!(key(near, same), base, "{same:?}");
-    }
     for changed in [
+        "移交\n新的口令如下\nFiction123\n结尾",
         "交接\n旧的口令如下\nFiction123\n结尾",
-        "交接\n新的如下\nFiction123\n结尾",
-        "新的口令如下\nFiction123 口令\n结尾",
+        "交接\n新的口令如下\nFiction123\n收尾",
+        "交接\n新的口令如下\nFiction123 口令\n结尾",
     ] {
         assert_ne!(key(near, changed), base, "{changed:?}");
     }

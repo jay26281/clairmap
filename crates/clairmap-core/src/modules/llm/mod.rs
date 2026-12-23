@@ -59,33 +59,46 @@ pub(crate) const HIT_JUDGE_TEMPLATE_REVISION: u32 = 3;
 pub(crate) const HIT_JUDGE_CONTEXT_BYTES: usize = 60;
 pub(crate) const HIT_JUDGE_LABEL_CHARS: usize = 40;
 
-/// 判断一处命中时能看到的块文本：只在原值所在行内，前后各至多 [`HIT_JUDGE_CONTEXT_BYTES`] 字节。
-/// 发给模型的上下文和判断缓存的指纹都从这里取。
+/// 判断一处命中时能看到的块文本，换行已展平成空格。发给模型的上下文和判断缓存的指纹都从这里取。
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct JudgeWindow<'a> {
-    pub(crate) before: &'a str,
-    pub(crate) after: &'a str,
-    /// 行内还有更多文字，因字节上限没有取。到行首、行尾为止的不算。
+pub(crate) struct JudgeWindow {
+    pub(crate) before: String,
+    pub(crate) after: String,
+    /// 还有更多文字，因字节上限没有取。只看本行时，到行首、行尾为止的不算。
     pub(crate) cut_before: bool,
     pub(crate) cut_after: bool,
+    /// 靠旁边的行才命中：上下文越过行界，提示也用通用的那一种。
+    pub(crate) beside: bool,
 }
 
+/// 原值前后各至多 [`HIT_JUDGE_CONTEXT_BYTES`] 字节，只在原值所在行内取。规则写了必需词，而本行与 `name`
+/// （键名、列名）里都没有的，是靠旁边的行才命中的，不受行界限制：只看本行会漏掉真口令。
 /// 区间不合块文本时为空。原值跨行时，前文取起点所在行，后文取终点所在行。
-pub(crate) fn judge_window(text: &str, start: usize, end: usize) -> Option<JudgeWindow<'_>> {
+pub(crate) fn judge_window(
+    words: &clairmap_rules::engine::RequiredWords,
+    rule: &str,
+    text: &str,
+    hit: std::ops::Range<usize>,
+    name: &str,
+) -> Option<JudgeWindow> {
     const BREAKS: [char; 2] = ['\n', '\r'];
-    let value = text.get(start..end)?;
-    let (head, tail) = (&text[..start], &text[end..]);
+    let value = text.get(hit.clone())?;
+    let (mut head, mut tail) = (&text[..hit.start], &text[hit.end..]);
     // 原值自己以换行开头或结尾时，紧挨着的已经是相邻行。
-    let head = if value.starts_with(BREAKS) {
+    let line_head = if value.starts_with(BREAKS) {
         ""
     } else {
         &head[head.rfind(BREAKS).map_or(0, |at| at + 1)..]
     };
-    let tail = if value.ends_with(BREAKS) {
+    let line_tail = if value.ends_with(BREAKS) {
         ""
     } else {
         &tail[..tail.find(BREAKS).unwrap_or(tail.len())]
     };
+    let beside = words.lacks(rule, &[line_head, line_tail, name]);
+    if !beside {
+        (head, tail) = (line_head, line_tail);
+    }
     let mut from = head.len().saturating_sub(HIT_JUDGE_CONTEXT_BYTES);
     while !head.is_char_boundary(from) {
         from += 1;
@@ -95,34 +108,12 @@ pub(crate) fn judge_window(text: &str, start: usize, end: usize) -> Option<Judge
         to -= 1;
     }
     Some(JudgeWindow {
-        before: &head[from..],
-        after: &tail[..to],
+        before: head[from..].replace(BREAKS, " "),
+        after: tail[..to].replace(BREAKS, " "),
         cut_before: from > 0,
         cut_after: to < tail.len(),
+        beside,
     })
-}
-
-/// 规则靠命中前后的必需词才成立、而那个词不在命中所在行里时，它所在的那一行：词前后各至多
-/// [`HIT_JUDGE_CONTEXT_BYTES`] 字节，截断处写省略号，必需词总在里面。`name` 是键名或列名，里面有必需词时也不带。
-/// 发给模型的样例和判断缓存的指纹都从这里取。
-pub(crate) fn judge_label(
-    words: &clairmap_rules::engine::RequiredWords,
-    rule: &str,
-    text: &str,
-    hit: std::ops::Range<usize>,
-    name: &str,
-) -> Option<String> {
-    let word = words.beside(rule, text, hit, name)?;
-    let line = judge_window(text, word.start, word.end)?;
-    let cut = |cut| if cut { "…" } else { "" };
-    Some(format!(
-        "{}{}{}{}{}",
-        cut(line.cut_before),
-        line.before,
-        &text[word],
-        line.after,
-        cut(line.cut_after)
-    ))
 }
 
 /// 不指定配置时，有没有能做命中判断的模型。和 `llm run` 用同一个选法。

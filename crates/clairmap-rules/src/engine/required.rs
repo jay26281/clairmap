@@ -1,7 +1,6 @@
 //! 各规则必须在命中前后出现的词（`rules.context.required`）。只读规则包里的这一项，不编译整套规则。
 
 use std::collections::HashMap;
-use std::ops::Range;
 
 use clairmap_contracts::rulepack::RulePack;
 
@@ -27,19 +26,10 @@ impl RequiredWords {
         }
     }
 
-    /// 让这处命中成立的必需词不在命中所在行里时，返回离它最近的那一行里的必需词在 `text` 里的位置。
-    /// 本行或 `label`（键名、列名）里有必需词时为空。窗口与匹配时相同；一样近取上一行。
-    pub fn beside(
-        &self,
-        rule: &str,
-        text: &str,
-        hit: Range<usize>,
-        label: &str,
-    ) -> Option<Range<usize>> {
-        let context = self.0.get(rule)?;
-        if context.words(label, 0..label.len()).next().is_some() {
-            return None;
-        }
-        context.beside(text, hit)
+    /// 规则写了必需词，而这几段文本里都没有。
+    pub fn lacks(&self, rule: &str, texts: &[&str]) -> bool {
+        self.0
+            .get(rule)
+            .is_some_and(|context| !texts.iter().any(|text| context.has_required(text)))
     }
 }

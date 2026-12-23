@@ -3,8 +3,6 @@
 //! 这里的类型都是会话在逐块匹配时直接用的：捕获组的名字在加载时已经换成下标，属性值已经分成
 //! “静态值”与“取自某个捕获组”两种，门控字面量已经登记进门控自动机（[`super::gate`]）。
 
-use std::ops::Range;
-
 use aho_corasick::AhoCorasick;
 use clairmap_contracts::ontology::{AttributePair, EntityType};
 use clairmap_contracts::rule_cmd::PackIssueCode;
@@ -211,60 +209,11 @@ impl CompiledContext {
         (compiled, patterns)
     }
 
-    /// `text` 的一段里的必需词，按先后给出它们在 `text` 里的位置。
-    pub fn words<'a>(
-        &'a self,
-        text: &'a str,
-        range: Range<usize>,
-    ) -> impl Iterator<Item = Range<usize>> + 'a {
-        let from = range.start;
+    /// 文本里有没有必需词。
+    pub fn has_required(&self, text: &str) -> bool {
         self.ac
-            .find_iter(&text[range])
-            .filter(|hit| hit.pattern().as_usize() < self.required)
-            .map(move |hit| from + hit.start()..from + hit.end())
-    }
-
-    /// 必需词都不在命中所在行里时，窗口内离命中最近的那一行里的必需词；一样近取上一行。
-    /// 窗口与 [`Self::check`] 相同，命中自身不算。命中跨行时，它的起、止两行都算所在行。
-    pub fn beside(&self, text: &str, hit: Range<usize>) -> Option<Range<usize>> {
-        const BREAKS: [char; 2] = ['\n', '\r'];
-        let value = text.get(hit.clone())?;
-        let Range { start, end } = hit;
-        // 命中自己以换行开头或结尾时，紧挨着的已经是相邻行。
-        let line_start = if value.starts_with(BREAKS) {
-            start
-        } else {
-            text[..start].rfind(BREAKS).map_or(0, |at| at + 1)
-        };
-        let line_end = if value.ends_with(BREAKS) {
-            end
-        } else {
-            text[end..].find(BREAKS).map_or(text.len(), |at| end + at)
-        };
-        let mut own = self
-            .words(text, line_start..start)
-            .chain(self.words(text, end..line_end));
-        if own.next().is_some() {
-            return None;
-        }
-        let lo = super::util::floor_char_boundary(text, start.saturating_sub(self.window));
-        let hi = super::util::ceil_char_boundary(text, (end + self.window).min(text.len()));
-        let above = self.words(text, lo.min(line_start)..line_start).last();
-        let below = self.words(text, line_end..hi.max(line_end)).next();
-        let lines = |range: Range<usize>| {
-            let text = &text[range];
-            text.matches(BREAKS).count() - text.matches("\r\n").count()
-        };
-        match (above, below) {
-            (Some(above), Some(below)) => {
-                if lines(above.end..start) <= lines(end..below.start) {
-                    Some(above)
-                } else {
-                    Some(below)
-                }
-            }
-            (above, below) => above.or(below),
-        }
+            .find_iter(text)
+            .any(|hit| hit.pattern().as_usize() < self.required)
     }
 
     /// 命中（`start..end`，在 `text` 里的偏移）前后 `window` 字节内必需词是否满足、有没有加权词。
@@ -420,36 +369,6 @@ mod tests {
             window,
             weight: 0.2,
         }
-    }
-
-    #[test]
-    fn ext_002_required_word_beside_the_line_of_the_hit() {
-        let ctx = context(&["口令", "Password"], &["交接"], 60);
-        let beside = |text: &str| {
-            let start = text.find("Fic1").expect("命中");
-            ctx.beside(text, start..start + 4)
-                .map(|at| (at.start, text[at].to_string()))
-        };
-        // 本行有必需词就不看别的行；加权词不算。
-        assert_eq!(beside("口令\n口令 Fic1"), None);
-        assert_eq!(beside("口令\nFic1 password"), None);
-        assert_eq!(beside("交接\nFic1\n交接"), None);
-        assert_eq!(beside("口令\n交接 Fic1"), Some((0, "口令".into())));
-        // 取近的一行；一样近取上一行；同一行里取靠近命中的。
-        assert_eq!(
-            beside("口令\n\nFic1\npassword"),
-            Some((13, "password".into()))
-        );
-        assert_eq!(beside("口令\r\nFic1\r\npassword"), Some((0, "口令".into())));
-        assert_eq!(beside("甲\n口令 口令\nFic1"), Some((11, "口令".into())));
-        assert_eq!(beside("Fic1\n甲\n口令 口令"), Some((9, "口令".into())));
-        // 窗口外的不算，和匹配时一样。
-        let far = format!("口令{}\nFic1", "x".repeat(60));
-        assert_eq!(beside(&far), None);
-        assert_eq!(ctx.check(&far, 67, 71, far.len()), (false, false));
-        // 命中自己带着换行，或者区间不合正文。
-        assert_eq!(ctx.beside("口令\nFic1", 6..11), Some(0..6));
-        assert_eq!(ctx.beside("口令", 1..3), None);
     }
 
     #[test]

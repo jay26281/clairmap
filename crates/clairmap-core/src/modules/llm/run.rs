@@ -258,7 +258,7 @@ struct Work {
     chunk: Option<Chunk>,
     header: Option<Table>,
     judged: Vec<String>,
-    /// 判断的类型本身就是哈希：换用不把哈希列为误报的提示。
+    /// 判断的类型本身就是哈希：换用不把哈希列为误报的提示。靠旁边的行才命中的仍用通用提示。
     hash: bool,
 }
 
@@ -355,7 +355,7 @@ fn plan(
 
 /// 判断样例里原值至多保留的字符数。
 const SAMPLE_VALUE_CHARS: usize = 120;
-use super::HIT_JUDGE_LABEL_CHARS as SAMPLE_LABEL_CHARS;
+use super::{HIT_JUDGE_LABEL_CHARS as SAMPLE_LABEL_CHARS, JudgeWindow};
 
 fn clip(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
@@ -379,30 +379,26 @@ fn header_labels(blocks: &[TextBlock]) -> HashMap<(u32, u32), String> {
         .collect()
 }
 
-/// 一条判断样例（ADR-0049，D166）：原值，加原值所在行里前后一小段块文本。区间不合块文本时只给原值。
-/// `label` 是命中之外、让规则成立的那一行（[`super::judge_label`]）。
-fn sample_line(raw: &str, block: &TextBlock, span: (u32, u32), label: Option<String>) -> String {
+/// 一条判断样例（ADR-0049，D166）：原值，加原值前后一小段块文本。区间不合块文本时只给原值。
+fn sample_line(raw: &str, window: Option<&JudgeWindow>) -> String {
     let value = clip(raw, SAMPLE_VALUE_CHARS);
-    let Some(window) = super::judge_window(&block.text, span.0 as usize, span.1 as usize) else {
+    let Some(window) = window else {
         return format!("值：{value}");
     };
     let lead = if window.cut_before { "…" } else { "" };
     let tail = if window.cut_after { "…" } else { "" };
-    let (before, after) = (window.before, window.after);
-    let label = label
-        .map(|label| format!("标签行：{label}\n"))
-        .unwrap_or_default();
-    format!("值：{value}\n{label}上下文：{lead}{before}【{value}】{after}{tail}")
+    let (before, after) = (&window.before, &window.after);
+    format!("值：{value}\n上下文：{lead}{before}【{value}】{after}{tail}")
 }
 
-/// 这处命中要带的标签行。
-fn sample_label(
+/// 一处命中送出去的上下文。
+fn sample_window(
     words: &RequiredWords,
     rule: &str,
     block: &TextBlock,
     span: (u32, u32),
     headers: &HashMap<(u32, u32), String>,
-) -> Option<String> {
+) -> Option<JudgeWindow> {
     let name = match &block.kind {
         BlockKind::KeyValue { key } => key.as_str(),
         BlockKind::TableCell { column, .. } => block
@@ -412,7 +408,7 @@ fn sample_label(
         _ => "",
     };
     let hit = span.0 as usize..span.1 as usize;
-    super::judge_label(words, rule, &block.text, hit, name)
+    super::judge_window(words, rule, &block.text, hit, name)
 }
 
 /// 分组的标签：键值块的键名，或表格列的表头。
@@ -459,31 +455,29 @@ fn hit_judge_works(
             BlockKind::KeyValue { ref key } => ("structured_key", key.clone()),
             _ => ("single", hit.id.clone()),
         };
+        let window = sample_window(words, &hit.rule, block, hit.span, &headers);
         groups
             .entry((
                 hit.rule.as_str(),
                 template::entity_name(hit.kind),
                 class,
                 key,
+                window.as_ref().is_some_and(|window| window.beside),
             ))
             .or_default()
-            .push((hit, *block));
+            .push((hit, *block, window));
     }
     Ok(groups
         .into_iter()
-        .map(|((_, kind, class, _), members)| {
-            let hash = template::is_hash(members[0].0.kind);
+        .map(|((_, kind, class, _, beside), members)| {
+            let hash = template::is_hash(members[0].0.kind) && !beside;
             let sample_indices = BTreeSet::from([0, members.len() / 2, members.len() - 1]);
             let label = group_label(members[0].1, &headers)
                 .map(|label| format!("{label}\n"))
                 .unwrap_or_default();
             let samples = sample_indices
                 .into_iter()
-                .map(|i| {
-                    let (hit, block) = members[i];
-                    let label = sample_label(words, &hit.rule, block, hit.span, &headers);
-                    sample_line(&hit.raw, block, hit.span, label)
-                })
+                .map(|i| sample_line(&members[i].0.raw, members[i].2.as_ref()))
                 .collect::<Vec<_>>()
                 .join("\n");
             let body = format!("类型：{kind}\n结构：{class}\n{label}样例：\n{samples}");
@@ -491,7 +485,10 @@ fn hit_judge_works(
                 user: template::wrap_data(&body.chars().take(max_chars).collect::<String>()),
                 chunk: None,
                 header: None,
-                judged: members.into_iter().map(|(hit, _)| hit.id.clone()).collect(),
+                judged: members
+                    .into_iter()
+                    .map(|(hit, ..)| hit.id.clone())
+                    .collect(),
                 hash,
             }
         })
@@ -550,6 +547,7 @@ fn plan_relaxed(
             _ => ("single", row.id.clone()),
         };
         let unique = individual.then(|| row.id.clone());
+        let window = sample_window(words, &row.rule, block, row.span, &headers);
         groups
             .entry((
                 row.rule,
@@ -557,24 +555,21 @@ fn plan_relaxed(
                 class,
                 key,
                 unique,
+                window.as_ref().is_some_and(|window| window.beside),
             ))
             .or_default()
-            .push((row.id, row.raw, row.span, *block, row.kind));
+            .push((row.id, row.raw, window, *block, row.kind));
     }
     let works = groups
         .into_iter()
-        .map(|((rule, kind, class, _, _), members)| {
-            let hash = template::is_hash(members[0].4);
+        .map(|((_, kind, class, _, _, beside), members)| {
+            let hash = template::is_hash(members[0].4) && !beside;
             let label = group_label(members[0].3, &headers)
                 .map(|label| format!("{label}\n"))
                 .unwrap_or_default();
             let samples = BTreeSet::from([0, members.len() / 2, members.len() - 1])
                 .into_iter()
-                .map(|i| {
-                    let (_, raw, span, block, _) = &members[i];
-                    let label = sample_label(words, &rule, block, *span, &headers);
-                    sample_line(raw, block, *span, label)
-                })
+                .map(|i| sample_line(&members[i].1, members[i].2.as_ref()))
                 .collect::<Vec<_>>()
                 .join("\n");
             Work {
@@ -1167,7 +1162,7 @@ impl<'g> Models<'g> {
             .transpose()
     }
 
-    /// 各规则的必需词，给样例带标签行、算判断指纹用。
+    /// 各规则的必需词，取样例上下文、算判断指纹用。
     fn required_words(&self, needed: bool) -> Result<Arc<RequiredWords>, LlmError> {
         if !needed {
             return Ok(Arc::default());
@@ -3550,7 +3545,14 @@ pub(crate) fn retry_pipeline(
 
 #[cfg(test)]
 mod sample_tests {
-    use super::{BlockKind, SAMPLE_VALUE_CHARS, TextBlock, header_labels, sample_line};
+    use super::{
+        BlockKind, SAMPLE_VALUE_CHARS, TextBlock, header_labels, sample_line, sample_window,
+    };
+
+    fn line(raw: &str, block: &TextBlock, span: (u32, u32)) -> String {
+        let window = sample_window(&Default::default(), "", block, span, &Default::default());
+        sample_line(raw, window.as_ref())
+    }
 
     fn block(seq: u32, parent: Option<u32>, kind: BlockKind, text: &str) -> TextBlock {
         TextBlock {
@@ -3574,7 +3576,7 @@ mod sample_tests {
         let start = text.find("FictionOnly7Z").unwrap();
         let end = start + "FictionOnly7Z".len();
         let b = block(1, None, BlockKind::Paragraph, &text);
-        let line = sample_line("FictionOnly7Z", &b, (start as u32, end as u32), None);
+        let line = line("FictionOnly7Z", &b, (start as u32, end as u32));
         assert!(line.starts_with("值：FictionOnly7Z\n上下文：…"));
         assert!(line.contains("【FictionOnly7Z】") && line.ends_with('…'));
         assert!(line.chars().count() < 200, "上下文有界：{line}");
@@ -3584,15 +3586,11 @@ mod sample_tests {
     #[test]
     fn llm_007_sample_line_falls_back_to_the_value_when_the_span_does_not_fit() {
         let b = block(1, None, BlockKind::Paragraph, "短文本");
-        assert_eq!(sample_line("值A", &b, (2, 99), None), "值：值A");
-        assert_eq!(
-            sample_line("值A", &b, (1, 2), None),
-            "值：值A",
-            "不在字符边界上"
-        );
+        assert_eq!(line("值A", &b, (2, 99)), "值：值A");
+        assert_eq!(line("值A", &b, (1, 2)), "值：值A", "不在字符边界上");
         let long = "x".repeat(SAMPLE_VALUE_CHARS + 10);
         assert_eq!(
-            sample_line(&long, &b, (9, 99), None),
+            line(&long, &b, (9, 99)),
             format!("值：{}…", "x".repeat(SAMPLE_VALUE_CHARS))
         );
     }
