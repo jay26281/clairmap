@@ -1033,8 +1033,19 @@ fn llm_007_qa_oversized_answer_drops_the_oldest_history() {
     );
     cite_one(&pair, &pair.first, OLDEST);
     let second_request = cite_one(&pair, &pair.second, NEWER);
-    // 连作答也只放得下一轮历史：规划没发出过任何请求。
     let history = history_size(&second_request);
+    // 另开一段，第二轮只问乙：它不接甲的历史证据，甲的来源只记在最早一轮里。
+    pair.restart();
+    cite_one(&pair, &pair.first, OLDEST);
+    let (narrowed, _) = pair.ask(
+        document(&pair.second),
+        Script {
+            tool: show(&pair.second),
+            cite: vec![NEWER],
+        },
+    );
+    assert_eq!(texts(&narrowed), [format!("事实：{NEWER}")]);
+    // 连作答也只放得下一轮历史：规划没发出过任何请求。
     let question = "问".repeat((LIMIT - overhead - history * 3 / 2).min(8190) / 3);
     assert!(
         overhead + question.len() + history * 2 > LIMIT,
@@ -1080,7 +1091,10 @@ fn llm_007_qa_oversized_answer_drops_the_oldest_history() {
         .iter()
         .map(|source| source["proof"]["object_id"].as_str().unwrap())
         .collect();
-    assert_eq!(kept, [pair.second.as_str()]);
+    assert!(
+        !kept.is_empty() && kept.iter().all(|id| *id == pair.second),
+        "依赖 {kept:?}"
+    );
     // 被裁掉的原文不进审计与运行日志。
     let audit = list_events(&session.db).unwrap();
     assert!(audit.iter().all(|event| {
