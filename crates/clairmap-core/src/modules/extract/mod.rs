@@ -127,9 +127,10 @@ pub(crate) use self::run::{
 pub(in crate::modules) use self::status::MentionDetailPage;
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
-    MENTION_MASK, count_pipeline_rules_changed, document_extraction, fingerprint_counts,
-    mention_cursor_is_valid, mention_detail, mention_page, mention_page_with_coverage,
-    mention_show_output, reextract_hint, stale_reasons, status, status_configured,
+    MENTION_MASK, completed_extractions, count_pipeline_rules_changed, document_extraction,
+    fingerprint_counts, mention_cursor_is_valid, mention_detail, mention_page,
+    mention_page_with_coverage, mention_show_output, reextract_hint, stale_reasons, status,
+    status_configured,
 };
 
 pub(crate) use self::column::{

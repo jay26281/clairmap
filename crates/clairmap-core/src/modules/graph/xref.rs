@@ -28,6 +28,9 @@ pub(super) const ATTRIBUTE: &str = "_clairmap_relation_xref_v1";
 pub(super) const VERSION: &str = "xref-relation-v1";
 const PROOF: &str = "grf_xref_scoring";
 const SCAN: &str = "grf_xref_scan_after";
+/// 本程序重算过的桶，发布修订之和。旧版程序也重算桶，但只认一个规则指纹，会漏掉另一半资料的关联；
+/// 它不记这个数，两边对不上就全部重算一次。
+const RECALCULATED: &str = "grf_xref_recalculated_v1";
 const MAX_PROFILES: u32 = 4096;
 const MAX_DESCRIPTORS: u32 = 256;
 const MAX_BUCKETS_PER_DOCUMENT: usize = 4096;
@@ -408,7 +411,8 @@ pub(crate) fn pipeline_status(view: &Query<'_>) -> Result<PipelineXrefStatus, Sq
         });
     }
     let rules_changed = rules_changed(view)?;
-    let backfill = !rules_changed && maintenance::xref_backfill_due(view)?;
+    let backfill =
+        !rules_changed && (maintenance::xref_backfill_due(view)? || recalculated_elsewhere(view)?);
     let pending = if rules_changed {
         0
     } else {
@@ -434,15 +438,31 @@ pub(crate) fn pipeline_status(view: &Query<'_>) -> Result<PipelineXrefStatus, Sq
 }
 
 /// 全部重新计算。超过上限的资料没有可算的内容，除外。
-pub(super) fn recalculate(tx: &mut Tx<'_>) -> Result<(), SqlError> {
-    if crate::infra::db::has_migration(&tx.query_view(), "grf", 3)? {
-        tx.execute(
-            "UPDATE grf_xref_bucket SET pending=1,pending_revision=pending_revision+1
-             WHERE diagnostics<>'{\"too_many_document_buckets\":1}'",
-            &[],
-        )?;
-    }
+fn recalculate(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE grf_xref_bucket SET pending=1,pending_revision=pending_revision+1
+         WHERE diagnostics<>'{\"too_many_document_buckets\":1}'",
+        &[],
+    )?;
+    let sum = published_revisions(&tx.query_view())?;
+    meta_set(tx, RECALCULATED, &sum.to_string())?;
     Ok(())
+}
+
+fn published_revisions(view: &Query<'_>) -> Result<i64, SqlError> {
+    view.query_i64(
+        "SELECT coalesce(sum(published_revision),0) FROM grf_xref_bucket",
+        &[],
+    )
+}
+
+fn recalculated_here(view: &Query<'_>) -> Result<i64, SqlError> {
+    meta_get(view, RECALCULATED)?
+        .map_or(Ok(0), |sum| sum.parse().map_err(|_| SqlError::row_shape(0)))
+}
+
+fn recalculated_elsewhere(view: &Query<'_>) -> Result<bool, SqlError> {
+    Ok(published_revisions(view)? != recalculated_here(view)?)
 }
 
 pub(super) fn rules_changed(view: &Query<'_>) -> Result<bool, SqlError> {
@@ -454,6 +474,7 @@ pub(super) fn due(view: &Query<'_>) -> Result<bool, SqlError> {
         return Ok(false);
     }
     Ok(maintenance::xref_backfill_due(view)?
+        || recalculated_elsewhere(view)?
         || view.query_i64(
             "SELECT EXISTS(SELECT 1 FROM grf_xref_bucket WHERE pending=1)",
             &[],
@@ -479,8 +500,16 @@ impl Live<'_, '_> {
                         && !maintenance::history_only(self.view, doc)?
                     {
                         let located = parse::search_generation(self.view, doc)?;
-                        maintenance::published_for_read(self.view, doc, self.rules, located)?
-                            .map(|p| p.generation)
+                        // 规则变了、还没重抽的资料，按它上次完整发布的内容算，与浏览所见一致。
+                        // 两份资料一新一旧时也这样，关系不会因为只重抽了一头而消失。
+                        match maintenance::published_for_read(self.view, doc, self.rules, located)?
+                        {
+                            Some(published) => Some(published),
+                            None => maintenance::previous_publication(
+                                self.view, doc, self.rules, located,
+                            )?,
+                        }
+                        .map(|p| p.generation)
                     } else {
                         None
                     };
@@ -993,6 +1022,10 @@ pub(super) fn maintain(
         })?;
         worked = true;
     }
+    if db.read(recalculated_elsewhere)? {
+        db.write(spec(), recalculate)?;
+        worked = true;
+    }
     while !stopped() && db.read(maintenance::xref_backfill_due)? {
         db.write(spec(), |tx| {
             let after = meta_get(&tx.query_view(), SCAN)?.unwrap_or_default();
@@ -1033,13 +1066,15 @@ pub(super) fn maintain(
         };
         let published = db.write(spec(), |tx| {
             let current = tx.query_view().query_opt(
-                "SELECT pending_revision FROM grf_xref_bucket WHERE bucket_key=?1 AND pending=1",
+                "SELECT pending_revision,published_revision FROM grf_xref_bucket WHERE bucket_key=?1 AND pending=1",
                 &[(&bucket).into()],
-                |row| row.get_i64(0),
+                |row| Ok((row.get_i64(0)?, row.get_i64(1)?)),
             )?;
-            if current != Some(revision) {
+            let Some((_, before)) = current.filter(|(pending, _)| *pending == revision) else {
                 return Ok::<_,SqlError>(false);
-            }
+            };
+            let sum = recalculated_here(&tx.query_view())? + revision - before;
+            meta_set(tx, RECALCULATED, &sum.to_string())?;
             let changes = publish_bucket(tx,&bucket,&edges)?;
             tx.execute(
                 "UPDATE grf_xref_bucket SET published_revision=?2,pending=0,diagnostics=?3 WHERE bucket_key=?1",

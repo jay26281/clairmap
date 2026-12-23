@@ -48,7 +48,19 @@ pub(super) fn describe(
     worker: bool,
     model: Result<&str, WaitCondition>,
 ) -> Result<Snapshot, SqlError> {
-    let stale = stale_documents(view, global, archived)?;
+    // 份数只数一次，抽取段与重抽提示共用。
+    let completed = if !archived && table(view, "ext_doc_state")? {
+        ext::completed_extractions(view)?
+    } else {
+        Vec::new()
+    };
+    let stale = if completed.is_empty() {
+        0
+    } else {
+        // 图谱已经证明过的指纹直接用，不必再装配规则集。
+        let valid = graph::valid_fingerprints(view, global)?;
+        ext::count_pipeline_rules_changed(view, global, &completed, valid.as_deref())?
+    };
     let mut index_scanning = false;
     let mut segments = Vec::new();
     for segment in IMPLEMENTED_SEGMENTS {
@@ -257,9 +269,10 @@ pub(super) fn describe(
                 .map(|wait| wait.count)
                 .sum()
         };
-        reextract(
+        reextract_among(
             view,
             global,
+            &completed,
             count(PipelineSegment::Risk, WaitCondition::UpstreamPublication),
         )?
     };
@@ -361,19 +374,6 @@ pub(super) fn snapshot(
     Ok((target.project, result))
 }
 
-pub(super) fn stale_documents(
-    view: &Query<'_>,
-    global: &Query<'_>,
-    archived: bool,
-) -> Result<u64, SqlError> {
-    if archived || !table(view, "ext_doc_state")? {
-        return Ok(0);
-    }
-    // 图谱已经证明过的指纹直接用，不必再装配规则集。
-    let valid = graph::valid_fingerprints(view, global)?;
-    ext::count_pipeline_rules_changed(view, global, valid.as_deref())
-}
-
 /// 重抽可以改善什么。换版后规则证明还没补齐，有资料的规则变过就现算；只是没用上词表的等流水线补上再说。
 /// `waiting_risk` 是风险段等上游的份数，图谱还有待办或失败时不能都算到重抽头上。
 pub(in crate::commands) fn reextract(
@@ -381,16 +381,30 @@ pub(in crate::commands) fn reextract(
     global: &Query<'_>,
     waiting_risk: u64,
 ) -> Result<Option<ReextractHint>, SqlError> {
-    if !table(view, "ext_doc_state")? || !table(view, "grf_projection_state")? {
+    if !table(view, "ext_doc_state")? {
+        return Ok(None);
+    }
+    let completed = ext::completed_extractions(view)?;
+    reextract_among(view, global, &completed, waiting_risk)
+}
+
+fn reextract_among(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    completed: &[(String, u64)],
+    waiting_risk: u64,
+) -> Result<Option<ReextractHint>, SqlError> {
+    if completed.is_empty() || !table(view, "grf_projection_state")? {
         return Ok(None);
     }
     let valid = match graph::valid_fingerprints(view, global)? {
         Some(valid) => valid,
-        None if ext::count_pipeline_rules_changed(view, global, None)? == 0 => return Ok(None),
+        None if ext::count_pipeline_rules_changed(view, global, completed, None)? == 0 => {
+            return Ok(None);
+        }
         None => graph::computed_fingerprints(view, global)?,
     };
-    let changed = ext::count_pipeline_rules_changed(view, global, Some(&valid))?;
-    let mut hint = ext::reextract_hint(view, global, &valid, changed)?;
+    let mut hint = ext::reextract_hint(view, global, completed, &valid)?;
     if let Some(hint) = &mut hint
         && hint.rules_changed != 0
     {
@@ -407,8 +421,14 @@ pub(in crate::commands) fn advise_reextract(engine: &Engine, project: &str, hint
     if engine.via != Via::Cli {
         return;
     }
+    // 词表读不出来时重抽一定失败，不能叫人去跑。
+    let code = if hint.dictionary_unreadable {
+        "extract.model_dictionary_broken"
+    } else {
+        "extract.reextract"
+    };
     engine.push_advice(
-        CommandAdvice::new("extract.reextract", hint.message())
+        CommandAdvice::new(code, hint.message())
             .with_param("project", project)
             .with_param("rules_changed", hint.rules_changed)
             .with_param("missing_model_terms", hint.missing_model_terms)

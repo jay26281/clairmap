@@ -914,6 +914,8 @@ fn batch(
 
 /// 一次运行里至多补几份图谱的规则证明。有模型词表的项目一次要两份。
 const MAX_RULE_CERTIFICATIONS: u32 = 8;
+/// 一次运行里图谱至多白跑几片。
+const MAX_STALLED_SLICES: u32 = 3;
 const PIPELINE_SLICE: Duration = Duration::from_secs(1);
 const RISK_CATCHUP_MIN_PENDING: u64 = 64;
 
@@ -988,6 +990,7 @@ fn drive(
         0
     };
     let mut certified = 0;
+    let mut stalled = 0;
     'rounds: loop {
         let mut progress = false;
         let mut preparing = false;
@@ -1113,10 +1116,13 @@ fn drive(
                     context.wait_for_risk_batch = !bounded && result.published != 0;
                     row.remaining = result.projection.pending.unwrap_or_default();
                     progress |= result.xref_worked;
-                    // 时限用完而什么也没写下，再跑一片也是一样，不能算进展。
-                    progress |= result.projection.reason == Some(ProjectionReason::BudgetExceeded)
+                    // 时限用完而什么也没写下，多半是机器忙，再试几片；一直这样就不算进展。
+                    if result.projection.reason == Some(ProjectionReason::BudgetExceeded)
                         && row.remaining != 0
-                        && result.advanced;
+                    {
+                        stalled += u32::from(!result.advanced);
+                        progress |= result.advanced || stalled <= MAX_STALLED_SLICES;
+                    }
                     (result.published + result.failed, result.failed)
                 }
 

@@ -970,20 +970,30 @@ fn align_target(tx: &mut Tx<'_>, rules: &ValidRules) -> Result<(), SqlError> {
 /// 有效指纹变了以后对账一次，与证明同事务提交。
 ///
 /// 等着规则的资料若又按有效规则算，重新排上，随后仍逐份复核，核不过的退回等待。
-/// 每次换证明只排一次，所以核不过的不会反复占用流水线。
+/// 排过的记一次尝试，输入不变就不再自动排，所以核不过的不会反复占用流水线。
 fn reconcile_rules(tx: &mut Tx<'_>, rules: &ValidRules) -> Result<(), SqlError> {
     let fingerprints = rules.json()?;
     tx.execute(
-        "UPDATE grf_doc_projection SET reason='queued' WHERE state='pending' AND reason='stale_input'
+        "UPDATE grf_doc_projection SET reason='queued', attempts=attempts+1
+         WHERE state='pending' AND reason='stale_input'
          AND json_extract(pending_input,'$.ruleset_fp') IN (SELECT value FROM json_each(?1))",
         &[fingerprints.as_str().into()],
     )?;
-    align_target(tx, rules)?;
-    if rules.has_automatic() {
-        // 旧版算跨文件关联时只认一个指纹，会漏掉另一半资料。
-        super::xref::recalculate(tx)?;
+    align_target(tx, rules)
+}
+
+/// 规则有效却还标着等规则、也没重新排过的资料。旧版程序只认一个指纹，会把另一半资料标成这样，
+/// 而规则没变，证明不必重做，要单独看。
+fn returning_documents(view: &Query<'_>, rules: &ValidRules) -> Result<bool, SqlError> {
+    if !crate::infra::db::has_migration(view, "grf", 2)? {
+        return Ok(false);
     }
-    Ok(())
+    Ok(view.query_i64(
+        "SELECT EXISTS (SELECT 1 FROM grf_doc_projection
+           WHERE state='pending' AND reason='stale_input' AND attempts=0
+             AND json_extract(pending_input,'$.ruleset_fp') IN (SELECT value FROM json_each(?1)))",
+        &[(&rules.json()?).into()],
+    )? != 0)
 }
 
 /// 批内先复核全部文档及图代次，再执行任何派生写入；重叠闭包顺序应用并同事务发布。
@@ -1082,10 +1092,15 @@ fn progress_spec(via: Via, id: &str) -> OpSpec {
         .detail(AuditDetail::new().label("op", "graph_maintenance"))
 }
 
-/// 规则装配修订变了时也安排一次写侧核对，哪怕没有资料待投影。
+/// 规则装配修订变了，或有资料的规则又有效时，也安排一次写侧核对，哪怕没有资料待投影。
 pub(crate) fn rule_proof_due(view: &Query<'_>, global: &Query<'_>) -> Result<bool, SqlError> {
-    Ok(store::has_projection_documents(view)?
-        && rule_version::missing(global, view, None)?.is_some())
+    if !store::has_projection_documents(view)? {
+        return Ok(false);
+    }
+    match rule_version::complete(global, view)? {
+        Some(rules) => returning_documents(view, &rules),
+        None => Ok(true),
+    }
 }
 
 /// 一次命令里至多补几份证明。正常只要两份，多出的留给补到一半规则又变的情形。
@@ -1106,7 +1121,14 @@ pub(crate) fn refresh_rule_proof(project: &Db, global: &Db, via: Via) -> Result<
     Ok(saved)
 }
 
-/// 补一份证明并立即存下，每次至多装配一套规则。返回是否存下了新的一份。
+enum ProofStep {
+    Certify(rule_version::Missing, rule_version::RuleProof),
+    Requeue,
+    Settled,
+}
+
+/// 补一份证明并立即存下，每次至多装配一套规则。证明都齐时，只把规则又有效的资料重新排上。
+/// 返回是否写了库。
 pub(crate) fn refresh_rule_proof_step(
     project: &Db,
     global: &Db,
@@ -1119,14 +1141,29 @@ pub(crate) fn refresh_rule_proof_step(
         .ok_or(DbError::InvalidOptions("图谱维护需要项目库"))?;
     let planned = global.read(|g| {
         Ok(project.read(|view| {
-            let Some(missing) = rule_version::missing(g, view, relax)? else {
-                return Ok(None);
-            };
-            Ok(Some((missing, rule_version::certify(g, view, missing)?)))
+            Ok(match rule_version::missing(g, view, relax)? {
+                Some(missing) => {
+                    ProofStep::Certify(missing, rule_version::certify(g, view, missing)?)
+                }
+                None if rule_proof_due(view, g)? => ProofStep::Requeue,
+                None => ProofStep::Settled,
+            })
         }))
     })??;
-    let Some((missing, proof)) = planned else {
-        return Ok(false);
+    let (missing, proof) = match planned {
+        ProofStep::Certify(missing, proof) => (missing, proof),
+        ProofStep::Settled => return Ok(false),
+        ProofStep::Requeue => {
+            return Ok(global.read(|g| {
+                Ok(project.write(progress_spec(via, id), |tx| {
+                    let rules = rule_version::complete(g, &tx.query_view())?;
+                    if let Some(rules) = &rules {
+                        reconcile_rules(tx, rules)?;
+                    }
+                    Ok::<_, SqlError>(rules.is_some())
+                }))
+            })??);
+        }
     };
     Ok(global.read(|g| {
         Ok(project.write(progress_spec(via, id), |tx| {

@@ -687,59 +687,64 @@ fn decode_cursor(text: &str) -> Result<(String, String, i64, String), SqlError> 
     ))
 }
 
+/// 各规则指纹抽完、没在排队重抽的资料数。
+///
+/// 没做完的通常很少，所以先按指纹数全部，再把它们扣掉，不逐份核对任务。
+pub(crate) fn completed_extractions(view: &Query<'_>) -> Result<Vec<(String, u64)>, SqlError> {
+    let mut counts = store::fingerprint_counts(view)?;
+    let unsettled = jobs::pipeline_unsettled_extractions(view)?;
+    if unsettled.is_empty() {
+        return Ok(counts);
+    }
+    let mut documents: HashMap<String, Vec<String>> = HashMap::new();
+    for (fingerprint, document) in store::fingerprints_of(view, &unsettled)? {
+        documents.entry(fingerprint).or_default().push(document);
+    }
+    for (fingerprint, count) in &mut counts {
+        if let Some(documents) = documents.get(fingerprint) {
+            let settled = jobs::pipeline_completed_extractions(view, documents)?;
+            *count = count.saturating_sub((documents.len() as u64).saturating_sub(settled));
+        }
+    }
+    Ok(counts)
+}
+
 /// 规则在抽取之后变过的资料数。带不带模型词表的两个指纹都算当前规则，只是没用上词表的不计。
 /// `valid` 是已经证明过的全部有效指纹，没有时在这里核对。
 pub(crate) fn count_pipeline_rules_changed(
     view: &Query<'_>,
     global: &Query<'_>,
+    completed: &[(String, u64)],
     valid: Option<&[String]>,
 ) -> Result<u64, SqlError> {
-    let mut stale = Vec::new();
-    for fingerprint in store::rule_fingerprints(view)? {
+    let mut stale = 0;
+    for (fingerprint, count) in completed {
         let current = match valid {
-            Some(valid) => valid.contains(&fingerprint),
-            None => fingerprint_current(view, global, &fingerprint)?,
+            Some(valid) => valid.contains(fingerprint),
+            None => fingerprint_current(view, global, fingerprint)?,
         };
         if !current {
-            stale.push(fingerprint);
+            stale += count;
         }
     }
-    count_completed(view, &stale)
+    Ok(stale)
 }
 
-/// 按这些指纹抽完、没在排队重抽的资料数。
-fn count_completed(view: &Query<'_>, fingerprints: &[String]) -> Result<u64, SqlError> {
-    if fingerprints.is_empty() {
-        return Ok(0);
-    }
-    let fingerprints = serde_json::to_string(fingerprints).map_err(|_| SqlError::row_shape(0))?;
-    const PAGE: u32 = 512;
-    let mut after = String::new();
-    let mut count = 0;
-    loop {
-        let documents = store::documents_with_fingerprints(view, &fingerprints, &after, PAGE)?;
-        let Some(last) = documents.last() else {
-            break;
-        };
-        count += jobs::pipeline_completed_extractions(view, &documents)?;
-        if documents.len() < PAGE as usize {
-            break;
-        }
-        after.clone_from(last);
-    }
-    Ok(count)
-}
-
-/// 重抽可以改善什么。`valid` 是已证明的有效指纹，用户重抽所用的在最前，`rules_changed` 按同一组
-/// 指纹数出。没有生效词表的项目只会因规则变过而要重抽。
+/// 重抽可以改善什么。`valid` 是已证明的有效指纹，用户重抽所用的在最前。没有生效词表的项目只会因规则变过而要重抽。
 pub(crate) fn reextract_hint(
     view: &Query<'_>,
     global: &Query<'_>,
+    completed: &[(String, u64)],
     valid: &[String],
-    rules_changed: u64,
 ) -> Result<Option<ReextractHint>, SqlError> {
+    let rules_changed = count_pipeline_rules_changed(view, global, completed, Some(valid))?;
     let missing = if super::has_model_dictionary(view)? {
-        count_completed(view, valid.get(1..).unwrap_or_default())?
+        let automatic = valid.get(1..).unwrap_or_default();
+        completed
+            .iter()
+            .filter(|(fingerprint, _)| automatic.contains(fingerprint))
+            .map(|(_, count)| count)
+            .sum()
     } else {
         0
     };
@@ -760,6 +765,7 @@ pub(crate) fn reextract_hint(
         missing_model_terms: missing,
         changed,
         waiting_risk: 0,
+        dictionary_unreadable: super::check_model_dictionary(view).is_err(),
     }))
 }
 

@@ -59,11 +59,21 @@ impl Case {
         assert_eq!(added, 1);
     }
 
-    /// 跑流水线，到图谱与风险都不再排队为止。两段按时间切片，机器忙时一次运行可能轮不完。
+    /// 跑流水线，到图谱与风险都不再排队为止。两段按时间切片，机器忙时一次运行可能轮不完，
+    /// 所以只在连着多次没有进展时才算停住。
     fn pipeline(&self) -> Value {
-        for _ in 0..20 {
+        let mut idle = 0;
+        let mut last = Vec::new();
+        while idle < 20 {
             let data = self.run("pipeline.run", json!({}));
             let status = self.run("pipeline.status", json!({}));
+            let counts: Vec<_> = ["graph", "risk"]
+                .iter()
+                .map(|name| segment(&status, name))
+                .map(|row| (row["done"].clone(), row["pending"].clone()))
+                .collect();
+            idle = if counts == last { idle + 1 } else { 0 };
+            last = counts;
             if ["graph", "risk"]
                 .iter()
                 .all(|name| segment(&status, name)["state"] != "queued")
@@ -72,7 +82,7 @@ impl Case {
             }
         }
         panic!(
-            "跑了 20 次仍在排队：{}",
+            "连着 20 次没有进展，仍在排队：{}",
             self.run("pipeline.status", json!({}))
         );
     }
@@ -562,6 +572,10 @@ fn unfinished(documents: usize, budget: Duration) -> Case {
     case.pipeline();
     case.show("收词之前");
     case.add_term(&first, PERSON);
+    // 第一份按新规则发布完，其余的只抽取。
+    with_test_run_budget(Duration::from_secs(600), || {
+        case.run("extract.run", json!({"doc": first}));
+    });
     with_test_run_budget(budget, || {
         case.run("extract.run", json!({"stale": true}));
     });
@@ -571,9 +585,9 @@ fn unfinished(documents: usize, budget: Duration) -> Case {
 
 #[test]
 fn plt_019_llm_006_pipeline_alone_finishes_an_unfinished_dictionary_project() {
-    // 卡住与份数无关，只看一次命令做不做得完。份数取得比一页扫描多，时限取得做不完。
+    // 卡住与份数无关，只看一次命令做不做得完。份数取得比一页扫描多，其余各份不给图谱时间。
     const DOCUMENTS: usize = 40;
-    let case = unfinished(DOCUMENTS, Duration::from_millis(400));
+    let case = unfinished(DOCUMENTS, Duration::ZERO);
     let started = std::time::Instant::now();
     let before = case.segment("graph")["done"].as_u64().unwrap();
     assert!(before < DOCUMENTS as u64, "夹具须留下没发布的资料");
@@ -598,7 +612,7 @@ fn plt_019_llm_006_pipeline_alone_finishes_an_unfinished_dictionary_project() {
 fn plt_019_llm_006_trace_reextract_recovery() {
     for (label, documents, budget) in [
         ("做得完", 6, Duration::from_secs(600)),
-        ("做不完", 80, Duration::from_millis(400)),
+        ("做不完", 80, Duration::ZERO),
     ] {
         println!("== {label}");
         let case = unfinished(documents, budget);
@@ -870,4 +884,277 @@ fn plt_019_pipeline_ends_while_rules_keep_changing() {
     let graph = case.segment("graph");
     assert_eq!(graph["done"], 12, "{graph}");
     assert_eq!(graph["state"], "idle", "{graph}");
+}
+
+/// 旧版程序只认一个指纹，会把另一半资料标成等规则。再换回新版时规则没变，证明不必重做，也要接着发布；
+/// 核不过的只排一次，不占住流水线。
+#[test]
+fn plt_019_llm_006_documents_held_by_an_older_program_publish_again() {
+    let case = mixed();
+    case.pipeline();
+    let done = || case.segment("graph")["done"].as_u64().unwrap();
+    assert_eq!(done(), 2);
+    let hold = |broken: bool| {
+        write_tx(&case.p.session, |tx| {
+            tx.execute(
+                "UPDATE grf_doc_projection SET state='pending', reason='stale_input', attempts=0,
+                        pending_input=CASE WHEN ?1 THEN
+                          json_set(published_input,'$.task_id','01900000-0000-7000-8000-000000000001')
+                          ELSE published_input END
+                 WHERE published_ruleset<>(SELECT target_input FROM grf_projection_state)",
+                &[i64::from(broken).into()],
+            )?;
+            tx.execute(
+                "UPDATE grf_projection_state SET phase='pending', reason='stale_input',
+                        pending_documents=1, published_documents=1",
+                &[],
+            )
+        })
+    };
+    assert_eq!(hold(false), 1);
+    assert_eq!(done(), 1);
+    assert_eq!(case.segment("graph")["state"], "queued");
+    case.pipeline();
+    assert_eq!(done(), 2, "没有接着发布");
+
+    // 登记的抽取任务对不上，复核时按现在的事实重新登记，照样发布。
+    hold(true);
+    case.pipeline();
+    assert_eq!(done(), 2);
+
+    // 抽取没做完的核不过，退回等待以后不再排队。
+    write_tx(&case.p.session, |tx| {
+        tx.execute(
+            // xtask-allow(R1): 测试造抽取没做完的任务状态
+            "UPDATE job_task SET generation=generation+1 WHERE kind='extract' AND subject_id=(
+               SELECT document_id FROM grf_doc_projection
+               WHERE published_ruleset<>(SELECT target_input FROM grf_projection_state))",
+            &[],
+        )
+    });
+    hold(false);
+    case.pipeline();
+    let generation = || {
+        let read = |view: &crate::infra::db::Query<'_>| {
+            view.query_i64("SELECT generation FROM grf_projection_state", &[])
+        };
+        case.p.session.db.read(read).unwrap()
+    };
+    let before = generation();
+    for _ in 0..3 {
+        case.run("pipeline.run", json!({}));
+        assert_ne!(case.segment("graph")["state"], "queued");
+    }
+    assert_eq!(generation(), before, "核不过的反复排队");
+}
+
+/// 旧版程序留下的项目：证明只有不带词表的那一份，带词表抽取的资料已经移出队列。
+#[test]
+fn plt_019_llm_006_project_left_by_an_older_program_recovers_by_pipeline_alone() {
+    let case = mixed();
+    case.pipeline();
+    let findings = || {
+        let rows = case.run("finding.list", json!({}))["items"].clone();
+        let brief = |row: &Value| (row["id"].clone(), row["type"].clone(), row["state"].clone());
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(brief)
+            .collect::<Vec<_>>()
+    };
+    let before = findings();
+    write_tx(&case.p.session, |tx| {
+        crate::modules::graph::rule_version::keep_automatic_only_for_test(tx)?;
+        tx.execute(
+            "UPDATE grf_doc_projection SET state='pending', reason='stale_input', attempts=0,
+                    pending_input=published_input
+             WHERE published_ruleset=(SELECT target_input FROM grf_projection_state)",
+            &[],
+        )?;
+        tx.execute(
+            "UPDATE grf_projection_state SET phase='pending', reason='stale_input',
+                    pending_documents=1, published_documents=1,
+                    target_input=(SELECT published_ruleset FROM grf_doc_projection WHERE state='current')",
+            &[],
+        )
+    });
+    case.show("旧版留下的样子");
+    assert_eq!(case.facts().1, Some(false), "夹具的主证明须不带词表");
+    case.pipeline();
+    case.show("只跑流水线之后");
+    assert_eq!(case.segment("graph")["done"], 2);
+    assert_eq!(case.segment("risk")["done"], 2);
+    assert_eq!(findings(), before);
+}
+
+/// 换规则再重抽，人工确认、驳回、合并的结果一起回来。
+#[test]
+fn plt_019_llm_006_reextraction_keeps_entity_decisions() {
+    let case = mixed();
+    for n in 3..=4 {
+        case.add(n);
+    }
+    case.pipeline();
+    let accounts: Vec<String> = case.run("entity.list", json!({"type": "account"}))["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect();
+    let [confirmed, rejected, a, b] = accounts.as_slice() else {
+        panic!("夹具须有四个账号：{accounts:?}");
+    };
+    case.run("entity.confirm", json!({"id": confirmed}));
+    case.run("entity.reject", json!({"id": rejected}));
+    case.run("entity.merge", json!({"a": a, "b": b}));
+    case.pipeline();
+    let decisions = || {
+        let show = |id: &String| {
+            let entity = case.run("entity.show", json!({"id": id}))["entity"].clone();
+            (entity["id"].clone(), entity["state"].clone())
+        };
+        accounts.iter().map(show).collect::<Vec<_>>()
+    };
+    let before = decisions();
+    assert_eq!(before[0].1, "confirmed");
+    assert_eq!(before[1].1, "rejected");
+    assert_eq!(before[2].0, before[3].0, "夹具须已合并");
+    let first = case.run("extract.status", json!({}));
+    assert_eq!(first["stale_reasons"]["rules_changed"], 0);
+    case.run(
+        "rule.disable",
+        json!({"target": "clairmap.network/net.ipv4-private"}),
+    );
+    case.pipeline();
+    assert_eq!(case.stale(), 4);
+    case.run("extract.run", json!({"stale": true}));
+    case.pipeline();
+    assert_eq!(case.stale(), 0);
+    assert_eq!(decisions(), before);
+}
+
+/// 词表读不出来时重抽一定失败，提示不叫人重抽，改说怎么办。
+#[test]
+fn plt_019_llm_006_reextract_hint_does_not_send_users_to_a_failing_command() {
+    let case = mixed();
+    case.pipeline();
+    extract::set_dict_source_for_test(
+        &case.p.session.db,
+        "clairmap.model-dictionary.person",
+        true,
+        "这不是词表 [",
+    )
+    .unwrap();
+    assert!(
+        case.engine
+            .run_command("extract.run", json!({"stale": true}))
+            .is_err()
+    );
+    for name in [
+        "pipeline.status",
+        "pipeline.run",
+        "finding.run",
+        "finding.list",
+    ] {
+        case.engine.take_advice();
+        case.run(name, json!({}));
+        let advice = case.engine.take_advice();
+        assert!(
+            advice.iter().all(|row| row.code != "extract.reextract"),
+            "{name}"
+        );
+        let row = advice
+            .iter()
+            .find(|row| row.code == "extract.model_dictionary_broken")
+            .unwrap_or_else(|| panic!("{name} 没有说明"));
+        assert!(row.message.contains("现在不能重抽"), "{}", row.message);
+        assert!(!row.message.contains(PERSON));
+    }
+    let hint = case.run("pipeline.status", json!({}))["reextract"].clone();
+    assert_eq!(hint["dictionary_unreadable"], true, "{hint}");
+}
+
+/// 10 万份资料的状态查询要用多久。资料是复制第一份的登记行造的，只供计数。
+#[test]
+#[ignore = "只取数用"]
+fn plt_019_trace_status_time_for_100k_documents() {
+    let case = mixed();
+    case.pipeline();
+    write_tx(&case.p.session, |tx| {
+        let numbers =
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100000)";
+        for (table, id, columns, row) in [
+            (
+                // xtask-allow(R1): 测试成批造登记行，只供计数
+                "ext_doc_state",
+                "document_id",
+                "document_id,parse_generation,extract_generation,ruleset_fp,canon_v,engine_version,\
+                 mentions,suppressed,truncated,extracted_hlc,task_id",
+                "ruleset_fp<>(SELECT target_input FROM grf_projection_state)",
+            ),
+            (
+                "grf_doc_projection",
+                "document_id",
+                "document_id,published_input,state,published_generation,published_ruleset,\
+                 published_extract_task",
+                "published_ruleset<>(SELECT target_input FROM grf_projection_state)",
+            ),
+            (
+                // xtask-allow(R1): 测试成批造登记行，只供计数
+                "job_task",
+                "subject_id",
+                "task_id,kind,subject_id,generation,state,priority,attempts,created_hlc,updated_hlc,\
+                 root_task_id",
+                "kind='extract' AND state='done'",
+            ),
+        ] {
+            let values = columns
+                .split(',')
+                .map(|name| match name {
+                    name if name == id => "printf('doc_%032x',i)".to_owned(),
+                    // xtask-allow(R1): 测试成批造登记行，只供计数
+                    "task_id" if table == "job_task" => {
+                        "printf('01900000-0000-7000-8000-%012x',i)".to_owned()
+                    }
+                    name => name.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let added = tx.execute(
+                &format!(
+                    "{numbers} INSERT INTO {table}({columns}) SELECT {values}
+                     FROM n,(SELECT * FROM {table} WHERE {row} LIMIT 1)"
+                ),
+                &[],
+            )?;
+            assert_eq!(added, 100_000, "{table}");
+        }
+        tx.execute(
+            "UPDATE grf_projection_state SET target_documents=target_documents+100000,
+                    published_documents=published_documents+100000",
+            &[],
+        )
+    });
+    let measure = |label: &str| {
+        let mut times = Vec::new();
+        for _ in 0..6 {
+            let started = std::time::Instant::now();
+            let status = case.run("pipeline.status", json!({}));
+            times.push(started.elapsed().as_millis());
+            if times.len() == 1 {
+                println!("{label}: {}", status["reextract"]);
+            }
+        }
+        println!("{label}: 毫秒 {times:?}");
+    };
+    measure("都没用上词表");
+    case.run(
+        "rule.disable",
+        json!({"target": "clairmap.network/net.ipv4-private"}),
+    );
+    measure("规则变过，证明没补");
+    with_test_run_budget(Duration::from_secs(600), || {
+        case.run("pipeline.run", json!({"segment": ["graph"]}))
+    });
+    measure("规则变过，证明补齐");
 }

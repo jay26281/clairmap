@@ -218,6 +218,9 @@ pub struct ReextractHint {
     pub changed: Vec<ChangedRuleSource>,
     /// 风险在等旧资料重抽的资料数。
     pub waiting_risk: u64,
+    /// 模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dictionary_unreadable: bool,
 }
 
 /// 变过的一份词典、规则包或一条规则。
@@ -232,6 +235,9 @@ pub struct ChangedRuleSource {
 }
 
 impl ReextractHint {
+    /// 说明里最多列出的名称数，多的只写总数。
+    const MAX_NAMES: usize = 3;
+
     /// 与入口无关的中文说明，不含命令。
     #[must_use]
     pub fn message(&self) -> String {
@@ -240,13 +246,17 @@ impl ReextractHint {
             let sources: Vec<_> = self
                 .changed
                 .iter()
+                .take(Self::MAX_NAMES)
                 .map(|source| source.name.as_ref().unwrap_or(&source.id).as_str())
                 .collect();
-            let sources = if sources.is_empty() {
+            let mut sources = if sources.is_empty() {
                 "规则".to_owned()
             } else {
                 sources.join("、")
             };
+            if self.changed.len() > Self::MAX_NAMES {
+                sources.push_str(&format!("等 {} 项", self.changed.len()));
+            }
             out.push_str(&format!(
                 "{sources}变过，{} 份资料要重抽",
                 self.rules_changed
@@ -256,7 +266,9 @@ impl ReextractHint {
             }
             out.push('。');
         }
-        if self.missing_model_terms != 0 {
+        if self.dictionary_unreadable {
+            out.push_str("模型词表读不出来，现在不能重抽。由更新的程序写入时先升级；确认损坏时整层撤销词表，再重新收集。");
+        } else if self.missing_model_terms != 0 {
             out.push_str(&format!(
                 "还有 {} 份没用上模型词表，重抽后可能认出更多。",
                 self.missing_model_terms
@@ -618,6 +630,7 @@ mod tests {
                 },
             ],
             waiting_risk: 1,
+            dictionary_unreadable: false,
         };
         assert_eq!(
             hint.message(),
@@ -630,6 +643,33 @@ mod tests {
         assert_eq!(
             only_missing.message(),
             "还有 3 份没用上模型词表，重抽后可能认出更多。"
+        );
+        let changed = |count: usize| ReextractHint {
+            rules_changed: 1,
+            changed: (1..=count)
+                .map(|n| ChangedRuleSource {
+                    id: format!("example.d{n}"),
+                    name: None,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            changed(3).message(),
+            "example.d1、example.d2、example.d3变过，1 份资料要重抽。"
+        );
+        assert_eq!(
+            changed(5).message(),
+            "example.d1、example.d2、example.d3等 5 项变过，1 份资料要重抽。"
+        );
+        let unreadable = ReextractHint {
+            missing_model_terms: 3,
+            dictionary_unreadable: true,
+            ..changed(1)
+        };
+        assert_eq!(
+            unreadable.message(),
+            "example.d1变过，1 份资料要重抽。模型词表读不出来，现在不能重抽。由更新的程序写入时先升级；确认损坏时整层撤销词表，再重新收集。"
         );
     }
 

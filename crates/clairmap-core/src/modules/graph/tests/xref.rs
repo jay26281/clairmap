@@ -230,3 +230,252 @@ fn grf_009_cross_document_background_backfill_converges_with_incremental() {
     drive(&engine);
     assert_eq!(cross(&engine), incremental);
 }
+
+/// 收进词表的虚构人名。
+const PERSON: &str = "程予安";
+const MEMO: &str = "reportdb 上给“每日核对”用的数据库应用账号口令改成了 Dm9#Cu8_Lp";
+
+/// 一份写口令的说明、一份账号台账，两份之间有一条跨文件关系；另有一份带词表人名的资料。
+struct Linked {
+    p: TestProject,
+    engine: Engine,
+    memo: String,
+    ledger: String,
+    ledger_note: String,
+    named: String,
+}
+
+impl Linked {
+    fn new() -> Self {
+        let p = TestProject::new();
+        let engine = p.env.engine();
+        let memo = document(&p, &engine, MEMO);
+        let (ledger, ledger_note) = ledger(&p, &engine, "reportdb", "daily_reader");
+        let named = document(&p, &engine, &format!("登记人{PERSON}，复核人闻人未晞。"));
+        let case = Self {
+            p,
+            engine,
+            memo,
+            ledger,
+            ledger_note,
+            named,
+        };
+        case.collect(PERSON);
+        ok(&case.engine, "extract.run", json!({}));
+        case.settle();
+        assert_eq!(cross(&case.engine).as_array().unwrap().len(), 1);
+        case
+    }
+
+    fn collect(&self, word: &str) {
+        let added = write_tx(&self.p.session, |tx| {
+            extract::collect_model_dictionary_fixture(tx, &self.named, [(EntityType::Person, word)])
+        });
+        assert_eq!(added, 1);
+    }
+
+    /// 流水线跑到图谱与风险都不再排队。
+    fn settle(&self) {
+        for _ in 0..20 {
+            ok(&self.engine, "pipeline.run", json!({}));
+            let status = ok(&self.engine, "pipeline.status", json!({}));
+            let busy = |name: &str| {
+                let rows = status["segments"].as_array().unwrap();
+                rows.iter()
+                    .any(|row| row["segment"] == name && row["state"] == "queued")
+            };
+            if !busy("graph") && !busy("risk") {
+                return;
+            }
+        }
+        panic!("流水线停不下来");
+    }
+
+    /// 关系的编号、两端与状态。
+    fn edges(&self) -> Vec<(Value, Value, Value, Value)> {
+        cross(&self.engine)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].clone(),
+                    row["from"]["id"].clone(),
+                    row["to"]["id"].clone(),
+                    row["state"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn risk_queue(&self) -> u64 {
+        self.p
+            .session
+            .db
+            .read(crate::modules::rsk::queued)
+            .unwrap()
+            .0
+    }
+
+    /// 各桶一共排过几次。
+    fn bucket_revisions(&self) -> i64 {
+        self.p
+            .session
+            .db
+            .read(|view| {
+                view.query_i64(
+                    "SELECT coalesce(sum(pending_revision),0) FROM grf_xref_bucket",
+                    &[],
+                )
+            })
+            .unwrap()
+    }
+}
+
+type RuleChange = fn(&Linked);
+
+/// 让已抽取的资料全部要重抽的四种变化。
+const RULE_CHANGES: [(&str, RuleChange); 4] = [
+    ("收进新词", |case| case.collect("闻人未晞")),
+    ("停用规则", |case| {
+        ok(
+            &case.engine,
+            "rule.disable",
+            json!({"target": "clairmap.network/net.ipv4-private"}),
+        );
+    }),
+    ("撤销词表", |case| {
+        ok(&case.engine, "llm.dictionary-revoke", json!({"yes": true}));
+    }),
+    ("引擎换版", |case| {
+        write_tx(&case.p.session, super::super::rule_version::age_for_test);
+    }),
+];
+
+// REQ: GRF-009、PLT-019
+/// 规则或词表变了、还没重抽时，跨文件关系照旧看得见，也不惊动风险；重抽以后编号不变。
+#[test]
+fn grf_009_cross_document_survives_rule_changes_until_reextraction() {
+    for (name, change) in RULE_CHANGES {
+        let case = Linked::new();
+        let before = case.edges();
+        assert_eq!(case.risk_queue(), 0);
+        change(&case);
+        drive(&case.engine);
+        assert_eq!(case.edges(), before, "{name}：只跑图谱");
+        assert_eq!(case.risk_queue(), 0, "{name}：旧资料又排进了风险");
+        case.settle();
+        assert_eq!(case.edges(), before, "{name}：跑完流水线");
+        let stale = ok(&case.engine, "extract.status", json!({}))["documents_stale"].clone();
+        assert_eq!(stale, 3, "{name}：夹具须全部要重抽");
+        ok(&case.engine, "extract.run", json!({"stale": true}));
+        case.settle();
+        assert_eq!(case.edges(), before, "{name}：重抽以后");
+    }
+}
+
+/// 只重抽了一头时，关系按两份资料各自上次完整发布的内容算，编号与人工决定都不变。
+#[test]
+fn grf_009_cross_document_survives_reextracting_one_end() {
+    for memo_first in [true, false] {
+        let case = Linked::new();
+        let account = cross(&case.engine)[0]["from"]["id"].clone();
+        ok(&case.engine, "entity.confirm", json!({"id": account}));
+        // 关系的人工决定还没有命令，直接写进状态列。
+        write_tx(&case.p.session, |tx| {
+            tx.execute(
+                "UPDATE grf_relation SET state='confirmed'
+                 WHERE id IN (SELECT relation_id FROM grf_xref_edge)",
+                &[],
+            )
+        });
+        case.settle();
+        let before = case.edges();
+        assert_eq!(before[0].3, "confirmed");
+        case.collect("闻人未晞");
+        case.settle();
+        let (first, second) = if memo_first {
+            (&case.memo, &case.ledger)
+        } else {
+            (&case.ledger, &case.memo)
+        };
+        for doc in [first, second] {
+            ok(&case.engine, "extract.run", json!({"doc": doc}));
+            case.settle();
+            assert_eq!(case.edges(), before, "先抽说明={memo_first}");
+            let shown = ok(&case.engine, "entity.show", json!({"id": account}));
+            assert_eq!(shown["entity"]["state"], "confirmed", "{shown}");
+        }
+    }
+}
+
+/// 规则变了以后真删掉的资料，关系照常去掉。
+#[test]
+fn grf_009_cross_document_still_drops_deleted_documents_after_rule_changes() {
+    for (name, change) in RULE_CHANGES {
+        let case = Linked::new();
+        change(&case);
+        drive(&case.engine);
+        ok(
+            &case.engine,
+            "note.delete",
+            json!({"note": case.ledger_note, "yes": true}),
+        );
+        drive(&case.engine);
+        assert_eq!(cross(&case.engine), json!([]), "{name}");
+        let live = case.p.session.db.read(|view| {
+            view.query_i64(
+                "SELECT count(*) FROM grf_xref_edge WHERE candidate IS NOT NULL",
+                &[],
+            )
+        });
+        assert_eq!(live.unwrap(), 0, "{name}");
+    }
+}
+
+/// 加、删模型配置会让规则证明重做，但有效规则没变，跨文件关系不必重算。
+#[test]
+fn grf_009_cross_document_is_not_recalculated_when_valid_rules_are_the_same() {
+    let case = Linked::new();
+    let before = case.bucket_revisions();
+    assert!(before > 0);
+    ok(
+        &case.engine,
+        "llm.config-add",
+        json!({"name": "local-map", "protocol": "openai", "base_url": "http://127.0.0.1:1/v1",
+               "model": "fixture", "kind": "local", "tier": "2C"}),
+    );
+    case.settle();
+    assert_eq!(case.bucket_revisions(), before, "加配置");
+    ok(
+        &case.engine,
+        "llm.config-remove",
+        json!({"name": "local-map", "yes": true}),
+    );
+    case.settle();
+    assert_eq!(case.bucket_revisions(), before, "删配置");
+}
+
+/// 旧版程序重算过的桶会漏掉按另一个指纹发布的资料。再换回新版时规则没变，也要补回来，编号不变，只补一次。
+#[test]
+fn grf_009_cross_document_returns_after_an_older_program_dropped_it() {
+    let case = Linked::new();
+    let before = case.edges();
+    write_tx(&case.p.session, |tx| {
+        for sql in [
+            "UPDATE grf_xref_edge SET candidate=NULL,deleted=1",
+            "UPDATE grf_relation SET deleted=1 WHERE id IN (SELECT relation_id FROM grf_xref_edge)",
+            "UPDATE grf_xref_bucket SET pending_revision=pending_revision+1,
+                    published_revision=pending_revision+1",
+        ] {
+            tx.execute(sql, &[])?;
+        }
+        Ok::<_, SqlError>(())
+    });
+    assert!(case.edges().is_empty());
+    case.settle();
+    assert_eq!(case.edges(), before);
+    let revisions = case.bucket_revisions();
+    case.settle();
+    assert_eq!(case.bucket_revisions(), revisions, "反复重算");
+}

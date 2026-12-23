@@ -128,7 +128,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 | 模型配置与测试 | `llm.test_needed`、`llm.test_quick`、`llm.set_tier` 可带配置名 `params.config`。`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 对应配置清单、安全输入、自托管设置。 |
 | 模型队列 | `llm.select_document` 建议单独选文档，`llm.rerun_task` 建议单独重跑任务。跳过解释有 `llm.block_configuration`、`llm.block_log`、`llm.block_structured_only`、`llm.block_rules_covered`、`llm.no_text`、`llm.block_limit`、`llm.no_rule_hits`、`llm.no_table_headers`。文档 ID 和任务仍从该任务结果取。 |
 | 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
-| 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。`extract.reextract` 由 `pipeline status`、`pipeline run`、`finding run`、`finding list`、`finding export` 在 CLI 给出：第 18.3 节的 `reextract` 不为空时带同样的说明，参数为 `project`、`rules_changed`、`missing_model_terms`、`waiting_risk`，文本另写 `extract run --stale` 命令。 |
+| 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。`extract.reextract` 由 `pipeline status`、`pipeline run`、`finding run`、`finding list`、`finding export` 在 CLI 给出：第 18.3 节的 `reextract` 不为空时带同样的说明，参数为 `project`、`rules_changed`、`missing_model_terms`、`waiting_risk`，文本另写 `extract run --stale` 命令。模型词表读不出来时改用 `extract.model_dictionary_broken`，写明先升级或整层撤销，不写重抽命令。 |
 
 ## 5. 长任务（MCP-007）
 
@@ -1292,7 +1292,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 没有任何提及的新库或升级库直接是已发布空图（`current`），未知 ID 返回 `NOT_FOUND`。存在尚未投影的提及才报告 `backfill_required`，此时列表和总览交付覆盖状态，未知详情和无法确认起点的邻域按第 15.3 节仅返回投影状态。使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。读取不装配规则集，改核对发布写路径保存的指纹证明与当前规则配置版本。旧版图无证明时先显示待更新；运行普通 `extract run` 即可校验并补记证明，不必重抽取相同输入。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。CLI 另报发布、失败、待办计数；当规则换版使待办总量未知时，不显示为零。`extract run --stale` 重抽旧指纹文档；规则版本尚混合时不报全库 `current`。
 
-规则换版期间，浏览继续展示仍有可核对资料和解析代次的上次完整发布，覆盖状态为 `pending`，并附 `graph.previous_rules` 提示。新一轮规则抽取提交后，在图谱发布前保留上一版图中仍有活资料支撑的条目，已改动的证据位置标为不可用。问答和原文定位只核对当前发布。
+规则换版期间，浏览继续展示仍有可核对资料和解析代次的上次完整发布，覆盖状态为 `pending`，并附 `graph.previous_rules` 提示。新一轮规则抽取提交后，在图谱发布前保留上一版图中仍有活资料支撑的条目，已改动的证据位置标为不可用。跨文件关系按两端资料各自的上次完整发布计算，只重抽了一端也照样保留，编号与人工决定不变；资料真正删除、转为历史或重新解析时照常撤下。问答和原文定位只核对当前发布。
 
 投影状态的 `pending` 计尚待处理的资料，`failed` 另计失败资料。回填扫描完成、没有可消费的待办且有失败资料时，状态为 `failed`，`pending` 为 0。查询继续交付可核对的图谱，覆盖仍不完整。用 `pipeline failures --segment graph` 查看原因，用 `pipeline retry --segment graph` 登记重试。
 
@@ -1498,10 +1498,10 @@ clairmap pipeline retry --segment parse --all
   - 抽取段的 `rules_changed.count` 统计已抽取、仍使用旧规则且尚待用户启动重抽的资料，包含零命中资料。每份资料只计入一个状态。
   - 图谱段的 `rules_changed` 是抽取以后规则变了、没有可发布结果的资料数，等用户启动重抽。`upstream_publication` 是在等抽取或其他资料发布的资料数。
   - 项目有模型词表时，抽取时用上词表与没用上的结果都有效，照常发布、照常报风险。没用上的不算等待，只计入下面的 `reextract`。词条变了、撤销了，或规则变过，旧结果才算 `rules_changed`。
-  - `reextract`（可选）：规则或模型词表在抽取之后变过、或没用上模型词表时，说明重抽可以改善什么。`rules_changed` 与抽取段的同名等待条件相同；`missing_model_terms` 是只差没用上词表的资料数，与 `extract status` 相同；`changed` 列出那些资料抽取以后变过的词典、规则包与规则（`id`，模型词表另有 `name`），程序自带的规则随升级变化时可省略；`waiting_risk` 是风险在等这些资料重抽的资料数，图谱还有待办或失败时为 0。没有可改善的时省略。换版以后规则证明还没补齐时，规则变过的照样写出；只差没用上词表的，跑一次 `pipeline run` 补齐证明后再写。没有模型词表的项目只会有 `rules_changed`。`pipeline run` 的结果带同一字段。CLI 另给提示 `extract.reextract`（第 4 节）；重抽做完后不再出现。
+  - `reextract`（可选）：规则或模型词表在抽取之后变过、或没用上模型词表时，说明重抽可以改善什么。`rules_changed` 与抽取段的同名等待条件相同；`missing_model_terms` 是只差没用上词表的资料数，与 `extract status` 相同；`changed` 列出那些资料抽取以后变过的词典、规则包与规则（`id`，模型词表另有 `name`），程序自带的规则随升级变化时可省略，说明文字最多写前 3 个名称，再写“等 N 项”；`waiting_risk` 是风险在等这些资料重抽的资料数，图谱还有待办或失败时为 0；`dictionary_unreadable` 只在模型词表读不出来时为 `true`，这时重抽一定失败，说明改写先升级或整层撤销。没有可改善的时省略。换版以后规则证明还没补齐时，规则变过的照样写出；只差没用上词表的，跑一次 `pipeline run` 补齐证明后再写。没有模型词表的项目只会有 `rules_changed`。`pipeline run` 的结果带同一字段。CLI 另给提示 `extract.reextract`（第 4 节）；重抽做完后不再出现。
   - `rate_per_min` 与 `eta_secs` 按本进程最近 5 分钟的完成数估算；没有样本（新开的进程、刚开始）时省略，不猜。模型段可用 LLM-009 已有的测速估算。
   - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`queued`（有可做的待办且当前没有推进者）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。界面的会话暂停由界面维护。模型队列的持久暂停用 `llm_paused` 表示。
-  - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending: true`。后台调度也用它识别可自动推进的工作，抽取任务数可以同时为零。 图谱段以 `xref_pending` 给待重算的锚点桶数，以 `xref_skipped` 分原因计数；旧项目补齐跨文件摘要时同时给 `xref_backfill: true` 和 `summary_pending: true`。只变更跨文件评分时，等待条件是 `rules_changed`，已有关系按旧规则显示；可用 `extract run --stale` 同意重算桶。
+  - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending: true`。后台调度也用它识别可自动推进的工作，抽取任务数可以同时为零。 图谱段以 `xref_pending` 给待重算的锚点桶数，以 `xref_skipped` 分原因计数；旧项目补齐跨文件摘要，或旧版程序重算过关系要再算一次时，同时给 `xref_backfill: true` 和 `summary_pending: true`。只变更跨文件评分时，等待条件是 `rules_changed`，已有关系按旧规则显示；可用 `extract run --stale` 同意重算桶。
 - **失败的记法**：每一段的失败项记“原因代码 + 固定措辞的中文说明”。原因代码是各段稳定的枚举（解析、抽取、模型沿用已有的失败原因与 `error_class`，图谱沿用 `grf_doc_projection.reason`，索引新增，至少区分 `source_unavailable`、`ir_unreadable`、`target_too_large`、`integrity`、`internal`）；说明由核心按代码取自固定文案表，不拼接资料内容、文件名、路径或底层错误文本（SEC-006、LOG-004）。数据库忙、锁等待不是失败，项留在待办里。
 - **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
 

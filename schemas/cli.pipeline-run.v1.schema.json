@@ -67,6 +67,10 @@
           },
           "type": "array"
         },
+        "dictionary_unreadable": {
+          "description": "模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。",
+          "type": "boolean"
+        },
         "missing_model_terms": {
           "description": "规则没变、只是抽取时没用上模型词表的资料数。它们照常发布，重抽后可能认出更多。",
           "format": "uint64",

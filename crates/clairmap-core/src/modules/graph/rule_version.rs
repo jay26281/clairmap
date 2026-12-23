@@ -30,6 +30,7 @@ impl ValidRules {
         self.0.is_empty()
     }
 
+    #[cfg(test)]
     pub(super) fn has_automatic(&self) -> bool {
         self.0.len() > 1
     }
@@ -221,4 +222,38 @@ pub(super) fn save_target_for_test(tx: &mut Tx<'_>, proof: &RuleProof) -> Result
 #[cfg(test)]
 pub(super) fn remove_proof_for_test(tx: &mut Tx<'_>) -> Result<(), SqlError> {
     crate::infra::db::meta_set(tx, KEY, "").map(|_| ())
+}
+
+/// 旧版程序留下的样子：主证明是自动抽取的那一份，第二份没有。
+#[cfg(test)]
+pub(super) fn keep_automatic_only_for_test(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    let automatic = extract::stored_rule_proof(AUTOMATIC_KEY, &tx.query_view())?;
+    automatic.expect("夹具须有第二份证明").save(tx, KEY)?;
+    crate::infra::db::meta_set(tx, AUTOMATIC_KEY, "").map(|_| ())
+}
+
+/// 引擎换版以后的样子：已存的抽取与发布都按旧指纹，证明还在，但对不上当前程序。
+#[cfg(test)]
+pub(super) fn age_for_test(tx: &mut Tx<'_>) -> Result<(), SqlError> {
+    let old = "0".repeat(64);
+    for key in [KEY, AUTOMATIC_KEY] {
+        let text = crate::infra::db::meta_get(&tx.query_view(), key)?.unwrap_or_default();
+        if text.is_empty() {
+            continue;
+        }
+        let mut proof: serde_json::Value = serde_json::from_str(&text).unwrap();
+        proof["fingerprint"] = old.as_str().into();
+        proof["global"] = old.as_str().into();
+        crate::infra::db::meta_set(tx, key, &proof.to_string())?;
+    }
+    for sql in [
+        // xtask-allow(R1): 测试造旧版引擎留下的抽取状态
+        "UPDATE ext_doc_state SET ruleset_fp=?1",
+        "UPDATE grf_doc_projection SET published_ruleset=?1,
+         published_input=json_set(published_input,'$.ruleset_fp',?1) WHERE state='current'",
+        "UPDATE grf_projection_state SET target_input=?1",
+    ] {
+        tx.execute(sql, &[old.as_str().into()])?;
+    }
+    Ok(())
 }

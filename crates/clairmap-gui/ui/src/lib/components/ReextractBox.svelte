@@ -7,7 +7,8 @@
   import { app, available, hasArg, projectArchived, startExtract } from "../state.svelte";
   import SafeText from "./SafeText.svelte";
 
-  const text = $derived(reextractText(currentStatus()?.reextract));
+  const hint = $derived(currentStatus()?.reextract);
+  const text = $derived(reextractText(hint));
   const runnable = $derived(available("extract.run") && hasArg("extract.run", "stale"));
 
   function restale(): void {
@@ -18,7 +19,9 @@
 {#if text !== ""}
   <div class="box notice">
     <div><SafeText value={text} mode="content" /></div>
-    {#if runnable}
+    {#if hint?.dictionary_unreadable}
+      <!-- 现在重抽一定失败，只写说明。 -->
+    {:else if runnable}
       <div class="row">
         <button type="button" disabled={app.job !== null || projectArchived()} onclick={restale}>{t("rules.stale.run")}</button>
       </div>

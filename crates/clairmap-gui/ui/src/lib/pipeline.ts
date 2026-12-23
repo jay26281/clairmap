@@ -63,7 +63,12 @@ export interface ReextractHint {
   /** 变过的词典与规则：ID 是用户自己起的，只经 SafeText 显示；模型词表另有中文名。 */
   changed?: { id: string; name?: string }[];
   waiting_risk: number;
+  /** 模型词表读不出来，现在重抽一定失败。 */
+  dictionary_unreadable?: boolean;
 }
+
+/** 提示里最多列出的名称数，多的只写总数；与命令行一致。 */
+const MAX_REEXTRACT_NAMES = 3;
 
 /** 重抽提示的一句话（gui.md 第 6.16 节），各部分只在份数不为 0 时写；没有可写的为空。 */
 export function reextractText(hint: ReextractHint | undefined): string {
@@ -73,13 +78,17 @@ export function reextractText(hint: ReextractHint | undefined): string {
   const count = (value: number): string => value.toLocaleString();
   const parts: string[] = [];
   if (hint.rules_changed > 0) {
-    const names = (hint.changed ?? []).map((source) => source.name ?? source.id).join("、");
+    const changed = hint.changed ?? [];
+    const listed = changed.slice(0, MAX_REEXTRACT_NAMES).map((source) => source.name ?? source.id).join("、");
+    const names = changed.length > MAX_REEXTRACT_NAMES ? t("reextract.more", { names: listed, count: changed.length }) : listed;
     parts.push(t("reextract.changed", { names: names === "" ? t("reextract.rules") : names, count: count(hint.rules_changed) }));
     if (hint.waiting_risk > 0) {
       parts.push(t("reextract.waiting", { count: count(hint.waiting_risk) }));
     }
   }
-  if (hint.missing_model_terms > 0) {
+  if (hint.dictionary_unreadable) {
+    parts.push(t("reextract.unreadable"));
+  } else if (hint.missing_model_terms > 0) {
     parts.push(t("reextract.missing", { count: count(hint.missing_model_terms) }));
   }
   return parts.join("");

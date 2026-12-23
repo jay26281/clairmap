@@ -160,6 +160,19 @@ describe("重抽提示", () => {
   it("找不到是哪一份时写规则", () => {
     expect(reextractText({ rules_changed: 5, missing_model_terms: 0, waiting_risk: 0 })).toBe("规则变过，5 份资料要重抽。");
   });
+
+  it("名称只列前三个", () => {
+    const changed = (count: number) => Array.from({ length: count }, (_, n) => ({ id: `example.d${n + 1}` }));
+    const text = (count: number) => reextractText({ rules_changed: 1, missing_model_terms: 0, changed: changed(count), waiting_risk: 0 });
+    expect(text(3)).toBe("example.d1、example.d2、example.d3变过，1 份资料要重抽。");
+    expect(text(5)).toBe("example.d1、example.d2、example.d3等 5 项变过，1 份资料要重抽。");
+  });
+
+  it("词表读不出来时不叫人重抽", () => {
+    expect(reextractText({ rules_changed: 1, missing_model_terms: 3, waiting_risk: 0, dictionary_unreadable: true })).toBe(
+      "规则变过，1 份资料要重抽。模型词表读不出来，现在不能重抽。由更新的程序写入时先升级；确认损坏时整层撤销词表，再重新收集。",
+    );
+  });
 });
 
 describe("后台推进的节奏", () => {

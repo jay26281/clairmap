@@ -46,6 +46,7 @@ fn waiting(
     items: &[WaitCount],
     reextract: Option<&ReextractHint>,
 ) {
+    let unreadable = reextract.is_some_and(|hint| hint.dictionary_unreadable);
     for item in items {
         let (description, advice) = match item.condition {
             WaitCondition::AwaitingPassword => ("等待口令", "clairmap password add"),
@@ -58,6 +59,9 @@ fn waiting(
                 ("风险规则已变，等待确认重算", "clairmap finding run --stale")
             }
             WaitCondition::BackfillRequired => ("等待确认回填", "clairmap extract run --all"),
+            WaitCondition::RulesChanged if unreadable => {
+                ("规则已变，模型词表读不出来，不能重抽", "clairmap doctor")
+            }
             WaitCondition::RulesChanged => {
                 ("规则已变，等待确认重抽", "clairmap extract run --stale")
             }
@@ -65,7 +69,12 @@ fn waiting(
                 if segment == PipelineSegment::Risk
                     && reextract.is_some_and(|hint| hint.waiting_risk != 0) =>
             {
-                ("等待有关联的旧资料重抽", "clairmap extract run --stale")
+                let command = if unreadable {
+                    "clairmap doctor"
+                } else {
+                    "clairmap extract run --stale"
+                };
+                ("等待有关联的旧资料重抽", command)
             }
             WaitCondition::UpstreamPublication => {
                 ("等待抽取或图谱重新发布", "clairmap pipeline status")
@@ -208,11 +217,12 @@ mod tests {
     // REQ: PLT-019
     #[test]
     fn plt_019_risk_wait_says_when_reextraction_is_what_it_waits_for() {
-        let render = |segment, waiting_risk| {
+        let render_with = |segment, waiting_risk, dictionary_unreadable| {
             let mut out = String::new();
             let hint = ReextractHint {
                 rules_changed: 1,
                 waiting_risk,
+                dictionary_unreadable,
                 ..Default::default()
             };
             let wait = WaitCount {
@@ -222,6 +232,11 @@ mod tests {
             waiting(&mut out, segment, &[wait], Some(&hint));
             out
         };
+        let render = |segment, waiting_risk| render_with(segment, waiting_risk, false);
+        assert_eq!(
+            render_with(PipelineSegment::Risk, 1, true),
+            "  等待有关联的旧资料重抽 1 项 · clairmap doctor\n"
+        );
         assert_eq!(
             render(PipelineSegment::Risk, 1),
             "  等待有关联的旧资料重抽 1 项 · clairmap extract run --stale\n"
