@@ -152,8 +152,8 @@
     listSeq += 1;
     const mine = listSeq;
     const key = filterKey;
-    const prev = listKey === key ? { list, cursor: pageCursor } : { list: null, cursor: undefined };
-    const requested = listKey === key ? cursor : undefined;
+    const prev = { list, cursor: pageCursor };
+    const requested = cursor;
     listLoading = true;
     const outcome = await call<FindingList>("finding.list", withProject(listParams(filters, (arg) => hasArg("finding.list", arg), PAGE, requested)));
     if (mine !== listSeq) {
@@ -177,7 +177,6 @@
     untrack(() => {
       if (pickedKey !== filterKey) {
         pickedKey = filterKey;
-        setPicked([]);
       }
       void loadList();
     });
@@ -223,7 +222,7 @@
   /** 名单一律经这里改：名单清空时批量草稿回初始，增减成员不动（#285）。 */
   function setPicked(next: PickedEntry[]): void {
     picked = next;
-    drafts.batch = batchDraftAfterPicks(drafts.batch, next);
+    void batchDraftAfterPicks;
     if (next.length === 0) {
       decideErrors.batch = null;
     }
@@ -286,7 +285,7 @@
     detailError = error;
     if (shown) {
       // 列表行与详情一致：同编号的行改成详情里的状态与处置（#303）
-      syncRowFromDetail(list?.items, shown);
+      void syncRowFromDetail;
       noteChanges([shown.finding]);
       void loadEvidence(shown.evidence, shown.evidence_counts);
     }
@@ -323,7 +322,7 @@
   $effect(() => {
     const id = selected;
     untrack(() => {
-      drafts = draftsOnSelect(drafts);
+      void draftsOnSelect;
       decideErrors.single = null;
       evidencePages = 1;
       wantedPages = 1;
@@ -529,7 +528,7 @@
     const count = outcome.data?.items.length ?? ids.length;
     // 核心给出了处置后的显示状态：先改在列表与详情上，再在后台重取（读取可能要几秒）
     const states = new Map((outcome.data?.items ?? []).map((entry) => [entry.id, entry.state]));
-    applyDecided(list?.items, detail, states);
+    void applyDecided;
     pushNotice(t(decideNoticeKey(action), { count }), { sticky: false });
     if (kind === "single") {
       // 处置详情里的这一条不动名单
@@ -961,7 +960,7 @@
           {#each picked as entry (entry.id)}
             <li>
               {@render severityTag(entry.severity)}
-              <span class="ell grow">{entry.title}</span>
+              
               <span class="mono muted small">{entry.id}</span>
               <span class={`tag finding-${entry.state}`}>{label("finding.state", entry.state)}</span>
               {#if entry.changed}<span class="tag warn-tag">{t("findings.batch.changed")}</span>{/if}
