@@ -122,6 +122,7 @@ pub(crate) fn set_visibility(
     Ok(())
 }
 
+/// 注销的同一事务里清空用户指定的读法：以后再导入按新的请求算（D201）。
 pub(crate) fn set_deleted(tx: &mut Tx<'_>, document: &str, deleted: bool) -> Result<(), SqlError> {
     let client = tx.client_id().to_owned();
     tx.execute(
@@ -133,6 +134,12 @@ pub(crate) fn set_deleted(tx: &mut Tx<'_>, document: &str, deleted: bool) -> Res
             client.as_str().into(),
         ],
     )?;
+    if deleted && crate::infra::db::has_migration(&tx.query_view(), "ing", 5)? {
+        tx.execute(
+            "UPDATE ing_document SET read_as=NULL WHERE document_id=?1",
+            &[document.into()],
+        )?;
+    }
     Ok(())
 }
 

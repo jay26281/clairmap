@@ -18,7 +18,7 @@ use crate::infra::db::{Query, Row, SqlError, Tx, enum_text, hex_lower, parse_enu
 use crate::infra::ids::HmacIds;
 use crate::modules::extract::{self, GraphMention};
 
-const MAX_DOCUMENT_MENTIONS: usize = 20_000;
+const MAX_DOCUMENT_MENTIONS: usize = extract::MAX_MENTIONS as usize;
 const MAX_AFFECTED: usize = 40_000;
 /// 本资料自己的支持与人工决定的见证。别的资料里同一个值有多少处不计在内：
 /// 那是全项目的数，计进来会让一份很小的资料因为别人而发布不了。

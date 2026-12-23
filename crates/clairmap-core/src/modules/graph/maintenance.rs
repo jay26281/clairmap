@@ -1520,7 +1520,8 @@ pub(super) fn xref_backfill_complete(tx: &mut Tx<'_>) -> Result<(), SqlError> {
     Ok(())
 }
 
-const FAILED_PROJECTION: &str = "'partial_parse','truncated_extraction','budget_exceeded','failed'";
+pub(super) const FAILED_PROJECTION: &str =
+    "'partial_parse','truncated_extraction','budget_exceeded','failed'";
 
 /// 当作失败的原因。还没自动重来过的旧超限失败算待办，不算失败。
 fn failed_projection(view: &Query<'_>) -> Result<&'static str, SqlError> {

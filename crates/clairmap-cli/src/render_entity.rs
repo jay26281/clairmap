@@ -6,6 +6,7 @@ use clairmap_contracts::entity::{
     EntityAliasValue, EntityDecisionOperation, EntityDecisionResult, EntityDecisionWarning,
     EntityIdentityKind, EntityList, EntitySelection, EntitySelectionState, EntityShow, EntityStats,
     EntitySummary, GraphEvidence, ProjectionReason, ProjectionState, ProjectionStatus,
+    SelectionInactiveReason,
 };
 use clairmap_contracts::ontology::{Source, Status};
 use clairmap_core::text::safe_display;
@@ -85,6 +86,9 @@ fn render_selection(data: &Value) -> Option<String> {
         safe_display(&result.mention_id),
         selection_state_label(result.state)
     );
+    if result.inactive_reason == Some(SelectionInactiveReason::ReadAsChanged) {
+        out.push_str("读法已变更，原位置选择已失效；请对当前的提及重新选择\n");
+    }
     if let Some(entity_type) = result.selected_type {
         let _ = writeln!(out, "选择的类型：{}", entity_type.name_zh());
     }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ingest::{DuplicatePolicy, ImportReport};
+use crate::ingest::{DuplicatePolicy, ImportReport, ReadAs};
 use crate::pipeline::{PipelineStatus, PipelineUntil};
 
 /// 本机文件里的 MCP 授权设置。
@@ -67,6 +67,8 @@ pub struct McpUpload {
     pub until: Option<PipelineUntil>,
     #[serde(default)]
     pub no_ocr: bool,
+    /// 提交的 `.txt` 或无扩展名文件怎样读，规则同 `import`（D201）。
+    pub read_as: Option<ReadAs>,
 }
 
 /// 已受理的导入。

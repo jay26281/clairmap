@@ -265,6 +265,30 @@ pub(crate) fn first_provenance(
     )
 }
 
+/// 多份文档各自首条出处的文件名（与 [`first_provenance`] 同一条）：（文档，文件名）。没有出处、首条没有文件名的不在结果里。
+pub(crate) fn first_file_names(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<Vec<(String, String)>, SqlError> {
+    let mut out = Vec::new();
+    for chunk in documents.chunks(500) {
+        let keys = serde_json::to_string(chunk).map_err(|_| SqlError::row_shape(0))?;
+        out.extend(view.query_all(
+            &format!(
+                "SELECT document_id, file_name FROM (\
+                   SELECT p.document_id, p.file_name, row_number() OVER (\
+                     PARTITION BY p.document_id {FIRST_ORDER}) AS nth \
+                   FROM json_each(?1) j CROSS JOIN ing_provenance p ON p.document_id = j.value \
+                   WHERE p.deleted = 0) \
+                 WHERE nth = 1 AND file_name IS NOT NULL"
+            ),
+            &[keys.as_str().into()],
+            |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+        )?);
+    }
+    Ok(out)
+}
+
 /// 一份文档的全部出处，按“首次出现”的顺序分页。
 pub(crate) fn list_provenance(
     view: &Query<'_>,
