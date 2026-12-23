@@ -18,7 +18,6 @@ use clairmap_contracts::rulepack::RelaxLevel;
 
 use super::draft::{Draft, MentionKey, Neighbors, PendingKey, Role, ScopeChoice, is_scoped};
 use super::matching::{TagHit, UnitRun};
-use super::sql_comment::Comments;
 use super::structure::{ConfigField, Field, Tables};
 use super::util::{external_ref_kind_name, key_prefix};
 use super::{
@@ -158,8 +157,6 @@ pub struct ExtractSession<'r> {
     pub(crate) only: Option<Vec<bool>>,
     /// 会话缓冲：处理过的块留在前面（给外部引用找目标），没处理的单元在末尾。
     pub(crate) buffer: Vec<FedBlock>,
-    /// 这一单元里查过 SQL 注释行的块，按块序号记。
-    pub(super) sql_comments: HashMap<u32, Comments>,
     /// `buffer[..processed_until]` 已经处理过。
     processed_until: usize,
     /// 处理过的块文本已经留了多少字节（超过 `retain_bytes` 就压缩）。
@@ -217,7 +214,6 @@ impl<'r> ExtractSession<'r> {
             block_ids: HashMap::new(),
             id_order: VecDeque::new(),
             open: None,
-            sql_comments: HashMap::new(),
             mentions: Vec::new(),
             index: HashMap::new(),
             stats: ExtractStats::default(),

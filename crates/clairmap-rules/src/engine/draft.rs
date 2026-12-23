@@ -17,22 +17,17 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::LazyLock;
 
 use clairmap_contracts::common::Span;
 use clairmap_contracts::ir::{BlockKind, TextOrigin};
 use clairmap_contracts::ontology::CANON_VERSION;
 use clairmap_contracts::ontology::{AttributePair, EntityType, MentionPart};
 use clairmap_contracts::rulepack::RelaxLevel;
-use regex::Regex;
 
 use super::rule::EXAMPLE_CONFIDENCE_CAP;
 use super::session::{FedBlock, Stop};
-use super::sql_comment::{Comments, is_sql_code};
 use super::support;
-use super::util::{
-    floor_char_boundary, hidden_reason_name, key_last_segment, key_prefix, line_range,
-};
+use super::util::{hidden_reason_name, key_last_segment, key_prefix, line_range};
 use super::{CandidateMention, EXTERNAL_REF_RULE, ExtractError, ExtractSession};
 use crate::canon::{self, CanonError, Scope};
 use crate::ids::mention_id;
@@ -878,8 +873,6 @@ impl ExtractSession<'_> {
                 self.emit_draft(draft)?;
             }
         }
-        // 只在这一单元里复用。
-        self.sql_comments.clear();
         Ok(())
     }
 
@@ -950,17 +943,13 @@ impl ExtractSession<'_> {
                 attribute.name == "credential_kind" && attribute.value == "password"
             })
         {
-            let sql_noise = is_sql_code(&block.kind)
+            let hash = is_sql_code(&block.kind)
                 && draft.parts.is_empty()
-                && (commented_login(
-                    self.sql_comments.entry(block.seq).or_default(),
-                    text,
-                    draft.span,
-                ) || sql_password_hash(
+                && sql_password_hash(
                     &text[line_start..line_end],
                     draft.span.start as usize - line_start..draft.span.end as usize - line_start,
-                ));
-            if sql_noise
+                );
+            if hash
                 || text
                     .get(line_start..draft.span.start as usize)
                     .is_some_and(code_password_example)
@@ -1423,16 +1412,6 @@ impl ExtractSession<'_> {
     }
 }
 
-// 注释内的登录语句示例不产出配置口令；“初始口令统一为…”一类说明仍按披露抽取。
-static COMMENTED_LOGIN_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i-u:(?:^|;)[ \t]*(?:(?:--|/\*|#|\*)[ \t]*)?(?:CREATE|ALTER)[ \t]+LOGIN[ \t]+)",
-        r#"(?:[A-Za-z_][A-Za-z0-9_$#]{0,127}|\[(?:[^\]\r\n]|\]\]){1,128}\]|"[^"\r\n]{1,128}")"#,
-        r#"(?i-u:[ \t]+WITH[ \t]+PASSWORD[ \t]*=[ \t]*['"]?\z)"#,
-    ))
-    .expect("被注释的 SQL 登录语句口令赋值")
-});
-
 fn ends_with_sql_words(text: &str, words: &[&str]) -> bool {
     let mut tokens = text.split_ascii_whitespace().rev();
     words.iter().rev().all(|word| {
@@ -1442,58 +1421,8 @@ fn ends_with_sql_words(text: &str, words: &[&str]) -> bool {
     })
 }
 
-/// 口令是不是一条注释掉的登录语句里的：整行注释，或者整段 `/* … */` 就在这一行。
-/// 一行里可以有上万条这样的语句，每一步都只看口令前面的这一条，整行的扫描由 `comments` 记着。
-fn commented_login(comments: &mut Comments, text: &str, span: Span) -> bool {
-    let (start, end) = (span.start as usize, span.end as usize);
-    // 先认语句再判注释：绝大多数口令前面不是登录语句。
-    let Some(name_end) = login_name_end(text, start) else {
-        return false;
-    };
-    let Some(from) = comments.commented_line(text, start..end) else {
-        return false;
-    };
-    let window = login_window(text, from, name_end);
-    comments.count(start - window);
-    // `^` 认的是 `from`，只从 `window` 起找。
-    text.get(from..start)
-        .is_some_and(|prefix| COMMENTED_LOGIN_PASSWORD.is_match_at(prefix, window - from))
-}
-
-/// `text[..value]` 以 `WITH PASSWORD =`（后面可带一个引号）结尾时，返回 `WITH` 前面那个名字的终点。
-fn login_name_end(text: &str, value: usize) -> Option<usize> {
-    fn blank_before(text: &str) -> Option<&str> {
-        let trimmed = text.trim_end_matches([' ', '\t']);
-        (trimmed.len() < text.len()).then_some(trimmed)
-    }
-    fn word_before<'a>(text: &'a str, word: &str) -> Option<&'a str> {
-        let at = text.len().checked_sub(word.len())?;
-        text.get(at..)?
-            .eq_ignore_ascii_case(word)
-            .then(|| &text[..at])
-    }
-    let head = text.get(..value)?;
-    let head = head.strip_suffix(['\'', '"']).unwrap_or(head);
-    let head = head
-        .trim_end_matches([' ', '\t'])
-        .strip_suffix('=')?
-        .trim_end_matches([' ', '\t']);
-    let head = blank_before(word_before(head, "PASSWORD")?)?;
-    Some(blank_before(word_before(head, "WITH")?)?.len())
-}
-
-/// [`COMMENTED_LOGIN_PASSWORD`] 的匹配最早从哪里开始：名字最多 128 个字符（520 字节以内），
-/// 名字前面除空白外最多是 `;--CREATELOGIN` 这 14 个字节。
-fn login_window(text: &str, from: usize, name_end: usize) -> usize {
-    let mut at = name_end.saturating_sub(520).max(from);
-    let mut left = 16;
-    while at > from && left > 0 {
-        at -= 1;
-        if !matches!(text.as_bytes()[at], b' ' | b'\t') {
-            left -= 1;
-        }
-    }
-    floor_char_boundary(text, at)
+fn is_sql_code(kind: &BlockKind) -> bool {
+    matches!(kind, BlockKind::Code { language: Some(language) } if language == "sql")
 }
 
 /// SQL 语句里的哈希限定词与完整字面量。通用规则可能只捕获到 0x 哈希的前缀。
@@ -1748,78 +1677,6 @@ mod tests {
         assert!(is_maskable(EntityType::Phone) && !is_maskable(EntityType::Email));
         assert!(is_scoped(EntityType::Account) && !is_scoped(EntityType::Ip));
         assert!(is_key_type(EntityType::PrivateKey) && !is_key_type(EntityType::AccessKey));
-    }
-
-    /// 语句里每个引号后的值当口令，逐个过 `commented_login`，返回（认成注释的个数，扫过的字节数）。
-    fn commented_logins(text: &str) -> (usize, usize) {
-        let mut comments = Comments::default();
-        let found = text
-            .match_indices("'abcd1'")
-            .filter(|(at, _)| {
-                let start = u32::try_from(at + 1).expect("测试文本很短");
-                let span = Span {
-                    start,
-                    end: start + 5,
-                };
-                commented_login(&mut comments, text, span)
-            })
-            .count();
-        (found, comments.scanned)
-    }
-
-    /// 一行里上万条语句：扫过的字节数随行长线性增长。
-    #[test]
-    fn ext_008_sql_commented_logins_on_one_long_line_are_scanned_once() {
-        let statement = "CREATE LOGIN a WITH PASSWORD = 'abcd1'; ";
-        for (head, tail) in [("-- ", ""), ("/* ", "*/"), ("/* ", ""), ("", "")] {
-            let text = format!("{head}{}{tail}", statement.repeat(5000));
-            let (found, scanned) = commented_logins(&text);
-            let commented = head == "-- " || tail == "*/";
-            assert_eq!(found, if commented { 5000 } else { 0 }, "{head:?}{tail:?}");
-            // 整行、整段各扫几遍，另加每个口令前面的一条语句。
-            assert!(
-                scanned <= 8 * text.len() + 5000 * 800,
-                "{head:?}{tail:?}：扫了 {scanned}"
-            );
-        }
-    }
-
-    /// 只看口令前面一小段，结果要和整段都交给正则相同。
-    #[test]
-    fn ext_008_sql_login_statement_window_matches_the_whole_prefix() {
-        let long_blank = " ".repeat(3000);
-        let long_name = format!("[{}]", "名".repeat(128));
-        let too_long = format!("[{}]", "名".repeat(129));
-        let brackets = format!("[{}]", "]]".repeat(128));
-        let names = [
-            "a",
-            "[my login]",
-            "\"x;y\"",
-            &long_name,
-            &too_long,
-            &brackets,
-        ];
-        let heads = ["", "-- ", "/* ", "x; ", "x;-- ", "# ", " * ", "x ", "-- x "];
-        let gaps = [" ", "\t  ", &long_blank, ""];
-        let mut matched = 0;
-        for head in heads {
-            for name in names {
-                for gap in gaps {
-                    let text = format!(
-                        "{}; {head}{gap}CREATE{gap}LOGIN {name}{gap}WITH PASSWORD{gap}={gap}'",
-                        "y".repeat(700)
-                    );
-                    let whole = COMMENTED_LOGIN_PASSWORD.is_match(&text);
-                    let windowed = login_name_end(&text, text.len()).is_some_and(|name_end| {
-                        let window = login_window(&text, 0, name_end);
-                        COMMENTED_LOGIN_PASSWORD.is_match_at(&text, window)
-                    });
-                    assert_eq!(windowed, whole, "{head:?} {name:.20} {:?}", gap.len());
-                    matched += usize::from(whole);
-                }
-            }
-        }
-        assert!(matched > 50, "要能比到匹配上的情况：{matched}");
     }
 
     #[test]

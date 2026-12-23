@@ -290,31 +290,25 @@ fn ext_008_sql_candidate_keeps_mysql_hash_only() {
 
 const COMMENTED_LOGIN: &str = "CREATE LOGIN report_reader WITH PASSWORD = 'Vut!93abc';";
 
+/// 注释里的 `CREATE LOGIN` 示例由原有通用规则认，和改动前一样照报。
 #[test]
-fn ext_008_sql_candidate_ignores_line_commented_login() {
-    let sql = format!("-- {COMMENTED_LOGIN}\n");
-    let Some(mentions) = import_code_mentions("line-comment.sql", &sql) else {
-        return;
-    };
-    assert_eq!(by_type(items(&mentions), "credential").len(), 0);
-}
-
-#[test]
-fn ext_008_sql_candidate_ignores_inline_block_commented_login() {
-    let sql = format!("/* {COMMENTED_LOGIN} */\n");
-    let Some(mentions) = import_code_mentions("inline-block-comment.sql", &sql) else {
-        return;
-    };
-    assert_eq!(by_type(items(&mentions), "credential").len(), 0);
-}
-
-#[test]
-fn ext_008_sql_candidate_keeps_multiline_block_commented_login() {
-    let sql = format!("/*\n{COMMENTED_LOGIN}\n*/\n");
-    let Some(mentions) = import_code_mentions("multiline-block-comment.sql", &sql) else {
-        return;
-    };
-    assert_eq!(by_type(items(&mentions), "credential").len(), 1);
+fn ext_008_sql_candidate_reports_commented_login() {
+    for (name, sql) in [
+        ("line-comment.sql", format!("-- {COMMENTED_LOGIN}\n")),
+        (
+            "inline-block-comment.sql",
+            format!("/* {COMMENTED_LOGIN} */\n"),
+        ),
+        (
+            "multiline-block-comment.sql",
+            format!("/*\n{COMMENTED_LOGIN}\n*/\n"),
+        ),
+    ] {
+        let Some(mentions) = import_code_mentions(name, &sql) else {
+            return;
+        };
+        assert_eq!(by_type(items(&mentions), "credential").len(), 1, "{name}");
+    }
 }
 
 #[test]
