@@ -98,6 +98,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         };
         let upstream = work.waiting_document_count();
         let stale_findings = store::stale(view, self.fingerprint)?;
+        let unpublished = super::unpublished::hint(view, self.project)?;
+        let oversized = unpublished.as_ref().is_some_and(|hint| hint.tables != 0);
         let risk = if due || failed != 0 {
             RiskCoverage::Pending
         } else {
@@ -112,6 +114,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 RiskCoverage::BackfillRequired
             } else if stale_findings != 0 {
                 RiskCoverage::RulesChanged
+            } else if oversized {
+                RiskCoverage::Pending
             } else {
                 RiskCoverage::Current
             }
@@ -122,6 +126,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             pending_documents: work.ready_documents,
             waiting_upstream: (upstream != 0).then_some(upstream),
             stale_findings,
+            unpublished,
         })
     }
 

@@ -491,6 +491,24 @@ pub(super) fn upstream_waits(
     )
 }
 
+/// 记录着在等这些资料发布的待分析资料。新来的资料还没登记风险输入，只在这里查得到。
+pub(super) fn documents_waiting_on(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<Vec<String>, SqlError> {
+    if !crate::infra::db::has_migration(view, "rsk", 8)? {
+        return Ok(Vec::new());
+    }
+    let documents = encode(&documents)?;
+    view.query_all(
+        "SELECT scope_id FROM rsk_pending
+         WHERE kind='document' AND error_class IS NULL AND upstream_wait IS NOT NULL
+           AND json_extract(upstream_wait,'$.document') IN (SELECT value FROM json_each(?1))",
+        &[documents.as_str().into()],
+        |row| row.get_text(0),
+    )
+}
+
 pub(super) fn failed_queue(
     view: &Query<'_>,
 ) -> Result<Vec<crate::infra::jobs::FailureRow>, SqlError> {

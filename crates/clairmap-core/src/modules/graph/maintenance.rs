@@ -1601,7 +1601,8 @@ pub(super) fn xref_backfill_complete(tx: &mut Tx<'_>) -> Result<(), SqlError> {
     Ok(())
 }
 
-const FAILED_PROJECTION: &str = "'partial_parse','truncated_extraction','budget_exceeded','failed'";
+pub(super) const FAILED_PROJECTION: &str =
+    "'partial_parse','truncated_extraction','budget_exceeded','failed'";
 
 fn queued_and_failed(
     view: &Query<'_>,

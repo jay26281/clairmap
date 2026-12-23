@@ -99,7 +99,9 @@ pub(crate) fn upsert_item(tx: &mut Tx<'_>, item: &NewItem<'_>) -> Result<(), Sql
          ON CONFLICT(batch_id, item_key) DO UPDATE SET seq = excluded.seq, entry = excluded.entry, \
          status = excluded.status, reason = excluded.reason, provenance_id = excluded.provenance_id, \
          document_id = excluded.document_id, path = excluded.path, path_raw = excluded.path_raw, \
-         size = excluded.size, finished_ms = excluded.finished_ms",
+         size = excluded.size, finished_ms = excluded.finished_ms, \
+         read_as_outcome = CASE WHEN document_id IS excluded.document_id THEN read_as_outcome END, \
+         read_as_task_id = CASE WHEN document_id IS excluded.document_id THEN read_as_task_id END",
         &[
             Param::from(item.batch_id),
             Param::from(item.item_key),

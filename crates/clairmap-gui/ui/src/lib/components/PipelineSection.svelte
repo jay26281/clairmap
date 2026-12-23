@@ -25,6 +25,7 @@
   import Icon from "./Icon.svelte";
   import ReextractBox from "./ReextractBox.svelte";
   import SafeText from "./SafeText.svelte";
+  import UnpublishedBox from "./UnpublishedBox.svelte";
   import type { Failure } from "../graph-source";
 
   let { source }: { source: PipelineSource } = $props();
@@ -172,6 +173,7 @@
   {/if}
 </div>
 <div class="muted small">{t("pipeline.pause.session")}</div>
+<UnpublishedBox />
 <ReextractBox />
 
 {#if status}

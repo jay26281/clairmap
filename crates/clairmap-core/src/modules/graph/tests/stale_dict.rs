@@ -1158,3 +1158,27 @@ fn plt_019_trace_status_time_for_100k_documents() {
     });
     measure("规则变过，证明补齐");
 }
+
+/// 有资料图谱放不下、又有资料等重抽时，两条说明各说各的：停住的风险只算到放不下的头上，不重复计。
+#[test]
+fn plt_019_reextract_and_unpublished_hints_do_not_claim_the_same_wait() {
+    let case = Case::new();
+    let first = case.add(1);
+    case.add(2);
+    case.pipeline();
+    case.run(
+        "rule.disable",
+        json!({"target": "clairmap.network/net.ipv4-private"}),
+    );
+    case.pipeline();
+    crate::modules::graph::stage_republication_budget_failure(&case.p.session, &first);
+    for name in ["pipeline.status", "pipeline.run"] {
+        case.engine.take_advice();
+        let data = case.run(name, json!({}));
+        assert_eq!(data["unpublished"]["total"], 1, "{name} {data}");
+        assert_eq!(data["reextract"]["rules_changed"], 2, "{name} {data}");
+        assert_eq!(data["reextract"]["waiting_risk"], 0, "{name} {data}");
+        let advice = case.engine.take_advice();
+        assert!(advice.iter().any(|row| row.code == "extract.reextract"));
+    }
+}

@@ -7,6 +7,7 @@
   import Icon from "../lib/components/Icon.svelte";
   import ReextractBox from "../lib/components/ReextractBox.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
+  import UnpublishedBox from "../lib/components/UnpublishedBox.svelte";
   import type { DocDetail, DocLocate } from "../lib/commands";
   import { confidenceText } from "../lib/confidence";
   import {
@@ -631,7 +632,7 @@
         <div>{coverage.risk === "rules_changed" ? t("findings.coverage.rules_changed", { count: coverage.stale_findings }) : t("findings.coverage.stale", { count: coverage.stale_findings })}</div>
         {#if runStale}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("stale")}>{running ? t("findings.run.busy") : t("findings.run.stale")}</button></div>{/if}
       </div>
-    {:else if coverage.risk === "pending"}
+    {:else if coverage.risk === "pending" && (coverage.pending_documents > 0 || !coverage.unpublished)}
       <!-- 停下、让开或没做完之后核心记成 pending；后台不做风险分析时没人会接着做，所以不在跑时总给“继续”（BUG-11）。 -->
       <div class="box notice">
         <div>
@@ -641,6 +642,7 @@
         {#if runResume && resumeOffered(coverage, running)}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("resume")}>{t("findings.run.resume")}</button></div>{/if}
       </div>
     {/if}
+    <UnpublishedBox />
     <ReextractBox />
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
