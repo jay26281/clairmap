@@ -438,9 +438,7 @@ fn ers_005_mcp_relation_read_carries_reassigned_entity_notice() {
         json!({"project":project,"entity":successor}),
     );
     let notice = result["content"][1]["text"].as_str().unwrap();
-    assert!(notice.contains(&format!(
-        "编号 {successor} 涉及拆分，划入的支持都在当前这一方。"
-    )));
+    assert!(notice.contains(&format!("编号 {successor} 涉及拆分，支持都在当前这一方。")));
     client.finish();
 }
 

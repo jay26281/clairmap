@@ -24,6 +24,14 @@ use crate::modules::{extract, ingest, parse};
 pub(crate) const REASSIGNED_ID_ADVICE: &str = "entity.split_reassigned_id";
 
 #[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Withdrawn {
+    /// 注销的是划入的资料，不是拆分时引用的其他资料。
+    pub received: bool,
+    /// 划入的支持里仍有效的，现在归哪些编号。
+    pub remaining: BTreeSet<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SplitId {
     pub requested: String,
     pub current: Option<String>,
@@ -31,6 +39,8 @@ pub(crate) struct SplitId {
     pub moved_count: usize,
     pub retained: bool,
     pub redirected: bool,
+    /// 拆分因资料注销而不再生效。
+    pub withdrawn: Option<Withdrawn>,
     retains_number: bool,
 }
 
@@ -135,6 +145,37 @@ fn received_slots(replay: &Replay, id: &str) -> Option<Vec<SupportSlot>> {
     Some(slots.into_iter().collect())
 }
 
+/// 拆分决定待定时，只有查实引用的资料已注销才说明原因。
+fn withdrawn(view: &Query<'_>, replay: &Replay, id: &str) -> Result<Option<Withdrawn>, Error> {
+    let Some(pending) = replay.pending_splits.get(id) else {
+        return Ok(None);
+    };
+    let any_deleted = |documents: &BTreeSet<String>| -> Result<bool, Error> {
+        for document in documents {
+            if ingest::document_visibility(view, document)?
+                == Some(ingest::DocumentVisibility::Deleted)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let received = any_deleted(&pending.received)?;
+    if !received && !any_deleted(&pending.others)? {
+        return Ok(None);
+    }
+    let mut remaining = BTreeSet::new();
+    for row in supports_for_slots(view, &pending.slots)?.unwrap_or_default() {
+        if active_support(view, replay, &row)? {
+            remaining.insert(row.effective);
+        }
+    }
+    Ok(Some(Withdrawn {
+        received,
+        remaining,
+    }))
+}
+
 pub(super) fn classify(
     view: &Query<'_>,
     ids: &HmacIds,
@@ -164,6 +205,7 @@ pub(super) fn classify(
         moved_count,
         retained: false,
         redirected: false,
+        withdrawn: withdrawn(view, replay, id)?,
         retains_number: root == Some(id),
     };
 
@@ -220,11 +262,10 @@ pub(super) fn classify(
     let complete = !present.is_empty()
         && required.is_none_or(|slots| slots.iter().all(|slot| present.contains(slot)));
     // 没有登记或划入过支持的编号，不能凭现有支持认定没换指向。
-    state.retained = required.is_some()
-        && state.current.is_some()
-        && complete
-        && stayed
-        && state.former.is_empty();
+    // `complete` 保证至少有一条有效支持，`former` 为空时它们就都在当前一方。
+    // 一类支持超过 MAX_SUPPORTS（4096）条时查不出当前一方，只有这时 `current` 单独起作用。
+    state.retained =
+        required.is_some() && state.current.is_some() && complete && state.former.is_empty();
     let start = SupportSlot {
         basis_entity_id: id.to_owned(),
         mention_id: String::new(),

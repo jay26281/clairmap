@@ -22,6 +22,7 @@ struct Case {
     kept: Person,
     moved: Person,
     notes: Vec<Value>,
+    kept_notes: Vec<Value>,
     root: String,
     new: String,
 }
@@ -80,7 +81,7 @@ fn case(ip: bool, smaller: bool) -> Case {
     if smaller {
         sides.reverse();
     }
-    let [(kept, _), (moved, notes)] = sides;
+    let [(kept, kept_notes), (moved, notes)] = sides;
     assert_eq!(moved.id < kept.id, smaller);
     assert_eq!(moved.mentions.len(), 2);
     let root = merge(&engine, &kept, &moved, false);
@@ -94,6 +95,7 @@ fn case(ip: bool, smaller: bool) -> Case {
         kept,
         moved,
         notes,
+        kept_notes,
         root,
         new,
     }
@@ -162,7 +164,7 @@ impl Case {
 
     /// 查询、写入、导出都直接成功，提示里不说去向存疑，也不说“拆出过 0 条”。
     fn usable(&self, id: &str) {
-        self.usable_with(id, "涉及拆分，划入的支持都在当前这一方。");
+        self.usable_with(id, "涉及拆分，支持都在当前这一方。");
     }
 
     fn usable_with(&self, id: &str, notice: &str) {
@@ -252,6 +254,36 @@ impl Case {
         assert_eq!(params["can_confirm_current"], true);
         assert_eq!(params["current_entity_id"], current);
         self.run("entity.confirm", json!({"id":id,"current":true}));
+    }
+
+    /// 查询与每个写入、外送入口都说明是资料注销，并指出留下的支持归谁。
+    fn withdrawn(&self, id: &str, reason: &str) -> String {
+        let check = |message: &str| -> String {
+            assert!(message.contains(reason), "{message}");
+            assert!(message.contains("重新导入同一份资料可以恢复"), "{message}");
+            assert!(!message.contains("去向无法确认，请"), "{message}");
+            let (_, rest) = message.split_once("留下的支持现在归 ").expect("说明归属");
+            rest.split_once('，').unwrap().0.to_owned()
+        };
+        self.engine.take_advice();
+        let shown = self.engine.run_command("entity.show", json!({"id":id}));
+        assert!(shown.is_err());
+        let advice = self.engine.take_advice();
+        let notice = advice
+            .iter()
+            .find(|advice| advice.params.get("requested_entity_id") == Some(&json!(id)))
+            .expect("查询也说明原因");
+        let remaining = check(&notice.message);
+        let (_dir, export) = self.export(id);
+        for (command, args) in [
+            ("entity.confirm", json!({"id":id})),
+            ("finding.export", export),
+            ("qa.ask", self.ask(id)),
+        ] {
+            let error = self.engine.run_command(command, args).unwrap_err();
+            assert_eq!(check(&error.message), remaining, "{command}");
+        }
+        remaining
     }
 
     /// 每个入口都拒绝，加 `--current` 也一样。
@@ -425,6 +457,8 @@ fn ers_005_split_new_id_needs_confirmation_when_reparse_loses_its_support() {
             "陆清和"
         };
         stage(&case.project, doc, 2, case.ip, text);
+        // 图谱还没重算，旧的支持行仍在，但已对不上当前解析，不放行。
+        case.qa_admits(&case.new, false);
         recompute(&case.engine);
         case.uncertain(&case.new, &[]);
     });
@@ -444,7 +478,29 @@ fn ers_005_split_new_id_is_refused_after_one_document_is_deleted() {
             .run_command("entity.show", json!({"id":case.new}))
             .unwrap_err();
         assert_eq!(shown.code, clairmap_contracts::cli::ErrorCode::NotFound);
+        let remaining = case.withdrawn(&case.new, "有一份划入的资料已注销");
         case.refused(&case.new, &[]);
+        // 留下的那份回到原来的编号，和甲仍是分开的。
+        assert_eq!(
+            case.mentions(&remaining),
+            set(&[&case.moved.mentions[1..].to_vec()])
+        );
+        assert_eq!(case.mentions(&case.kept.id), set(&[&case.kept.mentions]));
+    });
+}
+
+/// 注销的是甲那边的资料时，不说成划入的资料。
+#[test]
+fn ers_005_split_new_id_explains_when_the_other_side_loses_a_document() {
+    both_kinds(|case| {
+        case.run(
+            "note.delete",
+            json!({"note":case.kept_notes[0]["note_id"],"yes":true}),
+        );
+        recompute(&case.engine);
+        let remaining = case.withdrawn(&case.new, "拆分时用到的一份资料已注销");
+        case.refused(&case.new, &[]);
+        assert_eq!(case.mentions(&remaining), set(&[&case.moved.mentions]));
     });
 }
 
@@ -544,6 +600,8 @@ fn ers_005_split_new_id_needs_confirmation_when_a_concurrent_split_takes_support
                 },
             )
             .unwrap();
+        // 投影还是旧的，那条支持行仍挂在新编号上，以签名决定为准，不放行。
+        case.qa_admits(&case.new, false);
         // 照原文重新解析这份资料，让投影按胜支重新发布。
         let doc = case.notes[0]["document_id"].as_str().unwrap();
         let text = case.text(0);

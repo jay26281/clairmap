@@ -383,7 +383,7 @@ fn ers_005_split_cli_reports_exit_text_and_successor_schema() {
 
     // 新编号的支持都在当前一方，直接可用。
     let shown = s.run(&["entity", "show", successor]).exits(0);
-    let notice = format!("编号 {successor} 涉及拆分，划入的支持都在当前这一方。");
+    let notice = format!("编号 {successor} 涉及拆分，支持都在当前这一方。");
     assert!(shown.stderr.contains(&notice) || shown.stdout.contains(&notice));
     s.run(&["entity", "confirm", successor, "--json"]).exits(0);
     let direct = s.root().join("direct.json");

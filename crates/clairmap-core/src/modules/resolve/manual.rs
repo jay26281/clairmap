@@ -24,7 +24,9 @@ use super::decision;
 use super::decision_error;
 use super::intent::{EntityDecisionError as Error, EntityIntent};
 use super::read::full_id;
-use super::replay::{self, CandidateLock, Replay, ReplayError, ReplayInput, SupportSlot};
+use super::replay::{
+    self, CandidateLock, PendingSplit, Replay, ReplayError, ReplayInput, SupportSlot,
+};
 use super::split_successor::{self, SplitId};
 use super::store;
 use crate::infra::crypto::keystore::{ClientIdentity, derive::hex_encode};
@@ -180,6 +182,24 @@ pub(in crate::modules) fn load_replay(
                     .collect();
                 for id in involved {
                     replay.split_history.entry(id.clone()).or_default();
+                }
+                if replay.outcomes.get(&envelope.id) == Some(&replay::Outcome::Pending) {
+                    replay.pending_splits.insert(
+                        new_entity.id.clone(),
+                        PendingSplit {
+                            slots: moves.iter().map(SupportSlot::moved).collect(),
+                            received: moves
+                                .iter()
+                                .map(|m| m.evidence.document_id.clone())
+                                .collect(),
+                            others: original
+                                .iter()
+                                .chain(separated_from)
+                                .flat_map(|identity| &identity.supports)
+                                .map(|support| support.evidence.document_id.clone())
+                                .collect(),
+                        },
+                    );
                 }
                 // 只有拆分前的原类失去了这些支持。分隔约束涉及的另一方也需复核旧号。
                 for identity in original {
