@@ -765,7 +765,6 @@ fn ers_005_qa_accepts_new_id_after_split_without_confirmation() {
             .env
             .engine()
             .with_via(clairmap_contracts::audit::Via::Gui);
-        let successor = crate::modules::resolve::split_ip_pair(&project, &engine, smaller);
         let server = FakeServer::start(|request, _| {
             if request.body["stream"] == true {
                 answer(false, None)
@@ -774,6 +773,8 @@ fn ers_005_qa_accepts_new_id_after_split_without_confirmation() {
             }
         });
         add_config(&engine, "qa-split", &server.base_url(), json!({}));
+        // 先加配置再造数据：配置变了，规则输入要重算后证据才可引用。
+        let successor = crate::modules::resolve::split_ip_pair(&project, &engine, smaller);
         let conversation = command(&engine, "qa.create", json!({}))["conversation_id"].clone();
         let asked = engine
             .run_command(
