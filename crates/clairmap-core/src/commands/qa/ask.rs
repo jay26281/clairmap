@@ -773,7 +773,7 @@ pub(super) fn run(
     match turn.reason {
         Some(reason) if reason != QaReason::Cancelled => {
             let failure = if reason == QaReason::Timeout && Instant::now() >= deadline {
-                let failure = time_up(limit, events.reached, &turn.counts);
+                let failure = time_up(limit, events.reached, events.still_reading, &turn.counts);
                 // 桌面的历史终态只有固定类别，做到哪一步走提示栏。
                 if engine.via == Via::Gui {
                     engine.push_notices(vec![failure.message.clone()]);
@@ -1315,12 +1315,26 @@ fn retry_error(session: &ProjectSession, sources: &[Source], reason: QaReason) -
 }
 
 /// 整轮时间用完：写明上限与做到哪一步，和“模型没有回应”分开说。
-fn time_up(limit: Duration, reached: Option<QaPhase>, counts: &QaCounts) -> CommandError {
-    let step = match reached {
-        None => "还没向模型发出请求",
-        Some(QaPhase::Waiting) => "模型在决定查什么，还没开始作答",
-        Some(QaPhase::Querying) => "正在查询项目资料",
-        Some(QaPhase::Generating) => "正在生成回答",
+fn time_up(
+    limit: Duration,
+    reached: Option<QaPhase>,
+    reading: Option<QaReading>,
+    counts: &QaCounts,
+) -> CommandError {
+    let step = match (reading, reached) {
+        (
+            Some(QaReading {
+                percent: Some(percent),
+            }),
+            _,
+        ) => {
+            format!("模型还在读资料（{percent}%），没开始作答")
+        }
+        (Some(_), _) => "模型还在读资料，没开始作答".into(),
+        (None, None) => "还没向模型发出请求".into(),
+        (None, Some(QaPhase::Waiting)) => "模型在决定查什么，还没开始作答".into(),
+        (None, Some(QaPhase::Querying)) => "正在查询项目资料".into(),
+        (None, Some(QaPhase::Generating)) => "正在生成回答".into(),
     };
     CommandError::new(
         ErrorCode::QaTimeout,
@@ -1360,6 +1374,8 @@ struct Events<'a> {
     sink: QaSink<'a>,
     /// 最近报过的阶段。
     reached: Option<QaPhase>,
+    /// 模型还在读资料时最近报过的进度。
+    still_reading: Option<QaReading>,
 }
 
 impl<'a> Events<'a> {
@@ -1371,6 +1387,7 @@ impl<'a> Events<'a> {
             seq: 0,
             sink,
             reached: None,
+            still_reading: None,
         }
     }
 
@@ -1385,7 +1402,13 @@ impl<'a> Events<'a> {
     }
 
     fn phase(&mut self, phase: QaPhase, counts: &QaCounts) {
+        self.reading(phase, counts, None);
+    }
+
+    /// 同一阶段里模型读资料的进度变了。
+    fn reading(&mut self, phase: QaPhase, counts: &QaCounts, reading: Option<QaReading>) {
         self.reached = Some(phase);
+        self.still_reading = reading;
         self.seq += 1;
         (self.sink)(QaStreamEvent::Phase {
             project_id: self.project.clone(),
@@ -1394,6 +1417,7 @@ impl<'a> Events<'a> {
             seq: self.seq,
             phase,
             counts: counts.clone(),
+            reading,
         });
     }
 

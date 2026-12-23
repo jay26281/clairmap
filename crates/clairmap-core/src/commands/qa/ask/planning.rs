@@ -83,6 +83,7 @@ impl Run<'_> {
             turn.counts.model_attempts += 1;
             events.phase(QaPhase::Waiting, &turn.counts);
             let mut response = Vec::new();
+            let mut watch = protocol::ReadingWatch::default();
             let raw = if shape == protocol::PlanShape::Whole {
                 PLAN_RESPONSE
             } else {
@@ -93,6 +94,9 @@ impl Run<'_> {
                     return false;
                 }
                 response.extend_from_slice(chunk);
+                watch.feed(chunk, &mut |reading| {
+                    events.reading(QaPhase::Waiting, &turn.counts, reading);
+                });
                 true
             })?;
             turn.egress_attempted |= sent;

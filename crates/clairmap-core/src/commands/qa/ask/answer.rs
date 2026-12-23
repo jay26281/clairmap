@@ -7,7 +7,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Events, Failure, Run, Source, context_bytes, in_scope, push_gap, visible};
-use crate::{commands::qa_tools::input::bounded_object, modules::llm::qa::Stream};
+use crate::{
+    commands::qa_tools::input::bounded_object,
+    modules::llm::qa::{ReadingWatch, Stream},
+};
 
 const MAX_OUTPUT: usize = 32 * 1024;
 const MAX_LINE: usize = 4 * 1024;
@@ -173,8 +176,12 @@ impl Run<'_> {
             let mut stream = Stream::default();
             let mut frames = Frames::default();
             let mut failure = None;
+            let mut watch = ReadingWatch::default();
             let (mut exchange, admitted) =
                 self.attempt(turn, &request, MAX_STREAM, &mut |chunk| {
+                    watch.feed(chunk, &mut |reading| {
+                        events.reading(QaPhase::Generating, &turn.counts, reading);
+                    });
                     stream.feed(turn.model.protocol, chunk, &mut |delta| match frames
                         .feed(delta, &mut |segment| self.publish(segment, events))
                     {
@@ -302,10 +309,10 @@ impl Run<'_> {
     fn answer_request(&mut self, turn: &QaTurn, messages: &[Value]) -> Result<String, QaReason> {
         let limit = context_bytes(&turn.model);
         let mut skip = 0;
-        let mut request = self.model.request(messages, &[], true).to_string();
+        let mut request = self.model.answer_request(messages).to_string();
         while request.len() > limit && skip < self.history.len() {
             skip += 1;
-            request = self.model.request(&messages[skip..], &[], true).to_string();
+            request = self.model.answer_request(&messages[skip..]).to_string();
         }
         if request.len() > limit {
             return Err(QaReason::BudgetExceeded);

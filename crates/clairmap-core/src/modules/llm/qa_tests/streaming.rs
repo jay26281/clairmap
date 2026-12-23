@@ -1,7 +1,7 @@
 //! 规划改流式：还在算就不断、分片拼回原样、服务不认字段时退着发。
 
 use super::*;
-use crate::modules::llm::qa as protocol;
+use crate::modules::llm::qa::{self as protocol, ReadingWatch};
 use crate::test_support::{IdleLimit, TurnElapsed};
 use clairmap_contracts::llm_cmd::LlmProtocol;
 
@@ -292,6 +292,51 @@ fn llm_007_qa_turn_limit_says_how_far_it_got() {
     assert!(error.message.contains("决定查什么"), "{}", error.message);
     assert!(error.message.contains("查询 1 次"), "{}", error.message);
     assert!(!error.message.contains("没有回应"));
+}
+
+#[test]
+fn llm_007_qa_reading_watch_reports_progress_until_the_model_answers() {
+    let stream = concat!(
+        ": ping\n\n",
+        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n",
+        "data: {\"choices\":[],\"prompt_progress\":{\"total\":200,\"processed\":50}}\n\n",
+        ": ping\n\n",
+        "data: {\"choices\":[],\"prompt_progress\":{\"total\":200,\"processed\":200}}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"答\"}}]}\n\n",
+        ": ping\n\n",
+    );
+    // 逐字节喂，跨片的行与汉字都要照认。
+    for size in [1, 7, stream.len()] {
+        let mut watch = ReadingWatch::default();
+        let mut seen = Vec::new();
+        for chunk in stream.as_bytes().chunks(size) {
+            watch.feed(chunk, &mut |reading| {
+                seen.push(reading.map(|reading| reading.percent));
+            });
+        }
+        assert_eq!(
+            seen,
+            [Some(None), Some(Some(25)), Some(Some(100)), None],
+            "{size}"
+        );
+    }
+}
+
+#[test]
+fn llm_007_qa_answer_asks_for_progress_only_when_planning_proved_it() {
+    let project = TestProject::new();
+    let server = model(false);
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    assert!(ask(&engine, &conversation).error.is_none());
+    let requests = server.seen();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.body.get("tools").is_none())
+    );
+    for request in requests {
+        assert_eq!(request.body["return_progress"], true);
+    }
 }
 
 fn parsed(response: &Value) -> Vec<(String, String, Vec<u8>)> {

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use clairmap_contracts::{
     llm_cmd::{AddressClass, LlmKind, LlmProtocol, StructuredMode},
-    qa_cmd::{QaModel, QaModelParameters, QaModelTarget, QaReason, QaRetrievalVersion},
+    qa_cmd::{QaModel, QaModelParameters, QaModelTarget, QaReading, QaReason, QaRetrievalVersion},
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -76,7 +76,80 @@ impl PlanShape {
     }
 }
 
-/// 本进程里已经知道要退着发的配置（配置、地址、模型名）；不落库。
+/// 从流里看模型读到哪了：只看开头，服务开始回话就不再看。
+#[derive(Default)]
+pub(crate) struct ReadingWatch {
+    pending: Vec<u8>,
+    shown: Option<QaReading>,
+    done: bool,
+}
+
+impl ReadingWatch {
+    /// 有变化才报：`Some` 是还在读，`None` 是读完了。
+    pub(crate) fn feed(&mut self, chunk: &[u8], report: &mut dyn FnMut(Option<QaReading>)) {
+        if self.done {
+            return;
+        }
+        self.pending.extend_from_slice(chunk);
+        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
+            let row: Vec<u8> = self.pending.drain(..=end).collect();
+            let row = row.trim_ascii_end();
+            if row.is_empty() || row.starts_with(b"event:") {
+                continue;
+            }
+            // 心跳只说明还在读，已经有的百分比留着。
+            let mut percent = self.shown.and_then(|shown| shown.percent);
+            if !row.starts_with(b":") {
+                let event = row
+                    .strip_prefix(b"data:")
+                    .and_then(|data| serde_json::from_slice::<Value>(data).ok());
+                match event {
+                    Some(event) if event["prompt_progress"].is_object() => {
+                        percent = read_percent(&event["prompt_progress"]).or(percent);
+                    }
+                    Some(event) if !answering(&event) => continue,
+                    _ => return self.finish(report),
+                }
+            }
+            let reading = QaReading { percent };
+            if self.shown != Some(reading) {
+                self.shown = Some(reading);
+                report(Some(reading));
+            }
+        }
+        if self.pending.len() > 64 * 1024 {
+            self.finish(report);
+        }
+    }
+
+    fn finish(&mut self, report: &mut dyn FnMut(Option<QaReading>)) {
+        self.done = true;
+        self.pending.clear();
+        if self.shown.is_some() {
+            report(None);
+        }
+    }
+}
+
+fn read_percent(progress: &Value) -> Option<u8> {
+    let total = progress["total"].as_u64().filter(|total| *total > 0)?;
+    let processed = progress["processed"].as_u64()?;
+    u8::try_from(processed.min(total).saturating_mul(100) / total).ok()
+}
+
+/// 服务开始回话了（正文、思考、工具调用或结束原因）。
+fn answering(event: &Value) -> bool {
+    let choice = &event["choices"][0];
+    let delta = &choice["delta"];
+    event["type"] == "content_block_start"
+        || choice["finish_reason"].is_string()
+        || delta["tool_calls"].is_array()
+        || ["content", "reasoning_content"]
+            .iter()
+            .any(|key| delta[*key].as_str().is_some_and(|text| !text.is_empty()))
+}
+
+/// 本进程里已经走通过的发法（配置、地址、模型名）；不落库。
 static PLAN_SHAPES: Mutex<BTreeMap<(String, String, String), PlanShape>> =
     Mutex::new(BTreeMap::new());
 
@@ -220,18 +293,29 @@ impl Model {
         if self.row.protocol != LlmProtocol::Openai || self.row.kind == LlmKind::Online {
             return PlanShape::Whole;
         }
+        self.proven_shape().unwrap_or(PlanShape::Progress)
+    }
+
+    fn proven_shape(&self) -> Option<PlanShape> {
         PLAN_SHAPES
             .lock()
             .ok()
             .and_then(|shapes| shapes.get(&self.shape_key()).copied())
-            .unwrap_or(PlanShape::Progress)
+    }
+
+    /// 作答的请求。规划时这个服务收下过进度参数，才一起要读提示进度，省得再试一次。
+    pub(crate) fn answer_request(&self, messages: &[Value]) -> Value {
+        let mut request = self.request(messages, &[], true);
+        if self.proven_shape() == Some(PlanShape::Progress) {
+            request["return_progress"] = json!(true);
+            request.sort_all_objects();
+        }
+        request
     }
 
     /// 某种发法走通后记下，下一次直接用。
     pub(crate) fn remember_plan_shape(&self, shape: PlanShape) {
-        if shape != self.plan_shape()
-            && let Ok(mut shapes) = PLAN_SHAPES.lock()
-        {
+        if let Ok(mut shapes) = PLAN_SHAPES.lock() {
             shapes.insert(self.shape_key(), shape);
         }
     }

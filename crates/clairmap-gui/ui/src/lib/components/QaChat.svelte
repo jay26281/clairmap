@@ -425,11 +425,17 @@
         <div class="qa-answer">
           <div class="qa-answer-head">
             <span class="spin"><Icon name="loader" size={14} /></span>
-            <span>{live.phase ? label("qa.phase", live.phase) : t("qa.phase.start")}</span>
+            {#if live.reading}
+              <span>{live.reading.percent === undefined ? t("qa.phase.reading") : t("qa.phase.reading.percent", { percent: live.reading.percent })}</span>
+            {:else}
+              <span>{live.phase ? label("qa.phase", live.phase) : t("qa.phase.start")}</span>
+            {/if}
             {#if live.counts && live.counts.tool_attempts > 0}<span class="muted">{t("qa.live.tools", { count: live.counts.tool_attempts })}</span>{/if}
             <span class="muted">{t("qa.elapsed", { seconds: seconds(Math.max(0, now - liveStart)) })}</span>
           </div>
-          {#if live.phase === "waiting"}<div class="muted small">{t("qa.phase.waiting.why", { attempt: live.counts?.model_attempts ?? 1 })}</div>{/if}
+          {#if live.reading}
+            <div class="muted small">{t("qa.phase.reading.why")}</div>
+          {:else if live.phase === "waiting"}<div class="muted small">{t("qa.phase.waiting.why", { attempt: live.counts?.model_attempts ?? 1 })}</div>{/if}
           {#each live.segments as segment, index (index)}
             <p class="qa-seg"><SafeText value={segment.text} mode="content" />{@render citations(null, segment.citation_ids, numbers)}</p>
           {/each}
