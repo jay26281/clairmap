@@ -186,7 +186,7 @@ impl Run<'_> {
                     })
                 })?;
             turn.egress_attempted |= admitted;
-            let silent = exchange.silent.take();
+            let own_words = exchange.own_words.take();
             let verdict = failure.or(exchange.reason).map_or_else(
                 || {
                     if stream.finished()
@@ -265,7 +265,7 @@ impl Run<'_> {
                     return Ok(());
                 }
                 Err(QaReason::InvalidOutput) if round == 0 && frames.segments.is_empty() => {}
-                Err(reason) => return Err(Failure::model(reason, silent)),
+                Err(reason) => return Err(Failure::model(reason, own_words)),
             }
         }
         Err(QaReason::InvalidOutput.into())

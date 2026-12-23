@@ -32,8 +32,8 @@ pub(super) struct Exchange {
     pub(super) reason: Option<QaReason>,
     /// 服务以 400 拒绝了请求。
     pub(super) bad_request: bool,
-    /// 单次请求一直没数据而断开时给的话，不说成整轮超时。
-    pub(super) silent: Option<crate::commands::CommandError>,
+    /// 这次请求失败要用自己的话时给出：一直没数据、超出模型上下文。
+    pub(super) own_words: Option<crate::commands::CommandError>,
 }
 
 impl Run<'_> {
@@ -241,6 +241,7 @@ impl Run<'_> {
                 SendError::Invalid | SendError::Rejected | SendError::BadRequest => {
                     QaReason::InvalidOutput
                 }
+                SendError::ContextOverflow => QaReason::BudgetExceeded,
                 SendError::RateLimited | SendError::Connection => QaReason::ModelFailed,
             })
         });
@@ -277,23 +278,31 @@ impl Run<'_> {
         let bad_request =
             reason == Some(QaReason::InvalidOutput) && outcome == Err(SendError::BadRequest);
         let idle = idle_limit();
-        let silent = (reason == Some(QaReason::Timeout)
-            && outcome == Err(SendError::Timeout)
-            && started.elapsed() >= idle
-            && Instant::now() < self.deadline)
-            .then(|| {
-                crate::commands::CommandError::new(
+        let own_words = match (reason, outcome) {
+            // 到整轮期限的不算“没有回应”。
+            (Some(QaReason::Timeout), Err(SendError::Timeout))
+                if started.elapsed() >= idle && Instant::now() < self.deadline =>
+            {
+                Some((
                     ErrorCode::QaTimeout,
                     format!("模型服务 {} 秒没有回应", idle.as_secs()),
-                )
-            });
+                ))
+            }
+            (Some(QaReason::BudgetExceeded), Err(SendError::ContextOverflow)) => Some((
+                ErrorCode::QaLimit,
+                "请求超过了模型的上下文上限，放不下。可缩短问题、新建对话，或换用上下文更大的模型。"
+                    .to_string(),
+            )),
+            _ => None,
+        }
+        .map(|(code, message)| crate::commands::CommandError::new(code, message));
         Ok((
             Exchange {
                 id,
                 started,
                 reason,
                 bad_request,
-                silent,
+                own_words,
             },
             admitted,
         ))

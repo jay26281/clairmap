@@ -199,6 +199,37 @@ fn llm_007_qa_planning_does_not_fall_back_on_other_errors() {
     assert_eq!(server.seen().len(), 1);
 }
 
+#[test]
+fn llm_007_qa_context_overflow_is_not_retried_and_says_it_does_not_fit() {
+    let project = TestProject::new();
+    let server = FakeServer::start(|_, _| {
+        let body = json!({"error":{"code":400,"type":"exceed_context_size_error",
+            "message":"虚构的超限说明"}})
+        .to_string();
+        Answer::Raw(
+            format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes(),
+        )
+    });
+    let (engine, conversation, _) = fixture(&project, &server, false);
+    let reply = engine
+        .run_command(
+            "qa.ask",
+            json!({"conversation_id":conversation,"question":QUESTION}),
+        )
+        .unwrap();
+    let error = reply.error.expect("应报放不下");
+    assert_eq!(error.code, ErrorCode::QaLimit);
+    assert!(error.message.contains("放不下"));
+    assert!(!error.message.contains("虚构的超限说明"));
+    assert_eq!(reply.data["reason"], "budget_exceeded");
+    assert_eq!(server.seen().len(), 1);
+}
+
 fn parsed(response: &Value) -> Vec<(String, String, Vec<u8>)> {
     protocol::plan(LlmProtocol::Openai, response)
         .expect("可解析")

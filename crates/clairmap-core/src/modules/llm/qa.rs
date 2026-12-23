@@ -373,7 +373,8 @@ impl Model {
         let mut limits = client::limits(idle_limit().min(remaining), remaining);
         limits.connect = limits.connect.min(remaining);
         limits.max_body = max_body;
-        http::post_admitted(
+        let mut overflow = false;
+        let outcome = http::post_admitted(
             route.addr,
             &self.endpoint,
             path,
@@ -382,6 +383,7 @@ impl Model {
             &limits,
             cancel,
             &mut || admit(route.class),
+            &mut |body| overflow = context_overflow(body),
             &mut |bytes| {
                 if sink(bytes) {
                     Ok(())
@@ -389,8 +391,9 @@ impl Model {
                     Err(HttpError::Protocol)
                 }
             },
-        )
-        .map_err(|error| match error {
+        );
+        outcome.map_err(|error| match error {
+            HttpError::Status(400) if overflow => SendError::ContextOverflow,
             HttpError::Cancelled => SendError::Cancelled,
             HttpError::Timeout => SendError::Timeout,
             HttpError::Status(429) => SendError::RateLimited,
@@ -410,6 +413,8 @@ pub(crate) enum SendError {
     Online,
     RateLimited,
     BadRequest,
+    /// 服务说请求超过了它的上下文：换发法也放不下。
+    ContextOverflow,
     Rejected,
     Invalid,
     Connection,
@@ -518,6 +523,12 @@ pub(crate) fn plan(protocol: LlmProtocol, response: &Value) -> Option<Vec<Call>>
         });
     }
     Some(calls)
+}
+
+/// llama-server 超出上下文时给的错误类型。
+fn context_overflow(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .is_ok_and(|reply| reply["error"]["type"] == "exceed_context_size_error")
 }
 
 #[derive(Default)]

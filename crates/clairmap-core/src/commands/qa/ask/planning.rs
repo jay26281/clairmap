@@ -97,7 +97,7 @@ impl Run<'_> {
             })?;
             turn.egress_attempted |= sent;
             let refused = exchange.bad_request;
-            let silent = exchange.silent.take();
+            let own_words = exchange.own_words.take();
             let mut usage = protocol::Usage::default();
             let parsed = match exchange.reason {
                 Some(reason) => Err(reason),
@@ -132,7 +132,7 @@ impl Run<'_> {
                     retried = true;
                     continue;
                 }
-                Err(reason) => return Err(Failure::model(reason, silent)),
+                Err(reason) => return Err(Failure::model(reason, own_words)),
             };
             if calls.is_empty() {
                 return Ok(());
