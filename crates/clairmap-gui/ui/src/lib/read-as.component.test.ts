@@ -5,6 +5,7 @@ import { mount, tick, unmount } from "svelte";
 import { beforeEach, expect, test, vi } from "vitest";
 import ImportPanel from "./components/ImportPanel.svelte";
 import ReadAsActions from "./components/ReadAsActions.svelte";
+import ReadAsBatch from "./components/ReadAsBatch.svelte";
 import { t } from "./i18n";
 
 const { call, startImport } = vi.hoisted(() => ({ call: vi.fn(), startImport: vi.fn() }));
@@ -12,6 +13,7 @@ vi.mock("./state.svelte", () => ({
   app: { staged: ["D:/资料/账号.txt"], job: null, overlay: "import" },
   available: () => true,
   call,
+  callBackground: call,
   currentRules: () => ({ names: [], content: [] }),
   hasArg: (_: string, arg: string) => arg === "read_as",
   projectArchived: () => false,
@@ -83,5 +85,85 @@ test("核心说能指定才显示两个按钮，分别传 table 与 auto", async
     expect(onReparse.mock.calls.flat()).toEqual(eligible ? ["table", "auto"] : []);
     await unmount(view);
     call.mockClear();
+  }
+});
+
+async function settle(): Promise<void> {
+  await vi.waitFor(() => expect(call).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve));
+  await tick();
+}
+
+test("资料页写明按用户指定读成表格，只有第一列有内容时提醒改回", async () => {
+  call.mockResolvedValue({
+    ok: true,
+    data: { read_as: { eligible: true, choice: "table", applied: true, table_content: "first_column_only" } },
+  });
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  const view = mount(ReadAsActions, { target: root, props: { doc: "doc_1", disabled: false, onReparse: vi.fn() } });
+  await settle();
+  expect(root.textContent).toContain(t("docs.read.table"));
+  expect(root.textContent).toContain(t("docs.read.first_column"));
+  await unmount(view);
+});
+
+test("批次反馈给出数量、提醒与整批改回的命令；没有读法汇总时什么都不显示", async () => {
+  const undo = 'clairmap import "D:/资料" --recursive --read-as auto --project p';
+  call.mockResolvedValue({
+    ok: true,
+    data: {
+      read_as: {
+        requested: "table", registered: 3, unchanged: 1, pending: 0, parsed_as_table: 2, failed: 1, conflicts: 1,
+        inapplicable: 4, existing_other_reading: 0, first_column_only: 1, undo_command: undo,
+      },
+    },
+  });
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  let view = mount(ReadAsBatch, { target: root, props: { batch: "bat_1" } });
+  await settle();
+  const text = root.textContent ?? "";
+  for (const [key, count] of [
+    ["batch.read.done", 2], ["batch.read.registered", 3], ["batch.read.unchanged", 1], ["batch.read.failed", 1],
+    ["batch.read.inapplicable", 4], ["batch.read.conflicts", 1], ["batch.read.first_column", 1],
+  ] as const) {
+    expect(text).toContain(t(key, { count }));
+  }
+  expect(text).toContain(undo);
+  expect(text).not.toContain(t("batch.read.none"));
+  await unmount(view);
+
+  call.mockClear();
+  call.mockResolvedValue({ ok: true, data: {} });
+  view = mount(ReadAsBatch, { target: root, props: { batch: "bat_2" } });
+  await settle();
+  expect(root.textContent?.trim()).toBe("");
+  await unmount(view);
+});
+
+test("排队和解析中才定时再取；失败、不起作用的写明原因，不再查", async () => {
+  vi.useFakeTimers();
+  try {
+    for (const [reading, text, polls] of [
+      [{ choice: "table", waiting: "queued" }, "docs.read.waiting.table", true],
+      [{ choice: "table", waiting: "failed" }, "docs.read.failed", false],
+      [{ choice: "table", waiting: "held" }, "docs.read.held", false],
+      [{ choice: "table", reason: "table_by_file_name" }, "docs.read.file_name", false],
+    ] as const) {
+      call.mockReset();
+      call.mockResolvedValue({ ok: true, data: { read_as: { eligible: true, ...reading } } });
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const view = mount(ReadAsActions, { target: root, props: { doc: "doc_1", disabled: false, onReparse: vi.fn() } });
+      await vi.advanceTimersByTimeAsync(1);
+      await tick();
+      expect(root.textContent).toContain(t(text));
+      await vi.advanceTimersByTimeAsync(5001);
+      expect(call.mock.calls.length > 1).toBe(polls);
+      await unmount(view);
+    }
+  } finally {
+    vi.useRealTimers();
   }
 });

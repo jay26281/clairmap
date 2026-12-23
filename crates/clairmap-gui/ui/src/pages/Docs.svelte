@@ -17,6 +17,7 @@
   import NotePanel from "../lib/components/NotePanel.svelte";
   import Pager from "../lib/components/Pager.svelte";
   import ReadAsActions from "../lib/components/ReadAsActions.svelte";
+  import ReadAsBatch from "../lib/components/ReadAsBatch.svelte";
   import RelatedFindings from "../lib/components/RelatedFindings.svelte";
   import RiskMark from "../lib/components/RiskMark.svelte";
   import { FindingMarks } from "../lib/finding-marks.svelte";
@@ -561,6 +562,9 @@
             </span>
           {/if}
         </div>
+      {/if}
+      {#if filters.batch}
+        <ReadAsBatch batch={filters.batch} />
       {/if}
       {#if !filters.parent}
         <div class="filters">
