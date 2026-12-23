@@ -488,13 +488,24 @@ pub(super) fn legacy_documents(
     active: (&str, RulesetOptions),
 ) -> Result<LegacyDocuments, SqlError> {
     let mut found = LegacyDocuments::default();
+    let docs = meta_scan(view, META_PREFIX, text_legacy)?;
+    if docs.is_empty() {
+        return Ok(found);
+    }
+    let extracted = store::extracted_documents(view)?;
     let mut current = HashMap::new();
-    for (key, held) in meta_scan(view, META_PREFIX, text_legacy)? {
+    for (key, held) in docs {
         let doc = key.strip_prefix(META_PREFIX).unwrap_or_default();
         if !crate::modules::ingest::search_document(view, doc)? {
             continue;
         }
-        match blocked(view, doc, held, active, &mut current)? {
+        // 抽得完整、缓存里也没标记的，不用再查，绝大多数资料走这里。
+        let reason = if extracted.get(doc) == Some(&false) && !held {
+            None
+        } else {
+            blocked(view, doc, held, active, &mut current)?
+        };
+        match reason {
             Some(reason) => found.blocked.push((doc.to_owned(), reason)),
             None => found.open.push(doc.to_owned()),
         }
@@ -514,9 +525,6 @@ fn blocked(
     let Some(head) = parse::current_ir(view, doc)? else {
         return Ok(Some(OutdatedJudgementBlock::NotParsed));
     };
-    if !held && !store::state_of(view, doc)?.is_some_and(|s| s.truncated || s.dropped > 0) {
-        return Ok(None);
-    }
     let input = super::graph_read::graph_input(view, doc, head.generation)?;
     let Some((_, fp)) = input.rule.as_ref().filter(|_| input.latest_done) else {
         return Ok(None);
