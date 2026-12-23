@@ -300,9 +300,9 @@ fn new_generation(sheet: &Sheet, state: &str) {
         // xtask-allow(R1): 建资料时排的那条置为做完，新排的一代才会是最新的
         tx.execute("UPDATE job_task SET state='done'", &[])?;
         crate::modules::parse::requeue_document(tx, &sheet.doc)?;
+        let newest = format!("task_id=(SELECT task_id {NEWEST})");
         // xtask-allow(R1): 测试夹具要直接摆出任务的状态
-        let update =
-            format!("UPDATE job_task SET state=?1 WHERE task_id=(SELECT task_id {NEWEST})");
+        let update = format!("UPDATE job_task SET state=?1 WHERE {newest}");
         tx.execute(&update, &[state.into()])
     });
 }
