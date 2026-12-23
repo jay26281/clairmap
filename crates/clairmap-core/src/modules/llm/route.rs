@@ -270,11 +270,30 @@ pub(crate) fn estimate_tokens(text_chars: usize, ascii_chars: usize) -> u64 {
 /// 系统提示的大致 token 数（模板固定，按 500 计）。
 pub(crate) const SYSTEM_TOKENS: u64 = 500;
 
-/// 剩余时间（秒）：输入按提示词处理速度、输出按生成速度（输出按上限的四分之一估）。配置没有测过速度为 `None`。
-pub(crate) fn eta_seconds(config: &ConfigRow, input_tokens: u64, chunks: u64) -> Option<u64> {
+/// 模型请求的输出 token 上限。
+pub(super) fn output_token_limit(tier: Option<u8>, task: LlmTask) -> u32 {
+    match task {
+        LlmTask::HitJudge => 8,
+        _ => profile(tier).max_tokens,
+    }
+}
+
+/// 剩余时间（秒）：命中判断按完整输出上限估，其他任务按上限的四分之一估。未测速返回 `None`。
+pub(crate) fn eta_seconds(
+    config: &ConfigRow,
+    task: LlmTask,
+    input_tokens: u64,
+    chunks: u64,
+) -> Option<u64> {
     let prompt = config.prompt_mtps.filter(|rate| *rate > 0)? as f64 / 1000.0;
     let generate = config.generate_mtps.filter(|rate| *rate > 0)? as f64 / 1000.0;
-    let output = chunks as f64 * f64::from(profile(config.tier).max_tokens) / 4.0;
+    let limit = f64::from(output_token_limit(config.tier, task));
+    let output_per_chunk = if task == LlmTask::HitJudge {
+        limit
+    } else {
+        limit / 4.0
+    };
+    let output = chunks as f64 * output_per_chunk;
     let input = input_tokens as f64 + chunks as f64 * SYSTEM_TOKENS as f64;
     Some((input / prompt + output / generate).ceil() as u64)
 }
@@ -414,9 +433,16 @@ mod tests {
     fn llm_009_eta_uses_measured_speed() {
         let config = config("small", LlmKind::Local, Some(1), true);
         // 输入 1000 + 系统 500 → 1500 / 40 = 37.5 秒；输出按上限的四分之一 256 / 8 = 32 秒。
-        assert_eq!(eta_seconds(&config, 1000, 1), Some(70));
+        for task in LlmTask::ALL {
+            if task == LlmTask::HitJudge {
+                // 相同输入，生成按 8 / 8 = 1 秒。
+                assert_eq!(eta_seconds(&config, task, 1000, 1), Some(39));
+            } else {
+                assert_eq!(eta_seconds(&config, task, 1000, 1), Some(70));
+            }
+        }
         let mut untested = config;
         untested.generate_mtps = None;
-        assert_eq!(eta_seconds(&untested, 1000, 1), None);
+        assert_eq!(eta_seconds(&untested, LlmTask::BlockExtract, 1000, 1), None);
     }
 }

@@ -1047,8 +1047,11 @@ export interface LlmCandidate {
 
 export interface LlmJobResult {
   job: LlmJobView;
+  /** 命中判断是判为真的条数；其他任务是通过落地核对的候选数（不等于判为真）。 */
   accepted: number;
   rejected: number;
+  /** 结论为拿不准的命中判断数；旧版核心不给，按 0。 */
+  uncertain?: number;
   calls: number;
   output_tokens?: number;
   candidates: LlmCandidate[];
