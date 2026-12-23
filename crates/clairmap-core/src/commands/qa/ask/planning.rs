@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use clairmap_contracts::{
     audit::AuditAction,
     cli::{CommandAdvice, ErrorCode},
+    llm_cmd::LlmProtocol,
     qa_cmd::*,
 };
 use serde_json::{Value, json};
@@ -23,7 +24,24 @@ const MAX_SEND: usize = 32 * 1024;
 const TOOL_SEND: usize = 8 * 1024;
 const TOOL_READ: usize = 32 * 1024;
 const PLAN_REQUESTS: u32 = 8;
+/// 规划响应拼好后的上限。
+const PLAN_RESPONSE: usize = 128 * 1024;
+/// 流式规划原始字节的上限：心跳与进度行不算内容，但也不能无限地收。
+const PLAN_STREAM: usize = 2 * 1024 * 1024;
 const ERROR_PACKET: &str = r#"{"untrusted":true,"status":"tool_unavailable"}"#;
+
+/// 忽略 `stream`、一次回整个 JSON 的服务照旧认；否则按分片拼。
+fn planning_body(wire: LlmProtocol, response: &[u8]) -> Option<Value> {
+    if response.trim_ascii_start().starts_with(b"{") {
+        bounded_object(response, PLAN_RESPONSE)
+            .ok()
+            .map(Value::Object)
+    } else if wire == LlmProtocol::Openai {
+        protocol::assemble(response, PLAN_RESPONSE)
+    } else {
+        None
+    }
+}
 
 impl Run<'_> {
     pub(super) fn plan(
@@ -39,15 +57,16 @@ impl Run<'_> {
             .collect::<Result<_, _>>()
             .map_err(|_| storage(SqlError::row_shape(0)))?;
         let mut retried = false;
+        let mut shape = self.model.plan_shape();
         while turn.counts.model_attempts < PLAN_REQUESTS {
             self.checkpoint()?;
             let limit = context_bytes(&turn.model);
-            let mut request = self.planning_request(messages, &tools);
+            let mut request = self.planning_request(messages, &tools, shape);
             // 超限时规划的请求从最早的轮次起略去历史。`messages` 不动：作答的请求不带工具说明，
             // 另按完整历史重建。
             while request.len() > limit && self.planning_skip < self.history.len() {
                 self.planning_skip += 1;
-                request = self.planning_request(messages, &tools);
+                request = self.planning_request(messages, &tools, shape);
             }
             if request.len() > limit {
                 push_gap(&mut self.gaps, QaGap::BudgetExceeded);
@@ -64,20 +83,25 @@ impl Run<'_> {
             turn.counts.model_attempts += 1;
             events.phase(QaPhase::Waiting, &turn.counts);
             let mut response = Vec::new();
-            let (exchange, sent) = self.attempt(turn, &request, &mut |chunk| {
-                if response.len() + chunk.len() > 128 * 1024 {
+            let raw = if shape == protocol::PlanShape::Whole {
+                PLAN_RESPONSE
+            } else {
+                PLAN_STREAM
+            };
+            let (mut exchange, sent) = self.attempt(turn, &request, raw, &mut |chunk| {
+                if response.len() + chunk.len() > raw {
                     return false;
                 }
                 response.extend_from_slice(chunk);
                 true
             })?;
             turn.egress_attempted |= sent;
+            let refused = exchange.bad_request;
+            let silent = exchange.silent.take();
             let mut usage = protocol::Usage::default();
             let parsed = match exchange.reason {
                 Some(reason) => Err(reason),
-                None => bounded_object(&response, 128 * 1024)
-                    .ok()
-                    .map(Value::Object)
+                None => planning_body(turn.model.protocol, &response)
                     .and_then(|body| {
                         usage.observe(turn.model.protocol, &body);
                         if usage.output.is_some_and(|count| {
@@ -95,13 +119,20 @@ impl Run<'_> {
                 parsed.as_ref().map(|_| None).map_err(|r| *r),
                 usage,
             )?;
+            if refused && let Some(next) = shape.fallback() {
+                shape = next;
+                continue;
+            }
             let calls = match parsed {
-                Ok(calls) => calls,
+                Ok(calls) => {
+                    self.model.remember_plan_shape(shape);
+                    calls
+                }
                 Err(QaReason::InvalidOutput) if !retried => {
                     retried = true;
                     continue;
                 }
-                Err(reason) => return Err(reason.into()),
+                Err(reason) => return Err(Failure::model(reason, silent)),
             };
             if calls.is_empty() {
                 return Ok(());
@@ -140,9 +171,14 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn planning_request(&self, messages: &[Value], tools: &[Value]) -> String {
+    fn planning_request(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        shape: protocol::PlanShape,
+    ) -> String {
         self.model
-            .request(&messages[self.planning_skip..], tools, false)
+            .planning_request(&messages[self.planning_skip..], tools, shape)
             .to_string()
     }
 

@@ -19,7 +19,7 @@ use crate::{
     modules::{
         llm::{
             dispatch::{Dispatch, Lane},
-            qa::{SendError, Usage},
+            qa::{SendError, Usage, idle_limit},
         },
         qa,
         resolve::EntityDecisionError,
@@ -30,6 +30,10 @@ pub(super) struct Exchange {
     id: String,
     started: Instant,
     pub(super) reason: Option<QaReason>,
+    /// 服务以 400 拒绝了请求。
+    pub(super) bad_request: bool,
+    /// 单次请求一直没数据而断开时给的话，不说成整轮超时。
+    pub(super) silent: Option<crate::commands::CommandError>,
 }
 
 impl Run<'_> {
@@ -50,6 +54,7 @@ impl Run<'_> {
         &self,
         turn: &QaTurn,
         body: &str,
+        max_body: usize,
         sink: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<(Exchange, bool), Failure> {
         self.checkpoint()?;
@@ -203,6 +208,7 @@ impl Run<'_> {
             self.model.send(
                 self.global,
                 body.as_bytes(),
+                max_body,
                 self.deadline,
                 &stop,
                 &mut before,
@@ -232,7 +238,9 @@ impl Run<'_> {
                 SendError::Cancelled => QaReason::Cancelled,
                 SendError::Timeout => QaReason::Timeout,
                 SendError::Online => QaReason::GateOnline,
-                SendError::Invalid | SendError::Rejected => QaReason::InvalidOutput,
+                SendError::Invalid | SendError::Rejected | SendError::BadRequest => {
+                    QaReason::InvalidOutput
+                }
                 SendError::RateLimited | SendError::Connection => QaReason::ModelFailed,
             })
         });
@@ -266,11 +274,26 @@ impl Run<'_> {
                 error,
             ));
         }
+        let bad_request =
+            reason == Some(QaReason::InvalidOutput) && outcome == Err(SendError::BadRequest);
+        let idle = idle_limit();
+        let silent = (reason == Some(QaReason::Timeout)
+            && outcome == Err(SendError::Timeout)
+            && started.elapsed() >= idle
+            && Instant::now() < self.deadline)
+            .then(|| {
+                crate::commands::CommandError::new(
+                    ErrorCode::QaTimeout,
+                    format!("模型服务 {} 秒没有回应", idle.as_secs()),
+                )
+            });
         Ok((
             Exchange {
                 id,
                 started,
                 reason,
+                bad_request,
+                silent,
             },
             admitted,
         ))

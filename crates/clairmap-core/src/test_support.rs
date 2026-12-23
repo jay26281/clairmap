@@ -108,6 +108,34 @@ pub(crate) fn cross_project_search_deadline_enabled() -> bool {
     CROSS_PROJECT_SEARCH_DEADLINE.get()
 }
 
+/// 仅在当前线程缩短问答单次请求“没数据就断”的时限，测试不用真等 60 秒。
+#[cfg(test)]
+pub(crate) enum IdleLimit {}
+
+#[cfg(test)]
+thread_local! {
+    static IDLE_LIMIT: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+impl IdleLimit {
+    pub(crate) fn with<T>(limit: std::time::Duration, run: impl FnOnce() -> T) -> T {
+        struct Reset(Option<std::time::Duration>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                IDLE_LIMIT.set(self.0);
+            }
+        }
+        let _reset = Reset(IDLE_LIMIT.replace(Some(limit)));
+        run()
+    }
+
+    pub(crate) fn current() -> Option<std::time::Duration> {
+        IDLE_LIMIT.get()
+    }
+}
+
 #[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) enum ReadDeadline {

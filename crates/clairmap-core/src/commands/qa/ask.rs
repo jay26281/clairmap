@@ -1123,6 +1123,16 @@ enum Failure {
     Storage(CommandError),
 }
 
+impl Failure {
+    /// 单次请求干等到时限的用它自己的话，其余按原因。
+    fn model(reason: QaReason, silent: Option<CommandError>) -> Self {
+        match silent {
+            Some(error) => Self::Rejected(reason, error),
+            None => Self::Stop(reason),
+        }
+    }
+}
+
 impl From<QaReason> for Failure {
     fn from(reason: QaReason) -> Self {
         Self::Stop(reason)

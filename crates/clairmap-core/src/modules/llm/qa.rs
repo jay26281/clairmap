@@ -1,5 +1,7 @@
 //! 问答的协议接缝。模型只能提交协议工具意图，证据只出现在配对的工具响应。
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::{
@@ -42,6 +44,41 @@ pub(crate) fn citation_rule(version: &str) -> Option<&'static str> {
     ))
     .then_some(CITATION_RULE)
 }
+
+/// 单次请求两次收到数据之间最长等这么久；心跳与进度行也算收到。
+pub(crate) fn idle_limit() -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = crate::test_support::IdleLimit::current() {
+        return limit;
+    }
+    Duration::from_secs(60)
+}
+
+/// 规划请求的发法。不流式时模型读提示期间一个字节都收不到，所以先用流式；
+/// 服务以 400 拒绝时依次退下一种。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlanShape {
+    /// 流式，并要读提示进度与用量。
+    Progress,
+    /// 只开流式。
+    Stream,
+    /// 不流式，一次给全。
+    Whole,
+}
+
+impl PlanShape {
+    pub(crate) fn fallback(self) -> Option<Self> {
+        match self {
+            Self::Progress => Some(Self::Stream),
+            Self::Stream => Some(Self::Whole),
+            Self::Whole => None,
+        }
+    }
+}
+
+/// 本进程里已经知道要退着发的配置（配置、地址、模型名）；不落库。
+static PLAN_SHAPES: Mutex<BTreeMap<(String, String, String), PlanShape>> =
+    Mutex::new(BTreeMap::new());
 
 pub(crate) struct Model {
     row: ConfigRow,
@@ -170,6 +207,53 @@ impl Model {
         (id, url, &self.row.model, self.revision(), self.template)
     }
 
+    fn shape_key(&self) -> (String, String, String) {
+        (
+            self.row.config_id.clone(),
+            self.row.base_url.clone(),
+            self.row.model.clone(),
+        )
+    }
+
+    /// Anthropic 协议与在线模型照旧不流式。
+    pub(crate) fn plan_shape(&self) -> PlanShape {
+        if self.row.protocol != LlmProtocol::Openai || self.row.kind == LlmKind::Online {
+            return PlanShape::Whole;
+        }
+        PLAN_SHAPES
+            .lock()
+            .ok()
+            .and_then(|shapes| shapes.get(&self.shape_key()).copied())
+            .unwrap_or(PlanShape::Progress)
+    }
+
+    /// 某种发法走通后记下，下一次直接用。
+    pub(crate) fn remember_plan_shape(&self, shape: PlanShape) {
+        if shape != self.plan_shape()
+            && let Ok(mut shapes) = PLAN_SHAPES.lock()
+        {
+            shapes.insert(self.shape_key(), shape);
+        }
+    }
+
+    pub(crate) fn planning_request(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+        shape: PlanShape,
+    ) -> Value {
+        let mut request = self.request(messages, tools, false);
+        if shape != PlanShape::Whole {
+            request["stream"] = json!(true);
+        }
+        if shape == PlanShape::Progress {
+            request["return_progress"] = json!(true);
+            request["stream_options"] = json!({"include_usage":true});
+        }
+        request.sort_all_objects();
+        request
+    }
+
     pub(crate) fn request(&self, messages: &[Value], tools: &[Value], answer: bool) -> Value {
         let system = match self.template {
             "qa-1" => std::borrow::Cow::Borrowed(SYSTEM),
@@ -240,6 +324,7 @@ impl Model {
         &self,
         global: &Db,
         body: &[u8],
+        max_body: usize,
         deadline: Instant,
         cancel: &dyn Fn() -> bool,
         admit: &mut dyn FnMut(AddressClass) -> bool,
@@ -285,9 +370,9 @@ impl Model {
         if remaining.is_zero() {
             return Err(SendError::Timeout);
         }
-        let mut limits = client::limits(Duration::from_secs(60).min(remaining), remaining);
+        let mut limits = client::limits(idle_limit().min(remaining), remaining);
         limits.connect = limits.connect.min(remaining);
-        limits.max_body = 256 * 1024;
+        limits.max_body = max_body;
         http::post_admitted(
             route.addr,
             &self.endpoint,
@@ -309,7 +394,8 @@ impl Model {
             HttpError::Cancelled => SendError::Cancelled,
             HttpError::Timeout => SendError::Timeout,
             HttpError::Status(429) => SendError::RateLimited,
-            HttpError::Status(400 | 422) => SendError::Rejected,
+            HttpError::Status(400) => SendError::BadRequest,
+            HttpError::Status(422) => SendError::Rejected,
             HttpError::Protocol | HttpError::TooLarge => SendError::Invalid,
             _ => SendError::Connection,
         })?;
@@ -323,6 +409,7 @@ pub(crate) enum SendError {
     Timeout,
     Online,
     RateLimited,
+    BadRequest,
     Rejected,
     Invalid,
     Connection,
@@ -431,6 +518,120 @@ pub(crate) fn plan(protocol: LlmProtocol, response: &Value) -> Option<Vec<Call>>
         });
     }
     Some(calls)
+}
+
+#[derive(Default)]
+struct PartialCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+/// 把流式规划的分片拼成不流式那样的一份响应，之后走同一条解析路。没正常结束、带错误，
+/// 或拼出的内容超过 `limit` 字节时返回 `None`；心跳行与进度行不计入内容。
+pub(crate) fn assemble(raw: &[u8], limit: usize) -> Option<Value> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let mut content = String::new();
+    let mut calls = BTreeMap::<u64, PartialCall>::new();
+    let mut finish = None;
+    let mut usage = Value::Null;
+    let mut done = false;
+    let mut size = 0;
+    for line in text.split('\n') {
+        let line = line.trim_end_matches('\r');
+        let Some(data) = line.strip_prefix("data:") else {
+            if line.is_empty() || line.starts_with(':') || line.starts_with("event:") {
+                continue;
+            }
+            return None;
+        };
+        if done {
+            return None;
+        }
+        let data = data.trim();
+        if data == "[DONE]" {
+            done = true;
+            continue;
+        }
+        let event: Value = serde_json::from_str(data).ok()?;
+        if event.get("error").is_some() {
+            return None;
+        }
+        if let Some(value) = event.get("usage").filter(|value| !value.is_null()) {
+            usage = value.clone();
+        }
+        let choice = &event["choices"][0];
+        if let Some(reason) = choice["finish_reason"].as_str() {
+            finish = Some(reason.to_owned());
+        }
+        let delta = &choice["delta"];
+        if delta["role"]
+            .as_str()
+            .is_some_and(|role| role != "assistant")
+        {
+            return None;
+        }
+        if let Some(piece) = delta["content"].as_str() {
+            size += piece.len();
+            content.push_str(piece);
+        }
+        let parts = match delta.get("tool_calls") {
+            None | Some(Value::Null) => &[][..],
+            Some(parts) => parts.as_array()?.as_slice(),
+        };
+        for part in parts {
+            if part["type"].as_str().is_some_and(|kind| kind != "function") {
+                return None;
+            }
+            let id = part["id"].as_str().unwrap_or_default();
+            let index = match part.get("index") {
+                Some(index) => index.as_u64()?,
+                // 不带序号的服务：新编号开一个调用，其余接在最后一个后面。
+                None => match calls.last_key_value() {
+                    Some((last, call)) if id.is_empty() || call.id == id => *last,
+                    Some((last, _)) => last.saturating_add(1),
+                    None => 0,
+                },
+            };
+            let call = calls.entry(index).or_default();
+            if call.id.is_empty() {
+                size += id.len();
+                call.id.push_str(id);
+            }
+            if call.name.is_empty()
+                && let Some(name) = part["function"]["name"].as_str()
+            {
+                size += name.len();
+                call.name.push_str(name);
+            }
+            match &part["function"]["arguments"] {
+                Value::Null => {}
+                Value::String(piece) => {
+                    size += piece.len();
+                    call.arguments.push_str(piece);
+                }
+                _ => return None,
+            }
+        }
+        if size > limit || calls.len() > 32 {
+            return None;
+        }
+    }
+    if !done {
+        return None;
+    }
+    let mut message = json!({"role":"assistant","content":content});
+    if !calls.is_empty() {
+        message["tool_calls"] = calls
+            .into_values()
+            .map(|call| {
+                json!({"id":call.id,"type":"function",
+                    "function":{"name":call.name,"arguments":call.arguments}})
+            })
+            .collect();
+    }
+    let finish = finish?;
+    Some(json!({"choices":[{"finish_reason":finish,"message":message}],"usage":usage}))
 }
 
 pub(crate) fn tool_results(

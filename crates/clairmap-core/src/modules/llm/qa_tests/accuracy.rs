@@ -259,10 +259,7 @@ fn fixed_protocol(bank: String) -> FakeServer {
     FakeServer::start(move |request, index| {
         let body = &request.body;
         assert!(!body.to_string().contains(&bank), "出现另一项目的资料 ID");
-        assert_eq!(body["stream"], matches!(index, 2 | 5 | 8 | 11));
-        if body["stream"] == true {
-            assert!(body.get("tools").is_none());
-        }
+        assert_eq!(body.get("tools").is_none(), matches!(index, 2 | 5 | 8 | 11));
         match index {
             0 => calls(&[
                 search("migration", "老机房 虚拟化平台"),
@@ -542,7 +539,7 @@ fn llm_007_llm_010_qa_retries_a_stopped_turn_without_using_discarded_sources() {
     let server = FakeServer::start(|request, index| match index {
         0 => tool_call(false),
         1 => Answer::Silent(Duration::from_secs(2)),
-        _ if request.body["stream"] == true => answer(false, None),
+        _ if request.body.get("tools").is_none() => answer(false, None),
         _ => no_calls(false),
     });
     let (engine, conversation, note) = fixture(&project, &server, false);
@@ -635,13 +632,13 @@ fn llm_007_qa_document_about_can_read_and_cite_body() {
 #[test]
 fn llm_007_qa_first_question_reports_planning_budget_without_history_gap() {
     use crate::commands::qa_tools::Tools;
-    use crate::modules::llm::qa::Model;
+    use crate::modules::llm::qa::{Model, PlanShape};
 
     let project = TestProject::new();
     let server = FakeServer::start(|request, index| match index {
         0 => tool_call(false),
         1 => {
-            assert_eq!(request.body["stream"], true);
+            assert!(request.body.get("tools").is_none());
             answer(false, citation(&request.body, false).as_deref())
         }
         _ => panic!("第二次规划应受上下文预算约束"),
@@ -655,7 +652,11 @@ fn llm_007_qa_first_question_reports_planning_budget_without_history_gap() {
     let tools = Tools::new(&engine, &project.project_id).unwrap();
     let schemas: Vec<_> = tools.advertised().map(|tool| json!(tool)).collect();
     let model_size = model
-        .request(&[json!({"role":"user","content":""})], &schemas, false)
+        .planning_request(
+            &[json!({"role":"user","content":""})],
+            &schemas,
+            PlanShape::Progress,
+        )
         .to_string()
         .len();
     let params = model.snapshot().parameters;

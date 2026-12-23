@@ -59,7 +59,7 @@ fn scripted(script: Arc<Mutex<Script>>) -> FakeServer {
     FakeServer::start(move |request, _| {
         let script = script.lock().unwrap().clone();
         let body = &request.body;
-        if body["stream"] != true {
+        if body.get("tools").is_some() {
             let called = body["messages"]
                 .as_array()
                 .unwrap()

@@ -25,6 +25,9 @@ enum Frame {
     Insufficient {},
 }
 
+/// 作答响应原始字节的上限。
+const MAX_STREAM: usize = 256 * 1024;
+
 #[derive(Default)]
 struct Frames {
     pending: String,
@@ -170,18 +173,20 @@ impl Run<'_> {
             let mut stream = Stream::default();
             let mut frames = Frames::default();
             let mut failure = None;
-            let (exchange, admitted) = self.attempt(turn, &request, &mut |chunk| {
-                stream.feed(turn.model.protocol, chunk, &mut |delta| match frames
-                    .feed(delta, &mut |segment| self.publish(segment, events))
-                {
-                    Ok(()) => true,
-                    Err(reason) => {
-                        failure = Some(reason);
-                        false
-                    }
-                })
-            })?;
+            let (mut exchange, admitted) =
+                self.attempt(turn, &request, MAX_STREAM, &mut |chunk| {
+                    stream.feed(turn.model.protocol, chunk, &mut |delta| match frames
+                        .feed(delta, &mut |segment| self.publish(segment, events))
+                    {
+                        Ok(()) => true,
+                        Err(reason) => {
+                            failure = Some(reason);
+                            false
+                        }
+                    })
+                })?;
             turn.egress_attempted |= admitted;
+            let silent = exchange.silent.take();
             let verdict = failure.or(exchange.reason).map_or_else(
                 || {
                     if stream.finished()
@@ -260,7 +265,7 @@ impl Run<'_> {
                     return Ok(());
                 }
                 Err(QaReason::InvalidOutput) if round == 0 && frames.segments.is_empty() => {}
-                Err(reason) => return Err(reason.into()),
+                Err(reason) => return Err(Failure::model(reason, silent)),
             }
         }
         Err(QaReason::InvalidOutput.into())
