@@ -274,7 +274,7 @@ fn recovery_hint(out: &mut String, shown: &EntityShow) {
             .map(|item| item.document_id.as_str())
             .collect();
         if !from_model.is_empty() {
-            out.push_str("  因撤销列退役的，重抽找不回，要重新分析表头：\n");
+            out.push_str("  因撤销列造成的（重抽后仍是退役），要重新分析表头：\n");
         }
         for document in from_model {
             let _ = writeln!(
@@ -612,7 +612,7 @@ mod tests {
             assert!(out.contains("抽取被截断的，重抽可能没用"));
             assert!(!out.contains("重新解析"));
             // 表头带出的提及，重抽找不回撤销过的列。
-            assert!(out.contains("因撤销列退役的，重抽找不回，要重新分析表头"));
+            assert!(out.contains("因撤销列造成的（重抽后仍是退役），要重新分析表头"));
             assert!(out.contains(header));
         }
         let by_rule = show_from("rule", "manual_soft", true, "current", &gone);
