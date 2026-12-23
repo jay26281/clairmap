@@ -869,6 +869,16 @@ pub(crate) fn settle_unfinished_for_test(tx: &mut Tx<'_>, doc: &str) -> Result<(
     settle_legacy(tx, doc, 0, Coverage::Partial)
 }
 
+/// 把最近一次抽取的状态改成被截断，缓存不动。
+#[cfg(test)]
+pub(crate) fn truncate_for_test(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE ext_doc_state SET truncated = 1 WHERE document_id = ?1",
+        &[doc.into()],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 fn fixture_block(text: &str) -> ContextBlock {
     ContextBlock {

@@ -569,13 +569,7 @@ fn llm_006_documents_that_cannot_be_judged_again_are_counted_apart() {
     // 旧版程序抽的、结果被截断的，缓存里没有标记，也认得出来。
     extract();
     assert_eq!(counts(), (1, vec![]));
-    write(&|tx| {
-        tx.execute(
-            "UPDATE ext_doc_state SET truncated = 1 WHERE document_id = ?1",
-            &[fixture.doc.as_str().into()],
-        )?;
-        Ok(())
-    });
+    write(&|tx| crate::modules::extract::truncate_for_test(tx, &fixture.doc));
     only_blocked(OutdatedJudgementBlock::ExtractIncomplete);
 
     // 抽得完整了，又提示重判；照做完就没有了。
