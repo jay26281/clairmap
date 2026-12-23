@@ -403,6 +403,7 @@ fn empty() -> FindingRun {
         waiting_upstream: None,
         failed: 0,
         caught_up: false,
+        unpublished: None,
         interrupted: false,
         budget_reached: false,
         yielded: false,
@@ -417,41 +418,49 @@ fn summarize(
     pipeline: bool,
     result: &mut FindingRun,
 ) -> Result<(), Error> {
-    let (pending, upstream, failed, caught_up, rules_changed) = global.read(|global| {
-        Ok(session.db.read(|view| {
-            if pipeline {
-                let approved = store::state(view)?.approved(&rules.fingerprint);
-                let work =
-                    super::pipeline::pending_work(view, global, approved, &rules.fingerprint)?;
-                return Ok((
-                    work.ready_documents,
-                    work.waiting_document_count(),
-                    store::pending_counts(view)?.1,
-                    false,
-                    None,
-                ));
-            }
-            let state = super::pipeline::status_with_fingerprint(view, global, &rules.fingerprint)?;
-            let failed = state.failures.iter().map(|reason| reason.count).sum();
-            let caught_up = !state.runnable
-                && state.upstream == 0
-                && failed == 0
-                && state.backfill == 0
-                && state.rules_changed.is_none();
-            Ok((
-                state.pending,
-                state.upstream,
-                failed,
-                caught_up,
-                state.rules_changed,
-            ))
-        }))
-    })??;
+    let (pending, upstream, failed, caught_up, rules_changed, unpublished) =
+        global.read(|global| {
+            Ok(session.db.read(|view| {
+                if pipeline {
+                    let approved = store::state(view)?.approved(&rules.fingerprint);
+                    let work =
+                        super::pipeline::pending_work(view, global, approved, &rules.fingerprint)?;
+                    return Ok((
+                        work.ready_documents,
+                        work.waiting_document_count(),
+                        store::pending_counts(view)?.1,
+                        false,
+                        None,
+                        None,
+                    ));
+                }
+                let state =
+                    super::pipeline::status_with_fingerprint(view, global, &rules.fingerprint)?;
+                let failed = state.failures.iter().map(|reason| reason.count).sum();
+                let caught_up = !state.runnable
+                    && state.upstream == 0
+                    && failed == 0
+                    && state.backfill == 0
+                    && state.rules_changed.is_none();
+                let unpublished = super::unpublished::hint(view, &session.id)?;
+                let caught_up =
+                    caught_up && unpublished.as_ref().is_none_or(|hint| hint.tables == 0);
+                Ok((
+                    state.pending,
+                    state.upstream,
+                    failed,
+                    caught_up,
+                    state.rules_changed,
+                    unpublished,
+                ))
+            }))
+        })??;
     result.pending = pending;
     result.waiting_upstream = (upstream != 0).then_some(upstream);
     result.failed = failed;
     result.caught_up = caught_up;
     result.rules_changed = rules_changed;
+    result.unpublished = unpublished;
     Ok(())
 }
 

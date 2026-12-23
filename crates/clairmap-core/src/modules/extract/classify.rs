@@ -529,6 +529,7 @@ impl Drain<'_> {
             input_sha256: input.sha256,
             input_len: input.plain_len,
             format_hint: None,
+            declared_extension: None,
             limits: classify_limits(input.plain_len, self.max_output_mb),
             wall_clock: wall_clock(self.timeout_secs, input.plain_len),
             depth: 0,

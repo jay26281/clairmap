@@ -86,6 +86,22 @@ fn grf_002_arc_007_finding_list_reports_empty_coverage_and_validates_filters() {
     }
 }
 
+fn run_with_unpublished() -> String {
+    render::text(
+        "finding.run",
+        &serde_json::json!({
+            "documents": 0, "findings_new": 0, "findings_changed": 0, "findings_gone": 0,
+            "pending": 0, "failed": 0, "caught_up": false, "interrupted": false,
+            "budget_reached": false, "yielded": false,
+            "rules_changed": {"recalculating": false, "documents": 3},
+            "unpublished": {"total": 1, "tables": 1, "waiting_risk": 0, "documents": [{
+                "document_id": "doc_a", "reason": "budget_exceeded",
+                "command": "clairmap doc reparse doc_a --read-as auto"
+            }]}
+        }),
+    )
+}
+
 #[test]
 fn grf_008_changed_rules_name_a_command_that_clears_the_prompt() {
     let run = |change: serde_json::Value| {
@@ -122,6 +138,11 @@ fn grf_008_changed_rules_name_a_command_that_clears_the_prompt() {
     // 失败的与规则变化分开写，各给各的命令。
     assert!(list.contains("有 2 项风险分析失败"));
     assert!(list.contains("clairmap finding run --retry-failed"));
+
+    // 图谱放不下的资料另有原因，两样同时在时都写。
+    let both = run_with_unpublished();
+    assert!(both.contains("还差 3 份资料 · clairmap finding run --all"));
+    assert!(both.contains("clairmap doc reparse doc_a --read-as auto"));
 
     let status = |count: u64, failed: u64| {
         render::text(

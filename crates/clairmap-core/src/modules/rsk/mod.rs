@@ -6,6 +6,7 @@ pub(crate) mod pipeline;
 mod read;
 mod run;
 mod store;
+mod unpublished;
 
 #[cfg(test)]
 mod tests;
@@ -14,6 +15,7 @@ pub(crate) use decision::{decide, validate as validate_decision};
 pub(crate) use export::write as write_export;
 pub(crate) use read::{Filter, ReadContext};
 pub(crate) use run::{RunOptions, run, snapshot_error};
+pub(crate) use unpublished::hint as unpublished;
 
 use crate::infra::db::{
     DbError, Migration, ModuleMigrations, OpError, SqlError, SqlErrorKind, TableClass, TableSpec,

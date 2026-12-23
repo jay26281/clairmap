@@ -96,6 +96,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         let stale_findings = store::stale(view, self.fingerprint)?;
         let rules_changed =
             super::pipeline::OtherRules::load(view, approved, self.fingerprint)?.changed(&work);
+        let unpublished = super::unpublished::hint(view, self.project)?;
+        let oversized = unpublished.as_ref().is_some_and(|hint| hint.tables != 0);
         let risk = if due || failed != 0 {
             RiskCoverage::Pending
         } else {
@@ -110,6 +112,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
                 RiskCoverage::BackfillRequired
             } else if rules_changed.is_some() {
                 RiskCoverage::RulesChanged
+            } else if oversized {
+                RiskCoverage::Pending
             } else {
                 RiskCoverage::Current
             }
@@ -124,6 +128,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             stale_findings,
             failed: (failed != 0 && !archived).then_some(failed),
             rules_changed: rules_changed.filter(|_| !archived),
+            unpublished,
         })
     }
 

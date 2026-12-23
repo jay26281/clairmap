@@ -8,8 +8,8 @@ use clairmap_contracts::llm_cmd::{
     LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigView,
     LlmDictionaryUndoUpgradeResult, LlmHardware, LlmJobResult, LlmJobView, LlmKind,
     LlmModelDictionaryChange, LlmModelDictionaryList, LlmProtocol, LlmQueueReport, LlmRunReport,
-    LlmTemplateColumn, LlmTemplatePreviewResult, LlmTemplateSaveResult, LlmTestReport, LlmWarning,
-    StructuredMode, TierSource,
+    LlmTask, LlmTemplateColumn, LlmTemplatePreviewResult, LlmTemplateSaveResult, LlmTestReport,
+    LlmWarning, StructuredMode, TierSource,
 };
 use clairmap_core::text::safe_display;
 
@@ -425,8 +425,7 @@ pub(super) fn hardware(report: &LlmHardware) -> String {
     text
 }
 
-fn task_text(task: clairmap_contracts::llm_cmd::LlmTask) -> &'static str {
-    use clairmap_contracts::llm_cmd::LlmTask;
+fn task_text(task: LlmTask) -> &'static str {
     match task {
         LlmTask::Classify => "分类",
         LlmTask::HeaderMap => "表头映射",
@@ -537,10 +536,22 @@ fn job_result(result: &LlmJobResult) -> String {
     if let Some(advice) = &result.advice {
         text.push_str(&format!("    {}\n", crate::advice::text(advice)));
     }
+    if result.job.state == "failed" {
+        text.push_str(&format!(
+            "    失败，本轮未发布（{} 次调用）\n",
+            result.calls
+        ));
+        return text;
+    }
     text.push_str(&format!(
-        "    {} 次调用，通过 {} 条，拒绝 {} 条\n",
-        result.calls, result.accepted, result.rejected
+        "    {} 次调用，通过 {} 条，拒绝 {} 条，拿不准 {} 条\n",
+        result.calls, result.accepted, result.rejected, result.uncertain
     ));
+    text.push_str(if result.job.task == LlmTask::HitJudge {
+        "    通过＝判为真，拒绝＝疑似误报。\n"
+    } else {
+        "    通过指通过落地核对，不等于判为真。\n"
+    });
     if let Some(comparison) = &result.comparison {
         text.push_str(&format!(
             "    与上次（{}）相比：相同 {}，新增 {}，消失 {}\n",
@@ -572,6 +583,13 @@ fn job_result(result: &LlmJobResult) -> String {
     text
 }
 
+fn pause_progress(job: &LlmJobView) -> String {
+    format!(
+        "    上次做了 {}/{} 块，恢复后从第 0 块重做。\n",
+        job.chunks_done, job.chunks_total
+    )
+}
+
 pub(super) fn run_report(report: &LlmRunReport) -> String {
     let mut text = format!("入队 {} 个任务。\n", report.enqueued);
     for skip in &report.skipped {
@@ -591,6 +609,9 @@ pub(super) fn run_report(report: &LlmRunReport) -> String {
         text.push_str("处理结果：\n");
         for result in &report.results {
             text.push_str(&job_result(result));
+            if report.paused && result.job.state == "queued" {
+                text.push_str(&pause_progress(&result.job));
+            }
         }
     }
     if report.busy {
@@ -604,7 +625,7 @@ pub(super) fn run_report(report: &LlmRunReport) -> String {
             "队列里还有 {} 个任务{}{}。\n",
             report.remaining,
             if report.paused {
-                "（已暂停，clairmap llm queue-resume 继续）"
+                "（已暂停，clairmap llm queue-resume 恢复，未完成的任务从第 0 块重做）"
             } else {
                 ""
             },
@@ -623,7 +644,7 @@ pub(super) fn queue_report(report: &LlmQueueReport) -> String {
         text.push_str(&format!("已改变 {} 项。\n", report.changed));
     }
     text.push_str(if report.paused {
-        "队列：已暂停\n"
+        "队列：已暂停，未完成的任务恢复后从第 0 块重做。\n"
     } else {
         "队列：运行中\n"
     });
@@ -632,6 +653,9 @@ pub(super) fn queue_report(report: &LlmQueueReport) -> String {
     }
     for job in &report.jobs {
         text.push_str(&job_line(job));
+        if report.paused && job.state == "queued" && job.chunks_done > 0 {
+            text.push_str(&pause_progress(job));
+        }
     }
     if let Some(eta) = report.eta_seconds {
         text.push_str(&format!("预计还要 {}\n", duration_text(eta)));

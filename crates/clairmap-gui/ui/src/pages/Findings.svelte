@@ -6,6 +6,7 @@
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
+  import UnpublishedBox from "../lib/components/UnpublishedBox.svelte";
   import type { DocDetail, DocLocate } from "../lib/commands";
   import { confidenceText } from "../lib/confidence";
   import {
@@ -632,7 +633,7 @@
         <div>{t("findings.coverage.rules_changed", { count: (coverage.rules_changed?.documents ?? 0).toLocaleString() })}</div>
         {#if runAll}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.recalculate")}</button></div>{/if}
       </div>
-    {:else if coverage.risk === "pending" && (rulesMode === "resume" || !(coverage.failed && coverage.pending_documents === 0))}
+    {:else if coverage.risk === "pending" && (rulesMode === "resume" || coverage.pending_documents > 0 || !(coverage.failed || coverage.unpublished))}
       <!-- 停下、让开或没做完之后核心记成 pending；后台不做风险分析时没人会接着做，所以不在跑时总给“继续”（BUG-11）。 -->
       <div class="box notice">
         <div>
@@ -649,6 +650,7 @@
         {#if runRetry}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
       </div>
     {/if}
+    <UnpublishedBox />
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
     {/if}

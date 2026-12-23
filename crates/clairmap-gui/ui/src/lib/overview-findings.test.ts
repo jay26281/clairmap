@@ -59,6 +59,18 @@ describe("概览的风险发现按覆盖状态写", () => {
     expect(overviewFindingsText(stats({ risk: "pending", pending_documents: 3, rules_changed: { recalculating: true, documents: 0 } })).key).toBe("overview.findings.pending");
   });
 
+  it("grf_008_规则变了又有资料图谱放不下，两个原因都写", () => {
+    const both = {
+      risk: "rules_changed" as const,
+      rules_changed: { recalculating: false, documents: 3 },
+      unpublished: { total: 1, tables: 1, waiting_risk: 0, documents: [] },
+    };
+    for (const count of [0, 4]) {
+      expect(text(stats(both, count))).toContain("风险规则已更新");
+      expect(text(stats(both, count))).toContain("图谱放不下");
+    }
+  });
+
   it("grf_008_没追平时有已算出的发现照常列数目，并注明还没分析完", () => {
     for (const coverage of [{ risk: "pending" as const, pending_documents: 2 }, { risk: "backfill_required" as const }, { projection: "pending" as const }]) {
       const view = overviewFindingsText(stats(coverage, 4));

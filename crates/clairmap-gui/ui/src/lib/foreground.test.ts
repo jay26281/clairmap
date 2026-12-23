@@ -223,6 +223,11 @@ describe("风险分析是前台长任务（BUG-11）", () => {
     const prompt = state.findingRunText({ ...changed, rules_changed: { recalculating: false, documents: 3 } }, true);
     expect(prompt).toContain("全部重算一次，还差 3 份资料");
     expect(prompt).not.toContain("没做完");
+    // 又有资料图谱放不下时，两个原因都写。
+    const unpublished = { total: 1, tables: 1, waiting_risk: 0, documents: [] };
+    const both = state.findingRunText({ ...changed, unpublished, rules_changed: { recalculating: false, documents: 3 } }, true);
+    expect(both).toContain("图谱放不下");
+    expect(both).toContain("还差 3 份资料");
     const failed = state.findingRunText({ ...changed, failed: 2 }, false);
     expect(failed).toContain("有 2 项失败");
     expect(failed).not.toContain("没做完");

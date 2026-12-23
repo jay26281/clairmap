@@ -35,11 +35,20 @@ pub(super) struct Snapshot {
 pub(super) fn describe(
     view: &Query<'_>,
     global: &Query<'_>,
+    project: &str,
     archived: bool,
     worker: bool,
     model: Result<&str, WaitCondition>,
 ) -> Result<Snapshot, SqlError> {
     let stale = stale_documents(view, global, archived)?;
+    // 归档项目不推进图谱与风险，不提。
+    let unpublished = if archived {
+        None
+    } else {
+        rsk::unpublished(view, project)?
+    };
+    // 用户指定的读法让图谱放不下：没改回来以前不算追平。
+    let oversized = unpublished.as_ref().is_some_and(|hint| hint.tables != 0);
     let mut index_scanning = false;
     let mut segments = Vec::new();
     for segment in IMPLEMENTED_SEGMENTS {
@@ -218,7 +227,10 @@ pub(super) fn describe(
             || (segment == PipelineSegment::Index && index_scanning)
         {
             SegmentState::Queued
-        } else if !row.waiting.is_empty() || (segment == PipelineSegment::Risk && row.failed != 0) {
+        } else if !row.waiting.is_empty()
+            || (segment == PipelineSegment::Risk && row.failed != 0)
+            || (oversized && matches!(segment, PipelineSegment::Graph | PipelineSegment::Risk))
+        {
             SegmentState::Waiting
         } else {
             SegmentState::Idle
@@ -228,6 +240,7 @@ pub(super) fn describe(
     Ok(Snapshot {
         status: PipelineStatus {
             caught_up: !index_scanning
+                && !oversized
                 && segments.iter().all(|s| {
                     s.pending + s.running == 0
                         && s.summary_pending != Some(true)
@@ -239,6 +252,7 @@ pub(super) fn describe(
                                     .any(|w| w.condition == WaitCondition::UpstreamPublication)))
                 }),
             segments,
+            unpublished,
         },
         index_scanning,
     })
@@ -277,6 +291,7 @@ pub(super) fn snapshot(
                 describe(
                     view,
                     global,
+                    &target.project,
                     archived,
                     worker_available(),
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),

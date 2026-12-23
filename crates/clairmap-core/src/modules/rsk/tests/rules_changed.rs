@@ -274,8 +274,12 @@ fn grf_008_full_recalculation_finishes_while_a_document_waits_upstream() {
         assert_eq!(all["waiting_upstream"], 1);
         assert_eq!(all["caught_up"], false);
         assert!(all.get("rules_changed").is_none(), "{all}");
+        // 图谱放不下的和规则变了的各写各的，谁也不盖住谁。
         assert_eq!(stale["rules_changed"]["recalculating"], false);
+        assert_eq!(stale["unpublished"]["total"], 1);
+        assert_eq!(all["unpublished"]["total"], 1);
         let shown = coverage(&engine);
+        assert_eq!(shown["unpublished"]["total"], 1);
         assert_eq!(shown["waiting_upstream"], 1);
         assert!(shown.get("rules_changed").is_none(), "{shown}");
         assert_eq!(

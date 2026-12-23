@@ -20,7 +20,7 @@ use crate::runtime::Runtime;
 use maintenance::{ProjectionChanges, ProjectionFailure};
 use resolve::{DocProjectionInput, EntityDecisionError, EntityIntent, Replay};
 
-const MAX_MENTIONS: u32 = 20_000;
+const MAX_MENTIONS: u32 = extract::MAX_MENTIONS;
 
 pub(crate) struct GraphMaintenance {
     pub(crate) published: u64,
@@ -124,6 +124,8 @@ fn maintain_with_mode(
                 EntityDecisionError::Usage
                 | EntityDecisionError::AlreadyMerged
                 | EntityDecisionError::AmbiguousSelection
+                | EntityDecisionError::UnregisteredEvidence
+                | EntityDecisionError::FollowedEvidence
                 | EntityDecisionError::SplitId(_),
             ) => Err(ProjectionFailure::InvalidInput),
         },

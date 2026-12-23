@@ -120,6 +120,7 @@ fn reason_text(reason: &str) -> &'static str {
         "needs_tier" => "模型能力或资源不足以处理该任务",
         "not_parsed" => "资料还没有有效的解析结果",
         "stale_document" | "stale_extract" => "资料或抽取结果已更新",
+        "document_block_limit" => "资料的解析块超过模型任务的处理上限",
         "no_eligible_blocks" => "资料没有可交给模型的内容块",
         "partial_output" => "部分模型调用未生成合格结果",
         "partial_parse" => "解析结果不完整，图谱无法发布",

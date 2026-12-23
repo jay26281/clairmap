@@ -9,6 +9,8 @@ mod manual;
 mod publish;
 mod read;
 mod replay;
+#[cfg(test)]
+mod same_payload_tests;
 mod split_successor;
 #[cfg(test)]
 mod split_successor_tests;

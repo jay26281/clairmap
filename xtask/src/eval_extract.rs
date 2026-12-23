@@ -4586,6 +4586,7 @@ mod tests {
             },
             accepted: 0,
             rejected: 0,
+            uncertain: 0,
             calls: 1,
             output_tokens: None,
             candidates: Vec::new(),

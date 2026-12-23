@@ -20,11 +20,13 @@ import {
 } from "./commands";
 import { newToken } from "./format";
 import { sumEntityStats, type EntityTotals } from "./graph";
+import { runCounts } from "./llm";
 import { t } from "./i18n";
 import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAction, type PresentedNotice } from "./notices";
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
 import type { FindingRunResult } from "./findings";
+import { unpublishedText } from "./pipeline";
 
 /** 资料列表的筛选与排序（D136）：写进路由，前进后退可恢复。 */
 export interface DocFilters {
@@ -933,6 +935,8 @@ export interface ImportOptions {
   maxSize?: string;
   skipHidden?: boolean;
   noOcr?: boolean;
+  /** 制表符分隔的 .txt 按表格读（D201）；不勾不传，界面不传 `auto`。 */
+  readAsTable?: boolean;
   /** 按批次的人工类别（分类表里的 ID）与标签（ING-017）；核心的 import 接受这两个参数时才给。 */
   category?: string;
   tags?: string[];
@@ -961,6 +965,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
       ...(maxSize === "" ? {} : { max_size: maxSize }),
       ...(options.skipHidden ? { skip_hidden: true } : {}),
       ...(options.noOcr ? { no_ocr: true } : {}),
+      ...(options.readAsTable ? { read_as: "table" } : {}),
       ...(options.category ? { category: options.category } : {}),
       ...(options.tags?.length ? { tag: options.tags } : {}),
       ...registerOnly("import"),
@@ -1062,10 +1067,17 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
   if (data.caught_up) {
     return done;
   }
-  // 这次该做的做完了，没追平是因为有失败的，或旧结果还没按新规则重算：不写“这次没做完”。
-  if (data.pending === 0 && (data.failed > 0 || (data.rules_changed && !data.rules_changed.recalculating))) {
-    const failures = data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "";
-    return `${done}${failures}${data.rules_changed && !data.rules_changed.recalculating ? t("findings.run.rules", { count: data.rules_changed.documents.toLocaleString() }) : ""}`;
+  // 这次该做的做完了，没追平另有原因：失败的、图谱放不下的、旧结果还没按新规则重算的，有几样写几样。
+  if (data.pending === 0) {
+    const rules = data.rules_changed && !data.rules_changed.recalculating ? data.rules_changed : null;
+    const reasons = [
+      data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "",
+      unpublishedText(data.unpublished),
+      rules ? t("findings.run.rules", { count: rules.documents.toLocaleString() }) : "",
+    ].join("");
+    if (reasons !== "") {
+      return `${done}${reasons}`;
+    }
   }
   return `${done}${backgroundRisk ? t("findings.run.more") : t("findings.run.more_manual", { pending: data.pending })}`;
 }
@@ -1115,10 +1127,13 @@ export async function startAnalysis(params: object = {}): Promise<Outcome<LlmRun
   const { outcome, projectId } = await runJob<LlmRunReport>("llm", "llm.run", withProject(params));
   const report = outcome.data;
   if (report) {
-    const accepted = report.results.reduce((sum, result) => sum + result.accepted, 0);
-    const text = report.paused
-      ? t("activity.llm.paused", { done: report.results.length, remaining: report.remaining })
-      : t("activity.llm.done", { done: report.results.length, accepted, skipped: report.skipped?.length ?? 0 });
+    // 失败的任务（如块数超限）本轮未发布：不算完成，另起一句写明（#180）；命中判断的三种结论单独一句（#212）。
+    const counts = runCounts(report.results);
+    const text = (report.paused
+      ? t("activity.llm.paused", { done: counts.done, remaining: report.remaining })
+      : t("activity.llm.done", { done: counts.done, accepted: counts.accepted, skipped: report.skipped?.length ?? 0 })
+        + (counts.judged > 0 ? t("activity.llm.done.judged", { yes: counts.judgedTrue, no: counts.judgedFalse, uncertain: counts.uncertain }) : ""))
+      + (counts.failed > 0 ? t("activity.llm.done.failed", { failed: counts.failed }) : "");
     pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } }, projectId);
   } else {
     pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);

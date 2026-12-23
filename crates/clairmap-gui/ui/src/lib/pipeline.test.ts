@@ -17,6 +17,7 @@ import {
   shownSegments,
   shownState,
   summaryPending,
+  unpublishedText,
   waitAction,
   type PipelineRun,
   type PipelineStatus,
@@ -43,6 +44,24 @@ describe("后台流水线的换算", () => {
   it("总进度不算不适用的段，失败相加，是否还有待办看 caught_up", () => {
     expect(overall(status)).toEqual({ done: 15000, total: 19800, failed: 6, active: true, consent: 0, upkeep: [] });
     expect(overall({ ...status, caught_up: true }).active).toBe(false);
+  });
+
+  it("只剩图谱放不下的资料时，不写处理中也不写已全部处理完，说明是几份、连累几份", () => {
+    const unpublished = { total: 3, tables: 1, waiting_risk: 2, documents: [] };
+    const segments = [seg({ segment: "graph", total: 3, done: 2, failed: 1, state: "waiting" })];
+    const held = overall({ caught_up: false, segments, unpublished });
+    expect(held).toMatchObject({ active: false, held: true });
+    expect(overallMessage(held, false).key).toBe("pipeline.held");
+    // 风险规则也变了时，两个原因都写
+    const rules = seg({ segment: "risk" as PipelineSegment, total: 3, done: 0, state: "waiting", waiting: [{ condition: "rules_changed", count: 3 }] });
+    expect(overallMessage(overall({ caught_up: false, segments: [...segments, rules], unpublished }), false).key).toBe("pipeline.held_and_rules");
+    // 别的段还有活时照旧写处理中
+    expect(overall({ ...status, unpublished }).active).toBe(true);
+    const text = unpublishedText(unpublished);
+    for (const part of ["1 份按表格读的资料图谱放不下", "2 份资料没能更新到图谱", "另外 2 份资料"]) {
+      expect(text).toContain(part);
+    }
+    expect(unpublishedText(undefined)).toBe("");
   });
 
   it("索引进度 = 已发布 /（已发布 + 待办 + 进行中），向下取整，追平或不适用时不提示", () => {

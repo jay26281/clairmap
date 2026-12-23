@@ -103,6 +103,7 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
     if let Some(count) = item.failed {
         failures(out, count);
     }
+    super::pipeline::unpublished(out, item.unpublished.as_ref());
 }
 
 fn list(value: &Value) -> Option<String> {
@@ -338,5 +339,6 @@ fn run(value: &Value) -> Option<String> {
             value.pending,
         );
     }
+    super::pipeline::unpublished(&mut out, value.unpublished.as_ref());
     Some(out)
 }

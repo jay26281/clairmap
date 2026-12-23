@@ -261,9 +261,9 @@ L 类：本机状态，不带五列元数据，不同步、不随项目导出。
 - 估算：每个文件约 1 KB（10 万文件约 100 MB，百万文件约 1 GB）；路径列受 `MAX_PATH_STORED` 限制。
 - 路径、文件名、来源、URL 是资料里的文本（不可信），只存在这个加密库里，不进审计、日志与错误信息。
 
-`ing` 迁移：v1 `ingest`，第 2 步 `children`（切片 5：出处的 `parent_document_id`、`relation` 与索引 `ing_provenance_parent`，ADR-0036 D61 第 2 点、D67），第 3 步 `streams`（切片 5 收口：`ing_batch_run.streams`）。
+`ing` 迁移：v1 `ingest`，第 2 步 `children`（切片 5：出处的 `parent_document_id`、`relation` 与索引 `ing_provenance_parent`，ADR-0036 D61 第 2 点、D67），第 3 步 `streams`（切片 5 收口：`ing_batch_run.streams`），第 4 步 `lifecycle`，第 5 步 `read_as`（D201）。
 
-**D201 的升级步骤**（接在第 4 步 `lifecycle` 后，实施时按实际合并顺序确定编号）：
+**D201 的升级步骤**（`ing` 第 5 步 `read_as`）：
 
 - `ing_document.read_as` 为可空文本，只存 `table` 或 `NULL`。省略参数跳过修改，显式 `auto` 写回 `NULL`。用文档现有的更新客户端与 HLC 元数据记录变更，文档的内容身份无变化。注销时与墓碑在同一事务清空。旧行直接读作 `NULL`，不从名字、历史解析或条目回填。
 - `ing_item.read_as_outcome` 与 `ing_item.read_as_task_id` 为可空文本，分别记本批条目对读法的处置和关联解析任务的 ID。读法没有变化时记 `unchanged`。复用已排队或暂缓的任务时引用原任务。任务 ID 是文本引用，无跨模块外键。每批同一文档的适用请求以首个适用条目的处置为准，按批次和文档 ID 查找。处置、选择、任务、条目状态同事务提交。既有批次的两列为空，恢复仍用原条目状态与请求键。报表通过解析模块接口核对指定任务的状态与摘要，不使用项目当前代次替代该任务。
@@ -293,9 +293,9 @@ L 类：本机状态，不带五列元数据，不同步、不随项目导出。
 - **同步**：本切片里 `prs_` 不随同步走、不随项目导出；另一台设备拿到对象后按自己的解析器登记重新解析。**IR 是否跨设备同步待用户决定（ADR-0035 D54 第 8 点）**，这不是已定的长期结论。决定要同步时另起迁移，按“建新表、拷贝、换名”改成同步表（sync.md 第 5 节）。
 - `prs` 的 SQL 不引用 `ing_` / `job_` 的表（ARC-005）：`document_id`、`task_id` 是文本 ID，经 `modules::ingest` 的 `parse_input` / `document_origin` 与 `infra::jobs` 的公开函数取数。第 2 步（切片 5）另给 `prs_block` 加了可空列 `record`：定位的记录号（Windows 事件日志的事件记录号，从 1 起；其余块为空）。第 3 步（切片 7，ADR-0038 D86）加 `prs_ocr_cache`（L 类：OCR 缓存，键是文档、图片像素的哈希与 OCR 配置标识，只在同一份文档内复用，`parse clear-cache` 清空；规则见 sandbox.md）。`prs` 迁移：v1 `results`，第 2 步 `password`，第 3 步 `ocr_cache`。
 
-**D201 的代次摘要**：`prs` 在同一步迁移给 `prs_result` 加 `read_as`、`read_as_from_generation` 和 `read_as_table_content`。升级时这三列为空，无需扫描旧块或触发重解析。
+**D201 的代次摘要**：`prs` 第 4 步 `read_as` 在同一次升级里给 `prs_result` 加 `read_as`、`read_as_from_generation` 和 `read_as_table_content`。升级时这三列为空，无需扫描旧块或触发重解析。
 
-- `read_as` 记成功代次从认领后的派发快照取得的用户选项，`table` 为显式 TSV 提示，空值为按默认规则派发。实际格式仍由 `detected` 表示。`read_as_from_generation` 是这轮相同读法首次生效的代次。提交成功结果时与被取代的生效结果比较，切换读法时写本代代次，同读法时沿用该值。失败和等口令的尝试不推进这个边界。旧结果的空值允许原有位置选择按原规则复验。位置选择只接受签名证据代次不早于该边界的操作（command-api.md 第 15 节）。该代次在文档内判断，不是跨表引用。
+- `read_as` 记成功代次从认领后的派发快照取得的用户选项，`table` 为显式 TSV 提示，空值为按默认规则派发。实际格式仍由 `detected` 表示。`read_as_from_generation` 是这轮相同读法首次生效的代次。提交成功结果时与被取代的生效结果比较，注销过而没有生效结果的与注销前最后一个成功代次比较，切换读法时写本代代次，同读法时沿用该值。失败和等口令的尝试不推进这个边界。旧结果的空值允许原有位置选择按原规则复验。位置选择只接受签名证据代次不早于该边界的操作（command-api.md 第 15 节）。该代次在文档内判断，不是跨表引用。
 - `read_as_table_content` 只在用户指定且本代实际按 TSV 成功解析时有值。默认读法、旧代次和未能按 TSV 解析的代次为空。
 
 - 提交解析结果时，在现有的逐块写入过程中累积两个标志：是否见到文本非空的 `TableCell`，以及其中是否有 `column > 0`。列号从 0 起，缓冲和流式发块用同一规则。保留 worker 已产出的块，空字符串不计，不读 `attrs.columns`，不重读原件。

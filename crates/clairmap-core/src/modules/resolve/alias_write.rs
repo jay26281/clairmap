@@ -5,10 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use clairmap_contracts::entity::DecisionAliasBasis;
 use clairmap_contracts::ontology::{IdScheme, Source};
 
-use super::{publish::Assignment, replay::Replay};
+use super::{
+    publish::{Assignment, same_payload},
+    replay::Replay,
+};
 use crate::infra::db::{Param, SqlError, Tx, enum_text};
 use crate::infra::ids::HmacIds;
 use crate::modules::extract::{self, GraphMention};
+use crate::modules::parse;
 
 struct NameAlias<'a> {
     id: &'a str,
@@ -95,6 +99,7 @@ pub(in crate::modules) fn project_aliases(
             count += retire(tx, &id, &owner)?;
         }
     }
+    let generation = parse::current_ir(&tx.query_view(), document)?.map(|head| head.generation);
     for (id, a) in &replay.aliases {
         if let DecisionAliasBasis::Name {
             evidence,
@@ -113,8 +118,9 @@ pub(in crate::modules) fn project_aliases(
             };
             if evidence.document_id != m.document_id
                 || m.retired
-                || evidence.revision.hlc.pack().ok() != Some(m.revision)
-                || evidence.revision.client_id != m.revision_by
+                || !(evidence.revision.hlc.pack().ok() == Some(m.revision)
+                    && evidence.revision.client_id == m.revision_by
+                    || generation == Some(evidence.generation) && same_payload(evidence, &m))
             {
                 // 原载荷已不可核验，保留已存历史，不拿当前文本冒充旧出处。
                 count += retire(tx, id, &a.owner_entity_id)?;

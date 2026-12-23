@@ -697,6 +697,9 @@ pub struct LlmJobResult {
     pub accepted: u32,
     /// 被拒绝的候选数。
     pub rejected: u32,
+    /// 结论为拿不准的命中判断数。
+    #[serde(default)]
+    pub uncertain: u32,
     /// 模型调用次数（含重试）。
     pub calls: u32,
     /// 所有有响应的调用均提供用量时，给出生成 token 合计。

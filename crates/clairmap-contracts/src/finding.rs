@@ -367,6 +367,9 @@ structure!(FindingCoverage {
     /// 旧结果还没按现在的风险规则重算完；没有这种情况时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules_changed: Option<RiskRulesChanged>,
+    /// 图谱放不下新结果、连累风险停住的资料；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpublished: Option<crate::pipeline::UnpublishedHint>,
 });
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -688,6 +691,9 @@ structure!(FindingRun {
     pub waiting_upstream: Option<u64>,
     pub failed: u64,
     pub caught_up: bool,
+    /// 同 `pipeline status` 的 `unpublished`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpublished: Option<crate::pipeline::UnpublishedHint>,
     pub interrupted: bool,
     pub budget_reached: bool,
     pub yielded: bool,

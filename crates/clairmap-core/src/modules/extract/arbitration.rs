@@ -17,9 +17,20 @@ use crate::infra::ids::HmacIds;
 use crate::infra::jobs::{self, JobKind, TaskState};
 use crate::modules::parse;
 
-const MAX_DOCUMENT_ROWS: u32 = 20_000;
-const MAX_BLOCKS: u64 = 20_000;
+/// 一份资料发布进图谱最多这么多内容块（表格一格算一块）。放不下的提示与拆表的行数也从这里算。
+pub(crate) const MAX_BLOCKS: u64 = 20_000;
+/// 一份资料发布进图谱最多这么多提及，图谱、实体与提示都用这一个数。
+pub(crate) const MAX_MENTIONS: u32 = 20_000;
 const MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
+
+/// 当前有多少条提及，与仲裁读的是同一批。
+pub(crate) fn mention_count(view: &Query<'_>, document: &str) -> Result<u64, SqlError> {
+    view.query_i64(
+        "SELECT count(*) FROM ext_mention WHERE document_id=?1 AND deleted=0",
+        &[document.into()],
+    )
+    .map(i64::unsigned_abs)
+}
 
 /// 已提交且与当前代次对应的派生结论；不是一份新的事实表。
 #[derive(Clone, PartialEq, Eq)]
@@ -54,8 +65,8 @@ pub(crate) fn arbitrate_document(
     else {
         return Ok(None);
     };
-    let rows = store::active_for_document(view, document, MAX_DOCUMENT_ROWS + 1)?;
-    if rows.len() > MAX_DOCUMENT_ROWS as usize {
+    let rows = store::active_for_document(view, document, MAX_MENTIONS + 1)?;
+    if rows.len() > MAX_MENTIONS as usize {
         return Ok(None);
     }
     let mut texts = BTreeMap::new();
@@ -228,7 +239,7 @@ pub(crate) fn arbitrate_document(
             ir_revision: generation,
             blocks: &blocks,
             ruleset_fingerprint: fingerprint,
-            max_supports: MAX_DOCUMENT_ROWS as usize,
+            max_supports: MAX_MENTIONS as usize,
             preview_types: &[],
         },
         &candidates,
