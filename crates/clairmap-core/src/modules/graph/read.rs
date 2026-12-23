@@ -503,6 +503,13 @@ impl RiskReadError {
     }
 }
 
+/// 已核对过的这条边没有别的活边与之平行，自己就是一组，不必再查一遍。
+fn alone(edge: &Edge, filter: &RelationFilter<'_>, parallel: Option<&HashSet<String>>) -> bool {
+    parallel.is_some_and(|parallel| !parallel.contains(&edge.id))
+        && matching_state(edge.state, filter.state)
+        && matching_basis(edge, filter.basis)
+}
+
 fn aggregate(
     snap: &Snapshot<'_, '_>,
     edge: &Edge,
@@ -600,12 +607,22 @@ pub(super) fn relation_page_with<T: serde::Serialize>(
     )?;
     let more = rows.len() > scan as usize;
     rows.truncate(scan as usize);
-    let batched = if scan > MAX_SCAN && rows.len() > 1 {
+    let mut batched = None;
+    let mut parallel = None;
+    if scan > MAX_SCAN && rows.len() > 1 {
+        // 总览统计要读完全部边，证据、端点和平行边都按页取，不逐条查库。
         let ids: Vec<_> = rows.iter().map(|edge| edge.id.as_str()).collect();
-        store::supports_for_edges(snap.view, &ids)?
-    } else {
-        None
-    };
+        batched = store::supports_for_edges(snap.view, &ids)?;
+        if !filter.include_retired {
+            resolve::prime_live_relation_endpoints(
+                snap,
+                rows.iter()
+                    .flat_map(|edge| [edge.from.as_deref(), edge.to.as_deref()])
+                    .flatten(),
+            )?;
+        }
+        parallel = Some(store::with_parallel(snap.view, &rows)?);
+    }
     collect_page(
         snap,
         rows,
@@ -648,6 +665,9 @@ pub(super) fn relation_page_with<T: serde::Serialize>(
             let group = GroupKey::of(&edge)?;
             if !seen.insert(group.clone()) {
                 return Ok((key, None));
+            }
+            if !filter.include_retired && alone(&edge, filter, parallel.as_ref()) {
+                return Ok((key, Some(map(Group::new(item).finish().0))));
             }
             let verified = (!filter.include_retired).then_some(item);
             let (combined, _) =
@@ -999,6 +1019,7 @@ pub(crate) fn risk_relations(
     )?;
     let edge_ids: Vec<_> = edges.iter().map(|edge| edge.id.as_str()).collect();
     let batch_supports = store::supports_for_edges(snap.view, &edge_ids)?;
+    let parallel = store::with_parallel(snap.view, &edges)?;
     for edge in &edges {
         if stopped() {
             return Err(ReadError::Budget.into());
@@ -1017,7 +1038,11 @@ pub(crate) fn risk_relations(
         else {
             continue;
         };
-        let (item, members) = aggregate(snap, edge, &key, &filter, Some(item))?;
+        let (item, members) = if alone(edge, &filter, Some(&parallel)) {
+            Group::new(item).finish()
+        } else {
+            aggregate(snap, edge, &key, &filter, Some(item))?
+        };
         groups.insert(key);
         let attributes = if members.len() == 1 {
             attributes(edge)?

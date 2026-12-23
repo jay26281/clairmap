@@ -599,6 +599,7 @@ fn grf_005_pipeline_backfills_exact_overview_totals_and_preserves_read_cursors()
     });
     let first = ok(&engine, "graph.summary", json!({"limit":1}));
     assert!(first["total_entities"].is_null());
+    assert_eq!(first["totals_pending"], true);
     let status = ok(&engine, "pipeline.status", json!({}));
     let graph = status["segments"]
         .as_array()
@@ -612,6 +613,7 @@ fn grf_005_pipeline_backfills_exact_overview_totals_and_preserves_read_cursors()
     let summary = ok(&engine, "graph.summary", json!({"limit":1}));
     let relations = ok(&engine, "relation.list", json!({}));
     assert_eq!(summary["total_entities"], 2);
+    assert!(summary["totals_pending"].is_null());
     assert_eq!(relations["items"][0]["base_edge_count"], 2);
     assert_eq!(
         summary["total_relations"],
@@ -630,7 +632,10 @@ fn grf_005_pipeline_backfills_exact_overview_totals_and_preserves_read_cursors()
     let next_doc = note["document_id"].as_str().unwrap();
     stage_body(&f.p, next_doc, 0, false, text);
     ok(&engine, "extract.run", json!({"doc":next_doc}));
-    assert!(ok(&engine, "graph.summary", json!({}))["total_relations"].is_null());
+    // 图谱变了而总数没重算：写明还没更新，不给旧数。
+    let behind = ok(&engine, "graph.summary", json!({}));
+    assert!(behind["total_relations"].is_null());
+    assert_eq!(behind["totals_pending"], true);
     ok(&engine, "pipeline.run", json!({"segment":["graph"]}));
     let refreshed = ok(&engine, "graph.summary", json!({}));
     assert_eq!(refreshed["total_entities"], 4);

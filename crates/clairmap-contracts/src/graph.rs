@@ -104,6 +104,9 @@ pub struct GraphSummary {
     /// 无筛选首页上，与关系列表同口径的全项目活跃聚合边数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_relations: Option<u64>,
+    /// 无筛选首页上，全项目总数还没按当前图谱算完；不给旧数，流水线会接着算。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub totals_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub projection: ProjectionStatus,

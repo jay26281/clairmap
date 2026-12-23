@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use clairmap_contracts::common::Hlc;
@@ -67,8 +67,10 @@ pub(crate) struct Snapshot<'a, 'db> {
     location_generation: &'a dyn Fn(&str) -> Result<Option<u32>, SqlError>,
     docs: RefCell<HashMap<String, DocumentCheck>>,
     endpoints: RefCell<HashMap<String, Option<EntitySummary>>>,
-    live_endpoints: RefCell<HashMap<String, Option<LiveEndpoint>>>,
+    live_endpoints: RefCell<HashMap<String, CachedEndpoint>>,
     live_endpoint_bytes: Cell<usize>,
+    /// 本快照（或同一输入版本的前几片）逐条核过、出处很多的实体与出处数。
+    checked_heavy: RefCell<BTreeMap<String, u64>>,
     mentions: RefCell<HashMap<String, Option<Rc<extract::EvidenceLocation>>>>,
     mention_bytes: Cell<usize>,
     location_groups: RefCell<LocationGroups>,
@@ -78,6 +80,16 @@ pub(crate) struct Snapshot<'a, 'db> {
     page_budget: Option<&'a PageBudget<'a>>,
     yielded: Cell<bool>,
 }
+
+struct CachedEndpoint {
+    value: Option<LiveEndpoint>,
+    /// 出处很多，再核对一遍很贵；缓存满了也留着。
+    heavy: bool,
+}
+
+/// 出处超过这个数的端点算贵的。
+const HEAVY_SUPPORTS: usize = 256;
+const MAX_CHECKED_HEAVY: usize = 256;
 
 #[derive(Clone, Copy)]
 struct DocumentCheck {
@@ -107,6 +119,7 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             endpoints: RefCell::default(),
             live_endpoints: RefCell::default(),
             live_endpoint_bytes: Cell::new(0),
+            checked_heavy: RefCell::default(),
             mentions: RefCell::default(),
             mention_bytes: Cell::new(0),
             location_groups: RefCell::default(),
@@ -115,6 +128,33 @@ impl<'a, 'db> Snapshot<'a, 'db> {
             old_rules: Cell::new(false),
             page_budget,
             yielded: Cell::new(false),
+        }
+    }
+
+    /// 接着上一片用：这些实体在同一输入版本下已逐条核过证据，不再重核。
+    pub(in crate::modules) fn resume_checked(&self, heavy: BTreeMap<String, u64>) {
+        *self.checked_heavy.borrow_mut() = heavy;
+    }
+
+    /// 核过的实体里出处最多的一批，连同出处数。
+    pub(in crate::modules) fn checked_heavy(&self) -> BTreeMap<String, u64> {
+        self.checked_heavy.borrow().clone()
+    }
+
+    fn note_checked(&self, id: &str, count: u64) {
+        if count <= HEAVY_SUPPORTS as u64 {
+            return;
+        }
+        let mut heavy = self.checked_heavy.borrow_mut();
+        heavy.insert(id.to_owned(), count);
+        // 只留最贵的一批，进度记录不随项目变大。
+        if heavy.len() > MAX_CHECKED_HEAVY
+            && let Some(least) = heavy
+                .iter()
+                .min_by_key(|(_, count)| **count)
+                .map(|(id, _)| id.clone())
+        {
+            heavy.remove(&least);
         }
     }
 
@@ -859,18 +899,25 @@ pub(in crate::modules) fn live_relation_endpoint(
     id: &str,
 ) -> ReadResult<Option<LiveEndpoint>> {
     if let Some(hit) = snap.live_endpoints.borrow().get(id) {
-        return Ok(hit.clone());
+        return Ok(hit.value.clone());
     }
+    let mut heavy = false;
     let value = (|| {
         let Some(basis) = known_basis(snap, id)? else {
             return Ok(None);
         };
-        if summary_evidence(snap, &basis, &EvidenceFilter::default(), false)?.is_none() {
-            return Ok(None);
+        if snap.checked_heavy.borrow().contains_key(&basis.member.id) {
+            heavy = true;
+            return Ok(Some(relation_endpoint(basis)?));
         }
+        let Some((count, ..)) = summary_evidence(snap, &basis, &EvidenceFilter::default(), false)?
+        else {
+            return Ok(None);
+        };
+        heavy = count > HEAVY_SUPPORTS as u64;
         Ok::<_, ReadError>(Some(relation_endpoint(basis)?))
     })()?;
-    cache_live_endpoint(snap, id.to_owned(), value.clone());
+    cache_live_endpoint(snap, id.to_owned(), value.clone(), heavy);
     Ok(value)
 }
 
@@ -887,14 +934,32 @@ fn relation_endpoint(basis: Basis) -> ReadResult<LiveEndpoint> {
     ))
 }
 
-fn cache_live_endpoint(snap: &Snapshot<'_, '_>, id: String, value: Option<LiveEndpoint>) {
-    let mut cache = snap.live_endpoints.borrow_mut();
-    let bytes = snap.live_endpoint_bytes.get()
-        + value
+fn cache_live_endpoint(
+    snap: &Snapshot<'_, '_>,
+    id: String,
+    value: Option<LiveEndpoint>,
+    heavy: bool,
+) {
+    const MAX_ENTRIES: usize = 4096;
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    let size = |value: &Option<LiveEndpoint>| {
+        value
             .as_ref()
-            .map_or(0, |(endpoint, _)| endpoint.label.len());
-    if cache.len() < 4096 && bytes <= 4 * 1024 * 1024 {
-        cache.insert(id, value);
+            .map_or(0, |(endpoint, _)| endpoint.label.len())
+    };
+    let mut cache = snap.live_endpoints.borrow_mut();
+    let mut bytes = snap.live_endpoint_bytes.get() + size(&value);
+    if cache.len() >= MAX_ENTRIES || bytes > MAX_BYTES {
+        // 顺着边往前读时旧端点多半不再用到，腾给后面的页；贵的留着，不每隔几页重核一遍。
+        cache.retain(|_, entry| entry.heavy);
+        bytes = size(&value)
+            + cache
+                .values()
+                .map(|entry| size(&entry.value))
+                .sum::<usize>();
+    }
+    if cache.len() < MAX_ENTRIES && bytes <= MAX_BYTES {
+        cache.insert(id, CachedEndpoint { value, heavy });
         snap.live_endpoint_bytes.set(bytes);
     }
 }
@@ -904,8 +969,11 @@ pub(in crate::modules) fn prime_live_relation_endpoints<'a>(
     ids: impl Iterator<Item = &'a str>,
 ) -> ReadResult<()> {
     let cache = snap.live_endpoints.borrow();
-    let missing: BTreeSet<_> = ids.filter(|id| !cache.contains_key(*id)).collect();
-    drop(cache);
+    let checked = snap.checked_heavy.borrow();
+    let missing: BTreeSet<_> = ids
+        .filter(|id| !cache.contains_key(*id) && !checked.contains_key(*id))
+        .collect();
+    drop((cache, checked));
     if missing.len() <= 1 {
         return Ok(());
     }
@@ -915,6 +983,7 @@ pub(in crate::modules) fn prime_live_relation_endpoints<'a>(
     };
     for (basis, supports) in inputs {
         let id = basis.member.id.clone();
+        let heavy = supports.len() > HEAVY_SUPPORTS;
         let evidence = EvidenceFilter::default();
         let value = if basis.member.entity_type.phase() == OntologyPhase::M1
             && evidence_summary(snap, &basis, &supports, &evidence, false)?.is_some()
@@ -923,7 +992,7 @@ pub(in crate::modules) fn prime_live_relation_endpoints<'a>(
         } else {
             None
         };
-        cache_live_endpoint(snap, id, value);
+        cache_live_endpoint(snap, id, value, heavy);
     }
     Ok(())
 }
@@ -1116,7 +1185,11 @@ pub(crate) fn entity_stats_page(
                 None => store::live_supports(snap.view, &key.key[0])?,
             };
             let (matched, retired, count) = inspect_supports(snap, &supports, filter, false)?;
-            Ok((key, (matched && !retired && count != 0).then_some(ty)))
+            let live = matched && !retired && count != 0;
+            if live {
+                snap.note_checked(&key.key[0], count);
+            }
+            Ok((key, live.then_some(ty)))
         },
         start,
         more,

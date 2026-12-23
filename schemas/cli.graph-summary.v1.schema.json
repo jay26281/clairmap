@@ -824,6 +824,10 @@
         "integer",
         "null"
       ]
+    },
+    "totals_pending": {
+      "description": "无筛选首页上，全项目总数还没按当前图谱算完；不给旧数，流水线会接着算。",
+      "type": "boolean"
     }
   },
   "required": [

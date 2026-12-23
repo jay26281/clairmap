@@ -1122,4 +1122,6 @@ export interface GraphSummary {
    */
   total_entities?: number;
   total_relations?: number;
+  /** 总数还没按当前图谱算完；这时不给旧数，界面沿游标现数。 */
+  totals_pending?: boolean;
 }

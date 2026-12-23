@@ -226,6 +226,49 @@ pub(super) fn parallel_edges(
     )
 }
 
+/// 一页边里还有别的活边与之平行的那些；其余的自成一组，不必逐条再查。
+/// 起点的邻边整页只读一遍。逐条边各读一遍时，起点一热（一台主机几万个账号）就是平方级。
+pub(super) fn with_parallel(
+    view: &Query<'_>,
+    page: &[Edge],
+) -> Result<std::collections::HashSet<String>, SqlError> {
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    let mut wanted = HashMap::<(&str, &str), Vec<&Edge>>::new();
+    let mut starts = BTreeSet::new();
+    for edge in page {
+        let (Some(from), Some(to)) = (edge.from.as_deref(), edge.to.as_deref()) else {
+            continue;
+        };
+        starts.insert(from);
+        wanted.entry((from, to)).or_default().push(edge);
+        if edge.ty.is_symmetric() && from != to {
+            starts.insert(to);
+            wanted.entry((to, from)).or_default().push(edge);
+        }
+    }
+    let starts = serde_json::to_string(&starts).map_err(|_| SqlError::row_shape(0))?;
+    let mut found = HashSet::new();
+    view.for_each(
+        "SELECT r.id,r.from_entity_id,r.to_entity_id,r.relation_type FROM json_each(?1) j
+         CROSS JOIN grf_relation r INDEXED BY grf_relation_from ON r.from_entity_id=j.value
+         WHERE r.deleted=0 AND r.to_entity_id IS NOT NULL",
+        &[starts.as_str().into()],
+        |row| {
+            if let Some(edges) = wanted.get(&(row.get_str(1)?, row.get_str(2)?)) {
+                let (id, ty) = (row.get_str(0)?, code::<RelationType>(row, 3)?);
+                found.extend(
+                    edges
+                        .iter()
+                        .filter(|edge| edge.ty == ty && edge.id != id)
+                        .map(|edge| edge.id.clone()),
+                );
+            }
+            Ok(true)
+        },
+    )?;
+    Ok(found)
+}
+
 pub(super) fn supports(view: &Query<'_>, id: &str) -> Result<Vec<Support>, SqlError> {
     view.query_all(
         &format!("SELECT {EVIDENCE} FROM grf_relation_evidence WHERE relation_id = ?1 LIMIT ?2"),

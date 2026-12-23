@@ -1,5 +1,6 @@
 //! 后台按图谱读口径统计项目总量。读首页只取已完成且仍与发布快照相符的计数。
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use clairmap_contracts::audit::AuditAction;
@@ -36,6 +37,9 @@ struct Summary {
     relations: u64,
     /// 当前代有失效证据或超过单项核对上限，等输入变化再尝试。
     unavailable: bool,
+    /// 前面各片核过的、出处最多的实体。算关系时直接用，不必每片都把几千处证据重核一遍。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    heavy: BTreeMap<String, u64>,
 }
 
 impl Summary {
@@ -47,6 +51,7 @@ impl Summary {
             entities: 0,
             relations: 0,
             unavailable: false,
+            heavy: BTreeMap::new(),
         }
     }
 
@@ -152,6 +157,7 @@ pub(crate) fn summarize_batch(
                 let input = input(view, snap.generation)?;
                 let mut summary = saved(view, &input)?.unwrap_or_else(|| Summary::new(input));
                 let before = summary.clone();
+                snap.resume_checked(std::mem::take(&mut summary.heavy));
                 while !summary.finished() && !expired() {
                     match summary.step(snap) {
                         Ok(()) => summary.unavailable |= !snap.current_supports(),
@@ -161,6 +167,9 @@ pub(crate) fn summarize_batch(
                     if snap.page_yielded() {
                         break;
                     }
+                }
+                if !summary.finished() {
+                    summary.heavy = snap.checked_heavy();
                 }
                 Ok((summary != before).then_some(summary))
             })

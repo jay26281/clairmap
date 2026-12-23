@@ -46,6 +46,12 @@ fn summary(data: &Value) -> Option<String> {
     if let Some((entities, relations)) = result.total_entities.zip(result.total_relations) {
         let _ = writeln!(out, "全项目共 {entities} 个节点、{relations} 条聚合关系。");
     }
+    if result.totals_pending {
+        let _ = writeln!(
+            out,
+            "全项目总数还没更新，运行 clairmap pipeline run 会接着算；下面只是这一页现数出来的。"
+        );
+    }
     let node_count: u64 = result.by_type.iter().map(|row| row.count).sum();
     let edge_count: u64 = result.by_relation.iter().map(|row| row.count).sum();
     let _ = writeln!(
