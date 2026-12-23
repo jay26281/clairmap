@@ -681,7 +681,9 @@ fn prs_002_a_chosen_reading_never_changes_what_counts_as_a_mismatch() {
         let parse = || {
             sandbox.json_data(&["doc", "show", &document, "--project", &project])["parse"].clone()
         };
-        assert_eq!(parse()["extension_mismatch"], mismatch, "{extension}");
+        // 相符时不带这个字段。
+        let differs = |parse: &serde_json::Value| parse["extension_mismatch"] == true;
+        assert_eq!(differs(&parse()), mismatch, "{extension}");
         import(
             &sandbox,
             &project,
@@ -694,7 +696,7 @@ fn prs_002_a_chosen_reading_never_changes_what_counts_as_a_mismatch() {
         assert_eq!(chosen["generation"], 1, "{extension}");
         assert_eq!(chosen["declared_extension"], extension);
         assert_eq!(chosen["detected"], detected, "{extension}");
-        assert_eq!(chosen["extension_mismatch"], mismatch, "{extension}");
+        assert_eq!(differs(&chosen), mismatch, "{extension}");
     }
 }
 
