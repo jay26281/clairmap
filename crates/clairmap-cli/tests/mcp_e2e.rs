@@ -1,6 +1,8 @@
 //! 脚本化客户端通过真实进程验证 stdio 与本机授权。
 
 mod common;
+#[path = "mcp_e2e/registered.rs"]
+mod registered;
 #[path = "mcp_e2e/template_drop.rs"]
 mod template_drop;
 
@@ -457,14 +459,19 @@ fn ers_005_mcp_relation_read_carries_reassigned_entity_notice() {
 }
 
 fn wait_for_job(client: &mut Client, project: &str, job: &str) -> Value {
+    wait_for(client, project, job, "completed")
+}
+
+/// 等任务收尾，状态必须是 `expected`。
+fn wait_for(client: &mut Client, project: &str, job: &str, expected: &str) -> Value {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let status = client.data("job_status", json!({"project":project,"job_id":job}));
         assert_matches_schema("mcp.pipeline-status", &status);
         match status["job"]["state"].as_str() {
-            Some("completed") => return status["job"].clone(),
+            Some(state) if state == expected => return status["job"].clone(),
             Some("running") => {}
-            _ => panic!("导入应成功收尾，错误类别为 {}", status["job"]["error"]),
+            _ => panic!("导入应以 {expected} 收尾：{}", status["job"]),
         }
         assert!(Instant::now() < deadline, "任务应在时限内收尾");
         std::thread::sleep(Duration::from_millis(20));
