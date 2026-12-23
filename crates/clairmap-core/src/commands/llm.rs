@@ -361,7 +361,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         .needs_state(),
         CommandSpec::engine(
             "llm.queue-pause",
-            "暂停本项目的语义分析队列（正在处理的块做完后停下）",
+            "暂停本项目的语义分析队列（正在处理的块做完后停下，未完成的任务恢复后从第 0 块重做）",
             |engine, params: LlmQueueControlParams| queue_pause(engine, &params).map(Reply::ok),
         )
         .args(QUEUE_CONTROL_ARGS)
