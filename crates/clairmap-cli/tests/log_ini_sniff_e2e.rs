@@ -932,12 +932,13 @@ fn prs_001_large_ini_omission_preserves_the_following_key() {
     for (name, separator) in [("suffix.ini", " "), ("bare.ini", "\n")] {
         let input = format!("[main]{separator}{large}\nport=1234\n");
         let path = write_file(&sandbox.src(), name, input.as_bytes());
-        let imported = sandbox.import_ok(&[&path], &["--until", "parse"]);
+        let imported = sandbox.import_ok(&[&path], &["--until", "graph"]);
         let doc = imported["items"][0]["document_id"]
             .as_str()
             .expect("文档 ID");
         let detail = sandbox.json_data(&["doc", "show", doc, "--content"]);
         assert_eq!(detail["parse"]["detected"], "ini", "{name}");
+        assert_graph_blocked(&sandbox, doc, name);
         let blocks = detail["content"]["blocks"].as_array().expect("正文块列表");
         assert!(
             blocks.iter().any(|block| {
@@ -949,7 +950,8 @@ fn prs_001_large_ini_omission_preserves_the_following_key() {
             blocks.len()
         );
         if separator == "\n" {
-            assert_eq!(detail["parse"]["omitted_bytes"], large.len() as u64);
+            // 裸行留下单段上限以内的开头，其余仍记省略。
+            assert_eq!(detail["parse"]["omitted_bytes"], 884_464);
         } else {
             let suffix = blocks
                 .iter()
@@ -968,6 +970,13 @@ fn prs_001_large_ini_omission_preserves_the_following_key() {
             );
         }
     }
+}
+
+/// 内容因超限不完整时，图谱仍不发布，并写明原因。
+fn assert_graph_blocked(sandbox: &Sandbox, doc: &str, name: &str) {
+    let projection = sandbox.json_data(&["entity", "list", "--doc", doc])["projection"].clone();
+    assert_eq!(projection["state"], "failed", "{name}");
+    assert_eq!(projection["reason"], "partial_parse", "{name}");
 }
 
 type IniBlock<'a> = (u64, Option<&'a str>, &'a str);
@@ -1098,6 +1107,7 @@ fn prs_002_document_lines_survive_sniffing_and_reach_search() {
     let long_suffix = format!("[main] {large}\nport=1234\n");
     let long_bare = format!("[main]\n{large}\nport=1234\n");
     let suffix_blocks = [(1, None, &large[..65_536]), (2, Some("main.port"), "1234")];
+    let bare_blocks = [(2, None, &large[..65_536]), (3, Some("main.port"), "1234")];
     let mut failures = Vec::new();
     let mut checked = 0;
     for hint in ["", ".conf", ".cfg", ".cnf"] {
@@ -1191,9 +1201,9 @@ fn prs_002_document_lines_survive_sniffing_and_reach_search() {
                     input: &long_bare,
                     query: "1234",
                     expected: ExpectedContent::Ini {
-                        blocks: &[(3, Some("main.port"), "1234")],
-                        omitted_blocks: 1,
-                        omitted_bytes: 950_000,
+                        blocks: &bare_blocks,
+                        omitted_blocks: 0,
+                        omitted_bytes: 884_464,
                     },
                 },
             ]);
@@ -1306,6 +1316,9 @@ fn check_preservation_cases(
                 ("ini", body_ok, omitted_blocks, omitted_bytes)
             }
         };
+        if case.name == "long-bare.ini" {
+            assert_graph_blocked(sandbox, doc, &case.name);
+        }
         let truncated = detail["parse"]["quality"]
             .as_array()
             .is_some_and(|flags| flags.iter().any(|flag| flag == "truncated"));
