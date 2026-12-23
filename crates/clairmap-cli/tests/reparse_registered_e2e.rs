@@ -884,6 +884,9 @@ fn nte_003_editing_a_note_is_not_held_and_the_new_version_can_be_registered() {
         &["note", "add", "--text", "-", "--json"],
         "【测试样本·虚拟数据】值班人：林知遥\n",
     );
+    // 记笔记只顺带推进很短一段时间，忙的机器上抽取还没做。
+    let catch_up = || run(&s, &["pipeline", "run"]).success();
+    catch_up();
     let id = note["note_id"].as_str().unwrap();
     let person = register(&s, note["document_id"].as_str().unwrap());
     let history = s.json_data(&["note", "history", id]);
@@ -904,6 +907,7 @@ fn nte_003_editing_a_note_is_not_held_and_the_new_version_can_be_registered() {
     assert!(!retired(&s, &person));
     let edited = stdin(&edit, "【测试样本·虚拟数据】改过，值班人：林知遥\n");
     assert!(!edited.to_string().contains("registered_loss"), "{edited}");
+    catch_up();
     assert!(retired(&s, &person));
     // 要保留的，在新版本上重新登记。
     let again = register(&s, edited["document_id"].as_str().unwrap());
