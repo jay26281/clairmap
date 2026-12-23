@@ -175,7 +175,8 @@ pub(crate) fn outdated_judgement_list(
     Ok(OutdatedJudgementList {
         complete: found.unchecked == 0,
         documents,
-        batch_commands: if documents > 1 {
+        // 整批重抽也会碰到没法重判的资料，收回它靠旧判断发布的提及，再判断补不回来。
+        batch_commands: if documents > 1 && found.blocked.is_empty() {
             OutdatedJudgementList::batch(project.as_deref())
         } else {
             Vec::new()

@@ -733,6 +733,39 @@ fn llm_006_the_whole_project_can_be_done_with_two_commands() {
     assert_eq!(fixture.outdated(), None);
 }
 
+/// 现在没法重判的资料，整批重抽会收回它靠旧判断发布的提及，再判断也补不回来：有这种资料时不给整批命令。
+#[test]
+fn llm_006_whole_project_commands_are_withheld_when_a_document_would_lose_its_mentions() {
+    let fixture = upgraded();
+    for n in 1..=2 {
+        let other = judged_note(&fixture.engine, n);
+        assert_eq!(age(&fixture.engine, &other), 2);
+    }
+    let batch = fixture.outdated().unwrap().batch_commands;
+    assert_eq!(batch.len(), 2);
+    change(&fixture.engine, |tx| {
+        parse::seed_unsupported(tx, &fixture.doc)
+    });
+    let list = fixture.outdated().unwrap();
+    assert_eq!((list.documents, list.blocked_documents), (2, 1));
+    assert_eq!(list.blocked[0].document_id, fixture.doc);
+    assert!(fixture.published());
+    let offered = list.batch_commands;
+    // 逐份做不碰它。
+    for item in &list.items {
+        for command in &item.commands {
+            follow(&fixture.engine, command);
+        }
+    }
+    assert!(fixture.published());
+    // 照整批的做法跑一遍，坐实会丢。
+    for command in &batch {
+        follow(&fixture.engine, command);
+    }
+    assert!(!fixture.published());
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
 #[test]
 fn llm_006_extracting_again_reports_the_hits_that_lost_their_judgement() {
     let fixture = upgraded();
@@ -883,6 +916,34 @@ fn llm_006_context_crosses_lines_only_when_the_required_word_is_elsewhere() {
     assert_eq!(
         of(near, "口令如下\r\nFic1\n结尾", "备注"),
         ("口令如下  ".to_owned(), " 结尾".to_owned())
+    );
+    // 看得到才算有：本行的必需词在截断之外，照旧越行。
+    let tail = |gap: usize| format!("{}口令", "x".repeat(gap));
+    assert_eq!(
+        of(near, &format!("口令如下\nFic1{}", tail(54)), ""),
+        (String::new(), tail(54))
+    );
+    for gap in [55, 60, 90] {
+        let (before, _) = of(near, &format!("口令如下\nFic1{}", tail(gap)), "");
+        assert_eq!(before, "口令如下 ", "{gap}");
+    }
+    // 键名、列名同样只算送出去的那一截。
+    let name = |gap: usize| format!("{}口令", "列".repeat(gap));
+    assert_eq!(of(near, "口令如下\nFic1", &name(38)), own(""));
+    assert_eq!(of(near, "口令如下\nFic1", &name(39)).0, "口令如下 ");
+}
+
+/// 本行的必需词离值太远、送不出去时，标签在上一行的要带上。
+#[test]
+fn llm_006_required_word_beyond_the_context_does_not_count() {
+    let (_, _, sent) = judge(
+        "新的口令如下\nTq7#Linhai 请各位本周五下班之前登录系统自行修改，旧口令同时作废",
+        r#"{"j":"t"}"#,
+    );
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        context(&sent[0].1),
+        "新的口令如下 【Tq7#Linhai】 请各位本周五下班之前登录系统自行修改，…"
     );
 }
 

@@ -2400,6 +2400,8 @@ fn outdated_judgement_list(list: &OutdatedJudgementList) -> String {
             for (index, command) in list.batch_commands.iter().enumerate() {
                 out.push_str(&format!("    {}. {}\n", index + 1, safe_display(command)));
             }
+        } else if list.documents > 1 && list.blocked_documents > 0 {
+            out.push_str("  请逐份做，不要对整个项目重抽：下面没法重判的资料靠旧判断列出的提及会被收回，再判断也补不回来\n");
         }
     }
     if list.leftover_documents > 0 {
@@ -3768,6 +3770,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn llm_006_withheld_whole_project_commands_are_explained() {
+        let doc = |id: &str| serde_json::json!({"document_id": id, "needs_extract": true, "hits": 1, "unjudged": 0, "unpublished": 0, "commands": []});
+        let mut list: super::OutdatedJudgementList = serde_json::from_value(serde_json::json!({
+            "complete": true, "documents": 2, "hits": 2, "unjudged": 0, "unpublished": 0,
+            "items": [doc("a"), doc("b")], "leftover_documents": 0, "leftovers": [],
+            "blocked_documents": 1, "blocked": [{"document_id": "c", "reason": "not_parsed"}],
+        }))
+        .unwrap();
+        let text = super::outdated_judgement_list(&list);
+        assert!(text.contains("不要对整个项目重抽") && !text.contains("--all"));
+        (list.blocked_documents, list.blocked) = (0, Vec::new());
+        list.batch_commands = super::OutdatedJudgementList::batch(None);
+        let text = super::outdated_judgement_list(&list);
+        assert!(!text.contains("不要对整个项目重抽") && text.contains("--all"));
     }
 
     /// 渲染表分成了几张：同一个命令不能登记两次（先找到的那个会悄悄盖住后一个），

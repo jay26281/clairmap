@@ -240,7 +240,8 @@ pub struct OutdatedJudgementList {
     pub blocked_documents: u64,
     /// 其中前 20 份与各自的原因。
     pub blocked: Vec<OutdatedJudgementBlocked>,
-    /// 不逐份做、整个项目一起做时按顺序运行的命令。要重跑的不止一份时才给。
+    /// 不逐份做、整个项目一起做时按顺序运行的命令。要重跑的不止一份、也没有现在没法重判的资料时才给：
+    /// 整批重抽会收回后者靠旧判断发布的提及，再判断补不回来。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub batch_commands: Vec<String>,
 }

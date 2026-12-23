@@ -71,8 +71,8 @@ pub(crate) struct JudgeWindow {
     pub(crate) cut_after: bool,
 }
 
-/// 原值前后各至多 [`HIT_JUDGE_CONTEXT_BYTES`] 字节，只在原值所在行内取。规则写了必需词，而本行与 `name`
-/// （键名、列名）里都没有的，是靠旁边的行才命中的，不受行界限制：只看本行会漏掉真口令。
+/// 原值前后各至多 [`HIT_JUDGE_CONTEXT_BYTES`] 字节，只在原值所在行内取。规则写了必需词，而本行取到的这一段与
+/// `name`（键名、列名，只算送出去的那一截）里都没有的，不受行界限制：模型看不到标签会漏掉真口令。
 /// 区间不合块文本时为空。原值跨行时，前文取起点所在行，后文取终点所在行。
 pub(crate) fn judge_window(
     words: &clairmap_rules::engine::RequiredWords,
@@ -95,16 +95,27 @@ pub(crate) fn judge_window(
     } else {
         &tail[..tail.find(BREAKS).unwrap_or(tail.len())]
     };
-    if !words.lacks(rule, &[line_head, line_tail, name]) {
+    // 前文从哪里起、后文到哪里止。
+    let clip = |head: &str, tail: &str| {
+        let mut from = head.len().saturating_sub(HIT_JUDGE_CONTEXT_BYTES);
+        while !head.is_char_boundary(from) {
+            from += 1;
+        }
+        let mut to = tail.len().min(HIT_JUDGE_CONTEXT_BYTES);
+        while !tail.is_char_boundary(to) {
+            to -= 1;
+        }
+        (from, to)
+    };
+    let (mut from, mut to) = clip(line_head, line_tail);
+    let name = name
+        .char_indices()
+        .nth(HIT_JUDGE_LABEL_CHARS)
+        .map_or(name, |(at, _)| &name[..at]);
+    if words.lacks(rule, &[&line_head[from..], &line_tail[..to], name]) {
+        (from, to) = clip(head, tail);
+    } else {
         (head, tail) = (line_head, line_tail);
-    }
-    let mut from = head.len().saturating_sub(HIT_JUDGE_CONTEXT_BYTES);
-    while !head.is_char_boundary(from) {
-        from += 1;
-    }
-    let mut to = tail.len().min(HIT_JUDGE_CONTEXT_BYTES);
-    while !tail.is_char_boundary(to) {
-        to -= 1;
     }
     Some(JudgeWindow {
         before: head[from..].replace(BREAKS, " "),
