@@ -87,6 +87,31 @@ impl Case {
             .unwrap()
     }
 
+    /// 各命令带出的重抽提示，没有时不列。
+    fn hints(&self) -> Vec<(&'static str, String)> {
+        let out = tempfile::tempdir().unwrap();
+        let mut hints = Vec::new();
+        for (name, params) in [
+            ("finding.run", json!({})),
+            ("finding.list", json!({})),
+            (
+                "finding.export",
+                json!({"out": out.path().join("hint.json"), "format": "json"}),
+            ),
+            ("pipeline.status", json!({})),
+            ("pipeline.run", json!({})),
+        ] {
+            self.engine.take_advice();
+            self.run(name, params);
+            for advice in self.engine.take_advice() {
+                if advice.code == "extract.reextract" {
+                    hints.push((name, advice.message));
+                }
+            }
+        }
+        hints
+    }
+
     /// 图谱检查点的目标、所存证明的选项，和逐份投影按状态与原因的计数。
     fn facts(&self) -> Facts {
         self.p
@@ -282,12 +307,15 @@ fn plt_019_llm_006_reextract_hint_names_the_dictionary_and_goes_away() {
     assert_eq!(risk["done"], 3, "{risk}");
 }
 
-/// 没有过模型词表的项目，追平时什么都不提示；改了规则，各处的说法与原来一样，不提词表。
+/// 没有过模型词表的项目：没有旧结果时什么都不提示；改了规则，各命令给出重抽，但都不提词表。
 #[test]
-fn plt_019_projects_without_model_terms_get_no_reextract_hint() {
+fn plt_019_projects_without_model_terms_are_told_about_rule_changes_only() {
     let case = Case::new();
+    assert_eq!(case.hints(), [], "空项目");
     case.add(1);
+    assert_eq!(case.hints(), [], "只有新交的资料");
     case.pipeline();
+    assert_eq!(case.hints(), [], "已追平");
     // 自检里关于重抽的说明。测试环境缺别的部件，自检带着错误返回，只看报告。
     let doctor = || {
         let report = case.engine.run_command("doctor", Value::Null).unwrap();
@@ -299,21 +327,6 @@ fn plt_019_projects_without_model_terms_get_no_reextract_hint() {
             .map(|row| row["message"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    let no_hint = || {
-        case.engine.take_advice();
-        for name in ["pipeline.status", "pipeline.run"] {
-            let data = case.run(name, json!({}));
-            assert!(data.get("reextract").is_none(), "{name} {data}");
-        }
-        for name in ["finding.run", "finding.list", "extract.status"] {
-            case.run(name, json!({}));
-        }
-        let advice = case.engine.take_advice();
-        assert!(advice.iter().all(|row| row.code != "extract.reextract"));
-        let status = case.run("extract.status", json!({}));
-        assert!(status.get("stale_reasons").is_none(), "{status}");
-    };
-    no_hint();
     assert_eq!(case.stale(), 0);
     assert!(doctor().is_empty());
 
@@ -322,12 +335,62 @@ fn plt_019_projects_without_model_terms_get_no_reextract_hint() {
         json!({"target": "clairmap.network/net.ipv4-private"}),
     );
     case.pipeline();
-    no_hint();
+    let hints = case.hints();
+    assert_eq!(hints.len(), 5, "{hints:?}");
+    for (name, message) in &hints {
+        assert!(message.contains("1 份资料要重抽"), "{name} {message}");
+        assert!(!message.contains("词表"), "{name} {message}");
+    }
+    let hint = case.run("pipeline.status", json!({}))["reextract"].clone();
+    assert_eq!(hint["rules_changed"], 1, "{hint}");
+    assert_eq!(hint["missing_model_terms"], 0, "{hint}");
     assert_eq!(waits(&case.segment("extract"), "rules_changed"), 1);
+    let status = case.run("extract.status", json!({}));
+    assert!(status.get("stale_reasons").is_none(), "{status}");
     assert_eq!(
         doctor(),
         ["有 1 份文档按旧规则集指纹抽取：规则包或词典变化后，它们的结果可能已经过时"]
     );
+}
+
+/// 换版带来新的抽取规则时，旧证明全部失效。第一条命令就是 `finding run` 也要给出重抽，有没有词表都一样。
+#[test]
+fn plt_019_finding_run_points_to_reextraction_right_after_an_upgrade() {
+    for terms in [false, true] {
+        let case = Case::new();
+        let first = case.add(1);
+        if terms {
+            case.add_model();
+            case.add_term(&first, PERSON);
+        }
+        case.run("extract.run", json!({}));
+        case.pipeline();
+        assert_eq!(case.hints(), [], "词表={terms}，换版之前");
+        // 旧版引擎留下的指纹，本版算不出来，也没有能用的证明。
+        let old = "0".repeat(64);
+        write_tx(&case.p.session, |tx| {
+            tx.execute(
+                // xtask-allow(R1): 测试造旧版引擎留下的抽取状态
+                "UPDATE ext_doc_state SET ruleset_fp=?1",
+                &[old.as_str().into()],
+            )?;
+            crate::modules::graph::rule_version::remove_proof_for_test(tx)
+        });
+        let hints = case.hints();
+        println!("词表={terms}：{hints:?}");
+        assert_eq!(hints.len(), 5, "{hints:?}");
+        for (name, message) in &hints {
+            assert!(message.contains("1 份资料要重抽"), "{name} {message}");
+            assert!(!message.contains("没用上模型词表"), "{name} {message}");
+            assert!(
+                terms || message.starts_with("规则变过，"),
+                "{name} {message}"
+            );
+        }
+        case.run("extract.run", json!({"stale": true}));
+        case.pipeline();
+        assert_eq!(case.hints(), [], "词表={terms}，重抽以后");
+    }
 }
 
 /// 带与不带词表的结果各两份，换着次序跑，发布状态和风险编号都不变。

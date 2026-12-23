@@ -52,6 +52,14 @@ pub(crate) fn valid_fingerprints(
     Ok(rule_version::complete(global, view)?.map(rule_version::ValidRules::into_fingerprints))
 }
 
+/// 当前有效的规则指纹。换版后证明全部失效，流水线补上之前在这里现算，不写库。
+pub(crate) fn computed_fingerprints(
+    view: &Query<'_>,
+    global: &Query<'_>,
+) -> Result<Vec<String>, SqlError> {
+    rule_version::computed(global, view)
+}
+
 /// 按当前仍有效的规则抽取。有模型词表的项目带不带词表的两个指纹都算。
 pub(crate) fn rule_input_valid(
     view: &Query<'_>,

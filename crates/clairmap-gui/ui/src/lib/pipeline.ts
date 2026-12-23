@@ -53,7 +53,7 @@ export interface SegmentStatus {
 export interface PipelineStatus {
   caught_up: boolean;
   segments: SegmentStatus[];
-  /** 模型词表变过或没用上，重抽可以改善；没有这种资料时不报。 */
+  /** 规则或模型词表变过、或没用上词表，重抽可以改善；没有这种资料时不报。 */
   reextract?: ReextractHint;
 }
 

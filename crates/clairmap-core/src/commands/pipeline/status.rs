@@ -374,7 +374,7 @@ pub(super) fn stale_documents(
     ext::count_pipeline_rules_changed(view, global, valid.as_deref())
 }
 
-/// 重抽可以改善什么。规则证明还没补齐时分不清原因，等流水线补上再说。
+/// 重抽可以改善什么。换版后规则证明还没补齐，有资料的规则变过就现算；只是没用上词表的等流水线补上再说。
 /// `waiting_risk` 是风险段等上游的份数，图谱还有待办或失败时不能都算到重抽头上。
 pub(in crate::commands) fn reextract(
     view: &Query<'_>,
@@ -384,8 +384,10 @@ pub(in crate::commands) fn reextract(
     if !table(view, "ext_doc_state")? || !table(view, "grf_projection_state")? {
         return Ok(None);
     }
-    let Some(valid) = graph::valid_fingerprints(view, global)? else {
-        return Ok(None);
+    let valid = match graph::valid_fingerprints(view, global)? {
+        Some(valid) => valid,
+        None if ext::count_pipeline_rules_changed(view, global, None)? == 0 => return Ok(None),
+        None => graph::computed_fingerprints(view, global)?,
     };
     let changed = ext::count_pipeline_rules_changed(view, global, Some(&valid))?;
     let mut hint = ext::reextract_hint(view, global, &valid, changed)?;

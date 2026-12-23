@@ -172,6 +172,30 @@ pub(super) fn certify(
     RuleProof::certify(global, project, fingerprint, wanted)
 }
 
+/// 不靠已存的证明算出全部有效指纹，用户重抽所用的在最前。可能要装配规则集。
+pub(super) fn computed(global: &Query<'_>, project: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    let (rules, missing) = inspect(global, project, None)?;
+    let Some(missing) = missing else {
+        return Ok(rules.into_fingerprints());
+    };
+    let mut fingerprints = vec![if missing.key == KEY {
+        certify(global, project, missing)?.fingerprint
+    } else {
+        rules.target().unwrap_or_default().to_owned()
+    }];
+    if missing.key == AUTOMATIC_KEY || missing.options != RulesetOptions::default() {
+        let automatic = Missing {
+            key: AUTOMATIC_KEY,
+            options: RulesetOptions::default(),
+        };
+        let automatic = certify(global, project, automatic)?.fingerprint;
+        if !fingerprints.contains(&automatic) {
+            fingerprints.push(automatic);
+        }
+    }
+    Ok(fingerprints)
+}
+
 /// 改写用户重抽的那份时，原来那份若正是自动抽取的，挪过去接着用，不必重新装配。
 pub(super) fn save(
     tx: &mut Tx<'_>,

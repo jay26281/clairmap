@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 模型词表变过或没用上时的提示（gui.md 第 6.16 节）：说明哪份词表变了、多少份资料在等，给“按新规则重抽”（extract run --stale）。
+  // 规则或模型词表变过、或没用上词表时的提示（gui.md 第 6.16 节）：说明哪份词表变了、多少份资料在等，给“按新规则重抽”（extract run --stale）。
   // 重抽要用户点了才开始（ADR-0045 D155）；做完以后核心不再报，提示随状态消失。
   import { t } from "../i18n";
   import { reextractText } from "../pipeline";

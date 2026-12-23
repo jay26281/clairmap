@@ -731,14 +731,18 @@ fn count_completed(view: &Query<'_>, fingerprints: &[String]) -> Result<u64, Sql
 }
 
 /// 重抽可以改善什么。`valid` 是已证明的有效指纹，用户重抽所用的在最前，`rules_changed` 按同一组
-/// 指纹数出。模型词表从没生效过的项目返回空，提示与没有词表功能时一样。
+/// 指纹数出。没有生效词表的项目只会因规则变过而要重抽。
 pub(crate) fn reextract_hint(
     view: &Query<'_>,
     global: &Query<'_>,
     valid: &[String],
     rules_changed: u64,
 ) -> Result<Option<ReextractHint>, SqlError> {
-    let missing = count_completed(view, valid.get(1..).unwrap_or_default())?;
+    let missing = if super::has_model_dictionary(view)? {
+        count_completed(view, valid.get(1..).unwrap_or_default())?
+    } else {
+        0
+    };
     if rules_changed + missing == 0 {
         return Ok(None);
     }
@@ -751,9 +755,6 @@ pub(crate) fn reextract_hint(
             |hlc| super::dict::changed_since(view, global, hlc),
         )?
     };
-    if !super::has_model_dictionary(view)? && !changed.iter().any(|source| source.name.is_some()) {
-        return Ok(None);
-    }
     Ok(Some(ReextractHint {
         rules_changed,
         missing_model_terms: missing,

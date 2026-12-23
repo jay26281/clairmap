@@ -21,7 +21,7 @@ use crate::{
     Engine,
     infra::{
         crypto::keystore::{MasterKey, ProjectKeys, load_client},
-        db::{AuditDetail, DbKind, OpSpec, Query, SqlError},
+        db::{AuditDetail, DbKind, OpSpec, Query},
         ids::HmacIds,
     },
     modules::{
@@ -369,7 +369,7 @@ fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, Com
         )?;
         if let Some(coverage) = &list.coverage {
             let waiting = coverage.waiting_upstream.unwrap_or(0);
-            advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting)?;
+            advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
         }
         Ok(list)
     })
@@ -476,32 +476,33 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
         },
         lock,
     )
-    .and_then(|outcome| {
+    .map(|outcome| {
         let waiting = outcome.summary.waiting_upstream.unwrap_or(0);
-        runtime.global.read(|global| {
-            Ok(session
-                .db
-                .read(|view| advise_reextract(engine, view, global, &session.id, waiting)))
-        })??;
-        Ok(Reply::ok(outcome.summary))
+        // 分析已经写好，提示取不到不算失败。
+        let _ = runtime.global.read(|global| {
+            Ok(session.db.read(|view| {
+                advise_reextract(engine, view, global, &session.id, waiting);
+                Ok(())
+            }))
+        });
+        Reply::ok(outcome.summary)
     })
     .map_err(error)
 }
 
-/// 发现不全可能是因为资料值得重抽，在结果后面提示。
+/// 发现不全可能是因为资料值得重抽，在结果后面提示。算不出来时不提示，不影响命令本身的结果。
 fn advise_reextract(
     engine: &Engine,
     view: &Query<'_>,
     global: &Query<'_>,
     project: &str,
     waiting_risk: u64,
-) -> Result<(), SqlError> {
+) {
     if engine.via == Via::Cli
-        && let Some(hint) = super::pipeline::reextract(view, global, waiting_risk)?
+        && let Ok(Some(hint)) = super::pipeline::reextract(view, global, waiting_risk)
     {
         super::pipeline::advise_reextract(engine, project, &hint);
     }
-    Ok(())
 }
 
 fn export(
@@ -725,7 +726,8 @@ fn export(
     let _ = runtime.global.read(|global| {
         Ok(session.db.read(|view| {
             let waiting = rsk::pipeline::status(view, global)?.upstream;
-            advise_reextract(engine, view, global, &session.id, waiting)
+            advise_reextract(engine, view, global, &session.id, waiting);
+            Ok(())
         }))
     });
     Ok(Reply::ok(FindingExportResult {
