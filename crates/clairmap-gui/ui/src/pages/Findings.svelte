@@ -126,7 +126,7 @@
     const mine = statsSeq;
     const outcome = await call<FindingStats>("finding.stats", withProject({}));
     // 没读到时留着上一次的计数（重读失败不清空）；先发后到的旧计数不盖掉新的
-    if (outcome.ok) {
+    if (outcome.ok && mine === statsSeq) {
       stats = outcome.data ?? null;
     }
   }
@@ -175,7 +175,7 @@
   $effect(() => {
     void JSON.stringify(filters);
     untrack(() => {
-      if (pickedKey !== filterKey || pickedKey === filterKey) {
+      if (pickedKey !== filterKey) {
         pickedKey = filterKey;
         setPicked([]);
       }
@@ -263,7 +263,7 @@
     let error = outcome.ok ? null : (outcome.error ?? null);
     let pages = 1;
     // 游标用这一次重读给的，不用重读之前的；读的途中点了“再加载一些”，wantedPages 会变大，接着读
-    while (shown?.next_cursor && pages < 0) {
+    while (shown?.next_cursor && pages < wantedPages) {
       const more = await call<FindingShow>("finding.show", withProject({ id, cursor: shown.next_cursor }));
       if (mine !== detailSeq) {
         return;
@@ -298,7 +298,7 @@
     }
     moreLoading = true;
     wantedPages = evidencePages + 1;
-    if (detailReading) {
+    if (detailReading && evidencePages < 0) {
       // 正在重读：手里的游标是重读之前的，多要的这一页由重读一起读回来
       return;
     }
@@ -324,9 +324,6 @@
     const id = selected;
     untrack(() => {
       drafts = draftsOnSelect(drafts);
-      decideErrors.single = null;
-      evidencePages = 1;
-      wantedPages = 1;
       moreLoading = false;
       if (id) {
         void loadDetail(id);
@@ -430,7 +427,7 @@
       const params = evidenceLocateParams(item, app.currentId);
       if (snippet?.state !== "exact" && snippet?.state !== "superseded" && params && available("doc.locate")) {
         const outcome = await call<DocLocate>("doc.locate", params);
-        if (!jumpStillCurrent(ticket, { selected, step: jumpStep })) {
+        if (!alive || !jumpStillCurrent(ticket, { selected, step: jumpStep })) {
           return;
         }
         const data = outcome.data;
@@ -516,7 +513,7 @@
     if (!outcome.ok) {
       const error = outcome.error ?? null;
       const inPlace = alive && (kind === "single" ? selected === target : picked.some((entry) => ids.includes(entry.id)));
-      if (inPlace || !inPlace) {
+      if (inPlace) {
         decideErrors[kind] = error;
       } else if (error) {
         // 提交的那一条、那一批已经不在眼前：不写到别的发现下面，另给一条提示
@@ -533,7 +530,7 @@
     pushNotice(t(decideNoticeKey(action), { count }), { sticky: false });
     if (kind === "single") {
       // 处置详情里的这一条不动名单
-      if (count >= 0) {
+      if (selected === target) {
         decideErrors.single = null;
         if (count >= 0) {
           drafts.single = draftAfterDecide(drafts.single, kind);
@@ -541,8 +538,8 @@
       }
     } else {
       decideErrors.batch = null;
-      picked = [];
-      if (picked.length === 0) {
+      picked = picked.filter((entry) => !ids.includes(entry.id));
+      if (picked.length === 0 && untouched) {
         drafts.batch = draftAfterDecide(drafts.batch, kind);
       }
     }
@@ -773,7 +770,7 @@
           <span class="muted small">{kind === "single" ? t("findings.decide.new_evidence") : t("findings.batch.new_evidence", { count: newEvidence })}</span>
         {/if}
       </div>
-      <ErrorBox error={decideErrors.single ?? decideErrors.batch} />
+      <ErrorBox error={decideErrors[kind]} />
     </div>
   {/if}
 {/snippet}
@@ -964,7 +961,7 @@
               <span class="ell grow">{entry.title}</span>
               <span class="mono muted small">{entry.id}</span>
               <span class={`tag finding-${entry.state}`}>{label("finding.state", entry.state)}</span>
-              {#if entry.id === ""}<span class="tag warn-tag">{t("findings.batch.changed")}</span>{/if}
+              {#if entry.changed}<span class="tag warn-tag">{t("findings.batch.changed")}</span>{/if}
               <button type="button" class="icon-button" title={t("findings.batch.remove")} aria-label={t("findings.batch.remove")} onclick={() => setPicked(removePicked(picked, entry.id))}><Icon name="close" size={12} /></button>
             </li>
           {/each}
@@ -979,7 +976,7 @@
         {@render findingRow(item, true)}
       {:else}
         <!-- 没读到（报错在上面）不等于没有 -->
-        {#if !listLoading}
+        {#if !listLoading && (list || !listError)}
           <div class="empty">{coverage && coverage.risk !== "current" ? t("findings.empty.partial") : t("findings.empty")}</div>
           <!-- 已处置的发现证据都没了仍按“已处置”列出，按“已消失”筛不出来（#317） -->
           {#if goneEmptyHint(filters, list, stats)}
