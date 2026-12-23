@@ -107,7 +107,7 @@ worker 输出受限（SBX-005、SBX-006）：块数 5,000,000（暂定，切片 
 |---|---|
 | 纯文本、Markdown 等 | 按空行分段，每段一个 `paragraph`；超过 64 行或 16 KiB 时在行边界上切开（ADR-0035 D53 第 1 点） |
 | 日志、源代码、网络设备配置 | 按行组分块，不是一行一块：连续的行凑到 32 行或 8 KiB 为一块（日志是 `paragraph`，源代码是 `code`），带行号；单行超过 1 MiB 时切成多块 |
-| 结构化配置（json、yaml、toml、xml、ini、properties、.env、XML 形态的 plist） | 每个叶子值一个 `key_value` 块，带完整键路径与行号；注释也保留（各成 `paragraph`）；语法错误或超过嵌套深度时退回行组分块并标 `partial_failure`；XML 不展开实体、不读外部 DTD（ADR-0035 D53 第 2 点） |
+| 结构化配置（json、yaml、toml、xml、ini、properties、.env、XML 形态的 plist） | 每个叶子值一个 `key_value` 块，带完整键路径与行号；注释也保留（各成 `paragraph`），ini 里没有分隔符的行同样留成 `paragraph`；语法错误或超过嵌套深度时退回行组分块并标 `partial_failure`；XML 不展开实体、不读外部 DTD（ADR-0035 D53 第 2 点） |
 | csv / tsv | 一份文件一个 `table`，单元格为 `table_cell` 子块（`row` / `column` 从 0 起，空单元格不产出），按行号定位；csv 的分隔符在 `,`、`;`、制表符、`|` 里按前 64 行的列数一致性选（ADR-0035 D53 第 3 点） |
 | 工作簿（xlsx、xlsm、xlsb、xls、et、ods） | 每个工作表一个 `table`（`locator.sheet`），单元格为 `table_cell` 子块（`locator.sheet` / `cell` 的 A1 表示法，`row` / `column` 从 0 起，空单元格不产出，公式取缓存值）；隐藏工作表 / 行 / 列、批注、文档属性、定义名称带 `hidden` 或 `metadata`；宏是否存在为 `metadata`，VBA 源码为 `code`（`language = vba`）；嵌入对象与图片为子文件（`embedded_object` / `embedded_image`），超链接与公式里的外部工作簿、URL、UNC 只记录（ADR-0036 D66 第 1 点）；切片 6 起 xlsx 系列的图片按 drawing 的锚点在所在工作表里加 `image` 占位块（`locator.sheet` / `cell` 为锚点左上角，`child_sha256` 指向子文件；xls 与 xlsb 未做，ADR-0037 D78） |
 | 邮件（eml、msg、mht / mhtml） | 头信息为 `metadata`（发件人、收件人、抄送、密送、主题、日期、Message-ID、回复地址、Received 链、X-Originating-IP 等）；纯文本正文为 `paragraph`，HTML 正文按 `clairmap.html` 的块类型；附件、内嵌图片、嵌套邮件为子文件（`attachment` / `embedded_image`），每个附件另有一个 `member` 块；mht 的非 HTML 部分按 `Content-Location` 命名回传（ADR-0036 D66 第 2 点）；切片 6 起图片附件与内嵌图片在其 `member` 块之后加 `image` 占位块（`child_sha256`，ADR-0037 D78） |
