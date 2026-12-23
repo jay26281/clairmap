@@ -98,6 +98,9 @@ pub(crate) fn text(advice: &CommandAdvice) -> String {
         }
         "extract.continue" => format!("clairmap extract run  # {message}"),
         "extract.diagnose" | "extract.upgrade" => format!("clairmap doctor  # {message}"),
+        "extract.model_dictionary_broken" => {
+            format!("{message} 撤销用 clairmap llm dictionary-revoke{project}。")
+        }
         "extract.view_mentions" => format!("clairmap mention list  # {message}"),
         "extract.retry_failed" => format!("clairmap extract run --retry-failed  # {message}"),
         "extract.view_status" => format!("clairmap extract status  # {message}"),

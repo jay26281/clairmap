@@ -8,7 +8,7 @@ use clairmap_contracts::common::{Evidence, Span};
 use clairmap_contracts::extract_cmd::{
     DocExtraction, ExtractStatus, FlagCounts, MentionDetail, MentionDisplayV1, MentionFlag,
     MentionList, MentionListParams, MentionProjectionVersion, MentionRow, MentionShowOutput,
-    TagCount, TypeCount,
+    StaleReasons, TagCount, TypeCount,
 };
 use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention, MentionPart};
 use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
@@ -53,7 +53,51 @@ const EXTRACT_KINDS: &[JobKind] = &[JobKind::Extract, JobKind::Classify];
     reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
 )]
 pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<ExtractStatus, SqlError> {
-    status_configured(view, global, RulesetOptions::default())
+    // 与用户发起的抽取同一口径：带上模型词表。
+    let options = RulesetOptions {
+        model_dictionary: true,
+        ..RulesetOptions::default()
+    };
+    status_configured(view, global, options)
+}
+
+/// 各规则集指纹抽过的文档数。
+pub(crate) fn fingerprint_counts(view: &Query<'_>) -> Result<Vec<(String, u64)>, SqlError> {
+    store::fingerprint_counts(view)
+}
+
+/// 要重抽的资料按原因分开。`counts` 是各指纹抽过的份数，`current` 是用户重抽会用的指纹。
+/// 没有生效的词表时只有规则变化这一种原因，返回空。
+pub(crate) fn stale_reasons(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    counts: &[(String, u64)],
+    current: &str,
+) -> Result<Option<StaleReasons>, SqlError> {
+    let mut reasons = StaleReasons::default();
+    if counts.iter().all(|(used, _)| used == current) || !super::has_model_dictionary(view)? {
+        return Ok(None);
+    }
+    for (used, count) in counts.iter().filter(|(used, _)| used != current) {
+        // 有证明就不必装配。旧项目没有证明时，按不带词表的选项算一次。
+        let plain = super::rule_version::extraction_proof(global, view, used)?.is_some()
+            || *used == plain_fingerprint(view, global)?;
+        if plain {
+            reasons.missing_model_terms += count;
+        } else {
+            reasons.rules_changed += count;
+        }
+    }
+    Ok(Some(reasons))
+}
+
+/// 自动抽取所用的指纹，不带模型词表。
+fn plain_fingerprint(view: &Query<'_>, global: &Query<'_>) -> Result<String, SqlError> {
+    let options = RulesetOptions::default();
+    cached_fingerprint(global, view, FingerprintUse::Extraction(options), || {
+        let active = active_ruleset_with_options(global, Some(view), options)?;
+        Ok(hex_lower(&active.ruleset.fingerprint()))
+    })
 }
 
 pub(crate) fn status_configured(
@@ -95,6 +139,12 @@ pub(crate) fn status_configured(
         tags,
         documents_extracted: store::count_doc_states(view)?,
         documents_stale: store::count_stale_states(view, &fingerprint)?,
+        stale_reasons: stale_reasons(
+            view,
+            global,
+            &store::fingerprint_counts(view)?,
+            &fingerprint,
+        )?,
         ruleset: fingerprint,
         canon_v: clairmap_contracts::ontology::CANON_VERSION,
         ontology_revision: clairmap_contracts::ontology::ONTOLOGY_REVISION,

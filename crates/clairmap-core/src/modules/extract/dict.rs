@@ -1017,20 +1017,45 @@ pub(crate) fn resume_model_dictionary(tx: &mut Tx<'_>) -> Result<bool, SqlError>
     Ok(true)
 }
 
-/// 只在有启用的模型配置时加载（调用方按与路由一致的本地配置判定，不探查网关）。
+/// 词表读不出来时的错误说明。命令层据此给出处理办法，不含词条。
+pub(crate) const MODEL_DICTIONARY_BROKEN: &str = "模型词表损坏或由更新的程序写入，没有读取";
+
+/// 项目有没有生效的模型词表。词条是否完好由加载时核对，坏的不算没有。
+pub(crate) fn has_model_dictionary(project: &Query<'_>) -> Result<bool, SqlError> {
+    if model_dictionary_revoked(project)? {
+        return Ok(false);
+    }
+    for (_, id, _) in MODEL_DICTIONARIES {
+        if store::stored_dict(project, DictTable::Project, id)?.is_some_and(|row| row.enabled) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 收词会改写词表，先确认现有的读得出来，免得用新词盖掉读不出的旧词。
+pub(crate) fn check_model_dictionary(project: &Query<'_>) -> Result<(), SqlError> {
+    load_model_dictionaries(project, true).map(drop)
+}
+
+/// 由调用方决定带不带词表。带的时候，有一份读不出来就报错：少装一份会让重抽退役它认出的提及。
 /// 普通词典装配应先跳过所有保留 ID；这一入口只能从项目层取固定的三类，并将摘要供组成清单登记。
 /// 引擎用 `dict/<词典 ID>` 标明回灌命中的来源；不能让导入规则显式引用这些 ID、替换该来源。
 pub(crate) fn load_model_dictionaries(
     project: &Query<'_>,
-    models_enabled: bool,
+    include: bool,
 ) -> Result<Vec<(Dictionary, String)>, SqlError> {
-    if !models_enabled || model_dictionary_revoked(project)? {
+    if !include || model_dictionary_revoked(project)? {
         return Ok(Vec::new());
     }
     let mut loaded = Vec::new();
     for spec in MODEL_DICTIONARIES {
         if let Some(dictionary) = read_model_dictionary(project, spec)? {
             loaded.push(dictionary);
+        } else if store::stored_dict(project, DictTable::Project, spec.1)?
+            .is_some_and(|row| row.enabled)
+        {
+            return Err(SqlError::invalid_input(MODEL_DICTIONARY_BROKEN));
         }
     }
     loaded.sort_by(|a, b| a.0.id.cmp(&b.0.id));

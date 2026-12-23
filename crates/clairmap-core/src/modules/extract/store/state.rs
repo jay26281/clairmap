@@ -265,6 +265,20 @@ pub(crate) fn count_stale_states(view: &Query<'_>, current_fp: &str) -> Result<u
     .map(|count| u64::try_from(count).unwrap_or(0))
 }
 
+/// 各规则集指纹抽过的文档数。
+pub(crate) fn fingerprint_counts(view: &Query<'_>) -> Result<Vec<(String, u64)>, SqlError> {
+    view.query_all(
+        "SELECT ruleset_fp, count(*) FROM ext_doc_state WHERE task_id <> '' GROUP BY ruleset_fp",
+        &[],
+        |row| {
+            Ok((
+                row.get_text(0)?,
+                u64::try_from(row.get_i64(1)?).unwrap_or(0),
+            ))
+        },
+    )
+}
+
 pub(crate) fn rule_fingerprints(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
     view.query_all(
         "SELECT DISTINCT ruleset_fp FROM ext_doc_state WHERE task_id <> ''",

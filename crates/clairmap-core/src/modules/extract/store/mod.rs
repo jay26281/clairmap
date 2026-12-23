@@ -50,6 +50,6 @@ pub(super) use self::rules::{
 };
 pub(super) use self::state::{
     Classification, DocState, classification_of, count_doc_states, count_stale_states,
-    documents_with_fingerprints, ensure_ruleset, retire_doc_state, rule_fingerprints, state_of,
-    upsert_classification, upsert_doc_state,
+    documents_with_fingerprints, ensure_ruleset, fingerprint_counts, retire_doc_state,
+    rule_fingerprints, state_of, upsert_classification, upsert_doc_state,
 };

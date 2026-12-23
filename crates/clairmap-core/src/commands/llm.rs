@@ -869,6 +869,10 @@ fn llm_run(engine: &Engine, params: &LlmRunParams) -> Result<LlmRunReport, Comma
         params.project.as_deref(),
         AuditAction::LlmQueueChange,
     )?;
+    session
+        .db
+        .read(extract::check_model_dictionary)
+        .map_err(super::extract::store_failure)?;
     let mut models = Models::load(&runtime.global)?;
     let options = super::extract::model_ruleset_options(&models);
     let refresh = || refresh_model_extraction(engine, &session, &runtime, options);
@@ -947,6 +951,10 @@ fn queue_resume(
         params.project.as_deref(),
         AuditAction::LlmQueueChange,
     )?;
+    session
+        .db
+        .read(extract::check_model_dictionary)
+        .map_err(super::extract::store_failure)?;
     let mut models = Models::load(&runtime.global)?;
     let options = super::extract::model_ruleset_options(&models);
     let refresh = || refresh_model_extraction(engine, &session, &runtime, options);
