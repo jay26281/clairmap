@@ -17,7 +17,8 @@ pub(crate) struct Coverage {
     words: Vec<u64>,
     ini_assignments: u8,
     ini_log_prefix: bool,
-    omitted_rows: Vec<u64>,
+    // 没有分隔符的 INI 行：原文已留成段落，但不为结构提供证据。
+    bare_rows: Vec<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -71,9 +72,8 @@ impl Coverage {
         self.ini_log_prefix = true;
     }
 
-    pub(crate) fn omit_line(&mut self, row: usize, range: Range<usize>) {
-        self.mark(range);
-        set_row(&mut self.omitted_rows, row);
+    pub(crate) fn bare_line(&mut self, row: usize) {
+        set_row(&mut self.bare_rows, row);
     }
 
     /// 值、键、正文、合法的语法或已计入略去的原文区间。
@@ -126,13 +126,13 @@ impl Coverage {
                 count += 1;
                 set_row(&mut rows, index);
             }
-            // 空行、已交代的 INI 整行注释及明确省略的行都不为结构提供证据。
-            let omitted = self
-                .omitted_rows
+            // 空行、已交代的 INI 整行注释及没有分隔符的行都不为结构提供证据。
+            let bare = self
+                .bare_rows
                 .get(index / 64)
                 .is_some_and(|word| word & (1 << (index % 64)) != 0);
             if missing
-                || (!omitted
+                || (!bare
                     && !source.is_empty()
                     && !(format == ConfigFormat::Ini && source.starts_with([';', '#'])))
             {

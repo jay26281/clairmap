@@ -27,7 +27,7 @@ pub(crate) const PARSER_TEXT_ID: &str = "clairmap.text";
 pub(crate) const PARSER_TEXT_VERSION: &str = "1";
 /// `clairmap.config`：json、yaml、toml、xml、ini / cfg / conf、properties、.env、XML 形态的 plist（D53 第 2 点）。
 pub(crate) const PARSER_CONFIG_ID: &str = "clairmap.config";
-pub(crate) const PARSER_CONFIG_VERSION: &str = "1";
+pub(crate) const PARSER_CONFIG_VERSION: &str = "2";
 /// `clairmap.table`：csv、tsv（D53 第 3 点）。
 pub(crate) const PARSER_TABLE_ID: &str = "clairmap.table";
 pub(crate) const PARSER_TABLE_VERSION: &str = "1";
