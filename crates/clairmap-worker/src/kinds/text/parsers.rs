@@ -10,7 +10,7 @@ pub(crate) const TEXT_ID: &str = "clairmap.text";
 pub(crate) const TEXT_VERSION: &str = "1";
 /// `clairmap.config`：json、yaml、toml、xml、ini / cfg / conf、properties、.env、XML 形态的 plist。
 pub(crate) const CONFIG_ID: &str = "clairmap.config";
-pub(crate) const CONFIG_VERSION: &str = "1";
+pub(crate) const CONFIG_VERSION: &str = "2";
 /// `clairmap.table`：csv、tsv。
 pub(crate) const TABLE_ID: &str = "clairmap.table";
 pub(crate) const TABLE_VERSION: &str = "1";

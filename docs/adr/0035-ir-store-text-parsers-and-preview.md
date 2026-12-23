@@ -33,7 +33,7 @@
    | 解析器 | 版本 | 处理 |
    |---|---|---|
    | `clairmap.text` | `1` | 纯文本、Markdown 等标记文本、日志、源代码与脚本、网络设备配置 |
-   | `clairmap.config` | `1` | json、yaml、toml、xml、ini / cfg / conf、properties、.env、XML 形态的 plist |
+   | `clairmap.config` | `2` | json、yaml、toml、xml、ini / cfg / conf、properties、.env、XML 形态的 plist |
    | `clairmap.table` | `1` | csv、tsv |
    | `clairmap.strings` | `1` | 未识别格式的字符串兜底（PRS-011） |
 

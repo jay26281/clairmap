@@ -5,10 +5,10 @@
       "total": {
         "example_only": 44,
         "expected": 3369,
-        "matched": 1707,
-        "precision": 0.9118589743589743,
-        "predicted": 1872,
-        "recall": 0.5066785396260017
+        "matched": 1709,
+        "precision": 0.9119530416221985,
+        "predicted": 1874,
+        "recall": 0.5072721875927575
       },
       "types": {
         "bulk_pii_exposure": {
@@ -46,18 +46,18 @@
         "password_reuse": {
           "example_only": 0,
           "expected": 844,
-          "matched": 423,
-          "precision": 0.976905311778291,
-          "predicted": 433,
-          "recall": 0.5011848341232228
+          "matched": 424,
+          "precision": 0.9769585253456221,
+          "predicted": 434,
+          "recall": 0.5023696682464455
         },
         "plaintext_credential": {
           "example_only": 19,
           "expected": 1199,
-          "matched": 753,
-          "precision": 0.9194139194139194,
-          "predicted": 819,
-          "recall": 0.628023352793995
+          "matched": 754,
+          "precision": 0.9195121951219513,
+          "predicted": 820,
+          "recall": 0.6288573811509591
         },
         "privileged_account_exposure": {
           "example_only": 0,
