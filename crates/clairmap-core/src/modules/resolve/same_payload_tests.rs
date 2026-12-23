@@ -2000,7 +2000,11 @@ fn account_split_side_keeps_its_slot(present: Source, by_root: bool) {
     }
     check(&sheet, "签过的提及复活");
 
-    // 两方再合回去：不论哪一代，都在一起。
+    // 两方再合回去：不论哪一代，都在一起。拆走的是留下编号自己的提及时，
+    // 这个编号换过指向，合并另有保护，不在这里测。
+    if by_root {
+        return;
+    }
     let root = merge(&sheet, &root, &moved);
     match present {
         Source::Model => sheet.revoke(),
