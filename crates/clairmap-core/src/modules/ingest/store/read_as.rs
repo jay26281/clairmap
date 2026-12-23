@@ -81,6 +81,20 @@ pub(crate) fn batch_disposition(
     )
 }
 
+/// 清空本批里这份资料已有的处置。
+pub(crate) fn clear_dispositions(
+    tx: &mut Tx<'_>,
+    batch: &str,
+    document: &str,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE ing_item SET read_as_outcome = NULL, read_as_task_id = NULL \
+         WHERE batch_id = ?1 AND document_id = ?2 AND read_as_outcome IS NOT NULL",
+        &[batch.into(), document.into()],
+    )?;
+    Ok(())
+}
+
 /// 给已写入的条目记处置。
 pub(crate) fn set_disposition(
     tx: &mut Tx<'_>,
@@ -115,20 +129,39 @@ pub(crate) fn disposition_totals(
     )
 }
 
-/// 一份资料在本批里的处置：（资料，处置，关联的解析任务）。
-pub(crate) type BatchDocument = (String, String, Option<String>);
+/// 一份资料在本批里的处置，连同现在存着的选择。
+pub(crate) struct BatchDocument {
+    pub(crate) document: String,
+    pub(crate) outcome: String,
+    /// 关联的解析任务。
+    pub(crate) task: Option<String>,
+    /// 现在存着 `table`；已注销的为假。
+    pub(crate) table: bool,
+}
 
-/// 本批登记过处置的资料，按资料去重（同一批里各条目的处置相同）。
+/// 本批登记过处置的资料，按资料去重，取首个适用条目的处置（与 [`batch_disposition`] 相同）。
 pub(crate) fn batch_documents(
     view: &Query<'_>,
     batch: &str,
 ) -> Result<Vec<BatchDocument>, SqlError> {
     view.query_all(
-        "SELECT document_id, max(read_as_outcome), max(read_as_task_id) FROM ing_item \
-         WHERE batch_id = ?1 AND document_id IS NOT NULL AND read_as_outcome IS NOT NULL \
-         GROUP BY document_id ORDER BY document_id",
-        &[batch.into()],
-        |row| Ok((row.get_text(0)?, row.get_text(1)?, row.get_opt_text(2)?)),
+        "SELECT i.document_id, i.read_as_outcome, i.read_as_task_id, \
+                coalesce(d.deleted = 0 AND d.read_as = ?2, 0) \
+         FROM (SELECT document_id, read_as_outcome, read_as_task_id, \
+                 row_number() OVER (PARTITION BY document_id ORDER BY seq, item_key) AS nth \
+               FROM ing_item \
+               WHERE batch_id = ?1 AND document_id IS NOT NULL AND read_as_outcome IS NOT NULL) i \
+         LEFT JOIN ing_document d ON d.document_id = i.document_id \
+         WHERE i.nth = 1 ORDER BY i.document_id",
+        &[batch.into(), ReadAs::Table.as_str().into()],
+        |row| {
+            Ok(BatchDocument {
+                document: row.get_text(0)?,
+                outcome: row.get_text(1)?,
+                task: row.get_opt_text(2)?,
+                table: row.get_i64(3)? == 1,
+            })
+        },
     )
 }
 
@@ -142,11 +175,14 @@ pub(crate) fn inapplicable_documents(view: &Query<'_>, batch: &str) -> Result<u6
     )?))
 }
 
-/// 可能“内容早已在库、读法不同”的条目：（资料，这次的路径，处置）。只取重复项里以 `.csv`、`.tsv` 交来的，和读法没有变化的。
+/// 重复条目：（资料，这次的路径，处置）。
+pub(crate) type DuplicateReading = (String, String, Option<String>);
+
+/// 可能“内容早已在库、读法不同”的条目。只取重复项里以 `.csv`、`.tsv` 交来的，和读法没有变化的。
 pub(crate) fn duplicate_readings(
     view: &Query<'_>,
     batch: &str,
-) -> Result<Vec<BatchDocument>, SqlError> {
+) -> Result<Vec<DuplicateReading>, SqlError> {
     view.query_all(
         "SELECT document_id, path, read_as_outcome FROM ing_item \
          WHERE batch_id = ?1 AND status = 'duplicate' AND document_id IS NOT NULL \

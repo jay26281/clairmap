@@ -94,6 +94,8 @@
     {#if summary.undo_command && summary.registered > 0}
       <p class="hint">{t("batch.read.undo")}</p>
       <code><SafeText value={summary.undo_command} /></code>
+    {:else if summary.undo_unavailable && summary.registered > 0}
+      <p class="hint">{t(summary.undo_unavailable === "hidden" ? "batch.read.undo.hidden" : "batch.read.undo.path")}</p>
     {/if}
   </div>
 {/if}

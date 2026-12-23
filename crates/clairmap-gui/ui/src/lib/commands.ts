@@ -78,6 +78,8 @@ export interface ReadAsSummary {
   archives_pending?: number;
   /** 整批改回的命令行（含资料路径）。 */
   undo_command?: string | null;
+  /** 该给而给不出上面那条命令的原因：`path`、`hidden`。 */
+  undo_unavailable?: string | null;
 }
 
 export interface ImportReport {

@@ -734,12 +734,24 @@
       "description": "一个条目的读法回执（`items[].read_as`）。",
       "properties": {
         "command": {
-          "description": "要改的话可以照抄的完整命令（可能含资料路径，untrusted）。路径不能无损照抄时没有。",
+          "description": "要改的话可以照抄的完整命令（可能含资料路径，untrusted）。",
           "type": [
             "string",
             "null"
           ],
           "x-untrusted": true
+        },
+        "command_unavailable": {
+          "description": "该给命令而给不出的固定原因，见 [`no_command`]。",
+          "examples": [
+            "path",
+            "hidden",
+            "not_eligible"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "generation": {
           "description": "关联的解析代次；沿用原任务时是原代次。",
@@ -1093,6 +1105,10 @@
           "description": "结果被截断，单元格情况只针对已解析的部分。",
           "type": "boolean"
         },
+        "project": {
+          "description": "所在项目的 ID，给要照抄的命令用。",
+          "type": "string"
+        },
         "reason": {
           "description": "没有按要求读的固定原因：`replaced`、`not_table` 或 `table_by_file_name`。",
           "type": [
@@ -1139,6 +1155,7 @@
         }
       },
       "required": [
+        "project",
         "document_id",
         "registered"
       ],
@@ -1575,6 +1592,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "project": {
+          "description": "所在项目的 ID，给要照抄的命令用。",
+          "type": "string"
+        },
         "registered": {
           "description": "选择已登记的。",
           "format": "uint64",
@@ -1582,7 +1603,7 @@
           "type": "integer"
         },
         "replaced": {
-          "description": "已登记，后来又被后一次选择替换的。",
+          "description": "登记过或读法没有变化，后来又改了读法的：现在不是按本批的要求读。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1605,15 +1626,27 @@
           "type": "integer"
         },
         "undo_command": {
-          "description": "整批改回原来读法的完整命令：同样的目录与过滤条件，加 `--read-as auto`（可能含资料路径，untrusted）。\n只在本批指定了 `table` 时有；路径不能无损照抄时没有。",
+          "description": "整批改回原来读法的完整命令：同样的目录、过滤条件与文件数上限，加 `--read-as auto`（可能含资料路径，untrusted）。\n只在本批指定了 `table` 时有；不能原样照抄时没有，原因在 `undo_unavailable`。",
           "type": [
             "string",
             "null"
           ],
           "x-untrusted": true
+        },
+        "undo_unavailable": {
+          "description": "指定了 `table` 而没有给出 `undo_command` 的固定原因，见 [`no_command`]。",
+          "examples": [
+            "path",
+            "hidden"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
+        "project",
         "registered",
         "unchanged",
         "pending",

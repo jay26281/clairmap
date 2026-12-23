@@ -43,6 +43,7 @@ use clairmap_contracts::location::{DocLocate, DocLocateParams};
 use clairmap_contracts::ontology::EntityType;
 use clairmap_contracts::parse_cmd::{ContentBlock, ParseSummary};
 use clairmap_contracts::project::{AttentionCounts, ProjectStats, ProjectTargetParams, StateCount};
+use clairmap_contracts::read_as::no_command;
 use serde_json::{Value, json};
 
 use super::project::{command_error as project_command_error, target};
@@ -182,7 +183,7 @@ const IMPORT_ARGS: &[ArgSpec] = &[
 pub(super) const READ_AS_ARG: ArgSpec = ArgSpec::option(
     "read_as",
     "读法",
-    "table 把 .txt 与无扩展名的文件按制表符分隔的表格读（导入文件夹时对里面全部这类文件生效，压缩包里的不算），auto 撤回指定；省略时沿用资料已存的选择，从没指定过的按普通文本读。其他扩展名不受影响",
+    "table 把 .txt 与无扩展名的文件按制表符分隔的表格读（导入文件夹时对里面全部这类文件生效，压缩包里的不算），auto 撤回指定；省略时沿用资料已存的选择，从没指定过的按普通文本读。其他扩展名不受影响。已在库里的资料读法变了会重新解析，在它上面人工登记的人员会失效，暂时不能重新登记",
 )
 .choices(&["auto", "table"]);
 
@@ -1356,7 +1357,7 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
         })?;
     detail.read_as = session
         .db
-        .read(|view| ingest::read_as_report::document(view, document))
+        .read(|view| ingest::read_as_report::document(view, &session.id, document))
         .map_err(|error| ingest_error(error.into()))?;
     if masked {
         mask_document_summary(&mut detail.document);
@@ -1452,17 +1453,22 @@ pub(super) fn mask_duplicate(duplicate: &mut DuplicateInfo) {
 
 fn mask_import_report(report: &mut ImportReport) {
     mask_batch_info(&mut report.batch);
-    if let Some(read_as) = &mut report.read_as {
-        read_as.undo_command = None;
+    if let Some(read_as) = &mut report.read_as
+        && read_as.undo_command.take().is_some()
+    {
+        read_as.undo_unavailable = Some(no_command::HIDDEN.to_string());
     }
     for item in &mut report.items {
         mask_text(&mut item.path);
         item.path_raw_b64 = None;
         // 重新导入的命令带着资料路径，遮挡之后没法照抄，不给；逐份重解析的命令只有 ID。
-        if let Some(read_as) = &mut item.read_as {
-            read_as
+        if let Some(read_as) = &mut item.read_as
+            && read_as
                 .command
-                .take_if(|command| command.starts_with("clairmap import "));
+                .take_if(|command| command.starts_with("clairmap import "))
+                .is_some()
+        {
+            read_as.command_unavailable = Some(no_command::HIDDEN.to_string());
         }
         if let Some(duplicate) = &mut item.duplicate_of {
             mask_duplicate(duplicate);

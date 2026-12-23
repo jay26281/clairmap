@@ -42,7 +42,7 @@ use crate::infra::vault::Vault;
 use crate::modules::ingest::{self, ChildInput, ChildSpec, ExpandBatch, IngestError};
 
 use super::estimate::DocMeta;
-use super::kinds::kind_for_extension;
+use super::kinds::{declared_mismatch, kind_for_extension};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -353,6 +353,16 @@ impl<'v, 'r, D: Dispatcher<'v>> DispatcherLane<'v, 'r, D> {
         }
     }
 
+    /// 派发时是不是按用户指定的表格读的。是的话 worker 比的是换过的格式提示，“扩展名不符”按真实扩展名重新算（D201）。
+    fn settle_reading(&self, claimed: &Claimed, ir: &mut StagedIr<'_>) -> bool {
+        let read_as_table = self.read_as_table.get(&claimed.task_id) == Some(&true);
+        if read_as_table {
+            ir.head.extension_mismatch =
+                declared_mismatch(ir.head.declared_extension.as_deref(), &ir.head.detected);
+        }
+        read_as_table
+    }
+
     /// 给 `done.password_index` 指向的那条口令记一次成功（按派发时的快照找条目 ID；没有下标或快照里没有这一条时什么也不做）。
     fn note_password(&self, tx: &mut Tx<'_>, task_id: &str) -> Result<(), Reason> {
         let Some(index) = self.password_index.get(task_id).copied().flatten() else {
@@ -639,11 +649,7 @@ impl<'v, D: Dispatcher<'v>> Lane for DispatcherLane<'v, '_, D> {
                 Err(Reason::Internal)
             };
         };
-        let read_as_table = self
-            .read_as_table
-            .get(&claimed.task_id)
-            .copied()
-            .unwrap_or_default();
+        let read_as_table = self.settle_reading(claimed, &mut ir);
         super::commit_staged_read_as(tx, claimed, outcome, &mut ir, read_as_table)
             .map_err(|error| super::store_reason(&error))?;
         self.note_password(tx, &claimed.task_id)?;
@@ -688,6 +694,7 @@ impl<'v, D: Dispatcher<'v>> Lane for DispatcherLane<'v, '_, D> {
                 Err(Reason::Internal)
             };
         };
+        self.settle_reading(claimed, &mut ir);
         super::commit_blocked(tx, claimed, outcome, &mut ir)
             .map_err(|error| super::store_reason(&error))?;
         if password_index.is_some() {

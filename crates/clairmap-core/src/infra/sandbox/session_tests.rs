@@ -124,12 +124,11 @@ impl ChildStage for MemStager {
     }
 }
 
-/// 落库替身：只计数，另记下声明扩展名与“扩展名不符”。
+/// 落库替身：只计数，另记下声明扩展名。
 #[derive(Default)]
 struct Counter {
     heads: u32,
     declared: Option<String>,
-    extension_mismatch: bool,
     blocks: u32,
     child_refs: u32,
     external_refs: u32,
@@ -140,7 +139,6 @@ impl IrSink for Counter {
     fn head(&mut self, head: AcceptedHead) -> Result<(), Reason> {
         self.heads += 1;
         self.declared = head.declared_extension;
-        self.extension_mismatch = head.extension_mismatch;
         Ok(())
     }
     fn block(&mut self, _: AcceptedBlock) -> Result<(), Reason> {
@@ -504,9 +502,7 @@ fn sbx_006_a_full_task_session_reaches_done() {
 // REQ: PRS-002（用户指定按表格读：worker 收到的与同内容的 .tsv 一样，IR 头里仍是文件名里真实的扩展名）
 #[test]
 fn prs_002_a_reading_hint_never_replaces_the_declared_extension() {
-    // worker 按提示比：识别成二进制格式时，`tsv` 的提示让它报不符。
-    let mut head = head_json();
-    head["format"]["extension_mismatch"] = json!(true);
+    let head = head_json();
     let session = |declared| {
         run_with(
             Script::default()
@@ -528,8 +524,6 @@ fn prs_002_a_reading_hint_never_replaces_the_declared_extension() {
         assert_eq!(forced.end.ending, Ending::Done);
         assert_eq!(forced.sent, tsv.sent, "发给 worker 的字节完全相同");
         assert_eq!(forced.sink.declared.as_deref(), declared);
-        // 没有扩展名的说不上不符；`.txt` 照旧。
-        assert_eq!(forced.sink.extension_mismatch, declared.is_some());
     }
     assert_eq!(tsv.sink.declared.as_deref(), Some("tsv"));
 }

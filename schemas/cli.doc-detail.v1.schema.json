@@ -1007,6 +1007,10 @@
           "description": "生效结果被截断，单元格情况只针对已解析的部分。",
           "type": "boolean"
         },
+        "project": {
+          "description": "所在项目的 ID，给要照抄的命令用。",
+          "type": "string"
+        },
         "reason": {
           "description": "已存的选择不起作用的固定原因：最早的出处是 `.csv`、`.tsv` 的为 `table_by_file_name`。",
           "type": [
@@ -1042,6 +1046,7 @@
         }
       },
       "required": [
+        "project",
         "eligible"
       ],
       "type": "object"

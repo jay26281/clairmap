@@ -4,7 +4,7 @@
 
 use clairmap_contracts::ingest::ReadAs;
 use clairmap_contracts::read_as::{
-    DocReadAs, ItemReadAs, ParseRunReadAs, ReadAsSummary, TableContent, outcome, reason,
+    DocReadAs, ItemReadAs, ParseRunReadAs, ReadAsSummary, TableContent, no_command, outcome, reason,
 };
 use clairmap_core::text::safe_display;
 
@@ -31,8 +31,20 @@ fn state_label(state: &str) -> String {
     }
 }
 
+/// 为什么没有给命令。
+fn no_command_label(why: &str) -> &'static str {
+    match why {
+        no_command::HIDDEN => "路径没有显示，给不出可以照抄的命令",
+        no_command::NOT_ELIGIBLE => {
+            "库里那份没有 .txt 或无扩展名的来源，不能逐份指定；把文件改成 .txt 再带 --read-as table 导入"
+        }
+        _ => "路径或过滤条件里有不能照抄的字符，给不出准确的命令",
+    }
+}
+
 /// 导入与批次报告里的汇总。
 pub(crate) fn summary(summary: &ReadAsSummary, batch: &str) -> String {
+    let project = safe_display(&summary.project);
     let mut out = String::new();
     let mut line = |text: String| {
         out.push_str("  ");
@@ -59,7 +71,7 @@ pub(crate) fn summary(summary: &ReadAsSummary, batch: &str) -> String {
         }
         if summary.pending > 0 {
             line(format!(
-                "还没读完 {} 份，之后用 clairmap batch show {batch} 查看结果",
+                "还没读完 {} 份，之后用 clairmap batch show {batch} --project {project} 查看结果",
                 summary.pending
             ));
         }
@@ -73,7 +85,7 @@ pub(crate) fn summary(summary: &ReadAsSummary, batch: &str) -> String {
             ));
         }
         if summary.replaced > 0 {
-            line(format!("已登记，后被替换 {} 份", summary.replaced));
+            line(format!("后来又改了读法 {} 份", summary.replaced));
         }
         if summary.conflicts > 0 {
             line(format!(
@@ -89,7 +101,7 @@ pub(crate) fn summary(summary: &ReadAsSummary, batch: &str) -> String {
         }
         if summary.archive_txt_not_inherited > 0 {
             line(format!(
-                "压缩包里的 .txt 有 {} 条没有继承这次的指定，可逐份运行 clairmap doc reparse <文档ID> --read-as table",
+                "压缩包里的 .txt 有 {} 条没有继承这次的指定，可逐份运行 clairmap doc reparse <文档ID> --read-as table --project {project}",
                 summary.archive_txt_not_inherited
             ));
         }
@@ -100,10 +112,15 @@ pub(crate) fn summary(summary: &ReadAsSummary, batch: &str) -> String {
             ));
         }
     }
-    if summary.registered > 0
-        && let Some(command) = &summary.undo_command
-    {
-        line(format!("要整批改回：{}", safe_display(command)));
+    if summary.registered > 0 {
+        if let Some(command) = &summary.undo_command {
+            line(format!("要整批改回：{}", safe_display(command)));
+        } else if let Some(why) = &summary.undo_unavailable {
+            line(format!(
+                "要整批改回：{}；可逐份运行 clairmap doc reparse <文档ID> --read-as auto --project {project}",
+                no_command_label(why)
+            ));
+        }
     }
     if summary.existing_other_reading > 0 {
         line(format!(
@@ -128,7 +145,7 @@ pub(crate) fn item(receipt: &ItemReadAs) -> String {
         (outcome::CONFLICT, _) => {
             "正在解析，读法的选择没有记下；等当前解析结束后再执行".to_string()
         }
-        (_, Some(reason::REPLACED)) => "读法已登记，后被替换".to_string(),
+        (_, Some(reason::REPLACED)) => "后来又改了读法，现在不是这次指定的".to_string(),
         (_, Some(reason::NOT_TABLE)) => "按表格交给了解析，实际识别成别的格式".to_string(),
         (_, Some(reason::TABLE_BY_FILE_NAME)) => TABLE_BY_FILE_NAME.to_string(),
         (_, Some(reason::READ_AS_TEXT)) => "内容早已在库里，仍按文本读".to_string(),
@@ -155,15 +172,17 @@ pub(crate) fn item(receipt: &ItemReadAs) -> String {
         },
         _ => return String::new(),
     };
-    match &receipt.command {
-        Some(command) => format!("    {note}：{}\n", safe_display(command)),
-        None => format!("    {note}\n"),
+    match (&receipt.command, &receipt.command_unavailable) {
+        (Some(command), _) => format!("    {note}：{}\n", safe_display(command)),
+        (None, Some(why)) => format!("    {note}（{}）\n", no_command_label(why)),
+        (None, None) => format!("    {note}\n"),
     }
 }
 
 /// `doc reparse` 的回执。没有明写读法、也没有要提醒的就不多说。
 pub(crate) fn run(receipt: &ParseRunReadAs) -> String {
     let document = safe_display(&receipt.document_id);
+    let project = safe_display(&receipt.project);
     let mut out = String::new();
     if !receipt.registered {
         return out;
@@ -172,7 +191,7 @@ pub(crate) fn run(receipt: &ParseRunReadAs) -> String {
         let label = read_as_label(requested);
         let state = receipt.state.as_deref().unwrap_or_default();
         out.push_str(&match receipt.reason.as_deref() {
-            Some(reason::REPLACED) => format!("读法（{label}）已登记，后被替换\n"),
+            Some(reason::REPLACED) => format!("读法（{label}）已登记，后来又改了\n"),
             Some(reason::NOT_TABLE) => format!(
                 "已按表格交给解析，实际识别为 {}\n",
                 safe_display(receipt.detected.as_deref().unwrap_or("unknown"))
@@ -183,7 +202,7 @@ pub(crate) fn run(receipt: &ParseRunReadAs) -> String {
             _ if receipt.applied && requested == ReadAs::Table => "已按表格读\n".to_string(),
             _ if receipt.applied => "已改回原来的读法\n".to_string(),
             _ => format!(
-                "读法（{label}）已记下，{}；用 clairmap doc show {document} 查看当前状态\n",
+                "读法（{label}）已记下，{}；用 clairmap doc show {document} --project {project} 查看当前状态\n",
                 state_label(state)
             ),
         });
@@ -192,6 +211,7 @@ pub(crate) fn run(receipt: &ParseRunReadAs) -> String {
         receipt.table_content,
         receipt.partial,
         &document,
+        &project,
     ));
     out
 }
@@ -229,16 +249,22 @@ pub(crate) fn detail(detail: &DocReadAs, document: &str) -> String {
         detail.table_content,
         detail.partial,
         &document,
+        &safe_display(&detail.project),
     ));
     out
 }
 
-fn content_hint(content: Option<TableContent>, partial: bool, document: &str) -> String {
+fn content_hint(
+    content: Option<TableContent>,
+    partial: bool,
+    document: &str,
+    project: &str,
+) -> String {
     if content != Some(TableContent::FirstColumnOnly) {
         return String::new();
     }
     let scope = if partial { "已解析的部分里" } else { "" };
     format!(
-        "提示：{scope}{FIRST_COLUMN_ONLY}；要改回文本：clairmap doc reparse {document} --read-as auto\n"
+        "提示：{scope}{FIRST_COLUMN_ONLY}；要改回文本：clairmap doc reparse {document} --read-as auto --project {project}\n"
     )
 }

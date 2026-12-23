@@ -650,10 +650,52 @@ fn ing_005_a_document_first_seen_as_tsv_says_the_choice_has_no_effect() {
     reparse.extend(["--project", project.as_str()]);
     let text = sandbox.run(&reparse).success().combined();
     assert!(text.contains(effect), "{text}");
-    assert!(!text.contains("后被替换"), "{text}");
+    assert!(!text.contains("后来又改了"), "{text}");
     let receipt = sandbox.json_data(&reparse);
     assert_eq!(receipt["read_as"]["reason"], "table_by_file_name");
     assert_eq!(receipt["read_as"]["detected"], "tsv");
+}
+
+// REQ: PRS-002（D201：“扩展名不符”看文件真实的扩展名，不看按表格读时换过的格式提示）
+#[test]
+fn prs_002_a_chosen_reading_never_changes_what_counts_as_a_mismatch() {
+    let Some(worker) = production_worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("read-as-mismatch", &worker);
+    sandbox.init();
+    // 没有成员的 ZIP：只有结尾记录。
+    let mut zip = b"PK\x05\x06".to_vec();
+    zip.resize(22, 0);
+    let table = b"name\tnote\nalpha\tone\n";
+    for (extension, content, detected, mismatch) in [
+        ("zip", zip.as_slice(), "zip", false),
+        ("pdf", table, "tsv", true),
+        ("log", table, "tsv", false),
+    ] {
+        let project = project(&sandbox, extension);
+        let first = write_file(&sandbox.src(), &format!("x.{extension}"), content);
+        let second = write_file(&sandbox.src(), &format!("{extension}.txt"), content);
+        import(&sandbox, &project, &[&first], &[], 1, 0);
+        let document = only_document(&sandbox, &project);
+        let parse = || {
+            sandbox.json_data(&["doc", "show", &document, "--project", &project])["parse"].clone()
+        };
+        assert_eq!(parse()["extension_mismatch"], mismatch, "{extension}");
+        import(
+            &sandbox,
+            &project,
+            &[&second],
+            &["--read-as", "table"],
+            0,
+            1,
+        );
+        let chosen = parse();
+        assert_eq!(chosen["generation"], 1, "{extension}");
+        assert_eq!(chosen["declared_extension"], extension);
+        assert_eq!(chosen["detected"], detected, "{extension}");
+        assert_eq!(chosen["extension_mismatch"], mismatch, "{extension}");
+    }
 }
 
 // REQ: EXT-012（D201：改读法之后，按旧读法做的位置选择不再参与仲裁，改回去也不恢复；可以清除）
@@ -810,7 +852,9 @@ fn ing_001_the_receipt_tells_what_happened_and_how_to_undo() {
         .combined();
     assert!(shown.contains("读法：按用户指定读成表格"), "{shown}");
     assert!(
-        shown.contains(&format!("clairmap doc reparse {app} --read-as auto")),
+        shown.contains(&format!(
+            "clairmap doc reparse {app} --read-as auto --project {project}"
+        )),
         "{shown}"
     );
 
@@ -830,6 +874,12 @@ fn ing_001_the_receipt_tells_what_happened_and_how_to_undo() {
     let detail = sandbox.json_data(&["doc", "show", &app, "--project", &project]);
     assert_ne!(detail["parse"]["detected"], "tsv");
     assert_ne!(detail["read_as"]["applied"], true);
+
+    for command in [&["import", "--help"][..], &["doc", "reparse", "--help"]] {
+        let help = sandbox.run(command).success().combined();
+        let help: String = help.split_whitespace().collect();
+        assert!(help.contains("人工登记的人员会失效"), "{help}");
+    }
 
     let bad = sandbox.run(&["import", &path_arg(&config), "--read-as", "csv", "--json"]);
     assert_eq!(bad.code, 2, "{}", bad.combined());

@@ -456,43 +456,97 @@ fn ing_011_retiring_a_document_clears_the_choice_and_changing_it_keeps_the_epoch
     assert_eq!(stored(session, &document), None);
 }
 
+/// 注销一份资料，与 `doc delete` 撤下的一样：出处、可见状态、解析任务与结果。
+fn delete(session: &ProjectSession, document: &str) {
+    write_tx(session, |tx| {
+        let plan = ingest::file_removal(&tx.query_view(), document)
+            .unwrap_or_else(|error| panic!("注销计划：{error:?}"));
+        plan.apply(tx, true)?;
+        ingest::retire_visibility(tx, document, DocumentVisibility::Deleted)?;
+        crate::modules::parse::retire_document(tx, document)
+    });
+}
+
+/// 导入在第一个条目提交之后被杀。
+fn crash_after_first_item(session: &ProjectSession, tree: &Tree, read_as: ReadAs) {
+    let mut crashing = request(tree, Some(read_as));
+    crashing.fault = Some(
+        FaultPlan::new(|at| match at {
+            Fault::AfterGroup { group: 0 } => Effect::Crash,
+            _ => Effect::Continue,
+        })
+        .with_groups(1, 60_000)
+        .shared(),
+    );
+    assert!(try_import(session, &crashing).is_err());
+}
+
+/// 中断前第一个条目的处置是 `first`；注销后续导，由后面同内容的条目恢复。恢复它的条目可以适用，也可以不适用（后面再轮到适用的）。
+fn restore_while_resuming(first: &str) {
+    for names in [&["a.txt", "b.txt"][..], &["a.txt", "b.log", "c.txt"]] {
+        let project = TestProject::new();
+        let session = &project.session;
+        if first == "unchanged" {
+            let earlier = Tree::new();
+            earlier.write("earlier.txt", TABLE);
+            run(session, &earlier, Some(ReadAs::Table));
+        }
+        let tree = Tree::new();
+        for name in names {
+            tree.write(name, TABLE);
+        }
+        crash_after_first_item(session, &tree, ReadAs::Table);
+        let document = only_document(session);
+        let recorded = session.db.read(|view| {
+            view.query_opt(
+                "SELECT read_as_outcome FROM ing_item WHERE read_as_outcome IS NOT NULL \
+                 ORDER BY rowid DESC LIMIT 1",
+                &[],
+                |row| row.get_text(0),
+            )
+        });
+        assert_eq!(recorded.expect("读").as_deref(), Some(first));
+        let before = latest(session, &document).task_id;
+        delete(session, &document);
+        assert_eq!(stored(session, &document), None);
+
+        let resumed = import(session, &request(&tree, Some(ReadAs::Table))).report;
+        assert!(resumed.resumed);
+        let task = latest(session, &document);
+        assert_eq!(task.state, TaskState::Queued);
+        assert_ne!(task.task_id, before);
+        assert_eq!(
+            stored(session, &document),
+            some("table"),
+            "{first} {names:?}"
+        );
+        assert_eq!(spec(session, &document).0, some("tsv"));
+        let rows = dispositions(session, &resumed.batch.batch_id);
+        assert_eq!(
+            rows.last().map(|row| (row.1.clone(), row.2.clone())),
+            Some((some("registered"), Some(task.task_id))),
+            "{first} {names:?}"
+        );
+        // 同一批里这份资料只有一种处置：注销前的那一次不留着。
+        let distinct: BTreeSet<_> = rows
+            .into_iter()
+            .filter(|row| row.1.is_some())
+            .map(|row| (row.1, row.2))
+            .collect();
+        assert_eq!(distinct.len(), 1, "{first} {names:?}");
+    }
+}
+
 // REQ: ING-012、ING-011（D201：同一批里登记过、中断期间注销、续导时恢复的资料，按这次的指定重新登记）
 #[test]
-fn ing_012_a_document_restored_while_resuming_registers_its_read_as_again() {
-    let project = TestProject::new();
-    let session = &project.session;
-    let tree = Tree::new();
-    tree.write("a.txt", TABLE);
-    let batch = run(session, &tree, Some(ReadAs::Table));
-    let document = only_document(session);
-    let first = latest(session, &document);
-    write_tx(session, |tx| {
-        ingest::retire_visibility(tx, &document, DocumentVisibility::Deleted)
-    });
-    // 续导到同内容的下一个文件：恢复任务与它同组登记，已有的处置是注销前的那一次。
-    let (restored, task) = write_tx(session, |tx| {
-        assert!(ingest::deletion::restore_on_new_origin(tx, &document)?);
-        let mut pending = jobs::ParseEnqueue::default();
-        pending.add(&document)?;
-        let task = pending.task_of(&document).map(str::to_string);
-        let view = tx.query_view();
-        let item = store::list_items(&view, &batch, None, 10, 0)?.remove(0);
-        ingest::read_as::register_item(
-            tx,
-            &batch,
-            &item.item_key,
-            &document,
-            ReadAs::Table,
-            Some(&pending),
-        )?;
-        let found = store::read_as::batch_disposition(&tx.query_view(), &batch, &document)?;
-        Ok::<_, crate::infra::db::SqlError>((found, task))
-    });
-    let restored = restored.expect("处置");
-    assert_eq!(restored.0, "registered");
-    assert_eq!(restored.1, task);
-    assert_ne!(restored.1, Some(first.task_id));
-    assert_eq!(stored(session, &document), some("table"));
+fn ing_012_a_registered_document_restored_while_resuming_registers_again() {
+    restore_while_resuming("registered");
+}
+
+// REQ: ING-012、ING-011（D201：同上，中断前的处置是“没有变化”）
+#[test]
+fn ing_012_an_unchanged_document_restored_while_resuming_registers_again() {
+    restore_while_resuming("unchanged");
 }
 
 // REQ: ING-001、LOG-001（D201：小文件上传走同一套登记；审计只有选择与份数）

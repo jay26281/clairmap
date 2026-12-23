@@ -106,8 +106,17 @@ fn register(
     Ok((outcome::REGISTERED.to_string(), Some(task.task_id)))
 }
 
-/// 登记一个适用条目（条目行已写入）。同一批里同一份资料只登记一次，后来的条目沿用首个的处置；中断期间注销过、
-/// 续导时又恢复的，选择已随注销清空，按这次重新登记。
+/// 中断期间注销、续导时又恢复的资料：选择已随注销清空，关联的任务也撤下了，本批先前的处置作废，后面的适用条目重新登记。
+/// 恢复它的条目自己适不适用都一样。
+pub(super) fn forget_item_outcomes(
+    tx: &mut Tx<'_>,
+    batch: &str,
+    document: &str,
+) -> Result<(), SqlError> {
+    columns::clear_dispositions(tx, batch, document)
+}
+
+/// 登记一个适用条目（条目行已写入）。同一批里同一份资料只登记一次，后来的条目沿用首个的处置。
 pub(super) fn register_item(
     tx: &mut Tx<'_>,
     batch: &str,
@@ -116,10 +125,9 @@ pub(super) fn register_item(
     requested: ReadAs,
     pending: Option<&ParseEnqueue>,
 ) -> Result<(), SqlError> {
-    let restored = pending.and_then(|pending| pending.task_of(document));
     let disposition = match columns::batch_disposition(&tx.query_view(), batch, document)? {
-        Some(first) if restored.is_none() || first.1.as_deref() == restored => first,
-        _ => register(tx, document, requested, pending)?,
+        Some(first) => first,
+        None => register(tx, document, requested, pending)?,
     };
     columns::set_disposition(tx, batch, item_key, &disposition)
 }

@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::ingest::{ImportItem, ImportReport, ReadAs};
 use clairmap_contracts::read_as::{
-    DocReadAs, ItemReadAs, ParseRunReadAs, ReadAsSummary, TableContent, outcome as shown, reason,
+    DocReadAs, ItemReadAs, ParseRunReadAs, ReadAsSummary, TableContent, no_command,
+    outcome as shown, reason,
 };
 
 use serde_json::Value;
@@ -47,7 +48,8 @@ fn requested_of(request: Option<&Value>) -> Option<ReadAs> {
     serde_json::from_value(request?.get("read_as")?.clone()).ok()
 }
 
-/// 整批撤回：原来的目录、遍历与过滤选项照旧，读法改成 `auto`。来源、类别与标签不重复；上传的没有可以重跑的路径。
+/// 整批撤回：原来的目录、遍历、过滤与文件数上限照旧，读法改成 `auto`。来源、类别与标签不重复。目录或过滤条件有一处
+/// 不能原样写进命令就整条不给，少一处撤回的就不是同一批；上传的没有可以重跑的路径。
 fn undo_command(request: &Value, context: &CommandContext<'_>) -> Option<String> {
     let texts = |key: &str| -> Option<Vec<String>> {
         request
@@ -64,14 +66,24 @@ fn undo_command(request: &Value, context: &CommandContext<'_>) -> Option<String>
     if on("recursive") {
         out.push_str(" --recursive");
     }
-    for (key, option) in [("depth", "--depth"), ("max_size", "--max-size")] {
+    for (key, option) in [
+        ("depth", "--depth"),
+        ("max_size", "--max-size"),
+        ("max_files", "--max-files"),
+    ] {
         if let Some(value) = request.get(key).and_then(Value::as_u64) {
             out.push_str(&format!(" {option} {value}"));
         }
     }
     for (key, option) in [("include", "--include"), ("exclude", "--exclude")] {
         for pattern in texts(key)? {
-            out.push_str(&format!(" {option} {pattern}"));
+            // 以 `-` 开头的单独写会被当成另一个选项。
+            let joint = if pattern[1..].starts_with('-') {
+                '='
+            } else {
+                ' '
+            };
+            out.push_str(&format!(" {option}{joint}{pattern}"));
         }
     }
     for (key, option) in [
@@ -112,12 +124,22 @@ pub(crate) fn fill(
     if requested.is_none() && other.is_empty() {
         return Ok(());
     }
-    let mut totals = summary(view, &batch, requested, &documents, &facts, &other)?;
-    // 退出的资料不回显路径：批次信息里已经不给导入根的，也不给带路径的命令。
-    if requested == Some(ReadAs::Table) && !report.batch.roots.is_empty() {
+    let mut totals = summary(view, &batch, requested, &facts, &other)?;
+    totals.project = context.project.to_string();
+    if requested == Some(ReadAs::Table) {
+        // 退出的资料不回显路径：批次信息里已经不给导入根的，也不给带路径的命令。
         totals.undo_command = request
             .as_ref()
+            .filter(|_| !report.batch.roots.is_empty())
             .and_then(|request| undo_command(request, context));
+        if totals.undo_command.is_none() {
+            let why = if report.batch.roots.is_empty() {
+                no_command::HIDDEN
+            } else {
+                no_command::PATH
+            };
+            totals.undo_unavailable = Some(why.to_string());
+        }
     }
     report.read_as = Some(totals);
     for item in &mut report.items {
@@ -140,23 +162,44 @@ pub(crate) fn fill(
 
 /// 登记过处置的资料与它们关联（没有变化的取最近一代）的任务。
 struct Facts {
-    outcomes: BTreeMap<String, (String, Option<TaskReading>)>,
+    outcomes: BTreeMap<String, Fact>,
+}
+
+struct Fact {
+    outcome: String,
+    reading: Option<TaskReading>,
+    /// 现在存着的选择是 `table`。
+    table: bool,
+}
+
+impl Fact {
+    /// 登记时读法没有变化，之后别处又改了选择：现在不是按这次的要求读。
+    fn changed_since(&self, requested: ReadAs) -> bool {
+        self.outcome == outcome::UNCHANGED && self.table != (requested == ReadAs::Table)
+    }
 }
 
 impl Facts {
     fn load(view: &Query<'_>, documents: &[columns::BatchDocument]) -> Result<Self, SqlError> {
         let tasks: Vec<String> = documents
             .iter()
-            .filter_map(|(_, _, task)| task.clone())
+            .filter_map(|document| document.task.clone())
             .collect();
         let mut readings = readings::of_tasks(view, &tasks)?;
         let mut outcomes = BTreeMap::new();
-        for (document, outcome, task) in documents {
-            let reading = match task {
+        for found in documents {
+            let reading = match &found.task {
                 Some(task) => readings.remove(task),
-                None => readings::latest(view, document)?,
+                None => readings::latest(view, &found.document)?,
             };
-            outcomes.insert(document.clone(), (outcome.clone(), reading));
+            outcomes.insert(
+                found.document.clone(),
+                Fact {
+                    outcome: found.outcome.clone(),
+                    reading,
+                    table: found.table,
+                },
+            );
         }
         Ok(Self { outcomes })
     }
@@ -172,20 +215,16 @@ enum Progress {
     Failed,
 }
 
-fn progress(
-    view: &Query<'_>,
-    document: &str,
-    requested: ReadAs,
-    reading: Option<&TaskReading>,
-) -> Result<Progress, SqlError> {
+/// `chosen` 是现在存着的选择是不是 `table`。
+fn progress(requested: ReadAs, reading: Option<&TaskReading>, chosen: bool) -> Progress {
     let table = requested == ReadAs::Table;
     let Some(reading) = reading else {
-        return Ok(Progress::Replaced);
+        return Progress::Replaced;
     };
-    Ok(match reading.state {
+    match reading.state {
         TaskState::Queued | TaskState::Running | TaskState::Blocked | TaskState::Held => {
             // 还没认领时又改了选择：同一个任务会按后一次的读。
-            if columns::chosen_table(view, document)? == table {
+            if chosen == table {
                 Progress::Waiting
             } else {
                 Progress::Replaced
@@ -199,14 +238,13 @@ fn progress(
         },
         TaskState::Failed | TaskState::Unsupported => Progress::Failed,
         TaskState::Retired => Progress::Replaced,
-    })
+    }
 }
 
 fn summary(
     view: &Query<'_>,
     batch: &str,
     requested: Option<ReadAs>,
-    documents: &[columns::BatchDocument],
     facts: &Facts,
     other: &BTreeMap<String, &'static str>,
 ) -> Result<ReadAsSummary, SqlError> {
@@ -218,15 +256,12 @@ fn summary(
     let Some(requested) = requested else {
         return Ok(out);
     };
-    for (document, outcome, _) in documents {
-        let reading = facts
-            .outcomes
-            .get(document)
-            .and_then(|(_, reading)| reading.as_ref());
-        match outcome.as_str() {
+    for fact in facts.outcomes.values() {
+        let reading = fact.reading.as_ref();
+        match fact.outcome.as_str() {
             outcome::REGISTERED => {
                 out.registered += 1;
-                match progress(view, document, requested, reading)? {
+                match progress(requested, reading, fact.table) {
                     Progress::Waiting => out.pending += 1,
                     Progress::Failed => out.failed += 1,
                     Progress::Replaced => out.replaced += 1,
@@ -243,7 +278,9 @@ fn summary(
             }
             outcome::UNCHANGED => {
                 out.unchanged += 1;
-                if reading.is_some_and(|reading| reading.state == TaskState::Failed) {
+                if fact.changed_since(requested) {
+                    out.replaced += 1;
+                } else if reading.is_some_and(|reading| reading.state == TaskState::Failed) {
                     out.previous_failed += 1;
                 }
             }
@@ -335,8 +372,9 @@ fn item_receipt(
         table_content: None,
         partial: false,
         command: None,
+        command_unavailable: None,
     };
-    let (Some((outcome, reading)), Some(requested)) = (known, requested) else {
+    let (Some(fact), Some(requested)) = (known, requested) else {
         // 没有给选项，或选项对这个文件不起作用。
         match (other, requested) {
             (None, None) => return Ok(None),
@@ -346,33 +384,42 @@ fn item_receipt(
                 }
                 receipt.reason = Some(found.to_string());
                 if found == reason::READ_AS_TEXT {
-                    receipt.command = commands.reparse(Some(ReadAs::Table))?;
+                    if read_as::eligible(view, document)? {
+                        receipt.command = Some(commands.reparse(Some(ReadAs::Table)));
+                    } else {
+                        receipt.command_unavailable = Some(no_command::NOT_ELIGIBLE.to_string());
+                    }
                 }
             }
             (None, Some(_)) => receipt.reason = Some(reason::FILE_NAME.to_string()),
         }
         return Ok(Some(receipt));
     };
-    receipt.outcome.clone_from(outcome);
+    let reading = &fact.reading;
+    receipt.outcome.clone_from(&fact.outcome);
     if let Some(reading) = reading {
         receipt.generation = Some(reading.generation);
         receipt.state = Some(reading.state.as_str().to_string());
     }
-    match outcome.as_str() {
+    let mut revise = None;
+    match fact.outcome.as_str() {
         outcome::CONFLICT => {
             receipt.reason = Some(reason::PARSING.to_string());
-            receipt.command = commands.revise(requested)?;
+            revise = Some(requested);
         }
         outcome::UNCHANGED => {
             receipt.reason = other.map(str::to_string);
-            if reading
+            if other.is_none() && fact.changed_since(requested) {
+                receipt.reason = Some(reason::REPLACED.to_string());
+                revise = Some(requested);
+            } else if reading
                 .as_ref()
                 .is_some_and(|reading| reading.state == TaskState::Failed)
             {
-                receipt.command = commands.reparse(None)?;
+                receipt.command = Some(commands.reparse(None));
             }
         }
-        _ => match progress(view, document, requested, reading.as_ref())? {
+        _ => match progress(requested, reading.as_ref(), fact.table) {
             Progress::Waiting => {
                 if reading
                     .as_ref()
@@ -384,10 +431,10 @@ fn item_receipt(
                     ));
                 }
             }
-            Progress::Failed => receipt.command = commands.reparse(None)?,
+            Progress::Failed => receipt.command = Some(commands.reparse(None)),
             Progress::Replaced => {
                 receipt.reason = Some(reason::REPLACED.to_string());
-                receipt.command = commands.revise(requested)?;
+                revise = Some(requested);
             }
             Progress::NotTable => receipt.reason = Some(reason::NOT_TABLE.to_string()),
             Progress::Applied => {
@@ -398,11 +445,17 @@ fn item_receipt(
                     receipt.table_content = published.content;
                     receipt.partial = published.partial && published.content.is_some();
                     if published.content == Some(TableContent::FirstColumnOnly) {
-                        receipt.command = commands.revise(ReadAs::Auto)?;
+                        revise = Some(ReadAs::Auto);
                     }
                 }
             }
         },
+    }
+    if let Some(read_as) = revise {
+        receipt.command = commands.revise(read_as)?;
+        if receipt.command.is_none() {
+            receipt.command_unavailable = Some(no_command::PATH.to_string());
+        }
     }
     Ok(Some(receipt))
 }
@@ -420,7 +473,7 @@ impl Commands<'_> {
     /// 对这份资料改读法：有适用出处的逐份重解析；没有的（文件名符合，但按“只提醒”没有留下出处）用这次的文件重新导入。
     fn revise(&self, read_as: ReadAs) -> Result<Option<String>, SqlError> {
         if read_as::eligible(self.view, self.document)? {
-            return self.reparse(Some(read_as));
+            return Ok(Some(self.reparse(Some(read_as))));
         }
         if self.item.path_lossy {
             return Ok(None);
@@ -436,23 +489,23 @@ impl Commands<'_> {
         }))
     }
 
-    fn reparse(&self, read_as: Option<ReadAs>) -> Result<Option<String>, SqlError> {
-        if read_as.is_some() && !read_as::eligible(self.view, self.document)? {
-            return Ok(None);
-        }
+    fn reparse(&self, read_as: Option<ReadAs>) -> String {
         let option = read_as
             .map(|value| format!(" --read-as {}", value.as_str()))
             .unwrap_or_default();
-        Ok(Some(format!(
+        format!(
             "clairmap doc reparse {}{option} --project {}",
             self.document, self.context.project
-        )))
+        )
     }
 }
 
-/// 路径写成一个命令行参数；含控制字符等不能照抄的、不是磁盘路径的，不给命令。
+/// 路径写成一个命令行参数；含控制字符等不能照抄的、原名不是合法文字而存的是替换过的、不是磁盘路径的，不给命令。
 fn quoted(path: &str) -> Option<String> {
-    if path.starts_with("mcp-upload://") || crate::text::safe_display(path) != path {
+    if path.starts_with("mcp-upload://")
+        || path.contains(char::REPLACEMENT_CHARACTER)
+        || crate::text::safe_display(path) != path
+    {
         return None;
     }
     if cfg!(windows) {
@@ -482,7 +535,11 @@ fn quoted_windows(path: &str) -> Option<String> {
 }
 
 /// `doc show` 的读法一节。随手记等不能指定、也没有已存选择的资料照样给出 `eligible = false`。
-pub(crate) fn document(view: &Query<'_>, document: &str) -> Result<Option<DocReadAs>, SqlError> {
+pub(crate) fn document(
+    view: &Query<'_>,
+    project: &str,
+    document: &str,
+) -> Result<Option<DocReadAs>, SqlError> {
     if !recorded(view)? {
         return Ok(None);
     }
@@ -504,6 +561,7 @@ pub(crate) fn document(view: &Query<'_>, document: &str) -> Result<Option<DocRea
     let applied = current.as_ref().is_some_and(readings::Published::is_table);
     let by_file_name = table && read_as::natural_table(view, document)?.is_some();
     Ok(Some(DocReadAs {
+        project: project.to_string(),
         eligible: read_as::eligible(view, document)?,
         choice: table.then_some(ReadAs::Table),
         reason: by_file_name.then(|| reason::TABLE_BY_FILE_NAME.to_string()),
@@ -518,12 +576,14 @@ pub(crate) fn document(view: &Query<'_>, document: &str) -> Result<Option<DocRea
 /// `doc reparse` 的回执：登记的目标代次现在到了哪一步、是不是按这次明写的读法读的。
 pub(crate) fn reparse_receipt(
     view: &Query<'_>,
+    project: &str,
     document: &str,
     requested: Option<ReadAs>,
     generation: u32,
     reused: bool,
 ) -> Result<ParseRunReadAs, SqlError> {
     let mut receipt = ParseRunReadAs {
+        project: project.to_string(),
         document_id: document.to_string(),
         requested,
         registered: true,
@@ -541,7 +601,8 @@ pub(crate) fn reparse_receipt(
         // 最早的出处是 .csv、.tsv：选择记下了，读法照旧，不是被谁替换。
         receipt.reason = Some(reason::TABLE_BY_FILE_NAME.to_string());
     } else if let Some(requested) = requested {
-        match progress(view, document, requested, reading.as_ref())? {
+        let chosen = columns::chosen_table(view, document)?;
+        match progress(requested, reading.as_ref(), chosen) {
             Progress::Applied => receipt.applied = true,
             Progress::NotTable => receipt.reason = Some(reason::NOT_TABLE.to_string()),
             Progress::Replaced => receipt.reason = Some(reason::REPLACED.to_string()),

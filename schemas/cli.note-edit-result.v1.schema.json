@@ -454,6 +454,10 @@
           "description": "结果被截断，单元格情况只针对已解析的部分。",
           "type": "boolean"
         },
+        "project": {
+          "description": "所在项目的 ID，给要照抄的命令用。",
+          "type": "string"
+        },
         "reason": {
           "description": "没有按要求读的固定原因：`replaced`、`not_table` 或 `table_by_file_name`。",
           "type": [
@@ -500,6 +504,7 @@
         }
       },
       "required": [
+        "project",
         "document_id",
         "registered"
       ],

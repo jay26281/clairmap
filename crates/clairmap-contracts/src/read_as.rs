@@ -44,7 +44,7 @@ pub mod reason {
     pub const PARSING: &str = "parsing";
     /// 文件名不是 `.txt`，也不是没有扩展名。
     pub const FILE_NAME: &str = "file_name";
-    /// 登记之后又被后一次选择替换，没有按这次的要求读。
+    /// 登记过或读法没有变化，后来又改了读法，现在不是按这次的要求读。
     pub const REPLACED: &str = "replaced";
     /// 按表格交给了解析，实际识别成别的格式。
     pub const NOT_TABLE: &str = "not_table";
@@ -54,11 +54,23 @@ pub mod reason {
     pub const READ_AS_TEXT: &str = "read_as_text";
 }
 
+/// 没有给出命令的固定原因（[`ReadAsSummary::undo_unavailable`]、[`ItemReadAs::command_unavailable`]）。只追加，读取方容忍未知值。
+pub mod no_command {
+    /// 路径或过滤条件不能原样写进命令：含控制字符、引号等，或文件名不是合法的文字。上传的没有路径，也归在这里。
+    pub const PATH: &str = "path";
+    /// 路径已遮挡，或资料退出后不再回显。
+    pub const HIDDEN: &str = "hidden";
+    /// 库里那份资料没有 `.txt` 或无扩展名的出处，不能逐份指定读法。
+    pub const NOT_ELIGIBLE: &str = "not_eligible";
+}
+
 /// 一批导入的读法汇总（`cli.import-report` 的 `read_as`）。除注明的以外都是资料数，按资料去重，不受分页影响。
 ///
 /// 没有给选项、也没有“内容已在库而读法不同”的资料时，整个对象不出现。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReadAsSummary {
+    /// 所在项目的 ID，给要照抄的命令用。
+    pub project: String,
     /// 本批明写的读法；没有给时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested: Option<ReadAs>,
@@ -78,7 +90,7 @@ pub struct ReadAsSummary {
     pub inapplicable: u64,
     /// 内容已在库里、按另一种读法读的。
     pub existing_other_reading: u64,
-    /// 已登记，后来又被后一次选择替换的。
+    /// 登记过或读法没有变化，后来又改了读法的：现在不是按本批的要求读。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub replaced: u64,
     /// 读法没有变化、而上一代解析是失败的；不算本批的解析失败。
@@ -93,11 +105,15 @@ pub struct ReadAsSummary {
     /// 本批里还没展开完的压缩包数；大于 0 时上一项只覆盖已登记的成员。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub archives_pending: u64,
-    /// 整批改回原来读法的完整命令：同样的目录与过滤条件，加 `--read-as auto`（可能含资料路径，untrusted）。
-    /// 只在本批指定了 `table` 时有；路径不能无损照抄时没有。
+    /// 整批改回原来读法的完整命令：同样的目录、过滤条件与文件数上限，加 `--read-as auto`（可能含资料路径，untrusted）。
+    /// 只在本批指定了 `table` 时有；不能原样照抄时没有，原因在 `undo_unavailable`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-untrusted" = true))]
     pub undo_command: Option<String>,
+    /// 指定了 `table` 而没有给出 `undo_command` 的固定原因，见 [`no_command`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("examples" = ["path", "hidden"]))]
+    pub undo_unavailable: Option<String>,
 }
 
 /// 一个条目的读法回执（`items[].read_as`）。
@@ -123,15 +139,21 @@ pub struct ItemReadAs {
     /// 关联的结果被截断，单元格情况只针对已解析的部分。
     #[serde(default, skip_serializing_if = "is_false")]
     pub partial: bool,
-    /// 要改的话可以照抄的完整命令（可能含资料路径，untrusted）。路径不能无损照抄时没有。
+    /// 要改的话可以照抄的完整命令（可能含资料路径，untrusted）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-untrusted" = true))]
     pub command: Option<String>,
+    /// 该给命令而给不出的固定原因，见 [`no_command`]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("examples" = ["path", "hidden", "not_eligible"]))]
+    pub command_unavailable: Option<String>,
 }
 
 /// `doc reparse` 的读法回执（`cli.parse-run` 的 `read_as`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ParseRunReadAs {
+    /// 所在项目的 ID，给要照抄的命令用。
+    pub project: String,
     /// 目标文档。
     pub document_id: String,
     /// 这次明写的读法。
@@ -169,6 +191,8 @@ pub struct ParseRunReadAs {
 /// `doc show` 的读法一节。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DocReadAs {
+    /// 所在项目的 ID，给要照抄的命令用。
+    pub project: String,
     /// 能不能指定读法：至少有一条 `.txt` 或无扩展名的有效文件出处。
     pub eligible: bool,
     /// 已存的选择；从没指定过或已撤回时为空。

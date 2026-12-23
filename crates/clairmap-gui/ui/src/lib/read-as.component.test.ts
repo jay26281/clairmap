@@ -94,6 +94,13 @@ async function settle(): Promise<void> {
   await tick();
 }
 
+test("会重新解析、人工登记的人员会失效，都写在勾选项和按钮旁边", () => {
+  for (const key of ["import.read.table.hint", "docs.reparse.table.hint", "docs.reparse.text.hint"] as const) {
+    expect(t(key)).toContain("重新解析");
+    expect(t(key)).toContain("人工登记的人员会失效");
+  }
+});
+
 test("资料页写明按用户指定读成表格，只有第一列有内容时提醒改回", async () => {
   call.mockResolvedValue({
     ok: true,
@@ -136,6 +143,24 @@ test("批次反馈给出数量、提醒与整批改回的命令；没有读法�
   expect(text).toContain(undo);
   expect(text).not.toContain(t("batch.read.none"));
   await unmount(view);
+
+  for (const [why, key] of [["path", "batch.read.undo.path"], ["hidden", "batch.read.undo.hidden"]] as const) {
+    call.mockClear();
+    call.mockResolvedValue({
+      ok: true,
+      data: {
+        read_as: {
+          requested: "table", registered: 1, unchanged: 0, pending: 0, parsed_as_table: 1, failed: 0, conflicts: 0,
+          inapplicable: 0, existing_other_reading: 0, undo_unavailable: why,
+        },
+      },
+    });
+    view = mount(ReadAsBatch, { target: root, props: { batch: "bat_3" } });
+    await settle();
+    expect(root.textContent).toContain(t(key));
+    expect(root.textContent).not.toContain(t("batch.read.undo"));
+    await unmount(view);
+  }
 
   call.mockClear();
   call.mockResolvedValue({ ok: true, data: {} });

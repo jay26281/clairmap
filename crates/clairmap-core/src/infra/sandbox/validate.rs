@@ -999,9 +999,7 @@ impl<'a> IrChecker<'a> {
             size: self.identity.size,
             detected: head.format.detected,
             declared_extension: self.identity.declared_extension.map(str::to_string),
-            // worker 按格式提示比。用户指定按表格读的文件没有扩展名时，提示不是它声明的，说不上不符。
-            extension_mismatch: head.format.extension_mismatch
-                && self.identity.declared_extension.is_some(),
+            extension_mismatch: head.format.extension_mismatch,
             encoding: head.format.encoding,
             parser,
         })

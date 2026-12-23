@@ -1319,6 +1319,7 @@ fn doc_reparse(
         }
         if let Some(summary) = reply.data.as_mut() {
             summary.read_as = Some(ParseRunReadAs {
+                project: session.id.clone(),
                 document_id: document,
                 requested: params.read_as,
                 registered: false,
@@ -1351,6 +1352,7 @@ fn doc_reparse(
             .read(|view| {
                 ingest::read_as_report::reparse_receipt(
                     view,
+                    &session.id,
                     &document,
                     params.read_as,
                     generation,

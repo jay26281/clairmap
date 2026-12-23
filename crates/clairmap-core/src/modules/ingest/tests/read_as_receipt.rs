@@ -53,7 +53,7 @@ fn item(report: &ImportReport, name: &str) -> ItemReadAs {
 fn detail(session: &ProjectSession, document: &str) -> DocReadAs {
     session
         .db
-        .read(|view| read_as_report::document(view, document))
+        .read(|view| read_as_report::document(view, "p", document))
         .expect("读")
         .expect("有读法一节")
 }
@@ -96,7 +96,10 @@ fn ing_001_read_as_receipt_follows_the_linked_task() {
     let undo = sum.undo_command.expect("整批撤回的命令");
     assert!(undo.starts_with("clairmap import "), "{undo}");
     assert!(
-        undo.ends_with(" --recursive --on-duplicate append --read-as auto --project p --no-parse"),
+        undo.ends_with(
+            " --recursive --max-files 5000000 --on-duplicate append --read-as auto --project p \
+             --no-parse"
+        ),
         "{undo}"
     );
     assert_eq!((sum.registered, sum.pending), (1, 1));
@@ -140,7 +143,7 @@ fn ing_001_read_as_receipt_follows_the_linked_task() {
     assert!(plain.items.iter().all(|item| item.read_as.is_none()));
 }
 
-// REQ: PRS-008（D201：旧回执如实记“已登记，后被替换”；上一代失败不算这一批的失败）
+// REQ: PRS-008（D201：旧回执如实说后来又改了读法；上一代失败不算这一批的失败）
 #[test]
 fn prs_008_a_replaced_choice_is_never_reported_as_applied() {
     let project = TestProject::new();
@@ -186,6 +189,63 @@ fn prs_008_a_replaced_choice_is_never_reported_as_applied() {
         item(&report, "a.txt").command.as_deref(),
         Some(expected.as_str())
     );
+}
+
+// REQ: PRS-008（D201：读法当时没有变化、后来又改了的，旧回执不再说“没有变化”就完事）
+#[test]
+fn prs_008_an_unchanged_reading_changed_later_is_reported() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let tree = Tree::new();
+    tree.write("a.txt", TABLE);
+    run(session, &tree, Some(ReadAs::Table));
+    let document = only_document(session);
+    let batch = run(session, &tree, Some(ReadAs::Table));
+    let same = receipt(session, &batch);
+    let sum = same.read_as.clone().expect("汇总");
+    assert_eq!((sum.unchanged, sum.replaced), (1, 0));
+    assert_eq!(item(&same, "a.txt").reason, None);
+
+    run(session, &tree, Some(ReadAs::Auto));
+    let changed = receipt(session, &batch);
+    let sum = changed.read_as.clone().expect("汇总");
+    assert_eq!((sum.unchanged, sum.replaced), (1, 1));
+    let row = item(&changed, "a.txt");
+    assert_eq!(row.outcome, "unchanged");
+    assert_eq!(row.reason.as_deref(), Some("replaced"));
+    let expected = format!("clairmap doc reparse {document} --read-as table --project p");
+    assert_eq!(row.command.as_deref(), Some(expected.as_str()));
+}
+
+// REQ: ING-001（D201：整批撤回要带齐原来的选项；有一处不能原样照抄就不给命令，写明原因）
+#[test]
+fn ing_001_the_undo_command_is_exact_or_absent_with_a_reason() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let tree = Tree::new();
+    tree.write("a.txt", TABLE);
+    let summary = |max_files, exclude: &str| {
+        let mut asked = request(&tree, Some(ReadAs::Table));
+        asked.params.max_files = max_files;
+        asked.params.exclude = vec![exclude.to_string()];
+        let batch = import(session, &asked).report.batch.batch_id;
+        receipt(session, &batch).read_as.expect("汇总")
+    };
+    let limited = summary(Some(7), "-old*");
+    let undo = limited.undo_command.expect("命令");
+    assert!(undo.contains(" --max-files 7 "), "{undo}");
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    assert!(
+        undo.contains(&format!(" --exclude={quote}-old*{quote} ")),
+        "以 - 开头的条件不能被当成选项：{undo}"
+    );
+    assert_eq!(limited.undo_unavailable, None);
+    // 看不见的方向控制符，与名字不是合法文字时存下的替换字符。
+    for pattern in ["\u{202e}gpj.*", "\u{fffd}*"] {
+        let hidden = summary(None, pattern);
+        assert_eq!(hidden.undo_command, None);
+        assert_eq!(hidden.undo_unavailable.as_deref(), Some("path"));
+    }
 }
 
 // REQ: ING-005（D201：正在解析时给完整命令；没有适用出处的给重新导入的命令）
