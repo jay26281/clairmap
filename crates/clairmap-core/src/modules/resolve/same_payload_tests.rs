@@ -1714,7 +1714,7 @@ fn ers_005_split_counts_added_witnesses_against_the_frozen_limit() {
         )
         .err()
         .unwrap();
-    assert!(refused.message.contains("超过单次工作预算"));
+    assert!(refused.message.contains("这个对象的证据太多"));
     assert_eq!(decisions(&sheet).len(), signed, "签名之前就报");
     // 没签下去，这一方仍可操作。
     ok(&sheet.engine, "entity.confirm", json!({"id":root}));

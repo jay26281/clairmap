@@ -44,6 +44,66 @@ pub(crate) enum EntityIntent {
     },
 }
 
+/// 一次人工决定最多冻结多少项：每个成员和每处证据各算一项，都要逐条签进决定。
+pub(super) const MAX_DECISION_ITEMS: usize = 2048;
+/// 一次人工决定最多牵涉多少份资料。
+pub(super) const MAX_DECISION_DOCUMENTS: usize = 64;
+
+/// 对象太大，人工决定做不了；带现在的数量。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DecisionLimit {
+    Items(usize),
+    Documents(usize),
+}
+
+/// 全项目人工决定共用的额度。每次发布和每次决定都要把它们全部重放一遍，所以合起来有上限。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectQuota {
+    /// 各次决定记下的证据，同一处被记两次算两处。
+    Places,
+    /// 这些证据的定位片段。
+    Parts,
+    Decisions,
+    Bytes,
+}
+
+/// 全项目的人工决定攒满了：以前的已用 `used`，这一次还要加 `adds`。与对象大小无关。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProjectFull {
+    pub(crate) quota: ProjectQuota,
+    pub(crate) used: usize,
+    pub(crate) adds: usize,
+    pub(crate) most: usize,
+}
+
+impl fmt::Display for ProjectFull {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let unit = match self.quota {
+            ProjectQuota::Places => "处证据",
+            ProjectQuota::Parts => "个证据片段",
+            ProjectQuota::Decisions => "次决定",
+            ProjectQuota::Bytes => "字节",
+        };
+        let Self {
+            used, adds, most, ..
+        } = *self;
+        let left = most.saturating_sub(used);
+        write!(
+            f,
+            "全项目的人工决定攒满了，不是这个对象太大：以前的决定合计已记 {used} {unit}，这次还要加 {adds} {unit}，全项目最多 {most}，所以做不了，重试也一样；没有改动任何数据。"
+        )?;
+        if left > 0 {
+            write!(
+                f,
+                "还剩 {left} {unit}的余量，要记的不超过它的对象仍能处理；"
+            )?;
+        } else {
+            f.write_str("现在哪个对象都不能再做人工决定；")?;
+        }
+        f.write_str("目前没有办法腾出余量，撤销以前的决定也要再记一次。已做的决定照常有效，新资料照常进图谱、出风险，风险可以用 finding decide 逐条处置")
+    }
+}
+
 pub(crate) enum EntityDecisionError {
     Usage,
     NotFound,
@@ -56,6 +116,9 @@ pub(crate) enum EntityDecisionError {
     FollowedEvidence,
     SplitId(SplitId),
     Integrity,
+    /// 数量不降下来，重试也做不了。
+    OverLimit(DecisionLimit),
+    ProjectFull(ProjectFull),
     Budget,
     Sql(SqlError),
     Db(DbError),
@@ -72,6 +135,8 @@ impl EntityDecisionError {
             | Self::AmbiguousSelection
             | Self::UnregisteredEvidence
             | Self::FollowedEvidence
+            | Self::OverLimit(_)
+            | Self::ProjectFull(_)
             | Self::Budget => ErrorCode::Conflict,
             Self::Integrity => ErrorCode::Integrity,
             Self::Sql(error) | Self::Db(DbError::Sql(error)) => match error.kind() {
@@ -93,7 +158,28 @@ impl EntityDecisionError {
 
 impl fmt::Display for EntityDecisionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::ProjectFull(full) = self {
+            return full.fmt(f);
+        }
+        if let Self::OverLimit(limit) = self {
+            let (found, most) = match limit {
+                DecisionLimit::Items(count) => (
+                    format!("要逐条签入 {count} 项证据（每个成员也算一项）"),
+                    format!("{MAX_DECISION_ITEMS} 项"),
+                ),
+                DecisionLimit::Documents(count) => (
+                    format!("牵涉 {count} 份资料"),
+                    format!("{MAX_DECISION_DOCUMENTS} 份"),
+                ),
+            };
+            return write!(
+                f,
+                "这个对象的证据太多：这个操作{found}，一次最多 {most}，所以做不了，重试也一样；没有改动任何数据。出现得这么多的值，目前不能人工确认、驳回、合并或拆分；它的图谱和风险照常更新，涉及它的风险可以用 finding decide 逐条处置"
+            );
+        }
         f.write_str(match self {
+            Self::OverLimit(_) => "这个对象的证据太多，不能做人工决定",
+            Self::ProjectFull(_) => "全项目的人工决定攒满了",
             Self::Usage => "参数或所选资料不适用于此实体操作",
             Self::NotFound => "找不到指定的实体、提及、别名或选择操作",
             Self::Conflict => "当前图谱状态或证据不允许此操作；请刷新后检查",
@@ -151,6 +237,8 @@ impl OpError for EntityDecisionError {
             Self::FollowedEvidence => "entity_evidence_followed",
             Self::SplitId(_) => "entity_id_split",
             Self::Integrity => "entity_decision_integrity",
+            Self::OverLimit(_) => "entity_decision_over_limit",
+            Self::ProjectFull(_) => "entity_decision_project_full",
             Self::Budget => "entity_decision_budget",
             Self::Sql(error) => error.error_class(),
             Self::Db(error) => error.error_class(),

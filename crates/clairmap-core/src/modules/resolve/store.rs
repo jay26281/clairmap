@@ -6,7 +6,7 @@ use clairmap_contracts::entity::{EntityAlias, EntityAliasValue, EntityMember};
 use clairmap_contracts::ontology::{EntityType, Source, Status};
 use serde::de::DeserializeOwned;
 
-use super::read::{MAX_SCAN, MAX_SUPPORTS, Support, full_id, sources};
+use super::read::{MAX_SCAN, Support, full_id, sources};
 use crate::infra::db::{Query, Row, SqlError, parse_enum};
 
 pub(super) mod split_successor;
@@ -157,6 +157,7 @@ pub(super) fn stats_candidates(
 }
 
 // 历史支持沿最后分区或基础身份查，避免为每个实体扫一遍全库的空归属行。
+// 不设条数上限：常见的口令、网关地址全项目归一个实体，处数随资料一直涨，截断会把数报错。
 pub(super) fn supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Support>, SqlError> {
     view.query_all(
         &format!(
@@ -167,10 +168,9 @@ pub(super) fn supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Support>
             AND s.partition_entity_id IN (SELECT id FROM ers_entity WHERE canonical_id=?1)
           UNION ALL
           SELECT {SUPPORT} FROM ers_entity e JOIN ers_entity_mention s ON s.basis_entity_id=e.id
-            WHERE e.canonical_id=?1 AND s.partition_entity_id IS NULL AND +s.effective_entity_id IS NULL
-          LIMIT ?2"
+            WHERE e.canonical_id=?1 AND s.partition_entity_id IS NULL AND +s.effective_entity_id IS NULL"
         ),
-        &[canonical.into(), (MAX_SUPPORTS + 1).into()],
+        &[canonical.into()],
         support,
     )
 }
@@ -179,9 +179,9 @@ pub(super) fn live_supports(view: &Query<'_>, canonical: &str) -> Result<Vec<Sup
     view.query_all(
         &format!(
             "SELECT {SUPPORT} FROM ers_entity_mention s INDEXED BY ers_entity_mention_effective
-                  WHERE s.effective_entity_id=?1 AND s.deleted=0 LIMIT ?2"
+                  WHERE s.effective_entity_id=?1 AND s.deleted=0"
         ),
-        &[canonical.into(), (MAX_SUPPORTS + 1).into()],
+        &[canonical.into()],
         support,
     )
 }
@@ -526,7 +526,6 @@ pub(super) fn entities_at_mention(
 
 /// 派生索引只用于发现候选文档，身份见证仍从当前仲裁和签名决定重新取得。
 pub(super) fn decision_documents(view: &Query<'_>, ids: &[&str]) -> Result<Vec<String>, SqlError> {
-    const LIMIT: u32 = 64;
     let mut docs = std::collections::BTreeSet::new();
     for id in ids {
         if !full_id(id, "ent_") {
@@ -538,14 +537,11 @@ pub(super) fn decision_documents(view: &Query<'_>, ids: &[&str]) -> Result<Vec<S
         let found = view.query_all(
             "SELECT DISTINCT s.document_id FROM ers_entity_mention s \
              JOIN ers_entity e ON e.id=coalesce(s.partition_entity_id,s.basis_entity_id) \
-             WHERE e.canonical_id=?1 AND s.deleted=0 ORDER BY s.document_id LIMIT ?2",
-            &[(&basis.canonical_id).into(), (LIMIT + 1).into()],
+             WHERE e.canonical_id=?1 AND s.deleted=0",
+            &[(&basis.canonical_id).into()],
             |r| r.get_text(0),
         )?;
         docs.extend(found);
-        if docs.len() > LIMIT as usize {
-            break;
-        }
     }
     Ok(docs.into_iter().collect())
 }

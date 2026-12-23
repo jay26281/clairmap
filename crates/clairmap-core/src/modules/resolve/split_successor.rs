@@ -145,10 +145,8 @@ pub(super) fn classify(
         retains_number: root == Some(id),
     };
 
-    if let Some(root) = root
-        && let Some(rows) = supports_for_effective(view, root)?
-    {
-        for row in rows {
+    if let Some(root) = root {
+        for row in supports_for_effective(view, root)? {
             if active_support(view, replay, &row)? {
                 state.current = Some(root.to_owned());
                 if deterministic && same_value(view, ids, &row, id)? {
@@ -168,9 +166,6 @@ pub(super) fn classify(
     let rows = match required {
         Some(slots) => supports_for_slots(view, slots)?,
         None => supports(view, id)?,
-    };
-    let Some(rows) = rows else {
-        return Ok(Some(state));
     };
     let mut present = BTreeSet::new();
     let mut stayed = false;
@@ -238,7 +233,7 @@ pub(crate) fn check_split_id(
 
 fn read_error(error: Error) -> ReadError {
     match error {
-        Error::Budget => ReadError::Budget,
+        Error::Budget | Error::ProjectFull(_) => ReadError::Budget,
         Error::Sql(error) => ReadError::Sql(error),
         Error::Conflict => ReadError::StaleCursor,
         _ => SqlError::row_shape(0).into(),

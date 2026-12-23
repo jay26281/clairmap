@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 
 use crate::infra::db::{Query, Row, SqlError, Tx, enum_text, parse_enum};
 use crate::modules::extract;
-use crate::modules::resolve::{MAX_SCAN, MAX_SUPPORTS, Support, full_id, sources, valid_role};
+use crate::modules::resolve::{MAX_SCAN, Support, full_id, sources, valid_role};
 
 pub(super) struct Edge {
     pub(super) id: String,
@@ -271,8 +271,8 @@ pub(super) fn with_parallel(
 
 pub(super) fn supports(view: &Query<'_>, id: &str) -> Result<Vec<Support>, SqlError> {
     view.query_all(
-        &format!("SELECT {EVIDENCE} FROM grf_relation_evidence WHERE relation_id = ?1 LIMIT ?2"),
-        &[id.into(), (MAX_SUPPORTS + 1).into()],
+        &format!("SELECT {EVIDENCE} FROM grf_relation_evidence WHERE relation_id = ?1"),
+        &[id.into()],
         support,
     )
 }

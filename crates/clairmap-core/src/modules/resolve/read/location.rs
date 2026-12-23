@@ -6,7 +6,9 @@ use std::rc::Rc;
 use clairmap_contracts::location::{LocatedGraphItem, LocatedSupport};
 use clairmap_contracts::ontology::{OntologyPhase, Status};
 
-use super::{ReadError, ReadResult, Snapshot, Support, inspect_supports_with, store};
+use super::{
+    ReadError, ReadResult, Snapshot, Support, charged_supports, inspect_supports_with, store,
+};
 use crate::infra::db::SqlError;
 use crate::modules::parse;
 
@@ -96,7 +98,8 @@ impl Snapshot<'_, '_> {
         let mut cached = self.location_groups.borrow_mut();
         let rows = cached.support_rows + group.rows;
         let group = Rc::new(group);
-        if cached.entities.len() + cached.relations.len() < 512 && rows <= 16_384 {
+        // 按加入前的行数判断：出处很多的那一个正是最不该逐条提及重读的。
+        if cached.entities.len() + cached.relations.len() < 512 && cached.support_rows <= 16_384 {
             cached.support_rows = rows;
             let groups = match kind {
                 LocationGroupKind::Entity => &mut cached.entities,
@@ -206,7 +209,7 @@ pub(in crate::modules) fn entities_at_mention(
                 return Ok(LocationGroup::default());
             }
             let supports = store::supports(snap.view, &id)?;
-            charge(supports.len() * 512)?;
+            charge(charged_supports(supports.len()) * 512)?;
             let (mut group, (matched, retired, count)) =
                 LocationGroup::inspect(snap, &supports, |parts| charge(128 * parts))?;
             group.state = (matched && !retired && count != 0).then_some(basis.state);

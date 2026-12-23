@@ -368,7 +368,13 @@ impl Position {
 
 pub(in crate::modules) const MAX_SCAN: u32 = 128;
 pub(in crate::modules) const MAX_SUMMARY_SCAN: u32 = 1000;
-pub(in crate::modules) const MAX_SUPPORTS: u32 = 4096;
+/// 一个对象的出处按多少处计入单次读取的工作量。更多的照样读完，只是不再加计：
+/// 常见口令、网关地址全项目归一个实体，按实数计会让它自己就读不出来。
+const CHARGED_SUPPORTS: usize = 4096;
+
+pub(in crate::modules) fn charged_supports(count: usize) -> usize {
+    count.min(CHARGED_SUPPORTS)
+}
 
 pub(in crate::modules) fn full_id(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix).is_some_and(|s| {
@@ -543,9 +549,6 @@ fn inspect_supports_with(
     historical: bool,
     mut matches: impl FnMut(&GraphEvidence, bool) -> ReadResult<bool>,
 ) -> ReadResult<(bool, bool, u64)> {
-    if supports.len() > MAX_SUPPORTS as usize {
-        return Err(ReadError::Budget);
-    }
     let mut stale = false;
     let mut matched = false;
     let mut live = 0;
@@ -1350,7 +1353,8 @@ pub(crate) fn live_entity_page(
             }
             let supports = store::supports(snap.view, &member.id)?;
             // 每条使用一条图记录、一次提及回查；文档/代次查询在快照内缓存。
-            if !charge((supports.len() as u32) * 2, 512 * supports.len()) {
+            let charged = charged_supports(supports.len());
+            if !charge((charged as u32) * 2, 512 * charged) {
                 return Err(ReadError::Budget);
             }
             let mut evidence = None;

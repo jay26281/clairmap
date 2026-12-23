@@ -21,6 +21,7 @@ use crate::modules::{extract, ingest, parse};
 
 use super::*;
 
+mod hot_value;
 mod overview;
 mod xref;
 
