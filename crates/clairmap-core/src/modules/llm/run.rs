@@ -73,6 +73,8 @@ use crate::modules::project::ProjectSession;
 pub(crate) const NOTE_MAX_CHARS: u32 = 2000;
 /// `--notes` 与 `--all` 一次至多选这么多文档。
 const SELECT_LIMIT: u32 = 10_000;
+/// 解析块超过 `BLOCK_LIMIT` 时的失败类别。
+const DOCUMENT_BLOCK_LIMIT: &str = "document_block_limit";
 /// 调用输出存进 `llm_call.output` 的上限（字符）。
 const OUTPUT_KEEP: usize = 64 * 1024;
 
@@ -182,12 +184,21 @@ impl Document {
             .collect()
     }
 
+    fn exceeds_block_limit(&self, task: LlmTask) -> bool {
+        !self.complete && matches!(task, LlmTask::BlockExtract | LlmTask::HeaderMap)
+    }
+
+    fn no_table_advice(&self, message: &str) -> CommandAdvice {
+        if self.complete {
+            CommandAdvice::new("llm.no_table_headers", message)
+        } else {
+            block_limit_advice("已读取的部分没有可映射的表头")
+        }
+    }
+
     fn empty_block_advice(&self) -> CommandAdvice {
         if !self.complete {
-            return CommandAdvice::new(
-                "llm.block_limit",
-                "读取解析块达到上限，已读取的部分没有可用于模型抽取的文字。",
-            );
+            return block_limit_advice("已读取的部分没有可用于模型抽取的文字");
         }
         let (code, message) = if !self.blocks.iter().any(|block| {
             !matches!(block.kind, BlockKind::Table { .. }) && !block.text.trim().is_empty()
@@ -218,6 +229,13 @@ impl Document {
         };
         CommandAdvice::new(code, message)
     }
+}
+
+fn block_limit_advice(reason: &str) -> CommandAdvice {
+    CommandAdvice::new(
+        "llm.block_limit",
+        format!("资料的解析块超过 {BLOCK_LIMIT} 块上限，{reason}。"),
+    )
 }
 
 fn natural_text(block: &TextBlock) -> bool {
@@ -717,6 +735,19 @@ fn bulk_documents(session: &ProjectSession) -> Result<Vec<String>, LlmError> {
     Ok(ids.into_iter().collect())
 }
 
+/// 这份资料的同一输入是否已因块数超限失败过。
+fn block_limit_failed_before(
+    view: &Query<'_>,
+    document: &Document,
+    task: LlmTask,
+) -> Result<bool, SqlError> {
+    let Some(job) = store::latest_failed_job(view, &document.id, task, DOCUMENT_BLOCK_LIMIT)?
+    else {
+        return Ok(false);
+    };
+    Ok(Input::of_job(view, &job)?.as_ref() == Some(&document.input))
+}
+
 /// 入队（见模块说明）。
 fn enqueue(
     session: &ProjectSession,
@@ -842,7 +873,7 @@ fn enqueue(
                     Some(&document.id),
                     "not_applicable",
                     None,
-                    CommandAdvice::new("llm.no_table_headers", "文档里没有可映射表头的表格。"),
+                    document.no_table_advice("文档里没有可映射表头的表格。"),
                 ));
                 continue;
             }
@@ -960,9 +991,7 @@ fn enqueue(
                     LlmTask::HitJudge => {
                         CommandAdvice::new("llm.no_rule_hits", "没有适合模型判断的规则命中。")
                     }
-                    LlmTask::HeaderMap => {
-                        CommandAdvice::new("llm.no_table_headers", "没有可映射的单行表头。")
-                    }
+                    LlmTask::HeaderMap => document.no_table_advice("没有可映射的单行表头。"),
                     _ => CommandAdvice::new("llm.no_text", "解析结果没有非空文字。"),
                 };
                 skipped.push(route::skip_with_advice(
@@ -974,11 +1003,35 @@ fn enqueue(
                 ));
                 continue;
             }
+            let exceeds_limit = document.exceeds_block_limit(task);
+            // 同一输入再跑仍会超限，不再添一条失败记录。
+            if exceeds_limit
+                && !(params.relation_eval || params.compact_eval)
+                && session
+                    .db
+                    .read(|view| block_limit_failed_before(view, &document, task))
+                    .map_err(db_error)?
+            {
+                skipped.push(route::skip_with_advice(
+                    task,
+                    Some(&document.id),
+                    "not_applicable",
+                    None,
+                    block_limit_advice("同一份解析结果已因此失败过，这次没有再排队"),
+                ));
+                continue;
+            }
+            // 超限的任务不会调用模型：估算记 0，由消费阶段写失败回执。
+            let (tokens, chunks) = if exceeds_limit {
+                (0, 0)
+            } else {
+                (estimate(&works), works.len() as u64)
+            };
             planned.push((
                 document.id.clone(),
                 task,
-                estimate(&works),
-                works.len() as u64,
+                tokens,
+                chunks,
                 value,
                 document.input.clone(),
             ));
@@ -1345,6 +1398,7 @@ pub(crate) fn consume(
                     let eta = config.and_then(|c| {
                         route::eta_seconds(
                             c,
+                            job.task,
                             job.est_tokens.max(0) as u64,
                             job.chunks_total.max(1) as u64,
                         )
@@ -1442,6 +1496,7 @@ pub(crate) fn consume(
                     result.candidates.clear();
                     result.accepted = 0;
                     result.rejected = 0;
+                    result.uncertain = 0;
                     result.comparison = None;
                 }
             }
@@ -1574,7 +1629,7 @@ fn process(
     };
     let judgement_rules = models.judgement_rules(job.task == LlmTask::HitJudge)?;
     let words = models.required_words(job.task == LlmTask::HitJudge)?;
-    let Some((document, works, relaxed_snapshot, relaxed_start, rule_task)) = session
+    let Some(planned) = session
         .db
         .read(|view| {
             let Some(document) =
@@ -1582,6 +1637,9 @@ fn process(
             else {
                 return Ok(None);
             };
+            if document.exceeds_block_limit(job.task) {
+                return Ok(Some(Err(DOCUMENT_BLOCK_LIMIT)));
+            }
             let rule_task = if job.task == LlmTask::HitJudge {
                 extract::verified_judgement_rule_task(
                     view,
@@ -1593,7 +1651,7 @@ fn process(
                 None
             };
             if job.task == LlmTask::HitJudge && rule_task.is_none() {
-                return Ok(Some((document, Vec::new(), None, 0, None)));
+                return Ok(Some(Err("stale_extract")));
             }
             let profile = route::config_profile(&config);
             let mut works = plan(
@@ -1620,13 +1678,13 @@ fn process(
                 works.extend(relaxed);
                 snapshot
             });
-            Ok(Some((
+            Ok(Some(Ok((
                 document,
                 works,
                 relaxed_snapshot,
                 relaxed_start,
                 rule_task,
-            )))
+            ))))
         })
         .map_err(db_error)?
     else {
@@ -1636,9 +1694,10 @@ fn process(
             .map_err(db_error)?;
         return fail(reason.unwrap_or("not_parsed"));
     };
-    if job.task == LlmTask::HitJudge && rule_task.is_none() {
-        return fail("stale_extract");
-    }
+    let (document, works, relaxed_snapshot, relaxed_start, rule_task) = match planned {
+        Ok(plan) => plan,
+        Err(class) => return fail(class),
+    };
     if works.is_empty()
         && job.task == LlmTask::BlockExtract
         && document.complete
@@ -1656,6 +1715,7 @@ fn process(
     profile.relations |= job.relation_eval;
     let template = template::task_template(job.task, &profile, job.compact_eval);
     let total = works.len() as u64;
+    let input_tokens = estimate(&works);
     let started = op.write(|tx| -> Result<bool, LlmError> {
         if let Some(class) = input.stale_reason(&tx.query_view(), &job.document_id)? {
             store::end_job(tx, &job.job_id, store::FAILED, Some(class))?;
@@ -1668,10 +1728,10 @@ fn process(
             &config.model,
             &template.version(),
             i64::try_from(total).unwrap_or(i64::MAX),
-            i64::try_from(estimate(&works)).unwrap_or(i64::MAX),
+            i64::try_from(input_tokens).unwrap_or(i64::MAX),
         )?;
         if started && job.task == LlmTask::HeaderMap {
-            store::restart_header_job(tx, &job.job_id, document.input.generation)?;
+            store::set_header_generation(tx, &job.job_id, document.input.generation)?;
         }
         Ok(started)
     })?;
@@ -1721,6 +1781,14 @@ fn process(
         })?;
         job_result(session, &job.job_id, models)
     };
+    if job.chunks_done > 0 && total > 0 {
+        progress(Progress {
+            done: 0,
+            total,
+            remaining_secs: route::eta_seconds(&config, job.task, input_tokens, total),
+            warming_up: false,
+        });
+    }
     let mut end: Option<(&'static str, Option<&'static str>)> = None;
     // 输出两次都不合规而放弃的块数：全部块都放弃时任务算失败（否则用户只看到“完成、0 个候选”）。
     let mut gave_up: u64 = 0;
@@ -1743,7 +1811,7 @@ fn process(
             break;
         }
         if paused {
-            // 暂停：任务回到排队，下次从头再做（已落库的候选保留，重做时按新任务记）。
+            // 暂停时回到排队，恢复后同一任务从头再做。
             return requeue();
         }
         if let Some((table, reused)) = work
@@ -1937,21 +2005,17 @@ fn process(
         progress(Progress {
             done,
             total,
-            remaining_secs: route::eta_seconds(&config, tokens, remaining),
+            remaining_secs: route::eta_seconds(&config, job.task, tokens, remaining),
             warming_up: false,
         });
     }
-    let (state, class) = end.unwrap_or(
-        if !document.complete && matches!(job.task, LlmTask::BlockExtract | LlmTask::HeaderMap) {
-            (store::FAILED, Some("document_block_limit"))
-        } else if total > 0 && gave_up == total {
-            (store::FAILED, Some("invalid_output"))
-        } else if gave_up > 0 && !job.relation_eval && !job.compact_eval {
-            (store::FAILED, Some("partial_output"))
-        } else {
-            (store::DONE, None)
-        },
-    );
+    let (state, class) = end.unwrap_or(if total > 0 && gave_up == total {
+        (store::FAILED, Some("invalid_output"))
+    } else if gave_up > 0 && !job.relation_eval && !job.compact_eval {
+        (store::FAILED, Some("partial_output"))
+    } else {
+        (store::DONE, None)
+    });
     let partition = match job.task {
         LlmTask::HeaderMap => Some(ModelPartition::Header),
         LlmTask::NoteExtract | LlmTask::BlockExtract if document.is_note => {
@@ -2092,7 +2156,7 @@ fn process(
                     let (label, state) = match verdict {
                         RelaxVerdict::True => ("true", "accepted"),
                         RelaxVerdict::False => ("false", "rejected"),
-                        RelaxVerdict::Uncertain => continue,
+                        RelaxVerdict::Uncertain => ("uncertain", "accepted"),
                     };
                     store::insert_candidate(
                         tx,
@@ -2612,9 +2676,7 @@ fn call_chunk(
     let call_id = uuid_v7().map_err(|error| LlmError::Db(error.to_string()))?;
     let version = template.version();
     let mut profile = route::config_profile(config);
-    if job.task == LlmTask::HitJudge {
-        profile.max_tokens = 8;
-    }
+    profile.max_tokens = route::output_token_limit(config.tier, job.task);
     let params = protocol::params_summary_for_ir(
         mode,
         profile.max_tokens,
@@ -3077,9 +3139,14 @@ pub(crate) fn job_view(job: &JobRow, configs: &[ConfigRow]) -> LlmJobView {
             .find(|config| config.name == config_name)
             .and_then(|config| {
                 let total = job.chunks_total.max(1) as u64;
-                let remaining = total.saturating_sub(job.chunks_done.max(0) as u64);
+                // 排队任务会从头开始，暂停前的进度只供回执与提示使用。
+                let remaining = if job.state == store::QUEUED {
+                    total
+                } else {
+                    total.saturating_sub(job.chunks_done.max(0) as u64)
+                };
                 let tokens = (job.est_tokens.max(0) as u64).saturating_mul(remaining) / total;
-                route::eta_seconds(config, tokens, remaining)
+                route::eta_seconds(config, job.task, tokens, remaining)
             })
     } else {
         None
@@ -3169,11 +3236,16 @@ fn job_result(
             }
         })
         .count();
+    let uncertain = rows
+        .iter()
+        .filter(|row| row.kind == "hit_judgement" && row.label == "uncertain")
+        .count();
     Ok(LlmJobResult {
         advice: None,
         job: job_view(&job, &models.configs),
         accepted: u32::try_from(accepted).unwrap_or(u32::MAX),
         rejected: u32::try_from(rejected).unwrap_or(u32::MAX),
+        uncertain: u32::try_from(uncertain).unwrap_or(u32::MAX),
         calls: u32::try_from(calls).unwrap_or(u32::MAX),
         output_tokens,
         candidates: rows.into_iter().map(candidate_view).collect(),

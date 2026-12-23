@@ -928,3 +928,81 @@ text = "没有设备"
     assert_eq!(sent.len(), 1);
     assert_eq!(context(&sent[0].user()), "本月盘点结果 【ZTB5DEV-A1B2C3】");
 }
+
+/// 从判过的提及登记并确认的实体：重抽退回原来的分数、重判再改回来，实体和确认都还在。
+#[test]
+fn llm_006_ers_005_a_confirmed_entity_survives_both_steps() {
+    const PACK: &str = r#"
+format_version = 1
+id = "example.system"
+name = "业务系统测试规则"
+version = "1.0.0"
+
+[[rules]]
+id = "bizsys"
+name = "虚构的业务系统编号"
+category = "system"
+severity = "info"
+produces = "business_system"
+[rules.matcher]
+type = "regex"
+pattern = "ZTB5SYS-[0-9]{4}"
+[[rules.examples.positive]]
+text = "系统编号 ZTB5SYS-0001"
+expect = "ZTB5SYS-0001"
+[[rules.examples.negative]]
+text = "没有编号"
+"#;
+    let server = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    let (env, engine) = env_and_engine();
+    let path = env.root().join("example.system.rules.toml");
+    std::fs::write(&path, PACK).unwrap();
+    let run = |command: &str, args: Value| -> Value {
+        crate::commands::with_test_read_budget(None, || ok(&engine, command, args))
+    };
+    run("rule.import", json!({"path": path}));
+    add_config(&engine, "judge", &server.base_url(), json!({"tier": "2A"}));
+    let doc = run(
+        "note.add",
+        json!({"text": "业务系统夹具", "no_parse": true}),
+    )["document_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    crate::test_support::stage_graph_fixture_note(
+        &engine,
+        &doc,
+        "交接清单\n业务系统 ZTB5SYS-0427 由值班组维护",
+    );
+    run("extract.run", json!({"doc": doc}));
+    run("llm.run", json!({"document": doc, "task": "hit_judge"}));
+    run("extract.run", json!({}));
+    assert_eq!(
+        run("entity.list", json!({}))["projection"]["state"],
+        "current"
+    );
+    let score = || run("mention.list", json!({"doc": doc}))["items"][0]["confidence"].clone();
+    let judged = score();
+    let mention = run("mention.list", json!({"doc": doc}))["items"][0]["id"].clone();
+    let created = run("entity.create", json!({"mention": mention}));
+    let id = created["basis_entity_ids"][0].clone();
+    run("entity.confirm", json!({"id": id}));
+    let assert_alive = |step: &str| {
+        run("extract.run", json!({}));
+        let shown = run("entity.show", json!({"id": id}));
+        assert_eq!(shown["entity"]["state"], "confirmed", "{step}");
+        assert_eq!(shown["entity"]["retired"], false, "{step}");
+    };
+    assert_alive("升级之前");
+
+    assert_eq!(age(&engine, &doc), 1);
+    let list = outdated(&engine).expect("要有提示");
+    let [extract, judge] = list.items[0].commands.as_slice() else {
+        panic!("两步");
+    };
+    follow(&engine, extract);
+    assert_ne!(score(), judged, "旧判断不再作用");
+    follow(&engine, judge);
+    assert_eq!(score(), judged);
+    assert_alive("走完两步");
+}

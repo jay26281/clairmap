@@ -50,6 +50,10 @@ pub(crate) enum EntityDecisionError {
     Conflict,
     AlreadyMerged,
     AmbiguousSelection,
+    /// 要搬走的提及在登记之后才出现，签过名的登记里没有它。
+    UnregisteredEvidence,
+    /// 要搬走的提及只是跟着同一格里签过名的提及归到这一方，自己没有搬移记录。
+    FollowedEvidence,
     SplitId(SplitId),
     Integrity,
     Budget,
@@ -63,9 +67,12 @@ impl EntityDecisionError {
             Self::Usage => ErrorCode::Usage,
             Self::NotFound => ErrorCode::NotFound,
             Self::SplitId(_) => ErrorCode::EntityIdSplit,
-            Self::Conflict | Self::AlreadyMerged | Self::AmbiguousSelection | Self::Budget => {
-                ErrorCode::Conflict
-            }
+            Self::Conflict
+            | Self::AlreadyMerged
+            | Self::AmbiguousSelection
+            | Self::UnregisteredEvidence
+            | Self::FollowedEvidence
+            | Self::Budget => ErrorCode::Conflict,
             Self::Integrity => ErrorCode::Integrity,
             Self::Sql(error) | Self::Db(DbError::Sql(error)) => match error.kind() {
                 SqlErrorKind::Busy => ErrorCode::Conflict,
@@ -94,6 +101,12 @@ impl fmt::Display for EntityDecisionError {
             Self::SplitId(_) => "这个编号已经拆分",
             Self::AmbiguousSelection => {
                 "提及对应多个竞争槽；查询或清除选择时请用 --operation 指定操作 ID"
+            }
+            Self::UnregisteredEvidence => {
+                "同一位置有一条提及是登记之后才出现的，原登记里没有它，目前不能随实体拆分；没有改动任何数据。先让这条提及退役再拆，拆完再恢复：来自表头识别的，用 llm column-revoke 撤销那一列，之后重新分析表头；来自词典的，用 dict remove 移除词典并重抽，之后重新导入再重抽，项目层的词典要加 --from-project；来自内置规则或规则包的，用 rule disable 停用那条规则并重抽，之后用 rule enable 启用再重抽。移除全局词典、停用规则会影响别的项目"
+            }
+            Self::FollowedEvidence => {
+                "同一位置有一条提及是上次拆分之后才归过来的，拆分记录里没有它，暂时不能再拆；没有改动任何数据。先让这条提及退役再拆，拆完再恢复：来自表头识别的，用 llm column-revoke 撤销那一列，之后重新分析表头；来自词典的，用 dict remove 移除词典并重抽，之后重新导入再重抽，项目层的词典要加 --from-project；来自内置规则或规则包的，用 rule disable 停用那条规则并重抽，之后用 rule enable 启用再重抽。移除全局词典、停用规则会影响别的项目"
             }
             Self::Integrity => "图谱数据或决定日志的完整性检查失败",
             Self::Budget => "图谱操作超过单次工作预算",
@@ -134,6 +147,8 @@ impl OpError for EntityDecisionError {
             Self::Conflict => "entity_decision_conflict",
             Self::AlreadyMerged => "entity_already_merged",
             Self::AmbiguousSelection => "ambiguous_candidate_selection",
+            Self::UnregisteredEvidence => "entity_evidence_unregistered",
+            Self::FollowedEvidence => "entity_evidence_followed",
             Self::SplitId(_) => "entity_id_split",
             Self::Integrity => "entity_decision_integrity",
             Self::Budget => "entity_decision_budget",

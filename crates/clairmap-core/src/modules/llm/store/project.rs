@@ -297,6 +297,26 @@ pub(crate) fn latest_job_for(
     )
 }
 
+/// 同一文档、同一任务最近一次以 `error_class` 失败的正式任务。
+pub(in crate::modules::llm) fn latest_failed_job(
+    view: &Query<'_>,
+    document_id: &str,
+    task: LlmTask,
+    error_class: &str,
+) -> Result<Option<String>, SqlError> {
+    view.query_opt(
+        "SELECT run_id FROM llm_job WHERE document_id = ?1 AND task = ?2 AND state = 'failed' \
+         AND error_class = ?3 AND relation_eval = 0 AND compact_eval = 0 \
+         ORDER BY created_hlc DESC, run_id DESC LIMIT 1",
+        &[
+            Param::from(document_id),
+            Param::from(task.as_str()),
+            Param::from(error_class),
+        ],
+        |row| row.get_text(0),
+    )
+}
+
 /// 短笔记和按文件处理的长笔记写同一分区；较旧的另一任务不能覆盖较新的发布。
 pub(crate) fn newer_publication_exists(
     view: &Query<'_>,
@@ -322,7 +342,7 @@ pub(crate) fn start_job(
     est_tokens: i64,
 ) -> Result<bool, SqlError> {
     let hlc = tx.hlc_packed();
-    Ok(tx.execute(
+    let started = tx.execute(
         "UPDATE llm_job SET state = 'running', config_name = ?2, model = ?3, template = ?4, \
          chunks_total = ?5, chunks_done = 0, est_tokens = ?6, error_class = NULL, updated_hlc = ?7 \
          WHERE run_id = ?1 AND state IN ('queued', 'running')",
@@ -335,11 +355,15 @@ pub(crate) fn start_job(
             Param::from(est_tokens),
             Param::from(hlc),
         ],
-    )? > 0)
+    )? > 0;
+    if started {
+        retire_job_candidates(tx, job_id)?;
+    }
+    Ok(started)
 }
 
-/// 表头重做从头开始，不让暂停前的候选与本次真实调用或本地复用结果混在一起。
-pub(crate) fn restart_header_job(
+/// 表头任务记录当前规划所用的解析代。
+pub(crate) fn set_header_generation(
     tx: &mut Tx<'_>,
     job_id: &str,
     generation: u32,
@@ -348,6 +372,11 @@ pub(crate) fn restart_header_job(
         "UPDATE llm_job SET header_generation = ?2 WHERE run_id = ?1",
         &[Param::from(job_id), Param::from(i64::from(generation))],
     )?;
+    Ok(())
+}
+
+/// 同一任务从头重做时退役上一轮候选，保留各轮调用。
+fn retire_job_candidates(tx: &mut Tx<'_>, job_id: &str) -> Result<(), SqlError> {
     let client = tx.client_id().to_string();
     let hlc = tx.hlc_packed();
     tx.execute(
@@ -417,7 +446,7 @@ pub(crate) fn estimate_job(
 pub(crate) fn requeue_job(tx: &mut Tx<'_>, job_id: &str) -> Result<(), SqlError> {
     let hlc = tx.hlc_packed();
     tx.execute(
-        "UPDATE llm_job SET state = 'queued', chunks_done = 0, updated_hlc = ?2 WHERE run_id = ?1 AND state = 'running'",
+        "UPDATE llm_job SET state = 'queued', updated_hlc = ?2 WHERE run_id = ?1 AND state = 'running'",
         &[Param::from(job_id), Param::from(hlc)],
     )?;
     Ok(())

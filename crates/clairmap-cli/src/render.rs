@@ -3259,7 +3259,7 @@ pub(crate) const EXTRACT_START_HINT: &str = "抽取已开始。可以随时中�
 
 /// 语义分析开始时提示一次（`llm run`、`llm queue-resume`）：随时可以中断，已完成的块保留，未完成的任务留在队列里
 /// （LLM-009；ADR-0041 D111）。
-pub(crate) const LLM_START_HINT: &str = "语义分析已开始。可以随时中断（Ctrl-C）：已完成的块的结果保留，未完成的任务留在队列里，运行 llm queue-resume 接着处理。";
+pub(crate) const LLM_START_HINT: &str = "语义分析已开始。可以随时中断（Ctrl-C）：未完成的任务留在队列里，运行 llm queue-resume 恢复后从第 0 块重做。";
 
 /// 进度的单行文本：只有计数，没有路径与名称。
 pub(crate) fn progress_line(event: &ProgressEvent) -> String {
