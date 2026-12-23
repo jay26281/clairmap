@@ -19,11 +19,13 @@ export interface RegisteredImpact {
   name?: string;
   state: string;
   /** 事前的名单里按只做这一份算。 */
-  impact: "retired" | "partial";
+  impact: "retired" | "possible" | "partial";
   /** 和名单里其余资料一起做时的影响；与只做这一份相同则没有。 */
-  together?: "retired" | "partial";
+  together?: "retired" | "possible" | "partial";
   documents: string[];
   needs_ocr?: boolean;
+  /** 可能失效的：要等模型重跑完才认得出来。 */
+  needs_model?: boolean;
   next?: RegisteredNext[];
 }
 
@@ -44,6 +46,8 @@ export interface RegisteredHold {
   entities: number;
   /** 全部一起做会整个失效的个数。 */
   retired?: number;
+  /** 全部一起做可能失效的个数。 */
+  possible?: number;
   items: HeldDocument[];
   omitted?: number;
   /** 整张名单一起做的代号：确认时带回去，名单变过核心就不做、重新列出来。只能逐份做的没有。 */
@@ -54,6 +58,8 @@ export interface RegisteredLoss {
   total: number;
   entities: RegisteredImpact[];
   omitted?: number;
+  /** 写过“可能失效”、重新认出来以后还在的个数。 */
+  kept?: number;
   /** 所在项目：照抄的命令带上它。 */
   project?: string;
   held?: RegisteredHold;
@@ -79,6 +85,7 @@ export function mergeLoss(before: RegisteredLoss | null, next: RegisteredLoss): 
     total: before.total + next.total,
     entities: [...before.entities, ...next.entities],
     omitted: (before.omitted ?? 0) + (next.omitted ?? 0),
+    kept: (before.kept ?? 0) + (next.kept ?? 0),
     ...(next.project ?? before.project ? { project: next.project ?? before.project } : {}),
     ...(next.held ?? before.held ? { held: next.held ?? before.held } : {}),
   };

@@ -1155,7 +1155,7 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
     {
         let _requeued = requeue_write(&session, |tx| -> Result<u64, SqlError> {
             // 重试与补做都会换掉还在用的旧一代：先过关口，和入队在同一个事务里。
-            let mut gate = Gate::new(&tx.query_view())?;
+            let mut gate = Gate::new(&tx.query_view(), None, ocr)?;
             let retried = if params.retry_failed {
                 parse::retry_failed(tx, |doc| gate.admit(doc))?
             } else {
@@ -1188,7 +1188,7 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
                 0
             };
             let unsupported = parse::requeue_all_unsupported(tx, u64::MAX)?;
-            held = gate.hold(&tx.query_view(), ocr, Batch::OcrPending(&documents))?;
+            held = gate.hold(&tx.query_view(), Batch::OcrPending(&documents))?;
             Ok(retried + resumed + caught_up + unsupported)
         })
         .map_err(|error| parse_failure(ParseError::Db(error.into())))?;
@@ -1291,17 +1291,16 @@ fn reparse_requeue(
     let queued = session.db.write(
         OpSpec::new(AuditAction::Parse, session.via).target(session.id.clone()),
         |tx| -> Result<(u32, bool), RequeueError> {
-            let mut gate = Gate::new(&tx.query_view())?;
+            let mut gate = Gate::new(&tx.query_view(), read_as, ocr)?;
             gate.consent(&tx.query_view(), &[document.to_owned()], consent)?;
             gate.admit(document);
-            let held = gate.hold(&tx.query_view(), ocr, Batch::None)?;
+            let held = gate.hold(&tx.query_view(), Batch::None)?;
             let (generation, reused) = match ingest::reparse(tx, document, read_as)? {
                 Reparse::Queued { generation, reused } => (generation, reused),
                 Reparse::Running => return Err(RequeueError::Running),
                 Reparse::NotEligible => return Err(RequeueError::NotEligible),
             };
-            if let Some(mut held) = held {
-                registered::with_read_as(&mut held, read_as);
+            if let Some(held) = held {
                 return Err(RequeueError::Registered(Box::new(held)));
             }
             let mut detail = AuditDetail::new().count("requeued", u64::from(generation));
@@ -1319,10 +1318,7 @@ fn reparse_requeue(
         Ok((generation, reused)) => Ok(Requeued::Queued(generation, reused)),
         Err(WriteError::Op(RequeueError::Running)) => Ok(Requeued::Running),
         Err(WriteError::Op(RequeueError::Registered(held))) => Ok(Requeued::Registered(held)),
-        Err(WriteError::Op(RequeueError::NotEligible)) => Err(CommandError::usage(
-            "这份资料不能指定读法：只支持有 .txt 或无扩展名出处的文件",
-        )
-        .with_hint("随手记与备用数据流不支持；其他文件按扩展名读，可用 clairmap doc show 查看")),
+        Err(WriteError::Op(RequeueError::NotEligible)) => Err(reading_not_eligible()),
         Err(WriteError::Op(RequeueError::Sql(error))) => {
             Err(parse_failure(ParseError::Db(error.into())))
         }
@@ -1331,6 +1327,11 @@ fn reparse_requeue(
             Err(parse_failure(ParseError::Db(DbError::Audit(error))))
         }
     }
+}
+
+fn reading_not_eligible() -> CommandError {
+    CommandError::usage("这份资料不能指定读法：只支持有 .txt 或无扩展名出处的文件")
+        .with_hint("随手记与备用数据流不支持；其他文件按扩展名读，可用 clairmap doc show 查看")
 }
 
 /// 什么都没有解析的结果数据：不是冲突，也不是沙箱不可用。
@@ -1517,12 +1518,24 @@ fn doc_reparse(
                 "--list-registered 只列名单，不能与确认参数同用",
             ));
         }
-        let held = session
+        // 真做会被拒的，只列也照样拒，不给用不上的名单与代号。
+        let (refused, held) = session
             .db
             .read(|view| {
-                registered::preview(view, std::slice::from_ref(&document), params.read_as, ocr)
+                let refused = ingest::reparse_refused(view, &document, params.read_as)?;
+                let held = if refused.is_none() {
+                    registered::preview(view, std::slice::from_ref(&document), params.read_as, ocr)?
+                } else {
+                    None
+                };
+                Ok((refused, held))
             })
             .map_err(|error| parse_failure(ParseError::Db(error)))?;
+        match refused {
+            Some(Reparse::NotEligible) => return Err(reading_not_eligible()),
+            Some(_) => return Ok(reparse_running(&session, document, &params)),
+            None => {}
+        }
         let mut summary = idle_summary(Trigger::Reparse);
         summary.registered_loss = registered::with_hold(None, held, &session.id);
         if let Some(loss) = &mut summary.registered_loss {

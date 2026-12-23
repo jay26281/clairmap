@@ -533,6 +533,9 @@ function showRegistered(name: CommandName, params: object, outcome: Outcome<unkn
   registeredView.loss = { ...merged, held: heldAfter(before?.held, loss.held, name === "doc.reparse") };
   registeredView.projectId = projectId;
   registeredView.seen = false;
+  if (loss.total === 0 && loss.kept) {
+    pushNotice(t("registered.kept", { count: loss.kept }), { projectId });
+  }
   if (loss.held && !background) {
     openOverlay("registered");
   } else if (loss.total > 0) {

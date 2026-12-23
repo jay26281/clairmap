@@ -56,7 +56,19 @@ fn person(impact: &RegisteredImpact) -> String {
     )
 }
 
+/// 名单里写过“可能失效”、重新认出来以后还在的。
+fn kept(out: &mut String, loss: &RegisteredLoss) {
+    if loss.kept > 0 {
+        let _ = writeln!(
+            out,
+            "重新解析前写“可能失效”的人里，{} 个重新认出来了，都还在，以前的确认、合并、别名也在",
+            loss.kept
+        );
+    }
+}
+
 fn done(out: &mut String, loss: &RegisteredLoss) {
+    kept(out, loss);
     if loss.total == 0 {
         return;
     }
@@ -166,8 +178,8 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
     if many {
         let _ = writeln!(
             out,
-            "留着没有重新解析的资料 {} 份，一共会影响 {} 个人工登记的实体；全部一起做，其中 {} 个会整个失效。下面每份按只做这一份写：",
-            held.documents, held.entities, held.retired
+            "留着没有重新解析的资料 {} 份，一共会影响 {} 个人工登记的实体；全部一起做，其中 {} 个会整个失效，{} 个可能失效。下面每份按只做这一份写：",
+            held.documents, held.entities, held.retired, held.possible
         );
     }
     let mut unread = false;
@@ -182,28 +194,47 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
             safe_display(&item.document_id),
             item.entities.len() as u64 + item.omitted
         );
-        for impact in &item.entities {
-            unread |= impact.needs_ocr;
-            let _ = writeln!(
-                out,
-                "  {}：{}{}",
-                person(impact),
-                match (impact.impact, impact.together) {
-                    (ImpactKind::Retired, _) => "整个失效",
-                    (ImpactKind::Partial, Some(ImpactKind::Retired)) => {
-                        "只做这一份还在，但少掉这份资料的证据；和名单里其余的一起做会整个失效"
+        for (kind, title) in [
+            (ImpactKind::Retired, "会整个失效"),
+            (
+                ImpactKind::Possible,
+                "可能失效，重新认出来就还在（只靠程序自动认出的证据留着）",
+            ),
+            (ImpactKind::Partial, "还在，但少掉这份资料的证据"),
+        ] {
+            let mut rows = item.entities.iter().filter(|e| e.impact == kind).peekable();
+            if rows.peek().is_none() {
+                continue;
+            }
+            let _ = writeln!(out, "  {title}：");
+            for impact in rows {
+                unread |= impact.needs_ocr;
+                let mut notes = String::new();
+                match impact.together {
+                    Some(ImpactKind::Retired) => {
+                        notes.push_str("；和名单里其余的一起做会整个失效");
                     }
-                    (ImpactKind::Partial, _) => "还在，但少掉这份资料的证据",
-                },
-                if impact.needs_ocr {
-                    "；这处字是文字识别读出来的，识别现在关着或没有模型，重新解析后就没有这处字了"
-                } else {
-                    ""
+                    Some(ImpactKind::Possible) => {
+                        notes.push_str("；和名单里其余的一起做可能失效");
+                    }
+                    _ => {}
                 }
-            );
+                if impact.needs_model {
+                    notes.push_str("；要等模型重跑完才认得出来，那以前先是失效的");
+                }
+                if impact.needs_ocr {
+                    notes.push_str("；有字是文字识别读出来的，识别现在关着或没有模型，重新解析后就没有这处字了");
+                }
+                let _ = writeln!(out, "    {}{notes}", person(impact));
+            }
         }
         if item.omitted > 0 {
-            let _ = writeln!(out, "  另有 {} 个没有列出", item.omitted);
+            let _ = writeln!(
+                out,
+                "  另有 {} 个没有列出：clairmap entity list --doc {}{project}",
+                item.omitted,
+                safe_display(&item.document_id)
+            );
         }
         if let Some(code) = &item.confirmation {
             let _ = writeln!(
@@ -245,10 +276,11 @@ pub(super) fn whole_batch(loss: &RegisteredLoss) -> Option<String> {
     let held = loss.held.as_ref().filter(|held| held.documents > 1)?;
     let code = held.confirmation.as_deref()?;
     Some(format!(
-        "这 {} 份全部照做（{} 个实体受影响，其中 {} 个整个失效）：clairmap parse run --ocr-pending --invalidate-registered --registered-confirmation {}{}\n",
+        "这 {} 份全部照做（{} 个实体受影响，其中 {} 个整个失效，{} 个可能失效）：clairmap parse run --ocr-pending --invalidate-registered --registered-confirmation {}{}\n",
         held.documents,
         held.entities,
         held.retired,
+        held.possible,
         safe_display(code),
         project_option(loss.project.as_deref())
     ))
@@ -286,6 +318,7 @@ mod tests {
             "还在、但少了下面资料的证据的",
             &format!("clairmap entity create {MENTION} --project {PROJECT}"),
             "换了编号",
+            "  会整个失效：\n    林知",
             &format!(
                 "一共 53 个，上面列了 2 个，另有 51 个没有列出：clairmap entity list --include-retired --project {PROJECT}"
             ),

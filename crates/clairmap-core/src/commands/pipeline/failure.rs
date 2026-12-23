@@ -287,7 +287,7 @@ pub(super) fn retry(
         .db
         .write(spec, |tx| {
             let mut changed = 0;
-            let mut gate = super::super::registered::Gate::new(&tx.query_view())?;
+            let mut gate = super::super::registered::Gate::new(&tx.query_view(), None, ocr)?;
             for row in failure_rows(&tx.query_view(), segment)?
                 .into_iter()
                 .filter(&matches)
@@ -310,7 +310,7 @@ pub(super) fn retry(
                     _ => false,
                 });
             }
-            held = gate.hold(&tx.query_view(), ocr, super::super::registered::Batch::None)?;
+            held = gate.hold(&tx.query_view(), super::super::registered::Batch::None)?;
             let mut detail = AuditDetail::new().count("requeued", changed);
             if matches!(segment, PipelineSegment::Index | PipelineSegment::Risk) {
                 detail = detail.label("mode", "retry_failed");

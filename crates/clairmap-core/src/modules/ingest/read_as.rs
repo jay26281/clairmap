@@ -130,7 +130,7 @@ fn register(
         return Ok((outcome::CONFLICT.to_string(), None));
     }
     // 与 `doc reparse` 同一条规矩：先给人看名单。留下这一份，不拖住别的；判断和登记在同一个事务里。
-    if resolve::has_registrations(&tx.query_view(), document)? {
+    if resolve::reparse_affects(&tx.query_view(), document)? {
         return Ok((outcome::REGISTERED_ENTITIES.to_string(), None));
     }
     columns::set_choice(tx, document, requested)?;
@@ -199,25 +199,34 @@ pub(crate) enum Reparse {
     NotEligible,
 }
 
+/// 现在能不能重新解析：不能时给出原因。只列名单时先问它，和真做同一个口径。
+pub(crate) fn reparse_refused(
+    view: &Query<'_>,
+    document: &str,
+    requested: Option<ReadAs>,
+) -> Result<Option<Reparse>, SqlError> {
+    if requested.is_some() && !eligible(view, document)? {
+        return Ok(Some(Reparse::NotEligible));
+    }
+    let running = match requested {
+        Some(_) => jobs::parse_running(view, document)?,
+        None => {
+            jobs::latest_task(view, document)?.is_some_and(|task| task.state == TaskState::Running)
+        }
+    };
+    Ok(running.then_some(Reparse::Running))
+}
+
 /// `doc reparse`：登记显式选择（没有给就不动），并保证有一个还没认领的任务。读法没有变化也照样重解析。
 pub(crate) fn reparse(
     tx: &mut Tx<'_>,
     document: &str,
     requested: Option<ReadAs>,
 ) -> Result<Reparse, SqlError> {
-    if requested.is_some() && !eligible(&tx.query_view(), document)? {
-        return Ok(Reparse::NotEligible);
+    if let Some(refused) = reparse_refused(&tx.query_view(), document, requested)? {
+        return Ok(refused);
     }
     let latest = jobs::latest_task(&tx.query_view(), document)?;
-    let running = match requested {
-        Some(_) => jobs::parse_running(&tx.query_view(), document)?,
-        None => latest
-            .as_ref()
-            .is_some_and(|task| task.state == TaskState::Running),
-    };
-    if running {
-        return Ok(Reparse::Running);
-    }
     if let Some(requested) = requested
         && columns::chosen_table(&tx.query_view(), document)? != (requested == ReadAs::Table)
     {

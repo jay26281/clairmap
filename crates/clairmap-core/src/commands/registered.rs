@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::Engine;
 use crate::infra::db::{DbError, Query, SqlError};
 use crate::modules::project::ProjectSession;
-use crate::modules::resolve::{self, Impact, Recovery, RegisteredSupport};
+use crate::modules::resolve::{self, Impact, People, Recovery, Redo};
 use crate::runtime::Runtime;
 
 /// 一次回执里最多列多少份资料、每处最多列多少个实体；其余只给个数。
@@ -52,24 +52,28 @@ pub(super) enum Batch<'a> {
     OcrPending(&'a [String]),
 }
 
-/// 重新入队之前的关口。先 `new` 读出全项目还活着的登记，再对每份资料问 [`Gate::admit`]。
+/// 重新入队之前的关口。先 `new` 读出有登记在里面的人与他们的全部证据，再对每份资料问 [`Gate::admit`]。
 pub(super) struct Gate {
-    registered: BTreeMap<String, BTreeSet<RegisteredSupport>>,
+    people: People,
+    /// 要改成的读法；没有改读法为空。
+    read_as: Option<ReadAs>,
+    ocr: OcrReady,
     released: bool,
     held: BTreeSet<String>,
 }
 
 impl Gate {
-    pub(super) fn new(view: &Query<'_>) -> Result<Self, SqlError> {
-        let mut registered = BTreeMap::<_, BTreeSet<_>>::new();
-        for support in resolve::live_registrations(view)? {
-            registered
-                .entry(support.document.clone())
-                .or_default()
-                .insert(support);
-        }
+    pub(super) fn new(
+        view: &Query<'_>,
+        read_as: Option<ReadAs>,
+        ocr: OcrReady,
+    ) -> Result<Self, SqlError> {
+        let mut people = People::read(view, None)?;
+        people.mark_leaving(view, None)?;
         Ok(Self {
-            registered,
+            people,
+            read_as,
+            ocr,
             released: false,
             held: BTreeSet::new(),
         })
@@ -85,53 +89,54 @@ impl Gate {
         self.released = match consent.listed {
             None => consent.named,
             Some(listed) => {
-                let supports = self.supports(documents);
-                let impacts = resolve::impacts(view, &supports, &self.going(view)?)?;
-                listed == list_code(&supports, &impacts)
+                let held = documents
+                    .iter()
+                    .filter(|doc| self.people.affected(doc))
+                    .cloned()
+                    .collect();
+                listed == self.list_code(&held, &self.forecast(view, &held)?)
             }
         };
         Ok(())
     }
 
-    fn supports<'a>(
+    fn forecast(
         &self,
-        documents: impl IntoIterator<Item = &'a String>,
-    ) -> BTreeSet<RegisteredSupport> {
-        documents
-            .into_iter()
-            .filter_map(|doc| self.registered.get(doc))
-            .flatten()
-            .cloned()
-            .collect()
+        view: &Query<'_>,
+        documents: &BTreeSet<String>,
+    ) -> Result<Vec<Impact>, SqlError> {
+        self.people.forecast(
+            view,
+            &Redo {
+                documents,
+                reading_changed: self.read_as.is_some(),
+                ocr_ready: self.ocr == OcrReady::Ready,
+            },
+        )
     }
 
-    /// 别的资料已经在换代的，那上面的登记不再算作证据。
-    fn going(&self, view: &Query<'_>) -> Result<BTreeSet<RegisteredSupport>, SqlError> {
-        resolve::already_going(view, self.registered.values().flatten())
-    }
-
-    /// 能不能重新解析这份资料；不能的记下来，由 [`Gate::hold`] 列出。
+    /// 能不能重新解析这份资料；不能的记下来，由 [`Gate::hold`] 列出。放行的算作马上要换掉，
+    /// 后面几份不能再指望它上面的证据。
     pub(super) fn admit(&mut self, document: &str) -> bool {
-        if self.released || !self.registered.contains_key(document) {
-            return true;
+        if !self.released && self.people.affected(document) {
+            self.held.insert(document.to_owned());
+            return false;
         }
-        self.held.insert(document.to_owned());
-        false
+        self.people.leave(document);
+        true
     }
 
     /// 留下来的资料与会受影响的实体；没有则为空。每份的影响与代号按只做那一份算，整张名单的按一起做算。
     pub(super) fn hold(
         &self,
         view: &Query<'_>,
-        ocr: OcrReady,
         batch: Batch<'_>,
     ) -> Result<Option<RegisteredHold>, SqlError> {
         if self.held.is_empty() {
             return Ok(None);
         }
-        let all = self.supports(&self.held);
-        let going = self.going(view)?;
-        let together = resolve::impacts(view, &all, &going)?;
+        let ocr = self.ocr;
+        let together = self.forecast(view, &self.held)?;
         let kinds: BTreeMap<_, _> = together.iter().map(|i| (&i.entity, i.kind)).collect();
         let useless = |doc: &String| match batch {
             Batch::OcrPending(documents) => {
@@ -141,14 +146,22 @@ impl Gate {
         };
         let mut items = Vec::new();
         for document in self.held.iter().take(MAX_DOCUMENTS) {
-            let supports = self.supports([document]);
-            let impacts = resolve::impacts(view, &supports, &going)?;
-            let confirmation = (!useless(document)).then(|| list_code(&supports, &impacts));
+            let only = [document.clone()].into();
+            let mut impacts = self.forecast(view, &only)?;
+            let confirmation = (!useless(document)).then(|| self.list_code(&only, &impacts));
+            // 会失效、可能失效的排在前面：名单放不下时，先截掉的是还在的。
+            impacts.sort_by_key(|impact| {
+                match kinds.get(&impact.entity).map_or(impact.kind, |kind| *kind) {
+                    ImpactKind::Retired => 0,
+                    ImpactKind::Possible => 1,
+                    ImpactKind::Partial => 2,
+                }
+            });
             let omitted = impacts.len().saturating_sub(MAX_ENTITIES) as u64;
             items.push(HeldDocument {
                 document_id: document.clone(),
                 name: crate::modules::ingest::pipeline_file_name(view, document)?,
-                read_as: None,
+                read_as: self.read_as,
                 entities: impacts
                     .into_iter()
                     .take(MAX_ENTITIES)
@@ -167,7 +180,7 @@ impl Gate {
                 omitted,
             });
         }
-        let retired = |impact: &&Impact| impact.kind == ImpactKind::Retired;
+        let count = |kind| together.iter().filter(|i| i.kind == kind).count() as u64;
         let blocked = self.held.iter().any(useless);
         // 整批的代号只在有一条命令正好做这几份时才给。
         let whole = self.held.len() == 1
@@ -181,18 +194,49 @@ impl Gate {
             },
             documents: self.held.len() as u64,
             entities: together.len() as u64,
-            retired: together.iter().filter(retired).count() as u64,
+            retired: count(ImpactKind::Retired),
+            possible: count(ImpactKind::Possible),
             omitted: (self.held.len() - items.len()) as u64,
             items,
-            confirmation: (whole && !blocked).then(|| list_code(&all, &together)),
+            confirmation: (whole && !blocked).then(|| self.list_code(&self.held, &together)),
         }))
     }
-}
 
-/// 这些资料要改成的读法写进名单：确认时照样带上。
-pub(super) fn with_read_as(held: &mut RegisteredHold, read_as: Option<ReadAs>) {
-    for item in &mut held.items {
-        item.read_as = read_as;
+    /// 名单的代号：资料、各人的证据与归属、影响程度、要改成的读法、识别能不能用都不变才相同。
+    /// 只用来认出名单变没变，不是凭据。
+    fn list_code(&self, documents: &BTreeSet<String>, impacts: &[Impact]) -> String {
+        let mut digest = Sha256::new();
+        let mut part = |text: &str| {
+            digest.update(text.as_bytes());
+            digest.update([0]);
+        };
+        part(self.read_as.map_or("", ReadAs::as_str));
+        part(match self.ocr {
+            OcrReady::Ready => "ocr",
+            OcrReady::Disabled | OcrReady::NoModel => "no_ocr",
+        });
+        let kinds: BTreeMap<_, _> = impacts.iter().map(|i| (&i.entity, i.kind)).collect();
+        for person in self.people.iter() {
+            let Some(kind) = kinds.get(&person.entity) else {
+                continue;
+            };
+            part(&person.entity);
+            part(match kind {
+                ImpactKind::Retired => "retired",
+                ImpactKind::Possible => "possible",
+                ImpactKind::Partial => "partial",
+            });
+            for support in &person.supports {
+                if documents.contains(&support.document) {
+                    part(&support.document);
+                    part(&support.basis);
+                }
+            }
+        }
+        digest.finalize()[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 }
 
@@ -206,54 +250,38 @@ pub(super) fn preview(
     if documents.is_empty() {
         return Ok(None);
     }
-    let mut gate = Gate::new(view)?;
+    let mut gate = Gate::new(view, read_as, ocr)?;
     for document in documents {
-        gate.admit(document);
+        if gate.people.affected(document) {
+            gate.held.insert(document.clone());
+        }
     }
-    let mut held = gate.hold(view, ocr, Batch::None)?;
-    if let Some(held) = &mut held {
-        with_read_as(held, read_as);
-    }
-    Ok(held)
+    gate.hold(view, Batch::None)
 }
 
 /// 还没补做文字识别、因为会让人工登记的实体失效而留着的资料，各会影响几处登记。
 /// 每次现算：确认做完、实体失效或改掉之后自己消失，不另存一份状态。
 pub(super) fn reparse_waiting(view: &Query<'_>) -> Result<BTreeMap<String, u64>, SqlError> {
-    let mut out = BTreeMap::new();
-    for (document, supports) in Gate::new(view)?.registered {
+    let mut people = People::read(view, None)?;
+    let mut pending = BTreeSet::new();
+    for document in people
+        .iter()
+        .flat_map(|person| &person.supports)
+        .map(|support| support.document.clone())
+        .collect::<BTreeSet<_>>()
+    {
         if crate::modules::parse::ocr_pending_generation(view, &document)?.is_some() {
-            let entities: BTreeSet<_> = supports.iter().map(|s| s.entity.as_str()).collect();
-            let count = entities.len() as u64;
-            out.insert(document, count);
+            pending.insert(document);
         }
     }
-    Ok(out)
-}
-
-/// 名单的代号：资料、登记、现在归属的实体与各自的影响程度都不变才相同。只用来认出名单变没变，不是凭据。
-fn list_code(supports: &BTreeSet<RegisteredSupport>, impacts: &[Impact]) -> String {
-    let mut digest = Sha256::new();
-    let mut part = |text: &str| {
-        digest.update(text.as_bytes());
-        digest.update([0]);
-    };
-    for support in supports {
-        part(&support.document);
-        part(&support.basis);
-        part(&support.entity);
-    }
-    for impact in impacts {
-        part(&impact.entity);
-        part(match impact.kind {
-            ImpactKind::Retired => "retired",
-            ImpactKind::Partial => "partial",
-        });
-    }
-    digest.finalize()[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    people.mark_leaving(view, Some(&pending))?;
+    Ok(pending
+        .into_iter()
+        .filter_map(|document| {
+            let count = people.count_affected(&document) as u64;
+            (count > 0).then_some((document, count))
+        })
+        .collect())
 }
 
 fn shown(impact: Impact, ocr: OcrReady, next: Vec<RegisteredNext>) -> RegisteredImpact {
@@ -265,6 +293,7 @@ fn shown(impact: Impact, ocr: OcrReady, next: Vec<RegisteredNext>) -> Registered
         together: None,
         documents: impact.documents.into_iter().collect(),
         needs_ocr: impact.from_ocr && ocr != OcrReady::Ready,
+        needs_model: impact.from_model,
         next,
     }
 }
@@ -291,13 +320,13 @@ pub(super) fn next_step(recovery: &Recovery) -> RegisteredNext {
     }
 }
 
-/// 一次处理之前还活着的登记；处理完再比一次，少掉的就是这次弄没的。
+/// 一次处理之前有登记在里面、还活着的人；处理完再比一次，按实际剩下的说。
 /// 重新解析、补做识别、重抽、后台推进都用它，不按入口各写一套。
-pub(super) struct Before(BTreeSet<RegisteredSupport>);
+pub(super) struct Before(People);
 
 impl Before {
     pub(super) fn read(session: &ProjectSession) -> Result<Self, DbError> {
-        session.db.read(resolve::live_registrations).map(Self)
+        session.db.read(|view| People::read(view, None)).map(Self)
     }
 
     /// 这次失效了哪几个、各处怎么接回。
@@ -306,34 +335,23 @@ impl Before {
         runtime: &Runtime,
         session: &ProjectSession,
     ) -> Result<Option<RegisteredLoss>, DbError> {
-        if self.0.is_empty() {
+        if self.0.iter().next().is_none() {
             return Ok(None);
         }
         session.db.read(|view| {
-            let after: BTreeSet<_> = resolve::live_registrations(view)?
-                .into_iter()
-                .map(|s| (s.basis, s.document))
-                .collect();
-            let lost: BTreeSet<_> = self
-                .0
-                .into_iter()
-                .filter(|s| !after.contains(&(s.basis.clone(), s.document.clone())))
-                .collect();
-            if lost.is_empty() {
-                return Ok(None);
-            }
+            let (lost, kept) = resolve::losses(view, &self.0)?;
             // 资料是用户自己删的，不算这次弄没的。
             let mut impacts = Vec::new();
-            for impact in resolve::impacts(view, &lost, &BTreeSet::new())? {
-                let mut kept = false;
+            for impact in lost {
+                let mut left = false;
                 for document in &impact.documents {
-                    kept |= crate::modules::ingest::search_document(view, document)?;
+                    left |= crate::modules::ingest::search_document(view, document)?;
                 }
-                if kept {
+                if left {
                     impacts.push(impact);
                 }
             }
-            if impacts.is_empty() {
+            if impacts.is_empty() && kept == 0 {
                 return Ok(None);
             }
             // 先截到要列的个数，再逐个算找回的办法：一次弄没几千个时不白算。
@@ -361,6 +379,7 @@ impl Before {
             Ok(Some(RegisteredLoss {
                 total: total as u64,
                 omitted: (total - entities.len()) as u64,
+                kept,
                 entities,
                 project: Some(session.id.clone()),
                 held: None,
@@ -405,6 +424,7 @@ pub(super) fn merge(
     match (first, next) {
         (Some(mut first), Some(next)) => {
             first.total += next.total;
+            first.kept += next.kept;
             first.omitted += next.omitted;
             first.entities.extend(next.entities);
             first.omitted += first.entities.len().saturating_sub(MAX_ENTITIES) as u64;
@@ -434,21 +454,19 @@ pub(super) fn with_hold(
 
 /// 整条没做：单份重新解析没有得到确认。文字只有个数，名字在结果数据里。
 pub(super) fn refused(held: &RegisteredHold) -> ErrorInfo {
-    let (retired, partial) = held.items.iter().flat_map(|item| &item.entities).fold(
-        (0, 0),
-        |(retired, partial), impact| match impact.impact {
-            ImpactKind::Retired => (retired + 1, partial),
-            ImpactKind::Partial => (retired, partial + 1),
-        },
-    );
-    let text = match (retired, partial) {
-        (_, 0) => format!("会让 {} 个人工登记的实体失效", held.entities),
-        (0, _) => format!("会让 {} 个人工登记的实体少掉这份资料的证据", held.entities),
-        _ => format!(
-            "会影响 {} 个人工登记的实体，有的整个失效，有的只少掉这份资料的证据",
-            held.entities
-        ),
-    };
+    // 单份的名单，一起做就是只做它。
+    let partial = held.entities - held.retired - held.possible;
+    let text = [
+        (held.retired, "会失效"),
+        (held.possible, "可能失效，重新认出来就还在"),
+        (partial, "会少掉这份资料的证据"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, what)| format!("{count} 个{what}"))
+    .collect::<Vec<_>>()
+    .join("，");
+    let text = format!("会影响 {} 个人工登记的实体（{text}）", held.entities);
     ErrorInfo {
         code: ErrorCode::Usage,
         message: format!("没有重新解析：{text}，要你确认才做。什么都没有改动"),
@@ -467,11 +485,13 @@ pub(super) fn unread(held: &RegisteredHold) -> String {
 
 /// 批量的做了一部分：没有影响的照做，其余留着。
 pub(super) fn partial(held: &RegisteredHold) -> ErrorInfo {
-    let retired = if held.retired > 0 {
-        format!("，一起做会整个失效 {} 个", held.retired)
-    } else {
-        String::new()
-    };
+    let mut retired = String::new();
+    if held.retired > 0 {
+        retired = format!("，一起做会整个失效 {} 个", held.retired);
+    }
+    if held.possible > 0 {
+        retired = format!("{retired}，可能失效 {} 个", held.possible);
+    }
     let ask = match held.reason {
         HoldReason::OcrUnavailable => {
             "没有可用的文字识别模型，做了也认不出字、登记白白失效，所以没有做，确认也不做；先装好模型"

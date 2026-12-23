@@ -21,6 +21,9 @@ pub struct RegisteredLoss {
     /// 没有列出的实体数。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted: u64,
+    /// 全部证据所在的资料都重做过、重新认出来以后还在的实体数：事前写过“可能失效”的，这次没有失效。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub kept: u64,
     /// 所在项目的 ID：接回与确认的命令都带上它，不靠“当前项目”。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -42,12 +45,16 @@ pub struct RegisteredHold {
     /// 这些资料一起做，会整个失效的实体数。各份名单里的影响按只做那一份算，两样可以不同。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub retired: u64,
+    /// 这些资料一起做，可能失效的实体数；不含一定失效的。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub possible: u64,
     /// 其中的前若干份。
     pub items: Vec<HeldDocument>,
     /// 没有列出的资料数。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted: u64,
-    /// 整张名单一起做的代号。带着它确认只对这份名单有效：之后有人新登记、名单或影响程度有变，会重新列出来再问。
+    /// 整张名单一起做的代号。带着它确认只对这份名单有效：之后有人新登记、名单或影响程度有变，要改成的读法不同，
+    /// 或识别从能用变成不能用，会重新列出来再问。
     /// 只能逐份做的（多于一份，又没有一条命令正好做这几份）与不能代人确认的入口不给。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(pattern(r"^[0-9a-f]{16}$"))]
@@ -102,7 +109,7 @@ pub struct RegisteredImpact {
     pub name: Option<String>,
     /// 人工状态。
     pub state: Status,
-    /// 整个失效，还是只少了这几份资料的证据。事前的名单里按只做这一份算。
+    /// 会失效、可能失效，还是只少了这几份资料的证据。事前的名单里按只做这一份算。
     pub impact: ImpactKind,
     /// 和名单里其余资料一起做时的影响；与只做这一份相同则省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,6 +119,9 @@ pub struct RegisteredImpact {
     /// 证据是文字识别读出来的，而识别现在关着或没有模型：重新解析后那处字会不在。
     #[serde(default, skip_serializing_if = "crate::common::is_false")]
     pub needs_ocr: bool,
+    /// 可能失效的：再认出来要等模型重跑完，那以前先是失效的。
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub needs_model: bool,
     /// 怎么接回来，每处登记一条；事前的名单里为空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub next: Vec<RegisteredNext>,
@@ -123,6 +133,8 @@ pub struct RegisteredImpact {
 pub enum ImpactKind {
     /// 整个失效：确认、合并、别名不会跟到重新登记的实体上。
     Retired,
+    /// 只靠自动认出的证据留着：重做以后重新认出来就还在，认不出来就整个失效。只在事前的名单里有。
+    Possible,
     /// 还在，但少了这几份资料的证据。
     Partial,
 }
@@ -205,6 +217,7 @@ mod tests {
             together: None,
             documents: Vec::new(),
             needs_ocr: false,
+            needs_model: false,
             next: Vec::new(),
         };
         let held = HeldDocument {

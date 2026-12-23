@@ -123,7 +123,7 @@ pub(crate) use self::parse_input::{
     DocumentOrigin, ParseInput, document_origin, extension_of, parse_input, retained_input,
 };
 pub(crate) use self::read_as::{
-    Reparse, TABLE_HINT, reads_as_table, reparse, revertible, waiting_consent,
+    Reparse, TABLE_HINT, reads_as_table, reparse, reparse_refused, revertible, waiting_consent,
 };
 /// HLC → RFC 3339 文本（处理链与导入报告同一写法；解析模块用）。
 #[allow(unused_imports)]

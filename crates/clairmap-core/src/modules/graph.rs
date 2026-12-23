@@ -18,8 +18,8 @@ mod tests;
 pub(crate) use maintenance::{stage_republication_budget_failure, with_test_run_budget};
 #[cfg(test)]
 pub(crate) use tests::{
-    stage_model_blocks, stage_sourced_blocks, stage_paragraphs, stage_parallel_credential_relations,
-    stage_partial_publication,
+    stage_model_blocks, stage_paragraphs, stage_parallel_credential_relations,
+    stage_partial_publication, stage_sourced_blocks,
 };
 mod write;
 mod xref;
