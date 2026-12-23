@@ -247,7 +247,10 @@ fn llm_007_qa_switched_document_neither_sends_nor_cites_the_previous_one() {
             .iter()
             .find(|item| item.code == "qa.citation_out_of_scope")
             .expect("要说明引用为什么被去掉");
-        assert!(out.message.contains("引用不在选中的资料里"));
+        assert_eq!(
+            out.message,
+            "有 1 段回答的引用不在选中的资料里，已整段去掉。要问别处，去掉“关于”（命令行是 --about）再问整个项目。"
+        );
     }
 }
 

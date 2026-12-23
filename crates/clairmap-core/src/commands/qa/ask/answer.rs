@@ -265,7 +265,9 @@ impl Run<'_> {
                         self.engine.push_advice(
                             CommandAdvice::new(
                                 "qa.citation_out_of_scope",
-                                format!("有 {segments} 段回答的引用不在选中的资料里，已整段去掉。"),
+                                format!(
+                                    "有 {segments} 段回答的引用不在选中的资料里，已整段去掉。要问别处，去掉“关于”（命令行是 --about）再问整个项目。"
+                                ),
                             )
                             .with_param("segments", segments),
                         );
