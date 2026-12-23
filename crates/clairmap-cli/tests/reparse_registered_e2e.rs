@@ -25,6 +25,11 @@ key = "林知遥"
 key = "FICTIONAL"
 "#;
 
+/// 识别模型所在的目录；没设时沙盒里没有模型，补做识别照样会跳过。
+fn models() -> Option<PathBuf> {
+    std::env::var_os("CLAIRMAP_OCR_MODELS").map(PathBuf::from)
+}
+
 fn sandbox(tag: &str) -> Option<Sandbox> {
     let worker = std::env::var_os("CLAIRMAP_TEST_PROD_WORKER_EXE")
         .map(PathBuf::from)
@@ -34,6 +39,13 @@ fn sandbox(tag: &str) -> Option<Sandbox> {
         return None;
     };
     let sandbox = Sandbox::with_worker(tag, &worker);
+    if let Some(from) = models() {
+        let to = sandbox.root().join("install/runtime/ocr");
+        std::fs::create_dir_all(&to).unwrap();
+        for model in &clairmap_contracts::ocr::MODELS {
+            std::fs::copy(from.join(model.file), to.join(model.file)).expect("复制识别模型");
+        }
+    }
     sandbox.init();
     let dict = write_file(&sandbox.src(), "people.dict.toml", PEOPLE.as_bytes());
     sandbox
@@ -194,7 +206,8 @@ fn ext_010_reparse_asks_first_and_tells_how_to_register_again() {
     assert!(text.stdout.contains("林知遥"), "{}", text.stdout);
     assert!(
         text.stdout.contains(&format!(
-            "clairmap doc reparse {doc} --invalidate-registered"
+            "clairmap doc reparse {doc} --registered-confirmation {} --project ",
+            held["confirmation"].as_str().unwrap()
         )),
         "{}",
         text.stdout
@@ -202,6 +215,16 @@ fn ext_010_reparse_asks_first_and_tells_how_to_register_again() {
     assert!(!text.stdout.contains("解析完成"), "{}", text.stdout);
     // 错误文字会进日志与终端记录，不带资料里的名字。
     assert!(!text.stderr.contains("林知遥"), "{}", text.stderr);
+
+    // 只列不做：同一份名单、同一个代号。
+    let list = |doc: &str| run(&s, &["doc", "reparse", doc, "--list-registered", "--json"]);
+    let listed = list(&doc).success().data();
+    assert_eq!(listed["registered_loss"]["held"], held);
+    let none = list(&plain).success().data();
+    assert!(none.get("registered_loss").is_none(), "{none}");
+    assert_eq!((generation(&s, &doc), generation(&s, &plain)), (0, 0));
+    let text = run(&s, &["doc", "reparse", &plain, "--list-registered"]).success();
+    assert!(text.stdout.contains("什么都没有做"), "{}", text.stdout);
 
     // 没有登记过的资料照旧。
     let same = run(&s, &["doc", "reparse", &plain, "--json"])
@@ -318,7 +341,7 @@ fn prs_009_ocr_catch_up_keeps_registered_documents_visible_until_confirmed() {
         let batch = run(&s, &["parse", "run", "--ocr-pending", "--json"]).exits(10);
         assert_eq!(batch.error_code(), "PARTIAL");
         let data = batch.data();
-        if round == 1 || std::env::var_os("CLAIRMAP_OCR_MODELS").is_some() {
+        if round == 1 || models().is_some() {
             // 沙盒里没有模型时补做仍是“跳过”，第二次还会再排，数目不同。
             assert!(data["taken"].as_u64().unwrap() >= taken, "{data}");
         }
@@ -333,11 +356,15 @@ fn prs_009_ocr_catch_up_keeps_registered_documents_visible_until_confirmed() {
     let status = s.json_data(&["pipeline", "status"]);
     let parse = &status["segments"][0];
     assert!(
-        parse["waiting"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|wait| { wait["condition"] == "registered_entities" && wait["count"] == 1 }),
+        parse["waiting"].as_array().unwrap().iter().any(|wait| {
+            wait["count"] == 1
+                && wait["condition"]
+                    == if models().is_some() {
+                        "registered_entities"
+                    } else {
+                        "registered_ocr_unavailable"
+                    }
+        }),
         "{parse}"
     );
     assert_eq!(parse["state"], "waiting", "{parse}");
@@ -357,6 +384,16 @@ fn prs_009_ocr_catch_up_keeps_registered_documents_visible_until_confirmed() {
             .contains("还没补做文字识别")
     );
 
+    // 识别关着：没有要确认的，不写“等你确认”。
+    s.run(&["config", "set", "ocr.enabled", "false"]).success();
+    let off = s.run(&["pipeline", "status"]).success();
+    assert!(
+        off.stdout.contains("识别现在关着，打开以后才需要确认"),
+        "{}",
+        off.stdout
+    );
+    s.run(&["config", "set", "ocr.enabled", "true"]).success();
+
     // 光有参数不算看过名单；名单带代号，之后又登记一个，旧代号就不算数。
     let bare = run(
         &s,
@@ -370,11 +407,22 @@ fn prs_009_ocr_catch_up_keeps_registered_documents_visible_until_confirmed() {
     )
     .exits(10)
     .data();
+    let models = models().is_some();
     let code = bare["registered_loss"]["held"]["confirmation"]
+        .as_str()
+        .unwrap_or("0000000000000000")
+        .to_owned();
+    // 有模型时 b 已经识别过，图里的同名也在清单上：取第一处。
+    let listed = s.json_data(&["mention", "list", "--doc", &b, "--entity-type", "person"]);
+    let created = s.json_data(&[
+        "entity",
+        "create",
+        listed["items"][0]["id"].as_str().unwrap(),
+    ]);
+    let two = created["canonical_entity_ids"][0]
         .as_str()
         .unwrap()
         .to_owned();
-    let two = register(&s, &b);
     let confirm = |code: &str| {
         run(
             &s,
@@ -389,12 +437,21 @@ fn prs_009_ocr_catch_up_keeps_registered_documents_visible_until_confirmed() {
             ],
         )
     };
-    let models = std::env::var_os("CLAIRMAP_OCR_MODELS").is_some();
     if models {
         // b 已经补做过，不在名单里：代号不变，刚登记的不受影响。
-        confirm(&code);
+        let done = confirm(&code).success().data();
+        assert_eq!(done["registered_loss"]["total"], 1, "{done}");
+        assert!(retired(&s, &one) && !retired(&s, &two));
+        // 真的识别过了：没有还等着补做的。
+        let left = s.json_data(&["pipeline", "status"]);
+        assert!(
+            left["segments"][0]
+                .get("waiting")
+                .is_none_or(|w| w == &serde_json::json!([])),
+            "{left}"
+        );
     } else {
-        // b 还等着补做：名单多了一个，整批重新列出，一个都不动。
+        // 没有模型：做了也认不出字，不给代号，确认过也不做，登记一个都不动。
         let changed = confirm(&code).exits(10).data();
         let held = &changed["registered_loss"]["held"];
         assert_eq!(
@@ -402,11 +459,13 @@ fn prs_009_ocr_catch_up_keeps_registered_documents_visible_until_confirmed() {
             (&2.into(), &2.into()),
             "{held}"
         );
-        assert!(!retired(&s, &one));
-        let fresh = held["confirmation"].as_str().unwrap().to_owned();
-        let done = confirm(&fresh).success().data();
-        assert_eq!(done["registered_loss"]["total"], 2, "{done}");
-        assert!(retired(&s, &one) && retired(&s, &two));
+        assert_eq!(held["reason"], "ocr_unavailable", "{held}");
+        assert!(held.get("confirmation").is_none(), "{held}");
+        assert!(held["items"][0].get("confirmation").is_none(), "{held}");
+        assert!(!retired(&s, &one) && !retired(&s, &two));
+        let text = run(&s, &["parse", "run", "--ocr-pending"]).exits(10);
+        assert!(text.stdout.contains("先装好模型"), "{}", text.stdout);
+        assert!(!text.stdout.contains("doc reparse"), "{}", text.stdout);
     }
 }
 
@@ -516,7 +575,8 @@ fn prs_008_changing_the_reading_keeps_registered_documents_until_confirmed() {
     for part in [
         "林知遥",
         "整个失效",
-        "--read-as table --invalidate-registered --project",
+        "--read-as table --registered-confirmation ",
+        " --project ",
     ] {
         assert!(text.stdout.contains(part), "{part}\n{}", text.stdout);
     }
@@ -610,6 +670,15 @@ fn ing_001_too_large_and_registered_are_told_side_by_side() {
     for part in ["图谱放不下", "--read-as auto"] {
         assert!(done.stdout.contains(part), "{part}\n{}", done.stdout);
     }
+    // 图谱停在旧的一代，推进流水线也没用：这时登记不成，要给有用的下一步。
+    let blocked = s.run(&["entity", "create", &mention(&s, &doc)]).exits(4);
+    let hint = format!("clairmap doc show {doc}");
+    assert!(blocked.stderr.contains(&hint), "{}", blocked.stderr);
+    assert!(
+        !blocked.stderr.contains("pipeline run"),
+        "{}",
+        blocked.stderr
+    );
     let command = format!("doc reparse {doc} --read-as auto --invalidate-registered --json");
     let back = slow(&s, &arguments(&format!("clairmap {command}"))).success();
     let back = back.data();
@@ -659,6 +728,26 @@ fn ext_010_done_together_the_person_on_both_documents_is_listed_as_lost() {
     let text = run(&s, &["parse", "run", "--ocr-pending"]).exits(10).stdout;
     assert!(text.contains("只做这一份还在"), "{text}");
     assert!(text.contains("一起做会整个失效"), "{text}");
+    // 整批照做的结果和名单说的一样。
+    if models().is_some() {
+        let code = held["confirmation"].as_str().unwrap();
+        assert!(text.contains(code), "{text}");
+        let args = [
+            "parse",
+            "run",
+            "--ocr-pending",
+            "--invalidate-registered",
+            "--registered-confirmation",
+            code,
+            "--json",
+        ];
+        let done = run(&s, &args).success().data();
+        assert_eq!(
+            done["registered_loss"]["entities"][0]["impact"], "retired",
+            "{done}"
+        );
+        assert!(retired(&s, &person));
+    }
 }
 
 // REQ: EXT-010, NTE-003

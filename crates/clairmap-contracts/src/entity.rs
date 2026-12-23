@@ -379,6 +379,9 @@ pub struct EntityShow {
     /// 人工登记的实体已经失效时，各处登记怎么接回来；没有失效或不是人工登记的为空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recovery: Vec<crate::registered::RegisteredNext>,
+    /// 所在项目的 ID，`recovery` 里的命令带上它；`recovery` 为空时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub projection: ProjectionStatus,

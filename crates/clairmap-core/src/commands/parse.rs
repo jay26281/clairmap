@@ -50,7 +50,7 @@ use clairmap_contracts::parse_cmd::{
     ParseStatus, ParseStatusParams, ParseSummary,
 };
 use clairmap_contracts::read_as::ParseRunReadAs;
-use clairmap_contracts::registered::{RegisteredHold, RegisteredLoss};
+use clairmap_contracts::registered::RegisteredHold;
 use clairmap_contracts::system::{MinLevelSource, ProductLocation};
 use clairmap_contracts::worker::{Missing, Reason};
 use serde_json::{Value, json};
@@ -58,7 +58,7 @@ use serde_json::{Value, json};
 use super::ingest::{ingest_error, read_session, write_session};
 use super::password::add_to_book;
 use super::project::command_error as project_command_error;
-use super::registered::{self, Consent, Gate};
+use super::registered::{self, Batch, Consent, Gate, OcrReady};
 use super::{
     ArgSpec, CommandError, CommandSpec, Effect, Example, Group, PROJECT_ARG, Reply, Scope,
     is_plain_id,
@@ -125,6 +125,11 @@ const REGISTERED_CONFIRMATION: ArgSpec = ArgSpec::option(
     "确认时看到的名单代号；名单变过就不做，重新列出来",
 );
 
+const LIST_REGISTERED: ArgSpec = ArgSpec::flag(
+    "list_registered",
+    "只列出重新解析会影响哪些人工登记的实体，什么都不做",
+);
+
 const STATUS_ARGS: &[ArgSpec] = &[
     PROJECT_ARG,
     ArgSpec::flag("failed", "列出失败的文档与原因"),
@@ -142,6 +147,7 @@ const REPARSE_ARGS: &[ArgSpec] = &[
         "这份资料上有人工登记的实体时也照做：它们会失效，确认、合并、别名要重新做",
     ),
     REGISTERED_CONFIRMATION,
+    LIST_REGISTERED,
     PROJECT_ARG,
     super::ingest::READ_AS_ARG,
 ];
@@ -354,6 +360,38 @@ pub(super) fn ocr_config(engine: &Engine, runtime: &Runtime) -> OcrConfig {
     crate::config::resolve(&runtime.locations.data_dir.path, engine.env(), None)
         .map(|resolved| resolved.config.ocr)
         .unwrap_or_default()
+}
+
+/// 文字识别现在能不能做。`verify` 时逐份核对模型的哈希，与 worker 预加载时同一张表；否则只看文件在不在（状态每隔几秒查一次）。
+pub(super) fn ocr_ready(
+    enabled: bool,
+    locations: &crate::paths::Locations,
+    verify: bool,
+) -> OcrReady {
+    use crate::doctor::ocr::model_state;
+    use clairmap_contracts::ocr::{MODEL_DIR, MODELS};
+    use clairmap_contracts::system::OcrModelState;
+    if !enabled {
+        return OcrReady::Disabled;
+    }
+    let ready = install_dirs().is_ok_and(|dirs| {
+        let dir = dirs
+            .paths(&locations.data_dir.path, &locations.key_dir.path)
+            .runtime_dir
+            .join(MODEL_DIR);
+        MODELS.iter().all(|model| {
+            if verify {
+                model_state(&dir, model) == OcrModelState::Ok
+            } else {
+                dir.join(model.file).is_file()
+            }
+        })
+    });
+    if ready {
+        OcrReady::Ready
+    } else {
+        OcrReady::NoModel
+    }
 }
 
 /// 消费运行的上下文：产品位置（程序目录、运行时目录、数据目录、密钥目录）、项目目录、沙箱配置。取不到当前可执行文件的
@@ -1085,7 +1123,11 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
     };
     // `--retry-failed`、`--resume-held` 与 unsupported 的自动重排：消费运行之前的一个写事务（规范第 12.3、12.8 节；D51 第 6 点）。
     // 本切片没有任何族登记种类，不带 `--retry-failed` 时重排不可能做事，不开这个事务。
-    let ocr_enabled = ocr_config(engine, &runtime).enabled && !params.no_ocr;
+    let ocr = ocr_ready(
+        ocr_config(engine, &runtime).enabled && !params.no_ocr,
+        &runtime.locations,
+        true,
+    );
     let mut held = None;
     if params.retry_failed
         || params.resume_held
@@ -1106,26 +1148,29 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
                 0
             };
             // `--ocr-pending`（ADR-0037 D77 第 2 点）：OCR 被跳过的文档以新代次重新入队。
-            let ocr = if params.ocr_pending {
+            let mut documents = Vec::new();
+            let caught_up = if params.ocr_pending {
                 let rows = parse::ocr_pending(&tx.query_view())?;
-                let documents: Vec<_> = rows.iter().map(|(doc, _)| doc.clone()).collect();
+                documents.extend(rows.iter().map(|(doc, _)| doc.clone()));
                 gate.consent(
+                    &tx.query_view(),
                     &documents,
                     &Consent {
                         named: false,
+                        // 没有模型时做了也认不出字，确认过也不做。
                         listed: params
                             .registered_confirmation
                             .as_deref()
-                            .filter(|_| params.invalidate_registered),
+                            .filter(|_| params.invalidate_registered && ocr == OcrReady::Ready),
                     },
-                );
+                )?;
                 parse::requeue_ocr_pending(tx, rows, |doc| gate.admit(doc))?
             } else {
                 0
             };
             let unsupported = parse::requeue_all_unsupported(tx, u64::MAX)?;
-            held = gate.hold(&tx.query_view(), ocr_enabled)?;
-            Ok(retried + resumed + ocr + unsupported)
+            held = gate.hold(&tx.query_view(), ocr, Batch::OcrPending(&documents))?;
+            Ok(retried + resumed + caught_up + unsupported)
         })
         .map_err(|error| parse_failure(ParseError::Db(error.into())))?;
     }
@@ -1222,15 +1267,15 @@ fn reparse_requeue(
     document: &str,
     read_as: Option<ReadAs>,
     consent: &Consent<'_>,
-    ocr_enabled: bool,
+    ocr: OcrReady,
 ) -> Result<Requeued, CommandError> {
     let queued = session.db.write(
         OpSpec::new(AuditAction::Parse, session.via).target(session.id.clone()),
         |tx| -> Result<(u32, bool), RequeueError> {
             let mut gate = Gate::new(&tx.query_view())?;
-            gate.consent(&[document.to_owned()], consent);
+            gate.consent(&tx.query_view(), &[document.to_owned()], consent)?;
             gate.admit(document);
-            let held = gate.hold(&tx.query_view(), ocr_enabled)?;
+            let held = gate.hold(&tx.query_view(), ocr, Batch::None)?;
             let (generation, reused) = match ingest::reparse(tx, document, read_as)? {
                 Reparse::Queued { generation, reused } => (generation, reused),
                 Reparse::Running => return Err(RequeueError::Running),
@@ -1312,7 +1357,7 @@ fn finish_followup(
     let loss = run.registered_loss.take();
     summary.pipeline = Some(run);
     let error = held.as_ref().map(registered::partial);
-    summary.registered_loss = registered::with_hold(loss, held);
+    summary.registered_loss = registered::with_hold(loss, held, &session.id);
     if let Some(loss) = &mut summary.registered_loss {
         registered::redact(engine, loss);
     }
@@ -1442,20 +1487,42 @@ fn doc_reparse(
         named: params.invalidate_registered,
         listed: params.registered_confirmation.as_deref(),
     };
-    let ocr_enabled = ocr_config(engine, &runtime).enabled;
-    let queued = reparse_requeue(&session, &document, params.read_as, &consent, ocr_enabled)?;
+    let ocr = ocr_ready(
+        ocr_config(engine, &runtime).enabled,
+        &runtime.locations,
+        true,
+    );
+    if params.list_registered {
+        if params.invalidate_registered || params.registered_confirmation.is_some() {
+            return Err(CommandError::usage(
+                "--list-registered 只列名单，不能与确认参数同用",
+            ));
+        }
+        let held = session
+            .db
+            .read(|view| {
+                registered::preview(view, std::slice::from_ref(&document), params.read_as, ocr)
+            })
+            .map_err(|error| parse_failure(ParseError::Db(error)))?;
+        let mut summary = idle_summary(Trigger::Reparse);
+        summary.registered_loss = registered::with_hold(None, held, &session.id);
+        if let Some(loss) = &mut summary.registered_loss {
+            registered::redact(engine, loss);
+        }
+        summary.read_as = Some(not_registered(&session, document, params.read_as, None));
+        return Ok(Reply::ok(summary));
+    }
+    let queued = reparse_requeue(&session, &document, params.read_as, &consent, ocr)?;
     let (generation, reused) = match queued {
         Requeued::Queued(generation, reused) => (generation, reused),
         Requeued::Running => return Ok(reparse_running(&session, document, &params)),
         Requeued::Registered(held) => {
             let error = registered::refused(&held);
             let mut summary = idle_summary(Trigger::Reparse);
-            let mut loss = RegisteredLoss {
-                held: Some(*held),
-                ..Default::default()
-            };
-            registered::redact(engine, &mut loss);
-            summary.registered_loss = Some(loss);
+            summary.registered_loss = registered::with_hold(None, Some(*held), &session.id);
+            if let Some(loss) = &mut summary.registered_loss {
+                registered::redact(engine, loss);
+            }
             summary.read_as = Some(not_registered(&session, document, params.read_as, None));
             return Ok(Reply::failed(summary, error));
         }

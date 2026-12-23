@@ -76,6 +76,14 @@
       "additionalProperties": false,
       "description": "一份留下的资料，以及它一旦重新解析会影响的实体。",
       "properties": {
+        "confirmation": {
+          "description": "只做这一份的代号（`doc reparse --registered-confirmation`）。做完别的一份、影响程度变了，它就作废。\n现在不能确认的与不能代人确认的入口不给。",
+          "pattern": "^[0-9a-f]{16}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "document_id": {
           "description": "文档 ID。",
           "type": "string"
@@ -125,6 +133,11 @@
         {
           "const": "registered_entities",
           "description": "会让人工登记的实体失效。",
+          "type": "string"
+        },
+        {
+          "const": "ocr_unavailable",
+          "description": "会让人工登记的实体失效，而要补做的文字识别没有可用的模型：做了也认不出字，不给确认。",
           "type": "string"
         }
       ]
@@ -204,7 +217,7 @@
       "description": "因为会让人工登记的实体失效而没有重新解析的资料。它们的旧结果照常可用。",
       "properties": {
         "confirmation": {
-          "description": "这份名单的代号。带着它确认只对这份名单有效：之后有人新登记或名单有变，会重新列出来再问。\n不能代人确认的入口不给。",
+          "description": "整张名单一起做的代号。带着它确认只对这份名单有效：之后有人新登记、名单或影响程度有变，会重新列出来再问。\n只能逐份做的（多于一份，又没有一条命令正好做这几份）与不能代人确认的入口不给。",
           "pattern": "^[0-9a-f]{16}$",
           "type": [
             "string",
@@ -239,6 +252,12 @@
         "reason": {
           "$ref": "#/$defs/HoldReason",
           "description": "留下的原因；不是解析失败。"
+        },
+        "retired": {
+          "description": "这些资料一起做，会整个失效的实体数。各份名单里的影响按只做那一份算，两样可以不同。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -266,7 +285,7 @@
         },
         "impact": {
           "$ref": "#/$defs/ImpactKind",
-          "description": "整个失效，还是只少了这几份资料的证据。"
+          "description": "整个失效，还是只少了这几份资料的证据。事前的名单里按只做这一份算。"
         },
         "name": {
           "description": "显示名（untrusted：资料内容，显示前须转义）；不交付资料内容的入口省略。",
@@ -277,7 +296,7 @@
           "x-untrusted": true
         },
         "needs_ocr": {
-          "description": "证据是文字识别读出来的，而识别现在关着：重新解析后那处字会不在。",
+          "description": "证据是文字识别读出来的，而识别现在关着或没有模型：重新解析后那处字会不在。",
           "type": "boolean"
         },
         "next": {
@@ -290,6 +309,17 @@
         "state": {
           "$ref": "#/$defs/Status",
           "description": "人工状态。"
+        },
+        "together": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImpactKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "和名单里其余资料一起做时的影响；与只做这一份相同则省略。"
         }
       },
       "required": [
@@ -327,6 +357,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "project": {
+          "description": "所在项目的 ID：接回与确认的命令都带上它，不靠“当前项目”。",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "total": {
           "description": "本次已经失效、或少了证据的实体数。",

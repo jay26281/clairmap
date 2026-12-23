@@ -301,6 +301,9 @@ pub struct DocReparseParams {
     /// 确认时看到的名单代号（`registered_loss.held.confirmation`）。给了就只对那份名单有效，名单变过会重新列出。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_confirmation: Option<String>,
+    /// 只列出重新解析会影响哪些人工登记的实体（`registered_loss.held`），什么都不做。界面做完一份之后用它刷新其余几份的名单。
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub list_registered: bool,
     /// 这份资料怎样读（D201）：`table` 按制表符分隔的表格读，`auto` 撤回指定；省略时沿用已存的选择。
     /// 只支持有 `.txt` 或无扩展名出处的资料。
     #[serde(default)]

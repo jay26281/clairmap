@@ -471,7 +471,7 @@ fn masking_help() -> String {
         let _ =
             std::fmt::Write::write_fmt(&mut out, format_args!("  {label}：{}\n", names.join("、")));
     }
-    out.push_str("  遮挡时，rule show 只给结构化元数据，search text 省略命中片段，导入、批次与随手记结果遮挡复制出的来源。\n  其余命令的输出也不受此设置影响。\n\n");
+    out.push_str("  遮挡时，rule show 只给结构化元数据，search text 省略命中片段，导入、批次与随手记结果遮挡复制出的来源；导入列出受影响的人工登记实体时，名称按原值给。\n  其余命令的输出也不受此设置影响。\n\n");
     out
 }
 

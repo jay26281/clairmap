@@ -300,7 +300,7 @@ fn recovery_hint(out: &mut String, shown: &EntityShow) {
         out.push_str("  接回的办法（重新登记的是新的一个，以前的确认、合并、别名要重新做）：\n");
     }
     for next in steps {
-        super::registered::step(out, next, "    ");
+        super::registered::step(out, next, "    ", shown.recovery_project.as_deref());
     }
 }
 

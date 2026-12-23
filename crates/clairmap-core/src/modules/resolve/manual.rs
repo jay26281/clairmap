@@ -33,6 +33,7 @@ use super::store;
 use crate::infra::crypto::keystore::{ClientIdentity, derive::hex_encode};
 use crate::infra::db::{DbError, Query, parse_enum};
 use crate::infra::ids::{HmacIds, is_uuid_v7, uuid_v7_at};
+use crate::infra::jobs::TaskState;
 use crate::modules::extract::{self, GraphMention};
 use crate::modules::{ingest, parse};
 
@@ -1076,7 +1077,11 @@ fn current_group(
     let snapshot = with_manual_selections(view, ids, replay, doc, |locks| {
         extract::arbitrate_document(view, doc, ids, locks)
     })??
-    .ok_or(Error::Conflict)?;
+    // 仲裁没有结果：这份资料的图谱没跟上，或者跟不上。具体等哪一步由写入口补上。
+    .ok_or_else(|| Error::Unsettled {
+        document: doc.clone(),
+        needs: None,
+    })?;
     let mut current = mentions(view, doc)?;
     if !current.iter().any(|row| row.id == m.id) {
         return Err(Error::Conflict);
@@ -1470,9 +1475,14 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                 return Err(Error::Usage);
             }
             // 旧一代在新一代提交之前照常可用，这时登记的人会在提交时马上失效，用户看过的名单里也没有他。
-            if parse::reparse_pending(view, &fact.document_id)? {
+            if let Some(state) = parse::reparse_pending(view, &fact.document_id)? {
                 return Err(Error::Unsettled {
                     document: fact.document_id,
+                    needs: match state {
+                        TaskState::Blocked => Some("password"),
+                        TaskState::Held => Some("resume"),
+                        _ => None,
+                    },
                 });
             }
             let (generation, group) = current_group(view, ids, replay, &fact)?;

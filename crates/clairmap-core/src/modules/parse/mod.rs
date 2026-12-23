@@ -1258,17 +1258,22 @@ pub(crate) fn current_ir(view: &Query<'_>, document_id: &str) -> Result<Option<I
 }
 
 /// 这份资料有比当前更新的一代在等着解析（排队、解析中、等口令、暂缓）。旧一代在它提交之前照常可用，提交时才换掉。
-pub(crate) fn reparse_pending(view: &Query<'_>, document_id: &str) -> Result<bool, SqlError> {
+pub(crate) fn reparse_pending(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<TaskState>, SqlError> {
     let Some(current) = current_ir(view, document_id)? else {
-        return Ok(false);
+        return Ok(None);
     };
-    Ok(jobs::latest_task(view, document_id)?.is_some_and(|task| {
-        task.generation > current.generation
-            && matches!(
-                task.state,
-                TaskState::Queued | TaskState::Running | TaskState::Blocked | TaskState::Held
-            )
-    }))
+    Ok(jobs::latest_task(view, document_id)?
+        .filter(|task| {
+            task.generation > current.generation
+                && matches!(
+                    task.state,
+                    TaskState::Queued | TaskState::Running | TaskState::Blocked | TaskState::Held
+                )
+        })
+        .map(|task| task.state))
 }
 
 /// 当前一代里的这个块是不是文字识别读出来的。

@@ -1157,12 +1157,16 @@ fn fill_registered(
     let Some(read_as) = read_as else {
         return Ok(());
     };
-    let ocr_enabled = super::parse::ocr_config(engine, runtime).enabled;
+    let ocr = super::parse::ocr_ready(
+        super::parse::ocr_config(engine, runtime).enabled,
+        &runtime.locations,
+        true,
+    );
     let held = session
         .db
         .read(|view| {
             let documents = ingest::waiting_consent(view, &report.batch.batch_id, read_as)?;
-            super::registered::import_hold(view, &documents, read_as, ocr_enabled)
+            super::registered::preview(view, &documents, Some(read_as), ocr)
         })
         .map_err(|error| ingest_error(error.into()))?;
     if held.is_none() {
@@ -1173,7 +1177,7 @@ fn fill_registered(
         .pipeline
         .as_mut()
         .and_then(|run| run.registered_loss.take());
-    let mut loss = super::registered::with_hold(lost, held);
+    let mut loss = super::registered::with_hold(lost, held, &session.id);
     if let Some(loss) = &mut loss {
         super::registered::redact(engine, loss);
     }

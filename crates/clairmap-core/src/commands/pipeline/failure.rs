@@ -277,7 +277,11 @@ pub(super) fn retry(
     if matches!(segment, PipelineSegment::Index | PipelineSegment::Risk) {
         spec = spec.detail(AuditDetail::new().label("mode", "retry_failed"));
     }
-    let ocr_enabled = super::parse::ocr_config(engine, &runtime).enabled;
+    let ocr = super::parse::ocr_ready(
+        super::parse::ocr_config(engine, &runtime).enabled,
+        &runtime.locations,
+        true,
+    );
     let mut held = None;
     let requeued = session
         .db
@@ -306,7 +310,7 @@ pub(super) fn retry(
                     _ => false,
                 });
             }
-            held = gate.hold(&tx.query_view(), ocr_enabled)?;
+            held = gate.hold(&tx.query_view(), ocr, super::super::registered::Batch::None)?;
             let mut detail = AuditDetail::new().count("requeued", changed);
             if matches!(segment, PipelineSegment::Index | PipelineSegment::Risk) {
                 detail = detail.label("mode", "retry_failed");
@@ -316,7 +320,7 @@ pub(super) fn retry(
         })
         .map_err(|e| db_error(e.into()))?;
     let error = held.as_ref().map(super::super::registered::partial);
-    let mut registered_loss = super::super::registered::with_hold(None, held);
+    let mut registered_loss = super::super::registered::with_hold(None, held, &session.id);
     if let Some(loss) = &mut registered_loss {
         super::super::registered::redact(engine, loss);
     }

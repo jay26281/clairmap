@@ -1042,6 +1042,13 @@
       },
       "type": "array"
     },
+    "recovery_project": {
+      "description": "所在项目的 ID，`recovery` 里的命令带上它；`recovery` 为空时省略。",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "requested_id": {
       "description": "由旧 ID 或并入的 ID 跳转时，保留调用者提供的实体 ID。",
       "type": [

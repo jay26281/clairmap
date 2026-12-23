@@ -323,6 +323,28 @@ pub(crate) struct DecisionNotices {
     pub(crate) superseded: Option<String>,
 }
 
+/// 图谱还没跟上这份资料：写明等的是哪一步，不一律叫人推进流水线。
+fn unsettled(view: &Query<'_>, document: &str, ruleset: &str) -> EntityDecisionError {
+    match maintenance::unsettled_need(view, document, ruleset) {
+        Ok(needs) => EntityDecisionError::Unsettled {
+            document: document.to_owned(),
+            needs,
+        },
+        Err(error) => error.into(),
+    }
+}
+
+/// 只知道资料没跟上的，补上等的是哪一步。
+fn named(view: &Query<'_>, error: EntityDecisionError, ruleset: &str) -> EntityDecisionError {
+    match error {
+        EntityDecisionError::Unsettled {
+            document,
+            needs: None,
+        } => unsettled(view, &document, ruleset),
+        error => error,
+    }
+}
+
 /// 调用方在项目生命周期锁内打开写会话；决定、派生与审计在一笔事务提交。
 pub(crate) fn apply_entity_decision(
     session: &ProjectSession,
@@ -344,11 +366,11 @@ pub(crate) fn apply_entity_decision(
                 let prior = resolve::load_replay(&view, &session.id, key, &[])?;
                 let ruleset = super::rule_version::current(global, &view)?.unwrap_or_default();
                 let mut identities = Vec::new();
-                for doc in resolve::decision_documents(&view, &ids, &intent, &prior, current)? {
+                for doc in resolve::decision_documents(&view, &ids, &intent, &prior, current)
+                    .map_err(|error| named(&view, error, &ruleset))?
+                {
                     let generation = maintenance::document_current(&view, &doc, &ruleset)?
-                        .ok_or_else(|| EntityDecisionError::Unsettled {
-                            document: doc.clone(),
-                        })?;
+                        .map_or_else(|| Err(unsettled(&view, &doc, &ruleset)), Ok)?;
                     identities.extend(document_identities(&view, &ids, &prior, &doc, generation)?);
                 }
                 let before = if identities.is_empty() {
@@ -357,7 +379,8 @@ pub(crate) fn apply_entity_decision(
                     resolve::load_replay(&view, &session.id, key, &identities)?
                 };
                 let prepared =
-                    resolve::prepare(&view, &ids, intent, &before, tx.hlc().wall_ms, current)?;
+                    resolve::prepare(&view, &ids, intent, &before, tx.hlc().wall_ms, current)
+                        .map_err(|error| named(&view, error, &ruleset))?;
                 let mut docs = Vec::new();
                 for doc in &prepared.affected_documents {
                     if let Some(generation) = maintenance::document_current(&view, doc, &ruleset)? {
@@ -368,9 +391,7 @@ pub(crate) fn apply_entity_decision(
                     if matches!(op, EntityDecisionOperation::ClearCandidateSelection) {
                         continue;
                     }
-                    return Err(EntityDecisionError::Unsettled {
-                        document: doc.clone(),
-                    });
+                    return Err(unsettled(&view, doc, &ruleset));
                 }
                 let decision = resolve::append_local(tx, key, Source::Human, prepared.payload)
                     .map_err(resolve::decision_error)?;

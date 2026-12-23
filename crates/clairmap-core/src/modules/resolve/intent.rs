@@ -66,6 +66,9 @@ pub(crate) enum EntityDecisionError {
     /// 资料还在解析、重抽或等图谱更新，证据可能马上要变。
     Unsettled {
         document: String,
+        /// 等着人做一步才会继续：`password`（填口令）、`resume`（放回暂缓的）、`retry_extract`（重试失败的抽取）、
+        /// `reextract`（按现在的规则重抽）、`incomplete`（资料没有完整读进来或图谱放不下，更新不了）。推进流水线就行的为空。
+        needs: Option<&'static str>,
     },
     Integrity,
     Budget,
@@ -220,6 +223,12 @@ impl fmt::Display for EntityDecisionError {
             }
             Self::MentionGone { .. } => {
                 "这条提及已经不在了：资料重新解析或重抽之后，它换了编号，或原文里已经没有。到这份资料的提及清单里找现在的编号"
+            }
+            Self::Unsettled {
+                needs: Some("incomplete"),
+                ..
+            } => {
+                "这份资料没有完整读进来，或者图谱放不下，图谱更新不了，所以现在不能在上面做决定，没有记录"
             }
             Self::Unsettled { .. } => {
                 "这份资料还在等重新解析、重抽或更新图谱，现在的决定可能马上失效，所以没有记录。先让它处理完，再重试"

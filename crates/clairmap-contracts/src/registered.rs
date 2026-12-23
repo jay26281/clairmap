@@ -21,6 +21,9 @@ pub struct RegisteredLoss {
     /// 没有列出的实体数。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted: u64,
+    /// 所在项目的 ID：接回与确认的命令都带上它，不靠“当前项目”。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// 没有重新解析、等用户确认的资料；没有则省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<RegisteredHold>,
@@ -36,13 +39,16 @@ pub struct RegisteredHold {
     pub documents: u64,
     /// 这些资料一共会影响的实体数（跨资料的同一个只算一次）。
     pub entities: u64,
+    /// 这些资料一起做，会整个失效的实体数。各份名单里的影响按只做那一份算，两样可以不同。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub retired: u64,
     /// 其中的前若干份。
     pub items: Vec<HeldDocument>,
     /// 没有列出的资料数。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted: u64,
-    /// 这份名单的代号。带着它确认只对这份名单有效：之后有人新登记或名单有变，会重新列出来再问。
-    /// 不能代人确认的入口不给。
+    /// 整张名单一起做的代号。带着它确认只对这份名单有效：之后有人新登记、名单或影响程度有变，会重新列出来再问。
+    /// 只能逐份做的（多于一份，又没有一条命令正好做这几份）与不能代人确认的入口不给。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(pattern(r"^[0-9a-f]{16}$"))]
     pub confirmation: Option<String>,
@@ -55,6 +61,8 @@ pub struct RegisteredHold {
 pub enum HoldReason {
     /// 会让人工登记的实体失效。
     RegisteredEntities,
+    /// 会让人工登记的实体失效，而要补做的文字识别没有可用的模型：做了也认不出字，不给确认。
+    OcrUnavailable,
 }
 
 /// 一份留下的资料，以及它一旦重新解析会影响的实体。
@@ -72,6 +80,11 @@ pub struct HeldDocument {
     pub read_as: Option<crate::ingest::ReadAs>,
     /// 会受影响的实体，前若干个。
     pub entities: Vec<RegisteredImpact>,
+    /// 只做这一份的代号（`doc reparse --registered-confirmation`）。做完别的一份、影响程度变了，它就作废。
+    /// 现在不能确认的与不能代人确认的入口不给。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(pattern(r"^[0-9a-f]{16}$"))]
+    pub confirmation: Option<String>,
     /// 没有列出的实体数。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted: u64,
@@ -89,11 +102,14 @@ pub struct RegisteredImpact {
     pub name: Option<String>,
     /// 人工状态。
     pub state: Status,
-    /// 整个失效，还是只少了这几份资料的证据。
+    /// 整个失效，还是只少了这几份资料的证据。事前的名单里按只做这一份算。
     pub impact: ImpactKind,
+    /// 和名单里其余资料一起做时的影响；与只做这一份相同则省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub together: Option<ImpactKind>,
     /// 失去证据的资料。
     pub documents: Vec<String>,
-    /// 证据是文字识别读出来的，而识别现在关着：重新解析后那处字会不在。
+    /// 证据是文字识别读出来的，而识别现在关着或没有模型：重新解析后那处字会不在。
     #[serde(default, skip_serializing_if = "crate::common::is_false")]
     pub needs_ocr: bool,
     /// 怎么接回来，每处登记一条；事前的名单里为空。
@@ -186,6 +202,7 @@ mod tests {
             name: Some("林知遥".into()),
             state: Status::Confirmed,
             impact: ImpactKind::Retired,
+            together: None,
             documents: Vec::new(),
             needs_ocr: false,
             next: Vec::new(),
@@ -195,6 +212,7 @@ mod tests {
             name: Some("值班表".into()),
             read_as: None,
             entities: vec![impact],
+            confirmation: None,
             omitted: 0,
         };
         let text = format!("{held:?}");

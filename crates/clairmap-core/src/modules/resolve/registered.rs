@@ -25,6 +25,8 @@ pub(crate) struct RegisteredSupport {
     /// 它现在归的实体（合并、拆分之后）。
     pub(crate) entity: String,
     mention: String,
+    /// 登记时证据所在的代次。
+    generation: i64,
 }
 
 /// 受影响的一个实体；同一次操作里跨几份资料的只算一个。
@@ -41,7 +43,7 @@ pub(crate) struct Impact {
 }
 
 /// 从登记的决定出发，不扫全项目的提及：后台状态每隔几秒就查一次。
-const LIVE: &str = "SELECT s.document_id,s.basis_entity_id,s.effective_entity_id,s.mention_id \
+const LIVE: &str = "SELECT s.document_id,s.basis_entity_id,s.effective_entity_id,s.mention_id,s.evidence_generation \
      FROM ers_decision d CROSS JOIN ers_entity_mention s ON s.basis_entity_id=d.target_entity_id \
      WHERE d.kind='create_soft' AND s.deleted=0 AND s.effective_entity_id IS NOT NULL";
 
@@ -51,6 +53,7 @@ fn support(row: &crate::infra::db::Row<'_>) -> Result<RegisteredSupport, SqlErro
         basis: row.get_text(1)?,
         entity: row.get_text(2)?,
         mention: row.get_text(3)?,
+        generation: row.get_i64(4)?,
     })
 }
 
@@ -77,10 +80,38 @@ pub(crate) fn has_registrations(view: &Query<'_>, document: &str) -> Result<bool
     )? != 0)
 }
 
-/// `lost` 这些登记没了以后，各实体是整个失效还是只少几份证据。`lost` 可以还活着（事前估计），也可以已经没了。
+/// 眼下还在、但已经定下要没的登记：资料有更新的一代在等着，或新一代已提交、图谱还没跟上。
+/// 事前估计另一份资料时，它们不能再算“还有别的证据”。
+pub(crate) fn already_going<'a>(
+    view: &Query<'_>,
+    live: impl IntoIterator<Item = &'a RegisteredSupport>,
+) -> Result<BTreeSet<RegisteredSupport>, SqlError> {
+    let mut documents = BTreeMap::<&str, Option<i64>>::new();
+    let mut out = BTreeSet::new();
+    for support in live {
+        let document = support.document.as_str();
+        if !documents.contains_key(document) {
+            // `None`：整份都要换掉。
+            let current = if parse::reparse_pending(view, document)?.is_some() {
+                None
+            } else {
+                Some(parse::current_ir(view, document)?.map_or(0, |head| head.generation.into()))
+            };
+            documents.insert(document, current);
+        }
+        if documents[document].is_none_or(|current| support.generation < current) {
+            out.insert(support.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// `lost` 这些登记没了以后，各实体是整个失效还是只少几份证据。`lost` 可以还活着（事前估计），也可以已经没了；
+/// `going` 是别处已经定下要没的，只影响程度，不列进来。
 pub(crate) fn impacts(
     view: &Query<'_>,
     lost: &BTreeSet<RegisteredSupport>,
+    going: &BTreeSet<RegisteredSupport>,
 ) -> Result<Vec<Impact>, SqlError> {
     let mut grouped = BTreeMap::<String, Vec<&RegisteredSupport>>::new();
     for support in lost {
@@ -98,6 +129,8 @@ pub(crate) fn impacts(
     for (entity, supports) in grouped {
         let gone: BTreeSet<_> = supports
             .iter()
+            .copied()
+            .chain(going)
             .map(|s| (s.basis.as_str(), s.document.as_str()))
             .collect();
         let survives = view
@@ -138,10 +171,10 @@ pub(crate) fn impacts(
     Ok(out)
 }
 
-/// 一个已经没有活证据的实体由哪几处人工登记组成；还有活证据的为空。
+/// 一个已经没有活证据的实体由哪几处人工登记（含拆分出来的一方）组成；还有活证据的为空。
 fn retired_registrations(view: &Query<'_>, entity: &str) -> Result<Vec<String>, SqlError> {
     view.query_all(
-        "SELECT id FROM ers_entity WHERE canonical_id=?1 AND identity_kind='manual_soft' \
+        "SELECT id FROM ers_entity WHERE canonical_id=?1 AND identity_kind IN ('manual_soft','manual_partition') \
          AND NOT EXISTS(SELECT 1 FROM ers_entity_mention WHERE effective_entity_id=?1 AND deleted=0) \
          ORDER BY id LIMIT 50",
         &[entity.into()],

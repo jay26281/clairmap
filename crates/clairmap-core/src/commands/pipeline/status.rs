@@ -10,6 +10,8 @@ use clairmap_contracts::parse_cmd::ReasonCount;
 use clairmap_contracts::pipeline::*;
 use clairmap_contracts::search::IndexState;
 
+use crate::commands::registered::OcrReady;
+
 use super::{
     CommandError, Engine, IMPLEMENTED_SEGMENTS, ProjectState, Query, SqlError, db_error, enabled,
     ext, graph, jobs, kinds, rsk, sch, search, table,
@@ -39,6 +41,7 @@ pub(super) fn describe(
     archived: bool,
     worker: bool,
     model: Result<&str, WaitCondition>,
+    ocr: OcrReady,
 ) -> Result<Snapshot, SqlError> {
     let stale = stale_documents(view, global, archived)?;
     // 归档项目不推进图谱与风险，不提。
@@ -121,7 +124,13 @@ pub(super) fn describe(
                             .done
                             .checked_sub(held)
                             .ok_or_else(|| SqlError::row_shape(0))?;
-                        wait(&mut row, WaitCondition::RegisteredEntities, held);
+                        // 识别做不了的时候没有要确认的，不催用户去点一个做不了的事。
+                        let condition = match ocr {
+                            OcrReady::Ready => WaitCondition::RegisteredEntities,
+                            OcrReady::Disabled => WaitCondition::RegisteredOcrDisabled,
+                            OcrReady::NoModel => WaitCondition::RegisteredOcrUnavailable,
+                        };
+                        wait(&mut row, condition, held);
                     }
                 }
                 if segment == PipelineSegment::Extract {
@@ -294,6 +303,7 @@ pub(super) fn snapshot(
         Some(&target.config),
     )
     .map_err(|_| CommandError::usage("无法读取流水线配置"))?;
+    let ocr = crate::commands::parse::ocr_ready(local.config.ocr.enabled, &target.locations, false);
     let mut result = target
         .registry
         .read(|global| {
@@ -306,6 +316,7 @@ pub(super) fn snapshot(
                     archived,
                     worker_available(),
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
+                    ocr,
                 )
             }))
         })

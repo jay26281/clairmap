@@ -534,6 +534,7 @@ fn show(engine: &Engine, p: EntityShowParams) -> Result<Reply<EntityShow>, Comma
                     step.action != clairmap_contracts::registered::RecoveryAction::Reextract
                 });
                 item.recovery = steps;
+                item.recovery_project = Some(project.clone());
             }
             Ok(Some((Ok(item), next)))
         },
@@ -690,8 +691,13 @@ pub(super) fn decision_error(error: EntityDecisionError) -> CommandError {
         EntityDecisionError::MentionGone { document } => {
             advice("entity.mention_gone").with_param("document_id", document.as_str())
         }
-        EntityDecisionError::Unsettled { document } => {
-            advice("entity.document_unsettled").with_param("document_id", document.as_str())
+        EntityDecisionError::Unsettled { document, needs } => {
+            let advice =
+                advice("entity.document_unsettled").with_param("document_id", document.as_str());
+            match needs {
+                Some(needs) => advice.with_param("needs", *needs),
+                None => advice,
+            }
         }
         _ => return out,
     };

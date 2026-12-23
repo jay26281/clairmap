@@ -3,7 +3,8 @@
 use std::fmt::Write;
 
 use clairmap_contracts::registered::{
-    ImpactKind, RecoveryAction, RegisteredHold, RegisteredImpact, RegisteredLoss, RegisteredNext,
+    HoldReason, ImpactKind, RecoveryAction, RegisteredHold, RegisteredImpact, RegisteredLoss,
+    RegisteredNext,
 };
 use clairmap_core::text::safe_display;
 use serde_json::Value;
@@ -20,9 +21,12 @@ pub(super) fn of(data: &Value) -> Option<RegisteredLoss> {
     .find_map(|value| serde_json::from_value(value.clone()).ok())
 }
 
-/// 结果里写明的项目 ID；没有写的命令沿用当前项目。
-pub(super) fn project(data: &Value) -> Option<&str> {
-    data.pointer("/read_as/project").and_then(Value::as_str)
+/// `doc reparse --list-registered` 什么都没列出来。没做成的（正在解析）写有任务状态，不算。
+pub(super) fn nothing_affected(data: &Value) -> bool {
+    of(data).is_none()
+        && data.get("op_id").and_then(Value::as_str) == Some("")
+        && data.pointer("/read_as/registered") == Some(&Value::Bool(false))
+        && data.pointer("/read_as/state").is_none_or(Value::is_null)
 }
 
 /// 只有留着没做的那一部分。
@@ -31,12 +35,11 @@ pub(super) fn only_held(data: &Value) -> bool {
         && data.get("op_id").and_then(Value::as_str) == Some("")
 }
 
-/// `project` 是结果里写明的项目；有就带进要照抄的命令。
-pub(super) fn text(loss: &RegisteredLoss, project: Option<&str>) -> String {
+pub(super) fn text(loss: &RegisteredLoss) -> String {
     let mut out = String::new();
     done(&mut out, loss);
     if let Some(held) = &loss.held {
-        hold(&mut out, held, project);
+        hold(&mut out, held, loss.project.as_deref());
     }
     out
 }
@@ -57,6 +60,7 @@ fn done(out: &mut String, loss: &RegisteredLoss) {
     if loss.total == 0 {
         return;
     }
+    let project = project_option(loss.project.as_deref());
     let groups = [
         (
             ImpactKind::Retired,
@@ -76,7 +80,7 @@ fn done(out: &mut String, loss: &RegisteredLoss) {
         for impact in rows {
             let _ = writeln!(out, "  {}", person(impact));
             for next in &impact.next {
-                step(out, next, "    ");
+                step(out, next, "    ", loss.project.as_deref());
             }
             if kind == ImpactKind::Partial
                 && impact
@@ -86,7 +90,7 @@ fn done(out: &mut String, loss: &RegisteredLoss) {
             {
                 let _ = writeln!(
                     out,
-                    "    登记之后并回来：clairmap entity merge {} <新登记的实体 ID>",
+                    "    登记之后并回来：clairmap entity merge {} <新登记的实体 ID>{project}",
                     safe_display(&impact.entity_id)
                 );
             }
@@ -95,14 +99,15 @@ fn done(out: &mut String, loss: &RegisteredLoss) {
     if loss.omitted > 0 {
         let _ = writeln!(
             out,
-            "  另有 {} 个没有列出：clairmap entity list --include-retired",
+            "  另有 {} 个没有列出：clairmap entity list --include-retired{project}",
             loss.omitted
         );
     }
 }
 
 /// 接回一处登记的说明与能照抄的命令；`entity show` 也用。
-pub(super) fn step(out: &mut String, next: &RegisteredNext, indent: &str) {
+pub(super) fn step(out: &mut String, next: &RegisteredNext, indent: &str, project: Option<&str>) {
+    let project = project_option(project);
     let document = next
         .document_id
         .as_deref()
@@ -111,11 +116,11 @@ pub(super) fn step(out: &mut String, next: &RegisteredNext, indent: &str) {
     let _ = match (next.action, &next.mention_id) {
         (RecoveryAction::Reextract, _) => writeln!(
             out,
-            "{indent}内容没改过，重抽就能连同以前的决定找回：clairmap extract run --doc {document}"
+            "{indent}内容没改过，重抽就能连同以前的决定找回：clairmap extract run --doc {document}{project}"
         ),
         (RecoveryAction::Register, Some(mention)) => writeln!(
             out,
-            "{indent}{}重新登记：clairmap entity create {}",
+            "{indent}{}重新登记：clairmap entity create {}{project}",
             if next.moved {
                 "这一处换了编号，按同样的文字找到了现在的（登记前请核对），"
             } else {
@@ -125,14 +130,14 @@ pub(super) fn step(out: &mut String, next: &RegisteredNext, indent: &str) {
         ),
         (RecoveryAction::Unrecognized, _) => writeln!(
             out,
-            "{indent}那处的字还在，只是现在没有认出来（规则、词典或模型的结果变了）。恢复原来的规则、词典或模型再重抽，它会自己回来，以前的决定也还在：clairmap extract run --doc {document}"
+            "{indent}那处的字还在，只是现在没有认出来（规则、词典或模型的结果变了）。恢复原来的规则、词典或模型再重抽，它会自己回来，以前的决定也还在：clairmap extract run --doc {document}{project}"
         ),
         (RecoveryAction::EnableOcr, _) => writeln!(
             out,
             "{indent}字是文字识别读出来的，资料 {document} 这次没有做识别。先打开并补做，再到清单里找到它登记：\n\
              {indent}  clairmap config set ocr.enabled true\n\
-             {indent}  clairmap parse run --ocr-pending\n\
-             {indent}  clairmap mention list --doc {document}"
+             {indent}  clairmap parse run --ocr-pending{project}\n\
+             {indent}  clairmap mention list --doc {document}{project}"
         ),
         (RecoveryAction::Automatic, _) => {
             writeln!(out, "{indent}资料里再次认出时会自己回来，以前的决定也还在")
@@ -142,18 +147,25 @@ pub(super) fn step(out: &mut String, next: &RegisteredNext, indent: &str) {
         }
         _ => writeln!(
             out,
-            "{indent}对不上现在是哪一处。到清单里找到它，再用 clairmap entity create <提及 ID> 登记：clairmap mention list --doc {document}\n\
+            "{indent}对不上现在是哪一处。到清单里找到它，再用 clairmap entity create <提及 ID>{project} 登记：clairmap mention list --doc {document}{project}\n\
              {indent}  由模型认出的名字，要等模型重新分析完才会出现在清单里"
         ),
     };
 }
 
+/// 要照抄的命令里的 ` --project <ID>`。
+fn project_option(project: Option<&str>) -> String {
+    project.map_or_else(String::new, |id| format!(" --project {}", safe_display(id)))
+}
+
 fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
-    if held.documents > 1 {
+    let project = project_option(project);
+    let many = held.documents > 1;
+    if many {
         let _ = writeln!(
             out,
-            "留着没有重新解析的资料 {} 份，一共会影响 {} 个人工登记的实体：",
-            held.documents, held.entities
+            "留着没有重新解析的资料 {} 份，一共会影响 {} 个人工登记的实体；全部一起做，其中 {} 个会整个失效。下面每份按只做这一份写：",
+            held.documents, held.entities, held.retired
         );
     }
     let mut unread = false;
@@ -174,12 +186,15 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
                 out,
                 "  {}：{}{}",
                 person(impact),
-                match impact.impact {
-                    ImpactKind::Retired => "整个失效",
-                    ImpactKind::Partial => "还在，但少掉这份资料的证据",
+                match (impact.impact, impact.together) {
+                    (ImpactKind::Retired, _) => "整个失效",
+                    (ImpactKind::Partial, Some(ImpactKind::Retired)) => {
+                        "只做这一份还在，但少掉这份资料的证据；和名单里其余的一起做会整个失效"
+                    }
+                    (ImpactKind::Partial, _) => "还在，但少掉这份资料的证据",
                 },
                 if impact.needs_ocr {
-                    "；这处字是文字识别读出来的，识别现在关着，重新解析后就没有这处字了"
+                    "；这处字是文字识别读出来的，识别现在关着或没有模型，重新解析后就没有这处字了"
                 } else {
                     ""
                 }
@@ -188,37 +203,52 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
         if item.omitted > 0 {
             let _ = writeln!(out, "  另有 {} 个没有列出", item.omitted);
         }
-        let _ = writeln!(
-            out,
-            "  仍要重新解析这一份：clairmap doc reparse {}{} --invalidate-registered{}",
-            safe_display(&item.document_id),
-            item.read_as
-                .map(|value| format!(" --read-as {}", value.as_str()))
-                .unwrap_or_default(),
-            project
-                .map(|id| format!(" --project {}", safe_display(id)))
-                .unwrap_or_default()
-        );
+        if let Some(code) = &item.confirmation {
+            let _ = writeln!(
+                out,
+                "  仍要重新解析这一份：clairmap doc reparse {}{} --registered-confirmation {}{project}",
+                safe_display(&item.document_id),
+                item.read_as
+                    .map(|value| format!(" --read-as {}", value.as_str()))
+                    .unwrap_or_default(),
+                safe_display(code),
+            );
+        }
     }
     if held.omitted > 0 {
         let _ = writeln!(out, "  另有 {} 份资料没有列出", held.omitted);
+    }
+    if held.reason == HoldReason::OcrUnavailable {
+        let _ = writeln!(
+            out,
+            "没有可用的文字识别模型：做了也认不出字，登记会白白失效，所以不给确认。先装好模型（clairmap doctor 写明怎么装），再运行 clairmap parse run --ocr-pending{project}"
+        );
+        return;
+    }
+    if many {
+        out.push_str(
+            "做完一份，其余几份的影响可能跟着变：变了的，上面的命令会被拒绝并重新列出来。\n",
+        );
     }
     out.push_str(
         "失效的确认、合并、别名不会跟到重新登记的实体上；做完会逐个给出重新登记的命令，还在的那些登记后再合并回来。\n",
     );
     if unread {
-        out.push_str("先打开文字识别再做，字才会在：clairmap config set ocr.enabled true\n");
+        out.push_str("先让文字识别能用再做，字才会在：关着就运行 clairmap config set ocr.enabled true，没有模型就按 clairmap doctor 写的装好。\n");
     }
 }
 
-/// 批量补做时，整批一起确认的命令。
-pub(super) fn whole_batch(held: &RegisteredHold) -> Option<String> {
+/// 批量补做时，整批一起确认的命令。只有一份时用那一份自己的命令。
+pub(super) fn whole_batch(loss: &RegisteredLoss) -> Option<String> {
+    let held = loss.held.as_ref().filter(|held| held.documents > 1)?;
     let code = held.confirmation.as_deref()?;
     Some(format!(
-        "这 {} 份全部照做（{} 个实体受影响）：clairmap parse run --ocr-pending --invalidate-registered --registered-confirmation {}\n",
+        "这 {} 份全部照做（{} 个实体受影响，其中 {} 个整个失效）：clairmap parse run --ocr-pending --invalidate-registered --registered-confirmation {}{}\n",
         held.documents,
         held.entities,
-        safe_display(code)
+        held.retired,
+        safe_display(code),
+        project_option(loss.project.as_deref())
     ))
 }
 
@@ -228,6 +258,7 @@ mod tests {
 
     const ENTITY: &str = "ent_00000000000000000000000000000001";
     const DOC: &str = "doc_00000000000000000000000000000002";
+    const PROJECT: &str = "01a00000-0000-7000-8000-000000000001";
     const MENTION: &str = "men_00000000000000000000000000000003";
 
     // REQ: EXT-010
@@ -240,26 +271,54 @@ mod tests {
                 row("retired", json!([{"action":"register","document_id":DOC,"mention_id":MENTION}])),
                 row("partial", json!([{"action":"register","document_id":DOC,"mention_id":MENTION,"moved":true}])),
             ],
-            "held":{"reason":"registered_entities","documents":1,"entities":1,"confirmation":"0123456789abcdef",
-                "items":[{"document_id":DOC,"name":"值班表.csv","entities":[row("retired", json!([]))]}]}
+            "project":PROJECT,
+            "held":{"reason":"registered_entities","documents":2,"entities":1,"retired":1,"confirmation":"0123456789abcdef",
+                "items":[{"document_id":DOC,"name":"值班表.csv","confirmation":"fedcba9876543210","entities":[row("retired", json!([]))]}]}
         }))
         .unwrap();
-        let text = super::text(&loss, None);
+        let text = super::text(&loss);
         assert!(!text.contains('\u{202e}'), "{text}");
         for part in [
             "整个失效了的",
             "还在、但少了下面资料的证据的",
-            &format!("clairmap entity create {MENTION}"),
+            &format!("clairmap entity create {MENTION} --project {PROJECT}"),
             "换了编号",
-            &format!("clairmap entity merge {ENTITY}"),
-            &format!("clairmap doc reparse {DOC} --invalidate-registered"),
+            &format!("clairmap entity merge {ENTITY} <新登记的实体 ID> --project {PROJECT}"),
+            &format!(
+                "clairmap doc reparse {DOC} --registered-confirmation fedcba9876543210 --project {PROJECT}"
+            ),
         ] {
             assert!(text.contains(part), "缺 {part}：{text}");
         }
-        assert!(
-            super::whole_batch(loss.held.as_ref().unwrap())
-                .unwrap()
-                .contains("--registered-confirmation 0123456789abcdef")
+        assert!(super::whole_batch(&loss).unwrap().contains(&format!(
+            "--registered-confirmation 0123456789abcdef --project {PROJECT}"
+        )));
+    }
+    // REQ: EXT-010, PRS-009
+    #[test]
+    fn ext_010_commands_are_only_given_when_they_would_work() {
+        let held = |hold: serde_json::Value, item: serde_json::Value| {
+            let mut item = item;
+            item["document_id"] = json!(DOC);
+            item["entities"] = json!([]);
+            let mut hold = hold;
+            hold["documents"] = json!(2);
+            hold["entities"] = json!(2);
+            hold["items"] = json!([item]);
+            serde_json::from_value(json!({"total":0,"project":PROJECT,"held":hold})).unwrap()
+        };
+        // 重试失败的：只能逐份做，不给补做识别的整批命令。
+        let retry = held(
+            json!({"reason":"registered_entities"}),
+            json!({"confirmation":"fedcba9876543210"}),
         );
+        assert!(super::text(&retry).contains("--registered-confirmation fedcba9876543210"));
+        assert!(super::whole_batch(&retry).is_none());
+        // 没有模型：一条确认命令都不给，写明先做什么。
+        let blocked = held(json!({"reason":"ocr_unavailable"}), json!({}));
+        let text = super::text(&blocked);
+        assert!(!text.contains("--registered-confirmation"), "{text}");
+        assert!(text.contains("clairmap doctor"), "{text}");
+        assert!(super::whole_batch(&blocked).is_none());
     }
 }

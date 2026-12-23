@@ -290,3 +290,94 @@ fn ext_010_a_name_already_written_elsewhere_is_not_where_it_moved() {
     );
     assert_eq!(shown["recovery"][0]["moved"], true);
 }
+
+// xtask-allow(R1): 测试夹具要直接摆出任务的状态
+const NEWEST: &str = "FROM job_task WHERE kind='parse' ORDER BY generation DESC LIMIT 1"; // xtask-allow(R1): 同上
+
+/// 排一个更新的一代，直接置成 `state`：测试夹具不真的解析。
+fn new_generation(sheet: &Sheet, state: &str) {
+    write_tx(&sheet.project.session, |tx| {
+        // xtask-allow(R1): 建资料时排的那条置为做完，新排的一代才会是最新的
+        tx.execute("UPDATE job_task SET state='done'", &[])?;
+        crate::modules::parse::requeue_document(tx, &sheet.doc)?;
+        // xtask-allow(R1): 测试夹具要直接摆出任务的状态
+        let update =
+            format!("UPDATE job_task SET state=?1 WHERE task_id=(SELECT task_id {NEWEST})");
+        tx.execute(&update, &[state.into()])
+    });
+}
+
+fn newest_state(sheet: &Sheet) -> String {
+    write_tx(&sheet.project.session, |tx| {
+        tx.query_view()
+            .query_row(&format!("SELECT state {NEWEST}"), &[], |row| {
+                row.get_text(0)
+            })
+    })
+}
+
+/// 重试失败的一代成功后同样换掉还在用的旧一代：两条重试命令都先问，没有确认就不入队。
+#[test]
+fn ext_010_retrying_a_failed_reparse_asks_first() {
+    for (command, args) in [
+        ("parse.run", json!({"retry_failed":true,"until":"none"})),
+        ("pipeline.retry", json!({"segment":"parse","all":true})),
+    ] {
+        let sheet = Sheet::new(&NAMES[..2], false);
+        let id = sheet.register(NAMES[0]);
+        new_generation(&sheet, "failed");
+        // 旧的一代还在用，照常能登记。
+        let second = sheet.register(NAMES[1]);
+        let reply = sheet.engine.run_command(command, args).unwrap();
+        assert_eq!(
+            newest_state(&sheet),
+            "failed",
+            "{command} 没有得到确认就入队了"
+        );
+        assert_eq!(
+            reply.error.map(|error| error.code),
+            Some(ErrorCode::Partial),
+            "{command}"
+        );
+        let loss = &reply.data["registered_loss"];
+        assert_eq!(loss["held"]["entities"], 2, "{command}：{loss}");
+        assert!(loss["project"].is_string(), "{command}：{loss}");
+        assert!(loss["held"]["items"][0]["confirmation"].is_string());
+        assert_eq!(sheet.people(), [id, second].into());
+    }
+}
+
+/// 重新解析在等口令：推进流水线轮不到它，要说清先做哪一步。
+#[test]
+fn ext_010_registration_names_what_the_pending_reparse_waits_for() {
+    let sheet = Sheet::new(&NAMES[..1], false);
+    let mention = sheet.mention(NAMES[0], Source::Model).id;
+    for (state, needs) in [
+        ("queued", None),
+        ("blocked", Some("password")),
+        ("held", Some("resume")),
+    ] {
+        new_generation(&sheet, state);
+        let error = refused(&sheet, "entity.create", json!({"mention":mention}));
+        assert_eq!(advice_param(&error, "needs").as_deref(), needs, "{state}");
+    }
+}
+
+/// 拆分出来的一方失效之后，也要写明怎么接回。
+#[test]
+fn ers_005_retired_split_side_shows_how_to_register_again() {
+    let mut sheet = Sheet::new(&NAMES[..2], false);
+    let ids = [0, 1].map(|n| sheet.register(NAMES[n]));
+    let root = merge(&sheet, &ids[0], &ids[1]);
+    let side = split(&sheet, &root, &person_mentions(&sheet, NAMES[1]));
+    reparse(&mut sheet, 2, &NAMES[..2]);
+    let shown = sheet.show(&side);
+    assert_eq!(shown["entity"]["retired"], true);
+    assert_eq!(shown["entity"]["identity_kind"], "manual_partition");
+    assert_eq!(shown["recovery"][0]["action"], "register", "{shown}");
+    assert_eq!(
+        shown["recovery"][0]["mention_id"],
+        sheet.mention(NAMES[1], Source::Model).id
+    );
+    assert!(shown["recovery_project"].is_string());
+}

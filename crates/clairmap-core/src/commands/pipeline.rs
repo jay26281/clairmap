@@ -1154,6 +1154,11 @@ fn drive(
         .map_err(super::project::command_error)?
         == ProjectState::Archived;
     let model = configured_model(engine, runtime, session)?;
+    let ocr = super::parse::ocr_ready(
+        super::parse::ocr_config(engine, runtime).enabled,
+        &runtime.locations,
+        false,
+    );
     let end = runtime
         .global
         .read(|global| {
@@ -1165,6 +1170,7 @@ fn drive(
                     archived,
                     worker,
                     model.as_ref().map(|row| row.name()).map_err(|cond| *cond),
+                    ocr,
                 )
             }))
         })

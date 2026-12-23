@@ -592,14 +592,17 @@ pub(crate) fn text_for(command: &str, data: &Value, invocation: Invocation) -> S
     {
         text.push_str(&pipeline::summary(&summary));
     }
+    if command == "doc.reparse" && registered::nothing_affected(data) {
+        return "重新解析这份资料不影响人工登记的实体。什么都没有做。\n".to_owned();
+    }
     if let Some(loss) = registered::of(data) {
         if registered::only_held(data) {
             // 什么都没有解析，不写“解析完成”。
             text.clear();
         }
-        text.push_str(&registered::text(&loss, registered::project(data)));
+        text.push_str(&registered::text(&loss));
         if command == "parse.run"
-            && let Some(all) = loss.held.as_ref().and_then(registered::whole_batch)
+            && let Some(all) = registered::whole_batch(&loss)
         {
             text.push_str(&all);
         }
@@ -611,7 +614,7 @@ pub(crate) fn text_for(command: &str, data: &Value, invocation: Invocation) -> S
 pub(crate) fn registered_question(data: &Value) -> Option<(String, String)> {
     let loss = registered::of(data)?;
     let code = loss.held.as_ref()?.confirmation.clone()?;
-    Some((registered::text(&loss, registered::project(data)), code))
+    Some((registered::text(&loss), code))
 }
 
 /// 版本：`detailed` 时附各契约的主版本。

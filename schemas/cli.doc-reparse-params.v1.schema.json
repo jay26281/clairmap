@@ -69,6 +69,10 @@
       "description": "会让人工登记的实体失效的也重新解析。缺省不做：先列出会失效的实体，等确认。",
       "type": "boolean"
     },
+    "list_registered": {
+      "description": "只列出重新解析会影响哪些人工登记的实体（`registered_loss.held`），什么都不做。界面做完一份之后用它刷新其余几份的名单。",
+      "type": "boolean"
+    },
     "project": {
       "default": null,
       "description": "命令级项目覆盖；缺省为当前项目。",

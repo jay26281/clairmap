@@ -248,6 +248,36 @@ pub(super) fn document_current(
     )
 }
 
+/// 图谱没跟上时要人做的那一步（[`EntityDecisionError::Unsettled`] 的 `needs`）；推进流水线就行的为空。
+///
+/// [`EntityDecisionError::Unsettled`]: crate::modules::resolve::EntityDecisionError::Unsettled
+pub(super) fn unsettled_need(
+    view: &Query<'_>,
+    doc: &str,
+    fp: &str,
+) -> Result<Option<&'static str>, SqlError> {
+    use ProjectionReason::{BudgetExceeded, Failed, PartialParse, StaleInput, TruncatedExtraction};
+    // 有新的一代在排着，处理完它就好，不看旧的一代。
+    if parse::reparse_pending(view, doc)?.is_some() {
+        return Ok(None);
+    }
+    let observed = observe(view, doc, Some(fp))?;
+    Ok(match observed.blocked {
+        Some(PartialParse | TruncatedExtraction | BudgetExceeded) => Some("incomplete"),
+        Some(Failed) => Some("retry_extract"),
+        Some(StaleInput) if observed.input.latest_done => Some("reextract"),
+        // 抽取都齐了，图谱放不下、更新失败过：再推进也一样。
+        None if view.query_i64(
+            &format!("SELECT EXISTS(SELECT 1 FROM grf_doc_projection WHERE document_id=?1 AND state='pending' AND reason IN ({FAILED_PROJECTION}))"),
+            &[doc.into()],
+        )? != 0 =>
+        {
+            Some("incomplete")
+        }
+        _ => None,
+    })
+}
+
 /// 同一已发布代次的解析质量不会原地改写；定位已核对成功任务，不重复展开处理链与格式统计。
 pub(super) fn published_for_read(
     view: &Query<'_>,

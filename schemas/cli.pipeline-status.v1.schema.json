@@ -411,6 +411,16 @@
           "const": "registered_entities",
           "description": "还没补做文字识别：重新解析会让这些资料上人工登记的实体失效，等用户逐份确认（`doc reparse`）。",
           "type": "string"
+        },
+        {
+          "const": "registered_ocr_disabled",
+          "description": "同上，但文字识别关着：现在没有要确认的，打开识别以后才需要。",
+          "type": "string"
+        },
+        {
+          "const": "registered_ocr_unavailable",
+          "description": "同上，但没有可用的识别模型：现在没有要确认的，装好模型以后才需要。",
+          "type": "string"
         }
       ]
     },

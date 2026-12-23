@@ -148,6 +148,10 @@ pub enum WaitCondition {
     LlmPaused,
     /// 还没补做文字识别：重新解析会让这些资料上人工登记的实体失效，等用户逐份确认（`doc reparse`）。
     RegisteredEntities,
+    /// 同上，但文字识别关着：现在没有要确认的，打开识别以后才需要。
+    RegisteredOcrDisabled,
+    /// 同上，但没有可用的识别模型：现在没有要确认的，装好模型以后才需要。
+    RegisteredOcrUnavailable,
 }
 
 /// 索引目标的失败原因（ADR-0052 D175 第 2 点；索引新补记原因）。数据库忙与锁等待不是失败，项留在待办里。

@@ -75,7 +75,17 @@ fn decision_step(advice: &CommandAdvice, message: &str, project: &str) -> String
         "entity.already_registered" => {
             id("entity_id", "ent_").map(|id| format!("clairmap entity show {id}"))
         }
-        "entity.document_unsettled" => Some("clairmap pipeline run".to_owned()),
+        // 等口令、暂缓的，推进流水线轮不到它。
+        "entity.document_unsettled" => {
+            match (advice.params.get("needs").and_then(Value::as_str), document) {
+                (Some("password"), _) => Some("clairmap password add".to_owned()),
+                (Some("resume"), _) => Some("clairmap parse run --resume-held".to_owned()),
+                (Some("retry_extract"), _) => Some("clairmap extract run --retry-failed".to_owned()),
+                (Some("reextract"), Some(id)) => Some(format!("clairmap extract run --doc {id}")),
+                (Some("incomplete"), Some(id)) => Some(format!("clairmap doc show {id}")),
+                _ => Some("clairmap pipeline run".to_owned()),
+            }
+        }
         "entity.mention_gone" => document.map(|id| format!("clairmap mention list --doc {id}")),
         _ => match advice.params.get("next").and_then(Value::as_str) {
             Some("reextract" | "unrecognized") => document.map(|id| format!("clairmap extract run --doc {id}")),
