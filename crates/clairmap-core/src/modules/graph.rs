@@ -36,9 +36,9 @@ pub(crate) use maintenance::{
 };
 pub(crate) use overview::{neighbors, relation_counts};
 pub(crate) use read::{
-    RelationFilter, RiskReadError, degree, enrich_entity_list, incident_relations, list_degrees,
-    relation_detail, relation_page, relations_at_mention, relations_for_documents, risk_relations,
-    with_page_budget,
+    RelationFilter, RelationIdentity, RiskReadError, degree, enrich_entity_list,
+    incident_relations, list_degrees, relation_detail, relation_identities, relation_page,
+    relations_at_mention, relations_for_documents, risk_relations, with_page_budget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::{sample_graph_command, stage_fixture_note};

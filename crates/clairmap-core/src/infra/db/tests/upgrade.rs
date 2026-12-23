@@ -3227,6 +3227,7 @@ fn legacy_project_pii(fixture_parent: Option<&Path>) {
                     first_seen: None,
                     retired: deleted,
                     unavailable: false,
+                    unplaced: false,
                 }).unwrap();
                 tx.execute("INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc,deleted)
                     VALUES (?1,?2,?3,?7,?4,?5,?4,?6)",

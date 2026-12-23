@@ -249,6 +249,17 @@ structure!(FindingEvidence {
     pub retired: bool,
     #[serde(default)]
     pub unavailable: bool,
+    /// 这份资料里几处同值，其中有处置后新增的，但分不清是哪一处。此时不给首次出现时间。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unplaced: bool,
+});
+
+structure!(UnplacedEvidence {
+    pub document_id: String,
+    /// 处置后新增的处数。
+    pub new_count: u64,
+    /// 可能是新增的处数，都标了 `unplaced`。
+    pub candidate_count: u64,
 });
 
 codes!(EvidenceCategory {
@@ -471,6 +482,9 @@ structure!(FindingShow {
     pub non_client_impact: Vec<ImpactItem>,
     pub evidence: Vec<FindingEvidence>,
     pub evidence_counts: Vec<EvidenceCount>,
+    /// 处置后有新增、但指不准是哪一处的资料。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unplaced_evidence: Vec<UnplacedEvidence>,
     pub decisions: Vec<FindingDecisionHistory>,
     pub related: Vec<FindingItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

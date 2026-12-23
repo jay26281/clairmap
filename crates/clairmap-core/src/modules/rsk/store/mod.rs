@@ -1,9 +1,10 @@
 //! 风险模块的私有 SQL，只访问 rsk 表。
 
+mod carry;
 mod query;
 pub(super) use query::{
     Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,
-    identities, marks, page, related, since, stale, stale_documents, with_new_evidence,
+    identities, marks, page, related, since, stale, stale_documents, unplaced, with_new_evidence,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1058,8 +1059,42 @@ pub(super) fn persist(
         .chain(draft.aliases.iter().map(String::as_str))
         .collect();
     let group = encode(&aliases)?;
+    let mut current = Vec::with_capacity(draft.evidence.len());
+    for evidence in &draft.evidence {
+        current.push((evidence_key(evidence)?, evidence));
+    }
+    // 按计算前的发现与证据行判断，须在改动它们之前。
+    let old_rows: BTreeMap<_, _> = if prior.is_some() {
+        tx.query_all(
+            "SELECT reference_key,payload FROM rsk_finding_evidence WHERE finding_id=?1 AND deleted=0",
+            &[draft.id.as_str().into()], |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+        )?.into_iter().collect()
+    } else {
+        BTreeMap::new()
+    };
+    let upgraded = prior
+        .as_ref()
+        .is_some_and(|row| row.fingerprint != fingerprint)
+        && carry::has_retired(&tx.query_view(), &draft.id)?;
+    let same = aliases.len() == 1
+        && !upgraded
+        && old_rows.len() == current.len()
+        && current.iter().all(|(key, _)| old_rows.contains_key(key))
+        && !carry::has_waiting(&tx.query_view(), &draft.id)?;
+    let plan = if same {
+        let mut plan = carry::Plan::default();
+        for (key, payload) in &old_rows {
+            if carry::is_unplaced(payload)? {
+                plan.unplaced.insert(key.clone());
+            }
+        }
+        plan
+    } else {
+        carry::plan(&tx.query_view(), draft, &aliases, now, upgraded)?
+    };
+    let old_keys: BTreeSet<_> = old_rows.into_iter().collect();
     let mut current_keys = BTreeSet::new();
-    let old_keys: BTreeSet<_> = if prior.is_some() {
+    if prior.is_some() {
         let detached = tx.query_all(
             "SELECT id FROM rsk_finding WHERE canonical_id=?1
              AND id NOT IN (SELECT value FROM json_each(?2))",
@@ -1073,13 +1108,7 @@ pub(super) fn persist(
             )?;
             retire(tx, &id)?;
         }
-        tx.query_all(
-            "SELECT reference_key,payload FROM rsk_finding_evidence WHERE finding_id=?1 AND deleted=0",
-            &[draft.id.as_str().into()], |row| Ok((row.get_text(0)?, row.get_text(1)?)),
-        )?.into_iter().collect()
-    } else {
-        BTreeSet::new()
-    };
+    }
     for id in &aliases {
         let anchor = draft.alias_anchors.get(*id).unwrap_or(&draft.anchor.key);
         tx.execute("INSERT INTO rsk_finding(id,canonical_id,anchor_kind,anchor_key,finding_type,rule,severity,score,band,
@@ -1108,28 +1137,36 @@ pub(super) fn persist(
             group.as_str().into(),
         ],
     )?;
-    for page in draft.evidence.chunks(256) {
+    for page in current.chunks(256) {
         let mut rows = Vec::with_capacity(page.len());
-        for evidence in page {
-            let key = evidence_key(evidence)?;
-            let data = encode(evidence)?;
-            rows.push((key, evidence_document(&evidence.reference), data));
+        for (key, evidence) in page {
+            let data = if plan.unplaced.contains(key) {
+                let mut evidence = (*evidence).clone();
+                evidence.unplaced = true;
+                encode(&evidence)?
+            } else {
+                encode(evidence)?
+            };
+            rows.push((
+                key.clone(),
+                evidence_document(&evidence.reference),
+                data,
+                plan.first.get(key).copied().unwrap_or(now),
+            ));
         }
         let rows_data = serde_json::to_string(&rows).map_err(|_| Error::Integrity)?;
         tx.execute(
             "INSERT INTO rsk_finding_evidence(finding_id,reference_key,document_id,payload,last_seen,created_by,created_hlc)
              SELECT ?1,json_extract(j.value,'$[0]'),json_extract(j.value,'$[1]'),json_extract(j.value,'$[2]'),?2,?3,
-               CASE WHEN json_array_length(?5)=1 THEN ?2 ELSE coalesce((
-                 SELECT min(e.created_hlc) FROM json_each(?5) a CROSS JOIN rsk_finding_evidence e
-                 ON e.finding_id=a.value AND e.reference_key=json_extract(j.value,'$[0]')
-               ),?2) END
+               json_extract(j.value,'$[3]')
              FROM json_each(?4) j WHERE 1
              ON CONFLICT(finding_id,reference_key) DO UPDATE SET
                payload=excluded.payload,document_id=excluded.document_id,last_seen=excluded.last_seen,
+               created_hlc=CASE WHEN ?5 THEN created_hlc ELSE excluded.created_hlc END,
                updated_by=excluded.created_by,updated_hlc=excluded.last_seen,deleted=0",
-            &[draft.id.as_str().into(), now.into(), client.as_str().into(), rows_data.as_str().into(), group.as_str().into()],
+            &[draft.id.as_str().into(), now.into(), client.as_str().into(), rows_data.as_str().into(), same.into()],
         )?;
-        current_keys.extend(rows.into_iter().map(|(key, _, data)| (key, data)));
+        current_keys.extend(rows.into_iter().map(|(key, _, data, _)| (key, data)));
     }
     if prior.is_some() && old_keys != current_keys {
         let live_keys = encode(&current_keys.iter().map(|(key, _)| key).collect::<Vec<_>>())?;
@@ -1137,6 +1174,7 @@ pub(super) fn persist(
             WHERE finding_id=?1 AND deleted=0 AND reference_key NOT IN (SELECT value FROM json_each(?4))",
             &[draft.id.as_str().into(), client.as_str().into(), now.into(), live_keys.as_str().into()])?;
     }
+    carry::settle(tx, &draft.id, &plan, now)?;
     let current_subjects = subjects(draft);
     let subject_keys = encode(&current_subjects)?;
     if prior.is_some() {

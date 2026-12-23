@@ -173,6 +173,11 @@
 
   // —— 详情 ——
   let detail = $state<FindingShow | null>(null);
+  function unplacedTitle(item: FindingEvidence): string {
+    const doc = "document_id" in item.reference ? item.reference.document_id : undefined;
+    const count = detail?.unplaced_evidence?.find((entry) => entry.document_id === doc)?.new_count ?? 1;
+    return t("findings.detail.evidence.unplaced.title", { count });
+  }
   let detailError = $state<Failure>(null);
   let detailSeq = 0;
   let moreLoading = $state(false);
@@ -680,7 +685,7 @@
       <span class="evid-excerpt muted">{t("findings.detail.evidence.document")}</span>
     {/if}
     <span class="evid-meta">
-      {label("finding.role", item.role)}{#if item.source} · {label("graph.source", item.source)}{/if}{#if item.origin && item.origin !== "native"} · {label("origin", item.origin)}{/if}{#if item.band} · {label("confidence.band", item.band)}{/if}{#if item.first_seen} · {timeText(item.first_seen.time)}{/if}
+      {label("finding.role", item.role)}{#if item.source} · {label("graph.source", item.source)}{/if}{#if item.origin && item.origin !== "native"} · {label("origin", item.origin)}{/if}{#if item.band} · {label("confidence.band", item.band)}{/if}{#if item.first_seen} · {timeText(item.first_seen.time)}{/if}{#if item.unplaced} · <span title={unplacedTitle(item)}>{t("findings.detail.evidence.unplaced")}</span>{/if}
     </span>
   </button>
 {/snippet}

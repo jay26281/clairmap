@@ -1,6 +1,6 @@
 //! 风险读命令共用同一资料与结论快照，显示时按引用读取原值。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
 use clairmap_contracts::{common::Severity, finding::*};
@@ -487,10 +487,24 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             None
         };
         let details = self.evidence_details(page.iter().map(|(_, evidence, _)| evidence))?;
+        let decisions = decision::history(view, self.project, &row.id, self.signer)?;
+        let unplaced_evidence = match decision::decided_at(&decisions)? {
+            Some(time) => store::unplaced(view, &row.id, time)?,
+            None => Vec::new(),
+        };
+        let unplaced: BTreeSet<_> = unplaced_evidence
+            .iter()
+            .map(|item| item.document_id.as_str())
+            .collect();
         let evidence = page
             .into_iter()
             .map(|(_, mut item, first)| {
                 self.verify_evidence(&mut item, first, &details)?;
+                item.unplaced &= store::evidence_document(&item.reference)
+                    .is_some_and(|doc| unplaced.contains(doc));
+                if item.unplaced {
+                    item.first_seen = None;
+                }
                 Ok(item)
             })
             .collect::<Result<_, Error>>()?;
@@ -525,7 +539,6 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             };
             items.push(ImpactItem { reference, label });
         }
-        let decisions = decision::history(view, self.project, &row.id, self.signer)?;
         let summary = self.summary(&row, Some(&decisions))?;
         let related = related
             .iter()
@@ -551,6 +564,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             non_client_impact,
             evidence,
             evidence_counts: payload.evidence_counts,
+            unplaced_evidence,
             decisions,
             related,
             requested_id,

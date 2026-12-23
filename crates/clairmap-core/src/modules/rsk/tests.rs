@@ -1,4 +1,5 @@
 mod bench;
+mod reparse;
 
 use clairmap_contracts::{
     audit::AuditAction, cli::ErrorCode, common::Severity, extract_cmd::ConfidenceBand, finding::*,
@@ -77,6 +78,7 @@ fn evidence(document: &str) -> FindingEvidence {
         first_seen: None,
         retired: false,
         unavailable: false,
+        unplaced: false,
     }
 }
 

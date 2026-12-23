@@ -150,7 +150,21 @@ fn show(value: &Value) -> Option<String> {
             }
         );
     }
+    for item in &value.unplaced_evidence {
+        let _ = writeln!(
+            out,
+            "这份资料里新增 {} 处，分不清是哪一处（下面标了“可能是新增”的 {} 处同值）  {}",
+            item.new_count,
+            item.candidate_count,
+            safe_display(&item.document_id)
+        );
+    }
     for evidence in value.evidence {
+        let unplaced = if evidence.unplaced {
+            "  可能是新增"
+        } else {
+            ""
+        };
         match evidence.reference {
             EvidenceRef::Mention {
                 document_id,
@@ -160,7 +174,7 @@ fn show(value: &Value) -> Option<String> {
             } => {
                 let _ = writeln!(
                     out,
-                    "证据  {}  {}  {}..{}{}",
+                    "证据  {}  {}  {}..{}{}{unplaced}",
                     safe_display(&document_id),
                     safe_display(&block_id),
                     span.start,

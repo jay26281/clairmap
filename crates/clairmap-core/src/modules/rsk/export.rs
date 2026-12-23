@@ -337,6 +337,7 @@ mod tests {
                     first_seen: None,
                     retired: false,
                     unavailable: false,
+                    unplaced: false,
                 })
                 .collect(),
             documents: documents.iter().cloned().collect(),

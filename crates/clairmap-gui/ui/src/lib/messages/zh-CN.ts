@@ -1685,6 +1685,8 @@ export const zhCN = {
   "findings.detail.evidence.open": "在阅读器里定位",
   "findings.detail.evidence.relation": "关系证据",
   "findings.detail.evidence.document": "整份资料",
+  "findings.detail.evidence.unplaced": "可能是新增",
+  "findings.detail.evidence.unplaced.title": "这份资料里新增 {count} 处，分不清是哪一处；同值的几处都标了出来",
   "findings.detail.evidence.superseded": "资料已更新，原来的位置不可用；打开资料后自己查找。",
   "findings.detail.evidence.unavailable": "不可用",
   "findings.detail.counts": "按资料的计数",

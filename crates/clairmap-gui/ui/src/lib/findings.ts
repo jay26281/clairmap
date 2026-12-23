@@ -152,6 +152,8 @@ export interface FindingEvidence {
   first_seen?: FindingTime;
   retired?: boolean;
   unavailable?: boolean;
+  /** 这份资料里几处同值，其中有新增的，但分不清是哪一处。 */
+  unplaced?: boolean;
 }
 
 export interface ImpactItem {
@@ -194,6 +196,7 @@ export interface FindingShow {
   non_client_impact: ImpactItem[];
   evidence: FindingEvidence[];
   evidence_counts: { document_id: string; category: string; count: number; low_confidence_count?: number }[];
+  unplaced_evidence?: { document_id: string; new_count: number; candidate_count: number }[];
   decisions: FindingDecisionHistory[];
   related: FindingItem[];
   requested_id?: string;
