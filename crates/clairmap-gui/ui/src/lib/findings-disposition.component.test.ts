@@ -424,7 +424,7 @@ describe("草稿与名单的接线", () => {
   test.each([
     { from: "这一页的条件", change: () => filterState("confirmed") },
     { from: "左栏或后退", change: () => goTo({ page: "findings", filters: { state: "confirmed" } }) },
-  ])("从$from换筛选：名单与批量草稿清空", async ({ change }) => {
+  ])("从 $from 换筛选：名单与批量草稿清空", async ({ change }) => {
     await start(page(["f1"]));
     await pick("f1");
     await press(batchBar()!, label("finding.action", "accepted"));
