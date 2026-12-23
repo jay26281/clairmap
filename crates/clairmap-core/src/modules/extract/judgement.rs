@@ -81,7 +81,6 @@ fn fingerprint(context: &ContextBlock, raw: &str, span: Span, rule: &str) -> Opt
         HIT_JUDGE_TEMPLATE_REVISION,
         [window.cut_before, window.cut_after],
         [rule, raw, &window.before, &window.after],
-        window.beside,
     )
 }
 
@@ -105,7 +104,6 @@ fn legacy_fingerprint(context: &ContextBlock, raw: &str, span: Span, rule: &str)
         REVISION,
         [left > 0, right < text.len()],
         [rule, raw, &text[left..start], &text[end..right]],
-        false,
     )
 }
 
@@ -114,7 +112,6 @@ fn digest(
     revision: u32,
     cut: [bool; 2],
     [rule, raw, before, after]: [&str; 4],
-    beside: bool,
 ) -> Option<String> {
     let mut h = Sha256::new();
     h.update(b"clairmap/hit-judgement/v1\0");
@@ -130,11 +127,7 @@ fn digest(
         raw,
         before,
         after,
-    ]
-    .into_iter()
-    // 两种取法的提示不全相同，判断不能互相沿用。
-    .chain(beside.then_some("beside"))
-    {
+    ] {
         h.update((part.len() as u64).to_be_bytes());
         h.update(part.as_bytes());
     }

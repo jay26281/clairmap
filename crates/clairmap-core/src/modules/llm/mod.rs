@@ -67,8 +67,6 @@ pub(crate) struct JudgeWindow {
     /// 还有更多文字，因字节上限没有取。只看本行时，到行首、行尾为止的不算。
     pub(crate) cut_before: bool,
     pub(crate) cut_after: bool,
-    /// 靠旁边的行才命中：上下文越过行界，提示也用通用的那一种。
-    pub(crate) beside: bool,
 }
 
 /// 原值前后各至多 [`HIT_JUDGE_CONTEXT_BYTES`] 字节，只在原值所在行内取。规则写了必需词，而本行与 `name`
@@ -95,8 +93,7 @@ pub(crate) fn judge_window(
     } else {
         &tail[..tail.find(BREAKS).unwrap_or(tail.len())]
     };
-    let beside = words.lacks(rule, &[line_head, line_tail, name]);
-    if !beside {
+    if !words.lacks(rule, &[line_head, line_tail, name]) {
         (head, tail) = (line_head, line_tail);
     }
     let mut from = head.len().saturating_sub(HIT_JUDGE_CONTEXT_BYTES);
@@ -112,7 +109,6 @@ pub(crate) fn judge_window(
         after: tail[..to].replace(BREAKS, " "),
         cut_before: from > 0,
         cut_after: to < tail.len(),
-        beside,
     })
 }
 

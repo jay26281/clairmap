@@ -258,7 +258,7 @@ struct Work {
     chunk: Option<Chunk>,
     header: Option<Table>,
     judged: Vec<String>,
-    /// 判断的类型本身就是哈希：换用不把哈希列为误报的提示。靠旁边的行才命中的仍用通用提示。
+    /// 判断的类型本身就是哈希：换用不把哈希列为误报的提示。
     hash: bool,
 }
 
@@ -462,15 +462,14 @@ fn hit_judge_works(
                 template::entity_name(hit.kind),
                 class,
                 key,
-                window.as_ref().is_some_and(|window| window.beside),
             ))
             .or_default()
             .push((hit, *block, window));
     }
     Ok(groups
         .into_iter()
-        .map(|((_, kind, class, _, beside), members)| {
-            let hash = template::is_hash(members[0].0.kind) && !beside;
+        .map(|((_, kind, class, _), members)| {
+            let hash = template::is_hash(members[0].0.kind);
             let sample_indices = BTreeSet::from([0, members.len() / 2, members.len() - 1]);
             let label = group_label(members[0].1, &headers)
                 .map(|label| format!("{label}\n"))
@@ -555,15 +554,14 @@ fn plan_relaxed(
                 class,
                 key,
                 unique,
-                window.as_ref().is_some_and(|window| window.beside),
             ))
             .or_default()
             .push((row.id, row.raw, window, *block, row.kind));
     }
     let works = groups
         .into_iter()
-        .map(|((_, kind, class, _, _, beside), members)| {
-            let hash = template::is_hash(members[0].4) && !beside;
+        .map(|((_, kind, class, _, _), members)| {
+            let hash = template::is_hash(members[0].4);
             let label = group_label(members[0].3, &headers)
                 .map(|label| format!("{label}\n"))
                 .unwrap_or_default();
