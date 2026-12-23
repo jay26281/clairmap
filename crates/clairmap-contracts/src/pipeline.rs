@@ -234,6 +234,9 @@ pub struct UnpublishedDocument {
     /// 改回来的完整命令；不是因为指定了读法的没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// 按表格读的太大时怎么拆；拆了没用的省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<crate::read_as::SplitTable>,
 }
 
 impl UnpublishedHint {
@@ -246,7 +249,7 @@ impl UnpublishedHint {
         let mut out = String::new();
         if self.tables != 0 {
             out.push_str(&format!(
-                "{} 份按表格读的资料太大，它们的风险没有更新",
+                "{} 份按表格读的资料图谱放不下，它们的风险没有更新",
                 self.tables
             ));
         }

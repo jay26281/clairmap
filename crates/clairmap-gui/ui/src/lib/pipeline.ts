@@ -56,6 +56,23 @@ export interface PipelineStatus {
   unpublished?: UnpublishedHint;
 }
 
+/** 太大的表怎么拆；还没读完时只有 `cells`。 */
+export interface SplitTable {
+  cells: number;
+  columns?: number;
+  rows?: number;
+}
+
+/** 拆表的一句话；没有办法的为空。 */
+export function splitText(split: SplitTable | null | undefined): string {
+  if (!split) {
+    return "";
+  }
+  return split.columns !== undefined && split.rows !== undefined
+    ? t("split.rows", { columns: split.columns.toLocaleString(), rows: split.rows.toLocaleString() })
+    : t("split.cells", { cells: split.cells.toLocaleString() });
+}
+
 export interface UnpublishedHint {
   total: number;
   /** 其中用户指定按表格读的，改回文本就能恢复。 */
@@ -63,7 +80,7 @@ export interface UnpublishedHint {
   /** 风险也跟着停住的别的资料数。 */
   waiting_risk: number;
   /** 文件名是资料里的文字，只经 SafeText 显示。 */
-  documents: { document_id: string; file_name?: string; reason: string; command?: string }[];
+  documents: { document_id: string; file_name?: string; reason: string; command?: string; split?: SplitTable }[];
 }
 
 /** 上面这种资料的一句话（gui.md 第 6.16 节），各部分只在份数不为 0 时写；没有可写的为空。 */

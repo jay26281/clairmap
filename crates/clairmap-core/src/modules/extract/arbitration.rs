@@ -17,19 +17,19 @@ use crate::infra::ids::HmacIds;
 use crate::infra::jobs::{self, JobKind, TaskState};
 use crate::modules::parse;
 
-/// 一份资料发布进图谱的上限：内容块（表格一格算一块）与提及各不超过这么多。图谱、实体与导入回执都用这一个数。
-pub(crate) const DOCUMENT_LIMIT: u32 = 20_000;
-const MAX_DOCUMENT_ROWS: u32 = DOCUMENT_LIMIT;
-const MAX_BLOCKS: u64 = DOCUMENT_LIMIT as u64;
+/// 一份资料发布进图谱最多这么多内容块（表格一格算一块）。放不下的提示与拆表的行数也从这里算。
+pub(crate) const MAX_BLOCKS: u64 = 20_000;
+/// 一份资料发布进图谱最多这么多提及，图谱、实体与提示都用这一个数。
+pub(crate) const MAX_MENTIONS: u32 = 20_000;
 const MAX_BLOCK_BYTES: usize = 16 * 1024 * 1024;
 
-/// 当前提及是不是多到仲裁不做。
-pub(crate) fn exceeds_document_limit(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
-    Ok(view.query_i64(
-        "SELECT count(*) FROM (SELECT 1 FROM ext_mention \
-         WHERE document_id=?1 AND deleted=0 LIMIT ?2)",
-        &[document.into(), (DOCUMENT_LIMIT + 1).into()],
-    )? > i64::from(DOCUMENT_LIMIT))
+/// 当前有多少条提及，与仲裁读的是同一批。
+pub(crate) fn mention_count(view: &Query<'_>, document: &str) -> Result<u64, SqlError> {
+    view.query_i64(
+        "SELECT count(*) FROM ext_mention WHERE document_id=?1 AND deleted=0",
+        &[document.into()],
+    )
+    .map(i64::unsigned_abs)
 }
 
 /// 已提交且与当前代次对应的派生结论；不是一份新的事实表。
@@ -65,8 +65,8 @@ pub(crate) fn arbitrate_document(
     else {
         return Ok(None);
     };
-    let rows = store::active_for_document(view, document, MAX_DOCUMENT_ROWS + 1)?;
-    if rows.len() > MAX_DOCUMENT_ROWS as usize {
+    let rows = store::active_for_document(view, document, MAX_MENTIONS + 1)?;
+    if rows.len() > MAX_MENTIONS as usize {
         return Ok(None);
     }
     let mut texts = BTreeMap::new();
@@ -239,7 +239,7 @@ pub(crate) fn arbitrate_document(
             ir_revision: generation,
             blocks: &blocks,
             ruleset_fingerprint: fingerprint,
-            max_supports: MAX_DOCUMENT_ROWS as usize,
+            max_supports: MAX_MENTIONS as usize,
             preview_types: &[],
         },
         &candidates,

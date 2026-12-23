@@ -12,18 +12,20 @@ use clairmap_core::text::safe_display;
 const TABLE_BY_FILE_NAME: &str = "最早是以 .csv 或 .tsv 导入的，照旧按那个格式读";
 const FIRST_COLUMN_ONLY: &str = "只有第一列有内容，口令、私钥可能认不出";
 
-/// 太大的后果。只有以前发布过的才会连累别的资料，第一次就放不下的不会。
-fn over_limit(limit: OverLimit) -> &'static str {
-    match (limit.certain, limit.holds_others) {
-        (true, true) => {
-            "这份表太大，图谱放不下：它的风险不会更新，写着同一口令的别的资料也会停住，直到改回来"
-        }
-        (true, false) => "这份表太大，图谱放不下：它的风险不会更新",
-        (false, true) => {
-            "这份表可能太大、图谱放不下：那样它的风险不会更新，写着同一口令的别的资料也会停住，直到改回来"
-        }
-        (false, false) => "这份表可能太大、图谱放不下：那样它的风险不会更新",
+/// 图谱放不下的后果与拆表的办法。只有以前发布过的才会连累别的资料，第一次就放不下的不会。
+fn over_limit(limit: OverLimit) -> String {
+    let mut out = if limit.certain {
+        "图谱放不下这份表：它的风险不会更新".to_string()
+    } else {
+        "图谱可能放不下这份表：那样它的风险不会更新".to_string()
+    };
+    if limit.holds_others {
+        out.push_str("，写着同一口令的别的资料也会停住，直到改回来");
     }
+    if let Some(split) = limit.split {
+        out.push_str(&format!("；{}", split.message()));
+    }
+    out
 }
 
 fn read_as_label(value: ReadAs) -> &'static str {
@@ -125,13 +127,13 @@ pub(crate) fn summary(summary: &ReadAsSummary, batch: &str) -> String {
         match (summary.over_limit, summary.over_limit_possible) {
             (0, 0) => {}
             (0, possible) => line(format!(
-                "{possible} 份可能太大、图谱放不下，那样它们的风险不会更新{holding}；算出来以后见 clairmap pipeline status，改回文本见逐条命令"
+                "{possible} 份图谱可能放不下，那样它们的风险不会更新{holding}；算出来以后见 clairmap pipeline status，改回文本或拆开见逐条说明"
             )),
             (certain, 0) => line(format!(
-                "{certain} 份太大，图谱放不下，它们的风险不会更新{holding}；要改回文本见逐条命令"
+                "{certain} 份图谱放不下，它们的风险不会更新{holding}；改回文本或拆开见逐条说明"
             )),
             (certain, possible) => line(format!(
-                "{certain} 份太大，图谱放不下，它们的风险不会更新；另有 {possible} 份可能太大{holding}；要改回文本见逐条命令"
+                "{certain} 份图谱放不下，它们的风险不会更新；另有 {possible} 份可能放不下{holding}；改回文本或拆开见逐条说明"
             )),
         }
         if summary.archive_txt_not_inherited > 0 {

@@ -124,13 +124,14 @@ test("表太大时资料页写明后果并提醒改回，会不会连累别的�
   for (const [certain, holds_others] of [[true, true], [false, false]] as const) {
     call.mockResolvedValue({
       ok: true,
-      data: { read_as: { eligible: true, choice: "table", applied: certain, over_limit: { certain, holds_others } } },
+      data: { read_as: { eligible: true, choice: "table", applied: certain, over_limit: { certain, holds_others, split: certain ? { cells: 20000, columns: 3, rows: 6600 } : { cells: 20000 } } } },
     });
     const view = mount(ReadAsActions, { target: root, props: { doc: "doc_1", disabled: false, onReparse: vi.fn() } });
     await settle();
     expect(root.textContent).toContain(t(certain ? "docs.read.over_limit" : "docs.read.over_limit.possible"));
     expect(root.textContent?.includes("写着同一口令的别的资料也会停住")).toBe(holds_others);
     expect(root.textContent).toContain(t("docs.read.over_limit.revert"));
+    expect(root.textContent).toContain(certain ? "有 3 列，可以拆成每份大约 6,600 行以内" : "每份不超过 20,000 格");
     await unmount(view);
   }
 });

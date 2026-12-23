@@ -1018,7 +1018,7 @@
     },
     "OverLimit": {
       "additionalProperties": false,
-      "description": "按表格读的这份资料太大，图谱放不下：它的风险不会更新。",
+      "description": "图谱放不下按表格读的这份资料：它的风险不会更新。",
       "properties": {
         "certain": {
           "description": "已经算出来确实超过；为假时还没读完或没抽取完，只是可能超过。",
@@ -1027,6 +1027,17 @@
         "holds_others": {
           "description": "它以前发布过：写着同一口令等内容的别的资料，风险也会停住，直到它改回来。",
           "type": "boolean"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitTable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "拆成几份就放得下；拆了没用的、说不准的省略。"
         }
       },
       "required": [
@@ -1817,6 +1828,40 @@
         }
       ]
     },
+    "SplitTable": {
+      "additionalProperties": false,
+      "description": "太大的表怎么拆。",
+      "properties": {
+        "cells": {
+          "description": "一份资料最多放得下的单元格数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "columns": {
+          "description": "这份表有几列；还没读完时省略。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rows": {
+          "description": "按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cells"
+      ],
+      "type": "object"
+    },
     "TableContent": {
       "description": "按表格读完之后，有内容的单元格落在哪里。只在用户指定且实际读成 TSV 的代次上有。",
       "oneOf": [
@@ -1863,6 +1908,17 @@
         "reason": {
           "description": "原因代码，与 `pipeline failures --segment graph` 的相同。",
           "type": "string"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitTable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "按表格读的太大时怎么拆；拆了没用的省略。"
         }
       },
       "required": [

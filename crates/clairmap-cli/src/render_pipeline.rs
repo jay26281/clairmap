@@ -54,11 +54,18 @@ pub(super) fn unpublished(out: &mut String, hint: Option<&UnpublishedHint>) {
                 "  {name}：改回原来的读法 {}，再运行 clairmap pipeline run",
                 safe_display(command)
             ),
+            None if item.reason == "budget_exceeded" => writeln!(
+                out,
+                "  {name}：图谱放不下；不是指定读法造成的，可能是新加的词典或规则让提及变多"
+            ),
             None => writeln!(
                 out,
                 "  {name}：原因见 clairmap pipeline failures --segment graph"
             ),
         };
+        if let Some(split) = item.split {
+            let _ = writeln!(out, "    {}", split.message());
+        }
     }
     let more = hint.total.saturating_sub(hint.documents.len() as u64);
     if more != 0 {

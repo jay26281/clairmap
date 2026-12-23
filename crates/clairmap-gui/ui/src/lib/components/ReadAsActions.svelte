@@ -3,6 +3,7 @@
   // 界面不看文件名，也不看内容像不像表格。现在按什么读、有没有要提醒的也写在这里；还在排队或解析就定时再取。
   import { t } from "../i18n";
   import type { DocDetail, ReadAs } from "../commands";
+  import { splitText } from "../pipeline";
   import { available, call, callBackground, hasArg, withProject } from "../state.svelte";
   import Icon from "./Icon.svelte";
 
@@ -73,5 +74,5 @@
   <p class="hint">{t(reading.partial ? "docs.read.first_column.partial" : "docs.read.first_column")}</p>
 {/if}
 {#if reading?.over_limit}
-  <p class="hint">{t(reading.over_limit.certain ? "docs.read.over_limit" : "docs.read.over_limit.possible")}{reading.over_limit.holds_others ? t("docs.read.over_limit.holding") : ""}{t("docs.read.over_limit.revert")}</p>
+  <p class="hint">{t(reading.over_limit.certain ? "docs.read.over_limit" : "docs.read.over_limit.possible")}{reading.over_limit.holds_others ? t("docs.read.over_limit.holding") : ""}{t("docs.read.over_limit.revert")}{splitText(reading.over_limit.split)}</p>
 {/if}

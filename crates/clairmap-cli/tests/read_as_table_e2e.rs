@@ -686,7 +686,7 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     let receipt = run(&["doc", "reparse", &document, "--read-as", "table"]);
     assert_eq!(
         receipt["read_as"]["over_limit"],
-        json!({"certain": true, "holds_others": true})
+        json!({"certain": true, "holds_others": true, "split": {"cells": 20_000, "columns": 10, "rows": 1_900}})
     );
     let revert = format!("clairmap doc reparse {document} --read-as auto --project {id}");
 
@@ -720,7 +720,12 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     for args in [&["pipeline", "status"][..], &["finding", "list"]] {
         let args: Vec<&str> = args.iter().copied().chain(scope).collect();
         let text = sandbox.run(&args).success().combined();
-        for part in ["big.txt", "另外 2 份资料", revert.as_str()] {
+        for part in [
+            "big.txt",
+            "另外 2 份资料",
+            "有 10 列，可以拆成每份大约 1900 行以内",
+            revert.as_str(),
+        ] {
             assert!(text.contains(part), "{part}\n{text}");
         }
         assert!(!text.contains("图谱 · 已追平") && !text.contains("风险 · 已追平"));
@@ -755,9 +760,19 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     assert!(batch["read_as"].get("over_limit_holding").is_none());
     assert_eq!(
         batch["items"][0]["read_as"]["over_limit"],
-        json!({"certain": true, "holds_others": false})
+        json!({"certain": true, "holds_others": false, "split": {"cells": 20_000, "columns": 10, "rows": 1_900}})
     );
+    // 照说的行数拆开就放得下。
+    let half = "a\tb\tc\td\te\tf\tg\th\ti\tj\n".to_string()
+        + &"1\t1\t1\t1\t1\t1\t1\t1\t1\t1\n".repeat(1_900);
+    let half = write_file(&sandbox.src(), "half.txt", half.as_bytes());
+    let batch = sandbox.import_ok(
+        &[&half],
+        &["--project", &id, "--no-ocr", "--read-as", "table"],
+    );
+    assert!(batch["read_as"].get("over_limit").is_none(), "{batch}");
     let status = run(&["pipeline", "status"]);
+    assert_eq!(status["unpublished"]["total"], 1);
     assert_eq!(status["unpublished"]["waiting_risk"], 0);
     assert_eq!(status["caught_up"], false);
 }

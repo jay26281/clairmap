@@ -20,7 +20,7 @@ use crate::runtime::Runtime;
 use maintenance::{ProjectionChanges, ProjectionFailure};
 use resolve::{DocProjectionInput, EntityDecisionError, EntityIntent, Replay};
 
-const MAX_MENTIONS: u32 = extract::DOCUMENT_LIMIT;
+const MAX_MENTIONS: u32 = extract::MAX_MENTIONS;
 
 pub(crate) struct GraphMaintenance {
     pub(crate) published: u64,

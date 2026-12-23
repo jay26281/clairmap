@@ -24,7 +24,7 @@ pub enum TableContent {
     Empty,
 }
 
-/// 按表格读的这份资料太大，图谱放不下：它的风险不会更新。
+/// 图谱放不下按表格读的这份资料：它的风险不会更新。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OverLimit {
@@ -32,6 +32,39 @@ pub struct OverLimit {
     pub certain: bool,
     /// 它以前发布过：写着同一口令等内容的别的资料，风险也会停住，直到它改回来。
     pub holds_others: bool,
+    /// 拆成几份就放得下；拆了没用的、说不准的省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<SplitTable>,
+}
+
+/// 太大的表怎么拆。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SplitTable {
+    /// 一份资料最多放得下的单元格数。
+    pub cells: u64,
+    /// 这份表有几列；还没读完时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u32>,
+    /// 按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u64>,
+}
+
+impl SplitTable {
+    /// 与入口无关的中文说明，各处的“太大的表”都用这一句。
+    #[must_use]
+    pub fn message(&self) -> String {
+        match (self.columns, self.rows) {
+            (Some(columns), Some(rows)) => {
+                format!("这份表有 {columns} 列，可以拆成每份大约 {rows} 行以内的几个文件再导入")
+            }
+            _ => format!(
+                "可以拆成几个文件再导入，每份不超过 {} 格（行数乘列数）",
+                self.cells
+            ),
+        }
+    }
 }
 
 /// 条目的处置（[`ItemReadAs::outcome`]）。只追加，读取方容忍未知值。

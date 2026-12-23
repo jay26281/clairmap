@@ -55,7 +55,7 @@ describe("后台流水线的换算", () => {
     // 别的段还有活时照旧写处理中
     expect(overall({ ...status, unpublished }).active).toBe(true);
     const text = unpublishedText(unpublished);
-    for (const part of ["1 份按表格读的资料太大", "2 份资料没能更新到图谱", "另外 2 份资料"]) {
+    for (const part of ["1 份按表格读的资料图谱放不下", "2 份资料没能更新到图谱", "另外 2 份资料"]) {
       expect(text).toContain(part);
     }
     expect(unpublishedText(undefined)).toBe("");

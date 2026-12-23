@@ -41,6 +41,11 @@ pub(crate) fn hint(view: &Query<'_>, project: &str) -> Result<Option<Unpublished
         documents: Vec::new(),
     };
     for row in rows.into_iter().take(UnpublishedHint::LISTED) {
+        let split = if tables.contains(&row.document) {
+            graph::split_table(view, &row.document)?
+        } else {
+            None
+        };
         hint.documents.push(UnpublishedDocument {
             file_name: ingest::pipeline_file_name(view, &row.document)?,
             command: tables.contains(&row.document).then(|| {
@@ -51,6 +56,7 @@ pub(crate) fn hint(view: &Query<'_>, project: &str) -> Result<Option<Unpublished
             }),
             document_id: row.document,
             reason: row.reason,
+            split,
         });
     }
     Ok(Some(hint))

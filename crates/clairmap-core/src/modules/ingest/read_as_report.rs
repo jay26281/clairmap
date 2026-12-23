@@ -238,7 +238,7 @@ impl Facts {
         }
         let ids: Vec<String> = asked.keys().cloned().collect();
         for (document, bytes) in columns::large_sizes(view, &ids)? {
-            if let Some(found) = limit_of(view, &document, asked[&document], bytes)? {
+            if let Some(found) = graph::over_limit(view, &document, asked[&document], bytes)? {
                 self.limits.insert(document, found);
             }
         }
@@ -255,20 +255,6 @@ fn reads_table(reading: Option<&TaskReading>, chosen: bool) -> Option<bool> {
     }
 }
 
-fn limit_of(
-    view: &Query<'_>,
-    document: &str,
-    parsed: bool,
-    bytes: u64,
-) -> Result<Option<OverLimit>, SqlError> {
-    Ok(
-        graph::over_limit(view, document, parsed, bytes)?.map(|found| OverLimit {
-            certain: found.certain,
-            holds_others: found.holds_others,
-        }),
-    )
-}
-
 /// 一份资料按表格读放不放得下；`parsed` 的意思同 [`reads_table`]。
 fn document_limit(
     view: &Query<'_>,
@@ -279,7 +265,7 @@ fn document_limit(
         return Ok(None);
     };
     match columns::large_sizes(view, &[document.to_string()])?.remove(document) {
-        Some(bytes) => limit_of(view, document, parsed, bytes),
+        Some(bytes) => graph::over_limit(view, document, parsed, bytes),
         None => Ok(None),
     }
 }
