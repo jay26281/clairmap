@@ -873,3 +873,42 @@ fn grf_008_document_deleted_right_after_upgrade_is_recovered_first() {
     w.settle();
     assert_eq!(w.state(&id), unchanged());
 }
+
+#[test]
+fn grf_008_rows_of_an_old_version_are_recovered_only_once() {
+    let w = World::new();
+    let text = secret(21);
+    let doc = w.add("只认回一次");
+    w.parse(&doc, 1, &["甲", &text]);
+    w.settle();
+    let id = w.id(&doc, "plaintext_credential");
+    w.fix(&id);
+    w.parse(&doc, 2, &["甲又一段", &text]);
+    w.settle();
+    w.as_left_by_old_version();
+    let old = || {
+        w.session
+            .db
+            .read(|view| {
+                view.query_i64(
+                    "SELECT count(*) FROM rsk_finding_evidence WHERE absent IS NULL",
+                    &[],
+                )
+            })
+            .unwrap()
+    };
+    assert_ne!(old(), 0);
+    command(&w.engine, "finding.run", json!({"all":true}));
+    assert_eq!(w.state(&id), unchanged());
+    assert_eq!(old(), 0, "认回以后不再是空");
+    // 同样的时刻痕迹出现在新版写的行上，不再认回。
+    w.tamper(
+        "UPDATE rsk_finding_evidence SET last_seen=created_hlc WHERE last_seen=0;
+         UPDATE rsk_finding_evidence AS e SET created_hlc=last_seen WHERE deleted=0;
+         UPDATE rsk_finding_evidence AS o SET updated_hlc=(SELECT max(e.created_hlc)
+           FROM rsk_finding_evidence e WHERE e.finding_id=o.finding_id AND e.deleted=0) WHERE deleted=1;
+         UPDATE rsk_finding SET fingerprint='old'",
+    );
+    command(&w.engine, "finding.run", json!({"all":true}));
+    assert_eq!(w.state(&id), recurred(1));
+}

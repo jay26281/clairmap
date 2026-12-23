@@ -112,6 +112,8 @@ export interface FindingCoverage {
   risk: "current" | "pending" | "backfill_required" | "rules_changed";
   pending_documents: number;
   stale_findings: number;
+  /** 后台算完、只核了处数的已处置发现；手动重算或重新处置后不再列出。 */
+  count_only?: string[];
 }
 
 export interface FindingList {

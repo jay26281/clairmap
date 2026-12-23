@@ -116,6 +116,13 @@
     "FindingCoverage": {
       "additionalProperties": false,
       "properties": {
+        "count_only": {
+          "description": "换版后头一次计算在后台完成时，只核了处数、没逐个核的已处置发现。手动重算一次或重新处置后不再列出。",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "pending_documents": {
           "description": "当前可推进的资料待办。",
           "format": "uint64",

@@ -332,7 +332,15 @@ pub(crate) fn run(
         }))
     })??;
     let mut result = empty();
+    // 后台那次没人看回执，留到用户手动重算时一并写出。
+    let noticed = !pipeline && !session.db.read(store::count_only_notice)?.is_empty();
     if !has_work {
+        if noticed {
+            result.count_only = session.db.write(
+                OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+                |tx| store::take_count_only_notice(tx).map_err(Error::from),
+            )?;
+        }
         summarize(session, global, &rules, pipeline, &mut result)?;
         return Ok(RunOutcome {
             summary: result,
@@ -359,6 +367,17 @@ pub(crate) fn run(
         started,
         &mut result,
     );
+    let outcome = outcome.and_then(|outcome| {
+        if noticed {
+            let earlier = op.write(|tx| store::take_count_only_notice(tx).map_err(Error::from))?;
+            for id in earlier {
+                if !result.count_only.contains(&id) {
+                    result.count_only.push(id);
+                }
+            }
+        }
+        Ok(outcome)
+    });
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -657,6 +676,9 @@ fn process(
                     stale,
                     &mut count_only,
                 )?;
+                if pipeline {
+                    store::add_count_only_notice(tx, &count_only)?;
+                }
                 for item in &ready {
                     if item.kind == "document" {
                         store::update_input_keys(tx, &item.id, prepared.keys.get(&item.id))?;

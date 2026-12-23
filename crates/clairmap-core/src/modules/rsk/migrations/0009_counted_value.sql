@@ -22,6 +22,8 @@ CREATE INDEX rsk_counted_value_project ON rsk_counted_value(project_hlc)
 -- 撤下的证据按资料查：换版后头一次计入时，要从项目级发现里只取一份资料的旧证据。
 CREATE INDEX rsk_finding_evidence_retired ON rsk_finding_evidence(document_id, finding_id)
   WHERE deleted=1;
--- 撤下时这类内容是不是整个没有（资料已注销，或识别关着、还没补做）：是为 1，再出现时可按处数认回。
--- 空值是旧版写的行。旧版会把换编号当成新增，只有这些行需要认回。
+-- 证据撤下时，这类内容是不是整个没有。三种值：
+--   空：旧版写的行，由本次迁移留下。旧版会把换编号当成新增，新版头一次改写或撤下它所在的发现时认回一次，随后写成 0 或 1。
+--   0：新版写的在用证据，或普通撤下的证据。再出现时只认编号与位置。
+--   1：新版撤下，且当时资料已注销，或识别关着还没补做。再出现时可按处数认回，内容重新算过即改回 0。
 ALTER TABLE rsk_finding_evidence ADD COLUMN absent INTEGER CHECK (absent IN (0, 1));

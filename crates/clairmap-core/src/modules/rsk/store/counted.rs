@@ -286,17 +286,20 @@ pub(in crate::modules::rsk) fn count_document(
             None
         };
         let mut unnamed = Unnamed::load(&view, &rows, values)?;
-        let by_key: BTreeMap<_, _> = rows
-            .iter()
-            .map(|row| ((row.category.as_str(), row.id.as_str()), row))
-            .collect();
+        // 规则更新把同一个实体改到另一类个人信息，仍是以前计入过的那一个。
+        let mut by_key: BTreeMap<(bool, &str), Times> = BTreeMap::new();
+        for row in &rows {
+            by_key
+                .entry((is_pii(&row.category), row.id.as_str()))
+                .and_modify(|(first, project)| {
+                    *first = (*first).min(row.first);
+                    *project = project.iter().copied().chain(row.project).min();
+                })
+                .or_insert((row.first, row.project));
+        }
         for (slot, value) in values.iter().enumerate() {
             let category = enum_code(&value.category)?;
-            let own = |id: &String| {
-                by_key
-                    .get(&(category.as_str(), id.as_str()))
-                    .map(|row| (row.first, row.project))
-            };
+            let own = |id: &String| by_key.get(&(is_pii(&category), id.as_str())).copied();
             // 以前计入过的再计入，沿用首次计入的时刻。整处都没见过的，再从换了编号的旧行与旧结果里找。
             // 并进旧值的新编号记自己的时刻，拆开后仍算新增；合并期间按整组最早的一个判断。
             let group = if value.ids.iter().any(|id| own(id).is_some()) {

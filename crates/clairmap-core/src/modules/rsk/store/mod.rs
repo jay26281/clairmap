@@ -101,6 +101,48 @@ pub(super) struct ScanCheckpoint {
     pub single_next: bool,
 }
 
+/// 后台算完、用户还没看到的“只核了处数”的发现，编号到记下的时刻。
+const COUNT_ONLY: &str = "rsk_count_only_v1";
+
+/// 之后又处置过的，说明用户已经看过，不再提。
+pub(super) fn count_only_notice(view: &Query<'_>) -> Result<BTreeMap<String, i64>, SqlError> {
+    let Some(text) = meta_get(view, COUNT_ONLY)?.filter(|text| !text.is_empty()) else {
+        return Ok(BTreeMap::new());
+    };
+    let mut output: BTreeMap<String, i64> = decode(&text)?;
+    let decided = view.query_all(
+        "SELECT j.key FROM json_each(?1) j WHERE EXISTS(
+           SELECT 1 FROM rsk_decision d WHERE d.finding_id=j.key AND d.created_hlc>j.value)",
+        &[text.as_str().into()],
+        |row| row.get_text(0),
+    )?;
+    for id in decided {
+        output.remove(&id);
+    }
+    Ok(output)
+}
+
+pub(super) fn add_count_only_notice(
+    tx: &mut Tx<'_>,
+    ids: &BTreeSet<String>,
+) -> Result<(), SqlError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let now = tx.hlc_packed();
+    let mut notice = count_only_notice(&tx.query_view())?;
+    notice.extend(ids.iter().map(|id| (id.clone(), now)));
+    meta_set(tx, COUNT_ONLY, &encode(&notice)?)?;
+    Ok(())
+}
+
+/// 手动重算的回执接过去，之后不再提。
+pub(super) fn take_count_only_notice(tx: &mut Tx<'_>) -> Result<Vec<String>, SqlError> {
+    let notice = count_only_notice(&tx.query_view())?;
+    meta_set(tx, COUNT_ONLY, "")?;
+    Ok(notice.into_keys().collect())
+}
+
 const SCAN_CHECKPOINT: &str = "rsk_pipeline_scan_v1";
 
 pub(super) fn scan_checkpoint(view: &Query<'_>) -> Result<ScanCheckpoint, SqlError> {

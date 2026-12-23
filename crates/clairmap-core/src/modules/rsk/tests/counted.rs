@@ -542,3 +542,49 @@ fn grf_008_personal_information_deleted_by_an_old_version_and_imported_after_upg
     w.settle();
     assert_eq!(w.state(&id), unchanged());
 }
+
+#[test]
+fn grf_008_background_calculation_leaves_a_notice_until_the_user_sees_it() {
+    let w = World::new();
+    let doc = w.add("后台先算完");
+    parse(&w, &doc, 1, "正文", &lines(950, 25));
+    w.settle();
+    let id = w.id(&doc, "bulk_credential_exposure");
+    w.fix(&id);
+    let notice =
+        || command(&w.engine, "finding.stats", json!({}))["coverage"]["count_only"].clone();
+    let background = |generation: u32, head: &str| {
+        w.without_counted_values();
+        parse(&w, &doc, generation, head, &lines(950, 25));
+        w.publish();
+        crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(120), || {
+            command(&w.engine, "pipeline.run", json!({"segment":["risk"]}));
+        });
+        assert_eq!(notice(), json!([id]));
+    };
+    assert!(notice().is_null());
+    background(2, "换编号");
+    let receipt = command(&w.engine, "finding.run", json!({}));
+    assert_eq!(receipt["count_only"], json!([id]), "没有待办也要写进回执");
+    assert!(notice().is_null(), "手动重算过就不再提");
+    assert!(command(&w.engine, "finding.run", json!({}))["count_only"].is_null());
+    background(3, "再换编号");
+    w.fix(&id);
+    assert!(notice().is_null(), "重新处置过就不再提");
+}
+
+#[test]
+fn grf_007_value_moved_to_another_category_is_not_new() {
+    let w = World::new();
+    let doc = w.add("规则更新改了分类");
+    let phones: Vec<_> = (0..70u32)
+        .map(|n| format!("手机：139{:04}{:04}", 2100 + n * 7, 3101 + n * 13))
+        .collect();
+    parse(&w, &doc, 1, "名单", &phones);
+    w.settle();
+    let id = w.id(&doc, "bulk_pii_exposure");
+    w.fix(&id);
+    w.tamper("UPDATE rsk_counted_value SET category='sensitive_pii'");
+    command(&w.engine, "finding.run", json!({"all":true}));
+    assert_eq!(w.state(&id), unchanged());
+}

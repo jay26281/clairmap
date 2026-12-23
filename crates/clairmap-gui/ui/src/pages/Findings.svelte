@@ -625,6 +625,11 @@
     </div>
   {/if}
   {#if coverage}
+    {#if coverage.count_only?.length}
+      <div class="box notice" role="status">
+        {t("findings.run.count_only", { count: coverage.count_only.length, ids: coverage.count_only.join("、") })}
+      </div>
+    {/if}
     {#if coverage.risk === "backfill_required"}
       <div class="box warn">
         <div>{t("findings.coverage.backfill")}</div>

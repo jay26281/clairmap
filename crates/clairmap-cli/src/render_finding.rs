@@ -69,6 +69,7 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
         let _ = write!(out, "，等上游发布 {count} 份");
     }
     out.push('\n');
+    count_only(out, &item.count_only);
 }
 
 fn list(value: &Value) -> Option<String> {

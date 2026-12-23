@@ -127,6 +127,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             pending_documents: work.ready_documents,
             waiting_upstream: (upstream != 0).then_some(upstream),
             stale_findings,
+            count_only: store::count_only_notice(view)?.into_keys().collect(),
         })
     }
 
