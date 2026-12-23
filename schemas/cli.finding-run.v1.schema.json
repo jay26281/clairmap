@@ -1,4 +1,19 @@
 {
+  "$defs": {
+    "RiskRulesChanged": {
+      "additionalProperties": false,
+      "properties": {
+        "recalculating": {
+          "description": "全部重算已经开始、还没做完。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "recalculating"
+      ],
+      "type": "object"
+    }
+  },
   "$id": "urn:clairmap:schema:cli.finding-run:v1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
@@ -42,6 +57,17 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "rules_changed": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RiskRulesChanged"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "旧结果还没按现在的风险规则重算完；没有这种情况时省略。"
     },
     "waiting_upstream": {
       "description": "发布等待所涉及的资料数，按资料去重。",

@@ -271,6 +271,11 @@ impl State {
     pub(super) fn approved(&self, fingerprint: &str) -> bool {
         self.target_fingerprint.as_deref() == Some(fingerprint)
     }
+
+    /// 按这一版规则的全部重算有计划在：还没算完，或者只剩等上游与失败的几份。
+    pub(super) fn recalculating(&self, fingerprint: &str) -> bool {
+        self.approved(fingerprint) && self.mode.as_deref() == Some(RiskRunMode::All.as_str())
+    }
 }
 
 pub(super) fn state(view: &Query<'_>) -> Result<State, SqlError> {
@@ -290,6 +295,58 @@ pub(super) fn state(view: &Query<'_>) -> Result<State, SqlError> {
             })
         },
     )
+}
+
+/// 分析过的资料里，有没有是从另一版规则算起的。
+///
+/// 分析过资料而没有记录的，出自只在一轮全部做完时才记的旧版本，按旧规则处理。
+pub(super) fn computed_by_other_rules(
+    view: &Query<'_>,
+    state: &State,
+    fingerprint: &str,
+) -> Result<bool, SqlError> {
+    Ok(state.fingerprint.as_deref() != Some(fingerprint)
+        && crate::infra::db::has_migration(view, "rsk", 2)?
+        && indexed_count(view)? != 0)
+}
+
+/// 这一批覆盖了全部已分析的资料时，记下现有结果从哪一版规则算起。
+///
+/// 其余情况下只有全部重算做完才改，见 `record_rules`。要在更新资料摘要之前调用。
+pub(super) fn record_starting_rules(
+    tx: &mut Tx<'_>,
+    ready: &[Pending],
+    fingerprint: &str,
+) -> Result<(), SqlError> {
+    let view = tx.query_view();
+    if state(&view)?.fingerprint.as_deref() == Some(fingerprint) {
+        return Ok(());
+    }
+    let documents = encode(
+        &ready
+            .iter()
+            .filter(|item| item.kind == "document")
+            .map(|item| &item.id)
+            .collect::<Vec<_>>(),
+    )?;
+    let others = view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM rsk_doc_profile WHERE indexed=1
+           AND document_id NOT IN (SELECT value FROM json_each(?1)))",
+        &[documents.as_str().into()],
+    )?;
+    if others == 0 && query::stale(&view, fingerprint)? == 0 {
+        record_rules(tx, Some(fingerprint))?;
+    }
+    Ok(())
+}
+
+/// 记下现有结果从哪一版规则算起；`None` 表示分不清，按旧规则处理。
+pub(super) fn record_rules(tx: &mut Tx<'_>, fingerprint: Option<&str>) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE rsk_state SET fingerprint=?1 WHERE key='project'",
+        &[fingerprint.into()],
+    )?;
+    Ok(())
 }
 
 pub(super) fn project_pii_due(view: &Query<'_>) -> Result<bool, SqlError> {

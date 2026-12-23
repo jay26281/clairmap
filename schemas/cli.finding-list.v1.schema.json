@@ -375,6 +375,15 @@
     "FindingCoverage": {
       "additionalProperties": false,
       "properties": {
+        "failed": {
+          "description": "分析失败、等用户重试的待办数；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "pending_documents": {
           "description": "当前可推进的资料待办。",
           "format": "uint64",
@@ -386,6 +395,17 @@
         },
         "risk": {
           "$ref": "#/$defs/RiskCoverage"
+        },
+        "rules_changed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RiskRulesChanged"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "旧结果还没按现在的风险规则重算完；没有这种情况时省略。"
         },
         "stale_findings": {
           "format": "uint64",
@@ -724,6 +744,19 @@
         "rules_changed"
       ],
       "type": "string"
+    },
+    "RiskRulesChanged": {
+      "additionalProperties": false,
+      "properties": {
+        "recalculating": {
+          "description": "全部重算已经开始、还没做完。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "recalculating"
+      ],
+      "type": "object"
     },
     "Severity": {
       "description": "严重度。",

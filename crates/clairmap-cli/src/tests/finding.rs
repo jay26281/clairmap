@@ -85,3 +85,68 @@ fn grf_002_arc_007_finding_list_reports_empty_coverage_and_validates_filters() {
         assert!(!output.stdout.contains("invalid-test-cursor"));
     }
 }
+
+#[test]
+fn grf_008_changed_rules_name_a_command_that_clears_the_prompt() {
+    let run = |change: serde_json::Value| {
+        let mut data = serde_json::json!({
+            "documents": 0, "findings_new": 0, "findings_changed": 0, "findings_gone": 0,
+            "pending": 0, "failed": 0, "caught_up": false, "interrupted": false,
+            "budget_reached": false, "yielded": false
+        });
+        if !change.is_null() {
+            data["rules_changed"] = change;
+        }
+        render::text("finding.run", &data)
+    };
+    assert!(
+        !run(serde_json::Value::Null).contains("规则已变"),
+        "旧回执照常读取"
+    );
+    let prompt = run(serde_json::json!({"recalculating": false}));
+    assert!(prompt.contains("clairmap finding run --all"));
+    assert!(!prompt.contains("--stale"));
+    assert!(run(serde_json::json!({"recalculating": true})).contains("clairmap finding run --all"));
+
+    let list = render::text(
+        "finding.list",
+        &serde_json::json!({"items": [], "coverage": {
+            "projection": "current", "risk": "rules_changed", "pending_documents": 0,
+            "stale_findings": 0, "failed": 2, "rules_changed": {"recalculating": false}
+        }}),
+    );
+    assert!(list.contains("clairmap finding run --all"));
+    // 失败的与规则变化分开写，各给各的命令。
+    assert!(list.contains("有 2 份风险分析失败"));
+    assert!(list.contains("clairmap finding run --retry-failed"));
+
+    let status = |count: u64, failed: u64| {
+        render::text(
+            "pipeline.status",
+            &serde_json::json!({"caught_up": true, "segments": [{
+                "segment": "risk", "unit": "document", "state": "waiting", "total": count + failed,
+                "done": 0, "running": 0, "pending": 0, "failed": failed,
+                "waiting": if failed == 0 {
+                    serde_json::json!([{"condition": "rules_changed", "count": count}])
+                } else {
+                    serde_json::json!([])
+                }
+            }]}),
+        )
+    };
+    let waiting = status(5, 0);
+    assert!(waiting.contains("5 份资料") && waiting.contains("clairmap finding run --all"));
+    assert!(!waiting.contains("已追平"));
+    let failed = status(0, 1);
+    assert!(failed.contains("clairmap finding run --retry-failed"));
+    assert!(!failed.contains("--all"), "再跑全部重算不会重试失败的");
+
+    let pipeline = render::text(
+        "pipeline.run",
+        &serde_json::json!({"caught_up": true, "segments": [{
+            "segment": "risk", "processed": 0, "failed": 0, "remaining": 0, "state": "waiting",
+            "waiting": [{"condition": "rules_changed", "count": 0}]
+        }]}),
+    );
+    assert!(pipeline.contains("clairmap finding run --all"));
+}

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::entity::ProjectionState;
+use clairmap_contracts::finding::RiskRulesChanged;
 use clairmap_contracts::parse_cmd::ReasonCount;
 
 use super::store;
@@ -21,9 +22,27 @@ pub(crate) struct PipelineStatus {
     pub pending: u64,
     pub backfill: u64,
     pub upstream: u64,
+    /// 等用户确认后要重算的资料。
     pub stale: u64,
+    /// 旧结果还没按现在的规则重算完；重算已经开始时，剩下的在待办与失败里。
+    pub rules_changed: Option<RiskRulesChanged>,
     pub failures: Vec<ReasonCount>,
     pub runnable: bool,
+}
+
+/// 旧结果要不要重算。状态、覆盖与回执都用这一处的判断。
+///
+/// 旧发现全已消失、或原来就没有发现时，只看项目记下的规则。
+pub(super) fn rules_changed(
+    view: &Query<'_>,
+    fingerprint: &str,
+) -> Result<Option<RiskRulesChanged>, SqlError> {
+    let state = store::state(view)?;
+    let recalculating = state.recalculating(fingerprint);
+    // 全部重算算完能算的以后，还在的旧发现都属于等上游或失败的几份，那两处另有报告。
+    let changed = store::computed_by_other_rules(view, &state, fingerprint)?
+        || (!recalculating && store::stale(view, fingerprint)? != 0);
+    Ok(changed.then_some(RiskRulesChanged { recalculating }))
 }
 
 pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<PipelineStatus, SqlError> {
@@ -233,8 +252,17 @@ pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<Pipeline
         .into_iter()
         .map(|(reason, count)| ReasonCount { reason, count })
         .collect();
-    let recheck = store::state(view)?.project_pii_recheck;
-    if recheck && !store::legacy_profiles_complete(view)? {
+    let project = store::state(view)?;
+    state.rules_changed = rules_changed(view, fingerprint)?;
+    if !project.recalculating(fingerprint)
+        && store::computed_by_other_rules(view, &project, fingerprint)?
+    {
+        // 分不出哪几份是升级后才按新规则算的，全部重算时一起再算。
+        state.stale += std::mem::take(&mut state.done);
+    } else if state.rules_changed.is_none() {
+        state.done += std::mem::take(&mut state.stale);
+    }
+    if project.project_pii_recheck && !store::legacy_profiles_complete(view)? {
         state.backfill = state.backfill.max(1);
     }
     Ok(state)

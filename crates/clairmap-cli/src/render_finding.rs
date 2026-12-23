@@ -59,6 +59,27 @@ fn row(out: &mut String, item: &FindingItem, truncate: bool) {
     }
 }
 
+/// 风险规则变了、旧结果还没重算完时的说明与命令。`documents` 为 0 时不写份数。
+pub(super) fn rules_changed(out: &mut String, documents: u64, recalculating: bool) {
+    if !recalculating {
+        out.push_str("  风险规则已变，旧结果还要全部重算一次，结果可能不全");
+        if documents != 0 {
+            let _ = write!(out, "，共 {documents} 份资料");
+        }
+        out.push_str(" · clairmap finding run --all\n");
+    } else {
+        out.push_str("  风险规则已变，重算还没做完，接着做 · clairmap finding run --all\n");
+    }
+}
+
+/// 风险分析失败的资料与规则变化分开写：再跑全部重算不会重试它们。
+pub(super) fn failures(out: &mut String, count: u64) {
+    let _ = write!(
+        out,
+        "  有 {count} 份风险分析失败，查看原因 · clairmap pipeline failures --segment risk\n  处理后重试 · clairmap finding run --retry-failed\n",
+    );
+}
+
 fn coverage(out: &mut String, item: &FindingCoverage) {
     let _ = write!(
         out,
@@ -69,6 +90,12 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
         let _ = write!(out, "，等上游发布 {count} 份");
     }
     out.push('\n');
+    if let Some(change) = &item.rules_changed {
+        rules_changed(out, 0, change.recalculating);
+    }
+    if let Some(count) = item.failed {
+        failures(out, count);
+    }
 }
 
 fn list(value: &Value) -> Option<String> {
@@ -292,6 +319,12 @@ fn run(value: &Value) -> Option<String> {
     }
     if let Some(count) = value.waiting_upstream {
         let _ = writeln!(out, "等上游发布 {count} 份资料");
+    }
+    if value.failed != 0 {
+        failures(&mut out, value.failed);
+    }
+    if let Some(change) = &value.rules_changed {
+        rules_changed(&mut out, 0, change.recalculating);
     }
     Some(out)
 }

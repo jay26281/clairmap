@@ -94,6 +94,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         };
         let upstream = work.waiting_document_count();
         let stale_findings = store::stale(view, self.fingerprint)?;
+        let rules_changed = super::pipeline::rules_changed(view, self.fingerprint)?;
         let risk = if due || failed != 0 {
             RiskCoverage::Pending
         } else {
@@ -106,7 +107,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             };
             if backfill || state.project_pii_recheck {
                 RiskCoverage::BackfillRequired
-            } else if stale_findings != 0 {
+            } else if rules_changed.is_some() {
                 RiskCoverage::RulesChanged
             } else {
                 RiskCoverage::Current
@@ -118,6 +119,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             pending_documents: work.ready_documents,
             waiting_upstream: (upstream != 0).then_some(upstream),
             stale_findings,
+            failed: (failed != 0).then_some(failed),
+            rules_changed,
         })
     }
 

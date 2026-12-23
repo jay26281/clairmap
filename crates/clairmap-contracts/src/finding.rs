@@ -345,6 +345,11 @@ pub enum RiskCoverage {
     RulesChanged,
 }
 
+structure!(RiskRulesChanged {
+    /// 全部重算已经开始、还没做完。
+    pub recalculating: bool,
+});
+
 structure!(FindingCoverage {
     pub projection: ProjectionState,
     pub risk: RiskCoverage,
@@ -354,6 +359,12 @@ structure!(FindingCoverage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_upstream: Option<u64>,
     pub stale_findings: u64,
+    /// 分析失败、等用户重试的待办数；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<u64>,
+    /// 旧结果还没按现在的风险规则重算完；没有这种情况时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_changed: Option<RiskRulesChanged>,
 });
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -678,6 +689,9 @@ structure!(FindingRun {
     pub interrupted: bool,
     pub budget_reached: bool,
     pub yielded: bool,
+    /// 旧结果还没按现在的风险规则重算完；没有这种情况时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_changed: Option<RiskRulesChanged>,
 });
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {

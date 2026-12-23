@@ -276,6 +276,13 @@ fn schedule(
         } else {
             mode
         };
+    if mode == RiskRunMode::All
+        && state.fingerprint.as_deref() == Some(&rules.fingerprint)
+        && store::stale(&tx.query_view(), &rules.fingerprint)? != 0
+    {
+        // 规则改过又改回来：记录相同而结果有新有旧，做完之前不算按现在的规则算过。
+        store::record_rules(tx, None)?;
+    }
     store::set_mode(tx, approved_mode, &rules.fingerprint, graph_generation)?;
     Ok(())
 }
@@ -403,6 +410,7 @@ fn empty() -> FindingRun {
         interrupted: false,
         budget_reached: false,
         yielded: false,
+        rules_changed: None,
     }
 }
 
@@ -413,7 +421,7 @@ fn summarize(
     pipeline: bool,
     result: &mut FindingRun,
 ) -> Result<(), Error> {
-    let (pending, upstream, failed, caught_up) = global.read(|global| {
+    let (pending, upstream, failed, caught_up, rules_changed) = global.read(|global| {
         Ok(session.db.read(|view| {
             if pipeline {
                 let approved = store::state(view)?.approved(&rules.fingerprint);
@@ -424,6 +432,7 @@ fn summarize(
                     work.waiting_document_count(),
                     store::pending_counts(view)?.1,
                     false,
+                    None,
                 ));
             }
             let state = super::pipeline::status_with_fingerprint(view, global, &rules.fingerprint)?;
@@ -432,14 +441,21 @@ fn summarize(
                 && state.upstream == 0
                 && failed == 0
                 && state.backfill == 0
-                && state.stale == 0;
-            Ok((state.pending, state.upstream, failed, caught_up))
+                && state.rules_changed.is_none();
+            Ok((
+                state.pending,
+                state.upstream,
+                failed,
+                caught_up,
+                state.rules_changed,
+            ))
         }))
     })??;
     result.pending = pending;
     result.waiting_upstream = (upstream != 0).then_some(upstream);
     result.failed = failed;
     result.caught_up = caught_up;
+    result.rules_changed = rules_changed;
     Ok(())
 }
 
@@ -644,6 +660,7 @@ fn process(
                     return Err(Error::Busy);
                 }
                 store::initialize_totals(tx)?;
+                store::record_starting_rules(tx, &ready, &rules.fingerprint)?;
                 let mut changes = apply(
                     tx,
                     session,
@@ -713,7 +730,8 @@ fn process(
                     && !store::has_plan(&view, "stale")?;
                 let more = store::due(&view, approved)?;
                 if !more {
-                    let replace = finished || state.fingerprint.is_none();
+                    // 只补旧发现的计划够不着没有发现的资料，做完不算整个项目按新规则算过。
+                    let replace = finished && state.recalculating(&rules.fingerprint);
                     store::finish_batch(
                         tx,
                         replace.then_some(rules.fingerprint.as_str()),
@@ -778,8 +796,41 @@ fn process(
             Ok::<_, Error>(())
         })?;
     }
+    finish_recalculation(op, &session.db, global, rules)?;
     outcome.scan_advanced = save_checkpoint && checkpoint != store::ScanCheckpoint::default();
     Ok(outcome)
+}
+
+/// 全部重算把能算的都算完就算做完。
+///
+/// 还在等上游和失败的几份留在计划里，另行报告；发布或重试以后按同一版规则算，不必再授权。
+fn finish_recalculation(
+    op: &OpHandle<'_>,
+    db: &Db,
+    global: &Db,
+    rules: &RiskRules,
+) -> Result<(), Error> {
+    let unfinished = |state: &store::State| {
+        state.recalculating(&rules.fingerprint)
+            && state.fingerprint.as_deref() != Some(&rules.fingerprint)
+    };
+    if !db.read(|view| Ok(unfinished(&store::state(view)?)))? {
+        return Ok(());
+    }
+    global.read(|global| {
+        Ok(op.write(|tx| {
+            let view = tx.query_view();
+            if !unfinished(&store::state(&view)?)
+                || super::pipeline::pending_work(&view, global, true, &rules.fingerprint)?
+                    .runnable()
+            {
+                return Ok(());
+            }
+            store::record_rules(tx, Some(&rules.fingerprint))?;
+            Ok::<_, Error>(())
+        }))
+    })??;
+    Ok(())
 }
 
 fn refresh_project_pii(

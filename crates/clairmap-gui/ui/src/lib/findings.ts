@@ -107,11 +107,20 @@ export interface FindingItem {
   acceptance_expired?: boolean;
 }
 
+/** 风险规则变了、旧结果还没重算完；旧核心不给，没有这种情况时也不给。 */
+export interface RiskRulesChanged {
+  /** 全部重算已经开始、还没做完。 */
+  recalculating: boolean;
+}
+
 export interface FindingCoverage {
   projection: ProjectionStatus["state"];
   risk: "current" | "pending" | "backfill_required" | "rules_changed";
   pending_documents: number;
   stale_findings: number;
+  /** 分析失败、等用户重试的项数；没有时不给。 */
+  failed?: number;
+  rules_changed?: RiskRulesChanged;
 }
 
 export interface FindingList {
@@ -217,6 +226,22 @@ export interface FindingRunResult {
   budget_reached?: boolean;
   /** 资料在这次分析的同时还在变（后台在推进前面几段），分析先让开（rsk::run）。 */
   yielded?: boolean;
+  rules_changed?: RiskRulesChanged;
+}
+
+/** 风险规则变了时发现页写什么、按钮跑哪一种；没变时为 null。旧结果只有全部重算才补得全。 */
+export type RulesChangedMode = "all" | "resume";
+
+export function rulesChangedMode(coverage: FindingCoverage): RulesChangedMode | null {
+  const change = coverage.rules_changed;
+  if (change?.recalculating) {
+    return "resume";
+  }
+  // 新核心在 `pending` 时也照实给 `rules_changed`；`stale_findings` 可能只剩失败或等上游的几份。
+  if (coverage.risk === "pending") {
+    return change ? "all" : null;
+  }
+  return change || coverage.risk === "rules_changed" || coverage.stale_findings > 0 ? "all" : null;
 }
 
 /**

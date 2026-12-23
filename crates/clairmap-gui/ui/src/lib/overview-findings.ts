@@ -39,7 +39,7 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
     default:
       break;
   }
-  if (coverage.stale_findings > 0) {
+  if (coverage.stale_findings > 0 || coverage.rules_changed) {
     return { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
   }
   if (coverage.projection !== "current") {

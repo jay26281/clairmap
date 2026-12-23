@@ -1,4 +1,5 @@
 mod bench;
+mod rules_changed;
 
 use clairmap_contracts::{
     audit::AuditAction, cli::ErrorCode, common::Severity, extract_cmd::ConfidenceBand, finding::*,
@@ -1485,9 +1486,15 @@ fn grf_008_stale_run_preserves_findings_until_extraction_catches_up() {
         command(&engine, "pipeline.run", json!({"segment":["graph"]}));
     });
     let resumed = command(&engine, "finding.run", json!({}));
-    assert_eq!(resumed["caught_up"], true);
+    assert_eq!(resumed["pending"], 0);
+    assert!(resumed["waiting_upstream"].is_null());
+    assert_eq!(resumed["caught_up"], false, "只补旧发现不算按新规则算完");
     assert_eq!(resumed["findings_gone"], 0);
     assert_eq!(resumed["findings_new"], 0);
+    let full = command(&engine, "finding.run", json!({"all":true}));
+    assert_eq!(full["caught_up"], true);
+    assert_eq!(full["findings_gone"], 0);
+    assert_eq!(full["findings_new"], 0);
 }
 
 #[test]

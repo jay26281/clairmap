@@ -42,15 +42,17 @@ fn state(state: SegmentState) -> &'static str {
 
 fn waiting(out: &mut String, segment: PipelineSegment, items: &[WaitCount]) {
     for item in items {
+        if segment == PipelineSegment::Risk && item.condition == WaitCondition::RulesChanged {
+            // 计数为 0：全部重算已经开始，剩下的在待办里。
+            super::finding::rules_changed(out, item.count, item.count == 0);
+            continue;
+        }
         let (description, advice) = match item.condition {
             WaitCondition::AwaitingPassword => ("等待口令", "clairmap password add"),
             WaitCondition::Held => ("长树已暂缓", "clairmap parse run --resume-held"),
             WaitCondition::SandboxUnavailable => ("沙箱不可用", "clairmap doctor"),
             WaitCondition::BackfillRequired if segment == PipelineSegment::Risk => {
                 ("等待开始风险分析", "clairmap finding run --all")
-            }
-            WaitCondition::RulesChanged if segment == PipelineSegment::Risk => {
-                ("风险规则已变，等待确认重算", "clairmap finding run --stale")
             }
             WaitCondition::BackfillRequired => ("等待确认回填", "clairmap extract run --all"),
             WaitCondition::RulesChanged => {
@@ -100,6 +102,9 @@ fn render_status(data: &Value) -> Option<String> {
                 let _ = write!(out, "，预计剩余 {seconds} 秒");
             }
             out.push('\n');
+        }
+        if row.segment == PipelineSegment::Risk && row.failed != 0 {
+            super::finding::failures(&mut out, row.failed);
         }
         waiting(&mut out, row.segment, &row.waiting);
     }

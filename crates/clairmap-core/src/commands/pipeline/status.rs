@@ -155,7 +155,7 @@ pub(super) fn describe(
                     if risk.backfill != 0 {
                         wait(&mut row, WaitCondition::BackfillRequired, risk.backfill);
                     }
-                    if risk.stale != 0 {
+                    if risk.stale != 0 || risk.rules_changed.is_some() {
                         wait(&mut row, WaitCondition::RulesChanged, risk.stale);
                     }
                 } else if table(view, "grf_projection_state")? {
