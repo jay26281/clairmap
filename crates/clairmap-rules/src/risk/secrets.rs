@@ -572,11 +572,24 @@ fn weak_shape(value: &str, keyboard: &[String]) -> bool {
         || (word && (year || (capitalized && (1..=4).contains(&suffix.len()))))
 }
 
+/// 口令就是某个账号名，或账号名加一个常见后缀。
+fn equals_account(value: &str, suffixes: &[String], usernames: &[&str]) -> bool {
+    usernames.iter().any(|&user| {
+        !user.is_empty()
+            && (fold_eq(value, user)
+                || suffixes.iter().any(|suffix| {
+                    value
+                        .strip_suffix(suffix)
+                        .is_some_and(|stem| fold_eq(stem, user))
+                }))
+    })
+}
+
 fn weak_signals<'a>(
     context: &RuleContext<'a, '_, impl Sized>,
     m: Mention<'a>,
     value: Option<&str>,
-    usernames: &[&str],
+    equals_account: impl FnOnce(&str, &[String]) -> bool,
 ) -> Vec<(&'static str, S)> {
     use super::WeakTier;
     let index = context.index;
@@ -596,15 +609,7 @@ fn weak_signals<'a>(
             found.push(("documented_default", S::DocumentedDefault));
         }
         let suffix = context.pack.entries(refs.password_suffixes.as_deref());
-        if usernames.iter().any(|&user| {
-            !user.is_empty()
-                && (fold_eq(value, user)
-                    || suffix.iter().any(|s| {
-                        value
-                            .strip_suffix(s)
-                            .is_some_and(|stem| fold_eq(stem, user))
-                    }))
-        }) {
+        if equals_account(value, suffix) {
             found.push(("equals_account", S::EqualsAccount));
         }
         if tier == Some(WeakTier::Dictionary) {
@@ -681,6 +686,8 @@ pub(super) fn weak_password<'a, Error>(
             .client_accounts(index)
             .flat_map(|id| index.weak_password_usernames(id))
             .collect();
+        // 同一个口令的各处多半是同一个写法，每种写法只和账号名比一遍；逐处比会按处数的平方涨。
+        let mut compared = BTreeMap::new();
         let mut signals = BTreeMap::new();
         let mut support = Vec::new();
         let mut too_long = false;
@@ -695,7 +702,11 @@ pub(super) fn weak_password<'a, Error>(
                 continue;
             }
             evaluated = true;
-            let found = weak_signals(context, mention, value, &usernames);
+            let found = weak_signals(context, mention, value, |text, suffixes| {
+                *compared
+                    .entry(value)
+                    .or_insert_with(|| equals_account(text, suffixes, &usernames))
+            });
             if !found.is_empty() {
                 support.push(mention);
                 signals.extend(found);

@@ -354,6 +354,95 @@ fn grf_007_acceptance_rejects_past_until_and_accepts_today() {
     assert_eq!(show.data["decisions"].as_array().unwrap().len(), 1);
 }
 
+/// 一条发现涉及几千个账号时，清理旧对象只能展开名单一次；逐行重扫是平方级。
+#[test]
+fn grf_007_retiring_subjects_expands_the_list_once_and_keeps_the_rest() {
+    let env = Env::new();
+    let engine = env.engine();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_read(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    let plan = session
+        .db
+        .write(
+            OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+            |tx| {
+                Ok::<_, Error>(tx.query_view().query_all(
+                    &format!("EXPLAIN QUERY PLAN {}", store::RETIRE_SUBJECTS),
+                    &["f".into(), "c".into(), 1_i64.into(), "[]".into()],
+                    |row| row.get_text(3),
+                )?)
+            },
+        )
+        .unwrap();
+    assert!(
+        plan.iter().all(|step| !step.contains("CORRELATED")),
+        "{plan:?}"
+    );
+
+    let account = |n: u32, role| ImpactRef {
+        id: format!("ent_{n:032x}"),
+        entity_type: Some(clairmap_contracts::ontology::EntityType::Account),
+        role,
+        client_asset: true,
+    };
+    let mut finding = draft();
+    finding.evidence.push(evidence("doc_test"));
+    finding.impact = (0..40)
+        .map(|n| account(n, ImpactRole::Account))
+        .chain([account(0, ImpactRole::Target)])
+        .collect();
+    let live = |finding: &FindingDraft| {
+        session
+            .db
+            .write(
+                OpSpec::new(AuditAction::RiskAnalyze, session.via).target(&session.id),
+                |tx| {
+                    store::persist(tx, finding, "test")?;
+                    Ok::<_, Error>(tx.query_view().query_all(
+                        "SELECT entity_id,role FROM rsk_finding_subject
+                         WHERE finding_id=?1 AND deleted=0 ORDER BY entity_id,role",
+                        &[finding.id.as_str().into()],
+                        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+                    )?)
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(live(&finding).len(), 41);
+    // 同一个账号换了角色也算离开：只留名单里的那一种。
+    finding.impact.retain(|item| {
+        item.role == ImpactRole::Account
+            && item.id.as_str() < "ent_00000000000000000000000000000003"
+    });
+    let kept: Vec<_> = finding
+        .impact
+        .iter()
+        .map(|item| (item.id.clone(), item.role.as_str().to_owned()))
+        .collect();
+    assert_eq!(kept.len(), 3);
+    assert_eq!(live(&finding), kept);
+    // 没变的对象与证据不重写。
+    let rewritten = |table: &str| {
+        session
+            .db
+            .read(|view| {
+                view.query_i64(
+                    &format!(
+                        "SELECT count(*) FROM {table} WHERE deleted=0 AND updated_hlc IS NOT NULL"
+                    ),
+                    &[],
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(rewritten("rsk_finding_subject"), 0);
+    assert_eq!(rewritten("rsk_finding_evidence"), 0);
+    finding.impact.clear();
+    assert!(live(&finding).is_empty());
+}
+
 #[test]
 fn grf_007_signed_disposition_survives_recalculation_and_merge_and_detects_tampering() {
     let env = Env::new();
