@@ -1915,8 +1915,11 @@ fn process(
                                 thinking: higher.thinking.unwrap_or(protocol::Thinking::Omit),
                                 api_key: key.as_ref(),
                             };
-                            let higher_template =
-                                super::template::template(job.task, &route::config_profile(higher));
+                            let higher_template = if work.hash {
+                                template::hit_judge(true)
+                            } else {
+                                super::template::template(job.task, &route::config_profile(higher))
+                            };
                             let mode = higher
                                 .structured
                                 .unwrap_or_else(|| protocol::preferred_mode(higher.protocol));

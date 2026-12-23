@@ -127,6 +127,27 @@ fn llm_006_hash_types_do_not_list_hashes_as_a_false_positive() {
     assert!(system("credential").contains("密文、哈希"));
 }
 
+/// 回答不合规、换更高档的模型再问时，提示同样不把哈希列为误报理由。
+#[test]
+fn llm_006_hash_prompt_is_kept_when_a_higher_tier_is_asked() {
+    let low = FakeServer::start(|_, _| openai_stream("不合规"));
+    let high = FakeServer::start(|_, _| openai_stream(r#"{"j":"t"}"#));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "low", &low.base_url(), json!({"tier": 2}));
+    add_config(&engine, "high", &high.base_url(), json!({"tier": 3}));
+    let doc = note_with_text(&engine, HASHES[0]);
+    let _: ExtractSummary = ok(&engine, "extract.run", json!({"doc": doc}));
+    let _: LlmRunReport = ok(
+        &engine,
+        "llm.run",
+        json!({"document": doc, "task": "hit_judge"}),
+    );
+    let (low, high) = (low.seen(), high.seen());
+    assert_eq!((low.len(), high.len()), (2, 1));
+    assert_eq!(high[0].system(), low[0].system());
+    assert!(!high[0].system().contains("哈希"));
+}
+
 /// 第 5 条的边界：换行的几种写法、块首块尾、长行、只有值、跨行的值、多字节字符。
 #[test]
 fn llm_006_judge_window_boundaries() {
