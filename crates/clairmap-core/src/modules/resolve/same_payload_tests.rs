@@ -215,12 +215,11 @@ impl Sheet {
         self.publish();
     }
 
+    #[track_caller]
     fn publish(&self) {
         ok(&self.engine, "extract.run", json!({}));
-        assert_eq!(
-            ok(&self.engine, "entity.list", json!({}))["projection"]["state"],
-            "current"
-        );
+        let projection = &ok(&self.engine, "entity.list", json!({}))["projection"];
+        assert_eq!(projection["state"], "current", "{projection}");
     }
 
     fn mentions(&self) -> Vec<extract::GraphMention> {

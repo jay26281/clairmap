@@ -250,7 +250,7 @@ fn matching_registration<'a>(
     replay: &'a Replay,
     fact: &GraphMention,
     generation: u32,
-) -> Result<Option<&'a DecisionIdentity>, SqlError> {
+) -> Result<Option<(&'a str, &'a DecisionIdentity)>, SqlError> {
     let Some(found) = replay.registrations.get(&(fact.id.clone(), DIRECT.into())) else {
         return Ok(None);
     };
@@ -265,7 +265,7 @@ fn matching_registration<'a>(
                 && same_payload(&s.evidence, fact)
                 && role_code(&s.role) == DIRECT
         }))
-    .then_some(witness))
+    .then_some((found.operation_id.as_str(), witness)))
 }
 
 /// 为表格、表单、配置里明示的主机名字段与人名字段分配记录范围身份（ontology.md 第 3 节）。
@@ -391,20 +391,21 @@ fn plan<'a>(input: &DocProjectionInput<'a>, include_manual: bool) -> Result<Plan
                 )?;
             }
             IdScheme::Random => {
-                let mut registered = None;
+                // 同一格先后登记过两个人时，以后登记的为准：操作编号按时间递增。
+                // 不看哪条提及胜出，否则先登记的会随提及复活顶掉后登记的。
+                let mut registered: Option<(&str, &DecisionIdentity)> = None;
                 if include_manual && let Some(replay) = input.replay {
                     for support in &group {
-                        if let Some(registration) =
+                        // 不把在两个提及上独立登记的 UUID 自动合并。
+                        if let Some(found) =
                             matching_registration(replay, support, input.generation)?
+                            && registered.is_none_or(|(operation, _)| found.0 > operation)
                         {
-                            // 不把在两个提及上独立登记的 UUID 自动合并。
-                            if registered.is_none() || support.id == fact.id {
-                                registered = Some(registration);
-                            }
+                            registered = Some(found);
                         }
                     }
                 }
-                let basis = if let Some(identity) = registered {
+                let basis = if let Some((_, identity)) = registered {
                     Some(seed(
                         identity.id.clone(),
                         identity.entity_type,
@@ -876,36 +877,34 @@ struct SignedMove<'r> {
     fact: GraphMention,
     destination: &'r str,
     generations: BTreeSet<u32>,
+    /// 去向此刻与被拆出的一方不是同一个实体；拆开又合回去的为假。
+    apart: bool,
 }
 
-/// 一个基础身份名下当前生效的签名搬移。提及退役后，签名的搬移仍然有效，所以不看提及现在是否退役；
-/// 只看还活着的，副证会在主证退役时落回被拆出的那一方。
-///
-/// 解析代次取签名时的那一代，另加 `published` 给出的、这条提及仍在发布的代次；
-/// 换了解析结果而主证已不在，旧搬移不再替新一代的提及决定去向。
-fn signed_moves<'r>(
-    view: &Query<'_>,
+/// 各去向签名时的见证：提及对解析代次。一次发布里每个去向只读一遍、只计一次工作量；
+/// 按被拆出的身份逐个重建，工作量会变成人数相乘，几次大拆分以后就再也发布不了。
+struct Witnesses<'r> {
     replay: &'r Replay,
-    basis: &str,
-    published: impl Fn(&str) -> Option<u32>,
-    work: &mut Work,
-) -> Result<Vec<SignedMove<'r>>, SqlError> {
-    let first = SupportSlot {
-        basis_entity_id: basis.into(),
-        mention_id: String::new(),
-        role: String::new(),
-    };
-    let mut witnesses = BTreeMap::<_, BTreeMap<_, BTreeSet<_>>>::new();
-    let mut moves = Vec::new();
-    for (slot, assignment) in replay
-        .assignments
-        .range(first..)
-        .take_while(|(slot, _)| slot.basis_entity_id == basis)
-        .filter(|(slot, _)| slot.role == DIRECT)
-    {
-        let destination = assignment.entity_id.as_str();
-        if !witnesses.contains_key(destination) {
-            let supports = replay
+    by_destination: BTreeMap<&'r str, BTreeMap<&'r str, BTreeSet<u32>>>,
+}
+
+impl<'r> Witnesses<'r> {
+    fn new(replay: &'r Replay) -> Self {
+        Self {
+            replay,
+            by_destination: BTreeMap::new(),
+        }
+    }
+
+    fn generations(
+        &mut self,
+        destination: &'r str,
+        mention: &str,
+        work: &mut Work,
+    ) -> Result<BTreeSet<u32>, SqlError> {
+        if !self.by_destination.contains_key(destination) {
+            let supports = self
+                .replay
                 .identities
                 .get(destination)
                 .map_or(&[][..], |i| &i.supports);
@@ -917,19 +916,51 @@ fn signed_moves<'r>(
                     .or_default()
                     .insert(s.evidence.generation);
             }
-            witnesses.insert(destination, by_mention);
+            self.by_destination.insert(destination, by_mention);
         }
-        work.charge(1)?;
-        let mut generations = witnesses[destination]
-            .get(slot.mention_id.as_str())
+        Ok(self.by_destination[destination]
+            .get(mention)
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_default())
+    }
+}
+
+/// 一个基础身份名下当前生效的签名搬移。提及退役后，签名的搬移仍然有效，所以不看提及现在是否退役；
+/// 只看还活着的，副证会在主证退役时落回被拆出的那一方。
+///
+/// 解析代次取签名时的那一代，另加 `published` 给出的、这条提及仍在发布的代次；
+/// 换了解析结果而主证已不在，旧搬移不再替新一代的提及决定去向，见 [`SlotChoices::follow`]。
+fn signed_moves<'r>(
+    view: &Query<'_>,
+    witnesses: &mut Witnesses<'r>,
+    basis: &str,
+    published: impl Fn(&str) -> Option<u32>,
+    work: &mut Work,
+) -> Result<Vec<SignedMove<'r>>, SqlError> {
+    let first = SupportSlot {
+        basis_entity_id: basis.into(),
+        mention_id: String::new(),
+        role: String::new(),
+    };
+    let replay = witnesses.replay;
+    let canonical = |id: &str| replay.canonical.get(id).map_or(id.to_owned(), Clone::clone);
+    let mut moves = Vec::new();
+    for (slot, assignment) in replay
+        .assignments
+        .range(first..)
+        .take_while(|(slot, _)| slot.basis_entity_id == basis)
+        .filter(|(slot, _)| slot.role == DIRECT)
+    {
+        let destination = assignment.entity_id.as_str();
+        work.charge(1)?;
+        let mut generations = witnesses.generations(destination, &slot.mention_id, work)?;
         generations.extend(published(&slot.mention_id));
         if let Some(fact) = extract::graph_mention(view, &slot.mention_id)? {
             moves.push(SignedMove {
                 fact,
                 destination,
                 generations,
+                apart: canonical(destination) != canonical(basis),
             });
         }
     }
@@ -942,23 +973,31 @@ enum Follow<'a> {
     /// 这一格没有搬过，留在基础身份。
     Stay,
     To(&'a str),
-    /// 这一格签过的去向互相冲突，不替副证选边，也不退回被拆出的一方。
+    /// 这一格签过的去向互相冲突，或只在别的解析代次搬走过：不替副证选边，也不退回被拆出的一方。
     Unowned,
 }
 
 /// 每一代、每一格的去向。
-struct SlotChoices<'a>(BTreeMap<(&'a str, u32, OverlapKey<'a>), Follow<'a>>);
+struct SlotChoices<'a> {
+    by_generation: BTreeMap<(&'a str, u32, OverlapKey<'a>), Follow<'a>>,
+    /// 不论哪一代，搬走以后没有合回来的格。
+    left: BTreeSet<(&'a str, OverlapKey<'a>)>,
+}
 
 impl<'a> SlotChoices<'a> {
     fn new(moves: &'a [SignedMove<'a>]) -> Self {
-        let mut choices = BTreeMap::new();
+        let mut by_generation = BTreeMap::new();
+        let mut left = BTreeSet::new();
         for signed in moves {
             let Some(location) = slot_key(&signed.fact) else {
                 continue;
             };
+            if signed.apart {
+                left.insert((signed.fact.document_id.as_str(), location));
+            }
             let to = Follow::To(signed.destination);
             for generation in &signed.generations {
-                let choice = choices
+                let choice = by_generation
                     .entry((signed.fact.document_id.as_str(), *generation, location))
                     .or_insert(to);
                 if *choice != to {
@@ -966,24 +1005,31 @@ impl<'a> SlotChoices<'a> {
                 }
             }
         }
-        Self(choices)
+        Self {
+            by_generation,
+            left,
+        }
     }
 
     fn follow(&self, fact: &GraphMention, generation: u32) -> Follow<'a> {
-        slot_key(fact)
-            .and_then(|location| {
-                self.0
-                    .get(&(fact.document_id.as_str(), generation, location))
-                    .copied()
-            })
-            .unwrap_or(Follow::Stay)
+        let Some(location) = slot_key(fact) else {
+            return Follow::Stay;
+        };
+        let document = fact.document_id.as_str();
+        match self.by_generation.get(&(document, generation, location)) {
+            Some(choice) => *choice,
+            // 重新解析后签过的那条已不在：旧搬移不能替新一代指定去向，但这一格明明搬走过，
+            // 也不能退回被拆出的一方。宁可缺，不可错挂。
+            None if self.left.contains(&(document, location)) => Follow::Unowned,
+            None => Follow::Stay,
+        }
     }
 }
 
 /// 已出版的同格副证不能凭旧分区继承决定，只从签名的搬移推出去向；`None` 表示不归任何一方。
 fn same_slot_partitions(
     view: &Query<'_>,
-    replay: &Replay,
+    witnesses: &mut Witnesses<'_>,
     basis: &str,
     rows: &[Stored],
     skip: Option<&str>,
@@ -994,9 +1040,10 @@ fn same_slot_partitions(
         .filter(|r| !r.deleted && r.key.role == DIRECT)
         .map(|r| (r.key.mention.as_str(), r.generation))
         .collect();
+    let replay = witnesses.replay;
     let moves = signed_moves(
         view,
-        replay,
+        witnesses,
         basis,
         |mention| published.get(mention).copied(),
         work,
@@ -1034,10 +1081,11 @@ fn same_slot_partitions(
 /// 对已存支持只修改分区/有效 ID；它们是重放的输出缓存，不能为重放提供事实。
 fn remap_affected(
     tx: &mut Tx<'_>,
-    replay: &Replay,
+    witnesses: &mut Witnesses<'_>,
     work: &mut Work,
     skip: Option<&str>,
 ) -> Result<Vec<Stored>, SqlError> {
+    let replay = witnesses.replay;
     let mut ids = replay.witnessed.clone();
     // 原先参与、这次重放回到自身的类也必须刷新其支持。
     ids.extend(work.changed.iter().cloned());
@@ -1061,7 +1109,7 @@ fn remap_affected(
     for id in ids {
         let rows = by_basis(&tx.query_view(), &id)?;
         work.charge(rows.len())?;
-        let inherited = same_slot_partitions(&tx.query_view(), replay, &id, &rows, skip, work)?;
+        let inherited = same_slot_partitions(&tx.query_view(), witnesses, &id, &rows, skip, work)?;
         for mut row in rows {
             if skip == Some(row.document.as_str()) && !row.deleted {
                 continue;
@@ -1106,10 +1154,11 @@ fn retire_document_rows(
     Ok(())
 }
 
-fn apply_document(
+fn apply_document<'r>(
     tx: &mut Tx<'_>,
-    input: &DocProjectionInput<'_>,
+    input: &DocProjectionInput<'r>,
     plan: &Plan<'_>,
+    mut witnesses: Option<&mut Witnesses<'r>>,
     work: &mut Work,
 ) -> Result<(), SqlError> {
     let old = by_document(&tx.query_view(), input.document_id)?;
@@ -1117,7 +1166,8 @@ fn apply_document(
     let old: BTreeMap<_, _> = old.iter().map(|r| (&r.key, r)).collect();
     work.charge(plan.supports.len())?;
     let mut moves = BTreeMap::new();
-    if let Some(replay) = input.replay {
+    if let Some(witnesses) = witnesses.as_mut() {
+        let replay = witnesses.replay;
         for key in plan.supports.keys() {
             if key.role == DIRECT
                 && partition(replay, key).is_none()
@@ -1132,7 +1182,8 @@ fn apply_document(
                         })
                         .then_some(input.generation)
                 };
-                let signed = signed_moves(&tx.query_view(), replay, &key.basis, published, work)?;
+                let signed =
+                    signed_moves(&tx.query_view(), witnesses, &key.basis, published, work)?;
                 moves.insert(key.basis.as_str(), signed);
             }
         }
@@ -1393,13 +1444,14 @@ pub(crate) fn project_document(
     for basis in plan.bases.values() {
         ensure_basis(tx, basis, &mut work)?;
     }
-    if let Some(replay) = input.replay {
-        ensure_witnesses(tx, replay, &mut work)?;
-        sync_canonicals(tx, replay, &mut work)?;
+    let mut witnesses = input.replay.map(Witnesses::new);
+    if let Some(witnesses) = witnesses.as_mut() {
+        ensure_witnesses(tx, witnesses.replay, &mut work)?;
+        sync_canonicals(tx, witnesses.replay, &mut work)?;
         // 合并可影响其他文档；本次文档由仲裁后的完整支持组重建。
-        remap_affected(tx, replay, &mut work, Some(input.document_id))?;
+        remap_affected(tx, witnesses, &mut work, Some(input.document_id))?;
     }
-    apply_document(tx, input, &plan, &mut work)?;
+    apply_document(tx, input, &plan, witnesses.as_mut(), &mut work)?;
     reaggregate(tx, input.replay, &mut work)?;
     let read = by_document(&tx.query_view(), input.document_id)?;
     Ok(work.assignments(assignments(tx, read)?))
@@ -1410,7 +1462,7 @@ pub(crate) fn refresh_replay(tx: &mut Tx<'_>, replay: &Replay) -> Result<EntityD
     let mut work = Work::default();
     ensure_witnesses(tx, replay, &mut work)?;
     sync_canonicals(tx, replay, &mut work)?;
-    let rows = remap_affected(tx, replay, &mut work, None)?;
+    let rows = remap_affected(tx, &mut Witnesses::new(replay), &mut work, None)?;
     reaggregate(tx, Some(replay), &mut work)?;
     Ok(work.assignments(assignments(tx, rows)?))
 }
@@ -1512,6 +1564,7 @@ mod tests {
                 fact,
                 destination,
                 generations: [1].into(),
+                apart: true,
             }
         };
         let moves = [signed(1, Source::Rule, "ent_a")];
@@ -1523,8 +1576,20 @@ mod tests {
         let mut elsewhere = person(4, Source::Model);
         elsewhere.span = Span { start: 10, end: 18 };
         assert_eq!(choices.follow(&elsewhere, 1), Follow::Stay);
-        // 换代以后，旧一代的搬移不替新提及决定去向。
-        assert_eq!(choices.follow(&person(2, Source::Model), 2), Follow::Stay);
+        // 换代以后，旧一代的搬移不替新提及指定去向，也不把它退回被拆出的一方。
+        assert_eq!(
+            choices.follow(&person(2, Source::Model), 2),
+            Follow::Unowned
+        );
+        assert_eq!(choices.follow(&elsewhere, 2), Follow::Stay);
+        // 拆开又合回去的，两边是同一个实体，留在原处就对。
+        let mut merged_back = [signed(1, Source::Rule, "ent_a")];
+        merged_back[0].apart = false;
+        let merged_back = SlotChoices::new(&merged_back);
+        assert_eq!(
+            merged_back.follow(&person(2, Source::Model), 2),
+            Follow::Stay
+        );
 
         // 同一格签过两个去向：不选边，也不退回被拆出的一方。
         let moves = [
