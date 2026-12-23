@@ -9,6 +9,9 @@ use crate::modules::graph::with_test_run_budget;
 /// 收进词表的虚构人名。
 const PERSON: &str = "程予安";
 
+/// 检查点目标、证明是否带词表、投影按状态与原因的计数。
+type Facts = (Option<String>, Option<bool>, Vec<(String, String, i64)>);
+
 struct Case {
     p: TestProject,
     engine: Engine,
@@ -66,7 +69,7 @@ impl Case {
     }
 
     /// 图谱检查点的目标、所存证明的选项，和逐份投影按状态与原因的计数。
-    fn facts(&self) -> (Option<String>, Option<bool>, Vec<(String, String, i64)>) {
+    fn facts(&self) -> Facts {
         self.p
             .session
             .db
