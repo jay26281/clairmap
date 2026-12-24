@@ -1,7 +1,9 @@
-//! 事前名单的规矩（EXT-010、NTE-003）：重新解析做完，整个失效的人一定在用户确认过的名单里写过“会”或“可能”失效。
+//! 事前名单的规矩（EXT-010、NTE-003）：重新解析做完，少了任何一个人工决定的人，一定在用户确认过的名单里列过。
+//! 查得比这更严：换代之前，凡是在这份资料上有证据的、人工处理过的人，都要列过，不等他真的没了。
 //!
 //! 随机组合：登记、自动认出、模型认出、合并、拆分、别名，一到三份资料，逐份做、整批做、排着做、改读法、识别开关，
-//! 看名单与确认之间又登记、又注销。命令都走真的，只有沙箱里的解析由夹具代做。
+//! 看名单与确认之间、排着没做完的时候又登记、合并、注销、改笔记、重抽、停用再恢复词条；每一步随机决定图谱追不追平。
+//! 命令都走真的，只有沙箱里的解析由夹具代做。
 //! `CLAIRMAP_FORECAST_GROUPS` 改组数，`CLAIRMAP_FORECAST_SEED` 改起始编号；缺省只跑很短的一段
 //! （调试构建一组约半分钟）；撞出过的情形另有固定的测试，改了预告的算法要另跑长的。
 
@@ -13,6 +15,8 @@ use clairmap_contracts::ir::{QualityFlag, TextOrigin};
 
 use super::*;
 use crate::modules::resolve::registered::People;
+
+mod listed;
 
 struct Rng(u64);
 
@@ -58,6 +62,8 @@ struct Doc {
     deleted: bool,
     /// 这一代有识别没做的字，等着补做。
     skipped: bool,
+    /// 是笔记的给笔记编号。
+    note: Option<String>,
 }
 
 /// 名单里的程度。
@@ -113,8 +119,12 @@ struct World {
     kind: EntityType,
     docs: Vec<Doc>,
     ocr: bool,
+    /// 词典里还有第一个名字没有。
+    listed: bool,
     /// 确认过的名单里写过的人；没有资料排着时清掉。
     said: BTreeMap<String, Said>,
+    /// 用户做过决定的人的全部成员。
+    touched: BTreeSet<String>,
     story: String,
     tally: Tally,
 }
@@ -143,6 +153,9 @@ impl World {
         let count = 1 + world.rng.below(3);
         for n in 0..count {
             world.random_document(n);
+        }
+        if world.rng.chance(50) {
+            world.random_note();
         }
         world.publish();
         world
@@ -184,10 +197,37 @@ impl World {
             kind,
             docs: Vec::new(),
             ocr: true,
+            listed: true,
             said: BTreeMap::new(),
+            touched: BTreeSet::new(),
             story: String::new(),
             tally: Tally::default(),
         }
+    }
+
+    fn random_note(&mut self) {
+        let name = Self::names(self.kind)[0];
+        let text = format!("【测试样本·虚拟数据】第0版 {name}");
+        let note = ok(
+            &self.engine,
+            "note.add",
+            json!({"text":text,"no_parse":true}),
+        );
+        let n = self.docs.len();
+        let _ = writeln!(self.story, "资料{n} 笔记 [{name}]");
+        self.docs.push(Doc {
+            id: note["document_id"].as_str().unwrap().into(),
+            lines: vec![Line {
+                name,
+                beside: String::new(),
+                ocr: false,
+            }],
+            table: false,
+            deleted: false,
+            skipped: false,
+            note: Some(note["note_id"].as_str().unwrap().into()),
+        });
+        self.stage(n, true);
     }
 
     fn random_document(&mut self, n: usize) {
@@ -251,6 +291,7 @@ impl World {
             table,
             deleted: false,
             skipped: false,
+            note: None,
         });
         self.stage(n, true);
     }
@@ -419,6 +460,139 @@ impl World {
         ok(&self.engine, "extract.run", json!({}));
     }
 
+    /// 随机决定追到哪一步：全追平、只抽取不更新图谱、什么都不做。
+    fn settle(&mut self) {
+        match self.rng.below(100) {
+            0..50 => self.publish(),
+            50..75 => {
+                graph_behind(|| self.publish());
+                self.tally.saw("抽了没更新图谱");
+                self.story.push_str("只抽取，图谱没跟上\n");
+            }
+            _ => {
+                self.tally.saw("什么都没追");
+                self.story.push_str("什么都没追\n");
+            }
+        }
+    }
+
+    /// 笔记换一版正文，或名字还在、或没有了；旧版本随之退出。
+    fn edit_note(&mut self, n: usize) {
+        let note = self.docs[n].note.clone().unwrap();
+        let keep = self.rng.chance(40);
+        let history = ok(&self.engine, "note.history", json!({"note":note}));
+        let base = history["versions"][0]["version_id"].clone();
+        let name = Self::names(self.kind)[0];
+        let round = self.docs.len();
+        let text = if keep {
+            format!("【测试样本·虚拟数据】第{round}版 {name}")
+        } else {
+            format!("【测试样本·虚拟数据】第{round}版，没有名字")
+        };
+        let edited = graph_behind(|| {
+            ok(
+                &self.engine,
+                "note.edit",
+                json!({"note":note,"base_version":base,"text":text,"no_parse":true}),
+            )
+        });
+        let _ = writeln!(self.story, "改笔记{n} -> 资料{round} 名字还在={keep}");
+        self.docs[n].deleted = true;
+        self.docs.push(Doc {
+            id: edited["document_id"].as_str().unwrap().into(),
+            lines: if keep {
+                vec![Line {
+                    name,
+                    beside: String::new(),
+                    ocr: false,
+                }]
+            } else {
+                Vec::new()
+            },
+            table: false,
+            deleted: false,
+            skipped: false,
+            note: Some(note),
+        });
+        self.stage(round, true);
+        self.tally.saw("改笔记");
+    }
+
+    /// 从词典里拿掉第一个名字，或放回去，再重抽一份或全部。
+    fn toggle_dictionary(&mut self) {
+        self.listed = !self.listed;
+        let path = self.project.env.root().join("names.dict.toml");
+        let name = Self::names(self.kind)[0];
+        let gone = "ebankdb99-欧阳若水";
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = if self.listed {
+            text.replace(gone, name)
+        } else {
+            text.replace(name, gone)
+        };
+        std::fs::write(&path, text).unwrap();
+        let docs = self.live();
+        let only = self
+            .rng
+            .pick(&docs)
+            .copied()
+            .filter(|_| self.rng.chance(50));
+        let args = match only {
+            Some(n) => json!({"doc":self.docs[n].id}),
+            None => json!({"stale":true}),
+        };
+        graph_behind(|| {
+            ok(
+                &self.engine,
+                "dict.import",
+                json!({"path":path,"to_project":true}),
+            );
+            // 还没有解析结果的不能单独重抽。
+            let _ = self.engine.run_command("extract.run", args);
+        });
+        let _ = writeln!(
+            self.story,
+            "词典里有第一个名字={} 重抽 {only:?}",
+            self.listed
+        );
+        self.tally.saw(if self.listed {
+            "恢复词条"
+        } else {
+            "停用词条"
+        });
+    }
+
+    /// 重新解析之外的变动：排着、没做完的时候也会来。
+    fn disturb(&mut self) {
+        let notes: Vec<_> = self
+            .live()
+            .into_iter()
+            .filter(|n| self.docs[*n].note.is_some() && self.queued(*n).is_none())
+            .collect();
+        match self.rng.pick(&notes).copied() {
+            Some(n) if self.rng.chance(50) => self.edit_note(n),
+            _ => self.toggle_dictionary(),
+        }
+        self.settle();
+    }
+
+    /// 现在问重新解析这份资料，该列哪些人：与核心同一处取。
+    fn on_document(&self, n: usize) -> Vec<String> {
+        self.project
+            .session
+            .db
+            .read(|view| {
+                let mut people = People::read(view, None)?;
+                people.add_returning(view, None)?;
+                Ok(people
+                    .iter()
+                    .filter(|p| p.supports.iter().any(|s| s.document == self.docs[n].id))
+                    .map(|p| p.entity.clone())
+                    .collect())
+            })
+            .unwrap()
+    }
+
     fn alive(&self) -> Vec<String> {
         ok(
             &self.engine,
@@ -455,20 +629,32 @@ impl World {
             .unwrap()
     }
 
-    /// 里面有没有人工登记或拆分出来的一方；没有的不在规矩里。
-    fn manual(&self, id: &str) -> bool {
+    /// 用户做过决定的人，连同当时同一个人的全部成员：按故事记，不向被测的代码打听。
+    fn touch(&mut self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            let members = self.members(&id);
+            self.touched.extend(members);
+            self.touched.insert(id);
+        }
+    }
+
+    /// 与它现在归在一起的全部成员。
+    fn members(&self, id: &str) -> Vec<String> {
         self.project
             .session
             .db
             .read(|view| {
-                view.query_i64(
-                    "SELECT EXISTS(SELECT 1 FROM ers_entity WHERE canonical_id=?1 \
-                     AND identity_kind IN ('manual_soft','manual_partition'))",
+                view.query_all(
+                    "SELECT id FROM ers_entity WHERE canonical_id=(SELECT canonical_id FROM ers_entity WHERE id=?1)",
                     &[id.into()],
+                    |row| row.get_text(0),
                 )
             })
             .unwrap()
-            != 0
+    }
+
+    fn manual(&self, id: &str) -> bool {
+        self.members(id).iter().any(|id| self.touched.contains(id))
     }
 
     /// 故事里记下每个登记过的人现在靠什么活着：哪份资料、哪个成员、是不是登记的、是不是等着换掉。
@@ -521,7 +707,31 @@ impl World {
                 None => "拒".into(),
             }
         );
-        if done.is_some() {
+        if let Some(done) = &done {
+            if command.starts_with("entity.") {
+                let named = [&args["id"], &args["a"], &args["b"]];
+                let ids: Vec<_> = named
+                    .into_iter()
+                    .chain(done["basis_entity_ids"].as_array().into_iter().flatten())
+                    .chain(
+                        done["canonical_entity_ids"]
+                            .as_array()
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect();
+                // 拆出来的一方是列过的那个人的一部分。
+                if command == "entity.split"
+                    && let Some(said) = args["id"]
+                        .as_str()
+                        .and_then(|id| self.said.get(id))
+                        .copied()
+                {
+                    self.said.extend(ids.iter().map(|id| (id.clone(), said)));
+                }
+                self.touch(ids);
+            }
             self.note_people();
         }
         done
@@ -591,7 +801,7 @@ impl World {
             self.rng.pick(&alive).cloned(),
         );
         match self.rng.below(100) {
-            0..40 => {
+            0..30 => {
                 let Some(mention) = mention else { return };
                 if self
                     .attempt("entity.create", json!({"mention":mention}))
@@ -600,7 +810,7 @@ impl World {
                     self.tally.saw("登记");
                 }
             }
-            40..72 => {
+            30..60 => {
                 let (Some(one), Some(other)) = (one, other) else {
                     return;
                 };
@@ -612,7 +822,7 @@ impl World {
                     self.tally.saw("合并");
                 }
             }
-            72..88 => {
+            60..75 => {
                 let Some(one) = one else { return };
                 let shown = ok(&self.engine, "entity.show", json!({"id":one}));
                 let own: Vec<_> = shown["evidence"]
@@ -633,9 +843,35 @@ impl World {
                     self.tally.saw("拆分");
                 }
             }
+            75..83 => {
+                if let Some(one) = one
+                    && self
+                        .attempt("entity.confirm", json!({"id":one,"current":true}))
+                        .is_some()
+                {
+                    self.tally.saw("确认");
+                }
+            }
+            83..88 => {
+                if let Some(one) = one
+                    && self
+                        .attempt("entity.reject", json!({"id":one,"current":true}))
+                        .is_some()
+                {
+                    self.tally.saw("驳回");
+                }
+            }
             88..94 => {
-                if let Some(one) = one {
-                    self.attempt("entity.confirm", json!({"id":one,"current":true}));
+                if let (Some(one), Some(other)) = (one, other)
+                    && one != other
+                    && self
+                        .attempt(
+                            "entity.cannot-link",
+                            json!({"a":one,"b":other,"current":true}),
+                        )
+                        .is_some()
+                {
+                    self.tally.saw("不得合并");
                 }
             }
             _ => {
@@ -675,10 +911,14 @@ impl World {
     /// 看名单与确认之间，别处又动了一下。
     fn meanwhile(&mut self, target: usize) {
         match self.rng.below(100) {
-            0..55 => {}
-            55..80 => {
+            0..45 => {}
+            45..70 => {
                 self.tally.saw("中途又做决定");
                 self.decide();
+            }
+            70..80 => {
+                self.disturb();
+                self.tally.saw("中途改了别的");
             }
             80..90 => {
                 self.ocr = !self.ocr;
@@ -717,7 +957,7 @@ impl World {
         if self.attempt("doc.delete", agreed(shown)).is_some() {
             self.agree(told.into_iter().map(|id| (id, Said::Will)).collect());
             self.docs[n].deleted = true;
-            self.publish();
+            self.settle();
         }
     }
 
@@ -748,7 +988,9 @@ impl World {
         let read_as = self
             .rng
             .chance(35)
-            .then(|| if self.docs[n].table { "auto" } else { "table" });
+            .then_some(self.docs[n].note.is_none())
+            .filter(|file| *file)
+            .map(|_| if self.docs[n].table { "auto" } else { "table" });
         let mut args = json!({"document":id,"until":"none"});
         if let Some(read_as) = read_as {
             args["read_as"] = read_as.into();
@@ -834,20 +1076,36 @@ impl World {
         }
     }
 
-    /// 做完一份排着的：对照换代前后，整个没了的人都要写过。
+    /// 做完一份排着的：换代之前先看谁在这份上，每一个都要列过；换代之后数真没了几个。
     fn finish(&mut self, n: usize) {
         let before: Vec<_> = self
             .alive()
             .into_iter()
             .filter(|id| self.manual(id))
             .collect();
+        for id in self.on_document(n) {
+            self.require_listed(&id, n, "在这份上、人工处理过");
+        }
+        let affected: Vec<_> = before
+            .iter()
+            .filter(|id| self.evidence_on(id, n))
+            .cloned()
+            .collect();
+        for id in &affected {
+            self.require_listed(id, n, "图谱里在这份上有证据、人工处理过");
+        }
         let headers = self.rng.chance(50);
         self.stage(n, headers);
         self.publish();
         self.tally.redone += 1;
         let _ = writeln!(self.story, "做完资料{n} 模型重跑={headers}");
         self.note_people();
-        self.check(&before, n);
+        for id in affected {
+            if self.now(&id).1 {
+                self.tally.lost += 1;
+                self.require_listed(&id, n, "整个失效");
+            }
+        }
         if !headers {
             self.tally.saw("模型还没重跑");
             self.model(n);
@@ -872,25 +1130,35 @@ impl World {
         }
     }
 
-    fn check(&mut self, before: &[String], n: usize) {
-        let said: BTreeSet<_> = self
-            .said
-            .keys()
-            .flat_map(|id| [id.clone(), self.now(id).0])
-            .collect();
-        for id in before {
-            let (current, retired) = self.now(id);
-            if !retired {
-                continue;
-            }
-            self.tally.lost += 1;
-            if !said.contains(id) && !said.contains(&current) {
-                let _ = writeln!(self.story, "!! {id} 整个失效了，名单里没写过");
-                self.tally
-                    .broken
-                    .push(format!("做完资料{n}\n{}", self.story));
-            }
+    /// 图谱里他在这份资料上有没有活着的证据；直接查表，不经被测的代码。
+    fn evidence_on(&self, id: &str, n: usize) -> bool {
+        self.project
+            .session
+            .db
+            .read(|view| {
+                view.query_i64(
+                    "SELECT EXISTS(SELECT 1 FROM ers_entity e JOIN ers_entity_mention s ON s.effective_entity_id=e.id \
+                     WHERE e.canonical_id=?1 AND s.document_id=?2 AND s.deleted=0)",
+                    &[id.into(), self.docs[n].id.as_str().into()],
+                )
+            })
+            .unwrap()
+            != 0
+    }
+
+    fn require_listed(&mut self, id: &str, n: usize, why: &str) {
+        if self
+            .members(id)
+            .iter()
+            .chain([&id.to_owned()])
+            .any(|id| self.said.contains_key(id))
+        {
+            return;
         }
+        let _ = writeln!(self.story, "!! {id} {why}，名单里没写过");
+        self.tally
+            .broken
+            .push(format!("做完资料{n}\n{}", self.story));
     }
 
     fn run(mut self) -> Tally {
@@ -919,6 +1187,9 @@ impl World {
             }
             if self.rng.chance(30) {
                 self.decide();
+            }
+            if self.rng.chance(40) {
+                self.disturb();
             }
             // 排着的有时先不做，和下一轮的混在一起。
             let mut queued: Vec<_> = self
@@ -1348,6 +1619,7 @@ fn ext_010_nte_003_an_edited_note_does_not_hold_a_person() {
         table: false,
         deleted: false,
         skipped: false,
+        note: Some(note["note_id"].as_str().unwrap().into()),
     });
     world.stage(1, true);
     world.publish();

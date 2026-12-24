@@ -340,6 +340,8 @@ fn delete_document(
                 pinned_document_plan(&session, &id, &plan, &people, &dictionary, Some(&stamp))?;
                 let mut result = apply(tx, &plan, true, &dictionary)?;
                 result.document_id = Some(id.clone());
+                (result.stranded, result.stranded_omitted) =
+                    people.into_result(&tx.query_view())?;
                 result.model_dictionary_stopped = Some(dictionary.stopped());
                 result.model_dictionary_unknown = Some(dictionary.unknown);
                 result.model_dictionary_notice =
@@ -436,6 +438,8 @@ pub(super) fn delete_note(
                 plan.retire(tx, id)?;
                 let mut result = apply(tx, &plan.plan, false, &dictionary)?;
                 result.note_id = Some(id.clone());
+                (result.stranded, result.stranded_omitted) =
+                    people.into_result(&tx.query_view())?;
                 result.versions = plan.versions() as u64;
                 tx.set_detail(delete_detail(&result));
                 Ok::<_, IngestError>(result)
@@ -493,6 +497,8 @@ fn apply(
         model_dictionary_stopped: None,
         model_dictionary_unknown: None,
         model_dictionary_notice: None,
+        stranded: Vec::new(),
+        stranded_omitted: 0,
     };
     let removed_notes = plan.removed_note_origins();
     for (document, visibility, retained_for_note) in plan.dispositions() {

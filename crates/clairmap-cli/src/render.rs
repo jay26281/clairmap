@@ -593,7 +593,7 @@ pub(crate) fn text_for(command: &str, data: &Value, invocation: Invocation) -> S
         text.push_str(&pipeline::summary(&summary));
     }
     if command == "doc.reparse" && registered::nothing_affected(data) {
-        return "重新解析这份资料不影响人工登记的实体。什么都没有做。\n".to_owned();
+        return "重新解析这份资料不影响人工处理过的实体。什么都没有做。\n".to_owned();
     }
     if let Some(loss) = registered::of(data) {
         if registered::only_held(data) {
@@ -610,7 +610,7 @@ pub(crate) fn text_for(command: &str, data: &Value, invocation: Invocation) -> S
     text
 }
 
-/// `doc reparse` 因人工登记的实体被留下时的说明与名单代号，供交互终端询问。
+/// `doc reparse` 因人工处理过的实体被留下时的说明与名单代号，供交互终端询问。
 pub(crate) fn registered_question(data: &Value) -> Option<(String, String)> {
     let loss = registered::of(data)?;
     let code = loss.held.as_ref()?.confirmation.clone()?;
@@ -1638,7 +1638,7 @@ fn doc_list(list: &DocumentList, batch_filter: bool) -> String {
         ));
         if let Some(count) = document.reparse_waiting {
             text.push_str(&format!(
-                "    还没补做文字识别：重新解析会影响 {count} 个人工登记的实体，要你确认：clairmap doc reparse {}\n",
+                "    还没补做文字识别：重新解析会影响 {count} 个人工处理过的实体，要你确认：clairmap doc reparse {}\n",
                 document.document_id
             ));
         }

@@ -1,4 +1,4 @@
-//! 重新解析会让人工登记的实体失效：做之前留下来问，做完之后说清哪几个、怎么接回（EXT-010、NTE-003）。
+//! 重新解析会让人工处理过的实体失效：做之前留下来问，做完之后说清哪几个、怎么接回（EXT-010、NTE-003）。
 //!
 //! 所有会让已有资料换一代的入口都过 [`Gate`]，规矩只在这里：没有影响的照做；有影响的没得到确认就不做，
 //! 旧结果照常可用。判断和入队在同一个写事务里；入队之后不许再登记（`parse::reparse_pending`），
@@ -22,8 +22,10 @@ use crate::modules::resolve::{self, Impact, People, Recovery, Redo};
 use crate::runtime::Runtime;
 
 /// 一次回执里最多列多少份资料、每处最多列多少个实体；其余只给个数。
-const MAX_DOCUMENTS: usize = 50;
+const MAX_DOCUMENTS: usize = 500;
 const MAX_ENTITIES: usize = 50;
+/// 事前的名单尽量给全：要看过才确认。文本输出自己截短。
+const MAX_LISTED: usize = 2000;
 
 /// 用户对“会失效”的答复。
 #[derive(Default)]
@@ -52,7 +54,7 @@ pub(super) enum Batch<'a> {
     OcrPending(&'a [String]),
 }
 
-/// 重新入队之前的关口。先 `new` 读出有登记在里面的人与他们的全部证据，再对每份资料问 [`Gate::admit`]。
+/// 重新入队之前的关口。先 `new` 读出人工处理过的人与他们的全部证据，再对每份资料问 [`Gate::admit`]。
 pub(super) struct Gate {
     people: People,
     /// 要改成的读法；没有改读法为空。
@@ -70,7 +72,7 @@ impl Gate {
         ocr: OcrReady,
     ) -> Result<Self, SqlError> {
         let mut people = People::read(view, None)?;
-        people.mark_leaving(view, None)?;
+        people.add_returning(view, None)?;
         Ok(Self {
             people,
             read_as,
@@ -117,14 +119,12 @@ impl Gate {
         )
     }
 
-    /// 能不能重新解析这份资料；不能的记下来，由 [`Gate::hold`] 列出。放行的算作马上要换掉，
-    /// 后面几份不能再指望它上面的证据。
+    /// 能不能重新解析这份资料；不能的记下来，由 [`Gate::hold`] 列出。
     pub(super) fn admit(&mut self, document: &str) -> bool {
         if !self.released.contains(document) && self.people.affected(document) {
             self.held.insert(document.to_owned());
             return false;
         }
-        self.people.leave(document);
         true
     }
 
@@ -139,7 +139,6 @@ impl Gate {
         }
         let ocr = self.ocr;
         let together = self.forecast(view, &self.held)?;
-        let kinds: BTreeMap<_, _> = together.iter().map(|i| (&i.entity, i.kind)).collect();
         let useless = |doc: &String| match batch {
             Batch::OcrPending(documents) => {
                 ocr != OcrReady::Ready && documents.binary_search(doc).is_ok()
@@ -151,32 +150,17 @@ impl Gate {
             let only = [document.clone()].into();
             let mut impacts = self.forecast(view, &only)?;
             let confirmation = (!useless(document)).then(|| self.list_code(&only, &impacts));
-            // 会失效、可能失效的排在前面：名单放不下时，先截掉的是还在的。
-            impacts.sort_by_key(|impact| {
-                match kinds.get(&impact.entity).map_or(impact.kind, |kind| *kind) {
-                    ImpactKind::Retired => 0,
-                    ImpactKind::Possible => 1,
-                    ImpactKind::Partial => 2,
-                }
-            });
-            let omitted = impacts.len().saturating_sub(MAX_ENTITIES) as u64;
+            // 别处没有证据的最可能整个失效，排在前面。
+            impacts.sort_by_key(|impact| !impact.only_here);
+            let omitted = impacts.len().saturating_sub(MAX_LISTED) as u64;
             items.push(HeldDocument {
                 document_id: document.clone(),
                 name: crate::modules::ingest::pipeline_file_name(view, document)?,
                 read_as: self.read_as,
                 entities: impacts
                     .into_iter()
-                    .take(MAX_ENTITIES)
-                    .map(|impact| {
-                        let together = kinds
-                            .get(&impact.entity)
-                            .copied()
-                            .filter(|kind| *kind != impact.kind);
-                        RegisteredImpact {
-                            together,
-                            ..shown(impact, ocr, Vec::new())
-                        }
-                    })
+                    .take(MAX_LISTED)
+                    .map(|impact| shown(impact, ocr, Vec::new()))
                     .collect(),
                 confirmation,
                 omitted,
@@ -184,10 +168,22 @@ impl Gate {
         }
         let count = |kind| together.iter().filter(|i| i.kind == kind).count() as u64;
         let blocked = self.held.iter().any(useless);
-        // 整批的代号只在有一条命令正好做这几份时才给。
-        let whole = self.held.len() == 1
-            || matches!(batch, Batch::OcrPending(documents)
-                if self.held.iter().all(|doc| documents.binary_search(doc).is_ok()));
+        // 整批的代号只管一条命令做得到的那几份：单独一份，或这次轮到补做识别的。自动重排留下的混在里面时另外逐份确认。
+        let batched: BTreeSet<String> = match batch {
+            _ if self.held.len() == 1 => self.held.clone(),
+            Batch::OcrPending(documents) => self
+                .held
+                .iter()
+                .filter(|doc| documents.binary_search(doc).is_ok())
+                .cloned()
+                .collect(),
+            Batch::None => BTreeSet::new(),
+        };
+        let confirmation = if batched.is_empty() || blocked {
+            None
+        } else {
+            Some(self.list_code(&batched, &self.forecast(view, &batched)?))
+        };
         Ok(Some(RegisteredHold {
             reason: if blocked {
                 HoldReason::OcrUnavailable
@@ -200,7 +196,9 @@ impl Gate {
             possible: count(ImpactKind::Possible),
             omitted: (self.held.len() - items.len()) as u64,
             items,
-            confirmation: (whole && !blocked).then(|| self.list_code(&self.held, &together)),
+            confirmation_documents: (confirmation.is_some() && batched.len() < self.held.len())
+                .then_some(batched.len() as u64),
+            confirmation,
         }))
     }
 
@@ -242,7 +240,7 @@ impl Gate {
     }
 }
 
-/// 只列不做：这几份重新解析会影响哪些人工登记的实体。确认只能逐份做。
+/// 只列不做：这几份重新解析会影响哪些人工处理过的实体。确认只能逐份做。
 pub(super) fn preview(
     view: &Query<'_>,
     documents: &[String],
@@ -261,25 +259,19 @@ pub(super) fn preview(
     gate.hold(view, Batch::None)
 }
 
-/// 还没补做文字识别、因为会让人工登记的实体失效而留着的资料，各会影响几处登记。
+/// 还没补做文字识别、因为会让人工处理过的实体失效而留着的资料，各会影响几处登记。
 /// 每次现算：确认做完、实体失效或改掉之后自己消失，不另存一份状态。
 pub(super) fn reparse_waiting(view: &Query<'_>) -> Result<BTreeMap<String, u64>, SqlError> {
-    let mut people = People::read(view, None)?;
-    let mut pending = BTreeSet::new();
-    for document in people
-        .iter()
-        .flat_map(|person| &person.supports)
-        .map(|support| support.document.clone())
-        .collect::<BTreeSet<_>>()
-    {
-        if crate::modules::parse::ocr_pending_generation(view, &document)?.is_some() {
-            pending.insert(document);
-        }
+    // 后台状态每隔几秒就查一次：没有等着补做的就不去读那些人。
+    let pending = crate::modules::parse::ocr_pending(view)?;
+    if pending.is_empty() {
+        return Ok(BTreeMap::new());
     }
-    people.mark_leaving(view, Some(&pending))?;
+    let mut people = People::read(view, None)?;
+    people.add_returning(view, None)?;
     Ok(pending
         .into_iter()
-        .filter_map(|document| {
+        .filter_map(|(document, _)| {
             let count = people.count_affected(&document) as u64;
             (count > 0).then_some((document, count))
         })
@@ -296,6 +288,23 @@ impl Stranded {
         let mut people = People::read(view, None)?;
         people.mark_leaving(view, Some(documents))?;
         people.stranded(view, documents).map(Self)
+    }
+
+    /// 注销做完以后写进结果：带 `--yes` 的没看过确认框。
+    pub(super) fn into_result(
+        self,
+        view: &Query<'_>,
+    ) -> Result<(Vec<RegisteredImpact>, u64), SqlError> {
+        let omitted = self.0.len().saturating_sub(MAX_ENTITIES) as u64;
+        let mut out = Vec::new();
+        for (entity, _) in self.0.into_iter().take(MAX_ENTITIES) {
+            out.push(shown(
+                resolve::described(view, &entity)?,
+                OcrReady::Ready,
+                Vec::new(),
+            ));
+        }
+        Ok((out, omitted))
     }
 
     /// 确认框里另起的一段；没有时为空。
@@ -315,7 +324,7 @@ impl Stranded {
             .collect();
         let more = if self.0.len() > SHOWN { " 等" } else { "" };
         format!(
-            "\n有 {} 个人工登记的实体现在靠它还在，其余的证据都在等着重新解析的资料上，注销后会整个失效：{}{more}。要留住就等重新解析做完再注销。",
+            "\n有 {} 个人工处理过的实体现在靠它还在，其余的证据都在等着重新解析的资料上，注销后会整个失效：{}{more}。要留住就等重新解析做完再注销。",
             self.0.len(),
             names.join("、"),
         )
@@ -332,6 +341,7 @@ fn shown(impact: Impact, ocr: OcrReady, next: Vec<RegisteredNext>) -> Registered
         documents: impact.documents.into_iter().collect(),
         needs_ocr: impact.from_ocr && ocr != OcrReady::Ready,
         needs_model: impact.from_model,
+        dormant: impact.dormant,
         next,
     }
 }
@@ -358,7 +368,7 @@ pub(super) fn next_step(recovery: &Recovery) -> RegisteredNext {
     }
 }
 
-/// 一次处理之前有登记在里面、还活着的人；处理完再比一次，按实际剩下的说。
+/// 一次处理之前人工处理过、还活着的人；处理完再比一次，按实际剩下的说。
 /// 重新解析、补做识别、重抽、后台推进都用它，不按入口各写一套。
 pub(super) struct Before(People);
 
@@ -405,12 +415,16 @@ impl Before {
             let entities: Vec<_> = impacts
                 .into_iter()
                 .map(|impact| {
-                    let next = impact
+                    let mut next: Vec<_> = impact
                         .registrations
                         .iter()
                         .filter_map(|id| recoveries.get(id))
                         .map(next_step)
                         .collect();
+                    // 里面没有登记过的：再认出来自己回来，决定也在。
+                    if next.is_empty() {
+                        next.push(next_step(&Recovery::Automatic));
+                    }
                     shown(impact, OcrReady::Ready, next)
                 })
                 .collect();
@@ -490,24 +504,17 @@ pub(super) fn with_hold(
     }
 }
 
+/// 影响怎么说：现在的名单不判断谁一定没了。
+const MAY: &str = "重新解析后可能要重新登记，多数会自动认回来；做完会写明谁没了、怎么找回";
+
 /// 整条没做：单份重新解析没有得到确认。文字只有个数，名字在结果数据里。
 pub(super) fn refused(held: &RegisteredHold) -> ErrorInfo {
-    // 单份的名单，一起做就是只做它。
-    let partial = held.entities - held.retired - held.possible;
-    let text = [
-        (held.retired, "会失效"),
-        (held.possible, "可能失效，做完才知道"),
-        (partial, "会少掉这份资料的证据"),
-    ]
-    .into_iter()
-    .filter(|(count, _)| *count > 0)
-    .map(|(count, what)| format!("{count} 个{what}"))
-    .collect::<Vec<_>>()
-    .join("，");
-    let text = format!("会影响 {} 个人工登记的实体（{text}）", held.entities);
     ErrorInfo {
         code: ErrorCode::Usage,
-        message: format!("没有重新解析：{text}，要你确认才做。什么都没有改动"),
+        message: format!(
+            "没有重新解析：这份资料上有 {} 个人工处理过的实体，{MAY}。要你确认才做，什么都没有改动",
+            held.entities
+        ),
         hint: None,
         advice: None,
     }
@@ -516,30 +523,23 @@ pub(super) fn refused(held: &RegisteredHold) -> ErrorInfo {
 /// 导入照做了，只有这些没改读法。
 pub(super) fn unread(held: &RegisteredHold) -> String {
     format!(
-        "{} 份没改读法，因为上面有人工登记的人：改读法要重新解析，会影响其中 {} 个，要你逐份确认才做；其余的已照做",
+        "{} 份没改读法，因为上面有 {} 个人工处理过的实体，要你逐份确认才改；其余的已照做",
         held.documents, held.entities
     )
 }
 
 /// 批量的做了一部分：没有影响的照做，其余留着。
 pub(super) fn partial(held: &RegisteredHold) -> ErrorInfo {
-    let mut retired = String::new();
-    if held.retired > 0 {
-        retired = format!("，一起做会整个失效 {} 个", held.retired);
-    }
-    if held.possible > 0 {
-        retired = format!("{retired}，可能失效 {} 个", held.possible);
-    }
     let ask = match held.reason {
         HoldReason::OcrUnavailable => {
             "没有可用的文字识别模型，做了也认不出字、登记白白失效，所以没有做，确认也不做；先装好模型"
         }
-        _ => "要你确认才做",
+        _ => "重新解析后可能要重新登记，要你确认才做",
     };
     ErrorInfo {
         code: ErrorCode::Partial,
         message: format!(
-            "有 {} 份资料留着没有重新解析：会影响 {} 个人工登记的实体{retired}，{ask}；其余的已照做",
+            "有 {} 份资料留着没有重新解析：上面有 {} 个人工处理过的实体，{ask}；其余的已照做",
             held.documents, held.entities
         ),
         hint: None,

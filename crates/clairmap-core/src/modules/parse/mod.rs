@@ -1266,14 +1266,37 @@ pub(crate) fn reparse_pending(
         return Ok(None);
     };
     Ok(jobs::latest_task(view, document_id)?
-        .filter(|task| {
-            task.generation > current.generation
-                && matches!(
-                    task.state,
-                    TaskState::Queued | TaskState::Running | TaskState::Blocked | TaskState::Held
-                )
+        .filter(|task| match task.state {
+            // 等口令的那一代已经写下读到的部分，它自己就是最新的结果。
+            TaskState::Blocked => task.generation >= current.generation,
+            TaskState::Queued | TaskState::Running | TaskState::Held => {
+                task.generation > current.generation
+            }
+            _ => false,
         })
         .map(|task| task.state))
+}
+
+/// 图谱与决定现在依据的那一代：最新的结果；最新的一代在等口令时是它之前的那一代。
+pub(crate) fn settled_generation(
+    view: &Query<'_>,
+    document_id: &str,
+) -> Result<Option<u32>, SqlError> {
+    let Some(current) = current_ir(view, document_id)? else {
+        return Ok(None);
+    };
+    let blocked = jobs::latest_task(view, document_id)?.is_some_and(|task| {
+        task.state == TaskState::Blocked && task.generation == current.generation
+    });
+    if !blocked {
+        return Ok(Some(current.generation));
+    }
+    view.query_opt(
+        "SELECT generation FROM prs_result WHERE document_id=?1 AND state='current' AND generation<?2 \
+         ORDER BY generation DESC LIMIT 1",
+        &[document_id.into(), i64::from(current.generation).into()],
+        |row| Ok(store::to_u32(row.get_i64(0)?)),
+    )
 }
 
 /// 当前一代里的这个块是不是文字识别读出来的。
@@ -1624,19 +1647,6 @@ pub(crate) fn ocr_pending(view: &Query<'_>) -> Result<Vec<(String, u32)>, SqlErr
         }
     }
     Ok(out)
-}
-
-/// 这一份等着补做文字识别时给出生效代次，口径同 [`ocr_pending`]。
-pub(crate) fn ocr_pending_generation(
-    view: &Query<'_>,
-    document_id: &str,
-) -> Result<Option<u32>, SqlError> {
-    let Some(head) = current_ir(view, document_id)? else {
-        return Ok(None);
-    };
-    Ok((ocr_was_skipped(view, document_id, head.generation)?
-        && latest_done(view, document_id, head.generation)?)
-    .then_some(head.generation))
 }
 
 fn latest_done(view: &Query<'_>, document_id: &str, generation: u32) -> Result<bool, SqlError> {

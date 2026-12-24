@@ -115,7 +115,7 @@ pub(crate) fn summary(summary: &ReadAsSummary, batch: &str) -> String {
         }
         if summary.registered_entities > 0 {
             line(format!(
-                "{} 份上面有人工登记的实体，改读法会让它们失效，读法没有改；名单与确认见逐条给出的命令",
+                "{} 份上面有人工处理过的实体，读法没有改；名单与确认见逐条给出的命令",
                 summary.registered_entities
             ));
         }
@@ -193,10 +193,10 @@ pub(crate) fn item(receipt: &ItemReadAs) -> String {
         }
         (_, Some(reason::REGISTERED_ENTITIES)) => match receipt.over_limit {
             Some(limit) => format!(
-                "上面有人工登记的实体，读法没有改；改了以后{}。先看名单再确认",
+                "上面有人工处理过的实体，读法没有改；改了以后{}。先看名单再确认",
                 over_limit(limit)
             ),
-            None => "上面有人工登记的实体，读法没有改；先看名单再确认".to_string(),
+            None => "上面有人工处理过的实体，读法没有改；先看名单再确认".to_string(),
         },
         (_, Some(reason::REPLACED)) => "后来又改了读法，现在不是这次指定的".to_string(),
         (_, Some(reason::NOT_TABLE)) => "按表格交给了解析，实际识别成别的格式".to_string(),

@@ -1497,6 +1497,32 @@ fn remove_alias(scope: &Scope<'_>, ids: &HmacIds, id: &str, alias: String) -> Re
     Ok(result)
 }
 
+/// 资料排着重新解析时，用户看过的名单里没有这时才处理的人，做完他可能就没了，谁也没看过。所以和登记一样，等做完再说：
+/// 合并看两边牵到的资料；别的决定只看还没人处理过、重新认出来决定又接不上的。
+fn refuse_unlisted(scope: &Scope<'_>, prepared: &Prepared) -> Result<()> {
+    let merge = match &prepared.payload {
+        DecisionPayload::Merge { .. } => true,
+        DecisionPayload::Confirm { .. }
+        | DecisionPayload::Reject { .. }
+        | DecisionPayload::AliasAdd { .. }
+        | DecisionPayload::CannotLink { .. } => false,
+        _ => return Ok(()),
+    };
+    let mut seen = BTreeSet::new();
+    for id in &prepared.basis_entity_ids {
+        let id = scope.canonical(id).unwrap_or(id);
+        if !seen.insert(id) || (!merge && super::registered::decisions_return(scope.view, id)?) {
+            continue;
+        }
+        for document in super::registered::evidence_documents(scope.view, id)? {
+            if let Some(needs) = reparse_needs(scope.view, &document)? {
+                return Err(Error::Unsettled { document, needs });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 验证单条入口意图，不追加决定、不更新投影、不执行事务。
 pub(in crate::modules) fn prepare(
     view: &Query<'_>,
@@ -1514,6 +1540,7 @@ pub(in crate::modules) fn prepare(
         split_notices: RefCell::new(Vec::new()),
     };
     let mut result = prepare_intent(&scope, intent, wall_ms)?;
+    refuse_unlisted(&scope, &result)?;
     result.split_notices = scope.split_notices.into_inner();
     Ok(result)
 }

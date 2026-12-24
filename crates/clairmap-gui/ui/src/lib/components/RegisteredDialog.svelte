@@ -1,5 +1,5 @@
 <script lang="ts">
-  // 人工登记的实体与重新解析（EXT-010、NTE-003）：先列出会失效的、等人确认才做；做完逐个写明怎么重新登记。
+  // 人工处理过的实体与重新解析（EXT-010、NTE-003）：先列出可能失效的、等人确认才做；做完逐个写明怎么重新登记。
   // 名单与代号都来自核心；名单在这期间变过，核心不做并给出新名单，这里换成新的再问一次。
   import { onDestroy } from "svelte";
   import { label, t } from "../i18n";
@@ -24,6 +24,12 @@
 
   const loss = $derived(registeredView.projectId === app.currentId ? registeredView.loss : null);
   const held = $derived(loss?.held);
+
+  /** 一份里至多列几个：名单本身给全，太长的看命令行。 */
+  const SHOWN = 50;
+  function hiddenOf(item: HeldDocument): number {
+    return Math.max(0, item.entities.length - SHOWN) + (item.omitted ?? 0);
+  }
 
   /** 等命令回来的这段时间里，用户可能换了项目：那时名单与浮层都是别人的，不动。 */
   function mine(project: string | null): boolean {
@@ -100,8 +106,8 @@
     if (outcome && !outcome.ok) {
       error = outcome.error ?? null;
     } else if (outcome && mine(project) && registeredView.loss) {
-      // 整批都做了，名单上没有剩下的。
-      registeredView.loss = { ...registeredView.loss, held: undefined };
+      // 代号管的都做了。只管其中一部分的，剩下的由这次结果带的名单说。
+      registeredView.loss = { ...registeredView.loss, held: lossOf(outcome.data)?.held };
     }
   }
 </script>
@@ -110,31 +116,25 @@
   <ErrorBox {error} />
   {#if held}
     <p>{t("registered.held", { documents: held.documents, entities: held.entities })}</p>
-    {#if held.documents > 1 && (held.retired !== undefined || held.possible !== undefined)}<p>{t("registered.held.together", { retired: held.retired ?? 0, possible: held.possible ?? 0 })}</p>{/if}
+    <p>{t("registered.will.possible")}</p>
     {#if held.reason === "ocr_unavailable"}<p>{t("registered.no_model")}</p>{/if}
     {#each held.items as item (item.document_id)}
       <div class="box">
         <strong>{#if item.name}<SafeText value={item.name} />{:else}<span class="mono">{item.document_id}</span>{/if}</strong>
         {#if item.read_as}<span class="tag">{t(`registered.read_as.${item.read_as}`)}</span>{/if}
-        {#each ["retired", "possible", "partial"] as const as kind (kind)}
-          {@const rows = item.entities.filter((impact) => impact.impact === kind)}
-          {#if rows.length > 0}
-            <div>{t(`registered.will.${kind}`)}</div>
-            <ul>
-              {#each rows as impact (impact.entity_id)}
-                <li>
-                  <SafeText value={impact.name ?? impact.entity_id} />
-                  {#if impact.together === "retired" || impact.together === "possible"}<div class="small">{t(`registered.together.${impact.together}`)}</div>{/if}
-                  {#if impact.needs_model}<div class="muted small">{t("registered.needs_model")}</div>{/if}
-                  {#if impact.needs_ocr}<div class="muted small">{t("registered.needs_ocr")}</div>{/if}
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        {/each}
-        {#if item.omitted}
-          <div class="muted small">{t("registered.omitted.held", { count: item.omitted })}</div>
-          <div class="mono small">clairmap entity list --doc {item.document_id}{loss?.project ? ` --project ${loss.project}` : ""}</div>
+        <ul>
+          {#each item.entities.slice(0, SHOWN) as impact (impact.entity_id)}
+            <li>
+              <SafeText value={impact.name ?? impact.entity_id} />
+              {#if impact.dormant}<div class="muted small">{t("registered.dormant")}</div>{/if}
+              {#if impact.needs_model}<div class="muted small">{t("registered.needs_model")}</div>{/if}
+              {#if impact.needs_ocr}<div class="muted small">{t("registered.needs_ocr")}</div>{/if}
+            </li>
+          {/each}
+        </ul>
+        {#if hiddenOf(item) > 0}
+          <div class="muted small">{t("registered.omitted.held", { count: hiddenOf(item) })}</div>
+          <div class="mono small">clairmap doc reparse {item.document_id}{item.read_as ? ` --read-as ${item.read_as}` : ""} --list-registered --json{loss?.project ? ` --project ${loss.project}` : ""}</div>
         {/if}
         {#if item.confirmation}
           <button type="button" class="sm danger" disabled={busy || projectArchived()} onclick={() => one(item)}>{t("registered.reparse.one")}</button>
@@ -142,10 +142,9 @@
       </div>
     {/each}
     {#if held.omitted}<div class="muted small">{t("registered.omitted.documents", { count: held.omitted })}</div>{/if}
-    <p class="muted small">{t("registered.not_kept")}</p>
     <div class="row">
       {#if held.documents > 1 && held.confirmation}
-        <button type="button" class="danger" disabled={busy || app.job !== null || projectArchived()} onclick={all}>{t("registered.reparse.all", { documents: held.documents, entities: held.entities })}</button>
+        <button type="button" class="danger" disabled={busy || app.job !== null || projectArchived()} onclick={all}>{t("registered.reparse.all", { documents: held.confirmation_documents ?? held.documents })}</button>
       {/if}
       <button type="button" onclick={closeOverlay}>{t("registered.leave")}</button>
     </div>

@@ -1,4 +1,4 @@
-//! 人工登记的实体因重新解析、重抽失效的说明：留着没做的，和已经失效的。
+//! 人工处理过的实体因重新解析、重抽失效的说明：留着没做的，和已经失效的。
 
 use std::fmt::Write;
 
@@ -29,6 +29,9 @@ pub(super) fn nothing_affected(data: &Value) -> bool {
         && data.pointer("/read_as/state").is_none_or(Value::is_null)
 }
 
+/// 文本里每份至多列几个、至多列几份。
+const SHOWN: usize = 50;
+
 /// 只有留着没做的那一部分。
 pub(super) fn only_held(data: &Value) -> bool {
     of(data).is_some_and(|loss| loss.held.is_some() && loss.total == 0)
@@ -56,12 +59,13 @@ fn person(impact: &RegisteredImpact) -> String {
     )
 }
 
-/// 名单里写过“可能失效”、重新认出来以后还在的。
+/// 重新解析过的资料上，人工处理过、做完都还在的。
 fn kept(out: &mut String, loss: &RegisteredLoss) {
     if loss.kept > 0 {
+        let rest = if loss.total > 0 { "其余的" } else { "的" };
         let _ = writeln!(
             out,
-            "重新解析前写“可能失效”的人里，{} 个重新认出来了，都还在，以前的确认、合并、别名也在",
+            "名单上{rest} {} 个都还在，以前的登记、确认、合并、别名也都在",
             loss.kept
         );
     }
@@ -76,11 +80,11 @@ fn done(out: &mut String, loss: &RegisteredLoss) {
     let groups = [
         (
             ImpactKind::Retired,
-            "人工登记的实体，这次整个失效了的（以前的确认、合并、别名不会跟到重新登记的实体上）：",
+            "人工处理过的实体，这次整个失效了的（以前的确认、合并、别名不会跟到重新登记的实体上）：",
         ),
         (
             ImpactKind::Partial,
-            "人工登记的实体，还在、但少了下面资料的证据的：",
+            "人工处理过的实体，还在、但少了下面资料的证据的：",
         ),
     ];
     for (kind, title) in groups {
@@ -178,78 +182,65 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
     if many {
         let _ = writeln!(
             out,
-            "留着没有重新解析的资料 {} 份，一共会影响 {} 个人工登记的实体；全部一起做，其中 {} 个会整个失效，{} 个可能失效。下面每份按只做这一份写：",
-            held.documents, held.entities, held.retired, held.possible
+            "留着没有重新解析的资料 {} 份，上面一共有 {} 个人工处理过的实体。",
+            held.documents, held.entities
         );
     }
     let mut unread = false;
-    for item in &held.items {
+    for item in held.items.iter().take(SHOWN) {
         let name = item
             .name
             .as_deref()
             .map_or_else(String::new, |name| format!("{} ", safe_display(name)));
+        let total = item.entities.len() as u64 + item.omitted;
         let _ = writeln!(
             out,
-            "资料 {name}{} 上有 {} 个人工登记的实体，重新解析后：",
+            "资料 {name}{} 上有 {total} 个人工处理过的实体，重新解析后可能要重新登记，多数会自动认回来；做完会写明谁没了、怎么找回：",
             safe_display(&item.document_id),
-            item.entities.len() as u64 + item.omitted
         );
-        for (kind, title) in [
-            (ImpactKind::Retired, "会整个失效"),
-            (
-                ImpactKind::Possible,
-                "可能失效，做完才知道；做完会写明谁没了、怎么找回",
-            ),
-            (ImpactKind::Partial, "还在，但少掉这份资料的证据"),
-        ] {
-            let mut rows = item.entities.iter().filter(|e| e.impact == kind).peekable();
-            if rows.peek().is_none() {
-                continue;
+        for impact in item.entities.iter().take(SHOWN) {
+            unread |= impact.needs_ocr;
+            let mut notes = String::new();
+            if impact.dormant {
+                notes.push_str("；现在因为停用了规则等没显示，重新解析后就找不回来了。想留着，先恢复规则、重抽，再重新解析");
             }
-            let _ = writeln!(out, "  {title}：");
-            for impact in rows {
-                unread |= impact.needs_ocr;
-                let mut notes = String::new();
-                match impact.together {
-                    Some(ImpactKind::Retired) => {
-                        notes.push_str("；和名单里其余的一起做会整个失效");
-                    }
-                    Some(ImpactKind::Possible) => {
-                        notes.push_str("；和名单里其余的一起做可能失效");
-                    }
-                    _ => {}
-                }
-                if impact.needs_model {
-                    notes.push_str("；要等模型重跑完才认得出来，那以前先是失效的");
-                }
-                if impact.needs_ocr {
-                    notes.push_str("；有字是文字识别读出来的，识别现在关着或没有模型，重新解析后就没有这处字了");
-                }
-                let _ = writeln!(out, "    {}{notes}", person(impact));
+            if impact.needs_model {
+                notes.push_str("；要等模型重跑完才认得出来");
             }
+            if impact.needs_ocr {
+                notes.push_str(
+                    "；有字是文字识别读出来的，识别现在关着或没有模型，重新解析后就没有这处字了",
+                );
+            }
+            let _ = writeln!(out, "  {}{notes}", person(impact));
         }
-        if item.omitted > 0 {
+        let read_as = item
+            .read_as
+            .map(|value| format!(" --read-as {}", value.as_str()))
+            .unwrap_or_default();
+        let more = total - item.entities.len().min(SHOWN) as u64;
+        if more > 0 {
             let _ = writeln!(
                 out,
-                "  另有 {} 个没有列出：clairmap entity list --doc {}{project}",
-                item.omitted,
+                "  另有 {more} 个没有列出，看全部：clairmap doc reparse {}{read_as} --list-registered --json{project}",
                 safe_display(&item.document_id)
             );
         }
         if let Some(code) = &item.confirmation {
             let _ = writeln!(
                 out,
-                "  仍要重新解析这一份：clairmap doc reparse {}{} --registered-confirmation {}{project}",
+                "  仍要重新解析这一份：clairmap doc reparse {}{read_as} --registered-confirmation {}{project}",
                 safe_display(&item.document_id),
-                item.read_as
-                    .map(|value| format!(" --read-as {}", value.as_str()))
-                    .unwrap_or_default(),
                 safe_display(code),
             );
         }
     }
-    if held.omitted > 0 {
-        let _ = writeln!(out, "  另有 {} 份资料没有列出", held.omitted);
+    let more = held.documents - held.items.len().min(SHOWN) as u64;
+    if more > 0 {
+        let _ = writeln!(
+            out,
+            "另有 {more} 份资料没有列出：同一条命令加 --json 能看到全部"
+        );
     }
     if held.reason == HoldReason::OcrUnavailable {
         let _ = writeln!(
@@ -258,14 +249,6 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
         );
         return;
     }
-    if many {
-        out.push_str(
-            "做完一份，其余几份的影响可能跟着变：变了的，上面的命令会被拒绝并重新列出来。\n",
-        );
-    }
-    out.push_str(
-        "失效的确认、合并、别名不会跟到重新登记的实体上；做完会逐个给出重新登记的命令，还在的那些登记后再合并回来。\n",
-    );
     if unread {
         out.push_str("先让文字识别能用再做，字才会在：关着就运行 clairmap config set ocr.enabled true，没有模型就按 clairmap doctor 写的装好。\n");
     }
@@ -275,12 +258,12 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
 pub(super) fn whole_batch(loss: &RegisteredLoss) -> Option<String> {
     let held = loss.held.as_ref().filter(|held| held.documents > 1)?;
     let code = held.confirmation.as_deref()?;
+    let (count, rest) = match held.confirmation_documents {
+        Some(count) => (count, "；其余的逐份确认"),
+        None => (held.documents, ""),
+    };
     Some(format!(
-        "这 {} 份全部照做（{} 个实体受影响，其中 {} 个整个失效，{} 个可能失效）：clairmap parse run --ocr-pending --invalidate-registered --registered-confirmation {}{}\n",
-        held.documents,
-        held.entities,
-        held.retired,
-        held.possible,
+        "等着补做文字识别的 {count} 份全部照做{rest}：clairmap parse run --ocr-pending --invalidate-registered --registered-confirmation {}{}\n",
         safe_display(code),
         project_option(loss.project.as_deref())
     ))

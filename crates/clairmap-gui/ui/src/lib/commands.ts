@@ -1,6 +1,7 @@
 import type { CommandName } from "./command-names";
 import type { ConfidenceEvidence } from "./confidence";
 import type { SplitTable } from "./pipeline";
+import type { RegisteredImpact } from "./registered";
 import { runCommand, runCommandWithPassword, type CommandAdvice, type Outcome } from "./ipc";
 
 export { COMMANDS, type CommandName } from "./command-names";
@@ -257,6 +258,9 @@ export interface DeleteResult {
   model_dictionary_stopped?: number;
   model_dictionary_unknown?: number;
   model_dictionary_notice?: LlmModelDictionaryUnknownSources;
+  /** 本来只靠这里注销的资料撑着、其余的证据都等着重新解析的实体。 */
+  stranded?: RegisteredImpact[];
+  stranded_omitted?: number;
 }
 
 /** `doc gc --dry-run` 的预览：只有计数，物理回收还没有。 */

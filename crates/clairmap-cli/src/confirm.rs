@@ -118,7 +118,7 @@ pub(crate) fn confirm_split_current(
     true
 }
 
-/// 单份重新解析会让人工登记的实体失效：把核心列出的名单给人看，同意后带着名单代号重试。
+/// 单份重新解析会让人工处理过的实体失效：把核心列出的名单给人看，同意后带着名单代号重试。
 /// 名单在这期间变过，核心会重新列出来，调用方再问一次。
 pub(crate) fn confirm_registered(
     console: &dyn Console,

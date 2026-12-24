@@ -71,6 +71,30 @@ pub(super) fn render_deletion(result: DeleteResult) -> String {
             "从这份资料收进模型词表的 {count} 条词条已停用。\n"
         ));
     }
+    if !result.stranded.is_empty() {
+        let names: Vec<_> = result
+            .stranded
+            .iter()
+            .map(|entity| {
+                let name = entity.name.as_deref().unwrap_or_default();
+                format!(
+                    "{}（{}）",
+                    safe_display(name),
+                    safe_display(&entity.entity_id)
+                )
+            })
+            .collect();
+        let more = if result.stranded_omitted > 0 {
+            " 等"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            "有 {} 个人工处理过的实体，其余的证据都在等着重新解析的资料上，做完就整个失效：{}{more}。\n",
+            result.stranded.len() as u64 + result.stranded_omitted,
+            names.join("、")
+        ));
+    }
     if let Some(notice) = result
         .model_dictionary_notice
         .filter(|notice| notice.count > 0)

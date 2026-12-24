@@ -116,15 +116,15 @@ fn waiting(
             WaitCondition::LlmUnavailable => ("没有可用的本地模型", ""),
             WaitCondition::LlmPaused => ("模型队列已暂停", "clairmap llm queue-resume"),
             WaitCondition::RegisteredEntities => (
-                "还没补做文字识别，做了会让人工登记的实体失效，等你逐份确认",
+                "还没补做文字识别，上面有人工处理过的实体，等你逐份确认",
                 "clairmap parse run --ocr-pending",
             ),
             WaitCondition::RegisteredOcrDisabled => (
-                "还没补做文字识别，上面有人工登记的实体；识别现在关着，打开以后才需要确认",
+                "还没补做文字识别，上面有人工处理过的实体；识别现在关着，打开以后才需要确认",
                 "",
             ),
             WaitCondition::RegisteredOcrUnavailable => (
-                "还没补做文字识别，上面有人工登记的实体；没有可用的识别模型，装好以后才需要确认",
+                "还没补做文字识别，上面有人工处理过的实体；没有可用的识别模型，装好以后才需要确认",
                 "clairmap doctor",
             ),
             WaitCondition::LlmUntested => ("模型尚未通过测试", "clairmap llm test"),

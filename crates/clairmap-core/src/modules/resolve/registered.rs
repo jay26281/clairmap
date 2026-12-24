@@ -1,4 +1,4 @@
-//! 人工登记的实体现在靠哪几份资料活着、少了哪几份会失效（EXT-010、NTE-003）。
+//! 人工处理过的实体现在靠哪几份资料活着、少了哪几份会失效（EXT-010、NTE-003）。
 //!
 //! 登记冻结的是当时那一代的证据。资料重新解析换了代次，同一处就要重新登记；事前的提示、
 //! 事后的回执与“还没补做”的状态都从这里取数，不各算各的。
@@ -15,7 +15,7 @@ use super::manual::{load_replay, recovery};
 use super::read::{ReadResult, Snapshot};
 use super::{decision, decision_error};
 use crate::infra::crypto::keystore::ClientIdentity;
-use crate::infra::db::{Query, SqlError, parse_enum};
+use crate::infra::db::{Query, Row, SqlError, parse_enum};
 use crate::modules::{extract, ingest, parse};
 
 /// 一条活着的证据。
@@ -31,11 +31,13 @@ pub(crate) struct Support {
     mention: String,
     /// 证据所在的代次。
     generation: i64,
+    /// 现在没显示（规则停用等），内容没变，恢复以后重抽就能连同决定找回；重新解析以后就不能了。
+    dormant: bool,
     /// 已经定下要换掉：资料有更新的一代在等着，或新一代已提交、图谱还没跟上。
     pub(crate) leaving: bool,
 }
 
-/// 有人工登记或拆分在里面的一个实体，连同它现在的全部证据：自动认出、合并进来的都算。
+/// 人工处理过的一个实体，连同它现在的全部证据：自动认出、合并进来的都算。
 /// 登记自己已经没了、只靠别的证据活着的也在内，它同样会整个失效。
 pub(crate) struct Person {
     pub(crate) entity: String,
@@ -71,18 +73,36 @@ pub(crate) struct Impact {
     pub(crate) from_ocr: bool,
     /// 可能失效的，再认出来要等模型重跑完。
     pub(crate) from_model: bool,
+    /// 现在就没显示，恢复规则以后重抽能找回，重新解析以后就不能了。
+    pub(crate) dormant: bool,
+    /// 除了要重做的这几份，别处没有他的证据。
+    pub(crate) only_here: bool,
 }
 
-/// 从登记与拆分的决定出发，不扫全项目的提及：后台状态每隔几秒就查一次。
-const PEOPLE: &str = "SELECT DISTINCT e.canonical_id FROM ers_decision d CROSS JOIN ers_entity e ON e.id=d.target_entity_id \
-     WHERE d.kind IN ('create_soft','split')";
+/// 重新解析以后决定不会自己回来的，都算人工处理过的：
+/// - 登记、合并、拆分，不论类型；合并的每一方、拆分留下的一方都在内。
+/// - 确认、驳回、加减别名、不得合并、选定候选，只在编号不是按值固定的时候算。按值固定的（IP、手机号、写明主机的账号等）
+///   再认出来还是同一个编号，决定自己接上。`?doc:` 开头的规范值带着资料，不算按值固定。
+///
+/// 索引列只记一个实体，其余的从决定原文里取。从决定出发，不扫全项目的提及。
+const TOUCHED: &str = "touched(id) AS MATERIALIZED (\
+     SELECT e.canonical_id FROM ers_decision d CROSS JOIN ers_entity e ON e.id=d.target_entity_id \
+       WHERE d.kind IN ('create_soft','split') OR e.identity_kind<>'deterministic' OR e.normalized LIKE '?doc:%' \
+     UNION SELECT e.canonical_id FROM ers_decision d CROSS JOIN json_tree(CAST(d.envelope_jcs AS TEXT)) j \
+       CROSS JOIN ers_entity e ON e.id=j.atom \
+       WHERE d.kind IN ('merge','split','cannot_link','confirm','reject') AND j.key='id' AND j.type='text' \
+         AND (d.kind IN ('merge','split') OR e.identity_kind<>'deterministic' OR e.normalized LIKE '?doc:%') \
+     UNION SELECT e.canonical_id FROM ers_decision d CROSS JOIN ers_entity_mention s ON s.mention_id=d.target_mention_id \
+       CROSS JOIN ers_entity e ON e.id=s.effective_entity_id \
+       WHERE d.kind='select_candidate' AND s.deleted=0 \
+         AND (e.identity_kind<>'deterministic' OR e.normalized LIKE '?doc:%'))";
 
-/// 只要在这份资料上有证据的。
-const PEOPLE_ON: &str = "SELECT DISTINCT e.canonical_id FROM ers_entity_mention s JOIN ers_entity e ON e.id=s.effective_entity_id \
-     WHERE s.document_id=?1 AND s.deleted=0 AND EXISTS(SELECT 1 FROM ers_entity m JOIN ers_decision d ON d.target_entity_id=m.id \
-     WHERE m.canonical_id=e.canonical_id AND d.kind IN ('create_soft','split'))";
+/// 只要在这份资料上有证据的，或者有过的。
+const ON_DOCUMENT: &str = " WHERE id IN (SELECT e.canonical_id FROM ers_entity_mention s \
+     JOIN ers_entity e ON e.id=coalesce(s.effective_entity_id,s.partition_entity_id,s.basis_entity_id) \
+     WHERE s.document_id=?1)";
 
-/// 有登记或拆分在里面、现在还活着的人。
+/// 人工处理过、现在还活着的人。
 pub(crate) struct People(Vec<Person>);
 
 impl People {
@@ -98,34 +118,17 @@ impl People {
         }
         // 合并之后各成员的证据可能还记在旧编号下，按现在的归属收拢。
         let sql = format!(
-            "SELECT p.canonical_id,s.document_id,coalesce(s.partition_entity_id,s.basis_entity_id),\
+            "WITH {TOUCHED} SELECT p.id,s.document_id,coalesce(s.partition_entity_id,s.basis_entity_id),\
                s.partition_entity_id IS NOT NULL OR b.identity_kind='manual_soft',s.source,s.mention_id,s.evidence_generation \
-             FROM ({}) p CROSS JOIN ers_entity m ON m.canonical_id=p.canonical_id \
+             FROM (SELECT id FROM touched{}) p CROSS JOIN ers_entity m ON m.canonical_id=p.id \
              CROSS JOIN ers_entity_mention s ON s.effective_entity_id=m.id AND s.deleted=0 \
              JOIN ers_entity b ON b.id=s.basis_entity_id \
              ORDER BY 1,2,3,6",
-            if document.is_some() {
-                PEOPLE_ON
-            } else {
-                PEOPLE
-            }
+            if document.is_some() { ON_DOCUMENT } else { "" }
         );
         let params: Vec<_> = document.into_iter().map(Into::into).collect();
         let mut people = Vec::<Person>::new();
-        for (entity, support) in view.query_all(&sql, &params, |row| {
-            Ok((
-                row.get_text(0)?,
-                Support {
-                    document: row.get_text(1)?,
-                    basis: row.get_text(2)?,
-                    manual: row.get_i64(3)? != 0,
-                    model: row.get_text(4)? == "model",
-                    mention: row.get_text(5)?,
-                    generation: row.get_i64(6)?,
-                    leaving: false,
-                },
-            ))
-        })? {
+        for (entity, support) in view.query_all(&sql, &params, supported_by)? {
             match people.last_mut() {
                 Some(person) if person.entity == entity => person.supports.push(support),
                 _ => people.push(Person {
@@ -135,6 +138,53 @@ impl People {
             }
         }
         Ok(Self(people))
+    }
+
+    /// 撤下了、但还在现行这一代上的证据：图谱跟上以后又会回来的，和停用规则等暂时没显示、恢复以后重抽能找回的。
+    /// 重新解析以后都接不上了，所以问之前先补上，不然他只在这时候不在名单里。
+    pub(crate) fn add_returning(
+        &mut self,
+        view: &Query<'_>,
+        document: Option<&str>,
+    ) -> Result<(), SqlError> {
+        let sql = format!(
+            "WITH {TOUCHED} SELECT m.canonical_id,s.document_id,coalesce(s.partition_entity_id,s.basis_entity_id),\
+               s.partition_entity_id IS NOT NULL OR b.identity_kind='manual_soft',s.source,s.mention_id,s.evidence_generation \
+             FROM touched t CROSS JOIN ers_entity m ON m.canonical_id=t.id \
+             CROSS JOIN ers_entity_mention s ON s.basis_entity_id=m.id AND s.deleted=1 \
+             JOIN ers_entity b ON b.id=s.basis_entity_id \
+             WHERE ?1 IS NULL OR s.document_id=?1 ORDER BY 1,2,3,6"
+        );
+        let mut generations = BTreeMap::<String, Option<i64>>::new();
+        for (entity, mut support) in view.query_all(&sql, &[document.into()], supported_by)? {
+            let current = match generations.get(&support.document) {
+                Some(current) => *current,
+                None => {
+                    let current = if ingest::search_document(view, &support.document)? {
+                        parse::settled_generation(view, &support.document)?.map(i64::from)
+                    } else {
+                        None
+                    };
+                    generations.insert(support.document.clone(), current);
+                    current
+                }
+            };
+            if current != Some(support.generation) {
+                continue;
+            }
+            let Some(fact) = extract::graph_mention(view, &support.mention)? else {
+                continue;
+            };
+            support.dormant = fact.retired;
+            match self.0.iter_mut().find(|person| person.entity == entity) {
+                Some(person) => person.supports.push(support),
+                None => self.0.push(Person {
+                    entity,
+                    supports: vec![support],
+                }),
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Person> {
@@ -178,14 +228,7 @@ impl People {
         Ok(())
     }
 
-    /// 这份资料刚排上新的一代。
-    pub(crate) fn leave(&mut self, document: &str) {
-        for support in self.0.iter_mut().flat_map(|person| &mut person.supports) {
-            support.leaving |= support.document == document;
-        }
-    }
-
-    /// 只重做这一份，会不会有人失效或少了登记过的证据。先调用 [`People::mark_leaving`]。
+    /// 只重做这一份，会不会有人失效或少了登记过的证据。
     pub(crate) fn affected(&self, document: &str) -> bool {
         self.count_affected(document) > 0
     }
@@ -280,6 +323,8 @@ impl People {
                     .collect(),
                 from_ocr: read_by_ocr,
                 from_model,
+                dormant: person.supports.iter().all(|s| s.dormant),
+                only_here: rest.iter().all(|s| s.dormant),
                 ..described(view, &person.entity)?
             });
         }
@@ -287,8 +332,24 @@ impl People {
     }
 }
 
+fn supported_by(row: &Row<'_>) -> Result<(String, Support), SqlError> {
+    Ok((
+        row.get_text(0)?,
+        Support {
+            document: row.get_text(1)?,
+            basis: row.get_text(2)?,
+            manual: row.get_i64(3)? != 0,
+            model: row.get_text(4)? == "model",
+            mention: row.get_text(5)?,
+            generation: row.get_i64(6)?,
+            dormant: false,
+            leaving: false,
+        },
+    ))
+}
+
 /// 名字与状态按现在的归属说；其余由调用处填。
-fn described(view: &Query<'_>, entity: &str) -> Result<Impact, SqlError> {
+pub(crate) fn described(view: &Query<'_>, entity: &str) -> Result<Impact, SqlError> {
     let (name, state) = view.query_row(
         "SELECT label,state FROM ers_entity WHERE id=?1",
         &[entity.into()],
@@ -303,18 +364,42 @@ fn described(view: &Query<'_>, entity: &str) -> Result<Impact, SqlError> {
         registrations: BTreeSet::new(),
         from_ocr: false,
         from_model: false,
+        dormant: false,
+        only_here: false,
     })
+}
+
+/// 这个实体现在的证据在哪几份资料上。
+pub(super) fn evidence_documents(view: &Query<'_>, entity: &str) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT DISTINCT s.document_id FROM ers_entity m CROSS JOIN ers_entity_mention s \
+         ON s.effective_entity_id=m.id AND s.deleted=0 WHERE m.canonical_id=?1",
+        &[entity.into()],
+        |row| row.get_text(0),
+    )
+}
+
+/// 这时再加一个决定，不会让名单漏人：已经处理过的，排上的时候列过；编号按值固定的，重新认出来决定自己接上。
+pub(super) fn decisions_return(view: &Query<'_>, entity: &str) -> Result<bool, SqlError> {
+    view.query_i64(
+        &format!(
+            "WITH {TOUCHED} SELECT EXISTS(SELECT 1 FROM touched WHERE id=?1) OR NOT EXISTS(\
+             SELECT 1 FROM ers_entity WHERE canonical_id=?1 AND (identity_kind<>'deterministic' OR normalized LIKE '?doc:%'))"
+        ),
+        &[entity.into()],
+    )
+    .map(|returns| returns != 0)
 }
 
 /// 改这份资料的读法会不会影响到有登记的人；与事前名单同一个口径。
 pub(crate) fn reparse_affects(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
     let mut people = People::read(view, Some(document))?;
-    people.mark_leaving(view, None)?;
+    people.add_returning(view, Some(document))?;
     Ok(people.affected(document))
 }
 
 /// 处理前后各读一次，按实际剩下的说：谁整个失效、谁少了登记过的证据。
-/// 第二项是全部证据所在的资料都换了代、靠重新认出来还在的人数。
+/// 第二项是证据所在的资料换了一代、人工登记的一处没少、都还在的人数。
 pub(crate) fn losses(view: &Query<'_>, before: &People) -> Result<(Vec<Impact>, u64), SqlError> {
     let after = People::read(view, None)?;
     let living: BTreeMap<_, _> = after.iter().map(|p| (p.entity.as_str(), p)).collect();
@@ -356,20 +441,26 @@ pub(crate) fn losses(view: &Query<'_>, before: &People) -> Result<(Vec<Impact>, 
             .unwrap_or_else(|| person.entity.clone());
         let now = living.get(entity.as_str());
         let alive = now.is_some();
+        // 证据所在的资料换了一代没有。
+        let mut redone = false;
+        for support in &person.supports {
+            redone = redone || !current(support)?;
+        }
         if let Some(now) = now {
-            let mut redone = true;
-            for support in &person.supports {
-                redone = redone && !current(support)?;
-            }
+            // 图谱还停在旧的一代时说不准，先不说还在。
+            let mut settled = redone;
             for support in &now.supports {
-                redone = redone && current(support)?;
-            }
-            if redone {
-                kept.insert(entity.clone());
+                settled = settled && current(support)?;
             }
             if lost.is_empty() {
+                if settled {
+                    kept.insert(entity.clone());
+                }
                 continue;
             }
+        } else if !redone && !person.supports.iter().any(|s| s.manual) {
+            // 没重新解析，自动认出的随规则、词典、模型的结果变：不归这里说。
+            continue;
         }
         let documents: BTreeSet<_> = if alive {
             lost.iter().map(|s| s.document.clone()).collect()

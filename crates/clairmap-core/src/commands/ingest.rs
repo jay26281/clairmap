@@ -1088,7 +1088,13 @@ fn import_reply(
         .as_ref()
         .and_then(|loss| loss.held.clone());
     let incomplete = outcome.is_partial();
-    let partial = incomplete || held.is_some();
+    // 按留下几份定：处理完以后名单里可能已经没有人，读法照样没改。
+    let unread = outcome
+        .report
+        .read_as
+        .as_ref()
+        .map_or(0, |read| read.registered_entities);
+    let partial = incomplete || held.is_some() || unread > 0;
     let mut report = outcome.report;
     report.parse = parse;
     if masked {
@@ -1101,6 +1107,10 @@ fn import_reply(
     let mut parts = Vec::new();
     if let Some(held) = held {
         parts.push(super::registered::unread(&held));
+    } else if unread > 0 {
+        parts.push(format!(
+            "{unread} 份没改读法：当时上面有人工处理过的实体，现在已经不受影响，再做一次就改"
+        ));
     }
     if failed > 0 {
         parts.push(format!("{failed} 个条目失败"));

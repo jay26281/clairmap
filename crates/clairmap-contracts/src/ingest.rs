@@ -1208,6 +1208,13 @@ pub struct DeleteResult {
     /// 来源未知时给出与词表列表、自检相同的提示。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_dictionary_notice: Option<crate::llm_cmd::LlmModelDictionaryUnknownSources>,
+    /// 人工处理过的实体里，本来只靠这里注销的资料撑着、其余的证据都在等着重新解析的资料上的：重新解析做完就整个失效。
+    /// 前若干个；没有则省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stranded: Vec<crate::registered::RegisteredImpact>,
+    /// 上面没有列出的个数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stranded_omitted: u64,
 }
 
 /// 回收候选的有界检查。

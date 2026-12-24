@@ -1,4 +1,4 @@
-//! 重新解析、重抽对人工登记的实体造成的影响：事前留下来等确认的，与事后真的失效的（EXT-010、NTE-003）。
+//! 重新解析、重抽对人工处理过的实体造成的影响：事前留下来等确认的，与事后真的失效的（EXT-010、NTE-003）。
 //!
 //! 名称来自资料，不可信也不可写日志，所以 `Debug` 只给标识。
 
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ontology::Status;
 
-/// 人工登记的实体受到的影响。两部分分开给：已经发生的，和留下来没做、等用户确认的。
+/// 人工处理过的实体受到的影响。两部分分开给：已经发生的，和留下来没做、等用户确认的。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegisteredLoss {
@@ -21,7 +21,7 @@ pub struct RegisteredLoss {
     /// 没有列出的实体数。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted: u64,
-    /// 全部证据所在的资料都重做过、重新认出来以后还在的实体数：事前写过“可能失效”的，这次没有失效。
+    /// 证据所在的资料换了一代、人工登记的一处没少、都还在的实体数：事前名单上写过，这次没有失效。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub kept: u64,
     /// 所在项目的 ID：接回与确认的命令都带上它，不靠“当前项目”。
@@ -32,7 +32,7 @@ pub struct RegisteredLoss {
     pub held: Option<RegisteredHold>,
 }
 
-/// 因为会让人工登记的实体失效而没有重新解析的资料。它们的旧结果照常可用。
+/// 因为会让人工处理过的实体失效而没有重新解析的资料。它们的旧结果照常可用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegisteredHold {
@@ -59,6 +59,9 @@ pub struct RegisteredHold {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(pattern(r"^[0-9a-f]{16}$"))]
     pub confirmation: Option<String>,
+    /// 代号只管其中这么多份：其余的不是这条命令轮到的，要逐份确认。管全部时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation_documents: Option<u64>,
 }
 
 /// 留下没有重新解析的原因。
@@ -66,9 +69,9 @@ pub struct RegisteredHold {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum HoldReason {
-    /// 会让人工登记的实体失效。
+    /// 会让人工处理过的实体失效。
     RegisteredEntities,
-    /// 会让人工登记的实体失效，而要补做的文字识别没有可用的模型：做了也认不出字，不给确认。
+    /// 会让人工处理过的实体失效，而要补做的文字识别没有可用的模型：做了也认不出字，不给确认。
     OcrUnavailable,
 }
 
@@ -97,7 +100,7 @@ pub struct HeldDocument {
     pub omitted: u64,
 }
 
-/// 一个受影响的人工登记实体。
+/// 一个受影响的人工处理过的实体。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RegisteredImpact {
@@ -122,6 +125,9 @@ pub struct RegisteredImpact {
     /// 可能失效的：再认出来要等模型重跑完，那以前先是失效的。
     #[serde(default, skip_serializing_if = "crate::common::is_false")]
     pub needs_model: bool,
+    /// 现在就没显示（停用了规则等），恢复以后重抽能连同决定找回；重新解析以后就找不回来了。
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub dormant: bool,
     /// 怎么接回来，每处登记一条；事前的名单里为空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub next: Vec<RegisteredNext>,
@@ -217,6 +223,7 @@ mod tests {
             together: None,
             documents: Vec::new(),
             needs_ocr: false,
+            dormant: false,
             needs_model: false,
             next: Vec::new(),
         };

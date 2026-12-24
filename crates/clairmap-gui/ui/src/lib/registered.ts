@@ -26,6 +26,8 @@ export interface RegisteredImpact {
   needs_ocr?: boolean;
   /** 可能失效的：要等模型重跑完才认得出来。 */
   needs_model?: boolean;
+  /** 现在就没显示，恢复规则以后重抽能找回，重新解析以后就不能了。 */
+  dormant?: boolean;
   next?: RegisteredNext[];
 }
 
@@ -52,6 +54,8 @@ export interface RegisteredHold {
   omitted?: number;
   /** 整张名单一起做的代号：确认时带回去，名单变过核心就不做、重新列出来。只能逐份做的没有。 */
   confirmation?: string;
+  /** 代号只管其中这么多份；管全部时没有。 */
+  confirmation_documents?: number;
 }
 
 export interface RegisteredLoss {
