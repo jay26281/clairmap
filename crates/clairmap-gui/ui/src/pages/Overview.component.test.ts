@@ -28,7 +28,7 @@ vi.mock("../lib/state.svelte", () => ({
   withProject: (params: object) => ({ ...params, project: "project" }),
 }));
 vi.mock("../lib/ipc", () => ({ pickPaths: vi.fn() }));
-vi.mock("../lib/registry", () => ({ BATCH_TYPE: { open: vi.fn() }, visiblePending: () => [] }));
+vi.mock("../lib/registry", () => ({ BATCH_TYPE: { open: vi.fn() }, visiblePending: () => [{ id: "failed", title: "nav.pending", icon: "inbox", count: () => 1 }] }));
 
 const stats = { project_id: "project", documents: 2, files: 2, notes: 0, total_size: 10, batches: 1, parse: [], attention: {} };
 const failure = { ok: false, error: { code: "CONFLICT", message: "项目库版本不匹配" } };
@@ -104,4 +104,28 @@ test("prj_004 没读到的块点重试后补上", async () => {
     expect(block(root, "风险发现")?.textContent).toContain("3");
     expect(block(root, "风险发现")?.textContent).not.toContain("没读到");
   });
+});
+
+test("prj_004 统计没读到时，待处理也写没读到，不当成没有", async () => {
+  app.stats = null;
+  call.mockResolvedValue(failure);
+  entityTotals.mockResolvedValue(null);
+  await show(async (root) => {
+    expect(root.textContent).toContain("待处理");
+    expect(block(root, "待处理")?.textContent).toContain("没读到");
+  });
+});
+
+test("prj_004 刚切过来、统计还没回来：各块先放框，写统计中", async () => {
+  app.stats = null;
+  call.mockReturnValue(new Promise(() => {}));
+  entityTotals.mockReturnValue(new Promise(() => {}));
+  refreshStats.mockReturnValue(new Promise(() => {}));
+  await show(async (root) => {
+    for (const title of ["文件", "实体", "风险发现", "解析情况", "最近导入", "模型", "抽取"]) {
+      expect(block(root, title)?.textContent, title).toContain("统计");
+    }
+    expect(root.textContent).not.toContain("没读到");
+  });
+  refreshStats.mockReset();
 });

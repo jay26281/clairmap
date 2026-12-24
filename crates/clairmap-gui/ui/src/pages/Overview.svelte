@@ -36,7 +36,7 @@
   let batches = $state<BatchList | null>(null);
   let extract = $state<ExtractStatus | null>(null);
   // extract.status 在调试构建下要几秒：这期间先放一张占位卡片（走查时卡片迟迟不出现）。
-  let extractLoading = $state(false);
+  let extractLoading = $state(untrack(() => available("extract.status")));
   // 每一块读过没有：读过却没有结果，就在那一块写“没读到”，不整块不见。
   let extractRead = $state(false);
   let batchesRead = $state(false);
@@ -171,6 +171,10 @@
   const entitiesPage = $derived(availableAll(["entity.list", "entity.show"]));
 </script>
 
+{#snippet unread(retry: () => Promise<void>)}
+  <div class="row"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void retry()}>{t("notice.retry")}</button></div>
+{/snippet}
+
 <div class="panel-page">
   <ErrorBox {error} />
   {#if detail}
@@ -212,8 +216,13 @@
         {/if}
       </div>
     </section>
-  {:else if stats || statsRead}
-    {#if pending.some((entry) => entry.count > 0)}
+  {:else}
+    {#if statsRead && !stats}
+      <section class="card">
+        <div class="card-head"><h2>{t("nav.pending")}</h2></div>
+        {@render unread(loadStats)}
+      </section>
+    {:else if pending.some((entry) => entry.count > 0)}
       <div class="section-title"><Icon name="inbox" size={14} />{t("nav.pending")}</div>
       <section class="card flush">
         {#each pending as entry (entry.category.id)}
@@ -241,6 +250,11 @@
       <button type="button" class="card metric" onclick={() => navigate({ page: "docs", filters: {}, view: "batches" })}>
         <span class="metric-k">{t("overview.batches")}</span><span class="metric-v">{stats.batches}</span>
       </button>
+      {:else if !statsRead}
+        <div class="card metric">
+          <span class="metric-k">{t("overview.files")} · {t("overview.notes")} · {t("overview.batches")}</span>
+          <span class="metric-v muted">—</span><span class="metric-sub">{t("overview.extract.loading")}</span>
+        </div>
       {:else}
         <div class="card metric">
           <span class="metric-k">{t("overview.files")} · {t("overview.notes")} · {t("overview.batches")}</span>
@@ -287,7 +301,7 @@
           </div>
         {/if}
         {#if !findings && !findingsLoading}
-          <div class="row"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void loadFindings()}>{t("notice.retry")}</button></div>
+          {@render unread(loadFindings)}
         {:else if findingsText.key}
           <div class="muted">{t(findingsText.key, findingsText.vars)}</div>
         {/if}
@@ -310,8 +324,10 @@
             <button type="button" class="link" onclick={() => navigate({ page: "docs", filters: { status: [entry.state] } })}>{entry.count}</button>
           {/each}
         </div>
+        {:else if !statsRead}
+          <div class="muted">{t("overview.extract.loading")}</div>
         {:else}
-          <div class="row"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void loadStats()}>{t("notice.retry")}</button></div>
+          {@render unread(loadStats)}
         {/if}
       </section>
 
@@ -334,7 +350,12 @@
       {:else if batchesRead && !batches}
         <section class="card">
           <div class="card-head"><h2>{t("overview.recent")}</h2></div>
-          <div class="row"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void loadBatches()}>{t("notice.retry")}</button></div>
+          {@render unread(loadBatches)}
+        </section>
+      {:else if !batchesRead && available("batch.list")}
+        <section class="card">
+          <div class="card-head"><h2>{t("overview.recent")}</h2></div>
+          <div class="muted">{t("overview.extract.loading")}</div>
         </section>
       {/if}
     </div>
@@ -374,14 +395,19 @@
               <div class="row"><button type="button" class="link" onclick={() => navigate({ page: "analysis" })}>{t("overview.model.queue.open")}</button></div>
             {/if}
           {:else if queueRead}
-            <div class="row"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void loadModels()}>{t("notice.retry")}</button></div>
+            {@render unread(loadModels)}
           {/if}
         {/if}
       </section>
     {:else if modelsRead}
       <section class="card model-card">
         <div class="card-head"><h2><Icon name="spark" /> {t("overview.model")}</h2></div>
-        <div class="row"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void loadModels()}>{t("notice.retry")}</button></div>
+        {@render unread(loadModels)}
+      </section>
+    {:else if available("llm.config-list")}
+      <section class="card model-card">
+        <div class="card-head"><h2><Icon name="spark" /> {t("overview.model")}</h2></div>
+        <div class="muted">{t("overview.extract.loading")}</div>
       </section>
     {/if}
     {#if extract}
@@ -436,7 +462,7 @@
     {:else if extractRead}
       <section class="card">
         <div class="card-head"><h2>{t("overview.extract")}</h2></div>
-        <div class="row"><span class="muted">{t("overview.unread")}</span> <button type="button" class="sm" onclick={() => void loadExtract()}>{t("notice.retry")}</button></div>
+        {@render unread(loadExtract)}
       </section>
     {/if}
   {/if}

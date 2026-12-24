@@ -200,7 +200,10 @@ function store(key: string, value: boolean): void {
 /** 打开项目的进度（见 `openProject`）。 */
 export interface ProjectOpening {
   projectId: string;
-  phase: "checking" | "upgrading" | "failed";
+  /** `waiting`：别的程序正占着项目库，过一会儿自动再试。 */
+  phase: "checking" | "upgrading" | "waiting" | "failed";
+  /** 没打开的原因：别的程序一直占着、项目库比程序新、其余。 */
+  reason?: "busy" | "newer" | "error";
   error: { code: string; message: string; hint?: string } | null;
 }
 
@@ -387,6 +390,9 @@ export function lastDocsRoute(): Route {
 }
 
 export function openOverlay(overlay: Overlay): void {
+  if (!overlayAllowed(overlay)) {
+    return;
+  }
   app.overlay = overlay;
 }
 
@@ -837,10 +843,31 @@ let opening: Promise<void> = Promise.resolve();
 let openSeq = 0;
 /** 核版本用的资料编号：不对应任何资料。 */
 const NO_DOCUMENT = `doc_${"0".repeat(32)}`;
+/** 项目库被别的程序占着时，隔多久再试、一共试几次（核心每次自己先等满 5 秒）。 */
+const BUSY_RETRY_MS = 2000;
+const BUSY_TRIES = 6;
+
+/** 正在跑的升级，按项目记：切走再切回时接着等同一次。同一个库升级两次，后一次等不到写锁，会误报失败。 */
+const upgrades = new Map<string, Promise<Outcome<ProjectStats>>>();
+
+/**
+ * 升级项目库：`project.stats` 打开项目库时升级。带上进度标记就不从引擎池借位子（crates/clairmap-gui/src/app.rs 的
+ * `run_command`）：普通读取只有一个位子，升级占住它，换到别的项目也什么都读不出来。
+ */
+function upgradeProject(id: string): Promise<Outcome<ProjectStats>> {
+  const running = upgrades.get(id);
+  if (running) {
+    return running;
+  }
+  const started = call<ProjectStats>("project.stats", { project: id }, newToken()).finally(() => upgrades.delete(id));
+  upgrades.set(id, started);
+  return started;
+}
 
 /**
  * 换新版后头一次打开旧项目，先升级项目库再放出页面：发现、实体、检索这些只读命令不升级，版本旧就报冲突，各页也不会自己重取。
- * 平时只多核一次版本（`finding.marks` 先核版本，再按主键查一行），不等统计；报冲突的才用 `project.stats` 升级并等它做完。
+ * 平时只多核一次版本（`finding.marks` 先核版本，再按主键查一行），排在高优先的一道，不等上一页没读完的，也不等统计；
+ * 报冲突的才用 `project.stats` 升级并等它做完。
  */
 async function openProject(id: string | null): Promise<void> {
   openSeq += 1;
@@ -849,26 +876,70 @@ async function openProject(id: string | null): Promise<void> {
     app.opening = null;
     return;
   }
-  app.opening = { projectId: id, phase: "checking", error: null };
-  const checked = await call("finding.marks", { project: id, doc: [NO_DOCUMENT] });
-  if (mine !== openSeq) {
-    return;
-  }
-  if (!checked.ok && checked.error?.code === "CONFLICT") {
-    app.opening = { projectId: id, phase: "upgrading", error: null };
-    // 启动时直接打开旧项目：界面先出来，升级期间也能换到别的项目。
-    app.ready = true;
-    const upgraded = await call<ProjectStats>("project.stats", { project: id });
+  // 这个项目正在升级（切走又切回）：不必再核。
+  let phase: "checking" | "upgrading" = "upgrading";
+  if (!upgrades.has(id)) {
+    app.opening = { projectId: id, phase: "checking", error: null };
+    const checked = await callUrgent("finding.marks", { project: id, doc: [NO_DOCUMENT] });
     if (mine !== openSeq) {
       return;
     }
-    if (!upgraded.ok) {
-      app.opening = { projectId: id, phase: "failed", error: upgraded.error ?? { code: "INTERNAL", message: t("error.ipc") } };
+    if (checked.ok || checked.error?.code !== "CONFLICT") {
+      app.opening = null;
       return;
     }
-    app.stats = upgraded.data ?? null;
+    // 能升级的才带“怎么升级”的建议；没有建议的是库比程序新或正忙，不先写“正在升级”。
+    phase = checked.error.hint === undefined ? "checking" : "upgrading";
   }
-  app.opening = null;
+  app.opening = { projectId: id, phase, error: null };
+  closeBlockedOverlay();
+  // 启动时直接打开旧项目：界面先出来，升级期间也能换到别的项目。
+  app.ready = true;
+  for (let tries = 1; ; tries += 1) {
+    const upgraded = await upgradeProject(id);
+    if (mine !== openSeq) {
+      return;
+    }
+    if (upgraded.ok) {
+      app.stats = upgraded.data ?? null;
+      app.opening = null;
+      return;
+    }
+    const error = upgraded.error ?? { code: "INTERNAL", message: t("error.ipc") };
+    if (error.code !== "CONFLICT") {
+      // 核版本时校验和对得上，打开却报完整性：库里有这个程序不认识的版本，不是损坏，不附“运行 doctor”的建议。
+      const newer = error.code === "INTEGRITY";
+      app.opening = { projectId: id, phase: "failed", reason: newer ? "newer" : "error", error: newer ? { code: error.code, message: error.message } : error };
+      return;
+    }
+    if (tries >= BUSY_TRIES) {
+      app.opening = { projectId: id, phase: "failed", reason: "busy", error };
+      return;
+    }
+    app.opening = { projectId: id, phase: "waiting", error: null };
+    await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
+    if (mine !== openSeq) {
+      return;
+    }
+  }
+}
+
+/** 项目库没升级好之前打不开的浮层：都要读写当前项目，这时只会报忙或版本不匹配。 */
+const PROJECT_OVERLAYS: readonly Overlay[] = ["import", "note", "palette", "classify"];
+
+/** 这个浮层现在能不能开；不能时说明原因。核版本只要一小会儿，不拦。 */
+function overlayAllowed(overlay: Overlay): boolean {
+  if (app.opening === null || app.opening.phase === "checking" || !PROJECT_OVERLAYS.includes(overlay)) {
+    return true;
+  }
+  pushNotice(t("opening.blocked"), { key: "opening.blocked", sticky: false });
+  return false;
+}
+
+function closeBlockedOverlay(): void {
+  if (PROJECT_OVERLAYS.includes(app.overlay)) {
+    app.overlay = null;
+  }
 }
 
 /** 升级失败后重试。 */
@@ -947,8 +1018,9 @@ export async function start(): Promise<void> {
     app.fatal = projects.error?.message ?? t("error.start");
     return;
   }
-  await retryOpening();
+  // 升级可能要等很久，设置页这期间能打开：遮挡设置先取。
   await refreshMask();
+  await retryOpening();
   await refreshStats();
   app.ready = true;
 }
@@ -1226,6 +1298,9 @@ export async function resumeAnalysis(): Promise<Outcome<LlmQueueReport> | null> 
 
 /** 把路径加入待导入列表（去重，保持先后），并打开导入面板（D131：先出面板，点“开始导入”才导入）。 */
 export function stage(paths: string[]): void {
+  if (paths.length > 0 && !overlayAllowed("import")) {
+    return;
+  }
   for (const path of paths) {
     if (!app.staged.includes(path)) {
       app.staged.push(path);
@@ -1238,6 +1313,9 @@ export function stage(paths: string[]): void {
 
 /** 打开“记一条”，可以预填内容（粘贴的文字）。 */
 export function openNote(prefill = ""): void {
+  if (!overlayAllowed("note")) {
+    return;
+  }
   app.notePrefill = prefill;
   app.overlay = "note";
 }
