@@ -128,7 +128,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 | 模型配置与测试 | `llm.test_needed`、`llm.test_quick`、`llm.set_tier` 可带配置名 `params.config`。`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 对应配置清单、安全输入、自托管设置。 |
 | 模型队列 | `llm.select_document` 建议单独选文档，`llm.rerun_task` 建议单独重跑任务。跳过解释有 `llm.block_configuration`、`llm.block_log`、`llm.block_structured_only`、`llm.block_rules_covered`、`llm.no_text`、`llm.block_limit`、`llm.no_rule_hits`、`llm.no_table_headers`。文档 ID 和任务仍从该任务结果取。 |
 | 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
-| 项目问答 | `qa.citation_out_of_scope`（`params.segments`）、`qa.scope_insufficient`、`qa.history_trimmed`（`params.turns`、`params.records`）、`qa.not_searched`，含义见第 17 节。 |
+| 项目问答 | `qa.citation_out_of_scope`（`params.segments`）、`qa.scope_insufficient`、`qa.history_retired`（`params.turns`）、`qa.history_trimmed`（`params.turns`、`params.records`）、`qa.not_searched`，含义见第 17 节。 |
 | 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。 |
 
 ## 5. 长任务（MCP-007）
@@ -1443,7 +1443,7 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 - `cli.qa-stream-event` 是按 `type` 区分的联合。公共字段 `project_id/conversation_id/turn_id/seq`。`started` 仅含 ID，`phase` 带固定阶段（等许可、查询、生成）和计数，`segment` 带一条已校验陈述及引用 ID，`finished` 在提交之后带终态、固定原因和计数。单条序列化事件至多 4 KiB。传播给 GUI 的是调用专属 IPC 通道。 核心入口为 `Engine::run_command_with_qa_stream("qa.ask", params, sink)`。它走普通注册表与入口检查，在调用线程按 `seq` 递增同步调用 `FnMut(QaStreamEvent)`，调用回调时不持有数据库事务。适配层应使用有界通道并尽快返回，丢弃事件不改变本轮终态。停止走 `qa.cancel` 或已配置的中断信号。每条 `segment` 发出前在新快照核对已提交的取消标记，读事务在调用回调前关闭。现有通用进度事件仍只有计数。通道只是预览。`run_command` 的终态回包或再查 `qa.show` 才是已保存结果。CLI 人读模式在首个有效事实段到来时显示预览提示，`--json` 保持一份终态信封。审计未成功时不发成功终态或完成内容。模型协议正常结束时，最后一个完整、合法的 JSON 帧可省略末尾换行。流异常中断时，残留行不可作为最后一帧。
 - 选中范围：`about` 为资料或原文锚点时，本轮可引用的是所选资料连同它层层的子件（压缩包成员、邮件附件等，与 `entity list --descendants` 同一口径）；选中子件不带上它的容器和同级。提及、实体、关系类 `about` 与不带 `about` 不限范围。历史证据按同一范围过滤，含多个位置的只重发范围内的位置。引用了范围外原文的事实段整段不发布，记 `insufficient_evidence`。工具查找不受限：模型经全文工具查到的别处原文可以看到，不能引用。
 - 超限裁剪：规划请求超过模型上下文时，从最早的轮次起略去历史证据，只影响规划的请求。作答另按完整历史重建，作答请求自己超限时才从最早的轮次起裁；裁掉的句柄作废，记 `context_truncated`，没有发给过模型的来源不算本轮依赖。不带历史规划仍放不下时记 `budget_exceeded`，作答照常进行。
-- 随本次调用返回、不写进会话历史的提示：`qa.citation_out_of_scope`（有段落因引用在范围外被去掉）；`qa.scope_insufficient`（限定了范围而证据不足，写明只看了选中的资料、要查别处请去掉“关于”）；`qa.history_trimmed`（作答时去掉了较早几轮、共几条历史证据，没带证据的轮不计，不带原文）；`qa.not_searched`（规划放不下且一次工具都没调过）。前两条在 CLI 里另写明对应 `--about`。
+- 随本次调用返回、不写进会话历史的提示：`qa.citation_out_of_scope`（有段落因引用在范围外被去掉）；`qa.scope_insufficient`（限定了范围而证据不足，写明只看了选中的资料、要查别处请去掉“关于”）；`qa.history_retired`（较早的轮次因依赖的资料已注销整轮没带上，写明几轮；重新解析、换读法等别的失效只记缺口，不说成注销）；`qa.history_trimmed`（作答时去掉了较早几轮、共几条历史证据，没带证据的轮不计，不带原文）；`qa.not_searched`（规划放不下且一次工具都没调过；给了它就不再给 `qa.scope_insufficient`）。前两条在 CLI 里另写明对应 `--about`。
 - 答案阶段的 `{"type":"insufficient"}` 表示部分问题缺少证据，该帧只允许 `type`，不发布正文段或引用。旧式正文段里的常见查无证据表述也归为同一状态。展示使用可选的 `answer.label`。有事实段和具体缺口时显示 `limited` 及缺口原因。只有证据不足结论时显示 `insufficient`。没有缺口时省略标签。`kind=answered` 表示已提交事实段，保留给既有调用方。程序不会评定回答的完整性或与题意是否相符。全文索引未就绪、有待办或失败时才标 `index_incomplete`。图谱投影、未解析资料、不可用的原文来源、可信观测条件、工具异常、结果截断、历史截断和预算各有独立缺口。块、出处或笔记的精确定位不依赖图谱完整性。
 - `qa cite` 的 `window` 在原锚点复核通过后于同一快照生成。窗口与 `doc locate` 使用相同的字节坐标和上下文。人读模式显示定位、原文和命中范围，JSON 添加该字段，历史仍只带锚点与可用状态。
 - 单项目全文工具复用第 16 节的全文读实现，另登记无条件只读的 `search project-text <关键词> [--document <ID>] [--limit N] [--cursor <游标>]`。参数及结果分别为 `cli.search-project-text-params` 和 `cli.search-project-text`。命令接受第 10.4 节的项目选项，工具视图由核心注入固定项目。索引扫描只取活工作集。查询按 Unicode 空白拆词并去重，最多八个不同查询组。同义词组版本 `synonyms-v1` 含一组（口令、密码、password、passwd、pass、pwd）。组内任一词命中即可，各组必须在同一资料内全部命中，可以分布于不同块或字段。匹配按 ASCII 大小写折叠后的连续字面子串。`search text` 和 `search filter --text` 保留第 16 节中包含空格的精确短语语义。
@@ -1451,7 +1451,7 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 - `entity_list` 按实体大类或类型检索，返回活实体 ID、已核对的不同资料数、相连边数 `degree` 和有界资料 ID 列表。`document_count_exact=false` 时，资料数为已核对的下界。凭据、地址等值的复用先查此清单，再用 `entity_show` 或原文工具取逐份引用。认证游标只在签发的轮次和相同查询中可用。
 - `doc_show` 视图读取同项目当前生效解析代，按块序由 `offset` 开始。每个记录的 `next_offset` 是下一块序号。每字段窗口至多 1024 字节，较长字段标明截断。配置块分别给键和值。它可用于从 `about` 的资料 ID 直接读取正文。
 - 预算按不同用途计量。底层扫描按每次 512 行、256 KiB 和期限限制，元数据和数据库字段受这个限额保护。工具 `read_bytes` 每次最多 32 KiB、每轮最多 128 KiB，只按形成证据窗口的原文字段字节计，同一轮同一字段修订重叠的区间只计一次。没有形成窗口的失败调用结算零字节，调用次数和耗时仍正常记账。工具回包的信封与转义计入 `admitted_bytes`，每次最多 8 KiB，每轮最多 32 KiB。模型请求审计仍记录请求的实际总字节。每轮最多八次工具调用。
-- 追问在开轮时按 RS4 复核最近至多八个已提交轮次的依赖，在独立的两秒准备上限和最多 8 KiB 的上下文预算内重新发出已引用的活原文窗口与当轮句柄。权限或资料修订变化后重新复核，存在失效依赖的历史轮退出上下文。`context_truncated` 仅表示已有的候选历史未纳入。规划阶段上下文额度用尽归为 `budget_exceeded`。历史准备不占模型工具调用次数，内容仍走出机准入。已停止或失败的轮可以在原上下文边界重新生成，废弃尝试的查询结果不作为重跑的依赖。
+- 追问在开轮时按 RS4 复核最近至多八个已提交轮次的依赖，在独立的两秒准备上限和最多 8 KiB 的上下文预算内重新发出已引用的活原文窗口与当轮句柄。权限或资料修订变化后重新复核，存在失效依赖的历史轮退出上下文。复核针对该轮的全部依赖（选中范围以外的、读过没引用的和“关于”锚点都算），通过后才按本轮选中的范围收拢历史证据。`context_truncated` 仅表示已有的候选历史未纳入。规划阶段上下文额度用尽归为 `budget_exceeded`。历史准备不占模型工具调用次数，内容仍走出机准入。已停止或失败的轮可以在原上下文边界重新生成，废弃尝试的查询结果不作为重跑的依赖。
 
 错误和退出：
 

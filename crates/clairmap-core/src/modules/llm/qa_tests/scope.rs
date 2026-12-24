@@ -3,12 +3,15 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use clairmap_contracts::ingest::ReadAs;
 use clairmap_contracts::ir::BlockKind;
 
 use super::accuracy::{import, publish};
 use super::*;
 use crate::commands::qa_tools::{Proof, Tools};
-use crate::modules::ingest::{DocumentVisibility, test_support::write_tx, visibility_fixture};
+use crate::modules::ingest::{
+    self, DocumentVisibility, Reparse, test_support::write_tx, visibility_fixture,
+};
 use crate::test_support::ReadDeadline;
 
 /// 两份资料各自独有的原文。检索词两份都命中，模型因此能从工具结果里拿到另一份的句柄。
@@ -1381,4 +1384,239 @@ fn llm_007_qa_oversized_answer_after_tools_drops_the_oldest_history() {
         codes(&pair.advice()).contains(&"qa.history_trimmed"),
         "请求大小 {sizes:?}"
     );
+}
+
+/// 只在已注销那一轮问过的话。
+const RETIRED_QUESTION: &str = "虚构验收节点甲那一轮问过的话申酉";
+
+#[test]
+fn llm_007_qa_retired_turn_leaves_history_even_outside_the_new_selection() {
+    // 那一轮只依赖甲；同时依赖甲和乙。
+    for both in [false, true] {
+        let pair = Pair::new(2);
+        let (about, tool, cite) = if both {
+            (None, search_both(), vec![FIRST, SECOND])
+        } else {
+            (document(&pair.first), show(&pair.first), vec![FIRST])
+        };
+        let (first, _) = pair.ask_question(RETIRED_QUESTION, about, Script { tool, cite });
+        let depended = dependencies(&pair, &first);
+        assert!(depended.contains(&pair.first), "{depended:?}");
+        assert_eq!(depended.contains(&pair.second), both, "{depended:?}");
+        retire(&pair, &pair.first);
+        let (turn, requests) = pair.ask(
+            document(&pair.second),
+            Script {
+                tool: None,
+                cite: vec![SECOND],
+            },
+        );
+        for request in &requests {
+            let body = request.to_string();
+            assert!(!body.contains(FIRST), "同时依赖两份：{both}");
+            assert!(!body.contains(RETIRED_QUESTION), "同时依赖两份：{both}");
+            // 同一轮里乙的证据也随整轮退出。
+            assert!(evidence(request).is_empty(), "同时依赖两份：{both}");
+        }
+        assert!(
+            turn["answer"]["gaps"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("context_truncated"))
+        );
+    }
+}
+
+#[test]
+fn llm_007_qa_after_a_refused_retry_the_new_turn_retries_and_the_old_one_stays_refused() {
+    let pair = Pair::new(2);
+    let (old, _) = pair.ask_question(
+        RETIRED_QUESTION,
+        document(&pair.first),
+        Script {
+            tool: show(&pair.first),
+            cite: vec![FIRST],
+        },
+    );
+    retire(&pair, &pair.first);
+    assert_eq!(retry(&pair, &old).message, RETIRED_RETRY);
+    let (new, _) = pair.ask(
+        document(&pair.second),
+        Script {
+            tool: show(&pair.second),
+            cite: vec![SECOND],
+        },
+    );
+    assert_eq!(cited_documents(&new), std::slice::from_ref(&pair.second));
+    let before = pair.server.seen().len();
+    let again = ReadDeadline::Unbounded.with(|| {
+        command(
+            &pair.engine,
+            "qa.ask",
+            json!({"conversation_id":pair.conversation,"retry_of":new["turn_id"]}),
+        )
+    });
+    assert_eq!(again["status"], "completed", "终止原因 {}", again["reason"]);
+    assert_eq!(cited_documents(&again), std::slice::from_ref(&pair.second));
+    for request in pair.server.seen().into_iter().skip(before) {
+        let body = request.body.to_string();
+        assert!(!body.contains(FIRST) && !body.contains(RETIRED_QUESTION));
+    }
+    assert_eq!(retry(&pair, &old).message, RETIRED_RETRY);
+}
+
+#[test]
+fn llm_007_qa_scoped_turn_that_searched_nothing_does_not_claim_it_looked_at_the_selection() {
+    let pair = long_pair(600);
+    let first_request = cite_one(&pair, &pair.first, OLDEST);
+    let fixed = sized(&first_request) - QUESTION.len();
+    let question = "问".repeat((LIMIT - fixed) / 3 + 100);
+    let (turn, _) = pair.ask_question(&question, document(&pair.first), Script::default());
+    assert_eq!(turn["counts"]["tool_attempts"], 0);
+    assert_eq!(turn["answer"]["kind"], "insufficient");
+    let advice = pair.advice();
+    assert!(codes(&advice).contains(&"qa.not_searched"));
+    assert!(!codes(&advice).contains(&"qa.scope_insufficient"));
+}
+
+const THIRD: &str = "虚构验收节点丙份独有原文庚寅";
+const FOLLOW_UP: &str = "虚构验收节点第二轮问过的话壬辰";
+
+/// 第一轮怎么用到甲。
+#[derive(Clone, Copy, Debug)]
+enum Seed {
+    AboutFirst,
+    Both,
+    SearchedOnly,
+}
+
+/// 之后甲出了什么事。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    Nothing,
+    Retired,
+    Reparsed,
+    ReadAsChanged,
+}
+
+/// 走 `doc reparse` 的登记，再提交新一代同样内容的解析结果。
+fn reparse(pair: &Pair, document: &str, read_as: Option<ReadAs>) {
+    let session = &pair.project.session;
+    let registered = write_tx(session, |tx| ingest::reparse(tx, document, read_as));
+    assert!(matches!(registered, Reparse::Queued { generation: 1, .. }));
+    publish(
+        session,
+        document,
+        FIRST.as_bytes(),
+        [(BlockKind::Paragraph, FIRST.to_owned())],
+        &[],
+    );
+}
+
+#[test]
+fn llm_007_qa_no_request_carries_a_turn_whose_source_is_no_longer_valid() {
+    let seeds = [Seed::AboutFirst, Seed::Both, Seed::SearchedOnly];
+    let changes = [
+        Change::Nothing,
+        Change::Retired,
+        Change::Reparsed,
+        Change::ReadAsChanged,
+    ];
+    for seed in seeds {
+        for change in changes {
+            let label = format!("{seed:?}/{change:?}");
+            let pair = Pair::new(2);
+            let third = pair.add("third.txt", THIRD);
+            let (about, tool, cite) = match seed {
+                Seed::AboutFirst => (document(&pair.first), show(&pair.first), vec![FIRST]),
+                Seed::Both => (None, search_both(), vec![FIRST, SECOND]),
+                Seed::SearchedOnly => (None, show(&pair.first), vec![FIRST]),
+            };
+            pair.ask_question(RETIRED_QUESTION, about, Script { tool, cite });
+            // 第二轮接着用第一轮的历史证据，因此也依赖甲。
+            let (second, _) = pair.ask_question(
+                FOLLOW_UP,
+                None,
+                Script {
+                    tool: None,
+                    cite: vec![FIRST],
+                },
+            );
+            assert!(
+                dependencies(&pair, &second).contains(&pair.first),
+                "{label}"
+            );
+            match change {
+                Change::Nothing => {}
+                Change::Retired => retire(&pair, &pair.first),
+                Change::Reparsed => reparse(&pair, &pair.first, None),
+                Change::ReadAsChanged => reparse(&pair, &pair.first, Some(ReadAs::Table)),
+            }
+            pair.advice();
+
+            // 点重试：第二轮要重读第一轮。
+            let before = pair.server.seen().len();
+            if change == Change::Nothing {
+                let again = ReadDeadline::Unbounded.with(|| {
+                    command(
+                        &pair.engine,
+                        "qa.ask",
+                        json!({"conversation_id":pair.conversation,"retry_of":second["turn_id"]}),
+                    )
+                });
+                assert_eq!(again["status"], "completed", "{label}");
+                assert!(
+                    pair.server.seen()[before..]
+                        .iter()
+                        .all(|request| request.body.to_string().contains(RETIRED_QUESTION)),
+                    "{label}"
+                );
+            } else {
+                let refused = retry(&pair, &second);
+                assert_eq!(refused.code, ErrorCode::Conflict, "{label}");
+                assert_eq!(
+                    refused.message == RETIRED_RETRY,
+                    change == Change::Retired,
+                    "{label}：{}",
+                    refused.message
+                );
+                assert_eq!(pair.server.seen().len(), before, "{label}");
+            }
+            pair.advice();
+
+            // 选乙问、不选资料问、选丙问。
+            for about in [document(&pair.second), None, document(&third)] {
+                let (_, requests) = pair.ask(
+                    about,
+                    Script {
+                        tool: None,
+                        cite: Vec::new(),
+                    },
+                );
+                for request in &requests {
+                    let body = request.to_string();
+                    if change == Change::Nothing {
+                        // 对照：没有失效时问题原话照旧带上。
+                        assert!(body.contains(RETIRED_QUESTION), "{label}");
+                        assert!(body.contains(FOLLOW_UP), "{label}");
+                    } else {
+                        for gone in [RETIRED_QUESTION, FOLLOW_UP, FIRST] {
+                            assert!(!body.contains(gone), "{label}：带了 {gone}");
+                        }
+                    }
+                }
+                let advice = pair.advice();
+                let told = advice
+                    .iter()
+                    .find(|item| item.code == "qa.history_retired")
+                    .map(|item| item.message.as_str());
+                assert_eq!(
+                    told,
+                    (change == Change::Retired)
+                        .then_some("较早的问答里有 2 轮因资料已注销没带上。"),
+                    "{label}"
+                );
+            }
+        }
+    }
 }

@@ -284,7 +284,11 @@ impl Run<'_> {
                 )
                 .with_param("segments", segments),
             );
-        } else if self.scope.is_some() && answer.gaps.contains(&QaGap::InsufficientEvidence) {
+        } else if self.scope.is_some()
+            // 已经说了这一轮没有查资料，就不再说“只看了选中的资料”。
+            && !self.not_searched
+            && answer.gaps.contains(&QaGap::InsufficientEvidence)
+        {
             self.engine.push_advice(CommandAdvice::new(
                 "qa.scope_insufficient",
                 format!("只看了选中的资料，要查别处请去掉{about}再问。"),

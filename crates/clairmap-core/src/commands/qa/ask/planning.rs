@@ -52,6 +52,7 @@ impl Run<'_> {
             if request.len() > limit {
                 push_gap(&mut self.gaps, QaGap::BudgetExceeded);
                 if turn.counts.tool_attempts == 0 {
+                    self.not_searched = true;
                     self.engine.push_advice(CommandAdvice::new(
                         "qa.not_searched",
                         "这一轮没有查资料：请求超过了模型的上下文上限。可缩短问题，或换用上下文更大的模型。",
