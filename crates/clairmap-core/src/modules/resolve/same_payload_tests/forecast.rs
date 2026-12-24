@@ -115,6 +115,15 @@ struct World {
     tally: Tally,
 }
 
+/// 命令出了意料之外的错，把这一组做过什么打出来。
+impl Drop for World {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            println!("出错的一组\n{}", self.story);
+        }
+    }
+}
+
 const HOSTS: [&str; 3] = ["ebankdb51", "ebankdb52", "ebankdb53"];
 
 impl World {
@@ -813,7 +822,7 @@ impl World {
                 self.finish(n);
             }
         }
-        self.tally
+        std::mem::take(&mut self.tally)
     }
 }
 
