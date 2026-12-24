@@ -2,7 +2,7 @@
 // 类型、列表参数、处置与原因的配套。页面在 pages/Findings.svelte。
 
 import type { CommandName, Hlc, ProjectionStatus, Span } from "./commands";
-import type { UnpublishedHint } from "./pipeline";
+import type { OcrSkippedHint, PartlyReadHint, UnpublishedHint } from "./pipeline";
 
 export const FINDING_TYPES = [
   "plaintext_credential",
@@ -115,6 +115,10 @@ export interface FindingCoverage {
   stale_findings: number;
   /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
   unpublished?: UnpublishedHint;
+  /** 图片没有识别文字的资料；没有时不报。 */
+  ocr_skipped?: OcrSkippedHint;
+  /** 有的部分没读出来、照常算了风险的资料；没有时不报。 */
+  partly_read?: PartlyReadHint;
 }
 
 export interface FindingList {
@@ -216,6 +220,10 @@ export interface FindingRunResult {
   failed: number;
   caught_up: boolean;
   unpublished?: UnpublishedHint;
+  /** 图片没有识别文字的资料；没有时不报。 */
+  ocr_skipped?: OcrSkippedHint;
+  /** 有的部分没读出来、照常算了风险的资料；没有时不报。 */
+  partly_read?: PartlyReadHint;
   interrupted: boolean;
   /** 时间预算用完（界面不设预算，按契约留着）。 */
   budget_reached?: boolean;
@@ -278,6 +286,11 @@ export interface FindingExportResult {
   format: ExportFormat;
   rows: ExportRows;
   with_values: boolean;
+  /** 导出的内容不包括它们的最新结果。 */
+  unpublished?: UnpublishedHint;
+  ocr_skipped?: OcrSkippedHint;
+  /** 有的部分没读出来、照常算了风险的资料；没有时不报。 */
+  partly_read?: PartlyReadHint;
 }
 
 /**

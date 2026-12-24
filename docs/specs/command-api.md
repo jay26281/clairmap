@@ -1500,7 +1500,9 @@ clairmap pipeline retry --segment parse --all
 - **`cli.pipeline-status`**：整体的 `caught_up`（各段都没有可做的待办），以及每一段的：`segment`、`unit`、`total`、`done`、`running`、`pending`、`failed` 与按原因代码的 `failed_by_reason`、按条件的 `waiting`、可选的 `rate_per_min` 与 `eta_secs`、`state`。
   - `total` 是本段当前范围内的目标数（完成、进行中、待办、失败、等待之和），推进过程中随上游产出只增不减；`done` 只计当前代已完成的。
   - `waiting` 的条件包括 `awaiting_password`（等口令）、`held`（暂缓的长树）、`sandbox_unavailable`、`llm_disabled`（自动模型分析未开启）、`llm_unavailable`（没有可用的缺省配置，或类别为 `online`）、`llm_untested`（配置未通过 `llm test`）、`llm_paused`（模型队列已暂停）、`backfill_required`（升级后需要回填，D155，用户启动）、`rules_changed`（规则已变待重抽，用户启动）。等待的项不计入失败。
-  - `unpublished`（可选）：图谱没能更新、风险停在上一次的资料。用户指定按表格读的都算，其余只算以前发布过、会连累别人的。`total` 是份数，`tables` 是其中指定按表格读的，`waiting_risk` 是与它们登记过相同风险输入（同一口令、账号等）或已经在等它们发布、风险也跟着停住的别的资料数，`documents` 至多列 20 份（`document_id`、`file_name`、`reason`，能改回来的带完整命令 `command`，拆开就放得下的带 `split`，同第 12.2 节；不是指定读法造成的不给命令，只说明可能是新加的词典或规则让提及变多）。`tables` 不为 0 时 `caught_up` 为假，图谱段与风险段没有别的活时是 `waiting`，不写已追平。`pipeline run`、`finding run` 与发现的 `coverage` 带同样的字段；此时 `finding run` 的 `caught_up` 为假，`coverage` 的风险状态不报 `current`。
+  - `unpublished`（可选）：图谱最近一次没能更新的资料，不论原因：只读了一部分、抽取到上限、内容太多放不下、处理失败。`total` 是份数；`not_analyzed` 是其中从没发布过、所以没有算风险的，其余的风险停在上一次；`not_analyzed_by_cause` 把它按原因分开计数，加起来相等：`partial_parse`（只读了一部分）、`truncated_extraction`（抽取到了上限，或按设置的提及上限没有存全）、`extract_failed`（抽取失败，例如超时；图谱里没有它的登记，按抽取任务查出）、`value_too_frequent`（有一个值在项目里出现得太多，图谱放不下）、`too_large`（内容块或提及太多，图谱放不下）、`other`（别的原因，没有专门说法的都归到这里）；`tables` 是其中指定按表格读的，`waiting_risk` 是与它们登记过相同风险输入（同一口令、账号等）或已经在等它们发布、风险也跟着停住的别的资料数，`documents` 至多列 20 份（`document_id`、`file_name`、`reason`，没有算风险的用 `not_analyzed` 写原因，能改回来的带完整命令 `command`，拆开就放得下的带 `split`，同第 12.2 节；不是指定读法造成的不给命令，只说明可能是新加的词典或规则让提及变多）。`tables` 不为 0 时 `caught_up` 为假，图谱段与风险段没有别的活时是 `waiting`，不写已追平。`tables` 为 0 时再跑多少次都一样，`caught_up` 不因此为假，但人读输出的风险段不只写“已追平”，要跟着写几份没有算风险。`pipeline run`、`finding run`、`finding export` 与发现的 `coverage` 带同样的字段；`tables` 不为 0 时 `finding run` 的 `caught_up` 为假，`coverage` 的风险状态不报 `current`。
+  - `ocr_skipped`（可选）：现行结果里图片没有识别文字的资料（质量标记 `ocr_skipped`，识别关着或没有可用的模型时解析的）。`total` 是份数，`documents` 至多列 20 份，`command` 是补做的完整命令。与 `unpublished` 分开计数：这些资料的正文照常算风险，结果不包括图里的内容。带这个字段的输出与 `unpublished` 相同，也不影响 `caught_up`。
+  - `partly_read`（可选）：有的部分没读出来、其余照常交出来并算了风险的资料（质量标记 `partial_failure`，不含有截断或省略的，那些在 `unpublished` 里）。`total`、`documents` 同上，不算进没有算风险的份数，也不影响 `caught_up`。
   - 抽取段的 `rules_changed.count` 统计已抽取、仍使用旧规则且尚待用户启动重抽的资料，包含零命中资料。每份资料只计入一个状态。
   - `rate_per_min` 与 `eta_secs` 按本进程最近 5 分钟的完成数估算；没有样本（新开的进程、刚开始）时省略，不猜。模型段可用 LLM-009 已有的测速估算。
   - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`queued`（有可做的待办且当前没有推进者）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。界面的会话暂停由界面维护。模型队列的持久暂停用 `llm_paused` 表示。
@@ -1603,7 +1605,7 @@ clairmap finding run --stale
 - `--doc` 按证据或主体所在的文档选择发现。与 `--rows evidence` 一起使用时，CSV 和 JSON 都只写证据引用属于指定文档的行。`evidence_count` 和 `document_count` 分别统计整条发现的证据数和涉及的文档数。
 - 缺省含原值（RPT-001、D156）；`--without-values` 不导出值这一列（不是遮挡成星号），结果的 `with_values` 为假（ADR-0053 RK5）。
 - CSV 的单元格以 `=`、`+`、`-`、`@`、制表符或回车开头时加前缀 `'`，防止在表格软件里被当成公式执行；JSON 原样输出，资料文字字段在 Schema 里标 `x-untrusted`。
-- 输出 `cli.finding-export-result`：条数、格式、行粒度、`with_values`；不回显路径。
+- 输出 `cli.finding-export-result`：条数、格式、行粒度、`with_values`，有资料没算风险或图片没识别时带 `unpublished`、`ocr_skipped`、`partly_read`（第 18.3 节）；不回显路径。
 - 审计 `export`（RPT-002）：项目链，`detail = {scope: "findings", format, rows, items, with_values, filters}`，`filters` 只有筛选项的代码与个数，不记路径、文件名与值。归档项目可以导出。
 - MCP 不开放这条命令（MCP 的导出由 MCP 那条线按 MCP-003 的允许根目录另定）。
 

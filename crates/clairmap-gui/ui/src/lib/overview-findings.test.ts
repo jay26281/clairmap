@@ -62,6 +62,16 @@ describe("概览的风险发现按覆盖状态写", () => {
     expect(done).toEqual({ counts: true, key: null, vars: {} });
   });
 
+  it("grf_008_活都做完但有资料没算风险或图片没识别时，不写“没有发现”", () => {
+    const unpublished = { total: 1, tables: 0, not_analyzed: 1, waiting_risk: 0, documents: [] };
+    const ocr_skipped = { total: 1, documents: [], command: "" };
+    for (const coverage of [{ unpublished }, { ocr_skipped }]) {
+      expect(text(stats(coverage))).toBe(t("overview.findings.unread"));
+      expect(text(stats(coverage))).toContain("读到的资料里");
+      expect(overviewFindingsText(stats(coverage, 4))).toEqual({ counts: true, key: "overview.findings.partial.unread", vars: {} });
+    }
+  });
+
   it("grf_008_文案不出现需求编号与英文状态码", () => {
     const all = [stats({ risk: "backfill_required" }), stats({ risk: "pending", pending_documents: 1 }), stats({ risk: "rules_changed" }), stats({ projection: "failed" })]
       .flatMap((value) => [value, { ...value, by_severity: [{ code: "low" as const, count: 1 }] }])

@@ -6,6 +6,8 @@
   import ErrorBox from "../lib/components/ErrorBox.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
+  import OcrSkippedBox from "../lib/components/OcrSkippedBox.svelte";
+  import PartlyReadBox from "../lib/components/PartlyReadBox.svelte";
   import UnpublishedBox from "../lib/components/UnpublishedBox.svelte";
   import type { DocDetail, DocLocate } from "../lib/commands";
   import { confidenceText } from "../lib/confidence";
@@ -46,7 +48,7 @@
   import { canConfirmCurrent, confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, watchConfirmationDeadline, withoutConfirmationCredential } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
-  import { backgroundDoesRisk } from "../lib/pipeline";
+  import { backgroundDoesRisk, unreadText } from "../lib/pipeline";
   import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { app, available, call, entityType, findingRunning, hasArg, navigate, openOverlay, projectArchived, pushNotice, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
@@ -484,7 +486,8 @@
     }
     const data = outcome.data;
     if (outcome.ok && data) {
-      pushNotice(t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items }), { sticky: false });
+      const unread = unreadText(data);
+      pushNotice(`${t(data.with_values ? "findings.export.done" : "findings.export.done.novalues", { count: data.items })}${unread}`, { sticky: unread !== "" });
       exportOpen = false;
     } else if (outcome.error && revision === exportRevision && scope === exportScope()) {
       const error = outcome.error;
@@ -642,6 +645,8 @@
       </div>
     {/if}
     <UnpublishedBox />
+    <OcrSkippedBox hint={coverage.ocr_skipped} />
+    <PartlyReadBox hint={coverage.partly_read} />
     {#if coverage.projection !== "current"}
       <div class="muted small">{t("findings.coverage.graph")}</div>
     {/if}
@@ -797,7 +802,7 @@
         {@render findingRow(item)}
       {:else}
         {#if !listLoading}
-          <div class="empty">{coverage && coverage.risk !== "current" ? t("findings.empty.partial") : t("findings.empty")}</div>
+          <div class="empty">{coverage && coverage.risk !== "current" ? t("findings.empty.partial") : coverage?.unpublished || coverage?.ocr_skipped || coverage?.partly_read ? t("findings.empty.unread") : t("findings.empty")}</div>
         {/if}
       {/each}
     </div>

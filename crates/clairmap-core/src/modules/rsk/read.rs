@@ -123,6 +123,8 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             waiting_upstream: (upstream != 0).then_some(upstream),
             stale_findings,
             unpublished,
+            ocr_skipped: super::unpublished::ocr_skipped(view, self.project)?,
+            partly_read: super::unpublished::partly_read(view)?,
         })
     }
 

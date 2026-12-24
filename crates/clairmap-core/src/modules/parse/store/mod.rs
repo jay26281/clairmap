@@ -961,6 +961,39 @@ pub(crate) fn ocr_skipped_current(
     )
 }
 
+/// 最新一代生效结果带质量标记 `flag` 的文档：总数与按文档 ID 排序的前 `limit` 份。等口令的资料会有两代都生效，只看新的那一代。
+/// `complete` 为真时不算有截断或省略的，那些进不了图谱，另有说明。
+pub(crate) fn flagged_documents(
+    view: &Query<'_>,
+    flag: &str,
+    complete: bool,
+    limit: u64,
+) -> Result<(u64, Vec<String>), SqlError> {
+    let complete = if complete {
+        "AND r.omitted_blocks = 0 AND r.omitted_bytes = 0 AND r.quality NOT LIKE '%\"truncated\"%'"
+    } else {
+        ""
+    };
+    let rows = format!(
+        "FROM prs_result r WHERE r.state = 'current' AND r.quality LIKE '%\"{flag}\"%' {complete} \
+         AND NOT EXISTS (SELECT 1 FROM prs_result n WHERE n.document_id = r.document_id \
+             AND n.generation > r.generation AND n.state = 'current')"
+    );
+    let total = view.query_i64(&format!("SELECT count(*) {rows}"), &[])?;
+    if total == 0 {
+        return Ok((0, Vec::new()));
+    }
+    let documents = view.query_all(
+        &format!("SELECT r.document_id {rows} ORDER BY r.document_id LIMIT ?1"),
+        &[Param::from(to_i64(limit))],
+        |row| row.get_text(0),
+    )?;
+    Ok((
+        u64::try_from(total).map_err(|_| SqlError::row_shape(0))?,
+        documents,
+    ))
+}
+
 /// 多个文档各自的最新一代结果：按文档 ID 排序；每行是（文档 ID，state，task_id）。测试读回核对代次用；`doc list` 的状态列
 /// 由 `document_parse_states` 按最新一代的任务算（任务才是权威，失败的代次没有结果行）。
 #[cfg_attr(not(test), allow(dead_code, reason = "测试读回核对最新一代"))]

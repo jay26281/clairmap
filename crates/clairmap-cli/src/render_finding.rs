@@ -69,7 +69,12 @@ fn coverage(out: &mut String, item: &FindingCoverage) {
         let _ = write!(out, "，等上游发布 {count} 份");
     }
     out.push('\n');
-    super::pipeline::unpublished(out, item.unpublished.as_ref());
+    super::pipeline::unread(
+        out,
+        item.unpublished.as_ref(),
+        item.ocr_skipped.as_ref(),
+        item.partly_read.as_ref(),
+    );
 }
 
 fn list(value: &Value) -> Option<String> {
@@ -79,7 +84,14 @@ fn list(value: &Value) -> Option<String> {
         row(&mut out, item, true);
     }
     if value.items.is_empty() {
-        out.push_str("没有匹配的风险发现\n");
+        let unread = value.coverage.as_ref().is_some_and(|item| {
+            item.unpublished.is_some() || item.ocr_skipped.is_some() || item.partly_read.is_some()
+        });
+        out.push_str(if unread {
+            "读到的资料里没有匹配的风险发现\n"
+        } else {
+            "没有匹配的风险发现\n"
+        });
     }
     if let Some(item) = &value.coverage {
         coverage(&mut out, item);
@@ -263,12 +275,19 @@ fn decide(value: &Value) -> Option<String> {
 
 fn export(value: &Value) -> Option<String> {
     let value: FindingExportResult = serde_json::from_value(value.clone()).ok()?;
-    Some(format!(
+    let mut out = format!(
         "已导出 {} 行（{:?}），{}原值\n",
         value.items,
         value.format,
         if value.with_values { "含" } else { "省略" }
-    ))
+    );
+    super::pipeline::unread(
+        &mut out,
+        value.unpublished.as_ref(),
+        value.ocr_skipped.as_ref(),
+        value.partly_read.as_ref(),
+    );
+    Some(out)
 }
 
 fn run(value: &Value) -> Option<String> {
@@ -294,6 +313,11 @@ fn run(value: &Value) -> Option<String> {
     if let Some(count) = value.waiting_upstream {
         let _ = writeln!(out, "等上游发布 {count} 份资料");
     }
-    super::pipeline::unpublished(&mut out, value.unpublished.as_ref());
+    super::pipeline::unread(
+        &mut out,
+        value.unpublished.as_ref(),
+        value.ocr_skipped.as_ref(),
+        value.partly_read.as_ref(),
+    );
     Some(out)
 }

@@ -200,12 +200,82 @@ pub struct PipelineStatus {
     pub caught_up: bool,
     /// 各段的状态，按推进顺序。
     pub segments: Vec<SegmentStatus>,
-    /// 图谱放不下新结果、连累风险停住的资料；没有时省略。
+    /// 图谱没能更新、所以没有算风险或风险停在上一次的资料；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<UnpublishedHint>,
+    /// 图片没有识别文字的资料：结果不包括图里的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_skipped: Option<OcrSkippedHint>,
+    /// 有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partly_read: Option<PartlyReadHint>,
 }
 
-/// 图谱放不下新结果的资料：它们自己的风险停在上一次，写着同一口令等内容的别的资料也跟着停住，直到改回来。
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde 的 skip_serializing_if 只传引用"
+)]
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// 图片没有识别文字的资料（识别关着，或没有可用的模型时解析的）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OcrSkippedHint {
+    /// 这样的资料数。
+    pub total: u64,
+    /// 是哪几份，至多 [`UnpublishedHint::LISTED`] 份。
+    pub documents: Vec<UnreadDocument>,
+    /// 补做识别的完整命令；识别要先能用。
+    pub command: String,
+}
+
+/// 没读全的一份资料。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnreadDocument {
+    /// 文档 ID。
+    pub document_id: String,
+    /// 首次出处的文件名（untrusted）；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub file_name: Option<String>,
+}
+
+/// 解析时有的部分失败、其余照常交出来的资料（质量标记 `partial_failure`）。风险照常算，和没有算风险的分开计数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PartlyReadHint {
+    /// 这样的资料数。
+    pub total: u64,
+    /// 是哪几份，至多 [`UnpublishedHint::LISTED`] 份。
+    pub documents: Vec<UnreadDocument>,
+}
+
+impl PartlyReadHint {
+    /// 与入口无关的中文说明，不含文件名。
+    #[must_use]
+    pub fn message(&self) -> String {
+        format!(
+            "有 {} 份资料只读了一部分，结果不包括没读到的内容。",
+            self.total
+        )
+    }
+}
+
+impl OcrSkippedHint {
+    /// 与入口无关的中文说明，不含文件名与命令。
+    #[must_use]
+    pub fn message(&self) -> String {
+        format!(
+            "有 {} 份资料的图片没有识别，结果不包括图里的内容。",
+            self.total
+        )
+    }
+}
+
+/// 图谱没能更新的资料。以前发布过的，风险停在上一次，写着同一口令等内容的别的资料也跟着停住；从没发布过的，没有算风险。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UnpublishedHint {
@@ -213,13 +283,19 @@ pub struct UnpublishedHint {
     pub total: u64,
     /// 其中用户指定按表格读的，改回原来的读法就能恢复。
     pub tables: u64,
+    /// 其中从没发布过、所以没有算风险的；其余的风险停在上一次。没有时省略。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_analyzed: u64,
+    /// `not_analyzed` 按原因分的份数，加起来相等。没有时省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_analyzed_by_cause: Vec<NotAnalyzedCount>,
     /// 写着同一口令等内容、风险也跟着停住的别的资料数。
     pub waiting_risk: u64,
     /// 是哪几份，至多 [`UnpublishedHint::LISTED`] 份，能改回来的在前。
     pub documents: Vec<UnpublishedDocument>,
 }
 
-/// 图谱放不下新结果的一份资料。
+/// 图谱没能更新的一份资料。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UnpublishedDocument {
@@ -229,45 +305,90 @@ pub struct UnpublishedDocument {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-untrusted" = true))]
     pub file_name: Option<String>,
-    /// 原因代码，与 `pipeline failures --segment graph` 的相同。
+    /// 原因代码，与 `pipeline failures --segment graph` 的相同；抽取失败的写 `extract_failed`，具体原因在抽取段。
     pub reason: String,
+    /// 从没发布过、没有算风险的原因；以前发布过的省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_analyzed: Option<NotAnalyzedCause>,
     /// 改回来的完整命令；不是因为指定了读法的没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// 按表格读的太大时怎么拆；拆了没用的省略。
+    /// 表格太大时怎么拆；拆了没用的省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<crate::read_as::SplitTable>,
+}
+
+/// 从没发布过的资料为什么没有算风险。没有专门说法的归到 `other`。
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum NotAnalyzedCause {
+    /// 解析只读了一部分（输出上限、截断或有省略）。
+    PartialParse,
+    /// 抽取到了上限。
+    TruncatedExtraction,
+    /// 抽取失败（例如超时），没有结果。
+    ExtractFailed,
+    /// 有一个值出现得太多，图谱放不下。
+    ValueTooFrequent,
+    /// 内容块或提及太多，图谱放不下。
+    TooLarge,
+    /// 别的原因，见 `pipeline failures`。
+    Other,
+}
+
+impl NotAnalyzedCause {
+    /// 中文说法，接在份数或文件名后面。
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::PartialParse => "只读了一部分",
+            Self::TruncatedExtraction => "认出的内容太多，只抽取了一部分",
+            Self::ExtractFailed => "抽取失败，没有结果",
+            Self::ValueTooFrequent => "里有一个值出现得太多，图谱放不下",
+            Self::TooLarge => "太大，图谱放不下",
+            Self::Other => "因为别的原因",
+        }
+    }
+}
+
+/// 一种原因的份数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotAnalyzedCount {
+    /// 原因。
+    pub cause: NotAnalyzedCause,
+    /// 份数。
+    pub count: u64,
 }
 
 impl UnpublishedHint {
     /// 最多列出的资料数。
     pub const LISTED: usize = 20;
 
-    /// 与入口无关的中文说明，不含文件名与命令。
+    /// 与入口无关的中文说明，不含文件名、命令与各原因的份数。
     #[must_use]
     pub fn message(&self) -> String {
-        let mut out = String::new();
-        if self.tables != 0 {
-            out.push_str(&format!(
-                "{} 份按表格读的资料图谱放不下，它们的风险没有更新",
-                self.tables
-            ));
+        let mut parts = Vec::new();
+        if self.not_analyzed != 0 {
+            parts.push(format!("有 {} 份资料没有算风险", self.not_analyzed));
         }
-        let rest = self.total - self.tables.min(self.total);
-        if rest != 0 {
-            if !out.is_empty() {
-                out.push('；');
-            }
-            out.push_str(&format!(
-                "{rest} 份资料没能更新到图谱，它们的风险停在上一次"
-            ));
+        let kept = self.total.saturating_sub(self.not_analyzed);
+        if kept != 0 {
+            parts.push(format!("{kept} 份资料没能更新到图谱，它们的风险停在上一次"));
+        }
+        if self.tables != 0 {
+            parts.push(format!("其中 {} 份是按表格读、图谱放不下的", self.tables));
         }
         if self.waiting_risk != 0 {
-            out.push_str(&format!(
-                "；写着同一口令等内容的另外 {} 份资料，风险也停住了",
+            parts.push(format!(
+                "写着同一口令等内容的另外 {} 份资料，风险也停住了",
                 self.waiting_risk
             ));
         }
+        let mut out = parts.join("；");
         out.push('。');
         out
     }
@@ -362,6 +483,12 @@ pub struct PipelineRun {
     /// 同 `pipeline status` 的 `unpublished`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<UnpublishedHint>,
+    /// 图片没有识别文字的资料：结果不包括图里的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_skipped: Option<OcrSkippedHint>,
+    /// 有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partly_read: Option<PartlyReadHint>,
     /// 因预算到期在批边界收尾。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub budget_reached: bool,
@@ -623,6 +750,8 @@ mod tests {
             }],
             caught_up: true,
             unpublished: None,
+            ocr_skipped: None,
+            partly_read: None,
             budget_reached: false,
             yielded: false,
             interrupted: false,

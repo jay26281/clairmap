@@ -26,7 +26,7 @@ import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAc
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
 import type { FindingRunResult } from "./findings";
-import { unpublishedText } from "./pipeline";
+import { unreadText } from "./pipeline";
 
 /** 资料列表的筛选与排序（D136）：写进路由，前进后退可恢复。 */
 export interface DocFilters {
@@ -1064,11 +1064,9 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
     gone: data.findings_gone,
     pending: data.pending,
   });
-  if (data.caught_up) {
-    return done;
-  }
-  if (data.unpublished && data.pending === 0) {
-    return `${done}${unpublishedText(data.unpublished)}`;
+  const unread = unreadText(data);
+  if (data.caught_up || (data.unpublished && data.pending === 0)) {
+    return `${done}${unread}`;
   }
   return `${done}${backgroundRisk ? t("findings.run.more") : t("findings.run.more_manual", { pending: data.pending })}`;
 }

@@ -48,5 +48,9 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
   if (coverage.projection !== "current") {
     return { counts, key: counts ? "overview.findings.partial.graph" : "overview.findings.graph", vars: {} };
   }
+  // 活都做完了，但有资料没算风险、图片没识别或没读全：不写“没有发现”。
+  if (coverage.unpublished || coverage.ocr_skipped || coverage.partly_read) {
+    return { counts, key: counts ? "overview.findings.partial.unread" : "overview.findings.unread", vars: {} };
+  }
   return { counts, key: counts ? null : "overview.findings.none", vars: {} };
 }

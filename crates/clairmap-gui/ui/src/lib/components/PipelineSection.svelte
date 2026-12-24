@@ -24,6 +24,8 @@
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
   import SafeText from "./SafeText.svelte";
+  import OcrSkippedBox from "./OcrSkippedBox.svelte";
+  import PartlyReadBox from "./PartlyReadBox.svelte";
   import UnpublishedBox from "./UnpublishedBox.svelte";
   import type { Failure } from "../graph-source";
 
@@ -173,6 +175,8 @@
 </div>
 <div class="muted small">{t("pipeline.pause.session")}</div>
 <UnpublishedBox />
+<OcrSkippedBox hint={status?.ocr_skipped} />
+<PartlyReadBox hint={status?.partly_read} />
 
 {#if status}
   {#each shownSegments(status) as segment (segment.segment)}

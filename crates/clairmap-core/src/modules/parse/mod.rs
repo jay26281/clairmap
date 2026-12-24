@@ -1557,6 +1557,16 @@ pub(crate) fn requeue_ocr_pending(tx: &mut Tx<'_>, limit: u64) -> Result<u64, Sq
     Ok(requeued)
 }
 
+/// 现行结果里图片没有识别文字的资料：份数与前 `limit` 份的 ID。
+pub(crate) fn ocr_skipped(view: &Query<'_>, limit: u64) -> Result<(u64, Vec<String>), SqlError> {
+    store::flagged_documents(view, "ocr_skipped", false, limit)
+}
+
+/// 现行结果里有的部分没读出来、又没有截断的资料：份数与前 `limit` 份的 ID。
+pub(crate) fn partly_read(view: &Query<'_>, limit: u64) -> Result<(u64, Vec<String>), SqlError> {
+    store::flagged_documents(view, "partial_failure", true, limit)
+}
+
 /// `parse clear-cache`（ADR-0038 D86 第 4 点）：清空本项目的 OCR 缓存，返回删掉的项数。调用方在审计写入口的事务里调用。
 pub(crate) fn clear_ocr_cache(tx: &mut Tx<'_>) -> Result<u64, SqlError> {
     ocr_cache::clear(tx)

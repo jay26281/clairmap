@@ -42,10 +42,14 @@ pub(super) fn describe(
 ) -> Result<Snapshot, SqlError> {
     let stale = stale_documents(view, global, archived)?;
     // 归档项目不推进图谱与风险，不提。
-    let unpublished = if archived {
-        None
+    let (unpublished, ocr_skipped, partly_read) = if archived {
+        (None, None, None)
     } else {
-        rsk::unpublished(view, project)?
+        (
+            rsk::unpublished(view, project)?,
+            rsk::ocr_skipped(view, project)?,
+            rsk::partly_read(view)?,
+        )
     };
     // 用户指定的读法让图谱放不下：没改回来以前不算追平。
     let oversized = unpublished.as_ref().is_some_and(|hint| hint.tables != 0);
@@ -253,6 +257,8 @@ pub(super) fn describe(
                 }),
             segments,
             unpublished,
+            ocr_skipped,
+            partly_read,
         },
         index_scanning,
     })

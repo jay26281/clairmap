@@ -354,9 +354,15 @@ structure!(FindingCoverage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_upstream: Option<u64>,
     pub stale_findings: u64,
-    /// 图谱放不下新结果、连累风险停住的资料；没有时省略。
+    /// 图谱没能更新、所以没有算风险或风险停在上一次的资料；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<crate::pipeline::UnpublishedHint>,
+    /// 图片没有识别文字的资料：结果不包括图里的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_skipped: Option<crate::pipeline::OcrSkippedHint>,
+    /// 有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partly_read: Option<crate::pipeline::PartlyReadHint>,
 });
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -652,6 +658,15 @@ structure!(FindingExportResult {
     pub format: FindingExportFormat,
     pub rows: FindingExportRows,
     pub with_values: bool,
+    /// 同 `pipeline status` 的 `unpublished`：导出的内容不包括它们的最新结果。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpublished: Option<crate::pipeline::UnpublishedHint>,
+    /// 图片没有识别文字的资料：结果不包括图里的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_skipped: Option<crate::pipeline::OcrSkippedHint>,
+    /// 有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partly_read: Option<crate::pipeline::PartlyReadHint>,
 });
 
 structure!(FindingRunParams {
@@ -681,6 +696,12 @@ structure!(FindingRun {
     /// 同 `pipeline status` 的 `unpublished`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<crate::pipeline::UnpublishedHint>,
+    /// 图片没有识别文字的资料：结果不包括图里的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_skipped: Option<crate::pipeline::OcrSkippedHint>,
+    /// 有的部分没读出来、照常算了风险的资料：结果不包括没读到的内容；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partly_read: Option<crate::pipeline::PartlyReadHint>,
     pub interrupted: bool,
     pub budget_reached: bool,
     pub yielded: bool,

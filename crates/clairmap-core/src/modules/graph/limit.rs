@@ -4,7 +4,8 @@ use clairmap_contracts::read_as::{OverLimit, SplitTable};
 
 use super::maintenance::FAILED_PROJECTION;
 use crate::infra::db::{Query, SqlError};
-use crate::modules::{extract, parse};
+use crate::infra::jobs::{self, JobKind};
+use crate::modules::{extract, ingest, parse};
 
 /// 平均一格连同分隔符不少于几个字节，只用来在读完之前估“可能太大”。
 const CELL_BYTES: u64 = 4;
@@ -132,25 +133,71 @@ pub(crate) struct Unpublished {
     pub(crate) published: bool,
 }
 
-/// 等着更新、而最近一次已经失败的资料；重排以后不在里面。
-pub(crate) fn unpublished(view: &Query<'_>) -> Result<Vec<Unpublished>, SqlError> {
-    if !crate::infra::db::has_migration(view, "grf", 1)? {
-        return Ok(Vec::new());
+impl Unpublished {
+    /// 内容块或提及超过一份资料的上限。同是放不下，值出现得太多的不算在内。
+    pub(crate) fn too_large(&self, view: &Query<'_>) -> Result<bool, SqlError> {
+        if self.reason != "budget_exceeded" {
+            return Ok(false);
+        }
+        let Some(head) = parse::current_ir(view, &self.document)? else {
+            return Ok(false);
+        };
+        Ok(head.blocks > extract::MAX_BLOCKS
+            || extract::mention_count(view, &self.document)? > extract::MAX_MENTIONS.into())
     }
-    view.query_all(
-        &format!(
-            "SELECT document_id,reason,published_input IS NOT NULL FROM grf_doc_projection
-             WHERE state='pending' AND reason IN ({FAILED_PROJECTION}) ORDER BY document_id"
-        ),
-        &[],
-        |row| {
-            Ok(Unpublished {
-                document: row.get_text(0)?,
-                reason: row.get_text(1)?,
-                published: row.get_i64(2)? != 0,
-            })
-        },
-    )
+
+    /// 提及没有存全：按设置的上限丢掉了一部分，图谱因此不收。
+    pub(crate) fn mentions_dropped(&self, view: &Query<'_>) -> Result<bool, SqlError> {
+        let Some(head) = parse::current_ir(view, &self.document)? else {
+            return Ok(false);
+        };
+        Ok(extract::graph_input(view, &self.document, head.generation)?
+            .producers
+            .values()
+            .any(|producer| producer.storage_dropped != 0))
+    }
+}
+
+/// 抽取失败的资料在 [`unpublished`] 里的原因代码。
+pub(crate) const EXTRACT_FAILED: &str = "extract_failed";
+
+/// 等着更新、而最近一次已经失败的资料；重排以后不在里面。抽取失败的不通知图谱，登记里可能没有它或还是旧的，
+/// 所以另按抽取任务查一遍，原因写 [`EXTRACT_FAILED`]。
+pub(crate) fn unpublished(view: &Query<'_>) -> Result<Vec<Unpublished>, SqlError> {
+    let mut rows = std::collections::BTreeMap::new();
+    if crate::infra::db::has_migration(view, "grf", 1)? {
+        for row in view.query_all(
+            &format!(
+                "SELECT document_id,reason,published_input IS NOT NULL FROM grf_doc_projection
+                 WHERE state='pending' AND reason IN ({FAILED_PROJECTION})"
+            ),
+            &[],
+            |row| {
+                Ok(Unpublished {
+                    document: row.get_text(0)?,
+                    reason: row.get_text(1)?,
+                    published: row.get_i64(2)? != 0,
+                })
+            },
+        )? {
+            rows.insert(row.document.clone(), row);
+        }
+    }
+    for failure in jobs::pipeline_failures(view, &[JobKind::Extract])? {
+        if !ingest::search_document(view, &failure.document)? {
+            continue;
+        }
+        let published = published(view, &failure.document)?;
+        rows.insert(
+            failure.document.clone(),
+            Unpublished {
+                document: failure.document,
+                reason: EXTRACT_FAILED.into(),
+                published,
+            },
+        );
+    }
+    Ok(rows.into_values().collect())
 }
 
 #[cfg(test)]

@@ -32,6 +32,53 @@ pub(crate) fn mention_count(view: &Query<'_>, document: &str) -> Result<u64, Sql
     .map(i64::unsigned_abs)
 }
 
+/// 找含有常见值的资料：同类型的同一个值在全项目出现超过 `limit` 处。各份资料共用一个，同一个值只数一次。
+pub(crate) struct FrequentValues {
+    limit: u32,
+    seen: std::collections::HashMap<(String, String), bool>,
+}
+
+impl FrequentValues {
+    pub(crate) fn new(limit: u32) -> Self {
+        Self {
+            limit,
+            seen: Default::default(),
+        }
+    }
+
+    pub(crate) fn any_in(&mut self, view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
+        let values = view.query_all(
+            "SELECT DISTINCT entity_type,normalized FROM ext_mention \
+             WHERE document_id=?1 AND deleted=0 AND normalized IS NOT NULL",
+            &[document.into()],
+            |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+        )?;
+        for value in values {
+            if let Some(&frequent) = self.seen.get(&value) {
+                if frequent {
+                    return Ok(true);
+                }
+                continue;
+            }
+            let count = view.query_i64(
+                "SELECT count(*) FROM (SELECT 1 FROM ext_mention \
+                 WHERE entity_type=?1 AND normalized=?2 AND deleted=0 LIMIT ?3)",
+                &[
+                    value.0.as_str().into(),
+                    value.1.as_str().into(),
+                    (i64::from(self.limit) + 1).into(),
+                ],
+            )?;
+            let frequent = count > i64::from(self.limit);
+            self.seen.insert(value, frequent);
+            if frequent {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 /// 已提交且与当前代次对应的派生结论；不是一份新的事实表。
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ArbitrationSnapshot {

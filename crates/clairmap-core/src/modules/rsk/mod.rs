@@ -15,7 +15,7 @@ pub(crate) use decision::{decide, validate as validate_decision};
 pub(crate) use export::write as write_export;
 pub(crate) use read::{Filter, ReadContext};
 pub(crate) use run::{RunOptions, run, snapshot_error};
-pub(crate) use unpublished::hint as unpublished;
+pub(crate) use unpublished::{hint as unpublished, ocr_skipped, partly_read};
 
 use crate::infra::db::{
     DbError, Migration, ModuleMigrations, OpError, SqlError, SqlErrorKind, TableClass, TableSpec,
