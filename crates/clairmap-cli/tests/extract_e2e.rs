@@ -68,6 +68,397 @@ fn assert_rule_prefix(rows: &[&Value], prefix: &str) {
 }
 
 #[test]
+fn ext_006_import_mysql_account_script_exposes_all_planted_passwords() {
+    let Some(worker) = worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("mysql-account-passwords", &worker);
+    sandbox.init();
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/corpus/internet");
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(corpus.join("manifest.json")).unwrap()).unwrap();
+    let relative = "平台研发部/ucenter/db/ucenter_init.sql";
+    let entry = manifest["files"]
+        .as_array()
+        .expect("语料文件清单")
+        .iter()
+        .find(|entry| entry["path"] == relative)
+        .expect("样本在清单里");
+    assert_eq!(entry["format"], "sql");
+    let sample = corpus.join(relative);
+    let report = sandbox.import_ok(&[&sample], &["--no-ocr", "--until", "graph"]);
+    assert_eq!(report["parse"]["done"], 1, "必须用真实 worker 解析 SQL");
+    let document = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    let listed = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        document,
+        "--entity-type",
+        "credential",
+    ]);
+    let passwords = items(&listed);
+    assert_eq!(passwords.len(), 4, "样本里的四处明文口令都应被抽取");
+    let planted = by_type(entry["planted"].as_array().unwrap(), "credential");
+    assert_eq!(planted.len(), 3);
+    assert!(
+        planted
+            .iter()
+            .all(|value| passwords.iter().any(|row| row["raw"] == value["value"]))
+    );
+    assert!(
+        passwords
+            .iter()
+            .all(|row| planted.iter().any(|value| row["raw"] == value["value"]))
+    );
+
+    let run = sandbox.json_data(&["finding", "run", "--all"]);
+    assert_eq!(run["caught_up"], true);
+    let findings = sandbox.json_data(&["finding", "list"]);
+    let plaintext = by_type(items(&findings), "plaintext_credential");
+    assert_eq!(plaintext.len(), 3);
+    assert!(plaintext.iter().all(|row| row["severity"] == "high"));
+    assert_eq!(
+        by_type(items(&findings), "bulk_credential_exposure").len(),
+        1
+    );
+}
+
+#[test]
+fn ext_008_import_sql_password_statements_respects_literal_boundaries() {
+    let Some(worker) = worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("sql-password-statements", &worker);
+    sandbox.init();
+    let sql = r#"
+CREATE USER 'alpha'@'localhost' IDENTIFIED BY 'Cedar!329';
+ALTER USER 'beta'@'192.0.2.%' IDENTIFIED BY 'Birch!786';
+GRANT SELECT, INSERT ON reports.* TO 'gamma'@'%' IDENTIFIED BY 'Larch!641';
+ALTER USER 'delta'@'localhost' IDENTIFIED WITH mysql_native_password BY 'Hazel!918';
+SET PASSWORD FOR 'epsilon'@'localhost' = 'Maple!264';
+CREATE LOGIN [report reader] WITH PASSWORD = 'Flint!683';
+ALTER USER service_ro IDENTIFIED BY "Slate!731";
+-- CREATE USER ignored IDENTIFIED BY 'Copper!368';
+# ALTER USER ignored IDENTIFIED WITH mysql_native_password BY 'Grove!432';
+/* 文档中的演示
+CREATE USER ignored IDENTIFIED BY 'Mica!658';
+SET PASSWORD FOR ignored = 'Garnet!832';
+*/
+ALTER USER ignored IDENTIFIED BY VALUES 'HASH0123456789';
+ALTER USER ignored IDENTIFIED WITH mysql_native_password AS '*2DBA98F3D5B3AEEF891F77AA00D20CBF0FCCAB20';
+ALTER USER ignored IDENTIFIED BY '<password>';
+ALTER USER ignored IDENTIFIED BY 'password';
+"#;
+    let path = write_file(&sandbox.src(), "password-statements.sql", sql.as_bytes());
+    let report = sandbox.import_ok(&[&path], &["--no-ocr"]);
+    assert_eq!(report["parse"]["done"], 1, "必须用真实 worker 解析 SQL");
+    let doc = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    let listed = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        doc,
+        "--entity-type",
+        "credential",
+    ]);
+    let expected = [
+        "Cedar!329",
+        "Birch!786",
+        "Larch!641",
+        "Hazel!918",
+        "Maple!264",
+        "Flint!683",
+        "Slate!731",
+        // 多行注释里自成一行的语句照认。
+        "Mica!658",
+        "Garnet!832",
+    ];
+    for (index, value) in expected.iter().enumerate() {
+        assert_eq!(
+            items(&listed)
+                .iter()
+                .filter(|row| row["raw"] == *value)
+                .count(),
+            1,
+            "第 {} 条 SQL 应恰好产出一条提及，原文只包括口令",
+            index + 1
+        );
+    }
+    assert_eq!(items(&listed).len(), expected.len(), "反例不应产出口令提及");
+    assert!(items(&listed).iter().any(|row| row["raw"] == "Slate!731"
+        && rule_of(row) == "clairmap.credential/cred.sql-user-identified-by"));
+}
+
+#[test]
+fn ext_008_import_mysql_reports_password_inside_comment_across_ir_blocks() {
+    let Some(worker) = worker() else {
+        return;
+    };
+    let sandbox = Sandbox::with_worker("mysql-long-comment", &worker);
+    sandbox.init();
+    let statement = "CREATE USER 'report_reader'@'localhost' IDENTIFIED BY 'Rowan!634';";
+    // 注释结束后再放一条相同的语句，注释分隔符都在中间语句的匹配窗口之外。
+    let padding = "SELECT 1;\n".repeat(96);
+    let sql = format!("/*\n{padding}{statement}\n{padding}*/\n{statement}\n");
+    let path = write_file(&sandbox.src(), "long-comment.sql", sql.as_bytes());
+    let report = sandbox.import_ok(&[&path], &["--no-ocr"]);
+    assert_eq!(report["parse"]["done"], 1, "必须用真实 worker 解析 SQL");
+    let doc = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    let content = sandbox.json_data(&["doc", "show", doc, "--content"]);
+    let blocks: Vec<&str> = content["content"]["blocks"]
+        .as_array()
+        .expect("代码块")
+        .iter()
+        .map(|block| block["text"].as_str().expect("块文本"))
+        .collect();
+    let commented_block = blocks
+        .iter()
+        .position(|text| text.contains(statement))
+        .expect("注释里的 SQL 语句保留在 IR 中");
+    assert!(
+        blocks[..commented_block]
+            .iter()
+            .any(|text| text.contains("/*"))
+    );
+    assert!(
+        blocks[commented_block..=commented_block + 1]
+            .iter()
+            .all(|text| !text.contains("/*") && !text.contains("*/"))
+    );
+    assert!(
+        blocks[commented_block + 2..]
+            .iter()
+            .any(|text| text.contains("*/"))
+    );
+
+    let listed = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        doc,
+        "--entity-type",
+        "credential",
+    ]);
+    // 引擎不判断注释，里面的语句照报（宁可多报，不漏真口令）。
+    assert_eq!(items(&listed).len(), 2);
+    assert!(
+        items(&listed)
+            .iter()
+            .all(|row| rule_of(row) == "clairmap.credential/cred.sql-mysql-identified-by")
+    );
+}
+
+fn import_code_mentions(name: &str, code: &str) -> Option<Value> {
+    let worker = worker()?;
+    let sandbox = Sandbox::with_worker("code-password-candidates", &worker);
+    sandbox.init();
+    let path = write_file(&sandbox.src(), name, code.as_bytes());
+    let report = sandbox.import_ok(&[&path], &["--no-ocr"]);
+    assert_eq!(report["parse"]["done"], 1, "必须用真实 worker 解析代码");
+    let doc = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    Some(sandbox.json_data(&["mention", "list", "--doc", doc]))
+}
+
+#[test]
+fn ext_008_sql_candidate_keeps_mssql_hash_only() {
+    let hash = format!("0x0200{}", "3a9b1f8c".repeat(17));
+    let sql = format!("CREATE LOGIN report_reader WITH PASSWORD = {hash} HASHED;");
+    let Some(mentions) = import_code_mentions("mssql-hash.sql", &sql) else {
+        return;
+    };
+    assert_eq!(by_type(items(&mentions), "credential").len(), 0);
+    let hashes = by_type(items(&mentions), "password_hash");
+    assert_eq!(hashes.len(), 1);
+    assert_eq!(rule_of(hashes[0]), "clairmap.credential/cred.hash-mssql");
+    assert!(hashes[0]["raw"] == hash);
+}
+
+#[test]
+fn ext_008_sql_candidate_keeps_mysql_hash_only() {
+    let hash = "a92731f81268b014dfc1c123008ec2da08b7efcb";
+    let sql = format!("ALTER USER report_reader IDENTIFIED BY PASSWORD '*{hash}';");
+    let Some(mentions) = import_code_mentions("mysql-hash.sql", &sql) else {
+        return;
+    };
+    assert_eq!(by_type(items(&mentions), "credential").len(), 0);
+    let hashes = by_type(items(&mentions), "password_hash");
+    assert_eq!(hashes.len(), 1);
+    assert_eq!(
+        rule_of(hashes[0]),
+        "clairmap.credential/cred.hash-sha1-context"
+    );
+    assert!(hashes[0]["raw"] == hash);
+}
+
+const COMMENTED_LOGIN: &str = "CREATE LOGIN report_reader WITH PASSWORD = 'Vut!93abc';";
+
+/// 注释里的 `CREATE LOGIN` 示例由原有通用规则认，和改动前一样照报。
+#[test]
+fn ext_008_sql_candidate_reports_commented_login() {
+    for (name, sql) in [
+        ("line-comment.sql", format!("-- {COMMENTED_LOGIN}\n")),
+        (
+            "inline-block-comment.sql",
+            format!("/* {COMMENTED_LOGIN} */\n"),
+        ),
+        (
+            "multiline-block-comment.sql",
+            format!("/*\n{COMMENTED_LOGIN}\n*/\n"),
+        ),
+    ] {
+        let Some(mentions) = import_code_mentions(name, &sql) else {
+            return;
+        };
+        assert_eq!(by_type(items(&mentions), "credential").len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn ext_008_sql_candidate_keeps_password_disclosed_in_comment() {
+    let sql = "-- 注：初始口令统一为 Cedar!329，首次登录强制修改。\nSELECT 1;\n";
+    let Some(mentions) = import_code_mentions("password-disclosure.sql", sql) else {
+        return;
+    };
+    let passwords = by_type(items(&mentions), "credential");
+    assert_eq!(passwords.len(), 1, "注释里直接披露的真实口令也要提取");
+    assert!(passwords[0]["raw"] == "Cedar!329");
+}
+
+#[test]
+fn ext_008_sql_candidate_keeps_quoted_password_literals() {
+    let sql = "\
+CREATE LOGIN alpha WITH PASSWORD = '0xA46B91FDA7E8';
+CREATE LOGIN beta WITH PASSWORD = 'Birch!/*--#*/786';
+ALTER USER gamma# IDENTIFIED BY \"Slate!731\";
+";
+    let Some(mentions) = import_code_mentions("quoted-passwords.sql", sql) else {
+        return;
+    };
+    let passwords = by_type(items(&mentions), "credential");
+    assert_eq!(passwords.len(), 3);
+    assert!(
+        passwords.iter().all(|row| {
+            matches!(
+                row["raw"].as_str(),
+                Some("0xA46B91FDA7E8" | "Birch!/*--#*/786" | "Slate!731")
+            )
+        }),
+        "引号内的十六进制前缀与注释符号都是口令的一部分"
+    );
+}
+
+#[test]
+fn ext_008_sql_candidate_keeps_password_assignment_in_javascript() {
+    let Some(mentions) =
+        import_code_mentions("password.js", "const account_password = 'Cedar!329';")
+    else {
+        return;
+    };
+    let passwords = by_type(items(&mentions), "credential");
+    assert_eq!(passwords.len(), 1);
+    assert_eq!(
+        rule_of(passwords[0]),
+        "clairmap.credential/cred.assignment-password"
+    );
+    assert!(passwords[0]["raw"] == "Cedar!329");
+}
+
+/// 导入一段代码并走到风险清单，返回口令提及原文与明文口令风险条数。
+fn import_code_credentials_and_risks(name: &str, code: &str) -> Option<(Vec<String>, usize)> {
+    let worker = worker()?;
+    let sandbox = Sandbox::with_worker("sql-password-risks", &worker);
+    sandbox.init();
+    let path = write_file(&sandbox.src(), name, code.as_bytes());
+    let report = sandbox.import_ok(&[&path], &["--no-ocr", "--until", "graph"]);
+    assert_eq!(report["parse"]["done"], 1, "必须用真实 worker 解析代码");
+    let doc = report["items"][0]["document_id"].as_str().expect("文档 ID");
+    let mentions = sandbox.json_data(&[
+        "mention",
+        "list",
+        "--doc",
+        doc,
+        "--entity-type",
+        "credential",
+    ]);
+    let mut raws: Vec<String> = items(&mentions)
+        .iter()
+        .map(|row| row["raw"].as_str().expect("口令原文").to_owned())
+        .collect();
+    raws.sort();
+    let run = sandbox.json_data(&["finding", "run", "--all"]);
+    assert_eq!(run["caught_up"], true);
+    let findings = sandbox.json_data(&["finding", "list"]);
+    let plaintext = by_type(items(&findings), "plaintext_credential").len();
+    Some((raws, plaintext))
+}
+
+#[test]
+fn ext_008_import_sql_password_starting_with_comment_marker_raises_risk() {
+    let sql = "\
+CREATE USER apps1 IDENTIFIED BY \"/*Slate#731\";
+CREATE USER 'svc_b'@'%' IDENTIFIED BY '/*Cedar#329';
+SET PASSWORD FOR 'svc_c'@'%' = '/*Birch#786';
+CREATE LOGIN app_d WITH PASSWORD = '/*Flint#683';
+/*
+CREATE USER apps_old IDENTIFIED BY \"Rowan#114\";
+*/
+";
+    let Some((raws, plaintext)) = import_code_credentials_and_risks("comment-marker.sql", sql)
+    else {
+        return;
+    };
+    assert_eq!(
+        raws,
+        [
+            "/*Birch#786",
+            "/*Cedar#329",
+            "/*Flint#683",
+            "/*Slate#731",
+            "Rowan#114"
+        ],
+        "引号内以注释符号开头的值仍是口令，多行注释里自成一行的语句也认"
+    );
+    assert_eq!(plaintext, 5);
+}
+
+#[test]
+fn ext_008_import_sql_set_password_hash_is_not_plaintext() {
+    let digits = "2DBA98F3D5B3AEEF891F77AA00D20CBF0FCCAB2";
+    let hash = format!("*{digits}0");
+    let short = format!("*{digits}");
+    let long = format!("*{digits}07");
+    let not_hex = format!("*{digits}G");
+    let sql: String = [&hash, &short, &long, &not_hex]
+        .iter()
+        .enumerate()
+        .map(|(n, value)| format!("SET PASSWORD FOR 'svc_{n}'@'%' = '{value}';\n"))
+        .collect();
+    let Some((raws, plaintext)) = import_code_credentials_and_risks("set-password.sql", &sql)
+    else {
+        return;
+    };
+    let mut expected = [short, long, not_hex];
+    expected.sort();
+    assert_eq!(raws, expected, "只有 40 位十六进制的值按哈希排除");
+    assert_eq!(plaintext, 3);
+}
+
+#[test]
+fn ext_008_import_sql_national_string_login_password_raises_risk() {
+    let sql = "\
+CREATE LOGIN app_b WITH PASSWORD = N'Sparrow#284';
+-- CREATE LOGIN old_b WITH PASSWORD = N'Heron#552';
+";
+    let Some((raws, plaintext)) = import_code_credentials_and_risks("national-login.sql", sql)
+    else {
+        return;
+    };
+    assert_eq!(raws, ["Sparrow#284"]);
+    assert_eq!(plaintext, 1);
+}
+
+#[test]
 fn ext_002_import_text_then_mentions_listed() {
     let Some(worker) = worker() else {
         return;

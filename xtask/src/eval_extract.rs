@@ -1901,7 +1901,7 @@ impl CoverageCounts {
 
     fn describe(&self, text: &mut String, name: &str) {
         let recall =
-            |hits| rate((self.planted > 0).then(|| hits as f64 * 100.0 / self.planted as f64));
+            |hits| rate((self.planted > 0).then_some(hits as f64 * 100.0 / self.planted as f64));
         let mut cumulative = self.strict;
         for (level, layer) in ["L1", "L2"].into_iter().zip(&self.layers) {
             cumulative += layer.added;
@@ -1920,7 +1920,7 @@ impl CoverageCounts {
 
     fn describe_base(&self, text: &mut String, name: &str) {
         let recall =
-            |hits| rate((self.planted > 0).then(|| hits as f64 * 100.0 / self.planted as f64));
+            |hits| rate((self.planted > 0).then_some(hits as f64 * 100.0 / self.planted as f64));
         text.push_str(&format!(
             "| {name} | {} | {} | {} | {} | {} |\n",
             self.planted,
