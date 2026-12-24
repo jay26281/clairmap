@@ -58,7 +58,8 @@ pub(super) struct Gate {
     /// 要改成的读法；没有改读法为空。
     read_as: Option<ReadAs>,
     ocr: OcrReady,
-    released: bool,
+    /// 用户确认过的那几份。
+    released: BTreeSet<String>,
     held: BTreeSet<String>,
 }
 
@@ -74,29 +75,30 @@ impl Gate {
             people,
             read_as,
             ocr,
-            released: false,
+            released: BTreeSet::new(),
             held: BTreeSet::new(),
         })
     }
 
-    /// 这些资料要一起重新解析；用户的答复对得上就全部放行。名单按现在的影响重算，和他看到的不一样就不算答复过。
+    /// 这些资料要一起重新解析；用户的答复对得上就放行名单上的，之外的照旧要问。名单按现在的影响重算，和他看到的不一样就不算答复过。
     pub(super) fn consent(
         &mut self,
         view: &Query<'_>,
         documents: &[String],
         consent: &Consent<'_>,
     ) -> Result<(), SqlError> {
-        self.released = match consent.listed {
+        let held: BTreeSet<_> = documents
+            .iter()
+            .filter(|doc| self.people.affected(doc))
+            .cloned()
+            .collect();
+        let agreed = match consent.listed {
             None => consent.named,
-            Some(listed) => {
-                let held = documents
-                    .iter()
-                    .filter(|doc| self.people.affected(doc))
-                    .cloned()
-                    .collect();
-                listed == self.list_code(&held, &self.forecast(view, &held)?)
-            }
+            Some(listed) => listed == self.list_code(&held, &self.forecast(view, &held)?),
         };
+        if agreed {
+            self.released = held;
+        }
         Ok(())
     }
 
@@ -118,7 +120,7 @@ impl Gate {
     /// 能不能重新解析这份资料；不能的记下来，由 [`Gate::hold`] 列出。放行的算作马上要换掉，
     /// 后面几份不能再指望它上面的证据。
     pub(super) fn admit(&mut self, document: &str) -> bool {
-        if !self.released && self.people.affected(document) {
+        if !self.released.contains(document) && self.people.affected(document) {
             self.held.insert(document.to_owned());
             return false;
         }
@@ -494,7 +496,7 @@ pub(super) fn refused(held: &RegisteredHold) -> ErrorInfo {
     let partial = held.entities - held.retired - held.possible;
     let text = [
         (held.retired, "会失效"),
-        (held.possible, "可能失效，重新认出来就还在"),
+        (held.possible, "可能失效，做完才知道"),
         (partial, "会少掉这份资料的证据"),
     ]
     .into_iter()

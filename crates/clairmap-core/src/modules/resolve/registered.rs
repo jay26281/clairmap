@@ -191,15 +191,8 @@ impl People {
     }
 
     pub(crate) fn count_affected(&self, document: &str) -> usize {
-        let affected = |person: &&Person| {
-            let mut on = person.on(document).peekable();
-            on.peek().is_some()
-                && (on.any(|support| support.manual)
-                    || !person
-                        .supports
-                        .iter()
-                        .any(|s| s.document != document && !s.leaving))
-        };
+        // 在这份资料上有证据的都算，不管别处还有没有：别处靠不靠得住，现在说不准。
+        let affected = |person: &&Person| person.on(document).next().is_some();
         self.0.iter().filter(affected).count()
     }
 
@@ -253,8 +246,7 @@ impl People {
                 .supports
                 .iter()
                 .partition(|s| redo.documents.contains(&s.document));
-            let stays = rest.iter().any(|s| !s.leaving);
-            if on.is_empty() || (stays && !on.iter().any(|s| s.manual)) {
+            if on.is_empty() {
                 continue;
             }
             let from_ocr = |support: &Support| -> Result<bool, SqlError> {
@@ -268,25 +260,18 @@ impl People {
                 read_by_ocr = read_by_ocr || from_ocr(support)?;
             }
             // 自动认出的能不能再认出来。
-            let (mut again, mut from_model) = (false, false);
-            if !stays {
-                for support in on.iter().chain(&rest).filter(|s| !s.manual) {
-                    if reading_changes(support)? {
-                        continue;
-                    }
-                    let ocr = !redo.ocr_ready && from_ocr(support)?;
-                    read_by_ocr |= ocr;
-                    again |= !ocr;
-                    from_model |= !ocr && support.model;
+            let mut from_model = false;
+            for support in on.iter().chain(&rest).filter(|s| !s.manual) {
+                if reading_changes(support)? {
+                    continue;
                 }
+                let ocr = !redo.ocr_ready && from_ocr(support)?;
+                read_by_ocr |= ocr;
+                from_model |= !ocr && support.model;
             }
-            let kind = match (stays, again) {
-                (true, _) => ImpactKind::Partial,
-                (false, true) => ImpactKind::Possible,
-                (false, false) => ImpactKind::Retired,
-            };
             out.push(Impact {
-                kind,
+                // 不分别处稳不稳，一律说成可能：做完才知道。
+                kind: ImpactKind::Possible,
                 documents: on.iter().map(|s| s.document.clone()).collect(),
                 registrations: on
                     .iter()

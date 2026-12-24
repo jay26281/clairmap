@@ -1056,7 +1056,7 @@ fn redo(world: &World, mut args: Value, code: &Value) -> Option<ErrorCode> {
     reply.error.map(|error| error.code)
 }
 
-/// 改了读法，自动认出的不能指望再认出来：一律写“会失效”。
+/// 改读法以后整个失效的，名单里列过；换一种读法，代号不能混用。
 #[test]
 fn ext_010_changing_the_reading_loses_a_person_merged_with_a_recognized_one() {
     let (mut world, whole) = merged_with_recognized(EntityType::Person, false);
@@ -1065,10 +1065,10 @@ fn ext_010_changing_the_reading_loses_a_person_merged_with_a_recognized_one() {
     let impact = |held: &Value| held["items"][0]["entities"][0]["impact"].clone();
     assert_eq!(
         (impact(&same), impact(&changed)),
-        ("possible".into(), "retired".into())
+        ("possible".into(), "possible".into())
     );
     assert_eq!(
-        (&changed["retired"], &same["possible"]),
+        (&changed["possible"], &same["possible"]),
         (&1.into(), &1.into())
     );
     // 两种读法影响不同，代号不能混用；识别能不能用也一样。
@@ -1139,7 +1139,7 @@ fn ext_010_ocr_turned_off_loses_a_person_recognized_from_a_picture() {
     let rows = [&on, &off].map(|list| list["items"][0]["entities"][0].clone());
     assert_eq!(
         (&rows[0]["impact"], &rows[1]["impact"]),
-        (&"possible".into(), &"retired".into())
+        (&"possible".into(), &"possible".into())
     );
     assert_eq!(rows[1]["needs_ocr"], true, "{off}");
     assert_eq!(redo(&world, json!({}), &off["confirmation"]), None);
@@ -1159,7 +1159,7 @@ fn ext_010_a_person_whose_registration_is_already_gone_is_still_listed() {
     assert!(!world.now(&whole).1);
     let list = held(&world, json!({"read_as":"auto"}));
     assert_eq!(
-        list["items"][0]["entities"][0]["impact"], "retired",
+        list["items"][0]["entities"][0]["impact"], "possible",
         "{list}"
     );
 }
@@ -1193,13 +1193,13 @@ fn ext_010_prs_008_reading_is_compared_with_the_one_in_use() {
     let (world, _) = merged_with_recognized(EntityType::Person, false);
     let impact = |args| held(&world, args)["items"][0]["entities"][0]["impact"].clone();
     assert_eq!(impact(json!({"read_as":"table"})), "possible");
-    assert_eq!(impact(json!({"read_as":"auto"})), "retired");
+    assert_eq!(impact(json!({"read_as":"auto"})), "possible");
     let list = held(&world, json!({"read_as":"auto"}));
     assert_eq!(
         redo(&world, json!({"read_as":"auto"}), &list["confirmation"]),
         None
     );
-    assert_eq!(impact(json!({})), "retired", "改读法还排着");
+    assert_eq!(impact(json!({})), "possible", "改读法还排着");
     assert_eq!(impact(json!({"read_as":"table"})), "possible", "又改回来了");
 }
 
@@ -1405,7 +1405,7 @@ fn ext_010_nte_003_a_reextracted_document_does_not_hold_a_person() {
 fn ext_010_ers_005_no_split_that_the_queued_reparse_would_lose() {
     let (mut world, whole, mentions) = one_on_each(3, true);
     let list = held(&world, json!({}));
-    assert_eq!(list["items"][0]["entities"][0]["impact"], "partial");
+    assert_eq!(list["items"][0]["entities"][0]["impact"], "possible");
     assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
     let split = |mentions: Vec<&String>| {
         world.engine.run_command(

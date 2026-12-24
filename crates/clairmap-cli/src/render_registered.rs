@@ -198,7 +198,7 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
             (ImpactKind::Retired, "会整个失效"),
             (
                 ImpactKind::Possible,
-                "可能失效，重新认出来就还在（只靠程序自动认出的证据留着）",
+                "可能失效，做完才知道；做完会写明谁没了、怎么找回",
             ),
             (ImpactKind::Partial, "还在，但少掉这份资料的证据"),
         ] {

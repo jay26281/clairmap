@@ -222,7 +222,7 @@ test("失效的太多没有全列时，写明一共几个、列了几个、没�
 });
 
 // REQ: EXT-010, NTE-003
-test("名单分组写：会失效的在前，可能失效的写明重新认出来就还在，靠模型的写要等模型重跑完", async () => {
+test("名单分组写：会失效的在前，可能失效的写明做完才知道，靠模型的写要等模型重跑完", async () => {
   const loss = held(["doc_1"]);
   const row = loss.held.items[0]!.entities[0]!;
   const entities = [
@@ -234,7 +234,7 @@ test("名单分组写：会失效的在前，可能失效的写明重新认出�
   const component = mount(RegisteredDialog, { target });
   await tick();
   const text = target.textContent ?? "";
-  const order = ["会整个失效", "林知遥", "可能失效，重新认出来就还在", "苏晓岚", "要等模型重跑完"].map((part) => text.indexOf(part));
+  const order = ["会整个失效", "林知遥", "可能失效，做完才知道", "苏晓岚", "要等模型重跑完"].map((part) => text.indexOf(part));
   expect(order.every((at) => at >= 0)).toBe(true);
   expect(order).toEqual([...order].sort((a, b) => a - b));
   await unmount(component);

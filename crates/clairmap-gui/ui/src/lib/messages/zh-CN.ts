@@ -717,7 +717,7 @@ export const zhCN = {
   "registered.held.together": "全部一起做，其中 {retired} 个会整个失效，{possible} 个可能失效。下面每份按只做这一份写；做完一份，其余的会重新列。",
   "registered.no_model": "没有可用的文字识别模型：做了也认不出字，登记会白白失效，所以现在不能确认。先装好模型再补做。",
   "registered.will.retired": "会整个失效",
-  "registered.will.possible": "可能失效，重新认出来就还在（只靠程序自动认出的证据留着）",
+  "registered.will.possible": "可能失效，做完才知道；做完会写明谁没了、怎么找回",
   "registered.will.partial": "只做这一份还在，但会少掉这份资料的证据",
   "registered.together.retired": "和其余的一起做会整个失效",
   "registered.together.possible": "和其余的一起做可能失效",

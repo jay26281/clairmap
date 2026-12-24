@@ -198,7 +198,7 @@ fn ext_010_reparse_asks_first_and_tells_how_to_register_again() {
         (&row["entity_id"], &row["impact"], &row["state"]),
         (
             &entity.as_str().into(),
-            &"retired".into(),
+            &"possible".into(),
             &"confirmed".into()
         )
     );
@@ -297,7 +297,7 @@ fn nte_003_reparsing_one_of_two_documents_separates_partial_from_retired() {
         .exits(2)
         .data();
     let row = &held["registered_loss"]["held"]["items"][0]["entities"][0];
-    assert_eq!(row["impact"], "partial", "{held}");
+    assert_eq!(row["impact"], "possible", "{held}");
     let text = run(&s, &["doc", "reparse", &first, "--invalidate-registered"]).success();
     assert!(text.stdout.contains("还在、但少了"), "{}", text.stdout);
     assert!(!text.stdout.contains("整个失效了的"), "{}", text.stdout);
@@ -709,9 +709,9 @@ fn ext_010_done_together_the_person_on_both_documents_is_listed_as_lost() {
         .exits(10)
         .data()["registered_loss"]["held"]
         .clone();
-    // 只做一份还在；两份一起做就整个失效。两样分开写。
+    // 只做一份还在；两份一起做就整个失效。名单不分，都写可能。
     assert_eq!(
-        (&held["documents"], &held["entities"], &held["retired"]),
+        (&held["documents"], &held["entities"], &held["possible"]),
         (&2.into(), &1.into(), &1.into()),
         "{held}"
     );
@@ -719,17 +719,12 @@ fn ext_010_done_together_the_person_on_both_documents_is_listed_as_lost() {
         let row = &item["entities"][0];
         assert_eq!(
             (&row["entity_id"], &row["impact"], &row["together"]),
-            (
-                &person.as_str().into(),
-                &"partial".into(),
-                &"retired".into()
-            ),
+            (&person.as_str().into(), &"possible".into(), &Value::Null),
             "{held}"
         );
     }
     let text = run(&s, &["parse", "run", "--ocr-pending"]).exits(10).stdout;
-    assert!(text.contains("还在，但少掉这份资料的证据"), "{text}");
-    assert!(text.contains("一起做会整个失效"), "{text}");
+    assert!(text.contains("可能失效，做完才知道"), "{text}");
     // 整批照做的结果和名单说的一样。
     if models().is_some() {
         let code = held["confirmation"].as_str().unwrap();
@@ -754,7 +749,7 @@ fn ext_010_done_together_the_person_on_both_documents_is_listed_as_lost() {
 
 // REQ: EXT-010, NTE-003
 #[test]
-fn ext_010_done_one_by_one_the_second_list_is_asked_again() {
+fn ext_010_done_one_by_one_whoever_is_lost_was_on_both_lists() {
     let Some(s) = sandbox("one-by-one") else {
         return;
     };
@@ -779,25 +774,12 @@ fn ext_010_done_one_by_one_the_second_list_is_asked_again() {
         )
     };
     let (first, second) = (list(&a), list(&b));
-    assert_eq!(second["items"][0]["entities"][0]["impact"], "partial");
-    // 甲只排了队、还没处理完：乙已经不能再说“还在”，旧代号也不算数。
+    assert_eq!(second["items"][0]["entities"][0]["impact"], "possible");
+    // 甲先做，乙的名单早写过他可能失效，说法没变，代号照样算数。
     with(&a, &first["confirmation"], "none").success();
-    let stale = with(&b, &second["confirmation"], "all").exits(2).data();
-    let fresh = &stale["registered_loss"]["held"];
-    assert_eq!(
-        fresh["items"][0]["entities"][0]["impact"], "retired",
-        "{fresh}"
-    );
-    // 甲处理完，乙仍是整个失效。
     run(&s, &["parse", "run", "--json"]).success();
     assert!(!retired(&s, &person));
-    let after = with(&b, &second["confirmation"], "all").exits(2).data();
-    let after = &after["registered_loss"]["held"];
-    assert_eq!(
-        after["items"][0]["entities"][0]["impact"], "retired",
-        "{after}"
-    );
-    let done = with(&b, &after["confirmation"], "all").success().data();
+    let done = with(&b, &second["confirmation"], "all").success().data();
     assert_eq!(done["registered_loss"]["entities"][0]["impact"], "retired");
     assert!(retired(&s, &person));
 }
@@ -969,11 +951,11 @@ fn prs_008_reading_change_lists_a_person_kept_only_by_recognized_evidence() {
     let whole = id(&whole["canonical_entity_ids"][0]);
 
     let same = run(&s, &["doc", "reparse", doc]).exits(2).stdout;
-    assert!(same.contains("可能失效，重新认出来就还在"), "{same}");
+    assert!(same.contains("可能失效，做完才知道"), "{same}");
     let args = ["doc", "reparse", doc, "--read-as", "auto", "--json"];
     let held = run(&s, &args).exits(2).data()["registered_loss"]["held"].clone();
     assert_eq!(
-        held["items"][0]["entities"][0]["impact"], "retired",
+        held["items"][0]["entities"][0]["impact"], "possible",
         "{held}"
     );
     let code = id(&held["confirmation"]);
