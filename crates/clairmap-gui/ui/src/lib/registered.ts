@@ -1,4 +1,4 @@
-// 人工登记的实体因重新解析、重抽失效（gui.md 第 6.16 节，command-api.md 的 `registered_loss`）：契约形状与界面要的换算。
+// 人工处理过的实体因重新解析、重抽失效（gui.md 第 6.16 节，command-api.md 的 `registered_loss`）：契约形状与界面要的换算。
 // 判断都在核心：留下哪几份、会失效哪几个、怎么接回；界面只照着显示，不另算一套，也不代人确认。
 
 import type { ReadAs } from "./commands";

@@ -71,7 +71,7 @@ export interface ReadAsSummary {
   parsed_as_table: number;
   failed: number;
   conflicts: number;
-  /** 改读法会让人工登记的实体失效、留着等确认的。 */
+  /** 改读法的资料上有人工处理过的实体、留着等确认的。 */
   registered_entities?: number;
   inapplicable: number;
   existing_other_reading: number;
@@ -130,7 +130,7 @@ export interface DocumentSummary {
   first_method?: string | null;
   first_batch_id?: string | null;
   parse_status?: string | null;
-  /** 还没补做文字识别：重新解析会影响几个人工登记的实体，等用户确认。 */
+  /** 还没补做文字识别：重新解析会影响几个人工处理过的实体，等用户确认。 */
   reparse_waiting?: number;
   provenance_count: number;
   /** 生效类别、敏感级别与标签及来源（ING-017）；值是类别 ID、级别或用户写的标签。 */

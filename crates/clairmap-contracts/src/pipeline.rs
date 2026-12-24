@@ -146,7 +146,7 @@ pub enum WaitCondition {
     UpstreamPublication,
     /// 模型队列已持久暂停。
     LlmPaused,
-    /// 还没补做文字识别：重新解析会让这些资料上人工登记的实体失效，等用户逐份确认（`doc reparse`）。
+    /// 还没补做文字识别：重新解析会让这些资料上人工处理过的实体失效，等用户逐份确认（`doc reparse`）。
     RegisteredEntities,
     /// 同上，但文字识别关着：现在没有要确认的，打开识别以后才需要。
     RegisteredOcrDisabled,
@@ -456,7 +456,7 @@ pub struct PipelineRun {
     /// 被中断（CLI 第一次 Ctrl+C）后在批边界收尾。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
-    /// 人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。
+    /// 人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_loss: Option<crate::registered::RegisteredLoss>,
 }
@@ -590,7 +590,7 @@ pub struct PipelineRetryResult {
     pub segment: PipelineSegment,
     /// 重新入队的项数；没有可重排的为 0。
     pub requeued: u64,
-    /// 人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。
+    /// 人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_loss: Option<crate::registered::RegisteredLoss>,
 }

@@ -110,11 +110,11 @@ const RUN_ARGS: &[ArgSpec] = &[
     ),
     ArgSpec::flag(
         "ocr_pending",
-        "先把跳过了文字识别的图片（OCR 关闭或模型不可用时解析的）重新入队，再消费；会让人工登记的实体失效的资料先留着并列出来",
+        "先把跳过了文字识别的图片（OCR 关闭或模型不可用时解析的）重新入队，再消费；上面有人工处理过的实体的资料先留着并列出来",
     ),
     ArgSpec::flag(
         "invalidate_registered",
-        "与 --ocr-pending 同用：会让人工登记的实体失效的那几份也做；要先看过名单，再带上名单给出的 --registered-confirmation",
+        "与 --ocr-pending 同用：上面有人工处理过的实体的那几份也做；要先看过名单，再带上名单给出的 --registered-confirmation",
     ),
     REGISTERED_CONFIRMATION,
 ];
@@ -127,7 +127,7 @@ const REGISTERED_CONFIRMATION: ArgSpec = ArgSpec::option(
 
 const LIST_REGISTERED: ArgSpec = ArgSpec::flag(
     "list_registered",
-    "只列出重新解析会影响哪些人工登记的实体，什么都不做",
+    "只列出重新解析会影响哪些人工处理过的实体，什么都不做",
 );
 
 const STATUS_ARGS: &[ArgSpec] = &[
@@ -144,7 +144,7 @@ const REPARSE_ARGS: &[ArgSpec] = &[
     ArgSpec::positional("document", "文档", "文档 ID 或前缀，规则同 doc show").required(),
     ArgSpec::flag(
         "invalidate_registered",
-        "这份资料上有人工登记的实体时也照做：它们会失效，确认、合并、别名要重新做",
+        "这份资料上有人工处理过的实体时也照做：重新解析后可能要重新登记，做完会写明谁没了、怎么找回",
     ),
     REGISTERED_CONFIRMATION,
     LIST_REGISTERED,
@@ -1236,7 +1236,7 @@ enum RequeueError {
     Running,
     /// 指定了读法，而资料没有适用的出处。
     NotEligible,
-    /// 会让人工登记的实体失效，还没有得到确认。
+    /// 资料上有人工处理过的实体，还没有得到确认。
     Registered(Box<RegisteredHold>),
     /// SQL 失败。
     Sql(SqlError),
@@ -1253,7 +1253,7 @@ impl fmt::Display for RequeueError {
         match self {
             Self::Running => f.write_str("文档的解析任务仍在进行中"),
             Self::NotEligible => f.write_str("资料不能指定读法"),
-            Self::Registered(_) => f.write_str("会让人工登记的实体失效，还没有得到确认"),
+            Self::Registered(_) => f.write_str("资料上有人工处理过的实体，还没有得到确认"),
             Self::Sql(error) => write!(f, "重新入队失败：{error}"),
         }
     }
@@ -1276,7 +1276,7 @@ enum Requeued {
     Queued(u32, bool),
     /// 任务已在运行。
     Running,
-    /// 会让人工登记的实体失效，没有得到确认：什么都没改，选择也没有记下。
+    /// 上面有人工处理过的实体，没有得到确认：什么都没改，选择也没有记下。
     Registered(Box<RegisteredHold>),
 }
 

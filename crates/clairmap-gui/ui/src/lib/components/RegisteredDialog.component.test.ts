@@ -30,13 +30,13 @@ const held = (documents: string[]) => ({
     reason: "registered_entities",
     documents: documents.length,
     entities: documents.length,
-    retired: 1,
+    possible: documents.length,
     confirmation: "0123456789abcdef",
     items: documents.map((id, at) => ({
       document_id: id,
       name: `${id}.txt`,
       confirmation: `code_${id}`,
-      entities: [{ entity_id: `ent_${at}`, name: "林知遥", state: "confirmed", impact: at === 0 ? "retired" : "partial", documents: [id] }],
+      entities: [{ entity_id: `ent_${at}`, name: "林知遥", state: "confirmed", impact: "possible", documents: [id] }],
     })),
   },
 });
@@ -55,14 +55,14 @@ beforeEach(() => {
 });
 
 // REQ: EXT-010, NTE-003
-test("重新解析前列出会失效的实体；取消什么都不做，确认时带回名单代号", async () => {
+test("重新解析前列出人工处理过的实体；取消什么都不做，确认时带回名单代号", async () => {
   mocks.registeredView.loss = held(["doc_1"]);
   mocks.call.mockResolvedValue({ ok: true, notices: [], suggestions: [] });
   const target = document.createElement("div");
   const component = mount(RegisteredDialog, { target });
   await tick();
   expect(target.textContent).toContain("林知遥");
-  expect(target.textContent).toContain("会整个失效");
+  expect(target.textContent).toContain("多数会自动认回来");
   buttons(target, "先不做")[0]!.click();
   expect(mocks.closeOverlay).toHaveBeenCalledOnce();
   expect(mocks.call).not.toHaveBeenCalled();
@@ -90,15 +90,14 @@ test("改读法留下的资料写明要改成什么，确认时把读法带回�
 });
 
 // REQ: PRS-009
-test("整批照做要先看到一共影响几个，带名单代号；逐份只对那一份", async () => {
+test("整批照做写明管几份，带名单代号；逐份只对那一份", async () => {
   mocks.registeredView.loss = held(["doc_1", "doc_2"]);
   mocks.startParse.mockResolvedValue({ ok: true });
   const target = document.createElement("div");
   const component = mount(RegisteredDialog, { target });
   await tick();
-  expect(target.textContent).toContain("少掉这份资料的证据");
   const [all] = buttons(target, "全部重新解析");
-  expect(all!.textContent).toContain("影响 2 个实体");
+  expect(all!.textContent).toContain("2 份全部重新解析");
   all!.click();
   expect(mocks.startParse).toHaveBeenCalledWith({ ocr_pending: true, invalidate_registered: true, registered_confirmation: "0123456789abcdef" });
   await unmount(component);
@@ -127,7 +126,7 @@ test("逐份确认带那一份自己的代号；做完一份，其余几份重�
     ["doc.reparse", { document: "doc_2", list_registered: true, project: "project" }],
   ]);
   const left = (mocks.registeredView.loss as unknown as typeof relisted).held;
-  expect(left.items.map((item) => [item.document_id, item.confirmation, item.entities[0]!.impact])).toEqual([["doc_2", "code_new", "retired"]]);
+  expect(left.items.map((item) => [item.document_id, item.confirmation, item.entities[0]!.impact])).toEqual([["doc_2", "code_new", "possible"]]);
   expect(left.confirmation).toBeUndefined();
   expect(mocks.closeOverlay).not.toHaveBeenCalled();
   await unmount(component);
@@ -135,26 +134,27 @@ test("逐份确认带那一份自己的代号；做完一份，其余几份重�
   target = document.createElement("div");
   component = mount(RegisteredDialog, { target });
   await tick();
-  expect(target.textContent).toContain("会整个失效");
+  expect(target.textContent).toContain("多数会自动认回来");
   buttons(target, "仍要重新解析这一份")[0]!.click();
   await tick();
   expect(mocks.call).toHaveBeenLastCalledWith("doc.reparse", { document: "doc_2", registered_confirmation: "code_new", project: "project" });
   await unmount(component);
 });
 
-// REQ: EXT-010, NTE-003
-test("同一个人在两份上：写明只做一份还在、一起做整个失效", async () => {
+// REQ: PRS-009
+test("混有自动重排留下的：整批按钮只写代号管的份数，做完换成新名单", async () => {
   const loss = held(["doc_1", "doc_2"]);
-  for (const item of loss.held.items) {
-    Object.assign(item.entities[0]!, { impact: "partial", together: "retired" });
-  }
-  mocks.registeredView.loss = loss;
+  mocks.registeredView.loss = { ...loss, held: { ...loss.held, confirmation_documents: 1 } };
+  const left = held(["doc_2"]);
+  mocks.startParse.mockResolvedValue({ ok: true, data: { registered_loss: left } });
   const target = document.createElement("div");
   const component = mount(RegisteredDialog, { target });
   await tick();
-  expect(target.textContent).toContain("全部一起做，其中 1 个会整个失效");
-  expect(target.textContent).toContain("只做这一份还在");
-  expect(target.textContent).toContain("和其余的一起做会整个失效");
+  const [all] = buttons(target, "全部重新解析");
+  expect(all!.textContent).toContain("1 份全部重新解析");
+  all!.click();
+  await flush();
+  expect((mocks.registeredView.loss as unknown as typeof left).held.items.map((item) => item.document_id)).toEqual(["doc_2"]);
   await unmount(component);
 });
 
@@ -222,21 +222,19 @@ test("失效的太多没有全列时，写明一共几个、列了几个、没�
 });
 
 // REQ: EXT-010, NTE-003
-test("名单分组写：会失效的在前，可能失效的写明做完才知道，靠模型的写要等模型重跑完", async () => {
+test("名单写明可能要重新登记；暂时没显示的、靠模型的各写一句；太多的给个数和看全部的命令", async () => {
   const loss = held(["doc_1"]);
   const row = loss.held.items[0]!.entities[0]!;
-  const entities = [
-    { ...row, entity_id: "ent_may", name: "苏晓岚", impact: "possible", needs_model: true },
-    { ...row, entity_id: "ent_will", impact: "retired" },
-  ];
-  mocks.registeredView.loss = { ...loss, held: { ...loss.held, items: [{ ...loss.held.items[0]!, entities }] } };
+  const entities = Array.from({ length: 51 }, (_, at) => ({ ...row, entity_id: `ent_${at}`, dormant: at === 0, needs_model: at === 1 }));
+  mocks.registeredView.loss = { ...loss, project: "project", held: { ...loss.held, items: [{ ...loss.held.items[0]!, entities }] } };
   const target = document.createElement("div");
   const component = mount(RegisteredDialog, { target });
   await tick();
   const text = target.textContent ?? "";
-  const order = ["会整个失效", "林知遥", "可能失效，做完才知道", "苏晓岚", "要等模型重跑完"].map((part) => text.indexOf(part));
-  expect(order.every((at) => at >= 0)).toBe(true);
-  expect(order).toEqual([...order].sort((a, b) => a - b));
+  for (const part of ["重新解析后可能要重新登记，多数会自动认回来", "重新解析后就找不回来了", "要等模型重跑完", "另有 1 个实体没有列出", "clairmap doc reparse doc_1 --list-registered --json --project project"]) {
+    expect(text).toContain(part);
+  }
+  expect(text.split("林知遥").length - 1).toBe(50);
   await unmount(component);
 });
 
@@ -260,12 +258,12 @@ test("做完一份之后，不用再问的那几份从名单里拿掉；没查�
 });
 
 // REQ: EXT-010
-test("可能失效的做完都还在时写一句，不列成失效", async () => {
+test("名单上的做完都还在时写一句，不列成失效", async () => {
   mocks.registeredView.loss = { total: 0, entities: [], kept: 3 };
   const target = document.createElement("div");
   const component = mount(RegisteredDialog, { target });
   await tick();
-  expect(target.textContent).toContain("3 个重新认出来了，都还在");
+  expect(target.textContent).toContain("名单上的 3 个都还在");
   expect(target.textContent).not.toContain("失效了或少了证据");
   await unmount(component);
 });

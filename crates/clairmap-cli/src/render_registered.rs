@@ -301,7 +301,7 @@ mod tests {
             "还在、但少了下面资料的证据的",
             &format!("clairmap entity create {MENTION} --project {PROJECT}"),
             "换了编号",
-            "  会整个失效：\n    林知",
+            "多数会自动认回来；做完会写明谁没了、怎么找回：\n  林知",
             &format!(
                 "一共 53 个，上面列了 2 个，另有 51 个没有列出：clairmap entity list --include-retired --project {PROJECT}"
             ),
@@ -316,6 +316,34 @@ mod tests {
             "--registered-confirmation 0123456789abcdef --project {PROJECT}"
         )));
     }
+    // REQ: EXT-010
+    #[test]
+    fn ext_010_long_lists_give_the_count_and_a_command_for_the_rest() {
+        let entities: Vec<_> = (0..51)
+            .map(|n| json!({"entity_id":format!("ent_{n:032x}"),"state":"confirmed","impact":"possible","documents":[DOC],"dormant":n == 0}))
+            .collect();
+        let items: Vec<_> = (0..51)
+            .map(|n| json!({"document_id":format!("doc_{n:032x}"),"read_as":"auto","confirmation":"fedcba9876543210","entities":if n == 0 { entities.clone() } else { Vec::new() }}))
+            .collect();
+        let loss = serde_json::from_value(json!({"total":0,"kept":3,"project":PROJECT,
+            "held":{"reason":"registered_entities","documents":51,"entities":51,"items":items}}))
+        .unwrap();
+        let text = super::text(&loss);
+        for part in [
+            "名单上的 3 个都还在",
+            "资料 51 份，上面一共有 51 个人工处理过的实体",
+            "重新解析后就找不回来了",
+            &format!(
+                "另有 1 个没有列出，看全部：clairmap doc reparse doc_{:032x} --read-as auto --list-registered --json --project {PROJECT}",
+                0
+            ),
+            "另有 1 份资料没有列出：同一条命令加 --json 能看到全部",
+        ] {
+            assert!(text.contains(part), "缺 {part}：{text}");
+        }
+        assert_eq!(text.matches("ent_").count(), 50, "{text}");
+    }
+
     // REQ: EXT-010, PRS-009
     #[test]
     fn ext_010_commands_are_only_given_when_they_would_work() {
@@ -336,6 +364,13 @@ mod tests {
         );
         assert!(super::text(&retry).contains("--registered-confirmation fedcba9876543210"));
         assert!(super::whole_batch(&retry).is_none());
+        // 混有别的：整批命令写明只管几份。
+        let mixed = held(
+            json!({"reason":"registered_entities","confirmation":"0123456789abcdef","confirmation_documents":1}),
+            json!({}),
+        );
+        let whole = super::whole_batch(&mixed).unwrap();
+        assert!(whole.contains("1 份全部照做；其余的逐份确认"), "{whole}");
         // 没有模型：一条确认命令都不给，写明先做什么。
         let blocked = held(json!({"reason":"ocr_unavailable"}), json!({}));
         let text = super::text(&blocked);

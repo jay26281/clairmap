@@ -1,4 +1,4 @@
-//! 重新解析会让人工登记的实体失效：做之前留下来问，做完说清哪几个、怎么接回（EXT-010、NTE-003、PRS-009）。
+//! 重新解析人工处理过的实体所在的资料：做之前留下来问，做完说清哪几个、怎么接回（EXT-010、NTE-003、PRS-009）。
 //! 需要 CLAIRMAP_TEST_PROD_WORKER_EXE 指向生产 worker；没设时跳过。样本全是虚构内容。
 
 mod common;
@@ -535,7 +535,7 @@ fn prs_008_changing_the_reading_keeps_registered_documents_until_confirmed() {
     // 提示说清为什么没改，不说成条目失败。
     let error = batch.envelope()["error"]["message"].to_string();
     assert!(
-        error.contains("1 份没改读法，因为上面有人工登记的人"),
+        error.contains("1 份没改读法，因为上面有 1 个人工处理过的实体"),
         "{error}"
     );
     assert!(!error.contains("失败"), "{error}");
@@ -576,7 +576,7 @@ fn prs_008_changing_the_reading_keeps_registered_documents_until_confirmed() {
     .exits(10);
     for part in [
         "林知遥",
-        "整个失效",
+        "多数会自动认回来",
         "--read-as table --registered-confirmation ",
         " --project ",
     ] {
@@ -651,7 +651,8 @@ fn ing_001_too_large_and_registered_are_told_side_by_side() {
 
     // 确认之前：会失效的人和放不下都写明，读法没有改。
     let held = slow(&s, &["import", "--no-ocr", &path, "--read-as", "table"]).exits(10);
-    for part in ["读法没有改", "图谱可能放不下", "林知遥", "整个失效"] {
+    for part in ["读法没有改", "图谱可能放不下", "林知遥", "多数会自动认回来"]
+    {
         assert!(held.stdout.contains(part), "{part}\n{}", held.stdout);
     }
     assert!(!retired(&s, &entity));
@@ -724,7 +725,7 @@ fn ext_010_done_together_the_person_on_both_documents_is_listed_as_lost() {
         );
     }
     let text = run(&s, &["parse", "run", "--ocr-pending"]).exits(10).stdout;
-    assert!(text.contains("可能失效，做完才知道"), "{text}");
+    assert!(text.contains("可能要重新登记，多数会自动认回来"), "{text}");
     // 整批照做的结果和名单说的一样。
     if models().is_some() {
         let code = held["confirmation"].as_str().unwrap();
@@ -951,7 +952,7 @@ fn prs_008_reading_change_lists_a_person_kept_only_by_recognized_evidence() {
     let whole = id(&whole["canonical_entity_ids"][0]);
 
     let same = run(&s, &["doc", "reparse", doc]).exits(2).stdout;
-    assert!(same.contains("可能失效，做完才知道"), "{same}");
+    assert!(same.contains("可能要重新登记，多数会自动认回来"), "{same}");
     let args = ["doc", "reparse", doc, "--read-as", "auto", "--json"];
     let held = run(&s, &args).exits(2).data()["registered_loss"]["held"].clone();
     assert_eq!(

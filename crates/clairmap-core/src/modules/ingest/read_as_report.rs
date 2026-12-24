@@ -182,7 +182,7 @@ impl Fact {
         self.outcome == outcome::UNCHANGED && self.table != (requested == ReadAs::Table)
     }
 
-    /// 因为人工登记的实体留着，到现在还没改成这次要求的读法。
+    /// 因为人工处理过的实体留着，到现在还没改成这次要求的读法。
     fn waits_consent(&self, requested: ReadAs) -> bool {
         self.outcome == outcome::REGISTERED_ENTITIES && self.table != (requested == ReadAs::Table)
     }

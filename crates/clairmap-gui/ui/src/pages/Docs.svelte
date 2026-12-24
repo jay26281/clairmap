@@ -479,7 +479,7 @@
       pushNotice(t("docs.reparse.queued"), { sticky: false });
       await refreshStats();
     } else if (!lossOf(outcome.data)?.held) {
-      // 会让人工登记的实体失效时，名单已经打开，等用户在那里确认
+      // 上面有人工处理过的实体时，名单已经打开，等用户在那里确认
       inspectorError = outcome.error ?? null;
     }
   }

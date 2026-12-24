@@ -319,7 +319,7 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   return { key: total.held ? "pipeline.held" : "pipeline.caught_up", vars: {} };
 }
 
-/** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`；补做识别会让人工登记的实体失效的，逐份确认。 */
+/** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`；补做识别上面有人工处理过的实体的，逐份确认。 */
 const CONSENT_WAITS: readonly WaitCondition[] = ["rules_changed", "backfill_required", "registered_entities"];
 
 /** 识别关着或没有模型时，同样的资料没有要确认的。 */

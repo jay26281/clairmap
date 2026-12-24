@@ -868,7 +868,7 @@ pub struct DocumentSummary {
     /// 生效标签及来源（ING-017）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<crate::classify::Classified<String>>,
-    /// 还没补做文字识别，因为重新解析会让这份资料上这么多个人工登记的实体失效，等用户确认；没有则省略。
+    /// 还没补做文字识别，因为重新解析会让这份资料上这么多个人工处理过的实体失效，等用户确认；没有则省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reparse_waiting: Option<u64>,
 }
@@ -1004,7 +1004,7 @@ pub struct ImportReport {
     /// 本批的读法汇总（D201）；`batch show` 也有，不受筛选与分页影响。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_as: Option<crate::read_as::ReadAsSummary>,
-    /// 改读法会让人工登记的实体失效、留着没做的资料（`held`），连同接续解析弄没的；没有留下的则省略。
+    /// 改读法的资料上有人工处理过的实体、留着没做的资料（`held`），连同接续解析弄没的；没有留下的则省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered_loss: Option<crate::registered::RegisteredLoss>,
 }

@@ -508,7 +508,7 @@ function pushCoreNotices(outcome: Outcome<unknown>, epoch = projectEpoch, projec
   }
 }
 
-/** 人工登记的实体失效的名单与留着没重新解析的资料（RegisteredDialog 显示）；切换项目后不显示。 */
+/** 人工处理过的实体失效的名单与留着没重新解析的资料（RegisteredDialog 显示）；切换项目后不显示。 */
 export const registeredView = $state({ projectId: null as string | null, loss: null as RegisteredLoss | null, seen: false });
 
 /**

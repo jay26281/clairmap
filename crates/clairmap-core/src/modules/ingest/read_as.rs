@@ -27,7 +27,7 @@ pub(crate) mod outcome {
     pub(crate) const UNCHANGED: &str = "unchanged";
     /// 资料正在解析，选择没有记下。
     pub(crate) const CONFLICT: &str = "conflict";
-    /// 改读法会让人工登记的实体失效，选择没有记下，等用户逐份确认。
+    /// 改读法的资料上有人工处理过的实体，选择没有记下，等用户逐份确认。
     pub(crate) const REGISTERED_ENTITIES: &str = "registered_entities";
 }
 
@@ -185,7 +185,7 @@ pub(super) fn register_item(
     columns::set_disposition(tx, batch, item_key, &disposition)
 }
 
-/// 本批里因为人工登记的实体留着、到现在还没改成这次读法的资料。
+/// 本批里因为人工处理过的实体留着、到现在还没改成这次读法的资料。
 pub(crate) fn waiting_consent(
     view: &Query<'_>,
     batch: &str,

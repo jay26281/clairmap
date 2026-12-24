@@ -94,10 +94,10 @@ async function settle(): Promise<void> {
   await tick();
 }
 
-test("会重新解析、人工登记的人员会失效，都写在勾选项和按钮旁边", () => {
+test("会重新解析、人工处理过的人员可能要重新登记，都写在勾选项和按钮旁边", () => {
   for (const key of ["import.read.table.hint", "docs.reparse.table.hint", "docs.reparse.text.hint"] as const) {
     expect(t(key)).toContain("重新解析");
-    expect(t(key)).toContain("人工登记的人员会失效");
+    expect(t(key)).toContain("人工处理过的人员可能要重新登记");
   }
 });
 
