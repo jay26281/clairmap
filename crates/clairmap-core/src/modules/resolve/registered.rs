@@ -32,7 +32,7 @@ pub(crate) struct Support {
     /// 证据所在的代次。
     generation: i64,
     /// 已经定下要换掉：资料有更新的一代在等着，或新一代已提交、图谱还没跟上。
-    leaving: bool,
+    pub(crate) leaving: bool,
 }
 
 /// 有人工登记或拆分在里面的一个实体，连同它现在的全部证据：自动认出、合并进来的都算。

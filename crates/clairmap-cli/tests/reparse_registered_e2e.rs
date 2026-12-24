@@ -728,7 +728,7 @@ fn ext_010_done_together_the_person_on_both_documents_is_listed_as_lost() {
         );
     }
     let text = run(&s, &["parse", "run", "--ocr-pending"]).exits(10).stdout;
-    assert!(text.contains("只做这一份还在"), "{text}");
+    assert!(text.contains("还在，但少掉这份资料的证据"), "{text}");
     assert!(text.contains("一起做会整个失效"), "{text}");
     // 整批照做的结果和名单说的一样。
     if models().is_some() {
@@ -952,12 +952,14 @@ fn prs_008_reading_change_lists_a_person_kept_only_by_recognized_evidence() {
         .find(|item| item["label"] == "林知遥")
         .map(|item| id(&item["id"]))
         .expect("有手机号的那行自动建了人");
+    // 登记自动认出的那一处会把证据接过来，自动建的人就没了：要避开它。
+    let own = s.json_data(&["entity", "show", &auto])["evidence"].to_string();
     let listed = s.json_data(&["mention", "list", "--doc", doc, "--entity-type", "person"]);
     let created = listed["items"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|item| item["raw"] == "林知遥")
+        .filter(|item| item["raw"] == "林知遥" && !own.contains(item["id"].as_str().unwrap()))
         .map(|item| s.run(&["entity", "create", &id(&item["id"]), "--json"]))
         .find(|run| run.code == 0)
         .expect("只有名字的那行可以登记")

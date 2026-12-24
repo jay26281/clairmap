@@ -12,6 +12,7 @@ use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::ir::{QualityFlag, TextOrigin};
 
 use super::*;
+use crate::modules::resolve::registered::People;
 
 struct Rng(u64);
 
@@ -470,6 +471,35 @@ impl World {
             != 0
     }
 
+    /// 故事里记下每个登记过的人现在靠什么活着：哪份资料、哪个成员、是不是登记的、是不是等着换掉。
+    fn note_people(&mut self) {
+        let people = self
+            .project
+            .session
+            .db
+            .read(|view| {
+                let mut people = People::read(view, None)?;
+                people.mark_leaving(view, None)?;
+                Ok(people)
+            })
+            .unwrap();
+        for person in people.iter() {
+            let _ = write!(self.story, "    {} 靠", person.entity);
+            for support in &person.supports {
+                let n = self.docs.iter().position(|d| d.id == support.document);
+                let _ = write!(
+                    self.story,
+                    " [资料{} {}{}{}]",
+                    n.unwrap_or(usize::MAX),
+                    support.basis,
+                    if support.manual { " 登记" } else { "" },
+                    if support.leaving { " 等着换" } else { "" },
+                );
+            }
+            self.story.push('\n');
+        }
+    }
+
     fn live(&self) -> Vec<usize> {
         (0..self.docs.len())
             .filter(|n| !self.docs[*n].deleted)
@@ -486,8 +516,14 @@ impl World {
         let _ = writeln!(
             self.story,
             "{command} {args} -> {}",
-            if done.is_some() { "成" } else { "拒" }
+            match &done {
+                Some(done) => format!("成 {}", done["canonical_entity_ids"]),
+                None => "拒".into(),
+            }
         );
+        if done.is_some() {
+            self.note_people();
+        }
         done
     }
 
@@ -716,6 +752,7 @@ impl World {
                 Self::told(&held, false),
                 reply.error.as_ref().map(|e| e.code)
             );
+            self.note_people();
             if reply.error.is_none() {
                 self.said.extend(Self::told(&held, false));
                 if let Some(read_as) = read_as {
@@ -788,6 +825,7 @@ impl World {
         self.publish();
         self.tally.redone += 1;
         let _ = writeln!(self.story, "做完资料{n} 模型重跑={headers}");
+        self.note_people();
         self.check(&before, n);
         if !headers {
             self.tally.saw("模型还没重跑");
@@ -1251,7 +1289,7 @@ fn ext_010_ers_005_no_split_that_the_queued_reparse_would_lose() {
     };
     // 拆出来的一方、留下的一方，哪边只剩排着的那份都不行。
     for side in [vec![&mentions[0]], vec![&mentions[1], &mentions[2]]] {
-        let error = split(side).err().expect("要拒绝");
+        let error = split(side).map(|_| ()).expect_err("要拒绝");
         assert_eq!(error.code, ErrorCode::Conflict);
         assert!(error.message.contains("还在等重新解析"), "{error:?}");
     }

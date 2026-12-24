@@ -166,7 +166,10 @@ pub(crate) fn stage_sourced_blocks(
         .map(|(_, _, text, _)| *text)
         .collect::<Vec<_>>()
         .join("\n");
-    let sha = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(body.as_bytes()));
+    // 块编号按文件算，两份资料的文字相同也不会撞。
+    let sha = hex_lower(&<sha2::Sha256 as sha2::Digest>::digest(
+        format!("{doc}\n{body}").as_bytes(),
+    ));
     let mut ir = StagedIr {
         head: AcceptedHead {
             sha256: sha.clone(),
