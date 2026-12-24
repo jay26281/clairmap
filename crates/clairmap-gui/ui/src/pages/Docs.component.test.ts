@@ -4,6 +4,7 @@
 import { mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import Docs from "./Docs.svelte";
+import { timeText } from "../lib/format";
 import { t, type MessageKey } from "../lib/i18n";
 import { app, replaceRoute, type Route } from "../lib/state.svelte";
 
@@ -47,6 +48,7 @@ const night = note("night", "夜班交接", "2026-12-20T14:00:00.000Z", 2);
 const third = note("third", "夜班补记", "2026-12-20T15:00:00.000Z");
 
 let notes: ReturnType<typeof note>[];
+let listed: object[];
 let root: HTMLElement;
 let page: ReturnType<typeof mount> | null;
 
@@ -86,6 +88,7 @@ const sent = (name: string): Record<string, unknown>[] => call.mock.calls.filter
 
 beforeEach(() => {
   notes = [early, night];
+  listed = [];
   app.currentId = "project";
   app.inspectorOpen = true;
   root = document.body.appendChild(document.createElement("div"));
@@ -93,7 +96,7 @@ beforeEach(() => {
   call.mockReset().mockImplementation(async (name: string, params: Record<string, string>) => {
     switch (name) {
       case "doc.list":
-        return ok({ documents: [], page: { offset: 0, limit: 100, total: 0 } });
+        return ok({ documents: listed, page: { offset: 0, limit: 100, total: listed.length } });
       case "doc.show":
         return ok({ document: { document_id: DOC }, notes });
       case "doc.provenance":
@@ -163,6 +166,7 @@ describe("同一段正文有几条随手记", () => {
     notes = [early, night, third];
     await enter({ filters });
     expect(chosen()).toEqual([]);
+    expect(inspector().textContent).toContain(t("note.choose.first", { count: 3 }));
     expect(button(t("note.edit"))).toBeUndefined();
     expect(button(t("note.delete"))).toBeUndefined();
     expect(sent("note.history")).toEqual([]);
@@ -197,5 +201,14 @@ describe("同一段正文有几条随手记", () => {
     expect(choices()).toEqual([]);
     await press("note.delete");
     expect(sent("note.delete")).toEqual([expect.objectContaining({ note: "note-night" })]);
+  });
+
+  test("资料行的时间与来源取同一条出处：早班那条删了以后不再写早班的时间（#369）", async () => {
+    const created = "2026-12-20T00:00:00.000Z";
+    const later = "2026-12-21T14:00:00.000Z";
+    listed = [{ document_id: DOC, sha256: "", size: 5, created_at: created, provenance_count: 1, first_method: "note", first_source: "夜班交接", first_imported_at: later }];
+    await enter({});
+    expect(root.textContent).toContain(timeText(later));
+    expect(root.textContent).not.toContain(timeText(created));
   });
 });

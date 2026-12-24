@@ -22,6 +22,7 @@
   import RiskMark from "../lib/components/RiskMark.svelte";
   import { FindingMarks } from "../lib/finding-marks.svelte";
   import SafeText from "../lib/components/SafeText.svelte";
+  import { noteAfterReload, noteChoices, originSource, sourceTime, type NoteChoice } from "../lib/doc-notes";
   import { bytesText, timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
   import { deleteSummary, writeEnding } from "../lib/lifecycle";
@@ -145,9 +146,15 @@
   }
   /** 检视器的标签页（原型的 .ihead）：本文的实体、出处。 */
   let inspTab = $state<"entities" | "provenance" | "llm" | "note">("entities");
-  /** 选中的资料是哪条笔记：路由带着就用它，否则看 `doc show` 的 notes（取当前版本那一条）。 */
-  let noteOfDoc = $state<{ doc: string; note: string } | null>(null);
-  const noteId = $derived(route?.note ?? (noteOfDoc && noteOfDoc.doc === selected ? noteOfDoc.note : null));
+  /** 选中的资料下的几条随手记（`doc show` 的 notes）：正文一字不差的几条是同一份资料。 */
+  let notesOfDoc = $state<{ doc: string; choices: NoteChoice[]; chosen: string | null } | null>(null);
+  const choices = $derived(notesOfDoc && notesOfDoc.doc === selected ? notesOfDoc.choices : []);
+  /**
+   * 编辑、删除、版本历史跟着哪一条：路由带着就用它（检索、问答、刚记下的，或用户点选的）；否则只有一条就是它，
+   * 有几条时按进来的批次与来源恰好对上一条才选，对不上就是 null，让用户点（#356、#365）。重读不换选着的那条。
+   */
+  const noteId = $derived(route?.note ?? (notesOfDoc && notesOfDoc.doc === selected ? notesOfDoc.chosen : null));
+  const noteChoice = $derived(choices.find((entry) => entry.note === noteId));
   /** 点模型候选的次数：同一条再点一次也重新定位。 */
   let locateStep = 0;
 
@@ -380,26 +387,36 @@
   // 选中的文档变了就看它是不是笔记（检视器的“笔记”分页）。
   $effect(() => {
     const id = selected;
-    noteOfDoc = null;
-    if (id && available("note.history") && !route?.note) {
+    void reloadTick;
+    if (untrack(() => notesOfDoc?.doc) !== id) {
+      notesOfDoc = null;
+    }
+    if (id && available("note.history")) {
       // 排在阅读器的首屏正文后面（BUG-14）。
       void readOrder.run(REST, () => alive && selected === id, () => call<DocDetail>("doc.show", withProject({ document: id }))).then((outcome) => {
         if (outcome === null) {
           return;
         }
-        const notes = outcome.data?.notes ?? [];
-        const found = notes.find((entry) => entry.state === "current") ?? notes[0];
-        if (selected === id && found) {
-          noteOfDoc = { doc: id, note: found.note_id };
+        if (selected === id && outcome.data) {
+          const found = noteChoices(outcome.data.notes);
+          const before = notesOfDoc?.doc === id ? notesOfDoc.chosen : undefined;
+          notesOfDoc = { doc: id, choices: found, chosen: noteAfterReload(before, found, filters) };
         }
       });
     }
   });
   $effect(() => {
-    if (inspTab === "note" && !noteId) {
+    if (inspTab === "note" && !noteId && choices.length === 0) {
       inspTab = "entities";
     }
   });
+
+  /** 点选一条随手记：记在路由里，编辑、删除与版本历史都跟着它。 */
+  function chooseNote(note: string): void {
+    if (route) {
+      replaceRoute({ ...route, note });
+    }
+  }
 
   /** 笔记编辑后当前版本是一份新资料：切过去，带着笔记 ID。 */
   function noteEdited(document: string): void {
@@ -627,7 +644,7 @@
             <span class="item-icon"><Icon name={doc.first_method === "note" ? "note" : "file"} /></span>
             <span class="item-main">
               <span class="item-head"><span class="item-name ell"><SafeText value={DOCUMENT_TYPE.name(doc) || t("docs.note.untitled")} /></span><RiskMark mark={marks.of(doc.document_id)} /></span>
-              <span class="item-sub"><span class="ell">{rowSummary(doc)}</span><span class="spacer"></span><span class="nowrap"><SafeText value={timeText(doc.created_at)} /></span></span>
+              <span class="item-sub"><span class="ell">{rowSummary(doc)}</span><span class="spacer"></span><span class="nowrap"><SafeText value={sourceTime(doc)} /></span></span>
               {#if doc.parse_status && ABNORMAL.has(doc.parse_status)}
                 <span class="item-tags"><span class={`tag state-${doc.parse_status}`}>{label("parse.state", doc.parse_status)}</span></span>
               {/if}
@@ -680,7 +697,7 @@
       <div class="ihead">
         <button type="button" class="itab" class:on={inspTab === "entities"} onclick={() => (inspTab = "entities")}>{t("inspector.tab.entities")}</button>
         <button type="button" class="itab" class:on={inspTab === "provenance"} onclick={() => (inspTab = "provenance")}>{t("inspector.tab.provenance")}</button>
-        {#if noteId && available("note.history")}
+        {#if (noteId || choices.length > 0) && available("note.history")}
           <button type="button" class="itab" class:on={inspTab === "note"} onclick={() => (inspTab = "note")}>{t("inspector.tab.note")}</button>
         {/if}
         {#if available("llm.candidates")}
@@ -694,8 +711,25 @@
       </div>
       <div class="ibody">
         <ErrorBox error={inspectorError} />
-        {#if inspTab === "note" && noteId}
-          {#key noteId}<NotePanel note={noteId} doc={selected} onEdited={noteEdited} onDeleted={noteDeleted} />{/key}
+        {#if inspTab === "note" && (noteId || choices.length > 0)}
+          {#if choices.length > 1 || !noteId}
+            <div class="section-title">{t("note.choose", { count: choices.length })}</div>
+            {#each choices as entry (entry.note)}
+              <button type="button" class="prov note-version note-choice" class:on={entry.note === noteId} aria-pressed={entry.note === noteId} onclick={() => chooseNote(entry.note)}>
+                {#if entry.origin}
+                  <SafeText value={originSource(entry.origin)} /> · {timeText(entry.origin.recorded_at)} · {t("note.origin.versions", { count: entry.origin.versions })}
+                {:else}
+                  <span class="mono">{entry.note}</span>
+                {/if}
+                {#if !entry.current}<span class="muted small">{t("note.choose.old")}</span>{/if}
+              </button>
+            {/each}
+          {/if}
+          {#if noteId}
+            {#key noteId}<NotePanel note={noteId} doc={selected} origin={noteChoice?.origin} others={noteChoice ? choices.length - 1 : 0} onEdited={noteEdited} onDeleted={noteDeleted} />{/key}
+          {:else}
+            <div class="box notice" role="status">{t("note.choose.first", { count: choices.length })}</div>
+          {/if}
         {:else if inspTab === "llm"}
           {#key selected}<DocAnalysis doc={selected} onLocate={locateCandidate} />{/key}
         {:else if inspTab === "entities"}

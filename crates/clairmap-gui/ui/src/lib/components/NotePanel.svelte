@@ -5,7 +5,9 @@
   // 编辑时别人（或另一个窗口）先改了：核心返回 CONFLICT，这里说清楚并给“重新载入”，草稿不悄悄覆盖。
   import { untrack } from "svelte";
 
-  import type { DeleteResult, NoteEditResult, NoteHistory, NoteVersion, NoteVersionInfo } from "../commands";
+  import type { DeleteResult, NoteEditResult, NoteHistory, NoteOrigin, NoteVersion, NoteVersionInfo } from "../commands";
+  import { originSource } from "../doc-notes";
+  import { timeText } from "../format";
   import { t } from "../i18n";
   import { deleteSummary, hlcTime, writeEnding } from "../lifecycle";
   import { available, call, projectArchived, pushNotice, refreshStats, withProject } from "../state.svelte";
@@ -16,12 +18,18 @@
   let {
     note,
     doc,
+    origin,
+    others = 0,
     onEdited,
     onDeleted,
   }: {
     note: string;
     /** 阅读器里正在看的资料：重新载入后当前版本是另一份资料时切过去。 */
     doc: string;
+    /** 同一段正文有几条笔记时：这一条的来源、时间与第几版，编辑框里写明是哪一条。 */
+    origin?: NoteOrigin | undefined;
+    /** 另有几条正文相同的笔记（不受影响）。 */
+    others?: number;
     /** 编辑提交后笔记的当前版本是一份新文档：页面据此切到它。 */
     onEdited: (document: string) => void;
     onDeleted: () => void;
@@ -194,6 +202,11 @@
 
 {#if editing}
   <div class="section-title">{t("note.edit.title")}</div>
+  {#if others > 0}
+    <div class="muted small note-which">
+      {#if origin}{t("note.origin.this")}<SafeText value={originSource(origin)} /> · {timeText(origin.recorded_at)} · {t("note.origin.version", { version: origin.version })}。{/if}{t("note.origin.others", { count: others })}。
+    </div>
+  {/if}
   <textarea class="note-edit" bind:value={editing.text} rows="12" spellcheck="false" aria-label={t("note.edit.title")}></textarea>
   <div class="row">
     <button type="button" class="sm primary" disabled={busy || conflict || editing.text === editing.original} onclick={save}>{t("note.edit.save")}</button>
