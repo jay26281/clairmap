@@ -1320,9 +1320,23 @@ fn limit_label(limit: &str) -> String {
 }
 
 fn counts_line(counts: &BatchCounts) -> String {
+    // `restored` 是 `duplicate` 的一部分：这里显示的重复不含它，几项加起来仍是扫描到的文件数。
+    let restored = if counts.restored > 0 {
+        format!("重新登记 {}、", counts.restored)
+    } else {
+        String::new()
+    };
+    let unknown = if counts.restored_unknown {
+        "（旧版没有记录其中有没有重新登记的）"
+    } else {
+        ""
+    };
     format!(
-        "新增 {}、重复 {}、跳过 {}、失败 {}",
-        counts.imported, counts.duplicate, counts.skipped, counts.failed
+        "新增 {}、{restored}重复 {}{unknown}、跳过 {}、失败 {}",
+        counts.imported,
+        counts.duplicate.saturating_sub(counts.restored),
+        counts.skipped,
+        counts.failed
     )
 }
 
@@ -1359,6 +1373,13 @@ fn item_line(item: &ImportItem) -> String {
                 parts.push(format!("文档 {document}"));
             }
             parts.join("  ")
+        }
+        codes::status::DUPLICATE if item.restored => {
+            let mut text = "以前注销过或只剩历史版本，这次重新登记了".to_string();
+            if let Some(document) = &item.document_id {
+                text.push_str(&format!("  文档 {document}"));
+            }
+            text
         }
         codes::status::DUPLICATE => {
             let mut text = match (&item.duplicate_of, &item.document_id) {
@@ -1455,9 +1476,22 @@ fn import_report(report: &ImportReport) -> String {
             counts.repaired
         ));
     }
-    if counts.duplicate > 0 {
+    if counts.restored > 0 {
         text.push_str(&format!(
-            "重复内容 {}，没有重复存储\n",
+            "重新登记 {} 份：这些资料以前注销过或只剩历史版本，现在又能查到；里面的风险处理完后会重新列出，用 clairmap finding list 查看\n",
+            counts.restored
+        ));
+    }
+    if counts.duplicate > 0 {
+        let label = if counts.restored == 0 {
+            "重复内容"
+        } else if counts.restored == counts.duplicate {
+            "重新登记的内容"
+        } else {
+            "重复与重新登记的内容"
+        };
+        text.push_str(&format!(
+            "{label} {}，没有重复存储\n",
             bytes_text(counts.bytes_dup)
         ));
     }
@@ -1487,16 +1521,17 @@ fn import_report(report: &ImportReport) -> String {
         ));
     }
     let sections = [
-        (codes::status::IMPORTED, "新增"),
-        (codes::status::DUPLICATE, "重复"),
-        (codes::status::SKIPPED, "跳过"),
-        (codes::status::FAILED, "失败"),
+        (codes::status::IMPORTED, false, "新增"),
+        (codes::status::DUPLICATE, true, "重新登记"),
+        (codes::status::DUPLICATE, false, "重复"),
+        (codes::status::SKIPPED, false, "跳过"),
+        (codes::status::FAILED, false, "失败"),
     ];
-    for (status, title) in sections {
+    for (status, restored, title) in sections {
         let members: Vec<&ImportItem> = report
             .items
             .iter()
-            .filter(|item| item.status == status)
+            .filter(|item| item.status == status && item.restored == restored)
             .collect();
         if !members.is_empty() {
             let lines: String = members.iter().map(|item| item_line(item)).collect();
@@ -1510,7 +1545,7 @@ fn import_report(report: &ImportReport) -> String {
     let others: String = report
         .items
         .iter()
-        .filter(|item| !sections.iter().any(|(status, _)| item.status == *status))
+        .filter(|item| !sections.iter().any(|(status, ..)| item.status == *status))
         .map(|item| {
             format!(
                 "  [{}] {}",
@@ -1927,7 +1962,9 @@ fn password_remove(result: &PasswordRemoveResult) -> String {
 fn note_add(result: &NoteAddResult) -> String {
     let mut text = String::new();
     if result.created_note {
-        text.push_str(if result.duplicate.is_some() {
+        text.push_str(if result.restored {
+            "已记下一条笔记（这段内容的资料以前注销过或只剩历史版本，已重新登记；里面的风险处理完后会重新列出，用 clairmap finding list 查看）。\n"
+        } else if result.duplicate.is_some() {
             "已记下一条笔记（这段内容之前已经入库过，没有重复存储，已追加一条出处）。\n"
         } else {
             "已记下一条笔记。\n"

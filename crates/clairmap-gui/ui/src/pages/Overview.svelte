@@ -1,6 +1,7 @@
 <script lang="ts">
   // 概览（gui.md 第 6.3 节）：项目头、待处理摘要、数量、解析健康、最近导入。空项目时是一个大拖放区与“导入…”“记一条”。
   // 数量与待处理来自 project.stats（D136）；抽取的提及数来自 extract.status（G2）；实体、发现、资料构成等到对应模块落地后按能力发现出现。
+  import { batchCountsText } from "../lib/batch-counts";
   import { byValue } from "../lib/value-order";
   import { untrack } from "svelte";
 
@@ -287,7 +288,7 @@
                 <span class="block"><SafeText value={summary.batch.source ?? timeText(summary.batch.created_at)} /></span>
                 <span class="block muted small">{#if summary.batch.source}<SafeText value={timeText(summary.batch.created_at)} /> · {/if}{label("batch.state", summary.batch.state)}</span>
               </span>
-              <span class="muted">{t("overview.batch.counts", { imported: summary.counts.imported, duplicate: summary.counts.duplicate, failed: summary.counts.failed })}</span>
+              <span class="muted">{batchCountsText(summary.counts)}</span>
             </button>
           {/each}
         </section>

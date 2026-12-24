@@ -151,7 +151,7 @@ const IMPORT_ARGS: &[ArgSpec] = &[
     ArgSpec::option(
         "on_duplicate",
         "策略",
-        "内容已在库里时：append 不重复存储与解析、追加一条出处（缺省，可由配置 import.on_duplicate 改），remind 不追加出处、只在报告里提醒",
+        "内容已在库里时：append 不重复存储与解析、追加一条出处（缺省，可由配置 import.on_duplicate 改），remind 不追加出处、只在报告里提醒；两种策略下，以前注销过的内容都会重新登记，报告里写明份数",
     )
     .choices(&["append", "remind"]),
     ArgSpec::flag(
@@ -691,7 +691,12 @@ fn import_next_steps(data: &Value) -> Vec<String> {
                 .to_string(),
         );
     }
-    if count("duplicate") > 0 {
+    // `restored` 是 `duplicate` 的一部分，`--status duplicate` 把两种都列出来。
+    if count("restored") > 0 {
+        steps.push(format!(
+            "clairmap batch show {id} --status duplicate  # 查看重新登记的资料，以及重复的文件与哪个文档相同"
+        ));
+    } else if count("duplicate") > 0 {
         steps.push(format!(
             "clairmap batch show {id} --status duplicate  # 查看重复的文件：与哪个文档相同、首次是什么时候导入的"
         ));
@@ -704,11 +709,11 @@ fn import_next_steps(data: &Value) -> Vec<String> {
                 .to_string(),
         );
     }
-    // `doc list --batch` 列的是“出处在这个批次里出现过”的文档：只有新增了内容，或者重复的内容追加了出处（append）时，
-    // 这个批次才有出处记录；remind 的重复项没有追加出处，只有跳过与失败项的批次也没有，建议它只会得到一个空列表。
+    // `doc list --batch` 列的是“出处在这个批次里出现过”的文档：只有新增或重新登记了内容，或者重复的内容追加了出处（append）时，
+    // 这个批次才有出处记录；remind 真正重复的项没有追加出处，只有跳过与失败项的批次也没有，建议它只会得到一个空列表。
     let appended = data.pointer("/batch/on_duplicate").and_then(Value::as_str) == Some("append")
         && count("duplicate") > 0;
-    if count("imported") > 0 || appended {
+    if count("imported") > 0 || count("restored") > 0 || appended {
         steps.push(format!(
             "clairmap doc list --batch {id}  # 列出这个批次里的文档"
         ));

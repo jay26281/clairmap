@@ -99,6 +99,7 @@ impl RuntimeLog {
                 "batch_id": report.batch.batch_id,
                 "imported": counts.imported,
                 "duplicate": counts.duplicate,
+                "restored": counts.restored,
                 "skipped": counts.skipped,
                 "failed": counts.failed,
             });
