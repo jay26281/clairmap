@@ -1193,10 +1193,6 @@ impl<'g> Models<'g> {
         route::relaxation(config.tier, config.resource_level)
     }
 
-    pub(crate) fn has_project_model(&self) -> bool {
-        route::choose_for_scope(&self.configs, LlmTask::Classify, None, None, false).is_ok()
-    }
-
     fn key(&self, config: &ConfigRow) -> Result<Option<Zeroizing<String>>, LlmError> {
         config::api_key(self.global, config)
     }
@@ -2405,7 +2401,7 @@ fn column_mentions(
                     .fold((0, 0), |(good, total), (_, fits)| {
                         (good + u32::from(*fits), total + 1)
                     });
-                (total >= 2).then(|| good as f32 / total as f32)
+                (total >= 2).then_some(good as f32 / total as f32)
             });
             let start = b.text.len() - b.text.trim_start().len();
             Some(SourceMention {

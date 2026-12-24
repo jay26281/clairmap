@@ -122,7 +122,7 @@ pub(crate) fn summary_due(view: &Query<'_>, global: &Query<'_>) -> Result<bool, 
     }
     Ok(
         !saved(view, &input(view, generation)?)?.is_some_and(|summary| summary.finished())
-            && super::rule_version::verified(global, view)?.is_some(),
+            && super::rule_version::complete(global, view)?.is_some(),
     )
 }
 

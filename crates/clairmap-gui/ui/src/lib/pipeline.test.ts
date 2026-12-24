@@ -13,6 +13,7 @@ import {
   nextBackoff,
   overall,
   overallMessage,
+  reextractText,
   rulesChanged,
   shownSegments,
   shownState,
@@ -110,6 +111,9 @@ describe("后台流水线的换算", () => {
       ],
     };
     expect(overall(changed)).toMatchObject({ active: false, consent: 345 });
+    // 图谱段在等的就是抽取段那些，不重复数。
+    const both = { ...changed, segments: changed.segments.map((row) => (row.segment === "graph" ? { ...row, waiting: [{ condition: "rules_changed" as const, count: 343 }] } : row)) };
+    expect(overall(both).consent).toBe(343);
     expect(rulesChanged(changed)).toBe(343);
     expect(rulesChanged(status)).toBe(0);
     expect(rulesChanged(null)).toBe(0);
@@ -120,6 +124,7 @@ describe("后台流水线的换算", () => {
     expect(waitAction("rules_changed")).toBe("restale");
     expect(waitAction("awaiting_password")).toBe("password");
     expect(waitAction("held")).toBe("held");
+    expect(waitAction("upstream_publication")).toBeNull();
     expect(waitAction("sandbox_unavailable")).toBe("doctor");
     expect(waitAction("llm_disabled")).toBe("llm_settings");
     expect(waitAction("llm_untested")).toBe("llm_settings");
@@ -163,6 +168,38 @@ describe("后台流水线的换算", () => {
     expect(etaParts(30)).toEqual({ unit: "lt_minute", value: 0 });
     expect(etaParts(600)).toEqual({ unit: "minutes", value: 10 });
     expect(etaParts(5400)).toEqual({ unit: "hours", value: 1.5 });
+  });
+});
+
+describe("重抽提示", () => {
+  const person = { id: "clairmap.model-dictionary.person", name: "模型词表（姓名）" };
+
+  it("写明哪份词表变了、多少份在等，做完就没有", () => {
+    expect(reextractText({ rules_changed: 12, missing_model_terms: 2, changed: [person], waiting_risk: 1 })).toBe(
+      "模型词表（姓名）变过，12 份资料要重抽。1 份资料的风险在等它们。还有 2 份没用上模型词表，重抽后可能认出更多。",
+    );
+    expect(reextractText(undefined)).toBe("");
+  });
+
+  it("只是没用上词表时不写规则变过，也不写在等", () => {
+    expect(reextractText({ rules_changed: 0, missing_model_terms: 3, waiting_risk: 0 })).toBe("还有 3 份没用上模型词表，重抽后可能认出更多。");
+  });
+
+  it("找不到是哪一份时写规则", () => {
+    expect(reextractText({ rules_changed: 5, missing_model_terms: 0, waiting_risk: 0 })).toBe("规则变过，5 份资料要重抽。");
+  });
+
+  it("名称只列前三个", () => {
+    const changed = (count: number) => Array.from({ length: count }, (_, n) => ({ id: `example.d${n + 1}` }));
+    const text = (count: number) => reextractText({ rules_changed: 1, missing_model_terms: 0, changed: changed(count), waiting_risk: 0 });
+    expect(text(3)).toBe("example.d1、example.d2、example.d3变过，1 份资料要重抽。");
+    expect(text(5)).toBe("example.d1、example.d2、example.d3等 5 项变过，1 份资料要重抽。");
+  });
+
+  it("词表读不出来时不叫人重抽", () => {
+    expect(reextractText({ rules_changed: 1, missing_model_terms: 3, waiting_risk: 0, dictionary_unreadable: true })).toBe(
+      "规则变过，1 份资料要重抽。模型词表读不出来，现在不能重抽。由更新的程序写入时先升级；确认损坏时整层撤销词表，再重新收集。",
+    );
   });
 });
 

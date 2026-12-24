@@ -1057,7 +1057,7 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
   if (data.yielded && !data.caught_up && !backgroundRisk) {
     return t("findings.run.yielded", { documents: data.documents, pending: data.pending });
   }
-  const done = t("findings.run.done", {
+  const done = t(data.findings_gone > 0 ? "findings.run.done.gone" : "findings.run.done", {
     documents: data.documents,
     new: data.findings_new,
     changed: data.findings_changed,
