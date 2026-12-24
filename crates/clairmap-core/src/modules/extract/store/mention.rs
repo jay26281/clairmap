@@ -1345,4 +1345,25 @@ mod tests {
             })
             .unwrap();
     }
+
+    /// 全项目按类型数提及（`extract status` 用）只读值索引，不逐条回表。
+    // REQ: EXT-001
+    #[test]
+    fn ext_001_project_type_counts_read_only_the_value_index() {
+        use crate::modules::ingest::test_support::TestProject;
+        let p = TestProject::new();
+        let plan = p
+            .session
+            .db
+            .read(|view| {
+                view.query_all(&format!("EXPLAIN QUERY PLAN {TYPE_COUNTS}"), &[], |row| {
+                    row.get_text(3)
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            plan,
+            ["SCAN ext_mention USING COVERING INDEX ext_mention_value"]
+        );
+    }
 }
