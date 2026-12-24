@@ -1218,16 +1218,15 @@ fn llm_007_qa_oversized_answer_drops_the_oldest_history() {
         tool: show(&pair.second),
         cite: vec![NEWER],
     };
-    let narrowed = ReadDeadline::Expired.with(|| {
+    let alone = ReadDeadline::HistoryExpired.with(|| {
         command(
             &pair.engine,
             "qa.ask",
-            json!({"conversation_id":pair.conversation,"question":QUESTION,
-                "about":document(&pair.second)}),
+            json!({"conversation_id":pair.conversation,"question":QUESTION}),
         )
     });
-    assert_eq!(texts(&narrowed), [format!("事实：{NEWER}")]);
-    let carried = dependencies(&pair, &narrowed);
+    assert_eq!(texts(&alone), [format!("事实：{NEWER}")]);
+    let carried = dependencies(&pair, &alone);
     assert!(!carried.contains(&pair.first), "依赖 {carried:?}");
     pair.advice();
     // 连作答也只放得下一轮历史：规划没发出过任何请求。
