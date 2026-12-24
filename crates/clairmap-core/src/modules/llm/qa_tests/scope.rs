@@ -551,7 +551,7 @@ fn llm_007_qa_planning_that_cannot_fit_says_nothing_was_searched() {
         },
     );
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0]["stream"], true);
+    assert!(requests[0].get("tools").is_none());
     assert!(requests[0].to_string().contains(OLDEST));
     assert_eq!(turn["counts"]["tool_attempts"], 0);
     assert_eq!(texts(&turn), [format!("事实：{OLDEST}")]);
@@ -584,7 +584,7 @@ fn llm_007_qa_history_is_kept_for_the_answer_when_dropping_it_cannot_help_planni
     assert_eq!(turn["counts"]["tool_attempts"], 1);
     assert_eq!(requests.len(), 2);
     let answer = &requests[1];
-    assert_eq!(answer["stream"], true);
+    assert!(answer.get("tools").is_none());
     assert!(answer.to_string().contains(OLDEST));
     assert_eq!(texts(&turn), [format!("事实：{NEWER}")]);
     assert_eq!(turn["answer"]["gaps"], json!(["budget_exceeded"]));

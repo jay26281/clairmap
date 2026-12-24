@@ -1296,7 +1296,7 @@ fn llm_007_qa_source_changed_after_preview_prevents_commit() {
 fn llm_007_qa_incomplete_stream_cannot_commit_a_buffered_end_frame() {
     let project = TestProject::new();
     let server = FakeServer::start(|request, _| {
-        if request.body["stream"] != true {
+        if request.body.get("tools").is_some() {
             return no_calls(false);
         }
         let Answer::Raw(mut bytes) = openai_stream(r#"{"type":"end","kind":"insufficient"}"#)
@@ -1330,7 +1330,7 @@ fn ers_005_qa_model_and_receipt_get_notice_when_tool_queries_reassigned_id() {
     let selected_id = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let model_id = selected_id.clone();
     let server = FakeServer::start(move |req, index| {
-        if req.body["stream"] == true {
+        if req.body.get("tools").is_none() {
             answer(false, citation(&req.body, false).as_deref())
         } else if index == 0 {
             let id = model_id.lock().unwrap();
@@ -1387,7 +1387,7 @@ fn ers_005_llm_006_qa_answers_about_people_restored_by_header_rerun() {
     let model_id = selected.clone();
     let server = FakeServer::start(move |req, _| {
         let reference = citation(&req.body, false);
-        if req.body["stream"] == true {
+        if req.body.get("tools").is_none() {
             answer(false, reference.as_deref())
         } else if reference.is_some() {
             no_calls(false)
