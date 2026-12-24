@@ -126,6 +126,14 @@ fn legacy(view: &Query<'_>, doc: &str, values: &[CountedValue]) -> Result<Legacy
     if owners.is_empty() {
         return Ok(output);
     }
+    // 旧版里离开过、这次才回来的，不拿旧结果做底。
+    for owner in &owners {
+        let listed = carry::listed(view, &owner.id, doc)?;
+        let ids = listed.iter().filter_map(|item| item.mention.as_deref());
+        if carry::any_left(view, &ids.collect())? {
+            return Ok(output);
+        }
+    }
     let categories = values
         .iter()
         .map(|value| enum_code(&value.category))
@@ -423,7 +431,7 @@ struct Unnamed {
     /// 类型与原值到（编号，首次计入时刻），越靠后越先用。
     pool: BTreeMap<carry::Value, Vec<(String, Times)>>,
     current: BTreeMap<String, (carry::Value, bool)>,
-    /// 提及编号没变的，直接按编号认。注销后再导入、识别补做都会这样。
+    /// 提及编号没变的，直接按编号认。识别补做会这样。
     same: BTreeMap<String, Times>,
     /// 只留了处数的旧值，凭据与个人信息各一组。读回来那次用完即弃。
     unread: BTreeMap<bool, Vec<(String, Times)>>,
@@ -571,16 +579,25 @@ pub(in crate::modules::rsk) fn count_project(tx: &mut Tx<'_>) -> Result<(), SqlE
     Ok(())
 }
 
-/// 资料注销后名单不再计入。留着墓碑，同一内容再导入时沿用原来的首次计入时刻。
+/// 名单里只留一行墓碑，记着这份资料离开过。不对应任何值。
+const LEFT: &str = "left";
+
+/// 用户让这份资料离开了：名单清空，再回来按新计入算。留一行墓碑，免得又拿旧结果做底。
 pub(in crate::modules::rsk) fn forget_document(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
     let now = tx.hlc_packed();
     let client = tx.client_id().to_owned();
     tx.execute(
-        "UPDATE rsk_counted_value SET deleted=1,updated_by=?2,updated_hlc=?3
-         WHERE document_id=?1 AND deleted=0",
+        "DELETE FROM rsk_counted_value WHERE document_id=?1",
+        &[doc.into()],
+    )?;
+    tx.execute(
+        &format!(
+            "INSERT INTO rsk_counted_value(document_id,category,entity_id,lead_id,created_by,created_hlc,deleted)
+             VALUES (?1,'{LEFT}','','',?2,?3,1)"
+        ),
         &[doc.into(), client.as_str().into(), now.into()],
     )?;
-    Ok(())
+    carry::leave(tx, doc)
 }
 
 /// 汇总类发现在某一时刻之后新计入的处数。其他发现返回空，由证据行判断。

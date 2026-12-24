@@ -250,7 +250,7 @@ pub(crate) fn enqueue_document(
     store::enqueue(tx, "document", document, reason)
 }
 
-/// 资料注销时，与注销同一事务撤下它的计入名单。
+/// 资料注销或随手记改掉时，同一事务里记下它离开过，再回来按新增算。
 pub(crate) fn forget_document(
     tx: &mut crate::infra::db::Tx<'_>,
     document: &str,

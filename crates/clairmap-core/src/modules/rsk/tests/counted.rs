@@ -63,6 +63,7 @@ impl World {
             .db
             .tamper_for_tests(
                 "DELETE FROM rsk_counted_value; UPDATE rsk_finding SET fingerprint='old';
+                 UPDATE rsk_finding_evidence SET last_seen=created_hlc WHERE last_seen<0;
                  UPDATE rsk_finding_evidence SET absent=NULL",
             )
             .unwrap();
@@ -245,7 +246,7 @@ fn grf_007_personal_information_recurs_by_counted_values_in_document_and_project
 }
 
 #[test]
-fn grf_007_document_deleted_and_imported_again_is_not_newly_counted() {
+fn grf_007_document_deleted_and_imported_again_is_newly_counted() {
     let w = World::new();
     let doc = w.add("要注销");
     let six = lines(600, 6);
@@ -273,7 +274,8 @@ fn grf_007_document_deleted_and_imported_again_is_not_newly_counted() {
     parse(&w, &doc, 2, "换编号", &seven);
     w.settle();
     assert_eq!(count(), 6);
-    assert_eq!(w.state(&id), unchanged());
+    assert_eq!(w.state(&id), recurred(6), "用户让它离开过，回来就算复现");
+    w.fix(&id);
     seven.extend(lines(640, 1));
     parse(&w, &doc, 3, "又多一个", &seven);
     w.settle();
@@ -469,7 +471,8 @@ fn grf_008_document_deleted_right_after_upgrade_and_imported_again() {
         let head = if renumbered { "换编号" } else { "正文" };
         parse(&w, &doc, 2, head, &values);
         w.settle();
-        assert_eq!(w.state(&id), unchanged(), "换了编号：{renumbered}");
+        assert_eq!(w.state(&id), recurred(6), "换了编号：{renumbered}");
+        w.fix(&id);
         let mut more = values;
         more.extend(lines(760, 1));
         parse(&w, &doc, 3, "真新增", &more);
@@ -555,7 +558,7 @@ fn grf_008_personal_information_deleted_by_an_old_version_and_imported_after_upg
     w.add("旧版里就注销了的名单");
     parse(&w, &doc, 2, "再导入", &phones);
     w.settle();
-    assert_eq!(w.state(&id), unchanged());
+    assert_eq!(w.state(&id), recurred(70));
 }
 
 #[test]
@@ -788,4 +791,53 @@ fn grf_007_confirming_and_rejecting_values_never_makes_a_fixed_summary_recur() {
             }
         }
     }
+}
+
+#[test]
+fn grf_007_only_the_document_that_left_makes_a_project_summary_recur() {
+    let w = World::new();
+    let phones = |from: u32| -> Vec<String> {
+        (from..from + 70)
+            .map(|n| format!("手机：135{:04}{:04}", 2100 + n * 7, 3101 + n * 13))
+            .collect()
+    };
+    let names = ["留着的名单", "注销再导入的名单"];
+    let docs = names.map(|name| w.add(name));
+    let parse_all = |generation: u32, head: &str| {
+        for (doc, from) in docs.iter().zip([0, 70]) {
+            parse(&w, doc, generation, head, &phones(from));
+        }
+        w.settle();
+    };
+    parse_all(1, "正文");
+    let list = command(
+        &w.engine,
+        "finding.list",
+        json!({"type":["bulk_pii_exposure"]}),
+    );
+    let project = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["subject"]["kind"] == "project")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let own = docs.each_ref().map(|doc| w.id(doc, "bulk_pii_exposure"));
+    let all = [&project, &own[0], &own[1]];
+    all.iter().for_each(|id| w.fix(id));
+    parse_all(2, "只重新解析");
+    for id in all {
+        assert_eq!(w.state(id), unchanged(), "一份都没注销");
+    }
+    w.delete(&docs[1]);
+    w.settle();
+    assert_eq!(w.state(&project), unchanged(), "只少不多");
+    assert_eq!(w.add(names[1]), docs[1]);
+    parse(&w, &docs[1], 3, "再导入", &phones(70));
+    w.settle();
+    assert_eq!(w.state(&project), recurred(70));
+    assert_eq!(w.state(&own[0]), unchanged(), "没离开过的那份不变");
+    assert_eq!(w.state(&own[1]), recurred(70));
 }

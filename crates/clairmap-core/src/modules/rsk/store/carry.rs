@@ -18,6 +18,9 @@ use crate::modules::{extract, graph, ingest, parse, resolve};
 /// `last_seen` 为此值的证据行已由新编号接替，它的首次出现时间已经移交。
 const SUCCEEDED: i64 = 0;
 
+/// `last_seen` 为此值的证据行，它的资料被用户注销或改掉过。原编号回来仍沿用原来的时间，但不拿来抵新编号。
+const LEFT: i64 = -1;
+
 struct Row {
     finding: String,
     key: String,
@@ -279,7 +282,7 @@ fn renumbered(facts: &Facts, evidence: &FindingEvidence, gone: i64) -> bool {
 /// 上次计算时就已经不在的旧证据，这次能不能按处数配。
 ///
 /// 中间少读过的只认位置，认不出就算新增。例外是整类内容当时还没处理：模型还没重跑，
-/// 或撤下时已记下这份资料注销了、识别关着还没补做。那不是少读，补上后照常配。
+/// 或撤下时已记下识别关着还没补做。那不是少读，补上后照常配。
 /// 模型的结果先失效、风险结果先撤下它，重跑时才退役；先退役、后撤下的不是在等重跑。
 fn returns_by_count(facts: &Facts, evidence: &FindingEvidence, row: &Row) -> bool {
     let EvidenceRef::Mention { .. } = &evidence.reference else {
@@ -377,15 +380,45 @@ fn withdrawn(
         })
         .collect();
     let mut output = resolve::withdrawn_mentions(view, &places)?;
-    // 撤销表头列也是用户撤下，和拆出、另选解释一样不拿来抵。
-    output.extend(
-        facts
-            .mentions
-            .iter()
-            .filter(|(_, item)| item.revoked)
-            .map(|(id, _)| id.clone()),
-    );
+    // 撤销表头列、注销资料、改掉随手记也是用户撤下，和拆出、另选解释一样不拿来抵。
+    for (id, item) in &facts.mentions {
+        if item.revoked || left(view, item)? {
+            output.insert(id.clone());
+        }
+    }
     Ok(output)
+}
+
+/// 提及是不是随资料离开而退役的。新版在离开那一刻已给证据行做了记号，这里认旧版留下的。
+fn left(view: &Query<'_>, item: &extract::EvidenceMention) -> Result<bool, SqlError> {
+    item.retired_at.map_or(Ok(false), |at| {
+        ingest::origin_retired_at(view, &item.document_id, at)
+    })
+}
+
+/// 这些提及里有没有随资料离开而退役的。
+pub(super) fn any_left(view: &Query<'_>, ids: &BTreeSet<&str>) -> Result<bool, SqlError> {
+    for item in extract::evidence_mentions(view, ids)?.values() {
+        if left(view, item)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 用户让这份资料离开了：它的证据不再拿来抵以后的新编号。须与离开同一事务。
+pub(super) fn leave(tx: &mut crate::infra::db::Tx<'_>, doc: &str) -> Result<(), SqlError> {
+    for index in ["document", "retired"] {
+        let deleted = i64::from(index == "retired");
+        tx.execute(
+            &format!(
+                "UPDATE rsk_finding_evidence INDEXED BY rsk_finding_evidence_{index}
+                 SET last_seen={LEFT} WHERE document_id=?1 AND deleted={deleted} AND last_seen>0"
+            ),
+            &[doc.into()],
+        )?;
+    }
+    Ok(())
 }
 
 fn is_withdrawn(set: &BTreeSet<String>, evidence: &FindingEvidence) -> bool {
@@ -440,6 +473,7 @@ fn recover(view: &Query<'_>, finding: &str, rows: &mut [Row]) -> Result<(), SqlE
                 new_rows.push(i);
             } else if rows[i].gone == Some(step)
                 && rows[i].last != SUCCEEDED
+                && rows[i].last != LEFT
                 && !is_withdrawn(&withdrawn, evidence)
                 && renumbered(&facts, evidence, step)
             {
@@ -487,9 +521,8 @@ fn recover(view: &Query<'_>, finding: &str, rows: &mut [Row]) -> Result<(), SqlE
     Ok(())
 }
 
-/// 旧版撤下的一处，当时这类内容是不是整个没有。只认库里留着的痕迹，看不出的按普通撤下算。
-///
-/// 注销资料时提及与出处在同一事务里打墓碑；识别关着的那一代，解析结果的摘要行还在。
+/// 旧版撤下的一处，当时是不是识别关着还没补做。那一代解析结果的摘要行还在，看不出的按普通撤下算。
+/// 之后资料又被注销过的，算用户让它离开过，不在此列。
 fn was_absent(view: &Query<'_>, facts: &Facts, row: &Row) -> Result<bool, SqlError> {
     let evidence = decode::<FindingEvidence>(&row.payload)?;
     let (Some(item), Some(gone)) = (facts.mention(&evidence), row.gone) else {
@@ -499,13 +532,13 @@ fn was_absent(view: &Query<'_>, facts: &Facts, row: &Row) -> Result<bool, SqlErr
     let Some(at) = item.retired_at.filter(|at| *at <= gone) else {
         return Ok(false);
     };
-    Ok(ingest::origin_retired_at(view, &item.document_id, at)?
-        || evidence.origin == Some(TextOrigin::Ocr)
-            && parse::ocr_skipped_at(view, &item.document_id, at)?)
+    Ok(evidence.origin == Some(TextOrigin::Ocr)
+        && parse::ocr_skipped_at(view, &item.document_id, at)?
+        && !ingest::origin_retired_since(view, &item.document_id, at)?)
 }
 
 /// 旧版写的行在这条发现头一次被改写或撤下之前认回，只做一次：时间改回去，撤下的再记清当时
-/// 是不是整类内容都没有。发现早已撤下、升级后才再出现的也走这里。返回有没有旧版的行。
+/// 是不是识别关着。发现早已撤下、升级后才再出现的也走这里。返回有没有旧版的行。
 pub(super) fn restore(tx: &mut crate::infra::db::Tx<'_>, id: &str) -> Result<bool, SqlError> {
     if tx.query_view().query_i64(
         "SELECT EXISTS(SELECT 1 FROM rsk_finding_evidence WHERE finding_id=?1 AND absent IS NULL)
@@ -600,6 +633,7 @@ pub(super) fn plan(
     let mut pool: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         if row.last == SUCCEEDED
+            || row.last == LEFT
             || !sources.contains(&row.finding)
             || latest[&(row.finding.as_str(), row.document.as_deref())] != row.last
         {
@@ -823,30 +857,27 @@ pub(in crate::modules::rsk) fn mark_absent(
         .chain(touched.iter().map(String::as_str))
         .collect::<BTreeSet<_>>()
     {
-        let (deleted, skipped, empty, model_waits) = {
+        let (skipped, empty, model_waits) = {
             let view = tx.query_view();
             (
-                ingest::document_visibility(&view, doc)?
-                    != Some(ingest::DocumentVisibility::Current),
                 parse::ocr_skipped(&view, doc)?,
                 !extract::document_has_mentions(&view, doc)?,
                 !extract::model_ran(&view, doc)?,
             )
         };
-        // 再导入后还没抽取完、模型还没重跑的，仍算不在；别的资料还没轮到算，只记这次刚撤下的。
+        // 补做识别后还没抽取完、模型还没重跑的，仍算不在；别的资料还没轮到算，只记这次刚撤下的。
         // 旧版留下的空值不动，等它所在的发现再出现时由 restore 认。
         tx.execute(
             "UPDATE rsk_finding_evidence AS e SET absent=n.value FROM (
-               SELECT finding_id,reference_key,CASE WHEN ?3 OR (?4 AND json_extract(payload,'$.origin')='ocr')
-                 OR (absent=1 AND (?5 OR (?7 AND json_extract(payload,'$.source')='model'))) THEN 1 ELSE 0 END AS value
+               SELECT finding_id,reference_key,CASE WHEN (?3 AND json_extract(payload,'$.origin')='ocr')
+                 OR (absent=1 AND (?4 OR (?6 AND json_extract(payload,'$.source')='model'))) THEN 1 ELSE 0 END AS value
                FROM rsk_finding_evidence INDEXED BY rsk_finding_evidence_retired
-               WHERE document_id=?1 AND deleted=1 AND last_seen<>0 AND (?6 OR updated_hlc=?2)) n
+               WHERE document_id=?1 AND deleted=1 AND last_seen>0 AND (?5 OR updated_hlc=?2)) n
              WHERE e.finding_id=n.finding_id AND e.reference_key=n.reference_key
                AND e.absent IS NOT n.value AND (e.absent=1 OR e.updated_hlc=?2)",
             &[
                 doc.into(),
                 now.into(),
-                deleted.into(),
                 skipped.into(),
                 empty.into(),
                 docs.contains(doc).into(),
@@ -868,7 +899,7 @@ pub(super) struct Listed {
 pub(super) fn listed(view: &Query<'_>, id: &str, doc: &str) -> Result<Vec<Listed>, SqlError> {
     let mut rows = document_rows(view, id, doc)?;
     recover(view, id, &mut rows)?;
-    // 上次计算时整份都不在（注销过，或那次没读出来）的，拿最后计入的那一批做底。
+    // 上次计算时整份都不在的，拿最后计入的那一批做底。
     if rows.iter().any(|row| row.gone.is_none()) {
         rows.retain(|row| row.gone.is_none());
     } else {

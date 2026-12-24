@@ -85,6 +85,19 @@ pub(crate) fn origin_retired_at(
     )? != 0)
 }
 
+/// 这一时刻起，这份资料有没有出处被撤下过。
+pub(crate) fn origin_retired_since(
+    view: &Query<'_>,
+    document: &str,
+    at: i64,
+) -> Result<bool, SqlError> {
+    Ok(view.query_i64(
+        "SELECT EXISTS(SELECT 1 FROM ing_provenance
+           WHERE document_id=?1 AND deleted=1 AND updated_hlc>=?2)",
+        &[document.into(), at.into()],
+    )? != 0)
+}
+
 /// 问答引用边界只接受当前资料的 epoch。还须核项目、所用出处/版本、有效解析代及提及修订；
 /// `doc locate` 的相应选择器复核这些字段，不得用显式 `note show --version` 的历史窗口作活上下文。
 pub(super) fn current_epoch(

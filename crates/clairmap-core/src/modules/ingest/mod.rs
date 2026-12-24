@@ -75,6 +75,7 @@ pub(crate) use deletion::{
 pub(crate) use lifecycle::visibility_fixture;
 pub(crate) use lifecycle::{
     DocumentVisibility, document_visibility, legacy_model_revision_documents, origin_retired_at,
+    origin_retired_since,
 };
 pub(crate) use search_facts::*;
 #[cfg(test)]

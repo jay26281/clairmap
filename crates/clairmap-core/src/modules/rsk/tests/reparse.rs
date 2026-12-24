@@ -445,45 +445,101 @@ fn grf_008_occurrence_withdrawn_after_renumbering_still_leaves_the_new_one_new()
 }
 
 #[test]
-fn grf_008_document_deleted_and_imported_again_keeps_the_disposition() {
-    let w = World::new();
-    let text = secret(8);
-    let doc = w.add("注销后又导入");
-    w.parse(&doc, 1, &[&text, "中间一段", &text]);
-    w.settle();
-    let id = w.id(&doc, "plaintext_credential");
-    w.fix(&id);
-    w.delete(&doc);
-    w.settle();
-    assert_eq!(w.add("注销后又导入"), doc);
-    // 再导入时解析器已换版，编号整批不同。
-    w.parse(&doc, 2, &["换编号", &text, "中间一段", &text]);
-    w.settle();
-    assert_eq!(w.rows(&id).len(), 2);
-    assert_eq!(w.state(&id), unchanged());
+fn grf_008_document_deleted_and_imported_again_recurs_when_renumbered() {
+    // 用户让内容离开过，回来就算复现，中间重没重算都一样。编号没变的目前仍沿用原来的时间。
+    for (settled_between, renumbered) in
+        [(true, true), (false, true), (true, false), (false, false)]
+    {
+        let w = World::new();
+        let text = secret(8);
+        let doc = w.add("注销后又导入");
+        w.parse(&doc, 1, &["甲", &text, "中间一段", &text]);
+        w.settle();
+        let id = w.id(&doc, "plaintext_credential");
+        w.fix(&id);
+        let history = w.show(&id)["decisions"].clone();
+        w.delete(&doc);
+        if settled_between {
+            w.settle();
+        }
+        assert_eq!(w.add("注销后又导入"), doc);
+        let head = if renumbered { "换编号" } else { "甲" };
+        w.parse(&doc, 2, &[head, &text, "中间一段", &text]);
+        w.settle();
+        assert_eq!(w.rows(&id).len(), 2);
+        let expected = if renumbered { recurred(2) } else { unchanged() };
+        let context = format!("中间算过：{settled_between}，换了编号：{renumbered}");
+        assert_eq!(w.state(&id), expected, "{context}");
+        assert_eq!(w.show(&id)["decisions"], history, "处置的历史还在");
+        // 看过再标，之后只重新解析的照旧不变；少读过又读回来的仍只认位置。
+        w.fix(&id);
+        w.parse(&doc, 3, &["又换编号", &text, "中间一段", &text]);
+        w.settle();
+        assert_eq!(w.state(&id), unchanged(), "{context}");
+        w.parse(&doc, 4, &["少读", &text]);
+        w.settle();
+        w.parse(&doc, 5, &["读全", &text, "中间一段", &text]);
+        w.settle();
+        assert_eq!(w.state(&id), recurred(1), "{context}");
+    }
 }
 
 #[test]
-fn grf_008_document_imported_again_is_strict_about_later_misses() {
+fn grf_008_note_edited_away_and_back_recurs_when_renumbered() {
     let w = World::new();
-    let text = secret(9);
-    let doc = w.add("注销过一次，后来又少读");
-    w.parse(&doc, 1, &[&text, "中间一段", &text]);
+    let text = secret(29);
+    let doc = w.add("改掉又贴回");
+    w.parse(&doc, 1, &["甲", &text]);
     w.settle();
     let id = w.id(&doc, "plaintext_credential");
     w.fix(&id);
-    w.delete(&doc);
+    let note = w.notes.borrow()[&doc].clone();
+    for (body, back) in [("先改成别的", false), ("改掉又贴回", true)] {
+        let shown = command(&w.engine, "note.show", json!({"note":note}));
+        let version = shown["version"]["version_id"].clone();
+        let edited = command(
+            &w.engine,
+            "note.edit",
+            json!({"note":note,"base_version":version,"text":body,"no_parse":true}),
+        );
+        assert_eq!(edited["document_id"] == json!(doc), back);
+        if !back {
+            w.settle();
+            assert_eq!(w.rows(&id).len(), 0);
+        }
+    }
+    w.parse(&doc, 2, &["换编号", &text]);
     w.settle();
-    w.add("注销过一次，后来又少读");
-    w.parse(&doc, 2, &["换编号", &text, "中间一段", &text]);
-    w.settle();
-    assert_eq!(w.state(&id), unchanged());
-    // 注销那次已经接回，之后的少读照常只认位置。
-    w.parse(&doc, 3, &["少读", &text]);
-    w.settle();
-    w.parse(&doc, 4, &["读全", &text, "中间一段", &text]);
-    w.settle();
+    assert_eq!(w.rows(&id).len(), 1);
     assert_eq!(w.state(&id), recurred(1));
+}
+
+#[test]
+fn grf_008_scan_deleted_while_recognition_was_skipped_recurs_when_it_returns() {
+    // 识别关着，用户又注销了，再导入：按用户让它离开过算。旧版里这样做过的也一样。
+    for old_version in [false, true] {
+        let w = World::new();
+        let text = secret(30);
+        let doc = w.add("关着识别又注销");
+        w.parse(&doc, 1, &["第一页", &text]);
+        w.settle();
+        let id = w.id(&doc, "plaintext_credential");
+        w.fix(&id);
+        w.tamper("UPDATE rsk_finding_evidence SET payload=json_set(payload,'$.origin','ocr')");
+        w.parse(&doc, 2, &["别的页照常有字"]);
+        // xtask-allow(R1): 只在测试里造“识别关着”的状态，夹具没有写质量标记的入口。
+        w.tamper("UPDATE prs_result SET quality='[\"ocr_skipped\"]' WHERE state='current'");
+        w.settle();
+        w.delete(&doc);
+        w.settle();
+        if old_version {
+            w.as_left_by_old_version();
+        }
+        w.add("关着识别又注销");
+        w.parse(&doc, 3, &["第五页", &text]);
+        w.settle();
+        assert_eq!(w.state(&id), recurred(1), "旧版做的：{old_version}");
+    }
 }
 
 #[test]
@@ -574,7 +630,7 @@ impl World {
     /// 改写成旧版留下的样子：换编号当成新增写入，规则指纹也是旧的。
     fn as_left_by_old_version(&self) {
         for sql in [
-            "UPDATE rsk_finding_evidence SET last_seen=created_hlc WHERE last_seen=0",
+            "UPDATE rsk_finding_evidence SET last_seen=created_hlc WHERE last_seen<=0",
             "UPDATE rsk_finding_evidence AS e SET created_hlc=last_seen WHERE deleted=0 AND EXISTS(
                SELECT 1 FROM rsk_finding_evidence o WHERE o.finding_id=e.finding_id
                  AND o.deleted=1 AND o.updated_hlc=e.last_seen)",
@@ -817,7 +873,7 @@ fn grf_008_skipped_recognition_returns_after_another_document_was_calculated() {
 }
 
 #[test]
-fn grf_008_document_deleted_right_after_upgrade_is_recovered_first() {
+fn grf_008_document_deleted_right_after_upgrade_recurs_when_it_returns() {
     let w = World::new();
     let text = secret(20);
     let doc = w.add("旧版错成复现，升级后先注销");
@@ -834,7 +890,7 @@ fn grf_008_document_deleted_right_after_upgrade_is_recovered_first() {
     w.add("旧版错成复现，升级后先注销");
     w.parse(&doc, 3, &["再导入", &text]);
     w.settle();
-    assert_eq!(w.state(&id), unchanged());
+    assert_eq!(w.state(&id), recurred(1));
 }
 
 #[test]
@@ -979,7 +1035,7 @@ impl World {
             "UPDATE rsk_finding_evidence AS e SET created_hlc=(SELECT max(o.updated_hlc)
                FROM rsk_finding_evidence o WHERE o.finding_id=e.finding_id AND o.last_seen=0)
              WHERE last_seen<>0;
-             UPDATE rsk_finding_evidence SET last_seen=created_hlc WHERE last_seen=0;
+             UPDATE rsk_finding_evidence SET last_seen=created_hlc WHERE last_seen<=0;
              UPDATE rsk_finding_evidence SET absent=NULL;
              UPDATE rsk_finding SET fingerprint='old'",
         );
@@ -1078,7 +1134,7 @@ fn grf_008_revoked_header_column_never_lends_its_time_to_a_new_one() {
 
 #[test]
 fn grf_008_document_deleted_by_an_old_version_and_imported_after_upgrade() {
-    // 旧版里已处置再注销；旧版先错成“复现”再注销。升级后再导入，编号全换。
+    // 旧版里已处置再注销；旧版先错成“复现”再注销。升级后再导入，编号全换，都算复现。
     for wrong in [false, true] {
         let w = World::new();
         let text = secret(22);
@@ -1102,7 +1158,8 @@ fn grf_008_document_deleted_by_an_old_version_and_imported_after_upgrade() {
         w.parse(&doc, 3, &["再导入", &text]);
         w.settle();
         assert_eq!(w.rows(&id).len(), 1);
-        assert_eq!(w.state(&id), unchanged(), "旧版错成复现：{wrong}");
+        assert_eq!(w.state(&id), recurred(1), "旧版错成复现：{wrong}");
+        w.fix(&id);
         w.parse(&doc, 4, &["再导入", &text, "真新增", &text]);
         w.settle();
         assert_eq!(w.state(&id), recurred(1), "旧版错成复现：{wrong}");
