@@ -463,7 +463,8 @@ fn job_line(job: &LlmJobView) -> String {
     if let Some(eta) = job.eta_seconds {
         text.push_str(&format!("  约 {}", duration_text(eta)));
     }
-    if let Some(error) = &job.error {
+    // 有逐块的说明时不再写类别代码。
+    if let Some(error) = job.error.as_ref().filter(|_| job.gaps.is_none()) {
         text.push_str(&format!("  原因 {}", safe_display(error)));
     }
     text.push('\n');
@@ -544,16 +545,17 @@ fn rerun(document: &str, task: LlmTask) -> String {
 }
 
 /// 模型服务用不了而停下：为什么，怎么接着跑。
-fn stopped(stop: &LlmStopped, remaining: bool) -> String {
+/// `listed` 是停下时正在做的那份上面已经列过、给过重跑的命令。
+fn stopped(stop: &LlmStopped, remaining: bool, listed: bool) -> String {
     let mut text = safe_display(&stop.message);
-    text.push_str("确认模型能用后，");
     if remaining {
-        text.push_str("运行 clairmap llm queue-resume 接着跑；");
+        text.push_str("确认模型能用后，运行 clairmap llm queue-resume 接着跑。");
     }
-    text.push_str(&format!(
-        "停下时正在做的那份不在队列里，要另外重跑：{}\n",
-        rerun(&stop.document_id, stop.task)
-    ));
+    text.push_str("停下时正在做的那份不在队列里，要另外重跑");
+    if !listed {
+        text.push_str(&format!("：{}", rerun(&stop.document_id, stop.task)));
+    }
+    text.push_str("。\n");
     text
 }
 
@@ -655,7 +657,11 @@ pub(super) fn run_report(report: &LlmRunReport) -> String {
         text.push_str("预算不足以启动下一项任务；下次用 llm run --all --budget 继续。\n");
     }
     if let Some(stop) = &report.stopped {
-        text.push_str(&stopped(stop, report.remaining > 0));
+        let listed = report
+            .results
+            .iter()
+            .any(|result| result.job.document_id == stop.document_id && result.job.gaps.is_some());
+        text.push_str(&stopped(stop, report.remaining > 0, listed));
     } else if report.remaining > 0 {
         text.push_str(&format!(
             "队列里还有 {} 个任务{}{}。\n",
@@ -697,7 +703,7 @@ pub(super) fn queue_report(report: &LlmQueueReport) -> String {
         text.push_str(&format!("预计还要 {}\n", duration_text(eta)));
     }
     if let Some(stop) = &report.stopped {
-        text.push_str(&stopped(stop, !report.jobs.is_empty()));
+        text.push_str(&stopped(stop, !report.jobs.is_empty(), false));
     }
     text
 }
