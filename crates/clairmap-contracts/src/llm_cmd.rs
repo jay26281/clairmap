@@ -850,44 +850,6 @@ pub(crate) fn contracts() -> Vec<crate::Contract> {
     ]
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn llm_001_wire_names() {
-        assert_eq!(
-            serde_json::to_value(LlmKind::SelfHosted).unwrap(),
-            serde_json::json!("self-hosted")
-        );
-        assert_eq!(
-            serde_json::to_value(LlmProtocol::Openai).unwrap(),
-            serde_json::json!("openai")
-        );
-        assert_eq!(
-            serde_json::to_value(StructuredMode::ToolSchema).unwrap(),
-            serde_json::json!("tool_schema")
-        );
-        for task in LlmTask::ALL {
-            assert_eq!(
-                serde_json::to_value(task).unwrap(),
-                serde_json::json!(task.as_str())
-            );
-            assert!(task.min_tier() >= 1 && task.min_tier() <= TIER_MAX);
-        }
-    }
-
-    #[test]
-    fn llm_001_add_params_have_no_secret_field() {
-        // API Key 不经参数类型（红线 8）：未知字段一律拒绝。
-        let error = serde_json::from_value::<LlmConfigAddParams>(serde_json::json!({
-            "name": "a", "protocol": "openai", "base_url": "http://127.0.0.1:1/v1",
-            "model": "m", "api_key": "sk-test"
-        }));
-        assert!(error.is_err());
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // llm candidates
 // ---------------------------------------------------------------------------------------------
@@ -1201,4 +1163,42 @@ pub struct LlmTemplateSaveResult {
     /// 本次按用户选择加回的列。
     #[serde(default)]
     pub restored_columns: Vec<LlmTemplateColumn>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llm_001_wire_names() {
+        assert_eq!(
+            serde_json::to_value(LlmKind::SelfHosted).unwrap(),
+            serde_json::json!("self-hosted")
+        );
+        assert_eq!(
+            serde_json::to_value(LlmProtocol::Openai).unwrap(),
+            serde_json::json!("openai")
+        );
+        assert_eq!(
+            serde_json::to_value(StructuredMode::ToolSchema).unwrap(),
+            serde_json::json!("tool_schema")
+        );
+        for task in LlmTask::ALL {
+            assert_eq!(
+                serde_json::to_value(task).unwrap(),
+                serde_json::json!(task.as_str())
+            );
+            assert!(task.min_tier() >= 1 && task.min_tier() <= TIER_MAX);
+        }
+    }
+
+    #[test]
+    fn llm_001_add_params_have_no_secret_field() {
+        // API Key 不经参数类型（红线 8）：未知字段一律拒绝。
+        let error = serde_json::from_value::<LlmConfigAddParams>(serde_json::json!({
+            "name": "a", "protocol": "openai", "base_url": "http://127.0.0.1:1/v1",
+            "model": "m", "api_key": "sk-test"
+        }));
+        assert!(error.is_err());
+    }
 }

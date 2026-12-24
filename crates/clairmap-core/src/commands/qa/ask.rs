@@ -521,7 +521,10 @@ pub(super) fn run(
         engine.push_advice(
             CommandAdvice::new(
                 "qa.history_retired",
-                format!("较早的问答里有 {} 轮因资料已注销没带上。", prompts.retired),
+                format!(
+                    "最近的问答里有 {} 轮，因用到的资料已注销没带上。",
+                    prompts.retired
+                ),
             )
             .with_param("turns", prompts.retired),
         );
@@ -1025,7 +1028,7 @@ impl PromptHistory {
         let mut seen = BTreeMap::new();
         // 单元测试可按线程放开问答读库的期限（见 `test_support::ReadDeadline`），轮次之间的检查一并跟随。
         #[cfg(test)]
-        let turn_deadline = crate::test_support::read_deadline(history_deadline);
+        let turn_deadline = crate::test_support::history_deadline(history_deadline);
         #[cfg(not(test))]
         let turn_deadline = Some(history_deadline);
         for id in ids.iter().take(8) {

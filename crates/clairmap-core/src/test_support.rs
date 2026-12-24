@@ -169,6 +169,8 @@ impl TurnElapsed {
 pub(crate) enum ReadDeadline {
     Unbounded,
     Expired,
+    /// 只让追问读历史的期限已过，别的读取不设期限。
+    HistoryExpired,
 }
 
 #[cfg(test)]
@@ -191,11 +193,20 @@ impl ReadDeadline {
     }
 }
 
+/// 追问读历史用的期限。
+#[cfg(test)]
+pub(crate) fn history_deadline(deadline: std::time::Instant) -> Option<std::time::Instant> {
+    match READ_DEADLINE.get() {
+        Some(ReadDeadline::HistoryExpired) => Some(std::time::Instant::now()),
+        _ => read_deadline(deadline),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn read_deadline(deadline: std::time::Instant) -> Option<std::time::Instant> {
     match READ_DEADLINE.get() {
         None => Some(deadline),
-        Some(ReadDeadline::Unbounded) => None,
+        Some(ReadDeadline::Unbounded | ReadDeadline::HistoryExpired) => None,
         Some(ReadDeadline::Expired) => Some(std::time::Instant::now()),
     }
 }

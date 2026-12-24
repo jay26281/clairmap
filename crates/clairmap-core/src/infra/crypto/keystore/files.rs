@@ -236,25 +236,6 @@ fn remove_temp(temp: &Path) -> io::Result<()> {
     }
 }
 
-/// 测试挂钩：让当前线程下一次删除发布用的临时名失败（文件留在原处）。
-#[cfg(test)]
-pub(crate) mod test_hooks {
-    use std::cell::Cell;
-
-    thread_local! {
-        static FAIL_TEMP_REMOVAL: Cell<bool> = const { Cell::new(false) };
-    }
-
-    /// 下一次删除临时名时“失败”，文件留在原处。
-    pub(crate) fn fail_next_temp_removal() {
-        FAIL_TEMP_REMOVAL.with(|flag| flag.set(true));
-    }
-
-    pub(super) fn take_temp_removal_failure() -> bool {
-        FAIL_TEMP_REMOVAL.with(Cell::take)
-    }
-}
-
 /// 硬链接的结果转成发布的结果（见 [`publish_staged`]）。
 fn finish_publish(
     outcome: io::Result<()>,
@@ -421,6 +402,25 @@ pub(super) fn parse_key_json<T: DeserializeOwned>(
     }
 
     serde_json::from_slice(bytes).map_err(|_| KeyError::format(path, "字段缺失、多余或取值不合法"))
+}
+
+/// 测试挂钩：让当前线程下一次删除发布用的临时名失败（文件留在原处）。
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        static FAIL_TEMP_REMOVAL: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// 下一次删除临时名时“失败”，文件留在原处。
+    pub(crate) fn fail_next_temp_removal() {
+        FAIL_TEMP_REMOVAL.with(|flag| flag.set(true));
+    }
+
+    pub(super) fn take_temp_removal_failure() -> bool {
+        FAIL_TEMP_REMOVAL.with(Cell::take)
+    }
 }
 
 #[cfg(test)]
