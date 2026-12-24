@@ -25,7 +25,7 @@ pub(super) struct World {
     pub(super) session: project::ProjectSession,
     /// 资料编号到笔记编号，注销时用。
     notes: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
-    _env: Env,
+    env: Env,
 }
 
 /// 运行时拼出口令，仓库里不留像真口令的字面量。
@@ -45,7 +45,7 @@ impl World {
             engine,
             session,
             notes: Default::default(),
-            _env: env,
+            env,
         }
     }
 
@@ -60,6 +60,28 @@ impl World {
             .borrow_mut()
             .insert(text("document_id"), text("note_id"));
         text("document_id")
+    }
+
+    /// 导入一个文件，返回资料编号。
+    fn import(&self, name: &str, content: &[u8]) -> String {
+        let path = self.env.root().join(name);
+        std::fs::write(&path, content).unwrap();
+        let args = json!({"paths":[path],"no_parse":true,"on_duplicate":"append"});
+        let batch = command(&self.engine, "import", args)["batch"]["batch_id"].clone();
+        let shown = command(&self.engine, "batch.show", json!({"batch":batch}));
+        shown["items"][0]["document_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// 撤下资料的全部文件出处；同内容的随手记不动。
+    fn delete_file(&self, doc: &str) {
+        command(
+            &self.engine,
+            "doc.delete",
+            json!({"document":doc,"yes":true}),
+        );
     }
 
     /// 换一代解析结果。块编号由全文摘要算出，正文多一段就全部换编号。
@@ -512,6 +534,85 @@ fn grf_008_note_edited_away_and_back_recurs_when_renumbered() {
     w.settle();
     assert_eq!(w.rows(&id).len(), 1);
     assert_eq!(w.state(&id), recurred(1));
+}
+
+#[test]
+fn grf_008_losing_one_of_two_origins_keeps_every_disposition() {
+    // 同一份内容既有文件又有随手记，只撤下其中一个，不算离开。
+    for note_leaves in [true, false] {
+        let w = World::new();
+        // 口令各不相同，免得四份并成一条发现。
+        let text = |n: usize| format!("username=origin-{n}\n{}", secret(40 + n as u32));
+        let docs = [0, 1, 2, 3].map(|n| {
+            let name = format!("两个出处{n}");
+            let doc = w.add(&name);
+            assert_eq!(w.import(&format!("{name}.txt"), name.as_bytes()), doc);
+            w.parse(&doc, 1, &["甲", &text(n)]);
+            doc
+        });
+        w.settle();
+        let ids = docs.each_ref().map(|doc| w.id(doc, "plaintext_credential"));
+        for (id, (action, reason)) in ids.iter().zip(DECISIONS) {
+            w.decide(id, action, reason);
+        }
+        let states = || ids.each_ref().map(|id| w.state(id));
+        let before = states();
+        let histories = ids.each_ref().map(|id| w.show(id)["decisions"].clone());
+        for doc in &docs {
+            if note_leaves {
+                w.delete(doc);
+            } else {
+                w.delete_file(doc);
+            }
+        }
+        w.settle();
+        assert_eq!(states(), before, "撤下的是随手记：{note_leaves}");
+        for (n, doc) in docs.iter().enumerate() {
+            w.parse(doc, 2, &["换编号", &text(n)]);
+        }
+        w.settle();
+        assert_eq!(states(), before, "换了编号，撤下的是随手记：{note_leaves}");
+        for (id, history) in ids.iter().zip(&histories) {
+            assert_eq!(&w.show(id)["decisions"], history);
+        }
+    }
+}
+
+#[test]
+fn grf_008_archive_deleted_and_imported_again_treats_members_like_single_files() {
+    use crate::modules::ingest::test_support::expand_member;
+    for (renumbered, elsewhere) in [(true, false), (false, false), (true, true)] {
+        let w = World::new();
+        let text = secret(32);
+        let archive = ("资料.zip", b"synthetic archive".as_slice());
+        let body = "压缩包里的配置".as_bytes();
+        let outer = w.import(archive.0, archive.1);
+        let doc = expand_member(&w.session, &outer, "目录/配置.txt", body);
+        if elsewhere {
+            assert_eq!(w.import("另外一份.txt", body), doc);
+        }
+        w.parse(&doc, 1, &["甲", &text]);
+        w.settle();
+        let id = w.id(&doc, "plaintext_credential");
+        w.fix(&id);
+        w.delete_file(&outer);
+        w.settle();
+        assert_eq!(w.rows(&id).len(), usize::from(elsewhere));
+        assert_eq!(w.import(archive.0, archive.1), outer);
+        assert_eq!(
+            expand_member(&w.session, &outer, "目录/配置.txt", body),
+            doc
+        );
+        w.parse(&doc, 2, &[if renumbered { "换编号" } else { "甲" }, &text]);
+        w.settle();
+        assert_eq!(w.rows(&id).len(), 1);
+        let left = renumbered && !elsewhere;
+        assert_eq!(
+            w.state(&id),
+            if left { recurred(1) } else { unchanged() },
+            "换了编号：{renumbered}，另有出处：{elsewhere}"
+        );
+    }
 }
 
 #[test]
