@@ -129,11 +129,13 @@ fn fnd_001_images_without_ocr_are_counted_apart_from_unanalyzed_documents() {
             OpSpec::new(AuditAction::Parse, fixture.session.via),
             |tx| -> Result<(), SqlError> {
                 tx.execute(
+                    // xtask-allow(R1): 测试造图片没识别的解析结果
                     "UPDATE prs_result SET quality='[\"ocr_skipped\"]' WHERE document_id=?1",
                     &[(&doc).into()],
                 )?;
                 // 部分失败的照常算风险；识别过、没认出字的没有这个标记，不算。
                 tx.execute(
+                    // xtask-allow(R1): 测试造有的部分没读出来的解析结果
                     "UPDATE prs_result SET quality='[\"ocr_applied\",\"partial_failure\"]' \
                      WHERE document_id=?1",
                     &[(&partly).into()],
@@ -197,6 +199,7 @@ fn fnd_001_every_unpublished_reason_has_a_stated_cause() {
                 OpSpec::new(AuditAction::Parse, fixture.session.via),
                 |tx| -> Result<(), SqlError> {
                     tx.execute(
+                        // xtask-allow(R1): 测试逐个造图谱的失败原因
                         "UPDATE grf_doc_projection SET reason=?1 WHERE document_id=?2",
                         &[reason.into(), (&large).into()],
                     )?;
@@ -235,6 +238,7 @@ fn fnd_001_a_document_whose_extraction_failed_is_listed_as_not_analyzed() {
             OpSpec::new(AuditAction::Parse, fixture.session.via),
             |tx| -> Result<(), SqlError> {
                 let changed = tx.execute(
+                    // xtask-allow(R1): 测试造抽取失败的任务状态
                     "UPDATE job_task SET state='failed',error_class='timeout' \
                      WHERE kind='extract' AND subject_id=?1",
                     &[(&doc).into()],
