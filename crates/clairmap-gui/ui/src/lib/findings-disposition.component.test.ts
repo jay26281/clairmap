@@ -262,15 +262,13 @@ describe("换筛选后的读取与重读的先后（#303）", () => {
     await onSecondPage();
     await filterState("confirmed");
     await refocus();
-    const requests = pending("finding.list");
-    expect(requests).toHaveLength(2);
-    expect(requests.map((request) => request.params)).toEqual([
-      expect.objectContaining({ state: ["confirmed"] }), expect.objectContaining({ state: ["confirmed"] }),
-    ]);
-    expect(requests.map((request) => request.params.cursor)).toEqual([undefined, undefined]);
-    await answer("finding.list", ok(page(["b1"])));
-    await answer("finding.list", ok(page(["b1"])));
-    expect(listed()).toEqual(["b1"]);
+    // 点击的那次先读完，再重读一次；两次都是新筛选的第一页
+    for (let i = 0; i < 2; i += 1) {
+      expect(pending("finding.list").map((request) => [request.params.state, request.params.cursor])).toEqual([[["confirmed"], undefined]]);
+      await answer("finding.list", ok(page(["b1"])));
+      expect(listed()).toEqual(["b1"]);
+    }
+    expect(pending("finding.list")).toHaveLength(0);
   });
 
   test("新筛选还没读回来时处置回执先到：同样不带旧游标", async () => {
@@ -279,19 +277,24 @@ describe("换筛选后的读取与重读的先后（#303）", () => {
     await batchSubmit(1);
     await filterState("confirmed");
     await answer("finding.decide", decided("a2"));
-    expect(pending("finding.list").map((request) => request.params.cursor)).toEqual([undefined, undefined]);
+    for (let i = 0; i < 2; i += 1) {
+      expect(pending("finding.list").map((request) => [request.params.state, request.params.cursor])).toEqual([[["confirmed"], undefined]]);
+      await answer("finding.list", ok(page(["b1"])));
+    }
+    expect(listed()).toEqual(["b1"]);
   });
 
-  test("顶替的那次重读失败：旧筛选的行与旧游标都不留，只报错，不写“没有符合条件的发现”", async () => {
+  test("新筛选没读到、接着的重读也失败：旧筛选的行与旧游标都不留，只报错，不写“没有符合条件的发现”", async () => {
     await onSecondPage();
     await filterState("confirmed");
     await refocus();
-    await answer("finding.list", failed("读不到"), pending("finding.list")[1]);
-    expect(listed()).toEqual([]);
-    expect(listPane().textContent).toContain("读不到");
-    expect(listPane().textContent).not.toContain(t("findings.empty"));
-    await refocus();
-    expect(pending("finding.list").at(-1)?.params.cursor).toBeUndefined();
+    for (let i = 0; i < 2; i += 1) {
+      expect(pending("finding.list").map((request) => request.params.cursor)).toEqual([undefined]);
+      await answer("finding.list", failed("读不到"));
+      expect(listed()).toEqual([]);
+      expect(listPane().textContent).toContain("读不到");
+      expect(listPane().textContent).not.toContain(t("findings.empty"));
+    }
   });
 
   test("换筛选后的第一次读取失败：不留旧筛选的行", async () => {
@@ -317,14 +320,16 @@ describe("换筛选后的读取与重读的先后（#303）", () => {
     expect(listPane().textContent).not.toContain(t("app.loading"));
   });
 
-  test("筛选 A→B→A，B 的回执后到：留 A 的结果，之后的重读仍是 A 的第一页", async () => {
+  test("筛选 A→B→A，B 的回执后到：不显示 B 的结果，读到的是 A 的第一页，之后的重读也是", async () => {
     await onSecondPage();
     await filterState("confirmed");
     await press(only(all((element) => element.getAttribute("aria-label") === t("findings.filter.state")), "状态筛选"), t("findings.filter.state.default"));
-    const [b, a] = pending("finding.list");
-    expect([b?.params.state, a?.params.state]).toEqual([["confirmed"], undefined]);
-    await answer("finding.list", ok(page(["a1"], "A2")), a);
-    await answer("finding.list", ok(page(["b1"], "B2")), b);
+    // B 的那次还没回来：A 的先等着，不并排发
+    expect(pending("finding.list").map((request) => request.params.state)).toEqual([["confirmed"]]);
+    await answer("finding.list", ok(page(["b1"], "B2")));
+    expect(listed()).toEqual(["a2"]);
+    expect(pending("finding.list").map((request) => [request.params.state, request.params.cursor])).toEqual([[undefined, undefined]]);
+    await answer("finding.list", ok(page(["a1"], "A2")));
     expect(listed()).toEqual(["a1"]);
     await refocus();
     expect(pending("finding.list")[0]?.params.state).toBeUndefined();
@@ -355,8 +360,10 @@ describe("换筛选后的读取与重读的先后（#303）", () => {
 
   test("计数先发后到：不盖掉新的", async () => {
     await start(page(["a1"]));
+    await pick("a1");
+    await batchSubmit(1);
     await refocus();
-    await refocus();
+    await answer("finding.decide", decided("a1"));
     const [older, newer] = pending("finding.stats");
     await answer("finding.stats", ok(stats(8)), newer);
     await answer("finding.stats", ok(stats(5)), older);
@@ -596,13 +603,14 @@ describe("证据的分页与重读（#303）", () => {
     expect(docs()).toEqual(["d1", "d2", "d3"]);
   });
 
-  test("“再加载一些”还没回来就拿回焦点：这次点击不白点，也不接上旧的一页", async () => {
+  test("“再加载一些”还没回来就拿回焦点：先接上这一页，再把三页重读一遍", async () => {
     await twoPages();
     await pressKey(detailPane(), "findings.detail.evidence.more");
     await refocus();
-    expect(cursors()).toEqual(["E3", undefined]);
+    expect(cursors()).toEqual(["E3"]);
     await answer("finding.show", ok(show("f1", { evidence: [evidence("d3")] })));
-    expect(docs()).toEqual(["d1", "d2"]);
+    expect(docs()).toEqual(["d1", "d2", "d3"]);
+    expect(cursors()).toEqual([undefined]);
     await answer("finding.show", ok(show("f1", { evidence: [evidence("d1")], next_cursor: "N2" })));
     await answer("finding.show", ok(show("f1", { evidence: [evidence("d2")], next_cursor: "N3" })));
     await answer("finding.show", ok(show("f1", { evidence: [evidence("d3")] })));
@@ -625,6 +633,7 @@ describe("证据的分页与重读（#303）", () => {
     await answer("finding.show", ok(show("f1", { evidence: [evidence("d1")], next_cursor: "N2" })));
     const [half] = pending("finding.show");
     expect(half?.params.cursor).toBe("N2");
+    half!.begun = true;
     await goTo({ page: "findings", filters: {}, selected: "f2" });
     await answer("finding.show", ok(show("f2", { evidence: [evidence("d5")], next_cursor: "X2" })), pending("finding.show")[1]);
     await answer("finding.show", ok(show("f1", { evidence: [evidence("d2")], next_cursor: "N3" })), half);

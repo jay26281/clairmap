@@ -179,7 +179,7 @@ describe("#284 换详情的读取期间，旧详情不能提交、不能跳原�
     expect(source).toMatch(/\{#if decideOn && current\}/);
     expect(source).toMatch(/\{#if current\}\s*\{#each detail\.evidence as item/);
     const open = source.slice(source.indexOf("async function openEvidence"), source.indexOf("function openSubject"));
-    const afterLocate = open.slice(open.indexOf('await call<DocLocate>("doc.locate"'));
+    const afterLocate = open.slice(open.indexOf('await callUrgent<DocLocate>("doc.locate"'));
     expect(afterLocate).toMatch(/if \(!alive \|\| !jumpStillCurrent\(ticket, \{ selected, step: jumpStep \}\)\) \{\s*return;/);
   });
 });
@@ -232,11 +232,10 @@ describe("#303 别处改了状态，焦点回来、重新可见时重读", () =>
     expect(source).toMatch(/<svelte:document onvisibilitychange=\{onVisibility\} \/>/);
     const visible = source.slice(source.indexOf("function onVisibility"));
     expect(visible.slice(0, visible.indexOf("\n  }\n"))).toMatch(/document\.visibilityState === "visible"[\s\S]*refreshOnReturn\(\)/);
-    const body = source.slice(source.indexOf("function refreshOnReturn"));
-    const fn = body.slice(0, body.indexOf("\n  }\n"));
-    expect(fn).toMatch(/loadList\(pageCursor\)/);
+    const fn = source.slice(source.indexOf("async function refreshOnReturn"), source.indexOf("function onAway"));
+    expect(fn).toMatch(/readList\(pageCursor, false\)/);
     expect(fn).toMatch(/loadStats\(\)/);
-    expect(fn).toMatch(/loadDetail\(selected\)/);
+    expect(fn).toMatch(/readDetail\(selected, false\)/);
     expect(fn).not.toMatch(/picked|drafts|setPicked/);
   });
 

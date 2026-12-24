@@ -26,7 +26,6 @@
     shortValue,
     subjectText,
     type DecideAction,
-    drain,
     type ExportFormat,
     type ExportRows,
     type FindingExportResult,
@@ -74,7 +73,8 @@
   import { backgroundDoesRisk } from "../lib/pipeline";
   import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
-  import { app, available, call, entityType, findingRunning, hasArg, navigate, openOverlay, projectArchived, pushNotice, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
+  import { latestOnly, oneByOne } from "../lib/click-reads";
+  import { app, available, call, callUrgent, entityType, findingRunning, hasArg, navigate, openOverlay, projectArchived, pushNotice, readRound, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
 
   type Failure = { code: string; message: string; hint?: string } | null;
   type FindingsRoute = Extract<typeof app.route, { page: "findings" }>;
@@ -118,7 +118,12 @@
     setRoute({ filters: next, selected: undefined }, false);
   }
 
+  // —— 读取怎么排 ——
+  // 只读调用在后端一条接一条地做。用户点出来的列表、详情、跳原文走高优先，不排在补文件名、补片段后面；连着点几次只读最后一次。
+  // 切回窗口的重读、补细节的读取走普通道，各自成轮：用户又点了、换了一条、离开页面，就摘掉还没轮到的。
+
   // —— 计数（finding stats） ——
+  const statsRound = readRound();
   let stats = $state<FindingStats | null>(null);
   let statsSeq = 0;
   async function loadStats(): Promise<void> {
@@ -127,7 +132,7 @@
     }
     statsSeq += 1;
     const mine = statsSeq;
-    const outcome = await call<FindingStats>("finding.stats", withProject({}));
+    const outcome = await statsRound.call<FindingStats>("finding.stats", withProject({}));
     // 没读到时留着上一次的计数（重读失败不清空）；先发后到的旧计数不盖掉新的
     if (outcome.ok && mine === statsSeq) {
       stats = outcome.data ?? null;
@@ -144,6 +149,10 @@
   let listError = $state<Failure>(null);
   let listLoading = $state(false);
   let listSeq = 0;
+  const listClicks = latestOnly();
+  let listRound = readRound();
+  /** 用户点出来、还没回来的那次列表读取。 */
+  let listClick: Promise<void> | null = null;
   /** 眼前的 `list` 与 `pageCursor` 属于哪组筛选。 */
   let listKey = $state<string | null>(null);
   /** 换了筛选、新的还没读到：眼前还是旧筛选的行，淡显、不能勾进名单。 */
@@ -153,15 +162,34 @@
    * 读一页列表。游标只对它自己那组筛选有效：眼前的列表是别的筛选的（换了筛选、新的还没读到）时，
    * 不论谁来调（换筛选、拿回焦点、处置回执），都不带旧游标、没读到时也不留旧页。
    */
-  async function loadList(cursor?: string): Promise<void> {
+  function loadList(cursor?: string): Promise<void> {
+    const reading = readList(cursor, true);
+    listClick = reading;
+    void reading.finally(() => {
+      if (listClick === reading) {
+        listClick = null;
+      }
+    });
+    return reading;
+  }
+  async function readList(cursor: string | undefined, clicked: boolean): Promise<void> {
     listSeq += 1;
     const mine = listSeq;
+    listRound.drop();
+    const round = readRound();
+    listRound = round;
     const key = filterKey;
     const prev = listKey === key ? { list, cursor: pageCursor } : { list: null, cursor: undefined };
     const requested = listKey === key ? cursor : undefined;
-    listLoading = true;
-    const outcome = await call<FindingList>("finding.list", withProject(listParams(filters, (arg) => hasArg("finding.list", arg), PAGE, requested)));
-    if (mine !== listSeq) {
+    if (clicked) {
+      // 切回窗口的重读不算：它排着时翻页按钮照样能点
+      listLoading = true;
+    }
+    const params = withProject(listParams(filters, (arg) => hasArg("finding.list", arg), PAGE, requested));
+    const outcome = clicked
+      ? await listClicks.run(() => callUrgent<FindingList>("finding.list", params))
+      : await round.call<FindingList>("finding.list", params);
+    if (!outcome || mine !== listSeq) {
       return;
     }
     // 重读、翻页没读到时留着旧的一页与旧游标，只报错（#303）；换了筛选没读到时不留旧筛选的结果
@@ -251,17 +279,39 @@
   let detailSeq = 0;
   /** 有一次整份的详情读取没回来（换详情或重读）。 */
   let detailReading = false;
+  const detailClicks = latestOnly();
+  let detailRound = readRound();
+  /** 用户点出来、还没回来的那次详情读取（换一条、再加载一些）。 */
+  let detailClick: Promise<void> | null = null;
+  function clickedDetail(reading: Promise<void>): Promise<void> {
+    detailClick = reading;
+    void reading.finally(() => {
+      if (detailClick === reading) {
+        detailClick = null;
+      }
+    });
+    return reading;
+  }
+  const showUrgent = (params: object): Promise<Outcome<FindingShow> | null> => detailClicks.run(() => callUrgent<FindingShow>("finding.show", params));
   let moreLoading = $state(false);
   /** 详情里已展开几页证据，与想要展开几页：重读把想要的页数一起读回来，不收回第 1 页、不漏中间的页。 */
   let evidencePages = 1;
   let wantedPages = 1;
 
-  async function loadDetail(id: string): Promise<void> {
+  function loadDetail(id: string): Promise<void> {
+    return clickedDetail(readDetail(id, true));
+  }
+  async function readDetail(id: string, clicked: boolean): Promise<void> {
     detailSeq += 1;
     const mine = detailSeq;
     detailReading = true;
-    const outcome = await call<FindingShow>("finding.show", withProject({ id }));
-    if (mine !== detailSeq) {
+    detailRound.drop();
+    const round = readRound();
+    detailRound = round;
+    // 切回窗口的重读走普通道；读的途中用户点了“再加载一些”，余下的几页就是用户在等的
+    const read = (params: object): Promise<Outcome<FindingShow> | null> => (clicked || moreLoading ? showUrgent(params) : round.call<FindingShow>("finding.show", params));
+    const outcome = await read(withProject({ id }));
+    if (!outcome || mine !== detailSeq) {
       return;
     }
     let shown = outcome.data;
@@ -269,8 +319,8 @@
     let pages = 1;
     // 游标用这一次重读给的，不用重读之前的；读的途中点了“再加载一些”，wantedPages 会变大，接着读
     while (shown?.next_cursor && pages < wantedPages) {
-      const more = await call<FindingShow>("finding.show", withProject({ id, cursor: shown.next_cursor }));
-      if (mine !== detailSeq) {
+      const more = await read(withProject({ id, cursor: shown.next_cursor }));
+      if (!more || mine !== detailSeq) {
         return;
       }
       if (!more.data) {
@@ -293,11 +343,16 @@
       // 列表行与详情一致：同编号的行改成详情里的状态与处置（#303）
       syncRowFromDetail(list?.items, shown);
       noteChanges([shown.finding]);
-      void loadEvidence(shown.evidence, shown.evidence_counts);
+      loadEvidence(shown.evidence, shown.evidence_counts);
     }
   }
 
-  async function moreEvidence(): Promise<void> {
+  function moreEvidence(): Promise<void> {
+    // 正在重读时由重读一起读回来，不另算一次点击
+    const reading = readMore();
+    return detailReading ? reading : clickedDetail(reading);
+  }
+  async function readMore(): Promise<void> {
     if (!detail?.next_cursor || !selected || moreLoading) {
       return;
     }
@@ -308,8 +363,8 @@
       return;
     }
     const mine = detailSeq;
-    const outcome = await call<FindingShow>("finding.show", withProject({ id: selected, cursor: detail.next_cursor }));
-    if (mine !== detailSeq) {
+    const outcome = await showUrgent(withProject({ id: selected, cursor: detail.next_cursor }));
+    if (!outcome || mine !== detailSeq) {
       // 等的时候开始了重读或换了详情：重读按 wantedPages 读，这一页不再接上去
       return;
     }
@@ -322,7 +377,7 @@
     evidencePages = wantedPages;
     detail.evidence = [...detail.evidence, ...outcome.data.evidence];
     detail.next_cursor = outcome.data.next_cursor;
-    void loadEvidence(outcome.data.evidence, []);
+    loadEvidence(outcome.data.evidence, []);
   }
 
   $effect(() => {
@@ -333,10 +388,13 @@
       evidencePages = 1;
       wantedPages = 1;
       moreLoading = false;
+      newEvidenceRound();
       if (id) {
         void loadDetail(id);
       } else {
         detailSeq += 1;
+        detailClicks.drop();
+        detailRound.drop();
         detailReading = false;
         detail = null;
         detailError = null;
@@ -355,16 +413,49 @@
 
   // —— 别处改了状态（命令行、另一个窗口）：拿回焦点、重新可见时重读（#303） ——
   // 重读当前这一页（保留游标）、统计与详情；名单与两份草稿不动。不轮询。
-  function refreshOnReturn(): void {
-    void loadList(pageCursor);
-    void loadStats();
-    if (selected) {
-      void loadDetail(selected);
+  // 上一轮没回来就不另起一轮；期间又离开过再回来的，等它回来后补一轮，免得漏掉那段时间里别处的改动。
+  let away = false;
+  let rereading = false;
+  let rereadAgain = false;
+  async function refreshOnReturn(): Promise<void> {
+    if (rereading) {
+      rereadAgain ||= away;
+      away = false;
+      return;
     }
+    away = false;
+    rereading = true;
+    do {
+      rereadAgain = false;
+      await Promise.all([rereadList(), loadStats(), rereadDetail()]);
+    } while (rereadAgain && alive);
+    rereading = false;
+  }
+  // 用户点的那次还没回来：等它读到再重读，不顶掉点击
+  async function rereadList(): Promise<void> {
+    while (listClick) {
+      await listClick;
+    }
+    if (alive) {
+      await readList(pageCursor, false);
+    }
+  }
+  async function rereadDetail(): Promise<void> {
+    while (detailClick) {
+      await detailClick;
+    }
+    if (alive && selected) {
+      await readDetail(selected, false);
+    }
+  }
+  function onAway(): void {
+    away = true;
   }
   function onVisibility(): void {
     if (document.visibilityState === "visible") {
-      refreshOnReturn();
+      void refreshOnReturn();
+    } else {
+      onAway();
     }
   }
 
@@ -387,37 +478,87 @@
     }
   }
 
-  // 离开发现页后，证据的文件名与片段不再取下一条（BUG-10：从证据进了阅读器，这几路读取还在后台跑，拖慢别的页面）。
+  // 离开发现页后，没轮到的读取都不再做（BUG-10：从证据进了阅读器，这几路读取还在后台跑，拖慢别的页面）。
   let alive = true;
   onDestroy(() => {
     alive = false;
+    listSeq += 1;
+    detailSeq += 1;
+    listClicks.drop();
+    detailClicks.drop();
+    for (const round of [statsRound, listRound, detailRound]) {
+      round.drop();
+    }
+    newEvidenceRound();
     invalidateExportConfirmation();
   });
 
-  async function loadEvidence(evidence: FindingEvidence[], counts: { document_id: string }[]): Promise<void> {
+  function nameFrom(outcome: Outcome<DocDetail>, doc: string): string {
+    const found = outcome.data?.document;
+    return found ? DOCUMENT_TYPE.name(found) || t("docs.note.untitled") : doc;
+  }
+  function snippetFrom(data: DocLocate | undefined): Snippet {
+    return data?.state === "exact" ? { state: "exact", located: data } : data?.state === "superseded" ? { state: "superseded" } : { state: "none" };
+  }
+
+  // 补文件名、补片段：各自一条接一条，点击前面最多只排着这两条。换一条发现就换一轮，没轮到的摘掉；已读到的留着，回来不重读。
+  let evidenceRound = readRound();
+  /** 这一轮要补的：占着位（名字写空串、片段写 loading），整轮摘掉时没读到的要让出来，下次才会再取。 */
+  let askedNames: string[] = [];
+  let askedSnippets: string[] = [];
+  const nameReads = oneByOne(async (doc: string) => {
+    if (names[doc]) {
+      return;
+    }
+    const outcome = await evidenceRound.call<DocDetail>("doc.show", withProject({ document: doc }));
+    if (!outcome.dropped) {
+      names[doc] = nameFrom(outcome, doc);
+    }
+  });
+  const snippetReads = oneByOne(async ({ item, key }: { item: FindingEvidence; key: string }) => {
+    const params = evidenceLocateParams(item, app.currentId);
+    if (!params || snippets[key]?.state !== "loading") {
+      return;
+    }
+    const outcome = await evidenceRound.call<DocLocate>("doc.locate", params);
+    if (!outcome.dropped) {
+      snippets[key] = snippetFrom(outcome.data ?? undefined);
+    }
+  });
+
+  function newEvidenceRound(): void {
+    nameReads.clear();
+    snippetReads.clear();
+    evidenceRound.drop();
+    evidenceRound = readRound();
+    for (const doc of askedNames) {
+      if (names[doc] === "") {
+        delete names[doc];
+      }
+    }
+    for (const key of askedSnippets) {
+      if (snippets[key]?.state === "loading") {
+        delete snippets[key];
+      }
+    }
+    askedNames = [];
+    askedSnippets = [];
+  }
+
+  function loadEvidence(evidence: FindingEvidence[], counts: { document_id: string }[]): void {
     const docs = [...new Set([...evidence.flatMap((item) => evidenceDocument(item) ?? []), ...counts.map((entry) => entry.document_id)])];
     const wanted = docs.filter((doc) => names[doc] === undefined);
     const located = available("doc.locate") ? evidence.map((item, index) => ({ item, key: evidenceKey(item, index) })).filter((entry) => snippets[entry.key] === undefined) : [];
+    for (const doc of wanted) {
+      names[doc] = "";
+    }
     for (const entry of located) {
       snippets[entry.key] = evidenceLocateParams(entry.item, app.currentId) ? { state: "loading" } : { state: "none" };
     }
-    const nameOf = async (doc: string): Promise<void> => {
-      names[doc] = "";
-      const outcome = await call<DocDetail>("doc.show", withProject({ document: doc }));
-      const found = outcome.data?.document;
-      names[doc] = found ? DOCUMENT_TYPE.name(found) || t("docs.note.untitled") : doc;
-    };
-    const locate = async (entry: (typeof located)[number]): Promise<void> => {
-      const params = evidenceLocateParams(entry.item, app.currentId);
-      if (!params) {
-        return;
-      }
-      const outcome = await call<DocLocate>("doc.locate", params);
-      const data = outcome.data;
-      snippets[entry.key] =
-        data?.state === "exact" ? { state: "exact", located: data } : data?.state === "superseded" ? { state: "superseded" } : { state: "none" };
-    };
-    await Promise.all([drain(wanted, 4, nameOf, () => alive), drain(located, 4, locate, () => alive)]);
+    askedNames.push(...wanted);
+    askedSnippets.push(...located.map((entry) => entry.key));
+    nameReads.push(wanted);
+    snippetReads.push(located);
   }
 
   let jumpStep = 0;
@@ -434,12 +575,11 @@
       let snippet = snippets[key];
       const params = evidenceLocateParams(item, app.currentId);
       if (snippet?.state !== "exact" && snippet?.state !== "superseded" && params && available("doc.locate")) {
-        const outcome = await call<DocLocate>("doc.locate", params);
+        const outcome = await callUrgent<DocLocate>("doc.locate", params);
         if (!alive || !jumpStillCurrent(ticket, { selected, step: jumpStep })) {
           return;
         }
-        const data = outcome.data;
-        snippet = data?.state === "exact" ? { state: "exact", located: data } : data?.state === "superseded" ? { state: "superseded" } : { state: "none" };
+        snippet = snippetFrom(outcome.data ?? undefined);
         snippets[key] = snippet;
       }
       const location = snippet?.state === "exact" ? snippet.located.location : undefined;
@@ -550,7 +690,9 @@
       setPicked(picked.filter((entry) => !ids.includes(entry.id)));
     }
     noteChanges([...(list?.items ?? []), ...(detail ? [detail.finding, ...detail.related] : [])].filter((row) => states.has(row.id)));
-    void Promise.all([loadList(pageCursor), loadStats(), ...(selected ? [loadDetail(selected)] : [])]);
+    if (alive) {
+      void Promise.all([loadList(pageCursor), loadStats(), ...(selected ? [loadDetail(selected)] : [])]);
+    }
   }
 
   // —— 导出（finding export）：沿用当前筛选；缺省含原值，可选不含（不导出值这一列） ——
@@ -692,12 +834,16 @@
   $effect(() => {
     const doc = filters.doc;
     if (doc && names[doc] === undefined) {
-      untrack(() => void loadEvidence([], [{ document_id: doc }]));
+      untrack(() => {
+        // 筛选条上的名字不跟着某一条发现，换一条不能把它摘掉
+        names[doc] = "";
+        void callUrgent<DocDetail>("doc.show", withProject({ document: doc })).then((outcome) => (names[doc] = nameFrom(outcome, doc)));
+      });
     }
   });
 </script>
 
-<svelte:window bind:innerWidth={width} onfocus={refreshOnReturn} />
+<svelte:window bind:innerWidth={width} onfocus={refreshOnReturn} onblur={onAway} />
 <svelte:document onvisibilitychange={onVisibility} />
 
 {#snippet severityTag(severity: string)}
