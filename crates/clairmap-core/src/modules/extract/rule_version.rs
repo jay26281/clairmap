@@ -157,6 +157,11 @@ impl RuleProof {
         Ok(self.global == revision(global, false)? && self.project == revision(project, true)?)
     }
 
+    /// 两份证明出自同一组装配输入，一份有效另一份也有效。
+    pub(crate) fn same_inputs(&self, other: &Self) -> bool {
+        self.global == other.global && self.project == other.project
+    }
+
     pub(crate) fn save(&self, tx: &mut Tx<'_>, key: &str) -> Result<(), SqlError> {
         let text = serde_json::to_string(self).map_err(|_| SqlError::row_shape(0))?;
         meta_set(tx, key, &text)?;
