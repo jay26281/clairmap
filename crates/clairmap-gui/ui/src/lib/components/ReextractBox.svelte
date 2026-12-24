@@ -1,0 +1,32 @@
+<script lang="ts">
+  // 规则或模型词表变过、或没用上词表时的提示（gui.md 第 6.16 节）：说明哪份词表变了、多少份资料在等，给“按新规则重抽”（extract run --stale）。
+  // 重抽要用户点了才开始（ADR-0045 D155）；做完以后核心不再报，提示随状态消失。
+  import { t } from "../i18n";
+  import { reextractText } from "../pipeline";
+  import { currentStatus, refreshPipeline } from "../pipeline-state.svelte";
+  import { app, available, hasArg, projectArchived, startExtract } from "../state.svelte";
+  import SafeText from "./SafeText.svelte";
+
+  const hint = $derived(currentStatus()?.reextract);
+  const text = $derived(reextractText(hint));
+  const runnable = $derived(available("extract.run") && hasArg("extract.run", "stale"));
+
+  function restale(): void {
+    void startExtract({ stale: true }).then(() => refreshPipeline());
+  }
+</script>
+
+{#if text !== ""}
+  <div class="box notice">
+    <div><SafeText value={text} mode="content" /></div>
+    {#if hint?.dictionary_unreadable}
+      <!-- 现在重抽一定失败，只写说明。 -->
+    {:else if runnable}
+      <div class="row">
+        <button type="button" disabled={app.job !== null || projectArchived()} onclick={restale}>{t("rules.stale.run")}</button>
+      </div>
+    {:else}
+      <div class="muted">{t("rules.changed.cli")}</div>
+    {/if}
+  </div>
+{/if}

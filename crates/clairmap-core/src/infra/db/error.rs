@@ -125,8 +125,6 @@ impl SqlError {
     }
 
     /// 约束说明或拒绝原因；其他错误为 `None`。
-    // 只有测试使用
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn message(&self) -> Option<&str> {
         self.message.as_deref()
     }

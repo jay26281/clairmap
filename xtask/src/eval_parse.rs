@@ -544,7 +544,7 @@ impl Tally {
 
     fn success_rate(&self) -> Option<f64> {
         let judged = self.judged();
-        (judged > 0).then(|| self.success as f64 * 100.0 / judged as f64)
+        (judged > 0).then_some(self.success as f64 * 100.0 / judged as f64)
     }
 
     fn non_failure_rate(&self) -> Option<f64> {
@@ -559,7 +559,7 @@ impl Tally {
 
     fn success_rate_without_passwords(&self) -> Option<f64> {
         let judged = self.judged_without_passwords();
-        (judged > 0).then(|| self.success as f64 * 100.0 / judged as f64)
+        (judged > 0).then_some(self.success as f64 * 100.0 / judged as f64)
     }
 
     fn non_failure_rate_without_passwords(&self) -> Option<f64> {
@@ -1882,7 +1882,7 @@ const OCR_TARGET_PERCENT: f64 = 90.0;
 /// 没有任何真值时无法判定（`None`）。
 fn ocr_meets_target(total: (usize, usize), han: (usize, usize)) -> Option<bool> {
     let rate = |(distance, chars): (usize, usize)| {
-        (chars > 0).then(|| (1.0 - distance as f64 / chars as f64) * 100.0)
+        (chars > 0).then_some((1.0 - distance as f64 / chars as f64) * 100.0)
     };
     let total = rate(total)?;
     Some(total >= OCR_TARGET_PERCENT && rate(han).is_none_or(|han| han >= OCR_TARGET_PERCENT))

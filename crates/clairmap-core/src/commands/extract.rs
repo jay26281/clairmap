@@ -170,6 +170,16 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
         ExtractScope::Queued
     };
     let sandbox = super::parse::sandbox_env(engine, &runtime);
+    let options = ruleset_options(&runtime)?;
+    // 重抽会改写各份资料的指纹，原因要按开始之前的算。
+    let before = if params.stale {
+        session
+            .db
+            .read(extract::fingerprint_counts)
+            .map_err(store_failure)?
+    } else {
+        Vec::new()
+    };
     match run_extract(
         engine,
         &session,
@@ -177,9 +187,21 @@ fn extract_run(engine: &Engine, params: &ExtractRunParams) -> Result<ExtractSumm
         ExtractTrigger::Manual,
         scope,
         sandbox,
-        ruleset_options(&runtime)?,
+        options,
     ) {
-        Ok(summary) => Ok(summary),
+        Ok(mut summary) => {
+            // 抽取已经提交，原因读不出来只是少一句说明。
+            summary.stale_reasons = session
+                .db
+                .read(|project| {
+                    Ok(runtime.global.read(|global| {
+                        extract::stale_reasons(project, global, &before, &summary.ruleset)
+                    }))
+                })
+                .and_then(|result| result)
+                .unwrap_or_default();
+            Ok(summary)
+        }
         Err(ExtractRunError::MetaNewer) => {
             // 库由更新的程序写入：抽取拒绝运行，其余功能照常（D94 第 6 点）。结果数据里说明原因，doctor 给修法。
             Ok(unavailable_summary(
@@ -376,10 +398,12 @@ pub(super) fn ruleset_options(runtime: &Runtime) -> Result<RulesetOptions, Comma
     Ok(model_ruleset_options(&models))
 }
 
+/// 用户发起的抽取一律带上模型词表，不看现在有没有可用的模型：词条已经收好，用它不需要模型。
+/// 少带一次，重抽就会退役只由词表认出的提及。没有词条时，指纹与不带词表时相同。
 pub(super) fn model_ruleset_options(models: &Models<'_>) -> RulesetOptions {
     let policy = admitted_relaxation(RELAXATION_ADMITTED, || models.relaxation_level());
     RulesetOptions {
-        model_dictionary: models.has_project_model(),
+        model_dictionary: true,
         // 判断方式随所选配置走；抽取与过期比较只使用级别，不读取模型配置。
         relax_level: policy.map_or(RelaxLevel::L0, |(level, _)| level),
     }
@@ -417,6 +441,7 @@ pub(super) fn unavailable_summary(
         canon_v: CANON_VERSION,
         interrupted: false,
         remaining: 0,
+        stale_reasons: None,
         unavailable: Some(reason),
     }
 }
@@ -461,6 +486,16 @@ pub(super) fn store_failure(error: DbError) -> CommandError {
             CommandError::new(ErrorCode::Integrity, "项目库完整性检查失败").with_advice(
                 CommandAdvice::new("extract.diagnose", "请查看数据目录与项目库的诊断结果。"),
             )
+        }
+        DbError::Sql(error) if error.message() == Some(extract::MODEL_DICTIONARY_BROKEN) => {
+            CommandError::new(
+                ErrorCode::Integrity,
+                "模型词表读不出来：可能已损坏，或由更新的程序写入。抽取没有开始，已有的结果保留",
+            )
+            .with_advice(CommandAdvice::new(
+                "extract.model_dictionary_broken",
+                "由更新的程序写入时，请升级后再抽取。确认损坏时，可整层撤销词表再重新收集，撤销后重抽会去掉词表认出的结果。",
+            ))
         }
         _ => CommandError::new(ErrorCode::Internal, "项目库读写错误").with_advice(
             CommandAdvice::new("extract.diagnose", "请查看数据目录与项目库的诊断结果。"),
@@ -561,7 +596,7 @@ mod tests {
         let runtime = &project.runtime;
         let default = ruleset_options(runtime).expect("没有模型的装配参数");
         assert_eq!(default.relax_level, RelaxLevel::L0);
-        assert!(!default.model_dictionary);
+        assert!(default.model_dictionary, "没有模型也要带上已收好的词表");
         let params = serde_json::from_value(serde_json::json!({
             "name": "local-judge", "protocol": "openai", "base_url": "http://127.0.0.1:1/v1",
             "model": "fixture", "kind": "local", "tier": "2C",

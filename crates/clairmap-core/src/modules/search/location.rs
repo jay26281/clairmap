@@ -808,7 +808,8 @@ fn rule_input_current(
     };
     // 兼容原先只有图谱证明的库。新抽取还能独立核对实际装配指纹，不受图谱是否已发布影响。
     Ok(snap.ruleset_fingerprint == Some(fp.as_str())
-        || extract::verified_extraction(global, snap.view, &fp)?)
+        || extract::verified_extraction(global, snap.view, &fp)?
+        || crate::modules::graph::rule_input_valid(snap.view, global, &fp)?)
 }
 
 /// 在发现读取快照中用原文定位的同一套条件复核提及。
