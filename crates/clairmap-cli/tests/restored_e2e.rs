@@ -143,7 +143,8 @@ fn ing_005_a_deleted_document_imported_again_is_reported_as_registered_again() {
                 let text = assert_batch(&sandbox, &receipt);
                 assert_eq!(text.contains("重新登记（列出 1 项）"), delete, "{text}");
                 assert_eq!(text.contains("\n重复（列出 1 项）"), !delete, "{text}");
-                assert_eq!(text.contains("clairmap finding list"), delete, "{text}");
+                assert_eq!(text.contains("当时重新登记了"), delete, "{text}");
+                assert!(!text.contains("现在又能查到"), "{text}");
                 let listed = sandbox.json_data(&[
                     "doc",
                     "list",
@@ -195,11 +196,34 @@ fn ing_004_a_mixed_batch_adds_up_and_marks_each_restored_item() {
         assert_eq!(marked, [document.as_str()], "{policy}");
         assert_batch(&sandbox, &receipt);
 
-        // 建议的下一步不能说只有重复。
         let rerun = sandbox
             .run(&["import", &path_arg(&src), "--recursive", "--no-parse"])
             .success();
         assert!(!rerun.combined().contains("重新登记"), "再交一次就只是重复");
+    }
+}
+
+// REQ: ING-005、PLT-018
+#[test]
+fn plt_018_the_next_steps_lead_to_the_registered_again_documents() {
+    let (sandbox, _) = again(First::File, false, &[], &[]);
+    let file = path_arg(&sandbox.src().join("a.txt"));
+    let args = ["import", &file, "--no-parse", "--on-duplicate", "remind"];
+    let plain = sandbox.run(&args).success().combined();
+    assert!(!plain.contains("doc list --batch"), "{plain}");
+    let documents = sandbox.json_data(&["doc", "list"]);
+    let document = documents["documents"][0]["document_id"]
+        .as_str()
+        .expect("文档");
+    sandbox.json_data(&["doc", "delete", document, "--yes"]);
+    let text = sandbox.run(&args).success().combined();
+    for part in [
+        "现在又能查到",
+        "clairmap finding list",
+        "doc list --batch",
+        "查看重新登记的资料",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
     }
 }
 

@@ -263,7 +263,7 @@ L 类：本机状态，不带五列元数据，不同步、不随项目导出。
 
 `ing` 迁移：v1 `ingest`，第 2 步 `children`（切片 5：出处的 `parent_document_id`、`relation` 与索引 `ing_provenance_parent`，ADR-0036 D61 第 2 点、D67），第 3 步 `streams`（切片 5 收口：`ing_batch_run.streams`），第 4 步 `lifecycle`，第 5 步 `read_as`（D201），第 6 步 `restored`。
 
-**第 6 步 `restored`**：`ing_item.restored`（重复项是不是重新登记了资料：1 / 0；不是重复项、或旧版记下分不出来的为 `NULL`）与 `ing_batch_run.restored`（份数，`duplicate` 的一部分；`NULL` = 分不出来）。升级时补上旧批次能判断的：没有重复项的为 0；`remind` 的按重复项有没有出处；`append` 有重复项的留 `NULL`。续完旧版留下的批次时，只要有一条重复项没有标记，整批仍是 `NULL`。
+**第 6 步 `restored`**：`ing_item.restored`（重复项是不是重新登记了资料：1 / 0；不是重复项、或旧版记下分不出来的为 `NULL`）与 `ing_batch_run.restored`（份数，`duplicate` 的一部分；`NULL` = 分不出来）。升级时补上旧批次能判断的：没有重复项的为 0；`remind` 的按重复项有没有出处；`append` 有重复项的留 `NULL`；没有收尾的批次一律留 `NULL`（旧版程序可能还在写它），续导收尾时按条目重算。续完旧版留下的批次时，只要有一条重复项没有标记，整批仍是 `NULL`。
 
 **D201 的升级步骤**（`ing` 第 5 步 `read_as`）：
 

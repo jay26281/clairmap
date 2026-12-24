@@ -4534,14 +4534,21 @@ fn nfr_006_grf_008_risk_v8_results_upgrade_without_a_rule_record() {
     );
 }
 
-/// 旧版留下的三批：`remind` 有一条带出处（当时重新登记了）、一条不带；`append` 有一条重复；`append` 只有新增（种子里原有的）。
+/// 旧版留下的批次：`remind` 有一条带出处（当时重新登记了）、一条不带；`append`、展开成员与随手记各有一条重复；
+/// 没有收尾的 `remind`；只有新增的（种子里原有的）。
 const DUPLICATES_BEFORE_RESTORED: &[&str] = &[
     "INSERT INTO ing_batch (batch_id, kind, source, on_duplicate, created_by, created_hlc) \
      VALUES ('0190aaaa-0000-7000-8000-0000000000d3', 'import', NULL, 'remind', '$CLIENT', $HLC), \
-     ('0190aaaa-0000-7000-8000-0000000000d4', 'import', NULL, 'append', '$CLIENT', $HLC)",
+     ('0190aaaa-0000-7000-8000-0000000000d4', 'import', NULL, 'append', '$CLIENT', $HLC), \
+     ('0190aaaa-0000-7000-8000-0000000000d5', 'expand', NULL, 'append', '$CLIENT', $HLC), \
+     ('0190aaaa-0000-7000-8000-0000000000d6', 'note', NULL, 'append', '$CLIENT', $HLC), \
+     ('0190aaaa-0000-7000-8000-0000000000d7', 'import', NULL, 'remind', '$CLIENT', $HLC)",
     "INSERT INTO ing_batch_run (batch_id, state, runs, started_ms, finished_ms, files_seen, duplicate) \
      VALUES ('0190aaaa-0000-7000-8000-0000000000d3', 'done', 1, 1, 2, 2, 2), \
-     ('0190aaaa-0000-7000-8000-0000000000d4', 'done', 1, 1, 2, 1, 1)",
+     ('0190aaaa-0000-7000-8000-0000000000d4', 'done', 1, 1, 2, 1, 1), \
+     ('0190aaaa-0000-7000-8000-0000000000d5', 'done', 1, 1, 2, 1, 1), \
+     ('0190aaaa-0000-7000-8000-0000000000d6', 'done', 1, 1, 2, 1, 1), \
+     ('0190aaaa-0000-7000-8000-0000000000d7', 'running', 1, 1, NULL, 0, 0)",
     "INSERT INTO ing_item (batch_id, item_key, seq, entry, status, provenance_id, document_id, path, size, \
      finished_ms) VALUES \
      ('0190aaaa-0000-7000-8000-0000000000d3', '55555555555555555555555555555555', 0, 'file', 'duplicate', \
@@ -4549,7 +4556,9 @@ const DUPLICATES_BEFORE_RESTORED: &[&str] = &[
      ('0190aaaa-0000-7000-8000-0000000000d3', '66666666666666666666666666666666', 1, 'file', 'duplicate', \
      NULL, 'doc_11111111111111111111111111111111', 'b.txt', 5, 2), \
      ('0190aaaa-0000-7000-8000-0000000000d4', '77777777777777777777777777777777', 0, 'file', 'duplicate', \
-     'prv_77777777777777777777777777777777', 'doc_11111111111111111111111111111111', 'c.txt', 5, 2)",
+     'prv_77777777777777777777777777777777', 'doc_11111111111111111111111111111111', 'c.txt', 5, 2), \
+     ('0190aaaa-0000-7000-8000-0000000000d7', '88888888888888888888888888888888', 0, 'file', 'duplicate', \
+     'prv_88888888888888888888888888888888', 'doc_11111111111111111111111111111111', 'd.txt', 5, 2)",
 ];
 
 fn seed_duplicates_before_restored(
@@ -4583,7 +4592,7 @@ fn restored_rows(upgraded: &Upgraded, table: &str, key: &str) -> RestoredRows {
         .expect("读")
 }
 
-/// `remind` 的照实补上，`append` 的重复项分不出来，留空；没有重复项的批次是 0。
+/// `remind` 的照实补上，`append` 的重复项分不出来，留空；没有重复项的批次是 0；没有收尾的留空。
 fn check_backfilled(upgraded: &Upgraded) {
     let expected = |rows: &[(&str, Option<i64>)]| -> RestoredRows {
         rows.iter()
@@ -4593,10 +4602,14 @@ fn check_backfilled(upgraded: &Upgraded) {
     assert_eq!(
         restored_rows(upgraded, "ing_batch_run", "batch_id"),
         expected(&[
-            ("0190aaaa-0000-7000-8000-0000000000d1", Some(0)),
+            // 种子里的这一批没有收尾
+            ("0190aaaa-0000-7000-8000-0000000000d1", None),
             ("0190aaaa-0000-7000-8000-0000000000d2", Some(0)),
             ("0190aaaa-0000-7000-8000-0000000000d3", Some(1)),
             ("0190aaaa-0000-7000-8000-0000000000d4", None),
+            ("0190aaaa-0000-7000-8000-0000000000d5", None),
+            ("0190aaaa-0000-7000-8000-0000000000d6", None),
+            ("0190aaaa-0000-7000-8000-0000000000d7", None),
         ])
     );
     let marked: RestoredRows = restored_rows(upgraded, "ing_item", "item_key")
@@ -4608,6 +4621,7 @@ fn check_backfilled(upgraded: &Upgraded) {
         expected(&[
             ("55555555555555555555555555555555", Some(1)),
             ("66666666666666666666666666666666", Some(0)),
+            ("88888888888888888888888888888888", Some(1)),
         ])
     );
 }

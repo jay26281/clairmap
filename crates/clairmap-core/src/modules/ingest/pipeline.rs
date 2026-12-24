@@ -1413,8 +1413,13 @@ fn apply_ready(
             status::DUPLICATE
         };
         counted = false;
-        // 出处上次已经写过，这次不会再判为重新登记：沿用上次的标记（旧版记下的没有标记，仍然没有）。
-        restored = previous.restored;
+        if final_status == status::DUPLICATE && recorded.restored {
+            // `remind` 的重复项上次没写出处；中断期间资料退出了，这次才写出处、重新登记。
+            delta.restored += u64::from(previous.restored != Some(true));
+        } else {
+            // 上次写过出处的这次不会再判为重新登记：沿用上次的标记（旧版记下的没有标记，仍然没有）。
+            restored = previous.restored;
+        }
         if provenance_id.is_none() {
             provenance_id = previous.provenance_id.clone();
         }

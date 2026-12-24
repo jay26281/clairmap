@@ -49,6 +49,18 @@ fn crash_after_first(session: &ProjectSession, tree: &Tree, policy: DuplicatePol
     assert!(try_import(session, &crashing).is_err());
 }
 
+/// 对象文件丢了（掉电之类），续导复核时要重做。
+fn lose_object(session: &ProjectSession, document: &str) {
+    let object = session
+        .db
+        .read(|view| store::find_document(view, document))
+        .expect("读")
+        .expect("文档")
+        .object_id;
+    let id = super::super::check::object_id_from_hex(&object).expect("十六进制");
+    fs::remove_file(vault_of(session).object_path_for_tests(&id)).expect("删对象");
+}
+
 fn split(counts: &BatchCounts) -> (u64, u64, u64, bool) {
     (
         counts.imported,
@@ -104,14 +116,7 @@ fn ing_012_an_item_redone_for_a_lost_object_keeps_its_mark() {
         tree.write("a.txt", b"gone");
         tree.write("b.txt", b"other");
         crash_after_first(session, &tree, policy);
-        let object = session
-            .db
-            .read(|view| store::find_document(view, &document))
-            .expect("读")
-            .expect("文档")
-            .object_id;
-        let id = super::super::check::object_id_from_hex(&object).expect("十六进制");
-        fs::remove_file(vault_of(session).object_path_for_tests(&id)).expect("删对象");
+        lose_object(session, &document);
 
         let report = import(session, &request(&tree, policy)).report;
         assert!(report.resumed && report.repaired_objects == 1, "{policy:?}");
@@ -137,6 +142,56 @@ fn ing_012_a_document_deleted_during_the_interruption_is_marked_when_it_returns(
         assert_eq!(split(&report.counts), (1, 1, 1, false), "{policy:?}");
         assert_eq!(marks(session, &report), [None, Some(true)], "{policy:?}");
     }
+}
+
+// REQ: ING-012、ING-004（`remind` 的重复项没写过出处：中断期间只剩历史版本、对象又丢了，重做时才重新登记）
+#[test]
+fn ing_012_a_reminded_duplicate_redone_after_its_document_retired_is_marked() {
+    let project = TestProject::new();
+    let session = &project.session;
+    let kept = Tree::new();
+    kept.write("kept.txt", b"kept");
+    import(session, &request(&kept, DuplicatePolicy::Append));
+    let document = super::read_as::only_document(session);
+    let tree = Tree::new();
+    tree.write("a.txt", b"kept");
+    tree.write("b.txt", b"other");
+    crash_after_first(session, &tree, DuplicatePolicy::Remind);
+    write_tx(session, |tx| {
+        ingest::visibility_fixture(tx, &document, ingest::DocumentVisibility::History)
+    });
+    lose_object(session, &document);
+
+    let report = import(session, &request(&tree, DuplicatePolicy::Remind)).report;
+    assert!(report.resumed && report.repaired_objects == 1);
+    assert_eq!(split(&report.counts), (1, 1, 1, false));
+    assert_eq!(marks(session, &report), [Some(true), None]);
+    assert!(
+        session
+            .db
+            .read(|view| ingest::search_document(view, &document))
+            .expect("读")
+    );
+}
+
+// REQ: ING-004、ING-012（升级时没有收尾的 `remind` 批次：条目补了标记、份数留空，续完按条目算准）
+#[test]
+fn ing_004_resuming_an_upgraded_remind_batch_counts_from_the_items() {
+    let project = TestProject::new();
+    let session = &project.session;
+    deleted(session, b"gone");
+    let tree = Tree::new();
+    tree.write("a.txt", b"gone");
+    tree.write("b.txt", b"gone");
+    crash_after_first(session, &tree, DuplicatePolicy::Remind);
+    write_tx(session, |tx| {
+        tx.execute(
+            "UPDATE ing_batch_run SET restored = NULL WHERE state = 'running'",
+            &[],
+        )
+    });
+    let report = import(session, &request(&tree, DuplicatePolicy::Remind)).report;
+    assert_eq!(split(&report.counts), (0, 2, 1, false));
 }
 
 // REQ: ING-004、ING-012（旧版开始、新版续完：旧版记下的重复项没有标记，整批写不知道，不写 0）

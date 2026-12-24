@@ -212,7 +212,7 @@ const RENDERERS: &[(&str, Renderer)] = &[
     }),
     ("import", |data| {
         serde_json::from_value(data.clone())
-            .map(|report: ImportReport| import_report(&report))
+            .map(|report: ImportReport| import_report(&report, false))
             .ok()
     }),
     ("batch.list", |data| {
@@ -222,7 +222,7 @@ const RENDERERS: &[(&str, Renderer)] = &[
     }),
     ("batch.show", |data| {
         serde_json::from_value(data.clone())
-            .map(|report: ImportReport| import_report(&report))
+            .map(|report: ImportReport| import_report(&report, true))
             .ok()
     }),
     ("doc.list", |data| {
@@ -1376,7 +1376,7 @@ fn item_line(item: &ImportItem) -> String {
             parts.join("  ")
         }
         codes::status::DUPLICATE if item.restored => {
-            let mut text = "以前注销过或只剩历史版本，这次重新登记了".to_string();
+            let mut text = "以前注销过或只剩历史版本，由这一批重新登记".to_string();
             if let Some(document) = &item.document_id {
                 text.push_str(&format!("  文档 {document}"));
             }
@@ -1453,7 +1453,7 @@ fn batch_head(batch: &BatchInfo) -> String {
 }
 
 /// `import` 与 `batch show` 的导入报告：先一行摘要，再分段列条目。
-fn import_report(report: &ImportReport) -> String {
+fn import_report(report: &ImportReport, past: bool) -> String {
     let counts = &report.counts;
     let mut text = format!(
         "批次 {}，扫描 {} 个文件：{}；新增数据 {}\n",
@@ -1478,8 +1478,14 @@ fn import_report(report: &ImportReport) -> String {
         ));
     }
     if counts.restored > 0 {
+        // 查看过去的批次时，资料可能后来又注销了，只说当时。
+        let effect = if past {
+            "当时重新登记了"
+        } else {
+            "现在又能查到；里面的风险处理完后会重新列出，用 clairmap finding list 查看"
+        };
         text.push_str(&format!(
-            "重新登记 {} 份：这些资料以前注销过或只剩历史版本，现在又能查到；里面的风险处理完后会重新列出，用 clairmap finding list 查看\n",
+            "重新登记 {} 份：这些资料以前注销过或只剩历史版本，{effect}\n",
             counts.restored
         ));
     }
