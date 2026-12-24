@@ -133,6 +133,7 @@ pub(crate) fn status_configured(
         .into_iter()
         .map(|(tag, count)| TagCount { tag, count })
         .collect();
+    let outdated_judgements = outdated_judgements(view, global, options, archived, &fingerprint)?;
     Ok(ExtractStatus {
         tasks,
         failures,
@@ -157,7 +158,7 @@ pub(crate) fn status_configured(
         db_canon_v: meta_number(view, "canon_v")?,
         db_ontology_revision: meta_number(view, "ontology_revision")?,
         yara_rules: active.ruleset.yara_rules().len() as u32,
-        outdated_judgements: outdated_judgements(view, global, options, archived)?,
+        outdated_judgements,
         outdated_judgement_list: None,
     })
 }
@@ -180,6 +181,7 @@ fn outdated_judgements(
     global: &Query<'_>,
     options: RulesetOptions,
     archived: bool,
+    fingerprint: &str,
 ) -> Result<Option<OutdatedJudgements>, SqlError> {
     let revision = super::rule_version::global_rule_revision(global)?;
     let unavailable = judging_unavailable(global, archived)?;
@@ -191,6 +193,11 @@ fn outdated_judgements(
     for (_, reason) in &found.blocked {
         *blocked.entry(*reason).or_default() += 1;
     }
+    let held: Vec<_> = found.blocked.into_iter().map(|(doc, _)| doc).collect();
+    let hold_extract = store::fingerprints_of(view, &held)?
+        .iter()
+        .filter(|(used, _)| used != fingerprint)
+        .count() as u64;
     let project = meta_get(view, "project_id")?;
     Ok(Some(OutdatedJudgements::new(
         found.open.len() as u64,
@@ -198,6 +205,7 @@ fn outdated_judgements(
             .into_iter()
             .map(|(reason, count)| OutdatedJudgementBlockCount { reason, count })
             .collect(),
+        hold_extract,
         project.as_deref(),
     )))
 }

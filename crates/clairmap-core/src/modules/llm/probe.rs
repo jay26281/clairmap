@@ -358,7 +358,9 @@ impl Prober<'_> {
         )
         .label("probe", probe);
         let detail = if let Err(CallError::Http {
-            error: super::net::http::HttpError::Status(status),
+            error:
+                super::net::http::HttpError::Status(status)
+                | super::net::http::HttpError::Busy { status, .. },
             ..
         }) = &answer
         {

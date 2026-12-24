@@ -896,17 +896,17 @@ fn batch(
                     p.remaining_secs.unwrap_or(0),
                 ));
             };
-            let (done, failed, busy) = llm::run::pipeline_batch(
+            let batch = llm::run::pipeline_batch(
                 session,
                 &runtime.global,
                 model,
                 &progress,
                 &publish_model,
             )?;
-            Ok(if busy {
-                Batch::Locked
-            } else {
-                Batch::Analyzed(done, failed)
+            Ok(match batch {
+                llm::run::PipelineBatch::Busy => Batch::Locked,
+                llm::run::PipelineBatch::Stopped => Batch::Waiting,
+                llm::run::PipelineBatch::Done(done, failed) => Batch::Analyzed(done, failed),
             })
         }
         _ => Ok(Batch::Waiting),

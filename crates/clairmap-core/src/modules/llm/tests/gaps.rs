@@ -1,0 +1,601 @@
+//! 有一处没答好时：答好的怎么算，没答好的怎么说，模型服务用不了时什么时候停。
+
+use super::super::client::IMPATIENT;
+use super::*;
+
+const HASH: &str = "$1$Lc2026$9HBEN48Gjc7azqsAJvt0oE";
+const BAD: &str = "不合规";
+const T: &str = r#"{"j":"t"}"#;
+const F: &str = r#"{"j":"f"}"#;
+const NAMES: [&str; 10] = [
+    "张三",
+    "李四",
+    "王五",
+    "赵六",
+    "钱多多",
+    "孙小八",
+    "周小九",
+    "吴小十",
+    "郑小一",
+    "冯小二",
+];
+
+type Scores = Vec<(String, String, f64)>;
+
+/// 提及 ID、类型与分数。
+fn scores(engine: &Engine, doc: &str) -> Scores {
+    let list: Value = ok(engine, "mention.list", json!({"doc": doc}));
+    list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["id"].as_str().unwrap().to_owned(),
+                m["type"].as_str().unwrap().to_owned(),
+                m["confidence"].as_f64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn judge(engine: &Engine, doc: &str) -> Value {
+    ok(
+        engine,
+        "llm.run",
+        json!({"document": doc, "task": "hit_judge"}),
+    )
+}
+
+fn is_hash(user: &str) -> bool {
+    user.contains("password_hash")
+}
+
+/// 回执里的每个判断逐条核：判真的分数上去，疑似误报的分数下来，三个数和逐条列的对得上。
+fn check_receipt(before: &Scores, after: &Scores, report: &Value) {
+    let result = &report["results"][0];
+    let mut counts = [0u64; 3];
+    for c in result["candidates"].as_array().unwrap() {
+        let id = c["mention_id"].as_str().unwrap();
+        let of = |list: &Scores| list.iter().find(|m| m.0 == id).unwrap().2;
+        let (old, new) = (of(before), of(after));
+        match c["label"].as_str().unwrap() {
+            "true" => {
+                counts[0] += 1;
+                assert!(new > old, "回执写通过，分数没动：{old} {new}");
+            }
+            "false" => {
+                counts[1] += 1;
+                assert!(new < old, "回执写疑似误报，分数没动：{old} {new}");
+            }
+            _ => counts[2] += 1,
+        }
+    }
+    assert_eq!(json!(counts[0]), result["accepted"]);
+    assert_eq!(json!(counts[1]), result["rejected"]);
+    assert_eq!(json!(counts[2]), result["uncertain"]);
+    if let Some(judged) = result["job"]["gaps"]["judged"].as_u64() {
+        assert_eq!(judged, counts.iter().sum::<u64>());
+    }
+}
+
+fn escalated(answer: &'static str) {
+    // 直接判的分数。
+    let direct = {
+        let server = FakeServer::start(move |_, _| openai_stream(answer));
+        let (_env, engine) = env_and_engine();
+        add_config(&engine, "only", &server.base_url(), json!({"tier": 2}));
+        let doc = note_with_text(&engine, HASH);
+        let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+        judge(&engine, &doc);
+        scores(&engine, &doc)[0].2
+    };
+    let low = FakeServer::start(|_, _| openai_stream(BAD));
+    let high = FakeServer::start(move |_, _| openai_stream(answer));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "low", &low.base_url(), json!({"tier": 2}));
+    add_config(&engine, "high", &high.base_url(), json!({"tier": 3}));
+    let doc = note_with_text(&engine, HASH);
+    let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+    let before = scores(&engine, &doc);
+    let report = judge(&engine, &doc);
+    let job = &report["results"][0]["job"];
+    assert_eq!(job["state"], "done");
+    assert!(job.get("gaps").is_none());
+    // 写明是哪个模型答的。
+    assert_eq!(report["results"][0]["candidates"][0]["config"], "high");
+    let after = scores(&engine, &doc);
+    check_receipt(&before, &after, &report);
+    assert_eq!(after[0].2, direct, "换高档答的和直接判的分数一样");
+    let asked = (low.seen().len(), high.seen().len());
+    judge(&engine, &doc);
+    assert_eq!(
+        (low.seen().len(), high.seen().len()),
+        asked,
+        "判过的又问了一遍"
+    );
+    let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+    assert_eq!(scores(&engine, &doc)[0].2, direct, "重抽后还在");
+}
+
+// REQ: LLM-006、LLM-009
+#[test]
+fn llm_006_escalated_true_reaches_the_score_and_the_cache() {
+    escalated(T);
+}
+
+// REQ: LLM-006、LLM-009
+#[test]
+fn llm_006_escalated_false_reaches_the_score_and_the_cache() {
+    escalated(F);
+}
+
+// REQ: LLM-006、LLM-009
+#[test]
+fn llm_006_good_judgements_survive_a_bad_group_and_only_it_is_asked_again() {
+    let broken = Arc::new(AtomicBool::new(true));
+    let flag = Arc::clone(&broken);
+    let low = FakeServer::start(move |r, _| {
+        let bad = is_hash(&r.user()) && flag.load(Ordering::SeqCst);
+        openai_stream(if bad { BAD } else { T })
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "low", &low.base_url(), json!({"tier": 2}));
+    let doc = note_with_text(
+        &engine,
+        &format!("{HASH}\n\npassword: FictionOnly7Z_Kept82"),
+    );
+    let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+    let before = scores(&engine, &doc);
+    let mut asked = 0;
+    let mut round = |message: &str| {
+        let report = judge(&engine, &doc);
+        let after = scores(&engine, &doc);
+        check_receipt(&before, &after, &report);
+        let of = |list: &Scores| list.iter().find(|m| m.1 == "password_hash").unwrap().2;
+        assert_eq!(of(&before), of(&after), "没判成的分数不该动");
+        let job = &report["results"][0]["job"];
+        assert!(
+            job["gaps"]["message"].as_str().unwrap().contains(message),
+            "{job}"
+        );
+        let seen = low.seen();
+        let users: Vec<_> = seen[asked..].iter().map(|r| is_hash(&r.user())).collect();
+        asked = seen.len();
+        (job.clone(), users)
+    };
+    let (job, _) = round("判了 1 处，1 处没判成，保持原样");
+    assert_eq!(job["state"], "partial");
+    assert!(job.get("error").is_none());
+    assert_eq!(
+        (&job["gaps"]["judged"], &job["gaps"]["unjudged"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(
+        job["gaps"]["reasons"],
+        json!([{"reason": "invalid_output", "count": 1}])
+    );
+    assert!(
+        job["gaps"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("再跑一次只补没判成的")
+    );
+
+    // 再跑只问没判成的那一处；试过两轮就不再劝人重跑。
+    let (job, users) = round("已试过 2 轮");
+    assert_eq!(users, [true, true], "判好的又问了一遍");
+    assert_eq!(job["state"], "failed", "这一轮一处也没判成");
+    assert!(
+        !job["gaps"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("再跑一次只补")
+    );
+
+    // 队列、候选清单与流水线状态认得它，判好的那一处还列得出来。
+    let queue: Value = ok(&engine, "llm.queue", json!({"all": true}));
+    let states: Vec<_> = queue["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| &j["state"])
+        .collect();
+    assert_eq!(states, ["failed", "partial"]);
+    assert_eq!(queue["jobs"][1]["gaps"]["unjudged"], 1);
+    let listed: Value = ok(&engine, "llm.candidates", json!({"document": doc}));
+    assert_eq!(listed["candidates"].as_array().unwrap().len(), 1);
+    let status: Value = ok(&engine, "pipeline.status", json!({}));
+    let row = status["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["segment"] == "llm")
+        .unwrap();
+    assert_eq!((&row["partial"], &row["done"]), (&json!(1), &json!(1)));
+
+    // 模型好了以后补上，状态才是完成。
+    broken.store(false, Ordering::SeqCst);
+    let report = judge(&engine, &doc);
+    assert_eq!(report["results"][0]["job"]["state"], "done");
+    let after = scores(&engine, &doc);
+    assert!(before.iter().zip(&after).all(|(old, new)| new.2 > old.2));
+}
+
+/// 判好一部分以后、写入之前资料被重新解析：整份作废，不把旧判断落到新内容上。
+// REQ: LLM-006
+#[test]
+fn llm_006_partial_judgements_are_dropped_when_the_document_is_reparsed_midway() {
+    let slot: Arc<Mutex<Option<(Engine, String)>>> = Arc::default();
+    let inner = Arc::clone(&slot);
+    let low = FakeServer::start(move |r, _| {
+        if !is_hash(&r.user()) {
+            return openai_stream(T);
+        }
+        // 最后问到的是哈希那一组：答之前换掉资料。
+        if let Some((engine, doc)) = inner.lock().unwrap().take() {
+            seed_text(&engine, &doc, &[("paragraph", None, "换过的正文", None)]);
+        }
+        openai_stream(BAD)
+    });
+    let (env, engine) = env_and_engine();
+    add_config(&engine, "low", &low.base_url(), json!({"tier": 2}));
+    let doc = note_with_text(
+        &engine,
+        &format!("{HASH}\n\npassword: FictionOnly7Z_Kept82"),
+    );
+    let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+    *slot.lock().unwrap() = Some((env.engine(), doc.clone()));
+    let report = judge(&engine, &doc);
+    let result = &report["results"][0];
+    assert!(
+        result["job"]["state"] != "partial" && result["job"]["state"] != "done",
+        "{result}"
+    );
+    assert!(result["job"].get("gaps").is_none());
+    assert_eq!(
+        (&result["accepted"], &result["rejected"]),
+        (&json!(0), &json!(0))
+    );
+    let runtime = engine.runtime().unwrap();
+    let db = project::open_project_db(&runtime.project_env(), &runtime.default_project_id).unwrap();
+    let cached = db
+        .read(|view| crate::infra::db::meta_get(view, &format!("ext_hit_judgement_cache_v1:{doc}")))
+        .unwrap();
+    assert_eq!(cached, None);
+}
+
+/// 十块一份。`answer` 按块号（从 1 起）和这一块第几次问决定怎么答，空表示答好。
+fn ten_blocks(
+    answer: impl Fn(usize, usize) -> Option<Answer> + Send + Sync + 'static,
+) -> (FakeServer, Env, Engine, String) {
+    let counts = Mutex::new([0usize; 11]);
+    let server = FakeServer::start_with_concurrency(true, move |r, _| {
+        let at = block_of(&r.user());
+        let nth = {
+            let mut counts = counts.lock().unwrap();
+            counts[at] += 1;
+            counts[at]
+        };
+        answer(at, nth).unwrap_or_else(|| {
+            openai_stream(&json!({"entities":[{"type":"person","text":NAMES[at - 1]}]}).to_string())
+        })
+    });
+    let (env, engine) = env_and_engine();
+    add_config(
+        &engine,
+        "low",
+        &server.base_url(),
+        json!({"tier": 1, "model": format!("{IMPATIENT}-fixture")}),
+    );
+    let doc = seeded(&engine, "抽取夹具");
+    (server, env, engine, doc)
+}
+
+fn seeded(engine: &Engine, note: &str) -> String {
+    let doc = note_with_text(engine, note);
+    let texts: Vec<String> = NAMES
+        .iter()
+        .map(|n| format!("{n}负责运维。{}", "示例".repeat(500)))
+        .collect();
+    let blocks: Vec<_> = texts
+        .iter()
+        .map(|t| ("paragraph", None, t.as_str(), None))
+        .collect();
+    seed_text(engine, &doc, &blocks);
+    doc
+}
+
+fn block_of(user: &str) -> usize {
+    NAMES.iter().position(|n| user.contains(n)).unwrap() + 1
+}
+
+fn asked(server: &FakeServer) -> Vec<usize> {
+    server.seen().iter().map(|r| block_of(&r.user())).collect()
+}
+
+fn extract(engine: &Engine, doc: &str) -> Value {
+    ok(
+        engine,
+        "llm.run",
+        json!({"document": doc, "task": "block_extract"}),
+    )
+}
+
+fn people(engine: &Engine, doc: &str) -> usize {
+    let list: Value = ok(engine, "mention.list", json!({"doc": doc}));
+    list["items"].as_array().unwrap().len()
+}
+
+fn hang_up() -> Answer {
+    Answer::Raw(Vec::new())
+}
+
+fn silent() -> Answer {
+    Answer::Silent(Duration::from_secs(5))
+}
+
+// REQ: LLM-009
+#[test]
+fn llm_009_one_failed_call_is_asked_again() {
+    for answer in [
+        || status(500, ""),
+        || status(408, ""),
+        || status(429, "Retry-After: 0\r\n"),
+        hang_up,
+        silent,
+    ] {
+        let (server, _env, engine, doc) =
+            ten_blocks(move |at, nth| (at == 7 && nth == 1).then(answer));
+        let report = extract(&engine, &doc);
+        let asked = asked(&server);
+        assert_eq!(
+            report["results"][0]["job"]["state"], "done",
+            "依次问 {asked:?}"
+        );
+        assert_eq!(asked, [1, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10]);
+        assert_eq!(people(&engine, &doc), 10);
+    }
+}
+
+/// 第 7 块一直坏：后面的照问，整份不发布，以前抽到的一条不少，三处都说清坏了几块、为什么。
+fn lasting(answer: fn() -> Answer, times: usize, reason: &str, text: &str) {
+    let broken = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&broken);
+    let (server, _env, engine, doc) =
+        ten_blocks(move |at, _| (at == 7 && flag.load(Ordering::SeqCst)).then(answer));
+    extract(&engine, &doc);
+    assert_eq!(people(&engine, &doc), 10);
+    let before = server.seen().len();
+    broken.store(true, Ordering::SeqCst);
+    let report = extract(&engine, &doc);
+    let mut expected = vec![1, 2, 3, 4, 5, 6];
+    expected.extend(std::iter::repeat_n(7, times));
+    expected.extend([8, 9, 10]);
+    assert_eq!(asked(&server)[before..], expected);
+    assert!(report.get("stopped").is_none());
+    let result = &report["results"][0];
+    assert_eq!(result["job"]["state"], "failed");
+    assert_eq!(result["accepted"], 0, "没生效的不许写成通过");
+    assert!(result["candidates"].as_array().unwrap().is_empty());
+    let gaps = &result["job"]["gaps"];
+    assert_eq!(
+        (&gaps["answered"], &gaps["unanswered"]),
+        (&json!(9), &json!(1))
+    );
+    assert_eq!(gaps["reasons"], json!([{"reason": reason, "count": 1}]));
+    let message = gaps["message"].as_str().unwrap();
+    assert!(
+        message.contains("答好 9 块，因为有 1 块没答好，这次都没生效"),
+        "{message}"
+    );
+    assert!(message.contains(&format!("{text} 1 块")), "{message}");
+    let failures: Value = ok(&engine, "pipeline.failures", json!({"segment": "llm"}));
+    assert_eq!(failures["items"][0]["reason_text"], message);
+    assert_eq!(people(&engine, &doc), 10, "旧提及不退役");
+}
+
+// REQ: LLM-009
+#[test]
+fn llm_009_a_block_that_keeps_failing_costs_only_itself() {
+    lasting(|| status(500, ""), 3, "server_error", "服务报错");
+    lasting(hang_up, 3, "unreachable", "连不上或断开");
+    lasting(silent, 3, "timeout", "超时");
+    lasting(|| status(413, ""), 1, "rejected", "服务不收这一块");
+    lasting(|| openai_stream(BAD), 2, "invalid_output", "答得不合规");
+}
+
+/// 从第 5 块起一直坏。两份在排队：第一份停下，第二份一块也不问，留在队列里。
+fn down(answer: fn() -> Answer, expected: &[usize], reason: &str, text: &str) {
+    let (server, _env, engine, first) = ten_blocks(move |at, _| (at >= 5).then(answer));
+    let second = seeded(&engine, "第二份抽取夹具");
+    for doc in [&first, &second] {
+        let _: Value = ok(
+            &engine,
+            "llm.run",
+            json!({"document": doc, "task": "block_extract", "enqueue_only": true}),
+        );
+    }
+    let report: Value = ok(&engine, "llm.queue-resume", json!({}));
+    assert_eq!(asked(&server), expected);
+    let stopped = &report["stopped"];
+    assert_eq!(
+        (&stopped["reason"], &stopped["document_id"]),
+        (&json!(reason), &json!(first))
+    );
+    let message = stopped["message"].as_str().unwrap();
+    assert!(
+        message.contains(text) && message.contains("还有 1 份在排队"),
+        "{message}"
+    );
+    let queue: Value = ok(&engine, "llm.queue", json!({"all": true}));
+    let states: Vec<_> = queue["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|j| &j["state"])
+        .collect();
+    assert_eq!(states, ["queued", "failed"]);
+    let gaps = &queue["jobs"][1]["gaps"];
+    assert!(gaps["unasked"].as_u64().unwrap() > 0);
+}
+
+// REQ: LLM-009
+#[test]
+fn llm_009_an_unusable_service_stops_the_whole_queue() {
+    let three = [1, 2, 3, 4, 5, 5, 5, 6, 6, 6, 7, 7, 7];
+    down(hang_up, &three, "unreachable", "模型服务连不上");
+    down(
+        || status(500, ""),
+        &three,
+        "server_error",
+        "模型服务一直报错",
+    );
+    down(|| status(429, ""), &three, "busy", "模型服务太忙");
+    down(silent, &three[..10], "timeout", "可能太慢或停了");
+    down(
+        || status(401, ""),
+        &three[..5],
+        "refused",
+        "密钥、地址或模型名不对",
+    );
+}
+
+/// 小资料一份只有一块：连着几份都连不上，也要停。
+// REQ: LLM-009
+#[test]
+fn llm_009_the_count_runs_across_documents() {
+    let server = FakeServer::start(|_, _| hang_up());
+    let (_env, engine) = env_and_engine();
+    let model = json!({"tier": 1, "model": format!("{IMPATIENT}-fixture")});
+    add_config(&engine, "low", &server.base_url(), model);
+    for n in 0..5 {
+        let doc = note_with_text(&engine, &format!("第 {n} 份。{NOTE}"));
+        let _: Value = ok(
+            &engine,
+            "llm.run",
+            json!({"document": doc, "task": "note_extract", "enqueue_only": true}),
+        );
+    }
+    let report: Value = ok(&engine, "llm.queue-resume", json!({}));
+    assert_eq!(server.seen().len(), 9);
+    assert_eq!(report["jobs"].as_array().unwrap().len(), 2);
+}
+
+/// 服务中途停了，判好的那几处照样生效，没问到的算没判成。
+// REQ: LLM-006、LLM-009
+#[test]
+fn llm_006_judgements_made_before_the_service_stopped_are_kept() {
+    let low = FakeServer::start(|_, index| {
+        if index == 0 {
+            openai_stream(T)
+        } else {
+            hang_up()
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    let model = json!({"tier": 2, "model": format!("{IMPATIENT}-fixture")});
+    add_config(&engine, "low", &low.base_url(), model);
+    let lines: Vec<_> = (0..6).map(|n| format!("值班电话 1392764580{n}")).collect();
+    let doc = note_with_text(&engine, &lines.join("\n"));
+    let _: Value = ok(&engine, "extract.run", json!({"doc": doc}));
+    let before = scores(&engine, &doc);
+    assert_eq!(before.len(), 6);
+    let report = judge(&engine, &doc);
+    check_receipt(&before, &scores(&engine, &doc), &report);
+    let job = &report["results"][0]["job"];
+    assert_eq!(job["state"], "partial");
+    let gaps = &job["gaps"];
+    assert_eq!(
+        (&gaps["judged"], &gaps["unjudged"], &gaps["unasked"]),
+        (&json!(1), &json!(5), &json!(2))
+    );
+    assert_eq!(report["stopped"]["reason"], "unreachable");
+}
+
+/// 表头映射同一套：坏一张表，别的照问；整份不发布。
+// REQ: LLM-009
+#[test]
+fn llm_009_header_maps_report_the_failed_table() {
+    let server = FakeServer::start_with_concurrency(true, |r, _| {
+        if r.user().contains("联系人") {
+            openai_stream(BAD)
+        } else {
+            openai_stream(
+                r#"{"columns":[{"index":0,"type":"person"},{"index":1,"type":"department"}]}"#,
+            )
+        }
+    });
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "low", &server.base_url(), json!({"tier": 1}));
+    let doc = note_with_text(&engine, "表格夹具");
+    seed_tables(
+        &engine,
+        &doc,
+        &[
+            ("姓名", "赵小明"),
+            ("联系人", "李思文"),
+            ("负责人", "王建国"),
+        ],
+    );
+    let report: Value = ok(
+        &engine,
+        "llm.run",
+        json!({"document": doc, "task": "header_map"}),
+    );
+    let result = &report["results"][0];
+    assert_eq!(
+        (&result["job"]["state"], &result["accepted"]),
+        (&json!("failed"), &json!(0))
+    );
+    let message = result["job"]["gaps"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("答好 2 张表，因为有 1 张表没答好"),
+        "{message}"
+    );
+    assert_eq!(people(&engine, &doc), 0);
+}
+
+/// 每张表两行两列，第二列是部门。
+fn seed_tables(engine: &Engine, doc: &str, tables: &[(&str, &str)]) {
+    let cell = |r: u32, c: u32| format!(r#"{{"row":{r},"column":{c},"row_span":1,"col_span":1}}"#);
+    let attrs = [cell(0, 0), cell(0, 1), cell(1, 0), cell(1, 1)];
+    let mut blocks: Vec<(&str, Option<&str>, &str, Option<u32>)> = Vec::new();
+    for (head, value) in tables {
+        let at = u32::try_from(blocks.len()).unwrap();
+        blocks.push(("table", Some(r#"{"rows":2,"columns":2}"#), "", None));
+        for (attr, text) in attrs.iter().zip([head, &"部门", value, &"财务部"]) {
+            blocks.push(("table_cell", Some(attr.as_str()), text, Some(at)));
+        }
+    }
+    seed_text(engine, doc, &blocks);
+}
+
+// REQ: LLM-009
+#[test]
+fn llm_009_retry_after_is_followed_up_to_a_minute() {
+    use super::super::client::CallError;
+    use super::super::gaps::{Fault, Recovery};
+    use super::super::net::http::HttpError;
+    let recovery = |error| {
+        CallError::Http {
+            error,
+            address: clairmap_contracts::llm_cmd::AddressClass::Loopback,
+        }
+        .recovery()
+    };
+    let busy = |status, retry_after| {
+        recovery(HttpError::Busy {
+            status,
+            retry_after,
+        })
+    };
+    let wait = |secs| Recovery::Retry(Fault::Busy, Some(Duration::from_secs(secs)));
+    assert_eq!(busy(429, Some(7)), wait(7));
+    assert_eq!(busy(408, Some(3600)), wait(60));
+    assert_eq!(busy(429, None), Recovery::Retry(Fault::Busy, None));
+    assert_eq!(
+        recovery(HttpError::Status(404)),
+        Recovery::Stop(Fault::Refused)
+    );
+}

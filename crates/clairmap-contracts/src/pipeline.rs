@@ -363,6 +363,9 @@ pub struct SegmentStatus {
     pub total: u64,
     /// 当前代已完成的。
     pub done: u64,
+    /// 模型段：`done` 里只判好一部分的命中判断，还有几处没判成。没有时省略。
+    #[serde(default, skip_serializing_if = "crate::ingest::is_zero")]
+    pub partial: u64,
     /// 进行中的。
     pub running: u64,
     /// 待办（不含进行中、失败与等待）。

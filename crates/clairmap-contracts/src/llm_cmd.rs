@@ -598,7 +598,8 @@ pub struct LlmJobView {
     pub task: LlmTask,
     /// 文档 ID。
     pub document_id: String,
-    /// 状态：`queued`、`running`、`paused`、`done`、`failed`、`cancelled`。
+    /// 状态：`queued`、`running`、`paused`、`done`、`partial`、`failed`、`cancelled`。
+    /// `partial` 只用于命中判断：判好的已生效，还有几处没判成，见 `gaps`。
     pub state: String,
     /// 优先级。
     pub priority: LlmPriority,
@@ -614,8 +615,64 @@ pub struct LlmJobView {
     /// 失败的原因分类（`failed` 时）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// 有没答好的块时，坏了几块、为什么、结果生效没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<LlmJobGaps>,
     /// 入队时间。
     pub created_at: String,
+}
+
+/// 一项任务里没答好的部分。命令行、桌面与 `--json` 用同一份数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmJobGaps {
+    /// 答好的块数（命中判断是组数，下同）。
+    pub answered: u32,
+    /// 问过、没答好的块数。
+    pub unanswered: u32,
+    /// 中途停下、没问到的块数。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unasked: u32,
+    /// `unanswered` 按原因分开：`invalid_output`（答得不合规）、`timeout`（超时）、`unreachable`（连不上或断开）、
+    /// `busy`（请求太多）、`server_error`（服务报错）、`rejected`（服务不收这一块）、`bad_response`（响应读不懂）、
+    /// `refused`（多半是密钥、地址或模型名不对）。
+    pub reasons: Vec<LlmGapReason>,
+    /// 命中判断：判了几处，已经生效；没生效的不计。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged: Option<u32>,
+    /// 命中判断：几处没判成，保持原样。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unjudged: Option<u32>,
+    /// 命中判断：没判成的里面，答得不合规最多的已经试过几轮。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tries: Option<u32>,
+    /// 给人看的说明，不含命令。
+    pub message: String,
+}
+
+/// 一种没答好的原因与块数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmGapReason {
+    /// 原因代码，见 [`LlmJobGaps::reasons`]。
+    pub reason: String,
+    /// 块数。
+    pub count: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// 模型服务用不了，队列提前停下；没问完的任务留在队列里。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LlmStopped {
+    /// 原因，取值同 [`LlmJobGaps::reasons`]。
+    pub reason: String,
+    /// 停下时正在做的那一项；它不在队列里，要单独重跑。
+    pub task: LlmTask,
+    /// 停下时正在做的那份文档。
+    pub document_id: String,
+    /// 给人看的说明，不含命令。
+    pub message: String,
 }
 
 /// 一个候选（LLM-004 落地校验之后；被拒绝的也记录，带原因）。不实现 `Debug`：值与依据句是资料内容。
@@ -693,11 +750,11 @@ pub struct LlmJobResult {
     pub advice: Option<Box<crate::cli::CommandAdvice>>,
     /// 任务。
     pub job: LlmJobView,
-    /// 通过落地校验的候选数。
+    /// 通过落地校验、已经生效的候选数；整份没生效时为 0，见 `job.gaps`。命中判断是判为真的条数。
     pub accepted: u32,
-    /// 被拒绝的候选数。
+    /// 被拒绝的候选数；整份没生效时为 0。命中判断是疑似误报的条数。
     pub rejected: u32,
-    /// 结论为拿不准的命中判断数。
+    /// 结论为拿不准的命中判断数；整份没生效时为 0。
     #[serde(default)]
     pub uncertain: u32,
     /// 模型调用次数（含重试）。
@@ -705,7 +762,7 @@ pub struct LlmJobResult {
     /// 所有有响应的调用均提供用量时，给出生成 token 合计。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
-    /// 通过校验的候选（被拒绝的只计数，详情在项目库里）。
+    /// 通过校验的候选（被拒绝的只计数，详情在项目库里）；整份没生效时为空。
     pub candidates: Vec<LlmCandidate>,
     /// 与上一次的对比；第一次处理时为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -735,6 +792,9 @@ pub struct LlmRunReport {
     /// 有排队任务因时长预算未启动。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub budget_exhausted: bool,
+    /// 模型服务用不了，处理提前停下。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<LlmStopped>,
 }
 
 /// `llm queue` 的参数。
@@ -744,7 +804,7 @@ pub struct LlmQueueParams {
     /// 命令级项目覆盖；缺省为当前项目。
     #[serde(default)]
     pub project: Option<String>,
-    /// 也列出已结束的任务（`done`、`failed`、`cancelled`），按入队时间从新到旧，至多 50 项。
+    /// 也列出已结束的任务（`done`、`partial`、`failed`、`cancelled`），按入队时间从新到旧，至多 50 项。
     #[serde(default)]
     pub all: bool,
 }
@@ -803,6 +863,9 @@ pub struct LlmQueueReport {
     /// 未结束任务的预计耗时（秒）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eta_seconds: Option<u64>,
+    /// 模型服务用不了，处理提前停下（只在 `queue-resume` 时有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<LlmStopped>,
 }
 
 /// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。

@@ -80,6 +80,7 @@ pub(super) fn describe(
             state: SegmentState::Disabled,
             total: 0,
             done: 0,
+            partial: 0,
             running: 0,
             pending: 0,
             failed: 0,
@@ -226,6 +227,10 @@ pub(super) fn describe(
                 for (state, reason, count) in counts {
                     match state.as_str() {
                         "done" => row.done += count,
+                        "partial" => {
+                            row.done += count;
+                            row.partial += count;
+                        }
                         "queued" => row.pending += count,
                         "running" => row.running += count,
                         "unavailable" => wait(&mut row, WaitCondition::LlmUnavailable, count),

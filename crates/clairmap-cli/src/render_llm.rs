@@ -8,8 +8,8 @@ use clairmap_contracts::llm_cmd::{
     LlmConfigChangeResult, LlmConfigDetail, LlmConfigList, LlmConfigView,
     LlmDictionaryUndoUpgradeResult, LlmHardware, LlmJobResult, LlmJobView, LlmKind,
     LlmModelDictionaryChange, LlmModelDictionaryList, LlmProtocol, LlmQueueReport, LlmRunReport,
-    LlmTask, LlmTemplateColumn, LlmTemplatePreviewResult, LlmTemplateSaveResult, LlmTestReport,
-    LlmWarning, StructuredMode, TierSource,
+    LlmStopped, LlmTask, LlmTemplateColumn, LlmTemplatePreviewResult, LlmTemplateSaveResult,
+    LlmTestReport, LlmWarning, StructuredMode, TierSource,
 };
 use clairmap_core::text::safe_display;
 
@@ -440,6 +440,7 @@ fn state_text(state: &str) -> &str {
         "queued" => "排队",
         "running" => "处理中",
         "done" => "完成",
+        "partial" => "部分完成",
         "failed" => "失败",
         "cancelled" => "已取消",
         other => other,
@@ -466,6 +467,9 @@ fn job_line(job: &LlmJobView) -> String {
         text.push_str(&format!("  原因 {}", safe_display(error)));
     }
     text.push('\n');
+    if let Some(gaps) = &job.gaps {
+        text.push_str(&format!("    {}\n", safe_display(&gaps.message)));
+    }
     text
 }
 
@@ -531,10 +535,40 @@ fn candidate_line(candidate: &LlmCandidate) -> String {
     text
 }
 
+fn rerun(document: &str, task: LlmTask) -> String {
+    format!(
+        "clairmap llm run --document {} --task {}",
+        safe_display(document),
+        task.as_str()
+    )
+}
+
+/// 模型服务用不了而停下：为什么，怎么接着跑。
+fn stopped(stop: &LlmStopped, remaining: bool) -> String {
+    let mut text = safe_display(&stop.message);
+    text.push_str("确认模型能用后，");
+    if remaining {
+        text.push_str("运行 clairmap llm queue-resume 接着跑；");
+    }
+    text.push_str(&format!(
+        "停下时正在做的那份不在队列里，要另外重跑：{}\n",
+        rerun(&stop.document_id, stop.task)
+    ));
+    text
+}
+
 fn job_result(result: &LlmJobResult) -> String {
     let mut text = job_line(&result.job);
     if let Some(advice) = &result.advice {
         text.push_str(&format!("    {}\n", crate::advice::text(advice)));
+    }
+    if let Some(gaps) = &result.job.gaps
+        && gaps.tries.is_none_or(|tries| tries < 2)
+    {
+        text.push_str(&format!(
+            "    重跑：{}\n",
+            rerun(&result.job.document_id, result.job.task)
+        ));
     }
     if result.job.state == "failed" {
         text.push_str(&format!(
@@ -620,7 +654,9 @@ pub(super) fn run_report(report: &LlmRunReport) -> String {
     if report.budget_exhausted {
         text.push_str("预算不足以启动下一项任务；下次用 llm run --all --budget 继续。\n");
     }
-    if report.remaining > 0 {
+    if let Some(stop) = &report.stopped {
+        text.push_str(&stopped(stop, report.remaining > 0));
+    } else if report.remaining > 0 {
         text.push_str(&format!(
             "队列里还有 {} 个任务{}{}。\n",
             report.remaining,
@@ -659,6 +695,9 @@ pub(super) fn queue_report(report: &LlmQueueReport) -> String {
     }
     if let Some(eta) = report.eta_seconds {
         text.push_str(&format!("预计还要 {}\n", duration_text(eta)));
+    }
+    if let Some(stop) = &report.stopped {
+        text.push_str(&stopped(stop, !report.jobs.is_empty()));
     }
     text
 }

@@ -68,6 +68,12 @@ pub(crate) fn ask(
         max_tokens: profile.max_tokens,
     };
     let idle = idle_for(user.chars().count());
+    #[cfg(test)]
+    let idle = if target.model.starts_with(client::IMPATIENT) {
+        std::time::Duration::from_secs(1)
+    } else {
+        idle
+    };
     let limits = client::limits(idle, idle * 4 + std::time::Duration::from_secs(300));
     let called = client::call(target, purpose, mode, &prompt, &limits, cancel)?;
     let (value, invalid) = check(template, &called);

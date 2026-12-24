@@ -296,7 +296,7 @@ impl Model {
         .map_err(|error| match error {
             HttpError::Cancelled => SendError::Cancelled,
             HttpError::Timeout => SendError::Timeout,
-            HttpError::Status(429) => SendError::RateLimited,
+            HttpError::Busy { status: 429, .. } => SendError::RateLimited,
             HttpError::Status(400 | 422) => SendError::Rejected,
             HttpError::Protocol | HttpError::TooLarge => SendError::Invalid,
             _ => SendError::Connection,

@@ -144,6 +144,13 @@ fn render_status(data: &Value) -> Option<String> {
             row.pending,
             row.failed
         );
+        if row.partial > 0 {
+            let _ = writeln!(
+                out,
+                "  完成里有 {} 项只判好一部分 · clairmap llm queue --all",
+                row.partial
+            );
+        }
         for reason in row.failed_by_reason {
             let _ = writeln!(out, "  {} × {}", safe_display(&reason.reason), reason.count);
         }

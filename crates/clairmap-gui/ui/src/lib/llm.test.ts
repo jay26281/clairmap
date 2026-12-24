@@ -62,6 +62,7 @@ describe("llm display", () => {
       calls: 1,
       candidates: [],
     });
+    const partial = result("partial", 2, "hit_judge", 0);
     // 只有 done 算完成：失败的单独计，暂停时退回排队的与已取消的两边都不算，它们的条数也不进总数。
     // 命中判断的“通过”是判为真，不混进通过落地核对的候选；旧版核心没有 uncertain，按 0。
     expect(
@@ -72,9 +73,11 @@ describe("llm display", () => {
         result("failed", 5),
         result("queued", 6),
         result("cancelled", 7, "hit_judge", 8),
+        // 只判好一部分的单独计，判好的已经生效，三种结论照数。
+        { ...partial, job: { ...partial.job, gaps: { answered: 1, unanswered: 1, reasons: [], judged: 3, unjudged: 2, message: "" } } },
       ]),
-    ).toEqual({ done: 3, failed: 1, accepted: 2, judged: 2, judgedTrue: 7, judgedFalse: 2, uncertain: 1 });
-    expect(runCounts([])).toEqual({ done: 0, failed: 0, accepted: 0, judged: 0, judgedTrue: 0, judgedFalse: 0, uncertain: 0 });
+    ).toEqual({ done: 3, failed: 1, partial: 1, partialJudged: 3, partialMissed: 2, accepted: 2, judged: 3, judgedTrue: 9, judgedFalse: 3, uncertain: 1 });
+    expect(runCounts([])).toEqual({ done: 0, failed: 0, partial: 0, partialJudged: 0, partialMissed: 0, accepted: 0, judged: 0, judgedTrue: 0, judgedFalse: 0, uncertain: 0 });
   });
 });
 

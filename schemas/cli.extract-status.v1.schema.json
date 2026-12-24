@@ -595,6 +595,12 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "hold_extract": {
+          "description": "`documents_stale` 里先别重抽的份数：旧判断现在没法重判，一重抽，靠它列出的提及就没有了。大于 0 时\n不要对整个项目 `extract run --stale`。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [

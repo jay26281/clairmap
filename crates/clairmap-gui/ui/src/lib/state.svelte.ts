@@ -1110,6 +1110,11 @@ export async function startFindingRun(
   return outcome;
 }
 
+/** 模型服务用不了而停下时的说明与接着跑的办法。 */
+function stoppedText(report: Pick<LlmRunReport, "stopped">): string {
+  return report.stopped ? report.stopped.message + t("activity.llm.stopped.resume") : "";
+}
+
 /** 语义分析（llm.run）：入队后逐块处理，进度在活动中心；结束后记一条活动。 */
 export async function startAnalysis(params: object = {}): Promise<Outcome<LlmRunReport> | null> {
   if (app.job) {
@@ -1124,8 +1129,10 @@ export async function startAnalysis(params: object = {}): Promise<Outcome<LlmRun
       ? t("activity.llm.paused", { done: counts.done, remaining: report.remaining })
       : t("activity.llm.done", { done: counts.done, accepted: counts.accepted, skipped: report.skipped?.length ?? 0 })
         + (counts.judged > 0 ? t("activity.llm.done.judged", { yes: counts.judgedTrue, no: counts.judgedFalse, uncertain: counts.uncertain }) : ""))
-      + (counts.failed > 0 ? t("activity.llm.done.failed", { failed: counts.failed }) : "");
-    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } }, projectId);
+      + (counts.partial > 0 ? t("activity.llm.done.partial", { count: counts.partial, judged: counts.partialJudged, missed: counts.partialMissed }) : "")
+      + (counts.failed > 0 ? t("activity.llm.done.failed", { failed: counts.failed }) : "")
+      + stoppedText(report);
+    pushActivity({ kind: "llm", ok: outcome.ok && !report.stopped, text, route: { page: "analysis" } }, projectId);
   } else {
     pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }
@@ -1141,8 +1148,10 @@ export async function resumeAnalysis(): Promise<Outcome<LlmQueueReport> | null> 
   const report = outcome.data;
   if (report) {
     const open = report.jobs.filter((job) => job.state === "queued" || job.state === "running" || job.state === "paused").length;
-    const text = report.paused ? t("activity.llm.resume.paused", { remaining: open }) : t("activity.llm.resumed", { remaining: open });
-    pushActivity({ kind: "llm", ok: outcome.ok, text, route: { page: "analysis" } }, projectId);
+    const text = report.stopped
+      ? stoppedText(report)
+      : report.paused ? t("activity.llm.resume.paused", { remaining: open }) : t("activity.llm.resumed", { remaining: open });
+    pushActivity({ kind: "llm", ok: outcome.ok && !report.stopped, text, route: { page: "analysis" } }, projectId);
   } else {
     pushActivity({ kind: "llm", ok: false, text: outcome.error?.message ?? t("error.ipc") }, projectId);
   }

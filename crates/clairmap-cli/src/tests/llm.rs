@@ -248,3 +248,40 @@ fn llm_009_run_text_shows_uncertain_and_withholds_failed_pass_count() {
     assert!(shown.contains("失败，本轮未发布"));
     assert!(!shown.contains("通过 1 条"));
 }
+
+#[test]
+fn llm_009_partial_failed_and_stopped_receipts_say_what_took_effect() {
+    let gaps = serde_json::json!({
+        "answered":2, "unanswered":1, "reasons":[{"reason":"invalid_output","count":1}],
+        "judged":2, "unjudged":1, "tries":1, "message":"判了 2 处，1 处没判成，保持原样。"
+    });
+    let mut report = serde_json::json!({
+        "enqueued":1, "paused":false, "remaining":3,
+        "stopped": {
+            "reason":"timeout", "task":"hit_judge", "document_id":"test-doc",
+            "message":"模型一直没回话，可能太慢或停了，已停下。还有 3 份在排队。"
+        },
+        "results":[{
+            "job": {
+                "job_id":"test-job", "document_id":"test-doc", "task":"hit_judge",
+                "state":"partial", "priority":"normal", "config":"model", "gaps":gaps,
+                "chunks_done":3, "chunks_total":3, "created_at":"2026-12-20T00:00:00Z"
+            },
+            "accepted":1, "rejected":1, "uncertain":0, "calls":4, "candidates":[]
+        }]
+    });
+    let rerun = "重跑：clairmap llm run --document test-doc --task hit_judge";
+    let shown = crate::render::text("llm.run", &report);
+    assert!(shown.contains("部分完成") && shown.contains("判了 2 处，1 处没判成，保持原样"));
+    assert!(shown.contains("通过 1 条，拒绝 1 条") && shown.contains(rerun));
+    assert!(shown.contains("还有 3 份在排队") && shown.contains("clairmap llm queue-resume"));
+    assert!(!shown.contains("本轮未发布") && !shown.contains("队列里还有"));
+
+    // 试过两轮的不再给重跑的命令；整份没生效的只说原因，不写通过几条。
+    report["stopped"] = serde_json::Value::Null;
+    report["results"][0]["job"]["gaps"]["tries"] = serde_json::json!(2);
+    assert!(!crate::render::text("llm.run", &report).contains(rerun));
+    report["results"][0]["job"]["state"] = serde_json::json!("failed");
+    let shown = crate::render::text("llm.run", &report);
+    assert!(shown.contains("本轮未发布") && !shown.contains("通过 1 条"));
+}

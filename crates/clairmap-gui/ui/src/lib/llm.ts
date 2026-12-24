@@ -109,6 +109,10 @@ export function pausedChunks(job: LlmJobView): number | null {
 export interface RunCounts {
   done: number;
   failed: number;
+  /** 只判好一部分的命中判断，合计判了几处、几处没判成。 */
+  partial: number;
+  partialJudged: number;
+  partialMissed: number;
   /** 命中判断以外的任务：通过落地核对的候选数。 */
   accepted: number;
   /** 命中判断的任务数与三种结论的条数。 */
@@ -119,16 +123,21 @@ export interface RunCounts {
 }
 
 /**
- * 一次 llm.run 的完成计数。只有状态是 done 的任务算完成：失败的单独计，退回排队的与已取消的都不算。
+ * 一次 llm.run 的完成计数。只有状态是 done 的任务算完成：失败的、只判好一部分的单独计，退回排队的与已取消的都不算。
  * 命中判断的“通过”是判为真，和其他任务的“通过落地核对”不是一回事，分开加。
  */
 export function runCounts(results: LlmJobResult[]): RunCounts {
   const done = results.filter((result) => result.job.state === "done");
-  const judged = done.filter((result) => result.job.task === "hit_judge");
+  const partial = results.filter((result) => result.job.state === "partial");
+  // 部分完成的里面判好的也已生效，三种结论一起数。
+  const judged = [...done.filter((result) => result.job.task === "hit_judge"), ...partial];
   const sum = (list: LlmJobResult[], pick: (result: LlmJobResult) => number): number => list.reduce((total, result) => total + pick(result), 0);
   return {
     done: done.length,
     failed: results.filter((result) => result.job.state === "failed").length,
+    partial: partial.length,
+    partialJudged: sum(partial, (result) => result.job.gaps?.judged ?? 0),
+    partialMissed: sum(partial, (result) => result.job.gaps?.unjudged ?? 0),
     accepted: sum(done.filter((result) => result.job.task !== "hit_judge"), (result) => result.accepted),
     judged: judged.length,
     judgedTrue: sum(judged, (result) => result.accepted),

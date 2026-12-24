@@ -206,6 +206,10 @@ pub struct OutdatedJudgements {
     /// 现在没法重判的资料，按原因计数。照命令做完以后，这些仍会留着。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<OutdatedJudgementBlockCount>,
+    /// `documents_stale` 里先别重抽的份数：旧判断现在没法重判，一重抽，靠它列出的提及就没有了。大于 0 时
+    /// 不要对整个项目 `extract run --stale`。
+    #[serde(default, skip_serializing_if = "crate::ingest::is_zero")]
+    pub hold_extract: u64,
     /// 列出逐份要跑的命令。
     pub command: String,
 }
@@ -221,12 +225,14 @@ impl OutdatedJudgements {
     pub fn new(
         documents: u64,
         blocked: Vec<OutdatedJudgementBlockCount>,
+        hold_extract: u64,
         project: Option<&str>,
     ) -> Self {
         let project = project_option(project);
         Self {
             documents,
             blocked,
+            hold_extract,
             command: format!("clairmap extract status{project} --outdated-judgements"),
         }
     }

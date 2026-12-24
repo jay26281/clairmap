@@ -122,7 +122,18 @@ fn reason_text(reason: &str) -> &'static str {
         "stale_document" | "stale_extract" => "资料或抽取结果已更新",
         "document_block_limit" => "资料的解析块超过模型任务的处理上限",
         "no_eligible_blocks" => "资料没有可交给模型的内容块",
-        "partial_output" => "部分模型调用未生成合格结果",
+        "partial_output" => "模型有几块没答好",
+        "invalid_output" => "模型答得不合规",
+        "transient" => "和模型服务的连接中断",
+        "connect" | "io" => "连不上模型服务",
+        "http_status" => "模型服务报错",
+        "tls" => "和模型服务的安全连接建立失败",
+        "redirect" | "redirect_cross_host" => "模型服务地址不对，被转到别处",
+        "protocol" | "too_large" | "output_too_large" | "protocol_malformed" => {
+            "模型服务的响应读不懂或太大"
+        }
+        "protocol_incomplete" => "模型服务没答完就断开",
+        "protocol_server_error" => "模型服务在响应里报错",
         "partial_parse" => "解析结果不完整，图谱无法发布",
         "truncated_extraction" => "抽取结果已截断，图谱无法发布",
         "budget_exceeded" => "超出图谱投影预算",
@@ -176,6 +187,12 @@ pub(super) fn failures(
                 .into_iter()
                 .take(limit)
                 .map(|r| {
+                    // 模型任务另记了坏了几块、为什么。
+                    let gaps = if segment == PipelineSegment::Llm {
+                        super::llm::run::failure_gaps(view, &r.id)?
+                    } else {
+                        None
+                    };
                     Ok(PipelineFailure {
                         file_name: if segment == PipelineSegment::Risk {
                             None
@@ -191,7 +208,10 @@ pub(super) fn failures(
                             .map(rfc3339_utc_ms),
                         attempts: (r.attempts != 0).then_some(r.attempts),
                         retryable: retryable(segment, &r.reason),
-                        reason_text: reason_text(&r.reason).to_string(),
+                        reason_text: match gaps {
+                            Some(gaps) => gaps.message,
+                            None => reason_text(&r.reason).to_string(),
+                        },
                         reason: r.reason,
                         channel: r.channel,
                     })

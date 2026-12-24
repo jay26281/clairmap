@@ -2080,6 +2080,12 @@
           },
           "type": "array"
         },
+        "partial": {
+          "description": "模型段：`done` 里只判好一部分的命中判断，还有几处没判成。没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "pending": {
           "description": "待办（不含进行中、失败与等待）。",
           "format": "uint64",

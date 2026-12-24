@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::{ExtractCommit, FactProducer, RulesetOptions, commit, relaxed::RelaxVerdict, store};
 use crate::infra::db::{Query, SqlError, Tx, meta_get, meta_scan, meta_set};
-use crate::modules::llm::{HIT_JUDGE_LABEL_CHARS, HIT_JUDGE_TEMPLATE_REVISION, judge_window};
+use crate::modules::llm::{HIT_JUDGE_TEMPLATE_REVISION, judge_label, judge_window};
 use crate::modules::parse;
 use clairmap_rules::engine::RequiredWords;
 use std::sync::Arc;
@@ -171,14 +171,9 @@ pub(super) fn blocks(
             if let (Some(parent), BlockKind::TableCell { row: 0, column, .. }) =
                 (block.parent_seq, &block.kind)
             {
-                headers.entry((parent, *column)).or_insert_with(|| {
-                    let text = block.text.trim();
-                    let mut header: String = text.chars().take(HIT_JUDGE_LABEL_CHARS).collect();
-                    if text.chars().nth(HIT_JUDGE_LABEL_CHARS).is_some() {
-                        header.push('…');
-                    }
-                    header
-                });
+                headers
+                    .entry((parent, *column))
+                    .or_insert_with(|| judge_label(&block.text));
             }
             if ids.remove(block.block_id.as_str()) {
                 let header = match (block.parent_seq, &block.kind) {

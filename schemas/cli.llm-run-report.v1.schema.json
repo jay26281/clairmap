@@ -145,11 +145,99 @@
       ],
       "type": "object"
     },
+    "LlmGapReason": {
+      "description": "一种没答好的原因与块数。",
+      "properties": {
+        "count": {
+          "description": "块数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "原因代码，见 [`LlmJobGaps::reasons`]。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "count"
+      ],
+      "type": "object"
+    },
+    "LlmJobGaps": {
+      "description": "一项任务里没答好的部分。命令行、桌面与 `--json` 用同一份数。",
+      "properties": {
+        "answered": {
+          "description": "答好的块数（命中判断是组数，下同）。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "judged": {
+          "description": "命中判断：判了几处，已经生效；没生效的不计。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "给人看的说明，不含命令。",
+          "type": "string"
+        },
+        "reasons": {
+          "description": "`unanswered` 按原因分开：`invalid_output`（答得不合规）、`timeout`（超时）、`unreachable`（连不上或断开）、\n`busy`（请求太多）、`server_error`（服务报错）、`rejected`（服务不收这一块）、`bad_response`（响应读不懂）、\n`refused`（多半是密钥、地址或模型名不对）。",
+          "items": {
+            "$ref": "#/$defs/LlmGapReason"
+          },
+          "type": "array"
+        },
+        "tries": {
+          "description": "命中判断：没判成的里面，答得不合规最多的已经试过几轮。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "unanswered": {
+          "description": "问过、没答好的块数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unasked": {
+          "description": "中途停下、没问到的块数。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unjudged": {
+          "description": "命中判断：几处没判成，保持原样。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "answered",
+        "unanswered",
+        "reasons",
+        "message"
+      ],
+      "type": "object"
+    },
     "LlmJobResult": {
       "description": "一项任务处理完的结果。不实现 `Debug`（含候选）。",
       "properties": {
         "accepted": {
-          "description": "通过落地校验的候选数。",
+          "description": "通过落地校验、已经生效的候选数；整份没生效时为 0，见 `job.gaps`。命中判断是判为真的条数。",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -172,7 +260,7 @@
           "type": "integer"
         },
         "candidates": {
-          "description": "通过校验的候选（被拒绝的只计数，详情在项目库里）。",
+          "description": "通过校验的候选（被拒绝的只计数，详情在项目库里）；整份没生效时为空。",
           "items": {
             "$ref": "#/$defs/LlmCandidate"
           },
@@ -203,14 +291,14 @@
           ]
         },
         "rejected": {
-          "description": "被拒绝的候选数。",
+          "description": "被拒绝的候选数；整份没生效时为 0。命中判断是疑似误报的条数。",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "uncertain": {
           "default": 0,
-          "description": "结论为拿不准的命中判断数。",
+          "description": "结论为拿不准的命中判断数；整份没生效时为 0。",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -268,6 +356,17 @@
             "null"
           ]
         },
+        "gaps": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LlmJobGaps"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "有没答好的块时，坏了几块、为什么、结果生效没有。"
+        },
         "job_id": {
           "description": "任务 ID（UUIDv7）。",
           "type": "string"
@@ -277,7 +376,7 @@
           "description": "优先级。"
         },
         "state": {
-          "description": "状态：`queued`、`running`、`paused`、`done`、`failed`、`cancelled`。",
+          "description": "状态：`queued`、`running`、`paused`、`done`、`partial`、`failed`、`cancelled`。\n`partial` 只用于命中判断：判好的已生效，还有几处没判成，见 `gaps`。",
           "type": "string"
         },
         "task": {
@@ -408,6 +507,34 @@
       ],
       "type": "object"
     },
+    "LlmStopped": {
+      "description": "模型服务用不了，队列提前停下；没问完的任务留在队列里。",
+      "properties": {
+        "document_id": {
+          "description": "停下时正在做的那份文档。",
+          "type": "string"
+        },
+        "message": {
+          "description": "给人看的说明，不含命令。",
+          "type": "string"
+        },
+        "reason": {
+          "description": "原因，取值同 [`LlmJobGaps::reasons`]。",
+          "type": "string"
+        },
+        "task": {
+          "$ref": "#/$defs/LlmTask",
+          "description": "停下时正在做的那一项；它不在队列里，要单独重跑。"
+        }
+      },
+      "required": [
+        "reason",
+        "task",
+        "document_id",
+        "message"
+      ],
+      "type": "object"
+    },
     "LlmTask": {
       "description": "LLM-006 任务集 v1 的任务（ADR-0041 D110）。",
       "oneOf": [
@@ -490,6 +617,17 @@
         "$ref": "#/$defs/LlmSkip"
       },
       "type": "array"
+    },
+    "stopped": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LlmStopped"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "模型服务用不了，处理提前停下。"
     }
   },
   "required": [
