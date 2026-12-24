@@ -1188,3 +1188,150 @@ fn profiles(facts: clairmap_rules::risk::Facts<'_>) -> BTreeMap<String, store::P
     }
     rows
 }
+
+/// 小实验：一组旧决定照算以后，哪几条发现会消失、降级。
+/// 在一个写事务里照真实路径做决定、重算风险，记下结果后整笔回滚，不靠推。
+/// 审计里只留一条，`mode` 写 `rehearsal`，和真的重算分得开。
+#[cfg(test)]
+pub(super) mod rehearsal {
+    use super::*;
+    use crate::infra::db::OpError;
+
+    pub(in crate::modules::rsk) type Rows = BTreeMap<String, (bool, i64)>;
+
+    /// 事务只能靠报错回滚，所以结果从错误里带出来。
+    #[derive(Debug)]
+    enum Rollback {
+        Done(Rows),
+        Failed(String),
+    }
+
+    impl std::fmt::Display for Rollback {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("只试算，不提交")
+        }
+    }
+
+    impl std::error::Error for Rollback {}
+
+    impl OpError for Rollback {
+        fn error_class(&self) -> &'static str {
+            "rehearsal"
+        }
+    }
+
+    impl From<Error> for Rollback {
+        fn from(error: Error) -> Self {
+            Self::Failed(format!("{error:?}"))
+        }
+    }
+
+    impl From<SqlError> for Rollback {
+        fn from(error: SqlError) -> Self {
+            Self::Failed(error.to_string())
+        }
+    }
+
+    pub(in crate::modules::rsk) fn rows(view: &Query<'_>) -> Result<Rows, SqlError> {
+        Ok(view
+            .query_all(
+                "SELECT id,active,severity FROM rsk_finding WHERE deleted=0 AND id=canonical_id",
+                &[],
+                |r| Ok((r.get_text(0)?, (r.get_i64(1)? != 0, r.get_i64(2)?))),
+            )?
+            .into_iter()
+            .collect())
+    }
+
+    /// 试算的结果和占着写锁的时间。
+    #[derive(Debug)]
+    pub(in crate::modules::rsk) struct Rehearsal {
+        pub(in crate::modules::rsk) rows: Rows,
+        pub(in crate::modules::rsk) decided: Duration,
+        pub(in crate::modules::rsk) locked: Duration,
+    }
+
+    /// `leaving` 在算完、回滚之前调用，测试用它模拟这时被杀。
+    pub(in crate::modules::rsk) fn rehearse(
+        session: &ProjectSession,
+        global: &Db,
+        signer: &ClientIdentity,
+        decisions: u64,
+        decide: impl FnOnce(&mut Tx<'_>, &Query<'_>) -> Result<(), String>,
+        leaving: impl FnOnce(),
+    ) -> Result<Rehearsal, String> {
+        let ids = HmacIds::new(session.keys.id_key());
+        let mut decided = Duration::ZERO;
+        let mut started = Instant::now();
+        let error = global
+            .read(|global| {
+                Ok(session.db.rehearse(|tx| {
+                    started = Instant::now();
+                    decide(tx, global).map_err(Rollback::Failed)?;
+                    decided = started.elapsed();
+                    let rules = RiskRules::load(global, &tx.query_view())?;
+                    loop {
+                        let ready =
+                            store::pending(&tx.query_view(), true, BATCH_SIZE * 3, None, None)?;
+                        if ready.is_empty() {
+                            break;
+                        }
+                        let prepared = prepare(
+                            &tx.query_view(),
+                            global,
+                            &ids,
+                            &rules,
+                            &ready,
+                            &mut None,
+                            || false,
+                        )?
+                        .ok_or_else(|| Rollback::Failed("还有资料在等上游".into()))?;
+                        let fingerprint = &rules.fingerprint;
+                        store::initialize_totals(tx)?;
+                        apply(tx, session, signer, &ready, &prepared, fingerprint, false)?;
+                        for item in ready.iter().filter(|item| item.kind == "document") {
+                            store::update_input_keys(tx, &item.id, prepared.keys.get(&item.id))?;
+                            store::update_profile(
+                                tx,
+                                &item.id,
+                                prepared.profiles.get(&item.id),
+                                prepared.detection.document_exclusions.get(&item.id),
+                            )?;
+                        }
+                        store::remove_pending(tx, &ready)?;
+                        if prepared.affected.contains("project_pii") {
+                            refresh_project_pii(tx, global, session, signer, &ids, &rules, false)?;
+                        }
+                    }
+                    let rows = rows(&tx.query_view())?;
+                    leaving();
+                    Err(Rollback::Done(rows))
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        let locked = started.elapsed();
+        let rows = match error {
+            crate::infra::db::WriteError::Op(Rollback::Done(rows)) => Ok(rows),
+            crate::infra::db::WriteError::Op(Rollback::Failed(error)) => Err(error),
+            error => Err(error.to_string()),
+        }?;
+        session
+            .db
+            .record_event(
+                OpSpec::new(AuditAction::RiskAnalyze, session.via)
+                    .target(&session.id)
+                    .detail(
+                        AuditDetail::new()
+                            .label("mode", "rehearsal")
+                            .count("decisions", decisions),
+                    ),
+                clairmap_contracts::audit::Outcome::Success,
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(Rehearsal {
+            rows,
+            decided,
+            locked,
+        })
+    }
+}

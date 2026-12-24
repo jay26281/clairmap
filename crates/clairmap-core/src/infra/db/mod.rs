@@ -258,6 +258,19 @@ impl Db {
         self.core.run_tx(Some(&plan), false, f)
     }
 
+    /// 预演：在写事务里跑完 `f`，无论成败都回滚，不登记操作，也不记审计。结果只能从错误里带出来。
+    /// 调用方事后用 [`Db::record_event`] 记一条标明是预演的事件。中途被杀，库里什么也不会多。
+    #[cfg(test)]
+    pub(crate) fn rehearse<E: OpError>(
+        &self,
+        f: impl FnOnce(&mut Tx<'_>) -> Result<std::convert::Infallible, E>,
+    ) -> WriteError<E> {
+        match self.core.run_tx(None, false, f) {
+            Ok(never) => match never {},
+            Err(error) => error,
+        }
+    }
+
     /// 追加已有结果的事件。只记录审计，不接受业务写入闭包。
     pub(crate) fn record_event(
         &self,

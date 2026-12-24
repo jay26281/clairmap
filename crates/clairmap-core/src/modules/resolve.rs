@@ -4,6 +4,11 @@ use crate::infra::db::{Migration, ModuleMigrations, TableClass, TableSpec};
 
 mod alias_write;
 mod decision;
+// 比名单与旧规则还没有接入产品，只在测试里编译。
+#[cfg(test)]
+mod decision_review;
+#[cfg(test)]
+mod frozen_replay;
 mod intent;
 mod manual;
 mod publish;

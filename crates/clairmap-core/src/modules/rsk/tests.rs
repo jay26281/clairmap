@@ -1,4 +1,5 @@
 mod bench;
+mod rehearsal;
 
 use clairmap_contracts::{
     audit::AuditAction, cli::ErrorCode, common::Severity, extract_cmd::ConfidenceBand, finding::*,

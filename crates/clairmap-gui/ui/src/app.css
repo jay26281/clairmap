@@ -4816,6 +4816,10 @@ button.cand-main:not(:disabled):hover {
   border-bottom: none;
 }
 
+.findings-page .rows.outdated {
+  opacity: 0.6;
+}
+
 .tag.example-tag {
   border-style: dashed;
 }

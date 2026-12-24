@@ -27,9 +27,9 @@ pub(crate) use crate::modules::resolve::{EntityDecisionError, EntityIntent};
 pub(crate) use limit::{may_exceed, over_limit, split_table, unpublished};
 pub(crate) use maintenance::{
     invalidate_document, pipeline_counts, pipeline_due, pipeline_failures, publication_generation,
-    published_risk_count, published_risk_inputs, refresh_rule_proof, retry_pipeline_document,
-    risk_input, risk_republishing_documents, risk_waiting_account_documents,
-    risk_waiting_documents, rule_proof_due,
+    published_risk_count, published_risk_inputs, refresh_rule_proof, refresh_rule_proof_step,
+    retry_pipeline_document, risk_input, risk_republishing_documents,
+    risk_waiting_account_documents, risk_waiting_documents, rule_proof_due, waiting_publications,
 };
 #[allow(unused_imports, reason = "供 10b 在资料事务内登记失效")]
 pub(crate) use maintenance::{
@@ -45,6 +45,8 @@ pub(crate) use read::{
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use sample::{sample_graph_command, stage_fixture_note};
 pub(crate) use summary_cache::{summarize_batch, summary_due, totals};
+#[cfg(test)]
+pub(in crate::modules) use write::rehearse_decision;
 pub(crate) use write::{
     GraphMaintenance, apply_entity_decision, entity_selection, maintain_batch, maintain_session,
 };
@@ -52,8 +54,8 @@ pub(crate) use xref::pipeline_status as xref_pipeline_status;
 
 #[allow(unused_imports, reason = "D154 读接口，由升级测试及 10b 消费")]
 pub(crate) use read::{
-    IdentityPredicate, projection_status, risk_projection_current, with_risk_snapshot,
-    with_snapshot,
+    IdentityPredicate, computed_fingerprints, projection_status, risk_projection_current,
+    rule_input_valid, valid_fingerprints, with_risk_snapshot, with_snapshot,
 };
 
 pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
