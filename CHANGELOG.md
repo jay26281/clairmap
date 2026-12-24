@@ -558,8 +558,8 @@
 
 - 有三条命令遇到人工登记的实体时退出码变了，脚本里用到的要改（EXT-010、NTE-003）；资料上没有人工登记的照旧：
   - `doc reparse` 不带确认参数时什么都不做，退出码 2；确认照抄名单上那一份的命令（带 `--registered-confirmation <代号>`），不想先看名单的脚本用 `--invalidate-registered`。
-  - `parse run --ocr-pending` 留下受影响的资料，其余照做，退出码 10；`--retry-failed` 与 `pipeline retry --segment parse` 相同。
-  - `import --read-as` 留下受影响的资料，读法不改，其余照做，退出码 10；留下的不计入失败条目。
+  - `parse run --ocr-pending` 留下受影响的资料，其余照做，退出码 10；`--retry-failed` 与 `pipeline retry --segment parse` 相同。不带这些选项的 `parse run` 会自动重排以前“不支持”、现在有了解析器的资料，其中旧结果还在用、上面有登记的也留下。
+  - `import --read-as` 留下受影响的资料，读法不改，其余照做，退出码 10；留下的不计入失败条目。`import` 不接受整批确认：要改的照名单上每一份给出的 `doc reparse` 命令逐份确认，命令行与桌面相同。
 
 ### Fixed
 

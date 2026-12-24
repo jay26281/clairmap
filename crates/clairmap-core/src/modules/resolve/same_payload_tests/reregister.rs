@@ -347,6 +347,45 @@ fn ext_010_retrying_a_failed_reparse_asks_first() {
     }
 }
 
+/// 重新解析以“不支持”结束时旧的一代还在用。随便哪次 `parse run` 都会自动重排这样的资料，成功后旧的就换掉了：
+/// 有登记在上面的留着先问。
+#[test]
+fn ext_010_an_unsupported_reparse_is_not_requeued_without_asking() {
+    let sheet = Sheet::new(&NAMES[..2], false);
+    let id = sheet.register(NAMES[0]);
+    new_generation(&sheet, "queued");
+    graph::stage_unsupported(&sheet.project.session, &sheet.doc);
+    // 旧的一代还在用，照常能登记。
+    let second = sheet.register(NAMES[1]);
+    let reply = sheet
+        .engine
+        .run_command("parse.run", json!({"until":"none"}))
+        .unwrap();
+    assert_eq!(newest_state(&sheet), "unsupported", "没有得到确认就入队了");
+    assert_eq!(
+        reply.error.map(|error| error.code),
+        Some(ErrorCode::Partial)
+    );
+    let held = &reply.data["registered_loss"]["held"];
+    assert_eq!(held["entities"], 2, "{held}");
+    assert_eq!(sheet.people(), [id, second].into());
+    // 照名单上那一份的代号确认，才重新排上。
+    let code = &held["items"][0]["confirmation"];
+    let args = json!({"document":sheet.doc,"registered_confirmation":code,"until":"none"});
+    ok(&sheet.engine, "doc.reparse", args);
+    assert_eq!(newest_state(&sheet), "queued");
+}
+
+/// 没有人工登记的照旧自动重排。
+#[test]
+fn prs_008_an_unsupported_reparse_without_registrations_is_requeued() {
+    let sheet = Sheet::new(&NAMES[..1], false);
+    new_generation(&sheet, "queued");
+    graph::stage_unsupported(&sheet.project.session, &sheet.doc);
+    ok(&sheet.engine, "parse.run", json!({"until":"none"}));
+    assert_eq!(newest_state(&sheet), "queued");
+}
+
 /// 重新解析在等口令：推进流水线轮不到它，要说清先做哪一步。
 #[test]
 fn ext_010_registration_names_what_the_pending_reparse_waits_for() {

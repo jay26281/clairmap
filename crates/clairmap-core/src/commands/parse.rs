@@ -1154,7 +1154,8 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
         || parse::unsupported_requeue_possible()
     {
         let _requeued = requeue_write(&session, |tx| -> Result<u64, SqlError> {
-            // 重试与补做都会换掉还在用的旧一代：先过关口，和入队在同一个事务里。
+            // 重试、补做与自动重排都会换掉还在用的旧一代：先过关口，和入队在同一个事务里。
+            // 暂缓的（`--resume-held`）排上的时候已经过了关口，暂缓期间也算等着换掉，不再问一遍。
             let mut gate = Gate::new(&tx.query_view(), None, ocr)?;
             let retried = if params.retry_failed {
                 parse::retry_failed(tx, |doc| gate.admit(doc))?
@@ -1187,7 +1188,7 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
             } else {
                 0
             };
-            let unsupported = parse::requeue_all_unsupported(tx, u64::MAX)?;
+            let unsupported = parse::requeue_all_unsupported(tx, u64::MAX, |doc| gate.admit(doc))?;
             held = gate.hold(&tx.query_view(), Batch::OcrPending(&documents))?;
             Ok(retried + resumed + caught_up + unsupported)
         })

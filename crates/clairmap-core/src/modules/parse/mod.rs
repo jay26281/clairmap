@@ -1560,23 +1560,32 @@ pub(crate) fn requeue_document(
 
 /// `unsupported` 的自动重排（D51 第 6 点）：识别出的族 `family` 已有登记种类时（`kind_for_family` 为 `Some`），把该族全部
 /// `unsupported` 的文档（最新一代是 `unsupported` 行）各以代次加一重新入队，至多 `limit` 个。族还没有种类为什么都不做。
-/// 返回重新入队的文档数。`parse run` 开始前调用。
+/// `admit` 说不的不动：以前成功过的资料，旧一代还在用，重排会换掉它。返回重新入队的文档数。`parse run` 开始前调用。
 pub(crate) fn requeue_unsupported(
     tx: &mut Tx<'_>,
     family: MagicFamily,
     limit: u64,
+    admit: impl FnMut(&str) -> bool,
 ) -> Result<u64, SqlError> {
-    requeue_unsupported_where(tx, family, limit, |family| {
-        kind_for_family(family).is_some()
-    })
+    requeue_unsupported_where(
+        tx,
+        family,
+        limit,
+        |family| kind_for_family(family).is_some(),
+        admit,
+    )
 }
 
 /// `parse run` 开始前的自动重排（D51 第 6 点）：对每个可能产生 `unsupported` 结果行的族（[`ALL_FAMILIES`]）各调用一次
 /// [`requeue_unsupported`]，各族至多 `limit` 个。本切片没有任何族登记种类，所以什么都不做。返回重新入队的文档总数。
-pub(crate) fn requeue_all_unsupported(tx: &mut Tx<'_>, limit: u64) -> Result<u64, SqlError> {
+pub(crate) fn requeue_all_unsupported(
+    tx: &mut Tx<'_>,
+    limit: u64,
+    mut admit: impl FnMut(&str) -> bool,
+) -> Result<u64, SqlError> {
     let mut requeued = 0;
     for family in ALL_FAMILIES {
-        requeued += requeue_unsupported(tx, *family, limit)?;
+        requeued += requeue_unsupported(tx, *family, limit, &mut admit)?;
     }
     Ok(requeued)
 }
@@ -1671,6 +1680,7 @@ fn requeue_unsupported_where(
     family: MagicFamily,
     limit: u64,
     has_kind: impl Fn(MagicFamily) -> bool,
+    mut admit: impl FnMut(&str) -> bool,
 ) -> Result<u64, SqlError> {
     if !has_kind(family) {
         return Ok(0);
@@ -1684,7 +1694,7 @@ fn requeue_unsupported_where(
         let is_latest_unsupported = latest.as_ref().is_some_and(|task| {
             task.generation == generation && task.state == TaskState::Unsupported
         });
-        if !is_latest_unsupported {
+        if !is_latest_unsupported || !admit(&document_id) {
             continue;
         }
         jobs::requeue(tx, &document_id, generation.saturating_add(1))?;

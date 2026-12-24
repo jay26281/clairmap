@@ -226,6 +226,23 @@ pub(crate) fn stage_sourced_blocks(
     });
 }
 
+/// 排着的那一代以“不支持”结束：识别出是 PDF。上一代生效的结果照留。
+pub(crate) fn stage_unsupported(session: &crate::modules::project::ProjectSession, doc: &str) {
+    write_tx(session, |tx| {
+        let task = jobs::latest_task_of(&tx.query_view(), JobKind::Parse, doc)?.unwrap();
+        let claimed = jobs::claim(tx, &task.task_id, "fixture-parse")?.unwrap();
+        let outcome = AttemptOutcome::bare(AttemptResult::Unsupported, None);
+        jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
+        parse::commit_unsupported(
+            tx,
+            &claimed,
+            &outcome,
+            clairmap_contracts::worker::MagicFamily::Pdf,
+            Some("txt"),
+        )
+    });
+}
+
 struct Fixture {
     p: TestProject,
     doc: String,
