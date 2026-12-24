@@ -969,3 +969,69 @@ fn prs_008_reading_change_lists_a_person_kept_only_by_recognized_evidence() {
     );
     assert!(retired(&s, &whole));
 }
+
+// REQ: EXT-010, PRS-006
+#[test]
+fn ext_010_an_encrypted_document_waiting_again_says_to_give_the_password_first() {
+    let Some(s) = sandbox("password-again") else {
+        return;
+    };
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/corpus/securities/应急演练")
+        .join("2026年交易系统同城灾备切换应急演练报告（加密）.docx");
+    let path = write_file(
+        &s.src(),
+        "演练报告（加密）.docx",
+        &std::fs::read(corpus).unwrap(),
+    );
+    let add = || {
+        s.run_stdin(&["password", "add", "--stdin", "--json"], b"Yjyl#0613dr\n")
+            .success();
+        run(&s, &["pipeline", "run"]).success();
+    };
+    let made = run(&s, &["import", "--no-ocr", &path_arg(&path), "--json"])
+        .success()
+        .data();
+    let doc = made["items"][0]["document_id"].as_str().unwrap().to_owned();
+    add();
+    // 正文里能登记的取前两处。
+    let list = s.json_data(&["mention", "list", "--doc", &doc, "--limit", "500"]);
+    let mut places = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap());
+    let mut register = || {
+        places.find_map(|id| {
+            let made = s.run(&["entity", "create", id, "--json"]);
+            (made.code == 0).then(|| {
+                made.data()["canonical_entity_ids"][0]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+        })
+    };
+    let person = register().expect("有能登记的提及");
+    // 口令删掉以后重新解析，又等口令：旧的一代照常可用，登记还在。
+    s.run(&["password", "remove", "--all", "--yes", "--json"])
+        .success();
+    let again = ["doc", "reparse", &doc, "--invalidate-registered", "--json"];
+    run(&s, &again);
+    run(&s, &["pipeline", "run"]);
+    assert!(!retired(&s, &person));
+    let refused = s.run(&["entity", "create", places.next().unwrap(), "--json"]);
+    assert_eq!(refused.code, 4, "{}", refused.stdout);
+    let refused: Value = serde_json::from_str(&refused.stdout).unwrap();
+    assert_eq!(
+        refused["error"]["advice"]["params"]["needs"], "password",
+        "{refused}"
+    );
+    // 填上口令，新的一代做完，回执点名。
+    let done = s
+        .run_stdin(&["password", "add", "--stdin", "--json"], b"Yjyl#0613dr\n")
+        .success()
+        .data();
+    run(&s, &["pipeline", "run"]);
+    assert!(retired(&s, &person), "{done}");
+}
