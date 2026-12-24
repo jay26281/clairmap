@@ -691,11 +691,11 @@ const DOCUMENTS_BY_OTHER_RULES: &str =
      UNION ALL SELECT document_id FROM rsk_doc_profile WHERE indexed=1 AND rules_fingerprint<?1
      UNION ALL SELECT document_id FROM rsk_doc_profile WHERE indexed=1 AND rules_fingerprint>?1";
 
-/// 贡献个人信息的资料都按这一版算过。逐份按索引核对，不读资料的长字段。
+/// 贡献个人信息的资料都按这一版算过。要指定索引：不指定会按主键取整行，翻过资料的长字段。
 const PII_BY_THESE_RULES: &str =
     "SELECT EXISTS(SELECT 1 FROM rsk_input_scope WHERE scope_key='project_pii')
         AND NOT EXISTS(SELECT 1 FROM rsk_input_scope s WHERE s.scope_key='project_pii'
-          AND NOT EXISTS(SELECT 1 FROM rsk_doc_profile p
+          AND NOT EXISTS(SELECT 1 FROM rsk_doc_profile p INDEXED BY rsk_doc_profile_rules
             WHERE p.indexed=1 AND p.rules_fingerprint=?1 AND p.document_id=s.document_id))";
 
 /// 分析过的资料里，现在的结果不是按这一版规则算的。

@@ -518,10 +518,13 @@ fn grf_008_recalculation_stopped_before_the_graph_check_is_not_finished() {
     command(&engine, "finding.run", json!({}));
     computed_by_old_rules(&session);
     // 换了内置规则包的版本第一次打开时，图谱的规则证明要先刷新，所有资料都暂时算作等上游。
-    sql(
-        &session,
-        &["UPDATE sys_meta SET value='' WHERE key='grf_rule_proof_v1'"],
-    );
+    session
+        .db
+        .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+            assert!(crate::infra::db::meta_set(tx, "grf_rule_proof_v1", "")?);
+            Ok::<_, crate::infra::db::SqlError>(())
+        })
+        .unwrap();
     let stopped = command(&interrupted(&env), "finding.run", json!({"all":true}));
     assert_eq!(stopped["interrupted"], true);
     assert_eq!(stopped["documents"], 0);
