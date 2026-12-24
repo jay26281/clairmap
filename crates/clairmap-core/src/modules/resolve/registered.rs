@@ -99,6 +99,9 @@ impl Person {
     /// 说得准现在管用、重新解析以后可能找不回来的，一个个列。其余归第二段，只写个数：编号按值固定、只确认或驳回过的
     /// 多半会自动接上；做过决定、但看不出还有哪样管用的，多半早就不受影响。
     fn sure(&self) -> bool {
+        if self.gone() {
+            return false;
+        }
         !self.written.is_empty()
             || self.aliased
             || self.supports.iter().any(|support| support.manual)
@@ -106,6 +109,11 @@ impl Person {
             || self.kinds.contains("split")
             || self.kinds.contains("cannot_link")
             || (self.decided_state && !self.fixed_id)
+    }
+
+    /// 早就没有证据了，只是写在这里的别名还在。
+    fn gone(&self) -> bool {
+        self.members.is_empty() && self.supports.is_empty()
     }
 
     fn on(&self, document: &str) -> bool {
@@ -844,7 +852,8 @@ impl Standing {
                 .filter(|document| redone.contains(*document))
                 .cloned()
                 .collect();
-            if documents.is_empty() {
+            // 早就失效的不是这一次少的。
+            if documents.is_empty() || person.gone() {
                 continue;
             }
             let entity = canonical(view, &person.entity)?.unwrap_or_else(|| person.entity.clone());
