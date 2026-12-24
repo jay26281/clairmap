@@ -15,6 +15,8 @@
   import { overviewFindingsText } from "../lib/overview-findings";
   import { etaText, queueProgress, tierText } from "../lib/llm";
   import { pickPaths } from "../lib/ipc";
+  import { riskProgress } from "../lib/pipeline";
+  import { currentStatus } from "../lib/pipeline-state.svelte";
   import { BATCH_TYPE, visiblePending } from "../lib/registry";
   import {
     app,
@@ -104,6 +106,24 @@
   // 按覆盖状态写（试用反馈 22 号）：没追平时不写“没有发现”，有已算出的发现照常列数目并注明还没分析完。
   const findingsText = $derived(overviewFindingsText(findings));
   const recurred = $derived(findings?.by_state.find((entry) => entry.code === "recurred")?.count ?? 0);
+
+  // 后台做完、资料重抽完：数字与说明自己换，不用离开再回来。
+  let seenProgress: string | null = null;
+  $effect(() => {
+    const progress = riskProgress(currentStatus());
+    if (progress === null || progress === seenProgress) {
+      return;
+    }
+    const first = seenProgress === null;
+    seenProgress = progress;
+    if (!first) {
+      untrack(() => {
+        void loadFindings();
+        void loadEntities();
+        void loadExtract();
+      });
+    }
+  });
 
   async function load(): Promise<void> {
     // 实体计数与下面几项同时取：不等抽取统计取完再开始，卡片也先占位（走查时指标卡从 3 张跳成 4 张）

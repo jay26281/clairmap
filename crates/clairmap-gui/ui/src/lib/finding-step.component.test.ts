@@ -7,9 +7,14 @@ import { type FindingCoverage, findingStep, type FindingStats } from "./findings
 import { t } from "./i18n";
 import { overviewFindingsText } from "./overview-findings";
 
-const { call, startExtract, startFindingRun } = vi.hoisted(() => ({ call: vi.fn(), startExtract: vi.fn(), startFindingRun: vi.fn() }));
+const { app, call, startExtract, startFindingRun } = vi.hoisted(() => ({
+  app: { currentId: "project", job: null as unknown, findingRun: null as unknown, route: { page: "findings", filters: {} } },
+  call: vi.fn(),
+  startExtract: vi.fn(),
+  startFindingRun: vi.fn(),
+}));
 vi.mock("./state.svelte", () => ({
-  app: { currentId: "project", job: null, findingRun: null, route: { page: "findings", filters: {} } },
+  app,
   available: () => true,
   availableAll: () => true,
   call,
@@ -31,7 +36,11 @@ vi.mock("./state.svelte", () => ({
   startFindingRun,
   withProject: (params: object) => params,
 }));
-vi.mock("./pipeline-state.svelte", () => ({ anyPaused: () => false, currentStatus: () => null, refreshPipeline: vi.fn() }));
+vi.mock("./pipeline-state.svelte", async () => {
+  const { fromStore, writable } = await import("svelte/store");
+  const status = fromStore(writable<unknown>(null));
+  return { anyPaused: () => false, currentStatus: () => status.current, refreshPipeline: vi.fn(), setStatus: (next: unknown) => (status.current = next) };
+});
 vi.mock("./ipc", () => ({ pickPaths: vi.fn() }));
 
 const base: FindingCoverage = { projection: "current", risk: "current", pending_documents: 0, stale_findings: 0 };
@@ -72,6 +81,8 @@ async function show(patch: Partial<FindingCoverage>, high: number, check: (text:
 
 beforeEach(() => {
   vi.clearAllMocks();
+  app.job = null;
+  app.findingRun = null;
   startExtract.mockResolvedValue(null);
 });
 
@@ -81,6 +92,7 @@ describe("该先重抽", () => {
     await show(patch, 44, (text, buttons) => {
       expect(text).toContain("先重抽 15 份资料");
       expect(text).toContain("旧版算的");
+      expect(text, "说清点一次会做完什么").toContain("点一次就行");
       expect(text).not.toContain("还没做过");
       expect(buttons.map((button) => button.textContent?.trim())).toEqual([t("rules.stale.run")]);
       buttons[0]?.click();
@@ -153,6 +165,67 @@ describe("重抽以后，或抽取规则没变", () => {
           }
         }
       }
+    }
+  });
+});
+
+describe("点了重抽以后", () => {
+  const old = { risk: "pending", stale_findings: 44, waiting_upstream: 15, rules_changed: rules, reextract_first: 15 } as const;
+
+  test("grf_008 正在重抽时写在做什么，不再给按钮", async () => {
+    app.job = { kind: "extract", projectId: "project" };
+    await show(old, 44, (text, buttons) => {
+      expect(text).toContain("正在重抽");
+      expect(buttons).toHaveLength(0);
+    });
+  });
+
+  test("grf_008 后台一做完就自己换成新结果，提示、旧规则标记与过时的回执一起消失", async () => {
+    const { setStatus } = (await import("./pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+    const status = (state: string, extra: object = {}) => ({ caught_up: state === "idle", segments: [{ segment: "risk", state, total: 15, done: 15, running: 0, pending: 0, failed: 0 }], ...extra });
+    app.findingRun = { projectId: "project", ok: true, text: "15 份资料的抽取规则变过，要先重抽", stamp: 1, reextract: true };
+    let coverage: FindingCoverage = { ...base, ...old };
+    let items: unknown[] = [];
+    call.mockImplementation((name: string) =>
+      Promise.resolve({ ok: true, data: name === "finding.stats" ? stats(coverage, items.length) : { items, coverage }, notices: [], suggestions: [] }),
+    );
+    const row = (stale: boolean) => ({
+      id: "fnd_1", type: "password_reuse", subkind: "same_password", rule: "r", title: "虚构标题", severity: "high", score: 1, confidence: 0.9, band: "high",
+      state: "new", subject: { kind: "project" }, evidence_count: 1, document_count: 1, impact_count: 0, first_seen: { time: "2026-12-20T00:00:00Z" }, last_seen: { time: "2026-12-20T00:00:00Z" }, model_only: false, stale,
+    });
+    items = [row(true)];
+    setStatus(status("waiting", { reextract: { rules_changed: 15, missing_model_terms: 0, waiting_risk: 15 } }));
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const view = mount(Findings, { target: root });
+    const settle = async (): Promise<void> => {
+      for (let turn = 0; turn < 12; turn += 1) {
+        await Promise.resolve();
+        await tick();
+      }
+    };
+    try {
+      await settle();
+      expect(root.textContent).toContain("先重抽 15 份资料");
+      expect(root.textContent).toContain(t("findings.tag.stale"));
+      // 正在做：不跟着每一批重读
+      setStatus(status("running"));
+      await settle();
+      const reads = call.mock.calls.length;
+      setStatus({ ...status("running"), segments: [{ ...status("running").segments[0], done: 9 }] });
+      await settle();
+      expect(call.mock.calls.length).toBe(reads);
+      coverage = { ...base };
+      items = [row(false)];
+      setStatus(status("idle"));
+      await settle();
+      expect(root.textContent).not.toContain("重抽");
+      expect(root.textContent).not.toContain(t("findings.tag.stale"));
+      expect(root.textContent).toContain("虚构标题");
+    } finally {
+      await unmount(view);
+      root.remove();
+      setStatus(null);
     }
   });
 });

@@ -73,7 +73,7 @@
   import { canConfirmCurrent, confirmationDeadline, confirmationExpired, confirmationKey, currentConfirmation, splitConfirmationSummary, watchConfirmationDeadline, withoutConfirmationCredential } from "../lib/notices";
   import { windowParts } from "../lib/graph";
   import { label, t } from "../lib/i18n";
-  import { backgroundDoesRisk } from "../lib/pipeline";
+  import { backgroundDoesRisk, riskProgress } from "../lib/pipeline";
   import { anyPaused, currentStatus } from "../lib/pipeline-state.svelte";
   import { DOCUMENT_TYPE } from "../lib/registry";
   import { app, available, call, entityType, findingRunning, hasArg, navigate, openOverlay, projectArchived, pushNotice, replaceRoute, startFindingRun, withProject } from "../lib/state.svelte";
@@ -367,8 +367,7 @@
   // 重抽做完、后台追平了：这一页要跟着换到下一步，不等用户离开再回来。
   let seenProgress: string | null = null;
   $effect(() => {
-    const status = currentStatus();
-    const progress = status ? `${status.reextract?.rules_changed ?? 0}/${status.caught_up}` : null;
+    const progress = riskProgress(currentStatus());
     if (progress === null || progress === seenProgress) {
       return;
     }
@@ -803,7 +802,8 @@
       {t("findings.run.running")}
       <button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>
     </div>
-  {:else if lastRun}
+  {:else if lastRun && !(lastRun.reextract && coverage && !coverage.reextract_first)}
+    <!-- “要先重抽”那句，重抽做完就过时了 -->
     <div class={lastRun.ok ? "muted small" : "box warn"} role={lastRun.ok ? "status" : "alert"}>
       {lastRun.ok ? "" : t("findings.run.failed")}<SafeText value={lastRun.text} mode="content" />
     </div>
@@ -816,6 +816,7 @@
     {#if step === "reextract"}
       <ReextractBox
         lead={t(known ? "findings.coverage.reextract" : "findings.coverage.reextract.none", { count: (coverage.reextract_first ?? 0).toLocaleString() })}
+        next={t(anyPaused() ? "findings.coverage.reextract.paused" : "findings.coverage.reextract.next")}
       />
     {:else if step === "outdated"}
       <div class="box notice">

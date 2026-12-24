@@ -178,6 +178,20 @@ export function backgroundDoesRisk(status: PipelineStatus | null, anyPaused = fa
   return segment.state !== "disabled" && segment.state !== "waiting" && (segment.waiting ?? []).every((wait) => wait.condition === "rules_changed" && wait.count === 0);
 }
 
+/**
+ * 风险结果可能变了没有：发现页与概览据此重读，不用离开再回来。还有没有资料等重抽、整条追平没有、风险段在不在做、
+ * 停下时做到哪，有一样变了就算。后台正做着的时候只看在不在做，不跟着每一批重读。状态还没取到时为 null。
+ */
+export function riskProgress(status: PipelineStatus | null): string | null {
+  if (!status) {
+    return null;
+  }
+  const risk = status.segments.find((segment) => isRisk(segment));
+  const working = risk?.state === "queued" || risk?.state === "running";
+  const settled = risk && !working ? [risk.state, risk.done, risk.failed, ...(risk.waiting ?? []).map((wait) => `${wait.condition}:${wait.count}`)] : [];
+  return [status.reextract?.rules_changed ?? 0, status.caught_up, working, ...settled].join("/");
+}
+
 export interface SegmentRun {
   segment: PipelineSegment;
   processed: number;

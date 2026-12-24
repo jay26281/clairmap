@@ -156,6 +156,8 @@ export interface FindingRunState {
   text: string;
   /** 每次结束加一：发现页据此重取列表。 */
   stamp: number;
+  /** 说的是“要先重抽”：重抽做完就不再显示。 */
+  reextract?: boolean;
 }
 
 export interface Notice {
@@ -1278,7 +1280,7 @@ export async function startFindingRun(
   }
   const ok = outcome.ok && data !== undefined && data !== null;
   findingRunSeq += 1;
-  app.findingRun = { projectId, ok, text, stamp: findingRunSeq };
+  app.findingRun = { projectId, ok, text, stamp: findingRunSeq, reextract: Boolean(data?.reextract_first) };
   activitySeq += 1;
   app.activity.unshift({ kind: "finding", ok, text, id: activitySeq, projectId, route: { page: "findings", filters: {} } });
   if (app.activity.length > 20) {

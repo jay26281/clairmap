@@ -1055,6 +1055,10 @@
           "description": "模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。",
           "type": "boolean"
         },
+        "judgements_at_risk": {
+          "description": "项目里有旧版的模型判断，现在又没有能重判的模型：有几份可能先别重抽，见 `extract status`。\n只看这两样，不逐份核对。",
+          "type": "boolean"
+        },
         "missing_model_terms": {
           "description": "规则没变、只是抽取时没用上模型词表的资料数。它们照常发布，重抽后可能认出更多。",
           "format": "uint64",

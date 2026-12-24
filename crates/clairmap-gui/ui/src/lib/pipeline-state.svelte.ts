@@ -74,12 +74,18 @@ export function activeSegments(): PipelineSegment[] {
 }
 
 let inflight = false;
+/** 正在取的时候又有人要：那一次可能是做完之前读的，取完马上再取一次，不等下一轮定时。 */
+let again = false;
 
 /** 取一次当前项目的状态。 */
 export async function refreshPipeline(): Promise<Outcome<PipelineStatus> | null> {
   const source = pipelineSource();
   const project = app.currentId;
-  if (!source || project === null || inflight) {
+  if (!source || project === null) {
+    return null;
+  }
+  if (inflight) {
+    again = true;
     return null;
   }
   inflight = true;
@@ -92,6 +98,10 @@ export async function refreshPipeline(): Promise<Outcome<PipelineStatus> | null>
     return outcome;
   } finally {
     inflight = false;
+    if (again) {
+      again = false;
+      void refreshPipeline();
+    }
   }
 }
 

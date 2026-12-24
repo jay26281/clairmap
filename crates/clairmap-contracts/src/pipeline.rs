@@ -740,11 +740,21 @@ mod tests {
                 },
             ],
             waiting_risk: 1,
-            dictionary_unreadable: false,
+            ..Default::default()
         };
         assert_eq!(
             hint.message(),
             "模型词表（姓名）、example.systems变过，12 份资料要重抽，1 份资料的风险在等它们。还有 2 份没用上模型词表，重抽后可能认出更多。"
+        );
+        let hold = ReextractHint {
+            rules_changed: 2,
+            judgements_at_risk: true,
+            ..Default::default()
+        };
+        assert!(
+            hold.message().contains("有几份可能先别重抽"),
+            "{}",
+            hold.message()
         );
         let only_missing = ReextractHint {
             missing_model_terms: 3,

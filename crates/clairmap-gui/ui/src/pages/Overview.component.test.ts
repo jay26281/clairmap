@@ -27,6 +27,11 @@ vi.mock("../lib/state.svelte", () => ({
   startExtract: vi.fn(),
   withProject: (params: object) => ({ ...params, project: "project" }),
 }));
+vi.mock("../lib/pipeline-state.svelte", async () => {
+  const { fromStore, writable } = await import("svelte/store");
+  const status = fromStore(writable<unknown>(null));
+  return { currentStatus: () => status.current, setStatus: (next: unknown) => (status.current = next) };
+});
 vi.mock("../lib/ipc", () => ({ pickPaths: vi.fn() }));
 vi.mock("../lib/registry", () => ({ BATCH_TYPE: { open: vi.fn() }, visiblePending: () => [{ id: "failed", title: "nav.pending", icon: "inbox", count: () => 1 }] }));
 
@@ -128,4 +133,24 @@ test("prj_004 刚切过来、统计还没回来：各块先放框，写统计中
     expect(root.textContent).not.toContain("没读到");
   });
   refreshStats.mockReset();
+});
+
+test("grf_008 重抽、重算在后台做完，概览自己换成新结果", async () => {
+  const { setStatus } = (await import("../lib/pipeline-state.svelte")) as unknown as { setStatus: (next: unknown) => void };
+  const risk = (state: string, extra: object = {}) => ({ caught_up: state === "idle", segments: [{ segment: "risk", state, total: 2, done: 2, running: 0, pending: 0, failed: 0 }], ...extra });
+  let high = 3;
+  call.mockImplementation((name: string) => Promise.resolve(name === "finding.stats" ? { ok: true, data: { ...findings, by_severity: [{ code: "high", count: high }] } } : failure));
+  entityTotals.mockResolvedValue({ total: 7, byType: new Map(), complete: true });
+  setStatus(risk("waiting", { reextract: { rules_changed: 2, missing_model_terms: 0, waiting_risk: 2 } }));
+  await show(async (root) => {
+    expect(block(root, "风险发现")?.textContent).toContain("3");
+    high = 4;
+    setStatus(risk("idle"));
+    for (let turn = 0; turn < 10; turn += 1) {
+      await tick();
+      await Promise.resolve();
+    }
+    expect(block(root, "风险发现")?.textContent).toContain("4");
+  });
+  setStatus(null);
 });
