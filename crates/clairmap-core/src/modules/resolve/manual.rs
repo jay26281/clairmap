@@ -1578,6 +1578,21 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                     }));
                 }
             }
+            // 重新解析换了代次，冻结的证据对不上，但同一个身份又认回了这一处：照样算已有归属，
+            // 不然登记会把合并进去的人仅有的证据接走。
+            for basis in replay.identities.values().filter(|basis| {
+                basis.identity_kind == EntityIdentityKind::RecordScoped
+                    && basis.entity_type == fact.entity_type
+            }) {
+                for m in &group {
+                    if let Some(entity) = occupant(view, &basis.id, &m.id, generation)? {
+                        return Err(Error::AlreadyRegistered(AlreadyRegistered {
+                            entity: scope.canonical(&entity)?.to_owned(),
+                            anchored: false,
+                        }));
+                    }
+                }
+            }
             if group.len() > MAX_FROZEN {
                 return Err(Error::Budget);
             }

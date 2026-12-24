@@ -715,10 +715,30 @@ impl World {
         }
         let _ = writeln!(self.story, "注销资料{n} 列出 {told:?}");
         if self.attempt("doc.delete", agreed(shown)).is_some() {
-            self.said
-                .extend(told.into_iter().map(|id| (id, Said::Will)));
+            self.agree(told.into_iter().map(|id| (id, Said::Will)).collect());
             self.docs[n].deleted = true;
             self.publish();
+        }
+    }
+
+    /// 确认过的名单：写到的是当时合并着的整个人，之后规范编号换成别的成员也还是他。
+    fn agree(&mut self, told: Vec<(String, Said)>) {
+        for (id, said) in told {
+            let members = self
+                .project
+                .session
+                .db
+                .read(|view| {
+                    view.query_all(
+                        "SELECT id FROM ers_entity WHERE canonical_id=?1",
+                        &[id.as_str().into()],
+                        |row| row.get_text(0),
+                    )
+                })
+                .unwrap();
+            self.said
+                .extend(members.into_iter().map(|member| (member, said)));
+            self.said.insert(id, said);
         }
     }
 
@@ -742,6 +762,7 @@ impl World {
         self.meanwhile(n);
         for round in 0..4 {
             args["registered_confirmation"] = held["confirmation"].clone();
+            let told = Self::told(&held, false);
             let reply = self
                 .engine
                 .run_command("doc.reparse", args.clone())
@@ -754,7 +775,7 @@ impl World {
             );
             self.note_people();
             if reply.error.is_none() {
-                self.said.extend(Self::told(&held, false));
+                self.agree(told);
                 if let Some(read_as) = read_as {
                     self.docs[n].table = read_as == "table";
                 }
@@ -798,7 +819,7 @@ impl World {
                 self.tally.saw("整批补做排上");
             }
             if again.is_null() {
-                self.said.extend(Self::told(&held, true));
+                self.agree(Self::told(&held, true));
                 if round > 0 {
                     self.tally.saw("整批确认");
                 }
@@ -1327,4 +1348,32 @@ fn ext_010_nte_003_deleting_the_last_other_document_names_who_will_be_lost() {
     let stale = world.engine.run_command("doc.delete", agreed(before));
     assert_eq!(stale.err().map(|e| e.code), Some(ErrorCode::Conflict));
     ok(&world.engine, "doc.delete", agreed(after));
+}
+
+/// 重新解析以后又认回来的那一处仍归合并着的那个人：另行登记要被拒，不然他仅有的证据就被接走了。
+#[test]
+fn ext_010_ers_005_a_place_recognized_again_cannot_be_registered_away() {
+    let (mut world, whole) = merged_with_recognized(EntityType::Person, false);
+    let list = held(&world, json!({}));
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    world.stage(0, true);
+    world.publish();
+    let (person, retired) = world.now(&whole);
+    assert!(!retired);
+    let shown = ok(&world.engine, "entity.show", json!({"id":person}));
+    let mention = shown["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["retired"] == false)
+        .unwrap()["mention_id"]
+        .clone();
+    let error = world
+        .engine
+        .run_command("entity.create", json!({"mention":mention}))
+        .map(|_| ())
+        .expect_err("这一处已经有归属");
+    assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
+    assert!(error.message.contains(&person), "{error:?}");
+    assert!(!world.now(&whole).1);
 }
