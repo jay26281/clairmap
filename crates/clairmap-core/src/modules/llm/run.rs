@@ -1193,10 +1193,6 @@ impl<'g> Models<'g> {
         route::relaxation(config.tier, config.resource_level)
     }
 
-    pub(crate) fn has_project_model(&self) -> bool {
-        route::choose_for_scope(&self.configs, LlmTask::Classify, None, None, false).is_ok()
-    }
-
     fn key(&self, config: &ConfigRow) -> Result<Option<Zeroizing<String>>, LlmError> {
         config::api_key(self.global, config)
     }
