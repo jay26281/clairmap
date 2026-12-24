@@ -60,15 +60,25 @@ test("prj_004 核版本慢时写正在打开，不留空白页", async () => {
   });
 });
 
-test("prj_004 别的程序在用：写在等，等不到时不说升级失败", async () => {
+test("prj_004 别的程序在用：说明会自动接着打开，能马上重试，也能换项目", async () => {
   await show({ projectId: "乙", phase: "waiting", error: null }, (root) => {
     expect(root.textContent).toContain("别的程序正在用");
-    expect(buttons(root)).toHaveLength(1);
-  });
-  await show({ projectId: "乙", phase: "failed", reason: "busy", error: { code: "CONFLICT", message: "数据库忙" } }, (root) => {
-    expect(root.textContent).toContain("别的程序正在用");
+    expect(root.textContent).toContain("自动");
     expect(root.textContent).not.toContain("没有升级成功");
-    expect(buttons(root)).toHaveLength(2);
+    const [retry, change] = buttons(root);
+    retry?.click();
+    expect(retryOpening).toHaveBeenCalledTimes(1);
+    change?.click();
+    expect(openOverlay).toHaveBeenCalledWith("switcher");
+  });
+});
+
+test("prj_004 项目已经被删：照实说，只给切换项目", async () => {
+  await show({ projectId: "乙", phase: "failed", reason: "gone", error: null }, (root) => {
+    expect(root.textContent).toContain("已经被删除");
+    expect(root.textContent).not.toContain("别的程序");
+    expect(root.textContent).not.toContain("没有升级成功");
+    expect(buttons(root)).toHaveLength(1);
   });
 });
 

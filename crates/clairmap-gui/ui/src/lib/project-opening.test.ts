@@ -295,31 +295,77 @@ describe("先升级项目库再放出页面", () => {
     }
   });
 
-  it("prj_004 试了几次仍被占着：停下说明是别的程序在用，不说升级失败；在等时能换走", async () => {
+  it("prj_004 被占很久：一直隔一会儿再试，用完就接上；换走以后不再试", async () => {
     vi.useFakeTimers();
     try {
-      marks.set("乙", fail("CONFLICT", BUSY));
       old.add("乙");
+      // 别的程序占着乙的写锁
       held.set("乙", () => {});
       const switching = state.switchProject("乙");
-      await vi.advanceTimersByTimeAsync(60_000);
-      await switching;
-      expect(state.app.opening).toMatchObject({ projectId: "乙", phase: "failed", reason: "busy" });
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(state.app.opening).toMatchObject({ projectId: "乙", phase: "waiting" });
       const tries = calls.filter((name) => name === "project.stats 乙").length;
-      expect(tries).toBeGreaterThan(1);
+      expect(tries, "半分钟左右一次，不空转").toBeGreaterThan(15);
+      expect(tries).toBeLessThan(40);
+      held.delete("乙");
+      await vi.advanceTimersByTimeAsync(31_000);
+      await switching;
+      expect(state.app.opening).toBeNull();
+      expect(state.app.stats).toMatchObject({ project_id: "乙" });
 
-      const again = state.retryOpening();
-      await settle();
-      expect(state.app.opening).toMatchObject({ phase: "waiting" });
-      const third = state.switchProject("丙");
-      await settle();
+      old.add("丙");
+      held.set("丙", () => {});
+      const second = state.switchProject("丙");
+      await vi.advanceTimersByTimeAsync(3_000);
+      const third = state.switchProject("甲");
+      await vi.advanceTimersByTimeAsync(100);
       expect(state.app.opening).toBeNull();
       calls.length = 0;
-      await vi.advanceTimersByTimeAsync(60_000);
-      await Promise.all([again, third]);
-      expect(calls, "换走以后不再试").not.toContain("project.stats 乙");
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await Promise.all([second, third]);
+      expect(calls).not.toContain("project.stats 丙");
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("prj_004 别的程序放手、轮到自己升级：写回正在升级", async () => {
+    vi.useFakeTimers();
+    try {
+      old.add("乙");
+      holdStats = true;
+      const switching = state.switchProject("乙");
+      await settle();
+      release("乙", fail("CONFLICT", BUSY));
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(held.has("乙"), "又试了一次").toBe(true);
+      expect(state.app.opening).toMatchObject({ phase: "waiting" });
+      // 等不到写锁的 5 秒就报忙；还没回来就是拿到了，正在升级。
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(state.app.opening).toMatchObject({ projectId: "乙", phase: "upgrading" });
+      holdStats = false;
+      release("乙");
+      await switching;
+      expect(state.app.opening).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("prj_004 项目在别处被删：不说被别的程序占着", async () => {
+    for (const rest of [[project("甲")], [project("甲"), { ...project("乙"), status: "deleting" as const }]]) {
+      listed = { projects: [project("甲"), project("乙")], current_id: "甲" };
+      old.add("乙");
+      holdStats = true;
+      const switching = state.switchProject("乙");
+      await settle();
+      listed = { projects: rest, current_id: "乙" };
+      release("乙", fail("CONFLICT", "项目的状态与预期不符"));
+      await settle();
+      expect(state.app.opening).toMatchObject({ projectId: "乙", phase: "failed", reason: "gone" });
+      await switching;
+      holdStats = false;
+      await state.switchProject("甲");
     }
   });
 

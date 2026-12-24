@@ -8,6 +8,9 @@
   const opening = $derived(app.opening);
 </script>
 
+{#snippet retry()}
+  <button type="button" class="primary sm" onclick={() => void retryOpening()}>{t("notice.retry")}</button>
+{/snippet}
 {#snippet change()}
   <button type="button" class="sm" onclick={() => openOverlay("switcher")}>{t("action.switch")}</button>
 {/snippet}
@@ -24,18 +27,16 @@
     <section class="box" role="status">
       <strong>{t("opening.waiting")}</strong>
       <div class="muted">{t("opening.waiting.hint")}</div>
-      <div class="row">{@render change()}</div>
+      <div class="row">{@render retry()}{@render change()}</div>
     </section>
   {:else if opening?.phase === "failed"}
     {@const reason = opening.reason}
     <section class="box">
-      <strong>{t(reason === "busy" ? "opening.waiting" : reason === "newer" ? "opening.newer" : "opening.failed")}</strong>
+      <strong>{t(reason === "gone" ? "opening.gone" : reason === "newer" ? "opening.newer" : "opening.failed")}</strong>
       <ErrorBox error={opening.error} />
-      <div class="muted">{t(reason === "busy" ? "opening.busy.hint" : reason === "newer" ? "opening.newer.hint" : "opening.failed.hint")}</div>
+      <div class="muted">{t(reason === "gone" ? "opening.gone.hint" : reason === "newer" ? "opening.newer.hint" : "opening.failed.hint")}</div>
       <div class="row">
-        {#if reason !== "newer"}
-          <button type="button" class="primary sm" onclick={() => void retryOpening()}>{t("notice.retry")}</button>
-        {/if}
+        {#if reason !== "newer" && reason !== "gone"}{@render retry()}{/if}
         {@render change()}
       </div>
     </section>
