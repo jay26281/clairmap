@@ -1019,7 +1019,11 @@ fn ext_010_an_encrypted_document_waiting_again_says_to_give_the_password_first()
     run(&s, &again);
     run(&s, &["pipeline", "run"]);
     assert!(!retired(&s, &person));
-    let refused = s.run(&["entity", "create", places.next().unwrap(), "--json"]);
+    // 不能登记的提及（退出码 2）跳过，取头一处能登记的。
+    let refused = places
+        .map(|id| s.run(&["entity", "create", id, "--json"]))
+        .find(|refused| refused.code != 2)
+        .expect("还有能登记的提及");
     assert_eq!(refused.code, 4, "{}", refused.stdout);
     let refused: Value = serde_json::from_str(&refused.stdout).unwrap();
     assert_eq!(

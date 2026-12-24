@@ -81,12 +81,15 @@ struct Person {
     members: BTreeSet<String>,
     /// 牵到的资料之外，还有没有活着的证据。
     elsewhere: bool,
+    /// 有还管用的加撤别名，出处在别的资料上：他要是整个失效，别名也跟着没了。
+    aliased: bool,
 }
 
 impl Person {
     /// 现在一样都不管用了的不列。早就换过代的别名、撤下的候选都算。
     fn counts(&self) -> bool {
         !self.written.is_empty()
+            || self.aliased
             || self
                 .kinds
                 .iter()
@@ -97,6 +100,7 @@ impl Person {
     /// 多半会自动接上；做过决定、但看不出还有哪样管用的，多半早就不受影响。
     fn sure(&self) -> bool {
         !self.written.is_empty()
+            || self.aliased
             || self.supports.iter().any(|support| support.manual)
             || (self.kinds.contains("merge") && self.members.len() > 1)
             || self.kinds.contains("split")
@@ -265,6 +269,7 @@ impl People {
             }
         }
         found.describe(view, &docs)?;
+        found.mark_aliased(view, current)?;
         found.people.retain(Person::counts);
         Ok(found)
     }
@@ -289,6 +294,7 @@ impl People {
                 state: String::new(),
                 members: BTreeSet::new(),
                 elsewhere: false,
+                aliased: false,
             });
             self.people.len() - 1
         });
@@ -342,6 +348,39 @@ impl People {
                 person.members = bases;
                 person.elsewhere = elsewhere;
             }
+        }
+        Ok(())
+    }
+
+    /// 证据在这几份上、别名的出处却在别处的人，看那个别名现在还管不管用。
+    fn mark_aliased(&mut self, view: &Query<'_>, current: Current) -> Result<(), SqlError> {
+        let ids: Vec<_> = self
+            .people
+            .iter()
+            .filter(|p| p.written.is_empty())
+            .filter(|p| p.kinds.contains("alias_add") || p.kinds.contains("alias_remove"))
+            .map(|person| &person.entity)
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let ids = serde_json::to_string(&ids).map_err(|_| SqlError::row_shape(0))?;
+        let sources: BTreeSet<_> = view
+            .query_all(
+                "SELECT DISTINCT d.target_document_id FROM json_each(?1) i \
+                 CROSS JOIN ers_entity m ON m.canonical_id=i.value CROSS JOIN ers_decision d ON d.target_entity_id=m.id \
+                 WHERE d.kind IN ('alias_add','alias_remove') AND d.target_document_id IS NOT NULL",
+                &[ids.as_str().into()],
+                |row| row.get_text(0),
+            )?
+            .into_iter()
+            .collect();
+        let owners: BTreeSet<_> = written(view, &sources, current)?
+            .into_iter()
+            .filter_map(|(_, owner)| owner)
+            .collect();
+        for person in &mut self.people {
+            person.aliased = owners.contains(&person.entity);
         }
         Ok(())
     }
@@ -626,11 +665,18 @@ pub(super) fn evidence_documents(view: &Query<'_>, entity: &str) -> Result<Vec<S
     )
 }
 
-/// 排着重新解析这份资料的时候，名单上有没有他。和名单同一个取法。
-pub(super) fn on_list(view: &Query<'_>, entity: &str, document: &str) -> Result<bool, SqlError> {
-    let documents = [document.to_owned()].into();
-    let found = People::read(view, &documents, Current::Parsed)?;
-    Ok(found.people.iter().any(|person| person.entity == entity))
+/// 这几份排着重新解析的资料里，头一份名单上没有他的；都有就是空。和名单同一个取法，一次读完。
+pub(super) fn off_list(
+    view: &Query<'_>,
+    entity: &str,
+    documents: &BTreeSet<String>,
+) -> Result<Option<String>, SqlError> {
+    let found = People::read(view, documents, Current::Parsed)?;
+    let person = found.people.iter().find(|person| person.entity == entity);
+    Ok(documents
+        .iter()
+        .find(|document| !person.is_some_and(|person| person.on(document)))
+        .cloned())
 }
 
 /// 这份资料下一代的读法和现在这一代的一样不一样；`requested` 是这次要改成的读法，没有给就按存着的选择。
@@ -707,6 +753,8 @@ pub(crate) struct Standing {
     found: People,
     /// 还管用的登记：身份与所在的资料。重抽也会让它们失效。
     registrations: BTreeSet<(String, String)>,
+    /// 撤掉的别名里，那个名字本来就还在的（别的出处也叫这个），按别名编号。
+    named: BTreeSet<String>,
 }
 
 /// 处理前后对照的结果：只有这一次少了的。
@@ -728,6 +776,7 @@ impl Standing {
                 loose: Vec::new(),
             },
             registrations: BTreeSet::new(),
+            named: BTreeSet::new(),
         };
         if !has_tables(view)?
             || view.query_i64("SELECT EXISTS(SELECT 1 FROM ers_decision)", &[])? == 0
@@ -745,6 +794,15 @@ impl Standing {
         let documents = standing.generations.keys().cloned().collect();
         standing.found = People::read(view, &documents, Current::Published)?;
         standing.registrations = registrations(view)?;
+        for person in &standing.found.people {
+            for written in &person.written {
+                if let WrittenKind::AliasRemoved(id) = &written.what
+                    && named(view, &person.entity, &written.text)?
+                {
+                    standing.named.insert(id.clone());
+                }
+            }
+        }
         Ok(standing)
     }
 
@@ -816,10 +874,10 @@ impl Standing {
                 }
                 let lost = match &written.what {
                     WrittenKind::AliasAdded(_) => Some(LostDecision::AliasAdded),
-                    // 只看撤掉的那个名字有没有又出现。
-                    WrittenKind::AliasRemoved(_) => {
-                        named(view, &entity, &written.text)?.then_some(LostDecision::AliasRemoved)
-                    }
+                    // 只看撤掉的那个名字有没有又出现；本来就还在的不算。
+                    WrittenKind::AliasRemoved(id) => (!self.named.contains(id)
+                        && named(view, &entity, &written.text)?)
+                    .then_some(LostDecision::AliasRemoved),
                     WrittenKind::Selection(_) => Some(LostDecision::Selection),
                 };
                 impact.lost.extend(lost);

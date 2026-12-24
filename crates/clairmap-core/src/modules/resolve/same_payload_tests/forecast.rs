@@ -581,77 +581,99 @@ impl World {
         self.settle();
     }
 
-    /// 重新解析这份资料要列的，直接从决定日志算，不经被测的代码，也不从“谁在这份上有证据”反推：
-    /// 决定写到这份资料现行一代的（登记、拆分搬走的、别名的出处、选定的候选），和决定里写到的人现在在这份上有证据的。
-    /// 没有实体的，给提及编号。
-    fn decided_on(&self, n: usize) -> Vec<(String, &'static str)> {
-        let doc = self.docs[n].id.clone();
-        let (decisions, generation) = self
+    /// 决定日志里的全部决定，连同现在还算不算数。直接读表，不经被测的代码。
+    /// 被后来的盖掉的、清掉的、提及或别名已经不在的不算；其余的种类一律算。
+    fn log(&self) -> Vec<Logged> {
+        let rows = self
             .project
             .session
             .db
             .read(|view| {
-                let decisions = view.query_all(
-                    "SELECT id,kind,CAST(envelope_jcs AS TEXT),target_entity_id,target_mention_id,target_document_id \
-                     FROM ers_decision ORDER BY hlc,id",
+                view.query_all(
+                    "SELECT d.id,d.kind,CAST(d.envelope_jcs AS TEXT),d.target_entity_id,d.target_mention_id,d.target_document_id,\
+                       EXISTS(SELECT 1 FROM ext_mention x WHERE x.mention_id=d.target_mention_id AND x.deleted=0),\
+                       EXISTS(SELECT 1 FROM ers_alias a WHERE a.id=json_extract(CAST(d.envelope_jcs AS TEXT),'$.payload.alias_id') AND a.deleted=0) \
+                     FROM ers_decision d ORDER BY d.hlc,d.id",
                     &[],
                     |row| {
                         Ok((
-                            row.get_text(0)?,
                             row.get_text(1)?,
                             row.get_text(2)?,
                             row.get_opt_text(3)?,
                             row.get_opt_text(4)?,
                             row.get_opt_text(5)?,
+                            row.get_i64(6)? != 0,
+                            row.get_i64(7)? != 0,
                         ))
                     },
-                )?;
-                Ok((decisions, parse::settled_generation(view, &doc)?))
+                )
             })
             .unwrap();
-        let mut found = Vec::new();
-        let cleared: BTreeSet<_> = decisions
-            .iter()
-            .filter(|decision| decision.1 == "clear_candidate_selection")
-            .map(|decision| {
-                let text: Value = serde_json::from_str(&decision.2).unwrap();
-                text["payload"]["selection_id"].as_str().unwrap().to_owned()
-            })
-            .collect();
-        for (id, kind, text, entity, mention, document) in &decisions {
-            let payload = serde_json::from_str::<Value>(text).unwrap()["payload"].clone();
-            let here = |evidence: &Value| {
-                evidence["document_id"] == doc.as_str()
-                    && evidence["generation"].as_u64() == generation.map(u64::from)
+        let mut latest = BTreeMap::new();
+        let mut log = Vec::new();
+        for (kind, text, entity, mention, document, shown, aliased) in rows {
+            let payload = serde_json::from_str::<Value>(&text).unwrap()["payload"].clone();
+            let place = match kind.as_str() {
+                "alias_add" | "alias_remove" => payload["alias_id"].to_string(),
+                "select_candidate" | "clear_candidate_selection" => payload["key"].to_string(),
+                _ => String::new(),
             };
-            // 决定直接写到这份资料的现行一代。
-            let written = document.as_deref() == Some(doc.as_str())
-                && match kind.as_str() {
-                    "alias_add" | "alias_remove" => here(&payload["basis"]["evidence"]),
-                    "select_candidate" => {
-                        !cleared.contains(id) && here(&payload["interpretation"]["evidence"])
-                    }
-                    _ => false,
-                };
-            if written {
-                match entity {
-                    Some(entity) if !self.now(entity).1 => {
+            if !place.is_empty() {
+                latest.insert(place.clone(), log.len());
+            }
+            let counts = match kind.as_str() {
+                "alias_add" => aliased,
+                "alias_remove" | "select_candidate" => shown,
+                "clear_candidate_selection" => false,
+                _ => true,
+            };
+            log.push((
+                place,
+                Logged {
+                    kind,
+                    payload,
+                    entity,
+                    mention,
+                    document,
+                    counts,
+                },
+            ));
+        }
+        log.into_iter()
+            .enumerate()
+            .map(|(at, (place, mut logged))| {
+                logged.counts &= place.is_empty() || latest[&place] == at;
+                logged
+            })
+            .collect()
+    }
+
+    /// 重新解析这份资料要列的：算数的决定写到这份资料的（没有实体的给提及编号），和算数的决定里写到的人现在在这份上有证据的。
+    fn decided_on(&self, n: usize) -> Vec<(String, &'static str)> {
+        let doc = self.docs[n].id.clone();
+        let mut found = Vec::new();
+        for logged in self.log().iter().filter(|logged| logged.counts) {
+            let written = logged.document.as_deref() == Some(doc.as_str());
+            match logged.kind.as_str() {
+                "alias_add" | "alias_remove" if written => {
+                    let entity = logged.entity.as_ref().unwrap();
+                    if !self.now(entity).1 {
                         found.push((entity.clone(), "别名的出处在这份上"));
                     }
-                    // 选候选只记提及：有人就列人，没有就列提及。
-                    None => {
-                        match self.owner_of(mention.as_ref().unwrap()).as_slice() {
-                            [] => found
-                                .push((mention.clone().unwrap(), "选定的候选在这份上，没有实体")),
-                            owners => found
-                                .extend(owners.iter().map(|id| (id.clone(), "选定的候选在这份上"))),
-                        }
-                    }
-                    _ => {}
                 }
+                // 选候选只记提及：有人就列人，没有就列提及。换过读法以后，之前选的不算了。
+                "select_candidate" if written && self.selection_stands(logged) => {
+                    let mention = logged.mention.clone().unwrap();
+                    let owners = self.owner_of(&mention);
+                    if owners.is_empty() {
+                        found.push((mention, "选定的候选在这份上，没有实体"));
+                    }
+                    found.extend(owners.into_iter().map(|id| (id, "选定的候选在这份上")));
+                }
+                _ => {}
             }
             let mut ids = Vec::new();
-            entity_ids(&payload, &mut ids);
+            entity_ids(&logged.payload, &mut ids);
             found.extend(
                 ids.into_iter()
                     .filter(|id| self.evidence_on(&self.now(id).0, n))
@@ -661,6 +683,42 @@ impl World {
         found.sort();
         found.dedup();
         found
+    }
+
+    fn selection_stands(&self, logged: &Logged) -> bool {
+        let evidence = &logged.payload["interpretation"]["evidence"];
+        let boundary = self
+            .project
+            .session
+            .db
+            .read(|view| parse::read_as::boundary(view, evidence["document_id"].as_str().unwrap()))
+            .unwrap();
+        boundary.is_none_or(|from| evidence["generation"].as_u64().unwrap() >= u64::from(from))
+    }
+
+    /// 名单里的人至少要有一个还算数的决定；从没处理过的、决定都不算数了的不该列。
+    fn require_decided(&mut self, listed: &[String]) {
+        let mut decided = BTreeSet::new();
+        for logged in self.log().iter().filter(|logged| logged.counts) {
+            let mut ids = Vec::new();
+            entity_ids(&logged.payload, &mut ids);
+            // 拆分、登记新生的那一方只记在索引列里。
+            ids.extend(logged.entity.clone());
+            decided.extend(ids.iter().map(|id| self.now(id).0));
+            if logged.kind == "select_candidate" && self.selection_stands(logged) {
+                let mention = logged.mention.clone().unwrap();
+                decided.extend(self.owner_of(&mention));
+                decided.insert(mention);
+            }
+        }
+        for id in listed {
+            if !decided.contains(id) {
+                let _ = writeln!(self.story, "!! {id} 没有算数的决定，却列了");
+                self.tally
+                    .broken
+                    .push(format!("多列了 {id}\n{}", self.story));
+            }
+        }
     }
 
     fn alive(&self) -> Vec<String> {
@@ -1145,6 +1203,8 @@ impl World {
         look.as_object_mut().unwrap().remove("until");
         let listed = ok(&self.engine, "doc.reparse", look);
         let mut held = listed["registered_loss"]["held"].clone();
+        let named: Vec<_> = self.told(&held).into_iter().map(|told| told.0).collect();
+        self.require_decided(&named);
         self.meanwhile(n);
         // 中途改了这条笔记，旧版本已经退出。
         if self.docs[n].deleted {
@@ -1370,6 +1430,16 @@ impl World {
         }
         std::mem::take(&mut self.tally)
     }
+}
+
+/// 决定日志里的一条。
+struct Logged {
+    kind: String,
+    payload: Value,
+    entity: Option<String>,
+    mention: Option<String>,
+    document: Option<String>,
+    counts: bool,
 }
 
 /// 决定原文里写到的全部实体。

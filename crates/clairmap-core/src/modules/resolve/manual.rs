@@ -1541,13 +1541,25 @@ fn refuse_unlisted(scope: &Scope<'_>, prepared: &Prepared) -> Result<()> {
         });
     }
     for entity in &entities {
+        let mut waiting = BTreeMap::new();
         for document in super::registered::evidence_documents(scope.view, entity)? {
-            let Some(needs) = reparse_needs(scope.view, &document)? else {
-                continue;
-            };
-            if merge || !super::registered::on_list(scope.view, entity, &document)? {
-                return Err(Error::Unsettled { document, needs });
+            if let Some(needs) = reparse_needs(scope.view, &document)? {
+                waiting.insert(document, needs);
             }
+        }
+        if waiting.is_empty() {
+            continue;
+        }
+        let documents: BTreeSet<_> = waiting.keys().cloned().collect();
+        let refused = if merge {
+            documents.first().cloned()
+        } else {
+            super::registered::off_list(scope.view, entity, &documents)?
+        };
+        if let Some((document, needs)) =
+            refused.and_then(|document| waiting.remove_entry(&document))
+        {
+            return Err(Error::Unsettled { document, needs });
         }
     }
     Ok(())

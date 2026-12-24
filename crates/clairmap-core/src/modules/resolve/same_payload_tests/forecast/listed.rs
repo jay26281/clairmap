@@ -745,3 +745,36 @@ fn ext_010_nte_003_a_loss_is_told_once_while_the_graph_is_behind() {
         .collect();
     assert_eq!(told.len(), 1, "一共说了 {} 次", told.len());
 }
+
+/// 反过来：决定写在乙上，人的证据只在甲上。重做甲也要列他；乙换过读法、别名早没了，就不再列。
+#[test]
+fn ext_010_nte_003_an_alias_from_elsewhere_lists_its_owner_while_it_stands() {
+    let mut world = World::empty(Rng(1), EntityType::Person);
+    world.import(0, vec![line(NAMES[2], "13800138003", false)], true);
+    world.import(1, vec![line(NAMES[1], "", false)], false);
+    world.publish();
+    // 自动认出的，除了别名没有别的决定。
+    let person = owner(&world, NAMES[2]);
+    let name = world.mentions(1)[0].id.clone();
+    ok(
+        &world.engine,
+        "entity.alias-add",
+        json!({"id":person,"mention":name}),
+    );
+    assert!(
+        has(&listed(&world, json!({})), &person),
+        "决定写在乙，证据在甲"
+    );
+    let doc = world.docs[1].id.clone();
+    ok(
+        &world.engine,
+        "doc.reparse",
+        json!({"document":doc,"read_as":"table","invalidate_registered":true,"until":"none"}),
+    );
+    world.docs[1].table = true;
+    done(&mut world, 1);
+    assert!(
+        !has(&listed(&world, json!({})), &person),
+        "别名早没了，不再列"
+    );
+}
