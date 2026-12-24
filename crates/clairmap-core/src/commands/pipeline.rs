@@ -518,7 +518,6 @@ enum Batch {
     Preparing,
     Parsed(prs::ParseOutcome),
     Summarized(u64),
-    GraphMaintained,
     /// 数了一片全项目总数。
     TotalsCounted,
     /// 总数该算了，但先让别的段做完。
@@ -1136,7 +1135,7 @@ fn drive(
                     progress |= certified <= MAX_RULE_CERTIFICATIONS;
                     continue;
                 }
-                Batch::GraphMaintained | Batch::TotalsCounted => {
+                Batch::TotalsCounted => {
                     progress = true;
                     continue;
                 }
