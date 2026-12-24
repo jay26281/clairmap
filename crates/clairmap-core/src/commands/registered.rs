@@ -109,7 +109,7 @@ impl Gate {
             view,
             &Redo {
                 documents,
-                reading_changed: self.read_as.is_some(),
+                read_as: self.read_as,
                 ocr_ready: self.ocr == OcrReady::Ready,
             },
         )

@@ -340,6 +340,7 @@ impl World {
             &doc.id,
             generation,
             quality,
+            table,
             &borrowed,
         );
         if headers && table && !person {
@@ -1104,4 +1105,20 @@ fn ext_010_listing_is_refused_when_reparsing_would_be() {
         Some(ErrorCode::Conflict)
     );
     assert!(reply.data.get("registered_loss").is_none());
+}
+
+/// 比的是现在这一代怎么读的、下一代要怎么读：选的读法和现在一样不算改；已经排着改读法的，再排一次也还是改。
+#[test]
+fn ext_010_prs_008_reading_is_compared_with_the_one_in_use() {
+    let (world, _) = merged_with_recognized(EntityType::Person, false);
+    let impact = |args| held(&world, args)["items"][0]["entities"][0]["impact"].clone();
+    assert_eq!(impact(json!({"read_as":"table"})), "possible");
+    assert_eq!(impact(json!({"read_as":"auto"})), "retired");
+    let list = held(&world, json!({"read_as":"auto"}));
+    assert_eq!(
+        redo(&world, json!({"read_as":"auto"}), &list["confirmation"]),
+        None
+    );
+    assert_eq!(impact(json!({})), "retired", "改读法还排着");
+    assert_eq!(impact(json!({"read_as":"table"})), "possible", "又改回来了");
 }

@@ -53,6 +53,19 @@ pub(crate) fn reads_as_table(view: &Query<'_>, document: &str) -> Result<bool, S
     Ok(columns::chosen_table(view, document)? && choice_applies(view, document)?)
 }
 
+/// 这份资料下一次解析会不会按用户指定读成表格；`requested` 是这次要改成的读法，没有给就按存着的选择。
+pub(crate) fn next_reads_as_table(
+    view: &Query<'_>,
+    document: &str,
+    requested: Option<ReadAs>,
+) -> Result<bool, SqlError> {
+    match requested {
+        Some(ReadAs::Table) => choice_applies(view, document),
+        Some(ReadAs::Auto) => Ok(false),
+        None => reads_as_table(view, document),
+    }
+}
+
 /// 里面哪些现在按用户指定读成表格、又能用 `doc reparse --read-as auto` 改回来。
 pub(crate) fn revertible(
     view: &Query<'_>,

@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clairmap_contracts::entity::ProjectionState;
+use clairmap_contracts::ingest::ReadAs;
 use clairmap_contracts::ontology::Status;
 use clairmap_contracts::registered::ImpactKind;
 
@@ -14,7 +15,7 @@ use super::manual::{load_replay, recovery};
 use super::read::{ReadResult, Snapshot};
 use crate::infra::crypto::keystore::ClientIdentity;
 use crate::infra::db::{Query, SqlError, parse_enum};
-use crate::modules::{extract, parse};
+use crate::modules::{extract, ingest, parse};
 
 /// 一条活着的证据。
 #[derive(Clone)]
@@ -51,8 +52,8 @@ impl Person {
 /// 一次要重新解析的几份，与重做的条件。
 pub(crate) struct Redo<'a> {
     pub(crate) documents: &'a BTreeSet<String>,
-    /// 改了读法：以前自动认出的不能指望再认出来。
-    pub(crate) reading_changed: bool,
+    /// 要改成的读法；没有给就按资料存着的选择。换了读法，以前自动认出的不能指望再认出来。
+    pub(crate) read_as: Option<ReadAs>,
     pub(crate) ocr_ready: bool,
 }
 
@@ -209,6 +210,23 @@ impl People {
         redo: &Redo<'_>,
     ) -> Result<Vec<Impact>, SqlError> {
         let mut out = Vec::new();
+        // 证据是按哪种读法认出来的，和下一代要用的比；已经排着重做的别的资料也一样比。
+        let mut readings = BTreeMap::<(String, i64), bool>::new();
+        let mut reading_changes = |support: &Support| -> Result<bool, SqlError> {
+            let key = (support.document.clone(), support.generation);
+            if let Some(changes) = readings.get(&key) {
+                return Ok(*changes);
+            }
+            let requested = redo
+                .read_as
+                .filter(|_| redo.documents.contains(&support.document));
+            let next = ingest::next_reads_as_table(view, &support.document, requested)?;
+            let generation =
+                u32::try_from(support.generation).map_err(|_| SqlError::row_shape(6))?;
+            let changes = next != parse::read_as::was_table(view, &support.document, generation)?;
+            readings.insert(key, changes);
+            Ok(changes)
+        };
         for person in &self.0 {
             let (on, rest): (Vec<_>, Vec<_>) = person
                 .supports
@@ -231,8 +249,10 @@ impl People {
             // 自动认出的能不能再认出来。
             let (mut again, mut from_model) = (false, false);
             if !stays {
-                let returning = on.iter().filter(|_| !redo.reading_changed).chain(&rest);
-                for support in returning.filter(|s| !s.manual) {
+                for support in on.iter().chain(&rest).filter(|s| !s.manual) {
+                    if reading_changes(support)? {
+                        continue;
+                    }
                     let ocr = !redo.ocr_ready && from_ocr(support)?;
                     read_by_ocr |= ocr;
                     again |= !ocr;

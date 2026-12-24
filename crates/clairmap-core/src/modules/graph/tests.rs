@@ -149,15 +149,16 @@ pub(crate) fn stage_model_blocks(
         .iter()
         .map(|(parent, kind, text)| (*parent, kind.clone(), *text, TextOrigin::Native))
         .collect();
-    stage_sourced_blocks(session, doc, generation, quality, &native);
+    stage_sourced_blocks(session, doc, generation, quality, false, &native);
 }
 
-/// 同 [`stage_model_blocks`]，另给每块的文字来源与质量标记。已经排着的那一代直接做完。
+/// 同 [`stage_model_blocks`]，另给每块的文字来源、质量标记与是不是按用户指定的表格读。已经排着的那一代直接做完。
 pub(crate) fn stage_sourced_blocks(
     session: &crate::modules::project::ProjectSession,
     doc: &str,
     generation: u32,
     quality: Vec<QualityFlag>,
+    read_as_table: bool,
     blocks: &[(Option<u32>, BlockKind, &str, TextOrigin)],
 ) {
     let body = blocks
@@ -218,7 +219,7 @@ pub(crate) fn stage_sourced_blocks(
         let claimed = jobs::claim(tx, &task.task_id, "fixture-parse")?.unwrap();
         let outcome = AttemptOutcome::bare(AttemptResult::Done, None);
         jobs::finish_with_budget(tx, &claimed, &outcome, TreeBudget::ABSOLUTE)?;
-        parse::commit_staged(tx, &claimed, &outcome, &mut ir)
+        parse::commit_staged_read_as(tx, &claimed, &outcome, &mut ir, read_as_table)
     });
 }
 
