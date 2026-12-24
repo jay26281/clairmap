@@ -102,6 +102,12 @@ fn waiting(
     stuck: Option<PipelineSegment>,
 ) {
     let unreadable = reextract.is_some_and(|hint| hint.dictionary_unreadable);
+    // 旧判断重抽后补不回来的那几份，要在给重抽命令的地方当场提醒。
+    let hold = if reextract.is_some_and(|hint| hint.judgements_at_risk) && !unreadable {
+        "；先看 clairmap extract status，有几份先别重抽"
+    } else {
+        ""
+    };
     // 资料要先重抽时，风险段只说这一步，说一次：这时先算风险一份也不会做。
     if segment == PipelineSegment::Risk
         && !items.is_empty()
@@ -114,7 +120,7 @@ fn waiting(
         };
         let _ = writeln!(
             out,
-            "  等 {} 份资料重抽以后再算 · {command}",
+            "  等 {} 份资料重抽以后再算 · {command}{hold}",
             hint.rules_changed
         );
         return;
@@ -162,6 +168,9 @@ fn waiting(
         }
         if !advice.is_empty() {
             let _ = write!(out, " · {advice}");
+            if advice == "clairmap extract run --stale" {
+                out.push_str(hold);
+            }
         }
         out.push('\n');
     }
@@ -336,6 +345,21 @@ mod tests {
             render(PipelineSegment::Risk, 15, true),
             "  等 15 份资料重抽以后再算 · clairmap doctor\n"
         );
+        // 有旧判断又没有模型：两段给重抽命令时都提醒先看哪几份。
+        let hint = ReextractHint {
+            rules_changed: 15,
+            judgements_at_risk: true,
+            ..Default::default()
+        };
+        for segment in [PipelineSegment::Extract, PipelineSegment::Risk] {
+            let mut out = String::new();
+            let items = [wait(WaitCondition::RulesChanged, 15)];
+            waiting(&mut out, segment, &items, 0, Some(&hint), None);
+            assert!(
+                out.contains("extract run --stale；先看 clairmap extract status，有几份先别重抽"),
+                "{out}"
+            );
+        }
         // 只是没用上模型词表的不挡风险，照常说风险这一步。
         assert!(render(PipelineSegment::Risk, 0, false).contains("clairmap finding run --all"));
         assert!(!render(PipelineSegment::Graph, 15, false).contains("finding run"));

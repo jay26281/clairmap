@@ -447,6 +447,7 @@ pub(in crate::commands) fn advise_reextract(engine: &Engine, project: &str, hint
             .with_param("project", project)
             .with_param("rules_changed", hint.rules_changed)
             .with_param("missing_model_terms", hint.missing_model_terms)
-            .with_param("waiting_risk", hint.waiting_risk),
+            .with_param("waiting_risk", hint.waiting_risk)
+            .with_param("judgements_at_risk", hint.judgements_at_risk),
     );
 }

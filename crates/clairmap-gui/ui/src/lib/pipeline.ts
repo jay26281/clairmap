@@ -67,6 +67,8 @@ export interface ReextractHint {
   waiting_risk: number;
   /** 模型词表读不出来，现在重抽一定失败。 */
   dictionary_unreadable?: boolean;
+  /** 有旧版的模型判断、现在又没有可用的模型：有几份可能先别重抽。 */
+  judgements_at_risk?: boolean;
 }
 
 /** 提示里最多列出的名称数，多的只写总数；与命令行一致。 */
@@ -92,6 +94,9 @@ export function reextractText(hint: ReextractHint | undefined): string {
     parts.push(t("reextract.unreadable"));
   } else if (hint.missing_model_terms > 0) {
     parts.push(t("reextract.missing", { count: count(hint.missing_model_terms) }));
+  }
+  if (hint.judgements_at_risk && !hint.dictionary_unreadable) {
+    parts.push(t("reextract.hold"));
   }
   return parts.join("");
 }

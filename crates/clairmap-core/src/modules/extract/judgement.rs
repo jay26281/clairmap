@@ -555,6 +555,18 @@ pub(super) struct LegacyDocuments {
     pub(super) blocked: Vec<(String, OutdatedJudgementBlock)>,
 }
 
+/// 项目里有没有旧版的判断。找到一条就不再看后面的，不逐份核对还用不用得上。
+pub(super) fn has_legacy(view: &Query<'_>) -> Result<bool, SqlError> {
+    let found = std::cell::Cell::new(false);
+    meta_scan(view, META_PREFIX, |text| {
+        if !found.get() && text_legacy(text).is_some() {
+            found.set(true);
+        }
+        Ok(None::<()>)
+    })?;
+    Ok(found.get())
+}
+
 /// 只读缓存和各份资料的状态，给 `extract status` 用。`unavailable` 是整个项目现在都不能重判的原因。
 pub(super) fn legacy_documents(
     view: &Query<'_>,

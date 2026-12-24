@@ -519,6 +519,7 @@ export const zhCN = {
   "reextract.changed": "{names}变过，{count} 份资料要重抽。",
   "reextract.more": "{names}等 {count} 项",
   "reextract.unreadable": "模型词表读不出来，现在不能重抽。由更新的程序写入时先升级；确认损坏时整层撤销词表，再重新收集。",
+  "reextract.hold": "先别急着重抽：有资料带着旧版的模型判断，现在又没有可用的模型，重抽后靠它列出的提及会没有，补不回来。先在“模型设置”里配好模型并测试；是哪几份，用命令行 clairmap extract status 查看。",
   "reextract.waiting": "{count} 份资料的风险在等它们。",
   "reextract.missing": "还有 {count} 份没用上模型词表，重抽后可能认出更多。",
   "pipeline.overall.paused": "已暂停 {done} / {total}",

@@ -413,6 +413,42 @@ fn plt_019_finding_run_points_to_reextraction_right_after_an_upgrade() {
     }
 }
 
+/// 有旧版的模型判断、又没有能重判的模型：重抽会让靠它列出的提及没有，提示里要先说。两样缺一样都不说。
+#[test]
+fn plt_019_llm_006_reextract_hint_warns_when_old_judgements_cannot_be_redone() {
+    let case = Case::new();
+    let doc = case.add(1);
+    case.run("extract.run", json!({}));
+    case.pipeline();
+    let old = "0".repeat(64);
+    write_tx(&case.p.session, |tx| {
+        tx.execute(
+            // xtask-allow(R1): 测试造旧版引擎留下的抽取状态
+            "UPDATE ext_doc_state SET ruleset_fp=?1",
+            &[old.as_str().into()],
+        )?;
+        crate::modules::graph::rule_version::remove_proof_for_test(tx)
+    });
+    let risk = || case.run("pipeline.status", json!({}))["reextract"]["judgements_at_risk"].clone();
+    assert_eq!(risk(), Value::Null, "没有旧判断");
+    let judged = |revision: Value| {
+        let text = json!({"key": {"revision": revision}}).to_string();
+        write_tx(&case.p.session, |tx| {
+            crate::infra::db::meta_set(tx, &format!("ext_hit_judgement_cache_v1:{doc}"), &text)
+        });
+    };
+    judged(json!(1));
+    assert_eq!(risk(), true, "有旧判断，没有模型");
+    let hints = case.hints();
+    assert_eq!(hints.len(), 5, "{hints:?}");
+    for (name, message) in &hints {
+        assert!(message.contains("有几份可能先别重抽"), "{name} {message}");
+    }
+    // 配好能用的模型，重抽以后就能重判。
+    case.add_model();
+    assert_eq!(risk(), Value::Null, "有模型");
+}
+
 /// 带与不带词表的结果各两份，换着次序跑，发布状态和风险编号都不变。
 #[test]
 fn plt_019_llm_006_command_order_does_not_change_publications_or_findings() {

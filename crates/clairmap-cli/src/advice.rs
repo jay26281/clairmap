@@ -106,8 +106,13 @@ pub(crate) fn text(advice: &CommandAdvice) -> String {
             format!("{message} 撤销用 clairmap llm dictionary-revoke{project}。")
         }
         "extract.reextract" => {
+            let check = if advice.params.get("judgements_at_risk") == Some(&Value::Bool(true)) {
+                format!("先看 clairmap extract status{project}，有几份先别重抽；其余的")
+            } else {
+                String::new()
+            };
             format!(
-                "{message} 先运行 clairmap extract run --stale{project}，再运行 clairmap pipeline run{project}。"
+                "{message} {check}先运行 clairmap extract run --stale{project}，再运行 clairmap pipeline run{project}。"
             )
         }
         "extract.view_mentions" => format!("clairmap mention list  # {message}"),
@@ -132,5 +137,9 @@ mod tests {
              --project 01a2a206-3c61-7788-b2a2-97acc78883cd，再运行 clairmap pipeline run \
              --project 01a2a206-3c61-7788-b2a2-97acc78883cd。"
         );
+        let hold = text(&advice.with_param("judgements_at_risk", true));
+        let check = hold.find("先看 clairmap extract status --project").unwrap();
+        assert!(check < hold.find("extract run --stale").unwrap(), "{hold}");
+        assert!(hold.contains("有几份先别重抽"), "{hold}");
     }
 }

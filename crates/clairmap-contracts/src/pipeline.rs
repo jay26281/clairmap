@@ -232,6 +232,10 @@ pub struct ReextractHint {
     /// 模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dictionary_unreadable: bool,
+    /// 项目里有旧版的模型判断，现在又没有能重判的模型：有几份可能先别重抽，见 `extract status`。
+    /// 只看这两样，不逐份核对。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub judgements_at_risk: bool,
 }
 
 /// 变过的一份词典、规则包或一条规则。
@@ -284,6 +288,9 @@ impl ReextractHint {
                 "还有 {} 份没用上模型词表，重抽后可能认出更多。",
                 self.missing_model_terms
             ));
+        }
+        if self.judgements_at_risk {
+            out.push_str("有旧版的模型判断，现在又没有可用的模型，有几份可能先别重抽：重抽后靠它列出的提及会没有，补不回来。");
         }
         out
     }

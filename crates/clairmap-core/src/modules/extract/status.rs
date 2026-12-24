@@ -885,6 +885,9 @@ pub(crate) fn reextract_hint(
         changed,
         waiting_risk: 0,
         dictionary_unreadable: super::check_model_dictionary(view).is_err(),
+        // 先看有没有模型：有的话重抽后能重判，不必翻判断缓存。
+        judgements_at_risk: judging_unavailable(global, false)?.is_some()
+            && super::judgement::has_legacy(view)?,
     }))
 }
 
