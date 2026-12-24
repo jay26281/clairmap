@@ -796,7 +796,7 @@
       {#each list?.items ?? [] as item (item.id)}
         {@render findingRow(item)}
       {:else}
-        {#if !listLoading}
+        {#if !listLoading && !listError}
           <div class="empty">{coverage && coverage.risk !== "current" ? t("findings.empty.partial") : t("findings.empty")}</div>
         {/if}
       {/each}

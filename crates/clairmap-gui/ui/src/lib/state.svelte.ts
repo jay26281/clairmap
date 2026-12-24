@@ -197,6 +197,13 @@ function store(key: string, value: boolean): void {
   }
 }
 
+/** 打开项目的进度（见 `openProject`）。 */
+export interface ProjectOpening {
+  projectId: string;
+  phase: "checking" | "upgrading" | "failed";
+  error: { code: string; message: string; hint?: string } | null;
+}
+
 export const app = $state({
   /** 显示规则、命令清单与项目列表都取到之后为真；之前不渲染任何来自资料的文本。 */
   ready: false,
@@ -207,6 +214,8 @@ export const app = $state({
   currentId: null as string | null,
   /** 当前项目的统计（概览、左栏的待处理数）；没有取到时为 null。 */
   stats: null as ProjectStats | null,
+  /** 当前项目还没放出页面：在核项目库的版本、在升级，或升级失败。为 null 时各页照常显示。 */
+  opening: null as ProjectOpening | null,
   notices: [] as Notice[],
   overlay: null as Overlay,
   /** 遮挡模式的生效值；还没取到时为 null。 */
@@ -817,18 +826,74 @@ function enterProject(id: string | null): void {
   docsMemory.offset = 0;
   docsMemory.scroll = 0;
   retireProjectNotices(id);
+  app.stats = null;
   app.currentId = id;
   app.historyTick += 1;
+  opening = openProject(id);
+}
+
+/** 最近一次打开项目；又换了项目时，前一次的结果作废。 */
+let opening: Promise<void> = Promise.resolve();
+let openSeq = 0;
+/** 核版本用的资料编号：不对应任何资料。 */
+const NO_DOCUMENT = `doc_${"0".repeat(32)}`;
+
+/**
+ * 换新版后头一次打开旧项目，先升级项目库再放出页面：发现、实体、检索这些只读命令不升级，版本旧就报冲突，各页也不会自己重取。
+ * 平时只多核一次版本（`finding.marks` 先核版本，再按主键查一行），不等统计；报冲突的才用 `project.stats` 升级并等它做完。
+ */
+async function openProject(id: string | null): Promise<void> {
+  openSeq += 1;
+  const mine = openSeq;
+  if (id === null || !availableAll(["finding.marks", "project.stats"])) {
+    app.opening = null;
+    return;
+  }
+  app.opening = { projectId: id, phase: "checking", error: null };
+  const checked = await call("finding.marks", { project: id, doc: [NO_DOCUMENT] });
+  if (mine !== openSeq) {
+    return;
+  }
+  if (!checked.ok && checked.error?.code === "CONFLICT") {
+    app.opening = { projectId: id, phase: "upgrading", error: null };
+    // 启动时直接打开旧项目：界面先出来，升级期间也能换到别的项目。
+    app.ready = true;
+    const upgraded = await call<ProjectStats>("project.stats", { project: id });
+    if (mine !== openSeq) {
+      return;
+    }
+    if (!upgraded.ok) {
+      app.opening = { projectId: id, phase: "failed", error: upgraded.error ?? { code: "INTERNAL", message: t("error.ipc") } };
+      return;
+    }
+    app.stats = upgraded.data ?? null;
+  }
+  app.opening = null;
+}
+
+/** 升级失败后重试。 */
+export function retryOpening(): Promise<void> {
+  opening = openProject(app.currentId);
+  return opening;
 }
 
 /** 重新取当前项目的统计（概览与左栏的待处理数）。命令不可用或取不到时为 null。 */
 export async function refreshStats(): Promise<void> {
-  if (!available("project.stats") || !app.currentId) {
+  let seen: Promise<void>;
+  do {
+    seen = opening;
+    await seen;
+  } while (seen !== opening);
+  const id = app.currentId;
+  if (!available("project.stats") || !id || app.opening) {
     app.stats = null;
     return;
   }
   const outcome = await call<ProjectStats>("project.stats", withProject({}));
-  app.stats = outcome.data ?? null;
+  // 等的时候换了项目：旧项目的数字不盖过去。
+  if (app.currentId === id) {
+    app.stats = outcome.data ?? null;
+  }
 }
 
 /** 待处理的总数（左栏的角标）。 */
@@ -882,6 +947,7 @@ export async function start(): Promise<void> {
     app.fatal = projects.error?.message ?? t("error.start");
     return;
   }
+  await retryOpening();
   await refreshMask();
   await refreshStats();
   app.ready = true;
