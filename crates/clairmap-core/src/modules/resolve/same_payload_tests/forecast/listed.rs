@@ -285,8 +285,8 @@ fn ext_010_ers_005_no_first_decision_slips_onto_a_queued_document() {
 #[test]
 fn ext_010_ers_005_a_first_split_waits_for_the_queued_document() {
     let mut world = recognized(&[(NAMES[0], "13800138001")]);
-    for n in 1..3 {
-        world.import(n, vec![line(NAMES[n], "13800138001", false)], true);
+    for (n, name) in NAMES.into_iter().enumerate().skip(1) {
+        world.import(n, vec![line(name, "13800138001", false)], true);
     }
     world.publish();
     let list = ok(
