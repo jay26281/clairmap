@@ -42,12 +42,14 @@ pub(super) struct OtherRules {
 }
 
 impl OtherRules {
+    /// `old` 是 [`store::documents_by_other_rules`]。一条命令里几处都要用，只查一遍。
     pub(super) fn load(
         view: &Query<'_>,
         approved: bool,
         fingerprint: &str,
+        old: &BTreeSet<String>,
     ) -> Result<Self, SqlError> {
-        let mut unplanned = store::documents_by_other_rules(view, fingerprint)?;
+        let mut unplanned = old.clone();
         let mut queued = Vec::new();
         if !unplanned.is_empty() {
             for row in store::document_queue(view, approved)? {
@@ -94,13 +96,14 @@ pub(super) fn status_with_fingerprint(
     global: &Query<'_>,
     fingerprint: &str,
 ) -> Result<PipelineStatus, SqlError> {
-    let mut status = status_for(view, fingerprint)?;
+    let old = store::documents_by_other_rules(view, fingerprint, store::stale(view, fingerprint)?)?;
+    let mut status = status_for(view, fingerprint, &old)?;
     let approved = store::state(view)?.approved(fingerprint);
     let work = pending_work(view, global, approved, fingerprint)?;
     status.pending = work.ready_documents;
     status.upstream = work.waiting_document_count();
     status.runnable = work.runnable();
-    status.rules_changed = OtherRules::load(view, approved, fingerprint)?.changed(&work);
+    status.rules_changed = OtherRules::load(view, approved, fingerprint, &old)?.changed(&work);
     Ok(status)
 }
 
@@ -262,7 +265,12 @@ pub(super) fn pending_work(
     })
 }
 
-pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<PipelineStatus, SqlError> {
+/// `old` 同 [`OtherRules::load`]。
+pub(super) fn status_for(
+    view: &Query<'_>,
+    fingerprint: &str,
+    old: &BTreeSet<String>,
+) -> Result<PipelineStatus, SqlError> {
     let approved = store::state(view)?.approved(fingerprint);
     let queue: BTreeSet<_> = store::document_queue(view, approved)?
         .into_iter()
@@ -270,7 +278,6 @@ pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<Pipeline
         .filter(|row| row.authorized || row.error.is_some())
         .map(|row| row.document)
         .collect();
-    let old = store::documents_by_other_rules(view, fingerprint)?;
     let mut state = if queue.len() <= 128
         && crate::infra::db::has_migration(view, "rsk", 2)?
         && graph::projection_status(view)?.state == ProjectionState::Current
@@ -289,7 +296,7 @@ pub(super) fn status_for(view: &Query<'_>, fingerprint: &str) -> Result<Pipeline
             ..Default::default()
         }
     } else {
-        document_progress(view, &old, &queue)?
+        document_progress(view, old, &queue)?
     };
     let mut failure_counts = BTreeMap::new();
     for row in store::failed_queue(view)? {
