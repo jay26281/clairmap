@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use crate::infra::db::{GraphReservation, IndexReservation};
 use crate::infra::jobs::JobKind;
-use clairmap_contracts::audit::AuditAction;
+use clairmap_contracts::audit::{AuditAction, Via};
+use clairmap_contracts::cli::CommandAdvice;
 use clairmap_contracts::entity::ProjectionState;
 use clairmap_contracts::parse_cmd::ReasonCount;
 use clairmap_contracts::pipeline::*;
@@ -24,7 +25,15 @@ fn unit(segment: PipelineSegment) -> SegmentUnit {
 }
 
 fn wait(row: &mut SegmentStatus, condition: WaitCondition, count: u64) {
-    row.waiting.push(WaitCount { condition, count });
+    // 每种条件只报一条，界面按条件取文案与动作。
+    match row
+        .waiting
+        .iter_mut()
+        .find(|wait| wait.condition == condition)
+    {
+        Some(wait) => wait.count += count,
+        None => row.waiting.push(WaitCount { condition, count }),
+    }
 }
 
 pub(super) struct Snapshot {
@@ -40,7 +49,19 @@ pub(super) fn describe(
     worker: bool,
     model: Result<&str, WaitCondition>,
 ) -> Result<Snapshot, SqlError> {
-    let stale = stale_documents(view, global, archived)?;
+    // 份数只数一次，抽取段与重抽提示共用。
+    let completed = if !archived && table(view, "ext_doc_state")? {
+        ext::completed_extractions(view)?
+    } else {
+        Vec::new()
+    };
+    let stale = if completed.is_empty() {
+        0
+    } else {
+        // 图谱已经证明过的指纹直接用，不必再装配规则集。
+        let valid = graph::valid_fingerprints(view, global)?;
+        ext::count_pipeline_rules_changed(view, global, &completed, valid.as_deref())?
+    };
     // 归档项目不推进图谱与风险，不提。
     let unpublished = if archived {
         None
@@ -144,6 +165,17 @@ pub(super) fn describe(
                     if xref.rules_changed {
                         wait(&mut row, WaitCondition::RulesChanged, 0);
                     }
+                    let waiting = graph::waiting_publications(view, global)?;
+                    if waiting.rules_changed != 0 {
+                        wait(&mut row, WaitCondition::RulesChanged, waiting.rules_changed);
+                    }
+                    if waiting.upstream != 0 {
+                        wait(
+                            &mut row,
+                            WaitCondition::UpstreamPublication,
+                            waiting.upstream,
+                        );
+                    }
                     if counts.projection.state == ProjectionState::BackfillRequired {
                         wait(&mut row, WaitCondition::BackfillRequired, 0);
                     }
@@ -164,7 +196,7 @@ pub(super) fn describe(
                     if risk.backfill != 0 {
                         wait(&mut row, WaitCondition::BackfillRequired, risk.backfill);
                     }
-                    if risk.stale != 0 {
+                    if risk.stale != 0 || risk.rules_changed.is_some() {
                         wait(&mut row, WaitCondition::RulesChanged, risk.stale);
                     }
                 } else if table(view, "grf_projection_state")? {
@@ -237,6 +269,25 @@ pub(super) fn describe(
         };
         segments.push(row);
     }
+    let reextract = if archived {
+        None
+    } else {
+        let count = |segment, condition| {
+            segments
+                .iter()
+                .filter(|row: &&SegmentStatus| row.segment == segment)
+                .flat_map(|row| &row.waiting)
+                .filter(|wait| wait.condition == condition)
+                .map(|wait| wait.count)
+                .sum()
+        };
+        reextract_among(
+            view,
+            global,
+            &completed,
+            count(PipelineSegment::Risk, WaitCondition::UpstreamPublication),
+        )?
+    };
     Ok(Snapshot {
         status: PipelineStatus {
             caught_up: !index_scanning
@@ -252,6 +303,7 @@ pub(super) fn describe(
                                     .any(|w| w.condition == WaitCondition::UpstreamPublication)))
                 }),
             segments,
+            reextract,
             unpublished,
         },
         index_scanning,
@@ -267,7 +319,11 @@ pub(super) fn status(
     engine: &Engine,
     params: PipelineStatusParams,
 ) -> Result<PipelineStatus, CommandError> {
-    snapshot(engine, params.project.as_deref()).map(|(_, snapshot)| snapshot.status)
+    let (project, snapshot) = snapshot(engine, params.project.as_deref())?;
+    if let Some(hint) = &snapshot.status.reextract {
+        advise_reextract(engine, &project, hint);
+    }
+    Ok(snapshot.status)
 }
 
 pub(super) fn snapshot(
@@ -333,13 +389,64 @@ pub(super) fn snapshot(
     Ok((target.project, result))
 }
 
-pub(super) fn stale_documents(
+/// 重抽可以改善什么。换版后规则证明还没补齐，有资料的规则变过就现算；只是没用上词表的等流水线补上再说。
+/// `waiting_risk` 是风险段等上游的份数，图谱还有待办或失败时不能都算到重抽头上。
+pub(in crate::commands) fn reextract(
     view: &Query<'_>,
     global: &Query<'_>,
-    archived: bool,
-) -> Result<u64, SqlError> {
-    if archived || !table(view, "ext_doc_state")? {
-        return Ok(0);
+    waiting_risk: u64,
+) -> Result<Option<ReextractHint>, SqlError> {
+    if !table(view, "ext_doc_state")? {
+        return Ok(None);
     }
-    ext::count_pipeline_rules_changed(view, global)
+    let completed = ext::completed_extractions(view)?;
+    reextract_among(view, global, &completed, waiting_risk)
+}
+
+fn reextract_among(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    completed: &[(String, u64)],
+    waiting_risk: u64,
+) -> Result<Option<ReextractHint>, SqlError> {
+    if completed.is_empty() || !table(view, "grf_projection_state")? {
+        return Ok(None);
+    }
+    let valid = match graph::valid_fingerprints(view, global)? {
+        Some(valid) => valid,
+        None if ext::count_pipeline_rules_changed(view, global, completed, None)? == 0 => {
+            return Ok(None);
+        }
+        None => graph::computed_fingerprints(view, global)?,
+    };
+    let mut hint = ext::reextract_hint(view, global, completed, &valid)?;
+    if let Some(hint) = &mut hint
+        && hint.rules_changed != 0
+    {
+        let graph = graph::pipeline_counts(view)?;
+        if graph.pending == 0 && graph.failed.is_empty() {
+            hint.waiting_risk = waiting_risk;
+        }
+    }
+    Ok(hint)
+}
+
+/// 资料值得重抽时，在命令结果后面写明原因与份数。界面另从流水线状态里取，不重复弹。
+pub(in crate::commands) fn advise_reextract(engine: &Engine, project: &str, hint: &ReextractHint) {
+    if engine.via != Via::Cli {
+        return;
+    }
+    // 词表读不出来时重抽一定失败，不能叫人去跑。
+    let code = if hint.dictionary_unreadable {
+        "extract.model_dictionary_broken"
+    } else {
+        "extract.reextract"
+    };
+    engine.push_advice(
+        CommandAdvice::new(code, hint.message())
+            .with_param("project", project)
+            .with_param("rules_changed", hint.rules_changed)
+            .with_param("missing_model_terms", hint.missing_model_terms)
+            .with_param("waiting_risk", hint.waiting_risk),
+    );
 }

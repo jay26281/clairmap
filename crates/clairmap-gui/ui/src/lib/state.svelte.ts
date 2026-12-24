@@ -1123,7 +1123,7 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
   if (data.yielded && !data.caught_up && !backgroundRisk) {
     return t("findings.run.yielded", { documents: data.documents, pending: data.pending });
   }
-  const done = t("findings.run.done", {
+  const done = t(data.findings_gone > 0 ? "findings.run.done.gone" : "findings.run.done", {
     documents: data.documents,
     new: data.findings_new,
     changed: data.findings_changed,
@@ -1133,8 +1133,17 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
   if (data.caught_up) {
     return done;
   }
-  if (data.unpublished && data.pending === 0) {
-    return `${done}${unpublishedText(data.unpublished)}`;
+  // 这次该做的做完了，没追平另有原因：失败的、图谱放不下的、旧结果还没按新规则重算的，有几样写几样。
+  if (data.pending === 0) {
+    const rules = data.rules_changed && !data.rules_changed.recalculating ? data.rules_changed : null;
+    const reasons = [
+      data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "",
+      unpublishedText(data.unpublished),
+      rules ? t("findings.run.rules", { count: rules.documents.toLocaleString() }) : "",
+    ].join("");
+    if (reasons !== "") {
+      return `${done}${reasons}`;
+    }
   }
   return `${done}${backgroundRisk ? t("findings.run.more") : t("findings.run.more_manual", { pending: data.pending })}`;
 }
@@ -1144,7 +1153,7 @@ export function findingRunText(data: FindingRunResult, backgroundRisk: boolean):
  * `backgroundRisk` 在结束时问一次后台会不会接着做风险分析，决定说明怎么写；不给时按不会。
  */
 export async function startFindingRun(
-  params: { all?: true; stale?: true },
+  params: { all?: true; stale?: true; retry_failed?: true },
   backgroundRisk: () => boolean = () => false,
 ): Promise<Outcome<FindingRunResult> | null> {
   if (app.job) {

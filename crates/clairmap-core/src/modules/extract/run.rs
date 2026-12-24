@@ -387,6 +387,7 @@ fn run_extract_with_commit(
         canon_v: CANON_VERSION,
         interrupted,
         remaining,
+        stale_reasons: None,
         unavailable: None,
     };
     let detail = done_detail(&summary, settled, &by_type, totals);
