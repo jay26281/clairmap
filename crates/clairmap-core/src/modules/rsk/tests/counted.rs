@@ -841,3 +841,59 @@ fn grf_007_only_the_document_that_left_makes_a_project_summary_recur() {
     assert_eq!(w.state(&own[0]), unchanged(), "没离开过的那份不变");
     assert_eq!(w.state(&own[1]), recurred(70));
 }
+
+#[test]
+fn grf_008_old_result_with_its_details_still_on_the_finding_row_is_checked_by_count() {
+    // 更早的版本把明细放在发现那一行，升级时没有搬。
+    let w = World::new();
+    let doc = w.add("明细还在旧位置");
+    parse(&w, &doc, 1, "正文", &lines(900, 30));
+    w.settle();
+    let id = w.id(&doc, "bulk_credential_exposure");
+    w.fix(&id);
+    w.without_counted_values();
+    w.session
+        .db
+        .tamper_for_tests(
+            "UPDATE rsk_finding SET payload=(SELECT b.payload FROM rsk_finding_body b WHERE b.finding_id=id);
+             DELETE FROM rsk_finding_body",
+        )
+        .unwrap();
+    let run = command(&w.engine, "finding.run", json!({"all":true}));
+    assert_eq!(w.state(&id), unchanged());
+    assert_eq!(run["count_only"], json!([id]), "超过样例上限的只核处数");
+}
+
+#[test]
+fn grf_008_document_without_counted_values_is_checked_against_old_results_once() {
+    let w = World::new();
+    let doc = w.add("起先没有要计入的");
+    w.parse(&doc, 1, &["只有说明"]);
+    w.settle();
+    let rows = || {
+        w.session
+            .db
+            .read(|view| {
+                view.query_all(
+                    "SELECT category,deleted,created_hlc FROM rsk_counted_value ORDER BY category,entity_id",
+                    &[],
+                    |row| Ok((row.get_text(0)?, row.get_i64(1)?, row.get_i64(2)?)),
+                )
+            })
+            .unwrap()
+    };
+    let before = rows();
+    assert_eq!(before.len(), 1);
+    assert_eq!((before[0].0.as_str(), before[0].1), ("checked", 1));
+    command(&w.engine, "finding.run", json!({"all":true}));
+    assert_eq!(rows(), before, "核过一次就不再改");
+
+    parse(&w, &doc, 2, "后来写进了口令", &lines(950, 6));
+    w.settle();
+    let id = w.id(&doc, "bulk_credential_exposure");
+    assert_eq!(w.counted(&id), 6);
+    w.fix(&id);
+    parse(&w, &doc, 3, "又多一个", &lines(950, 7));
+    w.settle();
+    assert_eq!(w.state(&id), recurred(1));
+}

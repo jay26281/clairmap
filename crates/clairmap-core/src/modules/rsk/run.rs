@@ -1159,12 +1159,16 @@ fn apply(
             values.map_or(&[][..], Vec::as_slice),
         )?);
     }
-    let mut written: BTreeSet<_> = affected.iter().map(String::as_str).collect();
+    // 可能撤下过证据的发现。新写的、证据没变的随后去掉。
+    let mut written: BTreeSet<String> = affected.iter().cloned().collect();
     for draft in &selected {
-        written.insert(&draft.id);
-        written.extend(draft.aliases.iter().map(String::as_str));
+        written.insert(draft.id.clone());
+        written.extend(draft.aliases.iter().cloned());
     }
-    let written: BTreeSet<String> = written.into_iter().map(str::to_owned).collect();
+    let history = store::History::load(
+        &tx.query_view(),
+        &written.iter().map(String::as_str).collect(),
+    )?;
     let fresh = store::fresh_ids(&tx.query_view(), &selected)?;
     let fresh_drafts: Vec<_> = selected
         .iter()
@@ -1176,12 +1180,16 @@ fn apply(
     for draft in selected {
         affected.remove(&draft.id);
         if fresh.contains(draft.id.as_str()) {
+            written.remove(&draft.id);
             continue;
         }
         for id in &draft.aliases {
             affected.remove(id);
         }
-        let (created, changed) = store::persist(tx, draft, fp)?;
+        let (created, changed) = store::persist_known(tx, draft, fp, &history)?;
+        if !created && !changed && draft.aliases.is_empty() {
+            written.remove(&draft.id);
+        }
         if !created || !draft.aliases.is_empty() {
             decision::refresh(tx, &session.id, &draft.id, signer)?;
         }

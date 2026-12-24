@@ -579,6 +579,40 @@ fn grf_008_losing_one_of_two_origins_keeps_every_disposition() {
 }
 
 #[test]
+fn grf_008_model_evidence_survives_when_only_the_note_is_deleted() {
+    // 撤下随手记时，按随手记抽出的模型结果随它一起退役，等模型按文件重跑；资料并没有离开。
+    for settled_between in [false, true] {
+        let w = World::new();
+        let text = ("值班时重启了星原测试主机一次", "星原测试主机");
+        let name = "模型证据的两个出处";
+        let doc = w.add(name);
+        assert_eq!(w.import("同一份内容.txt", name.as_bytes()), doc);
+        let id = draft().id;
+        w.parse(&doc, 1, &["说明", text.0]);
+        w.publish();
+        w.model_hosts(&doc, text, 1, &[1], extract::ModelPartition::Note);
+        w.publish();
+        w.persist_model(&doc);
+        assert_eq!(w.rows(&id).len(), 2, "资料与模型提及各一条");
+        w.fix(&id);
+
+        w.delete(&doc);
+        w.publish();
+        if settled_between {
+            w.persist_model(&doc);
+            assert_eq!(w.rows(&id).len(), 1, "模型还没有按文件重跑");
+        }
+        w.parse(&doc, 2, &["换编号", text.0]);
+        w.publish();
+        w.model_hosts(&doc, text, 2, &[1], extract::ModelPartition::Text);
+        w.publish();
+        w.persist_model(&doc);
+        assert_eq!(w.rows(&id).len(), 2);
+        assert_eq!(w.state(&id), unchanged(), "中间算过：{settled_between}");
+    }
+}
+
+#[test]
 fn grf_008_archive_deleted_and_imported_again_treats_members_like_single_files() {
     use crate::modules::ingest::test_support::expand_member;
     for (renumbered, elsewhere) in [(true, false), (false, false), (true, true)] {
@@ -789,55 +823,19 @@ fn grf_008_reparse_right_after_upgrade_recovers_and_keeps_the_disposition() {
 
 #[test]
 fn grf_008_model_occurrence_waits_for_the_model_to_run_again() {
-    use clairmap_contracts::{common::Span, ontology::EntityType};
-
     let w = World::new();
     let label = "星原测试主机";
     let line = "值班时重启了星原测试主机一次";
     let doc = w.add("模型抽出一处");
     // 模型重跑：在当前一代里写回同一处。
     let model = |generation: u32, seqs: &[usize]| {
-        w.session
-            .db
-            .write(
-                OpSpec::new(AuditAction::GraphProject, w.session.via),
-                |tx| {
-                    let blocks =
-                        parse::ir_blocks_after(&tx.query_view(), &doc, generation, None, 9)?;
-                    let start = line.find(label).unwrap() as u32;
-                    let source: Vec<_> = seqs
-                        .iter()
-                        .map(|seq| extract::SourceMention {
-                            block_seq: blocks[*seq].seq,
-                            block_id: blocks[*seq].block_id.clone(),
-                            span: Span {
-                                start,
-                                end: start + label.len() as u32,
-                            },
-                            kind: EntityType::Host,
-                            column: None,
-                            template: "note_extract.entities".into(),
-                            template_version: 1,
-                            model: "fixture".into(),
-                            tier: "1A".into(),
-                        })
-                        .collect();
-                    assert!(extract::replace_source_mentions(
-                        tx,
-                        extract::SourceReplacement {
-                            document_id: &doc,
-                            parse_generation: generation,
-                            partition: extract::ModelPartition::Note,
-                            mentions: &source,
-                            collect_terms: false,
-                            column_hints: &[],
-                        },
-                        Some(&graph::invalidate_document)
-                    )?);
-                    Ok::<_, SqlError>(())
-                },
-            )
-            .unwrap();
+        w.model_hosts(
+            &doc,
+            (line, label),
+            generation,
+            seqs,
+            extract::ModelPartition::Note,
+        );
     };
     let persist = || w.persist_model(&doc);
     let id = draft().id;
@@ -1034,6 +1032,60 @@ fn grf_008_rows_of_an_old_version_are_recovered_only_once() {
 }
 
 impl World {
+    /// 模型在这一代的这些段里各抽出一处主机名。`text` 是整行与其中的主机名。
+    fn model_hosts(
+        &self,
+        doc: &str,
+        text: (&str, &str),
+        generation: u32,
+        seqs: &[usize],
+        partition: extract::ModelPartition,
+    ) {
+        use clairmap_contracts::{common::Span, ontology::EntityType};
+
+        let start = text.0.find(text.1).unwrap() as u32;
+        self.session
+            .db
+            .write(
+                OpSpec::new(AuditAction::GraphProject, self.session.via),
+                |tx| {
+                    let blocks =
+                        parse::ir_blocks_after(&tx.query_view(), doc, generation, None, 9)?;
+                    let source: Vec<_> = seqs
+                        .iter()
+                        .map(|seq| extract::SourceMention {
+                            block_seq: blocks[*seq].seq,
+                            block_id: blocks[*seq].block_id.clone(),
+                            span: Span {
+                                start,
+                                end: start + text.1.len() as u32,
+                            },
+                            kind: EntityType::Host,
+                            column: None,
+                            template: "note_extract.entities".into(),
+                            template_version: 1,
+                            model: "fixture".into(),
+                            tier: "1A".into(),
+                        })
+                        .collect();
+                    assert!(extract::replace_source_mentions(
+                        tx,
+                        extract::SourceReplacement {
+                            document_id: doc,
+                            parse_generation: generation,
+                            partition,
+                            mentions: &source,
+                            collect_terms: false,
+                            column_hints: &[],
+                        },
+                        Some(&graph::invalidate_document)
+                    )?);
+                    Ok::<_, SqlError>(())
+                },
+            )
+            .unwrap();
+    }
+
     /// 按当前有效的模型提及重写这条发现，另带一条不变的资料证据。
     fn persist_model(&self, doc: &str) {
         use clairmap_contracts::{

@@ -284,22 +284,77 @@ fn renumbered(facts: &Facts, evidence: &FindingEvidence, gone: i64) -> bool {
 /// 中间少读过的只认位置，认不出就算新增。例外是整类内容当时还没处理：模型还没重跑，
 /// 或撤下时已记下识别关着还没补做。那不是少读，补上后照常配。
 /// 模型的结果先失效、风险结果先撤下它，重跑时才退役；先退役、后撤下的不是在等重跑。
-fn returns_by_count(facts: &Facts, evidence: &FindingEvidence, row: &Row) -> bool {
+/// 只撤了随手记、文件还在的，模型的结果随那个出处退役，也是在等模型按文件重跑。
+fn returns_by_count(
+    view: &Query<'_>,
+    facts: &Facts,
+    evidence: &FindingEvidence,
+    row: &Row,
+) -> Result<bool, SqlError> {
     let EvidenceRef::Mention { .. } = &evidence.reference else {
         // 关系与外部引用的身份不含位置，配得上就是同一条。
-        return true;
+        return Ok(true);
     };
-    row.absent == Some(true)
-        || facts.mention(evidence).is_some_and(|item| {
-            item.model
-                && item
-                    .retired_at
-                    .is_none_or(|at| row.gone.is_none_or(|gone| at > gone))
-        })
+    if row.absent == Some(true) {
+        return Ok(true);
+    }
+    let Some(item) = facts.mention(evidence).filter(|item| item.model) else {
+        return Ok(false);
+    };
+    Ok(item
+        .retired_at
+        .is_none_or(|at| row.gone.is_none_or(|gone| at > gone))
+        || left(view, item)?)
 }
 
 const ROW: &str = "SELECT e.finding_id,e.reference_key,e.document_id,e.payload,e.created_hlc,
    CASE WHEN e.deleted=1 THEN coalesce(e.updated_hlc,e.created_hlc) END,e.last_seen,e.absent";
+
+/// 写一批发现之前先查一次：哪些带着旧版写的行，哪些有撤下的行。其余的不必逐条再查。
+///
+/// 写的过程中不会再多出旧版的行；刚撤下的发现没有在用的证据，本来就走完整的配对。
+#[derive(Default)]
+pub(in crate::modules::rsk) struct History {
+    legacy: BTreeSet<String>,
+    retired: BTreeSet<String>,
+}
+
+impl History {
+    pub fn load(view: &Query<'_>, ids: &BTreeSet<&str>) -> Result<Self, SqlError> {
+        let mut output = Self::default();
+        for (id, legacy, retired) in view.query_all(
+            &format!(
+                "SELECT e.finding_id,max(e.absent IS NULL),max(e.deleted=1 AND e.last_seen<>{SUCCEEDED})
+                 FROM json_each(?1) j CROSS JOIN rsk_finding_evidence e ON e.finding_id=j.value
+                 GROUP BY e.finding_id"
+            ),
+            &[encode(ids)?.as_str().into()],
+            |row| {
+                Ok((
+                    row.get_text(0)?,
+                    row.get_i64(1)? != 0,
+                    row.get_i64(2)? != 0,
+                ))
+            },
+        )? {
+            if legacy {
+                output.legacy.insert(id.clone());
+            }
+            if retired {
+                output.retired.insert(id);
+            }
+        }
+        Ok(output)
+    }
+
+    pub fn has_legacy(&self, id: &str) -> bool {
+        self.legacy.contains(id)
+    }
+
+    pub fn has_retired(&self, id: &str) -> bool {
+        self.retired.contains(id)
+    }
+}
 
 fn row(row: &crate::infra::db::Row<'_>) -> Result<Row, SqlError> {
     Ok(Row {
@@ -356,11 +411,11 @@ fn sources(view: &Query<'_>, ids: &BTreeSet<&str>) -> Result<BTreeSet<String>, S
 fn withdrawn(
     view: &Query<'_>,
     facts: &Facts,
-    items: &[(&FindingEvidence, i64)],
+    items: &[(&FindingEvidence, &Row)],
 ) -> Result<BTreeSet<String>, SqlError> {
     let places: Vec<_> = items
         .iter()
-        .filter_map(|(evidence, since)| {
+        .filter_map(|(evidence, row)| {
             let EvidenceRef::Mention {
                 mention_id,
                 document_id,
@@ -375,28 +430,40 @@ fn withdrawn(
                 document: document_id,
                 block: &item.block_id,
                 span: item.span,
-                since: *since,
+                since: row.last,
             })
         })
         .collect();
     let mut output = resolve::withdrawn_mentions(view, &places)?;
-    // 撤销表头列、注销资料、改掉随手记也是用户撤下，和拆出、另选解释一样不拿来抵。
-    for (id, item) in &facts.mentions {
-        if item.revoked || left(view, item)? {
-            output.insert(id.clone());
+    // 撤销表头列也是用户撤下，和拆出、另选解释一样不拿来抵。
+    output.extend(
+        facts
+            .mentions
+            .iter()
+            .filter(|(_, item)| item.revoked)
+            .map(|(id, _)| id.clone()),
+    );
+    // 注销资料、改掉随手记的，新版在离开那一刻已给证据行做了记号；这里只认旧版留下的行。
+    for (evidence, row) in items {
+        if row.absent.is_none()
+            && let Some(item) = facts.mention(evidence)
+            && left(view, item)?
+            && let EvidenceRef::Mention { mention_id, .. } = &evidence.reference
+        {
+            output.insert(mention_id.clone());
         }
     }
     Ok(output)
 }
 
-/// 提及是不是随资料离开而退役的。新版在离开那一刻已给证据行做了记号，这里认旧版留下的。
+/// 提及是不是与资料的某个出处同时退役的。资料整个离开时如此，只撤随手记、模型的结果跟着退役时也如此。
 fn left(view: &Query<'_>, item: &extract::EvidenceMention) -> Result<bool, SqlError> {
     item.retired_at.map_or(Ok(false), |at| {
         ingest::origin_retired_at(view, &item.document_id, at)
     })
 }
 
-/// 这些提及里有没有随资料离开而退役的。
+/// 旧版的结果里有没有随资料离开而退役的。
 pub(super) fn any_left(view: &Query<'_>, ids: &BTreeSet<&str>) -> Result<bool, SqlError> {
     for item in extract::evidence_mentions(view, ids)?.values() {
         if left(view, item)? {
@@ -450,7 +517,7 @@ fn recover(view: &Query<'_>, finding: &str, rows: &mut [Row]) -> Result<(), SqlE
         }
     }
     let facts = Facts::load(view, parsed.values())?;
-    let items: Vec<_> = parsed.iter().map(|(&i, e)| (e, rows[i].last)).collect();
+    let items: Vec<_> = parsed.iter().map(|(&i, e)| (e, &rows[i])).collect();
     let withdrawn = withdrawn(view, &facts, &items)?;
     // 后一次换写要接着前一次认回的时间，所以按次序来，而写入时刻始终用旧版记下的。
     let written: BTreeMap<_, _> = own.iter().map(|&i| (i, rows[i].first)).collect();
@@ -538,7 +605,7 @@ fn was_absent(view: &Query<'_>, facts: &Facts, row: &Row) -> Result<bool, SqlErr
 }
 
 /// 旧版写的行在这条发现头一次被改写或撤下之前认回，只做一次：时间改回去，撤下的再记清当时
-/// 是不是识别关着。发现早已撤下、升级后才再出现的也走这里。返回有没有旧版的行。
+/// 是不是识别关着，随资料离开的补上记号。发现早已撤下、升级后才再出现的也走这里。返回有没有旧版的行。
 pub(super) fn restore(tx: &mut crate::infra::db::Tx<'_>, id: &str) -> Result<bool, SqlError> {
     if tx.query_view().query_i64(
         "SELECT EXISTS(SELECT 1 FROM rsk_finding_evidence WHERE finding_id=?1 AND absent IS NULL)
@@ -548,7 +615,8 @@ pub(super) fn restore(tx: &mut crate::infra::db::Tx<'_>, id: &str) -> Result<boo
     {
         return Ok(false);
     }
-    let absent: Vec<_>;
+    let mut absent = Vec::new();
+    let mut gone_with_document = Vec::new();
     let changed: Vec<_> = {
         let view = tx.query_view();
         let mut rows = rows(&view, &BTreeSet::from([id]))?;
@@ -563,13 +631,16 @@ pub(super) fn restore(tx: &mut crate::infra::db::Tx<'_>, id: &str) -> Result<boo
             .map(|row| decode::<FindingEvidence>(&row.payload))
             .collect::<Result<Vec<_>, _>>()?;
         let facts = Facts::load(&view, evidence.iter())?;
-        absent = old
-            .into_iter()
-            .map(|row| Ok(was_absent(&view, &facts, row)?.then(|| row.key.clone())))
-            .collect::<Result<Vec<_>, SqlError>>()?
-            .into_iter()
-            .flatten()
-            .collect();
+        for (row, evidence) in old.into_iter().zip(&evidence) {
+            if was_absent(&view, &facts, row)? {
+                absent.push(row.key.clone());
+            } else if let Some(item) = facts.mention(evidence)
+                && row.last > SUCCEEDED
+                && left(&view, item)?
+            {
+                gone_with_document.push(row.key.clone());
+            }
+        }
         rows.into_iter()
             .zip(before)
             .filter(|(row, before)| row.first != *before)
@@ -581,6 +652,15 @@ pub(super) fn restore(tx: &mut crate::infra::db::Tx<'_>, id: &str) -> Result<boo
             "UPDATE rsk_finding_evidence AS e SET created_hlc=json_extract(j.value,'$[1]')
              FROM json_each(?2) j WHERE e.finding_id=?1 AND e.reference_key=json_extract(j.value,'$[0]')",
             &[id.into(), encode(&changed)?.as_str().into()],
+        )?;
+    }
+    if !gone_with_document.is_empty() {
+        tx.execute(
+            &format!(
+                "UPDATE rsk_finding_evidence SET last_seen={LEFT} WHERE finding_id=?1 AND deleted=1
+                 AND reference_key IN (SELECT value FROM json_each(?2))"
+            ),
+            &[id.into(), encode(&gone_with_document)?.as_str().into()],
         )?;
     }
     tx.execute(
@@ -671,7 +751,7 @@ pub(super) fn plan(
             .map(|(_, evidence)| evidence)
             .chain(fresh.iter().map(|(_, evidence)| *evidence)),
     )?;
-    let items: Vec<_> = gone.iter().map(|(i, e)| (e, rows[*i].last)).collect();
+    let items: Vec<_> = gone.iter().map(|(i, e)| (e, &rows[*i])).collect();
     let withdrawn = withdrawn(view, &facts, &items)?;
     let mut old = Vec::new();
     for (index, evidence) in &gone {
@@ -693,7 +773,7 @@ pub(super) fn plan(
                     Some(gone) if row.absent == Some(true) => gone,
                     _ => row.last,
                 },
-                place_only: row.gone.is_some() && !returns_by_count(&facts, evidence, row),
+                place_only: row.gone.is_some() && !returns_by_count(view, &facts, evidence, row)?,
             });
         }
     }
@@ -841,22 +921,23 @@ pub(in crate::modules::rsk) fn mark_absent(
     findings: &BTreeSet<&str>,
 ) -> Result<(), SqlError> {
     let now = tx.hlc_packed();
-    let touched: BTreeSet<_> = tx
-        .query_all(
-            "SELECT DISTINCT e.document_id FROM json_each(?1) j
-             CROSS JOIN rsk_finding_evidence e ON e.finding_id=j.value
-             WHERE e.deleted=1 AND e.updated_hlc=?2 AND e.document_id IS NOT NULL",
-            &[encode(findings)?.as_str().into(), now.into()],
-            |row| row.get_text(0),
-        )?
-        .into_iter()
-        .collect();
-    for doc in docs
-        .iter()
-        .copied()
-        .chain(touched.iter().map(String::as_str))
-        .collect::<BTreeSet<_>>()
-    {
+    // 多数资料没有要改的，先一次挑出来，不逐份去读解析结果与提及。
+    let marked: Vec<_> = tx.query_all(
+        "SELECT e.document_id FROM json_each(?1) j
+           CROSS JOIN rsk_finding_evidence e INDEXED BY rsk_finding_evidence_retired
+             ON e.document_id=j.value
+         WHERE e.deleted=1 AND e.last_seen>0 AND (e.absent=1 OR e.updated_hlc=?3)
+         UNION SELECT e.document_id FROM json_each(?2) j
+           CROSS JOIN rsk_finding_evidence e ON e.finding_id=j.value
+         WHERE e.deleted=1 AND e.last_seen>0 AND e.updated_hlc=?3 AND e.document_id IS NOT NULL",
+        &[
+            encode(docs)?.as_str().into(),
+            encode(findings)?.as_str().into(),
+            now.into(),
+        ],
+        |row| row.get_text(0),
+    )?;
+    for doc in marked.iter().map(String::as_str) {
         let (skipped, empty, model_waits) = {
             let view = tx.query_view();
             (

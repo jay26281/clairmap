@@ -228,14 +228,17 @@ fn legacy(view: &Query<'_>, doc: &str, values: &[CountedValue]) -> Result<Legacy
                 *matched.entry(categories[index].as_str()).or_default() += 1;
             }
         }
-        // 个人信息有旧成员表的已经逐个对过；旧版注销过的资料成员表已清空，也只剩样例与处数。
+        // 个人信息有旧成员表的已经逐个对过。
         if !credential && !members.is_empty() {
             continue;
         }
         // 项目级结果按资料列着处数，资料越多越大。里面没有这份资料就不必解开。
         let counts = view
             .query_opt(
-                "SELECT payload FROM rsk_finding_body WHERE finding_id=?1 AND instr(payload,?2)>0",
+                // 更早的版本把明细放在发现那一行，重算时才搬走，两处都看。
+                "SELECT payload FROM (SELECT coalesce((SELECT b.payload FROM rsk_finding_body b
+                   WHERE b.finding_id=f.id AND b.deleted=0),f.payload) AS payload
+                 FROM rsk_finding f WHERE f.id=?1) WHERE instr(payload,?2)>0",
                 &[owner.id.as_str().into(), doc.into()],
                 |row| decode::<Payload>(&row.get_text(0)?),
             )?
@@ -291,9 +294,12 @@ pub(in crate::modules::rsk) fn count_document(
     let mut lines = Vec::new();
     let mut count_only = Vec::new();
     let renamed: BTreeSet<String>;
+    let (first_time, has_live);
     {
         let view = tx.query_view();
         let rows = seen(&view, doc)?;
+        first_time = rows.is_empty();
+        has_live = rows.iter().any(|row| row.live);
         let base = if rows.is_empty() {
             Some(legacy(&view, doc, values)?)
         } else {
@@ -374,7 +380,13 @@ pub(in crate::modules::rsk) fn count_document(
                 ));
             }
         }
-        if rows.is_empty() && lines.is_empty() {
+    }
+    if lines.is_empty() {
+        if first_time {
+            mark_checked(tx, doc)?;
+            return Ok(count_only);
+        }
+        if !has_live {
             return Ok(count_only);
         }
     }
@@ -579,24 +591,29 @@ pub(in crate::modules::rsk) fn count_project(tx: &mut Tx<'_>) -> Result<(), SqlE
     Ok(())
 }
 
-/// 名单里只留一行墓碑，记着这份资料离开过。不对应任何值。
-const LEFT: &str = "left";
+/// 名单里的一行墓碑，不对应任何值：旧结果已经核过、没有可留的，或资料离开过。以后都不再拿旧结果做底。
+const CHECKED: &str = "checked";
+
+fn mark_checked(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
+    let now = tx.hlc_packed();
+    let client = tx.client_id().to_owned();
+    tx.execute(
+        &format!(
+            "INSERT INTO rsk_counted_value(document_id,category,entity_id,lead_id,created_by,created_hlc,deleted)
+             VALUES (?1,'{CHECKED}','','',?2,?3,1)"
+        ),
+        &[doc.into(), client.as_str().into(), now.into()],
+    )?;
+    Ok(())
+}
 
 /// 用户让这份资料离开了：名单清空，再回来按新计入算。留一行墓碑，免得又拿旧结果做底。
 pub(in crate::modules::rsk) fn forget_document(tx: &mut Tx<'_>, doc: &str) -> Result<(), SqlError> {
-    let now = tx.hlc_packed();
-    let client = tx.client_id().to_owned();
     tx.execute(
         "DELETE FROM rsk_counted_value WHERE document_id=?1",
         &[doc.into()],
     )?;
-    tx.execute(
-        &format!(
-            "INSERT INTO rsk_counted_value(document_id,category,entity_id,lead_id,created_by,created_hlc,deleted)
-             VALUES (?1,'{LEFT}','','',?2,?3,1)"
-        ),
-        &[doc.into(), client.as_str().into(), now.into()],
-    )?;
+    mark_checked(tx, doc)?;
     carry::leave(tx, doc)
 }
 
@@ -648,7 +665,7 @@ pub(super) fn since(view: &Query<'_>, id: &str, time: i64) -> Result<Option<u64>
     } else {
         let known = view.query_i64(
             &format!(
-                "SELECT EXISTS(SELECT 1 FROM rsk_counted_value WHERE document_id=?1 AND {categories})"
+                "SELECT EXISTS(SELECT 1 FROM rsk_counted_value WHERE document_id=?1 AND entity_id<>'' AND {categories})"
             ),
             &[anchor.as_str().into()],
         )? != 0;

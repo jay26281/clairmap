@@ -3,7 +3,7 @@
 mod carry;
 mod counted;
 mod query;
-pub(super) use carry::mark_absent;
+pub(super) use carry::{History, mark_absent};
 pub(super) use counted::{count_document, count_project, forget_document};
 pub(super) use query::{
     Boundary, Count, Finding, affected, counts, envelopes, evidence, finding, finding_dependencies,
@@ -1190,6 +1190,18 @@ pub(super) fn persist(
     draft: &FindingDraft,
     fingerprint: &str,
 ) -> Result<(bool, bool), Error> {
+    let ids = std::iter::once(&draft.id).chain(&draft.aliases);
+    let history = History::load(&tx.query_view(), &ids.map(String::as_str).collect())?;
+    persist_known(tx, draft, fingerprint, &history)
+}
+
+/// `history` 要在写这一批之前取，并包含这条发现与它的别名。
+pub(super) fn persist_known(
+    tx: &mut Tx<'_>,
+    draft: &FindingDraft,
+    fingerprint: &str,
+    history: &History,
+) -> Result<(bool, bool), Error> {
     let now = tx.hlc_packed();
     let client = tx.client_id().to_owned();
     let payload = encode(&Payload::from(draft))?;
@@ -1208,7 +1220,7 @@ pub(super) fn persist(
     // 按计算前的发现与证据行判断，须在改动它们之前。
     // 旧版写的行只认回一次：认回并写过以后就不再是旧版的行。
     let mut upgraded = false;
-    for id in &aliases {
+    for id in aliases.iter().filter(|id| history.has_legacy(id)) {
         upgraded |= carry::restore(tx, id)?;
     }
     let old_rows: BTreeMap<_, _> = if prior.is_some() {
@@ -1227,7 +1239,7 @@ pub(super) fn persist(
         && !upgraded
         && old_rows.len() == current.len()
         && current.iter().all(|(key, _)| old_rows.contains_key(key))
-        && !carry::has_waiting(&tx.query_view(), &draft.id)?;
+        && !(history.has_retired(&draft.id) && carry::has_waiting(&tx.query_view(), &draft.id)?);
     let mut plan = if same {
         let mut plan = carry::Plan::default();
         for (key, payload) in &old_rows {
