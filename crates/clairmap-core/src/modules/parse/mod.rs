@@ -1198,6 +1198,23 @@ pub(crate) fn ocr_skipped(view: &Query<'_>, document_id: &str) -> Result<bool, S
     )? != 0)
 }
 
+/// 某一时刻生效的那一代是不是在识别关着或不可用时解析的。换代后摘要行仍留着，所以以前的也查得到。
+pub(crate) fn ocr_skipped_at(
+    view: &Query<'_>,
+    document_id: &str,
+    at: i64,
+) -> Result<bool, SqlError> {
+    Ok(view
+        .query_opt(
+            "SELECT coalesce(quality,'') LIKE '%\"ocr_skipped\"%' FROM prs_result
+             WHERE document_id = ?1 AND state IN ('current','superseded') AND created_hlc <= ?2
+             ORDER BY generation DESC LIMIT 1",
+            &[document_id.into(), at.into()],
+            |row| row.get_i64(0),
+        )?
+        .is_some_and(|skipped| skipped != 0))
+}
+
 /// 某一代里 `seq > after_seq` 的块，按 `seq` 升序至多 `limit` 块（键集分页；`after_seq` 为 `None` 时从头读）。
 #[allow(dead_code, reason = "切片 8 的抽取读接口；s8-a1 接入")]
 pub(crate) fn ir_blocks_after(

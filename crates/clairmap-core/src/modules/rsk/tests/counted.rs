@@ -42,6 +42,21 @@ impl World {
         ids
     }
 
+    /// 批量处理某一类前 24 个实体，一个确认、一个驳回交替。不跑流水线。
+    fn confirm_and_reject(&self, doc: &str, kind: &str) {
+        let page = command(
+            &self.engine,
+            "entity.list",
+            json!({"doc":doc,"type":[kind],"limit":24}),
+        );
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), 24);
+        for (index, item) in items.iter().enumerate() {
+            let action = ["entity.confirm", "entity.reject"][index % 2];
+            command(&self.engine, action, json!({"id":item["id"]}));
+        }
+    }
+
     /// 旧版留下的样子：没有计入名单。
     fn without_counted_values(&self) {
         self.session
@@ -558,7 +573,9 @@ fn grf_008_background_calculation_leaves_a_notice_until_the_user_sees_it() {
         parse(&w, &doc, generation, head, &lines(950, 25));
         w.publish();
         crate::modules::graph::with_test_run_budget(std::time::Duration::from_secs(120), || {
-            command(&w.engine, "pipeline.run", json!({"segment":["risk"]}));
+            super::super::run::with_test_pipeline_attempts(32, || {
+                command(&w.engine, "pipeline.run", json!({"segment":["risk"]}));
+            });
         });
         assert_eq!(notice(), json!([id]));
     };
@@ -607,4 +624,168 @@ fn grf_007_value_that_becomes_another_entity_is_new() {
     );
     command(&w.engine, "finding.run", json!({"all":true}));
     assert_eq!(w.state(&id), recurred(1));
+}
+
+#[test]
+fn grf_008_first_calculation_after_upgrade_keeps_categories_apart() {
+    let w = World::new();
+    let doc = w.add("口令与访问密钥各算各的");
+    // 运行时拼出，仓库里不留像真密钥的字面量。
+    let keys: Vec<_> = ["7KQ2ZVN5XR3MT9BW", "H4DPW8C6YJ2QXN5F", "R9GTB3VZ7LM4KSX2"]
+        .iter()
+        .map(|tail| format!("access_key_id={}{tail}", "AKIA"))
+        .collect();
+    let mut values = lines(1000, 25);
+    values.extend(keys.iter().cloned());
+    parse(&w, &doc, 1, "正文", &values);
+    w.settle();
+    let id = w.id(&doc, "bulk_credential_exposure");
+    let counts = w.show(&id)["evidence_counts"].clone();
+    assert_eq!(counts.as_array().unwrap().len(), 2, "要有两类：{counts}");
+    assert_eq!(w.counted(&id), 28);
+    w.fix(&id);
+    w.without_counted_values();
+    // 升级后头一次少读两个访问密钥，口令一个不少。
+    values.truncate(26);
+    parse(&w, &doc, 2, "换编号", &values);
+    w.settle();
+    assert_eq!(w.counted(&id), 26);
+    assert_eq!(w.state(&id), unchanged(), "少读的密钥不能从口令里扣");
+}
+
+#[test]
+fn grf_008_count_only_notice_survives_a_failed_manual_calculation() {
+    let w = World::new();
+    let docs = [w.add("先提交的一批"), w.add("后一批出错")];
+    for (doc, from) in docs.iter().zip([1100, 1200]) {
+        parse(&w, doc, 1, "正文", &lines(from, 25));
+    }
+    w.settle();
+    let ids = docs
+        .each_ref()
+        .map(|doc| w.id(doc, "bulk_credential_exposure"));
+    for id in &ids {
+        w.fix(id);
+    }
+    w.without_counted_values();
+    // 正常增量与规则过期的重算不在同一批。
+    parse(&w, &docs[0], 2, "换编号", &lines(1100, 25));
+    w.publish();
+    let fail = |other: &str| {
+        w.tamper(&format!(
+            "CREATE TRIGGER rsk_fixture_fail BEFORE INSERT ON rsk_counted_value
+             WHEN NEW.document_id='{other}' BEGIN SELECT RAISE(ABORT,'fixture'); END"
+        ));
+        assert!(
+            w.engine
+                .run_command("finding.run", json!({"stale":true}))
+                .is_err()
+        );
+        w.tamper("DROP TRIGGER rsk_fixture_fail");
+    };
+    fail(&docs[1]);
+    let notice =
+        || command(&w.engine, "finding.stats", json!({}))["coverage"]["count_only"].clone();
+    assert_eq!(notice(), json!([ids[0]]), "前一批已提交的不能丢");
+    let receipt = command(&w.engine, "finding.run", json!({"retry_failed":true}));
+    let mut listed: Vec<_> = receipt["count_only"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    listed.sort();
+    let mut expected = ids.to_vec();
+    expected.sort();
+    assert_eq!(listed, expected, "接着算完，两条都列出");
+    assert!(notice().is_null());
+}
+
+#[test]
+fn grf_007_confirming_and_rejecting_values_never_makes_a_fixed_summary_recur() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Order {
+        /// 确认、驳回以后图谱还没追平就处置。
+        BeforeCatchingUp,
+        AfterCatchingUp,
+        First,
+        /// 升级前处置，升级后才确认、驳回。
+        BeforeUpgrade,
+    }
+    use Order::*;
+    let phones = |from: u32, count: u32| -> Vec<String> {
+        (from..from + count)
+            .map(|n| format!("手机：136{:04}{:04}", 2100 + n * 7, 3101 + n * 13))
+            .collect()
+    };
+    for order in [BeforeCatchingUp, AfterCatchingUp, First, BeforeUpgrade] {
+        for extra in [0u32, 1] {
+            let w = World::new();
+            let doc = w.add("批量确认、驳回");
+            let mut values = lines(1300, 30);
+            values.extend(phones(0, 40));
+            parse(&w, &doc, 1, "正文", &values);
+            w.settle();
+            let ids =
+                ["bulk_credential_exposure", "bulk_pii_exposure"].map(|kind| w.id(&doc, kind));
+            assert_eq!(ids.each_ref().map(|id| w.counted(id)), [30, 40]);
+            let fix = || ids.iter().for_each(|id| w.fix(id));
+            let review = || {
+                w.confirm_and_reject(&doc, "credential");
+                w.confirm_and_reject(&doc, "phone");
+            };
+            match order {
+                BeforeCatchingUp => {
+                    review();
+                    fix();
+                }
+                AfterCatchingUp => {
+                    review();
+                    w.settle();
+                    fix();
+                }
+                First => {
+                    fix();
+                    review();
+                }
+                BeforeUpgrade => {
+                    fix();
+                    w.without_counted_values();
+                    review();
+                }
+            }
+            if extra > 0 {
+                values.extend(lines(1390, 1));
+                values.extend(phones(90, 1));
+                parse(&w, &doc, 2, "真多出一个", &values);
+            }
+            w.publish();
+            let run = command(&w.engine, "finding.run", json!({}));
+            let left = u64::from(extra);
+            assert_eq!(
+                ids.each_ref().map(|id| w.counted(id)),
+                [18 + left, 28 + left]
+            );
+            let expected = if extra == 0 { unchanged() } else { recurred(1) };
+            let context = format!("{order:?}，多出 {extra} 个");
+            assert_eq!(w.state(&ids[1]), expected, "个人信息，{context}");
+            if order == BeforeUpgrade {
+                // 旧结果超过样例上限，头一次只核处数，回执要列出。驳回的正好抵掉新增时会漏这一次。
+                assert_eq!(run["count_only"], json!([ids[0]]));
+            }
+            if order != BeforeUpgrade || extra == 0 {
+                assert_eq!(w.state(&ids[0]), expected, "凭据，{context}");
+            }
+            if order == BeforeUpgrade {
+                // 只许漏头一次，之后逐个核。
+                let (_, before) = w.state(&ids[0]);
+                values.extend(lines(1395, 1));
+                parse(&w, &doc, 3, "第二次真多出一个", &values);
+                w.publish();
+                let run = command(&w.engine, "finding.run", json!({}));
+                assert!(run["count_only"].is_null(), "只有头一次核处数");
+                assert_eq!(w.state(&ids[0]), recurred(before + 1), "{context}");
+            }
+        }
+    }
 }

@@ -368,7 +368,8 @@ pub(crate) fn run(
         &mut result,
     );
     let outcome = outcome.and_then(|outcome| {
-        if noticed {
+        // 手动算的也先落库，写到一半出错或被杀，下次重算时照样列出；算完由这份回执接过去。
+        if !pipeline && (noticed || !result.count_only.is_empty()) {
             let earlier = op.write(|tx| store::take_count_only_notice(tx).map_err(Error::from))?;
             for id in earlier {
                 if !result.count_only.contains(&id) {
@@ -676,9 +677,7 @@ fn process(
                     stale,
                     &mut count_only,
                 )?;
-                if pipeline {
-                    store::add_count_only_notice(tx, &count_only)?;
-                }
+                store::add_count_only_notice(tx, &count_only)?;
                 for item in &ready {
                     if item.kind == "document" {
                         store::update_input_keys(tx, &item.id, prepared.keys.get(&item.id))?;

@@ -948,11 +948,11 @@ fn evidence_key(evidence: &FindingEvidence) -> Result<String, SqlError> {
 pub(super) fn retire(tx: &mut Tx<'_>, id: &str) -> Result<bool, Error> {
     let now = tx.hlc_packed();
     let client = tx.client_id().to_owned();
-    let old_version = tx.query_view().query_i64(
+    let live = tx.query_view().query_i64(
         "SELECT EXISTS(SELECT 1 FROM rsk_finding_evidence WHERE finding_id=?1 AND deleted=0 AND absent IS NULL)",
         &[id.into()],
     )? != 0;
-    if old_version && carry::has_retired(&tx.query_view(), id)? {
+    if live {
         carry::restore(tx, id)?;
     }
     let changed = tx.execute(
@@ -1117,27 +1117,23 @@ pub(super) fn persist(
         current.push((evidence_key(evidence)?, evidence));
     }
     // 按计算前的发现与证据行判断，须在改动它们之前。
-    let mut by_old_version = false;
+    // 旧版写的行只认回一次：认回并写过以后就不再是旧版的行。
+    let mut upgraded = false;
+    for id in &aliases {
+        upgraded |= carry::restore(tx, id)?;
+    }
     let old_rows: BTreeMap<_, _> = if prior.is_some() {
         tx.query_all(
-            "SELECT reference_key,payload,absent IS NULL FROM rsk_finding_evidence
+            "SELECT reference_key,payload FROM rsk_finding_evidence
              WHERE finding_id=?1 AND deleted=0",
             &[draft.id.as_str().into()],
-            |row| {
-                by_old_version |= row.get_i64(2)? != 0;
-                Ok((row.get_text(0)?, row.get_text(1)?))
-            },
+            |row| Ok((row.get_text(0)?, row.get_text(1)?)),
         )?
         .into_iter()
         .collect()
     } else {
         BTreeMap::new()
     };
-    // 旧版写的行只认回一次：这次写过以后就不再是旧版的行。
-    let upgraded = by_old_version && carry::has_retired(&tx.query_view(), &draft.id)?;
-    if upgraded {
-        carry::restore(tx, &draft.id)?;
-    }
     let same = aliases.len() == 1
         && !upgraded
         && old_rows.len() == current.len()

@@ -104,6 +104,17 @@ struct Legacy {
     count_only: Vec<String>,
 }
 
+/// 旧样例的实体类型归到哪一类，与规则里的归类一致。
+fn sample_category(kind: &str, credential: bool) -> &str {
+    if credential {
+        return kind;
+    }
+    match kind {
+        "id_card" | "bank_card" | "id_document" | "financial_account" => "sensitive_pii",
+        _ => "general_pii",
+    }
+}
+
 fn legacy(view: &Query<'_>, doc: &str, values: &[CountedValue]) -> Result<Legacy, SqlError> {
     let mut output = Legacy {
         first: vec![None; values.len()],
@@ -142,8 +153,8 @@ fn legacy(view: &Query<'_>, doc: &str, values: &[CountedValue]) -> Result<Legacy
         let listed = carry::listed(view, &owner.id, doc)?;
         let mut missing = false;
         let credential = owner.scope == Scope::Credential;
-        // 旧样例、旧成员里有、这次没读到的几处，已经单独留了记录。
-        let mut kept = 0;
+        // 旧样例里有、这次没读到的几处，已经单独留了记录。各类分开记，不从别的类里扣。
+        let mut kept: BTreeMap<String, u64> = BTreeMap::new();
         let read = categories
             .iter()
             .any(|category| is_pii(category) != credential);
@@ -172,13 +183,9 @@ fn legacy(view: &Query<'_>, doc: &str, values: &[CountedValue]) -> Result<Legacy
                         && let Some(id) = item.mention
                     {
                         // 样例只有提及编号，读回来时按类型与原值认。
-                        let category = if owner.scope == Scope::Credential {
-                            "credential"
-                        } else {
-                            "general_pii"
-                        };
+                        let category = sample_category(&value.0, credential);
                         keep(category, id, item.first);
-                        kept += 1;
+                        *kept.entry(category.to_owned()).or_default() += 1;
                     }
                     let time = times.entry(value).or_insert(item.first);
                     *time = (*time).min(item.first);
@@ -217,10 +224,11 @@ fn legacy(view: &Query<'_>, doc: &str, values: &[CountedValue]) -> Result<Legacy
         if !credential && !members.is_empty() {
             continue;
         }
+        // 项目级结果按资料列着处数，资料越多越大。里面没有这份资料就不必解开。
         let counts = view
             .query_opt(
-                "SELECT payload FROM rsk_finding_body WHERE finding_id=?1",
-                &[owner.id.as_str().into()],
+                "SELECT payload FROM rsk_finding_body WHERE finding_id=?1 AND instr(payload,?2)>0",
+                &[owner.id.as_str().into(), doc.into()],
                 |row| decode::<Payload>(&row.get_text(0)?),
             )?
             .map(|payload| payload.evidence_counts)
@@ -236,9 +244,7 @@ fn legacy(view: &Query<'_>, doc: &str, values: &[CountedValue]) -> Result<Legacy
             let category = enum_code(&count.category)?;
             let known = matched.get(category.as_str()).copied().unwrap_or(0);
             let mut left = count.count.saturating_sub(known);
-            let named = left.min(kept);
-            kept -= named;
-            left -= named;
+            left -= left.min(kept.get(category.as_str()).copied().unwrap_or(0));
             for index in 0..values.len() {
                 if left > 0 && categories[index] == category && target[index].is_none() {
                     target[index] = Some(owner.first);

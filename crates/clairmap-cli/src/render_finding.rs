@@ -292,7 +292,7 @@ pub(super) fn count_only(out: &mut String, ids: &[String]) {
     }
     let _ = writeln!(
         out,
-        "有 {} 条只核了处数，没逐个核：旧版没有留下计入名单，只有这一次。用 clairmap finding show 看这几条：",
+        "有 {} 条只核了处数，没逐个核，可能漏了新增：旧版没有留下计入名单，只有这一次。请用 clairmap finding show 看一眼这几条：",
         ids.len()
     );
     for id in ids {

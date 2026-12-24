@@ -489,6 +489,8 @@ pub(crate) struct EvidenceMention {
     /// 资料已换代，这一处还在等同一抽取方重跑。
     pub(crate) superseded: bool,
     pub(crate) model: bool,
+    /// 用户撤销了它所在的表头列，不是重新抽取没的。
+    pub(crate) revoked: bool,
 }
 
 /// 这份资料现在有没有在用的提及。
@@ -533,8 +535,28 @@ pub(crate) fn evidence_mentions(
     )?;
     let mut heads = std::collections::BTreeMap::new();
     let mut output = std::collections::BTreeMap::new();
+    let mut revocations = std::collections::BTreeMap::new();
     for (row, extractor) in rows {
         let model = row.source == Source::Model;
+        let revoked = if model && row.retired {
+            if let Some(column) = row.attributes.iter().find(|a| a.name == "model_column") {
+                if !revocations.contains_key(&row.document_id) {
+                    let columns = crate::modules::llm::template_mapping::column_revocations(
+                        view,
+                        &row.document_id,
+                    )?;
+                    revocations.insert(row.document_id.clone(), columns);
+                }
+                // 撤销与打墓碑在同一事务；同一列后来再撤销一次，时刻只会更晚。
+                revocations[&row.document_id]
+                    .get(&column.value)
+                    .is_some_and(|at| row.revision <= *at)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         let superseded = if model && !row.retired {
             if !heads.contains_key(&row.document_id) {
                 let generation = crate::modules::parse::current_ir(view, &row.document_id)?
@@ -562,6 +584,7 @@ pub(crate) fn evidence_mentions(
                 retired_at: row.retired.then_some(row.revision),
                 superseded,
                 model,
+                revoked,
             },
         );
     }

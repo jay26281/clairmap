@@ -20,6 +20,23 @@ pub(crate) fn meta_get(view: &Query<'_>, key: &str) -> Result<Option<String>, Sq
     )
 }
 
+/// 读以 `prefix` 开头的全部键，按键排序。`prefix` 须以冒号结尾，范围查询才能走主键。
+pub(crate) fn meta_prefix(
+    view: &Query<'_>,
+    prefix: &str,
+) -> Result<Vec<(String, String)>, SqlError> {
+    let Some(head) = prefix.strip_suffix(':') else {
+        return Err(SqlError::invalid_input("元信息键的前缀须以冒号结尾"));
+    };
+    // 分号是冒号的下一个字符。
+    let end = format!("{head};");
+    view.query_all(
+        "SELECT key, value FROM sys_meta WHERE key >= ?1 AND key < ?2 ORDER BY key",
+        &[Param::from(prefix), Param::from(end.as_str())],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
+    )
+}
+
 /// 写一个键：已有且值相同则什么也不写（返回 `false`）；否则写入并返回 `true`。
 /// `key` 与 `value` 由调用方给出，值只应是版本号之类的短文本（不是资料内容）。
 #[allow(

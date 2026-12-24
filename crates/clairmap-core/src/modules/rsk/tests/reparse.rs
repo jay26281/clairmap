@@ -632,12 +632,7 @@ fn grf_008_reparse_right_after_upgrade_recovers_and_keeps_the_disposition() {
 
 #[test]
 fn grf_008_model_occurrence_waits_for_the_model_to_run_again() {
-    use clairmap_contracts::{
-        common::{Hlc, Span},
-        finding::{EvidenceRef, FindingType},
-        location::EvidenceRevision,
-        ontology::{EntityType, Source},
-    };
+    use clairmap_contracts::{common::Span, ontology::EntityType};
 
     let w = World::new();
     let label = "星原测试主机";
@@ -687,39 +682,7 @@ fn grf_008_model_occurrence_waits_for_the_model_to_run_again() {
             )
             .unwrap();
     };
-    // 按当前有效的模型提及重写这条发现，另带一条不变的资料证据。
-    let persist = || {
-        w.session
-            .db
-            .write(OpSpec::new(AuditAction::RiskAnalyze, w.session.via), |tx| {
-                let mut finding = draft();
-                finding.finding_type = FindingType::SensitiveHiddenContent;
-                finding.evidence.push(evidence(&doc));
-                for item in extract::graph_mentions(&tx.query_view(), &doc, 100)? {
-                    if item.source != Source::Model {
-                        continue;
-                    }
-                    let mut one = evidence(&doc);
-                    one.reference = EvidenceRef::Mention {
-                        mention_id: item.id.clone(),
-                        document_id: doc.clone(),
-                        block_id: item.block_id.clone(),
-                        span: item.span,
-                        revision: EvidenceRevision {
-                            hlc: Hlc {
-                                wall_ms: 0,
-                                counter: 0,
-                            },
-                            client_id: "fixture".into(),
-                        },
-                    };
-                    finding.evidence.push(one);
-                }
-                store::persist(tx, &finding, "test")?;
-                Ok::<_, Error>(())
-            })
-            .unwrap();
-    };
+    let persist = || w.persist_model(&doc);
     let id = draft().id;
     w.parse(&doc, 1, &["说明", line]);
     w.publish();
@@ -910,5 +873,392 @@ fn grf_008_rows_of_an_old_version_are_recovered_only_once() {
          UPDATE rsk_finding SET fingerprint='old'",
     );
     command(&w.engine, "finding.run", json!({"all":true}));
+    assert_eq!(w.state(&id), recurred(1));
+}
+
+impl World {
+    /// 按当前有效的模型提及重写这条发现，另带一条不变的资料证据。
+    fn persist_model(&self, doc: &str) {
+        use clairmap_contracts::{
+            common::Hlc,
+            finding::{EvidenceRef, FindingType},
+            location::EvidenceRevision,
+            ontology::Source,
+        };
+
+        self.session
+            .db
+            .write(
+                OpSpec::new(AuditAction::RiskAnalyze, self.session.via),
+                |tx| {
+                    let mut finding = draft();
+                    finding.finding_type = FindingType::SensitiveHiddenContent;
+                    finding.evidence.push(evidence(doc));
+                    for item in extract::graph_mentions(&tx.query_view(), doc, 100)? {
+                        if item.source != Source::Model {
+                            continue;
+                        }
+                        let mut one = evidence(doc);
+                        one.reference = EvidenceRef::Mention {
+                            mention_id: item.id.clone(),
+                            document_id: doc.to_owned(),
+                            block_id: item.block_id.clone(),
+                            span: item.span,
+                            revision: EvidenceRevision {
+                                hlc: Hlc {
+                                    wall_ms: 0,
+                                    counter: 0,
+                                },
+                                client_id: "fixture".into(),
+                            },
+                        };
+                        finding.evidence.push(one);
+                    }
+                    store::persist(tx, &finding, "test")?;
+                    Ok::<_, Error>(())
+                },
+            )
+            .unwrap();
+    }
+
+    /// 表头分析在这一代的这些列里各抽出一处，列号从 0 起。
+    fn model_columns(&self, doc: &str, columns: &[usize]) {
+        use clairmap_contracts::{common::Span, ontology::EntityType};
+        self.session
+            .db
+            .write(
+                OpSpec::new(AuditAction::GraphProject, self.session.via),
+                |tx| {
+                    let blocks = parse::ir_blocks_after(&tx.query_view(), doc, 1, None, 9)?;
+                    let source: Vec<_> = columns
+                        .iter()
+                        .map(|column| {
+                            let cell = &blocks[3 + column];
+                            extract::SourceMention {
+                                block_seq: cell.seq,
+                                block_id: cell.block_id.clone(),
+                                span: Span {
+                                    start: 0,
+                                    end: cell.text.len() as u32,
+                                },
+                                kind: EntityType::Person,
+                                column: Some(extract::ColumnSource {
+                                    header_id: blocks[1 + column].block_id.clone(),
+                                    label: "person".into(),
+                                    signals: Default::default(),
+                                }),
+                                template: "header_map.columns".into(),
+                                template_version: 1,
+                                model: "fixture".into(),
+                                tier: "1A".into(),
+                            }
+                        })
+                        .collect();
+                    assert!(extract::replace_source_mentions(
+                        tx,
+                        extract::SourceReplacement {
+                            document_id: doc,
+                            parse_generation: 1,
+                            partition: extract::ModelPartition::Header,
+                            mentions: &source,
+                            collect_terms: false,
+                            column_hints: &[],
+                        },
+                        Some(&graph::invalidate_document)
+                    )?);
+                    Ok::<_, SqlError>(())
+                },
+            )
+            .unwrap();
+        self.publish();
+    }
+
+    /// 旧版里重新解析过一次，换编号当成新增写入，随后注销，两行都已撤下。
+    fn as_deleted_by_old_version(&self) {
+        self.tamper(
+            "UPDATE rsk_finding_evidence AS e SET created_hlc=(SELECT max(o.updated_hlc)
+               FROM rsk_finding_evidence o WHERE o.finding_id=e.finding_id AND o.last_seen=0)
+             WHERE last_seen<>0;
+             UPDATE rsk_finding_evidence SET last_seen=created_hlc WHERE last_seen=0;
+             UPDATE rsk_finding_evidence SET absent=NULL;
+             UPDATE rsk_finding SET fingerprint='old'",
+        );
+    }
+}
+
+#[test]
+fn grf_008_revoked_header_column_never_lends_its_time_to_a_new_one() {
+    use clairmap_contracts::ir::BlockKind;
+
+    // 先算一次再冒出另一处；同一次里撤一处、冒一处；旧版撤列没留记号，只能看先后。
+    // 整条发现先撤下、以后才冒出另一处的也算。
+    for (settled_between, marked, retired) in [
+        (true, true, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+        (true, false, true),
+    ] {
+        let w = World::new();
+        let doc = w.add("两列都写着同一个人");
+        let cell = |row, column| BlockKind::TableCell {
+            row,
+            column,
+            row_span: 1,
+            col_span: 1,
+        };
+        let name = "林若溪";
+        graph::stage_model_blocks(
+            &w.session,
+            &doc,
+            1,
+            false,
+            &[
+                (
+                    None,
+                    BlockKind::Table {
+                        rows: 2,
+                        columns: 2,
+                    },
+                    "",
+                ),
+                (Some(0), cell(0, 0), "接收人"),
+                (Some(0), cell(0, 1), "经办人"),
+                (Some(0), cell(1, 0), name),
+                (Some(0), cell(1, 1), name),
+            ],
+        );
+        w.publish();
+        w.model_columns(&doc, &[0]);
+        w.persist_model(&doc);
+        let id = draft().id;
+        assert_eq!(w.rows(&id).len(), 2, "资料与模型提及各一条");
+        w.fix(&id);
+        let header = w
+            .session
+            .db
+            .read(|view| parse::ir_blocks_after(view, &doc, 1, None, 9))
+            .unwrap()[1]
+            .block_id
+            .clone();
+        let done = command(
+            &w.engine,
+            "llm.column-revoke",
+            json!({"document":doc,"header":header}),
+        );
+        assert_eq!(done["retired"], 1, "{done}");
+        w.publish();
+        if !marked {
+            // xtask-allow(R1): 只在测试里去掉撤列的记号，造旧版留下的样子。
+            w.tamper("DELETE FROM sys_meta WHERE key LIKE 'llm:header_revocation_v1:%'");
+        }
+        if retired {
+            w.session
+                .db
+                .write(OpSpec::new(AuditAction::RiskAnalyze, w.session.via), |tx| {
+                    store::retire(tx, &id)
+                })
+                .unwrap();
+            assert_eq!(w.rows(&id).len(), 0);
+        } else if settled_between {
+            w.persist_model(&doc);
+            assert_eq!(w.rows(&id).len(), 1);
+            assert_eq!(w.state(&id), unchanged());
+        }
+        w.model_columns(&doc, &[1]);
+        w.persist_model(&doc);
+        assert_eq!(w.rows(&id).len(), 2);
+        assert_eq!(
+            w.state(&id),
+            recurred(1),
+            "中间算过：{settled_between}，有记号：{marked}，整条撤下：{retired}"
+        );
+    }
+}
+
+#[test]
+fn grf_008_document_deleted_by_an_old_version_and_imported_after_upgrade() {
+    // 旧版里已处置再注销；旧版先错成“复现”再注销。升级后再导入，编号全换。
+    for wrong in [false, true] {
+        let w = World::new();
+        let text = secret(22);
+        let doc = w.add("旧版里就注销了");
+        w.parse(&doc, 1, &["甲", &text]);
+        w.settle();
+        let id = w.id(&doc, "plaintext_credential");
+        w.fix(&id);
+        if wrong {
+            w.parse(&doc, 2, &["甲又一段", &text]);
+            w.settle();
+        }
+        w.delete(&doc);
+        w.settle();
+        if wrong {
+            w.as_deleted_by_old_version();
+        } else {
+            w.as_left_by_old_version();
+        }
+        w.add("旧版里就注销了");
+        w.parse(&doc, 3, &["再导入", &text]);
+        w.settle();
+        assert_eq!(w.rows(&id).len(), 1);
+        assert_eq!(w.state(&id), unchanged(), "旧版错成复现：{wrong}");
+        w.parse(&doc, 4, &["再导入", &text, "真新增", &text]);
+        w.settle();
+        assert_eq!(w.state(&id), recurred(1), "旧版错成复现：{wrong}");
+    }
+}
+
+#[test]
+fn grf_008_scan_left_without_recognition_by_an_old_version_returns_after_upgrade() {
+    // 分得清是识别关着的才认；只是那一代没读到的照旧提醒，不猜。
+    for (skipped, expected) in [(true, unchanged()), (false, recurred(1))] {
+        let w = World::new();
+        let text = secret(23);
+        let doc = w.add("旧版里关着识别重新解析");
+        w.parse(&doc, 1, &["第一页", &text]);
+        w.settle();
+        let id = w.id(&doc, "plaintext_credential");
+        w.fix(&id);
+        w.tamper("UPDATE rsk_finding_evidence SET payload=json_set(payload,'$.origin','ocr')");
+        w.parse(&doc, 2, &["别的页照常有字"]);
+        if skipped {
+            // xtask-allow(R1): 只在测试里造“识别关着”的状态，夹具没有写质量标记的入口。
+            w.tamper("UPDATE prs_result SET quality='[\"ocr_skipped\"]' WHERE state='current'");
+        }
+        w.settle();
+        w.as_left_by_old_version();
+        w.parse(&doc, 3, &["第五页", &text]);
+        w.settle();
+        assert_eq!(w.state(&id), expected, "识别没做：{skipped}");
+    }
+}
+
+#[test]
+fn grf_008_rejected_value_confirmed_after_a_reparse_counts_as_new() {
+    let w = World::new();
+    let text = secret(24);
+    let doc = w.add("先驳回，再重新解析，再确认");
+    w.parse(&doc, 1, &["甲", &text]);
+    w.settle();
+    let id = w.id(&doc, "plaintext_credential");
+    let entity = w.show(&id)["finding"]["anchor"]["key"].clone();
+    w.fix(&id);
+    command(&w.engine, "entity.reject", json!({"id":entity}));
+    w.settle();
+    w.parse(&doc, 2, &["甲又一段", &text]);
+    w.settle();
+    command(&w.engine, "entity.confirm", json!({"id":entity}));
+    w.settle();
+    assert_eq!(w.rows(&id).len(), 1);
+    assert_eq!(w.state(&id), recurred(1), "驳回的一处不拿来抵");
+}
+
+#[test]
+fn grf_008_upgrade_does_not_recover_from_an_occurrence_the_user_split_off() {
+    let w = World::new();
+    let text = secret(25);
+    let doc = w.add("旧版同一次里换编号又拆出一处");
+    w.parse(&doc, 1, &[&text]);
+    w.settle();
+    let id = w.id(&doc, "plaintext_credential");
+    w.fix(&id);
+    w.parse(&doc, 2, &["换编号", &text, "中间一段", &text]);
+    w.publish();
+    let mentions = command(
+        &w.engine,
+        "mention.list",
+        json!({"doc":doc,"entity_type":"credential"}),
+    );
+    let renumbered = mentions["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["retired"] == false)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    w.split(&id, &renumbered);
+    w.settle();
+    w.as_left_by_old_version();
+    command(&w.engine, "finding.run", json!({"all":true}));
+    assert_eq!(w.rows(&id).len(), 1);
+    assert_eq!(w.state(&id), recurred(1));
+}
+
+#[test]
+fn grf_008_calculation_killed_halfway_continues_with_the_same_result() {
+    let w = World::new();
+    let texts = [secret(26), secret(27)];
+    let docs = [w.add("先写的一份"), w.add("写到一半的一份")];
+    for (doc, text) in docs.iter().zip(&texts) {
+        w.parse(doc, 1, &["甲", text]);
+    }
+    w.settle();
+    let ids = docs.each_ref().map(|doc| w.id(doc, "plaintext_credential"));
+    for id in &ids {
+        w.fix(id);
+    }
+    let before = ids.each_ref().map(|id| w.rows(id));
+    // 第一份只换编号，第二份另多一处。
+    w.parse(&docs[0], 2, &["甲又一段", &texts[0]]);
+    w.parse(&docs[1], 2, &["甲又一段", &texts[1], "真新增", &texts[1]]);
+    w.publish();
+    // 证据行已改、发现还没写完时出错，整批退回。
+    w.tamper(
+        "CREATE TRIGGER rsk_fixture_kill BEFORE UPDATE OF deleted ON rsk_finding_evidence
+         WHEN NEW.deleted=1 BEGIN SELECT RAISE(ABORT,'fixture'); END",
+    );
+    assert!(w.engine.run_command("finding.run", json!({})).is_err());
+    for (id, rows) in ids.iter().zip(&before) {
+        assert_eq!(&w.rows(id), rows, "写到一半的要整批退回");
+        assert_eq!(w.state(id), unchanged());
+    }
+    w.tamper("DROP TRIGGER rsk_fixture_kill");
+    // 出错的那份记成失败待办，要重试才接着算。
+    for args in [json!({"retry_failed":true}), json!({})] {
+        let run = command(&w.engine, "finding.run", args);
+        assert_eq!(run["caught_up"], true, "两份都要算完：{run}");
+        assert_eq!(w.state(&ids[0]), unchanged());
+        assert_eq!(w.state(&ids[1]), recurred(1));
+    }
+}
+
+#[test]
+fn grf_008_split_before_calculation_then_merged_back_reminds_once_more() {
+    // 已知限制：宁可多提醒一次。
+    let w = World::new();
+    let text = secret(28);
+    let doc = w.add("换编号后拆出，算过再并回");
+    w.parse(&doc, 1, &["甲", &text, "中间一段", &text]);
+    w.settle();
+    let id = w.id(&doc, "plaintext_credential");
+    w.fix(&id);
+    w.parse(&doc, 2, &["换编号", &text, "中间一段", &text]);
+    w.publish();
+    let mentions = command(
+        &w.engine,
+        "mention.list",
+        json!({"doc":doc,"entity_type":"credential"}),
+    );
+    let renumbered = mentions["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["retired"] == false)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (entity, new) = w.split(&id, &renumbered);
+    w.settle();
+    assert_eq!(w.state(&id), unchanged());
+    command(
+        &w.engine,
+        "entity.merge",
+        json!({"a":entity,"b":new,"current":true}),
+    );
+    w.settle();
     assert_eq!(w.state(&id), recurred(1));
 }

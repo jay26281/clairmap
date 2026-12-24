@@ -365,7 +365,7 @@ structure!(FindingCoverage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_upstream: Option<u64>,
     pub stale_findings: u64,
-    /// 换版后头一次计算在后台完成时，只核了处数、没逐个核的已处置发现。手动重算一次或重新处置后不再列出。
+    /// 换版后头一次计算在后台完成、或手动重算中途出错时，只核了处数、没逐个核的已处置发现。手动重算一次或重新处置后不再列出。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub count_only: Vec<String>,
 });
