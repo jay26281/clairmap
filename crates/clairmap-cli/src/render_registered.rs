@@ -63,11 +63,7 @@ fn person(impact: &RegisteredImpact) -> String {
 fn kept(out: &mut String, loss: &RegisteredLoss) {
     if loss.kept > 0 {
         let rest = if loss.total > 0 { "其余的" } else { "的" };
-        let _ = writeln!(
-            out,
-            "名单上{rest} {} 个都还在，以前的登记、确认、合并、别名也都在",
-            loss.kept
-        );
+        let _ = writeln!(out, "名单上{rest} {} 个都还在", loss.kept);
     }
 }
 
@@ -237,10 +233,18 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
     }
     let more = held.documents - held.items.len().min(SHOWN) as u64;
     if more > 0 {
-        let _ = writeln!(
-            out,
-            "另有 {more} 份资料没有列出：同一条命令加 --json 能看到全部"
-        );
+        let given = held.items.len();
+        let _ = if held.omitted > 0 {
+            writeln!(
+                out,
+                "另有 {more} 份资料没有列出：同一条命令加 --json 能看到前 {given} 份"
+            )
+        } else {
+            writeln!(
+                out,
+                "另有 {more} 份资料没有列出：同一条命令加 --json 能看到全部"
+            )
+        };
     }
     if held.reason == HoldReason::OcrUnavailable {
         let _ = writeln!(

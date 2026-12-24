@@ -1158,7 +1158,7 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
             // 暂缓的（`--resume-held`）排上的时候已经过了关口，暂缓期间也算等着换掉，不再问一遍。
             let mut gate = Gate::new(&tx.query_view(), None, ocr)?;
             let retried = if params.retry_failed {
-                parse::retry_failed(tx, |doc| gate.admit(doc))?
+                parse::retry_failed(tx, |view, doc| gate.admit(view, doc))?
             } else {
                 0
             };
@@ -1184,11 +1184,12 @@ fn parse_run(engine: &Engine, params: ParseRunParams) -> Result<Reply<ParseSumma
                             .filter(|_| params.invalidate_registered && ocr == OcrReady::Ready),
                     },
                 )?;
-                parse::requeue_ocr_pending(tx, rows, |doc| gate.admit(doc))?
+                parse::requeue_ocr_pending(tx, rows, |view, doc| gate.admit(view, doc))?
             } else {
                 0
             };
-            let unsupported = parse::requeue_all_unsupported(tx, u64::MAX, |doc| gate.admit(doc))?;
+            let unsupported =
+                parse::requeue_all_unsupported(tx, u64::MAX, |view, doc| gate.admit(view, doc))?;
             held = gate.hold(&tx.query_view(), Batch::OcrPending(&documents))?;
             Ok(retried + resumed + caught_up + unsupported)
         })
@@ -1294,7 +1295,7 @@ fn reparse_requeue(
         |tx| -> Result<(u32, bool), RequeueError> {
             let mut gate = Gate::new(&tx.query_view(), read_as, ocr)?;
             gate.consent(&tx.query_view(), &[document.to_owned()], consent)?;
-            gate.admit(document);
+            gate.admit(&tx.query_view(), document)?;
             let held = gate.hold(&tx.query_view(), Batch::None)?;
             let (generation, reused) = match ingest::reparse(tx, document, read_as)? {
                 Reparse::Queued { generation, reused } => (generation, reused),

@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::Engine;
 use crate::infra::db::{DbError, Query, SqlError};
 use crate::modules::project::ProjectSession;
-use crate::modules::resolve::{self, Impact, People, Recovery, Redo};
+use crate::modules::resolve::{self, Impact, People, Recovery, Redo, Reread};
 use crate::runtime::Runtime;
 
 /// 一次回执里最多列多少份资料、每处最多列多少个实体；其余只给个数。
@@ -91,9 +91,12 @@ impl Gate {
     ) -> Result<(), SqlError> {
         let held: BTreeSet<_> = documents
             .iter()
-            .filter(|doc| self.people.affected(doc))
-            .cloned()
-            .collect();
+            .filter_map(|doc| match self.affected(view, doc) {
+                Ok(true) => Some(Ok(doc.clone())),
+                Ok(false) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect::<Result<_, _>>()?;
         let agreed = match consent.listed {
             None => consent.named,
             Some(listed) => listed == self.list_code(&held, &self.forecast(view, &held)?),
@@ -120,12 +123,20 @@ impl Gate {
     }
 
     /// 能不能重新解析这份资料；不能的记下来，由 [`Gate::hold`] 列出。
-    pub(super) fn admit(&mut self, document: &str) -> bool {
-        if !self.released.contains(document) && self.people.affected(document) {
+    pub(super) fn admit(&mut self, view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
+        if !self.released.contains(document) && self.affected(view, document)? {
             self.held.insert(document.to_owned());
-            return false;
+            return Ok(false);
         }
-        true
+        Ok(true)
+    }
+
+    fn affected(&self, view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
+        let how = Reread {
+            reading: resolve::reading_changes(view, document, self.read_as)?,
+            ocr_ready: self.ocr == OcrReady::Ready,
+        };
+        self.people.affected(view, document, how)
     }
 
     /// 留下来的资料与会受影响的实体；没有则为空。每份的影响与代号按只做那一份算，整张名单的按一起做算。
@@ -252,7 +263,7 @@ pub(super) fn preview(
     }
     let mut gate = Gate::new(view, read_as, ocr)?;
     for document in documents {
-        if gate.people.affected(document) {
+        if gate.affected(view, document)? {
             gate.held.insert(document.clone());
         }
     }
@@ -269,13 +280,18 @@ pub(super) fn reparse_waiting(view: &Query<'_>) -> Result<BTreeMap<String, u64>,
     }
     let mut people = People::read(view, None)?;
     people.add_returning(view, None)?;
-    Ok(pending
-        .into_iter()
-        .filter_map(|(document, _)| {
-            let count = people.count_affected(&document) as u64;
-            (count > 0).then_some((document, count))
-        })
-        .collect())
+    let mut waiting = BTreeMap::new();
+    for (document, _) in pending {
+        let how = Reread {
+            reading: resolve::reading_changes(view, &document, None)?,
+            ocr_ready: true,
+        };
+        let count = people.count_affected(view, &document, how)? as u64;
+        if count > 0 {
+            waiting.insert(document, count);
+        }
+    }
+    Ok(waiting)
 }
 
 /// 注销这几份以后会整个失效的人：现在靠它们还在，其余的证据都在等着重新解析的资料上。
@@ -374,7 +390,15 @@ pub(super) struct Before(People);
 
 impl Before {
     pub(super) fn read(session: &ProjectSession) -> Result<Self, DbError> {
-        session.db.read(|view| People::read(view, None)).map(Self)
+        session
+            .db
+            .read(|view| {
+                let mut people = People::read(view, None)?;
+                // 暂时没显示的也带上：重新解析以后真找不回来了，要点名。
+                people.add_returning(view, None)?;
+                Ok(people)
+            })
+            .map(Self)
     }
 
     /// 这次失效了哪几个、各处怎么接回。

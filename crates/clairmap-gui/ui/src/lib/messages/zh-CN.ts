@@ -727,7 +727,7 @@ export const zhCN = {
   "registered.will.possible": "重新解析后可能要重新登记，多数会自动认回来；做完会写明谁没了、怎么找回",
   "registered.needs_model": "要等模型重跑完才认得出来。",
   "registered.dormant": "现在因为停用了规则等没显示，重新解析后就找不回来了。想留着，先恢复规则、重抽，再重新解析。",
-  "registered.kept": "名单上的 {count} 个都还在，以前的登记、确认、合并、别名也都在。",
+  "registered.kept": "名单上的 {count} 个都还在。",
   "registered.was.retired": "整个失效了",
   "registered.was.partial": "还在，少了证据",
   "registered.needs_ocr": "这处字是文字识别读出来的，识别现在关着或没有模型，重新解析后就没有这处字了。先让识别能用再做。",

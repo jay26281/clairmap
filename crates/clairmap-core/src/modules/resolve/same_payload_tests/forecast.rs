@@ -121,8 +121,12 @@ struct World {
     ocr: bool,
     /// 词典里还有第一个名字没有。
     listed: bool,
-    /// 确认过的名单里写过的人；没有资料排着时清掉。
-    said: BTreeMap<String, Said>,
+    /// 确认过的名单里写过的人，按人加资料记：为甲列过的，乙没列就不算。那份资料做完就清掉。
+    said: BTreeMap<(String, usize), Said>,
+    /// 清掉的里面，等都做完了数还在几个。
+    settled: BTreeMap<String, Said>,
+    /// 登记、合并、拆分过的，不论类型都要列。
+    born: BTreeSet<String>,
     /// 用户做过决定的人的全部成员。
     touched: BTreeSet<String>,
     story: String,
@@ -138,15 +142,17 @@ impl Drop for World {
     }
 }
 
+/// 前两个的主机靠旁边那格，最后一个自己写明了。
+const ACCOUNTS: [&str; 3] = ["oracle", "svcbackup", "deploy@192.0.2.60"];
 const HOSTS: [&str; 3] = ["ebankdb51", "ebankdb52", "ebankdb53"];
 
 impl World {
     fn new(seed: u64) -> Self {
         let mut rng = Rng(seed);
-        let kind = if rng.chance(50) {
-            EntityType::Person
-        } else {
-            EntityType::Host
+        let kind = match rng.below(5) {
+            0 | 1 => EntityType::Person,
+            2 | 3 => EntityType::Host,
+            _ => EntityType::Account,
         };
         let mut world = Self::empty(rng, kind);
         let _ = writeln!(world.story, "seed {seed} {kind:?}");
@@ -162,10 +168,10 @@ impl World {
     }
 
     fn names(kind: EntityType) -> [&'static str; 3] {
-        if kind == EntityType::Person {
-            NAMES
-        } else {
-            HOSTS
+        match kind {
+            EntityType::Person => NAMES,
+            EntityType::Account => ACCOUNTS,
+            _ => HOSTS,
         }
     }
 
@@ -199,6 +205,8 @@ impl World {
             ocr: true,
             listed: true,
             said: BTreeMap::new(),
+            settled: BTreeMap::new(),
+            born: BTreeSet::new(),
             touched: BTreeSet::new(),
             story: String::new(),
             tally: Tally::default(),
@@ -237,6 +245,7 @@ impl World {
             .map(|at| {
                 let beside = match (self.kind, self.rng.chance(50)) {
                     (EntityType::Person, true) => format!("1380013{n}{at}{at}{at}"),
+                    (EntityType::Account, true) => format!("192.0.2.{}", 10 + n * 4 + at),
                     (_, false) => String::new(),
                     _ => "正常".into(),
                 };
@@ -316,7 +325,7 @@ impl World {
     fn stage(&mut self, n: usize, headers: bool) {
         let generation = self.queued(n).expect("要有排着的一代");
         let doc = &self.docs[n];
-        let (ocr, table, person) = (self.ocr, doc.table, self.kind == EntityType::Person);
+        let (ocr, table, person) = (self.ocr, doc.table, self.kind != EntityType::Host);
         let mut blocks: Vec<(Option<u32>, BlockKind, String, TextOrigin)> = Vec::new();
         let mut cells = Vec::new();
         let mut quality = Vec::new();
@@ -340,10 +349,10 @@ impl World {
                 String::new(),
                 native,
             ));
-            let titles = if person {
-                ["姓名", "手机号"]
-            } else {
-                ["所在机子", "备注"]
+            let titles = match self.kind {
+                EntityType::Person => ["姓名", "手机号"],
+                EntityType::Account => ["账号", "地址"],
+                _ => ["所在机子", "备注"],
             };
             for (column, title) in titles.into_iter().enumerate() {
                 blocks.push((Some(0), cell(0, column as u32), title.into(), native));
@@ -653,6 +662,21 @@ impl World {
             .unwrap()
     }
 
+    /// 图谱里这条提及算在谁名下；直接查表。
+    fn owner_of(&self, mention: &str) -> Vec<String> {
+        self.project
+            .session
+            .db
+            .read(|view| {
+                view.query_all(
+                    "SELECT effective_entity_id FROM ers_entity_mention WHERE mention_id=?1 AND deleted=0",
+                    &[mention.into()],
+                    |row| row.get_text(0),
+                )
+            })
+            .unwrap()
+    }
+
     fn manual(&self, id: &str) -> bool {
         self.members(id).iter().any(|id| self.touched.contains(id))
     }
@@ -722,13 +746,18 @@ impl World {
                     .filter_map(|id| id.as_str().map(str::to_owned))
                     .collect();
                 // 拆出来的一方是列过的那个人的一部分。
-                if command == "entity.split"
-                    && let Some(said) = args["id"]
-                        .as_str()
-                        .and_then(|id| self.said.get(id))
-                        .copied()
-                {
-                    self.said.extend(ids.iter().map(|id| (id.clone(), said)));
+                if command == "entity.split" {
+                    let origin = args["id"].as_str().unwrap();
+                    let docs: Vec<_> = (0..self.docs.len())
+                        .filter_map(|n| Some((n, *self.said.get(&(origin.to_owned(), n))?)))
+                        .collect();
+                    for (n, said) in docs {
+                        self.said
+                            .extend(ids.iter().map(|id| ((id.clone(), n), said)));
+                    }
+                }
+                if matches!(command, "entity.create" | "entity.merge" | "entity.split") {
+                    self.born.extend(ids.iter().cloned());
                 }
                 self.touch(ids);
             }
@@ -861,7 +890,38 @@ impl World {
                     self.tally.saw("驳回");
                 }
             }
-            88..94 => {
+            88..91 => {
+                if let Some(mention) = mention
+                    && self
+                        .attempt("entity.select-mention", json!({"mention":mention}))
+                        .is_some()
+                {
+                    let owner = self.owner_of(&mention);
+                    self.touch(owner);
+                    self.tally.saw("选候选");
+                }
+            }
+            91..94 => {
+                let Some(one) = one else { return };
+                let shown = ok(&self.engine, "entity.show", json!({"id":one}));
+                let aliases: Vec<_> = shown["aliases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|alias| alias["id"].as_str().unwrap().to_owned())
+                    .collect();
+                if let Some(alias) = self.rng.pick(&aliases).cloned()
+                    && self
+                        .attempt(
+                            "entity.alias-remove",
+                            json!({"id":one,"alias":alias,"current":true}),
+                        )
+                        .is_some()
+                {
+                    self.tally.saw("撤别名");
+                }
+            }
+            94..97 => {
                 if let (Some(one), Some(other)) = (one, other)
                     && one != other
                     && self
@@ -886,26 +946,25 @@ impl World {
         }
     }
 
-    /// 名单里写过“会”“可能”的人；“还在、少了证据”的不算写过。
-    fn told(held: &Value, together: bool) -> Vec<(String, Said)> {
-        held["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|item| item["entities"].as_array().unwrap())
-            .filter_map(|entity| {
-                let said = match entity.get("together").filter(|_| together) {
-                    Some(said) => said,
-                    None => &entity["impact"],
-                };
-                let said = match said.as_str().unwrap() {
-                    "retired" => Said::Will,
-                    "partial" => return None,
-                    _ => Said::May,
-                };
-                Some((entity["entity_id"].as_str().unwrap().to_owned(), said))
-            })
-            .collect()
+    /// 名单里写过的人，连同是为哪份资料写的。
+    fn told(&self, held: &Value) -> Vec<(String, usize, Said)> {
+        let mut told = Vec::new();
+        for item in held["items"].as_array().into_iter().flatten() {
+            let n = self
+                .docs
+                .iter()
+                .position(|doc| item["document_id"] == doc.id.as_str())
+                .unwrap();
+            for entity in item["entities"].as_array().unwrap() {
+                assert_eq!(entity["impact"], "possible", "{held}");
+                told.push((
+                    entity["entity_id"].as_str().unwrap().to_owned(),
+                    n,
+                    Said::May,
+                ));
+            }
+        }
+        told
     }
 
     /// 看名单与确认之间，别处又动了一下。
@@ -955,15 +1014,23 @@ impl World {
         }
         let _ = writeln!(self.story, "注销资料{n} 列出 {told:?}");
         if self.attempt(command, agreed(shown)).is_some() {
-            self.agree(told.into_iter().map(|id| (id, Said::Will)).collect());
+            // 点过名的，是说排着的这几份做完他就没了。
+            let queued: Vec<_> = (0..self.docs.len())
+                .filter(|n| self.queued(*n).is_some())
+                .collect();
+            let told = told
+                .iter()
+                .flat_map(|id| queued.iter().map(|n| (id.clone(), *n, Said::Will)))
+                .collect();
+            self.agree(told);
             self.docs[n].deleted = true;
             self.settle();
         }
     }
 
     /// 确认过的名单：写到的是当时合并着的整个人，之后规范编号换成别的成员也还是他。
-    fn agree(&mut self, told: Vec<(String, Said)>) {
-        for (id, said) in told {
+    fn agree(&mut self, told: Vec<(String, usize, Said)>) {
+        for (id, n, said) in told {
             let members = self
                 .project
                 .session
@@ -977,8 +1044,8 @@ impl World {
                 })
                 .unwrap();
             self.said
-                .extend(members.into_iter().map(|member| (member, said)));
-            self.said.insert(id, said);
+                .extend(members.into_iter().map(|member| ((member, n), said)));
+            self.said.insert((id, n), said);
         }
     }
 
@@ -1008,15 +1075,14 @@ impl World {
         }
         for round in 0..4 {
             args["registered_confirmation"] = held["confirmation"].clone();
-            let told = Self::told(&held, false);
+            let told = self.told(&held);
             let reply = self
                 .engine
                 .run_command("doc.reparse", args.clone())
                 .unwrap();
             let _ = writeln!(
                 self.story,
-                "重做资料{n} {read_as:?} 名单 {:?} -> {:?}",
-                Self::told(&held, false),
+                "重做资料{n} {read_as:?} 名单 {told:?} -> {:?}",
                 reply.error.as_ref().map(|e| e.code)
             );
             self.note_people();
@@ -1058,14 +1124,14 @@ impl World {
             let _ = writeln!(
                 self.story,
                 "整批补做 第{round}次 排上 {took:?} 名单 {:?} 又留下 {:?}",
-                Self::told(&held, true),
-                Self::told(&again, true)
+                self.told(&held),
+                self.told(&again)
             );
             if !took.is_empty() {
                 self.tally.saw("整批补做排上");
             }
             if again.is_null() {
-                self.agree(Self::told(&held, true));
+                self.agree(self.told(&held));
                 if round > 0 {
                     self.tally.saw("整批确认");
                 }
@@ -1088,7 +1154,9 @@ impl World {
             .filter(|id| self.manual(id))
             .collect();
         for id in self.on_document(n) {
-            self.require_listed(&id, n, "在这份上、人工处理过");
+            if self.must_list(&id) {
+                self.require_listed(&id, n, "在这份上、人工处理过");
+            }
         }
         let affected: Vec<_> = before
             .iter()
@@ -1096,8 +1164,12 @@ impl World {
             .cloned()
             .collect();
         for id in &affected {
-            self.require_listed(id, n, "图谱里在这份上有证据、人工处理过");
+            if self.must_list(id) {
+                self.require_listed(id, n, "图谱里在这份上有证据、人工处理过");
+            }
         }
+        // 编号按值固定、只确认驳回过的不预先列，只要求真没了的列过。排上以后识别才关掉的另有规矩管，不在这里查。
+        let unread = !self.ocr && self.docs[n].lines.iter().any(|line| line.ocr);
         let headers = self.rng.chance(50);
         self.stage(n, headers);
         self.publish();
@@ -1107,7 +1179,9 @@ impl World {
         for id in affected {
             if self.now(&id).1 {
                 self.tally.lost += 1;
-                self.require_listed(&id, n, "整个失效");
+                if self.must_list(&id) || !unread {
+                    self.require_listed(&id, n, "整个失效");
+                }
             }
         }
         if !headers {
@@ -1115,12 +1189,20 @@ impl World {
             self.model(n);
             self.publish();
         }
+        let told: Vec<_> = self
+            .said
+            .iter()
+            .filter(|((_, doc), _)| *doc == n)
+            .map(|((id, _), said)| (id.clone(), *said))
+            .collect();
+        self.settled.extend(told);
+        self.said.retain(|(_, doc), _| *doc != n);
         if (0..self.docs.len()).any(|n| self.queued(n).is_some()) {
             return;
         }
         // 都做完了：写过的人里有几个其实还在。
         let mut counted = BTreeSet::new();
-        for (id, said) in std::mem::take(&mut self.said) {
+        for (id, said) in std::mem::take(&mut self.settled) {
             let (current, retired) = self.now(&id);
             if !counted.insert(current) {
                 continue;
@@ -1150,12 +1232,31 @@ impl World {
             != 0
     }
 
+    /// 不等他真没了就要列的：登记、合并、拆分过的，和编号重新认出来会变的。
+    fn must_list(&self, id: &str) -> bool {
+        let members = self.members(id);
+        members.iter().any(|id| self.born.contains(id))
+            || self
+                .project
+                .session
+                .db
+                .read(|view| {
+                    view.query_i64(
+                        "SELECT EXISTS(SELECT 1 FROM ers_entity WHERE canonical_id=(SELECT canonical_id FROM ers_entity WHERE id=?1) \
+                         AND (identity_kind<>'deterministic' OR normalized LIKE '?doc:%'))",
+                        &[id.into()],
+                    )
+                })
+                .unwrap()
+                != 0
+    }
+
     fn require_listed(&mut self, id: &str, n: usize, why: &str) {
         if self
             .members(id)
             .iter()
             .chain([&id.to_owned()])
-            .any(|id| self.said.contains_key(id))
+            .any(|id| self.said.contains_key(&(id.clone(), n)))
         {
             return;
         }
@@ -1593,7 +1694,7 @@ fn listed_while_the_graph_is_behind(world: &mut World, whole: &str, disturb: imp
     world.stage(0, true);
     world.publish();
     assert!(world.now(whole).1, "两份都靠不住了，他整个失效");
-    let said = World::told(&list, false);
+    let said = world.told(&list);
     assert!(
         !said.is_empty(),
         "整个失效了，名单里写的是 {}",

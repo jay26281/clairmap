@@ -1092,7 +1092,7 @@ fn prs_008_unsupported_documents_are_requeued_once_their_family_has_a_kind() {
 
     let requeue = |session: &ProjectSession, limit: u64, has_kind: fn(MagicFamily) -> bool| {
         write_tx(session, |tx| {
-            super::requeue_unsupported_where(tx, MagicFamily::Zip, limit, has_kind, |_| true)
+            super::requeue_unsupported_where(tx, MagicFamily::Zip, limit, has_kind, |_, _| Ok(true))
         })
     };
     // 族还没有种类：什么都不做。
@@ -1110,7 +1110,7 @@ fn prs_008_unsupported_documents_are_requeued_once_their_family_has_a_kind() {
         ]
     );
     // 有了种类：各以代次加一重新入队；`limit` 限制个数。
-    assert_eq!(requeue(session, 1, |_| true), 1);
+    assert_eq!(requeue(session, 1, |_, _| Ok(true)), 1);
     assert_eq!(
         session
             .db
@@ -1130,8 +1130,12 @@ fn prs_008_unsupported_documents_are_requeued_once_their_family_has_a_kind() {
         0
     );
     // 幂等：x 刚入队的那一代还在排队，它的最新一代已不是 unsupported 行那一代，不再重排；只剩 y 一个。
-    assert_eq!(requeue(session, u64::MAX, |_| true), 1, "只剩 y 一个");
-    assert_eq!(requeue(session, u64::MAX, |_| true), 0, "都重排过了");
+    assert_eq!(
+        requeue(session, u64::MAX, |_, _| Ok(true)),
+        1,
+        "只剩 y 一个"
+    );
+    assert_eq!(requeue(session, u64::MAX, |_, _| Ok(true)), 0, "都重排过了");
     assert_eq!(
         states(session),
         [
@@ -1157,8 +1161,12 @@ fn prs_008_unsupported_documents_are_requeued_once_their_family_has_a_kind() {
             state("z_text", "done", 1, None),
         ]
     );
-    assert_eq!(requeue(session, u64::MAX, |_| true), 0);
-    assert_eq!(requeue(session, 0, |_| true), 0, "limit 为 0：一个也不动");
+    assert_eq!(requeue(session, u64::MAX, |_, _| Ok(true)), 0);
+    assert_eq!(
+        requeue(session, 0, |_, _| Ok(true)),
+        0,
+        "limit 为 0：一个也不动"
+    );
 
     // 切片 5 起容器类的族登记了 `container` 种类，`parse run` 开始前的自动重排可能做事；这里两个文档的最新一代都不是
     // unsupported 行那一代，所以什么都不做。

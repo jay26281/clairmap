@@ -295,8 +295,8 @@ pub(super) fn retry(
                 changed += u64::from(match segment {
                     PipelineSegment::Parse => {
                         // 重试成功会换掉还在用的旧一代，和重新解析同一道关口。
-                        let requeued =
-                            gate.admit(&row.document) && jobs::retry_pipeline_task(tx, &row.id)?;
+                        let requeued = gate.admit(&tx.query_view(), &row.document)?
+                            && jobs::retry_pipeline_task(tx, &row.id)?;
                         if requeued {
                             crate::modules::navigation::refresh(tx, &row.document, false)?;
                         }

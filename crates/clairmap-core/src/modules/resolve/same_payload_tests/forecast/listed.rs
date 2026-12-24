@@ -247,6 +247,120 @@ fn ext_010_ers_005_nobody_is_merged_into_a_queued_document() {
     assert_eq!(error.code, ErrorCode::Conflict);
 }
 
+/// 甲排着改读法，上面自动认出的人还没人动过：选定候选、撤掉别名、第一次拆分也都等做完。
+#[test]
+fn ext_010_ers_005_no_first_decision_slips_onto_a_queued_document() {
+    let world = recognized(&[(NAMES[0], "13800138001")]);
+    let auto = owner(&world, NAMES[0]);
+    let shown = ok(&world.engine, "entity.show", json!({"id":auto}));
+    let mention = evidence(&world, &auto)[0].clone();
+    let args = json!({"document":world.docs[0].id,"read_as":"auto","until":"none"});
+    ok(&world.engine, "doc.reparse", args);
+    let mut tries = vec![("entity.select-mention", json!({"mention":mention}))];
+    if let Some(alias) = shown["aliases"].as_array().unwrap().first() {
+        tries.push((
+            "entity.alias-remove",
+            json!({"id":auto,"alias":alias["id"]}),
+        ));
+    }
+    assert_eq!(tries.len(), 2, "自动认出的人自带名字：{shown}");
+    for (command, args) in tries {
+        let error = world
+            .engine
+            .run_command(command, args)
+            .map(|_| ())
+            .expect_err(command);
+        assert_eq!(error.code, ErrorCode::Conflict, "{command}");
+        assert!(error.message.contains(&world.docs[0].id), "{error:?}");
+    }
+}
+
+/// 一个手机号在三份资料上，没人动过；甲排着的时候不能拆：拆开的两方甲的名单里都没有。
+#[test]
+fn ext_010_ers_005_a_first_split_waits_for_the_queued_document() {
+    let mut world = recognized(&[(NAMES[0], "13800138001")]);
+    for n in 1..3 {
+        world.import(n, vec![line(NAMES[n], "13800138001", false)], true);
+    }
+    world.publish();
+    let list = ok(
+        &world.engine,
+        "entity.list",
+        json!({"type":"phone","limit":100}),
+    );
+    let phone = list["items"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(evidence(&world, &phone).len(), 3);
+    let on_last = ok(&world.engine, "entity.show", json!({"id":phone}))["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["document_id"] == world.docs[2].id.as_str())
+        .unwrap()["mention_id"]
+        .clone();
+    let args = json!({"document":world.docs[0].id,"until":"none"});
+    ok(&world.engine, "doc.reparse", args);
+    let split = json!({"id":phone,"mention":[on_last]});
+    let error = world
+        .engine
+        .run_command("entity.split", split)
+        .map(|_| ())
+        .expect_err("甲还排着");
+    assert_eq!(error.code, ErrorCode::Conflict);
+}
+
+/// 表格靠列名认出的账号，编号带着旁边那格的主机：改回文本就认不出来，确认、驳回过的要列，做完要点名。
+/// 平常重做也列，因为主机是借来的；原文自己写明主机的只在改读法时列。
+#[test]
+fn ext_010_nte_003_accounts_are_listed_when_they_may_not_come_back() {
+    let mut world = World::empty(Rng(1), EntityType::Account);
+    let lines = vec![
+        line(ACCOUNTS[0], "192.0.2.11", false),
+        line(ACCOUNTS[2], "", false),
+    ];
+    world.import(0, lines, true);
+    world.publish();
+    let list = ok(
+        &world.engine,
+        "entity.list",
+        json!({"type":"account","limit":100}),
+    );
+    let find = |value: &str| {
+        list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["normalized"] == value)
+            .unwrap_or_else(|| panic!("没有 {value}：{list}"))["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (borrowed, own) = (find("oracle@192.0.2.11"), find(ACCOUNTS[2]));
+    ok(&world.engine, "entity.confirm", json!({"id":borrowed}));
+    ok(&world.engine, "entity.reject", json!({"id":own}));
+    let same = listed(&world, json!({}));
+    assert!(has(&same, &borrowed), "{same:?}");
+    assert!(!has(&same, &own), "{same:?}");
+    let changed = listed(&world, json!({"read_as":"auto"}));
+    assert!(
+        has(&changed, &borrowed) && has(&changed, &own),
+        "{changed:?}"
+    );
+    let code = held(&world, json!({"read_as":"auto"}))["confirmation"].clone();
+    assert_eq!(redo(&world, json!({"read_as":"auto"}), &code), None);
+    world.docs[0].table = false;
+    let loss = done(&mut world, 0);
+    let gone = loss["entities"].as_array().cloned().unwrap_or_default();
+    let mut lost = 0;
+    for id in [&borrowed, &own] {
+        if world.now(id).1 {
+            lost += 1;
+            assert!(has(&gone, id), "回执没点名：{loss}");
+        }
+    }
+    assert!(lost > 0, "改回文本以后靠列名认的没了");
+}
+
 /// 登记的人因为撤了词条暂时没显示：重新解析以后就不能靠重抽找回了，照列并写明。
 #[test]
 fn ext_010_nte_003_a_registration_not_shown_for_now_is_listed() {
@@ -272,6 +386,14 @@ fn ext_010_nte_003_a_registration_not_shown_for_now_is_listed() {
     let rows = listed(&world, json!({}));
     assert!(has(&rows, &person), "{rows:?}");
     assert_eq!(rows[0]["dormant"], true, "{rows:?}");
+    // 看过还是要做：真找不回来了，回执点名。
+    let list = held(&world, json!({}));
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    let loss = done(&mut world, 0);
+    let gone = loss["entities"].as_array().cloned().unwrap_or_default();
+    assert!(has(&gone, &person), "{loss}");
+    let again = ok(&world.engine, "extract.run", json!({}));
+    assert!(again.get("registered_loss").is_none(), "只说一次：{again}");
 }
 
 /// 甲上自动认出、乙上登记的同一个人，只重做甲：认不认得回来，他都还在，回执说一句。

@@ -213,6 +213,29 @@ impl fmt::Display for EntityDecisionError {
                     found.entity
                 );
             }
+            Self::Unsettled { document, needs } => {
+                let why = match needs {
+                    Some("incomplete") => {
+                        "没有完整读进来，或者图谱放不下，图谱更新不了，所以现在不能在上面做决定，没有记录"
+                    }
+                    Some("retry_extract") => {
+                        "上次抽取失败了，等是等不到的，所以现在的决定没有记录。先重试失败的抽取，再重做这个决定"
+                    }
+                    Some("reextract") => {
+                        "还没按现在的重抽（规则、词典或模型变过），等是等不到的，所以现在的决定没有记录。先重抽这份资料，再重做这个决定"
+                    }
+                    Some("password") => {
+                        "的重新解析在等口令，所以现在的决定没有记录。先填口令，等它处理完再重做这个决定"
+                    }
+                    Some("resume") => {
+                        "的重新解析被暂缓了，所以现在的决定没有记录。先让它继续处理，做完再重做这个决定"
+                    }
+                    _ => {
+                        "还在等重新解析、重抽或更新图谱，现在的决定可能马上失效，所以没有记录。先让它处理完，再重试"
+                    }
+                };
+                return write!(f, "资料 {document} {why}");
+            }
             Self::Retired(found) => {
                 return write!(
                     f,
@@ -223,39 +246,6 @@ impl fmt::Display for EntityDecisionError {
             }
             Self::MentionGone { .. } => {
                 "这条提及已经不在了：资料重新解析或重抽之后，它换了编号，或原文里已经没有。到这份资料的提及清单里找现在的编号"
-            }
-            Self::Unsettled {
-                needs: Some("incomplete"),
-                ..
-            } => {
-                "这份资料没有完整读进来，或者图谱放不下，图谱更新不了，所以现在不能在上面做决定，没有记录"
-            }
-            Self::Unsettled {
-                needs: Some("retry_extract"),
-                ..
-            } => {
-                "这份资料上次抽取失败了，等是等不到的，所以现在的决定没有记录。先重试失败的抽取，再重做这个决定"
-            }
-            Self::Unsettled {
-                needs: Some("reextract"),
-                ..
-            } => {
-                "规则、词典或模型变过，这份资料还没按现在的重抽，等是等不到的，所以现在的决定没有记录。先重抽这份资料，再重做这个决定"
-            }
-            Self::Unsettled {
-                needs: Some("password"),
-                ..
-            } => {
-                "这份资料的重新解析在等口令，所以现在的决定没有记录。先填口令，等它处理完再重做这个决定"
-            }
-            Self::Unsettled {
-                needs: Some("resume"),
-                ..
-            } => {
-                "这份资料的重新解析被暂缓了，所以现在的决定没有记录。先让它继续处理，做完再重做这个决定"
-            }
-            Self::Unsettled { .. } => {
-                "这份资料还在等重新解析、重抽或更新图谱，现在的决定可能马上失效，所以没有记录。先让它处理完，再重试"
             }
             Self::Usage => "参数或所选资料不适用于此实体操作",
             Self::NotFound => "找不到指定的实体、提及、别名或选择操作",

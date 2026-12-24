@@ -58,7 +58,7 @@ fn mcp_005_held_reading_changes_give_ids_and_counts_but_no_names() {
         "project":project,"file_name":"上传.txt","content_base64":BODY,"until":"none","read_as":"table"
     });
     let by_path = json!({"project":project,"paths":[path],"until":"none","read_as":"table"});
-    for (arguments, own_name) in [(upload, false), (by_path, true)] {
+    for arguments in [upload, by_path] {
         let submitted = client.data("ingest_path", arguments);
         let job = submitted["job_id"].as_str().unwrap();
         let done = wait_for(&mut client, &project, job, "partial");
@@ -75,10 +75,10 @@ fn mcp_005_held_reading_changes_give_ids_and_counts_but_no_names() {
         assert_eq!(item["entities"][0]["entity_id"], entity);
         assert!(item.get("name").is_none(), "{held}");
         assert!(item["entities"][0].get("name").is_none(), "{held}");
-        // 整份任务状态里都没有人名；路径导入的条目照旧写自己的路径。
+        // 整份任务状态里都没有人名；名单里也没有文件名。重复导入本来就写明首次出现的文件名，不在此列。
         let whole = done.to_string();
         assert!(!whole.contains("林知遥"), "{whole}");
-        assert_eq!(whole.contains("独家文件名"), own_name, "{whole}");
+        assert!(!held.to_string().contains("独家文件名"), "{held}");
     }
     client.finish();
     let shown = sandbox.json_data(&["doc", "show", document]);
