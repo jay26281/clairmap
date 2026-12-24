@@ -74,6 +74,10 @@ pub(crate) fn ranked_entity_page(
     loop {
         snap.check_budget()?;
         if exact && snap.ranking_exhausted(time) {
+            // 前面几页是按实数排的，这次数不完就接不上：换了次序会漏行或重复，请从首页重来。
+            if !start.key.is_empty() {
+                return Err(ReadError::StaleCursor);
+            }
             // 逐个数来不及了：从头按估数排，不把两种数混在一起比。
             exact = false;
             after.clear();

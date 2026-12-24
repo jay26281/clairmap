@@ -1404,11 +1404,10 @@ fn sch_002_filter_cursor_survives_idle_operation_but_not_intermediate_commit() {
         first["documents"][0]["document_id"],
         second["documents"][0]["document_id"]
     );
+    // 一份也没看成：报出来，不给原地不动的游标；原来的游标仍能用。
     let limited = crate::test_support::ReadDeadline::Expired
-        .with(|| ok(&engine, "search.filter", next.clone()));
-    assert_eq!(limited["projects"][0]["budget"], true);
-    assert_eq!(limited["truncated"], true);
-    assert_eq!(limited["next_cursor"], next["cursor"]);
+        .with(|| engine.run_command("search.filter", next.clone()));
+    assert_eq!(limited.err().map(|e| e.code), Some(ErrorCode::Conflict));
     // 长操作中间提交不追加审计事件，但会推进写事务修订。
     operation.write(|_| Ok::<_, SqlError>(())).unwrap();
     let error = engine

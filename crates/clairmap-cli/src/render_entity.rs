@@ -135,6 +135,17 @@ fn render_stats(data: &Value) -> Option<String> {
     Some(out)
 }
 
+/// 出处太多、没核完而先没给出的实体。
+pub(super) fn write_skipped(out: &mut String, ids: &[String]) {
+    for id in ids {
+        let _ = writeln!(
+            out,
+            "实体 {0} 的出处太多，这次没核完，先没给出；可用 clairmap entity show {0} 单独看。",
+            safe_display(id)
+        );
+    }
+}
+
 fn render_list(data: &Value) -> Option<String> {
     let result: EntityList = serde_json::from_value(data.clone()).ok()?;
     let mut out = projection_header(result.projection);
@@ -154,6 +165,7 @@ fn render_list(data: &Value) -> Option<String> {
             retirement(entity, result.projection.state),
         );
     }
+    write_skipped(&mut out, &result.skipped_entity_ids);
     write_cursor(&mut out, result.next_cursor.as_deref());
     Some(out)
 }

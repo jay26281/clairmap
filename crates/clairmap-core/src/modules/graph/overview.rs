@@ -104,6 +104,7 @@ pub(crate) fn neighbors(
                 degree,
                 remaining_neighbors: distinct.len() as u64,
                 counts_incomplete: !complete,
+                evidence_incomplete: entity.evidence_incomplete,
             };
             if !complete {
                 partial.insert(node.id.clone(), distinct);
@@ -144,6 +145,7 @@ pub(crate) fn neighbors(
         nodes,
         edges: edges.into_values().collect(),
         truncated,
+        skipped_entity_ids: snap.skipped_entities(),
         projection: snap.projection(),
     }))
 }

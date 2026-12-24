@@ -22,6 +22,7 @@ fn render_list(data: &Value) -> Option<String> {
     for relation in &result.items {
         relation_summary(&mut out, relation);
     }
+    super::entity::write_skipped(&mut out, &result.skipped_entity_ids);
     write_cursor(&mut out, result.next_cursor.as_deref());
     Some(out)
 }
@@ -139,10 +140,15 @@ pub(super) fn relation_summary(out: &mut String, relation: &RelationSummary) {
 
 fn endpoint(endpoint: &RelationEndpoint) -> String {
     format!(
-        "{}（{}） {}",
+        "{}（{}） {}{}",
         safe_display(&endpoint.id),
         endpoint.entity_type.name_zh(),
         safe_display(&endpoint.label),
+        if endpoint.evidence_incomplete {
+            "（出处太多，没逐条核完）"
+        } else {
+            ""
+        },
     )
 }
 

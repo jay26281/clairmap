@@ -1508,6 +1508,8 @@ export const zhCN = {
   "graph.retired": "历史",
   "graph.evidence.count": "{count} 条证据",
   "graph.evidence.count.incomplete": "{count} 条证据（登记的数，没逐条核完）",
+  "entities.skipped": "这一页有 {count} 个实体出处太多，这次没核完，先没列出",
+  "graph.endpoint.incomplete": "出处太多，没逐条核完",
   "entities.sort.estimated": "关系太多，来不及逐个数，先后按估数排",
   "graph.confidence": "置信度 {value}",
   "graph.page.next": "下一页",

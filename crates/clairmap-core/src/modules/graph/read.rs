@@ -296,6 +296,7 @@ fn relation_summary(
                         entity_type: item.entity_type,
                         label: item.label,
                         normalized: item.normalized,
+                        evidence_incomplete: item.evidence_count_incomplete,
                     },
                     item.state,
                     item.retired,

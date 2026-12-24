@@ -357,6 +357,9 @@ pub struct EntityList {
     /// 按相连关系数排序时，关系太多、来不及逐个数，先后是按估数排的；每行的 `degree` 仍是现数的。
     #[serde(default, skip_serializing_if = "is_false")]
     pub order_estimated: bool,
+    /// 出处太多、这次没核完而没给出的实体。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_entity_ids: Vec<String>,
     /// `--descendants` 时，本页中由根资料提供证据的实体数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_count: Option<u64>,

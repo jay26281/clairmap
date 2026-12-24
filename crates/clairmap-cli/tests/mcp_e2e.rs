@@ -462,6 +462,58 @@ fn ers_005_mcp_relation_read_carries_reassigned_entity_notice() {
     client.finish();
 }
 
+/// 资料注销以后，图谱重算之前，MCP 的各个读取都不再给出它的内容。
+// REQ: MCP-005, ERS-002
+#[test]
+fn mcp_005_deleted_document_is_not_readable_before_graph_catches_up() {
+    let sandbox = Sandbox::new("mcp-deleted-document");
+    let (project, _) = setup(&sandbox);
+    enable(&sandbox);
+    let secret = "SyntheticOnly-Mcp-Deleted";
+    fs::write(
+        sandbox.src().join("access.txt"),
+        format!("节点 198.51.100.41 端口 8443/tcp\npassword = {secret}\n"),
+    )
+    .expect("写虚构资料");
+    let source = sandbox.src().join("access.txt");
+    sandbox
+        .run(&[
+            "import",
+            source.to_str().unwrap(),
+            "--until",
+            "index",
+            "--json",
+        ])
+        .success();
+    let listed = sandbox.run(&["doc", "list", "--json"]).data();
+    let document = listed["documents"][0]["id"]
+        .as_str()
+        .or_else(|| listed["documents"][0]["document_id"].as_str())
+        .expect("资料编号")
+        .to_owned();
+    let mut client = Client::start(&sandbox, PROFILE, false);
+    client.handshake();
+    let reads = |client: &mut Client| {
+        ["get_entities", "get_relations", "get_findings"]
+            .map(|tool| client.data(tool, json!({"project":project})).to_string())
+            .into_iter()
+            .chain([
+                client.data("search", json!({"project":project,"query":secret}))["hits"]
+                    .to_string(),
+            ])
+            .collect::<Vec<_>>()
+    };
+    let before = reads(&mut client);
+    assert!(before[0].contains(secret) && before[3].contains(secret));
+    sandbox
+        .run(&["doc", "delete", &document, "--yes", "--json"])
+        .success();
+    for text in reads(&mut client) {
+        assert!(!text.contains(secret));
+    }
+    client.finish();
+}
+
 fn wait_for_job(client: &mut Client, project: &str, job: &str) -> Value {
     let deadline = Instant::now() + TIMEOUT;
     loop {

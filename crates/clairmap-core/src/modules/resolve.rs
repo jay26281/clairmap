@@ -46,7 +46,7 @@ pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
 pub(crate) use read::{entities_for_documents, entity_page};
 #[cfg(test)]
-pub(crate) use read::{with_test_check_time, with_test_counting};
+pub(crate) use read::{with_test_check_time, with_test_counting, with_test_proof_time};
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 #[cfg(test)]
 pub(crate) use same_payload_tests::people_restored_after_column_revoke;

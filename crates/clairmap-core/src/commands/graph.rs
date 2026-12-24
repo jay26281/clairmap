@@ -149,6 +149,7 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
             total_entities: None,
             total_relations: None,
             totals_missing: None,
+            skipped_entity_ids: Vec::new(),
             next_cursor: None,
             projection: snap.projection(),
         };
@@ -212,6 +213,7 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
             }
         }
         data.projection = snap.projection();
+        data.skipped_entity_ids = snap.skipped_entities();
         if p.cursor.is_none() && p.doc.is_none() && p.state.is_none() {
             match graph::totals(snap)? {
                 Ok((entities, relations)) => {

@@ -742,7 +742,8 @@ fn grf_005_pipeline_backfills_exact_overview_totals_and_preserves_read_cursors()
     // 有资料没能进图谱：跑多少次流水线都不会算，原因要分开写。
     write_tx(&f.p.session, |tx| {
         tx.execute(
-            "UPDATE grf_doc_projection SET state='pending', reason='failed' WHERE document_id=?1",
+            "UPDATE grf_doc_projection SET state='pending', reason='failed',
+               pending_input=published_input WHERE document_id=?1",
             &[next_doc.into()],
         )?;
         tx.execute(
@@ -840,7 +841,7 @@ fn ers_002_grf_001_heavy_values_open_everywhere_when_checking_runs_out() {
 
     let p = TestProject::new();
     let engine = p.env.engine();
-    let secret = "password = SyntheticOnly-Lane9c-Example";
+    let secret = "username = shared-reader\npassword = SyntheticOnly-Lane9c-Example";
     let docs: Vec<_> = (0..4)
         .map(|n| {
             document(
@@ -905,6 +906,18 @@ fn ers_002_grf_001_heavy_values_open_everywhere_when_checking_runs_out() {
     for part in ["evidence", "aliases", "members"] {
         assert_eq!(shown[part], whole[part]);
     }
+    // 关系与邻域的两端用了登记的数也标明，别的与核完时一样。
+    let listed = late("relation.list", json!({"entity":id}));
+    assert!(!listed["items"].as_array().unwrap().is_empty());
+    for item in listed["items"].as_array().unwrap() {
+        let ends = [&item["from"], &item["to"]];
+        let end = ends.into_iter().find(|end| end["id"] == id).unwrap();
+        assert_eq!(end["evidence_incomplete"], true);
+    }
+    let around = late("graph.neighbors", json!({"entity":[id]}));
+    let nodes = around["nodes"].as_array().unwrap();
+    let node = nodes.iter().find(|node| node["id"] == id).unwrap();
+    assert_eq!(node["evidence_incomplete"], true);
     for (name, params) in [
         ("graph.neighbors", json!({"entity":[id]})),
         ("relation.list", json!({"entity":id})),
@@ -916,7 +929,7 @@ fn ers_002_grf_001_heavy_values_open_everywhere_when_checking_runs_out() {
         }),
     ] {
         assert_eq!(
-            late(name, params.clone()),
+            unmarked(late(name, params.clone())),
             ok(&engine, name, params),
             "{name}"
         );
@@ -940,7 +953,7 @@ fn ers_002_grf_001_heavy_values_open_everywhere_when_checking_runs_out() {
         }
     }
     assert_eq!(
-        json!(seen),
+        unmarked(json!(seen)),
         ok(&engine, "relation.list", json!({}))["items"]
     );
 
@@ -957,6 +970,301 @@ fn ers_002_grf_001_heavy_values_open_everywhere_when_checking_runs_out() {
     let whole = ok(&engine, "search.query", json!({}));
     assert_eq!(found.len(), whole["items"].as_array().unwrap().len());
     marked(found.iter().find(|item| item["id"] == id).unwrap());
+}
+
+/// 去掉“没逐条核完”的标记，其余要与逐条核完时一样。
+fn unmarked(mut value: serde_json::Value) -> serde_json::Value {
+    match &mut value {
+        serde_json::Value::Object(map) => {
+            map.remove("evidence_incomplete");
+            map.remove("evidence_count_incomplete");
+            map.values_mut()
+                .for_each(|item| *item = unmarked(item.take()));
+        }
+        serde_json::Value::Array(items) => {
+            items
+                .iter_mut()
+                .for_each(|item| *item = unmarked(item.take()));
+        }
+        _ => {}
+    }
+    value
+}
+
+struct SharedSecret {
+    p: TestProject,
+    docs: Vec<String>,
+    notes: Vec<String>,
+    /// 口令实体的编号。
+    id: String,
+}
+
+/// 四份资料共用一个口令、各连一个账号的项目。
+fn shared_secret() -> SharedSecret {
+    let p = TestProject::new();
+    let engine = p.env.engine();
+    let mut notes = Vec::new();
+    let docs: Vec<_> = (0..4)
+        .map(|n| {
+            let body = format!(
+                "节点 198.51.100.{n} 端口 8443/tcp\nusername=reader-{n} password=SyntheticOnly-Lane9c-Example"
+            );
+            let added = ok(&engine, "note.add", json!({"text":body,"no_parse":true}));
+            notes.push(added["note_id"].as_str().unwrap().to_owned());
+            let doc = added["document_id"].as_str().unwrap().to_owned();
+            stage_body(&p, &doc, 1, false, &body);
+            doc
+        })
+        .collect();
+    ok(&engine, "extract.run", json!({}));
+    let listed = ok(&engine, "entity.list", json!({"type":"credential"}));
+    let id = listed["items"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(listed["items"][0]["evidence_count"], 4);
+    let related = ok(&engine, "relation.list", json!({"entity":id}));
+    assert_eq!(related["items"].as_array().unwrap().len(), 4);
+    SharedSecret { p, docs, notes, id }
+}
+
+/// 会给出实体名字、别名、原值的各个出口。
+fn outlets(id: &str, evidence: &serde_json::Value) -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        ("entity.list", json!({})),
+        ("entity.list", json!({"include_related":true})),
+        (
+            "entity.list",
+            json!({"sort":"evidence_desc","query":"lane9c"}),
+        ),
+        ("entity.list", json!({"doc":evidence["document_id"]})),
+        ("entity.show", json!({"id":id})),
+        ("search.query", json!({})),
+        ("search.query", json!({"entity_type":"credential"})),
+        ("search.filter", json!({"entity_type":["credential"]})),
+        ("relation.list", json!({})),
+        ("relation.list", json!({"entity":id})),
+        ("graph.neighbors", json!({"entity":[id]})),
+        ("graph.summary", json!({"limit":1000})),
+        (
+            "doc.locate",
+            json!({"document":evidence["document_id"],"mention":evidence["mention_id"]}),
+        ),
+    ]
+}
+
+fn run_outlet(
+    engine: &Engine,
+    name: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, ErrorCode> {
+    crate::commands::with_test_read_budget(None, || engine.run_command(name, params))
+        .map(|reply| reply.data)
+        .map_err(|error| error.code)
+}
+
+/// 核对时间一开始就用完，超过两处就算极多。
+fn hurried<T>(run: impl FnOnce() -> T) -> T {
+    resolve::with_test_check_time(std::time::Duration::ZERO, || {
+        resolve::with_test_counting(2, 1_000, run)
+    })
+}
+
+/// 资料注销、重新解析、重抽以后，图谱还没跟上或更新失败：到时限走近路时，给与不给都和逐条核一样。
+#[test]
+fn slow_ci_ers_002_grf_001_registered_counts_never_show_removed_or_replaced_documents() {
+    let secret = "SyntheticOnly-Lane9c-Example";
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Change {
+        Nothing,
+        Deleted,
+        AllDeleted,
+        Reparsed,
+        Failed,
+        DeletedThenFailed,
+        ReparsedAndExtracted,
+    }
+    use Change::*;
+    for change in [
+        Nothing,
+        Deleted,
+        AllDeleted,
+        Reparsed,
+        Failed,
+        DeletedThenFailed,
+        ReparsedAndExtracted,
+    ] {
+        let SharedSecret { p, docs, notes, id } = shared_secret();
+        let engine = p.env.engine();
+        let shown = ok(&engine, "entity.show", json!({"id":id}));
+        let evidence = shown["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["document_id"] == docs[3])
+            .unwrap()
+            .clone();
+        let fail = || {
+            write_tx(&p.session, |tx| {
+                tx.execute(
+                    "UPDATE grf_doc_projection SET state='pending', reason='failed',
+                       pending_input=published_input WHERE document_id=?1",
+                    &[docs[0].as_str().into()],
+                )?;
+                tx.execute(
+                    "UPDATE grf_projection_state SET phase='pending', reason='failed',
+                       published_documents=published_documents-1, pending_documents=1 WHERE key='project'",
+                    &[],
+                )
+            });
+        };
+        // 只做命令本身，图谱停在变动之前。
+        let paused = |name: &str, params: serde_json::Value| {
+            crate::modules::graph::with_test_run_budget(std::time::Duration::ZERO, || {
+                crate::commands::with_test_read_budget(None, || command_ok(&engine, name, params))
+            })
+        };
+        match change {
+            Nothing => {}
+            Deleted | DeletedThenFailed => {
+                paused("note.delete", json!({"note":notes[1],"yes":true}));
+                if change == DeletedThenFailed {
+                    fail();
+                }
+            }
+            AllDeleted => {
+                for note in &notes {
+                    paused("note.delete", json!({"note":note,"yes":true}));
+                }
+            }
+            Failed => fail(),
+            Reparsed | ReparsedAndExtracted => {
+                stage_body(&p, &docs[1], 2, false, "改版后的正文，不再写口令");
+                if change == ReparsedAndExtracted {
+                    paused("extract.run", json!({}));
+                }
+            }
+        }
+        let state = ok(&engine, "entity.list", json!({}))["projection"]["state"].clone();
+        assert_eq!(state == "current", change == Nothing, "{change:?}");
+        for (name, params) in outlets(&id, &evidence) {
+            let whole = run_outlet(&engine, name, params.clone());
+            let quick = hurried(|| run_outlet(&engine, name, params.clone()));
+            let text = format!("{change:?} {name} {params}");
+            // 相连关系数另有自己的时限，没数完时如实标着，这里不比。
+            let comparable = |mut data: serde_json::Value| {
+                for item in data["items"].as_array_mut().into_iter().flatten() {
+                    for field in ["degree", "degree_incomplete", "related"] {
+                        item.as_object_mut().unwrap().remove(field);
+                    }
+                }
+                unmarked(data)
+            };
+            let same = quick.clone().map(comparable) == whole.clone().map(comparable);
+            assert!(same, "{text}\n{quick:?}\n{whole:?}");
+            if name == "entity.list" && params == json!({}) {
+                assert!(whole.is_ok(), "{text}");
+            }
+            // 原文窗口本来就给资料自己的正文；其余出口在图谱更新完之前一处也不给。
+            if change != Nothing && name != "doc.locate" && name != "entity.show" {
+                let shown = quick.as_ref().map(ToString::to_string).unwrap_or_default();
+                assert!(!shown.contains(secret), "{text}");
+            }
+            if change == Nothing && matches!(name, "entity.list" | "search.query") {
+                assert!(quick.unwrap().to_string().contains(secret), "{text}");
+            }
+        }
+    }
+}
+
+/// 按资料查登记的数也没查完时先不给，写明是哪个；不许反过来给出去，也不拖累别的实体。
+#[test]
+fn ers_002_grf_001_registered_counts_not_proven_in_time_are_left_out_and_named() {
+    let SharedSecret { p, id, .. } = shared_secret();
+    let engine = p.env.engine();
+    let shown = ok(&engine, "entity.show", json!({"id":id}));
+    for (name, params) in outlets(&id, &shown["evidence"][0]) {
+        let whole = run_outlet(&engine, name, params.clone()).unwrap();
+        let quick = resolve::with_test_proof_time(std::time::Duration::ZERO, || {
+            hurried(|| run_outlet(&engine, name, params.clone()))
+        });
+        let text = format!("{name} {params}");
+        match name {
+            "entity.show" => assert_eq!(quick, Err(ErrorCode::Conflict)),
+            "graph.neighbors" => assert_eq!(quick, Err(ErrorCode::Conflict)),
+            // 一份也认不出：明说没核完，不当成没有。
+            "search.filter" => {
+                let quick = quick.unwrap();
+                assert_eq!(quick["truncated"], true, "{text}");
+                assert!(quick["documents"].as_array().unwrap().is_empty());
+            }
+            "search.query" => {
+                let mut items = Vec::new();
+                let mut skipped = Vec::new();
+                let mut page = quick.unwrap();
+                loop {
+                    items.extend(page["items"].as_array().unwrap().clone());
+                    skipped.extend(
+                        page["skipped_entity_ids"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
+                    let cursor = page["next_cursor"].clone();
+                    if cursor.is_null() {
+                        break;
+                    }
+                    let mut params = params.clone();
+                    params["cursor"] = cursor;
+                    page = resolve::with_test_proof_time(std::time::Duration::ZERO, || {
+                        hurried(|| run_outlet(&engine, name, params))
+                    })
+                    .unwrap();
+                }
+                assert_eq!(skipped, [json!(id)], "{text}");
+                assert_eq!(items.len() + 1, whole["items"].as_array().unwrap().len());
+            }
+            _ => {
+                let quick = quick.unwrap();
+                assert_eq!(quick["skipped_entity_ids"], json!([id]), "{text}");
+                for field in ["items", "entities", "relations"] {
+                    assert!(!quick[field].to_string().contains(&id), "{text}");
+                }
+            }
+        }
+        assert!(whole.get("skipped_entity_ids").is_none());
+    }
+}
+
+/// 筛资料的续页一份也核不完时报出来，不给原地不动的游标。
+#[test]
+fn sch_002_filter_pages_never_return_the_same_cursor() {
+    let SharedSecret { p, .. } = shared_secret();
+    let engine = p.env.engine();
+    let params = json!({"entity_type":["credential"],"limit":1});
+    let first = ok(&engine, "search.filter", params.clone());
+    let mut next = params;
+    next["cursor"] = first["next_cursor"].clone();
+    assert!(next["cursor"].is_string());
+    let stuck = resolve::with_test_proof_time(std::time::Duration::ZERO, || {
+        hurried(|| run_outlet(&engine, "search.filter", next.clone()))
+    });
+    assert_eq!(stuck, Err(ErrorCode::Conflict));
+    assert!(run_outlet(&engine, "search.filter", next).is_ok());
+}
+
+/// 首页按实数排、续页来不及数：请从首页重来，不换一种次序往下接。
+#[test]
+fn ers_002_degree_order_restarts_when_a_later_page_cannot_be_counted() {
+    let SharedSecret { p, .. } = shared_secret();
+    let engine = p.env.engine();
+    let params = json!({"sort":"degree_desc","limit":2});
+    let first = ok(&engine, "entity.list", params.clone());
+    assert!(first.get("order_estimated").is_none());
+    let mut next = params;
+    next["cursor"] = first["next_cursor"].clone();
+    let late = resolve::with_test_check_time(std::time::Duration::ZERO, || {
+        run_outlet(&engine, "entity.list", next.clone())
+    });
+    assert_eq!(late, Err(ErrorCode::Conflict));
+    assert!(run_outlet(&engine, "entity.list", next).is_ok());
 }
 
 /// 按关系数排序来不及逐个数时改按估数排：写明，翻页不重不漏，每行的数仍是真的。

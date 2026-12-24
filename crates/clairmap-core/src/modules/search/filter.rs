@@ -692,8 +692,8 @@ fn document_page(
     };
     let limit = selectors.input.limit.unwrap_or(50) as usize;
     // 每页至多扫 1024 个文档；保留上次已核完的位置，即使一个命中也没有。
-    // 要核图谱证据的先从小批起：有出处极多的实体时，一大批核不完就一份也给不出。
-    let mut batch = if snapshot.is_some() { 8 } else { PAGE };
+    // 要核图谱证据的先从一份起，逐批翻倍：有出处极多的实体时，一大批核不完就一份也给不出。
+    let mut batch = if snapshot.is_some() { 1 } else { PAGE };
     let mut scanned = 0;
     while scanned < 1024 {
         let mut ids = Vec::new();
@@ -728,6 +728,10 @@ fn document_page(
             None => load(),
         };
         match result {
+            // 续页里一份也没核完：报出来，不给原地不动的游标，照着翻的程序不会一直转。
+            Err(ReadError::Budget) if !start.is_empty() && after == start => {
+                return Err(ReadError::Budget);
+            }
             Err(ReadError::Budget) => {
                 return Ok(DocumentPage {
                     items,

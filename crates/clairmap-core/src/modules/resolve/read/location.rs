@@ -225,9 +225,11 @@ pub(in crate::modules) fn entities_at_mention(
                 true,
                 &mut |supports| charge(charged_supports(supports) * 512),
                 |_, _, eligible| Ok(eligible),
-            )?
-            .is_some_and(|found| found.matched && !found.retired && found.count != 0);
-            if live {
+            )?;
+            if live.is_none() {
+                snap.skip_entity(&id);
+            }
+            if live.is_some_and(|found| found.matched && !found.retired && found.count != 0) {
                 let supports = store::live_supports_at(snap.view, &id, mention)?;
                 let (mut group, _) =
                     LocationGroup::inspect(snap, &supports, |parts| charge(128 * parts))?;

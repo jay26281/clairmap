@@ -837,6 +837,13 @@
     "projection": {
       "$ref": "#/$defs/ProjectionStatus"
     },
+    "skipped_entity_ids": {
+      "description": "出处太多、这次没核完而没计入的实体；连着它们的关系也没计入。",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "total_entities": {
       "description": "无筛选首页上，与当前发布一致的全项目活跃规范实体数。",
       "format": "uint64",

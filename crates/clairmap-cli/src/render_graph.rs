@@ -39,15 +39,21 @@ fn neighbors(data: &Value) -> Option<String> {
         };
         let _ = writeln!(
             out,
-            "  {} {}：{}（{counts}）",
+            "  {} {}：{}（{counts}{}）",
             safe_display(&node.id),
             node.entity_type.name_zh(),
             safe_display(&node.label),
+            if node.evidence_incomplete {
+                "；出处太多，没逐条核完"
+            } else {
+                ""
+            },
         );
     }
     for relation in result.edges {
         super::relation::relation_summary(&mut out, &relation);
     }
+    super::entity::write_skipped(&mut out, &result.skipped_entity_ids);
     Some(out)
 }
 
@@ -57,6 +63,7 @@ fn summary(data: &Value) -> Option<String> {
     if let Some((entities, relations)) = result.total_entities.zip(result.total_relations) {
         let _ = writeln!(out, "全项目共 {entities} 个节点、{relations} 条聚合关系。");
     }
+    super::entity::write_skipped(&mut out, &result.skipped_entity_ids);
     if let Some(missing) = result.totals_missing {
         let why = match missing {
             GraphTotalsMissing::Counting => {

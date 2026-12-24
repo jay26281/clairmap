@@ -203,6 +203,41 @@ pub(super) fn live_supports_page(
     )
 }
 
+pub(super) struct SupportDocument {
+    pub(super) document: String,
+    pub(super) first_generation: u32,
+    pub(super) last_generation: u32,
+    pub(super) count: u64,
+}
+
+/// 活跃证据分布在哪些资料里，每份是哪一代、有几处；按资料编号分页。
+pub(super) fn live_support_documents(
+    view: &Query<'_>,
+    canonical: &str,
+    after: &str,
+    limit: u32,
+) -> Result<Vec<SupportDocument>, SqlError> {
+    view.query_all(
+        "SELECT document_id,min(evidence_generation),max(evidence_generation),count(*)
+         FROM ers_entity_mention INDEXED BY ers_entity_mention_effective
+         WHERE effective_entity_id=?1 AND document_id>?2 AND deleted=0
+         GROUP BY document_id ORDER BY document_id LIMIT ?3",
+        &[canonical.into(), after.into(), i64::from(limit).into()],
+        |r| {
+            let number = |i| {
+                r.get_i64(i)
+                    .and_then(|n| u32::try_from(n).map_err(|_| SqlError::row_shape(i)))
+            };
+            Ok(SupportDocument {
+                document: r.get_text(0)?,
+                first_generation: number(1)?,
+                last_generation: number(2)?,
+                count: number(3)?.into(),
+            })
+        },
+    )
+}
+
 /// 只取一份资料里的活跃证据，同样分批。
 pub(super) fn live_supports_in(
     view: &Query<'_>,

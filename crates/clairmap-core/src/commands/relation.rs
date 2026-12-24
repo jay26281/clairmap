@@ -122,6 +122,7 @@ fn list(engine: &Engine, p: RelationListParams) -> Result<Reply<RelationList>, C
             Ok((
                 Some(RelationList {
                     items: page.items,
+                    skipped_entity_ids: snap.skipped_entities(),
                     next_cursor: None,
                     projection: snap.projection(),
                 }),

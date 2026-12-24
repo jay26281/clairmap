@@ -423,6 +423,7 @@ fn list(engine: &Engine, p: EntityListParams) -> Result<Reply<EntityList>, Comma
                     document_count,
                     items: page.items,
                     order_estimated: snap.order_estimated(),
+                    skipped_entity_ids: snap.skipped_entities(),
                     next_cursor: None,
                     projection: snap.projection(),
                 }),
@@ -1225,7 +1226,7 @@ fn read_target_with_documents<T>(
                 if previous.as_ref().is_some_and(|p| p.scope != scope) {
                     return Err(cursor_error());
                 }
-                let ((data, next), graph, complete, old_rules) = graph::with_page_budget(
+                let ((data, next), graph, complete, old_rules, skipped) = graph::with_page_budget(
                     view,
                     global_view,
                     request.list.then_some(&page_budget),
@@ -1247,12 +1248,18 @@ fn read_target_with_documents<T>(
                             snap.generation,
                             snap.projection().state == ProjectionState::Current,
                             snap.uses_old_rules(),
+                            !snap.skipped_entities().is_empty(),
                         ))
                     },
                 )
                 .map_err(read_error)?;
                 let Some(data) = data else {
-                    return Err(if complete {
+                    return Err(if skipped {
+                        CommandError::new(
+                            ErrorCode::Conflict,
+                            "出处太多，这次没核完，先不给出；稍后重试",
+                        )
+                    } else if complete {
                         CommandError::new(ErrorCode::NotFound, "没有此图谱条目")
                     } else {
                         CommandError::new(ErrorCode::Conflict, "图谱未完成，暂不能确定条目是否存在")
@@ -1359,7 +1366,10 @@ fn read_target_detail<T>(
         |snap, ids, _, _, start| {
             let (item, next) =
                 query(snap, ids, start)?.map_or((None, None), |(item, next)| (Some(item), next));
-            Ok((Some((item, snap.projection())), next))
+            // 太多、没核完的不说成“没有”，由上层写明。
+            let data = (item.is_some() || snap.skipped_entities().is_empty())
+                .then(|| (item, snap.projection()));
+            Ok((data, next))
         },
     )?;
     if let Some(mut item) = item {

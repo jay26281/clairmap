@@ -83,6 +83,7 @@
   const projection = $derived<ProjectionStatus | null>(
     (view === "relations" ? relations?.projection : entities?.projection) ?? null,
   );
+  const skippedCount = $derived((view === "relations" ? relations : entities)?.skipped_entity_ids?.length ?? 0);
   const nextCursor = $derived(view === "relations" ? relations?.next_cursor : entities?.next_cursor);
   const filtered = $derived(route.type !== undefined || route.state !== undefined || route.band !== undefined);
   /** 实体的档位筛选交给核心（`entity list --band`，游标与档位绑定）；核心没有这个参数时不出现。 */
@@ -782,6 +783,9 @@
     {#if view === "entities" && entities?.order_estimated}
       <div class="muted small">{t("entities.sort.estimated")}</div>
     {/if}
+    {#if skippedCount > 0}
+      <div class="muted small">{t("entities.skipped", { count: skippedCount })}</div>
+    {/if}
     <div class="chip-row wrap list-chips" role="group" aria-label={t("graph.filter.state")}>
       <button type="button" class="chip" class:on={!route.state} title={t("graph.filter.state.default")} onclick={() => setRoute({ state: undefined, selected: undefined }, false)}>{t("graph.filter.state.default")}</button>
       {#each STATES as state (state)}
@@ -1004,9 +1008,9 @@
           <div class="section-title">{t("graph.detail.attributes")}</div>
           <dl class="facts">
             <dt>{t("graph.detail.from")}</dt>
-            <dd>{@render entityRef(summary.from.id, summary.from.type, summary.from.label)}</dd>
+            <dd>{@render entityRef(summary.from.id, summary.from.type, summary.from.label)}{#if summary.from.evidence_incomplete}<span class="muted small">{t("graph.endpoint.incomplete")}</span>{/if}</dd>
             <dt>{t("graph.detail.to")}</dt>
-            <dd>{@render entityRef(summary.to.id, summary.to.type, summary.to.label)}</dd>
+            <dd>{@render entityRef(summary.to.id, summary.to.type, summary.to.label)}{#if summary.to.evidence_incomplete}<span class="muted small">{t("graph.endpoint.incomplete")}</span>{/if}</dd>
             {#each relation.attributes as attribute (attribute.name)}
               <dt><SafeText value={attribute.name} /></dt>
               <dd><SafeText value={attribute.value} mode="content" /></dd>

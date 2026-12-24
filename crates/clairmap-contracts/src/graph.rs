@@ -54,6 +54,9 @@ pub struct GraphNeighborsParams {
 pub struct GraphNeighbors {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<RelationSummary>,
+    /// 出处太多、这次没核完的邻居；连着它们的边先没给出。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_entity_ids: Vec<String>,
     /// 节点上限是否挡住了深度范围内仍可达的节点。
     pub truncated: bool,
     pub projection: ProjectionStatus,
@@ -76,6 +79,9 @@ pub struct GraphNode {
     /// 相连的边太多，时限内没数完；此时 `degree` 与 `remaining_neighbors` 都是“至少”。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub counts_incomplete: bool,
+    /// 出处太多，时限内没逐条核完；它的资料都逐份查过仍在。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub evidence_incomplete: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -110,6 +116,9 @@ pub struct GraphSummary {
     /// 无筛选首页上没有全项目总数的原因；不给旧数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totals_missing: Option<GraphTotalsMissing>,
+    /// 出处太多、这次没核完而没计入的实体；连着它们的关系也没计入。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_entity_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub projection: ProjectionStatus,

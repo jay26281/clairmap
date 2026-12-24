@@ -1348,6 +1348,7 @@ fn render_locate(value: &serde_json::Value) -> Option<String> {
         let _ = writeln!(out, "  {where_}");
         render_locate_window(&mut out, window)?;
     }
+    super::entity::write_skipped(&mut out, &data.skipped_entity_ids);
     for mention in &data.mentions {
         let _ = write!(out, "提及 {}", safe_display(&mention.mention_id));
         if let Some(source) = mention.source {
