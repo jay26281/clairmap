@@ -720,7 +720,7 @@ fn ing_001_rsk_005_a_table_too_large_for_the_graph_is_told_and_reverts() {
     let analyzed = run(&["finding", "run", "--all"]);
     assert_eq!(analyzed["caught_up"], false);
     held(&analyzed, 2);
-    let show = format!("按多少行拆，见 clairmap doc show {document} --project {id}");
+    let show = format!("能不能拆、按多少行拆，见 clairmap doc show {document} --project {id}");
     let shown = sandbox
         .run(&["doc", "show", &document, "--project", &id])
         .success()

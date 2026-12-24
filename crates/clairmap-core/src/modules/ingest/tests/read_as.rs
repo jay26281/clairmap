@@ -699,4 +699,11 @@ fn ing_001_rsk_005_the_unpublished_hint_follows_the_reason() {
             "只影响自己，看失败项"
         );
     }
+
+    // 选了表格，生效的却还是文本那一代（表格没解析成）：改回去也放不下，不劝。
+    crate::modules::graph::stage_paragraphs(session, &document, 1, false, &["正文"]);
+    let text = hint("budget_exceeded", Some("x"), TaskState::Done).expect("以前发布过");
+    assert_eq!((text.total, text.tables), (1, 0));
+    assert!(text.documents[0].command.is_none() && !text.unsettled());
+    assert!(hint("budget_exceeded", None, TaskState::Done).is_none());
 }

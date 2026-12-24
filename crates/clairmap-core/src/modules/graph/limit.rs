@@ -87,7 +87,12 @@ fn split_table(view: &Query<'_>, document: &str) -> Result<Option<SplitTable>, S
     let Some(head) = parse::current_ir(view, document)? else {
         return Ok(None);
     };
-    let extracted = extract::graph_input(view, document, head.generation)?.latest_done;
+    let input = extract::graph_input(view, document, head.generation)?;
+    let extracted = input.latest_done;
+    // 没读完整或抽取被截断的，只看得到前面的部分，后面可能更密。
+    let estimated = !extracted
+        || input.truncated
+        || parse::read_as::current(view, document)?.is_some_and(|reading| reading.partial);
     let mentions = if extracted {
         extract::mention_count(view, document)?
     } else {
@@ -118,14 +123,14 @@ fn split_table(view: &Query<'_>, document: &str) -> Result<Option<SplitTable>, S
         Some(0) => None,
         // 每张表单独都放得下，合在一份里才超过。
         None => Some(SplitTable {
-            estimated: !extracted,
+            estimated,
             ..cells_only()
         }),
         Some(rows) => Some(SplitTable {
             cells: MAX_CELLS,
             columns: Some(shape.columns),
             rows: Some(round_down(rows)),
-            estimated: !extracted,
+            estimated,
         }),
     })
 }
@@ -268,19 +273,7 @@ mod tests {
     use clairmap_contracts::extract_cmd::ExtractTrigger;
     use clairmap_contracts::ir::BlockKind;
 
-    /// 抽取并真的发布一次；回（图谱拒收了没有，按大小判断的结论）。
-    fn publish(paragraphs: &[&str]) -> (bool, Option<OverLimit>) {
-        let project = TestProject::new();
-        let reply = project
-            .env
-            .engine()
-            .run_command(
-                "note.add",
-                serde_json::json!({"text": "虚构的大表", "no_parse": true}),
-            )
-            .expect("登记资料");
-        let doc = reply.data["document_id"].as_str().expect("文档 ID");
-        stage_paragraphs(&project.session, doc, 1, false, paragraphs);
+    fn extract_all(project: &TestProject) {
         let summary = run_extract_committing(
             &project.session,
             &project.runtime.global,
@@ -299,6 +292,22 @@ mod tests {
         )
         .expect("抽取");
         assert_eq!((summary.failed, summary.truncated), (0, 0));
+    }
+
+    /// 抽取并真的发布一次；回（图谱拒收了没有，按大小判断的结论）。
+    fn publish(paragraphs: &[&str]) -> (bool, Option<OverLimit>) {
+        let project = TestProject::new();
+        let reply = project
+            .env
+            .engine()
+            .run_command(
+                "note.add",
+                serde_json::json!({"text": "虚构的大表", "no_parse": true}),
+            )
+            .expect("登记资料");
+        let doc = reply.data["document_id"].as_str().expect("文档 ID");
+        stage_paragraphs(&project.session, doc, 1, false, paragraphs);
+        extract_all(&project);
         // 要验的是大小，不是机器快慢。
         super::super::maintenance::with_test_run_budget(
             std::time::Duration::from_secs(3_600),
@@ -333,6 +342,11 @@ mod tests {
 
     /// 登记一份表：`rows` 是每行有内容的列号，第一行是表头。
     fn staged_table(rows: &[Vec<u32>]) -> (TestProject, String) {
+        staged_partial(rows, false)
+    }
+
+    /// 同上；`truncated` 为真时后面没有读完。
+    fn staged_partial(rows: &[Vec<u32>], truncated: bool) -> (TestProject, String) {
         let project = TestProject::new();
         let reply = project
             .env
@@ -368,7 +382,7 @@ mod tests {
                 )
             }));
         }
-        stage_model_blocks(&project.session, &doc, 1, false, &blocks);
+        stage_model_blocks(&project.session, &doc, 1, truncated, &blocks);
         (project, doc)
     }
 
@@ -475,6 +489,23 @@ mod tests {
                     })
                     .expect("读");
             }
+        }
+    }
+
+    // REQ: ING-001（D201：没读完整的表只看得到前面的部分，行数标成估算）
+    #[test]
+    fn ing_001_split_rows_of_a_partly_read_table_are_estimates() {
+        for truncated in [false, true] {
+            let (project, doc) = staged_partial(&vec![(0..10).collect(); 2_000], truncated);
+            extract_all(&project);
+            let split = project
+                .session
+                .db
+                .read(|view| split_table(view, &doc))
+                .expect("读")
+                .expect("放不下");
+            assert_eq!(split.estimated, truncated);
+            assert_eq!(split.message().contains("没读到的部分可能更密"), truncated);
         }
     }
 

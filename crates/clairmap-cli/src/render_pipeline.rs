@@ -74,7 +74,7 @@ pub(super) fn unpublished(out: &mut String, hint: Option<&UnpublishedHint>) {
         {
             let _ = writeln!(
                 out,
-                "    按多少行拆，见 clairmap doc show {} --project {}",
+                "    能不能拆、按多少行拆，见 clairmap doc show {} --project {}",
                 safe_display(&item.document_id),
                 safe_display(project)
             );

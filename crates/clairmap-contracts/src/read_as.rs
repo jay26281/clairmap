@@ -49,7 +49,7 @@ pub struct SplitTable {
     /// 按内容最密的一段算，每份大约多少行以内（不含表头）；还没读完时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<u64>,
-    /// 还没抽取完，行数或格数只按单元格算，抽取完可能要再少一些；算准了的省略。
+    /// 只是估算：还没抽取完（只按单元格算），或没读完整、抽取被截断（没读到的部分可能更密），到时可能要再少一些；算准了的省略。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub estimated: bool,
 }
@@ -68,7 +68,7 @@ impl SplitTable {
             ),
         };
         if self.estimated {
-            out.push_str("；内容还没抽取完，到时可能要再少一些");
+            out.push_str("；内容还没读完或抽取完，没读到的部分可能更密，到时可能要再少一些");
         }
         out
     }

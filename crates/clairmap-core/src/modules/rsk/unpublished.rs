@@ -10,7 +10,7 @@ use crate::{
         db::{Query, SqlError, has_migration},
         jobs,
     },
-    modules::{graph, ingest},
+    modules::{graph, ingest, parse},
 };
 
 /// 没有这样的资料时为空。用户指定按表格读而放不下的都算，别的只在以前发布过（会连累别人）时算。
@@ -25,8 +25,11 @@ pub(crate) fn hint(view: &Query<'_>, project: &str) -> Result<Option<Unpublished
     let mut rows = Vec::new();
     for mut row in failed {
         let reprocessing = reprocessing.contains(&row.document);
-        // 不是因为太大的失败，改回读法没有用，不劝。
-        let table = chosen.contains(&row.document) && row.oversized(view)?;
+        // 不是因为太大的失败，改回读法没有用，不劝；选了表格而生效的仍是文本那一代（表格没解析成）的也一样。
+        let table = chosen.contains(&row.document)
+            && row.oversized(view)?
+            && parse::read_as::current(view, &row.document)?
+                .is_none_or(|reading| reading.is_table());
         if !row.published && !table {
             continue;
         }
