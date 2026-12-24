@@ -232,7 +232,7 @@ describe("#303 别处改了状态，焦点回来、重新可见时重读", () =>
     expect(source).toMatch(/<svelte:document onvisibilitychange=\{onVisibility\} \/>/);
     const visible = source.slice(source.indexOf("function onVisibility"));
     expect(visible.slice(0, visible.indexOf("\n  }\n"))).toMatch(/document\.visibilityState === "visible"[\s\S]*refreshOnReturn\(\)/);
-    const fn = source.slice(source.indexOf("async function refreshOnReturn"), source.indexOf("function onAway"));
+    const fn = source.slice(source.indexOf("function refreshOnReturn"), source.indexOf("function onAway"));
     expect(fn).toMatch(/readList\(pageCursor, false\)/);
     expect(fn).toMatch(/loadStats\(\)/);
     expect(fn).toMatch(/readDetail\(selected, false\)/);

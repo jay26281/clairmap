@@ -448,13 +448,20 @@
   let away = false;
   let rereading = false;
   let rereadAgain = false;
-  async function refreshOnReturn(): Promise<void> {
+  function refreshOnReturn(): void {
+    const left = away;
+    away = false;
+    // 同一次切回的第二个事件（拿回焦点与重新可见）：已经在重读，不再补
+    if (!rereading || left) {
+      void reread();
+    }
+  }
+  /** 重读一轮；正在重读时记下来，等它回来后再读一轮，此刻之前的改动不会漏。 */
+  async function reread(): Promise<void> {
     if (rereading) {
-      rereadAgain ||= away;
-      away = false;
+      rereadAgain = true;
       return;
     }
-    away = false;
     rereading = true;
     try {
       do {
@@ -487,7 +494,7 @@
   }
   function onVisibility(): void {
     if (document.visibilityState === "visible") {
-      void refreshOnReturn();
+      refreshOnReturn();
     } else {
       onAway();
     }
