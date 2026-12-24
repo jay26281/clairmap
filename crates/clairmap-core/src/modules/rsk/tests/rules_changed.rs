@@ -1071,3 +1071,141 @@ fn grf_008_little_pii_and_removed_contributors_do_not_hold_the_prompt() {
     remove(&docs[1].0);
     assert_quiet(&engine);
 }
+
+#[test]
+fn grf_008_project_pii_blocked_by_an_unrelated_document_waits_upstream() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    let docs = stage_split_pii(&engine, &session);
+    let unrelated = stage_quiet_document(&engine, &session, 1);
+    pipeline(&engine, json!({"segment":["extract","graph"]}));
+    command(&engine, "finding.run", json!({"all":true}));
+    assert_eq!(project_pii(&session).len(), 1);
+
+    // 重算后不再够大量，旧的项目级发现要撤下；不相干的一份却一直等上游。
+    stage_texts(&session, &docs[0].0, 2, &docs[0].1[..5]);
+    pipeline(&engine, json!({"segment":["extract","graph"]}));
+    computed_by_old_rules(&session);
+    block_upstream(&engine, &session, &unrelated, 2);
+    let run = command(&engine, "finding.run", json!({"all":true}));
+    assert_eq!(project_rules(&session).as_deref(), Some("old"));
+    assert_eq!(project_pii(&session).len(), 1, "还有资料没算，不判消失");
+    // 现在没有命令能让复核往前走：写等上游，不写“接着做”，也不写已追平。
+    for shown in [run.clone(), coverage(&engine)] {
+        assert_eq!(shown["waiting_upstream"], 1, "{shown}");
+        assert!(shown.get("rules_changed").is_none(), "{shown}");
+    }
+    assert_eq!(run["caught_up"], false);
+    assert_eq!(
+        risk_row(&engine)["waiting"],
+        json!([{"condition":"upstream_publication","count":1}])
+    );
+
+    command(
+        &engine,
+        "pipeline.retry",
+        json!({"segment":"graph","all":true}),
+    );
+    pipeline(&engine, json!({}));
+    assert_quiet(&engine);
+    assert!(project_pii(&session).is_empty());
+    assert_eq!(recorded(&session), [project_rules(&session)].into());
+}
+
+#[test]
+fn grf_008_a_real_failure_inside_a_batch_keeps_only_its_own_old_record() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    let broken = stage_risk_document(&engine, &session, 4);
+    for n in 5..8 {
+        stage_risk_document(&engine, &session, n);
+    }
+    stage_quiet_document(&engine, &session, 1);
+    command(&engine, "finding.run", json!({"all":true}));
+    let rows = command(&engine, "finding.list", json!({"doc":broken}));
+    let id = rows["items"][0]["id"].as_str().unwrap().to_owned();
+    command(
+        &engine,
+        "finding.decide",
+        json!({"id":[id],"as":"fixed","reason":"access_restricted"}),
+    );
+    let expected = stored(&session);
+    let current = recorded(&session);
+    let envelope = session
+        .db
+        .read(|view| {
+            view.query_row(
+                "SELECT envelope FROM rsk_decision WHERE finding_id=?1",
+                &[id.as_str().into()],
+                |row| row.get_text(0),
+            )
+        })
+        .unwrap();
+    let set_envelope = |value: &str| {
+        session
+            .db
+            .write(OpSpec::new(AuditAction::RiskAnalyze, session.via), |tx| {
+                tx.execute(
+                    "UPDATE rsk_decision SET envelope=?2 WHERE finding_id=?1",
+                    &[id.as_str().into(), value.into()],
+                )
+            })
+            .unwrap();
+    };
+
+    // 处置的签名坏了，这一份真的算不成；五份在同一批里。
+    let mut invalid: Value = serde_json::from_str(&envelope).unwrap();
+    invalid["signature"] = json!("invalid");
+    set_envelope(&invalid.to_string());
+    computed_by_old_rules(&session);
+    command(&interrupted(&env), "finding.run", json!({"all":true}));
+    pipeline(&engine, json!({"segment":["risk"]}));
+    let failures = command(&engine, "pipeline.failures", json!({"segment":"risk"}));
+    assert_eq!(failures["items"].as_array().unwrap().len(), 1);
+    assert_eq!(failures["items"][0]["document_id"], broken);
+    assert_eq!(failures["items"][0]["reason"], "integrity");
+    let old = session
+        .db
+        .read(|view| {
+            view.query_all(
+                "SELECT document_id FROM rsk_doc_profile WHERE rules_fingerprint='old'",
+                &[],
+                |row| row.get_text(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(old, [broken], "失败的仍是旧记录，同批其余的记新");
+    let shown = command(&engine, "finding.stats", json!({}))["coverage"].clone();
+    assert_eq!(shown["failed"], 1);
+    assert_eq!(shown["risk"], "pending");
+    assert!(shown.get("rules_changed").is_none(), "{shown}");
+
+    set_envelope(&envelope);
+    command(&engine, "finding.run", json!({"retry_failed":true}));
+    assert_quiet(&engine);
+    assert_eq!(recorded(&session), current);
+    assert_eq!(stored(&session), expected);
+}
+
+/// 资料的胜出提及很长，逐份翻过去才读得到规则记录；状态每几秒查一次，只能走索引。
+#[test]
+fn grf_008_nfr_002_rule_records_are_read_from_the_index_alone() {
+    let env = Env::new();
+    let engine = env.engine();
+    let session = session(&engine);
+    let plans = session.db.read(store::rules_query_plans).unwrap();
+    let profile: Vec<_> = plans
+        .iter()
+        .filter(|plan| plan.contains("rsk_doc_profile") || plan.contains(" p "))
+        .collect();
+    assert_eq!(profile.len(), 4, "{plans:?}");
+    for plan in profile {
+        assert!(
+            plan.contains("USING COVERING INDEX rsk_doc_profile_rules"),
+            "{plan}"
+        );
+        assert!(plan.starts_with("SEARCH"), "{plan}");
+    }
+}

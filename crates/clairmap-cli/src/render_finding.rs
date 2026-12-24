@@ -74,7 +74,7 @@ pub(super) fn rules_changed(out: &mut String, documents: u64, recalculating: boo
     }
 }
 
-/// 风险分析失败的资料与规则变化分开写：再跑全部重算不会重试它们。
+/// 风险分析失败的资料与规则变化分开写：规则没再变时，再跑全部重算不会重试它们；又变了就随全部重算一起算。
 pub(super) fn failures(out: &mut String, count: u64) {
     let _ = write!(
         out,

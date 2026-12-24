@@ -685,6 +685,19 @@ pub(super) fn profile_indexed(view: &Query<'_>, doc: &str) -> Result<bool, SqlEr
     )? != 0)
 }
 
+/// 分三段按索引查：都是现在这一版时，三段都是空的，不用逐份翻资料。
+const DOCUMENTS_BY_OTHER_RULES: &str =
+    "SELECT document_id FROM rsk_doc_profile WHERE indexed=1 AND rules_fingerprint IS NULL
+     UNION ALL SELECT document_id FROM rsk_doc_profile WHERE indexed=1 AND rules_fingerprint<?1
+     UNION ALL SELECT document_id FROM rsk_doc_profile WHERE indexed=1 AND rules_fingerprint>?1";
+
+/// 贡献个人信息的资料都按这一版算过。逐份按索引核对，不读资料的长字段。
+const PII_BY_THESE_RULES: &str =
+    "SELECT EXISTS(SELECT 1 FROM rsk_input_scope WHERE scope_key='project_pii')
+        AND NOT EXISTS(SELECT 1 FROM rsk_input_scope s WHERE s.scope_key='project_pii'
+          AND NOT EXISTS(SELECT 1 FROM rsk_doc_profile p
+            WHERE p.indexed=1 AND p.rules_fingerprint=?1 AND p.document_id=s.document_id))";
+
 /// 分析过的资料里，现在的结果不是按这一版规则算的。
 pub(super) fn documents_by_other_rules(
     view: &Query<'_>,
@@ -695,12 +708,9 @@ pub(super) fn documents_by_other_rules(
         return Ok(indexed_profiles(view)?.into_iter().collect());
     }
     let mut documents: BTreeSet<_> = view
-        .query_all(
-            "SELECT document_id FROM rsk_doc_profile
-             WHERE indexed=1 AND rules_fingerprint IS NOT ?1",
-            &[fingerprint.into()],
-            |r| r.get_text(0),
-        )?
+        .query_all(DOCUMENTS_BY_OTHER_RULES, &[fingerprint.into()], |r| {
+            r.get_text(0)
+        })?
         .into_iter()
         .collect();
     // 大量个人信息没按这一版算过，又没有排着的复核时，要由贡献它的资料带着重算。
@@ -729,13 +739,7 @@ pub(super) fn project_pii_by_other_rules(
     {
         return Ok(false);
     }
-    Ok(view.query_i64(
-        "SELECT EXISTS(SELECT 1 FROM rsk_input_scope WHERE scope_key='project_pii')
-            AND NOT EXISTS(SELECT 1 FROM rsk_input_scope s
-              JOIN rsk_doc_profile p ON p.document_id=s.document_id
-              WHERE s.scope_key='project_pii' AND p.rules_fingerprint IS NOT ?1)",
-        &[fingerprint.into()],
-    )? != 0)
+    Ok(view.query_i64(PII_BY_THESE_RULES, &[fingerprint.into()])? != 0)
 }
 
 /// 大量个人信息刚按这一版规则算完。还有资料没按这一版算时不记，留给最后一份。
@@ -1346,4 +1350,17 @@ pub(super) fn append_decisions(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn rules_query_plans(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+    let mut plans = Vec::new();
+    for sql in [DOCUMENTS_BY_OTHER_RULES, PII_BY_THESE_RULES] {
+        plans.extend(view.query_all(
+            &format!("EXPLAIN QUERY PLAN {sql}"),
+            &["fingerprint".into()],
+            |row| row.get_text(3),
+        )?);
+    }
+    Ok(plans)
 }

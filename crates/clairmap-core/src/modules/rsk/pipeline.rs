@@ -73,7 +73,10 @@ impl OtherRules {
             .queued
             .iter()
             .any(|doc| !work.waiting_documents.contains(doc))
-            || (self.project && work.pii.waiting.is_empty());
+            // 剩下的资料都在等上游时复核也只能等，算作等上游：现在没有命令能让它往前走。
+            || (self.project
+                && work.pii.waiting.is_empty()
+                && (work.pii.ready || work.ready_documents != 0));
         (self.unplanned != 0 || recalculating).then_some(RiskRulesChanged {
             recalculating: self.unplanned == 0,
             documents: self.unplanned,

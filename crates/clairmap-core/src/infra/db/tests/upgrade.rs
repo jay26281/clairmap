@@ -4419,7 +4419,7 @@ fn nfr_006_upgrade_from_risk_document_rules_keeps_project_data() {
     run_point("risk_document_rules");
 }
 
-/// 升级只加列：旧结果留着，每份资料按哪版规则算的留空，等用户启动重算。
+/// 升级只加列和索引：旧结果留着，每份资料按哪版规则算的留空，等用户启动重算。
 #[test]
 fn nfr_006_grf_008_risk_v8_results_upgrade_without_a_rule_record() {
     let env = Env::new();
