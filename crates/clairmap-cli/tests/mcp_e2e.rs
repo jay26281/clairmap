@@ -462,35 +462,29 @@ fn ers_005_mcp_relation_read_carries_reassigned_entity_notice() {
     client.finish();
 }
 
-/// 资料注销以后，图谱重算之前，MCP 的各个读取都不再给出它的内容。
+/// 资料注销以后，MCP 的各个读取都不再给出它的内容。它们调的就是命令行那几条命令，图谱没跟上时的各种情形在核心里测。
 // REQ: MCP-005, ERS-002
 #[test]
-fn mcp_005_deleted_document_is_not_readable_before_graph_catches_up() {
+fn mcp_005_ers_002_deleted_document_is_not_readable() {
     let sandbox = Sandbox::new("mcp-deleted-document");
     let (project, _) = setup(&sandbox);
     enable(&sandbox);
     let secret = "SyntheticOnly-Mcp-Deleted";
-    fs::write(
-        sandbox.src().join("access.txt"),
-        format!("节点 198.51.100.41 端口 8443/tcp\npassword = {secret}\n"),
-    )
-    .expect("写虚构资料");
-    let source = sandbox.src().join("access.txt");
-    sandbox
-        .run(&[
-            "import",
-            source.to_str().unwrap(),
-            "--until",
-            "index",
-            "--json",
-        ])
-        .success();
-    let listed = sandbox.run(&["doc", "list", "--json"]).data();
-    let document = listed["documents"][0]["id"]
-        .as_str()
-        .or_else(|| listed["documents"][0]["document_id"].as_str())
-        .expect("资料编号")
-        .to_owned();
+    let text = format!("节点 198.51.100.41 端口 8443/tcp\npassword = {secret}");
+    let engine = sandbox.engine();
+    let note = engine
+        .run_command(
+            "note.add",
+            json!({"project":project,"text":text,"no_parse":true}),
+        )
+        .expect("记笔记")
+        .data;
+    clairmap_core::test_support::stage_graph_fixture_note(
+        &engine,
+        note["document_id"].as_str().unwrap(),
+        &text,
+    );
+    sandbox.json_data(&["pipeline", "run", "--project", &project]);
     let mut client = Client::start(&sandbox, PROFILE, false);
     client.handshake();
     let reads = |client: &mut Client| {
@@ -504,10 +498,14 @@ fn mcp_005_deleted_document_is_not_readable_before_graph_catches_up() {
             .collect::<Vec<_>>()
     };
     let before = reads(&mut client);
-    assert!(before[0].contains(secret) && before[3].contains(secret));
-    sandbox
-        .run(&["doc", "delete", &document, "--yes", "--json"])
-        .success();
+    assert!(before[0].contains(secret), "{}", before[0]);
+    assert!(before[3].contains(secret), "{}", before[3]);
+    engine
+        .run_command(
+            "note.delete",
+            json!({"project":project,"note":note["note_id"],"yes":true}),
+        )
+        .expect("撤掉笔记");
     for text in reads(&mut client) {
         assert!(!text.contains(secret));
     }

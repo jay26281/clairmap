@@ -986,12 +986,16 @@ fn assert_merged_account_waits_for_support(extracted: bool, failed: bool) {
     assert_eq!(result["waiting_upstream"], 1);
     assert!(stored() == before, "等待时必须保留发现、严重度和证据引用");
     if failed {
-        let retry = command(
-            &engine,
-            "pipeline.retry",
-            json!({"segment":"graph","all":true}),
-        );
-        assert_eq!(retry["requeued"], 1);
+        // 超限的重来还是超，全部重试不带它；点名的照办。
+        for (params, requeued) in [
+            (json!({"segment":"graph","all":true}), 0),
+            (json!({"segment":"graph","reason":["budget_exceeded"]}), 1),
+        ] {
+            assert_eq!(
+                command(&engine, "pipeline.retry", params)["requeued"],
+                requeued
+            );
+        }
     }
     pipeline(&["extract", "graph"]);
     assert_eq!(
@@ -1979,7 +1983,7 @@ fn plt_019_grf_008_shared_credential_waits_for_related_publication() {
             command(
                 &engine,
                 "pipeline.retry",
-                json!({"segment":"graph","all":true})
+                json!({"segment":"graph","reason":["budget_exceeded"]})
             )["requeued"],
             1
         );
@@ -2199,6 +2203,9 @@ fn plt_019_grf_008_documents_sharing_a_hot_value_wait_for_each_other_not_the_res
     assert_eq!(waiting(), hot, "排在前面的热门资料不挡住别的资料");
     assert_eq!(batch(2, true), 0);
     assert_eq!(waiting(), hot, "图谱还在发布时先攒着");
+    let coverage = command(&engine, "finding.list", json!({}))["coverage"].clone();
+    assert_eq!(coverage["risk"], "pending", "还没算的热门资料要看得出来");
+    assert_eq!(coverage["pending_documents"], 2);
     assert_eq!(batch(1, false), 2, "发布完合成一批，不逐份重算");
     assert!(waiting().is_empty());
     assert_findings_match_full_run(&engine);
