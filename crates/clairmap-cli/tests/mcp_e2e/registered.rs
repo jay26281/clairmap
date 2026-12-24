@@ -44,7 +44,7 @@ fn mcp_005_held_reading_changes_give_ids_and_counts_but_no_names() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["entity_type"] == "person")
+        .find(|item| item["type"] == "person")
         .unwrap()["id"]
         .as_str()
         .unwrap();
