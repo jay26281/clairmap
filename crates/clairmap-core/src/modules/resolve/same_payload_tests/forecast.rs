@@ -1248,7 +1248,7 @@ fn agreed(shown: crate::commands::Confirmation) -> Value {
 }
 
 /// 几份资料各写一处同一个人，都登记并合成一个；返回合成后的编号与各处提及。
-fn one_on_each(documents: usize) -> (World, String, Vec<String>) {
+fn one_on_each(documents: usize, table: bool) -> (World, String, Vec<String>) {
     let mut world = World::empty(Rng(1), EntityType::Person);
     for n in 0..documents {
         let line = |beside: String| Line {
@@ -1260,7 +1260,7 @@ fn one_on_each(documents: usize) -> (World, String, Vec<String>) {
         world.import(
             n,
             vec![line(format!("1380013{n}000")), line(String::new())],
-            true,
+            table,
         );
     }
     world.publish();
@@ -1319,7 +1319,7 @@ fn listed_while_the_graph_is_behind(world: &mut World, whole: &str, disturb: imp
 
 #[test]
 fn ext_010_nte_003_a_deleted_document_does_not_hold_a_person() {
-    let (mut world, whole, _) = one_on_each(2);
+    let (mut world, whole, _) = one_on_each(2, true);
     listed_while_the_graph_is_behind(&mut world, &whole, |world| {
         ok(
             &world.engine,
@@ -1331,7 +1331,7 @@ fn ext_010_nte_003_a_deleted_document_does_not_hold_a_person() {
 
 #[test]
 fn ext_010_nte_003_an_edited_note_does_not_hold_a_person() {
-    let (mut world, one, _) = one_on_each(1);
+    let (mut world, one, _) = one_on_each(1, true);
     let note = ok(
         &world.engine,
         "note.add",
@@ -1377,9 +1377,9 @@ fn ext_010_nte_003_an_edited_note_does_not_hold_a_person() {
 
 #[test]
 fn ext_010_nte_003_a_reextracted_document_does_not_hold_a_person() {
-    let (mut world, whole, _) = one_on_each(2);
+    let (mut world, whole, _) = one_on_each(2, false);
     listed_while_the_graph_is_behind(&mut world, &whole, |world| {
-        // 词典里去掉这个名字，只重抽第二份。
+        // 纯文本里的名字只有词典认得。词典里去掉这个名字，只重抽第二份。
         let path = world.project.env.root().join("names.dict.toml");
         let kept = std::fs::read_to_string(&path)
             .unwrap()
@@ -1403,7 +1403,7 @@ fn ext_010_nte_003_a_reextracted_document_does_not_hold_a_person() {
 /// 排着重做的时候不许把只靠它的一方拆出来：拆出来的人做完就没了，谁也没看过他会失效。
 #[test]
 fn ext_010_ers_005_no_split_that_the_queued_reparse_would_lose() {
-    let (mut world, whole, mentions) = one_on_each(3);
+    let (mut world, whole, mentions) = one_on_each(3, true);
     let list = held(&world, json!({}));
     assert_eq!(list["items"][0]["entities"][0]["impact"], "partial");
     assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
@@ -1429,7 +1429,7 @@ fn ext_010_ers_005_no_split_that_the_queued_reparse_would_lose() {
 /// 名单说“还在”是因为另一份资料撑着；做完之前要注销那一份，确认框里先写明他会失效。
 #[test]
 fn ext_010_nte_003_deleting_the_last_other_document_names_who_will_be_lost() {
-    let (world, whole, _) = one_on_each(2);
+    let (world, whole, _) = one_on_each(2, true);
     let ask = || {
         crate::commands::confirmation(
             &world.engine,
