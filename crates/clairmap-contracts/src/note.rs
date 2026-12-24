@@ -139,6 +139,40 @@ pub struct NoteVersionInfo {
     pub state: NoteVersionState,
 }
 
+/// 一条笔记的某个版本是从哪里、什么时候记下的。只取自这个版本自己的那条出处，不拿同一份资料的别的出处代替；
+/// 那条出处已经撤下（版本被替代、笔记已删）时，引用它的字段整个省略。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoteOrigin {
+    /// 记下这个版本的批次。
+    pub batch_id: String,
+    /// 来源（untrusted），规则同 `ProvenanceEntry.source`；没有填时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-untrusted" = true))]
+    pub source: Option<String>,
+    /// `source` 是自动取得的，不是用户填写的；为 `false` 时不输出。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source_auto: bool,
+    /// 记下这个版本的时间（RFC 3339，UTC），与同一条出处的 `imported_at` 相同。
+    pub recorded_at: String,
+    /// 是这条笔记的第几版，从 1 起。
+    #[schemars(range(min = 1))]
+    pub version: u64,
+    /// 这条笔记共有几版。
+    #[schemars(range(min = 1))]
+    pub versions: u64,
+}
+
+// 来源是用户写的自由文本，不进调试输出（LOG-004）。
+impl std::fmt::Debug for NoteOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NoteOrigin")
+            .field("batch_id", &self.batch_id)
+            .field("version", &self.version)
+            .field("versions", &self.versions)
+            .finish_non_exhaustive()
+    }
+}
+
 /// `note history` 的一页结果，按新到旧排列。
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -201,6 +235,9 @@ pub struct NoteEditResult {
     pub document_id: String,
     pub content_sha256: String,
     pub unchanged: bool,
+    /// 当前版本的来源、时间与第几版，取自它自己的出处；那条出处不在时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<NoteOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parse: Option<ParseSummary>,
 }
@@ -224,6 +261,9 @@ pub struct NoteDeleteParams {
 pub struct NoteDeleteResult {
     #[serde(flatten)]
     pub result: crate::ingest::DeleteResult,
+    /// 被注销的这条笔记在注销前的当前版本的来源、时间与第几版，取自它自己的出处；那条出处不在时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<NoteOrigin>,
 }
 
 /// 本文件登记的契约（ARC-006）。新增对外类型时在这里加一行，再运行 `cargo xtask schema`。

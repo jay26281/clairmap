@@ -1364,6 +1364,14 @@ fn doc_show(engine: &Engine, params: DocShowDisplayParams) -> Result<DocumentDet
         if let Some(entry) = &mut detail.first_provenance {
             mask_provenance(entry);
         }
+        for origin in detail
+            .notes
+            .iter_mut()
+            .flatten()
+            .filter_map(|note| note.origin.as_mut())
+        {
+            project_source(&mut origin.source, origin.source_auto);
+        }
         if let Some(location) = &mut detail.location {
             mask_text(&mut location.member_name);
             for container in &mut location.containers {

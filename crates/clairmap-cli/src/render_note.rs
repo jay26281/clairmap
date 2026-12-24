@@ -3,7 +3,8 @@
 use std::fmt::Write;
 
 use clairmap_contracts::note::{
-    NoteDeleteResult, NoteEditResult, NoteHistory, NoteVersion, NoteVersionInfo, NoteVersionState,
+    NoteDeleteResult, NoteEditResult, NoteHistory, NoteOrigin, NoteVersion, NoteVersionInfo,
+    NoteVersionState,
 };
 use clairmap_core::text::{safe_display, safe_display_content};
 use serde_json::Value;
@@ -14,9 +15,24 @@ pub(super) const RENDERERS: &[(&str, super::Renderer)] = &[
     ("note.edit", render_edit),
     ("note.delete", |data| {
         let result: NoteDeleteResult = serde_json::from_value(data.clone()).ok()?;
-        Some(super::doc::render_deletion(result.result))
+        let mut text = super::doc::render_deletion(result.result);
+        if let Some(origin) = &result.origin {
+            let _ = writeln!(text, "  {}", origin_line(origin));
+        }
+        Some(text)
     }),
 ];
+
+/// 一条笔记是从哪里、什么时候记下的，第几版。
+pub(super) fn origin_line(origin: &NoteOrigin) -> String {
+    let source = super::origin_text(origin.source.as_deref(), origin.source_auto);
+    format!(
+        "来源 {source}，记于 {}，第 {} 版（共 {} 版）",
+        safe_display(&origin.recorded_at),
+        origin.version,
+        origin.versions,
+    )
+}
 
 fn render_edit(data: &Value) -> Option<String> {
     let result: NoteEditResult = serde_json::from_value(data.clone()).ok()?;
@@ -32,6 +48,9 @@ fn render_edit(data: &Value) -> Option<String> {
         safe_display(&result.document_id),
         safe_display(&result.content_sha256)
     );
+    if let Some(origin) = &result.origin {
+        let _ = writeln!(text, "  {}", origin_line(origin));
+    }
     if let Some(parse) = result.parse {
         text.push_str(&super::parse_summary(&parse));
     }

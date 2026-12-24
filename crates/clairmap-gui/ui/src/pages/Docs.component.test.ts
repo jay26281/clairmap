@@ -123,7 +123,7 @@ describe("同一段正文有几条随手记", () => {
   test.each([
     { from: "批次", filters: { batch: "batch-night" } },
     { from: "来源", filters: { source: "夜班" } },
-  ])("从夜班的$from进来：历史、编辑、删除都是夜班那条", async ({ filters }) => {
+  ])("从夜班的 $from 进来：历史、编辑、删除都是夜班那条", async ({ filters }) => {
     await enter({ filters });
     expect(sent("note.history").map((params) => params.note)).toEqual(["note-night"]);
     await press("note.edit");
@@ -206,6 +206,8 @@ describe("同一段正文有几条随手记", () => {
   test("资料行的时间与来源取同一条出处：早班那条删了以后不再写早班的时间（#369）", async () => {
     const created = "2026-12-20T00:00:00.000Z";
     const later = "2026-12-21T14:00:00.000Z";
+    // 早班那条已删，核心只给出夜班这条；分页里不会再有早班的时间，找得到就是资料行写错了
+    notes = [night];
     listed = [{ document_id: DOC, sha256: "", size: 5, created_at: created, provenance_count: 1, first_method: "note", first_source: "夜班交接", first_imported_at: later }];
     await enter({});
     expect(root.textContent).toContain(timeText(later));

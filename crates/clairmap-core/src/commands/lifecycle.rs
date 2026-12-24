@@ -325,21 +325,62 @@ pub(super) fn confirm_note(engine: &Engine, params: &Value) -> Result<Confirmati
     let mut params: NoteDeleteParams = parse_confirmation(params)?;
     check_note(engine, &params.note)?;
     let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::NoteDelete)?;
-    let plan = load_note_plan(&session, &params).map_err(ingest_error)?;
+    let (plan, identity) = note_prompt(&session, &params).map_err(ingest_error)?;
     let stamp = plan_stamp(&session, "note", &params.note, &plan).map_err(ingest_error)?;
     params.if_plan = Some(pinned_plan(params.if_plan.as_deref(), stamp).map_err(ingest_error)?);
     let text = format!(
-        "将注销笔记 {} 及其 {} 个版本。涉及 {} 份资料，其中 {} 份有其他保留引用。\n注销后无法从产品恢复。",
+        "将注销笔记 {} 及其 {} 个版本。涉及 {} 份资料，其中 {} 份有其他保留引用。\n{}注销后无法从产品恢复。",
         params.note,
         plan.versions(),
         plan.plan.documents(),
-        plan.plan.retained()
+        plan.plan.retained(),
+        describe_note(&identity),
     );
     params.project = Some(session.id.clone());
     Ok(Confirmation {
         text,
         params: serde_json::to_value(params).map_err(|_| confirmation_error())?,
     })
+}
+
+/// 计划与说明取自同一个读快照：确认文字写的就是计划戳固定下来的那一条。
+fn note_prompt(
+    session: &ProjectSession,
+    params: &NoteDeleteParams,
+) -> Result<(note::NoteRemoval, note::NoteIdentity), IngestError> {
+    session.db.read(|view| {
+        let plan = note::note_removal(view, &params.note);
+        Ok(match current_plan(plan, params.if_plan.is_some()) {
+            Ok(plan) => Ok((plan, note::identity(view, &params.note)?)),
+            Err(error) => Err(error),
+        })
+    })?
+}
+
+/// 确认文字里说明是哪一条笔记（来源是不可信文本，转义后再写）。
+fn describe_note(identity: &note::NoteIdentity) -> String {
+    let mut text = String::new();
+    if let Some(origin) = &identity.origin {
+        let source = origin.source.as_deref().map_or_else(
+            || "没有写来源".to_owned(),
+            |source| format!("来源“{}”", crate::text::safe_display(source)),
+        );
+        text.push_str(&format!(
+            "这一条：{source}，记于 {}，当前是第 {} 版。\n",
+            identity
+                .local_time
+                .as_deref()
+                .unwrap_or(&origin.recorded_at),
+            origin.version,
+        ));
+    }
+    if identity.same_body > 0 {
+        text.push_str(&format!(
+            "另有 {} 条正文相同的随手记不受影响。\n",
+            identity.same_body
+        ));
+    }
+    text
 }
 
 fn check_note(engine: &Engine, id: &str) -> Result<(), CommandError> {
@@ -381,26 +422,27 @@ pub(super) fn delete_note(
             params.if_plan.as_deref(),
             plan_stamp(&session, "note", id, &plan)?,
         )?;
-        let result = session.db.write(
+        let deleted = session.db.write(
             OpSpec::new(AuditAction::NoteDelete, session.via).target(id),
             |tx| {
                 let plan = current_plan(note::note_removal(&tx.query_view(), id), true)?;
                 pinned_plan(Some(&stamp), plan_stamp(&session, "note", id, &plan)?)?;
+                let origin = note::current_origin(&tx.query_view(), id)?;
                 let dictionary = dictionary_deletion(&tx.query_view(), &plan.plan)?;
                 plan.retire(tx, id)?;
                 let mut result = apply(tx, &plan.plan, false, &dictionary)?;
                 result.note_id = Some(id.clone());
                 result.versions = plan.versions() as u64;
                 tx.set_detail(delete_detail(&result));
-                Ok::<_, IngestError>(result)
+                Ok::<_, IngestError>(NoteDeleteResult { result, origin })
             },
         )?;
-        Ok(result)
+        Ok(deleted)
     };
     let result = run().map_err(ingest_error)?;
     drop(lock);
     super::extract::maintain_graph(engine, &session, &runtime, false, None, None);
-    Ok(Reply::ok(NoteDeleteResult { result }))
+    Ok(Reply::ok(result))
 }
 
 fn delete_detail(result: &DeleteResult) -> AuditDetail {

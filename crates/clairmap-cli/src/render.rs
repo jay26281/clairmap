@@ -1749,6 +1749,9 @@ fn doc_show(detail: &DocumentDetail, content_requested: bool) -> String {
                 safe_display(&entry.version_id),
                 note::version_state(entry.state),
             ));
+            if let Some(origin) = &entry.origin {
+                text.push_str(&format!("  {}\n", note::origin_line(origin)));
+            }
         }
     }
     // 所在位置（D61 第 7 点）：从容器里展开出来的子文件才有。
