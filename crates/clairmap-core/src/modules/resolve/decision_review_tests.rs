@@ -117,11 +117,13 @@ struct World {
     signer: std::sync::Arc<ClientIdentity>,
     /// 编号的字典序：人工拆出的编号可能大于、也可能小于最初的编号。
     high: [bool; 4],
-    known: BTreeMap<Ev, u64>,
+    known: BTreeMap<Ev, Vec<Stay>>,
     gone: BTreeSet<Ev>,
     log: Vec<VerifiedDecision>,
     clock: u64,
     spread: Spread,
+    /// 资料都当成压缩包成员，重新导入会丢掉中间来去的时刻。
+    lossy: bool,
     /// 换过规则以后，等用户点的那些。
     held: Option<BTreeSet<String>>,
 }
@@ -163,13 +165,31 @@ impl World {
             log: Vec::new(),
             clock: 0,
             spread,
+            lossy: false,
             held: None,
         };
         for &x in start {
             world.clock += 1;
-            world.known.insert(x, world.clock);
+            world.come(x, world.clock);
         }
         world
+    }
+
+    /// 一份资料来了；`batch` 相同的算一起来。
+    fn come(&mut self, x: Ev, batch: u64) {
+        let (at, lossy) = (hlc(self.clock), self.lossy);
+        let stays = self.known.entry(x).or_default();
+        if lossy && let Some(stay) = stays.last_mut() {
+            stay.until = None;
+            stay.lost = true;
+            return;
+        }
+        stays.push(Stay {
+            from: at,
+            until: None,
+            batch: batch.to_string(),
+            lost: false,
+        });
     }
 
     fn basis(&self, base: u8) -> String {
@@ -189,7 +209,7 @@ impl World {
                 document_id: document(x),
                 generation: 1,
                 revision: DecisionRevision {
-                    hlc: hlc(self.known[&x]),
+                    hlc: self.known[&x][0].from,
                     client_id: CLIENT.to_owned(),
                 },
             },
@@ -223,23 +243,17 @@ impl World {
         let placements: Vec<_> = self
             .known
             .iter()
-            .map(|(&x, &created)| Placement {
+            .map(|(&x, stays)| Placement {
                 slot: self.slot(x),
                 document: document(x),
-                created: hlc(created),
+                created: stays[0].from,
+                retired: None,
             })
             .collect();
         let documents = self
             .known
-            .keys()
-            .map(|&x| {
-                let presence = if self.gone.contains(&x) {
-                    Presence::Deregistered
-                } else {
-                    Presence::Present
-                };
-                (document(x), presence)
-            })
+            .iter()
+            .map(|(&x, stays)| (document(x), stays.clone()))
             .collect();
         f(Input {
             identities: &identities,
@@ -257,29 +271,32 @@ impl World {
         .unwrap_or_else(|error| panic!("重放停了：{error}"))
     }
 
-    fn screen(&self) -> Screen {
-        let replay = self.replay();
-        let again = if self.held.is_some() {
-            self.with(|input| unseen(input, &replay, self.spread))
-        } else {
-            BTreeMap::new()
-        };
-        self.draw(&replay, &again)
+    fn settle(&self) -> Option<Settled> {
+        let held = self.held.as_ref()?;
+        let settled = self
+            .with(|input| settle(input, held, self.spread))
+            .unwrap_or_else(|error| panic!("重放停了：{error}"));
+        Some(settled)
     }
 
-    fn draw(&self, replay: &Replay, again: &BTreeMap<String, BTreeSet<SupportSlot>>) -> Screen {
+    fn screen(&self) -> Screen {
+        match self.settle() {
+            Some(settled) => self.draw(&settled.replay, |id| settled.state(id)),
+            None => {
+                let replay = self.replay();
+                self.draw(&replay, |id| state(&replay, id))
+            }
+        }
+    }
+
+    fn draw(&self, replay: &Replay, state: impl Fn(&str) -> Status) -> Screen {
         Screen {
             at: self
                 .known
                 .keys()
                 .map(|&x| {
-                    let slot = self.slot(x);
-                    let id = place(replay, &slot).to_owned();
-                    let state = if again.contains_key(&id) {
-                        Status::Candidate
-                    } else {
-                        state(replay, &id)
-                    };
+                    let id = place(replay, &self.slot(x)).to_owned();
+                    let state = state(&id);
                     (x, (id, state))
                 })
                 .collect(),
@@ -347,13 +364,16 @@ impl World {
         self.clock += 1;
         match step {
             Step::New(x) => {
-                self.known.insert(*x, self.clock);
+                self.come(*x, self.clock);
             }
             Step::Gone(x) => {
                 self.gone.insert(*x);
+                let at = hlc(self.clock);
+                self.known.get_mut(x).unwrap().last_mut().unwrap().until = Some(at);
             }
             Step::Back(x) => {
                 self.gone.remove(x);
+                self.come(*x, self.clock);
             }
             Step::Upgrade => {}
             Step::Merge(x, y) => {
@@ -452,6 +472,8 @@ const NEVER: &[&str] = &[
     "没驳回过，变成已驳回",
     "没见过的驳回，一来就看不见",
     "没点过的旧决定生效了",
+    "看得见的自己变成看不见",
+    "从头算和一步步走不一样",
 ];
 
 impl Ledger {
@@ -521,6 +543,18 @@ impl Ledger {
                 && !self.shown_rejected.contains(&x)
             {
                 bad.push("没驳回过，变成已驳回");
+            }
+            // 只有点驳回、合进屏幕上已驳回的，才能让看得见的变成看不见。
+            let hides = touched.contains(&x)
+                && match step {
+                    Step::Reject(_) => true,
+                    Step::Merge(a, b) => {
+                        [a, b].iter().any(|y| before.state(**y) == Status::Rejected)
+                    }
+                    _ => false,
+                };
+            if old != Status::Rejected && new == Status::Rejected && !hides {
+                bad.push("看得见的自己变成看不见");
             }
         }
         let cut = |s: &Screen| -> BTreeSet<Group> {
@@ -700,6 +734,8 @@ struct Walk {
     ledger: Ledger,
     taken: Vec<Step>,
     review: Option<Review>,
+    /// 上一步从头算出来的作废。
+    voided: Vec<Voided>,
     faults: Vec<&'static str>,
 }
 
@@ -717,6 +753,7 @@ impl Walk {
             ledger,
             taken: Vec::new(),
             review: None,
+            voided: Vec::new(),
             faults: Vec::new(),
         }
     }
@@ -734,6 +771,7 @@ impl Walk {
         if self.world.held.is_some() {
             self.faults
                 .extend(self.ledger.judge(step, &self.screen, &after));
+            self.recount(step);
             if self.wakes(&after, step) {
                 self.faults.push("没点过的旧决定生效了");
             }
@@ -753,6 +791,28 @@ impl Walk {
         self.ledger.record(step, &self.screen, &after);
         self.screen = after;
         true
+    }
+
+    /// 每一步都从头算；以前作废过的要原样都在，新添的只能是这一步来的资料。
+    fn recount(&mut self, step: &Step) {
+        let settled = self.world.settle().unwrap();
+        let arrived = matches!(step, Step::New(_) | Step::Back(_));
+        let same = settled.voided.starts_with(&self.voided)
+            && settled.voided[self.voided.len()..]
+                .iter()
+                .all(|v| arrived && v.at == hlc(self.world.clock));
+        let plain: BTreeMap<_, _> = self.world.with(|input| {
+            Log::new(input.decisions)
+                .standing(&settled.replay, &[])
+                .into_iter()
+                .map(|(place, (status, _))| (place, status))
+                .collect()
+        });
+        assert!(plain == settled.replay.entity_states, "和重放定的状态不同");
+        if !same {
+            self.faults.push("从头算和一步步走不一样");
+        }
+        self.voided = settled.voided;
     }
 
     /// 这一步新藏起来的、新合上的，是不是名单里的旧决定造成的：把它们整条拿掉再推，结果应当一样。
@@ -802,13 +862,8 @@ impl Walk {
         self.world.held = Some(review.held());
         let after = self.world.screen();
         let written: BTreeSet<_> = review.changes.iter().map(|c| c.slot.clone()).collect();
-        let again = self.world.with(|input| {
-            unseen(
-                input,
-                &replay_after(input, &review.held()).unwrap(),
-                self.world.spread,
-            )
-        });
+        let settled = self.world.settle().unwrap();
+        let again = |id: &str| settled.state(id) != state(&settled.replay, id);
         for &x in before.at.keys() {
             let (old, new) = (before.state(x), after.state(x));
             if old != Status::Rejected && new == Status::Rejected {
@@ -821,10 +876,7 @@ impl Walk {
             }
             let changed = before.at[&x] != after.at[&x]
                 || (!before.gone.contains(&x) && before.group(x) != after.group(x));
-            if changed
-                && !written.contains(&self.world.slot(x))
-                && !again.contains_key(&after.at[&x].0)
-            {
+            if changed && !written.contains(&self.world.slot(x)) && !again(&after.at[&x].0) {
                 self.faults.push("变了却两处都没有");
             }
         }
@@ -833,6 +885,7 @@ impl Walk {
             self.faults.push("原来在生效的被弄断了");
         }
         self.review = Some(review);
+        self.voided = settled.voided;
         self.ledger.see(&after);
         self.screen = after;
     }
@@ -1163,9 +1216,15 @@ fn ers_005_old_dormant_merges_and_rejects_wait_for_the_user() {
         "a1+a3 | b1 | c1+c2",
         &[OLD_REJECT],
     );
-    // 两次合并和一次把两人搬到一起的拆分，都在等。
-    let walk = expect(
+    // 第一次合并没引用注销的那份，旧规则下一直在生效；失效的拆分不再分开它们，换规则后照样不动。
+    expect(
         "merge a1 b1; merge a1 c1; split a1 b1; gone c2; upgrade",
+        "a1+a2+b1 | c1",
+        &[OLD_MERGE, OLD_SPLIT],
+    );
+    // 两次合并和一次把两人搬到一起的拆分都引用了它，都在等。
+    let walk = expect(
+        "merge a1 c1; merge a1 b1; split a1 b1; gone c2; upgrade",
         "a1+a2 | b1 | c1",
         &[OLD_MERGE, OLD_MERGE, OLD_SPLIT],
     );
@@ -1281,6 +1340,9 @@ fn ers_005_missing_documents_still_hold_the_whole_decision() {
         world.with(|input| {
             let mut documents = input.documents.clone();
             documents.remove(&document(Ev(1, 1)));
+            for &x in gone {
+                documents.get_mut(&document(x)).unwrap()[0].until = Some(hlc(99));
+            }
             let input = Input {
                 documents: &documents,
                 ..input
@@ -1293,6 +1355,249 @@ fn ers_005_missing_documents_still_hold_the_whole_decision() {
     assert!(review(&[]).items.is_empty(), "补来以后照常生效，不用问");
     // 再注销一份：补来也救不活，要等用户点。
     assert_eq!(review(&[Ev(0, 2)]).items[&op(6)].reason, Reason::Dormant);
+}
+
+/// 改成“请再看一次”以后，旧驳回不会自己回来：合并、注销、再拆、重新导入、再来资料都一样。
+#[test]
+fn ers_005_a_reject_once_asked_again_never_comes_back() {
+    let steps = "reject c2; upgrade; split c1; new c3";
+    for spread in [Spread::Any, Spread::Mixed] {
+        for (more, screen) in [
+            ("", "a1+a2 | b1 | c1 | c2+c3"),
+            ("; merge c1 c2", "a1+a2 | b1 | c1+c2+c3"),
+            ("; gone c1", "a1+a2 | b1 | c2+c3"),
+            ("; gone c3", "a1+a2 | b1 | c1 | c2"),
+            ("; gone c3; merge c1 c2", "a1+a2 | b1 | c1+c2"),
+            ("; gone c3; merge c1 c2; back c3", "a1+a2 | b1 | c1+c2+c3"),
+            ("; split c2", "a1+a2 | b1 | c1 | c2 | c3"),
+            ("; gone c1; back c1", "a1+a2 | b1 | c1 | c2+c3"),
+            ("; gone c1; merge c2 b1; back c1", "a1+a2 | b1+c2+c3 | c1"),
+            ("; new c4", "a1+a2 | b1 | c1 | c2+c3+c4"),
+            ("; merge c1 c2; new c4", "a1+a2 | b1 | c1+c2+c3+c4"),
+            // 合回去再点一次，以后来的不再问。
+            ("; merge c1 c2; reject c1", "a1+a2 | b1 | c1+c2+c3!"),
+            (
+                "; merge c1 c2; reject c1; new c4",
+                "a1+a2 | b1 | c1+c2+c3+c4!",
+            ),
+            // 和未确认的一样，合进谁就照谁的。
+            ("; confirm b1; merge b1 c2", "a1+a2 | b1+c2+c3* | c1"),
+            ("; reject b1; merge b1 c2", "a1+a2 | b1+c2+c3! | c1"),
+        ] {
+            let mut walk = Walk::new([false; 4], spread);
+            for step in parse(&format!("{steps}{more}")) {
+                assert!(walk.step(&step), "点不了：{more}");
+            }
+            assert_eq!(view(&walk), screen, "{spread:?} {more}");
+            assert!(
+                !walk.faults.iter().any(|f| NEVER.contains(f)),
+                "{more}：{:?}",
+                walk.faults
+            );
+        }
+    }
+    // 没拆过、没合过的，照旧跟着驳回，一次也不问。
+    for steps in [
+        "upgrade; reject c1; new c3; gone c1; back c1; new c4",
+        "reject c1; new c3; upgrade; new c4",
+    ] {
+        let walk = run(steps);
+        assert_eq!(view(&walk), "a1+a2 | b1 | c1+c2+c3+c4!", "{steps}");
+        assert!(walk.voided.is_empty(), "{steps}");
+    }
+}
+
+/// 点驳回以前就注销了的不算散着；以后才注销的仍算。问过、用户又点了驳回，就不再问。
+#[test]
+fn ers_005_asking_again_stops_after_the_user_rejects_again() {
+    for spread in [Spread::Any, Spread::Mixed] {
+        for (steps, screen, asked) in [
+            (
+                "upgrade; split c1; gone c1; reject c2; new c4; new c5",
+                "a1+a2 | b1 | c2+c4+c5!",
+                0,
+            ),
+            (
+                "reject c2; upgrade; split c1; new c3; gone c1; new c4",
+                "a1+a2 | b1 | c2+c3+c4",
+                1,
+            ),
+            // 点了以后才注销，散过抹不掉。
+            (
+                "reject c2; upgrade; split c1; gone c1; new c3",
+                "a1+a2 | b1 | c2+c3",
+                1,
+            ),
+            // 重新导入的只看它落进的那一组。
+            (
+                "upgrade; split c1; gone c1; reject c2; new c4; new c5; back c1",
+                "a1+a2 | b1 | c1 | c2+c4+c5!",
+                0,
+            ),
+            (
+                "upgrade; split c1; gone c1; reject c2; new c4; new c5; back c1; new c6",
+                "a1+a2 | b1 | c1 | c2+c4+c5+c6",
+                1,
+            ),
+            (
+                "upgrade; split c1; gone c1; reject c2; new c4; back c1; new c6; reject c2; new c5",
+                "a1+a2 | b1 | c1 | c2+c4+c5+c6!",
+                1,
+            ),
+            // 又拆过，就是新的一问。
+            (
+                "upgrade; split c1; reject c2; new c3; reject c2; split c3; new c4",
+                "a1+a2 | b1 | c1 | c2+c4 | c3",
+                2,
+            ),
+            // 来的时候没散、跟着已驳回的，以后再拆不回头问。
+            (
+                "upgrade; reject c2; new c3; split c1",
+                "a1+a2 | b1 | c1 | c2+c3!",
+                0,
+            ),
+        ] {
+            let mut walk = Walk::new([false; 4], spread);
+            for step in parse(steps) {
+                assert!(walk.step(&step), "点不了：{steps}");
+            }
+            assert_eq!(view(&walk), screen, "{spread:?} {steps}");
+            assert_eq!(walk.voided.len(), asked, "{spread:?} {steps}");
+            assert!(
+                !walk.faults.iter().any(|f| NEVER.contains(f)),
+                "{steps}：{:?}",
+                walk.faults
+            );
+        }
+    }
+}
+
+#[test]
+fn ers_005_a_batch_gives_the_same_result_in_any_order() {
+    // 丙散在两处、都已驳回；甲没被看见过，一来就让丙的一处改成未确认。
+    let steps =
+        "upgrade; merge a1 b1; split a1; gone a2; split c1; merge b1 c1; reject b1; reject c2";
+    let batch = [Ev(2, 3), Ev(0, 3), Ev(1, 2)];
+    for spread in [Spread::Any, Spread::Mixed] {
+        let mut results = Vec::new();
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut walk = Walk::new([false; 4], spread);
+            for step in parse(steps) {
+                assert!(walk.step(&step), "点不了：{steps}");
+            }
+            let id = walk.world.clock;
+            for i in order {
+                walk.world.clock += 1;
+                walk.world.come(batch[i], id);
+            }
+            walk.screen = walk.world.screen();
+            results.push(view(&walk));
+        }
+        assert!(results.iter().all(|r| *r == results[0]), "{results:?}");
+        assert_eq!(results[0], "a1 | a3+b1+b2+c1 | c2+c3", "{spread:?}");
+    }
+}
+
+/// 重抽、重新解析、换规则版本都不是来资料：不因此问，也不让问过的回来。
+#[test]
+fn ers_005_reading_a_document_again_is_not_an_arrival() {
+    let again = |steps: &str, old: Ev| {
+        let world = run(steps).world;
+        world.with(|input| {
+            let mut placements = input.placements.to_vec();
+            let now = hlc(world.clock + 1);
+            let was = placements
+                .iter_mut()
+                .find(|p| p.document == document(old))
+                .unwrap();
+            was.retired = Some(now);
+            let mut fresh = was.clone();
+            fresh.slot.mention_id = mention(Ev(old.0, 99));
+            fresh.created = now;
+            fresh.retired = None;
+            let slot = fresh.slot.clone();
+            placements.push(fresh);
+            let input = Input {
+                placements: &placements,
+                ..input
+            };
+            let settled = settle(input, &BTreeSet::new(), Spread::Any).unwrap();
+            (
+                settled.state(place(&settled.replay, &slot)),
+                settled.voided.len(),
+            )
+        })
+    };
+    // 拆出去的那份重新读出来，落回已驳回的一组，和现在一样。
+    assert_eq!(
+        again("upgrade; reject c2; split c1", Ev(2, 1)),
+        (Status::Rejected, 0)
+    );
+    // 问过的，那份资料重新读一遍也不回去。
+    assert_eq!(
+        again("upgrade; reject c2; split c1; new c3", Ev(2, 3)),
+        (Status::Candidate, 1)
+    );
+}
+
+/// 压缩包成员丢了中间来去的时刻：拆过的人按散过算；从没拆过的，驳回时见过就不问。
+#[test]
+fn ers_005_a_lost_arrival_asks_only_people_split_or_never_seen() {
+    for (steps, screen, asked) in [
+        // 第一次来时没散、照旧跟着；拆开以后又来过，那个时刻丢了。
+        (
+            "upgrade; reject c2; new c3; gone c3; split c1; back c3",
+            "a1+a2 | b1 | c1 | c2+c3",
+            true,
+        ),
+        (
+            "upgrade; reject c2; new c3; gone c3; split c1; back c3; merge c1 c2",
+            "a1+a2 | b1 | c1+c2+c3",
+            true,
+        ),
+        // 点驳回时不在、没被看见过的，回来要问；没回来的不问。
+        (
+            "upgrade; merge a1 b1; gone a1; gone a2; reject b1; back a1",
+            "a1+b1 | c1+c2",
+            true,
+        ),
+        (
+            "upgrade; merge a1 b1; gone a1; back a1; gone a1; gone a2; reject b1; new b2",
+            "b1+b2! | c1+c2",
+            false,
+        ),
+        (
+            "upgrade; reject c2; new c3; gone c3; back c3; new c4",
+            "a1+a2 | b1 | c1+c2+c3+c4!",
+            false,
+        ),
+        (
+            "upgrade; merge b1 c2; reject c2; new c3; gone c3; back c3; new c4",
+            "a1+a2 | b1+c1+c2+c3+c4!",
+            false,
+        ),
+    ] {
+        let mut world = World::new(&START, [false; 4], Spread::Mixed);
+        world.lossy = true;
+        for step in parse(steps) {
+            let screen = world.screen();
+            assert!(world.act(&step, &screen), "点不了：{steps}");
+            if step == Step::Upgrade {
+                world.held = Some(BTreeSet::new());
+            }
+        }
+        let mut walk = Walk::new([false; 4], Spread::Mixed);
+        walk.screen = world.screen();
+        assert_eq!(view(&walk), screen, "{steps}");
+        assert_eq!(!world.settle().unwrap().voided.is_empty(), asked, "{steps}");
+    }
 }
 
 /// 旧规则的结论写死在这里。这条红了，说明冻结的那份被改动了。
@@ -1315,6 +1620,34 @@ fn ers_005_frozen_rules_keep_their_recorded_conclusions() {
     }
 }
 
+/// 证据同样只认在册的，冻结的那份和产品现在的重放逐步相同，注销过资料的也一样。
+#[test]
+fn ers_005_frozen_rules_match_the_replay_in_use() {
+    let mut gone = 0;
+    for seed in 1..301 {
+        let plan = stroll(seed, Spread::Any);
+        let mut walk = Walk::new(plan.world.high, Spread::Any);
+        for step in plan.taken.iter().filter(|s| **s != Step::Upgrade) {
+            if !walk.step(step) {
+                continue;
+            }
+            walk.world.with(|input| {
+                let now = replay::replay(
+                    ReplayInput {
+                        identities: input.identities,
+                        evidence: &witnesses(input, |p| p == Some(Presence::Present)),
+                        relations: &BTreeSet::new(),
+                    },
+                    input.decisions,
+                );
+                assert!(replay_before(input) == now, "{}", show(&walk.taken));
+            });
+        }
+        gone += usize::from(!walk.screen.gone.is_empty());
+    }
+    assert!(gone > 50, "几乎没有注销过资料的，没有测到东西");
+}
+
 #[test]
 fn ers_005_random_walks_never_wake_old_decisions_or_touch_others() {
     for spread in [Spread::Any, Spread::Mixed] {
@@ -1334,12 +1667,17 @@ fn ers_005_random_walks_never_wake_old_decisions_or_touch_others() {
 #[test]
 #[ignore = "长量随机，手动跑"]
 fn ers_005_count_extra_clicks_for_both_spreads() {
-    for spread in [Spread::Any, Spread::Mixed] {
+    for (spread, lossy) in [
+        (Spread::Any, false),
+        (Spread::Mixed, false),
+        (Spread::Mixed, true),
+    ] {
         let (mut clicks, mut walks_with, mut hidden) = (0, 0, 0);
         for seed in 1..walk_count() + 1 {
             // 动作取自同一批长串，两种写法走的是同一串。
             let plan = stroll(seed, Spread::Any);
             let mut walk = Walk::new(plan.world.high, spread);
+            walk.world.lossy = lossy;
             let mut own = 0;
             for step in &plan.taken {
                 let before = walk.screen.clone();
@@ -1366,14 +1704,17 @@ fn ers_005_count_extra_clicks_for_both_spreads() {
             }
             clicks += own;
             walks_with += usize::from(own > 0);
-            hidden += usize::from(
-                walk.faults
-                    .iter()
-                    .any(|f| ["没驳回过，变成已驳回", "没见过的驳回，一来就看不见"].contains(f)),
-            );
+            hidden += usize::from(walk.faults.iter().any(|f| {
+                [
+                    "没驳回过，变成已驳回",
+                    "没见过的驳回，一来就看不见",
+                    "看得见的自己变成看不见",
+                ]
+                .contains(f)
+            }));
         }
         println!(
-            "{spread:?}：多点 {clicks} 次，牵到 {walks_with} 串；没驳回过却看不见 {hidden} 串"
+            "{spread:?}，时刻全丢 {lossy}：多点 {clicks} 次，牵到 {walks_with} 串；没驳回过却看不见 {hidden} 串"
         );
     }
 }
@@ -1405,7 +1746,8 @@ fn ers_005_measure_review_cost() {
             }
         }
         for n in 0..20 {
-            world.gone.insert(Ev(n * 12, 1));
+            let step = Step::Gone(Ev(n * 12, 1));
+            assert!(world.act(&step, &screen));
         }
         let clock = std::time::Instant::now();
         let one = world.replay();

@@ -23,27 +23,54 @@ use super::replay::{
 
 type Result<T> = std::result::Result<T, ReplayError>;
 
-/// 资料在不在。表里没有的一律算还没到。
+/// 资料在不在。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Presence {
     Present,
     Deregistered,
 }
 
-/// 一条证据最初的位置，含已注销的。
+/// 一份资料在库里的一段时间，早的在前。取自出处行：每次导入各留一行，注销只打墓碑，来去的时刻都在。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Stay {
+    /// 第一次读出证据的时刻；重新导入的是导入的时刻。重抽、重新解析、换规则版本、重建图谱都不另起一段。
+    pub(super) from: Hlc,
+    pub(super) until: Option<Hlc>,
+    /// 同一批一起来的，先后不算。
+    pub(super) batch: String,
+    /// 压缩包成员重新展开会改写原来那一行，中间来去的时刻丢了。
+    pub(super) lost: bool,
+}
+
+/// 一条证据最初的位置，含已注销的、重新解析后退役的。
 #[derive(Clone)]
 pub(super) struct Placement {
     pub(super) slot: SupportSlot,
     pub(super) document: String,
+    /// 第一次读出它的时刻。
     pub(super) created: Hlc,
+    /// 重新解析后退役的时刻；资料注销不算。
+    pub(super) retired: Option<Hlc>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Input<'a> {
     pub(super) identities: &'a [DecisionIdentity],
     pub(super) placements: &'a [Placement],
-    pub(super) documents: &'a BTreeMap<String, Presence>,
+    /// 没有的一律算还没到。
+    pub(super) documents: &'a BTreeMap<String, Vec<Stay>>,
     pub(super) decisions: &'a [VerifiedDecision],
+}
+
+impl Input<'_> {
+    fn presence(&self, document: &str) -> Option<Presence> {
+        let last = self.documents.get(document)?.last()?;
+        Some(if last.until.is_none() {
+            Presence::Present
+        } else {
+            Presence::Deregistered
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -164,7 +191,7 @@ fn witnesses(
         .decisions
         .iter()
         .flat_map(|d| references(&d.envelope().payload))
-        .filter(|e| admit(input.documents.get(&e.document_id).copied()))
+        .filter(|e| admit(input.presence(&e.document_id)))
         .filter(|e| {
             seen.insert((
                 &e.mention_id,
@@ -305,7 +332,7 @@ impl<'a> Log<'a> {
     }
 
     /// 牵到的已注销资料，含它依赖的拆分、登记所引用的。
-    fn causes(&self, id: &str, documents: &BTreeMap<String, Presence>) -> BTreeSet<String> {
+    fn causes(&self, id: &str, input: Input<'_>) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
         let mut visited = BTreeSet::new();
         let mut pending: Vec<_> = self.rank.get(id).copied().into_iter().collect();
@@ -317,7 +344,7 @@ impl<'a> Log<'a> {
             found.extend(
                 references(payload)
                     .into_iter()
-                    .filter(|e| documents.get(&e.document_id) == Some(&Presence::Deregistered))
+                    .filter(|e| input.presence(&e.document_id) == Some(Presence::Deregistered))
                     .map(|e| e.document_id.clone()),
             );
             pending.extend(
@@ -336,18 +363,17 @@ impl<'a> Log<'a> {
         found
     }
 
-    /// 一处的“已驳回”是哪一条决定给的。
-    fn rejected_by(&self, replay: &Replay) -> BTreeMap<String, usize> {
-        let mut decided = BTreeSet::new();
-        let mut rejected = BTreeMap::new();
+    /// 每一处的状态，和给出它的那一条决定。作废以前的决定管不到当时那一组的编号。
+    fn standing(&self, replay: &Replay, voided: &[Voided]) -> BTreeMap<String, (Status, usize)> {
+        let mut states = BTreeMap::new();
         for (rank, e) in self.ordered.iter().enumerate().rev() {
-            let (rejects, members) = match &e.payload {
+            let (status, members) = match &e.payload {
                 DecisionPayload::Confirm {
                     target: DecisionTarget::Entity { members },
-                } => (false, members),
+                } => (Status::Confirmed, members),
                 DecisionPayload::Reject {
                     target: DecisionTarget::Entity { members },
-                } => (true, members),
+                } => (Status::Rejected, members),
                 _ => continue,
             };
             if !matches!(
@@ -357,13 +383,27 @@ impl<'a> Log<'a> {
                 continue;
             }
             for i in members {
-                let place = canonical(replay, &i.id);
-                if decided.insert(place) && rejects {
-                    rejected.insert(place.to_owned(), rank);
+                if voided
+                    .iter()
+                    .any(|v| e.hlc < v.at && v.members.contains(&i.id))
+                {
+                    continue;
                 }
+                states
+                    .entry(canonical(replay, &i.id).to_owned())
+                    .or_insert((status, rank));
             }
         }
-        rejected
+        states
+    }
+
+    /// 一处的“已驳回”是哪一条决定给的。
+    fn rejected_by(&self, replay: &Replay) -> BTreeMap<String, usize> {
+        self.standing(replay, &[])
+            .into_iter()
+            .filter(|(_, (status, _))| *status == Status::Rejected)
+            .map(|(place, (_, rank))| (place, rank))
+            .collect()
     }
 }
 
@@ -500,7 +540,7 @@ pub(super) fn review(input: Input<'_>) -> std::result::Result<Review, ReviewErro
             Item {
                 kind,
                 reason,
-                documents: log.causes(id, input.documents),
+                documents: log.causes(id, input),
             },
         );
     }
@@ -610,7 +650,7 @@ fn changes(
         .collect())
 }
 
-/// 自己人散在几处时，已驳回的那一处要不要让用户再看一次。
+/// 新资料来的时候自己人散在几处，要不要让用户再看一次。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Spread {
     /// 散开了就再看一次。
@@ -619,13 +659,244 @@ pub(super) enum Spread {
     Mixed,
 }
 
-/// 已驳回、但里面有点驳回时没见过的资料的那几处，连同是哪几条。这几处显示成未确认。
-pub(super) fn unseen(
-    input: Input<'_>,
-    replay: &Replay,
-    spread: Spread,
-) -> BTreeMap<String, BTreeSet<SupportSlot>> {
+/// 一组已驳回的里来了用户没见过的资料：改成未确认，以前的决定对这一组从此作废。
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Voided {
+    pub(super) at: Hlc,
+    pub(super) place: String,
+    /// 来的是哪一条证据。
+    pub(super) slot: SupportSlot,
+    /// 当时这一组里做过确认、驳回的编号。
+    members: BTreeSet<String>,
+}
+
+pub(super) struct Settled {
+    pub(super) replay: Replay,
+    /// 没有的都是未确认。
+    pub(super) states: BTreeMap<String, Status>,
+    pub(super) voided: Vec<Voided>,
+}
+
+impl Settled {
+    pub(super) fn state(&self, place: &str) -> Status {
+        self.states.get(place).copied().unwrap_or(Status::Candidate)
+    }
+}
+
+/// 新规则的重放，加上“请再看一次”。
+///
+/// 作废不另外记录，每次都从决定记录和资料的来去推：按时间走到每次来资料的那一刻，
+/// 看它落进去的那一组是不是已驳回、点那次驳回时见没见过它的自己人、自己人散没散。
+/// 只看那一刻以前的，所以以后再合并、拆分、注销、重新导入，都不会让作废的回来。
+/// 重抽、重新解析出来的不是来资料，不问。
+pub(super) fn settle(input: Input<'_>, held: &BTreeSet<String>, spread: Spread) -> Result<Settled> {
+    let replay = replay_after(input, held)?;
     let log = Log::new(input.decisions);
+    let arrivals = arrivals(input, &log);
+    let mut voided = Vec::new();
+    let mut then: Option<(Vec<VerifiedDecision>, Replay)> = None;
+    for (rank, &(at, batch, _)) in arrivals.iter().enumerate() {
+        let before = |d: &&VerifiedDecision| d.envelope().hlc < at;
+        let known = input.decisions.iter().filter(before).count();
+        // 两次之间没有新的决定，不用重走。
+        if then.as_ref().is_none_or(|(past, _)| past.len() != known) {
+            let past: Vec<_> = input.decisions.iter().filter(before).cloned().collect();
+            let replay = replay_after(
+                Input {
+                    decisions: &past,
+                    ..input
+                },
+                held,
+            )?;
+            then = Some((past, replay));
+        }
+        let Some((past, replay)) = &then else {
+            continue;
+        };
+        // 同一批里先来的，看不到后来的让哪一处改成了未确认，回头再看一遍，先后才不影响结果。
+        let mut from = rank;
+        while let Some(v) = arrivals[from..=rank]
+            .iter()
+            .filter(|(_, other, _)| *other == batch)
+            .find_map(|(_, _, p)| arrive(input, past, replay, &voided, spread, at, p))
+        {
+            voided.push(v);
+            from = 0;
+        }
+    }
+    let states = log
+        .standing(&replay, &voided)
+        .into_iter()
+        .map(|(place, (status, _))| (place, status))
+        .collect();
+    Ok(Settled {
+        replay,
+        states,
+        voided,
+    })
+}
+
+/// 要看的每一次“来资料”，按时刻排好。
+fn arrivals<'a>(input: Input<'a>, log: &Log<'_>) -> Vec<(Hlc, &'a str, &'a Placement)> {
+    let Some(first) = log
+        .ordered
+        .iter()
+        .filter(|e| kind(&e.payload) == Some(Kind::Reject))
+        .map(|e| e.hlc)
+        .min()
+    else {
+        return Vec::new();
+    };
+    let mut mixed = BTreeSet::new();
+    for e in &log.ordered {
+        match &e.payload {
+            DecisionPayload::Merge { left, right } => {
+                mixed.extend(left.iter().chain(right).map(|i| i.id.as_str()));
+            }
+            DecisionPayload::Split { moves, .. } => {
+                mixed.extend(moves.iter().map(|m| m.basis_entity_id.as_str()));
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for p in input.placements {
+        let basis = p.slot.basis_entity_id.as_str();
+        // 没合并、没拆分过的编号，落进去的只有自己人，驳回时一定见过。
+        if !mixed.contains(basis) {
+            continue;
+        }
+        for stay in input.documents.get(&p.document).into_iter().flatten() {
+            // 资料来了以后才重新读出来的，不算来资料。
+            if p.created > stay.from {
+                continue;
+            }
+            found.push((stay.from, stay.batch.as_str(), p));
+            // 时刻丢了的，最后一次注销以前，每条决定刚做完时都当它来过，宁可多问。
+            // 从没拆过的人只有一处，不会因此算成散着；驳回时不在的，本来就是那以后才回来的。
+            if stay.lost {
+                found.extend(
+                    log.ordered
+                        .iter()
+                        .filter(|e| e.hlc > stay.from)
+                        .filter(|e| stay.until.is_none_or(|gone| e.hlc < gone))
+                        .map(|e| {
+                            let after = Hlc {
+                                counter: e.hlc.counter.saturating_add(1),
+                                ..e.hlc
+                            };
+                            (after, stay.batch.as_str(), p)
+                        }),
+                );
+            }
+        }
+    }
+    found.retain(|(at, _, _)| first < *at);
+    found.sort_unstable_by(|(a, _, p), (b, _, q)| (a, &p.slot).cmp(&(b, &q.slot)));
+    found
+}
+
+/// 一条证据在 `at` 来到，`past` 是那以前的决定。它落进去的一组要不要请用户再看一次。
+fn arrive(
+    input: Input<'_>,
+    past: &[VerifiedDecision],
+    replay: &Replay,
+    voided: &[Voided],
+    spread: Spread,
+    at: Hlc,
+    p: &Placement,
+) -> Option<Voided> {
+    let log = Log::new(past);
+    let states = log.standing(replay, voided);
+    let now = place(replay, &p.slot);
+    let &(Status::Rejected, rank) = states.get(now)? else {
+        return None;
+    };
+    let seen = seen(&log, replay, rank);
+    let basis = &p.slot.basis_entity_id;
+    if seen.contains(&(basis.clone(), p.document.as_str())) {
+        return None;
+    }
+    if seen.iter().any(|(own, _)| own == basis) {
+        let clicked = log.ordered[rank].hlc;
+        // 点驳回以前就不在了的，不算散着的一处；以后才注销的仍算，不然注销一份就把散过抹掉了。
+        let spots: BTreeSet<_> = input
+            .placements
+            .iter()
+            .filter(|q| q.slot.basis_entity_id == *basis)
+            .filter(|q| q.created <= at && q.retired.is_none_or(|gone| gone > clicked))
+            .filter(|q| {
+                input
+                    .documents
+                    .get(&q.document)
+                    .into_iter()
+                    .flatten()
+                    .any(|stay| stay.from <= at && stay.until.is_none_or(|gone| gone > clicked))
+            })
+            .map(|q| place(replay, &q.slot))
+            .collect();
+        let rejected = |spot: &&str| {
+            states
+                .get(*spot)
+                .is_some_and(|(status, _)| *status == Status::Rejected)
+        };
+        if spots.len() < 2
+            || (spread == Spread::Mixed && spots.iter().all(rejected))
+            || answered(&log, voided, rank, basis)
+        {
+            return None;
+        }
+    }
+    let members = log
+        .ordered
+        .iter()
+        .filter_map(|e| decided(&e.payload))
+        .flatten()
+        .filter(|i| canonical(replay, &i.id) == now)
+        .map(|i| i.id.clone())
+        .collect();
+    Some(Voided {
+        at,
+        place: now.to_owned(),
+        slot: p.slot.clone(),
+        members,
+    })
+}
+
+/// 一条确认或驳回点的是哪几个编号。
+fn decided(payload: &DecisionPayload) -> Option<&Vec<DecisionIdentity>> {
+    match payload {
+        DecisionPayload::Confirm {
+            target: DecisionTarget::Entity { members },
+        }
+        | DecisionPayload::Reject {
+            target: DecisionTarget::Entity { members },
+        } => Some(members),
+        _ => None,
+    }
+}
+
+/// 为同一个人问过，用户看过以后又点了驳回，就不再问，直到再把他拆开。
+fn answered(log: &Log<'_>, voided: &[Voided], rejected: usize, basis: &str) -> bool {
+    let click = log.ordered[rejected];
+    let asked = voided.iter().any(|v| {
+        v.at < click.hlc
+            && v.slot.basis_entity_id == basis
+            && decided(&click.payload)
+                .into_iter()
+                .flatten()
+                .any(|i| v.members.contains(&i.id))
+    });
+    asked
+        && !log.ordered.iter().any(|e| {
+            e.hlc > click.hlc
+                && matches!(&e.payload, DecisionPayload::Split { moves, .. }
+                    if moves.iter().any(|m| m.basis_entity_id == basis))
+        })
+}
+
+/// 点驳回时见过的，按最初编号和资料认：驳回时写着、当时还在那里的；之后又由用户合进来的。
+fn seen<'a>(log: &Log<'a>, replay: &Replay, rejected: usize) -> BTreeSet<(String, &'a str)> {
     let trails = log.trails(replay);
     let at = |slot: &SupportSlot, rank: usize| {
         trails
@@ -633,88 +904,34 @@ pub(super) fn unseen(
             .and_then(|trail| trail.iter().rev().find(|(moved, _)| *moved < rank))
             .map_or_else(|| slot.basis_entity_id.clone(), |(_, id)| (*id).to_owned())
     };
-    let document: BTreeMap<_, _> = input
-        .decisions
-        .iter()
-        .flat_map(|d| references(&d.envelope().payload))
-        .map(|e| (e.mention_id.as_str(), e.document_id.as_str()))
-        .collect();
-    let mut groups = BTreeMap::<&str, Vec<&Placement>>::new();
-    let mut spots = BTreeMap::<&str, BTreeSet<&str>>::new();
-    for p in input.placements {
-        let now = place(replay, &p.slot);
-        groups.entry(now).or_default().push(p);
-        spots
-            .entry(&p.slot.basis_entity_id)
-            .or_default()
-            .insert(now);
+    let mut document = BTreeMap::new();
+    for e in &log.ordered {
+        for r in references(&e.payload) {
+            document.insert(r.mention_id.as_str(), r.document_id.as_str());
+        }
     }
-    let mut result = BTreeMap::<String, BTreeSet<SupportSlot>>::new();
-    let mut waiting = Vec::new();
-    for (now, rank) in log.rejected_by(replay) {
-        // 见过的：驳回时写着、当时还在那里的；之后又由用户合进来的。
-        let mut ids = BTreeSet::new();
-        let mut seen = BTreeSet::new();
-        for (rank, e) in log.ordered.iter().enumerate().skip(rank) {
-            let refs = identity_refs(&e.payload);
-            let joins = matches!(e.payload, DecisionPayload::Merge { .. })
-                && replay.outcomes.get(&e.id) == Some(&Outcome::Applied)
-                && refs.iter().any(|i| ids.contains(i.id.as_str()));
-            if !ids.is_empty() && !joins {
-                continue;
-            }
-            for i in refs {
-                ids.insert(i.id.as_str());
-                for slot in log.slots(i) {
-                    if at(&slot, rank) == i.id
-                        && let Some(document) = document.get(slot.mention_id.as_str())
-                    {
-                        seen.insert((slot.basis_entity_id, *document));
-                    }
+    let mut ids = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    for (rank, e) in log.ordered.iter().enumerate().skip(rejected) {
+        let refs = identity_refs(&e.payload);
+        let joins = matches!(e.payload, DecisionPayload::Merge { .. })
+            && replay.outcomes.get(&e.id) == Some(&Outcome::Applied)
+            && refs.iter().any(|i| ids.contains(i.id.as_str()));
+        if !ids.is_empty() && !joins {
+            continue;
+        }
+        for i in refs {
+            ids.insert(i.id.as_str());
+            for slot in log.slots(i) {
+                if at(&slot, rank) == i.id
+                    && let Some(document) = document.get(slot.mention_id.as_str())
+                {
+                    seen.insert((slot.basis_entity_id, *document));
                 }
             }
         }
-        let decided = log.ordered[rank].hlc;
-        for p in groups.get(now.as_str()).into_iter().flatten() {
-            let basis = &p.slot.basis_entity_id;
-            let here = input.documents.get(&p.document);
-            // 点驳回时已经不在的，回来以前不算来了新资料。
-            if seen.contains(&(basis.clone(), p.document.as_str()))
-                || here.is_none()
-                || (here == Some(&Presence::Deregistered) && p.created < decided)
-            {
-                continue;
-            }
-            if seen.iter().any(|(own, _)| own == basis) {
-                if spots[basis.as_str()].len() > 1 {
-                    waiting.push((now.clone(), p));
-                }
-            } else {
-                result
-                    .entry(now.clone())
-                    .or_default()
-                    .insert(p.slot.clone());
-            }
-        }
     }
-    // 一处改成未确认，散在别处的自己人也就不再是“每处都驳回过”。
-    loop {
-        let known = result.len();
-        for (now, p) in &waiting {
-            let mixed = spots[p.slot.basis_entity_id.as_str()]
-                .iter()
-                .any(|spot| result.contains_key(*spot) || state(replay, spot) != Status::Rejected);
-            if spread == Spread::Any || mixed {
-                result
-                    .entry(now.clone())
-                    .or_default()
-                    .insert(p.slot.clone());
-            }
-        }
-        if result.len() == known {
-            return result;
-        }
-    }
+    seen
 }
 
 #[cfg(test)]
