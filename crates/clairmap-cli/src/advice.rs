@@ -12,6 +12,10 @@ pub(crate) fn explain_split_retry(
     let Some(advice) = advice.filter(|_| code == ErrorCode::EntityIdSplit) else {
         return;
     };
+    // 没有当前一方也没有后继时，重跑或查看旧编号都没有用，核心的说明已写出路。
+    if advice.params.get("successor_entity_ids") == Some(&Value::Array(Vec::new())) {
+        return;
+    }
     let old = advice
         .params
         .get("requested_entity_id")
@@ -98,9 +102,32 @@ pub(crate) fn text(advice: &CommandAdvice) -> String {
         }
         "extract.continue" => format!("clairmap extract run  # {message}"),
         "extract.diagnose" | "extract.upgrade" => format!("clairmap doctor  # {message}"),
+        "extract.model_dictionary_broken" => {
+            format!("{message} 撤销用 clairmap llm dictionary-revoke{project}。")
+        }
+        "extract.reextract" => {
+            format!("{message} 运行 clairmap extract run --stale{project}。")
+        }
         "extract.view_mentions" => format!("clairmap mention list  # {message}"),
         "extract.retry_failed" => format!("clairmap extract run --retry-failed  # {message}"),
         "extract.view_status" => format!("clairmap extract status  # {message}"),
         _ => message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // REQ: PLT-019、LLM-006
+    #[test]
+    fn plt_019_llm_006_reextract_advice_is_a_command_for_that_project() {
+        let advice = CommandAdvice::new("extract.reextract", "还有 2 份没用上模型词表。")
+            .with_param("project", "01a2a206-3c61-7788-b2a2-97acc78883cd");
+        assert_eq!(
+            text(&advice),
+            "还有 2 份没用上模型词表。 运行 clairmap extract run --stale \
+             --project 01a2a206-3c61-7788-b2a2-97acc78883cd。"
+        );
     }
 }

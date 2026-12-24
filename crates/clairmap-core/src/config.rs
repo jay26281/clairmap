@@ -1218,32 +1218,6 @@ impl Staged {
     }
 }
 
-/// 测试挂钩：在配置文件被替换之前运行一次，可以观察“此刻事件是否已经提交、目标文件是否还是旧的”，或返回错误模拟替换失败。
-/// 每个线程各一个，所以并行的测试互不干扰。
-#[cfg(test)]
-pub(crate) mod test_hooks {
-    use std::cell::RefCell;
-    use std::io;
-
-    type Hook = Box<dyn FnOnce() -> io::Result<()>>;
-
-    thread_local! {
-        static BEFORE_COMMIT: RefCell<Option<Hook>> = const { RefCell::new(None) };
-    }
-
-    /// 安装下一次 [`Staged::commit`](super::Staged::commit) 之前运行的挂钩；返回 `Err` 时那次替换失败。
-    pub(crate) fn on_next_commit(hook: impl FnOnce() -> io::Result<()> + 'static) {
-        BEFORE_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
-    }
-
-    pub(super) fn before_commit() -> io::Result<()> {
-        match BEFORE_COMMIT.with(|slot| slot.borrow_mut().take()) {
-            Some(hook) => hook(),
-            None => Ok(()),
-        }
-    }
-}
-
 impl Drop for Staged {
     fn drop(&mut self) {
         if !self.done {
@@ -1285,6 +1259,32 @@ pub(crate) fn stage(path: &Path, bytes: &[u8]) -> io::Result<Staged> {
 /// 原子写入：同目录的临时文件写完并 `sync`，再改名覆盖。
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     stage(path, bytes)?.replace()
+}
+
+/// 测试挂钩：在配置文件被替换之前运行一次，可以观察“此刻事件是否已经提交、目标文件是否还是旧的”，或返回错误模拟替换失败。
+/// 每个线程各一个，所以并行的测试互不干扰。
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::RefCell;
+    use std::io;
+
+    type Hook = Box<dyn FnOnce() -> io::Result<()>>;
+
+    thread_local! {
+        static BEFORE_COMMIT: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// 安装下一次 [`Staged::commit`](super::Staged::commit) 之前运行的挂钩；返回 `Err` 时那次替换失败。
+    pub(crate) fn on_next_commit(hook: impl FnOnce() -> io::Result<()> + 'static) {
+        BEFORE_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn before_commit() -> io::Result<()> {
+        match BEFORE_COMMIT.with(|slot| slot.borrow_mut().take()) {
+            Some(hook) => hook(),
+            None => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -31,6 +31,7 @@ use crate::runtime::Runtime;
 mod failure;
 mod preparation;
 mod status;
+pub(super) use status::{advise_reextract, reextract};
 
 use failure::{failures, retry};
 use status::{describe, snapshot, status, worker_available};
@@ -350,6 +351,7 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
             })
             .collect(),
         caught_up: status.caught_up,
+        reextract: status.reextract,
         unpublished: status.unpublished,
         budget_reached: false,
         yielded: false,
@@ -358,6 +360,17 @@ fn result_of(status: PipelineStatus) -> PipelineRun {
 }
 
 fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, CommandError> {
+    let (project, run) = run_project(engine, params)?;
+    if let Some(hint) = &run.reextract {
+        advise_reextract(engine, &project, hint);
+    }
+    Ok(run)
+}
+
+fn run_project(
+    engine: &Engine,
+    params: PipelineRunParams,
+) -> Result<(String, PipelineRun), CommandError> {
     let started = Instant::now();
     if params.budget_secs == Some(0) || params.segment.len() > PipelineSegment::ALL.len() {
         return Err(CommandError::usage("预算须为正数，最多选 6 个段"));
@@ -392,7 +405,7 @@ fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, Comman
         result.interrupted = interrupted();
         result.yielded = engine.pipeline_should_yield();
         result.budget_reached = can_work && budget_reached();
-        return Ok(result);
+        return Ok((project_id, result));
     }
     let runtime = engine.runtime()?;
     let env = runtime.project_env();
@@ -415,7 +428,7 @@ fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, Comman
             result.interrupted = interrupted();
             result.yielded = engine.pipeline_should_yield();
             result.budget_reached = budget_reached();
-            return Ok(result);
+            return Ok((project_id, result));
         }
         Err(error) => return Err(super::project::command_error(error)),
     };
@@ -425,10 +438,10 @@ fn run(engine: &Engine, params: PipelineRunParams) -> Result<PipelineRun, Comman
         no_ocr: false,
         parse_limit: None,
     };
-    Ok(drive(
+    let result = drive(
         engine, &runtime, &session, selected, &follow, deadline, true,
-    )?
-    .run)
+    )?;
+    Ok((project_id, result.run))
 }
 
 pub(super) fn follow(
@@ -506,6 +519,8 @@ enum Batch {
     Parsed(prs::ParseOutcome),
     Summarized(u64),
     GraphMaintained,
+    /// 补了一份图谱的规则证明。
+    RulesCertified,
     Analyzed(u64, u64),
     ParseError(prs::ParseError),
     Extracted(ExtractSummary, u64),
@@ -729,29 +744,33 @@ fn batch(
         }
         PipelineSegment::Graph => {
             let projection_due = session.db.read(graph::pipeline_due).map_err(db_error)?;
-            let mut summary_due = false;
-            let mut proof_due = false;
-            if !projection_due {
-                (proof_due, summary_due) = runtime
-                    .global
-                    .read(|global| {
-                        Ok(session.db.read(|view| {
-                            let proof = graph::rule_proof_due(view, global)?;
-                            Ok((proof, !proof && graph::summary_due(view, global)?))
-                        }))
-                    })
-                    .map_err(db_error)?
-                    .map_err(db_error)?;
-            }
+            let (proof_due, summary_due) = runtime
+                .global
+                .read(|global| {
+                    Ok(session.db.read(|view| {
+                        let proof = graph::rule_proof_due(view, global)?;
+                        let summary =
+                            !projection_due && !proof && graph::summary_due(view, global)?;
+                        Ok((proof, summary))
+                    }))
+                })
+                .map_err(db_error)?
+                .map_err(db_error)?;
             if !projection_due && !proof_due && !summary_due {
                 return Ok(Batch::Empty);
             }
             let Some(_lock) = active_guard(context)? else {
                 return Ok(Batch::Locked);
             };
-            if proof_due {
-                return match graph::refresh_rule_proof(&session.db, &runtime.global, session.via) {
-                    Ok(true) => Ok(Batch::GraphMaintained),
+            if proof_due && !projection_due {
+                // 装配一套要一两秒，每片只做一份，做完即存。有资料待投影时由下面的维护补。
+                return match graph::refresh_rule_proof_step(
+                    &session.db,
+                    &runtime.global,
+                    session.via,
+                    None,
+                ) {
+                    Ok(true) => Ok(Batch::RulesCertified),
                     Ok(false) => Ok(Batch::Empty),
                     Err(error) => failure(error),
                 };
@@ -894,6 +913,10 @@ fn batch(
     }
 }
 
+/// 一次运行里至多补几份图谱的规则证明。有模型词表的项目一次要两份。
+const MAX_RULE_CERTIFICATIONS: u32 = 8;
+/// 一次运行里图谱至多白跑几片。
+const MAX_STALLED_SLICES: u32 = 3;
 const PIPELINE_SLICE: Duration = Duration::from_secs(1);
 const RISK_CATCHUP_MIN_PENDING: u64 = 64;
 
@@ -967,6 +990,8 @@ fn drive(
     } else {
         0
     };
+    let mut certified = 0;
+    let mut stalled = 0;
     'rounds: loop {
         let mut progress = false;
         let mut preparing = false;
@@ -1072,18 +1097,33 @@ fn drive(
                     progress |= count != 0;
                     continue;
                 }
+                Batch::RulesCertified => {
+                    // 别处一直在改规则时，补好的证明会一再作废。到了次数就不再算进展，留给下一次。
+                    certified += 1;
+                    progress |= certified <= MAX_RULE_CERTIFICATIONS;
+                    continue;
+                }
                 Batch::GraphMaintained => {
                     progress = true;
                     continue;
                 }
                 Batch::Analyzed(done, failed) => (done, failed),
                 Batch::Projected(result) => {
+                    if result.certified {
+                        certified += 1;
+                        progress |= certified <= MAX_RULE_CERTIFICATIONS;
+                    }
                     // 本轮仍在发布资料时合并零散的风险待办。图谱歇下来的一轮处理尾批。
                     context.wait_for_risk_batch = !bounded && result.published != 0;
                     row.remaining = result.projection.pending.unwrap_or_default();
                     progress |= result.xref_worked;
-                    progress |= result.projection.reason == Some(ProjectionReason::BudgetExceeded)
-                        && row.remaining != 0;
+                    // 时限用完而什么也没写下，多半是机器忙，再试几片；一直这样就不算进展。
+                    if result.projection.reason == Some(ProjectionReason::BudgetExceeded)
+                        && row.remaining != 0
+                    {
+                        stalled += u32::from(!result.advanced);
+                        progress |= result.advanced || stalled <= MAX_STALLED_SLICES;
+                    }
                     (result.published + result.failed, result.failed)
                 }
 
@@ -1187,6 +1227,7 @@ fn drive(
         run: PipelineRun {
             segments: results.into(),
             caught_up: end.status.caught_up,
+            reextract: end.status.reextract,
             unpublished: end.status.unpublished,
             budget_reached: budget_now(),
             yielded: engine.pipeline_should_yield(),

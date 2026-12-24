@@ -2001,6 +2001,64 @@ fn llm_009_paused_queue_only_enqueues_and_resume_processes() {
     assert!(all.jobs.iter().all(|job| job.state == "done"));
 }
 
+/// 没有词条的项目，自动抽过的资料不因手动运行模型或恢复队列而重抽。
+#[test]
+fn llm_006_model_runs_do_not_reextract_a_project_without_terms() {
+    use clairmap_contracts::extract_cmd::ExtractStatus;
+    let server = FakeServer::start(|request, _| openai_stream(&obedient(request)));
+    let (_env, engine) = env_and_engine();
+    add_config(&engine, "local-4b", &server.base_url(), json!({}));
+    let added = engine
+        .run_command("note.add", json!({"text": NOTE, "no_parse": true}))
+        .unwrap();
+    let doc = added.data["document_id"].as_str().unwrap().to_owned();
+    let runtime = engine.runtime().unwrap();
+    let session =
+        project::open_session_for_write(&runtime.project_env(), &runtime.default_project_id)
+            .unwrap();
+    crate::modules::graph::stage_paragraphs(&session, &doc, 1, false, &[NOTE]);
+    crate::modules::extract::run_extract(
+        &session,
+        &runtime.global,
+        &crate::modules::extract::ExtractRequest {
+            trigger: clairmap_contracts::extract_cmd::ExtractTrigger::Auto,
+            scope: crate::modules::extract::ExtractScope::Queued,
+            threads: 1,
+            doc_timeout: std::time::Duration::from_secs(60),
+            max_mentions: 1000,
+            interrupt: None,
+            yara_max_mb: 16,
+            sandbox: None,
+        },
+        None,
+    )
+    .unwrap();
+    let state = || {
+        session
+            .db
+            .read(|view| {
+                view.query_row(
+                    // xtask-allow(R1): 仅测试核对抽取代次没有增加，公开接口不给代次。
+                    "SELECT extract_generation, ruleset_fp FROM ext_doc_state WHERE document_id = ?1",
+                    &[crate::infra::db::Param::from(doc.as_str())],
+                    |row| Ok((row.get_i64(0)?, row.get_text(1)?)),
+                )
+            })
+            .unwrap()
+    };
+    let before = state();
+    let _: LlmQueueReport = ok(&engine, "llm.queue-pause", json!({}));
+    let _: LlmRunReport = ok(&engine, "llm.run", notes_extract());
+    assert_eq!(state(), before, "只入队");
+    let _: LlmQueueReport = ok(&engine, "llm.queue-resume", json!({}));
+    assert_eq!(state(), before, "恢复队列");
+    let _: LlmRunReport = ok(&engine, "llm.run", notes_extract());
+    assert_eq!(state(), before, "手动运行");
+    assert!(!server.seen().is_empty(), "夹具须真的调用过模型");
+    let status: ExtractStatus = ok(&engine, "extract.status", json!({}));
+    assert_eq!((status.ruleset, status.documents_stale), (before.1, 0));
+}
+
 /// 取消（LLM-009）：调用中途也生效（流式读取时检查任务状态）；任务记为取消，审计记 `cancelled`。
 #[test]
 fn llm_009_cancel_takes_effect_during_a_slow_call() {

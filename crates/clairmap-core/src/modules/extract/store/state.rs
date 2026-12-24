@@ -277,25 +277,74 @@ pub(crate) fn count_stale_states(view: &Query<'_>, current_fp: &str) -> Result<u
     .map(|count| u64::try_from(count).unwrap_or(0))
 }
 
-pub(crate) fn rule_fingerprints(view: &Query<'_>) -> Result<Vec<String>, SqlError> {
+/// 各规则集指纹抽过的文档数。
+pub(crate) fn fingerprint_counts(view: &Query<'_>) -> Result<Vec<(String, u64)>, SqlError> {
+    // 指纹没有索引。分组要先排序，10 万份时比逐行数慢好几倍。
+    let mut counts = std::collections::BTreeMap::new();
     view.query_all(
-        "SELECT DISTINCT ruleset_fp FROM ext_doc_state WHERE task_id <> ''",
+        "SELECT ruleset_fp FROM ext_doc_state WHERE task_id <> ''",
         &[],
+        |row| {
+            *counts.entry(row.get_text(0)?).or_insert(0) += 1;
+            Ok(())
+        },
+    )?;
+    Ok(counts.into_iter().collect())
+}
+
+/// 这一时刻之后变过的项目词典 ID，停用与删除的也算。
+pub(crate) fn project_dicts_changed_since(
+    project: &Query<'_>,
+    hlc: i64,
+) -> Result<Vec<String>, SqlError> {
+    project.query_all(
+        "SELECT dict_id FROM ext_project_dict
+         WHERE coalesce(updated_hlc, created_hlc) > ?1 ORDER BY dict_id",
+        &[hlc.into()],
         |row| row.get_text(0),
     )
 }
 
-pub(crate) fn documents_with_fingerprints(
+/// 这一时刻之后变过的全局词典、规则包与规则开关，停用与删除的也算。
+pub(crate) fn global_rules_changed_since(
+    global: &Query<'_>,
+    hlc: i64,
+) -> Result<Vec<String>, SqlError> {
+    global.query_all(
+        "SELECT dict_id FROM ext_dictionary WHERE coalesce(updated_hlc, created_hlc) > ?1
+         UNION SELECT pack_id FROM ext_rule_pack WHERE coalesce(updated_hlc, created_hlc) > ?1
+         UNION SELECT rule_ref FROM ext_rule_override
+           WHERE coalesce(updated_hlc, created_hlc) > ?1
+         ORDER BY 1",
+        &[hlc.into()],
+        |row| row.get_text(0),
+    )
+}
+
+/// 按这些指纹以外的规则抽取的资料里，最早一次抽取的时刻。
+pub(crate) fn oldest_extraction_outside(
     view: &Query<'_>,
     fingerprints: &str,
-    after: &str,
-    limit: u32,
-) -> Result<Vec<String>, SqlError> {
+) -> Result<Option<i64>, SqlError> {
+    view.query_row(
+        "SELECT min(extracted_hlc) FROM ext_doc_state WHERE task_id <> ''
+         AND ruleset_fp NOT IN (SELECT value FROM json_each(?1))",
+        &[fingerprints.into()],
+        |row| row.get_opt_i64(0),
+    )
+}
+
+/// 这些资料抽取所用的规则指纹，没抽取过的不列。
+pub(crate) fn fingerprints_of(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<Vec<(String, String)>, SqlError> {
+    let documents = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
     view.query_all(
-        "SELECT document_id FROM ext_doc_state WHERE task_id <> '' AND document_id > ?1
-         AND ruleset_fp IN (SELECT value FROM json_each(?2)) ORDER BY document_id LIMIT ?3",
-        &[after.into(), fingerprints.into(), limit.into()],
-        |row| row.get_text(0),
+        "SELECT ruleset_fp, document_id FROM ext_doc_state WHERE task_id <> ''
+         AND document_id IN (SELECT value FROM json_each(?1))",
+        &[documents.as_str().into()],
+        |row| Ok((row.get_text(0)?, row.get_text(1)?)),
     )
 }
 

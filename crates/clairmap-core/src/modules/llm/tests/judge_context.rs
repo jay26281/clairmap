@@ -5,6 +5,7 @@ use clairmap_contracts::extract_cmd::{
     OutdatedJudgements,
 };
 use clairmap_contracts::ir::BlockKind;
+use clairmap_contracts::ontology::EntityType;
 
 use super::*;
 use crate::modules::parse;
@@ -1087,4 +1088,50 @@ text = "没有编号"
     follow(&engine, judge);
     assert_eq!(score(), judged);
     assert_alive("走完两步");
+}
+
+/// 词表撤销后要重抽，和旧判断要重跑，两种提示各说各的，照着做互不影响。
+#[test]
+fn llm_006_withdrawn_terms_and_old_judgements_are_told_apart() {
+    const PERSON: &str = "程予安";
+    let fixture = upgraded();
+    let engine = &fixture.engine;
+    let judged = fixture.mentions();
+    let other = note_with_text(engine, &format!("虚构记录，登记人{PERSON}"));
+    change(engine, |tx| {
+        let terms = [(EntityType::Person, PERSON)];
+        crate::modules::extract::collect_model_dictionary_fixture(tx, &other, terms).map(drop)
+    });
+    let _: Value = ok(engine, "extract.run", json!({"doc": other}));
+    let listed = || {
+        let list: MentionList = ok(engine, "mention.list", json!({"doc": other}));
+        list.items.iter().any(|row| row.raw == PERSON)
+    };
+    assert!(listed(), "夹具须由词表认出人名");
+
+    // 撤销不动已有结果：用过词表的那一份提示重抽，旧判断提示的是另一份。
+    let _: Value = ok(engine, "llm.dictionary-revoke", json!({"yes": true}));
+    let status: ExtractStatus = ok(engine, "extract.status", json!({}));
+    assert_eq!(status.documents_stale, 1, "没用过词表的那一份不受影响");
+    assert_eq!(notice(engine).expect("旧判断照旧提示").documents, 1);
+    assert!(listed() && fixture.published());
+
+    // 只照旧判断的命令做：那一份判好了，撤词的提示还在。
+    let list = fixture.outdated().expect("逐份清单");
+    assert_eq!(list.items[0].document_id, fixture.doc);
+    for command in &list.items[0].commands {
+        follow(engine, command);
+    }
+    assert_eq!(fixture.mentions(), judged);
+    assert_eq!(notice(engine), None);
+    let status: ExtractStatus = ok(engine, "extract.status", json!({}));
+    assert_eq!(status.documents_stale, 1);
+    assert!(listed());
+
+    // 再照撤词的提示重抽：词表认出的人名退役，新判断不丢。
+    let _: Value = ok(engine, "extract.run", json!({"stale": true}));
+    assert!(!listed());
+    assert_eq!(fixture.mentions(), judged);
+    let status: ExtractStatus = ok(engine, "extract.status", json!({}));
+    assert_eq!(status.documents_stale, 0);
 }

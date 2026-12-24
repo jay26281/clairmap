@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use crate::Engine;
 use crate::modules::{graph, ingest::test_support::TestProject};
 
+mod new_id;
+
 fn ok(engine: &Engine, command: &str, args: Value) -> Value {
     let reply = crate::commands::with_test_read_budget(None, || engine.run_command(command, args))
         .unwrap_or_else(|error| panic!("{command}: {error}"));
@@ -513,13 +515,16 @@ fn ers_005_resplit_keeps_intermediate_id_until_its_last_support_moves() {
 fn ers_005_finding_export_refuses_split_id_before_creating_file() {
     let project = TestProject::new();
     let engine = project.env.engine();
-    let mut people = register(&project, &engine, &["林知遥", "周望舒"]);
+    let mut people = register(&project, &engine, &["林知遥", "周望舒", "赵明川"]);
     people.sort_by(|a, b| a.id.cmp(&b.id));
-    let [a, b] = people.as_slice() else {
-        panic!("两位人员")
+    let [a, b, c] = people.as_slice() else {
+        panic!("三位人员")
     };
+    merge(&engine, b, c, false);
     let root = merge(&engine, a, b, false);
-    let successor = split(&engine, &root, &b.mentions);
+    let mut mentions = b.mentions.clone();
+    mentions.extend(c.mentions.iter().cloned());
+    let successor = split(&engine, &root, &mentions);
     let output = tempfile::tempdir().unwrap();
     let path = output.path().join("findings.json");
     let gui = project
@@ -535,6 +540,13 @@ fn ers_005_finding_export_refuses_split_id_before_creating_file() {
         std::slice::from_ref(&successor),
     );
     assert!(!path.exists());
+    let args = json!({"entity":successor,"format":"json","without_values":true,"out":path});
+    ok(&engine, "finding.export", args);
+    assert!(path.is_file());
+
+    // 新编号的支持又被拆走一部分，去向存疑，导出须回传凭据。
+    split(&engine, &successor, &b.mentions);
+    let path = output.path().join("confirmed.json");
     let mut args = json!({"entity":successor,"format":"json","without_values":true,"out":path});
     let blocked = engine
         .run_command("finding.export", args.clone())
@@ -596,6 +608,16 @@ fn revise_without_ip(engine: &Engine, note: &Value, project: Option<&TestProject
         graph::stage_paragraphs(&project.session, doc, 1, false, &[text]);
     }
     recompute(engine);
+}
+
+/// 两个 IP 合并后拆出一个，返回它的新编号。
+pub(crate) fn split_ip_pair(project: &TestProject, engine: &Engine, smaller: bool) -> String {
+    let [(a, _, _), (b, _, _)] = ip_pair(project, engine);
+    let root = merge(engine, &a, &b, false);
+    let moved = if smaller { a } else { b };
+    let new = split(engine, &root, &moved.mentions);
+    recompute(engine);
+    new
 }
 
 pub(crate) fn split_pair_losing_successor(
