@@ -55,7 +55,7 @@
       ]
     },
     "invalidate_registered": {
-      "description": "会让人工登记的实体失效的也重新解析。缺省不做：先列出会失效的实体，等确认。只与 `ocr_pending` 同用，\n并且要带上名单代号",
+      "description": "上面有人工处理过的实体的也重新解析。缺省不做：先列出这些实体，等确认。只与 `ocr_pending` 同用，\n并且要带上名单代号",
       "type": "boolean"
     },
     "limit": {

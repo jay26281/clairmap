@@ -1,5 +1,26 @@
 {
   "$defs": {
+    "ChangedRuleSource": {
+      "additionalProperties": false,
+      "description": "变过的一份词典、规则包或一条规则。",
+      "properties": {
+        "id": {
+          "description": "词典 ID、规则包 ID 或规则引用。",
+          "type": "string"
+        },
+        "name": {
+          "description": "模型词表的中文名，其余省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "ClassifySummary": {
       "additionalProperties": false,
       "description": "一次抽取运行里分类（YARA）阶段的结果（D92 第 4 点）。只有计数与布尔。",
@@ -170,7 +191,7 @@
               "type": "null"
             }
           ],
-          "description": "人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。"
+          "description": "人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。"
         },
         "remaining": {
           "default": 0,
@@ -183,6 +204,17 @@
           "description": "本次所用规则集的指纹（64 位小写十六进制）。",
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
+        },
+        "stale_reasons": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StaleReasons"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`--stale` 开始之前要重抽的资料，按原因分开。项目没有生效的模型词表时为空。"
         },
         "suppressed": {
           "description": "被降噪压掉、不落库的候选数。",
@@ -339,12 +371,12 @@
       "oneOf": [
         {
           "const": "registered_entities",
-          "description": "会让人工登记的实体失效。",
+          "description": "会让人工处理过的实体失效。",
           "type": "string"
         },
         {
           "const": "ocr_unavailable",
-          "description": "会让人工登记的实体失效，而要补做的文字识别没有可用的模型：做了也认不出字，不给确认。",
+          "description": "会让人工处理过的实体失效，而要补做的文字识别没有可用的模型：做了也认不出字，不给确认。",
           "type": "string"
         }
       ]
@@ -861,7 +893,7 @@
               "type": "null"
             }
           ],
-          "description": "人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。"
+          "description": "人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。"
         },
         "retried": {
           "description": "因可重试的原因回到 `queued` 的尝试数。",
@@ -993,6 +1025,17 @@
           "description": "被中断（CLI 第一次 Ctrl+C）后在批边界收尾。",
           "type": "boolean"
         },
+        "reextract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReextractHint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "同 `pipeline status` 的 `reextract`。"
+        },
         "registered_loss": {
           "anyOf": [
             {
@@ -1002,7 +1045,7 @@
               "type": "null"
             }
           ],
-          "description": "人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。"
+          "description": "人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。"
         },
         "segments": {
           "description": "各段本次的推进结果，按推进顺序；没有推进的段也列出（处理数为 0）。",
@@ -1148,15 +1191,65 @@
         }
       ]
     },
+    "ReextractHint": {
+      "additionalProperties": false,
+      "description": "哪些资料值得重抽、为什么（由用户启动 `extract run --stale`，做完即消失）。",
+      "properties": {
+        "changed": {
+          "description": "在那些资料抽取之后变过的词典、规则包与规则。程序自带的规则随升级变化时可为空。",
+          "items": {
+            "$ref": "#/$defs/ChangedRuleSource"
+          },
+          "type": "array"
+        },
+        "dictionary_unreadable": {
+          "description": "模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。",
+          "type": "boolean"
+        },
+        "missing_model_terms": {
+          "description": "规则没变、只是抽取时没用上模型词表的资料数。它们照常发布，重抽后可能认出更多。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rules_changed": {
+          "description": "规则或词表在抽取之后变过，重抽才能发布最新结果的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting_risk": {
+          "description": "风险在等旧资料重抽的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rules_changed",
+        "missing_model_terms",
+        "waiting_risk"
+      ],
+      "type": "object"
+    },
     "RegisteredHold": {
       "additionalProperties": false,
-      "description": "因为会让人工登记的实体失效而没有重新解析的资料。它们的旧结果照常可用。",
+      "description": "因为会让人工处理过的实体失效而没有重新解析的资料。它们的旧结果照常可用。",
       "properties": {
         "confirmation": {
           "description": "整张名单一起做的代号。带着它确认只对这份名单有效：之后有人新登记、名单或影响程度有变，要改成的读法不同，\n或识别从能用变成不能用，会重新列出来再问。\n只能逐份做的（多于一份，又没有一条命令正好做这几份）与不能代人确认的入口不给。",
           "pattern": "^[0-9a-f]{16}$",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "confirmation_documents": {
+          "description": "代号只管其中这么多份：其余的不是这条命令轮到的，要逐份确认。管全部时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -1212,7 +1305,7 @@
     },
     "RegisteredImpact": {
       "additionalProperties": false,
-      "description": "一个受影响的人工登记实体。",
+      "description": "一个受影响的人工处理过的实体。",
       "properties": {
         "documents": {
           "description": "失去证据的资料。",
@@ -1220,6 +1313,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "dormant": {
+          "description": "现在就没显示（停用了规则等），恢复以后重抽能连同决定找回；重新解析以后就找不回来了。",
+          "type": "boolean"
         },
         "entity_id": {
           "description": "实体 ID（合并过的给规范 ID）。",
@@ -1278,7 +1375,7 @@
     },
     "RegisteredLoss": {
       "additionalProperties": false,
-      "description": "人工登记的实体受到的影响。两部分分开给：已经发生的，和留下来没做、等用户确认的。",
+      "description": "人工处理过的实体受到的影响。两部分分开给：已经发生的，和留下来没做、等用户确认的。",
       "properties": {
         "entities": {
           "description": "其中的前若干个，按实体 ID 升序。",
@@ -1299,7 +1396,7 @@
           "description": "没有重新解析、等用户确认的资料；没有则省略。"
         },
         "kept": {
-          "description": "全部证据所在的资料都重做过、重新认出来以后还在的实体数：事前写过“可能失效”的，这次没有失效。",
+          "description": "证据所在的资料换了一代、人工登记的一处没少、都还在的实体数：事前名单上写过，这次没有失效。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1484,6 +1581,28 @@
       ],
       "type": "object"
     },
+    "StaleReasons": {
+      "description": "要重抽的资料按原因分开计数。",
+      "properties": {
+        "missing_model_terms": {
+          "description": "规则没变、只是抽取时没用上模型词表的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rules_changed": {
+          "description": "规则、词典或词表在抽取之后变过的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rules_changed",
+        "missing_model_terms"
+      ],
+      "type": "object"
+    },
     "Status": {
       "description": "实体或关系的状态。",
       "oneOf": [
@@ -1662,7 +1781,7 @@
         },
         {
           "const": "registered_entities",
-          "description": "还没补做文字识别：重新解析会让这些资料上人工登记的实体失效，等用户逐份确认（`doc reparse`）。",
+          "description": "还没补做文字识别：重新解析会让这些资料上人工处理过的实体失效，等用户逐份确认（`doc reparse`）。",
           "type": "string"
         },
         {

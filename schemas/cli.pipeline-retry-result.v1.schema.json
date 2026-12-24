@@ -60,12 +60,12 @@
       "oneOf": [
         {
           "const": "registered_entities",
-          "description": "会让人工登记的实体失效。",
+          "description": "会让人工处理过的实体失效。",
           "type": "string"
         },
         {
           "const": "ocr_unavailable",
-          "description": "会让人工登记的实体失效，而要补做的文字识别没有可用的模型：做了也认不出字，不给确认。",
+          "description": "会让人工处理过的实体失效，而要补做的文字识别没有可用的模型：做了也认不出字，不给确认。",
           "type": "string"
         }
       ]
@@ -182,13 +182,22 @@
     },
     "RegisteredHold": {
       "additionalProperties": false,
-      "description": "因为会让人工登记的实体失效而没有重新解析的资料。它们的旧结果照常可用。",
+      "description": "因为会让人工处理过的实体失效而没有重新解析的资料。它们的旧结果照常可用。",
       "properties": {
         "confirmation": {
           "description": "整张名单一起做的代号。带着它确认只对这份名单有效：之后有人新登记、名单或影响程度有变，要改成的读法不同，\n或识别从能用变成不能用，会重新列出来再问。\n只能逐份做的（多于一份，又没有一条命令正好做这几份）与不能代人确认的入口不给。",
           "pattern": "^[0-9a-f]{16}$",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "confirmation_documents": {
+          "description": "代号只管其中这么多份：其余的不是这条命令轮到的，要逐份确认。管全部时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -244,7 +253,7 @@
     },
     "RegisteredImpact": {
       "additionalProperties": false,
-      "description": "一个受影响的人工登记实体。",
+      "description": "一个受影响的人工处理过的实体。",
       "properties": {
         "documents": {
           "description": "失去证据的资料。",
@@ -252,6 +261,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "dormant": {
+          "description": "现在就没显示（停用了规则等），恢复以后重抽能连同决定找回；重新解析以后就找不回来了。",
+          "type": "boolean"
         },
         "entity_id": {
           "description": "实体 ID（合并过的给规范 ID）。",
@@ -310,7 +323,7 @@
     },
     "RegisteredLoss": {
       "additionalProperties": false,
-      "description": "人工登记的实体受到的影响。两部分分开给：已经发生的，和留下来没做、等用户确认的。",
+      "description": "人工处理过的实体受到的影响。两部分分开给：已经发生的，和留下来没做、等用户确认的。",
       "properties": {
         "entities": {
           "description": "其中的前若干个，按实体 ID 升序。",
@@ -331,7 +344,7 @@
           "description": "没有重新解析、等用户确认的资料；没有则省略。"
         },
         "kept": {
-          "description": "全部证据所在的资料都重做过、重新认出来以后还在的实体数：事前写过“可能失效”的，这次没有失效。",
+          "description": "证据所在的资料换了一代、人工登记的一处没少、都还在的实体数：事前名单上写过，这次没有失效。",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -428,7 +441,7 @@
           "type": "null"
         }
       ],
-      "description": "人工登记的实体因此失效的、和留下没做等确认的；都没有则省略。"
+      "description": "人工处理过的实体因此失效的、和留下没做等确认的；都没有则省略。"
     },
     "requeued": {
       "description": "重新入队的项数；没有可重排的为 0。",
