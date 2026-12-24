@@ -3,7 +3,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { resumeOffered } from "./findings";
+import { resumeOffered, rulesChangedMode } from "./findings";
 import type { ManifestEntry } from "./ipc";
 
 let manifest: ManifestEntry[] = [];
@@ -205,6 +205,44 @@ describe("风险分析是前台长任务（BUG-11）", () => {
     // 换版后头一次只核了处数的，写明是哪几条
     expect(state.findingRunText(result, true)).not.toContain("只核了处数");
     expect(state.findingRunText({ ...result, count_only: ["fnd_a", "fnd_b"] }, true)).toContain("fnd_a、fnd_b");
+  });
+
+  it("grf_008 规则变了：没开始时全部重算，停下时继续，只剩失败的不算规则变了", () => {
+    const coverage = { projection: "current", risk: "current", pending_documents: 0, stale_findings: 0 } as const;
+    expect(rulesChangedMode(coverage)).toBeNull();
+    // 旧发现数是 0 也要给
+    expect(rulesChangedMode({ ...coverage, risk: "rules_changed", rules_changed: { recalculating: false, documents: 3 } })).toBe("all");
+    expect(rulesChangedMode({ ...coverage, risk: "pending", rules_changed: { recalculating: true, documents: 0 } })).toBe("resume");
+    expect(rulesChangedMode({ ...coverage, risk: "pending", rules_changed: { recalculating: false, documents: 3 } })).toBe("all");
+    expect(rulesChangedMode({ ...coverage, risk: "pending", stale_findings: 1, failed: 2 })).toBeNull();
+    // 剩下的旧发现在等图谱发布，再全部重算也消不掉
+    expect(rulesChangedMode({ ...coverage, stale_findings: 1 })).toBeNull();
+    // 旧核心不带这个字段
+    expect(rulesChangedMode({ ...coverage, risk: "rules_changed", stale_findings: 3 })).toBe("all");
+  });
+
+  it("grf_008 只差按新规则重算时，回执不写“这次没做完”", () => {
+    const changed = { ...result, documents: 0, caught_up: false };
+    const prompt = state.findingRunText({ ...changed, rules_changed: { recalculating: false, documents: 3 } }, true);
+    expect(prompt).toContain("全部重算一次，还差 3 份资料");
+    expect(prompt).not.toContain("没做完");
+    // 又有资料图谱放不下时，两个原因都写。
+    const unpublished = { total: 1, tables: 1, waiting_risk: 0, documents: [] };
+    const both = state.findingRunText({ ...changed, unpublished, rules_changed: { recalculating: false, documents: 3 } }, true);
+    expect(both).toContain("图谱放不下");
+    expect(both).toContain("还差 3 份资料");
+    const failed = state.findingRunText({ ...changed, failed: 2 }, false);
+    expect(failed).toContain("有 2 项失败");
+    expect(failed).not.toContain("没做完");
+    // 还有待办时照旧写没做完
+    expect(state.findingRunText({ ...changed, pending: 4, rules_changed: { recalculating: true, documents: 0 } }, false)).toContain("继续风险分析");
+  });
+
+  it("消失 0 条时不带“已处置的仍列出”那段说明，有消失的才带（#317）", () => {
+    expect(state.findingRunText(result, true)).not.toContain("已处置的仍按");
+    const gone = state.findingRunText({ ...result, findings_gone: 4 }, true);
+    expect(gone).toContain("消失 4");
+    expect(gone).toContain("已处置的仍按“已处置”列出");
   });
 
   it("plt_019 结束时才问后台会不会接着做，不给时按不会", async () => {

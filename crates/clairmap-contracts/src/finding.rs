@@ -356,6 +356,13 @@ pub enum RiskCoverage {
     RulesChanged,
 }
 
+structure!(RiskRulesChanged {
+    /// 要重算的都已在待办里，不必再启动。
+    pub recalculating: bool,
+    /// 还没按现在的规则算过、也没有待办的资料数，要用户启动全部重算；`recalculating` 时为 0。
+    pub documents: u64,
+});
+
 structure!(FindingCoverage {
     pub projection: ProjectionState,
     pub risk: RiskCoverage,
@@ -368,6 +375,15 @@ structure!(FindingCoverage {
     /// 换版后头一次计算在后台完成、或手动重算中途出错时，只核了处数、没逐个核的已处置发现。手动重算一次或重新处置后不再列出。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub count_only: Vec<String>,
+    /// 分析失败、等用户重试的待办数；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<u64>,
+    /// 旧结果还没按现在的风险规则重算完；没有这种情况时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_changed: Option<RiskRulesChanged>,
+    /// 图谱放不下新结果、连累风险停住的资料；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpublished: Option<crate::pipeline::UnpublishedHint>,
 });
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -692,12 +708,18 @@ structure!(FindingRun {
     pub waiting_upstream: Option<u64>,
     pub failed: u64,
     pub caught_up: bool,
+    /// 同 `pipeline status` 的 `unpublished`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpublished: Option<crate::pipeline::UnpublishedHint>,
     pub interrupted: bool,
     pub budget_reached: bool,
     pub yielded: bool,
     /// 换版后头一次计算，旧结果没留计入名单又超过样例上限，只核了处数、没逐个核的已处置发现。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub count_only: Vec<String>,
+    /// 旧结果还没按现在的风险规则重算完；没有这种情况时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_changed: Option<RiskRulesChanged>,
 });
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {

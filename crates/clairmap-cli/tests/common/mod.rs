@@ -392,10 +392,15 @@ impl Sandbox {
     /// （已有的密钥与数据一概保留）。只能在没有命令运行时调用。
     pub fn duplicate(&self, tag: &str) -> Sandbox {
         let copy = Sandbox::new(tag);
+        self.copy_state_to(&copy);
+        copy
+    }
+
+    /// 同 [`Sandbox::duplicate`]，复制进一个已经建好、还没有初始化的沙盒（如带生产 worker 的）。
+    pub fn copy_state_to(&self, copy: &Sandbox) {
         copy_dir(&self.keys(), &copy.keys());
         copy_dir(&self.data(), &copy.data());
         copy.run(&["init", "--quiet"]).success();
-        copy
     }
 }
 

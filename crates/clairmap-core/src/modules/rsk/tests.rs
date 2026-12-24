@@ -1,6 +1,7 @@
 mod bench;
 mod counted;
 mod reparse;
+mod rules_changed;
 
 use clairmap_contracts::{
     audit::AuditAction, cli::ErrorCode, common::Severity, extract_cmd::ConfidenceBand, finding::*,

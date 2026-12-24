@@ -3,24 +3,25 @@
 
 [filters]
 
-# Windows 全档实测为 72.6 / 47.2 / 51.5 / 50.6 分钟。结合门禁演练中
-# 未注入分片的用时，用历史日志按 libtest 四线程重放迁移用例。
-# 流水线长测迁到第三片，导入命令组和三条 CLI 单测归第四片。
-# 估算为 59.6 / 58.0 / 59.7 / 60.8 分钟，历史样本重放的峰值约 63.4 分钟。
+# Windows 按 2026-12-24 的两轮 CI 日志重分，逐例用时由日志里的完成时刻按 libtest 四线程推算。
+# 实测（改前分法，主线全档）：任务时间 44.2 / 47.9 / 超过 120（超时取消）/ 49.2 分钟。
+# 改后为估算：约 65 / 64 / 60 / 68 分钟；若原第三片的测试按那台较慢的运行器计，约 77 / 74 / 79 / 74 分钟。
+# 原第三片没跑完的测试，用时取自同日一个 PR 的快档运行（慢机情形按两轮共有测试的比值 1.59 放大）。
+# 第三片以 modules::resolve 为主，它还会增加测试，不要再往这一片加大项。
 windows = [
   [
     "modules::extract", "modules::project", "modules::search",
+    "modules::llm", "modules::graph",
     "doctor::tests", "commands::rule_tests",
   ],
   [
-    "modules::ingest", "infra::sandbox", "modules::parse", "slow_ci_ing_", "slow_ci_nfr_005",
+    "modules::ingest", "infra::sandbox", "modules::parse", "modules::rsk", "llm_",
+    "slow_ci_ing_", "slow_ci_nfr_005",
     "slow_ci_plt_009_every_registered_command_prints_json_that_matches_its_schema",
     "commands::extract_tests::", "commands::config_tests::", "runtime::tests::",
   ],
   [
-    "modules::graph", "modules::llm", "modules::rsk", "modules::resolve", "grf_", "llm_",
-    "commands::parse::", "commands::key_tests::",
-    "commands::project_tests::", "commands::dict_tests::",
+    "modules::resolve",
     "slow_ci_plt_019_one_import_catches_up_all_five_segments",
   ],
 ]

@@ -1,5 +1,26 @@
 {
   "$defs": {
+    "ChangedRuleSource": {
+      "additionalProperties": false,
+      "description": "变过的一份词典、规则包或一条规则。",
+      "properties": {
+        "id": {
+          "description": "词典 ID、规则包 ID 或规则引用。",
+          "type": "string"
+        },
+        "name": {
+          "description": "模型词表的中文名，其余省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "PipelineSegment": {
       "description": "流水线的一段（command-api.md 第 18.1 节）。推进顺序见 `ALL`。",
       "oneOf": [
@@ -58,6 +79,47 @@
       "required": [
         "reason",
         "count"
+      ],
+      "type": "object"
+    },
+    "ReextractHint": {
+      "additionalProperties": false,
+      "description": "哪些资料值得重抽、为什么（由用户启动 `extract run --stale`，做完即消失）。",
+      "properties": {
+        "changed": {
+          "description": "在那些资料抽取之后变过的词典、规则包与规则。程序自带的规则随升级变化时可为空。",
+          "items": {
+            "$ref": "#/$defs/ChangedRuleSource"
+          },
+          "type": "array"
+        },
+        "dictionary_unreadable": {
+          "description": "模型词表读不出来，现在重抽一定失败，要先升级程序或整层撤销词表。",
+          "type": "boolean"
+        },
+        "missing_model_terms": {
+          "description": "规则没变、只是抽取时没用上模型词表的资料数。它们照常发布，重抽后可能认出更多。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rules_changed": {
+          "description": "规则或词表在抽取之后变过，重抽才能发布最新结果的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting_risk": {
+          "description": "风险在等旧资料重抽的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rules_changed",
+        "missing_model_terms",
+        "waiting_risk"
       ],
       "type": "object"
     },
@@ -237,6 +299,123 @@
         }
       ]
     },
+    "SplitTable": {
+      "additionalProperties": false,
+      "description": "太大的表怎么拆。",
+      "properties": {
+        "cells": {
+          "description": "一份资料最多放得下的单元格数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "columns": {
+          "description": "这份表有几列；还没读完时省略。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rows": {
+          "description": "按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cells"
+      ],
+      "type": "object"
+    },
+    "UnpublishedDocument": {
+      "additionalProperties": false,
+      "description": "图谱放不下新结果的一份资料。",
+      "properties": {
+        "command": {
+          "description": "改回来的完整命令；不是因为指定了读法的没有。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "document_id": {
+          "description": "文档 ID。",
+          "type": "string"
+        },
+        "file_name": {
+          "description": "首次出处的文件名（untrusted）；没有时省略。",
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-untrusted": true
+        },
+        "reason": {
+          "description": "原因代码，与 `pipeline failures --segment graph` 的相同。",
+          "type": "string"
+        },
+        "split": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SplitTable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "按表格读的太大时怎么拆；拆了没用的省略。"
+        }
+      },
+      "required": [
+        "document_id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "UnpublishedHint": {
+      "additionalProperties": false,
+      "description": "图谱放不下新结果的资料：它们自己的风险停在上一次，写着同一口令等内容的别的资料也跟着停住，直到改回来。",
+      "properties": {
+        "documents": {
+          "description": "是哪几份，至多 [`UnpublishedHint::LISTED`] 份，能改回来的在前。",
+          "items": {
+            "$ref": "#/$defs/UnpublishedDocument"
+          },
+          "type": "array"
+        },
+        "tables": {
+          "description": "其中用户指定按表格读的，改回原来的读法就能恢复。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "这样的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting_risk": {
+          "description": "写着同一口令等内容、风险也跟着停住的别的资料数。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "tables",
+        "waiting_risk",
+        "documents"
+      ],
+      "type": "object"
+    },
     "WaitCondition": {
       "description": "等待条件：不算失败，等人或等环境（第 18.3 节）。",
       "oneOf": [
@@ -323,12 +502,34 @@
       "description": "各段都没有可做的待办（等待条件与失败不算待办）。",
       "type": "boolean"
     },
+    "reextract": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReextractHint"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "规则或模型词表变过、或没用上词表，重抽可以改善。没有这种资料时省略。"
+    },
     "segments": {
       "description": "各段的状态，按推进顺序。",
       "items": {
         "$ref": "#/$defs/SegmentStatus"
       },
       "type": "array"
+    },
+    "unpublished": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/UnpublishedHint"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "图谱放不下新结果、连累风险停住的资料；没有时省略。"
     }
   },
   "required": [

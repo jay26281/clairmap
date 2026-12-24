@@ -26,6 +26,7 @@ import { actionLabel, presentAdvice, presentNotice, projectScoped, type NoticeAc
 import { cancelCommand, commandManifest, displayRules, type ManifestEntry, type Outcome, type Progress } from "./ipc";
 import type { DisplayRules, EntityTypeLabel } from "./safe-text";
 import type { FindingRunResult } from "./findings";
+import { unpublishedText } from "./pipeline";
 
 /** 资料列表的筛选与排序（D136）：写进路由，前进后退可恢复。 */
 export interface DocFilters {
@@ -934,6 +935,8 @@ export interface ImportOptions {
   maxSize?: string;
   skipHidden?: boolean;
   noOcr?: boolean;
+  /** 制表符分隔的 .txt 按表格读（D201）；不勾不传，界面不传 `auto`。 */
+  readAsTable?: boolean;
   /** 按批次的人工类别（分类表里的 ID）与标签（ING-017）；核心的 import 接受这两个参数时才给。 */
   category?: string;
   tags?: string[];
@@ -962,6 +965,7 @@ export async function startImport(options: ImportOptions): Promise<Outcome<Impor
       ...(maxSize === "" ? {} : { max_size: maxSize }),
       ...(options.skipHidden ? { skip_hidden: true } : {}),
       ...(options.noOcr ? { no_ocr: true } : {}),
+      ...(options.readAsTable ? { read_as: "table" } : {}),
       ...(options.category ? { category: options.category } : {}),
       ...(options.tags?.length ? { tag: options.tags } : {}),
       ...registerOnly("import"),
@@ -1059,7 +1063,7 @@ function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): st
   if (data.yielded && !data.caught_up && !backgroundRisk) {
     return t("findings.run.yielded", { documents: data.documents, pending: data.pending });
   }
-  const done = t("findings.run.done", {
+  const done = t(data.findings_gone > 0 ? "findings.run.done.gone" : "findings.run.done", {
     documents: data.documents,
     new: data.findings_new,
     changed: data.findings_changed,
@@ -1069,6 +1073,18 @@ function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): st
   if (data.caught_up) {
     return done;
   }
+  // 这次该做的做完了，没追平另有原因：失败的、图谱放不下的、旧结果还没按新规则重算的，有几样写几样。
+  if (data.pending === 0) {
+    const rules = data.rules_changed && !data.rules_changed.recalculating ? data.rules_changed : null;
+    const reasons = [
+      data.failed > 0 ? t("findings.run.failures", { count: data.failed }) : "",
+      unpublishedText(data.unpublished),
+      rules ? t("findings.run.rules", { count: rules.documents.toLocaleString() }) : "",
+    ].join("");
+    if (reasons !== "") {
+      return `${done}${reasons}`;
+    }
+  }
   return `${done}${backgroundRisk ? t("findings.run.more") : t("findings.run.more_manual", { pending: data.pending })}`;
 }
 
@@ -1077,7 +1093,7 @@ function findingRunProgress(data: FindingRunResult, backgroundRisk: boolean): st
  * `backgroundRisk` 在结束时问一次后台会不会接着做风险分析，决定说明怎么写；不给时按不会。
  */
 export async function startFindingRun(
-  params: { all?: true; stale?: true },
+  params: { all?: true; stale?: true; retry_failed?: true },
   backgroundRisk: () => boolean = () => false,
 ): Promise<Outcome<FindingRunResult> | null> {
   if (app.job) {

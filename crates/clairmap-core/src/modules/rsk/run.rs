@@ -248,6 +248,9 @@ fn schedule(
     if state.approved(&rules.fingerprint)
         && state.mode.as_deref() == Some(mode.as_str())
         && store::has_plan(&view, mode.as_str())?
+        // 计划里只剩等上游或失败的几份时，别的资料可能又按另一版规则算过。
+        && (mode != RiskRunMode::All
+            || super::pipeline::OtherRules::load(&view, true, &rules.fingerprint)?.unplanned == 0)
     {
         return Ok(());
     }
@@ -421,10 +424,12 @@ fn empty() -> FindingRun {
         waiting_upstream: None,
         failed: 0,
         caught_up: false,
+        unpublished: None,
         interrupted: false,
         budget_reached: false,
         yielded: false,
         count_only: Vec::new(),
+        rules_changed: None,
     }
 }
 
@@ -435,33 +440,49 @@ fn summarize(
     pipeline: bool,
     result: &mut FindingRun,
 ) -> Result<(), Error> {
-    let (pending, upstream, failed, caught_up) = global.read(|global| {
-        Ok(session.db.read(|view| {
-            if pipeline {
-                let approved = store::state(view)?.approved(&rules.fingerprint);
-                let work =
-                    super::pipeline::pending_work(view, global, approved, &rules.fingerprint)?;
-                return Ok((
-                    work.ready_documents,
-                    work.waiting_document_count(),
-                    store::pending_counts(view)?.1,
-                    false,
-                ));
-            }
-            let state = super::pipeline::status_with_fingerprint(view, global, &rules.fingerprint)?;
-            let failed = state.failures.iter().map(|reason| reason.count).sum();
-            let caught_up = !state.runnable
-                && state.upstream == 0
-                && failed == 0
-                && state.backfill == 0
-                && state.stale == 0;
-            Ok((state.pending, state.upstream, failed, caught_up))
-        }))
-    })??;
+    let (pending, upstream, failed, caught_up, rules_changed, unpublished) =
+        global.read(|global| {
+            Ok(session.db.read(|view| {
+                if pipeline {
+                    let approved = store::state(view)?.approved(&rules.fingerprint);
+                    let work =
+                        super::pipeline::pending_work(view, global, approved, &rules.fingerprint)?;
+                    return Ok((
+                        work.ready_documents,
+                        work.waiting_document_count(),
+                        store::pending_counts(view)?.1,
+                        false,
+                        None,
+                        None,
+                    ));
+                }
+                let state =
+                    super::pipeline::status_with_fingerprint(view, global, &rules.fingerprint)?;
+                let failed = state.failures.iter().map(|reason| reason.count).sum();
+                let caught_up = !state.runnable
+                    && state.upstream == 0
+                    && failed == 0
+                    && state.backfill == 0
+                    && state.rules_changed.is_none();
+                let unpublished = super::unpublished::hint(view, &session.id)?;
+                let caught_up =
+                    caught_up && unpublished.as_ref().is_none_or(|hint| hint.tables == 0);
+                Ok((
+                    state.pending,
+                    state.upstream,
+                    failed,
+                    caught_up,
+                    state.rules_changed,
+                    unpublished,
+                ))
+            }))
+        })??;
     result.pending = pending;
     result.waiting_upstream = (upstream != 0).then_some(upstream);
     result.failed = failed;
     result.caught_up = caught_up;
+    result.rules_changed = rules_changed;
+    result.unpublished = unpublished;
     Ok(())
 }
 
@@ -686,6 +707,7 @@ fn process(
                             &item.id,
                             prepared.profiles.get(&item.id),
                             prepared.detection.document_exclusions.get(&item.id),
+                            (!stale).then_some(rules.fingerprint.as_str()),
                         )?;
                     }
                 }
@@ -706,6 +728,9 @@ fn process(
                     )? {
                         if recheck {
                             store::set_project_pii_recheck(tx, false)?;
+                        }
+                        if !stale || recheck {
+                            store::record_project_pii_rules(tx, &rules.fingerprint)?;
                         }
                         changes.0 += created;
                         changes.1 += changed;

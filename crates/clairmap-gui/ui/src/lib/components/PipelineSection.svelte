@@ -23,7 +23,9 @@
   import { app, available, closeOverlay, failuresFocus, hasArg, navigate, projectArchived, pushNotice, startExtract } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Icon from "./Icon.svelte";
+  import ReextractBox from "./ReextractBox.svelte";
   import SafeText from "./SafeText.svelte";
+  import UnpublishedBox from "./UnpublishedBox.svelte";
   import type { Failure } from "../graph-source";
 
   let { source }: { source: PipelineSource } = $props();
@@ -171,6 +173,8 @@
   {/if}
 </div>
 <div class="muted small">{t("pipeline.pause.session")}</div>
+<UnpublishedBox />
+<ReextractBox />
 
 {#if status}
   {#each shownSegments(status) as segment (segment.segment)}
@@ -207,12 +211,13 @@
       {#if segment.summary_pending && (segment.segment === "extract" || segment.segment === "graph")}
         <div class="muted small">{t(`pipeline.upkeep.${segment.segment}`)}</div>
       {/if}
-      {#each segment.waiting ?? [] as wait (wait.condition)}
+      <!-- 重抽提示已经写在上面，各段不再重复“规则已变”那一行。 -->
+      {#each (segment.waiting ?? []).filter((wait) => !(status.reextract && wait.condition === "rules_changed")) as wait (wait.condition)}
         {@const action = waitAction(wait.condition)}
         {#if shown !== "disabled" || wait.condition === "llm_disabled"}
           <div class="pipe-wait">
             <span>{waitText(wait)}</span>
-            {#if actionReady(action)}
+            {#if action && actionReady(action)}
               <button type="button" class="sm" class:primary={action === "backfill" || action === "restale"} disabled={(action === "backfill" || action === "restale") && app.job !== null} onclick={() => runAction(action)}>
                 {t(`pipeline.action.${action}` as "pipeline.action.held")}
               </button>

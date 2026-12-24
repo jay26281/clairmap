@@ -1293,6 +1293,35 @@ fn grf_008_scan_left_without_recognition_by_an_old_version_returns_after_upgrade
 }
 
 #[test]
+fn grf_008_old_skipped_scan_that_lost_one_of_two_origins_reminds_once() {
+    // 已知限制，不是漏改：旧版没留下足够的痕迹，分不清资料离没离开过，宁可多提醒一次，不漏。
+    let w = World::new();
+    let text = secret(33);
+    let name = "旧版关着识别，又撤掉一个出处";
+    let doc = w.add(name);
+    assert_eq!(w.import("同一份内容.txt", name.as_bytes()), doc);
+    w.parse(&doc, 1, &["第一页", &text]);
+    w.settle();
+    let id = w.id(&doc, "plaintext_credential");
+    w.fix(&id);
+    w.tamper("UPDATE rsk_finding_evidence SET payload=json_set(payload,'$.origin','ocr')");
+    w.parse(&doc, 2, &["别的页照常有字"]);
+    // xtask-allow(R1): 只在测试里造“识别关着”的状态，夹具没有写质量标记的入口。
+    w.tamper("UPDATE prs_result SET quality='[\"ocr_skipped\"]' WHERE state='current'");
+    w.settle();
+    w.delete_file(&doc);
+    w.settle();
+    w.as_left_by_old_version();
+    w.parse(&doc, 3, &["第五页", &text]);
+    w.settle();
+    assert_eq!(w.state(&id), recurred(1), "多提醒一次");
+    w.fix(&id);
+    w.parse(&doc, 4, &["又换编号", &text]);
+    w.settle();
+    assert_eq!(w.state(&id), unchanged(), "再标一次以后不再提醒");
+}
+
+#[test]
 fn grf_008_rejected_value_confirmed_after_a_reparse_counts_as_new() {
     let w = World::new();
     let text = secret(24);

@@ -6,6 +6,7 @@ pub(crate) mod pipeline;
 mod read;
 mod run;
 mod store;
+mod unpublished;
 
 #[cfg(test)]
 mod tests;
@@ -14,6 +15,7 @@ pub(crate) use decision::{decide, validate as validate_decision};
 pub(crate) use export::write as write_export;
 pub(crate) use read::{Filter, ReadContext};
 pub(crate) use run::{RunOptions, run, snapshot_error};
+pub(crate) use unpublished::hint as unpublished;
 
 use crate::infra::db::{
     DbError, Migration, ModuleMigrations, OpError, SqlError, SqlErrorKind, TableClass, TableSpec,
@@ -86,8 +88,13 @@ pub(crate) static PROJECT_MIGRATIONS: ModuleMigrations = ModuleMigrations {
         },
         Migration {
             version: 9,
+            name: "document_rules",
+            sql: include_str!("migrations/0009_document_rules.sql"),
+        },
+        Migration {
+            version: 10,
             name: "counted_value",
-            sql: include_str!("migrations/0009_counted_value.sql"),
+            sql: include_str!("migrations/0010_counted_value.sql"),
         },
     ],
 };
@@ -255,7 +262,7 @@ pub(crate) fn forget_document(
     tx: &mut crate::infra::db::Tx<'_>,
     document: &str,
 ) -> Result<(), SqlError> {
-    if crate::infra::db::has_migration(&tx.query_view(), "rsk", 9)? {
+    if crate::infra::db::has_migration(&tx.query_view(), "rsk", 10)? {
         store::forget_document(tx, document)?;
     }
     Ok(())

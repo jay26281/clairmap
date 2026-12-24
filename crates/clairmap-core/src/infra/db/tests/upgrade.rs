@@ -52,8 +52,8 @@ use clairmap_contracts::ingest::{
 use crate::config::{self, EnvSource};
 use crate::infra::crypto::keystore::{create_client, create_master_key, create_project_keys};
 use crate::infra::db::{
-    AuditDetail, Db, DbKind, ModuleMigrations, OpSpec, OpenOptions, ReadOnlyDb, SYS, SqlError,
-    lint_schema,
+    AuditDetail, Db, DbKind, Migration, ModuleMigrations, OpSpec, OpenOptions, ReadOnlyDb, SYS,
+    SqlError, lint_schema,
 };
 use crate::infra::ids::uuid_v7;
 use crate::infra::jobs::{self, JobKind};
@@ -667,15 +667,41 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         check: check_risk_1,
     },
     FreezePoint {
-        name: "counted_values",
+        // 用户指定的读取方式：`ing` 加了第 5 步，`prs` 加了第 4 步。
+        name: "read_as",
         global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         project: &[
             ("sys", 1),
             ("aud", 2),
             ("job", 4),
-            ("ing", 4),
+            ("ing", 5),
             ("nte", 2),
-            ("prs", 3),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 8),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: READ_AS_SEED,
+        check: check_read_as,
+    },
+    FreezePoint {
+        // 逐份记下风险规则：`rsk` 加了第 9 步。
+        name: "risk_document_rules",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 5),
+            ("nte", 2),
+            ("prs", 4),
             ("ext", 3),
             ("llm", 3),
             ("sch", 2),
@@ -687,8 +713,33 @@ const FREEZE_POINTS: &[FreezePoint] = &[
             ("rsk", 9),
         ],
         seed_global: GLOBAL_SEED_SLICE_8,
-        seed_project: PIPELINE_FAILURE_SEED,
-        check: check_risk_1,
+        seed_project: READ_AS_SEED,
+        check: check_read_as,
+    },
+    FreezePoint {
+        // 汇总类逐个记下计入的值：`rsk` 加了第 10 步。
+        name: "counted_values",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 5),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: READ_AS_SEED,
+        check: check_read_as,
     },
 ];
 
@@ -1203,15 +1254,37 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
         0xd423_eb4f_d828_3f80,
     ),
     (
-        "counted_values",
+        "read_as",
         &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         &[
             ("sys", 1),
             ("aud", 2),
             ("job", 4),
-            ("ing", 4),
+            ("ing", 5),
             ("nte", 2),
-            ("prs", 3),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 8),
+        ],
+        0x2c4b_a1b4_8f8f_ae47,
+    ),
+    (
+        "risk_document_rules",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 5),
+            ("nte", 2),
+            ("prs", 4),
             ("ext", 3),
             ("llm", 3),
             ("sch", 2),
@@ -1222,7 +1295,29 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("cls", 1),
             ("rsk", 9),
         ],
-        0xd423_eb4f_d828_3f80,
+        0x2c4b_a1b4_8f8f_ae47,
+    ),
+    (
+        "counted_values",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 5),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 10),
+        ],
+        0x2c4b_a1b4_8f8f_ae47,
     ),
 ];
 
@@ -2394,19 +2489,27 @@ fn assert_migration_audit(
 fn assert_upgraded(
     what: &str,
     db: &Db,
-    dir: &Path,
-    file: &str,
+    (dir, file): (&Path, &str),
     current: &[&ModuleMigrations],
     frozen: Versions,
     before: usize,
+    interrupted: bool,
 ) {
     assert_migration_audit(what, db, current, frozen, before);
     let expected = expected_upgrade(current, frozen);
-    let found = backups(dir, file);
+    let (partial, found): (Vec<_>, Vec<_>) = backups(dir, file)
+        .into_iter()
+        .partition(|name| name.contains("-partial."));
     assert_eq!(
         found.len(),
         usize::from(!expected.is_empty()),
         "{what}：有待迁移项才备份，且只备份一次：{found:?}"
+    );
+    // 途中被打断、已有步骤提交的，续跑前另留一份部分快照（storage.md 第 6.4 节）。
+    assert_eq!(
+        partial.len(),
+        usize::from(interrupted),
+        "{what}：{partial:?}"
     );
     assert!(
         matches!(verify_chain(db).expect("校验"), ChainVerdict::Intact { .. }),
@@ -2583,6 +2686,10 @@ fn run_point_with_legacy(
     if let Some(before_upgrade) = before_upgrade {
         before_upgrade(&env, &project_id);
     }
+    // 正式打开之前已经有部分快照，说明升级被打断后又续跑过；这一次打开沿用它，不再多留。
+    let interrupted = backups(&project_dir, "project.db")
+        .iter()
+        .any(|name| name.contains("-partial."));
 
     // 2. 用当前程序打开：运行时升级全局库，打开项目会话升级项目库。
     let (runtime, _) = env.open().expect("当前程序打开旧数据目录");
@@ -2599,20 +2706,20 @@ fn run_point_with_legacy(
     assert_upgraded(
         "全局库",
         &upgraded.runtime.global,
-        &data_dir,
-        "global.db",
+        (&data_dir, "global.db"),
         &current_global(),
         point.global,
         global_before,
+        false,
     );
     assert_upgraded(
         "项目库",
         &upgraded.session.db,
-        &project_dir,
-        "project.db",
+        (&project_dir, "project.db"),
         &current_project(&kind),
         point.project,
         project_before,
+        interrupted,
     );
     if legacy.is_none() {
         (point.check)(&upgraded);
@@ -4237,5 +4344,312 @@ fn nfr_006_grf_008_upgrade_keeps_decided_findings_and_their_evidence() {
         Some(check),
         None,
         None,
+    );
+}
+
+/// 上一个冻结点没有资料：另写入旧资料与导入批次，再升级。
+#[test]
+fn nfr_006_upgrade_leaves_old_documents_without_a_read_as_choice() {
+    run_point_with_legacy(
+        "model_dictionary_sources",
+        Some(seed_documents_before_read_as),
+        Some(check_no_read_as),
+        None,
+        None,
+    );
+}
+
+const DOCUMENTS_BEFORE_READ_AS: &[&str] = project_seed_slice_3_plus!(
+    "INSERT INTO prs_result (document_id, generation, state, task_id, parser_id, parser_version, detected, \
+     declared_extension, created_hlc, created_by) \
+     VALUES ('doc_11111111111111111111111111111111', 0, 'current', '0190aaaa-0000-7000-8000-0000000000f1', \
+     'clairmap.text', '1', 'text', 'txt', $HLC, '$CLIENT')",
+    "UPDATE ing_batch_run SET state = 'running', finished_ms = NULL \
+     WHERE batch_id = '0190aaaa-0000-7000-8000-0000000000d1'",
+);
+
+fn seed_documents_before_read_as(
+    db: &Db,
+    _keys: &crate::infra::crypto::keystore::ProjectKeys,
+    _client: &crate::infra::crypto::keystore::ClientIdentity,
+    project_id: &str,
+) {
+    seed(
+        db,
+        AuditAction::Import,
+        DOCUMENTS_BEFORE_READ_AS,
+        project_id,
+    );
+}
+
+/// 两个模块的迁移之间出错：`ing` 的一步已提交，`prs` 的一步整步回滚；旧资料不动，修好后再打开接着升级。
+#[test]
+fn nfr_006_a_read_as_upgrade_that_fails_halfway_can_be_resumed() {
+    let point = FREEZE_POINTS
+        .iter()
+        .find(|point| point.name == "model_dictionary_sources")
+        .expect("冻结点");
+    let env = Env::new();
+    let project_id = uuid_v7().expect("项目 ID");
+    let project_dir = project::project_dir(&env.data_dir(), &project_id);
+    let kind = DbKind::Project {
+        project_id: project_id.clone(),
+    };
+    let master = create_master_key(&env.key_dir()).expect("主密钥");
+    let client = create_client(&env.data_dir(), &master).expect("客户端记录");
+    fs::create_dir_all(&project_dir).expect("项目目录");
+    let keys = create_project_keys(&master, &project_dir, &project_id).expect("项目密钥");
+    let open = |modules: &[&ModuleMigrations]| {
+        Db::open(
+            &project_dir.join(project::PROJECT_DB_FILE),
+            &keys.db_key(),
+            OpenOptions::new(kind.clone(), client.client_id()),
+            Arc::new(SqlAuditor::new()),
+            modules,
+        )
+    };
+    let count = |db: &Db, sql: &str| db.read(|view| view.query_i64(sql, &[])).expect("读");
+    let documents = "SELECT count(*) FROM ing_document";
+    let column = |table: &str| {
+        format!("SELECT count(*) FROM pragma_table_info('{table}') WHERE name = 'read_as'")
+    };
+
+    let current = current_project(&kind);
+    let frozen = frozen_modules(&current, point.project);
+    let db = open(&frozen.iter().collect::<Vec<_>>()).expect("旧库");
+    seed(
+        &db,
+        AuditAction::Import,
+        DOCUMENTS_BEFORE_READ_AS,
+        &project_id,
+    );
+    let before = count(&db, documents);
+    drop(db);
+
+    let mut broken = frozen_modules(&current, point.project);
+    for module in &mut broken {
+        let full = current
+            .iter()
+            .find(|full| full.module == module.module)
+            .expect("模块");
+        module.steps = match module.module {
+            "ing" => &full.steps[..5],
+            "prs" => {
+                let mut steps: Vec<Migration> = full.steps[..3]
+                    .iter()
+                    .map(|step| Migration {
+                        version: step.version,
+                        name: step.name,
+                        sql: step.sql,
+                    })
+                    .collect();
+                steps.push(Migration {
+                    version: 4,
+                    name: "read_as",
+                    sql: "ALTER TABLE prs_result ADD COLUMN read_as TEXT;\nALTER TABLE prs_result ADD",
+                });
+                Box::leak(steps.into_boxed_slice())
+            }
+            _ => module.steps,
+        };
+    }
+    assert!(open(&broken.iter().collect::<Vec<_>>()).is_err());
+    assert_eq!(backups(&project_dir, "project.db").len(), 1, "起点有备份");
+    let mut halfway = frozen_modules(&current, point.project);
+    for module in &mut halfway {
+        if module.module == "ing" {
+            module.steps = &current
+                .iter()
+                .find(|full| full.module == "ing")
+                .expect("模块")
+                .steps[..5];
+        }
+    }
+    let db = open(&halfway.iter().collect::<Vec<_>>()).expect("停在两步之间");
+    assert_eq!(count(&db, documents), before);
+    assert_eq!(count(&db, &column("ing_document")), 1);
+    assert_eq!(count(&db, &column("prs_result")), 0, "失败的一步不留半截");
+    drop(db);
+
+    for _ in 0..2 {
+        let db = open(&current).expect("接着升级，再次打开");
+        assert_eq!(count(&db, documents), before);
+        assert_eq!(count(&db, &column("prs_result")), 1);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT count(*) FROM prs_result WHERE read_as IS NOT NULL"
+            ),
+            0
+        );
+        let steps: usize = current.iter().map(|module| module.steps.len()).sum();
+        assert_eq!(migrations(&db).len(), steps, "每一步只记一次");
+        assert!(matches!(
+            verify_chain(&db).expect("校验"),
+            ChainVerdict::Intact { .. }
+        ));
+    }
+}
+
+/// 旧资料升级后没有指定过读法，条目也没有处置（只加可空列，不回填）。
+fn check_no_read_as(upgraded: &Upgraded) {
+    upgraded
+        .session
+        .db
+        .read(|view| {
+            assert!(view.query_i64("SELECT count(*) FROM ing_document", &[])? > 0);
+            assert_eq!(
+                view.query_i64(
+                    "SELECT count(*) FROM ing_document WHERE read_as IS NOT NULL",
+                    &[],
+                )?,
+                0
+            );
+            assert_eq!(
+                view.query_i64(
+                    "SELECT count(*) FROM ing_item \
+                     WHERE read_as_outcome IS NOT NULL OR read_as_task_id IS NOT NULL",
+                    &[],
+                )?,
+                0
+            );
+            assert_eq!(
+                view.query_i64(
+                    "SELECT count(*) FROM prs_result WHERE state = 'current' AND read_as IS NULL \
+                     AND read_as_from_generation IS NULL AND read_as_table_content IS NULL",
+                    &[],
+                )?,
+                1
+            );
+            Ok(())
+        })
+        .expect("旧资料没有读法选择");
+}
+
+/// 中断的一批导入（登记了处置）与指定按表格读的资料。
+const READ_AS_SEED: &[&str] = project_seed_slice_3_plus!(
+    "UPDATE ing_batch_run SET state = 'running', finished_ms = NULL \
+     WHERE batch_id = '0190aaaa-0000-7000-8000-0000000000d1'",
+    "UPDATE ing_document SET read_as = 'table' \
+     WHERE document_id = 'doc_11111111111111111111111111111111'",
+    "UPDATE ing_item SET read_as_outcome = 'registered', \
+     read_as_task_id = '0190aaaa-0000-7000-8000-0000000000f1' \
+     WHERE document_id = 'doc_11111111111111111111111111111111'",
+    "INSERT INTO prs_result (document_id, generation, state, task_id, parser_id, parser_version, detected, \
+     declared_extension, created_hlc, created_by, read_as, read_as_from_generation, read_as_table_content) \
+     VALUES ('doc_11111111111111111111111111111111', 1, 'current', '0190aaaa-0000-7000-8000-0000000000f1', \
+     'clairmap.text', '1', 'tsv', 'txt', $HLC, '$CLIENT', 'table', 1, 'first_column_only')",
+);
+
+fn check_read_as(upgraded: &Upgraded) {
+    upgraded
+        .session
+        .db
+        .read(|view| {
+            assert_eq!(
+                view.query_i64(
+                    "SELECT count(*) FROM ing_document WHERE read_as = 'table'",
+                    &[],
+                )?,
+                1
+            );
+            assert_eq!(
+                view.query_i64(
+                    "SELECT count(*) FROM ing_item WHERE read_as_outcome = 'registered' \
+                     AND read_as_task_id = '0190aaaa-0000-7000-8000-0000000000f1'",
+                    &[],
+                )?,
+                1
+            );
+            assert_eq!(
+                view.query_i64(
+                    "SELECT count(*) FROM prs_result WHERE read_as = 'table' \
+                     AND read_as_from_generation = 1 \
+                     AND read_as_table_content = 'first_column_only'",
+                    &[],
+                )?,
+                1
+            );
+            Ok(())
+        })
+        .expect("读法选择、处置与摘要保留");
+}
+
+/// 指定读取方式之后的数据目录以当前程序打开：选择与条目处置都还在。
+#[test]
+fn nfr_006_upgrade_from_read_as_keeps_choices_and_outcomes() {
+    run_point("read_as");
+}
+
+#[test]
+fn nfr_006_upgrade_from_risk_document_rules_keeps_project_data() {
+    run_point("risk_document_rules");
+}
+
+/// 升级只加列和索引：旧结果留着，每份资料按哪版规则算的留空，等用户启动重算。
+#[test]
+fn nfr_006_grf_008_risk_v8_results_upgrade_without_a_rule_record() {
+    let env = Env::new();
+    let path = env.root().join("risk-v8.db");
+    let kind = DbKind::Project {
+        project_id: OTHER_PROJECT.to_owned(),
+    };
+    let current = current_project(&kind);
+    let open_at = |name| {
+        let point = FREEZE_POINTS
+            .iter()
+            .find(|point| point.name == name)
+            .unwrap();
+        let modules = frozen_modules(&current, point.project);
+        Db::open(
+            &path,
+            &[0x41; 32],
+            OpenOptions::new(kind.clone(), OTHER_PROJECT),
+            Arc::new(SqlAuditor::new()),
+            &modules.iter().collect::<Vec<_>>(),
+        )
+        .unwrap()
+    };
+    let old = open_at("read_as");
+    seed(
+        &old,
+        AuditAction::RiskAnalyze,
+        &[
+            r#"INSERT INTO rsk_doc_profile(document_id,input_revision,counters,exclusions,indexed)
+             VALUES ('doc_v8','revision-v8','{"a":1}','{}',1)"#,
+            "UPDATE rsk_state SET fingerprint='fingerprint-v8' WHERE key='project'",
+        ],
+        OTHER_PROJECT,
+    );
+    let rows = |db: &Db| {
+        db.read(|view| {
+            view.query_row(
+                "SELECT json_array(document_id,input_revision,counters,exclusions,indexed,
+                   (SELECT fingerprint FROM rsk_state WHERE key='project')) FROM rsk_doc_profile",
+                &[],
+                |row| row.get_text(0),
+            )
+        })
+        .unwrap()
+    };
+    let before = rows(&old);
+    let steps = migrations(&old).len();
+    drop(old);
+
+    let upgraded = open_at("risk_document_rules");
+    assert_eq!(
+        &migrations(&upgraded)[steps..],
+        &[("rsk".to_owned(), 8, 9, true)]
+    );
+    assert_eq!(rows(&upgraded), before);
+    assert_eq!(
+        upgraded
+            .read(|view| view.query_row(
+                "SELECT rules_fingerprint,project_rules_fingerprint FROM rsk_doc_profile JOIN rsk_state",
+                &[],
+                |row| Ok((row.get_opt_text(0)?, row.get_opt_text(1)?)),
+            ))
+            .unwrap(),
+        (None, None)
     );
 }

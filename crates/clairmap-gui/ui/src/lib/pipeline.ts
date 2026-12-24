@@ -5,7 +5,7 @@
 //   按契约的形状给出逐步推进的进度、几种等待条件与失败项，用于先把面板、顶栏、检索与实体页的提示做完。
 // 两者都没有时没有来源：面板退回原来的写法（本窗口任务与最近批次），加一句“待核心更新”。
 
-import type { MessageKey } from "./i18n";
+import { t, type MessageKey } from "./i18n";
 import type { Outcome } from "./ipc";
 
 export type PipelineSegment = "parse" | "extract" | "graph" | "index" | "llm";
@@ -21,7 +21,8 @@ export type WaitCondition =
   | "llm_unavailable"
   | "llm_untested"
   | "backfill_required"
-  | "rules_changed";
+  | "rules_changed"
+  | "upstream_publication";
 
 export interface ReasonCount {
   reason: string;
@@ -52,12 +53,101 @@ export interface SegmentStatus {
 export interface PipelineStatus {
   caught_up: boolean;
   segments: SegmentStatus[];
+  /** 规则或模型词表变过、或没用上词表，重抽可以改善；没有这种资料时不报。 */
+  reextract?: ReextractHint;
+  /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
+  unpublished?: UnpublishedHint;
+}
+
+export interface ReextractHint {
+  rules_changed: number;
+  missing_model_terms: number;
+  /** 变过的词典与规则：ID 是用户自己起的，只经 SafeText 显示；模型词表另有中文名。 */
+  changed?: { id: string; name?: string }[];
+  waiting_risk: number;
+  /** 模型词表读不出来，现在重抽一定失败。 */
+  dictionary_unreadable?: boolean;
+}
+
+/** 提示里最多列出的名称数，多的只写总数；与命令行一致。 */
+const MAX_REEXTRACT_NAMES = 3;
+
+/** 重抽提示的一句话（gui.md 第 6.16 节），各部分只在份数不为 0 时写；没有可写的为空。 */
+export function reextractText(hint: ReextractHint | undefined): string {
+  if (!hint) {
+    return "";
+  }
+  const count = (value: number): string => value.toLocaleString();
+  const parts: string[] = [];
+  if (hint.rules_changed > 0) {
+    const changed = hint.changed ?? [];
+    const listed = changed.slice(0, MAX_REEXTRACT_NAMES).map((source) => source.name ?? source.id).join("、");
+    const names = changed.length > MAX_REEXTRACT_NAMES ? t("reextract.more", { names: listed, count: changed.length }) : listed;
+    parts.push(t("reextract.changed", { names: names === "" ? t("reextract.rules") : names, count: count(hint.rules_changed) }));
+    if (hint.waiting_risk > 0) {
+      parts.push(t("reextract.waiting", { count: count(hint.waiting_risk) }));
+    }
+  }
+  if (hint.dictionary_unreadable) {
+    parts.push(t("reextract.unreadable"));
+  } else if (hint.missing_model_terms > 0) {
+    parts.push(t("reextract.missing", { count: count(hint.missing_model_terms) }));
+  }
+  return parts.join("");
+}
+
+/** 太大的表怎么拆；还没读完时只有 `cells`。 */
+export interface SplitTable {
+  cells: number;
+  columns?: number;
+  rows?: number;
+}
+
+/** 拆表的一句话；没有办法的为空。 */
+export function splitText(split: SplitTable | null | undefined): string {
+  if (!split) {
+    return "";
+  }
+  return split.columns !== undefined && split.rows !== undefined
+    ? t("split.rows", { columns: split.columns.toLocaleString(), rows: split.rows.toLocaleString() })
+    : t("split.cells", { cells: split.cells.toLocaleString() });
+}
+
+export interface UnpublishedHint {
+  total: number;
+  /** 其中用户指定按表格读的，改回文本就能恢复。 */
+  tables: number;
+  /** 风险也跟着停住的别的资料数。 */
+  waiting_risk: number;
+  /** 文件名是资料里的文字，只经 SafeText 显示。 */
+  documents: { document_id: string; file_name?: string; reason: string; command?: string; split?: SplitTable }[];
+}
+
+/** 上面这种资料的一句话（gui.md 第 6.16 节），各部分只在份数不为 0 时写；没有可写的为空。 */
+export function unpublishedText(hint: UnpublishedHint | undefined): string {
+  if (!hint) {
+    return "";
+  }
+  const count = (value: number): string => value.toLocaleString();
+  const rest = hint.total - hint.tables;
+  const parts: string[] = [];
+  if (hint.tables > 0) {
+    parts.push(t("unpublished.tables", { count: count(hint.tables) }));
+  }
+  if (rest > 0) {
+    parts.push(t("unpublished.rest", { count: count(rest) }));
+  }
+  if (hint.waiting_risk > 0) {
+    parts.push(t("unpublished.waiting", { count: count(hint.waiting_risk) }));
+  }
+  return parts.join("");
 }
 
 /**
  * 后台流水线会不会自己接着做风险分析（BUG-11）：只看核心报来的 `pipeline.status` 里有没有风险段（`risk`），
  * 有、没关掉、也不在等条件（授权、规则更新这类要用户点的）时才算会。核心还没把风险段接进流水线时不报这一段，一律算不会；
  * 状态还没取到时也算不会。界面只在算会的时候写“后台会接着做”。
+ * 例外：`rules_changed` 的计数为 0 时没有要用户点的，剩下的都在待办里，后台会做完。
  *
  * `anyPaused`：用户暂停了任意一段时，后台调用的 `segment` 列表来自 `SEGMENTS`，里面没有风险段，等于风险段也跟着停了，
  * 这时算不会（R1-1 验收第 3 条）。不把风险段带进 `segment` 列表：PR 144 合并之前核心不认这个值。
@@ -71,7 +161,7 @@ export function backgroundDoesRisk(status: PipelineStatus | null, anyPaused = fa
   if (!segment) {
     return false;
   }
-  return segment.state !== "disabled" && segment.state !== "waiting" && (segment.waiting?.length ?? 0) === 0;
+  return segment.state !== "disabled" && segment.state !== "waiting" && (segment.waiting ?? []).every((wait) => wait.condition === "rules_changed" && wait.count === 0);
 }
 
 export interface SegmentRun {
@@ -143,11 +233,15 @@ export interface Overall {
   active: boolean;
   /** 等用户同意才开始的资料数（规则变更待重抽、升级后待回填）：核心把它们算作已追平，界面单独提示。 */
   consent: number;
+  /** 风险规则变了、旧结果还没重算：面板不画风险段，只用来不写“已全部处理完”。没有这种情况时不给。 */
+  riskRules?: true;
   /**
    * 计数都已追平、只在做收尾整理的段（导航摘要或图谱总览统计补齐中的 `summary_pending`，检索索引补建时的扫描）：
    * 这时不写“处理中 N / N”，按段写在做什么。有段还有待办时为空。
    */
   upkeep: PipelineSegment[];
+  /** 没有活可做了，但有资料图谱放不下、风险停住（`unpublished`）：既不是处理中，也不是已全部处理完。没有时不带。 */
+  held?: boolean;
 }
 
 /** 风险段（核心 PR 144 起报的 `risk`）。 */
@@ -178,11 +272,17 @@ export function overall(status: PipelineStatus): Overall {
     done += segment.done;
     total += segment.total;
     failed += segment.failed;
-    consent += (segment.waiting ?? []).filter((wait) => CONSENT_WAITS.includes(wait.condition)).reduce((sum, wait) => sum + wait.count, 0);
+    // 图谱段等重抽的资料已经数在抽取段里。
+    consent += (segment.waiting ?? []).filter((wait) => CONSENT_WAITS.includes(wait.condition) && !(segment.segment === "graph" && wait.condition === "rules_changed")).reduce((sum, wait) => sum + wait.count, 0);
   }
   const busy = segments.some((segment) => segment.state !== "disabled" && remainingOf(segment) > 0);
   const upkeep = busy || status.caught_up ? [] : segments.filter(isUpkeep).map((segment) => segment.segment);
-  return { done, total, failed, active: !status.caught_up, consent, upkeep };
+  const riskRules = status.segments.some((segment) => isRisk(segment) && segment.waiting?.some((wait) => wait.condition === "rules_changed"));
+  const working = busy || upkeep.length > 0 || status.segments.some((segment) => isRisk(segment) && (segment.state === "queued" || segment.state === "running"));
+  if (status.unpublished && !status.caught_up && !working) {
+    return { done, total, failed, active: false, consent, ...(riskRules ? { riskRules } : {}), upkeep, held: true };
+  }
+  return { done, total, failed, active: !status.caught_up, consent, ...(riskRules ? { riskRules } : {}), upkeep };
 }
 
 /** 没有待办、却还在推进的段：摘要待补齐，或核心报运行中 / 排队中（检索索引补建时的扫描）。 */
@@ -206,7 +306,11 @@ export function overallMessage(total: Overall, paused: boolean): { key: MessageK
   if (total.consent > 0) {
     return { key: "pipeline.consent", vars: { count: total.consent.toLocaleString() } };
   }
-  return { key: "pipeline.caught_up", vars: {} };
+  if (total.held) {
+    // 两个原因同时在时都写：一个要改回读法或拆表，一个要全部重算。
+    return { key: total.riskRules ? "pipeline.held_and_rules" : "pipeline.held", vars: {} };
+  }
+  return { key: total.riskRules ? "pipeline.risk_rules" : "pipeline.caught_up", vars: {} };
 }
 
 /** 要用户同意才开始的等待条件（ADR-0045 D155）：同意的入口是 `extract run --stale` 与 `--all`。 */
@@ -279,8 +383,11 @@ export function attemptTime(value: string): string | null {
 /** 等待条件对应的动作（gui.md 第 6.16 节“等待条件”）。 */
 export type WaitAction = "password" | "held" | "doctor" | "backfill" | "restale" | "llm_settings";
 
-export function waitAction(condition: WaitCondition): WaitAction {
+export function waitAction(condition: WaitCondition): WaitAction | null {
   switch (condition) {
+    case "upstream_publication":
+      // 等别的资料发布，用户没有要做的。
+      return null;
     case "awaiting_password":
       return "password";
     case "held":

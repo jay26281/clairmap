@@ -182,6 +182,9 @@ pub struct ParseSummary {
     /// 本次命令接续流水线的各段摘要。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<crate::pipeline::PipelineRun>,
+    /// `doc reparse` 的读法回执（D201）；其他命令没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_as: Option<crate::read_as::ParseRunReadAs>,
 }
 
 /// 一次消费运行的耗时估算（[`ParseSummary::estimate`]，ADR-0036 D62 第 3 点）。只有有界整数与枚举。
@@ -282,6 +285,10 @@ pub struct DocReparseParams {
     /// 界面调用时传 `none`，处理交给后台推进。
     #[serde(default)]
     pub until: Option<crate::pipeline::PipelineUntil>,
+    /// 这份资料怎样读（D201）：`table` 按制表符分隔的表格读，`auto` 撤回指定；省略时沿用已存的选择。
+    /// 只支持有 `.txt` 或无扩展名出处的资料。
+    #[serde(default)]
+    pub read_as: Option<crate::ingest::ReadAs>,
 }
 
 /// `parse clear-cache` 的参数（ADR-0038 D86 第 4 点，切片 7 新增）：清空本项目的 OCR 缓存。
@@ -668,6 +675,7 @@ mod tests {
             estimate: None,
             extract: None,
             pipeline: None,
+            read_as: None,
         }
     }
 
@@ -911,6 +919,7 @@ mod tests {
             canon_v: 1,
             interrupted: false,
             remaining: 0,
+            stale_reasons: None,
             unavailable: None,
         });
         let value = serde_json::to_value(&run).expect("序列化");

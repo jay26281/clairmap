@@ -19,6 +19,9 @@
   let maxSize = $state("");
   let skipHidden = $state(false);
   let noOcr = $state(false);
+  // 每次打开都是没勾的，不记住上次（D201）。
+  const importTakesReadAs = hasArg("import", "read_as");
+  let readAsTable = $state(false);
   // 按批次的人工类别与标签（gui.md 第 6.4、6.17 节，ING-017）：分类表来自核心，`import` 接受这两个参数时才传。
   const classifyOn = navigationSource() !== null;
   const importTakesClass = hasArg("import", "category");
@@ -58,6 +61,7 @@
       maxSize,
       skipHidden,
       noOcr,
+      readAsTable,
       ...(importTakesClass && category !== "" ? { category } : {}),
       ...(importTakesClass ? { tags: [...new Set(tagText.split(/[,，、]/).map((tag) => tag.trim()).filter((tag) => tag !== ""))] } : {}),
     });
@@ -111,6 +115,13 @@
       <input type="checkbox" bind:checked={recursive} />
       <span>{t("import.recursive")}</span>
     </label>
+    {#if importTakesReadAs}
+      <label class="inline">
+        <input type="checkbox" bind:checked={readAsTable} />
+        <span>{t("import.read.table")}</span>
+      </label>
+      <div class="muted small">{t("import.read.table.hint")}</div>
+    {/if}
     <button type="button" class="link" onclick={() => (more = !more)}>{more ? t("import.more.hide") : t("import.more")}</button>
     {#if more}
       <label>
