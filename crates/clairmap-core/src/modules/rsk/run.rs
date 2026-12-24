@@ -249,7 +249,18 @@ fn schedule(
         && store::has_plan(&view, mode.as_str())?
         // 计划里只剩等上游或失败的几份时，别的资料可能又按另一版规则算过。
         && (mode != RiskRunMode::All
-            || super::pipeline::OtherRules::load(&view, true, &rules.fingerprint)?.unplanned == 0)
+            || super::pipeline::OtherRules::load(
+                &view,
+                true,
+                &rules.fingerprint,
+                &store::documents_by_other_rules(
+                    &view,
+                    &rules.fingerprint,
+                    store::stale(&view, &rules.fingerprint)?,
+                )?,
+            )?
+            .unplanned
+                == 0)
     {
         return Ok(());
     }
