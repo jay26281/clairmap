@@ -1315,8 +1315,11 @@ impl World {
         }
         if !headers {
             self.tally.saw("模型还没重跑");
-            self.model(n);
-            self.publish();
+            // “账号”这个表头规则本来就认得，不收模型对它的结果。
+            if self.kind != EntityType::Account {
+                self.model(n);
+                self.publish();
+            }
         }
         let told: Vec<_> = self
             .said
@@ -1505,14 +1508,14 @@ fn ext_010_nte_003_whoever_is_lost_was_listed_before() {
     });
     let broken = std::mem::take(&mut total.broken);
     println!(
-        "{total:#?}\n没列过就失效的 {}，用时 {:?}",
+        "{total:#?}\n漏列、多列或出错的 {}，用时 {:?}",
         broken.len(),
         began.elapsed()
     );
     for story in broken.iter().take(6) {
         println!("----\n{story}");
     }
-    assert!(broken.is_empty(), "{} 个人没列过就失效了", broken.len());
+    assert!(broken.is_empty(), "漏列、多列或出错 {} 处", broken.len());
     assert!(total.lost > 0 && total.redone > 0);
 }
 
