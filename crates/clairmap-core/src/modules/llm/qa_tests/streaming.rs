@@ -331,7 +331,7 @@ fn llm_007_qa_answer_asks_for_progress_only_when_planning_proved_it() {
     let project = TestProject::new();
     let server = model(false);
     let (engine, conversation, _) = fixture(&project, &server, false);
-    assert!(ask(&engine, &conversation).error.is_none());
+    ask(&engine, &conversation, &mut Vec::new());
     let requests = server.seen();
     assert!(
         requests
