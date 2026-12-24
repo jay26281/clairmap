@@ -1184,16 +1184,31 @@ fn ext_010_a_registration_whose_place_changed_its_text_still_tells_how_to_recove
 fn one_on_each(documents: usize) -> (World, String, Vec<String>) {
     let mut world = World::empty(Rng(1), EntityType::Person);
     for n in 0..documents {
-        let line = Line {
+        let line = |beside: String| Line {
             name: NAMES[0],
-            beside: String::new(),
+            beside,
             ocr: false,
         };
-        world.import(n, vec![line], true);
+        // 第一行带手机号，程序自动认出；第二行只有名字，留给人登记。
+        world.import(
+            n,
+            vec![line(format!("1380013{n}000")), line(String::new())],
+            true,
+        );
     }
     world.publish();
+    let own: Vec<_> = world
+        .alive()
+        .iter()
+        .map(|id| ok(&world.engine, "entity.show", json!({"id":id}))["evidence"].to_string())
+        .collect();
     let mentions: Vec<_> = (0..documents)
-        .map(|n| world.mentions(n)[0].id.clone())
+        .map(|n| {
+            let mut all = world.mentions(n).into_iter();
+            all.find(|m| m.raw == NAMES[0] && own.iter().all(|e| !e.contains(&m.id)))
+                .unwrap()
+                .id
+        })
         .collect();
     let mut whole = String::new();
     for mention in &mentions {
