@@ -69,6 +69,10 @@ describe("概览的风险发现按覆盖状态写", () => {
     for (const count of [0, 4]) {
       expect(text(stats(both, count))).toContain("风险规则已更新");
       expect(text(stats(both, count))).toContain("图谱放不下");
+      // 正在重新处理的、别的失败不说成放不下
+      const other = { ...both, unpublished: { ...both.unpublished, tables: 0 } };
+      expect(text(stats(other, count))).toContain("另有资料没能更新到图谱");
+      expect(text(stats(other, count))).not.toContain("放不下");
     }
   });
 

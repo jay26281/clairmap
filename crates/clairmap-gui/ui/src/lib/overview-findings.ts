@@ -29,8 +29,10 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
   if (!coverage) {
     return { counts, key: counts ? null : "overview.findings.none", vars: {} };
   }
-  // 图谱放不下的资料也在时，两个原因都写。
-  const rules: OverviewFindingsText = coverage.unpublished
+  // 图谱放不下的资料也在时，两个原因都写；正在重新处理的、别的失败不说成放不下。
+  const rules: OverviewFindingsText = coverage.unpublished?.tables === 0
+    ? { counts, key: counts ? "overview.findings.partial.rules_stopped" : "overview.findings.rules_stopped", vars: {} }
+    : coverage.unpublished
     ? { counts, key: counts ? "overview.findings.partial.rules_held" : "overview.findings.rules_held", vars: {} }
     : { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
   // 规则变了而没开始重算时先说规则：这时的待办数可能是 0（只剩失败的），做完它们也不算完。
