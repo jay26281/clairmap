@@ -2405,7 +2405,7 @@ fn column_mentions(
                     .fold((0, 0), |(good, total), (_, fits)| {
                         (good + u32::from(*fits), total + 1)
                     });
-                (total >= 2).then(|| good as f32 / total as f32)
+                (total >= 2).then_some(good as f32 / total as f32)
             });
             let start = b.text.len() - b.text.trim_start().len();
             Some(SourceMention {
