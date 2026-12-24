@@ -938,13 +938,13 @@ impl World {
 
     fn delete(&mut self, n: usize) {
         // 确认框里列出的人也算写过：注销以后只剩正在重做的资料撑着的。
-        let shown = crate::commands::confirmation(
-            &self.engine,
-            "doc.delete",
-            &json!({"document":self.docs[n].id}),
-        )
-        .unwrap()
-        .unwrap();
+        let (command, args) = match &self.docs[n].note {
+            Some(note) => ("note.delete", json!({"note":note})),
+            None => ("doc.delete", json!({"document":self.docs[n].id})),
+        };
+        let shown = crate::commands::confirmation(&self.engine, command, &args)
+            .unwrap()
+            .unwrap();
         let told: Vec<_> = self
             .alive()
             .into_iter()
@@ -954,7 +954,7 @@ impl World {
             self.tally.saw("注销前列出会失效的");
         }
         let _ = writeln!(self.story, "注销资料{n} 列出 {told:?}");
-        if self.attempt("doc.delete", agreed(shown)).is_some() {
+        if self.attempt(command, agreed(shown)).is_some() {
             self.agree(told.into_iter().map(|id| (id, Said::Will)).collect());
             self.docs[n].deleted = true;
             self.settle();
@@ -1238,9 +1238,15 @@ fn ext_010_nte_003_whoever_is_lost_was_listed_before() {
                     let mut tally = Tally::default();
                     for seed in (first + worker..first + groups).step_by(workers as usize) {
                         let start = std::time::Instant::now();
-                        let world = World::new(seed);
-                        let built = start.elapsed();
-                        let one = world.run();
+                        // 一组出错不耽误后面的组。
+                        let one = std::panic::catch_unwind(|| {
+                            let world = World::new(seed);
+                            (start.elapsed(), world.run())
+                        });
+                        let Ok((built, one)) = one else {
+                            tally.broken.push(format!("组 {seed} 出错，见前面的输出"));
+                            continue;
+                        };
                         println!(
                             "组 {seed} 搭建 {built:?} 共 {:?} 没列过 {}",
                             start.elapsed(),
