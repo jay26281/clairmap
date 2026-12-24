@@ -1,5 +1,25 @@
 {
   "$defs": {
+    "RiskRulesChanged": {
+      "additionalProperties": false,
+      "properties": {
+        "documents": {
+          "description": "还没按现在的规则算过、也没有待办的资料数，要用户启动全部重算；`recalculating` 时为 0。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "recalculating": {
+          "description": "要重算的都已在待办里，不必再启动。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "recalculating",
+        "documents"
+      ],
+      "type": "object"
+    },
     "SplitTable": {
       "additionalProperties": false,
       "description": "太大的表怎么拆。",
@@ -161,6 +181,17 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "rules_changed": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RiskRulesChanged"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "旧结果还没按现在的风险规则重算完；没有这种情况时省略。"
     },
     "unpublished": {
       "anyOf": [

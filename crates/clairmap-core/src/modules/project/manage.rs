@@ -297,6 +297,10 @@ pub(crate) fn search_readable_in(view: &Query<'_>, id: &str) -> Result<bool, Sql
         .is_some_and(|entry| matches!(entry.state, ProjectState::Active | ProjectState::Archived)))
 }
 
+pub(crate) fn archived_in(view: &Query<'_>, id: &str) -> Result<bool, SqlError> {
+    Ok(store::find_entry(view, id)?.is_some_and(|entry| entry.state == ProjectState::Archived))
+}
+
 // ---------------------------------------------------------------------------------------------
 // 新建
 // ---------------------------------------------------------------------------------------------

@@ -29,6 +29,14 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
   if (!coverage) {
     return { counts, key: counts ? null : "overview.findings.none", vars: {} };
   }
+  // 图谱放不下的资料也在时，两个原因都写。
+  const rules: OverviewFindingsText = coverage.unpublished
+    ? { counts, key: counts ? "overview.findings.partial.rules_held" : "overview.findings.rules_held", vars: {} }
+    : { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
+  // 规则变了而没开始重算时先说规则：这时的待办数可能是 0（只剩失败的），做完它们也不算完。
+  if (coverage.risk === "pending" && coverage.rules_changed && !coverage.rules_changed.recalculating) {
+    return rules;
+  }
   switch (coverage.risk) {
     case "backfill_required":
       return { counts, key: counts ? "overview.findings.partial" : "overview.findings.never", vars: {} };
@@ -38,12 +46,12 @@ export function overviewFindingsText(stats: FindingStats | null): OverviewFindin
       }
       return { counts, key: counts ? "overview.findings.partial.pending" : "overview.findings.pending", vars: pending };
     case "rules_changed":
-      return { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
+      return rules;
     default:
       break;
   }
-  if (coverage.stale_findings > 0) {
-    return { counts, key: counts ? "overview.findings.partial.rules" : "overview.findings.rules", vars: {} };
+  if (coverage.rules_changed) {
+    return rules;
   }
   if (coverage.projection !== "current") {
     return { counts, key: counts ? "overview.findings.partial.graph" : "overview.findings.graph", vars: {} };

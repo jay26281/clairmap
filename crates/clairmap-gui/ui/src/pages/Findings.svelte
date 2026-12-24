@@ -40,6 +40,7 @@
     type ImpactItem,
     listParams,
     resumeOffered,
+    rulesChangedMode,
   } from "../lib/findings";
   import {
     applyDecided,
@@ -213,12 +214,12 @@
   // 后台流水线会不会自己接着做风险分析（BUG-11）：决定“还有 N 份在做”还是“没做”，以及结果说明里写不写“后台会接着做”。
   // 暂停了任意一段时风险段也跟着停了，算不会（R1-1）。
   const backgroundRisk = $derived(backgroundDoesRisk(currentStatus(), anyPaused()));
-  function run(mode: "all" | "stale" | "resume"): void {
-    const params = mode === "all" ? { all: true as const } : mode === "stale" ? { stale: true as const } : {};
+  function run(mode: "all" | "retry" | "resume"): void {
+    const params = mode === "all" ? { all: true as const } : mode === "retry" ? { retry_failed: true as const } : {};
     void startFindingRun(params, () => backgroundDoesRisk(currentStatus(), anyPaused()));
   }
   const runAll = $derived(available("finding.run") && hasArg("finding.run", "all"));
-  const runStale = $derived(available("finding.run") && hasArg("finding.run", "stale"));
+  const runRetry = $derived(available("finding.run") && hasArg("finding.run", "retry_failed"));
   const runResume = $derived(available("finding.run"));
 
   // —— 多选与批量处置 ——
@@ -792,24 +793,32 @@
     </div>
   {/if}
   {#if coverage}
+    {@const rulesMode = rulesChangedMode(coverage)}
     {#if coverage.risk === "backfill_required"}
       <div class="box warn">
         <div>{t("findings.coverage.backfill")}</div>
         {#if runAll}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.all")}</button></div>{/if}
       </div>
-    {:else if coverage.risk === "rules_changed" || coverage.stale_findings > 0}
+    {:else if rulesMode === "all"}
       <div class="box notice">
-        <div>{coverage.risk === "rules_changed" ? t("findings.coverage.rules_changed", { count: coverage.stale_findings }) : t("findings.coverage.stale", { count: coverage.stale_findings })}</div>
-        {#if runStale}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("stale")}>{running ? t("findings.run.busy") : t("findings.run.stale")}</button></div>{/if}
+        <div>{t("findings.coverage.rules_changed", { count: (coverage.rules_changed?.documents ?? 0).toLocaleString() })}</div>
+        {#if runAll}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("all")}>{running ? t("findings.run.busy") : t("findings.run.recalculate")}</button></div>{/if}
       </div>
-    {:else if coverage.risk === "pending" && (coverage.pending_documents > 0 || !coverage.unpublished)}
+    {:else if coverage.risk === "pending" && (rulesMode === "resume" || coverage.pending_documents > 0 || !(coverage.failed || coverage.unpublished))}
       <!-- 停下、让开或没做完之后核心记成 pending；后台不做风险分析时没人会接着做，所以不在跑时总给“继续”（BUG-11）。 -->
       <div class="box notice">
         <div>
-          {t(backgroundRisk ? "findings.coverage.pending" : "findings.coverage.pending_idle", { count: coverage.pending_documents.toLocaleString() })}
+          {#if rulesMode === "resume"}{t(coverage.pending_documents > 0 ? "findings.coverage.rules_resuming" : "findings.coverage.rules_project")}{/if}
+          {#if rulesMode !== "resume" || coverage.pending_documents > 0}{t(backgroundRisk ? "findings.coverage.pending" : "findings.coverage.pending_idle", { count: coverage.pending_documents.toLocaleString() })}{/if}
           {#if backgroundRisk}<button type="button" class="link" onclick={() => openOverlay("activity")}>{t("findings.coverage.open")}</button>{/if}
         </div>
         {#if runResume && resumeOffered(coverage, running)}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("resume")}>{t("findings.run.resume")}</button></div>{/if}
+      </div>
+    {/if}
+    {#if coverage.failed}
+      <div class="box warn">
+        <div>{t("findings.coverage.failed", { count: coverage.failed })}</div>
+        {#if runRetry}<div class="row"><button type="button" disabled={busy || projectArchived()} onclick={() => run("retry")}>{running ? t("findings.run.busy") : t("findings.run.retry")}</button></div>{/if}
       </div>
     {/if}
     <UnpublishedBox />
