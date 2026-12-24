@@ -167,6 +167,7 @@ impl Db {
             auditor,
             backup_dir: opts.backup_dir,
             busy_timeout: opts.busy_timeout,
+            statement_cache: engine::DEFAULT_STATEMENT_CACHE.into(),
             writer: Mutex::new(Writer {
                 conn: writer_conn,
                 clock,
@@ -337,22 +338,16 @@ impl Db {
         &self,
         f: impl FnOnce(&Query<'_>) -> Result<R, SqlError>,
     ) -> Result<R, DbError> {
-        use rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG;
-        struct Restore<'a>(&'a rusqlite::Connection);
-        impl Drop for Restore<'_> {
-            fn drop(&mut self) {
-                let _ = self.0.set_db_config(SQLITE_DBCONFIG_ENABLE_QPSG, false);
-            }
-        }
         let conn = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
-        conn.set_prepared_statement_cache_capacity(96);
-        let _ = conn.set_db_config(SQLITE_DBCONFIG_ENABLE_QPSG, true);
-        let _restore = Restore(&conn);
+        let _repeating = engine::RepeatingStatements::on(&conn, self.core.statement_cache());
         Core::read_snapshot(&conn, f).map_err(|err| self.core.db_error(err))
     }
 
     /// 批量操作可给一轮反复执行的语句留出足够位置。归还语句到缓存时，rusqlite 会清空绑定值。
     pub(crate) fn set_statement_cache_capacity(&self, capacity: usize) {
+        self.core
+            .statement_cache
+            .store(capacity, std::sync::atomic::Ordering::Relaxed);
         self.core
             .lock_writer()
             .conn

@@ -127,7 +127,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 |---|---|
 | 模型配置与测试 | `llm.test_needed`、`llm.test_quick`、`llm.set_tier` 可带配置名 `params.config`。`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 对应配置清单、安全输入、自托管设置。 |
 | 模型队列 | `llm.select_document` 建议单独选文档，`llm.rerun_task` 建议单独重跑任务。跳过解释有 `llm.block_configuration`、`llm.block_log`、`llm.block_structured_only`、`llm.block_rules_covered`、`llm.no_text`、`llm.block_limit`、`llm.no_rule_hits`、`llm.no_table_headers`。文档 ID 和任务仍从该任务结果取。 |
-| 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
+| 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料，`graph.totals_pending` 全项目总数还没算完。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
 | 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。`extract.reextract` 由 `pipeline status`、`pipeline run`、`finding run`、`finding list`、`finding export` 在 CLI 给出：第 18.3 节的 `reextract` 不为空时带同样的说明，参数为 `project`、`rules_changed`、`missing_model_terms`、`waiting_risk`，文本另写 `extract run --stale` 命令。模型词表读不出来时改用 `extract.model_dictionary_broken`，写明先升级或整层撤销，不写重抽命令。 |
 
 ## 5. 长任务（MCP-007）
@@ -140,7 +140,7 @@ M1 切片 2 的 `import` 在命令内**同步**完成：进度事件经 `Engine:
 
 抽取（切片 8）同样在命令内同步完成：驱动解析的命令（`import`、`note add`、`parse run`、`doc reparse`、`password add`）在解析阶段之后接着在同一次调用里消费抽取队列，结果里多一段 `extract`；`extract run` 手动消费（第 14 节）。抽取是核心里的 CPU 计算，不起 worker。
 
-**修订（D174，ADR-0052）**：导入之后的各段（解析、抽取、图谱投影、检索索引、模型分析）合称流水线，由 `pipeline` 命令组统一推进与查询（第 18 节）。`import`、`parse run`、`doc reparse`、`password add` 缺省把解析、抽取、图谱、索引四段跑到追平，`--until` 选到哪一段为止；界面在项目打开期间由 Rust 一侧的后台线程持续调用 `pipeline.run`，前台命令只登记。上面几段说的“同一次调用里接着消费”在 CLI 上仍然成立，只是范围扩大到四段；`note add` 等小写命令保留原有的接续方式。**修订（D184，ADR-0053）**：图谱之后加风险分析段，缺省跑到追平的范围变为解析、抽取、图谱、风险、索引五段，`--until` 增加 `risk`。
+**修订（D174，ADR-0052）**：导入之后的各段（解析、抽取、图谱投影、检索索引、模型分析）合称流水线，由 `pipeline` 命令组统一推进与查询（第 18 节）。`import`、`parse run`、`doc reparse`、`password add` 缺省把解析、抽取、图谱、索引四段跑到追平，`--until` 选到哪一段为止；界面在项目打开期间由 Rust 一侧的后台线程持续调用 `pipeline.run`，前台命令只登记。上面几段说的“同一次调用里接着消费”在 CLI 上仍然成立，只是范围扩大到四段；`note add` 等小写命令保留原有的接续方式。**修订（D184，ADR-0053）**：图谱之后加风险分析段，缺省跑到追平的范围变为解析、抽取、图谱、风险、索引五段，`--until` 增加 `risk`。**修订**：全项目总量（`graph summary` 的 `total_entities`、`total_relations`）不算在这几段的追平里：`import` 等命令自带的后续处理遇到大项目不等它，留给界面后台或下一次 `pipeline run`，回执的 `caught_up` 照实为假。
 
 MCP stdio 的 `ingest_path` 受理后立即返回 `job_id`。用 `job_status` 传入同一完整项目 ID 和任务 ID，可同时取得 `pipeline.status` 的各段状态、本次任务计数和终态报告。任务状态为 `running`、`completed`、`partial` 或 `failed`。每个服务进程同时运行一个导入，最多保留 16 个任务。进程停止后，持久化的本地路径批次仍可用 CLI 查找并按既有规则续导，任务 ID 随进程结束而失效。MCP 取消通知针对还在处理的 JSON-RPC 请求，已经受理的导入任务继续执行。
 
@@ -1312,7 +1312,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 - **凭据的关联端点**。`entity list --include-related` 的 `related.hosts` 和 `related.accounts` 中，端点有唯一规范值时带 `normalized`。有系统作用域的账号沿用 `用户名@系统标识`，待定作用域沿用 `?doc:<文档 ID>#用户名`。显示时按不可信文本处理。
 - **总览**。`graph summary` 与 `entity stats` 共用活跃证据校验和实体计数规则。默认计有已核实活证据的候选及确认规范实体；边按关系列表的规则聚合，一组计一条，基础边重复只增加证据与 `base_edge_count`。端点须是活跃候选或确认实体。`--state candidate` / `confirmed` 分别筛实体自身和基础边的状态；`rejected` 页的统计为空。显式 `--doc` 可用完整文档 ID 或前缀，实体计数要求该文档提供活支持，边计数要求该文档提供活边证据。
 - 总览在同一个快照内按两条键集分别分页核对实体和边，首页即可给出两类统计。`by_category` 与 `by_type` 报同批节点的两种统计，`by_relation` 按 `from_category`、关系 `type`、`to_category` 报本批聚合边数。对称关系仍按规范 ID 排列端点。首页两类核对后各自最多计入 50 个结果。续页两类各自的计数由 `--limit` 控制，缺省 50，正整数，上限 1000。页可能为空但有 `next_cursor`。全项目或筛选范围内的统计从首页沿同一游标链逐页按键求和；任一页的 `projection` 未完成即表示覆盖仍不完整。游标用项目 ID 密钥作 HMAC 认证，绑定命令、项目、文档、状态和快照代次，并沿用 15.3 节的错误约定。
-- 无筛选首页在后台统计已覆盖当前图谱时，同时给出可选的 `total_entities`、`total_relations`。两项按上述证据口径预计算，旧项目由流水线图谱段分批补齐，补齐期间该段带 `summary_pending`。证据或图谱变化后省略旧总量，分组统计继续走原游标。只读查询不补建摘要。
+- 无筛选首页在后台统计已覆盖当前图谱时，同时给出可选的 `total_entities`、`total_relations`。两项按上述证据口径预计算，旧项目由流水线图谱段分批补齐，补齐期间该段带 `summary_pending`。有新资料时，图谱段先出它的实体、关系与风险，别的段都没有待办了才数总量；上次数到过 4,096 项以上的项目，还要等资料停 5 秒没有变动。证据或图谱变化后省略旧总量，CLI 另给提示 `graph.totals_pending`，分组统计继续走原游标。只读查询不补建摘要。
 - **工作预算**。项目打开、首次初始化和版本检查完成后才开始 15 秒读取期限，项目与全局 SQL 都受同一期限约束。读侧核对发布时的规则输入证明。分页查询预留末尾 200 毫秒以便交付，能推进时以 `pending` / `budget_exceeded` 以及续读游标返回已核实条目。邻域与单个度数中的邻接最多核对 50,000 条基础行，一次邻接保留的标签最多 16 MiB，邻域节点和边的编码内容合计最多 16 MiB。邻域超出工作预算、单条度数无法在预算内核实或详情超时时返回可重试的 `CONFLICT`。节点上限截断走正常结果，和工作预算耗尽相互独立。
 
 ## 16. 检索命令（SCH-001、SCH-002、PRJ-010；ADR-0044、ADR-0048）
@@ -1507,7 +1507,7 @@ clairmap pipeline retry --segment parse --all
   - `reextract`（可选）：规则或模型词表在抽取之后变过、或没用上模型词表时，说明重抽可以改善什么。`rules_changed` 与抽取段的同名等待条件相同；`missing_model_terms` 是只差没用上词表的资料数，与 `extract status` 相同；`changed` 列出那些资料抽取以后变过的词典、规则包与规则（`id`，模型词表另有 `name`），程序自带的规则随升级变化时可省略，说明文字最多写前 3 个名称，再写“等 N 项”；`waiting_risk` 是风险在等这些资料重抽的资料数，图谱还有待办或失败时为 0；`dictionary_unreadable` 只在模型词表读不出来时为 `true`，这时重抽一定失败，说明改写先升级或整层撤销。没有可改善的时省略。换版以后规则证明还没补齐时，规则变过的照样写出；只差没用上词表的，跑一次 `pipeline run` 补齐证明后再写。没有模型词表的项目只会有 `rules_changed`。`pipeline run` 的结果带同一字段。CLI 另给提示 `extract.reextract`（第 4 节）；重抽做完后不再出现。
   - `rate_per_min` 与 `eta_secs` 按本进程最近 5 分钟的完成数估算；没有样本（新开的进程、刚开始）时省略，不猜。模型段可用 LLM-009 已有的测速估算。
   - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`queued`（有可做的待办且当前没有推进者）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。界面的会话暂停由界面维护。模型队列的持久暂停用 `llm_paused` 表示。
-  - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending: true`。后台调度也用它识别可自动推进的工作，抽取任务数可以同时为零。 图谱段以 `xref_pending` 给待重算的锚点桶数，以 `xref_skipped` 分原因计数；旧项目补齐跨文件摘要，或旧版程序重算过关系要再算一次时，同时给 `xref_backfill: true` 和 `summary_pending: true`。只变更跨文件评分时，等待条件是 `rules_changed`，已有关系按旧规则显示；可用 `extract run --stale` 同意重算桶。
+  - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending: true`。后台调度也用它识别可自动推进的工作，抽取任务数可以同时为零。 图谱段以 `xref_pending` 给待重算的锚点桶数，以 `xref_skipped` 分原因计数；旧项目补齐跨文件摘要，或旧版程序重算过关系要再算一次时，同时给 `xref_backfill: true` 和 `summary_pending: true`。全项目总量还没数完时，图谱段同样给 `summary_pending: true`，整体不算追平。只变更跨文件评分时，等待条件是 `rules_changed`，已有关系按旧规则显示；可用 `extract run --stale` 同意重算桶。
 - **失败的记法**：每一段的失败项记“原因代码 + 固定措辞的中文说明”。原因代码是各段稳定的枚举（解析、抽取、模型沿用已有的失败原因与 `error_class`，图谱沿用 `grf_doc_projection.reason`，索引新增，至少区分 `source_unavailable`、`ir_unreadable`、`target_too_large`、`integrity`、`internal`）；说明由核心按代码取自固定文案表，不拼接资料内容、文件名、路径或底层错误文本（SEC-006、LOG-004）。数据库忙、锁等待不是失败，项留在待办里。
 - **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
 

@@ -48,7 +48,9 @@ pub(crate) use summary_cache::{
     SummaryTiming, summarize_batch, summary_due, summary_timing, totals,
 };
 #[cfg(test)]
-pub(crate) use summary_cache::{forget_counting, set_counting_digest, with_test_save_every_stop};
+pub(crate) use summary_cache::{
+    counting_position, forget_counting, set_counting_digest, with_test_save_every_stop,
+};
 pub(crate) use write::{
     GraphMaintenance, apply_entity_decision, entity_selection, maintain_batch, maintain_session,
 };

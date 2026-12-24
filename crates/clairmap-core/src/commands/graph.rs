@@ -126,6 +126,8 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
     } else {
         limit
     };
+    // 只有不带筛选的首页给全项目总数。
+    let whole = p.cursor.is_none() && p.doc.is_none() && p.state.is_none();
     let request = ReadCommand {
         name: "graph.summary",
         list: true,
@@ -207,11 +209,7 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
             }
         }
         data.projection = snap.projection();
-        if p.cursor.is_none()
-            && p.doc.is_none()
-            && p.state.is_none()
-            && let Some((entities, relations)) = graph::totals(snap)?
-        {
+        if whole && let Some((entities, relations)) = graph::totals(snap)? {
             data.total_entities = Some(entities);
             data.total_relations = Some(relations);
         }
@@ -221,6 +219,15 @@ fn summary(engine: &Engine, p: GraphSummaryParams) -> Result<Reply<GraphSummary>
     })
     .map(|(mut data, cursor, _)| {
         data.next_cursor = cursor;
+        if whole
+            && data.total_entities.is_none()
+            && data.projection.state == clairmap_contracts::entity::ProjectionState::Current
+        {
+            engine.push_advice(clairmap_contracts::cli::CommandAdvice::new(
+                "graph.totals_pending",
+                "全项目总数还在算，运行 clairmap pipeline run 可以算完。",
+            ));
+        }
         Reply::ok(data)
     })
 }

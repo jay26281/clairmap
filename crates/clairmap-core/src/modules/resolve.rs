@@ -27,8 +27,8 @@ pub(super) use publish::{
 };
 pub(crate) use read::entity_stats_page;
 pub(super) use read::{
-    CheckedDocuments, MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, PublishedDocument, Support,
-    collect_page, endpoint, full_id, inspect_supports, live_relation_endpoint,
+    CheckedDocuments, DocumentPass, MAX_SCAN, MAX_SUMMARY_SCAN, MAX_SUPPORTS, PublishedDocument,
+    Support, collect_page, endpoint, full_id, inspect_supports, live_relation_endpoint,
     prime_live_relation_endpoints, sources, unique_normalized, valid_role,
 };
 pub(crate) use read::{

@@ -80,29 +80,16 @@ pub(crate) struct Snapshot<'a, 'db> {
     yielded: Cell<bool>,
 }
 
-/// 项目里全部资料核过的状态，分批核。只在内存里沿用，落盘的只有摘要，供换了进程以后比对。
+/// 核过的资料状态，跨快照沿用。只在内存里。
 #[derive(Default)]
-pub(in crate::modules) struct CheckedDocuments {
-    docs: HashMap<String, DocumentCheck>,
-    hasher: Sha256,
+pub(in crate::modules) struct CheckedDocuments(HashMap<String, DocumentCheck>);
+
+/// 把项目里的资料全部核一遍，分批往下走；走到哪可以落盘，换了进程接着核。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::modules) struct DocumentPass {
     after: String,
-    digest: Option<String>,
-}
-
-impl CheckedDocuments {
-    /// 全部核完才有。
-    pub(in crate::modules) fn digest(&self) -> Option<&str> {
-        self.digest.as_deref()
-    }
-
-    pub(in crate::modules) fn is_empty(&self) -> bool {
-        self.docs.is_empty() && self.digest.is_none()
-    }
-
-    #[cfg(test)]
-    pub(in crate::modules) fn set_test_digest(&mut self, digest: &str) {
-        self.digest = Some(digest.to_owned());
-    }
+    /// 逐批串起来的摘要，核完就是全部资料状态的摘要。
+    digest: String,
 }
 
 #[derive(Clone, Copy)]
@@ -144,40 +131,45 @@ impl<'a, 'db> Snapshot<'a, 'db> {
         }
     }
 
-    /// 接着上次往下核一批资料。
+    /// 接着往下核一批资料。核完时给出摘要。与 `checked` 里沿用着的状态对不上时给空摘要。
     pub(in crate::modules) fn check_documents(
         &self,
+        pass: &mut DocumentPass,
         checked: &mut CheckedDocuments,
-    ) -> ReadResult<()> {
-        const PAGE: u32 = 256;
-        let ids = ingest::search_document_ids(self.view, &checked.after, PAGE)?;
+    ) -> ReadResult<Option<String>> {
+        const PAGE: u32 = if cfg!(test) { 2 } else { 256 };
+        let ids = ingest::search_document_ids(self.view, &pass.after, PAGE)?;
         let last = ids.len() < PAGE as usize;
+        let mut hasher = Sha256::new();
+        hasher.update(pass.digest.as_bytes());
         for id in ids {
             let check = self.check_document(&id)?;
-            let published = check
-                .published
-                .map(|p| (p.generation, p.old_rules, p.replacing_rules));
-            let state = (&id, check.exists, check.located, published);
-            checked
-                .hasher
-                .update(serde_json::to_vec(&state).map_err(|_| SqlError::row_shape(0))?);
-            checked.after.clone_from(&id);
-            checked.docs.insert(id, check);
+            let state = |check: &DocumentCheck| {
+                let published = check
+                    .published
+                    .map(|p| (p.generation, p.old_rules, p.replacing_rules));
+                (check.exists, check.located, published)
+            };
+            let known = checked.0.insert(id.clone(), check);
+            if known.is_some_and(|known| state(&known) != state(&check)) {
+                return Ok(Some(String::new()));
+            }
+            let row = serde_json::to_vec(&(&id, state(&check)));
+            hasher.update(row.map_err(|_| SqlError::row_shape(0))?);
+            pass.after = id;
         }
-        if last {
-            checked.digest = Some(hex_lower(&std::mem::take(&mut checked.hasher).finalize()));
-        }
-        Ok(())
+        pass.digest = hex_lower(&hasher.finalize());
+        Ok(last.then(|| pass.digest.clone()))
     }
 
     /// 接着用核过的资料状态，不再逐份重核。
     pub(in crate::modules) fn resume_documents(&self, checked: &mut CheckedDocuments) {
-        *self.docs.borrow_mut() = std::mem::take(&mut checked.docs);
+        *self.docs.borrow_mut() = std::mem::take(&mut checked.0);
     }
 
     /// 取回交给 `resume_documents` 的那些，供下一片用。
     pub(in crate::modules) fn return_documents(&self, checked: &mut CheckedDocuments) {
-        checked.docs = std::mem::take(&mut self.docs.borrow_mut());
+        checked.0 = std::mem::take(&mut self.docs.borrow_mut());
     }
 
     fn document(&self, id: &str) -> ReadResult<DocumentCheck> {

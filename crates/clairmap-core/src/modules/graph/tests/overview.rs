@@ -907,32 +907,68 @@ fn grf_005_totals_do_not_audit_every_slice() {
     totals_match_lists(&p, &saved_totals(&p));
 }
 
-/// 每次只跑几秒、跑完就退出的进程，也一次比一次往前。
+/// 每次只跑一小会儿就退出的进程，不论停在核资料、数数还是最后重核，都一次比一次往前。
 #[test]
 fn grf_005_totals_advance_across_short_runs() {
     let p = totals_project();
+    let engine = p.env.engine();
+    // 测试里一批核两份，核一遍要好几批。
+    for n in 0..7 {
+        document(&p, &engine, &format!("节点 198.51.100.{n} 端口 443/tcp"));
+    }
+    ok(&engine, "extract.run", json!({}));
     let mut runs = 0;
     loop {
-        // 头一片没人叫停，第二片一问就停，随后进程退出。
-        let slice = |stop: bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
-            let calls = std::cell::Cell::new(0);
-            crate::modules::graph::summarize_batch(&p.session, &p.runtime, deadline, &|| {
-                calls.set(calls.get() + 1);
-                stop && calls.get() > 1
-            })
-            .unwrap();
-        };
-        slice(false);
-        slice(true);
+        // 一问就停：每个进程只走一步。
+        let calls = std::cell::Cell::new(0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        crate::modules::graph::summarize_batch(&p.session, &p.runtime, deadline, &|| {
+            calls.set(calls.get() + 1);
+            calls.get() > 1
+        })
+        .unwrap();
         forget_checked_documents(&p);
         runs += 1;
-        if totals_done(&saved_totals(&p)) {
+        let saved = saved_totals(&p);
+        if totals_done(&saved) {
             break;
         }
-        assert!(runs < 100, "短跑也要数得完");
+        // 数完还没重核时，不认识新字段的旧版程序也看得出没完。
+        assert!(!saved["nodes"].is_null() || !saved["edges"].is_null());
+        assert!(runs < 200, "短跑也要数得完");
     }
+    assert!(runs > 8, "{runs} 次");
     totals_match_lists(&p, &saved_totals(&p));
+}
+
+/// 存盘时库正忙：报忙，但内存里的进度留着，下一片接着数。
+#[test]
+fn grf_005_totals_keep_progress_when_the_database_is_busy() {
+    let p = totals_project();
+    let position = || crate::modules::graph::counting_position(p.session.db.path());
+    totals_slice(&p, 60, |_| ());
+    let before = position().expect("数到一半");
+    let other =
+        crate::modules::project::open_session_for_read(&p.runtime.project_env(), &p.session.id)
+            .unwrap();
+    let spec = crate::infra::db::OpSpec::new(
+        clairmap_contracts::audit::AuditAction::EntityDecision,
+        p.session.via,
+    );
+    let busy = other.db.write(spec, |_| {
+        let calls = std::cell::Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 60
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        Ok::<_, SqlError>(crate::modules::graph::with_test_save_every_stop(|| {
+            crate::modules::graph::summarize_batch(&p.session, &p.runtime, deadline, &stop).is_err()
+        }))
+    });
+    assert!(busy.unwrap(), "别人占着写锁时存不进去");
+    assert!(position().expect("进度还在") > before);
+    totals_match_lists(&p, &finish_totals(&p));
 }
 
 /// 大项目刚有变动时先等一等再数；数过一部分的接着数；小项目随时数。等着的时候不算追平。
