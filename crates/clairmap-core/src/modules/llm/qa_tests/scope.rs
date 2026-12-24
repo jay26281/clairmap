@@ -1211,17 +1211,25 @@ fn llm_007_qa_oversized_answer_drops_the_oldest_history() {
     cite_one(&pair, &pair.first, OLDEST);
     let second_request = cite_one(&pair, &pair.second, NEWER);
     let history = history_size(&second_request);
-    // 另开一段，第二轮只问乙：它不接甲的历史证据，甲的来源只记在最早一轮里。
+    // 另开一段。第二轮读历史时期限已过，带不上第一轮，也就没有复用它：甲只是最早一轮的依赖。
     pair.restart();
     cite_one(&pair, &pair.first, OLDEST);
-    let (narrowed, _) = pair.ask(
-        document(&pair.second),
-        Script {
-            tool: show(&pair.second),
-            cite: vec![NEWER],
-        },
-    );
+    *pair.script.lock().unwrap() = Script {
+        tool: show(&pair.second),
+        cite: vec![NEWER],
+    };
+    let narrowed = ReadDeadline::Expired.with(|| {
+        command(
+            &pair.engine,
+            "qa.ask",
+            json!({"conversation_id":pair.conversation,"question":QUESTION,
+                "about":document(&pair.second)}),
+        )
+    });
     assert_eq!(texts(&narrowed), [format!("事实：{NEWER}")]);
+    let carried = dependencies(&pair, &narrowed);
+    assert!(!carried.contains(&pair.first), "依赖 {carried:?}");
+    pair.advice();
     // 连作答也只放得下一轮历史：规划没发出过任何请求。
     let question = "问".repeat((LIMIT - overhead - history * 3 / 2).min(8190) / 3);
     assert!(
@@ -1625,7 +1633,7 @@ fn llm_007_qa_no_request_carries_a_turn_whose_source_is_no_longer_valid() {
                 assert_eq!(
                     told,
                     (change == Change::Retired)
-                        .then_some("较早的问答里有 2 轮因资料已注销没带上。"),
+                        .then_some("最近的问答里有 2 轮，因用到的资料已注销没带上。"),
                     "{label}"
                 );
             }

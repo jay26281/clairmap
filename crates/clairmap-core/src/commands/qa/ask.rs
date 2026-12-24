@@ -506,7 +506,10 @@ pub(super) fn run(
         engine.push_advice(
             CommandAdvice::new(
                 "qa.history_retired",
-                format!("较早的问答里有 {} 轮因资料已注销没带上。", prompts.retired),
+                format!(
+                    "最近的问答里有 {} 轮，因用到的资料已注销没带上。",
+                    prompts.retired
+                ),
             )
             .with_param("turns", prompts.retired),
         );
