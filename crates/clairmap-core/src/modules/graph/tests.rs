@@ -22,6 +22,7 @@ use crate::modules::{extract, ingest, parse};
 use super::*;
 
 mod overview;
+mod stale_dict;
 mod xref;
 
 const EDGE: &str = "rel_11111111111111111111111111111111";
@@ -59,11 +60,13 @@ pub(crate) fn stage_partial_publication(
     second: &str,
 ) {
     let spec = || OpSpec::new(AuditAction::GraphProject, session.via);
+    // 规则有效的资料会被重新排上一次。先补齐证明，再把第二份记成排过，才留得住下面摆出的状态。
+    refresh_rule_proof(&session.db, &runtime.global, session.via).unwrap();
     session
         .db
         .write(spec(), |tx| {
             tx.execute(
-                "UPDATE grf_doc_projection SET reason='stale_input' WHERE document_id=?1",
+                "UPDATE grf_doc_projection SET reason='stale_input', attempts=1 WHERE document_id=?1",
                 &[second.into()],
             )?;
             Ok::<_, SqlError>(())

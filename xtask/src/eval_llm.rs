@@ -853,7 +853,7 @@ pub fn score(case: &Case, result: &Value) -> CaseResult {
 }
 
 fn ratio(numerator: u64, denominator: u64) -> Option<f64> {
-    (denominator > 0).then(|| numerator as f64 / denominator as f64)
+    (denominator > 0).then_some(numerator as f64 / denominator as f64)
 }
 
 fn round3(value: Option<f64>) -> Value {
@@ -899,7 +899,7 @@ impl TaskSummary {
     }
 
     fn seconds_per_sample(&self) -> Option<f64> {
-        (self.samples > 0).then(|| self.seconds / self.samples as f64)
+        (self.samples > 0).then_some(self.seconds / self.samples as f64)
     }
 
     fn to_json(&self) -> Value {

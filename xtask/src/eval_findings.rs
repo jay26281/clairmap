@@ -522,7 +522,7 @@ fn samples(install: &Installation, root: &Path) -> Result<Report> {
                                         install.locate(&project, &evidence.reference)?,
                                     );
                                 }
-                                located_values[mention_id].as_deref().is_some_and(&matches)
+                                located_values[mention_id].as_deref().is_some_and(matches)
                             }
                             EvidenceRef::ExternalReference { .. } => {
                                 if !target_values.contains_key(*id) {

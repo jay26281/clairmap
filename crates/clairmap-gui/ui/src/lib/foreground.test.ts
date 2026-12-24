@@ -204,6 +204,13 @@ describe("风险分析是前台长任务（BUG-11）", () => {
     expect(state.findingRunText(result, true)).not.toContain("后台会接着做");
   });
 
+  it("消失 0 条时不带“已处置的仍列出”那段说明，有消失的才带（#317）", () => {
+    expect(state.findingRunText(result, true)).not.toContain("已处置的仍按");
+    const gone = state.findingRunText({ ...result, findings_gone: 4 }, true);
+    expect(gone).toContain("消失 4");
+    expect(gone).toContain("已处置的仍按“已处置”列出");
+  });
+
   it("plt_019 结束时才问后台会不会接着做，不给时按不会", async () => {
     replies.set("finding.run", { ok: true, data: { ...result, documents: 0, pending: 8, caught_up: false, yielded: true }, notices: [], suggestions: [] });
     let run = state.startFindingRun({ all: true });
