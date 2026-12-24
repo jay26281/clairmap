@@ -871,6 +871,24 @@ pub(super) fn bomb_zip() -> Vec<u8> {
     overlapping_zip()
 }
 
+/// 入库的 RAR 样本（A2 轨道从 libarchive 的测试集收入 `clairmap-worker/tests/data/rar/`，许可见同目录的 `LIBARCHIVE-COPYING`）。
+/// RAR 的解压在 UnRAR 里，测试代码不另造样本：生产 worker 的端到端直接用其中三个。
+pub(super) mod rar {
+    /// 普通 RAR4：文件成员 `test.txt` 与 `testdir/test.txt`（内容相同），另有符号链接 `testlink` 与两个目录。
+    pub(crate) const PLAIN: &[u8] =
+        include_bytes!("../../../../clairmap-worker/tests/data/rar/test_read_format_rar.rar");
+    /// 加密的固实 RAR5：`a.txt`、`b.txt`、`c.txt`、`d.txt`，口令见 [`PASSWORD`]（libarchive 测试集里写明的）。
+    pub(crate) const ENCRYPTED: &[u8] = include_bytes!(
+        "../../../../clairmap-worker/tests/data/rar/test_read_format_rar5_solid_encrypted.rar"
+    );
+    /// 分卷压缩包的第一卷：只列得出本卷的一个成员，解不出。
+    pub(crate) const MULTIPART: &[u8] = include_bytes!(
+        "../../../../clairmap-worker/tests/data/rar/test_read_format_rar5_multiarchive.part01.rar"
+    );
+    /// [`ENCRYPTED`] 的口令。
+    pub(crate) const PASSWORD: &str = "password";
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -904,22 +922,4 @@ mod tests {
         assert_eq!(&secret_7z()[..6], b"7z\xbc\xaf\x27\x1c");
         assert_eq!(&png_1x1()[..8], b"\x89PNG\r\n\x1a\n");
     }
-}
-
-/// 入库的 RAR 样本（A2 轨道从 libarchive 的测试集收入 `clairmap-worker/tests/data/rar/`，许可见同目录的 `LIBARCHIVE-COPYING`）。
-/// RAR 的解压在 UnRAR 里，测试代码不另造样本：生产 worker 的端到端直接用其中三个。
-pub(super) mod rar {
-    /// 普通 RAR4：文件成员 `test.txt` 与 `testdir/test.txt`（内容相同），另有符号链接 `testlink` 与两个目录。
-    pub(crate) const PLAIN: &[u8] =
-        include_bytes!("../../../../clairmap-worker/tests/data/rar/test_read_format_rar.rar");
-    /// 加密的固实 RAR5：`a.txt`、`b.txt`、`c.txt`、`d.txt`，口令见 [`PASSWORD`]（libarchive 测试集里写明的）。
-    pub(crate) const ENCRYPTED: &[u8] = include_bytes!(
-        "../../../../clairmap-worker/tests/data/rar/test_read_format_rar5_solid_encrypted.rar"
-    );
-    /// 分卷压缩包的第一卷：只列得出本卷的一个成员，解不出。
-    pub(crate) const MULTIPART: &[u8] = include_bytes!(
-        "../../../../clairmap-worker/tests/data/rar/test_read_format_rar5_multiarchive.part01.rar"
-    );
-    /// [`ENCRYPTED`] 的口令。
-    pub(crate) const PASSWORD: &str = "password";
 }

@@ -53,6 +53,8 @@ mod dict;
 mod graph_read;
 mod hit;
 mod judgement;
+#[cfg(test)]
+mod keep_terms_tests;
 mod projection;
 mod relaxed;
 mod retirement;
@@ -83,8 +85,9 @@ pub(crate) use self::dict::collect_model_dictionary as collect_model_dictionary_
 #[cfg(test)]
 pub(crate) use self::dict::set_dict_source_for_test;
 pub(crate) use self::dict::{
-    DictAdminError, MODEL_DICTIONARY_SOURCE_VERSION, MODEL_DICTIONARY_STOP_LIMIT,
-    ModelDictionaryDeletion, import_dict, list as dict_list, model_dictionary_list,
+    DictAdminError, MODEL_DICTIONARY_BROKEN, MODEL_DICTIONARY_SOURCE_VERSION,
+    MODEL_DICTIONARY_STOP_LIMIT, ModelDictionaryDeletion, check_model_dictionary,
+    has_model_dictionary, import_dict, list as dict_list, model_dictionary_list,
     model_dictionary_revoked, model_dictionary_unknown_sources, model_dictionary_upgrade_notice,
     model_dictionary_upgrade_receipt, plan_model_dictionary_deletion,
     plan_model_dictionary_upgrade_undo, remove_dict, resume_model_dictionary,
@@ -129,8 +132,9 @@ pub(crate) use self::run::{
 pub(in crate::modules) use self::status::MentionDetailPage;
 #[allow(unused_imports, reason = "切片 8 的接口冻结；s8-a4 接入命令")]
 pub(crate) use self::status::{
-    MENTION_MASK, count_pipeline_rules_changed, document_extraction, mention_cursor_is_valid,
-    mention_detail, mention_page, mention_page_with_coverage, mention_show_output, status,
+    MENTION_MASK, completed_extractions, count_pipeline_rules_changed, document_extraction,
+    fingerprint_counts, mention_cursor_is_valid, mention_detail, mention_page,
+    mention_page_with_coverage, mention_show_output, reextract_hint, stale_reasons, status,
     status_configured,
 };
 

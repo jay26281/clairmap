@@ -9,7 +9,8 @@
   import SafeText from "../lib/components/SafeText.svelte";
   import { localInputToRfc3339, timeText } from "../lib/format";
   import { label, t } from "../lib/i18n";
-  import { available, call, withProject } from "../lib/state.svelte";
+  import { auditFindingRoute } from "../lib/finding-drafts";
+  import { app, available, call, navigate, withProject } from "../lib/state.svelte";
 
   const LIMIT = 50;
   const VIAS = ["cli", "gui", "mcp", "watch", "plugin", "sync", "api"] as const;
@@ -70,6 +71,8 @@
   }
 
   let selected = $state<LogEntry | null>(null);
+  /** 选中的事件是“处置单条发现”时，对象跳那条发现的路由（#305）。 */
+  const findingRoute = $derived(selected ? auditFindingRoute(selected, app.currentId) : null);
   let verify = $state<LogVerifyReport | null>(null);
   let verifying = $state(false);
 
@@ -220,7 +223,15 @@
           <dt>{t("audit.scope")}</dt><dd class="mono"><SafeText value={selected.scope} /></dd>
           <dt>{t("audit.outcome")}</dt><dd>{label("outcome", selected.outcome)}</dd>
           <dt>{t("audit.via")}</dt><dd><SafeText value={selected.via} /></dd>
-          <dt>{t("audit.target")}</dt><dd class="mono"><SafeText value={selected.target ?? ""} /></dd>
+          <dt>{t("audit.target")}</dt>
+          <dd class="mono">
+            <!-- 处置单条发现的对象可点，跳那条发现（gui.md 第 6.15 节）；批量（对象是项目编号）与其余动作照旧是文字 -->
+            {#if findingRoute}
+              <button type="button" class="link mono" title={t("audit.target.finding")} onclick={() => navigate(findingRoute)}><SafeText value={selected.target ?? ""} /></button>
+            {:else}
+              <SafeText value={selected.target ?? ""} />
+            {/if}
+          </dd>
         </dl>
         {#if selected.detail != null}
           <div class="section-title">{t("audit.detail")}</div>
