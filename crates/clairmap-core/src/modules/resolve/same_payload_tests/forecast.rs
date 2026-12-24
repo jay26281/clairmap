@@ -496,8 +496,47 @@ impl World {
             .collect()
     }
 
+    /// 登记的人和自动认出的合成一个：做完还在不在，全看能不能再认出来。
+    fn merge_recognized(&mut self) {
+        let (own, recognized): (Vec<_>, Vec<_>) =
+            self.alive().into_iter().partition(|id| self.manual(id));
+        let Some(auto) = self.rng.pick(&recognized).cloned() else {
+            return;
+        };
+        let shown = ok(&self.engine, "entity.show", json!({"id":auto}));
+        let evidence = shown["evidence"].as_array().unwrap();
+        let docs = self.live();
+        let Some(&n) = self.rng.pick(&docs) else {
+            return;
+        };
+        let others: Vec<_> = self
+            .mentions(n)
+            .into_iter()
+            .map(|m| m.id)
+            .filter(|id| evidence.iter().all(|e| e["mention_id"] != id.as_str()))
+            .collect();
+        let created = self
+            .rng
+            .pick(&others)
+            .cloned()
+            .and_then(|mention| self.attempt("entity.create", json!({"mention":mention})))
+            .map(|done| done["canonical_entity_ids"][0].as_str().unwrap().to_owned());
+        let Some(one) = created.or_else(|| self.rng.pick(&own).cloned()) else {
+            return;
+        };
+        if self
+            .attempt("entity.merge", json!({"a":one,"b":auto,"current":true}))
+            .is_some()
+        {
+            self.tally.saw("和自动认出的合并");
+        }
+    }
+
     /// 用户随手做的一个决定；被拒也算走过。
     fn decide(&mut self) {
+        if self.rng.chance(35) {
+            return self.merge_recognized();
+        }
         let docs = self.live();
         let Some(&n) = self.rng.pick(&docs) else {
             return;
@@ -776,10 +815,10 @@ impl World {
 
     fn run(mut self) -> Tally {
         self.tally.groups = 1;
-        for _ in 0..3 + self.rng.below(6) {
+        for _ in 0..4 + self.rng.below(7) {
             self.decide();
         }
-        for _ in 0..1 + self.rng.below(4) {
+        for _ in 0..2 + self.rng.below(4) {
             if self.rng.chance(20) {
                 self.ocr = !self.ocr;
                 crate::commands::set_test_ocr(self.ocr);
