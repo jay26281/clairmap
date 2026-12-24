@@ -1373,7 +1373,10 @@ fn ext_010_same_reading_brings_a_recognized_person_back() {
     world.stage(0, true);
     let done = ok(&world.engine, "extract.run", json!({}));
     assert!(!world.now(&whole).1);
-    assert_eq!(done["registered_loss"]["kept"], 1, "{done}");
+    // 人还在，登记的那处没了：点名并写怎么接回，不再另数进“都还在”。
+    let loss = &done["registered_loss"];
+    assert_eq!(loss["entities"][0]["impact"], "partial", "{done}");
+    assert!(loss.get("kept").is_none(), "{done}");
     // 说过一次就不再说。
     let again = ok(&world.engine, "extract.run", json!({}));
     assert!(again.get("registered_loss").is_none(), "{again}");
