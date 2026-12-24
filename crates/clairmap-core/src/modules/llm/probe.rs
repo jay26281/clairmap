@@ -267,7 +267,7 @@ impl Prober<'_> {
                     .duration
                     .checked_sub(completion.first_delta?)?
                     .as_secs_f64();
-                (tokens >= 8.0 && seconds > 0.05).then(|| (tokens - 1.0) / seconds)
+                (tokens >= 8.0 && seconds > 0.05).then_some((tokens - 1.0) / seconds)
             }) {
                 self.speeds.push(speed);
             }
