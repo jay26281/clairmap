@@ -72,6 +72,15 @@ impl Person {
     }
 }
 
+/// 撤下的证据按哪一代算“还在现行这一代上”。
+#[derive(Clone, Copy)]
+pub(crate) enum Current {
+    /// 最新的解析结果：问要不要重新解析时用。
+    Parsed,
+    /// 图谱里的那一代：处理前后对照用。解析已经提交、图谱还没换代时，他还没被弄没。
+    Published,
+}
+
 /// 一次要重新解析的几份，与重做的条件。
 pub(crate) struct Redo<'a> {
     pub(crate) documents: &'a BTreeSet<String>,
@@ -132,12 +141,7 @@ pub(crate) struct People(Vec<Person>);
 impl People {
     /// `document` 给了就只取在这份资料上有证据的；全部证据仍然给全。
     pub(crate) fn read(view: &Query<'_>, document: Option<&str>) -> Result<Self, SqlError> {
-        // 还没建过图谱的库没有这几张表。
-        if view.query_i64(
-            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('ers_decision','ers_entity','ers_entity_mention')",
-            &[],
-        )? != 3
-        {
+        if !has_tables(view)? {
             return Ok(Self(Vec::new()));
         }
         // 合并之后各成员的证据可能还记在旧编号下，按现在的归属收拢。
@@ -168,6 +172,9 @@ impl People {
 
     /// 记下各人身上的决定现在的样子，好在处理以后对照。
     pub(crate) fn record_standing(&mut self, view: &Query<'_>) -> Result<(), SqlError> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
         let ids: Vec<_> = self.0.iter().map(|person| &person.entity).collect();
         let ids = serde_json::to_string(&ids).map_err(|_| SqlError::row_shape(0))?;
         let mut standing = BTreeMap::<String, Standing>::new();
@@ -228,7 +235,11 @@ impl People {
         &mut self,
         view: &Query<'_>,
         document: Option<&str>,
+        basis: Current,
     ) -> Result<(), SqlError> {
+        if !has_tables(view)? {
+            return Ok(());
+        }
         let sql = format!(
             "WITH {TOUCHED} SELECT t.fixed,m.canonical_id,s.document_id,coalesce(s.partition_entity_id,s.basis_entity_id),\
                s.partition_entity_id IS NOT NULL OR b.identity_kind='manual_soft',s.source,s.mention_id,s.evidence_generation \
@@ -245,7 +256,14 @@ impl People {
                 Some(current) => *current,
                 None => {
                     let current = if ingest::search_document(view, &support.document)? {
-                        parse::settled_generation(view, &support.document)?.map(i64::from)
+                        match basis {
+                            Current::Parsed => parse::settled_generation(view, &support.document)?,
+                            Current::Published => crate::modules::graph::published_generation(
+                                view,
+                                &support.document,
+                            )?,
+                        }
+                        .map(i64::from)
                     } else {
                         None
                     };
@@ -416,6 +434,15 @@ impl People {
     }
 }
 
+/// 还没建过图谱的库没有这几张表。
+fn has_tables(view: &Query<'_>) -> Result<bool, SqlError> {
+    view.query_i64(
+        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('ers_decision','ers_entity','ers_entity_mention')",
+        &[],
+    )
+    .map(|count| count == 3)
+}
+
 fn supported_by(row: &Row<'_>) -> Result<(bool, String, Support), SqlError> {
     Ok((
         row.get_i64(0)? != 0,
@@ -501,7 +528,7 @@ pub(super) fn owners(view: &Query<'_>, mention: &str) -> Result<Vec<String>, Sql
 /// 改这份资料的读法会不会影响到有人处理过的；与事前名单同一个口径。
 pub(crate) fn reparse_affects(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
     let mut people = People::read(view, Some(document))?;
-    people.add_returning(view, Some(document))?;
+    people.add_returning(view, Some(document), Current::Parsed)?;
     Ok(people.affected(document))
 }
 
@@ -580,7 +607,15 @@ pub(crate) fn losses(view: &Query<'_>, before: &People) -> Result<(Vec<Impact>, 
             continue;
         }
         let documents: BTreeSet<_> = if alive {
-            lost.iter().map(|s| s.document.clone()).collect()
+            // 少了登记的那几份；只少了别的决定时，是换了一代的那几份。
+            let mut replaced = BTreeSet::new();
+            for support in &person.supports {
+                if lost.is_empty() && !current(support)? {
+                    replaced.insert(support.document.clone());
+                }
+            }
+            replaced.extend(lost.iter().map(|s| s.document.clone()));
+            replaced
         } else {
             person.supports.iter().map(|s| s.document.clone()).collect()
         };

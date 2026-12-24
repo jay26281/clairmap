@@ -253,24 +253,20 @@ fn ext_010_ers_005_nobody_is_merged_into_a_queued_document() {
     assert_eq!(error.code, ErrorCode::Conflict);
 }
 
-/// 甲排着改读法，上面自动认出的人还没人动过：选定候选、撤掉别名、第一次拆分也都等做完。
+/// 甲排着改读法，上面自动认出的人还没人动过：选定候选、加别名、驳回都等做完。
 #[test]
 fn ext_010_ers_005_no_first_decision_slips_onto_a_queued_document() {
     let world = recognized(&[(NAMES[0], "13800138001")]);
     let auto = owner(&world, NAMES[0]);
-    let shown = ok(&world.engine, "entity.show", json!({"id":auto}));
     let mention = evidence(&world, &auto)[0].clone();
     let args = json!({"document":world.docs[0].id,"read_as":"auto","until":"none"});
     ok(&world.engine, "doc.reparse", args);
-    let mut tries = vec![("entity.select-mention", json!({"mention":mention}))];
-    if let Some(alias) = shown["aliases"].as_array().unwrap().first() {
-        tries.push((
-            "entity.alias-remove",
-            json!({"id":auto,"alias":alias["id"]}),
-        ));
-    }
-    assert_eq!(tries.len(), 2, "自动认出的人自带名字：{shown}");
-    for (command, args) in tries {
+    // 没人动过的没有别名可撤；撤别名和加别名走同一处检查。
+    for (command, args) in [
+        ("entity.select-mention", json!({"mention":mention})),
+        ("entity.alias-add", json!({"id":auto,"mention":mention})),
+        ("entity.reject", json!({"id":auto})),
+    ] {
         let error = world
             .engine
             .run_command(command, args)

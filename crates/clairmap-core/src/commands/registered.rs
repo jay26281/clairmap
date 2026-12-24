@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::Engine;
 use crate::infra::db::{DbError, Query, SqlError};
 use crate::modules::project::ProjectSession;
-use crate::modules::resolve::{self, Impact, People, Recovery, Redo};
+use crate::modules::resolve::{self, Current, Impact, People, Recovery, Redo};
 use crate::runtime::Runtime;
 
 /// 一次回执里最多列多少份资料、每处最多列多少个实体；其余只给个数。
@@ -72,7 +72,7 @@ impl Gate {
         ocr: OcrReady,
     ) -> Result<Self, SqlError> {
         let mut people = People::read(view, None)?;
-        people.add_returning(view, None)?;
+        people.add_returning(view, None, Current::Parsed)?;
         Ok(Self {
             people,
             read_as,
@@ -269,7 +269,7 @@ pub(super) fn reparse_waiting(view: &Query<'_>) -> Result<BTreeMap<String, u64>,
         return Ok(BTreeMap::new());
     }
     let mut people = People::read(view, None)?;
-    people.add_returning(view, None)?;
+    people.add_returning(view, None, Current::Parsed)?;
     Ok(pending
         .into_iter()
         .filter_map(|(document, _)| {
@@ -382,7 +382,7 @@ impl Before {
             .read(|view| {
                 let mut people = People::read(view, None)?;
                 // 暂时没显示的也带上：重新解析以后真找不回来了，要点名。
-                people.add_returning(view, None)?;
+                people.add_returning(view, None, Current::Published)?;
                 people.record_standing(view)?;
                 Ok(people)
             })

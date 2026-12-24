@@ -1724,6 +1724,19 @@ pub(crate) fn pipeline_counts(view: &Query<'_>) -> Result<PipelineCounts, SqlErr
     })
 }
 
+/// 图谱里这份资料现在用的是哪一代解析结果；没发布过、已撤下的为空。
+pub(crate) fn published_generation(view: &Query<'_>, doc: &str) -> Result<Option<u32>, SqlError> {
+    let found = view.query_opt(
+        "SELECT published_generation FROM grf_doc_projection WHERE document_id=?1",
+        &[doc.into()],
+        |row| row.get_opt_i64(0),
+    )?;
+    found
+        .flatten()
+        .map(|generation| u32::try_from(generation).map_err(|_| SqlError::row_shape(0)))
+        .transpose()
+}
+
 /// 已发布且仍可读的投影，带证据所属的解析代次。
 pub(crate) fn published_risk_inputs(view: &Query<'_>) -> Result<Vec<(String, u32)>, SqlError> {
     view.query_all(

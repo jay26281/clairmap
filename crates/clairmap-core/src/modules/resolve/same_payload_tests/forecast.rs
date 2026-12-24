@@ -14,7 +14,7 @@ use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::ir::{QualityFlag, TextOrigin};
 
 use super::*;
-use crate::modules::resolve::registered::People;
+use crate::modules::resolve::registered::{Current, People};
 
 mod listed;
 
@@ -589,7 +589,7 @@ impl World {
             .db
             .read(|view| {
                 let mut people = People::read(view, None)?;
-                people.add_returning(view, None)?;
+                people.add_returning(view, None, Current::Parsed)?;
                 Ok(people
                     .iter()
                     .filter(|p| p.supports.iter().any(|s| s.document == self.docs[n].id))
