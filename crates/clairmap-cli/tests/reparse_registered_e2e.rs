@@ -1014,8 +1014,7 @@ fn ext_010_an_encrypted_document_waiting_again_says_to_give_the_password_first()
     };
     let person = register().expect("有能登记的提及");
     // 口令删掉以后重新解析，又等口令：旧的一代照常可用，登记还在。
-    s.run(&["password", "remove", "--all", "--yes", "--json"])
-        .success();
+    s.run(&["password", "remove", "--all", "--json"]).success();
     let again = ["doc", "reparse", &doc, "--invalidate-registered", "--json"];
     run(&s, &again);
     run(&s, &["pipeline", "run"]);

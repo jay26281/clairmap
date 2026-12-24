@@ -1002,6 +1002,10 @@ impl World {
         let listed = ok(&self.engine, "doc.reparse", look);
         let mut held = listed["registered_loss"]["held"].clone();
         self.meanwhile(n);
+        // 中途改了这条笔记，旧版本已经退出。
+        if self.docs[n].deleted {
+            return false;
+        }
         for round in 0..4 {
             args["registered_confirmation"] = held["confirmation"].clone();
             let told = Self::told(&held, false);
