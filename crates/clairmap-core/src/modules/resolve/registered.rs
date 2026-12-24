@@ -594,8 +594,10 @@ fn written(
             // 位置选择跟着块走，同一种读法重新解析以后照样管用；换过读法，换之前选的就不算了。
             WrittenKind::Selection(_) => {
                 !fact.retired
-                    && parse::read_as::boundary(view, &evidence.document_id)?
-                        .is_none_or(|from| evidence.generation >= from)
+                    && parse::read_as::boundary(view, &evidence.document_id)?.is_none_or(|from| {
+                        // 新读法已经解析出来、图谱还没换过去的，这时还管用。
+                        evidence.generation >= from || kept.is_some_and(|kept| kept < from.into())
+                    })
             }
         };
         if kept.is_none() || !(live || (unchanged && fact.retired)) {
