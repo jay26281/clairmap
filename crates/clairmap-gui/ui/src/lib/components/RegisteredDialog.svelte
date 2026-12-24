@@ -3,7 +3,7 @@
   // 名单与代号都来自核心；名单在这期间变过，核心不做并给出新名单，这里换成新的再问一次。
   import { onDestroy } from "svelte";
   import { label, t } from "../i18n";
-  import { lossOf, nextCommands, replaceHeld, type HeldDocument } from "../registered";
+  import { lossOf, nextCommands, replaceHeld, type HeldDocument, type RegisteredImpact } from "../registered";
   import { app, call, closeOverlay, projectArchived, pushNotice, refreshStats, registerOnly, registeredView, startParse, withProject } from "../state.svelte";
   import ErrorBox from "./ErrorBox.svelte";
   import Overlay from "./Overlay.svelte";
@@ -28,7 +28,14 @@
   /** 一份里至多列几个：名单本身给全，太长的看命令行。 */
   const SHOWN = 50;
   function hiddenOf(item: HeldDocument): number {
-    return Math.max(0, item.entities.length - SHOWN) + (item.omitted ?? 0);
+    return Math.max(0, askedOf(item).length - SHOWN) + (item.omitted ?? 0);
+  }
+  /** 一个个列出来的，和多半会自动接上、只给个数的。 */
+  function askedOf(item: HeldDocument): RegisteredImpact[] {
+    return item.entities.filter((impact) => !impact.returns);
+  }
+  function returnsOf(item: HeldDocument): RegisteredImpact[] {
+    return item.entities.filter((impact) => impact.returns);
   }
 
   /** 等命令回来的这段时间里，用户可能换了项目：那时名单与浮层都是别人的，不动。 */
@@ -123,7 +130,7 @@
         <strong>{#if item.name}<SafeText value={item.name} />{:else}<span class="mono">{item.document_id}</span>{/if}</strong>
         {#if item.read_as}<span class="tag">{t(`registered.read_as.${item.read_as}`)}</span>{/if}
         <ul>
-          {#each item.entities.slice(0, SHOWN) as impact (impact.entity_id)}
+          {#each askedOf(item).slice(0, SHOWN) as impact (impact.entity_id)}
             <li>
               <SafeText value={impact.name ?? impact.entity_id} />
               {#if impact.dormant}<div class="muted small">{t("registered.dormant")}</div>{/if}
@@ -132,6 +139,14 @@
             </li>
           {/each}
         </ul>
+        {#if returnsOf(item).length > 0}
+          <details>
+            <summary>{t("registered.returns", { count: returnsOf(item).length })}</summary>
+            <ul>
+              {#each returnsOf(item) as impact (impact.entity_id)}<li><SafeText value={impact.name ?? impact.entity_id} /></li>{/each}
+            </ul>
+          </details>
+        {/if}
         {#if hiddenOf(item) > 0}
           <div class="muted small">{t("registered.omitted.held", { count: hiddenOf(item) })}</div>
           <div class="mono small">clairmap doc reparse {item.document_id}{item.read_as ? ` --read-as ${item.read_as}` : ""} --list-registered --json{loss?.project ? ` --project ${loss.project}` : ""}</div>
@@ -157,6 +172,7 @@
         <strong><SafeText value={impact.name ?? impact.entity_id} /></strong>
         <span class="tag warn">{t(`registered.was.${impact.impact === "partial" ? "partial" : "retired"}`)}</span>
         <div class="muted small mono">{impact.entity_id}</div>
+        {#if impact.lost?.length}<div>{t("registered.lost", { what: impact.lost.map((what) => label("registered.lost", what)).join("、") })}</div>{/if}
         {#each impact.next ?? [] as next, at (at)}
           <div>{label("registered.next", next.action)}{#if next.moved}{t("registered.moved")}{/if}</div>
           {#each nextCommands(impact, next, loss.project) as command (command)}

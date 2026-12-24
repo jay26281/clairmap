@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use clairmap_contracts::entity::{DecisionPayload, ProjectionState};
 use clairmap_contracts::ingest::ReadAs;
 use clairmap_contracts::ontology::Status;
-use clairmap_contracts::registered::ImpactKind;
+use clairmap_contracts::registered::{ImpactKind, LostDecision};
 
 use super::intent::{EntityDecisionError, Recovery};
 use super::manual::{load_replay, recovery};
@@ -42,8 +42,26 @@ pub(crate) struct Support {
 pub(crate) struct Person {
     pub(crate) entity: String,
     pub(crate) supports: Vec<Support>,
-    /// 编号按值固定，也没有登记、合并、拆分过：重新认出来，决定自己接上。
+    /// 编号按值固定，又只是确认、驳回过：多半会自动接上。只管显示。
     fixed: bool,
+    /// 除了证据之外，做过的决定现在的样子；只在处理前后各读一次的时候填。
+    standing: Standing,
+}
+
+/// 一个人身上的决定现在的样子。处理前后各读一次，对不上的就是没了。
+#[derive(Default, Clone)]
+struct Standing {
+    state: String,
+    /// 合在一起的基础身份。
+    members: BTreeSet<String>,
+    /// 人工加的别名。
+    added: BTreeSet<String>,
+    /// 没被撤掉的名字。
+    names: BTreeSet<String>,
+    /// 撤过别名。
+    removed: bool,
+    /// 还管用的候选选择，按决定编号。
+    selected: BTreeSet<String>,
 }
 
 impl Person {
@@ -51,16 +69,6 @@ impl Person {
         self.supports
             .iter()
             .filter(move |support| support.document == document)
-    }
-
-    /// 重新解析这份资料，要不要列他：在上面有证据，而且决定不会自己回来。
-    fn listed(&self, view: &Query<'_>, document: &str, how: Reread) -> Result<bool, SqlError> {
-        for support in self.on(document) {
-            if !self.fixed || !returns_alone(view, support, how)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 }
 
@@ -70,51 +78,6 @@ pub(crate) struct Redo<'a> {
     /// 要改成的读法；没有给就按资料存着的选择。换了读法，以前自动认出的不能指望再认出来。
     pub(crate) read_as: Option<ReadAs>,
     pub(crate) ocr_ready: bool,
-}
-
-/// 一份资料下一代和现在的差别里，会让按值固定的编号也认不回来的。
-#[derive(Clone, Copy)]
-pub(crate) struct Reread {
-    /// 读法变了：靠列名认的认不出来，借来的主机会换。
-    pub(crate) reading: bool,
-    pub(crate) ocr_ready: bool,
-}
-
-/// 编号按值固定的，再认一次还是不是同一个编号：读法没变，字也还认得出，规范值的每一段都写在它自己的原文里。
-/// 主机、站点从旁边借来的（同一行、同级键里最近的地址），分块一变就可能借到别处，不算。
-fn returns_alone(view: &Query<'_>, support: &Support, how: Reread) -> Result<bool, SqlError> {
-    use clairmap_rules::canon::{CanonInput, Scope, canonical};
-    if how.reading {
-        return Ok(false);
-    }
-    let Some(fact) = extract::graph_mention(view, &support.mention)? else {
-        return Ok(false);
-    };
-    if !how.ocr_ready && parse::block_from_ocr(view, &support.document, &fact.block_id)? {
-        return Ok(false);
-    }
-    let Some(normalized) = &fact.normalized else {
-        return Ok(false);
-    };
-    let alone = CanonInput {
-        raw: &fact.raw,
-        scope: Scope::NotScoped,
-        worker_fingerprint: None,
-    };
-    if canonical(fact.entity_type, &alone).is_ok_and(|value| &value == normalized) {
-        return Ok(true);
-    }
-    let raw = fact.raw.to_lowercase();
-    Ok(normalized
-        .split(['@', '#', '/', '[', ']'])
-        .flat_map(|part| match part.rsplit_once(':') {
-            // IPv6 地址本身带冒号，整段比。
-            Some((host, port)) if !host.contains(':') => vec![host, port],
-            _ => vec![part],
-        })
-        // 协议缺省是 tcp，原文里通常不写。
-        .filter(|part| !part.is_empty() && *part != "tcp")
-        .all(|part| raw.contains(part)))
 }
 
 /// 受影响的一个实体；同一次操作里跨几份资料的只算一个。
@@ -134,26 +97,28 @@ pub(crate) struct Impact {
     pub(crate) dormant: bool,
     /// 除了要重做的这几份，别处没有他的证据。
     pub(crate) only_here: bool,
+    /// 编号按值固定，又只是确认、驳回过：多半会自动接上，名单里只给个数。
+    pub(crate) fixed: bool,
+    /// 人还在，做过的哪些决定没了。
+    pub(crate) lost: Vec<LostDecision>,
 }
 
-/// 人工处理过的：登记、合并、拆分、不得合并、确认、驳回、加减别名、选定候选，决定里写到的每一方都算。
+/// 人工处理过的：登记、合并、拆分、不得合并、确认、驳回、加减别名、选定候选，决定里写到的每一方都算，不论类型。
+/// 不判断谁的决定会自己回来：每次分出“不用列的”，都漏过人。
 ///
-/// `fixed` 为 1 的编号按值固定（IP、手机号、写明主机的账号等），做过的又只是确认、驳回、别名、不得合并、选定候选：
-/// 重新认出来还是同一个编号，决定自己接上，一般不用列。登记、合并、拆分过的不论类型都是 0。`?doc:` 开头的规范值带着
-/// 资料，不算按值固定。原文里借来主机的、读法变了的另由 [`returns_alone`] 判断。
+/// `fixed` 只管显示时归哪一段，分错了也不会漏列：编号按值固定（IP、手机号等），又只是确认、驳回过的为 1，多半会自动接上。
 ///
 /// 索引列只记一个实体，其余的从决定原文里取。从决定出发，不扫全项目的提及。
 const TOUCHED: &str = "touched(id,fixed) AS MATERIALIZED (SELECT id,min(fixed) FROM (\
-     SELECT e.canonical_id id,d.kind NOT IN ('create_soft','split','merge') AND e.identity_kind='deterministic' \
+     SELECT e.canonical_id id,d.kind IN ('confirm','reject') AND e.identity_kind='deterministic' \
          AND coalesce(e.normalized,'?doc:') NOT LIKE '?doc:%' fixed \
        FROM ers_decision d CROSS JOIN ers_entity e ON e.id=d.target_entity_id \
-     UNION ALL SELECT e.canonical_id,d.kind NOT IN ('split','merge') AND e.identity_kind='deterministic' \
+     UNION ALL SELECT e.canonical_id,d.kind IN ('confirm','reject') AND e.identity_kind='deterministic' \
          AND coalesce(e.normalized,'?doc:') NOT LIKE '?doc:%' \
        FROM ers_decision d CROSS JOIN json_tree(CAST(d.envelope_jcs AS TEXT)) j CROSS JOIN ers_entity e ON e.id=j.atom \
        WHERE d.kind IN ('merge','split','cannot_link','confirm','reject') AND j.key='id' AND j.type='text' \
-     UNION ALL SELECT e.canonical_id,e.identity_kind='deterministic' AND coalesce(e.normalized,'?doc:') NOT LIKE '?doc:%' \
-       FROM ers_decision d CROSS JOIN ers_entity_mention s ON s.mention_id=d.target_mention_id \
-       CROSS JOIN ers_entity e ON e.id=s.effective_entity_id \
+     UNION ALL SELECT e.canonical_id,0 FROM ers_decision d \
+       CROSS JOIN ers_entity_mention s ON s.mention_id=d.target_mention_id CROSS JOIN ers_entity e ON e.id=s.effective_entity_id \
        WHERE d.kind='select_candidate' AND s.deleted=0) GROUP BY id)";
 
 /// 只要在这份资料上有证据的，或者有过的。
@@ -194,10 +159,67 @@ impl People {
                     fixed,
                     entity,
                     supports: vec![support],
+                    standing: Standing::default(),
                 }),
             }
         }
         Ok(Self(people))
+    }
+
+    /// 记下各人身上的决定现在的样子，好在处理以后对照。
+    pub(crate) fn record_standing(&mut self, view: &Query<'_>) -> Result<(), SqlError> {
+        let ids: Vec<_> = self.0.iter().map(|person| &person.entity).collect();
+        let ids = serde_json::to_string(&ids).map_err(|_| SqlError::row_shape(0))?;
+        let mut standing = BTreeMap::<String, Standing>::new();
+        for (entity, id, state) in view.query_all(
+            "SELECT m.canonical_id,m.id,c.state FROM json_each(?1) i CROSS JOIN ers_entity m ON m.canonical_id=i.value \
+             CROSS JOIN ers_entity c ON c.id=m.canonical_id WHERE EXISTS(SELECT 1 FROM ers_entity_mention s \
+             WHERE coalesce(s.partition_entity_id,s.basis_entity_id)=m.id AND s.deleted=0)",
+            &[ids.as_str().into()],
+            |r| Ok((r.get_text(0)?, r.get_text(1)?, r.get_text(2)?)),
+        )? {
+            let found = standing.entry(entity).or_default();
+            found.state = state;
+            found.members.insert(id);
+        }
+        for (entity, name, human) in view.query_all(
+            "SELECT m.canonical_id,coalesce(a.name,a.legacy_id),a.source='human' FROM json_each(?1) i \
+             CROSS JOIN ers_entity m ON m.canonical_id=i.value CROSS JOIN ers_alias a ON a.basis_entity_id=m.id AND a.deleted=0",
+            &[ids.as_str().into()],
+            |r| Ok((r.get_text(0)?, r.get_text(1)?, r.get_i64(2)? != 0)),
+        )? {
+            let found = standing.entry(entity).or_default();
+            if human {
+                found.added.insert(name.clone());
+            }
+            found.names.insert(name);
+        }
+        for entity in view.query_all(
+            "SELECT DISTINCT m.canonical_id FROM ers_decision d CROSS JOIN ers_entity m ON m.id=d.target_entity_id \
+             WHERE d.kind='alias_remove'",
+            &[],
+            |r| r.get_text(0),
+        )? {
+            if let Some(found) = standing.get_mut(&entity) {
+                found.removed = true;
+            }
+        }
+        for (entity, decision) in view.query_all(
+            "SELECT DISTINCT e.canonical_id,a.decision_id FROM ers_arbitration a \
+             CROSS JOIN ers_entity_mention s ON s.mention_id=a.mention_id AND s.deleted=0 \
+             CROSS JOIN ers_entity e ON e.id=s.effective_entity_id \
+             WHERE a.decision_id IS NOT NULL AND a.deleted=0 AND a.won=1",
+            &[],
+            |r| Ok((r.get_text(0)?, r.get_text(1)?)),
+        )? {
+            if let Some(found) = standing.get_mut(&entity) {
+                found.selected.insert(decision);
+            }
+        }
+        for person in &mut self.0 {
+            person.standing = standing.remove(&person.entity).unwrap_or_default();
+        }
+        Ok(())
     }
 
     /// 撤下了、但还在现行这一代上的证据：图谱跟上以后又会回来的，和停用规则等暂时没显示、恢复以后重抽能找回的。
@@ -244,6 +266,7 @@ impl People {
                     fixed,
                     entity,
                     supports: vec![support],
+                    standing: Standing::default(),
                 }),
             }
         }
@@ -291,32 +314,16 @@ impl People {
         Ok(())
     }
 
-    /// 重做这一份要列几个人。
-    pub(crate) fn count_affected(
-        &self,
-        view: &Query<'_>,
-        document: &str,
-        how: Reread,
-    ) -> Result<usize, SqlError> {
-        let mut count = 0;
-        for person in &self.0 {
-            count += usize::from(person.listed(view, document, how)?);
-        }
-        Ok(count)
+    /// 重做这一份要列几个人：在上面有证据的都算，不管别处还有没有。
+    pub(crate) fn count_affected(&self, document: &str) -> usize {
+        self.0
+            .iter()
+            .filter(|person| person.on(document).next().is_some())
+            .count()
     }
 
-    pub(crate) fn affected(
-        &self,
-        view: &Query<'_>,
-        document: &str,
-        how: Reread,
-    ) -> Result<bool, SqlError> {
-        for person in &self.0 {
-            if person.listed(view, document, how)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    pub(crate) fn affected(&self, document: &str) -> bool {
+        self.count_affected(document) > 0
     }
 
     /// 拿掉这几份以后，剩下的证据全在等着换掉的资料上、随后会整个失效的人：编号与名字。先调用 [`People::mark_leaving`]。
@@ -368,17 +375,6 @@ impl People {
             if on.is_empty() {
                 continue;
             }
-            let mut listed = !person.fixed;
-            for support in on.iter().filter(|_| person.fixed) {
-                let how = Reread {
-                    reading: reading_changes(support)?,
-                    ocr_ready: redo.ocr_ready,
-                };
-                listed = listed || !returns_alone(view, support, how)?;
-            }
-            if !listed {
-                continue;
-            }
             let from_ocr = |support: &Support| -> Result<bool, SqlError> {
                 Ok(match extract::graph_mention(view, &support.mention)? {
                     Some(fact) => parse::block_from_ocr(view, &support.document, &fact.block_id)?,
@@ -412,6 +408,7 @@ impl People {
                 from_model,
                 dormant: person.supports.iter().all(|s| s.dormant),
                 only_here: rest.iter().all(|s| s.dormant),
+                fixed: person.fixed,
                 ..described(view, &person.entity)?
             });
         }
@@ -454,6 +451,8 @@ pub(crate) fn described(view: &Query<'_>, entity: &str) -> Result<Impact, SqlErr
         from_model: false,
         dormant: false,
         only_here: false,
+        fixed: false,
+        lost: Vec::new(),
     })
 }
 
@@ -468,7 +467,7 @@ pub(super) fn evidence_documents(view: &Query<'_>, entity: &str) -> Result<Vec<S
 }
 
 /// 这份资料下一代的读法和现在这一代的一样不一样；`requested` 是这次要改成的读法，没有给就按存着的选择。
-pub(crate) fn reading_changes(
+fn reading_changes(
     view: &Query<'_>,
     document: &str,
     requested: Option<ReadAs>,
@@ -480,51 +479,13 @@ pub(crate) fn reading_changes(
         != parse::read_as::was_table(view, document, generation)?)
 }
 
-/// 资料排着重新解析的时候又对他做决定，会不会漏：`born` 是登记、合并、拆分一类，做完以后不论类型都要列的。
-/// 排上的时候列过他，或者决定会自己回来，就不漏。
-pub(super) fn missed_by_queued(
-    view: &Query<'_>,
-    entity: &str,
-    document: &str,
-    born: bool,
-) -> Result<bool, SqlError> {
-    // 文字识别能不能用，排上的时候问过；这里只看读法。
-    let how = Reread {
-        reading: reading_changes(view, document, None)?,
-        ocr_ready: true,
-    };
-    let mut people = People::read(view, Some(document))?;
-    people.add_returning(view, Some(document))?;
-    if let Some(person) = people.0.iter().find(|person| person.entity == entity)
-        && person.listed(view, document, how)?
-    {
-        return Ok(false);
-    }
-    if born {
-        return Ok(true);
-    }
-    // 还没处理过的，按做完这个决定以后算。
-    let fixed = view.query_i64(
-        "SELECT NOT EXISTS(SELECT 1 FROM ers_entity WHERE canonical_id=?1 AND (identity_kind<>'deterministic' \
-         OR coalesce(normalized,'?doc:') LIKE '?doc:%'))",
+/// 已经有人处理过。这样的人排上重新解析的时候列过。
+pub(super) fn touched(view: &Query<'_>, entity: &str) -> Result<bool, SqlError> {
+    view.query_i64(
+        &format!("WITH {TOUCHED} SELECT EXISTS(SELECT 1 FROM touched WHERE id=?1)"),
         &[entity.into()],
-    )? != 0;
-    let supports = view.query_all(
-        "SELECT 0,m.canonical_id,s.document_id,s.basis_entity_id,0,s.source,s.mention_id,s.evidence_generation \
-         FROM ers_entity m CROSS JOIN ers_entity_mention s ON s.effective_entity_id=m.id AND s.deleted=0 \
-         WHERE m.canonical_id=?1 AND s.document_id=?2",
-        &[entity.into(), document.into()],
-        supported_by,
-    )?;
-    Person {
-        entity: entity.to_owned(),
-        supports: supports
-            .into_iter()
-            .map(|(_, _, support)| support)
-            .collect(),
-        fixed,
-    }
-    .listed(view, document, how)
+    )
+    .map(|found| found != 0)
 }
 
 /// 这条提及现在算在谁名下。
@@ -537,25 +498,18 @@ pub(super) fn owners(view: &Query<'_>, mention: &str) -> Result<Vec<String>, Sql
     )
 }
 
-/// 导入时改这份已在库的资料的读法，要不要先问；与事前名单同一个口径。
-pub(crate) fn reparse_affects(
-    view: &Query<'_>,
-    document: &str,
-    read_as: ReadAs,
-) -> Result<bool, SqlError> {
+/// 改这份资料的读法会不会影响到有人处理过的；与事前名单同一个口径。
+pub(crate) fn reparse_affects(view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
     let mut people = People::read(view, Some(document))?;
     people.add_returning(view, Some(document))?;
-    let how = Reread {
-        reading: reading_changes(view, document, Some(read_as))?,
-        ocr_ready: true,
-    };
-    people.affected(view, document, how)
+    Ok(people.affected(document))
 }
 
 /// 处理前后各读一次，按实际剩下的说：谁整个失效、谁少了登记过的证据。
 /// 第二项是证据所在的资料换了一代、人工登记的一处没少、都还在的人数。
 pub(crate) fn losses(view: &Query<'_>, before: &People) -> Result<(Vec<Impact>, u64), SqlError> {
-    let after = People::read(view, None)?;
+    let mut after = People::read(view, None)?;
+    after.record_standing(view)?;
     let living: BTreeMap<_, _> = after.iter().map(|p| (p.entity.as_str(), p)).collect();
     let held: BTreeSet<_> = after
         .iter()
@@ -594,6 +548,7 @@ pub(crate) fn losses(view: &Query<'_>, before: &People) -> Result<(Vec<Impact>, 
             )?
             .unwrap_or_else(|| person.entity.clone());
         let now = living.get(entity.as_str());
+        let mut gone = Vec::new();
         let alive = now.is_some();
         // 证据所在的资料换了一代没有。
         let mut redone = false;
@@ -606,19 +561,13 @@ pub(crate) fn losses(view: &Query<'_>, before: &People) -> Result<(Vec<Impact>, 
             for support in &now.supports {
                 settled = settled && current(support)?;
             }
-            if lost.is_empty() {
-                // 编号按值固定、读法又没变的没上过名单，不必说。
-                let mut told = !person.fixed;
-                for support in person.supports.iter().filter(|_| person.fixed && settled) {
-                    if !current(support)? {
-                        let how = Reread {
-                            reading: read_differently(view, support)?,
-                            ocr_ready: true,
-                        };
-                        told = told || !returns_alone(view, support, how)?;
-                    }
-                }
-                if settled && told {
+            gone = if settled {
+                lost_decisions(&person.standing, &now.standing)
+            } else {
+                Vec::new()
+            };
+            if lost.is_empty() && gone.is_empty() {
+                if settled {
                     kept.insert(entity.clone());
                 }
                 continue;
@@ -654,6 +603,7 @@ pub(crate) fn losses(view: &Query<'_>, before: &People) -> Result<(Vec<Impact>, 
                     },
                     documents,
                     registrations,
+                    lost: gone,
                     ..described(view, slot.key())?
                 };
                 slot.insert(impact);
@@ -663,14 +613,25 @@ pub(crate) fn losses(view: &Query<'_>, before: &People) -> Result<(Vec<Impact>, 
     Ok((out.into_values().collect(), kept.len() as u64))
 }
 
-/// 证据那一代和现在这一代，读法一样不一样。
-fn read_differently(view: &Query<'_>, support: &Support) -> Result<bool, SqlError> {
-    let Some(now) = parse::settled_generation(view, &support.document)? else {
-        return Ok(false);
-    };
-    let then = u32::try_from(support.generation).map_err(|_| SqlError::row_shape(6))?;
-    Ok(parse::read_as::was_table(view, &support.document, then)?
-        != parse::read_as::was_table(view, &support.document, now)?)
+/// 人还在，处理前管用、处理后不管用了的决定。
+fn lost_decisions(before: &Standing, after: &Standing) -> Vec<LostDecision> {
+    let mut lost = Vec::new();
+    if before.state != "candidate" && before.state != after.state {
+        lost.push(LostDecision::State);
+    }
+    if !before.members.is_subset(&after.members) {
+        lost.push(LostDecision::Merge);
+    }
+    if !before.added.is_subset(&after.added) {
+        lost.push(LostDecision::AliasAdded);
+    }
+    if before.removed && !after.names.is_subset(&before.names) {
+        lost.push(LostDecision::AliasRemoved);
+    }
+    if !before.selected.is_subset(&after.selected) {
+        lost.push(LostDecision::Selection);
+    }
+    lost
 }
 
 /// 一个已经没有活证据的实体由哪几处人工登记（含拆分出来的一方）组成；还有活证据的为空。

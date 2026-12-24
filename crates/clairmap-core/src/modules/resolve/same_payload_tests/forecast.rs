@@ -125,8 +125,6 @@ struct World {
     said: BTreeMap<(String, usize), Said>,
     /// 清掉的里面，等都做完了数还在几个。
     settled: BTreeMap<String, Said>,
-    /// 登记、合并、拆分过的，不论类型都要列。
-    born: BTreeSet<String>,
     /// 用户做过决定的人的全部成员。
     touched: BTreeSet<String>,
     story: String,
@@ -206,7 +204,6 @@ impl World {
             listed: true,
             said: BTreeMap::new(),
             settled: BTreeMap::new(),
-            born: BTreeSet::new(),
             touched: BTreeSet::new(),
             story: String::new(),
             tally: Tally::default(),
@@ -756,9 +753,6 @@ impl World {
                             .extend(ids.iter().map(|id| ((id.clone(), n), said)));
                     }
                 }
-                if matches!(command, "entity.create" | "entity.merge" | "entity.split") {
-                    self.born.extend(ids.iter().cloned());
-                }
                 self.touch(ids);
             }
             self.note_people();
@@ -1154,9 +1148,7 @@ impl World {
             .filter(|id| self.manual(id))
             .collect();
         for id in self.on_document(n) {
-            if self.must_list(&id) {
-                self.require_listed(&id, n, "在这份上、人工处理过");
-            }
+            self.require_listed(&id, n, "在这份上、人工处理过");
         }
         let affected: Vec<_> = before
             .iter()
@@ -1164,12 +1156,8 @@ impl World {
             .cloned()
             .collect();
         for id in &affected {
-            if self.must_list(id) {
-                self.require_listed(id, n, "图谱里在这份上有证据、人工处理过");
-            }
+            self.require_listed(id, n, "图谱里在这份上有证据、人工处理过");
         }
-        // 编号按值固定、只确认驳回过的不预先列，只要求真没了的列过。排上以后识别才关掉的另有规矩管，不在这里查。
-        let unread = !self.ocr && self.docs[n].lines.iter().any(|line| line.ocr);
         let headers = self.rng.chance(50);
         self.stage(n, headers);
         self.publish();
@@ -1179,9 +1167,7 @@ impl World {
         for id in affected {
             if self.now(&id).1 {
                 self.tally.lost += 1;
-                if self.must_list(&id) || !unread {
-                    self.require_listed(&id, n, "整个失效");
-                }
+                self.require_listed(&id, n, "整个失效");
             }
         }
         if !headers {
@@ -1230,25 +1216,6 @@ impl World {
             })
             .unwrap()
             != 0
-    }
-
-    /// 不等他真没了就要列的：登记、合并、拆分过的，和编号重新认出来会变的。
-    fn must_list(&self, id: &str) -> bool {
-        let members = self.members(id);
-        members.iter().any(|id| self.born.contains(id))
-            || self
-                .project
-                .session
-                .db
-                .read(|view| {
-                    view.query_i64(
-                        "SELECT EXISTS(SELECT 1 FROM ers_entity WHERE canonical_id=(SELECT canonical_id FROM ers_entity WHERE id=?1) \
-                         AND (identity_kind<>'deterministic' OR normalized LIKE '?doc:%'))",
-                        &[id.into()],
-                    )
-                })
-                .unwrap()
-                != 0
     }
 
     fn require_listed(&mut self, id: &str, n: usize, why: &str) {

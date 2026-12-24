@@ -45,8 +45,7 @@ pub(crate) use read::{TimeRange, evidence_page};
 #[allow(unused_imports, reason = "D154 的同快照读入口")]
 pub(crate) use read::{entities_for_documents, entity_page};
 pub(crate) use registered::{
-    Impact, People, Redo, Reread, described, losses, reading_changes, recoveries, reparse_affects,
-    retired_recoveries,
+    Impact, People, Redo, described, losses, recoveries, reparse_affects, retired_recoveries,
 };
 pub(super) use replay::{Outcome as ReplayOutcome, Replay};
 #[cfg(test)]

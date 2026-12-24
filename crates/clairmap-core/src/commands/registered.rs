@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::Engine;
 use crate::infra::db::{DbError, Query, SqlError};
 use crate::modules::project::ProjectSession;
-use crate::modules::resolve::{self, Impact, People, Recovery, Redo, Reread};
+use crate::modules::resolve::{self, Impact, People, Recovery, Redo};
 use crate::runtime::Runtime;
 
 /// 一次回执里最多列多少份资料、每处最多列多少个实体；其余只给个数。
@@ -91,12 +91,9 @@ impl Gate {
     ) -> Result<(), SqlError> {
         let held: BTreeSet<_> = documents
             .iter()
-            .filter_map(|doc| match self.affected(view, doc) {
-                Ok(true) => Some(Ok(doc.clone())),
-                Ok(false) => None,
-                Err(error) => Some(Err(error)),
-            })
-            .collect::<Result<_, _>>()?;
+            .filter(|doc| self.people.affected(doc))
+            .cloned()
+            .collect();
         let agreed = match consent.listed {
             None => consent.named,
             Some(listed) => listed == self.list_code(&held, &self.forecast(view, &held)?),
@@ -123,20 +120,12 @@ impl Gate {
     }
 
     /// 能不能重新解析这份资料；不能的记下来，由 [`Gate::hold`] 列出。
-    pub(super) fn admit(&mut self, view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
-        if !self.released.contains(document) && self.affected(view, document)? {
+    pub(super) fn admit(&mut self, document: &str) -> bool {
+        if !self.released.contains(document) && self.people.affected(document) {
             self.held.insert(document.to_owned());
-            return Ok(false);
+            return false;
         }
-        Ok(true)
-    }
-
-    fn affected(&self, view: &Query<'_>, document: &str) -> Result<bool, SqlError> {
-        let how = Reread {
-            reading: resolve::reading_changes(view, document, self.read_as)?,
-            ocr_ready: self.ocr == OcrReady::Ready,
-        };
-        self.people.affected(view, document, how)
+        true
     }
 
     /// 留下来的资料与会受影响的实体；没有则为空。每份的影响与代号按只做那一份算，整张名单的按一起做算。
@@ -162,7 +151,8 @@ impl Gate {
             let mut impacts = self.forecast(view, &only)?;
             let confirmation = (!useless(document)).then(|| self.list_code(&only, &impacts));
             // 别处没有证据的最可能整个失效，排在前面。
-            impacts.sort_by_key(|impact| !impact.only_here);
+            // 多半会自动接上的放最后，显示时只给个数。
+            impacts.sort_by_key(|impact| (impact.fixed, !impact.only_here));
             let omitted = impacts.len().saturating_sub(MAX_LISTED) as u64;
             items.push(HeldDocument {
                 document_id: document.clone(),
@@ -263,7 +253,7 @@ pub(super) fn preview(
     }
     let mut gate = Gate::new(view, read_as, ocr)?;
     for document in documents {
-        if gate.affected(view, document)? {
+        if gate.people.affected(document) {
             gate.held.insert(document.clone());
         }
     }
@@ -280,18 +270,13 @@ pub(super) fn reparse_waiting(view: &Query<'_>) -> Result<BTreeMap<String, u64>,
     }
     let mut people = People::read(view, None)?;
     people.add_returning(view, None)?;
-    let mut waiting = BTreeMap::new();
-    for (document, _) in pending {
-        let how = Reread {
-            reading: resolve::reading_changes(view, &document, None)?,
-            ocr_ready: true,
-        };
-        let count = people.count_affected(view, &document, how)? as u64;
-        if count > 0 {
-            waiting.insert(document, count);
-        }
-    }
-    Ok(waiting)
+    Ok(pending
+        .into_iter()
+        .filter_map(|(document, _)| {
+            let count = people.count_affected(&document) as u64;
+            (count > 0).then_some((document, count))
+        })
+        .collect())
 }
 
 /// 注销这几份以后会整个失效的人：现在靠它们还在，其余的证据都在等着重新解析的资料上。
@@ -358,6 +343,8 @@ fn shown(impact: Impact, ocr: OcrReady, next: Vec<RegisteredNext>) -> Registered
         needs_ocr: impact.from_ocr && ocr != OcrReady::Ready,
         needs_model: impact.from_model,
         dormant: impact.dormant,
+        returns: impact.fixed,
+        lost: impact.lost,
         next,
     }
 }
@@ -396,6 +383,7 @@ impl Before {
                 let mut people = People::read(view, None)?;
                 // 暂时没显示的也带上：重新解析以后真找不回来了，要点名。
                 people.add_returning(view, None)?;
+                people.record_standing(view)?;
                 Ok(people)
             })
             .map(Self)

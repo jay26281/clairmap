@@ -3,8 +3,8 @@
 use std::fmt::Write;
 
 use clairmap_contracts::registered::{
-    HoldReason, ImpactKind, RecoveryAction, RegisteredHold, RegisteredImpact, RegisteredLoss,
-    RegisteredNext,
+    HoldReason, ImpactKind, LostDecision, RecoveryAction, RegisteredHold, RegisteredImpact,
+    RegisteredLoss, RegisteredNext,
 };
 use clairmap_core::text::safe_display;
 use serde_json::Value;
@@ -67,6 +67,17 @@ fn kept(out: &mut String, loss: &RegisteredLoss) {
     }
 }
 
+fn lost_label(what: LostDecision) -> &'static str {
+    match what {
+        LostDecision::State => "确认或驳回",
+        LostDecision::Merge => "合并",
+        LostDecision::AliasAdded => "加上的别名",
+        LostDecision::AliasRemoved => "撤掉的别名（可能又出现了）",
+        LostDecision::Selection => "选定的候选",
+        _ => "其他决定",
+    }
+}
+
 fn done(out: &mut String, loss: &RegisteredLoss) {
     kept(out, loss);
     if loss.total == 0 {
@@ -80,7 +91,7 @@ fn done(out: &mut String, loss: &RegisteredLoss) {
         ),
         (
             ImpactKind::Partial,
-            "人工处理过的实体，还在、但少了下面资料的证据的：",
+            "人工处理过的实体，还在、但少了登记或决定的：",
         ),
     ];
     for (kind, title) in groups {
@@ -90,7 +101,13 @@ fn done(out: &mut String, loss: &RegisteredLoss) {
         }
         let _ = writeln!(out, "{title}");
         for impact in rows {
-            let _ = writeln!(out, "  {}", person(impact));
+            let lost: Vec<_> = impact.lost.iter().map(|what| lost_label(*what)).collect();
+            let lost = if lost.is_empty() {
+                String::new()
+            } else {
+                format!("；没了的决定：{}，要的话重做", lost.join("、"))
+            };
+            let _ = writeln!(out, "  {}{lost}", person(impact));
             for next in &impact.next {
                 step(out, next, "    ", loss.project.as_deref());
             }
@@ -188,13 +205,27 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
             .name
             .as_deref()
             .map_or_else(String::new, |name| format!("{} ", safe_display(name)));
-        let total = item.entities.len() as u64 + item.omitted;
+        let (returns, asked): (Vec<_>, Vec<_>) = item.entities.iter().partition(|e| e.returns);
+        let read_as = item
+            .read_as
+            .map(|value| format!(" --read-as {}", value.as_str()))
+            .unwrap_or_default();
+        let all = format!(
+            "clairmap doc reparse {}{read_as} --list-registered --json{project}",
+            safe_display(&item.document_id)
+        );
         let _ = writeln!(
             out,
-            "资料 {name}{} 上有 {total} 个人工处理过的实体，重新解析后可能要重新登记，多数会自动认回来；做完会写明谁没了、怎么找回：",
+            "资料 {name}{} 上有 {} 个人工处理过的实体：",
             safe_display(&item.document_id),
+            item.entities.len() as u64 + item.omitted
         );
-        for impact in item.entities.iter().take(SHOWN) {
+        if !asked.is_empty() {
+            out.push_str(
+                "  重新解析后可能要重新登记，多数会自动认回来；做完会写明谁没了、怎么找回：\n",
+            );
+        }
+        for impact in asked.iter().take(SHOWN) {
             unread |= impact.needs_ocr;
             let mut notes = String::new();
             if impact.dormant {
@@ -208,18 +239,18 @@ fn hold(out: &mut String, held: &RegisteredHold, project: Option<&str>) {
                     "；有字是文字识别读出来的，识别现在关着或没有模型，重新解析后就没有这处字了",
                 );
             }
-            let _ = writeln!(out, "  {}{notes}", person(impact));
+            let _ = writeln!(out, "    {}{notes}", person(impact));
         }
-        let read_as = item
-            .read_as
-            .map(|value| format!(" --read-as {}", value.as_str()))
-            .unwrap_or_default();
-        let more = total - item.entities.len().min(SHOWN) as u64;
+        let more = (asked.len() - asked.len().min(SHOWN)) as u64 + item.omitted;
         if more > 0 {
+            let _ = writeln!(out, "    另有 {more} 个没有列出，看全部：{all}");
+        }
+        if !returns.is_empty() {
+            let also = if asked.is_empty() { "" } else { "另有 " };
             let _ = writeln!(
                 out,
-                "  另有 {more} 个没有列出，看全部：clairmap doc reparse {}{read_as} --list-registered --json{project}",
-                safe_display(&item.document_id)
+                "  {also}{} 个确认或驳回过的 IP、账号等，多半会自动接上；看是哪几个：{all}",
+                returns.len()
             );
         }
         if let Some(code) = &item.confirmation {
@@ -286,26 +317,33 @@ mod tests {
     #[test]
     fn ext_010_loss_text_separates_retired_partial_and_held() {
         let row = |impact: &str, next: serde_json::Value| json!({"entity_id":ENTITY,"name":"林知\u{202e}遥","state":"confirmed","impact":impact,"documents":[DOC],"next":next});
+        let mut kept = row(
+            "partial",
+            json!([{"action":"register","document_id":DOC,"mention_id":MENTION,"moved":true}]),
+        );
+        kept["lost"] = json!(["merge", "alias_removed"]);
         let loss = serde_json::from_value(json!({
             "total":53,
             "omitted":51,
             "entities":[
                 row("retired", json!([{"action":"register","document_id":DOC,"mention_id":MENTION}])),
-                row("partial", json!([{"action":"register","document_id":DOC,"mention_id":MENTION,"moved":true}])),
+                kept,
             ],
             "project":PROJECT,
             "held":{"reason":"registered_entities","documents":2,"entities":1,"retired":1,"confirmation":"0123456789abcdef",
-                "items":[{"document_id":DOC,"name":"值班表.csv","confirmation":"fedcba9876543210","entities":[row("retired", json!([]))]}]}
+                "items":[{"document_id":DOC,"name":"值班表.csv","confirmation":"fedcba9876543210","entities":[row("possible", json!([])),{"entity_id":ENTITY,"state":"confirmed","impact":"possible","documents":[DOC],"returns":true}]}]}
         }))
         .unwrap();
         let text = super::text(&loss);
         assert!(!text.contains('\u{202e}'), "{text}");
         for part in [
             "整个失效了的",
-            "还在、但少了下面资料的证据的",
+            "还在、但少了登记或决定的",
             &format!("clairmap entity create {MENTION} --project {PROJECT}"),
             "换了编号",
-            "多数会自动认回来；做完会写明谁没了、怎么找回：\n  林知",
+            "多数会自动认回来；做完会写明谁没了、怎么找回：\n    林知",
+            "没了的决定：合并、撤掉的别名",
+            "另有 1 个确认或驳回过的 IP、账号等，多半会自动接上",
             &format!(
                 "一共 53 个，上面列了 2 个，另有 51 个没有列出：clairmap entity list --include-retired --project {PROJECT}"
             ),

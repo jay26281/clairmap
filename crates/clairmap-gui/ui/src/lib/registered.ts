@@ -28,6 +28,10 @@ export interface RegisteredImpact {
   needs_model?: boolean;
   /** 现在就没显示，恢复规则以后重抽能找回，重新解析以后就不能了。 */
   dormant?: boolean;
+  /** 编号按值固定、只确认或驳回过，多半会自动接上：名单里只给个数，能展开。 */
+  returns?: boolean;
+  /** 做完人还在，但这些决定没了。 */
+  lost?: ("state" | "merge" | "alias_added" | "alias_removed" | "selection")[];
   next?: RegisteredNext[];
 }
 

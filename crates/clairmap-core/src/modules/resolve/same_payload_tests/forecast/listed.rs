@@ -1,4 +1,4 @@
-//! 重新解析以后决定不会自己回来的人都要列；都还在的，回执要说一句（EXT-010、NTE-003）。只经命令核对。
+//! 这份资料上有过任何人工决定的都要列，不论类型；做完少了哪个决定都要点名，都还在的说一句（EXT-010、NTE-003）。只经命令核对。
 
 use super::*;
 
@@ -152,7 +152,7 @@ fn ext_010_nte_003_a_person_with_a_selected_candidate_is_listed() {
     });
 }
 
-/// 拆分不论类型两边都列：留下的一方是手机号，编号按值固定也一样。只确认过的手机号不列，决定自己回来。
+/// 拆分两边都列，留下的一方是手机号也一样。只确认过的手机号也列，另归“多半会自动接上”一段，排在最后。
 #[test]
 fn ext_010_nte_003_both_sides_of_a_split_are_listed() {
     let mut world = recognized(&[
@@ -177,7 +177,9 @@ fn ext_010_nte_003_both_sides_of_a_split_are_listed() {
     };
     let (shared, single) = (phone(2), phone(1));
     ok(&world.engine, "entity.confirm", json!({"id":single}));
-    assert!(listed(&world, json!({})).is_empty(), "确认过的手机号不列");
+    let rows = listed(&world, json!({}));
+    assert!(has(&rows, &single), "{rows:?}");
+    assert_eq!(rows[0]["returns"], true, "{rows:?}");
     let moved = evidence(&world, &shared)[0].clone();
     let split = ok(
         &world.engine,
@@ -192,8 +194,12 @@ fn ext_010_nte_003_both_sides_of_a_split_are_listed() {
         .collect();
     assert_eq!(sides.len(), 2, "{split}");
     let rows = listed(&world, json!({}));
-    for side in &sides {
-        assert!(has(&rows, side), "{side} 没列：{rows:?}");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for (at, row) in rows.iter().enumerate() {
+        // 拆开的两方在前，只确认过的在后。
+        let id = row["entity_id"].as_str().unwrap().to_owned();
+        assert_eq!(sides.contains(&id), at < 2, "{rows:?}");
+        assert_eq!(row["returns"] == true, at == 2, "{rows:?}");
     }
     let list = held(&world, json!({}));
     assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
@@ -308,10 +314,9 @@ fn ext_010_ers_005_a_first_split_waits_for_the_queued_document() {
     assert_eq!(error.code, ErrorCode::Conflict);
 }
 
-/// 表格靠列名认出的账号，编号带着旁边那格的主机：改回文本就认不出来，确认、驳回过的要列，做完要点名。
-/// 平常重做也列，因为主机是借来的；原文自己写明主机的只在改读法时列。
+/// 表格靠列名认出的账号，编号带着旁边那格的主机：改回文本就认不出来。不论读法都列，做完没了的点名。
 #[test]
-fn ext_010_nte_003_accounts_are_listed_when_they_may_not_come_back() {
+fn ext_010_nte_003_confirmed_and_rejected_accounts_are_listed_whatever_the_reading() {
     let mut world = World::empty(Rng(1), EntityType::Account);
     let lines = vec![
         line(ACCOUNTS[0], "192.0.2.11", false),
@@ -338,14 +343,11 @@ fn ext_010_nte_003_accounts_are_listed_when_they_may_not_come_back() {
     let (borrowed, own) = (find("oracle@192.0.2.11"), find(ACCOUNTS[2]));
     ok(&world.engine, "entity.confirm", json!({"id":borrowed}));
     ok(&world.engine, "entity.reject", json!({"id":own}));
-    let same = listed(&world, json!({}));
-    assert!(has(&same, &borrowed), "{same:?}");
-    assert!(!has(&same, &own), "{same:?}");
-    let changed = listed(&world, json!({"read_as":"auto"}));
-    assert!(
-        has(&changed, &borrowed) && has(&changed, &own),
-        "{changed:?}"
-    );
+    for args in [json!({}), json!({"read_as":"auto"})] {
+        let rows = listed(&world, args);
+        assert!(has(&rows, &borrowed) && has(&rows, &own), "{rows:?}");
+        assert!(rows.iter().all(|row| row["returns"] == true), "{rows:?}");
+    }
     let code = held(&world, json!({"read_as":"auto"}))["confirmation"].clone();
     assert_eq!(redo(&world, json!({"read_as":"auto"}), &code), None);
     world.docs[0].table = false;
@@ -396,7 +398,7 @@ fn ext_010_nte_003_a_registration_not_shown_for_now_is_listed() {
     assert!(again.get("registered_loss").is_none(), "只说一次：{again}");
 }
 
-/// 甲上自动认出、乙上登记的同一个人，只重做甲：认不认得回来，他都还在，回执说一句。
+/// 甲上自动认出、乙上登记的同一个人，只重做甲：认得回来就说都还在；认不回来，人还在、合并没了，写明。
 #[test]
 fn ext_010_nte_003_a_person_who_stays_is_told_to_be_still_there() {
     for read_as in ["table", "auto"] {
@@ -422,11 +424,18 @@ fn ext_010_nte_003_a_person_who_stays_is_told_to_be_still_there() {
         world.docs[0].table = read_as == "table";
         let loss = done(&mut world, 0);
         assert!(!world.now(&whole).1);
-        assert_eq!(
-            (&loss["kept"], &loss["total"]),
-            (&1.into(), &0.into()),
-            "{read_as}：{loss}"
-        );
+        if read_as == "table" {
+            assert_eq!(
+                (&loss["kept"], &loss["total"]),
+                (&1.into(), &0.into()),
+                "{loss}"
+            );
+        } else {
+            // 自动认出的那一方没认回来：人还在，合并没了。
+            let row = &loss["entities"][0];
+            assert_eq!(row["impact"], "partial", "{loss}");
+            assert_eq!(row["lost"], json!(["merge"]), "{loss}");
+        }
     }
 }
 
@@ -492,4 +501,47 @@ fn ext_010_prs_009_the_batch_code_covers_only_what_the_command_catches_up() {
     assert!(world.queued(0).is_some(), "补做识别的排上了：{second}");
     assert!(world.queued(1).is_none(), "自动重排的没跟着放行");
     assert_eq!(second["documents"], 1, "{second}");
+}
+
+/// 人还在、做过的决定却没了：确认落在失效的登记那一方、别名的出处换了，都要写明是哪几样。
+#[test]
+fn ext_010_nte_003_decisions_lost_on_a_surviving_person_are_told() {
+    let mut world = recognized(&[(NAMES[0], "13800138001"), (NAMES[1], "13800138002")]);
+    world.import(1, vec![line(NAMES[0], "", false)], false);
+    world.publish();
+    let auto = owner(&world, NAMES[0]);
+    let mention = world.mentions(1)[0].id.clone();
+    let one = canonical(&ok(
+        &world.engine,
+        "entity.create",
+        json!({"mention":mention}),
+    ));
+    let other = evidence(&world, &owner(&world, NAMES[1]))[0].clone();
+    // 别名的出处在要重做的那份上。
+    ok(
+        &world.engine,
+        "entity.alias-add",
+        json!({"id":one,"mention":other}),
+    );
+    let whole = canonical(&ok(
+        &world.engine,
+        "entity.merge",
+        json!({"a":one,"b":auto}),
+    ));
+    let args = json!({"read_as":"auto"});
+    let list = held(&world, args.clone());
+    assert_eq!(redo(&world, args, &list["confirmation"]), None);
+    world.docs[0].table = false;
+    let loss = done(&mut world, 0);
+    assert!(!world.now(&whole).1);
+    let row = &loss["entities"][0];
+    assert_eq!(row["impact"], "partial", "{loss}");
+    let lost: Vec<_> = row["lost"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|what| what.as_str().unwrap())
+        .collect();
+    assert_eq!(lost, ["merge", "alias_added"], "{loss}");
+    assert!(loss.get("kept").is_none(), "{loss}");
 }

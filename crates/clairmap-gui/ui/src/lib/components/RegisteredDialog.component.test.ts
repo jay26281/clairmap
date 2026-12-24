@@ -239,6 +239,22 @@ test("名单写明可能要重新登记；暂时没显示的、靠模型的各�
 });
 
 // REQ: EXT-010
+test("只确认驳回过的 IP、账号另给个数、能展开；做完人还在、决定没了的写明是哪几样", async () => {
+  const loss = held(["doc_1"]);
+  const row = loss.held.items[0]!.entities[0]!;
+  const entities = [row, { ...row, entity_id: "ent_ip", name: "192.0.2.7", returns: true }];
+  mocks.registeredView.loss = { ...loss, total: 1, entities: [{ ...row, impact: "partial", lost: ["merge", "selection"] }], held: { ...loss.held, items: [{ ...loss.held.items[0]!, entities }] } } as unknown as typeof loss;
+  const target = document.createElement("div");
+  const component = mount(RegisteredDialog, { target });
+  await tick();
+  const text = target.textContent ?? "";
+  for (const part of ["另有 1 个确认或驳回过的 IP、账号等，多半会自动接上", "192.0.2.7", "没了的决定：合并、选定的候选"]) {
+    expect(text).toContain(part);
+  }
+  await unmount(component);
+});
+
+// REQ: EXT-010
 test("做完一份之后，不用再问的那几份从名单里拿掉；没查成的留着", async () => {
   for (const ok of [true, false]) {
     vi.clearAllMocks();

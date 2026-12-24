@@ -128,9 +128,32 @@ pub struct RegisteredImpact {
     /// 现在就没显示（停用了规则等），恢复以后重抽能连同决定找回；重新解析以后就找不回来了。
     #[serde(default, skip_serializing_if = "crate::common::is_false")]
     pub dormant: bool,
+    /// 事前的名单里：编号按值固定（IP、手机号、写明主机的账号等），又只是确认、驳回过，多半会自动接上。只管怎么显示。
+    #[serde(default, skip_serializing_if = "crate::common::is_false")]
+    pub returns: bool,
+    /// 做完以后还在，但这些决定没了。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<LostDecision>,
     /// 怎么接回来，每处登记一条；事前的名单里为空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub next: Vec<RegisteredNext>,
+}
+
+/// 重新解析以后人还在、却没了的决定。登记的那一处没了写在 `next` 里。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum LostDecision {
+    /// 确认或驳回。
+    State,
+    /// 合并：原来合在一起的有一方不在了。
+    Merge,
+    /// 加上的别名。
+    AliasAdded,
+    /// 撤掉的别名又出现了。
+    AliasRemoved,
+    /// 选定的候选。
+    Selection,
 }
 
 /// 影响的程度。
@@ -224,6 +247,8 @@ mod tests {
             documents: Vec::new(),
             needs_ocr: false,
             dormant: false,
+            returns: false,
+            lost: Vec::new(),
             needs_model: false,
             next: Vec::new(),
         };

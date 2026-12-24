@@ -143,7 +143,7 @@ fn register(
         return Ok((outcome::CONFLICT.to_string(), None));
     }
     // 与 `doc reparse` 同一条规矩：先给人看名单。留下这一份，不拖住别的；判断和登记在同一个事务里。
-    if resolve::reparse_affects(&tx.query_view(), document, requested)? {
+    if resolve::reparse_affects(&tx.query_view(), document)? {
         return Ok((outcome::REGISTERED_ENTITIES.to_string(), None));
     }
     columns::set_choice(tx, document, requested)?;

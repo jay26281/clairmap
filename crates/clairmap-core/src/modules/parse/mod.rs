@@ -1537,7 +1537,7 @@ pub(crate) fn resume_held(tx: &mut Tx<'_>, root: Option<&str>) -> Result<u64, Sq
 /// `admit` 说不的留在失败里：重试会换掉还在用的旧一代。
 pub(crate) fn retry_failed(
     tx: &mut Tx<'_>,
-    mut admit: impl FnMut(&Query<'_>, &str) -> Result<bool, SqlError>,
+    mut admit: impl FnMut(&str) -> bool,
 ) -> Result<u64, SqlError> {
     let mut failed = Vec::new();
     visit_current_tasks(&tx.query_view(), |task| {
@@ -1548,7 +1548,7 @@ pub(crate) fn retry_failed(
     })?;
     let mut requeued = 0;
     for (task, document) in failed {
-        if admit(&tx.query_view(), &document)? && jobs::retry_failed_parse_task(tx, &task)? {
+        if admit(&document) && jobs::retry_failed_parse_task(tx, &task)? {
             crate::modules::navigation::refresh(tx, &document, false)?;
             requeued += 1;
         }
@@ -1588,7 +1588,7 @@ pub(crate) fn requeue_unsupported(
     tx: &mut Tx<'_>,
     family: MagicFamily,
     limit: u64,
-    admit: impl FnMut(&Query<'_>, &str) -> Result<bool, SqlError>,
+    admit: impl FnMut(&str) -> bool,
 ) -> Result<u64, SqlError> {
     requeue_unsupported_where(
         tx,
@@ -1604,7 +1604,7 @@ pub(crate) fn requeue_unsupported(
 pub(crate) fn requeue_all_unsupported(
     tx: &mut Tx<'_>,
     limit: u64,
-    mut admit: impl FnMut(&Query<'_>, &str) -> Result<bool, SqlError>,
+    mut admit: impl FnMut(&str) -> bool,
 ) -> Result<u64, SqlError> {
     let mut requeued = 0;
     for family in ALL_FAMILIES {
@@ -1626,13 +1626,11 @@ pub(crate) fn unsupported_requeue_possible() -> bool {
 pub(crate) fn requeue_ocr_pending(
     tx: &mut Tx<'_>,
     rows: Vec<(String, u32)>,
-    mut admit: impl FnMut(&Query<'_>, &str) -> Result<bool, SqlError>,
+    mut admit: impl FnMut(&str) -> bool,
 ) -> Result<u64, SqlError> {
     let mut requeued = 0;
     for (document_id, generation) in rows {
-        if admit(&tx.query_view(), &document_id)?
-            && jobs::requeue(tx, &document_id, generation.saturating_add(1))?
-        {
+        if admit(&document_id) && jobs::requeue(tx, &document_id, generation.saturating_add(1))? {
             crate::modules::navigation::refresh(tx, &document_id, false)?;
             requeued += 1;
         }
@@ -1692,7 +1690,7 @@ fn requeue_unsupported_where(
     family: MagicFamily,
     limit: u64,
     has_kind: impl Fn(MagicFamily) -> bool,
-    mut admit: impl FnMut(&Query<'_>, &str) -> Result<bool, SqlError>,
+    mut admit: impl FnMut(&str) -> bool,
 ) -> Result<u64, SqlError> {
     if !has_kind(family) {
         return Ok(0);
@@ -1706,7 +1704,7 @@ fn requeue_unsupported_where(
         let is_latest_unsupported = latest.as_ref().is_some_and(|task| {
             task.generation == generation && task.state == TaskState::Unsupported
         });
-        if !is_latest_unsupported || !admit(&tx.query_view(), &document_id)? {
+        if !is_latest_unsupported || !admit(&document_id) {
             continue;
         }
         jobs::requeue(tx, &document_id, generation.saturating_add(1))?;

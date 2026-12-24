@@ -1498,35 +1498,35 @@ fn remove_alias(scope: &Scope<'_>, ids: &HmacIds, id: &str, alias: String) -> Re
 }
 
 /// 资料排着重新解析时，用户看过的名单里没有这时才处理的人，做完他可能就没了，谁也没看过。所以和登记一样，等做完再说：
-/// 合并看两边牵到的资料；别的决定只看排上时没列过、决定又不会自己回来的。
+/// 合并看两边牵到的资料；别的决定只看还没人处理过的，处理过的排上时列过。
 fn refuse_unlisted(scope: &Scope<'_>, prepared: &Prepared) -> Result<()> {
     let mut entities: BTreeSet<String> = prepared
         .basis_entity_ids
         .iter()
         .map(|id| scope.canonical(id).unwrap_or(id).to_owned())
         .collect();
-    let (merge, born) = match &prepared.payload {
-        DecisionPayload::Merge { .. } => (true, true),
+    let merge = match &prepared.payload {
+        DecisionPayload::Merge { .. } => true,
         // 拆出来的一方还没有编号可查，看原来那一方。
         DecisionPayload::Split { original, .. } => {
             entities = original
                 .iter()
                 .map(|basis| scope.canonical(&basis.id).unwrap_or(&basis.id).to_owned())
                 .collect();
-            (false, true)
+            false
         }
         DecisionPayload::Confirm { .. }
         | DecisionPayload::Reject { .. }
         | DecisionPayload::AliasAdd { .. }
         | DecisionPayload::AliasRemove { .. }
-        | DecisionPayload::CannotLink { .. } => (false, false),
+        | DecisionPayload::CannotLink { .. } => false,
         // 选定候选只记了提及，人要从提及找。
         DecisionPayload::SelectCandidate { interpretation, .. } => {
             entities.extend(super::registered::owners(
                 scope.view,
                 &interpretation.evidence.mention_id,
             )?);
-            (false, false)
+            false
         }
         // 登记自己查过；清掉选择是撤回决定。
         DecisionPayload::CreateSoft { .. } | DecisionPayload::ClearCandidateSelection { .. } => {
@@ -1534,11 +1534,11 @@ fn refuse_unlisted(scope: &Scope<'_>, prepared: &Prepared) -> Result<()> {
         }
     };
     for entity in &entities {
+        if !merge && super::registered::touched(scope.view, entity)? {
+            continue;
+        }
         for document in super::registered::evidence_documents(scope.view, entity)? {
-            let Some(needs) = reparse_needs(scope.view, &document)? else {
-                continue;
-            };
-            if merge || super::registered::missed_by_queued(scope.view, entity, &document, born)? {
+            if let Some(needs) = reparse_needs(scope.view, &document)? {
                 return Err(Error::Unsettled { document, needs });
             }
         }
