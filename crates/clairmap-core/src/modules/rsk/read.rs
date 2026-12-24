@@ -133,6 +133,9 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             failed: (failed != 0 && !archived).then_some(failed),
             rules_changed: rules_changed.filter(|_| !archived),
             unpublished,
+            // 要看抽取段，由命令补上。
+            reextract_first: None,
+            shared_pending: work.shared_only(),
         })
     }
 

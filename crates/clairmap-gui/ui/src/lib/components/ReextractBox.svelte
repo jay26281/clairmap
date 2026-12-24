@@ -7,6 +7,9 @@
   import { app, available, hasArg, projectArchived, startExtract } from "../state.svelte";
   import SafeText from "./SafeText.svelte";
 
+  /** `lead`：先写的一句（发现页用来说明为什么先重抽）；给了就算状态还没取到也显示。 */
+  let { lead = "" }: { lead?: string } = $props();
+
   const hint = $derived(currentStatus()?.reextract);
   const text = $derived(reextractText(hint));
   const runnable = $derived(available("extract.run") && hasArg("extract.run", "stale"));
@@ -16,9 +19,10 @@
   }
 </script>
 
-{#if text !== ""}
+{#if text !== "" || lead !== ""}
   <div class="box notice">
-    <div><SafeText value={text} mode="content" /></div>
+    {#if lead !== ""}<div>{lead}</div>{/if}
+    {#if text !== ""}<div class:muted={lead !== ""}><SafeText value={text} mode="content" /></div>{/if}
     {#if hint?.dictionary_unreadable}
       <!-- 现在重抽一定失败，只写说明。 -->
     {:else if runnable}

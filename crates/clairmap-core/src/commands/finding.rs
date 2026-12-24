@@ -361,15 +361,16 @@ fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, Com
     validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
     let limit = entity::page_limit(p.limit)?;
     read(engine, p.project.as_deref(), p.entity.as_slice(), |ctx| {
-        let list = ctx.list(
+        let mut list = ctx.list(
             &normalized(ctx, Filter::from(&p))?,
             p.sort,
             limit,
             p.cursor.as_deref(),
         )?;
-        if let Some(coverage) = &list.coverage {
+        if let Some(coverage) = &mut list.coverage {
             let waiting = coverage.waiting_upstream.unwrap_or(0);
-            advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
+            coverage.reextract_first =
+                advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
         }
         Ok(list)
     })
@@ -378,7 +379,7 @@ fn list(engine: &Engine, p: FindingListParams) -> Result<Reply<FindingList>, Com
 fn stats(engine: &Engine, p: FindingStatsParams) -> Result<Reply<FindingStats>, CommandError> {
     validate_scope(p.doc.as_deref(), p.entity.as_deref())?;
     read(engine, p.project.as_deref(), p.entity.as_slice(), |ctx| {
-        ctx.stats(&normalized(
+        let mut stats = ctx.stats(&normalized(
             ctx,
             Filter {
                 doc: p.doc.clone(),
@@ -386,7 +387,11 @@ fn stats(engine: &Engine, p: FindingStatsParams) -> Result<Reply<FindingStats>, 
                 include_gone: p.include_gone,
                 ..Filter::default()
             },
-        )?)
+        )?)?;
+        let waiting = stats.coverage.waiting_upstream.unwrap_or(0);
+        stats.coverage.reextract_first =
+            advise_reextract(engine, ctx.view(), ctx.global, ctx.project, waiting);
+        Ok(stats)
     })
 }
 
@@ -478,31 +483,38 @@ fn run(engine: &Engine, p: FindingRunParams) -> Result<Reply<FindingRun>, Comman
     )
     .map(|outcome| {
         let waiting = outcome.summary.waiting_upstream.unwrap_or(0);
+        let mut summary = outcome.summary;
         // 分析已经写好，提示取不到不算失败。
-        let _ = runtime.global.read(|global| {
-            Ok(session.db.read(|view| {
-                advise_reextract(engine, view, global, &session.id, waiting);
-                Ok(())
-            }))
-        });
-        Reply::ok(outcome.summary)
+        summary.reextract_first = runtime
+            .global
+            .read(|global| {
+                Ok(session
+                    .db
+                    .read(|view| Ok(advise_reextract(engine, view, global, &session.id, waiting))))
+            })
+            .ok()
+            .and_then(Result::ok)
+            .flatten();
+        Reply::ok(summary)
     })
     .map_err(error)
 }
 
-/// 发现不全可能是因为资料值得重抽，在结果后面提示。算不出来时不提示，不影响命令本身的结果。
+/// 发现不全可能是因为资料值得重抽，在结果后面提示，并给出要先重抽的份数（规则变过的）。
+/// 算不出来时不提示，不影响命令本身的结果。归档项目不能重抽，不提。
 fn advise_reextract(
     engine: &Engine,
     view: &Query<'_>,
     global: &Query<'_>,
     project: &str,
     waiting_risk: u64,
-) {
-    if engine.via == Via::Cli
-        && let Ok(Some(hint)) = super::pipeline::reextract(view, global, waiting_risk)
-    {
-        super::pipeline::advise_reextract(engine, project, &hint);
+) -> Option<u64> {
+    if project::archived_in(global, project).unwrap_or(false) {
+        return None;
     }
+    let hint = super::pipeline::reextract(view, global, waiting_risk).ok()??;
+    super::pipeline::advise_reextract(engine, project, &hint);
+    (hint.rules_changed != 0).then_some(hint.rules_changed)
 }
 
 fn export(

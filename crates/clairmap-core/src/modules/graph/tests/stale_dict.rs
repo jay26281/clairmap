@@ -397,9 +397,19 @@ fn plt_019_finding_run_points_to_reextraction_right_after_an_upgrade() {
                 "{name} {message}"
             );
         }
+        // 结果里也带份数，命令行与界面据此只说重抽这一步。
+        let first_step = || {
+            [
+                case.run("finding.run", json!({"all": true}))["reextract_first"].clone(),
+                case.run("finding.list", json!({}))["coverage"]["reextract_first"].clone(),
+                case.run("finding.stats", json!({}))["coverage"]["reextract_first"].clone(),
+            ]
+        };
+        assert_eq!(first_step(), [1, 1, 1].map(Value::from), "词表={terms}");
         case.run("extract.run", json!({"stale": true}));
         case.pipeline();
         assert_eq!(case.hints(), [], "词表={terms}，重抽以后");
+        assert_eq!(first_step(), [Value::Null, Value::Null, Value::Null]);
     }
 }
 

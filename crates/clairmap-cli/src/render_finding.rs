@@ -82,16 +82,38 @@ pub(super) fn failures(out: &mut String, count: u64) {
     );
 }
 
+/// 要重抽的已经另说，剩下的在等图谱。图谱里有失败的就一直等不到，所以两条命令都给。
+fn waiting_graph(out: &mut String, count: u64) {
+    let _ = writeln!(
+        out,
+        "  {count} 份资料在等图谱整理完再算 · clairmap pipeline run\n  还在等就看是哪几份没处理成功 · clairmap pipeline failures --segment graph"
+    );
+}
+
+/// 没有资料待办，剩下的是账号、口令这类跨资料的发现。
+fn shared_pending(out: &mut String) {
+    out.push_str("  跨资料的发现还没算完，接着做 · clairmap finding run\n");
+}
+
 fn coverage(out: &mut String, item: &FindingCoverage) {
     let _ = write!(
         out,
         "覆盖  图谱 {:?}，风险 {:?}，待处理 {}，旧规则发现 {}",
         item.projection, item.risk, item.pending_documents, item.stale_findings
     );
-    if let Some(count) = item.waiting_upstream {
-        let _ = write!(out, "，等上游发布 {count} 份");
+    // 资料要先重抽时只说这一步：命令写在后面的提示里，这时算风险一份也不会做。
+    if let Some(count) = item.reextract_first {
+        let _ = writeln!(out, "，等重抽 {count} 份");
+        super::pipeline::unpublished(out, item.unpublished.as_ref());
+        return;
     }
     out.push('\n');
+    if let Some(count) = item.waiting_upstream {
+        waiting_graph(out, count);
+    }
+    if item.shared_pending {
+        shared_pending(out);
+    }
     if let Some(change) = &item.rules_changed {
         rules_changed(
             out,
@@ -307,15 +329,20 @@ fn export(value: &Value) -> Option<String> {
 
 fn run(value: &Value) -> Option<String> {
     let value: FindingRun = serde_json::from_value(value.clone()).ok()?;
-    let mut out = format!(
-        "已分析 {} 份资料，新增 {}，变化 {}，消失 {}，待办 {}，失败 {}\n",
-        value.documents,
-        value.findings_new,
-        value.findings_changed,
-        value.findings_gone,
-        value.pending,
-        value.failed
-    );
+    let mut out = match value.reextract_first {
+        Some(count) if value.documents == 0 => {
+            format!("这次没有资料可以分析：{count} 份资料的抽取规则变过，要先重抽\n")
+        }
+        _ => format!(
+            "已分析 {} 份资料，新增 {}，变化 {}，消失 {}，待办 {}，失败 {}\n",
+            value.documents,
+            value.findings_new,
+            value.findings_changed,
+            value.findings_gone,
+            value.pending,
+            value.failed
+        ),
+    };
     if value.interrupted {
         out.push_str("风险分析已中断，可续跑\n");
     }
@@ -325,8 +352,16 @@ fn run(value: &Value) -> Option<String> {
     if value.yielded {
         out.push_str("等待图谱或项目写入完成，可续跑\n");
     }
+    // 资料要先重抽时只说这一步，命令写在后面的提示里。
+    if value.reextract_first.is_some() {
+        super::pipeline::unpublished(&mut out, value.unpublished.as_ref());
+        return Some(out);
+    }
     if let Some(count) = value.waiting_upstream {
-        let _ = writeln!(out, "等上游发布 {count} 份资料");
+        waiting_graph(&mut out, count);
+    }
+    if value.shared_pending {
+        shared_pending(&mut out);
     }
     if value.failed != 0 {
         failures(&mut out, value.failed);
@@ -341,4 +376,59 @@ fn run(value: &Value) -> Option<String> {
     }
     super::pipeline::unpublished(&mut out, value.unpublished.as_ref());
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn run_result(extra: Value) -> Value {
+        let mut value = json!({
+            "documents": 0, "findings_new": 0, "findings_changed": 0, "findings_gone": 0,
+            "pending": 0, "failed": 0, "caught_up": false,
+            "interrupted": false, "budget_reached": false, "yielded": false,
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        value
+    }
+
+    // REQ: GRF-008、PLT-019
+    #[test]
+    fn grf_008_only_reextraction_is_named_while_documents_wait_for_it() {
+        let changed = json!({"recalculating": false, "documents": 10});
+        let text = run(&run_result(json!({
+            "reextract_first": 15, "waiting_upstream": 15, "rules_changed": changed, "failed": 1,
+        })))
+        .unwrap();
+        assert_eq!(
+            text,
+            "这次没有资料可以分析：15 份资料的抽取规则变过，要先重抽\n"
+        );
+        let text = list(&json!({"items": [], "coverage": {
+            "projection": "current", "risk": "backfill_required", "pending_documents": 0,
+            "stale_findings": 44, "waiting_upstream": 15, "rules_changed": changed,
+            "failed": 1, "reextract_first": 15,
+        }}))
+        .unwrap();
+        assert!(text.contains("等重抽 15 份"), "{text}");
+        assert!(!text.contains("finding run"), "{text}");
+    }
+
+    // REQ: GRF-008
+    #[test]
+    fn grf_008_every_wait_is_followed_by_a_step() {
+        let text = run(&run_result(json!({"waiting_upstream": 2}))).unwrap();
+        assert!(text.contains("2 份资料在等图谱"), "{text}");
+        assert!(text.contains("clairmap pipeline run"), "{text}");
+        assert!(
+            text.contains("clairmap pipeline failures --segment graph"),
+            "{text}"
+        );
+        let text = run(&run_result(json!({"shared_pending": true}))).unwrap();
+        assert!(text.contains("跨资料的发现还没算完"), "{text}");
+    }
 }

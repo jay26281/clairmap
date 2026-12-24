@@ -370,6 +370,12 @@ structure!(FindingCoverage {
     /// 图谱放不下新结果、连累风险停住的资料；没有时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unpublished: Option<crate::pipeline::UnpublishedHint>,
+    /// 抽取规则变过、要先重抽的资料数。不为空时先重抽（`extract run --stale`）再推进流水线，风险不必先算；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reextract_first: Option<u64>,
+    /// 没有资料待办，但还有跨资料的发现可以接着算；没有时省略。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared_pending: bool,
 });
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -700,6 +706,12 @@ structure!(FindingRun {
     /// 旧结果还没按现在的风险规则重算完；没有这种情况时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules_changed: Option<RiskRulesChanged>,
+    /// 抽取规则变过、要先重抽的资料数。不为空时先重抽（`extract run --stale`）再推进流水线，风险不必先算；没有时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reextract_first: Option<u64>,
+    /// 没有资料待办，但还有跨资料的发现可以接着算；没有时省略。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared_pending: bool,
 });
 
 pub(crate) fn contracts() -> Vec<crate::Contract> {

@@ -408,6 +408,8 @@ fn empty() -> FindingRun {
         budget_reached: false,
         yielded: false,
         rules_changed: None,
+        reextract_first: None,
+        shared_pending: false,
     }
 }
 
@@ -418,8 +420,8 @@ fn summarize(
     pipeline: bool,
     result: &mut FindingRun,
 ) -> Result<(), Error> {
-    let (pending, upstream, failed, caught_up, rules_changed, unpublished) =
-        global.read(|global| {
+    let (pending, runnable, upstream, failed, caught_up, rules_changed, unpublished) = global
+        .read(|global| {
             Ok(session.db.read(|view| {
                 if pipeline {
                     let approved = store::state(view)?.approved(&rules.fingerprint);
@@ -427,6 +429,7 @@ fn summarize(
                         super::pipeline::pending_work(view, global, approved, &rules.fingerprint)?;
                     return Ok((
                         work.ready_documents,
+                        work.runnable(),
                         work.waiting_document_count(),
                         store::pending_counts(view)?.1,
                         false,
@@ -447,6 +450,7 @@ fn summarize(
                     caught_up && unpublished.as_ref().is_none_or(|hint| hint.tables == 0);
                 Ok((
                     state.pending,
+                    state.runnable,
                     state.upstream,
                     failed,
                     caught_up,
@@ -461,6 +465,7 @@ fn summarize(
     result.caught_up = caught_up;
     result.rules_changed = rules_changed;
     result.unpublished = unpublished;
+    result.shared_pending = pending == 0 && runnable;
     Ok(())
 }
 

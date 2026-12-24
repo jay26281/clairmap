@@ -106,7 +106,9 @@ pub(crate) fn text(advice: &CommandAdvice) -> String {
             format!("{message} 撤销用 clairmap llm dictionary-revoke{project}。")
         }
         "extract.reextract" => {
-            format!("{message} 运行 clairmap extract run --stale{project}。")
+            format!(
+                "{message} 先运行 clairmap extract run --stale{project}，再运行 clairmap pipeline run{project}。"
+            )
         }
         "extract.view_mentions" => format!("clairmap mention list  # {message}"),
         "extract.retry_failed" => format!("clairmap extract run --retry-failed  # {message}"),
@@ -126,7 +128,8 @@ mod tests {
             .with_param("project", "01a2a206-3c61-7788-b2a2-97acc78883cd");
         assert_eq!(
             text(&advice),
-            "还有 2 份没用上模型词表。 运行 clairmap extract run --stale \
+            "还有 2 份没用上模型词表。 先运行 clairmap extract run --stale \
+             --project 01a2a206-3c61-7788-b2a2-97acc78883cd，再运行 clairmap pipeline run \
              --project 01a2a206-3c61-7788-b2a2-97acc78883cd。"
         );
     }

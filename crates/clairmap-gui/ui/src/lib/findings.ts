@@ -126,6 +126,12 @@ export interface FindingCoverage {
   rules_changed?: RiskRulesChanged;
   /** 图谱放不下新结果、连累风险停住的资料；没有时不报。 */
   unpublished?: UnpublishedHint;
+  /** 发布等待所涉及的资料数；没有时不给。 */
+  waiting_upstream?: number;
+  /** 抽取规则变过、要先重抽的资料数：这时只说重抽这一步。 */
+  reextract_first?: number;
+  /** 没有资料待办，但还有跨资料的发现可以接着算。 */
+  shared_pending?: boolean;
 }
 
 export interface FindingList {
@@ -233,6 +239,45 @@ export interface FindingRunResult {
   /** 资料在这次分析的同时还在变（后台在推进前面几段），分析先让开（rsk::run）。 */
   yielded?: boolean;
   rules_changed?: RiskRulesChanged;
+  /** 发布等待所涉及的资料数；没有时不给。 */
+  waiting_upstream?: number;
+  /** 抽取规则变过、要先重抽的资料数：这时只说重抽这一步。 */
+  reextract_first?: number;
+  /** 没有资料待办，但还有跨资料的发现可以接着算。 */
+  shared_pending?: boolean;
+}
+
+/**
+ * 发现页现在给用户哪一步（一次只给一步，做完才出下一步）。资料要先重抽时，先算风险一份也不会做。
+ * - `reextract`：先重抽；`all`：全部重算；`first`：从没分析过，开始分析；`outdated`：旧版算过，按新规则重算；
+ * - `resume`：接着做；`retry`：重试失败的；`wait`：在等图谱，没有用户要做的；null：不用做什么。
+ */
+export type FindingStep = "reextract" | "first" | "outdated" | "all" | "resume" | "wait" | "retry" | null;
+
+/** `known` 为真表示这个项目有算出过的发现（含已消失的）。 */
+export function findingStep(coverage: FindingCoverage, known: boolean): FindingStep {
+  if (coverage.reextract_first) {
+    return "reextract";
+  }
+  const rules = rulesChangedMode(coverage);
+  if (coverage.risk === "backfill_required") {
+    return known || coverage.stale_findings > 0 || rules !== null ? "outdated" : "first";
+  }
+  if (rules === "all") {
+    return "all";
+  }
+  if (coverage.risk === "pending") {
+    if (rules === "resume" || coverage.pending_documents > 0 || coverage.shared_pending) {
+      return "resume";
+    }
+    if (coverage.waiting_upstream) {
+      return "wait";
+    }
+    if (!coverage.failed && !coverage.unpublished) {
+      return "resume";
+    }
+  }
+  return coverage.failed ? "retry" : null;
 }
 
 /** 风险规则变了时发现页写什么、按钮跑哪一种；没变时为 null。旧结果只有全部重算才补得全。 */

@@ -153,6 +153,11 @@ impl PendingWork {
         self.ready_documents != 0 || self.ready_entities != 0 || self.pii.ready
     }
 
+    /// 没有资料待办，只剩实体或项目级的可以接着算。
+    pub(super) fn shared_only(&self) -> bool {
+        self.ready_documents == 0 && self.runnable()
+    }
+
     /// 将待分析资料、实体待办的阻塞资料和复核所等的证据资料按 ID 合并。
     pub(super) fn waiting_document_count(&self) -> u64 {
         self.waiting_documents

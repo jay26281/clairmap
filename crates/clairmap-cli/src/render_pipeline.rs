@@ -73,14 +73,39 @@ pub(super) fn unpublished(out: &mut String, hint: Option<&UnpublishedHint>) {
     }
 }
 
+/// 抽取或图谱里有失败的：等它们的一直等不到，要先看原因。
+fn failed_upstream(rows: impl Iterator<Item = (PipelineSegment, u64)>) -> Option<PipelineSegment> {
+    rows.filter(|(_, failed)| *failed != 0)
+        .map(|(segment, _)| segment)
+        .find(|segment| matches!(segment, PipelineSegment::Extract | PipelineSegment::Graph))
+}
+
 fn waiting(
     out: &mut String,
     segment: PipelineSegment,
     items: &[WaitCount],
     pending: u64,
     reextract: Option<&ReextractHint>,
+    stuck: Option<PipelineSegment>,
 ) {
     let unreadable = reextract.is_some_and(|hint| hint.dictionary_unreadable);
+    // 资料要先重抽时，风险段只说这一步，说一次：这时先算风险一份也不会做。
+    if segment == PipelineSegment::Risk
+        && !items.is_empty()
+        && let Some(hint) = reextract.filter(|hint| hint.rules_changed != 0)
+    {
+        let command = if unreadable {
+            "clairmap doctor"
+        } else {
+            "clairmap extract run --stale"
+        };
+        let _ = writeln!(
+            out,
+            "  等 {} 份资料重抽以后再算 · {command}",
+            hint.rules_changed
+        );
+        return;
+    }
     for item in items {
         if segment == PipelineSegment::Risk && item.condition == WaitCondition::RulesChanged {
             // 计数为 0：要重算的都在待办里，或只差项目级的。
@@ -101,20 +126,17 @@ fn waiting(
             WaitCondition::RulesChanged => {
                 ("规则已变，等待确认重抽", "clairmap extract run --stale")
             }
-            WaitCondition::UpstreamPublication
-                if segment == PipelineSegment::Risk
-                    && reextract.is_some_and(|hint| hint.waiting_risk != 0) =>
-            {
-                let command = if unreadable {
-                    "clairmap doctor"
-                } else {
-                    "clairmap extract run --stale"
-                };
-                ("等待有关联的旧资料重抽", command)
-            }
-            WaitCondition::UpstreamPublication => {
-                ("等待抽取或图谱重新发布", "clairmap pipeline status")
-            }
+            WaitCondition::UpstreamPublication => match stuck {
+                Some(PipelineSegment::Extract) => (
+                    "等待的资料里有抽取失败的，先看原因",
+                    "clairmap pipeline failures --segment extract",
+                ),
+                Some(_) => (
+                    "等待的资料里有图谱没处理成功的，先看原因",
+                    "clairmap pipeline failures --segment graph",
+                ),
+                None => ("等待抽取与图谱整理完", "clairmap pipeline run"),
+            },
             WaitCondition::LlmDisabled => ("自动模型分析未开启", ""),
             WaitCondition::LlmUnavailable => ("没有可用的本地模型", ""),
             WaitCondition::LlmPaused => ("模型队列已暂停", "clairmap llm queue-resume"),
@@ -135,6 +157,11 @@ fn waiting(
 fn render_status(data: &Value) -> Option<String> {
     let result: PipelineStatus = serde_json::from_value(data.clone()).ok()?;
     let mut out = String::new();
+    let reextract_first = result
+        .reextract
+        .as_ref()
+        .is_some_and(|hint| hint.rules_changed != 0);
+    let stuck = failed_upstream(result.segments.iter().map(|row| (row.segment, row.failed)));
     for row in result.segments {
         let _ = writeln!(
             out,
@@ -157,7 +184,7 @@ fn render_status(data: &Value) -> Option<String> {
             }
             out.push('\n');
         }
-        if row.segment == PipelineSegment::Risk && row.failed != 0 {
+        if row.segment == PipelineSegment::Risk && row.failed != 0 && !reextract_first {
             super::finding::failures(&mut out, row.failed);
         }
         waiting(
@@ -166,6 +193,7 @@ fn render_status(data: &Value) -> Option<String> {
             &row.waiting,
             row.pending + row.running,
             result.reextract.as_ref(),
+            stuck,
         );
     }
     unpublished(&mut out, result.unpublished.as_ref());
@@ -179,6 +207,7 @@ fn render_run(data: &Value) -> Option<String> {
 
 pub(super) fn summary(run: &PipelineRun) -> String {
     let mut out = String::new();
+    let stuck = failed_upstream(run.segments.iter().map(|row| (row.segment, row.failed)));
     for row in &run.segments {
         let _ = writeln!(
             out,
@@ -202,6 +231,8 @@ pub(super) fn summary(run: &PipelineRun) -> String {
             &row.waiting,
             row.remaining,
             run.reextract.as_ref(),
+            // 这里的失败数只是本次新出现的，够指路；以前失败的由 `pipeline status` 说。
+            stuck,
         );
     }
     unpublished(&mut out, run.unpublished.as_ref());
@@ -262,35 +293,68 @@ fn render_retry(data: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn wait(condition: WaitCondition, count: u64) -> WaitCount {
+        WaitCount { condition, count }
+    }
+
     // REQ: PLT-019
     #[test]
-    fn plt_019_risk_wait_says_when_reextraction_is_what_it_waits_for() {
-        let render_with = |segment, waiting_risk, dictionary_unreadable| {
+    fn plt_019_risk_says_reextraction_once_and_nothing_else() {
+        let render = |segment, rules_changed, dictionary_unreadable| {
             let mut out = String::new();
             let hint = ReextractHint {
-                rules_changed: 1,
-                waiting_risk,
+                rules_changed,
                 dictionary_unreadable,
                 ..Default::default()
             };
-            let wait = WaitCount {
-                condition: WaitCondition::UpstreamPublication,
-                count: 1,
-            };
-            waiting(&mut out, segment, &[wait], 0, Some(&hint));
+            let items = [
+                wait(WaitCondition::BackfillRequired, 15),
+                wait(WaitCondition::RulesChanged, 15),
+                wait(WaitCondition::UpstreamPublication, 15),
+            ];
+            waiting(&mut out, segment, &items, 0, Some(&hint), None);
             out
         };
-        let render = |segment, waiting_risk| render_with(segment, waiting_risk, false);
         assert_eq!(
-            render_with(PipelineSegment::Risk, 1, true),
-            "  等待有关联的旧资料重抽 1 项 · clairmap doctor\n"
+            render(PipelineSegment::Risk, 15, false),
+            "  等 15 份资料重抽以后再算 · clairmap extract run --stale\n"
         );
         assert_eq!(
-            render(PipelineSegment::Risk, 1),
-            "  等待有关联的旧资料重抽 1 项 · clairmap extract run --stale\n"
+            render(PipelineSegment::Risk, 15, true),
+            "  等 15 份资料重抽以后再算 · clairmap doctor\n"
         );
-        let generic = "  等待抽取或图谱重新发布 1 项 · clairmap pipeline status\n";
-        assert_eq!(render(PipelineSegment::Risk, 0), generic);
-        assert_eq!(render(PipelineSegment::Graph, 1), generic);
+        // 只是没用上模型词表的不挡风险，照常说风险这一步。
+        assert!(render(PipelineSegment::Risk, 0, false).contains("clairmap finding run --all"));
+        assert!(!render(PipelineSegment::Graph, 15, false).contains("finding run"));
+    }
+
+    // REQ: PLT-019
+    #[test]
+    fn plt_019_upstream_wait_names_a_step_that_moves_it() {
+        let render = |stuck| {
+            let mut out = String::new();
+            let items = [wait(WaitCondition::UpstreamPublication, 2)];
+            waiting(&mut out, PipelineSegment::Risk, &items, 0, None, stuck);
+            out
+        };
+        assert_eq!(
+            render(None),
+            "  等待抽取与图谱整理完 2 项 · clairmap pipeline run\n"
+        );
+        assert!(render(Some(PipelineSegment::Graph)).contains("failures --segment graph"));
+        assert!(render(Some(PipelineSegment::Extract)).contains("failures --segment extract"));
+        let rows = [
+            (PipelineSegment::Parse, 1),
+            (PipelineSegment::Graph, 2),
+            (PipelineSegment::Risk, 3),
+        ];
+        assert_eq!(
+            failed_upstream(rows.into_iter()),
+            Some(PipelineSegment::Graph)
+        );
+        assert_eq!(
+            failed_upstream([(PipelineSegment::Risk, 3)].into_iter()),
+            None
+        );
     }
 }
