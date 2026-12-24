@@ -1370,6 +1370,37 @@ pub(crate) fn parse_running(view: &Query<'_>, document: &str) -> Result<bool, Sq
     )? == 1)
 }
 
+#[cfg(test)]
+pub(crate) fn set_state_for_tests(
+    tx: &mut Tx<'_>,
+    subject: &str,
+    state: TaskState,
+) -> Result<(), SqlError> {
+    tx.execute(
+        "UPDATE job_task SET state = ?2 WHERE subject_id = ?1",
+        &[subject.into(), state.as_str().into()],
+    )?;
+    Ok(())
+}
+
+/// 里面哪些还有解析或抽取任务没做完（排队、运行、暂缓）。
+pub(crate) fn reprocessing_among(
+    view: &Query<'_>,
+    documents: &[String],
+) -> Result<std::collections::BTreeSet<String>, SqlError> {
+    let ids = serde_json::to_string(documents).map_err(|_| SqlError::row_shape(0))?;
+    Ok(view
+        .query_all(
+            "SELECT DISTINCT t.subject_id FROM json_each(?1) j CROSS JOIN job_task t \
+               ON t.kind IN ('parse', 'extract') AND t.subject_id = j.value \
+             WHERE t.state IN ('queued', 'running', 'held')",
+            &[ids.as_str().into()],
+            |row| row.get_text(0),
+        )?
+        .into_iter()
+        .collect())
+}
+
 /// 同 [`latest_task`]，按任务种类（抽取模块用它查某份文档最新一代的抽取任务，`doc show` 的抽取一节）。
 pub(crate) fn latest_task_of(
     view: &Query<'_>,
