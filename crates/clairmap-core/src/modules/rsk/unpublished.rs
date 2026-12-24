@@ -22,19 +22,24 @@ pub(crate) fn hint(view: &Query<'_>, project: &str) -> Result<Option<Unpublished
     let ids: Vec<_> = failed.iter().map(|row| row.document.clone()).collect();
     let chosen = ingest::revertible(view, &ids)?;
     let reprocessing = jobs::reprocessing_among(view, &ids)?;
-    let mut rows: Vec<_> = failed
-        .into_iter()
-        .filter_map(|row| {
-            let reprocessing = reprocessing.contains(&row.document);
-            // 别的失败（抽取没成、解析不完整）改回读法没有用，不劝。
-            let table = row.reason == graph::OVER_LIMIT && chosen.contains(&row.document);
-            (row.published || table).then_some(Row {
-                table: table && !reprocessing,
-                reprocessing,
-                row,
-            })
-        })
-        .collect();
+    let mut rows = Vec::new();
+    for mut row in failed {
+        let reprocessing = reprocessing.contains(&row.document);
+        // 不是因为太大的失败，改回读法没有用，不劝。
+        let table = chosen.contains(&row.document) && row.oversized(view)?;
+        if !row.published && !table {
+            continue;
+        }
+        let table = table && !reprocessing;
+        if table {
+            row.reason = graph::OVER_LIMIT.into();
+        }
+        rows.push(Row {
+            table,
+            reprocessing,
+            row,
+        });
+    }
     if rows.is_empty() {
         return Ok(None);
     }

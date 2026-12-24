@@ -1085,7 +1085,7 @@
           "type": "integer"
         },
         "columns": {
-          "description": "这份表有几列；还没读完时省略。",
+          "description": "这份表多数行有几列，只用来显示；还没读完时省略。",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1098,7 +1098,7 @@
           "type": "boolean"
         },
         "rows": {
-          "description": "按这份表的列数与认出的条数，每份大约多少行以内（不含表头）；还没读完时省略。",
+          "description": "按内容最密的一段算，每份大约多少行以内（不含表头）；还没读完时省略。",
           "format": "uint64",
           "minimum": 0,
           "type": [

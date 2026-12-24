@@ -12,11 +12,13 @@ pub(crate) const OVER_LIMIT: &str = "budget_exceeded";
 /// 一份表格最多的格数：表格自己占一块。
 const MAX_CELLS: u64 = extract::MAX_BLOCKS - 1;
 
-/// 算行数时每隔几格取一个样；取样带来的误差都算成少给几行，最多约 1%。
-const SAMPLE_STEP: u64 = 200;
+/// 算行数时大约取多少个样，隔几个取一个。误差都算成少给几行：20 万格以内约 1%，200 万格以上约 10%。
+const SAMPLES: u64 = 2_000;
+const MIN_STEP: u64 = 100;
+const MAX_STEP: u64 = 1_000;
 
 /// 算行数时一份最多几条提及：拆开以后认出的条数可能略有出入，留 5%。
-const SPLIT_MENTIONS: usize = extract::MAX_MENTIONS as usize / 100 * 95;
+const SPLIT_MENTIONS: u64 = extract::MAX_MENTIONS as u64 / 100 * 95;
 
 /// 平均一格连同分隔符不少于几个字节，只用来在读完之前估“可能太大”。
 const CELL_BYTES: u64 = 4;
@@ -88,36 +90,23 @@ pub(crate) fn split_table(
     let Some(head) = parse::current_ir(view, document)? else {
         return Ok(None);
     };
-    let extracted = extract::graph_input(view, document, head.generation)?.latest_done;
-    let mentions = if extracted {
-        extract::mention_count(view, document)?
-    } else {
-        0
-    };
-    if head.blocks <= extract::MAX_BLOCKS && mentions <= extract::MAX_MENTIONS.into() {
+    let (extracted, mentions) = extracted_mentions(view, document, &head)?;
+    if !too_large(&head, mentions) {
         return Ok(None);
     }
     let Some(shape) = parse::table_shape(view, document, head.generation)? else {
         return Ok(None);
     };
+    let rows_at = |seqs: &[u32]| parse::rows_at(view, document, head.generation, seqs);
     // 表头每份都要带。
-    let fits = MAX_CELLS.saturating_sub(shape.header_cells);
-    let by_cells = if fits <= SAMPLE_STEP {
-        Some(0)
-    } else {
-        parse::fewest_rows_spanned(
-            view,
-            document,
-            head.generation,
-            head.blocks,
-            fits - SAMPLE_STEP,
-            SAMPLE_STEP,
-        )?
-    };
+    let fits = MAX_CELLS.saturating_sub(shape.header.len() as u64);
+    let by_cells = fewest_rows_holding(head.blocks, fits, |n| n as u32, rows_at)?;
     let by_mentions = if mentions > extract::MAX_MENTIONS.into() {
         let blocks = extract::mention_blocks(view, document)?;
-        let rows = parse::rows_of_cells(view, document, head.generation, &blocks)?;
-        fewest_rows_holding(&rows, shape.header, SPLIT_MENTIONS)
+        let seqs = parse::seqs_of(view, document, head.generation, blocks)?;
+        let header = seqs.iter().filter(|seq| shape.header.contains(seq)).count() as u64;
+        let fits = SPLIT_MENTIONS.saturating_sub(header);
+        fewest_rows_holding(seqs.len() as u64, fits, |n| seqs[n as usize], rows_at)?
     } else {
         None
     };
@@ -139,16 +128,49 @@ pub(crate) fn split_table(
     })
 }
 
-/// 任取连续多少行，提及都不超过 `limit` 条。`rows` 是每条提及所在的（表，行），已排好；表头的每份都要算上。
-/// 怎么取都超不过时为 `None`。
-fn fewest_rows_holding(rows: &[(u32, u32)], header: (u32, u32), limit: usize) -> Option<u64> {
-    let repeated = rows.iter().filter(|row| **row == header).count();
-    let limit = limit.saturating_sub(repeated);
-    rows.iter()
-        .zip(rows.get(limit..)?)
-        .filter(|(first, over)| first.0 == over.0)
-        .map(|(first, over)| u64::from(over.1 - first.1))
-        .min()
+/// 这一代抽取完了没有，认出几条提及；没抽取完的记 0 条。
+fn extracted_mentions(
+    view: &Query<'_>,
+    document: &str,
+    head: &parse::IrHead,
+) -> Result<(bool, u64), SqlError> {
+    let extracted = extract::graph_input(view, document, head.generation)?.latest_done;
+    let mentions = if extracted {
+        extract::mention_count(view, document)?
+    } else {
+        0
+    };
+    Ok((extracted, mentions))
+}
+
+fn too_large(head: &parse::IrHead, mentions: u64) -> bool {
+    head.blocks > extract::MAX_BLOCKS || mentions > extract::MAX_MENTIONS.into()
+}
+
+/// 任取连续多少行，里面的格子（或提及）都不超过 `fits` 个；怎么取都超不过时为 `None`，一行就超过时为 0。
+/// 一共 `total` 个，`seq_of` 给第几个在哪个位置（从小到大），`rows_at` 给这些位置在哪张表的哪一行。
+///
+/// 只查取样处的行号，不逐个查。从任何一处起的 `fits + 1` 个里都包着一段两头都是取样点的，它跨几行是下限，所以结果只会少给。
+fn fewest_rows_holding(
+    total: u64,
+    fits: u64,
+    seq_of: impl Fn(u64) -> u32,
+    rows_at: impl Fn(&[u32]) -> Result<Vec<Option<(u32, u32)>>, SqlError>,
+) -> Result<Option<u64>, SqlError> {
+    let step = (total / SAMPLES).clamp(MIN_STEP, MAX_STEP);
+    let steps = (fits + 1).saturating_sub(step) / step;
+    if steps == 0 {
+        return Ok(Some(0));
+    }
+    let seqs: Vec<u32> = (0..total).step_by(step as usize).map(seq_of).collect();
+    let rows = rows_at(&seqs)?;
+    Ok(rows
+        .iter()
+        .zip(rows.iter().skip(steps as usize))
+        .filter_map(|(first, last)| first.zip(*last))
+        .filter(|(first, last)| first.0 == last.0)
+        .map(|(first, last)| u64::from(last.1.saturating_sub(first.1)))
+        .min())
 }
 
 /// 往下取整到两位有效数字。
@@ -188,6 +210,23 @@ pub(crate) struct Unpublished {
     pub(crate) reason: String,
     /// 以前发布过。没有发布过的不影响别的资料。
     pub(crate) published: bool,
+}
+
+impl Unpublished {
+    /// 是不是因为太大。大到读不完整、抽取被截断的，登记的是那两种原因，拆开或改回来一样能好。
+    pub(crate) fn oversized(&self, view: &Query<'_>) -> Result<bool, SqlError> {
+        if self.reason == OVER_LIMIT {
+            return Ok(true);
+        }
+        if !matches!(self.reason.as_str(), "partial_parse" | "truncated_extraction") {
+            return Ok(false);
+        }
+        let Some(head) = parse::current_ir(view, &self.document)? else {
+            return Ok(false);
+        };
+        let (_, mentions) = extracted_mentions(view, &self.document, &head)?;
+        Ok(too_large(&head, mentions))
+    }
 }
 
 /// 等着更新、而最近一次已经失败的资料；重排以后不在里面。
@@ -237,7 +276,7 @@ mod tests {
     use crate::modules::graph::{
         invalidate_document, maintain_session, stage_model_blocks, stage_paragraphs,
     };
-    use crate::modules::ingest::test_support::TestProject;
+    use crate::modules::ingest::test_support::{TestProject, write_tx};
     use clairmap_contracts::extract_cmd::ExtractTrigger;
     use clairmap_contracts::ir::BlockKind;
 
@@ -315,7 +354,10 @@ mod tests {
                 serde_json::json!({"text": "虚构的大表", "no_parse": true}),
             )
             .expect("登记资料");
-        let doc = reply.data["document_id"].as_str().expect("文档 ID").to_owned();
+        let doc = reply.data["document_id"]
+            .as_str()
+            .expect("文档 ID")
+            .to_owned();
         let mut blocks = vec![(
             None,
             BlockKind::Table {
@@ -360,7 +402,11 @@ mod tests {
             ("末列四成", 9, shaped(4_000, 10, 9, &|row| row % 5 < 2)),
             ("末两列四成半", 8, shaped(4_000, 10, 8, &|row| row % 20 < 9)),
             ("4 列末列四成", 3, shaped(9_000, 4, 3, &|row| row % 5 < 2)),
-            ("备注集中在前半截", 9, shaped(4_800, 10, 9, &|row| row < 2_300)),
+            (
+                "备注集中在前半截",
+                10,
+                shaped(4_800, 10, 9, &|row| row < 2_300),
+            ),
             ("一行特别宽", 10, wide),
         ] {
             let (project, doc) = staged_table(&rows);
@@ -382,7 +428,10 @@ mod tests {
                     .db
                     .read(|view| {
                         let blocks = parse::current_ir(view, &doc)?.expect("已读完").blocks;
-                        assert!(blocks <= extract::MAX_BLOCKS, "{case} {told} 行 {blocks} 块");
+                        assert!(
+                            blocks <= extract::MAX_BLOCKS,
+                            "{case} {told} 行 {blocks} 块"
+                        );
                         assert_eq!(split_table(view, &doc)?, None, "{case}");
                         Ok(())
                     })
@@ -412,30 +461,74 @@ mod tests {
             .expect("读");
     }
 
-    // REQ: ING-001（D201：提及先到上限时也按最密的一段算，表头里的每份都算上）
+    // REQ: ING-001（D201：大到读不完整、抽取被截断的也算放不下；不大的是别的失败）
+    #[test]
+    fn ing_001_a_table_too_large_to_read_in_full_counts_as_oversized() {
+        let blocks = extract::MAX_BLOCKS as usize;
+        for (rows, large) in [(blocks, true), (3, false)] {
+            let (project, doc) = staged_table(&vec![vec![0]; rows]);
+            for (reason, expected) in [
+                ("budget_exceeded", true),
+                ("partial_parse", large),
+                ("truncated_extraction", large),
+                ("failed", false),
+            ] {
+                write_tx(&project.session, |tx| {
+                    set_failure_for_tests(tx, &doc, reason, None)
+                });
+                project
+                    .session
+                    .db
+                    .read(|view| {
+                        let failed = unpublished(view)?;
+                        assert_eq!(failed.len(), 1);
+                        assert_eq!(failed[0].oversized(view)?, expected, "{rows} {reason}");
+                        Ok(())
+                    })
+                    .expect("读");
+            }
+        }
+    }
+
+    // REQ: ING-001（D201：提及先到上限时也按最密的一段算）
     #[test]
     fn ing_001_split_rows_follow_where_the_mentions_are_densest() {
-        // 前 1,000 行每行 8 条，后面每行 1 条；表头有 2 条。
-        let mut rows = vec![(0, 0); 2];
+        // 前 1,000 行每行 8 条，后面每行 1 条。
+        let mut rows = Vec::new();
         for row in 1..=9_000 {
-            rows.extend(vec![(0, row); if row <= 1_000 { 8 } else { 1 }]);
+            rows.extend(vec![Some((0, row)); if row <= 1_000 { 8 } else { 1 }]);
         }
-        let told = fewest_rows_holding(&rows, (0, 0), 4_000).expect("放不下");
-        let most = |count: u64| {
-            (1..=9_000 - count as u32)
+        let told = |rows: &[Option<(u32, u32)>], fits| {
+            fewest_rows_holding(
+                rows.len() as u64,
+                fits,
+                |n| n as u32,
+                |seqs| Ok(seqs.iter().map(|n| rows[*n as usize]).collect()),
+            )
+            .expect("算行数")
+        };
+        let found = told(&rows, 4_000).expect("放不下");
+        let most = |count: u32| {
+            (1..=9_000 - count)
                 .map(|first| {
-                    let last = first + count as u32;
-                    2 + rows.iter().filter(|row| (first..last).contains(&row.1)).count()
+                    rows.iter()
+                        .flatten()
+                        .filter(|row| (first..first + count).contains(&row.1))
+                        .count()
                 })
                 .max()
         };
-        assert_eq!(told, 499);
-        assert!(most(told) <= Some(4_000));
-        assert!(most(told + 1) > Some(4_000));
-        // 怎么取都不超过的不受它限制；不同表之间不算连续。
-        assert_eq!(fewest_rows_holding(&rows, (0, 0), 20_000), None);
-        assert_eq!(fewest_rows_holding(&[(0, 9), (1, 1)], (0, 0), 1), None);
-        assert_eq!([7, 99, 1_994, 10_050].map(round_down), [7, 99, 1_900, 10_000]);
+        assert!((480..=500).contains(&found), "{found}");
+        assert!(most(found as u32) <= Some(4_000));
+        // 怎么取都不超过的不受它限制；不同表之间不算连续；一行就超过的没有办法。
+        assert_eq!(told(&rows, 20_000), None);
+        let two: Vec<_> = (0..4_000).map(|n| Some((n / 2_000, n % 2_000))).collect();
+        assert_eq!(told(&two, 2_100), None);
+        assert_eq!(told(&[Some((0, 1)); 3_000], 2_000), Some(0));
+        assert_eq!(
+            [7, 99, 1_994, 10_050].map(round_down),
+            [7, 99, 1_900, 10_000]
+        );
     }
 
     // REQ: ING-001、GRF-001（D201：回执说的“太大”与图谱真正拒收的界线是同一个数，按内容块）
