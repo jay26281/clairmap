@@ -541,3 +541,207 @@ fn ext_010_nte_003_decisions_lost_on_a_surviving_person_are_told() {
     assert_eq!(lost, ["merge", "alias_added"], "{loss}");
     assert!(loss.get("kept").is_none(), "{loss}");
 }
+
+/// 甲、乙两份纯文本，人登记在乙上；返回（这个人，甲上那条提及）。甲上写的是另一个名字，没有实体。
+fn person_beside_a_named_document() -> (World, String, String) {
+    let mut world = World::empty(Rng(1), EntityType::Person);
+    world.import(0, vec![line(NAMES[1], "", false)], false);
+    world.import(1, vec![line(NAMES[0], "", false)], false);
+    world.publish();
+    let registered = world.mentions(1)[0].id.clone();
+    let person = canonical(&ok(
+        &world.engine,
+        "entity.create",
+        json!({"mention":registered}),
+    ));
+    let name = world.mentions(0)[0].id.clone();
+    assert!(world.owner_of(&name).is_empty(), "甲上的名字没有实体");
+    (world, person, name)
+}
+
+/// 别名取自甲上的提及，人只在乙上有证据：重做甲要列他；甲做完别名没了，回执点名。
+#[test]
+fn ext_010_nte_003_an_alias_taken_from_the_document_is_listed_and_told() {
+    let (mut world, person, name) = person_beside_a_named_document();
+    ok(
+        &world.engine,
+        "entity.alias-add",
+        json!({"id":person,"mention":name}),
+    );
+    let args = json!({"read_as":"table"});
+    let list = held(&world, args.clone());
+    let rows = list["items"][0]["entities"].as_array().cloned();
+    let was_listed = has(&rows.unwrap_or_default(), &person);
+    assert_eq!(redo(&world, args, &list["confirmation"]), None);
+    world.docs[0].table = true;
+    let loss = done(&mut world, 0);
+    let aliases = ok(&world.engine, "entity.show", json!({"id":person}))["aliases"].clone();
+    assert!(
+        aliases
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["retired"] == true),
+        "别名没了：{aliases}"
+    );
+    let gone = loss["entities"].as_array().cloned().unwrap_or_default();
+    let told = gone
+        .iter()
+        .any(|row| row["entity_id"] == person.as_str() && row["lost"] == json!(["alias_added"]));
+    assert!(
+        was_listed && told,
+        "事前列了={was_listed} 回执说了={told}：{loss}"
+    );
+}
+
+/// 甲已经排着：这时不许给别处的人加一个出处在甲上的别名，也不许撤。
+#[test]
+fn ext_010_ers_005_no_alias_is_taken_from_a_queued_document() {
+    let (world, person, name) = person_beside_a_named_document();
+    let made = ok(
+        &world.engine,
+        "entity.alias-add",
+        json!({"id":person,"mention":name}),
+    );
+    let list = held(&world, json!({}));
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    let mut slipped = Vec::new();
+    for (command, args) in [
+        (
+            "entity.alias-remove",
+            json!({"id":person,"alias":made["alias_id"]}),
+        ),
+        ("entity.alias-add", json!({"id":person,"mention":name})),
+    ] {
+        if world.engine.run_command(command, args).is_ok() {
+            slipped.push(command);
+        }
+    }
+    assert!(slipped.is_empty(), "没拦住：{slipped:?}");
+}
+
+/// 选定的候选没有对应的实体：重做要按提及列出来，换了读法不管用了，回执要说。
+#[test]
+fn ext_010_nte_003_a_selection_without_an_entity_is_listed_and_told() {
+    let (mut world, _, name) = person_beside_a_named_document();
+    ok(
+        &world.engine,
+        "entity.select-mention",
+        json!({"mention":name}),
+    );
+    let args = json!({"read_as":"table"});
+    let list = held(&world, args.clone());
+    let was_listed = list.to_string().contains(&name);
+    assert_eq!(redo(&world, args, &list["confirmation"]), None);
+    world.docs[0].table = true;
+    let loss = done(&mut world, 0);
+    let told = loss.to_string().contains(&name);
+    assert!(
+        was_listed && told,
+        "事前列了={was_listed} 回执说了={told}：{loss}"
+    );
+}
+
+/// 甲已经排着：没有实体的提及也不许选定候选。
+#[test]
+fn ext_010_ers_005_no_selection_without_an_entity_on_a_queued_document() {
+    let (world, _, name) = person_beside_a_named_document();
+    let list = held(&world, json!({}));
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    let reply = world
+        .engine
+        .run_command("entity.select-mention", json!({"mention":name}));
+    assert_eq!(reply.err().map(|e| e.code), Some(ErrorCode::Conflict));
+}
+
+/// 登记在乙、丙上的一个人，乙上那处因为撤了词条没显示、丙上的还在，什么都没重新解析：回执不许每次推进都报一遍。
+#[test]
+fn ext_010_nte_003_a_registration_not_shown_is_not_told_again_and_again() {
+    let mut world = World::empty(Rng(1), EntityType::Person);
+    // 乙上的名字只有词典认得；丙是带手机号的表格，靠表头也认得。
+    world.import(0, vec![line(NAMES[0], "", false)], false);
+    world.import(
+        1,
+        vec![
+            line(NAMES[2], "13800138003", false),
+            line(NAMES[2], "", false),
+        ],
+        true,
+    );
+    world.publish();
+    let register = |mention: &str| {
+        canonical(&ok(
+            &world.engine,
+            "entity.create",
+            json!({"mention":mention}),
+        ))
+    };
+    let first = register(&world.mentions(0)[0].id);
+    let auto = evidence(&world, &owner(&world, NAMES[2]));
+    let free = world
+        .mentions(1)
+        .into_iter()
+        .find(|m| !auto.contains(&m.id))
+        .unwrap();
+    let second = register(&free.id);
+    let whole = canonical(&ok(
+        &world.engine,
+        "entity.merge",
+        json!({"a":first,"b":second}),
+    ));
+    let path = world.project.env.root().join("names.dict.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace(NAMES[0], "欧阳若水")).unwrap();
+    ok(
+        &world.engine,
+        "dict.import",
+        json!({"path":path,"to_project":true}),
+    );
+    ok(&world.engine, "extract.run", json!({"stale":true}));
+    assert!(!world.now(&whole).1, "丙上的还在");
+    let again: Vec<_> = (0..2)
+        .map(|_| ok(&world.engine, "pipeline.run", json!({}))["registered_loss"].clone())
+        .collect();
+    assert_eq!(again, [Value::Null, Value::Null], "什么都没变");
+}
+
+/// 整个没显示的登记，资料已经重新解析、图谱一直没换代：只点名一次，不是每推进一次说一次。
+#[test]
+fn ext_010_nte_003_a_loss_is_told_once_while_the_graph_is_behind() {
+    let mut world = World::empty(Rng(1), EntityType::Person);
+    world.import(0, vec![line(NAMES[0], "", false)], false);
+    world.publish();
+    let mention = world.mentions(0)[0].id.clone();
+    let person = canonical(&ok(
+        &world.engine,
+        "entity.create",
+        json!({"mention":mention}),
+    ));
+    let path = world.project.env.root().join("names.dict.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace(NAMES[0], "欧阳若水")).unwrap();
+    ok(
+        &world.engine,
+        "dict.import",
+        json!({"path":path,"to_project":true}),
+    );
+    ok(&world.engine, "extract.run", json!({"stale":true}));
+    let list = held(&world, json!({}));
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    world.stage(0, true);
+    let told: Vec<_> = (0..3)
+        .map(|_| {
+            let run = || ok(&world.engine, "extract.run", json!({}));
+            graph_behind(run)["registered_loss"]
+                .to_string()
+                .contains(&person)
+        })
+        .chain([
+            ok(&world.engine, "extract.run", json!({}))["registered_loss"]
+                .to_string()
+                .contains(&person),
+        ])
+        .filter(|told| *told)
+        .collect();
+    assert_eq!(told.len(), 1, "一共说了 {} 次", told.len());
+}

@@ -14,7 +14,7 @@ use clairmap_contracts::cli::ErrorCode;
 use clairmap_contracts::ir::{QualityFlag, TextOrigin};
 
 use super::*;
-use crate::modules::resolve::registered::{Current, People};
+use crate::modules::resolve::registered::People;
 
 mod listed;
 
@@ -582,21 +582,86 @@ impl World {
         self.settle();
     }
 
-    /// 现在问重新解析这份资料，该列哪些人：与核心同一处取。
-    fn on_document(&self, n: usize) -> Vec<String> {
-        self.project
+    /// 重新解析这份资料要列的，直接从决定日志算，不经被测的代码，也不从“谁在这份上有证据”反推：
+    /// 决定写到这份资料现行一代的（登记、拆分搬走的、别名的出处、选定的候选），和决定里写到的人现在在这份上有证据的。
+    /// 没有实体的，给提及编号。
+    fn decided_on(&self, n: usize) -> Vec<(String, &'static str)> {
+        let doc = self.docs[n].id.clone();
+        let (decisions, generation) = self
+            .project
             .session
             .db
             .read(|view| {
-                let mut people = People::read(view, None)?;
-                people.add_returning(view, None, Current::Parsed)?;
-                Ok(people
-                    .iter()
-                    .filter(|p| p.supports.iter().any(|s| s.document == self.docs[n].id))
-                    .map(|p| p.entity.clone())
-                    .collect())
+                let decisions = view.query_all(
+                    "SELECT id,kind,CAST(envelope_jcs AS TEXT),target_entity_id,target_mention_id,target_document_id \
+                     FROM ers_decision ORDER BY hlc,id",
+                    &[],
+                    |row| {
+                        Ok((
+                            row.get_text(0)?,
+                            row.get_text(1)?,
+                            row.get_text(2)?,
+                            row.get_opt_text(3)?,
+                            row.get_opt_text(4)?,
+                            row.get_opt_text(5)?,
+                        ))
+                    },
+                )?;
+                Ok((decisions, parse::settled_generation(view, &doc)?))
             })
-            .unwrap()
+            .unwrap();
+        let mut found = Vec::new();
+        let cleared: BTreeSet<_> = decisions
+            .iter()
+            .filter(|decision| decision.1 == "clear_candidate_selection")
+            .map(|decision| {
+                let text: Value = serde_json::from_str(&decision.2).unwrap();
+                text["payload"]["selection_id"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        for (id, kind, text, entity, mention, document) in &decisions {
+            let payload = serde_json::from_str::<Value>(text).unwrap()["payload"].clone();
+            let here = |evidence: &Value| {
+                evidence["document_id"] == doc.as_str()
+                    && evidence["generation"].as_u64() == generation.map(u64::from)
+            };
+            // 决定直接写到这份资料的现行一代。
+            let written = document.as_deref() == Some(doc.as_str())
+                && match kind.as_str() {
+                    "alias_add" | "alias_remove" => here(&payload["basis"]["evidence"]),
+                    "select_candidate" => {
+                        !cleared.contains(id) && here(&payload["interpretation"]["evidence"])
+                    }
+                    _ => false,
+                };
+            if written {
+                match entity {
+                    Some(entity) if !self.now(entity).1 => {
+                        found.push((entity.clone(), "别名的出处在这份上"));
+                    }
+                    // 选候选只记提及：有人就列人，没有就列提及。
+                    None => {
+                        match self.owner_of(mention.as_ref().unwrap()).as_slice() {
+                            [] => found
+                                .push((mention.clone().unwrap(), "选定的候选在这份上，没有实体")),
+                            owners => found
+                                .extend(owners.iter().map(|id| (id.clone(), "选定的候选在这份上"))),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut ids = Vec::new();
+            entity_ids(&payload, &mut ids);
+            found.extend(
+                ids.into_iter()
+                    .filter(|id| self.evidence_on(&self.now(id).0, n))
+                    .map(|id| (id, "人工处理过，在这份上有证据")),
+            );
+        }
+        found.sort();
+        found.dedup();
+        found
     }
 
     fn alive(&self) -> Vec<String> {
@@ -891,6 +956,9 @@ impl World {
                         .is_some()
                 {
                     let owner = self.owner_of(&mention);
+                    if owner.is_empty() {
+                        self.tally.saw("选候选，没有实体");
+                    }
                     self.touch(owner);
                     self.tally.saw("选候选");
                 }
@@ -929,12 +997,16 @@ impl World {
                 }
             }
             _ => {
+                let owner = one.clone().unwrap_or_default();
                 if let (Some(one), Some(mention)) = (one, mention)
                     && self
                         .attempt("entity.alias-add", json!({"id":one,"mention":mention}))
                         .is_some()
                 {
                     self.tally.saw("别名");
+                    if !self.evidence_on(&self.now(&owner).0, n) {
+                        self.tally.saw("别名的出处在别的资料上");
+                    }
                 }
             }
         }
@@ -1147,8 +1219,8 @@ impl World {
             .into_iter()
             .filter(|id| self.manual(id))
             .collect();
-        for id in self.on_document(n) {
-            self.require_listed(&id, n, "在这份上、人工处理过");
+        for (id, why) in self.decided_on(n) {
+            self.require_listed(&id, n, why);
         }
         let affected: Vec<_> = before
             .iter()
@@ -1286,6 +1358,22 @@ impl World {
             }
         }
         std::mem::take(&mut self.tally)
+    }
+}
+
+/// 决定原文里写到的全部实体。
+fn entity_ids(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                match value.as_str() {
+                    Some(id) if key == "id" && id.starts_with("ent_") => out.push(id.to_owned()),
+                    _ => entity_ids(value, out),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| entity_ids(item, out)),
+        _ => {}
     }
 }
 
