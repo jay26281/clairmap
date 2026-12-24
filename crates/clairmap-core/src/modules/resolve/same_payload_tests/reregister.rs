@@ -380,10 +380,8 @@ fn ers_005_decisions_name_the_step_that_waiting_cannot_replace() {
         match needs {
             "retry_extract" => write_tx(&sheet.project.session, |tx| {
                 // xtask-allow(R1): 测试夹具要直接摆出任务的状态
-                tx.execute(
-                    "UPDATE job_task SET state='failed' WHERE kind='extract'",
-                    &[],
-                )?;
+                let failed = "UPDATE job_task SET state='failed' WHERE kind='extract'";
+                tx.execute(failed, &[])?;
                 Ok::<_, SqlError>(())
             }),
             "reextract" => {

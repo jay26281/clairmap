@@ -9,6 +9,7 @@ use clairmap_contracts::{
 use serde_json::{Value, json};
 
 use super::ingest::{ingest_error, write_session};
+use super::registered::Stranded;
 use super::search::fixed_error;
 use super::{
     ArgSpec, CommandError, CommandSpec, Confirmation, Effect, Example, PROJECT_ARG, Reply, Scope,
@@ -148,6 +149,7 @@ fn pinned_document_plan(
     session: &ProjectSession,
     id: &str,
     plan: &RemovalPlan,
+    stranded: &Stranded,
     dictionary: &extract::ModelDictionaryDeletion,
     provided: Option<&str>,
 ) -> Result<String, IngestError> {
@@ -155,7 +157,7 @@ fn pinned_document_plan(
         session,
         ("document", "doc-delete-model-term"),
         id,
-        plan,
+        &(plan, stranded),
         dictionary.stopping(),
         provided,
     )
@@ -220,18 +222,26 @@ fn confirm_document(engine: &Engine, params: &Value) -> Result<Confirmation, Com
         params.project.as_deref(),
         AuditAction::DocumentDelete,
     )?;
-    let (id, plan, dictionary) =
+    let (id, plan, stranded, dictionary) =
         document_plan(&session, &params.document, params.if_plan.is_some())
             .map_err(ingest_error)?;
     params.if_plan = Some(
-        pinned_document_plan(&session, &id, &plan, &dictionary, params.if_plan.as_deref())
-            .map_err(ingest_error)?,
+        pinned_document_plan(
+            &session,
+            &id,
+            &plan,
+            &stranded,
+            &dictionary,
+            params.if_plan.as_deref(),
+        )
+        .map_err(ingest_error)?,
     );
     let text = format!(
-        "将注销文档 {id} 的文件出处。涉及 {} 份资料，其中 {} 份有保留引用。\n         从这份资料收进模型词表的 {} 条词条将停用。\n         注销后无法从产品恢复。外部原文件及父容器内的字节保留。",
+        "将注销文档 {id} 的文件出处。涉及 {} 份资料，其中 {} 份有保留引用。\n         从这份资料收进模型词表的 {} 条词条将停用。\n         注销后无法从产品恢复。外部原文件及父容器内的字节保留。{}",
         plan.documents(),
         plan.retained(),
         dictionary.stopped(),
+        stranded.text(),
     );
     params.document = id;
     params.project = Some(session.id.clone());
@@ -245,13 +255,22 @@ fn document_plan(
     session: &ProjectSession,
     selector: &str,
     pinned: bool,
-) -> Result<(String, RemovalPlan, extract::ModelDictionaryDeletion), IngestError> {
+) -> Result<
+    (
+        String,
+        RemovalPlan,
+        Stranded,
+        extract::ModelDictionaryDeletion,
+    ),
+    IngestError,
+> {
     session.db.read(|view| {
         let result = (|| {
             let id = ingest::search_resolve_document(view, selector)?;
             let plan = ingest::file_removal(view, &id)?;
             let dictionary = dictionary_deletion(view, &plan)?;
-            Ok((id, plan, dictionary))
+            let stranded = stranded(view, &plan)?;
+            Ok((id, plan, stranded, dictionary))
         })();
         Ok(current_plan(result, pinned))
     })?
@@ -267,6 +286,15 @@ fn dictionary_deletion(
             .filter(|(_, visibility, _)| *visibility != DocumentVisibility::Current)
             .map(|(document, _, _)| document),
     )
+}
+
+fn stranded(view: &Query<'_>, plan: &RemovalPlan) -> Result<Stranded, SqlError> {
+    let leaving = plan
+        .dispositions()
+        .filter(|(_, visibility, _)| *visibility != DocumentVisibility::Current)
+        .map(|(document, _, _)| document.to_owned())
+        .collect();
+    Stranded::read(view, &leaving)
 }
 
 fn current_plan<T>(result: Result<T, IngestError>, pinned: bool) -> Result<T, IngestError> {
@@ -292,17 +320,24 @@ fn delete_document(
     )?;
     let lock = mutation_lock(engine, &session, AuditAction::DocumentDelete)?;
     let run = || -> Result<_, IngestError> {
-        let (id, plan, dictionary) =
+        let (id, plan, people, dictionary) =
             document_plan(&session, &params.document, params.if_plan.is_some())?;
-        let stamp =
-            pinned_document_plan(&session, &id, &plan, &dictionary, params.if_plan.as_deref())?;
+        let stamp = pinned_document_plan(
+            &session,
+            &id,
+            &plan,
+            &people,
+            &dictionary,
+            params.if_plan.as_deref(),
+        )?;
         let result = session.db.write(
             OpSpec::new(AuditAction::DocumentDelete, session.via).target(&id),
             |tx| {
                 let view = tx.query_view();
                 let plan = current_plan(ingest::file_removal(&view, &id), true)?;
                 let dictionary = dictionary_deletion(&view, &plan)?;
-                pinned_document_plan(&session, &id, &plan, &dictionary, Some(&stamp))?;
+                let people = stranded(&view, &plan)?;
+                pinned_document_plan(&session, &id, &plan, &people, &dictionary, Some(&stamp))?;
                 let mut result = apply(tx, &plan, true, &dictionary)?;
                 result.document_id = Some(id.clone());
                 result.model_dictionary_stopped = Some(dictionary.stopped());
@@ -325,15 +360,17 @@ pub(super) fn confirm_note(engine: &Engine, params: &Value) -> Result<Confirmati
     let mut params: NoteDeleteParams = parse_confirmation(params)?;
     check_note(engine, &params.note)?;
     let (_, session) = write_session(engine, params.project.as_deref(), AuditAction::NoteDelete)?;
-    let plan = load_note_plan(&session, &params).map_err(ingest_error)?;
-    let stamp = plan_stamp(&session, "note", &params.note, &plan).map_err(ingest_error)?;
+    let (plan, people) = load_note_plan(&session, &params).map_err(ingest_error)?;
+    let stamp =
+        plan_stamp(&session, "note", &params.note, &(&plan, &people)).map_err(ingest_error)?;
     params.if_plan = Some(pinned_plan(params.if_plan.as_deref(), stamp).map_err(ingest_error)?);
     let text = format!(
-        "将注销笔记 {} 及其 {} 个版本。涉及 {} 份资料，其中 {} 份有其他保留引用。\n注销后无法从产品恢复。",
+        "将注销笔记 {} 及其 {} 个版本。涉及 {} 份资料，其中 {} 份有其他保留引用。\n注销后无法从产品恢复。{}",
         params.note,
         plan.versions(),
         plan.plan.documents(),
-        plan.plan.retained()
+        plan.plan.retained(),
+        people.text(),
     );
     params.project = Some(session.id.clone());
     Ok(Confirmation {
@@ -357,12 +394,19 @@ fn confirmation_error() -> CommandError {
 fn load_note_plan(
     session: &ProjectSession,
     params: &NoteDeleteParams,
-) -> Result<note::NoteRemoval, IngestError> {
+) -> Result<(note::NoteRemoval, Stranded), IngestError> {
     session.db.read(|view| {
-        Ok(current_plan(
+        let plan = current_plan(
             note::note_removal(view, &params.note),
             params.if_plan.is_some(),
-        ))
+        );
+        Ok(match plan {
+            Ok(plan) => {
+                let people = stranded(view, &plan.plan)?;
+                Ok((plan, people))
+            }
+            Err(error) => Err(error),
+        })
     })?
 }
 
@@ -376,16 +420,18 @@ pub(super) fn delete_note(
     let lock = mutation_lock(engine, &session, AuditAction::NoteDelete)?;
     let run = || -> Result<_, IngestError> {
         let id = &params.note;
-        let plan = load_note_plan(&session, &params)?;
+        let (plan, people) = load_note_plan(&session, &params)?;
         let stamp = pinned_plan(
             params.if_plan.as_deref(),
-            plan_stamp(&session, "note", id, &plan)?,
+            plan_stamp(&session, "note", id, &(&plan, &people))?,
         )?;
         let result = session.db.write(
             OpSpec::new(AuditAction::NoteDelete, session.via).target(id),
             |tx| {
                 let plan = current_plan(note::note_removal(&tx.query_view(), id), true)?;
-                pinned_plan(Some(&stamp), plan_stamp(&session, "note", id, &plan)?)?;
+                let people = stranded(&tx.query_view(), &plan.plan)?;
+                let now = plan_stamp(&session, "note", id, &(&plan, &people))?;
+                pinned_plan(Some(&stamp), now)?;
                 let dictionary = dictionary_deletion(&tx.query_view(), &plan.plan)?;
                 plan.retire(tx, id)?;
                 let mut result = apply(tx, &plan.plan, false, &dictionary)?;

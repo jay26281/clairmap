@@ -660,11 +660,26 @@ impl World {
     }
 
     fn delete(&mut self, n: usize) {
-        let id = self.docs[n].id.clone();
-        if self
-            .attempt("doc.delete", json!({"document":id,"yes":true}))
-            .is_some()
-        {
+        // 确认框里列出的人也算写过：注销以后只剩正在重做的资料撑着的。
+        let shown = crate::commands::confirmation(
+            &self.engine,
+            "doc.delete",
+            &json!({"document":self.docs[n].id}),
+        )
+        .unwrap()
+        .unwrap();
+        let told: Vec<_> = self
+            .alive()
+            .into_iter()
+            .filter(|id| shown.text.contains(id.as_str()))
+            .collect();
+        if !told.is_empty() {
+            self.tally.saw("注销前列出会失效的");
+        }
+        let _ = writeln!(self.story, "注销资料{n} 列出 {told:?}");
+        if self.attempt("doc.delete", shown.params).is_some() {
+            self.said
+                .extend(told.into_iter().map(|id| (id, Said::Will)));
             self.docs[n].deleted = true;
             self.publish();
         }
@@ -1163,4 +1178,92 @@ fn ext_010_a_registration_whose_place_changed_its_text_still_tells_how_to_recove
         let shown = ok(&world.engine, "entity.show", json!({"id":id}));
         assert!(shown["recovery"][0]["action"].is_string(), "{shown}");
     }
+}
+
+/// 几份资料各写一处同一个人，都登记并合成一个；返回合成后的编号与各处提及。
+fn one_on_each(documents: usize) -> (World, String, Vec<String>) {
+    let mut world = World::empty(Rng(1), EntityType::Person);
+    for n in 0..documents {
+        let line = Line {
+            name: NAMES[0],
+            beside: String::new(),
+            ocr: false,
+        };
+        world.import(n, vec![line], true);
+    }
+    world.publish();
+    let mentions: Vec<_> = (0..documents)
+        .map(|n| world.mentions(n)[0].id.clone())
+        .collect();
+    let mut whole = String::new();
+    for mention in &mentions {
+        let made = ok(&world.engine, "entity.create", json!({"mention":mention}));
+        let one = made["canonical_entity_ids"][0].as_str().unwrap().to_owned();
+        whole = if whole.is_empty() {
+            one
+        } else {
+            let merged = ok(
+                &world.engine,
+                "entity.merge",
+                json!({"a":whole,"b":one,"current":true}),
+            );
+            merged["canonical_entity_ids"][0].as_str().unwrap().into()
+        };
+    }
+    (world, whole, mentions)
+}
+
+/// 排着重做的时候不许把只靠它的一方拆出来：拆出来的人做完就没了，谁也没看过他会失效。
+#[test]
+fn ext_010_ers_005_no_split_that_the_queued_reparse_would_lose() {
+    let (mut world, whole, mentions) = one_on_each(3);
+    let list = held(&world, json!({}));
+    assert_eq!(list["items"][0]["entities"][0]["impact"], "partial");
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    let split = |mentions: Vec<&String>| {
+        world.engine.run_command(
+            "entity.split",
+            json!({"id":whole,"mention":mentions,"current":true}),
+        )
+    };
+    // 拆出来的一方、留下的一方，哪边只剩排着的那份都不行。
+    for side in [vec![&mentions[0]], vec![&mentions[1], &mentions[2]]] {
+        let error = split(side).err().expect("要拒绝");
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(error.message.contains("还在等重新解析"), "{error:?}");
+    }
+    // 两边都还有别的撑着的，照常能拆。
+    split(vec![&mentions[1]]).unwrap();
+    world.stage(0, true);
+    world.publish();
+    assert!(!world.now(&whole).1);
+}
+
+/// 名单说“还在”是因为另一份资料撑着；做完之前要注销那一份，确认框里先写明他会失效。
+#[test]
+fn ext_010_ing_005_deleting_the_last_other_document_names_who_will_be_lost() {
+    let (world, whole, _) = one_on_each(2);
+    let ask = || {
+        crate::commands::confirmation(
+            &world.engine,
+            "doc.delete",
+            &json!({"document":world.docs[1].id}),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let before = ask();
+    assert!(!before.text.contains(&whole), "{}", before.text);
+    let list = held(&world, json!({}));
+    assert_eq!(redo(&world, json!({}), &list["confirmation"]), None);
+    let after = ask();
+    assert!(
+        after.text.contains(&whole) && after.text.contains("注销后会整个失效"),
+        "{}",
+        after.text
+    );
+    // 没看过这一段的确认不算数。
+    let stale = world.engine.run_command("doc.delete", before.params);
+    assert_eq!(stale.err().map(|e| e.code), Some(ErrorCode::Conflict));
+    ok(&world.engine, "doc.delete", after.params);
 }

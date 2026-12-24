@@ -203,6 +203,26 @@ impl People {
         self.0.iter().filter(affected).count()
     }
 
+    /// 拿掉这几份以后，剩下的证据全在等着换掉的资料上、随后会整个失效的人：编号与名字。先调用 [`People::mark_leaving`]。
+    pub(crate) fn stranded(
+        &self,
+        view: &Query<'_>,
+        documents: &BTreeSet<String>,
+    ) -> Result<Vec<(String, Option<String>)>, SqlError> {
+        let mut out = Vec::new();
+        for person in &self.0 {
+            let (gone, rest): (Vec<_>, Vec<_>) = person
+                .supports
+                .iter()
+                .partition(|s| documents.contains(&s.document));
+            if gone.iter().any(|s| !s.leaving) && !rest.is_empty() && rest.iter().all(|s| s.leaving)
+            {
+                out.push((person.entity.clone(), described(view, &person.entity)?.name));
+            }
+        }
+        Ok(out)
+    }
+
     /// 重做这几份以后各人怎样。规矩：做完整个失效的，这里一定写成“会”或“可能”失效。
     /// 所以要重做的、已经排着重做的资料上的证据，自动认出的也不算“还有别的”。
     pub(crate) fn forecast(

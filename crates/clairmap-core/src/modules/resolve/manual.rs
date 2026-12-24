@@ -1152,6 +1152,17 @@ pub(super) fn moved_witness(
     Err(Error::Integrity)
 }
 
+/// 有新的一代在等着换掉现在的结果时，等的是哪一步；没有在等的为空。
+fn reparse_needs(view: &Query<'_>, document: &str) -> Result<Option<Option<&'static str>>> {
+    Ok(
+        parse::reparse_pending(view, document)?.map(|state| match state {
+            TaskState::Blocked => Some("password"),
+            TaskState::Held => Some("resume"),
+            _ => None,
+        }),
+    )
+}
+
 fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Result<Prepared> {
     if mentions.is_empty() {
         return Err(Error::Usage);
@@ -1252,6 +1263,31 @@ fn split(scope: &Scope<'_>, id: &str, mentions: Vec<String>, wall_ms: u64) -> Re
             load_mention(scope.view, mention)?;
         }
         return Err(Error::Conflict);
+    }
+    // 拆成两边以后，哪一边的证据全在等着重新解析的资料上，做完就整个失效；用户看过的名单里没有它。
+    for taken in [true, false] {
+        let side: BTreeSet<_> = locations
+            .iter()
+            .filter(|(m, _)| matched.contains(&m.evidence.mention_id) == taken)
+            .map(|(m, _)| &m.evidence.document_id)
+            .collect();
+        let mut waiting = None;
+        let mut stays = side.is_empty();
+        for document in side {
+            match reparse_needs(scope.view, document)? {
+                Some(needs) => waiting = waiting.or(Some((document, needs))),
+                None => {
+                    stays = true;
+                    break;
+                }
+            }
+        }
+        if let Some((document, needs)) = waiting.filter(|_| !stays) {
+            return Err(Error::Unsettled {
+                document: document.clone(),
+                needs,
+            });
+        }
     }
     // 同一支持身份及角色下的多来源解释不得只拆一半；不移动同一 men_ 上其他类的支持。
     let mut picked: BTreeMap<_, Vec<_>> = BTreeMap::new();
@@ -1495,14 +1531,10 @@ fn prepare_intent(scope: &Scope<'_>, intent: EntityIntent, wall_ms: u64) -> Resu
                 return Err(Error::Usage);
             }
             // 旧一代在新一代提交之前照常可用，这时登记的人会在提交时马上失效，用户看过的名单里也没有他。
-            if let Some(state) = parse::reparse_pending(view, &fact.document_id)? {
+            if let Some(needs) = reparse_needs(view, &fact.document_id)? {
                 return Err(Error::Unsettled {
                     document: fact.document_id,
-                    needs: match state {
-                        TaskState::Blocked => Some("password"),
-                        TaskState::Held => Some("resume"),
-                        _ => None,
-                    },
+                    needs,
                 });
             }
             let (generation, group) = current_group(view, ids, replay, &fact)?;

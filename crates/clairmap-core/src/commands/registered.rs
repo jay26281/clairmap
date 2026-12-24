@@ -284,6 +284,42 @@ pub(super) fn reparse_waiting(view: &Query<'_>) -> Result<BTreeMap<String, u64>,
         .collect())
 }
 
+/// 注销这几份以后会整个失效的人：现在靠它们还在，其余的证据都在等着重新解析的资料上。
+/// 重新解析时的名单写的是“还在”，所以注销之前要再说一次。
+#[derive(serde::Serialize)]
+pub(super) struct Stranded(Vec<(String, Option<String>)>);
+
+impl Stranded {
+    pub(super) fn read(view: &Query<'_>, documents: &BTreeSet<String>) -> Result<Self, SqlError> {
+        let mut people = People::read(view, None)?;
+        people.mark_leaving(view, Some(documents))?;
+        people.stranded(view, documents).map(Self)
+    }
+
+    /// 确认框里另起的一段；没有时为空。
+    pub(super) fn text(&self) -> String {
+        const SHOWN: usize = 20;
+        if self.0.is_empty() {
+            return String::new();
+        }
+        let names: Vec<_> = self
+            .0
+            .iter()
+            .take(SHOWN)
+            .map(|(id, name)| match name {
+                Some(name) => format!("{}（{id}）", crate::text::safe_display(name)),
+                None => id.clone(),
+            })
+            .collect();
+        let more = if self.0.len() > SHOWN { " 等" } else { "" };
+        format!(
+            "\n有 {} 个人工登记的实体现在靠它还在，其余的证据都在等着重新解析的资料上，注销后会整个失效：{}{more}。要留住就等重新解析做完再注销。",
+            self.0.len(),
+            names.join("、"),
+        )
+    }
+}
+
 fn shown(impact: Impact, ocr: OcrReady, next: Vec<RegisteredNext>) -> RegisteredImpact {
     RegisteredImpact {
         entity_id: impact.entity,
