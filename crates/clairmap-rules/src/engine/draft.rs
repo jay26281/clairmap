@@ -942,12 +942,21 @@ impl ExtractSession<'_> {
             && draft.attributes.iter().any(|attribute| {
                 attribute.name == "credential_kind" && attribute.value == "password"
             })
-            && text
-                .get(line_start..draft.span.start as usize)
-                .is_some_and(code_password_example)
         {
-            self.stats.suppressed += 1;
-            return Ok(false);
+            let hash = is_sql_code(&block.kind)
+                && draft.parts.is_empty()
+                && sql_password_hash(
+                    &text[line_start..line_end],
+                    draft.span.start as usize - line_start..draft.span.end as usize - line_start,
+                );
+            if hash
+                || text
+                    .get(line_start..draft.span.start as usize)
+                    .is_some_and(code_password_example)
+            {
+                self.stats.suppressed += 1;
+                return Ok(false);
+            }
         }
         // 降噪过滤器（EXT-008）：排除表的条目来自生效的词典，其余过滤器只看类型、原文、行与块的种类。
         let mut example = false;
@@ -1403,6 +1412,67 @@ impl ExtractSession<'_> {
     }
 }
 
+fn ends_with_sql_words(text: &str, words: &[&str]) -> bool {
+    let mut tokens = text.split_ascii_whitespace().rev();
+    words.iter().rev().all(|word| {
+        tokens
+            .next()
+            .is_some_and(|token| token.eq_ignore_ascii_case(word))
+    })
+}
+
+fn is_sql_code(kind: &BlockKind) -> bool {
+    matches!(kind, BlockKind::Code { language: Some(language) } if language == "sql")
+}
+
+/// SQL 语句里的哈希限定词与完整字面量。通用规则可能只捕获到 0x 哈希的前缀。
+fn sql_password_hash(line: &str, span: Range<usize>) -> bool {
+    let (Some(prefix), Some(value)) = (line.get(..span.start), line.get(span.start..)) else {
+        return false;
+    };
+    if let Some(clause) = prefix.trim_ascii_end().strip_suffix('=') {
+        return ends_with_sql_words(clause, &["PASSWORD"]) && sql_server_hash(value, span.len());
+    }
+    let Some(clause) = prefix.strip_suffix('\'') else {
+        return false;
+    };
+    let Some((digest, tail)) = value
+        .strip_prefix('*')
+        .and_then(|value| value.split_once('\''))
+    else {
+        return false;
+    };
+    span.len() == 1 + digest.len()
+        && digest.len() == 40
+        && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && !tail.starts_with('\'')
+        && ends_with_sql_words(clause, &["IDENTIFIED", "BY", "PASSWORD"])
+}
+
+fn sql_server_hash(value: &str, captured_len: usize) -> bool {
+    let Some(binary) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    else {
+        return false;
+    };
+    let digits = binary.bytes().take_while(u8::is_ascii_hexdigit).count();
+    let rest = &binary[digits..];
+    let tail = rest.trim_ascii_start();
+    digits > 0
+        && digits.is_multiple_of(2)
+        && captured_len <= digits + 2
+        && tail.len() < rest.len()
+        && tail
+            .get(..6)
+            .is_some_and(|word| word.eq_ignore_ascii_case("HASHED"))
+        && (matches!(
+            tail.as_bytes().get(6),
+            None | Some(b' ' | b'\t' | b'\r' | b';' | b',')
+        ) || tail[6..].starts_with("--")
+            || tail[6..].starts_with("/*"))
+}
+
 /// 函数声明的默认入参与明确命名的测试夹具不作为披露语句。
 fn code_password_example(prefix: &str) -> bool {
     let prefix = prefix.trim_start();
@@ -1607,6 +1677,29 @@ mod tests {
         assert!(is_maskable(EntityType::Phone) && !is_maskable(EntityType::Email));
         assert!(is_scoped(EntityType::Account) && !is_scoped(EntityType::Ip));
         assert!(is_key_type(EntityType::PrivateKey) && !is_key_type(EntityType::AccessKey));
+    }
+
+    #[test]
+    fn ext_008_sql_server_hash_needs_whole_bytes_and_a_hashed_keyword() {
+        let hash = |value: &str| sql_server_hash(value, value.find(' ').unwrap_or(value.len()));
+        assert!(hash("0x0200AB HASHED"));
+        assert!(hash("0X0200ab  hashed"));
+        assert!(!hash("0x0200A HASHED"), "十六进制位数是奇数");
+        assert!(!hash("0x HASHED"), "没有数字");
+        assert!(!hash("0200AB HASHED"), "没有 0x");
+        assert!(!hash("0x0200ABHASHED"), "关键字前要有空白");
+        assert!(!hash("0x0200AB"), "没有关键字");
+        assert!(!hash("0x0200AB HASHE"));
+        assert!(
+            !sql_server_hash("0x0200ABZZ HASHED", 10),
+            "捕获到的比十六进制部分长"
+        );
+        for tail in ["", " ", "\t", "\r", ";", ",", "-- 备注", "/* 备注 */"] {
+            assert!(hash(&format!("0x0200AB HASHED{tail}")), "{tail:?}");
+        }
+        for tail in ["X", "_", "1", "=", "-", "/"] {
+            assert!(!hash(&format!("0x0200AB HASHED{tail}")), "{tail:?}");
+        }
     }
 
     #[test]
