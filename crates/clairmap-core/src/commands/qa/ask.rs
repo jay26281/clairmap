@@ -502,6 +502,15 @@ pub(super) fn run(
         })?;
         Err(error)
     })?;
+    if prompts.retired > 0 {
+        engine.push_advice(
+            CommandAdvice::new(
+                "qa.history_retired",
+                format!("较早的问答里有 {} 轮因资料已注销没带上。", prompts.retired),
+            )
+            .with_param("turns", prompts.retired),
+        );
+    }
     let mut detail = AuditDetail::new()
         .id("turn_id", &turn.turn_id)
         .id("config_id", &turn.model.config_id)
@@ -641,6 +650,7 @@ pub(super) fn run(
             history: std::mem::take(&mut prompts.history),
             planning_skip: 0,
             planning_sent_skip: None,
+            not_searched: false,
             engine,
             confirmed,
             current: params.current,
@@ -869,6 +879,8 @@ struct PromptHistory {
     history: VecDeque<HistoryTurn>,
     /// 本轮可引用的资料；引用只能落在里面。
     scope: Option<BTreeSet<String>>,
+    /// 因依赖的资料已注销而没带上的历史轮数。
+    retired: usize,
 }
 
 impl PromptHistory {
@@ -886,6 +898,7 @@ impl PromptHistory {
             sources: Vec::new(),
             gaps: Vec::new(),
             history: VecDeque::new(),
+            retired: 0,
             // 展开子件不占下面读历史的期限。
             scope: covered_documents(session, turn.about.as_ref())?,
         };
@@ -907,15 +920,36 @@ impl PromptHistory {
             } else {
                 deadline
             };
-            let prepared = tools
-                .about(about, about_deadline, Arc::clone(stop))?
-                .ok_or_else(|| {
-                    if selection {
-                        CommandError::new(ErrorCode::Conflict, "问答选区已变化或不可用，请重新选择")
-                    } else {
-                        error(QaReason::SourceChanged)
+            let prepared = match tools.about(about, about_deadline, Arc::clone(stop)) {
+                Ok(Some(prepared)) => prepared,
+                outcome => {
+                    let failure = outcome.err();
+                    let reason = failure
+                        .as_ref()
+                        .map_or(QaReason::SourceChanged, proof_reason);
+                    // 停止或失败的轮没有依赖可核，“关于”本身就是已注销的资料时也照样直说。
+                    if previous.is_some()
+                        && let Some(selected) = selected_documents(Some(about))
+                        && let Some(refused) = retired_notice(
+                            session,
+                            &selected.iter().map(String::as_str).collect::<Vec<_>>(),
+                            reason,
+                        )
+                    {
+                        return Err(refused);
                     }
-                })?;
+                    return Err(failure.unwrap_or_else(|| {
+                        if selection {
+                            CommandError::new(
+                                ErrorCode::Conflict,
+                                "问答选区已变化或不可用，请重新选择",
+                            )
+                        } else {
+                            error(QaReason::SourceChanged)
+                        }
+                    }));
+                }
+            };
             let mut hint = anchor(&prepared.proof);
             if result.scope.is_some()
                 && let Some(rule) = citation_rule(&turn.model.template_version)
@@ -986,9 +1020,9 @@ impl PromptHistory {
             else {
                 continue;
             };
-            // 换了选中的资料之后，范围外的历史证据不发给模型，也不再作为本轮的依赖。
-            let mut sources = decode_sources(&old)?;
-            sources.retain_mut(|source| narrow(result.scope.as_ref(), &mut source.proof));
+            // 先复核整轮的全部依赖，过了才按选中范围收拢：先收拢会把已失效的那份一起滤掉，
+            // 它那一轮的问题就照发了。任一依赖失效，整轮退出（ADR-0050 第 6 节）。
+            let sources = decode_sources(&old)?;
             let requested: Vec<_> = sources
                 .iter()
                 .map(|source| {
@@ -1003,13 +1037,20 @@ impl PromptHistory {
             let windows =
                 match tools.history_windows(&requested, history_deadline, Arc::clone(stop)) {
                     Ok(Some(windows)) => windows,
-                    Ok(None) if previous.is_some() => {
-                        return Err(retry_error(session, &sources, QaReason::SourceChanged));
-                    }
-                    Err(failure) if previous.is_some() => {
-                        return Err(retry_error(session, &sources, proof_reason(&failure)));
-                    }
-                    _ => {
+                    outcome => {
+                        let reason = outcome
+                            .err()
+                            .as_ref()
+                            .map_or(QaReason::SourceChanged, proof_reason);
+                        if previous.is_some() {
+                            return Err(retry_error(session, &sources, reason));
+                        }
+                        // 别的原因（重新解析、换了读法、超时）不说成注销。
+                        if reason == QaReason::SourceChanged
+                            && any_retired(session, &documents_of(&sources)).map_err(storage)?
+                        {
+                            result.retired += 1;
+                        }
                         push_gap(&mut result.gaps, QaGap::ContextTruncated);
                         continue;
                     }
@@ -1017,7 +1058,27 @@ impl PromptHistory {
             let mut inherited = Vec::with_capacity(sources.len());
             let mut prior = seen.clone();
             let mut records = Vec::new();
-            for (mut source, window) in sources.into_iter().zip(windows) {
+            for (mut source, mut window) in sources.into_iter().zip(windows) {
+                // 换了选中的资料之后，范围外的历史证据不发给模型，也不能引用。但那一轮的问题
+                // 仍在复用，原来的证据照旧是本轮的依赖（ADR-0050 第 6 节），不带句柄记下。
+                let original = source.proof.clone();
+                let original_key = proof_key(&original)?;
+                let covered = narrow(result.scope.as_ref(), &mut source.proof);
+                if (!covered || proof_key(&source.proof)? != original_key)
+                    && !prior.contains_key(&original_key)
+                {
+                    prior.insert(original_key, false);
+                    inherited.push(Source {
+                        citation: None,
+                        proof: original,
+                    });
+                }
+                if !covered {
+                    continue;
+                }
+                if let (Some(scope), Some(window)) = (result.scope.as_ref(), window.as_mut()) {
+                    window.retain(|item| scope.contains(document_of(&item.location)));
+                }
                 let key = proof_key(&source.proof)?;
                 if prior
                     .get(&key)
@@ -1115,6 +1176,8 @@ struct Run<'a> {
     planning_skip: usize,
     /// 第一次发出的规划请求略过了几轮；没发过规划请求时为空。
     planning_sent_skip: Option<usize>,
+    /// 规划放不下，这一轮一次资料都没查。
+    not_searched: bool,
 }
 
 enum Failure {
@@ -1260,32 +1323,52 @@ fn class(reason: QaReason) -> &'static str {
 
 /// 重试要读的依赖复核不过时：其中有资料已经注销就直说，别的原因照旧。
 fn retry_error(session: &ProjectSession, sources: &[Source], reason: QaReason) -> CommandError {
-    if reason != QaReason::SourceChanged {
-        return error(reason);
-    }
-    let retired = session.db.read(|view| {
-        for source in sources {
+    retired_notice(session, &documents_of(sources), reason).unwrap_or_else(|| error(reason))
+}
+
+/// 这些依赖涉及的资料。
+fn documents_of(sources: &[Source]) -> Vec<&str> {
+    sources
+        .iter()
+        .flat_map(|source| {
             let proof = &source.proof;
             let anchors = proof.location.iter().chain(&proof.row_locations);
             let whole =
                 (proof.source_type == QaSourceKind::Document).then_some(proof.object_id.as_str());
-            for document in anchors.map(document_of).chain(whole) {
-                if ingest::document_visibility(view, document)?
-                    == Some(ingest::DocumentVisibility::Deleted)
-                {
-                    return Ok::<_, SqlError>(true);
-                }
+            anchors.map(document_of).chain(whole)
+        })
+        .collect()
+}
+
+fn any_retired(session: &ProjectSession, documents: &[&str]) -> Result<bool, DbError> {
+    session.db.read(|view| {
+        for document in documents {
+            if ingest::document_visibility(view, document)?
+                == Some(ingest::DocumentVisibility::Deleted)
+            {
+                return Ok(true);
             }
         }
         Ok(false)
-    });
-    match retired {
-        Ok(true) => CommandError::new(
+    })
+}
+
+/// 来源变了、且这些资料里有已经注销的，给出直说的话；其余情形为 `None`。
+fn retired_notice(
+    session: &ProjectSession,
+    documents: &[&str],
+    reason: QaReason,
+) -> Option<CommandError> {
+    if reason != QaReason::SourceChanged {
+        return None;
+    }
+    match any_retired(session, documents) {
+        Ok(true) => Some(CommandError::new(
             ErrorCode::Conflict,
             "这段对话里有一份资料已注销，这一轮不能重试。请重新问一遍。",
-        ),
-        Ok(false) => error(reason),
-        Err(failure) => storage(failure),
+        )),
+        Ok(false) => None,
+        Err(failure) => Some(storage(failure)),
     }
 }
 
