@@ -98,8 +98,10 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
         };
         let upstream = work.waiting_document_count();
         let stale_findings = store::stale(view, self.fingerprint)?;
+        let old = store::documents_by_other_rules(view, self.fingerprint, stale_findings)?;
         let rules_changed =
-            super::pipeline::OtherRules::load(view, approved, self.fingerprint)?.changed(&work);
+            super::pipeline::OtherRules::load(view, approved, self.fingerprint, &old)?
+                .changed(&work);
         let unpublished = super::unpublished::hint(view, self.project)?;
         let oversized = unpublished.as_ref().is_some_and(UnpublishedHint::unsettled);
         let risk = if due || failed != 0 {
@@ -110,7 +112,7 @@ impl<'a, 'view, 'db> ReadContext<'a, 'view, 'db> {
             let backfill = if projection == clairmap_contracts::entity::ProjectionState::Current {
                 crate::modules::graph::published_risk_count(view)? > store::indexed_count(view)?
             } else {
-                super::pipeline::status_for(view, self.fingerprint)?.backfill != 0
+                super::pipeline::status_for(view, self.fingerprint, &old)?.backfill != 0
             };
             if backfill || state.project_pii_recheck {
                 RiskCoverage::BackfillRequired

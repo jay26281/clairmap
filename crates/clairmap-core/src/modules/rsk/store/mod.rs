@@ -700,10 +700,11 @@ const PII_BY_THESE_RULES: &str =
           AND NOT EXISTS(SELECT 1 FROM rsk_doc_profile p INDEXED BY rsk_doc_profile_rules
             WHERE p.indexed=1 AND p.rules_fingerprint=?1 AND p.document_id=s.document_id))";
 
-/// 分析过的资料里，现在的结果不是按这一版规则算的。
+/// 分析过的资料里，现在的结果不是按这一版规则算的。`stale_findings` 是旧规则的发现数（[`stale`]）。
 pub(super) fn documents_by_other_rules(
     view: &Query<'_>,
     fingerprint: &str,
+    stale_findings: u64,
 ) -> Result<BTreeSet<String>, SqlError> {
     // 升级前以只读方式打开的旧项目没有这一列，都是旧结果。
     if !crate::infra::db::has_migration(view, "rsk", 9)? {
@@ -720,7 +721,7 @@ pub(super) fn documents_by_other_rules(
         documents.extend(project_pii_documents(view)?);
     }
     // 资料算过而发现还是旧的，也要重算。项目级的发现看上面那一列。
-    if query::stale(view, fingerprint)? != 0 {
+    if stale_findings != 0 {
         documents.extend(query::stale_current_documents(view, fingerprint)?);
     }
     Ok(documents)
