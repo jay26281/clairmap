@@ -1017,11 +1017,9 @@ fn import(engine: &Engine, params: ImportParams) -> Result<Reply<ImportReport>, 
             };
             let mut outcome = outcome;
             fill_read_as(&session, &mut outcome.report, &follow)?;
-            let mut reply = import_reply(outcome, parsed, masked);
-            if let Some(report) = &mut reply.data {
-                report.pipeline = pipeline;
-            }
-            Ok(reply)
+            // 先放进报告再遮挡：摘要里也有文件名。
+            outcome.report.pipeline = pipeline;
+            Ok(import_reply(outcome, parsed, masked))
         }
         Err(IngestError::Denied {
             error_class: "mcp_root_denied",
@@ -1458,6 +1456,20 @@ pub(super) fn mask_duplicate(duplicate: &mut DuplicateInfo) {
 
 fn mask_import_report(report: &mut ImportReport) {
     mask_batch_info(&mut report.batch);
+    // 图谱放不下的资料不写文件名，显示时改用文档 ID 称呼。
+    let parsed = report
+        .parse
+        .as_mut()
+        .and_then(|parse| parse.pipeline.as_mut());
+    for run in parsed.into_iter().chain(report.pipeline.as_mut()) {
+        for document in run
+            .unpublished
+            .iter_mut()
+            .flat_map(|hint| &mut hint.documents)
+        {
+            document.file_name = None;
+        }
+    }
     if let Some(read_as) = &mut report.read_as
         && read_as.undo_command.take().is_some()
     {

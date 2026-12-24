@@ -21,7 +21,7 @@ use clairmap_contracts::system::{DoctorFinding, FindingLevel};
 
 use super::codes;
 use crate::infra::crypto::keystore::{PROJECT_KEY_FILE, load_master_key_scoped};
-use crate::infra::db::{DbKind, ReadOnlyDb, enum_text};
+use crate::infra::db::{DbError, DbKind, ReadOnlyDb, enum_text};
 use crate::infra::ids::is_uuid_v7;
 use crate::infra::sandbox::{ProductPaths, TrialError};
 use crate::modules::extract::{self, ActiveRuleset, active_ruleset};
@@ -163,13 +163,34 @@ fn skipped_dict_finding(dict_id: &str, issue: &PackIssue) -> DoctorFinding {
 
 /// 抽取：按旧规则集指纹抽取的文档数，以及库里的 canon_v / ontology_revision 是否比程序新。
 fn check_extraction(global: &ReadOnlyDb, project: &ReadOnlyDb, out: &mut Vec<DoctorFinding>) {
+    let broken = project
+        .read(extract::check_model_dictionary)
+        .is_err_and(|error| {
+            matches!(&error, DbError::Sql(error)
+                if error.message() == Some(extract::MODEL_DICTIONARY_BROKEN))
+        });
+    if broken {
+        out.push(finding(
+            codes::RULE_PACK_INVALID,
+            FindingLevel::Warning,
+            "模型词表读不出来：可能已损坏，或由更新的程序写入。手动抽取不会开始，已有的结果保留"
+                .to_string(),
+            "由更新的程序写入时先升级；确认损坏时运行 clairmap llm dictionary-revoke 整层撤销，再重新收集。撤销后重抽会去掉词表认出的结果",
+        ));
+    }
     let status = global
         .read(|global_query| {
-            match project.read(|project_query| extract::status(project_query, global_query)) {
-                Ok(result) => Ok(result),
-                // 项目库读不出来：静默跳过（原因由状态检查报告）。
-                Err(_) => Err(crate::infra::db::SqlError::invalid_input("项目库读取失败")),
-            }
+            let read = project.read(|project_query| {
+                if broken {
+                    // 词表读不出来时过期份数没有意义，只核对库的版本。
+                    let options = extract::RulesetOptions::default();
+                    extract::status_configured(project_query, global_query, options, false)
+                } else {
+                    extract::status(project_query, global_query)
+                }
+            });
+            // 项目库读不出来：静默跳过（原因由状态检查报告）。
+            read.map_err(|_| crate::infra::db::SqlError::invalid_input("项目库读取失败"))
         })
         .ok();
     let Some(status) = status else {
@@ -189,14 +210,21 @@ fn check_extraction(global: &ReadOnlyDb, project: &ReadOnlyDb, out: &mut Vec<Doc
         ));
         return;
     }
-    if status.documents_stale > 0 {
-        out.push(finding(
-            codes::EXTRACT_STALE,
-            FindingLevel::Warning,
-            format!(
+    if status.documents_stale > 0 && !broken {
+        let message = match status.stale_reasons {
+            Some(reasons) if reasons.missing_model_terms > 0 => format!(
+                "有 {} 份文档可以重抽：{} 份的规则或词表在抽取之后变过，{} 份没用上模型词表",
+                status.documents_stale, reasons.rules_changed, reasons.missing_model_terms
+            ),
+            _ => format!(
                 "有 {} 份文档按旧规则集指纹抽取：规则包或词典变化后，它们的结果可能已经过时",
                 status.documents_stale
             ),
+        };
+        out.push(finding(
+            codes::EXTRACT_STALE,
+            FindingLevel::Warning,
+            message,
             "运行 clairmap extract run --stale 重抽取这些文档",
         ));
     }

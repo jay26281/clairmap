@@ -1437,8 +1437,16 @@ fn apply_ready(
             restored,
         },
     )?;
-    if recorded.restored && apply.plan.read_as.is_some() {
-        super::read_as::forget_item_outcomes(tx, apply.batch_id, &ready.prepared.document_id)?;
+    if recorded.restored
+        && let Some(requested) = apply.plan.read_as
+    {
+        super::read_as::renew_item_outcomes(
+            tx,
+            apply.batch_id,
+            &ready.prepared.document_id,
+            requested,
+            Some(registration.pending_parse()),
+        )?;
     }
     if let Some(requested) = read_as {
         super::read_as::register_item(

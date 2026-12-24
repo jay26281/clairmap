@@ -27,6 +27,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clairmap_contracts::audit::AuditAction;
@@ -38,6 +39,7 @@ use clairmap_contracts::llm_cmd::{
     LlmCandidate, LlmCandidateList, LlmJobResult, LlmJobView, LlmPriority, LlmQueueReport,
     LlmRunComparison, LlmRunParams, LlmRunReport, LlmSkip, LlmTask, StructuredMode,
 };
+use clairmap_rules::engine::RequiredWords;
 use clairmap_rules::engine::confidence::{ModelColumnSignals, model_shape_fits};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -274,8 +276,14 @@ struct Work {
     chunk: Option<Chunk>,
     header: Option<Table>,
     judged: Vec<String>,
+    /// 判断的类型本身就是哈希：换用不把哈希列为误报的提示。
+    hash: bool,
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "各任务共用一个入口，规则的必需词只有命中判断用"
+)]
 fn plan(
     view: &Query<'_>,
     task: LlmTask,
@@ -284,6 +292,7 @@ fn plan(
     eval: bool,
     config: &ConfigRow,
     automatic: bool,
+    words: &Arc<RequiredWords>,
 ) -> Result<Vec<Work>, SqlError> {
     Ok(match task {
         LlmTask::HitJudge => {
@@ -293,8 +302,9 @@ fn plan(
                 &document.id,
                 document.input.generation,
                 &revision,
+                words,
             )?;
-            hit_judge_works(view, document, profile.chunk_chars, &cached)?
+            hit_judge_works(view, document, profile.chunk_chars, &cached, words)?
         }
         LlmTask::Classify => {
             // 只看开头一段（一个分块的长度）。
@@ -307,6 +317,7 @@ fn plan(
                     chunk: Some(chunk),
                     header: None,
                     judged: Vec::new(),
+                    hash: false,
                 })
                 .collect()
         }
@@ -329,6 +340,7 @@ fn plan(
                     chunk: None,
                     header: Some(table),
                     judged: Vec::new(),
+                    hash: false,
                 })
             })
             .collect::<Result<Vec<_>, SqlError>>()?,
@@ -352,6 +364,7 @@ fn plan(
                     chunk: Some(chunk),
                     header: None,
                     judged: Vec::new(),
+                    hash: false,
                 })
                 .collect()
         }
@@ -360,9 +373,7 @@ fn plan(
 
 /// 判断样例里原值至多保留的字符数。
 const SAMPLE_VALUE_CHARS: usize = 120;
-use super::{
-    HIT_JUDGE_CONTEXT_BYTES as SAMPLE_CONTEXT_BYTES, HIT_JUDGE_LABEL_CHARS as SAMPLE_LABEL_CHARS,
-};
+use super::{HIT_JUDGE_LABEL_CHARS as SAMPLE_LABEL_CHARS, JudgeWindow};
 
 fn clip(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
@@ -387,30 +398,35 @@ fn header_labels(blocks: &[TextBlock]) -> HashMap<(u32, u32), String> {
 }
 
 /// 一条判断样例（ADR-0049，D166）：原值，加原值前后一小段块文本。区间不合块文本时只给原值。
-fn sample_line(raw: &str, block: &TextBlock, span: (u32, u32)) -> String {
+fn sample_line(raw: &str, window: Option<&JudgeWindow>) -> String {
     let value = clip(raw, SAMPLE_VALUE_CHARS);
-    let text = block.text.as_str();
-    let (start, end) = (span.0 as usize, span.1 as usize);
-    if start > end
-        || end > text.len()
-        || !text.is_char_boundary(start)
-        || !text.is_char_boundary(end)
-    {
+    let Some(window) = window else {
         return format!("值：{value}");
-    }
-    let mut from = start.saturating_sub(SAMPLE_CONTEXT_BYTES);
-    while !text.is_char_boundary(from) {
-        from += 1;
-    }
-    let mut to = (end + SAMPLE_CONTEXT_BYTES).min(text.len());
-    while !text.is_char_boundary(to) {
-        to -= 1;
-    }
-    let before = text[from..start].replace(['\n', '\r'], " ");
-    let after = text[end..to].replace(['\n', '\r'], " ");
-    let lead = if from > 0 { "…" } else { "" };
-    let tail = if to < text.len() { "…" } else { "" };
+    };
+    let lead = if window.cut_before { "…" } else { "" };
+    let tail = if window.cut_after { "…" } else { "" };
+    let (before, after) = (&window.before, &window.after);
     format!("值：{value}\n上下文：{lead}{before}【{value}】{after}{tail}")
+}
+
+/// 一处命中送出去的上下文。
+fn sample_window(
+    words: &RequiredWords,
+    rule: &str,
+    block: &TextBlock,
+    span: (u32, u32),
+    headers: &HashMap<(u32, u32), String>,
+) -> Option<JudgeWindow> {
+    let name = match &block.kind {
+        BlockKind::KeyValue { key } => key.as_str(),
+        BlockKind::TableCell { column, .. } => block
+            .parent_seq
+            .and_then(|parent| headers.get(&(parent, *column)))
+            .map_or("", String::as_str),
+        _ => "",
+    };
+    let hit = span.0 as usize..span.1 as usize;
+    super::judge_window(words, rule, &block.text, hit, name)
 }
 
 /// 分组的标签：键值块的键名，或表格列的表头。
@@ -432,6 +448,7 @@ fn hit_judge_works(
     doc: &Document,
     max_chars: usize,
     cached: &HashSet<String>,
+    words: &RequiredWords,
 ) -> Result<Vec<Work>, SqlError> {
     let blocks: HashMap<_, _> = doc
         .blocks
@@ -456,6 +473,7 @@ fn hit_judge_works(
             BlockKind::KeyValue { ref key } => ("structured_key", key.clone()),
             _ => ("single", hit.id.clone()),
         };
+        let window = sample_window(words, &hit.rule, block, hit.span, &headers);
         groups
             .entry((
                 hit.rule.as_str(),
@@ -464,18 +482,19 @@ fn hit_judge_works(
                 key,
             ))
             .or_default()
-            .push((hit, *block));
+            .push((hit, *block, window));
     }
     Ok(groups
         .into_iter()
         .map(|((_, kind, class, _), members)| {
+            let hash = template::is_hash(members[0].0.kind);
             let sample_indices = BTreeSet::from([0, members.len() / 2, members.len() - 1]);
             let label = group_label(members[0].1, &headers)
                 .map(|label| format!("{label}\n"))
                 .unwrap_or_default();
             let samples = sample_indices
                 .into_iter()
-                .map(|i| sample_line(&members[i].0.raw, members[i].1, members[i].0.span))
+                .map(|i| sample_line(&members[i].0.raw, members[i].2.as_ref()))
                 .collect::<Vec<_>>()
                 .join("\n");
             let body = format!("类型：{kind}\n结构：{class}\n{label}样例：\n{samples}");
@@ -483,7 +502,11 @@ fn hit_judge_works(
                 user: template::wrap_data(&body.chars().take(max_chars).collect::<String>()),
                 chunk: None,
                 header: None,
-                judged: members.into_iter().map(|(hit, _)| hit.id.clone()).collect(),
+                judged: members
+                    .into_iter()
+                    .map(|(hit, ..)| hit.id.clone())
+                    .collect(),
+                hash,
             }
         })
         .collect())
@@ -496,6 +519,7 @@ fn plan_relaxed(
     document: &Document,
     config: &ConfigRow,
     admitted: bool,
+    words: &RequiredWords,
 ) -> Result<Option<(RelaxSnapshot, Vec<Work>)>, SqlError> {
     if task != LlmTask::HitJudge || !document.complete {
         return Ok(None);
@@ -540,6 +564,7 @@ fn plan_relaxed(
             _ => ("single", row.id.clone()),
         };
         let unique = individual.then(|| row.id.clone());
+        let window = sample_window(words, &row.rule, block, row.span, &headers);
         groups
             .entry((
                 row.rule,
@@ -549,17 +574,18 @@ fn plan_relaxed(
                 unique,
             ))
             .or_default()
-            .push((row.id, row.raw, row.span, *block));
+            .push((row.id, row.raw, window, *block, row.kind));
     }
     let works = groups
         .into_iter()
         .map(|((_, kind, class, _, _), members)| {
+            let hash = template::is_hash(members[0].4);
             let label = group_label(members[0].3, &headers)
                 .map(|label| format!("{label}\n"))
                 .unwrap_or_default();
             let samples = BTreeSet::from([0, members.len() / 2, members.len() - 1])
                 .into_iter()
-                .map(|i| sample_line(&members[i].1, members[i].3, members[i].2))
+                .map(|i| sample_line(&members[i].1, members[i].2.as_ref()))
                 .collect::<Vec<_>>()
                 .join("\n");
             Work {
@@ -569,6 +595,7 @@ fn plan_relaxed(
                 chunk: None,
                 header: None,
                 judged: members.into_iter().map(|(id, ..)| id).collect(),
+                hash,
             }
         })
         .collect();
@@ -744,6 +771,11 @@ fn enqueue(
             .as_ref()
             .is_some_and(|tasks| tasks.contains(&LlmTask::HitJudge)),
     )?;
+    let words = models.required_words(
+        tasks
+            .as_ref()
+            .is_some_and(|tasks| tasks.contains(&LlmTask::HitJudge)),
+    )?;
     if (params.relation_eval || params.compact_eval)
         && (params.document.is_none()
             || params.config.is_none()
@@ -897,7 +929,7 @@ fn enqueue(
                         {
                             return Ok(false);
                         }
-                        if plan_relaxed(view, task, &document, config, relaxation_admitted)?
+                        if plan_relaxed(view, task, &document, config, relaxation_admitted, &words)?
                             .is_some_and(|(_, works)| !works.is_empty())
                         {
                             return Ok(false);
@@ -941,9 +973,10 @@ fn enqueue(
                         params.relation_eval || params.compact_eval,
                         config,
                         false,
+                        &words,
                     )?;
                     if let Some((_, relaxed)) =
-                        plan_relaxed(view, task, &document, config, relaxation_admitted)?
+                        plan_relaxed(view, task, &document, config, relaxation_admitted, &words)?
                     {
                         works.extend(relaxed);
                     }
@@ -1180,6 +1213,14 @@ impl<'g> Models<'g> {
             .transpose()
     }
 
+    /// 各规则的必需词，取样例上下文、算判断指纹用。
+    fn required_words(&self, needed: bool) -> Result<Arc<RequiredWords>, LlmError> {
+        if !needed {
+            return Ok(Arc::default());
+        }
+        self.global.read(extract::required_words).map_err(db_error)
+    }
+
     #[cfg(test)]
     pub(super) fn admit_relaxation_for_test(&mut self) {
         self.relaxation_admitted = true;
@@ -1191,10 +1232,6 @@ impl<'g> Models<'g> {
         let config =
             route::choose_for_scope(&self.configs, LlmTask::HitJudge, None, None, false).ok()?;
         route::relaxation(config.tier, config.resource_level)
-    }
-
-    pub(crate) fn has_project_model(&self) -> bool {
-        route::choose_for_scope(&self.configs, LlmTask::Classify, None, None, false).is_ok()
     }
 
     fn key(&self, config: &ConfigRow) -> Result<Option<Zeroizing<String>>, LlmError> {
@@ -1587,6 +1624,7 @@ fn process(
         }
     };
     let judgement_rules = models.judgement_rules(job.task == LlmTask::HitJudge)?;
+    let words = models.required_words(job.task == LlmTask::HitJudge)?;
     let Some(planned) = session
         .db
         .read(|view| {
@@ -1621,6 +1659,7 @@ fn process(
                 &config,
                 crate::infra::db::meta_get(view, &format!("llm_job_automatic:{}", job.job_id))?
                     .is_some(),
+                &words,
             )?;
             let relaxed_start = works.len();
             let relaxed_snapshot = plan_relaxed(
@@ -1629,6 +1668,7 @@ fn process(
                 &document,
                 &config,
                 models.relaxation_admitted,
+                &words,
             )?
             .map(|(snapshot, relaxed)| {
                 works.extend(relaxed);
@@ -1752,7 +1792,9 @@ fn process(
     let mut columns = Vec::new();
     let mut relaxed_decisions = Vec::new();
     let mut strict_decisions = Vec::new();
+    let hash_template = template::hit_judge(true);
     for (index, work) in works.iter().enumerate() {
+        let template = if work.hash { &hash_template } else { &template };
         let relaxed = index >= relaxed_start;
         let mut advanced_in_call = false;
         // 暂停与取消在块与块之间生效。
@@ -1793,7 +1835,7 @@ fn process(
                     &config,
                     &target,
                     mode,
-                    &template,
+                    template,
                     job,
                     index,
                     attempt,
@@ -1869,8 +1911,11 @@ fn process(
                                 thinking: higher.thinking.unwrap_or(protocol::Thinking::Omit),
                                 api_key: key.as_ref(),
                             };
-                            let higher_template =
-                                super::template::template(job.task, &route::config_profile(higher));
+                            let higher_template = if work.hash {
+                                template::hit_judge(true)
+                            } else {
+                                super::template::template(job.task, &route::config_profile(higher))
+                            };
                             let mode = higher
                                 .structured
                                 .unwrap_or_else(|| protocol::preferred_mode(higher.protocol));
@@ -1999,6 +2044,7 @@ fn process(
         })
         .collect();
     let judgement_rules = models.judgement_rules(publish && job.task == LlmTask::HitJudge)?;
+    let words = models.required_words(publish && job.task == LlmTask::HitJudge)?;
     let finish = |tx: &mut crate::infra::db::Tx<'_>| -> Result<(), LlmError> {
         if let Some(class) = input.stale_reason(&tx.query_view(), &job.document_id)? {
             store::end_job(tx, &job.job_id, store::FAILED, Some(class))?;
@@ -2072,6 +2118,7 @@ fn process(
                 &revision,
                 &job.job_id,
                 &strict_decisions,
+                &words,
                 models.on_extract_commit,
             )?
         {
@@ -2102,6 +2149,7 @@ fn process(
                     &job.job_id,
                     &revision,
                     &relaxed_decisions,
+                    &words,
                 )?;
                 for (id, verdict) in &relaxed_decisions {
                     let (label, state) = match verdict {
@@ -2405,7 +2453,7 @@ fn column_mentions(
                     .fold((0, 0), |(good, total), (_, fits)| {
                         (good + u32::from(*fits), total + 1)
                     });
-                (total >= 2).then(|| good as f32 / total as f32)
+                (total >= 2).then_some(good as f32 / total as f32)
             });
             let start = b.text.len() - b.text.trim_start().len();
             Some(SourceMention {
@@ -3481,7 +3529,16 @@ pub(crate) fn enqueue_automatic(
             continue;
         }
         let profile = route::config_profile(config);
-        let works = plan(&view, task, &document, profile, false, config, true)?;
+        let works = plan(
+            &view,
+            task,
+            &document,
+            profile,
+            false,
+            config,
+            true,
+            &Default::default(),
+        )?;
         if works.is_empty() {
             continue;
         }
@@ -3557,7 +3614,14 @@ pub(crate) fn retry_pipeline(
 
 #[cfg(test)]
 mod sample_tests {
-    use super::{BlockKind, SAMPLE_VALUE_CHARS, TextBlock, header_labels, sample_line};
+    use super::{
+        BlockKind, SAMPLE_VALUE_CHARS, TextBlock, header_labels, sample_line, sample_window,
+    };
+
+    fn line(raw: &str, block: &TextBlock, span: (u32, u32)) -> String {
+        let window = sample_window(&Default::default(), "", block, span, &Default::default());
+        sample_line(raw, window.as_ref())
+    }
 
     fn block(seq: u32, parent: Option<u32>, kind: BlockKind, text: &str) -> TextBlock {
         TextBlock {
@@ -3581,7 +3645,7 @@ mod sample_tests {
         let start = text.find("FictionOnly7Z").unwrap();
         let end = start + "FictionOnly7Z".len();
         let b = block(1, None, BlockKind::Paragraph, &text);
-        let line = sample_line("FictionOnly7Z", &b, (start as u32, end as u32));
+        let line = line("FictionOnly7Z", &b, (start as u32, end as u32));
         assert!(line.starts_with("值：FictionOnly7Z\n上下文：…"));
         assert!(line.contains("【FictionOnly7Z】") && line.ends_with('…'));
         assert!(line.chars().count() < 200, "上下文有界：{line}");
@@ -3591,11 +3655,11 @@ mod sample_tests {
     #[test]
     fn llm_007_sample_line_falls_back_to_the_value_when_the_span_does_not_fit() {
         let b = block(1, None, BlockKind::Paragraph, "短文本");
-        assert_eq!(sample_line("值A", &b, (2, 99)), "值：值A");
-        assert_eq!(sample_line("值A", &b, (1, 2)), "值：值A", "不在字符边界上");
+        assert_eq!(line("值A", &b, (2, 99)), "值：值A");
+        assert_eq!(line("值A", &b, (1, 2)), "值：值A", "不在字符边界上");
         let long = "x".repeat(SAMPLE_VALUE_CHARS + 10);
         assert_eq!(
-            sample_line(&long, &b, (9, 99)),
+            line(&long, &b, (9, 99)),
             format!("值：{}…", "x".repeat(SAMPLE_VALUE_CHARS))
         );
     }

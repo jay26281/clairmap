@@ -31,11 +31,12 @@ use clairmap_contracts::ontology::{CANON_VERSION, EntityType, ONTOLOGY_REVISION}
 use clairmap_contracts::worker::{AttemptResult, Reason};
 use clairmap_rules::engine::{
     BlockInput, Budget, CandidateMention, ExternalRefInput, ExtractError, Extraction,
-    RelaxedCandidate,
+    RelaxedCandidate, RequiredWords,
 };
 
 use super::backend::{MatchBackend, RulesetBackend};
 use super::commit::{self, ExtractCommit, FactProducer};
+use super::judgement::Coverage;
 use super::rule_version::{RuleProof, save_extraction};
 use super::ruleset::{RulesetOptions, active_ruleset_with_options};
 use super::store::{self, DocState};
@@ -228,6 +229,7 @@ pub(crate) fn run_extract_committing(
 
 pub(crate) struct PreparedRules {
     backend: RulesetBackend,
+    words: Arc<RequiredWords>,
     pub(crate) proof: RuleProof,
 }
 
@@ -240,7 +242,12 @@ impl PreparedRules {
     ) -> Result<Self, SqlError> {
         let (active, proof) = assemble_in(global, project, options)?;
         let backend = RulesetBackend::new(active.ruleset, active.composition, options.relax_level);
-        Ok(Self { backend, proof })
+        let words = super::ruleset::required_words(global)?;
+        Ok(Self {
+            backend,
+            words,
+            proof,
+        })
     }
 
     pub(crate) fn run(
@@ -259,7 +266,10 @@ impl PreparedRules {
             progress,
             on_commit,
             Some(self.proof.clone()),
-            revisions,
+            Replay {
+                revisions,
+                words: Arc::clone(&self.words),
+            },
         )
     }
 }
@@ -289,7 +299,15 @@ pub(crate) fn run_extract_with(
     backend: &dyn MatchBackend,
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
 ) -> Result<ExtractSummary, ExtractRunError> {
-    run_extract_with_commit(session, request, backend, progress, None, None, Vec::new())
+    run_extract_with_commit(
+        session,
+        request,
+        backend,
+        progress,
+        None,
+        None,
+        Replay::default(),
+    )
 }
 
 fn run_extract_with_commit(
@@ -299,7 +317,7 @@ fn run_extract_with_commit(
     progress: Option<&(dyn Fn(ExtractProgress) + Send + Sync)>,
     on_commit: Option<&ExtractCommit<'_>>,
     proof: Option<RuleProof>,
-    judgement_revisions: Vec<String>,
+    replay: Replay,
 ) -> Result<ExtractSummary, ExtractRunError> {
     // 库里的规范化版本或本体修订号比程序的大：不登记长操作、不写任何东西（D94 第 6 点）。
     check_meta(&session.db)?;
@@ -326,7 +344,7 @@ fn run_extract_with_commit(
         context: CommitContext {
             ids: crate::infra::ids::HmacIds::new(session.keys.id_key()),
             proof,
-            judgement_revisions,
+            replay,
             fingerprint: fingerprint.clone(),
             engine_version: composition.engine_version.clone(),
             packs_json: serde_json::to_string(&composition.packs).unwrap_or_else(|_| "[]".into()),
@@ -380,6 +398,8 @@ fn run_extract_with_commit(
         mentions_updated: totals.updated,
         mentions_retired: totals.retired,
         suppressed: totals.suppressed,
+        judgements_unjudged: totals.judgements_unjudged,
+        judgements_unpublished: totals.judgements_unpublished,
         tags_new: totals.tags_inserted,
         tags_retired: totals.tags_retired,
         classify: None,
@@ -387,6 +407,7 @@ fn run_extract_with_commit(
         canon_v: CANON_VERSION,
         interrupted,
         remaining,
+        stale_reasons: None,
         unavailable: None,
     };
     let detail = done_detail(&summary, settled, &by_type, totals);
@@ -672,10 +693,17 @@ fn thread_count(configured: u32) -> usize {
 // 协调线程：认领、派给匹配线程、按文档批量提交
 // ---------------------------------------------------------------------------------------------
 
+/// 重抽时沿用已有判断要用的：现有模型配置的修订，和各规则的必需词。
+#[derive(Default)]
+struct Replay {
+    revisions: Vec<String>,
+    words: Arc<RequiredWords>,
+}
+
 /// 提交一批结果时不变的上下文。
 struct CommitContext {
     ids: crate::infra::ids::HmacIds,
-    judgement_revisions: Vec<String>,
+    replay: Replay,
     proof: Option<RuleProof>,
     fingerprint: String,
     engine_version: String,
@@ -691,6 +719,8 @@ struct Totals {
     updated: u64,
     retired: u64,
     suppressed: u64,
+    judgements_unjudged: u64,
+    judgements_unpublished: u64,
     storage_dropped: u64,
     candidates_rejected: u64,
     tags_inserted: u64,
@@ -1120,6 +1150,8 @@ impl Run<'_> {
         self.totals.updated += done.totals.updated;
         self.totals.retired += done.totals.retired;
         self.totals.suppressed += done.totals.suppressed;
+        self.totals.judgements_unjudged += done.totals.judgements_unjudged;
+        self.totals.judgements_unpublished += done.totals.judgements_unpublished;
         self.totals.tags_inserted += done.totals.tags_inserted;
         self.totals.tags_retired += done.totals.tags_retired;
         self.totals.storage_dropped += done.totals.storage_dropped;
@@ -1282,7 +1314,8 @@ fn commit_batch(
             &tx.query_view(),
             document_id,
             generation,
-            &context.judgement_revisions,
+            &context.replay.revisions,
+            &context.replay.words,
             &extraction.mentions,
         )?;
         let rule_mentions = super::derived_keys::prepare(rule_mentions, &context.ids);
@@ -1322,7 +1355,8 @@ fn commit_batch(
             tx,
             &scan,
             if complete { relaxed.candidates() } else { &[] },
-            &context.judgement_revisions,
+            &context.replay.revisions,
+            &context.replay.words,
         )?;
         let rejected = extraction.stats.dropped_oversize + extraction.stats.dropped_invalid;
         commit::notify(
@@ -1337,6 +1371,20 @@ fn commit_batch(
         if publish_replayed {
             relaxed::publish_true(tx, &scan, on_commit)?;
         }
+        let coverage = match relaxed {
+            _ if !complete => Coverage::Partial,
+            RelaxedScan::Complete(_) | RelaxedScan::Skipped => Coverage::Full,
+            RelaxedScan::Truncated | RelaxedScan::Failed(_) => Coverage::StrictOnly,
+        };
+        let returned = super::judgement::settle_legacy(
+            tx,
+            document_id,
+            generation,
+            coverage,
+            &context.replay.words,
+        )?;
+        outcome.totals.judgements_unjudged += returned.unjudged;
+        outcome.totals.judgements_unpublished += returned.unpublished;
         if complete {
             crate::modules::llm::run::retry_stale_judgement(tx, document_id, generation)?;
         }
@@ -2220,6 +2268,21 @@ mod tests {
             blocks(DOC_A, &["192.0.2.1", "口令 → Invented!"]),
             Vec::new(),
         );
+        // 旧版判断还提不提示；提示的话，是不是现在重判不了。
+        let legacy = || {
+            with_view(session, |view| {
+                let text = meta_get(view, &format!("ext_hit_judgement_cache_v1:{DOC_A}"))
+                    .expect("读判断缓存")?;
+                Some(if text.contains(r#""hold":"blocked""#) {
+                    "blocked"
+                } else if text.contains(r#""hold":"unused""#) {
+                    "unused"
+                } else {
+                    "open"
+                })
+            })
+        };
+        let mut before = None;
         for (scan, key) in [
             (None, "relaxed_truncated"),
             (Some(ExtractError::Timeout), "relaxed_timeout"),
@@ -2246,6 +2309,19 @@ mod tests {
                 with_view(session, |view| pending_levels(view, DOC_A).expect("待判断")),
                 [1]
             );
+            // 和当前命中都对不上的旧版判断：完整扫描之后不再提示，没做完的扫描说不准，照旧提示。
+            assert_eq!(legacy(), before, "完整扫描之后不提示用不上的旧条目");
+            before = Some("unused");
+            session
+                .db
+                .write(OpSpec::new(AuditAction::Extract, session.via), |tx| {
+                    meta_set(
+                        tx,
+                        &format!("ext_hit_judgement_cache_v1:{DOC_A}"),
+                        r#"{"unused:m":{"task":"t","verdict":"true","stamp":1}}"#,
+                    )
+                })
+                .expect("放一条旧条目");
             let backend = RelaxedFaultBackend {
                 strict: FakeBackend::new(1, |id, block| {
                     if block.seq == 0 {
@@ -2277,6 +2353,11 @@ mod tests {
                 with_view(session, |view| pending_levels(view, DOC_A)
                     .expect("候选已清空"))
                 .is_empty()
+            );
+            assert_eq!(
+                legacy(),
+                Some("blocked"),
+                "放宽候选没写全，说明现在重判不了"
             );
             let events = extract_events(session);
             assert_eq!(events.last().expect("抽取结束").1[key], 1);
@@ -3515,7 +3596,7 @@ mod tests {
         );
         let context = CommitContext {
             ids: crate::infra::ids::HmacIds::new(p.session.keys.id_key()),
-            judgement_revisions: Vec::new(),
+            replay: Replay::default(),
             proof: None,
             fingerprint: "0".repeat(64),
             engine_version: "1".into(),

@@ -20,7 +20,8 @@ use clairmap_contracts::config_cmd::{
 };
 use clairmap_contracts::extract_cmd::{
     ExtractStatus, ExtractSummary, ExtractTrigger, ExtractUnavailable, MentionDetail, MentionFlag,
-    MentionList, MentionShowOutput,
+    MentionList, MentionShowOutput, OutdatedJudgementBlock, OutdatedJudgementList,
+    OutdatedJudgements, StaleReasons,
 };
 use clairmap_contracts::ingest::{
     BatchCounts, BatchInfo, BatchList, DocumentDetail, DocumentList, DocumentLocation,
@@ -2285,6 +2286,24 @@ fn trigger_label_extract(trigger: ExtractTrigger) -> &'static str {
     }
 }
 
+/// 要重抽的资料按原因分开写，没有的那一种不写。
+fn stale_reasons(reasons: &StaleReasons) -> String {
+    let mut parts = Vec::new();
+    if reasons.rules_changed > 0 {
+        parts.push(format!(
+            "{} 份的规则或词表在抽取之后变过",
+            reasons.rules_changed
+        ));
+    }
+    if reasons.missing_model_terms > 0 {
+        parts.push(format!(
+            "{} 份没用上模型词表，重抽后可能认出更多",
+            reasons.missing_model_terms
+        ));
+    }
+    parts.join("；")
+}
+
 /// 一次抽取运行的结果数据。只有计数、枚举与指纹。
 fn extract_summary(summary: &ExtractSummary) -> String {
     if let Some(unavailable) = summary.unavailable {
@@ -2308,6 +2327,9 @@ fn extract_summary(summary: &ExtractSummary) -> String {
         summary.timeout,
         summary.truncated
     );
+    if let Some(reasons) = &summary.stale_reasons {
+        out.push_str(&format!("  重抽之前：{}\n", stale_reasons(reasons)));
+    }
     out.push_str(&format!(
         "  新增提及 {}，更新 {}，退役 {}，降噪压掉 {}；文档标签新增 {}，退役 {}\n",
         summary.mentions_new,
@@ -2317,6 +2339,19 @@ fn extract_summary(summary: &ExtractSummary) -> String {
         summary.tags_new,
         summary.tags_retired
     ));
+    if summary.judgements_unjudged > 0 {
+        out.push_str(&format!(
+            "  有 {} 处命中退回未判断：原来的模型判断是旧版做的，不再沿用",
+            summary.judgements_unjudged
+        ));
+        if summary.judgements_unpublished > 0 {
+            out.push_str(&format!(
+                "（其中 {} 处原先判真的放宽命中暂不列为提及）",
+                summary.judgements_unpublished
+            ));
+        }
+        out.push_str("。怎么重判：clairmap extract status --outdated-judgements\n");
+    }
     out.push_str(&format!(
         "  规则集 {}（canon_v {}）\n",
         short_fingerprint(&summary.ruleset),
@@ -2343,6 +2378,137 @@ fn extract_summary(summary: &ExtractSummary) -> String {
     }
     if summary.documents > 0 {
         out.push_str("  查看提及：clairmap mention list\n");
+    }
+    out
+}
+
+fn blocked_reason(reason: OutdatedJudgementBlock) -> &'static str {
+    match reason {
+        OutdatedJudgementBlock::ProjectArchived => "项目已归档",
+        OutdatedJudgementBlock::NoModel => "没有可用的模型",
+        OutdatedJudgementBlock::NotParsed => "没有可用的解析结果",
+        OutdatedJudgementBlock::ExtractFailed => "最近一次抽取失败",
+        OutdatedJudgementBlock::ExtractIncomplete => "抽取结果不完整",
+        OutdatedJudgementBlock::RelaxedIncomplete => "放宽扫描做不完",
+        OutdatedJudgementBlock::HitsUnchecked => "命中没有核对全",
+        OutdatedJudgementBlock::CacheUnreadable => "判断记录读不出来",
+    }
+}
+
+/// 缺模型时提醒先别重抽：旧判断一退回，没有模型就补不回来。
+fn missing_model(mut reasons: impl Iterator<Item = OutdatedJudgementBlock>) -> &'static str {
+    if reasons.any(|reason| reason == OutdatedJudgementBlock::NoModel) {
+        "  先配好能用的本地或自托管模型并测过档位（clairmap llm config-list 查看）。在那之前不要重抽这些资料，重抽后旧判断失效，靠它列出的提及会暂时没有\n"
+    } else {
+        ""
+    }
+}
+
+/// `extract status` 里旧版判断的提醒：要重跑的与现在没法重判的分开说。
+fn outdated_judgements(outdated: &OutdatedJudgements) -> String {
+    let mut out = String::new();
+    if outdated.documents > 0 {
+        out.push_str(&format!(
+            "模型判断：至多 {} 份资料的模型判断是旧版做的，要重跑。已有结果不变，重抽后旧判断不再沿用\n",
+            outdated.documents
+        ));
+    }
+    let blocked: u64 = outdated.blocked.iter().map(|item| item.count).sum();
+    if blocked > 0 {
+        let reasons: Vec<_> = outdated
+            .blocked
+            .iter()
+            .map(|item| format!("{} {} 份", blocked_reason(item.reason), item.count))
+            .collect();
+        out.push_str(&format!(
+            "模型判断：有 {blocked} 份资料的旧判断现在没法重判（{}），旧记录保留\n",
+            reasons.join("，")
+        ));
+        out.push_str(missing_model(outdated.blocked.iter().map(|b| b.reason)));
+    }
+    out.push_str(&format!(
+        "  查看是哪几份与要跑的命令：{}\n",
+        safe_display(&outdated.command)
+    ));
+    out
+}
+
+/// 逐份核对旧版判断的结果：几份、这几份合计退回多少条、逐份按顺序跑什么。
+fn outdated_judgement_list(list: &OutdatedJudgementList) -> String {
+    let returned = |unjudged: u64, unpublished: u64| match (unjudged, unpublished) {
+        (0, _) => String::new(),
+        (_, 0) => format!("，已退回未判断 {unjudged} 条"),
+        _ => format!(
+            "，已退回未判断 {unjudged} 条（其中 {unpublished} 条原先判真的放宽命中暂不列为提及）"
+        ),
+    };
+    if list.is_empty() {
+        return "模型判断：没有旧版判断要重跑\n".into();
+    }
+    let mut out = String::new();
+    if !list.items.is_empty() {
+        out.push_str(&format!(
+            "模型判断：{}{} 份资料的模型判断是旧版做的，要重跑。已有结果不变，重抽后旧判断不再沿用\n",
+            if list.complete { "" } else { "至多 " },
+            list.documents
+        ));
+        out.push_str(&format!(
+            "  以下 {} 份合计：{} 处命中{}。逐份按顺序运行：\n",
+            list.items.len(),
+            list.hits,
+            returned(list.unjudged, list.unpublished)
+        ));
+        for item in &list.items {
+            out.push_str(&format!(
+                "  - {}：{} 处命中{}\n",
+                safe_display(&item.document_id),
+                item.hits,
+                returned(item.unjudged, item.unpublished)
+            ));
+            for (index, command) in item.commands.iter().enumerate() {
+                out.push_str(&format!("    {}. {}\n", index + 1, safe_display(command)));
+            }
+        }
+        if !list.complete {
+            out.push_str("  后面的还没核对。做完这一批再运行本命令，会列出下一批\n");
+        }
+        if !list.batch_commands.is_empty() {
+            out.push_str("  也可以整个项目一起做，按顺序运行下面两条。没判断过的资料也会送去判断；两条都做完之前，退回未判断的命中按未判断处理：\n");
+            for (index, command) in list.batch_commands.iter().enumerate() {
+                out.push_str(&format!("    {}. {}\n", index + 1, safe_display(command)));
+            }
+        } else if list.documents > 1 && list.blocked_documents > 0 {
+            out.push_str("  请逐份做，不要对整个项目重抽：下面没法重判的资料靠旧判断列出的提及会被收回，再判断也补不回来\n");
+        }
+    }
+    if list.leftover_documents > 0 {
+        out.push_str(&format!(
+            "模型判断：另有 {} 份资料只剩用不上的旧记录（对应的命中已经不在），不用重判，重抽一次就不再提示：\n",
+            list.leftover_documents
+        ));
+        for item in &list.leftovers {
+            out.push_str(&format!("  - {}\n", safe_display(&item.command)));
+        }
+        if list.leftover_documents > list.leftovers.len() as u64 {
+            out.push_str(&format!("  只列了前 {} 份\n", list.leftovers.len()));
+        }
+    }
+    if list.blocked_documents > 0 {
+        out.push_str(&format!(
+            "模型判断：有 {} 份资料的旧判断现在没法重判，旧记录保留，原因消除后再提示：\n",
+            list.blocked_documents
+        ));
+        out.push_str(missing_model(list.blocked.iter().map(|b| b.reason)));
+        for item in &list.blocked {
+            out.push_str(&format!(
+                "  - {}：{}\n",
+                safe_display(&item.document_id),
+                blocked_reason(item.reason)
+            ));
+        }
+        if list.blocked_documents > list.blocked.len() as u64 {
+            out.push_str(&format!("  只列了前 {} 份\n", list.blocked.len()));
+        }
     }
     out
 }
@@ -2419,10 +2585,18 @@ fn extract_status(status: &ExtractStatus) -> String {
                 .join("，")
         ));
     }
-    out.push_str(&format!(
-        "已抽取的文档：{}；按旧规则集抽取：{}",
-        status.documents_extracted, status.documents_stale
-    ));
+    match &status.stale_reasons {
+        Some(reasons) if status.documents_stale > 0 => out.push_str(&format!(
+            "已抽取的文档：{}；可以重抽：{}，其中 {}",
+            status.documents_extracted,
+            status.documents_stale,
+            stale_reasons(reasons)
+        )),
+        _ => out.push_str(&format!(
+            "已抽取的文档：{}；按旧规则集抽取：{}",
+            status.documents_extracted, status.documents_stale
+        )),
+    }
     if status.documents_stale > 0 {
         out.push_str("（运行 clairmap extract run --stale 重抽取）");
     }
@@ -2442,6 +2616,11 @@ fn extract_status(status: &ExtractStatus) -> String {
     out.push('\n');
     if status.yara_rules > 0 {
         out.push_str(&format!("启用的 YARA 规则：{}\n", status.yara_rules));
+    }
+    if let Some(list) = &status.outdated_judgement_list {
+        out.push_str(&outdated_judgement_list(list));
+    } else if let Some(outdated) = &status.outdated_judgements {
+        out.push_str(&outdated_judgements(outdated));
     }
     out
 }
@@ -3676,6 +3855,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn llm_006_withheld_whole_project_commands_are_explained() {
+        let doc = |id: &str| serde_json::json!({"document_id": id, "needs_extract": true, "hits": 1, "unjudged": 0, "unpublished": 0, "commands": []});
+        let mut list: super::OutdatedJudgementList = serde_json::from_value(serde_json::json!({
+            "complete": true, "documents": 2, "hits": 2, "unjudged": 0, "unpublished": 0,
+            "items": [doc("a"), doc("b")], "leftover_documents": 0, "leftovers": [],
+            "blocked_documents": 1, "blocked": [{"document_id": "c", "reason": "not_parsed"}],
+        }))
+        .unwrap();
+        let text = super::outdated_judgement_list(&list);
+        assert!(text.contains("不要对整个项目重抽") && !text.contains("--all"));
+        (list.blocked_documents, list.blocked) = (0, Vec::new());
+        list.batch_commands = super::OutdatedJudgementList::batch(None);
+        let text = super::outdated_judgement_list(&list);
+        assert!(!text.contains("不要对整个项目重抽") && text.contains("--all"));
     }
 
     /// 渲染表分成了几张：同一个命令不能登记两次（先找到的那个会悄悄盖住后一个），
@@ -5071,6 +5267,22 @@ mod tests {
                 "抽取没有开始（自动）：库由更新的程序写入；运行 clairmap doctor 查看原因\n"
             ) && !shown.contains("抽取（自动）"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn llm_006_stale_reasons_are_written_apart_and_empty_ones_left_out() {
+        let shown = |rules_changed, missing_model_terms| {
+            stale_reasons(&StaleReasons {
+                rules_changed,
+                missing_model_terms,
+            })
+        };
+        assert_eq!(shown(2, 0), "2 份的规则或词表在抽取之后变过");
+        assert_eq!(shown(0, 3), "3 份没用上模型词表，重抽后可能认出更多");
+        assert_eq!(
+            shown(2, 3),
+            "2 份的规则或词表在抽取之后变过；3 份没用上模型词表，重抽后可能认出更多"
         );
     }
 }

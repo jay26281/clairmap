@@ -8,10 +8,13 @@ use clairmap_contracts::common::{Evidence, Span};
 use clairmap_contracts::extract_cmd::{
     DocExtraction, ExtractStatus, FlagCounts, MentionDetail, MentionDisplayV1, MentionFlag,
     MentionList, MentionListParams, MentionProjectionVersion, MentionRow, MentionShowOutput,
-    TagCount, TypeCount,
+    OutdatedJudgementBlock, OutdatedJudgementBlockCount, OutdatedJudgementBlocked,
+    OutdatedJudgementDocument, OutdatedJudgementLeftover, OutdatedJudgementList,
+    OutdatedJudgements, StaleReasons, TagCount, TypeCount,
 };
 use clairmap_contracts::ontology::{AttributePair, EntityType, Extractor, Mention, MentionPart};
 use clairmap_contracts::parse_cmd::{ReasonCount, TaskCount};
+use clairmap_contracts::pipeline::ReextractHint;
 
 use super::projection::{SensitiveSpans, document_spans, parts};
 use super::rule_version::{FingerprintUse, cached_fingerprint};
@@ -53,13 +56,60 @@ const EXTRACT_KINDS: &[JobKind] = &[JobKind::Extract, JobKind::Classify];
     reason = "切片 8：s8-a4 登记命令、s8-b4 接入分类前没有模块外的调用方"
 )]
 pub(crate) fn status(view: &Query<'_>, global: &Query<'_>) -> Result<ExtractStatus, SqlError> {
-    status_configured(view, global, RulesetOptions::default())
+    // 与用户发起的抽取同一口径：带上模型词表。
+    let options = RulesetOptions {
+        model_dictionary: true,
+        ..RulesetOptions::default()
+    };
+    status_configured(view, global, options, false)
+}
+
+/// 各规则集指纹抽过的文档数。
+pub(crate) fn fingerprint_counts(view: &Query<'_>) -> Result<Vec<(String, u64)>, SqlError> {
+    store::fingerprint_counts(view)
+}
+
+/// 要重抽的资料按原因分开。`counts` 是各指纹抽过的份数，`current` 是用户重抽会用的指纹。
+/// 没有生效的词表时只有规则变化这一种原因，返回空。
+pub(crate) fn stale_reasons(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    counts: &[(String, u64)],
+    current: &str,
+) -> Result<Option<StaleReasons>, SqlError> {
+    let mut reasons = StaleReasons::default();
+    if counts.iter().all(|(used, _)| used == current) || !super::has_model_dictionary(view)? {
+        return Ok(None);
+    }
+    for (used, count) in counts.iter().filter(|(used, _)| used != current) {
+        // 有证明就不必装配。旧项目没有证明时，按不带词表的选项算一次。
+        let plain = super::rule_version::extraction_proof(global, view, used)?.is_some()
+            || *used == assembled_fingerprint(view, global, RulesetOptions::default())?;
+        if plain {
+            reasons.missing_model_terms += count;
+        } else {
+            reasons.rules_changed += count;
+        }
+    }
+    Ok(Some(reasons))
+}
+
+fn assembled_fingerprint(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    options: RulesetOptions,
+) -> Result<String, SqlError> {
+    cached_fingerprint(global, view, FingerprintUse::Extraction(options), || {
+        let active = active_ruleset_with_options(global, Some(view), options)?;
+        Ok(hex_lower(&active.ruleset.fingerprint()))
+    })
 }
 
 pub(crate) fn status_configured(
     view: &Query<'_>,
     global: &Query<'_>,
     options: RulesetOptions,
+    archived: bool,
 ) -> Result<ExtractStatus, SqlError> {
     let active = active_ruleset_with_options(global, Some(view), options)?;
     let fingerprint = hex_lower(&active.ruleset.fingerprint());
@@ -95,12 +145,134 @@ pub(crate) fn status_configured(
         tags,
         documents_extracted: store::count_doc_states(view)?,
         documents_stale: store::count_stale_states(view, &fingerprint)?,
+        stale_reasons: stale_reasons(
+            view,
+            global,
+            &store::fingerprint_counts(view)?,
+            &fingerprint,
+        )?,
         ruleset: fingerprint,
         canon_v: clairmap_contracts::ontology::CANON_VERSION,
         ontology_revision: clairmap_contracts::ontology::ONTOLOGY_REVISION,
         db_canon_v: meta_number(view, "canon_v")?,
         db_ontology_revision: meta_number(view, "ontology_revision")?,
         yara_rules: active.ruleset.yara_rules().len() as u32,
+        outdated_judgements: outdated_judgements(view, global, options, archived)?,
+        outdated_judgement_list: None,
+    })
+}
+
+/// 整个项目现在都不能重判的原因。这时叫用户重抽，只会收回靠旧判断发布的提及，补不回来。
+fn judging_unavailable(
+    global: &Query<'_>,
+    archived: bool,
+) -> Result<Option<OutdatedJudgementBlock>, SqlError> {
+    if archived {
+        return Ok(Some(OutdatedJudgementBlock::ProjectArchived));
+    }
+    let ready = crate::modules::llm::hit_judge_ready(global)?;
+    Ok((!ready).then_some(OutdatedJudgementBlock::NoModel))
+}
+
+/// 旧版提示做的模型判断，只看判断缓存与抽取状态。逐份核对见 [`outdated_judgement_list`]。
+fn outdated_judgements(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    options: RulesetOptions,
+    archived: bool,
+) -> Result<Option<OutdatedJudgements>, SqlError> {
+    let revision = super::rule_version::global_rule_revision(global)?;
+    let unavailable = judging_unavailable(global, archived)?;
+    let found = super::judgement::legacy_documents(view, (&revision, options), unavailable)?;
+    if found.open.is_empty() && found.blocked.is_empty() {
+        return Ok(None);
+    }
+    let mut blocked = std::collections::BTreeMap::new();
+    for (_, reason) in &found.blocked {
+        *blocked.entry(*reason).or_default() += 1;
+    }
+    let project = meta_get(view, "project_id")?;
+    Ok(Some(OutdatedJudgements::new(
+        found.open.len() as u64,
+        blocked
+            .into_iter()
+            .map(|(reason, count)| OutdatedJudgementBlockCount { reason, count })
+            .collect(),
+        project.as_deref(),
+    )))
+}
+
+/// 逐份核对：哪几份要重跑、按什么顺序跑。没有要处理的资料时各项都是空的。
+pub(crate) fn outdated_judgement_list(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    options: RulesetOptions,
+    archived: bool,
+) -> Result<OutdatedJudgementList, SqlError> {
+    let revision = super::rule_version::global_rule_revision(global)?;
+    let limit = OutdatedJudgementList::LISTED;
+    let unavailable = judging_unavailable(global, archived)?;
+    let found = super::judgement::outdated(
+        view,
+        (&revision, options),
+        unavailable,
+        &super::ruleset::required_words(global)?,
+        limit,
+    )?;
+    // 写上项目 ID，切换当前项目之后照抄命令仍指向这个项目。
+    let project = meta_get(view, "project_id")?;
+    let sum = |field: fn(&super::judgement::Outdated) -> u64| {
+        found.items.iter().map(|(_, state)| field(state)).sum()
+    };
+    let documents = found.items.len() as u64 + found.unchecked;
+    Ok(OutdatedJudgementList {
+        complete: found.unchecked == 0,
+        documents,
+        // 整批重抽也会碰到没法重判的资料，收回它靠旧判断发布的提及，再判断补不回来。
+        batch_commands: if documents > 1 && found.blocked.is_empty() {
+            OutdatedJudgementList::batch(project.as_deref())
+        } else {
+            Vec::new()
+        },
+        hits: sum(|state| state.hits),
+        unjudged: sum(|state| state.unjudged),
+        unpublished: sum(|state| state.unpublished),
+        leftover_documents: found.leftovers.len() as u64,
+        blocked_documents: found.blocked.len() as u64,
+        blocked: found
+            .blocked
+            .into_iter()
+            .take(limit)
+            .map(|(document_id, reason)| OutdatedJudgementBlocked {
+                document_id,
+                reason,
+            })
+            .collect(),
+        items: found
+            .items
+            .into_iter()
+            .map(|(doc, state)| OutdatedJudgementDocument {
+                commands: OutdatedJudgementDocument::commands(
+                    &doc,
+                    project.as_deref(),
+                    state.needs_extract,
+                ),
+                document_id: doc,
+                needs_extract: state.needs_extract,
+                hits: state.hits,
+                unjudged: state.unjudged,
+                unpublished: state.unpublished,
+            })
+            .collect(),
+        leftovers: found
+            .leftovers
+            .into_iter()
+            .take(limit)
+            .map(|doc| OutdatedJudgementLeftover {
+                command: OutdatedJudgementDocument::extract_command(&doc, project.as_deref()),
+                document_id: doc,
+            })
+            .collect(),
     })
 }
 
@@ -634,55 +806,119 @@ fn decode_cursor(text: &str) -> Result<(String, String, i64, String), SqlError> 
     ))
 }
 
+/// 各规则指纹抽完、没在排队重抽的资料数。
+///
+/// 没做完的通常很少，所以先按指纹数全部，再把它们扣掉，不逐份核对任务。
+pub(crate) fn completed_extractions(view: &Query<'_>) -> Result<Vec<(String, u64)>, SqlError> {
+    let mut counts = store::fingerprint_counts(view)?;
+    let unsettled = jobs::pipeline_unsettled_extractions(view)?;
+    if unsettled.is_empty() {
+        return Ok(counts);
+    }
+    let mut documents: HashMap<String, Vec<String>> = HashMap::new();
+    for (fingerprint, document) in store::fingerprints_of(view, &unsettled)? {
+        documents.entry(fingerprint).or_default().push(document);
+    }
+    for (fingerprint, count) in &mut counts {
+        if let Some(documents) = documents.get(fingerprint) {
+            let settled = jobs::pipeline_completed_extractions(view, documents)?;
+            *count = count.saturating_sub((documents.len() as u64).saturating_sub(settled));
+        }
+    }
+    Ok(counts)
+}
+
+/// 规则在抽取之后变过的资料数。带不带模型词表的两个指纹都算当前规则，只是没用上词表的不计。
+/// `valid` 是已经证明过的全部有效指纹，没有时在这里核对。
 pub(crate) fn count_pipeline_rules_changed(
     view: &Query<'_>,
     global: &Query<'_>,
+    completed: &[(String, u64)],
+    valid: Option<&[String]>,
 ) -> Result<u64, SqlError> {
-    let mut compiled = Vec::new();
-    let mut stale = Vec::new();
-    for fingerprint in store::rule_fingerprints(view)? {
-        let proof = super::rule_version::stored_extraction_proof(view, &fingerprint)?;
-        if let Some(proof) = &proof
-            && proof.matches(global, view)?
-        {
-            continue;
-        }
-        // 按生成该批结果的选项比较，项目可以同时有自动和手工抽取的产物。
-        let options = proof.map_or_else(RulesetOptions::default, |proof| proof.options);
-        if !compiled.iter().any(|(used, _)| *used == options) {
-            let fingerprint =
-                cached_fingerprint(global, view, FingerprintUse::Extraction(options), || {
-                    let current = active_ruleset_with_options(global, Some(view), options)?;
-                    Ok(hex_lower(&current.ruleset.fingerprint()))
-                })?;
-            compiled.push((options, fingerprint));
-        }
-        if !compiled
-            .iter()
-            .any(|(used, current)| *used == options && *current == fingerprint)
-        {
-            stale.push(fingerprint);
-        }
-    }
-    if stale.is_empty() {
-        return Ok(0);
-    }
-    let fingerprints = serde_json::to_string(&stale).map_err(|_| SqlError::row_shape(0))?;
-    const PAGE: u32 = 512;
-    let mut after = String::new();
-    let mut count = 0;
-    loop {
-        let documents = store::documents_with_fingerprints(view, &fingerprints, &after, PAGE)?;
-        let Some(last) = documents.last() else {
-            break;
+    let mut stale = 0;
+    for (fingerprint, count) in completed {
+        let current = match valid {
+            Some(valid) => valid.contains(fingerprint),
+            None => fingerprint_current(view, global, fingerprint)?,
         };
-        count += jobs::pipeline_completed_extractions(view, &documents)?;
-        if documents.len() < PAGE as usize {
-            break;
+        if !current {
+            stale += count;
         }
-        after.clone_from(last);
     }
-    Ok(count)
+    Ok(stale)
+}
+
+/// 重抽可以改善什么。`valid` 是已证明的有效指纹，用户重抽所用的在最前。没有生效词表的项目只会因规则变过而要重抽。
+pub(crate) fn reextract_hint(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    completed: &[(String, u64)],
+    valid: &[String],
+) -> Result<Option<ReextractHint>, SqlError> {
+    let rules_changed = count_pipeline_rules_changed(view, global, completed, Some(valid))?;
+    let missing = if super::has_model_dictionary(view)? {
+        let automatic = valid.get(1..).unwrap_or_default();
+        completed
+            .iter()
+            .filter(|(fingerprint, _)| automatic.contains(fingerprint))
+            .map(|(_, count)| count)
+            .sum()
+    } else {
+        0
+    };
+    if rules_changed + missing == 0 {
+        return Ok(None);
+    }
+    let changed = if rules_changed == 0 {
+        Vec::new()
+    } else {
+        let valid = serde_json::to_string(valid).map_err(|_| SqlError::row_shape(0))?;
+        store::oldest_extraction_outside(view, &valid)?.map_or_else(
+            || Ok(Vec::new()),
+            |hlc| super::dict::changed_since(view, global, hlc),
+        )?
+    };
+    Ok(Some(ReextractHint {
+        rules_changed,
+        missing_model_terms: missing,
+        changed,
+        waiting_risk: 0,
+        dictionary_unreadable: super::check_model_dictionary(view).is_err(),
+    }))
+}
+
+fn fingerprint_current(
+    view: &Query<'_>,
+    global: &Query<'_>,
+    fingerprint: &str,
+) -> Result<bool, SqlError> {
+    let proof = super::rule_version::stored_extraction_proof(view, fingerprint)?;
+    if let Some(proof) = &proof
+        && proof.matches(global, view)?
+    {
+        return Ok(true);
+    }
+    // 没有词条时带不带词表是同一套规则，只装配一次。
+    // 词表读不出来时带词表的结果核对不了，按规则已变计，状态照常返回。
+    let layered = super::has_model_dictionary(view)? && super::check_model_dictionary(view).is_ok();
+    let mut options = proof.map_or_else(RulesetOptions::default, |proof| proof.options);
+    options.model_dictionary &= layered;
+    let mut candidates = vec![options, RulesetOptions::default()];
+    if layered {
+        candidates.push(RulesetOptions {
+            model_dictionary: true,
+            ..options
+        });
+    }
+    for (index, options) in candidates.iter().enumerate() {
+        if !candidates[..index].contains(options)
+            && assembled_fingerprint(view, global, *options)? == fingerprint
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

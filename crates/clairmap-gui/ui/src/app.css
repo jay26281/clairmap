@@ -4816,6 +4816,10 @@ button.cand-main:not(:disabled):hover {
   border-bottom: none;
 }
 
+.findings-page .rows.outdated {
+  opacity: 0.6;
+}
+
 .tag.example-tag {
   border-style: dashed;
 }
@@ -4899,4 +4903,13 @@ button.cand-main:not(:disabled):hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+/* 很快就会换掉的说明：晚一点才显出来，免得一闪 */
+.appear-late {
+  animation: appear-late 0s 0.4s both;
+}
+@keyframes appear-late {
+  from { visibility: hidden; }
+  to { visibility: visible; }
 }

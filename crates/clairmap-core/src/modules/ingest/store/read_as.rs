@@ -118,18 +118,18 @@ pub(crate) fn batch_disposition(
     )
 }
 
-/// 清空本批里这份资料已有的处置。
-pub(crate) fn clear_dispositions(
-    tx: &mut Tx<'_>,
+/// 本批里这份资料已有处置的条目。
+pub(crate) fn disposed_items(
+    view: &Query<'_>,
     batch: &str,
     document: &str,
-) -> Result<(), SqlError> {
-    tx.execute(
-        "UPDATE ing_item SET read_as_outcome = NULL, read_as_task_id = NULL \
-         WHERE batch_id = ?1 AND document_id = ?2 AND read_as_outcome IS NOT NULL",
+) -> Result<Vec<String>, SqlError> {
+    view.query_all(
+        "SELECT item_key FROM ing_item \
+         WHERE batch_id = ?1 AND document_id = ?2 AND read_as_outcome IS NOT NULL ORDER BY item_key",
         &[batch.into(), document.into()],
-    )?;
-    Ok(())
+        |row| row.get_text(0),
+    )
 }
 
 /// 给已写入的条目记处置。

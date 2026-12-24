@@ -692,6 +692,31 @@ const FREEZE_POINTS: &[FreezePoint] = &[
         check: check_read_as,
     },
     FreezePoint {
+        // 逐份记下风险规则：`rsk` 加了第 9 步。
+        name: "risk_document_rules",
+        global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        project: &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 5),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 9),
+        ],
+        seed_global: GLOBAL_SEED_SLICE_8,
+        seed_project: READ_AS_SEED,
+        check: check_read_as,
+    },
+    FreezePoint {
         // 重新登记的份数与逐份标记：`ing` 加了第 6 步。
         name: "restored",
         global: &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
@@ -710,7 +735,7 @@ const FREEZE_POINTS: &[FreezePoint] = &[
             ("qa", 1),
             ("nav", 1),
             ("cls", 1),
-            ("rsk", 8),
+            ("rsk", 9),
         ],
         seed_global: GLOBAL_SEED_SLICE_8,
         seed_project: RESTORED_SEED,
@@ -1251,6 +1276,28 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
         0x2c4b_a1b4_8f8f_ae47,
     ),
     (
+        "risk_document_rules",
+        &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
+        &[
+            ("sys", 1),
+            ("aud", 2),
+            ("job", 4),
+            ("ing", 5),
+            ("nte", 2),
+            ("prs", 4),
+            ("ext", 3),
+            ("llm", 3),
+            ("sch", 2),
+            ("ers", 1),
+            ("grf", 3),
+            ("qa", 1),
+            ("nav", 1),
+            ("cls", 1),
+            ("rsk", 9),
+        ],
+        0x2c4b_a1b4_8f8f_ae47,
+    ),
+    (
         "restored",
         &[("sys", 1), ("aud", 2), ("prj", 4), ("ext", 1), ("llm", 3)],
         &[
@@ -1268,7 +1315,7 @@ const PINNED: &[(&str, Versions, Versions, u64)] = &[
             ("qa", 1),
             ("nav", 1),
             ("cls", 1),
-            ("rsk", 8),
+            ("rsk", 9),
         ],
         0x0996_8e2a_aadc_3bc0,
     ),
@@ -4412,6 +4459,79 @@ fn check_read_as(upgraded: &Upgraded) {
 #[test]
 fn nfr_006_upgrade_from_read_as_keeps_choices_and_outcomes() {
     run_point("read_as");
+}
+
+#[test]
+fn nfr_006_upgrade_from_risk_document_rules_keeps_project_data() {
+    run_point("risk_document_rules");
+}
+
+/// 升级只加列和索引：旧结果留着，每份资料按哪版规则算的留空，等用户启动重算。
+#[test]
+fn nfr_006_grf_008_risk_v8_results_upgrade_without_a_rule_record() {
+    let env = Env::new();
+    let path = env.root().join("risk-v8.db");
+    let kind = DbKind::Project {
+        project_id: OTHER_PROJECT.to_owned(),
+    };
+    let current = current_project(&kind);
+    let open_at = |name| {
+        let point = FREEZE_POINTS
+            .iter()
+            .find(|point| point.name == name)
+            .unwrap();
+        let modules = frozen_modules(&current, point.project);
+        Db::open(
+            &path,
+            &[0x41; 32],
+            OpenOptions::new(kind.clone(), OTHER_PROJECT),
+            Arc::new(SqlAuditor::new()),
+            &modules.iter().collect::<Vec<_>>(),
+        )
+        .unwrap()
+    };
+    let old = open_at("read_as");
+    seed(
+        &old,
+        AuditAction::RiskAnalyze,
+        &[
+            r#"INSERT INTO rsk_doc_profile(document_id,input_revision,counters,exclusions,indexed)
+             VALUES ('doc_v8','revision-v8','{"a":1}','{}',1)"#,
+            "UPDATE rsk_state SET fingerprint='fingerprint-v8' WHERE key='project'",
+        ],
+        OTHER_PROJECT,
+    );
+    let rows = |db: &Db| {
+        db.read(|view| {
+            view.query_row(
+                "SELECT json_array(document_id,input_revision,counters,exclusions,indexed,
+                   (SELECT fingerprint FROM rsk_state WHERE key='project')) FROM rsk_doc_profile",
+                &[],
+                |row| row.get_text(0),
+            )
+        })
+        .unwrap()
+    };
+    let before = rows(&old);
+    let steps = migrations(&old).len();
+    drop(old);
+
+    let upgraded = open_at("risk_document_rules");
+    assert_eq!(
+        &migrations(&upgraded)[steps..],
+        &[("rsk".to_owned(), 8, 9, true)]
+    );
+    assert_eq!(rows(&upgraded), before);
+    assert_eq!(
+        upgraded
+            .read(|view| view.query_row(
+                "SELECT rules_fingerprint,project_rules_fingerprint FROM rsk_doc_profile JOIN rsk_state",
+                &[],
+                |row| Ok((row.get_opt_text(0)?, row.get_opt_text(1)?)),
+            ))
+            .unwrap(),
+        (None, None)
+    );
 }
 
 /// 旧版留下的三批：`remind` 有一条带出处（当时重新登记了）、一条不带；`append` 有一条重复；`append` 只有新增（种子里原有的）。

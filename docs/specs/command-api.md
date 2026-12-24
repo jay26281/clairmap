@@ -128,7 +128,7 @@ stdio v1 只公开注册表中显式声明了 MCP 工具名的命令。参数、
 | 模型配置与测试 | `llm.test_needed`、`llm.test_quick`、`llm.set_tier` 可带配置名 `params.config`。`llm.list_configs`、`llm.provide_key`、`llm.configure_self_hosted` 对应配置清单、安全输入、自托管设置。 |
 | 模型队列 | `llm.select_document` 建议单独选文档，`llm.rerun_task` 建议单独重跑任务。跳过解释有 `llm.block_configuration`、`llm.block_log`、`llm.block_structured_only`、`llm.block_rules_covered`、`llm.no_text`、`llm.block_limit`、`llm.no_rule_hits`、`llm.no_table_headers`。文档 ID 和任务仍从该任务结果取。 |
 | 图谱投影 | `graph.backfill` 首次回填，`graph.republish_stale` 继续发布或重抽过期资料，`graph.retry_projection` 重试，`graph.projection_updated` 发布结果，`graph.projection_failed` 查看失败资料。带 `params.project`（项目 ID），有发布结果时另带 `published`、`failed` 和可选 `pending`。 |
-| 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。 |
+| 抽取 | `extract.view_mentions`、`extract.view_status`、`extract.retry_failed`、`extract.continue`、`extract.retry_later`、`extract.diagnose`、`extract.upgrade`。`extract.reextract` 由 `pipeline status`、`pipeline run`、`finding run`、`finding list`、`finding export` 在 CLI 给出：第 18.3 节的 `reextract` 不为空时带同样的说明，参数为 `project`、`rules_changed`、`missing_model_terms`、`waiting_risk`，文本另写 `extract run --stale` 命令。模型词表读不出来时改用 `extract.model_dictionary_broken`，写明先升级或整层撤销，不写重抽命令。 |
 
 ## 5. 长任务（MCP-007）
 
@@ -285,9 +285,9 @@ $ clairmap project create --short-name 临澜科技
 
 | 编码 | 级别 | 条件 |
 |---|---|---|
-| `RULE_PACK_INVALID` | warning | 导入的规则包或词典在当前引擎下加载失败（引擎升级后不再接受，或导入后被改过），装配时已跳过，说明里带包 ID 或词典 ID 与问题代码；抽取照常进行，坏的包或词典不拖垮全部。词典的说明写“导入的词典 X 在当前引擎下加载失败”，修复建议：`clairmap dict list` 查看词典；修正后用 `clairmap dict import` 重新导入，不需要时用 `clairmap dict remove` 删除。有当前项目时连项目层的词典一并装配，全局层与项目层被跳过的词典都报，同一 ID 在两层都坏时只报一次 |
+| `RULE_PACK_INVALID` | warning | 导入的规则包或词典在当前引擎下加载失败（引擎升级后不再接受，或导入后被改过），装配时已跳过，说明里带包 ID 或词典 ID 与问题代码；抽取照常进行，坏的包或词典不拖垮全部。词典的说明写“导入的词典 X 在当前引擎下加载失败”，修复建议：`clairmap dict list` 查看词典；修正后用 `clairmap dict import` 重新导入，不需要时用 `clairmap dict remove` 删除。有当前项目时连项目层的词典一并装配，全局层与项目层被跳过的词典都报，同一 ID 在两层都坏时只报一次。生效的模型词表读不出来也用这个编码：手动抽取不会开始，修复建议是升级程序，或整层撤销后重新收集 |
 | `RULE_PACK_UNSIGNED` | info | 导入的规则包没有有效的官方签名（没签名，或签名验不过）。签名只说明来源，不影响使用；修复建议只是确认包的来源可靠 |
-| `EXTRACT_STALE` | warning | 有 N 份文档按旧规则集指纹抽取：规则包、启停或词典变了之后它们的结果可能过时。修复建议：`clairmap extract run --stale` |
+| `EXTRACT_STALE` | warning | 有 N 份文档按旧规则集指纹抽取：规则包、启停或词典变了之后它们的结果可能过时；其中有没用上模型词表的，两种原因分开计数。修复建议：`clairmap extract run --stale` |
 | `EXTRACT_META_NEWER` | error | 项目库里的 `canon_v` 或 `ontology_revision` 比本程序新（新版本写过的库被旧程序打开）：抽取拒绝运行，其余功能照常。修复建议：升级 clairmap 到支持它的版本，不要用旧版本继续写入 |
 | `YARA_ENGINE_UNAVAILABLE` | warning | 生效的规则集里有 YARA 规则，但做 YARA 分类的 worker 种类（`yara`）在沙箱里没有正常启动（切片 8，ADR-0039 D92）：文档不会被分类，抽取照常进行。试启动成功、平台不支持、找不到 worker 都不报。修复建议：重新安装或解压完整的产品包；仍然失败时把本次 doctor 的输出（`--json`）附在问题报告里 |
 
@@ -705,7 +705,7 @@ clairmap import D:\资料\临澜科技 --recursive --source "客户提供"
   - 一份都未受理时说明选项未起作用。若内容已在库而仍按其他读法，报告现状和改法。先未指定的 `.txt`、后交 `.tsv` 仍按文本读时，给出 `clairmap doc reparse <文档> --read-as table`。最早出处已按扩展名使用 CSV 或 TSV 的，说明其读法照旧。前代任务冲突的文件仍按正常导入状态归类，另说明“选择未记下”，列出资料或报告全批份数。写明等该文档当前解析结束后再执行回执里的完整命令。可逐份修改时，给出 `clairmap doc reparse <文档ID> --read-as <本次取值> --project <项目ID>`。原入口的文件名符合而已存出处不适用时，给出该文件的 `clairmap import <本次文件路径> --read-as <本次取值> --project <项目ID>`，按需带原 `--on-duplicate` 和控制接续解析的参数。汇总显示时在批次详情保留逐项命令。实际回执替换占位值，按现有路径展示及终端转义规则呈现。
   - `archive_txt_not_inherited` 计这批导入的压缩包及其嵌套压缩包中已登记的 `.txt` 成员出处，每条出处只数一次；从邮件等其他容器里展开出来的 `.txt` 成员同样没有继承，一并计入。说明这些成员没有继承本批指定，可逐份 `doc reparse --read-as table`。尚未完成展开时同时报告待处理的容器或等待条件，计数只覆盖已登记成员。
   - 回执从该批关联的解析结果读出 `first_column_only` 的文档数，并在已列条目里点明相应文档。对只在第一列有内容的资料提示“只有第一列有内容，口令、私钥可能认不出”，附 `clairmap doc reparse <文档> --read-as auto`。若按 `remind` 导入且此前没有可修改读法的出处，提示以本次文件名带 `--read-as auto` 重新导入。零字节文件和没有非空单元格的结果省略这项提示。截断或仅部分成功的结果，提示注明只针对已解析的部分。依据为已发布的代次摘要（storage.md 第 6.3.5 节）。
-  - 图谱放不下的表格当场说明。一份资料发布进图谱的上限是 2 万个内容块（表格一格算一块）和 2 万条提及，图谱与回执用同一个常量；关系另有一份 2 万条的上限，图谱试过才知道，之后照样写明。逐条、`doc reparse` 与 `doc show` 的 `over_limit` 有三个字段：`certain` 为真是已经算出超过，为假是还没读完或没抽取完、按文件大小或块数估的“可能”；`holds_others` 为真是这份资料以前发布过，写着同一口令等内容的别的资料，风险也会跟着停住。第一次就放不下的只影响它自己；`split`（可选）是拆表的办法：`cells` 是一份最多的格数，`columns` 与 `rows` 是这份表的列数和每份大约多少行以内。行数按内容块与提及里先到的上限算，扣掉表头，往下取两位有效数字；还没读完时只有 `cells`，拆了没用的（如关系太多）省略。摘要的 `over_limit`、`over_limit_possible`、`over_limit_holding` 是相应的资料数。说明附改回原来读法的命令。建议把已在库的文本改按表格读时，可能放不下的一并写明后果。
+  - 图谱放不下的表格当场说明。一份资料发布进图谱的上限是 2 万个内容块（表格一格算一块）和 2 万条提及，图谱与回执用同一个常量；关系另有一份 2 万条的上限，图谱试过才知道，之后照样写明。逐条、`doc reparse` 与 `doc show` 的 `over_limit` 有三个字段：`certain` 为真是已经算出超过，为假是还没读完或没抽取完、按文件大小或块数估的“可能”；`holds_others` 为真是这份资料以前发布过，写着同一口令等内容的别的资料，风险也会跟着停住。第一次就放不下的只影响它自己；`split`（可选）是拆表的办法：`cells` 是一份最多的格数（19,999，表格自己占一块），`columns` 与 `rows` 是这份表的列数和每份大约多少行以内。行数按最密的一段算：不论从哪一行起，连续这么多行加上每份都要带的表头，单元格与提及都放得下（提及留 5% 余量，拆开后认出的条数可能略有出入），再往下取两位有效数字；空单元格不占块，不能拿列数去除。列数只用来显示，取最多的行有的列数，个别特别宽的行不算；一份里有几张表、每张单独都放得下时只有 `cells`；一行就放不下的省略 `split`；还没读完时只有 `cells`；还没抽取完时行数或格数只按单元格算，没读完整或抽取被截断时只看得到读进来的部分，两种都标 `estimated` 为真，说明里写没读到的部分可能更密、到时可能要再少一些；拆了没用的（如关系太多）省略。摘要的 `over_limit`、`over_limit_possible`、`over_limit_holding` 是相应的资料数。说明附改回原来读法的命令。建议把已在库的文本改按表格读时，可能放不下的一并写明后果。
   - `batch show` 提供同一摘要与分页条目，批次汇总不受分页影响。`import` 不等待后台时给出批次 ID 供补查。导入审计在 begin 记录显式选择（若有），在 done 或中断的 failure 记录已登记、没有变化、冲突和不适用的计数，解析运行按实际完成另记计数。审计不记文件名、路径或单元格内容。
   - 本批指定 `table` 时，摘要另有可选的 `undo_command`：按原来的导入根与遍历、过滤选项写成的 `clairmap import … --read-as auto`，供整批撤回；路径含控制字符等不能照抄的、Windows 上含双引号（含弯的）、`$`、反引号或 `%` 而不能同时在 cmd 与 PowerShell 里原样传到的、名称不是合法文字的，以及已删除出处不再回显路径的、遮挡显示时，都不给，由 `undo_unavailable` 写固定原因（`path`、`hidden`）。命令带原来的 `--max-files`。逐条的 `command` 给不出时同样由 `command_unavailable` 写原因，另有 `not_eligible`：库里那份没有 `.txt` 或无扩展名的出处。
   - 汇总、`doc show` 与 `doc reparse` 的读法一节都带 `project`（项目 ID），文本输出里供照抄的命令一律带 `--project`。
@@ -1047,7 +1047,7 @@ clairmap log verify --json
 | 命令 | 副作用 | 位置参数与选项 | 输出类型 | 审计动作 |
 |---|---|---|---|---|
 | `extract run` | 写入 | `--all`、`--stale`、`--doc <文档>`、`--retry-failed`（至多给一个，都不给就是消费队列） | `cli.extract-run` | `extract`（长操作，begin、done 两条，写在项目链） |
-| `extract status` | 只读 | — | `cli.extract-status` | — |
+| `extract status` | 只读 | `--outdated-judgements` | `cli.extract-status` | — |
 | `mention list` | 缺省只读，`--reveal` 写审计 | `--doc <文档>`、`--entity-type <类型>`、`--rule <包/规则>`、`--flag example\|partial\|unbound`、`--include-retired`、`--limit`、`--cursor`、`--mask` 或 `--reveal` | `cli.mention-list` | 条件 `reveal` |
 | `mention show <提及>` | 缺省只读，`--reveal` 写审计 | 位置 `id`（必填），`--mask` 或 `--reveal` | `cli.mention-show-output` | 条件 `reveal` |
 | `rule list` | 只读 | `--pack <包 ID>`、`--rules` | `cli.rule-list` | — |
@@ -1082,10 +1082,10 @@ clairmap extract run --retry-failed
 - **范围**（四个选项互斥，给了两个以上是 `USAGE`）：都不给时只消费队列里已排着的抽取任务；`--doc <文档>` 为这一份文档排一个新代次（没有当前解析结果时不排）；`--all` 为全部有当前解析结果的文档排新代次；`--stale` 只为“上次抽取所用规则集指纹 ≠ 当前指纹”且仍有当前解析结果的文档排新代次；`--retry-failed` 先把 `failed` 的抽取任务改回 `queued`（尝试次数清零，代次不变）。排队发生在抽取长操作里（不像 `parse run --retry-failed` 那样另记一条重新入队的事件），每个写事务至多处理 1 万份文档。
 - **执行**：抽取在核心进程里跑，不起 worker（规则匹配是纯函数库 `clairmap-rules`）；`extract.threads` 个匹配线程各按页读 IR（每页至多 1,000 块或 8 MiB 文本）并匹配，协调线程按文档批量提交（一个写事务至多 64 份文档或 5 万行）。每份文档提交前核对“读到的解析代次仍是当前代次”与“任务仍归本次运行”，变了就放弃结果（新一代的解析提交时已经排了新任务）。同一项目同一时间只有一个抽取长操作（可以与解析的长操作并行）。
 - **失败与重试**：内部错误（读 IR 失败、写库失败、匹配线程里的引擎错误）按任务队列的规则重试一次，仍失败进 `failed`；超时（`extract.doc_timeout_secs`）整份不提交、记 `timeout`、不自动重试；候选数到了 `extract.max_mentions_per_doc` 的文档标截断、照常提交。一份坏文档只影响它自己（整批写不进去时逐份重试，坏的那份记 `failed`）。
-- **输出**（`cli.extract-run`）：`op_id`、`trigger`（`manual` / `auto`）、`documents`（本次认领的文档数）、`done`、`failed`、`timeout`、`truncated`、`mentions_new` / `mentions_updated` / `mentions_retired`、`suppressed`（被降噪压掉的候选数）、`tags_new` / `tags_retired`、可选的 `classify`（本次做了分类时才有：`documents`、`done`、`failed`、`skipped_size`、`engine_available`，见下）、`ruleset`（规则集指纹，64 位小写十六进制）、`canon_v`、`interrupted`（缺省省略）、`remaining`（队列里还排着的抽取任务数；分类阶段被中断时另加还排着的分类任务数）、可选的 `unavailable`。只有整数、字符串与枚举，不含任何匹配到的值。文本输出先一行“抽取完成（手动）：处理 N 个文档，成功 a，失败 b，超时 c，截断 d”，再是提及与标签的计数、规则集指纹（前 12 个字符）与 `canon_v`，有待办时各给一行；带了分类计数时另有一行“分类：扫描 N 个文档，成功 a，失败 b，超过大小上限跳过 c”（引擎不可用时写“分类：YARA 引擎不可用，没有扫描”）。
+- **输出**（`cli.extract-run`）：`op_id`、`trigger`（`manual` / `auto`）、`documents`（本次认领的文档数）、`done`、`failed`、`timeout`、`truncated`、`mentions_new` / `mentions_updated` / `mentions_retired`、`suppressed`（被降噪压掉的候选数）、可选的 `judgements_unjudged` 与 `judgements_unpublished`（只有旧版提示的判断、重抽后按未判断处理的命中数，和其中原先判真、因此暂不发布的放宽命中数；为 0 时省略，文本写“有 N 处命中退回未判断”并给出查看命令）、`tags_new` / `tags_retired`、可选的 `classify`（本次做了分类时才有：`documents`、`done`、`failed`、`skipped_size`、`engine_available`，见下）、`ruleset`（规则集指纹，64 位小写十六进制）、`canon_v`、`interrupted`（缺省省略）、`remaining`（队列里还排着的抽取任务数；分类阶段被中断时另加还排着的分类任务数）、可选的 `stale_reasons`（只在 `--stale` 时有：开始之前要重抽的资料按原因分开，字段同第 14.3 节）、可选的 `unavailable`。只有整数、字符串与枚举，不含任何匹配到的值。文本输出先一行“抽取完成（手动）：处理 N 个文档，成功 a，失败 b，超时 c，截断 d”，再是提及与标签的计数、规则集指纹（前 12 个字符）与 `canon_v`，有待办时各给一行；带了分类计数时另有一行“分类：扫描 N 个文档，成功 a，失败 b，超过大小上限跳过 c”（引擎不可用时写“分类：YARA 引擎不可用，没有扫描”）。
 - **分类**（切片 8，ADR-0039 D92）：抽取队列消费完之后、同一个抽取长操作结束之前，接着消费本项目的分类任务（`yara` 种类的 worker，每份文档一个进程）。摘要里 `classify` 在有启用的 YARA 规则、且命令层取得到沙箱环境时才有（队列里没有分类任务时各项为 0）：没有启用的 YARA 规则，或取不到沙箱环境时没有 `classify`。各项是：`documents`（本次认领的分类任务数）、`done`、`failed`、`skipped_size`（输入超过 `extract.yara_max_mb` 而不扫描的文档数）、`engine_available`（为假时没有文档被扫描）。分类失败不影响抽取的计数，抽取结果照常提交。排队、代次、跳过与失败的处理见 sandbox.md 第 12.9 节。
 - **抽取没有开始**：库由更新的程序写入（`meta_newer`）时命令**照常成功**（退出码 0），结果数据是一份占位（计数全 0、指纹是 64 个 `0`），`unavailable` 说明原因，下一步建议 `doctor`；文本输出写“抽取没有开始：…”，不写“抽取完成”。`doctor` 报 `EXTRACT_META_NEWER`。
-- **失败不带结果数据**（与 `parse run` 的“带数据的失败”不同）：本项目已有存活的抽取运行 `CONFLICT`（退出码 4）；抽取线程异常结束 `INTERNAL`（进行中的文档没有提交，任务已放回队列）；审计写入失败 `INTERNAL`；项目库被另一个进程长时间占用 `CONFLICT`（已完成的结果保留）；项目库完整性问题 `INTEGRITY`。被拒的运行在项目链记一条 `failure`（`error_class = op_conflict`），没有登记也没有开始。
+- **失败不带结果数据**（与 `parse run` 的“带数据的失败”不同）：本项目已有存活的抽取运行 `CONFLICT`（退出码 4）；抽取线程异常结束 `INTERNAL`（进行中的文档没有提交，任务已放回队列）；审计写入失败 `INTERNAL`；项目库被另一个进程长时间占用 `CONFLICT`（已完成的结果保留）；项目库完整性问题 `INTEGRITY`；生效的模型词表读不出来（损坏，或由更新的程序写入）也是 `INTEGRITY`，不按没有词表抽取，已有的结果保留（`llm run` 与 `llm queue-resume` 同样停下）。被拒的运行在项目链记一条 `failure`（`error_class = op_conflict`），没有登记也没有开始。
 - **中断**（切片 8b）：`extract run` 执行前装 Ctrl-C 处理（Windows 的 Ctrl-C 与 Ctrl-Break，Unix 的 `SIGINT` 与 `SIGTERM`；`clairmap_platform::interrupt`），标志经 `Engine::with_interrupt` 交给核心。第一次 Ctrl-C 只置标志：不再认领新任务，进行中的文档不提交，长操作以 `interrupted` 收尾，它名下仍是 `running` 的任务放回队列；结果照常输出（文本写“抽取被中断”，`--json` 的信封仍是 `ok`、`data.interrupted` 为真），**退出码 130**（由 `SIGTERM` 触发时 143，即 shell 的“128 加信号编号”；它不是错误码，第 3 节的表里没有），stderr 提示一次“再按一次 Ctrl-C 立即退出”（`--quiet` 也提示）。第二次立即以 130 结束进程，就是崩溃路径：下次打开项目库时启动恢复补记 `interrupted`，并把这次运行名下仍是 `running` 的抽取任务放回队列（storage.md 第 5.4 节）。关控制台窗口、注销、`SIGHUP` 不处理，同样走崩溃路径。解析之后自动接续的抽取不看标志：`import`、`note add`、`parse run`、`doc reparse` 的导入与解析还没有中断机制，CLI 不为它们装处理，Ctrl-C 直接结束进程。
 - **归档项目**：`DENIED`，全局链记 `denied`（同其他写项目数据的命令，第 10.6 节）。规则包的导入与启停写的是全局库，归档项目照常。
 - **进度**：阶段“正在抽取：已处理 A / 已知 B 个文档”，只有计数；stderr 是终端且没有 `--quiet` 时刷单行进度，开始时提示一次“抽取已开始。可以随时中断（Ctrl-C）：进行中的文档不提交，其余任务留在队列里，之后运行 clairmap extract run 接着抽取”。
@@ -1093,7 +1093,8 @@ clairmap extract run --retry-failed
 
 ### 14.3 `extract status` 与 `doc show` 的抽取一节
 
-- `extract status` 只读、不记事件。输出（`cli.extract-status`）：`tasks`（抽取与分类任务按状态的计数：`queued`、`running`、`done`、`failed`，没列出的为 0）、`failures`（`failed` 任务按最近一次原因的计数）、`mentions`（生效的提及按实体类型的计数，墓碑不算）、`flags`（`example`、`partial`、`unbound` 三个保留标记的提及数）、`tags`（文档标签按标签的文档数）、`documents_extracted`（至少抽取过一次、且有生效结果的文档数）、`documents_stale`（上次抽取所用指纹与当前指纹不同的文档数）、`ruleset`（当前指纹）、`canon_v` 与 `ontology_revision`（程序里的）、`db_canon_v` 与 `db_ontology_revision`（项目库 `sys_meta` 里记的；还没抽取过时省略；大于程序的值时抽取拒绝运行）、`yara_rules`（当前启用的 YARA 规则数）。`tasks` 与 `failures` 的计数是抽取任务与分类任务合计的（分不开）。装配时的错误不在这里：加载失败的词典或规则包只在 `doctor` 与 `rule list` / `dict list` 里看得到。文本输出：抽取队列一行、提及按类型一行、已抽取与按旧规则集的文档数、规则集指纹（前 30 个字符）与两个版本号；`documents_stale` 大于 0 时附 `extract run --stale` 的提醒。
+- `extract status` 只读、不记事件。输出（`cli.extract-status`）：`tasks`（抽取与分类任务按状态的计数：`queued`、`running`、`done`、`failed`，没列出的为 0）、`failures`（`failed` 任务按最近一次原因的计数）、`mentions`（生效的提及按实体类型的计数，墓碑不算）、`flags`（`example`、`partial`、`unbound` 三个保留标记的提及数）、`tags`（文档标签按标签的文档数）、`documents_extracted`（至少抽取过一次、且有生效结果的文档数）、`documents_stale`（上次抽取所用指纹与当前指纹不同的文档数）、可选的 `stale_reasons`（`documents_stale` 按原因分开：`rules_changed` 是抽取之后规则、词典或模型词表变过的，`missing_model_terms` 是规则没变、只是抽取时没用上模型词表的；没有要重抽的资料，或项目没有生效的模型词表时省略）、`ruleset`（当前指纹，带模型词表，不看有没有可用的模型）、`canon_v` 与 `ontology_revision`（程序里的）、`db_canon_v` 与 `db_ontology_revision`（项目库 `sys_meta` 里记的；还没抽取过时省略；大于程序的值时抽取拒绝运行）、`yara_rules`（当前启用的 YARA 规则数）、`outdated_judgements`（可选，没有时省略：旧版提示做的 `hit_judge` 判断要重跑。`documents` 只看判断缓存与抽取状态得出，命中已经不在的资料也算在内，所以是上限；现在没法重判的不算进去，也不给重抽命令，在 `blocked` 里按原因计数：`project_archived` 项目已归档，`no_model` 按 `llm run` 的选法选不出能做判断的模型（没配、只有在线服务、档位没测或不够），`not_parsed` 没有解析结果或最近一次解析的结论是不支持，`extract_failed` 最近一次抽取失败（例如超时），`extract_incomplete` 按当前规则抽取仍被截断或有丢弃，`relaxed_incomplete` 放宽扫描做不完，`hits_unchecked` 命中太多或有命中在正文里找不到，`cache_unreadable` 这份的判断记录损坏；`command` 是查看逐份清单的命令，见下一条。用时随判断缓存的条目总数增加，新旧判断都算）。`tasks` 与 `failures` 的计数是抽取任务与分类任务合计的（分不开）。装配时的错误不在这里：加载失败的词典或规则包只在 `doctor` 与 `rule list` / `dict list` 里看得到。文本输出：抽取队列一行、提及按类型一行、已抽取与按旧规则集的文档数、规则集指纹（前 30 个字符）与两个版本号；`documents_stale` 大于 0 时附 `extract run --stale` 的提醒，有 `stale_reasons` 时分两种原因写；有旧版提示做的模型判断时，写“至多 N 份”要重跑，另一句写几份现在没法重判与原因，再给查看逐份清单的命令。模型词表读不出来时以 `INTEGRITY` 失败。
+- `extract status --outdated-judgements` 另给 `outdated_judgement_list`，没有要处理的资料时各项都是空的，文本写“没有旧版判断要重跑”。它要读正文块逐处核对，比不带时慢。按资料 ID 的顺序核对，命中已经不在的跳过，凑满 20 份或查完为止：`complete` 表示已查完；`documents` 是要重跑的份数，查完时准确，没查完时是含未核对资料的上限（文本写“至多”）；`hits`（只有旧判断的命中数）、`unjudged`（重抽后已退回未判断的条数）、`unpublished`（其中原先判真、因此暂不发布的放宽命中数）只合计列出的资料（文本写“以下 N 份合计”），`items` 逐份给同样三个数、`document_id`、`needs_extract` 与按顺序运行的 `commands`。旧判断还在起作用、抽取过期或留有用不上的旧记录的，先 `extract run --doc` 再 `llm run --document … --task hit_judge`；已经重抽过的只给后一条。做完一批再看，列下一批；要重跑的不止一份、也没有现在没法重判的资料时，`batch_commands` 另给整个项目一起做的两条：`extract run --all`、`llm run --all --task hit_judge`（没判断过的资料也会送去判断）。有没法重判的资料时不给：整批重抽也会碰到它们，收回靠旧判断发布的提及，再判断补不回来，文本写明要逐份做。`leftover_documents` 与 `leftovers`（前 20 份，各给 `document_id` 与 `command`）是核对过的资料里，旧记录对应的命中都已不在的：不用重判，重抽一次就不再提示。`blocked_documents` 与 `blocked`（前 20 份，各给 `document_id` 与 `reason`）是现在没法重判的，不算进 `documents`，不给命令。放宽扫描做不完、但普通命中还能重判的，先列在 `items` 里，判完才归到 `blocked`。同一处有了新判断，旧记录就删掉。重抽在写入新结果的同一事务里核对旧记录：和当前命中（普通命中与放宽候选）都对不上的留着但不再提示，以后命中回来（例如重新启用规则），那次重抽会恢复提示；抽取或放宽扫描没做完时标成现在没法重判。每份资料的判断缓存至多保留最近 4096 条，被挤掉的旧判断不计入。
 - `doc show` 的输出多一节 `extraction`（`cli.doc-detail` 的可选字段；文档从没排过抽取任务、也没有抽取状态时省略）：`state`（最近一次抽取任务的状态，入过队而尚无尝试记录时文本写“已入队，尚无结果”）、`ruleset`（最近一次抽取所用的指纹）、`mentions`、`flags`、`tags`、`truncated`、`suppressed`、`classified`（是否已做过分类；因大小跳过的算做过）。文档的 `yara` 标签在 `tags` 里，与其他来源的标签混在一起。文本输出是“抽取：<状态>”加规则集指纹（前 12 个字符）、按类型的提及数、保留标记、标签各一行。`--content` 的内容仍是解析结果：提及不改动块文本，内容按第 12.5 节的正文遮挡规则展示。
 
 ### 14.4 `mention list` 与 `mention show`
@@ -1297,7 +1298,7 @@ clairmap relation list --entity ent_0123456789abcdef0123456789abcdef
 
 没有任何提及的新库或升级库直接是已发布空图（`current`），未知 ID 返回 `NOT_FOUND`。存在尚未投影的提及才报告 `backfill_required`，此时列表和总览交付覆盖状态，未知详情和无法确认起点的邻域按第 15.3 节仅返回投影状态。使用者显式运行 `clairmap extract run --all`；界面应提供“回填实体与关系”入口，复用同一命令与进度，实作由界面线负责。读取不装配规则集，改核对发布写路径保存的指纹证明与当前规则配置版本。旧版图无证明时先显示待更新；运行普通 `extract run` 即可校验并补记证明，不必重抽取相同输入。浏览列表和详情不启动长任务；新文档正常抽取后自动更新。手工 `extract run` 即使无抽取待办也可续消费图待办，按 D155 区分抽取完成和投影完成。CLI 另报发布、失败、待办计数；当规则换版使待办总量未知时，不显示为零。`extract run --stale` 重抽旧指纹文档；规则版本尚混合时不报全库 `current`。
 
-规则换版期间，浏览继续展示仍有可核对资料和解析代次的上次完整发布，覆盖状态为 `pending`，并附 `graph.previous_rules` 提示。新一轮规则抽取提交后，在图谱发布前保留上一版图中仍有活资料支撑的条目，已改动的证据位置标为不可用。问答和原文定位只核对当前发布。
+规则换版期间，浏览继续展示仍有可核对资料和解析代次的上次完整发布，覆盖状态为 `pending`，并附 `graph.previous_rules` 提示。新一轮规则抽取提交后，在图谱发布前保留上一版图中仍有活资料支撑的条目，已改动的证据位置标为不可用。跨文件关系按两端资料各自的上次完整发布计算，只重抽了一端也照样保留，编号与人工决定不变；资料真正删除、转为历史或重新解析时照常撤下。问答和原文定位只核对当前发布。
 
 投影状态的 `pending` 计尚待处理的资料，`failed` 另计失败资料。回填扫描完成、没有可消费的待办且有失败资料时，状态为 `failed`，`pending` 为 0。查询继续交付可核对的图谱，覆盖仍不完整。用 `pipeline failures --segment graph` 查看原因，用 `pipeline retry --segment graph` 登记重试。
 
@@ -1470,7 +1471,7 @@ clairmap search filter --source "测试资料" --imported-from 2026-12-01T00:00:
 | 索引 | `index` | 索引目标 | 当前 epoch 的索引目标，含初扫与格式不兼容时的重建 |
 | 模型 | `llm` | 模型任务 | 模型队列；只在第 18.4 节的条件满足时推进 |
 
-段的顺序就是上表的顺序。下游只消费上游已提交的结果。归档项目只推进索引段，其余段为 `disabled`。风险段等待 `backfill_required`（升级后的首次风险分析）或 `rules_changed`（风险规则集指纹变了）时，由 `finding run --all`、`finding run --stale` 或界面的“开始”启动（第 19.5 节）。等待 `upstream_publication` 时，等相关资料发布或退役后由流水线继续。风险段的失败代码为 `input_unreadable`、`integrity`、`internal`、`relation_limit`（证据的平行关系超过读取上限）。
+段的顺序就是上表的顺序。下游只消费上游已提交的结果。归档项目只推进索引段，其余段为 `disabled`。风险段等待 `backfill_required`（升级后的首次风险分析）或 `rules_changed`（风险规则集指纹变了）时，由 `finding run --all` 或界面的按钮启动（第 19.5 节）。等待 `upstream_publication` 时，等相关资料发布或退役后由流水线继续。风险段的失败代码为 `input_unreadable`、`integrity`、`internal`、`relation_limit`（证据的平行关系超过读取上限）。
 
 ### 18.2 命令
 
@@ -1500,11 +1501,14 @@ clairmap pipeline retry --segment parse --all
 - **`cli.pipeline-status`**：整体的 `caught_up`（各段都没有可做的待办），以及每一段的：`segment`、`unit`、`total`、`done`、`running`、`pending`、`failed` 与按原因代码的 `failed_by_reason`、按条件的 `waiting`、可选的 `rate_per_min` 与 `eta_secs`、`state`。
   - `total` 是本段当前范围内的目标数（完成、进行中、待办、失败、等待之和），推进过程中随上游产出只增不减；`done` 只计当前代已完成的。
   - `waiting` 的条件包括 `awaiting_password`（等口令）、`held`（暂缓的长树）、`sandbox_unavailable`、`llm_disabled`（自动模型分析未开启）、`llm_unavailable`（没有可用的缺省配置，或类别为 `online`）、`llm_untested`（配置未通过 `llm test`）、`llm_paused`（模型队列已暂停）、`backfill_required`（升级后需要回填，D155，用户启动）、`rules_changed`（规则已变待重抽，用户启动）。等待的项不计入失败。
-  - `unpublished`（可选）：图谱没能更新、风险停在上一次的资料。用户指定按表格读的都算，其余只算以前发布过、会连累别人的。`total` 是份数，`tables` 是其中指定按表格读的，`waiting_risk` 是与它们登记过相同风险输入（同一口令、账号等）或已经在等它们发布、风险也跟着停住的别的资料数，`documents` 至多列 20 份（`document_id`、`file_name`、`reason`，能改回来的带完整命令 `command`，拆开就放得下的带 `split`，同第 12.2 节；不是指定读法造成的不给命令，只说明可能是新加的词典或规则让提及变多）。`tables` 不为 0 时 `caught_up` 为假，图谱段与风险段没有别的活时是 `waiting`，不写已追平。`pipeline run`、`finding run` 与发现的 `coverage` 带同样的字段；此时 `finding run` 的 `caught_up` 为假，`coverage` 的风险状态不报 `current`。
-  - 抽取段的 `rules_changed.count` 统计已抽取、仍使用旧规则且尚待用户启动重抽的资料，包含零命中资料。每份资料只计入一个状态。
+  - `unpublished`（可选）：图谱没能更新、风险停在上一次的资料。用户指定按表格读而图谱放不下的都算（大到读不完整、抽取被截断的也按放不下报，`reason` 写 `budget_exceeded`），其余（包括别的失败）只算以前发布过、会连累别人的。`total` 是份数，`tables` 是其中指定按表格读而放不下的，`reprocessing`（可选）是其中解析或抽取任务还没做完的（不算进 `tables`，说明写“正在重新处理”，不写上一次的原因），`waiting_risk` 是与它们登记过相同风险输入（同一口令、账号等）或已经在等它们发布、风险也跟着停住的别的资料数，`documents` 至多列 20 份（`document_id`、`file_name`、`reason`，能改回来的带完整命令 `command`，每份拆多少行不在这里算，文本里指向 `doc show`，见第 12.2 节的 `over_limit.split`；不是指定读法造成的不给命令，只说明可能是新加的词典或规则让提及变多；原因不是 `budget_exceeded` 的指向 `pipeline failures`）。`import` 的回执在遮挡时省略 `file_name`。`tables` 或 `reprocessing` 不为 0 时 `caught_up` 为假，图谱段与风险段没有别的活时是 `waiting`，不写已追平。`pipeline run`、`finding run` 与发现的 `coverage` 带同样的字段；此时 `finding run` 的 `caught_up` 为假，`coverage` 的风险状态不报 `current`。
+  - 抽取段的 `rules_changed.count` 统计已抽取、仍使用旧规则且尚待用户启动重抽的资料，包含零命中资料。每份资料只计入一个状态。风险段的 `rules_changed.count` 是要随全部重算再算一遍的资料数，包含没有发现的资料；计数为 0 时要重算的都已有待办，由流水线继续，不必再启动。等上游和失败的不计入，各自另报。
+  - 图谱段的 `rules_changed` 是抽取以后规则变了、没有可发布结果的资料数，等用户启动重抽。`upstream_publication` 是在等抽取或其他资料发布的资料数。
+  - 项目有模型词表时，抽取时用上词表与没用上的结果都有效，照常发布、照常报风险。没用上的不算等待，只计入下面的 `reextract`。词条变了、撤销了，或规则变过，旧结果才算 `rules_changed`。
+  - `reextract`（可选）：规则或模型词表在抽取之后变过、或没用上模型词表时，说明重抽可以改善什么。`rules_changed` 与抽取段的同名等待条件相同；`missing_model_terms` 是只差没用上词表的资料数，与 `extract status` 相同；`changed` 列出那些资料抽取以后变过的词典、规则包与规则（`id`，模型词表另有 `name`），程序自带的规则随升级变化时可省略，说明文字最多写前 3 个名称，再写“等 N 项”；`waiting_risk` 是风险在等这些资料重抽的资料数，图谱还有待办或失败时为 0；`dictionary_unreadable` 只在模型词表读不出来时为 `true`，这时重抽一定失败，说明改写先升级或整层撤销。没有可改善的时省略。换版以后规则证明还没补齐时，规则变过的照样写出；只差没用上词表的，跑一次 `pipeline run` 补齐证明后再写。没有模型词表的项目只会有 `rules_changed`。`pipeline run` 的结果带同一字段。CLI 另给提示 `extract.reextract`（第 4 节）；重抽做完后不再出现。
   - `rate_per_min` 与 `eta_secs` 按本进程最近 5 分钟的完成数估算；没有样本（新开的进程、刚开始）时省略，不猜。模型段可用 LLM-009 已有的测速估算。
   - `state`：`running`（本进程或别的进程正在推进这一段）、`waiting_lock`（这一段的锁被别的进程占着，本进程没在推进）、`waiting`（只剩等待条件）、`queued`（有可做的待办且当前没有推进者）、`idle`（已追平）、`disabled`（归档只读，或模型段不适用）。界面的会话暂停由界面维护。模型队列的持久暂停用 `llm_paused` 表示。
-  - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending: true`。后台调度也用它识别可自动推进的工作，抽取任务数可以同时为零。 图谱段以 `xref_pending` 给待重算的锚点桶数，以 `xref_skipped` 分原因计数；旧项目补齐跨文件摘要时同时给 `xref_backfill: true` 和 `summary_pending: true`。只变更跨文件评分时，等待条件是 `rules_changed`，已有关系按旧规则显示；可用 `extract run --stale` 同意重算桶。
+  - `pipeline status` 与 `pipeline failures` 都只访问已有项目，尚未初始化时报告错误，目录保持原样。查询不触发补建、迁移或抽取。计数取自各模块的索引或维护着的计数，10 万份资料时热库上一次调用不超过 200 毫秒（NFR-002 的基准里定值）。旧项目的导航摘要尚未补齐时，抽取段另报 `summary_pending: true`。后台调度也用它识别可自动推进的工作，抽取任务数可以同时为零。 图谱段以 `xref_pending` 给待重算的锚点桶数，以 `xref_skipped` 分原因计数；旧项目补齐跨文件摘要，或旧版程序重算过关系要再算一次时，同时给 `xref_backfill: true` 和 `summary_pending: true`。只变更跨文件评分时，等待条件是 `rules_changed`，已有关系按旧规则显示；可用 `extract run --stale` 同意重算桶。
 - **失败的记法**：每一段的失败项记“原因代码 + 固定措辞的中文说明”。原因代码是各段稳定的枚举（解析、抽取、模型沿用已有的失败原因与 `error_class`，图谱沿用 `grf_doc_projection.reason`，索引新增，至少区分 `source_unavailable`、`ir_unreadable`、`target_too_large`、`integrity`、`internal`）；说明由核心按代码取自固定文案表，不拼接资料内容、文件名、路径或底层错误文本（SEC-006、LOG-004）。数据库忙、锁等待不是失败，项留在待办里。
 - **`cli.pipeline-failures`**：`items` 与可选 `next_cursor`。每项：`document_id`、首次出处的 `file_name`（可选，`x-untrusted`）、`segment`、`reason`（代码）、`reason_text`（固定说明）、`last_attempt_at`、`attempts`、`retryable`；模型段另带 `job_id`，索引段另带通道。旧记录没有尝试时间或次数时省略对应字段。按最近一次尝试从新到旧，游标绑定项目与段。文本输出每行“文件名（经 `safe_display`）· 原因说明”，末尾建议 `clairmap pipeline retry --segment <段> --all`。
 
@@ -1564,8 +1568,8 @@ clairmap finding show fnd_0123456789abcdef0123456789abcdef
 clairmap finding decide fnd_0123456789abcdef0123456789abcdef --as fixed --reason rotated
 # 导出发现清单（含原值）
 clairmap finding export --out findings.csv
-# 风险规则更新之后，按新规则重算
-clairmap finding run --stale
+# 风险规则更新之后，按新规则全部重算
+clairmap finding run --all
 ```
 
 - 命令组 `finding` 在核心 `commands/mod.rs` 的 `MODULES` 里登记一行。`finding list`、`finding show` 进简要帮助的“常用命令”，其余只在完整帮助里。
@@ -1575,7 +1579,7 @@ clairmap finding run --stale
 ### 19.2 读命令
 
 - **`cli.finding-list`**：`items` 与可选 `next_cursor`、`coverage`。每项：`id`（规范发现 ID）、`type`、`subkind`、`title`（固定模板，只含计数）、`severity`、`score`、`confidence`、`band`、`state`、可选 `disposition`（处置与原因代码）、`subject`（锚点种类，实体时带实体 ID、类型与原值标签，资料时带文档 ID 与首次出处的文件名）、`evidence_count`、`document_count`、`impact_count`、`first_seen`、`last_seen`、`model_only`、`example_only`（布尔，缺省假；为真表示只有示例值支撑，严重度带降级因子 `example_value`，D190）、`stale`、可选 `new_evidence_since_decision`。缺省不含 `gone`；排序缺省按严重度、评分、ID 倒序。
-- **`coverage`**：图谱的投影状态（`current`、`pending`、`backfill_required`、`failed`，同第 15.3 节）、风险段的状态（`current`、`pending`、`backfill_required`、`rules_changed`）、当前可推进的资料数 `pending_documents`、按旧规则计算的发现数。等待上游发布时另报 `waiting_upstream`，口径与风险段的 `upstream_publication` 相同。没有追平时列表照常返回已算出的发现，不声称完整；界面据此提示。
+- **`coverage`**：图谱的投影状态（`current`、`pending`、`backfill_required`、`failed`，同第 15.3 节）、风险段的状态（`current`、`pending`、`backfill_required`、`rules_changed`）、当前可推进的资料数 `pending_documents`、按旧规则计算的发现数。等待上游发布时另报 `waiting_upstream`，口径与风险段的 `upstream_publication` 相同。旧结果还没按现在的风险规则重算完时另报 `rules_changed`，其中 `recalculating` 为真表示要重算的都已有待办，不必再启动，`documents` 是还没有待办、要用户启动重算的资料数，与风险段的 `rules_changed.count` 相同；它不受 `pending` 影响。分析失败、等重试的待办数另报 `failed`。两个字段没有这种情况时都省略；归档项目不能重算也不能重试，两个字段都不给。没用上模型词表不影响 `coverage`，CLI 另给提示 `extract.reextract`（第 4 节），`finding run`、`finding export` 相同。没有追平时列表照常返回已算出的发现，不声称完整；界面据此提示。
 - **游标**按排序键加 ID 的位置续读，用项目 ID 密钥作 HMAC 认证，绑定项目、命令与筛选，**不绑定代次**：后台在推进时翻页不报 `CONFLICT`，页与页之间可能因为新的计算出现少量重复或遗漏；要一致的快照用 `finding export`。分页缺省 50、上限 1000。
 - **`cli.finding-stats`**：按类型、严重度、档位、显示状态的计数；按原因的排除计数（findings.md 第 5.0 节）；`coverage`。全部取自风险模块维护的计数，不扫描证据。
 - **`cli.finding-show`**：`finding`（列表项的全部字段，加上严重度的基础值与调整因子、置信度的先验与主要信号、评分的因子与来源、处置建议、风险规则集指纹）；`impact`（规范实体 ID、类型、标签、角色、是否客户资产，非客户资产单列）；`evidence` 一页（角色、引用种类、文档 ID、可用时的块 ID 与区间、隐藏原因与块种类、来源、档位、首次出现、`retired` / `unavailable`；不复制原文窗口，跳转原文用 `doc locate`）；`decisions`（处置历史：操作 ID、处置、原因代码、备注、到期日、客户端与时间）；`related`（同一主体的其他发现）；可选 `requested_id`（请求的是被合并的基础发现 ID 时）与 `next_cursor`。
@@ -1611,9 +1615,9 @@ clairmap finding run --stale
 
 - 无模式选项时推进增量待办；首次回填和风险规则变更仍由用户显式启动。
 - `--all`：按全部资料重算（升级后的首次风险分析、诊断）；`--stale`：只重算按旧风险规则集指纹算出的发现（findings.md 第 7.4 节）；`--retry-failed`：重排风险段失败的资料。三者都只登记待办并在本次调用里推进风险段，直到追平或预算用完；没做完的由界面后台或 `pipeline run` 接着做。
-- 回填与规则变更后的重算不会自动开始：`pipeline status` 的风险段报等待条件 `backfill_required`、`rules_changed`，用户用这条命令或界面的“开始”按钮启动（D155）。
+- 回填与规则变更后的重算不会自动开始：`pipeline status` 的风险段报等待条件 `backfill_required`、`rules_changed`，用户用这条命令或界面的按钮启动（D155）。两种都用 `--all`：`--stale` 只重算还在的旧发现，够不着已消失的发现和没有发现的资料，做完后 `rules_changed` 仍在。能算的资料都按现在的规则算过，`rules_changed` 就消失，经重抽或普通增量算到的也算；中途停下（中断、预算用完、让行）时仍在；等上游的几份由 `waiting_upstream` 报告，失败的几份由失败数报告，发布或用 `--retry-failed` 重试以后按同一版规则算，不必再跑 `--all`。
 - Ctrl+C、预算、让行与第 18.5 节相同；被中断时退出码 130，结果的 `interrupted` 为真。
-- 输出 `cli.finding-run`：处理的资料数、新增 / 变化 / 消失的发现数、当前可推进的资料数 `pending`、失败数、是否追平。等待上游发布时另报 `waiting_upstream`，此时 `caught_up` 为假。
+- 输出 `cli.finding-run`：处理的资料数、新增 / 变化 / 消失的发现数、当前可推进的资料数 `pending`、失败数、是否追平。等待上游发布时另报 `waiting_upstream`，旧结果还没按现在的规则重算完时另报 `rules_changed`（与 `coverage` 同一结构），这两种情况下 `caught_up` 为假。
 - 审计 `risk_analyze`：项目链长操作，begin / done 各一条，`detail = {mode, documents, findings_new, findings_changed, findings_gone, pending}`，失败只记固定 `error_class`；没有待办时不开长操作、不记审计。归档项目 `DENIED`。
 
 ### 19.6 MCP
