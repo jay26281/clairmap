@@ -2,7 +2,8 @@
 //!
 //! 随机组合：登记、自动认出、模型认出、合并、拆分、别名，一到三份资料，逐份做、整批做、排着做、改读法、识别开关，
 //! 看名单与确认之间又登记、又注销。命令都走真的，只有沙箱里的解析由夹具代做。
-//! `CLAIRMAP_FORECAST_GROUPS` 改组数，`CLAIRMAP_FORECAST_SEED` 改起始编号；缺省只跑很短的一段。
+//! `CLAIRMAP_FORECAST_GROUPS` 改组数，`CLAIRMAP_FORECAST_SEED` 改起始编号；缺省只跑很短的一段
+//! （调试构建一组约半分钟）；撞出过的情形另有固定的测试，改了预告的算法要另跑长的。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -677,7 +678,7 @@ impl World {
             self.tally.saw("注销前列出会失效的");
         }
         let _ = writeln!(self.story, "注销资料{n} 列出 {told:?}");
-        if self.attempt("doc.delete", shown.params).is_some() {
+        if self.attempt("doc.delete", agreed(shown)).is_some() {
             self.said
                 .extend(told.into_iter().map(|id| (id, Said::Will)));
             self.docs[n].deleted = true;
@@ -896,7 +897,7 @@ fn setting(name: &str, default: u64) -> u64 {
 #[test]
 fn ext_010_nte_003_whoever_is_lost_was_listed_before() {
     let began = std::time::Instant::now();
-    let groups = setting("CLAIRMAP_FORECAST_GROUPS", 24);
+    let groups = setting("CLAIRMAP_FORECAST_GROUPS", 4);
     let first = setting("CLAIRMAP_FORECAST_SEED", 1);
     let workers = setting("CLAIRMAP_FORECAST_THREADS", 2);
     let mut total = Tally::default();
@@ -1180,6 +1181,13 @@ fn ext_010_a_registration_whose_place_changed_its_text_still_tells_how_to_recove
     }
 }
 
+/// 看过确认内容以后照做的参数。
+fn agreed(shown: crate::commands::Confirmation) -> Value {
+    let mut params = shown.params;
+    params["yes"] = true.into();
+    params
+}
+
 /// 几份资料各写一处同一个人，都登记并合成一个；返回合成后的编号与各处提及。
 fn one_on_each(documents: usize) -> (World, String, Vec<String>) {
     let mut world = World::empty(Rng(1), EntityType::Person);
@@ -1278,7 +1286,7 @@ fn ext_010_nte_003_deleting_the_last_other_document_names_who_will_be_lost() {
         after.text
     );
     // 没看过这一段的确认不算数。
-    let stale = world.engine.run_command("doc.delete", before.params);
+    let stale = world.engine.run_command("doc.delete", agreed(before));
     assert_eq!(stale.err().map(|e| e.code), Some(ErrorCode::Conflict));
-    ok(&world.engine, "doc.delete", after.params);
+    ok(&world.engine, "doc.delete", agreed(after));
 }
