@@ -84,6 +84,17 @@ pub(in super::super) fn rows(
     ], row_data)
 }
 
+/// 未退役的整组候选与“有没有判断”，按提及 ID 排。
+pub(in super::super) fn current(
+    view: &Query<'_>,
+    doc: &str,
+    limit: u32,
+) -> Result<Vec<(RowData, bool)>, SqlError> {
+    view.query_all("SELECT mention_id, block_id, span_start, span_end, entity_type, level, payload, judgement <> 'pending' FROM ext_relaxed_candidate WHERE document_id = ?1 AND deleted = 0 ORDER BY mention_id LIMIT ?2", &[
+        doc.into(), limit.into()
+    ], |row| Ok((row_data(row)?, row.get_i64(7)? != 0)))
+}
+
 /// 判假历史与当前快照分开。按任务 ID、提及 ID 组合做稳定键集分页。
 pub(in super::super) fn false_history(
     view: &Query<'_>,

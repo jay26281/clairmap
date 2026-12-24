@@ -4,6 +4,11 @@
   "additionalProperties": false,
   "description": "`extract status` 的参数（D99 第 1 点）。只读。",
   "properties": {
+    "outdated_judgements": {
+      "default": false,
+      "description": "逐份核对旧版提示做的模型判断，列出要重跑的资料与命令。要读正文块，比缺省的查询慢。",
+      "type": "boolean"
+    },
     "project": {
       "default": null,
       "description": "命令级项目覆盖；缺省为当前项目。",

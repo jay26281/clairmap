@@ -402,6 +402,18 @@
           "description": "被 Ctrl-C 中止：进行中的文档结果丢弃、不提交。",
           "type": "boolean"
         },
+        "judgements_unjudged": {
+          "description": "只有旧版判断、重抽后按未判断处理的命中数；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "judgements_unpublished": {
+          "description": "其中原先判真、因此暂不发布的放宽命中数；没有时省略。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "mentions_new": {
           "description": "新增的提及数。",
           "format": "uint64",

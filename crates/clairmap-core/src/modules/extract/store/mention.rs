@@ -725,9 +725,12 @@ pub(crate) fn rule_hit_counts(
     ).map(|rows| rows.into_iter().collect())
 }
 
+/// [`rule_hit_rows`] 一次至多取的行数。
+pub(crate) const RULE_HIT_LIMIT: usize = 20_000;
+
 pub(crate) fn rule_hit_rows(view: &Query<'_>, doc: &str) -> Result<Vec<StoredMention>, SqlError> {
     view.query_all(
-        &format!("SELECT {MENTION_COLUMNS} FROM ext_mention WHERE document_id = ?1 AND deleted = 0 AND extractor_id = ?2 AND rule IS NOT NULL AND example = 0 AND partial = 0 ORDER BY rule, block_id, span_start, mention_id LIMIT 20000"),
+        &format!("SELECT {MENTION_COLUMNS} FROM ext_mention WHERE document_id = ?1 AND deleted = 0 AND extractor_id = ?2 AND rule IS NOT NULL AND example = 0 AND partial = 0 ORDER BY rule, block_id, span_start, mention_id LIMIT {RULE_HIT_LIMIT}"),
         &[Param::from(doc), Param::from(clairmap_rules::ENGINE_ID)], mention_from_row,
     )
 }

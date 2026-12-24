@@ -184,6 +184,18 @@ pub(crate) fn state_of(view: &Query<'_>, document_id: &str) -> Result<Option<Sta
     )
 }
 
+/// 抽取过的文档，各附“结果有没有截断或丢弃”。一次查完，给要看很多份文档的调用方用。
+pub(crate) fn extracted_documents(
+    view: &Query<'_>,
+) -> Result<std::collections::HashMap<String, bool>, SqlError> {
+    let rows = view.query_all(
+        "SELECT document_id, truncated <> 0 OR dropped > 0 FROM ext_doc_state WHERE task_id <> ''",
+        &[],
+        |row| Ok((row.get_text(0)?, row.get_i64(1)? != 0)),
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
 /// 一份文档最近一次分类的结果（写进 `ext_doc_state` 的分类四列；ADR-0039 D92 第 4 点）。
 pub(crate) struct Classification<'a> {
     pub(crate) document_id: &'a str,

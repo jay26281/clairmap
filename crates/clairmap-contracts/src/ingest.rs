@@ -1139,7 +1139,7 @@ pub struct DocumentProvenance {
     pub page: PageInfo,
 }
 
-fn is_zero(value: &u64) -> bool {
+pub(crate) fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 

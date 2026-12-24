@@ -184,7 +184,7 @@ fn check_extraction(global: &ReadOnlyDb, project: &ReadOnlyDb, out: &mut Vec<Doc
                 if broken {
                     // 词表读不出来时过期份数没有意义，只核对库的版本。
                     let options = extract::RulesetOptions::default();
-                    extract::status_configured(project_query, global_query, options)
+                    extract::status_configured(project_query, global_query, options, false)
                 } else {
                     extract::status(project_query, global_query)
                 }

@@ -298,20 +298,31 @@ pub(crate) fn context_probe() -> Template {
     }
 }
 
+/// 类型本身是哈希：这时“密文、哈希”不是误报的理由。
+pub(crate) fn is_hash(kind: EntityType) -> bool {
+    matches!(kind, EntityType::PasswordHash | EntityType::FileHash)
+}
+
+/// 命中判断的模板。`hash` 为真时，误报说明里不列密文与哈希；两种写法同一个修订。
+pub(crate) fn hit_judge(hash: bool) -> Template {
+    let digest = if hash { "" } else { "密文、哈希、" };
+    Template {
+        task: LlmTask::HitJudge,
+        variant: "",
+        revision: super::HIT_JUDGE_TEMPLATE_REVISION,
+        system: format!(
+            "给你同一组规则命中的几条样例：原值、所在的键名或列名、前后一小段原文。判断这组命中是不是真的属于给出的类型（例如真实的口令或账号，而不是示例值、占位符、{digest}测试数据或文档里的说明文字）。证据明确且都符合才返回 t，证据明确且明显是误报才返回 f，混合、缺少足够证据或不能确定一律返回 u。不要复述资料，不要给出值。只返回 JSON 对象 {{\"j\": \"t\"}}、{{\"j\": \"f\"}} 或 {{\"j\": \"u\"}}。{DATA_RULE}"
+        ),
+        schema: json!({"type":"object", "required":["j"], "additionalProperties":false, "properties":{"j":{"type":"string", "enum":["t","f","u"]}}}),
+        schema_name: "hit_judge",
+    }
+}
+
 /// 取任务的模板。`max_items` 是输出里列表的上限（按档位）。
 pub(crate) fn template(task: LlmTask, profile: &Profile) -> Template {
     let max_items = profile.max_items;
     match task {
-        LlmTask::HitJudge => Template {
-            task,
-            variant: "",
-            revision: super::HIT_JUDGE_TEMPLATE_REVISION,
-            system: format!(
-                "给你同一组规则命中的几条样例：原值、所在的键名或列名、前后一小段原文。判断这组命中是不是真的属于给出的类型（例如真实的口令或账号，而不是示例值、占位符、密文、哈希、测试数据或文档里的说明文字）。证据明确且都符合才返回 t，证据明确且明显是误报才返回 f，混合、缺少足够证据或不能确定一律返回 u。不要复述资料，不要给出值。只返回 JSON 对象 {{\"j\": \"t\"}}、{{\"j\": \"f\"}} 或 {{\"j\": \"u\"}}。{DATA_RULE}"
-            ),
-            schema: json!({"type":"object", "required":["j"], "additionalProperties":false, "properties":{"j":{"type":"string", "enum":["t","f","u"]}}}),
-            schema_name: "hit_judge",
-        },
+        LlmTask::HitJudge => hit_judge(false),
         LlmTask::Classify => Template {
             task,
             variant: "",
