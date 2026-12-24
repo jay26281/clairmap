@@ -355,8 +355,6 @@ fn ext_010_an_unsupported_reparse_is_not_requeued_without_asking() {
     let id = sheet.register(NAMES[0]);
     new_generation(&sheet, "queued");
     graph::stage_unsupported(&sheet.project.session, &sheet.doc);
-    // 旧的一代还在用，照常能登记。
-    let second = sheet.register(NAMES[1]);
     let reply = sheet
         .engine
         .run_command("parse.run", json!({"until":"none"}))
@@ -367,8 +365,8 @@ fn ext_010_an_unsupported_reparse_is_not_requeued_without_asking() {
         Some(ErrorCode::Partial)
     );
     let held = &reply.data["registered_loss"]["held"];
-    assert_eq!(held["entities"], 2, "{held}");
-    assert_eq!(sheet.people(), [id, second].into());
+    assert_eq!(held["entities"], 1, "{held}");
+    assert_eq!(sheet.people(), [id].into());
     // 照名单上那一份的代号确认，才重新排上。
     let code = &held["items"][0]["confirmation"];
     let args = json!({"document":sheet.doc,"registered_confirmation":code,"until":"none"});

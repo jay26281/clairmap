@@ -1295,6 +1295,111 @@ fn one_on_each(documents: usize) -> (World, String, Vec<String>) {
     (world, whole, mentions)
 }
 
+/// 图谱积压或被别的进程占着：命令照常提交，图谱一份也没轮到。
+fn graph_behind<T>(then: impl FnOnce() -> T) -> T {
+    graph::with_test_run_budget(std::time::Duration::ZERO, then)
+}
+
+/// 同一个人登记在两份资料上。`disturb` 动了第二份、图谱还没跟上，这时重新解析第一份：做完整个失效的，名单里要写过。
+fn listed_while_the_graph_is_behind(world: &mut World, whole: &str, disturb: impl FnOnce(&World)) {
+    graph_behind(|| disturb(world));
+    assert!(!world.now(whole).1, "图谱还没跟上，他看起来还在");
+    let list = held(world, json!({}));
+    assert_eq!(redo(world, json!({}), &list["confirmation"]), None);
+    world.stage(0, true);
+    world.publish();
+    assert!(world.now(whole).1, "两份都靠不住了，他整个失效");
+    let said = World::told(&list, false);
+    assert!(
+        !said.is_empty(),
+        "整个失效了，名单里写的是 {}",
+        list["items"][0]["entities"]
+    );
+}
+
+#[test]
+fn ext_010_nte_003_a_deleted_document_does_not_hold_a_person() {
+    let (mut world, whole, _) = one_on_each(2);
+    listed_while_the_graph_is_behind(&mut world, &whole, |world| {
+        ok(
+            &world.engine,
+            "doc.delete",
+            json!({"document":world.docs[1].id,"yes":true}),
+        );
+    });
+}
+
+#[test]
+fn ext_010_nte_003_an_edited_note_does_not_hold_a_person() {
+    let (mut world, one, _) = one_on_each(1);
+    let note = ok(
+        &world.engine,
+        "note.add",
+        json!({"text":"【测试样本·虚拟数据】值班人林知遥","no_parse":true}),
+    );
+    let line = Line {
+        name: NAMES[0],
+        beside: String::new(),
+        ocr: false,
+    };
+    world.docs.push(Doc {
+        id: note["document_id"].as_str().unwrap().into(),
+        lines: vec![line],
+        table: false,
+        deleted: false,
+        skipped: false,
+    });
+    world.stage(1, true);
+    world.publish();
+    let mention = world.mentions(1)[0].id.clone();
+    let made = ok(&world.engine, "entity.create", json!({"mention":mention}));
+    let merged = ok(
+        &world.engine,
+        "entity.merge",
+        json!({"a":one,"b":made["canonical_entity_ids"][0],"current":true}),
+    );
+    let whole = merged["canonical_entity_ids"][0].as_str().unwrap();
+    listed_while_the_graph_is_behind(&mut world, whole, |world| {
+        let history = ok(
+            &world.engine,
+            "note.history",
+            json!({"note":note["note_id"]}),
+        );
+        let base = &history["versions"][0]["version_id"];
+        let text = "【测试样本·虚拟数据】改过了，没有人名";
+        ok(
+            &world.engine,
+            "note.edit",
+            json!({"note":note["note_id"],"base_version":base,"text":text,"no_parse":true}),
+        );
+    });
+}
+
+#[test]
+fn ext_010_nte_003_a_reextracted_document_does_not_hold_a_person() {
+    let (mut world, whole, _) = one_on_each(2);
+    listed_while_the_graph_is_behind(&mut world, &whole, |world| {
+        // 词典里去掉这个名字，只重抽第二份。
+        let path = world.project.env.root().join("names.dict.toml");
+        let kept = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(NAMES[0], "欧阳若水")
+            .replace("1.0.0", "1.0.1");
+        std::fs::write(&path, kept).unwrap();
+        ok(
+            &world.engine,
+            "dict.import",
+            json!({"path":path,"to_project":true}),
+        );
+        ok(
+            &world.engine,
+            "extract.run",
+            json!({"doc":world.docs[1].id}),
+        );
+        assert!(world.mentions(1).is_empty(), "重抽以后认不出了");
+    });
+}
+
 /// 排着重做的时候不许把只靠它的一方拆出来：拆出来的人做完就没了，谁也没看过他会失效。
 #[test]
 fn ext_010_ers_005_no_split_that_the_queued_reparse_would_lose() {
