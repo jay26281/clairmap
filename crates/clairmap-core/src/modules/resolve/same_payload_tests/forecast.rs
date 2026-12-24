@@ -1241,7 +1241,7 @@ fn ext_010_ers_005_no_split_that_the_queued_reparse_would_lose() {
 
 /// 名单说“还在”是因为另一份资料撑着；做完之前要注销那一份，确认框里先写明他会失效。
 #[test]
-fn ext_010_ing_005_deleting_the_last_other_document_names_who_will_be_lost() {
+fn ext_010_nte_003_deleting_the_last_other_document_names_who_will_be_lost() {
     let (world, whole, _) = one_on_each(2);
     let ask = || {
         crate::commands::confirmation(
